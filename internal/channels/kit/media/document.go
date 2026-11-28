@@ -12,12 +12,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/fault"
-
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
-var textDocumentTypes = []string{"text/markdown", "text/plain", "text/html"}
+const docxMediaType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+var textDocumentTypes = []string{"text/markdown", "text/plain", "text/html", "text/csv"}
 
 func IsTextDocument(contentType string) bool {
 	mediaType := storage.BaseMediaType(contentType)
@@ -29,8 +30,17 @@ func IsTextDocument(contentType string) bool {
 	return false
 }
 
+func isBinaryKnowledgeDocument(contentType string) bool {
+	mediaType := storage.BaseMediaType(contentType)
+	return mediaType == pdfMediaType || mediaType == docxMediaType
+}
+
+func IsKnowledgeDocument(contentType string) bool {
+	return IsTextDocument(contentType) || isBinaryKnowledgeDocument(contentType)
+}
+
 func Attachable(contentType string) bool {
-	return Eligible(contentType) || IsTextDocument(contentType)
+	return Eligible(contentType) || IsKnowledgeDocument(contentType)
 }
 
 const (
@@ -38,7 +48,11 @@ const (
 	textChunkBytes   = 32 << 10
 )
 
-var textAliases = []string{"text/x-markdown"}
+var (
+	textAliases   = []string{"text/x-markdown", "application/csv", "text/x-csv"}
+	pdfMagicBytes = []byte("%PDF-")
+	zipMagicBytes = []byte{'P', 'K', 0x03, 0x04}
+)
 
 var textExtensions = map[string]string{
 	".md":       "text/markdown",
@@ -46,6 +60,12 @@ var textExtensions = map[string]string{
 	".txt":      "text/plain",
 	".html":     "text/html",
 	".htm":      "text/html",
+	".csv":      "text/csv",
+}
+
+var binaryDocumentExtensions = map[string]string{
+	".pdf":  pdfMediaType,
+	".docx": docxMediaType,
 }
 
 type Intake struct {
@@ -55,17 +75,23 @@ type Intake struct {
 
 func NewIntake(filename, declared string) (Intake, bool) {
 	base := storage.BaseMediaType(declared)
-	canonical, textName := textExtensions[strings.ToLower(path.Ext(SanitizeFilename(filename)))]
+	ext := strings.ToLower(path.Ext(SanitizeFilename(filename)))
+	canonical, textName := textExtensions[ext]
 	if Attachable(base) {
 		return Intake{MediaType: base, Sniff: IsTextDocument(base) && textName}, true
 	}
 	if base != "" && base != genericMediaType && !slices.Contains(textAliases, base) {
 		return Intake{}, false
 	}
-	if !textName {
-		return Intake{}, false
+	if textName {
+		return Intake{MediaType: canonical, Sniff: true}, true
 	}
-	return Intake{MediaType: canonical, Sniff: true}, true
+	if base == "" || base == genericMediaType {
+		if binaryType, ok := binaryDocumentExtensions[ext]; ok {
+			return Intake{MediaType: binaryType, Sniff: true}, true
+		}
+	}
+	return Intake{}, false
 }
 
 func (i Intake) Served(contentType string, genericForAny bool) bool {
@@ -77,6 +103,8 @@ func (i Intake) Served(contentType string, genericForAny bool) bool {
 		return i.Sniff || genericForAny
 	case IsTextDocument(i.MediaType):
 		return IsTextDocument(served) || slices.Contains(textAliases, served)
+	case i.MediaType == docxMediaType:
+		return served == docxMediaType
 	}
 	return Eligible(served)
 }
@@ -85,7 +113,31 @@ func (i Intake) Verify(content *os.File) error {
 	if !i.Sniff {
 		return nil
 	}
-	return requireText(content)
+	switch i.MediaType {
+	case pdfMediaType:
+		return requireMagic(content, pdfMagicBytes)
+	case docxMediaType:
+		return requireMagic(content, zipMagicBytes)
+	default:
+		return requireText(content)
+	}
+}
+
+func requireMagic(content *os.File, magic []byte) error {
+	if _, err := content.Seek(0, io.SeekStart); err != nil {
+		return fault.Wrap(ErrorCodeIncomplete, "content is not rewindable", err)
+	}
+	header := make([]byte, len(magic))
+	if _, err := io.ReadFull(content, header); err != nil {
+		return fault.New(ErrorCodeContentMismatch, "content does not match expected document header")
+	}
+	if !bytes.Equal(header, magic) {
+		return fault.New(ErrorCodeContentMismatch, "content does not match expected document header")
+	}
+	if _, err := content.Seek(0, io.SeekStart); err != nil {
+		return fault.Wrap(ErrorCodeIncomplete, "content is not rewindable", err)
+	}
+	return nil
 }
 
 func requireText(content *os.File) error {

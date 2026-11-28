@@ -110,7 +110,16 @@ func replaceSource(ctx context.Context, conn sqlite.Querier, write *SourceWrite)
 	if err != nil {
 		return WriteResult{}, err
 	}
+	etag := sanitizeHTTPValidator(write.HTTPEtag)
+	lastModified := sanitizeHTTPValidator(write.HTTPLastModified)
 	if found && existingSHA == write.ContentSHA256 && existingVersion == write.IngestVersion {
+		if write.Kind == SourceKindURL {
+			if _, err := conn.ExecContext(ctx,
+				`UPDATE kb_source SET http_etag = ?, http_last_modified = ? WHERE id = ?`,
+				nullText(etag), nullText(lastModified), sourceID); err != nil {
+				return WriteResult{}, sqlite.Classify(fmt.Errorf("update knowledge source validators: %w", err))
+			}
+		}
 		return WriteResult{Status: StatusUnchanged, SourceID: sourceID, Chunks: len(write.Chunks), ChunksKept: len(write.Chunks)}, nil
 	}
 	stamp := sqlite.FormatTime(write.IngestedAt)
@@ -127,14 +136,19 @@ func replaceSource(ctx context.Context, conn sqlite.Querier, write *SourceWrite)
 		status = StatusAdded
 		sourceID = newKBID("kbs_")
 		if _, err := conn.ExecContext(ctx,
-			`INSERT INTO kb_source (id, collection, kind, uri, label, content_sha256, ingest_version, ingested_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			sourceID, write.Collection, write.Kind, write.URI, write.Label, write.ContentSHA256, write.IngestVersion, stamp); err != nil {
-			return WriteResult{}, sqlite.Classify(fmt.Errorf("insert knowledge source: %w", err))
+			`INSERT INTO kb_source (id, collection, kind, uri, label, content_sha256, ingest_version, ingested_at, http_etag, http_last_modified, folder_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sourceID, write.Collection, write.Kind, write.URI, write.Label, write.ContentSHA256, write.IngestVersion, stamp,
+			nullText(etag), nullText(lastModified), nullText(write.FolderID)); err != nil {
+			classified := sqlite.Classify(fmt.Errorf("insert knowledge source: %w", err))
+			if write.FolderID != "" && fault.HasCode(classified, sqlite.ErrorCodeConstraintForeignKey) {
+				return WriteResult{}, Errorf(ErrorCodeFolderNotFound, "knowledge folder no longer exists")
+			}
+			return WriteResult{}, classified
 		}
 	} else if _, err := conn.ExecContext(ctx,
-		`UPDATE kb_source SET label = ?, content_sha256 = ?, ingest_version = ?, ingested_at = ? WHERE id = ?`,
-		write.Label, write.ContentSHA256, write.IngestVersion, stamp, sourceID); err != nil {
+		`UPDATE kb_source SET label = ?, content_sha256 = ?, ingest_version = ?, ingested_at = ?, http_etag = ?, http_last_modified = ? WHERE id = ?`,
+		write.Label, write.ContentSHA256, write.IngestVersion, stamp, nullText(etag), nullText(lastModified), sourceID); err != nil {
 		return WriteResult{}, sqlite.Classify(fmt.Errorf("update knowledge source: %w", err))
 	}
 	result, err := diffChunks(ctx, conn, write, sourceID)
@@ -146,6 +160,54 @@ func replaceSource(ctx context.Context, conn sqlite.Querier, write *SourceWrite)
 	result.Chunks = len(write.Chunks)
 	if _, err := conn.ExecContext(ctx, `UPDATE kb_collection SET generation = generation + 1 WHERE id = ?`, write.Collection); err != nil {
 		return WriteResult{}, sqlite.Classify(fmt.Errorf("advance knowledge collection generation: %w", err))
+	}
+	return result, nil
+}
+
+func (s *SQLiteStore) TouchSourceValidators(ctx context.Context, collection, uri, etag, lastModified string) (WriteResult, error) {
+	if s == nil || s.db == nil {
+		return WriteResult{}, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if collection == "" || uri == "" {
+		return WriteResult{}, Errorf(ErrorCodeInvalidArgument, "collection and uri must not be empty")
+	}
+	cleanEtag := sanitizeHTTPValidator(etag)
+	cleanLM := sanitizeHTTPValidator(lastModified)
+	var result WriteResult
+	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := sqlite.Conn(txCtx, s.db)
+		var id string
+		var chunks int
+		err := conn.QueryRowContext(txCtx,
+			`SELECT s.id, (SELECT count(*) FROM kb_chunk k WHERE k.source_id = s.id)
+			 FROM kb_source s WHERE s.collection = ? AND s.uri = ?`,
+			collection, uri).Scan(&id, &chunks)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Errorf(ErrorCodeSourceNotFound, "knowledge source does not exist")
+		}
+		if err != nil {
+			return sqlite.Classify(fmt.Errorf("look up knowledge source: %w", err))
+		}
+		if cleanEtag != "" || cleanLM != "" {
+			if _, err := conn.ExecContext(txCtx,
+				`UPDATE kb_source
+				 SET http_etag = CASE WHEN ? <> '' THEN ? ELSE http_etag END,
+				     http_last_modified = CASE WHEN ? <> '' THEN ? ELSE http_last_modified END
+				 WHERE id = ?`,
+				cleanEtag, cleanEtag, cleanLM, cleanLM, id); err != nil {
+				return sqlite.Classify(fmt.Errorf("update knowledge source validators: %w", err))
+			}
+		}
+		result = WriteResult{
+			Status:     StatusUnchanged,
+			SourceID:   id,
+			Chunks:     chunks,
+			ChunksKept: chunks,
+		}
+		return nil
+	})
+	if err != nil {
+		return WriteResult{}, err
 	}
 	return result, nil
 }
@@ -424,6 +486,7 @@ func (s *SQLiteStore) UntrustCollection(ctx context.Context, collection string) 
 }
 
 const selectSourceColumns = `s.id, s.collection, s.kind, s.uri, s.label, s.content_sha256, coalesce(s.vouched_sha256, ''), s.vouched_at, s.ingest_version, s.ingested_at,
+	coalesce(s.http_etag, ''), coalesce(s.http_last_modified, ''), coalesce(s.folder_id, ''),
 	(SELECT count(*) FROM kb_chunk k WHERE k.source_id = s.id)`
 
 func scanSource(row rowScanner) (SourceRecord, error) {
@@ -431,7 +494,8 @@ func scanSource(row rowScanner) (SourceRecord, error) {
 	var vouchedAt sql.NullString
 	var ingested string
 	if err := row.Scan(&source.ID, &source.Collection, &source.Kind, &source.URI, &source.Label,
-		&source.ContentSHA256, &source.VouchedSHA256, &vouchedAt, &source.IngestVersion, &ingested, &source.Chunks); err != nil {
+		&source.ContentSHA256, &source.VouchedSHA256, &vouchedAt, &source.IngestVersion, &ingested,
+		&source.HTTPEtag, &source.HTTPLastModified, &source.FolderID, &source.Chunks); err != nil {
 		return SourceRecord{}, err
 	}
 	if parsed, ok, err := parseOptionalTime(vouchedAt); err != nil {

@@ -43,7 +43,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"grants":      {"list", "revoke"},
 		"handoff":     {"list", "release"},
 		"interpreter": {"install", "list", "remove"},
-		"kb":          {"add", "check", "embed", "list", "refresh", "remove", "show", "trust", "unembed", "untrust"},
+		"kb":          {"add", "check", "embed", "folder", "list", "refresh", "remove", "show", "trust", "unembed", "untrust"},
 		"mcp":         {"list", "trust"},
 		"memory":      {"forget", "inspect", "purge", "search"},
 		"models":      {"circuit-reset", "circuits", "routes"},
@@ -77,5 +77,29 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		if !slices.Equal(gotChildren, wantChildren) {
 			t.Errorf("%s subcommands = %v, want %v", parentName, gotChildren, wantChildren)
 		}
+	}
+
+	kbCmd := gotByName["kb"]
+	var folderCmd *cobra.Command
+	for _, child := range kbCmd.Commands() {
+		if child.Name() == "folder" {
+			folderCmd = child
+			break
+		}
+	}
+	if folderCmd == nil {
+		t.Fatal("missing kb folder subcommand")
+	}
+	var gotFolderChildren []string
+	for _, child := range folderCmd.Commands() {
+		if child.Hidden {
+			continue
+		}
+		gotFolderChildren = append(gotFolderChildren, child.Name())
+	}
+	slices.Sort(gotFolderChildren)
+	wantFolderChildren := []string{"add", "list", "remove", "sync"}
+	if !slices.Equal(gotFolderChildren, wantFolderChildren) {
+		t.Errorf("kb folder subcommands = %v, want %v", gotFolderChildren, wantFolderChildren)
 	}
 }

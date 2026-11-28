@@ -265,6 +265,9 @@ func TestDiscordTextDocumentsWithAGenericOrMissingTypeAreStoredByTheirExtension(
 		{name: "a markdown extension spelled in full", declared: "", served: "", filename: "Notes.MARKDOWN", body: "# Notes\n", wantType: "text/markdown"},
 		{name: "plain text", declared: "application/octet-stream", served: "", filename: "notes.txt", body: "plain", wantType: "text/plain"},
 		{name: "html with the short extension", declared: "", served: "application/octet-stream", filename: "page.htm", body: "<p>page</p>", wantType: "text/html"},
+		{name: "csv by extension", declared: "", served: "text/plain", filename: "table.csv", body: "a,b\n1,2\n", wantType: "text/csv"},
+		{name: "pdf with generic type and magic bytes", declared: "application/octet-stream", served: "application/octet-stream", filename: "spec.pdf", body: "%PDF-1.4\n", wantType: "application/pdf"},
+		{name: "docx with generic type and zip magic bytes", declared: "application/octet-stream", served: "application/octet-stream", filename: "spec.docx", body: "PK\x03\x04body", wantType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
 		{name: "multi-byte text across the read boundary", declared: "", served: "", filename: "long.md", body: strings.Repeat("é", 40000), wantType: "text/markdown"},
 	}
 	for index, tc := range cases {
@@ -308,7 +311,9 @@ func TestDiscordARefusedTextCandidateIsNotAdmittedLikeAnyOtherRefusedAttachment(
 		{name: "a truncated multi-byte character", declared: "", served: "", filename: "cut.md", body: "a\xe2\x82"},
 		{name: "an extension outside the text set", declared: "application/octet-stream", served: "application/octet-stream", filename: "archive.zip", body: "text"},
 		{name: "no extension", declared: "", served: "", filename: "README", body: "text"},
-		{name: "a csv extension", declared: "", served: "", filename: "table.csv", body: "a,b"},
+		{name: "an xlsx extension", declared: "", served: "", filename: "table.xlsx", body: "PK\x03\x04"},
+		{name: "a pdf with wrong magic bytes", declared: "application/octet-stream", served: "application/octet-stream", filename: "fake.pdf", body: "not-a-pdf"},
+		{name: "a docx with wrong magic bytes", declared: "application/octet-stream", served: "application/octet-stream", filename: "fake.docx", body: "not-a-zip"},
 		{name: "a served type outside the text set", declared: "", served: "image/png", filename: "notes.md", body: "text"},
 		{name: "an unrelated declared type", declared: "application/zip", served: "application/zip", filename: "notes.md", body: "text"},
 	}

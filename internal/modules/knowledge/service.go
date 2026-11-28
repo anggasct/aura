@@ -21,9 +21,12 @@ const (
 	StatusReplaced  = "replaced"
 	StatusUnchanged = "unchanged"
 
-	ActionAdd     = "add"
-	ActionRefresh = "refresh"
-	ActionRemove  = "remove"
+	ActionAdd          = "add"
+	ActionRefresh      = "refresh"
+	ActionRemove       = "remove"
+	ActionFolderAdd    = "folder_add"
+	ActionFolderSync   = "folder_sync"
+	ActionFolderRemove = "folder_remove"
 
 	ActionEmbed    = "embed"
 	ActionEmbedOff = "embed_off"
@@ -46,16 +49,19 @@ type WriteResult struct {
 }
 
 type SourceWrite struct {
-	Collection    string
-	Kind          string
-	URI           string
-	Label         string
-	ContentSHA256 string
-	IngestVersion int
-	IngestedAt    time.Time
-	Chunks        []Chunk
-	CollectionCap int
-	TotalCap      int
+	Collection       string
+	Kind             string
+	URI              string
+	Label            string
+	ContentSHA256    string
+	IngestVersion    int
+	IngestedAt       time.Time
+	Chunks           []Chunk
+	CollectionCap    int
+	TotalCap         int
+	HTTPEtag         string
+	HTTPLastModified string
+	FolderID         string
 }
 
 type CollectionSummary struct {
@@ -69,17 +75,20 @@ type CollectionSummary struct {
 }
 
 type SourceRecord struct {
-	ID            string
-	Collection    string
-	Kind          string
-	URI           string
-	Label         string
-	ContentSHA256 string
-	VouchedSHA256 string
-	VouchedAt     *time.Time
-	IngestVersion int
-	IngestedAt    time.Time
-	Chunks        int
+	ID               string
+	Collection       string
+	Kind             string
+	URI              string
+	Label            string
+	ContentSHA256    string
+	VouchedSHA256    string
+	VouchedAt        *time.Time
+	IngestVersion    int
+	IngestedAt       time.Time
+	Chunks           int
+	HTTPEtag         string
+	HTTPLastModified string
+	FolderID         string
 }
 
 func (s *SourceRecord) Vouched() bool {
@@ -87,6 +96,37 @@ func (s *SourceRecord) Vouched() bool {
 		return false
 	}
 	return s.VouchedSHA256 != "" && s.VouchedSHA256 == s.ContentSHA256
+}
+
+type FolderRecord struct {
+	ID                  string
+	Collection          string
+	RootPath            string
+	SyncIntervalSeconds int64
+	MaxFiles            int
+	CreatedAt           time.Time
+	LastSyncedAt        *time.Time
+	LastError           string
+}
+
+type FolderWrite struct {
+	Collection          string
+	RootPath            string
+	SyncIntervalSeconds int64
+	MaxFiles            int
+	CreatedAt           time.Time
+}
+
+type FolderRemovePreview struct {
+	Folder  FolderRecord
+	Sources int
+	Chunks  int
+}
+
+type FolderRemoveOutcome struct {
+	FolderID string
+	Sources  int
+	Chunks   int
 }
 
 type TrustOutcome struct {
@@ -115,6 +155,7 @@ type IndexReport struct {
 
 type Store interface {
 	ReplaceSource(ctx context.Context, write *SourceWrite) (WriteResult, error)
+	TouchSourceValidators(ctx context.Context, collection, uri, etag, lastModified string) (WriteResult, error)
 	ListCollections(ctx context.Context) ([]CollectionSummary, error)
 	GetCollection(ctx context.Context, collection string) (CollectionSummary, bool, error)
 	ListSources(ctx context.Context, collection string) ([]SourceRecord, error)
@@ -124,6 +165,16 @@ type Store interface {
 	UntrustCollection(ctx context.Context, collection string) (UntrustOutcome, error)
 	TruncateWAL(ctx context.Context) (bool, error)
 	Check(ctx context.Context) (IndexReport, error)
+
+	AddFolder(ctx context.Context, write *FolderWrite) (FolderRecord, error)
+	ListFolders(ctx context.Context, collection string) ([]FolderRecord, error)
+	GetFolder(ctx context.Context, collection, folderID string) (FolderRecord, bool, error)
+	ListDueFolders(ctx context.Context, now time.Time) ([]FolderRecord, error)
+	RecordFolderSync(ctx context.Context, folderID string, syncedAt time.Time, lastError string) error
+	ListFolderSources(ctx context.Context, folderID string) ([]SourceRecord, error)
+	DeleteFolderSource(ctx context.Context, collection, folderID, uri string) (RemoveOutcome, bool, error)
+	PreviewRemoveFolder(ctx context.Context, collection, folderID string) (FolderRemovePreview, error)
+	DeleteFolder(ctx context.Context, collection, folderID string) (FolderRemoveOutcome, error)
 }
 
 type OwnerAction struct {
@@ -205,17 +256,22 @@ type IngestResult struct {
 }
 
 type Prepared struct {
-	collection string
-	kind       string
-	uri        string
-	label      string
-	sha        string
-	chunks     []Chunk
+	collection   string
+	kind         string
+	uri          string
+	label        string
+	sha          string
+	chunks       []Chunk
+	etag         string
+	lastModified string
+	notModified  bool
+	folderID     string
 }
 
 type Stream struct {
 	URI       string
 	Name      string
+	Label     string
 	MediaType string
 	Size      int64
 	Reader    io.Reader
@@ -223,6 +279,17 @@ type Stream struct {
 
 func (s *Service) PrepareURL(ctx context.Context, collection, raw string) (*Prepared, error) {
 	return s.prepare(ctx, collection, func() (*loadedSource, error) { return loadURL(ctx, s.http, raw) })
+}
+
+func (s *Service) PrepareURLConditional(ctx context.Context, collection, raw string, existing *SourceRecord) (*Prepared, error) {
+	var cond urlConditions
+	if existing != nil && existing.IngestVersion == IngestVersion {
+		cond.etag = existing.HTTPEtag
+		cond.lastModified = existing.HTTPLastModified
+	}
+	return s.prepare(ctx, collection, func() (*loadedSource, error) {
+		return loadURLConditional(ctx, s.http, raw, cond)
+	})
 }
 
 func (s *Service) PrepareStream(ctx context.Context, collection string, stream *Stream) (*Prepared, error) {
@@ -275,6 +342,17 @@ func (s *Service) prepare(ctx context.Context, collection string, load func() (*
 	if err != nil {
 		return nil, err
 	}
+	if loaded.notModified {
+		return &Prepared{
+			collection:   collection,
+			kind:         loaded.kind,
+			uri:          loaded.uri,
+			label:        loaded.label,
+			etag:         loaded.etag,
+			lastModified: loaded.lastModified,
+			notModified:  true,
+		}, nil
+	}
 	text, err := s.readableText(ctx, loaded)
 	if err != nil {
 		return nil, err
@@ -294,8 +372,14 @@ func (s *Service) prepare(ctx context.Context, collection string, load func() (*
 	}
 	sum := sha256.Sum256([]byte(text))
 	return &Prepared{
-		collection: collection, kind: loaded.kind, uri: loaded.uri, label: loaded.label,
-		sha: hex.EncodeToString(sum[:]), chunks: chunks,
+		collection:   collection,
+		kind:         loaded.kind,
+		uri:          loaded.uri,
+		label:        loaded.label,
+		sha:          hex.EncodeToString(sum[:]),
+		chunks:       chunks,
+		etag:         loaded.etag,
+		lastModified: loaded.lastModified,
 	}, nil
 }
 
@@ -303,18 +387,27 @@ func (s *Service) Write(ctx context.Context, action string, prepared *Prepared) 
 	if prepared == nil {
 		return IngestResult{}, Errorf(ErrorCodeInvalidArgument, "prepared source must not be nil")
 	}
-	written, err := s.store.ReplaceSource(ctx, &SourceWrite{
-		Collection:    prepared.collection,
-		Kind:          prepared.kind,
-		URI:           prepared.uri,
-		Label:         prepared.label,
-		ContentSHA256: prepared.sha,
-		IngestVersion: IngestVersion,
-		IngestedAt:    s.now().UTC(),
-		Chunks:        prepared.chunks,
-		CollectionCap: MaxChunksPerCollection,
-		TotalCap:      MaxChunksTotal,
-	})
+	var written WriteResult
+	var err error
+	if prepared.notModified {
+		written, err = s.store.TouchSourceValidators(ctx, prepared.collection, prepared.uri, prepared.etag, prepared.lastModified)
+	} else {
+		written, err = s.store.ReplaceSource(ctx, &SourceWrite{
+			Collection:       prepared.collection,
+			Kind:             prepared.kind,
+			URI:              prepared.uri,
+			Label:            prepared.label,
+			ContentSHA256:    prepared.sha,
+			IngestVersion:    IngestVersion,
+			IngestedAt:       s.now().UTC(),
+			Chunks:           prepared.chunks,
+			CollectionCap:    MaxChunksPerCollection,
+			TotalCap:         MaxChunksTotal,
+			HTTPEtag:         prepared.etag,
+			HTTPLastModified: prepared.lastModified,
+			FolderID:         prepared.folderID,
+		})
+	}
 	if err != nil {
 		return IngestResult{}, err
 	}
@@ -329,17 +422,37 @@ func (s *Service) Write(ctx context.Context, action string, prepared *Prepared) 
 }
 
 func (s *Service) readableText(ctx context.Context, loaded *loadedSource) (string, error) {
-	if loaded.format != FormatHTML {
+	switch loaded.format {
+	case FormatHTML:
+		reduced, truncated, err := s.reducer(ctx, loaded.data, MaxSourceBytes)
+		if err != nil {
+			return "", err
+		}
+		if truncated {
+			return "", Errorf(ErrorCodeSourceTooLarge, "reduced source exceeds %d bytes", MaxSourceBytes)
+		}
+		return Normalize(reduced, FormatText), nil
+	case FormatPDF:
+		extracted, err := extractPDF(ctx, loaded.data)
+		if err != nil {
+			return "", err
+		}
+		return Normalize(extracted, FormatText), nil
+	case FormatDOCX:
+		extracted, err := extractDOCX(ctx, loaded.data)
+		if err != nil {
+			return "", err
+		}
+		return Normalize(extracted, FormatText), nil
+	case FormatCSV:
+		extracted, err := extractCSV(ctx, loaded.data)
+		if err != nil {
+			return "", err
+		}
+		return Normalize(extracted, FormatText), nil
+	default:
 		return Normalize(string(loaded.data), loaded.format), nil
 	}
-	reduced, truncated, err := s.reducer(ctx, loaded.data, MaxSourceBytes)
-	if err != nil {
-		return "", err
-	}
-	if truncated {
-		return "", Errorf(ErrorCodeSourceTooLarge, "reduced source exceeds %d bytes", MaxSourceBytes)
-	}
-	return Normalize(reduced, FormatText), nil
 }
 
 func (s *Service) List(ctx context.Context) ([]CollectionSummary, error) {

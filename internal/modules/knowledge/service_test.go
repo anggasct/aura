@@ -72,6 +72,42 @@ func (s *fakeStore) TruncateWAL(context.Context) (bool, error) { return !s.walSt
 
 func (s *fakeStore) Check(context.Context) (IndexReport, error) { return s.report, nil }
 
+func (s *fakeStore) TouchSourceValidators(_ context.Context, _, _, _, _ string) (WriteResult, error) {
+	return WriteResult{Status: StatusUnchanged, SourceID: "kbs_1", Chunks: 2, ChunksKept: 2}, nil
+}
+
+func (s *fakeStore) AddFolder(_ context.Context, write *FolderWrite) (FolderRecord, error) {
+	return FolderRecord{ID: "kbf_1", Collection: write.Collection, RootPath: write.RootPath, SyncIntervalSeconds: write.SyncIntervalSeconds, MaxFiles: write.MaxFiles, CreatedAt: write.CreatedAt}, nil
+}
+
+func (s *fakeStore) ListFolders(context.Context, string) ([]FolderRecord, error) { return nil, nil }
+
+func (s *fakeStore) GetFolder(context.Context, string, string) (FolderRecord, bool, error) {
+	return FolderRecord{}, false, nil
+}
+
+func (s *fakeStore) ListDueFolders(context.Context, time.Time) ([]FolderRecord, error) {
+	return nil, nil
+}
+
+func (s *fakeStore) RecordFolderSync(context.Context, string, time.Time, string) error { return nil }
+
+func (s *fakeStore) ListFolderSources(context.Context, string) ([]SourceRecord, error) {
+	return nil, nil
+}
+
+func (s *fakeStore) DeleteFolderSource(context.Context, string, string, string) (RemoveOutcome, bool, error) {
+	return RemoveOutcome{}, false, nil
+}
+
+func (s *fakeStore) PreviewRemoveFolder(context.Context, string, string) (FolderRemovePreview, error) {
+	return FolderRemovePreview{}, Errorf(ErrorCodeFolderNotFound, "folder not found")
+}
+
+func (s *fakeStore) DeleteFolder(context.Context, string, string) (FolderRemoveOutcome, error) {
+	return FolderRemoveOutcome{}, Errorf(ErrorCodeFolderNotFound, "folder not found")
+}
+
 type fakeSecrets struct {
 	screen SecretScreen
 	err    error

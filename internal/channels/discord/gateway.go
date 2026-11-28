@@ -668,7 +668,7 @@ func (a *Adapter) intakeAttachments(ctx context.Context, msg *messagePayload, at
 	for index := range attachments {
 		detail := discordAttachmentDetail(attachments[index].ContentType)
 		emitted := false
-		if media.IsTextDocument(attachments[index].ContentType) {
+		if media.IsKnowledgeDocument(attachments[index].ContentType) {
 			envelope.Parts = append(envelope.Parts, runtimeingress.InputPart{
 				Text:   media.ReferencePart(&summaries[index], attachments[index].ContentType),
 				Source: runtimeingress.PartSourceAttachment,

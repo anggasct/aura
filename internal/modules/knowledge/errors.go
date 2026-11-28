@@ -27,6 +27,10 @@ const (
 	ErrorCodeEmbeddingUnavailable ErrorCode = "kb_embedding_unavailable"
 	ErrorCodeEmbeddingFailed      ErrorCode = "kb_embedding_failed"
 	ErrorCodeReembedRequired      ErrorCode = "kb_reembed_required"
+
+	ErrorCodeFolderNotFound ErrorCode = "kb_folder_not_found"
+	ErrorCodeFolderExists   ErrorCode = "kb_folder_exists"
+	ErrorCodeFolderInvalid  ErrorCode = "kb_folder_invalid"
 )
 
 func Errorf(code ErrorCode, format string, args ...any) error {

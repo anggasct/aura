@@ -75,6 +75,10 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationUnembed, Handle: o.unembed, Preview: o.previewUnembed},
 		{ID: operationTrust, Handle: o.trust, Preview: o.previewTrust},
 		{ID: operationUntrust, Handle: o.untrust},
+		{ID: operationFolderAdd, Handle: o.folderAdd},
+		{ID: operationFolderList, Handle: o.folderList},
+		{ID: operationFolderSync, Handle: o.folderSync},
+		{ID: operationFolderRemove, Handle: o.folderRemove, Preview: o.previewFolderRemove},
 	}
 }
 
@@ -406,7 +410,7 @@ func slicesChanged(results []IngestResult) bool {
 func (o *Operations) prepareStored(ctx context.Context, call *operation.Call, collection string, record *SourceRecord) (*Prepared, *refreshNote, error) {
 	switch {
 	case record.Kind == SourceKindURL:
-		return o.settled(ctx, record, func() (*Prepared, error) { return o.service.PrepareURL(ctx, collection, record.URI) })
+		return o.settled(ctx, record, func() (*Prepared, error) { return o.service.PrepareURLConditional(ctx, collection, record.URI, record) })
 	case strings.HasPrefix(record.URI, artifactScheme):
 		return nil, &refreshNote{Label: record.Label, Status: noteUnchanged, Chunks: record.Chunks}, nil
 	case !canOpenStored(call.Caller.Surface, record.URI):

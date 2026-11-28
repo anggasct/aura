@@ -367,7 +367,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Ingest a document into a collection\n\nReads Markdown, plain text or HTML from an https URL, a file in the workspace or an attachment of this session and stores its text as searchable chunks. An address you choose is fetched from this host.",
+      "description": "Ingest a document into a collection\n\nReads Markdown, plain text, HTML, CSV, PDF or DOCX from an https URL, a file in the workspace or an attachment of this session and stores its text as searchable chunks. An address you choose is fetched from this host.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/kb.add/v1",
