@@ -30,6 +30,7 @@ internal/platform/
   internal/platform/operation
   internal/platform/operation/operationtest
   internal/platform/principal
+  internal/platform/rerank
   internal/platform/sandbox
   internal/platform/secret
   internal/platform/secret/secrettest

@@ -512,7 +512,7 @@ func (b *build) buildKnowledge(ctx context.Context) error {
 	}
 	scopes := personaKnowledgeScopes(b.cfg.Agents)
 	if len(scopes) == 0 {
-		if b.cfg.Knowledge != nil && b.cfg.Knowledge.Embedding != nil {
+		if b.cfg.Knowledge != nil && (b.cfg.Knowledge.Embedding != nil || b.cfg.Knowledge.Rerank != nil) {
 			checks, err := knowledgeStatusChecks(b.cfg)
 			if err != nil {
 				return err

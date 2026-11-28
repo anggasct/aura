@@ -379,6 +379,9 @@ func configuredSecretValues(cfg *Config) []string {
 		}
 	}
 	add(resolveSecretRef(cfg.Telemetry.CredentialRef))
+	if cfg.Knowledge != nil && cfg.Knowledge.Rerank != nil {
+		add(resolveSecretRef(cfg.Knowledge.Rerank.CredentialRef))
+	}
 	if cfg.Sync != nil {
 		add(resolveSecretRef(cfg.Sync.TransportSecretRef))
 	}
