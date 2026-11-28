@@ -242,7 +242,7 @@ func TestRenderContextStripsHiddenCharactersAndKeepsLabelsOnTheAllowlist(t *test
 	}
 }
 
-func TestRenderContextCapsHeadingsAtOneHundredTwentyRunes(t *testing.T) {
+func TestRenderContextCapsHeadingsAtMaxHeadingRunes(t *testing.T) {
 	hit := Hit{ChunkID: "c1", Label: "faq.md", Heading: strings.Repeat("h", 300), Content: "x"}
 	line := strings.Split(RenderContext([]Hit{hit}).Block, "\n")[1]
 	if want := `heading: "` + strings.Repeat("h", MaxHeadingRunes) + `"`; !strings.Contains(line, want) {
