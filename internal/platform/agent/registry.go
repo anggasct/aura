@@ -252,8 +252,13 @@ func validateToolCeilings(definition *Definition, field string, knownTools []str
 	available := definition.Tools
 	if len(available) == 0 {
 		available = knownTools
-	} else if len(definition.Knowledge) > 0 && !slices.Contains(available, tools.KBSearchToolName) {
-		available = append(slices.Clone(available), tools.KBSearchToolName)
+	} else if len(definition.Knowledge) > 0 {
+		available = slices.Clone(available)
+		for _, kbTool := range []string{tools.KBSearchToolName, tools.KBReadToolName} {
+			if !slices.Contains(available, kbTool) {
+				available = append(available, kbTool)
+			}
+		}
 	}
 	for _, tool := range definition.PrincipalTools {
 		if tools.IsPluginEntry(tool) {

@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/textsearch"
 )
 
 const (
@@ -45,6 +46,7 @@ type Index interface {
 	ScopeChunks(ctx context.Context, collections []string) (int, error)
 	TermFrequency(ctx context.Context, collections []string, term string, limit int) (int, error)
 	Search(ctx context.Context, collections []string, terms []string, depth int) ([]Hit, error)
+	ReadNeighbors(ctx context.Context, collections []string, chunkID string, before, after int) ([]Hit, error)
 }
 
 type VectorConfig struct {
@@ -145,6 +147,44 @@ func (r *Retriever) Search(ctx context.Context, request *SearchRequest) (Retriev
 	return Retrieval{Hits: screened[:min(len(screened), request.Depth)], Mode: mode}, nil
 }
 
+type ReadRequest struct {
+	Scope   []string
+	ChunkID string
+	Before  int
+	After   int
+	Class   principal.Class
+}
+
+func (r *Retriever) ReadNeighbors(ctx context.Context, request *ReadRequest) ([]Hit, error) {
+	if request == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "read request must not be nil")
+	}
+	collections, err := validScope(request.Scope)
+	if err != nil {
+		return nil, err
+	}
+	if request.ChunkID == "" || len(request.ChunkID) > MaxReadChunkIDBytes {
+		return nil, Errorf(ErrorCodeInvalidArgument, "chunk id must be between 1 and %d bytes", MaxReadChunkIDBytes)
+	}
+	if request.Before < 0 || request.Before > MaxReadWindow || request.After < 0 || request.After > MaxReadWindow {
+		return nil, Errorf(ErrorCodeInvalidArgument, "neighbor window must be between 0 and %d", MaxReadWindow)
+	}
+	hits, err := r.index.ReadNeighbors(ctx, collections, request.ChunkID, request.Before, request.After)
+	if err != nil {
+		return nil, err
+	}
+	screened, err := r.screen(ctx, hits, collections, &vaultSnapshot{source: r.secrets})
+	if err != nil {
+		return nil, err
+	}
+	if request.Class != principal.ClassOwner {
+		for i := range screened {
+			screened[i].Trusted = false
+		}
+	}
+	return screened, nil
+}
+
 func (r *Retriever) lexicalHits(ctx context.Context, collections, terms []string) ([]Hit, error) {
 	if len(terms) == 0 {
 		return nil, nil
@@ -191,16 +231,17 @@ func QueryTerms(query string) []string {
 	fields := strings.FieldsFunc(Normalize(query, FormatText), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)
 	})
-	terms := make([]string, 0, MaxQueryTerms)
+	terms := make([]string, 0, len(fields))
 	for _, field := range fields {
 		term := strings.ToLower(field)
 		if utf8.RuneCountInString(term) > MaxTermRunes || slices.Contains(terms, term) {
 			continue
 		}
 		terms = append(terms, term)
-		if len(terms) == MaxQueryTerms {
-			break
-		}
+	}
+	terms = textsearch.FilterStopwords(terms)
+	if len(terms) > MaxQueryTerms {
+		terms = terms[:MaxQueryTerms]
 	}
 	return terms
 }

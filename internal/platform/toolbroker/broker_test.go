@@ -48,8 +48,8 @@ func TestBrokerExposesAllBuiltins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if got := len(broker.Definitions()); got != 16 {
-		t.Fatalf("Definitions = %d, want 16", got)
+	if got := len(broker.Definitions()); got != 17 {
+		t.Fatalf("Definitions = %d, want 17", got)
 	}
 }
 

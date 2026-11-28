@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/anggasct/aura/internal/platform/embedding"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -57,6 +58,7 @@ type EmbeddingState struct {
 
 type PendingChunk struct {
 	RowID   int64
+	Label   string
 	Heading string
 	Content string
 	SHA256  string
@@ -317,10 +319,13 @@ func (s *Service) screenBeforeSend(ctx context.Context, texts []string) error {
 }
 
 func embeddingText(chunk *PendingChunk) string {
-	if chunk.Heading == "" {
-		return chunk.Content
+	parts := make([]string, 0, 3)
+	for _, part := range []string{chunk.Label, chunk.Heading, chunk.Content} {
+		if part != "" {
+			parts = append(parts, part)
+		}
 	}
-	return chunk.Heading + "\n" + chunk.Content
+	return strings.Join(parts, "\n")
 }
 
 func embeddingFailure(err error) error {

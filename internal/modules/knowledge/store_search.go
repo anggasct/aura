@@ -155,6 +155,60 @@ func (s *SQLiteIndex) Search(ctx context.Context, collections, terms []string, d
 	return hits, nil
 }
 
+func (s *SQLiteIndex) ReadNeighbors(ctx context.Context, collections []string, chunkID string, before, after int) ([]Hit, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if err := validateSearchCollections(collections); err != nil {
+		return nil, err
+	}
+	if chunkID == "" || len(chunkID) > MaxReadChunkIDBytes || before < 0 || after < 0 || before > MaxReadWindow || after > MaxReadWindow {
+		return nil, Errorf(ErrorCodeInvalidArgument, "knowledge read requires a valid chunk id and neighbor bounds")
+	}
+	scopePlaceholders := placeholders(len(collections))
+	args := make([]any, 0, 3+2*len(collections))
+	args = append(args, chunkID)
+	args = append(args, stringArgs(collections)...)
+	args = append(args, before, after)
+	args = append(args, stringArgs(collections)...)
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`WITH anchor AS (
+		   SELECT k.source_id, k.ordinal
+		   FROM kb_chunk k
+		   JOIN kb_source s ON s.id = k.source_id
+		   WHERE k.id = ? AND s.collection IN (`+scopePlaceholders+`)
+		 )
+		 SELECT k.id, k.source_id, s.collection, s.label, coalesce(k.heading, ''), k.ordinal, k.content,
+		        (c.trust = 'trusted' AND s.vouched_sha256 IS NOT NULL AND s.vouched_sha256 <> '' AND s.vouched_sha256 = s.content_sha256)
+		 FROM anchor a
+		 JOIN kb_chunk k ON k.source_id = a.source_id
+		 JOIN kb_source s ON s.id = k.source_id
+		 JOIN kb_collection c ON c.id = s.collection
+		 WHERE k.ordinal >= a.ordinal - ? AND k.ordinal <= a.ordinal + ?
+		   AND s.collection IN (`+scopePlaceholders+`)
+		 ORDER BY k.ordinal ASC`, args...)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("read knowledge neighbors: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var hits []Hit
+	for rows.Next() {
+		var hit Hit
+		var vouched int
+		if err := rows.Scan(&hit.ChunkID, &hit.SourceID, &hit.Collection, &hit.Label, &hit.Heading, &hit.Ordinal, &hit.Content, &vouched); err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan knowledge neighbor: %w", err))
+		}
+		hit.Trusted = vouched == 1
+		if slices.Contains(collections, hit.Collection) {
+			hits = append(hits, hit)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("read knowledge neighbors: %w", err))
+	}
+	return hits, nil
+}
+
 func IndexPresent(ctx context.Context, db *sql.DB) (bool, error) {
 	if db == nil {
 		return false, fault.New(ErrorCodeInvalidArgument, "database must not be nil")

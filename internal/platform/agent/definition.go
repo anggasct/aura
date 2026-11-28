@@ -113,7 +113,7 @@ func (d *Definition) OffersPlainTool(class principal.Class, name string) bool {
 }
 
 func (d *Definition) StepToolAllowed(class principal.Class, tool *tools.Definition) bool {
-	if tool.Name == tools.KBSearchToolName {
+	if tools.IsKnowledgeTool(tool.Name) {
 		if len(d.KnowledgeFor(class)) == 0 {
 			return false
 		}

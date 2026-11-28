@@ -157,7 +157,7 @@ func (m *Module) Tools() []toolbroker.ToolRegistration {
 	if m == nil || m.retriever == nil {
 		return nil
 	}
-	return []toolbroker.ToolRegistration{SearchToolRegistration(m.retriever)}
+	return NewToolProvider(m.retriever).Tools()
 }
 
 func (m *Module) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {

@@ -27,31 +27,132 @@ func TestSelectContextStopsAtFiveChunks(t *testing.T) {
 
 func TestSelectContextCountsContentTokensAndNeverTruncates(t *testing.T) {
 	tests := map[string]struct {
-		sizes []int
-		want  int
+		sizes   []int
+		wantIDs []string
 	}{
-		"four fit":                {sizes: []int{1200, 1200, 1200, 1200, 1200}, want: 5},
-		"third does not fit":      {sizes: []int{3000, 2000, 1500, 100}, want: 2},
-		"first always fits":       {sizes: []int{6000, 4}, want: 1},
-		"stops at first overflow": {sizes: []int{3000, 3200, 40, 40}, want: 1},
+		"five fit":                        {sizes: []int{1200, 1200, 1200, 1200, 1200}, wantIDs: []string{"c0", "c1", "c2", "c3", "c4"}},
+		"skips oversized third keeps 4th": {sizes: []int{3000, 2000, 1500, 100}, wantIDs: []string{"c0", "c1", "c3"}},
+		"first always fits":               {sizes: []int{6000, 4}, wantIDs: []string{"c0"}},
+		"continues past oversized second": {sizes: []int{3000, 3200, 40, 40}, wantIDs: []string{"c0", "c2", "c3"}},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			var hits []Hit
+			byID := make(map[string]string, len(test.sizes))
 			for i, size := range test.sizes {
-				hits = append(hits, hitWithContent(fmt.Sprintf("c%d", i), strings.Repeat("a", size)))
+				id := fmt.Sprintf("c%d", i)
+				content := strings.Repeat("a", size)
+				hits = append(hits, hitWithContent(id, content))
+				byID[id] = content
 			}
 			selected := SelectContext(hits)
-			if len(selected) != test.want {
-				t.Fatalf("selected %d, want %d", len(selected), test.want)
-			}
+			var gotIDs []string
 			for i := range selected {
-				if selected[i].Content != hits[i].Content {
-					t.Errorf("chunk %d was truncated", i)
+				gotIDs = append(gotIDs, selected[i].ChunkID)
+				if selected[i].Content != byID[selected[i].ChunkID] {
+					t.Errorf("chunk %s was truncated", selected[i].ChunkID)
 				}
+			}
+			if strings.Join(gotIDs, ",") != strings.Join(test.wantIDs, ",") {
+				t.Fatalf("selected = %v, want %v", gotIDs, test.wantIDs)
 			}
 		})
 	}
+}
+
+func TestSelectContextContinuesPastOversizedChunksAndDiversifiesSources(t *testing.T) {
+	t.Run("oversized second chunk does not drop smaller later chunks", func(t *testing.T) {
+		hits := []Hit{
+			{ChunkID: "k1", SourceID: "s1", Content: strings.Repeat("a", 2400)},
+			{ChunkID: "k2", SourceID: "s2", Content: strings.Repeat("b", 4000)},
+			{ChunkID: "k3", SourceID: "s3", Content: strings.Repeat("c", 400)},
+			{ChunkID: "k4", SourceID: "s4", Content: strings.Repeat("d", 400)},
+			{ChunkID: "k5", SourceID: "s5", Content: strings.Repeat("e", 400)},
+		}
+		selected := SelectContext(hits)
+		want := []string{"k1", "k3", "k4", "k5"}
+		if len(selected) != len(want) {
+			t.Fatalf("selected %d chunks (%+v), want %v", len(selected), selected, want)
+		}
+		for i, id := range want {
+			if selected[i].ChunkID != id {
+				t.Errorf("selected[%d] = %q, want %q", i, selected[i].ChunkID, id)
+			}
+		}
+	})
+
+	t.Run("three or more sources cap pass one at two per source", func(t *testing.T) {
+		hits := []Hit{
+			{ChunkID: "a1", SourceID: "src-a", Content: "short"},
+			{ChunkID: "a2", SourceID: "src-a", Content: "short"},
+			{ChunkID: "a3", SourceID: "src-a", Content: "short"},
+			{ChunkID: "a4", SourceID: "src-a", Content: "short"},
+			{ChunkID: "b1", SourceID: "src-b", Content: "short"},
+			{ChunkID: "b2", SourceID: "src-b", Content: "short"},
+			{ChunkID: "c1", SourceID: "src-c", Content: "short"},
+		}
+		selected := SelectContext(hits)
+		want := []string{"a1", "a2", "b1", "b2", "c1"}
+		if len(selected) != len(want) {
+			t.Fatalf("selected %d chunks, want %d", len(selected), len(want))
+		}
+		for i, id := range want {
+			if selected[i].ChunkID != id {
+				t.Errorf("selected[%d] = %q, want %q", i, selected[i].ChunkID, id)
+			}
+		}
+	})
+
+	t.Run("pass two fills remaining slots for fewer sources and single source uses up to five", func(t *testing.T) {
+		twoSources := []Hit{
+			{ChunkID: "a1", SourceID: "src-a", Content: "short"},
+			{ChunkID: "a2", SourceID: "src-a", Content: "short"},
+			{ChunkID: "a3", SourceID: "src-a", Content: "short"},
+			{ChunkID: "a4", SourceID: "src-a", Content: "short"},
+			{ChunkID: "b1", SourceID: "src-b", Content: "short"},
+		}
+		gotTwo := SelectContext(twoSources)
+		wantTwo := []string{"a1", "a2", "b1", "a3", "a4"}
+		if len(gotTwo) != len(wantTwo) {
+			t.Fatalf("twoSources selected %d, want %d", len(gotTwo), len(wantTwo))
+		}
+		for i, id := range wantTwo {
+			if gotTwo[i].ChunkID != id {
+				t.Errorf("twoSources[%d] = %q, want %q", i, gotTwo[i].ChunkID, id)
+			}
+		}
+
+		singleSource := make([]Hit, 0, 6)
+		for i := range 6 {
+			singleSource = append(singleSource, Hit{ChunkID: fmt.Sprintf("s%d", i), SourceID: "only-src", Content: "short"})
+		}
+		gotSingle := SelectContext(singleSource)
+		if len(gotSingle) != MaxContextChunks {
+			t.Fatalf("single source selected %d, want %d", len(gotSingle), MaxContextChunks)
+		}
+		for i := range MaxContextChunks {
+			if wantID := fmt.Sprintf("s%d", i); gotSingle[i].ChunkID != wantID {
+				t.Errorf("single[%d] = %q, want %q", i, gotSingle[i].ChunkID, wantID)
+			}
+		}
+	})
+
+	t.Run("RenderContext emits id on every passage", func(t *testing.T) {
+		rendered := RenderContext([]Hit{
+			{ChunkID: "kbc_alpha", SourceID: "s1", Label: "runbook.md", Heading: "Deploy", Ordinal: 3, Content: "step three"},
+			{ChunkID: "kbc_beta", SourceID: "s2", Label: "faq.md", Heading: "Refunds", Ordinal: 0, Content: "thirty days"},
+		})
+		lines := strings.Split(rendered.Block, "\n")
+		if len(lines) != 4 {
+			t.Fatalf("block = %q", rendered.Block)
+		}
+		if !strings.Contains(lines[1], "passage [id=kbc_alpha source=runbook.md#3 trust=") {
+			t.Errorf("line 1 missing id: %q", lines[1])
+		}
+		if !strings.Contains(lines[2], "passage [id=kbc_beta source=faq.md#0 trust=") {
+			t.Errorf("line 2 missing id: %q", lines[2])
+		}
+	})
 }
 
 func TestSelectContextFirstChunkOfFourByteRunesStillFits(t *testing.T) {
@@ -73,10 +174,10 @@ func TestRenderContextCitesLabelAndOrdinalOnePassagePerLine(t *testing.T) {
 	if len(lines) != 4 || lines[0] != contextHeader || lines[3] != ContextEnd {
 		t.Fatalf("block = %q", rendered.Block)
 	}
-	if want := `passage [source=faq.md#2 trust=untrusted_external] heading: "Refunds" text: "Refunds are issued within\nthirty days."`; lines[1] != want {
+	if want := `passage [id=kbc_1 source=faq.md#2 trust=untrusted_external] heading: "Refunds" text: "Refunds are issued within\nthirty days."`; lines[1] != want {
 		t.Errorf("line 1 = %q, want %q", lines[1], want)
 	}
-	if want := `passage [source=terms.html#0 trust=untrusted_external] heading: "" text: "Second."`; lines[2] != want {
+	if want := `passage [id=kbc_2 source=terms.html#0 trust=untrusted_external] heading: "" text: "Second."`; lines[2] != want {
 		t.Errorf("line 2 = %q, want %q", lines[2], want)
 	}
 	if strings.Join(rendered.ChunkIDs, ",") != "kbc_1,kbc_2" {
@@ -131,7 +232,8 @@ func TestRenderContextStripsHiddenCharactersAndKeepsLabelsOnTheAllowlist(t *test
 		}
 	}
 	line := strings.Split(block, "\n")[1]
-	label := line[strings.Index(line, "=")+1 : strings.Index(line, "#")]
+	sourceStart := strings.Index(line, "source=") + len("source=")
+	label := line[sourceStart:strings.Index(line, "#")]
 	if strings.ContainsAny(label, "[] \n\t=") {
 		t.Errorf("label %q holds characters outside the allowlist", label)
 	}

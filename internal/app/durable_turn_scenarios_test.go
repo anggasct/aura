@@ -304,6 +304,10 @@ func (k *ledgerKnowledgeIndex) Search(_ context.Context, scope, _ []string, _ in
 	return k.hits, nil
 }
 
+func (k *ledgerKnowledgeIndex) ReadNeighbors(context.Context, []string, string, int, int) ([]knowledge.Hit, error) {
+	return nil, nil
+}
+
 func newLedgerKnowledgeProvider(t *testing.T, idx knowledge.Index) turn.ContextProvider {
 	t.Helper()
 	retriever, err := knowledge.NewRetriever(idx, emptyVaultSource{})
@@ -367,6 +371,10 @@ func (l *ledgerLexical) Search(context.Context, []string, []string, int) ([]know
 		return nil, err
 	}
 	return []knowledge.Hit{{ChunkID: "kbc_lexical", Collection: knowledgeScope, Label: "faq.md", Ordinal: 1, Content: lexicalKnowledge}}, nil
+}
+
+func (l *ledgerLexical) ReadNeighbors(context.Context, []string, string, int, int) ([]knowledge.Hit, error) {
+	return nil, nil
 }
 
 type brokenAfterRestart struct {

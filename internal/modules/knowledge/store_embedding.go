@@ -49,7 +49,7 @@ func (s *SQLiteStore) EmbeddingState(ctx context.Context, collection, fingerprin
 	}
 	state := EmbeddingState{Exists: true, Fingerprint: stored.String}
 	if err := conn.QueryRowContext(ctx,
-		`SELECT count(*), count(e.chunk_rowid), coalesce(sum(CASE WHEN e.chunk_rowid IS NULL THEN length(coalesce(c.heading, '')) + length(c.content) ELSE 0 END), 0) `+kbPendingJoin,
+		`SELECT count(*), count(e.chunk_rowid), coalesce(sum(CASE WHEN e.chunk_rowid IS NULL THEN length(s.label) + length(coalesce(c.heading, '')) + length(c.content) ELSE 0 END), 0) `+kbPendingJoin,
 		fingerprint, collection).Scan(&state.Chunks, &state.Covered, &state.PendingCharacters); err != nil {
 		return EmbeddingState{}, sqlite.Classify(fmt.Errorf("count knowledge embedding coverage: %w", err))
 	}
@@ -85,7 +85,7 @@ func (s *SQLiteStore) PendingChunks(ctx context.Context, collection, fingerprint
 		return nil, Errorf(ErrorCodeInvalidArgument, "pending chunk limit must be positive")
 	}
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
-		`SELECT c.rowid, coalesce(c.heading, ''), c.content, c.content_sha256 `+kbPendingJoin+` AND e.chunk_rowid IS NULL AND c.rowid > ? ORDER BY c.rowid LIMIT ?`,
+		`SELECT c.rowid, s.label, coalesce(c.heading, ''), c.content, c.content_sha256 `+kbPendingJoin+` AND e.chunk_rowid IS NULL AND c.rowid > ? ORDER BY c.rowid LIMIT ?`,
 		fingerprint, collection, afterRowID, limit)
 	if err != nil {
 		return nil, sqlite.Classify(fmt.Errorf("list pending knowledge chunks: %w", err))
@@ -94,7 +94,7 @@ func (s *SQLiteStore) PendingChunks(ctx context.Context, collection, fingerprint
 	var pending []PendingChunk
 	for rows.Next() {
 		var chunk PendingChunk
-		if err := rows.Scan(&chunk.RowID, &chunk.Heading, &chunk.Content, &chunk.SHA256); err != nil {
+		if err := rows.Scan(&chunk.RowID, &chunk.Label, &chunk.Heading, &chunk.Content, &chunk.SHA256); err != nil {
 			return nil, sqlite.Classify(fmt.Errorf("scan pending knowledge chunk: %w", err))
 		}
 		pending = append(pending, chunk)

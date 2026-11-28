@@ -23,7 +23,7 @@ const (
 	MaxChunksPerSource     = 8000
 	MaxChunksPerCollection = 100000
 	MaxChunksTotal         = 500000
-	IngestVersion          = 1
+	IngestVersion          = 2
 
 	maxLabelRunes  = 120
 	maxURIBytes    = 2048

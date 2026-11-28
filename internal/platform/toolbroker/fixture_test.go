@@ -170,6 +170,23 @@ func fixtureDefinitions() []tools.Definition {
 			},
 		},
 		{
+			Name: tools.KBReadToolName, Version: tools.Version,
+			Schema: []byte(`{"type":"object"}`),
+			Validator: func(raw json.RawMessage) (json.RawMessage, error) {
+				v, err := tools.DecodeObject(raw)
+				if err != nil {
+					return nil, err
+				}
+				if err := tools.RejectUnknown(v, "chunk_id", "before", "after"); err != nil {
+					return nil, err
+				}
+				if err := tools.ValidateString(v, "chunk_id"); err != nil {
+					return nil, err
+				}
+				return json.Marshal(v)
+			},
+		},
+		{
 			Name: "handoff_to_owner", Version: tools.Version,
 			Schema: []byte(`{"type":"object"}`), OptIn: true, Orchestration: true,
 			Validator: func(raw json.RawMessage) (json.RawMessage, error) {
