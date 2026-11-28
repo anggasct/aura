@@ -203,7 +203,7 @@ func (a *Adapter) intakeMedia(ctx context.Context, msg *message, envelope *runti
 	}
 	defer media.Discard(file)
 	if err := intake.Verify(file); err != nil {
-		return fault.Wrap(ErrorCodeAttachmentRejected, "attachment is not text", err)
+		return fault.Wrap(ErrorCodeAttachmentRejected, "attachment failed content verification", err)
 	}
 	summary, image, err := a.storeAttachment(call, &item, file, envelope, msg)
 	if err != nil {

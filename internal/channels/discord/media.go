@@ -107,7 +107,7 @@ func (a *Adapter) downloadAttachment(ctx context.Context, attachment *attachment
 	}
 	if err := intake.Verify(tmp); err != nil {
 		media.Discard(tmp)
-		return nil, fault.Wrap(ErrorCodeAttachmentRejected, "attachment is not text", err)
+		return nil, fault.Wrap(ErrorCodeAttachmentRejected, "attachment failed content verification", err)
 	}
 	attachment.ContentType = intake.MediaType
 	return tmp, nil

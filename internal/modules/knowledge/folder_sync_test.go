@@ -260,7 +260,7 @@ func TestFolderSyncRespectsConfinementIgnoreCapsDeletionsAndVouching(t *testing.
 		}
 	})
 
-	t.Run("Rule 10 vouching invariant: synced edits and additions stay untrusted until kb.trust", func(t *testing.T) {
+	t.Run("vouching invariant: synced edits and additions stay untrusted until kb.trust", func(t *testing.T) {
 		if _, err := svc.Trust(ctx, "notes"); err != nil {
 			t.Fatalf("Trust: %v", err)
 		}
@@ -320,7 +320,7 @@ func TestFolderSyncRespectsConfinementIgnoreCapsDeletionsAndVouching(t *testing.
 			t.Fatalf("kb.folder.sync prune: %v", err)
 		}
 
-		if _, found, err := store.GetSource(ctx, "notes", filepath.Join(rootDir, "e-new.md")); err != nil || found {
+		if _, found, err := store.GetSource(ctx, "notes", filepath.Join(canonicalOf(t, rootDir), "e-new.md")); err != nil || found {
 			t.Errorf("removed file still in store: found=%v err=%v", found, err)
 		}
 		manualRec, found, err := store.GetSource(ctx, "notes", manualPath)
@@ -482,6 +482,43 @@ func TestFolderSyncRespectsConfinementIgnoreCapsDeletionsAndVouching(t *testing.
 		}
 		if _, err := svc.SyncFolder(ctx, &deletedFolder); err != nil {
 			t.Fatalf("SyncFolder after concurrent delete = %v, want nil clean abort", err)
+		}
+
+		if os.Geteuid() != 0 {
+			permDir := t.TempDir()
+			subDir := filepath.Join(permDir, "restricted")
+			if err := os.Mkdir(subDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			liveFile := filepath.Join(subDir, "keep.md")
+			if err := os.WriteFile(liveFile, []byte("# Keep\nMust survive temporary unreadable subdir.\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			permFolder, err := svc.AddFolder(ctx, "permcol", permDir, 0, 10)
+			if err != nil {
+				t.Fatalf("AddFolder permcol: %v", err)
+			}
+			if _, err := svc.SyncFolder(ctx, &permFolder); err != nil {
+				t.Fatalf("initial SyncFolder permcol: %v", err)
+			}
+			if err := os.Chmod(subDir, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(subDir, 0o700) })
+
+			res, err := svc.SyncFolder(ctx, &permFolder)
+			if err != nil {
+				t.Fatalf("SyncFolder with unreadable subdir: %v", err)
+			}
+			if res.Failed == 0 || res.Removed != 0 {
+				t.Fatalf("unreadable subdir sync = %+v, want failed>0 and removed=0", res)
+			}
+			if _, found, err := store.GetSource(ctx, "permcol", filepath.Join(permFolder.RootPath, "restricted", "keep.md")); err != nil || !found {
+				t.Fatalf("source under temporarily unreadable subdir was pruned: found=%v err=%v", found, err)
+			}
+			if err := os.Chmod(subDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
 }

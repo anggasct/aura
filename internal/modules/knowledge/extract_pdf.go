@@ -19,6 +19,7 @@ const (
 	maxPDFOutputBytes       = MaxSourceBytes
 	maxPDFHeaderScanBytes   = 1024
 	maxPDFXRefChainSteps    = 64
+	maxPDFPredictorRowBytes = 1 << 20
 	pdfTJWordGapThreshold   = -120.0
 )
 
@@ -291,6 +292,8 @@ type pdfParser struct {
 	trailer           pdfDict
 	objects           map[int]any
 	objStms           map[int]map[int][]byte
+	resolving         map[int]bool
+	loadingObjStm     map[int]bool
 	decompressedBytes int64
 }
 
@@ -303,10 +306,12 @@ func extractPDF(ctx context.Context, data []byte) (string, error) {
 		return "", Errorf(ErrorCodeSourceUnsupported, "PDF header is missing")
 	}
 	parser := &pdfParser{
-		data:    data,
-		xref:    make(map[int]pdfXRefEntry),
-		objects: make(map[int]any),
-		objStms: make(map[int]map[int][]byte),
+		data:          data,
+		xref:          make(map[int]pdfXRefEntry),
+		objects:       make(map[int]any),
+		objStms:       make(map[int]map[int][]byte),
+		resolving:     make(map[int]bool),
+		loadingObjStm: make(map[int]bool),
 	}
 	if err := parser.loadXRefChain(ctx); err != nil {
 		return "", err
@@ -488,7 +493,7 @@ func (p *pdfParser) parseClassicXRef(lex *pdfLexer) (pdfDict, error) {
 			if !ok1 || !ok2 || !ok3 || offTok.kind != pdfTokNumber || !offTok.isI || genTok.kind != pdfTokNumber || !genTok.isI || flagTok.kind != pdfTokWord {
 				return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref entry is malformed")
 			}
-			if first+i > maxPDFObjects*10 {
+			if first > maxPDFObjects*10 || i > maxPDFObjects*10-first {
 				return nil, Errorf(ErrorCodeSourceTooLarge, "PDF object number exceeds limit")
 			}
 			objNum := int(first + i)
@@ -513,7 +518,7 @@ func (p *pdfParser) parseXRefStream(ctx context.Context, offset int) (pdfDict, e
 	if !ok {
 		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref stream is malformed")
 	}
-	decoded, err := p.decodeStream(ctx, &stream)
+	decoded, err := p.decodeStream(ctx, &stream, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -572,6 +577,9 @@ func (p *pdfParser) parseXRefStream(ctx context.Context, offset int) (pdfDict, e
 			f2 := readBigEndianField(decoded[pos:pos+w[2]], 0)
 			pos += w[2]
 
+			if first > maxPDFObjects*10 || i > maxPDFObjects*10-first {
+				return nil, Errorf(ErrorCodeSourceTooLarge, "PDF object number exceeds limit")
+			}
 			objNum := int(first + i)
 			if _, exists := p.xref[objNum]; exists {
 				continue
@@ -637,7 +645,7 @@ func (p *pdfParser) parseIndirectObjectAt(offset int) (any, error) {
 		streamStart++
 	}
 	var raw []byte
-	if length, hasLen := asInt64(dict["Length"]); hasLen && length >= 0 && int64(streamStart)+length <= int64(len(p.data)) {
+	if length, hasLen := asInt64(dict["Length"]); hasLen && length >= 0 && length <= int64(len(p.data)-streamStart) {
 		raw = p.data[streamStart : streamStart+int(length)]
 	} else {
 		endIdx := bytes.Index(p.data[streamStart:], []byte("endstream"))
@@ -746,10 +754,15 @@ func (p *pdfParser) resolve(ctx context.Context, v any, depth int) (any, error) 
 	if cached, ok := p.objects[ref.num]; ok {
 		return cached, nil
 	}
+	if p.resolving[ref.num] {
+		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF indirect object reference cycle")
+	}
 	entry, ok := p.xref[ref.num]
 	if !ok {
 		return pdfNull{}, nil
 	}
+	p.resolving[ref.num] = true
+	defer delete(p.resolving, ref.num)
 	var obj any
 	var err error
 	switch entry.kind {
@@ -810,7 +823,7 @@ func (p *pdfParser) reparseStreamWithLength(offset int, length int64) (pdfStream
 	if start < len(p.data) && p.data[start] == '\n' {
 		start++
 	}
-	if int64(start)+length <= int64(len(p.data)) {
+	if length >= 0 && length <= int64(len(p.data)-start) {
 		stream.raw = p.data[start : start+int(length)]
 	}
 	return stream, nil
@@ -822,6 +835,12 @@ func (p *pdfParser) loadFromObjStm(ctx context.Context, stmNum, targetNum, depth
 	}
 	entries, ok := p.objStms[stmNum]
 	if !ok {
+		if p.loadingObjStm[stmNum] {
+			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF object stream reference cycle")
+		}
+		p.loadingObjStm[stmNum] = true
+		defer delete(p.loadingObjStm, stmNum)
+
 		stmObj, err := p.resolve(ctx, pdfRef{num: stmNum}, depth+1)
 		if err != nil {
 			return nil, err
@@ -830,7 +849,7 @@ func (p *pdfParser) loadFromObjStm(ctx context.Context, stmNum, targetNum, depth
 		if !isStream {
 			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF object stream is malformed")
 		}
-		decoded, err := p.decodeStream(ctx, &stream)
+		decoded, err := p.decodeStream(ctx, &stream, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -851,10 +870,10 @@ func (p *pdfParser) loadFromObjStm(ctx context.Context, stmNum, targetNum, depth
 			if !ok1 || !ok2 || numTok.kind != pdfTokNumber || !numTok.isI || offTok.kind != pdfTokNumber || !offTok.isI {
 				return nil, Errorf(ErrorCodeSourceUnsupported, "PDF object stream index is malformed")
 			}
-			absOff := first + offTok.i64
-			if absOff < first || absOff > int64(len(decoded)) {
+			if offTok.i64 < 0 || offTok.i64 > int64(len(decoded))-first {
 				return nil, Errorf(ErrorCodeSourceUnsupported, "PDF object stream offset is out of range")
 			}
+			absOff := first + offTok.i64
 			slots = append(slots, stmSlot{num: int(numTok.i64), off: int(absOff)})
 		}
 		entries = make(map[int][]byte, len(slots))
@@ -875,11 +894,14 @@ func (p *pdfParser) loadFromObjStm(ctx context.Context, stmNum, targetNum, depth
 	return parsePDFValue(lex, depth+1)
 }
 
-func (p *pdfParser) decodeStream(ctx context.Context, stream *pdfStream) ([]byte, error) {
+func (p *pdfParser) decodeStream(ctx context.Context, stream *pdfStream, depth int) ([]byte, error) {
+	if depth > maxPDFRecursion {
+		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF stream recursion exceeds limit")
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	filterName, err := p.resolveFilterName(ctx, stream.dict["Filter"])
+	filterName, err := p.resolveFilterName(ctx, stream.dict["Filter"], depth+1)
 	if err != nil {
 		return nil, err
 	}
@@ -914,7 +936,7 @@ func (p *pdfParser) decodeStream(ctx context.Context, stream *pdfStream) ([]byte
 		return nil, Errorf(ErrorCodeSourceUnsupported, "unsupported PDF stream filter")
 	}
 
-	parms, hasParms, err := p.resolveDecodeParms(ctx, stream.dict["DecodeParms"])
+	parms, hasParms, err := p.resolveDecodeParms(ctx, stream.dict["DecodeParms"], depth+1)
 	if err != nil {
 		return nil, err
 	}
@@ -927,11 +949,11 @@ func (p *pdfParser) decodeStream(ctx context.Context, stream *pdfStream) ([]byte
 	return decoded, nil
 }
 
-func (p *pdfParser) resolveFilterName(ctx context.Context, raw any) (string, error) {
+func (p *pdfParser) resolveFilterName(ctx context.Context, raw any, depth int) (string, error) {
 	if raw == nil {
 		return "", nil
 	}
-	resolved, err := p.resolve(ctx, raw, 0)
+	resolved, err := p.resolve(ctx, raw, depth+1)
 	if err != nil {
 		return "", err
 	}
@@ -947,7 +969,7 @@ func (p *pdfParser) resolveFilterName(ctx context.Context, raw any) (string, err
 		if len(v) > 1 {
 			return "", Errorf(ErrorCodeSourceUnsupported, "unsupported PDF multi-filter stream")
 		}
-		first, err := p.resolve(ctx, v[0], 0)
+		first, err := p.resolve(ctx, v[0], depth+1)
 		if err != nil {
 			return "", err
 		}
@@ -960,11 +982,11 @@ func (p *pdfParser) resolveFilterName(ctx context.Context, raw any) (string, err
 	return "", Errorf(ErrorCodeSourceUnsupported, "invalid PDF filter entry")
 }
 
-func (p *pdfParser) resolveDecodeParms(ctx context.Context, raw any) (pdfDict, bool, error) {
+func (p *pdfParser) resolveDecodeParms(ctx context.Context, raw any, depth int) (pdfDict, bool, error) {
 	if raw == nil {
 		return nil, false, nil
 	}
-	resolved, err := p.resolve(ctx, raw, 0)
+	resolved, err := p.resolve(ctx, raw, depth+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -977,7 +999,7 @@ func (p *pdfParser) resolveDecodeParms(ctx context.Context, raw any) (pdfDict, b
 		if len(v) == 0 {
 			return nil, false, nil
 		}
-		first, err := p.resolve(ctx, v[0], 0)
+		first, err := p.resolve(ctx, v[0], depth+1)
 		if err != nil {
 			return nil, false, err
 		}
@@ -1010,8 +1032,11 @@ func applyPDFPredictor(data []byte, parms pdfDict, maxBytes int64) ([]byte, erro
 	}
 	rowBytes := int((columns*colors*bpc + 7) / 8)
 	bpp := int((colors*bpc + 7) / 8)
-	if rowBytes <= 0 || bpp <= 0 {
+	if rowBytes <= 0 || bpp <= 0 || rowBytes > maxPDFPredictorRowBytes || int64(rowBytes) > maxBytes {
 		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF predictor row width is invalid")
+	}
+	if len(data) == 0 {
+		return data, nil
 	}
 
 	if predictor == 2 {
@@ -1188,7 +1213,7 @@ func (p *pdfParser) extractPageText(ctx context.Context, page *pdfPageNode) (str
 	if !hasContents {
 		return "", nil
 	}
-	streamBytes, err := p.readPageContents(ctx, contentsVal)
+	streamBytes, err := p.readPageContents(ctx, contentsVal, 0)
 	if err != nil {
 		return "", err
 	}
@@ -1203,21 +1228,21 @@ func (p *pdfParser) extractPageText(ctx context.Context, page *pdfPageNode) (str
 	return out.String(), nil
 }
 
-func (p *pdfParser) readPageContents(ctx context.Context, contentsVal any) ([]byte, error) {
-	resolved, err := p.resolve(ctx, contentsVal, 0)
+func (p *pdfParser) readPageContents(ctx context.Context, contentsVal any, depth int) ([]byte, error) {
+	resolved, err := p.resolve(ctx, contentsVal, depth+1)
 	if err != nil {
 		return nil, err
 	}
 	switch v := resolved.(type) {
 	case pdfStream:
-		return p.decodeStream(ctx, &v)
+		return p.decodeStream(ctx, &v, depth+1)
 	case pdfArray:
 		var combined bytes.Buffer
 		for _, elem := range v {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			obj, err := p.resolve(ctx, elem, 0)
+			obj, err := p.resolve(ctx, elem, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -1225,7 +1250,7 @@ func (p *pdfParser) readPageContents(ctx context.Context, contentsVal any) ([]by
 			if !ok {
 				continue
 			}
-			decoded, err := p.decodeStream(ctx, &stream)
+			decoded, err := p.decodeStream(ctx, &stream, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -1242,7 +1267,7 @@ func (p *pdfParser) readPageContents(ctx context.Context, contentsVal any) ([]by
 	return nil, nil
 }
 
-func (p *pdfParser) loadFonts(ctx context.Context, resources pdfDict) (map[string]*pdfFont, error) {
+func (p *pdfParser) loadFonts(ctx context.Context, resources pdfDict, depth int) (map[string]*pdfFont, error) {
 	fonts := make(map[string]*pdfFont)
 	if resources == nil {
 		return fonts, nil
@@ -1251,7 +1276,7 @@ func (p *pdfParser) loadFonts(ctx context.Context, resources pdfDict) (map[strin
 	if !ok {
 		return fonts, nil
 	}
-	resolved, err := p.resolve(ctx, rawFontDict, 0)
+	resolved, err := p.resolve(ctx, rawFontDict, depth+1)
 	if err != nil {
 		return nil, err
 	}
@@ -1260,7 +1285,7 @@ func (p *pdfParser) loadFonts(ctx context.Context, resources pdfDict) (map[strin
 		return fonts, nil
 	}
 	for name, val := range fontDict {
-		f, err := p.loadFont(ctx, val)
+		f, err := p.loadFont(ctx, val, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -1269,9 +1294,9 @@ func (p *pdfParser) loadFonts(ctx context.Context, resources pdfDict) (map[strin
 	return fonts, nil
 }
 
-func (p *pdfParser) loadFont(ctx context.Context, raw any) (*pdfFont, error) {
+func (p *pdfParser) loadFont(ctx context.Context, raw any, depth int) (*pdfFont, error) {
 	font := defaultPDFFont()
-	resolved, err := p.resolve(ctx, raw, 0)
+	resolved, err := p.resolve(ctx, raw, depth+1)
 	if err != nil {
 		return nil, err
 	}
@@ -1280,20 +1305,26 @@ func (p *pdfParser) loadFont(ctx context.Context, raw any) (*pdfFont, error) {
 		return font, nil
 	}
 	if rawTU, ok := dict["ToUnicode"]; ok {
-		tuObj, err := p.resolve(ctx, rawTU, 0)
+		tuObj, err := p.resolve(ctx, rawTU, depth+1)
 		if err != nil {
 			return nil, err
 		}
 		if stream, ok := tuObj.(pdfStream); ok {
-			decoded, err := p.decodeStream(ctx, &stream)
+			decoded, err := p.decodeStream(ctx, &stream, depth+1)
 			if err != nil {
 				return nil, err
 			}
-			font.cmap = parseToUnicodeCMap(decoded)
+			cmap, hasCMap, err := parseToUnicodeCMap(ctx, decoded)
+			if err != nil {
+				return nil, err
+			}
+			if hasCMap {
+				font.cmap = cmap
+			}
 		}
 	}
 	if rawEnc, ok := dict["Encoding"]; ok {
-		encObj, err := p.resolve(ctx, rawEnc, 0)
+		encObj, err := p.resolve(ctx, rawEnc, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -1305,7 +1336,7 @@ func (p *pdfParser) loadFont(ctx context.Context, raw any) (*pdfFont, error) {
 				font.encoding = pdfEncodingTable(string(base))
 			}
 			if diffsObj, ok := enc["Differences"]; ok {
-				resolvedDiffs, err := p.resolve(ctx, diffsObj, 0)
+				resolvedDiffs, err := p.resolve(ctx, diffsObj, depth+1)
 				if err == nil {
 					if diffs, ok := resolvedDiffs.(pdfArray); ok {
 						code := 0
@@ -1342,7 +1373,7 @@ func (p *pdfParser) interpretContentStream(ctx context.Context, content []byte, 
 	if depth > maxPDFRecursion {
 		return Errorf(ErrorCodeSourceUnsupported, "PDF form recursion exceeds limit")
 	}
-	fonts, err := p.loadFonts(ctx, resources)
+	fonts, err := p.loadFonts(ctx, resources, depth+1)
 	if err != nil {
 		return err
 	}
@@ -1438,7 +1469,7 @@ func (p *pdfParser) execContentOp(ctx context.Context, op string, operands []any
 	case "Tj":
 		if len(operands) >= 1 {
 			if s, ok := operands[len(operands)-1].(pdfString); ok {
-				emitPDFText(out, state, state.font.decode(s))
+				return emitPDFRaw(out, state, s)
 			}
 		}
 	case "'":
@@ -1448,7 +1479,7 @@ func (p *pdfParser) execContentOp(ctx context.Context, op string, operands []any
 		}
 		if len(operands) >= 1 {
 			if s, ok := operands[len(operands)-1].(pdfString); ok {
-				emitPDFText(out, state, state.font.decode(s))
+				return emitPDFRaw(out, state, s)
 			}
 		}
 	case `"`:
@@ -1458,7 +1489,7 @@ func (p *pdfParser) execContentOp(ctx context.Context, op string, operands []any
 		}
 		if len(operands) >= 3 {
 			if s, ok := operands[len(operands)-1].(pdfString); ok {
-				emitPDFText(out, state, state.font.decode(s))
+				return emitPDFRaw(out, state, s)
 			}
 		}
 	case "TJ":
@@ -1467,7 +1498,9 @@ func (p *pdfParser) execContentOp(ctx context.Context, op string, operands []any
 				for _, elem := range arr {
 					switch item := elem.(type) {
 					case pdfString:
-						emitPDFText(out, state, state.font.decode(item))
+						if err := emitPDFRaw(out, state, item); err != nil {
+							return err
+						}
 					case pdfInt:
 						if float64(item) < pdfTJWordGapThreshold && state.lineHas {
 							out.WriteByte(' ')
@@ -1490,12 +1523,15 @@ func (p *pdfParser) execContentOp(ctx context.Context, op string, operands []any
 	return nil
 }
 
-func emitPDFText(out *strings.Builder, state *pdfTextState, text string) {
-	if text == "" {
-		return
+func emitPDFRaw(out *strings.Builder, state *pdfTextState, raw []byte) error {
+	wrote, err := state.font.decodeInto(raw, out, maxPDFOutputBytes)
+	if err != nil {
+		return err
 	}
-	out.WriteString(text)
-	state.lineHas = true
+	if wrote {
+		state.lineHas = true
+	}
+	return nil
 }
 
 func (p *pdfParser) execFormXObject(ctx context.Context, name string, resources pdfDict, out *strings.Builder, visitedForms map[int]bool, depth int) error {
@@ -1541,7 +1577,7 @@ func (p *pdfParser) execFormXObject(ctx context.Context, name string, resources 
 		visitedForms[refNum] = true
 		defer delete(visitedForms, refNum)
 	}
-	decoded, err := p.decodeStream(ctx, &stream)
+	decoded, err := p.decodeStream(ctx, &stream, depth+1)
 	if err != nil {
 		return err
 	}

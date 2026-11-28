@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"strings"
@@ -9,10 +10,17 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	maxPDFCMapEntries     = 65536
+	maxPDFCMapTargetBytes = 64
+	maxPDFCMapRangeSpan   = 4096
+)
+
 type pdfCMap struct {
-	single map[uint32]string
-	two    map[uint32]string
-	hasTwo bool
+	single  map[uint64]string
+	two     map[uint64]string
+	hasTwo  bool
+	entries int
 }
 
 type pdfFont struct {
@@ -133,32 +141,43 @@ func defaultPDFFont() *pdfFont {
 	return &pdfFont{encoding: pdfEncodingTable("WinAnsiEncoding")}
 }
 
-func (f *pdfFont) decode(raw []byte) string {
+func (f *pdfFont) decodeInto(raw []byte, out *strings.Builder, maxOut int) (bool, error) {
 	if len(raw) == 0 {
-		return ""
+		return false, nil
 	}
+	startLen := out.Len()
 	if len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
-		return decodeUTF16BE(raw[2:])
+		if err := decodeUTF16BEInto(raw[2:], out, maxOut); err != nil {
+			return false, err
+		}
+		return out.Len() > startLen, nil
 	}
 	if bytes.HasPrefix(raw, utf8BOM) && utf8.Valid(raw[len(utf8BOM):]) {
-		return string(raw[len(utf8BOM):])
+		body := raw[len(utf8BOM):]
+		if len(body) > maxOut-out.Len() {
+			return false, Errorf(ErrorCodeSourceTooLarge, "extracted PDF exceeds %d bytes", maxOut)
+		}
+		out.Write(body)
+		return out.Len() > startLen, nil
 	}
 	if f != nil && f.cmap != nil {
-		return f.cmap.decode(raw)
+		return f.cmap.decodeInto(raw, out, maxOut)
 	}
 	enc := &pdfFont{encoding: pdfEncodingTable("WinAnsiEncoding")}
 	if f != nil {
 		enc = f
 	}
-	var out strings.Builder
-	out.Grow(len(raw))
 	for _, b := range raw {
 		r := enc.encoding[b]
-		if r != 0 {
-			out.WriteRune(r)
+		if r == 0 {
+			continue
 		}
+		if utf8.RuneLen(r) > maxOut-out.Len() {
+			return false, Errorf(ErrorCodeSourceTooLarge, "extracted PDF exceeds %d bytes", maxOut)
+		}
+		out.WriteRune(r)
 	}
-	return out.String()
+	return out.Len() > startLen, nil
 }
 
 func decodeUTF16BE(data []byte) string {
@@ -173,32 +192,70 @@ func decodeUTF16BE(data []byte) string {
 	return string(utf16.Decode(units))
 }
 
-func (c *pdfCMap) decode(raw []byte) string {
-	var out strings.Builder
-	out.Grow(len(raw))
+func decodeUTF16BEInto(data []byte, out *strings.Builder, maxOut int) error {
+	pairs := len(data) / 2
+	if pairs == 0 {
+		return nil
+	}
+	for i := 0; i < pairs; i++ {
+		u1 := binary.BigEndian.Uint16(data[2*i : 2*i+2])
+		var r rune
+		if utf16.IsSurrogate(rune(u1)) && i+1 < pairs {
+			u2 := binary.BigEndian.Uint16(data[2*(i+1) : 2*(i+1)+2])
+			r = utf16.DecodeRune(rune(u1), rune(u2))
+			if r != utf8.RuneError {
+				i++
+			}
+		} else {
+			r = rune(u1)
+		}
+		if utf8.RuneLen(r) > maxOut-out.Len() {
+			return Errorf(ErrorCodeSourceTooLarge, "extracted PDF exceeds %d bytes", maxOut)
+		}
+		out.WriteRune(r)
+	}
+	return nil
+}
+
+func (c *pdfCMap) decodeInto(raw []byte, out *strings.Builder, maxOut int) (bool, error) {
+	startLen := out.Len()
 	for i := 0; i < len(raw); {
 		if c.hasTwo && i+1 < len(raw) {
-			code2 := uint32(raw[i])<<8 | uint32(raw[i+1])
+			code2 := uint64(raw[i])<<8 | uint64(raw[i+1])
 			if mapped, ok := c.two[code2]; ok {
+				if len(mapped) > maxOut-out.Len() {
+					return false, Errorf(ErrorCodeSourceTooLarge, "extracted PDF exceeds %d bytes", maxOut)
+				}
 				out.WriteString(mapped)
 				i += 2
 				continue
 			}
 		}
-		if mapped, ok := c.single[uint32(raw[i])]; ok {
+		if mapped, ok := c.single[uint64(raw[i])]; ok {
+			if len(mapped) > maxOut-out.Len() {
+				return false, Errorf(ErrorCodeSourceTooLarge, "extracted PDF exceeds %d bytes", maxOut)
+			}
 			out.WriteString(mapped)
 			i++
 			continue
 		}
 		if c.hasTwo && i+1 < len(raw) {
-			out.WriteRune(rune(uint16(raw[i])<<8 | uint16(raw[i+1])))
+			r := rune(uint16(raw[i])<<8 | uint16(raw[i+1]))
+			if utf8.RuneLen(r) > maxOut-out.Len() {
+				return false, Errorf(ErrorCodeSourceTooLarge, "extracted PDF exceeds %d bytes", maxOut)
+			}
+			out.WriteRune(r)
 			i += 2
 			continue
 		}
-		out.WriteRune(winAnsiHighOrASCII(raw[i]))
+		r := winAnsiHighOrASCII(raw[i])
+		if utf8.RuneLen(r) > maxOut-out.Len() {
+			return false, Errorf(ErrorCodeSourceTooLarge, "extracted PDF exceeds %d bytes", maxOut)
+		}
+		out.WriteRune(r)
 		i++
 	}
-	return out.String()
+	return out.Len() > startLen, nil
 }
 
 func winAnsiHighOrASCII(b byte) rune {
@@ -208,13 +265,20 @@ func winAnsiHighOrASCII(b byte) rune {
 	return winAnsiHigh[b-128]
 }
 
-func parseToUnicodeCMap(data []byte) *pdfCMap {
+func parseToUnicodeCMap(ctx context.Context, data []byte) (*pdfCMap, bool, error) {
 	cmap := &pdfCMap{
-		single: make(map[uint32]string),
-		two:    make(map[uint32]string),
+		single: make(map[uint64]string),
+		two:    make(map[uint64]string),
 	}
 	lex := &pdfLexer{data: data}
+	tokens := 0
 	for {
+		tokens++
+		if tokens%512 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
+		}
 		tok, ok := lex.next()
 		if !ok {
 			break
@@ -224,78 +288,126 @@ func parseToUnicodeCMap(data []byte) *pdfCMap {
 		}
 		switch tok.str {
 		case "beginbfchar":
-			parseCMapBFChar(lex, cmap)
+			if err := parseCMapBFChar(ctx, lex, cmap); err != nil {
+				return nil, false, err
+			}
 		case "beginbfrange":
-			parseCMapBFRange(lex, cmap)
+			if err := parseCMapBFRange(ctx, lex, cmap); err != nil {
+				return nil, false, err
+			}
 		}
 	}
 	if len(cmap.single) == 0 && len(cmap.two) == 0 {
-		return nil
+		return nil, false, nil
 	}
-	return cmap
+	return cmap, true, nil
 }
 
-func parseCMapBFChar(lex *pdfLexer, cmap *pdfCMap) {
+func parseCMapBFChar(ctx context.Context, lex *pdfLexer, cmap *pdfCMap) error {
+	steps := 0
 	for {
+		steps++
+		if steps%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
 		src, ok := lex.next()
 		if !ok || (src.kind == pdfTokWord && src.str == "endbfchar") {
-			return
+			return nil
 		}
 		if src.kind != pdfTokHex {
 			continue
 		}
 		dst, ok := lex.next()
 		if !ok || (dst.kind == pdfTokWord && dst.str == "endbfchar") {
-			return
+			return nil
 		}
 		if dst.kind != pdfTokHex {
 			continue
 		}
-		cmap.put(src.raw, decodeCMapTarget(dst.raw))
+		target, err := decodeCMapTarget(dst.raw)
+		if err != nil {
+			return err
+		}
+		if err := cmap.put(src.raw, target); err != nil {
+			return err
+		}
 	}
 }
 
-func parseCMapBFRange(lex *pdfLexer, cmap *pdfCMap) {
-	const maxRangeSpan = 4096
+func parseCMapBFRange(ctx context.Context, lex *pdfLexer, cmap *pdfCMap) error {
+	steps := 0
 	for {
+		steps++
+		if steps%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
 		lo, ok := lex.next()
 		if !ok || (lo.kind == pdfTokWord && lo.str == "endbfrange") {
-			return
+			return nil
 		}
 		if lo.kind != pdfTokHex {
 			continue
 		}
 		hi, ok := lex.next()
 		if !ok || (hi.kind == pdfTokWord && hi.str == "endbfrange") {
-			return
+			return nil
 		}
 		if hi.kind != pdfTokHex {
 			continue
 		}
 		loVal, okLo := hexBytesToUint32(lo.raw)
 		hiVal, okHi := hexBytesToUint32(hi.raw)
-		if !okLo || !okHi || hiVal < loVal || hiVal-loVal > maxRangeSpan {
+		if !okLo || !okHi || hiVal < loVal || hiVal-loVal > maxPDFCMapRangeSpan {
 			continue
 		}
 		dst, ok := lex.next()
 		if !ok || (dst.kind == pdfTokWord && dst.str == "endbfrange") {
-			return
+			return nil
 		}
 		switch dst.kind {
 		case pdfTokHex:
+			if len(dst.raw) > maxPDFCMapTargetBytes*2 {
+				return Errorf(ErrorCodeSourceTooLarge, "PDF ToUnicode CMap target exceeds limit")
+			}
 			base := append([]byte(nil), dst.raw...)
-			for code := loVal; code <= hiVal; code++ {
-				cmap.putCode(code, len(lo.raw), decodeCMapTarget(base))
+			for code := uint64(loVal); code <= uint64(hiVal); code++ {
+				if (code-uint64(loVal))%256 == 0 {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+				}
+				target, err := decodeCMapTarget(base)
+				if err != nil {
+					return err
+				}
+				if err := cmap.putCode(code, len(lo.raw), target); err != nil {
+					return err
+				}
 				incrementBigEndian(base)
 			}
 		case pdfTokArrayStart:
-			for code := loVal; code <= hiVal; code++ {
+			for code := uint64(loVal); code <= uint64(hiVal); code++ {
+				if (code-uint64(loVal))%256 == 0 {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+				}
 				elem, ok := lex.next()
 				if !ok || elem.kind == pdfTokArrayEnd {
 					break
 				}
 				if elem.kind == pdfTokHex {
-					cmap.putCode(code, len(lo.raw), decodeCMapTarget(elem.raw))
+					target, err := decodeCMapTarget(elem.raw)
+					if err != nil {
+						return err
+					}
+					if err := cmap.putCode(code, len(lo.raw), target); err != nil {
+						return err
+					}
 				}
 			}
 		default:
@@ -303,21 +415,37 @@ func parseCMapBFRange(lex *pdfLexer, cmap *pdfCMap) {
 	}
 }
 
-func (c *pdfCMap) put(src []byte, dst string) {
+func (c *pdfCMap) put(src []byte, dst string) error {
 	code, ok := hexBytesToUint32(src)
 	if !ok {
-		return
+		return nil
 	}
-	c.putCode(code, len(src), dst)
+	return c.putCode(uint64(code), len(src), dst)
 }
 
-func (c *pdfCMap) putCode(code uint32, width int, dst string) {
+func (c *pdfCMap) putCode(code uint64, width int, dst string) error {
+	if len(dst) > maxPDFCMapTargetBytes {
+		return Errorf(ErrorCodeSourceTooLarge, "PDF ToUnicode CMap target exceeds limit")
+	}
 	if width >= 2 {
+		if _, exists := c.two[code]; !exists {
+			if c.entries >= maxPDFCMapEntries {
+				return Errorf(ErrorCodeSourceTooLarge, "PDF ToUnicode CMap exceeds entry limit")
+			}
+			c.entries++
+		}
 		c.two[code] = dst
 		c.hasTwo = true
-		return
+		return nil
+	}
+	if _, exists := c.single[code]; !exists {
+		if c.entries >= maxPDFCMapEntries {
+			return Errorf(ErrorCodeSourceTooLarge, "PDF ToUnicode CMap exceeds entry limit")
+		}
+		c.entries++
 	}
 	c.single[code] = dst
+	return nil
 }
 
 func hexBytesToUint32(raw []byte) (uint32, bool) {
@@ -331,19 +459,28 @@ func hexBytesToUint32(raw []byte) (uint32, bool) {
 	return v, true
 }
 
-func decodeCMapTarget(raw []byte) string {
+func decodeCMapTarget(raw []byte) (string, error) {
+	if len(raw) > maxPDFCMapTargetBytes*2 {
+		return "", Errorf(ErrorCodeSourceTooLarge, "PDF ToUnicode CMap target exceeds limit")
+	}
 	if len(raw) == 0 {
-		return ""
+		return "", nil
 	}
 	if len(raw) == 1 {
-		return string(rune(raw[0]))
+		return string(rune(raw[0])), nil
 	}
+	var decoded string
 	if len(raw)%2 == 1 {
 		padded := make([]byte, len(raw)+1)
 		copy(padded[1:], raw)
-		return decodeUTF16BE(padded)
+		decoded = decodeUTF16BE(padded)
+	} else {
+		decoded = decodeUTF16BE(raw)
 	}
-	return decodeUTF16BE(raw)
+	if len(decoded) > maxPDFCMapTargetBytes {
+		return "", Errorf(ErrorCodeSourceTooLarge, "PDF ToUnicode CMap target exceeds limit")
+	}
+	return decoded, nil
 }
 
 func incrementBigEndian(b []byte) {

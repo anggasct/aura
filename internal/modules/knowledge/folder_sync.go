@@ -227,7 +227,7 @@ func (s *Service) SyncFolder(ctx context.Context, folder *FolderRecord) (FolderS
 		return result, nil
 	}
 
-	if err := s.pruneMissingFolderSources(ctx, folder, root, state.seenURIs, result.Truncated, &result); err != nil {
+	if err := s.pruneMissingFolderSources(ctx, folder, root, state.seenURIs, result.Truncated || state.walkIncomplete, &result); err != nil {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
@@ -242,15 +242,16 @@ func (s *Service) SyncFolder(ctx context.Context, folder *FolderRecord) (FolderS
 }
 
 type folderWalkState struct {
-	service       *Service
-	folder        *FolderRecord
-	root          *os.Root
-	maxFiles      int
-	seenEntries   int
-	supportedSeen int
-	seenURIs      map[string]bool
-	result        *FolderSyncResult
-	folderDeleted bool
+	service        *Service
+	folder         *FolderRecord
+	root           *os.Root
+	maxFiles       int
+	seenEntries    int
+	supportedSeen  int
+	seenURIs       map[string]bool
+	result         *FolderSyncResult
+	folderDeleted  bool
+	walkIncomplete bool
 }
 
 func (w *folderWalkState) walkDir(ctx context.Context, relDir string, depth int) error {
@@ -265,6 +266,7 @@ func (w *folderWalkState) walkDir(ctx context.Context, relDir string, depth int)
 		if relDir == "." {
 			return Errorf(ErrorCodeFolderInvalid, "folder root could not be read")
 		}
+		w.walkIncomplete = true
 		w.recordFileError(ErrorCodeFetchFailed)
 		return nil
 	}
@@ -274,6 +276,7 @@ func (w *folderWalkState) walkDir(ctx context.Context, relDir string, depth int)
 		if relDir == "." {
 			return Errorf(ErrorCodeFolderInvalid, "folder root could not be read")
 		}
+		w.walkIncomplete = true
 		w.recordFileError(ErrorCodeFetchFailed)
 		return nil
 	}

@@ -149,6 +149,66 @@ func TestExtractPDFDOCXAndCSVProducesStructuredMarkdownWithBounds(t *testing.T) 
 				want: ErrorCodeSourceTooLarge,
 			},
 			{
+				name: "PDF hostile max int64 Length",
+				run:  func() error { _, err := extractPDF(ctx, buildMaxInt64LengthPDF(t)); return err },
+				want: ErrorCodeSourceUnsupported,
+			},
+			{
+				name: "PDF cyclic ObjStm Filter reference",
+				run:  func() error { _, err := extractPDF(ctx, buildCyclicObjStmFilterPDF(t)); return err },
+				want: ErrorCodeSourceUnsupported,
+			},
+			{
+				name: "PDF CMap bfrange uint32 wraparound terminates cleanly",
+				run: func() error {
+					cmap, ok, err := parseToUnicodeCMap(ctx, []byte("beginbfrange <FFFFF000> <FFFFFFFF> <0041> endbfrange"))
+					if err != nil {
+						return err
+					}
+					if !ok || cmap == nil {
+						return Errorf(ErrorCodeSourceUnsupported, "empty cmap")
+					}
+					return Errorf(ErrorCodeSourceUnsupported, "bounded ok")
+				},
+				want: ErrorCodeSourceUnsupported,
+			},
+			{
+				name: "PDF CMap entry cap exceeded",
+				run: func() error {
+					var b strings.Builder
+					b.WriteString("beginbfrange\n")
+					for base := 0; base < maxPDFCMapEntries+maxPDFCMapRangeSpan; base += maxPDFCMapRangeSpan {
+						fmt.Fprintf(&b, "<%06X> <%06X> <0041>\n", base, base+maxPDFCMapRangeSpan-1)
+					}
+					b.WriteString("endbfrange\n")
+					_, _, err := parseToUnicodeCMap(ctx, []byte(b.String()))
+					return err
+				},
+				want: ErrorCodeSourceTooLarge,
+			},
+			{
+				name: "PDF CMap decode amplification bounded by maxPDFOutputBytes",
+				run: func() error {
+					cmap, _, err := parseToUnicodeCMap(ctx, []byte("beginbfchar <01> <"+strings.Repeat("0041", 32)+"> endbfchar"))
+					if err != nil {
+						return err
+					}
+					font := &pdfFont{cmap: cmap}
+					var out strings.Builder
+					_, err = font.decodeInto(bytes.Repeat([]byte{0x01}, (maxPDFOutputBytes/32)+16), &out, maxPDFOutputBytes)
+					return err
+				},
+				want: ErrorCodeSourceTooLarge,
+			},
+			{
+				name: "PDF empty-stream PNG predictor with excessive row width rejected without huge allocation",
+				run: func() error {
+					_, err := applyPDFPredictor(nil, pdfDict{"Predictor": pdfInt(12), "Columns": pdfInt(1 << 20), "Colors": pdfInt(16), "BitsPerComponent": pdfInt(16)}, maxPDFDecompressedBytes)
+					return err
+				},
+				want: ErrorCodeSourceUnsupported,
+			},
+			{
 				name: "zip-bomb DOCX over 16 MiB expanded",
 				run:  func() error { _, err := extractDOCX(ctx, buildZipBombDOCX(t)); return err },
 				want: ErrorCodeSourceTooLarge,
@@ -588,4 +648,55 @@ func buildEncryptedZipDOCX(t *testing.T) []byte {
 		"EncryptedPackage": []byte("cipher"),
 		"EncryptionInfo":   []byte("info"),
 	})
+}
+
+func buildMaxInt64LengthPDF(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	offsets := make([]int, 5)
+	addObj := func(num int, body string) {
+		offsets[num] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+	addObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	addObj(2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>")
+	addObj(3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+	addObj(4, "<< /Length 9223372036854775807 >>\nstream\nBT (x) Tj ET\n")
+	xrefOff := buf.Len()
+	buf.WriteString("xref\n0 5\n0000000000 65535 f \n")
+	for i := 1; i <= 4; i++ {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", offsets[i])
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xrefOff)
+	return buf.Bytes()
+}
+
+func buildCyclicObjStmFilterPDF(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.5\n")
+	offsets := map[int]int{}
+	offsets[2] = buf.Len()
+	buf.WriteString("2 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter 1 0 R /Length 4 >>\nstream\n1 0 \nendstream\nendobj\n")
+
+	xrefOff := buf.Len()
+	offsets[3] = xrefOff
+	var rawXRef bytes.Buffer
+	writeEntry := func(typ byte, f1 uint32, f2 uint16) {
+		var row [7]byte
+		row[0] = typ
+		binary.BigEndian.PutUint32(row[1:5], f1)
+		binary.BigEndian.PutUint16(row[5:7], f2)
+		rawXRef.Write(row[:])
+	}
+	writeEntry(0, 0, 65535)
+	writeEntry(2, 2, 0)
+	writeEntry(1, uint32(offsets[2]), 0)
+	writeEntry(1, uint32(offsets[3]), 0)
+	fmt.Fprintf(&buf, "3 0 obj\n<< /Type /XRef /Size 4 /W [1 4 2] /Root 1 0 R /Length %d >>\nstream\n", rawXRef.Len())
+	buf.Write(rawXRef.Bytes())
+	buf.WriteString("\nendstream\nendobj\n")
+	fmt.Fprintf(&buf, "startxref\n%d\n%%%%EOF\n", xrefOff)
+	return buf.Bytes()
 }
