@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/anggasct/aura/internal/platform/egress"
+	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 func refuseRedirect(_ *http.Request, _ []*http.Request) error {
@@ -19,7 +20,7 @@ func newRemoteClient(resolver egress.Resolver) *http.Client {
 func newLoopbackClient(endpoint egress.ServiceEndpoint) (*http.Client, error) {
 	client, err := egress.NewLoopbackClient(endpoint.Authority())
 	if err != nil {
-		return nil, Errorf(ErrorCodeConfigInvalid, "%v", err)
+		return nil, fault.Wrap(ErrorCodeConfigInvalid, err.Error(), err)
 	}
 	client.CheckRedirect = refuseRedirect
 	return client, nil

@@ -226,30 +226,60 @@ func TestRerankClientValidatesRequestsResponsesAndEgress(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects nil client nil context and pre-canceled context without sending", func(t *testing.T) {
+		var nilClient *Client
+		if _, err := nilClient.Rerank(t.Context(), "q", []string{"d"}, 1); !fault.HasCode(err, ErrorCodeConfigInvalid) {
+			t.Fatalf("nil client err = %v, want %s", err, ErrorCodeConfigInvalid)
+		}
+		server, calls := rerankServer(t, respondJSON(`{"results":[{"index":0,"relevance_score":0.9}]}`))
+		client, err := New(&Config{BaseURL: server.URL, Model: "m"}, "", nil)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		var nilCtx context.Context
+		if _, err := client.Rerank(nilCtx, "q", []string{"d"}, 1); !fault.HasCode(err, ErrorCodeRequestInvalid) {
+			t.Fatalf("nil ctx err = %v, want %s", err, ErrorCodeRequestInvalid)
+		}
+		canceledCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := client.Rerank(canceledCtx, "q", []string{"d"}, 1); !fault.HasCode(err, ErrorCodeRequestFailed) {
+			t.Fatalf("canceled ctx err = %v, want %s", err, ErrorCodeRequestFailed)
+		}
+		if calls.Load() != 0 {
+			t.Fatalf("provider calls = %d, want 0", calls.Load())
+		}
+	})
+
 	t.Run("rejects malformed empty oversized trailing duplicate out of range and non finite responses", func(t *testing.T) {
 		cases := map[string]struct {
 			style string
 			body  string
 		}{
-			"empty body":           {style: APIStyleCohere, body: ``},
-			"empty object":         {style: APIStyleCohere, body: `{}`},
-			"empty cohere results": {style: APIStyleCohere, body: `{"results":[]}`},
-			"empty voyage data":    {style: APIStyleVoyage, body: `{"data":[]}`},
-			"empty tei array":      {style: APIStyleTEI, body: `[]`},
-			"trailing object":      {style: APIStyleCohere, body: `{"results":[{"index":0,"relevance_score":0.9}]} {}`},
-			"trailing number":      {style: APIStyleTEI, body: `[{"index":0,"score":0.9}] 123`},
-			"oversized body":       {style: APIStyleCohere, body: `{"results":[{"index":0,"relevance_score":0.9}],"pad":"` + strings.Repeat("a", maxResponseBytes+1) + `"}`},
-			"negative index":       {style: APIStyleCohere, body: `{"results":[{"index":-1,"relevance_score":0.9}]}`},
-			"out of range index":   {style: APIStyleCohere, body: `{"results":[{"index":2,"relevance_score":0.9}]}`},
-			"missing index":        {style: APIStyleCohere, body: `{"results":[{"relevance_score":0.9}]}`},
-			"null index":           {style: APIStyleVoyage, body: `{"data":[{"index":null,"relevance_score":0.9}]}`},
-			"duplicate index":      {style: APIStyleCohere, body: `{"results":[{"index":0,"relevance_score":0.9},{"index":0,"relevance_score":0.5}]}`},
-			"duplicate tei index":  {style: APIStyleTEI, body: `[{"index":1,"score":0.8},{"index":1,"score":0.4}]`},
-			"missing score":        {style: APIStyleCohere, body: `{"results":[{"index":0}]}`},
-			"nan json token":       {style: APIStyleCohere, body: `{"results":[{"index":0,"relevance_score":NaN}]}`},
-			"inf json token":       {style: APIStyleCohere, body: `{"results":[{"index":0,"relevance_score":Infinity}]}`},
-			"overflow float score": {style: APIStyleCohere, body: `{"results":[{"index":0,"relevance_score":1e999}]}`},
-			"not json":             {style: APIStyleCohere, body: `<html>error</html>`},
+			"empty body":                {style: APIStyleCohere, body: ``},
+			"empty object":              {style: APIStyleCohere, body: `{}`},
+			"empty cohere results":      {style: APIStyleCohere, body: `{"results":[]}`},
+			"null cohere results":       {style: APIStyleCohere, body: `{"results":null}`},
+			"empty voyage data":         {style: APIStyleVoyage, body: `{"data":[]}`},
+			"null voyage data":          {style: APIStyleVoyage, body: `{"data":null}`},
+			"empty tei array":           {style: APIStyleTEI, body: `[]`},
+			"ambiguous cohere envelope": {style: APIStyleCohere, body: `{"results":[{"index":0,"relevance_score":0.9}],"data":[{"index":0,"relevance_score":0.9}]}`},
+			"ambiguous voyage envelope": {style: APIStyleVoyage, body: `{"results":[{"index":0,"relevance_score":0.9}],"data":[{"index":0,"relevance_score":0.9}]}`},
+			"trailing object":           {style: APIStyleCohere, body: `{"results":[{"index":0,"relevance_score":0.9}]} {}`},
+			"trailing number":           {style: APIStyleTEI, body: `[{"index":0,"score":0.9}] 123`},
+			"oversized body":            {style: APIStyleCohere, body: `{"results":[{"index":0,"relevance_score":0.9}],"pad":"` + strings.Repeat("a", maxResponseBytes+1) + `"}`},
+			"negative index":            {style: APIStyleCohere, body: `{"results":[{"index":-1,"relevance_score":0.9}]}`},
+			"out of range index":        {style: APIStyleCohere, body: `{"results":[{"index":2,"relevance_score":0.9}]}`},
+			"missing index":             {style: APIStyleCohere, body: `{"results":[{"relevance_score":0.9}]}`},
+			"null index":                {style: APIStyleVoyage, body: `{"data":[{"index":null,"relevance_score":0.9}]}`},
+			"tei missing index":         {style: APIStyleTEI, body: `[{"score":1.0}]`},
+			"tei missing score":         {style: APIStyleTEI, body: `[{"index":0}]`},
+			"duplicate index":           {style: APIStyleCohere, body: `{"results":[{"index":0,"relevance_score":0.9},{"index":0,"relevance_score":0.5}]}`},
+			"duplicate tei index":       {style: APIStyleTEI, body: `[{"index":1,"score":0.8},{"index":1,"score":0.4}]`},
+			"missing score":             {style: APIStyleCohere, body: `{"results":[{"index":0}]}`},
+			"nan json token":            {style: APIStyleCohere, body: `{"results":[{"index":0,"relevance_score":NaN}]}`},
+			"inf json token":            {style: APIStyleCohere, body: `{"results":[{"index":0,"relevance_score":Infinity}]}`},
+			"overflow float score":      {style: APIStyleCohere, body: `{"results":[{"index":0,"relevance_score":1e999}]}`},
+			"not json":                  {style: APIStyleCohere, body: `<html>error</html>`},
 		}
 		for name, tc := range cases {
 			t.Run(name, func(t *testing.T) {

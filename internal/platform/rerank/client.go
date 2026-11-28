@@ -35,7 +35,7 @@ func New(cfg *Config, credential string, resolver egress.Resolver) (*Client, err
 	}
 	endpoint, err := egress.ParseServiceEndpoint(cfg.BaseURL)
 	if err != nil {
-		return nil, Errorf(ErrorCodeConfigInvalid, "%v", err)
+		return nil, fault.Wrap(ErrorCodeConfigInvalid, err.Error(), err)
 	}
 	apiStyle := cfg.APIStyle
 	if apiStyle == "" {
@@ -77,8 +77,17 @@ func New(cfg *Config, credential string, resolver egress.Resolver) (*Client, err
 }
 
 func (c *Client) Rerank(ctx context.Context, query string, documents []string, topN int) ([]Result, error) {
+	if c == nil {
+		return nil, Errorf(ErrorCodeConfigInvalid, "rerank client must not be nil")
+	}
+	if ctx == nil {
+		return nil, Errorf(ErrorCodeRequestInvalid, "rerank context must not be nil")
+	}
 	if err := validateRequest(query, documents, topN); err != nil {
 		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, wrapTransportError(err)
 	}
 	body, err := c.requestBody(query, documents, topN)
 	if err != nil {
@@ -190,11 +199,13 @@ type cohereItem struct {
 }
 
 type cohereResponse struct {
-	Results []cohereItem `json:"results"`
+	Results []cohereItem    `json:"results"`
+	Data    json.RawMessage `json:"data"`
 }
 
 type voyageResponse struct {
-	Data []cohereItem `json:"data"`
+	Data    []cohereItem    `json:"data"`
+	Results json.RawMessage `json:"results"`
 }
 
 type teiItem struct {
@@ -216,6 +227,9 @@ func (c *Client) decode(raw []byte, docCount, topN int) ([]Result, error) {
 		if err := decoder.Decode(&parsed); err != nil {
 			return nil, Errorf(ErrorCodeResponseInvalid, "the rerank response is not the expected JSON")
 		}
+		if len(parsed.Data) > 0 {
+			return nil, Errorf(ErrorCodeResponseInvalid, "the rerank response contains an unexpected data envelope")
+		}
 		items = make([]rawResult, len(parsed.Results))
 		for i := range parsed.Results {
 			items[i] = rawResult{index: parsed.Results[i].Index, score: parsed.Results[i].RelevanceScore}
@@ -224,6 +238,9 @@ func (c *Client) decode(raw []byte, docCount, topN int) ([]Result, error) {
 		var parsed voyageResponse
 		if err := decoder.Decode(&parsed); err != nil {
 			return nil, Errorf(ErrorCodeResponseInvalid, "the rerank response is not the expected JSON")
+		}
+		if len(parsed.Results) > 0 {
+			return nil, Errorf(ErrorCodeResponseInvalid, "the rerank response contains an unexpected results envelope")
 		}
 		items = make([]rawResult, len(parsed.Data))
 		for i := range parsed.Data {
