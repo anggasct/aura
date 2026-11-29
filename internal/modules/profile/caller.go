@@ -36,10 +36,14 @@ func ResolveProducer(models model.Config, routes model.Routes) (ModelProducer, e
 	if !ok {
 		return ModelProducer{}, fault.New(ErrorCodeProfileUnavailable, fmt.Sprintf("profiling candidate %q is not defined", route.Candidates[0]))
 	}
-	if strings.TrimSpace(definition.Protocol) == "" || strings.TrimSpace(definition.Model) == "" {
+	resolved, err := models.ResolveDefinition(&definition)
+	if err != nil {
+		return ModelProducer{}, fault.Wrap(ErrorCodeProfileUnavailable, fmt.Sprintf("profiling candidate %q cannot be resolved", route.Candidates[0]), err)
+	}
+	if strings.TrimSpace(resolved.Protocol) == "" || strings.TrimSpace(definition.Model) == "" {
 		return ModelProducer{}, fault.New(ErrorCodeProfileUnavailable, fmt.Sprintf("profiling candidate %q carries no identity", route.Candidates[0]))
 	}
-	return ModelProducer{Provider: definition.Protocol, Model: definition.Model}, nil
+	return ModelProducer{Provider: resolved.Protocol, Model: definition.Model}, nil
 }
 
 type llmCaller struct {

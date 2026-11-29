@@ -40,6 +40,21 @@ func BuildSummary(ctx context.Context, modelConfig *model.Config, modelRoutes ma
 		observeUnavailableSummary(ctx, observer)
 		return nil, nil
 	}
+	resolved, err := modelConfig.ResolveDefinition(&definition)
+	if err != nil {
+		if logger != nil {
+			logger.WarnContext(ctx, "memory range summarizer unavailable", "component", "memory", "route", role, "model", definition.Model, "error", err)
+		}
+		observeUnavailableSummary(ctx, observer)
+		return nil, nil
+	}
+	if strings.TrimSpace(resolved.Protocol) == "" {
+		if logger != nil {
+			logger.WarnContext(ctx, "memory range summarizer unavailable", "component", "memory", "route", role, "model", definition.Model)
+		}
+		observeUnavailableSummary(ctx, observer)
+		return nil, nil
+	}
 	modelName := definition.Model
 	if _, routed := modelRoutes[role]; routed {
 		modelName = role
@@ -53,7 +68,7 @@ func BuildSummary(ctx context.Context, modelConfig *model.Config, modelRoutes ma
 		return nil, nil
 	}
 	summaryModel := &SummaryModel{
-		Protocol:         definition.Protocol,
+		Protocol:         resolved.Protocol,
 		Name:             definition.Model,
 		Tokenizer:        definition.Capabilities.Tokenizer,
 		ContextTokens:    definition.Capabilities.ContextTokens,
