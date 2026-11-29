@@ -48,7 +48,7 @@ func (e *OrphanedTurnRunEraser) ErasePrincipal(ctx context.Context, state *princ
 	if state == nil {
 		return fault.New(turn.ErrorCodeInvalidArgument, "state must not be nil")
 	}
-	if !state.Scope().Apply || state.Count(principal.ErasureLineSessions) == 0 {
+	if !state.Scope().Apply || (state.Count(principal.ErasureLineSessions) == 0 && state.Count(principal.ErasureLineRunSessions) == 0) {
 		return nil
 	}
 	_, err := DeleteOrphanedTurnRuns(ctx, e.db, e.runs, e.turns)

@@ -114,9 +114,9 @@ func (s *TurnStore) SessionOwner(ctx context.Context, sessionID string) (string,
 }
 
 func (s *TurnStore) SessionIDs(ctx context.Context, ownerID string, runSessions bool) ([]string, error) {
-	query := `SELECT id FROM session WHERE owner_id = ? AND id NOT GLOB 'wf-*'`
+	query := `SELECT id FROM session WHERE owner_id = ? AND NOT ` + runSessionPredicate
 	if runSessions {
-		query = `SELECT id FROM session WHERE owner_id = ? AND id GLOB 'wf-*'`
+		query = `SELECT id FROM session WHERE owner_id = ? AND ` + runSessionPredicate
 	}
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, query, ownerID)
 	if err != nil {

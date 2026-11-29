@@ -9,6 +9,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
+const runSessionPredicate = "(id GLOB 'wf-*' OR id GLOB 'cron:*')"
+
 type SessionEraser struct {
 	db          *sql.DB
 	runSessions bool
@@ -27,12 +29,12 @@ func (e *SessionEraser) ErasePrincipal(ctx context.Context, state *principal.Era
 	}
 	scope := state.Scope()
 	line := principal.ErasureLineSessions
-	countQuery := `SELECT COUNT(*) FROM session WHERE owner_id = ? AND id NOT GLOB 'wf-*'`
-	deleteQuery := `DELETE FROM session WHERE owner_id = ? AND id NOT GLOB 'wf-*'`
+	countQuery := `SELECT COUNT(*) FROM session WHERE owner_id = ? AND NOT ` + runSessionPredicate
+	deleteQuery := `DELETE FROM session WHERE owner_id = ? AND NOT ` + runSessionPredicate
 	if e.runSessions {
 		line = principal.ErasureLineRunSessions
-		countQuery = `SELECT COUNT(*) FROM session WHERE owner_id = ? AND id GLOB 'wf-*'`
-		deleteQuery = `DELETE FROM session WHERE owner_id = ? AND id GLOB 'wf-*'`
+		countQuery = `SELECT COUNT(*) FROM session WHERE owner_id = ? AND ` + runSessionPredicate
+		deleteQuery = `DELETE FROM session WHERE owner_id = ? AND ` + runSessionPredicate
 	}
 	conn := sqlite.Conn(ctx, e.db)
 	var count int
