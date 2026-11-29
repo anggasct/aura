@@ -1035,6 +1035,77 @@ func TestTurnCancelledWhileQueuedEndsCancelled(t *testing.T) {
 	}
 }
 
+func TestStaleSessionStatusDoesNotAdoptCancelledQueuedTurn(t *testing.T) {
+	executor := newHoldingExecutor()
+	gate := executor.hold("turn-0")
+	rig := newDurableHostRig(t, Deps{Config: testLimits(4, 16)}, executor)
+	mustCreateSession(t, rig.db, "session-a")
+
+	staleCaptured := make(chan struct{})
+	releaseStale := make(chan struct{})
+	var sawTurn1 atomic.Int32
+	rig.sessions.hooks(func(s *hookedSessionStore) {
+		s.aroundRelease = func(_, turnID string, release func() (runtimesessions.ReleaseResult, error)) (runtimesessions.ReleaseResult, error) {
+			if turnID == "turn-1" {
+				<-staleCaptured
+			}
+			return release()
+		}
+		s.aroundStatus = func(_ string, status func() (runtimesessions.StatusResult, error)) (runtimesessions.StatusResult, error) {
+			res, err := status()
+			if err == nil && res.Active != nil && res.Active.Descriptor.TurnID == "turn-1" {
+				if sawTurn1.Add(1) == 2 {
+					close(staleCaptured)
+					<-releaseStale
+				}
+			}
+			return res, err
+		}
+	})
+	rig.startHost()
+
+	running := callTurn(context.WithoutCancel(t.Context()), rig.engine, sampleRequest("session-a", "turn-0"))
+	executor.waitEntered(t, "turn-0")
+	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
+	defer cancel()
+	cancelled := callTurn(ctx, rig.engine, sampleRequest("session-a", "turn-1"))
+	eventually(t, "turn-1 waits in the queue", func() bool {
+		_, queued := rig.engine.SessionActivity("session-a")
+		return queued == 1
+	})
+	third := callTurn(context.WithoutCancel(t.Context()), rig.engine, sampleRequest("session-a", "turn-2"))
+	eventually(t, "turn-2 waits in the queue", func() bool {
+		_, queued := rig.engine.SessionActivity("session-a")
+		return queued == 2
+	})
+
+	cancel()
+	rig.engine.cancelTurn("turn-1")
+	close(gate)
+
+	select {
+	case <-staleCaptured:
+	case <-time.After(hostRigTimeout):
+		t.Fatal("stale session status for turn-1 was never captured")
+	}
+	awaitTerminal(t, cancelled, turn.EventKindTurnCancelled)
+	eventually(t, "engine finishes cancelled turn-1", func() bool { return !engineKnows(rig.engine, "turn-1") })
+	close(releaseStale)
+
+	awaitTerminal(t, running, turn.EventKindTurnCompleted)
+	awaitTerminal(t, third, turn.EventKindTurnCompleted)
+	eventually(t, "engine finishes all session turns", func() bool {
+		return !engineKnows(rig.engine, "turn-0") && !engineKnows(rig.engine, "turn-1") && !engineKnows(rig.engine, "turn-2")
+	})
+	requireTerminals(t, rig.db, eventFilter{turnID: "turn-1", kinds: []string{turn.EventKindTurnCancelled}})
+	if _, err := rig.runtime.Status(t.Context(), durable.RunRef{Key: "turn-1"}); !errors.Is(err, durable.ErrUnknownRun) {
+		t.Fatalf("run of turn-1: %v, want no run", err)
+	}
+	if starts := executor.startCount("turn-1"); starts != 0 {
+		t.Fatalf("executor started turn-1 %d times, want never", starts)
+	}
+}
+
 func TestCancelAfterTheRunCompletedKeepsTheOneTerminalEvent(t *testing.T) {
 	executor := newHoldingExecutor()
 	engine, _, db := newDurableLiveTestRuntime(t, Deps{Config: testLimits(2, 4)}, executor)

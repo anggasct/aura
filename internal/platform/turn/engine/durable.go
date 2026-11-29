@@ -503,6 +503,20 @@ func (e *Engine) adoptDurable(ctx context.Context, active *runtimesessions.Queue
 		e.attachDurable(ctx, req, accepted)
 		return nil
 	}
+	held, err := e.sessionHoldsTurn(ctx, req)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return nil
+	}
+	if hasTerminalKind(events) {
+		if _, err := e.sessionStore.Release(ctx, req.SessionID, req.TurnID); err != nil {
+			return codedError(turn.ErrorCodeStorageUnavailable, "failed to release ended durable turn", err)
+		}
+		e.advanceSession(ctx, req.SessionID)
+		return nil
+	}
 	e.stageDurable(ctx, &durableStaging{req: req, accepted: accepted, granted: true, adopted: true})
 	return nil
 }
