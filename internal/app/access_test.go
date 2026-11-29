@@ -67,7 +67,7 @@ func recordTestGrant(t *testing.T, cfg string) string {
 
 func TestGrantsListAndRevoke(t *testing.T) {
 	cfg := writeChildrenCLIConfig(t)
-	if out, err := runGrantsCommand(t, cfg, "list"); err != nil || strings.TrimSpace(out) != "no standing grants" {
+	if out, err := runGrantsCommand(t, cfg, "list"); err != nil || !strings.Contains(out, "ID\tPRINCIPAL\tPERSONA\tTOOL\tEXPIRES") || strings.Contains(out, "discord:") {
 		t.Fatalf("empty list = %q, %v", out, err)
 	}
 	id := recordTestGrant(t, cfg)
@@ -81,16 +81,16 @@ func TestGrantsListAndRevoke(t *testing.T) {
 	if !strings.Contains(out, "ID\tPRINCIPAL\tPERSONA\tTOOL\tEXPIRES") || !strings.Contains(out, id+"\tdiscord:111\tkantor\twrite_file\t") {
 		t.Fatalf("list output = %q", out)
 	}
-	if out, _ := runGrantsCommand(t, cfg, "list", "--principal", "discord:222"); strings.TrimSpace(out) != "no standing grants" {
+	if out, _ := runGrantsCommand(t, cfg, "list", "--principal", "discord:222"); !strings.Contains(out, "ID\tPRINCIPAL\tPERSONA\tTOOL\tEXPIRES") || strings.Contains(out, "discord:111") {
 		t.Fatalf("filtered list = %q", out)
 	}
-	if out, err := runGrantsCommand(t, cfg, "revoke", id); err != nil || strings.TrimSpace(out) != "revoked "+id {
+	if out, err := runGrantsCommand(t, cfg, "revoke", id); err != nil || !strings.Contains(out, "id: "+id) || !strings.Contains(out, "revoked: true") {
 		t.Fatalf("revoke = %q, %v", out, err)
 	}
 	if accessEventCount(t, cfg, accessActionStandingGrantRevoke) != 1 {
 		t.Fatal("revoke left no owner-action event")
 	}
-	if out, _ := runGrantsCommand(t, cfg, "list"); strings.TrimSpace(out) != "no standing grants" {
+	if out, _ := runGrantsCommand(t, cfg, "list"); !strings.Contains(out, "ID\tPRINCIPAL\tPERSONA\tTOOL\tEXPIRES") || strings.Contains(out, "discord:111") {
 		t.Fatalf("list after revoke = %q", out)
 	}
 	_, err = runGrantsCommand(t, cfg, "revoke", id)

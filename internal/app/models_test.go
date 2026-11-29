@@ -73,7 +73,7 @@ func TestModelsRoutesCmd(t *testing.T) {
 		t.Fatalf("models routes: %v", err)
 	}
 
-	headers := []string{"ROUTE", "CANDIDATES", "MAX ATTEMPTS", "DELAY BUDGET", "COST BUDGET"}
+	headers := []string{"ROUTE", "CANDIDATES", "MAX_ATTEMPTS", "DELAY_BUDGET", "COST_BUDGET"}
 	for _, h := range headers {
 		if !strings.Contains(out, h) {
 			t.Errorf("output lacks header %q:\n%s", h, out)
@@ -92,7 +92,7 @@ func TestModelsCircuitsAndResetCmd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("models circuits: %v", err)
 	}
-	if !strings.Contains(out, "CIRCUIT KEY") || !strings.Contains(out, "cand1") {
+	if !strings.Contains(out, "CIRCUIT_KEY") || !strings.Contains(out, "cand1") {
 		t.Fatalf("initial circuits output missing expected content:\n%s", out)
 	}
 
@@ -136,7 +136,7 @@ func TestModelsCircuitsAndResetCmd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("models circuit-reset cand1: %v", err)
 	}
-	if !strings.Contains(resetOut, "circuit reset for cand1") {
+	if !strings.Contains(resetOut, "definition_id: cand1") || !strings.Contains(resetOut, "state: closed") {
 		t.Errorf("circuit-reset output lacks success message:\n%s", resetOut)
 	}
 

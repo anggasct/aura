@@ -1,34 +1,8 @@
-agents list
-agents show
-apikey create
-apikey list
-apikey revoke
-bindings explain
 chat
 config check
 config schema
 doctor
 exec
-grants list
-grants revoke
-interpreter install
-interpreter list
-interpreter remove
-models circuit-reset
-models circuits
-models routes
-owner rekey
-owner whoami
-pairing approve
-pairing clear-pending
-pairing list
-pairing revoke
-persona eval
-persona eval-results
-persona list
-principal forget
-principal list
-principal show
 server
 status
 storage backup
@@ -37,12 +11,4 @@ storage reconcile
 storage restore
 storage upgrade
 storage verify
-sync doctor
-sync reconcile
-sync run
-sync status
-usage entries
-usage prices
-usage reconcile
-usage status
 version

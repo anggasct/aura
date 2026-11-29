@@ -2,8 +2,8 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -30,6 +30,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
 	policyapproval "github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/clikit"
@@ -41,6 +42,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
@@ -102,13 +104,7 @@ func MountCommands(root *cobra.Command, gf *GlobalFlags) {
 		gf = &GlobalFlags{}
 	}
 	root.AddCommand(storage.Commands(storageOpener(gf))...)
-	root.AddCommand(usage.Commands(usageOpener(gf))...)
-	root.AddCommand(auraagent.Commands(agentOpener(gf), personaeval.Commands(personaEvalOpener(gf))...)...)
-	root.AddCommand(principal.Commands(principalOpener(gf))...)
-	root.AddCommand(model.Commands(modelOpener(gf))...)
 	root.AddCommand(shellexec.Commands(NewUsageError)...)
-	root.AddCommand(gitsync.Commands(syncOpener(gf))...)
-	root.AddCommand(codeexec.Commands(interpreterOpener(gf))...)
 	mountOperationCommands(root, gf)
 }
 
@@ -154,74 +150,6 @@ func storageOpener(gf *GlobalFlags) storage.CommandOpener {
 	}
 }
 
-func modelOpener(gf *GlobalFlags) model.CommandOpener {
-	return func(cmd *cobra.Command, needDB bool, fn func(ctx context.Context, env *model.CommandEnv) error) error {
-		if !needDB {
-			result, _, err := loadCommandConfig(cmd, gf)
-			if err != nil {
-				return err
-			}
-			return fn(cmd.Context(), &model.CommandEnv{
-				Models: result.Config.Models,
-				Routes: result.Config.ModelRoutes,
-			})
-		}
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		return withApp(cmd, &commandInput{result: &result}, func(ctx context.Context, app *App) error {
-			return fn(ctx, &model.CommandEnv{
-				Models: result.Config.Models,
-				Routes: result.Config.ModelRoutes,
-				DB:     app.db,
-			})
-		})
-	}
-}
-
-func agentOpener(gf *GlobalFlags) auraagent.CommandOpener {
-	return func(cmd *cobra.Command, fn func(ctx context.Context, env *auraagent.CommandEnv) error) error {
-		result, _, err := loadCommandConfig(cmd, gf)
-		if err != nil {
-			return err
-		}
-		registry, err := buildAgentRegistry(result.Config)
-		if err != nil {
-			return err
-		}
-		return fn(cmd.Context(), &auraagent.CommandEnv{
-			Registry: registry,
-			Accounts: channelAccounts(&result.Config.Channels),
-			Bindings: result.Config.Bindings,
-		})
-	}
-}
-
-func usageOpener(gf *GlobalFlags) usage.CommandOpener {
-	return func(cmd *cobra.Command, pricesPath string, fn func(ctx context.Context, env *usage.CommandEnv) error) error {
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		return withApp(cmd, &commandInput{result: &result}, func(ctx context.Context, app *App) error {
-			reg, err := openPriceRegistry(ctx, app.logger, result.Config, result.Path, pricesPath)
-			if err != nil {
-				return err
-			}
-			ledger, err := usage.NewTurnLedger(result.Config.Usage, result.Config.Access, app.db, reg, app.logger)
-			if err != nil {
-				return err
-			}
-			return fn(ctx, &usage.CommandEnv{
-				Logger: app.logger,
-				Ledger: ledger,
-				Prices: reg,
-			})
-		})
-	}
-}
-
 type registryPersonaChecker struct {
 	registry *auraagent.Registry
 }
@@ -251,88 +179,6 @@ func (r turnStoreActivityReader) PrincipalActivity(ctx context.Context) ([]princ
 	return out, nil
 }
 
-func principalOpener(gf *GlobalFlags) principal.CommandOpener {
-	return func(cmd *cobra.Command, mode principal.CommandMode, fn func(ctx context.Context, env *principal.CommandEnv) error) error {
-		if mode == principal.CommandModeConfig {
-			result, logger, err := loadCommandConfig(cmd, gf)
-			if err != nil {
-				return err
-			}
-			owners, err := ownerResolver(result.Config)
-			if err != nil {
-				return err
-			}
-			return fn(cmd.Context(), &principal.CommandEnv{
-				Logger: logger,
-				Owners: owners,
-			})
-		}
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		var parts []Part
-		if mode == principal.CommandModeForgetApply {
-			parts = []Part{PartWorkflows}
-		}
-		return withApp(cmd, &commandInput{result: &result, parts: parts}, func(ctx context.Context, app *App) error {
-			owners, err := ownerResolver(result.Config)
-			if err != nil {
-				return err
-			}
-			registry, err := buildAgentRegistry(result.Config)
-			if err != nil {
-				return err
-			}
-			pairings, err := principal.NewPairingStore(app.db, app.turns)
-			if err != nil {
-				return err
-			}
-			erasers, err := erasureParticipants(app.db)
-			if err != nil {
-				return err
-			}
-			rekeyers, err := rekeyParticipants(app.db)
-			if err != nil {
-				return err
-			}
-			_, artifactRoot, _, err := storage.ResolvePaths(&result.Config.Storage)
-			if err != nil {
-				return err
-			}
-			var liveRuns principal.LiveRunCanceller
-			if mode == principal.CommandModeForgetApply {
-				runs := &erasureRuns{}
-				if app.interpreter != nil {
-					runs.set(app.interpreter)
-				}
-				liveRuns = &liveRunCancellerAdapter{db: app.db, runs: runs}
-			}
-			return fn(ctx, &principal.CommandEnv{
-				Logger:   app.logger,
-				DB:       app.db,
-				Owners:   owners,
-				Actions:  turnstore.NewOwnerActionRecorder(app.db),
-				Personas: registryPersonaChecker{registry: registry},
-				PersonaNotFound: func(personaID string) error {
-					return fault.New(auraagent.ErrorCodeNotFound, "agent "+personaID+" is not registered")
-				},
-				Activity:    turnStoreActivityReader{turns: app.turns},
-				Allowlisted: allowlistedPrincipals(result.Config, owners),
-				Pairings:    pairings,
-				LiveRuns:    liveRuns,
-				Erasers:     erasers,
-				Rekeyers:    rekeyers,
-				RekeyMoves: func(osUser string) ([]principal.OwnerMove, error) {
-					return ownerRekeyMoves(result.Config, osUser)
-				},
-				ArtifactRoot: artifactRoot,
-				CollectBlobs: collectErasedBlobs,
-			})
-		})
-	}
-}
-
 func configuredMCPServers(cfg *appconfig.Config) []mcp.ServerConfig {
 	if cfg == nil || cfg.MCP == nil {
 		return nil
@@ -340,39 +186,31 @@ func configuredMCPServers(cfg *appconfig.Config) []mcp.ServerConfig {
 	return cfg.MCP.Servers
 }
 
-func syncOpener(gf *GlobalFlags) gitsync.Opener {
-	return func(cmd *cobra.Command, fn func(ctx context.Context, env gitsync.CommandEnv) error) error {
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		if result.Config.Sync == nil {
-			return gitsync.Errorf(gitsync.ErrorCodeNotConfigured, "sync is not configured")
-		}
-		_, dataRoot, _, err := storage.ResolvePaths(&result.Config.Storage)
-		if err != nil {
-			return err
-		}
-		return fn(cmd.Context(), gitsync.CommandEnv{
-			Config:   result.Config.Sync,
-			DataRoot: dataRoot,
-		})
-	}
-}
-
 func operationCatalogs() []operation.Catalog {
 	return []operation.Catalog{
+		agentops.AgentsCatalog(),
+		principalops.APIKeyCatalog(),
+		agentops.BindingsCatalog(),
 		broadcast.Catalog(),
 		child.Catalog(),
 		effectops.Catalog(),
+		principalops.GrantsCatalog(),
 		handoff.Catalog(),
+		codeexec.Catalog(),
 		schedule.Catalog(),
 		knowledge.Catalog(),
 		mcp.Catalog(),
 		memory.Catalog(),
+		model.Catalog(),
+		principalops.OwnerCatalog(),
+		principalops.PairingCatalog(),
+		personaeval.Catalog(),
 		plugin.Catalog(),
+		principalops.PrincipalCatalog(),
 		profile.Catalog(),
 		skills.Catalog(),
+		gitsync.Catalog(),
+		usage.Catalog(),
 		workflow.Catalog(),
 		workspaceops.Catalog(),
 	}
@@ -452,6 +290,11 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 			return err
 		}
 		input := &commandInput{result: &result, parts: commandParts(descriptor.Needs)}
+		if descriptor.ID == "persona.eval" {
+			if behavior, err := cmd.Flags().GetBool("behavior"); err == nil && behavior && !slices.Contains(input.parts, PartModels) {
+				input.parts = append(input.parts, PartModels)
+			}
+		}
 		if strings.HasPrefix(descriptor.ID, child.GroupName+".") && !operationGroupEnabled(result.Config, child.GroupName) {
 			return errors.New("subagent runner is not enabled")
 		}
@@ -459,7 +302,7 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 			return errors.New("user profiling is not enabled")
 		}
 		return withApp(cmd, input, func(ctx context.Context, app *App) error {
-			registry, err := app.commandOperations()
+			registry, err := app.commandOperations(ctx)
 			if err != nil {
 				return err
 			}
@@ -468,7 +311,55 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 	}
 }
 
-func (a *App) commandOperations() (*operation.Registry, error) {
+func buildPrincipalOperations(
+	cfg *appconfig.Config,
+	db *sql.DB,
+	logger *slog.Logger,
+	turns *turnstore.TurnStore,
+	registry *auraagent.Registry,
+	liveRuns principal.LiveRunCanceller,
+	artifactRoot string,
+) (*principalops.Operations, error) {
+	owners, err := ownerResolver(cfg)
+	if err != nil {
+		return nil, err
+	}
+	pairings, err := principal.NewPairingStore(db, turns)
+	if err != nil {
+		return nil, err
+	}
+	erasers, err := erasureParticipants(db)
+	if err != nil {
+		return nil, err
+	}
+	rekeyers, err := rekeyParticipants(db)
+	if err != nil {
+		return nil, err
+	}
+	return principalops.NewOperations(&principalops.OperationDeps{
+		Logger:   logger,
+		DB:       db,
+		Owners:   owners,
+		Actions:  turnstore.NewOwnerActionRecorder(db),
+		Personas: registryPersonaChecker{registry: registry},
+		PersonaNotFound: func(personaID string) error {
+			return fault.New(auraagent.ErrorCodeNotFound, "agent "+personaID+" is not registered")
+		},
+		Activity:    turnStoreActivityReader{turns: turns},
+		Allowlisted: allowlistedPrincipals(cfg, owners),
+		Pairings:    pairings,
+		LiveRuns:    liveRuns,
+		Erasers:     erasers,
+		Rekeyers:    rekeyers,
+		RekeyMoves: func(osUser string) ([]principal.OwnerMove, error) {
+			return ownerRekeyMoves(cfg, osUser)
+		},
+		ArtifactRoot: artifactRoot,
+		CollectBlobs: collectErasedBlobs,
+	})
+}
+
+func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error) {
 	cfg := a.result.Config
 	jobs, err := schedule.NewSQLiteStore(a.db)
 	if err != nil {
@@ -663,18 +554,105 @@ func (a *App) commandOperations() (*operation.Registry, error) {
 		}
 	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(a.db))
+	agentOperations, err := agentops.NewOperations(&agentops.OperationDeps{
+		Registry: agentRegistry,
+		Accounts: channelAccounts(&cfg.Channels),
+		Bindings: cfg.Bindings,
+	})
+	if err != nil {
+		return nil, err
+	}
+	modelOperations, err := model.NewOperations(&model.OperationDeps{
+		Models: cfg.Models,
+		Routes: cfg.ModelRoutes,
+		DB:     a.db,
+	})
+	if err != nil {
+		return nil, err
+	}
+	priceReg, err := openPriceRegistry(ctx, a.logger, cfg, a.result.Path, "")
+	if err != nil {
+		return nil, err
+	}
+	usageLedger, err := usage.NewTurnLedger(cfg.Usage, cfg.Access, a.db, priceReg, a.logger)
+	if err != nil {
+		return nil, err
+	}
+	usageOperations, err := usage.NewOperations(&usage.OperationDeps{
+		Logger: a.logger,
+		Ledger: usageLedger,
+		Prices: priceReg,
+	})
+	if err != nil {
+		return nil, err
+	}
+	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
+	if err != nil {
+		return nil, err
+	}
+	syncOperations := gitsync.NewOperations(&gitsync.OperationDeps{
+		Config:   cfg.Sync,
+		DataRoot: dataRoot,
+	})
+	interpreterOperations := buildCLIInterpreterOperations(a.result.CapabilityReport, dataRoot, a.logger)
+	evalStore, err := personaeval.NewSQLiteStore(a.db)
+	if err != nil {
+		return nil, err
+	}
+	evalDeps := &personaeval.ServiceDeps{
+		Store:    evalStore,
+		Capturer: newPersonaCapturer(cfg).capture,
+		Catalog:  appconfig.BuiltinToolDefinitions(),
+	}
+	if a.models != nil {
+		models, err := routedBehaviorModels(cfg, a.models)
+		if err != nil {
+			return nil, err
+		}
+		evalDeps.Converse = models.converse
+		evalDeps.JudgeFor = models.judge
+	}
+	evalSvc, err := personaeval.NewService(evalDeps)
+	if err != nil {
+		return nil, err
+	}
+	personaOperations, err := personaeval.NewOperations(&personaeval.OperationDeps{
+		Registry:   agentRegistry,
+		ConfigPath: a.result.Path,
+		Service:    evalSvc,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var liveRuns principal.LiveRunCanceller
+	if a.interpreter != nil {
+		runs := &erasureRuns{}
+		runs.set(a.interpreter)
+		liveRuns = &liveRunCancellerAdapter{db: a.db, runs: runs}
+	}
+	principalOperations, err := buildPrincipalOperations(cfg, a.db, a.logger, a.turns, agentRegistry, liveRuns, artifactRoot)
+	if err != nil {
+		return nil, err
+	}
 	bindings := slices.Concat(
+		agentOperations.Bindings(),
 		broadcastOperations.Bindings(),
 		childOperations.Bindings(),
 		effectOperations.Bindings(),
 		handoffOperations.Bindings(),
+		interpreterOperations.Bindings(),
 		operations.Bindings(),
 		knowledgeOperations.Bindings(),
 		mcpOperations.Bindings(),
 		memoryOperations.Bindings(),
+		modelOperations.Bindings(),
+		personaOperations.Bindings(),
 		pluginOperations.Bindings(),
+		principalOperations.Bindings(),
 		profileOperations.Bindings(),
 		skillsOperations.Bindings(),
+		syncOperations.Bindings(),
+		usageOperations.Bindings(),
 		workflowOperations.Bindings(),
 		workspaceOperations.Bindings(),
 	)
@@ -688,51 +666,19 @@ func (a *App) commandOperations() (*operation.Registry, error) {
 	})
 }
 
-type configLoader func(path string) (appconfig.LoadResult, error)
-
-type interpreterDeps struct {
-	load              configLoader
-	manifest          func() (*interpreter.Manifest, error)
-	platformSupported func() bool
-}
-
-func interpreterOpener(gf *GlobalFlags) codeexec.Opener {
-	return newInterpreterOpener(gf, interpreterDeps{
-		load:              appconfig.Load,
-		manifest:          interpreter.DefaultManifest,
-		platformSupported: interpreter.HostSupported,
-	})
-}
-
-func newInterpreterOpener(gf *GlobalFlags, deps interpreterDeps) codeexec.Opener {
-	return func(cmd *cobra.Command, fn func(ctx context.Context, logger *slog.Logger, store *interpreter.Store) error) error {
-		result, err := deps.load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		level, format := resolveLogging(cmd, result.Config)
-		logger, err := logging.Setup(level, format, cmd.ErrOrStderr())
-		if err != nil {
-			return err
-		}
-		logConfigResult(cmd.Context(), logger, &result)
-		if err := requireInterpreterCapability(result.CapabilityReport, deps.platformSupported()); err != nil {
-			return err
-		}
-		manifest, err := deps.manifest()
-		if err != nil {
-			return err
-		}
-		dataRoot, err := storage.ResolveDataRoot(&result.Config.Storage)
-		if err != nil {
-			return err
-		}
-		store, err := interpreter.NewStore(dataRoot, manifest)
-		if err != nil {
-			return err
-		}
-		return fn(cmd.Context(), logger, store)
+func buildCLIInterpreterOperations(report capability.Report, dataRoot string, logger *slog.Logger) *codeexec.Operations {
+	if err := requireInterpreterCapability(report, interpreter.HostSupported()); err != nil {
+		return codeexec.UnavailableOperations(err)
 	}
+	manifest, err := interpreter.DefaultManifest()
+	if err != nil {
+		return codeexec.UnavailableOperations(err)
+	}
+	store, err := interpreter.NewStore(dataRoot, manifest)
+	if err != nil {
+		return codeexec.UnavailableOperations(err)
+	}
+	return codeexec.NewOperations(&codeexec.OperationDeps{Store: store, Logger: logger})
 }
 
 func requireInterpreterCapability(report capability.Report, platformSupported bool) error {
@@ -744,61 +690,4 @@ func requireInterpreterCapability(report capability.Report, platformSupported bo
 		return fault.New(capability.ErrorCodeCapabilityUnavailable, codeexec.CapabilityName+": runtimes need linux/amd64")
 	}
 	return nil
-}
-
-func personaEvalOpener(gf *GlobalFlags) personaeval.Opener {
-	return func(cmd *cobra.Command, req personaeval.CommandRequest, fn func(ctx context.Context, env personaeval.CommandEnv) error) error {
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		definition, err := loadPersona(result.Config, req.PersonaID)
-		if err != nil {
-			return err
-		}
-		var parts []Part
-		if req.NeedBehavior && definition.EvalBehavior != nil {
-			parts = []Part{PartModels}
-		}
-		return withApp(cmd, &commandInput{result: &result, parts: parts}, func(ctx context.Context, app *App) error {
-			evalStore, err := personaeval.NewSQLiteStore(app.db)
-			if err != nil {
-				return err
-			}
-			deps := &personaeval.ServiceDeps{
-				Store:    evalStore,
-				Capturer: newPersonaCapturer(result.Config).capture,
-				Catalog:  appconfig.BuiltinToolDefinitions(),
-			}
-			if req.NeedBehavior && definition.EvalBehavior != nil {
-				models, err := routedBehaviorModels(result.Config, app.models)
-				if err != nil {
-					return err
-				}
-				deps.Converse = models.converse
-				deps.JudgeFor = models.judge
-			}
-			svc, err := personaeval.NewService(deps)
-			if err != nil {
-				return err
-			}
-			return fn(ctx, personaeval.CommandEnv{
-				ConfigPath: result.Path,
-				Definition: definition,
-				Service:    svc,
-			})
-		})
-	}
-}
-
-func loadPersona(cfg *appconfig.Config, id string) (auraagent.Definition, error) {
-	registry, err := buildAgentRegistry(cfg)
-	if err != nil {
-		return auraagent.Definition{}, err
-	}
-	definition, ok := registry.Lookup(id)
-	if !ok {
-		return auraagent.Definition{}, fmt.Errorf("agent_not_found: no persona has id %q", id)
-	}
-	return definition, nil
 }

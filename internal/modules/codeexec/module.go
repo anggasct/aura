@@ -11,6 +11,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
@@ -111,6 +112,13 @@ func (m *Module) Tools() []toolbroker.ToolRegistration {
 		Rule:          ToolRule(),
 		ArgumentCheck: m.runner.ArgumentCheck,
 	}}
+}
+
+func (m *Module) Bindings() []operation.Binding {
+	if m == nil || m.store == nil {
+		return UnavailableOperations(nil).Bindings()
+	}
+	return NewOperations(&OperationDeps{Store: m.store, Logger: m.logger}).Bindings()
 }
 
 func (m *Module) HealthChecks() []health.RegisteredCheck {

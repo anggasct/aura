@@ -25,8 +25,11 @@ import (
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/codeexec"
+	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/github"
+	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/mcp"
@@ -37,6 +40,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
@@ -1755,7 +1759,60 @@ func (b *build) buildOperations() error {
 		return err
 	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(b.db))
-	bindings := slices.Concat(b.bindings, effectOperations.Bindings(), workspaceOperations.Bindings())
+	agentOperations, err := agentops.NewOperations(&agentops.OperationDeps{
+		Registry: b.registry,
+		Accounts: channelAccounts(&b.cfg.Channels),
+		Bindings: b.cfg.Bindings,
+	})
+	if err != nil {
+		return err
+	}
+	modelOperations, err := model.NewOperations(&model.OperationDeps{
+		Models:   b.cfg.Models,
+		Routes:   b.cfg.ModelRoutes,
+		DB:       b.db,
+		Circuits: b.models.Circuits(),
+	})
+	if err != nil {
+		return err
+	}
+	usageOperations, err := usage.NewOperations(&usage.OperationDeps{
+		Logger: b.logger,
+		Ledger: b.ledger,
+		Prices: b.prices,
+	})
+	if err != nil {
+		return err
+	}
+	dataRoot, err := storage.ResolveDataRoot(&b.cfg.Storage)
+	if err != nil {
+		return err
+	}
+	syncOperations := gitsync.NewOperations(&gitsync.OperationDeps{
+		Config:   b.cfg.Sync,
+		DataRoot: dataRoot,
+	})
+	var liveRuns principal.LiveRunCanceller
+	if b.server != nil && b.server.erasureRuns != nil {
+		liveRuns = &liveRunCancellerAdapter{db: b.db, runs: b.server.erasureRuns}
+	}
+	principalOperations, err := buildPrincipalOperations(b.cfg, b.db, b.logger, b.turns, b.registry, liveRuns, b.artifactRoot)
+	if err != nil {
+		return err
+	}
+	bindings := slices.Concat(
+		b.bindings,
+		agentOperations.Bindings(),
+		effectOperations.Bindings(),
+		modelOperations.Bindings(),
+		principalOperations.Bindings(),
+		syncOperations.Bindings(),
+		usageOperations.Bindings(),
+		workspaceOperations.Bindings(),
+	)
+	if !interpreterEnabled(b.result.CapabilityReport) {
+		bindings = slices.Concat(bindings, codeexec.UnavailableOperations(requireInterpreterCapability(b.result.CapabilityReport, interpreter.HostSupported())).Bindings())
+	}
 	if b.server.mcp == nil {
 		mcpRegistry, err := mcp.NewSQLiteTrustRegistry(b.db)
 		if err != nil {

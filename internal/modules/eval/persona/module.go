@@ -11,6 +11,7 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
 
@@ -151,6 +152,8 @@ type ModuleDeps struct {
 }
 
 type Module struct {
+	registry     *auraagent.Registry
+	configPath   string
 	store        *SQLiteStore
 	service      *Service
 	gate         *Gate
@@ -207,6 +210,8 @@ func New(deps *ModuleDeps) (*Module, error) {
 		}
 	}
 	return &Module{
+		registry:     deps.Registry,
+		configPath:   deps.ConfigPath,
 		store:        store,
 		service:      service,
 		gate:         gate,
@@ -214,6 +219,21 @@ func New(deps *ModuleDeps) (*Module, error) {
 		scheduler:    scheduler,
 		checkTimeout: deps.CheckTimeout,
 	}, nil
+}
+
+func (m *Module) Bindings() []operation.Binding {
+	if m == nil || m.registry == nil || m.service == nil {
+		return nil
+	}
+	ops, err := NewOperations(&OperationDeps{
+		Registry:   m.registry,
+		ConfigPath: m.configPath,
+		Service:    m.service,
+	})
+	if err != nil {
+		return nil
+	}
+	return ops.Bindings()
 }
 
 func (m *Module) Store() Store {

@@ -94,9 +94,9 @@ func TestPersonaEvalRecordsResultsBoundToTheDigest(t *testing.T) {
 		}
 	}
 	writeEvalCases(t, cfg, "lobby", "cases:\n  - name: wrong tools\n    kind: tool_exposure\n    class: public\n    want: [read_file]\n")
-	out, err = runAccessCommand(t, newPersonaCmd, cfg, "eval", "lobby")
-	if err == nil || !strings.Contains(out, "failed: wrong tools") || !strings.Contains(out, "result: fail") {
-		t.Fatalf("failing eval = %q, %v", out, err)
+	_, err = runAccessCommand(t, newPersonaCmd, cfg, "eval", "lobby")
+	if err == nil || !strings.Contains(err.Error(), "persona_eval_failed") {
+		t.Fatalf("failing eval err = %v, want persona_eval_failed", err)
 	}
 	if passed, _ := evalGateFor(t, cfg).Evaluated(t.Context(), "lobby"); passed {
 		t.Fatal("the latest failing run kept the persona admitted")

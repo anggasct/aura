@@ -79,7 +79,7 @@ func TestUsageStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("usage status: %v", err)
 	}
-	for _, want := range []string{"window", "day", "month", "used (micros)", "cap (micros)", "remaining (micros)", "active reservations: 0"} {
+	for _, want := range []string{"day:", "month:", "day_used_micros:", "daily_cap_micros:", "day_remaining_micros:", "active_reservations: 0"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status output missing %q:\n%s", want, out)
 		}
@@ -95,7 +95,7 @@ func TestUsageStatusByPersona(t *testing.T) {
 	if err != nil {
 		t.Fatalf("usage status --by persona: %v", err)
 	}
-	if !strings.Contains(out, "persona") || !regexp.MustCompile(`(?m)^kuma\s+[1-9]\d*\s+[1-9]\d*\s*$`).MatchString(out) {
+	if !strings.Contains(out, "PERSONA") || !regexp.MustCompile(`(?m)^kuma\t[1-9]\d*\t[1-9]\d*$`).MatchString(out) {
 		t.Fatalf("by-persona output does not attribute spend to kuma:\n%s", out)
 	}
 
@@ -118,7 +118,7 @@ func TestUsageEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("usage entries: %v", err)
 	}
-	for _, want := range []string{"recorded_at", "reservation_id", "model", "primary", "reported"} {
+	for _, want := range []string{"RECORDED_AT", "RESERVATION_ID", "MODEL", "primary", "reported"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("entries output missing %q:\n%s", want, out)
 		}
@@ -172,8 +172,8 @@ func TestUsageEntriesEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("usage entries: %v", err)
 	}
-	if !strings.Contains(out, "no usage entries") {
-		t.Errorf("expected empty message, got:\n%s", out)
+	if !strings.Contains(out, "RECORDED_AT\tRESERVATION_ID\tMODEL") {
+		t.Errorf("expected table header, got:\n%s", out)
 	}
 }
 
@@ -193,7 +193,7 @@ func TestUsagePrices(t *testing.T) {
 	if err != nil {
 		t.Fatalf("usage prices: %v", err)
 	}
-	for _, want := range []string{"model", "primary", "USD", "200%"} {
+	for _, want := range []string{"MODEL", "primary", "USD", "200%"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("prices output missing %q:\n%s", want, out)
 		}

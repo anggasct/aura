@@ -72,31 +72,31 @@ func TestBindingsExplainPrintsWinningBinding(t *testing.T) {
 	}{
 		"most specific binding": {
 			args: []string{"--channel", "discord", "--account", "home", "--guild", "77", "--channel-id", "123", "--user", "456"},
-			want: "persona: reviewer\nscore: 22\nbinding: bindings[1] guild_id=77 channel_id=123 user_id=456\n",
+			want: "matched: true\npersona: reviewer\nscore: 22\nbinding: bindings[1] guild_id=77 channel_id=123 user_id=456\n",
 		},
 		"channel binding": {
 			args: []string{"--channel", "discord", "--account", "home", "--guild", "77", "--channel-id", "123", "--user", "999"},
-			want: "persona: engineer\nscore: 4\nbinding: bindings[0] channel_id=123\n",
+			want: "matched: true\npersona: engineer\nscore: 4\nbinding: bindings[0] channel_id=123\n",
 		},
 		"account default": {
 			args: []string{"--account", "home", "--channel-id", "555"},
-			want: "persona: main\nscore: 1\nbinding: account default (discord:home)\n",
+			want: "matched: true\npersona: main\nscore: 1\nbinding: account default (discord:home)\n",
 		},
 		"telegram chat binding": {
 			args: []string{"--channel", "telegram", "--account", "pocket", "--chat", "-1001234567890", "--user", "999001"},
-			want: "persona: engineer\nscore: 4\nbinding: bindings[2] chat_id=-1001234567890\n",
+			want: "matched: true\npersona: engineer\nscore: 4\nbinding: bindings[2] chat_id=-1001234567890\n",
 		},
 		"telegram forum topic binding": {
 			args: []string{"--channel", "telegram", "--account", "pocket", "--chat", "-1001234567890", "--topic", "42", "--user", "999001"},
-			want: "persona: reviewer\nscore: 12\nbinding: bindings[3] chat_id=-1001234567890 thread_id=42\n",
+			want: "matched: true\npersona: reviewer\nscore: 12\nbinding: bindings[3] chat_id=-1001234567890 thread_id=42\n",
 		},
 		"telegram private chat user binding": {
 			args: []string{"--channel", "telegram", "--account", "pocket", "--user", "424242"},
-			want: "persona: reviewer\nscore: 16\nbinding: bindings[4] user_id=424242\n",
+			want: "matched: true\npersona: reviewer\nscore: 16\nbinding: bindings[4] user_id=424242\n",
 		},
 		"telegram account default": {
 			args: []string{"--channel", "telegram", "--account", "pocket", "--user", "999001"},
-			want: "persona: main\nscore: 1\nbinding: account default (telegram:pocket)\n",
+			want: "matched: true\npersona: main\nscore: 1\nbinding: account default (telegram:pocket)\n",
 		},
 	}
 	for name, tc := range cases {
@@ -112,16 +112,13 @@ func TestBindingsExplainPrintsWinningBinding(t *testing.T) {
 	}
 }
 
-func TestBindingsExplainNoPersonaExitsThree(t *testing.T) {
+func TestBindingsExplainNoPersona(t *testing.T) {
 	out, err := runBindingsExplain(t, writeBindingsCLIConfig(t), "--channel", "discord", "--account", "kuma", "--channel-id", "123")
-	if code, ok := clikit.ExitCodeOf(err); !ok || code != exitNoPersona {
-		t.Fatalf("error = %v, want exit code %d", err, exitNoPersona)
+	if err != nil {
+		t.Fatalf("bindings explain: %v", err)
 	}
-	if code := ExitCode(nil, nil, err); code != exitNoPersona {
-		t.Fatalf("ExitCode = %d, want %d", code, exitNoPersona)
-	}
-	if strings.TrimSpace(out) != "no persona" {
-		t.Fatalf("output = %q, want no persona", out)
+	if !strings.Contains(out, "matched: false") {
+		t.Fatalf("output = %q, want matched: false", out)
 	}
 }
 

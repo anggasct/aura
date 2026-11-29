@@ -55,7 +55,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"profile":     {"accept", "delete", "list", "reject", "review", "set", "show"},
 		"skills":      {"accept", "create", "disable", "doctor", "list", "reject", "review", "show", "validate"},
 		"storage":     {"backup", "gc", "reconcile", "restore", "upgrade", "verify"},
-		"sync":        {"doctor", "reconcile", "run", "status"},
+		"sync":        {"doctor", "run", "status"},
 		"usage":       {"entries", "prices", "reconcile", "status"},
 		"workflow":    {"approve", "cancel", "definitions", "inspect", "proposal", "proposals", "runs", "save-routine", "signal", "start", "validate"},
 		"workspace":   {"untaint"},

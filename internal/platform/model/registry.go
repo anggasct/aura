@@ -31,7 +31,8 @@ type registryEntry struct {
 }
 
 type Registry struct {
-	entries map[string]registryEntry
+	entries  map[string]registryEntry
+	circuits *CircuitManager
 }
 
 func NewRegistry(ctx context.Context, opts *RegistryOptions) (*Registry, error) {
@@ -120,7 +121,14 @@ func NewRegistry(ctx context.Context, opts *RegistryOptions) (*Registry, error) 
 			hasCapabilities: hasCaps,
 		}
 	}
-	return &Registry{entries: entries}, nil
+	return &Registry{entries: entries, circuits: circuits}, nil
+}
+
+func (r *Registry) Circuits() *CircuitManager {
+	if r == nil {
+		return nil
+	}
+	return r.circuits
 }
 
 func (r *Registry) LLM(_ context.Context, name string) (adkmodel.LLM, error) {

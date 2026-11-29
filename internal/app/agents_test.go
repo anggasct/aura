@@ -72,7 +72,7 @@ func TestAgentsShowPrintsOneDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agents show: %v", err)
 	}
-	for _, want := range []string{"ID: engineer", "Instructions:", "Model route: primary", "Capabilities: repository.read"} {
+	for _, want := range []string{"id: engineer", "instructions:", "model_route: primary", "repository.read"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("agents show output lacks %q:\n%s", want, out)
 		}

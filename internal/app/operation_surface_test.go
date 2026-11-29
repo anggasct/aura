@@ -62,7 +62,7 @@ func describedGroups() []string {
 	for _, catalog := range operationCatalogs() {
 		hasCallable := false
 		for i := range catalog.Descriptors {
-			if catalog.Descriptors[i].Exposure != operation.ExposureHost {
+			if catalog.Descriptors[i].Exposure == operation.ExposureAgent {
 				hasCallable = true
 				break
 			}

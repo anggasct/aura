@@ -43,7 +43,17 @@ func LoadPricesFile(path string, reg *PriceRegistry) error {
 		return fmt.Errorf("usage: open price file: %w", err)
 	}
 	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, maxPricesFileBytes+1))
+	return LoadPricesReader(file, reg)
+}
+
+func LoadPricesReader(r io.Reader, reg *PriceRegistry) error {
+	if reg == nil {
+		return codedError(ErrorCodeInvalidArgument, "usage: price registry must not be nil", nil)
+	}
+	if r == nil {
+		return codedError(ErrorCodeInvalidArgument, "usage: price reader must not be nil", nil)
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxPricesFileBytes+1))
 	if err != nil {
 		return fmt.Errorf("usage: read price file: %w", err)
 	}

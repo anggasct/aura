@@ -42,14 +42,14 @@ func TestPrincipalForgetDryRunThenApply(t *testing.T) {
 		t.Fatalf("Request: %v", err)
 	}
 	out, err := runAccessCommand(t, newPrincipalCmd, cfg, "forget", "discord:9")
-	if err != nil || !strings.Contains(out, "sessions: 1") || !strings.Contains(out, "pairing_requests: 1") || !strings.Contains(out, "dry run") {
+	if err != nil || !strings.Contains(out, "sessions: 1") || !strings.Contains(out, "pairing_requests: 1") || !strings.Contains(out, "this cannot be undone") {
 		t.Fatalf("dry run = %q, %v", out, err)
 	}
 	if exists := sessionExists(t, db, "main/discord:office/dm:9"); !exists {
 		t.Fatal("dry run erased the session")
 	}
 	out, err = runAccessCommand(t, newPrincipalCmd, cfg, "forget", "discord:9", "--apply")
-	if err != nil || !strings.Contains(out, "erased discord:9") {
+	if err != nil || !strings.Contains(out, "principal: discord:9") {
 		t.Fatalf("apply = %q, %v", out, err)
 	}
 	if exists := sessionExists(t, db, "main/discord:office/dm:9"); exists {

@@ -3,12 +3,10 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -19,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/cobra"
 	adkmodel "google.golang.org/adk/v2/model"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
@@ -450,30 +447,22 @@ func newGitHubHTTPChatHarness(t *testing.T, personas string, llm adkmodel.LLM) *
 
 func (h *httpChatHarness) mintKey(persona, class string) string {
 	h.t.Helper()
-	registry, err := buildAgentRegistry(h.cfg)
+	issued, err := principal.NewKey()
 	if err != nil {
-		h.t.Fatalf("buildAgentRegistry: %v", err)
+		h.t.Fatalf("principal.NewKey: %v", err)
 	}
-	opener := func(_ *cobra.Command, _ principal.CommandMode, fn func(context.Context, *principal.CommandEnv) error) error {
-		return fn(h.t.Context(), &principal.CommandEnv{
-			DB:       h.db,
-			Actions:  turnstore.NewOwnerActionRecorder(h.db),
-			Personas: registryPersonaChecker{registry: registry},
-		})
+	record := &principal.APIKey{
+		ID:        issued.ID,
+		KeySHA256: issued.Digest,
+		PersonaID: persona,
+		Class:     class,
+		Label:     "test",
+		CreatedAt: time.Now().UTC(),
 	}
-	cmd := findSubcommand(principal.Commands(opener), "apikey")
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(io.Discard)
-	args := []string{"create", "--persona", persona, "--class", class, "--label", "test"}
-	if class == string(principal.ClassOwner) {
-		args = append(args, "--confirm-owner")
+	if err := principal.NewAPIKeyStore(h.db).Create(h.t.Context(), record); err != nil {
+		h.t.Fatalf("APIKeyStore.Create: %v", err)
 	}
-	cmd.SetArgs(args)
-	if err := cmd.ExecuteContext(h.t.Context()); err != nil {
-		h.t.Fatalf("createAPIKey: %v", err)
-	}
-	return strings.TrimSpace(out.String())
+	return issued.Plaintext
 }
 
 const gitHubHTTPChatPersonas = `    - id: ops
