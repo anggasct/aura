@@ -33,7 +33,7 @@ func (l *labelLedger) steer(step *StepSpec, parsed *condition) bool {
 			if ref.field == "status" {
 				return l.steered[ref.stepID]
 			}
-			return l.tainted[ref.stepID]
+			return l.tainted[ref.stepID] || l.steered[ref.stepID]
 		})
 	}
 	l.steered[step.ID] = steered
@@ -51,8 +51,15 @@ func (l *labelLedger) outputOf(step *StepSpec, runTainted bool, reported reporte
 	defer l.mu.Unlock()
 	private = reported.private || (&stepLabels{private: l.private}).isPrivate(step)
 	tainted = reported.tainted
-	if step.Executor.Kind == KindAgent {
+	switch step.Executor.Kind {
+	case KindAgent:
 		tainted = tainted || runTainted || l.steered[step.ID]
+	case KindWait:
+		tainted = true
+		private = false
+	case KindApproval:
+		private = false
+	case KindTool, KindWorkflow:
 	}
 	return tainted, private
 }

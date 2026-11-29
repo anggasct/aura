@@ -313,7 +313,8 @@ func (e *stepExecution) runWaitStepSerial(ctx context.Context, step *StepSpec, a
 			ErrorCode: string(ErrorCodeStepTimeout),
 		}
 	default:
-		return &stepUpdate{Status: StepSucceeded, Attempt: attempt + 1, EndedAt: nowPtr(), Output: payload}
+		tainted, private := e.labels.outputOf(step, e.origin.Tainted, reportedLabels{tainted: true})
+		return &stepUpdate{Status: StepSucceeded, Attempt: attempt + 1, EndedAt: nowPtr(), Output: payload, Tainted: tainted, Private: private}
 	}
 }
 
@@ -342,14 +343,13 @@ func (e *stepExecution) runApprovalStepSerial(ctx context.Context, step *StepSpe
 			ErrorCode: string(ErrorCodeStepTimeout),
 		}
 	}
-	var decision struct {
-		Decision string `json:"decision"`
-	}
-	if err := json.Unmarshal(payload, &decision); err != nil || decision.Decision == "" {
+	parsed, err := parseApprovalSignal(payload)
+	if err != nil {
 		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(ErrorCodeStepFailed), Detail: "approval signal payload must carry a decision", EndedAt: nowPtr()}
 	}
-	if decision.Decision != "approve" {
+	if !parsed.approved {
 		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(ErrorCodeApprovalRejected), Detail: "approval was rejected", EndedAt: nowPtr()}
 	}
-	return &stepUpdate{Status: StepSucceeded, Attempt: attempt + 1, EndedAt: nowPtr(), Output: payload}
+	tainted, private := e.labels.outputOf(step, e.origin.Tainted, reportedLabels{tainted: parsed.tainted})
+	return &stepUpdate{Status: StepSucceeded, Attempt: attempt + 1, EndedAt: nowPtr(), Output: payload, Tainted: tainted, Private: private}
 }

@@ -931,3 +931,196 @@ func TestNewWorkflowToolRunnerFailsClosedWithoutItsDependencies(t *testing.T) {
 		t.Fatal("NewToolStepRunner accepted a nil input")
 	}
 }
+
+func TestWorkflowConditionTaintEnforcementOnSurface(t *testing.T) {
+	condPtr := func(s string) *string { return &s }
+	waitEvent := "ci"
+	writeTool := "write_file"
+
+	runInstalled := func(t *testing.T, owner *workflowOwnerCards, spec *workflow.Spec, signals []struct {
+		name    string
+		payload []byte
+	}, wantStatus string) (*surfaceRig, []*workflow.StepRun) {
+		t.Helper()
+		rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
+		disk := mustWorkflowStore(t, rig.db)
+		fake := durabletest.NewFake()
+		interpreter := mustWorkflowInterpreter(t, disk, fake, &workflow.Options{Tools: rig.runner, Logger: slog.New(slog.DiscardHandler)})
+		deps := &workflow.ValidationDeps{
+			Agents:         rig.registry,
+			KnownTools:     append(definitionNames(), recordedTool),
+			EffectfulTools: effectfulToolNames(),
+			CheckToolCall:  acceptToolCall,
+			StepAllowed:    acceptStepAllowed,
+		}
+		if err := interpreter.Install(t.Context(), []*workflow.Spec{spec}, deps); err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		origin := &workflow.RunOrigin{PrincipalID: principal.OwnerID, PrincipalClass: string(principal.ClassOwner), AgentID: opsPersona}
+		summary, err := interpreter.Start(t.Context(), spec.ID, nil, origin)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		waitFor := func(status string) *workflow.RunSummary {
+			deadline := time.Now().Add(10 * time.Second)
+			for time.Now().Before(deadline) {
+				if run, err := disk.Run(t.Context(), summary.ID); err == nil && run.Status == status {
+					return run
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			t.Fatalf("run %s never reached %s", summary.ID, status)
+			return nil
+		}
+		run := waitFor(workflow.RunSuspended)
+		for _, sig := range signals {
+			if err := fake.Signal(t.Context(), durable.RunRef{Key: run.DurableKey}, sig.name, sig.payload); err != nil {
+				t.Fatalf("Signal(%s): %v", sig.name, err)
+			}
+		}
+		waitFor(wantStatus)
+		steps, err := disk.Steps(t.Context(), summary.ID)
+		if err != nil {
+			t.Fatalf("Steps: %v", err)
+		}
+		return rig, steps
+	}
+
+	type sig struct {
+		name    string
+		payload []byte
+	}
+	t.Run("conditioned write_file after KindWait raises untrusted-input card with approver", func(t *testing.T) {
+		owner := &workflowOwnerCards{answer: func(*kitapproval.Prompt) bool { return true }}
+		spec := &workflow.Spec{
+			ID: "wait-cond-card", Goal: "Wait cond", Version: 1, Source: workflow.SourceDefined,
+			Steps: []workflow.StepSpec{
+				{ID: "gate", Timeout: 5 * time.Second, Executor: workflow.ExecutorSpec{Kind: workflow.KindApproval}},
+				{ID: "hold", DependsOn: []string{"gate"}, Timeout: 5 * time.Second, Executor: workflow.ExecutorSpec{Kind: workflow.KindWait, Event: &waitEvent}},
+				{
+					ID: "write", DependsOn: []string{"hold"}, Condition: condPtr(`steps.hold.output.conclusion == "success"`),
+					Timeout:  2 * time.Minute,
+					Executor: workflow.ExecutorSpec{Kind: workflow.KindTool, ToolID: &writeTool, ToolArgs: writeFileArgs(t, "wait-ok.txt", "ok")},
+				},
+			},
+		}
+		rig, _ := runInstalled(t, owner, spec, []struct {
+			name    string
+			payload []byte
+		}{
+			sig{name: "approval.gate", payload: []byte(`{"decision":"approve"}`)},
+			sig{name: "wait.hold", payload: []byte(`{"status":"completed","conclusion":"success"}`)},
+		}, workflow.RunSucceeded)
+		cards := owner.asked()
+		if len(cards) != 1 || cards[0].prompt.ReasonCode != approval.ReasonUntrustedInput {
+			t.Fatalf("owner cards = %+v, want 1 card with %s", cards, approval.ReasonUntrustedInput)
+		}
+		if !fileExists(t, rig.workspace, "wait-ok.txt") {
+			t.Fatal("approved write did not execute")
+		}
+	})
+
+	t.Run("conditioned write_file after KindWait without approver fails closed", func(t *testing.T) {
+		spec := &workflow.Spec{
+			ID: "wait-cond-no-approver", Goal: "Wait no approver", Version: 1, Source: workflow.SourceDefined,
+			Steps: []workflow.StepSpec{
+				{ID: "gate", Timeout: 5 * time.Second, Executor: workflow.ExecutorSpec{Kind: workflow.KindApproval}},
+				{ID: "hold", DependsOn: []string{"gate"}, Timeout: 5 * time.Second, Executor: workflow.ExecutorSpec{Kind: workflow.KindWait, Event: &waitEvent}},
+				{
+					ID: "write", DependsOn: []string{"hold"}, Condition: condPtr(`steps.hold.output.conclusion == "success"`),
+					Timeout:  2 * time.Minute,
+					Executor: workflow.ExecutorSpec{Kind: workflow.KindTool, ToolID: &writeTool, ToolArgs: writeFileArgs(t, "wait-no.txt", "no")},
+				},
+			},
+		}
+		rig, steps := runInstalled(t, nil, spec, []struct {
+			name    string
+			payload []byte
+		}{
+			sig{name: "approval.gate", payload: []byte(`{"decision":"approve"}`)},
+			sig{name: "wait.hold", payload: []byte(`{"status":"completed","conclusion":"success"}`)},
+		}, workflow.RunFailed)
+		write := stepRunOf(t, steps, "write")
+		if write.ErrorCode != string(workflow.ErrorCodeApprovalRejected) {
+			t.Fatalf("write error = %q, want %s", write.ErrorCode, workflow.ErrorCodeApprovalRejected)
+		}
+		if fileExists(t, rig.workspace, "wait-no.txt") {
+			t.Fatal("refused write executed")
+		}
+	})
+
+	t.Run("conditioned write_file after non-canonical KindApproval raises untrusted-input card", func(t *testing.T) {
+		owner := &workflowOwnerCards{answer: func(*kitapproval.Prompt) bool { return true }}
+		spec := &workflow.Spec{
+			ID: "approve-note-card", Goal: "Approve note", Version: 1, Source: workflow.SourceDefined,
+			Steps: []workflow.StepSpec{
+				{ID: "gate", Timeout: 5 * time.Second, Executor: workflow.ExecutorSpec{Kind: workflow.KindApproval}},
+				{
+					ID: "write", DependsOn: []string{"gate"}, Condition: condPtr(`steps.gate.output.decision == "approve"`),
+					Timeout:  2 * time.Minute,
+					Executor: workflow.ExecutorSpec{Kind: workflow.KindTool, ToolID: &writeTool, ToolArgs: writeFileArgs(t, "note-ok.txt", "ok")},
+				},
+			},
+		}
+		rig, _ := runInstalled(t, owner, spec, []struct {
+			name    string
+			payload []byte
+		}{
+			sig{name: "approval.gate", payload: []byte(`{"decision":"approve","note":"from issue comment"}`)},
+		}, workflow.RunSucceeded)
+		cards := owner.asked()
+		if len(cards) != 1 || cards[0].prompt.ReasonCode != approval.ReasonUntrustedInput {
+			t.Fatalf("owner cards = %+v, want 1 card with %s", cards, approval.ReasonUntrustedInput)
+		}
+		if !fileExists(t, rig.workspace, "note-ok.txt") {
+			t.Fatal("approved write did not execute")
+		}
+	})
+
+	t.Run("canonical clean approval and unconditional post-wait write_file attach with zero cards", func(t *testing.T) {
+		owner := &workflowOwnerCards{answer: func(*kitapproval.Prompt) bool { return false }}
+		cleanApproveSpec := &workflow.Spec{
+			ID: "approve-clean-attach", Goal: "Clean approve", Version: 1, Source: workflow.SourceDefined,
+			Steps: []workflow.StepSpec{
+				{ID: "gate", Timeout: 5 * time.Second, Executor: workflow.ExecutorSpec{Kind: workflow.KindApproval}},
+				{
+					ID: "write", DependsOn: []string{"gate"}, Condition: condPtr(`steps.gate.output.decision == "approve"`),
+					Timeout:  2 * time.Minute,
+					Executor: workflow.ExecutorSpec{Kind: workflow.KindTool, ToolID: &writeTool, ToolArgs: writeFileArgs(t, "clean-approve.txt", "ok")},
+				},
+			},
+		}
+		rig1, _ := runInstalled(t, owner, cleanApproveSpec, []struct {
+			name    string
+			payload []byte
+		}{
+			sig{name: "approval.gate", payload: []byte(`{"decision":"approve"}`)},
+		}, workflow.RunSucceeded)
+		if len(owner.asked()) != 0 || !fileExists(t, rig1.workspace, "clean-approve.txt") {
+			t.Fatalf("clean approval cards=%d exists=%v, want 0 cards and written file", len(owner.asked()), fileExists(t, rig1.workspace, "clean-approve.txt"))
+		}
+
+		uncondWaitSpec := &workflow.Spec{
+			ID: "wait-uncond-attach", Goal: "Uncond wait", Version: 1, Source: workflow.SourceDefined,
+			Steps: []workflow.StepSpec{
+				{ID: "gate", Timeout: 5 * time.Second, Executor: workflow.ExecutorSpec{Kind: workflow.KindApproval}},
+				{ID: "hold", DependsOn: []string{"gate"}, Timeout: 5 * time.Second, Executor: workflow.ExecutorSpec{Kind: workflow.KindWait, Event: &waitEvent}},
+				{
+					ID: "write", DependsOn: []string{"hold"},
+					Timeout:  2 * time.Minute,
+					Executor: workflow.ExecutorSpec{Kind: workflow.KindTool, ToolID: &writeTool, ToolArgs: writeFileArgs(t, "uncond-wait.txt", "ok")},
+				},
+			},
+		}
+		rig2, _ := runInstalled(t, owner, uncondWaitSpec, []struct {
+			name    string
+			payload []byte
+		}{
+			sig{name: "approval.gate", payload: []byte(`{"decision":"approve"}`)},
+			sig{name: "wait.hold", payload: []byte(`{"conclusion":"success"}`)},
+		}, workflow.RunSucceeded)
+		if len(owner.asked()) != 0 || !fileExists(t, rig2.workspace, "uncond-wait.txt") {
+			t.Fatalf("unconditional post-wait cards=%d exists=%v, want 0 cards and written file", len(owner.asked()), fileExists(t, rig2.workspace, "uncond-wait.txt"))
+		}
+	})
+}
