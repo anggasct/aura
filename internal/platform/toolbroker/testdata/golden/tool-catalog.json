@@ -1543,6 +1543,13 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 10
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "snippet",
+              "full"
+            ]
           }
         },
         "required": [

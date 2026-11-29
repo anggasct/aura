@@ -54,6 +54,12 @@ func TestSearchToolDefinitionMatchesBuiltinCatalog(t *testing.T) {
 		{name: "minimal", raw: `{"query":"refund policy"}`, ok: true},
 		{name: "with limit min", raw: `{"query":"refund policy","limit":1}`, ok: true},
 		{name: "with limit max", raw: `{"query":"refund policy","limit":10}`, ok: true},
+		{name: "with detail snippet", raw: `{"query":"refund policy","detail":"snippet"}`, ok: true},
+		{name: "with detail full", raw: `{"query":"refund policy","detail":"full"}`, ok: true},
+		{name: "detail invalid value", raw: `{"query":"refund policy","detail":"brief"}`, ok: false},
+		{name: "detail empty", raw: `{"query":"refund policy","detail":""}`, ok: false},
+		{name: "detail non-string", raw: `{"query":"refund policy","detail":123}`, ok: false},
+		{name: "detail null", raw: `{"query":"refund policy","detail":null}`, ok: false},
 		{name: "max runes", raw: fmt.Sprintf(`{"query":%q}`, strings.Repeat("a", MaxSearchQueryRunes)), ok: true},
 		{name: "over max runes", raw: fmt.Sprintf(`{"query":%q}`, strings.Repeat("a", MaxSearchQueryRunes+1)), ok: false},
 		{name: "empty query", raw: `{"query":""}`, ok: false},
@@ -157,8 +163,12 @@ func TestKnowledgeAdapterReturnsNothingForAnEmptyScope(t *testing.T) {
 	index := &contextTestIndex{hits: sampleContextHits()}
 	adapter := NewToolAdapter(newTestToolRetriever(t, index))
 	result, err := adapter(t.Context(), knowledgeToolRequest(`{"query":"refund"}`), approval.Constraints{})
-	if err != nil || string(result.Output) != `{"results":[],"truncated":false,"mode":"lexical"}` || index.calls != 0 {
+	if err != nil || string(result.Output) != `{"results":[],"truncated":false,"mode":"lexical","detail":"snippet"}` || index.calls != 0 {
 		t.Fatalf("result = %s, %v, calls = %d, want an empty answer without searching", result.Output, err, index.calls)
+	}
+	fullResult, err := adapter(t.Context(), knowledgeToolRequest(`{"query":"refund","detail":"full"}`), approval.Constraints{})
+	if err != nil || string(fullResult.Output) != `{"results":[],"truncated":false,"mode":"lexical","detail":"full"}` || index.calls != 0 {
+		t.Fatalf("full result = %s, %v, calls = %d, want an empty full answer without searching", fullResult.Output, err, index.calls)
 	}
 }
 
@@ -493,6 +503,171 @@ func TestKBReadReturnsScopedNeighborsWithTaintAndSecretParity(t *testing.T) {
 		for name, tc := range taintCases {
 			if got := def.OutputTaint(json.RawMessage(tc.raw)); got != tc.want {
 				t.Errorf("readOutputTaints(%s) = %t, want %t", name, got, tc.want)
+			}
+		}
+	})
+}
+
+func TestSearchToolSupportsSnippetDefaultAndFullDetail(t *testing.T) {
+	ctx := t.Context()
+	longBody := strings.Repeat("introductory context filler words ", 25) +
+		"Escalation approval requires incident commander signoff. " +
+		strings.Repeat("closing context filler words ", 25)
+	shortBody := "Short escalation summary."
+
+	makeAdapter := func(t *testing.T, trusted bool) (toolbroker.Adapter, tools.Definition) {
+		t.Helper()
+		index := &contextTestIndex{hits: []Hit{
+			{ChunkID: "kbc_long", Collection: "ops", Label: "runbook.md", Heading: "Escalation", Ordinal: 1, Content: longBody, Trusted: trusted},
+			{ChunkID: "kbc_short", Collection: "ops", Label: "summary.md", Heading: "Summary", Ordinal: 0, Content: shortBody, Trusted: trusted},
+		}}
+		return NewToolAdapter(newTestToolRetriever(t, index)), SearchToolDefinition()
+	}
+
+	t.Run("omitted detail defaults to snippet and marks only clipped hits truncated", func(t *testing.T) {
+		adapter, _ := makeAdapter(t, false)
+		req := knowledgeToolRequest(`{"query":"escalation signoff"}`, "ops")
+		req.PrincipalClass = principal.ClassOwner
+		res, err := adapter(ctx, req, approval.Constraints{})
+		if err != nil || res.Class != toolbroker.ResultOK {
+			t.Fatalf("adapter = %+v, %v", res, err)
+		}
+		var out SearchOutput
+		if err := json.Unmarshal(res.Output, &out); err != nil {
+			t.Fatalf("decode %s: %v", res.Output, err)
+		}
+		if out.Detail != SearchDetailSnippet {
+			t.Fatalf("detail = %q, want %q", out.Detail, SearchDetailSnippet)
+		}
+		if len(out.Results) != 2 {
+			t.Fatalf("results = %d, want 2", len(out.Results))
+		}
+		if !out.Results[0].Truncated {
+			t.Errorf("long hit truncated = false, want true")
+		}
+		if len(out.Results[0].Text) >= len(longBody) {
+			t.Errorf("long hit text was not compacted: len=%d full=%d", len(out.Results[0].Text), len(longBody))
+		}
+		if !strings.Contains(out.Results[0].Text, "Escalation approval requires incident commander signoff.") {
+			t.Errorf("long hit snippet missed matched window: %q", out.Results[0].Text)
+		}
+		if out.Results[1].Truncated || out.Results[1].Text != shortBody {
+			t.Errorf("short hit = %+v, want verbatim and truncated=false", out.Results[1])
+		}
+
+		var rawShape struct {
+			Results []map[string]any `json:"results"`
+		}
+		if err := json.Unmarshal(res.Output, &rawShape); err != nil {
+			t.Fatalf("decode raw shape: %v", err)
+		}
+		if _, present := rawShape.Results[1]["truncated"]; present {
+			t.Errorf("short hit JSON unexpectedly emitted truncated field: %s", res.Output)
+		}
+	})
+
+	t.Run("explicit detail full returns full text and detail snippet matches default", func(t *testing.T) {
+		adapter, _ := makeAdapter(t, false)
+		fullReq := knowledgeToolRequest(`{"query":"escalation signoff","detail":"full"}`, "ops")
+		fullReq.PrincipalClass = principal.ClassOwner
+		fullRes, err := adapter(ctx, fullReq, approval.Constraints{})
+		if err != nil || fullRes.Class != toolbroker.ResultOK {
+			t.Fatalf("full adapter = %+v, %v", fullRes, err)
+		}
+		var fullOut SearchOutput
+		if err := json.Unmarshal(fullRes.Output, &fullOut); err != nil {
+			t.Fatalf("decode full %s: %v", fullRes.Output, err)
+		}
+		if fullOut.Detail != SearchDetailFull {
+			t.Fatalf("full detail = %q, want %q", fullOut.Detail, SearchDetailFull)
+		}
+		if fullOut.Results[0].Text != cleanText(longBody) || fullOut.Results[0].Truncated {
+			t.Fatalf("full hit 0 = len %d truncated=%t, want full text len %d and truncated=false", len(fullOut.Results[0].Text), fullOut.Results[0].Truncated, len(cleanText(longBody)))
+		}
+		if fullOut.Results[1].Text != shortBody || fullOut.Results[1].Truncated {
+			t.Fatalf("full hit 1 = %+v, want short body not truncated", fullOut.Results[1])
+		}
+
+		snipReq := knowledgeToolRequest(`{"query":"escalation signoff","detail":"snippet"}`, "ops")
+		snipReq.PrincipalClass = principal.ClassOwner
+		snipRes, err := adapter(ctx, snipReq, approval.Constraints{})
+		if err != nil || snipRes.Class != toolbroker.ResultOK {
+			t.Fatalf("snippet adapter = %+v, %v", snipRes, err)
+		}
+		defReq := knowledgeToolRequest(`{"query":"escalation signoff"}`, "ops")
+		defReq.PrincipalClass = principal.ClassOwner
+		defRes, err := adapter(ctx, defReq, approval.Constraints{})
+		if err != nil || defRes.Class != toolbroker.ResultOK {
+			t.Fatalf("default adapter = %+v, %v", defRes, err)
+		}
+		if string(snipRes.Output) != string(defRes.Output) {
+			t.Fatalf("explicit snippet output differed from default:\nexplicit: %s\ndefault:  %s", snipRes.Output, defRes.Output)
+		}
+	})
+
+	t.Run("invalid detail rejected by validator and adapter", func(t *testing.T) {
+		adapter, def := makeAdapter(t, false)
+		invalidPayloads := []string{
+			`{"query":"escalation","detail":"brief"}`,
+			`{"query":"escalation","detail":""}`,
+			`{"query":"escalation","detail":123}`,
+			`{"query":"escalation","detail":null}`,
+			`{"query":"escalation","detail":true}`,
+		}
+		for _, raw := range invalidPayloads {
+			if _, err := def.Validate(json.RawMessage(raw)); err == nil {
+				t.Errorf("Validate(%s) succeeded, want error", raw)
+			}
+			if _, err := adapter(ctx, knowledgeToolRequest(raw, "ops"), approval.Constraints{}); !fault.HasCode(err, toolbroker.ResultInvalidArgument) {
+				t.Errorf("adapter(%s) err = %v, want %s", raw, err, toolbroker.ResultInvalidArgument)
+			}
+		}
+	})
+
+	t.Run("taint parity is identical in snippet and full modes", func(t *testing.T) {
+		for _, detail := range []string{SearchDetailSnippet, SearchDetailFull} {
+			args := fmt.Sprintf(`{"query":"escalation signoff","detail":%q}`, detail)
+
+			trustedAdapter, def := makeAdapter(t, true)
+			ownerReq := knowledgeToolRequest(args, "ops")
+			ownerReq.PrincipalClass = principal.ClassOwner
+			ownerRes, err := trustedAdapter(ctx, ownerReq, approval.Constraints{})
+			if err != nil {
+				t.Fatalf("owner trusted (%s): %v", detail, err)
+			}
+			if def.OutputTaint(ownerRes.Output) {
+				t.Errorf("owner trusted (%s) unexpectedly tainted: %s", detail, ownerRes.Output)
+			}
+
+			for _, class := range []principal.Class{principal.ClassTrusted, principal.ClassPublic, ""} {
+				nonOwnerReq := knowledgeToolRequest(args, "ops")
+				nonOwnerReq.PrincipalClass = class
+				nonOwnerRes, err := trustedAdapter(ctx, nonOwnerReq, approval.Constraints{})
+				if err != nil {
+					t.Fatalf("non-owner %q (%s): %v", class, detail, err)
+				}
+				if !def.OutputTaint(nonOwnerRes.Output) {
+					t.Errorf("non-owner %q (%s) did not taint: %s", class, detail, nonOwnerRes.Output)
+				}
+			}
+
+			untrustedAdapter, _ := makeAdapter(t, false)
+			untrustedReq := knowledgeToolRequest(args, "ops")
+			untrustedReq.PrincipalClass = principal.ClassOwner
+			untrustedRes, err := untrustedAdapter(ctx, untrustedReq, approval.Constraints{})
+			if err != nil {
+				t.Fatalf("untrusted (%s): %v", detail, err)
+			}
+			if !def.OutputTaint(untrustedRes.Output) {
+				t.Errorf("untrusted (%s) did not taint: %s", detail, untrustedRes.Output)
+			}
+
+			emptyRes, err := trustedAdapter(ctx, knowledgeToolRequest(args), approval.Constraints{})
+			if err != nil {
+				t.Fatalf("empty scope (%s): %v", detail, err)
+			}
+			if def.OutputTaint(emptyRes.Output) {
+				t.Errorf("empty scope (%s) unexpectedly tainted: %s", detail, emptyRes.Output)
 			}
 		}
 	})
