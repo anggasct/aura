@@ -523,7 +523,7 @@ func openStorage(ctx context.Context, cfg *appconfig.Config) (*sql.DB, error) {
 	return storage.OpenAndMigrate(ctx, &cfg.Storage, Migrations())
 }
 
-func openPriceRegistry(ctx context.Context, logger *slog.Logger, cfg *appconfig.Config, configPath, explicitPricesPath string) (*usage.PriceRegistry, error) {
+func openPriceRegistry(ctx context.Context, logger *slog.Logger, cfg *appconfig.Config, configPath string) (*usage.PriceRegistry, error) {
 	reg := usage.NewPriceRegistry()
 	if cfg != nil {
 		for name := range cfg.Models.Definitions {
@@ -543,7 +543,7 @@ func openPriceRegistry(ctx context.Context, logger *slog.Logger, cfg *appconfig.
 			}
 		}
 	}
-	if err := usage.LoadPrices(ctx, logger, configPath, explicitPricesPath, reg); err != nil {
+	if err := usage.LoadPrices(ctx, logger, configPath, "", reg); err != nil {
 		return nil, err
 	}
 	return reg, nil
@@ -1067,7 +1067,7 @@ func (b *build) startTelemetry() error {
 }
 
 func (b *build) buildModelRegistry(ctx context.Context) error {
-	prices, err := openPriceRegistry(ctx, b.logger, b.cfg, b.result.Path, "")
+	prices, err := openPriceRegistry(ctx, b.logger, b.cfg, b.result.Path)
 	if err != nil {
 		return err
 	}
