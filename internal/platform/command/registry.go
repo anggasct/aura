@@ -192,9 +192,13 @@ func (r *Registry) Definitions(channel string) []Definition {
 }
 
 func (r *Registry) Help(channel string, class principal.Class, direct bool) []string {
+	return r.renderHelp(channel, class, direct, "commands:", nil)
+}
+
+func (r *Registry) renderHelp(channel string, class principal.Class, direct bool, header string, summaryFor func(*Definition) string) []string {
 	b, ok := r.bindings[channel]
 	if !ok {
-		return []string{"commands:"}
+		return []string{header}
 	}
 	var rows []Note
 	for i := range r.defs {
@@ -202,7 +206,11 @@ func (r *Registry) Help(channel string, class principal.Class, direct bool) []st
 		if !b.names[def.Name] || !permits(def.Audience, class) || (def.Kind == KindOperation && !direct) {
 			continue
 		}
-		rows = append(rows, Note{Syntax: syntax(def), Summary: def.Summary})
+		summary := def.Summary
+		if summaryFor != nil {
+			summary = summaryFor(def)
+		}
+		rows = append(rows, Note{Syntax: syntax(def), Summary: summary})
 	}
 	rows = append(rows, b.binding.Notes...)
 	width := 0
@@ -210,7 +218,7 @@ func (r *Registry) Help(channel string, class principal.Class, direct bool) []st
 		width = max(width, utf8.RuneCountInString(row.Syntax))
 	}
 	lines := make([]string, 0, len(rows)+1)
-	lines = append(lines, "commands:")
+	lines = append(lines, header)
 	for _, row := range rows {
 		pad := strings.Repeat(" ", width-utf8.RuneCountInString(row.Syntax))
 		lines = append(lines, "  "+row.Syntax+pad+"  "+row.Summary)

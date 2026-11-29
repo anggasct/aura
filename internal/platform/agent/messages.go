@@ -14,6 +14,11 @@ import (
 const (
 	DefaultMessageLanguage = "en"
 	MessageLanguageID      = "id"
+
+	MinCommandSummaryRunes = 3
+	MaxCommandSummaryRunes = 256
+
+	commandSummaryKeyPrefix = "command_summary_"
 )
 
 const (
@@ -76,6 +81,38 @@ const (
 	MessageCommandFailed               = "command_failed"
 	MessageCommandUsage                = "command_usage"
 	MessageCommandUnknown              = "command_unknown"
+	MessageCommandHelpHeader           = "command_help_header"
+	MessageCommandSummaryHelp          = "command_summary_help"
+	MessageCommandSummaryForgetme      = "command_summary_forgetme"
+	MessageCommandSummaryStatus        = "command_summary_status"
+	MessageCommandSummarySession       = "command_summary_session"
+	MessageCommandSummaryNew           = "command_summary_new"
+	MessageCommandSummaryCancel        = "command_summary_cancel"
+	MessageCommandSummarySkill         = "command_summary_skill"
+	MessageCommandSummaryBroadcast     = "command_summary_broadcast"
+	MessageCommandSummaryChildren      = "command_summary_children"
+	MessageCommandSummaryEffects       = "command_summary_effects"
+	MessageCommandSummaryHandoff       = "command_summary_handoff"
+	MessageCommandSummaryCron          = "command_summary_cron"
+	MessageCommandSummaryKB            = "command_summary_kb"
+	MessageCommandSummaryMCP           = "command_summary_mcp"
+	MessageCommandSummaryMemory        = "command_summary_memory"
+	MessageCommandSummaryPlugin        = "command_summary_plugin"
+	MessageCommandSummaryProfile       = "command_summary_profile"
+	MessageCommandSummarySkills        = "command_summary_skills"
+	MessageCommandSummaryWorkflow      = "command_summary_workflow"
+	MessageCommandSummaryAgents        = "command_summary_agents"
+	MessageCommandSummaryAPIAccess     = commandSummaryKeyPrefix + "apikey"
+	MessageCommandSummaryBindings      = "command_summary_bindings"
+	MessageCommandSummaryGrants        = "command_summary_grants"
+	MessageCommandSummaryInterpreter   = "command_summary_interpreter"
+	MessageCommandSummaryModels        = "command_summary_models"
+	MessageCommandSummaryOwner         = "command_summary_owner"
+	MessageCommandSummaryPairing       = "command_summary_pairing"
+	MessageCommandSummaryPersona       = "command_summary_persona"
+	MessageCommandSummaryPrincipal     = "command_summary_principal"
+	MessageCommandSummarySync          = "command_summary_sync"
+	MessageCommandSummaryUsage         = "command_summary_usage"
 	MessageApprovalSummary             = "approval_summary"
 	MessageApprovalActionExec          = "approval_action_exec"
 	MessageApprovalActionCodeExecute   = "approval_action_code_execute"
@@ -198,6 +235,38 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandFailed:               "/" + CommandPlaceholder + " failed; check aura status.",
 		MessageCommandUsage:                "Usage: /" + CommandPlaceholder + " " + UsagePlaceholder,
 		MessageCommandUnknown:              "Unknown command. Try /help.",
+		MessageCommandHelpHeader:           "Commands:",
+		MessageCommandSummaryHelp:          "Show available commands",
+		MessageCommandSummaryForgetme:      "Erase your conversations and data with this bot",
+		MessageCommandSummaryStatus:        "Show the current conversation status",
+		MessageCommandSummarySession:       "Show or switch the current conversation",
+		MessageCommandSummaryNew:           "Start a new conversation",
+		MessageCommandSummaryCancel:        "Stop the current request",
+		MessageCommandSummarySkill:         "Activate a skill",
+		MessageCommandSummaryBroadcast:     "Inspect and send proactive owner notifications",
+		MessageCommandSummaryChildren:      "Inspect and manage durable child agent runs",
+		MessageCommandSummaryEffects:       "Inspect and resolve durable external effects",
+		MessageCommandSummaryHandoff:       "Inspect, reply to, and release handed-off sessions",
+		MessageCommandSummaryCron:          "Manage scheduled recurring jobs",
+		MessageCommandSummaryKB:            "Manage knowledge collections",
+		MessageCommandSummaryMCP:           "Review configured MCP servers and their trust state",
+		MessageCommandSummaryMemory:        "Inspect and forget projected session memory",
+		MessageCommandSummaryPlugin:        "Install, review and approve plugins",
+		MessageCommandSummaryProfile:       "Inspect and manage the learned owner profile",
+		MessageCommandSummarySkills:        "Inspect and review agent skills",
+		MessageCommandSummaryWorkflow:      "Validate and run declarative workflows",
+		MessageCommandSummaryAgents:        "Inspect registered agent definitions",
+		MessageCommandSummaryAPIAccess:     "Manage API keys for the HTTP chat channel",
+		MessageCommandSummaryBindings:      "Inspect persona channel bindings",
+		MessageCommandSummaryGrants:        "Inspect and revoke owner standing grants",
+		MessageCommandSummaryInterpreter:   "Manage pinned code interpreter runtimes",
+		MessageCommandSummaryModels:        "Inspect model routes and circuit breaker states",
+		MessageCommandSummaryOwner:         "Inspect the owner principal and migrate owner keys",
+		MessageCommandSummaryPairing:       "Approve and manage DM pairing requests",
+		MessageCommandSummaryPersona:       "Inspect personas and run persona evaluations",
+		MessageCommandSummaryPrincipal:     "Inspect and erase people who talk to your personas",
+		MessageCommandSummarySync:          "Synchronize reviewed text assets with a Git remote",
+		MessageCommandSummaryUsage:         "Inspect model spend, entries, prices, and reconcile reservations",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "run a command",
 		MessageApprovalActionCodeExecute:   "run code",
@@ -269,6 +338,38 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandFailed:               "/" + CommandPlaceholder + " gagal; cek aura status.",
 		MessageCommandUsage:                "Cara pakai: /" + CommandPlaceholder + " " + UsagePlaceholder,
 		MessageCommandUnknown:              "Perintah tidak dikenal. Coba /help.",
+		MessageCommandHelpHeader:           "Perintah:",
+		MessageCommandSummaryHelp:          "Tampilkan daftar perintah",
+		MessageCommandSummaryForgetme:      "Hapus percakapan dan datamu dengan bot ini",
+		MessageCommandSummaryStatus:        "Tampilkan status percakapan saat ini",
+		MessageCommandSummarySession:       "Tampilkan atau ganti percakapan saat ini",
+		MessageCommandSummaryNew:           "Mulai percakapan baru",
+		MessageCommandSummaryCancel:        "Hentikan permintaan yang berjalan",
+		MessageCommandSummarySkill:         "Aktifkan skill",
+		MessageCommandSummaryBroadcast:     "Periksa dan kirim notifikasi proaktif pemilik",
+		MessageCommandSummaryChildren:      "Periksa dan kelola run child agent",
+		MessageCommandSummaryEffects:       "Periksa dan selesaikan efek eksternal",
+		MessageCommandSummaryHandoff:       "Periksa, balas, dan lepaskan percakapan handoff",
+		MessageCommandSummaryCron:          "Kelola tugas terjadwal berulang",
+		MessageCommandSummaryKB:            "Kelola koleksi pengetahuan",
+		MessageCommandSummaryMCP:           "Tinjau server MCP dan status kepercayaannya",
+		MessageCommandSummaryMemory:        "Periksa dan hapus memori percakapan",
+		MessageCommandSummaryPlugin:        "Pasang, tinjau, dan setujui plugin",
+		MessageCommandSummaryProfile:       "Periksa dan kelola profil pemilik",
+		MessageCommandSummarySkills:        "Periksa dan tinjau skill agen",
+		MessageCommandSummaryWorkflow:      "Validasi dan jalankan workflow deklaratif",
+		MessageCommandSummaryAgents:        "Periksa definisi agen yang terdaftar",
+		MessageCommandSummaryAPIAccess:     "Kelola kunci API untuk kanal HTTP chat",
+		MessageCommandSummaryBindings:      "Periksa binding kanal persona",
+		MessageCommandSummaryGrants:        "Periksa dan cabut izin tetap pemilik",
+		MessageCommandSummaryInterpreter:   "Kelola runtime interpreter kode",
+		MessageCommandSummaryModels:        "Periksa rute model dan status circuit breaker",
+		MessageCommandSummaryOwner:         "Periksa principal pemilik dan migrasi kunci pemilik",
+		MessageCommandSummaryPairing:       "Setujui dan kelola permintaan pairing DM",
+		MessageCommandSummaryPersona:       "Periksa persona dan jalankan evaluasi persona",
+		MessageCommandSummaryPrincipal:     "Periksa dan hapus data pengguna yang berbicara dengan persona",
+		MessageCommandSummarySync:          "Sinkronkan aset teks yang ditinjau dengan Git remote",
+		MessageCommandSummaryUsage:         "Periksa penggunaan model, biaya, harga, dan rekonsiliasi reservasi",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "menjalankan perintah",
 		MessageApprovalActionCodeExecute:   "menjalankan kode",
@@ -305,6 +406,18 @@ func DefaultMessage(key string) string {
 
 func IsBundleOnlyMessage(key string) bool {
 	return bundleOnlyMessages[key]
+}
+
+func CommandSummaryKey(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return ""
+	}
+	return commandSummaryKeyPrefix + strings.ReplaceAll(strings.ToLower(trimmed), "-", "_")
+}
+
+func IsCommandSummaryMessage(key string) bool {
+	return strings.HasPrefix(key, commandSummaryKeyPrefix) && len(key) > len(commandSummaryKeyPrefix)
 }
 
 func PersonaMessageDefaults() map[string]string {

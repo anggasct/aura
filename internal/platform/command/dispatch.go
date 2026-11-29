@@ -1,6 +1,7 @@
 package command
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -115,6 +116,27 @@ func (d *Dispatcher) message(agentID, key string) string {
 	return agent.DefaultMessage(key)
 }
 
+func (d *Dispatcher) Summary(agentID string, def *Definition) string {
+	if def == nil {
+		return ""
+	}
+	if d != nil {
+		if key := agent.CommandSummaryKey(def.Name); key != "" {
+			if text := d.message(agentID, key); text != "" {
+				return text
+			}
+		}
+	}
+	return def.Summary
+}
+
+func (d *Dispatcher) help(caller *Caller) []string {
+	header := cmp.Or(d.message(caller.AgentID, agent.MessageCommandHelpHeader), "Commands:")
+	return d.registry.renderHelp(caller.Channel, caller.Class, caller.Direct, header, func(def *Definition) string {
+		return d.Summary(caller.AgentID, def)
+	})
+}
+
 func (d *Dispatcher) formatMessage(agentID, key string, pairs ...string) string {
 	text := d.message(agentID, key)
 	if len(pairs) == 0 {
@@ -188,6 +210,9 @@ func (d *Dispatcher) execute(ctx context.Context, caller *Caller, inv *Invocatio
 	h := handler{dispatcher: d, ports: d.ports, caller: caller, style: b.Style, args: inv.Args, text: inv.Text}
 	switch def.Name {
 	case "help":
+		if b.Style == StyleMessenger {
+			return Result{Lines: d.help(caller)}
+		}
 		return Result{Lines: d.registry.Help(caller.Channel, caller.Class, caller.Direct)}
 	case "status":
 		return h.status(ctx)

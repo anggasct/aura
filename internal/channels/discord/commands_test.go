@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/effect"
 )
@@ -302,8 +303,8 @@ func TestDiscordCommandRecognitionInGuildChannels(t *testing.T) {
 		command   bool
 		wantReply string
 	}{
-		{"mention then help", "<@999> /help", true, "commands:"},
-		{"nickname mention and case", "<@!999>   /HELP", true, "commands:"},
+		{"mention then help", "<@999> /help", true, "Commands:"},
+		{"nickname mention and case", "<@!999>   /HELP", true, "Commands:"},
 		{"session command in parent", "<@999> /status", true, "Use /status inside an Aura thread or a DM."},
 		{"terminal-only in parent", "<@999> /exit", true, "/exit only works in the terminal."},
 		{"mention mid-text", "hi <@999> /status", false, ""},
@@ -417,16 +418,16 @@ func TestDiscordHelpGoldensPerClass(t *testing.T) {
 	f.admit(t, dmMessage("8501", "111", "/help"))
 	f.admit(t, dmMessage("8502", "112", "/help"))
 	replies := f.replies(t)
-	owner := "commands:\n" +
-		"  /help                     show this help\n" +
-		"  /status                   show the current session\n" +
-		"  /session [id]             show or switch to a session\n" +
-		"  /new                      start a new session\n" +
-		"  /cancel                   cancel the active turn\n" +
-		"  /skill <name> [request…]  activate a skill"
-	trusted := "commands:\n" +
-		"  /help                show this help\n" +
-		"  /forgetme [confirm]  erase everything you shared with this bot"
+	owner := "Commands:\n" +
+		"  /help                     Show available commands\n" +
+		"  /status                   Show the current conversation status\n" +
+		"  /session [id]             Show or switch the current conversation\n" +
+		"  /new                      Start a new conversation\n" +
+		"  /cancel                   Stop the current request\n" +
+		"  /skill <name> [request…]  Activate a skill"
+	trusted := "Commands:\n" +
+		"  /help                Show available commands\n" +
+		"  /forgetme [confirm]  Erase your conversations and data with this bot"
 	if len(replies) != 2 || replies[0].content != owner || replies[1].content != trusted {
 		t.Fatalf("help replies = %+v", replies)
 	}
@@ -627,5 +628,90 @@ func TestDiscordCommandReplySuppressesEmbedsOnOptedInAccount(t *testing.T) {
 		if flags, present := embedFlags(t, send.body); !present || flags != suppressEmbedsFlags {
 			t.Errorf("command reply %d flags = %v (present %t), want %d", i, flags, present, suppressEmbedsFlags)
 		}
+	}
+}
+
+type discordRegistryTexts struct {
+	registry *auraagent.Registry
+}
+
+func (t discordRegistryTexts) Message(agentID, key string) string {
+	if t.registry != nil && agentID != "" {
+		if def, ok := t.registry.Lookup(agentID); ok {
+			return def.Message(key)
+		}
+	}
+	return auraagent.DefaultMessage(key)
+}
+
+func (t discordRegistryTexts) Persona(agentID string) string {
+	if t.registry != nil && agentID != "" {
+		if def, ok := t.registry.Lookup(agentID); ok && def.Name != "" {
+			return def.Name
+		}
+	}
+	return agentID
+}
+
+func TestDiscordHelpIsLocalizedInIndonesian(t *testing.T) {
+	override := auraagent.Persona{
+		ID:           "kuma",
+		Name:         "Kuma",
+		Description:  "Helper",
+		Instructions: "Help.",
+		Messages: map[string]string{
+			auraagent.MessageCommandHelpHeader: "Menu Kuma:",
+			auraagent.MessageCommandSummaryNew: "Buka obrolan baru",
+		},
+	}
+	registry, err := auraagent.Build([]auraagent.Persona{override}, nil, nil, nil, auraagent.MessageLanguageID)
+	if err != nil {
+		t.Fatalf("agent.Build: %v", err)
+	}
+
+	f := newCommandFixture(t)
+	cmdReg, err := command.New(CommandBinding())
+	if err != nil {
+		t.Fatalf("command.New: %v", err)
+	}
+	dispatcher, err := command.NewDispatcher(cmdReg, &command.Ports{
+		Sessions: f.ports,
+		Turns:    f.ports,
+		Skills:   f.ports,
+		Texts:    discordRegistryTexts{registry: registry},
+	}, f.recorder)
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+	f.adapter.commands = dispatcher
+
+	f.admit(t, dmMessage("8980", "111", "/help"))
+	f.admit(t, dmMessage("8981", "112", "/help"))
+	replies := f.replies(t)
+	if len(replies) != 2 {
+		t.Fatalf("replies = %+v, want 2", replies)
+	}
+	if !strings.HasPrefix(replies[0].content, "Perintah:\n") || !strings.Contains(replies[0].content, "Tampilkan daftar perintah") || !strings.Contains(replies[0].content, "Mulai percakapan baru") {
+		t.Errorf("owner id /help = %q", replies[0].content)
+	}
+	if !strings.HasPrefix(replies[1].content, "Perintah:\n") || !strings.Contains(replies[1].content, "Hapus percakapan dan datamu dengan bot ini") {
+		t.Errorf("trusted id /help = %q", replies[1].content)
+	}
+
+	f2 := newCommandFixture(t)
+	f2.adapter.commands = dispatcher
+	kumaRouter, err := auraagent.NewRouter(
+		registry,
+		[]auraagent.ChannelAccount{{Channel: auraagent.BindingChannelDiscord, Name: f2.adapter.account.Name, Persona: "kuma"}},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+	f2.adapter.router = kumaRouter
+	f2.admit(t, dmMessage("8982", "111", "/help"))
+	overrideReplies := f2.replies(t)
+	if len(overrideReplies) != 1 || !strings.HasPrefix(overrideReplies[0].content, "Menu Kuma:\n") || !strings.Contains(overrideReplies[0].content, "Buka obrolan baru") {
+		t.Errorf("persona override /help = %+v", overrideReplies)
 	}
 }

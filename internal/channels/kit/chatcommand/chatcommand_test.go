@@ -85,7 +85,7 @@ func TestExecuteRunsTheCommandOnceAndReturnsItsLines(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute(): %v", err)
 	}
-	if outcome.Receipt == nil || outcome.IntentID != "intent-1" || len(outcome.Receipt.Lines) == 0 || !strings.HasPrefix(outcome.Receipt.Lines[0], "commands:") {
+	if outcome.Receipt == nil || outcome.IntentID != "intent-1" || len(outcome.Receipt.Lines) == 0 || !strings.HasPrefix(outcome.Receipt.Lines[0], "Commands:") {
 		t.Fatalf("outcome = %+v, want the help lines", outcome)
 	}
 	if len(effects.prepared) != 1 {
