@@ -2380,6 +2380,20 @@ func buildProbeServer(cfg *appconfig.Config, capabilities []health.CapabilitySta
 
 func runStatus(cmd *cobra.Command, cfg *appconfig.Config, report capability.Report, negotiate func() (sandbox.Primitives, error), offline, asJSON bool, processProbe func() (health.ProcessStatus, bool)) error {
 	ctx := cmd.Context()
+	if fb, ok := health.LiveFindings(ctx, offline, cfg.Health.Listen); ok {
+		live := health.ProbeBody{
+			Status:    fb.Status,
+			Code:      fb.Code,
+			Version:   fb.Version,
+			CheckedAt: fb.CheckedAt,
+		}
+		findings := health.ProbeFindingsToFindings(fb.Findings)
+		sandboxText, sandboxAvailable := daemonSandboxLine(findings, live)
+		if asJSON {
+			return health.WriteStatusJSON(cmd.OutOrStdout(), sandboxAvailable, findings, live, true)
+		}
+		return health.WriteStatusText(cmd.OutOrStdout(), sandboxText, sandboxAvailable, findings, live, true)
+	}
 	live, liveReachable := health.LiveReadiness(ctx, offline, cfg.Health.Listen)
 	daemon := health.DaemonSandboxState(live, liveReachable)
 	interpreterChecks, err := interpreterStatusChecks(cfg, report)
@@ -2391,7 +2405,8 @@ func runStatus(cmd *cobra.Command, cfg *appconfig.Config, report capability.Repo
 		return clikit.NewExitCodeError(health.ExitCommand, err)
 	}
 	interpreterChecks = append(interpreterChecks, knowledgeChecks...)
-	registry, err := buildHealthRegistry(cfg, mapCapabilityStatuses(report), statusSandboxSupport(daemon, negotiate), processProbe, interpreterChecks...)
+	capabilities := reconcileDaemonCapabilities(mapCapabilityStatuses(report), daemon, interpreter.HostSupported())
+	registry, err := buildHealthRegistry(cfg, capabilities, statusSandboxSupport(daemon, negotiate), processProbe, interpreterChecks...)
 	if err != nil {
 		return clikit.NewExitCodeError(health.ExitCommand, err)
 	}
@@ -2402,6 +2417,42 @@ func runStatus(cmd *cobra.Command, cfg *appconfig.Config, report capability.Repo
 		return health.WriteStatusJSON(cmd.OutOrStdout(), sandboxAvailable, findings, live, liveReachable)
 	}
 	return health.WriteStatusText(cmd.OutOrStdout(), sandboxText, sandboxAvailable, findings, live, liveReachable)
+}
+
+func daemonSandboxLine(findings []health.Finding, live health.ProbeBody) (text string, available bool) {
+	for i := range findings {
+		if findings[i].Component == health.ComponentSandbox {
+			if findings[i].Status == health.StatusUp {
+				return "sandbox: available", true
+			}
+			return "sandbox: unavailable\nreason: reported by running daemon", false
+		}
+	}
+	if live.Status == health.ProbeStatusReady {
+		return "sandbox: available", true
+	}
+	return "sandbox: unavailable\nreason: reported by running daemon", false
+}
+
+func reconcileDaemonCapabilities(statuses []health.CapabilityStatus, daemon health.DaemonSandbox, interpreterHostSupported bool) []health.CapabilityStatus {
+	if daemon != health.DaemonSandboxUp {
+		return statuses
+	}
+	reconciled := make([]health.CapabilityStatus, len(statuses))
+	copy(reconciled, statuses)
+	for i := range reconciled {
+		s := &reconciled[i]
+		if !s.Compiled || s.Available {
+			continue
+		}
+		if s.MissingDependency == capability.DependencyProcessContainment ||
+			(s.MissingDependency == capability.DependencyInterpreterRuntime && interpreterHostSupported) {
+			s.Available = true
+			s.MissingDependency = ""
+			s.UnavailableReason = ""
+		}
+	}
+	return reconciled
 }
 
 func buildHealthRegistry(cfg *appconfig.Config, capabilities []health.CapabilityStatus, sandboxCheck func() (supported bool, detail string), processProbe func() (health.ProcessStatus, bool), extra ...health.RegisteredCheck) (*health.Registry, error) {

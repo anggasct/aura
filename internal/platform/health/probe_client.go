@@ -1,6 +1,7 @@
 package health
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,16 @@ import (
 	"github.com/anggasct/aura/internal/platform/clikit"
 )
 
-const LiveProbeWait = time.Second
+const (
+	LiveProbeWait         = time.Second
+	maxProbeResponseBytes = 1 << 20
+)
+
+var probeHTTPClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 type DaemonSandbox int
 
@@ -57,6 +67,63 @@ func LiveReadiness(ctx context.Context, offline bool, listen string) (live Probe
 		return ProbeBody{}, false
 	}
 	return body, true
+}
+
+func LiveFindings(ctx context.Context, offline bool, listen string) (body FindingsBody, reachable bool) {
+	if offline || listen == "" {
+		return FindingsBody{}, false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, LiveProbeWait)
+	defer cancel()
+	request, err := http.NewRequestWithContext(probeCtx, http.MethodGet, "http://"+listen+"/findings", http.NoBody)
+	if err != nil {
+		return FindingsBody{}, false
+	}
+	response, err := probeHTTPClient.Do(request)
+	if err != nil {
+		return FindingsBody{}, false
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		_ = response.Body.Close()
+	}()
+	if response.StatusCode != http.StatusOK {
+		return FindingsBody{}, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxProbeResponseBytes+1))
+	if err != nil || len(raw) > maxProbeResponseBytes {
+		return FindingsBody{}, false
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || body.Status == "" {
+		return FindingsBody{}, false
+	}
+	return body, true
+}
+
+func ProbeFindingsToFindings(projected []ProbeFinding) []Finding {
+	findings := make([]Finding, 0, len(projected))
+	for i := range projected {
+		pf := &projected[i]
+		detail := "reported by running daemon"
+		if pf.Status == StatusUp {
+			detail = "verified by running daemon"
+		}
+		findings = append(findings, Finding{
+			ID:          pf.Component + "/" + pf.Code,
+			Component:   pf.Component,
+			Scope:       ScopeDaemon,
+			Code:        pf.Code,
+			Status:      pf.Status,
+			Severity:    cmp.Or(pf.Severity, SeverityFor(pf.Status)),
+			Detail:      detail,
+			Remediation: pf.Remediation,
+			Stale:       pf.Stale,
+			FirstSeen:   pf.FirstSeen,
+			LastSeen:    pf.LastSeen,
+			CheckedAt:   pf.CheckedAt,
+		})
+	}
+	return findings
 }
 
 func RunProcessProbe(ctx context.Context, out io.Writer, listen, probe string) error {
