@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -101,6 +102,7 @@ type reconcileLogRecord struct {
 	Msg     string `json:"msg"`
 	Settled int    `json:"settled"`
 	Failed  int    `json:"failed"`
+	Deleted int    `json:"deleted"`
 	Error   string `json:"error"`
 }
 
@@ -342,4 +344,170 @@ func TestWebhookReconcilePassRepeats(t *testing.T) {
 			}
 		})
 	})
+}
+
+type scriptedPurger struct {
+	mu      sync.Mutex
+	calls   int
+	failAt  int
+	failErr error
+}
+
+func (p *scriptedPurger) DeleteExpiredTerminal(_ context.Context, _ time.Time, _ int) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls++
+	if p.failErr != nil && p.calls == p.failAt {
+		return 0, p.failErr
+	}
+	return 0, nil
+}
+
+func (p *scriptedPurger) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
+}
+
+func TestWebhookReconcilePassDeletesExpiredTerminalRowsInBatches(t *testing.T) {
+	t.Run("drains expired terminal rows across bounded batches and preserves active and unexpired rows", func(t *testing.T) {
+		db := sqlitetest.OpenMigrated(t, turnstore.Schema(), Schema())
+		store := mustNewSQLiteStore(t, db)
+		now := time.Date(2026, 9, 7, 12, 0, 0, 0, time.UTC)
+
+		seeds := []struct {
+			id        string
+			state     string
+			expiresAt time.Time
+		}{
+			{"whex_exp_1", StateCompleted, now.Add(-5 * time.Hour)},
+			{"whex_exp_2", StateFailed, now.Add(-4 * time.Hour)},
+			{"whex_exp_3", StateCancelled, now.Add(-3 * time.Hour)},
+			{"whex_exp_4", StateCompleted, now.Add(-2 * time.Hour)},
+			{"whex_exp_5", StateFailed, now.Add(-time.Hour)},
+			{"whex_live_term", StateCompleted, now.Add(time.Hour)},
+			{"whex_exp_accepted", StateAccepted, now.Add(-6 * time.Hour)},
+			{"whex_exp_running", StateRunning, now.Add(-6 * time.Hour)},
+		}
+		for _, seed := range seeds {
+			execution := webhookFixture(now)
+			execution.ID, execution.State, execution.ExpiresAt = seed.id, seed.state, seed.expiresAt
+			execution.EventID, execution.Nonce, execution.TurnID, execution.SessionID = "evt-"+seed.id, "nonce-"+seed.id, "turn-"+seed.id, "sess-"+seed.id
+			if err := store.InsertExecution(t.Context(), execution); err != nil {
+				t.Fatalf("InsertExecution %s: %v", seed.id, err)
+			}
+		}
+
+		logs := &reconcileSyncBuffer{}
+		pass, err := NewReconcilePass(&ReconcilePassOptions{
+			Executions: store,
+			Purger:     store,
+			Reconcile:  func(context.Context, *Execution) (ReconcileResult, error) { return ReconcileResult{}, nil },
+			Clock:      func() time.Time { return now },
+			Batch:      2,
+			Interval:   DefaultReconcileInterval,
+			Logger:     slog.New(slog.NewJSONHandler(logs, nil)),
+		})
+		if err != nil {
+			t.Fatalf("NewReconcilePass: %v", err)
+		}
+		pass.Pass(t.Context())
+
+		for _, id := range []string{"whex_exp_1", "whex_exp_2", "whex_exp_3", "whex_exp_4", "whex_exp_5"} {
+			if _, err := store.Execution(t.Context(), id); !fault.HasCode(err, ErrorCodeExecutionNotFound) {
+				t.Fatalf("expected %s deleted, got %v", id, err)
+			}
+		}
+		for _, id := range []string{"whex_live_term", "whex_exp_accepted", "whex_exp_running"} {
+			if _, err := store.Execution(t.Context(), id); err != nil {
+				t.Fatalf("expected %s preserved, got %v", id, err)
+			}
+		}
+		records := parseReconcileRecords(t, logs)
+		if len(records) != 1 || records[0].Level != "INFO" || records[0].Msg != "webhook expired executions deleted" || records[0].Deleted != 5 {
+			t.Fatalf("records = %+v, want one info record with deleted=5", records)
+		}
+	})
+
+	t.Run("purger error logs warning and periodic run stops cleanly on cancel", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			logs := &reconcileSyncBuffer{}
+			purger := &scriptedPurger{failAt: 1, failErr: errors.New("database is locked")}
+			pass, err := NewReconcilePass(&ReconcilePassOptions{
+				Executions: &scriptedUnfinished{},
+				Purger:     purger,
+				Reconcile:  func(context.Context, *Execution) (ReconcileResult, error) { return ReconcileResult{}, nil },
+				Clock:      time.Now,
+				Batch:      2,
+				Interval:   DefaultReconcileInterval,
+				Logger:     slog.New(slog.NewJSONHandler(logs, nil)),
+			})
+			if err != nil {
+				t.Fatalf("NewReconcilePass: %v", err)
+			}
+			runReconcilePasses(t, pass, 2)
+			if got := purger.count(); got != 3 {
+				t.Fatalf("purger calls = %d, want 3", got)
+			}
+			records := parseReconcileRecords(t, logs)
+			if got := countReconcileRecords(records, "WARN", "webhook expiry sweep failed"); got != 1 {
+				t.Fatalf("records = %+v, want one expiry sweep warning", records)
+			}
+		})
+	})
+
+	t.Run("purge still runs when settle fails", func(t *testing.T) {
+		logs := &reconcileSyncBuffer{}
+		purger := &scriptedPurger{}
+		pass, err := NewReconcilePass(&ReconcilePassOptions{
+			Executions: &scriptedUnfinished{failures: []error{errors.New("database is locked")}},
+			Purger:     purger,
+			Reconcile:  func(context.Context, *Execution) (ReconcileResult, error) { return ReconcileResult{}, nil },
+			Clock:      time.Now,
+			Batch:      2,
+			Interval:   DefaultReconcileInterval,
+			Logger:     slog.New(slog.NewJSONHandler(logs, nil)),
+		})
+		if err != nil {
+			t.Fatalf("NewReconcilePass: %v", err)
+		}
+		pass.Pass(t.Context())
+		if got := purger.count(); got != 1 {
+			t.Fatalf("purger calls after settle failure = %d, want 1", got)
+		}
+		records := parseReconcileRecords(t, logs)
+		if got := countReconcileRecords(records, "WARN", "webhook reconcile failed"); got != 1 {
+			t.Fatalf("records = %+v, want one reconcile warning", records)
+		}
+	})
+
+	t.Run("logs nothing when context cancels mid-purge", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		logs := &reconcileSyncBuffer{}
+		pass, err := NewReconcilePass(&ReconcilePassOptions{
+			Executions: &scriptedUnfinished{},
+			Purger: funcPurger(func(ctx context.Context, _ time.Time, _ int) (int, error) {
+				cancel()
+				return 0, ctx.Err()
+			}),
+			Reconcile: func(context.Context, *Execution) (ReconcileResult, error) { return ReconcileResult{}, nil },
+			Clock:     time.Now,
+			Batch:     2,
+			Interval:  DefaultReconcileInterval,
+			Logger:    slog.New(slog.NewJSONHandler(logs, nil)),
+		})
+		if err != nil {
+			t.Fatalf("NewReconcilePass: %v", err)
+		}
+		pass.Pass(ctx)
+		if got := logs.String(); got != "" {
+			t.Fatalf("logs after mid-purge cancel = %q, want none", got)
+		}
+	})
+}
+
+type funcPurger func(ctx context.Context, now time.Time, limit int) (int, error)
+
+func (f funcPurger) DeleteExpiredTerminal(ctx context.Context, now time.Time, limit int) (int, error) {
+	return f(ctx, now, limit)
 }

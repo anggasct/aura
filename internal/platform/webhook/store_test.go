@@ -3,6 +3,7 @@ package webhook
 import (
 	"database/sql"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -251,5 +252,180 @@ func TestWebhookExecutionBaselineSchemaAndUnfinishedIndex(t *testing.T) {
 	if err := db.QueryRowContext(ctx,
 		`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'webhook_execution' AND name = 'webhook_execution_unfinished_idx'`).Scan(&index); err != nil {
 		t.Fatalf("index webhook_execution_unfinished_idx: %v", err)
+	}
+}
+
+func TestWebhookExecutionStore_DeleteExpiredTerminal(t *testing.T) {
+	ctx := t.Context()
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), Schema())
+	s := mustNewSQLiteStore(t, db)
+	now := time.Date(2026, 9, 7, 12, 0, 0, 0, time.UTC)
+
+	for _, limit := range []int{0, -1} {
+		if _, err := s.DeleteExpiredTerminal(ctx, now, limit); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+			t.Fatalf("DeleteExpiredTerminal(limit=%d) = %v, want %s", limit, err, ErrorCodeInvalidArgument)
+		}
+	}
+
+	rows := []struct {
+		id        string
+		state     string
+		expiresAt time.Time
+	}{
+		{"whex_exp_completed_1", StateCompleted, now.Add(-3 * time.Hour)},
+		{"whex_exp_failed_2", StateFailed, now.Add(-2 * time.Hour)},
+		{"whex_exp_cancelled_3", StateCancelled, now.Add(-time.Hour)},
+		{"whex_exp_boundary", StateCompleted, now},
+		{"whex_unexp_completed", StateCompleted, now.Add(time.Second)},
+		{"whex_exp_accepted", StateAccepted, now.Add(-4 * time.Hour)},
+		{"whex_exp_running", StateRunning, now.Add(-4 * time.Hour)},
+	}
+	for _, row := range rows {
+		execution := webhookFixture(now)
+		execution.ID, execution.State, execution.ExpiresAt = row.id, row.state, row.expiresAt
+		execution.EventID, execution.Nonce, execution.TurnID, execution.SessionID = "evt-"+row.id, "nonce-"+row.id, "turn-"+row.id, "sess-"+row.id
+		if err := s.InsertExecution(ctx, execution); err != nil {
+			t.Fatalf("InsertExecution %s: %v", row.id, err)
+		}
+	}
+
+	deleted, err := s.DeleteExpiredTerminal(ctx, now, 2)
+	if err != nil || deleted != 2 {
+		t.Fatalf("first bounded batch = (%d, %v), want (2, nil)", deleted, err)
+	}
+	for _, id := range []string{"whex_exp_completed_1", "whex_exp_failed_2"} {
+		if _, err := s.Execution(ctx, id); !fault.HasCode(err, ErrorCodeExecutionNotFound) {
+			t.Fatalf("expected %s deleted in first batch, got %v", id, err)
+		}
+	}
+	for _, id := range []string{"whex_exp_cancelled_3", "whex_exp_boundary"} {
+		if _, err := s.Execution(ctx, id); err != nil {
+			t.Fatalf("expected %s preserved until second batch, got %v", id, err)
+		}
+	}
+
+	deleted, err = s.DeleteExpiredTerminal(ctx, now, 10)
+	if err != nil || deleted != 2 {
+		t.Fatalf("second bounded batch = (%d, %v), want (2, nil)", deleted, err)
+	}
+	for _, id := range []string{"whex_exp_cancelled_3", "whex_exp_boundary"} {
+		if _, err := s.Execution(ctx, id); !fault.HasCode(err, ErrorCodeExecutionNotFound) {
+			t.Fatalf("expected %s deleted in second batch, got %v", id, err)
+		}
+	}
+
+	deleted, err = s.DeleteExpiredTerminal(ctx, now, 10)
+	if err != nil || deleted != 0 {
+		t.Fatalf("drain batch = (%d, %v), want (0, nil)", deleted, err)
+	}
+	for _, id := range []string{"whex_unexp_completed", "whex_exp_accepted", "whex_exp_running"} {
+		if _, err := s.Execution(ctx, id); err != nil {
+			t.Fatalf("expected %s preserved, got %v", id, err)
+		}
+	}
+}
+
+func TestWebhookExecutionStore_DeleteExpiredTerminalSubSecond(t *testing.T) {
+	subDB := sqlitetest.OpenMigrated(t, turnstore.Schema(), Schema())
+	subStore := mustNewSQLiteStore(t, subDB)
+	ctx := t.Context()
+	base := time.Date(2026, 9, 7, 12, 0, 0, 0, time.UTC)
+
+	seedSub := func(id string, expiresAt time.Time) {
+		t.Helper()
+		exec := webhookFixture(base)
+		exec.ID, exec.State, exec.ExpiresAt = id, StateCompleted, expiresAt
+		exec.EventID, exec.Nonce, exec.TurnID, exec.SessionID = "evt-"+id, "nonce-"+id, "turn-"+id, "sess-"+id
+		if err := subStore.InsertExecution(ctx, exec); err != nil {
+			t.Fatalf("InsertExecution %s: %v", id, err)
+		}
+	}
+
+	seedSub("whex_000", base)
+	seedSub("whex_100_b", base.Add(100*time.Millisecond))
+	seedSub("whex_100_a", base.Add(100*time.Millisecond))
+	seedSub("whex_120", base.Add(120*time.Millisecond))
+	seedSub("whex_500", base.Add(500*time.Millisecond))
+
+	if deleted, err := subStore.DeleteExpiredTerminal(ctx, base, 10); err != nil || deleted != 1 {
+		t.Fatalf("at 12:00:00Z: deleted = (%d, %v), want (1, nil)", deleted, err)
+	}
+	if _, err := subStore.Execution(ctx, "whex_000"); !fault.HasCode(err, ErrorCodeExecutionNotFound) {
+		t.Fatalf("whex_000 should be deleted at 12:00:00Z, got %v", err)
+	}
+	for _, id := range []string{"whex_100_a", "whex_100_b", "whex_120", "whex_500"} {
+		if _, err := subStore.Execution(ctx, id); err != nil {
+			t.Fatalf("%s must not be deleted at 12:00:00Z: %v", id, err)
+		}
+	}
+
+	if deleted, err := subStore.DeleteExpiredTerminal(ctx, base.Add(100*time.Millisecond), 1); err != nil || deleted != 1 {
+		t.Fatalf("at 12:00:00.1Z limit=1: deleted = (%d, %v), want (1, nil)", deleted, err)
+	}
+	if _, err := subStore.Execution(ctx, "whex_100_a"); !fault.HasCode(err, ErrorCodeExecutionNotFound) {
+		t.Fatalf("whex_100_a should win id tiebreaker, got %v", err)
+	}
+	for _, id := range []string{"whex_100_b", "whex_120", "whex_500"} {
+		if _, err := subStore.Execution(ctx, id); err != nil {
+			t.Fatalf("%s must remain after limit=1 at 12:00:00.1Z: %v", id, err)
+		}
+	}
+
+	if deleted, err := subStore.DeleteExpiredTerminal(ctx, base.Add(100*time.Millisecond), 10); err != nil || deleted != 1 {
+		t.Fatalf("at 12:00:00.1Z drain: deleted = (%d, %v), want (1, nil)", deleted, err)
+	}
+	if _, err := subStore.Execution(ctx, "whex_100_b"); !fault.HasCode(err, ErrorCodeExecutionNotFound) {
+		t.Fatalf("whex_100_b should be deleted at 12:00:00.1Z, got %v", err)
+	}
+	for _, id := range []string{"whex_120", "whex_500"} {
+		if _, err := subStore.Execution(ctx, id); err != nil {
+			t.Fatalf("%s must not be deleted at 12:00:00.1Z: %v", id, err)
+		}
+	}
+
+	seedSub("whex_000_late", base)
+	if deleted, err := subStore.DeleteExpiredTerminal(ctx, base.Add(500*time.Millisecond), 2); err != nil || deleted != 2 {
+		t.Fatalf("at 12:00:00.5Z limit=2: deleted = (%d, %v), want (2, nil)", deleted, err)
+	}
+	for _, id := range []string{"whex_000_late", "whex_120"} {
+		if _, err := subStore.Execution(ctx, id); !fault.HasCode(err, ErrorCodeExecutionNotFound) {
+			t.Fatalf("%s should be deleted chronologically before whex_500, got %v", id, err)
+		}
+	}
+	if _, err := subStore.Execution(ctx, "whex_500"); err != nil {
+		t.Fatalf("whex_500 should remain after limit=2, got %v", err)
+	}
+
+	coarse := base.Add(500 * time.Millisecond).Truncate(time.Second).Format(time.RFC3339)
+	exact := base.Add(500 * time.Millisecond).Format(fixedNanoTimeFormat)
+	planRows, err := subDB.QueryContext(ctx,
+		`EXPLAIN QUERY PLAN DELETE FROM webhook_execution WHERE id IN (
+			SELECT id FROM webhook_execution
+			WHERE state IN ('completed','failed','cancelled')
+			  AND expires_at <= ?
+			  AND `+normalizedExpiresAtExpr+` <= ?
+			ORDER BY `+normalizedExpiresAtExpr+`, id LIMIT ?
+		)`,
+		coarse, exact, 10)
+	if err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN: %v", err)
+	}
+	defer func() { _ = planRows.Close() }()
+	usedExpiryIdx := false
+	for planRows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := planRows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatalf("scan query plan: %v", err)
+		}
+		if strings.Contains(detail, "webhook_execution_expiry_idx") {
+			usedExpiryIdx = true
+		}
+	}
+	if err := planRows.Err(); err != nil {
+		t.Fatalf("query plan rows: %v", err)
+	}
+	if !usedExpiryIdx {
+		t.Fatal("DeleteExpiredTerminal query plan did not use webhook_execution_expiry_idx")
 	}
 }
