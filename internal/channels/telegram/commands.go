@@ -62,13 +62,13 @@ func commandIdempotencyKey(source string, msg *message) (string, bool) {
 }
 
 func (a *Adapter) runCommand(ctx context.Context, msg *message, inv *command.Invocation, envelope *runtimeingress.IngressEnvelope) (bool, error) {
-	if inv.Name == command.NameForgetMe {
-		a.forgetMe(ctx, msg.destination(), inv, envelope)
-		return true, nil
-	}
 	idempotencyKey, ok := commandIdempotencyKey(envelope.Source, msg)
 	if !ok {
 		a.logger.WarnContext(ctx, "chat command rejected", "component", "command", "account", a.account.Name, "code", string(ErrorCodeProtocolInvalid))
+		return true, nil
+	}
+	if inv.Name == command.NameForgetMe {
+		a.forgetMe(ctx, msg.destination(), inv, envelope)
 		return true, nil
 	}
 	conversation := envelope.ConversationID

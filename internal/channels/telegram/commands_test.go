@@ -692,6 +692,43 @@ func TestCommandsWithMissingChatOrMessageIDFailClosed(t *testing.T) {
 		}
 	})
 
+	t.Run("forgetme confirm with missing message or chat id fails closed without erasing", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(*update)
+		}{
+			{"zero message id", func(u *update) { u.Message.MessageID = 0 }},
+			{"negative message id", func(u *update) { u.Message.MessageID = -1 }},
+			{"zero chat id", func(u *update) { u.Message.Chat.ID = 0 }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				eraser := &fakeEraser{}
+				rig := newCommandRig(t, accessOpts{
+					allowed:  []string{strconv.Itoa(allowedUserID)},
+					settings: access.Settings{Erasure: eraser},
+				})
+				item := privateText(10, allowedUserID, "/forgetme confirm")
+				tc.mutate(&item)
+
+				rig.handle(t, item)
+
+				if erased := eraser.erased(); len(erased) != 0 {
+					t.Errorf("erased = %v, want none", erased)
+				}
+				if sends := rig.h.api.sends(); len(sends) != 0 {
+					t.Errorf("sends = %v, want none", sends)
+				}
+				if accepted := rig.sink.accepted(); len(accepted) != 0 {
+					t.Errorf("accepted = %d, want 0", len(accepted))
+				}
+				if logs := rig.h.logs.String(); !strings.Contains(logs, "chat command rejected") || !strings.Contains(logs, string(ErrorCodeProtocolInvalid)) {
+					t.Errorf("logs = %q, want chat command rejected with %s", logs, ErrorCodeProtocolInvalid)
+				}
+			})
+		}
+	})
+
 	t.Run("runCommand rejects nil message or empty source fail-closed", func(t *testing.T) {
 		baseEnvelope := func() *runtimeingress.IngressEnvelope {
 			return &runtimeingress.IngressEnvelope{
