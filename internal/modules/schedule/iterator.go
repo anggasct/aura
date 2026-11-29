@@ -15,9 +15,18 @@ func NextFire(schedule *Schedule, loc *time.Location, after time.Time) (time.Tim
 	if loc == nil {
 		return time.Time{}, Errorf(ErrorCodeTimezoneInvalid, "location must not be nil")
 	}
-	base := after.In(loc).Truncate(time.Minute).Add(time.Minute)
-	year, month, day := base.Date()
-	hour, minute, _ := base.Clock()
+	local := after.In(loc)
+	year, month, day := local.Date()
+	hour, minute, _ := local.Clock()
+	minute++
+	if minute > 59 {
+		minute = 0
+		hour++
+		if hour > 23 {
+			year, month, day = nextDay(loc, year, month, day)
+			hour = 0
+		}
+	}
 	for range maxIteratorJumps {
 		nextMonth, ok := schedule.Month.nextAtOrAfter(int(month))
 		if !ok {

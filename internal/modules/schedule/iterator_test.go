@@ -160,3 +160,155 @@ func TestNextFireRejectsNilSchedule(t *testing.T) {
 		t.Errorf("nil schedule code = %v, %v", code, ok)
 	}
 }
+
+func TestNextFireMinuteBeforeDSTGap(t *testing.T) {
+	cases := []struct {
+		name  string
+		expr  string
+		zone  string
+		after time.Time
+		want  time.Time
+	}{
+		{
+			name:  "new_york_minute_start",
+			expr:  "30 2 * * *",
+			zone:  "America/New_York",
+			after: time.Date(2026, 3, 8, 6, 59, 0, 0, time.UTC),
+			want:  time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),
+		},
+		{
+			name:  "new_york_mid_minute",
+			expr:  "30 2 * * *",
+			zone:  "America/New_York",
+			after: time.Date(2026, 3, 8, 6, 59, 30, 0, time.UTC),
+			want:  time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),
+		},
+		{
+			name:  "new_york_last_nanosecond",
+			expr:  "30 2 * * *",
+			zone:  "America/New_York",
+			after: time.Date(2026, 3, 8, 6, 59, 59, 999999999, time.UTC),
+			want:  time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),
+		},
+		{
+			name:  "new_york_gap_start_minute",
+			expr:  "0 2 * * *",
+			zone:  "America/New_York",
+			after: time.Date(2026, 3, 8, 6, 59, 30, 0, time.UTC),
+			want:  time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),
+		},
+		{
+			name:  "lord_howe_half_hour_gap",
+			expr:  "15 2 * * *",
+			zone:  "Australia/Lord_Howe",
+			after: time.Date(2026, 10, 3, 15, 29, 30, 0, time.UTC),
+			want:  time.Date(2026, 10, 3, 15, 30, 0, 0, time.UTC),
+		},
+		{
+			name:  "sydney_southern_hemisphere_gap",
+			expr:  "30 2 * * *",
+			zone:  "Australia/Sydney",
+			after: time.Date(2026, 10, 3, 15, 59, 30, 0, time.UTC),
+			want:  time.Date(2026, 10, 3, 16, 0, 0, 0, time.UTC),
+		},
+		{
+			name:  "midnight_day_rollover",
+			expr:  "0 0 * * *",
+			zone:  "America/New_York",
+			after: time.Date(2026, 3, 8, 4, 59, 30, 0, time.UTC),
+			want:  time.Date(2026, 3, 8, 5, 0, 0, 0, time.UTC),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := NextFire(mustParse(t, tc.expr), mustLoad(t, tc.zone), tc.after)
+			if err != nil {
+				t.Fatalf("NextFire(): %v", err)
+			}
+			if !got.Equal(tc.want) {
+				t.Errorf("next = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNextFireSequentialConsistencyAcrossDST(t *testing.T) {
+	loc := mustLoad(t, "America/New_York")
+
+	t.Run("spring_forward_single_fire", func(t *testing.T) {
+		schedule := mustParse(t, "30 2 * * *")
+		wantFirst := time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC)
+		wantSecond := time.Date(2026, 3, 9, 6, 30, 0, 0, time.UTC)
+
+		fromEarlier, err := NextFire(schedule, loc, time.Date(2026, 3, 8, 6, 0, 0, 0, time.UTC))
+		if err != nil {
+			t.Fatalf("NextFire(earlier): %v", err)
+		}
+		fromBoundary, err := NextFire(schedule, loc, time.Date(2026, 3, 8, 6, 59, 30, 0, time.UTC))
+		if err != nil {
+			t.Fatalf("NextFire(boundary): %v", err)
+		}
+		if !fromEarlier.Equal(wantFirst) || !fromBoundary.Equal(wantFirst) {
+			t.Fatalf("first fires = (%v, %v), want %v", fromEarlier, fromBoundary, wantFirst)
+		}
+		afterGap, err := NextFire(schedule, loc, fromBoundary)
+		if err != nil {
+			t.Fatalf("NextFire(afterGap): %v", err)
+		}
+		if !afterGap.Equal(wantSecond) {
+			t.Errorf("second fire = %v, want %v", afterGap, wantSecond)
+		}
+	})
+
+	t.Run("spring_forward_multiple_fires", func(t *testing.T) {
+		schedule := mustParse(t, "30 2,3 * * *")
+		want := []time.Time{
+			time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),
+			time.Date(2026, 3, 8, 7, 30, 0, 0, time.UTC),
+			time.Date(2026, 3, 9, 6, 30, 0, 0, time.UTC),
+		}
+		for _, start := range []time.Time{
+			time.Date(2026, 3, 8, 6, 0, 0, 0, time.UTC),
+			time.Date(2026, 3, 8, 6, 59, 30, 0, time.UTC),
+		} {
+			cursor := start
+			for i, wantFire := range want {
+				got, err := NextFire(schedule, loc, cursor)
+				if err != nil {
+					t.Fatalf("start %v step %d: NextFire(): %v", start, i, err)
+				}
+				if !got.Equal(wantFire) {
+					t.Errorf("start %v step %d: got %v, want %v", start, i, got, wantFire)
+				}
+				cursor = got
+			}
+		}
+	})
+
+	t.Run("fall_back_fold_and_boundary", func(t *testing.T) {
+		schedule := mustParse(t, "30 1 * * *")
+		wantFirst := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)
+		wantSecond := time.Date(2026, 11, 2, 6, 30, 0, 0, time.UTC)
+
+		beforeFold, err := NextFire(schedule, loc, time.Date(2026, 11, 1, 5, 29, 30, 0, time.UTC))
+		if err != nil {
+			t.Fatalf("NextFire(beforeFold): %v", err)
+		}
+		if !beforeFold.Equal(wantFirst) {
+			t.Fatalf("beforeFold = %v, want %v", beforeFold, wantFirst)
+		}
+		for _, after := range []time.Time{
+			beforeFold,
+			time.Date(2026, 11, 1, 5, 59, 30, 0, time.UTC),
+			time.Date(2026, 11, 1, 6, 15, 0, 0, time.UTC),
+		} {
+			got, err := NextFire(schedule, loc, after)
+			if err != nil {
+				t.Fatalf("NextFire(%v): %v", after, err)
+			}
+			if !got.Equal(wantSecond) {
+				t.Errorf("after %v: got %v, want %v", after, got, wantSecond)
+			}
+		}
+	})
+}
