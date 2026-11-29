@@ -101,6 +101,18 @@ const (
 	MessageCommandSummaryProfile       = "command_summary_profile"
 	MessageCommandSummarySkills        = "command_summary_skills"
 	MessageCommandSummaryWorkflow      = "command_summary_workflow"
+	MessageCommandSummaryAgents        = "command_summary_agents"
+	MessageCommandSummaryAPIAccess     = commandSummaryKeyPrefix + "apikey"
+	MessageCommandSummaryBindings      = "command_summary_bindings"
+	MessageCommandSummaryGrants        = "command_summary_grants"
+	MessageCommandSummaryInterpreter   = "command_summary_interpreter"
+	MessageCommandSummaryModels        = "command_summary_models"
+	MessageCommandSummaryOwner         = "command_summary_owner"
+	MessageCommandSummaryPairing       = "command_summary_pairing"
+	MessageCommandSummaryPersona       = "command_summary_persona"
+	MessageCommandSummaryPrincipal     = "command_summary_principal"
+	MessageCommandSummarySync          = "command_summary_sync"
+	MessageCommandSummaryUsage         = "command_summary_usage"
 	MessageApprovalSummary             = "approval_summary"
 	MessageApprovalActionExec          = "approval_action_exec"
 	MessageApprovalActionCodeExecute   = "approval_action_code_execute"
@@ -243,6 +255,18 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryProfile:       "Inspect and manage the learned owner profile",
 		MessageCommandSummarySkills:        "Inspect and review agent skills",
 		MessageCommandSummaryWorkflow:      "Validate and run declarative workflows",
+		MessageCommandSummaryAgents:        "Inspect registered agent definitions",
+		MessageCommandSummaryAPIAccess:     "Manage API keys for the HTTP chat channel",
+		MessageCommandSummaryBindings:      "Inspect persona channel bindings",
+		MessageCommandSummaryGrants:        "Inspect and revoke owner standing grants",
+		MessageCommandSummaryInterpreter:   "Manage pinned code interpreter runtimes",
+		MessageCommandSummaryModels:        "Inspect model routes and circuit breaker states",
+		MessageCommandSummaryOwner:         "Inspect the owner principal and migrate owner keys",
+		MessageCommandSummaryPairing:       "Approve and manage DM pairing requests",
+		MessageCommandSummaryPersona:       "Inspect personas and run persona evaluations",
+		MessageCommandSummaryPrincipal:     "Inspect and erase people who talk to your personas",
+		MessageCommandSummarySync:          "Synchronize reviewed text assets with a Git remote",
+		MessageCommandSummaryUsage:         "Inspect model spend, entries, prices, and reconcile reservations",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "run a command",
 		MessageApprovalActionCodeExecute:   "run code",
@@ -334,6 +358,18 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryProfile:       "Periksa dan kelola profil pemilik",
 		MessageCommandSummarySkills:        "Periksa dan tinjau skill agen",
 		MessageCommandSummaryWorkflow:      "Validasi dan jalankan workflow deklaratif",
+		MessageCommandSummaryAgents:        "Periksa definisi agen yang terdaftar",
+		MessageCommandSummaryAPIAccess:     "Kelola kunci API untuk kanal HTTP chat",
+		MessageCommandSummaryBindings:      "Periksa binding kanal persona",
+		MessageCommandSummaryGrants:        "Periksa dan cabut izin tetap pemilik",
+		MessageCommandSummaryInterpreter:   "Kelola runtime interpreter kode",
+		MessageCommandSummaryModels:        "Periksa rute model dan status circuit breaker",
+		MessageCommandSummaryOwner:         "Periksa principal pemilik dan migrasi kunci pemilik",
+		MessageCommandSummaryPairing:       "Setujui dan kelola permintaan pairing DM",
+		MessageCommandSummaryPersona:       "Periksa persona dan jalankan evaluasi persona",
+		MessageCommandSummaryPrincipal:     "Periksa dan hapus data pengguna yang berbicara dengan persona",
+		MessageCommandSummarySync:          "Sinkronkan aset teks yang ditinjau dengan Git remote",
+		MessageCommandSummaryUsage:         "Periksa penggunaan model, biaya, harga, dan rekonsiliasi reservasi",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "menjalankan perintah",
 		MessageApprovalActionCodeExecute:   "menjalankan kode",
