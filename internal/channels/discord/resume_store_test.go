@@ -190,3 +190,165 @@ func TestChannelResumeStore_ParticipatesInTransaction(t *testing.T) {
 		t.Fatal("row saved inside rolled-back transaction remained visible")
 	}
 }
+
+func TestNormalizeResumeGatewayURL(t *testing.T) {
+	valid := []struct {
+		raw  string
+		want string
+	}{
+		{
+			raw:  "wss://gateway.discord.gg",
+			want: "wss://gateway.discord.gg/?v=10&encoding=json",
+		},
+		{
+			raw:  "wss://GATEWAY-US-EAST1-D.DISCORD.GG:443/?v=9&encoding=etf",
+			want: "wss://gateway-us-east1-d.discord.gg/?v=10&encoding=json",
+		},
+		{
+			raw:  "wss://us-east1-d.gateway.discord.gg/",
+			want: "wss://us-east1-d.gateway.discord.gg/?v=10&encoding=json",
+		},
+	}
+	for _, tc := range valid {
+		got, err := normalizeResumeGatewayURL(tc.raw)
+		if err != nil {
+			t.Errorf("normalizeResumeGatewayURL(%q) error = %v", tc.raw, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("normalizeResumeGatewayURL(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"ws://gateway.discord.gg",
+		"https://gateway.discord.gg",
+		"wss://evil-discord.gg",
+		"wss://discord.gg.evil.com",
+		"wss://status.discord.gg",
+		"wss://cdn.discordapp.com",
+		"wss://discord.com",
+		"wss://localhost",
+		"wss://127.0.0.1",
+		"wss://[::1]",
+		"wss://gateway.discord.gg:8443",
+		"wss://gateway.discord.gg:",
+		"wss://gateway.discord.gg:0443",
+		"wss://gateway.discord.gg\\@evil.com",
+		"wss://user@gateway.discord.gg",
+		"wss://gateway.discord.gg/evil",
+		"wss://gateway.discord.gg/#frag",
+		"wss://gateway.discord.gg\r\n",
+		"wss://gateway.discord.gg ",
+		"wss://a.b.gateway.discord.gg",
+		"wss://gateway-.discord.gg",
+		"wss://gateway.discord.gg.",
+		"wss://gateway-" + string(make([]byte, 260)) + ".discord.gg",
+	}
+	for _, raw := range invalid {
+		if got, err := normalizeResumeGatewayURL(raw); err == nil {
+			t.Errorf("normalizeResumeGatewayURL(%q) = %q, want error", raw, got)
+		}
+	}
+}
+
+func TestChannelResumeStore_ResumeGatewayURLPersistenceAndIsolation(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, Schema())
+	ctx := t.Context()
+	storeA, err := NewSQLiteResumeStore(db, "account-a")
+	if err != nil {
+		t.Fatalf("NewSQLiteResumeStore(account-a): %v", err)
+	}
+	storeB, err := NewSQLiteResumeStore(db, "account-b")
+	if err != nil {
+		t.Fatalf("NewSQLiteResumeStore(account-b): %v", err)
+	}
+
+	now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
+	if err := storeA.Save(ctx, &ResumeCursor{
+		SessionID:        "sess-a",
+		Sequence:         10,
+		ResumeGatewayURL: "wss://gateway-us-east1-d.discord.gg",
+		ConfigDigest:     "digest-a",
+		UpdatedAt:        now,
+	}); err != nil {
+		t.Fatalf("storeA.Save(): %v", err)
+	}
+	if err := storeB.Save(ctx, &ResumeCursor{
+		SessionID:        "sess-b",
+		Sequence:         20,
+		ResumeGatewayURL: "wss://us-west1-b.gateway.discord.gg:443/?v=9",
+		ConfigDigest:     "digest-b",
+		UpdatedAt:        now,
+	}); err != nil {
+		t.Fatalf("storeB.Save(): %v", err)
+	}
+
+	gotA, foundA, err := storeA.Load(ctx)
+	if err != nil || !foundA {
+		t.Fatalf("storeA.Load(): err=%v found=%v", err, foundA)
+	}
+	if gotA.ResumeGatewayURL != "wss://gateway-us-east1-d.discord.gg/?v=10&encoding=json" {
+		t.Errorf("account-a resume url = %q", gotA.ResumeGatewayURL)
+	}
+
+	gotB, foundB, err := storeB.Load(ctx)
+	if err != nil || !foundB {
+		t.Fatalf("storeB.Load(): err=%v found=%v", err, foundB)
+	}
+	if gotB.ResumeGatewayURL != "wss://us-west1-b.gateway.discord.gg/?v=10&encoding=json" {
+		t.Errorf("account-b resume url = %q", gotB.ResumeGatewayURL)
+	}
+
+	if err := storeA.Save(ctx, &ResumeCursor{
+		SessionID:        "sess-a",
+		Sequence:         11,
+		ResumeGatewayURL: "wss://evil.example.com",
+		ConfigDigest:     "digest-a",
+		UpdatedAt:        now,
+	}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Errorf("Save(invalid url) = %v, want invalid_argument", err)
+	}
+
+	if _, err := db.ExecContext(ctx,
+		`UPDATE channel_resume SET resume_gateway_url = 'wss://evil.example.com' WHERE source = 'discord' AND instance = 'account-a'`); err != nil {
+		t.Fatalf("tamper resume_gateway_url: %v", err)
+	}
+	if _, _, err := storeA.Load(ctx); !fault.HasCode(err, ErrorCodeResumeInvalid) {
+		t.Errorf("Load(tampered url) = %v, want channel_resume_invalid", err)
+	}
+}
+
+func TestChannelResumeStore_UpgradeFromPreV42Schema(t *testing.T) {
+	ctx := t.Context()
+	baseOnly := sqlite.StaticSchema{
+		Name: "channel_resume",
+		SQL:  schemaSQL,
+	}
+	db := sqlitetest.OpenMigrated(t, baseOnly)
+	now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO channel_resume (source, instance, gateway_session_id, last_sequence, config_digest, updated_at) VALUES ('discord', 'owner', 'legacy-sess', 7, 'legacy-digest', ?)`,
+		now); err != nil {
+		t.Fatalf("insert pre-v42 row: %v", err)
+	}
+	history, err := sqlite.History(Schema())
+	if err != nil {
+		t.Fatalf("sqlite.History(): %v", err)
+	}
+	if err := sqlite.Migrate(ctx, db, history); err != nil {
+		t.Fatalf("Migrate(v42): %v", err)
+	}
+	store, err := NewSQLiteResumeStore(db, "owner")
+	if err != nil {
+		t.Fatalf("NewSQLiteResumeStore(): %v", err)
+	}
+	got, found, err := store.Load(ctx)
+	if err != nil || !found {
+		t.Fatalf("Load() after upgrade: err=%v found=%v", err, found)
+	}
+	if got.SessionID != "legacy-sess" || got.Sequence != 7 || got.ResumeGatewayURL != "" {
+		t.Errorf("upgraded cursor = %+v, want legacy-sess seq 7 empty url", got)
+	}
+}

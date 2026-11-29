@@ -16,6 +16,15 @@ CREATE TABLE channel_resume (
 );
 `
 
+const (
+	resumeGatewayURLStepVersion = 42
+	resumeGatewayURLStepSQL     = `ALTER TABLE channel_resume ADD COLUMN resume_gateway_url TEXT NOT NULL DEFAULT '';`
+)
+
 func Schema() sqlite.SchemaOwner {
-	return sqlite.StaticSchema{Name: "channel_resume", SQL: schemaSQL}
+	return sqlite.StaticSchema{
+		Name:  "channel_resume",
+		SQL:   schemaSQL,
+		Steps: []sqlite.Step{{Version: resumeGatewayURLStepVersion, SQL: resumeGatewayURLStepSQL}},
+	}
 }

@@ -24,6 +24,7 @@ const requiredIntents = intentGuilds | intentGuildMessages | intentDirectMessage
 
 const (
 	eventReady             = "READY"
+	eventResumed           = "RESUMED"
 	eventMessageCreate     = "MESSAGE_CREATE"
 	eventInteractionCreate = "INTERACTION_CREATE"
 	eventGuildCreate       = "GUILD_CREATE"

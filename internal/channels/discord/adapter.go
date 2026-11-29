@@ -128,6 +128,7 @@ type Adapter struct {
 	logger          *slog.Logger
 	sink            runtimeingress.IngressSink
 	dial            func(ctx context.Context, url string) (*websocket.Conn, error)
+	dialConn        func(ctx context.Context, url string) (*gatewayConn, error)
 	gatewayURL      string
 	restBase        string
 	httpClient      *http.Client
@@ -326,9 +327,6 @@ func (a *Adapter) Start(ctx context.Context, sink runtimeingress.IngressSink) er
 		return fault.New(ErrorCodeInvalidArgument, "ingress sink must not be nil")
 	}
 	a.sink = sink
-	if a.dial == nil {
-		a.dial = a.dialGateway
-	}
 	return a.connectLoop(ctx)
 }
 

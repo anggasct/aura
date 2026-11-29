@@ -41,14 +41,23 @@ func (s *SQLiteResumeStore) Save(ctx context.Context, cursor *ResumeCursor) erro
 	if cursor.Sequence < 0 {
 		return fault.New(ErrorCodeInvalidArgument, "last sequence must not be negative")
 	}
+	resumeURL := ""
+	if cursor.ResumeGatewayURL != "" {
+		normalized, err := normalizeResumeGatewayURL(cursor.ResumeGatewayURL)
+		if err != nil {
+			return err
+		}
+		resumeURL = normalized
+	}
 
 	const query = `
 INSERT INTO channel_resume (
-    source, instance, gateway_session_id, last_sequence, config_digest, updated_at
-) VALUES (?, ?, ?, ?, ?, ?)
+    source, instance, gateway_session_id, last_sequence, resume_gateway_url, config_digest, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(source, instance) DO UPDATE SET
     gateway_session_id = excluded.gateway_session_id,
     last_sequence = excluded.last_sequence,
+    resume_gateway_url = excluded.resume_gateway_url,
     config_digest = excluded.config_digest,
     updated_at = excluded.updated_at
 `
@@ -57,6 +66,7 @@ ON CONFLICT(source, instance) DO UPDATE SET
 		s.instance,
 		cursor.SessionID,
 		cursor.Sequence,
+		resumeURL,
 		cursor.ConfigDigest,
 		sqlite.FormatTime(cursor.UpdatedAt.UTC()),
 	)
@@ -71,7 +81,7 @@ func (s *SQLiteResumeStore) Load(ctx context.Context) (ResumeCursor, bool, error
 		return ResumeCursor{}, false, fault.New(ErrorCodeInvalidArgument, "resume store must not be nil")
 	}
 	const query = `
-SELECT gateway_session_id, last_sequence, config_digest, updated_at
+SELECT gateway_session_id, last_sequence, resume_gateway_url, config_digest, updated_at
 FROM channel_resume
 WHERE source = ? AND instance = ?
 `
@@ -80,6 +90,7 @@ WHERE source = ? AND instance = ?
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, query, principal.ChannelDiscord, s.instance).Scan(
 		&cursor.SessionID,
 		&cursor.Sequence,
+		&cursor.ResumeGatewayURL,
 		&cursor.ConfigDigest,
 		&updatedAtRaw,
 	)
@@ -88,6 +99,13 @@ WHERE source = ? AND instance = ?
 	}
 	if err != nil {
 		return ResumeCursor{}, false, sqlite.Classify(fmt.Errorf("load channel resume: %w", err))
+	}
+	if cursor.ResumeGatewayURL != "" {
+		normalized, normErr := normalizeResumeGatewayURL(cursor.ResumeGatewayURL)
+		if normErr != nil {
+			return ResumeCursor{}, false, fault.New(ErrorCodeResumeInvalid, "channel resume gateway url is invalid")
+		}
+		cursor.ResumeGatewayURL = normalized
 	}
 	updatedAt, err := sqlite.ParseTime(updatedAtRaw)
 	if err != nil {

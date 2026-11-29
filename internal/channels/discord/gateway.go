@@ -2,6 +2,7 @@ package discord
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/websocket"
@@ -21,18 +24,108 @@ import (
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
 
-func (a *Adapter) dialGateway(ctx context.Context, url string) (*websocket.Conn, error) {
-	dialer := &net.Dialer{Timeout: writeTimeout}
-	wsConfig, err := websocket.NewConfig(url, "https://discord.com")
+const (
+	maxResumeDialFailures = 2
+	cursorFlushTimeout    = 2 * time.Second
+)
+
+type gatewayConn struct {
+	ws        *websocket.Conn
+	raw       io.Closer
+	closeOnce sync.Once
+}
+
+func (c *gatewayConn) closeResumable() {
+	if c == nil {
+		return
+	}
+	c.closeOnce.Do(func() {
+		if c.raw != nil {
+			_ = c.raw.Close()
+			return
+		}
+		if c.ws != nil {
+			_ = c.ws.Close()
+		}
+	})
+}
+
+func (a *Adapter) openGateway(ctx context.Context, rawURL string) (*gatewayConn, error) {
+	if a.dialConn != nil {
+		return a.dialConn(ctx, rawURL)
+	}
+	if a.dial != nil {
+		ws, err := a.dial(ctx, rawURL)
+		if err != nil {
+			return nil, err
+		}
+		return &gatewayConn{ws: ws}, nil
+	}
+	return a.dialGateway(ctx, rawURL)
+}
+
+func (a *Adapter) dialGateway(ctx context.Context, rawURL string) (*gatewayConn, error) {
+	canonical, err := normalizeResumeGatewayURL(rawURL)
 	if err != nil {
 		return nil, err
 	}
-	wsConfig.Dialer = dialer
-	return wsConfig.DialContext(ctx)
+	wsConfig, err := websocket.NewConfig(canonical, "https://discord.com")
+	if err != nil {
+		return nil, err
+	}
+	host := wsConfig.Location.Hostname()
+	tlsDialer := &tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: writeTimeout},
+		Config:    &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12},
+	}
+	rawConn, err := tlsDialer.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
+	if err != nil {
+		return nil, err
+	}
+	ws, err := upgradeGatewayWebSocket(ctx, wsConfig, rawConn)
+	if err != nil {
+		return nil, err
+	}
+	return &gatewayConn{ws: ws, raw: rawConn}, nil
+}
+
+func upgradeGatewayWebSocket(ctx context.Context, wsConfig *websocket.Config, rawConn net.Conn) (*websocket.Conn, error) {
+	if err := rawConn.SetDeadline(time.Now().Add(writeTimeout)); err != nil {
+		_ = rawConn.Close()
+		return nil, err
+	}
+	type handshakeResult struct {
+		ws  *websocket.Conn
+		err error
+	}
+	done := make(chan handshakeResult, 1)
+	go func() {
+		ws, err := websocket.NewClient(wsConfig, rawConn)
+		done <- handshakeResult{ws: ws, err: err}
+	}()
+	select {
+	case res := <-done:
+		if res.err != nil {
+			_ = rawConn.Close()
+			return nil, res.err
+		}
+		if err := rawConn.SetDeadline(time.Time{}); err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		return res.ws, nil
+	case <-ctx.Done():
+		_ = rawConn.SetDeadline(time.Now())
+		<-done
+		_ = rawConn.Close()
+		return nil, ctx.Err()
+	}
 }
 
 func (a *Adapter) connectLoop(ctx context.Context) error {
 	attempt := 0
+	resumeDialFailures := 0
+	lastResumeTarget := ""
 	for {
 		select {
 		case <-ctx.Done():
@@ -41,7 +134,7 @@ func (a *Adapter) connectLoop(ctx context.Context) error {
 		}
 		token, err := a.tokenRef.Resolve()
 		if err != nil {
-			a.logger.WarnContext(ctx, "bot token unavailable", "component", "discord")
+			a.logger.WarnContext(ctx, "bot token unavailable", "component", "discord", "account", a.account.Name)
 			if !sleepContext(ctx, a.retryDelay(attempt)) {
 				return nil
 			}
@@ -50,27 +143,51 @@ func (a *Adapter) connectLoop(ctx context.Context) error {
 		}
 		cursor, resume, err := a.loadCursor(ctx)
 		if err != nil {
-			a.logger.WarnContext(ctx, "resume cursor unreadable", "component", "discord")
+			a.logger.WarnContext(ctx, "resume cursor unreadable", "component", "discord", "account", a.account.Name)
 		}
-		ws, err := a.dial(ctx, a.activeURL())
+		targetURL := a.gatewayURL
+		usingResumeURL := false
+		if !resume {
+			a.resumeURL.Store("")
+			resumeDialFailures = 0
+			lastResumeTarget = ""
+		} else if cursor.ResumeGatewayURL != "" {
+			if cursor.ResumeGatewayURL != lastResumeTarget {
+				lastResumeTarget = cursor.ResumeGatewayURL
+				resumeDialFailures = 0
+			}
+			if resumeDialFailures < maxResumeDialFailures {
+				targetURL = cursor.ResumeGatewayURL
+				usingResumeURL = true
+			} else {
+				resumeDialFailures = 0
+			}
+		}
+		host := gatewayHostOf(targetURL)
+		a.logger.DebugContext(ctx, "gateway dialing", "component", "discord", "account", a.account.Name, "host", host, "resumed", resume, "using_resume_url", usingResumeURL)
+		conn, err := a.openGateway(ctx, targetURL)
 		if err != nil {
-			a.logger.WarnContext(ctx, "gateway dial failed", "component", "discord")
+			if usingResumeURL {
+				resumeDialFailures++
+			}
+			a.logger.WarnContext(ctx, "gateway dial failed", "component", "discord", "account", a.account.Name, "host", host, "resumed", resume)
 			if !sleepContext(ctx, a.retryDelay(attempt)) {
 				return nil
 			}
 			attempt++
 			continue
 		}
+		resumeDialFailures = 0
 		started := time.Now()
-		sessionErr := a.runSession(ctx, ws, token, cursor, resume)
-		_ = ws.Close()
+		sessionErr := a.runSession(ctx, conn, token, &cursor, resume, host)
+		conn.closeResumable()
 		select {
 		case <-ctx.Done():
 			return nil
 		default:
 		}
 		if sessionErr != nil {
-			a.logger.WarnContext(ctx, "gateway session ended", "component", "discord")
+			a.logger.WarnContext(ctx, "gateway session ended", "component", "discord", "account", a.account.Name, "resumed", resume, "host", host, "error", sessionErr)
 		}
 		if time.Since(started) > stableSession {
 			attempt = 0
@@ -109,11 +226,11 @@ func sleepContext(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
-func (a *Adapter) activeURL() string {
-	if url, ok := a.resumeURL.Load().(string); ok && url != "" {
+func (a *Adapter) currentResumeURL() string {
+	if url, ok := a.resumeURL.Load().(string); ok {
 		return url
 	}
-	return a.gatewayURL
+	return ""
 }
 
 func (a *Adapter) loadCursor(ctx context.Context) (ResumeCursor, bool, error) {
@@ -125,6 +242,7 @@ func (a *Adapter) loadCursor(ctx context.Context) (ResumeCursor, bool, error) {
 		return ResumeCursor{}, false, err
 	}
 	if cursor.ConfigDigest != "" && cursor.ConfigDigest != a.digest {
+		a.resumeURL.Store("")
 		if err := a.resumes.Delete(ctx); err != nil {
 			return ResumeCursor{}, false, err
 		}
@@ -133,10 +251,18 @@ func (a *Adapter) loadCursor(ctx context.Context) (ResumeCursor, bool, error) {
 	if cursor.SessionID == "" {
 		return ResumeCursor{}, false, nil
 	}
+	if cursor.ResumeGatewayURL != "" {
+		normalized, normErr := normalizeResumeGatewayURL(cursor.ResumeGatewayURL)
+		if normErr != nil {
+			return ResumeCursor{}, false, fault.New(ErrorCodeResumeInvalid, "channel resume gateway url is invalid")
+		}
+		cursor.ResumeGatewayURL = normalized
+	}
 	return cursor, true, nil
 }
 
-func (a *Adapter) runSession(ctx context.Context, ws *websocket.Conn, token string, cursor ResumeCursor, resume bool) error {
+func (a *Adapter) runSession(ctx context.Context, conn *gatewayConn, token string, cursor *ResumeCursor, resume bool, host string) error {
+	ws := conn.ws
 	ws.MaxPayloadBytes = maxFrameBytes
 	if err := ws.SetReadDeadline(time.Now().Add(helloTimeout)); err != nil {
 		return err
@@ -157,6 +283,7 @@ func (a *Adapter) runSession(ctx context.Context, ws *websocket.Conn, token stri
 	}
 	interval := time.Duration(hello.HeartbeatIntervalMs) * time.Millisecond
 	if !resume {
+		a.resumeURL.Store("")
 		a.sessionID = ""
 		a.sequence.Store(0)
 		a.hasSeq.Store(false)
@@ -175,9 +302,10 @@ func (a *Adapter) runSession(ctx context.Context, ws *websocket.Conn, token stri
 		a.sessionID = cursor.SessionID
 		a.sequence.Store(cursor.Sequence)
 		a.hasSeq.Store(true)
+		a.resumeURL.Store(cursor.ResumeGatewayURL)
 		if a.selfID == "" {
 			if self, err := a.fetchSelf(ctx, token); err != nil {
-				a.logger.WarnContext(ctx, "self lookup failed", "component", "discord")
+				a.logger.WarnContext(ctx, "self lookup failed", "component", "discord", "account", a.account.Name)
 			} else {
 				a.selfID, a.selfName = self.ID, self.displayName()
 			}
@@ -193,43 +321,91 @@ func (a *Adapter) runSession(ctx context.Context, ws *websocket.Conn, token stri
 	if !a.gap.Load() {
 		a.state.Store(int32(stateLive))
 	}
-	a.logger.InfoContext(ctx, "gateway session running", "component", "discord", "resumed", resume)
+	a.logger.InfoContext(ctx, "gateway session running", "component", "discord", "account", a.account.Name, "resumed", resume)
 	session, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var sessionInvalidated atomic.Bool
 	queue := make(chan intakeItem, intakeQueueCap)
-	dispatchDone := make(chan error, 1)
-	go a.dispatchIntake(session, cancel, queue, dispatchDone)
-	err = a.pump(session, ws, interval, queue)
+	dispatchDone := make(chan intakeResult, 1)
+	go a.dispatchIntake(session, cancel, queue, &sessionInvalidated, dispatchDone)
+	err = a.pump(session, conn, interval, queue, resume, host, &sessionInvalidated)
 	close(queue)
-	if dispatchErr := <-dispatchDone; err == nil {
-		err = dispatchErr
+	dr := <-dispatchDone
+	if sessionInvalidated.Load() {
+		if a.resumes != nil {
+			deleteCtx, deleteCancel := context.WithTimeout(context.WithoutCancel(ctx), cursorFlushTimeout)
+			if delErr := a.resumes.Delete(deleteCtx); delErr != nil {
+				a.logger.WarnContext(ctx, "resume cursor deletion failed", "component", "discord", "account", a.account.Name)
+			}
+			deleteCancel()
+		}
+		a.sessionID = ""
+		sleepContext(ctx, a.invalidDelay)
+	} else if dr.err == nil && dr.hasSafeSeq && dr.sessionID != "" && dr.safeSeq > dr.lastSavedSeq {
+		flushCtx, flushCancel := context.WithTimeout(context.WithoutCancel(ctx), cursorFlushTimeout)
+		a.saveCursor(flushCtx, dr.sessionID, dr.safeSeq, dr.resumeURL)
+		flushCancel()
+	}
+	if err == nil && dr.err != nil {
+		err = dr.err
 	}
 	return err
 }
 
 type intakeItem struct {
-	msg *messagePayload
-	seq *int64
+	sessionID string
+	resumeURL string
+	msg       *messagePayload
+	seq       *int64
 }
 
-func (a *Adapter) dispatchIntake(ctx context.Context, cancel context.CancelFunc, queue <-chan intakeItem, done chan<- error) {
+type intakeResult struct {
+	err          error
+	safeSeq      int64
+	lastSavedSeq int64
+	hasSafeSeq   bool
+	sessionID    string
+	resumeURL    string
+}
+
+func (a *Adapter) dispatchIntake(ctx context.Context, cancel context.CancelFunc, queue <-chan intakeItem, sessionInvalidated *atomic.Bool, done chan<- intakeResult) {
 	defer close(done)
+	res := intakeResult{lastSavedSeq: -1}
 	for item := range queue {
-		admitted, err := a.admit(ctx, item.msg)
+		if item.msg == nil {
+			if item.seq != nil {
+				res.safeSeq = *item.seq
+				res.hasSafeSeq = true
+				res.sessionID = item.sessionID
+				res.resumeURL = item.resumeURL
+			}
+			continue
+		}
+		_, err := a.admit(ctx, item.msg)
 		if err != nil {
-			a.logger.WarnContext(ctx, "intake dispatch failed", "component", "discord", "error", err)
+			a.logger.WarnContext(ctx, "intake dispatch failed", "component", "discord", "account", a.account.Name, "error", err)
 			cancel()
-			done <- err
+			res.err = err
+			done <- res
 			return
 		}
-		if admitted && item.seq != nil {
-			a.saveCursor(ctx, a.sessionID, *item.seq)
+		if item.seq != nil {
+			res.safeSeq = *item.seq
+			res.hasSafeSeq = true
+			res.sessionID = item.sessionID
+			res.resumeURL = item.resumeURL
+			if !sessionInvalidated.Load() && item.sessionID != "" {
+				if a.saveCursor(ctx, item.sessionID, *item.seq, item.resumeURL) {
+					res.lastSavedSeq = *item.seq
+				}
+			}
 		}
 	}
-	done <- nil
+	done <- res
 }
 
-func (a *Adapter) pump(ctx context.Context, ws *websocket.Conn, interval time.Duration, queue chan<- intakeItem) error {
+func (a *Adapter) pump(ctx context.Context, conn *gatewayConn, interval time.Duration, queue chan<- intakeItem, wasResume bool, host string, sessionInvalidated *atomic.Bool) error {
+	ws := conn.ws
 	session, cancel := context.WithCancel(ctx)
 	defer cancel()
 	beat := make(chan struct{}, 1)
@@ -240,11 +416,11 @@ func (a *Adapter) pump(ctx context.Context, ws *websocket.Conn, interval time.Du
 	go func() {
 		select {
 		case <-session.Done():
-			_ = ws.Close()
+			conn.closeResumable()
 		case <-stopped:
 		}
 	}()
-	go a.heartbeatLoop(session, ws, interval, beat, acked, done)
+	go a.heartbeatLoop(session, conn, interval, beat, acked, done)
 	defer func() {
 		cancel()
 		<-done
@@ -274,7 +450,7 @@ func (a *Adapter) pump(ctx context.Context, ws *websocket.Conn, interval time.Du
 		case opReconnect:
 			return nil
 		case opInvalidSession:
-			return a.handleInvalidSession(session, envelope)
+			return a.handleInvalidSession(session, envelope, wasResume, host, sessionInvalidated)
 		case opHeartbeatACK:
 			select {
 			case acked <- struct{}{}:
@@ -286,7 +462,8 @@ func (a *Adapter) pump(ctx context.Context, ws *websocket.Conn, interval time.Du
 	}
 }
 
-func (a *Adapter) heartbeatLoop(ctx context.Context, ws *websocket.Conn, interval time.Duration, beat, acked <-chan struct{}, done chan<- struct{}) {
+func (a *Adapter) heartbeatLoop(ctx context.Context, conn *gatewayConn, interval time.Duration, beat, acked <-chan struct{}, done chan<- struct{}) {
+	ws := conn.ws
 	defer close(done)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -315,7 +492,7 @@ func (a *Adapter) heartbeatLoop(ctx context.Context, ws *websocket.Conn, interva
 			awaiting = false
 		case <-ticker.C:
 			if awaiting {
-				_ = ws.Close()
+				conn.closeResumable()
 				return
 			}
 			if !send() {
@@ -325,24 +502,31 @@ func (a *Adapter) heartbeatLoop(ctx context.Context, ws *websocket.Conn, interva
 	}
 }
 
-func (a *Adapter) handleInvalidSession(ctx context.Context, envelope *gatewayEnvelope) error {
+func (a *Adapter) handleInvalidSession(ctx context.Context, envelope *gatewayEnvelope, wasResume bool, host string, sessionInvalidated *atomic.Bool) error {
 	var resumable bool
 	if len(envelope.Data) > 0 {
 		if err := json.Unmarshal(envelope.Data, &resumable); err != nil {
 			return fault.New(ErrorCodeProtocolInvalid, "invalid session payload is not decodable")
 		}
 	}
+	a.logger.WarnContext(ctx, "gateway invalid session", "component", "discord", "account", a.account.Name, "resumable", resumable, "was_resume", wasResume, "host", host)
 	if resumable {
 		return nil
 	}
+	sessionInvalidated.Store(true)
 	a.markGap(ctx)
-	if a.resumes != nil {
-		if err := a.resumes.Delete(ctx); err != nil {
-			a.logger.WarnContext(ctx, "resume cursor deletion failed", "component", "discord")
-		}
-	}
-	sleepContext(ctx, a.invalidDelay)
+	a.resumeURL.Store("")
 	return nil
+}
+
+func (a *Adapter) enqueueSeqMarker(ctx context.Context, queue chan<- intakeItem, seq *int64) {
+	if seq == nil {
+		return
+	}
+	select {
+	case queue <- intakeItem{sessionID: a.sessionID, resumeURL: a.currentResumeURL(), seq: seq}:
+	case <-ctx.Done():
+	}
 }
 
 func (a *Adapter) handleDispatch(ctx context.Context, envelope *gatewayEnvelope, queue chan<- intakeItem) error {
@@ -359,9 +543,21 @@ func (a *Adapter) handleDispatch(ctx context.Context, envelope *gatewayEnvelope,
 		a.selfID = ready.User.ID
 		a.selfName = ready.User.displayName()
 		if ready.ResumeGatewayURL != "" {
-			a.resumeURL.Store(ready.ResumeGatewayURL)
+			normalized, err := normalizeResumeGatewayURL(ready.ResumeGatewayURL)
+			if err != nil {
+				a.logger.WarnContext(ctx, "invalid resume gateway url ignored", "component", "discord", "account", a.account.Name)
+				a.resumeURL.Store("")
+			} else {
+				a.resumeURL.Store(normalized)
+			}
+		} else {
+			a.resumeURL.Store("")
 		}
-		a.saveCursor(ctx, ready.SessionID, a.sequence.Load())
+		a.saveCursor(ctx, ready.SessionID, a.sequence.Load(), a.currentResumeURL())
+		return nil
+	case eventResumed:
+		a.logger.InfoContext(ctx, "gateway session resumed", "component", "discord", "account", a.account.Name, "seq", a.sequence.Load())
+		a.enqueueSeqMarker(ctx, queue, envelope.Seq)
 		return nil
 	case eventMessageCreate:
 		var msg messagePayload
@@ -369,7 +565,7 @@ func (a *Adapter) handleDispatch(ctx context.Context, envelope *gatewayEnvelope,
 			return fault.New(ErrorCodeProtocolInvalid, "message payload is not decodable")
 		}
 		select {
-		case queue <- intakeItem{msg: &msg, seq: envelope.Seq}:
+		case queue <- intakeItem{sessionID: a.sessionID, resumeURL: a.currentResumeURL(), msg: &msg, seq: envelope.Seq}:
 			return nil
 		case <-ctx.Done():
 			return nil
@@ -380,8 +576,10 @@ func (a *Adapter) handleDispatch(ctx context.Context, envelope *gatewayEnvelope,
 			return fault.New(ErrorCodeProtocolInvalid, "interaction payload is not decodable")
 		}
 		a.resolveComponentClick(ctx, &interaction)
+		a.enqueueSeqMarker(ctx, queue, envelope.Seq)
 		return nil
 	default:
+		a.enqueueSeqMarker(ctx, queue, envelope.Seq)
 		return nil
 	}
 }
@@ -722,19 +920,22 @@ func attachArtifacts(envelope *runtimeingress.IngressEnvelope, summaries []media
 	return nil
 }
 
-func (a *Adapter) saveCursor(ctx context.Context, sessionID string, sequence int64) {
+func (a *Adapter) saveCursor(ctx context.Context, sessionID string, sequence int64, resumeURL string) bool {
 	if a.resumes == nil || sessionID == "" {
-		return
+		return false
 	}
 	err := a.resumes.Save(ctx, &ResumeCursor{
-		SessionID:    sessionID,
-		Sequence:     sequence,
-		ConfigDigest: a.digest,
-		UpdatedAt:    time.Now().UTC(),
+		SessionID:        sessionID,
+		Sequence:         sequence,
+		ResumeGatewayURL: resumeURL,
+		ConfigDigest:     a.digest,
+		UpdatedAt:        time.Now().UTC(),
 	})
 	if err != nil {
-		a.logger.WarnContext(ctx, "resume cursor save failed", "component", "discord")
+		a.logger.WarnContext(ctx, "resume cursor save failed", "component", "discord", "account", a.account.Name)
+		return false
 	}
+	return true
 }
 
 func (a *Adapter) fetchSelf(ctx context.Context, token string) (userPayload, error) {
