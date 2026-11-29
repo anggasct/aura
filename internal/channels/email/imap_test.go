@@ -170,6 +170,16 @@ func (s *idleSession) Idle(w *imapserver.UpdateWriter, stop <-chan struct{}) err
 	}
 }
 
+type acceptSignalListener struct {
+	net.Listener
+	onAccept func()
+}
+
+func (l *acceptSignalListener) Accept() (net.Conn, error) {
+	l.onAccept()
+	return l.Listener.Accept()
+}
+
 func startIMAPServer(t *testing.T, caps imap.CapSet) *imapFixture {
 	t.Helper()
 	ca := newTestCA(t)
@@ -191,11 +201,20 @@ func startIMAPServer(t *testing.T, caps imap.CapSet) *imapFixture {
 		t.Fatalf("listen: %v", err)
 	}
 	tlsListener := tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{ca.cert}, MinVersion: tls.VersionTLS12})
+	ready := make(chan struct{})
+	accepting := &acceptSignalListener{
+		Listener: tlsListener,
+		onAccept: sync.OnceFunc(func() { close(ready) }),
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = server.Serve(tlsListener)
+		_ = server.Serve(accepting)
 	}()
+	select {
+	case <-ready:
+	case <-done:
+	}
 	t.Cleanup(func() {
 		_ = server.Close()
 		<-done
