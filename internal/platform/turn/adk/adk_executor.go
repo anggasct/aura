@@ -902,6 +902,12 @@ func (x *ADKExecutor) toolsFor(definition *auraagent.Definition, class principal
 			}
 			continue
 		}
+		if auratools.IsRepoTool(t.Name()) {
+			if exposesRepoTool(definition, class) {
+				filtered = append(filtered, t)
+			}
+			continue
+		}
 		channel := x.channelTools[t.Name()]
 		if channel != "" && !originOnChannel(origin, channel) {
 			continue
@@ -925,6 +931,10 @@ func exposesKnowledgeTool(name string, class principal.Class, allowed, knowledge
 		return false
 	}
 	return class == principal.ClassOwner || slices.Contains(allowed, name)
+}
+
+func exposesRepoTool(definition *auraagent.Definition, class principal.Class) bool {
+	return class == principal.ClassOwner && definition != nil && definition.Audience == auraagent.AudienceOwner && len(definition.Repos) > 0
 }
 
 func originOnChannel(origin turn.Origin, channel string) bool {

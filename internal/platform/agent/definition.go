@@ -34,6 +34,7 @@ type Definition struct {
 	EvalDir         string
 	Workflows       []string
 	Plugins         []string
+	Repos           []string
 	EvalBehavior    *EvalBehavior
 
 	Knowledge          []string
@@ -113,6 +114,9 @@ func (d *Definition) OffersPlainTool(class principal.Class, name string) bool {
 }
 
 func (d *Definition) StepToolAllowed(class principal.Class, tool *tools.Definition) bool {
+	if tools.IsRepoTool(tool.Name) {
+		return class == principal.ClassOwner && d.Audience == AudienceOwner && len(d.Repos) > 0 && (len(d.Tools) == 0 || slices.Contains(d.Tools, tool.Name))
+	}
 	if tools.IsKnowledgeTool(tool.Name) {
 		if len(d.KnowledgeFor(class)) == 0 {
 			return false
@@ -249,6 +253,9 @@ func (d *Definition) EvalDigest() string {
 	if len(d.Plugins) > 0 {
 		canonical += "\nplugins=" + sorted(d.Plugins)
 	}
+	if len(d.Repos) > 0 {
+		canonical += "\nrepos=" + sorted(d.Repos)
+	}
 	if len(d.Knowledge) > 0 {
 		canonical += "\nknowledge=" + sorted(d.Knowledge)
 	}
@@ -292,6 +299,7 @@ func (d *Definition) clone() Definition {
 		EvalDir:         d.EvalDir,
 		Workflows:       slices.Clone(d.Workflows),
 		Plugins:         slices.Clone(d.Plugins),
+		Repos:           slices.Clone(d.Repos),
 		EvalBehavior:    d.EvalBehavior.clone(),
 
 		Knowledge:          slices.Clone(d.Knowledge),

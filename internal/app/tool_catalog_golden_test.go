@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
+	"github.com/anggasct/aura/internal/modules/coding"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
@@ -132,6 +133,12 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 			filesystem.ReadFileToolName + "@" + tools.Version:  noop,
 			filesystem.WriteFileToolName + "@" + tools.Version: noop,
 			filesystem.ListDirToolName + "@" + tools.Version:   noop,
+		}),
+		coding.NewToolProvider(map[string]toolbroker.Adapter{
+			coding.ReadFileToolName + "@" + tools.Version: noop,
+			coding.ListDirToolName + "@" + tools.Version:  noop,
+			coding.GrepToolName + "@" + tools.Version:     noop,
+			coding.FindToolName + "@" + tools.Version:     noop,
 		}),
 		fetchMod,
 		searchMod,
@@ -290,8 +297,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 98 {
-		t.Fatalf("registered definitions = %d, want 98", len(definitions))
+	if len(definitions) != 102 {
+		t.Fatalf("registered definitions = %d, want 102", len(definitions))
 	}
 
 	catalog := toolCatalog{}

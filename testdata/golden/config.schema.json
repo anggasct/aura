@@ -277,6 +277,12 @@
                   "type": "string"
                 }
               },
+              "repos": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
               "knowledge": {
                 "type": "array",
                 "items": {
@@ -1380,6 +1386,59 @@
             }
           },
           "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "coding": {
+      "type": "object",
+      "properties": {
+        "git_binary": {
+          "type": "string"
+        },
+        "max_file_bytes": {
+          "type": "integer"
+        },
+        "max_dir_entries": {
+          "type": "integer"
+        },
+        "max_search_matches": {
+          "type": "integer"
+        },
+        "max_search_files": {
+          "type": "integer"
+        },
+        "max_search_bytes": {
+          "type": "integer"
+        },
+        "search_timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "git_timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "max_git_output_bytes": {
+          "type": "integer"
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "alias": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false

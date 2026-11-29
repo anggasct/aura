@@ -39,6 +39,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
+	"github.com/anggasct/aura/internal/modules/coding"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/fetch"
@@ -142,6 +143,7 @@ func (b *build) buildModules(ctx context.Context) error {
 		b.buildProfile,
 		b.buildSkills,
 		b.buildKnowledge,
+		b.buildCoding,
 		b.buildGitHub,
 		b.buildInterpreter,
 		b.buildServerWorkflows,
@@ -542,6 +544,27 @@ func (b *build) buildKnowledgeOperations() (*knowledge.Service, error) {
 		return nil, err
 	}
 	return service, nil
+}
+
+func (b *build) buildCoding(_ context.Context) error {
+	if b.cfg == nil || b.cfg.Coding == nil || !b.cfg.Coding.HasRepos() {
+		return nil
+	}
+	var maxInline int64
+	if b.cfg.Tools != nil {
+		maxInline = b.cfg.Tools.MaxInlineResultBytes
+	}
+	mod, err := coding.New(&coding.Deps{
+		Config:         b.cfg.Coding,
+		Personas:       b.registry,
+		Secrets:        &strictSecretSource{cfg: b.cfg},
+		MaxInlineBytes: maxInline,
+		Logger:         b.logger,
+	})
+	if err != nil {
+		return err
+	}
+	return b.registerModule("coding", mod)
 }
 
 func (b *build) buildKnowledge(ctx context.Context) error {
