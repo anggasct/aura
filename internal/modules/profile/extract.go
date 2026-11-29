@@ -54,9 +54,36 @@ type RawCandidate struct {
 	Sources  []uint64
 }
 
+func unwrapJSONFence(text string) (string, bool) {
+	if !strings.HasPrefix(text, "```") {
+		return text, true
+	}
+	nl := strings.IndexByte(text, '\n')
+	if nl < 0 {
+		return "", false
+	}
+	info := strings.TrimSpace(text[3:nl])
+	if info != "" && !strings.EqualFold(info, "json") {
+		return "", false
+	}
+	rest := text[nl+1:]
+	if !strings.HasSuffix(rest, "\n```") {
+		return "", false
+	}
+	body := strings.TrimSuffix(rest[:len(rest)-len("\n```")], "\r")
+	return strings.TrimSpace(body), true
+}
+
 func ParseCandidates(text string) ([]RawCandidate, error) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
+		return nil, fault.New(ErrorCodeProfileInvalid, "extractor output is empty")
+	}
+	unwrapped, ok := unwrapJSONFence(trimmed)
+	if !ok {
+		return nil, fault.New(ErrorCodeProfileInvalid, "extractor output is not a candidate array")
+	}
+	if unwrapped == "" {
 		return nil, fault.New(ErrorCodeProfileInvalid, "extractor output is empty")
 	}
 	var raw []struct {
@@ -65,7 +92,7 @@ func ParseCandidates(text string) ([]RawCandidate, error) {
 		Value    string   `json:"value"`
 		Sources  []uint64 `json:"sources"`
 	}
-	if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
+	if err := json.Unmarshal([]byte(unwrapped), &raw); err != nil {
 		return nil, fault.New(ErrorCodeProfileInvalid, "extractor output is not a candidate array")
 	}
 	candidates := make([]RawCandidate, 0, len(raw))

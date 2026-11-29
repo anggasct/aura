@@ -2,6 +2,8 @@ package profile
 
 import (
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -407,4 +409,151 @@ func TestExtractorRunReturnsWhenCancelled(t *testing.T) {
 		cancel()
 		<-returned
 	})
+}
+
+type capturedLogRecord struct {
+	level   slog.Level
+	message string
+	attrs   map[string]string
+}
+
+type capturingLogHandler struct {
+	mu      *sync.Mutex
+	records *[]capturedLogRecord
+	prefix  []slog.Attr
+}
+
+func newCapturingLogHandler() *capturingLogHandler {
+	var records []capturedLogRecord
+	return &capturingLogHandler{
+		mu:      &sync.Mutex{},
+		records: &records,
+	}
+}
+
+func (h *capturingLogHandler) Enabled(_ stdcontext.Context, _ slog.Level) bool {
+	return true
+}
+
+func (h *capturingLogHandler) Handle(_ stdcontext.Context, record slog.Record) error {
+	attrs := make(map[string]string, len(h.prefix)+record.NumAttrs())
+	for _, attr := range h.prefix {
+		attrs[attr.Key] = attr.Value.String()
+	}
+	record.Attrs(func(attr slog.Attr) bool {
+		attrs[attr.Key] = attr.Value.String()
+		return true
+	})
+	h.mu.Lock()
+	*h.records = append(*h.records, capturedLogRecord{
+		level:   record.Level,
+		message: record.Message,
+		attrs:   attrs,
+	})
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *capturingLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	combined := append([]slog.Attr(nil), h.prefix...)
+	combined = append(combined, attrs...)
+	return &capturingLogHandler{
+		mu:      h.mu,
+		records: h.records,
+		prefix:  combined,
+	}
+}
+
+func (h *capturingLogHandler) WithGroup(_ string) slog.Handler {
+	return h
+}
+
+func (h *capturingLogHandler) snapshot() []capturedLogRecord {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]capturedLogRecord(nil), (*h.records)...)
+}
+
+func TestExtractorLogsWarnOnParseFailureWithoutLeakingContent(t *testing.T) {
+	t.Parallel()
+
+	rawModelOutput := "UNPARSEABLE_MODEL_OUTPUT_SENTINEL not valid json"
+	userText := "SENSITIVE_USER_TURN_TEXT_SENTINEL"
+
+	caller := &fakeCaller{results: []*ExtractResult{{
+		Text:     rawModelOutput,
+		Producer: ModelProducer{Provider: "openai", Model: "gpt-4o-mini"},
+	}}}
+	observer := &recordingObserver{}
+	logHandler := newCapturingLogHandler()
+	registry := newFakeRegistry()
+	service, err := NewService(registry, ServiceOptions{MinConfidence: 0.70})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	extractor, err := NewExtractor(
+		service,
+		caller,
+		&stubScanner{},
+		"profiling",
+		"v1",
+		2048,
+		8,
+		slog.New(logHandler),
+		WithObserver(observer.observe),
+	)
+	if err != nil {
+		t.Fatalf("NewExtractor: %v", err)
+	}
+
+	ctx, cancel := stdcontext.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		extractor.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	if err := extractor.Enqueue(t.Context(), Job{
+		OwnerID:   "owner-1",
+		SessionID: "sess-1",
+		Events:    []JobEvent{{ID: "evt-47", Sequence: 47, Text: userText}},
+	}); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	observed := observer.waitForResult(t, ResultParseFailed)
+	if observed.Kind != ObserveExtraction || observed.Accepted != 0 {
+		t.Fatalf("observed = %+v", observed)
+	}
+
+	records := logHandler.snapshot()
+	warnMatches := 0
+	for _, rec := range records {
+		if strings.Contains(rec.message, rawModelOutput) || strings.Contains(rec.message, userText) {
+			t.Fatalf("log message leaked content: %+v", rec)
+		}
+		for k, v := range rec.attrs {
+			if strings.Contains(k, rawModelOutput) || strings.Contains(k, userText) ||
+				strings.Contains(v, rawModelOutput) || strings.Contains(v, userText) {
+				t.Fatalf("log attribute leaked content: %s=%q", k, v)
+			}
+		}
+		if rec.level == slog.LevelWarn && rec.message == "profile extraction parse failed" && rec.attrs["component"] == "profile" {
+			warnMatches++
+		}
+	}
+	if warnMatches != 1 {
+		t.Fatalf("warn log matches = %d, want 1; records = %+v", warnMatches, records)
+	}
+
+	registry.mu.Lock()
+	factCount := len(registry.facts)
+	registry.mu.Unlock()
+	if factCount != 0 {
+		t.Fatalf("facts = %d, want 0 on parse failure", factCount)
+	}
 }

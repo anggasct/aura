@@ -224,6 +224,7 @@ func (e *Extractor) handle(ctx stdcontext.Context, job Job, queueAge time.Durati
 	candidates, err := ParseCandidates(result.Text)
 	if err != nil {
 		outcome.Failed = true
+		e.logger.WarnContext(ctx, "profile extraction parse failed", "component", "profile")
 		e.finish(ctx, outcome, ResultParseFailed, queueAge)
 		return
 	}
