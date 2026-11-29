@@ -150,21 +150,21 @@ func (a *Adapter) deliver(ctx context.Context, req *runtimechannelhost.DeliveryR
 	if tracked && ok {
 		return a.deliverEdit(ctx, call, key, dest.target, posted, chunks)
 	}
-	receipt, err := a.deliverPost(ctx, call, key, tracked, dest.target, req.ReplyContext, chunks)
+	receipt, sent, err := a.deliverPost(ctx, call, key, tracked, dest.target, req.ReplyContext, chunks)
 	if err == nil {
 		if tracked {
 			a.deleteStatus(ctx, req)
 		}
 		return receipt, nil
 	}
-	if dest.parent == "" || ctx.Err() != nil {
+	if dest.parent == "" || ctx.Err() != nil || sent > 0 {
 		return runtimechannelhost.ProviderReceipt{}, err
 	}
 	if !fault.HasCode(err, ErrorCodeDeliveryFailed) {
 		return runtimechannelhost.ProviderReceipt{}, err
 	}
 	a.logger.WarnContext(ctx, "thread delivery fallback", "component", "discord", "error", err)
-	fallback, fallbackErr := a.deliverPost(ctx, call, key, tracked, dest.parent, req.ReplyContext, chunks)
+	fallback, _, fallbackErr := a.deliverPost(ctx, call, key, tracked, dest.parent, req.ReplyContext, chunks)
 	if fallbackErr != nil {
 		return runtimechannelhost.ProviderReceipt{}, fallbackErr
 	}
@@ -181,21 +181,21 @@ func keyBase(req *runtimechannelhost.DeliveryRequest) string {
 	return "anon:" + req.IdempotencyKey
 }
 
-func (a *Adapter) deliverPost(ctx context.Context, call deliveryCall, key string, tracked bool, channelID string, replyContext []byte, chunks []string) (runtimechannelhost.ProviderReceipt, error) {
+func (a *Adapter) deliverPost(ctx context.Context, call deliveryCall, key string, tracked bool, channelID string, replyContext []byte, chunks []string) (runtimechannelhost.ProviderReceipt, int, error) {
 	texts, uploads, err := splitUploads(chunks, a.cfg.MaxAttachmentBytes)
 	if err != nil {
-		return runtimechannelhost.ProviderReceipt{}, err
+		return runtimechannelhost.ProviderReceipt{}, 0, err
 	}
 	posted, err := a.postChunks(ctx, call, channelID, replyContext, texts, uploads)
 	if err != nil {
-		return runtimechannelhost.ProviderReceipt{}, err
+		return runtimechannelhost.ProviderReceipt{}, len(posted), err
 	}
 	receipt := lastReceipt(posted)
 	if tracked {
 		a.rememberPosted(key, posted)
 		a.gate.record(key, receipt)
 	}
-	return receipt, nil
+	return receipt, len(posted), nil
 }
 
 func (a *Adapter) deliverEdit(ctx context.Context, call deliveryCall, key, channelID string, posted, chunks []string) (runtimechannelhost.ProviderReceipt, error) {
@@ -263,14 +263,14 @@ func (a *Adapter) postChunks(ctx context.Context, call deliveryCall, channelID s
 		}
 		id, err := a.executePost(ctx, call, channelID, replyTo, index, text, nil)
 		if err != nil {
-			return nil, err
+			return ids, err
 		}
 		ids = append(ids, id)
 	}
 	for _, upload := range uploads {
 		id, err := a.executePost(ctx, call, channelID, nil, len(ids), upload.text, &upload)
 		if err != nil {
-			return nil, err
+			return ids, err
 		}
 		ids = append(ids, id)
 	}
