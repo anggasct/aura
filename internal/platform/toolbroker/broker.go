@@ -1164,17 +1164,38 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 func (b *Broker) checkedArguments(definition *tools.Definition, raw json.RawMessage) (json.RawMessage, error) {
 	arguments, err := definition.Validate(raw)
 	if err != nil {
-		return nil, errorf(ResultInvalidArgument, "%v", err)
+		return nil, b.argumentError(err)
 	}
 	b.mu.RLock()
 	check := b.argumentChecks[definition.Key()]
 	b.mu.RUnlock()
 	if check != nil {
 		if err := check(arguments); err != nil {
-			return nil, errorf(ResultInvalidArgument, "%v", err)
+			return nil, b.argumentError(err)
 		}
 	}
 	return arguments, nil
+}
+
+func (b *Broker) argumentError(err error) error {
+	secrets := b.secretValues()
+	var coded *fault.Error[ResultClass]
+	if errors.As(err, &coded) && coded != nil && coded.Code.stable() {
+		return &fault.Error[ResultClass]{Code: coded.Code, Detail: string(redact([]byte(codedDetail(coded)), secrets))}
+	}
+	return &fault.Error[ResultClass]{Code: ResultInvalidArgument, Detail: string(redact([]byte(err.Error()), secrets))}
+}
+
+func codedDetail(coded *fault.Error[ResultClass]) string {
+	detail := coded.Detail
+	if cause := coded.Unwrap(); cause != nil {
+		if detail != "" {
+			detail += ": " + cause.Error()
+		} else {
+			detail = cause.Error()
+		}
+	}
+	return detail
 }
 
 func (b *Broker) canonicalRequest(request *ToolRequest) (ToolRequest, error) {
@@ -1284,8 +1305,9 @@ func (b *Broker) classifyExecutionError(ctx context.Context, canonical *ToolRequ
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return classified(ResultDeadlineExceeded, fmt.Sprintf("tool request ended: %v", err))
 	}
-	if code, ok := fault.CodeOf[ResultClass](err); ok && code.stable() {
-		return classified(code, err.Error())
+	var coded *fault.Error[ResultClass]
+	if errors.As(err, &coded) && coded != nil && coded.Code.stable() {
+		return classified(coded.Code, codedDetail(coded))
 	}
 	if code, ok := fault.CodeOf[sandbox.ErrorCode](err); ok {
 		switch code {
