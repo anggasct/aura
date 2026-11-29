@@ -1,6 +1,11 @@
 package schedule
 
-import "time"
+import (
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/turn"
+)
 
 const (
 	outcomeResult     = "result"
@@ -25,6 +30,38 @@ func resultOutcome(result *TurnResult, destination string) turnOutcome {
 	return turnOutcome{
 		Kind: outcomeResult, TurnID: result.TurnID, Text: result.Text, Succeeded: result.Succeeded,
 		SafeErrorCode: result.SafeErrorCode, Destination: destination, Tainted: result.Tainted,
+	}
+}
+
+func permanentTurnErrorCode(err error) (string, bool) {
+	if code, ok := fault.CodeOf[ErrorCode](err); ok {
+		switch code {
+		case ErrorCodeTurnPermanent, ErrorCodeInvalidArgument, ErrorCodeCapabilityUnavailable,
+			ErrorCodeJobNotFound, ErrorCodeJobStateInvalid:
+			return string(code), true
+		default:
+		}
+	}
+	if code, ok := fault.CodeOf[turn.ErrorCode](err); ok {
+		switch code {
+		case turn.ErrorCodeInvalidArgument, turn.ErrorCodePolicyDenied, turn.ErrorCodeModelCapabilityUnsupported,
+			turn.ErrorCodePersonaNotFound, turn.ErrorCodePersonaMismatch, turn.ErrorCodeSkillUnavailable,
+			turn.ErrorCodeWebOnlyUnavailable:
+			return string(code), true
+		default:
+		}
+	}
+	return "", false
+}
+
+func permanentFailureOutcome(job *Job, code string) turnOutcome {
+	return turnOutcome{
+		Kind:          outcomeResult,
+		Succeeded:     false,
+		SafeErrorCode: code,
+		Text:          "Scheduled job did not run (" + code + ").",
+		Destination:   job.OriginDestination,
+		Tainted:       job.TaintSource != "" || job.Context == ContextWebOnly,
 	}
 }
 

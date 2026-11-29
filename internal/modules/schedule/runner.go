@@ -392,6 +392,9 @@ func (r *Runner) decideTurn(ctx context.Context, sub *submission) ([]byte, error
 		if fault.HasCode(err, ErrorCodeRuntimeOverloaded) {
 			return json.Marshal(turnOutcome{Kind: outcomeOverloaded, First: window.first, Deadline: window.deadline})
 		}
+		if code, permanent := permanentTurnErrorCode(err); permanent {
+			return json.Marshal(permanentFailureOutcome(&job, code))
+		}
 		return nil, err
 	}
 	return json.Marshal(resultOutcome(&result, job.OriginDestination))

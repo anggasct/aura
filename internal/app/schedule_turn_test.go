@@ -1,12 +1,16 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/schedule"
+	"github.com/anggasct/aura/internal/modules/workflow"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -33,10 +37,10 @@ func runScheduled(t *testing.T, requests ...*schedule.TurnRequest) (*fakeCronEng
 	return engine, results
 }
 
-func scheduledRun(job, fire, context, taint string) *schedule.TurnRequest {
+func scheduledRun(job, fire, runContext, taint string) *schedule.TurnRequest {
 	return &schedule.TurnRequest{
 		SessionID: "cron:" + job + ":" + fire, JobID: job, PrincipalID: principal.OwnerID, Origin: "schedule",
-		Prompt: "summarize", Context: context, Timezone: "Asia/Jakarta", TaintSource: taint, IdempotencyKey: "key-" + fire,
+		Prompt: "summarize", Context: runContext, Timezone: "Asia/Jakarta", TaintSource: taint, IdempotencyKey: "key-" + fire,
 	}
 }
 
@@ -149,6 +153,99 @@ func TestMCPWorkingDirMayNotHoldTheConfirmKey(t *testing.T) {
 			err := checkMCPWorkingDir(cfg, tc.plugins)
 			if tc.refused != (err != nil) {
 				t.Errorf("checkMCPWorkingDir = %v, want refused=%t", err, tc.refused)
+			}
+		})
+	}
+}
+
+type stubWorkflowStarter struct {
+	err error
+}
+
+func (s *stubWorkflowStarter) StartConfigured(context.Context, *workflow.ConfiguredStart) (*workflow.RunSummary, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &workflow.RunSummary{ID: "run-1"}, nil
+}
+
+func TestScheduleTurnRunnerTranslatesPermanentErrors(t *testing.T) {
+	t.Run("nil request returns invalid_argument", func(t *testing.T) {
+		runner := &engineTurnRunner{}
+		if _, err := runner.RunTurn(t.Context(), nil); !fault.HasCode(err, schedule.ErrorCodeInvalidArgument) {
+			t.Errorf("RunTurn(nil) = %v, want %s", err, schedule.ErrorCodeInvalidArgument)
+		}
+	})
+
+	t.Run("nil engine returns capability_unavailable", func(t *testing.T) {
+		runner := &engineTurnRunner{}
+		req := scheduledRun("job-1", "20260912T210000.000000000", schedule.ContextFull, "")
+		if _, err := runner.RunTurn(t.Context(), req); !fault.HasCode(err, schedule.ErrorCodeCapabilityUnavailable) {
+			t.Errorf("RunTurn(nil engine) = %v, want %s", err, schedule.ErrorCodeCapabilityUnavailable)
+		}
+	})
+
+	t.Run("nil workflow starter returns capability_unavailable", func(t *testing.T) {
+		runner := &engineTurnRunner{workflows: &scheduleWorkflows{}}
+		req := scheduledRun("job-1", "20260912T210000.000000000", schedule.ContextFull, "")
+		req.WorkflowID = "wf-1"
+		if _, err := runner.RunTurn(t.Context(), req); !fault.HasCode(err, schedule.ErrorCodeCapabilityUnavailable) {
+			t.Errorf("RunTurn(nil starter) = %v, want %s", err, schedule.ErrorCodeCapabilityUnavailable)
+		}
+	})
+
+	t.Run("invalid workflow input JSON returns invalid_argument", func(t *testing.T) {
+		workflows := &scheduleWorkflows{}
+		workflows.set(&stubWorkflowStarter{})
+		runner := &engineTurnRunner{workflows: workflows}
+		req := scheduledRun("job-1", "20260912T210000.000000000", schedule.ContextFull, "")
+		req.WorkflowID = "wf-1"
+		req.WorkflowInput = "{not-json"
+		if _, err := runner.RunTurn(t.Context(), req); !fault.HasCode(err, schedule.ErrorCodeInvalidArgument) {
+			t.Errorf("RunTurn(bad json) = %v, want %s", err, schedule.ErrorCodeInvalidArgument)
+		}
+	})
+
+	permanentCases := []struct {
+		name string
+		err  error
+	}{
+		{name: "definition not found", err: fault.New(workflow.ErrorCodeDefinitionNotFound, "missing")},
+		{name: "approval spent", err: fault.New(workflow.ErrorCodeApprovalSpent, "spent")},
+	}
+	for _, tc := range permanentCases {
+		t.Run("permanent workflow/"+tc.name, func(t *testing.T) {
+			workflows := &scheduleWorkflows{}
+			workflows.set(&stubWorkflowStarter{err: tc.err})
+			runner := &engineTurnRunner{workflows: workflows}
+			req := scheduledRun("job-1", "20260912T210000.000000000", schedule.ContextFull, "")
+			req.WorkflowID = "wf-1"
+			if _, err := runner.RunTurn(t.Context(), req); !fault.HasCode(err, schedule.ErrorCodeTurnPermanent) {
+				t.Errorf("RunTurn(%s) = %v, want %s", tc.name, err, schedule.ErrorCodeTurnPermanent)
+			}
+		})
+	}
+
+	transientCases := []struct {
+		name string
+		err  error
+	}{
+		{name: "transport error", err: errors.New("sqlite busy")},
+		{name: "workflow runtime internal", err: fault.New(workflow.ErrorCodeRuntimeInternal, "transient")},
+	}
+	for _, tc := range transientCases {
+		t.Run("transient workflow/"+tc.name, func(t *testing.T) {
+			workflows := &scheduleWorkflows{}
+			workflows.set(&stubWorkflowStarter{err: tc.err})
+			runner := &engineTurnRunner{workflows: workflows}
+			req := scheduledRun("job-1", "20260912T210000.000000000", schedule.ContextFull, "")
+			req.WorkflowID = "wf-1"
+			_, err := runner.RunTurn(t.Context(), req)
+			if err == nil {
+				t.Fatalf("RunTurn(%s) = nil, want error", tc.name)
+			}
+			if _, ok := fault.CodeOf[schedule.ErrorCode](err); ok {
+				t.Errorf("RunTurn(%s) translated transient error into schedule code: %v", tc.name, err)
 			}
 		})
 	}

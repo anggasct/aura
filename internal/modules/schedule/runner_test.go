@@ -17,6 +17,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 func (s *fakeJobStore) ActiveOccurrence(_ context.Context, jobID string) (Occurrence, bool, error) {
@@ -56,7 +57,7 @@ func (s *fakeJobStore) AttachTurn(_ context.Context, id, turnID string, now time
 	return nil
 }
 
-func (s *fakeJobStore) SettleOccurrence(ctx context.Context, id, state, turnID, _, _ string, now time.Time) error {
+func (s *fakeJobStore) SettleOccurrence(ctx context.Context, id, state, turnID, _, safeErrorCode string, now time.Time) error {
 	s.mu.Lock()
 	hook := s.settleHook
 	s.mu.Unlock()
@@ -78,6 +79,9 @@ func (s *fakeJobStore) SettleOccurrence(ctx context.Context, id, state, turnID, 
 	occurrence.State = state
 	if turnID != "" {
 		occurrence.TurnID = turnID
+	}
+	if safeErrorCode != "" {
+		occurrence.SafeErrorCode = safeErrorCode
 	}
 	occurrence.UpdatedAt = now
 	s.occurrences[id] = occurrence
@@ -853,6 +857,88 @@ func TestOccurrenceRunFailsOnATurnTransportError(t *testing.T) {
 			t.Errorf("notifications = %+v, want none", notices)
 		}
 	})
+}
+
+func TestOccurrenceRunSettlesFailedOnPermanentTurnError(t *testing.T) {
+	permanentCases := []struct {
+		name     string
+		err      error
+		wantCode string
+	}{
+		{name: "schedule permanent error", err: Errorf(ErrorCodeTurnPermanent, "workflow removed"), wantCode: string(ErrorCodeTurnPermanent)},
+		{name: "schedule invalid argument", err: Errorf(ErrorCodeInvalidArgument, "bad workflow input"), wantCode: string(ErrorCodeInvalidArgument)},
+		{name: "schedule capability unavailable", err: Errorf(ErrorCodeCapabilityUnavailable, "no interpreter"), wantCode: string(ErrorCodeCapabilityUnavailable)},
+		{name: "turn policy denied", err: fault.New(turn.ErrorCodePolicyDenied, "denied"), wantCode: string(turn.ErrorCodePolicyDenied)},
+		{name: "turn persona not found", err: fault.New(turn.ErrorCodePersonaNotFound, "missing"), wantCode: string(turn.ErrorCodePersonaNotFound)},
+	}
+	for _, tc := range permanentCases {
+		t.Run("scheduled/"+tc.name, func(t *testing.T) {
+			inBubble(t, nil, func(t *testing.T, f *runFixture) {
+				f.turns.scripts = []turnScript{{err: tc.err}}
+				fire := f.nextFire(t)
+				f.succeed(t, f.scheduled(t, fire))
+				f.expectRow(t, fire, rowExpectation{state: OccurrenceFailed, turns: 1, next: 1})
+				row, found, err := f.store.OccurrenceByFire(t.Context(), f.job.ID, fire)
+				if err != nil || !found {
+					t.Fatalf("OccurrenceByFire(): found=%t err=%v", found, err)
+				}
+				if row.SafeErrorCode != tc.wantCode {
+					t.Errorf("SafeErrorCode = %q, want %q", row.SafeErrorCode, tc.wantCode)
+				}
+				if _, active, err := f.store.ActiveOccurrence(t.Context(), f.job.ID); err != nil || active {
+					t.Errorf("ActiveOccurrence() = active:%t err:%v, want inactive", active, err)
+				}
+				notices := f.notify.notices()
+				if len(notices) != 1 || notices[0].Priority != PriorityWarning {
+					t.Errorf("notifications = %+v, want 1 warning notice", notices)
+				}
+				if fired, err := f.store.FiredOccurrences(t.Context(), 10); err != nil || len(fired) != 0 {
+					t.Errorf("FiredOccurrences() = %+v, %v; want empty so boot Resume does not retry", fired, err)
+				}
+			})
+		})
+	}
+
+	t.Run("manual occurrence settles failed and unblocks next fire", func(t *testing.T) {
+		inBubble(t, nil, func(t *testing.T, f *runFixture) {
+			f.turns.scripts = []turnScript{{err: Errorf(ErrorCodeTurnPermanent, "workflow removed")}}
+			manual := time.Now().Add(-2 * time.Hour).Add(7 * time.Nanosecond)
+			f.seed(firedRow{instant: manual, created: manual})
+			f.succeed(t, f.recorded(t, manual))
+			f.expectRow(t, manual, rowExpectation{state: OccurrenceFailed, turns: 1, next: 1})
+			if _, active, err := f.store.ActiveOccurrence(t.Context(), f.job.ID); err != nil || active {
+				t.Errorf("ActiveOccurrence() = active:%t err:%v, want inactive", active, err)
+			}
+			if fired, err := f.store.FiredOccurrences(t.Context(), 10); err != nil || len(fired) != 0 {
+				t.Errorf("FiredOccurrences() = %+v, %v; want empty", fired, err)
+			}
+		})
+	})
+
+	transientCases := []struct {
+		name string
+		err  error
+	}{
+		{name: "schedule unavailable", err: Errorf(ErrorCodeUnavailable, "db locked")},
+		{name: "turn storage unavailable", err: fault.New(turn.ErrorCodeStorageUnavailable, "sqlite busy")},
+		{name: "turn runtime internal", err: fault.New(turn.ErrorCodeRuntimeInternal, "transient crash")},
+	}
+	for _, tc := range transientCases {
+		t.Run("transient/"+tc.name, func(t *testing.T) {
+			inBubble(t, nil, func(t *testing.T, f *runFixture) {
+				f.turns.scripts = []turnScript{{err: tc.err}}
+				fire := f.nextFire(t)
+				status := f.finish(t, f.scheduled(t, fire))
+				if status.State != durable.RunFailed {
+					t.Errorf("run state = %s, want failed", status.State)
+				}
+				f.expectRow(t, fire, rowExpectation{state: OccurrenceFired, turns: 1})
+				if notices := f.notify.notices(); len(notices) != 0 {
+					t.Errorf("notifications = %+v, want none", notices)
+				}
+			})
+		})
+	}
 }
 
 func TestOccurrenceRunGoesOnAfterANotifierError(t *testing.T) {

@@ -16,6 +16,7 @@ const (
 	ErrorCodeJobStateInvalid    ErrorCode = "cron_job_state_invalid"
 	ErrorCodeOccurrenceConflict ErrorCode = "cron_occurrence_conflict"
 	ErrorCodeRuntimeOverloaded  ErrorCode = "cron_runtime_overloaded"
+	ErrorCodeTurnPermanent      ErrorCode = "cron_turn_permanent"
 	ErrorCodeDeliveryPending    ErrorCode = "cron_delivery_pending"
 	ErrorCodeUnavailable        ErrorCode = "unavailable"
 
