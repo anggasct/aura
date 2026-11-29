@@ -20,7 +20,8 @@ import (
 const openAIResponsesDefaultBaseURL = "https://api.openai.com"
 
 type openAIResponsesCodec struct {
-	detail string
+	detail        string
+	deferredTools bool
 }
 
 func (c openAIResponsesCodec) protocol() string { return "openai_responses" }
@@ -29,19 +30,19 @@ func (openAIResponsesCodec) endpoint(baseURL string, req *adkmodel.LLMRequest, s
 	return baseURL + "/v1/responses"
 }
 
-func (openAIResponsesCodec) buildRequest(req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
-	return buildOpenAIResponsesRequest(req, stream)
+func (c openAIResponsesCodec) buildRequest(ctx context.Context, req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
+	return buildOpenAIResponsesRequest(ctx, req, stream, c.deferredTools)
 }
 
-func (openAIResponsesCodec) decodeResponse(body []byte) (*adkmodel.LLMResponse, error) {
-	return parseOpenAIResponsesResponse(body)
+func (c openAIResponsesCodec) decodeResponse(ctx context.Context, body []byte) (*adkmodel.LLMResponse, error) {
+	return parseOpenAIResponsesResponse(ctx, body, c.deferredTools)
 }
 
 func (openAIResponsesCodec) setAuthHeaders(req *http.Request, apiKey string) {
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 }
 
-func (openAIResponsesCodec) decodeStreamEvent(data []byte) ([]streamOp, bool, error) {
+func (c openAIResponsesCodec) decodeStreamEvent(ctx context.Context, data []byte) ([]streamOp, bool, error) {
 	var event responsesStreamEvent
 	if err := json.Unmarshal(data, &event); err != nil {
 		return nil, false, fmt.Errorf("model: failed to parse openai responses stream event: %w", err)
@@ -56,7 +57,7 @@ func (openAIResponsesCodec) decodeStreamEvent(data []byte) ([]streamOp, bool, er
 		if event.Response == nil {
 			return nil, false, nil
 		}
-		response, err := parseOpenAIResponsesValue(*event.Response)
+		response, err := parseOpenAIResponsesValue(ctx, *event.Response, c.deferredTools)
 		if err != nil {
 			return nil, false, err
 		}
@@ -96,6 +97,18 @@ func (a *OpenAIResponsesAdapter) withProvider(resolved ResolvedDefinition) *Open
 	return a
 }
 
+func (a *OpenAIResponsesAdapter) WithDeferredTools(enabled bool) *OpenAIResponsesAdapter {
+	return a.withDeferredTools(enabled)
+}
+
+func (a *OpenAIResponsesAdapter) withDeferredTools(enabled bool) *OpenAIResponsesAdapter {
+	if codec, ok := a.core.codec.(openAIResponsesCodec); ok {
+		codec.deferredTools = enabled
+		a.core.codec = codec
+	}
+	return a
+}
+
 func (a *OpenAIResponsesAdapter) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
 	return a.core.GenerateContent(ctx, req, stream)
 }
@@ -118,8 +131,11 @@ type openAIResponsesInput struct {
 	Content   []openAIResponsesContent `json:"content,omitempty"`
 	CallID    string                   `json:"call_id,omitempty"`
 	Name      string                   `json:"name,omitempty"`
-	Arguments string                   `json:"arguments,omitempty"`
+	Execution string                   `json:"execution,omitempty"`
+	Status    string                   `json:"status,omitempty"`
+	Arguments any                      `json:"arguments,omitempty"`
 	Output    string                   `json:"output,omitempty"`
+	Tools     *[]openAIResponsesTool   `json:"tools,omitempty"`
 }
 
 type openAIResponsesContent struct {
@@ -130,12 +146,14 @@ type openAIResponsesContent struct {
 
 type openAIResponsesTool struct {
 	Type        string          `json:"type"`
-	Name        string          `json:"name"`
+	Execution   string          `json:"execution,omitempty"`
+	Name        string          `json:"name,omitempty"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
 
-func buildOpenAIResponsesRequest(req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
+func buildOpenAIResponsesRequest(ctx context.Context, req *adkmodel.LLMRequest, stream, deferredEnabled bool) ([]byte, error) {
+	deferred, catalog := activeDeferredTools(ctx, req, deferredEnabled)
 	body := openAIResponsesRequest{Model: req.Model, Stream: stream}
 	if req.Config != nil {
 		body.MaxOutputTokens = req.Config.MaxOutputTokens
@@ -153,6 +171,24 @@ func buildOpenAIResponsesRequest(req *adkmodel.LLMRequest, stream bool) ([]byte,
 				if declaration == nil {
 					continue
 				}
+				if deferred != nil {
+					if declaration.Name == deferred.SearchToolName {
+						params, err := toolParams(declaration)
+						if err != nil {
+							return nil, err
+						}
+						body.Tools = append(body.Tools, openAIResponsesTool{
+							Type:        "tool_search",
+							Execution:   "client",
+							Description: declaration.Description,
+							Parameters:  params,
+						})
+						continue
+					}
+					if _, inCatalog := catalog[declaration.Name]; inCatalog {
+						continue
+					}
+				}
 				params, err := toolParams(declaration)
 				if err != nil {
 					return nil, err
@@ -167,7 +203,7 @@ func buildOpenAIResponsesRequest(req *adkmodel.LLMRequest, stream bool) ([]byte,
 		}
 	}
 	for _, content := range req.Contents {
-		inputs, err := contentToOpenAIResponsesInput(content)
+		inputs, err := contentToOpenAIResponsesInput(content, deferred, catalog)
 		if err != nil {
 			return nil, err
 		}
@@ -176,7 +212,7 @@ func buildOpenAIResponsesRequest(req *adkmodel.LLMRequest, stream bool) ([]byte,
 	return json.Marshal(body)
 }
 
-func contentToOpenAIResponsesInput(content *genai.Content) ([]openAIResponsesInput, error) {
+func contentToOpenAIResponsesInput(content *genai.Content, deferred *DeferredTools, catalog map[string]*genai.FunctionDeclaration) ([]openAIResponsesInput, error) {
 	if content == nil {
 		return nil, nil
 	}
@@ -186,6 +222,7 @@ func contentToOpenAIResponsesInput(content *genai.Content) ([]openAIResponsesInp
 	}
 	var text []openAIResponsesContent
 	var items []openAIResponsesInput
+	var companionParts []openAIResponsesContent
 	for _, part := range content.Parts {
 		switch {
 		case part.Text != "":
@@ -209,21 +246,80 @@ func contentToOpenAIResponsesInput(content *genai.Content) ([]openAIResponsesInp
 			if err != nil {
 				return nil, err
 			}
+			if deferred != nil && tc.Name == deferred.SearchToolName {
+				if _, recorded := deferred.SearchCallIDs[tc.ID]; recorded {
+					args := tc.Arguments
+					if len(bytes.TrimSpace(args)) == 0 {
+						args = json.RawMessage("{}")
+					}
+					items = append(items, openAIResponsesInput{
+						Type:      "tool_search_call",
+						CallID:    tc.ID,
+						Execution: "client",
+						Arguments: args,
+					})
+					continue
+				}
+			}
 			items = append(items, openAIResponsesInput{Type: "function_call", CallID: tc.ID, Name: tc.Name, Arguments: string(tc.Arguments)})
 		case part.FunctionResponse != nil:
+			fr := part.FunctionResponse
+			if deferred != nil && fr.Name == deferred.SearchToolName {
+				if _, recorded := deferred.SearchCallIDs[fr.ID]; recorded {
+					loadedNames := deferred.LoadedByCallID[fr.ID]
+					loadedTools := make([]openAIResponsesTool, 0, len(loadedNames))
+					for _, name := range loadedNames {
+						fd, ok := catalog[name]
+						if !ok {
+							continue
+						}
+						params, err := toolParams(fd)
+						if err != nil {
+							return nil, err
+						}
+						loadedTools = append(loadedTools, openAIResponsesTool{
+							Type:        "function",
+							Name:        fd.Name,
+							Description: fd.Description,
+							Parameters:  params,
+						})
+					}
+					items = append(items, openAIResponsesInput{
+						Type:      "tool_search_output",
+						CallID:    fr.ID,
+						Execution: "client",
+						Status:    "completed",
+						Tools:     &loadedTools,
+					})
+					if len(fr.Response) > 0 {
+						encoded, err := json.Marshal(fr.Response)
+						if err != nil {
+							return nil, fmt.Errorf("model: failed to marshal tool result: %w", err)
+						}
+						companionParts = append(companionParts, openAIResponsesContent{
+							Type: "input_text",
+							Text: "<aura_operation_search_result call_id=\"" + fr.ID + "\">" + string(encoded) + "</aura_operation_search_result>",
+						})
+					}
+					continue
+				}
+			}
 			result := "{}"
-			if len(part.FunctionResponse.Response) > 0 {
-				encoded, err := json.Marshal(part.FunctionResponse.Response)
+			if len(fr.Response) > 0 {
+				encoded, err := json.Marshal(fr.Response)
 				if err != nil {
 					return nil, fmt.Errorf("model: failed to marshal tool result: %w", err)
 				}
 				result = string(encoded)
 			}
-			items = append(items, openAIResponsesInput{Type: "function_call_output", CallID: part.FunctionResponse.ID, Output: result})
+			items = append(items, openAIResponsesInput{Type: "function_call_output", CallID: fr.ID, Output: result})
 		}
 	}
 	if len(text) > 0 {
 		items = append([]openAIResponsesInput{{Role: role, Content: text}}, items...)
+	}
+	if len(companionParts) > 0 {
+		items = append(items, openAIResponsesInput{Role: "user", Content: companionParts})
 	}
 	return items, nil
 }
@@ -246,7 +342,7 @@ type openAIResponsesOutput struct {
 	Content   []openAIResponsesContent `json:"content,omitempty"`
 	CallID    string                   `json:"call_id,omitempty"`
 	Name      string                   `json:"name,omitempty"`
-	Arguments string                   `json:"arguments,omitempty"`
+	Arguments json.RawMessage          `json:"arguments,omitempty"`
 }
 
 type openAIResponsesUsage struct {
@@ -261,15 +357,32 @@ type responsesStreamEvent struct {
 	Response *openAIResponsesResponse `json:"response,omitempty"`
 }
 
-func parseOpenAIResponsesResponse(body []byte) (*adkmodel.LLMResponse, error) {
+func parseOpenAIResponsesResponse(ctx context.Context, body []byte, deferredEnabled bool) (*adkmodel.LLMResponse, error) {
 	var response openAIResponsesResponse
 	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, fmt.Errorf("model: failed to parse openai responses response: %w", err)
 	}
-	return parseOpenAIResponsesValue(response)
+	return parseOpenAIResponsesValue(ctx, response, deferredEnabled)
 }
 
-func parseOpenAIResponsesValue(response openAIResponsesResponse) (*adkmodel.LLMResponse, error) {
+func decodeOpenAIArguments(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return json.RawMessage("{}")
+	}
+	var unquoted string
+	if err := json.Unmarshal(trimmed, &unquoted); err == nil {
+		inner := bytes.TrimSpace([]byte(unquoted))
+		if len(inner) == 0 {
+			return json.RawMessage("{}")
+		}
+		return json.RawMessage(inner)
+	}
+	return trimmed
+}
+
+func parseOpenAIResponsesValue(ctx context.Context, response openAIResponsesResponse, deferredEnabled bool) (*adkmodel.LLMResponse, error) {
+	deferred := DeferredToolsFromContext(ctx)
 	content := &genai.Content{Role: "model"}
 	for _, item := range response.Output {
 		switch item.Type {
@@ -280,11 +393,18 @@ func parseOpenAIResponsesValue(response openAIResponsesResponse) (*adkmodel.LLMR
 				}
 			}
 		case "function_call":
-			args := json.RawMessage(item.Arguments)
-			if len(bytes.TrimSpace(args)) == 0 {
-				args = json.RawMessage("{}")
-			}
+			args := decodeOpenAIArguments(item.Arguments)
 			fc, err := canonicalToFunctionCall(ToolCall{ID: item.CallID, Name: item.Name, Arguments: args})
+			if err != nil {
+				return nil, err
+			}
+			content.Parts = append(content.Parts, &genai.Part{FunctionCall: fc})
+		case "tool_search_call":
+			if !deferredEnabled || deferred == nil || deferred.SearchToolName == "" {
+				continue
+			}
+			args := decodeOpenAIArguments(item.Arguments)
+			fc, err := canonicalToFunctionCall(ToolCall{ID: item.CallID, Name: deferred.SearchToolName, Arguments: args})
 			if err != nil {
 				return nil, err
 			}

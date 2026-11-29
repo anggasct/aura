@@ -172,6 +172,7 @@ func routeCapabilities(route ModelRoute, definitions map[string]Definition) (Cap
 		}
 		merged.Streaming = merged.Streaming && caps.Streaming
 		merged.Tools = merged.Tools && caps.Tools
+		merged.DeferredTools = merged.DeferredTools && caps.DeferredTools
 		merged.StructuredOutput = merged.StructuredOutput && caps.StructuredOutput
 		merged.Vision = merged.Vision && caps.Vision
 		merged.Audio = merged.Audio && caps.Audio

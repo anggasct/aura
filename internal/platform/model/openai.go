@@ -30,11 +30,11 @@ func (openaiCodec) endpoint(baseURL string, req *adkmodel.LLMRequest, stream boo
 	return baseURL + "/v1/chat/completions"
 }
 
-func (c openaiCodec) buildRequest(req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
+func (c openaiCodec) buildRequest(_ context.Context, req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
 	return buildOpenAIRequest(req, stream, normalizeVisionDetail(c.detail))
 }
 
-func (openaiCodec) decodeResponse(body []byte) (*adkmodel.LLMResponse, error) {
+func (openaiCodec) decodeResponse(_ context.Context, body []byte) (*adkmodel.LLMResponse, error) {
 	return parseOpenAIResponse(body)
 }
 
@@ -42,7 +42,7 @@ func (openaiCodec) setAuthHeaders(req *http.Request, apiKey string) {
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 }
 
-func (openaiCodec) decodeStreamEvent(data []byte) ([]streamOp, bool, error) {
+func (openaiCodec) decodeStreamEvent(_ context.Context, data []byte) ([]streamOp, bool, error) {
 	if strings.TrimSpace(string(data)) == "[DONE]" {
 		return nil, true, nil
 	}

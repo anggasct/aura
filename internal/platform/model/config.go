@@ -57,6 +57,7 @@ type Definition struct {
 type Capabilities struct {
 	Streaming            bool   `json:"streaming"`
 	Tools                bool   `json:"tools"`
+	DeferredTools        bool   `json:"deferred_tools,omitempty"`
 	StructuredOutput     bool   `json:"structured_output"`
 	Vision               bool   `json:"vision"`
 	Audio                bool   `json:"audio"`
@@ -321,7 +322,7 @@ func (c Config) definitionProblems(name string, definition *Definition) []error 
 		problems = append(problems, configkit.Field("definitions."+name+".base_url", fault.New(ErrorCodeProtocolInvalid, err.Error())))
 	}
 	problems = append(problems, secretProblems(name, definition, definition.BaseURL)...)
-	problems = append(problems, capabilityProblems(name, definition)...)
+	problems = append(problems, capabilityProblems(name, definition.Protocol, definition)...)
 	return problems
 }
 
@@ -333,10 +334,10 @@ func (c Config) providerDefinitionProblems(name string, definition *Definition) 
 	resolved, err := c.resolveDefinition(definition, "definitions")
 	if err != nil {
 		problems = append(problems, err)
-		return append(problems, capabilityProblems(name, definition)...)
+		return append(problems, capabilityProblems(name, "", definition)...)
 	}
 	problems = append(problems, secretProblems(name, definition, resolved.BaseURL)...)
-	problems = append(problems, capabilityProblems(name, definition)...)
+	problems = append(problems, capabilityProblems(name, resolved.Protocol, definition)...)
 	return problems
 }
 
@@ -348,13 +349,21 @@ func secretProblems(name string, definition *Definition, baseURL string) []error
 	return problems
 }
 
-func capabilityProblems(name string, definition *Definition) []error {
+func capabilityProblems(name, protocol string, definition *Definition) []error {
 	var problems []error
 	if definition.Capabilities.ContextTokens <= 0 || strings.TrimSpace(definition.Capabilities.Tokenizer) == "" {
 		problems = append(problems, configkit.Field("definitions."+name, fault.New(ErrorCodeCapabilityUnsupported, "requires positive context_tokens and a tokenizer")))
 	}
 	if definition.Capabilities.MicrosPerInputToken < 0 || definition.Capabilities.MicrosPerOutputToken < 0 {
 		problems = append(problems, configkit.Field("definitions."+name+".capabilities", fault.New(ErrorCodeCapabilityUnsupported, "cost rates must not be negative")))
+	}
+	if definition.Capabilities.DeferredTools {
+		if !definition.Capabilities.Tools {
+			problems = append(problems, configkit.Field("definitions."+name+".capabilities", fault.New(ErrorCodeCapabilityUnsupported, "deferred_tools requires tools: true")))
+		}
+		if protocol != "" && protocol != ProtocolAnthropicMessages && protocol != ProtocolOpenAIResponses {
+			problems = append(problems, configkit.Field("definitions."+name+".capabilities", fault.New(ErrorCodeCapabilityUnsupported, "deferred_tools is supported only on anthropic_messages and openai_responses")))
+		}
 	}
 	return problems
 }

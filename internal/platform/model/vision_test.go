@@ -338,10 +338,10 @@ func TestAdapterImageEquivalenceAcrossProtocols(t *testing.T) {
 	if bodies["openai_chat_compat"], err = buildOpenAIRequest(req, false, "auto"); err != nil {
 		t.Fatalf("openai: %v", err)
 	}
-	if bodies["openai_responses"], err = buildOpenAIResponsesRequest(req, false); err != nil {
+	if bodies["openai_responses"], err = buildOpenAIResponsesRequest(t.Context(), req, false, false); err != nil {
 		t.Fatalf("responses: %v", err)
 	}
-	if bodies["anthropic_messages"], err = buildAnthropicRequest(req, false); err != nil {
+	if bodies["anthropic_messages"], err = buildAnthropicRequest(t.Context(), req, false, false); err != nil {
 		t.Fatalf("anthropic: %v", err)
 	}
 	geminiBody, geminiErr := buildGeminiRequest(req)
@@ -409,8 +409,8 @@ func TestAdapterRejectsUnresolvedFileReference(t *testing.T) {
 	req := visionRequest(visionFilePart("art-1", []byte("x"), "image/png", 1, 1))
 	builders := map[string]func() ([]byte, error){
 		"openai":    func() ([]byte, error) { return buildOpenAIRequest(req, false, "auto") },
-		"responses": func() ([]byte, error) { return buildOpenAIResponsesRequest(req, false) },
-		"anthropic": func() ([]byte, error) { return buildAnthropicRequest(req, false) },
+		"responses": func() ([]byte, error) { return buildOpenAIResponsesRequest(t.Context(), req, false, false) },
+		"anthropic": func() ([]byte, error) { return buildAnthropicRequest(t.Context(), req, false, false) },
 		"gemini":    func() ([]byte, error) { return buildGeminiRequest(req) },
 	}
 	for name, build := range builders {

@@ -148,8 +148,8 @@ func TestEveryProtocolSendsTheCallIDBackWithItsResult(t *testing.T) {
 		decode func(*testing.T, []byte) ([]sentCall, []sentResult)
 	}{
 		{name: "openai_chat_compat", build: func() ([]byte, error) { return buildOpenAIRequest(req, false) }, decode: openAIChatSent},
-		{name: "openai_responses", build: func() ([]byte, error) { return buildOpenAIResponsesRequest(req, false) }, decode: openAIResponsesSent},
-		{name: "anthropic_messages", build: func() ([]byte, error) { return buildAnthropicRequest(req, false) }, decode: anthropicSent},
+		{name: "openai_responses", build: func() ([]byte, error) { return buildOpenAIResponsesRequest(t.Context(), req, false, false) }, decode: openAIResponsesSent},
+		{name: "anthropic_messages", build: func() ([]byte, error) { return buildAnthropicRequest(t.Context(), req, false, false) }, decode: anthropicSent},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -22,7 +22,8 @@ const anthropicDefaultBaseURL = "https://api.anthropic.com"
 const anthropicVersion = "2023-06-01"
 
 type anthropicCodec struct {
-	detail string
+	detail        string
+	deferredTools bool
 }
 
 func (c anthropicCodec) protocol() string { return "anthropic_messages" }
@@ -31,11 +32,11 @@ func (anthropicCodec) endpoint(baseURL string, req *adkmodel.LLMRequest, stream 
 	return baseURL + "/v1/messages"
 }
 
-func (anthropicCodec) buildRequest(req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
-	return buildAnthropicRequest(req, stream)
+func (c anthropicCodec) buildRequest(ctx context.Context, req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
+	return buildAnthropicRequest(ctx, req, stream, c.deferredTools)
 }
 
-func (anthropicCodec) decodeResponse(body []byte) (*adkmodel.LLMResponse, error) {
+func (anthropicCodec) decodeResponse(_ context.Context, body []byte) (*adkmodel.LLMResponse, error) {
 	return parseAnthropicResponse(body)
 }
 
@@ -44,7 +45,7 @@ func (anthropicCodec) setAuthHeaders(req *http.Request, apiKey string) {
 	req.Header.Set("anthropic-version", anthropicVersion)
 }
 
-func (anthropicCodec) decodeStreamEvent(data []byte) ([]streamOp, bool, error) {
+func (anthropicCodec) decodeStreamEvent(_ context.Context, data []byte) ([]streamOp, bool, error) {
 	var event anthropicStreamEvent
 	if err := json.Unmarshal(data, &event); err != nil {
 		return nil, false, fmt.Errorf("model: failed to parse anthropic stream event: %w", err)
@@ -119,6 +120,18 @@ func (a *AnthropicAdapter) withProvider(resolved ResolvedDefinition) *AnthropicA
 	return a
 }
 
+func (a *AnthropicAdapter) WithDeferredTools(enabled bool) *AnthropicAdapter {
+	return a.withDeferredTools(enabled)
+}
+
+func (a *AnthropicAdapter) withDeferredTools(enabled bool) *AnthropicAdapter {
+	if codec, ok := a.core.codec.(anthropicCodec); ok {
+		codec.deferredTools = enabled
+		a.core.codec = codec
+	}
+	return a
+}
+
 func (a *AnthropicAdapter) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
 	return a.core.GenerateContent(ctx, req, stream)
 }
@@ -145,9 +158,10 @@ type anthropicContentBlock struct {
 	Text      string                `json:"text,omitempty"`
 	ID        string                `json:"id,omitempty"`
 	Name      string                `json:"name,omitempty"`
+	ToolName  string                `json:"tool_name,omitempty"`
 	Input     json.RawMessage       `json:"input,omitempty"`
 	ToolUseID string                `json:"tool_use_id,omitempty"`
-	Content   string                `json:"content,omitempty"`
+	Content   any                   `json:"content,omitempty"`
 	Source    *anthropicImageSource `json:"source,omitempty"`
 }
 
@@ -158,9 +172,10 @@ type anthropicImageSource struct {
 }
 
 type anthropicTool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	InputSchema json.RawMessage `json:"input_schema"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description,omitempty"`
+	InputSchema  json.RawMessage `json:"input_schema"`
+	DeferLoading bool            `json:"defer_loading,omitempty"`
 }
 
 type anthropicResponse struct {
@@ -198,7 +213,8 @@ type anthropicStreamMsg struct {
 	Usage anthropicUsage `json:"usage"`
 }
 
-func buildAnthropicRequest(req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
+func buildAnthropicRequest(ctx context.Context, req *adkmodel.LLMRequest, stream, deferredEnabled bool) ([]byte, error) {
+	deferred, catalog := activeDeferredTools(ctx, req, deferredEnabled)
 	body := anthropicRequest{Model: req.Model, Stream: stream, MaxTokens: 1024}
 	if req.Config != nil {
 		if req.Config.MaxOutputTokens > 0 {
@@ -210,6 +226,7 @@ func buildAnthropicRequest(req *adkmodel.LLMRequest, stream bool) ([]byte, error
 		if req.Config.SystemInstruction != nil {
 			body.System = contentText(req.Config.SystemInstruction)
 		}
+		emitted := map[string]bool{}
 		for _, t := range req.Config.Tools {
 			if t == nil {
 				continue
@@ -217,6 +234,11 @@ func buildAnthropicRequest(req *adkmodel.LLMRequest, stream bool) ([]byte, error
 			for _, fd := range t.FunctionDeclarations {
 				if fd == nil {
 					continue
+				}
+				if deferred != nil {
+					if _, inCatalog := catalog[fd.Name]; inCatalog {
+						continue
+					}
 				}
 				params, err := toolParams(fd)
 				if err != nil {
@@ -230,11 +252,33 @@ func buildAnthropicRequest(req *adkmodel.LLMRequest, stream bool) ([]byte, error
 					Description: fd.Description,
 					InputSchema: params,
 				})
+				emitted[fd.Name] = true
+			}
+		}
+		if deferred != nil {
+			for _, fd := range deferred.Catalog {
+				if fd == nil || fd.Name == "" || emitted[fd.Name] {
+					continue
+				}
+				params, err := toolParams(fd)
+				if err != nil {
+					return nil, err
+				}
+				if params == nil {
+					params = json.RawMessage(`{"type":"object"}`)
+				}
+				body.Tools = append(body.Tools, anthropicTool{
+					Name:         fd.Name,
+					Description:  fd.Description,
+					InputSchema:  params,
+					DeferLoading: true,
+				})
+				emitted[fd.Name] = true
 			}
 		}
 	}
 	for _, c := range req.Contents {
-		msgs, err := contentToAnthropicMessages(c)
+		msgs, err := contentToAnthropicMessages(c, deferred, catalog)
 		if err != nil {
 			return nil, err
 		}
@@ -243,7 +287,7 @@ func buildAnthropicRequest(req *adkmodel.LLMRequest, stream bool) ([]byte, error
 	return json.Marshal(body)
 }
 
-func contentToAnthropicMessages(c *genai.Content) ([]anthropicMessage, error) {
+func contentToAnthropicMessages(c *genai.Content, deferred *DeferredTools, catalog map[string]*genai.FunctionDeclaration) ([]anthropicMessage, error) {
 	if c == nil {
 		return nil, nil
 	}
@@ -295,10 +339,29 @@ func contentToAnthropicMessages(c *genai.Content) ([]anthropicMessage, error) {
 				}
 				resp = string(b)
 			}
+			var content any = resp
+			if deferred != nil {
+				var refs []string
+				for _, name := range deferred.LoadedByCallID[fr.ID] {
+					if _, ok := catalog[name]; ok {
+						refs = append(refs, name)
+					}
+				}
+				if len(refs) > 0 {
+					resultBlocks := make([]anthropicContentBlock, 0, len(refs)+1)
+					if resp != "" {
+						resultBlocks = append(resultBlocks, anthropicContentBlock{Type: "text", Text: resp})
+					}
+					for _, name := range refs {
+						resultBlocks = append(resultBlocks, anthropicContentBlock{Type: "tool_reference", ToolName: name})
+					}
+					content = resultBlocks
+				}
+			}
 			blocks = append(blocks, anthropicContentBlock{
 				Type:      "tool_result",
 				ToolUseID: fr.ID,
-				Content:   resp,
+				Content:   content,
 			})
 		}
 	}

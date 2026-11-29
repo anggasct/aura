@@ -36,11 +36,11 @@ func (geminiCodec) endpoint(baseURL string, req *adkmodel.LLMRequest, stream boo
 	return baseURL + "/v1beta/models/" + url.PathEscape(req.Model) + ":" + action + query
 }
 
-func (geminiCodec) buildRequest(req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
+func (geminiCodec) buildRequest(_ context.Context, req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
 	return buildGeminiRequest(req)
 }
 
-func (geminiCodec) decodeResponse(body []byte) (*adkmodel.LLMResponse, error) {
+func (geminiCodec) decodeResponse(_ context.Context, body []byte) (*adkmodel.LLMResponse, error) {
 	return parseGeminiResponse(body)
 }
 
@@ -48,7 +48,7 @@ func (geminiCodec) setAuthHeaders(req *http.Request, apiKey string) {
 	req.Header.Set("x-goog-api-key", apiKey)
 }
 
-func (geminiCodec) decodeStreamEvent(data []byte) ([]streamOp, bool, error) {
+func (geminiCodec) decodeStreamEvent(_ context.Context, data []byte) ([]streamOp, bool, error) {
 	response, err := parseGeminiResponse(data)
 	if err != nil {
 		return nil, false, err

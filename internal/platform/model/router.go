@@ -241,6 +241,8 @@ func modelHasCapability(capabilities Capabilities, name string) bool {
 		return capabilities.Streaming
 	case "tools":
 		return capabilities.Tools
+	case "deferred_tools":
+		return capabilities.DeferredTools
 	case "structured_output":
 		return capabilities.StructuredOutput
 	case "vision":
@@ -367,11 +369,11 @@ func newAdapter(logger *slog.Logger, name string, spec *Definition, providers ma
 	}
 	switch resolved.Protocol {
 	case ProtocolAnthropicMessages:
-		return newAnthropicAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved), true, nil
+		return newAnthropicAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withDeferredTools(spec.Capabilities.DeferredTools), true, nil
 	case ProtocolOpenAIChatCompat:
 		return newOpenAIAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved), true, nil
 	case ProtocolOpenAIResponses:
-		return newOpenAIResponsesAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved), true, nil
+		return newOpenAIResponsesAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withDeferredTools(spec.Capabilities.DeferredTools), true, nil
 	case ProtocolGeminiNative:
 		return newGeminiAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved), true, nil
 	}
