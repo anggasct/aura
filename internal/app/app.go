@@ -577,7 +577,11 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 	if logger == nil {
 		logger = slog.Default()
 	}
-	journal, err := effect.NewJournal(in.db, effect.Options{Logger: logger, Events: in.events, Turns: turnstore.NewTurnStore(in.db)})
+	retainedOwners, err := newDurableEffectOwners(in.db)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	journal, err := effect.NewJournal(in.db, effect.Options{Logger: logger, Events: in.events, Turns: turnstore.NewTurnStore(in.db)}, effect.WithRetainedOwners(retainedOwners))
 	if err != nil {
 		return nil, nil, nil, err
 	}

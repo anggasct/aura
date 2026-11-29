@@ -683,3 +683,48 @@ func (s *SQLiteStore) ListAgentNoticesSince(ctx context.Context, prefix string, 
 	}
 	return entries, nil
 }
+
+const digestMemberBatchSize = 500
+
+func (s *SQLiteStore) DigestMemberIDsByParents(ctx context.Context, parentIDs []string) (map[string][]string, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "broadcast store must not be nil")
+	}
+	members := make(map[string][]string)
+	if len(parentIDs) == 0 {
+		return members, nil
+	}
+	for start := 0; start < len(parentIDs); start += digestMemberBatchSize {
+		end := min(start+digestMemberBatchSize, len(parentIDs))
+		if err := s.digestMembersBatch(ctx, parentIDs[start:end], members); err != nil {
+			return nil, err
+		}
+	}
+	return members, nil
+}
+
+func (s *SQLiteStore) digestMembersBatch(ctx context.Context, batch []string, out map[string][]string) error {
+	encoded, err := json.Marshal(batch)
+	if err != nil {
+		return fmt.Errorf("broadcast digest members: encode batch: %w", err)
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT digest_parent_id, id FROM broadcast_item WHERE digest_parent_id IN (SELECT value FROM json_each(?))`,
+		string(encoded),
+	)
+	if err != nil {
+		return fault.Wrap(ErrorCodeUnavailable, "read broadcast digest members", sqlite.Classify(err))
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var parentID, memberID string
+		if err := rows.Scan(&parentID, &memberID); err != nil {
+			return fault.Wrap(ErrorCodeUnavailable, "read broadcast digest members", sqlite.Classify(err))
+		}
+		out[parentID] = append(out[parentID], memberID)
+	}
+	if err := rows.Err(); err != nil {
+		return fault.Wrap(ErrorCodeUnavailable, "read broadcast digest members", sqlite.Classify(err))
+	}
+	return nil
+}

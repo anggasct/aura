@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -147,6 +148,71 @@ func (r *Runtime) DeleteHandlerRuns(ctx context.Context, handler string, keys []
 		handler, string(encoded),
 	); err != nil {
 		return dbsqlite.Classify(fmt.Errorf("durable delete handler runs: %w", err))
+	}
+	return nil
+}
+
+const retainedKeyBatchSize = 500
+
+type RetainedRunCheck struct {
+	db *sql.DB
+}
+
+func NewRetainedRunCheck(db *sql.DB) (*RetainedRunCheck, error) {
+	if db == nil {
+		return nil, invalidArgument("durable retained run check requires a database")
+	}
+	return &RetainedRunCheck{db: db}, nil
+}
+
+func (c *RetainedRunCheck) RetainedKeys(ctx context.Context, runKeys, turnIDs []string) (retainedRuns, retainedTurns map[string]bool, err error) {
+	if c == nil || c.db == nil {
+		return nil, nil, invalidArgument("durable retained run check requires a database")
+	}
+	retainedRuns, err = c.queryExistingKeys(ctx, `SELECT key FROM durable_run WHERE key IN (SELECT value FROM json_each(?))`, runKeys)
+	if err != nil {
+		return nil, nil, err
+	}
+	retainedTurns, err = c.queryExistingKeys(ctx, `SELECT turn_id FROM durable_session_turn WHERE turn_id IN (SELECT value FROM json_each(?))`, turnIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	return retainedRuns, retainedTurns, nil
+}
+
+func (c *RetainedRunCheck) queryExistingKeys(ctx context.Context, query string, keys []string) (map[string]bool, error) {
+	found := make(map[string]bool)
+	if len(keys) == 0 {
+		return found, nil
+	}
+	for start := 0; start < len(keys); start += retainedKeyBatchSize {
+		end := min(start+retainedKeyBatchSize, len(keys))
+		if err := c.queryExistingKeyBatch(ctx, query, keys[start:end], found); err != nil {
+			return nil, err
+		}
+	}
+	return found, nil
+}
+
+func (c *RetainedRunCheck) queryExistingKeyBatch(ctx context.Context, query string, batch []string, found map[string]bool) error {
+	encoded, err := json.Marshal(batch)
+	if err != nil {
+		return fmt.Errorf("durable retained keys: encode batch: %w", err)
+	}
+	rows, err := dbsqlite.Conn(ctx, c.db).QueryContext(ctx, query, string(encoded))
+	if err != nil {
+		return dbsqlite.Classify(fmt.Errorf("durable retained keys: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return dbsqlite.Classify(fmt.Errorf("durable retained keys: %w", err))
+		}
+		found[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		return dbsqlite.Classify(fmt.Errorf("durable retained keys: %w", err))
 	}
 	return nil
 }
