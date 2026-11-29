@@ -145,11 +145,12 @@ type openAIResponsesContent struct {
 }
 
 type openAIResponsesTool struct {
-	Type        string          `json:"type"`
-	Execution   string          `json:"execution,omitempty"`
-	Name        string          `json:"name,omitempty"`
-	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parameters,omitempty"`
+	Type         string          `json:"type"`
+	Execution    string          `json:"execution,omitempty"`
+	Name         string          `json:"name,omitempty"`
+	Description  string          `json:"description,omitempty"`
+	Parameters   json.RawMessage `json:"parameters,omitempty"`
+	DeferLoading bool            `json:"defer_loading,omitempty"`
 }
 
 func buildOpenAIResponsesRequest(ctx context.Context, req *adkmodel.LLMRequest, stream, deferredEnabled bool) ([]byte, error) {
@@ -278,10 +279,11 @@ func contentToOpenAIResponsesInput(content *genai.Content, deferred *DeferredToo
 							return nil, err
 						}
 						loadedTools = append(loadedTools, openAIResponsesTool{
-							Type:        "function",
-							Name:        fd.Name,
-							Description: fd.Description,
-							Parameters:  params,
+							Type:         "function",
+							Name:         fd.Name,
+							Description:  fd.Description,
+							Parameters:   params,
+							DeferLoading: true,
 						})
 					}
 					items = append(items, openAIResponsesInput{

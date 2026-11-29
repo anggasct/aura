@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"maps"
 	"slices"
 	"testing"
 
@@ -19,9 +20,11 @@ import (
 
 type stubHistoryReader struct {
 	events []*session.Event
+	calls  int
 }
 
 func (s *stubHistoryReader) CurrentEvents(string) ([]*session.Event, error) {
+	s.calls++
 	return s.events, nil
 }
 
@@ -199,5 +202,102 @@ func TestDeferredOperationsWrapperAttachesContextAndTracksCompaction(t *testing.
 	dtAfter := inner.seen[1]
 	if len(dtAfter.LoadedByCallID) != 0 || len(dtAfter.SearchCallIDs) != 0 {
 		t.Fatalf("compaction did not unload deferred tools: %+v", dtAfter)
+	}
+}
+
+func TestDurableTurnReplayWithDeferredToolsParity(t *testing.T) {
+	binding := &operationBinding{
+		order: []string{"aura_core_op", "aura_cron_list", "aura_effects_list"},
+		tools: map[string]tool.Tool{
+			"aura_core_op":      stubDeclTool{name: "aura_core_op"},
+			"aura_cron_list":    stubDeclTool{name: "aura_cron_list"},
+			"aura_effects_list": stubDeclTool{name: "aura_effects_list"},
+		},
+		generated: map[string]bool{
+			"aura_core_op":      true,
+			"aura_cron_list":    true,
+			"aura_effects_list": true,
+		},
+	}
+
+	searchEvents := []*session.Event{
+		sessionEvent("agent", &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: callIDPrefix + "s1", Name: auratools.OperationSearchToolName}}}}),
+		sessionEvent(userAuthor, &genai.Content{Role: "user", Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: callIDPrefix + "s1", Name: auratools.OperationSearchToolName, Response: map[string]any{"loaded": []any{"aura_cron_list"}}}}}}),
+	}
+
+	preHistory := &stubHistoryReader{}
+	prePlan := &operationPlan{
+		core:    []tool.Tool{stubDeclTool{name: "aura_core_op"}, stubDeclTool{name: auratools.OperationSearchToolName}},
+		history: preHistory,
+		visible: binding.generates,
+	}
+	preInner := &stubCapturingLLM{}
+	preModel := journalModel(withDeferredOperations(preInner, prePlan, binding, "sess-durable"))
+	inv := &journalInvocation{}
+	preCtx := scopedContext(t, inv)
+
+	for _, err := range preModel.GenerateContent(preCtx, journaledRequest(), false) {
+		if err != nil {
+			t.Fatalf("pre-crash call 1: %v", err)
+		}
+	}
+
+	replayJournal := &journalInvocation{journal: maps.Clone(inv.journal)}
+
+	preHistory.events = searchEvents
+	for _, err := range preModel.GenerateContent(preCtx, journaledRequest(), false) {
+		if err != nil {
+			t.Fatalf("pre-crash call 2: %v", err)
+		}
+	}
+	if len(preInner.seen) != 2 || preInner.seen[1] == nil {
+		t.Fatalf("pre-crash seen = %+v, want 2 calls", preInner.seen)
+	}
+	wantDT := preInner.seen[1]
+
+	replayHistory := &stubHistoryReader{events: searchEvents}
+	replayPlan := &operationPlan{
+		core:    []tool.Tool{stubDeclTool{name: "aura_core_op"}, stubDeclTool{name: auratools.OperationSearchToolName}},
+		history: replayHistory,
+		visible: binding.generates,
+	}
+	replayInner := &stubCapturingLLM{}
+	replayModel := journalModel(withDeferredOperations(replayInner, replayPlan, binding, "sess-durable"))
+	replayCtx := scopedContext(t, replayJournal)
+
+	for _, err := range replayModel.GenerateContent(replayCtx, journaledRequest(), false) {
+		if err != nil {
+			t.Fatalf("replay call 1: %v", err)
+		}
+	}
+	if replayHistory.calls != 0 {
+		t.Fatalf("replay call 1 read deferred history %d times, want 0", replayHistory.calls)
+	}
+	if len(replayInner.seen) != 0 {
+		t.Fatalf("replay call 1 invoked inner model %d times, want 0", len(replayInner.seen))
+	}
+
+	for _, err := range replayModel.GenerateContent(replayCtx, journaledRequest(), false) {
+		if err != nil {
+			t.Fatalf("post-resume live call 2: %v", err)
+		}
+	}
+	if replayHistory.calls != 1 {
+		t.Fatalf("post-resume live call 2 read deferred history %d times, want 1", replayHistory.calls)
+	}
+	if len(replayInner.seen) != 1 || replayInner.seen[0] == nil {
+		t.Fatalf("post-resume seen = %+v, want 1 live call", replayInner.seen)
+	}
+	gotDT := replayInner.seen[0]
+	if !maps.Equal(gotDT.SearchCallIDs, wantDT.SearchCallIDs) {
+		t.Fatalf("SearchCallIDs = %v, want %v", gotDT.SearchCallIDs, wantDT.SearchCallIDs)
+	}
+	if len(gotDT.LoadedByCallID) != len(wantDT.LoadedByCallID) {
+		t.Fatalf("LoadedByCallID = %v, want %v", gotDT.LoadedByCallID, wantDT.LoadedByCallID)
+	}
+	for k, wantLoaded := range wantDT.LoadedByCallID {
+		if !slices.Equal(gotDT.LoadedByCallID[k], wantLoaded) {
+			t.Fatalf("LoadedByCallID[%q] = %v, want %v", k, gotDT.LoadedByCallID[k], wantLoaded)
+		}
 	}
 }

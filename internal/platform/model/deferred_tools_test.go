@@ -542,6 +542,23 @@ func TestOpenAIResponsesNativeDeferredToolsAndPrefixInvariance(t *testing.T) {
 		t.Fatalf("parallel turn input sequence = %v, want %v", types1, wantTypes1)
 	}
 
+	var firstSearchOut struct {
+		Type   string                `json:"type"`
+		CallID string                `json:"call_id"`
+		Tools  []openAIResponsesTool `json:"tools"`
+	}
+	if err := json.Unmarshal(p1.Input[3], &firstSearchOut); err != nil {
+		t.Fatalf("unmarshal first search output: %v", err)
+	}
+	if firstSearchOut.Type != "tool_search_output" || firstSearchOut.CallID != "call_s1" || len(firstSearchOut.Tools) != 1 {
+		t.Fatalf("first search output = %+v, want 1 tool for call_s1", firstSearchOut)
+	}
+	for i, tool := range firstSearchOut.Tools {
+		if !tool.DeferLoading {
+			t.Fatalf("tool_search_output.tools[%d] (%s) defer_loading = false, want true", i, tool.Name)
+		}
+	}
+
 	var postCapOut struct {
 		Type   string          `json:"type"`
 		CallID string          `json:"call_id"`
