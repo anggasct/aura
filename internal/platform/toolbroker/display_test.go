@@ -3,13 +3,18 @@ package toolbroker
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
+	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
 func TestExactDisplayRefusesArgumentsThatHoldASecret(t *testing.T) {
@@ -170,6 +175,108 @@ func TestBrokerFullViewPromptAndFailClosedLimits(t *testing.T) {
 		_, err := broker.ExactCallText(def.Name, json.RawMessage(longArgs))
 		if !fault.HasCode(err, ResultApprovalDisplayTooLarge) {
 			t.Fatalf("ExactCallText err = %v, want %s", err, ResultApprovalDisplayTooLarge)
+		}
+	})
+
+	t.Run("preview-bearing exact-display call exceeding 1200B delivers full view and PreviewDigest", func(t *testing.T) {
+		db := openOperationDatabase(t)
+		journal, err := effect.NewJournal(db, effect.Options{Logger: slog.New(slog.DiscardHandler), Turns: turnstore.NewTurnStore(db)})
+		if err != nil {
+			t.Fatalf("NewJournal: %v", err)
+		}
+		executor, err := effect.NewExecutor(journal)
+		if err != nil {
+			t.Fatalf("NewExecutor: %v", err)
+		}
+		var prompts []ApprovalPrompt
+		broker, err := New(&Options{
+			HostCapabilities: capabilitytest.Host(t),
+			Effects:          executor,
+			ApprovalDecider: func(_ context.Context, prompt *ApprovalPrompt) (bool, error) {
+				prompts = append(prompts, *prompt)
+				return true, nil
+			},
+			ApprovalReachable:     func(string) bool { return true },
+			ApprovalFullViewLimit: func(string) int { return 8192 },
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		previewDef := tools.Definition{
+			Name:             "aura_schedule_purge",
+			Version:          tools.Version,
+			Operation:        "schedule.purge",
+			Risk:             tools.RiskTrustGrant,
+			OptIn:            true,
+			OwnerOptIn:       true,
+			RequiresApproval: true,
+			FreshApproval:    true,
+			NoStandingGrant:  true,
+			Effectful:        true,
+			ExactDisplay:     true,
+			Display:          []string{"target"},
+			Schema:           json.RawMessage(`{"type":"object","properties":{"target":{"type":"string"}},"required":["target"],"additionalProperties":false}`),
+			Validator:        func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+		}
+		previewLine := "will delete: " + strings.Repeat("item-", 300) + "TAIL"
+		wantPreviewDigest := strings.Repeat("c", 64)
+		reg := ToolRegistration{
+			Definition: previewDef,
+			Rule:       DefaultRule(&previewDef),
+			Adapter: func(context.Context, *ToolRequest, approval.Constraints) (ToolResult, error) {
+				return ToolResult{Class: ResultOK, Output: json.RawMessage(`{"deleted":300}`)}, nil
+			},
+			Preview: func(context.Context, *ToolRequest) (Preview, error) {
+				return Preview{Lines: []string{previewLine}, Digest: wantPreviewDigest}, nil
+			},
+		}
+		if err := broker.RegisterProvider(stubOperations{reg}); err != nil {
+			t.Fatalf("RegisterProvider: %v", err)
+		}
+		previewArgs := `{"target":"stale-jobs"}`
+		req := &ToolRequest{
+			RequestID:       "req-preview-1",
+			TurnID:          "turn-1",
+			SessionID:       "session-1",
+			PrincipalID:     "owner-1",
+			PrincipalClass:  principal.ClassOwner,
+			Origin:          turn.OriginTerminal,
+			ToolName:        previewDef.Name,
+			ToolVersion:     previewDef.Version,
+			Arguments:       json.RawMessage(previewArgs),
+			Trust:           approval.TrustOwnerInput,
+			IdempotencyKey:  "idem-preview-1",
+			EventSequence:   1,
+			EventInvocation: "inv-preview-1",
+			EventBranch:     "main",
+			EventAuthor:     "agent",
+		}
+		if _, err := broker.Execute(t.Context(), req); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if len(prompts) != 1 {
+			t.Fatalf("prompts = %d, want 1", len(prompts))
+		}
+		p := prompts[0]
+		if !p.FullViewRequired || len(p.Arguments) > tools.ApprovalDisplayLimit || !strings.HasPrefix(p.Arguments, "target: stale-jobs\n") || !strings.HasSuffix(p.Arguments, "...[see full view]") {
+			t.Fatalf("summary = %q (len=%d, fullView=%v)", p.Arguments, len(p.Arguments), p.FullViewRequired)
+		}
+		wantFull, err := previewDef.PreviewApprovalTextWithLimit(json.RawMessage(previewArgs), []string{previewLine}, nil, 8192)
+		if err != nil {
+			t.Fatalf("PreviewApprovalTextWithLimit: %v", err)
+		}
+		if p.FullArguments != wantFull || !strings.Contains(p.FullArguments, "TAIL") {
+			t.Fatalf("FullArguments len = %d, want %d", len(p.FullArguments), len(wantFull))
+		}
+		wantArgsDigest, err := canonicalArgumentsDigest(json.RawMessage(previewArgs))
+		if err != nil {
+			t.Fatalf("canonicalArgumentsDigest: %v", err)
+		}
+		if p.ArgumentsDigest != wantArgsDigest || len(p.ArgumentsDigest) != 64 {
+			t.Fatalf("ArgumentsDigest = %q, want %q", p.ArgumentsDigest, wantArgsDigest)
+		}
+		if p.PreviewDigest != wantPreviewDigest {
+			t.Fatalf("PreviewDigest = %q, want %q", p.PreviewDigest, wantPreviewDigest)
 		}
 	})
 }

@@ -1156,6 +1156,16 @@ func (b *Broker) cardText(definition *tools.Definition, arguments json.RawMessag
 	})
 }
 
+func (b *Broker) exactCardText(definition *tools.Definition, sessionID string, arguments json.RawMessage, previewLines []string) (string, error) {
+	effectiveLimit := max(tools.ApprovalDisplayLimit, b.fullViewLimit(sessionID))
+	return b.renderedText(arguments, definition.Name, func(arguments json.RawMessage, redact func(string) string) (string, error) {
+		if len(previewLines) > 0 {
+			return definition.PreviewApprovalTextWithLimit(arguments, previewLines, redact, effectiveLimit)
+		}
+		return definition.ExactApprovalTextWithLimit(arguments, redact, effectiveLimit)
+	})
+}
+
 func (b *Broker) renderedText(arguments json.RawMessage, toolName string, render func(json.RawMessage, func(string) string) (string, error)) (string, error) {
 	secrets := b.secretValues()
 	display, err := render(arguments, func(text string) string {
@@ -1236,13 +1246,7 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 			return nil, err
 		}
 	} else {
-		effectiveLimit := max(tools.ApprovalDisplayLimit, b.fullViewLimit(request.SessionID))
-		exactText, err := b.renderedText(request.Arguments, call.definition.Name, func(arguments json.RawMessage, redact func(string) string) (string, error) {
-			if len(call.previewLines) > 0 {
-				return call.definition.PreviewApprovalTextWithLimit(arguments, call.previewLines, redact, effectiveLimit)
-			}
-			return call.definition.ExactApprovalTextWithLimit(arguments, redact, effectiveLimit)
-		})
+		exactText, err := b.exactCardText(call.definition, request.SessionID, request.Arguments, call.previewLines)
 		if err != nil {
 			return nil, err
 		}
