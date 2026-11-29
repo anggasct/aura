@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,6 +28,9 @@ type ProbeServer struct {
 	evaluate  func(ctx context.Context) []Finding
 	tracker   *StateTracker
 	interval  time.Duration
+	addr      atomic.Pointer[string]
+	ready     chan struct{}
+	readyOnce sync.Once
 }
 
 func NewProbeServer(opts *ProbeServerOptions) (*ProbeServer, error) {
@@ -55,12 +60,32 @@ func NewProbeServer(opts *ProbeServerOptions) (*ProbeServer, error) {
 		evaluate:  evaluate,
 		tracker:   opts.Tracker,
 		interval:  opts.CheckInterval,
+		ready:     make(chan struct{}),
 	}, nil
 }
 
 func (p *ProbeServer) Name() string { return "health-probes" }
 
 func (p *ProbeServer) Draining() bool { return p.readiness.Draining() }
+
+func (p *ProbeServer) BoundAddr(ctx context.Context) (string, error) {
+	select {
+	case <-p.ready:
+		if addr := p.addr.Load(); addr != nil {
+			return *addr, nil
+		}
+		return "", errors.New("probe listener did not bind")
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func (p *ProbeServer) signalReady(addr string) {
+	if addr != "" {
+		p.addr.Store(&addr)
+	}
+	p.readyOnce.Do(func() { close(p.ready) })
+}
 
 func (p *ProbeServer) StartObserver(ctx context.Context) <-chan struct{} {
 	return p.startObserver(ctx)
@@ -69,8 +94,14 @@ func (p *ProbeServer) StartObserver(ctx context.Context) <-chan struct{} {
 func (p *ProbeServer) Start(ctx context.Context) error {
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", p.listen)
 	if err != nil {
+		p.signalReady("")
 		return fmt.Errorf("probe listener: bind %s: %w", p.listen, err)
 	}
+	return p.Serve(ctx, listener)
+}
+
+func (p *ProbeServer) Serve(ctx context.Context, listener net.Listener) error {
+	p.signalReady(listener.Addr().String())
 	p.readiness.SetStarted()
 	stopObserving := p.observeLoop(ctx)
 

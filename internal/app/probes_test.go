@@ -3,8 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,13 +36,7 @@ func TestProbeListenerServesLivezAndReadyz(t *testing.T) {
 	cfg.Models.Definitions = map[string]model.Definition{
 		"primary": {Protocol: "anthropic", Model: "claude-sonnet-4"},
 	}
-	bind, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("bind: %v", err)
-	}
-	addr := bind.Addr().String()
-	_ = bind.Close()
-	cfg.Health.Listen = addr
+	cfg.Health.Listen = "127.0.0.1:0"
 	listener, err := buildProbeServer(&cfg, nil, turnstore.NewEventStore(db), turnstore.NewSessionService(db))
 	if err != nil {
 		t.Fatalf("buildProbeServer: %v", err)
@@ -51,6 +45,7 @@ func TestProbeListenerServesLivezAndReadyz(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- listener.Start(ctx) }()
+	addr := awaitBoundAddr(t, listener)
 	waitForProbe(t, addr, "/livez")
 
 	liveBody := probeBody(t, addr, "/livez")
@@ -88,18 +83,94 @@ func TestProbeListenerRejectsNilConfig(t *testing.T) {
 	}
 }
 
+type boundAddrProvider interface {
+	BoundAddr(ctx context.Context) (string, error)
+}
+
+func awaitBoundAddr(t *testing.T, listener boundAddrProvider) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	addr, err := listener.BoundAddr(ctx)
+	if err != nil {
+		t.Fatalf("BoundAddr: %v", err)
+	}
+	return addr
+}
+
+func probeReady(ctx context.Context, addr, path string) (ready bool, status int, err error) {
+	response, err := probeGet(ctx, addr, path)
+	if err != nil {
+		return false, 0, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return false, response.StatusCode, nil
+	}
+	var body health.ProbeBody
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		return false, response.StatusCode, err
+	}
+	if path == "/livez" {
+		return body.Status == health.ProbeStatusAlive, response.StatusCode, nil
+	}
+	return body.Status != "", response.StatusCode, nil
+}
+
 func waitForProbe(t *testing.T, addr, path string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
+	var lastStatus int
+	var lastErr error
 	for time.Now().Before(deadline) {
-		response, err := probeGet(t.Context(), addr, path)
-		if err == nil {
-			_ = response.Body.Close()
+		ok, status, err := probeReady(t.Context(), addr, path)
+		if ok {
 			return
 		}
+		lastStatus, lastErr = status, err
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("probe %s never became reachable", path)
+	t.Fatalf("probe %s never became ready (last status=%d, err=%v)", path, lastStatus, lastErr)
+}
+
+func TestProbeReadyRejectsNonProbeResponses(t *testing.T) {
+	cases := map[string]struct {
+		handler http.HandlerFunc
+		want    bool
+	}{
+		"404 from unrelated server": {
+			handler: http.NotFound,
+			want:    false,
+		},
+		"200 with non-json body": {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("not json"))
+			},
+			want: false,
+		},
+		"200 with wrong status": {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"status":"degraded"}`))
+			},
+			want: false,
+		},
+		"200 with alive probe payload": {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"status":"alive"}`))
+			},
+			want: true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			t.Cleanup(srv.Close)
+			got, _, _ := probeReady(t.Context(), srv.Listener.Addr().String(), "/livez")
+			if got != tc.want {
+				t.Fatalf("probeReady() = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
 
 func probeGet(ctx context.Context, addr, path string) (*http.Response, error) {

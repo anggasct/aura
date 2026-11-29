@@ -196,6 +196,8 @@ type App struct {
 	plugins      *plugin.Service
 	skillsEngine *skills.Engine
 	skillsRoot   string
+	probe        *health.ProbeServer
+	httpChat     *httpchat.Server
 
 	mu    sync.Mutex
 	state appState
@@ -214,11 +216,18 @@ func Build(ctx context.Context, opts *Options) (*App, error) {
 			return nil, err
 		}
 	}
+	var probe *health.ProbeServer
+	var httpChat *httpchat.Server
+	if b.server != nil {
+		probe = b.server.probe
+		httpChat = b.server.httpChat
+	}
 	return &App{
 		surface: opts.Surface, group: b.group, builtin: b.builtin, serve: b.serve,
 		logger: b.logger, db: b.db, turns: b.turns, result: b.result,
 		runtime: b.runtime, interpreter: b.interpreter, models: b.models, knowledge: b.knowledge, memory: b.memory, profile: b.profile,
 		plugins: b.plugins, skillsEngine: b.skillsEngine, skillsRoot: b.skillsRoot,
+		probe: probe, httpChat: httpChat,
 	}, nil
 }
 
@@ -742,6 +751,7 @@ type serverBuild struct {
 	erasureRuns        *erasureRuns
 	childLedger        child.BudgetLedger
 	listeners          *server.Server
+	probe              *health.ProbeServer
 	httpChat           *httpchat.Server
 }
 
@@ -1873,6 +1883,7 @@ func (b *build) buildProbe() error {
 	if err != nil {
 		return err
 	}
+	s.probe = probeServer
 	s.listeners = server.New(server.Options{
 		Logger:          b.logger,
 		ShutdownTimeout: time.Duration(cfg.Runtime.ShutdownTimeout),

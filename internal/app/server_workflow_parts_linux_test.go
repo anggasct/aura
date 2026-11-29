@@ -67,7 +67,7 @@ func writeDeskServerConfig(t *testing.T) string {
 		t.Fatalf("write definition: %v", err)
 	}
 	extra := deskPersonaYAML + fmt.Sprintf("workflows:\n  definitions_dir: %s\n", definitions)
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, extra)
+	path := writeCompositionConfig(t, compositionModelsYAML, extra)
 	workspace := loadCompositionConfig(t, path).Config.Tools.Workspace
 	if err := os.WriteFile(filepath.Join(workspace, "desk.txt"), []byte("desk"), 0o600); err != nil {
 		t.Fatalf("write desk.txt: %v", err)
@@ -162,7 +162,7 @@ func TestServerPostsWorkflowCompletionsOnTheDefaultConfiguration(t *testing.T) {
 				return nil
 			}
 			t.Cleanup(func() { deliverTelegramText = previous })
-			path := writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, "")
+			path := writeCompositionConfig(t, compositionModelsYAML, "")
 			seedConfiguredStorage(t, path)
 			db := compositionDatabase(t, path)
 			routine := quarantineRoutine("done_routine")
@@ -463,7 +463,7 @@ func TestServerADKExecutorOffersWorkflowToolsToEnabledPersona(t *testing.T) {
 		t.Fatalf("write definition: %v", err)
 	}
 	extra := deskPersonaYAML + fmt.Sprintf("workflows:\n  definitions_dir: %s\n", definitions)
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), stubModelsYAML(srv.URL), extra)
+	path := writeCompositionConfig(t, stubModelsYAML(srv.URL), extra)
 	result := loadCompositionConfig(t, path)
 	result.CapabilityReport = capabilitytest.Report(t, "workspace-read")
 

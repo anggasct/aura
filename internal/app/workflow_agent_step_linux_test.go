@@ -56,7 +56,7 @@ func newAgentStepServer(t *testing.T, definitions map[string]string, steps []age
 	}
 	chat := newAgentChatServer(t, steps)
 	extra := fmt.Sprintf("workflows:\n  definitions_dir: %s\n", dir)
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), stubModelsYAML(chat.url), extra)
+	path := writeCompositionConfig(t, stubModelsYAML(chat.url), extra)
 	workspace := loadCompositionConfig(t, path).Config.Tools.Workspace
 	if err := os.WriteFile(filepath.Join(workspace, "first.txt"), []byte("the first note"), 0o600); err != nil {
 		t.Fatalf("write first.txt: %v", err)
@@ -238,7 +238,7 @@ func TestCommandSurfaceBuildsNoAgentStepExecutor(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "note-agent.yaml"), []byte(agentStepDefinition("note-agent", "reviewer", "[read_file]")), 0o600); err != nil {
 		t.Fatalf("write definition: %v", err)
 	}
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, fmt.Sprintf("workflows:\n  definitions_dir: %s\n", dir))
+	path := writeCompositionConfig(t, compositionModelsYAML, fmt.Sprintf("workflows:\n  definitions_dir: %s\n", dir))
 	command := newBuild(commandCompositionOptions(loadCompositionConfig(t, path), &syncBuffer{}, PartWorkflows))
 	for _, step := range command.phases(t.Context()) {
 		if err := step(); err != nil {

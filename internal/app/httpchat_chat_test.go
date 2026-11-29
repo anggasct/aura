@@ -505,7 +505,7 @@ func TestHTTPChatAppliesTheSharedAccessGates(t *testing.T) {
 }
 
 func TestHTTPChatBuildFailsClosedWithoutGates(t *testing.T) {
-	path := writeHTTPChatConfig(t, true, freeLoopbackAddress(t))
+	path := writeHTTPChatConfig(t, true, "127.0.0.1:8282")
 	cfg := mustLoadConfig(t, path)
 	registry, err := buildAgentRegistry(cfg)
 	if err != nil {

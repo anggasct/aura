@@ -147,3 +147,36 @@ func TestChannelHandlerAndListener(t *testing.T) {
 	cancel()
 	ch.RunReconcile(ctx)
 }
+
+func TestListenerBoundAddrReportsAssignedPort(t *testing.T) {
+	deps := validChannelDeps(t)
+	deps.Config.Listen = "127.0.0.1:0"
+	ch, err := New(deps)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	listener, ok := ch.Listener().(*Listener)
+	if !ok {
+		t.Fatalf("Listener type = %T, want *Listener", ch.Listener())
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- listener.Start(ctx) }()
+
+	addrCtx, addrCancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer addrCancel()
+	addr, err := listener.BoundAddr(addrCtx)
+	if err != nil {
+		cancel()
+		t.Fatalf("BoundAddr: %v", err)
+	}
+	if addr == "" || addr == "127.0.0.1:0" {
+		cancel()
+		t.Fatalf("BoundAddr = %q, want assigned loopback port", addr)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+}

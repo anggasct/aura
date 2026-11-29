@@ -38,14 +38,14 @@ access:
       max_turns_per_minute: 50
 `
 
-func writeCompositionConfig(t *testing.T, probeAddr, models, extra string) string {
+func writeCompositionConfig(t *testing.T, models, extra string) string {
 	t.Helper()
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
 	if err := os.MkdirAll(workspace, 0o700); err != nil {
 		t.Fatalf("mkdir workspace: %v", err)
 	}
-	content := fmt.Sprintf("version: 1\nstorage:\n  path: %s\ntools:\n  workspace: %s\nhealth:\n  listen: %s\n", filepath.Join(root, "data"), workspace, probeAddr) + models + extra
+	content := fmt.Sprintf("version: 1\nstorage:\n  path: %s\ntools:\n  workspace: %s\n", filepath.Join(root, "data"), workspace) + models + extra
 	path := filepath.Join(root, "aura.yaml")
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
@@ -60,8 +60,7 @@ func serverCompositionOptions(result *appconfig.LoadResult, logs io.Writer) *Opt
 func TestCompositionServerStartsAndStopsInOrder(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	probeAddr := freeLoopbackAddress(t)
-	result := loadCompositionConfig(t, writeCompositionConfig(t, probeAddr, compositionModelsYAML, ""))
+	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, ""))
 	logs := &syncBuffer{}
 	app := buildApp(t, serverCompositionOptions(result, logs))
 
@@ -69,6 +68,7 @@ func TestCompositionServerStartsAndStopsInOrder(t *testing.T) {
 	t.Cleanup(cancel)
 	ran := make(chan error, 1)
 	go func() { ran <- app.Run(ctx) }()
+	probeAddr := awaitBoundAddr(t, app.probe)
 	waitForProbe(t, probeAddr, "/livez")
 	response, err := probeGet(ctx, probeAddr, "/livez")
 	if err != nil {
@@ -101,7 +101,7 @@ func TestCompositionServerStartsAndStopsInOrder(t *testing.T) {
 
 func TestCompositionServerBuildFailureReleasesWhatWasBuilt(t *testing.T) {
 	restoreDefaultLogger(t)
-	result := loadCompositionConfig(t, writeCompositionConfig(t, freeLoopbackAddress(t), "", ""))
+	result := loadCompositionConfig(t, writeCompositionConfig(t, "", ""))
 	logs := &syncBuffer{}
 	app, err := Build(t.Context(), serverCompositionOptions(result, logs))
 	if app != nil {
@@ -116,7 +116,7 @@ func TestCompositionServerBuildFailureReleasesWhatWasBuilt(t *testing.T) {
 func TestCompositionServerRegistersEveryConfiguredEntry(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	result := loadCompositionConfig(t, writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, "profile:\n  enabled: true\n"))
+	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, "profile:\n  enabled: true\n"))
 	app := buildApp(t, serverCompositionOptions(result, &syncBuffer{}))
 	requireNames(t, "entries", app.group.Names(), []string{
 		"sqlite", "telemetry", "legacy_taint", "memory_purge", "profile_extraction", "knowledge_folder_sync", "broadcast_resume", "schedule_resume",
@@ -149,7 +149,7 @@ func requirePersonaCeiling(t *testing.T, app *App) {
 func TestCompositionServerToolsHonourThePersonaCeiling(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	result := loadCompositionConfig(t, writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, compositionPersonaYAML))
+	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, compositionPersonaYAML))
 	result.CapabilityReport = capabilitytest.Report(t, "workspace-read")
 	app := buildApp(t, serverCompositionOptions(result, &syncBuffer{}))
 	t.Cleanup(func() { _ = app.Close(context.Background()) })
@@ -164,7 +164,7 @@ func TestCompositionServerWithWorkflowsKeepsThePersonaCeiling(t *testing.T) {
 		t.Fatalf("write definition: %v", err)
 	}
 	extra := compositionPersonaYAML + fmt.Sprintf("workflows:\n  definitions_dir: %s\n", definitions)
-	result := loadCompositionConfig(t, writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, extra))
+	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, extra))
 	result.CapabilityReport = capabilitytest.Report(t, "workspace-read")
 	app := buildApp(t, serverCompositionOptions(result, &syncBuffer{}))
 	t.Cleanup(func() { _ = app.Close(context.Background()) })
@@ -180,7 +180,7 @@ func TestCompositionServerRefusesABrokenWorkflowDefinition(t *testing.T) {
 		t.Fatalf("write definition: %v", err)
 	}
 	extra := fmt.Sprintf("workflows:\n  definitions_dir: %s\n", definitions)
-	result := loadCompositionConfig(t, writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, extra))
+	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, extra))
 	_, err := Build(t.Context(), serverCompositionOptions(result, &syncBuffer{}))
 	if code, ok := fault.CodeOf[workflow.ErrorCode](err); !ok || code != workflow.ErrorCodeExecutorInvalid {
 		t.Fatalf("Build error = %v, want %s", err, workflow.ErrorCodeExecutorInvalid)
@@ -190,7 +190,7 @@ func TestCompositionServerRefusesABrokenWorkflowDefinition(t *testing.T) {
 func TestCompositionCloseWithoutRunReleasesResources(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	result := loadCompositionConfig(t, writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, ""))
+	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, ""))
 	logs := &syncBuffer{}
 	app := buildApp(t, serverCompositionOptions(result, logs))
 	if err := app.Close(t.Context()); err != nil {
@@ -217,8 +217,7 @@ const compositionKnowledgePersonaYAML = `agents:
 func TestCompositionServerWithKnowledgeDiscoversModuleContracts(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	probeAddr := freeLoopbackAddress(t)
-	result := loadCompositionConfig(t, writeCompositionConfig(t, probeAddr, compositionModelsYAML, compositionKnowledgePersonaYAML))
+	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, compositionKnowledgePersonaYAML))
 	logs := &syncBuffer{}
 
 	b := newBuild(serverCompositionOptions(result, logs))
@@ -234,6 +233,7 @@ func TestCompositionServerWithKnowledgeDiscoversModuleContracts(t *testing.T) {
 		surface: SurfaceServer, group: b.group, builtin: b.builtin, serve: b.serve,
 		logger: b.logger, db: b.db, turns: b.turns, result: b.result,
 		runtime: b.runtime, interpreter: b.interpreter, models: b.models, knowledge: b.knowledge,
+		probe: b.server.probe,
 	}
 
 	probeBuild := &build{cfg: b.cfg, group: b.group}
@@ -277,6 +277,7 @@ func TestCompositionServerWithKnowledgeDiscoversModuleContracts(t *testing.T) {
 	t.Cleanup(cancel)
 	ran := make(chan error, 1)
 	go func() { ran <- app.Run(ctx) }()
+	probeAddr := awaitBoundAddr(t, app.probe)
 	waitForProbe(t, probeAddr, "/livez")
 
 	response, err := probeGet(ctx, probeAddr, "/readyz")
@@ -302,14 +303,13 @@ func TestCompositionServerWithKnowledgeDiscoversModuleContracts(t *testing.T) {
 func TestCompositionServerWithKnowledgeVectorsStopsLoaderBeforePools(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	probeAddr := freeLoopbackAddress(t)
 	extra := compositionKnowledgePersonaYAML + `knowledge:
   embedding:
     base_url: https://api.example.com/v1
     model: embed-v1
     dimensions: 4
 `
-	result := loadCompositionConfig(t, writeCompositionConfig(t, probeAddr, compositionModelsYAML, extra))
+	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, extra))
 	logs := &syncBuffer{}
 	app := buildApp(t, serverCompositionOptions(result, logs))
 
@@ -317,6 +317,7 @@ func TestCompositionServerWithKnowledgeVectorsStopsLoaderBeforePools(t *testing.
 	t.Cleanup(cancel)
 	ran := make(chan error, 1)
 	go func() { ran <- app.Run(ctx) }()
+	probeAddr := awaitBoundAddr(t, app.probe)
 	waitForProbe(t, probeAddr, "/livez")
 	cancel()
 	select {
@@ -341,7 +342,7 @@ func TestCompositionServerWithKnowledgeVectorsStopsLoaderBeforePools(t *testing.
 func TestCompositionCloseWithoutRunClosesKnowledgePools(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	result := loadCompositionConfig(t, writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, compositionKnowledgePersonaYAML))
+	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, compositionKnowledgePersonaYAML))
 	logs := &syncBuffer{}
 	app := buildApp(t, serverCompositionOptions(result, logs))
 	if err := app.Close(t.Context()); err != nil {
@@ -357,7 +358,7 @@ func TestMCPCloseWithoutRunClosesSubprocesses(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
 	extra := "mcp:\n  servers:\n    - name: docs\n      transport: stdio\n      command: /usr/local/bin/docs-mcp\n"
-	result := loadCompositionConfig(t, writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, extra))
+	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, extra))
 	logs := &syncBuffer{}
 	app := buildApp(t, serverCompositionOptions(result, logs))
 	if err := app.Close(t.Context()); err != nil {

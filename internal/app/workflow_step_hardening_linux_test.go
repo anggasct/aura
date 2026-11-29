@@ -246,7 +246,7 @@ func serverConfigWithRoutinePersona(t *testing.T, listed string) *appconfig.Load
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
 	extra := "agents:\n  definitions:\n    - id: desk\n      description: trusted desk\n      instructions: \"You answer trusted callers.\"\n      audience: trusted\n      tools: [read_file]\n      principal_tools: [read_file]\n      workflows: [" + listed + "]\n" +
 		"access:\n  budgets:\n    trusted:\n      max_tokens_per_day: 100000\n      max_turns_per_minute: 50\n"
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, extra)
+	path := writeCompositionConfig(t, compositionModelsYAML, extra)
 	seedConfiguredStorage(t, path)
 	result := loadCompositionConfig(t, path)
 	dbPath, _, _, err := storagePaths(result.Config)

@@ -101,7 +101,7 @@ func (p *sleepingProbe) hasReturned() bool {
 func TestCompositionServerHostsTheDurableRuntime(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, "")
+	path := writeCompositionConfig(t, compositionModelsYAML, "")
 	srv := buildCompositionServer(t, path)
 	probe := &sleepingProbe{invoked: make(chan struct{}), returned: make(chan struct{})}
 	registrar, ok := srv.app.runtime.(durable.HandlerRegistrar)
@@ -148,7 +148,7 @@ func TestCompositionServerHostsTheDurableRuntime(t *testing.T) {
 func TestServerHostClaimsARunACommandStarted(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, "")
+	path := writeCompositionConfig(t, compositionModelsYAML, "")
 	srv := buildCompositionServer(t, path)
 	srv.run(t)
 	command := buildApp(t, commandCompositionOptions(loadCompositionConfig(t, path), &syncBuffer{}, PartDurable))
@@ -181,7 +181,7 @@ func readTimerRow(t *testing.T, db *sql.DB, key string) timerRow {
 func TestServerContinuesASleepingRunAfterARestart(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, "")
+	path := writeCompositionConfig(t, compositionModelsYAML, "")
 	first := buildCompositionServer(t, path)
 	db := compositionDatabase(t, path)
 	first.run(t)

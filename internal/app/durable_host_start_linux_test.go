@@ -11,7 +11,7 @@ import (
 func TestServerStartFailsWhenTheDurableHostHasNoLease(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, "")
+	path := writeCompositionConfig(t, compositionModelsYAML, "")
 	srv := buildCompositionServer(t, path)
 	refuse := `CREATE TRIGGER refuse_lease BEFORE INSERT ON durable_host BEGIN SELECT RAISE(ABORT, 'lease refused'); END`
 	if _, err := compositionDatabase(t, path).ExecContext(t.Context(), refuse); err != nil {
