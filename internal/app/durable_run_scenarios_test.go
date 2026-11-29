@@ -58,6 +58,7 @@ type runScenario struct {
 var runScenarios = map[string]runScenario{
 	"defined":               definedWorkflow.scenario(nil),
 	"generated":             generatedWorkflow.scenario(nil),
+	"wait-condition-taint":  waitConditionTaintWorkflow.scenario(signalTheHold),
 	"github":                proofWorkflow.scenario(approveTheGate),
 	"effect-returned":       effectReturnedWorkflow.scenario(approveTheGate),
 	"effect-interrupted":    effectInterruptedWorkflow.scenario(approveTheGate),
@@ -87,6 +88,16 @@ var definedWorkflow = &workflowShape{
 	spec:  func() *workflow.Spec { return crashResumeSpec("crash-resume", workflow.SourceDefined) },
 	known: []string{stubBuildTool, stubShipTool},
 	stubs: buildAndShipStubs,
+}
+
+var waitConditionTaintWorkflow = &workflowShape{
+	spec:      waitConditionTaintSpec,
+	known:     []string{stubBuildTool, stubShipTool},
+	effectful: []string{stubShipTool},
+	stubs: []workflowStub{
+		{tool: stubTool{name: stubBuildTool}},
+		{tool: stubTool{name: stubShipTool, approval: true}, effectful: true},
+	},
 }
 
 var generatedWorkflow = &workflowShape{
@@ -254,6 +265,31 @@ func crashResumeSpec(id string, source workflow.Source) *workflow.Spec {
 			{ID: "build", Executor: workflow.ExecutorSpec{Kind: workflow.KindTool, ToolID: &build, ToolArgs: args("build")}, Timeout: 30 * time.Second},
 			{ID: "hold", DependsOn: []string{"build"}, Executor: workflow.ExecutorSpec{Kind: workflow.KindWait, Event: &ciEvent}, Timeout: 5 * time.Minute},
 			{ID: "ship", DependsOn: []string{"hold"}, Executor: workflow.ExecutorSpec{Kind: workflow.KindTool, ToolID: &ship, ToolArgs: args("ship")}, Timeout: 30 * time.Second},
+		},
+	}
+}
+
+func signalTheHold(t *testing.T, life *runLife) {
+	t.Helper()
+	life.signal(t, "approval.gate", []byte(`{"decision":"approve"}`))
+	life.signal(t, holdSignal, []byte(`{"ci":"green"}`))
+}
+
+func waitConditionTaintSpec() *workflow.Spec {
+	build, ship, ciEvent, releaseEvent := stubBuildTool, stubShipTool, "ci", "release"
+	cond := `steps.hold.output.ci == "green"`
+	args := func(step string) json.RawMessage { return json.RawMessage(`{"step":"` + step + `"}`) }
+	return &workflow.Spec{
+		ID: "wait-condition-taint", Goal: "Preserve wait condition taint across kill", Version: 1, Source: workflow.SourceDefined, RunAs: scenarioPersona,
+		Steps: []workflow.StepSpec{
+			{ID: "build", Executor: workflow.ExecutorSpec{Kind: workflow.KindTool, ToolID: &build, ToolArgs: args("build")}, Timeout: 30 * time.Second},
+			{ID: "gate", DependsOn: []string{"build"}, Executor: workflow.ExecutorSpec{Kind: workflow.KindApproval}, Timeout: 5 * time.Minute},
+			{ID: "hold", DependsOn: []string{"gate"}, Executor: workflow.ExecutorSpec{Kind: workflow.KindWait, Event: &ciEvent}, Timeout: 5 * time.Minute},
+			{ID: "hold2", DependsOn: []string{"hold"}, Executor: workflow.ExecutorSpec{Kind: workflow.KindWait, Event: &releaseEvent}, Timeout: 5 * time.Minute},
+			{
+				ID: "ship", DependsOn: []string{"hold2"}, Condition: &cond,
+				Executor: workflow.ExecutorSpec{Kind: workflow.KindTool, ToolID: &ship, ToolArgs: args("ship")}, Timeout: 30 * time.Second,
+			},
 		},
 	}
 }

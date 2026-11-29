@@ -51,6 +51,45 @@ func TestDurableWorkflowGeneratedRunResumesFromTheStoreAfterAKilledProcess(t *te
 	suite.requireResumedAtTheHold(t)
 }
 
+func TestDurableWorkflowWaitConditionTaintSurvivesAKilledProcess(t *testing.T) {
+	suite := startRunSuite(t, runStart{scenario: "wait-condition-taint"})
+	disk := mustWorkflowStore(t, suite.db)
+	suite.child.waitKillPoint(t, "hold succeeded and run suspended on hold2", func() bool {
+		return suite.stepSucceeded(t, "hold") && workflowStatus(t, disk, suite.plan.Run) == workflow.RunSuspended
+	})
+	suite.child.kill(t)
+
+	life := suite.openSecondLife(t)
+	life.signal(t, "wait.hold2", []byte(`{"go":true}`))
+
+	suite.requireRunSucceeded(t)
+	if status := workflowStatus(t, disk, suite.plan.Run); status != workflow.RunFailed {
+		t.Fatalf("workflow run status = %q, want %q (tainted ship step must refuse silent attach)", status, workflow.RunFailed)
+	}
+	steps, err := disk.Steps(t.Context(), suite.plan.Run)
+	if err != nil {
+		t.Fatalf("Steps: %v", err)
+	}
+	var holdTainted bool
+	var shipCode string
+	for _, s := range steps {
+		switch s.StepID {
+		case "hold":
+			holdTainted = s.Tainted
+		case "ship":
+			shipCode = s.ErrorCode
+		}
+	}
+	if !holdTainted {
+		t.Errorf("hold step tainted = false, want true")
+	}
+	if shipCode != string(workflow.ErrorCodeApprovalRejected) {
+		t.Errorf("ship step error code = %q, want %s", shipCode, workflow.ErrorCodeApprovalRejected)
+	}
+	suite.ledger.requireCount(t, executions(stubBuildTool), 1)
+	suite.ledger.requireCount(t, executions(stubShipTool), 0)
+}
+
 func (s *runSuite) waitSuspendedAfterOneBuild(t *testing.T) {
 	t.Helper()
 	disk := mustWorkflowStore(t, s.db)

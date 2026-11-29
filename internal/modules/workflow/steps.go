@@ -1,11 +1,14 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -292,7 +295,8 @@ func (e *stepExecution) runWaitStep(ctx context.Context, step *StepSpec, attempt
 	if !ok {
 		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: "", EndedAt: nowPtr(), Detail: errWaitCancelled.Error()}
 	}
-	return &stepUpdate{Status: StepSucceeded, Attempt: attempt + 1, EndedAt: nowPtr(), Output: payload}
+	tainted, private := e.labels.outputOf(step, e.origin.Tainted, reportedLabels{tainted: true})
+	return &stepUpdate{Status: StepSucceeded, Attempt: attempt + 1, EndedAt: nowPtr(), Output: payload, Tainted: tainted, Private: private}
 }
 
 func (e *stepExecution) runApprovalStep(ctx context.Context, step *StepSpec, attempt int) *stepUpdate {
@@ -307,16 +311,86 @@ func (e *stepExecution) runApprovalStep(ctx context.Context, step *StepSpec, att
 	if !ok {
 		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, EndedAt: nowPtr(), Detail: errWaitCancelled.Error()}
 	}
-	var decision struct {
-		Decision string `json:"decision"`
-	}
-	if err := json.Unmarshal(payload, &decision); err != nil || decision.Decision == "" {
+	parsed, err := parseApprovalSignal(payload)
+	if err != nil {
 		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(ErrorCodeStepFailed), Detail: "approval signal payload must carry a decision", EndedAt: nowPtr()}
 	}
-	if decision.Decision != "approve" {
+	if !parsed.approved {
 		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(ErrorCodeApprovalRejected), Detail: "approval was rejected", EndedAt: nowPtr()}
 	}
-	return &stepUpdate{Status: StepSucceeded, Attempt: attempt + 1, EndedAt: nowPtr(), Output: payload}
+	tainted, private := e.labels.outputOf(step, e.origin.Tainted, reportedLabels{tainted: parsed.tainted})
+	return &stepUpdate{Status: StepSucceeded, Attempt: attempt + 1, EndedAt: nowPtr(), Output: payload, Tainted: tainted, Private: private}
+}
+
+type approvalSignal struct {
+	approved bool
+	tainted  bool
+}
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+func parseApprovalSignal(payload []byte) (approvalSignal, error) {
+	if bytes.HasPrefix(payload, utf8BOM) {
+		return approvalSignal{}, fault.New(ErrorCodeStepFailed, "approval signal payload must not carry a BOM")
+	}
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	openTok, err := dec.Token()
+	if err != nil {
+		return approvalSignal{}, fault.Wrap(ErrorCodeStepFailed, "approval signal payload must be a JSON object", err)
+	}
+	if delim, ok := openTok.(json.Delim); !ok || delim != '{' {
+		return approvalSignal{}, fault.New(ErrorCodeStepFailed, "approval signal payload must be a JSON object")
+	}
+	seen := map[string]bool{}
+	var decision string
+	var hasDecision bool
+	var hasExtra bool
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return approvalSignal{}, fault.Wrap(ErrorCodeStepFailed, "approval signal payload has invalid key", err)
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return approvalSignal{}, fault.New(ErrorCodeStepFailed, "approval signal payload key must be a string")
+		}
+		if seen[key] {
+			return approvalSignal{}, fault.New(ErrorCodeStepFailed, "approval signal payload has duplicate key")
+		}
+		seen[key] = true
+		if key != "decision" && strings.EqualFold(key, "decision") {
+			return approvalSignal{}, fault.New(ErrorCodeStepFailed, "approval signal payload has non-canonical decision key")
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return approvalSignal{}, fault.Wrap(ErrorCodeStepFailed, "approval signal payload has invalid value", err)
+		}
+		if key == "decision" {
+			if len(raw) == 0 || raw[0] != '"' {
+				return approvalSignal{}, fault.New(ErrorCodeStepFailed, "approval signal decision must be a string")
+			}
+			if err := json.Unmarshal(raw, &decision); err != nil || decision == "" {
+				return approvalSignal{}, fault.New(ErrorCodeStepFailed, "approval signal decision must be a non-empty string")
+			}
+			hasDecision = true
+			continue
+		}
+		hasExtra = true
+	}
+	closeTok, err := dec.Token()
+	if err != nil {
+		return approvalSignal{}, fault.Wrap(ErrorCodeStepFailed, "approval signal payload is incomplete", err)
+	}
+	if delim, ok := closeTok.(json.Delim); !ok || delim != '}' {
+		return approvalSignal{}, fault.New(ErrorCodeStepFailed, "approval signal payload must end with an object")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return approvalSignal{}, fault.New(ErrorCodeStepFailed, "approval signal payload must not contain trailing tokens")
+	}
+	if !hasDecision {
+		return approvalSignal{}, fault.New(ErrorCodeStepFailed, "approval signal payload must carry a decision")
+	}
+	return approvalSignal{approved: decision == "approve", tainted: hasExtra}, nil
 }
 
 type errWaitError struct{}
