@@ -113,6 +113,9 @@ const (
 	MessageCommandSummaryPrincipal     = "command_summary_principal"
 	MessageCommandSummarySync          = "command_summary_sync"
 	MessageCommandSummaryUsage         = "command_summary_usage"
+	MessageCommandSummaryAura          = "command_summary_aura"
+	MessageCommandSummaryConfig        = "command_summary_config"
+	MessageCommandSummaryStorage       = "command_summary_storage"
 	MessageApprovalSummary             = "approval_summary"
 	MessageApprovalActionExec          = "approval_action_exec"
 	MessageApprovalActionCodeExecute   = "approval_action_code_execute"
@@ -267,6 +270,9 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryPrincipal:     "Inspect and erase people who talk to your personas",
 		MessageCommandSummarySync:          "Synchronize reviewed text assets with a Git remote",
 		MessageCommandSummaryUsage:         "Inspect model spend, entries, prices, and reconcile reservations",
+		MessageCommandSummaryAura:          "Inspect Aura status, diagnostics, and version",
+		MessageCommandSummaryConfig:        "Validate configuration and inspect the config schema",
+		MessageCommandSummaryStorage:       "Inspect and reconcile local storage",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "run a command",
 		MessageApprovalActionCodeExecute:   "run code",
@@ -370,6 +376,9 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryPrincipal:     "Periksa dan hapus data pengguna yang berbicara dengan persona",
 		MessageCommandSummarySync:          "Sinkronkan aset teks yang ditinjau dengan Git remote",
 		MessageCommandSummaryUsage:         "Periksa penggunaan model, biaya, harga, dan rekonsiliasi reservasi",
+		MessageCommandSummaryAura:          "Periksa status, diagnostik, dan versi Aura",
+		MessageCommandSummaryConfig:        "Validasi konfigurasi dan periksa skema konfigurasi",
+		MessageCommandSummaryStorage:       "Periksa dan rekonsiliasi penyimpanan lokal",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "menjalankan perintah",
 		MessageApprovalActionCodeExecute:   "menjalankan kode",
