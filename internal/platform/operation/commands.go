@@ -66,6 +66,20 @@ func Commands(catalogs []Catalog, open Opener) ([]*cobra.Command, error) {
 	return tree.roots, nil
 }
 
+func RefusedCommands(catalogs []Catalog, cause error) []*cobra.Command {
+	commands := make([]*cobra.Command, 0, len(catalogs))
+	for i := range catalogs {
+		group := catalogs[i].Group
+		commands = append(commands, &cobra.Command{
+			Use:                group.Name,
+			Short:              group.Summary,
+			DisableFlagParsing: true,
+			RunE:               func(*cobra.Command, []string) error { return cause },
+		})
+	}
+	return commands
+}
+
 func commandPath(id string) []string {
 	segments := strings.Split(id, ".")
 	if segments[0] == rootGroup {

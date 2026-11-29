@@ -1,0 +1,401 @@
+package storageops
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/storage"
+)
+
+const GroupName = "storage"
+
+type OperationDeps struct {
+	Logger     *slog.Logger
+	Config     *storage.Config
+	DB         *sql.DB
+	Migrations []sqlite.Migration
+}
+
+type Operations struct {
+	logger     *slog.Logger
+	cfg        *storage.Config
+	db         *sql.DB
+	migrations []sqlite.Migration
+}
+
+func Catalog() operation.Catalog {
+	return operation.Catalog{
+		Group: operation.Group{
+			Name:    GroupName,
+			Summary: "SQLite storage, backup, and reconciliation operations",
+		},
+		Descriptors: []operation.Descriptor{
+			{
+				ID:          "storage.backup",
+				Summary:     "Create and verify an online database and artifact-manifest backup",
+				Description: "Create an online SQLite backup and artifact manifest, then verify the backup.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{Name: "output", Kind: operation.KindString, Summary: "backup destination directory (default: storage.backup_directory)"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "blobs"},
+						{Name: "verified_blobs"},
+						{Name: "sessions"},
+						{Name: "events"},
+					},
+				},
+			},
+			{
+				ID:          "storage.gc",
+				Summary:     "Delete only unreferenced blobs older than the grace period",
+				Description: "Collect unreferenced blobs created before the cutoff timestamp.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskDestructive,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{Name: "before", Kind: operation.KindString, Summary: "delete unreferenced blobs created before this RFC3339 time (default: 24h ago)"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "deleted_blobs"},
+						{Name: "freed_bytes"},
+					},
+				},
+			},
+			{
+				ID:          "storage.reconcile",
+				Summary:     "Report missing or orphaned blobs; never deletes data",
+				Description: "Inspect the blob store and database for missing, corrupted, or orphaned blobs without deleting anything.",
+				Exposure:    operation.ExposureAgent,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "missing_blobs"},
+						{Name: "corrupted_blobs"},
+						{Name: "orphan_files"},
+					},
+				},
+			},
+			{
+				ID:          "storage.restore",
+				Summary:     "Offline restore of a verified backup; requires the daemon to be stopped",
+				Description: "Restore a verified backup directory into the configured live database path.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskDestructive,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{Name: "input", Kind: operation.KindString, Required: true, Summary: "backup directory to restore"},
+					{Name: "force", Kind: operation.KindBoolean, Summary: "overwrite an existing live database"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "sessions"},
+						{Name: "events"},
+						{Name: "verified_blobs"},
+					},
+				},
+			},
+			{
+				ID:          "storage.upgrade",
+				Summary:     "Back up and verify the database, then apply pending migrations",
+				Description: "Take a verified pre-upgrade backup and apply any pending SQLite migrations.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitNone,
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "status"},
+					},
+				},
+			},
+			{
+				ID:          "storage.verify",
+				Summary:     "Verify a backup manifest, SQLite integrity, migrations, and referenced blobs",
+				Description: "Verify a backup directory's manifest, SQLite integrity, migrations, and referenced blobs.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{Name: "input", Kind: operation.KindString, Required: true, Summary: "backup directory to verify"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "sessions"},
+						{Name: "events"},
+						{Name: "dedupe_keys"},
+						{Name: "artifact_refs"},
+						{Name: "verified_blobs"},
+						{Name: "checksum_mismatches"},
+						{Name: "missing_blobs"},
+					},
+				},
+			},
+		},
+	}
+}
+
+func NewOperations(deps *OperationDeps) *Operations {
+	var ops Operations
+	if deps != nil {
+		ops.logger = deps.Logger
+		ops.cfg = deps.Config
+		ops.db = deps.DB
+		ops.migrations = deps.Migrations
+	}
+	if ops.logger == nil {
+		ops.logger = slog.New(slog.DiscardHandler)
+	}
+	return &ops
+}
+
+func (o *Operations) Bindings() []operation.Binding {
+	return []operation.Binding{
+		{ID: "storage.backup", Handle: o.handleBackup},
+		{ID: "storage.gc", Handle: o.handleGC},
+		{ID: "storage.reconcile", Handle: o.handleReconcile},
+		{ID: "storage.restore", Handle: o.handleRestore},
+		{ID: "storage.upgrade", Handle: o.handleUpgrade},
+		{ID: "storage.verify", Handle: o.handleVerify},
+	}
+}
+
+func (o *Operations) handleBackup(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o.cfg == nil || o.db == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "storage backup requires an open database and configuration")
+	}
+	var in struct {
+		Output string `json:"output"`
+	}
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "invalid backup input")
+	}
+	_, artifactRoot, backupDir, err := storage.ResolvePaths(o.cfg)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	destDir := in.Output
+	if destDir == "" {
+		destDir = backupDir
+	}
+	start := time.Now()
+	manifest, err := storage.Backup(ctx, o.db, destDir)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	report, err := storage.VerifyRestore(ctx, destDir, artifactRoot)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	o.logger.InfoContext(ctx, "storage backup complete",
+		"component", "storage",
+		"operation", "backup",
+		"duration_ms", time.Since(start).Milliseconds(),
+		"blobs", len(manifest.Blobs),
+		"verified_blobs", report.VerifiedBlobs,
+		"sessions", report.Sessions,
+		"events", report.Events,
+	)
+	return marshalRecord(map[string]any{
+		"blobs":          len(manifest.Blobs),
+		"verified_blobs": report.VerifiedBlobs,
+		"sessions":       report.Sessions,
+		"events":         report.Events,
+	})
+}
+
+func (o *Operations) handleGC(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o.cfg == nil || o.db == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "storage gc requires an open database and configuration")
+	}
+	var in struct {
+		Before string `json:"before"`
+	}
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "invalid gc input")
+	}
+	_, artifactRoot, _, err := storage.ResolvePaths(o.cfg)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	cutoff, err := collectCutoff(in.Before)
+	if err != nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, err.Error())
+	}
+	start := time.Now()
+	report, err := storage.Collect(ctx, o.db, artifactRoot, cutoff)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	o.logger.InfoContext(ctx, "storage gc complete",
+		"component", "storage",
+		"operation", "gc",
+		"duration_ms", time.Since(start).Milliseconds(),
+		"deleted_blobs", report.DeletedBlobs,
+		"freed_bytes", report.FreedBytes,
+	)
+	return marshalRecord(map[string]any{
+		"deleted_blobs": report.DeletedBlobs,
+		"freed_bytes":   report.FreedBytes,
+	})
+}
+
+func (o *Operations) handleReconcile(ctx context.Context, _ *operation.Call) (operation.Result, error) {
+	if o.cfg == nil || o.db == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "storage reconcile requires an open database and configuration")
+	}
+	_, artifactRoot, _, err := storage.ResolvePaths(o.cfg)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	start := time.Now()
+	report, err := storage.Reconcile(ctx, o.db, artifactRoot)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	o.logger.InfoContext(ctx, "storage reconcile complete",
+		"component", "storage",
+		"operation", "reconcile",
+		"duration_ms", time.Since(start).Milliseconds(),
+		"missing_blobs", len(report.MissingBlobs),
+		"corrupted_blobs", len(report.CorruptedBlobs),
+		"orphan_files", len(report.OrphanFiles),
+	)
+	return marshalRecord(map[string]any{
+		"missing_blobs":   len(report.MissingBlobs),
+		"corrupted_blobs": len(report.CorruptedBlobs),
+		"orphan_files":    len(report.OrphanFiles),
+	})
+}
+
+func (o *Operations) handleRestore(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o.cfg == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "storage restore requires a configuration")
+	}
+	var in struct {
+		Input string `json:"input"`
+		Force bool   `json:"force"`
+	}
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "invalid restore input")
+	}
+	dbPath, artifactRoot, _, err := storage.ResolvePaths(o.cfg)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	start := time.Now()
+	report, err := storage.Restore(ctx, in.Input, artifactRoot, dbPath, storage.RestoreOptions{Force: in.Force})
+	if err != nil {
+		return operation.Result{}, err
+	}
+	o.logger.InfoContext(ctx, "storage restore complete",
+		"component", "storage",
+		"operation", "restore",
+		"duration_ms", time.Since(start).Milliseconds(),
+		"sessions", report.Sessions,
+		"events", report.Events,
+		"verified_blobs", report.VerifiedBlobs,
+	)
+	return marshalRecord(map[string]any{
+		"sessions":       report.Sessions,
+		"events":         report.Events,
+		"verified_blobs": report.VerifiedBlobs,
+	})
+}
+
+func (o *Operations) handleUpgrade(ctx context.Context, _ *operation.Call) (operation.Result, error) {
+	if o.cfg == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "storage upgrade requires a configuration")
+	}
+	if err := storage.RunUpgrade(ctx, o.logger, o.cfg, o.migrations, time.Now()); err != nil {
+		return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+	}
+	return marshalRecord(map[string]any{"status": "ok"})
+}
+
+func (o *Operations) handleVerify(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o.cfg == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "storage verify requires a configuration")
+	}
+	var in struct {
+		Input string `json:"input"`
+	}
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "invalid verify input")
+	}
+	_, artifactRoot, _, err := storage.ResolvePaths(o.cfg)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	start := time.Now()
+	report, err := storage.VerifyRestore(ctx, in.Input, artifactRoot)
+	if err != nil {
+		if _, ok := fault.CodeOf[storage.ErrorCode](err); ok {
+			return operation.Result{}, err
+		}
+		if fault.HasCode(err, sqlite.ErrorCodeSchemaIncompatible) {
+			return operation.Result{}, err
+		}
+		return operation.Result{}, fault.Wrap(storage.ErrorCodeBackupInvalid, "storage verification failed", err)
+	}
+	o.logger.InfoContext(ctx, "storage verification complete",
+		"component", "storage",
+		"operation", "verify",
+		"duration_ms", time.Since(start).Milliseconds(),
+		"sessions", report.Sessions,
+		"events", report.Events,
+		"dedupe_keys", report.DedupeKeys,
+		"artifact_refs", report.ArtifactRefs,
+		"verified_blobs", report.VerifiedBlobs,
+		"checksum_mismatches", len(report.ChecksumMismatches),
+		"missing_blobs", len(report.MissingBlobFiles),
+	)
+	if len(report.ChecksumMismatches) > 0 || len(report.MissingBlobFiles) > 0 {
+		return operation.Result{}, storage.Errorf(storage.ErrorCodeBackupInvalid, "storage verification failed: %d checksum mismatches, %d missing blobs", len(report.ChecksumMismatches), len(report.MissingBlobFiles))
+	}
+	return marshalRecord(map[string]any{
+		"sessions":            report.Sessions,
+		"events":              report.Events,
+		"dedupe_keys":         report.DedupeKeys,
+		"artifact_refs":       report.ArtifactRefs,
+		"verified_blobs":      report.VerifiedBlobs,
+		"checksum_mismatches": len(report.ChecksumMismatches),
+		"missing_blobs":       len(report.MissingBlobFiles),
+	})
+}
+
+func collectCutoff(before string) (time.Time, error) {
+	if before == "" {
+		return time.Now().Add(-storage.CollectGracePeriod), nil
+	}
+	cutoff, err := time.Parse(time.RFC3339, before)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid --before %q: %w", before, err)
+	}
+	return cutoff, nil
+}
+
+func marshalRecord(data map[string]any) (operation.Result, error) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "failed to encode storage result")
+	}
+	return operation.Result{Data: raw}, nil
+}

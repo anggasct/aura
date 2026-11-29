@@ -32,6 +32,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
+	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
@@ -42,6 +43,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
 	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
+	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -562,10 +564,13 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		Files:    &operation.FileDeps{Workspace: workspaceDir},
 		Bindings: func(*operationtest.Stubs) []operation.Binding {
 			workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
+			storageOperations := storageops.NewOperations(&storageops.OperationDeps{DB: db})
 			bindings := slices.Concat(
+				auraBindings(nil, capability.Report{}, nil),
 				agentOperations.Bindings(),
 				broadcastOperations.Bindings(),
 				childOperations.Bindings(),
+				configBindings(nil, ""),
 				effectOperations.Bindings(),
 				handoffOperations.Bindings(),
 				interpreterOperations.Bindings(),
@@ -579,6 +584,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				principalOperations.Bindings(),
 				profileOperations.Bindings(),
 				skillsOperations.Bindings(),
+				storageOperations.Bindings(),
 				syncOperations.Bindings(),
 				usageOperations.Bindings(),
 				workflowOperations.Bindings(),
@@ -703,12 +709,17 @@ func (r *registryRig) requireNothingHappened(t *testing.T, before string) {
 var registrySampleInput = map[string]string{
 	"aura_agents_list":          `{}`,
 	"aura_agents_show":          `{"id":"main"}`,
+	"aura_aura_doctor":          `{}`,
+	"aura_aura_status":          `{}`,
+	"aura_aura_version":         `{}`,
 	"aura_bindings_explain":     `{"channel":"discord","account":"office"}`,
 	"aura_broadcast_notify":     `{"message":"status check"}`,
 	"aura_broadcast_status":     `{}`,
 	"aura_children_cancel":      `{"id":"ch-1"}`,
 	"aura_children_list":        `{}`,
 	"aura_children_show":        `{"id":"ch-1"}`,
+	"aura_config_check":         `{}`,
+	"aura_config_schema":        `{}`,
 	"aura_cron_add":             `{"name":"nightly","schedule":"0 21 * * *","timezone":"UTC","prompt":"summarize","context":"full"}`,
 	"aura_cron_delete":          `{"id":"job-1"}`,
 	"aura_cron_list":            `{}`,
@@ -758,6 +769,7 @@ var registrySampleInput = map[string]string{
 	"aura_skills_doctor":        `{}`,
 	"aura_skills_list":          `{}`,
 	"aura_skills_validate":      `{"path":"sample-skill"}`,
+	"aura_storage_reconcile":    `{}`,
 	"aura_sync_doctor":          `{}`,
 	"aura_sync_run":             `{}`,
 	"aura_sync_status":          `{}`,

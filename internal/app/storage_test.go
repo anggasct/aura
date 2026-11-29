@@ -68,7 +68,7 @@ func TestStorageVerifyRequiresInput(t *testing.T) {
 	dataRoot := t.TempDir()
 	cfg := writeStorageConfig(t, dataRoot)
 	_, err := execute(t, "storage", "verify", "--config", cfg)
-	if err == nil || !strings.Contains(err.Error(), "requires --input") {
+	if err == nil || !strings.Contains(err.Error(), "input") {
 		t.Fatalf("expected usage error for verify without --input, got %v", err)
 	}
 }

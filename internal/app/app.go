@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -59,6 +60,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/storage"
+	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
@@ -346,11 +348,16 @@ func runStatusCommand(cmd *cobra.Command, gf *GlobalFlags, flags StatusCommandFl
 	return runStatus(cmd, loaded.Config, loaded.CapabilityReport, negotiate, flags.Offline, flags.AsJSON, defaultProcessProbe)
 }
 
-func RunDoctor(cmd *cobra.Command, gf *GlobalFlags, checkID string) error {
-	return runDoctorCommand(cmd, gf, checkID, sandbox.Negotiate)
+type DoctorCommandFlags struct {
+	CheckID string
+	AsJSON  bool
 }
 
-func runDoctorCommand(cmd *cobra.Command, gf *GlobalFlags, checkID string, negotiate func() (sandbox.Primitives, error)) error {
+func RunDoctor(cmd *cobra.Command, gf *GlobalFlags, flags DoctorCommandFlags) error {
+	return runDoctorCommand(cmd, gf, flags, sandbox.Negotiate)
+}
+
+func runDoctorCommand(cmd *cobra.Command, gf *GlobalFlags, flags DoctorCommandFlags, negotiate func() (sandbox.Primitives, error)) error {
 	if gf == nil {
 		gf = &GlobalFlags{}
 	}
@@ -373,13 +380,33 @@ func runDoctorCommand(cmd *cobra.Command, gf *GlobalFlags, checkID string, negot
 		return clikit.NewExitCodeError(health.ExitCommand, err)
 	}
 	findings := registry.Evaluate(ctx)
-	if checkID != "" {
-		findings = health.FilterFindingsByCheck(findings, checkID)
+	if flags.CheckID != "" {
+		findings = health.FilterFindingsByCheck(findings, flags.CheckID)
 		if len(findings) == 0 {
-			return clikit.NewExitCodeError(health.ExitCommand, fmt.Errorf("no findings for check %q", checkID))
+			return clikit.NewExitCodeError(health.ExitCommand, fmt.Errorf("no findings for check %q", flags.CheckID))
 		}
 	}
 	out := cmd.OutOrStdout()
+	if flags.AsJSON {
+		if findings == nil {
+			findings = []health.Finding{}
+		}
+		status := health.WorstStatus(findings)
+		if status == "" {
+			status = health.StatusUp
+		}
+		raw, err := json.MarshalIndent(map[string]any{
+			"status":   string(status),
+			"findings": findings,
+		}, "", "  ")
+		if err != nil {
+			return clikit.NewExitCodeError(health.ExitCommand, err)
+		}
+		if _, err := out.Write(append(raw, '\n')); err != nil {
+			return err
+		}
+		return health.DoctorExit(findings)
+	}
 	for i := range findings {
 		if _, err := fmt.Fprintln(out, health.FormatDoctorFinding(&findings[i])); err != nil {
 			return err
@@ -397,6 +424,17 @@ func ConfigSchema(out io.Writer) error {
 	return err
 }
 
+func validateLoadedConfig(cfg *appconfig.Config) error {
+	registry, err := buildAgentRegistry(cfg)
+	if err != nil {
+		return err
+	}
+	if _, err := auraagent.NewRouter(registry, channelAccounts(&cfg.Channels), cfg.Bindings); err != nil {
+		return err
+	}
+	return nil
+}
+
 func ConfigCheck(cmd *cobra.Command, gf *GlobalFlags) error {
 	if gf == nil {
 		gf = &GlobalFlags{}
@@ -405,11 +443,7 @@ func ConfigCheck(cmd *cobra.Command, gf *GlobalFlags) error {
 	if err != nil {
 		return err
 	}
-	registry, err := buildAgentRegistry(result.Config)
-	if err != nil {
-		return err
-	}
-	if _, err := auraagent.NewRouter(registry, channelAccounts(&result.Config.Channels), result.Config.Bindings); err != nil {
+	if err := validateLoadedConfig(result.Config); err != nil {
 		return err
 	}
 	level, format := resolveLogging(cmd, result.Config)
@@ -1921,12 +1955,25 @@ func (b *build) buildOperations() error {
 	if err != nil {
 		return err
 	}
+	storageOperations := storageops.NewOperations(&storageops.OperationDeps{
+		Logger:     b.logger,
+		Config:     &b.cfg.Storage,
+		DB:         b.db,
+		Migrations: Migrations(),
+	})
+	var extraChecks func() []health.RegisteredCheck
+	if b.server != nil {
+		extraChecks = func() []health.RegisteredCheck { return b.server.checks }
+	}
 	bindings := slices.Concat(
 		b.bindings,
 		agentOperations.Bindings(),
+		auraBindings(b.cfg, b.result.CapabilityReport, extraChecks),
+		configBindings(b.cfg, b.result.Path),
 		effectOperations.Bindings(),
 		modelOperations.Bindings(),
 		principalOperations.Bindings(),
+		storageOperations.Bindings(),
 		syncOperations.Bindings(),
 		usageOperations.Bindings(),
 		workspaceOperations.Bindings(),

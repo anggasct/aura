@@ -76,6 +76,106 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_aura_doctor@v1",
+      "name": "aura_aura_doctor",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Run local diagnostics and print detailed findings\n\nRun health and configuration diagnostics and return detailed findings.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/aura.doctor/v1",
+        "type": "object",
+        "properties": {
+          "check": {
+            "type": "string",
+            "description": "report only the named check"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "check"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "aura.doctor",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_aura_status@v1",
+      "name": "aura_aura_status",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Report system and sandbox health\n\nReport current system, capability, and sandbox health.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/aura.status/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "aura.status",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_aura_version@v1",
+      "name": "aura_aura_version",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Print build metadata\n\nReport version, commit, build date, Go runtime, platform, profile, and compiled capabilities.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/aura.version/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "aura.version",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_bindings_explain@v1",
       "name": "aura_bindings_explain",
       "version": "v1",
@@ -403,6 +503,68 @@
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": true
+    },
+    {
+      "key": "aura_config_check@v1",
+      "name": "aura_config_check",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Load and validate the configuration without starting anything\n\nValidate the configuration file and report findings only, never configuration values.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/config.check/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "config.check",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_config_schema@v1",
+      "name": "aura_config_schema",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Print the JSON Schema of the configuration file\n\nReturn the JSON Schema describing the Aura configuration file.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/config.schema/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "config.schema",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
     },
     {
       "key": "aura_cron_add@v1",
@@ -2931,6 +3093,37 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_storage_reconcile@v1",
+      "name": "aura_storage_reconcile",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Report missing or orphaned blobs; never deletes data\n\nInspect the blob store and database for missing, corrupted, or orphaned blobs without deleting anything.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/storage.reconcile/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "storage.reconcile",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_sync_doctor@v1",
       "name": "aura_sync_doctor",
       "version": "v1",
@@ -4326,6 +4519,54 @@
       }
     },
     {
+      "tool_name": "aura_aura_doctor",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_aura_status",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_aura_version",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "aura_bindings_explain",
       "tool_version": "v1",
       "requires_approval": false,
@@ -4407,6 +4648,38 @@
     },
     {
       "tool_name": "aura_children_show",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_config_check",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_config_schema",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,
@@ -5305,6 +5578,22 @@
     },
     {
       "tool_name": "aura_skills_validate",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_storage_reconcile",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

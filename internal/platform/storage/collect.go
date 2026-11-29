@@ -10,6 +10,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
+const CollectGracePeriod = 24 * time.Hour
+
 type ReconciliationReport = ReconcileReport
 
 type CollectionReport struct {
