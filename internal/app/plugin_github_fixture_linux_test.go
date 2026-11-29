@@ -22,6 +22,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin/connector"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 )
 
@@ -225,6 +226,32 @@ func githubConnectorConfig(t *testing.T, bundle string) connector.Config {
 		})
 	}
 	return cfg
+}
+
+func registerGitHubPluginOnBroker(t *testing.T, broker *toolbroker.Broker, api *githubPluginAPI) *connector.Manager {
+	t.Helper()
+	if api == nil {
+		api = newGitHubPluginAPI(t)
+	}
+	broker.RegisterSecret(githubPluginBearer)
+	bundle := buildGitHubBundle(t)
+	manager, err := connector.NewManager(&connector.ManagerOptions{
+		Broker:     broker,
+		Logger:     slog.New(slog.DiscardHandler),
+		Starter:    &processStarter{},
+		HTTPClient: api.client(),
+		Validator:  mcp.MakeValidator,
+		Plugins:    []connector.Config{githubConnectorConfig(t, bundle)},
+	})
+	if err != nil {
+		t.Fatalf("connector.NewManager: %v", err)
+	}
+	_ = manager.Start(t.Context())
+	t.Cleanup(func() { _ = manager.Close(context.WithoutCancel(t.Context())) })
+	if statuses := manager.Statuses(); len(statuses) != 1 || statuses[0].Code != "" || !statuses[0].Connected || len(statuses[0].Drift) != 0 {
+		t.Fatalf("statuses = %+v", statuses)
+	}
+	return manager
 }
 
 func newGitHubPluginFixture(t *testing.T, starter connector.Starter) *githubPluginFixture {

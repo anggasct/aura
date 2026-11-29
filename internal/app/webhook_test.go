@@ -13,7 +13,6 @@ import (
 	"time"
 
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
-	"github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
@@ -233,7 +232,7 @@ func TestDispatcherRoutesGitHubEventToCorrelation(t *testing.T) {
 	_, disk := githubTestStore(t)
 	fake := durabletest.NewFake()
 	runID := githubTestBinding(t, disk, fake)
-	adapter, err := github.NewAdapter(newWorkflowCorrelationStore(disk), fake, nil)
+	adapter, err := workflow.NewGitHubWebhookAdapter(disk, fake, nil)
 	if err != nil {
 		t.Fatalf("NewAdapter: %v", err)
 	}
@@ -265,7 +264,7 @@ func TestDispatcherFallsBackToTurnsForNonGitHub(t *testing.T) {
 	t.Parallel()
 	backend := &fakeTurnRuntime{events: acceptedTurnEvents}
 	_, disk := githubTestStore(t)
-	adapter, err := github.NewAdapter(newWorkflowCorrelationStore(disk), durabletest.NewFake(), nil)
+	adapter, err := workflow.NewGitHubWebhookAdapter(disk, durabletest.NewFake(), nil)
 	if err != nil {
 		t.Fatalf("NewAdapter: %v", err)
 	}
@@ -328,7 +327,7 @@ func TestDispatcherRoutesEnvelopeWrappedGitHubEventToCorrelation(t *testing.T) {
 	fake := durabletest.NewFake()
 	runID := githubTestBinding(t, disk, fake)
 	counter := &signalCountingRuntime{Runtime: fake}
-	adapter, err := github.NewAdapter(newWorkflowCorrelationStore(disk), counter, nil)
+	adapter, err := workflow.NewGitHubWebhookAdapter(disk, counter, nil)
 	if err != nil {
 		t.Fatalf("NewAdapter: %v", err)
 	}

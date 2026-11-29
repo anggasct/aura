@@ -36,8 +36,6 @@ const (
 	envPrefix        = "AURA_"
 	envConfigVar     = "AURA_CONFIG"
 	supportedVersion = 1
-
-	githubCapability = "provider-github"
 )
 
 type LoadResult struct {
@@ -112,9 +110,6 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 	report, resolveErr := options.Registry.Resolve(options.Build, cfg.Capabilities.Enabled, options.Dependencies)
 	if resolveErr != nil && !capability.IsHealthState(resolveErr) {
 		return LoadResult{}, resolveErr
-	}
-	if err := validateGitHubCredentials(cfg, report.Active()); err != nil {
-		return LoadResult{}, positionProblems(doc, err)
 	}
 	return LoadResult{
 		Config:               cfg,
@@ -368,9 +363,6 @@ func configuredSecretValues(cfg *Config) []string {
 	}
 	if cfg.Tools != nil {
 		add(resolveSecretRef(cfg.Tools.WebSearch.CredentialRef))
-		for i := range cfg.Tools.GitHub.Credentials {
-			add(resolveSecretRef(cfg.Tools.GitHub.Credentials[i].Ref))
-		}
 	}
 	for i := range cfg.Channels.Discord.Accounts {
 		add(resolveSecretRef(cfg.Channels.Discord.Accounts[i].BotTokenRef))

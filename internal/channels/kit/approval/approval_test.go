@@ -512,7 +512,7 @@ func TestCardTextIsHumanAndExact(t *testing.T) {
 		{
 			name: "github tool",
 			prompt: Prompt{
-				ToolName:    "github_create_pr",
+				ToolName:    "plugin_github_create_pr",
 				ToolVersion: "v1",
 				SessionID:   "main/telegram:pocket/chat:1",
 				PrincipalID: principal.OwnerID,
@@ -520,7 +520,7 @@ func TestCardTextIsHumanAndExact(t *testing.T) {
 			},
 			wantENHeader: "Aura wants to open a pull request:",
 			wantIDHeader: "Aura mau membuat pull request:",
-			wantDetails:  "github_create_pr@v1\nrepo: owner/app\ntitle: Fix bug",
+			wantDetails:  "plugin_github_create_pr@v1\nrepo: owner/app\ntitle: Fix bug",
 		},
 		{
 			name: "mcp tool generic plain",
@@ -578,7 +578,7 @@ func TestCardTextIsHumanAndExact(t *testing.T) {
 		{
 			name: "untrusted input",
 			prompt: Prompt{
-				ToolName:    "github_comment",
+				ToolName:    "plugin_github_comment",
 				ToolVersion: "v1",
 				SessionID:   "main/telegram:pocket/chat:1",
 				PrincipalID: principal.OwnerID,
@@ -587,12 +587,12 @@ func TestCardTextIsHumanAndExact(t *testing.T) {
 			},
 			wantENHeader: "Aura wants to post a comment on GitHub:\n" + policy.UntrustedInputNotice,
 			wantIDHeader: "Aura mau mengirim komentar di GitHub:\ninput tidak tepercaya: isi dari luar kendalimu membentuk permintaan ini, jadi hanya bisa disetujui sekali",
-			wantDetails:  "github_comment@v1\nbody: hello",
+			wantDetails:  "plugin_github_comment@v1\nbody: hello",
 		},
 		{
 			name: "cut display",
 			prompt: Prompt{
-				ToolName:    "github_merge",
+				ToolName:    "plugin_github_merge",
 				ToolVersion: "v1",
 				SessionID:   "main/telegram:pocket/chat:1",
 				PrincipalID: principal.OwnerID,
@@ -600,7 +600,7 @@ func TestCardTextIsHumanAndExact(t *testing.T) {
 			},
 			wantENHeader: "Aura wants to merge a pull request:",
 			wantIDHeader: "Aura mau menggabungkan pull request:",
-			wantDetails:  "github_merge@v1\n" + cutArgs,
+			wantDetails:  "plugin_github_merge@v1\n" + cutArgs,
 		},
 	}
 

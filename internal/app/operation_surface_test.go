@@ -166,8 +166,7 @@ func TestOperationDescriptionMarkersMatchTheBrokerForTheRealRegistry(t *testing.
 
 func operationSurfaceExecutor(t *testing.T, rig *registryRig, model *operationtest.ScriptedModel) *runtimeadk.ADKExecutor {
 	t.Helper()
-	cfg := appconfig.Default()
-	registry, err := auraagent.Build(nil, personaToolNames(&cfg), appconfig.BuiltinToolDefinitions(), []string{"primary"}, "en")
+	registry, err := auraagent.Build(nil, personaToolNames(), appconfig.BuiltinToolDefinitions(), []string{"primary"}, "en")
 	if err != nil {
 		t.Fatalf("agent registry: %v", err)
 	}

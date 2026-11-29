@@ -484,7 +484,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		ValidationDeps: func() (*workflow.ValidationDeps, error) {
 			return workflowValidationDepsWithPlugins(ctx, &workflowToolsSource{cfg: cfg, db: a.db})
 		},
-		Secrets: slices.Concat(configuredToolSecrets(cfg.Tools), githubCredentialSecrets(cfg), emailAccountSecrets(cfg), activePluginSecrets(ctx, cfg, a.db)),
+		Secrets: slices.Concat(configuredToolSecrets(cfg.Tools), emailAccountSecrets(cfg), activePluginSecrets(ctx, cfg, a.db)),
 	})
 	if err != nil {
 		return nil, err

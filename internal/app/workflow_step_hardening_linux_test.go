@@ -13,14 +13,12 @@ import (
 	"time"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
-	"github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/principal"
-	"github.com/anggasct/aura/internal/platform/secret/secrettest"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
@@ -105,20 +103,20 @@ func TestWorkflowToolRunnerRefusesAnOrchestrationTool(t *testing.T) {
 func TestStepToolCatalogMatchesTheBroker(t *testing.T) {
 	var configured appconfig.Config
 	runner, _, _ := newWorkflowToolRunnerFixtureWith(t, func(cfg *appconfig.Config) {
-		cfg.Tools.GitHub.Credentials = []github.Credential{{Name: "ci", Ref: secrettest.Ref("env://AURA_TEST_GITHUB_TOKEN")}}
 		configured = *cfg
 	})
 	toolRunner, ok := runner.(*workflow.ToolStepRunner)
 	if !ok {
 		t.Fatalf("runner is %T, want *workflow.ToolStepRunner", runner)
 	}
-	broker := toolRunner.Broker()
-	catalog, _, err := stepToolCatalogWithPlugins(t.Context(), &workflowToolsSource{cfg: &configured})
+	broker, ok := toolRunner.Broker().(*toolbroker.Broker)
+	if !ok {
+		t.Fatalf("broker is %T, want *toolbroker.Broker", toolRunner.Broker())
+	}
+	registerGitHubPluginOnBroker(t, broker, nil)
+	catalog, _, err := stepToolCatalogWithPlugins(t.Context(), &workflowToolsSource{cfg: &configured, broker: broker})
 	if err != nil {
 		t.Fatalf("stepToolCatalogWithPlugins: %v", err)
-	}
-	comment := func(credential string) json.RawMessage {
-		return json.RawMessage(`{"repo":"org/repo","number":7,"body":"hi","credential_name":"` + credential + `"}`)
 	}
 	tests := []struct {
 		name string
@@ -127,8 +125,8 @@ func TestStepToolCatalogMatchesTheBroker(t *testing.T) {
 	}{
 		{name: "a valid read_file", tool: "read_file", args: json.RawMessage(`{"path":"a.txt"}`)},
 		{name: "a schema violation", tool: "read_file", args: json.RawMessage(`{"path":""}`)},
-		{name: "an unknown credential", tool: "github_comment", args: comment("nope")},
-		{name: "a configured credential", tool: "github_comment", args: comment("ci")},
+		{name: "an invalid plugin_github_comment", tool: "plugin_github_comment", args: json.RawMessage(`{"repo":"org/repo"}`)},
+		{name: "a valid plugin_github_comment", tool: "plugin_github_comment", args: json.RawMessage(`{"repo":"org/repo","number":7,"body":"hi"}`)},
 		{name: "an unknown tool", tool: "no_such_tool", args: json.RawMessage(`{"path":"a"}`)},
 	}
 	for _, tc := range tests {
@@ -144,30 +142,41 @@ func TestStepToolCatalogMatchesTheBroker(t *testing.T) {
 	}
 }
 
-func commentWorkflow(credential string) *workflow.Spec {
-	tool := "github_comment"
+func commentWorkflow(args string) *workflow.Spec {
+	tool := "plugin_github_comment"
 	spec := toolStepSpec(tool)
-	spec.Steps[1].Executor.ToolArgs = json.RawMessage(`{"repo":"org/repo","number":7,"body":"hi","credential_name":"` + credential + `"}`)
+	spec.Steps[1].Executor.ToolArgs = json.RawMessage(args)
 	return spec
 }
 
-func TestWorkflowValidateRefusesAnUnconfiguredCredentialName(t *testing.T) {
+func TestWorkflowValidateChecksStepArguments(t *testing.T) {
 	t.Run("the deps every compile path shares", func(t *testing.T) {
-		configured := appconfig.Default()
-		configured.Tools.GitHub.Credentials = []github.Credential{{Name: "ci", Ref: secrettest.Ref("env://AURA_TEST_GITHUB_TOKEN")}}
-		deps, err := workflowValidationDeps(&configured)
-		if err != nil {
-			t.Fatalf("workflowValidationDeps: %v", err)
+		var configured appconfig.Config
+		runner, _, _ := newWorkflowToolRunnerFixtureWith(t, func(cfg *appconfig.Config) {
+			configured = *cfg
+		})
+		toolRunner, ok := runner.(*workflow.ToolStepRunner)
+		if !ok {
+			t.Fatalf("runner is %T, want *workflow.ToolStepRunner", runner)
 		}
-		_, err = workflow.Compile(commentWorkflow("nope"), deps)
+		broker, ok := toolRunner.Broker().(*toolbroker.Broker)
+		if !ok {
+			t.Fatalf("broker is %T, want *toolbroker.Broker", toolRunner.Broker())
+		}
+		registerGitHubPluginOnBroker(t, broker, nil)
+		deps, err := workflowValidationDepsWithPlugins(t.Context(), &workflowToolsSource{cfg: &configured, broker: broker})
+		if err != nil {
+			t.Fatalf("workflowValidationDepsWithPlugins: %v", err)
+		}
+		_, err = workflow.Compile(commentWorkflow(`{"repo":"org/repo","number":7}`), deps)
 		if !fault.HasCode(err, workflow.ErrorCodeSpecInvalid) {
-			t.Fatalf("Compile with an unconfigured credential = %v, want %s", err, workflow.ErrorCodeSpecInvalid)
+			t.Fatalf("Compile with missing required field = %v, want %s", err, workflow.ErrorCodeSpecInvalid)
 		}
 		if err == nil || !strings.Contains(err.Error(), `"call"`) {
 			t.Fatalf("Compile error does not name the step: %v", err)
 		}
-		if _, err := workflow.Compile(commentWorkflow("ci"), deps); err != nil {
-			t.Fatalf("Compile with a configured credential: %v", err)
+		if _, err := workflow.Compile(commentWorkflow(`{"repo":"org/repo","number":7,"body":"hi"}`), deps); err != nil {
+			t.Fatalf("Compile with valid arguments: %v", err)
 		}
 	})
 

@@ -146,7 +146,7 @@ func TestAPersonaMayListAModuleToolWhileTheModuleIsDisabled(t *testing.T) {
 	cfg.Memory.Enabled = false
 	cfg.Children = nil
 
-	names := personaToolNames(&cfg)
+	names := personaToolNames()
 
 	for _, want := range []string{"aura_profile_accept", "aura_profile_list", "aura_profile_set", "aura_memory_inspect", "aura_memory_search", "aura_memory_forget", "aura_children_list", "aura_children_show", "aura_children_cancel"} {
 		if !slices.Contains(names, want) {

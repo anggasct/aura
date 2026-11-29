@@ -1,4 +1,4 @@
-package github
+package workflow
 
 import (
 	"context"
@@ -12,52 +12,36 @@ import (
 	gatewaywebhook "github.com/anggasct/aura/internal/platform/webhook"
 )
 
-const Source = "github"
+const GitHubWebhookSource = "github"
 
-const maxNormalizedPayloadBytes = 4096
+const maxGitHubNormalizedPayloadBytes = 4096
 
-type Correlation struct {
-	Source     string
-	EventType  string
-	ExternalID string
-	RunID      string
-	SignalName string
-	DedupeKey  string
-}
-
-type CorrelationStore interface {
-	BindCorrelation(ctx context.Context, correlation *Correlation) error
-	ResolveCorrelation(ctx context.Context, source, eventType, externalID, dedupeKey string) (Correlation, error)
-	DeleteCorrelation(ctx context.Context, source, eventType, externalID, dedupeKey string) error
-	RunDurableKey(ctx context.Context, runID string) (string, error)
-}
-
-type NormalizedEvent struct {
+type GitHubWebhookEvent struct {
 	EventType  string
 	ExternalID string
 	Payload    json.RawMessage
 }
 
-type Adapter struct {
-	store   CorrelationStore
+type GitHubWebhookAdapter struct {
+	store   *Store
 	runtime durable.Runtime
 	logger  *slog.Logger
 }
 
-func NewAdapter(store CorrelationStore, runtime durable.Runtime, logger *slog.Logger) (*Adapter, error) {
+func NewGitHubWebhookAdapter(store *Store, runtime durable.Runtime, logger *slog.Logger) (*GitHubWebhookAdapter, error) {
 	if store == nil {
-		return nil, fault.New(ErrorCodeInvalidArgument, "github adapter requires a correlation store")
+		return nil, codedError(ErrorCodeInvalidArgument, "github adapter requires a workflow store")
 	}
 	if runtime == nil {
-		return nil, fault.New(ErrorCodeInvalidArgument, "github adapter requires a durable runtime")
+		return nil, codedError(ErrorCodeInvalidArgument, "github adapter requires a durable runtime")
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Adapter{store: store, runtime: runtime, logger: logger}, nil
+	return &GitHubWebhookAdapter{store: store, runtime: runtime, logger: logger}, nil
 }
 
-func decodeDocument(body []byte) map[string]json.RawMessage {
+func decodeGitHubDocument(body []byte) map[string]json.RawMessage {
 	var document map[string]json.RawMessage
 	if json.Unmarshal(body, &document) != nil {
 		return nil
@@ -65,27 +49,27 @@ func decodeDocument(body []byte) map[string]json.RawMessage {
 	return document
 }
 
-func Normalize(body []byte) (NormalizedEvent, bool, error) {
-	document := decodeDocument(body)
+func NormalizeGitHubWebhook(body []byte) (GitHubWebhookEvent, bool, error) {
+	document := decodeGitHubDocument(body)
 	if document == nil {
-		return NormalizedEvent{}, false, nil
+		return GitHubWebhookEvent{}, false, nil
 	}
 	repository, ok := document["repository"]
 	if !ok {
-		return NormalizedEvent{}, false, nil
+		return GitHubWebhookEvent{}, false, nil
 	}
 	suite, hasSuite := document["check_suite"]
 	run, hasRun := document["check_run"]
 	if !hasSuite && !hasRun {
-		return NormalizedEvent{}, false, nil
+		return GitHubWebhookEvent{}, false, nil
 	}
-	action, err := stringField(document, "action", 64)
+	action, err := gitHubStringField(document, "action", 64)
 	if err != nil || action == "" {
-		return NormalizedEvent{}, true, gatewaywebhook.Errorf(gatewaywebhook.ErrorCodeInvalidRequest, "github event carries no action")
+		return GitHubWebhookEvent{}, true, gatewaywebhook.Errorf(gatewaywebhook.ErrorCodeInvalidRequest, "github event carries no action")
 	}
-	repo, err := stringFieldAt(repository, "full_name", 128)
+	repo, err := gitHubStringFieldAt(repository, "full_name", 128)
 	if err != nil || repo == "" || !strings.Contains(repo, "/") {
-		return NormalizedEvent{}, true, gatewaywebhook.Errorf(gatewaywebhook.ErrorCodeInvalidRequest, "github event carries no repository")
+		return GitHubWebhookEvent{}, true, gatewaywebhook.Errorf(gatewaywebhook.ErrorCodeInvalidRequest, "github event carries no repository")
 	}
 	entity := "check_suite"
 	entityBody := suite
@@ -93,18 +77,18 @@ func Normalize(body []byte) (NormalizedEvent, bool, error) {
 		entity = "check_run"
 		entityBody = run
 	}
-	externalID, err := externalIDFor(repo, entityBody)
+	externalID, err := gitHubExternalIDFor(repo, entityBody)
 	if err != nil {
-		return NormalizedEvent{}, true, err
+		return GitHubWebhookEvent{}, true, err
 	}
-	payload, err := signalPayloadFor(entityBody)
+	payload, err := gitHubSignalPayloadFor(entityBody)
 	if err != nil {
-		return NormalizedEvent{}, true, err
+		return GitHubWebhookEvent{}, true, err
 	}
-	return NormalizedEvent{EventType: entity + "." + action, ExternalID: externalID, Payload: payload}, true, nil
+	return GitHubWebhookEvent{EventType: entity + "." + action, ExternalID: externalID, Payload: payload}, true, nil
 }
 
-func externalIDFor(repo string, entityBody json.RawMessage) (string, error) {
+func gitHubExternalIDFor(repo string, entityBody json.RawMessage) (string, error) {
 	var entity struct {
 		PullRequests []struct {
 			Number int `json:"number"`
@@ -123,7 +107,7 @@ func externalIDFor(repo string, entityBody json.RawMessage) (string, error) {
 	return repo + "@" + entity.HeadSHA, nil
 }
 
-func signalPayloadFor(entityBody json.RawMessage) (json.RawMessage, error) {
+func gitHubSignalPayloadFor(entityBody json.RawMessage) (json.RawMessage, error) {
 	var entity struct {
 		Status     string `json:"status"`
 		Conclusion string `json:"conclusion"`
@@ -134,29 +118,29 @@ func signalPayloadFor(entityBody json.RawMessage) (json.RawMessage, error) {
 		return nil, gatewaywebhook.Errorf(gatewaywebhook.ErrorCodeInvalidRequest, "github event body is not decodable")
 	}
 	payload, err := json.Marshal(map[string]string{
-		"status":     truncField(entity.Status, 32),
-		"conclusion": truncField(entity.Conclusion, 32),
-		"head_sha":   truncField(entity.HeadSHA, 64),
-		"html_url":   truncField(entity.HTMLURL, 512),
+		"status":     truncGitHubField(entity.Status, 32),
+		"conclusion": truncGitHubField(entity.Conclusion, 32),
+		"head_sha":   truncGitHubField(entity.HeadSHA, 64),
+		"html_url":   truncGitHubField(entity.HTMLURL, 512),
 	})
 	if err != nil {
 		return nil, gatewaywebhook.Errorf(gatewaywebhook.ErrorCodeInvalidRequest, "github signal payload is not encodable")
 	}
-	if len(payload) > maxNormalizedPayloadBytes {
+	if len(payload) > maxGitHubNormalizedPayloadBytes {
 		return nil, gatewaywebhook.Errorf(gatewaywebhook.ErrorCodeInvalidRequest, "github signal payload exceeds the bound")
 	}
 	return payload, nil
 }
 
-func stringField(document map[string]json.RawMessage, name string, limit int) (string, error) {
+func gitHubStringField(document map[string]json.RawMessage, name string, limit int) (string, error) {
 	raw, ok := document[name]
 	if !ok {
 		return "", nil
 	}
-	return stringFieldAt(raw, "", limit)
+	return gitHubStringFieldAt(raw, "", limit)
 }
 
-func stringFieldAt(raw json.RawMessage, name string, limit int) (string, error) {
+func gitHubStringFieldAt(raw json.RawMessage, name string, limit int) (string, error) {
 	if name != "" {
 		var document map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &document); err != nil {
@@ -171,46 +155,46 @@ func stringFieldAt(raw json.RawMessage, name string, limit int) (string, error) 
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return "", err
 	}
-	return truncField(value, limit), nil
+	return truncGitHubField(value, limit), nil
 }
 
-func truncField(value string, limit int) string {
+func truncGitHubField(value string, limit int) string {
 	if len(value) > limit {
 		return value[:limit]
 	}
 	return value
 }
 
-func eventDocument(event *gatewaywebhook.AcceptedEvent) []byte {
+func gitHubEventDocument(event *gatewaywebhook.AcceptedEvent) []byte {
 	if len(event.Envelope.Payload) > 0 {
 		return event.Envelope.Payload
 	}
 	return event.Body
 }
 
-func eventDedupeKey(event *gatewaywebhook.AcceptedEvent) string {
+func gitHubEventDedupeKey(event *gatewaywebhook.AcceptedEvent) string {
 	if event.Envelope.EventID != "" {
 		return event.Envelope.EventID
 	}
 	return event.BodyDigest
 }
 
-func (a *Adapter) Handle(ctx context.Context, event *gatewaywebhook.AcceptedEvent) (bool, gatewaywebhook.ExecutionRef, error) {
+func (a *GitHubWebhookAdapter) Handle(ctx context.Context, event *gatewaywebhook.AcceptedEvent) (bool, gatewaywebhook.ExecutionRef, error) {
 	if event == nil {
 		return false, gatewaywebhook.ExecutionRef{}, nil
 	}
-	document := eventDocument(event)
+	document := gitHubEventDocument(event)
 	if len(document) == 0 {
 		return false, gatewaywebhook.ExecutionRef{}, nil
 	}
-	normalized, isGitHub, err := Normalize(document)
+	normalized, isGitHub, err := NormalizeGitHubWebhook(document)
 	if err != nil {
 		return true, gatewaywebhook.ExecutionRef{}, err
 	}
 	if !isGitHub {
 		return false, gatewaywebhook.ExecutionRef{}, nil
 	}
-	binding, err := a.store.ResolveCorrelation(ctx, Source, normalized.EventType, normalized.ExternalID, "")
+	binding, err := a.store.ResolveCorrelation(ctx, GitHubWebhookSource, normalized.EventType, normalized.ExternalID, "")
 	if err != nil {
 		if fault.HasCode(err, ErrorCodeCorrelationUnmatched) {
 			a.logger.WarnContext(ctx, "github event matches no workflow",
@@ -224,8 +208,12 @@ func (a *Adapter) Handle(ctx context.Context, event *gatewaywebhook.AcceptedEven
 		return true, gatewaywebhook.ExecutionRef{}, err
 	}
 	delivery := &Correlation{
-		Source: binding.Source, EventType: binding.EventType, ExternalID: binding.ExternalID,
-		RunID: binding.RunID, SignalName: binding.SignalName, DedupeKey: eventDedupeKey(event),
+		Source:     binding.Source,
+		EventType:  binding.EventType,
+		ExternalID: binding.ExternalID,
+		RunID:      binding.RunID,
+		SignalName: binding.SignalName,
+		DedupeKey:  gitHubEventDedupeKey(event),
 	}
 	if err := a.store.BindCorrelation(ctx, delivery); err != nil {
 		if fault.HasCode(err, ErrorCodeCorrelationConflict) {
@@ -233,12 +221,12 @@ func (a *Adapter) Handle(ctx context.Context, event *gatewaywebhook.AcceptedEven
 		}
 		return true, gatewaywebhook.ExecutionRef{}, err
 	}
-	durableKey, err := a.store.RunDurableKey(ctx, binding.RunID)
+	summary, err := a.store.Run(ctx, binding.RunID)
 	if err != nil {
 		_ = a.store.DeleteCorrelation(ctx, delivery.Source, delivery.EventType, delivery.ExternalID, delivery.DedupeKey)
 		return true, gatewaywebhook.ExecutionRef{}, err
 	}
-	if err := a.runtime.Signal(ctx, durable.RunRef{Key: durableKey}, binding.SignalName, normalized.Payload); err != nil {
+	if err := a.runtime.Signal(ctx, durable.RunRef{Key: summary.DurableKey}, binding.SignalName, normalized.Payload); err != nil {
 		_ = a.store.DeleteCorrelation(ctx, delivery.Source, delivery.EventType, delivery.ExternalID, delivery.DedupeKey)
 		return true, gatewaywebhook.ExecutionRef{}, fmt.Errorf("signal run %s: %w", binding.RunID, err)
 	}

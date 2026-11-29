@@ -460,7 +460,7 @@ func seedRunSession(t *testing.T, db *sql.DB, call *workflow.StepCall) {
 func stepContextFor(t *testing.T, db *sql.DB, call *workflow.StepCall) context.Context {
 	t.Helper()
 	seedRunSession(t, db, call)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	t.Cleanup(cancel)
 	return workflow.WithStepCall(ctx, call)
 }

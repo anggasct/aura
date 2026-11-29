@@ -8,7 +8,6 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/child"
-	"github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
@@ -23,7 +22,7 @@ func TestStepToolNamesDropWorkflowAndHandoffTools(t *testing.T) {
 	if want := []string{"read_file", "write_file"}; !slices.Equal(got, want) {
 		t.Fatalf("stepToolNames = %v, want %v", got, want)
 	}
-	if got := stepToolNames([]string{"github_comment"}); !slices.Equal(got, []string{"github_comment"}) {
+	if got := stepToolNames([]string{"plugin_github_comment"}); !slices.Equal(got, []string{"plugin_github_comment"}) {
 		t.Errorf("stepToolNames kept %v, want the tool with no builtin definition kept", got)
 	}
 	if got := stepToolNames(nil); got != nil {
@@ -67,11 +66,6 @@ func TestOnlyTheWorkflowAndChildDefinitionsAreOwnerOptIn(t *testing.T) {
 	}
 	if len(ownerOptInNames) != 6 {
 		t.Fatalf("owner opt-in definitions = %v, want 6", ownerOptInNames)
-	}
-	for _, definition := range github.Definitions() {
-		if definition.OwnerOptIn {
-			t.Errorf("%s OwnerOptIn = true, want false", definition.Name)
-		}
 	}
 	if definition := handoff.ToolDefinition(); definition.OwnerOptIn {
 		t.Errorf("%s OwnerOptIn = true, want false", definition.Name)

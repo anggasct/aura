@@ -14,7 +14,6 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/modules/child"
-	githubadapter "github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/effect"
@@ -171,7 +170,7 @@ func correlations(t *testing.T, disk *workflow.Store, runID string) []workflow.C
 
 func deliverCICompletion(t *testing.T, life *runLife) {
 	t.Helper()
-	adapter, err := githubadapter.NewAdapter(newWorkflowCorrelationStore(life.workflows), life.runtime, nil)
+	adapter, err := workflow.NewGitHubWebhookAdapter(life.workflows, life.runtime, nil)
 	if err != nil {
 		t.Fatalf("github adapter: %v", err)
 	}
@@ -222,7 +221,7 @@ func requireOneEffectPerOperation(t *testing.T, db *sql.DB) {
 			seen[intents[i].Operation]++
 		}
 	}
-	for _, operation := range githubadapter.ToolNames() {
+	for _, operation := range pluginGitHubWriteTools {
 		if seen[operation] != 1 {
 			t.Errorf("succeeded effectful intents for %s = %d, want 1", operation, seen[operation])
 		}

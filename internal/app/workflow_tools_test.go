@@ -10,13 +10,11 @@ import (
 	"time"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
-	"github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
-	"github.com/anggasct/aura/internal/platform/secret/secrettest"
 )
 
 func acceptToolCall(string, json.RawMessage) error { return nil }
@@ -208,13 +206,12 @@ func TestWorkflowStepsMayNotCallWorkflowOrHandoffTools(t *testing.T) {
 		"workflow_cancel",
 	}
 	operationTools := []string{"aura_workflow_propose", "aura_workflow_save_routine"}
-	configured := appconfig.Default()
-	configured.Tools.GitHub.Credentials = []github.Credential{{Name: "ci", Ref: secrettest.Ref("env://AURA_TEST_GITHUB_TOKEN")}}
-	deps, err := workflowValidationDeps(&configured)
+	cfg := appconfig.Default()
+	deps, err := workflowValidationDeps(&cfg)
 	if err != nil {
 		t.Fatalf("workflowValidationDeps: %v", err)
 	}
-	for _, name := range []string{"read_file", "email_send", "github_create_pr", "github_merge", "github_comment"} {
+	for _, name := range []string{"read_file", "email_send"} {
 		if !slices.Contains(deps.KnownTools, name) {
 			t.Errorf("KnownTools lacks %q", name)
 		}
@@ -224,7 +221,7 @@ func TestWorkflowStepsMayNotCallWorkflowOrHandoffTools(t *testing.T) {
 			t.Errorf("KnownTools holds %q", name)
 		}
 	}
-	for _, name := range append(slices.Clone(forbidden), "github.comment") {
+	for _, name := range append(slices.Clone(forbidden), "github_comment", "github_create_pr", "github_merge", "github.comment") {
 		err := workflow.Validate(toolStepSpec(name), deps)
 		if !fault.HasCode(err, workflow.ErrorCodeExecutorInvalid) || !strings.Contains(err.Error(), "references unknown tool") {
 			t.Errorf("Validate with %q = %v, want executor_invalid references unknown tool", name, err)
@@ -236,24 +233,14 @@ func TestWorkflowStepsMayNotCallWorkflowOrHandoffTools(t *testing.T) {
 			t.Errorf("Validate with %q = %v, want spec_invalid operation tool", name, err)
 		}
 	}
-	commentStep := toolStepSpec("github_comment")
-	commentStep.Steps[1].Executor.ToolArgs = json.RawMessage(`{"repo":"org/repo","number":7,"body":"hi","credential_name":"ci"}`)
-	if err := workflow.Validate(commentStep, deps); err != nil {
-		t.Errorf("Validate with github_comment behind an approval step: %v", err)
-	}
-
-	bare := appconfig.Default()
-	bareDeps, err := workflowValidationDeps(&bare)
-	if err != nil {
-		t.Fatalf("workflowValidationDeps without credentials: %v", err)
-	}
-	for _, name := range bareDeps.KnownTools {
+	for _, name := range deps.KnownTools {
 		if strings.HasPrefix(name, "github") {
-			t.Errorf("KnownTools without credentials holds %q", name)
+			t.Errorf("KnownTools holds retired builtin %q", name)
 		}
 	}
-	err = workflow.Validate(toolStepSpec("github_comment"), bareDeps)
-	if !fault.HasCode(err, workflow.ErrorCodeExecutorInvalid) || !strings.Contains(err.Error(), "references unknown tool") {
-		t.Errorf("Validate with github_comment and no credentials = %v, want references unknown tool", err)
+	writeStep := toolStepSpec("write_file")
+	writeStep.Steps[1].Executor.ToolArgs = json.RawMessage(`{"path":"notes.md","content":"hi"}`)
+	if err := workflow.Validate(writeStep, deps); err != nil {
+		t.Errorf("Validate with write_file behind an approval step: %v", err)
 	}
 }

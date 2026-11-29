@@ -232,14 +232,13 @@ func TestTaintedConversationCannotSaveARoutine(t *testing.T) {
 		t.Fatalf("register web_fetch: %v", err)
 	}
 
-	cfg := appconfig.Default()
 	personas := []auraagent.Persona{{
 		ID:           "main",
 		Description:  "main",
 		Instructions: "main",
 		Tools:        []string{"web_fetch", "aura_workflow_save_routine"},
 	}}
-	registry, err := auraagent.Build(personas, personaToolNames(&cfg), appconfig.BuiltinToolDefinitions(), []string{"primary"}, "en")
+	registry, err := auraagent.Build(personas, personaToolNames(), appconfig.BuiltinToolDefinitions(), []string{"primary"}, "en")
 	if err != nil {
 		t.Fatalf("agent registry: %v", err)
 	}
