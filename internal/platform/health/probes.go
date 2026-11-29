@@ -83,6 +83,8 @@ func intakeBlocking(f *Finding) bool {
 		return f.Status == StatusDown || f.Status == StatusUnknown
 	case f.Component == ComponentCapability || strings.HasPrefix(f.Component, ComponentCapability+"/"):
 		return f.Status == StatusDown
+	case f.Component == ComponentDurableHost:
+		return f.Status != StatusUp
 	default:
 		return false
 	}

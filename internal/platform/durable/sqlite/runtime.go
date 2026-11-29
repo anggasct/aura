@@ -224,12 +224,29 @@ func (r *Runtime) setAcquired(h *host) {
 	r.acquired = h
 }
 
-func (r *Runtime) takeAcquired() *host {
+func (r *Runtime) activateAcquired() *host {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	h := r.acquired
+	if h == nil {
+		return nil
+	}
 	r.acquired = nil
+	r.host = h
 	return h
+}
+
+func (r *Runtime) LeaseHealthy() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	h := r.host
+	if h == nil {
+		h = r.acquired
+	}
+	r.mu.Unlock()
+	return h != nil && h.leaseOK.Load()
 }
 
 func (r *Runtime) stamp() string {

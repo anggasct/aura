@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -85,7 +86,7 @@ type host struct {
 	owner   string
 	execs   map[string]*execution
 
-	leaseOK      bool
+	leaseOK      atomic.Bool
 	renewedAt    time.Time
 	cursorReady  bool
 	signalCursor int64
@@ -120,10 +121,15 @@ func (r *Runtime) acquire(ctx context.Context) (*host, error) {
 }
 
 func (r *Runtime) hostToServe(ctx context.Context) (*host, error) {
-	if h := r.takeAcquired(); h != nil {
+	if h := r.activateAcquired(); h != nil {
 		return h, nil
 	}
-	return r.acquire(ctx)
+	h, err := r.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.setHost(h)
+	return h, nil
 }
 
 func (r *Runtime) Run(ctx context.Context) error {
@@ -131,7 +137,6 @@ func (r *Runtime) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r.setHost(h)
 	defer r.setHost(nil)
 	h.serve(ctx)
 	return h.stop(ctx)
@@ -193,7 +198,7 @@ func (h *host) writeLease(ctx context.Context) error {
 		owner, h.rt.hostTTL.Milliseconds(), h.rt.stamp()); err != nil {
 		return hostLease(err)
 	}
-	h.leaseOK = true
+	h.leaseOK.Store(true)
 	h.renewedAt = time.Now()
 	return nil
 }
@@ -219,7 +224,7 @@ func (h *host) serve(ctx context.Context) {
 }
 
 func (h *host) pass(ctx context.Context) {
-	if !h.leaseOK || ctx.Err() != nil {
+	if !h.leaseOK.Load() || ctx.Err() != nil {
 		return
 	}
 	if err := h.deleteExpiredHosts(ctx); err != nil {
@@ -588,7 +593,7 @@ WHERE state = 'running'
 }
 
 func (h *host) renew(ctx context.Context) {
-	if !h.leaseOK {
+	if !h.leaseOK.Load() {
 		h.restoreLease(ctx)
 		return
 	}
@@ -616,7 +621,7 @@ func (h *host) renew(ctx context.Context) {
 
 func (h *host) loseLease(ctx context.Context) {
 	h.rt.logger.ErrorContext(ctx, "durable host lease lost")
-	h.leaseOK = false
+	h.leaseOK.Store(false)
 	execs := h.snapshot()
 	for _, exec := range execs {
 		exec.cancel(durable.ErrOwnershipLost)
@@ -651,6 +656,7 @@ func (h *host) restoreLease(ctx context.Context) {
 }
 
 func (h *host) stop(ctx context.Context) error {
+	h.leaseOK.Store(false)
 	execs := h.snapshot()
 	for _, exec := range execs {
 		exec.cancel(durable.ErrHostStopping)

@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
+	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/sandbox"
@@ -215,4 +218,104 @@ func rawProbeStatus(t *testing.T, addr, path string) (code string, status int) {
 func mkdirBackup(t *testing.T, dataRoot string) error {
 	t.Helper()
 	return os.MkdirAll(filepath.Join(dataRoot, "backups", strconv.FormatInt(time.Now().Unix(), 10)), 0o700)
+}
+
+func waitReadyzState(t *testing.T, addr string, wantHTTP int, wantCode string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	var lastCode string
+	var lastStatus int
+	for time.Now().Before(deadline) {
+		lastCode, lastStatus = rawProbeStatus(t, addr, "/readyz")
+		if lastStatus == wantHTTP && lastCode == wantCode {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("/readyz = %d %q, want %d %q", lastStatus, lastCode, wantHTTP, wantCode)
+}
+
+func TestProbeServerReadyzReflectsDurableHostLeaseLossAndRecovery(t *testing.T) {
+	dataRoot := t.TempDir()
+	dbPath := filepath.Join(dataRoot, "aura.db")
+	sqlitetest.Seed(t, dbPath, Schemas()...)
+	db, err := sqlite.Open(t.Context(), dbPath, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := mkdirBackup(t, dataRoot); err != nil {
+		t.Fatalf("seed backup: %v", err)
+	}
+
+	rt, err := durablesqlite.New(&durablesqlite.Options{
+		DB:           db,
+		Logger:       slog.New(slog.DiscardHandler),
+		HostTTL:      90 * time.Millisecond,
+		PollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("durablesqlite.New: %v", err)
+	}
+	hostCtx, hostCancel := context.WithCancel(t.Context())
+	defer hostCancel()
+	if err := rt.Acquire(hostCtx); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	hostDone := make(chan error, 1)
+	go func() { hostDone <- rt.Run(hostCtx) }()
+	t.Cleanup(func() {
+		hostCancel()
+		<-hostDone
+	})
+
+	cfg := appconfig.Default()
+	check, ok := durableHostHealthCheck(rt, time.Duration(cfg.Health.CheckTimeout))
+	if !ok {
+		t.Fatal("durableHostHealthCheck returned ok=false for durablesqlite.Runtime")
+	}
+	registry, err := health.NewRegistry(check)
+	if err != nil {
+		t.Fatalf("health.NewRegistry: %v", err)
+	}
+
+	bind, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+	addr := bind.Addr().String()
+	_ = bind.Close()
+	listener, err := health.NewProbeServer(&health.ProbeServerOptions{
+		Listen:       addr,
+		Version:      version,
+		Registry:     registry,
+		CheckTimeout: time.Duration(cfg.Health.CheckTimeout),
+	})
+	if err != nil {
+		t.Fatalf("NewProbeServer: %v", err)
+	}
+
+	probeCtx, probeCancel := context.WithCancel(t.Context())
+	probeDone := make(chan error, 1)
+	go func() { probeDone <- listener.Start(probeCtx) }()
+	t.Cleanup(func() {
+		probeCancel()
+		<-probeDone
+	})
+	waitForProbe(t, addr, "/livez")
+
+	waitReadyzState(t, addr, http.StatusOK, health.ProbeCodeReady)
+
+	if _, err := db.ExecContext(t.Context(), `CREATE TRIGGER block_readyz_durable_host BEFORE INSERT ON durable_host BEGIN SELECT RAISE(ABORT, 'lease blocked'); END`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	if _, err := db.ExecContext(t.Context(), `DELETE FROM durable_host`); err != nil {
+		t.Fatalf("delete lease: %v", err)
+	}
+	waitReadyzState(t, addr, http.StatusServiceUnavailable, "durable_host.lease_lost")
+
+	if _, err := db.ExecContext(t.Context(), `DROP TRIGGER block_readyz_durable_host`); err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+	waitReadyzState(t, addr, http.StatusOK, health.ProbeCodeReady)
 }
