@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -17,7 +18,7 @@ const (
 	maxHeadingIndent   = 3
 	minFenceRunes      = 3
 	headingSeparator   = " > "
-	chunkDigestVersion = "v2"
+	chunkDigestVersion = "v3"
 )
 
 type Chunk struct {
@@ -460,19 +461,111 @@ func splitProse(body string) []string {
 		if end >= len(runes) {
 			break
 		}
-		start = end - ChunkOverlapRunes
+		target := max(end-ChunkOverlapRunes, start+1)
+		nextStart := snapOverlapStart(runes, start, target, end)
+		start = skipSpaces(runes, nextStart, len(runes))
 	}
 	return pieces
 }
 
 func breakPoint(runes []rune, start, end int) int {
-	floor := max(start+MaxChunkRunes-chunkBreakWindow, start+1)
-	for _, separator := range []rune{'\n', ' '} {
-		for i := end - 1; i >= floor; i-- {
-			if runes[i] == separator {
-				return i + 1
-			}
+	floor := max(end-chunkBreakWindow, start+1)
+	if end < len(runes) && runes[end] == '\n' && ((end > start && runes[end-1] == '\n') || (end+1 < len(runes) && runes[end+1] == '\n')) {
+		return end
+	}
+	for i := end - 1; i >= floor; i-- {
+		if runes[i] == '\n' && i > start && runes[i-1] == '\n' {
+			return i + 1
+		}
+	}
+	if end < len(runes) && runes[end] == '\n' {
+		return end
+	}
+	for i := end - 1; i >= floor; i-- {
+		if runes[i] == '\n' {
+			return i + 1
+		}
+	}
+	if isSentenceBoundarySpace(runes, start, end) {
+		return end
+	}
+	for i := end - 1; i >= floor; i-- {
+		if isSentenceBoundarySpace(runes, start, i) {
+			return i + 1
+		}
+	}
+	if end < len(runes) && isWordSpace(runes[end]) {
+		return end
+	}
+	for i := end - 1; i >= floor; i-- {
+		if isWordSpace(runes[i]) {
+			return i + 1
 		}
 	}
 	return end
+}
+
+func snapOverlapStart(runes []rune, prevStart, target, end int) int {
+	if target <= prevStart {
+		target = prevStart + 1
+	}
+	if target >= end {
+		return max(end, prevStart+1)
+	}
+	if target == 0 || unicode.IsSpace(runes[target-1]) {
+		if next := skipSpaces(runes, target, end); next < end {
+			return next
+		}
+		return end
+	}
+	for i := target; i < end; i++ {
+		if isSentenceBoundarySpace(runes, prevStart, i) {
+			if next := skipSpaces(runes, i+1, end); next < end {
+				return next
+			}
+		}
+	}
+	for i := target; i < end; i++ {
+		if unicode.IsSpace(runes[i]) {
+			if next := skipSpaces(runes, i+1, end); next < end {
+				return next
+			}
+			break
+		}
+	}
+	return end
+}
+
+func skipSpaces(runes []rune, start, end int) int {
+	for start < end && unicode.IsSpace(runes[start]) {
+		start++
+	}
+	return start
+}
+
+func isSentenceBoundarySpace(runes []rune, minIdx, spaceIdx int) bool {
+	if spaceIdx <= minIdx || spaceIdx >= len(runes) || !isBreakWhitespace(runes[spaceIdx]) {
+		return false
+	}
+	j := spaceIdx - 1
+	for j >= minIdx && isClosingPunctuation(runes[j]) {
+		j--
+	}
+	return j >= minIdx && isSentenceTerminator(runes[j])
+}
+
+func isSentenceTerminator(r rune) bool {
+	return r == '.' || r == '?' || r == '!'
+}
+
+func isClosingPunctuation(r rune) bool {
+	return r == '"' || r == '\'' || r == ')' || r == ']'
+}
+
+func isBreakWhitespace(r rune) bool {
+	return r == ' ' || r == '\t' || r == '\n'
+}
+
+func isWordSpace(r rune) bool {
+	return r == ' ' || r == '\t'
 }
