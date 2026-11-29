@@ -193,7 +193,7 @@ func TestOperationHelpListsGroupsOnlyForTheOwnerInADirectChat(t *testing.T) {
 		inv, _ := Parse("/help")
 		return strings.Join(d.Execute(t.Context(), c, &inv).Lines, "\n")
 	}
-	if got := help(direct("discord", principal.ClassOwner)); !strings.Contains(got, "/cron <verb> [arguments]             manage jobs") {
+	if got := help(direct("discord", principal.ClassOwner)); !strings.Contains(got, "/cron <verb> [arguments]  manage jobs") {
 		t.Errorf("owner direct help = %q, want the cron group", got)
 	}
 	for name, c := range map[string]*Caller{

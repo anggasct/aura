@@ -231,20 +231,20 @@ func TestSkillAcceptBindsDigestAndGrants(t *testing.T) {
 	if _, err := store.UpsertScan(ctx, record); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
-	if err := store.AcceptSkill(ctx, record.ID, record.Digest, `["read"]`); err != nil {
+	if err := store.AcceptSkill(ctx, record.ID, record.Digest, `["read"]`, ""); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
 	got, err := store.Get(ctx, record.ID)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if got.State != StateActive || got.Granted != `["read"]` {
+	if got.State != StateActive || got.Granted != `["read"]` || got.AcceptedTaintSource != "" {
 		t.Errorf("record = %+v", got)
 	}
 	if got.ReviewedAt == "" {
 		t.Errorf("reviewed_at not set")
 	}
-	if err := store.AcceptSkill(ctx, record.ID, record.Digest, `[]`); err == nil {
+	if err := store.AcceptSkill(ctx, record.ID, record.Digest, `[]`, ""); err == nil {
 		t.Errorf("second accept should fail")
 	} else {
 		wantSkillCode(t, err, ErrorCodeSkillInvalid)
@@ -261,6 +261,35 @@ func TestSkillAcceptBindsDigestAndGrants(t *testing.T) {
 	}
 }
 
+func TestSkillAcceptRecordsTaintSource(t *testing.T) {
+	ctx := t.Context()
+	store := mustNewSQLiteStore(t)
+
+	record := testSkillRecord("local/tainted@0123456789ab")
+	if _, err := store.UpsertScan(ctx, record); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	source := "a web_fetch result from example.com"
+	if err := store.AcceptSkill(ctx, record.ID, record.Digest, `["read"]`, source); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	got, err := store.Get(ctx, record.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.AcceptedTaintSource != source {
+		t.Errorf("AcceptedTaintSource = %q, want %q", got.AcceptedTaintSource, source)
+	}
+	listed, err := store.ListByState(ctx, StateActive, 10)
+	if err != nil || len(listed) != 1 || listed[0].AcceptedTaintSource != source {
+		t.Errorf("ListByState = %+v, %v", listed, err)
+	}
+	all, err := store.ListAll(ctx, 10)
+	if err != nil || len(all) != 1 || all[0].AcceptedTaintSource != source {
+		t.Errorf("ListAll = %+v, %v", all, err)
+	}
+}
+
 func TestSkillAcceptRejectsChangedDigest(t *testing.T) {
 	ctx := t.Context()
 	store := mustNewSQLiteStore(t)
@@ -269,7 +298,7 @@ func TestSkillAcceptRejectsChangedDigest(t *testing.T) {
 	if _, err := store.UpsertScan(ctx, record); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
-	err := store.AcceptSkill(ctx, record.ID, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", `[]`)
+	err := store.AcceptSkill(ctx, record.ID, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", `[]`, "")
 	wantSkillCode(t, err, ErrorCodeSkillDigestChanged)
 	if err := store.RejectSkill(ctx, "local/missing@0123456789ab"); err == nil {
 		t.Errorf("missing reject should fail")
@@ -301,7 +330,7 @@ func TestSkillRejectTransitions(t *testing.T) {
 	} else {
 		wantSkillCode(t, err, ErrorCodeSkillInvalid)
 	}
-	if err := store.AcceptSkill(nilCtxForStore(), record.ID, record.Digest, `[]`); err == nil {
+	if err := store.AcceptSkill(nilCtxForStore(), record.ID, record.Digest, `[]`, ""); err == nil {
 		t.Errorf("nil ctx should fail")
 	}
 }

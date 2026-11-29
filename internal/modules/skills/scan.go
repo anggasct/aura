@@ -70,6 +70,23 @@ func ScanDir(ctx context.Context, dir, scope string) ScanResult {
 		return ScanResult{Err: Errorf(ErrorCodeInvalidArgument, "skill directory is not accessible")}
 	}
 	defer func() { _ = root.Close() }()
+	return scanRoot(ctx, root, dirBase(dir), scope)
+}
+
+func ScanRoot(ctx context.Context, root *os.Root, fallbackName, scope string) ScanResult {
+	if ctx == nil {
+		return ScanResult{Err: errNilArgument("ctx")}
+	}
+	if root == nil {
+		return ScanResult{Err: errNilArgument("root")}
+	}
+	if !validScope(scope) {
+		return ScanResult{Err: Errorf(ErrorCodeInvalidArgument, "scope is not valid")}
+	}
+	return scanRoot(ctx, root, dirBase(fallbackName), scope)
+}
+
+func scanRoot(ctx context.Context, root *os.Root, fallbackName, scope string) ScanResult {
 	walker := &dirWalker{root: root, seen: make(map[string]string)}
 	if err := walker.walk(ctx, ".", 0); err != nil {
 		return ScanResult{Err: err}
@@ -77,7 +94,7 @@ func ScanDir(ctx context.Context, dir, scope string) ScanResult {
 	if len(walker.findings) > 0 {
 		scanned := &ScannedDir{
 			Scope:     scope,
-			Name:      dirBase(dir),
+			Name:      fallbackName,
 			Files:     walker.files,
 			Contents:  walker.contents,
 			SizeBytes: walker.total,
@@ -94,12 +111,12 @@ func ScanDir(ctx context.Context, dir, scope string) ScanResult {
 	scanned.Digest = digestPackage(walker.files, walker.contents)
 	skillBytes, ok := walker.contents["SKILL.md"]
 	if !ok {
-		scanned.Name = dirBase(dir)
+		scanned.Name = fallbackName
 		return ScanResult{Scanned: scanned, Findings: []string{FindingSkillFileMissing}}
 	}
 	manifest, findings := ParseSkillFile(skillBytes)
 	if len(findings) > 0 {
-		scanned.Name = dirBase(dir)
+		scanned.Name = fallbackName
 		return ScanResult{Scanned: scanned, Findings: findings}
 	}
 	scanned.Name = manifest.Name

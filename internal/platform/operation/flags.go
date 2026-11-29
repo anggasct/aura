@@ -15,6 +15,7 @@ type Flag struct {
 	Position int
 	Rest     bool
 	Repeated bool
+	Secret   bool
 	Values   []string
 	Default  json.RawMessage
 }
@@ -51,6 +52,7 @@ func flagOf(param *Param, surface Surface) Flag {
 		Position: param.Position,
 		Rest:     param.Rest,
 		Repeated: param.Kind == KindStrings,
+		Secret:   param.Secret,
 		Default:  slices.Clone(param.Default),
 	}
 	if param.Kind == KindEnum {

@@ -1753,6 +1753,24 @@ func (b *build) buildOperations() error {
 	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(b.db))
 	bindings := slices.Concat(b.bindings, workspaceOperations.Bindings())
+	if b.server.mcp == nil {
+		trustPath, err := mcpTrustRegistryPath(b.cfg)
+		if err != nil {
+			return err
+		}
+		mcpRegistry, err := mcp.NewFileTrustRegistry(trustPath)
+		if err != nil {
+			return err
+		}
+		mcpOperations, err := mcp.NewOperations(&mcp.OperationDeps{
+			Servers:  configuredMCPServers(b.cfg),
+			Registry: mcpRegistry,
+		})
+		if err != nil {
+			return err
+		}
+		bindings = slices.Concat(bindings, mcpOperations.Bindings())
+	}
 	registry, err := operation.NewRegistry(enabledOperationCatalogs(b.cfg), bindings, &operation.Deps{
 		Confirmer:      confirmer,
 		Files:          b.operationFiles(),

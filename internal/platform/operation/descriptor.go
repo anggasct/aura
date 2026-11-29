@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 
 	"github.com/anggasct/aura/internal/platform/principal"
 )
@@ -230,8 +231,16 @@ type File interface {
 	Reference() string
 }
 
+type Dir interface {
+	io.Closer
+	Root() *os.Root
+	Name() string
+	Reference() string
+}
+
 type FileAuthority interface {
 	Open(ctx context.Context, source string) (File, error)
+	OpenDir(ctx context.Context, source string) (Dir, error)
 }
 
 type Terminal struct {

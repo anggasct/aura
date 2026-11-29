@@ -61,6 +61,20 @@ func (f *openedFile) Reference() string { return f.reference }
 
 func (f *openedFile) Size() int64 { return f.size }
 
+type openedDir struct {
+	root      *os.Root
+	name      string
+	reference string
+}
+
+func (d *openedDir) Root() *os.Root { return d.root }
+
+func (d *openedDir) Name() string { return d.name }
+
+func (d *openedDir) Reference() string { return d.reference }
+
+func (d *openedDir) Close() error { return d.root.Close() }
+
 type surfaceFiles struct {
 	deps      *FileDeps
 	ownerOnly bool
@@ -144,15 +158,71 @@ func (f *surfaceFiles) artifact(ctx context.Context, id string) (File, error) {
 	return regularFile(file, &fileIdentity{name: meta.Filename, mediaType: storage.BaseMediaType(meta.MediaType), reference: artifactPrefix + id})
 }
 
+func (f *surfaceFiles) OpenDir(_ context.Context, source string) (Dir, error) {
+	switch {
+	case f.noFiles:
+		return nil, NewError(ErrorCodePolicyDenied, "this surface cannot open directories")
+	case strings.Contains(source, "://"):
+		return nil, NewError(ErrorCodeInputInvalid, "a URL is not a directory source")
+	case strings.HasPrefix(source, artifactPrefix):
+		return nil, NewError(ErrorCodeSourceUnavailable, "an attachment is not a directory")
+	case strings.HasPrefix(source, workspacePrefix):
+		return f.workspaceDir(strings.TrimPrefix(source, workspacePrefix))
+	case f.hostPaths:
+		return f.hostDir(source)
+	}
+	return f.workspaceDir(source)
+}
+
+func (f *surfaceFiles) hostDir(location string) (Dir, error) {
+	root, err := workspace.OpenHostDir(location)
+	switch {
+	case fault.HasCode(err, workspace.ErrorCodeSymlink):
+		return nil, wrapError(ErrorCodePolicyDenied, "the path is a symbolic link", err)
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, wrapError(ErrorCodeSourceUnavailable, "the directory does not exist", err)
+	case err != nil:
+		return nil, wrapError(ErrorCodeSourceUnavailable, "the directory cannot be opened", err)
+	}
+	absolute, err := filepath.Abs(location)
+	if err != nil {
+		_ = root.Close()
+		return nil, wrapError(ErrorCodeSourceUnavailable, "the directory cannot be opened", err)
+	}
+	return &openedDir{root: root, name: clampName(filepath.Base(absolute)), reference: absolute}, nil
+}
+
+func (f *surfaceFiles) workspaceDir(relative string) (Dir, error) {
+	if f.deps == nil || f.deps.Workspace == "" {
+		return nil, NewError(ErrorCodePolicyDenied, "operation: no workspace is configured for directory sources")
+	}
+	root, err := workspace.OpenDir(f.deps.Workspace, relative)
+	switch {
+	case fault.HasCode(err, workspace.ErrorCodeOutside):
+		return nil, wrapError(ErrorCodePolicyDenied, "the path is outside the workspace", err)
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, wrapError(ErrorCodeSourceUnavailable, "the directory does not exist", err)
+	case err != nil:
+		return nil, wrapError(ErrorCodeSourceUnavailable, "the directory cannot be opened", err)
+	}
+	clean := path.Clean(filepath.ToSlash(relative))
+	return &openedDir{root: root, name: clampName(path.Base(clean)), reference: workspacePrefix + clean}, nil
+}
+
+func clampName(name string) string {
+	runes := []rune(name)
+	if len(runes) > maxFileNameRunes {
+		return string(runes[:maxFileNameRunes])
+	}
+	return name
+}
+
 func regularFile(file *os.File, identity *fileIdentity) (File, error) {
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		_ = file.Close()
 		return nil, NewError(ErrorCodeSourceUnavailable, "the source is not a regular file")
 	}
-	runes := []rune(identity.name)
-	if len(runes) > maxFileNameRunes {
-		identity.name = string(runes[:maxFileNameRunes])
-	}
+	identity.name = clampName(identity.name)
 	return &openedFile{File: file, fileIdentity: *identity, size: info.Size()}, nil
 }

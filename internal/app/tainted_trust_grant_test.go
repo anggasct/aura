@@ -50,8 +50,8 @@ func TestTaintedTrustGrantAsksOneWarningCard(t *testing.T) {
 			}
 		})
 	}
-	if checked < 2 {
-		t.Fatalf("checked %d declared trust grants, want at least cron.add and kb.embed", checked)
+	if checked < 3 {
+		t.Fatalf("checked %d declared trust grants, want at least cron.add, kb.embed and skills.accept", checked)
 	}
 }
 
@@ -98,8 +98,12 @@ func TestTaintedTrustGrantIsRefusedUnattended(t *testing.T) {
 			req.Unattended = true
 			before := len(rig.Prompts())
 			got := rig.Execute(t.Context(), req)
-			if got.Class != toolbroker.ResultOwnerTurnRequired {
-				t.Errorf("unattended tainted %s = %+v, want %s", def.Operation, got, toolbroker.ResultOwnerTurnRequired)
+			want := toolbroker.ResultOwnerTurnRequired
+			if def.TaintedGrant == "" {
+				want = toolbroker.ResultUntrustedInputTrustGrant
+			}
+			if got.Class != want {
+				t.Errorf("unattended tainted %s = %+v, want %s", def.Operation, got, want)
 			}
 			if len(rig.Prompts()) != before {
 				t.Errorf("unattended tainted %s raised a card", def.Operation)
@@ -111,47 +115,21 @@ func TestTaintedTrustGrantIsRefusedUnattended(t *testing.T) {
 func TestTaintedPluginOrMCPApprovalIsRefused(t *testing.T) {
 	for _, opID := range []string{"plugin.approve", "mcp.trust.approve"} {
 		t.Run(opID, func(t *testing.T) {
-			group, _, _ := strings.Cut(opID, ".")
-			catalog := operation.Catalog{
-				Group: operation.Group{Name: group, Summary: "trust approvals"},
-				Descriptors: []operation.Descriptor{{
-					ID:           opID,
-					Summary:      "Approve external tool trust",
-					Exposure:     operation.ExposureAgent,
-					Risk:         operation.RiskTrustGrant,
-					Commit:       operation.CommitTransactional,
-					Preview:      true,
-					Confirmation: operation.ConfirmPreviewUntilApply,
-					Params:       []operation.Param{{Name: "id", Kind: operation.KindString, Required: true, MinLength: 1, MaxLength: 64}},
-					Output:       operation.Output{Kind: operation.OutputText},
-				}},
-			}
-			previewed := 0
-			rig := operationtest.NewRig(t, &operationtest.Options{
-				Catalogs: []operation.Catalog{catalog},
-				Bindings: func(*operationtest.Stubs) []operation.Binding {
-					return []operation.Binding{{
-						ID: opID,
-						Preview: func(context.Context, *operation.Call) (operation.Preview, error) {
-							previewed++
-							return operation.Preview{Lines: []string{"Approve: x"}, Digest: "d"}, nil
-						},
-						Handle: func(context.Context, *operation.Call) (operation.Result, error) {
-							return operation.Result{Data: json.RawMessage(`{"ok":true}`)}, nil
-						},
-					}}
-				},
-			})
-			req := operationtest.RequestFor(operation.ToolName(opID), json.RawMessage(`{"id":"srv"}`), "tainted-"+opID)
+			rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
+			before := operationtest.Snapshot(t, rig.DB)
+			toolName := operation.ToolName(opID)
+			req := rig.request(toolName, rig.sampleInput(t, toolName))
 			req.Tainted = true
 			req.TrustGrantOrdinal = 1
+			req.TaintSource = "a web_fetch result from evil.example"
 			got := rig.Execute(t.Context(), req)
 			if got.Class != toolbroker.ResultUntrustedInputTrustGrant {
 				t.Fatalf("tainted %s = %+v, want %s", opID, got, toolbroker.ResultUntrustedInputTrustGrant)
 			}
-			if previewed != 0 || len(rig.Prompts()) != 0 {
-				t.Errorf("tainted %s previewed=%d prompts=%d, want 0", opID, previewed, len(rig.Prompts()))
+			if rig.handlers.handled(opID) != 0 {
+				t.Errorf("tainted %s ran its handler %d times, want 0", opID, rig.handlers.handled(opID))
 			}
+			rig.requireNothingHappened(t, before)
 		})
 	}
 }

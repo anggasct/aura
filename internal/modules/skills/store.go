@@ -104,9 +104,9 @@ func (s *SQLiteStore) Get(ctx context.Context, id string) (Record, error) {
 	var record Record
 	var reviewed, created, updated sql.NullString
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-SELECT id, canonical_name, origin_json, content_digest, state, validation_json, requested_capabilities_json, granted_capabilities_json, reviewed_at, created_at, updated_at
+SELECT id, canonical_name, origin_json, content_digest, state, validation_json, requested_capabilities_json, granted_capabilities_json, reviewed_at, created_at, updated_at, COALESCE(accepted_taint_source, '')
 FROM skill_package WHERE id = ?
-`, id).Scan(&record.ID, &record.Name, &record.Origin, &record.Digest, &record.State, &record.Validation, &record.Requested, &record.Granted, &reviewed, &created, &updated)
+`, id).Scan(&record.ID, &record.Name, &record.Origin, &record.Digest, &record.State, &record.Validation, &record.Requested, &record.Granted, &reviewed, &created, &updated, &record.AcceptedTaintSource)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Record{}, Errorf(ErrorCodeSkillNotFound, "skill is not registered")
 	}
@@ -139,7 +139,7 @@ func (s *SQLiteStore) ListByState(ctx context.Context, state string, limit int) 
 		limit = maxSkillListLimit
 	}
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
-SELECT id, canonical_name, origin_json, content_digest, state, validation_json, requested_capabilities_json, granted_capabilities_json, reviewed_at, created_at, updated_at
+SELECT id, canonical_name, origin_json, content_digest, state, validation_json, requested_capabilities_json, granted_capabilities_json, reviewed_at, created_at, updated_at, COALESCE(accepted_taint_source, '')
 FROM skill_package WHERE state = ? ORDER BY updated_at DESC, id ASC LIMIT ?
 `, state, limit)
 	if err != nil {
@@ -166,7 +166,7 @@ func (s *SQLiteStore) ListAll(ctx context.Context, limit int) ([]Record, error) 
 		limit = maxSkillListLimit
 	}
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
-SELECT id, canonical_name, origin_json, content_digest, state, validation_json, requested_capabilities_json, granted_capabilities_json, reviewed_at, created_at, updated_at
+SELECT id, canonical_name, origin_json, content_digest, state, validation_json, requested_capabilities_json, granted_capabilities_json, reviewed_at, created_at, updated_at, COALESCE(accepted_taint_source, '')
 FROM skill_package ORDER BY updated_at DESC, id ASC LIMIT ?
 `, limit)
 	if err != nil {
@@ -181,7 +181,7 @@ func scanSkillRecords(rows *sql.Rows, limit int) ([]Record, error) {
 	for rows.Next() {
 		var record Record
 		var reviewed, created, updated sql.NullString
-		if err := rows.Scan(&record.ID, &record.Name, &record.Origin, &record.Digest, &record.State, &record.Validation, &record.Requested, &record.Granted, &reviewed, &created, &updated); err != nil {
+		if err := rows.Scan(&record.ID, &record.Name, &record.Origin, &record.Digest, &record.State, &record.Validation, &record.Requested, &record.Granted, &reviewed, &created, &updated, &record.AcceptedTaintSource); err != nil {
 			return nil, fmt.Errorf("list skills: %w", sqlite.Classify(err))
 		}
 		if err := bindSkillTimes(&record, reviewed, created, updated); err != nil {
@@ -218,7 +218,7 @@ func bindSkillTimes(record *Record, reviewed, created, updated sql.NullString) e
 	return nil
 }
 
-func (s *SQLiteStore) AcceptSkill(ctx context.Context, id, digest, granted string) error {
+func (s *SQLiteStore) AcceptSkill(ctx context.Context, id, digest, granted, taintSource string) error {
 	if s == nil || s.db == nil {
 		return fault.New(ErrorCodeInvalidArgument, "database must not be nil")
 	}
@@ -234,9 +234,9 @@ func (s *SQLiteStore) AcceptSkill(ctx context.Context, id, digest, granted strin
 	now := sqlite.FormatTime(time.Now().UTC())
 	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 UPDATE skill_package
-SET state = ?, granted_capabilities_json = ?, reviewed_at = ?, updated_at = ?
+SET state = ?, granted_capabilities_json = ?, reviewed_at = ?, updated_at = ?, accepted_taint_source = NULLIF(?, '')
 WHERE id = ? AND state = ? AND content_digest = ?
-`, StateActive, granted, now, now, id, StateQuarantined, digest)
+`, StateActive, granted, now, now, taintSource, id, StateQuarantined, digest)
 	if err != nil {
 		return fmt.Errorf("accept skill: %w", sqlite.Classify(err))
 	}

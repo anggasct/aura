@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -33,7 +34,7 @@ type invocation struct {
 	misused   atomic.Bool
 	paths     map[string]string
 	filesMu   sync.Mutex
-	opened    []File
+	opened    []io.Closer
 }
 
 type runInfo struct {

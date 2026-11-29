@@ -23,6 +23,18 @@ CREATE TABLE skill_package (
 CREATE INDEX skill_state_name_idx ON skill_package(state, canonical_name, id);
 `
 
+const acceptedTaintStepVersion = 39
+
+const acceptedTaintStepSQL = `
+ALTER TABLE skill_package ADD COLUMN accepted_taint_source TEXT;
+`
+
 func Schema() sqlite.SchemaOwner {
-	return sqlite.StaticSchema{Name: "skills", SQL: schemaSQL}
+	return sqlite.StaticSchema{
+		Name: "skills",
+		SQL:  schemaSQL,
+		Steps: []sqlite.Step{
+			{Version: acceptedTaintStepVersion, SQL: acceptedTaintStepSQL},
+		},
+	}
 }

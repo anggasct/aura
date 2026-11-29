@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 const (
@@ -20,6 +22,7 @@ const (
 	rootGroup           = "aura"
 	flagJSON            = "json"
 	flagApply           = "apply"
+	maxSecretInputBytes = 64 << 10
 )
 
 type Invoker interface {
@@ -184,6 +187,8 @@ func (l *leafCommand) declare(command *cobra.Command, flag *Flag) {
 		summary += " (default " + string(flag.Default) + ")"
 	}
 	switch {
+	case flag.Secret:
+		command.Flags().String(flag.Name+"-file", "", "file containing "+summary)
 	case flag.Kind == KindBoolean:
 		command.Flags().Bool(flag.Name, false, summary)
 	case flag.Repeated:
@@ -261,6 +266,21 @@ func (l *leafCommand) input(cmd *cobra.Command, args []string) ([]byte, error) {
 }
 
 func (l *leafCommand) setFlag(cmd *cobra.Command, flag *Flag, in *Input) error {
+	if flag.Secret {
+		name := flag.Name + "-file"
+		if !cmd.Flags().Changed(name) {
+			return nil
+		}
+		location, err := cmd.Flags().GetString(name)
+		if err != nil {
+			return err
+		}
+		value, err := readSecretFile(location)
+		if err != nil {
+			return err
+		}
+		return in.Set(flag.Param, value)
+	}
 	if !cmd.Flags().Changed(flag.Name) {
 		return nil
 	}
@@ -286,6 +306,29 @@ func (l *leafCommand) setFlag(cmd *cobra.Command, flag *Flag, in *Input) error {
 		return err
 	}
 	return in.Set(flag.Param, value)
+}
+
+func readSecretFile(location string) (string, error) {
+	file, err := workspace.OpenHost(location)
+	if err != nil {
+		if fault.HasCode(err, workspace.ErrorCodeSymlink) {
+			return "", wrapError(ErrorCodePolicyDenied, "the secret file is a symbolic link", err)
+		}
+		return "", wrapError(ErrorCodeInputInvalid, "the secret file cannot be opened", err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return "", NewError(ErrorCodeInputInvalid, "the secret source is not a regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxSecretInputBytes+1))
+	if err != nil {
+		return "", wrapError(ErrorCodeInputInvalid, "the secret file cannot be read", err)
+	}
+	if len(data) > maxSecretInputBytes {
+		return "", NewError(ErrorCodeInputInvalid, "the secret file is too large")
+	}
+	return strings.TrimRight(string(data), "\r\n"), nil
 }
 
 func usageOr(err error) error {

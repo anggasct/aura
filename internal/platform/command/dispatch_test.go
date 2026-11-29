@@ -21,9 +21,7 @@ type spyPorts struct {
 	switchErr  error
 	createErr  error
 	skillErr   error
-	draftErr   error
 	switchedTo string
-	draftDesc  string
 }
 
 func (s *spyPorts) EventCount(context.Context, string) (int, error) {
@@ -69,15 +67,6 @@ func (s *spyPorts) Activate(_ context.Context, name string) (SkillPin, error) {
 		return SkillPin{}, s.skillErr
 	}
 	return SkillPin{SkillID: "local/" + name + "@0123456789ab", Digest: "0123456789abcdef", InvocationID: "inv_1", PolicyVersion: "1"}, nil
-}
-
-func (s *spyPorts) StageDraft(_ context.Context, name, description string) (Draft, error) {
-	s.calls = append(s.calls, "StageDraft")
-	s.draftDesc = description
-	if s.draftErr != nil {
-		return Draft{}, s.draftErr
-	}
-	return Draft{ID: "local/" + name + "@0123456789ab", Digest: "0123456789abcdef"}, nil
 }
 
 type observed struct {
@@ -138,14 +127,13 @@ func TestNewDispatcherRequiresRegistryAndSessions(t *testing.T) {
 
 func TestAuthorizationMatrix(t *testing.T) {
 	invocations := map[string]string{
-		"help":         "/help",
-		"status":       "/status",
-		"session":      "/session sess_k~x",
-		"new":          "/new",
-		"cancel":       "/cancel",
-		"skill":        "/skill pdf now",
-		"skill-create": "/skill-create n A skill.",
-		"forgetme":     "/forgetme",
+		"help":     "/help",
+		"status":   "/status",
+		"session":  "/session sess_k~x",
+		"new":      "/new",
+		"cancel":   "/cancel",
+		"skill":    "/skill pdf now",
+		"forgetme": "/forgetme",
 	}
 	for _, class := range []principal.Class{principal.ClassOwner, principal.ClassTrusted, principal.ClassPublic} {
 		for _, def := range Catalog() {
@@ -240,7 +228,6 @@ func TestStrictArity(t *testing.T) {
 		{"/cancel all", "usage: /cancel", "Usage: /cancel"},
 		{"/session a b", "usage: /session [id]", "Usage: /session [id]"},
 		{"/skill", "usage: /skill <name> [request…]", "Usage: /skill <name> [request…]"},
-		{"/skill-create", "usage: /skill-create <name> <description…>", "Usage: /skill-create <name> <description…>"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.text, func(t *testing.T) {
@@ -261,25 +248,13 @@ func TestStrictArity(t *testing.T) {
 	}
 }
 
-func TestSkillCreatePromptsOnlyInInteractiveBindings(t *testing.T) {
-	ports := &spyPorts{}
-	d := newTestDispatcher(t, ports, nil)
-	got := run(t, d, caller(ChannelTerminal, principal.ClassOwner), "/skill-create n")
-	if got.Pending == nil || got.Pending.Name != "skill-create" || !slices.Equal(got.Pending.Args, []string{"n"}) || got.Lines[0] != "describe the skill in one line:" {
-		t.Fatalf("terminal = %+v", got)
+func TestSkillCreateIsGoneFromBuiltInCatalog(t *testing.T) {
+	d := newTestDispatcher(t, &spyPorts{}, nil)
+	if got := run(t, d, caller(ChannelTerminal, principal.ClassOwner), "/skill-create n"); got.Code != ErrorCodeUnknown {
+		t.Errorf("terminal /skill-create = %+v, want %s", got, ErrorCodeUnknown)
 	}
-	resumed := *got.Pending
-	resumed.Args = append(resumed.Args, "A prompted  description.")
-	done := d.Execute(t.Context(), caller(ChannelTerminal, principal.ClassOwner), &resumed)
-	if done.Code != ErrorCodeOK || ports.draftDesc != "A prompted  description." {
-		t.Fatalf("resumed = %+v desc %q", done, ports.draftDesc)
-	}
-	want := []string{"draft local/n@0123456789ab", "digest 0123456789abcdef", "review with: aura skills review local/n@0123456789ab"}
-	if !slices.Equal(done.Lines, want) {
-		t.Errorf("lines = %q", done.Lines)
-	}
-	if got := run(t, d, caller("discord", principal.ClassOwner), "/skill-create n"); got.Code != ErrorCodeUsage || got.Pending != nil {
-		t.Errorf("messenger = %+v, want usage", got)
+	if got := run(t, d, caller("discord", principal.ClassOwner), "/skill-create n"); got.Code != ErrorCodeUnknown {
+		t.Errorf("messenger /skill-create = %+v, want %s", got, ErrorCodeUnknown)
 	}
 }
 
@@ -344,7 +319,6 @@ func TestErrorRenderingPerStyle(t *testing.T) {
 		switchErr: Errorf(ErrorCodeNotSwitchable, "not owned by local-owner"),
 		createErr: errors.New("create: disk full at /var/lib/aura"),
 		skillErr:  errors.New("skill_unavailable: skill is not available"),
-		draftErr:  errors.New("invalid name"),
 		eventsErr: errors.New("database is locked"),
 	}
 	d := newTestDispatcher(t, ports, nil)
@@ -358,7 +332,6 @@ func TestErrorRenderingPerStyle(t *testing.T) {
 		{"/new", ErrorCodeFailed, "aura: /new: create: disk full at /var/lib/aura", "/new failed; check aura status."},
 		{"/status", ErrorCodeFailed, "aura: /status: database is locked", "/status failed; check aura status."},
 		{"/skill pdf", ErrorCodeSkillUnavailable, "aura: skill pdf: skill_unavailable: skill is not available", "Skill pdf is not available."},
-		{"/skill-create n A b", ErrorCodeFailed, "aura: /skill-create: invalid name", "/skill-create failed; check aura status."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.text, func(t *testing.T) {
@@ -389,9 +362,6 @@ func TestMissingOptionalPorts(t *testing.T) {
 	}
 	if got := run(t, d, owner, "/skill pdf"); got.Code != ErrorCodeSkillUnavailable {
 		t.Errorf("/skill = %+v", got)
-	}
-	if got := run(t, d, owner, "/skill-create n A b"); got.Code != ErrorCodeFailed {
-		t.Errorf("/skill-create = %+v", got)
 	}
 }
 

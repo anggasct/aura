@@ -2084,17 +2084,6 @@ func (s *deferredCommandSkills) Activate(ctx context.Context, name string) (comm
 	return (*sk).Activate(ctx, name)
 }
 
-func (s *deferredCommandSkills) StageDraft(ctx context.Context, name, body string) (command.Draft, error) {
-	var sk *command.Skills
-	if s != nil {
-		sk = s.skills.Load()
-	}
-	if sk == nil {
-		return command.Draft{}, errCommandSkillsUnavailable
-	}
-	return (*sk).StageDraft(ctx, name, body)
-}
-
 type sequenceReader interface {
 	LastSequence(ctx context.Context, sessionID string) (uint64, error)
 }
@@ -2799,6 +2788,7 @@ func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, b
 		Capabilities: capabilities,
 		Validator:    mcp.MakeValidator,
 		TaintTracker: tracker,
+		Audit:        &pluginAuditAdapter{db: db},
 		Logger:       logger,
 	})
 }

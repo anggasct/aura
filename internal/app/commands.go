@@ -113,9 +113,6 @@ func MountCommands(root *cobra.Command, gf *GlobalFlags) {
 	root.AddCommand(model.Commands(modelOpener(gf))...)
 	root.AddCommand(shellexec.Commands(NewUsageError)...)
 	root.AddCommand(gitsync.Commands(syncOpener(gf))...)
-	root.AddCommand(plugin.Commands(pluginOpener(gf))...)
-	root.AddCommand(mcp.Commands(mcpOpener(gf))...)
-	root.AddCommand(skills.Commands(skillsOpener(gf))...)
 	root.AddCommand(workflow.Commands(workflowOpener(gf))...)
 	root.AddCommand(codeexec.Commands(interpreterOpener(gf))...)
 	mountOperationCommands(root, gf)
@@ -376,48 +373,6 @@ func configuredMCPServers(cfg *appconfig.Config) []mcp.ServerConfig {
 	return cfg.MCP.Servers
 }
 
-func mcpOpener(gf *GlobalFlags) mcp.Opener {
-	return func(cmd *cobra.Command, fn func(ctx context.Context, servers []mcp.ServerConfig, registry *mcp.FileTrustRegistry) error) error {
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		trustPath, err := mcpTrustRegistryPath(result.Config)
-		if err != nil {
-			return err
-		}
-		registry, err := mcp.NewFileTrustRegistry(trustPath)
-		if err != nil {
-			return err
-		}
-		return fn(cmd.Context(), configuredMCPServers(result.Config), registry)
-	}
-}
-
-func skillsOpener(gf *GlobalFlags) skills.Opener {
-	return func(cmd *cobra.Command, fn func(ctx context.Context, engine *skills.Engine, defaultRoot string) error) error {
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		return withApp(cmd, &commandInput{result: &result, parts: []Part{PartSkills}}, func(ctx context.Context, app *App) error {
-			return fn(ctx, app.skillsEngine, app.skillsRoot)
-		})
-	}
-}
-
-func pluginOpener(gf *GlobalFlags) plugin.Opener {
-	return func(cmd *cobra.Command, fn func(ctx context.Context, service *plugin.Service, audit plugin.AuditRecorder) error) error {
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		return withApp(cmd, &commandInput{result: &result, parts: []Part{PartPlugins}}, func(ctx context.Context, app *App) error {
-			return fn(ctx, app.plugins, &pluginAuditAdapter{db: app.db})
-		})
-	}
-}
-
 func syncOpener(gf *GlobalFlags) gitsync.Opener {
 	return func(cmd *cobra.Command, fn func(ctx context.Context, env gitsync.CommandEnv) error) error {
 		result, err := appconfig.Load(gf.ConfigPath)
@@ -445,8 +400,11 @@ func operationCatalogs() []operation.Catalog {
 		handoff.Catalog(),
 		schedule.Catalog(),
 		knowledge.Catalog(),
+		mcp.Catalog(),
 		memory.Catalog(),
+		plugin.Catalog(),
 		profile.Catalog(),
+		skills.Catalog(),
 		workspaceops.Catalog(),
 	}
 }
@@ -459,6 +417,8 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Memory.Enabled
 	case profile.GroupName:
 		return cfg.Profile != nil && cfg.Profile.Enabled
+	case skills.GroupName:
+		return cfg.Skills != nil && cfg.Skills.Enabled
 	}
 	return true
 }
@@ -670,6 +630,41 @@ func (a *App) commandOperations() (*operation.Registry, error) {
 			return nil, err
 		}
 	}
+	mcpTrustPath, err := mcpTrustRegistryPath(cfg)
+	if err != nil {
+		return nil, err
+	}
+	mcpRegistry, err := mcp.NewFileTrustRegistry(mcpTrustPath)
+	if err != nil {
+		return nil, err
+	}
+	mcpOperations, err := mcp.NewOperations(&mcp.OperationDeps{
+		Servers:  configuredMCPServers(cfg),
+		Registry: mcpRegistry,
+	})
+	if err != nil {
+		return nil, err
+	}
+	pluginOperations := plugin.UnavailableOperations()
+	if a.plugins != nil {
+		pluginOperations, err = plugin.NewOperations(&plugin.OperationDeps{
+			Service: a.plugins,
+			Audit:   &pluginAuditAdapter{db: a.db},
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	skillsOperations := skills.UnavailableOperations()
+	if a.skillsEngine != nil {
+		skillsOperations, err = skills.NewOperations(&skills.OperationDeps{
+			Engine:      a.skillsEngine,
+			DefaultRoot: a.skillsRoot,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(a.db))
 	bindings := slices.Concat(
 		broadcastOperations.Bindings(),
@@ -677,8 +672,11 @@ func (a *App) commandOperations() (*operation.Registry, error) {
 		handoffOperations.Bindings(),
 		operations.Bindings(),
 		knowledgeOperations.Bindings(),
+		mcpOperations.Bindings(),
 		memoryOperations.Bindings(),
+		pluginOperations.Bindings(),
 		profileOperations.Bindings(),
+		skillsOperations.Bindings(),
 		workspaceOperations.Bindings(),
 	)
 	return operation.NewRegistry(operationCatalogs(), bindings, &operation.Deps{

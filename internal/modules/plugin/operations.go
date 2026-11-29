@@ -1,0 +1,615 @@
+package plugin
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/anggasct/aura/internal/modules/plugin/auth"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
+)
+
+const (
+	AuditActionApprove = "plugin_approve"
+	AuditActionDisable = "plugin_disable"
+	AuditActionRemove  = "plugin_remove"
+	AuditActionLogin   = "plugin_login"
+	AuditActionLogout  = "plugin_logout"
+
+	restartNotice = "takes effect at the next server start"
+)
+
+type AuditRecorder interface {
+	Record(ctx context.Context, action, pluginID, version string) error
+}
+
+type OperationDeps struct {
+	Service *Service
+	Audit   AuditRecorder
+}
+
+type Operations struct {
+	service *Service
+	audit   AuditRecorder
+}
+
+func NewOperations(deps *OperationDeps) (*Operations, error) {
+	if deps == nil || deps.Service == nil {
+		return nil, Errorf(ErrInvalidArgument, "plugin operation deps need a service")
+	}
+	return &Operations{service: deps.Service, audit: deps.Audit}, nil
+}
+
+func UnavailableOperations() *Operations {
+	return &Operations{}
+}
+
+func (o *Operations) Bindings() []operation.Binding {
+	return []operation.Binding{
+		{ID: operationApprove, Handle: o.approve, Preview: o.previewApprove},
+		{ID: operationDisable, Handle: o.disable},
+		{ID: operationInstall, Handle: o.install},
+		{ID: operationList, Handle: o.list},
+		{ID: operationLogin, Handle: o.login},
+		{ID: operationLogout, Handle: o.logout},
+		{ID: operationRemove, Handle: o.remove, Preview: o.previewRemove},
+		{ID: operationReview, Handle: o.review},
+	}
+}
+
+func moduleFailure(err error) error {
+	if _, ok := fault.CodeOf[auth.ErrorCode](err); ok {
+		return operation.ModuleFailure[auth.ErrorCode](err)
+	}
+	return operation.ModuleFailure[ErrorCode](err)
+}
+
+func notPerformedFailure(err error) error {
+	if code, ok := fault.CodeOf[operation.ErrorCode](err); ok {
+		return operation.NotPerformed(code, err)
+	}
+	if code, ok := fault.CodeOf[auth.ErrorCode](err); ok {
+		return operation.NotPerformed(code, operation.RenderedOnce[auth.ErrorCode](err))
+	}
+	if code, ok := fault.CodeOf[ErrorCode](err); ok {
+		return operation.NotPerformed(code, operation.RenderedOnce[ErrorCode](err))
+	}
+	return operation.NotPerformed(ErrInvalidArgument, operation.RenderedOnce[ErrorCode](err))
+}
+
+func (o *Operations) requireService() error {
+	if o == nil || o.service == nil {
+		return Errorf(ErrStorage, "plugins are not available")
+	}
+	return nil
+}
+
+func recordAudit(ctx context.Context, audit AuditRecorder, action, pluginID, version string) error {
+	if audit == nil {
+		return nil
+	}
+	return audit.Record(ctx, action, pluginID, version)
+}
+
+func dashIfEmpty(value string) string {
+	if value == "" {
+		return "-"
+	}
+	return value
+}
+
+func diffLines(diff *Diff) []string {
+	var lines []string
+	add := func(label string, changes []Change) {
+		for i := range changes {
+			line := fmt.Sprintf("  %s %s %s: %s", label, changes[i].Surface, changes[i].Value, changes[i].Kind)
+			if changes[i].Detail != "" {
+				line += " (" + changes[i].Detail + ")"
+			}
+			lines = append(lines, line)
+		}
+	}
+	add("restart", diff.Restart)
+	add("widened", diff.Widened)
+	add("removed", diff.Removed)
+	return lines
+}
+
+func FormatReview(review *Review) []string {
+	return reviewLines(review)
+}
+
+func reviewLines(review *Review) []string {
+	lines := []string{
+		fmt.Sprintf("Plugin: %s (%s)", review.ID, review.Name),
+		"State: " + review.State,
+		fmt.Sprintf("Version: %s (approved: %s)", review.Version, dashIfEmpty(review.ApprovedVersion)),
+		"Digest: " + review.Digest,
+		"Description: " + review.Description,
+		fmt.Sprintf("Backend: %s %s", review.Backend.Kind, backendTarget(&review.Backend)),
+		"Auth: " + authSummary(&review.Auth),
+		"Capabilities: " + dashIfEmpty(strings.Join(review.Capabilities, ", ")),
+		"Egress: " + dashIfEmpty(strings.Join(review.Egress, ", ")),
+	}
+	if len(review.Secrets) == 0 {
+		lines = append(lines, "Secrets: -")
+	} else {
+		lines = append(lines, "Secrets:")
+		for i := range review.Secrets {
+			lines = append(lines, fmt.Sprintf("  %s -> %s", review.Secrets[i].Name, review.Secrets[i].Ref))
+		}
+	}
+	if len(review.Tools) == 0 {
+		lines = append(lines, "Tools: -")
+	} else {
+		lines = append(lines, "Tools:")
+		for i := range review.Tools {
+			lines = append(lines, fmt.Sprintf("  %s [%s]: %s", review.Tools[i].ID, review.Tools[i].Tier, review.Tools[i].Description))
+			if len(review.Tools[i].Display) > 0 {
+				lines = append(lines, "    approval shows, in order: "+strings.Join(review.Tools[i].Display, ", "))
+			}
+		}
+	}
+	if review.Diff != nil {
+		if review.Diff.Empty() {
+			lines = append(lines, "Changes since approval: none")
+		} else {
+			lines = append(lines, "Changes since approval:")
+			lines = append(lines, diffLines(review.Diff)...)
+		}
+	}
+	return lines
+}
+
+func backendTarget(backend *BackendSummary) string {
+	if backend.URL != "" {
+		return backend.URL
+	}
+	return strings.TrimSpace(backend.Command + " " + strings.Join(backend.Args, " "))
+}
+
+func authSummary(spec *Auth) string {
+	switch spec.Kind {
+	case "", AuthNone:
+		return "none"
+	case AuthOAuth2:
+		return fmt.Sprintf("oauth2 (authorize %s, token %s, scopes %s, redirect %s, client id secret %s, client secret secret %s%s%s)",
+			spec.AuthorizeURL, spec.TokenURL, strings.Join(sortedStrings(spec.Scopes), " "), spec.RedirectURI,
+			spec.ClientIDSecret, dashIfEmpty(spec.ClientSecretSecret), oauthExtrasSummary(spec), authHostsSummary(spec.Hosts))
+	default:
+		return fmt.Sprintf("%s (secret %s%s)", spec.Kind, spec.Secret, authHostsSummary(spec.Hosts))
+	}
+}
+
+func oauthExtrasSummary(spec *Auth) string {
+	var extras string
+	if len(spec.AuthorizeParams) > 0 {
+		keys := slices.Sorted(maps.Keys(spec.AuthorizeParams))
+		pairs := make([]string, 0, len(keys))
+		for _, key := range keys {
+			pairs = append(pairs, key+"="+spec.AuthorizeParams[key])
+		}
+		extras += ", authorize params " + strings.Join(pairs, " ")
+	}
+	if spec.Issuer != "" {
+		extras += ", issuer " + spec.Issuer
+	}
+	if spec.AccessOnly {
+		extras += ", access only (no refresh token required)"
+	}
+	return extras
+}
+
+func authHostsSummary(hosts []string) string {
+	if len(hosts) == 0 {
+		return ""
+	}
+	return ", credential sent to " + strings.Join(sortedStrings(hosts), ", ")
+}
+
+func sortedStrings(values []string) []string {
+	out := slices.Clone(values)
+	slices.Sort(out)
+	return out
+}
+
+func approvePreviewDigest(id, version, digest string) string {
+	h := sha256.New()
+	for _, part := range []string{id, version, digest} {
+		_, _ = fmt.Fprintf(h, "%d:%s\x00", len(part), part)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (o *Operations) list(ctx context.Context, _ *operation.Call) (operation.Result, error) {
+	if err := o.requireService(); err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	summaries, err := o.service.List(ctx)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	rows := make([]map[string]any, 0, len(summaries))
+	for i := range summaries {
+		rows = append(rows, map[string]any{
+			"id":               summaries[i].ID,
+			"name":             summaries[i].Name,
+			"state":            summaries[i].State,
+			"version":          summaries[i].Version,
+			"approved_version": summaries[i].ApprovedVersion,
+			"digest_prefix":    summaries[i].DigestPrefix,
+		})
+	}
+	return operation.JSONResult(map[string]any{"rows": rows})
+}
+
+func (o *Operations) install(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := o.requireService(); err != nil {
+		return operation.Result{}, notPerformedFailure(err)
+	}
+	dir, err := call.Dir(ctx, "path")
+	if err != nil {
+		return operation.Result{}, notPerformedFailure(err)
+	}
+	result, performed, err := o.service.installRootWithOutcome(ctx, dir.Root())
+	if err != nil {
+		if !performed {
+			return operation.Result{}, notPerformedFailure(err)
+		}
+		return operation.Result{}, moduleFailure(err)
+	}
+	changes := make([]string, 0, len(result.Diff.Restart)+len(result.Diff.Widened)+len(result.Diff.Removed))
+	for _, line := range diffLines(&result.Diff) {
+		changes = append(changes, strings.TrimSpace(line))
+	}
+	next := "review it with: aura plugin review " + result.ID
+	if result.Unchanged {
+		next = "already installed; no change"
+	} else if result.Accepted {
+		next = "the update only removed surface and was accepted; " + restartNotice
+	}
+	return operation.JSONResult(map[string]any{
+		"id":        result.ID,
+		"version":   result.Version,
+		"digest":    result.Digest,
+		"state":     result.State,
+		"unchanged": result.Unchanged,
+		"accepted":  result.Accepted,
+		"changes":   changes,
+		"next":      next,
+	})
+}
+
+func (o *Operations) review(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := o.requireService(); err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	rev, err := o.service.Review(ctx, in.ID)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	secrets := make([]string, 0, len(rev.Secrets))
+	for i := range rev.Secrets {
+		secrets = append(secrets, fmt.Sprintf("%s -> %s", rev.Secrets[i].Name, rev.Secrets[i].Ref))
+	}
+	toolSummaries := make([]string, 0, len(rev.Tools))
+	for i := range rev.Tools {
+		entry := fmt.Sprintf("%s [%s]: %s", rev.Tools[i].ID, rev.Tools[i].Tier, rev.Tools[i].Description)
+		if len(rev.Tools[i].Display) > 0 {
+			entry += " (approval shows: " + strings.Join(rev.Tools[i].Display, ", ") + ")"
+		}
+		toolSummaries = append(toolSummaries, entry)
+	}
+	changes := []string{}
+	if rev.Diff != nil {
+		for _, line := range diffLines(rev.Diff) {
+			changes = append(changes, strings.TrimSpace(line))
+		}
+	}
+	return operation.JSONResult(map[string]any{
+		"id":               rev.ID,
+		"name":             rev.Name,
+		"state":            rev.State,
+		"version":          rev.Version,
+		"approved_version": rev.ApprovedVersion,
+		"digest":           rev.Digest,
+		"description":      rev.Description,
+		"backend":          strings.TrimSpace(rev.Backend.Kind + " " + backendTarget(&rev.Backend)),
+		"auth":             authSummary(&rev.Auth),
+		"capabilities":     nonNilStrings(rev.Capabilities),
+		"egress":           nonNilStrings(rev.Egress),
+		"secrets":          secrets,
+		"tools":            toolSummaries,
+		"changes":          changes,
+	})
+}
+
+func (o *Operations) previewApprove(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	if err := o.requireService(); err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	var in struct {
+		ID     string `json:"id"`
+		Digest string `json:"digest"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Preview{}, err
+	}
+	if !validDigestPrefix(in.Digest) {
+		return operation.Preview{}, moduleFailure(Errorf(ErrInvalidArgument, "the digest must be at least %d lowercase hex characters", MinDigestPrefix))
+	}
+	rev, err := o.service.Review(ctx, in.ID)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	if !strings.HasPrefix(rev.Digest, in.Digest) {
+		return operation.Preview{}, moduleFailure(Errorf(ErrDigestMismatch, "the digest does not match the installed version"))
+	}
+	secretList := make([]string, 0, len(rev.Secrets))
+	for i := range rev.Secrets {
+		secretList = append(secretList, rev.Secrets[i].Name+" -> "+rev.Secrets[i].Ref)
+	}
+	toolList := make([]string, 0, len(rev.Tools))
+	for i := range rev.Tools {
+		toolList = append(toolList, rev.Tools[i].ID+" ["+rev.Tools[i].Tier+"]")
+	}
+	lines := []string{
+		fmt.Sprintf("approve plugin: %s %s (%s)", rev.ID, rev.Version, rev.Name),
+		"digest: " + rev.Digest,
+		fmt.Sprintf("backend: %s %s", rev.Backend.Kind, backendTarget(&rev.Backend)),
+		"auth: " + authSummary(&rev.Auth),
+		"network egress: " + dashIfEmpty(strings.Join(rev.Egress, ", ")),
+		"capabilities: " + dashIfEmpty(strings.Join(rev.Capabilities, ", ")),
+		"secrets: " + dashIfEmpty(strings.Join(secretList, ", ")),
+		"tools: " + dashIfEmpty(strings.Join(toolList, ", ")),
+	}
+	return operation.Preview{
+		Lines:  lines,
+		Digest: approvePreviewDigest(rev.ID, rev.Version, rev.Digest),
+	}, nil
+}
+
+func (o *Operations) approve(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := o.requireService(); err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	var in struct {
+		ID     string `json:"id"`
+		Digest string `json:"digest"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	unlock, err := o.service.acquireLock(ctx)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	defer unlock()
+	prepared, err := o.service.prepareApprove(ctx, in.ID, in.Digest)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	if call.PreviewDigest != "" {
+		current := approvePreviewDigest(prepared.result.ID, prepared.result.Version, prepared.result.Digest)
+		if current != call.PreviewDigest {
+			return operation.Result{}, operation.NotPerformed(
+				operation.ErrorCodePreviewStale,
+				operation.NewError(operation.ErrorCodePreviewStale, "the plugin changed since the preview"),
+			)
+		}
+	}
+	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
+		if err := o.service.commitApprove(ctx, &prepared.approval); err != nil {
+			return operation.Result{}, err
+		}
+		if err := recordAudit(ctx, o.audit, AuditActionApprove, prepared.result.ID, prepared.result.Version); err != nil {
+			return operation.Result{}, err
+		}
+		return operation.JSONResult(map[string]any{
+			"id":      prepared.result.ID,
+			"version": prepared.result.Version,
+			"digest":  prepared.result.Digest,
+			"state":   StateActive,
+			"tools":   nonNilStrings(prepared.result.Tools),
+			"notice":  restartNotice,
+		})
+	})
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	return committed, nil
+}
+
+func (o *Operations) disable(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := o.requireService(); err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	unlock, err := o.service.acquireLock(ctx)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	defer unlock()
+	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
+		if err := o.service.commitDisable(ctx, in.ID); err != nil {
+			return operation.Result{}, err
+		}
+		if err := recordAudit(ctx, o.audit, AuditActionDisable, in.ID, ""); err != nil {
+			return operation.Result{}, err
+		}
+		return operation.JSONResult(map[string]any{
+			"id":     in.ID,
+			"state":  StateDisabled,
+			"notice": restartNotice,
+		})
+	})
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	return committed, nil
+}
+
+func (o *Operations) previewRemove(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	if err := o.requireService(); err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Preview{}, err
+	}
+	plan, err := o.service.PreviewRemove(ctx, in.ID)
+	if err != nil {
+		if isNotFound(err) && call.Caller.Surface == operation.SurfaceAgent {
+			return operation.Preview{
+				Empty: true,
+				Lines: []string{"nothing to remove: plugin " + in.ID + " is not installed"},
+			}, nil
+		}
+		return operation.Preview{}, moduleFailure(err)
+	}
+	digest := RemovePreviewDigest(plan.ID, plan.State, plan.Version, plan.Digest, plan.InstalledAt)
+	lines := []string{
+		fmt.Sprintf("remove plugin: %s (state %s, version %s)", plan.ID, plan.State, plan.Version),
+		"approved version: " + dashIfEmpty(plan.ApprovedVersion),
+		"digest: " + dashIfEmpty(plan.Digest),
+		"deletes the plugin registry rows, its bundle directory, and its stored secrets",
+		"cannot be undone",
+	}
+	return operation.Preview{
+		Lines:  lines,
+		Digest: digest,
+	}, nil
+}
+
+func (o *Operations) remove(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := o.requireService(); err != nil {
+		return operation.Result{}, notPerformedFailure(err)
+	}
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, notPerformedFailure(err)
+	}
+	opts := RemoveOptions{
+		Apply:         true,
+		PreviewDigest: call.PreviewDigest,
+	}
+	if operation.IsResumed(ctx) && call.PreviewDigest != "" {
+		opts.Resume = &ApprovedRemoval{
+			ID:            in.ID,
+			PreviewDigest: call.PreviewDigest,
+		}
+	}
+	plan, performed, err := o.service.removeWithOutcome(ctx, in.ID, opts)
+	if err != nil {
+		if !performed {
+			return operation.Result{}, notPerformedFailure(err)
+		}
+		return operation.Result{}, moduleFailure(err)
+	}
+	if err := recordAudit(ctx, o.audit, AuditActionRemove, plan.ID, plan.Version); err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	return operation.JSONResult(map[string]any{
+		"id":      plan.ID,
+		"version": plan.Version,
+		"state":   plan.State,
+		"removed": true,
+		"notice":  restartNotice,
+	})
+}
+
+func (o *Operations) login(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := o.requireService(); err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	var in struct {
+		ID    string `json:"id"`
+		Paste bool   `json:"paste"`
+		Code  string `json:"code"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	opts := &auth.LoginOptions{Paste: in.Paste}
+	if in.Code != "" {
+		opts.Paste = true
+		opts.Input = strings.NewReader(in.Code + "\n")
+	} else if call.Terminal != nil {
+		opts.Input = call.Terminal.In
+	}
+	if call.Terminal != nil && call.Terminal.Out != nil {
+		out := call.Terminal.Out
+		opts.Prompt = func(authorizeURL string) {
+			if opts.Paste {
+				_, _ = fmt.Fprintf(out, "Open this URL, approve access, then paste the URL your browser is redirected to:\n%s\n", authorizeURL)
+				return
+			}
+			_, _ = fmt.Fprintf(out, "Open this URL to approve access; this command waits up to %s for the callback:\n%s\n", auth.LoginTimeout, authorizeURL)
+		}
+	}
+	if err := o.service.Login(ctx, in.ID, opts); err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	if err := recordAudit(ctx, o.audit, AuditActionLogin, in.ID, ""); err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	return operation.JSONResult(map[string]any{
+		"id":     in.ID,
+		"status": "logged_in",
+		"notice": restartNotice,
+	})
+}
+
+func (o *Operations) logout(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := o.requireService(); err != nil {
+		return operation.Result{}, notPerformedFailure(err)
+	}
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, notPerformedFailure(err)
+	}
+	performed, err := o.service.logoutWithOutcome(ctx, in.ID)
+	if err != nil {
+		if !performed {
+			return operation.Result{}, notPerformedFailure(err)
+		}
+		return operation.Result{}, moduleFailure(err)
+	}
+	if err := recordAudit(ctx, o.audit, AuditActionLogout, in.ID, ""); err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	return operation.JSONResult(map[string]any{
+		"id":     in.ID,
+		"status": "logged_out",
+		"notice": restartNotice,
+	})
+}
+
+func nonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}

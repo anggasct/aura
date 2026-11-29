@@ -131,4 +131,49 @@ func TestTheChatSurfaceOpensNoFile(t *testing.T) {
 			}
 		})
 	}
+	if dir, err := files.OpenDir(t.Context(), "policy.md"); !fault.HasCode(err, ErrorCodePolicyDenied) {
+		if dir != nil {
+			_ = dir.Close()
+		}
+		t.Fatalf("OpenDir on chat = %v, want %s", err, ErrorCodePolicyDenied)
+	}
+}
+
+func TestOpenDirEnforcesSurfaceAuthority(t *testing.T) {
+	workspace := t.TempDir()
+	hostDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, "skill"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "skill", "SKILL.md"), []byte("ws"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostDir, "SKILL.md"), []byte("host"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deps := &FileDeps{Workspace: workspace}
+	cli := &surfaceFiles{deps: deps, hostPaths: true}
+	agent := &surfaceFiles{deps: deps, ownerOnly: true, sessionID: "session-1"}
+
+	opened, err := cli.OpenDir(t.Context(), hostDir)
+	if err != nil {
+		t.Fatalf("cli OpenDir(hostDir): %v", err)
+	}
+	if body, err := opened.Root().ReadFile("SKILL.md"); err != nil || string(body) != "host" {
+		t.Errorf("host dir read = %q, %v", body, err)
+	}
+	_ = opened.Close()
+
+	if bad, err := agent.OpenDir(t.Context(), hostDir); !fault.HasCode(err, ErrorCodePolicyDenied) {
+		if bad != nil {
+			_ = bad.Close()
+		}
+		t.Errorf("agent OpenDir(hostDir) = %v, want %s", err, ErrorCodePolicyDenied)
+	}
+	if bad, err := agent.OpenDir(t.Context(), "artifact:art-1"); !fault.HasCode(err, ErrorCodeSourceUnavailable) {
+		if bad != nil {
+			_ = bad.Close()
+		}
+		t.Errorf("agent OpenDir(artifact) = %v, want %s", err, ErrorCodeSourceUnavailable)
+	}
 }

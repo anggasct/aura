@@ -469,6 +469,9 @@ func (v *validation) param(id string, exposure Exposure, chat bool, p *Param) {
 	if p.Secret && exposure != ExposureHost {
 		v.reject(id, "the parameter %q is secret and the operation is not host", name)
 	}
+	if p.Secret && exposure == ExposureHost && p.Position > 0 {
+		v.reject(id, "the secret parameter %q cannot be positional", name)
+	}
 	if p.Kind == KindPath && chat && onSurface(p.Surfaces, SurfaceChat) {
 		v.reject(id, "the path parameter %q projects to chat, where no file can be opened", name)
 	}

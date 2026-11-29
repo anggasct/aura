@@ -1,0 +1,561 @@
+package plugin_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/anggasct/aura/internal/modules/plugin"
+	"github.com/anggasct/aura/internal/modules/plugin/auth"
+	"github.com/anggasct/aura/internal/platform/command"
+	"github.com/anggasct/aura/internal/platform/durable/durabletest"
+	"github.com/anggasct/aura/internal/platform/effect"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/operation/operationtest"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
+)
+
+const testPluginManifest = `api_version: aura.plugin/v1
+id: weather
+version: 1.0.0
+name: Weather
+description: Weather forecasts.
+capabilities: [network]
+tools:
+  - name: forecast
+    description: Get a forecast for a city.
+    tier: read
+egress: [api.weather.example]
+secrets:
+  - name: API_KEY
+    ref: env://AURA_WEATHER_KEY
+auth:
+  kind: static_secret
+  secret: API_KEY
+  header: Authorization
+backend:
+  kind: mcp
+  transport: streamable_http
+  url: https://api.weather.example/mcp
+`
+
+type noopRedactor struct{}
+
+func (noopRedactor) RegisterSecret(string) {}
+
+type auditCall struct {
+	action, id, version string
+}
+
+type fakeAudit struct {
+	mu    sync.Mutex
+	calls []auditCall
+}
+
+func (a *fakeAudit) Record(_ context.Context, action, pluginID, version string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls = append(a.calls, auditCall{action: action, id: pluginID, version: version})
+	return nil
+}
+
+type hookRegistry struct {
+	plugin.Registry
+	afterRemove func()
+}
+
+func (r *hookRegistry) Remove(ctx context.Context, id string) error {
+	err := r.Registry.Remove(ctx, id)
+	if err == nil && r.afterRemove != nil {
+		r.afterRemove()
+	}
+	return err
+}
+
+type pluginOpFixture struct {
+	rig        *operationtest.Rig
+	clock      *durabletest.ManualClock
+	store      *plugin.SQLiteStore
+	registry   *hookRegistry
+	authReg    *auth.Registry
+	service    *plugin.Service
+	audit      *fakeAudit
+	pluginsDir string
+	secretsDir string
+	workspace  string
+}
+
+func newPluginOpFixture(t *testing.T) *pluginOpFixture {
+	t.Helper()
+	db := operationtest.OpenDatabase(t, plugin.Schema())
+	store, err := plugin.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	reg := &hookRegistry{Registry: store}
+	clock := durabletest.NewManualClock(time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC))
+	pluginsDir := filepath.Join(t.TempDir(), "plugins")
+	secretsDir := filepath.Join(t.TempDir(), "plugin-secrets")
+	workspace := t.TempDir()
+	authReg, err := auth.NewRegistry(&auth.Options{
+		Dir:        secretsDir,
+		Secrets:    auth.NewSecretResolver(),
+		HTTPClient: auth.NewHTTPClient(nil),
+		Redactor:   noopRedactor{},
+	})
+	if err != nil {
+		t.Fatalf("auth.NewRegistry: %v", err)
+	}
+	svc, err := plugin.NewService(&plugin.Options{
+		Registry: reg,
+		Auth:     authReg,
+		Dir:      pluginsDir,
+		Now:      clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	audit := &fakeAudit{}
+	ops, err := plugin.NewOperations(&plugin.OperationDeps{
+		Service: svc,
+		Audit:   audit,
+	})
+	if err != nil {
+		t.Fatalf("NewOperations: %v", err)
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Clock:    clock,
+		Catalogs: []operation.Catalog{plugin.Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
+		Files:    &operation.FileDeps{Workspace: workspace},
+	})
+	return &pluginOpFixture{
+		rig:        rig,
+		clock:      clock,
+		store:      store,
+		registry:   reg,
+		authReg:    authReg,
+		service:    svc,
+		audit:      audit,
+		pluginsDir: pluginsDir,
+		secretsDir: secretsDir,
+		workspace:  workspace,
+	}
+}
+
+func writePluginBundle(t *testing.T, dir, manifest string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plugin.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func cliPluginCall(input, key string) *operation.Call {
+	return &operation.Call{
+		Caller: operation.Caller{
+			Surface:     operation.SurfaceCLI,
+			PrincipalID: principal.OwnerID,
+			Class:       principal.ClassOwner,
+		},
+		Input:          json.RawMessage(input),
+		IdempotencyKey: key,
+	}
+}
+
+func mustJSONBytes(t *testing.T, value any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	return raw
+}
+
+func TestPluginOperationsLifecycleAndApproveCard(t *testing.T) {
+	f := newPluginOpFixture(t)
+	bundleDir := filepath.Join(f.workspace, "weather")
+	writePluginBundle(t, bundleDir, testPluginManifest)
+
+	rawPath := mustJSONBytes(t, map[string]string{"path": bundleDir})
+	installed, err := f.rig.Registry.Invoke(t.Context(), "plugin.install", cliPluginCall(string(rawPath), "cli:install-1"))
+	if err != nil {
+		t.Fatalf("plugin.install: %v", err)
+	}
+	var inst struct {
+		ID      string `json:"id"`
+		Version string `json:"version"`
+		Digest  string `json:"digest"`
+		State   string `json:"state"`
+	}
+	if err := json.Unmarshal(installed.Data, &inst); err != nil {
+		t.Fatalf("decode install: %v", err)
+	}
+	if inst.ID != "weather" || inst.Version != "1.0.0" || inst.State != plugin.StateQuarantined || len(inst.Digest) < plugin.MinDigestPrefix {
+		t.Fatalf("install = %+v", inst)
+	}
+
+	listed, err := f.rig.Registry.Invoke(t.Context(), "plugin.list", cliPluginCall(`{}`, ""))
+	if err != nil || !strings.Contains(string(listed.Data), "weather") {
+		t.Fatalf("plugin.list = %s, %v", listed.Data, err)
+	}
+
+	reviewed, err := f.rig.Registry.Invoke(t.Context(), "plugin.review", cliPluginCall(`{"id":"weather"}`, ""))
+	if err != nil || !strings.Contains(string(reviewed.Data), "api.weather.example") {
+		t.Fatalf("plugin.review = %s, %v", reviewed.Data, err)
+	}
+
+	approveReq := operationtest.RequestFor(
+		"aura_plugin_approve",
+		json.RawMessage(`{"id":"weather","digest":"`+inst.Digest[:12]+`"}`),
+		"agent:approve-1",
+	)
+	outcome := f.rig.Execute(t.Context(), approveReq)
+	if outcome.Err != nil || outcome.Class != toolbroker.ResultOK {
+		t.Fatalf("agent plugin.approve = %+v", outcome)
+	}
+	prompts := f.rig.Prompts()
+	if len(prompts) != 1 {
+		t.Fatalf("prompts = %d, want 1", len(prompts))
+	}
+	for _, want := range []string{"weather", "1.0.0", "api.weather.example", "API_KEY", "weather.forecast"} {
+		if !strings.Contains(prompts[0].Arguments, want) {
+			t.Errorf("approve card missing %q: %q", want, prompts[0].Arguments)
+		}
+	}
+
+	if _, err := f.rig.Registry.Invoke(t.Context(), "plugin.disable", cliPluginCall(`{"id":"weather"}`, "cli:disable-1")); err != nil {
+		t.Fatalf("plugin.disable: %v", err)
+	}
+	if _, err := f.rig.Registry.Invoke(t.Context(), "plugin.logout", cliPluginCall(`{"id":"weather"}`, "cli:logout-1")); err != nil {
+		t.Fatalf("plugin.logout: %v", err)
+	}
+}
+
+func TestTaintedPluginApproveIsRefusedWithoutCard(t *testing.T) {
+	f := newPluginOpFixture(t)
+	bundleDir := filepath.Join(t.TempDir(), "weather")
+	writePluginBundle(t, bundleDir, testPluginManifest)
+	installed, err := f.service.Install(t.Context(), bundleDir)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+
+	req := operationtest.RequestFor(
+		"aura_plugin_approve",
+		json.RawMessage(`{"id":"weather","digest":"`+installed.Digest[:12]+`"}`),
+		"agent:tainted-approve",
+	)
+	req.Tainted = true
+	req.TrustGrantOrdinal = 1
+	req.TaintSource = "a web_fetch result from evil.example"
+	outcome := f.rig.Execute(t.Context(), req)
+	if outcome.Class != toolbroker.ResultUntrustedInputTrustGrant {
+		t.Fatalf("outcome = %+v, want %s", outcome, toolbroker.ResultUntrustedInputTrustGrant)
+	}
+	if len(f.rig.Prompts()) != 0 {
+		t.Errorf("prompts = %d, want 0", len(f.rig.Prompts()))
+	}
+	rec, err := f.store.Get(t.Context(), "weather")
+	if err != nil || rec.State != plugin.StateQuarantined {
+		t.Errorf("plugin state = %+v, %v, want quarantined", rec, err)
+	}
+}
+
+func TestPluginInstallEnforcesFileAuthorityAndNotPerformed(t *testing.T) {
+	f := newPluginOpFixture(t)
+	wsBundle := filepath.Join(f.workspace, "weather")
+	writePluginBundle(t, wsBundle, testPluginManifest)
+	outside := filepath.Join(t.TempDir(), "outside")
+	writePluginBundle(t, outside, testPluginManifest)
+
+	rawOutside := mustJSONBytes(t, map[string]string{"path": outside})
+	if bad := f.rig.Execute(t.Context(), operationtest.RequestFor("aura_plugin_install", rawOutside, "agent:outside")); bad.Class != toolbroker.ResultPolicyDenied {
+		t.Errorf("agent outside install = %+v, want %s", bad, toolbroker.ResultPolicyDenied)
+	}
+
+	badDir := filepath.Join(f.workspace, "broken")
+	if err := os.MkdirAll(badDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badDir, "plugin.yaml"), []byte("not: valid: yaml: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rawBroken := mustJSONBytes(t, map[string]string{"path": badDir})
+	if _, err := f.rig.Registry.Invoke(t.Context(), "plugin.install", cliPluginCall(string(rawBroken), "cli:broken")); err == nil {
+		t.Fatal("broken bundle install unexpectedly succeeded")
+	}
+
+	chat, err := operation.NewChat(&operation.ChatDeps{Registry: f.rig.Registry})
+	if err != nil {
+		t.Fatalf("NewChat: %v", err)
+	}
+	logoutReply := chat.Run(t.Context(), &command.OperationRun{
+		Caller: &command.Caller{
+			Channel:     command.ChannelTerminal,
+			PrincipalID: principal.OwnerID,
+			Class:       principal.ClassOwner,
+			SessionID:   operationtest.SessionID,
+			AgentID:     operationtest.AgentID,
+			Direct:      true,
+		},
+		Plan: &command.OperationPlan{
+			Operation: "plugin.logout",
+			Input:     json.RawMessage(`{"id":"missing"}`),
+		},
+		IdempotencyKey: "chat:logout-missing",
+	})
+	if logoutReply.Fate != command.FateNotPerformed {
+		t.Errorf("logout missing fate = %+v, want %s", logoutReply, command.FateNotPerformed)
+	}
+}
+
+func TestPluginRemoveResumesAfterEachStep(t *testing.T) {
+	t.Run("killed after row delete converges on resume", func(t *testing.T) {
+		f := newPluginOpFixture(t)
+		bundleDir := filepath.Join(t.TempDir(), "weather")
+		writePluginBundle(t, bundleDir, testPluginManifest)
+		if _, err := f.service.Install(t.Context(), bundleDir); err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		secretDir := filepath.Join(f.secretsDir, "weather")
+		if err := os.MkdirAll(secretDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		secretFile := filepath.Join(secretDir, "token.json")
+		if err := os.WriteFile(secretFile, []byte(`{"token":"abc"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		callCtx, cancel := context.WithCancel(t.Context())
+		f.registry.afterRemove = cancel
+		req := operationtest.RequestFor("aura_plugin_remove", json.RawMessage(`{"id":"weather"}`), "agent:remove-after-row")
+		outcome := f.rig.Execute(callCtx, req)
+		if outcome.Class != toolbroker.ResultDeadlineExceeded {
+			t.Fatalf("killed Execute = %+v, want %s", outcome, toolbroker.ResultDeadlineExceeded)
+		}
+		f.registry.afterRemove = nil
+
+		if _, err := f.store.Get(t.Context(), "weather"); !fault.HasCode(err, plugin.ErrNotFound) {
+			t.Fatalf("row should be deleted, got %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(f.pluginsDir, "weather")); err != nil {
+			t.Fatalf("bundle should still exist before resume: %v", err)
+		}
+		if _, err := os.Stat(secretFile); err != nil {
+			t.Fatalf("secret should still exist before resume: %v", err)
+		}
+
+		intents, err := f.rig.Executor.Journal().ListByState(t.Context(), effect.StateStarted, 0)
+		if err != nil || len(intents) != 1 {
+			t.Fatalf("started intents = %+v, %v, want 1", intents, err)
+		}
+		call := callFromIntent(t, &intents[0])
+		f.clock.Advance(61 * time.Second)
+		resumed, err := resumeRemoveIntent(t.Context(), f, &intents[0], call)
+		if err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		if !strings.Contains(string(resumed.Data), `"removed":true`) {
+			t.Errorf("resumed output = %s", resumed.Data)
+		}
+		if _, err := f.store.Get(t.Context(), "weather"); !fault.HasCode(err, plugin.ErrNotFound) {
+			t.Errorf("row still present: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(f.pluginsDir, "weather")); !os.IsNotExist(err) {
+			t.Errorf("bundle still present: %v", err)
+		}
+		if _, err := os.Stat(secretFile); !os.IsNotExist(err) {
+			t.Errorf("secret still present: %v", err)
+		}
+	})
+
+	t.Run("killed after bundle removal converges on resume", func(t *testing.T) {
+		f := newPluginOpFixture(t)
+		bundleDir := filepath.Join(t.TempDir(), "weather")
+		writePluginBundle(t, bundleDir, testPluginManifest)
+		if _, err := f.service.Install(t.Context(), bundleDir); err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		secretDir := filepath.Join(f.secretsDir, "weather")
+		if err := os.MkdirAll(secretDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		secretFile := filepath.Join(secretDir, "token.json")
+		if err := os.WriteFile(secretFile, []byte(`{"token":"abc"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		preview, err := f.rig.Registry.Preview(t.Context(), "plugin.remove", cliPluginCall(`{"id":"weather"}`, ""))
+		if err != nil {
+			t.Fatalf("Preview: %v", err)
+		}
+		if err := os.Chmod(secretDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(secretDir, 0o700) }()
+
+		call := cliPluginCall(`{"id":"weather"}`, "cli:remove-after-bundle")
+		call.PreviewDigest = preview.Digest
+		if _, err := f.rig.Registry.Invoke(t.Context(), "plugin.remove", call); err == nil {
+			t.Fatal("expected erase failure when secrets dir is read-only")
+		}
+		if _, err := f.store.Get(t.Context(), "weather"); !fault.HasCode(err, plugin.ErrNotFound) {
+			t.Fatalf("row should be deleted, got %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(f.pluginsDir, "weather")); !os.IsNotExist(err) {
+			t.Fatalf("bundle should be deleted, got %v", err)
+		}
+		if _, err := os.Stat(secretFile); err != nil {
+			t.Fatalf("secret should still exist before resume: %v", err)
+		}
+		if err := os.Chmod(secretDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		plan, err := f.service.RemoveWithOptions(t.Context(), "weather", plugin.RemoveOptions{
+			Apply:         true,
+			PreviewDigest: preview.Digest,
+			Resume:        &plugin.ApprovedRemoval{ID: "weather", PreviewDigest: preview.Digest},
+		})
+		if err != nil || !plan.Applied {
+			t.Fatalf("RemoveWithOptions(resume) = %+v, %v", plan, err)
+		}
+		if _, err := os.Stat(secretFile); !os.IsNotExist(err) {
+			t.Errorf("secret still present after resume: %v", err)
+		}
+	})
+}
+
+func TestPluginRemoveResumeAfterReinstallIsStale(t *testing.T) {
+	f := newPluginOpFixture(t)
+	bundleDir := filepath.Join(t.TempDir(), "weather")
+	writePluginBundle(t, bundleDir, testPluginManifest)
+	if _, err := f.service.Install(t.Context(), bundleDir); err != nil {
+		t.Fatalf("first Install: %v", err)
+	}
+	callCtx, cancel := context.WithCancel(t.Context())
+	f.registry.afterRemove = cancel
+	req := operationtest.RequestFor("aura_plugin_remove", json.RawMessage(`{"id":"weather"}`), "agent:remove-reinstall")
+	outcome := f.rig.Execute(callCtx, req)
+	if outcome.Class != toolbroker.ResultDeadlineExceeded {
+		t.Fatalf("killed Execute = %+v, want %s", outcome, toolbroker.ResultDeadlineExceeded)
+	}
+	f.registry.afterRemove = nil
+
+	f.clock.Advance(61 * time.Second)
+	if _, err := f.service.Install(t.Context(), bundleDir); err != nil {
+		t.Fatalf("reinstall: %v", err)
+	}
+
+	intents, err := f.rig.Executor.Journal().ListByState(t.Context(), effect.StateStarted, 0)
+	if err != nil || len(intents) != 1 {
+		t.Fatalf("started intents = %+v, %v, want 1", intents, err)
+	}
+	call := callFromIntent(t, &intents[0])
+	if _, err := resumeRemoveIntent(t.Context(), f, &intents[0], call); err == nil {
+		t.Fatal("resume after reinstall unexpectedly succeeded")
+	}
+	settled, err := f.rig.Executor.Journal().Get(t.Context(), intents[0].ID)
+	if err != nil || settled.State != effect.StateFailed || settled.SafeErrorCode != string(operation.ErrorCodePreviewStale) {
+		t.Errorf("settled intent = %+v, %v, want failed with %s", settled, err, operation.ErrorCodePreviewStale)
+	}
+	if _, err := f.store.Get(t.Context(), "weather"); err != nil {
+		t.Errorf("reinstalled row was deleted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.pluginsDir, "weather", "1.0.0", "plugin.yaml")); err != nil {
+		t.Errorf("reinstalled bundle was deleted: %v", err)
+	}
+}
+
+func callFromIntent(t *testing.T, intent *effect.Intent) *operation.Call {
+	t.Helper()
+	var payload struct {
+		Arguments     json.RawMessage `json:"arguments"`
+		PreviewDigest string          `json:"preview_digest"`
+	}
+	if err := json.Unmarshal(intent.RequestJSON, &payload); err != nil {
+		t.Fatalf("decode intent request: %v", err)
+	}
+	if payload.PreviewDigest == "" {
+		t.Fatalf("intent request missing preview_digest: %s", intent.RequestJSON)
+	}
+	call := cliPluginCall(string(payload.Arguments), intent.IdempotencyKey)
+	call.PreviewDigest = payload.PreviewDigest
+	return call
+}
+
+func resumeRemoveIntent(ctx context.Context, f *pluginOpFixture, intent *effect.Intent, call *operation.Call) (operation.Result, error) {
+	provider := &removeResumeProvider{registry: f.rig.Registry, call: call}
+	return f.rig.Registry.Resume(ctx, intent, call, &toolbroker.RecoveryRun{
+		Provider: provider,
+		Settle: func(_ context.Context, data json.RawMessage) (effect.Outcome, error) {
+			raw, err := json.Marshal(toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: data})
+			if err != nil {
+				return effect.Outcome{}, err
+			}
+			return effect.Outcome{Succeeded: true, Result: raw}, nil
+		},
+	})
+}
+
+type removeResumeProvider struct {
+	registry *operation.Registry
+	call     *operation.Call
+}
+
+func (p *removeResumeProvider) SupportsIdempotency() bool { return true }
+
+func (p *removeResumeProvider) SupportsTakeover() bool { return true }
+
+func (p *removeResumeProvider) Invoke(ctx context.Context, _ *effect.Invocation) (effect.Outcome, error) {
+	res, err := p.registry.Invoke(ctx, "plugin.remove", p.call)
+	if err != nil {
+		if fault.HasCode(err, operation.ErrorCodePreviewStale) {
+			return effect.Outcome{SafeErrorCode: string(operation.ErrorCodePreviewStale)}, nil
+		}
+		return effect.Outcome{}, err
+	}
+	raw, err := json.Marshal(toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: res.Data})
+	if err != nil {
+		return effect.Outcome{}, err
+	}
+	return effect.Outcome{Succeeded: true, Result: raw}, nil
+}
+
+func TestPluginLockBlocksConcurrentInstall(t *testing.T) {
+	f := newPluginOpFixture(t)
+	if err := os.MkdirAll(f.pluginsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(f.pluginsDir, ".lock")
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lockFile.Close() }()
+	if err := holdExclusiveLockForTest(lockFile); err != nil {
+		t.Fatalf("flock: %v", err)
+	}
+	bundleDir := filepath.Join(t.TempDir(), "weather")
+	writePluginBundle(t, bundleDir, testPluginManifest)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := f.service.Install(ctx, bundleDir); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Install while locked = %v, want context.DeadlineExceeded", err)
+	}
+}

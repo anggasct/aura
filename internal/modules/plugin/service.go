@@ -3,6 +3,9 @@ package plugin
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
 
@@ -85,26 +89,43 @@ func (s *Service) Install(ctx context.Context, source string) (*InstallResult, e
 		return nil, Errorf(ErrPathInvalid, "the source directory cannot be opened")
 	}
 	defer func() { _ = src.Close() }()
+	return s.InstallRoot(ctx, src)
+}
+
+func (s *Service) InstallRoot(ctx context.Context, src *os.Root) (*InstallResult, error) {
+	result, _, err := s.installRootWithOutcome(ctx, src)
+	return result, err
+}
+
+func (s *Service) installRootWithOutcome(ctx context.Context, src *os.Root) (*InstallResult, bool, error) {
+	if ctx == nil || src == nil {
+		return nil, false, Errorf(ErrInvalidArgument, "a context and a source directory are required")
+	}
+	unlock, err := s.acquireLock(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
 	first, err := ReadManifest(src)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	plugins, err := s.openPlugins()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = plugins.Close() }()
 	staging := stagingPrefix + rand.Text()
 	if err := plugins.Mkdir(staging, dirMode); err != nil {
-		return nil, fault.New(ErrStorage, "the staging directory cannot be created")
+		return nil, false, fault.New(ErrStorage, "the staging directory cannot be created")
 	}
 	defer func() { _ = plugins.RemoveAll(staging) }()
 	insp, err := s.stage(plugins, src, staging)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if insp.Manifest.ID != first.ID || insp.Manifest.Version != first.Version {
-		return nil, Errorf(ErrManifestInvalid, "the manifest changed while it was installed")
+		return nil, false, Errorf(ErrManifestInvalid, "the manifest changed while it was installed")
 	}
 	return s.register(ctx, plugins, staging, insp)
 }
@@ -121,15 +142,15 @@ func (s *Service) stage(plugins, src *os.Root, staging string) (*Inspection, err
 	return Inspect(stage)
 }
 
-func (s *Service) register(ctx context.Context, plugins *os.Root, staging string, insp *Inspection) (*InstallResult, error) {
+func (s *Service) register(ctx context.Context, plugins *os.Root, staging string, insp *Inspection) (*InstallResult, bool, error) {
 	manifest := insp.Manifest
 	candidate, err := SurfaceOf(manifest, insp.BundleSHA256)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	manifestJSON, err := encodeStored(manifest, insp.BundleSHA256)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	now := s.now().UTC()
 	result := &InstallResult{ID: manifest.ID, Version: manifest.Version, Digest: insp.Digest, State: StateQuarantined}
@@ -142,35 +163,35 @@ func (s *Service) register(ctx context.Context, plugins *os.Root, staging string
 	case err == nil:
 		unchanged, err := s.planUpdate(ctx, &existing, insp, &candidate, &record, result)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if unchanged {
-			return result, nil
+			return result, false, nil
 		}
-	case isCode(err, ErrNotFound):
+	case isNotFound(err):
 	default:
-		return nil, err
+		return nil, false, err
 	}
 	final, err := bundleRel(manifest.ID, manifest.Version)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := plugins.MkdirAll(manifest.ID, dirMode); err != nil {
-		return nil, fault.New(ErrStorage, "the plugin directory cannot be created")
+		return nil, false, fault.New(ErrStorage, "the plugin directory cannot be created")
 	}
 	if err := plugins.RemoveAll(final); err != nil {
-		return nil, fault.New(ErrStorage, "an unregistered bundle cannot be replaced")
+		return nil, false, fault.New(ErrStorage, "an unregistered bundle cannot be replaced")
 	}
 	if err := plugins.Rename(staging, final); err != nil {
-		return nil, fault.New(ErrStorage, "the bundle cannot be placed")
+		return nil, false, fault.New(ErrStorage, "the bundle cannot be placed")
 	}
 	if err := s.registry.Install(ctx, &record); err != nil {
 		_ = plugins.RemoveAll(final)
 		_ = plugins.Remove(manifest.ID)
-		return nil, err
+		return nil, true, err
 	}
 	result.State = record.Plugin.State
-	return result, nil
+	return result, true, nil
 }
 
 func (s *Service) planUpdate(ctx context.Context, existing *Record, insp *Inspection, candidate *Surface, record *InstallRecord, result *InstallResult) (bool, error) {
@@ -184,7 +205,7 @@ func (s *Service) planUpdate(ctx context.Context, existing *Record, insp *Inspec
 		result.State = existing.State
 		result.Unchanged = true
 		return true, nil
-	case !isCode(err, ErrNotFound):
+	case !isNotFound(err):
 		return false, err
 	}
 	record.Plugin.State = existing.State
@@ -227,8 +248,8 @@ func (s *Service) approvedSurface(ctx context.Context, record *Record) (Surface,
 	return SurfaceOf(manifest, bundleSHA256)
 }
 
-func isCode(err error, code ErrorCode) bool {
-	return fault.HasCode(err, code)
+func isNotFound(err error) bool {
+	return fault.HasCode(err, ErrNotFound)
 }
 
 func (s *Service) verify(plugins *os.Root, row *VersionRecord) error {
@@ -373,7 +394,12 @@ func validDigestPrefix(prefix string) bool {
 	return !strings.ContainsFunc(prefix, func(r rune) bool { return !strings.ContainsRune("0123456789abcdef", r) })
 }
 
-func (s *Service) Approve(ctx context.Context, id, digestPrefix string) (*ApproveResult, error) {
+type preparedApproval struct {
+	approval ApprovalRecord
+	result   ApproveResult
+}
+
+func (s *Service) prepareApprove(ctx context.Context, id, digestPrefix string) (*preparedApproval, error) {
 	if !validDigestPrefix(digestPrefix) {
 		return nil, Errorf(ErrInvalidArgument, "the digest must be at least %d lowercase hex characters", MinDigestPrefix)
 	}
@@ -406,21 +432,54 @@ func (s *Service) Approve(ctx context.Context, id, digestPrefix string) (*Approv
 	for _, grant := range grants {
 		approval.Grants = append(approval.Grants, GrantRecord{ID: record.ID, GrantKey: grant.GrantKey, Fingerprint: grant.Fingerprint, ApprovedAt: now, ApprovedBy: ApprovedByOwner})
 	}
-	if err := s.registry.Approve(ctx, &approval); err != nil {
-		return nil, err
-	}
-	result := &ApproveResult{ID: record.ID, Version: record.Version, Digest: row.Digest}
+	result := ApproveResult{ID: record.ID, Version: record.Version, Digest: row.Digest}
 	for _, name := range sortedKeys(surface.Tools) {
 		result.Tools = append(result.Tools, tools.PluginToolID(record.ID, name))
 	}
-	return result, nil
+	return &preparedApproval{approval: approval, result: result}, nil
+}
+
+func (s *Service) commitApprove(ctx context.Context, approval *ApprovalRecord) error {
+	return s.registry.Approve(ctx, approval)
+}
+
+func (s *Service) Approve(ctx context.Context, id, digestPrefix string) (*ApproveResult, error) {
+	if ctx == nil {
+		return nil, Errorf(ErrInvalidArgument, "a context is required")
+	}
+	unlock, err := s.acquireLock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	prepared, err := s.prepareApprove(ctx, id, digestPrefix)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.commitApprove(ctx, &prepared.approval); err != nil {
+		return nil, err
+	}
+	result := prepared.result
+	return &result, nil
+}
+
+func (s *Service) commitDisable(ctx context.Context, id string) error {
+	if ctx == nil || !auraagent.ValidPluginID(id) {
+		return Errorf(ErrInvalidArgument, "a valid plugin id is required")
+	}
+	return s.registry.SetState(ctx, id, StateDisabled, s.now().UTC())
 }
 
 func (s *Service) Disable(ctx context.Context, id string) error {
 	if ctx == nil || !auraagent.ValidPluginID(id) {
 		return Errorf(ErrInvalidArgument, "a valid plugin id is required")
 	}
-	return s.registry.SetState(ctx, id, StateDisabled, s.now().UTC())
+	unlock, err := s.acquireLock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return s.commitDisable(ctx, id)
 }
 
 func (s *Service) Login(ctx context.Context, id string, opts *auth.LoginOptions) error {
@@ -451,16 +510,21 @@ func (s *Service) Login(ctx context.Context, id string, opts *auth.LoginOptions)
 }
 
 func (s *Service) Logout(ctx context.Context, id string) error {
+	_, err := s.logoutWithOutcome(ctx, id)
+	return err
+}
+
+func (s *Service) logoutWithOutcome(ctx context.Context, id string) (bool, error) {
 	if ctx == nil || !auraagent.ValidPluginID(id) {
-		return Errorf(ErrInvalidArgument, "a valid plugin id is required")
+		return false, Errorf(ErrInvalidArgument, "a valid plugin id is required")
 	}
 	if _, err := s.registry.Get(ctx, id); err != nil {
-		return err
+		return false, err
 	}
 	if err := s.auth.Erase(id); err != nil {
-		return fault.New(ErrStorage, "the plugin secrets cannot be erased")
+		return true, fault.New(ErrStorage, "the plugin secrets cannot be erased")
 	}
-	return nil
+	return true, nil
 }
 
 type RemovePlan struct {
@@ -468,10 +532,33 @@ type RemovePlan struct {
 	State           string
 	Version         string
 	ApprovedVersion string
+	Digest          string
+	InstalledAt     string
 	Applied         bool
 }
 
-func (s *Service) Remove(ctx context.Context, id string, apply bool) (*RemovePlan, error) {
+type ApprovedRemoval struct {
+	ID            string
+	Version       string
+	BundleDigest  string
+	PreviewDigest string
+}
+
+type RemoveOptions struct {
+	Apply         bool
+	PreviewDigest string
+	Resume        *ApprovedRemoval
+}
+
+func RemovePreviewDigest(id, state, version, bundleDigest, installedAt string) string {
+	h := sha256.New()
+	for _, part := range []string{id, state, version, bundleDigest, installedAt} {
+		_, _ = fmt.Fprintf(h, "%d:%s\x00", len(part), part)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Service) PreviewRemove(ctx context.Context, id string) (*RemovePlan, error) {
 	if ctx == nil || !auraagent.ValidPluginID(id) {
 		return nil, Errorf(ErrInvalidArgument, "a valid plugin id is required")
 	}
@@ -480,25 +567,88 @@ func (s *Service) Remove(ctx context.Context, id string, apply bool) (*RemovePla
 		return nil, err
 	}
 	plan := &RemovePlan{ID: record.ID, State: record.State, Version: record.Version, ApprovedVersion: record.ApprovedVersion}
-	if !apply {
-		return plan, nil
-	}
-	if err := s.registry.Remove(ctx, id); err != nil {
+	if row, err := s.registry.Version(ctx, id, record.Version); err == nil {
+		plan.Digest = row.Digest
+		plan.InstalledAt = row.InstalledAt.UTC().Format(time.RFC3339Nano)
+	} else if !isNotFound(err) {
 		return nil, err
+	}
+	return plan, nil
+}
+
+func (s *Service) Remove(ctx context.Context, id string, apply bool) (*RemovePlan, error) {
+	plan, _, err := s.removeWithOutcome(ctx, id, RemoveOptions{Apply: apply})
+	return plan, err
+}
+
+func (s *Service) RemoveWithOptions(ctx context.Context, id string, opts RemoveOptions) (*RemovePlan, error) {
+	plan, _, err := s.removeWithOutcome(ctx, id, opts)
+	return plan, err
+}
+
+func (s *Service) removeWithOutcome(ctx context.Context, id string, opts RemoveOptions) (*RemovePlan, bool, error) {
+	if ctx == nil || !auraagent.ValidPluginID(id) {
+		return nil, false, Errorf(ErrInvalidArgument, "a valid plugin id is required")
+	}
+	unlock, err := s.acquireLock(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
+	record, err := s.registry.Get(ctx, id)
+	var plan *RemovePlan
+	resumedMissing := false
+	switch {
+	case err == nil:
+		plan = &RemovePlan{ID: record.ID, State: record.State, Version: record.Version, ApprovedVersion: record.ApprovedVersion}
+		if row, verr := s.registry.Version(ctx, id, record.Version); verr == nil {
+			plan.Digest = row.Digest
+			plan.InstalledAt = row.InstalledAt.UTC().Format(time.RFC3339Nano)
+		} else if !isNotFound(verr) {
+			return nil, false, verr
+		}
+		if opts.PreviewDigest != "" {
+			current := RemovePreviewDigest(plan.ID, plan.State, plan.Version, plan.Digest, plan.InstalledAt)
+			if current != opts.PreviewDigest {
+				return nil, false, operation.NewError(operation.ErrorCodePreviewStale, "the plugin changed since the preview")
+			}
+		}
+	case isNotFound(err):
+		if !opts.Apply || opts.Resume == nil || opts.Resume.ID != id || opts.Resume.PreviewDigest == "" {
+			return nil, false, err
+		}
+		resumedMissing = true
+		plan = &RemovePlan{ID: id, Version: opts.Resume.Version, Digest: opts.Resume.BundleDigest}
+	default:
+		return nil, false, err
+	}
+	if !opts.Apply {
+		return plan, false, nil
+	}
+	if !resumedMissing {
+		if err := s.registry.Remove(ctx, id); err != nil {
+			return nil, false, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, true, err
 	}
 	plugins, err := s.openPlugins()
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	defer func() { _ = plugins.Close() }()
 	if err := plugins.RemoveAll(id); err != nil {
-		return nil, fault.New(ErrStorage, "the bundle cannot be removed")
+		return nil, true, fault.New(ErrStorage, "the bundle cannot be removed")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, true, err
 	}
 	if err := s.auth.Erase(id); err != nil {
-		return nil, fault.New(ErrStorage, "the plugin secrets cannot be erased")
+		return nil, true, fault.New(ErrStorage, "the plugin secrets cannot be erased")
 	}
 	plan.Applied = true
-	return plan, nil
+	return plan, true, nil
 }
 
 type Summary struct {
@@ -528,7 +678,7 @@ func (s *Service) List(ctx context.Context) ([]Summary, error) {
 			if manifest, _, decodeErr := decodeStored(row.ManifestJSON); decodeErr == nil {
 				summary.Name = manifest.Name
 			}
-		} else if !isCode(err, ErrNotFound) {
+		} else if !isNotFound(err) {
 			return nil, err
 		}
 		summaries = append(summaries, summary)

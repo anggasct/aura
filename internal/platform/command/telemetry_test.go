@@ -25,14 +25,13 @@ func TestTelemetryCarriesOnlyBoundedAttributes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCommandRecorder: %v", err)
 	}
-	ports := &spyPorts{skillErr: Errorf(ErrorCodeSkillUnavailable, hostile), draftErr: Errorf(ErrorCodeFailed, hostile)}
+	ports := &spyPorts{skillErr: Errorf(ErrorCodeSkillUnavailable, hostile)}
 	d := newTestDispatcher(t, ports, recorder)
 	for _, c := range []*Caller{caller(ChannelTerminal, principal.ClassOwner), caller("discord", principal.ClassOwner), caller("discord", principal.ClassTrusted)} {
 		for _, text := range []string{
 			"/help " + hostile,
 			"/status " + hostile,
 			"/skill " + hostile,
-			"/skill-create " + hostile,
 			"/session " + hostile,
 			"/quit " + hostile,
 			"/new",
@@ -86,12 +85,12 @@ func TestTelemetryCarriesOnlyBoundedAttributes(t *testing.T) {
 			}
 		}
 	}
-	if total != 21 {
-		t.Errorf("invocations = %d, want 21", total)
+	if total != 18 {
+		t.Errorf("invocations = %d, want 18", total)
 	}
 	spans := exporter.GetSpans()
-	if len(spans) != 21 {
-		t.Fatalf("spans = %d, want 21", len(spans))
+	if len(spans) != 18 {
+		t.Fatalf("spans = %d, want 18", len(spans))
 	}
 	for _, span := range spans {
 		if span.Name != telemetry.SpanCommandExecute {

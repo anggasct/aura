@@ -15,7 +15,7 @@ func CommandBinding() command.Binding {
 		Channel:     command.ChannelTerminal,
 		Style:       command.StyleTerminal,
 		Interactive: true,
-		Names:       []string{"help", "status", "session", "new", "cancel", "skill", "skill-create", "exit", "clear"},
+		Names:       []string{"help", "status", "session", "new", "cancel", "skill", "exit", "clear"},
 		Notes:       []command.Note{{Syntax: ".", Summary: "compose a multi-line prompt in $EDITOR (interactive)"}},
 	}
 }

@@ -57,7 +57,7 @@ func (f *fakeRegistry) ListByState(_ context.Context, state string, limit int) (
 	return out, nil
 }
 
-func (f *fakeRegistry) AcceptSkill(_ context.Context, id, digest, granted string) error {
+func (f *fakeRegistry) AcceptSkill(_ context.Context, id, digest, granted, taintSource string) error {
 	if f.err != nil {
 		return f.err
 	}
@@ -73,6 +73,7 @@ func (f *fakeRegistry) AcceptSkill(_ context.Context, id, digest, granted string
 	}
 	record.State = StateActive
 	record.Granted = granted
+	record.AcceptedTaintSource = taintSource
 	return nil
 }
 

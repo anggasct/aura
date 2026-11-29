@@ -37,19 +37,31 @@ type DoctorReport struct {
 	Conflicts []ConflictGroup
 }
 
-func (e *Engine) StageDraft(ctx context.Context, name, description, root string) (ScanSummary, error) {
+func (e *Engine) checkStageDraft(ctx context.Context, name, description, root string) (string, error) {
 	if ctx == nil {
-		return ScanSummary{}, errNilArgument("ctx")
+		return "", errNilArgument("ctx")
 	}
 	if !validSkillName(name) {
-		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill name is not valid")
+		return "", Errorf(ErrorCodeInvalidArgument, "skill name is not valid")
 	}
 	if !validSkillDescription(description) {
-		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill description is not valid")
+		return "", Errorf(ErrorCodeInvalidArgument, "skill description is not valid")
 	}
 	scope, ok := e.scopeForRoot(root)
 	if !ok {
-		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "staging root is not configured")
+		return "", Errorf(ErrorCodeInvalidArgument, "staging root is not configured")
+	}
+	pkgdir := filepath.Join(root, pendingDirName, name)
+	if _, err := os.Stat(pkgdir); err == nil {
+		return "", Errorf(ErrorCodeInvalidArgument, "skill draft already exists")
+	}
+	return scope, nil
+}
+
+func (e *Engine) StageDraft(ctx context.Context, name, description, root string) (ScanSummary, error) {
+	scope, err := e.checkStageDraft(ctx, name, description, root)
+	if err != nil {
+		return ScanSummary{}, err
 	}
 	pending := filepath.Join(root, pendingDirName)
 	if err := os.MkdirAll(pending, 0o700); err != nil {
@@ -147,6 +159,17 @@ func atomicWriteFile(dir, name string, content []byte) error {
 }
 
 func (e *Engine) Disable(ctx context.Context, id string) error {
+	if err := e.prepareDisable(ctx, id); err != nil {
+		return err
+	}
+	if err := e.commitDisable(ctx, id); err != nil {
+		return err
+	}
+	e.finishDisable(ctx, id)
+	return nil
+}
+
+func (e *Engine) prepareDisable(ctx context.Context, id string) error {
 	if ctx == nil {
 		return errNilArgument("ctx")
 	}
@@ -160,14 +183,18 @@ func (e *Engine) Disable(ctx context.Context, id string) error {
 	if record.State != StateActive {
 		return Errorf(ErrorCodeSkillInvalid, "skill state does not allow the transition")
 	}
-	if err := e.registry.DisableSkill(ctx, id); err != nil {
-		return err
-	}
+	return nil
+}
+
+func (e *Engine) commitDisable(ctx context.Context, id string) error {
+	return e.registry.DisableSkill(ctx, id)
+}
+
+func (e *Engine) finishDisable(ctx context.Context, id string) {
 	e.evict(id)
 	e.logger.InfoContext(ctx, "skill disabled",
 		"component", "skills",
 		"skill_id", id)
-	return nil
 }
 
 func (e *Engine) ValidateDir(ctx context.Context, dir string) (digest string, findings []string, err error) {
@@ -175,6 +202,20 @@ func (e *Engine) ValidateDir(ctx context.Context, dir string) (digest string, fi
 		return "", nil, errNilArgument("ctx")
 	}
 	result := ScanDir(ctx, dir, "validate")
+	if result.Err != nil {
+		return "", nil, result.Err
+	}
+	if result.Scanned == nil {
+		return "", result.Findings, nil
+	}
+	return result.Scanned.Digest, result.Findings, nil
+}
+
+func (e *Engine) ValidateRoot(ctx context.Context, root *os.Root, name string) (digest string, findings []string, err error) {
+	if ctx == nil {
+		return "", nil, errNilArgument("ctx")
+	}
+	result := ScanRoot(ctx, root, name, "validate")
 	if result.Err != nil {
 		return "", nil, result.Err
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -40,9 +41,12 @@ type ModuleDeps struct {
 type Module struct {
 	manager      *Manager
 	servers      []ServerConfig
+	operations   *Operations
 	checkTimeout time.Duration
 	logger       *slog.Logger
 }
+
+var _ operation.Provider = (*Module)(nil)
 
 func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if deps == nil || deps.Broker == nil {
@@ -118,9 +122,20 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		"running", running,
 		"degraded", len(statuses)-running,
 	)
+	var operations *Operations
+	if registry != nil {
+		operations, err = NewOperations(&OperationDeps{
+			Servers:  servers,
+			Registry: registry,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	mod := &Module{
 		manager:      manager,
 		servers:      slices.Clone(servers),
+		operations:   operations,
 		checkTimeout: deps.CheckTimeout,
 		logger:       logger,
 	}
@@ -147,6 +162,13 @@ func (m *Module) Close(ctx context.Context) error {
 		return nil
 	}
 	return m.manager.Close(ctx)
+}
+
+func (m *Module) Bindings() []operation.Binding {
+	if m == nil || m.operations == nil {
+		return nil
+	}
+	return m.operations.Bindings()
 }
 
 func (m *Module) Manager() *Manager {

@@ -19,6 +19,9 @@ func listDir(t *testing.T, dir string) []string {
 	}
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
+		if entry.Name() == lockFileName {
+			continue
+		}
 		names = append(names, entry.Name())
 	}
 	return names

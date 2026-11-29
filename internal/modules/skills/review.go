@@ -29,22 +29,23 @@ var validGrantPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._:-]{0,127}$`)
 var linkPattern = regexp.MustCompile(`https?://[^\s)'">\]]+`)
 
 type ReviewBundle struct {
-	ID            string
-	Name          string
-	Description   string
-	Origin        string
-	Digest        string
-	State         string
-	Compatibility string
-	Requested     []string
-	AllowedTools  []string
-	Granted       []string
-	Scripts       []string
-	Files         []string
-	Links         []string
-	Findings      []string
-	ReviewedAt    string
-	DigestChanged bool
+	ID                  string
+	Name                string
+	Description         string
+	Origin              string
+	Digest              string
+	State               string
+	Compatibility       string
+	Requested           []string
+	AllowedTools        []string
+	Granted             []string
+	Scripts             []string
+	Files               []string
+	Links               []string
+	Findings            []string
+	ReviewedAt          string
+	AcceptedTaintSource string
+	DigestChanged       bool
 }
 
 type AuditEvent struct {
@@ -96,11 +97,12 @@ func (e *Engine) Review(ctx context.Context, id string) (ReviewBundle, error) {
 		return ReviewBundle{}, result.Err
 	}
 	bundle := ReviewBundle{
-		ID:         record.ID,
-		Name:       record.Name,
-		Origin:     record.Origin,
-		State:      record.State,
-		ReviewedAt: record.ReviewedAt,
+		ID:                  record.ID,
+		Name:                record.Name,
+		Origin:              record.Origin,
+		State:               record.State,
+		ReviewedAt:          record.ReviewedAt,
+		AcceptedTaintSource: record.AcceptedTaintSource,
 	}
 	requested, err := decodeCapabilities(record.Requested)
 	if err != nil {
@@ -179,60 +181,96 @@ func extractLinks(scanned *ScannedDir) []string {
 }
 
 func (e *Engine) Accept(ctx context.Context, id, expectedDigest string, grants []string) (AuditEvent, error) {
-	if ctx == nil {
-		return AuditEvent{}, errNilArgument("ctx")
-	}
-	if strings.TrimSpace(id) == "" || strings.TrimSpace(expectedDigest) == "" {
-		return AuditEvent{}, Errorf(ErrorCodeInvalidArgument, "skill id and digest must not be empty")
-	}
-	granted, err := normalizeGrants(grants)
+	return e.AcceptWithTaint(ctx, id, expectedDigest, grants, "")
+}
+
+func (e *Engine) AcceptWithTaint(ctx context.Context, id, expectedDigest string, grants []string, taintSource string) (AuditEvent, error) {
+	_, encoded, err := e.prepareAccept(ctx, id, expectedDigest, grants)
 	if err != nil {
 		return AuditEvent{}, err
+	}
+	if err := e.commitAccept(ctx, id, expectedDigest, encoded, taintSource); err != nil {
+		return AuditEvent{}, err
+	}
+	return e.finishAccept(ctx, id, expectedDigest), nil
+}
+
+func (e *Engine) prepareAccept(ctx context.Context, id, expectedDigest string, grants []string) (granted []string, encoded string, err error) {
+	if ctx == nil {
+		return nil, "", errNilArgument("ctx")
+	}
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(expectedDigest) == "" {
+		return nil, "", Errorf(ErrorCodeInvalidArgument, "skill id and digest must not be empty")
+	}
+	granted, err = normalizeGrants(grants)
+	if err != nil {
+		return nil, "", err
 	}
 	record, err := e.registry.Get(ctx, id)
 	if err != nil {
-		return AuditEvent{}, err
+		return nil, "", err
 	}
 	if record.State != StateQuarantined {
-		return AuditEvent{}, Errorf(ErrorCodeSkillInvalid, "skill state does not allow the transition")
+		return nil, "", Errorf(ErrorCodeSkillInvalid, "skill state does not allow the transition")
 	}
 	if record.Digest != expectedDigest {
-		return AuditEvent{}, Errorf(ErrorCodeSkillDigestChanged, "skill content changed since review")
+		return nil, "", Errorf(ErrorCodeSkillDigestChanged, "skill content changed since review")
 	}
-	encoded, err := json.Marshal(granted)
+	encodedBytes, err := json.Marshal(granted)
 	if err != nil {
-		return AuditEvent{}, codedError(ErrorCodeSkillInvalid, "encode skill grants", err)
+		return nil, "", codedError(ErrorCodeSkillInvalid, "encode skill grants", err)
 	}
-	if err := e.registry.AcceptSkill(ctx, id, expectedDigest, string(encoded)); err != nil {
-		return AuditEvent{}, err
-	}
+	return granted, string(encodedBytes), nil
+}
+
+func (e *Engine) commitAccept(ctx context.Context, id, expectedDigest, encodedGrants, taintSource string) error {
+	return e.registry.AcceptSkill(ctx, id, expectedDigest, encodedGrants, taintSource)
+}
+
+func (e *Engine) finishAccept(ctx context.Context, id, expectedDigest string) AuditEvent {
 	e.evict(id)
 	e.indexOne(ctx, id, expectedDigest)
-	return e.audit(ctx, id, expectedDigest, DecisionAccepted, ""), nil
+	return e.audit(ctx, id, expectedDigest, DecisionAccepted, "")
 }
 
 func (e *Engine) Reject(ctx context.Context, id, reason string) (AuditEvent, error) {
-	if ctx == nil {
-		return AuditEvent{}, errNilArgument("ctx")
-	}
-	if strings.TrimSpace(id) == "" {
-		return AuditEvent{}, Errorf(ErrorCodeInvalidArgument, "skill id must not be empty")
-	}
-	if len([]rune(reason)) > maxReasonRunes {
-		return AuditEvent{}, Errorf(ErrorCodeInvalidArgument, "rejection reason is too long")
-	}
-	record, err := e.registry.Get(ctx, id)
+	record, err := e.prepareReject(ctx, id, reason)
 	if err != nil {
 		return AuditEvent{}, err
 	}
-	if record.State != StateQuarantined {
-		return AuditEvent{}, Errorf(ErrorCodeSkillInvalid, "skill state does not allow the transition")
-	}
-	if err := e.registry.RejectSkill(ctx, id); err != nil {
+	if err := e.commitReject(ctx, id); err != nil {
 		return AuditEvent{}, err
 	}
+	return e.finishReject(ctx, id, record.Digest, reason), nil
+}
+
+func (e *Engine) prepareReject(ctx context.Context, id, reason string) (Record, error) {
+	if ctx == nil {
+		return Record{}, errNilArgument("ctx")
+	}
+	if strings.TrimSpace(id) == "" {
+		return Record{}, Errorf(ErrorCodeInvalidArgument, "skill id must not be empty")
+	}
+	if len([]rune(reason)) > maxReasonRunes {
+		return Record{}, Errorf(ErrorCodeInvalidArgument, "rejection reason is too long")
+	}
+	record, err := e.registry.Get(ctx, id)
+	if err != nil {
+		return Record{}, err
+	}
+	if record.State != StateQuarantined {
+		return Record{}, Errorf(ErrorCodeSkillInvalid, "skill state does not allow the transition")
+	}
+	return record, nil
+}
+
+func (e *Engine) commitReject(ctx context.Context, id string) error {
+	return e.registry.RejectSkill(ctx, id)
+}
+
+func (e *Engine) finishReject(ctx context.Context, id, digest, reason string) AuditEvent {
 	e.evict(id)
-	return e.audit(ctx, id, record.Digest, DecisionRejected, reason), nil
+	return e.audit(ctx, id, digest, DecisionRejected, reason)
 }
 
 func (e *Engine) audit(ctx context.Context, id, digest, decision, reason string) AuditEvent {

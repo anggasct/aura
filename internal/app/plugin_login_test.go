@@ -77,12 +77,14 @@ func oauthManifestFor(as *authtest.Server) string {
 func runPluginCommandIn(t *testing.T, cfg string, in io.Reader, out *bytes.Buffer, args ...string) error {
 	t.Helper()
 	restoreDefaultLogger(t)
-	cmd := plugin.Commands(pluginOpener(&GlobalFlags{ConfigPath: cfg}))[0]
+	cmd := NewRootCommand()
 	errOut := &bytes.Buffer{}
 	cmd.SetOut(out)
 	cmd.SetErr(errOut)
 	cmd.SetIn(in)
-	cmd.SetArgs(args)
+	fullArgs := append([]string{"plugin"}, args...)
+	fullArgs = append(fullArgs, "--config", cfg)
+	cmd.SetArgs(fullArgs)
 	return cmd.ExecuteContext(t.Context())
 }
 
@@ -134,7 +136,7 @@ func TestPluginLoginAndLogoutLifecycle(t *testing.T) {
 	if err := runPluginCommandIn(t, cfg, &approvingInput{out: out, as: as}, out, "login", "mailer", "--paste"); err != nil {
 		t.Fatalf("login: %v\n%s", err, out.String())
 	}
-	if !strings.Contains(out.String(), "logged in mailer") {
+	if !strings.Contains(out.String(), "status: logged_in") {
 		t.Fatalf("login output = %q", out.String())
 	}
 	for _, leaked := range []string{as.AccessToken(1), as.RefreshToken(1), authtest.Secret} {
@@ -151,7 +153,7 @@ func TestPluginLoginAndLogoutLifecycle(t *testing.T) {
 		}
 	}
 	logout := &bytes.Buffer{}
-	if err := runPluginCommandIn(t, cfg, strings.NewReader(""), logout, "logout", "mailer"); err != nil || !strings.Contains(logout.String(), "logged out mailer") {
+	if err := runPluginCommandIn(t, cfg, strings.NewReader(""), logout, "logout", "mailer"); err != nil || !strings.Contains(logout.String(), "status: logged_out") {
 		t.Fatalf("logout = %q, %v", logout.String(), err)
 	}
 	if accessEventCount(t, cfg, plugin.AuditActionLogin) != 1 || accessEventCount(t, cfg, plugin.AuditActionLogout) != 1 {

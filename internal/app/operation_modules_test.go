@@ -11,6 +11,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/memory/memorytest"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/profile/profiletest"
+	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -28,20 +29,26 @@ func TestAServerOffersAModuleGroupOnlyWhenTheModuleIsEnabled(t *testing.T) {
 	enabledProfile := profile.Default()
 	disabledChildren := child.Default()
 	disabledChildren.Enabled = false
+	enabledSkills := skills.Default()
+	disabledSkills := skills.Default()
+	disabledSkills.Enabled = false
 	cases := []struct {
 		name     string
 		memory   bool
 		profile  *profile.Config
 		children *child.Config
+		skills   *skills.Config
 		absent   []string
 	}{
-		{name: "neither module", children: child.Default(), absent: []string{memory.GroupName, profile.GroupName}},
-		{name: "memory only", memory: true, children: child.Default(), absent: []string{profile.GroupName}},
-		{name: "profile only", profile: &enabledProfile, children: child.Default(), absent: []string{memory.GroupName}},
-		{name: "a profile section that is switched off", profile: &profile.Config{}, children: child.Default(), absent: []string{memory.GroupName, profile.GroupName}},
-		{name: "children switched off", memory: true, profile: &enabledProfile, children: disabledChildren, absent: []string{child.GroupName}},
-		{name: "children absent", memory: true, profile: &enabledProfile, children: nil, absent: []string{child.GroupName}},
-		{name: "all modules", memory: true, profile: &enabledProfile, children: child.Default()},
+		{name: "neither module", children: child.Default(), skills: &enabledSkills, absent: []string{memory.GroupName, profile.GroupName}},
+		{name: "memory only", memory: true, children: child.Default(), skills: &enabledSkills, absent: []string{profile.GroupName}},
+		{name: "profile only", profile: &enabledProfile, children: child.Default(), skills: &enabledSkills, absent: []string{memory.GroupName}},
+		{name: "a profile section that is switched off", profile: &profile.Config{}, children: child.Default(), skills: &enabledSkills, absent: []string{memory.GroupName, profile.GroupName}},
+		{name: "children switched off", memory: true, profile: &enabledProfile, children: disabledChildren, skills: &enabledSkills, absent: []string{child.GroupName}},
+		{name: "children absent", memory: true, profile: &enabledProfile, children: nil, skills: &enabledSkills, absent: []string{child.GroupName}},
+		{name: "skills switched off", memory: true, profile: &enabledProfile, children: child.Default(), skills: &disabledSkills, absent: []string{skills.GroupName}},
+		{name: "skills absent", memory: true, profile: &enabledProfile, children: child.Default(), skills: nil, absent: []string{skills.GroupName}},
+		{name: "all modules", memory: true, profile: &enabledProfile, children: child.Default(), skills: &enabledSkills},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -49,6 +56,7 @@ func TestAServerOffersAModuleGroupOnlyWhenTheModuleIsEnabled(t *testing.T) {
 			cfg.Memory.Enabled = tc.memory
 			cfg.Profile = tc.profile
 			cfg.Children = tc.children
+			cfg.Skills = tc.skills
 
 			got := groupNames(enabledOperationCatalogs(&cfg))
 			want := slices.DeleteFunc(groupNames(operationCatalogs()), func(name string) bool { return slices.Contains(tc.absent, name) })
