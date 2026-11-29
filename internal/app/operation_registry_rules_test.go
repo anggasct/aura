@@ -395,12 +395,22 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				}
 				return nil
 			}
+			resetProfileCandidate := func(ctx context.Context) error {
+				_, err := db.ExecContext(ctx, `UPDATE profile_fact SET status = ?, owner_verified = 0, taint_source = NULL, conflicts_with_id = NULL WHERE id = ?`, profile.StatusCandidate, profileSampleCandidateID)
+				return err
+			}
+			resetProfileSetTarget := func(ctx context.Context) error {
+				_, err := db.ExecContext(ctx, `DELETE FROM profile_fact WHERE owner_id = ? AND category = 'tool' AND fact_key = 'shell'`, principal.OwnerID)
+				return err
+			}
 			reseeds := map[string]func(context.Context) error{
 				"kb.remove":      seedKnowledgeSource,
 				"kb.unembed":     seedEmbedded,
 				"memory.forget":  seedMemory,
 				"memory.purge":   seedMemory,
+				"profile.accept": resetProfileCandidate,
 				"profile.delete": seedProfile,
+				"profile.set":    resetProfileSetTarget,
 				"skills.accept":  resetQuarantinedSkill,
 				"skills.reject":  resetQuarantinedSkill,
 				"skills.disable": resetActiveSkill,
@@ -519,6 +529,7 @@ var registrySampleInput = map[string]string{
 	"aura_plugin_remove":  `{"id":"weather"}`,
 	"aura_plugin_review":  `{"id":"weather"}`,
 
+	"aura_profile_accept": `{"id":"` + profileSampleCandidateID + `"}`,
 	"aura_profile_delete": `{"id":"` + profileSampleFactID + `"}`,
 	"aura_profile_list":   `{}`,
 	"aura_profile_reject": `{"id":"` + profileSampleFactID + `"}`,
@@ -532,7 +543,10 @@ var registrySampleInput = map[string]string{
 	"aura_skills_validate": `{"path":"sample-skill"}`,
 }
 
-var profileSampleFactID = profiletest.VerifiedFactID()
+var (
+	profileSampleFactID      = profiletest.VerifiedFactID()
+	profileSampleCandidateID = profiletest.CandidateFactID()
+)
 
 func marshalSampleInput(t *testing.T, value any) json.RawMessage {
 	t.Helper()

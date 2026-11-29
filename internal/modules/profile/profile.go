@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
 const (
@@ -65,7 +66,7 @@ type Registry interface {
 	InsertCandidate(ctx stdcontext.Context, fact *Fact, evidence *Evidence, minConfidence float64) (Fact, error)
 	Reinforce(ctx stdcontext.Context, factID string, evidence *Evidence, minConfidence float64) (Fact, error)
 	SetState(ctx stdcontext.Context, factID, status, conflictsWith string, confidence float64, verified bool, at time.Time) error
-	Promote(ctx stdcontext.Context, factID string, expiresAt *time.Time, at time.Time) error
+	Promote(ctx stdcontext.Context, factID, origin string, expiresAt *time.Time, at time.Time) error
 	ReviveCandidate(ctx stdcontext.Context, factID string, at time.Time) error
 	Get(ctx stdcontext.Context, id string) (Fact, bool, error)
 	Active(ctx stdcontext.Context, ownerID, category, key string) ([]Fact, error)
@@ -111,6 +112,19 @@ func NewService(registry Registry, options ServiceOptions) (*Service, error) {
 
 func (s *Service) EmbedFactBestEffort(ctx stdcontext.Context, fact *Fact) {
 	s.embedFactBestEffort(ctx, fact)
+}
+
+func (s *Service) AfterCommit(ctx stdcontext.Context, fn func()) {
+	if fn == nil {
+		return
+	}
+	if s != nil {
+		if store, ok := s.registry.(*SQLiteStore); ok && store != nil && store.db != nil {
+			sqlite.AfterCommit(ctx, store.db, fn)
+			return
+		}
+	}
+	fn()
 }
 
 func (s *Service) embedFactBestEffort(ctx stdcontext.Context, fact *Fact) {

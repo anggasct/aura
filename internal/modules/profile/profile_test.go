@@ -116,9 +116,12 @@ func (f *fakeRegistry) SetState(ctx stdcontext.Context, factID, status, conflict
 	return nil
 }
 
-func (f *fakeRegistry) Promote(ctx stdcontext.Context, factID string, expiresAt *time.Time, at time.Time) error {
+func (f *fakeRegistry) Promote(ctx stdcontext.Context, factID, origin string, expiresAt *time.Time, at time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if !validProfileOrigin(origin) {
+		return fault.New(ErrorCodeProfileInvalid, "profile fact origin is not valid")
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -131,7 +134,7 @@ func (f *fakeRegistry) Promote(ctx stdcontext.Context, factID string, expiresAt 
 	stored.Confidence = 1.0
 	stored.OwnerVerified = true
 	stored.TaintSource = ""
-	stored.Origin = OriginOwner
+	stored.Origin = origin
 	stored.ExpiresAt = expiresAt
 	stored.UpdatedAt = at
 	return nil

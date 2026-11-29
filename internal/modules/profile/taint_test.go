@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/profile/profiletest"
+	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
@@ -84,30 +86,29 @@ func (c staticProfileModelCaller) Extract(_ context.Context, _ *profile.ExtractR
 func TestProfileFactProposedWhileTaintedShowsItsSource(t *testing.T) {
 	const sourceLabel = "a web_fetch result from example.com"
 
-	t.Run("agent proposal carries taint_source in review and show", func(t *testing.T) {
-		rig := newOpsRigAnswering(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
-		req := operationtest.RequestFor(
-			operation.ToolName("profile.set"),
-			json.RawMessage(`{"category":"preference","key":"editor","value":"emacs"}`),
-			"tainted-set-1",
-		)
-		req.Tainted = true
-		req.TaintMark = turn.TaintMark{Source: turn.TaintSourceToolResult, Detail: "web_fetch example.com"}
-		outcome := rig.Execute(t.Context(), req)
-		requireOK(t, outcome)
-
-		factID := profile.FactID(principal.OwnerID, "preference", "editor", profile.ValueDigest("emacs"))
-		fact := rig.fact(t, factID)
+	t.Run("tainted proposal carries taint_source in review and show", func(t *testing.T) {
+		rig := newOpsRig(t)
+		proposed, err := rig.profile.Service.ProposeAgentFact(t.Context(), &profile.AgentProposal{
+			OwnerID:     principal.OwnerID,
+			Category:    "preference",
+			Key:         "editor",
+			Value:       "emacs",
+			TaintSource: sourceLabel,
+		}, profiletest.SeededAt)
+		if err != nil {
+			t.Fatalf("ProposeAgentFact: %v", err)
+		}
+		fact := rig.fact(t, proposed.ID)
 		if fact.Origin != profile.OriginAgent || fact.OwnerVerified || fact.TaintSource != sourceLabel {
 			t.Fatalf("fact = %+v, want unverified agent fact with taint_source %q", fact, sourceLabel)
 		}
 
 		reviewOut := rig.cli(t, "profile", "review")
-		if !strings.Contains(reviewOut, factID) || !strings.Contains(reviewOut, sourceLabel) {
+		if !strings.Contains(reviewOut, proposed.ID) || !strings.Contains(reviewOut, sourceLabel) {
 			t.Errorf("profile review missing taint_source:\n%s", reviewOut)
 		}
 
-		showOut := rig.cli(t, "profile", "show", factID)
+		showOut := rig.cli(t, "profile", "show", proposed.ID)
 		if !strings.Contains(showOut, "taint_source: "+sourceLabel) {
 			t.Errorf("profile show missing taint_source:\n%s", showOut)
 		}
@@ -456,6 +457,183 @@ func TestAcceptingATaintedFactNeedsTheCode(t *testing.T) {
 		accepted := rig.fact(t, taintedFact.ID)
 		if !accepted.OwnerVerified || accepted.TaintSource != "" {
 			t.Fatalf("chat accepted fact = %+v, want verified with cleared taint_source", accepted)
+		}
+	})
+}
+
+func TestProfileTrustGrantsOnTaintedAndUnattendedTurns(t *testing.T) {
+	const sourceLabel = "a web_fetch result from example.com"
+	mark := turn.TaintMark{Source: turn.TaintSourceToolResult, Detail: "web_fetch example.com"}
+
+	t.Run("first tainted set raises warning card and verifies on approval", func(t *testing.T) {
+		rig := newOpsRigAnswering(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
+		req := operationtest.RequestFor(
+			operation.ToolName("profile.set"),
+			json.RawMessage(`{"category":"preference","key":"editor","value":"neovim"}`),
+			"tainted-grant-set-1",
+		)
+		req.Tainted = true
+		req.TrustGrantOrdinal = 1
+		req.TaintMark = mark
+		req.TaintSource = sourceLabel
+
+		outcome := rig.Execute(t.Context(), req)
+		requireOK(t, outcome)
+		prompts := rig.Prompts()
+		if len(prompts) != 1 {
+			t.Fatalf("prompts = %d, want 1", len(prompts))
+		}
+		if prompts[0].ReasonCode != approval.ReasonUntrustedTrustGrant {
+			t.Errorf("ReasonCode = %q, want %q", prompts[0].ReasonCode, approval.ReasonUntrustedTrustGrant)
+		}
+		if prompts[0].TaintSource != sourceLabel {
+			t.Errorf("TaintSource = %q, want %q", prompts[0].TaintSource, sourceLabel)
+		}
+		if prompts[0].StandingGrantAllowed {
+			t.Error("StandingGrantAllowed = true, want false")
+		}
+		id := profile.FactID(principal.OwnerID, "preference", "editor", profile.ValueDigest("neovim"))
+		fact := rig.fact(t, id)
+		if !fact.OwnerVerified || fact.Status != profile.StatusActive || fact.Origin != profile.OriginAgent || fact.Confidence != 1.0 || fact.TaintSource != "" {
+			t.Fatalf("fact = %+v, want verified active agent fact with cleared taint", fact)
+		}
+	})
+
+	t.Run("first tainted accept raises warning card and clears taint on approval", func(t *testing.T) {
+		rig := newOpsRigAnswering(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
+		candidate, err := rig.profile.Service.ProposeAgentFact(t.Context(), &profile.AgentProposal{
+			OwnerID: principal.OwnerID, Category: "tool", Key: "browser", Value: "firefox", TaintSource: sourceLabel,
+		}, profiletest.SeededAt)
+		if err != nil {
+			t.Fatalf("ProposeAgentFact: %v", err)
+		}
+		req := operationtest.RequestFor(
+			operation.ToolName("profile.accept"),
+			json.RawMessage(`{"id":"`+candidate.ID+`"}`),
+			"tainted-grant-accept-1",
+		)
+		req.Tainted = true
+		req.TrustGrantOrdinal = 1
+		req.TaintMark = mark
+		req.TaintSource = sourceLabel
+
+		outcome := rig.Execute(t.Context(), req)
+		requireOK(t, outcome)
+		prompts := rig.Prompts()
+		if len(prompts) != 1 {
+			t.Fatalf("prompts = %d, want 1", len(prompts))
+		}
+		if prompts[0].ReasonCode != approval.ReasonUntrustedTrustGrant {
+			t.Errorf("ReasonCode = %q, want %q", prompts[0].ReasonCode, approval.ReasonUntrustedTrustGrant)
+		}
+		if prompts[0].TaintSource != sourceLabel {
+			t.Errorf("TaintSource = %q, want %q", prompts[0].TaintSource, sourceLabel)
+		}
+		if prompts[0].StandingGrantAllowed {
+			t.Error("StandingGrantAllowed = true, want false")
+		}
+		fact := rig.fact(t, candidate.ID)
+		if !fact.OwnerVerified || fact.Status != profile.StatusActive || fact.Confidence != 1.0 || fact.TaintSource != "" {
+			t.Fatalf("fact = %+v, want active verified fact with cleared taint", fact)
+		}
+	})
+
+	t.Run("second tainted trust grant in same turn is refused", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			id    string
+			input string
+		}{
+			{name: "profile.set", id: "profile.set", input: `{"category":"tool","key":"shell","value":"zsh"}`},
+			{name: "profile.accept", id: "profile.accept", input: `{"id":"` + profiletest.CandidateFactID() + `"}`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rig := newOpsRigAnswering(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
+				rig.seed(t)
+				before := operationtest.Snapshot(t, rig.DB)
+				req := operationtest.RequestFor(operation.ToolName(tc.id), json.RawMessage(tc.input), "second-"+tc.id)
+				req.Tainted = true
+				req.TrustGrantOrdinal = 2
+				req.TaintMark = mark
+				req.TaintSource = sourceLabel
+
+				outcome := rig.Execute(t.Context(), req)
+				if outcome.Class != toolbroker.ResultUntrustedInputTrustGrant {
+					t.Fatalf("outcome = %+v, want %s", outcome, toolbroker.ResultUntrustedInputTrustGrant)
+				}
+				if len(rig.Prompts()) != 0 {
+					t.Errorf("prompts = %d, want 0", len(rig.Prompts()))
+				}
+				if after := operationtest.Snapshot(t, rig.DB); after != before {
+					t.Error("refused second tainted grant mutated the database")
+				}
+			})
+		}
+	})
+
+	t.Run("unattended turns refuse profile trust grants without cards", func(t *testing.T) {
+		origins := []turn.Origin{turn.OriginSchedule, turn.OriginHTTP}
+		ops := []struct {
+			id    string
+			input string
+		}{
+			{id: "profile.set", input: `{"category":"tool","key":"shell","value":"zsh"}`},
+			{id: "profile.accept", input: `{"id":"` + profiletest.CandidateFactID() + `"}`},
+		}
+		for _, origin := range origins {
+			for _, op := range ops {
+				for _, tainted := range []bool{false, true} {
+					name := string(origin) + "/" + op.id + "/tainted=" + strconv.FormatBool(tainted)
+					t.Run(name, func(t *testing.T) {
+						rig := newOpsRigAnswering(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
+						rig.seed(t)
+						before := operationtest.Snapshot(t, rig.DB)
+						req := operationtest.RequestFor(operation.ToolName(op.id), json.RawMessage(op.input), "unattended-"+name)
+						req.Origin = origin
+						req.Unattended = true
+						req.Tainted = tainted
+						if tainted {
+							req.TrustGrantOrdinal = 1
+							req.TaintMark = mark
+							req.TaintSource = sourceLabel
+						}
+
+						outcome := rig.Execute(t.Context(), req)
+						if outcome.Class != toolbroker.ResultOwnerTurnRequired {
+							t.Fatalf("outcome = %+v, want %s", outcome, toolbroker.ResultOwnerTurnRequired)
+						}
+						if len(rig.Prompts()) != 0 {
+							t.Errorf("prompts = %d, want 0", len(rig.Prompts()))
+						}
+						if after := operationtest.Snapshot(t, rig.DB); after != before {
+							t.Error("refused unattended call mutated the database")
+						}
+					})
+				}
+			}
+		}
+	})
+
+	t.Run("CLI and chat surfaces keep owner confirmation semantics", func(t *testing.T) {
+		setDesc, ok := newOpsRig(t).Registry.Descriptor("profile.set")
+		if !ok || setDesc.Confirmation != operation.ConfirmRunDirectly {
+			t.Fatalf("profile.set confirmation = %+v, want %s", setDesc, operation.ConfirmRunDirectly)
+		}
+		acceptDesc, ok := newOpsRig(t).Registry.Descriptor("profile.accept")
+		if !ok || acceptDesc.Confirmation != operation.ConfirmPreviewWithCode {
+			t.Fatalf("profile.accept confirmation = %+v, want %s", acceptDesc, operation.ConfirmPreviewWithCode)
+		}
+		for _, surface := range []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat} {
+			rig := newOpsRig(t)
+			if _, err := rig.invoke(t, surface, "profile.set", `{"category":"tool","key":"shell","value":"zsh"}`); err != nil {
+				t.Fatalf("%s set: %v", surface, err)
+			}
+			id := profile.FactID(principal.OwnerID, "tool", "shell", profile.ValueDigest("zsh"))
+			fact := rig.fact(t, id)
+			if fact.Origin != profile.OriginOwner || !fact.OwnerVerified || fact.Confidence != 1.0 {
+				t.Errorf("%s set fact = %+v, want owner-origin verified", surface, fact)
+			}
 		}
 	})
 }

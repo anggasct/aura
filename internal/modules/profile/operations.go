@@ -1,14 +1,16 @@
 package profile
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -48,7 +50,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationList, Handle: o.list},
 		{ID: operationReject, Handle: o.reject},
 		{ID: operationReview, Handle: o.review},
-		{ID: operationSet, Handle: o.set},
+		{ID: operationSet, Handle: o.set, Preview: o.previewSet},
 		{ID: operationShow, Handle: o.show},
 	}
 }
@@ -230,19 +232,76 @@ func (o *Operations) review(ctx context.Context, call *operation.Call) (operatio
 	return operation.JSONResult(map[string]any{"rows": rows})
 }
 
-func acceptPreviewLines(fact *Fact) []string {
+func sortedSlotActives(actives []Fact) []Fact {
+	if len(actives) <= 1 {
+		return slices.Clone(actives)
+	}
+	ordered := slices.Clone(actives)
+	slices.SortFunc(ordered, func(a, b Fact) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return ordered
+}
+
+func hasOtherSlotActive(targetID string, actives []Fact) bool {
+	for i := range actives {
+		if actives[i].ID != targetID {
+			return true
+		}
+	}
+	return false
+}
+
+func writeDigestPart(h hash.Hash, part string) {
+	_, _ = fmt.Fprintf(h, "%d:%s\x00", len(part), part)
+}
+
+func taintDisplay(source string) string {
+	if strings.TrimSpace(source) == "" {
+		return "none"
+	}
+	return turn.NeutralizeUntrustedMarkers(source)
+}
+
+func acceptDigest(fact *Fact, actives []Fact) string {
+	if fact == nil {
+		return ""
+	}
+	h := sha256.New()
+	writeDigestPart(h, factDigest(fact))
+	writeDigestPart(h, formatExpiryUTC(fact.ExpiresAt))
+	ordered := sortedSlotActives(actives)
+	writeDigestPart(h, strconv.Itoa(len(ordered)))
+	for i := range ordered {
+		writeDigestPart(h, ordered[i].ID)
+		writeDigestPart(h, ordered[i].ValueDigest)
+		writeDigestPart(h, strconv.FormatBool(ordered[i].OwnerVerified))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func acceptPreviewLines(fact *Fact, actives []Fact) []string {
 	if fact == nil {
 		return nil
 	}
-	return []string{
+	lines := []string{
 		"Fact: " + fact.ID,
 		"Category: " + fact.Category,
-		"Key: " + fact.Key,
-		"Value: " + fact.Value,
+		"Key: " + turn.NeutralizeUntrustedMarkers(fact.Key),
+		"Value: " + turn.NeutralizeUntrustedMarkers(fact.Value),
 		"Origin: " + fact.Origin,
-		"Taint source: " + fact.TaintSource,
-		"Accepting marks this fact owner-verified for every owner turn and clears its taint source.",
+		"Taint source: " + taintDisplay(fact.TaintSource),
 	}
+	ordered := sortedSlotActives(actives)
+	for i := range ordered {
+		active := &ordered[i]
+		if active.ID == fact.ID {
+			continue
+		}
+		lines = append(lines, "Replaces active fact "+active.ID+": "+turn.NeutralizeUntrustedMarkers(active.Key)+" = "+turn.NeutralizeUntrustedMarkers(active.Value))
+	}
+	lines = append(lines, "Accepting marks this fact owner-verified for every owner turn and clears its taint source.")
+	return lines
 }
 
 func (o *Operations) previewAccept(ctx context.Context, call *operation.Call) (operation.Preview, error) {
@@ -257,10 +316,30 @@ func (o *Operations) previewAccept(ctx context.Context, call *operation.Call) (o
 	if fact.Status == StatusDeleted {
 		return operation.Preview{}, moduleFailure(fault.New(ErrorCodeProfileConflict, "deleted facts cannot be accepted"))
 	}
-	if fact.TaintSource == "" {
-		return operation.Preview{Digest: factDigest(&fact), Direct: true}, nil
+	actives, err := o.service.matchingSlotActives(ctx, principal.OwnerID, fact.Category, fact.Key)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
 	}
-	return operation.Preview{Lines: acceptPreviewLines(&fact), Digest: factDigest(&fact)}, nil
+	for i := range actives {
+		if actives[i].ID != fact.ID && actives[i].OwnerVerified {
+			return operation.Preview{}, moduleFailure(fault.New(ErrorCodeProfileConflict, "an owner-verified fact already holds this slot"))
+		}
+	}
+	digest := acceptDigest(&fact, actives)
+	switch call.Caller.Surface {
+	case operation.SurfaceAgent:
+		if fact.Status == StatusActive && fact.OwnerVerified && fact.TaintSource == "" && !hasOtherSlotActive(fact.ID, actives) {
+			return operation.Preview{Lines: []string{"fact is already owner-verified"}, Digest: digest, Empty: true}, nil
+		}
+		return operation.Preview{Lines: acceptPreviewLines(&fact, actives), Digest: digest}, nil
+	case operation.SurfaceCLI, operation.SurfaceChat:
+		if fact.TaintSource == "" {
+			return operation.Preview{Digest: digest, Direct: true}, nil
+		}
+		return operation.Preview{Lines: acceptPreviewLines(&fact, actives), Digest: digest}, nil
+	default:
+		return operation.Preview{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot accept a fact")
+	}
 }
 
 func (o *Operations) accept(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -268,27 +347,45 @@ func (o *Operations) accept(ctx context.Context, call *operation.Call) (operatio
 	if err := o.ready(call, &in); err != nil {
 		return operation.Result{}, err
 	}
+	if call.Caller.Surface != operation.SurfaceAgent && call.Caller.Surface != operation.SurfaceCLI && call.Caller.Surface != operation.SurfaceChat {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot accept a fact")
+	}
 	var committedFact Fact
-	var hasCommitted bool
-	result, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
-		current, err := o.service.GetFact(ctx, principal.OwnerID, in.ID)
+	var didCommit bool
+	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		current, err := o.service.GetFact(txCtx, principal.OwnerID, in.ID)
 		if err != nil {
 			return operation.Result{}, err
 		}
-		if current.TaintSource != "" {
-			if call.Confirmation == "" {
-				return operation.Result{}, operation.NewError(operation.ErrorCodeConfirmation, "accepting a tainted fact requires the preview confirmation code")
+		actives, err := o.service.matchingSlotActives(txCtx, principal.OwnerID, current.Category, current.Key)
+		if err != nil {
+			return operation.Result{}, err
+		}
+		currentDigest := acceptDigest(&current, actives)
+		switch call.Caller.Surface {
+		case operation.SurfaceAgent:
+			if call.PreviewDigest == "" {
+				return operation.Result{}, staleSet("no preview binds this call")
 			}
-			if call.PreviewDigest == "" || factDigest(&current) != call.PreviewDigest {
+			if currentDigest != call.PreviewDigest {
 				return operation.Result{}, staleSet("the fact changed after the preview")
 			}
+		case operation.SurfaceCLI, operation.SurfaceChat:
+			if current.TaintSource != "" {
+				if call.Confirmation == "" {
+					return operation.Result{}, operation.NewError(operation.ErrorCodeConfirmation, "accepting a tainted fact requires the preview confirmation code")
+				}
+				if call.PreviewDigest == "" || currentDigest != call.PreviewDigest {
+					return operation.Result{}, staleSet("the fact changed after the preview")
+				}
+			}
 		}
-		fact, err := o.service.AcceptFact(ctx, principal.OwnerID, in.ID, o.now().UTC())
+		fact, err := o.service.AcceptFact(txCtx, principal.OwnerID, in.ID, o.now().UTC())
 		if err != nil {
 			return operation.Result{}, err
 		}
 		committedFact = fact
-		hasCommitted = true
+		o.service.AfterCommit(txCtx, func() { didCommit = true })
 		return operation.JSONResult(map[string]any{
 			"accepted": fact.ID, "category": fact.Category, "key": fact.Key, "value": fact.Value, "origin": fact.Origin,
 		})
@@ -296,7 +393,7 @@ func (o *Operations) accept(ctx context.Context, call *operation.Call) (operatio
 	if err != nil {
 		return result, moduleFailure(err)
 	}
-	if hasCommitted {
+	if didCommit {
 		o.service.EmbedFactBestEffort(ctx, &committedFact)
 	}
 	return result, nil
@@ -335,63 +432,152 @@ func (o *Operations) futureTime(text string) (time.Time, error) {
 }
 
 type setRequest struct {
-	category    string
-	key         string
-	value       string
-	taintSource string
-	expires     *time.Time
+	category string
+	key      string
+	value    string
+	expires  *time.Time
 }
 
-const unknownTaintSourceLabel = "content from outside your control"
-
-func callerTaintSource(caller *operation.Caller) string {
-	if caller == nil || !caller.Tainted {
-		return ""
-	}
-	source := strings.TrimSpace(caller.TaintSource)
-	if source == "" {
-		return unknownTaintSourceLabel
-	}
-	if len(source) > turn.MaxTaintDetailBytes {
-		cut := turn.MaxTaintDetailBytes
-		for cut > 0 && !utf8.RuneStart(source[cut]) {
-			cut--
-		}
-		source = strings.ToValidUTF8(source[:cut], "")
-	}
-	return source
-}
-
-func (o *Operations) set(ctx context.Context, call *operation.Call) (operation.Result, error) {
+func (o *Operations) parseSetRequest(call *operation.Call) (*setRequest, error) {
 	var in setInput
 	if err := o.ready(call, &in); err != nil {
-		return operation.Result{}, err
+		return nil, err
 	}
 	request := &setRequest{category: in.Category, key: in.Key, value: in.Value}
 	if in.ExpiresAt != "" {
 		expires, err := o.futureTime(in.ExpiresAt)
 		if err != nil {
-			return operation.Result{}, err
+			return nil, err
 		}
 		request.expires = &expires
 	}
+	return request, nil
+}
+
+func setPreviewDigest(category, key, valueDigest, expiresUTC string, target *Fact, actives []Fact) string {
+	h := sha256.New()
+	writeDigestPart(h, category)
+	writeDigestPart(h, key)
+	writeDigestPart(h, valueDigest)
+	writeDigestPart(h, expiresUTC)
+	if target != nil {
+		writeDigestPart(h, "present")
+		writeDigestPart(h, target.ID)
+		writeDigestPart(h, target.Status)
+		writeDigestPart(h, target.Origin)
+		writeDigestPart(h, strconv.FormatBool(target.OwnerVerified))
+		writeDigestPart(h, formatExpiryUTC(target.ExpiresAt))
+		writeDigestPart(h, target.TaintSource)
+	} else {
+		writeDigestPart(h, "absent")
+	}
+	ordered := sortedSlotActives(actives)
+	writeDigestPart(h, strconv.Itoa(len(ordered)))
+	for i := range ordered {
+		writeDigestPart(h, ordered[i].ID)
+		writeDigestPart(h, ordered[i].ValueDigest)
+		writeDigestPart(h, strconv.FormatBool(ordered[i].OwnerVerified))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func setPreviewLines(target *Fact, targetID string, actives []Fact) []string {
+	var lines []string
+	if target != nil {
+		switch target.Status {
+		case StatusCandidate:
+			lines = append(lines, "Promotes existing candidate "+target.ID+" (origin="+target.Origin+", taint="+taintDisplay(target.TaintSource)+").")
+		case StatusRejected, StatusExpired, StatusDeleted:
+			lines = append(lines, "Restores previously "+target.Status+" fact "+target.ID+".")
+		case StatusActive:
+			lines = append(lines, "Updates active fact "+target.ID+" to owner-verified.")
+		}
+	}
+	ordered := sortedSlotActives(actives)
+	for i := range ordered {
+		active := &ordered[i]
+		if active.ID == targetID {
+			continue
+		}
+		lines = append(lines, "Replaces active fact "+active.ID+": "+turn.NeutralizeUntrustedMarkers(active.Key)+" = "+turn.NeutralizeUntrustedMarkers(active.Value))
+	}
+	lines = append(lines, "Approving stores this fact as owner-verified for every owner turn.")
+	return lines
+}
+
+func (o *Operations) previewSet(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	request, err := o.parseSetRequest(call)
+	if err != nil {
+		return operation.Preview{}, err
+	}
+	if call.Caller.Surface == operation.SurfaceAgent {
+		if err := checkAgentText(request.key, request.value); err != nil {
+			return operation.Preview{}, moduleFailure(err)
+		}
+	}
+	target, found, actives, err := o.service.InspectSetPreview(ctx, principal.OwnerID, request.category, request.key, request.value)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	valueDigest := ValueDigest(request.value)
+	digest := setPreviewDigest(request.category, request.key, valueDigest, formatExpiryUTC(request.expires), target, actives)
+	switch call.Caller.Surface {
+	case operation.SurfaceCLI, operation.SurfaceChat:
+		return operation.Preview{Digest: digest, Direct: true}, nil
+	case operation.SurfaceAgent:
+		targetID := FactID(principal.OwnerID, request.category, request.key, valueDigest)
+		if found && target.Status == StatusActive && target.OwnerVerified && target.TaintSource == "" && equalExpiryUTC(target.ExpiresAt, request.expires) && !hasOtherSlotActive(targetID, actives) {
+			return operation.Preview{Lines: []string{"fact is already owner-verified"}, Digest: digest, Empty: true}, nil
+		}
+		return operation.Preview{Lines: setPreviewLines(target, targetID, actives), Digest: digest}, nil
+	default:
+		return operation.Preview{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot set a fact")
+	}
+}
+
+func (o *Operations) set(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	request, err := o.parseSetRequest(call)
+	if err != nil {
+		return operation.Result{}, err
+	}
 	var committedFact Fact
-	var hasCommitted bool
+	var didCommit bool
 	var apply func(ctx context.Context) (operation.Result, error)
 	switch call.Caller.Surface {
 	case operation.SurfaceCLI, operation.SurfaceChat:
-		apply = func(ctx context.Context) (operation.Result, error) {
-			fact, err := o.service.SetFact(ctx, principal.OwnerID, request.category, request.key, request.value, request.expires, o.now().UTC())
+		apply = func(txCtx context.Context) (operation.Result, error) {
+			fact, err := o.service.SetFact(txCtx, principal.OwnerID, request.category, request.key, request.value, request.expires, o.now().UTC())
 			if err != nil {
 				return operation.Result{}, err
 			}
 			committedFact = fact
-			hasCommitted = true
+			o.service.AfterCommit(txCtx, func() { didCommit = true })
 			return textResult("set: " + fact.ID)
 		}
 	case operation.SurfaceAgent:
-		request.taintSource = callerTaintSource(&call.Caller)
-		apply = func(ctx context.Context) (operation.Result, error) { return o.proposeUnverified(ctx, request) }
+		apply = func(txCtx context.Context) (operation.Result, error) {
+			if call.PreviewDigest == "" {
+				return operation.Result{}, staleSet("no preview binds this call")
+			}
+			if err := checkAgentText(request.key, request.value); err != nil {
+				return operation.Result{}, err
+			}
+			target, _, actives, err := o.service.InspectSetPreview(txCtx, principal.OwnerID, request.category, request.key, request.value)
+			if err != nil {
+				return operation.Result{}, err
+			}
+			currentDigest := setPreviewDigest(request.category, request.key, ValueDigest(request.value), formatExpiryUTC(request.expires), target, actives)
+			if currentDigest != call.PreviewDigest {
+				return operation.Result{}, staleSet("the profile state changed after the preview")
+			}
+			fact, err := o.service.SetApprovedAgentFact(txCtx, principal.OwnerID, request.category, request.key, request.value, request.expires, o.now().UTC())
+			if err != nil {
+				return operation.Result{}, err
+			}
+			committedFact = fact
+			o.service.AfterCommit(txCtx, func() { didCommit = true })
+			return textResult("set: " + fact.ID)
+		}
 	default:
 		return operation.Result{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot set a fact")
 	}
@@ -399,34 +585,10 @@ func (o *Operations) set(ctx context.Context, call *operation.Call) (operation.R
 	if err != nil {
 		return result, moduleFailure(err)
 	}
-	if hasCommitted {
+	if didCommit {
 		o.service.EmbedFactBestEffort(ctx, &committedFact)
 	}
 	return result, nil
-}
-
-func (o *Operations) proposeUnverified(ctx context.Context, request *setRequest) (operation.Result, error) {
-	fact, err := o.service.ProposeAgentFact(ctx, &AgentProposal{
-		OwnerID: principal.OwnerID, Category: request.category, Key: request.key, Value: request.value,
-		TaintSource: request.taintSource, ExpiresAt: request.expires,
-	}, o.now().UTC())
-	if err != nil {
-		return operation.Result{}, err
-	}
-	return textResult(proposalOutcome(&fact))
-}
-
-func proposalOutcome(fact *Fact) string {
-	if fact == nil {
-		return ""
-	}
-	switch {
-	case fact.Status == StatusActive && fact.OwnerVerified:
-		return "stored: " + fact.ID + " (owner-verified, unchanged)"
-	case fact.Status == StatusActive:
-		return "stored: " + fact.ID + " (active, not verified by the owner)"
-	}
-	return "proposed: " + fact.ID + " (unverified, waits for the owner's review)"
 }
 
 func cardLines(fact *Fact) []string {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -79,7 +80,7 @@ func (s *Service) AcceptFact(ctx stdcontext.Context, ownerID, factID string, now
 			return Fact{}, err
 		}
 	}
-	if err := s.registry.SetState(ctx, factID, StatusActive, "", fact.Confidence, true, now); err != nil {
+	if err := s.registry.SetState(ctx, factID, StatusActive, "", 1.0, true, now); err != nil {
 		return Fact{}, err
 	}
 	if err := s.retireRedundantCandidates(ctx, ownerID, &fact, now); err != nil {
@@ -117,6 +118,10 @@ func (s *Service) RejectFact(ctx stdcontext.Context, ownerID, factID string, now
 }
 
 func (s *Service) SetFact(ctx stdcontext.Context, ownerID, category, key, value string, expiresAt *time.Time, now time.Time) (Fact, error) {
+	return s.setFactWithOrigin(ctx, ownerID, category, key, value, OriginOwner, expiresAt, now)
+}
+
+func (s *Service) SetApprovedAgentFact(ctx stdcontext.Context, ownerID, category, key, value string, expiresAt *time.Time, now time.Time) (Fact, error) {
 	if ctx == nil {
 		return Fact{}, fault.New(ErrorCodeInvalidArgument, "context must not be nil")
 	}
@@ -125,6 +130,54 @@ func (s *Service) SetFact(ctx stdcontext.Context, ownerID, category, key, value 
 	}
 	if err := checkProposal(ownerID, category, key, value); err != nil {
 		return Fact{}, err
+	}
+	if err := checkAgentText(key, value); err != nil {
+		return Fact{}, err
+	}
+	return s.setFactWithOrigin(ctx, ownerID, category, key, value, OriginAgent, expiresAt, now)
+}
+
+func (s *Service) InspectSetPreview(ctx stdcontext.Context, ownerID, category, key, value string) (targetFact *Fact, targetFound bool, slotActives []Fact, err error) {
+	if ctx == nil {
+		return nil, false, nil, fault.New(ErrorCodeInvalidArgument, "context must not be nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, nil, err
+	}
+	if err := checkProposal(ownerID, category, key, value); err != nil {
+		return nil, false, nil, err
+	}
+	if reason := SensitiveReason(category, key, value, s.scanner); reason != "" {
+		return nil, false, nil, fault.New(ErrorCodeProfileInvalid, "fact is not persistable")
+	}
+	id := FactID(ownerID, category, key, ValueDigest(value))
+	existing, found, err := s.registry.Get(ctx, id)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	if found && existing.OwnerID == ownerID {
+		targetFact = &existing
+		targetFound = true
+	}
+	slotActives, err = s.matchingSlotActives(ctx, ownerID, category, key)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	return targetFact, targetFound, slotActives, nil
+}
+
+func (s *Service) setFactWithOrigin(ctx stdcontext.Context, ownerID, category, key, value, origin string, expiresAt *time.Time, now time.Time) (Fact, error) {
+	if ctx == nil {
+		return Fact{}, fault.New(ErrorCodeInvalidArgument, "context must not be nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return Fact{}, err
+	}
+	if err := checkProposal(ownerID, category, key, value); err != nil {
+		return Fact{}, err
+	}
+	if !validProfileOrigin(origin) {
+		return Fact{}, fault.New(ErrorCodeProfileInvalid, "profile fact origin is not valid")
 	}
 	if reason := SensitiveReason(category, key, value, s.scanner); reason != "" {
 		return Fact{}, fault.New(ErrorCodeProfileInvalid, "fact is not persistable")
@@ -136,11 +189,16 @@ func (s *Service) SetFact(ctx stdcontext.Context, ownerID, category, key, value 
 	if err != nil {
 		return Fact{}, err
 	}
+	valueDigest := ValueDigest(value)
 	for i := range actives {
-		if actives[i].Key != key || actives[i].ValueDigest != ValueDigest(value) {
+		if actives[i].Key != key || actives[i].ValueDigest != valueDigest {
 			continue
 		}
-		if err := s.registry.SetState(ctx, actives[i].ID, StatusActive, "", actives[i].Confidence, true, now); err != nil {
+		changed := !actives[i].OwnerVerified ||
+			actives[i].Confidence != 1.0 ||
+			actives[i].TaintSource != "" ||
+			!equalExpiryUTC(actives[i].ExpiresAt, expiresAt)
+		if err := s.registry.Promote(ctx, actives[i].ID, actives[i].Origin, expiresAt, now); err != nil {
 			return Fact{}, err
 		}
 		for j := range actives {
@@ -150,6 +208,7 @@ func (s *Service) SetFact(ctx stdcontext.Context, ownerID, category, key, value 
 			if err := s.registry.SetState(ctx, actives[j].ID, StatusRejected, actives[i].ID, actives[j].Confidence, actives[j].OwnerVerified, now); err != nil {
 				return Fact{}, err
 			}
+			changed = true
 		}
 		verified, err := s.mustGet(ctx, actives[i].ID)
 		if err != nil {
@@ -158,28 +217,28 @@ func (s *Service) SetFact(ctx stdcontext.Context, ownerID, category, key, value 
 		if err := s.retireRedundantCandidates(ctx, ownerID, &verified, now); err != nil {
 			return Fact{}, err
 		}
+		if changed {
+			if err := s.recordAction(ctx, ownerID, verified.ID, "set", &verified, now); err != nil {
+				return Fact{}, err
+			}
+		}
 		s.embedFactBestEffort(ctx, &verified)
 		return verified, nil
 	}
-	id := FactID(ownerID, category, key, ValueDigest(value))
+	id := FactID(ownerID, category, key, valueDigest)
 	existing, found, err := s.registry.Get(ctx, id)
 	if err != nil {
 		return Fact{}, err
 	}
 	if found && existing.OwnerID == ownerID {
-		return s.promoteExisting(ctx, &existing, actives, expiresAt, now)
+		return s.promoteExisting(ctx, &existing, origin, actives, expiresAt, now)
 	}
 	fact := Fact{
 		ID: id, OwnerID: ownerID,
-		Category: category, Key: key, Value: value, ValueDigest: ValueDigest(value),
-		Status: StatusActive, Origin: OriginOwner, OwnerVerified: true,
+		Category: category, Key: key, Value: value, ValueDigest: valueDigest,
+		Status: StatusActive, Origin: origin, OwnerVerified: true,
 		Confidence: 1.0, ConfidencePolicy: ConfidencePolicyV1,
 		ExpiresAt: expiresAt, CreatedAt: now, UpdatedAt: now,
-	}
-	for i := range actives {
-		if actives[i].ValueDigest != fact.ValueDigest {
-			fact.ConflictsWithID = ""
-		}
 	}
 	created, err := s.registry.InsertCandidate(ctx, &fact, nil, 0)
 	if err != nil {
@@ -202,7 +261,7 @@ func (s *Service) SetFact(ctx stdcontext.Context, ownerID, category, key, value 
 	return created, nil
 }
 
-func (s *Service) promoteExisting(ctx stdcontext.Context, existing *Fact, actives []Fact, expiresAt *time.Time, now time.Time) (Fact, error) {
+func (s *Service) promoteExisting(ctx stdcontext.Context, existing *Fact, origin string, actives []Fact, expiresAt *time.Time, now time.Time) (Fact, error) {
 	if existing == nil {
 		return Fact{}, fault.New(ErrorCodeInvalidArgument, "fact must not be nil")
 	}
@@ -214,7 +273,7 @@ func (s *Service) promoteExisting(ctx stdcontext.Context, existing *Fact, active
 			return Fact{}, err
 		}
 	}
-	if err := s.registry.Promote(ctx, existing.ID, expiresAt, now); err != nil {
+	if err := s.registry.Promote(ctx, existing.ID, origin, expiresAt, now); err != nil {
 		return Fact{}, err
 	}
 	promoted, err := s.mustGet(ctx, existing.ID)
@@ -229,6 +288,20 @@ func (s *Service) promoteExisting(ctx stdcontext.Context, existing *Fact, active
 	}
 	s.embedFactBestEffort(ctx, &promoted)
 	return promoted, nil
+}
+
+func equalExpiryUTC(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
+}
+
+func formatExpiryUTC(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return sqlite.FormatTime(t.UTC())
 }
 
 func (s *Service) matchingSlotActives(ctx stdcontext.Context, ownerID, category, key string) ([]Fact, error) {

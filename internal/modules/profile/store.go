@@ -809,9 +809,12 @@ func (s *SQLiteStore) SetState(ctx context.Context, factID, status, conflictsWit
 	})
 }
 
-func (s *SQLiteStore) Promote(ctx context.Context, factID string, expiresAt *time.Time, at time.Time) error {
+func (s *SQLiteStore) Promote(ctx context.Context, factID, origin string, expiresAt *time.Time, at time.Time) error {
 	if s == nil || s.db == nil {
 		return fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if !validProfileOrigin(origin) {
+		return fault.New(ErrorCodeProfileInvalid, "profile fact origin is not valid")
 	}
 	return sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
 		fact, found, err := s.GetFact(ctx, factID)
@@ -826,7 +829,7 @@ func (s *SQLiteStore) Promote(ctx context.Context, factID string, expiresAt *tim
 		fact.Confidence = 1.0
 		fact.OwnerVerified = true
 		fact.TaintSource = ""
-		fact.Origin = OriginOwner
+		fact.Origin = origin
 		fact.ExpiresAt = expiresAt
 		fact.UpdatedAt = at
 		return s.UpdateFact(ctx, &fact)

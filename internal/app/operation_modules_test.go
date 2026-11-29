@@ -124,7 +124,7 @@ func TestADisabledProfileLeavesNoToolAndNoDescriptionLine(t *testing.T) {
 			if got := strings.Contains(description, "- profile: "); got != tc.profile {
 				t.Errorf("the description lists the profile group = %t, want %t:\n%s", got, tc.profile, description)
 			}
-			if want := map[bool]int{false: 0, true: 6}[tc.profile]; profileTools != want {
+			if want := map[bool]int{false: 0, true: 7}[tc.profile]; profileTools != want {
 				t.Errorf("profile tools = %d, want %d", profileTools, want)
 			}
 		})
@@ -145,12 +145,12 @@ func TestAPersonaMayListAModuleToolWhileTheModuleIsDisabled(t *testing.T) {
 
 	names := personaToolNames(&cfg)
 
-	for _, want := range []string{"aura_profile_list", "aura_profile_set", "aura_memory_inspect", "aura_memory_search", "aura_memory_forget", "aura_children_list", "aura_children_show", "aura_children_cancel"} {
+	for _, want := range []string{"aura_profile_accept", "aura_profile_list", "aura_profile_set", "aura_memory_inspect", "aura_memory_search", "aura_memory_forget", "aura_children_list", "aura_children_show", "aura_children_cancel"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("the persona tool names lack %s, so a persona that lists it would stop validating when the module is switched off", want)
 		}
 	}
-	for _, forbidden := range []string{"aura_profile_accept", "aura_handoff_release", "aura_handoff_reply", "aura_broadcast_reconcile"} {
+	for _, forbidden := range []string{"aura_handoff_release", "aura_handoff_reply", "aura_broadcast_reconcile"} {
 		if slices.Contains(names, forbidden) {
 			t.Errorf("the persona tool names hold an owner-only tool %s", forbidden)
 		}
