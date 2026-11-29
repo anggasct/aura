@@ -56,6 +56,9 @@ func failure(found *entry, committed bool, cause, wrapped error) runInfo {
 	if code, ok := definitiveRefusal(cause); ok {
 		return runInfo{notPerformed: true, code: code}
 	}
+	if fault.HasCode(cause, ErrorCodeInputInvalid) {
+		return refusal(wrapped)
+	}
 	if found.descriptor.Commit == CommitTransactional {
 		return refusal(wrapped)
 	}

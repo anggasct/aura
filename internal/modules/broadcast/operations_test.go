@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	"github.com/anggasct/aura/internal/platform/effect"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -33,11 +37,15 @@ func (fakeEffectProvider) Invoke(context.Context, *effect.Invocation) (effect.Ou
 
 type fakeEffectReconciler struct {
 	intent    *effect.Intent
+	intentErr error
 	resolved  *effect.Intent
 	reconcile error
 }
 
 func (f *fakeEffectReconciler) GetIntent(context.Context, string) (*effect.Intent, error) {
+	if f.intentErr != nil {
+		return nil, f.intentErr
+	}
 	return f.intent, nil
 }
 
@@ -51,14 +59,18 @@ type broadcastOpsRig struct {
 	broadcaster *broadcast.Broadcaster
 	runtime     *durabletest.Fake
 	ops         *broadcast.Operations
+	startedMu   sync.Mutex
 	started     []string
 }
 
 type broadcastRigOpts struct {
-	config          *broadcast.Config
-	reconciler      broadcast.EffectReconciler
-	effectProviders map[string]effect.Provider
-	channels        fixedChannels
+	config            *broadcast.Config
+	reconciler        broadcast.EffectReconciler
+	effectsFn         func() (broadcast.EffectReconciler, error)
+	effectProviders   map[string]effect.Provider
+	effectProvidersFn func() (map[string]effect.Provider, error)
+	channels          fixedChannels
+	wrapBindings      func([]operation.Binding) []operation.Binding
 }
 
 func newBroadcastOpsRig(t *testing.T, opts *broadcastRigOpts) *broadcastOpsRig {
@@ -74,7 +86,10 @@ func newBroadcastOpsRig(t *testing.T, opts *broadcastRigOpts) *broadcastOpsRig {
 	cfg.OwnerDestination = "me"
 	channels := fixedChannels{"telegram": true, "discord": true}
 	var reconciler broadcast.EffectReconciler
+	var effectsFn func() (broadcast.EffectReconciler, error)
 	var providers map[string]effect.Provider
+	var providersFn func() (map[string]effect.Provider, error)
+	var wrapBindings func([]operation.Binding) []operation.Binding
 	if opts != nil {
 		if opts.config != nil {
 			cfg = *opts.config
@@ -83,7 +98,10 @@ func newBroadcastOpsRig(t *testing.T, opts *broadcastRigOpts) *broadcastOpsRig {
 			channels = opts.channels
 		}
 		reconciler = opts.reconciler
+		effectsFn = opts.effectsFn
 		providers = opts.effectProviders
+		providersFn = opts.effectProvidersFn
+		wrapBindings = opts.wrapBindings
 	}
 	holder := &broadcastOpsRig{store: store, runtime: durabletest.NewFake()}
 	broadcaster, err := broadcast.NewBroadcaster(
@@ -96,7 +114,9 @@ func newBroadcastOpsRig(t *testing.T, opts *broadcastRigOpts) *broadcastOpsRig {
 		channels,
 		store,
 		func(_ context.Context, itemID string) error {
+			holder.startedMu.Lock()
 			holder.started = append(holder.started, itemID)
+			holder.startedMu.Unlock()
 			return nil
 		},
 		nil,
@@ -106,12 +126,10 @@ func newBroadcastOpsRig(t *testing.T, opts *broadcastRigOpts) *broadcastOpsRig {
 	}
 	holder.broadcaster = broadcaster
 	clock := durabletest.NewManualClock(time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC))
-	var effectsFn func() (broadcast.EffectReconciler, error)
-	var providersFn func() (map[string]effect.Provider, error)
-	if reconciler != nil {
+	if effectsFn == nil && reconciler != nil {
 		effectsFn = func() (broadcast.EffectReconciler, error) { return reconciler, nil }
 	}
-	if providers != nil {
+	if providersFn == nil && providers != nil {
 		providersFn = func() (map[string]effect.Provider, error) { return providers, nil }
 	}
 	ops, err := broadcast.NewOperations(&broadcast.OperationDeps{
@@ -131,7 +149,13 @@ func newBroadcastOpsRig(t *testing.T, opts *broadcastRigOpts) *broadcastOpsRig {
 		DB:       db,
 		Clock:    clock,
 		Catalogs: []operation.Catalog{broadcast.Catalog()},
-		Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
+		Bindings: func(*operationtest.Stubs) []operation.Binding {
+			bindings := ops.Bindings()
+			if wrapBindings != nil {
+				return wrapBindings(bindings)
+			}
+			return bindings
+		},
 	})
 	return holder
 }
@@ -597,4 +621,339 @@ func TestBroadcastOperationsParity(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestNotifyBlankMessageSettlesFailedWithoutConsumingQuota(t *testing.T) {
+	rig := newBroadcastOpsRig(t, nil)
+	got := rig.agentNotify(t, "key-blank", "sess-blank", turn.OriginTerminal, true, false, `{"message":"   "}`)
+	if got.Class != toolbroker.ResultInvalidArgument {
+		t.Fatalf("blank message outcome = %+v, want invalid_argument", got)
+	}
+	if got.Err == nil || !strings.Contains(got.Err.Error(), "message must not be blank") {
+		t.Errorf("blank message err = %v, want safe detail", got.Err)
+	}
+	failed, err := rig.Executor.Journal().ListByState(t.Context(), effect.StateFailed, 10)
+	if err != nil {
+		t.Fatalf("List failed intents: %v", err)
+	}
+	if len(failed) != 1 || failed[0].SafeErrorCode != string(operation.ErrorCodeInputInvalid) {
+		t.Fatalf("failed intents = %+v, want one operation_input_invalid", failed)
+	}
+	unknown, err := rig.Executor.Journal().ListByState(t.Context(), effect.StateUnknown, 10)
+	if err != nil {
+		t.Fatalf("List unknown intents: %v", err)
+	}
+	if len(unknown) != 0 {
+		t.Fatalf("unknown intents = %d, want 0", len(unknown))
+	}
+	for i := range 3 {
+		ok := rig.agentNotify(t, fmt.Sprintf("key-ok-%d", i), "sess-blank", turn.OriginTerminal, true, false, `{"message":"valid"}`)
+		if ok.Class != toolbroker.ResultOK {
+			t.Fatalf("quota slot %d after blank refusal = %+v, want ok", i, ok)
+		}
+	}
+}
+
+func TestNotifyResumeAfterExpiredLeaseCountsOnceEvenAtCap(t *testing.T) {
+	reached := make(chan struct{})
+	var killNext atomic.Bool
+	killNext.Store(true)
+	var rateLimitCalls atomic.Int32
+	rig := newBroadcastOpsRig(t, &broadcastRigOpts{
+		wrapBindings: func(bindings []operation.Binding) []operation.Binding {
+			for i := range bindings {
+				if bindings[i].ID != "broadcast.notify" {
+					continue
+				}
+				innerHandle := bindings[i].Handle
+				bindings[i].Handle = func(ctx context.Context, call *operation.Call) (operation.Result, error) {
+					res, err := innerHandle(ctx, call)
+					if err == nil && killNext.CompareAndSwap(true, false) {
+						close(reached)
+						<-ctx.Done()
+						return operation.Result{}, ctx.Err()
+					}
+					return res, err
+				}
+				innerLimit := bindings[i].RateLimit
+				bindings[i].RateLimit = func(ctx context.Context, call *operation.Call) error {
+					rateLimitCalls.Add(1)
+					return innerLimit(ctx, call)
+				}
+			}
+			return bindings
+		},
+	})
+
+	rig.ensureSession(t, "sess-resume")
+	req := operationtest.RequestFor("aura_broadcast_notify", json.RawMessage(`{"message":"resumable alert"}`), "resume-key-1")
+	req.SessionID = "sess-resume"
+	req.ContentTaintTracked = true
+
+	firstCtx, cancelFirst := context.WithCancel(t.Context())
+	firstDone := make(chan operationtest.Outcome, 1)
+	go func() { firstDone <- rig.Execute(firstCtx, req) }()
+	<-reached
+	cancelFirst()
+	<-firstDone
+
+	started, err := rig.Executor.Journal().ListByState(t.Context(), effect.StateStarted, 10)
+	if err != nil || len(started) != 1 {
+		t.Fatalf("started intents after kill = %+v, %v; want 1", started, err)
+	}
+	itemsAfterKill, err := rig.store.ListItems(t.Context(), nil, 10)
+	if err != nil || len(itemsAfterKill) != 1 {
+		t.Fatalf("items after kill = %d, %v; want 1", len(itemsAfterKill), err)
+	}
+	originalItemID := itemsAfterKill[0].ID
+
+	for i := range 2 {
+		got := rig.agentNotify(t, fmt.Sprintf("fill-%d", i), "sess-resume", turn.OriginTerminal, true, false, `{"message":"fill"}`)
+		if got.Class != toolbroker.ResultOK {
+			t.Fatalf("fill[%d] = %+v, want ok", i, got)
+		}
+	}
+	capped := rig.agentNotify(t, "over-cap", "sess-resume", turn.OriginTerminal, true, false, `{"message":"over"}`)
+	if capped.Class != toolbroker.ResultExecutionFailed || !strings.Contains(capped.Err.Error(), string(operation.ErrorCodeRateLimited)) {
+		t.Fatalf("4th notice at cap = %+v, want operation_rate_limited", capped)
+	}
+
+	limitCallsBeforeResume := rateLimitCalls.Load()
+	rig.Clock.Advance(61 * time.Second)
+	resumed := rig.Execute(t.Context(), req)
+	if resumed.Class != toolbroker.ResultOK {
+		t.Fatalf("resumed outcome = %+v, want ok", resumed)
+	}
+	if rateLimitCalls.Load() != limitCallsBeforeResume {
+		t.Errorf("rate limit calls increased on resume from %d to %d", limitCallsBeforeResume, rateLimitCalls.Load())
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(resumed.Output), &out); err != nil {
+		t.Fatalf("unmarshal resumed output: %v", err)
+	}
+	if out.ID != originalItemID {
+		t.Errorf("resumed item id = %q, want original %q", out.ID, originalItemID)
+	}
+	if stillStarted, err := rig.Executor.Journal().ListByState(t.Context(), effect.StateStarted, 10); err != nil || len(stillStarted) != 0 {
+		t.Fatalf("started intents after resume = %d, %v; want 0", len(stillStarted), err)
+	}
+	if unknown, err := rig.Executor.Journal().ListByState(t.Context(), effect.StateUnknown, 10); err != nil || len(unknown) != 0 {
+		t.Fatalf("unknown intents after resume = %d, %v; want 0", len(unknown), err)
+	}
+	allItems, err := rig.store.ListItems(t.Context(), nil, 10)
+	if err != nil {
+		t.Fatalf("ListItems: %v", err)
+	}
+	if len(allItems) != 3 {
+		t.Fatalf("broadcast items = %d, want 3 (resumed item deduplicated and counted once)", len(allItems))
+	}
+}
+
+func TestNotifyConcurrentRateLimitContention(t *testing.T) {
+	t.Run("per-session cap under concurrent bursts", func(t *testing.T) {
+		rig := newBroadcastOpsRig(t, nil)
+		rig.ensureSession(t, "sess-burst")
+
+		const total = 10
+		outcomes := make([]operationtest.Outcome, total)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range total {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				req := operationtest.RequestFor("aura_broadcast_notify", json.RawMessage(`{"message":"burst"}`), fmt.Sprintf("burst-s-%d", i))
+				req.SessionID = "sess-burst"
+				req.ContentTaintTracked = true
+				outcomes[i] = rig.Execute(t.Context(), req)
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		var okCount, limitedCount int
+		for i, outcome := range outcomes {
+			switch outcome.Class {
+			case toolbroker.ResultOK:
+				okCount++
+			case toolbroker.ResultExecutionFailed:
+				if outcome.Err != nil && strings.Contains(outcome.Err.Error(), string(operation.ErrorCodeRateLimited)) {
+					limitedCount++
+					continue
+				}
+				t.Errorf("worker %d unexpected failure: %+v", i, outcome)
+			default:
+				t.Errorf("worker %d unexpected outcome: %+v", i, outcome)
+			}
+		}
+		if okCount != 3 || limitedCount != total-3 {
+			t.Fatalf("ok=%d limited=%d, want ok=3 limited=%d", okCount, limitedCount, total-3)
+		}
+		if unknown, err := rig.Executor.Journal().ListByState(t.Context(), effect.StateUnknown, 20); err != nil || len(unknown) != 0 {
+			t.Fatalf("unknown intents = %d, %v; want 0", len(unknown), err)
+		}
+		if items, err := rig.store.ListItems(t.Context(), nil, 20); err != nil || len(items) != 3 {
+			t.Fatalf("broadcast items = %d, %v; want 3", len(items), err)
+		}
+	})
+
+	t.Run("global cap across sessions under concurrent bursts", func(t *testing.T) {
+		rig := newBroadcastOpsRig(t, nil)
+		const sessions = 10
+		const perSession = 2
+		const total = sessions * perSession
+		for s := range sessions {
+			rig.ensureSession(t, fmt.Sprintf("sess-g-%d", s))
+		}
+
+		outcomes := make([]operationtest.Outcome, total)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range total {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				req := operationtest.RequestFor("aura_broadcast_notify", json.RawMessage(`{"message":"global burst"}`), fmt.Sprintf("burst-g-%d", i))
+				req.SessionID = fmt.Sprintf("sess-g-%d", i%sessions)
+				req.ContentTaintTracked = true
+				outcomes[i] = rig.Execute(t.Context(), req)
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		var okCount, limitedCount int
+		for i, outcome := range outcomes {
+			switch outcome.Class {
+			case toolbroker.ResultOK:
+				okCount++
+			case toolbroker.ResultExecutionFailed:
+				if outcome.Err != nil && strings.Contains(outcome.Err.Error(), string(operation.ErrorCodeRateLimited)) {
+					limitedCount++
+					continue
+				}
+				t.Errorf("worker %d unexpected failure: %+v", i, outcome)
+			default:
+				t.Errorf("worker %d unexpected outcome: %+v", i, outcome)
+			}
+		}
+		if okCount != 10 || limitedCount != total-10 {
+			t.Fatalf("ok=%d limited=%d, want ok=10 limited=%d", okCount, limitedCount, total-10)
+		}
+		if unknown, err := rig.Executor.Journal().ListByState(t.Context(), effect.StateUnknown, 30); err != nil || len(unknown) != 0 {
+			t.Fatalf("unknown intents = %d, %v; want 0", len(unknown), err)
+		}
+		if items, err := rig.store.ListItems(t.Context(), nil, 30); err != nil || len(items) != 10 {
+			t.Fatalf("broadcast items = %d, %v; want 10", len(items), err)
+		}
+	})
+}
+
+func TestBroadcastStatusDeduplicatesStateFilter(t *testing.T) {
+	rig := newBroadcastOpsRig(t, nil)
+	now := rig.Clock.Now().UTC()
+	if _, _, err := rig.store.Insert(t.Context(), &broadcast.ItemRecord{
+		ID: "bcst-dup", Producer: "cron", IdempotencyKey: "k-dup", ContentDigest: "d-dup", Priority: broadcast.PriorityWarning,
+		DestinationAlias: "me", ContentJSON: `{"text":"held once"}`, State: broadcast.StateHeld,
+		NotBefore: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	res, err := rig.Registry.Invoke(t.Context(), "broadcast.status", &operation.Call{
+		Caller: operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner},
+		Input:  json.RawMessage(`{"state":"held,held"}`),
+	})
+	if err != nil {
+		t.Fatalf("status --state held,held: %v", err)
+	}
+	var out struct {
+		Rows []map[string]any `json:"rows"`
+	}
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(out.Rows) != 1 {
+		t.Fatalf("rows = %d, want 1 (%s)", len(out.Rows), res.Data)
+	}
+}
+
+func TestBroadcastReconcilePreSideEffectRefusalsAreNotPerformed(t *testing.T) {
+	seedUnknown := func(t *testing.T, rig *broadcastOpsRig) {
+		t.Helper()
+		if _, err := rig.DB.ExecContext(t.Context(), `INSERT OR IGNORE INTO session (id, owner_id, metadata_json, created_at, updated_at) VALUES ('sess-rec','broadcast','{}','2026-09-12T12:00:00Z','2026-09-12T12:00:00Z')`); err != nil {
+			t.Fatalf("seed session: %v", err)
+		}
+		if _, err := rig.DB.ExecContext(t.Context(), `INSERT INTO effect_intent (id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation, classification, state, request_digest, request_json, prepared_at, updated_at) VALUES ('eff-1','sess-rec','','','k-eff','discord','send_message','effectful','unknown','digest','{}','2026-09-12T12:00:00Z','2026-09-12T12:00:00Z')`); err != nil {
+			t.Fatalf("seed effect_intent: %v", err)
+		}
+		now := rig.Clock.Now().UTC()
+		if _, _, err := rig.store.Insert(t.Context(), &broadcast.ItemRecord{
+			ID: "bcst-u1", Producer: "cron", IdempotencyKey: "k-u1", ContentDigest: "d-u1", Priority: broadcast.PriorityInfo,
+			DestinationAlias: "me", ContentJSON: `{"text":"x"}`, State: broadcast.StateUnknown, EffectID: "eff-1",
+			NotBefore: now, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("Insert: %v", err)
+		}
+	}
+
+	cases := []struct {
+		name string
+		opts *broadcastRigOpts
+		seed bool
+		id   string
+	}{
+		{name: "blank id", id: "   "},
+		{name: "missing broadcast", id: "missing"},
+		{name: "effects unavailable", seed: true, id: "bcst-u1", opts: &broadcastRigOpts{
+			effectsFn:       func() (broadcast.EffectReconciler, error) { return nil, errors.New("effects db down") },
+			effectProviders: map[string]effect.Provider{"discord": fakeEffectProvider{}},
+		}},
+		{name: "get intent error", seed: true, id: "bcst-u1", opts: &broadcastRigOpts{
+			reconciler:      &fakeEffectReconciler{intentErr: errors.New("intent lookup failed")},
+			effectProviders: map[string]effect.Provider{"discord": fakeEffectProvider{}},
+		}},
+		{name: "providers unavailable", seed: true, id: "bcst-u1", opts: &broadcastRigOpts{
+			reconciler:        &fakeEffectReconciler{intent: &effect.Intent{ID: "eff-1", Provider: "discord", State: effect.StateUnknown}},
+			effectProvidersFn: func() (map[string]effect.Provider, error) { return nil, errors.New("providers down") },
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newBroadcastOpsRig(t, tc.opts)
+			if tc.seed {
+				seedUnknown(t, rig)
+			}
+			chat, err := operation.NewChat(&operation.ChatDeps{Registry: rig.Registry})
+			if err != nil {
+				t.Fatalf("NewChat: %v", err)
+			}
+			input, err := json.Marshal(map[string]string{"id": tc.id})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			reply := chat.Run(t.Context(), &command.OperationRun{
+				Caller:         &command.Caller{PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner, Direct: true},
+				Plan:           &command.OperationPlan{Operation: "broadcast.reconcile", Input: input},
+				IdempotencyKey: "rec-" + tc.name,
+			})
+			if reply.Fate != command.FateNotPerformed {
+				t.Errorf("chat fate = %q, want not_performed (lines=%q)", reply.Fate, reply.Lines)
+			}
+		})
+	}
+}
+
+func TestListAgentNoticesSinceInvalidTimestampReturnsUnavailable(t *testing.T) {
+	rig := newBroadcastOpsRig(t, nil)
+	if _, err := rig.DB.ExecContext(t.Context(), `INSERT INTO broadcast_item (id, producer, idempotency_key, content_digest, priority, destination_alias, content_json, state, not_before, created_at, updated_at) VALUES ('bcst-bad','agent-notice:sess-1','k-bad','d-bad','info','me','{"text":"x"}','scheduled','2026-11-29T12:00:00Z','not-a-timestamp','2026-11-29T12:00:00Z')`); err != nil {
+		t.Fatalf("insert bad timestamp: %v", err)
+	}
+	_, err := rig.store.ListAgentNoticesSince(t.Context(), "agent-notice:", rig.Clock.Now().Add(-time.Hour))
+	if !fault.HasCode(err, broadcast.ErrorCodeUnavailable) {
+		t.Fatalf("ListAgentNoticesSince err = %v, want %s", err, broadcast.ErrorCodeUnavailable)
+	}
 }

@@ -105,7 +105,7 @@ func (o *Operations) list(ctx stdcontext.Context, call *operation.Call) (operati
 			Session:  run.ChildSessionID,
 			State:    run.State,
 			Durable:  run.DurableKey,
-			Deadline: run.Deadline.UTC().Format("2006-01-02T15:04:05Z"),
+			Deadline: run.Deadline.UTC().Format(time.RFC3339),
 			Parent:   run.ParentInvocation,
 		})
 	}
@@ -159,14 +159,14 @@ func (o *Operations) show(ctx stdcontext.Context, call *operation.Call) (operati
 	}
 	completedAt := ""
 	if !run.CompletedAt.IsZero() {
-		completedAt = run.CompletedAt.UTC().Format("2006-01-02T15:04:05Z")
+		completedAt = run.CompletedAt.UTC().Format(time.RFC3339)
 	}
 	return operation.JSONResult(shownChild{
 		ID:                run.ID,
 		ChildSession:      run.ChildSessionID,
 		State:             run.State,
 		DurableKey:        run.DurableKey,
-		Deadline:          run.Deadline.UTC().Format("2006-01-02T15:04:05Z"),
+		Deadline:          run.Deadline.UTC().Format(time.RFC3339),
 		ParentSession:     run.ParentSessionID,
 		ParentTurn:        run.ParentTurnID,
 		ParentInvocation:  run.ParentInvocation,

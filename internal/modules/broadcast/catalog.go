@@ -82,6 +82,7 @@ func Catalog() operation.Catalog {
 				ID:              operationStatus,
 				Summary:         "List broadcast notifications",
 				Description:     "Lists proactive broadcast notifications without content unless show-content is set. Notification content may carry text from untrusted conversations.",
+				Texts:           []operation.SurfaceText{{Surface: operation.SurfaceAgent, Text: "Lists proactive broadcast notifications without content unless show_content is true. Notification content may carry text from untrusted conversations."}},
 				Exposure:        operation.ExposureAgent,
 				Risk:            operation.RiskRead,
 				Commit:          operation.CommitNone,

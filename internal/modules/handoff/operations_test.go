@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/modules/handoff"
+	"github.com/anggasct/aura/internal/platform/command"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -225,5 +227,68 @@ func TestHandoffOperationsWriteOnlyInsideCommit(t *testing.T) {
 		Outside: func() string {
 			return fmt.Sprintf("delivered=%v actions=%v", rig.delivered, rig.actions)
 		},
+	})
+}
+
+func TestHandoffReplyPreSendRefusalsAndAmbiguousDeliveryFate(t *testing.T) {
+	runReply := func(t *testing.T, rig *handoffOpsRig, key, session, text string) command.OperationReply {
+		t.Helper()
+		chat, err := operation.NewChat(&operation.ChatDeps{Registry: rig.Registry})
+		if err != nil {
+			t.Fatalf("NewChat: %v", err)
+		}
+		input, err := json.Marshal(map[string]string{"session": session, "text": text})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		return chat.Run(t.Context(), &command.OperationRun{
+			Caller:         &command.Caller{PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner, Direct: true},
+			Plan:           &command.OperationPlan{Operation: "handoff.reply", Input: input},
+			IdempotencyKey: key,
+		})
+	}
+
+	t.Run("not open handoff is definitively not performed", func(t *testing.T) {
+		rig := newHandoffOpsRig(t)
+		reply := runReply(t, rig, "reply-not-open", "sess-missing", "hello")
+		if reply.Fate != command.FateNotPerformed {
+			t.Errorf("fate = %q, want not_performed (lines=%q)", reply.Fate, reply.Lines)
+		}
+	})
+
+	t.Run("blank reply text is definitively not performed with detail", func(t *testing.T) {
+		rig := newHandoffOpsRig(t)
+		rig.seedOpen(t, "sess-blank", "help")
+		reply := runReply(t, rig, "reply-blank", "sess-blank", "   ")
+		if reply.Fate != command.FateNotPerformed {
+			t.Errorf("fate = %q, want not_performed", reply.Fate)
+		}
+		if len(reply.Lines) == 0 || !strings.Contains(reply.Lines[0], "reply text must not be empty") {
+			t.Errorf("lines = %q, want safe detail", reply.Lines)
+		}
+	})
+
+	t.Run("deliver unavailable is definitively not performed", func(t *testing.T) {
+		rig := newHandoffOpsRig(t)
+		rig.seedOpen(t, "sess-unavail", "help")
+		rig.deliverFn = func(context.Context, *handoff.Handoff, string) error {
+			return fault.New(handoff.ErrorCodeUnavailable, "discord bot offline")
+		}
+		reply := runReply(t, rig, "reply-unavail", "sess-unavail", "hello")
+		if reply.Fate != command.FateNotPerformed {
+			t.Errorf("fate = %q, want not_performed (lines=%q)", reply.Fate, reply.Lines)
+		}
+	})
+
+	t.Run("ambiguous transport error stays ambiguous", func(t *testing.T) {
+		rig := newHandoffOpsRig(t)
+		rig.seedOpen(t, "sess-ambig", "help")
+		rig.deliverFn = func(context.Context, *handoff.Handoff, string) error {
+			return errors.New("connection reset after write")
+		}
+		reply := runReply(t, rig, "reply-ambig", "sess-ambig", "hello")
+		if reply.Fate != command.FateAmbiguous {
+			t.Errorf("fate = %q, want ambiguous (lines=%q)", reply.Fate, reply.Lines)
+		}
 	})
 }

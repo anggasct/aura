@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -297,5 +299,47 @@ func TestOperationReplayOnANonDurableTurnReturnsTheRecordedResult(t *testing.T) 
 	}
 	if rig.Stubs.Handled(operationtest.Change) != 1 {
 		t.Errorf("handler runs = %d, want 1", rig.Stubs.Handled(operationtest.Change))
+	}
+}
+
+func TestExternalInputInvalidSettlesFailedWithDetail(t *testing.T) {
+	for _, id := range []string{operationtest.Idempotent, operationtest.External} {
+		t.Run(id, func(t *testing.T) {
+			rig := operationtest.NewRig(t, nil)
+			rig.Stubs.BeforeCommit(id, func(context.Context, *operation.Call) error {
+				return operation.NewError(operation.ErrorCodeInputInvalid, "subject must not be blank")
+			})
+
+			outcome := rig.Execute(t.Context(), operationtest.Request(t, operationtest.ToolOf(id), "a"))
+			if outcome.Class != toolbroker.ResultInvalidArgument {
+				t.Fatalf("broker outcome = %+v, want invalid_argument", outcome)
+			}
+			if outcome.Err == nil || !strings.Contains(outcome.Err.Error(), "subject must not be blank") {
+				t.Errorf("broker err = %v, want safe detail", outcome.Err)
+			}
+			failed := intentsIn(t, rig, effect.StateFailed)
+			if len(failed) != 1 || failed[0].SafeErrorCode != string(operation.ErrorCodeInputInvalid) {
+				t.Fatalf("failed intents = %+v, want one operation_input_invalid", failed)
+			}
+			if unknown := intentsIn(t, rig, effect.StateUnknown); len(unknown) != 0 {
+				t.Fatalf("unknown intents = %d, want 0", len(unknown))
+			}
+
+			chat, err := operation.NewChat(&operation.ChatDeps{Registry: rig.Registry})
+			if err != nil {
+				t.Fatalf("NewChat: %v", err)
+			}
+			reply := chat.Run(t.Context(), &command.OperationRun{
+				Caller:         &command.Caller{PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner, Direct: true},
+				Plan:           &command.OperationPlan{Operation: id, Input: json.RawMessage(`{"subject":"a"}`)},
+				IdempotencyKey: "chat-invalid-" + id,
+			})
+			if reply.Fate != command.FateNotPerformed {
+				t.Errorf("chat fate = %q, want not_performed", reply.Fate)
+			}
+			if len(reply.Lines) == 0 || !strings.Contains(reply.Lines[0], "subject must not be blank") {
+				t.Errorf("chat lines = %q, want safe detail", reply.Lines)
+			}
+		})
 	}
 }

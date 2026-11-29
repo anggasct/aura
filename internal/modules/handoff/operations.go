@@ -196,10 +196,13 @@ func (o *Operations) reply(ctx context.Context, call *operation.Call) (operation
 		if code, ok := fault.CodeOf[ErrorCode](err); ok {
 			return operation.Result{}, notPerformedModule(code, err)
 		}
-		return operation.Result{}, moduleFailure(err)
+		return operation.Result{}, notPerformedModule(ErrorCodeUnavailable, fault.Wrap(ErrorCodeUnavailable, "handoff lookup failed", err))
 	}
 	if o.deliver != nil {
 		if err := o.deliver(ctx, &handoff, text); err != nil {
+			if fault.HasCode(err, ErrorCodeUnavailable) {
+				return operation.Result{}, notPerformedModule(ErrorCodeUnavailable, err)
+			}
 			return operation.Result{}, moduleFailure(err)
 		}
 	}

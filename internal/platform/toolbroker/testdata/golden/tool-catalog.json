@@ -60,7 +60,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "List broadcast notifications\n\nLists proactive broadcast notifications without content unless show-content is set. Notification content may carry text from untrusted conversations.",
+      "description": "List broadcast notifications\n\nLists proactive broadcast notifications without content unless show_content is true. Notification content may carry text from untrusted conversations.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/broadcast.status/v1",

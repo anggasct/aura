@@ -98,6 +98,13 @@ func notPerformedModule(code ErrorCode, err error) error {
 	return operation.NotPerformed(code, operation.RenderedOnce[ErrorCode](err))
 }
 
+func notPerformedUnavailable(err error, detail string) error {
+	if code, ok := fault.CodeOf[ErrorCode](err); ok {
+		return notPerformedModule(code, err)
+	}
+	return notPerformedModule(ErrorCodeUnavailable, fault.Wrap(ErrorCodeUnavailable, detail, err))
+}
+
 func usage(detail string) error {
 	return operation.NewError(operation.ErrorCodeInputInvalid, detail)
 }
@@ -169,12 +176,16 @@ func (o *Operations) noticeLimits() (globalCap, sessionCap int) {
 	return globalCap, sessionCap
 }
 
-func (o *Operations) releaseInFlight(key string) {
+func noticeKey(producer, key string) string {
+	return producer + "\x00" + key
+}
+
+func (o *Operations) releaseInFlight(producer, key string) {
 	if key == "" {
 		return
 	}
 	o.noticeMu.Lock()
-	delete(o.inFlight, key)
+	delete(o.inFlight, noticeKey(producer, key))
 	o.noticeMu.Unlock()
 }
 
@@ -187,15 +198,15 @@ func (o *Operations) rateLimitNotice(ctx context.Context, call *operation.Call) 
 
 	now := o.clock.Now().UTC()
 	cutoff := now.Add(-noticeWindow)
-	for key, entry := range o.inFlight {
+	for fk, entry := range o.inFlight {
 		if !entry.at.After(cutoff) {
-			delete(o.inFlight, key)
+			delete(o.inFlight, fk)
 		}
 	}
 	producer := agentNoticeProducer(sessionBucket(call.Caller.SessionID))
 	key := call.IdempotencyKey
 	if key != "" {
-		if existing, ok := o.inFlight[key]; ok && existing.producer == producer {
+		if _, ok := o.inFlight[noticeKey(producer, key)]; ok {
 			return nil
 		}
 	}
@@ -208,10 +219,10 @@ func (o *Operations) rateLimitNotice(ctx context.Context, call *operation.Call) 
 		if entries[i].Producer == producer && key != "" && entries[i].IdempotencyKey == key {
 			return nil
 		}
-		seen[entries[i].Producer+"\x00"+entries[i].IdempotencyKey] = entries[i].Producer
+		seen[noticeKey(entries[i].Producer, entries[i].IdempotencyKey)] = entries[i].Producer
 	}
-	for inFlightKey, entry := range o.inFlight {
-		seen[entry.producer+"\x00"+inFlightKey] = entry.producer
+	for fk, entry := range o.inFlight {
+		seen[fk] = entry.producer
 	}
 	globalCount := len(seen)
 	sessionCount := 0
@@ -228,7 +239,7 @@ func (o *Operations) rateLimitNotice(ctx context.Context, call *operation.Call) 
 		return operation.NewError(operation.ErrorCodeRateLimited, fmt.Sprintf("agent notice limit reached (%d per hour)", globalCap))
 	}
 	if key != "" && len(o.inFlight) < maxInFlightNotices {
-		o.inFlight[key] = inFlightNotice{producer: producer, at: now}
+		o.inFlight[noticeKey(producer, key)] = inFlightNotice{producer: producer, at: now}
 	}
 	return nil
 }
@@ -240,7 +251,8 @@ type notifyInput struct {
 
 func (o *Operations) notify(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	if call.Caller.Surface == operation.SurfaceAgent {
-		defer o.releaseInFlight(call.IdempotencyKey)
+		producer := agentNoticeProducer(sessionBucket(call.Caller.SessionID))
+		defer o.releaseInFlight(producer, call.IdempotencyKey)
 	}
 	var in notifyInput
 	if err := call.Decode(&in); err != nil {
@@ -326,11 +338,16 @@ func parseStateFilter(raw string) ([]string, error) {
 	}
 	parts := strings.Split(raw, ",")
 	states := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
 	for _, part := range parts {
 		state := strings.TrimSpace(part)
 		if !validBroadcastState(state) {
 			return nil, usage(fmt.Sprintf("state %q is not a valid broadcast state", state))
 		}
+		if seen[state] {
+			continue
+		}
+		seen[state] = true
 		states = append(states, state)
 	}
 	return states, nil
@@ -387,7 +404,7 @@ func (o *Operations) reconcile(ctx context.Context, call *operation.Call) (opera
 	}
 	item, found, err := o.store.Load(ctx, id)
 	if err != nil {
-		return operation.Result{}, moduleFailure(err)
+		return operation.Result{}, notPerformedUnavailable(err, "load broadcast item failed")
 	}
 	if !found {
 		return operation.Result{}, notPerformedModule(ErrorCodeNotFound,
@@ -433,7 +450,7 @@ func (o *Operations) reconcileUnknown(ctx context.Context, item *FullItem) (stri
 	}
 	reconciler, err := o.effects()
 	if err != nil {
-		return "", moduleFailure(err)
+		return "", notPerformedUnavailable(err, "broadcast effect reconciler unavailable")
 	}
 	if reconciler == nil {
 		return "", notPerformedModule(ErrorCodeInvalidArgument,
@@ -441,11 +458,11 @@ func (o *Operations) reconcileUnknown(ctx context.Context, item *FullItem) (stri
 	}
 	intent, err := reconciler.GetIntent(ctx, item.EffectID)
 	if err != nil {
-		return "", moduleFailure(err)
+		return "", notPerformedUnavailable(err, "load broadcast effect intent failed")
 	}
 	providers, err := o.effectProviders()
 	if err != nil {
-		return "", moduleFailure(err)
+		return "", notPerformedUnavailable(err, "broadcast effect providers unavailable")
 	}
 	provider, ok := providers[intent.Provider]
 	if !ok {

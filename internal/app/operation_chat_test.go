@@ -19,6 +19,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
 	"github.com/anggasct/aura/internal/platform/command"
+	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -411,5 +412,72 @@ func TestBroadcastHandoffChildrenChatCommandsAreAnsweredOnceWhenAMessageIsRedeli
 	}
 	if runs := rig.handlers.handled("children.cancel"); runs != 1 {
 		t.Errorf("children.cancel ran %d times for one message, want 1", runs)
+	}
+}
+
+func TestChatPreSideEffectRefusalsSettleFailedWithZeroUnknownIntents(t *testing.T) {
+	rig := newChatRigE2E(t)
+	owner := chatSender{channel: principal.ChannelTelegram, class: principal.ClassOwner, direct: true}
+
+	if _, err := rig.DB.ExecContext(t.Context(), `INSERT OR IGNORE INTO session (id, owner_id, metadata_json, created_at, updated_at) VALUES ('sess-h-blank','owner-1','{}','2026-11-29T12:00:00Z','2026-11-29T12:00:00Z')`); err != nil {
+		t.Fatalf("seed handoff session: %v", err)
+	}
+	hStore, err := handoff.NewSQLiteStore(rig.DB)
+	if err != nil {
+		t.Fatalf("handoff.NewSQLiteStore: %v", err)
+	}
+	if err := hStore.Open(t.Context(), &handoff.Handoff{
+		SessionID: "sess-h-blank", Reason: "support", PrincipalID: "discord:9", AgentID: "main", Account: "office",
+		Channel: handoff.ChannelDiscord, ReplyChannelID: "4400", OpenedAt: rig.Clock.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("Open handoff: %v", err)
+	}
+
+	linesMissing := rig.say(t, owner, "/handoff reply sess-missing hello")
+	linesBlank := rig.say(t, owner, `/handoff reply sess-h-blank "   "`)
+	linesReconcile := rig.say(t, owner, "/broadcast reconcile missing")
+	if len(linesMissing) == 0 || !strings.HasPrefix(linesMissing[0], string(operation.ErrorCodeFailed)) {
+		t.Errorf("missing handoff lines = %q, want %s refusal", linesMissing, operation.ErrorCodeFailed)
+	}
+	if len(linesBlank) == 0 || !strings.Contains(linesBlank[0], "reply text must not be empty") {
+		t.Errorf("blank reply lines = %q, want safe input detail", linesBlank)
+	}
+	if len(linesReconcile) == 0 || !strings.HasPrefix(linesReconcile[0], string(operation.ErrorCodeFailed)) {
+		t.Errorf("missing broadcast lines = %q, want %s refusal", linesReconcile, operation.ErrorCodeFailed)
+	}
+
+	unknown, err := rig.Executor.Journal().ListByState(t.Context(), effect.StateUnknown, 10)
+	if err != nil {
+		t.Fatalf("List unknown intents: %v", err)
+	}
+	if len(unknown) != 0 {
+		t.Fatalf("unknown intents = %d, want 0 (%+v)", len(unknown), unknown)
+	}
+
+	chat, err := operation.NewChat(&operation.ChatDeps{Registry: rig.Registry, Capabilities: capabilitytest.Host(t)})
+	if err != nil {
+		t.Fatalf("NewChat: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		group string
+		args  []string
+	}{
+		{"handoff not open", "handoff", []string{"reply", "sess-missing", "hello"}},
+		{"handoff blank reply", "handoff", []string{"reply", "sess-h-blank", "   "}},
+		{"broadcast not found", "broadcast", []string{"reconcile", "missing"}},
+	} {
+		plan := chat.Plan(tc.group, tc.args)
+		if plan.Refusal != nil {
+			t.Fatalf("%s plan refused: %+v", tc.name, plan.Refusal)
+		}
+		reply := chat.Run(t.Context(), &command.OperationRun{
+			Caller:         &command.Caller{PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner, Direct: true},
+			Plan:           &plan,
+			IdempotencyKey: "fate-" + tc.name,
+		})
+		if reply.Fate != command.FateNotPerformed {
+			t.Errorf("%s fate = %q, want not_performed (lines=%q)", tc.name, reply.Fate, reply.Lines)
+		}
 	}
 }
