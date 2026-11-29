@@ -395,8 +395,9 @@ func (a *Adapter) dispatchIntake(ctx context.Context, cancel context.CancelFunc,
 			res.sessionID = item.sessionID
 			res.resumeURL = item.resumeURL
 			if !sessionInvalidated.Load() && item.sessionID != "" {
-				a.saveCursor(ctx, item.sessionID, *item.seq, item.resumeURL)
-				res.lastSavedSeq = *item.seq
+				if a.saveCursor(ctx, item.sessionID, *item.seq, item.resumeURL) {
+					res.lastSavedSeq = *item.seq
+				}
 			}
 		}
 	}
@@ -919,9 +920,9 @@ func attachArtifacts(envelope *runtimeingress.IngressEnvelope, summaries []media
 	return nil
 }
 
-func (a *Adapter) saveCursor(ctx context.Context, sessionID string, sequence int64, resumeURL string) {
+func (a *Adapter) saveCursor(ctx context.Context, sessionID string, sequence int64, resumeURL string) bool {
 	if a.resumes == nil || sessionID == "" {
-		return
+		return false
 	}
 	err := a.resumes.Save(ctx, &ResumeCursor{
 		SessionID:        sessionID,
@@ -932,7 +933,9 @@ func (a *Adapter) saveCursor(ctx context.Context, sessionID string, sequence int
 	})
 	if err != nil {
 		a.logger.WarnContext(ctx, "resume cursor save failed", "component", "discord", "account", a.account.Name)
+		return false
 	}
+	return true
 }
 
 func (a *Adapter) fetchSelf(ctx context.Context, token string) (userPayload, error) {
