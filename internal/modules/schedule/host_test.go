@@ -432,6 +432,37 @@ func TestOccurrenceRunLeavesAFireItsHostPreemptedUnsettled(t *testing.T) {
 			t.Errorf("occurrence = %q, want expired", state)
 		}
 	})
+	t.Run("a preempted permanent turn error stays fired without settling", func(t *testing.T) {
+		h := newScheduleHost(t, hourly)
+		entered := make(chan struct{})
+		h.turns.setRespond(func(ctx context.Context, _ int) (TurnResult, error) {
+			close(entered)
+			<-ctx.Done()
+			return TurnResult{}, Errorf(ErrorCodeTurnPermanent, "workflow removed")
+		})
+		fire := h.clock.Now().Add(time.Hour)
+		key := h.startFire(fire)
+		h.awaitSleeping(key, 1)
+		h.clock.Advance(time.Hour)
+		awaitSignal(t, entered, "the turn runs")
+		h.stopHost()
+
+		if state := h.store.stateAt(h.job.ID, fire); state != OccurrenceFired {
+			t.Errorf("occurrence after the stop = %q, want fired", state)
+		}
+		if count := settles(h.store.recordedWrites()); count != 0 {
+			t.Errorf("settles after the stop = %d, want 0", count)
+		}
+		if notices := h.notify.notices(); len(notices) != 0 {
+			t.Errorf("notifications after the stop = %+v, want none", notices)
+		}
+		if runs := h.runs(HandlerName); runs != 1 {
+			t.Errorf("schedule runs after the stop = %d, want 1 (no successor)", runs)
+		}
+		if state := h.state(key); state != durable.RunRunning {
+			t.Errorf("durable run after the stop = %s, want running", state)
+		}
+	})
 }
 
 func blocksOnceUntilTheContextEnds(entered chan struct{}) func(ctx context.Context) error {

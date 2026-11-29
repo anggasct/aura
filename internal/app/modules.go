@@ -2924,9 +2924,10 @@ func isPermanentWorkflowStartError(err error) bool {
 	}
 	switch code {
 	case workflow.ErrorCodeDefinitionNotFound, workflow.ErrorCodeSpecInvalid, workflow.ErrorCodeInvalidArgument,
-		workflow.ErrorCodeApprovalMissing, workflow.ErrorCodeApprovalRejected, workflow.ErrorCodeNotPermitted,
-		workflow.ErrorCodeCapabilityExceeded, workflow.ErrorCodePersonaMissing, workflow.ErrorCodeOriginIncomplete,
-		workflow.ErrorCodeRoutineInvalid, workflow.ErrorCodeToolUnavailable, workflow.ErrorCodeCapabilityUnavailable:
+		workflow.ErrorCodeApprovalMissing, workflow.ErrorCodeApprovalRejected, workflow.ErrorCodeApprovalSpent,
+		workflow.ErrorCodeNotPermitted, workflow.ErrorCodeCapabilityExceeded, workflow.ErrorCodePersonaMissing,
+		workflow.ErrorCodeOriginIncomplete, workflow.ErrorCodeRoutineInvalid, workflow.ErrorCodeToolUnavailable,
+		workflow.ErrorCodeCapabilityUnavailable:
 		return true
 	default:
 		return false
