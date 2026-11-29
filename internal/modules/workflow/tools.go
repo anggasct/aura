@@ -55,6 +55,8 @@ func ToolDefinitions() []tools.Definition {
 			OwnerOptIn:    true,
 			Orchestration: true,
 			ExternalSink:  true,
+			ExactDisplay:  true,
+			Display:       []string{"id", "objective"},
 			Validator:     validateWorkflowStartArgs,
 		},
 		{
@@ -77,6 +79,8 @@ func ToolDefinitions() []tools.Definition {
 			OwnerOptIn:    true,
 			Orchestration: true,
 			StateChanging: true,
+			ExactDisplay:  true,
+			Display:       []string{"run_id"},
 			Validator:     validateWorkflowRunIDArgs,
 		},
 	}

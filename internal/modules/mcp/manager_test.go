@@ -152,6 +152,9 @@ func TestManagerLifecycleAndToolBrokerIntegration(t *testing.T) {
 	for _, def := range broker.Definitions() {
 		if def.Name == namespacedTool {
 			foundDef = true
+			if !def.ExactDisplay || len(def.Display) != 0 {
+				t.Fatalf("plain MCP tool %s: ExactDisplay=%v Display=%v, want true and empty", namespacedTool, def.ExactDisplay, def.Display)
+			}
 			break
 		}
 	}

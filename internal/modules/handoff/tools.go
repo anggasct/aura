@@ -41,6 +41,8 @@ func ToolDefinition() tools.Definition {
 		Orchestration:      true,
 		StateChanging:      true,
 		RepliesToRequester: true,
+		ExactDisplay:       true,
+		Display:            []string{"reason"},
 		Validator:          validateHandoffArguments,
 	}
 }

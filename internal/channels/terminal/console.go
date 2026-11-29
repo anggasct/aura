@@ -371,7 +371,7 @@ loop:
 			if c.tty.opt.Width != nil {
 				cardWidth = c.tty.opt.Width()
 			}
-			writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(turnCtx), time.Second)
+			writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(turnCtx), 5*time.Second)
 			err := c.tty.DirectWrite(writeCtx, renderApprovalCard(ask.card, cardWidth))
 			cancelWrite()
 			if err != nil {

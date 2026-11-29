@@ -14,11 +14,13 @@ import (
 )
 
 const (
-	ApprovalDisplayLimit = 1200
-	MaxDisplayFields     = 16
+	ApprovalDisplayLimit  = 1200
+	ApprovalFullViewLimit = 256 * 1024
+	MaxDisplayFields      = 16
 
 	maxJSONDepth         = 10000
 	truncatedMarker      = "...[truncated]"
+	summaryMarker        = "...[see full view]"
 	jsonUnicodeEscapeLen = len(`\u0000`)
 	maxRawMarks          = 2
 )
@@ -112,13 +114,18 @@ func (d *Definition) ApprovalText(arguments json.RawMessage, redact func(string)
 }
 
 func (d *Definition) ExactApprovalText(arguments json.RawMessage, redact func(string) string) (string, error) {
+	return d.ExactApprovalTextWithLimit(arguments, redact, ApprovalDisplayLimit)
+}
+
+func (d *Definition) ExactApprovalTextWithLimit(arguments json.RawMessage, redact func(string) string, limit int) (string, error) {
+	limit = effectiveDisplayLimit(limit)
 	if redact == nil {
-		redact = func(text string) string { return text }
+		redact = identityRedact
 	}
 	if d.FieldDisplay() {
-		return d.fieldText(arguments, redact, true)
+		return d.fieldTextWithLimit(arguments, redact, true, limit)
 	}
-	return exactJSONText(arguments, redact)
+	return exactJSONTextWithLimit(arguments, redact, limit)
 }
 
 func (d *Definition) PreviewApprovalText(arguments json.RawMessage, lines []string, redact func(string) string) (string, error) {
@@ -126,8 +133,21 @@ func (d *Definition) PreviewApprovalText(arguments json.RawMessage, lines []stri
 	if err != nil {
 		return "", err
 	}
+	return d.appendPreviewLines(text, lines, redact, ApprovalDisplayLimit)
+}
+
+func (d *Definition) PreviewApprovalTextWithLimit(arguments json.RawMessage, lines []string, redact func(string) string, limit int) (string, error) {
+	limit = effectiveDisplayLimit(limit)
+	text, err := d.ExactApprovalTextWithLimit(arguments, redact, limit)
+	if err != nil {
+		return "", err
+	}
+	return d.appendPreviewLines(text, lines, redact, limit)
+}
+
+func (d *Definition) appendPreviewLines(text string, lines []string, redact func(string) string, limit int) (string, error) {
 	if redact == nil {
-		redact = func(text string) string { return text }
+		redact = identityRedact
 	}
 	card := make([]string, 0, len(lines)+2)
 	card = append(card, text, d.Risk.previewHeading())
@@ -138,7 +158,111 @@ func (d *Definition) PreviewApprovalText(arguments json.RawMessage, lines []stri
 		}
 		card = append(card, escapeText(shown))
 	}
-	return fitLines(card)
+	return fitLinesWithLimit(card, limit)
+}
+
+func (d *Definition) SummaryApprovalText(arguments json.RawMessage, previewLines []string, redact func(string) string, limit int) (string, error) {
+	limit = effectiveDisplayLimit(limit)
+	if limit < len(summaryMarker) {
+		return "", tooLargeWithLimit(limit)
+	}
+	if redact == nil {
+		redact = identityRedact
+	}
+	var object map[string]json.RawMessage
+	if len(bytes.TrimSpace(arguments)) == 0 {
+		arguments = json.RawMessage("{}")
+	}
+	if err := json.Unmarshal(arguments, &object); err != nil || object == nil {
+		return "", errorf(ErrorCodeDisplayInvalid, "the arguments are not a json object")
+	}
+	rawLines := make([]string, 0, len(object)+len(previewLines)+2)
+	if len(object) == 0 {
+		rawLines = append(rawLines, "{}")
+	} else {
+		order, tail := displayOrder(object, d.Display)
+		if tail != "" {
+			order = append(order, tail)
+		}
+		for _, name := range order {
+			value, _, err := fieldValue(object[name], redact, true)
+			if err != nil {
+				return "", err
+			}
+			shownName, err := redactedValue(name, redact, true)
+			if err != nil {
+				return "", err
+			}
+			rawLines = append(rawLines, shownName+": "+value)
+		}
+	}
+	if len(previewLines) > 0 {
+		rawLines = append(rawLines, d.Risk.previewHeading())
+		for _, line := range previewLines {
+			shown, err := redactedValue(line, redact, true)
+			if err != nil {
+				return "", err
+			}
+			rawLines = append(rawLines, shown)
+		}
+	}
+	return summarizeRawLines(rawLines, limit), nil
+}
+
+func summarizeRawLines(rawLines []string, limit int) string {
+	kept := make([]string, 0, len(rawLines))
+	keptRaw := make([]string, 0, len(rawLines))
+	used := 0
+	for _, rawLine := range rawLines {
+		escaped := escapeText(rawLine)
+		sep := 0
+		if len(kept) > 0 {
+			sep = 1
+		}
+		if used+sep+len(escaped) <= limit {
+			kept = append(kept, escaped)
+			keptRaw = append(keptRaw, rawLine)
+			used += sep + len(escaped)
+			continue
+		}
+		budget := limit - used - sep - len(summaryMarker)
+		if budget >= 0 {
+			prefix, _ := escapeWithin(rawLine, budget, true)
+			kept = append(kept, prefix+summaryMarker)
+			return strings.Join(kept, "\n")
+		}
+		for len(kept) > 0 {
+			lastIdx := len(kept) - 1
+			prevUsed := used - len(kept[lastIdx])
+			prevSep := 0
+			if lastIdx > 0 {
+				prevSep = 1
+				prevUsed--
+			}
+			trimBudget := limit - prevUsed - prevSep - len(summaryMarker)
+			if trimBudget >= 0 {
+				prefix, _ := escapeWithin(keptRaw[lastIdx], trimBudget, true)
+				kept[lastIdx] = prefix + summaryMarker
+				return strings.Join(kept, "\n")
+			}
+			kept = kept[:lastIdx]
+			keptRaw = keptRaw[:lastIdx]
+			used = prevUsed
+		}
+		return summaryMarker
+	}
+	return strings.Join(kept, "\n")
+}
+
+func effectiveDisplayLimit(limit int) int {
+	if limit <= 0 {
+		return ApprovalDisplayLimit
+	}
+	return limit
+}
+
+func identityRedact(text string) string {
+	return text
 }
 
 func compactJSON(arguments json.RawMessage) string {
@@ -153,15 +277,15 @@ func compactJSON(arguments json.RawMessage) string {
 	return text
 }
 
-func exactJSONText(arguments json.RawMessage, redact func(string) string) (string, error) {
+func exactJSONTextWithLimit(arguments json.RawMessage, redact func(string) string, limit int) (string, error) {
 	text := compactJSON(arguments)
 	if redact(text) != text {
 		return "", errorf(ErrorCodeDisplayRedacted, "the arguments hold a configured secret")
 	}
 	text = strings.ToValidUTF8(text, "�")
-	escaped, consumed := escapeWithin(text, ApprovalDisplayLimit, false)
+	escaped, consumed := escapeWithin(text, limit, false)
 	if consumed != len(text) {
-		return "", tooLarge()
+		return "", tooLargeWithLimit(limit)
 	}
 	return escaped, nil
 }
@@ -212,6 +336,10 @@ func readableMarkup(compact string) string {
 }
 
 func (d *Definition) fieldText(arguments json.RawMessage, redact func(string) string, exact bool) (string, error) {
+	return d.fieldTextWithLimit(arguments, redact, exact, ApprovalDisplayLimit)
+}
+
+func (d *Definition) fieldTextWithLimit(arguments json.RawMessage, redact func(string) string, exact bool, limit int) (string, error) {
 	var object map[string]json.RawMessage
 	if len(bytes.TrimSpace(arguments)) == 0 {
 		arguments = json.RawMessage("{}")
@@ -236,7 +364,7 @@ func (d *Definition) fieldText(arguments json.RawMessage, redact func(string) st
 		lines = append(lines, escapeText(shownName)+": "+escapeText(value))
 	}
 	if tail == "" {
-		return fitLines(lines)
+		return fitLinesWithLimit(lines, limit)
 	}
 	value, isString, err := fieldValue(object[tail], redact, exact)
 	if err != nil {
@@ -248,11 +376,11 @@ func (d *Definition) fieldText(arguments json.RawMessage, redact func(string) st
 	}
 	label := escapeText(shownTail) + ": "
 	full := append(slices.Clone(lines), label+escapeText(value))
-	if joined := strings.Join(full, "\n"); len(joined) <= ApprovalDisplayLimit {
+	if joined := strings.Join(full, "\n"); len(joined) <= limit {
 		return joined, nil
 	}
 	if !isString || exact {
-		return "", tooLarge()
+		return "", tooLargeWithLimit(limit)
 	}
 	return truncateTail(lines, label, value)
 }
@@ -278,16 +406,20 @@ func hiddenMarker(hidden int) string {
 	return fmt.Sprintf("...[%d bytes hidden]", hidden)
 }
 
-func fitLines(lines []string) (string, error) {
+func fitLinesWithLimit(lines []string, limit int) (string, error) {
 	joined := strings.Join(lines, "\n")
-	if len(joined) > ApprovalDisplayLimit {
-		return "", tooLarge()
+	if len(joined) > limit {
+		return "", tooLargeWithLimit(limit)
 	}
 	return joined, nil
 }
 
 func tooLarge() error {
-	return errorf(ErrorCodeDisplayTooLarge, "the arguments do not fit the %d byte approval display", ApprovalDisplayLimit)
+	return tooLargeWithLimit(ApprovalDisplayLimit)
+}
+
+func tooLargeWithLimit(limit int) error {
+	return errorf(ErrorCodeDisplayTooLarge, "the arguments do not fit the %d byte approval display", limit)
 }
 
 func displayOrder(object map[string]json.RawMessage, display []string) (order []string, tail string) {

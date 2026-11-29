@@ -15,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -155,6 +156,13 @@ func ApprovalReachable(approvals *ApprovalBridge) func(sessionID string) bool {
 	return func(string) bool { return true }
 }
 
+func ApprovalFullViewLimit(approvals *ApprovalBridge) func(sessionID string) int {
+	if approvals == nil {
+		return nil
+	}
+	return func(string) int { return tools.ApprovalFullViewLimit }
+}
+
 func ApprovalDecider(approvals *ApprovalBridge) toolbroker.ApprovalDecider {
 	if approvals == nil {
 		return nil
@@ -164,19 +172,23 @@ func ApprovalDecider(approvals *ApprovalBridge) toolbroker.ApprovalDecider {
 			return false, errNilArgument("approval prompt")
 		}
 		return approvals.Decide(ctx, &ApprovalCard{
-			ToolName:       prompt.ToolName,
-			ToolVersion:    prompt.ToolVersion,
-			SessionID:      prompt.SessionID,
-			TurnID:         prompt.TurnID,
-			PrincipalID:    prompt.PrincipalID,
-			Arguments:      prompt.Arguments,
-			Network:        prompt.Network,
-			Timeout:        prompt.Timeout,
-			MaxOutputBytes: prompt.MaxOutputBytes,
-			PolicyVersion:  prompt.PolicyVersion,
-			ReasonCode:     prompt.ReasonCode,
-			TaintSource:    prompt.TaintSource,
-			ExpiresAt:      prompt.ExpiresAt,
+			ToolName:         prompt.ToolName,
+			ToolVersion:      prompt.ToolVersion,
+			SessionID:        prompt.SessionID,
+			TurnID:           prompt.TurnID,
+			PrincipalID:      prompt.PrincipalID,
+			Arguments:        prompt.Arguments,
+			ArgumentsDigest:  prompt.ArgumentsDigest,
+			PreviewDigest:    prompt.PreviewDigest,
+			FullArguments:    prompt.FullArguments,
+			FullViewRequired: prompt.FullViewRequired,
+			Network:          prompt.Network,
+			Timeout:          prompt.Timeout,
+			MaxOutputBytes:   prompt.MaxOutputBytes,
+			PolicyVersion:    prompt.PolicyVersion,
+			ReasonCode:       prompt.ReasonCode,
+			TaintSource:      prompt.TaintSource,
+			ExpiresAt:        prompt.ExpiresAt,
 		})
 	}
 }

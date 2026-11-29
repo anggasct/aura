@@ -3861,9 +3861,14 @@
       "owner_opt_in": false,
       "external_sink": false,
       "no_standing_grant": false,
-      "exact_display": false,
+      "exact_display": true,
       "orchestration": false,
-      "display": null,
+      "display": [
+        "runtime",
+        "output_files",
+        "stdin",
+        "source"
+      ],
       "has_validator": false,
       "risk": "",
       "operation": "",
@@ -3912,7 +3917,7 @@
       "owner_opt_in": false,
       "external_sink": true,
       "no_standing_grant": false,
-      "exact_display": false,
+      "exact_display": true,
       "orchestration": false,
       "display": [
         "to",
@@ -3962,9 +3967,12 @@
       "owner_opt_in": false,
       "external_sink": true,
       "no_standing_grant": false,
-      "exact_display": false,
+      "exact_display": true,
       "orchestration": false,
-      "display": null,
+      "display": [
+        "shell",
+        "command"
+      ],
       "has_validator": false,
       "risk": "",
       "operation": "",
@@ -4002,9 +4010,11 @@
       "external_sink": false,
       "state_changing": true,
       "no_standing_grant": false,
-      "exact_display": false,
+      "exact_display": true,
       "orchestration": true,
-      "display": null,
+      "display": [
+        "reason"
+      ],
       "has_validator": false,
       "risk": "",
       "operation": "",
@@ -4230,9 +4240,11 @@
       "owner_opt_in": false,
       "external_sink": true,
       "no_standing_grant": false,
-      "exact_display": false,
+      "exact_display": true,
       "orchestration": false,
-      "display": null,
+      "display": [
+        "url"
+      ],
       "has_validator": false,
       "risk": "",
       "operation": "",
@@ -4274,9 +4286,12 @@
       "owner_opt_in": false,
       "external_sink": true,
       "no_standing_grant": false,
-      "exact_display": false,
+      "exact_display": true,
       "orchestration": false,
-      "display": null,
+      "display": [
+        "query",
+        "max_results"
+      ],
       "has_validator": false,
       "risk": "",
       "operation": "",
@@ -4314,9 +4329,11 @@
       "external_sink": false,
       "state_changing": true,
       "no_standing_grant": false,
-      "exact_display": false,
+      "exact_display": true,
       "orchestration": true,
-      "display": null,
+      "display": [
+        "run_id"
+      ],
       "has_validator": false,
       "risk": "",
       "operation": "",
@@ -4388,9 +4405,12 @@
       "owner_opt_in": true,
       "external_sink": true,
       "no_standing_grant": false,
-      "exact_display": false,
+      "exact_display": true,
       "orchestration": true,
-      "display": null,
+      "display": [
+        "id",
+        "objective"
+      ],
       "has_validator": false,
       "risk": "",
       "operation": "",
@@ -4474,9 +4494,13 @@
       "owner_opt_in": false,
       "external_sink": false,
       "no_standing_grant": false,
-      "exact_display": false,
+      "exact_display": true,
       "orchestration": false,
-      "display": null,
+      "display": [
+        "path",
+        "overwrite",
+        "content"
+      ],
       "has_validator": false,
       "risk": "",
       "operation": "",

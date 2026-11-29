@@ -379,7 +379,8 @@ func (m *Manager) registerTools(ctx context.Context, client *Client, target *sta
 		namespaced := FormatToolName(serverCfg.Name, tool.Name)
 		var pluginRef *tools.PluginRef
 		var display []string
-		var exactDisplay, noStandingGrant bool
+		exactDisplay := true
+		var noStandingGrant bool
 		if target.plugin != nil {
 			namespaced = tools.PluginToolWireName(target.plugin.ID, tool.Name)
 			approved, _ := target.plugin.approvedTool(tool.Name)

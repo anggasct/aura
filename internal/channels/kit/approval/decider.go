@@ -12,6 +12,10 @@ type Channel interface {
 	Decide(ctx context.Context, prompt *Prompt) (bool, error)
 }
 
+type FullViewChannel interface {
+	ApprovalFullViewLimit(sessionID string) int
+}
+
 func Decider(channels []Channel) toolbroker.ApprovalDecider {
 	if len(channels) == 0 {
 		return nil
@@ -31,6 +35,10 @@ func Decider(channels []Channel) toolbroker.ApprovalDecider {
 				TurnID:               prompt.TurnID,
 				PrincipalID:          prompt.PrincipalID,
 				Arguments:            prompt.Arguments,
+				ArgumentsDigest:      prompt.ArgumentsDigest,
+				PreviewDigest:        prompt.PreviewDigest,
+				FullArguments:        prompt.FullArguments,
+				FullViewRequired:     prompt.FullViewRequired,
 				Network:              prompt.Network,
 				Timeout:              prompt.Timeout,
 				MaxOutputBytes:       prompt.MaxOutputBytes,
@@ -42,6 +50,24 @@ func Decider(channels []Channel) toolbroker.ApprovalDecider {
 			})
 		}
 		return false, nil
+	}
+}
+
+func FullViewLimit(channels []Channel) func(sessionID string) int {
+	if len(channels) == 0 {
+		return nil
+	}
+	return func(sessionID string) int {
+		for _, channel := range channels {
+			if !channel.HoldsApprovalTarget(sessionID) {
+				continue
+			}
+			if fvc, ok := channel.(FullViewChannel); ok {
+				return fvc.ApprovalFullViewLimit(sessionID)
+			}
+			return 0
+		}
+		return 0
 	}
 }
 

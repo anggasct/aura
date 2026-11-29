@@ -1,9 +1,13 @@
 package toolbroker
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
@@ -31,4 +35,141 @@ func TestExactDisplayRefusesArgumentsThatHoldASecret(t *testing.T) {
 	if err != nil || len(rig.prompts) != 1 {
 		t.Fatalf("Execute = %v with %d prompts, want one prompt", err, len(rig.prompts))
 	}
+}
+
+func TestCanonicalArgumentsDigestIsOrderAndWhitespaceIndependent(t *testing.T) {
+	a, err := canonicalArgumentsDigest(json.RawMessage(`{ "b": 1, "a": "hello" }`))
+	if err != nil {
+		t.Fatalf("canonicalArgumentsDigest(a): %v", err)
+	}
+	b, err := canonicalArgumentsDigest(json.RawMessage(`{"a":"hello","b":1}`))
+	if err != nil {
+		t.Fatalf("canonicalArgumentsDigest(b): %v", err)
+	}
+	if len(a) != 64 || a != b {
+		t.Fatalf("digests = %q vs %q, want equal 64-hex", a, b)
+	}
+}
+
+func TestBrokerFullViewPromptAndFailClosedLimits(t *testing.T) {
+	const secret = "s3cr3t-full-view"
+	newFullViewBroker := func(t *testing.T, def tools.Definition, limit int) (*Broker, *[]ApprovalPrompt) {
+		t.Helper()
+		var prompts []ApprovalPrompt
+		var hook func(string) int
+		if limit > 0 {
+			hook = func(string) int { return limit }
+		}
+		broker, err := New(&Options{
+			Secrets: []string{secret},
+			ApprovalDecider: func(_ context.Context, p *ApprovalPrompt) (bool, error) {
+				prompts = append(prompts, *p)
+				return true, nil
+			},
+			ApprovalReachable:     func(string) bool { return true },
+			ApprovalFullViewLimit: hook,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		rule := DefaultRule(&def)
+		adapter := func(context.Context, *ToolRequest, approval.Constraints) (ToolResult, error) {
+			return ToolResult{Output: json.RawMessage(`{"ok":true}`)}, nil
+		}
+		if err := broker.RegisterTool(&def, adapter, &rule); err != nil {
+			t.Fatalf("RegisterTool: %v", err)
+		}
+		return broker, &prompts
+	}
+
+	def := tools.Definition{
+		Name:             "write_file",
+		Version:          tools.Version,
+		RequiresApproval: true,
+		ExactDisplay:     true,
+		Display:          []string{"path", "content"},
+		Schema:           json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"additionalProperties":false}`),
+		Validator:        func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+	}
+
+	reqFor := func(args string) *ToolRequest {
+		return &ToolRequest{
+			RequestID:      "req-1",
+			TurnID:         "turn-1",
+			SessionID:      "session-1",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			ToolName:       def.Name,
+			ToolVersion:    def.Version,
+			Arguments:      json.RawMessage(args),
+			Trust:          approval.TrustOwnerInput,
+		}
+	}
+
+	longBody := strings.Repeat("x", 3000)
+	longArgs := `{"content":"` + longBody + `","path":"notes.txt"}`
+
+	t.Run("without full-view hook refuses >1200B", func(t *testing.T) {
+		broker, prompts := newFullViewBroker(t, def, 0)
+		_, err := broker.Execute(t.Context(), reqFor(longArgs))
+		if !fault.HasCode(err, ResultApprovalDisplayTooLarge) || len(*prompts) != 0 {
+			t.Fatalf("err = %v prompts = %d, want %s and 0 prompts", err, len(*prompts), ResultApprovalDisplayTooLarge)
+		}
+	})
+
+	t.Run("with full-view hook delivers bounded summary, full escaped text, and digest", func(t *testing.T) {
+		broker, prompts := newFullViewBroker(t, def, 8192)
+		if _, err := broker.Execute(t.Context(), reqFor(longArgs)); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if len(*prompts) != 1 {
+			t.Fatalf("prompts = %d, want 1", len(*prompts))
+		}
+		p := (*prompts)[0]
+		if !p.FullViewRequired || len(p.Arguments) > tools.ApprovalDisplayLimit || !strings.HasPrefix(p.Arguments, "path: notes.txt\ncontent: ") || !strings.HasSuffix(p.Arguments, "...[see full view]") {
+			t.Fatalf("summary = %q (len=%d, fullView=%v)", p.Arguments, len(p.Arguments), p.FullViewRequired)
+		}
+		if p.FullArguments != "path: notes.txt\ncontent: "+longBody {
+			t.Fatalf("FullArguments len = %d, want %d", len(p.FullArguments), len("path: notes.txt\ncontent: "+longBody))
+		}
+		wantDigest, _ := canonicalArgumentsDigest(json.RawMessage(longArgs))
+		if p.ArgumentsDigest != wantDigest || len(p.ArgumentsDigest) != 64 {
+			t.Fatalf("ArgumentsDigest = %q, want %q", p.ArgumentsDigest, wantDigest)
+		}
+	})
+
+	t.Run("small call stays inline with FullViewRequired false", func(t *testing.T) {
+		broker, prompts := newFullViewBroker(t, def, 8192)
+		if _, err := broker.Execute(t.Context(), reqFor(`{"path":"notes.txt","content":"hi"}`)); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		p := (*prompts)[0]
+		if p.FullViewRequired || p.FullArguments != "" || p.Arguments != "path: notes.txt\ncontent: hi" || len(p.ArgumentsDigest) != 64 {
+			t.Fatalf("prompt = %+v", p)
+		}
+	})
+
+	t.Run("exceeding full-view limit fails closed", func(t *testing.T) {
+		broker, prompts := newFullViewBroker(t, def, 2000)
+		_, err := broker.Execute(t.Context(), reqFor(longArgs))
+		if !fault.HasCode(err, ResultApprovalDisplayTooLarge) || len(*prompts) != 0 {
+			t.Fatalf("err = %v prompts = %d, want %s and 0 prompts", err, len(*prompts), ResultApprovalDisplayTooLarge)
+		}
+	})
+
+	t.Run("secret inside >1200B full-view call fails closed with policy_denied", func(t *testing.T) {
+		broker, prompts := newFullViewBroker(t, def, 8192)
+		_, err := broker.Execute(t.Context(), reqFor(`{"path":"notes.txt","content":"`+longBody+secret+`"}`))
+		if !fault.HasCode(err, ResultPolicyDenied) || len(*prompts) != 0 || strings.Contains(err.Error(), secret) {
+			t.Fatalf("err = %v prompts = %d, want policy_denied and 0 prompts", err, len(*prompts))
+		}
+	})
+
+	t.Run("ExactCallText remains capped at 1200 bytes", func(t *testing.T) {
+		broker, _ := newFullViewBroker(t, def, 8192)
+		_, err := broker.ExactCallText(def.Name, json.RawMessage(longArgs))
+		if !fault.HasCode(err, ResultApprovalDisplayTooLarge) {
+			t.Fatalf("ExactCallText err = %v, want %s", err, ResultApprovalDisplayTooLarge)
+		}
+	})
 }

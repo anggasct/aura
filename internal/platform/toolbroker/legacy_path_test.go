@@ -156,10 +156,16 @@ func TestLegacyToolsKeepTheirJournaledPathPromptsAndResults(t *testing.T) {
 			if len(prompts) != len(tc.prompts) {
 				t.Fatalf("approval prompts = %d, want %d", len(prompts), len(tc.prompts))
 			}
+			wantDigest, err := canonicalArgumentsDigest(request.Arguments)
+			if err != nil {
+				t.Fatalf("canonicalArgumentsDigest: %v", err)
+			}
 			for i := range prompts {
 				prompts[i].ExpiresAt = time.Time{}
-				if prompts[i] != tc.prompts[i] {
-					t.Errorf("prompt = %+v, want %+v", prompts[i], tc.prompts[i])
+				wantPrompt := tc.prompts[i]
+				wantPrompt.ArgumentsDigest = wantDigest
+				if prompts[i] != wantPrompt {
+					t.Errorf("prompt = %+v, want %+v", prompts[i], wantPrompt)
 				}
 			}
 			intents, err := executor.Journal().ListByState(t.Context(), effect.StateSucceeded, 0)

@@ -14,7 +14,65 @@ import (
 	"github.com/anggasct/aura/internal/platform/tools"
 )
 
-const workflowSessionPrefix = "wf-"
+const (
+	workflowSessionPrefix   = "wf-"
+	AttachmentHeaderReserve = 512
+	digestHexLen            = 64
+	shortDigestLen          = 12
+)
+
+func IsValidDigest(digest string) bool {
+	return len(digest) == digestHexLen && isHex(digest)
+}
+
+func ShortDigest(digest string) (string, bool) {
+	if !IsValidDigest(digest) {
+		return "", false
+	}
+	return digest[:shortDigestLen], true
+}
+
+func FullArgumentsAttachment(toolName, toolVersion, digest, previewDigest, fullArguments string) (filename string, body []byte, ok bool) {
+	short, valid := ShortDigest(digest)
+	if !valid || fullArguments == "" {
+		return "", nil, false
+	}
+	if previewDigest != "" && !IsValidDigest(previewDigest) {
+		return "", nil, false
+	}
+	filename = "approval-args-" + short + ".txt"
+	toolLine := tools.EscapeDisplayText(toolName)
+	if toolVersion != "" {
+		toolLine += "@" + tools.EscapeDisplayText(toolVersion)
+	}
+	var out strings.Builder
+	out.WriteString("tool: ")
+	out.WriteString(toolLine)
+	out.WriteString("\narguments_sha256: ")
+	out.WriteString(digest)
+	if previewDigest != "" {
+		out.WriteString("\npreview_sha256: ")
+		out.WriteString(previewDigest)
+	}
+	out.WriteString("\n---\n")
+	out.WriteString(fullArguments)
+	return filename, []byte(out.String()), true
+}
+
+func FullViewNotice(filename, digest string) string {
+	short, ok := ShortDigest(digest)
+	if !ok {
+		return ""
+	}
+	return "Full arguments attached: " + filename + " (sha256:" + short + ")"
+}
+
+func FullViewCap(maxAttachmentBytes int64) int {
+	if maxAttachmentBytes <= int64(tools.ApprovalDisplayLimit+AttachmentHeaderReserve) {
+		return 0
+	}
+	return int(min(int64(tools.ApprovalFullViewLimit), maxAttachmentBytes-int64(AttachmentHeaderReserve)))
+}
 
 var toolActionMessageKeys = map[string]string{
 	"exec":                    auraagent.MessageApprovalActionExec,

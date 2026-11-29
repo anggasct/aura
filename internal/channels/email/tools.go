@@ -40,6 +40,7 @@ func SendToolDefinition() tools.Definition {
 		Effectful:    true,
 		OptIn:        true,
 		ExternalSink: true,
+		ExactDisplay: true,
 		Display:      []string{"to", "subject", "body"},
 		Validator:    validateSendArguments,
 	}

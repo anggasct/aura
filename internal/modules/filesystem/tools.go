@@ -30,6 +30,8 @@ func ToolDefinitions() []tools.Definition {
 			RequiredCapabilities: []string{"workspace-write"},
 			RequiresApproval:     true,
 			Effectful:            true,
+			ExactDisplay:         true,
+			Display:              []string{"path", "overwrite", "content"},
 			Validator:            validateWriteFile,
 		},
 		{

@@ -1,6 +1,7 @@
 package toolbroker
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -114,19 +116,23 @@ type Observation struct {
 type Observer func(context.Context, Observation)
 
 type ApprovalPrompt struct {
-	ToolName       string
-	ToolVersion    string
-	SessionID      string
-	TurnID         string
-	PrincipalID    string
-	Arguments      string
-	Network        bool
-	Timeout        time.Duration
-	MaxOutputBytes int64
-	PolicyVersion  string
-	ReasonCode     string
-	TaintSource    string
-	ExpiresAt      time.Time
+	ToolName         string
+	ToolVersion      string
+	SessionID        string
+	TurnID           string
+	PrincipalID      string
+	Arguments        string
+	ArgumentsDigest  string
+	PreviewDigest    string
+	FullArguments    string
+	FullViewRequired bool
+	Network          bool
+	Timeout          time.Duration
+	MaxOutputBytes   int64
+	PolicyVersion    string
+	ReasonCode       string
+	TaintSource      string
+	ExpiresAt        time.Time
 
 	StandingGrantAllowed bool
 }
@@ -152,6 +158,7 @@ type Options struct {
 	Access                   AccessPolicy
 	ApprovalGuards           map[string]ApprovalGuard
 	ApprovalReachable        func(sessionID string) bool
+	ApprovalFullViewLimit    func(sessionID string) int
 	HostCapabilities         []string
 	ArgumentChecks           map[string]ArgumentCheck
 	Clock                    durable.Clock
@@ -179,6 +186,7 @@ type Broker struct {
 	access                   AccessPolicy
 	guards                   map[string]ApprovalGuard
 	approvalReachable        func(sessionID string) bool
+	approvalFullViewLimit    func(sessionID string) int
 	argumentChecks           map[string]ArgumentCheck
 	previewers               map[string]Previewer
 	recoveries               map[string]Recovery
@@ -237,6 +245,7 @@ func New(options *Options) (*Broker, error) {
 		access:                   options.Access,
 		guards:                   guards,
 		approvalReachable:        options.ApprovalReachable,
+		approvalFullViewLimit:    options.ApprovalFullViewLimit,
 		argumentChecks:           argumentChecks,
 		previewers:               map[string]Previewer{},
 		recoveries:               map[string]Recovery{},
@@ -1179,26 +1188,96 @@ func (b *Broker) ExactCallText(toolName string, args json.RawMessage) (string, e
 	return b.renderedText(arguments, definition.Name, definition.ExactApprovalText)
 }
 
+func (b *Broker) fullViewLimit(sessionID string) int {
+	if b.approvalFullViewLimit == nil {
+		return 0
+	}
+	limit := b.approvalFullViewLimit(sessionID)
+	if limit <= tools.ApprovalDisplayLimit {
+		return 0
+	}
+	return min(limit, tools.ApprovalFullViewLimit)
+}
+
+func canonicalArgumentsDigest(raw json.RawMessage) (string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		trimmed = []byte("{}")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return "", err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return "", errors.New("trailing json data")
+	}
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, error) {
 	request, decision := call.canonical, call.decision
-	display, err := b.cardText(call.definition, request.Arguments, call.previewLines)
+	argsDigest, err := canonicalArgumentsDigest(request.Arguments)
 	if err != nil {
-		return nil, err
+		return nil, errorf(ResultPolicyDenied, "tool %q approval digest failed closed", request.ToolName)
+	}
+	var display, fullArgs string
+	var fullView bool
+	if !call.definition.ExactDisplay {
+		display, err = b.cardText(call.definition, request.Arguments, call.previewLines)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		effectiveLimit := max(tools.ApprovalDisplayLimit, b.fullViewLimit(request.SessionID))
+		exactText, err := b.renderedText(request.Arguments, call.definition.Name, func(arguments json.RawMessage, redact func(string) string) (string, error) {
+			if len(call.previewLines) > 0 {
+				return call.definition.PreviewApprovalTextWithLimit(arguments, call.previewLines, redact, effectiveLimit)
+			}
+			return call.definition.ExactApprovalTextWithLimit(arguments, redact, effectiveLimit)
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(exactText) <= tools.ApprovalDisplayLimit {
+			display = exactText
+		} else {
+			summary, err := b.renderedText(request.Arguments, call.definition.Name, func(arguments json.RawMessage, redact func(string) string) (string, error) {
+				return call.definition.SummaryApprovalText(arguments, call.previewLines, redact, tools.ApprovalDisplayLimit)
+			})
+			if err != nil {
+				return nil, err
+			}
+			display = summary
+			fullArgs = exactText
+			fullView = true
+		}
 	}
 	return &ApprovalPrompt{
-		ToolName:       request.ToolName,
-		ToolVersion:    request.ToolVersion,
-		SessionID:      request.SessionID,
-		TurnID:         request.TurnID,
-		PrincipalID:    request.PrincipalID,
-		Arguments:      display,
-		Network:        decision.Constraints.AllowNetwork || (call.definition.Operation != "" && call.definition.ReachesNetwork),
-		Timeout:        decision.Constraints.Timeout,
-		MaxOutputBytes: decision.Constraints.MaxOutputBytes,
-		PolicyVersion:  decision.PolicyVersion,
-		ReasonCode:     decision.ReasonCode,
-		TaintSource:    taintSourceOf(request),
-		ExpiresAt:      call.expiry,
+		ToolName:         request.ToolName,
+		ToolVersion:      request.ToolVersion,
+		SessionID:        request.SessionID,
+		TurnID:           request.TurnID,
+		PrincipalID:      request.PrincipalID,
+		Arguments:        display,
+		ArgumentsDigest:  argsDigest,
+		PreviewDigest:    request.PreviewDigest,
+		FullArguments:    fullArgs,
+		FullViewRequired: fullView,
+		Network:          decision.Constraints.AllowNetwork || (call.definition.Operation != "" && call.definition.ReachesNetwork),
+		Timeout:          decision.Constraints.Timeout,
+		MaxOutputBytes:   decision.Constraints.MaxOutputBytes,
+		PolicyVersion:    decision.PolicyVersion,
+		ReasonCode:       decision.ReasonCode,
+		TaintSource:      taintSourceOf(request),
+		ExpiresAt:        call.expiry,
 
 		StandingGrantAllowed: call.standingAllowed,
 	}, nil

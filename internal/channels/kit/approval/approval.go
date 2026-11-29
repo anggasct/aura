@@ -44,19 +44,23 @@ const (
 )
 
 type Prompt struct {
-	ToolName       string
-	ToolVersion    string
-	SessionID      string
-	TurnID         string
-	PrincipalID    string
-	Arguments      string
-	Network        bool
-	Timeout        time.Duration
-	MaxOutputBytes int64
-	PolicyVersion  string
-	ReasonCode     string
-	TaintSource    string
-	ExpiresAt      time.Time
+	ToolName         string
+	ToolVersion      string
+	SessionID        string
+	TurnID           string
+	PrincipalID      string
+	Arguments        string
+	ArgumentsDigest  string
+	PreviewDigest    string
+	FullArguments    string
+	FullViewRequired bool
+	Network          bool
+	Timeout          time.Duration
+	MaxOutputBytes   int64
+	PolicyVersion    string
+	ReasonCode       string
+	TaintSource      string
+	ExpiresAt        time.Time
 
 	StandingGrantAllowed bool
 }
@@ -68,14 +72,16 @@ type Requester struct {
 }
 
 type Binding struct {
-	Principal string
-	Class     principal.Class
-	Persona   string
-	Actor     string
-	Scope     [2]string
-	Standing  bool
-	SessionID string
-	TurnID    string
+	Principal       string
+	Class           principal.Class
+	Persona         string
+	Actor           string
+	Scope           [2]string
+	Standing        bool
+	SessionID       string
+	TurnID          string
+	ArgumentsDigest string
+	PreviewDigest   string
 }
 
 type Presser struct {
@@ -178,7 +184,7 @@ func (r *Registry) NoteSeen(id string) bool {
 
 func (r *Registry) mac(tokenID, action string, binding *Binding, expiryUnix int64) string {
 	mac := hmac.New(sha256.New, r.key[:])
-	_, _ = mac.Write([]byte(tokenID + "|" + action + "|" + binding.Actor + "|" + binding.Scope[0] + "|" + binding.Scope[1] + "|" + strconv.FormatInt(expiryUnix, 10)))
+	_, _ = mac.Write([]byte(tokenID + "|" + action + "|" + binding.Actor + "|" + binding.Scope[0] + "|" + binding.Scope[1] + "|" + strconv.FormatInt(expiryUnix, 10) + "|" + binding.ArgumentsDigest + "|" + binding.PreviewDigest))
 	return hex.EncodeToString(mac.Sum(nil)[:macBytes])
 }
 
