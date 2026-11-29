@@ -71,6 +71,10 @@ type HandlerResultStore interface {
 	SetResult(ctx stdcontext.Context, id string, result *Result, now time.Time) error
 }
 
+type HandlerSettler interface {
+	Settle(ctx stdcontext.Context, id, state string, result *Result, now time.Time) error
+}
+
 type HandlerRun struct {
 	ID               string
 	SessionID        string
@@ -287,16 +291,31 @@ func (h *Handler) handle(ctx stdcontext.Context, inv durable.Invocation, payload
 		}
 	}
 	h.releaseLedger(ctx, start.ReservationID)
-	if store, ok := h.runs.(HandlerResultStore); ok && execErr == nil {
-		if setErr := store.SetResult(ctx, start.ChildID, &result, settled); setErr != nil {
-			if stateErr := h.runs.SetState(ctx, start.ChildID, StatusFailed, settled); stateErr != nil {
-				return stateErr
+	if settler, ok := h.runs.(HandlerSettler); ok {
+		var res *Result
+		if execErr == nil {
+			res = &result
+		}
+		if setErr := settler.Settle(ctx, start.ChildID, state, res, settled); setErr != nil {
+			if execErr == nil {
+				if stateErr := h.runs.SetState(ctx, start.ChildID, StatusFailed, settled); stateErr != nil {
+					return stateErr
+				}
 			}
 			return setErr
 		}
-	}
-	if setErr := h.runs.SetState(ctx, start.ChildID, state, settled); setErr != nil {
-		return setErr
+	} else {
+		if store, ok := h.runs.(HandlerResultStore); ok && execErr == nil {
+			if setErr := store.SetResult(ctx, start.ChildID, &result, settled); setErr != nil {
+				if stateErr := h.runs.SetState(ctx, start.ChildID, StatusFailed, settled); stateErr != nil {
+					return stateErr
+				}
+				return setErr
+			}
+		}
+		if setErr := h.runs.SetState(ctx, start.ChildID, state, settled); setErr != nil {
+			return setErr
+		}
 	}
 	h.signalSettlement(ctx, run.DurableKey, state)
 	return execErr

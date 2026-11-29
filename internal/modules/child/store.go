@@ -289,9 +289,17 @@ func (s *SQLiteStore) SetState(ctx context.Context, id, state string, now time.T
 		return Errorf(ErrorCodeInvalidArgument, "child run state is not valid")
 	}
 	conn := sqlite.Conn(ctx, s.db)
-	result, err := conn.ExecContext(ctx,
-		`UPDATE child_run SET state = ?, updated_at = ?
-		 WHERE id = ? AND state NOT IN (?, ?, ?, ?, ?)`,
+	query := `UPDATE child_run SET state = ?, updated_at = ?
+		 WHERE id = ? AND state NOT IN (?, ?, ?, ?, ?)`
+	if state == StatusCancelled || state == StatusDeadline || state == StatusInterrupted {
+		query = `UPDATE child_run SET state = ?, result_status = NULL, result_output = NULL,
+			result_artifacts_json = '[]', tokens_used = 0, cost_micros = 0, completed_at = NULL,
+			result_provenance = NULL, result_child_id = NULL, result_session_id = NULL,
+			result_context_digest = NULL, result_durable_key = NULL, result_source_range = NULL,
+			result_model = NULL, result_prompt_version = NULL, result_trust = NULL, updated_at = ?
+		 WHERE id = ? AND state NOT IN (?, ?, ?, ?, ?)`
+	}
+	result, err := conn.ExecContext(ctx, query,
 		state, sqlite.FormatTime(now.UTC()), id,
 		StatusSucceeded, StatusFailed, StatusCancelled, StatusDeadline, StatusInterrupted,
 	)
@@ -314,6 +322,23 @@ func (s *SQLiteStore) SetState(ctx context.Context, id, state string, now time.T
 		return sqlite.Classify(fmt.Errorf("read child run state: %w", err))
 	}
 	return nil
+}
+
+func (s *SQLiteStore) Settle(ctx context.Context, id, state string, result *StoredResult, now time.Time) error {
+	if s == nil || s.db == nil {
+		return errNilArgument("db")
+	}
+	if !ValidState(state) {
+		return Errorf(ErrorCodeInvalidArgument, "child run state is not valid")
+	}
+	return sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		if result != nil {
+			if err := s.SetResult(txCtx, id, result, now); err != nil {
+				return err
+			}
+		}
+		return s.SetState(txCtx, id, state, now)
+	})
 }
 
 func (s *SQLiteStore) SetResult(ctx context.Context, id string, result *StoredResult, now time.Time) error {

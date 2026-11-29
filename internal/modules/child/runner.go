@@ -218,24 +218,59 @@ func (r *StoreHandlerRuns) SetState(ctx context.Context, id, state string, now t
 }
 
 func (r *StoreHandlerRuns) SetResult(ctx context.Context, id string, result *Result, now time.Time) error {
-	if r == nil || r.store == nil {
-		return errNilArgument("store")
-	}
-	if result == nil {
-		return errNilArgument("result")
-	}
-	run, found, err := r.store.GetRun(ctx, id)
+	stored, err := r.buildStoredResult(ctx, id, result, now)
 	if err != nil {
 		return err
 	}
+	return r.store.SetResult(ctx, id, stored, now)
+}
+
+type storeSettler interface {
+	Settle(ctx context.Context, id, state string, result *StoredResult, now time.Time) error
+}
+
+func (r *StoreHandlerRuns) Settle(ctx context.Context, id, state string, result *Result, now time.Time) error {
+	if r == nil || r.store == nil {
+		return errNilArgument("store")
+	}
+	var stored *StoredResult
+	if result != nil {
+		var err error
+		stored, err = r.buildStoredResult(ctx, id, result, now)
+		if err != nil {
+			return err
+		}
+	}
+	if settler, ok := r.store.(storeSettler); ok {
+		return settler.Settle(ctx, id, state, stored, now)
+	}
+	if stored != nil {
+		if err := r.store.SetResult(ctx, id, stored, now); err != nil {
+			return err
+		}
+	}
+	return r.store.SetState(ctx, id, state, now)
+}
+
+func (r *StoreHandlerRuns) buildStoredResult(ctx context.Context, id string, result *Result, now time.Time) (*StoredResult, error) {
+	if r == nil || r.store == nil {
+		return nil, errNilArgument("store")
+	}
+	if result == nil {
+		return nil, errNilArgument("result")
+	}
+	run, found, err := r.store.GetRun(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	if !found {
-		return Errorf(ErrorCodeChildNotFound, "child is not found")
+		return nil, Errorf(ErrorCodeChildNotFound, "child is not found")
 	}
 	artifactsJSON := "[]"
 	if len(result.Artifacts) > 0 {
 		encoded, err := json.Marshal(result.Artifacts)
 		if err != nil {
-			return fmt.Errorf("child: encode result artifacts: %w", err)
+			return nil, fmt.Errorf("child: encode result artifacts: %w", err)
 		}
 		artifactsJSON = string(encoded)
 	}
@@ -276,13 +311,13 @@ func (r *StoreHandlerRuns) SetResult(ctx context.Context, id string, result *Res
 		trust = "derived_untrusted"
 	}
 	provenance := "child=" + childID + " session=" + sessionID + " digest=" + digest + " durable=" + durableKey
-	return r.store.SetResult(ctx, id, &StoredResult{
+	return &StoredResult{
 		Status: result.Status, Output: result.Output, ArtifactsJSON: artifactsJSON,
 		TokensUsed: result.TokensUsed, CostMicros: result.CostMicros,
 		CompletedAt: completedAt, Provenance: provenance,
 		ChildID: childID, SessionID: sessionID, ContextDigest: digest, DurableKey: durableKey,
 		SourceRange: sourceRange, Model: model, PromptVersion: promptVersion, Trust: trust,
-	}, now)
+	}, nil
 }
 
 type DurableCanceller struct {
