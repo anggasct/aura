@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
@@ -53,7 +54,19 @@ func stripCommandSuffix(text, username string) string {
 	return text[:start] + head + text[start+len(fields[0]):]
 }
 
+func commandIdempotencyKey(source string, msg *message) (string, bool) {
+	if source == "" || msg == nil || msg.Chat.ID == 0 || msg.MessageID <= 0 {
+		return "", false
+	}
+	return source + ":message:" + strconv.FormatInt(msg.Chat.ID, 10) + ":" + strconv.FormatInt(msg.MessageID, 10), true
+}
+
 func (a *Adapter) runCommand(ctx context.Context, msg *message, inv *command.Invocation, envelope *runtimeingress.IngressEnvelope) (bool, error) {
+	idempotencyKey, ok := commandIdempotencyKey(envelope.Source, msg)
+	if !ok {
+		a.logger.WarnContext(ctx, "chat command rejected", "component", "command", "account", a.account.Name, "code", string(ErrorCodeProtocolInvalid))
+		return true, nil
+	}
 	if inv.Name == command.NameForgetMe {
 		a.forgetMe(ctx, msg.destination(), inv, envelope)
 		return true, nil
@@ -81,7 +94,7 @@ func (a *Adapter) runCommand(ctx context.Context, msg *message, inv *command.Inv
 		Logger:         a.logger,
 		Caller:         caller,
 		Invocation:     inv,
-		IdempotencyKey: envelope.Source + ":" + envelope.ExternalID,
+		IdempotencyKey: idempotencyKey,
 		EffectSession:  active,
 	})
 	if err != nil {

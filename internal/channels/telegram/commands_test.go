@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/anggasct/aura/internal/channels/kit/access"
+	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/effect"
@@ -460,4 +461,311 @@ func TestTelegramCommandReplyDisablesLinkPreviewsOnOptedInAccount(t *testing.T) 
 			t.Errorf("command reply %d link_preview_options = %v, want is_disabled true", i, body["link_preview_options"])
 		}
 	}
+}
+
+type recordingEffects struct {
+	base EffectRunner
+	mu   sync.Mutex
+	keys []string
+}
+
+func (r *recordingEffects) Execute(ctx context.Context, req *effect.PrepareRequest, provider effect.Provider) (*effect.Intent, error) {
+	if req.Provider == chatcommand.Provider {
+		r.mu.Lock()
+		r.keys = append(r.keys, req.IdempotencyKey)
+		r.mu.Unlock()
+	}
+	return r.base.Execute(ctx, req, provider)
+}
+
+func (r *recordingEffects) recordedKeys() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.keys)
+}
+
+func TestCommandIdempotencyKeyFormat(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+		msg    *message
+		want   string
+		ok     bool
+	}{
+		{
+			name:   "private chat message",
+			source: "telegram:pocket",
+			msg:    &message{Chat: chat{ID: ownerUserID, Type: chatTypePrivate}, MessageID: 100},
+			want:   "telegram:pocket:message:" + strconv.Itoa(ownerUserID) + ":100",
+			ok:     true,
+		},
+		{
+			name:   "negative group chat id",
+			source: "telegram:pocket",
+			msg:    &message{Chat: chat{ID: groupChatID, Type: chatTypeSupergroup}, MessageID: 55},
+			want:   "telegram:pocket:message:" + strconv.Itoa(groupChatID) + ":55",
+			ok:     true,
+		},
+		{
+			name:   "missing chat id",
+			source: "telegram:pocket",
+			msg:    &message{Chat: chat{ID: 0, Type: chatTypePrivate}, MessageID: 100},
+			ok:     false,
+		},
+		{
+			name:   "zero message id",
+			source: "telegram:pocket",
+			msg:    &message{Chat: chat{ID: ownerUserID, Type: chatTypePrivate}, MessageID: 0},
+			ok:     false,
+		},
+		{
+			name:   "negative message id",
+			source: "telegram:pocket",
+			msg:    &message{Chat: chat{ID: ownerUserID, Type: chatTypePrivate}, MessageID: -7},
+			ok:     false,
+		},
+		{
+			name:   "nil message",
+			source: "telegram:pocket",
+			msg:    nil,
+			ok:     false,
+		},
+		{
+			name:   "empty source",
+			source: "",
+			msg:    &message{Chat: chat{ID: ownerUserID, Type: chatTypePrivate}, MessageID: 100},
+			ok:     false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := commandIdempotencyKey(tc.source, tc.msg)
+			if ok != tc.ok || got != tc.want {
+				t.Errorf("commandIdempotencyKey() = (%q, %v), want (%q, %v)", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestCommandsDoNotCollideWhenTelegramReusesAnUpdateID(t *testing.T) {
+	t.Run("distinct messages in the same chat with the same update id both run", func(t *testing.T) {
+		rig := newCommandRig(t, accessOpts{})
+		recorder := &recordingEffects{base: rig.adapter.effects}
+		rig.adapter.effects = recorder
+
+		first := privateText(10, ownerUserID, "/new")
+		first.Message.MessageID = 101
+		second := privateText(10, ownerUserID, "/new")
+		second.Message.MessageID = 102
+		third := privateText(10, ownerUserID, "/status")
+		third.Message.MessageID = 103
+
+		rig.handle(t, first)
+		rig.handle(t, second)
+		rig.handle(t, third)
+
+		if created := rig.sessions.createdSessions(); len(created) != 2 {
+			t.Fatalf("created sessions = %v, want 2 separate runs", created)
+		}
+		replies := sentTo(rig.h.api, ownerUserID)
+		wantReplies := []string{
+			"Started a new conversation.",
+			"Started a new conversation.",
+			"Persona: main\nNothing is running.",
+		}
+		if !slices.Equal(replies, wantReplies) {
+			t.Fatalf("replies = %q, want %q", replies, wantReplies)
+		}
+		wantKeys := []string{
+			"telegram:pocket:message:" + strconv.Itoa(ownerUserID) + ":101",
+			"telegram:pocket:message:" + strconv.Itoa(ownerUserID) + ":102",
+			"telegram:pocket:message:" + strconv.Itoa(ownerUserID) + ":103",
+		}
+		if got := recorder.recordedKeys(); !slices.Equal(got, wantKeys) {
+			t.Errorf("recorded keys = %v, want %v", got, wantKeys)
+		}
+	})
+
+	t.Run("distinct chats with the same update id and message id both run", func(t *testing.T) {
+		rig := newCommandRig(t, accessOpts{chats: groupChats})
+		rig.knowBot()
+		recorder := &recordingEffects{base: rig.adapter.effects}
+		rig.adapter.effects = recorder
+
+		priv := privateText(10, ownerUserID, "/status")
+		priv.Message.MessageID = 77
+		grp := commandEntity(groupMessage(10, ownerUserID, "/help@"+testBotName), "/help@"+testBotName)
+		grp.Message.MessageID = 77
+
+		rig.handle(t, priv)
+		rig.handle(t, grp)
+
+		if replies := sentTo(rig.h.api, ownerUserID); !slices.Equal(replies, []string{"Persona: main\nNothing is running."}) {
+			t.Fatalf("private replies = %q, want status reply", replies)
+		}
+		if replies := sentTo(rig.h.api, groupChatID); len(replies) != 1 || !strings.Contains(replies[0], "commands:") {
+			t.Fatalf("group replies = %q, want help reply", replies)
+		}
+		wantKeys := []string{
+			"telegram:pocket:message:" + strconv.Itoa(ownerUserID) + ":77",
+			"telegram:pocket:message:" + strconv.Itoa(groupChatID) + ":77",
+		}
+		if got := recorder.recordedKeys(); !slices.Equal(got, wantKeys) {
+			t.Errorf("recorded keys = %v, want %v", got, wantKeys)
+		}
+	})
+}
+
+func TestCommandRedeliveryDeduplicatesByChatAndMessageID(t *testing.T) {
+	t.Run("same chat and message id with a different update id runs once", func(t *testing.T) {
+		rig := newCommandRig(t, accessOpts{})
+
+		first := privateText(10, ownerUserID, "/new")
+		first.Message.MessageID = 500
+		redelivery := privateText(99, ownerUserID, "/new")
+		redelivery.Message.MessageID = 500
+
+		rig.handle(t, first)
+		rig.handle(t, redelivery)
+
+		if created := rig.sessions.createdSessions(); len(created) != 1 {
+			t.Fatalf("created sessions = %v, want 1", created)
+		}
+		if replies := sentTo(rig.h.api, ownerUserID); !slices.Equal(replies, []string{"Started a new conversation."}) {
+			t.Fatalf("replies = %q, want one deduplicated reply", replies)
+		}
+	})
+
+	t.Run("same chat and message id with conflicting command and different update id refuses", func(t *testing.T) {
+		spy := &operationSpy{}
+		rig := newOperationCommandRig(t, accessOpts{}, spy)
+
+		first := privateText(10, ownerUserID, "/cron list a")
+		first.Message.MessageID = 501
+		conflict := privateText(99, ownerUserID, "/cron list b")
+		conflict.Message.MessageID = 501
+
+		rig.handle(t, first)
+		rig.handle(t, conflict)
+
+		if _, ran := spy.counts(); ran != 1 {
+			t.Fatalf("ran = %d, want 1", ran)
+		}
+		replies := sentTo(rig.h.api, ownerUserID)
+		if !slices.Equal(replies, []string{"ID\tNAME\nj1\tnightly", command.ReplyConflict}) {
+			t.Fatalf("replies = %q, want first reply then conflict", replies)
+		}
+	})
+}
+
+func TestCommandsWithMissingChatOrMessageIDFailClosed(t *testing.T) {
+	t.Run("handleUpdate rejects missing message or chat id without running or forwarding", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(*update)
+		}{
+			{"zero message id", func(u *update) { u.Message.MessageID = 0 }},
+			{"negative message id", func(u *update) { u.Message.MessageID = -1 }},
+			{"zero chat id", func(u *update) { u.Message.Chat.ID = 0 }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rig := newCommandRig(t, accessOpts{})
+				item := privateText(10, ownerUserID, "/new")
+				tc.mutate(&item)
+
+				rig.handle(t, item)
+
+				if created := rig.sessions.createdSessions(); len(created) != 0 {
+					t.Errorf("created sessions = %v, want none", created)
+				}
+				if sends := rig.h.api.sends(); len(sends) != 0 {
+					t.Errorf("sends = %v, want none", sends)
+				}
+				if accepted := rig.sink.accepted(); len(accepted) != 0 {
+					t.Errorf("accepted = %d, want 0", len(accepted))
+				}
+				if logs := rig.h.logs.String(); !strings.Contains(logs, "chat command rejected") || !strings.Contains(logs, string(ErrorCodeProtocolInvalid)) {
+					t.Errorf("logs = %q, want chat command rejected with %s", logs, ErrorCodeProtocolInvalid)
+				}
+			})
+		}
+	})
+
+	t.Run("forgetme confirm with missing message or chat id fails closed without erasing", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(*update)
+		}{
+			{"zero message id", func(u *update) { u.Message.MessageID = 0 }},
+			{"negative message id", func(u *update) { u.Message.MessageID = -1 }},
+			{"zero chat id", func(u *update) { u.Message.Chat.ID = 0 }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				eraser := &fakeEraser{}
+				rig := newCommandRig(t, accessOpts{
+					allowed:  []string{strconv.Itoa(allowedUserID)},
+					settings: access.Settings{Erasure: eraser},
+				})
+				item := privateText(10, allowedUserID, "/forgetme confirm")
+				tc.mutate(&item)
+
+				rig.handle(t, item)
+
+				if erased := eraser.erased(); len(erased) != 0 {
+					t.Errorf("erased = %v, want none", erased)
+				}
+				if sends := rig.h.api.sends(); len(sends) != 0 {
+					t.Errorf("sends = %v, want none", sends)
+				}
+				if accepted := rig.sink.accepted(); len(accepted) != 0 {
+					t.Errorf("accepted = %d, want 0", len(accepted))
+				}
+				if logs := rig.h.logs.String(); !strings.Contains(logs, "chat command rejected") || !strings.Contains(logs, string(ErrorCodeProtocolInvalid)) {
+					t.Errorf("logs = %q, want chat command rejected with %s", logs, ErrorCodeProtocolInvalid)
+				}
+			})
+		}
+	})
+
+	t.Run("runCommand rejects nil message or empty source fail-closed", func(t *testing.T) {
+		baseEnvelope := func() *runtimeingress.IngressEnvelope {
+			return &runtimeingress.IngressEnvelope{
+				Source:         "telegram:pocket",
+				ExternalID:     "update:10",
+				ConversationID: "main/telegram:pocket/chat:" + strconv.Itoa(ownerUserID),
+				PrincipalID:    principal.OwnerID,
+				PrincipalClass: string(principal.ClassOwner),
+				AgentID:        testPersona,
+			}
+		}
+		cases := []struct {
+			name string
+			msg  *message
+			env  func() *runtimeingress.IngressEnvelope
+		}{
+			{"nil message", nil, baseEnvelope},
+			{"empty source", privateText(10, ownerUserID, "/new").Message, func() *runtimeingress.IngressEnvelope {
+				env := baseEnvelope()
+				env.Source = ""
+				return env
+			}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rig := newCommandRig(t, accessOpts{})
+				handled, err := rig.adapter.runCommand(t.Context(), tc.msg, &command.Invocation{Name: "new"}, tc.env())
+				if err != nil || !handled {
+					t.Fatalf("runCommand() = (%v, %v), want (true, nil)", handled, err)
+				}
+				if created := rig.sessions.createdSessions(); len(created) != 0 {
+					t.Errorf("created sessions = %v, want none", created)
+				}
+				if sends := rig.h.api.sends(); len(sends) != 0 {
+					t.Errorf("sends = %v, want none", sends)
+				}
+			})
+		}
+	})
 }
