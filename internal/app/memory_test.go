@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"iter"
+	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,12 +15,15 @@ import (
 	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
+	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/memory"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/turn"
+	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -278,7 +283,7 @@ func TestMemoryRuntimeRecallStaysRaw(t *testing.T) {
 	seedMemorySession(t, db, "sess-below")
 	seedRawMemoryDocs(t, memStore, "sess-below", 2)
 
-	blocks, err := mod.TurnContext(ctx, recallTurnRequest("sess-below", "backup"))
+	blocks, err := mod.TurnContext(ctx, recallTurnRequest("sess-active", "backup"))
 	if err != nil {
 		t.Fatalf("TurnContext(): %v", err)
 	}
@@ -309,7 +314,7 @@ func TestMemoryRuntimeRecallStaysRaw(t *testing.T) {
 		t.Fatal("closed range not summarized")
 	}
 	before := llm.calls
-	blocks, err = mod.TurnContext(ctx, recallTurnRequest("sess-closed", "backup"))
+	blocks, err = mod.TurnContext(ctx, recallTurnRequest("sess-active-2", "backup"))
 	if err != nil {
 		t.Fatalf("TurnContext(): %v", err)
 	}
@@ -336,4 +341,156 @@ func testRecallScopes(t *testing.T, cfg *appconfig.Config) memory.RecallScopes {
 		t.Fatalf("buildAgentRegistry(): %v", err)
 	}
 	return registry
+}
+
+type capturingRecallLLM struct {
+	requests []*adkmodel.LLMRequest
+}
+
+func (f *capturingRecallLLM) Name() string { return "capturing-recall" }
+
+func (f *capturingRecallLLM) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+	f.requests = append(f.requests, req)
+	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+		yield(&adkmodel.LLMResponse{Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "ok"}}}}, nil)
+	}
+}
+
+func TestBuildMemoryWiresCompactionLiveWindow(t *testing.T) {
+	ctx := t.Context()
+	db := newMemoryTestDB(t)
+	cfg := appconfig.Default()
+	registry, err := buildAgentRegistry(&cfg)
+	if err != nil {
+		t.Fatalf("buildAgentRegistry(): %v", err)
+	}
+	b := &build{
+		opts:     &Options{Surface: SurfaceCommand},
+		cfg:      &cfg,
+		db:       db,
+		registry: registry,
+		logger:   slog.New(slog.DiscardHandler),
+	}
+	if err := b.buildMemory(ctx); err != nil {
+		t.Fatalf("buildMemory(): %v", err)
+	}
+
+	sessions := turnstore.NewSessionService(db)
+	events := turnstore.NewEventStore(db)
+	memStore := newTestMemoryStore(t, db)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	for _, id := range []string{"sess-past", "sess-live", "sess-compacted"} {
+		if err := sessions.Create(ctx, &turn.Session{
+			ID:        id,
+			OwnerID:   principal.OwnerID,
+			AgentID:   "main",
+			Metadata:  json.RawMessage(`{}`),
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("create session %s: %v", id, err)
+		}
+	}
+
+	seedDoc := func(id, sessionID string, seq int64, content string) {
+		t.Helper()
+		clean := false
+		if _, err := memStore.UpsertDocument(ctx, &memory.StoredDocument{
+			ID:           id,
+			OwnerID:      principal.OwnerID,
+			SessionID:    sessionID,
+			Kind:         memory.KindEventText,
+			FromSequence: seq,
+			ToSequence:   seq,
+			Content:      content,
+			TrustLabel:   "owner_input",
+			Tainted:      &clean,
+			CreatedAt:    now.Add(-time.Minute),
+		}); err != nil {
+			t.Fatalf("UpsertDocument(%s): %v", id, err)
+		}
+	}
+	seedDoc("mem-past-1", "sess-past", 1, "deployment runbook from previous quarter")
+	seedDoc("mem-live-1", "sess-live", 1, "deployment live echo should never appear")
+	seedDoc("mem-compacted-2", "sess-compacted", 2, "deployment compacted milestone two")
+	seedDoc("mem-compacted-4", "sess-compacted", 4, "deployment compacted milestone four")
+	seedDoc("mem-compacted-live-6", "sess-compacted", 6, "deployment active tail six must stay excluded")
+
+	for i, endSeq := range []uint64{2, 4} {
+		payload := json.RawMessage(`{"source":{"start_sequence":1,"end_sequence":` + strconv.FormatUint(endSeq, 10) + `,"event_ids":[],"digest":"d"},"producer":{"provider":"p","model":"m","prompt_version":"v1","prompt_digest":"d"},"tokens":{"source":10,"summary":5,"accounting":"exact"},"trust":"derived_untrusted","summary":{"goals":[],"decisions":[],"constraints":[],"open_work":[],"facts":[]},"generated_at":"2026-11-29T00:00:00Z","kind":"` + compaction.SummaryKind + `","schema_version":1}`)
+		if _, err := events.AppendSequenced(ctx, "sess-compacted", &turn.Event{
+			ID:            "ev-comp-" + strconv.Itoa(i+1),
+			SessionID:     "sess-compacted",
+			TurnID:        "turn-comp-" + strconv.Itoa(i+1),
+			Author:        turn.AuthorSystem,
+			Kind:          compaction.SummaryKind,
+			SchemaVersion: 1,
+			Payload:       payload,
+			CreatedAt:     now.Add(-time.Minute),
+		}); err != nil {
+			t.Fatalf("AppendSequenced(%d): %v", endSeq, err)
+		}
+	}
+
+	llm := &capturingRecallLLM{}
+	execOpts := append([]runtimeadk.ExecutorOption{
+		runtimeadk.WithAgentResolver(registry, func(string) (string, error) { return "primary", nil }),
+	}, b.execOpts...)
+	executor, err := runtimeadk.NewADKExecutor(
+		"aura",
+		"primary",
+		auramodel.Set{"primary": llm},
+		sessions,
+		personaEvalDenyAll{},
+		nil,
+		slog.New(slog.DiscardHandler),
+		execOpts...,
+	)
+	if err != nil {
+		t.Fatalf("NewADKExecutor(): %v", err)
+	}
+
+	runAndCapture := func(sessionID, turnID string) string {
+		t.Helper()
+		before := len(llm.requests)
+		for _, err := range executor.Execute(ctx, &turn.TurnRequest{
+			TurnID:         turnID,
+			SessionID:      sessionID,
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			AgentID:        "main",
+			Parts:          []runtimeingress.InputPart{{Text: "deployment"}},
+		}) {
+			if err != nil {
+				t.Fatalf("Execute(%s): %v", sessionID, err)
+			}
+		}
+		if len(llm.requests) != before+1 {
+			t.Fatalf("model calls for %s = %d, want 1", sessionID, len(llm.requests)-before)
+		}
+		return contentText(llm.requests[len(llm.requests)-1])
+	}
+
+	uncompactedPrompt := runAndCapture("sess-live", "turn-live-1")
+	if !strings.Contains(uncompactedPrompt, "[untrusted recall evidence") {
+		t.Fatalf("uncompacted prompt missing recall evidence:\n%s", uncompactedPrompt)
+	}
+	if !strings.Contains(uncompactedPrompt, "deployment runbook from previous quarter") {
+		t.Errorf("uncompacted prompt missing cross-session memory:\n%s", uncompactedPrompt)
+	}
+	if strings.Contains(uncompactedPrompt, "deployment live echo should never appear") {
+		t.Errorf("uncompacted prompt echoed active live session event:\n%s", uncompactedPrompt)
+	}
+
+	compactedPrompt := runAndCapture("sess-compacted", "turn-comp-run")
+	if !strings.Contains(compactedPrompt, "deployment compacted milestone two") || !strings.Contains(compactedPrompt, "deployment compacted milestone four") {
+		t.Errorf("compacted prompt missing compacted active-session docs <= 4:\n%s", compactedPrompt)
+	}
+	if !strings.Contains(compactedPrompt, "deployment runbook from previous quarter") {
+		t.Errorf("compacted prompt missing cross-session memory:\n%s", compactedPrompt)
+	}
+	if strings.Contains(compactedPrompt, "deployment active tail six must stay excluded") {
+		t.Errorf("compacted prompt leaked live active-session event > end_sequence 4:\n%s", compactedPrompt)
+	}
 }

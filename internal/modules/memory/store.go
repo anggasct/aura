@@ -234,6 +234,14 @@ func (s *SQLiteStore) searchFTS(ctx context.Context, query *StoredQuery, match s
 		sqlQuery += ` AND d.session_id = ?`
 		args = append(args, query.SessionID)
 	}
+	if query.ExcludeSessionID != "" {
+		sqlQuery += ` AND d.session_id != ?`
+		args = append(args, query.ExcludeSessionID)
+	}
+	if query.MaxToSequence > 0 {
+		sqlQuery += ` AND d.source_to_sequence <= ?`
+		args = append(args, query.MaxToSequence)
+	}
 	if !query.After.IsZero() {
 		sqlQuery += ` AND d.created_at >= ?`
 		args = append(args, sqlite.FormatTime(query.After.UTC().Add(-time.Second)))
@@ -289,6 +297,9 @@ func (s *SQLiteStore) Search(ctx context.Context, query *StoredQuery) ([]StoredH
 	}
 	if query.Limit <= 0 {
 		return nil, fault.New(ErrorCodeInvalidArgument, "search limit must be positive")
+	}
+	if query.MaxToSequence < 0 {
+		return nil, fault.New(ErrorCodeInvalidArgument, "search max sequence must not be negative")
 	}
 	if query.Mode != MatchStrict && query.Mode != MatchFallbackOR {
 		return nil, fault.New(ErrorCodeInvalidArgument, "search match mode is not valid")

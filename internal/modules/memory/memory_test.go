@@ -86,6 +86,12 @@ func (s *fakeDocumentStore) Search(_ context.Context, query *StoredQuery) ([]Sto
 		if query.SessionID != "" && record.SessionID != query.SessionID {
 			continue
 		}
+		if query.ExcludeSessionID != "" && record.SessionID == query.ExcludeSessionID {
+			continue
+		}
+		if query.MaxToSequence > 0 && record.ToSequence > query.MaxToSequence {
+			continue
+		}
 		if len(query.AgentIDs) > 0 && !slices.Contains(query.AgentIDs, record.AgentID) {
 			continue
 		}

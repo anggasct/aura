@@ -139,15 +139,17 @@ const (
 )
 
 type StoredQuery struct {
-	OwnerID   string
-	AgentIDs  []string
-	SessionID string
-	Terms     string
-	Mode      MatchMode
-	After     time.Time
-	Before    time.Time
-	Now       time.Time
-	Limit     int
+	OwnerID          string
+	AgentIDs         []string
+	SessionID        string
+	ExcludeSessionID string
+	MaxToSequence    int64
+	Terms            string
+	Mode             MatchMode
+	After            time.Time
+	Before           time.Time
+	Now              time.Time
+	Limit            int
 }
 
 type StoredHit struct {
@@ -157,15 +159,17 @@ type StoredHit struct {
 }
 
 type RecallRequest struct {
-	OwnerID        string
-	PrincipalClass principal.Class
-	AgentIDs       []string
-	SessionID      string
-	Query          string
-	MaxDocuments   int
-	TokenBudget    int
-	Before         time.Time
-	Now            time.Time
+	OwnerID                  string
+	PrincipalClass           principal.Class
+	AgentIDs                 []string
+	SessionID                string
+	Query                    string
+	MaxDocuments             int
+	TokenBudget              int
+	Before                   time.Time
+	Now                      time.Time
+	ExcludeActiveWindow      bool
+	ActiveSessionMaxSequence uint64
 }
 
 type SearchRequest struct {
@@ -693,7 +697,14 @@ func (s *Service) recallWithMode(ctx context.Context, req *RecallRequest) ([]Rec
 	if maxDocs < 0 || maxDocs > hardMaxDocuments || tokens <= 0 || tokens > hardMaxTokenBudget {
 		return nil, ModeLexical, fault.New(ErrorCodeBudgetInvalid, "recall budget is not within bounds")
 	}
-	queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, "", time.Time{}, req.Before, req.Now, req.Query)
+	if maxDocs == 0 {
+		return []RecallDocument{}, ModeLexical, nil
+	}
+	fetchLimit := min(maxDocs*3, hardMaxDocuments)
+	if req.ExcludeActiveWindow {
+		return s.recallExcludingLiveWindow(ctx, req, maxDocs, tokens, fetchLimit)
+	}
+	queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, "", "", time.Time{}, req.Before, req.Now, req.Query)
 	hits, mode, err := s.searchHybrid(ctx, &StoredQuery{
 		OwnerID:   req.OwnerID,
 		AgentIDs:  req.AgentIDs,
@@ -702,7 +713,53 @@ func (s *Service) recallWithMode(ctx context.Context, req *RecallRequest) ([]Rec
 		Mode:      MatchFallbackOR,
 		Before:    req.Before,
 		Now:       req.Now,
-		Limit:     maxDocs,
+		Limit:     fetchLimit,
+	}, queryVec, mode)
+	if err != nil {
+		return nil, mode, err
+	}
+	primary, err := recallDocumentsFromHits(hits)
+	if err != nil {
+		return nil, mode, err
+	}
+	primary = s.orderPrimary(ctx, req.SessionID, primary)
+	deduper := newRecallDeduper(maxDocs)
+	documents, _ := selectUniqueRecallDocuments(primary, deduper, maxDocs, tokens)
+	if len(documents) < maxDocs && s.fallbackDocs > 0 && s.fallbackDocs <= hardMaxDocuments && s.fallbackTokens > 0 && s.fallbackTokens <= hardMaxTokenBudget {
+		extra, fallbackMode := s.recallFallback(ctx, req, maxDocs, documents, deduper, queryVec, mode)
+		documents = append(documents, extra...)
+		if fallbackMode == ModeLexicalFallback {
+			mode = ModeLexicalFallback
+		}
+	}
+	return documents, mode, nil
+}
+
+func (s *Service) recallExcludingLiveWindow(
+	ctx context.Context,
+	req *RecallRequest,
+	maxDocs, tokens, fetchLimit int,
+) ([]RecallDocument, string, error) {
+	deduper := newRecallDeduper(maxDocs)
+	if req.ActiveSessionMaxSequence == 0 {
+		queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, "", req.SessionID, time.Time{}, req.Before, req.Now, req.Query)
+		return s.recallCrossSession(ctx, req, maxDocs, tokens, fetchLimit, deduper, queryVec, mode)
+	}
+	maxSeqDB, err := sequenceToDB(req.ActiveSessionMaxSequence)
+	if err != nil {
+		return nil, ModeLexical, err
+	}
+	queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, "", "", time.Time{}, req.Before, req.Now, req.Query)
+	hits, mode, err := s.searchHybrid(ctx, &StoredQuery{
+		OwnerID:       req.OwnerID,
+		AgentIDs:      req.AgentIDs,
+		SessionID:     req.SessionID,
+		MaxToSequence: maxSeqDB,
+		Terms:         req.Query,
+		Mode:          MatchFallbackOR,
+		Before:        req.Before,
+		Now:           req.Now,
+		Limit:         fetchLimit,
 	}, queryVec, mode)
 	if err != nil {
 		return nil, mode, err
@@ -713,27 +770,72 @@ func (s *Service) recallWithMode(ctx context.Context, req *RecallRequest) ([]Rec
 		if err != nil {
 			return nil, mode, err
 		}
+		if document.ToSequence > req.ActiveSessionMaxSequence {
+			continue
+		}
 		primary = append(primary, document)
 	}
-	primary = s.orderPrimary(ctx, req.SessionID, primary)
-	documents := make([]RecallDocument, 0, len(primary))
-	used := 0
-	for i := range primary {
-		estimate := estimateTokens(primary[i].Content)
-		if used+estimate > tokens {
-			break
-		}
-		used += estimate
-		documents = append(documents, primary[i])
-	}
-	if len(documents) < maxDocs && s.fallbackDocs > 0 && s.fallbackDocs <= hardMaxDocuments && s.fallbackTokens > 0 && s.fallbackTokens <= hardMaxTokenBudget {
-		extra, fallbackMode := s.recallFallback(ctx, req, maxDocs, documents, queryVec, mode)
-		documents = append(documents, extra...)
-		if fallbackMode == ModeLexicalFallback {
-			mode = ModeLexicalFallback
+	primary = orderSummariesFirst(primary)
+	documents, used := selectUniqueRecallDocuments(primary, deduper, maxDocs, tokens)
+	if len(documents) < maxDocs && used < tokens {
+		extra, crossMode, crossErr := s.recallCrossSession(ctx, req, maxDocs-len(documents), tokens-used, fetchLimit, deduper, queryVec, mode)
+		if crossErr == nil {
+			documents = append(documents, extra...)
+			if crossMode == ModeLexicalFallback {
+				mode = ModeLexicalFallback
+			}
 		}
 	}
 	return documents, mode, nil
+}
+
+func (s *Service) recallCrossSession(
+	ctx context.Context,
+	req *RecallRequest,
+	maxDocs, tokens, fetchLimit int,
+	deduper *recallDeduper,
+	queryVec []float32,
+	mode string,
+) ([]RecallDocument, string, error) {
+	hits, crossMode, err := s.searchHybrid(ctx, &StoredQuery{
+		OwnerID:          req.OwnerID,
+		AgentIDs:         req.AgentIDs,
+		ExcludeSessionID: req.SessionID,
+		Terms:            req.Query,
+		Mode:             MatchFallbackOR,
+		Before:           req.Before,
+		Now:              req.Now,
+		Limit:            fetchLimit,
+	}, queryVec, mode)
+	if err != nil {
+		return nil, crossMode, err
+	}
+	candidates := make([]RecallDocument, 0, len(hits))
+	for i := range hits {
+		if hits[i].SessionID == req.SessionID {
+			continue
+		}
+		document, err := recallDocumentFromHit(&hits[i])
+		if err != nil {
+			return nil, crossMode, err
+		}
+		candidates = append(candidates, document)
+	}
+	candidates = prioritizeCoveringSummaries(candidates)
+	selected, _ := selectUniqueRecallDocuments(candidates, deduper, maxDocs, tokens)
+	return selected, crossMode, nil
+}
+
+func recallDocumentsFromHits(hits []StoredHit) ([]RecallDocument, error) {
+	documents := make([]RecallDocument, 0, len(hits))
+	for i := range hits {
+		document, err := recallDocumentFromHit(&hits[i])
+		if err != nil {
+			return nil, err
+		}
+		documents = append(documents, document)
+	}
+	return documents, nil
 }
 
 func (s *Service) orderPrimary(ctx context.Context, sessionID string, primary []RecallDocument) []RecallDocument {
@@ -862,7 +964,7 @@ func (s *Service) SearchWithMode(ctx context.Context, req *SearchRequest) ([]Sto
 		fetchLimit = min(limit*2, maxSearchLimit*2)
 	}
 	sessionID := strings.TrimSpace(req.SessionID)
-	queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, sessionID, req.After, req.Before, req.Now, req.Query)
+	queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, sessionID, "", req.After, req.Before, req.Now, req.Query)
 	hits, mode, err := s.searchHybrid(ctx, &StoredQuery{
 		OwnerID:   req.OwnerID,
 		AgentIDs:  req.AgentIDs,
@@ -899,52 +1001,46 @@ func (s *Service) SearchWithMode(ctx context.Context, req *SearchRequest) ([]Sto
 	return results, mode, nil
 }
 
-func (s *Service) recallFallback(ctx context.Context, req *RecallRequest, maxDocs int, primary []RecallDocument, queryVec []float32, mode string) (extra []RecallDocument, fallbackMode string) {
-	seen := make(map[string]struct{}, len(primary))
-	for i := range primary {
-		seen[primary[i].ID] = struct{}{}
+func (s *Service) recallFallback(
+	ctx context.Context,
+	req *RecallRequest,
+	maxDocs int,
+	primary []RecallDocument,
+	deduper *recallDeduper,
+	queryVec []float32,
+	mode string,
+) (extra []RecallDocument, fallbackMode string) {
+	remaining := min(s.fallbackDocs, hardMaxDocuments-len(primary))
+	if remaining <= 0 {
+		return nil, mode
 	}
-	var hits []StoredHit
-	var err error
-	hits, fallbackMode, err = s.searchHybrid(ctx, &StoredQuery{
-		OwnerID:  req.OwnerID,
-		AgentIDs: req.AgentIDs,
-		Terms:    req.Query,
-		Mode:     MatchFallbackOR,
-		Before:   req.Before,
-		Now:      req.Now,
-		Limit:    maxDocs + s.fallbackDocs,
+	fetchLimit := min(max(remaining*3, maxDocs+s.fallbackDocs), hardMaxDocuments)
+	hits, fallbackMode, err := s.searchHybrid(ctx, &StoredQuery{
+		OwnerID:          req.OwnerID,
+		AgentIDs:         req.AgentIDs,
+		ExcludeSessionID: req.SessionID,
+		Terms:            req.Query,
+		Mode:             MatchFallbackOR,
+		Before:           req.Before,
+		Now:              req.Now,
+		Limit:            fetchLimit,
 	}, queryVec, mode)
 	if err != nil {
 		return nil, fallbackMode
 	}
-	extra = make([]RecallDocument, 0, s.fallbackDocs)
-	used := 0
+	candidates := make([]RecallDocument, 0, len(hits))
 	for i := range hits {
-		if len(primary)+len(extra) >= hardMaxDocuments {
-			break
-		}
 		if hits[i].SessionID == req.SessionID {
 			continue
-		}
-		if _, ok := seen[hits[i].ID]; ok {
-			continue
-		}
-		estimate := estimateTokens(hits[i].Content)
-		if used+estimate > s.fallbackTokens {
-			break
 		}
 		document, err := recallDocumentFromHit(&hits[i])
 		if err != nil {
 			continue
 		}
-		used += estimate
-		seen[document.ID] = struct{}{}
-		extra = append(extra, document)
-		if len(extra) >= s.fallbackDocs {
-			break
-		}
+		candidates = append(candidates, document)
 	}
+	candidates = prioritizeCoveringSummaries(candidates)
+	extra, _ = selectUniqueRecallDocuments(candidates, deduper, remaining, s.fallbackTokens)
 	return extra, fallbackMode
 }
 

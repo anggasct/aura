@@ -69,7 +69,7 @@ func TestProviderRecallTurnAttachesEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProvider(): %v", err)
 	}
-	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-1", "nightly backup"))
+	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-2", "nightly backup"))
 	if err != nil {
 		t.Fatalf("RecallTurn(): %v", err)
 	}
@@ -140,7 +140,7 @@ func TestProviderScreensSecretsFromEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProvider(): %v", err)
 	}
-	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-1", "backup token"))
+	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-2", "backup token"))
 	if err != nil {
 		t.Fatalf("RecallTurn(): %v", err)
 	}
@@ -164,7 +164,7 @@ func TestProviderSpanExposesMetadataNotContent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProvider(): %v", err)
 	}
-	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-1", "deployment notes"))
+	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-2", "deployment notes"))
 	if err != nil {
 		t.Fatalf("RecallTurn(): %v", err)
 	}

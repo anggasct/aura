@@ -124,8 +124,8 @@ func TestRangeRecallOrdersSummaryFirstForOldLiveRawFirst(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Recall(): %v", err)
 	}
-	if len(all) != 7 {
-		t.Fatalf("documents = %d, want 7 (2 live + 1 summary + 4 old)", len(all))
+	if len(all) != 3 {
+		t.Fatalf("documents = %d, want 3 (2 live + 1 summary, covered raw deduplicated)", len(all))
 	}
 	if all[0].PromptVersion != "" || all[1].PromptVersion != "" {
 		t.Errorf("first two must be live raw, got %+v", all[:2])
@@ -133,17 +133,8 @@ func TestRangeRecallOrdersSummaryFirstForOldLiveRawFirst(t *testing.T) {
 	if all[0].FromSequence <= 4 || all[1].FromSequence <= 4 {
 		t.Errorf("live docs must be seq > 4, got %+v", all[:2])
 	}
-	if all[2].PromptVersion == "" {
-		t.Errorf("third must be summary, got %+v", all[2])
-	}
-	for _, document := range all[3:] {
-		if document.PromptVersion != "" {
-			t.Errorf("old tail holds summary: %+v", all)
-			break
-		}
-		if document.FromSequence > 4 {
-			t.Errorf("old tail holds live seq: %+v", document)
-		}
+	if all[2].PromptVersion == "" || all[2].FromSequence != 1 || all[2].ToSequence != 4 {
+		t.Errorf("third must be summary covering 1-4, got %+v", all[2])
 	}
 }
 

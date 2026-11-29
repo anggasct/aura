@@ -19,6 +19,7 @@ type Deps struct {
 	DB           *sql.DB
 	Sessions     SessionReader
 	TaintMarks   TaintMarksReader
+	LiveWindow   LiveWindowLookup
 	Scopes       RecallScopes
 	Secrets      Secrets
 	SecretSource SecretSource
@@ -94,7 +95,11 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		return nil, err
 	}
 	summaryModel, summarizer := BuildSummary(ctx, deps.ModelConfig, deps.ModelRoutes, deps.Models, deps.Logger, deps.Observer)
-	provider, err := NewProvider(service, &ProviderConfig{Scopes: deps.Scopes})
+	provider, err := NewProvider(service, &ProviderConfig{
+		Scopes:     deps.Scopes,
+		LiveWindow: deps.LiveWindow,
+		Logger:     deps.Logger,
+	})
 	if err != nil {
 		return nil, err
 	}

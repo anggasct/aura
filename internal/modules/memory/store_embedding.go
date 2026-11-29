@@ -128,6 +128,14 @@ func appendVectorScopeSQL(sqlQuery string, args []any, query *VectorQuery, now t
 		sqlQuery += ` AND d.session_id = ?`
 		args = append(args, query.SessionID)
 	}
+	if query.ExcludeSessionID != "" {
+		sqlQuery += ` AND d.session_id != ?`
+		args = append(args, query.ExcludeSessionID)
+	}
+	if query.MaxToSequence > 0 {
+		sqlQuery += ` AND d.source_to_sequence <= ?`
+		args = append(args, query.MaxToSequence)
+	}
 	if !query.After.IsZero() {
 		sqlQuery += ` AND d.created_at >= ?`
 		args = append(args, sqlite.FormatTime(query.After.UTC().Add(-time.Second)))
@@ -147,6 +155,9 @@ func (s *SQLiteStore) HasEmbeddings(ctx context.Context, query *VectorQuery) (bo
 	}
 	if query == nil || query.OwnerID == "" || query.Fingerprint == "" {
 		return false, fault.New(ErrorCodeInvalidArgument, "vector scope needs an owner and fingerprint")
+	}
+	if query.MaxToSequence < 0 {
+		return false, fault.New(ErrorCodeInvalidArgument, "vector max sequence must not be negative")
 	}
 	now := query.Now.UTC()
 	if now.IsZero() {
@@ -200,6 +211,9 @@ func (s *SQLiteStore) SearchVectors(ctx context.Context, query *VectorQuery) (Ve
 	}
 	if query == nil || query.OwnerID == "" || query.Fingerprint == "" || query.Dimensions <= 0 || query.Limit <= 0 {
 		return VectorSearchResult{}, fault.New(ErrorCodeInvalidArgument, "vector search query is not valid")
+	}
+	if query.MaxToSequence < 0 {
+		return VectorSearchResult{}, fault.New(ErrorCodeInvalidArgument, "vector max sequence must not be negative")
 	}
 	if len(query.QueryVector) != query.Dimensions {
 		return VectorSearchResult{}, fault.New(ErrorCodeInvalidArgument, "query vector dimensions do not match")

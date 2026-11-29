@@ -361,6 +361,7 @@ func (b *build) buildMemory(ctx context.Context) error {
 		DB:           b.db,
 		Sessions:     turnstore.NewSessionService(b.db),
 		TaintMarks:   turnstore.NewTaintReader(b.db),
+		LiveWindow:   &compactionLiveWindow{events: turnstore.NewEventKindReader(b.db)},
 		Scopes:       b.registry,
 		Secrets:      resolvedAllSecrets(cfg),
 		SecretSource: &strictSecretSource{cfg: cfg},
@@ -410,6 +411,40 @@ func memoryRecorderObserver(recorder *telemetry.MemoryRecorder) memory.Observer 
 			Duration:    observation.Duration,
 		})
 	}
+}
+
+const compactionLiveWindowScanLimit = 16
+
+type compactionLiveWindow struct {
+	events turnstore.EventKindReader
+}
+
+func (w *compactionLiveWindow) CompactedUpTo(ctx context.Context, sessionID string) (endSequence uint64, compacted bool, err error) {
+	if w == nil || w.events == nil || strings.TrimSpace(sessionID) == "" {
+		return 0, false, nil
+	}
+	rows, err := w.events.LatestByKind(ctx, sessionID, compaction.SummaryKind, compactionLiveWindowScanLimit)
+	if err != nil {
+		return 0, false, err
+	}
+	var maxEnd uint64
+	for i := range rows {
+		var envelope struct {
+			Source struct {
+				EndSequence uint64 `json:"end_sequence"`
+			} `json:"source"`
+		}
+		if err := json.Unmarshal(rows[i].Payload, &envelope); err != nil {
+			continue
+		}
+		if envelope.Source.EndSequence > maxEnd {
+			maxEnd = envelope.Source.EndSequence
+		}
+	}
+	if maxEnd == 0 {
+		return 0, false, nil
+	}
+	return maxEnd, true, nil
 }
 
 func (b *build) buildProfile(ctx context.Context) error {
