@@ -143,7 +143,7 @@ type SinkRelief struct {
 }
 
 func (d *Definition) IsExternalSink() bool {
-	return d.ExternalSink || d.Server != "" || d.Plugin != nil
+	return d.ExternalSink || d.Channel != "" || d.Server != "" || d.Plugin != nil
 }
 
 func (d *Definition) RequiresTaintedApproval() bool {

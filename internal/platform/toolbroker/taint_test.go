@@ -9,6 +9,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
@@ -320,4 +321,93 @@ func TestTaintedHandoffAndWorkflowCancelRefusedWithoutApprover(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChannelClassifiedToolEscalatesToApprovalOnTaintedTurn(t *testing.T) {
+	def := tools.Definition{
+		Name:         "channel_notify",
+		Version:      tools.Version,
+		Channel:      principal.ChannelEmail,
+		ExternalSink: false,
+		Schema:       json.RawMessage(`{"type":"object"}`),
+		Validator:    func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+	}
+	rule := DefaultRule(&def)
+
+	newChannelBroker := func(t *testing.T, reachable func(string) bool) (*Broker, *int, *[]string) {
+		t.Helper()
+		calls := 0
+		var reasons []string
+		broker, err := New(&Options{
+			ApprovalDecider: func(_ context.Context, prompt *ApprovalPrompt) (bool, error) {
+				reasons = append(reasons, prompt.ReasonCode)
+				return true, nil
+			},
+			ApprovalReachable: reachable,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		adapter := func(context.Context, *ToolRequest, approval.Constraints) (ToolResult, error) {
+			calls++
+			return ToolResult{Output: json.RawMessage(`{"ok":true}`)}, nil
+		}
+		if err := broker.RegisterTool(&def, adapter, &rule); err != nil {
+			t.Fatalf("RegisterTool: %v", err)
+		}
+		return broker, &calls, &reasons
+	}
+
+	t.Run("tainted owner turn escalates with untrusted input reason", func(t *testing.T) {
+		broker, calls, reasons := newChannelBroker(t, always)
+		baseReq := func(id string, tainted bool) *ToolRequest {
+			return &ToolRequest{
+				RequestID:      id,
+				TurnID:         "turn-1",
+				SessionID:      "session-1",
+				PrincipalID:    principal.OwnerID,
+				PrincipalClass: principal.ClassOwner,
+				ToolName:       def.Name,
+				ToolVersion:    def.Version,
+				Arguments:      json.RawMessage(`{}`),
+				Trust:          approval.TrustOwnerInput,
+				Tainted:        tainted,
+			}
+		}
+		if _, err := broker.Execute(t.Context(), baseReq("req-clean", false)); err != nil {
+			t.Fatalf("untainted Execute: %v", err)
+		}
+		if len(*reasons) != 0 || *calls != 1 {
+			t.Fatalf("untainted: reasons = %v calls = %d, want 0 prompts and 1 call", *reasons, *calls)
+		}
+		if _, err := broker.Execute(t.Context(), baseReq("req-tainted", true)); err != nil {
+			t.Fatalf("tainted Execute: %v", err)
+		}
+		if len(*reasons) != 1 || (*reasons)[0] != approval.ReasonUntrustedInput || *calls != 2 {
+			t.Fatalf("tainted: reasons = %v calls = %d, want [%s] and 2 calls", *reasons, *calls, approval.ReasonUntrustedInput)
+		}
+	})
+
+	t.Run("tainted unattended turn refuses without approver", func(t *testing.T) {
+		broker, calls, reasons := newChannelBroker(t, nil)
+		_, err := broker.Execute(t.Context(), &ToolRequest{
+			RequestID:      "req-unattended",
+			TurnID:         "turn-1",
+			SessionID:      "session-1",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			ToolName:       def.Name,
+			ToolVersion:    def.Version,
+			Arguments:      json.RawMessage(`{}`),
+			Trust:          approval.TrustOwnerInput,
+			Tainted:        true,
+			Unattended:     true,
+		})
+		if !fault.HasCode(err, ResultUntrustedInputNoApprover) {
+			t.Fatalf("unattended Execute err = %v, want %s", err, ResultUntrustedInputNoApprover)
+		}
+		if len(*reasons) != 0 || *calls != 0 {
+			t.Fatalf("unattended: reasons = %v calls = %d, want 0 prompts and 0 calls", *reasons, *calls)
+		}
+	})
 }

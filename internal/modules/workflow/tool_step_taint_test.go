@@ -57,6 +57,7 @@ func TestToolStepRunnerMarksTheOutputOfAnExternalSinkTainted(t *testing.T) {
 		wantTainted bool
 	}{
 		{name: "an external sink tool", definition: tools.Definition{Name: "web_fetch", Version: tools.Version, ExternalSink: true}, wantTainted: true},
+		{name: "a channel tool without explicit external sink flag", definition: tools.Definition{Name: "web_fetch", Version: tools.Version, Channel: principal.ChannelDiscord}, wantTainted: true},
 		{name: "a workspace read", definition: tools.Definition{Name: "read_file", Version: tools.Version}, wantTainted: false},
 	}
 	for _, tc := range cases {

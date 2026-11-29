@@ -18,6 +18,7 @@ func ToolDefinition() tools.Definition {
 		RequiredCapabilities: []string{"exec-linux"},
 		RequiresApproval:     true,
 		Effectful:            true,
+		ExternalSink:         true,
 		Validator:            validateArguments,
 	}
 }
