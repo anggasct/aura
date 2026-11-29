@@ -120,14 +120,9 @@ func (s *recordingRunStore) takeBrokenLoad() bool {
 	return true
 }
 
-func (s *recordingRunStore) ListHeld(ctx context.Context, alias, priority string, notBefore time.Time, limit int) ([]FullItem, error) {
-	s.enter(ctx.Done(), "ListHeld", alias)
-	return s.fakeRunStore.ListHeld(ctx, alias, priority, notBefore, limit)
-}
-
-func (s *recordingRunStore) CreateDigest(ctx context.Context, parent *ItemRecord, childIDs []string) (ItemRecord, bool, error) {
-	s.enter(ctx.Done(), "CreateDigest", parent.ID)
-	return s.fakeRunStore.CreateDigest(ctx, parent, childIDs)
+func (s *recordingRunStore) ReleaseWindow(ctx context.Context, req *WindowReleaseRequest) (ReleasedWindow, error) {
+	s.enter(ctx.Done(), "ReleaseWindow", req.Alias)
+	return s.fakeRunStore.ReleaseWindow(ctx, req)
 }
 
 func (s *recordingRunStore) Settle(ctx context.Context, id, state, effectID string, now time.Time) error {
@@ -183,18 +178,10 @@ func (s *recordingRunStore) cursor(alias string) time.Time {
 	return s.cursors[alias]
 }
 
-func (s *recordingRunStore) settleElsewhere(id, state string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	record := s.records[id]
-	record.State = state
-	s.records[id] = record
-}
-
 func writingCall(call string) bool {
 	method, _, _ := strings.Cut(call, " ")
 	switch method {
-	case "Insert", "CreateDigest", "Settle", "NoteAttempt", "ClaimDispatchSlot":
+	case "Insert", "ReleaseWindow", "StartItem", "Settle", "NoteAttempt", "ClaimDispatchSlot":
 		return true
 	default:
 		return false
@@ -280,6 +267,7 @@ type broadcastHost struct {
 	fallback *scriptedSender
 	observer *recordingObserver
 	runner   *Runner
+	rtMu     sync.Mutex
 	runtime  *sqlite.Runtime
 	stop     context.CancelFunc
 	stopped  chan error
@@ -299,14 +287,15 @@ func newBroadcastHost(t *testing.T, setup *hostSetup) *broadcastHost {
 		fallback: &scriptedSender{name: "fallback", wire: wire, clock: clock},
 		observer: &recordingObserver{},
 	}
-	runner, err := NewRunner(
-		host.store,
-		map[string]string{"default": "primary:owner"},
-		map[string]Sender{"primary": host.primary, "backup": host.fallback},
-		setup.policy,
-		slog.New(slog.DiscardHandler),
-		host.observer.observe,
-	)
+	runner, err := NewRunner(&RunnerDeps{
+		Items:    host.store,
+		Routes:   map[string]string{"default": "primary:owner"},
+		Senders:  map[string]Sender{"primary": host.primary, "backup": host.fallback},
+		Policy:   setup.policy,
+		Starter:  host.startItem,
+		Logger:   slog.New(slog.DiscardHandler),
+		Observer: host.observer.observe,
+	})
 	if err != nil {
 		t.Fatalf("NewRunner(): %v", err)
 	}
@@ -314,6 +303,17 @@ func newBroadcastHost(t *testing.T, setup *hostSetup) *broadcastHost {
 	host.startHost()
 	t.Cleanup(host.stopHost)
 	return host
+}
+
+func (h *broadcastHost) startItem(ctx context.Context, itemID string) error {
+	h.store.enter(ctx.Done(), "StartItem", itemID)
+	if h.wire.call == "StartItem" {
+		return nil
+	}
+	h.rtMu.Lock()
+	rt := h.runtime
+	h.rtMu.Unlock()
+	return StartItemRun(ctx, rt, itemID)
 }
 
 func withFallback(policy RunPolicy, attempts int) RunPolicy {
@@ -336,7 +336,10 @@ func (h *broadcastHost) startHost() {
 	ctx, stop := context.WithCancel(context.WithoutCancel(h.t.Context()))
 	stopped := make(chan error, 1)
 	go func() { stopped <- rt.Run(ctx) }()
-	h.runtime, h.stop, h.stopped = rt, stop, stopped
+	h.rtMu.Lock()
+	h.runtime = rt
+	h.rtMu.Unlock()
+	h.stop, h.stopped = stop, stopped
 }
 
 func (h *broadcastHost) stopHost() {
@@ -527,6 +530,7 @@ func (h *broadcastHost) requireNothingAfter(mark *hostMark, ownRow string) {
 
 type preemptCase struct {
 	name      string
+	policy    *RunPolicy
 	block     string
 	nth       int
 	ownRow    string
@@ -536,7 +540,11 @@ type preemptCase struct {
 
 func runPreemptCase(t *testing.T, tc *preemptCase) {
 	t.Helper()
-	host := newBroadcastHost(t, &hostSetup{policy: testRunPolicy(), block: tc.block, nth: tc.nth})
+	policy := testRunPolicy()
+	if tc.policy != nil {
+		policy = *tc.policy
+	}
+	host := newBroadcastHost(t, &hostSetup{policy: policy, block: tc.block, nth: tc.nth})
 	ref := host.startRun(tc.arrange(host))
 	host.awaitTripped()
 	if tc.meanwhile != nil {
@@ -769,34 +777,33 @@ func TestRunnerKeepsARunWhoseHostLostItsLease(t *testing.T) {
 
 func TestRunnerStopsBetweenTheDeliveriesOfAWindow(t *testing.T) {
 	base := time.Now().Add(-time.Hour)
-	single := func(h *broadcastHost, at time.Time) {
-		h.seed("bcst-single", StateHeld, at)
-	}
-	group := func(h *broadcastHost, prefix string, at time.Time) {
-		h.seed(prefix+"-1", StateHeld, at)
-		h.seed(prefix+"-2", StateHeld, at)
-	}
+	twoItemPolicy := testRunPolicy()
+	twoItemPolicy.MaxDigestItems = 2
 	cases := []preemptCase{
-		{name: "the settle of the single", block: "Settle", nth: 1, arrange: func(h *broadcastHost) string {
-			single(h, base)
-			group(h, "bcst-group", base.Add(time.Minute))
+		{name: "the release of a digest window", block: "ReleaseWindow", nth: 1, arrange: func(h *broadcastHost) string {
+			h.seed("bcst-group-1", StateHeld, base)
+			h.seed("bcst-group-2", StateHeld, base)
+			return "bcst-group-1"
+		}},
+		{name: "the start of the first digest parent", policy: &twoItemPolicy, block: "StartItem", nth: 1, arrange: func(h *broadcastHost) string {
+			h.seed("bcst-g1", StateHeld, base)
+			h.seed("bcst-g2", StateHeld, base)
+			h.seed("bcst-g3", StateHeld, base)
+			h.seed("bcst-g4", StateHeld, base)
+			return "bcst-g1"
+		}},
+		{name: "the load inside digest parent recovery", block: "Load", nth: 2, arrange: func(h *broadcastHost) string {
+			h.seed("bcst-parent", StateScheduled, base)
+			h.store.seed(&ItemRecord{
+				ID: "bcst-child", Producer: "cron", IdempotencyKey: "key-bcst-child", ContentDigest: "digest-bcst-child",
+				Priority: PriorityInfo, DestinationAlias: "default", ContentJSON: `{"text":"child"}`,
+				State: StateCancelled, DigestParentID: "bcst-parent", NotBefore: base.UTC(), CreatedAt: base.UTC().Add(-time.Minute), UpdatedAt: base.UTC(),
+			})
+			return "bcst-child"
+		}},
+		{name: "the release of a promoted single", block: "ReleaseWindow", nth: 1, arrange: func(h *broadcastHost) string {
+			h.seed("bcst-single", StateHeld, base)
 			return "bcst-single"
-		}},
-		{name: "the listing of the window", block: "ListHeld", nth: 1, arrange: func(h *broadcastHost) string {
-			group(h, "bcst-group", base)
-			single(h, base.Add(time.Minute))
-			return "bcst-group-1"
-		}},
-		{name: "a digest that another run took", block: "CreateDigest", nth: 1, arrange: func(h *broadcastHost) string {
-			group(h, "bcst-group", base)
-			group(h, "bcst-later", base.Add(time.Minute))
-			return "bcst-group-1"
-		}, meanwhile: func(h *broadcastHost) {
-			h.store.settleElsewhere("bcst-group-2", StateCancelled)
-		}},
-		{name: "the digest of a group", block: "CreateDigest", nth: 1, arrange: func(h *broadcastHost) string {
-			group(h, "bcst-group", base)
-			return "bcst-group-1"
 		}},
 	}
 	for i := range cases {

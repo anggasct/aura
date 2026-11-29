@@ -94,17 +94,17 @@ func newReplayFixture(t *testing.T, gap time.Duration) *replayFixture {
 	if err != nil {
 		t.Fatalf("NewSQLiteStore(): %v", err)
 	}
-	runner, err := broadcast.NewRunner(
-		items,
-		map[string]string{"default": "test:owner"},
-		map[string]broadcast.Sender{"test": &journaledTestSender{effects: executor, provider: provider}},
-		broadcast.RunPolicy{
+	runner, err := broadcast.NewRunner(&broadcast.RunnerDeps{
+		Items:   items,
+		Routes:  map[string]string{"default": "test:owner"},
+		Senders: map[string]broadcast.Sender{"test": &journaledTestSender{effects: executor, provider: provider}},
+		Policy: broadcast.RunPolicy{
 			MaxAttempts: 3, MaxDeliveryAge: 24 * time.Hour, DispatchGap: gap,
 			Fallback: map[string]string{}, MaxDigestItems: 20, MaxDigestBytes: 12000,
 		},
-		slog.Default(),
-		nil,
-	)
+		Starter: func(context.Context, string) error { return nil },
+		Logger:  slog.Default(),
+	})
 	if err != nil {
 		t.Fatalf("NewRunner(): %v", err)
 	}
@@ -156,17 +156,17 @@ func TestBroadcastReplay_CrashBetweenSendAndSettle(t *testing.T) {
 	fixture := newReplayFixture(t, 0)
 	seedReplayItem(t, fixture, "bcst-1", "scheduled", time.Now().UTC())
 
-	crashing, err := broadcast.NewRunner(
-		&crashAdapter{store: fixture.store},
-		map[string]string{"default": "test:owner"},
-		map[string]broadcast.Sender{"test": &journaledTestSender{effects: fixture.effects, provider: fixture.provider}},
-		broadcast.RunPolicy{
+	crashing, err := broadcast.NewRunner(&broadcast.RunnerDeps{
+		Items:   &crashAdapter{store: fixture.store},
+		Routes:  map[string]string{"default": "test:owner"},
+		Senders: map[string]broadcast.Sender{"test": &journaledTestSender{effects: fixture.effects, provider: fixture.provider}},
+		Policy: broadcast.RunPolicy{
 			MaxAttempts: 3, MaxDeliveryAge: 24 * time.Hour,
 			Fallback: map[string]string{}, MaxDigestItems: 20, MaxDigestBytes: 12000,
 		},
-		slog.Default(),
-		nil,
-	)
+		Starter: func(context.Context, string) error { return nil },
+		Logger:  slog.Default(),
+	})
 	if err != nil {
 		t.Fatalf("NewRunner(): %v", err)
 	}
@@ -202,20 +202,12 @@ type crashAdapter struct {
 	store *broadcast.SQLiteStore
 }
 
-func (s *crashAdapter) Insert(ctx context.Context, record *broadcast.ItemRecord) (broadcast.ItemRecord, bool, error) {
-	return s.store.Insert(ctx, record)
-}
-
-func (s *crashAdapter) CreateDigest(ctx context.Context, parent *broadcast.ItemRecord, childIDs []string) (broadcast.ItemRecord, bool, error) {
-	return s.store.CreateDigest(ctx, parent, childIDs)
-}
-
 func (s *crashAdapter) Load(ctx context.Context, id string) (broadcast.FullItem, bool, error) {
 	return s.store.Load(ctx, id)
 }
 
-func (s *crashAdapter) ListHeld(ctx context.Context, alias, priority string, notBefore time.Time, limit int) ([]broadcast.FullItem, error) {
-	return s.store.ListHeld(ctx, alias, priority, notBefore, limit)
+func (s *crashAdapter) ReleaseWindow(ctx context.Context, req *broadcast.WindowReleaseRequest) (broadcast.ReleasedWindow, error) {
+	return s.store.ReleaseWindow(ctx, req)
 }
 
 func (s *crashAdapter) Settle(context.Context, string, string, string, time.Time) error {

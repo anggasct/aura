@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
-	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 const (
@@ -47,9 +46,8 @@ type FullItem struct {
 }
 
 type RunStore interface {
-	ItemStore
 	Load(ctx context.Context, id string) (FullItem, bool, error)
-	ListHeld(ctx context.Context, alias, priority string, notBefore time.Time, limit int) ([]FullItem, error)
+	ReleaseWindow(ctx context.Context, req *WindowReleaseRequest) (ReleasedWindow, error)
 	Settle(ctx context.Context, id, state, effectID string, now time.Time) error
 	NoteAttempt(ctx context.Context, id string, attempt int64, now time.Time) error
 	ClaimDispatchSlot(ctx context.Context, alias string, now time.Time, gap time.Duration) (time.Time, error)
@@ -64,6 +62,17 @@ type RunPolicy struct {
 	MaxDigestBytes int64
 }
 
+type RunnerDeps struct {
+	Items    RunStore
+	Routes   map[string]string
+	Senders  map[string]Sender
+	Policy   RunPolicy
+	Starter  Starter
+	Clock    durable.Clock
+	Logger   *slog.Logger
+	Observer Observer
+}
+
 type Runner struct {
 	items          RunStore
 	routes         map[string]string
@@ -74,28 +83,36 @@ type Runner struct {
 	gap            time.Duration
 	maxDigestItems int
 	maxDigestBytes int64
+	starter        Starter
+	clockSource    durable.Clock
 	logger         *slog.Logger
 	observer       Observer
 }
 
-func NewRunner(items RunStore, routes map[string]string, senders map[string]Sender, policy RunPolicy, logger *slog.Logger, observer Observer) (*Runner, error) {
-	if items == nil {
+func NewRunner(deps *RunnerDeps) (*Runner, error) {
+	if deps == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "runner deps must not be nil")
+	}
+	if deps.Items == nil {
 		return nil, Errorf(ErrorCodeInvalidArgument, "run store must not be nil")
 	}
-	if policy.MaxAttempts <= 0 {
+	if deps.Starter == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "run starter must not be nil")
+	}
+	if deps.Policy.MaxAttempts <= 0 {
 		return nil, Errorf(ErrorCodeInvalidArgument, "max attempts must be positive")
 	}
-	if policy.MaxDeliveryAge <= 0 {
+	if deps.Policy.MaxDeliveryAge <= 0 {
 		return nil, Errorf(ErrorCodeInvalidArgument, "max delivery age must be positive")
 	}
-	if policy.DispatchGap < 0 {
+	if deps.Policy.DispatchGap < 0 {
 		return nil, Errorf(ErrorCodeInvalidArgument, "dispatch gap must not be negative")
 	}
-	if policy.MaxDigestItems <= 0 || policy.MaxDigestBytes <= 0 {
+	if deps.Policy.MaxDigestItems <= 0 || deps.Policy.MaxDigestBytes <= 0 {
 		return nil, Errorf(ErrorCodeInvalidArgument, "digest bounds must be positive")
 	}
-	resolved := make(map[string]string, len(routes))
-	for alias, route := range routes {
+	resolved := make(map[string]string, len(deps.Routes))
+	for alias, route := range deps.Routes {
 		if !ValidAlias(alias) {
 			return nil, Errorf(ErrorCodeInvalidArgument, "destination alias is not valid")
 		}
@@ -104,8 +121,8 @@ func NewRunner(items RunStore, routes map[string]string, senders map[string]Send
 		}
 		resolved[alias] = route
 	}
-	fallback := make(map[string]string, len(policy.Fallback))
-	for alias, route := range policy.Fallback {
+	fallback := make(map[string]string, len(deps.Policy.Fallback))
+	for alias, route := range deps.Policy.Fallback {
 		if !ValidAlias(alias) {
 			return nil, Errorf(ErrorCodeInvalidArgument, "fallback alias is not valid")
 		}
@@ -117,21 +134,28 @@ func NewRunner(items RunStore, routes map[string]string, senders map[string]Send
 		}
 		fallback[alias] = route
 	}
+	clock := deps.Clock
+	if clock == nil {
+		clock = durable.RealClock()
+	}
+	logger := deps.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Runner{
-		items:          items,
+		items:          deps.Items,
 		routes:         resolved,
-		senders:        senders,
+		senders:        deps.Senders,
 		fallback:       fallback,
-		maxAttempts:    policy.MaxAttempts,
-		maxAge:         policy.MaxDeliveryAge,
-		gap:            policy.DispatchGap,
-		maxDigestItems: policy.MaxDigestItems,
-		maxDigestBytes: policy.MaxDigestBytes,
+		maxAttempts:    deps.Policy.MaxAttempts,
+		maxAge:         deps.Policy.MaxDeliveryAge,
+		gap:            deps.Policy.DispatchGap,
+		maxDigestItems: deps.Policy.MaxDigestItems,
+		maxDigestBytes: deps.Policy.MaxDigestBytes,
+		starter:        deps.Starter,
+		clockSource:    clock,
 		logger:         logger,
-		observer:       observer,
+		observer:       deps.Observer,
 	}, nil
 }
 
@@ -194,7 +218,7 @@ func RenderText(content string) string {
 
 func (r *Runner) clock(ctx context.Context, inv durable.Invocation, key string) (time.Time, error) {
 	raw, err := inv.RunAction(ctx, "clock:"+key, func(context.Context) ([]byte, error) {
-		return []byte(time.Now().UTC().Format(time.RFC3339Nano)), nil
+		return []byte(r.clockSource.Now().UTC().Format(time.RFC3339Nano)), nil
 	})
 	if err != nil {
 		return time.Time{}, err
@@ -261,6 +285,9 @@ func (r *Runner) Handle(ctx context.Context, inv durable.Invocation) error {
 		r.logger.WarnContext(ctx, "broadcast item missing", "component", "broadcast")
 		return nil
 	}
+	if item.State == StateCancelled && item.DigestParentID != "" {
+		return r.ensureDigestParentStarted(ctx, item.DigestParentID)
+	}
 	if terminalState(item.State) {
 		return nil
 	}
@@ -293,92 +320,104 @@ func (r *Runner) Handle(ctx context.Context, inv durable.Invocation) error {
 		if err != nil {
 			return err
 		}
-		if !found || terminalState(current.State) {
+		if !found {
+			return nil
+		}
+		if current.State == StateCancelled && current.DigestParentID != "" {
+			return r.ensureDigestParentStarted(ctx, current.DigestParentID)
+		}
+		if terminalState(current.State) {
 			return nil
 		}
 		item = current
 	}
-	if item.State == StateHeld {
-		if err := r.releaseWindow(ctx, inv, &item, now); err != nil {
+	for item.State == StateHeld {
+		progressed, err := r.releaseWindow(ctx, &item, now)
+		if err != nil {
 			return err
 		}
 		current, found, err := r.load(ctx, id)
 		if err != nil {
 			return err
 		}
-		if !found || terminalState(current.State) {
+		if !found {
 			return nil
+		}
+		if current.State == StateCancelled && current.DigestParentID != "" {
+			return r.ensureDigestParentStarted(ctx, current.DigestParentID)
+		}
+		if terminalState(current.State) {
+			return nil
+		}
+		if current.State == StateHeld && !progressed {
+			return Errorf(ErrorCodeConflict, "held item did not leave held state during window release")
 		}
 		item = current
 	}
 	return r.deliverOne(ctx, inv, &item.Item, item.ID)
 }
 
-func toItems(records []FullItem) []Item {
-	items := make([]Item, 0, len(records))
-	for i := range records {
-		items = append(items, records[i].Item)
+func (r *Runner) startItem(ctx context.Context, itemID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return items
+	if err := r.starter(ctx, itemID); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
-func (r *Runner) releaseWindow(ctx context.Context, inv durable.Invocation, self *FullItem, now time.Time) error {
-	members, err := r.items.ListHeld(ctx, self.DestinationAlias, self.Priority, now, maxReleaseScan)
+func (r *Runner) ensureDigestParentStarted(ctx context.Context, parentID string) error {
+	parent, found, err := r.load(ctx, parentID)
 	if err != nil {
 		return err
 	}
-	groups := GroupDigests(toItems(members), r.maxDigestItems, r.maxDigestBytes)
-	for index := range groups {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		group := groups[index]
-		if len(group) == 0 {
-			continue
-		}
-		if len(group) == 1 {
-			single, found, err := r.load(ctx, group[0].ID)
-			if err != nil {
-				return err
-			}
-			if !found || terminalState(single.State) {
-				continue
-			}
-			if err := r.deliverOne(ctx, inv, &single.Item, single.ID); err != nil {
-				return err
-			}
-			continue
-		}
-		parent, replayed, err := r.createDigest(ctx, group, index)
-		if err != nil {
-			if fault.HasCode(err, ErrorCodeConflict) {
-				continue
-			}
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if !replayed {
-			r.observe(ctx, &Observation{Priority: parent.Priority, State: StateScheduled, Result: ResultDigested, DigestCount: len(group)})
-		}
-		if err := r.deliverOne(ctx, inv, &parent, parent.ID); err != nil {
-			return err
-		}
+	if !found || terminalState(parent.State) {
+		return nil
 	}
-	return nil
+	return r.startItem(ctx, parent.ID)
 }
 
-func (r *Runner) createDigest(ctx context.Context, group []Item, index int) (Item, bool, error) {
-	parent, err := buildDigestParent(group, index, r.maxDigestBytes)
-	if err != nil {
-		return Item{}, false, err
+func (r *Runner) releaseWindow(ctx context.Context, self *FullItem, now time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
-	record, replayed, err := r.items.CreateDigest(ctx, parent, childIDsOf(group))
+	released, err := r.items.ReleaseWindow(ctx, &WindowReleaseRequest{
+		Alias:          self.DestinationAlias,
+		Priority:       self.Priority,
+		NotBefore:      self.NotBefore,
+		MaxDigestItems: r.maxDigestItems,
+		MaxDigestBytes: r.maxDigestBytes,
+		Limit:          maxReleaseScan,
+		Now:            now,
+	})
 	if err != nil {
-		return Item{}, false, err
+		return false, err
 	}
-	return recordToItem(&record), replayed, nil
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	for i := range released.Digests {
+		digest := &released.Digests[i]
+		if err := r.startItem(ctx, digest.Parent.ID); err != nil {
+			return false, err
+		}
+		r.observe(ctx, &Observation{
+			Priority:    digest.Parent.Priority,
+			State:       StateScheduled,
+			Result:      ResultDigested,
+			DigestCount: digest.MemberCount,
+		})
+	}
+	for _, singleID := range released.Singles {
+		if singleID == self.ID {
+			continue
+		}
+		if err := r.startItem(ctx, singleID); err != nil {
+			return false, err
+		}
+	}
+	return len(released.Digests) > 0 || len(released.Singles) > 0, nil
 }
 
 func (r *Runner) deliverOne(ctx context.Context, inv durable.Invocation, item *Item, keyBase string) error {

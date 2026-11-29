@@ -82,11 +82,15 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	runner, err := NewRunner(
-		store,
-		deps.Config.Destinations,
-		senders,
-		RunPolicy{
+	rt := deps.Runtime
+	starter := func(ctx context.Context, itemID string) error {
+		return StartItemRun(ctx, rt, itemID)
+	}
+	runner, err := NewRunner(&RunnerDeps{
+		Items:   store,
+		Routes:  deps.Config.Destinations,
+		Senders: senders,
+		Policy: RunPolicy{
 			MaxAttempts:    deps.Config.MaxAttempts,
 			MaxDeliveryAge: time.Duration(deps.Config.MaxDeliveryAge),
 			DispatchGap:    time.Duration(deps.Config.MinDispatchGap),
@@ -94,13 +98,14 @@ func New(deps *ModuleDeps) (*Module, error) {
 			MaxDigestItems: deps.Config.MaxDigestItems,
 			MaxDigestBytes: deps.Config.MaxDigestBytes,
 		},
-		logger,
-		deps.Observer,
-	)
+		Starter:  starter,
+		Clock:    deps.Clock,
+		Logger:   logger,
+		Observer: deps.Observer,
+	})
 	if err != nil {
 		return nil, err
 	}
-	rt := deps.Runtime
 	broadcaster, err := NewBroadcaster(
 		Policy{
 			Destinations: deps.Config.Destinations,
@@ -115,9 +120,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		},
 		&mapChannelRegistry{registered: registered},
 		store,
-		func(ctx context.Context, itemID string) error {
-			return StartItemRun(ctx, rt, itemID)
-		},
+		starter,
 		deps.Observer,
 	)
 	if err != nil {

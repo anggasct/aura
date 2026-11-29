@@ -103,8 +103,18 @@ func renderDigestContent(window time.Time, destination, priority string, group [
 	return string(raw), nil
 }
 
-func digestParentKey(window time.Time, destination, priority string, index int) string {
-	return "digest:" + window.UTC().Format(time.RFC3339Nano) + ":" + destination + ":" + priority + ":" + strconv.Itoa(index)
+func digestMembersFingerprint(group []Item) string {
+	hasher := sha256.New()
+	for i := range group {
+		_, _ = hasher.Write([]byte(group[i].ID))
+		_, _ = hasher.Write([]byte{0})
+	}
+	return hex.EncodeToString(hasher.Sum(nil))[:16]
+}
+
+func digestParentKey(group []Item, index int) string {
+	first := &group[0]
+	return "digest:" + first.NotBefore.UTC().Format(time.RFC3339Nano) + ":" + first.DestinationAlias + ":" + first.Priority + ":" + strconv.Itoa(index) + ":" + digestMembersFingerprint(group)
 }
 
 func digestParentID(key string) string {
@@ -134,7 +144,11 @@ func (b *Broadcaster) CreateDigest(ctx context.Context, group []Item, index int)
 	if len(group) > b.maxDigestItems {
 		return Item{}, false, Errorf(ErrorCodeInvalidArgument, "digest group exceeds the item bound")
 	}
-	parent, err := buildDigestParent(group, index, b.maxDigestBytes)
+	parent, err := buildDigestParent(&digestParentSpec{
+		group:    group,
+		index:    index,
+		maxBytes: b.maxDigestBytes,
+	})
 	if err != nil {
 		return Item{}, false, err
 	}
@@ -169,18 +183,31 @@ func recordToItem(record *ItemRecord) Item {
 	}
 }
 
-func buildDigestParent(group []Item, index int, maxBytes int64) (*ItemRecord, error) {
-	first := group[0]
-	content, err := renderDigestContent(first.NotBefore, first.DestinationAlias, first.Priority, group)
+type digestParentSpec struct {
+	group    []Item
+	index    int
+	maxBytes int64
+	now      time.Time
+}
+
+func buildDigestParent(spec *digestParentSpec) (*ItemRecord, error) {
+	if spec == nil || len(spec.group) == 0 {
+		return nil, Errorf(ErrorCodeInvalidArgument, "digest group must not be empty")
+	}
+	first := spec.group[0]
+	content, err := renderDigestContent(first.NotBefore, first.DestinationAlias, first.Priority, spec.group)
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(content)) > maxBytes {
+	if int64(len(content)) > spec.maxBytes {
 		return nil, Errorf(ErrorCodeInvalidArgument, "digest content exceeds the byte bound")
 	}
-	tainted := slices.ContainsFunc(group, func(item Item) bool { return item.Tainted })
-	now := time.Now().UTC()
-	key := digestParentKey(first.NotBefore, first.DestinationAlias, first.Priority, index)
+	tainted := slices.ContainsFunc(spec.group, func(item Item) bool { return item.Tainted })
+	now := spec.now.UTC()
+	if spec.now.IsZero() {
+		now = time.Now().UTC()
+	}
+	key := digestParentKey(spec.group, spec.index)
 	return &ItemRecord{
 		ID:               digestParentID(key),
 		Producer:         digestProducer,
