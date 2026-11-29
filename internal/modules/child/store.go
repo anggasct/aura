@@ -374,18 +374,20 @@ func (s *SQLiteStore) SetResult(ctx context.Context, id string, result *StoredRe
 		}
 		return v
 	}
-	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+	conn := sqlite.Conn(ctx, s.db)
+	res, err := conn.ExecContext(ctx,
 		`UPDATE child_run SET result_status = ?, result_output = ?, result_artifacts_json = ?,
 			tokens_used = ?, cost_micros = ?, completed_at = ?, result_provenance = ?,
 			result_child_id = ?, result_session_id = ?, result_context_digest = ?, result_durable_key = ?,
 			result_source_range = ?, result_model = ?, result_prompt_version = ?, result_trust = ?,
 			updated_at = ?
-			WHERE id = ?`,
+			WHERE id = ? AND state NOT IN (?, ?, ?, ?, ?)`,
 		result.Status, result.Output, artifactsJSON,
 		result.TokensUsed, result.CostMicros, completedRaw, provenanceRaw,
 		nullable(result.ChildID), nullable(result.SessionID), nullable(result.ContextDigest), nullable(result.DurableKey),
 		nullable(result.SourceRange), nullable(result.Model), nullable(result.PromptVersion), nullable(result.Trust),
 		sqlite.FormatTime(now.UTC()), id,
+		StatusSucceeded, StatusFailed, StatusCancelled, StatusDeadline, StatusInterrupted,
 	)
 	if err != nil {
 		return sqlite.Classify(fmt.Errorf("set child result: %w", err))
@@ -394,8 +396,16 @@ func (s *SQLiteStore) SetResult(ctx context.Context, id string, result *StoredRe
 	if err != nil {
 		return sqlite.Classify(fmt.Errorf("set child result: %w", err))
 	}
-	if affected == 0 {
+	if affected > 0 {
+		return nil
+	}
+	var current string
+	err = conn.QueryRowContext(ctx, `SELECT state FROM child_run WHERE id = ?`, id).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
 		return Errorf(ErrorCodeChildNotFound, "child run is not found")
+	}
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("read child run state: %w", err))
 	}
 	return nil
 }

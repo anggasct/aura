@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +54,6 @@ func newChildOpsRig(t *testing.T) *childOpsRig {
 		Store:    store,
 		Registry: registry,
 		Runs:     canceller,
-		Logger:   slog.New(slog.DiscardHandler),
 		Now:      func() time.Time { return holder.now },
 	})
 	if err != nil {
@@ -289,5 +287,89 @@ func TestChildrenCancelDurableFailureLeavesStateUnchanged(t *testing.T) {
 	after, found, getErr := rig.store.GetRun(t.Context(), "ch-fail")
 	if getErr != nil || !found || after.State != child.StatusCancelled {
 		t.Fatalf("state after late settle = %+v (%v, %v), want %q", after, found, getErr, child.StatusCancelled)
+	}
+}
+
+func TestCancelledChildIgnoresLateSetResult(t *testing.T) {
+	rig := newChildOpsRig(t)
+	id := "ch-late-result"
+	childSession := "sess-" + id
+	for _, sessID := range []string{"sess-parent", childSession} {
+		if _, err := rig.DB.ExecContext(t.Context(), `INSERT OR IGNORE INTO session (id, owner_id, metadata_json, created_at, updated_at) VALUES (?, ?, '{}', '2026-11-29T12:00:00Z', '2026-11-29T12:00:00Z')`, sessID, operationtest.OwnerID); err != nil {
+			t.Fatalf("seed session %s: %v", sessID, err)
+		}
+	}
+	if err := rig.store.InsertRun(t.Context(), &child.Run{
+		ID:               id,
+		IdempotencyKey:   "key-" + id,
+		ParentSessionID:  "sess-parent",
+		ParentTurnID:     "turn-1",
+		ParentInvocation: "inv-1",
+		ChildSessionID:   childSession,
+		DurableKey:       child.DurableChildKey(id),
+		ContextDigest:    "digest-1",
+		GrantsJSON:       `[{"capability":"search"}]`,
+		BudgetJSON:       `{"max_tokens":1000}`,
+		State:            child.StatusRunning,
+		Deadline:         rig.now.Add(time.Hour),
+		CreatedAt:        rig.now,
+		UpdatedAt:        rig.now,
+	}); err != nil {
+		t.Fatalf("InsertRun: %v", err)
+	}
+
+	cancelRes, err := rig.Registry.Invoke(t.Context(), "children.cancel", &operation.Call{
+		Caller: operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner},
+		Input:  json.RawMessage(`{"id":"` + id + `"}`),
+	})
+	if err != nil {
+		t.Fatalf("children.cancel: %v", err)
+	}
+	if string(cancelRes.Data) != `{"id":"`+id+`","state":"cancelled"}` {
+		t.Fatalf("cancel result = %s, want cancelled", cancelRes.Data)
+	}
+
+	if err := rig.store.SetResult(t.Context(), id, &child.StoredResult{
+		Status:      "completed",
+		Output:      "late output must not persist",
+		TokensUsed:  50,
+		CostMicros:  100,
+		CompletedAt: rig.now.Add(time.Minute),
+		Provenance:  "child=" + id,
+		Model:       "child-default",
+		Trust:       "derived_untrusted",
+	}, rig.now.Add(time.Minute)); err != nil {
+		t.Fatalf("late SetResult: %v", err)
+	}
+	if err := rig.store.SetState(t.Context(), id, child.StatusSucceeded, rig.now.Add(time.Minute)); err != nil {
+		t.Fatalf("late SetState: %v", err)
+	}
+
+	stored, found, err := rig.store.GetRun(t.Context(), id)
+	if err != nil || !found {
+		t.Fatalf("GetRun: %+v, %v, %v", stored, found, err)
+	}
+	if stored.State != child.StatusCancelled || stored.ResultStatus != "" || stored.ResultOutput != "" || stored.TokensUsed != 0 {
+		t.Fatalf("stored run after late settle = %+v, want cancelled with empty result", stored)
+	}
+
+	showRes, err := rig.Registry.Invoke(t.Context(), "children.show", &operation.Call{
+		Caller: operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner},
+		Input:  json.RawMessage(`{"id":"` + id + `"}`),
+	})
+	if err != nil {
+		t.Fatalf("children.show: %v", err)
+	}
+	var shown struct {
+		State             string `json:"state"`
+		ResultStatus      string `json:"result_status"`
+		ResultCompletedAt string `json:"result_completed_at"`
+		ResultProvenance  string `json:"result_provenance"`
+	}
+	if err := json.Unmarshal(showRes.Data, &shown); err != nil {
+		t.Fatalf("unmarshal show: %v", err)
+	}
+	if shown.State != child.StatusCancelled || shown.ResultStatus != child.StatusCancelled || shown.ResultCompletedAt != "" || shown.ResultProvenance != "" {
+		t.Fatalf("children.show = %+v, want cancelled with no completed result metadata", shown)
 	}
 }

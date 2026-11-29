@@ -3,7 +3,6 @@ package child
 import (
 	stdcontext "context"
 	"errors"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -15,7 +14,6 @@ type OperationDeps struct {
 	Store    Store
 	Registry CancelRegistry
 	Runs     Canceller
-	Logger   *slog.Logger
 	Now      func() time.Time
 }
 

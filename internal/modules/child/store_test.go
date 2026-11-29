@@ -330,6 +330,9 @@ func TestSetStatePreservesTerminalState(t *testing.T) {
 	if err := s.SetState(ctx, run.ID, StatusCancelled, now); err != nil {
 		t.Fatalf("SetState(cancelled): %v", err)
 	}
+	if err := s.SetResult(ctx, run.ID, &StoredResult{Status: "completed", Output: "stale", CompletedAt: now.Add(time.Minute)}, now.Add(time.Minute)); err != nil {
+		t.Fatalf("SetResult after cancelled: %v", err)
+	}
 	if err := s.SetState(ctx, run.ID, StatusSucceeded, now.Add(time.Minute)); err != nil {
 		t.Fatalf("SetState(succeeded after cancelled): %v", err)
 	}
@@ -337,7 +340,7 @@ func TestSetStatePreservesTerminalState(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("GetRun: %+v, %v, %v", got, found, err)
 	}
-	if got.State != StatusCancelled {
-		t.Fatalf("state = %q, want %q", got.State, StatusCancelled)
+	if got.State != StatusCancelled || got.ResultStatus != "" || got.ResultOutput != "" {
+		t.Fatalf("run after late settle = %+v, want %q with empty result", got, StatusCancelled)
 	}
 }

@@ -3,7 +3,6 @@ package child
 import (
 	"context"
 	"database/sql"
-	"log/slog"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -17,7 +16,6 @@ type ModuleDeps struct {
 	Runtime   durable.Runtime
 	Ledger    BudgetLedger
 	Signaler  Signaler
-	Logger    *slog.Logger
 	Now       func() time.Time
 	ModelName string
 }
@@ -92,7 +90,6 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Store:    store,
 		Registry: registry,
 		Runs:     canceller,
-		Logger:   deps.Logger,
 		Now:      deps.Now,
 	})
 	if err != nil {
