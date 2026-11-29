@@ -15,6 +15,7 @@ import (
 
 const (
 	maxTrackedTargets          = 1024
+	captionLimit               = 1024
 	entityExpandableBlockquote = "expandable_blockquote"
 )
 
@@ -31,16 +32,27 @@ type cardRequest struct {
 	buttons   approval.CardButtons
 	persona   auraagent.Definition
 	expiresAt time.Time
+	fileName  string
+	fileBody  []byte
+}
+
+type builtToolCard struct {
+	text     string
+	entities []messageEntity
+	buttons  approval.CardButtons
+	fileName string
+	fileBody []byte
 }
 
 type openedCard struct {
-	tokenID   string
-	pending   *approval.Pending
-	dest      destination
-	messageID int64
-	text      string
-	entities  []messageEntity
-	persona   auraagent.Definition
+	tokenID    string
+	pending    *approval.Pending
+	dest       destination
+	messageID  int64
+	text       string
+	entities   []messageEntity
+	persona    auraagent.Definition
+	isDocument bool
 }
 
 func scopeOf(dest destination) [2]string {
@@ -69,6 +81,20 @@ func (a *Adapter) lookupTarget(sessionID string) (approvalTarget, bool) {
 func (a *Adapter) HoldsApprovalTarget(sessionID string) bool {
 	_, ok := a.lookupTarget(sessionID)
 	return ok
+}
+
+func (a *Adapter) ApprovalFullViewLimit(sessionID string) int {
+	if !a.HoldsApprovalTarget(sessionID) {
+		return 0
+	}
+	return a.OwnerFullViewLimit()
+}
+
+func (a *Adapter) OwnerFullViewLimit() int {
+	if a == nil || a.cfg == nil {
+		return 0
+	}
+	return approval.FullViewCap(a.cfg.MaxAttachmentBytes)
 }
 
 func (a *Adapter) observeRouted(ctx context.Context, result string) {
@@ -129,28 +155,97 @@ func (a *Adapter) cardPersona(personaID string) auraagent.Definition {
 	return definition
 }
 
-func (a *Adapter) buildToolCard(prompt *approval.Prompt, persona *auraagent.Definition, standing bool) (text string, entities []messageEntity, buttons approval.CardButtons, err error) {
+func (a *Adapter) buildToolCard(prompt *approval.Prompt, persona *auraagent.Definition, standing bool) (builtToolCard, error) {
 	rendered := approval.RenderCard(prompt, approval.CardOptions{Persona: persona})
-	head := rendered.Header + "\n"
-	text = head + rendered.Details
-	entities = []messageEntity{{
-		Type:   entityExpandableBlockquote,
-		Offset: utf16Len(head),
-		Length: utf16Len(rendered.Details),
-	}}
 	longest := approval.LongestOutcomeLine(&approval.OutcomeLineInput{
 		Persona:     persona,
 		StandingTTL: a.access.StandingGrantTTL,
 		Location:    a.ownerLoc,
 	}, standing, utf16Len)
-	if utf16Len(text)+1+longest > messageLimit {
-		return "", nil, approval.CardButtons{}, approvalUnavailable("approval card exceeds telegram message limit")
-	}
 	var standingTTL time.Duration
 	if standing {
 		standingTTL = a.access.StandingGrantTTL
 	}
-	return text, entities, approval.RenderButtons(persona, standingTTL), nil
+	buttons := approval.RenderButtons(persona, standingTTL)
+	if !prompt.FullViewRequired {
+		head := rendered.Header + "\n"
+		text := head + rendered.Details
+		entities := []messageEntity{{
+			Type:   entityExpandableBlockquote,
+			Offset: utf16Len(head),
+			Length: utf16Len(rendered.Details),
+		}}
+		if utf16Len(text)+1+longest > messageLimit {
+			return builtToolCard{}, approvalUnavailable("approval card exceeds telegram message limit")
+		}
+		return builtToolCard{text: text, entities: entities, buttons: buttons}, nil
+	}
+	fullCap := a.OwnerFullViewLimit()
+	if fullCap == 0 || len(prompt.FullArguments) > fullCap {
+		return builtToolCard{}, approvalUnavailable("approval arguments exceed telegram attachment limit")
+	}
+	fileName, fileBody, ok := approval.FullArgumentsAttachment(prompt.ToolName, prompt.ToolVersion, prompt.ArgumentsDigest, prompt.PreviewDigest, prompt.FullArguments)
+	if !ok || a.cfg == nil || int64(len(fileBody)) > a.cfg.MaxAttachmentBytes {
+		return builtToolCard{}, approvalUnavailable("approval attachment is invalid or exceeds telegram limit")
+	}
+	notice := approval.FullViewNotice(fileName, prompt.ArgumentsDigest)
+	caption, entities, ok := fitTelegramCaption(rendered.Header, rendered.Details, notice, longest)
+	if !ok {
+		return builtToolCard{}, approvalUnavailable("approval card exceeds telegram caption limit")
+	}
+	return builtToolCard{
+		text:     caption,
+		entities: entities,
+		buttons:  buttons,
+		fileName: fileName,
+		fileBody: fileBody,
+	}, nil
+}
+
+func fitTelegramCaption(header, details, notice string, longestOutcome int) (caption string, entities []messageEntity, ok bool) {
+	head := header + "\n"
+	tail := "\n" + notice
+	if utf16Len(head+notice)+1+longestOutcome > captionLimit {
+		return "", nil, false
+	}
+	detailsBudget := captionLimit - utf16Len(head) - utf16Len(tail) - 1 - longestOutcome
+	trimmed := trimUTF16(details, detailsBudget, "...[see attached file]")
+	if trimmed == "" {
+		return head + notice, nil, true
+	}
+	return head + trimmed + tail, []messageEntity{{
+		Type:   entityExpandableBlockquote,
+		Offset: utf16Len(head),
+		Length: utf16Len(trimmed),
+	}}, true
+}
+
+func trimUTF16(text string, budget int, marker string) string {
+	if budget <= 0 {
+		return ""
+	}
+	if utf16Len(text) <= budget {
+		return text
+	}
+	markerUnits := utf16Len(marker)
+	if budget < markerUnits {
+		return ""
+	}
+	avail := budget - markerUnits
+	var out strings.Builder
+	used := 0
+	for _, r := range text {
+		units := 1
+		if r > 0xFFFF {
+			units = 2
+		}
+		if used+units > avail {
+			break
+		}
+		out.WriteRune(r)
+		used += units
+	}
+	return out.String() + marker
 }
 
 func (a *Adapter) decideInChat(ctx context.Context, prompt *approval.Prompt, target *approvalTarget) (bool, error) {
@@ -167,18 +262,23 @@ func (a *Adapter) decideInChat(ctx context.Context, prompt *approval.Prompt, tar
 		return false, ctx.Err()
 	}
 	definition := a.cardPersona(target.binding.Persona)
-	text, entities, buttons, err := a.buildToolCard(prompt, &definition, false)
+	built, err := a.buildToolCard(prompt, &definition, false)
 	if err != nil {
 		return false, err
 	}
+	binding := target.binding
+	binding.ArgumentsDigest = prompt.ArgumentsDigest
+	binding.PreviewDigest = prompt.PreviewDigest
 	card, err := a.openCard(ctx, token, &cardRequest{
-		binding:   &target.binding,
+		binding:   &binding,
 		dest:      target.dest,
-		text:      text,
-		entities:  entities,
-		buttons:   buttons,
+		text:      built.text,
+		entities:  built.entities,
+		buttons:   built.buttons,
 		persona:   definition,
 		expiresAt: expiresAt,
+		fileName:  built.fileName,
+		fileBody:  built.fileBody,
 	})
 	if err != nil {
 		a.logger.WarnContext(ctx, "approval card delivery failed", "component", "telegram", "account", a.account.Name)
@@ -211,27 +311,31 @@ func (a *Adapter) decideForOwner(ctx context.Context, prompt *approval.Prompt, r
 	}
 	ownerDest := destination{chatID: ownerChat}
 	standing := approval.OffersStandingGrant(prompt, requester.binding.Class, approval.StandingOffer{Grants: a.access.Grants, TTL: a.access.StandingGrantTTL})
-	text, entities, buttons, err := a.buildToolCard(prompt, &definition, standing)
+	built, err := a.buildToolCard(prompt, &definition, standing)
 	if err != nil {
 		a.observeRouted(ctx, approval.RoutedUnavailable)
 		return false, err
 	}
 	binding := approval.Binding{
-		Principal: requester.binding.Principal,
-		Class:     requester.binding.Class,
-		Persona:   persona,
-		Actor:     strconv.FormatInt(ownerChat, 10),
-		Scope:     scopeOf(ownerDest),
-		Standing:  standing,
+		Principal:       requester.binding.Principal,
+		Class:           requester.binding.Class,
+		Persona:         persona,
+		Actor:           strconv.FormatInt(ownerChat, 10),
+		Scope:           scopeOf(ownerDest),
+		Standing:        standing,
+		ArgumentsDigest: prompt.ArgumentsDigest,
+		PreviewDigest:   prompt.PreviewDigest,
 	}
 	card, err := a.openCard(ctx, token, &cardRequest{
 		binding:   &binding,
 		dest:      ownerDest,
-		text:      text,
-		entities:  entities,
-		buttons:   buttons,
+		text:      built.text,
+		entities:  built.entities,
+		buttons:   built.buttons,
 		persona:   definition,
 		expiresAt: expiresAt,
+		fileName:  built.fileName,
+		fileBody:  built.fileBody,
 	})
 	if err != nil {
 		a.observeRouted(ctx, approval.RoutedUnavailable)
@@ -289,14 +393,28 @@ func (a *Adapter) openCard(ctx context.Context, token string, card *cardRequest)
 	row = append(row, inlineButton{Text: buttons.Reject, CallbackData: callbacks.Reject})
 	call, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
-	sent, err := a.bot.sendMessage(call, token, &sendMessageRequest{
-		ChatID:             card.dest.chatID,
-		MessageThreadID:    card.dest.threadID,
-		Text:               card.text,
-		Entities:           card.entities,
-		ReplyMarkup:        &inlineKeyboard{Rows: [][]inlineButton{row}},
-		LinkPreviewOptions: previewsDisabled(),
-	})
+	var sent sentMessage
+	isDocument := len(card.fileBody) > 0
+	if isDocument {
+		sent, err = a.bot.sendDocument(call, token, &sendDocumentRequest{
+			ChatID:          card.dest.chatID,
+			MessageThreadID: card.dest.threadID,
+			Caption:         card.text,
+			CaptionEntities: card.entities,
+			ReplyMarkup:     &inlineKeyboard{Rows: [][]inlineButton{row}},
+			FileName:        card.fileName,
+			FileBody:        card.fileBody,
+		})
+	} else {
+		sent, err = a.bot.sendMessage(call, token, &sendMessageRequest{
+			ChatID:             card.dest.chatID,
+			MessageThreadID:    card.dest.threadID,
+			Text:               card.text,
+			Entities:           card.entities,
+			ReplyMarkup:        &inlineKeyboard{Rows: [][]inlineButton{row}},
+			LinkPreviewOptions: previewsDisabled(),
+		})
+	}
 	if err != nil {
 		a.approvals.Drop(tokenID, pending)
 		return openedCard{}, cardSendError(err)
@@ -306,13 +424,14 @@ func (a *Adapter) openCard(ctx context.Context, token string, card *cardRequest)
 		return openedCard{}, deliveryAmbiguous("approval card post has no message id")
 	}
 	return openedCard{
-		tokenID:   tokenID,
-		pending:   pending,
-		dest:      card.dest,
-		messageID: sent.MessageID,
-		text:      card.text,
-		entities:  card.entities,
-		persona:   card.persona,
+		tokenID:    tokenID,
+		pending:    pending,
+		dest:       card.dest,
+		messageID:  sent.MessageID,
+		text:       card.text,
+		entities:   card.entities,
+		persona:    card.persona,
+		isDocument: isDocument,
 	}, nil
 }
 
@@ -344,14 +463,25 @@ func (a *Adapter) finishToolCard(ctx context.Context, token string, card *opened
 func (a *Adapter) finishCard(ctx context.Context, token string, card *openedCard, line string) {
 	call, cancel := context.WithTimeout(ctx, noticeTimeout)
 	defer cancel()
-	_, err := a.bot.editMessageText(call, token, &editMessageTextRequest{
-		ChatID:             card.dest.chatID,
-		MessageID:          card.messageID,
-		Text:               card.text + "\n" + line,
-		Entities:           card.entities,
-		ReplyMarkup:        &inlineKeyboard{Rows: [][]inlineButton{}},
-		LinkPreviewOptions: previewsDisabled(),
-	})
+	var err error
+	if card.isDocument {
+		_, err = a.bot.editMessageCaption(call, token, &editMessageCaptionRequest{
+			ChatID:          card.dest.chatID,
+			MessageID:       card.messageID,
+			Caption:         card.text + "\n" + line,
+			CaptionEntities: card.entities,
+			ReplyMarkup:     &inlineKeyboard{Rows: [][]inlineButton{}},
+		})
+	} else {
+		_, err = a.bot.editMessageText(call, token, &editMessageTextRequest{
+			ChatID:             card.dest.chatID,
+			MessageID:          card.messageID,
+			Text:               card.text + "\n" + line,
+			Entities:           card.entities,
+			ReplyMarkup:        &inlineKeyboard{Rows: [][]inlineButton{}},
+			LinkPreviewOptions: previewsDisabled(),
+		})
+	}
 	if err != nil {
 		a.logger.WarnContext(ctx, "approval card outcome edit failed", "component", "telegram", "account", a.account.Name)
 		a.clearKeyboard(ctx, token, card)

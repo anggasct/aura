@@ -468,11 +468,11 @@ func TestBuiltinToolExecutorRedactsConfiguredSecretAcrossBoundaries(t *testing.T
 		EventAuthor:     "agent",
 	})
 	class, ok := fault.CodeOf[toolbroker.ResultClass](err)
-	if !ok || class != toolbroker.ResultApprovalRequired {
-		t.Fatalf("approval error = %v, want approval_required", err)
+	if !ok || class != toolbroker.ResultPolicyDenied {
+		t.Fatalf("approval error = %v, want policy_denied", err)
 	}
-	if prompted == nil || strings.Contains(prompted.Arguments, canary) || !strings.Contains(prompted.Arguments, "[REDACTED]") {
-		t.Fatalf("approval prompt leaked configured secret: %+v", prompted)
+	if prompted != nil || strings.Contains(err.Error(), canary) {
+		t.Fatalf("exact-display secret denial leaked configured secret or prompted: prompt=%+v err=%v", prompted, err)
 	}
 
 	diagnosticExecutor, err := newTestToolExecutor(&toolExecutorInput{

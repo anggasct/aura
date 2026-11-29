@@ -53,6 +53,27 @@ func (r *OwnerRouter) DecideForOwner(ctx context.Context, prompt *Prompt, reques
 	return false, unavailable
 }
 
+func (r *OwnerRouter) OwnerFullViewLimit() int {
+	if r == nil || len(r.approvers) == 0 {
+		return 0
+	}
+	limit := 0
+	for _, approver := range r.approvers {
+		fv, ok := approver.(FullViewOwnerApprover)
+		if !ok {
+			return 0
+		}
+		candidate := fv.OwnerFullViewLimit()
+		if candidate <= 0 {
+			return 0
+		}
+		if limit == 0 || candidate < limit {
+			limit = candidate
+		}
+	}
+	return limit
+}
+
 func ServingFirst[T PersonaServer](candidates []T, persona string) []T {
 	serving := make([]T, 0, len(candidates))
 	rest := make([]T, 0, len(candidates))
@@ -98,6 +119,16 @@ func (a *WorkflowApprover) DecideForOwner(ctx context.Context, prompt *Prompt, r
 		return false, nil
 	}
 	return accepted, err
+}
+
+func (a *WorkflowApprover) OwnerFullViewLimit() int {
+	if a == nil || a.owners == nil {
+		return 0
+	}
+	if fv, ok := a.owners.(FullViewOwnerApprover); ok {
+		return fv.OwnerFullViewLimit()
+	}
+	return 0
 }
 
 func NewWorkflowRoute(approvers []PersonaOwnerApprover, routed func(ctx context.Context, result string)) (*OwnerRoute, error) {

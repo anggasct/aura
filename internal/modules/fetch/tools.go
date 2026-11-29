@@ -18,6 +18,8 @@ func ToolDefinition() tools.Definition {
 		RequiredCapabilities: []string{"public-web"},
 		ExternalSink:         true,
 		UntrustedOutput:      true,
+		ExactDisplay:         true,
+		Display:              []string{"url"},
 		SinkRelief:           &tools.SinkRelief{Kind: tools.SinkReliefLinkProvenance, Argument: "url"},
 		Validator:            validateFetchArguments,
 	}

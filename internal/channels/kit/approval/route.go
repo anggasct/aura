@@ -14,6 +14,10 @@ type OwnerApprover interface {
 	DecideForOwner(ctx context.Context, prompt *Prompt, requester *Requester) (bool, error)
 }
 
+type FullViewOwnerApprover interface {
+	OwnerFullViewLimit() int
+}
+
 type heldRequester struct {
 	requester  Requester
 	turns      int
@@ -39,6 +43,16 @@ func (r *OwnerRoute) HoldsApprovalTarget(sessionID string) bool {
 	defer r.mu.Unlock()
 	_, ok := r.held[sessionID]
 	return ok
+}
+
+func (r *OwnerRoute) ApprovalFullViewLimit(sessionID string) int {
+	if !r.HoldsApprovalTarget(sessionID) {
+		return 0
+	}
+	if fv, ok := r.owners.(FullViewOwnerApprover); ok {
+		return fv.OwnerFullViewLimit()
+	}
+	return 0
 }
 
 func (r *OwnerRoute) Decide(ctx context.Context, prompt *Prompt) (bool, error) {

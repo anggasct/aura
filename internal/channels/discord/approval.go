@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"regexp"
 	"strings"
@@ -70,6 +71,20 @@ func (a *Adapter) HoldsApprovalTarget(sessionID string) bool {
 	return ok
 }
 
+func (a *Adapter) ApprovalFullViewLimit(sessionID string) int {
+	if !a.HoldsApprovalTarget(sessionID) {
+		return 0
+	}
+	return a.OwnerFullViewLimit()
+}
+
+func (a *Adapter) OwnerFullViewLimit() int {
+	if a == nil || a.cfg == nil {
+		return 0
+	}
+	return approval.FullViewCap(a.cfg.MaxAttachmentBytes)
+}
+
 func (a *Adapter) lookupTarget(conversationID string) (approvalBinding, bool) {
 	a.targetsMu.Lock()
 	defer a.targetsMu.Unlock()
@@ -118,11 +133,14 @@ func (a *Adapter) decideInChat(ctx context.Context, prompt *ApprovalPrompt, bind
 		return false, ctx.Err()
 	}
 	definition := a.cardPersona(binding.persona)
-	content, buttons, err := a.buildToolCard(prompt, &definition, false)
+	built, err := a.buildToolCard(prompt, &definition, false)
 	if err != nil {
 		return false, err
 	}
-	tokenID, pending, err := a.approvals.Issue(binding.shared(), expiresAt)
+	shared := binding.shared()
+	shared.ArgumentsDigest = prompt.ArgumentsDigest
+	shared.PreviewDigest = prompt.PreviewDigest
+	tokenID, pending, err := a.approvals.Issue(shared, expiresAt)
 	if err != nil {
 		a.logger.WarnContext(ctx, "approval token mint failed", "component", "discord")
 		return false, ctx.Err()
@@ -130,10 +148,12 @@ func (a *Adapter) decideInChat(ctx context.Context, prompt *ApprovalPrompt, bind
 	cardID, err := a.postApprovalCard(ctx, &cardPostRequest{
 		token:     token,
 		channelID: binding.channelID,
-		content:   content,
+		content:   built.content,
 		tokenID:   tokenID,
 		pending:   pending,
-		buttons:   buttons,
+		buttons:   built.buttons,
+		fileName:  built.fileName,
+		fileBody:  built.fileBody,
 	})
 	if err != nil {
 		a.approvals.Drop(tokenID, pending)
@@ -145,7 +165,7 @@ func (a *Adapter) decideInChat(ctx context.Context, prompt *ApprovalPrompt, bind
 		tokenID: tokenID,
 		pending: pending,
 		ref:     cardRef{channel: binding.channelID, message: cardID},
-		content: content,
+		content: built.content,
 		persona: definition,
 	}
 	outcome, _, err := a.awaitApproval(ctx, &card)
@@ -182,6 +202,15 @@ type cardPostRequest struct {
 	tokenID   string
 	pending   *approval.Pending
 	buttons   approval.CardButtons
+	fileName  string
+	fileBody  []byte
+}
+
+type builtToolCard struct {
+	content  string
+	buttons  approval.CardButtons
+	fileName string
+	fileBody []byte
 }
 
 func (a *Adapter) clockNow() time.Time {
@@ -202,22 +231,85 @@ func (a *Adapter) cardPersona(personaID string) auraagent.Definition {
 	return definition
 }
 
-func (a *Adapter) buildToolCard(prompt *ApprovalPrompt, persona *auraagent.Definition, standing bool) (content string, buttons approval.CardButtons, err error) {
-	content = renderApprovalCard(prompt, persona)
+func (a *Adapter) buildToolCard(prompt *ApprovalPrompt, persona *auraagent.Definition, standing bool) (builtToolCard, error) {
 	longest := approval.LongestOutcomeLine(&approval.OutcomeLineInput{
 		Persona:     persona,
 		StandingTTL: a.access.StandingGrantTTL,
 		Location:    a.ownerLoc,
 		Clean:       neutralizeMentions,
 	}, standing, utf8.RuneCountInString)
-	if utf8.RuneCountInString(content)+1+longest > discordMessageLimit {
-		return "", approval.CardButtons{}, approvalUnavailable("approval card exceeds discord message limit")
-	}
 	var standingTTL time.Duration
 	if standing {
 		standingTTL = a.access.StandingGrantTTL
 	}
-	return content, approval.RenderButtons(persona, standingTTL), nil
+	buttons := approval.RenderButtons(persona, standingTTL)
+	if !prompt.FullViewRequired {
+		content := renderApprovalCard(prompt, persona)
+		if utf8.RuneCountInString(content)+1+longest > discordMessageLimit {
+			return builtToolCard{}, approvalUnavailable("approval card exceeds discord message limit")
+		}
+		return builtToolCard{content: content, buttons: buttons}, nil
+	}
+	fullCap := a.OwnerFullViewLimit()
+	if fullCap == 0 || len(prompt.FullArguments) > fullCap {
+		return builtToolCard{}, approvalUnavailable("approval arguments exceed discord attachment limit")
+	}
+	fileName, fileBody, ok := approval.FullArgumentsAttachment(prompt.ToolName, prompt.ToolVersion, prompt.ArgumentsDigest, prompt.PreviewDigest, prompt.FullArguments)
+	if !ok || a.cfg == nil || int64(len(fileBody)) > a.cfg.MaxAttachmentBytes {
+		return builtToolCard{}, approvalUnavailable("approval attachment is invalid or exceeds discord limit")
+	}
+	rendered := approval.RenderCard(prompt, approval.CardOptions{
+		Persona:        persona,
+		InlineCodeTool: true,
+		Clean:          neutralizeMentions,
+	})
+	notice := neutralizeMentions(approval.FullViewNotice(fileName, prompt.ArgumentsDigest))
+	content, ok := fitDiscordFullViewCard(rendered.Header, rendered.Details, notice, longest)
+	if !ok {
+		return builtToolCard{}, approvalUnavailable("approval card exceeds discord message limit")
+	}
+	return builtToolCard{
+		content:  content,
+		buttons:  buttons,
+		fileName: fileName,
+		fileBody: fileBody,
+	}, nil
+}
+
+func fitDiscordFullViewCard(header, details, notice string, longestOutcome int) (string, bool) {
+	compose := func(d string) string {
+		return header + "\n" + fenceBlock(d) + "\n" + notice
+	}
+	fits := func(d string) (string, bool) {
+		c := compose(d)
+		return c, utf8.RuneCountInString(c)+1+longestOutcome <= discordMessageLimit
+	}
+	if content, ok := fits(details); ok {
+		return content, true
+	}
+	toolLine, rest, hasArgs := strings.Cut(details, "\n")
+	if !hasArgs {
+		return "", false
+	}
+	base, ok := fits(toolLine)
+	if !ok {
+		return "", false
+	}
+	const marker = "...[see full view]"
+	runes := []rune(rest)
+	low, high := 0, len(runes)
+	best := base
+	for low <= high {
+		mid := low + (high-low)/2
+		candidate := toolLine + "\n" + string(runes[:mid]) + marker
+		if c, ok := fits(candidate); ok {
+			best = c
+			low = mid + 1
+		} else {
+			high = mid - 1
+		}
+	}
+	return best, true
 }
 
 func (a *Adapter) decideForOwner(ctx context.Context, prompt *ApprovalPrompt, requester *approvalBinding) (bool, error) {
@@ -233,7 +325,7 @@ func (a *Adapter) decideForOwner(ctx context.Context, prompt *ApprovalPrompt, re
 		return false, approvalUnavailable("approval token is unavailable")
 	}
 	standing := a.offersStandingGrant(prompt, requester.class)
-	content, buttons, err := a.buildToolCard(prompt, &definition, standing)
+	built, err := a.buildToolCard(prompt, &definition, standing)
 	if err != nil {
 		a.observeRouted(ctx, approval.RoutedUnavailable)
 		return false, err
@@ -260,7 +352,10 @@ func (a *Adapter) decideForOwner(ctx context.Context, prompt *ApprovalPrompt, re
 		channelID: dmChannel,
 		standing:  standing,
 	}
-	tokenID, pending, err := a.approvals.Issue(binding.shared(), expiresAt)
+	shared := binding.shared()
+	shared.ArgumentsDigest = prompt.ArgumentsDigest
+	shared.PreviewDigest = prompt.PreviewDigest
+	tokenID, pending, err := a.approvals.Issue(shared, expiresAt)
 	if err != nil {
 		a.observeRouted(ctx, approval.RoutedUnavailable)
 		return false, approvalUnavailable("approval token mint failed")
@@ -268,10 +363,12 @@ func (a *Adapter) decideForOwner(ctx context.Context, prompt *ApprovalPrompt, re
 	cardID, err := a.postApprovalCard(ctx, &cardPostRequest{
 		token:     token,
 		channelID: dmChannel,
-		content:   content,
+		content:   built.content,
 		tokenID:   tokenID,
 		pending:   pending,
-		buttons:   buttons,
+		buttons:   built.buttons,
+		fileName:  built.fileName,
+		fileBody:  built.fileBody,
 	})
 	if err != nil {
 		a.approvals.Drop(tokenID, pending)
@@ -284,7 +381,7 @@ func (a *Adapter) decideForOwner(ctx context.Context, prompt *ApprovalPrompt, re
 		tokenID: tokenID,
 		pending: pending,
 		ref:     cardRef{channel: dmChannel, message: cardID},
-		content: content,
+		content: built.content,
 		persona: definition,
 	})
 	notify := context.WithoutCancel(ctx)
@@ -431,13 +528,34 @@ func (a *Adapter) postApprovalCard(ctx context.Context, card *cardPostRequest) (
 	if err != nil {
 		return "", fault.New(ErrorCodeProtocolInvalid, "approval card is not serializable")
 	}
+	bodyBytes := payload
+	contentType := "application/json"
+	if len(card.fileBody) > 0 {
+		var upload bytes.Buffer
+		writer := multipart.NewWriter(&upload)
+		if err := writer.WriteField("payload_json", string(payload)); err != nil {
+			return "", fault.New(ErrorCodeProtocolInvalid, "approval card is not serializable")
+		}
+		part, err := writer.CreateFormFile("files[0]", card.fileName)
+		if err != nil {
+			return "", fault.New(ErrorCodeProtocolInvalid, "approval upload part is not writable")
+		}
+		if _, err := part.Write(card.fileBody); err != nil {
+			return "", fault.New(ErrorCodeProtocolInvalid, "approval upload part is not writable")
+		}
+		if err := writer.Close(); err != nil {
+			return "", fault.New(ErrorCodeProtocolInvalid, "approval upload body is not serializable")
+		}
+		bodyBytes = upload.Bytes()
+		contentType = writer.FormDataContentType()
+	}
 	endpoint := a.restBase + "/channels/" + card.channelID + "/messages"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Authorization", "Bot "+card.token)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
 		return "", err

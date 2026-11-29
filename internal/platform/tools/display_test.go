@@ -496,3 +496,99 @@ func TestDisplaySafe(t *testing.T) {
 		})
 	}
 }
+
+func TestExactApprovalTextWithLimitAndPreview(t *testing.T) {
+	redact := func(s string) string { return strings.ReplaceAll(s, "SECRET", "[REDACTED]") }
+	def := &tools.Definition{Name: "write_file", Version: tools.Version, ExactDisplay: true, Display: []string{"path", "content"}, Risk: tools.RiskChange}
+	body := strings.Repeat("a", 2000)
+	args := json.RawMessage(`{"path":"notes.txt","content":"` + body + `"}`)
+
+	if _, err := def.ExactApprovalTextWithLimit(args, redact, 0); err == nil {
+		t.Fatal("limit 0 should default to ApprovalDisplayLimit and reject 2000-byte content")
+	} else {
+		requireCode(t, err, tools.ErrorCodeDisplayTooLarge)
+	}
+
+	got, err := def.ExactApprovalTextWithLimit(args, redact, tools.ApprovalFullViewLimit)
+	if err != nil {
+		t.Fatalf("ExactApprovalTextWithLimit: %v", err)
+	}
+	want := "path: notes.txt\ncontent: " + body
+	if got != want {
+		t.Fatalf("len(got) = %d, want %d", len(got), len(want))
+	}
+
+	if _, err := def.ExactApprovalTextWithLimit(json.RawMessage(`{"path":"notes.txt","content":"`+body+`SECRET"}`), redact, tools.ApprovalFullViewLimit); err == nil {
+		t.Fatal("secret in full view was not rejected")
+	} else {
+		requireCode(t, err, tools.ErrorCodeDisplayRedacted)
+	}
+
+	preview, err := def.PreviewApprovalTextWithLimit(args, []string{"writes 2000 bytes"}, redact, tools.ApprovalFullViewLimit)
+	if err != nil {
+		t.Fatalf("PreviewApprovalTextWithLimit: %v", err)
+	}
+	if !strings.Contains(preview, "writes 2000 bytes") || !strings.Contains(preview, body) {
+		t.Fatalf("preview missing content or preview line: len=%d", len(preview))
+	}
+
+	if _, err := def.PreviewApprovalTextWithLimit(args, []string{"secret SECRET"}, redact, tools.ApprovalFullViewLimit); err == nil {
+		t.Fatal("secret in preview line was not rejected")
+	} else {
+		requireCode(t, err, tools.ErrorCodeDisplayRedacted)
+	}
+}
+
+func TestSummaryApprovalText(t *testing.T) {
+	redact := func(s string) string { return strings.ReplaceAll(s, "SECRET", "[REDACTED]") }
+	def := &tools.Definition{Name: "code_execute", Version: tools.Version, ExactDisplay: true, Display: []string{"runtime", "stdin", "source"}, Risk: tools.RiskChange}
+
+	t.Run("truncates oversized field cleanly without splitting runes or escapes", func(t *testing.T) {
+		payload := strings.Repeat("é", 400) + "\n" + strings.Repeat(`\`, 200) + string(rune(0x202e)) + strings.Repeat("x", 400)
+		encoded, err := json.Marshal(map[string]any{"runtime": "python", "stdin": payload, "source": "print(1)"})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		summary, err := def.SummaryApprovalText(encoded, []string{"runs python"}, redact, 120)
+		if err != nil {
+			t.Fatalf("SummaryApprovalText: %v", err)
+		}
+		if len(summary) > 120 {
+			t.Fatalf("len(summary) = %d, want <= 120: %q", len(summary), summary)
+		}
+		if !strings.HasPrefix(summary, "runtime: python\nstdin: ") || !strings.HasSuffix(summary, "...[see full view]") {
+			t.Fatalf("summary = %q", summary)
+		}
+		if !tools.DisplaySafe(strings.ReplaceAll(summary, "\n", " ")) {
+			t.Fatalf("summary is not DisplaySafe: %q", summary)
+		}
+	})
+
+	t.Run("fails closed on secret even past summary limit", func(t *testing.T) {
+		encoded, _ := json.Marshal(map[string]any{"runtime": "python", "stdin": strings.Repeat("a", 500), "source": "SECRET"})
+		_, err := def.SummaryApprovalText(encoded, nil, redact, 100)
+		requireCode(t, err, tools.ErrorCodeDisplayRedacted)
+	})
+
+	t.Run("fails closed on secret in preview line", func(t *testing.T) {
+		_, err := def.SummaryApprovalText(json.RawMessage(`{"runtime":"python"}`), []string{"contains SECRET"}, redact, 100)
+		requireCode(t, err, tools.ErrorCodeDisplayRedacted)
+	})
+
+	t.Run("rejects limit smaller than summary marker", func(t *testing.T) {
+		_, err := def.SummaryApprovalText(json.RawMessage(`{"runtime":"python"}`), nil, redact, 10)
+		requireCode(t, err, tools.ErrorCodeDisplayTooLarge)
+	})
+
+	t.Run("handles tight previous line boundary and non-string arrays", func(t *testing.T) {
+		execDef := &tools.Definition{Name: "exec", Version: tools.Version, ExactDisplay: true, Display: []string{"shell", "command"}}
+		args := json.RawMessage(`{"shell":true,"command":["sh","-c","` + strings.Repeat("z", 200) + `"]}`)
+		summary, err := execDef.SummaryApprovalText(args, nil, nil, 30)
+		if err != nil {
+			t.Fatalf("SummaryApprovalText: %v", err)
+		}
+		if len(summary) > 30 || !strings.HasSuffix(summary, "...[see full view]") {
+			t.Fatalf("summary = %q (len=%d)", summary, len(summary))
+		}
+	})
+}

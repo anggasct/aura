@@ -19,6 +19,8 @@ func ToolDefinition() tools.Definition {
 		RequiresApproval:     true,
 		Effectful:            true,
 		ExternalSink:         true,
+		ExactDisplay:         true,
+		Display:              []string{"shell", "command"},
 		Validator:            validateArguments,
 	}
 }

@@ -314,6 +314,14 @@ func TestToolCatalogGolden(t *testing.T) {
 		if schema["$schema"] != "https://json-schema.org/draft/2020-12/schema" {
 			t.Errorf("schema %s has unexpected dialect", definition.Key())
 		}
+		if definition.Effectful || definition.RequiresTaintedApproval() {
+			if !definition.ExactDisplay {
+				t.Errorf("tool %s is effectful or requires tainted approval without ExactDisplay", definition.Key())
+			}
+			if err := tools.CheckDisplaySchema(definition.Display, definition.Schema); err != nil {
+				t.Errorf("tool %s display schema mismatch: %v", definition.Key(), err)
+			}
+		}
 		catalog.Definitions = append(catalog.Definitions, catalogDefinition{
 			Key:                  definition.Key(),
 			Name:                 definition.Name,

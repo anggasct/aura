@@ -597,6 +597,7 @@ type toolWiring struct {
 	decider                  toolbroker.ApprovalDecider
 	access                   toolbroker.AccessPolicy
 	reachable                func(sessionID string) bool
+	fullViewLimit            func(sessionID string) int
 	observeTaintRelief       func(ctx context.Context, toolName, relief, outcome string)
 	observeTaintedTrustGrant func(ctx context.Context, outcome string)
 }
@@ -647,16 +648,17 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 	artifacts := storage.NewArtifactStore(in.db, in.artifactRoot, int64(in.result.Config.Storage.ArtifactQuota))
 	wiring := in.wiring
 	broker, err := toolbroker.New(&toolbroker.Options{
-		Secrets:              configuredToolSecrets(in.result.Config.Tools),
-		MaxInlineResultBytes: in.result.Config.Tools.MaxInlineResultBytes,
-		Artifacts:            artifacts,
-		Effects:              effects,
-		Observer:             wiring.observer,
-		ApprovalDecider:      wiring.decider,
-		Access:               wiring.access,
-		HostCapabilities:     host,
-		ApprovalReachable:    wiring.reachable,
-		Clock:                in.clock,
+		Secrets:               configuredToolSecrets(in.result.Config.Tools),
+		MaxInlineResultBytes:  in.result.Config.Tools.MaxInlineResultBytes,
+		Artifacts:             artifacts,
+		Effects:               effects,
+		Observer:              wiring.observer,
+		ApprovalDecider:       wiring.decider,
+		Access:                wiring.access,
+		HostCapabilities:      host,
+		ApprovalReachable:     wiring.reachable,
+		ApprovalFullViewLimit: wiring.fullViewLimit,
+		Clock:                 in.clock,
 		WebOnly: toolbroker.WebOnlyLimits{
 			Fetches: in.result.Config.Tools.Fetch.WebOnlyFetchesPerRun,
 			Queries: in.result.Config.Tools.WebSearch.WebOnlyQueriesPerRun,
@@ -1463,6 +1465,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		decider:                  approval.Decider(approvalTargets),
 		access:                   auraagent.NewAccessPolicy(b.registry, principal.NewStandingGrantStore(db), onGrantUsed),
 		reachable:                approval.Reachable(approvalTargets),
+		fullViewLimit:            approval.FullViewLimit(approvalTargets),
 		observeTaintRelief:       toolRecorder.RecordTaintRelief,
 		observeTaintedTrustGrant: toolRecorder.RecordTaintedTrustGrant,
 	}, nil
@@ -2323,8 +2326,9 @@ func (b *build) chatToolWiring(ctx context.Context) (toolWiring, error) {
 		chat.approvals = terminal.NewApprovalBridge()
 	}
 	return toolWiring{
-		decider:   terminal.ApprovalDecider(chat.approvals),
-		reachable: terminal.ApprovalReachable(chat.approvals),
+		decider:       terminal.ApprovalDecider(chat.approvals),
+		reachable:     terminal.ApprovalReachable(chat.approvals),
+		fullViewLimit: terminal.ApprovalFullViewLimit(chat.approvals),
 	}, nil
 }
 

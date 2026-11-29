@@ -18,6 +18,8 @@ func ToolDefinition() tools.Definition {
 		RequiredCapabilities: []string{"provider-search"},
 		ExternalSink:         true,
 		UntrustedOutput:      true,
+		ExactDisplay:         true,
+		Display:              []string{"query", "max_results"},
 		SinkRelief:           &tools.SinkRelief{Kind: tools.SinkReliefBoundedQuery, Argument: "query", MaxBytes: MaxQueryBytes},
 		Validator:            validateSearchArguments,
 	}

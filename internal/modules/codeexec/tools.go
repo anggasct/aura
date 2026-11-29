@@ -37,6 +37,8 @@ func ToolDefinition() tools.Definition {
 		RequiredCapabilities: []string{CapabilityName},
 		RequiresApproval:     true,
 		Effectful:            true,
+		ExactDisplay:         true,
+		Display:              []string{"runtime", "output_files", "stdin", "source"},
 		Validator:            validateToolArguments,
 	}
 }

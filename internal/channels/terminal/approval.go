@@ -8,23 +8,29 @@ import (
 	"sync"
 	"time"
 
+	kitapproval "github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 type ApprovalCard struct {
-	ToolName       string
-	ToolVersion    string
-	SessionID      string
-	TurnID         string
-	PrincipalID    string
-	Arguments      string
-	Network        bool
-	Timeout        time.Duration
-	MaxOutputBytes int64
-	PolicyVersion  string
-	ReasonCode     string
-	TaintSource    string
-	ExpiresAt      time.Time
+	ToolName         string
+	ToolVersion      string
+	SessionID        string
+	TurnID           string
+	PrincipalID      string
+	Arguments        string
+	ArgumentsDigest  string
+	PreviewDigest    string
+	FullArguments    string
+	FullViewRequired bool
+	Network          bool
+	Timeout          time.Duration
+	MaxOutputBytes   int64
+	PolicyVersion    string
+	ReasonCode       string
+	TaintSource      string
+	ExpiresAt        time.Time
 }
 
 type approvalAsk struct {
@@ -56,6 +62,11 @@ func (b *ApprovalBridge) Decide(ctx context.Context, card *ApprovalCard) (bool, 
 	}
 	if card == nil {
 		return false, fmt.Errorf("terminal: %w", errNilArgument("card"))
+	}
+	if card.FullViewRequired {
+		if card.FullArguments == "" || len(card.FullArguments) > tools.ApprovalFullViewLimit || !kitapproval.IsValidDigest(card.ArgumentsDigest) || (card.PreviewDigest != "" && !kitapproval.IsValidDigest(card.PreviewDigest)) {
+			return false, errors.New("terminal: full-arguments approval card is incomplete or invalid")
+		}
 	}
 	ask := &approvalAsk{card: card, reply: make(chan bool, 1)}
 	b.mu.Lock()
@@ -108,7 +119,11 @@ func approvalAccepted(line string) bool {
 }
 
 func renderApprovalCard(card *ApprovalCard, width int) string {
-	arguments := limitText(sanitizeText(card.Arguments))
+	rawArgs := card.Arguments
+	if card.FullViewRequired {
+		rawArgs = card.FullArguments
+	}
+	arguments := sanitizeText(rawArgs)
 	if arguments == "" {
 		arguments = "{}"
 	}
@@ -132,6 +147,12 @@ func renderApprovalCard(card *ApprovalCard, width int) string {
 	} else {
 		fmt.Fprintf(&b, "  arguments: %s\n", arguments)
 	}
+	if card.FullViewRequired {
+		fmt.Fprintf(&b, "  arguments_sha256: %s\n", sanitizeText(card.ArgumentsDigest))
+		if card.PreviewDigest != "" {
+			fmt.Fprintf(&b, "  preview_sha256: %s\n", sanitizeText(card.PreviewDigest))
+		}
+	}
 	fmt.Fprintf(&b, "  effect: network=%t timeout=%s max_output_bytes=%d\n", card.Network, card.Timeout, card.MaxOutputBytes)
 	fmt.Fprintf(&b, "  policy: %s (%s)\n", sanitizeText(card.PolicyVersion), sanitizeText(card.ReasonCode))
 	if !card.ExpiresAt.IsZero() {
@@ -142,7 +163,7 @@ func renderApprovalCard(card *ApprovalCard, width int) string {
 	if width < 1 {
 		return cardText
 	}
-	physical := truncateLines(wrapText(cardText, width), 64)
+	physical := wrapText(cardText, width)
 	lines := make([]string, len(physical))
 	for i, line := range physical {
 		lines[i] = line.text

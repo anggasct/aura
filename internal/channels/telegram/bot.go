@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -77,11 +79,15 @@ func (c *botClient) call(ctx context.Context, token, method string, payload, res
 	if err != nil {
 		return fault.New(ErrorCodeProtocolInvalid, fmt.Sprintf("bot api %s payload is not serializable", method))
 	}
+	return c.doRequest(ctx, token, method, "application/json", body, result)
+}
+
+func (c *botClient) doRequest(ctx context.Context, token, method, contentType string, body []byte, result any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+token+"/"+method, bytes.NewReader(body))
 	if err != nil {
 		return fault.New(ErrorCodeConnectionFailed, fmt.Sprintf("bot api %s request is not constructible", method))
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fault.Wrap(ErrorCodeConnectionFailed, "bot api "+method+" request failed", redact(err, token))
@@ -317,6 +323,24 @@ type editMessageTextRequest struct {
 	LinkPreviewOptions *linkPreviewOptions `json:"link_preview_options,omitempty"`
 }
 
+type sendDocumentRequest struct {
+	ChatID          int64
+	MessageThreadID int64
+	Caption         string
+	CaptionEntities []messageEntity
+	ReplyMarkup     *inlineKeyboard
+	FileName        string
+	FileBody        []byte
+}
+
+type editMessageCaptionRequest struct {
+	ChatID          int64           `json:"chat_id"`
+	MessageID       int64           `json:"message_id"`
+	Caption         string          `json:"caption"`
+	CaptionEntities []messageEntity `json:"caption_entities,omitempty"`
+	ReplyMarkup     *inlineKeyboard `json:"reply_markup,omitempty"`
+}
+
 type chatActionRequest struct {
 	ChatID          int64  `json:"chat_id"`
 	MessageThreadID int64  `json:"message_thread_id,omitempty"`
@@ -366,6 +390,69 @@ func (c *botClient) editMessageText(ctx context.Context, token string, req *edit
 	if len(result) > 0 && result[0] == '{' {
 		if err := json.Unmarshal(result, &edited); err != nil {
 			return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api editMessageText result is not decodable")
+		}
+	}
+	return edited, nil
+}
+
+func (c *botClient) sendDocument(ctx context.Context, token string, req *sendDocumentRequest) (sentMessage, error) {
+	var upload bytes.Buffer
+	writer := multipart.NewWriter(&upload)
+	if err := writer.WriteField("chat_id", strconv.FormatInt(req.ChatID, 10)); err != nil {
+		return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api sendDocument payload is not serializable")
+	}
+	if req.MessageThreadID != 0 {
+		if err := writer.WriteField("message_thread_id", strconv.FormatInt(req.MessageThreadID, 10)); err != nil {
+			return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api sendDocument payload is not serializable")
+		}
+	}
+	if req.Caption != "" {
+		if err := writer.WriteField("caption", req.Caption); err != nil {
+			return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api sendDocument payload is not serializable")
+		}
+	}
+	if len(req.CaptionEntities) > 0 {
+		raw, err := json.Marshal(req.CaptionEntities)
+		if err != nil {
+			return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api sendDocument caption_entities is not serializable")
+		}
+		if err := writer.WriteField("caption_entities", string(raw)); err != nil {
+			return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api sendDocument payload is not serializable")
+		}
+	}
+	if req.ReplyMarkup != nil {
+		raw, err := json.Marshal(req.ReplyMarkup)
+		if err != nil {
+			return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api sendDocument reply_markup is not serializable")
+		}
+		if err := writer.WriteField("reply_markup", string(raw)); err != nil {
+			return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api sendDocument payload is not serializable")
+		}
+	}
+	part, err := writer.CreateFormFile("document", req.FileName)
+	if err != nil {
+		return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api sendDocument part is not writable")
+	}
+	if _, err := part.Write(req.FileBody); err != nil {
+		return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api sendDocument part is not writable")
+	}
+	if err := writer.Close(); err != nil {
+		return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api sendDocument body is not serializable")
+	}
+	var sent sentMessage
+	err = c.doRequest(ctx, token, "sendDocument", writer.FormDataContentType(), upload.Bytes(), &sent)
+	return sent, err
+}
+
+func (c *botClient) editMessageCaption(ctx context.Context, token string, req *editMessageCaptionRequest) (sentMessage, error) {
+	var result json.RawMessage
+	if err := c.call(ctx, token, "editMessageCaption", req, &result); err != nil {
+		return sentMessage{}, err
+	}
+	var edited sentMessage
+	if len(result) > 0 && result[0] == '{' {
+		if err := json.Unmarshal(result, &edited); err != nil {
+			return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api editMessageCaption result is not decodable")
 		}
 	}
 	return edited, nil
