@@ -2,6 +2,7 @@ package effect
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +16,63 @@ import (
 const (
 	DefaultTerminalRetention = 30 * 24 * time.Hour
 	pruneDeleteBatchSize     = 500
+	retentionSecondLayout    = "2006-01-02T15:04:05"
 )
+
+func ProtectedSessions(ctx context.Context, db *sql.DB, sessionIDs []string, before time.Time) (map[string]bool, error) {
+	if db == nil {
+		return nil, codedError(ErrorCodeInvalidArgument, "effect: database handle must not be nil", nil)
+	}
+	if before.IsZero() {
+		return nil, codedError(ErrorCodeInvalidArgument, "effect: retention cutoff must not be zero", nil)
+	}
+	protected := make(map[string]bool)
+	if len(sessionIDs) == 0 {
+		return protected, nil
+	}
+	cutoffSecond := before.UTC().Format(retentionSecondLayout)
+	for start := 0; start < len(sessionIDs); start += pruneDeleteBatchSize {
+		end := min(start+pruneDeleteBatchSize, len(sessionIDs))
+		if err := queryProtectedSessionsBatch(ctx, db, sessionIDs[start:end], cutoffSecond, protected); err != nil {
+			return nil, err
+		}
+	}
+	return protected, nil
+}
+
+func queryProtectedSessionsBatch(ctx context.Context, db *sql.DB, batch []string, cutoffSecond string, out map[string]bool) error {
+	encoded, err := json.Marshal(batch)
+	if err != nil {
+		return fmt.Errorf("effect: encode protected sessions batch: %w", err)
+	}
+	rows, err := sqlite.Conn(ctx, db).QueryContext(ctx, `
+		SELECT DISTINCT i.session_id
+		FROM effect_intent i
+		WHERE i.session_id IN (SELECT value FROM json_each(?))
+		  AND (
+			i.state IN (?, ?, ?)
+			OR EXISTS (SELECT 1 FROM effect_approval a WHERE a.intent_id = i.id)
+			OR i.finished_at IS NULL
+			OR substr(i.finished_at, 1, 19) >= ?
+		  )`,
+		string(encoded), string(StatePrepared), string(StateStarted), string(StateUnknown), cutoffSecond,
+	)
+	if err != nil {
+		return fmt.Errorf("effect: query protected sessions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("effect: scan protected session: %w", err)
+		}
+		out[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("effect: read protected sessions: %w", err)
+	}
+	return nil
+}
 
 type OwnerRef struct {
 	IntentID       string

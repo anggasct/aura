@@ -202,7 +202,7 @@ func (c *RetainedRunCheck) RetainedKeys(ctx context.Context, runKeys, turnIDs []
 	if c == nil || c.db == nil {
 		return nil, nil, invalidArgument("durable retained run check requires a database")
 	}
-	retainedRuns, err = c.queryExistingKeys(ctx, `SELECT key FROM durable_run WHERE key IN (SELECT value FROM json_each(?))`, runKeys)
+	retainedRuns, err = c.ExistingRunKeys(ctx, runKeys)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -211,6 +211,36 @@ func (c *RetainedRunCheck) RetainedKeys(ctx context.Context, runKeys, turnIDs []
 		return nil, nil, err
 	}
 	return retainedRuns, retainedTurns, nil
+}
+
+func (c *RetainedRunCheck) ExistingRunKeys(ctx context.Context, keys []string) (map[string]bool, error) {
+	if c == nil || c.db == nil {
+		return nil, invalidArgument("durable retained run check requires a database")
+	}
+	return c.queryExistingKeys(ctx, `SELECT key FROM durable_run WHERE key IN (SELECT value FROM json_each(?))`, keys)
+}
+
+func (c *RetainedRunCheck) ActiveTurnSessions(ctx context.Context, sessionIDs []string) (map[string]bool, error) {
+	if c == nil || c.db == nil {
+		return nil, invalidArgument("durable retained run check requires a database")
+	}
+	return c.queryExistingKeys(ctx, `SELECT DISTINCT session_id FROM durable_session_turn WHERE session_id IN (SELECT value FROM json_each(?))`, sessionIDs)
+}
+
+func (r *Runtime) ExistingRunKeys(ctx context.Context, keys []string) (map[string]bool, error) {
+	check, err := NewRetainedRunCheck(r.db)
+	if err != nil {
+		return nil, err
+	}
+	return check.ExistingRunKeys(ctx, keys)
+}
+
+func (r *Runtime) ActiveTurnSessions(ctx context.Context, sessionIDs []string) (map[string]bool, error) {
+	check, err := NewRetainedRunCheck(r.db)
+	if err != nil {
+		return nil, err
+	}
+	return check.ActiveTurnSessions(ctx, sessionIDs)
 }
 
 func (c *RetainedRunCheck) queryExistingKeys(ctx context.Context, query string, keys []string) (map[string]bool, error) {

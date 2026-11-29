@@ -17,28 +17,31 @@ type Pruner interface {
 }
 
 type RetentionCounts struct {
-	Orphaned int
-	Deleted  int
+	Orphaned    int
+	Deleted     int
+	PrunedExtra int
 }
 
 type RetentionSweeperOptions struct {
-	Pruner    Pruner
-	Handlers  []string
-	Orphans   func(ctx context.Context) (int, error)
-	Retention time.Duration
-	Batch     int
-	Interval  time.Duration
-	Logger    *slog.Logger
+	Pruner     Pruner
+	Handlers   []string
+	Orphans    func(ctx context.Context) (int, error)
+	AfterPrune func(ctx context.Context, before time.Time) (int, error)
+	Retention  time.Duration
+	Batch      int
+	Interval   time.Duration
+	Logger     *slog.Logger
 }
 
 type RetentionSweeper struct {
-	pruner    Pruner
-	handlers  []string
-	orphans   func(ctx context.Context) (int, error)
-	retention time.Duration
-	batch     int
-	interval  time.Duration
-	logger    *slog.Logger
+	pruner     Pruner
+	handlers   []string
+	orphans    func(ctx context.Context) (int, error)
+	afterPrune func(ctx context.Context, before time.Time) (int, error)
+	retention  time.Duration
+	batch      int
+	interval   time.Duration
+	logger     *slog.Logger
 }
 
 func NewRetentionSweeper(opts *RetentionSweeperOptions) (*RetentionSweeper, error) {
@@ -58,13 +61,14 @@ func NewRetentionSweeper(opts *RetentionSweeperOptions) (*RetentionSweeper, erro
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &RetentionSweeper{
-		pruner:    opts.Pruner,
-		handlers:  slices.Clone(opts.Handlers),
-		orphans:   opts.Orphans,
-		retention: opts.Retention,
-		batch:     batch,
-		interval:  interval,
-		logger:    logger,
+		pruner:     opts.Pruner,
+		handlers:   slices.Clone(opts.Handlers),
+		orphans:    opts.Orphans,
+		afterPrune: opts.AfterPrune,
+		retention:  opts.Retention,
+		batch:      batch,
+		interval:   interval,
+		logger:     logger,
 	}, nil
 }
 
@@ -86,11 +90,11 @@ func (r *RetentionSweeper) Sweep(ctx context.Context) {
 	counts, err := r.DeleteOrphansThenPrune(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			r.logger.WarnContext(ctx, "durable run retention failed", "component", "durable", "deleted", counts.Deleted, "orphaned", counts.Orphaned, "error", err)
+			r.logger.WarnContext(ctx, "durable run retention failed", "component", "durable", "deleted", counts.Deleted, "orphaned", counts.Orphaned, "pruned_extra", counts.PrunedExtra, "error", err)
 		}
 		return
 	}
-	r.logger.InfoContext(ctx, "durable run retention", "component", "durable", "deleted", counts.Deleted, "orphaned", counts.Orphaned)
+	r.logger.InfoContext(ctx, "durable run retention", "component", "durable", "deleted", counts.Deleted, "orphaned", counts.Orphaned, "pruned_extra", counts.PrunedExtra)
 }
 
 func (r *RetentionSweeper) DeleteOrphansThenPrune(ctx context.Context) (RetentionCounts, error) {
@@ -101,7 +105,14 @@ func (r *RetentionSweeper) DeleteOrphansThenPrune(ctx context.Context) (Retentio
 			return counts, err
 		}
 	}
-	counts.Deleted, err = r.Prune(ctx, time.Now().UTC().Add(-r.retention))
+	before := time.Now().UTC().Add(-r.retention)
+	counts.Deleted, err = r.Prune(ctx, before)
+	if err != nil {
+		return counts, err
+	}
+	if r.afterPrune != nil {
+		counts.PrunedExtra, err = r.afterPrune(ctx, before)
+	}
 	return counts, err
 }
 

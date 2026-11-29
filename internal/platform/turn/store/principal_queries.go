@@ -44,7 +44,7 @@ WHERE kind = ? AND json_extract(payload_json, '$.action') = ? AND json_extract(p
 }
 
 func (s *TurnStore) PrincipalActivity(ctx context.Context) ([]PrincipalActivity, error) {
-	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `SELECT owner_id, updated_at FROM session WHERE owner_id LIKE '%:%' AND id NOT GLOB 'wf-*'`)
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `SELECT owner_id, updated_at FROM session WHERE owner_id LIKE '%:%' AND NOT `+runSessionPredicate)
 	if err != nil {
 		return nil, classify(fmt.Errorf("read principal sessions: %w", err))
 	}

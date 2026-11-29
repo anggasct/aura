@@ -37,6 +37,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	"github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
@@ -962,9 +963,9 @@ func erasureParticipants(db *sql.DB) ([]principal.Eraser, error) {
 		sessionApprovals,
 		workspace.NewTaintEraser(db, turns),
 		turnstore.NewSessionEraser(db, false),
-		orphanedTurns,
 		runSessionApprovals,
 		turnstore.NewSessionEraser(db, true),
+		orphanedTurns,
 		principal.NewAccessEraser(db),
 		usage.NewUsageLinkEraser(db),
 	}, nil
@@ -976,6 +977,81 @@ func liveWorkflowRuns(ctx context.Context, db *sql.DB, principalID string) ([]st
 		return nil, err
 	}
 	return workflow.LiveWorkflowRuns(ctx, db, principalID, turnstore.NewTurnStore(db), runs)
+}
+
+type effectRetentionPort struct{ db *sql.DB }
+
+func (p effectRetentionPort) ProtectedSessions(ctx context.Context, sessionIDs []string, before time.Time) (map[string]bool, error) {
+	return effect.ProtectedSessions(ctx, p.db, sessionIDs, before)
+}
+
+type childRetentionPort struct{ db *sql.DB }
+
+func (p childRetentionPort) ProtectedSessions(ctx context.Context, sessionIDs []string, before time.Time) (protected map[string]bool, durableKeysBySession map[string][]string, err error) {
+	return child.ProtectedSessions(ctx, p.db, sessionIDs, before)
+}
+
+type proposalRetentionPort struct{ db *sql.DB }
+
+func (p proposalRetentionPort) ProtectedProposalSessions(ctx context.Context, sessionIDs []string) (map[string]bool, error) {
+	return workflow.ProtectedProposalSessions(ctx, p.db, sessionIDs)
+}
+
+func runSessionRetentionAfterPrune(db *sql.DB, turns *turnstore.TurnStore, artifactRoot string, runRetention, occurrenceRetention time.Duration) (func(ctx context.Context, before time.Time) (int, error), error) {
+	retainedRuns, err := durablesqlite.NewRetainedRunCheck(db)
+	if err != nil {
+		return nil, err
+	}
+	schedStore, err := schedule.NewSQLiteStore(db)
+	if err != nil {
+		return nil, err
+	}
+	taintStore := workspace.NewTaintStore(db)
+	effectsPort := effectRetentionPort{db: db}
+	childrenPort := childRetentionPort{db: db}
+	proposalsPort := proposalRetentionPort{db: db}
+	wfOpts := &workflow.RetentionOptions{
+		Sessions:       turns,
+		Durable:        retainedRuns,
+		Effects:        effectsPort,
+		Children:       childrenPort,
+		WorkspaceTaint: taintStore,
+	}
+	schedOpts := &schedule.SessionRetentionOptions{
+		Store:          schedStore,
+		Sessions:       turns,
+		Durable:        retainedRuns,
+		Effects:        effectsPort,
+		Children:       childrenPort,
+		Proposals:      proposalsPort,
+		WorkspaceTaint: taintStore,
+	}
+	return func(ctx context.Context, before time.Time) (int, error) {
+		wfReport, err := workflow.PruneEndedRuns(ctx, db, wfOpts, before, durablesqlite.DefaultRetentionBatch)
+		if err != nil {
+			return wfReport.DeletedRuns + wfReport.DeletedSessions, err
+		}
+		schedReport, err := schedule.PruneRunSessions(ctx, db, schedOpts, before, durablesqlite.DefaultRetentionBatch)
+		total := wfReport.DeletedRuns + wfReport.DeletedSessions + schedReport.DeletedSessions
+		if err != nil {
+			return total, err
+		}
+		occBefore := before
+		if occurrenceRetention > 0 && runRetention > 0 {
+			occBefore = before.Add(runRetention - occurrenceRetention)
+		}
+		deletedOccs, err := schedStore.PruneAllTerminalOccurrences(ctx, occBefore, durablesqlite.DefaultRetentionBatch)
+		total += deletedOccs
+		if err != nil {
+			return total, err
+		}
+		if wfReport.DeletedSessions+schedReport.DeletedSessions > 0 && artifactRoot != "" {
+			if _, err := collectErasedBlobs(ctx, db, artifactRoot, before); err != nil {
+				return total, err
+			}
+		}
+		return total, nil
+	}, nil
 }
 
 func collectErasedBlobs(ctx context.Context, db *sql.DB, artifactRoot string, before time.Time) (int, error) {

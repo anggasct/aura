@@ -2230,16 +2230,23 @@ func (b *build) registerRunRetention() error {
 	}
 	db := b.db
 	turns := b.turns
+	runRetention := time.Duration(b.cfg.Runtime.RunRetention)
+	occurrenceRetention := time.Duration(b.cfg.Scheduler.OccurrenceRetention)
+	afterPrune, err := runSessionRetentionAfterPrune(db, turns, b.artifactRoot, runRetention, occurrenceRetention)
+	if err != nil {
+		return err
+	}
 	sweeper, err := durablesqlite.NewRetentionSweeper(&durablesqlite.RetentionSweeperOptions{
 		Pruner:   prune,
 		Handlers: []string{broadcast.HandlerName, schedule.HandlerName, child.HandlerName, workflow.HandlerName, runtimeengine.HandlerName},
 		Orphans: func(ctx context.Context) (int, error) {
 			return runtimeengine.DeleteOrphanedTurnRuns(ctx, db, runs, turns)
 		},
-		Retention: time.Duration(b.cfg.Runtime.RunRetention),
-		Batch:     durablesqlite.DefaultRetentionBatch,
-		Interval:  durablesqlite.DefaultRetentionInterval,
-		Logger:    b.logger,
+		AfterPrune: afterPrune,
+		Retention:  runRetention,
+		Batch:      durablesqlite.DefaultRetentionBatch,
+		Interval:   durablesqlite.DefaultRetentionInterval,
+		Logger:     b.logger,
 	})
 	if err != nil {
 		return err
