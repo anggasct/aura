@@ -112,9 +112,15 @@ func TestEffectsCommandRequiresExactApprovalInputs(t *testing.T) {
 	}
 }
 
-func TestEffectsReconcileStubIsGone(t *testing.T) {
-	if code := exitCodeOf(t, "effects", "reconcile", "eff-1"); code != 2 {
-		t.Fatalf("exitCodeOf(effects reconcile) = %d, want 2", code)
+func TestEffectsReconcileCommandIsWired(t *testing.T) {
+	dataRoot := t.TempDir()
+	cfg, id := seedUnknownEffect(t, dataRoot)
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("version: 1\nstorage:\n  path: %s\n", dataRoot)), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	_, err := execute(t, "effects", "reconcile", id, "--config", cfg)
+	if err == nil || !strings.Contains(err.Error(), string(effect.ErrorCodeReconciliationUnsupported)) {
+		t.Fatalf("reconcile unsupported intent error = %v, want %s", err, effect.ErrorCodeReconciliationUnsupported)
 	}
 }
 

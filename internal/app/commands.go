@@ -432,8 +432,14 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			return nil, err
 		}
 	}
+	reconcilers, err := buildEffectReconcilers(a.db, effects.Journal(), nil)
+	if err != nil {
+		return nil, err
+	}
 	effectOperations, err := effectops.NewOperations(&effectops.OperationDeps{
-		Journal: effects.Journal(),
+		Journal:     effects.Journal(),
+		Executor:    effects,
+		Reconcilers: reconcilers,
 	})
 	if err != nil {
 		return nil, err

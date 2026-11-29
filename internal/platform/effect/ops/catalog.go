@@ -10,11 +10,12 @@ import (
 const (
 	GroupName = "effects"
 
-	operationApprove = "effects.approve"
-	operationList    = "effects.list"
-	operationMark    = "effects.mark"
-	operationPrune   = "effects.prune"
-	operationRetry   = "effects.retry"
+	operationApprove   = "effects.approve"
+	operationList      = "effects.list"
+	operationMark      = "effects.mark"
+	operationPrune     = "effects.prune"
+	operationReconcile = "effects.reconcile"
+	operationRetry     = "effects.retry"
 
 	maxIntentIDBytes      = 128
 	maxReasonBytes        = 1024
@@ -185,6 +186,19 @@ func Catalog() operation.Catalog {
 					},
 				},
 				Output: fieldsOutput(operation.OutputRecord, "deleted", "preserved_audits"),
+			},
+			{
+				ID:             operationReconcile,
+				Summary:        "Reconcile an unknown or abandoned effect intent",
+				Description:    "Claims an expired started effect intent if needed and resolves it when a registered provider reconciler reports definitive evidence.",
+				Exposure:       operation.ExposureHost,
+				Risk:           operation.RiskChange,
+				Commit:         operation.CommitExternal,
+				ReachesNetwork: false,
+				Params: []operation.Param{
+					intentIDParam(),
+				},
+				Output: fieldsOutput(operation.OutputRecord, "id", "state", "resolved"),
 			},
 			{
 				ID:          operationRetry,

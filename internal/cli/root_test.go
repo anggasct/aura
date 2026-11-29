@@ -39,7 +39,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"children":    {"cancel", "list", "show"},
 		"config":      {"check", "schema"},
 		"cron":        {"add", "confirm", "delete", "list", "pause", "resume", "run-now", "runs"},
-		"effects":     {"approve", "list", "mark", "prune", "retry"},
+		"effects":     {"approve", "list", "mark", "prune", "reconcile", "retry"},
 		"grants":      {"list", "revoke"},
 		"handoff":     {"list", "release", "reply"},
 		"interpreter": {"install", "list", "remove"},

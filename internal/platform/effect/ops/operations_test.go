@@ -410,7 +410,16 @@ func TestEffectsChatScopeOwnerAndRedelivery(t *testing.T) {
 	}
 }
 
-func TestEffectsCLICommandsExcludeReconcile(t *testing.T) {
+type staticReconciler struct {
+	evidence effect.Evidence
+	err      error
+}
+
+func (r staticReconciler) Reconcile(context.Context, *effect.Intent) (effect.Evidence, error) {
+	return r.evidence, r.err
+}
+
+func TestEffectsReconcileLifecycle(t *testing.T) {
 	cmds, err := operation.Commands([]operation.Catalog{effectops.Catalog()}, func(_ *cobra.Command, _ *operation.Descriptor, _ func(context.Context, operation.Invoker) error) error {
 		return nil
 	})
@@ -420,12 +429,88 @@ func TestEffectsCLICommandsExcludeReconcile(t *testing.T) {
 	if len(cmds) != 1 || cmds[0].Name() != "effects" {
 		t.Fatalf("commands = %v, want single effects group", cmds)
 	}
-	for _, sub := range cmds[0].Commands() {
-		if sub.Name() == "reconcile" {
-			t.Fatal("effects reconcile subcommand must not exist")
-		}
+	if sub, _, err := cmds[0].Find([]string{"reconcile", "eff-1"}); err != nil || sub.Name() != "reconcile" {
+		t.Fatalf("Find(reconcile) = %v, %v; want reconcile subcommand", sub, err)
 	}
-	if _, _, err := cmds[0].Find([]string{"reconcile", "eff-1"}); err == nil {
-		t.Fatal("Find(reconcile) succeeded, want unknown command error")
+
+	db := operationtest.OpenDatabase(t)
+	clock := durabletest.NewManualClock(time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC))
+	journal, err := effect.NewJournal(db, effect.Options{Clock: clock, Turns: turnstore.NewTurnStore(db)})
+	if err != nil {
+		t.Fatalf("NewJournal: %v", err)
+	}
+	executor, err := effect.NewExecutor(journal)
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	reconcilers := effect.NewReconcilerRegistry()
+	if err := reconcilers.Register("custom", "sync", nil, staticReconciler{
+		evidence: effect.Evidence{Definitive: true, Succeeded: true, Receipt: json.RawMessage(`{"ok":true}`)},
+	}); err != nil {
+		t.Fatalf("Register reconciler: %v", err)
+	}
+	ops, err := effectops.NewOperations(&effectops.OperationDeps{
+		Journal:     journal,
+		Executor:    executor,
+		Reconcilers: reconcilers,
+		Clock:       clock,
+	})
+	if err != nil {
+		t.Fatalf("NewOperations: %v", err)
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Clock:    clock,
+		Catalogs: []operation.Catalog{effectops.Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
+	})
+
+	startIntent := func(provider, op, key string) *effect.Intent {
+		t.Helper()
+		prep, err := journal.Prepare(t.Context(), &effect.PrepareRequest{
+			SessionID:        operationtest.SessionID,
+			IdempotencyKey:   key,
+			Provider:         provider,
+			Operation:        op,
+			Classification:   effect.ClassificationEffectful,
+			Request:          json.RawMessage(`{"k":"` + key + `"}`),
+			EventKind:        effect.EventKindChannelRequested,
+			AllocateSequence: true,
+		})
+		if err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		started, err := journal.Start(t.Context(), prep.ID)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		return started
+	}
+
+	reconcileCall := func(id, key string) *operation.Call {
+		call := cliCall(`{"id":"`+id+`"}`, "")
+		call.IdempotencyKey = key
+		return call
+	}
+
+	live := startIntent("custom", "sync", "k-live")
+	if _, err := rig.Registry.Invoke(t.Context(), "effects.reconcile", reconcileCall(live.ID, "cli:rec-live")); !fault.HasCode(err, effect.ErrorCodeInProgress) {
+		t.Fatalf("reconcile live started = %v, want %s", err, effect.ErrorCodeInProgress)
+	}
+
+	unsupported := startIntent("builtin-tools", "code_execute", "k-unsup")
+	clock.Advance(61 * time.Second)
+
+	res, err := rig.Registry.Invoke(t.Context(), "effects.reconcile", reconcileCall(live.ID, "cli:rec-ok"))
+	if err != nil || !strings.Contains(string(res.Data), `"state":"succeeded"`) || !strings.Contains(string(res.Data), `"resolved":true`) {
+		t.Fatalf("reconcile expired supported = %s, %v", res.Data, err)
+	}
+
+	if _, err := rig.Registry.Invoke(t.Context(), "effects.reconcile", reconcileCall(unsupported.ID, "cli:rec-unsup")); !fault.HasCode(err, effect.ErrorCodeReconciliationUnsupported) {
+		t.Fatalf("reconcile unsupported = %v, want %s", err, effect.ErrorCodeReconciliationUnsupported)
+	}
+	gotUnsup, err := journal.Get(t.Context(), unsupported.ID)
+	if err != nil || gotUnsup.State != effect.StateUnknown {
+		t.Fatalf("unsupported intent after reconcile = %+v, %v; want unknown", gotUnsup, err)
 	}
 }

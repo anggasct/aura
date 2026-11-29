@@ -155,6 +155,7 @@ type Options struct {
 	HostCapabilities         []string
 	ArgumentChecks           map[string]ArgumentCheck
 	Clock                    durable.Clock
+	FinalizationTimeout      time.Duration
 	WebOnly                  WebOnlyLimits
 	Tainted                  TaintedLimits
 	ObserveTaintRelief       func(ctx context.Context, toolName, relief, outcome string)
@@ -182,6 +183,7 @@ type Broker struct {
 	previewers               map[string]Previewer
 	recoveries               map[string]Recovery
 	clock                    durable.Clock
+	finalizationTimeout      time.Duration
 	webOnly                  WebOnlyLimits
 	tainted                  TaintedLimits
 	observeTaintRelief       func(ctx context.Context, toolName, relief, outcome string)
@@ -207,6 +209,10 @@ func New(options *Options) (*Broker, error) {
 	clock := options.Clock
 	if clock == nil {
 		clock = durable.RealClock()
+	}
+	finalizationTimeout := options.FinalizationTimeout
+	if finalizationTimeout <= 0 {
+		finalizationTimeout = defaultFinalizationTimeout
 	}
 	engine, err := approval.NewEngine(policy, func(context.Context, approval.ToolRequest, approval.Constraints) (approval.ToolResult, error) {
 		return approval.ToolResult{}, errors.New("toolbroker: direct approval handler is unavailable")
@@ -235,6 +241,7 @@ func New(options *Options) (*Broker, error) {
 		previewers:               map[string]Previewer{},
 		recoveries:               map[string]Recovery{},
 		clock:                    clock,
+		finalizationTimeout:      finalizationTimeout,
 		webOnly:                  options.WebOnly,
 		tainted:                  options.Tainted,
 		observeTaintRelief:       options.ObserveTaintRelief,
@@ -768,6 +775,8 @@ func (b *Broker) boundOutput(ctx context.Context, canonical *ToolRequest, output
 			envelope.ArtifactID = ref.ID
 			envelope.Digest = ref.BlobDigest
 			envelope.Truncated = false
+		} else if ctx.Err() != nil && !errors.Is(context.Cause(ctx), errFinalizationTimeout) {
+			return nil, ctx.Err()
 		}
 	}
 	if envelope.ArtifactID == "" {
@@ -815,11 +824,38 @@ func boundedBodyBytes(envelope boundedOutput, output json.RawMessage, maxOutputB
 	return low, nil
 }
 
+const defaultFinalizationTimeout = 30 * time.Second
+
+var errFinalizationTimeout = errors.New("toolbroker: result finalization timed out")
+
+func (b *Broker) withFinalizationTimeout(ctx context.Context) (fctx context.Context, stop func()) {
+	var cancel context.CancelCauseFunc
+	fctx, cancel = context.WithCancelCause(ctx)
+	timer := b.clock.Timer(b.finalizationTimeout)
+	done := make(chan struct{})
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		select {
+		case <-timer:
+			cancel(errFinalizationTimeout)
+		case <-done:
+		case <-fctx.Done():
+		}
+	}()
+	return fctx, func() {
+		close(done)
+		<-exited
+		cancel(nil)
+	}
+}
+
 type effectInvocation struct {
 	adapter     Adapter
 	request     *ToolRequest
 	constraints approval.Constraints
 	limit       int64
+	withTimeout func(context.Context) (context.Context, func())
 	finalize    func(context.Context, *pendingResult) (ToolResult, error)
 	result      ToolResult
 	invoked     bool
@@ -874,7 +910,13 @@ func (i *effectInvocation) complete(ctx context.Context, result *ToolResult) (ef
 
 func (i *effectInvocation) record(ctx context.Context, receipt json.RawMessage, result *ToolResult) effect.Outcome {
 	unrecorded := effect.Outcome{Succeeded: true, Receipt: receipt, UnrecordedResult: true}
-	finalized, err := i.finalize(ctx, &pendingResult{result: *result, limit: i.limit, recorded: true})
+	fctx := ctx
+	if i.withTimeout != nil {
+		var stop func()
+		fctx, stop = i.withTimeout(ctx)
+		defer stop()
+	}
+	finalized, err := i.finalize(fctx, &pendingResult{result: *result, limit: i.limit, recorded: true})
 	if err != nil {
 		i.failure = err
 		return unrecorded
@@ -936,7 +978,8 @@ func (b *Broker) executeEffect(ctx context.Context, call *journaledTool) (ToolRe
 	}
 	invocation := &effectInvocation{
 		adapter: call.adapter, request: request, constraints: call.constraints, limit: b.outputLimit(call.constraints),
-		takeover: call.recovery != nil,
+		withTimeout: b.withFinalizationTimeout,
+		takeover:    call.recovery != nil,
 		finalize: func(ctx context.Context, pending *pendingResult) (ToolResult, error) {
 			var defPtr *tools.Definition
 			if def, ok := b.Definition(request.ToolName, request.ToolVersion); ok {
