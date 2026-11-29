@@ -1449,15 +1449,11 @@ func (b *build) startMCPServers(ctx context.Context, plugins *plugin.Module) err
 	if err := checkMCPWorkingDir(cfg, mcpPlugins); err != nil {
 		return err
 	}
-	trustPath, err := mcpTrustRegistryPath(cfg)
-	if err != nil {
-		return err
-	}
 	mod, err := mcp.New(ctx, &mcp.ModuleDeps{
 		Config:       cfg.MCP,
 		Plugins:      mcpPlugins,
 		Broker:       b.broker,
-		TrustPath:    trustPath,
+		DB:           b.db,
 		Meters:       b.meters(),
 		Capabilities: b.result.CapabilityReport,
 		Personas:     b.registry.Definitions(),
@@ -1754,11 +1750,7 @@ func (b *build) buildOperations() error {
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(b.db))
 	bindings := slices.Concat(b.bindings, workspaceOperations.Bindings())
 	if b.server.mcp == nil {
-		trustPath, err := mcpTrustRegistryPath(b.cfg)
-		if err != nil {
-			return err
-		}
-		mcpRegistry, err := mcp.NewFileTrustRegistry(trustPath)
+		mcpRegistry, err := mcp.NewSQLiteTrustRegistry(b.db)
 		if err != nil {
 			return err
 		}

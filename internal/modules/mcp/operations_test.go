@@ -1,30 +1,33 @@
 package mcp_test
 
 import (
+	"context"
 	"encoding/json"
-	"path/filepath"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/anggasct/aura/internal/modules/mcp"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
 
 type mcpOpFixture struct {
 	rig      *operationtest.Rig
-	registry *mcp.FileTrustRegistry
+	registry *mcp.SQLiteTrustRegistry
 	servers  []mcp.ServerConfig
 }
 
 func newMCPOpFixture(t *testing.T) *mcpOpFixture {
 	t.Helper()
-	trustPath := filepath.Join(t.TempDir(), "mcp", "trust.json")
-	reg, err := mcp.NewFileTrustRegistry(trustPath)
+	db := operationtest.OpenDatabase(t, mcp.Schema())
+	reg, err := mcp.NewSQLiteTrustRegistry(db)
 	if err != nil {
-		t.Fatalf("NewFileTrustRegistry: %v", err)
+		t.Fatalf("NewSQLiteTrustRegistry: %v", err)
 	}
 	servers := []mcp.ServerConfig{
 		{
@@ -47,6 +50,7 @@ func newMCPOpFixture(t *testing.T) *mcpOpFixture {
 		t.Fatalf("NewOperations: %v", err)
 	}
 	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
 		Catalogs: []operation.Catalog{mcp.Catalog()},
 		Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
 	})
@@ -106,6 +110,43 @@ func TestMCPOperationsListApproveCardAndRevoke(t *testing.T) {
 	}
 }
 
+func TestMCPTrustApproveRequiresConfirmationCodeOnOwnerSurfaces(t *testing.T) {
+	f := newMCPOpFixture(t)
+	ctx := t.Context()
+
+	preview, err := f.rig.Registry.Preview(ctx, "mcp.trust.approve", cliMCPCall(`{"server":"docs"}`, ""))
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	if preview.Code == "" || preview.Digest == "" {
+		t.Fatalf("preview missing code or digest: %+v", preview)
+	}
+
+	missing := cliMCPCall(`{"server":"docs"}`, "cli:approve-missing")
+	missing.PreviewDigest = preview.Digest
+	if _, err := f.rig.Registry.Invoke(ctx, "mcp.trust.approve", missing); !fault.HasCode(err, operation.ErrorCodeConfirmation) {
+		t.Fatalf("missing code = %v, want %s", err, operation.ErrorCodeConfirmation)
+	}
+
+	wrong := cliMCPCall(`{"server":"docs"}`, "cli:approve-wrong")
+	wrong.PreviewDigest = preview.Digest
+	wrong.Confirmation = "ZZZZ-ZZZZ"
+	if _, err := f.rig.Registry.Invoke(ctx, "mcp.trust.approve", wrong); !fault.HasCode(err, operation.ErrorCodeConfirmation) {
+		t.Fatalf("wrong code = %v, want %s", err, operation.ErrorCodeConfirmation)
+	}
+
+	valid := cliMCPCall(`{"server":"docs"}`, "cli:approve-valid")
+	valid.PreviewDigest = preview.Digest
+	valid.Confirmation = preview.Code
+	result, err := f.rig.Registry.Invoke(ctx, "mcp.trust.approve", valid)
+	if err != nil {
+		t.Fatalf("valid confirmation failed: %v", err)
+	}
+	if !strings.Contains(string(result.Data), `"change":"approved"`) {
+		t.Errorf("approve output = %s", result.Data)
+	}
+}
+
 func TestTaintedMCPTrustApproveIsRefusedWithoutCard(t *testing.T) {
 	f := newMCPOpFixture(t)
 	req := operationtest.RequestFor("aura_mcp_trust_approve", json.RawMessage(`{"server":"docs"}`), "agent:tainted-mcp-approve")
@@ -123,4 +164,49 @@ func TestTaintedMCPTrustApproveIsRefusedWithoutCard(t *testing.T) {
 	if err != nil || review.State != mcp.TrustStateRequired {
 		t.Errorf("server review = %+v, %v, want %s", review, err, mcp.TrustStateRequired)
 	}
+}
+
+func TestMCPTrustRollsBackWithOuterTransaction(t *testing.T) {
+	f := newMCPOpFixture(t)
+	ctx := t.Context()
+	sentinel := errors.New("abort transaction")
+	err := sqlite.RunInTx(ctx, f.rig.DB, func(txCtx context.Context) error {
+		if _, err := mcp.ApproveServer(txCtx, f.registry, &f.servers[0]); err != nil {
+			return err
+		}
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("RunInTx = %v, want sentinel", err)
+	}
+	review, err := mcp.ReviewServer(ctx, f.registry, &f.servers[0])
+	if err != nil || review.State != mcp.TrustStateRequired {
+		t.Fatalf("trust leaked outside rolled-back transaction: %+v, %v", review, err)
+	}
+}
+
+func TestMCPTransactionalOperationsWriteOnlyInsideCommit(t *testing.T) {
+	t.Run("mcp.trust.approve", func(t *testing.T) {
+		f := newMCPOpFixture(t)
+		operationtest.RequireWritesOnlyInCommit(t, &operationtest.WriteProbe{
+			Registry:  f.rig.Registry,
+			DB:        f.rig.DB,
+			ID:        "mcp.trust.approve",
+			Input:     json.RawMessage(`{"server":"docs"}`),
+			Previewed: true,
+		})
+	})
+
+	t.Run("mcp.trust.revoke", func(t *testing.T) {
+		f := newMCPOpFixture(t)
+		if _, err := mcp.ApproveServer(t.Context(), f.registry, &f.servers[0]); err != nil {
+			t.Fatalf("seed approval: %v", err)
+		}
+		operationtest.RequireWritesOnlyInCommit(t, &operationtest.WriteProbe{
+			Registry: f.rig.Registry,
+			DB:       f.rig.DB,
+			ID:       "mcp.trust.revoke",
+			Input:    json.RawMessage(`{"server":"docs"}`),
+		})
+	})
 }

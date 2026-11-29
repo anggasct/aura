@@ -262,3 +262,28 @@ func TestSecretFlagReadsFromFileAndNeverExposesValueFlag(t *testing.T) {
 		t.Fatal("--code flag unexpectedly accepted")
 	}
 }
+
+func TestSecretParamCollidingWithSiblingFileParamIsRejected(t *testing.T) {
+	catalog := operation.Catalog{
+		Group: operation.Group{Name: "auth", Summary: "manage auth"},
+		Descriptors: []operation.Descriptor{{
+			ID:          "auth.login",
+			Summary:     "authenticate with a code",
+			Description: "Authenticate a target using a code.",
+			Exposure:    operation.ExposureHost,
+			Risk:        operation.RiskTrustGrant,
+			Commit:      operation.CommitNone,
+			Params: []operation.Param{
+				{Name: "code", Kind: operation.KindString, Secret: true, Summary: "authorization code"},
+				{Name: "code_file", Kind: operation.KindString, Summary: "colliding parameter"},
+			},
+			Output: operation.Output{
+				Kind:   operation.OutputRecord,
+				Fields: []operation.OutputField{{Name: "id"}},
+			},
+		}},
+	}
+	if err := operation.ValidateCatalogs([]operation.Catalog{catalog}); !fault.HasCode(err, operation.ErrorCodeInvalid) {
+		t.Fatalf("ValidateCatalogs = %v, want %s", err, operation.ErrorCodeInvalid)
+	}
+}

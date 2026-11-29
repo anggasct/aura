@@ -127,9 +127,9 @@ func TestGmailBundleInstallsReviewsAndApprovesShowingScopesHostsAndTools(t *test
 			t.Errorf("review does not show %q:\n%s", want, review)
 		}
 	}
-	approved, err := runPluginCommand(t, cfg, "approve", "gmail", "--digest", pluginDigestFromReview(t, review)[:16])
-	if err != nil || !strings.Contains(approved, "id: gmail") || !strings.Contains(approved, "state: active") || !strings.Contains(approved, "gmail.send") {
-		t.Fatalf("approve = %q, %v", approved, err)
+	approved := approvePluginCLI(t, cfg, "gmail", pluginDigestFromReview(t, review)[:16])
+	if !strings.Contains(approved, "id: gmail") || !strings.Contains(approved, "state: active") || !strings.Contains(approved, "gmail.send") {
+		t.Fatalf("approve = %q", approved)
 	}
 	listed, err := runPluginCommand(t, cfg, "list")
 	if err != nil || !strings.Contains(listed, "active") {

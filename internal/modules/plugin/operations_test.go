@@ -400,20 +400,17 @@ func TestPluginRemoveResumesAfterEachStep(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		preview, err := f.rig.Registry.Preview(t.Context(), "plugin.remove", cliPluginCall(`{"id":"weather"}`, ""))
-		if err != nil {
-			t.Fatalf("Preview: %v", err)
+		callCtx, cancel := context.WithCancel(t.Context())
+		f.registry.afterRemove = func() {
+			_ = os.RemoveAll(filepath.Join(f.pluginsDir, "weather"))
+			cancel()
 		}
-		if err := os.Chmod(secretDir, 0o500); err != nil {
-			t.Fatal(err)
+		req := operationtest.RequestFor("aura_plugin_remove", json.RawMessage(`{"id":"weather"}`), "agent:remove-after-bundle")
+		outcome := f.rig.Execute(callCtx, req)
+		if outcome.Class != toolbroker.ResultDeadlineExceeded {
+			t.Fatalf("killed Execute = %+v, want %s", outcome, toolbroker.ResultDeadlineExceeded)
 		}
-		defer func() { _ = os.Chmod(secretDir, 0o700) }()
-
-		call := cliPluginCall(`{"id":"weather"}`, "cli:remove-after-bundle")
-		call.PreviewDigest = preview.Digest
-		if _, err := f.rig.Registry.Invoke(t.Context(), "plugin.remove", call); err == nil {
-			t.Fatal("expected erase failure when secrets dir is read-only")
-		}
+		f.registry.afterRemove = nil
 		if _, err := f.store.Get(t.Context(), "weather"); !fault.HasCode(err, plugin.ErrNotFound) {
 			t.Fatalf("row should be deleted, got %v", err)
 		}
@@ -423,20 +420,109 @@ func TestPluginRemoveResumesAfterEachStep(t *testing.T) {
 		if _, err := os.Stat(secretFile); err != nil {
 			t.Fatalf("secret should still exist before resume: %v", err)
 		}
-		if err := os.Chmod(secretDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
 
-		plan, err := f.service.RemoveWithOptions(t.Context(), "weather", plugin.RemoveOptions{
-			Apply:         true,
-			PreviewDigest: preview.Digest,
-			Resume:        &plugin.ApprovedRemoval{ID: "weather", PreviewDigest: preview.Digest},
-		})
-		if err != nil || !plan.Applied {
-			t.Fatalf("RemoveWithOptions(resume) = %+v, %v", plan, err)
+		intents, err := f.rig.Executor.Journal().ListByState(t.Context(), effect.StateStarted, 0)
+		if err != nil || len(intents) != 1 {
+			t.Fatalf("started intents = %+v, %v, want 1", intents, err)
+		}
+		call := callFromIntent(t, &intents[0])
+		f.clock.Advance(61 * time.Second)
+		resumed, err := resumeRemoveIntent(t.Context(), f, &intents[0], call)
+		if err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		if !strings.Contains(string(resumed.Data), `"removed":true`) {
+			t.Errorf("resumed output = %s", resumed.Data)
 		}
 		if _, err := os.Stat(secretFile); !os.IsNotExist(err) {
 			t.Errorf("secret still present after resume: %v", err)
+		}
+	})
+
+	t.Run("chat redelivery after row deletion converges on resume", func(t *testing.T) {
+		f := newPluginOpFixture(t)
+		bundleDir := filepath.Join(t.TempDir(), "weather")
+		writePluginBundle(t, bundleDir, testPluginManifest)
+		if _, err := f.service.Install(t.Context(), bundleDir); err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		secretDir := filepath.Join(f.secretsDir, "weather")
+		if err := os.MkdirAll(secretDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		secretFile := filepath.Join(secretDir, "token.json")
+		if err := os.WriteFile(secretFile, []byte(`{"token":"abc"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		chat, err := operation.NewChat(&operation.ChatDeps{Registry: f.rig.Registry})
+		if err != nil {
+			t.Fatalf("NewChat: %v", err)
+		}
+		baseRun := &command.OperationRun{
+			Caller: &command.Caller{
+				Channel:         "discord",
+				PrincipalID:     principal.OwnerID,
+				Class:           principal.ClassOwner,
+				ConversationKey: "conv",
+				SessionID:       operationtest.SessionID,
+				AgentID:         operationtest.AgentID,
+				Direct:          true,
+			},
+			Plan: &command.OperationPlan{
+				Operation: "plugin.remove",
+				Input:     json.RawMessage(`{"id":"weather"}`),
+				Apply:     true,
+			},
+			IdempotencyKey: "discord:remove-crash-row",
+		}
+		provider := &chatRemoveProvider{chat: chat, run: baseRun}
+		req := &effect.PrepareRequest{
+			IdempotencyKey: "discord:remove-crash-row",
+			SessionID:      operationtest.SessionID,
+			Provider:       "chat",
+			Operation:      "plugin.remove",
+			Classification: effect.ClassificationEffectful,
+			Request:        baseRun.Plan.Input,
+			EventKind:      effect.EventKindChannelRequested,
+		}
+
+		callCtx, cancel := context.WithCancel(t.Context())
+		f.registry.afterRemove = cancel
+		_, _ = f.rig.Executor.Execute(callCtx, req, provider)
+		f.registry.afterRemove = nil
+		if _, err := f.store.Get(t.Context(), "weather"); !fault.HasCode(err, plugin.ErrNotFound) {
+			t.Fatalf("row should be deleted, got %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(f.pluginsDir, "weather")); err != nil {
+			t.Fatalf("bundle should still exist before redelivery: %v", err)
+		}
+		if _, err := os.Stat(secretFile); err != nil {
+			t.Fatalf("secret should still exist before redelivery: %v", err)
+		}
+
+		intents, err := f.rig.Executor.Journal().ListByState(t.Context(), effect.StateStarted, 0)
+		if err != nil || len(intents) != 1 {
+			t.Fatalf("started intents = %+v, %v, want 1", intents, err)
+		}
+		f.clock.Advance(61 * time.Second)
+		resumeRun := *baseRun
+		resumeRun.Intent = &intents[0]
+		resumeRun.Recovery = &command.OperationRecovery{
+			Provider: provider,
+			Settle: func(_ []string, record json.RawMessage) (effect.Outcome, error) {
+				return effect.Outcome{Succeeded: true, Result: record}, nil
+			},
+		}
+		reply := chat.Run(t.Context(), &resumeRun)
+		if reply.Code != command.ErrorCodeOK || !strings.Contains(strings.Join(reply.Lines, "\n"), "removed: true") {
+			t.Fatalf("resumed chat reply = %+v", reply)
+		}
+		if _, err := os.Stat(filepath.Join(f.pluginsDir, "weather")); !os.IsNotExist(err) {
+			t.Errorf("bundle still present after chat redelivery: %v", err)
+		}
+		if _, err := os.Stat(secretFile); !os.IsNotExist(err) {
+			t.Errorf("secret still present after chat redelivery: %v", err)
 		}
 	})
 }
@@ -537,6 +623,26 @@ func (p *removeResumeProvider) Invoke(ctx context.Context, _ *effect.Invocation)
 	return effect.Outcome{Succeeded: true, Result: raw}, nil
 }
 
+type chatRemoveProvider struct {
+	chat *operation.Chat
+	run  *command.OperationRun
+}
+
+func (p *chatRemoveProvider) SupportsIdempotency() bool { return true }
+
+func (p *chatRemoveProvider) SupportsTakeover() bool { return true }
+
+func (p *chatRemoveProvider) Invoke(ctx context.Context, _ *effect.Invocation) (effect.Outcome, error) {
+	reply := p.chat.Run(ctx, p.run)
+	if ctx.Err() != nil {
+		return effect.Outcome{}, ctx.Err()
+	}
+	if reply.Code != command.ErrorCodeOK {
+		return effect.Outcome{SafeErrorCode: string(reply.Code)}, nil
+	}
+	return effect.Outcome{Succeeded: true, Result: reply.Record}, nil
+}
+
 func TestPluginLockBlocksConcurrentInstall(t *testing.T) {
 	f := newPluginOpFixture(t)
 	if err := os.MkdirAll(f.pluginsDir, 0o700); err != nil {
@@ -558,4 +664,134 @@ func TestPluginLockBlocksConcurrentInstall(t *testing.T) {
 	if _, err := f.service.Install(ctx, bundleDir); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Install while locked = %v, want context.DeadlineExceeded", err)
 	}
+}
+
+func TestPluginApproveRequiresConfirmationCodeOnOwnerSurfaces(t *testing.T) {
+	f := newPluginOpFixture(t)
+	ctx := t.Context()
+	bundleDir := filepath.Join(t.TempDir(), "weather")
+	writePluginBundle(t, bundleDir, testPluginManifest)
+	installed, err := f.service.Install(ctx, bundleDir)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	input := `{"id":"weather","digest":"` + installed.Digest[:16] + `"}`
+
+	preview, err := f.rig.Registry.Preview(ctx, "plugin.approve", cliPluginCall(input, ""))
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	if preview.Code == "" || preview.Digest == "" {
+		t.Fatalf("preview missing code or digest: %+v", preview)
+	}
+
+	missing := cliPluginCall(input, "cli:approve-missing")
+	missing.PreviewDigest = preview.Digest
+	if _, err := f.rig.Registry.Invoke(ctx, "plugin.approve", missing); !fault.HasCode(err, operation.ErrorCodeConfirmation) {
+		t.Fatalf("missing code = %v, want %s", err, operation.ErrorCodeConfirmation)
+	}
+
+	wrong := cliPluginCall(input, "cli:approve-wrong")
+	wrong.PreviewDigest = preview.Digest
+	wrong.Confirmation = "ZZZZ-ZZZZ"
+	if _, err := f.rig.Registry.Invoke(ctx, "plugin.approve", wrong); !fault.HasCode(err, operation.ErrorCodeConfirmation) {
+		t.Fatalf("wrong code = %v, want %s", err, operation.ErrorCodeConfirmation)
+	}
+
+	valid := cliPluginCall(input, "cli:approve-valid")
+	valid.PreviewDigest = preview.Digest
+	valid.Confirmation = preview.Code
+	res, err := f.rig.Registry.Invoke(ctx, "plugin.approve", valid)
+	if err != nil {
+		t.Fatalf("valid approve failed: %v", err)
+	}
+	if !strings.Contains(string(res.Data), `"state":"active"`) {
+		t.Errorf("approve output = %s", res.Data)
+	}
+}
+
+func TestPluginApproveReplaysStoredReceiptAfterStateChange(t *testing.T) {
+	f := newPluginOpFixture(t)
+	ctx := t.Context()
+	bundleDir := filepath.Join(t.TempDir(), "weather")
+	writePluginBundle(t, bundleDir, testPluginManifest)
+	installed, err := f.service.Install(ctx, bundleDir)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	input := json.RawMessage(`{"id":"weather","digest":"` + installed.Digest[:16] + `"}`)
+
+	caller := operation.Caller{
+		Surface:     operation.SurfaceChat,
+		PrincipalID: principal.OwnerID,
+		Class:       principal.ClassOwner,
+		SessionID:   operationtest.SessionID,
+		Direct:      true,
+	}
+	preview, err := f.rig.Registry.Preview(ctx, "plugin.approve", &operation.Call{Caller: caller, Input: input})
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	makeCall := func() *operation.Call {
+		return &operation.Call{
+			Caller:         caller,
+			Input:          input,
+			IdempotencyKey: "chat:approve-replay-after-remove",
+			RequestDigest:  operation.Digest(input),
+			PreviewDigest:  preview.Digest,
+			Confirmation:   preview.Code,
+		}
+	}
+	first, err := f.rig.Registry.Invoke(ctx, "plugin.approve", makeCall())
+	if err != nil {
+		t.Fatalf("first approve: %v", err)
+	}
+	if _, err := f.service.Remove(ctx, "weather", true); err != nil {
+		t.Fatalf("Remove after approve: %v", err)
+	}
+	replayed, err := f.rig.Registry.Invoke(ctx, "plugin.approve", makeCall())
+	if err != nil {
+		t.Fatalf("replayed approve after removal failed: %v", err)
+	}
+	if string(replayed.Data) != string(first.Data) {
+		t.Fatalf("replayed data = %s, want %s", replayed.Data, first.Data)
+	}
+}
+
+func TestPluginTransactionalOperationsWriteOnlyInsideCommit(t *testing.T) {
+	t.Run("plugin.approve", func(t *testing.T) {
+		f := newPluginOpFixture(t)
+		bundleDir := filepath.Join(t.TempDir(), "weather")
+		writePluginBundle(t, bundleDir, testPluginManifest)
+		installed, err := f.service.Install(t.Context(), bundleDir)
+		if err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		operationtest.RequireWritesOnlyInCommit(t, &operationtest.WriteProbe{
+			Registry:  f.rig.Registry,
+			DB:        f.rig.DB,
+			ID:        "plugin.approve",
+			Input:     json.RawMessage(`{"id":"weather","digest":"` + installed.Digest[:16] + `"}`),
+			Previewed: true,
+		})
+	})
+
+	t.Run("plugin.disable", func(t *testing.T) {
+		f := newPluginOpFixture(t)
+		bundleDir := filepath.Join(t.TempDir(), "weather")
+		writePluginBundle(t, bundleDir, testPluginManifest)
+		installed, err := f.service.Install(t.Context(), bundleDir)
+		if err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		if _, err := f.service.Approve(t.Context(), "weather", installed.Digest[:16]); err != nil {
+			t.Fatalf("Approve: %v", err)
+		}
+		operationtest.RequireWritesOnlyInCommit(t, &operationtest.WriteProbe{
+			Registry: f.rig.Registry,
+			DB:       f.rig.DB,
+			ID:       "plugin.disable",
+			Input:    json.RawMessage(`{"id":"weather"}`),
+		})
+	})
 }

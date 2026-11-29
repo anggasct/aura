@@ -53,12 +53,12 @@ func Catalog() operation.Catalog {
 			{
 				ID:           operationAccept,
 				Summary:      "Accept a quarantined skill with exact grants",
-				Description:  "Promotes a quarantined skill package at its exact content digest to active with only the listed capability grants. On a conversation carrying untrusted content, acceptance records the taint source on the skill package so later turns activating it stay marked tainted.",
+				Description:  "Promotes a quarantined skill package at its exact content digest to active with only the listed capability grants, or clears a recorded taint label when the owner re-accepts an active tainted skill at the same digest. On a conversation carrying untrusted content, acceptance records the taint source on the skill package so later turns activating it stay marked tainted.",
 				Exposure:     operation.ExposureAgent,
 				Risk:         operation.RiskTrustGrant,
 				Commit:       operation.CommitTransactional,
 				Preview:      true,
-				Confirmation: operation.ConfirmRunDirectly,
+				Confirmation: operation.ConfirmPreviewWithCode,
 				TaintedGrant: operation.TaintedGrantLabels,
 				Needs:        needs,
 				Params: []operation.Param{

@@ -412,6 +412,9 @@ func (r *Registry) confirmed(ctx context.Context, found *entry, call *Call) erro
 		return nil
 	}
 	if call.Caller.Surface == SurfaceAgent {
+		if descriptor.Exposure == ExposureAgent && descriptor.Risk == RiskTrustGrant {
+			return nil
+		}
 		r.taintRecorder.RecordConfirmation(ctx, telemetry.ConfirmationOutcomeInvalid)
 		return NewError(ErrorCodeConfirmation, "an operation that confirms with a code cannot be applied from the agent surface")
 	}

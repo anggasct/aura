@@ -220,8 +220,8 @@ func (v *validation) confirmation(d *Descriptor) {
 	id := d.ID
 	valid := d.Confirmation == ConfirmPreviewUntilApply || d.Confirmation == ConfirmRunDirectly || d.Confirmation == ConfirmPreviewWithCode
 	switch {
-	case d.Confirmation == ConfirmPreviewWithCode && d.Exposure == ExposureAgent:
-		v.reject(id, "an operation confirmed with a code has no agent projection")
+	case d.Confirmation == ConfirmPreviewWithCode && d.Exposure == ExposureAgent && d.Risk != RiskTrustGrant:
+		v.reject(id, "an operation confirmed with a code on the agent surface must be a trust grant")
 	case d.Confirmation == ConfirmPreviewWithCode && v.checked && !v.confirmer:
 		v.reject(id, "an operation confirmed with a code needs the registry's confirmation key")
 	case d.Confirmation != "" && !d.Preview:
@@ -411,6 +411,12 @@ func (v *validation) params(d *Descriptor) {
 	}
 	if slices.ContainsFunc(d.Params, func(p Param) bool { return p.Rest }) && (restPosition == 0 || restPosition != len(positions)) {
 		v.reject(id, "the rest parameter is not the last positional")
+	}
+	for i := range d.Params {
+		param := &d.Params[i]
+		if param.Secret && names[param.Name+"_file"] {
+			v.reject(id, "the secret parameter %q collides with %q", param.Name, param.Name+"_file")
+		}
 	}
 }
 

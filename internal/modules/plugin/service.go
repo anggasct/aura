@@ -539,8 +539,6 @@ type RemovePlan struct {
 
 type ApprovedRemoval struct {
 	ID            string
-	Version       string
-	BundleDigest  string
 	PreviewDigest string
 }
 
@@ -614,11 +612,11 @@ func (s *Service) removeWithOutcome(ctx context.Context, id string, opts RemoveO
 			}
 		}
 	case isNotFound(err):
-		if !opts.Apply || opts.Resume == nil || opts.Resume.ID != id || opts.Resume.PreviewDigest == "" {
+		if !opts.Apply || opts.Resume == nil || opts.Resume.ID != id {
 			return nil, false, err
 		}
 		resumedMissing = true
-		plan = &RemovePlan{ID: id, Version: opts.Resume.Version, Digest: opts.Resume.BundleDigest}
+		plan = &RemovePlan{ID: id}
 	default:
 		return nil, false, err
 	}

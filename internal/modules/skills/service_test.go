@@ -77,6 +77,25 @@ func (f *fakeRegistry) AcceptSkill(_ context.Context, id, digest, granted, taint
 	return nil
 }
 
+func (f *fakeRegistry) ClearSkillTaint(_ context.Context, id, digest, granted string) error {
+	if f.err != nil {
+		return f.err
+	}
+	record, exists := f.records[id]
+	if !exists {
+		return Errorf(ErrorCodeSkillNotFound, "skill is not registered")
+	}
+	if record.State != StateActive || record.AcceptedTaintSource == "" {
+		return Errorf(ErrorCodeSkillInvalid, "skill state does not allow the transition")
+	}
+	if record.Digest != digest {
+		return Errorf(ErrorCodeSkillDigestChanged, "skill content changed since review")
+	}
+	record.Granted = granted
+	record.AcceptedTaintSource = ""
+	return nil
+}
+
 func (f *fakeRegistry) ListAll(_ context.Context, limit int) ([]Record, error) {
 	if f.err != nil {
 		return nil, f.err

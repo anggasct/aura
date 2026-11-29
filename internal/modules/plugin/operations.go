@@ -396,20 +396,20 @@ func (o *Operations) approve(ctx context.Context, call *operation.Call) (operati
 		return operation.Result{}, moduleFailure(err)
 	}
 	defer unlock()
-	prepared, err := o.service.prepareApprove(ctx, in.ID, in.Digest)
-	if err != nil {
-		return operation.Result{}, moduleFailure(err)
-	}
-	if call.PreviewDigest != "" {
-		current := approvePreviewDigest(prepared.result.ID, prepared.result.Version, prepared.result.Digest)
-		if current != call.PreviewDigest {
-			return operation.Result{}, operation.NotPerformed(
-				operation.ErrorCodePreviewStale,
-				operation.NewError(operation.ErrorCodePreviewStale, "the plugin changed since the preview"),
-			)
-		}
-	}
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
+		prepared, err := o.service.prepareApprove(ctx, in.ID, in.Digest)
+		if err != nil {
+			return operation.Result{}, err
+		}
+		if call.PreviewDigest != "" {
+			current := approvePreviewDigest(prepared.result.ID, prepared.result.Version, prepared.result.Digest)
+			if current != call.PreviewDigest {
+				return operation.Result{}, operation.NotPerformed(
+					operation.ErrorCodePreviewStale,
+					operation.NewError(operation.ErrorCodePreviewStale, "the plugin changed since the preview"),
+				)
+			}
+		}
 		if err := o.service.commitApprove(ctx, &prepared.approval); err != nil {
 			return operation.Result{}, err
 		}
@@ -513,7 +513,7 @@ func (o *Operations) remove(ctx context.Context, call *operation.Call) (operatio
 		Apply:         true,
 		PreviewDigest: call.PreviewDigest,
 	}
-	if operation.IsResumed(ctx) && call.PreviewDigest != "" {
+	if operation.IsResumed(ctx) {
 		opts.Resume = &ApprovedRemoval{
 			ID:            in.ID,
 			PreviewDigest: call.PreviewDigest,

@@ -55,7 +55,7 @@ func Catalog() operation.Catalog {
 				Risk:         operation.RiskTrustGrant,
 				Commit:       operation.CommitTransactional,
 				Preview:      true,
-				Confirmation: operation.ConfirmRunDirectly,
+				Confirmation: operation.ConfirmPreviewWithCode,
 				Params:       []operation.Param{serverParam()},
 				Output:       fieldsOutput(operation.OutputRecord, "server", "transport", "change", "digest_prefix", "tools", "notice"),
 			},

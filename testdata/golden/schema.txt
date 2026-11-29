@@ -76,6 +76,9 @@ CREATE TABLE kb_folder ( id TEXT PRIMARY KEY, collection TEXT NOT NULL REFERENCE
 table kb_source on kb_source
 CREATE TABLE kb_source ( rowid INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, collection TEXT NOT NULL REFERENCES kb_collection(id), kind TEXT NOT NULL CHECK (kind IN ('file','url')), uri TEXT NOT NULL, label TEXT NOT NULL, content_sha256 TEXT NOT NULL, ingest_version INTEGER NOT NULL, ingested_at TEXT NOT NULL, vouched_sha256 TEXT, vouched_at TEXT, http_etag TEXT, http_last_modified TEXT, folder_id TEXT REFERENCES kb_folder(id) ON DELETE SET NULL, UNIQUE (collection, uri) )
 
+table mcp_trust on mcp_trust
+CREATE TABLE mcp_trust ( server_name TEXT PRIMARY KEY, config_digest TEXT NOT NULL DEFAULT '', config_decision TEXT NOT NULL DEFAULT '' CHECK (config_decision IN ('','approved','pending','denied')), digest TEXT NOT NULL DEFAULT '', decision TEXT NOT NULL DEFAULT '' CHECK (decision IN ('','approved','pending','denied')), capabilities_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(capabilities_json)), tools_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tools_json)), reviewed_at TEXT, updated_at TEXT NOT NULL )
+
 table memory_document on memory_document
 CREATE TABLE memory_document ( id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK (kind IN ('event_text','summary')), source_from_sequence INTEGER NOT NULL CHECK (source_from_sequence > 0), source_to_sequence INTEGER NOT NULL CHECK (source_to_sequence >= source_from_sequence), content TEXT NOT NULL, trust_label TEXT NOT NULL CHECK (trust_label IN ('owner_input','untrusted_external','derived_untrusted')), prompt_version TEXT, model_protocol TEXT, model_name TEXT, created_at TEXT NOT NULL, expires_at TEXT, agent_id TEXT NOT NULL DEFAULT 'main', tainted INTEGER CHECK (tainted IN (0,1)), UNIQUE (session_id, kind, source_from_sequence, source_to_sequence, prompt_version) )
 

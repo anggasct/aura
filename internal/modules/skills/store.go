@@ -250,6 +250,38 @@ WHERE id = ? AND state = ? AND content_digest = ?
 	return s.classifyReviewConflict(ctx, id, digest)
 }
 
+func (s *SQLiteStore) ClearSkillTaint(ctx context.Context, id, digest, granted string) error {
+	if s == nil || s.db == nil {
+		return fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if ctx == nil {
+		return errNilArgument("ctx")
+	}
+	if id == "" || digest == "" {
+		return Errorf(ErrorCodeInvalidArgument, "skill id and digest must not be empty")
+	}
+	if !json.Valid([]byte(granted)) {
+		return Errorf(ErrorCodeSkillInvalid, "skill grants must be valid JSON")
+	}
+	now := sqlite.FormatTime(time.Now().UTC())
+	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+UPDATE skill_package
+SET granted_capabilities_json = ?, reviewed_at = ?, updated_at = ?, accepted_taint_source = NULL
+WHERE id = ? AND state = ? AND content_digest = ? AND accepted_taint_source IS NOT NULL
+`, granted, now, now, id, StateActive, digest)
+	if err != nil {
+		return fmt.Errorf("clear skill taint: %w", sqlite.Classify(err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("clear skill taint: %w", sqlite.Classify(err))
+	}
+	if affected == 1 {
+		return nil
+	}
+	return s.classifyReviewConflict(ctx, id, digest)
+}
+
 func (s *SQLiteStore) RejectSkill(ctx context.Context, id string) error {
 	if s == nil || s.db == nil {
 		return fault.New(ErrorCodeInvalidArgument, "database must not be nil")

@@ -123,7 +123,15 @@ func TestSkillsCreateReviewAcceptFlow(t *testing.T) {
 		t.Errorf("out = %q", out)
 	}
 
-	out, err = runSkillsCommand(t, cfg, "accept", id, "--digest", digest, "--grant", "shell.execute")
+	preview, err := runSkillsCommand(t, cfg, "accept", id, "--digest", digest, "--grant", "shell.execute")
+	if err != nil {
+		t.Fatalf("accept preview: %v", err)
+	}
+	code := extractConfirmCodeFromLine(t, preview)
+	if _, err := runSkillsCommand(t, cfg, "accept", id, "--digest", digest, "--grant", "shell.execute", "--apply", "AAAA-BBBB"); err == nil {
+		t.Fatal("accept with wrong confirmation code succeeded")
+	}
+	out, err = runSkillsCommand(t, cfg, "accept", id, "--digest", digest, "--grant", "shell.execute", "--apply", code)
 	if err != nil {
 		t.Fatalf("accept: %v", err)
 	}
@@ -247,12 +255,30 @@ func TestSkillsValidateCommand(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 	out, err = runSkillsCommand(t, cfg, "validate", bad)
-	if err != nil {
-		t.Fatalf("validate bad: %v", err)
+	if err == nil {
+		t.Fatalf("validate bad unexpectedly succeeded: %q", out)
 	}
-	if !strings.Contains(out, "valid: false") || !strings.Contains(out, "name_missing") {
-		t.Errorf("out = %q", out)
+	if !strings.Contains(err.Error(), "skill_invalid") || !strings.Contains(err.Error(), "name_missing") {
+		t.Errorf("err = %v, want skill_invalid and name_missing", err)
 	}
+}
+
+func extractConfirmCodeFromLine(t *testing.T, preview string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(preview, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "confirm with: ") {
+			continue
+		}
+		if _, after, ok := strings.Cut(trimmed, " --apply "); ok {
+			code := strings.TrimSpace(after)
+			if code != "" {
+				return code
+			}
+		}
+	}
+	t.Fatalf("preview lacks confirm-with-code line:\n%s", preview)
+	return ""
 }
 
 func TestSkillsCommandUsage(t *testing.T) {

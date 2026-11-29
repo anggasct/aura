@@ -277,12 +277,17 @@ func TestChatAppliesACodeConfirmedOperationOnlyWithThePreviewsCode(t *testing.T)
 	}
 }
 
-func TestACodeConfirmedOperationIsNeverAnAgentTool(t *testing.T) {
+func TestCodeConfirmationOnAgentOperationsIsLimitedToTrustGrants(t *testing.T) {
 	catalog := operationtest.Catalog()
 	grant := descriptorNamed(&catalog, operationtest.Grant)
 	grant.Confirmation = operation.ConfirmPreviewWithCode
+	if err := operation.ValidateCatalogs([]operation.Catalog{catalog}); err != nil {
+		t.Errorf("an agent trust grant confirmed with a code gave %v, want valid", err)
+	}
+	del := descriptorNamed(&catalog, operationtest.Delete)
+	del.Confirmation = operation.ConfirmPreviewWithCode
 	if err := operation.ValidateCatalogs([]operation.Catalog{catalog}); err == nil || !fault.HasCode(err, operation.ErrorCodeInvalid) {
-		t.Errorf("an agent operation confirmed with a code gave %v, want %s", err, operation.ErrorCodeInvalid)
+		t.Errorf("an agent destructive operation confirmed with a code gave %v, want %s", err, operation.ErrorCodeInvalid)
 	}
 }
 

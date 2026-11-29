@@ -32,6 +32,10 @@ func (s *Service) acquireLock(ctx context.Context) (func(), error) {
 		return nil, fault.New(ErrStorage, "the plugin lock file cannot be opened")
 	}
 	for {
+		if err := ctx.Err(); err != nil {
+			_ = file.Close()
+			return nil, err
+		}
 		err := tryFlock(file, unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
 			return func() {

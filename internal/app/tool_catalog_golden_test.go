@@ -179,9 +179,9 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("handoff.NewOperations: %v", err)
 	}
-	mcpRegistry, err := mcp.NewFileTrustRegistry(filepath.Join(t.TempDir(), "mcp", "trust.json"))
+	mcpRegistry, err := mcp.NewSQLiteTrustRegistry(db)
 	if err != nil {
-		t.Fatalf("mcp.NewFileTrustRegistry: %v", err)
+		t.Fatalf("mcp.NewSQLiteTrustRegistry: %v", err)
 	}
 	mcpOps, err := mcp.NewOperations(&mcp.OperationDeps{Registry: mcpRegistry})
 	if err != nil {

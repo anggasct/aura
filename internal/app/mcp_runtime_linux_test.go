@@ -251,17 +251,13 @@ func mcpHealthCheck(t *testing.T, mod *mcp.Module) health.RegisteredCheck {
 
 func (h *mcpHarness) start(t *testing.T, starter mcp.SessionStarter) *mcp.Module {
 	t.Helper()
-	trustPath, err := mcpTrustRegistryPath(&h.cfg)
-	if err != nil {
-		t.Fatalf("mcpTrustRegistryPath: %v", err)
-	}
 	started, err := mcp.New(t.Context(), &mcp.ModuleDeps{
 		Config:         h.cfg.MCP,
 		Broker:         h.executor.Broker(),
 		Logger:         slog.New(slog.DiscardHandler),
 		Capabilities:   h.report,
 		SessionStarter: starter,
-		TrustPath:      trustPath,
+		DB:             h.db,
 		CheckTimeout:   time.Duration(h.cfg.Health.CheckTimeout),
 	})
 	if err != nil {
@@ -276,13 +272,9 @@ func (h *mcpHarness) start(t *testing.T, starter mcp.SessionStarter) *mcp.Module
 
 func (h *mcpHarness) approveServer(t *testing.T, name string) {
 	t.Helper()
-	trustPath, err := mcpTrustRegistryPath(&h.cfg)
+	registry, err := mcp.NewSQLiteTrustRegistry(h.db)
 	if err != nil {
-		t.Fatalf("mcpTrustRegistryPath: %v", err)
-	}
-	registry, err := mcp.NewFileTrustRegistry(trustPath)
-	if err != nil {
-		t.Fatalf("NewFileTrustRegistry: %v", err)
+		t.Fatalf("NewSQLiteTrustRegistry: %v", err)
 	}
 	servers := configuredMCPServers(&h.cfg)
 	var server *mcp.ServerConfig
@@ -749,16 +741,12 @@ func TestMCPEntriesInPrincipalToolsNeedToolsCoverageAtBoot(t *testing.T) {
 func TestMCPWarnsAboutListedToolsAServerDoesNotExpose(t *testing.T) {
 	harness := newMCPHarness(t, []mcp.ServerConfig{mcpTestServer("docs")})
 	harness.approveServer(t, "docs")
-	trustPath, err := mcpTrustRegistryPath(&harness.cfg)
-	if err != nil {
-		t.Fatalf("mcpTrustRegistryPath: %v", err)
-	}
 	var records []string
 	logger := slog.New(&recordingHandler{records: &records})
 	started, err := mcp.New(t.Context(), &mcp.ModuleDeps{
 		Config:         harness.cfg.MCP,
 		Broker:         harness.executor.Broker(),
-		TrustPath:      trustPath,
+		DB:             harness.db,
 		SessionStarter: newFixtureStarter(map[string][]string{"docs": {"ping"}}),
 		Capabilities:   harness.report,
 		Personas: []auraagent.Definition{

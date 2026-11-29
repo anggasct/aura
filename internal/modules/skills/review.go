@@ -185,7 +185,7 @@ func (e *Engine) Accept(ctx context.Context, id, expectedDigest string, grants [
 }
 
 func (e *Engine) AcceptWithTaint(ctx context.Context, id, expectedDigest string, grants []string, taintSource string) (AuditEvent, error) {
-	_, encoded, err := e.prepareAccept(ctx, id, expectedDigest, grants)
+	_, _, encoded, _, err := e.prepareAccept(ctx, id, expectedDigest, grants, false)
 	if err != nil {
 		return AuditEvent{}, err
 	}
@@ -195,36 +195,45 @@ func (e *Engine) AcceptWithTaint(ctx context.Context, id, expectedDigest string,
 	return e.finishAccept(ctx, id, expectedDigest), nil
 }
 
-func (e *Engine) prepareAccept(ctx context.Context, id, expectedDigest string, grants []string) (granted []string, encoded string, err error) {
+func (e *Engine) prepareAccept(ctx context.Context, id, expectedDigest string, grants []string, allowClearTaint bool) (record Record, granted []string, encoded string, clearingTaint bool, err error) {
 	if ctx == nil {
-		return nil, "", errNilArgument("ctx")
+		return Record{}, nil, "", false, errNilArgument("ctx")
 	}
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(expectedDigest) == "" {
-		return nil, "", Errorf(ErrorCodeInvalidArgument, "skill id and digest must not be empty")
+		return Record{}, nil, "", false, Errorf(ErrorCodeInvalidArgument, "skill id and digest must not be empty")
 	}
 	granted, err = normalizeGrants(grants)
 	if err != nil {
-		return nil, "", err
+		return Record{}, nil, "", false, err
 	}
-	record, err := e.registry.Get(ctx, id)
+	record, err = e.registry.Get(ctx, id)
 	if err != nil {
-		return nil, "", err
+		return Record{}, nil, "", false, err
 	}
-	if record.State != StateQuarantined {
-		return nil, "", Errorf(ErrorCodeSkillInvalid, "skill state does not allow the transition")
+	switch {
+	case record.State == StateQuarantined:
+		clearingTaint = false
+	case allowClearTaint && record.State == StateActive && record.AcceptedTaintSource != "":
+		clearingTaint = true
+	default:
+		return Record{}, nil, "", false, Errorf(ErrorCodeSkillInvalid, "skill state does not allow the transition")
 	}
 	if record.Digest != expectedDigest {
-		return nil, "", Errorf(ErrorCodeSkillDigestChanged, "skill content changed since review")
+		return Record{}, nil, "", false, Errorf(ErrorCodeSkillDigestChanged, "skill content changed since review")
 	}
 	encodedBytes, err := json.Marshal(granted)
 	if err != nil {
-		return nil, "", codedError(ErrorCodeSkillInvalid, "encode skill grants", err)
+		return Record{}, nil, "", false, codedError(ErrorCodeSkillInvalid, "encode skill grants", err)
 	}
-	return granted, string(encodedBytes), nil
+	return record, granted, string(encodedBytes), clearingTaint, nil
 }
 
 func (e *Engine) commitAccept(ctx context.Context, id, expectedDigest, encodedGrants, taintSource string) error {
 	return e.registry.AcceptSkill(ctx, id, expectedDigest, encodedGrants, taintSource)
+}
+
+func (e *Engine) commitClearTaint(ctx context.Context, id, expectedDigest, encodedGrants string) error {
+	return e.registry.ClearSkillTaint(ctx, id, expectedDigest, encodedGrants)
 }
 
 func (e *Engine) finishAccept(ctx context.Context, id, expectedDigest string) AuditEvent {

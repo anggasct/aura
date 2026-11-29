@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -47,11 +46,6 @@ import (
 	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/workspace"
 	workspaceops "github.com/anggasct/aura/internal/platform/workspace/ops"
-)
-
-const (
-	mcpTrustDirName  = "mcp"
-	mcpTrustFileName = "trust.json"
 )
 
 type GlobalFlags struct {
@@ -358,14 +352,6 @@ func principalOpener(gf *GlobalFlags) principal.CommandOpener {
 	}
 }
 
-func mcpTrustRegistryPath(cfg *appconfig.Config) (string, error) {
-	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dataRoot, mcpTrustDirName, mcpTrustFileName), nil
-}
-
 func configuredMCPServers(cfg *appconfig.Config) []mcp.ServerConfig {
 	if cfg == nil || cfg.MCP == nil {
 		return nil
@@ -630,11 +616,7 @@ func (a *App) commandOperations() (*operation.Registry, error) {
 			return nil, err
 		}
 	}
-	mcpTrustPath, err := mcpTrustRegistryPath(cfg)
-	if err != nil {
-		return nil, err
-	}
-	mcpRegistry, err := mcp.NewFileTrustRegistry(mcpTrustPath)
+	mcpRegistry, err := mcp.NewSQLiteTrustRegistry(a.db)
 	if err != nil {
 		return nil, err
 	}

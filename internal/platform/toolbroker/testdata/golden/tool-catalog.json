@@ -1969,7 +1969,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Accept a quarantined skill with exact grants\n\nPromotes a quarantined skill package at its exact content digest to active with only the listed capability grants. On a conversation carrying untrusted content, acceptance records the taint source on the skill package so later turns activating it stay marked tainted.",
+      "description": "Accept a quarantined skill with exact grants\n\nPromotes a quarantined skill package at its exact content digest to active with only the listed capability grants, or clears a recorded taint label when the owner re-accepts an active tainted skill at the same digest. On a conversation carrying untrusted content, acceptance records the taint source on the skill package so later turns activating it stay marked tainted.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/skills.accept/v1",

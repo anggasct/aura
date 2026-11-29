@@ -53,7 +53,7 @@ func Catalog() operation.Catalog {
 				Risk:         operation.RiskTrustGrant,
 				Commit:       operation.CommitTransactional,
 				Preview:      true,
-				Confirmation: operation.ConfirmRunDirectly,
+				Confirmation: operation.ConfirmPreviewWithCode,
 				Needs:        needs,
 				Params: []operation.Param{
 					pluginIDParam(),

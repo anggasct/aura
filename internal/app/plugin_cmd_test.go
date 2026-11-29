@@ -100,7 +100,15 @@ func TestPluginCommandsInstallReviewApproveLifecycle(t *testing.T) {
 	if out, err := runPluginCommand(t, cfg, "list"); err != nil || !strings.Contains(out, "demo") || !strings.Contains(out, "quarantined") {
 		t.Fatalf("list before approval = %q, %v", out, err)
 	}
-	if out, err := runPluginCommand(t, cfg, "approve", "demo", "--digest", digest[:16]); err != nil || !strings.Contains(out, "state: active") || !strings.Contains(out, "demo.forecast") {
+	preview, err := runPluginCommand(t, cfg, "approve", "demo", "--digest", digest[:16])
+	if err != nil {
+		t.Fatalf("approve preview = %q, %v", preview, err)
+	}
+	code := extractConfirmCodeFromLine(t, preview)
+	if _, err := runPluginCommand(t, cfg, "approve", "demo", "--digest", digest[:16], "--apply", "AAAA-BBBB"); err == nil {
+		t.Fatal("approve with wrong confirmation code succeeded")
+	}
+	if out, err := runPluginCommand(t, cfg, "approve", "demo", "--digest", digest[:16], "--apply", code); err != nil || !strings.Contains(out, "state: active") || !strings.Contains(out, "demo.forecast") {
 		t.Fatalf("approve = %q, %v", out, err)
 	}
 	if accessEventCount(t, cfg, plugin.AuditActionApprove) != 1 {

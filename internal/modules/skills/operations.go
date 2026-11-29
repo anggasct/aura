@@ -14,7 +14,7 @@ import (
 
 const (
 	shortDigestLen          = 12
-	defaultTaintSourceLabel = "untrusted content"
+	defaultTaintSourceLabel = "content from outside your control"
 )
 
 type OperationDeps struct {
@@ -90,9 +90,9 @@ func formatGrantList(values []string) string {
 	return strings.Join(values, ", ")
 }
 
-func acceptPreviewDigest(id, digest string, grants []string, taintSource string) string {
+func acceptPreviewDigest(id, digest string, grants []string, taintSource, clearingSource string) string {
 	h := sha256.New()
-	for _, part := range []string{id, digest, taintSource} {
+	for _, part := range []string{id, digest, taintSource, clearingSource} {
 		_, _ = fmt.Fprintf(h, "%d:%s\x00", len(part), part)
 	}
 	_, _ = fmt.Fprintf(h, "%d\x00", len(grants))
@@ -259,10 +259,13 @@ func (o *Operations) validate(ctx context.Context, call *operation.Call) (operat
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
+	if len(findings) > 0 {
+		return operation.Result{}, moduleFailure(Errorf(ErrorCodeSkillInvalid, "skill package failed validation: %s", strings.Join(findings, ", ")))
+	}
 	return operation.JSONResult(map[string]any{
-		"valid":    len(findings) == 0,
+		"valid":    true,
 		"digest":   digest,
-		"findings": nonNilSlice(findings),
+		"findings": []string{},
 	})
 }
 
@@ -312,7 +315,9 @@ func (o *Operations) previewAccept(ctx context.Context, call *operation.Call) (o
 	if err := call.Decode(&in); err != nil {
 		return operation.Preview{}, err
 	}
-	granted, _, err := o.engine.prepareAccept(ctx, in.ID, in.Digest, in.Grant)
+	taintSource := callerTaintSource(&call.Caller)
+	allowClearTaint := call.Caller.Surface != operation.SurfaceAgent && taintSource == ""
+	record, granted, _, clearingTaint, err := o.engine.prepareAccept(ctx, in.ID, in.Digest, in.Grant, allowClearTaint)
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
@@ -320,12 +325,15 @@ func (o *Operations) previewAccept(ctx context.Context, call *operation.Call) (o
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
-	if bundle.DigestChanged {
+	if bundle.DigestChanged || bundle.Digest != in.Digest {
 		return operation.Preview{}, moduleFailure(Errorf(ErrorCodeSkillDigestChanged, "skill content changed since review"))
 	}
-	taintSource := callerTaintSource(&call.Caller)
+	header := "accept skill: " + bundle.ID + " (" + bundle.Name + ")"
+	if clearingTaint {
+		header = "re-accept skill (clears taint): " + bundle.ID + " (" + bundle.Name + ")"
+	}
 	lines := []string{
-		"accept skill: " + bundle.ID + " (" + bundle.Name + ")",
+		header,
 		"digest: " + bundle.Digest,
 		"origin: " + bundle.Origin,
 		"requested capabilities: " + formatGrantList(bundle.Requested),
@@ -336,12 +344,16 @@ func (o *Operations) previewAccept(ctx context.Context, call *operation.Call) (o
 	if len(bundle.Findings) > 0 {
 		lines = append(lines, "findings: "+strings.Join(bundle.Findings, ", "))
 	}
-	if taintSource != "" {
+	clearingSource := ""
+	if clearingTaint {
+		clearingSource = record.AcceptedTaintSource
+		lines = append(lines, "previous taint source: "+clearingSource)
+	} else if taintSource != "" {
 		lines = append(lines, "taint label: future turns activating this skill will carry taint from "+taintSource)
 	}
 	return operation.Preview{
 		Lines:  lines,
-		Digest: acceptPreviewDigest(bundle.ID, bundle.Digest, granted, taintSource),
+		Digest: acceptPreviewDigest(bundle.ID, bundle.Digest, granted, taintSource, clearingSource),
 	}, nil
 }
 
@@ -358,37 +370,54 @@ func (o *Operations) accept(ctx context.Context, call *operation.Call) (operatio
 		return operation.Result{}, err
 	}
 	taintSource := callerTaintSource(&call.Caller)
+	allowClearTaint := call.Caller.Surface != operation.SurfaceAgent && taintSource == ""
 	var applied bool
-	var recordName string
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
-		granted, encoded, err := o.engine.prepareAccept(ctx, in.ID, in.Digest, in.Grant)
+		record, granted, encoded, clearingTaint, err := o.engine.prepareAccept(ctx, in.ID, in.Digest, in.Grant, allowClearTaint)
 		if err != nil {
 			return operation.Result{}, err
 		}
+		clearingSource := ""
+		if clearingTaint {
+			clearingSource = record.AcceptedTaintSource
+		}
 		if call.PreviewDigest != "" {
-			if acceptPreviewDigest(in.ID, in.Digest, granted, taintSource) != call.PreviewDigest {
+			if acceptPreviewDigest(in.ID, in.Digest, granted, taintSource, clearingSource) != call.PreviewDigest {
 				return operation.Result{}, operation.NotPerformed(
 					operation.ErrorCodePreviewStale,
 					operation.NewError(operation.ErrorCodePreviewStale, "the skill changed since the preview"),
 				)
 			}
 		}
-		record, err := o.engine.registry.Get(ctx, in.ID)
+		bundle, err := o.engine.Review(ctx, in.ID)
 		if err != nil {
 			return operation.Result{}, err
 		}
-		if err := o.engine.commitAccept(ctx, in.ID, in.Digest, encoded, taintSource); err != nil {
-			return operation.Result{}, err
+		if bundle.DigestChanged || bundle.Digest != in.Digest {
+			return operation.Result{}, operation.NotPerformed(
+				operation.ErrorCodePreviewStale,
+				operation.NewError(operation.ErrorCodePreviewStale, "skill files on disk changed since the preview"),
+			)
 		}
-		recordName = record.Name
+		recordedTaint := taintSource
+		if clearingTaint {
+			recordedTaint = ""
+			if err := o.engine.commitClearTaint(ctx, in.ID, in.Digest, encoded); err != nil {
+				return operation.Result{}, err
+			}
+		} else {
+			if err := o.engine.commitAccept(ctx, in.ID, in.Digest, encoded, taintSource); err != nil {
+				return operation.Result{}, err
+			}
+		}
 		applied = true
 		return operation.JSONResult(map[string]any{
 			"id":                    in.ID,
-			"name":                  recordName,
+			"name":                  record.Name,
 			"state":                 StateActive,
 			"digest":                in.Digest,
 			"granted":               nonNilSlice(granted),
-			"accepted_taint_source": taintSource,
+			"accepted_taint_source": recordedTaint,
 		})
 	})
 	if err != nil {

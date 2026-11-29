@@ -39,6 +39,7 @@ type Registry interface {
 	ListByState(ctx context.Context, state string, limit int) ([]Record, error)
 	ListAll(ctx context.Context, limit int) ([]Record, error)
 	AcceptSkill(ctx context.Context, id, digest, granted, taintSource string) error
+	ClearSkillTaint(ctx context.Context, id, digest, granted string) error
 	RejectSkill(ctx context.Context, id string) error
 	DisableSkill(ctx context.Context, id string) error
 }

@@ -102,9 +102,21 @@ func installOAuthPlugin(t *testing.T, cfg string, as *authtest.Server, approve b
 	if err != nil {
 		t.Fatalf("review: %v", err)
 	}
-	if _, err := runPluginCommand(t, cfg, "approve", "mailer", "--digest", pluginDigestFromReview(t, review)[:16]); err != nil {
-		t.Fatalf("approve: %v", err)
+	approvePluginCLI(t, cfg, "mailer", pluginDigestFromReview(t, review)[:16])
+}
+
+func approvePluginCLI(t *testing.T, cfg, id, digest string) string {
+	t.Helper()
+	preview, err := runPluginCommand(t, cfg, "approve", id, "--digest", digest)
+	if err != nil {
+		t.Fatalf("approve preview(%s): %v", id, err)
 	}
+	code := extractConfirmCodeFromLine(t, preview)
+	out, err := runPluginCommand(t, cfg, "approve", id, "--digest", digest, "--apply", code)
+	if err != nil {
+		t.Fatalf("approve(%s): %v", id, err)
+	}
+	return out
 }
 
 func TestPluginReviewShowsTheOAuth2EndpointsAndScopes(t *testing.T) {
@@ -231,9 +243,7 @@ func TestPluginLoginOnAPluginWithoutAuthNeedsNoLogin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("review: %v", err)
 	}
-	if _, err := runPluginCommand(t, cfg, "approve", "demo", "--digest", pluginDigestFromReview(t, review)[:16]); err != nil {
-		t.Fatalf("approve: %v", err)
-	}
+	approvePluginCLI(t, cfg, "demo", pluginDigestFromReview(t, review)[:16])
 	err = runPluginCommandIn(t, cfg, strings.NewReader(""), &bytes.Buffer{}, "login", "demo", "--paste")
 	if err == nil || !strings.Contains(err.Error(), "plugin_invalid_argument") {
 		t.Fatalf("login error = %v", err)

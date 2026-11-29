@@ -9,6 +9,9 @@ import (
 	"testing"
 
 	"github.com/anggasct/aura/internal/modules/mcp"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
 const (
@@ -64,6 +67,30 @@ func runMCPCommand(t *testing.T, args ...string) (string, error) {
 	return out.String(), err
 }
 
+func approveMCPCLI(t *testing.T, cfg, server string) (string, error) {
+	t.Helper()
+	preview, err := runMCPCommand(t, "mcp", "trust", "approve", server, "--config", cfg)
+	if err != nil {
+		return preview, err
+	}
+	code := extractConfirmCode(t, preview, "confirm with: aura mcp trust approve "+server+" --apply ")
+	return runMCPCommand(t, "mcp", "trust", "approve", server, "--apply", code, "--config", cfg)
+}
+
+func openMCPTrustRegistryForTest(t *testing.T, dataRoot string) *mcp.SQLiteTrustRegistry {
+	t.Helper()
+	db, err := sqlite.Open(t.Context(), filepath.Join(dataRoot, "aura.db"), sqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	registry, err := mcp.NewSQLiteTrustRegistry(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteTrustRegistry: %v", err)
+	}
+	return registry
+}
+
 func listMCPJSON(t *testing.T, cfg string) mcpListJSON {
 	t.Helper()
 	out, err := runMCPCommand(t, "mcp", "list", "--json", "--config", cfg)
@@ -114,8 +141,9 @@ func TestMCPListShowsStateWithoutSecrets(t *testing.T) {
 			t.Errorf("server = %+v", server)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dataRoot, "mcp", "trust.json")); !os.IsNotExist(err) {
-		t.Errorf("listing wrote trust state: %v", err)
+	registry := openMCPTrustRegistryForTest(t, dataRoot)
+	if _, err := registry.GetTrust(t.Context(), "docs"); err == nil {
+		t.Error("listing wrote trust state")
 	}
 }
 
@@ -131,11 +159,23 @@ func TestMCPListWithoutServers(t *testing.T) {
 	}
 }
 
-func TestMCPTrustApproveBindsToCurrentDigest(t *testing.T) {
+func TestMCPTrustApproveBindsToCurrentDigestAndRequiresCode(t *testing.T) {
 	dataRoot := t.TempDir()
 	cfg := writeMCPConfig(t, dataRoot, "--token="+mcpSecretArg, "")
 
-	out, err := runMCPCommand(t, "mcp", "trust", "approve", "docs", "--config", cfg)
+	preview, err := runMCPCommand(t, "mcp", "trust", "approve", "docs", "--config", cfg)
+	if err != nil {
+		t.Fatalf("approve preview: %v", err)
+	}
+	code := extractConfirmCode(t, preview, "confirm with: aura mcp trust approve docs --apply ")
+	if _, err := runMCPCommand(t, "mcp", "trust", "approve", "docs", "--apply", "AAAA-BBBB", "--config", cfg); !fault.HasCode(err, operation.ErrorCodeConfirmation) {
+		t.Fatalf("wrong code = %v, want %s", err, operation.ErrorCodeConfirmation)
+	}
+	if states := listMCPJSON(t, cfg).Rows; states[0].State != "trust_required" {
+		t.Fatalf("state after wrong code = %q, want trust_required", states[0].State)
+	}
+
+	out, err := runMCPCommand(t, "mcp", "trust", "approve", "docs", "--apply", code, "--config", cfg)
 	if err != nil {
 		t.Fatalf("approve: %v", err)
 	}
@@ -157,7 +197,7 @@ func TestMCPTrustApproveBindsToCurrentDigest(t *testing.T) {
 		t.Fatalf("states after approve = %v", states)
 	}
 
-	again, err := runMCPCommand(t, "mcp", "trust", "approve", "docs", "--config", cfg)
+	again, err := approveMCPCLI(t, cfg, "docs")
 	if err != nil || !strings.Contains(again, "change: already_approved") || !strings.Contains(again, "no change") {
 		t.Fatalf("repeat approve = %q, %v", again, err)
 	}
@@ -170,7 +210,7 @@ func TestMCPTrustApproveBindsToCurrentDigest(t *testing.T) {
 	if states["docs"] != "digest_changed" {
 		t.Fatalf("state after edit = %v", states)
 	}
-	if _, err := runMCPCommand(t, "mcp", "trust", "approve", "docs", "--config", edited); err != nil {
+	if _, err := approveMCPCLI(t, edited, "docs"); err != nil {
 		t.Fatalf("approve after edit: %v", err)
 	}
 	if got := listMCPJSON(t, edited).Rows[0].State; got != "approved" {
@@ -178,40 +218,31 @@ func TestMCPTrustApproveBindsToCurrentDigest(t *testing.T) {
 	}
 }
 
-func TestMCPTrustFileIsOwnerOnlyAndAtomic(t *testing.T) {
+func TestMCPTrustStoredInSQLiteWithoutSecrets(t *testing.T) {
 	dataRoot := t.TempDir()
 	cfg := writeMCPConfig(t, dataRoot, "--x", "")
 	for _, name := range []string{"docs", "remote"} {
-		if _, err := execute(t, "mcp", "trust", "approve", name, "--config", cfg); err != nil {
+		if _, err := approveMCPCLI(t, cfg, name); err != nil {
 			t.Fatalf("approve %s: %v", name, err)
 		}
 	}
-	dir := filepath.Join(dataRoot, "mcp")
-	info, err := os.Stat(filepath.Join(dir, "trust.json"))
-	if err != nil {
-		t.Fatalf("trust file: %v", err)
+	if _, err := os.Stat(filepath.Join(dataRoot, "mcp", "trust.json")); !os.IsNotExist(err) {
+		t.Errorf("unexpected legacy trust.json file created: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("trust file mode = %o, want 600", info.Mode().Perm())
-	}
-	dirInfo, err := os.Stat(dir)
-	if err != nil {
-		t.Fatalf("trust dir: %v", err)
-	}
-	if dirInfo.Mode().Perm() != 0o700 {
-		t.Errorf("trust dir mode = %o, want 700", dirInfo.Mode().Perm())
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 1 {
-		t.Errorf("trust dir entries = %v, %v, want only trust.json", entries, err)
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, "trust.json"))
-	if err != nil {
-		t.Fatalf("read trust file: %v", err)
-	}
-	for _, forbidden := range []string{mcpSecretEnv, mcpRemoteURL, "/usr/local/bin/docs-mcp", "API_KEY"} {
-		if strings.Contains(string(raw), forbidden) {
-			t.Errorf("trust file stores %q", forbidden)
+	registry := openMCPTrustRegistryForTest(t, dataRoot)
+	for _, name := range []string{"docs", "remote"} {
+		rec, err := registry.GetTrust(t.Context(), name)
+		if err != nil {
+			t.Fatalf("GetTrust(%s): %v", name, err)
+		}
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", name, err)
+		}
+		for _, forbidden := range []string{mcpSecretEnv, mcpRemoteURL, "/usr/local/bin/docs-mcp", "API_KEY"} {
+			if strings.Contains(string(raw), forbidden) {
+				t.Errorf("trust row stores %q", forbidden)
+			}
 		}
 	}
 }
@@ -219,20 +250,17 @@ func TestMCPTrustFileIsOwnerOnlyAndAtomic(t *testing.T) {
 func TestMCPTrustApprovesChangedToolSurface(t *testing.T) {
 	dataRoot := t.TempDir()
 	cfg := writeMCPConfig(t, dataRoot, "--x", "")
-	if _, err := execute(t, "mcp", "trust", "approve", "docs", "--config", cfg); err != nil {
+	if _, err := approveMCPCLI(t, cfg, "docs"); err != nil {
 		t.Fatalf("approve: %v", err)
 	}
-	registry, err := mcp.NewFileTrustRegistry(filepath.Join(dataRoot, "mcp", "trust.json"))
-	if err != nil {
-		t.Fatalf("NewFileTrustRegistry: %v", err)
-	}
+	registry := openMCPTrustRegistryForTest(t, dataRoot)
 	if err := registry.SaveSessionTrust(t.Context(), "docs", "surface-2", nil, []string{"write", "read"}); err != nil {
 		t.Fatalf("SaveSessionTrust: %v", err)
 	}
 	if got := listMCPJSON(t, cfg).Rows[0].State; got != "digest_changed" {
 		t.Fatalf("state with a pending tool surface = %q", got)
 	}
-	out, err := execute(t, "mcp", "trust", "approve", "docs", "--config", cfg)
+	out, err := approveMCPCLI(t, cfg, "docs")
 	if err != nil || !strings.Contains(out, "change: tool_surface_approved") || !strings.Contains(out, "read") || !strings.Contains(out, "write") {
 		t.Fatalf("approve = %q, %v", out, err)
 	}
@@ -244,13 +272,10 @@ func TestMCPTrustApprovesChangedToolSurface(t *testing.T) {
 func TestMCPListShowsOnlyThePinnedToolSurface(t *testing.T) {
 	dataRoot := t.TempDir()
 	cfg := writeMCPConfig(t, dataRoot, "--x", "")
-	if _, err := execute(t, "mcp", "trust", "approve", "docs", "--config", cfg); err != nil {
+	if _, err := approveMCPCLI(t, cfg, "docs"); err != nil {
 		t.Fatalf("approve: %v", err)
 	}
-	registry, err := mcp.NewFileTrustRegistry(filepath.Join(dataRoot, "mcp", "trust.json"))
-	if err != nil {
-		t.Fatalf("NewFileTrustRegistry: %v", err)
-	}
+	registry := openMCPTrustRegistryForTest(t, dataRoot)
 	if err := registry.SaveSessionTrust(t.Context(), "docs", "surface-1", nil, []string{"write", "read"}); err != nil {
 		t.Fatalf("SaveSessionTrust: %v", err)
 	}
@@ -285,7 +310,7 @@ func TestMCPListShowsOnlyThePinnedToolSurface(t *testing.T) {
 func TestMCPTrustRevoke(t *testing.T) {
 	dataRoot := t.TempDir()
 	cfg := writeMCPConfig(t, dataRoot, "--x", "")
-	if _, err := execute(t, "mcp", "trust", "approve", "docs", "--config", cfg); err != nil {
+	if _, err := approveMCPCLI(t, cfg, "docs"); err != nil {
 		t.Fatalf("approve: %v", err)
 	}
 	out, err := execute(t, "mcp", "trust", "revoke", "docs", "--config", cfg)
@@ -304,7 +329,7 @@ func TestMCPTrustRevoke(t *testing.T) {
 func TestMCPTrustRevokeCleansRecordsOfRemovedServers(t *testing.T) {
 	dataRoot := t.TempDir()
 	cfg := writeMCPConfig(t, dataRoot, "--x", "")
-	if _, err := execute(t, "mcp", "trust", "approve", "docs", "--config", cfg); err != nil {
+	if _, err := approveMCPCLI(t, cfg, "docs"); err != nil {
 		t.Fatalf("approve: %v", err)
 	}
 	without := writeAgentsConfig(t, "storage:\n  path: "+dataRoot+"\n")
@@ -326,28 +351,5 @@ func TestMCPTrustUnknownServersFailWithStableCode(t *testing.T) {
 	}
 	if _, err := execute(t, "mcp", "trust", "approve", "--config", cfg); err == nil {
 		t.Error("approve without a server name accepted")
-	}
-}
-
-func TestMCPListFailsOnCorruptTrustFile(t *testing.T) {
-	dataRoot := t.TempDir()
-	cfg := writeMCPConfig(t, dataRoot, "--x", "")
-	if err := os.MkdirAll(filepath.Join(dataRoot, "mcp"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	corrupt := []byte("{broken")
-	path := filepath.Join(dataRoot, "mcp", "trust.json")
-	if err := os.WriteFile(path, corrupt, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := execute(t, "mcp", "list", "--config", cfg); err == nil {
-		t.Fatal("corrupt trust file listed as if empty")
-	}
-	if _, err := execute(t, "mcp", "trust", "approve", "docs", "--config", cfg); err == nil {
-		t.Fatal("approval written over a corrupt trust file")
-	}
-	after, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(after, corrupt) {
-		t.Fatalf("corrupt trust file was modified: %q, %v", after, err)
 	}
 }

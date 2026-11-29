@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -26,7 +27,7 @@ type ModuleDeps struct {
 	Config         *Config
 	Plugins        []PluginServer
 	Broker         *toolbroker.Broker
-	TrustPath      string
+	DB             *sql.DB
 	Resolver       egress.Resolver
 	HTTPClient     *http.Client
 	SessionStarter SessionStarter
@@ -68,12 +69,12 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		mcpConfig = &Config{}
 	}
 	var registry TrustRegistry
-	if len(servers) > 0 || deps.TrustPath != "" {
-		fileRegistry, err := NewFileTrustRegistry(deps.TrustPath)
+	if len(servers) > 0 || deps.DB != nil {
+		sqliteRegistry, err := NewSQLiteTrustRegistry(deps.DB)
 		if err != nil {
 			return nil, err
 		}
-		registry = fileRegistry
+		registry = sqliteRegistry
 	}
 	httpClient := deps.HTTPClient
 	if httpClient == nil {

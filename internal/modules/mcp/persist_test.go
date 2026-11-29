@@ -1,12 +1,14 @@
 package mcp
 
 import (
-	"bytes"
-	"github.com/anggasct/aura/internal/platform/fault"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 )
 
 func TestFileTokenStoreRoundTrip(t *testing.T) {
@@ -57,13 +59,21 @@ func TestFileTokenStoreCorruptFails(t *testing.T) {
 	}
 }
 
-func TestFileTrustRegistryPersistsApprovals(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "trust.json")
-	first, err := NewFileTrustRegistry(path)
-	if err != nil {
-		t.Fatalf("NewFileTrustRegistry(): %v", err)
-	}
+func TestSQLiteTrustRegistryPersistsApprovals(t *testing.T) {
 	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "mcp.db")
+	migrations, err := sqlite.History(Schema())
+	if err != nil {
+		t.Fatalf("sqlite.History: %v", err)
+	}
+	firstDB, err := sqlite.OpenAndMigrate(ctx, dbPath, sqlite.Options{}, migrations)
+	if err != nil {
+		t.Fatalf("OpenAndMigrate(first): %v", err)
+	}
+	first, err := NewSQLiteTrustRegistry(firstDB)
+	if err != nil {
+		t.Fatalf("NewSQLiteTrustRegistry(): %v", err)
+	}
 	if err := first.ApproveConfig(ctx, "srv", "config-1"); err != nil {
 		t.Fatalf("ApproveConfig(): %v", err)
 	}
@@ -76,10 +86,18 @@ func TestFileTrustRegistryPersistsApprovals(t *testing.T) {
 	if err := first.Approve(ctx, "srv", "digest-1"); err != nil {
 		t.Fatalf("Approve(): %v", err)
 	}
+	if err := firstDB.Close(); err != nil {
+		t.Fatalf("close first db: %v", err)
+	}
 
-	second, err := NewFileTrustRegistry(path)
+	secondDB, err := sqlite.OpenAndMigrate(ctx, dbPath, sqlite.Options{}, migrations)
 	if err != nil {
-		t.Fatalf("NewFileTrustRegistry(): %v", err)
+		t.Fatalf("OpenAndMigrate(second): %v", err)
+	}
+	t.Cleanup(func() { _ = secondDB.Close() })
+	second, err := NewSQLiteTrustRegistry(secondDB)
+	if err != nil {
+		t.Fatalf("NewSQLiteTrustRegistry(): %v", err)
 	}
 	if trusted, err := second.IsTrusted(ctx, "srv", "digest-1"); err != nil || !trusted {
 		t.Errorf("approval lost across restart: %v, %v", trusted, err)
@@ -105,109 +123,16 @@ func TestFileTrustRegistryPersistsApprovals(t *testing.T) {
 	}
 }
 
-func TestFileTrustRegistryCorruptFails(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "trust.json")
-	if err := os.WriteFile(path, []byte("[broken"), 0o600); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	registry, err := NewFileTrustRegistry(path)
-	if err != nil {
-		t.Fatalf("NewFileTrustRegistry(): %v", err)
-	}
-	if _, err := registry.IsTrusted(t.Context(), "srv", "digest"); err == nil {
-		t.Error("corrupt registry accepted")
-	}
-}
-
-func TestFileTrustRegistryWritesOwnerOnlyAtomically(t *testing.T) {
+func TestSQLiteTrustRegistryAcrossInstancesSeesLatestWrites(t *testing.T) {
 	ctx := t.Context()
-	dir := filepath.Join(t.TempDir(), "mcp")
-	path := filepath.Join(dir, "trust.json")
-	registry, err := NewFileTrustRegistry(path)
+	db := sqlitetest.OpenMigrated(t, Schema())
+	daemon, err := NewSQLiteTrustRegistry(db)
 	if err != nil {
-		t.Fatalf("NewFileTrustRegistry(): %v", err)
+		t.Fatalf("NewSQLiteTrustRegistry(daemon): %v", err)
 	}
-	for i := range 3 {
-		if err := registry.ApproveConfig(ctx, "srv", "config-"+string(rune('a'+i))); err != nil {
-			t.Fatalf("ApproveConfig(): %v", err)
-		}
-	}
-	fileInfo, err := os.Stat(path)
+	cli, err := NewSQLiteTrustRegistry(db)
 	if err != nil {
-		t.Fatalf("Stat(file): %v", err)
-	}
-	if fileInfo.Mode().Perm() != 0o600 {
-		t.Errorf("file mode = %o, want 600", fileInfo.Mode().Perm())
-	}
-	dirInfo, err := os.Stat(dir)
-	if err != nil {
-		t.Fatalf("Stat(dir): %v", err)
-	}
-	if dirInfo.Mode().Perm() != 0o700 {
-		t.Errorf("dir mode = %o, want 700", dirInfo.Mode().Perm())
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("ReadDir(): %v", err)
-	}
-	if len(entries) != 1 {
-		t.Errorf("directory holds %d entries, want only the registry file", len(entries))
-	}
-}
-
-func TestFileTrustRegistryCorruptFileIsNeverOverwritten(t *testing.T) {
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "trust.json")
-	corrupt := []byte("[broken")
-	if err := os.WriteFile(path, corrupt, 0o600); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	registry, err := NewFileTrustRegistry(path)
-	if err != nil {
-		t.Fatalf("NewFileTrustRegistry(): %v", err)
-	}
-	if _, err := registry.IsConfigTrusted(ctx, "srv", "cfg"); err == nil {
-		t.Fatal("corrupt registry read accepted")
-	}
-	if err := registry.ApproveConfig(ctx, "srv", "cfg"); err == nil {
-		t.Fatal("approval written over a corrupt registry")
-	}
-	if _, err := registry.Revoke(ctx, "srv"); err == nil {
-		t.Fatal("revoke succeeded over a corrupt registry")
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile(): %v", err)
-	}
-	if !bytes.Equal(after, corrupt) {
-		t.Error("corrupt registry was rewritten")
-	}
-}
-
-func TestFileTrustRegistryRejectsUnknownVersion(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "trust.json")
-	if err := os.WriteFile(path, []byte(`{"version":99,"servers":{}}`), 0o600); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	registry, err := NewFileTrustRegistry(path)
-	if err != nil {
-		t.Fatalf("NewFileTrustRegistry(): %v", err)
-	}
-	if _, err := registry.IsConfigTrusted(t.Context(), "srv", "cfg"); err == nil {
-		t.Fatal("unknown registry version accepted")
-	}
-}
-
-func TestFileTrustRegistryAcrossInstancesSeesLatestWrites(t *testing.T) {
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "trust.json")
-	daemon, err := NewFileTrustRegistry(path)
-	if err != nil {
-		t.Fatalf("NewFileTrustRegistry(): %v", err)
-	}
-	cli, err := NewFileTrustRegistry(path)
-	if err != nil {
-		t.Fatalf("NewFileTrustRegistry(): %v", err)
+		t.Fatalf("NewSQLiteTrustRegistry(cli): %v", err)
 	}
 	if trusted, err := daemon.IsConfigTrusted(ctx, "srv", "cfg"); err != nil || trusted {
 		t.Fatalf("empty registry trusted: %v, %v", trusted, err)
@@ -216,12 +141,18 @@ func TestFileTrustRegistryAcrossInstancesSeesLatestWrites(t *testing.T) {
 		t.Fatalf("ApproveConfig(): %v", err)
 	}
 	if trusted, err := daemon.IsConfigTrusted(ctx, "srv", "cfg"); err != nil || !trusted {
-		t.Fatalf("approval written by another process not seen: %v, %v", trusted, err)
+		t.Fatalf("approval written by another instance not seen: %v, %v", trusted, err)
 	}
 	if err := daemon.SaveSessionTrust(ctx, "srv", "tools", nil, nil); err != nil {
 		t.Fatalf("SaveSessionTrust(): %v", err)
 	}
 	if trusted, err := cli.IsConfigTrusted(ctx, "srv", "cfg"); err != nil || !trusted {
 		t.Fatalf("daemon write dropped the config approval: %v, %v", trusted, err)
+	}
+}
+
+func TestSQLiteTrustRegistryRejectsNilDB(t *testing.T) {
+	if _, err := NewSQLiteTrustRegistry(nil); !fault.HasCode(err, ErrConfigInvalid) {
+		t.Fatalf("NewSQLiteTrustRegistry(nil) = %v, want %s", err, ErrConfigInvalid)
 	}
 }

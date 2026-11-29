@@ -33,12 +33,8 @@ func installApprovedCLIPlugin(t *testing.T, h *mcpHarness, manifest string) *plu
 
 func (h *mcpHarness) startPlugins(t *testing.T, starter mcp.SessionStarter, plugins *plugin.Module) *mcp.Module {
 	t.Helper()
-	trustPath, err := mcpTrustRegistryPath(&h.cfg)
-	if err != nil {
-		t.Fatalf("mcpTrustRegistryPath: %v", err)
-	}
 	started, err := mcp.New(t.Context(), &mcp.ModuleDeps{
-		Config: h.cfg.MCP, Broker: h.executor.Broker(), Logger: slog.New(slog.DiscardHandler), SessionStarter: starter, TrustPath: trustPath, Plugins: mcpPluginsFromBackends(plugins.MCPBackends()),
+		Config: h.cfg.MCP, Broker: h.executor.Broker(), Logger: slog.New(slog.DiscardHandler), SessionStarter: starter, DB: h.db, Plugins: mcpPluginsFromBackends(plugins.MCPBackends()),
 	})
 	if err != nil {
 		t.Fatalf("mcp.New: %v", err)

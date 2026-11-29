@@ -110,7 +110,8 @@ type registryRig struct {
 	pluginDigest  string
 	pluginService *plugin.Service
 	skillsEngine  *skills.Engine
-	mcpRegistry   *mcp.FileTrustRegistry
+	skillsRoot    string
+	mcpRegistry   *mcp.SQLiteTrustRegistry
 	mcpServers    []mcp.ServerConfig
 }
 
@@ -140,7 +141,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), memory.Schema(), plugin.Schema(), profile.Schema(), skills.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), mcp.Schema(), memory.Schema(), plugin.Schema(), profile.Schema(), skills.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -336,9 +337,9 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		t.Fatalf("plugin.NewOperations: %v", err)
 	}
 
-	mcpTrustReg, err := mcp.NewFileTrustRegistry(filepath.Join(t.TempDir(), "mcp", "trust.json"))
+	mcpTrustReg, err := mcp.NewSQLiteTrustRegistry(db)
 	if err != nil {
-		t.Fatalf("mcp.NewFileTrustRegistry: %v", err)
+		t.Fatalf("mcp.NewSQLiteTrustRegistry: %v", err)
 	}
 	mcpServers := []mcp.ServerConfig{{
 		Name:      "docs",
@@ -450,6 +451,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		pluginDigest:  installedPlugin.Digest,
 		pluginService: pluginService,
 		skillsEngine:  skillsEngine,
+		skillsRoot:    skillsRoot,
 		mcpRegistry:   mcpTrustReg,
 		mcpServers:    mcpServers,
 	}
