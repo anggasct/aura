@@ -293,7 +293,7 @@ func failureBranches(detail string) []failureBranch {
 			name:  "coded broker error",
 			err:   errorf(ResultPolicyDenied, "denied %s", detail),
 			class: ResultPolicyDenied,
-			text:  "policy_denied: policy_denied: denied " + detail,
+			text:  "policy_denied: denied " + detail,
 		},
 		{
 			name:  "sandbox path denial",
@@ -673,7 +673,7 @@ func TestDurableToolOutcomeSurvivesBeingInvokedAgain(t *testing.T) {
 			if calls := first.calls.Load(); calls != 1 {
 				t.Errorf("first tool calls = %d, want 1", calls)
 			}
-			wantFirst := callOutcome{class: ResultPolicyDenied, text: "policy_denied: policy_denied: denied first"}
+			wantFirst := callOutcome{class: ResultPolicyDenied, text: "policy_denied: denied first"}
 			for i, outcome := range outcomes {
 				if outcome.first != wantFirst {
 					t.Errorf("first tool in invocation %d = %+v, want %+v", i+1, outcome.first, wantFirst)

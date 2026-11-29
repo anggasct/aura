@@ -257,7 +257,7 @@ func (s *runSuite) requireEffectStepRefused(t *testing.T, phrase string) {
 		t.Errorf("step runs of %s = %d, want 1", effectStepID, effectSteps)
 	}
 	class := string(toolbroker.ResultExecutionFailed)
-	want := journaledAction{Status: workflow.StepFailed, ErrorCode: string(workflow.ErrorCodeStepFailed), Detail: class + ": " + class + ": " + phrase}
+	want := journaledAction{Status: workflow.StepFailed, ErrorCode: string(workflow.ErrorCodeStepFailed), Detail: class + ": " + phrase}
 	for attempt := range 2 {
 		record, found := s.journaledAttempt(t, attempt)
 		if !found || record != want {
