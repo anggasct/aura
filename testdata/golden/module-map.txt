@@ -71,6 +71,7 @@ internal/modules/
   internal/modules/child
   internal/modules/codeexec
   internal/modules/codeexec/interpreter
+  internal/modules/coding
   internal/modules/compaction
   internal/modules/eval
   internal/modules/eval/persona (package personaeval)

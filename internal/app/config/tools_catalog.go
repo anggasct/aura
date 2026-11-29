@@ -3,6 +3,7 @@ package config
 import (
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/modules/codeexec"
+	"github.com/anggasct/aura/internal/modules/coding"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
 	"github.com/anggasct/aura/internal/modules/handoff"
@@ -14,12 +15,13 @@ import (
 )
 
 func BuiltinToolDefinitions() []tools.Definition {
-	definitions := make([]tools.Definition, 0, 17)
+	definitions := make([]tools.Definition, 0, 21)
 	definitions = append(definitions,
 		shellexec.ToolDefinition(),
 		codeexec.ToolDefinition(),
 	)
 	definitions = append(definitions, filesystem.ToolDefinitions()...)
+	definitions = append(definitions, coding.ToolDefinitions()...)
 	definitions = append(definitions,
 		fetch.ToolDefinition(),
 		search.ToolDefinition(),

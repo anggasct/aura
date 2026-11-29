@@ -151,6 +151,7 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		EvalDir:         override.Evals.Dir,
 		Workflows:       slices.Clone(override.Workflows),
 		Plugins:         slices.Clone(override.Plugins),
+		Repos:           slices.Clone(override.Repos),
 
 		Knowledge:          slices.Clone(override.Knowledge),
 		PrincipalKnowledge: slices.Clone(override.PrincipalKnowledge),
@@ -188,6 +189,12 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	}
 	if path, detail := operationToolDefect(definition.Audience, &toolLists{listed: definition.Tools, principal: definition.PrincipalTools, public: definition.PublicTools}); path != "" {
 		return nil, codedError(ErrorCodePersonaInvalid, field+"."+path+": "+detail)
+	}
+	if path, detail := repoToolDefect(definition.Audience, &toolLists{listed: definition.Tools, principal: definition.PrincipalTools, public: definition.PublicTools}); path != "" {
+		return nil, codedError(ErrorCodePersonaInvalid, field+"."+path+": "+detail)
+	}
+	if err := validateRepos(field, definition.Audience, definition.Repos); err != nil {
+		return nil, err
 	}
 	definition.Capabilities = append([]string(nil), override.Capabilities...)
 	definition.Name = cmp.Or(override.Name, definition.Name, definition.ID)
