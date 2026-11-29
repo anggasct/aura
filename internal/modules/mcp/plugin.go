@@ -14,9 +14,11 @@ const (
 )
 
 type PluginTool struct {
-	Name        string
-	Description string
-	Display     []string
+	Name            string
+	Description     string
+	Display         []string
+	ExactDisplay    bool
+	NoStandingGrant bool
 }
 
 type PluginServer struct {
@@ -48,22 +50,13 @@ func pluginServerName(id string) string {
 	return pluginNamePrefix + id
 }
 
-func (p *PluginServer) approvedDescription(tool string) string {
+func (p *PluginServer) approvedTool(name string) (PluginTool, bool) {
 	for i := range p.Tools {
-		if p.Tools[i].Name == tool {
-			return p.Tools[i].Description
+		if p.Tools[i].Name == name {
+			return p.Tools[i], true
 		}
 	}
-	return ""
-}
-
-func (p *PluginServer) approvedDisplay(tool string) []string {
-	for i := range p.Tools {
-		if p.Tools[i].Name == tool {
-			return slices.Clone(p.Tools[i].Display)
-		}
-	}
-	return nil
+	return PluginTool{}, false
 }
 
 func clonePluginServer(plugin *PluginServer) PluginServer {
@@ -116,7 +109,7 @@ func validatePluginServers(plugins []PluginServer, cfg *Config) error {
 func splitApprovedTools(discovered []DiscoveredTool, approved []PluginTool) (exposed []DiscoveredTool, drift []string) {
 	for i := range discovered {
 		index := slices.IndexFunc(approved, func(tool PluginTool) bool { return tool.Name == discovered[i].Name })
-		if index >= 0 && tools.CheckDisplaySchema(approved[index].Display, discovered[i].InputSchema) == nil {
+		if index >= 0 && tools.CheckExactDisplaySchema(approved[index].Display, approved[index].ExactDisplay, discovered[i].InputSchema) == nil {
 			exposed = append(exposed, discovered[i])
 			continue
 		}

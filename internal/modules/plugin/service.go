@@ -281,11 +281,13 @@ type BackendSummary struct {
 }
 
 type ReviewTool struct {
-	ID          string
-	Name        string
-	Tier        string
-	Description string
-	Display     []string
+	ID              string
+	Name            string
+	Tier            string
+	Description     string
+	Display         []string
+	ExactDisplay    bool
+	NoStandingGrant bool
 }
 
 type ReviewSecret struct {
@@ -337,7 +339,15 @@ func (s *Service) Review(ctx context.Context, id string) (*Review, error) {
 	normalized := manifest.normalized()
 	for i := range normalized.Tools {
 		tool := &normalized.Tools[i]
-		review.Tools = append(review.Tools, ReviewTool{ID: tools.PluginToolID(record.ID, tool.Name), Name: tool.Name, Tier: tool.Tier, Description: tool.Description, Display: slices.Clone(tool.Display)})
+		review.Tools = append(review.Tools, ReviewTool{
+			ID:              tools.PluginToolID(record.ID, tool.Name),
+			Name:            tool.Name,
+			Tier:            tool.Tier,
+			Description:     tool.Description,
+			Display:         slices.Clone(tool.Display),
+			ExactDisplay:    tool.ExactDisplay,
+			NoStandingGrant: tool.NoStandingGrant,
+		})
 	}
 	for i := range normalized.Secrets {
 		review.Secrets = append(review.Secrets, ReviewSecret{Name: normalized.Secrets[i].Name, Ref: normalized.Secrets[i].Ref})

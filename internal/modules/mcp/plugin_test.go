@@ -380,3 +380,71 @@ func TestNewManagerRejectsInvalidPluginDisplayNames(t *testing.T) {
 		})
 	}
 }
+
+func TestConnectorAndMCPHideExactDisplayToolsWithoutStrictSchema(t *testing.T) {
+	cases := []struct {
+		name            string
+		display         []string
+		exactDisplay    bool
+		noStandingGrant bool
+		schema          string
+		exposed         bool
+	}{
+		{
+			name:         "exact without display rejects loose schema",
+			exactDisplay: true,
+			schema:       `{"type":"object"}`,
+			exposed:      false,
+		},
+		{
+			name:         "exact without display accepts zero-argument strict schema",
+			exactDisplay: true,
+			schema:       `{"type":"object","additionalProperties":false}`,
+			exposed:      true,
+		},
+		{
+			name:            "exact with display and no_standing_grant propagates onto broker",
+			display:         []string{"repo", "body"},
+			exactDisplay:    true,
+			noStandingGrant: true,
+			schema:          `{"type":"object","properties":{"repo":{"type":"string"},"body":{"type":"string"}},"additionalProperties":false}`,
+			exposed:         true,
+		},
+		{
+			name:         "exact with display rejects loose schema",
+			display:      []string{"repo", "body"},
+			exactDisplay: true,
+			schema:       `{"type":"object","properties":{"repo":{"type":"string"},"body":{"type":"string"}}}`,
+			exposed:      false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var prompts int
+			broker := countingBroker(t, &prompts)
+			starter := &stubSessionStarter{session: &scriptedSession{toolNames: []string{"comment"}, schemas: map[string]string{"comment": tc.schema}}}
+			server := pluginServer("forge", "comment")
+			server.Tools[0].Display = tc.display
+			server.Tools[0].ExactDisplay = tc.exactDisplay
+			server.Tools[0].NoStandingGrant = tc.noStandingGrant
+			mgr := startPluginManager(t, broker, nil, starter, server)
+			if err := mgr.Start(t.Context()); err != nil {
+				t.Fatalf("Start(): %v", err)
+			}
+			definition, registered := toolDefinition(broker, "plugin_forge_comment")
+			if registered != tc.exposed {
+				t.Fatalf("registered = %v, want %v", registered, tc.exposed)
+			}
+			status := mgr.PluginStatuses()[0]
+			if !tc.exposed {
+				if !slices.Equal(status.Drift, []string{"comment"}) || len(status.Tools) != 0 {
+					t.Fatalf("status = %+v, want comment in drift", status)
+				}
+				return
+			}
+			if definition.ExactDisplay != tc.exactDisplay || definition.NoStandingGrant != tc.noStandingGrant || !slices.Equal(definition.Display, tc.display) {
+				t.Fatalf("definition = %+v, want exact=%t noStanding=%t display=%v", definition, tc.exactDisplay, tc.noStandingGrant, tc.display)
+			}
+		})
+	}
+}

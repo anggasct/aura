@@ -125,6 +125,9 @@ func (d *Definition) StepToolAllowed(class principal.Class, tool *tools.Definiti
 	}
 	switch class {
 	case principal.ClassOwner:
+		if tool.Plugin != nil && d.ListsPlugin(tool.Plugin.ID) {
+			return true
+		}
 		if len(d.Tools) > 0 {
 			return tools.ListedInCeiling(d.Tools, tool.Name, tool)
 		}

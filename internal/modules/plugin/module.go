@@ -218,10 +218,12 @@ func connectorConfigsFromPlan(plan *Plan) []connector.Config {
 		}
 		for _, tool := range active.Tools {
 			cfg.Tools = append(cfg.Tools, connector.Tool{
-				Name:        tool.Name,
-				Description: tool.Description,
-				Effect:      tool.Tier == TierEffect,
-				Display:     slices.Clone(tool.Display),
+				Name:            tool.Name,
+				Description:     tool.Description,
+				Effect:          tool.Tier == TierEffect,
+				Display:         slices.Clone(tool.Display),
+				ExactDisplay:    tool.ExactDisplay,
+				NoStandingGrant: tool.NoStandingGrant,
 			})
 		}
 		configs = append(configs, cfg)

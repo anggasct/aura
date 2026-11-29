@@ -273,6 +273,43 @@ func TestDisplaySchemaCheck(t *testing.T) {
 	}
 }
 
+func TestCheckExactDisplaySchema(t *testing.T) {
+	strict := `{"type":"object","properties":{"repo":{"type":"string"},"body":{"type":"string"}},"additionalProperties":false}`
+	zeroArg := `{"type":"object","additionalProperties":false}`
+	cases := []struct {
+		name         string
+		display      []string
+		exactDisplay bool
+		schema       string
+		valid        bool
+	}{
+		{"no display and not exact needs no strictness", nil, false, `{"type":"object"}`, true},
+		{"exact without display accepts zero-argument strict schema", nil, true, zeroArg, true},
+		{"exact without display accepts strict schema with properties", nil, true, strict, true},
+		{"exact without display accepts whitespace around false", nil, true, `{"type":"object","additionalProperties" : false }`, true},
+		{"exact without display rejects missing additionalProperties", nil, true, `{"type":"object"}`, false},
+		{"exact without display rejects additionalProperties true", nil, true, `{"type":"object","additionalProperties":true}`, false},
+		{"exact without display rejects additionalProperties schema", nil, true, `{"type":"object","additionalProperties":{"type":"string"}}`, false},
+		{"exact without display rejects empty schema", nil, true, ``, false},
+		{"exact without display rejects non-object schema", nil, true, `[]`, false},
+		{"exact with display accepts strict declared fields", []string{"repo", "body"}, true, strict, true},
+		{"exact with display rejects undeclared field", []string{"repo", "missing"}, true, strict, false},
+		{"exact with display rejects loose schema", []string{"repo"}, true, `{"type":"object","properties":{"repo":{}}}`, false},
+		{"non-exact with display still requires strict schema", []string{"repo"}, false, `{"type":"object","properties":{"repo":{}}}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tools.CheckExactDisplaySchema(tc.display, tc.exactDisplay, json.RawMessage(tc.schema))
+			if tc.valid && err != nil {
+				t.Fatalf("CheckExactDisplaySchema: %v", err)
+			}
+			if !tc.valid {
+				requireCode(t, err, tools.ErrorCodeDisplayInvalid)
+			}
+		})
+	}
+}
+
 func TestFieldApprovalAppliesToPluginEffectToolsOnly(t *testing.T) {
 	plugin := &tools.PluginRef{ID: "mailer"}
 	cases := []struct {

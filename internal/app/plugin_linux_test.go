@@ -202,3 +202,55 @@ func TestPluginInstallRejectsAnInlineSecretWithoutEchoingIt(t *testing.T) {
 		t.Fatalf("error echoes the secret: %v", err)
 	}
 }
+
+func TestConnectorAndMCPRegisterExactDisplayAndNoStandingGrantOnBroker(t *testing.T) {
+	const strictMCPManifest = `api_version: aura.plugin/v1
+id: forge
+version: 1.0.0
+name: Forge
+description: Strict MCP plugin.
+capabilities: []
+tools:
+  - name: comment
+    description: Post an issue comment.
+    tier: effect
+    display: [repo, body]
+    exact_display: true
+    no_standing_grant: true
+  - name: ping
+    description: Zero arg ping.
+    tier: read
+    exact_display: true
+    no_standing_grant: true
+egress: []
+secrets: []
+auth:
+  kind: none
+backend:
+  kind: mcp
+  transport: stdio
+  command: ./server
+`
+	h := newMCPHarness(t, nil)
+	installApprovedCLIPlugin(t, h, strictMCPManifest)
+	plugins := planPluginModule(t, h)
+	starter := newFixtureStarter(map[string][]string{"plugin-forge": {"comment", "ping"}})
+	starter.setSchema("plugin-forge", "comment", `{"type":"object","properties":{"repo":{"type":"string"},"body":{"type":"string"}},"additionalProperties":false}`)
+	starter.setSchema("plugin-forge", "ping", `{"type":"object","additionalProperties":false}`)
+	h.startPlugins(t, starter, plugins)
+	for _, name := range []string{"plugin_forge_comment", "plugin_forge_ping"} {
+		found := false
+		for _, def := range h.executor.Broker().Definitions() {
+			if def.Name != name {
+				continue
+			}
+			found = true
+			if !def.ExactDisplay || !def.NoStandingGrant {
+				t.Fatalf("%s definition = %+v, want ExactDisplay and NoStandingGrant", name, def)
+			}
+		}
+		if !found {
+			t.Fatalf("%s was not registered on broker", name)
+		}
+	}
+}

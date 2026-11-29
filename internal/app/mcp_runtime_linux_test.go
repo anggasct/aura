@@ -37,6 +37,7 @@ type fixtureSession struct {
 	mu      sync.Mutex
 	pending [][]byte
 	tools   []string
+	schemas map[string]string
 	calls   int
 	closed  bool
 	broken  bool
@@ -69,7 +70,11 @@ func (s *fixtureSession) Request(_ context.Context, payload []byte) ([]byte, err
 		case "tools/list":
 			entries := make([]string, 0, len(s.tools))
 			for _, name := range s.tools {
-				entries = append(entries, `{"name":"`+name+`","description":"`+name+` tool","inputSchema":{"type":"object"}}`)
+				schema := `{"type":"object"}`
+				if custom, ok := s.schemas[name]; ok && custom != "" {
+					schema = custom
+				}
+				entries = append(entries, `{"name":"`+name+`","description":"`+name+` tool","inputSchema":`+schema+`}`)
 			}
 			s.pending = append(s.pending, []byte(`{"jsonrpc":"2.0","id":`+id+`,"result":{"tools":[`+strings.Join(entries, ",")+`]}}`))
 		case "tools/call":
@@ -125,13 +130,23 @@ func (s *fixtureSession) breakChild() {
 type fixtureStarter struct {
 	mu       sync.Mutex
 	tools    map[string][]string
+	schemas  map[string]map[string]string
 	failing  map[string]bool
 	requests []mcp.ContainedSessionRequest
 	sessions map[string]*fixtureSession
 }
 
 func newFixtureStarter(tools map[string][]string) *fixtureStarter {
-	return &fixtureStarter{tools: tools, failing: map[string]bool{}, sessions: map[string]*fixtureSession{}}
+	return &fixtureStarter{tools: tools, schemas: map[string]map[string]string{}, failing: map[string]bool{}, sessions: map[string]*fixtureSession{}}
+}
+
+func (s *fixtureStarter) setSchema(server, tool, schema string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.schemas[server] == nil {
+		s.schemas[server] = map[string]string{}
+	}
+	s.schemas[server][tool] = schema
 }
 
 func (s *fixtureStarter) StartSession(_ context.Context, req *mcp.ContainedSessionRequest) (mcp.ContainedSession, error) {
@@ -141,7 +156,7 @@ func (s *fixtureStarter) StartSession(_ context.Context, req *mcp.ContainedSessi
 	if s.failing[req.ServerName] {
 		return nil, errors.New("sandbox refused")
 	}
-	session := &fixtureSession{tools: s.tools[req.ServerName]}
+	session := &fixtureSession{tools: s.tools[req.ServerName], schemas: s.schemas[req.ServerName]}
 	s.sessions[req.ServerName] = session
 	return session, nil
 }

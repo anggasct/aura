@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
@@ -156,7 +157,7 @@ func TestManifestsWithoutTheNewFieldsKeepTheirCanonicalFormAndFingerprints(t *te
 	if err != nil {
 		t.Fatalf("Canonical: %v", err)
 	}
-	for _, absent := range []string{`"display"`, `"authorize_params"`, `"access_only"`, `"issuer"`} {
+	for _, absent := range []string{`"display"`, `"exact_display"`, `"no_standing_grant"`, `"authorize_params"`, `"access_only"`, `"issuer"`} {
 		if strings.Contains(string(canonical), absent) {
 			t.Fatalf("canonical manifest carries %s: %s", absent, canonical)
 		}
@@ -261,5 +262,195 @@ func TestAnApprovedToolStaysApprovedWhenADisplaylessUpgradeKeepsItsFingerprint(t
 	result := env.install(bump(t, mailTool(""), "1.0.1"), nil)
 	if len(result.Diff.Widened) != 0 || result.Diff.Quarantines() {
 		t.Fatalf("diff = %+v, want no widening", result.Diff)
+	}
+}
+
+func TestToolExactDisplayAndNoStandingGrantValidation(t *testing.T) {
+	toolManifest := func(tier, extra string) string {
+		return replaceOnce(t, mailTool(""), "    tier: effect\n", "    tier: "+tier+"\n"+extra)
+	}
+	accepted := []struct {
+		name            string
+		manifest        string
+		exactDisplay    bool
+		noStandingGrant bool
+	}{
+		{"effect with both true and display", toolManifest(TierEffect, displayLine+"    exact_display: true\n    no_standing_grant: true\n"), true, true},
+		{"effect with both false", toolManifest(TierEffect, "    exact_display: false\n    no_standing_grant: false\n"), false, false},
+		{"effect exact without display", toolManifest(TierEffect, "    exact_display: true\n"), true, false},
+		{"read with both true without display", toolManifest(TierRead, "    exact_display: true\n    no_standing_grant: true\n"), true, true},
+		{"read with both false and display", toolManifest(TierRead, displayLine+"    exact_display: false\n    no_standing_grant: false\n"), false, false},
+	}
+	for _, tc := range accepted {
+		t.Run("accepts "+tc.name, func(t *testing.T) {
+			manifest, err := ParseManifest([]byte(tc.manifest))
+			if err != nil {
+				t.Fatalf("ParseManifest: %v", err)
+			}
+			if manifest.Tools[0].ExactDisplay != tc.exactDisplay || manifest.Tools[0].NoStandingGrant != tc.noStandingGrant {
+				t.Fatalf("tool = %+v, want exact=%t noStanding=%t", manifest.Tools[0], tc.exactDisplay, tc.noStandingGrant)
+			}
+		})
+	}
+	rejected := []struct {
+		name  string
+		extra string
+	}{
+		{"exact_display string", "    exact_display: \"true\"\n"},
+		{"exact_display number", "    exact_display: 1\n"},
+		{"exact_display list", "    exact_display: []\n"},
+		{"no_standing_grant string", "    no_standing_grant: \"true\"\n"},
+		{"no_standing_grant number", "    no_standing_grant: 1\n"},
+		{"no_standing_grant list", "    no_standing_grant: []\n"},
+	}
+	for _, tc := range rejected {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			if _, err := ParseManifest([]byte(toolManifest(TierEffect, tc.extra))); !hasCode(err, ErrManifestInvalid) {
+				t.Fatalf("ParseManifest error = %v, want %s", err, ErrManifestInvalid)
+			}
+		})
+	}
+	omitted, err := ParseManifest([]byte(mailTool("")))
+	if err != nil {
+		t.Fatalf("ParseManifest omitted: %v", err)
+	}
+	explicitFalse, err := ParseManifest([]byte(toolManifest(TierEffect, "    exact_display: false\n    no_standing_grant: false\n")))
+	if err != nil {
+		t.Fatalf("ParseManifest false: %v", err)
+	}
+	omittedCanonical, err := omitted.Canonical()
+	if err != nil {
+		t.Fatalf("Canonical omitted: %v", err)
+	}
+	falseCanonical, err := explicitFalse.Canonical()
+	if err != nil {
+		t.Fatalf("Canonical false: %v", err)
+	}
+	if !bytes.Equal(omittedCanonical, falseCanonical) {
+		t.Fatalf("canonical mismatch:\nomitted: %s\nfalse:   %s", omittedCanonical, falseCanonical)
+	}
+	if ToolFingerprint(&omitted.Tools[0]) != ToolFingerprint(&explicitFalse.Tools[0]) {
+		t.Fatal("explicit false changed ToolFingerprint")
+	}
+	omittedDigest := inspectDir(t, writeBundle(t, mailTool(""), nil)).Digest
+	falseDigest := inspectDir(t, writeBundle(t, toolManifest(TierEffect, "    exact_display: false\n    no_standing_grant: false\n"), nil)).Digest
+	if omittedDigest != falseDigest {
+		t.Fatalf("digest mismatch: %s vs %s", omittedDigest, falseDigest)
+	}
+}
+
+func TestExactDisplayAndNoStandingGrantDigestAndWidening(t *testing.T) {
+	multiTool := func(sendDesc, sendExtra string) string {
+		return `api_version: aura.plugin/v1
+id: mailer
+version: 1.0.0
+name: Mailer
+description: Mail access.
+capabilities: [network]
+tools:
+  - name: search
+    description: Search mail.
+    tier: read
+  - name: send
+    description: ` + sendDesc + `
+    tier: effect
+` + sendExtra + `egress: [api.mail.example]
+secrets: []
+auth:
+  kind: none
+backend:
+  kind: mcp
+  transport: streamable_http
+  url: https://api.mail.example/mcp
+`
+	}
+	cases := []struct {
+		name       string
+		beforeDesc string
+		before     string
+		afterDesc  string
+		after      string
+		wantDetail string
+	}{
+		{
+			name:       "exact_display enabled",
+			beforeDesc: "Send mail.",
+			afterDesc:  "Send mail.",
+			after:      "    exact_display: true\n",
+			wantDetail: DetailExactDisplayChanged,
+		},
+		{
+			name:       "exact_display disabled",
+			beforeDesc: "Send mail.",
+			before:     "    exact_display: true\n",
+			afterDesc:  "Send mail.",
+			wantDetail: DetailExactDisplayChanged,
+		},
+		{
+			name:       "no_standing_grant enabled",
+			beforeDesc: "Send mail.",
+			afterDesc:  "Send mail.",
+			after:      "    no_standing_grant: true\n",
+			wantDetail: DetailStandingGrantChanged,
+		},
+		{
+			name:       "no_standing_grant disabled",
+			beforeDesc: "Send mail.",
+			before:     "    no_standing_grant: true\n",
+			afterDesc:  "Send mail.",
+			wantDetail: DetailStandingGrantChanged,
+		},
+		{
+			name:       "description edit cannot mask exact_display downgrade",
+			beforeDesc: "Send mail.",
+			before:     "    exact_display: true\n",
+			afterDesc:  "Send email messages.",
+			wantDetail: DetailDescriptionChanged + ", " + DetailExactDisplayChanged,
+		},
+		{
+			name:       "display and both policy flags changed together",
+			beforeDesc: "Send mail.",
+			before:     displayLine + "    exact_display: true\n    no_standing_grant: true\n",
+			afterDesc:  "Send email.",
+			after:      "    display: [to, body]\n",
+			wantDetail: DetailDescriptionChanged + ", " + DetailDisplayChanged + ", " + DetailExactDisplayChanged + ", " + DetailStandingGrantChanged,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeText := multiTool(tc.beforeDesc, tc.before)
+			afterText := multiTool(tc.afterDesc, tc.after)
+			beforeDigest := inspectDir(t, writeBundle(t, beforeText, nil)).Digest
+			afterDigest := inspectDir(t, writeBundle(t, afterText, nil)).Digest
+			if beforeDigest == afterDigest {
+				t.Fatal("bundle digest did not change")
+			}
+			approved := mustSurface(t, beforeText, "bundle")
+			candidate := mustSurface(t, afterText, "bundle")
+			if approved.Tools["send"].Fingerprint == candidate.Tools["send"].Fingerprint {
+				t.Fatal("ToolFingerprint did not change")
+			}
+			diff := Compare(&approved, &candidate)
+			if diff.Quarantines() || len(diff.Removed) != 0 {
+				t.Fatalf("unexpected restart/removed diff = %+v", diff)
+			}
+			want := []Change{{Surface: SurfaceTool, Value: "send", Kind: ChangeChanged, Detail: tc.wantDetail}}
+			if !slices.Equal(diff.Widened, want) {
+				t.Fatalf("widened = %+v, want %+v", diff.Widened, want)
+			}
+		})
+	}
+	env := newTestEnv(t)
+	env.approve("mailer", env.install(multiTool("Send mail.", "    exact_display: true\n"), nil))
+	updated := env.install(bump(t, multiTool("Send mail.", ""), "1.1.0"), nil)
+	if updated.State != StateActive {
+		t.Fatalf("state = %s, want active with only changed tool held", updated.State)
+	}
+	plan, err := env.service.Plan(t.Context())
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(plan.Active) != 1 || len(plan.Active[0].Tools) != 1 || plan.Active[0].Tools[0].Name != "search" {
+		t.Fatalf("plan active tools = %+v, want only unchanged search tool active", plan.Active)
 	}
 }

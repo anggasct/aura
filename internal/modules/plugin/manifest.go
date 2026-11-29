@@ -89,10 +89,12 @@ type Manifest struct {
 }
 
 type Tool struct {
-	Name        string   `yaml:"name" json:"name"`
-	Description string   `yaml:"description" json:"description"`
-	Tier        string   `yaml:"tier" json:"tier"`
-	Display     []string `yaml:"display" json:"display,omitempty"`
+	Name            string   `yaml:"name" json:"name"`
+	Description     string   `yaml:"description" json:"description"`
+	Tier            string   `yaml:"tier" json:"tier"`
+	Display         []string `yaml:"display" json:"display,omitempty"`
+	ExactDisplay    bool     `yaml:"exact_display" json:"exact_display,omitempty"`
+	NoStandingGrant bool     `yaml:"no_standing_grant" json:"no_standing_grant,omitempty"`
 }
 
 type Secret struct {

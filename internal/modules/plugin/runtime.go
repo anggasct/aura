@@ -13,10 +13,12 @@ import (
 )
 
 type ApprovedTool struct {
-	Name        string
-	Description string
-	Tier        string
-	Display     []string
+	Name            string
+	Description     string
+	Tier            string
+	Display         []string
+	ExactDisplay    bool
+	NoStandingGrant bool
 }
 
 type Active struct {
@@ -166,7 +168,14 @@ func (s *Service) activate(ctx context.Context, plugins *os.Root, record *Record
 	for i := range normalized.Tools {
 		tool := &normalized.Tools[i]
 		if granted[GrantKey{SurfaceTool, tool.Name}] == ToolFingerprint(tool) {
-			active.Tools = append(active.Tools, ApprovedTool{Name: tool.Name, Description: tool.Description, Tier: tool.Tier, Display: slices.Clone(tool.Display)})
+			active.Tools = append(active.Tools, ApprovedTool{
+				Name:            tool.Name,
+				Description:     tool.Description,
+				Tier:            tool.Tier,
+				Display:         slices.Clone(tool.Display),
+				ExactDisplay:    tool.ExactDisplay,
+				NoStandingGrant: tool.NoStandingGrant,
+			})
 		}
 	}
 	return active, nil

@@ -2860,9 +2860,11 @@ func mcpPluginsFromBackends(backends []plugin.Active) []mcp.PluginServer {
 		}
 		for _, tool := range active.Tools {
 			srv.Tools = append(srv.Tools, mcp.PluginTool{
-				Name:        tool.Name,
-				Description: tool.Description,
-				Display:     slices.Clone(tool.Display),
+				Name:            tool.Name,
+				Description:     tool.Description,
+				Display:         slices.Clone(tool.Display),
+				ExactDisplay:    tool.ExactDisplay,
+				NoStandingGrant: tool.NoStandingGrant,
 			})
 		}
 		servers = append(servers, srv)

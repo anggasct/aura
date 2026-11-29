@@ -116,6 +116,9 @@ func cloneConfig(cfg *Config) Config {
 	clone.Capabilities = slices.Clone(cfg.Capabilities)
 	clone.Egress = slices.Clone(cfg.Egress)
 	clone.Tools = slices.Clone(cfg.Tools)
+	for i := range clone.Tools {
+		clone.Tools[i].Display = slices.Clone(clone.Tools[i].Display)
+	}
 	return clone
 }
 
@@ -191,7 +194,7 @@ func (m *Manager) bringUp(ctx context.Context, e *entry) *callFailure {
 func splitApproved(described []describedTool, approved []Tool) (exposed []describedTool, drift []string) {
 	for i := range described {
 		index := slices.IndexFunc(approved, func(tool Tool) bool { return tool.Name == described[i].Name })
-		if index >= 0 && tools.CheckDisplaySchema(approved[index].Display, described[i].InputSchema) == nil {
+		if index >= 0 && tools.CheckExactDisplaySchema(approved[index].Display, approved[index].ExactDisplay, described[i].InputSchema) == nil {
 			exposed = append(exposed, described[i])
 			continue
 		}
@@ -218,6 +221,8 @@ func (m *Manager) register(runner *host, cfg *Config, exposed []describedTool) (
 			Version:              toolVersion,
 			Plugin:               &tools.PluginRef{ID: cfg.ID, Description: approved.Description},
 			Display:              slices.Clone(approved.Display),
+			ExactDisplay:         approved.ExactDisplay,
+			NoStandingGrant:      approved.NoStandingGrant,
 			Schema:               schema,
 			RequiredCapabilities: slices.Clone(cfg.Capabilities),
 			RequiresApproval:     approved.Effect,

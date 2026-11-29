@@ -26,6 +26,8 @@ func TestStepToolAllowedByClass(t *testing.T) {
 		{name: "owner lists an opt-in tool", definition: Definition{Tools: []string{"github_comment"}}, class: principal.ClassOwner, tool: &comment, want: true},
 		{name: "owner lists a server's tools", definition: Definition{Tools: []string{tools.MCPServerEntry("srv")}}, class: principal.ClassOwner, tool: &remote, want: true},
 		{name: "owner lists a plugin", definition: Definition{Tools: []string{tools.PluginEntry("ext")}}, class: principal.ClassOwner, tool: &plugged, want: true},
+		{name: "owner lists a plugin in Plugins", definition: Definition{Tools: []string{"read_file"}, Plugins: []string{"ext"}}, class: principal.ClassOwner, tool: &plugged, want: true},
+		{name: "owner lists a different plugin in Plugins", definition: Definition{Tools: []string{"read_file"}, Plugins: []string{"other"}}, class: principal.ClassOwner, tool: &plugged},
 		{name: "owner with an empty list gets a plain builtin", definition: Definition{}, class: principal.ClassOwner, tool: &read, want: true},
 		{name: "owner with an empty list gets no opt-in tool", definition: Definition{}, class: principal.ClassOwner, tool: &comment},
 		{name: "owner with an empty list gets no server tool", definition: Definition{}, class: principal.ClassOwner, tool: &remote},

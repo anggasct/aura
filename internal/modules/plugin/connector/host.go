@@ -40,10 +40,12 @@ type Starter interface {
 }
 
 type Tool struct {
-	Name        string
-	Description string
-	Effect      bool
-	Display     []string
+	Name            string
+	Description     string
+	Effect          bool
+	Display         []string
+	ExactDisplay    bool
+	NoStandingGrant bool
 }
 
 type Config struct {
@@ -242,7 +244,7 @@ func (h *host) describe(ctx context.Context) ([]describedTool, *callFailure) {
 
 func (h *host) describes(tool *Tool) bool {
 	index := slices.IndexFunc(h.described, func(described describedTool) bool { return described.Name == tool.Name })
-	return index >= 0 && tools.CheckDisplaySchema(tool.Display, h.described[index].InputSchema) == nil
+	return index >= 0 && tools.CheckExactDisplaySchema(tool.Display, tool.ExactDisplay, h.described[index].InputSchema) == nil
 }
 
 func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *callFailure) {

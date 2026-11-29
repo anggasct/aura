@@ -15,10 +15,12 @@ tools:
     description: Save a draft message in the mailbox, optionally as a reply to an existing message.
     tier: effect
     display: [to, cc, subject, reply_to_id, body]
+    no_standing_grant: true
   - name: send
     description: Send a message from the mailbox, optionally as a reply to an existing message.
     tier: effect
     display: [to, cc, subject, reply_to_id, body]
+    no_standing_grant: true
 egress:
   - gmail.googleapis.com
   - oauth2.googleapis.com
