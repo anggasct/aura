@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,7 +181,7 @@ func TestRepoReadFileAndListDirBoundsAndLineRanges(t *testing.T) {
 	if err := json.Unmarshal(listRes.Output, &listOut); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if !listOut.Truncated || len(listOut.Entries) != 2 || listOut.Entries[0].Name != "a.txt" || listOut.Entries[1].Name != "b.txt" {
+	if !listOut.Truncated || len(listOut.Entries) != 2 || listOut.Entries[0].Name >= listOut.Entries[1].Name {
 		t.Fatalf("unexpected bounded list: %+v", listOut)
 	}
 
@@ -210,6 +211,43 @@ func TestRepoReadFileAndListDirBoundsAndLineRanges(t *testing.T) {
 	}
 	if !isBinaryOrInvalidUTF8(trimIncompleteUTF8Tail([]byte{0xff, 'a', 'b', 'c', 'd'})) {
 		t.Fatal("invalid UTF-8 earlier in buffer must still be rejected")
+	}
+}
+
+func TestListDirBoundsLargeDirectoryWithoutFullListing(t *testing.T) {
+	repoDir := t.TempDir()
+	for i := range 200 {
+		writeRepoFile(t, repoDir, fmt.Sprintf("many/file-%03d.txt", i), "x")
+	}
+	writeRepoFile(t, repoDir, "many/.env", "SECRET=1")
+
+	cfg := Default()
+	cfg.MaxDirEntries = 15
+	cfg.Repos = []RepoConfig{{Alias: "demo", Path: repoDir}}
+	mod := newTestModule(t, cfg, map[string]auraagent.Definition{
+		"main": {ID: "main", Audience: auraagent.AudienceOwner, Repos: []string{"demo"}},
+	}, stubSecretSource{})
+
+	res, err := mod.handleListDir(t.Context(), ownerReq(t, ListDirToolName, map[string]any{
+		"repo": "demo", "path": "many", "max_entries": 100,
+	}), approval.Constraints{})
+	if err != nil {
+		t.Fatalf("list_dir: %v", err)
+	}
+	var out ListDirResult
+	if err := json.Unmarshal(res.Output, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !out.Truncated || len(out.Entries) != 15 {
+		t.Fatalf("expected truncated list of 15 entries, got len=%d truncated=%t", len(out.Entries), out.Truncated)
+	}
+	for i, entry := range out.Entries {
+		if IsDeniedPath(entry.Path) {
+			t.Fatalf("denied entry leaked: %+v", entry)
+		}
+		if i > 0 && out.Entries[i-1].Name >= entry.Name {
+			t.Fatalf("entries not sorted at %d: %q >= %q", i, out.Entries[i-1].Name, entry.Name)
+		}
 	}
 }
 

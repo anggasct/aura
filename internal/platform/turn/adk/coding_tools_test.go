@@ -1,14 +1,25 @@
 package runtimeadk
 
 import (
+	"context"
+	"encoding/json"
+	"log/slog"
 	"slices"
 	"testing"
+	"time"
+
+	"google.golang.org/adk/v2/tool"
+	"google.golang.org/genai"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
+	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	auratools "github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
-	"google.golang.org/adk/v2/tool"
+	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
 
 func TestRepoToolsVisibilityInADKExecutor(t *testing.T) {
@@ -104,5 +115,105 @@ func TestRepoToolsVisibilityInADKExecutor(t *testing.T) {
 	}
 	if ownerImplicit.StepToolAllowed(principal.ClassTrusted, repoToolDef) {
 		t.Fatal("StepToolAllowed(trusted) = true, want false")
+	}
+}
+
+func TestRepoToolCallThroughADKExecutorRecordsTurnAndSessionTaint(t *testing.T) {
+	db, sessions, events := newSessionTestDB(t)
+	mustCreateSession(t, db, "session-repo-taint")
+
+	broker, err := toolbroker.New(&toolbroker.Options{
+		HostCapabilities: capabilitytest.Host(t),
+	})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+	repoDef := auratools.Definition{
+		Name:            auratools.RepoReadFileToolName,
+		Version:         auratools.Version,
+		UntrustedOutput: true,
+		Schema:          json.RawMessage(`{"type":"object","properties":{"repo":{"type":"string"},"path":{"type":"string"}},"required":["repo","path"],"additionalProperties":false}`),
+		Validator:       func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+	}
+	rule := toolbroker.DefaultRule(&repoDef)
+	if err := broker.RegisterTool(&repoDef, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{
+			Output:    json.RawMessage(`{"repo":"aura","path":"README.md","content":"hello"}`),
+			Untrusted: true,
+		}, nil
+	}, &rule); err != nil {
+		t.Fatalf("RegisterTool: %v", err)
+	}
+
+	builtins, err := NewBrokerExecutor(broker, capabilitytest.Host(t))
+	if err != nil {
+		t.Fatalf("NewBrokerExecutor: %v", err)
+	}
+	registry, err := auraagent.Build([]auraagent.Persona{{
+		ID:       "main",
+		Audience: auraagent.AudienceOwner,
+		Tools:    []string{"read_file"},
+		Repos:    []string{"aura"},
+	}}, []string{"read_file", auratools.RepoReadFileToolName}, []auratools.Definition{repoDef}, nil, "")
+	if err != nil {
+		t.Fatalf("agent.Build: %v", err)
+	}
+	model := &scriptedStepsModel{steps: [][]*genai.Part{
+		{{FunctionCall: &genai.FunctionCall{ID: "call-repo-1", Name: auratools.RepoReadFileToolName, Args: map[string]any{"repo": "aura", "path": "README.md"}}}},
+		{{Text: "reviewed"}},
+	}}
+	executor, err := NewADKExecutor("aura", model.Name(), auramodel.Set{model.Name(): model}, sessions, builtins, nil, slog.New(slog.DiscardHandler), WithBuiltinToolExecutor(builtins), WithAgentResolver(registry, nil))
+	if err != nil {
+		t.Fatalf("NewADKExecutor: %v", err)
+	}
+
+	acceptedPayload, err := turn.AcceptedPayload(string(turn.OriginTerminal), principal.OwnerID, "main", nil)
+	if err != nil {
+		t.Fatalf("AcceptedPayload: %v", err)
+	}
+	if _, err := events.AppendSequenced(t.Context(), "session-repo-taint", &turn.Event{
+		ID:            "turn-repo-accepted",
+		SessionID:     "session-repo-taint",
+		TurnID:        "turn-repo-1",
+		Author:        principal.OwnerID,
+		Kind:          turn.EventKindTurnAccepted,
+		SchemaVersion: 1,
+		Payload:       acceptedPayload,
+		CreatedAt:     time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("AppendSequenced: %v", err)
+	}
+
+	var observed []turn.Event
+	for ev, err := range executor.Execute(t.Context(), &turn.TurnRequest{
+		TurnID:         "turn-repo-1",
+		SessionID:      "session-repo-taint",
+		AgentID:        "main",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Parts:          []runtimeingress.InputPart{{Text: "inspect README.md"}},
+	}) {
+		if err != nil {
+			t.Fatalf("executor.Execute: %v", err)
+		}
+		observed = append(observed, ev)
+	}
+
+	foundTaint := false
+	for i := range observed {
+		if observed[i].Kind != turn.EventKindSessionTainted {
+			continue
+		}
+		mark, ok := turn.DecodeTaintMark(observed[i].Payload)
+		if !ok {
+			t.Fatalf("failed to decode taint mark payload: %s", observed[i].Payload)
+		}
+		if mark.Source == turn.TaintSourceToolResult && mark.Detail == auratools.RepoReadFileToolName {
+			foundTaint = true
+		}
+	}
+	if !foundTaint {
+		t.Fatalf("expected EventKindSessionTainted with source=%q detail=%q, got events=%+v", turn.TaintSourceToolResult, auratools.RepoReadFileToolName, observed)
 	}
 }

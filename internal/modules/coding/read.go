@@ -3,6 +3,7 @@ package coding
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path"
@@ -151,45 +152,62 @@ func (m *Module) listDir(ctx context.Context, repo RepoConfig, params *ListDirPa
 	}
 	defer func() { _ = dir.Close() }()
 
-	rawEntries, err := dir.ReadDir(-1)
-	if err != nil {
-		return ListDirResult{}, errorf(ErrorCodeUnavailable, "failed to read directory")
-	}
-	slices.SortFunc(rawEntries, func(a, b os.DirEntry) int {
-		return strings.Compare(a.Name(), b.Name())
-	})
-
 	maxEntries := min(m.cfg.MaxDirEntries, defaultMaxListEntries)
 	if params.MaxEntries > 0 {
 		maxEntries = min(params.MaxEntries, m.cfg.MaxDirEntries)
 	}
 
-	entries := make([]DirEntry, 0, min(len(rawEntries), maxEntries))
+	entries := make([]DirEntry, 0, maxEntries)
 	truncated := false
-	for _, entry := range rawEntries {
-		name := entry.Name()
-		entryRel := name
-		if relPath != "." {
-			entryRel = path.Join(relPath, name)
+	for {
+		remaining := maxEntries - len(entries)
+		readSize := 1
+		if remaining > 0 {
+			readSize = remaining + 1
 		}
-		if IsDeniedPath(entryRel) {
-			continue
+		batch, readErr := dir.ReadDir(readSize)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return ListDirResult{}, errorf(ErrorCodeUnavailable, "failed to read directory")
 		}
-		if _, matched := secret.MatchSensitive(entryRel, screen); matched {
-			continue
-		}
-		if len(entries) >= maxEntries {
-			truncated = true
+		if len(batch) == 0 {
 			break
 		}
-		kind, size := classifyDirEntry(entry)
-		entries = append(entries, DirEntry{
-			Name: name,
-			Path: entryRel,
-			Kind: kind,
-			Size: size,
-		})
+		for _, entry := range batch {
+			select {
+			case <-ctx.Done():
+				return ListDirResult{}, errorf(ErrorCodeTimeout, "directory listing cancelled")
+			default:
+			}
+			name := entry.Name()
+			entryRel := name
+			if relPath != "." {
+				entryRel = path.Join(relPath, name)
+			}
+			if IsDeniedPath(entryRel) {
+				continue
+			}
+			if _, matched := secret.MatchSensitive(entryRel, screen); matched {
+				continue
+			}
+			if len(entries) >= maxEntries {
+				truncated = true
+				break
+			}
+			kind, size := classifyDirEntry(entry)
+			entries = append(entries, DirEntry{
+				Name: name,
+				Path: entryRel,
+				Kind: kind,
+				Size: size,
+			})
+		}
+		if truncated || errors.Is(readErr, io.EOF) {
+			break
+		}
 	}
+	slices.SortFunc(entries, func(a, b DirEntry) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	return ListDirResult{
 		Repo:      repo.Alias,
 		Path:      relPath,
