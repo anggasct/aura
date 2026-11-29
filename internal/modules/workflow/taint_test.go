@@ -141,7 +141,6 @@ func TestWorkflowStepTaint(t *testing.T) {
 		wantPrivate  map[string]bool
 		replayed     []string
 		wantChildren []bool
-		childCalls   []string
 	}{
 		{
 			name:        "a web result taints the output of an agent step in an untainted run",
@@ -232,7 +231,6 @@ func TestWorkflowStepTaint(t *testing.T) {
 			wantRequest:  map[string]bool{"research": false},
 			replayed:     []string{"steered"},
 			wantChildren: []bool{true},
-			childCalls:   []string{"read"},
 		},
 		{
 			name: "an unsteered workflow step starts an untainted child run",
@@ -244,7 +242,6 @@ func TestWorkflowStepTaint(t *testing.T) {
 			wantRequest:  map[string]bool{"research": false},
 			replayed:     []string{"plain"},
 			wantChildren: []bool{false},
-			childCalls:   []string{"read"},
 		},
 		{
 			name: "the output of a web fetch tool step is tainted and steers a condition",
@@ -339,7 +336,7 @@ func TestWorkflowStepTaint(t *testing.T) {
 				t.Fatalf("replayed DriveSerial = %s, %v; want %s", terminal, err, RunSucceeded)
 			}
 			replayedRequests, calls := probe.snapshot()
-			want := slices.Clone(tc.childCalls)
+			var want []string
 			for _, step := range tc.steps {
 				if slices.Contains(tc.replayed, step.ID) && step.Executor.Kind != KindWorkflow {
 					want = append(want, step.ID)
@@ -360,7 +357,7 @@ func TestWorkflowStepTaint(t *testing.T) {
 				}
 			}
 			if tc.wantChildren != nil {
-				assertChildTaint(t, disk, summary.ID, append(slices.Clone(tc.wantChildren), tc.wantChildren...))
+				assertChildTaint(t, disk, summary.ID, tc.wantChildren)
 			}
 		})
 	}

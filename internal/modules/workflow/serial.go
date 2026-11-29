@@ -80,6 +80,12 @@ func (i *Interpreter) DriveSerial(ctx context.Context, inv durable.Invocation, r
 }
 
 func (i *Interpreter) driveSerial(ctx context.Context, inv durable.Invocation, runID string, inherited *runBudget) (string, error) {
+	settled := false
+	defer func() {
+		if !settled {
+			i.settleRunFailure(ctx, runID)
+		}
+	}()
 	if inv == nil {
 		return "", codedError(ErrorCodeStepFailed, "serial drive requires an invocation")
 	}
@@ -131,6 +137,7 @@ func (i *Interpreter) driveSerial(ctx context.Context, inv durable.Invocation, r
 		if setErr := i.store.SetRunStatus(persistCtx, runID, RunCancelled); setErr != nil {
 			return "", setErr
 		}
+		settled = true
 		return "", err
 	}
 	terminal := RunSucceeded
@@ -140,6 +147,7 @@ func (i *Interpreter) driveSerial(ctx context.Context, inv durable.Invocation, r
 	if err := i.store.SetRunStatus(persistCtx, runID, terminal); err != nil {
 		return "", err
 	}
+	settled = true
 	return terminal, nil
 }
 

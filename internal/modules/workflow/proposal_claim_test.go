@@ -41,7 +41,13 @@ func TestTaintedProposalStartsOnce(t *testing.T) {
 			return err
 		}},
 		{name: "a child start", start: func(t *testing.T, interpreter *Interpreter, id string) error {
-			_, err := interpreter.createChildRun(t.Context(), id, &RunInput{}, "run-parent", ownerOrigin())
+			_, err := interpreter.createChildRun(t.Context(), &childRunRequest{
+				WorkflowID:  id,
+				Input:       &RunInput{},
+				ParentRunID: "run-parent",
+				Origin:      ownerOrigin(),
+				DurableKey:  childDurableKey(childActionKey("run-parent", "child", 0)),
+			})
 			return err
 		}},
 	}

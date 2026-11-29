@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
 const armedTimerBuffer = 1024
@@ -416,42 +417,56 @@ func (f *Fake) Start(ctx context.Context, req durable.StartRequest) (durable.Run
 		f.mu.Unlock()
 		return kept.ref, nil
 	}
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(sqlite.WithoutTx(ctx)))
 	run := &fakeRun{ref: durable.RunRef{Key: req.Key}, handler: req.Handler, cancel: cancel, done: make(chan struct{}), state: durable.RunRunning}
-	f.runs[req.Key] = run
-	clock := f.clock
-	f.mu.Unlock()
-
 	inv := &invocation{
 		run:     run.ref,
 		payload: append([]byte(nil), req.Payload...),
 		done:    runCtx.Done(),
-		clock:   clock,
+		clock:   f.clock,
 		mu:      &sync.Mutex{},
 		signals: map[string]*signalQueue{},
 	}
-	f.mu.Lock()
 	run.invocation = inv
+	prev := f.runs[req.Key]
+	f.runs[req.Key] = run
 	f.mu.Unlock()
-	go func() {
-		defer close(run.done)
-		handlerErr := handler(runCtx, inv)
-		state := durable.RunSucceeded
-		detail := ""
-		switch {
-		case runCtx.Err() != nil:
-			state = durable.RunCancelled
-		case handlerErr != nil:
-			state = durable.RunFailed
-			detail = handlerErr.Error()
+
+	launch := func() {
+		go func() {
+			defer close(run.done)
+			handlerErr := handler(runCtx, inv)
+			state := durable.RunSucceeded
+			detail := ""
+			switch {
+			case runCtx.Err() != nil:
+				state = durable.RunCancelled
+			case handlerErr != nil:
+				state = durable.RunFailed
+				detail = handlerErr.Error()
+			}
+			run.mu.Lock()
+			run.state = state
+			run.detail = detail
+			run.mu.Unlock()
+			cancel()
+			f.log("durable run %s finished as %s", run.ref.Key, state)
+		}()
+	}
+	rollback := func() {
+		f.mu.Lock()
+		if f.runs[req.Key] == run {
+			if prev != nil {
+				f.runs[req.Key] = prev
+			} else {
+				delete(f.runs, req.Key)
+			}
 		}
-		run.mu.Lock()
-		run.state = state
-		run.detail = detail
-		run.mu.Unlock()
+		f.mu.Unlock()
 		cancel()
-		f.log("durable run %s finished as %s", run.ref.Key, state)
-	}()
+		close(run.done)
+	}
+	sqlite.OnTxComplete(ctx, launch, rollback)
 	return run.ref, nil
 }
 

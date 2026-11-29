@@ -9,10 +9,29 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 )
 
-func (i *Interpreter) createChildRun(ctx context.Context, workflowID string, input *RunInput, parentRunID string, origin *RunOrigin) (*RunSummary, error) {
-	compiled, ok := i.specs.get(workflowID)
+type childRunRequest struct {
+	WorkflowID  string
+	Input       *RunInput
+	ParentRunID string
+	Origin      *RunOrigin
+	DurableKey  string
+}
+
+func childActionKey(parentRunID, stepID string, attempt int) string {
+	return "run/" + parentRunID + "/step/" + stepID + "/attempt/" + strconv.Itoa(attempt) + "/child"
+}
+
+func childDurableKey(actionKey string) string {
+	return ChildKeyPrefix + actionKey
+}
+
+func (i *Interpreter) createChildRun(ctx context.Context, req *childRunRequest) (*RunSummary, error) {
+	if req == nil || req.ParentRunID == "" || req.DurableKey == "" {
+		return nil, codedError(ErrorCodeInvalidArgument, "child run request requires a parent run id and durable key")
+	}
+	compiled, ok := i.specs.get(req.WorkflowID)
 	if !ok {
-		return nil, codedError(ErrorCodeDefinitionNotFound, "definition "+workflowID+" is not loaded")
+		return nil, codedError(ErrorCodeDefinitionNotFound, "definition "+req.WorkflowID+" is not loaded")
 	}
 	approval, err := i.requireSpecApproval(ctx, compiled.spec)
 	if err != nil {
@@ -22,20 +41,33 @@ func (i *Interpreter) createChildRun(ctx context.Context, workflowID string, inp
 	if err != nil {
 		return nil, err
 	}
-	runOrigin, err := originUnderApproval(origin, approval)
+	runOrigin, err := originUnderApproval(req.Origin, approval)
 	if err != nil {
 		return nil, err
 	}
 	if err := i.admitRun(ctx, compiled.spec, runOrigin); err != nil {
 		return nil, err
 	}
-	if err := i.checkScheduledChild(ctx, parentRunID, compiled.spec); err != nil {
+	if err := i.checkScheduledChild(ctx, req.ParentRunID, compiled.spec); err != nil {
 		return nil, err
 	}
-	return i.store.createRun(ctx, &runCreate{Spec: compiled.spec, Input: input, Origin: runOrigin, DurableKey: newID("dur"), ParentRunID: parentRunID, ClaimProposalID: claim})
+	return i.store.getOrCreateRun(ctx, &runCreate{
+		Spec:            compiled.spec,
+		Input:           req.Input,
+		Origin:          runOrigin,
+		DurableKey:      req.DurableKey,
+		ParentRunID:     req.ParentRunID,
+		ClaimProposalID: claim,
+	})
 }
 
 func (i *Interpreter) driveInline(ctx context.Context, inv durable.Invocation, runID string, inherited *runBudget) (string, error) {
+	settled := false
+	defer func() {
+		if !settled {
+			i.settleRunFailure(ctx, runID)
+		}
+	}()
 	summary, err := i.store.Run(ctx, runID)
 	if err != nil {
 		return "", err
@@ -70,6 +102,7 @@ func (i *Interpreter) driveInline(ctx context.Context, inv durable.Invocation, r
 	if err := execution.run(ctx); err != nil {
 		return RunCancelled, err
 	}
+	settled = true
 	return i.store.runStatus(context.WithoutCancel(ctx), runID)
 }
 
@@ -85,9 +118,16 @@ func childUpdate(childID, status string, err error) *stepUpdate {
 	return &stepUpdate{Status: StepFailed, Output: output, ErrorCode: string(ErrorCodeChildFailed), Detail: detail, EndedAt: nowPtr()}
 }
 
-func (e *stepExecution) runWorkflowStep(ctx context.Context, step *StepSpec) *stepUpdate {
+func (e *stepExecution) runWorkflowStep(ctx context.Context, step *StepSpec, attempt int) *stepUpdate {
 	origin := e.originFor(step.ID)
-	child, err := e.interpreter.createChildRun(ctx, *step.Executor.WorkflowID, e.input, e.runID, &origin)
+	key := childActionKey(e.runID, step.ID, attempt)
+	child, err := e.interpreter.createChildRun(ctx, &childRunRequest{
+		WorkflowID:  *step.Executor.WorkflowID,
+		Input:       e.input,
+		ParentRunID: e.runID,
+		Origin:      &origin,
+		DurableKey:  childDurableKey(key),
+	})
 	if err != nil {
 		return &stepUpdate{Status: StepFailed, ErrorCode: string(ErrorCodeChildFailed), Detail: err.Error(), EndedAt: nowPtr()}
 	}
@@ -100,17 +140,25 @@ func (e *stepExecution) runWorkflowStepSerial(ctx context.Context, step *StepSpe
 		e.failRun(ctx, step.ID, err)
 		return nil, true
 	}
-	key := "run/" + e.runID + "/step/" + step.ID + "/attempt/" + strconv.Itoa(attempt) + "/child"
+	key := childActionKey(e.runID, step.ID, attempt)
 	raw, err := e.invocation.RunAction(ctx, key, func(actionCtx context.Context) ([]byte, error) {
 		origin := e.originFor(step.ID)
-		child, err := e.interpreter.createChildRun(actionCtx, *step.Executor.WorkflowID, e.input, e.runID, &origin)
+		child, err := e.interpreter.createChildRun(actionCtx, &childRunRequest{
+			WorkflowID:  *step.Executor.WorkflowID,
+			Input:       e.input,
+			ParentRunID: e.runID,
+			Origin:      &origin,
+			DurableKey:  childDurableKey(key),
+		})
 		if err != nil {
 			return nil, err
 		}
 		return []byte(child.ID), nil
 	})
 	if err != nil {
-		e.failRun(ctx, step.ID, err)
+		if !durable.Preempted(ctx) {
+			e.failRun(ctx, step.ID, err)
+		}
 		return nil, true
 	}
 	status, driveErr := e.interpreter.driveSerial(ctx, e.invocation, string(raw), e.budget)

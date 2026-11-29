@@ -258,6 +258,55 @@ func (s *Store) createRun(ctx context.Context, create *runCreate) (*RunSummary, 
 	return summary, nil
 }
 
+func matchExistingRun(existing *RunSummary, create *runCreate) error {
+	if existing.ParentRunID != create.ParentRunID || existing.DefinitionID != create.Spec.ID {
+		return codedError(ErrorCodeCompositionInvalid, "durable key "+create.DurableKey+" already belongs to another run")
+	}
+	return nil
+}
+
+func (s *Store) getOrCreateRun(ctx context.Context, create *runCreate) (*RunSummary, error) {
+	if create == nil || create.Spec == nil || create.DurableKey == "" {
+		return nil, codedError(ErrorCodeInvalidArgument, "idempotent run creation requires a spec and durable key")
+	}
+	var summary *RunSummary
+	txErr := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		existing, found, err := s.RunByDurableKey(txCtx, create.DurableKey)
+		if err != nil {
+			return err
+		}
+		if found {
+			if err := matchExistingRun(existing, create); err != nil {
+				return err
+			}
+			summary = existing
+			return nil
+		}
+		created, err := s.createRun(txCtx, create)
+		if err != nil {
+			return err
+		}
+		summary = created
+		return nil
+	})
+	if txErr != nil {
+		if isConstraintUnique(txErr) && !sqlite.InTx(ctx, s.db) {
+			existing, found, err := s.RunByDurableKey(ctx, create.DurableKey)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				if err := matchExistingRun(existing, create); err != nil {
+					return nil, err
+				}
+				return existing, nil
+			}
+		}
+		return nil, txErr
+	}
+	return summary, nil
+}
+
 type stepSession struct {
 	ID        string
 	OwnerID   string
@@ -380,6 +429,9 @@ func (s *Store) Steps(ctx context.Context, runID string) ([]*StepRun, error) {
 }
 
 func (s *Store) SetRunStatus(ctx context.Context, runID, status string) error {
+	if status == RunCancelled {
+		return s.cancelRunTree(ctx, runID)
+	}
 	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
 		`UPDATE workflow_run SET status = ?, updated_at = ? WHERE id = ? AND status NOT IN (?, ?, ?)`,
 		status, time.Now().UTC().Format(time.RFC3339Nano), runID, RunSucceeded, RunFailed, RunCancelled,
@@ -402,6 +454,34 @@ func (s *Store) SetRunStatus(ctx context.Context, runID, status string) error {
 		}
 	}
 	return nil
+}
+
+func (s *Store) cancelRunTree(ctx context.Context, runID string) error {
+	return sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		q := sqlite.Conn(txCtx, s.db)
+		var existing string
+		err := q.QueryRowContext(txCtx, `SELECT status FROM workflow_run WHERE id = ?`, runID).Scan(&existing)
+		if errors.Is(err, sql.ErrNoRows) {
+			return codedError(ErrorCodeRunNotFound, "run "+runID+" is not registered")
+		}
+		if err != nil {
+			return sqlite.Classify(fmt.Errorf("check run status: %w", err))
+		}
+		if existing == RunSucceeded || existing == RunFailed {
+			return nil
+		}
+		if _, err := q.ExecContext(txCtx,
+			`WITH RECURSIVE tree(id) AS (
+				SELECT ?1 UNION SELECT r.id FROM workflow_run r JOIN tree ON r.parent_run_id = tree.id
+			)
+			UPDATE workflow_run SET status = ?2, updated_at = ?3
+			WHERE id IN (SELECT id FROM tree) AND status NOT IN (?4, ?5, ?6)`,
+			runID, RunCancelled, time.Now().UTC().Format(time.RFC3339Nano), RunSucceeded, RunFailed, RunCancelled,
+		); err != nil {
+			return sqlite.Classify(fmt.Errorf("cancel run tree: %w", err))
+		}
+		return nil
+	})
 }
 
 type stepUpdate struct {

@@ -420,3 +420,111 @@ func TestAfterCommitRunsOnlyAfterTheOutermostCommit(t *testing.T) {
 		}
 	})
 }
+
+func TestOnTxCompleteRunsCommitOrRollbackHooks(t *testing.T) {
+	t.Run("nil context", func(t *testing.T) {
+		var nilCtx context.Context
+		if got := WithoutTx(nilCtx); got != nil {
+			t.Fatalf("WithoutTx(nil) = %v, want nil", got)
+		}
+		committed, rolledBack := 0, 0
+		OnTxComplete(nilCtx, func() { committed++ }, func() { rolledBack++ })
+		if committed != 1 || rolledBack != 0 {
+			t.Fatalf("committed=%d rolledBack=%d, want 1, 0", committed, rolledBack)
+		}
+	})
+
+	t.Run("outside transaction", func(t *testing.T) {
+		committed, rolledBack := 0, 0
+		OnTxComplete(t.Context(), func() { committed++ }, func() { rolledBack++ })
+		if committed != 1 || rolledBack != 0 {
+			t.Fatalf("committed=%d rolledBack=%d, want 1, 0", committed, rolledBack)
+		}
+	})
+
+	t.Run("committed transaction runs onCommit after commit", func(t *testing.T) {
+		db, _ := openTxTestDB(t, Options{})
+		committed, rolledBack := 0, 0
+		sawRow := false
+		err := RunInTx(t.Context(), db, func(txCtx context.Context) error {
+			if _, err := Conn(txCtx, db).ExecContext(txCtx, `INSERT INTO items (id) VALUES ('committed')`); err != nil {
+				return err
+			}
+			OnTxComplete(txCtx, func() {
+				committed++
+				var n int
+				if err := Conn(WithoutTx(txCtx), db).QueryRowContext(WithoutTx(txCtx), `SELECT COUNT(*) FROM items WHERE id = 'committed'`).Scan(&n); err == nil && n == 1 {
+					sawRow = true
+				}
+			}, func() {
+				rolledBack++
+			})
+			if committed != 0 {
+				t.Fatal("onCommit ran before tx.Commit")
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("RunInTx: %v", err)
+		}
+		if committed != 1 || rolledBack != 0 || !sawRow {
+			t.Fatalf("committed=%d rolledBack=%d sawRow=%v, want 1, 0, true", committed, rolledBack, sawRow)
+		}
+	})
+
+	t.Run("rolled back transaction runs onRollback once", func(t *testing.T) {
+		db, _ := openTxTestDB(t, Options{})
+		committed, rolledBack := 0, 0
+		wantErr := errors.New("abort")
+		err := RunInTx(t.Context(), db, func(txCtx context.Context) error {
+			OnTxComplete(txCtx, func() { committed++ }, func() { rolledBack++ })
+			return wantErr
+		})
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+		if committed != 0 || rolledBack != 1 {
+			t.Fatalf("committed=%d rolledBack=%d, want 0, 1", committed, rolledBack)
+		}
+	})
+
+	t.Run("nested joined transaction failure runs onRollback once", func(t *testing.T) {
+		db, _ := openTxTestDB(t, Options{})
+		committed, rolledBack := 0, 0
+		err := RunInTx(t.Context(), db, func(outerCtx context.Context) error {
+			OnTxComplete(outerCtx, func() { committed++ }, func() { rolledBack++ })
+			_ = RunInTx(outerCtx, db, func(innerCtx context.Context) error {
+				return errors.New("nested fail")
+			})
+			return nil
+		})
+		if !fault.HasCode(err, ErrorCodeFailed) {
+			t.Fatalf("err = %v, want code %s", err, ErrorCodeFailed)
+		}
+		if committed != 0 || rolledBack != 1 {
+			t.Fatalf("committed=%d rolledBack=%d, want 0, 1", committed, rolledBack)
+		}
+	})
+
+	t.Run("WithoutTx strips transaction and preserves other values", func(t *testing.T) {
+		type customKey struct{}
+		db, _ := openTxTestDB(t, Options{})
+		base := context.WithValue(t.Context(), customKey{}, "keep-me")
+		err := RunInTx(base, db, func(txCtx context.Context) error {
+			if !InTx(txCtx, db) {
+				t.Fatal("InTx(txCtx, db) = false, want true")
+			}
+			stripped := WithoutTx(txCtx)
+			if InTx(stripped, db) {
+				t.Fatal("InTx(WithoutTx(txCtx), db) = true, want false")
+			}
+			if got := stripped.Value(customKey{}); got != "keep-me" {
+				t.Fatalf("custom value = %v, want keep-me", got)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("RunInTx: %v", err)
+		}
+	})
+}

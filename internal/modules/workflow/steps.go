@@ -197,7 +197,7 @@ func (e *stepExecution) invokeExecutor(ctx context.Context, step *StepSpec, atte
 	case KindApproval:
 		return e.runApprovalStep(ctx, step, attempt)
 	case KindWorkflow:
-		return e.runWorkflowStep(ctx, step)
+		return e.runWorkflowStep(ctx, step, attempt)
 	default:
 		return &stepUpdate{Status: StepFailed, ErrorCode: string(ErrorCodeExecutorInvalid), Detail: fmt.Sprintf("kind %q is not executable", step.Executor.Kind), EndedAt: nowPtr()}
 	}
