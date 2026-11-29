@@ -15,12 +15,13 @@ CAPABILITIES ?=
 LDFLAGS   := -s -w -X $(PKG).version=$(VERSION) -X $(PKG).commit=$(COMMIT) -X $(PKG).date=$(DATE) -X $(CAPS_PKG).buildProfile=$(PROFILE) -X $(CAPS_PKG).buildCapabilities=$(CAPABILITIES)
 
 PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
+PROFILES  := core exec-linux browser-linux native-linux
 
 # Source must read as a standalone product: no internal tracking IDs, doc
 # paths, or process vocabulary in shipped code.
 INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|development-plan|delivery queue|delivery os|hermes|kanban
 
-.PHONY: build build-all plugin-gmail test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot image-check exec-container-check release-check clean
+.PHONY: build build-all build-profiles plugin-gmail test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot image-check exec-container-check release-check clean
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/aura
@@ -31,6 +32,14 @@ build-all:
 		os=$${p%/*}; arch=$${p#*/}; \
 		echo "building $$os/$$arch"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o dist/$(BINARY)-$$os-$$arch ./cmd/aura || exit 1; \
+	done
+
+build-profiles:
+	@for profile in $(PROFILES); do \
+		echo "building and testing profile $$profile"; \
+		ldflags="-s -w -X $(PKG).version=$(VERSION) -X $(PKG).commit=$(COMMIT) -X $(PKG).date=$(DATE) -X $(CAPS_PKG).buildProfile=$$profile -X $(CAPS_PKG).buildCapabilities=$(CAPABILITIES)"; \
+		CGO_ENABLED=0 GOOS=linux $(GO) build -trimpath -ldflags "$$ldflags" -o /dev/null ./cmd/aura || exit 1; \
+		$(GO) test -race -count=1 -ldflags "-X $(CAPS_PKG).buildProfile=$$profile" ./internal/platform/capability/... || exit 1; \
 	done
 
 plugin-gmail:
