@@ -113,9 +113,9 @@ func TestStepToolCatalogMatchesTheBroker(t *testing.T) {
 		t.Fatalf("runner is %T, want *workflow.ToolStepRunner", runner)
 	}
 	broker := toolRunner.Broker()
-	catalog, err := stepToolCatalog(&configured)
+	catalog, _, err := stepToolCatalogWithPlugins(t.Context(), &workflowToolsSource{cfg: &configured})
 	if err != nil {
-		t.Fatalf("stepToolCatalog: %v", err)
+		t.Fatalf("stepToolCatalogWithPlugins: %v", err)
 	}
 	comment := func(credential string) json.RawMessage {
 		return json.RawMessage(`{"repo":"org/repo","number":7,"body":"hi","credential_name":"` + credential + `"}`)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -643,7 +644,7 @@ func (b *build) buildInterpreter(ctx context.Context) error {
 
 func (b *build) buildWorkflows(ctx context.Context, host bool) error {
 	cfg, db := b.cfg, b.db
-	deps, err := workflowValidationDeps(cfg)
+	deps, err := workflowValidationDepsWithPlugins(ctx, &workflowToolsSource{cfg: cfg, db: db, broker: b.broker})
 	if err != nil {
 		return err
 	}
@@ -657,7 +658,7 @@ func (b *build) buildWorkflows(ctx context.Context, host bool) error {
 		Durable:        runtime,
 		Config:         cfg.Workflows,
 		ValidationDeps: deps,
-		Secrets:        slices.Concat(configuredToolSecrets(cfg.Tools), githubCredentialSecrets(cfg)),
+		Secrets:        slices.Concat(configuredToolSecrets(cfg.Tools), githubCredentialSecrets(cfg), activePluginSecrets(ctx, cfg, db)),
 		Logger:         b.logger,
 	}
 	if host && b.broker != nil {
@@ -3232,7 +3233,7 @@ func checkScheduledWorkflow(ctx context.Context, cfg *appconfig.Config, db *sql.
 	if err != nil {
 		return err
 	}
-	deps, err := workflowValidationDeps(cfg)
+	deps, err := workflowValidationDepsWithPlugins(ctx, &workflowToolsSource{cfg: cfg, db: db})
 	if err != nil {
 		return err
 	}
@@ -3419,30 +3420,171 @@ func newChannelEffects(db *sql.DB, logger *slog.Logger) (*effect.Executor, error
 	return effect.NewExecutor(journal)
 }
 
-func stepToolCatalog(cfg *appconfig.Config) (*stepCatalog, error) {
-	credentials := githubCredentials(cfg)
-	if len(credentials) == 0 {
-		return newStepCatalog(nil), nil
-	}
-	definitions, err := github.CheckedDefinitions(credentials)
-	if err != nil {
-		return nil, fmt.Errorf("prepare github step tools: %w", err)
-	}
-	return newStepCatalog(definitions), nil
+type workflowToolsSource struct {
+	cfg    *appconfig.Config
+	db     *sql.DB
+	broker *toolbroker.Broker
 }
 
-func workflowValidationDeps(cfg *appconfig.Config) (*workflow.ValidationDeps, error) {
-	catalog, err := stepToolCatalog(cfg)
+func activePluginSecrets(ctx context.Context, cfg *appconfig.Config, db *sql.DB) []string {
+	if cfg == nil || db == nil {
+		return nil
+	}
+	svc, err := openPluginService(cfg, db, nil)
+	if err != nil {
+		return nil
+	}
+	return svc.ActiveSecretValues(ctx)
+}
+
+func strictJSONObjectValidator(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return json.RawMessage(`{}`), nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, errors.New("tool arguments must be a JSON object")
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil, errors.New("tool arguments must be a JSON object")
+	}
+	seenExact := map[string]struct{}{}
+	seenFold := map[string]struct{}{}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, errors.New("tool arguments carry an invalid key")
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, errors.New("tool arguments carry a non-string key")
+		}
+		lower := strings.ToLower(key)
+		if _, dup := seenExact[key]; dup {
+			return nil, fmt.Errorf("duplicate tool argument key %q", key)
+		}
+		if _, dup := seenFold[lower]; dup {
+			return nil, fmt.Errorf("case-colliding tool argument key %q", key)
+		}
+		seenExact[key] = struct{}{}
+		seenFold[lower] = struct{}{}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return nil, fmt.Errorf("decode tool argument %q: %w", key, err)
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, errors.New("tool arguments object is incomplete")
+	}
+	if delim, ok := endTok.(json.Delim); !ok || delim != '}' {
+		return nil, errors.New("tool arguments object is malformed")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("tool arguments carry trailing tokens")
+	}
+	return trimmed, nil
+}
+
+func pluginStepDefinitions(ctx context.Context, src *workflowToolsSource) ([]tools.Definition, error) {
+	if src == nil {
+		return nil, nil
+	}
+	if src.broker != nil {
+		all := src.broker.Definitions()
+		var out []tools.Definition
+		for i := range all {
+			if all[i].Plugin != nil {
+				out = append(out, all[i])
+			}
+		}
+		return out, nil
+	}
+	if src.db == nil || src.cfg == nil {
+		return nil, nil
+	}
+	svc, err := openPluginService(src.cfg, src.db, nil)
 	if err != nil {
 		return nil, err
 	}
+	approved, err := svc.ApprovedTools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(approved))
+	for id := range approved {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	var out []tools.Definition
+	for _, id := range ids {
+		for _, tool := range approved[id] {
+			out = append(out, tools.Definition{
+				Name:             tools.PluginToolWireName(id, tool.Name),
+				Version:          tools.Version,
+				Plugin:           &tools.PluginRef{ID: id, Description: tool.Description},
+				Display:          slices.Clone(tool.Display),
+				ExactDisplay:     tool.ExactDisplay,
+				NoStandingGrant:  tool.NoStandingGrant,
+				Effectful:        tool.Tier == plugin.TierEffect,
+				RequiresApproval: tool.Tier == plugin.TierEffect,
+				Validator:        strictJSONObjectValidator,
+			})
+		}
+	}
+	return out, nil
+}
+
+func stepToolCatalogWithPlugins(ctx context.Context, src *workflowToolsSource) (*stepCatalog, []tools.Definition, error) {
+	var extra []tools.Definition
+	if src != nil && src.cfg != nil {
+		credentials := githubCredentials(src.cfg)
+		if len(credentials) > 0 {
+			definitions, err := github.CheckedDefinitions(credentials)
+			if err != nil {
+				return nil, nil, fmt.Errorf("prepare github step tools: %w", err)
+			}
+			extra = append(extra, definitions...)
+		}
+	}
+	pluginDefs, err := pluginStepDefinitions(ctx, src)
+	if err != nil {
+		return nil, nil, fmt.Errorf("prepare plugin step tools: %w", err)
+	}
+	extra = append(extra, pluginDefs...)
+	return newStepCatalog(extra), pluginDefs, nil
+}
+
+func workflowValidationDepsWithPlugins(ctx context.Context, src *workflowToolsSource) (*workflow.ValidationDeps, error) {
+	catalog, pluginDefs, err := stepToolCatalogWithPlugins(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	var cfg *appconfig.Config
+	if src != nil {
+		cfg = src.cfg
+	}
+	known := stepToolNames(personaToolNames(cfg))
+	effectful := append(effectfulToolNames(), github.ToolNames()...)
+	for i := range pluginDefs {
+		if !slices.Contains(known, pluginDefs[i].Name) {
+			known = append(known, pluginDefs[i].Name)
+		}
+		if (pluginDefs[i].Effectful || pluginDefs[i].RequiresApproval) && !slices.Contains(effectful, pluginDefs[i].Name) {
+			effectful = append(effectful, pluginDefs[i].Name)
+		}
+	}
+	slices.Sort(known)
+	slices.Sort(effectful)
 	deps := &workflow.ValidationDeps{
-		KnownTools:     stepToolNames(personaToolNames(cfg)),
-		EffectfulTools: append(effectfulToolNames(), github.ToolNames()...),
+		KnownTools:     known,
+		EffectfulTools: effectful,
 		SinkTools:      catalog.sinkToolNames(),
 		CheckToolCall:  catalog.CheckArguments,
 	}
-	if cfg.Workflows != nil {
+	if cfg != nil && cfg.Workflows != nil {
 		deps.DefaultStepTimeout = time.Duration(cfg.Workflows.DefaultStepTimeout)
 	}
 	registry, err := buildAgentRegistry(cfg)
@@ -3452,6 +3594,10 @@ func workflowValidationDeps(cfg *appconfig.Config) (*workflow.ValidationDeps, er
 	deps.Agents = registry
 	deps.StepAllowed = stepCeiling(registry, catalog)
 	return deps, nil
+}
+
+func workflowValidationDeps(cfg *appconfig.Config) (*workflow.ValidationDeps, error) {
+	return workflowValidationDepsWithPlugins(context.Background(), &workflowToolsSource{cfg: cfg})
 }
 
 func stepCeiling(registry *auraagent.Registry, steps *stepCatalog) func(agentID string, class principal.Class, toolID string) (allowed, personaKnown bool) {

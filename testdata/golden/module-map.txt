@@ -1,5 +1,6 @@
 cmd/
   cmd/aura
+  cmd/aura-connector-github
   cmd/aura-connector-gmail
 
 internal/app/
@@ -109,4 +110,5 @@ internal/channels/
   internal/channels/webhook
 
 plugins/
+  plugins/github/connector
   plugins/gmail/connector

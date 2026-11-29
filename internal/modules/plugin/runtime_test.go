@@ -117,6 +117,84 @@ func TestPlanHoldsAPluginWhoseApprovedVersionIsMissing(t *testing.T) {
 	}
 }
 
+func TestApprovedToolsAndActiveSecretValues(t *testing.T) {
+	t.Run("returns early when zero plugins are active without creating plugins dir", func(t *testing.T) {
+		env := newTestEnv(t)
+		missingDir := filepath.Join(t.TempDir(), "nonexistent", "plugins")
+		svc, err := NewService(&Options{Registry: env.registry, Auth: env.service.auth, Dir: missingDir})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		toolsByPlugin, err := svc.ApprovedTools(t.Context())
+		if err != nil || len(toolsByPlugin) != 0 {
+			t.Fatalf("ApprovedTools = %+v, %v; want empty", toolsByPlugin, err)
+		}
+		if _, statErr := os.Stat(missingDir); !os.IsNotExist(statErr) {
+			t.Fatalf("missing plugins dir was created: stat err = %v", statErr)
+		}
+		if secrets := svc.ActiveSecretValues(t.Context()); len(secrets) != 0 {
+			t.Fatalf("ActiveSecretValues = %v, want empty", secrets)
+		}
+	})
+
+	t.Run("returns approved tools without requiring live auth secret and resolves active secrets", func(t *testing.T) {
+		env := newTestEnv(t)
+		manifest := `api_version: aura.plugin/v1
+id: github
+version: 0.1.0
+name: GitHub
+description: GitHub plugin
+capabilities: []
+tools:
+  - name: get_pr
+    description: Read PR
+    tier: read
+  - name: comment
+    description: Comment
+    tier: effect
+    display: [repo, number, body]
+    exact_display: true
+    no_standing_grant: true
+egress:
+  - api.github.com
+secrets:
+  - name: token
+    ref: env://AURA_TEST_GH_PLUGIN_TOKEN
+auth:
+  kind: static_secret
+  secret: token
+  header: Authorization
+  hosts:
+    - api.github.com
+backend:
+  kind: connector
+  command: ./server
+`
+		env.approve("github", env.install(manifest, serverFiles()))
+
+		toolsByPlugin, err := env.service.ApprovedTools(t.Context())
+		if err != nil {
+			t.Fatalf("ApprovedTools: %v", err)
+		}
+		approved := toolsByPlugin["github"]
+		if len(approved) != 2 {
+			t.Fatalf("approved tools = %+v, want 2", approved)
+		}
+		if approved[0].Name != "comment" || !approved[0].ExactDisplay || !approved[0].NoStandingGrant {
+			t.Errorf("approved[0] = %+v, want comment with exact_display and no_standing_grant", approved[0])
+		}
+		if secrets := env.service.ActiveSecretValues(t.Context()); len(secrets) != 0 {
+			t.Errorf("ActiveSecretValues before secret set = %v, want empty", secrets)
+		}
+
+		env.secrets.set("env://AURA_TEST_GH_PLUGIN_TOKEN", "ghp_secret_test_token_123")
+		secrets := env.service.ActiveSecretValues(t.Context())
+		if !slices.Equal(secrets, []string{"ghp_secret_test_token_123"}) {
+			t.Fatalf("ActiveSecretValues = %v, want [ghp_secret_test_token_123]", secrets)
+		}
+	})
+}
+
 func TestPlanRequiresTheBackendHostGrantForRemotePlugins(t *testing.T) {
 	remote := `api_version: aura.plugin/v1
 id: notes

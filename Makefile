@@ -21,7 +21,7 @@ PROFILES  := core exec-linux browser-linux native-linux
 # paths, or process vocabulary in shipped code.
 INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|development-plan|delivery queue|delivery os|hermes|kanban
 
-.PHONY: build build-all build-profiles plugin-gmail test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot image-check exec-container-check release-check clean
+.PHONY: build build-all build-profiles plugin-gmail plugin-github test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot image-check exec-container-check release-check clean
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/aura
@@ -47,6 +47,12 @@ plugin-gmail:
 	mkdir -p dist/plugins/gmail/bin
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/gmail/bin/aura-connector-gmail ./cmd/aura-connector-gmail
 	cp plugins/gmail/plugin.yaml dist/plugins/gmail/plugin.yaml
+
+plugin-github:
+	rm -rf dist/plugins/github
+	mkdir -p dist/plugins/github/bin
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/github/bin/aura-connector-github ./cmd/aura-connector-github
+	cp plugins/github/plugin.yaml dist/plugins/github/plugin.yaml
 
 # internal/app aggregates the composition-root integration suites and approaches
 # the 10m default per-package timeout on a loaded runner; keep explicit headroom
