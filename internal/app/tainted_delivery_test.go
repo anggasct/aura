@@ -430,25 +430,38 @@ func newBroadcastPreviewRegistry(t *testing.T, withKnowledge, withCapabilitiesAn
 	return registry
 }
 
-func driveBroadcastItem(t *testing.T, store *broadcast.SQLiteStore, runner *broadcast.Runner, id string) {
+type broadcastDrive struct {
+	store *broadcast.SQLiteStore
+	rt    *durabletest.Fake
+	id    string
+}
+
+func driveBroadcastItem(t *testing.T, drive *broadcastDrive) {
 	t.Helper()
-	clock := durabletest.NewManualClock(time.Now().UTC())
-	rt := durabletest.NewFake().WithClock(clock)
-	rt.RegisterHandler(broadcast.HandlerName, runner.Handle)
-	t.Cleanup(rt.Close)
-	ref, err := rt.Start(t.Context(), durable.StartRequest{
-		Handler: broadcast.HandlerName, Key: id, Payload: []byte(id),
+	ref, err := drive.rt.Start(t.Context(), durable.StartRequest{
+		Handler: broadcast.HandlerName, Key: drive.id, Payload: []byte(drive.id),
 	})
 	if err != nil {
-		t.Fatalf("Start broadcast %s: %v", id, err)
+		t.Fatalf("Start broadcast %s: %v", drive.id, err)
 	}
-	rt.WaitReady(ref)
-	item, found, err := store.Load(t.Context(), id)
+	drive.rt.WaitReady(ref)
+	item, found, err := drive.store.Load(t.Context(), drive.id)
 	if err != nil || !found {
-		t.Fatalf("Load %s: found=%t err=%v", id, found, err)
+		t.Fatalf("Load %s: found=%t err=%v", drive.id, found, err)
 	}
-	if item.State != broadcast.StateSucceeded && item.State != broadcast.StateCancelled {
-		t.Fatalf("item %s state = %q, want terminal delivered or digested", id, item.State)
+	if item.State == broadcast.StateCancelled && item.DigestParentID != "" {
+		drive.rt.WaitReady(durable.RunRef{Key: item.DigestParentID})
+		parent, parentFound, parentErr := drive.store.Load(t.Context(), item.DigestParentID)
+		if parentErr != nil || !parentFound {
+			t.Fatalf("Load parent %s: found=%t err=%v", item.DigestParentID, parentFound, parentErr)
+		}
+		if parent.State != broadcast.StateSucceeded {
+			t.Fatalf("digest parent %s state = %q, want succeeded", parent.ID, parent.State)
+		}
+		return
+	}
+	if item.State != broadcast.StateSucceeded {
+		t.Fatalf("item %s state = %q, want succeeded", drive.id, item.State)
 	}
 }
 
@@ -468,20 +481,25 @@ func TestTaintedBroadcastNeverShowsLinkPreviews(t *testing.T) {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
 	}
 	routes := map[string]string{"default": "discord:333"}
-	runner, err := broadcast.NewRunner(
-		store,
-		routes,
-		map[string]broadcast.Sender{"discord": sender},
-		broadcast.RunPolicy{
+	broadcastRT := durabletest.NewFake().WithClock(durabletest.NewManualClock(time.Now().UTC()))
+	t.Cleanup(broadcastRT.Close)
+	runner, err := broadcast.NewRunner(&broadcast.RunnerDeps{
+		Items:   store,
+		Routes:  routes,
+		Senders: map[string]broadcast.Sender{"discord": sender},
+		Policy: broadcast.RunPolicy{
 			MaxAttempts: 3, MaxDeliveryAge: 24 * time.Hour, DispatchGap: 0,
 			Fallback: map[string]string{}, MaxDigestItems: 20, MaxDigestBytes: 12000,
 		},
-		slog.New(slog.DiscardHandler),
-		nil,
-	)
+		Starter: func(ctx context.Context, itemID string) error {
+			return broadcast.StartItemRun(ctx, broadcastRT, itemID)
+		},
+		Logger: slog.New(slog.DiscardHandler),
+	})
 	if err != nil {
 		t.Fatalf("broadcast.NewRunner: %v", err)
 	}
+	broadcastRT.RegisterHandler(broadcast.HandlerName, runner.Handle)
 	broadcaster, err := broadcast.NewBroadcaster(
 		broadcast.Policy{Destinations: routes, MaxDigestItems: 20, MaxDigestBytes: 12000},
 		testChannelRegistry{"discord": true},
@@ -520,7 +538,7 @@ func TestTaintedBroadcastNeverShowsLinkPreviews(t *testing.T) {
 				if err != nil || loaded.Tainted != tc.tainted {
 					t.Fatalf("stored item tainted = %t (err %v), want %t", loaded.Tainted, err, tc.tainted)
 				}
-				driveBroadcastItem(t, store, runner, item.ID)
+				driveBroadcastItem(t, &broadcastDrive{store: store, rt: broadcastRT, id: item.ID})
 				reqs := dcTransport.messages("/messages")
 				if len(reqs) != 1 {
 					t.Fatalf("discord sends = %d, want 1", len(reqs))
@@ -568,7 +586,7 @@ func TestTaintedBroadcastNeverShowsLinkPreviews(t *testing.T) {
 						t.Fatalf("Insert %s: %v", rec.ID, err)
 					}
 				}
-				driveBroadcastItem(t, store, runner, firstID)
+				driveBroadcastItem(t, &broadcastDrive{store: store, rt: broadcastRT, id: firstID})
 				child, err := store.Item(t.Context(), firstID)
 				if err != nil || child.DigestParentID == "" {
 					t.Fatalf("digest child = %+v, %v", child, err)
@@ -704,7 +722,7 @@ func TestTaintedBroadcastNeverShowsLinkPreviews(t *testing.T) {
 				if err != nil || item.Tainted != tc.wantTainted {
 					t.Fatalf("scheduled broadcast item tainted = %t (err %v), want %t", item.Tainted, err, tc.wantTainted)
 				}
-				driveBroadcastItem(t, store, runner, item.ID)
+				driveBroadcastItem(t, &broadcastDrive{store: store, rt: broadcastRT, id: item.ID})
 				reqs := dcTransport.messages("/messages")
 				if len(reqs) != 1 {
 					t.Fatalf("discord sends = %d, want 1", len(reqs))

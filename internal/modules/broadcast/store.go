@@ -196,6 +196,212 @@ func (s *SQLiteStore) ItemByKey(ctx context.Context, producer, key string) (Item
 		producer, key)
 }
 
+type WindowReleaseRequest struct {
+	Alias          string
+	Priority       string
+	NotBefore      time.Time
+	MaxDigestItems int
+	MaxDigestBytes int64
+	Limit          int
+	Now            time.Time
+}
+
+type ReleasedDigest struct {
+	Parent      Item
+	MemberCount int
+}
+
+type ReleasedWindow struct {
+	Digests []ReleasedDigest
+	Singles []string
+}
+
+func validateWindowReleaseRequest(req *WindowReleaseRequest) error {
+	if req == nil {
+		return fault.New(ErrorCodeInvalidArgument, "window release request must not be nil")
+	}
+	if req.Alias == "" {
+		return fault.New(ErrorCodeInvalidArgument, "destination alias must not be empty")
+	}
+	if req.Priority == "" || !validPriority(req.Priority) {
+		return fault.New(ErrorCodeInvalidArgument, "broadcast priority is not valid")
+	}
+	if req.NotBefore.IsZero() {
+		return fault.New(ErrorCodeInvalidArgument, "window release time must not be zero")
+	}
+	if req.MaxDigestItems <= 0 || req.MaxDigestBytes <= 0 {
+		return fault.New(ErrorCodeInvalidArgument, "digest bounds must be positive")
+	}
+	if req.Limit <= 0 {
+		return fault.New(ErrorCodeInvalidArgument, "release limit must be positive")
+	}
+	return nil
+}
+
+func recordsToItems(records []ItemRecord) []Item {
+	items := make([]Item, 0, len(records))
+	for i := range records {
+		items = append(items, recordToItem(&records[i]))
+	}
+	return items
+}
+
+func (s *SQLiteStore) ReleaseWindow(ctx context.Context, req *WindowReleaseRequest) (ReleasedWindow, error) {
+	if s == nil || s.db == nil {
+		return ReleasedWindow{}, fault.New(ErrorCodeInvalidArgument, "broadcast store must not be nil")
+	}
+	if err := validateWindowReleaseRequest(req); err != nil {
+		return ReleasedWindow{}, err
+	}
+	now := req.Now.UTC()
+	if req.Now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var out ReleasedWindow
+	err := sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
+		records, err := s.listBroadcastItems(ctx,
+			`SELECT `+selectBroadcastItemColumns+` FROM broadcast_item
+			WHERE state = '`+StateHeld+`' AND not_before = ? AND priority = ? AND destination_alias = ?
+			ORDER BY created_at, id LIMIT ?`,
+			sqlite.FormatTime(req.NotBefore.UTC()), req.Priority, req.Alias, req.Limit)
+		if err != nil {
+			return err
+		}
+		if len(records) == 0 {
+			return nil
+		}
+		if req.Priority == PriorityUrgent {
+			singles := make([]string, 0, len(records))
+			for i := range records {
+				singles = append(singles, records[i].ID)
+			}
+			if err := s.promoteHeldSingles(ctx, singles, now); err != nil {
+				return err
+			}
+			out.Singles = singles
+			return nil
+		}
+		groups := GroupDigests(recordsToItems(records), req.MaxDigestItems, req.MaxDigestBytes)
+		var singles []string
+		for index := range groups {
+			group := groups[index]
+			if len(group) == 0 {
+				continue
+			}
+			if len(group) == 1 {
+				singles = append(singles, group[0].ID)
+				continue
+			}
+			parent, err := s.insertReleasedDigest(ctx, &digestParentSpec{
+				group:    group,
+				index:    index,
+				maxBytes: req.MaxDigestBytes,
+				now:      now,
+			})
+			if err != nil {
+				return err
+			}
+			out.Digests = append(out.Digests, ReleasedDigest{Parent: parent, MemberCount: len(group)})
+		}
+		if len(singles) > 0 {
+			if err := s.promoteHeldSingles(ctx, singles, now); err != nil {
+				return err
+			}
+			out.Singles = singles
+		}
+		return nil
+	})
+	if err != nil {
+		return ReleasedWindow{}, wrapTxError("release window", err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) promoteHeldSingles(ctx context.Context, ids []string, now time.Time) error {
+	conn := sqlite.Conn(ctx, s.db)
+	stmt, err := conn.PrepareContext(ctx,
+		`UPDATE broadcast_item SET state = ?, updated_at = ? WHERE id = ? AND state = ?`)
+	if err != nil {
+		return fault.Wrap(ErrorCodeUnavailable, "prepare promote held item", sqlite.Classify(err))
+	}
+	defer func() { _ = stmt.Close() }()
+	stamp := sqlite.FormatTime(now.UTC())
+	for _, id := range ids {
+		result, err := stmt.ExecContext(ctx, StateScheduled, stamp, id, StateHeld)
+		if err != nil {
+			return fault.Wrap(ErrorCodeUnavailable, "promote held item", sqlite.Classify(err))
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fault.Wrap(ErrorCodeUnavailable, "promote held item", sqlite.Classify(err))
+		}
+		if affected != 1 {
+			return fault.New(ErrorCodeConflict, "held item is no longer held")
+		}
+	}
+	return nil
+}
+
+func (s *SQLiteStore) insertReleasedDigest(ctx context.Context, spec *digestParentSpec) (Item, error) {
+	parent, err := buildDigestParent(spec)
+	if err != nil {
+		return Item{}, err
+	}
+	conn := sqlite.Conn(ctx, s.db)
+	_, err = conn.ExecContext(ctx,
+		`INSERT INTO broadcast_item (
+			id, producer, idempotency_key, content_digest, priority, destination_alias,
+			content_json, state, not_before, attempt_count, effect_id, digest_parent_id,
+			created_at, updated_at, tainted
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		parent.ID,
+		parent.Producer,
+		parent.IdempotencyKey,
+		parent.ContentDigest,
+		parent.Priority,
+		parent.DestinationAlias,
+		parent.ContentJSON,
+		parent.State,
+		sqlite.FormatTime(parent.NotBefore.UTC()),
+		parent.AttemptCount,
+		nullableText(parent.EffectID),
+		nullableText(parent.DigestParentID),
+		sqlite.FormatTime(parent.CreatedAt.UTC()),
+		sqlite.FormatTime(parent.UpdatedAt.UTC()),
+		parent.Tainted,
+	)
+	if err != nil {
+		classified := sqlite.Classify(err)
+		if isConstraintUnique(classified) {
+			return Item{}, fault.New(ErrorCodeConflict, "digest parent already exists")
+		}
+		return Item{}, fault.Wrap(ErrorCodeUnavailable, "insert digest parent", classified)
+	}
+	link, err := conn.PrepareContext(ctx,
+		`UPDATE broadcast_item SET state = ?, digest_parent_id = ?, updated_at = ? WHERE id = ? AND state = ?`)
+	if err != nil {
+		return Item{}, fault.Wrap(ErrorCodeUnavailable, "prepare digest link", sqlite.Classify(err))
+	}
+	defer func() { _ = link.Close() }()
+	var linked int64
+	stamp := sqlite.FormatTime(parent.UpdatedAt.UTC())
+	for i := range spec.group {
+		result, err := link.ExecContext(ctx, StateCancelled, parent.ID, stamp, spec.group[i].ID, StateHeld)
+		if err != nil {
+			return Item{}, fault.Wrap(ErrorCodeUnavailable, "link digest children", sqlite.Classify(err))
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return Item{}, fault.Wrap(ErrorCodeUnavailable, "link digest children", sqlite.Classify(err))
+		}
+		linked += affected
+	}
+	if linked != int64(len(spec.group)) {
+		return Item{}, fault.New(ErrorCodeConflict, "digest children are not all held")
+	}
+	return recordToItem(parent), nil
+}
+
 func (s *SQLiteStore) CreateDigest(ctx context.Context, parent *ItemRecord, childIDs []string) (ItemRecord, bool, error) {
 	if s == nil || s.db == nil {
 		return ItemRecord{}, false, fault.New(ErrorCodeInvalidArgument, "broadcast store must not be nil")

@@ -3,6 +3,7 @@ package broadcast
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -92,22 +93,87 @@ func (s *fakeRunStore) Load(_ context.Context, id string) (FullItem, bool, error
 	return toFull(&record), true, nil
 }
 
-func (s *fakeRunStore) ListHeld(_ context.Context, alias, priority string, notBefore time.Time, limit int) ([]FullItem, error) {
+func (s *fakeRunStore) ReleaseWindow(_ context.Context, req *WindowReleaseRequest) (ReleasedWindow, error) {
+	if err := validateWindowReleaseRequest(req); err != nil {
+		return ReleasedWindow{}, err
+	}
+	now := req.Now.UTC()
+	if req.Now.IsZero() {
+		now = time.Now().UTC()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var out []FullItem
+	var held []ItemRecord
 	for id := range s.records {
 		record := s.records[id]
-		if record.State != StateHeld || record.DestinationAlias != alias || record.Priority != priority {
+		if record.State != StateHeld || record.DestinationAlias != req.Alias || record.Priority != req.Priority {
 			continue
 		}
-		if record.NotBefore.After(notBefore) {
+		if !record.NotBefore.Equal(req.NotBefore) {
 			continue
 		}
-		out = append(out, toFull(&record))
-		if len(out) >= limit {
-			break
+		held = append(held, record)
+	}
+	slices.SortFunc(held, func(a, b ItemRecord) int {
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			return a.CreatedAt.Compare(b.CreatedAt)
 		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	if len(held) > req.Limit {
+		held = held[:req.Limit]
+	}
+	if len(held) == 0 {
+		return ReleasedWindow{}, nil
+	}
+	var out ReleasedWindow
+	if req.Priority == PriorityUrgent {
+		for i := range held {
+			rec := s.records[held[i].ID]
+			rec.State = StateScheduled
+			rec.UpdatedAt = now
+			s.records[rec.ID] = rec
+			out.Singles = append(out.Singles, rec.ID)
+		}
+		return out, nil
+	}
+	groups := GroupDigests(recordsToItems(held), req.MaxDigestItems, req.MaxDigestBytes)
+	for index := range groups {
+		group := groups[index]
+		if len(group) == 0 {
+			continue
+		}
+		if len(group) == 1 {
+			rec := s.records[group[0].ID]
+			rec.State = StateScheduled
+			rec.UpdatedAt = now
+			s.records[rec.ID] = rec
+			out.Singles = append(out.Singles, rec.ID)
+			continue
+		}
+		parent, err := buildDigestParent(&digestParentSpec{
+			group:    group,
+			index:    index,
+			maxBytes: req.MaxDigestBytes,
+			now:      now,
+		})
+		if err != nil {
+			return ReleasedWindow{}, err
+		}
+		key := parent.Producer + "|" + parent.IdempotencyKey
+		if _, exists := s.byKey[key]; exists {
+			return ReleasedWindow{}, Errorf(ErrorCodeConflict, "digest parent already exists")
+		}
+		s.records[parent.ID] = *parent
+		s.byKey[key] = parent.ID
+		for i := range group {
+			child := s.records[group[i].ID]
+			child.State = StateCancelled
+			child.DigestParentID = parent.ID
+			child.UpdatedAt = now
+			s.records[child.ID] = child
+		}
+		out.Digests = append(out.Digests, ReleasedDigest{Parent: recordToItem(parent), MemberCount: len(group)})
 	}
 	return out, nil
 }
@@ -237,14 +303,15 @@ func newRunnerFixtureWithPolicy(policy RunPolicy, scripts []sendScript) *runnerF
 	runtime := durabletest.NewFake().WithClock(clock)
 	store := newFakeRunStore()
 	sender := &fakeSender{scripts: scripts}
-	runner, err := NewRunner(
-		store,
-		map[string]string{"default": "discord:owner"},
-		map[string]Sender{"discord": sender},
-		policy,
-		nil,
-		nil,
-	)
+	runner, err := NewRunner(&RunnerDeps{
+		Items:   store,
+		Routes:  map[string]string{"default": "discord:owner"},
+		Senders: map[string]Sender{"discord": sender},
+		Policy:  policy,
+		Starter: func(ctx context.Context, itemID string) error {
+			return StartItemRun(ctx, runtime, itemID)
+		},
+	})
 	if err != nil {
 		panic(err)
 	}
@@ -410,6 +477,7 @@ func TestRunner_WindowRunUsesIndependentClocks(t *testing.T) {
 	})
 	startBroadcastRun(t, fixture, "bcst-wa")
 	waitBroadcastState(t, fixture, "bcst-wa", StateSucceeded)
+	startBroadcastRun(t, fixture, "bcst-wb")
 	waitBroadcastState(t, fixture, "bcst-wb", StateSucceeded)
 	if fixture.sender.callCount() != 2 {
 		t.Fatalf("sends = %d, want 2 independent deliveries", fixture.sender.callCount())
@@ -585,26 +653,33 @@ func TestNewRunner_RejectsBadPolicy(t *testing.T) {
 	senders := map[string]Sender{"discord": &fakeSender{}}
 	routes := map[string]string{"default": "discord:owner"}
 	good := testRunPolicy()
-	if _, err := NewRunner(nil, routes, senders, good, nil, nil); err == nil {
+	noopStarter := func(context.Context, string) error { return nil }
+	if _, err := NewRunner(nil); err == nil {
+		t.Error("nil deps accepted")
+	}
+	if _, err := NewRunner(&RunnerDeps{Routes: routes, Senders: senders, Policy: good, Starter: noopStarter}); err == nil {
 		t.Error("nil store accepted")
+	}
+	if _, err := NewRunner(&RunnerDeps{Items: store, Routes: routes, Senders: senders, Policy: good}); err == nil {
+		t.Error("nil starter accepted")
 	}
 	badAttempts := testRunPolicy()
 	badAttempts.MaxAttempts = 0
-	if _, err := NewRunner(store, routes, senders, badAttempts, nil, nil); err == nil {
+	if _, err := NewRunner(&RunnerDeps{Items: store, Routes: routes, Senders: senders, Policy: badAttempts, Starter: noopStarter}); err == nil {
 		t.Error("non-positive attempts accepted")
 	}
 	badAge := testRunPolicy()
 	badAge.MaxDeliveryAge = 0
-	if _, err := NewRunner(store, routes, senders, badAge, nil, nil); err == nil {
+	if _, err := NewRunner(&RunnerDeps{Items: store, Routes: routes, Senders: senders, Policy: badAge, Starter: noopStarter}); err == nil {
 		t.Error("non-positive age accepted")
 	}
 	badGap := testRunPolicy()
 	badGap.DispatchGap = -time.Second
-	if _, err := NewRunner(store, routes, senders, badGap, nil, nil); err == nil {
+	if _, err := NewRunner(&RunnerDeps{Items: store, Routes: routes, Senders: senders, Policy: badGap, Starter: noopStarter}); err == nil {
 		t.Error("negative gap accepted")
 	}
 	badRoute := map[string]string{"default": "https://evil.example/hook"}
-	if _, err := NewRunner(store, badRoute, senders, good, nil, nil); err == nil {
+	if _, err := NewRunner(&RunnerDeps{Items: store, Routes: badRoute, Senders: senders, Policy: good, Starter: noopStarter}); err == nil {
 		t.Error("bad route accepted")
 	}
 }

@@ -690,3 +690,283 @@ func TestBroadcastStore_PersistsTaintedAndEnforcesCheck(t *testing.T) {
 		t.Errorf("invalid tainted value error = %v, want check constraint", err)
 	}
 }
+
+func seedHeldWindowItem(t *testing.T, s *SQLiteStore, item *ItemRecord) {
+	t.Helper()
+	item.State = StateHeld
+	if _, _, err := s.Insert(t.Context(), item); err != nil {
+		t.Fatalf("Insert(%s): %v", item.ID, err)
+	}
+}
+
+func TestSQLiteStoreReleaseWindowAtomicityAndMultiBatch(t *testing.T) {
+	window := time.Date(2026, 9, 13, 7, 0, 0, 0, time.UTC)
+	releaseNow := window.Add(30 * time.Second)
+
+	t.Run("single promotion and second call idempotency", func(t *testing.T) {
+		_, s := mustNewSQLiteStore(t)
+		ctx := t.Context()
+		rec := testBroadcastItem("bcst-single", "cron", "key-single")
+		rec.NotBefore = window
+		seedHeldWindowItem(t, s, rec)
+
+		req := &WindowReleaseRequest{
+			Alias: "default", Priority: PriorityInfo, NotBefore: window,
+			MaxDigestItems: 20, MaxDigestBytes: 12000, Limit: 100, Now: releaseNow,
+		}
+		released, err := s.ReleaseWindow(ctx, req)
+		if err != nil {
+			t.Fatalf("ReleaseWindow(): %v", err)
+		}
+		if len(released.Digests) != 0 || len(released.Singles) != 1 || released.Singles[0] != "bcst-single" {
+			t.Fatalf("released = %+v, want single [bcst-single]", released)
+		}
+		loaded, err := s.Item(ctx, "bcst-single")
+		if err != nil {
+			t.Fatalf("Item(): %v", err)
+		}
+		if loaded.State != StateScheduled || !loaded.UpdatedAt.Equal(releaseNow) {
+			t.Errorf("promoted item = %+v, want scheduled at %v", loaded, releaseNow)
+		}
+		again, err := s.ReleaseWindow(ctx, req)
+		if err != nil {
+			t.Fatalf("second ReleaseWindow(): %v", err)
+		}
+		if len(again.Digests) != 0 || len(again.Singles) != 0 {
+			t.Errorf("second release = %+v, want empty", again)
+		}
+	})
+
+	t.Run("digest creation links children propagates taint and uses deterministic now", func(t *testing.T) {
+		_, s := mustNewSQLiteStore(t)
+		ctx := t.Context()
+		first := testBroadcastItem("bcst-d1", "cron", "key-d1")
+		first.NotBefore = window
+		first.CreatedAt = window.Add(-10 * time.Minute)
+		seedHeldWindowItem(t, s, first)
+		second := testBroadcastItem("bcst-d2", "cron", "key-d2")
+		second.NotBefore = window
+		second.CreatedAt = window.Add(-5 * time.Minute)
+		second.Tainted = true
+		seedHeldWindowItem(t, s, second)
+
+		released, err := s.ReleaseWindow(ctx, &WindowReleaseRequest{
+			Alias: "default", Priority: PriorityInfo, NotBefore: window,
+			MaxDigestItems: 20, MaxDigestBytes: 12000, Limit: 100, Now: releaseNow,
+		})
+		if err != nil {
+			t.Fatalf("ReleaseWindow(): %v", err)
+		}
+		if len(released.Singles) != 0 || len(released.Digests) != 1 {
+			t.Fatalf("released = %+v, want 1 digest", released)
+		}
+		dg := released.Digests[0]
+		if dg.MemberCount != 2 || !dg.Parent.Tainted || dg.Parent.State != StateScheduled || !dg.Parent.CreatedAt.Equal(releaseNow) {
+			t.Errorf("digest parent = %+v (count %d), want tainted scheduled at %v", dg.Parent, dg.MemberCount, releaseNow)
+		}
+		parentRow, err := s.Item(ctx, dg.Parent.ID)
+		if err != nil || !parentRow.CreatedAt.Equal(releaseNow) || !parentRow.UpdatedAt.Equal(releaseNow) {
+			t.Errorf("stored parent = %+v, err=%v; want stamps %v", parentRow, err, releaseNow)
+		}
+		for _, id := range []string{"bcst-d1", "bcst-d2"} {
+			child, err := s.Item(ctx, id)
+			if err != nil {
+				t.Fatalf("child %s: %v", id, err)
+			}
+			if child.State != StateCancelled || child.DigestParentID != dg.Parent.ID {
+				t.Errorf("child %s = %+v, want cancelled linked to %s", id, child, dg.Parent.ID)
+			}
+		}
+	})
+
+	t.Run("exact alias priority and not_before isolation", func(t *testing.T) {
+		_, s := mustNewSQLiteStore(t)
+		ctx := t.Context()
+		target := testBroadcastItem("bcst-target", "cron", "key-target")
+		target.NotBefore = window
+		seedHeldWindowItem(t, s, target)
+
+		earlier := testBroadcastItem("bcst-earlier", "cron", "key-earlier")
+		earlier.NotBefore = window.Add(-time.Minute)
+		seedHeldWindowItem(t, s, earlier)
+
+		later := testBroadcastItem("bcst-later", "cron", "key-later")
+		later.NotBefore = window.Add(time.Minute)
+		seedHeldWindowItem(t, s, later)
+
+		otherAlias := testBroadcastItem("bcst-alias", "cron", "key-alias")
+		otherAlias.DestinationAlias = "alerts"
+		otherAlias.NotBefore = window
+		seedHeldWindowItem(t, s, otherAlias)
+
+		otherPriority := testBroadcastItem("bcst-prio", "cron", "key-prio")
+		otherPriority.Priority = PriorityWarning
+		otherPriority.NotBefore = window
+		seedHeldWindowItem(t, s, otherPriority)
+
+		released, err := s.ReleaseWindow(ctx, &WindowReleaseRequest{
+			Alias: "default", Priority: PriorityInfo, NotBefore: window,
+			MaxDigestItems: 20, MaxDigestBytes: 12000, Limit: 100, Now: releaseNow,
+		})
+		if err != nil {
+			t.Fatalf("ReleaseWindow(): %v", err)
+		}
+		if len(released.Singles) != 1 || released.Singles[0] != "bcst-target" || len(released.Digests) != 0 {
+			t.Fatalf("released = %+v, want only [bcst-target]", released)
+		}
+		for _, id := range []string{"bcst-earlier", "bcst-later", "bcst-alias", "bcst-prio"} {
+			row, err := s.Item(ctx, id)
+			if err != nil {
+				t.Fatalf("Item(%s): %v", id, err)
+			}
+			if row.State != StateHeld {
+				t.Errorf("isolated item %s state = %q, want held", id, row.State)
+			}
+		}
+	})
+
+	t.Run("multi-batch release produces distinct parent keys without collision", func(t *testing.T) {
+		_, s := mustNewSQLiteStore(t)
+		ctx := t.Context()
+		for i := range 4 {
+			id := "bcst-mb-" + string(rune('a'+i))
+			rec := testBroadcastItem(id, "cron", "key-"+id)
+			rec.NotBefore = window
+			rec.CreatedAt = window.Add(-time.Duration(4-i) * time.Minute)
+			seedHeldWindowItem(t, s, rec)
+		}
+		req := &WindowReleaseRequest{
+			Alias: "default", Priority: PriorityInfo, NotBefore: window,
+			MaxDigestItems: 20, MaxDigestBytes: 12000, Limit: 2, Now: releaseNow,
+		}
+		first, err := s.ReleaseWindow(ctx, req)
+		if err != nil {
+			t.Fatalf("first batch: %v", err)
+		}
+		second, err := s.ReleaseWindow(ctx, req)
+		if err != nil {
+			t.Fatalf("second batch: %v", err)
+		}
+		if len(first.Digests) != 1 || len(second.Digests) != 1 {
+			t.Fatalf("batches = %+v / %+v, want 1 digest each", first, second)
+		}
+		if first.Digests[0].Parent.ID == second.Digests[0].Parent.ID {
+			t.Errorf("multi-batch parents collided on ID %q", first.Digests[0].Parent.ID)
+		}
+		if first.Digests[0].Parent.IdempotencyKey == second.Digests[0].Parent.IdempotencyKey {
+			t.Errorf("multi-batch parents collided on key %q", first.Digests[0].Parent.IdempotencyKey)
+		}
+		third, err := s.ReleaseWindow(ctx, req)
+		if err != nil || len(third.Digests) != 0 || len(third.Singles) != 0 {
+			t.Errorf("third batch = %+v, %v; want empty", third, err)
+		}
+	})
+
+	t.Run("concurrent callers serialize so exactly one wins", func(t *testing.T) {
+		_, s := mustNewSQLiteStore(t)
+		ctx := t.Context()
+		for i := range 3 {
+			id := "bcst-race-" + string(rune('a'+i))
+			rec := testBroadcastItem(id, "cron", "key-"+id)
+			rec.NotBefore = window
+			rec.CreatedAt = window.Add(-time.Duration(3-i) * time.Minute)
+			seedHeldWindowItem(t, s, rec)
+		}
+		const callers = 8
+		results := make([]ReleasedWindow, callers)
+		errs := make([]error, callers)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range callers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				results[i], errs[i] = s.ReleaseWindow(ctx, &WindowReleaseRequest{
+					Alias: "default", Priority: PriorityInfo, NotBefore: window,
+					MaxDigestItems: 20, MaxDigestBytes: 12000, Limit: 100, Now: releaseNow,
+				})
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		winners := 0
+		for i := range callers {
+			if errs[i] != nil {
+				t.Errorf("caller %d err = %v", i, errs[i])
+				continue
+			}
+			if len(results[i].Digests) > 0 || len(results[i].Singles) > 0 {
+				winners++
+				if len(results[i].Digests) != 1 || results[i].Digests[0].MemberCount != 3 {
+					t.Errorf("winner %d = %+v, want 1 digest of 3", i, results[i])
+				}
+			}
+		}
+		if winners != 1 {
+			t.Fatalf("winners = %d, want exactly 1", winners)
+		}
+	})
+
+	t.Run("urgent held items promote as singles without digesting", func(t *testing.T) {
+		_, s := mustNewSQLiteStore(t)
+		ctx := t.Context()
+		for i := range 2 {
+			id := "bcst-urg-" + string(rune('a'+i))
+			rec := testBroadcastItem(id, "cron", "key-"+id)
+			rec.Priority = PriorityUrgent
+			rec.NotBefore = window
+			seedHeldWindowItem(t, s, rec)
+		}
+		released, err := s.ReleaseWindow(ctx, &WindowReleaseRequest{
+			Alias: "default", Priority: PriorityUrgent, NotBefore: window,
+			MaxDigestItems: 20, MaxDigestBytes: 12000, Limit: 100, Now: releaseNow,
+		})
+		if err != nil {
+			t.Fatalf("ReleaseWindow(urgent): %v", err)
+		}
+		if len(released.Digests) != 0 || len(released.Singles) != 2 {
+			t.Fatalf("urgent released = %+v, want 2 singles and 0 digests", released)
+		}
+	})
+
+	t.Run("invalid argument validation matrix", func(t *testing.T) {
+		_, s := mustNewSQLiteStore(t)
+		ctx := t.Context()
+		valid := func() *WindowReleaseRequest {
+			return &WindowReleaseRequest{
+				Alias: "default", Priority: PriorityInfo, NotBefore: window,
+				MaxDigestItems: 20, MaxDigestBytes: 12000, Limit: 100, Now: releaseNow,
+			}
+		}
+		var nilStore *SQLiteStore
+		if _, err := nilStore.ReleaseWindow(ctx, valid()); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+			t.Errorf("nil store err = %v, want invalid_argument", err)
+		}
+		if _, err := s.ReleaseWindow(ctx, nil); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+			t.Errorf("nil req err = %v, want invalid_argument", err)
+		}
+		cases := []struct {
+			name   string
+			mutate func(*WindowReleaseRequest)
+		}{
+			{"empty alias", func(r *WindowReleaseRequest) { r.Alias = "" }},
+			{"empty priority", func(r *WindowReleaseRequest) { r.Priority = "" }},
+			{"bad priority", func(r *WindowReleaseRequest) { r.Priority = "critical" }},
+			{"zero not_before", func(r *WindowReleaseRequest) { r.NotBefore = time.Time{} }},
+			{"zero max items", func(r *WindowReleaseRequest) { r.MaxDigestItems = 0 }},
+			{"zero max bytes", func(r *WindowReleaseRequest) { r.MaxDigestBytes = 0 }},
+			{"zero limit", func(r *WindowReleaseRequest) { r.Limit = 0 }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				req := valid()
+				tc.mutate(req)
+				if _, err := s.ReleaseWindow(ctx, req); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+					t.Errorf("%s err = %v, want invalid_argument", tc.name, err)
+				}
+			})
+		}
+	})
+}
