@@ -225,6 +225,17 @@ func (a *Adapter) Account() string {
 	return a.account.Name
 }
 
+func (a *Adapter) AccountInfo() AccountInfo {
+	if a == nil || a.account == nil {
+		return AccountInfo{}
+	}
+	return AccountInfo{
+		Name:    a.account.Name,
+		Address: a.account.Address,
+		Persona: a.account.Persona,
+	}
+}
+
 func (a *Adapter) source() string {
 	return principal.ChannelEmail + ":" + a.account.Name
 }

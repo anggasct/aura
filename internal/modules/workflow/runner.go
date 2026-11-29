@@ -44,23 +44,25 @@ type OwnerRouteHolder interface {
 }
 
 type ToolStepRunnerDeps struct {
-	Broker   StepBroker
-	Sessions RunSessionReader
-	Registry *auraagent.Registry
-	Runs     *Store
-	Route    OwnerRouteHolder
-	Logger   *slog.Logger
-	Now      func() time.Time
+	Broker       StepBroker
+	Sessions     RunSessionReader
+	Registry     *auraagent.Registry
+	Runs         *Store
+	Route        OwnerRouteHolder
+	EmailAccount EmailAccountLookup
+	Logger       *slog.Logger
+	Now          func() time.Time
 }
 
 type ToolStepRunner struct {
-	broker   StepBroker
-	sessions RunSessionReader
-	registry *auraagent.Registry
-	runs     *Store
-	route    OwnerRouteHolder
-	logger   *slog.Logger
-	now      func() time.Time
+	broker       StepBroker
+	sessions     RunSessionReader
+	registry     *auraagent.Registry
+	runs         *Store
+	route        OwnerRouteHolder
+	emailAccount EmailAccountLookup
+	logger       *slog.Logger
+	now          func() time.Time
 }
 
 func NewToolStepRunner(deps *ToolStepRunnerDeps) (*ToolStepRunner, error) {
@@ -76,13 +78,14 @@ func NewToolStepRunner(deps *ToolStepRunnerDeps) (*ToolStepRunner, error) {
 		now = time.Now
 	}
 	return &ToolStepRunner{
-		broker:   deps.Broker,
-		sessions: deps.Sessions,
-		registry: deps.Registry,
-		runs:     deps.Runs,
-		route:    deps.Route,
-		logger:   logger,
-		now:      now,
+		broker:       deps.Broker,
+		sessions:     deps.Sessions,
+		registry:     deps.Registry,
+		runs:         deps.Runs,
+		route:        deps.Route,
+		emailAccount: deps.EmailAccount,
+		logger:       logger,
+		now:          now,
 	}, nil
 }
 
@@ -236,7 +239,9 @@ func (r *ToolStepRunner) prepare(ctx context.Context, call *StepCall, toolID str
 		return nil, codedError(ErrorCodeCapabilityExceeded, "tool "+toolID+" is an operation tool and cannot run as a workflow step")
 	}
 	if definition.Channel == principal.ChannelEmail {
-		return nil, codedError(ErrorCodeCapabilityUnavailable, "a workflow run has no email account to send from")
+		if err := checkEmailStepAccess(call.StepID, args, call.Origin.AgentID, principal.ParseClass(call.Origin.PrincipalClass), r.emailAccount); err != nil {
+			return nil, err
+		}
 	}
 	trust, err := checkStepApproval(call)
 	if err != nil {

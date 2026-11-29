@@ -82,6 +82,23 @@ func (*Account) Default() any {
 	}
 }
 
+func (c *Config) SecretValues() []string {
+	if c == nil {
+		return nil
+	}
+	var values []string
+	for i := range c.Accounts {
+		account := &c.Accounts[i]
+		if value, err := account.IMAP.PasswordRef.Reference().Resolve(); err == nil && strings.TrimSpace(value) != "" {
+			values = append(values, value)
+		}
+		if value, err := account.SMTP.PasswordRef.Reference().Resolve(); err == nil && strings.TrimSpace(value) != "" {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
 func (c *Config) Validate() error {
 	if c == nil {
 		return configkit.Invalid("", "must not be nil")

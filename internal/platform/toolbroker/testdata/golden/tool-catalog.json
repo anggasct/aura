@@ -3887,6 +3887,11 @@
         "$id": "aura://tools/email_send/v1",
         "type": "object",
         "properties": {
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "to": {
             "type": "string",
             "minLength": 3,
@@ -3921,6 +3926,7 @@
       "orchestration": false,
       "display": [
         "to",
+        "account",
         "subject",
         "body"
       ],

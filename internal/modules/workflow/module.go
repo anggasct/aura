@@ -24,6 +24,7 @@ type ModuleDeps struct {
 	Broker          StepBroker
 	Registry        *auraagent.Registry
 	Route           OwnerRouteHolder
+	EmailAccount    EmailAccountLookup
 	Targets         []ReplyTargeter
 	Offerers        []ProposalOfferer
 	Appender        SessionTextAppender
@@ -87,12 +88,13 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	}
 	if deps.Broker != nil {
 		runner, err := NewToolStepRunner(&ToolStepRunnerDeps{
-			Broker:   deps.Broker,
-			Sessions: deps.RunSessions,
-			Registry: deps.Registry,
-			Runs:     runs,
-			Route:    deps.Route,
-			Logger:   logger,
+			Broker:       deps.Broker,
+			Sessions:     deps.RunSessions,
+			Registry:     deps.Registry,
+			Runs:         runs,
+			Route:        deps.Route,
+			EmailAccount: deps.EmailAccount,
+			Logger:       logger,
 		})
 		if err != nil {
 			return nil, err

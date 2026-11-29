@@ -682,7 +682,7 @@ func (b *build) buildWorkflows(ctx context.Context, host bool) error {
 		Durable:        runtime,
 		Config:         cfg.Workflows,
 		ValidationDeps: deps,
-		Secrets:        slices.Concat(configuredToolSecrets(cfg.Tools), githubCredentialSecrets(cfg), activePluginSecrets(ctx, cfg, db)),
+		Secrets:        slices.Concat(configuredToolSecrets(cfg.Tools), githubCredentialSecrets(cfg), emailAccountSecrets(cfg), activePluginSecrets(ctx, cfg, db)),
 		Logger:         b.logger,
 	}
 	if host && b.broker != nil {
@@ -694,6 +694,7 @@ func (b *build) buildWorkflows(ctx context.Context, host bool) error {
 		modDeps.CheckTimeout = time.Duration(cfg.Health.CheckTimeout)
 		if b.server != nil {
 			modDeps.Route = newWorkflowOwnerRoute(b.server.workflowRoute)
+			modDeps.EmailAccount = liveEmailAccountLookup(b.server.emailMailboxes)
 			modDeps.Targets = workflowReplyTargeters(b.server.channels)
 			modDeps.Offerers = workflowProposalOfferers(b.server.channels)
 		}
@@ -3525,6 +3526,50 @@ type workflowToolsSource struct {
 	broker *toolbroker.Broker
 }
 
+func enabledEmailAccounts(cfg *appconfig.Config) []email.Account {
+	if cfg == nil || !cfg.Channels.Email.Enabled {
+		return nil
+	}
+	return cfg.Channels.Email.Accounts
+}
+
+func configuredEmailAccountLookup(cfg *email.Config) workflow.EmailAccountLookup {
+	if cfg == nil || !cfg.Enabled || len(cfg.Accounts) == 0 {
+		return nil
+	}
+	byName := make(map[string]workflow.EmailAccount, len(cfg.Accounts))
+	for i := range cfg.Accounts {
+		account := &cfg.Accounts[i]
+		byName[account.Name] = workflow.EmailAccount{
+			Name:    account.Name,
+			Address: account.Address,
+			Persona: account.Persona,
+		}
+	}
+	return func(name string) (workflow.EmailAccount, bool) {
+		account, ok := byName[name]
+		return account, ok
+	}
+}
+
+func liveEmailAccountLookup(adapters []*email.Adapter) workflow.EmailAccountLookup {
+	if len(adapters) == 0 {
+		return nil
+	}
+	outbox := email.NewOutbox(adapters)
+	return func(name string) (workflow.EmailAccount, bool) {
+		info, ok := outbox.AccountInfo(name)
+		if !ok {
+			return workflow.EmailAccount{}, false
+		}
+		return workflow.EmailAccount{
+			Name:    info.Name,
+			Address: info.Address,
+			Persona: info.Persona,
+		}, true
+	}
+}
+
 func activePluginSecrets(ctx context.Context, cfg *appconfig.Config, db *sql.DB) []string {
 	if cfg == nil || db == nil {
 		return nil
@@ -3637,9 +3682,13 @@ func pluginStepDefinitions(ctx context.Context, src *workflowToolsSource) ([]too
 }
 
 func stepToolCatalogWithPlugins(ctx context.Context, src *workflowToolsSource) (*stepCatalog, []tools.Definition, error) {
-	var extra []tools.Definition
-	if src != nil && src.cfg != nil {
-		credentials := githubCredentials(src.cfg)
+	var cfg *appconfig.Config
+	if src != nil {
+		cfg = src.cfg
+	}
+	extra := []tools.Definition{email.WorkflowSendToolDefinition(enabledEmailAccounts(cfg))}
+	if cfg != nil {
+		credentials := githubCredentials(cfg)
 		if len(credentials) > 0 {
 			definitions, err := github.CheckedDefinitions(credentials)
 			if err != nil {
@@ -3682,6 +3731,9 @@ func workflowValidationDepsWithPlugins(ctx context.Context, src *workflowToolsSo
 		EffectfulTools: effectful,
 		SinkTools:      catalog.sinkToolNames(),
 		CheckToolCall:  catalog.CheckArguments,
+	}
+	if cfg != nil {
+		deps.EmailAccount = configuredEmailAccountLookup(&cfg.Channels.Email)
 	}
 	if cfg != nil && cfg.Workflows != nil {
 		deps.DefaultStepTimeout = time.Duration(cfg.Workflows.DefaultStepTimeout)

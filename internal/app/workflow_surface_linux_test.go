@@ -778,7 +778,7 @@ func TestARejectedWorkflowCallIsNotAskedAgain(t *testing.T) {
 func TestWorkflowEmailSendIsRefusedBeforeTheBroker(t *testing.T) {
 	owner := &workflowOwnerCards{}
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
-	args := json.RawMessage(`{"to":"a@mail.example","subject":"s","body":"b"}`)
+	args := json.RawMessage(`{"account":"work","to":"a@mail.example","subject":"s","body":"b"}`)
 	for _, origin := range []surfaceOrigin{ownerOrigin, trustedOrigin} {
 		t.Run(string(origin.class), func(t *testing.T) {
 			call := surfaceCall("run-email-"+string(origin.class), origin, workflow.ApprovalInstalled)

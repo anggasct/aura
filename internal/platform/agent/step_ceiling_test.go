@@ -14,6 +14,7 @@ func TestStepToolAllowedByClass(t *testing.T) {
 	plugged := tools.Definition{Name: "ext.search", Version: tools.Version, Plugin: &tools.PluginRef{ID: "ext"}}
 	search := tools.Definition{Name: tools.KBSearchToolName, Version: tools.Version}
 	kbRead := tools.Definition{Name: tools.KBReadToolName, Version: tools.Version}
+	emailSend := tools.Definition{Name: "email_send", Version: tools.Version, Channel: principal.ChannelEmail, OptIn: true}
 	tests := []struct {
 		name       string
 		definition Definition
@@ -31,6 +32,10 @@ func TestStepToolAllowedByClass(t *testing.T) {
 		{name: "trusted lists plugin without principal tool is denied", definition: Definition{Plugins: []string{"ext"}, PrincipalTools: []string{"read_file"}}, class: principal.ClassTrusted, tool: &plugged},
 		{name: "trusted lists principal tool without plugin is denied", definition: Definition{PrincipalTools: []string{tools.PluginEntry("ext")}}, class: principal.ClassTrusted, tool: &plugged},
 		{name: "public is denied plugin even when listed", definition: Definition{Plugins: []string{"ext"}, PublicTools: []string{tools.PluginEntry("ext")}}, class: principal.ClassPublic, tool: &plugged},
+		{name: "owner lists email_send", definition: Definition{Tools: []string{"email_send"}}, class: principal.ClassOwner, tool: &emailSend, want: true},
+		{name: "owner without email_send in empty tools is denied opt-in", definition: Definition{}, class: principal.ClassOwner, tool: &emailSend},
+		{name: "trusted lists email_send", definition: Definition{PrincipalTools: []string{"email_send"}}, class: principal.ClassTrusted, tool: &emailSend, want: true},
+		{name: "public is denied email_send even when listed", definition: Definition{PublicTools: []string{"email_send"}}, class: principal.ClassPublic, tool: &emailSend},
 		{name: "owner with an empty list gets a plain builtin", definition: Definition{}, class: principal.ClassOwner, tool: &read, want: true},
 		{name: "owner with an empty list gets no opt-in tool", definition: Definition{}, class: principal.ClassOwner, tool: &comment},
 		{name: "owner with an empty list gets no server tool", definition: Definition{}, class: principal.ClassOwner, tool: &remote},
