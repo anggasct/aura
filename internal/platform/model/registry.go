@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	adkmodel "google.golang.org/adk/v2/model"
@@ -156,6 +157,26 @@ func (s Set) LLM(_ context.Context, name string) (adkmodel.LLM, error) {
 		return nil, newError(ErrorCodeNotFound, name, "", fmt.Sprintf("model %q is not registered", name))
 	}
 	return llm, nil
+}
+
+func RouteModelDefinition(models Config, routes map[string]ModelRoute, route string) (definitionID, modelName string, err error) {
+	if r, ok := routes[route]; ok && len(r.Candidates) > 0 {
+		candidate := strings.TrimSpace(r.Candidates[0])
+		if def, ok := models.Definitions[candidate]; ok && def.Model != "" {
+			return candidate, def.Model, nil
+		}
+		return route, route, nil
+	}
+	if route == "" {
+		if def, ok := models.Definitions["primary"]; ok && def.Model != "" {
+			return "primary", def.Model, nil
+		}
+		return "", "", errors.New("no default model is configured")
+	}
+	if def, ok := models.Definitions[route]; ok && def.Model != "" {
+		return route, def.Model, nil
+	}
+	return "", "", fmt.Errorf("unknown model route %q", route)
 }
 
 func RouteModelName(models Config, routes map[string]ModelRoute, defaultModel string) (func(route string) (string, error), error) {

@@ -9,38 +9,28 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 )
 
-func TestDriverReleasesOnLaunchFailure(t *testing.T) {
+func TestDriverPropagatesLaunchFailure(t *testing.T) {
 	service, err := NewService(newFakeRegistry())
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
 	launcher := &fakeLauncher{fail: errors.New("durable down")}
-	ledger := &fakeLedger{}
-	driver, err := NewDriver(service, launcher, ledger, nil)
+	driver, err := NewDriver(service, launcher, nil)
 	if err != nil {
 		t.Fatalf("NewDriver: %v", err)
 	}
 	if _, _, err := driver.RunChild(t.Context(), testSpec(), time.Now().UTC()); err == nil {
 		t.Fatal("expected launcher failure")
 	}
-	ledger.mu.Lock()
-	defer ledger.mu.Unlock()
-	if len(ledger.reserved) != 1 || len(ledger.released) != 1 {
-		t.Fatalf("reserved = %v released = %v", ledger.reserved, ledger.released)
-	}
-	if ledger.released[0] != "res-inv-1" {
-		t.Fatalf("released = %v", ledger.released)
-	}
 }
 
-func TestDriverReleasesOnKeyMismatch(t *testing.T) {
+func TestDriverFailsOnKeyMismatch(t *testing.T) {
 	service, err := NewService(newFakeRegistry())
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
 	launcher := &fakeLauncher{keyOver: "child/wrong"}
-	ledger := &fakeLedger{}
-	driver, err := NewDriver(service, launcher, ledger, nil)
+	driver, err := NewDriver(service, launcher, nil)
 	if err != nil {
 		t.Fatalf("NewDriver: %v", err)
 	}
@@ -49,14 +39,9 @@ func TestDriverReleasesOnKeyMismatch(t *testing.T) {
 	} else if code, ok := fault.CodeOf[ErrorCode](err); !ok || code != ErrorCodeChildInvalid {
 		t.Fatalf("code = %v, %v (%v)", code, ok, err)
 	}
-	ledger.mu.Lock()
-	defer ledger.mu.Unlock()
-	if len(ledger.reserved) != 1 || len(ledger.released) != 1 {
-		t.Fatalf("reserved = %v released = %v", ledger.reserved, ledger.released)
-	}
 }
 
-func TestDriverValidatesBeforeReserve(t *testing.T) {
+func TestDriverValidatesBeforeLaunch(t *testing.T) {
 	now := time.Now().UTC()
 	invalid := testSpec()
 	invalid.Task = ""
@@ -70,46 +55,40 @@ func TestDriverValidatesBeforeReserve(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			driver, _, ledger := testDriver(t)
+			driver, launcher := testDriver(t)
 			if _, _, err := driver.RunChild(t.Context(), tc.spec, tc.when); err == nil {
 				t.Fatal("expected validation failure")
 			}
-			ledger.mu.Lock()
-			defer ledger.mu.Unlock()
-			if len(ledger.reserved) != 0 {
-				t.Fatalf("validation must not touch the ledger: %v", ledger.reserved)
+			if len(launcher.starts) != 0 {
+				t.Fatalf("validation must not start invocation: %+v", launcher.starts)
 			}
 		})
 	}
 	t.Run("nil context", func(t *testing.T) {
 		var nilCtx stdcontext.Context
-		driver, _, ledger := testDriver(t)
+		driver, launcher := testDriver(t)
 		if _, _, err := driver.RunChild(nilCtx, testSpec(), now); err == nil {
 			t.Fatal("expected validation failure")
 		}
-		ledger.mu.Lock()
-		defer ledger.mu.Unlock()
-		if len(ledger.reserved) != 0 {
-			t.Fatalf("validation must not touch the ledger: %v", ledger.reserved)
+		if len(launcher.starts) != 0 {
+			t.Fatalf("validation must not start invocation: %+v", launcher.starts)
 		}
 	})
 	t.Run("cancelled", func(t *testing.T) {
 		cancelled, cancel := stdcontext.WithCancel(stdcontext.Background())
 		cancel()
-		driver, _, ledger := testDriver(t)
+		driver, launcher := testDriver(t)
 		if _, _, err := driver.RunChild(cancelled, testSpec(), now); err == nil {
 			t.Fatal("expected validation failure")
 		}
-		ledger.mu.Lock()
-		defer ledger.mu.Unlock()
-		if len(ledger.reserved) != 0 {
-			t.Fatalf("validation must not touch the ledger: %v", ledger.reserved)
+		if len(launcher.starts) != 0 {
+			t.Fatalf("validation must not start invocation: %+v", launcher.starts)
 		}
 	})
 }
 
 func TestDriverRejectsInvalidSpecCodes(t *testing.T) {
-	driver, _, _ := testDriver(t)
+	driver, _ := testDriver(t)
 	if _, _, err := driver.RunChild(t.Context(), nil, time.Now().UTC()); err == nil {
 		t.Fatal("expected nil spec rejection")
 	} else if code, ok := fault.CodeOf[ErrorCode](err); !ok || code != ErrorCodeInvalidArgument {

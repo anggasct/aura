@@ -5,6 +5,15 @@ import (
 	"strings"
 )
 
+func isForbiddenChildCapability(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch lower {
+	case "spawn_child", "wait_children", "message_child":
+		return true
+	}
+	return strings.HasPrefix(lower, "workflow_") || strings.HasPrefix(lower, "aura_")
+}
+
 func attenuateGrants(parent, requested []Grant) ([]Grant, error) {
 	allowed := make(map[string]bool, len(parent))
 	for _, grant := range parent {
@@ -20,8 +29,8 @@ func attenuateGrants(parent, requested []Grant) ([]Grant, error) {
 		if name == "" {
 			return nil, Errorf(ErrorCodeInvalidArgument, "child grant must carry a capability")
 		}
-		if strings.EqualFold(name, "spawn_child") {
-			return nil, Errorf(ErrorCodeChildSpawnDenied, "child catalogs cannot carry spawn_child")
+		if isForbiddenChildCapability(name) {
+			return nil, Errorf(ErrorCodeChildSpawnDenied, "child catalogs cannot carry orchestration or operation tools")
 		}
 		if len(name) > maxGrantChars {
 			return nil, Errorf(ErrorCodeInvalidArgument, "child grant length is out of range")

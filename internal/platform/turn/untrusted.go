@@ -42,7 +42,7 @@ func (r *TurnRequest) Tainted() bool {
 }
 
 func authoredInputOrigin(origin Origin) bool {
-	if origin == OriginTerminal || origin == OriginHTTP || origin == OriginSchedule || origin == OriginWorkflow {
+	if origin == OriginTerminal || origin == OriginHTTP || origin == OriginSchedule || origin == OriginWorkflow || origin == OriginChild {
 		return true
 	}
 	channel, account, found := strings.Cut(string(origin), ":")

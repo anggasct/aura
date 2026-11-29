@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -19,38 +20,48 @@ const selectChildRunColumns = `SELECT id, idempotency_key, parent_session_id, pa
 	result_status, result_output, result_artifacts_json, tokens_used, cost_micros,
 	completed_at, result_provenance,
 	result_child_id, result_session_id, result_context_digest, result_durable_key,
-	result_source_range, result_model, result_prompt_version, result_trust FROM child_run`
+	result_source_range, result_model, result_prompt_version, result_trust,
+	background, agent_id, parent_origin, parent_reply_context_json,
+	parent_wakeup_depth, parent_tainted, parent_taint_source, generation FROM child_run`
 
 type Run struct {
-	ID                  string
-	IdempotencyKey      string
-	ParentSessionID     string
-	ParentTurnID        string
-	ParentInvocation    string
-	ChildSessionID      string
-	DurableKey          string
-	ContextDigest       string
-	GrantsJSON          string
-	BudgetJSON          string
-	State               string
-	Deadline            time.Time
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
-	ResultStatus        string
-	ResultOutput        string
-	ResultArtifactsJSON string
-	TokensUsed          int64
-	CostMicros          int64
-	CompletedAt         time.Time
-	ResultProvenance    string
-	ResultChildID       string
-	ResultSessionID     string
-	ResultContextDigest string
-	ResultDurableKey    string
-	ResultSourceRange   string
-	ResultModel         string
-	ResultPromptVersion string
-	ResultTrust         string
+	ID                     string
+	IdempotencyKey         string
+	ParentSessionID        string
+	ParentTurnID           string
+	ParentInvocation       string
+	ChildSessionID         string
+	DurableKey             string
+	ContextDigest          string
+	GrantsJSON             string
+	BudgetJSON             string
+	State                  string
+	Deadline               time.Time
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
+	ResultStatus           string
+	ResultOutput           string
+	ResultArtifactsJSON    string
+	TokensUsed             int64
+	CostMicros             int64
+	CompletedAt            time.Time
+	ResultProvenance       string
+	ResultChildID          string
+	ResultSessionID        string
+	ResultContextDigest    string
+	ResultDurableKey       string
+	ResultSourceRange      string
+	ResultModel            string
+	ResultPromptVersion    string
+	ResultTrust            string
+	Background             bool
+	AgentID                string
+	ParentOrigin           string
+	ParentReplyContextJSON string
+	ParentWakeupDepth      int
+	ParentTainted          bool
+	ParentTaintSource      string
+	Generation             int
 }
 
 type StoredResult struct {
@@ -80,6 +91,8 @@ type Store interface {
 	SetState(ctx context.Context, id, state string, now time.Time) error
 	SetResult(ctx context.Context, id string, result *StoredResult, now time.Time) error
 	ActiveForParent(ctx context.Context, parentSessionID string) ([]Run, error)
+	ActiveCountForParent(ctx context.Context, parentSessionID string) (int, error)
+	ActiveCountGlobal(ctx context.Context) (int, error)
 	List(ctx context.Context, state string, limit int) ([]Run, error)
 }
 
@@ -94,10 +107,31 @@ func NewSQLiteStore(db *sql.DB) (*SQLiteStore, error) {
 	return &SQLiteStore{db: db}, nil
 }
 
+func (s *SQLiteStore) RunInTx(ctx context.Context, fn func(context.Context) error) error {
+	if s == nil || s.db == nil {
+		return errNilArgument("db")
+	}
+	return sqlite.RunInTx(ctx, s.db, fn)
+}
+
 func isConstraintUnique(err error) bool {
 	classified := sqlite.Classify(err)
 	return fault.HasCode(classified, sqlite.ErrorCodeConstraintUnique) ||
 		fault.HasCode(classified, sqlite.ErrorCodeConstraintPrimaryKey)
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func nullableText(v string) any {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	return v
 }
 
 func checkRun(run *Run) error {
@@ -125,6 +159,15 @@ func checkRun(run *Run) error {
 	if run.Deadline.IsZero() || run.CreatedAt.IsZero() || run.UpdatedAt.IsZero() {
 		return Errorf(ErrorCodeInvalidArgument, "child run timestamps must not be zero")
 	}
+	if run.ParentWakeupDepth < 0 {
+		return Errorf(ErrorCodeInvalidArgument, "parent wakeup depth must not be negative")
+	}
+	if run.Generation < 0 {
+		return Errorf(ErrorCodeInvalidArgument, "child generation must not be negative")
+	}
+	if run.ParentReplyContextJSON != "" && !json.Valid([]byte(run.ParentReplyContextJSON)) {
+		return Errorf(ErrorCodeInvalidArgument, "parent reply context must be valid JSON")
+	}
 	return nil
 }
 
@@ -135,15 +178,23 @@ func (s *SQLiteStore) InsertRun(ctx context.Context, run *Run) error {
 	if err := checkRun(run); err != nil {
 		return err
 	}
+	generation := run.Generation
+	if generation == 0 {
+		generation = 1
+	}
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
 		`INSERT INTO child_run (
 			id, idempotency_key, parent_session_id, parent_turn_id, parent_invocation_id,
 			child_session_id, durable_key, context_digest, grants_json, budget_json,
-			state, deadline, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			state, deadline, created_at, updated_at,
+			background, agent_id, parent_origin, parent_reply_context_json,
+			parent_wakeup_depth, parent_tainted, parent_taint_source, generation
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID, run.IdempotencyKey, run.ParentSessionID, run.ParentTurnID, run.ParentInvocation,
 		run.ChildSessionID, run.DurableKey, run.ContextDigest, run.GrantsJSON, run.BudgetJSON,
 		run.State, sqlite.FormatTime(run.Deadline.UTC()), sqlite.FormatTime(run.CreatedAt.UTC()), sqlite.FormatTime(run.UpdatedAt.UTC()),
+		boolToInt(run.Background), run.AgentID, run.ParentOrigin, run.ParentReplyContextJSON,
+		run.ParentWakeupDepth, boolToInt(run.ParentTainted), nullableText(run.ParentTaintSource), generation,
 	)
 	if err != nil {
 		if isConstraintUnique(err) {
@@ -160,6 +211,8 @@ func scanRun(rows *sql.Rows) (Run, error) {
 	var resultStatus, resultOutput, completedAt, resultProvenance sql.NullString
 	var resultChildID, resultSessionID, resultContextDigest, resultDurableKey sql.NullString
 	var resultSourceRange, resultModel, resultPromptVersion, resultTrust sql.NullString
+	var background, parentTainted int
+	var parentTaintSource sql.NullString
 	if err := rows.Scan(
 		&run.ID, &run.IdempotencyKey, &run.ParentSessionID, &run.ParentTurnID, &run.ParentInvocation,
 		&run.ChildSessionID, &run.DurableKey, &run.ContextDigest, &run.GrantsJSON, &run.BudgetJSON,
@@ -168,6 +221,8 @@ func scanRun(rows *sql.Rows) (Run, error) {
 		&completedAt, &resultProvenance,
 		&resultChildID, &resultSessionID, &resultContextDigest, &resultDurableKey,
 		&resultSourceRange, &resultModel, &resultPromptVersion, &resultTrust,
+		&background, &run.AgentID, &run.ParentOrigin, &run.ParentReplyContextJSON,
+		&run.ParentWakeupDepth, &parentTainted, &parentTaintSource, &run.Generation,
 	); err != nil {
 		return Run{}, sqlite.Classify(fmt.Errorf("scan child run: %w", err))
 	}
@@ -177,6 +232,11 @@ func scanRun(rows *sql.Rows) (Run, error) {
 			return Run{}, fmt.Errorf("parse child run timestamps: %w", err)
 		}
 		*target = parsed
+	}
+	run.Background = background != 0
+	run.ParentTainted = parentTainted != 0
+	if parentTaintSource.Valid {
+		run.ParentTaintSource = parentTaintSource.String
 	}
 	if resultStatus.Valid {
 		run.ResultStatus = resultStatus.String
@@ -281,7 +341,47 @@ func (s *SQLiteStore) Depth(ctx context.Context, sessionID string) (int, error) 
 	return 1, nil
 }
 
+func (s *SQLiteStore) ActiveCountForParent(ctx context.Context, parentSessionID string) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, errNilArgument("db")
+	}
+	var count int
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM child_run WHERE parent_session_id = ? AND state IN ('queued','running')`,
+		parentSessionID,
+	).Scan(&count)
+	if err != nil {
+		return 0, sqlite.Classify(fmt.Errorf("count active child runs for parent: %w", err))
+	}
+	return count, nil
+}
+
+func (s *SQLiteStore) ActiveCountGlobal(ctx context.Context) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, errNilArgument("db")
+	}
+	var count int
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM child_run WHERE state IN ('queued','running')`,
+	).Scan(&count)
+	if err != nil {
+		return 0, sqlite.Classify(fmt.Errorf("count global active child runs: %w", err))
+	}
+	return count, nil
+}
+
 func (s *SQLiteStore) SetState(ctx context.Context, id, state string, now time.Time) error {
+	return s.setState(ctx, id, 0, state, now)
+}
+
+func (s *SQLiteStore) SetStateForGeneration(ctx context.Context, id string, generation int, state string, now time.Time) error {
+	if generation < 1 {
+		return Errorf(ErrorCodeInvalidArgument, "child generation must be positive")
+	}
+	return s.setState(ctx, id, generation, state, now)
+}
+
+func (s *SQLiteStore) setState(ctx context.Context, id string, generation int, state string, now time.Time) error {
 	if s == nil || s.db == nil {
 		return errNilArgument("db")
 	}
@@ -289,20 +389,39 @@ func (s *SQLiteStore) SetState(ctx context.Context, id, state string, now time.T
 		return Errorf(ErrorCodeInvalidArgument, "child run state is not valid")
 	}
 	conn := sqlite.Conn(ctx, s.db)
-	query := `UPDATE child_run SET state = ?, updated_at = ?
-		 WHERE id = ? AND state NOT IN (?, ?, ?, ?, ?)`
-	if state == StatusCancelled || state == StatusDeadline || state == StatusInterrupted {
+	clearResult := state == StatusFailed || state == StatusCancelled || state == StatusDeadline || state == StatusInterrupted
+	nowFormatted := sqlite.FormatTime(now.UTC())
+	var query string
+	var args []any
+	if clearResult {
+		var completedRaw any
+		if state == StatusFailed {
+			completedRaw = nowFormatted
+		}
 		query = `UPDATE child_run SET state = ?, result_status = NULL, result_output = NULL,
-			result_artifacts_json = '[]', tokens_used = 0, cost_micros = 0, completed_at = NULL,
+			result_artifacts_json = '[]',
+			completed_at = ?,
 			result_provenance = NULL, result_child_id = NULL, result_session_id = NULL,
 			result_context_digest = NULL, result_durable_key = NULL, result_source_range = NULL,
 			result_model = NULL, result_prompt_version = NULL, result_trust = NULL, updated_at = ?
 		 WHERE id = ? AND state NOT IN (?, ?, ?, ?, ?)`
+		args = []any{
+			state, completedRaw, nowFormatted, id,
+			StatusSucceeded, StatusFailed, StatusCancelled, StatusDeadline, StatusInterrupted,
+		}
+	} else {
+		query = `UPDATE child_run SET state = ?, updated_at = ?
+		 WHERE id = ? AND state NOT IN (?, ?, ?, ?, ?)`
+		args = []any{
+			state, nowFormatted, id,
+			StatusSucceeded, StatusFailed, StatusCancelled, StatusDeadline, StatusInterrupted,
+		}
 	}
-	result, err := conn.ExecContext(ctx, query,
-		state, sqlite.FormatTime(now.UTC()), id,
-		StatusSucceeded, StatusFailed, StatusCancelled, StatusDeadline, StatusInterrupted,
-	)
+	if generation > 0 {
+		query += ` AND generation = ?`
+		args = append(args, generation)
+	}
+	result, err := conn.ExecContext(ctx, query, args...)
 	if err != nil {
 		return sqlite.Classify(fmt.Errorf("set child run state: %w", err))
 	}
@@ -324,62 +443,67 @@ func (s *SQLiteStore) SetState(ctx context.Context, id, state string, now time.T
 	return nil
 }
 
-func (s *SQLiteStore) Settle(ctx context.Context, id, state string, result *StoredResult, now time.Time) error {
-	if s == nil || s.db == nil {
-		return errNilArgument("db")
+func checkRunBudget(budgetJSON string, currentTokens, currentCost, deltaTokens, deltaCost int64) (totalTokens, totalCost int64, err error) {
+	if deltaTokens < 0 || deltaCost < 0 {
+		return 0, 0, Errorf(ErrorCodeInvalidArgument, "child result usage must not be negative")
 	}
-	if !ValidState(state) {
-		return Errorf(ErrorCodeInvalidArgument, "child run state is not valid")
-	}
-	return sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
-		if result != nil {
-			if err := s.SetResult(txCtx, id, result, now); err != nil {
-				return err
-			}
+	var budget Budget
+	if strings.TrimSpace(budgetJSON) != "" {
+		if err := json.Unmarshal([]byte(budgetJSON), &budget); err != nil {
+			return 0, 0, Errorf(ErrorCodeChildInvalid, "child budget JSON is invalid")
 		}
-		return s.SetState(txCtx, id, state, now)
-	})
+		if budget.MaxTokens < 0 || budget.MaxCost < 0 || budget.MaxTools < 0 {
+			return 0, 0, Errorf(ErrorCodeChildInvalid, "child budget must not be negative")
+		}
+	}
+	totalTokens, okT := addChecked(currentTokens, deltaTokens)
+	totalCost, okC := addChecked(currentCost, deltaCost)
+	if !okT || !okC {
+		return 0, 0, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+	}
+	if budget.MaxTokens > 0 && totalTokens > budget.MaxTokens {
+		return totalTokens, totalCost, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+	}
+	if budget.MaxCost > 0 && totalCost > budget.MaxCost {
+		return totalTokens, totalCost, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+	}
+	return totalTokens, totalCost, nil
 }
 
-func (s *SQLiteStore) SetResult(ctx context.Context, id string, result *StoredResult, now time.Time) error {
-	if s == nil || s.db == nil {
-		return errNilArgument("db")
-	}
+func validateStoredResult(result *StoredResult, now time.Time) (artifactsJSON string, completedRaw, provenanceRaw any, err error) {
 	if result == nil {
-		return Errorf(ErrorCodeInvalidArgument, "child result must not be nil")
+		return "", nil, nil, Errorf(ErrorCodeInvalidArgument, "child result must not be nil")
 	}
 	if strings.TrimSpace(result.Status) == "" {
-		return Errorf(ErrorCodeInvalidArgument, "child result status must not be empty")
+		return "", nil, nil, Errorf(ErrorCodeInvalidArgument, "child result status must not be empty")
 	}
 	if result.TokensUsed < 0 || result.CostMicros < 0 {
-		return Errorf(ErrorCodeInvalidArgument, "child result usage must not be negative")
+		return "", nil, nil, Errorf(ErrorCodeInvalidArgument, "child result usage must not be negative")
 	}
 	if len(result.Output) > 8192 {
-		return Errorf(ErrorCodeInvalidArgument, "child result output exceeds the bound")
+		return "", nil, nil, Errorf(ErrorCodeInvalidArgument, "child result output exceeds the bound")
 	}
-	artifactsJSON := result.ArtifactsJSON
+	artifactsJSON = result.ArtifactsJSON
 	if strings.TrimSpace(artifactsJSON) == "" {
 		artifactsJSON = "[]"
 	}
 	if !json.Valid([]byte(artifactsJSON)) {
-		return Errorf(ErrorCodeInvalidArgument, "child result artifacts must be valid JSON")
+		return "", nil, nil, Errorf(ErrorCodeInvalidArgument, "child result artifacts must be valid JSON")
 	}
 	var artifacts []string
 	if err := json.Unmarshal([]byte(artifactsJSON), &artifacts); err != nil {
-		return Errorf(ErrorCodeInvalidArgument, "child result artifacts must decode")
+		return "", nil, nil, Errorf(ErrorCodeInvalidArgument, "child result artifacts must decode")
 	}
 	if len(artifacts) > 32 {
-		return Errorf(ErrorCodeInvalidArgument, "child result artifacts exceed the bound")
+		return "", nil, nil, Errorf(ErrorCodeInvalidArgument, "child result artifacts exceed the bound")
 	}
 	completedAt := result.CompletedAt
 	if completedAt.IsZero() {
 		completedAt = now.UTC()
 	}
-	var completedRaw any
 	if !completedAt.IsZero() {
 		completedRaw = sqlite.FormatTime(completedAt.UTC())
 	}
-	var provenanceRaw any
 	if strings.TrimSpace(result.Provenance) != "" {
 		provenanceRaw = result.Provenance
 	}
@@ -387,17 +511,136 @@ func (s *SQLiteStore) SetResult(ctx context.Context, id string, result *StoredRe
 		switch result.Trust {
 		case "derived_untrusted", "untrusted_external":
 		default:
-			return Errorf(ErrorCodeInvalidArgument, "child result trust must be untrusted")
+			return "", nil, nil, Errorf(ErrorCodeInvalidArgument, "child result trust must be untrusted")
 		}
 	}
 	if len(result.Model) > 128 || len(result.PromptVersion) > 64 || len(result.SourceRange) > 512 {
-		return Errorf(ErrorCodeInvalidArgument, "child result identity fields exceed the bound")
+		return "", nil, nil, Errorf(ErrorCodeInvalidArgument, "child result identity fields exceed the bound")
 	}
-	nullable := func(v string) any {
-		if strings.TrimSpace(v) == "" {
+	return artifactsJSON, completedRaw, provenanceRaw, nil
+}
+
+func (s *SQLiteStore) settleNonSuccess(ctx context.Context, id string, generation int, state string, currentTokens, currentCost, deltaTokens, deltaCost int64, now time.Time) error {
+	totalTokens, okT := addChecked(currentTokens, deltaTokens)
+	if !okT {
+		totalTokens = math.MaxInt64
+	}
+	totalCost, okC := addChecked(currentCost, deltaCost)
+	if !okC {
+		totalCost = math.MaxInt64
+	}
+	nowFormatted := sqlite.FormatTime(now.UTC())
+	var completedRaw any
+	if state == StatusFailed {
+		completedRaw = nowFormatted
+	}
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE child_run SET state = ?, result_status = NULL, result_output = NULL,
+			result_artifacts_json = '[]',
+			tokens_used = ?, cost_micros = ?, completed_at = ?,
+			result_provenance = NULL, result_child_id = NULL, result_session_id = NULL,
+			result_context_digest = NULL, result_durable_key = NULL, result_source_range = NULL,
+			result_model = NULL, result_prompt_version = NULL, result_trust = NULL, updated_at = ?
+		 WHERE id = ? AND generation = ? AND state NOT IN (?, ?, ?, ?, ?)`,
+		state, totalTokens, totalCost, completedRaw, nowFormatted,
+		id, generation,
+		StatusSucceeded, StatusFailed, StatusCancelled, StatusDeadline, StatusInterrupted,
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("settle child run: %w", err))
+	}
+	return nil
+}
+
+func (s *SQLiteStore) Settle(ctx context.Context, id string, generation int, state string, result *StoredResult, now time.Time) error {
+	if s == nil || s.db == nil {
+		return errNilArgument("db")
+	}
+	if !ValidState(state) {
+		return Errorf(ErrorCodeInvalidArgument, "child run state is not valid")
+	}
+	if generation < 1 {
+		return Errorf(ErrorCodeInvalidArgument, "child generation must be positive")
+	}
+	var artifactsJSON string
+	var completedRaw, provenanceRaw any
+	if result != nil && state == StatusSucceeded {
+		var err error
+		artifactsJSON, completedRaw, provenanceRaw, err = validateStoredResult(result, now)
+		if err != nil {
+			return err
+		}
+	} else if result != nil && (result.TokensUsed < 0 || result.CostMicros < 0) {
+		return Errorf(ErrorCodeInvalidArgument, "child result usage must not be negative")
+	}
+	var budgetErr error
+	txErr := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		current, found, err := s.GetRun(txCtx, id)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return Errorf(ErrorCodeChildNotFound, "child run is not found")
+		}
+		currentGen := current.Generation
+		if currentGen == 0 {
+			currentGen = 1
+		}
+		if currentGen != generation {
 			return nil
 		}
-		return v
+		if isTerminalState(current.State) {
+			return nil
+		}
+		conn := sqlite.Conn(txCtx, s.db)
+		if result == nil || state != StatusSucceeded {
+			var deltaTokens, deltaCost int64
+			if result != nil {
+				deltaTokens = result.TokensUsed
+				deltaCost = result.CostMicros
+			}
+			return s.settleNonSuccess(txCtx, id, generation, state, current.TokensUsed, current.CostMicros, deltaTokens, deltaCost, now)
+		}
+		totalTokens, totalCost, bErr := checkRunBudget(current.BudgetJSON, current.TokensUsed, current.CostMicros, result.TokensUsed, result.CostMicros)
+		if bErr != nil {
+			if fault.HasCode(bErr, ErrorCodeBudgetExceeded) {
+				budgetErr = bErr
+				return s.settleNonSuccess(txCtx, id, generation, StatusFailed, current.TokensUsed, current.CostMicros, result.TokensUsed, result.CostMicros, now)
+			}
+			return bErr
+		}
+		_, err = conn.ExecContext(txCtx,
+			`UPDATE child_run SET state = ?, result_status = ?, result_output = ?, result_artifacts_json = ?,
+				tokens_used = ?, cost_micros = ?, completed_at = ?, result_provenance = ?,
+				result_child_id = ?, result_session_id = ?, result_context_digest = ?, result_durable_key = ?,
+				result_source_range = ?, result_model = ?, result_prompt_version = ?, result_trust = ?,
+				updated_at = ?
+				WHERE id = ? AND generation = ? AND state NOT IN (?, ?, ?, ?, ?)`,
+			state, result.Status, result.Output, artifactsJSON,
+			totalTokens, totalCost, completedRaw, provenanceRaw,
+			nullableText(result.ChildID), nullableText(result.SessionID), nullableText(result.ContextDigest), nullableText(result.DurableKey),
+			nullableText(result.SourceRange), nullableText(result.Model), nullableText(result.PromptVersion), nullableText(result.Trust),
+			sqlite.FormatTime(now.UTC()), id, generation,
+			StatusSucceeded, StatusFailed, StatusCancelled, StatusDeadline, StatusInterrupted,
+		)
+		if err != nil {
+			return sqlite.Classify(fmt.Errorf("settle child run: %w", err))
+		}
+		return nil
+	})
+	if txErr != nil {
+		return txErr
+	}
+	return budgetErr
+}
+
+func (s *SQLiteStore) SetResult(ctx context.Context, id string, result *StoredResult, now time.Time) error {
+	if s == nil || s.db == nil {
+		return errNilArgument("db")
+	}
+	artifactsJSON, completedRaw, provenanceRaw, err := validateStoredResult(result, now)
+	if err != nil {
+		return err
 	}
 	conn := sqlite.Conn(ctx, s.db)
 	res, err := conn.ExecContext(ctx,
@@ -409,8 +652,8 @@ func (s *SQLiteStore) SetResult(ctx context.Context, id string, result *StoredRe
 			WHERE id = ? AND state NOT IN (?, ?, ?, ?, ?)`,
 		result.Status, result.Output, artifactsJSON,
 		result.TokensUsed, result.CostMicros, completedRaw, provenanceRaw,
-		nullable(result.ChildID), nullable(result.SessionID), nullable(result.ContextDigest), nullable(result.DurableKey),
-		nullable(result.SourceRange), nullable(result.Model), nullable(result.PromptVersion), nullable(result.Trust),
+		nullableText(result.ChildID), nullableText(result.SessionID), nullableText(result.ContextDigest), nullableText(result.DurableKey),
+		nullableText(result.SourceRange), nullableText(result.Model), nullableText(result.PromptVersion), nullableText(result.Trust),
 		sqlite.FormatTime(now.UTC()), id,
 		StatusSucceeded, StatusFailed, StatusCancelled, StatusDeadline, StatusInterrupted,
 	)

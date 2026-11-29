@@ -740,7 +740,6 @@ type serverBuild struct {
 	scheduleMod        *schedule.Module
 	scheduledWorkflows *scheduleWorkflows
 	erasureRuns        *erasureRuns
-	childLedger        child.BudgetLedger
 	listeners          *server.Server
 	httpChat           *httpchat.Server
 }
@@ -952,6 +951,28 @@ func newBuild(opts *Options) *build {
 func (b *build) onServer() bool { return b.opts.Surface == SurfaceServer }
 
 func (b *build) primaryModel() string { return b.cfg.Models.Definitions["primary"].Model }
+
+func childModelResolver(registry *auraagent.Registry, cfg *appconfig.Config) func(agentID string) (string, string) {
+	if cfg == nil {
+		return nil
+	}
+	return func(agentID string) (string, string) {
+		var route string
+		if registry != nil {
+			var prefer *string
+			if trimmed := strings.TrimSpace(agentID); trimmed != "" {
+				prefer = &trimmed
+			}
+			if def, err := registry.Resolve(nil, prefer); err == nil {
+				route = def.ModelRoute
+			}
+		}
+		if defID, modelName, err := model.RouteModelDefinition(cfg.Models, cfg.ModelRoutes, route); err == nil {
+			return defID, modelName
+		}
+		return "primary", cfg.Models.Definitions["primary"].Model
+	}
+}
 
 func (b *build) repliesToRequester(toolName string) bool {
 	if b.broker == nil {
@@ -1682,19 +1703,31 @@ func (b *build) buildSchedule() error {
 	}
 	registrar.RegisterHandler(schedule.HandlerName, s.scheduleMod.Handle)
 	s.hostedHandlers = append(s.hostedHandlers, schedule.HandlerName)
-	s.childLedger = child.NewLedger(nil, 0)
 	if operationGroupEnabled(cfg, child.GroupName) {
 		var turns child.TurnRunner
 		if b.executor != nil {
-			turns = b.executor
+			childExec, err := b.newChildExecutor()
+			if err != nil {
+				return err
+			}
+			turns = childExec
+		}
+		var personas child.PersonaKnowledge
+		if b.registry != nil {
+			personas = auraagent.RegistryPersonas{Registry: b.registry}
 		}
 		childMod, err := child.New(&child.ModuleDeps{
-			DB:        db,
-			Sessions:  b.sessions,
-			Turns:     turns,
-			Runtime:   s.broadcastRuntime,
-			Ledger:    s.childLedger,
-			ModelName: b.primaryModel(),
+			DB:           db,
+			Config:       cfg.Children,
+			Sessions:     b.sessions,
+			Events:       b.events,
+			Turns:        turns,
+			Runtime:      s.broadcastRuntime,
+			Prices:       b.prices,
+			Currency:     cfg.Usage.Currency,
+			Personas:     personas,
+			ModelName:    b.primaryModel(),
+			ResolveModel: childModelResolver(b.registry, cfg),
 		})
 		if err != nil {
 			return err

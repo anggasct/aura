@@ -3562,6 +3562,48 @@ func (b *build) newAgentStepExecutor() (*runtimeadk.ADKExecutor, error) {
 	})
 }
 
+type childExecutorInput struct {
+	models        runtimeadk.ModelSource
+	modelName     string
+	sessions      runtimeadk.SessionPort
+	builtin       runtimeadk.BuiltinToolExecutor
+	ledger        *usage.Ledger
+	registry      *auraagent.Registry
+	routeModel    func(route string) (string, error)
+	toolBudget    runtimeadk.ToolBudget
+	taintObserver func(context.Context, turn.TaintSource)
+	logger        *slog.Logger
+}
+
+func newChildExecutor(in *childExecutorInput) (*runtimeadk.ADKExecutor, error) {
+	opts := []runtimeadk.ExecutorOption{
+		runtimeadk.WithToolBudget(effectiveToolBudget(in.toolBudget)),
+		runtimeadk.WithBudgetLedger(in.ledger, "primary"),
+		runtimeadk.WithAgentResolver(in.registry, in.routeModel),
+	}
+	if in.taintObserver != nil {
+		opts = append(opts, runtimeadk.WithTaintObserver(in.taintObserver))
+	}
+	if in.builtin != nil && len(in.builtin.Definitions()) > 0 {
+		opts = append(opts, runtimeadk.WithBuiltinToolExecutor(in.builtin))
+	}
+	return runtimeadk.NewADKExecutor("aura", in.modelName, in.models, in.sessions, terminal.DenyPolicy{}, nil, in.logger, opts...)
+}
+
+func (b *build) newChildExecutor() (*runtimeadk.ADKExecutor, error) {
+	var taintObserver func(context.Context, turn.TaintSource)
+	if b.taintRecorder != nil {
+		taintObserver = func(ctx context.Context, source turn.TaintSource) {
+			b.taintRecorder.RecordMark(ctx, string(source))
+		}
+	}
+	return newChildExecutor(&childExecutorInput{
+		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
+		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel,
+		toolBudget: toolBudgetFromRuntime(b.cfg.Runtime), taintObserver: taintObserver, logger: b.logger,
+	})
+}
+
 type workflowSessionTextAppender struct {
 	db *sql.DB
 }

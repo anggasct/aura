@@ -27,6 +27,7 @@ type ToolBudget struct {
 	AnswerReserve            time.Duration
 	MaxConsecutiveToolErrors int
 	MaxToolErrorsPerTurn     int
+	MaxTools                 int
 }
 
 func WithToolBudget(budget ToolBudget) ExecutorOption {
@@ -39,6 +40,9 @@ func WithToolBudget(budget ToolBudget) ExecutorOption {
 		}
 		if budget.MaxToolErrorsPerTurn < 0 {
 			return invalidArgument("max tool errors per turn must not be negative")
+		}
+		if budget.MaxTools < 0 {
+			return invalidArgument("max tools must not be negative")
 		}
 		if budget.MaxToolErrorsPerTurn > 0 && budget.MaxConsecutiveToolErrors > budget.MaxToolErrorsPerTurn {
 			return invalidArgument("max tool errors per turn must be at least max consecutive tool errors")
@@ -59,12 +63,13 @@ func WithClock(clock func() time.Time) ExecutorOption {
 }
 
 const (
-	budgetActionName    = "budget"
-	budgetReasonTime    = "time"
-	budgetReasonStreak  = "streak"
-	budgetReasonTotal   = "total"
-	budgetErrorPrefix   = "tool_budget_exhausted: "
-	budgetRefusalSuffix = ". Do not call any more tools in this turn. Reply to the user now, in their language: what you tried, why it did not succeed, and what they can do next."
+	budgetActionName     = "budget"
+	budgetReasonTime     = "time"
+	budgetReasonStreak   = "streak"
+	budgetReasonTotal    = "total"
+	budgetReasonMaxTools = "max_tools"
+	budgetErrorPrefix    = "tool_budget_exhausted: "
+	budgetRefusalSuffix  = ". Do not call any more tools in this turn. Reply to the user now, in their language: what you tried, why it did not succeed, and what they can do next."
 )
 
 type budgetDecisionRecord struct {
@@ -104,6 +109,7 @@ type turnToolBudget struct {
 	streaks         map[string]int
 	lastStreakTool  string
 	totalErrors     int
+	toolCalls       int
 	exhausted       bool
 	reason          string
 	streakTool      string
@@ -189,11 +195,17 @@ func decodeBudgetDecision(raw []byte) (budgetDecisionRecord, bool) {
 		return budgetDecisionRecord{}, false
 	}
 	switch record.Reason {
-	case budgetReasonTime, budgetReasonStreak, budgetReasonTotal:
+	case budgetReasonTime, budgetReasonStreak, budgetReasonTotal, budgetReasonMaxTools:
 		return record, true
 	default:
 		return budgetDecisionRecord{}, false
 	}
+}
+
+func (b *turnToolBudget) recordAllowedCall() {
+	b.mu.Lock()
+	b.toolCalls++
+	b.mu.Unlock()
 }
 
 func (b *turnToolBudget) check(ctx context.Context, slot *toolcall.Slot, toolName, callID string) (budgetDecision, error) {
@@ -203,7 +215,9 @@ func (b *turnToolBudget) check(ctx context.Context, slot *toolcall.Slot, toolNam
 	}
 	var record budgetDecisionRecord
 	if scoped {
+		evaluated := false
 		raw, err := scope.Invocation().RunAction(ctx, slot.Action(budgetActionName), func(context.Context) ([]byte, error) {
+			evaluated = true
 			return json.Marshal(b.evaluate(toolName))
 		})
 		if err != nil {
@@ -214,6 +228,9 @@ func (b *turnToolBudget) check(ctx context.Context, slot *toolcall.Slot, toolNam
 			return budgetDecision{}, codedError(turn.ErrorCodeRuntimeInternal, "recorded tool budget decision is invalid", nil)
 		}
 		record = decoded
+		if !evaluated && record.Allowed && !isBudgetExempt(toolName) {
+			b.recordAllowedCall()
+		}
 	} else {
 		record = b.evaluate(toolName)
 	}
@@ -262,6 +279,11 @@ func (b *turnToolBudget) evaluate(toolName string) budgetDecisionRecord {
 		b.latchLocked(budgetReasonTotal, "", 0, b.totalErrors)
 		return budgetDecisionRecord{Allowed: false, Reason: budgetReasonTotal}
 	}
+	if b.cfg.MaxTools > 0 && b.toolCalls >= b.cfg.MaxTools {
+		b.latchLocked(budgetReasonMaxTools, "", 0, b.toolCalls)
+		return budgetDecisionRecord{Allowed: false, Reason: budgetReasonMaxTools}
+	}
+	b.toolCalls++
 	record := budgetDecisionRecord{Allowed: true}
 	if b.hasSoftDeadline {
 		sd := b.softDeadline.UTC()
@@ -313,6 +335,12 @@ func (b *turnToolBudget) applyRefusal(ctx context.Context, reason, fallbackTool,
 				count = max(b.cfg.MaxToolErrorsPerTurn, 1)
 			}
 			b.latchLocked(budgetReasonTotal, "", 0, count)
+		case budgetReasonMaxTools:
+			count := b.toolCalls
+			if count == 0 {
+				count = max(b.cfg.MaxTools, 1)
+			}
+			b.latchLocked(budgetReasonMaxTools, "", 0, count)
 		default:
 			b.latchLocked(budgetReasonTime, "", 0, 0)
 		}
@@ -337,6 +365,8 @@ func (b *turnToolBudget) reasonTextLocked() string {
 		return "the tool " + b.streakTool + " did not succeed " + strconv.Itoa(b.streakCount) + " times in a row"
 	case budgetReasonTotal:
 		return strconv.Itoa(b.totalCount) + " tool calls did not succeed in this turn"
+	case budgetReasonMaxTools:
+		return strconv.Itoa(b.totalCount) + " tool calls were already used in this turn"
 	default:
 		return "time for this turn is almost up"
 	}

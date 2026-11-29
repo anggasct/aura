@@ -14,15 +14,17 @@ import (
 func TestBuiltinToolRequestCarriesTheTaintOfUntrustedInput(t *testing.T) {
 	history := &turn.UntrustedRecall{Trust: approval.TrustUntrustedExternal}
 	cases := map[string]struct {
-		origin  turn.Origin
-		class   principal.Class
-		context *turn.UntrustedRecall
-		recall  turn.ContextProvider
-		want    bool
+		origin       turn.Origin
+		class        principal.Class
+		context      *turn.UntrustedRecall
+		recall       turn.ContextProvider
+		inputTainted bool
+		want         bool
 	}{
 		"webhook":                  {origin: turn.OriginWebhook, class: principal.ClassTrusted, want: true},
 		"http with client history": {origin: turn.OriginHTTP, class: principal.ClassTrusted, context: history, want: true},
-		"child":                    {origin: turn.OriginChild, class: principal.ClassOwner, want: true},
+		"clean child":              {origin: turn.OriginChild, class: principal.ClassOwner, want: false},
+		"parent tainted child":     {origin: turn.OriginChild, class: principal.ClassOwner, inputTainted: true, want: true},
 		"http without history":     {origin: turn.OriginHTTP, class: principal.ClassTrusted},
 		"http with recalled evidence": {
 			origin: turn.OriginHTTP, class: principal.ClassTrusted, recall: &stubRecallProvider{evidence: corpusEvidence()},
@@ -53,6 +55,7 @@ func TestBuiltinToolRequestCarriesTheTaintOfUntrustedInput(t *testing.T) {
 			req := &turn.TurnRequest{
 				TurnID: "turn-1", SessionID: "session-1", PrincipalID: "user-1", PrincipalClass: tc.class,
 				Origin: tc.origin, Parts: []runtimeingress.InputPart{{Text: "hi"}}, UntrustedContext: tc.context,
+				InputTainted: tc.inputTainted,
 			}
 			for _, err := range executor.Execute(t.Context(), req) {
 				if err != nil {

@@ -47,7 +47,7 @@ func legacyAcceptedTaints(ownerID, author string, payload []byte) bool {
 		return true
 	}
 	origin := Origin(accepted.Origin)
-	if !authoredInputOrigin(origin) || origin == OriginHTTP {
+	if !authoredInputOrigin(origin) || origin == OriginHTTP || origin == OriginChild {
 		return true
 	}
 	actor := accepted.Principal

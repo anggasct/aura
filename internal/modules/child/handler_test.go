@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 type fakeHandlerRuns struct {
@@ -48,11 +49,11 @@ type fakeSessionExecutor struct {
 	cancel error
 }
 
-func (f *fakeSessionExecutor) RunSession(_ stdcontext.Context, req RunRequest) (Result, error) {
+func (f *fakeSessionExecutor) RunSession(_ stdcontext.Context, req *RunRequest) (Result, error) {
 	f.mu.Lock()
 	f.calls++
 	f.mu.Unlock()
-	if strings.TrimSpace(req.SessionID) == "" {
+	if req == nil || strings.TrimSpace(req.SessionID) == "" {
 		return Result{}, errors.New("empty session")
 	}
 	return f.result, f.err
@@ -66,30 +67,6 @@ func (f *fakeSessionExecutor) Calls() int {
 
 func (f *fakeSessionExecutor) CancelSession(_ stdcontext.Context, _ string) error {
 	return f.cancel
-}
-
-type fakeHandlerLedger struct {
-	mu       sync.Mutex
-	charged  []string
-	released []string
-}
-
-func (f *fakeHandlerLedger) Reserve(_ stdcontext.Context, invocationID, ownerID string, maxTokens, maxCost int64) (BudgetReservation, error) {
-	return BudgetReservation{ID: "res-" + invocationID, ExpiresAt: time.Now().UTC().Add(time.Hour)}, nil
-}
-
-func (f *fakeHandlerLedger) Charge(_ stdcontext.Context, reservationID string, tokens, cost int64) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.charged = append(f.charged, reservationID)
-	return nil
-}
-
-func (f *fakeHandlerLedger) Release(_ stdcontext.Context, reservationID string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.released = append(f.released, reservationID)
-	return nil
 }
 
 type fakeJournalInvocation struct {
@@ -161,7 +138,7 @@ func (f *fakeJournalInvocation) actionKeys() []string {
 
 func testHandler() (*Handler, *fakeHandlerRuns, *fakeSessionExecutor) {
 	runs := &fakeHandlerRuns{runs: map[string]HandlerRun{
-		"ch-1": {ID: "ch-1", SessionID: "sess-child", State: StatusQueued, Deadline: time.Now().UTC().Add(time.Minute), ContextDigest: "digest-ch-1", DurableKey: "child/ch-1", ParentInvocation: "inv-1"},
+		"ch-1": {ID: "ch-1", SessionID: "sess-child", State: StatusQueued, Generation: 1, Deadline: time.Now().UTC().Add(time.Minute), ContextDigest: "digest-ch-1", DurableKey: DurableChildKey("ch-1"), ParentInvocation: "inv-1"},
 	}}
 	exec := &fakeSessionExecutor{result: Result{Status: "completed", Output: "done"}}
 	handler, err := NewHandler(&HandlerDeps{Runs: runs, Exec: exec})
@@ -173,7 +150,7 @@ func testHandler() (*Handler, *fakeHandlerRuns, *fakeSessionExecutor) {
 
 func startPayload(t *testing.T) []byte {
 	t.Helper()
-	raw, err := json.Marshal(StartPayload{ChildID: "ch-1", SessionID: "sess-child", DurableKey: "child/ch-1", ReservationID: "res-1"})
+	raw, err := json.Marshal(StartPayload{ChildID: "ch-1", SessionID: "sess-child", DurableKey: DurableChildKey("ch-1"), Generation: 1})
 	if err != nil {
 		t.Fatalf("marshal payload: %v", err)
 	}
@@ -339,25 +316,46 @@ func TestHandlerDeadlineMapping(t *testing.T) {
 	}
 }
 
-func TestHandlerBudgetChargeAndRelease(t *testing.T) {
-	runs := &fakeHandlerRuns{runs: map[string]HandlerRun{
-		"ch-1": {ID: "ch-1", SessionID: "sess-child", State: StatusQueued, Deadline: time.Now().UTC().Add(time.Minute)},
-	}}
-	exec := &fakeSessionExecutor{result: Result{Status: "completed", TokensUsed: 42, CostMicros: 7, CompletedAt: time.Now().UTC()}}
-	ledger := &fakeHandlerLedger{}
-	handler, err := NewHandler(&HandlerDeps{Runs: runs, Exec: exec, Ledger: ledger})
-	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
-	}
-	if err := handler.HandleInvocation(t.Context(), startPayload(t), time.Now().UTC); err != nil {
-		t.Fatalf("HandleInvocation: %v", err)
-	}
-	if len(ledger.charged) != 1 || ledger.charged[0] != "res-1" {
-		t.Fatalf("charged = %v, want [res-1]", ledger.charged)
-	}
-	if len(ledger.released) != 1 || ledger.released[0] != "res-1" {
-		t.Fatalf("released = %v, want [res-1]", ledger.released)
-	}
+func TestHandlerEnforcesRowBudgetAndGenerationFence(t *testing.T) {
+	t.Run("exceeded row budget fails terminally", func(t *testing.T) {
+		runs := &fakeHandlerRuns{runs: map[string]HandlerRun{
+			"ch-1": {
+				ID: "ch-1", SessionID: "sess-child", State: StatusQueued, Generation: 1,
+				BudgetJSON: `{"max_tokens":50,"max_cost":100}`, TokensUsed: 20, CostMicros: 10,
+				Deadline: time.Now().UTC().Add(time.Minute),
+			},
+		}}
+		exec := &fakeSessionExecutor{result: Result{Status: "completed", Output: "done", TokensUsed: 35, CostMicros: 5, CompletedAt: time.Now().UTC()}}
+		handler, err := NewHandler(&HandlerDeps{Runs: runs, Exec: exec})
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+		if err := handler.HandleInvocation(t.Context(), startPayload(t), time.Now().UTC); err == nil {
+			t.Fatal("cumulative usage over max_tokens must fail")
+		}
+		if got := runs.runs["ch-1"].State; got != StatusFailed {
+			t.Fatalf("state = %s, want %s", got, StatusFailed)
+		}
+	})
+	t.Run("superseded generation returns nil without executing", func(t *testing.T) {
+		runs := &fakeHandlerRuns{runs: map[string]HandlerRun{
+			"ch-1": {ID: "ch-1", SessionID: "sess-child", State: StatusQueued, Generation: 2, Deadline: time.Now().UTC().Add(time.Minute)},
+		}}
+		exec := &fakeSessionExecutor{result: Result{Status: "completed", Output: "stale", CompletedAt: time.Now().UTC()}}
+		handler, err := NewHandler(&HandlerDeps{Runs: runs, Exec: exec})
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+		if err := handler.HandleInvocation(t.Context(), startPayload(t), time.Now().UTC); err != nil {
+			t.Fatalf("HandleInvocation superseded gen = %v, want nil", err)
+		}
+		if exec.Calls() != 0 {
+			t.Fatalf("superseded generation must not run, calls = %d", exec.Calls())
+		}
+		if got := runs.runs["ch-1"].State; got != StatusQueued {
+			t.Fatalf("state = %s, want unchanged queued", got)
+		}
+	})
 }
 
 func TestHandlerPersistsTypedResult(t *testing.T) {
@@ -459,5 +457,191 @@ func TestHandlerDurableUsesJournaledBoundaries(t *testing.T) {
 	}
 	if got.ChildID != "ch-1" || got.Trust != "derived_untrusted" {
 		t.Fatalf("durable typed result = %+v", got)
+	}
+}
+
+func TestHandlerLateDeadlineWithSQLiteSettlerClearsResult(t *testing.T) {
+	store, db := newTestStore(t)
+	ctx := t.Context()
+	t0 := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	run := testChildRun("ch-late-dl")
+	run.BudgetJSON = `{"max_tokens":5}`
+	run.Deadline = t0.Add(10 * time.Second)
+	run.CreatedAt = t0
+	run.UpdatedAt = t0
+	seedChildSessions(t, db, run.ParentSessionID, run.ChildSessionID)
+	if err := store.InsertRun(ctx, run); err != nil {
+		t.Fatalf("InsertRun: %v", err)
+	}
+	runs, err := NewStoreHandlerRuns(store)
+	if err != nil {
+		t.Fatalf("NewStoreHandlerRuns: %v", err)
+	}
+	var ticks int
+	clock := func() time.Time {
+		ticks++
+		if ticks <= 1 {
+			return t0.Add(time.Second)
+		}
+		return t0.Add(20 * time.Second)
+	}
+	exec := &fakeSessionExecutor{
+		result: Result{Status: "completed", Output: "late-answer", TokensUsed: 99, CostMicros: 500},
+	}
+	handler, err := NewHandler(&HandlerDeps{Runs: runs, Exec: exec})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	payload, err := json.Marshal(StartPayload{
+		ChildID: run.ID, SessionID: run.ChildSessionID, DurableKey: run.DurableKey, Generation: 1,
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	if err := handler.HandleInvocation(ctx, payload, clock); err != nil {
+		t.Fatalf("HandleInvocation late deadline = %v, want nil", err)
+	}
+	got, found, err := store.GetRun(ctx, run.ID)
+	if err != nil || !found {
+		t.Fatalf("GetRun: %+v, %v, %v", got, found, err)
+	}
+	if got.State != StatusDeadline {
+		t.Fatalf("state = %q, want %q", got.State, StatusDeadline)
+	}
+	if got.ResultStatus != "" || got.ResultOutput != "" {
+		t.Fatalf("late deadline persisted result: %+v", got)
+	}
+	if got.TokensUsed != 99 || got.CostMicros != 500 {
+		t.Fatalf("late deadline usage = (%d, %d), want (99, 500)", got.TokensUsed, got.CostMicros)
+	}
+}
+
+func TestHandlerFailureRecordsConsumedUsageOnSQLiteSettler(t *testing.T) {
+	store, db := newTestStore(t)
+	ctx := t.Context()
+	t0 := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	run := testChildRun("ch-fail-usage")
+	run.BudgetJSON = `{"max_tokens":100,"max_cost":500}`
+	run.Deadline = t0.Add(time.Minute)
+	run.CreatedAt = t0
+	run.UpdatedAt = t0
+	seedChildSessions(t, db, run.ParentSessionID, run.ChildSessionID)
+	if err := store.InsertRun(ctx, run); err != nil {
+		t.Fatalf("InsertRun: %v", err)
+	}
+	runs, err := NewStoreHandlerRuns(store)
+	if err != nil {
+		t.Fatalf("NewStoreHandlerRuns: %v", err)
+	}
+	exec := &fakeSessionExecutor{
+		result: Result{Output: "partial-output", TokensUsed: 12, CostMicros: 60},
+		err:    errors.New("model failed mid-turn"),
+	}
+	handler, err := NewHandler(&HandlerDeps{Runs: runs, Exec: exec})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	payload, err := json.Marshal(StartPayload{
+		ChildID: run.ID, SessionID: run.ChildSessionID, DurableKey: run.DurableKey, Generation: 1,
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	if err := handler.HandleInvocation(ctx, payload, func() time.Time { return t0.Add(time.Second) }); err == nil {
+		t.Fatal("HandleInvocation must return executor error")
+	}
+	got, found, err := store.GetRun(ctx, run.ID)
+	if err != nil || !found {
+		t.Fatalf("GetRun: %+v, %v, %v", got, found, err)
+	}
+	if got.State != StatusFailed {
+		t.Fatalf("state = %q, want %q", got.State, StatusFailed)
+	}
+	if got.ResultStatus != "" || got.ResultOutput != "" {
+		t.Fatalf("failed run persisted result: %+v", got)
+	}
+	if got.TokensUsed != 12 || got.CostMicros != 60 {
+		t.Fatalf("failed run usage = (%d, %d), want (12, 60)", got.TokensUsed, got.CostMicros)
+	}
+}
+
+type failOnceSettler struct {
+	*StoreHandlerRuns
+	failSettle bool
+	err        error
+}
+
+func (f *failOnceSettler) Settle(ctx stdcontext.Context, id string, generation int, state string, result *Result, now time.Time) error {
+	if f.failSettle {
+		f.failSettle = false
+		return f.err
+	}
+	return f.StoreHandlerRuns.Settle(ctx, id, generation, state, result, now)
+}
+
+func TestHandlerDurableReplayPreservesFailedTurnUsage(t *testing.T) {
+	store, db := newTestStore(t)
+	ctx := t.Context()
+	t0 := time.Now().UTC().Truncate(time.Second)
+	run := testChildRun("ch-replay-fail")
+	run.BudgetJSON = `{"max_tokens":10,"max_cost":500}`
+	run.Deadline = t0.Add(time.Minute)
+	run.CreatedAt = t0
+	run.UpdatedAt = t0
+	seedChildSessions(t, db, run.ParentSessionID, run.ChildSessionID)
+	if err := store.InsertRun(ctx, run); err != nil {
+		t.Fatalf("InsertRun: %v", err)
+	}
+	baseRuns, err := NewStoreHandlerRuns(store)
+	if err != nil {
+		t.Fatalf("NewStoreHandlerRuns: %v", err)
+	}
+	crashBeforeSettle := &failOnceSettler{
+		StoreHandlerRuns: baseRuns,
+		failSettle:       true,
+		err:              errors.New("simulated crash before settle"),
+	}
+	exec := &fakeSessionExecutor{
+		result: Result{TokensUsed: 18, CostMicros: 90},
+		err:    Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded"),
+	}
+	handler, err := NewHandler(&HandlerDeps{Runs: crashBeforeSettle, Exec: exec})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	payload, err := json.Marshal(StartPayload{
+		ChildID: run.ID, SessionID: run.ChildSessionID, DurableKey: run.DurableKey, Generation: 1,
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	inv := newFakeJournal(payload)
+	if err := handler.HandleDurable(ctx, inv, func() time.Time { return t0.Add(time.Second) }); err == nil {
+		t.Fatal("first attempt must fail before settle")
+	}
+	if exec.Calls() != 1 {
+		t.Fatalf("first attempt exec calls = %d, want 1", exec.Calls())
+	}
+	beforeReplay, _, _ := store.GetRun(ctx, run.ID)
+	if beforeReplay.State != StatusRunning || beforeReplay.TokensUsed != 0 || beforeReplay.CostMicros != 0 {
+		t.Fatalf("before replay run = %+v, want running with zero settled usage", beforeReplay)
+	}
+
+	replayErr := handler.HandleDurable(ctx, inv, func() time.Time { return t0.Add(2 * time.Second) })
+	if !fault.HasCode(replayErr, ErrorCodeBudgetExceeded) {
+		t.Fatalf("replay HandleDurable = %v, want %s", replayErr, ErrorCodeBudgetExceeded)
+	}
+	if exec.Calls() != 1 {
+		t.Fatalf("replay must reuse journaled child-exec without re-executing, calls = %d", exec.Calls())
+	}
+	got, found, err := store.GetRun(ctx, run.ID)
+	if err != nil || !found {
+		t.Fatalf("GetRun: %+v, %v, %v", got, found, err)
+	}
+	if got.State != StatusFailed || got.ResultOutput != "" {
+		t.Fatalf("replayed run = %+v, want failed with empty output", got)
+	}
+	if got.TokensUsed != 18 || got.CostMicros != 90 {
+		t.Fatalf("replayed failed usage = (%d, %d), want (18, 90)", got.TokensUsed, got.CostMicros)
 	}
 }

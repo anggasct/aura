@@ -1,10 +1,15 @@
 package child
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
+	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +19,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	aurausage "github.com/anggasct/aura/internal/platform/usage"
 )
 
 type SessionStore interface {
@@ -21,23 +27,60 @@ type SessionStore interface {
 	Create(ctx context.Context, session *turn.Session) error
 }
 
+type EventStore interface {
+	UpsertEvent(ctx context.Context, event *turn.Event) (sequence uint64, existed bool, err error)
+}
+
+type PersonaKnowledge interface {
+	Knowledge(agentID string, class principal.Class) []string
+}
+
 type TurnRunner interface {
 	Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2[turn.Event, error]
+}
+
+type txRunner interface {
+	RunInTx(ctx context.Context, fn func(context.Context) error) error
+}
+
+type RegistryOption func(*StoreRegistry)
+
+func WithConfig(cfg *Config) RegistryOption {
+	return func(r *StoreRegistry) {
+		if cfg != nil {
+			copied := *cfg
+			r.cfg = &copied
+		}
+	}
 }
 
 type StoreRegistry struct {
 	store    Store
 	sessions SessionStore
+	cfg      *Config
 }
 
-func NewStoreRegistry(store Store, sessions SessionStore) (*StoreRegistry, error) {
+func NewStoreRegistry(store Store, sessions SessionStore, opts ...RegistryOption) (*StoreRegistry, error) {
 	if store == nil {
 		return nil, errNilArgument("store")
 	}
 	if sessions == nil {
 		return nil, errNilArgument("sessions")
 	}
-	return &StoreRegistry{store: store, sessions: sessions}, nil
+	reg := &StoreRegistry{store: store, sessions: sessions, cfg: Default()}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(reg)
+		}
+	}
+	return reg, nil
+}
+
+func (r *StoreRegistry) limits() *Config {
+	if r != nil && r.cfg != nil {
+		return r.cfg
+	}
+	return Default()
 }
 
 func (r *StoreRegistry) Spawn(ctx context.Context, spec *Spec, now time.Time) (Spawn, bool, error) {
@@ -58,61 +101,117 @@ func (r *StoreRegistry) Spawn(ctx context.Context, spec *Spec, now time.Time) (S
 	if err != nil {
 		return Spawn{}, false, fmt.Errorf("child: encode budget: %w", err)
 	}
-	existing, found, err := r.store.GetRunByInvocation(ctx, spec.ParentInvocation, spec.IdempotencyKey)
-	if err != nil {
-		return Spawn{}, false, err
-	}
-	if found {
-		if existing.ContextDigest != spec.ContextDigest {
-			return Spawn{}, false, fmt.Errorf("child: invocation conflicts with an existing child: %w", conflictSentinel())
+	var out Spawn
+	var created bool
+	spawnInCtx := func(opCtx context.Context) error {
+		existing, found, err := r.store.GetRunByInvocation(opCtx, spec.ParentInvocation, spec.IdempotencyKey)
+		if err != nil {
+			return err
 		}
-		return spawnFromRun(&existing), false, nil
+		if found {
+			if existing.ContextDigest != spec.ContextDigest {
+				return fmt.Errorf("child: invocation conflicts with an existing child: %w", conflictSentinel())
+			}
+			out = spawnFromRun(&existing)
+			created = false
+			return nil
+		}
+		limits := r.limits()
+		maxDepth := limits.MaxDepth
+		if maxDepth <= 0 {
+			maxDepth = maxDepthAllowed
+		}
+		parentDepth, err := r.store.Depth(opCtx, spec.ParentSessionID)
+		if err != nil {
+			return err
+		}
+		if parentDepth+1 > maxDepth {
+			return Errorf(ErrorCodeChildDepthExceeded, "child depth exceeds the maximum of one")
+		}
+		if limits.MaxActivePerParent > 0 {
+			parentActive, err := r.store.ActiveCountForParent(opCtx, spec.ParentSessionID)
+			if err != nil {
+				return err
+			}
+			if parentActive >= limits.MaxActivePerParent {
+				return Errorf(ErrorCodeRuntimeOverloaded, "parent has reached the active child limit")
+			}
+		}
+		if limits.MaxActiveGlobal > 0 {
+			globalActive, err := r.store.ActiveCountGlobal(opCtx)
+			if err != nil {
+				return err
+			}
+			if globalActive >= limits.MaxActiveGlobal {
+				return Errorf(ErrorCodeRuntimeOverloaded, "global active child limit has been reached")
+			}
+		}
+		parent, err := r.sessions.Get(opCtx, spec.ParentSessionID)
+		if err != nil {
+			return err
+		}
+		agentID := cmp.Or(strings.TrimSpace(spec.AgentID), parent.AgentID)
+		if _, getErr := r.sessions.Get(opCtx, spec.ChildSessionID); getErr != nil {
+			if !errors.Is(getErr, sql.ErrNoRows) {
+				return getErr
+			}
+			if createErr := r.sessions.Create(opCtx, &turn.Session{
+				ID: spec.ChildSessionID, OwnerID: spec.OwnerID, AgentID: agentID,
+				CreatedAt: now, UpdatedAt: now, Metadata: []byte(`{}`),
+			}); createErr != nil {
+				return createErr
+			}
+		}
+		deadline := now.Add(spec.Budget.Timeout)
+		run := &Run{
+			ID: spec.ID, IdempotencyKey: spec.IdempotencyKey,
+			ParentSessionID: spec.ParentSessionID, ParentTurnID: spec.ParentTurnID,
+			ParentInvocation: spec.ParentInvocation, ChildSessionID: spec.ChildSessionID,
+			DurableKey: DurableChildGenKey(spec.ID, 1), ContextDigest: spec.ContextDigest,
+			GrantsJSON: string(grants), BudgetJSON: string(budget),
+			State: StatusQueued, Deadline: deadline, CreatedAt: now, UpdatedAt: now,
+			Background: spec.Background, AgentID: agentID,
+			ParentOrigin: spec.ParentOrigin, ParentReplyContextJSON: spec.ParentReplyContextJSON,
+			ParentWakeupDepth: spec.ParentWakeupDepth,
+			ParentTainted:     spec.ParentTainted, ParentTaintSource: spec.ParentTaintSource,
+			Generation: 1,
+		}
+		if err := r.store.InsertRun(opCtx, run); err != nil {
+			if fault.HasCode(err, ErrorCodeChildConflict) {
+				existing, found, readErr := r.store.GetRunByInvocation(opCtx, spec.ParentInvocation, spec.IdempotencyKey)
+				if readErr != nil {
+					return readErr
+				}
+				if found && existing.ContextDigest == spec.ContextDigest {
+					out = spawnFromRun(&existing)
+					created = false
+					return nil
+				}
+				return fmt.Errorf("child: run conflicts under concurrency: %w", conflictSentinel())
+			}
+			return err
+		}
+		out = Spawn{
+			ID: run.ID, SessionID: run.ChildSessionID, AgentID: agentID, Generation: 1,
+			Grants: spec.RequestedGrants, DurableKey: run.DurableKey,
+			ContextDigest: run.ContextDigest, Deadline: deadline, CreatedAt: now,
+			ParentSessionID: run.ParentSessionID, ParentTurnID: run.ParentTurnID,
+			ParentInvocation: run.ParentInvocation, OwnerID: spec.OwnerID,
+			Background: run.Background,
+		}
+		created = true
+		return nil
 	}
-	deadline := now.Add(spec.Budget.Timeout)
-	parentDepth, err := r.Depth(ctx, spec.ParentSessionID)
-	if err != nil {
-		return Spawn{}, false, err
-	}
-	if parentDepth+1 > 1 {
-		return Spawn{}, false, Errorf(ErrorCodeChildDepthExceeded, "child depth exceeds the maximum of one")
-	}
-	run := &Run{
-		ID: spec.ID, IdempotencyKey: spec.IdempotencyKey,
-		ParentSessionID: spec.ParentSessionID, ParentTurnID: spec.ParentTurnID,
-		ParentInvocation: spec.ParentInvocation, ChildSessionID: spec.ChildSessionID,
-		DurableKey: DurableChildKey(spec.ID), ContextDigest: spec.ContextDigest,
-		GrantsJSON: string(grants), BudgetJSON: string(budget),
-		State: StatusQueued, Deadline: deadline, CreatedAt: now, UpdatedAt: now,
-	}
-	parent, err := r.sessions.Get(ctx, spec.ParentSessionID)
-	if err != nil {
-		return Spawn{}, false, err
-	}
-	if err := r.sessions.Create(ctx, &turn.Session{
-		ID: spec.ChildSessionID, OwnerID: spec.OwnerID, AgentID: parent.AgentID,
-		CreatedAt: now, UpdatedAt: now, Metadata: []byte(`{}`),
-	}); err != nil {
-		if !fault.HasCode(err, turnstore.ErrorCodeSessionIDConflict) {
+	if runner, ok := r.store.(txRunner); ok {
+		if err := runner.RunInTx(ctx, spawnInCtx); err != nil {
 			return Spawn{}, false, err
 		}
+		return out, created, nil
 	}
-	if err := r.store.InsertRun(ctx, run); err != nil {
-		if fault.HasCode(err, ErrorCodeChildConflict) {
-			existing, found, readErr := r.store.GetRunByInvocation(ctx, spec.ParentInvocation, spec.IdempotencyKey)
-			if readErr != nil {
-				return Spawn{}, false, readErr
-			}
-			if found && existing.ContextDigest == spec.ContextDigest {
-				return spawnFromRun(&existing), false, nil
-			}
-			return Spawn{}, false, fmt.Errorf("child: run conflicts under concurrency: %w", conflictSentinel())
-		}
+	if err := spawnInCtx(ctx); err != nil {
 		return Spawn{}, false, err
 	}
-	return Spawn{
-		ID: run.ID, SessionID: run.ChildSessionID, Grants: spec.RequestedGrants, DurableKey: run.DurableKey,
-		ContextDigest: run.ContextDigest, Deadline: deadline, CreatedAt: now,
-	}, true, nil
+	return out, created, nil
 }
 
 func (r *StoreRegistry) Get(ctx context.Context, id string) (Spawn, bool, error) {
@@ -174,9 +273,16 @@ func spawnFromRun(run *Run) Spawn {
 	if err := json.Unmarshal([]byte(run.GrantsJSON), &grants); err != nil {
 		grants = nil
 	}
+	generation := run.Generation
+	if generation < 1 {
+		generation = 1
+	}
 	return Spawn{
-		ID: run.ID, SessionID: run.ChildSessionID, Grants: grants, DurableKey: run.DurableKey,
+		ID: run.ID, SessionID: run.ChildSessionID, AgentID: run.AgentID, Generation: generation,
+		Grants: grants, DurableKey: run.DurableKey,
 		ContextDigest: run.ContextDigest, Deadline: run.Deadline, CreatedAt: run.CreatedAt,
+		ParentSessionID: run.ParentSessionID, ParentTurnID: run.ParentTurnID,
+		ParentInvocation: run.ParentInvocation, Background: run.Background,
 	}
 }
 
@@ -203,16 +309,36 @@ func (r *StoreHandlerRuns) GetRun(ctx context.Context, id string) (HandlerRun, b
 	if err != nil || !found {
 		return HandlerRun{}, found, err
 	}
+	generation := run.Generation
+	if generation < 1 {
+		generation = 1
+	}
 	return HandlerRun{
 		ID: run.ID, SessionID: run.ChildSessionID, State: run.State,
-		Deadline: run.Deadline, GrantsJSON: run.GrantsJSON, ContextDigest: run.ContextDigest,
-		DurableKey: run.DurableKey, ParentInvocation: run.ParentInvocation,
+		Deadline: run.Deadline, GrantsJSON: run.GrantsJSON, BudgetJSON: run.BudgetJSON,
+		TokensUsed: run.TokensUsed, CostMicros: run.CostMicros,
+		ContextDigest: run.ContextDigest, DurableKey: run.DurableKey,
+		ParentInvocation: run.ParentInvocation, Generation: generation,
+		Background: run.Background, AgentID: run.AgentID,
+		ParentSessionID: run.ParentSessionID, ParentOrigin: run.ParentOrigin,
+		ParentReplyJSON: run.ParentReplyContextJSON, ParentWakeupDepth: run.ParentWakeupDepth,
+		ParentTainted: run.ParentTainted, ParentTaintSource: run.ParentTaintSource,
 	}, true, nil
 }
 
 func (r *StoreHandlerRuns) SetState(ctx context.Context, id, state string, now time.Time) error {
 	if r == nil || r.store == nil {
 		return errNilArgument("store")
+	}
+	return r.store.SetState(ctx, id, state, now)
+}
+
+func (r *StoreHandlerRuns) SetStateForGeneration(ctx context.Context, id string, generation int, state string, now time.Time) error {
+	if r == nil || r.store == nil {
+		return errNilArgument("store")
+	}
+	if genStore, ok := r.store.(HandlerGenerationState); ok {
+		return genStore.SetStateForGeneration(ctx, id, generation, state, now)
 	}
 	return r.store.SetState(ctx, id, state, now)
 }
@@ -226,10 +352,10 @@ func (r *StoreHandlerRuns) SetResult(ctx context.Context, id string, result *Res
 }
 
 type storeSettler interface {
-	Settle(ctx context.Context, id, state string, result *StoredResult, now time.Time) error
+	Settle(ctx context.Context, id string, generation int, state string, result *StoredResult, now time.Time) error
 }
 
-func (r *StoreHandlerRuns) Settle(ctx context.Context, id, state string, result *Result, now time.Time) error {
+func (r *StoreHandlerRuns) Settle(ctx context.Context, id string, generation int, state string, result *Result, now time.Time) error {
 	if r == nil || r.store == nil {
 		return errNilArgument("store")
 	}
@@ -242,9 +368,9 @@ func (r *StoreHandlerRuns) Settle(ctx context.Context, id, state string, result 
 		}
 	}
 	if settler, ok := r.store.(storeSettler); ok {
-		return settler.Settle(ctx, id, state, stored, now)
+		return settler.Settle(ctx, id, generation, state, stored, now)
 	}
-	if stored != nil {
+	if stored != nil && state == StatusSucceeded {
 		if err := r.store.SetResult(ctx, id, stored, now); err != nil {
 			return err
 		}
@@ -278,38 +404,14 @@ func (r *StoreHandlerRuns) buildStoredResult(ctx context.Context, id string, res
 	if completedAt.IsZero() {
 		completedAt = now.UTC()
 	}
-	childID := result.ChildID
-	if strings.TrimSpace(childID) == "" {
-		childID = run.ID
-	}
-	sessionID := result.SessionID
-	if strings.TrimSpace(sessionID) == "" {
-		sessionID = run.ChildSessionID
-	}
-	digest := result.ContextDigest
-	if strings.TrimSpace(digest) == "" {
-		digest = run.ContextDigest
-	}
-	durableKey := result.DurableKey
-	if strings.TrimSpace(durableKey) == "" {
-		durableKey = run.DurableKey
-	}
-	sourceRange := result.SourceRange
-	if strings.TrimSpace(sourceRange) == "" {
-		sourceRange = run.ParentInvocation
-	}
-	model := result.Model
-	if strings.TrimSpace(model) == "" {
-		model = "child-default"
-	}
-	promptVersion := result.PromptVersion
-	if strings.TrimSpace(promptVersion) == "" {
-		promptVersion = "v1"
-	}
-	trust := result.Trust
-	if strings.TrimSpace(trust) == "" {
-		trust = "derived_untrusted"
-	}
+	childID := cmp.Or(strings.TrimSpace(result.ChildID), run.ID)
+	sessionID := cmp.Or(strings.TrimSpace(result.SessionID), run.ChildSessionID)
+	digest := cmp.Or(strings.TrimSpace(result.ContextDigest), run.ContextDigest)
+	durableKey := cmp.Or(strings.TrimSpace(result.DurableKey), run.DurableKey)
+	sourceRange := cmp.Or(strings.TrimSpace(result.SourceRange), run.ParentInvocation)
+	model := cmp.Or(strings.TrimSpace(result.Model), "child-default")
+	promptVersion := cmp.Or(strings.TrimSpace(result.PromptVersion), "v1")
+	trust := cmp.Or(strings.TrimSpace(result.Trust), "derived_untrusted")
 	provenance := "child=" + childID + " session=" + sessionID + " digest=" + digest + " durable=" + durableKey
 	return &StoredResult{
 		Status: result.Status, Output: result.Output, ArtifactsJSON: artifactsJSON,
@@ -370,17 +472,27 @@ func (s *RuntimeSignaler) SignalChild(ctx context.Context, durableKey, signal st
 }
 
 type SessionRunnerDeps struct {
-	Store     Store
-	Sessions  SessionStore
-	Turns     TurnRunner
-	ModelName string
+	Store        Store
+	Sessions     SessionStore
+	Events       EventStore
+	Turns        TurnRunner
+	Prices       *aurausage.PriceRegistry
+	Currency     string
+	Personas     PersonaKnowledge
+	ModelName    string
+	ResolveModel func(agentID string) (definitionID, modelName string)
 }
 
 type SessionRunner struct {
-	store     Store
-	sessions  SessionStore
-	turns     TurnRunner
-	modelName string
+	store        Store
+	sessions     SessionStore
+	events       EventStore
+	turns        TurnRunner
+	prices       *aurausage.PriceRegistry
+	currency     string
+	personas     PersonaKnowledge
+	modelName    string
+	resolveModel func(agentID string) (definitionID, modelName string)
 }
 
 func NewSessionRunner(deps *SessionRunnerDeps) (*SessionRunner, error) {
@@ -388,16 +500,24 @@ func NewSessionRunner(deps *SessionRunnerDeps) (*SessionRunner, error) {
 		return nil, errNilArgument("deps")
 	}
 	return &SessionRunner{
-		store:     deps.Store,
-		sessions:  deps.Sessions,
-		turns:     deps.Turns,
-		modelName: deps.ModelName,
+		store:        deps.Store,
+		sessions:     deps.Sessions,
+		events:       deps.Events,
+		turns:        deps.Turns,
+		prices:       deps.Prices,
+		currency:     deps.Currency,
+		personas:     deps.Personas,
+		modelName:    deps.ModelName,
+		resolveModel: deps.ResolveModel,
 	}, nil
 }
 
-func (r *SessionRunner) RunSession(ctx context.Context, req RunRequest) (Result, error) {
+func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result, error) {
 	if r == nil {
 		return Result{}, errNilArgument("runner")
+	}
+	if req == nil {
+		return Result{}, errNilArgument("request")
 	}
 	sessionID := strings.TrimSpace(req.SessionID)
 	deadline := req.Deadline
@@ -418,20 +538,82 @@ func (r *SessionRunner) RunSession(ctx context.Context, req RunRequest) (Result,
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	projection := r.loadProjection(ctx, sessionID)
+	projection, err := r.loadProjection(ctx, sessionID)
+	if err != nil {
+		return Result{}, err
+	}
+	if req.Generation > 0 && projection.childID != "" && projection.generation != req.Generation {
+		return Result{}, errGenerationSuperseded
+	}
 	if strings.TrimSpace(projection.ownerID) == "" {
 		return Result{}, Errorf(ErrorCodeChildInvalid, "child owner is not resolved")
+	}
+	if projection.hasBudget {
+		if projection.maxTokens > 0 && projection.tokensUsed >= projection.maxTokens {
+			return Result{}, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+		}
+		if projection.maxCost > 0 && projection.costMicros >= projection.maxCost {
+			return Result{}, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+		}
 	}
 	if err := r.enforceApprovalBinding(ctx, sessionID, deadline, projection); err != nil {
 		return Result{}, err
 	}
-	turnReq := childTurnRequest(sessionID, strings.TrimSpace(req.ChildID), task, deadline, projection)
+	generation := req.Generation
+	if generation < 1 {
+		generation = max(projection.generation, 1)
+	}
+	defaultDefID, defaultModel := r.resolveModelFor(projection)
+	actualModel := defaultModel
+	turnReq := childTurnRequest(sessionID, strings.TrimSpace(req.ChildID), generation, task, deadline, projection)
 	var texts []string
 	var tokens int64
+	var cost int64
 	var steps int
+	var eventSeq int
+	recordEventUsage := func(ev *turn.Event, at time.Time) {
+		if ev == nil {
+			return
+		}
+		evDefID := strings.TrimSpace(ev.ModelDefinitionID)
+		evModel := strings.TrimSpace(ev.ModelVersion)
+		if evModel != "" {
+			actualModel = evModel
+		} else if evDefID != "" {
+			actualModel = evDefID
+		}
+		evTokens, evUsage := childUsageFromRaw(ev.ProviderUsage)
+		if evTokens == 0 && evUsage == (aurausage.Usage{}) {
+			return
+		}
+		if nextTokens, ok := addChecked(tokens, evTokens); ok {
+			tokens = nextTokens
+		} else {
+			tokens = math.MaxInt64
+		}
+		evCost := r.computeCostMicros(cmp.Or(evDefID, defaultDefID), cmp.Or(evModel, defaultModel), evUsage, at)
+		if nextCost, ok := addChecked(cost, evCost); ok {
+			cost = nextCost
+		} else {
+			cost = math.MaxInt64
+		}
+	}
 	for ev, err := range r.turns.Execute(ctx, turnReq) {
 		if err != nil {
-			return Result{}, err
+			at := time.Now().UTC()
+			recordEventUsage(&ev, at)
+			partial := partialUsageResult(sessionID, actualModel, tokens, cost, at, projection)
+			if fault.HasCode(err, turn.ErrorCodeBudgetExhausted) || fault.HasCode(err, aurausage.ErrorCodeBudgetExceeded) || errors.Is(err, aurausage.ErrBudgetExceeded) {
+				return partial, fault.Wrap(ErrorCodeBudgetExceeded, "child budget is exceeded", err)
+			}
+			return partial, err
+		}
+		if isPartialADKEvent(&ev) {
+			continue
+		}
+		if err := r.persistEvent(ctx, sessionID, turnReq.TurnID, projection.ownerID, &ev, &eventSeq); err != nil {
+			partial := partialUsageResult(sessionID, actualModel, tokens, cost, time.Now().UTC(), projection)
+			return partial, err
 		}
 		steps++
 		for _, text := range childTextParts(ev.Payload) {
@@ -440,38 +622,151 @@ func (r *SessionRunner) RunSession(ctx context.Context, req RunRequest) (Result,
 			}
 			texts = append(texts, text)
 		}
-		tokens += childUsageTokens(ev.ProviderUsage)
+		recordEventUsage(&ev, time.Now().UTC())
 	}
 	output := strings.TrimSpace(strings.Join(texts, "\n"))
 	if output == "" {
-		return Result{}, Errorf(ErrorCodeChildInvalid, "child produced no output")
+		return partialUsageResult(sessionID, actualModel, tokens, cost, time.Now().UTC(), projection), Errorf(ErrorCodeChildInvalid, "child produced no output")
 	}
 	if len(output) > 8192 {
 		output = output[:8192]
 	}
 	if steps == 0 {
-		return Result{}, Errorf(ErrorCodeChildInvalid, "child produced no events")
+		return partialUsageResult(sessionID, actualModel, tokens, cost, time.Now().UTC(), projection), Errorf(ErrorCodeChildInvalid, "child produced no events")
 	}
-	cost := tokens * 7
 	if tokens == 0 {
 		tokens = childTokensFor(output)
-		cost = childCostFor(output)
 	}
+	completedAt := time.Now().UTC()
 	if projection.hasBudget {
-		if projection.maxTokens > 0 && tokens > projection.maxTokens {
-			return Result{}, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+		if projection.maxTokens > 0 {
+			totalTokens, ok := addChecked(projection.tokensUsed, tokens)
+			if !ok || totalTokens > projection.maxTokens {
+				return partialUsageResult(sessionID, actualModel, tokens, cost, completedAt, projection), Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+			}
 		}
-		if projection.maxCost > 0 && cost > projection.maxCost {
-			return Result{}, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+		if projection.maxCost > 0 {
+			totalCost, ok := addChecked(projection.costMicros, cost)
+			if !ok || totalCost > projection.maxCost {
+				return partialUsageResult(sessionID, actualModel, tokens, cost, completedAt, projection), Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+			}
 		}
 	}
 	result := Result{
 		Status: "completed", Output: output, SessionID: sessionID,
-		Model: r.modelNameOrDefault(), PromptVersion: "v1", Trust: "derived_untrusted",
-		TokensUsed: tokens, CostMicros: cost, CompletedAt: time.Now().UTC(),
+		Model: actualModel, PromptVersion: "v1", Trust: "derived_untrusted",
+		TokensUsed: tokens, CostMicros: cost, CompletedAt: completedAt,
 	}
 	projection.applyTo(&result)
 	return result, nil
+}
+
+func (r *SessionRunner) persistEvent(ctx context.Context, sessionID, turnID, ownerID string, ev *turn.Event, seq *int) error {
+	if r.events == nil || ev == nil {
+		return nil
+	}
+	persisted := *ev
+	if scope, scoped := durable.TurnScopeFrom(ctx); scoped {
+		persisted.ID = scope.NextEventID(turnID)
+		raw, err := scope.Invocation().RunAction(ctx, scope.NextClock(), func(context.Context) ([]byte, error) {
+			return json.Marshal(time.Now().UTC())
+		})
+		if err != nil {
+			return err
+		}
+		var clock time.Time
+		if err := json.Unmarshal(raw, &clock); err != nil {
+			return fmt.Errorf("child: decode journaled clock: %w", err)
+		}
+		persisted.CreatedAt = clock.UTC()
+	} else {
+		*seq++
+		if persisted.ID == "" {
+			persisted.ID = fmt.Sprintf("%s-ev-%d", turnID, *seq)
+		}
+		if persisted.CreatedAt.IsZero() {
+			persisted.CreatedAt = time.Now().UTC()
+		}
+	}
+	persisted.SessionID = sessionID
+	persisted.TurnID = turnID
+	if persisted.InvocationID == "" {
+		persisted.InvocationID = turnID
+	}
+	if persisted.Author == "" {
+		persisted.Author = ownerID
+	}
+	if persisted.Kind == "" {
+		persisted.Kind = turnstore.EventKindADK
+	}
+	if persisted.SchemaVersion == 0 {
+		persisted.SchemaVersion = 1
+	}
+	if _, _, err := r.events.UpsertEvent(ctx, &persisted); err != nil {
+		return fmt.Errorf("child: persist event: %w", err)
+	}
+	return nil
+}
+
+func isPartialADKEvent(ev *turn.Event) bool {
+	if ev == nil || ev.Kind != turnstore.EventKindADK || len(ev.Payload) == 0 {
+		return false
+	}
+	decoded, err := turnstore.RuntimeEventToADK(ev)
+	if err != nil || decoded == nil {
+		return false
+	}
+	return decoded.Partial
+}
+
+func (r *SessionRunner) resolveModelFor(projection *childProjection) (definitionID, modelName string) {
+	if r != nil && r.resolveModel != nil {
+		var agentID string
+		if projection != nil {
+			agentID = strings.TrimSpace(projection.agentID)
+		}
+		defID, resolved := r.resolveModel(agentID)
+		definitionID = strings.TrimSpace(defID)
+		modelName = strings.TrimSpace(resolved)
+	}
+	if modelName == "" {
+		modelName = cmp.Or(definitionID, r.modelNameOrDefault())
+	}
+	return definitionID, modelName
+}
+
+func partialUsageResult(sessionID, modelName string, tokens, cost int64, at time.Time, projection *childProjection) Result {
+	res := Result{
+		SessionID: sessionID, Model: modelName, PromptVersion: "v1", Trust: "derived_untrusted",
+		TokensUsed: tokens, CostMicros: cost, CompletedAt: at,
+	}
+	projection.applyTo(&res)
+	return res
+}
+
+func (r *SessionRunner) computeCostMicros(definitionID, modelName string, totals aurausage.Usage, at time.Time) int64 {
+	if r == nil || r.prices == nil {
+		return 0
+	}
+	if totals.InputTokens == 0 && totals.OutputTokens == 0 && totals.CacheTokens == 0 && totals.ReasoningTokens == 0 {
+		return 0
+	}
+	currency := cmp.Or(strings.TrimSpace(r.currency), "USD")
+	var price *aurausage.Price
+	var err error
+	if definitionID != "" {
+		price, err = r.prices.At(definitionID, currency, at)
+	}
+	if err == nil && price == nil && modelName != "" && modelName != definitionID {
+		price, err = r.prices.At(modelName, currency, at)
+	}
+	if err == nil && price == nil && definitionID == "" && modelName != "primary" {
+		price, err = r.prices.At("primary", currency, at)
+	}
+	if err != nil || price == nil {
+		return 0
+	}
+	return price.CostMicros(totals)
 }
 
 func (r *SessionRunner) CancelSession(ctx context.Context, sessionID string) error {
@@ -515,53 +810,83 @@ func childTextParts(payload []byte) []string {
 	return texts
 }
 
-func childUsageTokens(usageJSON json.RawMessage) int64 {
+func childUsageFromRaw(usageJSON json.RawMessage) (int64, aurausage.Usage) {
 	if len(usageJSON) == 0 {
-		return 0
+		return 0, aurausage.Usage{}
 	}
-	var usage struct {
-		TotalTokenCount int32 `json:"totalTokenCount"`
+	var raw struct {
+		PromptTokenCount        int32 `json:"promptTokenCount"`
+		CandidatesTokenCount    int32 `json:"candidatesTokenCount"`
+		CachedContentTokenCount int32 `json:"cachedContentTokenCount"`
+		ThoughtsTokenCount      int32 `json:"thoughtsTokenCount"`
+		TotalTokenCount         int32 `json:"totalTokenCount"`
 	}
-	if err := json.Unmarshal(usageJSON, &usage); err != nil {
-		return 0
+	if err := json.Unmarshal(usageJSON, &raw); err != nil {
+		return 0, aurausage.Usage{}
 	}
-	if usage.TotalTokenCount < 0 {
-		return 0
+	u := aurausage.Usage{
+		InputTokens:     max(int64(raw.PromptTokenCount), 0),
+		OutputTokens:    max(int64(raw.CandidatesTokenCount), 0),
+		CacheTokens:     max(int64(raw.CachedContentTokenCount), 0),
+		ReasoningTokens: max(int64(raw.ThoughtsTokenCount), 0),
 	}
-	return int64(usage.TotalTokenCount)
+	total := max(int64(raw.TotalTokenCount), 0)
+	if total == 0 {
+		total = u.InputTokens + u.OutputTokens + u.CacheTokens + u.ReasoningTokens
+	}
+	return total, u
 }
 
 type childProjection struct {
-	childID     string
-	digest      string
-	durableKey  string
-	sourceRange string
-	ownerID     string
-	agentID     string
-	grants      []Grant
-	hasBudget   bool
-	maxTokens   int64
-	maxCost     int64
+	childID           string
+	digest            string
+	durableKey        string
+	sourceRange       string
+	ownerID           string
+	parentAgentID     string
+	agentID           string
+	generation        int
+	grants            []Grant
+	knowledge         []string
+	hasBudget         bool
+	maxTokens         int64
+	maxCost           int64
+	maxTools          int
+	tokensUsed        int64
+	costMicros        int64
+	parentTainted     bool
+	parentTaintSource string
 }
 
-func childTurnRequest(sessionID, childID, task string, deadline time.Time, projection *childProjection) *turn.TurnRequest {
-	turnReq := &turn.TurnRequest{
-		TurnID:         childID,
-		SessionID:      sessionID,
-		PrincipalID:    projection.ownerID,
-		PrincipalClass: principal.ClassForPrincipal(projection.ownerID),
-		Origin:         turn.OriginChild,
-		Parts:          []runtimeingress.InputPart{{Text: task}},
-		IdempotencyKey: childID,
-		Deadline:       deadline,
-		Budget:         turn.Budget{MaxTokens: projection.maxTokens},
-		AgentID:        projection.agentID,
+func childTurnRequest(sessionID, childID string, generation int, task string, deadline time.Time, projection *childProjection) *turn.TurnRequest {
+	gen := generation
+	if gen < 1 {
+		gen = max(projection.generation, 1)
 	}
-	if turnReq.TurnID == "" {
-		turnReq.TurnID = sessionID
-		turnReq.IdempotencyKey = sessionID
+	turnIDBase := childID
+	if turnIDBase == "" {
+		turnIDBase = sessionID
 	}
-	return turnReq
+	turnID := ChildTurnID(turnIDBase, gen)
+	var remainingTokens int64
+	if projection.maxTokens > 0 {
+		remainingTokens = max(projection.maxTokens-projection.tokensUsed, 0)
+	}
+	return &turn.TurnRequest{
+		TurnID:          turnID,
+		SessionID:       sessionID,
+		PrincipalID:     projection.ownerID,
+		PrincipalClass:  principal.ClassForPrincipal(projection.ownerID),
+		Origin:          turn.OriginChild,
+		Parts:           []runtimeingress.InputPart{{Text: task}},
+		IdempotencyKey:  turnID,
+		Deadline:        deadline,
+		Budget:          turn.Budget{MaxTokens: remainingTokens, MaxTools: projection.maxTools},
+		AgentID:         projection.agentID,
+		Knowledge:       slices.Clone(projection.knowledge),
+		InputTainted:    projection.parentTainted,
+		ToolRestriction: &turn.ToolRestriction{Allowed: projection.grantNames()},
+	}
 }
 
 func (r *SessionRunner) parentSession(ctx context.Context, parentSessionID string) (turn.Session, error) {
@@ -608,53 +933,115 @@ func (p *childProjection) applyTo(result *Result) {
 	}
 }
 
-func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) *childProjection {
-	projection := &childProjection{}
+func hasKnowledgeGrant(grants []Grant) bool {
+	for _, grant := range grants {
+		switch strings.ToLower(strings.TrimSpace(grant.Capability)) {
+		case "kb_search", "kb_read":
+			return true
+		}
+	}
+	return false
+}
+
+func intersectSorted(a, b []string) []string {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(a))
+	for _, item := range a {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			set[trimmed] = true
+		}
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, item := range b {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" || !set[trimmed] || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*childProjection, error) {
+	projection := &childProjection{generation: 1}
 	if r.store == nil {
-		return projection
+		return projection, nil
 	}
 	run, found, err := r.store.GetByChildSession(ctx, sessionID)
-	if err != nil || !found {
-		return projection
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return projection, nil
 	}
 	projection.childID = run.ID
 	projection.digest = run.ContextDigest
 	projection.durableKey = run.DurableKey
 	projection.sourceRange = run.ParentInvocation
+	projection.generation = max(run.Generation, 1)
+	projection.tokensUsed = run.TokensUsed
+	projection.costMicros = run.CostMicros
+	projection.parentTainted = run.ParentTainted
+	projection.parentTaintSource = run.ParentTaintSource
 	if parent, parentErr := r.parentSession(ctx, run.ParentSessionID); parentErr == nil {
 		projection.ownerID = parent.OwnerID
-		projection.agentID = parent.AgentID
+		projection.parentAgentID = parent.AgentID
+		projection.agentID = cmp.Or(strings.TrimSpace(run.AgentID), parent.AgentID)
+	} else {
+		if !errors.Is(parentErr, sql.ErrNoRows) {
+			return nil, parentErr
+		}
+		projection.agentID = strings.TrimSpace(run.AgentID)
 	}
-	if json.Valid([]byte(run.GrantsJSON)) {
+	if strings.TrimSpace(run.GrantsJSON) != "" {
+		if !json.Valid([]byte(run.GrantsJSON)) {
+			return nil, Errorf(ErrorCodeChildInvalid, "child grants JSON is invalid")
+		}
 		var grants []Grant
-		if err := json.Unmarshal([]byte(run.GrantsJSON), &grants); err == nil {
-			valid := grants[:0]
-			for _, grant := range grants {
-				if strings.EqualFold(strings.TrimSpace(grant.Capability), spawnToolName) {
-					continue
-				}
-				valid = append(valid, grant)
+		if err := json.Unmarshal([]byte(run.GrantsJSON), &grants); err != nil {
+			return nil, Errorf(ErrorCodeChildInvalid, "child grants JSON is invalid")
+		}
+		valid := grants[:0]
+		for _, grant := range grants {
+			if isForbiddenChildCapability(grant.Capability) {
+				continue
 			}
-			projection.grants = valid
+			valid = append(valid, grant)
 		}
+		projection.grants = valid
 	}
-	if json.Valid([]byte(run.BudgetJSON)) {
+	if strings.TrimSpace(run.BudgetJSON) != "" {
+		if !json.Valid([]byte(run.BudgetJSON)) {
+			return nil, Errorf(ErrorCodeChildInvalid, "child budget JSON is invalid")
+		}
 		var budget Budget
-		if err := json.Unmarshal([]byte(run.BudgetJSON), &budget); err == nil {
-			projection.hasBudget = true
-			projection.maxTokens = budget.MaxTokens
-			projection.maxCost = budget.MaxCost
+		if err := json.Unmarshal([]byte(run.BudgetJSON), &budget); err != nil {
+			return nil, Errorf(ErrorCodeChildInvalid, "child budget JSON is invalid")
 		}
+		if budget.MaxTokens < 0 || budget.MaxCost < 0 || budget.MaxTools < 0 {
+			return nil, Errorf(ErrorCodeChildInvalid, "child budget must not be negative")
+		}
+		projection.hasBudget = true
+		projection.maxTokens = budget.MaxTokens
+		projection.maxCost = budget.MaxCost
+		projection.maxTools = budget.MaxTools
 	}
-	return projection
+	if r.personas != nil && hasKnowledgeGrant(projection.grants) {
+		class := principal.ClassForPrincipal(projection.ownerID)
+		parentKB := r.personas.Knowledge(projection.parentAgentID, class)
+		targetKB := r.personas.Knowledge(projection.agentID, class)
+		projection.knowledge = intersectSorted(parentKB, targetKB)
+	}
+	return projection, nil
 }
 
 func childTokensFor(summary string) int64 {
 	return int64(len(summary)+3)/4 + 1
-}
-
-func childCostFor(summary string) int64 {
-	return childTokensFor(summary) * 7
 }
 
 type allowChildGate struct{}
@@ -693,7 +1080,7 @@ func (r *SessionRunner) enforceApprovalBinding(ctx context.Context, sessionID st
 		Deadline: deadline, IdempotencyKey: "probe-spawn-key-" + projection.childID,
 	}
 	if err := check(ctx, nested); err == nil {
-		return Errorf(ErrorCodeChildSpawnDenied, "child catalogs cannot carry spawn_child")
+		return Errorf(ErrorCodeChildSpawnDenied, "child catalogs cannot carry orchestration or operation tools")
 	}
 	return nil
 }

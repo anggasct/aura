@@ -31,7 +31,7 @@ func SpawnToolDefinition() (name, version string, schema []byte) {
 		"type": "object",
 		"required": ["task", "idempotency_key"],
 		"properties": {
-			"task": {"type": "string", "maxLength": 8192},
+			"task": {"type": "string", "maxLength": 16000},
 			"idempotency_key": {"type": "string", "maxLength": 128},
 			"capabilities": {"type": "array", "items": {"type": "string"}, "maxItems": 64},
 			"references": {"type": "array", "items": {"type": "object"}, "maxItems": 32},
@@ -71,8 +71,8 @@ func ParseSpawnArgs(raw []byte) (SpawnArgs, error) {
 		if strings.TrimSpace(capability) == "" {
 			return SpawnArgs{}, Errorf(ErrorCodeChildInvalid, "spawn_child capability must not be empty")
 		}
-		if strings.EqualFold(strings.TrimSpace(capability), spawnToolName) {
-			return SpawnArgs{}, Errorf(ErrorCodeChildSpawnDenied, "child catalogs cannot carry spawn_child")
+		if isForbiddenChildCapability(capability) {
+			return SpawnArgs{}, Errorf(ErrorCodeChildSpawnDenied, "child catalogs cannot carry orchestration or operation tools")
 		}
 	}
 	if len(args.References) > maxReferences {

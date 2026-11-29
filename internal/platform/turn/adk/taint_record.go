@@ -638,6 +638,7 @@ func isWholeTurnRequestSource(source turn.TaintSource) bool {
 	case turn.TaintSourceOrigin,
 		turn.TaintSourceClientHistory,
 		turn.TaintSourceWorkflowInput,
+		turn.TaintSourceParentChild,
 		turn.TaintSourceScheduleOrigin,
 		turn.TaintSourceWebOnly,
 		turn.TaintSourceKnowledgeScope:

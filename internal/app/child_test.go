@@ -20,6 +20,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	"github.com/anggasct/aura/internal/platform/usage"
 
 	adkmodel "google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
@@ -85,7 +86,7 @@ func newTestChildRegistry(t *testing.T, db *sql.DB) *child.StoreRegistry {
 	return reg
 }
 
-func newTestChildModule(t *testing.T, db *sql.DB, ledger child.BudgetLedger, signaler child.Signaler, exec *runtimeadk.ADKExecutor, modelName string) *child.Module {
+func newTestChildModule(t *testing.T, db *sql.DB, signaler child.Signaler, exec *runtimeadk.ADKExecutor, prices *usage.PriceRegistry, modelName string) *child.Module {
 	t.Helper()
 	var turns child.TurnRunner
 	if exec != nil {
@@ -94,9 +95,11 @@ func newTestChildModule(t *testing.T, db *sql.DB, ledger child.BudgetLedger, sig
 	mod, err := child.New(&child.ModuleDeps{
 		DB:        db,
 		Sessions:  turnstore.NewSessionService(db),
+		Events:    turnstore.NewEventStore(db),
 		Turns:     turns,
-		Ledger:    ledger,
 		Signaler:  signaler,
+		Prices:    prices,
+		Currency:  "USD",
 		ModelName: modelName,
 	})
 	if err != nil {
@@ -141,7 +144,7 @@ func TestChildRegistrySpawnIdempotent(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("SpawnChild: %+v, %v, %v", first, created, err)
 	}
-	if first.DurableKey != "child/ch-1" {
+	if first.DurableKey != "child/ch-1/g1" {
 		t.Errorf("spawn = %+v", first)
 	}
 	second, created, err := service.SpawnChild(t.Context(), spec, now)
@@ -591,10 +594,10 @@ func TestProductionSessionRunnerEnforcesBounds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSessionRunner: %v", err)
 	}
-	if _, err := runner.RunSession(t.Context(), child.RunRequest{Deadline: time.Now().UTC().Add(time.Minute)}); err == nil {
+	if _, err := runner.RunSession(t.Context(), &child.RunRequest{Deadline: time.Now().UTC().Add(time.Minute)}); err == nil {
 		t.Fatal("empty session must fail")
 	}
-	if _, err := runner.RunSession(t.Context(), child.RunRequest{SessionID: "sess-child-1", Deadline: time.Now().UTC().Add(time.Minute)}); err == nil {
+	if _, err := runner.RunSession(t.Context(), &child.RunRequest{SessionID: "sess-child-1", Deadline: time.Now().UTC().Add(time.Minute)}); err == nil {
 		t.Fatal("empty task must fail")
 	}
 	exec, _ := newTestChildExec(t, nil, "done")
@@ -602,11 +605,11 @@ func TestProductionSessionRunnerEnforcesBounds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSessionRunner: %v", err)
 	}
-	if _, err := bare.RunSession(t.Context(), child.RunRequest{SessionID: "sess-child-1", Deadline: time.Now().UTC().Add(time.Minute), Task: "work"}); err == nil {
+	if _, err := bare.RunSession(t.Context(), &child.RunRequest{SessionID: "sess-child-1", Deadline: time.Now().UTC().Add(time.Minute), Task: "work"}); err == nil {
 		t.Fatal("unresolved owner must fail")
 	}
 	past := time.Now().UTC().Add(-time.Minute)
-	res, err := runner.RunSession(t.Context(), child.RunRequest{SessionID: "sess-child-1", Deadline: past, Task: "work"})
+	res, err := runner.RunSession(t.Context(), &child.RunRequest{SessionID: "sess-child-1", Deadline: past, Task: "work"})
 	if err != nil {
 		t.Fatalf("past deadline: %v", err)
 	}
@@ -640,9 +643,9 @@ func TestProductionHandlerPersistsResultThroughStore(t *testing.T) {
 	run := &child.Run{
 		ID: "ch-1", IdempotencyKey: "key-1",
 		ParentSessionID: "sess-parent", ParentTurnID: "turn-1", ParentInvocation: "inv-1",
-		ChildSessionID: "sess-child-1", DurableKey: "child/ch-1",
+		ChildSessionID: "sess-child-1", DurableKey: "child/ch-1/g1",
 		ContextDigest: "digest-1", GrantsJSON: `[{"capability":"search"}]`,
-		BudgetJSON: `{"max_tokens":1000}`, State: "queued",
+		BudgetJSON: `{"max_tokens":1000}`, State: "queued", Generation: 1,
 		Deadline: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
 	}
 	if err := children.InsertRun(t.Context(), run); err != nil {
@@ -653,24 +656,37 @@ func TestProductionHandlerPersistsResultThroughStore(t *testing.T) {
 		t.Fatalf("NewStoreHandlerRuns: %v", err)
 	}
 	exec, modelName := newTestChildExec(t, db, "summary of the logs")
+	prices := usage.NewPriceRegistry()
+	if err := prices.Put(&usage.Price{
+		ModelDefinitionID:    modelName,
+		Currency:             "USD",
+		MicrosPerInputToken:  4,
+		MicrosPerOutputToken: 6,
+		EffectiveFrom:        time.Unix(0, 0),
+		MaxReservationRate:   100,
+	}); err != nil {
+		t.Fatalf("prices.Put: %v", err)
+	}
 	sessionRunner, err := child.NewSessionRunner(&child.SessionRunnerDeps{
 		Store:     children,
 		Sessions:  sessions,
+		Events:    turnstore.NewEventStore(db),
 		Turns:     exec,
+		Prices:    prices,
+		Currency:  "USD",
 		ModelName: modelName,
 	})
 	if err != nil {
 		t.Fatalf("NewSessionRunner: %v", err)
 	}
 	handler, err := child.NewHandler(&child.HandlerDeps{
-		Runs:   runs,
-		Exec:   sessionRunner,
-		Ledger: newRecordingChildLedger(),
+		Runs: runs,
+		Exec: sessionRunner,
 	})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}
-	payload := []byte(`{"child_id":"ch-1","session_id":"sess-child-1","durable_key":"child/ch-1","reservation_id":"res-1","task":"summarize the logs"}`)
+	payload := []byte(`{"child_id":"ch-1","session_id":"sess-child-1","durable_key":"child/ch-1/g1","generation":1,"task":"summarize the logs"}`)
 	if err := handler.HandleInvocation(t.Context(), payload, func() time.Time { return now }); err != nil {
 		t.Fatalf("HandleInvocation: %v", err)
 	}
@@ -681,8 +697,8 @@ func TestProductionHandlerPersistsResultThroughStore(t *testing.T) {
 	if got.State != "succeeded" {
 		t.Fatalf("state = %q, want succeeded", got.State)
 	}
-	if got.ResultStatus != "completed" || got.TokensUsed <= 0 || got.CostMicros <= 0 {
-		t.Fatalf("persisted result = %+v", got)
+	if got.ResultStatus != "completed" || got.TokensUsed != 10 || got.CostMicros != 50 {
+		t.Fatalf("persisted result = %+v, want 10 tokens and 50 micros", got)
 	}
 	if got.ResultOutput != "summary of the logs" {
 		t.Fatalf("model output = %q, want the executor answer", got.ResultOutput)
@@ -693,7 +709,7 @@ func TestProductionHandlerPersistsResultThroughStore(t *testing.T) {
 	if got.ResultChildID != "ch-1" || got.ResultSessionID != "sess-child-1" {
 		t.Fatalf("typed identity must persist, got %+v", got)
 	}
-	if got.ResultContextDigest != "digest-1" || got.ResultDurableKey != "child/ch-1" {
+	if got.ResultContextDigest != "digest-1" || got.ResultDurableKey != "child/ch-1/g1" {
 		t.Fatalf("typed provenance must persist, got %+v", got)
 	}
 	if got.ResultModel == "" || got.ResultTrust != "derived_untrusted" {
@@ -701,6 +717,13 @@ func TestProductionHandlerPersistsResultThroughStore(t *testing.T) {
 	}
 	if got.ResultSourceRange != "inv-1" {
 		t.Fatalf("typed source range must persist, got %+v", got)
+	}
+	persistedEvents, err := turnstore.NewDedupeStore(db).ListTurnEvents(t.Context(), "sess-child-1", "ch-1:g1")
+	if err != nil {
+		t.Fatalf("ListTurnEvents: %v", err)
+	}
+	if len(persistedEvents) == 0 {
+		t.Fatal("child turn events must persist to runtime_event")
 	}
 }
 
@@ -726,22 +749,22 @@ func TestProductionHandlerDurablePerStep(t *testing.T) {
 	run := &child.Run{
 		ID: "ch-1", IdempotencyKey: "key-1",
 		ParentSessionID: "sess-parent", ParentTurnID: "turn-1", ParentInvocation: "inv-1",
-		ChildSessionID: "sess-child-1", DurableKey: "child/ch-1",
+		ChildSessionID: "sess-child-1", DurableKey: "child/ch-1/g1",
 		ContextDigest: "digest-1", GrantsJSON: `[{"capability":"search"}]`,
-		BudgetJSON: `{"max_tokens":1000}`, State: "queued",
+		BudgetJSON: `{"max_tokens":1000}`, State: "queued", Generation: 1,
 		Deadline: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
 	}
 	if err := children.InsertRun(t.Context(), run); err != nil {
 		t.Fatalf("InsertRun: %v", err)
 	}
 	exec, modelName := newTestChildExec(t, db, "per-step answer")
-	mod := newTestChildModule(t, db, newRecordingChildLedger(), nil, exec, modelName)
+	mod := newTestChildModule(t, db, nil, exec, nil, modelName)
 	runtime := durabletest.NewFake()
 	if err := mod.Register(runtime); err != nil {
 		t.Fatalf("mod.Register: %v", err)
 	}
-	payload := []byte(`{"child_id":"ch-1","session_id":"sess-child-1","durable_key":"child/ch-1","reservation_id":"res-1","task":"run the steps"}`)
-	ref, err := runtime.Start(t.Context(), durable.StartRequest{Handler: "child.run", Key: "child/ch-1", Payload: payload})
+	payload := []byte(`{"child_id":"ch-1","session_id":"sess-child-1","durable_key":"child/ch-1/g1","generation":1,"task":"run the steps"}`)
+	ref, err := runtime.Start(t.Context(), durable.StartRequest{Handler: "child.run", Key: "child/ch-1/g1", Payload: payload})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -780,7 +803,7 @@ func TestProductionHandlerDurablePerStep(t *testing.T) {
 	}
 	firstTokens := got.TokensUsed
 	firstCost := got.CostMicros
-	refAgain, err := runtime.Start(t.Context(), durable.StartRequest{Handler: "child.run", Key: "child/ch-1", Payload: payload})
+	refAgain, err := runtime.Start(t.Context(), durable.StartRequest{Handler: "child.run", Key: "child/ch-1/g1", Payload: payload})
 	if err != nil {
 		t.Fatalf("replay Start: %v", err)
 	}
@@ -841,34 +864,6 @@ func TestDurableCancelRunSignalsCounterpart(t *testing.T) {
 	}
 }
 
-type recordingChildLedger struct {
-	mu       sync.Mutex
-	charged  []string
-	released []string
-}
-
-func newRecordingChildLedger() *recordingChildLedger {
-	return &recordingChildLedger{}
-}
-
-func (l *recordingChildLedger) Reserve(_ context.Context, invocationID, ownerID string, maxTokens, maxCost int64) (child.BudgetReservation, error) {
-	return child.BudgetReservation{ID: "res-" + invocationID}, nil
-}
-
-func (l *recordingChildLedger) Charge(_ context.Context, reservationID string, _, _ int64) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.charged = append(l.charged, reservationID)
-	return nil
-}
-
-func (l *recordingChildLedger) Release(_ context.Context, reservationID string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.released = append(l.released, reservationID)
-	return nil
-}
-
 type recordingChildSignaler struct {
 	mu      sync.Mutex
 	signals []string
@@ -903,9 +898,9 @@ func TestProductionHandlerSignalsSettlement(t *testing.T) {
 	run := &child.Run{
 		ID: "ch-1", IdempotencyKey: "key-1",
 		ParentSessionID: "sess-parent", ParentTurnID: "turn-1", ParentInvocation: "inv-1",
-		ChildSessionID: "sess-child-1", DurableKey: "child/ch-1",
+		ChildSessionID: "sess-child-1", DurableKey: "child/ch-1/g1",
 		ContextDigest: "digest-1", GrantsJSON: `[{"capability":"search"}]`,
-		BudgetJSON: `{"max_tokens":1000}`, State: "queued",
+		BudgetJSON: `{"max_tokens":1000}`, State: "queued", Generation: 1,
 		Deadline: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
 	}
 	if err := children.InsertRun(t.Context(), run); err != nil {
@@ -913,13 +908,13 @@ func TestProductionHandlerSignalsSettlement(t *testing.T) {
 	}
 	signaler := &recordingChildSignaler{}
 	exec, modelName := newTestChildExec(t, db, "settlement answer")
-	mod := newTestChildModule(t, db, newRecordingChildLedger(), signaler, exec, modelName)
+	mod := newTestChildModule(t, db, signaler, exec, nil, modelName)
 	runtime := durabletest.NewFake()
 	if err := mod.Register(runtime); err != nil {
 		t.Fatalf("mod.Register: %v", err)
 	}
-	payload := []byte(`{"child_id":"ch-1","session_id":"sess-child-1","durable_key":"child/ch-1","reservation_id":"res-1","task":"summarize the logs"}`)
-	ref, err := runtime.Start(t.Context(), durable.StartRequest{Handler: "child.run", Key: "child/ch-1", Payload: payload})
+	payload := []byte(`{"child_id":"ch-1","session_id":"sess-child-1","durable_key":"child/ch-1/g1","generation":1,"task":"summarize the logs"}`)
+	ref, err := runtime.Start(t.Context(), durable.StartRequest{Handler: "child.run", Key: "child/ch-1/g1", Payload: payload})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -935,57 +930,12 @@ func TestProductionHandlerSignalsSettlement(t *testing.T) {
 	defer signaler.mu.Unlock()
 	found := false
 	for _, signal := range signaler.signals {
-		if signal == "child/ch-1/child-settle/child/ch-1=succeeded" {
+		if signal == "child/ch-1/g1/child-settle/child/ch-1/g1=succeeded" {
 			found = true
 		}
 	}
 	if !found {
 		t.Fatalf("settlement signal was not sent, got %v", signaler.signals)
-	}
-}
-
-func TestProductionHandlerChargeFailsClosed(t *testing.T) {
-	cfgPath := writeProfileCLIConfig(t)
-	loaded, err := appconfig.Load(cfgPath)
-	if err != nil {
-		t.Fatalf("appconfig.Load: %v", err)
-	}
-	db, err := openStorage(t.Context(), loaded.Config)
-	if err != nil {
-		t.Fatalf("openStorage: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	now := time.Now().UTC()
-	sessions := turnstore.NewSessionService(db)
-	for _, id := range []string{"sess-parent", "sess-child-1"} {
-		if err := sessions.Create(t.Context(), &turn.Session{ID: id, OwnerID: "owner-1", CreatedAt: now, UpdatedAt: now, Metadata: []byte(`{}`)}); err != nil {
-			t.Fatalf("Create session %s: %v", id, err)
-		}
-	}
-	children := newTestChildStore(t, db)
-	run := &child.Run{
-		ID: "ch-1", IdempotencyKey: "key-1",
-		ParentSessionID: "sess-parent", ParentTurnID: "turn-1", ParentInvocation: "inv-1",
-		ChildSessionID: "sess-child-1", DurableKey: "child/ch-1",
-		ContextDigest: "digest-1", GrantsJSON: `[{"capability":"search"}]`,
-		BudgetJSON: `{"max_tokens":1000}`, State: "queued",
-		Deadline: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
-	}
-	if err := children.InsertRun(t.Context(), run); err != nil {
-		t.Fatalf("InsertRun: %v", err)
-	}
-	exec, modelName := newTestChildExec(t, db, "charge me")
-	mod := newTestChildModule(t, db, child.NewLedger(nil, 0), nil, exec, modelName)
-	payload := []byte(`{"child_id":"ch-1","session_id":"sess-child-1","durable_key":"child/ch-1","reservation_id":"res-unknown","task":"charge me"}`)
-	if err := mod.Handler().HandleInvocation(t.Context(), payload, func() time.Time { return now }); err == nil {
-		t.Fatal("charge against an unknown reservation must fail closed")
-	}
-	got, found, err := children.GetRun(t.Context(), "ch-1")
-	if err != nil || !found {
-		t.Fatalf("GetRun: %+v, %v, %v", got, found, err)
-	}
-	if got.State != "failed" {
-		t.Fatalf("unreserved charge state = %q, want failed", got.State)
 	}
 }
 
@@ -1048,7 +998,7 @@ func TestChildInheritsParentPersona(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSessionRunner: %v", err)
 	}
-	if _, err := runner.RunSession(t.Context(), child.RunRequest{
+	if _, err := runner.RunSession(t.Context(), &child.RunRequest{
 		ChildID:   "ch-persona",
 		SessionID: "sess-child-persona",
 		Task:      "inspect the repo",

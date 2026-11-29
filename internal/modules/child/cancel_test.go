@@ -266,13 +266,13 @@ func TestCancelTreeDeadlineSettlesDeadline(t *testing.T) {
 	}
 }
 
-func TestCancelTreeOverloadIsDeterministic(t *testing.T) {
+func TestCancelTreeCancelsMoreThanFourActiveChildren(t *testing.T) {
 	runs := &fakeRuns{}
 	spawns := map[string]Spawn{}
 	states := map[string]string{}
 	for i := range 6 {
 		id := "ch-" + string(rune('0'+i))
-		spawns[id] = Spawn{ID: id, SessionID: "sess-" + id, DurableKey: "child/" + id, ParentSessionID: "sess-parent"}
+		spawns[id] = Spawn{ID: id, SessionID: "sess-" + id, DurableKey: DurableChildKey(id), ParentSessionID: "sess-parent"}
 		states[id] = StatusRunning
 	}
 	registry := &fakeCancelRegistry{spawns: spawns, states: states}
@@ -280,13 +280,17 @@ func TestCancelTreeOverloadIsDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCancelService: %v", err)
 	}
-	if _, err := service.CancelTree(t.Context(), "sess-parent", time.Now().UTC(), false); err == nil {
-		t.Fatal("overload must fail")
-	} else if code, ok := fault.CodeOf[ErrorCode](err); !ok || code != ErrorCodeRuntimeOverloaded {
-		t.Fatalf("code = %v, %v (%v)", code, ok, err)
+	results, err := service.CancelTree(t.Context(), "sess-parent", time.Now().UTC(), false)
+	if err != nil {
+		t.Fatalf("CancelTree: %v", err)
 	}
-	if len(runs.cancelled) != 0 {
-		t.Fatalf("overload must not touch runtime, cancelled = %v", runs.cancelled)
+	if len(results) != 6 || len(runs.cancelled) != 6 {
+		t.Fatalf("results = %d cancelled = %d, want 6 each", len(results), len(runs.cancelled))
+	}
+	for id, state := range results {
+		if state != StatusCancelled {
+			t.Errorf("child %s state = %s, want cancelled", id, state)
+		}
 	}
 }
 

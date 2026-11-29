@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 
 	"google.golang.org/genai"
@@ -15,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	githubadapter "github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/workflow"
+	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/effect"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	gatewaywebhook "github.com/anggasct/aura/internal/platform/webhook"
@@ -214,9 +216,54 @@ func TestDurableChildResumesAfterAKilledProcess(t *testing.T) {
 	if run.State != child.StatusSucceeded || run.ResultOutput != scriptedAnswerText {
 		t.Errorf("child run state = %q with the output %q, want %q with the model's final text %q", run.State, run.ResultOutput, child.StatusSucceeded, scriptedAnswerText)
 	}
+	if run.TokensUsed != 6 || run.CostMicros != 90 {
+		t.Errorf("child run usage = (%d tokens, %d micros), want (6, 90)", run.TokensUsed, run.CostMicros)
+	}
+	events, err := turnstore.NewDedupeStore(suite.db).ListTurnEvents(t.Context(), childSession, child.ChildTurnID(childID, 1))
+	if err != nil {
+		t.Fatalf("ListTurnEvents: %v", err)
+	}
+	if len(events) < 4 {
+		t.Errorf("persisted child runtime events = %d, want at least 4", len(events))
+	}
 	suite.ledger.requireCount(t, modelCalls, 3)
 	suite.ledger.requireCount(t, executions("tool-a"), 1)
 	suite.ledger.requireCount(t, executions("tool-b"), 1)
+}
+
+func TestDurableChildBudgetEnforcedFromRowAcrossRestart(t *testing.T) {
+	suite := startRunSuite(t, runStart{scenario: "child-budget-exceeded"})
+	suite.child.waitKillPoint(t, "tool-b is entered", suite.ledger.exists(t, "tool-b.entered"))
+	suite.child.kill(t)
+	life := suite.openSecondLife(t)
+	suite.release(t, "tool-b")
+
+	var status durable.RunStatus
+	waitUntil(t, "durable child settles failed on budget cap", func() bool {
+		var err error
+		status, err = life.runtime.Status(t.Context(), durable.RunRef{Key: suite.plan.Key})
+		if err != nil {
+			t.Fatalf("Status: %v", err)
+		}
+		return status.State != durable.RunRunning
+	})
+	if status.State != durable.RunFailed {
+		t.Fatalf("durable state = %q detail=%q, want failed", status.State, status.Detail)
+	}
+	if strings.Contains(status.Detail, "reservation is not found") {
+		t.Fatalf("unexpected missing reservation error across restart: %q", status.Detail)
+	}
+	childStore, err := child.NewSQLiteStore(suite.db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	run, found, err := childStore.GetRun(t.Context(), suite.plan.Run)
+	if err != nil || !found {
+		t.Fatalf("GetRun = %+v, %v, %v", run, found, err)
+	}
+	if run.State != child.StatusFailed {
+		t.Fatalf("child run state = %q, want %q", run.State, child.StatusFailed)
+	}
 }
 
 func TestDurableWorkflowAgentStepResumesAfterAKilledProcess(t *testing.T) {

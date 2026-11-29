@@ -12,25 +12,27 @@ import (
 	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 type StartPayload struct {
-	ChildID       string `json:"child_id"`
-	SessionID     string `json:"session_id"`
-	DurableKey    string `json:"durable_key"`
-	ReservationID string `json:"reservation_id"`
-	Task          string `json:"task"`
+	ChildID    string `json:"child_id"`
+	SessionID  string `json:"session_id"`
+	DurableKey string `json:"durable_key"`
+	Generation int    `json:"generation"`
+	Task       string `json:"task"`
 }
 
 type RunRequest struct {
-	ChildID   string
-	SessionID string
-	Deadline  time.Time
-	Task      string
+	ChildID    string
+	SessionID  string
+	Generation int
+	Deadline   time.Time
+	Task       string
 }
 
 type Executor interface {
-	RunSession(ctx stdcontext.Context, req RunRequest) (Result, error)
+	RunSession(ctx stdcontext.Context, req *RunRequest) (Result, error)
 	CancelSession(ctx stdcontext.Context, sessionID string) error
 }
 
@@ -54,7 +56,6 @@ type Result struct {
 type Handler struct {
 	runs     HandlerRuns
 	exec     Executor
-	ledger   BudgetLedger
 	signaler Signaler
 }
 
@@ -67,29 +68,44 @@ type HandlerRuns interface {
 	GetRun(ctx stdcontext.Context, id string) (HandlerRun, bool, error)
 }
 
+type HandlerGenerationState interface {
+	SetStateForGeneration(ctx stdcontext.Context, id string, generation int, state string, now time.Time) error
+}
+
 type HandlerResultStore interface {
 	SetResult(ctx stdcontext.Context, id string, result *Result, now time.Time) error
 }
 
 type HandlerSettler interface {
-	Settle(ctx stdcontext.Context, id, state string, result *Result, now time.Time) error
+	Settle(ctx stdcontext.Context, id string, generation int, state string, result *Result, now time.Time) error
 }
 
 type HandlerRun struct {
-	ID               string
-	SessionID        string
-	State            string
-	Deadline         time.Time
-	GrantsJSON       string
-	ContextDigest    string
-	DurableKey       string
-	ParentInvocation string
+	ID                string
+	SessionID         string
+	State             string
+	Deadline          time.Time
+	GrantsJSON        string
+	BudgetJSON        string
+	TokensUsed        int64
+	CostMicros        int64
+	ContextDigest     string
+	DurableKey        string
+	ParentInvocation  string
+	Generation        int
+	Background        bool
+	AgentID           string
+	ParentSessionID   string
+	ParentOrigin      string
+	ParentReplyJSON   string
+	ParentWakeupDepth int
+	ParentTainted     bool
+	ParentTaintSource string
 }
 
 type HandlerDeps struct {
 	Runs     HandlerRuns
 	Exec     Executor
-	Ledger   BudgetLedger
 	Signaler Signaler
 }
 
@@ -106,12 +122,14 @@ func NewHandler(deps *HandlerDeps) (*Handler, error) {
 	return &Handler{
 		runs:     deps.Runs,
 		exec:     deps.Exec,
-		ledger:   deps.Ledger,
 		signaler: deps.Signaler,
 	}, nil
 }
 
-var ErrNonResumable = errors.New("child: non-resumable attempt")
+var (
+	ErrNonResumable         = errors.New("child: non-resumable attempt")
+	errGenerationSuperseded = errors.New("child: generation superseded")
+)
 
 func parseStartPayload(raw []byte) (StartPayload, error) {
 	var payload StartPayload
@@ -120,6 +138,12 @@ func parseStartPayload(raw []byte) (StartPayload, error) {
 	}
 	if strings.TrimSpace(payload.ChildID) == "" || strings.TrimSpace(payload.SessionID) == "" {
 		return StartPayload{}, Errorf(ErrorCodeChildInvalid, "child start payload is incomplete")
+	}
+	if payload.Generation < 0 {
+		return StartPayload{}, Errorf(ErrorCodeChildInvalid, "child generation must not be negative")
+	}
+	if payload.Generation == 0 {
+		payload.Generation = 1
 	}
 	if utf8.RuneCountInString(payload.Task) > maxTaskChars {
 		return StartPayload{}, Errorf(ErrorCodeChildInvalid, "child task length is out of range")
@@ -190,7 +214,7 @@ func checkResult(result *Result) error {
 	return nil
 }
 
-func enrichResult(result *Result, childID string, run *HandlerRun) {
+func enrichResult(result *Result, childID string, generation int, run *HandlerRun) {
 	if strings.TrimSpace(result.ChildID) == "" {
 		result.ChildID = childID
 	}
@@ -207,7 +231,7 @@ func enrichResult(result *Result, childID string, run *HandlerRun) {
 		result.DurableKey = run.DurableKey
 	}
 	if strings.TrimSpace(result.DurableKey) == "" {
-		result.DurableKey = "child/" + childID
+		result.DurableKey = DurableChildGenKey(childID, generation)
 	}
 	if strings.TrimSpace(result.SourceRange) == "" {
 		result.SourceRange = run.ParentInvocation
@@ -234,6 +258,13 @@ func (h *Handler) HandleDurable(ctx stdcontext.Context, inv durable.Invocation, 
 	return h.handle(ctx, inv, inv.Payload(), now)
 }
 
+func (h *Handler) setState(ctx stdcontext.Context, id string, generation int, state string, now time.Time) error {
+	if genRuns, ok := h.runs.(HandlerGenerationState); ok {
+		return genRuns.SetStateForGeneration(ctx, id, generation, state, now)
+	}
+	return h.runs.SetState(ctx, id, state, now)
+}
+
 func (h *Handler) handle(ctx stdcontext.Context, inv durable.Invocation, payload []byte, now func() time.Time) error {
 	if ctx == nil {
 		return Errorf(ErrorCodeInvalidArgument, "context must not be nil")
@@ -252,26 +283,39 @@ func (h *Handler) handle(ctx stdcontext.Context, inv durable.Invocation, payload
 	if !found {
 		return Errorf(ErrorCodeChildNotFound, "child is not found")
 	}
+	runGen := run.Generation
+	if runGen == 0 {
+		runGen = 1
+	}
+	if runGen != start.Generation {
+		return nil
+	}
 	if isTerminalState(run.State) {
 		return nil
 	}
 	current := now().UTC()
 	if !run.Deadline.IsZero() && !current.Before(run.Deadline.UTC()) {
-		if setErr := h.runs.SetState(ctx, start.ChildID, StatusDeadline, current); setErr != nil {
+		if setErr := h.setState(ctx, start.ChildID, start.Generation, StatusDeadline, current); setErr != nil {
 			return setErr
 		}
-		h.releaseLedger(ctx, start.ReservationID)
 		return Errorf(ErrorCodeChildInvalid, "child deadline has passed")
 	}
-	if err := h.runs.SetState(ctx, start.ChildID, StatusRunning, current); err != nil {
+	if err := h.setState(ctx, start.ChildID, start.Generation, StatusRunning, current); err != nil {
 		return err
 	}
-	result, execErr := h.runJournaled(ctx, inv, &run, start.Task)
+	result, execErr := h.runJournaled(ctx, inv, &run, start.Generation, start.Task)
 	if durable.Preempted(ctx) {
 		return ctx.Err()
 	}
+	if errors.Is(execErr, errGenerationSuperseded) {
+		return nil
+	}
+	settleCtx := ctx
+	if settleCtx.Err() != nil {
+		settleCtx = stdcontext.WithoutCancel(ctx)
+	}
 	if execErr == nil {
-		enrichResult(&result, start.ChildID, &run)
+		enrichResult(&result, start.ChildID, start.Generation, &run)
 		if checkErr := checkResult(&result); checkErr != nil {
 			execErr = checkErr
 		}
@@ -284,40 +328,47 @@ func (h *Handler) handle(ctx stdcontext.Context, inv durable.Invocation, payload
 	if result.CompletedAt.IsZero() {
 		result.CompletedAt = settled
 	}
-	if execErr == nil {
-		if chargeErr := h.chargeLedger(ctx, start.ReservationID, result.TokensUsed, result.CostMicros); chargeErr != nil {
-			execErr = chargeErr
-			state = StatusFailed
-		}
-	}
-	h.releaseLedger(ctx, start.ReservationID)
 	if settler, ok := h.runs.(HandlerSettler); ok {
 		var res *Result
-		if execErr == nil {
+		switch {
+		case execErr == nil && state == StatusSucceeded:
 			res = &result
+		case result.TokensUsed >= 0 && result.CostMicros >= 0 && (result.TokensUsed > 0 || result.CostMicros > 0):
+			res = &Result{TokensUsed: result.TokensUsed, CostMicros: result.CostMicros}
 		}
-		if setErr := settler.Settle(ctx, start.ChildID, state, res, settled); setErr != nil {
-			if execErr == nil {
-				if stateErr := h.runs.SetState(ctx, start.ChildID, StatusFailed, settled); stateErr != nil {
-					return stateErr
+		if setErr := settler.Settle(settleCtx, start.ChildID, start.Generation, state, res, settled); setErr != nil {
+			if fault.HasCode(setErr, ErrorCodeBudgetExceeded) {
+				execErr = setErr
+				state = StatusFailed
+			} else {
+				if execErr == nil {
+					if stateErr := h.setState(settleCtx, start.ChildID, start.Generation, StatusFailed, settled); stateErr != nil {
+						return stateErr
+					}
 				}
+				return setErr
 			}
-			return setErr
 		}
 	} else {
-		if store, ok := h.runs.(HandlerResultStore); ok && execErr == nil {
-			if setErr := store.SetResult(ctx, start.ChildID, &result, settled); setErr != nil {
-				if stateErr := h.runs.SetState(ctx, start.ChildID, StatusFailed, settled); stateErr != nil {
+		if execErr == nil && state == StatusSucceeded {
+			if _, _, budgetErr := checkRunBudget(run.BudgetJSON, run.TokensUsed, run.CostMicros, result.TokensUsed, result.CostMicros); budgetErr != nil {
+				execErr = budgetErr
+				state = StatusFailed
+			}
+		}
+		if store, ok := h.runs.(HandlerResultStore); ok && execErr == nil && state == StatusSucceeded {
+			if setErr := store.SetResult(settleCtx, start.ChildID, &result, settled); setErr != nil {
+				if stateErr := h.setState(settleCtx, start.ChildID, start.Generation, StatusFailed, settled); stateErr != nil {
 					return stateErr
 				}
 				return setErr
 			}
 		}
-		if setErr := h.runs.SetState(ctx, start.ChildID, state, settled); setErr != nil {
+		if setErr := h.setState(settleCtx, start.ChildID, start.Generation, state, settled); setErr != nil {
 			return setErr
 		}
 	}
-	h.signalSettlement(ctx, run.DurableKey, state)
+	h.signalSettlement(settleCtx, run.DurableKey, state)
 	return execErr
 }
 
@@ -361,14 +412,81 @@ func decodeChildClock(raw []byte) (childClockRecord, bool) {
 	return record, true
 }
 
-func (h *Handler) runJournaled(ctx stdcontext.Context, inv durable.Invocation, run *HandlerRun, task string) (Result, error) {
+type childExecRecord struct {
+	Result    Result `json:"result"`
+	ErrorKind string `json:"error_kind,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
+	ErrorText string `json:"error_text,omitempty"`
+}
+
+func encodeChildExecRecord(res *Result, runErr error) childExecRecord {
+	rec := childExecRecord{}
+	if res != nil {
+		rec.Result = *res
+	}
+	if runErr == nil {
+		return rec
+	}
+	switch {
+	case errors.Is(runErr, errGenerationSuperseded):
+		rec.ErrorKind = "superseded"
+	case errors.Is(runErr, stdcontext.DeadlineExceeded):
+		rec.ErrorKind = "deadline"
+	case errors.Is(runErr, stdcontext.Canceled):
+		rec.ErrorKind = "canceled"
+	case errors.Is(runErr, ErrNonResumable):
+		rec.ErrorKind = "non_resumable"
+	default:
+		var coded *fault.Error[ErrorCode]
+		if errors.As(runErr, &coded) {
+			rec.ErrorKind = "coded"
+			rec.ErrorCode = string(coded.Code)
+			rec.ErrorText = coded.Detail
+			if rec.ErrorText == "" {
+				rec.ErrorText = runErr.Error()
+			}
+			return rec
+		}
+		rec.ErrorKind = "error"
+		rec.ErrorText = runErr.Error()
+	}
+	return rec
+}
+
+func decodeChildExecError(rec *childExecRecord) error {
+	if rec == nil || rec.ErrorKind == "" {
+		return nil
+	}
+	switch rec.ErrorKind {
+	case "superseded":
+		return errGenerationSuperseded
+	case "deadline":
+		return stdcontext.DeadlineExceeded
+	case "canceled":
+		return stdcontext.Canceled
+	case "non_resumable":
+		return ErrNonResumable
+	case "coded":
+		return fault.New(ErrorCode(rec.ErrorCode), rec.ErrorText)
+	default:
+		return errors.New(rec.ErrorText)
+	}
+}
+
+func (h *Handler) runJournaled(ctx stdcontext.Context, inv durable.Invocation, run *HandlerRun, generation int, task string) (Result, error) {
 	if run == nil {
 		return Result{}, Errorf(ErrorCodeInvalidArgument, "child run must not be nil")
 	}
 	sessionID := strings.TrimSpace(run.SessionID)
 	deadline := run.Deadline
 	cancelSignal := cancelSignalName(run)
-	req := RunRequest{ChildID: strings.TrimSpace(run.ID), SessionID: sessionID, Deadline: deadline, Task: task}
+	req := &RunRequest{
+		ChildID:    strings.TrimSpace(run.ID),
+		SessionID:  sessionID,
+		Generation: generation,
+		Deadline:   deadline,
+		Task:       task,
+	}
 	if inv == nil {
 		return h.exec.RunSession(ctx, req)
 	}
@@ -416,13 +534,15 @@ func (h *Handler) runJournaled(ctx stdcontext.Context, inv durable.Invocation, r
 	key := "child-exec/" + sessionID
 	raw, err := inv.RunAction(execCtx, key, func(actionCtx stdcontext.Context) ([]byte, error) {
 		res, runErr := h.exec.RunSession(actionCtx, req)
-		if runErr != nil {
-			return nil, runErr
+		if durable.Preempted(actionCtx) {
+			if runErr != nil {
+				return nil, runErr
+			}
+			if res.Status != "completed" {
+				return nil, stdcontext.Cause(actionCtx)
+			}
 		}
-		if res.Status != "completed" && durable.Preempted(actionCtx) {
-			return nil, stdcontext.Cause(actionCtx)
-		}
-		encoded, encErr := json.Marshal(res)
+		encoded, encErr := json.Marshal(encodeChildExecRecord(&res, runErr))
 		if encErr != nil {
 			return nil, encErr
 		}
@@ -431,31 +551,21 @@ func (h *Handler) runJournaled(ctx stdcontext.Context, inv durable.Invocation, r
 	if err != nil {
 		return Result{}, err
 	}
-	var result Result
-	if err := json.Unmarshal(raw, &result); err != nil {
+	var rec childExecRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
 		return Result{}, err
 	}
+	if recErr := decodeChildExecError(&rec); recErr != nil {
+		return rec.Result, recErr
+	}
+	result := rec.Result
 	if payload, timedOut, ok := inv.Wait(ctx, cancelSignal, 0); ok && !timedOut && len(payload) > 0 {
-		return Result{}, stdcontext.Canceled
+		return Result{TokensUsed: result.TokensUsed, CostMicros: result.CostMicros}, stdcontext.Canceled
 	}
 	if _, err := inv.RunAction(ctx, "child-settle/"+sessionID, func(stdcontext.Context) ([]byte, error) {
 		return []byte(result.Status), nil
 	}); err != nil {
-		return Result{}, err
+		return Result{TokensUsed: result.TokensUsed, CostMicros: result.CostMicros}, err
 	}
 	return result, nil
-}
-
-func (h *Handler) chargeLedger(ctx stdcontext.Context, reservationID string, tokens, cost int64) error {
-	if h.ledger == nil || reservationID == "" {
-		return nil
-	}
-	return h.ledger.Charge(ctx, reservationID, tokens, cost)
-}
-
-func (h *Handler) releaseLedger(ctx stdcontext.Context, reservationID string) {
-	if h.ledger == nil || reservationID == "" {
-		return
-	}
-	_ = h.ledger.Release(ctx, reservationID)
 }

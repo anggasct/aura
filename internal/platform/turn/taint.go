@@ -26,6 +26,7 @@ const (
 	TaintSourceOrigin         TaintSource = "origin"
 	TaintSourceClientHistory  TaintSource = "client_history"
 	TaintSourceWorkflowInput  TaintSource = "workflow_input"
+	TaintSourceParentChild    TaintSource = "parent_child"
 	TaintSourceScheduleOrigin TaintSource = "schedule_origin"
 	TaintSourceWebOnly        TaintSource = "web_only"
 	TaintSourceKnowledgeScope TaintSource = "knowledge_scope"
@@ -68,6 +69,8 @@ func (m TaintMark) label() string {
 		return "HTTP client history"
 	case TaintSourceWorkflowInput:
 		return "a workflow step"
+	case TaintSourceParentChild:
+		return "parent conversation"
 	case TaintSourceScheduleOrigin:
 		return "a schedule created in a conversation with untrusted content"
 	case TaintSourceWebOnly:
@@ -138,6 +141,7 @@ func IsValidTaintSource(source TaintSource) bool {
 	case TaintSourceOrigin,
 		TaintSourceClientHistory,
 		TaintSourceWorkflowInput,
+		TaintSourceParentChild,
 		TaintSourceScheduleOrigin,
 		TaintSourceWebOnly,
 		TaintSourceKnowledgeScope,
@@ -162,6 +166,7 @@ func IsRequestTaintSource(source TaintSource) bool {
 	case TaintSourceOrigin,
 		TaintSourceClientHistory,
 		TaintSourceWorkflowInput,
+		TaintSourceParentChild,
 		TaintSourceScheduleOrigin,
 		TaintSourceWebOnly,
 		TaintSourceKnowledgeScope,
@@ -223,6 +228,9 @@ func (r *TurnRequest) AdmissionTaint() (TaintMark, bool) {
 	case r.UntrustedContext != nil:
 		return TaintMark{Source: TaintSourceClientHistory}, true
 	case r.InputTainted:
+		if r.Origin == OriginChild {
+			return TaintMark{Source: TaintSourceParentChild}, true
+		}
 		return TaintMark{Source: TaintSourceWorkflowInput}, true
 	case r.JobTaint != "":
 		return TaintMark{Source: TaintSourceScheduleOrigin, Detail: boundedDetail(r.JobID)}, true

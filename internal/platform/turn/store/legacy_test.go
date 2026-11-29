@@ -153,6 +153,7 @@ func TestLegacySessionsAreMarkedOnce(t *testing.T) {
 
 func TestLegacyDerivationFailsClosedOnAllUntrustedSources(t *testing.T) {
 	httpAcc, _ := turn.AcceptedPayload(string(turn.OriginHTTP), principal.OwnerID, "main", nil)
+	childAcc, _ := turn.AcceptedPayload(string(turn.OriginChild), principal.OwnerID, "main", nil)
 	webhookAcc, _ := turn.AcceptedPayload("webhook:github-1", principal.OwnerID, "main", nil)
 	unknownOriginAcc, _ := turn.AcceptedPayload("custom:weird", principal.OwnerID, "main", nil)
 	otherPrincipalAcc, _ := turn.AcceptedPayload("telegram:bot", "telegram:999", "main", nil)
@@ -165,6 +166,11 @@ func TestLegacyDerivationFailsClosedOnAllUntrustedSources(t *testing.T) {
 		{
 			name:      "http origin taints",
 			event:     turn.Event{Sequence: 1, Author: principal.OwnerID, Kind: turn.EventKindTurnAccepted, Payload: httpAcc},
+			wantTaint: true,
+		},
+		{
+			name:      "legacy child origin taints",
+			event:     turn.Event{Sequence: 1, Author: principal.OwnerID, Kind: turn.EventKindTurnAccepted, Payload: childAcc},
 			wantTaint: true,
 		},
 		{

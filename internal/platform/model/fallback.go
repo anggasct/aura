@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"maps"
 	"strings"
 	"time"
 
@@ -124,6 +125,21 @@ func (f *FallbackAdapter) recordCost(ctx context.Context, budget *InvocationBudg
 		return nil
 	}
 	return budget.RecordCostMicros(ctx, cost)
+}
+
+func stampCandidateResponse(resp *adkmodel.LLMResponse, candidate, modelName string) *adkmodel.LLMResponse {
+	if resp == nil {
+		return nil
+	}
+	cloned := *resp
+	meta := make(map[string]any, len(resp.CustomMetadata)+1)
+	maps.Copy(meta, resp.CustomMetadata)
+	meta["model_definition_id"] = candidate
+	cloned.CustomMetadata = meta
+	if cloned.ModelVersion == "" && modelName != "" {
+		cloned.ModelVersion = modelName
+	}
+	return &cloned
 }
 
 func (f *FallbackAdapter) Name() string {
@@ -344,7 +360,7 @@ func (f *FallbackAdapter) GenerateContent(ctx context.Context, req *adkmodel.LLM
 					yield(nil, err)
 					return
 				}
-				yield(response, nil)
+				yield(stampCandidateResponse(response, candidate, def.Model), nil)
 				return
 			}
 
@@ -359,10 +375,11 @@ func (f *FallbackAdapter) GenerateContent(ctx context.Context, req *adkmodel.LLM
 					break
 				}
 				boundaryCrossed = true
-				if resp != nil {
-					streamFinal = resp
+				stamped := stampCandidateResponse(resp, candidate, def.Model)
+				if stamped != nil {
+					streamFinal = stamped
 				}
-				if !yield(resp, nil) {
+				if !yield(stamped, nil) {
 					aborted = true
 					break
 				}
