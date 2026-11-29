@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -65,6 +66,17 @@ func number(args []string, index int) int {
 
 func errnoOf(errno syscall.Errno) int {
 	return int(errno)
+}
+
+func unixReply(mode string, err error) reply {
+	if err == nil {
+		return reply{Mode: mode}
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return reply{Mode: mode, Errno: int(errno), Note: errno.Error()}
+	}
+	return reply{Mode: mode, Errno: -1, Note: err.Error()}
 }
 
 func handle(mode string, args []string) reply {
@@ -129,6 +141,46 @@ func handle(mode string, args []string) reply {
 		path := filepath.Join(os.TempDir(), "probe-scratch")
 		err := os.WriteFile(path, []byte("x"), 0o600)
 		return reply{Mode: mode, Note: fmt.Sprint(err), Errno: boolToInt(err == nil)}
+	case "mkdir":
+		if len(args) < 1 {
+			return reply{Mode: mode, Errno: -1, Note: "missing path"}
+		}
+		return unixReply(mode, unix.Mkdirat(unix.AT_FDCWD, args[0], 0o700))
+	case "rmdir":
+		if len(args) < 1 {
+			return reply{Mode: mode, Errno: -1, Note: "missing path"}
+		}
+		return unixReply(mode, unix.Unlinkat(unix.AT_FDCWD, args[0], unix.AT_REMOVEDIR))
+	case "unlink":
+		if len(args) < 1 {
+			return reply{Mode: mode, Errno: -1, Note: "missing path"}
+		}
+		return unixReply(mode, unix.Unlinkat(unix.AT_FDCWD, args[0], 0))
+	case "rename":
+		if len(args) < 2 {
+			return reply{Mode: mode, Errno: -1, Note: "missing paths"}
+		}
+		return unixReply(mode, unix.Renameat(unix.AT_FDCWD, args[0], unix.AT_FDCWD, args[1]))
+	case "rename-exchange":
+		if len(args) < 2 {
+			return reply{Mode: mode, Errno: -1, Note: "missing paths"}
+		}
+		return unixReply(mode, unix.Renameat2(unix.AT_FDCWD, args[0], unix.AT_FDCWD, args[1], unix.RENAME_EXCHANGE))
+	case "rename-whiteout":
+		if len(args) < 2 {
+			return reply{Mode: mode, Errno: -1, Note: "missing paths"}
+		}
+		return unixReply(mode, unix.Renameat2(unix.AT_FDCWD, args[0], unix.AT_FDCWD, args[1], unix.RENAME_WHITEOUT))
+	case "symlink":
+		if len(args) < 2 {
+			return reply{Mode: mode, Errno: -1, Note: "missing paths"}
+		}
+		return unixReply(mode, unix.Symlinkat(args[0], unix.AT_FDCWD, args[1]))
+	case "link":
+		if len(args) < 2 {
+			return reply{Mode: mode, Errno: -1, Note: "missing paths"}
+		}
+		return unixReply(mode, unix.Linkat(unix.AT_FDCWD, args[0], unix.AT_FDCWD, args[1], 0))
 	case "stderr":
 		_, _ = os.Stderr.Write(make([]byte, number(args, 0)))
 		return reply{Mode: mode}

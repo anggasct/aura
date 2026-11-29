@@ -25,6 +25,7 @@ const (
 	seccompMaxJump        = math.MaxUint8
 	seccompNamespaceFlags = unix.CLONE_NEWNS | unix.CLONE_NEWCGROUP | unix.CLONE_NEWUTS | unix.CLONE_NEWIPC |
 		unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWNET | unix.CLONE_NEWTIME
+	seccompRenameAllowedFlags = unix.RENAME_NOREPLACE | unix.RENAME_EXCHANGE
 )
 
 type seccompCheckKind int
@@ -102,6 +103,9 @@ func baseSyscalls() []int {
 		unix.SYS_CLOCK_GETTIME, unix.SYS_CLOCK_GETRES, unix.SYS_CLOCK_NANOSLEEP, unix.SYS_NANOSLEEP,
 		unix.SYS_SCHED_YIELD, unix.SYS_SCHED_GETAFFINITY, unix.SYS_UNAME, unix.SYS_SYSINFO,
 		unix.SYS_GETRANDOM, unix.SYS_EXECVE, unix.SYS_STATFS, unix.SYS_FSTATFS,
+		unix.SYS_MKDIR, unix.SYS_MKDIRAT, unix.SYS_RMDIR,
+		unix.SYS_UNLINK, unix.SYS_UNLINKAT,
+		unix.SYS_RENAME, unix.SYS_RENAMEAT,
 	}
 }
 
@@ -109,6 +113,7 @@ func sharedRules() []seccompRule {
 	return []seccompRule{
 		allowWhen(unix.SYS_PRLIMIT64, argEquals(0, 0)),
 		allowWhen(unix.SYS_FCNTL, argNotIn(1, unix.F_SETOWN, unix.F_SETOWN_EX, unix.F_SETSIG)),
+		allowWhen(unix.SYS_RENAMEAT2, maskClear(4, ^uint32(seccompRenameAllowedFlags))),
 		failWith(unix.SYS_CLONE3, syscall.ENOSYS),
 	}
 }
@@ -126,10 +131,8 @@ func interpreterAdditions() []int {
 		unix.SYS_CAPGET, unix.SYS_EPOLL_PWAIT, unix.SYS_EVENTFD2, unix.SYS_GETSOCKNAME, unix.SYS_GETPEERNAME, unix.SYS_GETSOCKOPT,
 		unix.SYS_SCHED_GETSCHEDULER, unix.SYS_SCHED_GETPARAM,
 		unix.SYS_SENDTO, unix.SYS_RECVFROM,
-		unix.SYS_MKDIR, unix.SYS_RMDIR, unix.SYS_UNLINK, unix.SYS_UNLINKAT,
-		unix.SYS_RENAME, unix.SYS_RENAMEAT, unix.SYS_RENAMEAT2,
 		unix.SYS_FSYNC, unix.SYS_SENDFILE, unix.SYS_TGKILL,
-		unix.SYS_MKDIRAT, unix.SYS_FLOCK, unix.SYS_FALLOCATE, unix.SYS_COPY_FILE_RANGE, unix.SYS_WAITID, unix.SYS_RESTART_SYSCALL,
+		unix.SYS_FLOCK, unix.SYS_FALLOCATE, unix.SYS_COPY_FILE_RANGE, unix.SYS_WAITID, unix.SYS_RESTART_SYSCALL,
 	}
 }
 
@@ -258,10 +261,14 @@ func checkedBlock(rule *seccompRule) ([]unix.SockFilter, error) {
 }
 
 func (c seccompCheck) length() int {
-	if c.kind == checkArgNotIn {
+	switch c.kind {
+	case checkArgNotIn:
 		return 1 + len(c.values)
+	case checkMaskClear:
+		return 4
+	default:
+		return 2
 	}
-	return 2
 }
 
 func (c seccompCheck) instructions(base, killAt int) []unix.SockFilter {
@@ -279,7 +286,13 @@ func (c seccompCheck) instructions(base, killAt int) []unix.SockFilter {
 		}
 		return out
 	case checkMaskClear:
-		return []unix.SockFilter{load, bpfJump(jset, c.values[0], toKill(1), 0)}
+		loadHi := bpfStmt(unix.BPF_LD|unix.BPF_W|unix.BPF_ABS, uint32(seccompOffsetArgs+seccompArgStride*c.arg+4))
+		return []unix.SockFilter{
+			loadHi,
+			bpfJump(jeq, 0, 0, toKill(1)),
+			load,
+			bpfJump(jset, c.values[0], toKill(3), 0),
+		}
 	case checkMaskSet:
 		return []unix.SockFilter{load, bpfJump(jset, c.values[0], 0, toKill(1))}
 	default:

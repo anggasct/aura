@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -282,13 +283,13 @@ func TestIntegrationFDNoLeak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	const target = 9
 	if err := syscall.Dup3(fd, target, 0); err != nil {
 		t.Fatalf("dup3: %v", err)
 	}
-	syscall.Close(fd)
-	defer syscall.Close(target)
+	_ = syscall.Close(fd)
+	defer func() { _ = syscall.Close(target) }()
 	spec := baseSpec(t)
 	result, err := Run(context.Background(), &spec, "sh", "-c", fmt.Sprintf("cat <&%d", target))
 	if err != nil {
@@ -363,13 +364,13 @@ func TestIntegrationCancelNoLeak(t *testing.T) {
 	if got := countAuraCgroups(t); got > cgroupBefore {
 		t.Errorf("cgroup leak: before=%d after=%d", cgroupBefore, got)
 	}
-	if orphans := countSleepOrphans(); orphans != 0 {
+	if orphans := countSleepOrphans(t.Context()); orphans != 0 {
 		t.Errorf("orphan sleep processes: %d", orphans)
 	}
 }
 
-func countSleepOrphans() int {
-	out, err := exec.Command("pgrep", "-c", "-f", "sleep 300").Output()
+func countSleepOrphans(ctx context.Context) int {
+	out, err := exec.CommandContext(ctx, "pgrep", "-c", "-f", "sleep 300").Output()
 	if err != nil {
 		return 0
 	}
@@ -378,4 +379,262 @@ func countSleepOrphans() int {
 		return 0
 	}
 	return n
+}
+
+func runBaseProbeReply(t *testing.T, spec *Spec, args ...string) probeReply {
+	t.Helper()
+	result, err := Run(t.Context(), spec, probeBinary(t), args...)
+	if err != nil {
+		t.Fatalf("Run probe %v: %v", args, err)
+	}
+	if result.Signal != 0 || result.ExitCode != 0 {
+		t.Fatalf("probe %v exited with code=%d signal=%d output=%q", args, result.ExitCode, result.Signal, result.Output)
+	}
+	var out probeReply
+	if err := json.Unmarshal([]byte(result.Output), &out); err != nil {
+		t.Fatalf("decode probe reply %q: %v", result.Output, err)
+	}
+	return out
+}
+
+func requireFileContent(t *testing.T, path, want string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	if string(data) != want {
+		t.Fatalf("content of %s = %q, want %q", path, string(data), want)
+	}
+}
+
+func requireNotExist(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected %s not to exist: %v", path, err)
+	}
+}
+
+func requireLandlockDeniedErrno(t *testing.T, label string, errno int) {
+	t.Helper()
+	got := syscall.Errno(errno)
+	if got != syscall.EACCES && got != syscall.EXDEV {
+		t.Fatalf("%s: errno = %v (%d), want EACCES or EXDEV", label, got, errno)
+	}
+}
+
+func TestIntegrationBaseFileSyscallsSucceedInWorkspace(t *testing.T) {
+	spec := baseSpec(t)
+	spec.ReadOnlyPaths = []string{probeBinary(t)}
+	dir := spec.WorkingDir
+
+	createCmd := "mkdir sub && mkdir -p deep/nested && printf a > deep/nested/a.txt && printf c > deep/nested/c.txt && printf one > exch1.txt && printf two > exch2.txt"
+	result, err := Run(t.Context(), &spec, "sh", "-c", createCmd)
+	if err != nil {
+		t.Fatalf("create in workspace: %v", err)
+	}
+	if result.ExitCode != 0 || result.Signal != 0 {
+		t.Fatalf("create in workspace: exit=%d signal=%d out=%q", result.ExitCode, result.Signal, result.Output)
+	}
+
+	moveCmd := "mv deep/nested/a.txt deep/nested/b.txt && mv -f deep/nested/b.txt deep/nested/c.txt"
+	result, err = Run(t.Context(), &spec, "sh", "-c", moveCmd)
+	if err != nil {
+		t.Fatalf("same-dir mv: %v", err)
+	}
+	if result.ExitCode != 0 || result.Signal != 0 {
+		t.Fatalf("same-dir mv: exit=%d signal=%d out=%q", result.ExitCode, result.Signal, result.Output)
+	}
+	requireNotExist(t, filepath.Join(dir, "deep", "nested", "a.txt"))
+	requireNotExist(t, filepath.Join(dir, "deep", "nested", "b.txt"))
+	requireFileContent(t, filepath.Join(dir, "deep", "nested", "c.txt"), "a")
+
+	exchReply := runBaseProbeReply(t, &spec, "rename-exchange", filepath.Join(dir, "exch1.txt"), filepath.Join(dir, "exch2.txt"))
+	if exchReply.Errno != 0 {
+		t.Fatalf("rename-exchange in workspace: %+v", exchReply)
+	}
+	requireFileContent(t, filepath.Join(dir, "exch1.txt"), "two")
+	requireFileContent(t, filepath.Join(dir, "exch2.txt"), "one")
+
+	abi, err := landlockABI()
+	if err != nil {
+		t.Fatalf("landlockABI: %v", err)
+	}
+	crossSrc := filepath.Join(dir, "deep", "nested", "c.txt")
+	crossDst := filepath.Join(dir, "sub", "moved.txt")
+	crossReply := runBaseProbeReply(t, &spec, "rename", crossSrc, crossDst)
+	if abi >= 2 {
+		if crossReply.Errno != 0 {
+			t.Fatalf("cross-dir rename on ABI %d: %+v", abi, crossReply)
+		}
+		requireFileContent(t, crossDst, "a")
+		requireNotExist(t, crossSrc)
+	} else {
+		if syscall.Errno(crossReply.Errno) != syscall.EXDEV {
+			t.Fatalf("cross-dir rename on ABI %d = %+v, want EXDEV", abi, crossReply)
+		}
+		requireFileContent(t, crossSrc, "a")
+		requireNotExist(t, crossDst)
+	}
+
+	cleanupCmd := "rm sub/moved.txt && rmdir sub && rm -rf deep"
+	if abi < 2 {
+		cleanupCmd = "rm deep/nested/c.txt && rmdir sub && rm -rf deep"
+	}
+	result, err = Run(t.Context(), &spec, "sh", "-c", cleanupCmd)
+	if err != nil {
+		t.Fatalf("cleanup in workspace: %v", err)
+	}
+	if result.ExitCode != 0 || result.Signal != 0 {
+		t.Fatalf("cleanup in workspace: exit=%d signal=%d out=%q", result.ExitCode, result.Signal, result.Output)
+	}
+	requireNotExist(t, filepath.Join(dir, "sub"))
+	requireNotExist(t, filepath.Join(dir, "deep"))
+}
+
+func TestIntegrationBaseFileSyscallsDeniedOutsideWorkspace(t *testing.T) {
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "keep.txt")
+	outsideDir := filepath.Join(outside, "keepdir")
+	if err := os.WriteFile(outsideFile, []byte("outside-keep"), 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	if err := os.Mkdir(outsideDir, 0o700); err != nil {
+		t.Fatalf("mkdir outside dir: %v", err)
+	}
+
+	ro := t.TempDir()
+	roFile := filepath.Join(ro, "ro.txt")
+	roDir := filepath.Join(ro, "rodir")
+	if err := os.WriteFile(roFile, []byte("ro-keep"), 0o600); err != nil {
+		t.Fatalf("write ro file: %v", err)
+	}
+	if err := os.Mkdir(roDir, 0o700); err != nil {
+		t.Fatalf("mkdir ro dir: %v", err)
+	}
+
+	spec := baseSpec(t)
+	spec.ReadOnlyPaths = []string{ro, probeBinary(t)}
+	insideFile := filepath.Join(spec.WorkingDir, "inside.txt")
+	if err := os.WriteFile(insideFile, []byte("inside-keep"), 0o600); err != nil {
+		t.Fatalf("write inside file: %v", err)
+	}
+
+	deniedCommands := []struct {
+		name string
+		bin  string
+		args []string
+	}{
+		{"mkdir outside", "mkdir", []string{filepath.Join(outside, "denied")}},
+		{"mkdir ro", "mkdir", []string{filepath.Join(ro, "denied")}},
+		{"rm outside", "rm", []string{outsideFile}},
+		{"rm ro", "rm", []string{roFile}},
+		{"rmdir outside", "rmdir", []string{outsideDir}},
+		{"rmdir ro", "rmdir", []string{roDir}},
+		{"rmdir workspace root", "rmdir", []string{spec.WorkingDir}},
+	}
+	for _, tc := range deniedCommands {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := Run(t.Context(), &spec, tc.bin, tc.args...)
+			if err != nil {
+				t.Fatalf("Run %s: %v", tc.name, err)
+			}
+			if result.ExitCode == 0 || result.Signal != 0 {
+				t.Fatalf("%s: exit=%d signal=%d out=%q, want non-zero exit without signal", tc.name, result.ExitCode, result.Signal, result.Output)
+			}
+		})
+	}
+
+	requireNotExist(t, filepath.Join(outside, "denied"))
+	requireNotExist(t, filepath.Join(ro, "denied"))
+	requireFileContent(t, outsideFile, "outside-keep")
+	requireFileContent(t, roFile, "ro-keep")
+	if _, err := os.Stat(outsideDir); err != nil {
+		t.Fatalf("outsideDir removed: %v", err)
+	}
+	if _, err := os.Stat(roDir); err != nil {
+		t.Fatalf("roDir removed: %v", err)
+	}
+	if _, err := os.Stat(spec.WorkingDir); err != nil {
+		t.Fatalf("WorkingDir removed: %v", err)
+	}
+
+	forbiddenRenames := []struct {
+		name string
+		src  string
+		dst  string
+	}{
+		{"within outside", outsideFile, filepath.Join(outside, "moved.txt")},
+		{"within ro", roFile, filepath.Join(ro, "moved.txt")},
+		{"inside to outside", insideFile, filepath.Join(outside, "from-inside.txt")},
+		{"outside to inside", outsideFile, filepath.Join(spec.WorkingDir, "from-outside.txt")},
+		{"ro to inside", roFile, filepath.Join(spec.WorkingDir, "from-ro.txt")},
+	}
+	for _, tc := range forbiddenRenames {
+		t.Run("rename "+tc.name, func(t *testing.T) {
+			reply := runBaseProbeReply(t, &spec, "rename", tc.src, tc.dst)
+			requireLandlockDeniedErrno(t, tc.name, reply.Errno)
+			requireNotExist(t, tc.dst)
+		})
+	}
+	requireFileContent(t, insideFile, "inside-keep")
+	requireFileContent(t, outsideFile, "outside-keep")
+	requireFileContent(t, roFile, "ro-keep")
+
+	forbiddenExchanges := []struct {
+		name string
+		a    string
+		b    string
+	}{
+		{"inside and outside", insideFile, outsideFile},
+		{"inside and ro", insideFile, roFile},
+	}
+	for _, tc := range forbiddenExchanges {
+		t.Run("rename-exchange "+tc.name, func(t *testing.T) {
+			reply := runBaseProbeReply(t, &spec, "rename-exchange", tc.a, tc.b)
+			requireLandlockDeniedErrno(t, tc.name, reply.Errno)
+		})
+	}
+	requireFileContent(t, insideFile, "inside-keep")
+	requireFileContent(t, outsideFile, "outside-keep")
+	requireFileContent(t, roFile, "ro-keep")
+}
+
+func TestIntegrationBaseDeniedLinkAndWhiteoutSyscallsKillWithSIGSYS(t *testing.T) {
+	spec := baseSpec(t)
+	spec.ReadOnlyPaths = []string{probeBinary(t)}
+	target := filepath.Join(spec.WorkingDir, "target.txt")
+	if err := os.WriteFile(target, []byte("target"), 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		bin     string
+		args    []string
+		created string
+	}{
+		{"ln -s", "ln", []string{"-s", target, filepath.Join(spec.WorkingDir, "sym-ln")}, filepath.Join(spec.WorkingDir, "sym-ln")},
+		{"ln", "ln", []string{target, filepath.Join(spec.WorkingDir, "hard-ln")}, filepath.Join(spec.WorkingDir, "hard-ln")},
+		{"probe symlink", probeBinary(t), []string{"symlink", target, filepath.Join(spec.WorkingDir, "sym-probe")}, filepath.Join(spec.WorkingDir, "sym-probe")},
+		{"probe link", probeBinary(t), []string{"link", target, filepath.Join(spec.WorkingDir, "hard-probe")}, filepath.Join(spec.WorkingDir, "hard-probe")},
+		{"probe rename-whiteout", probeBinary(t), []string{"rename-whiteout", target, filepath.Join(spec.WorkingDir, "whiteout-probe")}, filepath.Join(spec.WorkingDir, "whiteout-probe")},
+		{"probe socket", probeBinary(t), []string{"socket"}, ""},
+		{"probe kill", probeBinary(t), []string{"kill", "1"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := Run(t.Context(), &spec, tc.bin, tc.args...)
+			if err != nil {
+				t.Fatalf("Run %s: %v", tc.name, err)
+			}
+			if result.Signal != int(syscall.SIGSYS) || result.ExitCode != -1 {
+				t.Fatalf("%s: exit=%d signal=%d out=%q, want exit=-1 signal=SIGSYS", tc.name, result.ExitCode, result.Signal, result.Output)
+			}
+			if tc.created != "" {
+				requireNotExist(t, tc.created)
+			}
+		})
+	}
+	requireFileContent(t, target, "target")
 }
