@@ -22,6 +22,7 @@ effects.approve exposure=host risk=trust_grant commit=transactional fresh=false 
 effects.list exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_effects_list
 effects.mark exposure=host risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=in:approval_token caps=- tool=-
 effects.prune exposure=owner risk=destructive commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+effects.reconcile exposure=host risk=change commit=external fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 effects.retry exposure=host risk=change commit=external fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=in:approval_token caps=- tool=-
 grants.list exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 grants.revoke exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-

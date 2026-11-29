@@ -1374,6 +1374,23 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 			return toolWiring{}, err
 		}
 	}
+	sweepJournal, err := effect.NewJournal(db, effect.Options{Turns: b.turns, Clock: b.clock})
+	if err != nil {
+		return toolWiring{}, err
+	}
+	sweeper, err := effect.NewSweeper(sweepJournal, effect.SweepOptions{
+		ActiveCheck: activeOperationIntents(db),
+		Logger:      b.logger,
+	})
+	if err != nil {
+		return toolWiring{}, err
+	}
+	if _, err := sweeper.SweepOnce(ctx); err != nil {
+		return toolWiring{}, err
+	}
+	if err := b.group.Add(server.Background("effect_started_sweep", sweeper.Run)); err != nil {
+		return toolWiring{}, err
+	}
 	commandRecorder, err := telemetry.NewCommandRecorder(b.pipeline.TracerProvider(), meters)
 	if err != nil {
 		return toolWiring{}, err
@@ -1792,6 +1809,50 @@ func operationConfirmer(cfg *appconfig.Config) (*operation.Confirmer, error) {
 	return operation.NewConfirmer(dataRoot)
 }
 
+func buildEffectReconcilers(db *sql.DB, journal *effect.Journal, clock durable.Clock) (*effect.ReconcilerRegistry, error) {
+	reg := effect.NewReconcilerRegistry()
+	opRec, err := operation.NewReconciler(db, operationCatalogs(), clock)
+	if err != nil {
+		return nil, err
+	}
+	if err := reg.Register("operation", "", nil, opRec); err != nil {
+		return nil, err
+	}
+	emailRec, err := email.NewSendToolReconciler(journal)
+	if err != nil {
+		return nil, err
+	}
+	if err := reg.Register("builtin-tools", email.SendToolName, nil, emailRec); err != nil {
+		return nil, err
+	}
+	return reg, nil
+}
+
+func activeOperationIntents(db *sql.DB) effect.ActiveIntentCheck {
+	return func(ctx context.Context, candidates []effect.Intent) (map[string]bool, error) {
+		var keys []string
+		for i := range candidates {
+			if candidates[i].Provider == "operation" && candidates[i].TurnID != "" {
+				keys = append(keys, candidates[i].TurnID)
+			}
+		}
+		if len(keys) == 0 {
+			return nil, nil
+		}
+		running, err := durablesqlite.RunningKeys(ctx, db, keys)
+		if err != nil {
+			return nil, err
+		}
+		active := make(map[string]bool)
+		for i := range candidates {
+			if candidates[i].Provider == "operation" && candidates[i].TurnID != "" && running[candidates[i].TurnID] {
+				active[candidates[i].ID] = true
+			}
+		}
+		return active, nil
+	}
+}
+
 func (b *build) buildOperations() error {
 	recorder, err := telemetry.NewOperationRecorder(b.meters())
 	if err != nil {
@@ -1805,9 +1866,15 @@ func (b *build) buildOperations() error {
 	if err != nil {
 		return err
 	}
+	reconcilers, err := buildEffectReconcilers(b.db, b.broker.Effects().Journal(), b.clock)
+	if err != nil {
+		return err
+	}
 	effectOperations, err := effectops.NewOperations(&effectops.OperationDeps{
-		Journal: b.broker.Effects().Journal(),
-		Clock:   b.clock,
+		Journal:     b.broker.Effects().Journal(),
+		Executor:    b.broker.Effects(),
+		Reconcilers: reconcilers,
+		Clock:       b.clock,
 	})
 	if err != nil {
 		return err

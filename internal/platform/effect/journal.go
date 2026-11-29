@@ -741,6 +741,20 @@ func (j *Journal) Get(ctx context.Context, id string) (*Intent, error) {
 	return intent, nil
 }
 
+func (j *Journal) GetByKey(ctx context.Context, provider, operation, idempotencyKey string) (*Intent, bool, error) {
+	if provider == "" || operation == "" || idempotencyKey == "" {
+		return nil, false, codedError(ErrorCodeInvalidArgument, "effect: provider, operation, and idempotency key must not be empty", nil)
+	}
+	intent, err := intentByKey(ctx, sqlite.Conn(ctx, j.db), provider, operation, idempotencyKey)
+	if errors.Is(err, errIntentNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return intent, true, nil
+}
+
 func (j *Journal) ListByState(ctx context.Context, state State, limit int) ([]Intent, error) {
 	if limit < 0 {
 		return nil, codedError(ErrorCodeInvalidArgument, "effect: limit must not be negative", nil)

@@ -6,7 +6,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - broadcast: Inspect and send proactive owner notifications: notify, reconcile (owner), status
 - children: Inspect and manage durable child agent runs: cancel?, list, show
 - cron: Manage scheduled recurring jobs: add^, confirm (owner), delete?, list, pause?, resume?, run-now?, runs
-- effects: Inspect and resolve durable external effects: approve (host), list, mark (host), prune (owner), retry (host)
+- effects: Inspect and resolve durable external effects: approve (host), list, mark (host), prune (owner), reconcile (host), retry (host)
 - grants: Inspect and revoke owner standing grants: list (owner), revoke (owner)
 - handoff: Inspect, reply to, and release handed-off sessions: list, release (owner), reply (owner)
 - interpreter: Manage pinned code interpreter runtimes: install (host), list, remove (host)

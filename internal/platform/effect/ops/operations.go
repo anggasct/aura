@@ -17,13 +17,17 @@ import (
 const maxApprovalLifetime = 24 * time.Hour
 
 type OperationDeps struct {
-	Journal *effect.Journal
-	Clock   durable.Clock
+	Journal     *effect.Journal
+	Executor    *effect.Executor
+	Reconcilers effect.ReconcilerResolver
+	Clock       durable.Clock
 }
 
 type Operations struct {
-	journal *effect.Journal
-	clock   durable.Clock
+	journal     *effect.Journal
+	executor    *effect.Executor
+	reconcilers effect.ReconcilerResolver
+	clock       durable.Clock
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -34,7 +38,12 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	if clock == nil {
 		clock = durable.RealClock()
 	}
-	return &Operations{journal: deps.Journal, clock: clock}, nil
+	return &Operations{
+		journal:     deps.Journal,
+		executor:    deps.Executor,
+		reconcilers: deps.Reconcilers,
+		clock:       clock,
+	}, nil
 }
 
 func (o *Operations) Bindings() []operation.Binding {
@@ -43,6 +52,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationList, Handle: o.list},
 		{ID: operationMark, Handle: o.mark},
 		{ID: operationPrune, Handle: o.prune},
+		{ID: operationReconcile, Handle: o.reconcile},
 		{ID: operationRetry, Handle: o.retry},
 	}
 }
@@ -265,5 +275,53 @@ func (o *Operations) retry(ctx context.Context, call *operation.Call) (operation
 		"id":       intent.ID,
 		"retry_of": intent.RetryOf,
 		"state":    string(intent.State),
+	})
+}
+
+func (o *Operations) reconcile(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := o.requireJournal(); err != nil {
+		return operation.Result{}, notPerformedFailure(err)
+	}
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, notPerformedFailure(err)
+	}
+	intent, err := o.journal.Get(ctx, in.ID)
+	if err != nil {
+		return operation.Result{}, notPerformedFailure(err)
+	}
+	if intent.State == effect.StateStarted {
+		claimed, err := o.journal.ClaimViaTakeover(ctx, in.ID)
+		if err != nil {
+			return operation.Result{}, notPerformedFailure(err)
+		}
+		intent, err = o.journal.Get(ctx, in.ID)
+		if err != nil {
+			return operation.Result{}, notPerformedFailure(err)
+		}
+		if !claimed && intent.State == effect.StateStarted {
+			return operation.Result{}, notPerformedFailure(fault.New(effect.ErrorCodeInProgress, "effect intent is held under a live lease"))
+		}
+	}
+	if intent.State != effect.StateUnknown {
+		return operation.Result{}, notPerformedFailure(fault.New(effect.ErrorCodeTransitionInvalid, "only unknown effect intents can be reconciled"))
+	}
+	if o.executor == nil || o.reconcilers == nil {
+		return operation.Result{}, notPerformedFailure(fault.New(effect.ErrorCodeReconciliationUnsupported, "no reconciler is registered for this effect intent"))
+	}
+	provider, reconciler, ok := o.reconcilers.Resolve(intent.Provider, intent.Operation)
+	if !ok {
+		return operation.Result{}, notPerformedFailure(fault.New(effect.ErrorCodeReconciliationUnsupported, "no reconciler is registered for this effect intent"))
+	}
+	updated, err := o.executor.Reconcile(ctx, intent.ID, provider, reconciler)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	return operation.JSONResult(map[string]any{
+		"id":       updated.ID,
+		"state":    string(updated.State),
+		"resolved": updated.State != effect.StateUnknown,
 	})
 }

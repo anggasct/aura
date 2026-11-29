@@ -105,6 +105,39 @@ func (r *Runtime) DeleteRuns(ctx context.Context, keys []string) (int, error) {
 	return int(deleted), nil
 }
 
+func RunningKeys(ctx context.Context, db *sql.DB, keys []string) (map[string]bool, error) {
+	running := make(map[string]bool, len(keys))
+	if len(keys) == 0 {
+		return running, nil
+	}
+	if db == nil {
+		return nil, invalidArgument("durable running keys requires a database")
+	}
+	encoded, err := json.Marshal(keys)
+	if err != nil {
+		return nil, fmt.Errorf("durable running keys: encode keys: %w", err)
+	}
+	rows, err := dbsqlite.Conn(ctx, db).QueryContext(ctx,
+		`SELECT key FROM durable_run WHERE state = 'running' AND key IN (SELECT value FROM json_each(?))`,
+		string(encoded),
+	)
+	if err != nil {
+		return nil, dbsqlite.Classify(fmt.Errorf("durable running keys: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, dbsqlite.Classify(fmt.Errorf("durable running keys: %w", err))
+		}
+		running[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, dbsqlite.Classify(fmt.Errorf("durable running keys: %w", err))
+	}
+	return running, nil
+}
+
 func (r *Runtime) RunStatesByKeys(ctx context.Context, handler string, keys []string) (map[string]string, error) {
 	states := make(map[string]string, len(keys))
 	if len(keys) == 0 {
