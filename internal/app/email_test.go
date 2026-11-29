@@ -515,9 +515,9 @@ func TestRecoverEmailEffects(t *testing.T) {
 			foreign := startedIntent(t, journal, "telegram")
 			cfg := appconfig.Default()
 			cfg.Channels.Email.Enabled = tc.enabled
-			retry, err := recoverEmailEffects(t.Context(), &cfg, db, slog.New(slog.DiscardHandler))
+			retry, err := recoverChannelEffects(t.Context(), &cfg, db, slog.New(slog.DiscardHandler))
 			if err != nil {
-				t.Fatalf("recoverEmailEffects: %v", err)
+				t.Fatalf("recoverChannelEffects: %v", err)
 			}
 			if retry.pending() != tc.wantRetrying {
 				t.Errorf("retry pending = %v, want %v", retry.pending(), tc.wantRetrying)
@@ -539,7 +539,7 @@ func TestRecoverEmailEffects_FailsClosedWhenTheJournalIsUnreadable(t *testing.T)
 	}
 	cfg := appconfig.Default()
 	cfg.Channels.Email.Enabled = true
-	if _, err := recoverEmailEffects(t.Context(), &cfg, db, slog.New(slog.DiscardHandler)); err == nil {
-		t.Fatal("recoverEmailEffects succeeded against an unreadable journal")
+	if _, err := recoverChannelEffects(t.Context(), &cfg, db, slog.New(slog.DiscardHandler)); err == nil {
+		t.Fatal("recoverChannelEffects succeeded against an unreadable journal")
 	}
 }

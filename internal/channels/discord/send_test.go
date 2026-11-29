@@ -586,7 +586,7 @@ func TestBroadcastSuppressesEmbeds(t *testing.T) {
 			if err != nil {
 				t.Fatalf("marshal: %v", err)
 			}
-			outcome, err := adapter.Invoke(t.Context(), &effect.Invocation{Provider: "discord", Operation: OpSendMessage, Request: request})
+			outcome, err := adapter.Invoke(t.Context(), &effect.Invocation{Provider: ProviderName, Operation: OpSendMessage, Request: request})
 			if err != nil || !outcome.Succeeded {
 				t.Fatalf("Invoke = %+v, %v", outcome, err)
 			}

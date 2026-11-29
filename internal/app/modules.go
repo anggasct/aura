@@ -1651,37 +1651,99 @@ func (h emailDeliveryHistory) SessionDeliveries(ctx context.Context, sessionID s
 	return bodies, nil
 }
 
-type emailRecoveryRetry struct {
-	deps   *email.RecoveryDeps
-	logger *slog.Logger
-	retry  email.RecoveryRetry
+type channelProviderRetry struct {
+	provider  string
+	at        time.Time
+	intentIDs []string
 }
 
-func (r emailRecoveryRetry) pending() bool { return r.retry.Pending() }
+type channelRecoveryRetry struct {
+	journal *effect.Journal
+	clock   durable.Clock
+	logger  *slog.Logger
+	retries []channelProviderRetry
+}
 
-func (r emailRecoveryRetry) run(ctx context.Context) {
-	if err := email.RecoverEffectsAt(ctx, r.deps, r.retry); err != nil && ctx.Err() == nil {
-		r.logger.ErrorContext(ctx, "email effect recovery retry failed", "component", "email", "error", err)
+func (r channelRecoveryRetry) pending() bool { return len(r.retries) > 0 }
+
+func (r channelRecoveryRetry) run(ctx context.Context) {
+	retries := slices.Clone(r.retries)
+	slices.SortFunc(retries, func(a, b channelProviderRetry) int {
+		return a.at.Compare(b.at)
+	})
+	for _, item := range retries {
+		wait := item.at.Sub(r.clock.Now()) + time.Nanosecond
+		if wait > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.clock.Timer(wait):
+			}
+		}
+		report, err := r.journal.RecoverIntents(ctx, item.intentIDs)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			r.logger.ErrorContext(ctx, "channel effect recovery retry failed", "component", item.provider, "error", err)
+			continue
+		}
+		r.logger.InfoContext(ctx, "channel effects recovered", "component", item.provider, "scanned", report.Scanned, "claimed", report.Claimed)
 	}
 }
 
-func recoverEmailEffects(ctx context.Context, cfg *appconfig.Config, db *sql.DB, logger *slog.Logger) (emailRecoveryRetry, error) {
-	if !cfg.Channels.Email.Enabled {
-		return emailRecoveryRetry{}, nil
+func enabledChannelEffectProviders(cfg *appconfig.Config) []string {
+	if cfg == nil {
+		return nil
+	}
+	var providers []string
+	if cfg.Channels.Email.Enabled {
+		providers = append(providers, email.ProviderName)
+	}
+	if cfg.Channels.Discord.Enabled {
+		providers = append(providers, discord.ProviderName)
+	}
+	if cfg.Channels.Telegram.Enabled {
+		providers = append(providers, telegram.ProviderName)
+	}
+	return providers
+}
+
+func recoverChannelEffects(ctx context.Context, cfg *appconfig.Config, db *sql.DB, logger *slog.Logger) (channelRecoveryRetry, error) {
+	return recoverChannelEffectsWithClock(ctx, cfg, db, durable.RealClock(), logger)
+}
+
+func recoverChannelEffectsWithClock(ctx context.Context, cfg *appconfig.Config, db *sql.DB, clock durable.Clock, logger *slog.Logger) (channelRecoveryRetry, error) {
+	providers := enabledChannelEffectProviders(cfg)
+	if len(providers) == 0 {
+		return channelRecoveryRetry{}, nil
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
-	executor, err := newChannelEffects(db, logger)
-	if err != nil {
-		return emailRecoveryRetry{}, err
+	if clock == nil {
+		clock = durable.RealClock()
 	}
-	deps := &email.RecoveryDeps{Journal: executor.Journal(), Logger: logger, Clock: durable.RealClock()}
-	retry, err := email.RecoverEffects(ctx, deps)
+	journal, err := effect.NewJournal(db, effect.Options{Logger: logger, Clock: clock, Turns: turnstore.NewTurnStore(db)})
 	if err != nil {
-		return emailRecoveryRetry{}, err
+		return channelRecoveryRetry{}, err
 	}
-	return emailRecoveryRetry{deps: deps, logger: logger, retry: retry}, nil
+	var retries []channelProviderRetry
+	for _, provider := range providers {
+		report, err := journal.RecoverProvider(ctx, provider)
+		if err != nil {
+			return channelRecoveryRetry{}, fmt.Errorf("recover %s effects: %w", provider, err)
+		}
+		logger.InfoContext(ctx, "channel effects recovered", "component", provider, "scanned", report.Scanned, "claimed", report.Claimed)
+		if len(report.Pending) > 0 {
+			retries = append(retries, channelProviderRetry{
+				provider:  provider,
+				at:        report.RetryAt,
+				intentIDs: report.Pending,
+			})
+		}
+	}
+	return channelRecoveryRetry{journal: journal, clock: clock, logger: logger, retries: retries}, nil
 }
 
 type apiKeyDirectory struct {

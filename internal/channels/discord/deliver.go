@@ -12,9 +12,12 @@ import (
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 )
 
-const coalescePollInterval = 50 * time.Millisecond
+const (
+	ProviderName = "discord"
 
-const maxTrackedDeliveries = 4096
+	coalescePollInterval = 50 * time.Millisecond
+	maxTrackedDeliveries = 4096
+)
 
 type editGate struct {
 	mu       sync.Mutex
@@ -300,7 +303,7 @@ func (a *Adapter) deleteStatus(ctx context.Context, req *runtimechannelhost.Deli
 	intent, err := a.effects.Execute(ctx, &effect.PrepareRequest{
 		SessionID:      req.ConversationID,
 		IdempotencyKey: deleteKey(req.EffectID, statusID),
-		Provider:       "discord",
+		Provider:       ProviderName,
 		Operation:      opDeleteMessage,
 		Classification: effect.ClassificationEffectful,
 		Request:        request,
@@ -333,7 +336,7 @@ func (a *Adapter) executePost(ctx context.Context, call deliveryCall, channelID 
 	intent, err := a.effects.Execute(ctx, &effect.PrepareRequest{
 		SessionID:      call.req.ConversationID,
 		IdempotencyKey: idempotencyKey(keyBase(call.req), channelID, label, text),
-		Provider:       "discord",
+		Provider:       ProviderName,
 		Operation:      OpSendMessage,
 		Classification: effect.ClassificationEffectful,
 		Request:        request,
@@ -353,7 +356,7 @@ func (a *Adapter) executeEdit(ctx context.Context, call deliveryCall, channelID,
 	intent, err := a.effects.Execute(ctx, &effect.PrepareRequest{
 		SessionID:      call.req.ConversationID,
 		IdempotencyKey: idempotencyKey(keyBase(call.req), channelID, "e"+strconv.Itoa(index), text),
-		Provider:       "discord",
+		Provider:       ProviderName,
 		Operation:      opEditMessage,
 		Classification: effect.ClassificationEffectful,
 		Request:        request,
