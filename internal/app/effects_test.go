@@ -56,6 +56,7 @@ func seedUnknownEffect(t *testing.T, dataRoot string) (configPath, intentID stri
 }
 
 func TestEffectsListApproveAndMark(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	cfg, id := seedUnknownEffect(t, dataRoot)
 	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("version: 1\nstorage:\n  path: %s\n", dataRoot)), 0o600); err != nil {
@@ -99,6 +100,7 @@ func TestEffectsListApproveAndMark(t *testing.T) {
 }
 
 func TestEffectsCommandRequiresExactApprovalInputs(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	cfg, id := seedUnknownEffect(t, dataRoot)
 	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("version: 1\nstorage:\n  path: %s\n", dataRoot)), 0o600); err != nil {
@@ -113,6 +115,7 @@ func TestEffectsCommandRequiresExactApprovalInputs(t *testing.T) {
 }
 
 func TestEffectsReconcileCommandIsWired(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	cfg, id := seedUnknownEffect(t, dataRoot)
 	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("version: 1\nstorage:\n  path: %s\n", dataRoot)), 0o600); err != nil {
@@ -125,6 +128,7 @@ func TestEffectsReconcileCommandIsWired(t *testing.T) {
 }
 
 func TestEffectsPruneUsesThirtyDayDefault(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	cfg, id := seedUnknownEffect(t, dataRoot)
 	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("version: 1\nstorage:\n  path: %s\n", dataRoot)), 0o600); err != nil {
@@ -155,6 +159,7 @@ func TestEffectsPruneUsesThirtyDayDefault(t *testing.T) {
 }
 
 func TestEffectsPruneRejectsInvalidCutoff(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	cfg, _ := seedUnknownEffect(t, dataRoot)
 	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("version: 1\nstorage:\n  path: %s\n", dataRoot)), 0o600); err != nil {

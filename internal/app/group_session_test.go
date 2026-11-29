@@ -14,6 +14,7 @@ import (
 )
 
 func TestPublicPrincipalsInOneChannelNeverRecallEachOther(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db := newMemoryTestDB(t)
 	sessions := turnstore.NewSessionService(db)

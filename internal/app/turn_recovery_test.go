@@ -70,6 +70,7 @@ func requireRecoveryWarnings(t *testing.T, logs *syncBuffer, want int) {
 }
 
 func TestTurnRecoveryPassRepeats(t *testing.T) {
+	t.Parallel()
 	t.Run("a failing recovery at the start is logged once and does not fail the start", func(t *testing.T) {
 		recovery, recoverer, logs := newTestTurnRecovery(errors.New("database is locked"))
 		if err := recovery.Start(t.Context()); err != nil {

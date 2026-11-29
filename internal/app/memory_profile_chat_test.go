@@ -29,6 +29,7 @@ func (r *chatRigE2E) factState(t *testing.T, id string) string {
 }
 
 func TestMemoryAndProfileChatCommandsOnlyInDirectChatsForTheOwner(t *testing.T) {
+	t.Parallel()
 	candidate := profiletest.CandidateFactID()
 	for _, channel := range []string{principal.ChannelTelegram, principal.ChannelDiscord} {
 		owner := chatSender{channel: channel, class: principal.ClassOwner, direct: true}
@@ -104,6 +105,7 @@ func TestMemoryAndProfileChatCommandsOnlyInDirectChatsForTheOwner(t *testing.T) 
 }
 
 func TestMemoryAndProfileChatCommandsAreAnsweredOnceWhenAMessageIsRedelivered(t *testing.T) {
+	t.Parallel()
 	candidate := profiletest.CandidateFactID()
 	cases := []struct {
 		name    string

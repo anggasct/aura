@@ -13,6 +13,7 @@ import (
 )
 
 func TestDurableTurnCancelActiveCancelsTheRunningTurnOnly(t *testing.T) {
+	t.Parallel()
 	plan, db := seedSuite(t, "cancel")
 	life := openLife(t, plan)
 	running, queued := &life.scenario.requests[0], &life.scenario.requests[1]
@@ -46,6 +47,7 @@ func TestDurableTurnCancelActiveCancelsTheRunningTurnOnly(t *testing.T) {
 }
 
 func TestDurableTurnFailsOnTransientSkillRender(t *testing.T) {
+	t.Parallel()
 	plan, db := seedSuite(t, "transient-skill")
 	life := openLife(t, plan)
 	pinned, follow := &life.scenario.requests[0], &life.scenario.requests[1]
@@ -72,6 +74,7 @@ func TestDurableTurnFailsOnTransientSkillRender(t *testing.T) {
 }
 
 func TestDurableTurnKnowledgeFailureKeepsTheTurn(t *testing.T) {
+	t.Parallel()
 	plan, db := seedSuite(t, "knowledge-failure")
 	life := openLife(t, plan)
 	req := &life.scenario.requests[0]
@@ -94,6 +97,7 @@ func TestDurableTurnKnowledgeFailureKeepsTheTurn(t *testing.T) {
 }
 
 func TestDurableTurnReplaysAfterItsHostLosesTheLease(t *testing.T) {
+	t.Parallel()
 	plan, db := seedSuite(t, "lost-lease")
 	life := openLife(t, plan)
 	req := &life.scenario.requests[0]

@@ -14,6 +14,7 @@ import (
 )
 
 func TestEnableExecutionBuildsTheRunnerAndVerifier(t *testing.T) {
+	t.Parallel()
 	defaults := codeexec.Default()
 	rig := newAvailableInterpreterRig(t)
 	mod, err := codeexec.New(t.Context(), &codeexec.ModuleDeps{
@@ -35,6 +36,7 @@ func TestEnableExecutionBuildsTheRunnerAndVerifier(t *testing.T) {
 }
 
 func TestEnableExecutionSweepsStaleRunDirectories(t *testing.T) {
+	t.Parallel()
 	rig := newAvailableInterpreterRig(t)
 	defaults := codeexec.Default()
 	stale := filepath.Join(rig.dataRoot, codeexec.RunsDirName, "run-stale", "output")
@@ -56,6 +58,7 @@ func TestEnableExecutionSweepsStaleRunDirectories(t *testing.T) {
 }
 
 func TestEnableExecutionRejectsAnInvalidLimit(t *testing.T) {
+	t.Parallel()
 	rig := newAvailableInterpreterRig(t)
 	invalid := codeexec.Default()
 	invalid.MaxProcesses = 0
@@ -75,6 +78,7 @@ func TestEnableExecutionRejectsAnInvalidLimit(t *testing.T) {
 }
 
 func TestHealthReasonForAFailedProbeMatchesTheVerifierReason(t *testing.T) {
+	t.Parallel()
 	if codeexec.ReasonProbeFailed != string(interpreter.ReasonProbeFailed) {
 		t.Fatalf("health reason %q differs from the verifier reason %q", codeexec.ReasonProbeFailed, interpreter.ReasonProbeFailed)
 	}

@@ -18,6 +18,7 @@ func telegramHandoffUnavailable() error {
 }
 
 func TestOwnerHandoffRouterOrdersAndFallsThrough(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("owner dm exploded")
 	cases := []struct {
 		name      string
@@ -115,6 +116,7 @@ func TestOwnerHandoffRouterOrdersAndFallsThrough(t *testing.T) {
 }
 
 func TestOwnerHandoffRouterStopsWhenTheTurnIsCancelled(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	log := &askLog{}
@@ -139,6 +141,7 @@ func (h heldRequesters) RequesterOf(sessionID string) (approval.Requester, bool)
 }
 
 func TestHTTPHandoffNotifierTargetsTheKeyAccount(t *testing.T) {
+	t.Parallel()
 	const session = "lobby/http/abcdefghijkl/token"
 	held := heldRequesters{session: {Principal: "http:abcdefghijkl", Class: principal.ClassPublic, Persona: "lobby"}}
 	t.Run("held session", func(t *testing.T) {

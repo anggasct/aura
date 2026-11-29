@@ -18,6 +18,7 @@ import (
 )
 
 func TestTaintedTrustGrantAsksOneWarningCard(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	registrations := registeredTools(t, rig)
 	checked := 0
@@ -56,6 +57,7 @@ func TestTaintedTrustGrantAsksOneWarningCard(t *testing.T) {
 }
 
 func TestSecondTaintedTrustGrantInATurnIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	model := &operationtest.ScriptedModel{}
 	sess := &surfaceSession{t: t, rig: rig, executor: operationSurfaceExecutor(t, rig, model), model: model, events: turnstore.NewEventStore(rig.DB)}
@@ -84,6 +86,7 @@ func TestSecondTaintedTrustGrantInATurnIsRefused(t *testing.T) {
 }
 
 func TestTaintedTrustGrantIsRefusedUnattended(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	registrations := registeredTools(t, rig)
 	for i := range registrations {
@@ -113,6 +116,7 @@ func TestTaintedTrustGrantIsRefusedUnattended(t *testing.T) {
 }
 
 func TestTaintedPluginOrMCPApprovalIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, opID := range []string{"plugin.approve", "mcp.trust.approve"} {
 		t.Run(opID, func(t *testing.T) {
 			rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
@@ -135,6 +139,7 @@ func TestTaintedPluginOrMCPApprovalIsRefused(t *testing.T) {
 }
 
 func TestTaintedCronAddCardShowsTheWholePrompt(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	promptText := "Check the daily deployment metrics and report any anomaly in exact detail"
 	input, err := json.Marshal(map[string]any{

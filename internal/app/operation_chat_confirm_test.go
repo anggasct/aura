@@ -52,6 +52,7 @@ func previewCode(t *testing.T, lines []string) (invocation, code string) {
 }
 
 func TestCronConfirmThroughChatNeedsTheCodeTheOwnerWasShown(t *testing.T) {
+	t.Parallel()
 	rig := newChatRigE2E(t)
 	owner := chatSender{channel: principal.ChannelTelegram, class: principal.ClassOwner, direct: true}
 	id := seedTaintedJob(t, rig)
@@ -98,6 +99,7 @@ func TestCronConfirmThroughChatNeedsTheCodeTheOwnerWasShown(t *testing.T) {
 }
 
 func TestCronConfirmThroughChatIsOwnerOnlyAndDirectOnly(t *testing.T) {
+	t.Parallel()
 	rig := newChatRigE2E(t)
 	id := seedTaintedJob(t, rig)
 	for _, channel := range []string{principal.ChannelTelegram, principal.ChannelDiscord} {

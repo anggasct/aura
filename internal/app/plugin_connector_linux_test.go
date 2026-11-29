@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -91,26 +92,42 @@ backend:
   request_timeout: 30s
 `
 
-func buildTestConnector(t *testing.T) string {
-	t.Helper()
-	out := filepath.Join(t.TempDir(), "connector")
-	goBinary, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatalf("find the go toolchain: %v", err)
-	}
-	build := exec.CommandContext(t.Context(), goBinary, "build", "-o", out, "github.com/anggasct/aura/internal/modules/plugin/connector/testdata/testconnector")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the test connector: %v\n%s", err, output)
-	}
-	return out
+var (
+	testConnectorOnce  sync.Once
+	testConnectorBytes []byte
+	testConnectorErr   error
+)
+
+func cachedTestConnectorBytes() ([]byte, error) {
+	testConnectorOnce.Do(func() {
+		goBinary, err := exec.LookPath("go")
+		if err != nil {
+			testConnectorErr = fmt.Errorf("find the go toolchain: %w", err)
+			return
+		}
+		tmpDir, err := os.MkdirTemp("", "aura-test-connector-*")
+		if err != nil {
+			testConnectorErr = fmt.Errorf("create connector build dir: %w", err)
+			return
+		}
+		defer func() { _ = os.RemoveAll(tmpDir) }()
+		out := filepath.Join(tmpDir, "connector")
+		build := exec.CommandContext(context.Background(), goBinary, "build", "-o", out, "github.com/anggasct/aura/internal/modules/plugin/connector/testdata/testconnector")
+		build.Env = append(os.Environ(), "CGO_ENABLED=0")
+		if output, err := build.CombinedOutput(); err != nil {
+			testConnectorErr = fmt.Errorf("build the test connector: %w\n%s", err, output)
+			return
+		}
+		testConnectorBytes, testConnectorErr = os.ReadFile(out)
+	})
+	return testConnectorBytes, testConnectorErr
 }
 
 func goTestConnector(t *testing.T) []byte {
 	t.Helper()
-	binary, err := os.ReadFile(buildTestConnector(t))
+	binary, err := cachedTestConnectorBytes()
 	if err != nil {
-		t.Fatalf("read the test connector: %v", err)
+		t.Fatalf("%v", err)
 	}
 	return binary
 }

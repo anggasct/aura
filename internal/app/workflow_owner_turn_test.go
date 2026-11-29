@@ -15,6 +15,7 @@ func taintedOwner() *workflow.Caller {
 }
 
 func TestTaintedOwnerTurnCannotCancelARunAndAnUntaintedOneCan(t *testing.T) {
+	t.Parallel()
 	controller, runs, _ := workflowToolFixture(t, "book_visit")
 	owner := caller(principal.ClassOwner, principal.OwnerID)
 	started, err := controller.Start(t.Context(), owner, "refund", "refund order 42")
@@ -34,6 +35,7 @@ func TestTaintedOwnerTurnCannotCancelARunAndAnUntaintedOneCan(t *testing.T) {
 }
 
 func TestTaintedOwnerTurnCannotSaveARoutineAndAnUntaintedOneCan(t *testing.T) {
+	t.Parallel()
 	controller, runs, db := workflowToolFixture(t, "book_visit")
 	runID := succeededGeneratedRun(t, controller, runs, db)
 	if _, err := controller.SaveRoutine(t.Context(), taintedOwner(), runID, "Weekly report"); !fault.HasCode(err, workflow.ErrorCodeNotPermitted) {
@@ -53,6 +55,7 @@ func TestTaintedOwnerTurnCannotSaveARoutineAndAnUntaintedOneCan(t *testing.T) {
 }
 
 func TestRunStartedByATaintedOwnerTurnIsStoredTainted(t *testing.T) {
+	t.Parallel()
 	controller, runs, _ := workflowToolFixture(t, "book_visit")
 	cases := map[string]struct {
 		caller *workflow.Caller

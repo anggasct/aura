@@ -16,6 +16,7 @@ import (
 )
 
 func TestDurableTurnFirstLife(t *testing.T) {
+	t.Parallel()
 	raw := os.Getenv(firstLifeEnv)
 	if raw == "" {
 		t.Skip("runs only as the first life of a killed-process suite")
@@ -37,6 +38,7 @@ func TestDurableTurnFirstLife(t *testing.T) {
 }
 
 func TestDurableTurnToolsSurviveAKilledProcess(t *testing.T) {
+	t.Parallel()
 	suite := startKilledSuite(t, "tools")
 	suite.child.waitKillPoint(t, "tool-b is entered", suite.ledger.exists(t, "tool-b.entered"))
 	if n := len(suite.ledger.records(t, modelCalls)); n != 2 {
@@ -54,6 +56,7 @@ func TestDurableTurnToolsSurviveAKilledProcess(t *testing.T) {
 }
 
 func TestDurableTurnApprovalSurvivesAKilledProcess(t *testing.T) {
+	t.Parallel()
 	suite := startKilledSuite(t, "approval")
 	suite.child.waitKillPoint(t, "tool-c is entered after its approval", suite.ledger.exists(t, "tool-c.entered"))
 	suite.ledger.requireCount(t, approvalCalls, 1)
@@ -102,6 +105,7 @@ func requireOneToolEffect(t *testing.T, db *sql.DB) {
 }
 
 func TestDurableTurnDoesNotRepeatAnEffectThatSucceededBeforeAKill(t *testing.T) {
+	t.Parallel()
 	suite := startKilledSuite(t, "effect-returned")
 	suite.child.waitKillPoint(t, "tool-e has succeeded", suite.ledger.exists(t, "tool-e-succeeded.entered"))
 	suite.ledger.requireCount(t, executions("tool-e"), 1)
@@ -135,6 +139,7 @@ func TestDurableTurnDoesNotRepeatAnEffectThatSucceededBeforeAKill(t *testing.T) 
 }
 
 func TestDurableTurnSkillActivatesOnceAcrossAKilledProcess(t *testing.T) {
+	t.Parallel()
 	suite := startKilledSuite(t, "skill")
 	suite.child.waitKillPoint(t, "tool-a is entered", suite.ledger.exists(t, "tool-a.entered"))
 
@@ -192,6 +197,7 @@ func retrievals(t *testing.T, events []turn.Event) []retrievedPayload {
 }
 
 func TestDurableTurnKnowledgeIsRetrievedOnceAcrossAKilledProcess(t *testing.T) {
+	t.Parallel()
 	suite := startKilledSuite(t, "knowledge")
 	suite.child.waitKillPoint(t, "tool-a is entered", suite.ledger.exists(t, "tool-a.entered"))
 
@@ -228,6 +234,7 @@ func TestDurableTurnKnowledgeIsRetrievedOnceAcrossAKilledProcess(t *testing.T) {
 }
 
 func TestDurableTurnKnowledgeReplayMakesNoEmbeddingCall(t *testing.T) {
+	t.Parallel()
 	suite := startKilledSuite(t, "embedding")
 	suite.child.waitKillPoint(t, "tool-a is entered", suite.ledger.exists(t, "tool-a.entered"))
 
@@ -252,6 +259,7 @@ func TestDurableTurnKnowledgeReplayMakesNoEmbeddingCall(t *testing.T) {
 }
 
 func TestDurableTurnQueuedBehindAKilledTurnRunsAfterIt(t *testing.T) {
+	t.Parallel()
 	suite := startKilledSuite(t, "queued")
 	suite.child.waitKillPoint(t, "turn-2 is queued behind turn-1", suite.ledger.exists(t, queuedMarker))
 
@@ -292,6 +300,7 @@ func TestDurableTurnQueuedBehindAKilledTurnRunsAfterIt(t *testing.T) {
 }
 
 func TestDurableTurnFailedToolIsNotRunAgainAfterAKilledProcess(t *testing.T) {
+	t.Parallel()
 	suite := startKilledSuite(t, "failed-tool")
 	suite.child.waitKillPoint(t, "tool-b is entered", suite.ledger.exists(t, "tool-b.entered"))
 

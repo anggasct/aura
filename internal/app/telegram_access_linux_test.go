@@ -33,6 +33,7 @@ func (telegramOriginAccess) StandingGrant(context.Context, string, string, strin
 }
 
 func TestTelegramTrustedEffectfulToolFailsClosedWithoutAnApprovalTarget(t *testing.T) {
+	t.Parallel()
 	both := enabledDiscordConfig()
 	telegramCfg := enabledTelegramConfig()
 	both.Owner = telegramCfg.Owner

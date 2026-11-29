@@ -26,6 +26,7 @@ func requireErasureReport(t *testing.T, got principal.ErasureReport, want map[st
 }
 
 func TestErasePrincipalDryRunCountsAndApplyDeletes(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	root := t.TempDir()
 	seedErasureFixture(t, db, root)
@@ -101,6 +102,7 @@ func TestErasePrincipalDryRunCountsAndApplyDeletes(t *testing.T) {
 }
 
 func TestErasePrincipalCanKeepGrantsAndRefusesTheOwner(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	seedErasureFixture(t, db, t.TempDir())
 	report, _, err := erasePrincipal(t.Context(), db, principal.ErasureScope{PrincipalID: "discord:601", Apply: true, KeepGrants: true}, "")
@@ -118,6 +120,7 @@ func TestErasePrincipalCanKeepGrantsAndRefusesTheOwner(t *testing.T) {
 }
 
 func TestErasePrincipalRemovesEmailEffectsAddressedToThePrincipal(t *testing.T) {
+	t.Parallel()
 	const (
 		alice        = "email:alice@example.com"
 		aliceSession = "lobby/email:desk/thread:aaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -175,6 +178,7 @@ func TestErasePrincipalRemovesEmailEffectsAddressedToThePrincipal(t *testing.T) 
 }
 
 func TestErasePrincipalIgnoresEmailEffectsForOtherChannels(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	seedPersonaSession(t, db, "main/email:desk/thread:cccccccccccccccccccccccccc", "local-owner", "main")
 	seedEmailEffect(t, db, "fresh-alice", "main/email:desk/thread:cccccccccccccccccccccccccc", "email", "send_message", `{"to":"alice@example.com"}`)
@@ -188,6 +192,7 @@ func TestErasePrincipalIgnoresEmailEffectsForOtherChannels(t *testing.T) {
 }
 
 func TestErasePrincipalSucceedsWhenAnOwnedEffectHasAnOperatorApproval(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	const session = "lobby/email:desk/thread:dddddddddddddddddddddddddd"
 	seedPersonaSession(t, db, session, "email:carol@example.com", "lobby")
@@ -205,6 +210,7 @@ func TestErasePrincipalSucceedsWhenAnOwnedEffectHasAnOperatorApproval(t *testing
 }
 
 func TestErasePrincipalDeletesTheTurnRunsOfItsSessions(t *testing.T) {
+	t.Parallel()
 	const (
 		dmSession      = "lobby/discord:owner/dm:601"
 		channelSession = "lobby/discord:owner/channel:333/principal:discord:601"
@@ -280,6 +286,7 @@ func TestErasePrincipalDeletesTheTurnRunsOfItsSessions(t *testing.T) {
 }
 
 func TestErasureCountsRunSessionsApart(t *testing.T) {
+	t.Parallel()
 	const (
 		chat = "lobby/discord:owner/dm:601"
 		run  = "wf-run-601"
@@ -343,6 +350,7 @@ func TestErasureCountsRunSessionsApart(t *testing.T) {
 }
 
 func TestErasureRefusesWhileARunItTouchesIsLive(t *testing.T) {
+	t.Parallel()
 	const (
 		principalID = "discord:601"
 		thread      = "lobby/discord:owner/thread:7001"
@@ -418,6 +426,7 @@ func TestErasureRefusesWhileARunItTouchesIsLive(t *testing.T) {
 }
 
 func TestErasureReconcilesStaleRunRows(t *testing.T) {
+	t.Parallel()
 	const principalID = "discord:601"
 	cases := []struct {
 		name    string
@@ -462,6 +471,7 @@ func TestErasureReconcilesStaleRunRows(t *testing.T) {
 }
 
 func TestErasureDeletesThePrincipalsWorkflowRuns(t *testing.T) {
+	t.Parallel()
 	const (
 		principalID  = "discord:601"
 		other        = "discord:602"
@@ -544,6 +554,7 @@ func TestErasureDeletesThePrincipalsWorkflowRuns(t *testing.T) {
 }
 
 func TestErasingTheOwnerOfAProposalsSessionSucceeds(t *testing.T) {
+	t.Parallel()
 	const (
 		principalID = "discord:111"
 		thread      = "lobby/discord:owner/thread:9001"
@@ -596,6 +607,7 @@ func TestErasingTheOwnerOfAProposalsSessionSucceeds(t *testing.T) {
 }
 
 func TestErasureWithoutSessionsKeepsOtherOrphanedTurnRuns(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	ctx := t.Context()
 	seedPersonaSession(t, db, "lobby/discord:owner/thread:7001", "discord:602", "lobby")

@@ -24,6 +24,7 @@ func processProbeOutput(t *testing.T, listen, probe string) (string, error) {
 }
 
 func TestStatusProbeFollowsTheRunningProcess(t *testing.T) {
+	t.Parallel()
 	var ready atomic.Int32
 	ready.Store(http.StatusOK)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +57,7 @@ func TestStatusProbeFollowsTheRunningProcess(t *testing.T) {
 }
 
 func TestStatusProbeRejectsAnUnknownProbe(t *testing.T) {
+	t.Parallel()
 	_, err := processProbeOutput(t, "127.0.0.1:1", "startup")
 	if code, ok := clikit.ExitCodeOf(err); !ok || code != exitCommand {
 		t.Fatalf("unknown probe = %v", err)

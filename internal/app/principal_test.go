@@ -10,6 +10,7 @@ import (
 )
 
 func TestWebhookTurnsAreTrustedClassWithUntrustedInput(t *testing.T) {
+	t.Parallel()
 	req := gatewaywebhook.TurnRequest("webhook:primary", "turn-1", webhookTestEvent())
 	if req.PrincipalID != "webhook:primary" || req.PrincipalClass != principal.ClassTrusted || req.Origin != turn.OriginWebhook {
 		t.Fatalf("webhook turn = %q/%q/%q, want webhook:primary/trusted/webhook", req.PrincipalID, req.PrincipalClass, req.Origin)
@@ -20,6 +21,7 @@ func TestWebhookTurnsAreTrustedClassWithUntrustedInput(t *testing.T) {
 }
 
 func TestCronSessionsAreOwnerKeyed(t *testing.T) {
+	t.Parallel()
 	db := discordTestDB(t)
 	sessions := turnstore.NewSessionService(db)
 	if err := ensureCronSession(t.Context(), sessions, "cron:job-1"); err != nil {

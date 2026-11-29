@@ -201,6 +201,7 @@ func (r *principalMatrixRig) runCall(class principal.Class, principalID, call st
 }
 
 func TestOtherPrincipalsKeepTheStricterRules(t *testing.T) {
+	t.Parallel()
 	var searchHits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		searchHits.Add(1)

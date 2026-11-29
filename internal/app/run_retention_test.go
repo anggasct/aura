@@ -301,6 +301,7 @@ func (p *failingOncePruner) PruneEnded(ctx context.Context, req sqlite.PruneRequ
 }
 
 func TestRunRetentionSweepPrunesEndedRuns(t *testing.T) {
+	t.Parallel()
 	for _, batch := range []int{sqlite.DefaultRetentionBatch, 2} {
 		t.Run("one sweep in batches of "+strconv.Itoa(batch), func(t *testing.T) {
 			db := cronTestDB(t)
@@ -403,6 +404,7 @@ func (o *failingOnceOrphans) delete(ctx context.Context) (int, error) {
 }
 
 func TestRunRetentionSweepDeletesOrphanedTurnRuns(t *testing.T) {
+	t.Parallel()
 	t.Run("one sweep deletes the orphans of every state", func(t *testing.T) {
 		db := cronTestDB(t)
 		kept := seedOrphanRuns(t, db)

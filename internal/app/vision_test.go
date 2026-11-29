@@ -50,6 +50,7 @@ func newTestBlobReader(store *fakeArtifactStore) *vision.BlobReader {
 }
 
 func TestVisionBlobReaderRoundTrip(t *testing.T) {
+	t.Parallel()
 	reader := newTestBlobReader(&fakeArtifactStore{blobs: map[string][]byte{"art-1": []byte("bytes")}})
 	data, err := reader.ReadBlob(context.Background(), "art-1", 1024)
 	if err != nil {
@@ -61,6 +62,7 @@ func TestVisionBlobReaderRoundTrip(t *testing.T) {
 }
 
 func TestVisionBlobReaderFailsClosed(t *testing.T) {
+	t.Parallel()
 	reader := newTestBlobReader(&fakeArtifactStore{blobs: map[string][]byte{"art-1": []byte("bytes")}})
 	for name, fn := range map[string]func() error{
 		"missing":       func() error { _, err := reader.ReadBlob(context.Background(), "nope", 1024); return err },
@@ -86,6 +88,7 @@ func TestVisionBlobReaderFailsClosed(t *testing.T) {
 }
 
 func TestVisionBlobReaderPreservesStoreCause(t *testing.T) {
+	t.Parallel()
 	sentinel := sql.ErrNoRows
 	reader := newTestBlobReader(&fakeArtifactStore{blobs: map[string][]byte{}})
 	_, err := reader.ReadBlob(context.Background(), "missing", 1024)
@@ -98,6 +101,7 @@ func TestVisionBlobReaderPreservesStoreCause(t *testing.T) {
 }
 
 func TestVisionWiringForConfig(t *testing.T) {
+	t.Parallel()
 	empty := &appconfig.Config{Vision: nil}
 	if wiring := visionWiringForConfig(empty, &sql.DB{}, t.TempDir()); wiring.Policy != nil || wiring.Blobs != nil {
 		t.Fatal("nil vision section must yield empty wiring")
@@ -119,6 +123,7 @@ func TestVisionWiringForConfig(t *testing.T) {
 }
 
 func TestNewVisionServiceDisabledYieldsNil(t *testing.T) {
+	t.Parallel()
 	if svc := newVisionService(nil, &sql.DB{}, t.TempDir()); svc != nil {
 		t.Fatal("nil config must yield nil service")
 	}
@@ -136,6 +141,7 @@ func TestNewVisionServiceDisabledYieldsNil(t *testing.T) {
 }
 
 func TestVisionStoreAdapterFailsClosed(t *testing.T) {
+	t.Parallel()
 	adapter := storage.NewVisionStore(nil)
 	if _, err := adapter.Put(t.Context(), bytes.NewReader([]byte("x")), nil); err == nil {
 		t.Fatal("nil inner Put must fail")
@@ -150,6 +156,7 @@ func TestVisionStoreAdapterFailsClosed(t *testing.T) {
 }
 
 func TestVisionRecorderObserverForwardsBuckets(t *testing.T) {
+	t.Parallel()
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })

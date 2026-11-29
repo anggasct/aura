@@ -205,6 +205,7 @@ func (r *untrustedInputRig) lastResponse() string {
 }
 
 func TestWebhookTurnNeverUsesAStandingGrant(t *testing.T) {
+	t.Parallel()
 	rig := newUntrustedInputRig(t, "write_file", "")
 	rig.grant("webhook:primary", "write_file")
 	rig.grant("discord:111", "write_file")
@@ -232,6 +233,7 @@ func TestWebhookTurnNeverUsesAStandingGrant(t *testing.T) {
 }
 
 func TestWebhookTurnSinkCallsAreRefusedWithoutAsking(t *testing.T) {
+	t.Parallel()
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)

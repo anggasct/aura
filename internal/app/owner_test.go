@@ -48,6 +48,7 @@ func applyOption(t *testing.T, opt runtimeadk.ExecutorOption) string {
 }
 
 func TestOwnerContextOptionNilOwner(t *testing.T) {
+	t.Parallel()
 	h := &captureHandler{level: slog.LevelDebug}
 	logger := newTestLogger(h)
 	opt := ownerContextOption(context.Background(), nil, logger)
@@ -61,6 +62,7 @@ func TestOwnerContextOptionNilOwner(t *testing.T) {
 }
 
 func TestOwnerContextOptionEmptyBlock(t *testing.T) {
+	t.Parallel()
 	h := &captureHandler{level: slog.LevelDebug}
 	logger := newTestLogger(h)
 	owner := &principal.Owner{}
@@ -75,6 +77,7 @@ func TestOwnerContextOptionEmptyBlock(t *testing.T) {
 }
 
 func TestOwnerContextOptionPopulatedOwner(t *testing.T) {
+	t.Parallel()
 	h := &captureHandler{level: slog.LevelDebug}
 	logger := newTestLogger(h)
 	owner := &principal.Owner{
@@ -113,6 +116,7 @@ func TestOwnerContextOptionPopulatedOwner(t *testing.T) {
 }
 
 func TestOwnerContextOptionOversizedBlock(t *testing.T) {
+	t.Parallel()
 	h := &captureHandler{level: slog.LevelDebug}
 	logger := newTestLogger(h)
 	big := strings.Repeat("x", ownerContextWarnBytes+100)
@@ -139,6 +143,7 @@ func TestOwnerContextOptionOversizedBlock(t *testing.T) {
 }
 
 func TestOwnerLanguageMustBeABCP47Tag(t *testing.T) {
+	t.Parallel()
 	writeCfg := func(t *testing.T, lang string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "config.yaml")

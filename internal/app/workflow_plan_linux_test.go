@@ -27,6 +27,7 @@ func toolPlanSpec(t *testing.T, toolID string, args any) *workflow.Spec {
 }
 
 func TestPlanRendersCallsExactlyOrNotAtAll(t *testing.T) {
+	t.Parallel()
 	const secret = "sk-canary-9f2a"
 	cases := []struct {
 		name string
@@ -56,6 +57,7 @@ func TestPlanRendersCallsExactlyOrNotAtAll(t *testing.T) {
 }
 
 func TestApproveRefusesAnUnshowablePlan(t *testing.T) {
+	t.Parallel()
 	const body = "looks good to me"
 	for _, via := range []string{"cli", "card"} {
 		t.Run(via, func(t *testing.T) {

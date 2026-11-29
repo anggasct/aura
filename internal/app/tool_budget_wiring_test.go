@@ -31,6 +31,7 @@ import (
 )
 
 func TestWorkflowAgentStepFailsOnExhaustion(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dsn := filepath.Join(dir, "aura.db")
 	sqlitetest.Seed(t, dsn, Schemas()...)
@@ -190,6 +191,7 @@ func TestWorkflowAgentStepFailsOnExhaustion(t *testing.T) {
 }
 
 func TestAllWiringSitesPassToolBudget(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dsn := filepath.Join(dir, "aura.db")
 	sqlitetest.Seed(t, dsn, Schemas()...)

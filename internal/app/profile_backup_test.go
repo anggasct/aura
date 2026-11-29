@@ -25,6 +25,7 @@ import (
 )
 
 func TestProfileBackupRestorePreservesLifecycle(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfgPath)
 	if err != nil {
@@ -214,6 +215,7 @@ func retrieveProfileValues(t *testing.T, service *profile.Service, query string,
 }
 
 func TestProfileFTSRebuild(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfgPath)
 	if err != nil {
@@ -268,6 +270,7 @@ func TestProfileFTSRebuild(t *testing.T) {
 }
 
 func TestProfilingProducerResolves(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfgPath)
 	if err != nil {
@@ -328,6 +331,7 @@ children:
 }
 
 func TestProfileModelCallerExtracts(t *testing.T) {
+	t.Parallel()
 	llm := &fakeContextLLM{texts: []string{`[{"category":"tool","key":"editor","value":"neovim","sources":[1]}]`}}
 	caller := profile.NewModelCaller(llm, profile.ModelProducer{Provider: "p", Model: "m"}, 2048)
 	var nilCtx context.Context
@@ -361,6 +365,7 @@ type profileTestScanner struct{}
 func (profileTestScanner) Contains(string) bool { return false }
 
 func TestNewProfileRuntimeWiresTelemetry(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfgPath)
 	if err != nil {

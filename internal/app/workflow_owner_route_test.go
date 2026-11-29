@@ -41,6 +41,7 @@ func workflowRunRequester() *approval.Requester {
 }
 
 func TestWorkflowOwnerRouteHoldsOnlyInFlightCalls(t *testing.T) {
+	t.Parallel()
 	log := &askLog{}
 	route, err := newWorkflowRoute([]approvalAdapter{&scriptedApprover{name: "telegram", accept: true, log: log}}, nil)
 	if err != nil || route == nil {
@@ -91,6 +92,7 @@ func TestWorkflowOwnerRouteHoldsOnlyInFlightCalls(t *testing.T) {
 }
 
 func TestWorkflowOwnerApproverStripsTheStandingOffer(t *testing.T) {
+	t.Parallel()
 	owners := &recordingOwnerApprover{accept: true}
 	approver := approval.NewWorkflowApprover(owners, time.Now)
 	prompt := workflowRunPrompt(time.Now().Add(time.Hour), time.Minute)
@@ -107,6 +109,7 @@ func TestWorkflowOwnerApproverStripsTheStandingOffer(t *testing.T) {
 }
 
 func TestWorkflowOwnerApproverLeavesTimeToRun(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 	const execution = 30 * time.Second
 	cases := []struct {
@@ -144,6 +147,7 @@ func TestWorkflowOwnerApproverLeavesTimeToRun(t *testing.T) {
 }
 
 func TestWorkflowOwnerApproverTurnsAnUnansweredCardIntoARefusal(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("owner dm exploded")
 	cases := []struct {
 		name    string

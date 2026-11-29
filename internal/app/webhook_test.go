@@ -228,6 +228,7 @@ func githubSuiteBody() []byte {
 }
 
 func TestDispatcherRoutesGitHubEventToCorrelation(t *testing.T) {
+	t.Parallel()
 	backend := &fakeTurnRuntime{events: acceptedTurnEvents}
 	_, disk := githubTestStore(t)
 	fake := durabletest.NewFake()
@@ -261,6 +262,7 @@ func TestDispatcherRoutesGitHubEventToCorrelation(t *testing.T) {
 }
 
 func TestDispatcherFallsBackToTurnsForNonGitHub(t *testing.T) {
+	t.Parallel()
 	backend := &fakeTurnRuntime{events: acceptedTurnEvents}
 	_, disk := githubTestStore(t)
 	adapter, err := github.NewAdapter(newWorkflowCorrelationStore(disk), durabletest.NewFake(), nil)
@@ -320,6 +322,7 @@ func envelopeWrappedGitHubEvent(t *testing.T, eventID, nonce string, payload []b
 }
 
 func TestDispatcherRoutesEnvelopeWrappedGitHubEventToCorrelation(t *testing.T) {
+	t.Parallel()
 	backend := &fakeTurnRuntime{events: acceptedTurnEvents}
 	_, disk := githubTestStore(t)
 	fake := durabletest.NewFake()

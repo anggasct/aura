@@ -168,6 +168,7 @@ func sessionTexts(t *testing.T, db *sql.DB, sessionID string) []string {
 }
 
 func TestWorkflowStartRecordsTheReplyTarget(t *testing.T) {
+	t.Parallel()
 	controller := completionFixture(t).controller
 	visitor := caller(principal.ClassPublic, "discord:111")
 	started, err := controller.Start(t.Context(), visitor, "book_visit", "")
@@ -188,6 +189,7 @@ func TestWorkflowStartRecordsTheReplyTarget(t *testing.T) {
 }
 
 func TestWorkflowStartRecordsATelegramReplyTarget(t *testing.T) {
+	t.Parallel()
 	controller := completionFixture(t).controller
 	telegramCaller := &workflow.Caller{SessionID: telegramTopicSession, PrincipalID: "telegram:5", PrincipalClass: principal.ClassPublic, AgentID: "lobby"}
 	started, err := controller.Start(t.Context(), telegramCaller, "book_visit", "")
@@ -200,6 +202,7 @@ func TestWorkflowStartRecordsATelegramReplyTarget(t *testing.T) {
 }
 
 func TestWorkflowStartIgnoresUnsupportedReplyTargets(t *testing.T) {
+	t.Parallel()
 	controller := completionFixture(t).controller
 	emailCaller := &workflow.Caller{SessionID: emailThreadSession, PrincipalID: "email:guest", PrincipalClass: principal.ClassPublic, AgentID: "lobby"}
 	started, err := controller.Start(t.Context(), emailCaller, "book_visit", "")
@@ -212,6 +215,7 @@ func TestWorkflowStartIgnoresUnsupportedReplyTargets(t *testing.T) {
 }
 
 func TestCompletionIsDeliveredOnceToTheOriginConversation(t *testing.T) {
+	t.Parallel()
 	h := completionFixture(t)
 	notifier, controller := h.notifier, h.controller
 	visitor := caller(principal.ClassPublic, "discord:111")
@@ -235,6 +239,7 @@ func TestCompletionIsDeliveredOnceToTheOriginConversation(t *testing.T) {
 }
 
 func TestFailedCompletionDeliveryRetriesThenGivesUp(t *testing.T) {
+	t.Parallel()
 	h := completionFixture(t)
 	notifier, controller := h.notifier, h.controller
 	visitor := caller(principal.ClassPublic, "discord:111")
@@ -315,6 +320,7 @@ func resultCompletionFixture(t *testing.T) *completionHarness {
 const completionWithResult = "Selesai: Book a visit\n\n" + "(from web content, not verified)\n" + `{"page":"news"}`
 
 func TestCompletionWithAResultIsDeliveredOnceToTheDiscordConversation(t *testing.T) {
+	t.Parallel()
 	h := resultCompletionFixture(t)
 	started, err := h.controller.Start(t.Context(), caller(principal.ClassPublic, "discord:111"), "book_visit", "")
 	if err != nil {
@@ -329,6 +335,7 @@ func TestCompletionWithAResultIsDeliveredOnceToTheDiscordConversation(t *testing
 }
 
 func TestCompletionWithAResultIsDeliveredOnceToTheTelegramTopic(t *testing.T) {
+	t.Parallel()
 	h := resultCompletionFixture(t)
 	started := startTelegramRun(t, h)
 	finishRun(t, h.runs, started.RunID, workflow.RunSucceeded)
@@ -351,6 +358,7 @@ func startTelegramRun(t *testing.T, h *completionHarness) workflow.RunState {
 }
 
 func TestTelegramCompletionIsDeliveredOnceToTheOriginTopic(t *testing.T) {
+	t.Parallel()
 	h := completionFixture(t)
 	started := startTelegramRun(t, h)
 	finishRun(t, h.runs, started.RunID, workflow.RunSucceeded)
@@ -373,6 +381,7 @@ func TestTelegramCompletionIsDeliveredOnceToTheOriginTopic(t *testing.T) {
 }
 
 func TestFailedTelegramCompletionRetriesThenGivesUp(t *testing.T) {
+	t.Parallel()
 	h := completionFixture(t)
 	started := startTelegramRun(t, h)
 	finishRun(t, h.runs, started.RunID, workflow.RunFailed)
@@ -395,6 +404,7 @@ func TestFailedTelegramCompletionRetriesThenGivesUp(t *testing.T) {
 }
 
 func TestCompletionForAnUnconfiguredTelegramAccountFails(t *testing.T) {
+	t.Parallel()
 	recorder := &deliveryRecorder{}
 	deliverer := recorder.deliverer()
 	for name, target := range map[string]workflow.ReplyTarget{

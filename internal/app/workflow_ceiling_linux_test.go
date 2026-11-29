@@ -16,6 +16,7 @@ import (
 )
 
 func TestWorkflowStepOutsideTheCeilingIsRefused(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	workspace := filepath.Join(dir, "workspace")
 	if err := os.MkdirAll(workspace, 0o700); err != nil {

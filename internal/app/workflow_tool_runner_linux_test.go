@@ -165,6 +165,7 @@ func withKnowledgePersona(cfg *appconfig.Config) {
 }
 
 func TestWorkflowToolStepCarriesItsOrigin(t *testing.T) {
+	t.Parallel()
 	runner, db, workspace := newWorkflowToolRunnerFixtureWith(t, withKnowledgePersona)
 	probe := registerToolProbe(t, runner)
 
@@ -386,6 +387,7 @@ func TestWorkflowToolStepCarriesItsOrigin(t *testing.T) {
 }
 
 func TestWorkflowStepRefusesAMissingRunSession(t *testing.T) {
+	t.Parallel()
 	runner, db, _ := newWorkflowToolRunnerFixtureWith(t, withProbePersona)
 	probe := registerToolProbe(t, runner)
 
@@ -447,6 +449,7 @@ func TestWorkflowStepRefusesAMissingRunSession(t *testing.T) {
 }
 
 func TestWorkflowStepsShareTheirRunsJournal(t *testing.T) {
+	t.Parallel()
 	runner, db, _ := newWorkflowToolRunnerFixtureWith(t, withProbePersona)
 	registerToolProbe(t, runner)
 
@@ -467,6 +470,7 @@ func TestWorkflowStepsShareTheirRunsJournal(t *testing.T) {
 }
 
 func TestDelegatedWorkflowStartNoLongerRunsAsOwner(t *testing.T) {
+	t.Parallel()
 	var cfg appconfig.Config
 	runner, db, workspace := newWorkflowToolRunnerFixtureWith(t, func(c *appconfig.Config) {
 		c.Agents.Definitions = append(c.Agents.Definitions, auraagent.Persona{

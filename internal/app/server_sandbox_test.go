@@ -13,6 +13,7 @@ import (
 )
 
 func TestLogSandboxHostLogsOutcome(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		prepare func() (sandbox.HostPreparation, error)
@@ -49,6 +50,7 @@ func TestLogSandboxHostLogsOutcome(t *testing.T) {
 }
 
 func TestServerPreparesTheHostBeforeResolvingCapabilities(t *testing.T) {
+	t.Parallel()
 	var order []string
 	prepare := func() (sandbox.HostPreparation, error) {
 		order = append(order, "prepare")
@@ -67,6 +69,7 @@ func TestServerPreparesTheHostBeforeResolvingCapabilities(t *testing.T) {
 }
 
 func TestServerKeepsThePreparationFailureForLogging(t *testing.T) {
+	t.Parallel()
 	failure := sandbox.Errorf(sandbox.ErrorCodeSandboxUnavailable, "no delegated cgroup")
 	startup, err := prepareHostThenLoad("aura.yaml",
 		func() (sandbox.HostPreparation, error) { return sandbox.HostPreparation{}, failure },

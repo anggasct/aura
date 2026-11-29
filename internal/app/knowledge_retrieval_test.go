@@ -178,6 +178,7 @@ func seedBulkKBScope(t testing.TB, db *sql.DB, collection string, chunks int, co
 }
 
 func TestKnowledgeSearchFindsTheRefundChunkInAHundredThousandChunkCollection(t *testing.T) {
+	t.Parallel()
 	rig := newKBRetrievalRig(t)
 	seedBulkKBScope(t, rig.db, "bulk", knowledge.MaxChunksPerCollection-1, `'general information about topic ' || (i % 50) || ' and item number ' || i || ' in the catalogue'`)
 	rig.add(t, "bulk", "policy.md", "Customers may request refunds within thirty days of purchase.")
