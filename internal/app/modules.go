@@ -1682,10 +1682,11 @@ func (r channelRecoveryRetry) run(ctx context.Context) {
 		}
 		report, err := r.journal.RecoverIntents(ctx, item.intentIDs)
 		if err != nil {
-			if ctx.Err() == nil {
-				r.logger.ErrorContext(ctx, "channel effect recovery retry failed", "component", item.provider, "error", err)
+			if ctx.Err() != nil {
+				return
 			}
-			return
+			r.logger.ErrorContext(ctx, "channel effect recovery retry failed", "component", item.provider, "error", err)
+			continue
 		}
 		r.logger.InfoContext(ctx, "channel effects recovered", "component", item.provider, "scanned", report.Scanned, "claimed", report.Claimed)
 	}

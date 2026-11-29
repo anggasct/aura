@@ -146,19 +146,37 @@ func TestRecoverChannelEffects_PreservesActiveLeasesAndRetriesAfterExpiry(t *tes
 		}
 	}
 
+	var discordRetryAt, telegramRetryAt time.Time
+	for _, item := range retry.retries {
+		switch item.provider {
+		case discord.ProviderName:
+			discordRetryAt = item.at
+		case telegram.ProviderName:
+			telegramRetryAt = item.at
+		}
+	}
+	if !telegramRetryAt.After(discordRetryAt) {
+		t.Fatalf("telegram retry (%v) must be after discord retry (%v)", telegramRetryAt, discordRetryAt)
+	}
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		retry.run(t.Context())
 	}()
 
-	var latestRetry time.Time
-	for _, item := range retry.retries {
-		if item.at.After(latestRetry) {
-			latestRetry = item.at
-		}
+	clock.AwaitArmed(t, 1)
+	clock.Advance(discordRetryAt.Sub(clock.Now()) + time.Second)
+
+	clock.AwaitArmed(t, 1)
+	if got, err := journal.Get(t.Context(), discordIntent.ID); err != nil || got.State != effect.StateUnknown {
+		t.Fatalf("discord intent after first retry = %+v (%v), want unknown", got, err)
 	}
-	clock.Advance(latestRetry.Sub(clock.Now()) + time.Second)
+	if got, err := journal.Get(t.Context(), telegramIntent.ID); err != nil || got.State != effect.StateStarted {
+		t.Fatalf("telegram intent before its lease expiry = %+v (%v), want started", got, err)
+	}
+
+	clock.Advance(telegramRetryAt.Sub(clock.Now()) + time.Second)
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -211,6 +229,7 @@ func TestRecoverChannelEffects_RetryCancelsCleanly(t *testing.T) {
 		defer close(done)
 		retry.run(ctx)
 	}()
+	clock.AwaitArmed(t, 1)
 	cancel()
 
 	select {
