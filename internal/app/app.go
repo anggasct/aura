@@ -1961,6 +1961,9 @@ func (b *build) buildDurableHost() error {
 	if err := b.group.Add(stage); err != nil {
 		return err
 	}
+	if check, ok := durableHostHealthCheck(s.broadcastRuntime, time.Duration(b.cfg.Health.CheckTimeout)); ok {
+		s.checks = append(s.checks, check)
+	}
 	if err := b.group.Add(&lifecycleStage{name: "turn_engine", stop: b.engine.Shutdown}); err != nil {
 		return err
 	}
@@ -2345,6 +2348,23 @@ func (a healthEventStoreAdapter) ListSessionEvents(ctx context.Context, sessionI
 		})
 	}
 	return out, true, nil
+}
+
+type leaseHealthReporter interface {
+	LeaseHealthy() bool
+}
+
+func durableHostHealthCheck(runtime any, checkTimeout time.Duration) (health.RegisteredCheck, bool) {
+	reporter, ok := runtime.(leaseHealthReporter)
+	if !ok || reporter == nil {
+		return health.RegisteredCheck{}, false
+	}
+	return health.RegisteredCheck{
+		ID:          health.ComponentDurableHost,
+		Checker:     health.DurableHostChecker{LeaseHealthy: reporter.LeaseHealthy},
+		Timeout:     checkTimeout,
+		Remediation: health.RemediationRepairStorage,
+	}, true
 }
 
 func buildProbeServer(cfg *appconfig.Config, capabilities []health.CapabilityStatus, events turnstore.EventStore, sessions turnstore.SessionService, extra ...health.RegisteredCheck) (*health.ProbeServer, error) {

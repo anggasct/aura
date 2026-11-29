@@ -217,3 +217,58 @@ func TestEventLogAndStorageIntakeProbeNilGuards(t *testing.T) {
 		t.Fatalf("StorageIntakeProbe with nil deps = %s, want %s", state, health.StorageIntakeUnknown)
 	}
 }
+
+func TestDurableHostCheckerAndReadinessBlocking(t *testing.T) {
+	readiness := health.NewReadiness()
+	readiness.SetStarted()
+
+	cases := []struct {
+		name       string
+		checker    health.DurableHostChecker
+		wantStatus health.Status
+		wantCode   string
+		wantReady  bool
+		wantProbe  string
+	}{
+		{
+			name:       "nil probe reports unknown and blocks readiness",
+			checker:    health.DurableHostChecker{},
+			wantStatus: health.StatusUnknown,
+			wantCode:   "lease_unknown",
+			wantReady:  false,
+			wantProbe:  "durable_host.lease_unknown",
+		},
+		{
+			name:       "lost lease reports down and blocks readiness",
+			checker:    health.DurableHostChecker{LeaseHealthy: func() bool { return false }},
+			wantStatus: health.StatusDown,
+			wantCode:   "lease_lost",
+			wantReady:  false,
+			wantProbe:  "durable_host.lease_lost",
+		},
+		{
+			name:       "healthy lease reports up and allows readiness",
+			checker:    health.DurableHostChecker{LeaseHealthy: func() bool { return true }},
+			wantStatus: health.StatusUp,
+			wantCode:   "ok",
+			wantReady:  true,
+			wantProbe:  health.ProbeCodeReady,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			findings := tc.checker.Check(t.Context())
+			if len(findings) != 1 {
+				t.Fatalf("findings = %d, want 1", len(findings))
+			}
+			f := findings[0]
+			if f.Component != health.ComponentDurableHost || f.Status != tc.wantStatus || f.Code != tc.wantCode {
+				t.Fatalf("finding = %+v, want component=%s status=%s code=%s", f, health.ComponentDurableHost, tc.wantStatus, tc.wantCode)
+			}
+			ready, code := readiness.Probe(findings)
+			if ready != tc.wantReady || code != tc.wantProbe {
+				t.Fatalf("Probe = (%t, %q), want (%t, %q)", ready, code, tc.wantReady, tc.wantProbe)
+			}
+		})
+	}
+}

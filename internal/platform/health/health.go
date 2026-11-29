@@ -16,12 +16,13 @@ const (
 )
 
 const (
-	ComponentMigration  = "migration"
-	ComponentCapability = "capability"
-	ComponentSandbox    = "sandbox"
-	ComponentBackup     = "backup"
-	ComponentProvider   = "provider"
-	ComponentEffectJob  = "effect_job"
+	ComponentMigration   = "migration"
+	ComponentCapability  = "capability"
+	ComponentSandbox     = "sandbox"
+	ComponentBackup      = "backup"
+	ComponentProvider    = "provider"
+	ComponentEffectJob   = "effect_job"
+	ComponentDurableHost = "durable_host"
 )
 
 type Finding struct {
@@ -155,6 +156,21 @@ func (c CapabilityChecker) Check(ctx context.Context) []Finding {
 
 type SandboxChecker struct {
 	Support func() (supported bool, detail string)
+}
+
+type DurableHostChecker struct {
+	LeaseHealthy func() bool
+}
+
+func (c DurableHostChecker) Check(_ context.Context) []Finding {
+	now := time.Now().UTC()
+	if c.LeaseHealthy == nil {
+		return []Finding{{Component: ComponentDurableHost, Code: "lease_unknown", Status: StatusUnknown, Detail: "durable host lease probe is unavailable", CheckedAt: now}}
+	}
+	if !c.LeaseHealthy() {
+		return []Finding{{Component: ComponentDurableHost, Code: "lease_lost", Status: StatusDown, Detail: "durable host holds no active lease", CheckedAt: now}}
+	}
+	return []Finding{{Component: ComponentDurableHost, Code: "ok", Status: StatusUp, Detail: "durable host holds an active lease", CheckedAt: now}}
 }
 
 func (c SandboxChecker) Check(_ context.Context) []Finding {
