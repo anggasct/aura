@@ -576,7 +576,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	priceReg, err := openPriceRegistry(ctx, a.logger, cfg, a.result.Path, "")
+	priceReg, err := openPriceRegistry(ctx, a.logger, cfg, a.result.Path)
 	if err != nil {
 		return nil, err
 	}

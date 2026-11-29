@@ -1371,7 +1371,7 @@ func TestChildSpecialistPersonaPricedByResolvedModelDefinition(t *testing.T) {
 			},
 		},
 	}
-	prices, err := openPriceRegistry(ctx, slog.New(slog.DiscardHandler), cfg, "", "")
+	prices, err := openPriceRegistry(ctx, slog.New(slog.DiscardHandler), cfg, "")
 	if err != nil {
 		t.Fatalf("openPriceRegistry: %v", err)
 	}

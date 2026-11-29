@@ -198,7 +198,7 @@ func TestChatWireCostBudget(t *testing.T) {
 				},
 			}
 
-			prices, err := openPriceRegistry(t.Context(), nil, cfg, "", "")
+			prices, err := openPriceRegistry(t.Context(), nil, cfg, "")
 			if err != nil {
 				t.Fatalf("openPriceRegistry: %v", err)
 			}
