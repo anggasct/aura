@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"log/slog"
@@ -344,6 +345,12 @@ func TestChildBudgetExceededFailsTerminally(t *testing.T) {
 		if got.State != child.StatusFailed {
 			t.Fatalf("state = %q, want failed", got.State)
 		}
+		if got.ResultOutput != "" {
+			t.Fatalf("failed run persisted output = %q", got.ResultOutput)
+		}
+		if got.TokensUsed != 10 || got.CostMicros != 200 {
+			t.Fatalf("token-cap failure usage = (%d, %d), want (10, 200)", got.TokensUsed, got.CostMicros)
+		}
 	})
 
 	t.Run("cost cap exceeded", func(t *testing.T) {
@@ -366,6 +373,12 @@ func TestChildBudgetExceededFailsTerminally(t *testing.T) {
 		got, _, _ := store.GetRun(ctx, "ch-cost")
 		if got.State != child.StatusFailed {
 			t.Fatalf("state = %q, want failed", got.State)
+		}
+		if got.ResultOutput != "" {
+			t.Fatalf("failed run persisted output = %q", got.ResultOutput)
+		}
+		if got.TokensUsed != 10 || got.CostMicros != 200 {
+			t.Fatalf("cost-cap failure usage = (%d, %d), want (10, 200)", got.TokensUsed, got.CostMicros)
 		}
 	})
 
@@ -407,6 +420,93 @@ func TestChildBudgetExceededFailsTerminally(t *testing.T) {
 		finalRun, _, _ := store.GetRun(ctx, "ch-cum")
 		if finalRun.State != child.StatusFailed {
 			t.Fatalf("final state = %q, want failed", finalRun.State)
+		}
+		if finalRun.ResultOutput != "" {
+			t.Fatalf("failed gen-2 persisted output = %q", finalRun.ResultOutput)
+		}
+		if finalRun.TokensUsed != 16 || finalRun.CostMicros != 80 {
+			t.Fatalf("cumulative budget failure usage = (%d, %d), want (16, 80)", finalRun.TokensUsed, finalRun.CostMicros)
+		}
+	})
+
+	t.Run("failed turn usage reduces subsequent generation remaining budget", func(t *testing.T) {
+		if err := sessions.Create(ctx, &turn.Session{
+			ID: "sess-fail-followup", OwnerID: principal.OwnerID, AgentID: "main",
+			CreatedAt: now, UpdatedAt: now, Metadata: []byte(`{}`),
+		}); err != nil {
+			t.Fatalf("Create session: %v", err)
+		}
+		run := &child.Run{
+			ID: "ch-fail-followup", IdempotencyKey: "k-fail-followup",
+			ParentSessionID: "sess-parent", ParentTurnID: "turn-1", ParentInvocation: "inv-fail-followup",
+			ChildSessionID: "sess-fail-followup", DurableKey: child.DurableChildGenKey("ch-fail-followup", 1),
+			ContextDigest: "d-fail-followup", GrantsJSON: `[]`,
+			BudgetJSON: `{"max_tokens":25,"max_cost":500}`, State: child.StatusQueued, Generation: 1,
+			Deadline: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
+		}
+		if err := store.InsertRun(ctx, run); err != nil {
+			t.Fatalf("InsertRun: %v", err)
+		}
+		var seenBudgets []int64
+		var callCount int
+		turns := childTurnRunnerFunc(func(_ context.Context, req *turn.TurnRequest) iter.Seq2[turn.Event, error] {
+			callCount++
+			seenBudgets = append(seenBudgets, req.Budget.MaxTokens)
+			step := callCount
+			return func(yield func(turn.Event, error) bool) {
+				usageRaw := json.RawMessage(`{"promptTokenCount":5,"candidatesTokenCount":5,"totalTokenCount":10}`)
+				if step == 1 {
+					if !yield(turn.Event{
+						Kind:          turnstore.EventKindADK,
+						Payload:       json.RawMessage(`{"content":{"parts":[{"text":"partial"}]}}`),
+						ProviderUsage: usageRaw,
+					}, nil) {
+						return
+					}
+					yield(turn.Event{}, errors.New("upstream error"))
+					return
+				}
+				yield(turn.Event{
+					Kind:          turnstore.EventKindADK,
+					Payload:       json.RawMessage(`{"content":{"parts":[{"text":"gen2 answer"}]}}`),
+					ProviderUsage: usageRaw,
+				}, nil)
+			}
+		})
+		failMod, err := child.New(&child.ModuleDeps{
+			DB: db, Sessions: sessions, Events: turnstore.NewEventStore(db),
+			Turns: turns, Prices: prices, Currency: "USD", ModelName: modelName,
+		})
+		if err != nil {
+			t.Fatalf("child.New: %v", err)
+		}
+		p1, _ := json.Marshal(child.StartPayload{ChildID: run.ID, SessionID: run.ChildSessionID, DurableKey: run.DurableKey, Generation: 1, Task: "first"})
+		if err := failMod.Handler().HandleInvocation(ctx, p1, func() time.Time { return now }); err == nil {
+			t.Fatal("gen 1 must fail")
+		}
+		afterGen1, _, _ := store.GetRun(ctx, run.ID)
+		if afterGen1.State != child.StatusFailed || afterGen1.ResultOutput != "" {
+			t.Fatalf("after gen 1 = %+v, want failed with empty output", afterGen1)
+		}
+		if afterGen1.TokensUsed != 10 || afterGen1.CostMicros != 200 {
+			t.Fatalf("after gen 1 usage = (%d, %d), want (10, 200)", afterGen1.TokensUsed, afterGen1.CostMicros)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE child_run SET generation = 2, state = 'queued', durable_key = ? WHERE id = ?`, child.DurableChildGenKey(run.ID, 2), run.ID); err != nil {
+			t.Fatalf("advance to gen 2: %v", err)
+		}
+		p2, _ := json.Marshal(child.StartPayload{ChildID: run.ID, SessionID: run.ChildSessionID, DurableKey: child.DurableChildGenKey(run.ID, 2), Generation: 2, Task: "second"})
+		if err := failMod.Handler().HandleInvocation(ctx, p2, func() time.Time { return now.Add(time.Second) }); err != nil {
+			t.Fatalf("gen 2 HandleInvocation: %v", err)
+		}
+		if len(seenBudgets) != 2 || seenBudgets[0] != 25 || seenBudgets[1] != 15 {
+			t.Fatalf("remaining token budgets passed to turns = %v, want [25 15]", seenBudgets)
+		}
+		afterGen2, _, _ := store.GetRun(ctx, run.ID)
+		if afterGen2.State != child.StatusSucceeded || afterGen2.ResultOutput != "gen2 answer" {
+			t.Fatalf("after gen 2 = %+v, want succeeded", afterGen2)
+		}
+		if afterGen2.TokensUsed != 20 || afterGen2.CostMicros != 400 {
+			t.Fatalf("after gen 2 cumulative usage = (%d, %d), want (20, 400)", afterGen2.TokensUsed, afterGen2.CostMicros)
 		}
 	})
 }
@@ -1199,4 +1299,264 @@ func TestChildTaintPropagationAndLegacySafety(t *testing.T) {
 			t.Fatalf("legacy child SessionTaint = (%+v, %v, %v), want legacy taint", mark, tainted, err)
 		}
 	})
+}
+
+type childTurnRunnerFunc func(ctx context.Context, req *turn.TurnRequest) iter.Seq2[turn.Event, error]
+
+func (f childTurnRunnerFunc) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2[turn.Event, error] {
+	return f(ctx, req)
+}
+
+func TestChildSpecialistPersonaPricedByResolvedModelDefinition(t *testing.T) {
+	db := openChildTestDB(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	sessions := turnstore.NewSessionService(db)
+	events := turnstore.NewEventStore(db)
+	if err := sessions.Create(ctx, &turn.Session{
+		ID: "sess-parent", OwnerID: principal.OwnerID, AgentID: "main",
+		CreatedAt: now, UpdatedAt: now, Metadata: []byte(`{}`),
+	}); err != nil {
+		t.Fatalf("Create parent session: %v", err)
+	}
+
+	cfg := &appconfig.Config{
+		Models: auramodel.Config{
+			Definitions: map[string]auramodel.Definition{
+				"primary": {
+					Model: "primary-model",
+					Capabilities: auramodel.Capabilities{
+						MicrosPerInputToken:  2,
+						MicrosPerOutputToken: 4,
+					},
+				},
+				"specialist": {
+					Model: "specialist-model",
+					Capabilities: auramodel.Capabilities{
+						MicrosPerInputToken:  50,
+						MicrosPerOutputToken: 100,
+					},
+				},
+				"unpriced": {
+					Model: "unpriced-model",
+				},
+				"cheap": {
+					Model: "cheap-model",
+					Capabilities: auramodel.Capabilities{
+						Streaming:            true,
+						Tools:                true,
+						ContextTokens:        8192,
+						Tokenizer:            "cl100k_base",
+						MicrosPerInputToken:  1,
+						MicrosPerOutputToken: 1,
+					},
+				},
+				"expensive": {
+					Model: "expensive-model",
+					Capabilities: auramodel.Capabilities{
+						Streaming:            true,
+						Tools:                true,
+						ContextTokens:        8192,
+						Tokenizer:            "cl100k_base",
+						MicrosPerInputToken:  80,
+						MicrosPerOutputToken: 120,
+					},
+				},
+			},
+		},
+		ModelRoutes: map[string]auramodel.ModelRoute{
+			"tiered": {
+				Candidates:          []string{"cheap", "expensive"},
+				MaxProviderAttempts: 2,
+			},
+		},
+	}
+	prices, err := openPriceRegistry(ctx, slog.New(slog.DiscardHandler), cfg, "", "")
+	if err != nil {
+		t.Fatalf("openPriceRegistry: %v", err)
+	}
+	agentRegistry, err := auraagent.Build(
+		[]auraagent.Persona{
+			{ID: "main", Name: "Main", Description: "default", Instructions: "Main", Audience: auraagent.AudienceOwner, Tools: []string{"read_file"}},
+			{ID: "researcher", Name: "Researcher", Description: "specialist", Instructions: "Research", Audience: auraagent.AudienceOwner, ModelRoute: "specialist", Tools: []string{"read_file"}},
+			{ID: "freebie", Name: "Freebie", Description: "unpriced", Instructions: "Free", Audience: auraagent.AudienceOwner, ModelRoute: "unpriced", Tools: []string{"read_file"}},
+			{ID: "tiered-specialist", Name: "Tiered", Description: "fallback", Instructions: "Tiered", Audience: auraagent.AudienceOwner, ModelRoute: "tiered", Tools: []string{"read_file"}},
+		},
+		[]string{"read_file"},
+		appconfig.BuiltinToolDefinitions(),
+		[]string{"primary", "specialist", "unpriced", "tiered"},
+		"en",
+	)
+	if err != nil {
+		t.Fatalf("auraagent.Build: %v", err)
+	}
+	routeModel, err := auramodel.RouteModelName(cfg.Models, cfg.ModelRoutes, cfg.Models.Definitions["primary"].Model)
+	if err != nil {
+		t.Fatalf("RouteModelName: %v", err)
+	}
+	ledger, err := usage.NewLedger(db, usage.LedgerOptions{})
+	if err != nil {
+		t.Fatalf("usage.NewLedger: %v", err)
+	}
+	primaryLLM := &inspectingChildModel{name: "primary-model", promptTokens: 5, outputTokens: 5, steps: []recordedChildModelStep{{text: "primary answer"}}}
+	specialistLLM := &inspectingChildModel{name: "specialist-model", promptTokens: 5, outputTokens: 5, steps: []recordedChildModelStep{{text: "specialist answer"}}}
+	unpricedLLM := &inspectingChildModel{name: "unpriced-model", promptTokens: 5, outputTokens: 5, steps: []recordedChildModelStep{{text: "unpriced answer"}}}
+	failingCheapLLM := &failingChildModel{name: "cheap-model", err: fault.New(auramodel.ErrorCodeOverloaded, "cheap overloaded")}
+	expensiveLLM := &inspectingChildModel{name: "expensive-model", promptTokens: 5, outputTokens: 5, steps: []recordedChildModelStep{{text: "expensive fallback answer"}}}
+	tieredAdapter := auramodel.NewFallbackAdapter(
+		"tiered",
+		cfg.ModelRoutes["tiered"],
+		cfg.Models.Definitions,
+		nil,
+		auramodel.MapAdapterResolver{
+			"cheap":     failingCheapLLM,
+			"expensive": expensiveLLM,
+		},
+	).WithPrices(prices)
+	childExec, err := newChildExecutor(&childExecutorInput{
+		models: auramodel.Set{
+			"primary-model":    primaryLLM,
+			"specialist-model": specialistLLM,
+			"unpriced-model":   unpricedLLM,
+			"tiered":           tieredAdapter,
+		},
+		modelName:  cfg.Models.Definitions["primary"].Model,
+		sessions:   sessions,
+		ledger:     ledger,
+		registry:   agentRegistry,
+		routeModel: routeModel,
+		logger:     slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("newChildExecutor: %v", err)
+	}
+	mod, err := child.New(&child.ModuleDeps{
+		DB:           db,
+		Sessions:     sessions,
+		Events:       events,
+		Turns:        childExec,
+		Prices:       prices,
+		Currency:     "USD",
+		Personas:     auraagent.RegistryPersonas{Registry: agentRegistry},
+		ModelName:    cfg.Models.Definitions["primary"].Model,
+		ResolveModel: childModelResolver(agentRegistry, cfg),
+	})
+	if err != nil {
+		t.Fatalf("child.New: %v", err)
+	}
+	service, err := child.NewService(mod.Registry())
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	t.Run("specialist route uses specialist definition price and model", func(t *testing.T) {
+		spawn, created, err := service.SpawnChild(ctx, &child.Spec{
+			ID: "ch-spec-price", IdempotencyKey: "k-spec-price",
+			ParentSessionID: "sess-parent", ParentTurnID: "turn-1", ParentInvocation: "inv-spec-price",
+			OwnerID: principal.OwnerID, ChildSessionID: "sess-ch-spec-price",
+			AgentID: "researcher",
+			Task:    "analyze data",
+			Budget:  child.Budget{MaxTokens: 1000, MaxCost: 5000, Timeout: time.Minute},
+		}, now)
+		if err != nil || !created {
+			t.Fatalf("SpawnChild: %+v %v %v", spawn, created, err)
+		}
+		payload, _ := json.Marshal(child.StartPayload{
+			ChildID: spawn.ID, SessionID: spawn.SessionID, DurableKey: spawn.DurableKey, Generation: 1, Task: "analyze data",
+		})
+		if err := mod.Handler().HandleInvocation(ctx, payload, func() time.Time { return now.Add(time.Second) }); err != nil {
+			t.Fatalf("HandleInvocation: %v", err)
+		}
+		if primaryLLM.calls != 0 || specialistLLM.calls != 1 {
+			t.Fatalf("model calls primary=%d specialist=%d, want 0 and 1", primaryLLM.calls, specialistLLM.calls)
+		}
+		got, found, err := mod.Store().GetRun(ctx, spawn.ID)
+		if err != nil || !found {
+			t.Fatalf("GetRun: %+v %v %v", got, found, err)
+		}
+		if got.State != child.StatusSucceeded || got.ResultModel != "specialist-model" {
+			t.Fatalf("settled run = (state=%q model=%q), want (succeeded, specialist-model)", got.State, got.ResultModel)
+		}
+		if got.TokensUsed != 10 || got.CostMicros != 750 {
+			t.Fatalf("specialist usage = (%d tokens, %d micros), want (10, 750)", got.TokensUsed, got.CostMicros)
+		}
+	})
+
+	t.Run("unpriced specialist route does not fall back to primary price", func(t *testing.T) {
+		spawn, created, err := service.SpawnChild(ctx, &child.Spec{
+			ID: "ch-unpriced", IdempotencyKey: "k-unpriced",
+			ParentSessionID: "sess-parent", ParentTurnID: "turn-1", ParentInvocation: "inv-unpriced",
+			OwnerID: principal.OwnerID, ChildSessionID: "sess-ch-unpriced",
+			AgentID: "freebie",
+			Task:    "summarize",
+			Budget:  child.Budget{MaxTokens: 1000, MaxCost: 5000, Timeout: time.Minute},
+		}, now)
+		if err != nil || !created {
+			t.Fatalf("SpawnChild: %+v %v %v", spawn, created, err)
+		}
+		payload, _ := json.Marshal(child.StartPayload{
+			ChildID: spawn.ID, SessionID: spawn.SessionID, DurableKey: spawn.DurableKey, Generation: 1, Task: "summarize",
+		})
+		if err := mod.Handler().HandleInvocation(ctx, payload, func() time.Time { return now.Add(time.Second) }); err != nil {
+			t.Fatalf("HandleInvocation: %v", err)
+		}
+		got, found, err := mod.Store().GetRun(ctx, spawn.ID)
+		if err != nil || !found {
+			t.Fatalf("GetRun: %+v %v %v", got, found, err)
+		}
+		if got.State != child.StatusSucceeded || got.ResultModel != "unpriced-model" {
+			t.Fatalf("settled run = (state=%q model=%q), want (succeeded, unpriced-model)", got.State, got.ResultModel)
+		}
+		if got.TokensUsed != 10 || got.CostMicros != 0 {
+			t.Fatalf("unpriced specialist usage = (%d tokens, %d micros), want (10, 0)", got.TokensUsed, got.CostMicros)
+		}
+	})
+
+	t.Run("multi-candidate fallback route prices against winning candidate definition", func(t *testing.T) {
+		spawn, created, err := service.SpawnChild(ctx, &child.Spec{
+			ID: "ch-fallback-price", IdempotencyKey: "k-fallback-price",
+			ParentSessionID: "sess-parent", ParentTurnID: "turn-1", ParentInvocation: "inv-fallback-price",
+			OwnerID: principal.OwnerID, ChildSessionID: "sess-ch-fallback-price",
+			AgentID: "tiered-specialist",
+			Task:    "solve with fallback",
+			Budget:  child.Budget{MaxTokens: 1000, MaxCost: 5000, Timeout: time.Minute},
+		}, now)
+		if err != nil || !created {
+			t.Fatalf("SpawnChild: %+v %v %v", spawn, created, err)
+		}
+		payload, _ := json.Marshal(child.StartPayload{
+			ChildID: spawn.ID, SessionID: spawn.SessionID, DurableKey: spawn.DurableKey, Generation: 1, Task: "solve with fallback",
+		})
+		if err := mod.Handler().HandleInvocation(ctx, payload, func() time.Time { return now.Add(time.Second) }); err != nil {
+			t.Fatalf("HandleInvocation: %v", err)
+		}
+		if failingCheapLLM.calls.Load() != 1 || expensiveLLM.calls != 1 {
+			t.Fatalf("fallback calls cheap=%d expensive=%d, want 1 and 1", failingCheapLLM.calls.Load(), expensiveLLM.calls)
+		}
+		got, found, err := mod.Store().GetRun(ctx, spawn.ID)
+		if err != nil || !found {
+			t.Fatalf("GetRun: %+v %v %v", got, found, err)
+		}
+		if got.State != child.StatusSucceeded || got.ResultModel != "expensive-model" {
+			t.Fatalf("fallback settled run = (state=%q model=%q), want (succeeded, expensive-model)", got.State, got.ResultModel)
+		}
+		if got.TokensUsed != 10 || got.CostMicros != 1000 {
+			t.Fatalf("fallback usage = (%d tokens, %d micros), want (10, 1000)", got.TokensUsed, got.CostMicros)
+		}
+	})
+}
+
+type failingChildModel struct {
+	name  string
+	err   error
+	calls atomic.Int64
+}
+
+func (m *failingChildModel) Name() string { return m.name }
+
+func (m *failingChildModel) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+		m.calls.Add(1)
+		yield(nil, m.err)
+	}
 }

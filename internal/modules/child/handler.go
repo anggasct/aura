@@ -330,8 +330,11 @@ func (h *Handler) handle(ctx stdcontext.Context, inv durable.Invocation, payload
 	}
 	if settler, ok := h.runs.(HandlerSettler); ok {
 		var res *Result
-		if execErr == nil && state == StatusSucceeded {
+		switch {
+		case execErr == nil && state == StatusSucceeded:
 			res = &result
+		case result.TokensUsed >= 0 && result.CostMicros >= 0 && (result.TokensUsed > 0 || result.CostMicros > 0):
+			res = &Result{TokensUsed: result.TokensUsed, CostMicros: result.CostMicros}
 		}
 		if setErr := settler.Settle(settleCtx, start.ChildID, start.Generation, state, res, settled); setErr != nil {
 			if fault.HasCode(setErr, ErrorCodeBudgetExceeded) {
@@ -409,6 +412,67 @@ func decodeChildClock(raw []byte) (childClockRecord, bool) {
 	return record, true
 }
 
+type childExecRecord struct {
+	Result    Result `json:"result"`
+	ErrorKind string `json:"error_kind,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
+	ErrorText string `json:"error_text,omitempty"`
+}
+
+func encodeChildExecRecord(res *Result, runErr error) childExecRecord {
+	rec := childExecRecord{}
+	if res != nil {
+		rec.Result = *res
+	}
+	if runErr == nil {
+		return rec
+	}
+	switch {
+	case errors.Is(runErr, errGenerationSuperseded):
+		rec.ErrorKind = "superseded"
+	case errors.Is(runErr, stdcontext.DeadlineExceeded):
+		rec.ErrorKind = "deadline"
+	case errors.Is(runErr, stdcontext.Canceled):
+		rec.ErrorKind = "canceled"
+	case errors.Is(runErr, ErrNonResumable):
+		rec.ErrorKind = "non_resumable"
+	default:
+		var coded *fault.Error[ErrorCode]
+		if errors.As(runErr, &coded) {
+			rec.ErrorKind = "coded"
+			rec.ErrorCode = string(coded.Code)
+			rec.ErrorText = coded.Detail
+			if rec.ErrorText == "" {
+				rec.ErrorText = runErr.Error()
+			}
+			return rec
+		}
+		rec.ErrorKind = "error"
+		rec.ErrorText = runErr.Error()
+	}
+	return rec
+}
+
+func decodeChildExecError(rec *childExecRecord) error {
+	if rec == nil || rec.ErrorKind == "" {
+		return nil
+	}
+	switch rec.ErrorKind {
+	case "superseded":
+		return errGenerationSuperseded
+	case "deadline":
+		return stdcontext.DeadlineExceeded
+	case "canceled":
+		return stdcontext.Canceled
+	case "non_resumable":
+		return ErrNonResumable
+	case "coded":
+		return fault.New(ErrorCode(rec.ErrorCode), rec.ErrorText)
+	default:
+		return errors.New(rec.ErrorText)
+	}
+}
+
 func (h *Handler) runJournaled(ctx stdcontext.Context, inv durable.Invocation, run *HandlerRun, generation int, task string) (Result, error) {
 	if run == nil {
 		return Result{}, Errorf(ErrorCodeInvalidArgument, "child run must not be nil")
@@ -470,13 +534,15 @@ func (h *Handler) runJournaled(ctx stdcontext.Context, inv durable.Invocation, r
 	key := "child-exec/" + sessionID
 	raw, err := inv.RunAction(execCtx, key, func(actionCtx stdcontext.Context) ([]byte, error) {
 		res, runErr := h.exec.RunSession(actionCtx, req)
-		if runErr != nil {
-			return nil, runErr
+		if durable.Preempted(actionCtx) {
+			if runErr != nil {
+				return nil, runErr
+			}
+			if res.Status != "completed" {
+				return nil, stdcontext.Cause(actionCtx)
+			}
 		}
-		if res.Status != "completed" && durable.Preempted(actionCtx) {
-			return nil, stdcontext.Cause(actionCtx)
-		}
-		encoded, encErr := json.Marshal(res)
+		encoded, encErr := json.Marshal(encodeChildExecRecord(&res, runErr))
 		if encErr != nil {
 			return nil, encErr
 		}
@@ -485,17 +551,21 @@ func (h *Handler) runJournaled(ctx stdcontext.Context, inv durable.Invocation, r
 	if err != nil {
 		return Result{}, err
 	}
-	var result Result
-	if err := json.Unmarshal(raw, &result); err != nil {
+	var rec childExecRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
 		return Result{}, err
 	}
+	if recErr := decodeChildExecError(&rec); recErr != nil {
+		return rec.Result, recErr
+	}
+	result := rec.Result
 	if payload, timedOut, ok := inv.Wait(ctx, cancelSignal, 0); ok && !timedOut && len(payload) > 0 {
-		return Result{}, stdcontext.Canceled
+		return Result{TokensUsed: result.TokensUsed, CostMicros: result.CostMicros}, stdcontext.Canceled
 	}
 	if _, err := inv.RunAction(ctx, "child-settle/"+sessionID, func(stdcontext.Context) ([]byte, error) {
 		return []byte(result.Status), nil
 	}); err != nil {
-		return Result{}, err
+		return Result{TokensUsed: result.TokensUsed, CostMicros: result.CostMicros}, err
 	}
 	return result, nil
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -399,8 +400,6 @@ func (s *SQLiteStore) setState(ctx context.Context, id string, generation int, s
 		}
 		query = `UPDATE child_run SET state = ?, result_status = NULL, result_output = NULL,
 			result_artifacts_json = '[]',
-			tokens_used = CASE WHEN generation <= 1 THEN 0 ELSE tokens_used END,
-			cost_micros = CASE WHEN generation <= 1 THEN 0 ELSE cost_micros END,
 			completed_at = ?,
 			result_provenance = NULL, result_child_id = NULL, result_session_id = NULL,
 			result_context_digest = NULL, result_durable_key = NULL, result_source_range = NULL,
@@ -521,6 +520,38 @@ func validateStoredResult(result *StoredResult, now time.Time) (artifactsJSON st
 	return artifactsJSON, completedRaw, provenanceRaw, nil
 }
 
+func (s *SQLiteStore) settleNonSuccess(ctx context.Context, id string, generation int, state string, currentTokens, currentCost, deltaTokens, deltaCost int64, now time.Time) error {
+	totalTokens, okT := addChecked(currentTokens, deltaTokens)
+	if !okT {
+		totalTokens = math.MaxInt64
+	}
+	totalCost, okC := addChecked(currentCost, deltaCost)
+	if !okC {
+		totalCost = math.MaxInt64
+	}
+	nowFormatted := sqlite.FormatTime(now.UTC())
+	var completedRaw any
+	if state == StatusFailed {
+		completedRaw = nowFormatted
+	}
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE child_run SET state = ?, result_status = NULL, result_output = NULL,
+			result_artifacts_json = '[]',
+			tokens_used = ?, cost_micros = ?, completed_at = ?,
+			result_provenance = NULL, result_child_id = NULL, result_session_id = NULL,
+			result_context_digest = NULL, result_durable_key = NULL, result_source_range = NULL,
+			result_model = NULL, result_prompt_version = NULL, result_trust = NULL, updated_at = ?
+		 WHERE id = ? AND generation = ? AND state NOT IN (?, ?, ?, ?, ?)`,
+		state, totalTokens, totalCost, completedRaw, nowFormatted,
+		id, generation,
+		StatusSucceeded, StatusFailed, StatusCancelled, StatusDeadline, StatusInterrupted,
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("settle child run: %w", err))
+	}
+	return nil
+}
+
 func (s *SQLiteStore) Settle(ctx context.Context, id string, generation int, state string, result *StoredResult, now time.Time) error {
 	if s == nil || s.db == nil {
 		return errNilArgument("db")
@@ -539,6 +570,8 @@ func (s *SQLiteStore) Settle(ctx context.Context, id string, generation int, sta
 		if err != nil {
 			return err
 		}
+	} else if result != nil && (result.TokensUsed < 0 || result.CostMicros < 0) {
+		return Errorf(ErrorCodeInvalidArgument, "child result usage must not be negative")
 	}
 	var budgetErr error
 	txErr := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
@@ -561,13 +594,18 @@ func (s *SQLiteStore) Settle(ctx context.Context, id string, generation int, sta
 		}
 		conn := sqlite.Conn(txCtx, s.db)
 		if result == nil || state != StatusSucceeded {
-			return s.setState(txCtx, id, generation, state, now)
+			var deltaTokens, deltaCost int64
+			if result != nil {
+				deltaTokens = result.TokensUsed
+				deltaCost = result.CostMicros
+			}
+			return s.settleNonSuccess(txCtx, id, generation, state, current.TokensUsed, current.CostMicros, deltaTokens, deltaCost, now)
 		}
 		totalTokens, totalCost, bErr := checkRunBudget(current.BudgetJSON, current.TokensUsed, current.CostMicros, result.TokensUsed, result.CostMicros)
 		if bErr != nil {
 			if fault.HasCode(bErr, ErrorCodeBudgetExceeded) {
 				budgetErr = bErr
-				return s.setState(txCtx, id, generation, StatusFailed, now)
+				return s.settleNonSuccess(txCtx, id, generation, StatusFailed, current.TokensUsed, current.CostMicros, result.TokensUsed, result.CostMicros, now)
 			}
 			return bErr
 		}

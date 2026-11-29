@@ -393,25 +393,26 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 				if !flushPendingMark() {
 					return
 				}
+				errEvent := errorTurnEvent(ev)
 				if turnUsage.exceeded {
-					yield(turn.Event{}, codedError(turn.ErrorCodeBudgetExhausted, "turn budget exhausted", nil))
+					yield(errEvent, codedError(turn.ErrorCodeBudgetExhausted, "turn budget exhausted", nil))
 					return
 				}
-				yield(turn.Event{}, err)
+				yield(errEvent, err)
 				return
 			}
 			if exceeded := turnUsage.add(ev); exceeded {
 				if !flushPendingMark() {
 					return
 				}
-				yield(turn.Event{}, codedError(turn.ErrorCodeBudgetExhausted, "turn budget exhausted", nil))
+				yield(errorTurnEvent(ev), codedError(turn.ErrorCodeBudgetExhausted, "turn budget exhausted", nil))
 				return
 			}
 			if budgetErr := toolBudget.observeEvent(ev, req.Origin); budgetErr != nil {
 				if !flushPendingMark() {
 					return
 				}
-				yield(turn.Event{}, budgetErr)
+				yield(errorTurnEvent(ev), budgetErr)
 				return
 			}
 			if mark, ok := taintTracker.takePendingMark(ev); ok {
@@ -823,6 +824,26 @@ func (u *usageTracker) add(ev *session.Event) bool {
 		u.exceeded = true
 	}
 	return u.exceeded
+}
+
+func errorTurnEvent(ev *session.Event) turn.Event {
+	defID, modelVersion := turnstore.EventModelMetadata(ev)
+	return turn.Event{
+		ProviderUsage:     marshalEventUsage(ev),
+		ModelDefinitionID: defID,
+		ModelVersion:      modelVersion,
+	}
+}
+
+func marshalEventUsage(ev *session.Event) json.RawMessage {
+	if ev == nil || ev.UsageMetadata == nil {
+		return nil
+	}
+	raw, err := json.Marshal(ev.UsageMetadata)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 func (x *ADKExecutor) resolveModel(ctx context.Context, definition *auraagent.Definition) (adkmodel.LLM, error) {

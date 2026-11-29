@@ -375,6 +375,78 @@ func TestChildStoreSettleNonSucceededAndGen2Failure(t *testing.T) {
 		if got.ResultStatus != "" || got.ResultOutput != "" || got.ResultArtifactsJSON != "[]" {
 			t.Fatalf("deadline settle persisted result: %+v", got)
 		}
+		if got.TokensUsed != 99 || got.CostMicros != 500 {
+			t.Fatalf("deadline settle usage = (%d, %d), want (99, 500)", got.TokensUsed, got.CostMicros)
+		}
+	})
+
+	t.Run("budget exceeded settle records cumulative usage", func(t *testing.T) {
+		ctx := t.Context()
+		run := testChildRun("ch-budget-record")
+		run.BudgetJSON = `{"max_tokens":15,"max_cost":500}`
+		run.State = StatusRunning
+		seedChildSessions(t, db, run.ParentSessionID, run.ChildSessionID)
+		if err := s.InsertRun(ctx, run); err != nil {
+			t.Fatalf("InsertRun: %v", err)
+		}
+		if err := s.Settle(ctx, run.ID, 1, StatusSucceeded, &StoredResult{
+			Status: "completed", Output: "gen1", TokensUsed: 10, CostMicros: 50, CompletedAt: now,
+		}, now); err != nil {
+			t.Fatalf("gen-1 Settle: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE child_run SET generation = 2, state = ? WHERE id = ?`, StatusRunning, run.ID); err != nil {
+			t.Fatalf("advance to gen 2: %v", err)
+		}
+		err := s.Settle(ctx, run.ID, 2, StatusSucceeded, &StoredResult{
+			Status: "completed", Output: "gen2-over", TokensUsed: 6, CostMicros: 30, CompletedAt: now.Add(time.Minute),
+		}, now.Add(time.Minute))
+		if !fault.HasCode(err, ErrorCodeBudgetExceeded) {
+			t.Fatalf("gen-2 Settle = %v, want %s", err, ErrorCodeBudgetExceeded)
+		}
+		got, found, err := s.GetRun(ctx, run.ID)
+		if err != nil || !found {
+			t.Fatalf("GetRun: %+v, %v, %v", got, found, err)
+		}
+		if got.State != StatusFailed || got.ResultOutput != "" {
+			t.Fatalf("budget exceeded run = %+v, want failed with cleared output", got)
+		}
+		if got.TokensUsed != 16 || got.CostMicros != 80 {
+			t.Fatalf("budget exceeded usage = (%d, %d), want (16, 80)", got.TokensUsed, got.CostMicros)
+		}
+	})
+
+	t.Run("gen-2 failure with usage accumulates onto gen-1 usage", func(t *testing.T) {
+		ctx := t.Context()
+		run := testChildRun("ch-gen2-fail-usage")
+		run.BudgetJSON = `{"max_tokens":100,"max_cost":500}`
+		run.State = StatusRunning
+		seedChildSessions(t, db, run.ParentSessionID, run.ChildSessionID)
+		if err := s.InsertRun(ctx, run); err != nil {
+			t.Fatalf("InsertRun: %v", err)
+		}
+		if err := s.Settle(ctx, run.ID, 1, StatusSucceeded, &StoredResult{
+			Status: "completed", Output: "gen1", TokensUsed: 10, CostMicros: 50, CompletedAt: now,
+		}, now); err != nil {
+			t.Fatalf("gen-1 Settle: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE child_run SET generation = 2, state = ? WHERE id = ?`, StatusRunning, run.ID); err != nil {
+			t.Fatalf("advance to gen 2: %v", err)
+		}
+		if err := s.Settle(ctx, run.ID, 2, StatusFailed, &StoredResult{
+			TokensUsed: 4, CostMicros: 20,
+		}, now.Add(time.Minute)); err != nil {
+			t.Fatalf("gen-2 Settle(failed): %v", err)
+		}
+		got, found, err := s.GetRun(ctx, run.ID)
+		if err != nil || !found {
+			t.Fatalf("GetRun: %+v, %v, %v", got, found, err)
+		}
+		if got.State != StatusFailed || got.ResultOutput != "" {
+			t.Fatalf("gen-2 failed run = %+v, want failed with cleared output", got)
+		}
+		if got.TokensUsed != 14 || got.CostMicros != 70 {
+			t.Fatalf("gen-2 failed usage = (%d, %d), want (14, 70)", got.TokensUsed, got.CostMicros)
+		}
 	})
 
 	t.Run("gen-2 failure clears gen-1 result while preserving cumulative usage", func(t *testing.T) {

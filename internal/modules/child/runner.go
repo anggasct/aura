@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -369,7 +370,7 @@ func (r *StoreHandlerRuns) Settle(ctx context.Context, id string, generation int
 	if settler, ok := r.store.(storeSettler); ok {
 		return settler.Settle(ctx, id, generation, state, stored, now)
 	}
-	if stored != nil {
+	if stored != nil && state == StatusSucceeded {
 		if err := r.store.SetResult(ctx, id, stored, now); err != nil {
 			return err
 		}
@@ -471,25 +472,27 @@ func (s *RuntimeSignaler) SignalChild(ctx context.Context, durableKey, signal st
 }
 
 type SessionRunnerDeps struct {
-	Store     Store
-	Sessions  SessionStore
-	Events    EventStore
-	Turns     TurnRunner
-	Prices    *aurausage.PriceRegistry
-	Currency  string
-	Personas  PersonaKnowledge
-	ModelName string
+	Store        Store
+	Sessions     SessionStore
+	Events       EventStore
+	Turns        TurnRunner
+	Prices       *aurausage.PriceRegistry
+	Currency     string
+	Personas     PersonaKnowledge
+	ModelName    string
+	ResolveModel func(agentID string) (definitionID, modelName string)
 }
 
 type SessionRunner struct {
-	store     Store
-	sessions  SessionStore
-	events    EventStore
-	turns     TurnRunner
-	prices    *aurausage.PriceRegistry
-	currency  string
-	personas  PersonaKnowledge
-	modelName string
+	store        Store
+	sessions     SessionStore
+	events       EventStore
+	turns        TurnRunner
+	prices       *aurausage.PriceRegistry
+	currency     string
+	personas     PersonaKnowledge
+	modelName    string
+	resolveModel func(agentID string) (definitionID, modelName string)
 }
 
 func NewSessionRunner(deps *SessionRunnerDeps) (*SessionRunner, error) {
@@ -497,14 +500,15 @@ func NewSessionRunner(deps *SessionRunnerDeps) (*SessionRunner, error) {
 		return nil, errNilArgument("deps")
 	}
 	return &SessionRunner{
-		store:     deps.Store,
-		sessions:  deps.Sessions,
-		events:    deps.Events,
-		turns:     deps.Turns,
-		prices:    deps.Prices,
-		currency:  deps.Currency,
-		personas:  deps.Personas,
-		modelName: deps.ModelName,
+		store:        deps.Store,
+		sessions:     deps.Sessions,
+		events:       deps.Events,
+		turns:        deps.Turns,
+		prices:       deps.Prices,
+		currency:     deps.Currency,
+		personas:     deps.Personas,
+		modelName:    deps.ModelName,
+		resolveModel: deps.ResolveModel,
 	}, nil
 }
 
@@ -559,24 +563,57 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 	if generation < 1 {
 		generation = max(projection.generation, 1)
 	}
+	defaultDefID, defaultModel := r.resolveModelFor(projection)
+	actualModel := defaultModel
 	turnReq := childTurnRequest(sessionID, strings.TrimSpace(req.ChildID), generation, task, deadline, projection)
 	var texts []string
 	var tokens int64
-	var usageTotals aurausage.Usage
+	var cost int64
 	var steps int
 	var eventSeq int
+	recordEventUsage := func(ev *turn.Event, at time.Time) {
+		if ev == nil {
+			return
+		}
+		evDefID := strings.TrimSpace(ev.ModelDefinitionID)
+		evModel := strings.TrimSpace(ev.ModelVersion)
+		if evModel != "" {
+			actualModel = evModel
+		} else if evDefID != "" {
+			actualModel = evDefID
+		}
+		evTokens, evUsage := childUsageFromRaw(ev.ProviderUsage)
+		if evTokens == 0 && evUsage == (aurausage.Usage{}) {
+			return
+		}
+		if nextTokens, ok := addChecked(tokens, evTokens); ok {
+			tokens = nextTokens
+		} else {
+			tokens = math.MaxInt64
+		}
+		evCost := r.computeCostMicros(cmp.Or(evDefID, defaultDefID), cmp.Or(evModel, defaultModel), evUsage, at)
+		if nextCost, ok := addChecked(cost, evCost); ok {
+			cost = nextCost
+		} else {
+			cost = math.MaxInt64
+		}
+	}
 	for ev, err := range r.turns.Execute(ctx, turnReq) {
 		if err != nil {
+			at := time.Now().UTC()
+			recordEventUsage(&ev, at)
+			partial := partialUsageResult(sessionID, actualModel, tokens, cost, at, projection)
 			if fault.HasCode(err, turn.ErrorCodeBudgetExhausted) || fault.HasCode(err, aurausage.ErrorCodeBudgetExceeded) || errors.Is(err, aurausage.ErrBudgetExceeded) {
-				return Result{}, fault.Wrap(ErrorCodeBudgetExceeded, "child budget is exceeded", err)
+				return partial, fault.Wrap(ErrorCodeBudgetExceeded, "child budget is exceeded", err)
 			}
-			return Result{}, err
+			return partial, err
 		}
 		if isPartialADKEvent(&ev) {
 			continue
 		}
 		if err := r.persistEvent(ctx, sessionID, turnReq.TurnID, projection.ownerID, &ev, &eventSeq); err != nil {
-			return Result{}, err
+			partial := partialUsageResult(sessionID, actualModel, tokens, cost, time.Now().UTC(), projection)
+			return partial, err
 		}
 		steps++
 		for _, text := range childTextParts(ev.Payload) {
@@ -585,45 +622,39 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 			}
 			texts = append(texts, text)
 		}
-		evTokens, evUsage := childUsageFromRaw(ev.ProviderUsage)
-		tokens += evTokens
-		usageTotals.InputTokens += evUsage.InputTokens
-		usageTotals.OutputTokens += evUsage.OutputTokens
-		usageTotals.CacheTokens += evUsage.CacheTokens
-		usageTotals.ReasoningTokens += evUsage.ReasoningTokens
+		recordEventUsage(&ev, time.Now().UTC())
 	}
 	output := strings.TrimSpace(strings.Join(texts, "\n"))
 	if output == "" {
-		return Result{}, Errorf(ErrorCodeChildInvalid, "child produced no output")
+		return partialUsageResult(sessionID, actualModel, tokens, cost, time.Now().UTC(), projection), Errorf(ErrorCodeChildInvalid, "child produced no output")
 	}
 	if len(output) > 8192 {
 		output = output[:8192]
 	}
 	if steps == 0 {
-		return Result{}, Errorf(ErrorCodeChildInvalid, "child produced no events")
+		return partialUsageResult(sessionID, actualModel, tokens, cost, time.Now().UTC(), projection), Errorf(ErrorCodeChildInvalid, "child produced no events")
 	}
 	if tokens == 0 {
 		tokens = childTokensFor(output)
 	}
 	completedAt := time.Now().UTC()
-	cost := r.computeCostMicros(usageTotals, completedAt)
 	if projection.hasBudget {
 		if projection.maxTokens > 0 {
 			totalTokens, ok := addChecked(projection.tokensUsed, tokens)
 			if !ok || totalTokens > projection.maxTokens {
-				return Result{}, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+				return partialUsageResult(sessionID, actualModel, tokens, cost, completedAt, projection), Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
 			}
 		}
 		if projection.maxCost > 0 {
 			totalCost, ok := addChecked(projection.costMicros, cost)
 			if !ok || totalCost > projection.maxCost {
-				return Result{}, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+				return partialUsageResult(sessionID, actualModel, tokens, cost, completedAt, projection), Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
 			}
 		}
 	}
 	result := Result{
 		Status: "completed", Output: output, SessionID: sessionID,
-		Model: r.modelNameOrDefault(), PromptVersion: "v1", Trust: "derived_untrusted",
+		Model: actualModel, PromptVersion: "v1", Trust: "derived_untrusted",
 		TokensUsed: tokens, CostMicros: cost, CompletedAt: completedAt,
 	}
 	projection.applyTo(&result)
@@ -688,19 +719,48 @@ func isPartialADKEvent(ev *turn.Event) bool {
 	return decoded.Partial
 }
 
-func (r *SessionRunner) computeCostMicros(totals aurausage.Usage, at time.Time) int64 {
+func (r *SessionRunner) resolveModelFor(projection *childProjection) (definitionID, modelName string) {
+	if r != nil && r.resolveModel != nil {
+		var agentID string
+		if projection != nil {
+			agentID = strings.TrimSpace(projection.agentID)
+		}
+		defID, resolved := r.resolveModel(agentID)
+		definitionID = strings.TrimSpace(defID)
+		modelName = strings.TrimSpace(resolved)
+	}
+	if modelName == "" {
+		modelName = cmp.Or(definitionID, r.modelNameOrDefault())
+	}
+	return definitionID, modelName
+}
+
+func partialUsageResult(sessionID, modelName string, tokens, cost int64, at time.Time, projection *childProjection) Result {
+	res := Result{
+		SessionID: sessionID, Model: modelName, PromptVersion: "v1", Trust: "derived_untrusted",
+		TokensUsed: tokens, CostMicros: cost, CompletedAt: at,
+	}
+	projection.applyTo(&res)
+	return res
+}
+
+func (r *SessionRunner) computeCostMicros(definitionID, modelName string, totals aurausage.Usage, at time.Time) int64 {
 	if r == nil || r.prices == nil {
 		return 0
 	}
 	if totals.InputTokens == 0 && totals.OutputTokens == 0 && totals.CacheTokens == 0 && totals.ReasoningTokens == 0 {
 		return 0
 	}
-	currency := strings.TrimSpace(r.currency)
-	if currency == "" {
-		currency = "USD"
+	currency := cmp.Or(strings.TrimSpace(r.currency), "USD")
+	var price *aurausage.Price
+	var err error
+	if definitionID != "" {
+		price, err = r.prices.At(definitionID, currency, at)
 	}
-	price, err := r.prices.At(r.modelNameOrDefault(), currency, at)
-	if err == nil && price == nil && r.modelNameOrDefault() != "primary" {
+	if err == nil && price == nil && modelName != "" && modelName != definitionID {
+		price, err = r.prices.At(modelName, currency, at)
+	}
+	if err == nil && price == nil && definitionID == "" && modelName != "primary" {
 		price, err = r.prices.At("primary", currency, at)
 	}
 	if err != nil || price == nil {

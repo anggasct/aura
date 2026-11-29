@@ -12,18 +12,19 @@ import (
 )
 
 type ModuleDeps struct {
-	DB        *sql.DB
-	Config    *Config
-	Sessions  SessionStore
-	Events    EventStore
-	Turns     TurnRunner
-	Runtime   durable.Runtime
-	Signaler  Signaler
-	Prices    *aurausage.PriceRegistry
-	Currency  string
-	Personas  PersonaKnowledge
-	Now       func() time.Time
-	ModelName string
+	DB           *sql.DB
+	Config       *Config
+	Sessions     SessionStore
+	Events       EventStore
+	Turns        TurnRunner
+	Runtime      durable.Runtime
+	Signaler     Signaler
+	Prices       *aurausage.PriceRegistry
+	Currency     string
+	Personas     PersonaKnowledge
+	Now          func() time.Time
+	ModelName    string
+	ResolveModel func(agentID string) (definitionID, modelName string)
 }
 
 type Module struct {
@@ -60,14 +61,15 @@ func New(deps *ModuleDeps) (*Module, error) {
 		events = turnstore.NewEventStore(deps.DB)
 	}
 	runner, err := NewSessionRunner(&SessionRunnerDeps{
-		Store:     store,
-		Sessions:  deps.Sessions,
-		Events:    events,
-		Turns:     deps.Turns,
-		Prices:    deps.Prices,
-		Currency:  deps.Currency,
-		Personas:  deps.Personas,
-		ModelName: deps.ModelName,
+		Store:        store,
+		Sessions:     deps.Sessions,
+		Events:       events,
+		Turns:        deps.Turns,
+		Prices:       deps.Prices,
+		Currency:     deps.Currency,
+		Personas:     deps.Personas,
+		ModelName:    deps.ModelName,
+		ResolveModel: deps.ResolveModel,
 	})
 	if err != nil {
 		return nil, err

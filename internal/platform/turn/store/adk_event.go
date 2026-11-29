@@ -27,6 +27,19 @@ type adkEventPayload struct {
 	FinishReason       genai.FinishReason   `json:"finishReason,omitempty"`
 }
 
+func EventModelMetadata(ev *session.Event) (definitionID, modelVersion string) {
+	if ev == nil {
+		return "", ""
+	}
+	if raw, ok := ev.CustomMetadata["model_definition_id"]; ok {
+		if s, ok := raw.(string); ok {
+			definitionID = strings.TrimSpace(s)
+		}
+	}
+	modelVersion = strings.TrimSpace(ev.ModelVersion)
+	return definitionID, modelVersion
+}
+
 func RuntimeEventFromADK(sessionID, turnID string, ev *session.Event) (turn.Event, error) {
 	if ev == nil {
 		return turn.Event{}, errNilArgument("event")
@@ -50,18 +63,21 @@ func RuntimeEventFromADK(sessionID, turnID string, ev *session.Event) (turn.Even
 		}
 	}
 
+	modelDefID, modelVersion := EventModelMetadata(ev)
 	return turn.Event{
-		ID:            ev.ID,
-		SessionID:     sessionID,
-		TurnID:        turnID,
-		InvocationID:  ev.InvocationID,
-		Branch:        ev.Branch,
-		Author:        ev.Author,
-		Kind:          EventKindADK,
-		SchemaVersion: adkEventSchemaVersion,
-		Payload:       payloadJSON,
-		ProviderUsage: usageJSON,
-		CreatedAt:     ev.Timestamp,
+		ID:                ev.ID,
+		SessionID:         sessionID,
+		TurnID:            turnID,
+		InvocationID:      ev.InvocationID,
+		Branch:            ev.Branch,
+		Author:            ev.Author,
+		Kind:              EventKindADK,
+		SchemaVersion:     adkEventSchemaVersion,
+		Payload:           payloadJSON,
+		ProviderUsage:     usageJSON,
+		ModelDefinitionID: modelDefID,
+		ModelVersion:      modelVersion,
+		CreatedAt:         ev.Timestamp,
 	}, nil
 }
 

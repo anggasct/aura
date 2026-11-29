@@ -952,6 +952,28 @@ func (b *build) onServer() bool { return b.opts.Surface == SurfaceServer }
 
 func (b *build) primaryModel() string { return b.cfg.Models.Definitions["primary"].Model }
 
+func childModelResolver(registry *auraagent.Registry, cfg *appconfig.Config) func(agentID string) (string, string) {
+	if cfg == nil {
+		return nil
+	}
+	return func(agentID string) (string, string) {
+		var route string
+		if registry != nil {
+			var prefer *string
+			if trimmed := strings.TrimSpace(agentID); trimmed != "" {
+				prefer = &trimmed
+			}
+			if def, err := registry.Resolve(nil, prefer); err == nil {
+				route = def.ModelRoute
+			}
+		}
+		if defID, modelName, err := model.RouteModelDefinition(cfg.Models, cfg.ModelRoutes, route); err == nil {
+			return defID, modelName
+		}
+		return "primary", cfg.Models.Definitions["primary"].Model
+	}
+}
+
 func (b *build) repliesToRequester(toolName string) bool {
 	if b.broker == nil {
 		return false
@@ -1695,16 +1717,17 @@ func (b *build) buildSchedule() error {
 			personas = auraagent.RegistryPersonas{Registry: b.registry}
 		}
 		childMod, err := child.New(&child.ModuleDeps{
-			DB:        db,
-			Config:    cfg.Children,
-			Sessions:  b.sessions,
-			Events:    b.events,
-			Turns:     turns,
-			Runtime:   s.broadcastRuntime,
-			Prices:    b.prices,
-			Currency:  cfg.Usage.Currency,
-			Personas:  personas,
-			ModelName: b.primaryModel(),
+			DB:           db,
+			Config:       cfg.Children,
+			Sessions:     b.sessions,
+			Events:       b.events,
+			Turns:        turns,
+			Runtime:      s.broadcastRuntime,
+			Prices:       b.prices,
+			Currency:     cfg.Usage.Currency,
+			Personas:     personas,
+			ModelName:    b.primaryModel(),
+			ResolveModel: childModelResolver(b.registry, cfg),
 		})
 		if err != nil {
 			return err

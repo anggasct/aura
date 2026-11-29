@@ -423,8 +423,8 @@ func TestCancelledChildClearsDanglingResultFromInterruptedSettle(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("GetRun: %+v, %v, %v", stored, found, err)
 	}
-	if stored.State != child.StatusCancelled || stored.ResultStatus != "" || stored.ResultOutput != "" || stored.TokensUsed != 0 || stored.CostMicros != 0 {
-		t.Fatalf("stored run after cancel = %+v, want cancelled with cleared result", stored)
+	if stored.State != child.StatusCancelled || stored.ResultStatus != "" || stored.ResultOutput != "" || stored.TokensUsed != 42 || stored.CostMicros != 99 {
+		t.Fatalf("stored run after cancel = %+v, want cancelled with cleared result and preserved usage", stored)
 	}
 	showRes, err := rig.Registry.Invoke(t.Context(), "children.show", &operation.Call{
 		Caller: operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner},

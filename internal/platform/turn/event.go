@@ -15,18 +15,20 @@ type Session struct {
 }
 
 type Event struct {
-	ID            string
-	SessionID     string
-	Sequence      uint64
-	TurnID        string
-	InvocationID  string
-	Branch        string
-	Author        string
-	Kind          string
-	SchemaVersion uint16
-	Payload       json.RawMessage
-	ProviderUsage json.RawMessage
-	CreatedAt     time.Time
+	ID                string
+	SessionID         string
+	Sequence          uint64
+	TurnID            string
+	InvocationID      string
+	Branch            string
+	Author            string
+	Kind              string
+	SchemaVersion     uint16
+	Payload           json.RawMessage
+	ProviderUsage     json.RawMessage
+	ModelDefinitionID string
+	ModelVersion      string
+	CreatedAt         time.Time
 }
 
 type DedupeClaim struct {
