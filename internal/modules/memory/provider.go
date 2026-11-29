@@ -155,7 +155,9 @@ func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.Unt
 		return nil, observation, fault.New(ErrorCodeQueryInvalid, "recall persona is not registered")
 	}
 	var activeMaxSeq uint64
+	excludeActiveWindow := false
 	if p.liveWindow != nil {
+		excludeActiveWindow = true
 		endSeq, compacted, err := p.liveWindow.CompactedUpTo(ctx, req.SessionID)
 		if err != nil {
 			p.logger.DebugContext(ctx, "memory live window lookup failed", "component", "memory", "session_id", req.SessionID, "error", err)
@@ -172,7 +174,7 @@ func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.Unt
 		Query:                    query,
 		Before:                   now,
 		Now:                      now,
-		ExcludeActiveWindow:      true,
+		ExcludeActiveWindow:      excludeActiveWindow,
 		ActiveSessionMaxSequence: activeMaxSeq,
 	}, p.model, p.summarizer)
 	if err != nil {

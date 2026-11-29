@@ -69,7 +69,7 @@ func TestProviderRecallTurnAttachesEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProvider(): %v", err)
 	}
-	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-2", "nightly backup"))
+	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-1", "nightly backup"))
 	if err != nil {
 		t.Fatalf("RecallTurn(): %v", err)
 	}
@@ -85,6 +85,24 @@ func TestProviderRecallTurnAttachesEvidence(t *testing.T) {
 	observation := sink.observations[0]
 	if observation.Outcome != OutcomeOK || observation.Documents != 1 || observation.Duration < 0 {
 		t.Errorf("observation = %+v", observation)
+	}
+}
+
+func TestProviderWithoutLiveWindowRecallsTheQuerySession(t *testing.T) {
+	store := newFakeDocumentStore()
+	sink := &observationSink{}
+	service := providerService(t, store, sink)
+	seedProviderDocument(t, service, "sess-1", 1, "the quarterly capacity review is archived")
+	provider, err := NewProvider(service, &ProviderConfig{Scopes: testScopes})
+	if err != nil {
+		t.Fatalf("NewProvider(): %v", err)
+	}
+	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-1", "capacity review"))
+	if err != nil {
+		t.Fatalf("RecallTurn(): %v", err)
+	}
+	if evidence == nil || len(evidence.Documents) != 1 || evidence.Documents[0].SessionID != "sess-1" {
+		t.Fatalf("evidence = %+v, want the session-first doc when no live window is wired", evidence)
 	}
 }
 
@@ -140,7 +158,7 @@ func TestProviderScreensSecretsFromEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProvider(): %v", err)
 	}
-	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-2", "backup token"))
+	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-1", "backup token"))
 	if err != nil {
 		t.Fatalf("RecallTurn(): %v", err)
 	}
@@ -164,7 +182,7 @@ func TestProviderSpanExposesMetadataNotContent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProvider(): %v", err)
 	}
-	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-2", "deployment notes"))
+	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-1", "deployment notes"))
 	if err != nil {
 		t.Fatalf("RecallTurn(): %v", err)
 	}
