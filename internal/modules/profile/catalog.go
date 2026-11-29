@@ -76,11 +76,14 @@ func Catalog() operation.Catalog {
 		Group: operation.Group{Name: GroupName, Summary: "Inspect and manage the learned owner profile"},
 		Descriptors: []operation.Descriptor{
 			{
-				ID: operationAccept, Summary: "Accept a learned fact as owner-verified", Exposure: operation.ExposureOwner,
-				Risk: operation.RiskChange, Commit: operation.CommitTransactional, UntrustedOutput: true, Preview: true, Confirmation: operation.ConfirmPreviewWithCode, Needs: needs,
-				Description: "Marks a candidate or learned fact owner-verified, which puts it into every owner turn, and prints the whole value it verified. A fact carrying a taint source prints a preview with a confirmation code and applies only with --apply <code>, clearing the taint source. A fact that another verified fact already holds the slot of is refused. Only the owner accepts; the agent has no accept.",
-				Params:      []operation.Param{factIDParam()},
-				Output:      fieldsOutput(operation.OutputRecord, "accepted", "category", "key", "value", "origin"),
+				ID: operationAccept, Summary: "Accept a learned fact as owner-verified", Exposure: operation.ExposureAgent,
+				Risk: operation.RiskTrustGrant, Commit: operation.CommitTransactional, UntrustedOutput: true, Preview: true, Confirmation: operation.ConfirmPreviewWithCode, TaintedGrant: operation.TaintedGrantInert, Needs: needs,
+				Description: "Marks a candidate or learned fact owner-verified, which puts it into every owner turn, and prints the whole value it verified. A fact carrying a taint source prints a preview with a confirmation code and applies only with --apply <code>, clearing the taint source. A fact that another verified fact already holds the slot of is refused.",
+				Texts: []operation.SurfaceText{
+					{Surface: operation.SurfaceAgent, Text: "Asks the owner for an exact approval card showing the full fact, its origin, taint source, and any unverified active fact it replaces. Approving the card immediately marks the fact owner-verified for every owner turn, clears its taint source, and retires redundant candidates. A fact that another verified fact already holds the slot of is refused."},
+				},
+				Params: []operation.Param{factIDParam()},
+				Output: fieldsOutput(operation.OutputRecord, "accepted", "category", "key", "value", "origin"),
 			},
 			{
 				ID: operationDelete, Summary: "Preview or delete a profile fact", Exposure: operation.ExposureAgent,
@@ -112,10 +115,10 @@ func Catalog() operation.Catalog {
 			},
 			{
 				ID: operationSet, Summary: "Set a profile fact", Exposure: operation.ExposureAgent,
-				Risk: operation.RiskChange, Commit: operation.CommitTransactional, Needs: needs,
+				Risk: operation.RiskTrustGrant, Commit: operation.CommitTransactional, Preview: true, Confirmation: operation.ConfirmRunDirectly, TaintedGrant: operation.TaintedGrantInert, Needs: needs,
 				Description: "Stores an owner-verified fact, which is injected into every owner turn. A value that an agent proposed or that was rejected becomes owner-verified at once.",
 				Texts: []operation.SurfaceText{
-					{Surface: operation.SurfaceAgent, Text: "Records a fact with origin agent. It is not verified and is not injected into owner turns: it waits in the owner's review with the learned facts until the owner accepts it. You cannot verify a fact yourself. The key takes up to 32 and the value up to 200 printable characters on one line, with no control, direction or prompt-marker characters, so the owner can read the whole fact on the review screen."},
+					{Surface: operation.SurfaceAgent, Text: "Asks the owner for an exact approval card; approving immediately stores the fact as owner-verified (origin agent) for every owner turn and retires redundant candidates. Write key and value in concise English regardless of conversation language, preserving proper nouns, product names, and quoted terms as-is. The key takes up to 32 and the value up to 200 printable characters on one line, with no control, direction or prompt-marker characters, so the owner can read the whole fact on the approval card."},
 				},
 				Params: setParams(), Output: textOutput(),
 			},

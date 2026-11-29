@@ -221,3 +221,21 @@ func TestExtractPrompt(t *testing.T) {
 		t.Errorf("expected bound rejection")
 	}
 }
+
+func TestExtractPromptRequiresCanonicalEnglishAndCrossLanguageDedupe(t *testing.T) {
+	t.Parallel()
+	prompt, err := ExtractPrompt("v1", 2048)
+	if err != nil {
+		t.Fatalf("ExtractPrompt: %v", err)
+	}
+	for _, want := range []string{
+		"concise English",
+		"preserving proper nouns, product names, and quoted terms as-is",
+		"regardless of the conversation language",
+		"skip facts already captured with the same meaning (including across languages such as Indonesian vs English)",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("ExtractPrompt missing %q:\n%s", want, prompt)
+		}
+	}
+}

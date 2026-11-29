@@ -184,33 +184,36 @@ func TestAnEmptyDeletePreviewIsNothingToDoOnEverySurface(t *testing.T) {
 
 func TestAProposalAnswersWithTheStoredState(t *testing.T) {
 	const input = `{"category":"language","key":"backend","value":"Go"}`
-	cases := []struct {
-		name  string
-		seed  func(*testing.T, *opsRig)
-		wants string
-		not   string
-	}{
-		{name: "a new proposal", seed: func(*testing.T, *opsRig) {}, wants: "proposed: ", not: "stored"},
-		{name: "an owner-verified fact", seed: func(t *testing.T, rig *opsRig) {
-			if err := rig.profile.SeedVerified(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-		}, wants: "owner-verified", not: "proposed"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newOpsRig(t)
-			tc.seed(t, rig)
+	t.Run("a new fact is stored on approval", func(t *testing.T) {
+		rig := newOpsRig(t)
 
-			outcome := rig.tool("profile.set", input)
+		outcome := rig.tool("profile.set", input)
 
-			requireOK(t, outcome)
-			text := resultText(t, outcome.Output)
-			if !strings.Contains(text, tc.wants) || strings.Contains(text, tc.not) {
-				t.Errorf("the agent was told %q, want %q and not %q", text, tc.wants, tc.not)
-			}
-		})
-	}
+		requireOK(t, outcome)
+		if len(rig.Prompts()) != 1 {
+			t.Fatalf("cards = %d, want 1", len(rig.Prompts()))
+		}
+		text := resultText(t, outcome.Output)
+		if want := "set: " + profiletest.VerifiedFactID(); text != want {
+			t.Errorf("the agent was told %q, want %q", text, want)
+		}
+	})
+	t.Run("an already owner-verified fact needs no approval card", func(t *testing.T) {
+		rig := newOpsRig(t)
+		if err := rig.profile.SeedVerified(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		outcome := rig.tool("profile.set", input)
+
+		requireOK(t, outcome)
+		if len(rig.Prompts()) != 0 {
+			t.Fatalf("cards = %d, want 0", len(rig.Prompts()))
+		}
+		if !strings.Contains(outcome.Output, "fact is already owner-verified") || !strings.Contains(outcome.Output, `"empty":true`) {
+			t.Errorf("outcome = %s, want empty preview", outcome.Output)
+		}
+	})
 }
 
 func TestAnOwnerSetOfAnAgentValueWinsInEveryPriorState(t *testing.T) {

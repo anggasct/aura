@@ -456,6 +456,15 @@ func TestProfileHybridSearchMatchesVerifiedActiveFactsOnly(t *testing.T) {
 		if err != nil || acceptedFail.Status != StatusActive || !acceptedFail.OwnerVerified {
 			t.Fatalf("profile.accept rolled back on embed error: (%+v, %v)", acceptedFail, err)
 		}
+
+		rolledBackRan := false
+		_ = sqlite.RunInTx(t.Context(), db, func(txCtx stdcontext.Context) error {
+			mod.Service().AfterCommit(txCtx, func() { rolledBackRan = true })
+			return errors.New("abort transaction")
+		})
+		if rolledBackRan {
+			t.Fatal("AfterCommit hook ran after a rolled-back transaction")
+		}
 	})
 
 	t.Run("lexical fallback on embed failure and stale fingerprint health warning", func(t *testing.T) {
