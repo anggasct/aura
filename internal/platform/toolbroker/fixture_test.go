@@ -188,7 +188,7 @@ func fixtureDefinitions() []tools.Definition {
 		},
 		{
 			Name: "handoff_to_owner", Version: tools.Version,
-			Schema: []byte(`{"type":"object"}`), OptIn: true, Orchestration: true,
+			Schema: []byte(`{"type":"object"}`), OptIn: true, Orchestration: true, StateChanging: true,
 			Validator: func(raw json.RawMessage) (json.RawMessage, error) {
 				v, err := tools.DecodeObject(raw)
 				if err != nil {
@@ -315,7 +315,7 @@ func fixtureDefinitions() []tools.Definition {
 			},
 		},
 		{
-			Name: "workflow_cancel", Version: tools.Version, Schema: []byte(`{"type":"object"}`), OptIn: true, Orchestration: true,
+			Name: "workflow_cancel", Version: tools.Version, Schema: []byte(`{"type":"object"}`), OptIn: true, Orchestration: true, StateChanging: true,
 			Validator: func(raw json.RawMessage) (json.RawMessage, error) {
 				v, err := tools.DecodeObject(raw)
 				if err != nil {

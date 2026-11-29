@@ -102,6 +102,7 @@ type Definition struct {
 	OptIn                bool
 	OwnerOptIn           bool
 	ExternalSink         bool
+	StateChanging        bool
 	ReachesNetwork       bool
 	NoStandingGrant      bool
 	Orchestration        bool
@@ -143,6 +144,10 @@ type SinkRelief struct {
 
 func (d *Definition) IsExternalSink() bool {
 	return d.ExternalSink || d.Server != "" || d.Plugin != nil
+}
+
+func (d *Definition) RequiresTaintedApproval() bool {
+	return d != nil && (d.IsExternalSink() || d.StateChanging)
 }
 
 func (d *Definition) ResultMayTaint() bool {

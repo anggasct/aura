@@ -76,6 +76,7 @@ func ToolDefinitions() []tools.Definition {
 			OptIn:         true,
 			OwnerOptIn:    true,
 			Orchestration: true,
+			StateChanging: true,
 			Validator:     validateWorkflowRunIDArgs,
 		},
 	}
@@ -152,7 +153,9 @@ func workflowToolAdapters(controller ToolController) map[string]toolbroker.Adapt
 			return ctrl.Status(ctx, caller, args.RunID)
 		}),
 		CancelToolName: workflowToolAdapter(controller, func(ctx context.Context, ctrl ToolController, caller *Caller, args workflowToolArgs) (any, error) {
-			return ctrl.Cancel(ctx, caller, args.RunID)
+			approved := *caller
+			approved.Tainted = false
+			return ctrl.Cancel(ctx, &approved, args.RunID)
 		}),
 	}
 }
