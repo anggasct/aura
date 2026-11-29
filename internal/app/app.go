@@ -396,6 +396,13 @@ func ConfigCheck(cmd *cobra.Command, gf *GlobalFlags) error {
 	if err != nil {
 		return err
 	}
+	registry, err := buildAgentRegistry(result.Config)
+	if err != nil {
+		return err
+	}
+	if _, err := auraagent.NewRouter(registry, channelAccounts(&result.Config.Channels), result.Config.Bindings); err != nil {
+		return err
+	}
 	level, format := resolveLogging(cmd, result.Config)
 	logger, err := logging.Setup(level, format, cmd.ErrOrStderr())
 	if err != nil {
