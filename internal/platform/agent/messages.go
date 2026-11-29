@@ -14,6 +14,11 @@ import (
 const (
 	DefaultMessageLanguage = "en"
 	MessageLanguageID      = "id"
+
+	MinCommandSummaryRunes = 3
+	MaxCommandSummaryRunes = 256
+
+	commandSummaryKeyPrefix = "command_summary_"
 )
 
 const (
@@ -76,6 +81,26 @@ const (
 	MessageCommandFailed               = "command_failed"
 	MessageCommandUsage                = "command_usage"
 	MessageCommandUnknown              = "command_unknown"
+	MessageCommandHelpHeader           = "command_help_header"
+	MessageCommandSummaryHelp          = "command_summary_help"
+	MessageCommandSummaryForgetme      = "command_summary_forgetme"
+	MessageCommandSummaryStatus        = "command_summary_status"
+	MessageCommandSummarySession       = "command_summary_session"
+	MessageCommandSummaryNew           = "command_summary_new"
+	MessageCommandSummaryCancel        = "command_summary_cancel"
+	MessageCommandSummarySkill         = "command_summary_skill"
+	MessageCommandSummaryBroadcast     = "command_summary_broadcast"
+	MessageCommandSummaryChildren      = "command_summary_children"
+	MessageCommandSummaryEffects       = "command_summary_effects"
+	MessageCommandSummaryHandoff       = "command_summary_handoff"
+	MessageCommandSummaryCron          = "command_summary_cron"
+	MessageCommandSummaryKB            = "command_summary_kb"
+	MessageCommandSummaryMCP           = "command_summary_mcp"
+	MessageCommandSummaryMemory        = "command_summary_memory"
+	MessageCommandSummaryPlugin        = "command_summary_plugin"
+	MessageCommandSummaryProfile       = "command_summary_profile"
+	MessageCommandSummarySkills        = "command_summary_skills"
+	MessageCommandSummaryWorkflow      = "command_summary_workflow"
 	MessageApprovalSummary             = "approval_summary"
 	MessageApprovalActionExec          = "approval_action_exec"
 	MessageApprovalActionCodeExecute   = "approval_action_code_execute"
@@ -198,6 +223,26 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandFailed:               "/" + CommandPlaceholder + " failed; check aura status.",
 		MessageCommandUsage:                "Usage: /" + CommandPlaceholder + " " + UsagePlaceholder,
 		MessageCommandUnknown:              "Unknown command. Try /help.",
+		MessageCommandHelpHeader:           "Commands:",
+		MessageCommandSummaryHelp:          "Show available commands",
+		MessageCommandSummaryForgetme:      "Erase your conversations and data with this bot",
+		MessageCommandSummaryStatus:        "Show the current conversation status",
+		MessageCommandSummarySession:       "Show or switch the current conversation",
+		MessageCommandSummaryNew:           "Start a new conversation",
+		MessageCommandSummaryCancel:        "Stop the current request",
+		MessageCommandSummarySkill:         "Activate a skill",
+		MessageCommandSummaryBroadcast:     "Inspect and send proactive owner notifications",
+		MessageCommandSummaryChildren:      "Inspect and manage durable child agent runs",
+		MessageCommandSummaryEffects:       "Inspect and resolve durable external effects",
+		MessageCommandSummaryHandoff:       "Inspect, reply to, and release handed-off sessions",
+		MessageCommandSummaryCron:          "Manage scheduled recurring jobs",
+		MessageCommandSummaryKB:            "Manage knowledge collections",
+		MessageCommandSummaryMCP:           "Review configured MCP servers and their trust state",
+		MessageCommandSummaryMemory:        "Inspect and forget projected session memory",
+		MessageCommandSummaryPlugin:        "Install, review and approve plugins",
+		MessageCommandSummaryProfile:       "Inspect and manage the learned owner profile",
+		MessageCommandSummarySkills:        "Inspect and review agent skills",
+		MessageCommandSummaryWorkflow:      "Validate and run declarative workflows",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "run a command",
 		MessageApprovalActionCodeExecute:   "run code",
@@ -269,6 +314,26 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandFailed:               "/" + CommandPlaceholder + " gagal; cek aura status.",
 		MessageCommandUsage:                "Cara pakai: /" + CommandPlaceholder + " " + UsagePlaceholder,
 		MessageCommandUnknown:              "Perintah tidak dikenal. Coba /help.",
+		MessageCommandHelpHeader:           "Perintah:",
+		MessageCommandSummaryHelp:          "Tampilkan daftar perintah",
+		MessageCommandSummaryForgetme:      "Hapus percakapan dan datamu dengan bot ini",
+		MessageCommandSummaryStatus:        "Tampilkan status percakapan saat ini",
+		MessageCommandSummarySession:       "Tampilkan atau ganti percakapan saat ini",
+		MessageCommandSummaryNew:           "Mulai percakapan baru",
+		MessageCommandSummaryCancel:        "Hentikan permintaan yang berjalan",
+		MessageCommandSummarySkill:         "Aktifkan skill",
+		MessageCommandSummaryBroadcast:     "Periksa dan kirim notifikasi proaktif pemilik",
+		MessageCommandSummaryChildren:      "Periksa dan kelola run child agent",
+		MessageCommandSummaryEffects:       "Periksa dan selesaikan efek eksternal",
+		MessageCommandSummaryHandoff:       "Periksa, balas, dan lepaskan percakapan handoff",
+		MessageCommandSummaryCron:          "Kelola tugas terjadwal berulang",
+		MessageCommandSummaryKB:            "Kelola koleksi pengetahuan",
+		MessageCommandSummaryMCP:           "Tinjau server MCP dan status kepercayaannya",
+		MessageCommandSummaryMemory:        "Periksa dan hapus memori percakapan",
+		MessageCommandSummaryPlugin:        "Pasang, tinjau, dan setujui plugin",
+		MessageCommandSummaryProfile:       "Periksa dan kelola profil pemilik",
+		MessageCommandSummarySkills:        "Periksa dan tinjau skill agen",
+		MessageCommandSummaryWorkflow:      "Validasi dan jalankan workflow deklaratif",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "menjalankan perintah",
 		MessageApprovalActionCodeExecute:   "menjalankan kode",
@@ -305,6 +370,18 @@ func DefaultMessage(key string) string {
 
 func IsBundleOnlyMessage(key string) bool {
 	return bundleOnlyMessages[key]
+}
+
+func CommandSummaryKey(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return ""
+	}
+	return commandSummaryKeyPrefix + strings.ReplaceAll(strings.ToLower(trimmed), "-", "_")
+}
+
+func IsCommandSummaryMessage(key string) bool {
+	return strings.HasPrefix(key, commandSummaryKeyPrefix) && len(key) > len(commandSummaryKeyPrefix)
 }
 
 func PersonaMessageDefaults() map[string]string {

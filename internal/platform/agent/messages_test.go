@@ -5,7 +5,11 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 type logCaptureHandler struct {
@@ -216,5 +220,72 @@ func TestBundleOnlyMessagesIgnorePersonaOverrides(t *testing.T) {
 	}
 	if got := def.Message(MessageApprovalUntrustedInput); got != messageBundles[MessageLanguageID][MessageApprovalUntrustedInput] {
 		t.Errorf("Message(%q) = %q, want bundle text", MessageApprovalUntrustedInput, got)
+	}
+}
+
+func TestCommandSummaryValidation(t *testing.T) {
+	if got := CommandSummaryKey("  Skill-Create "); got != "command_summary_skill_create" {
+		t.Errorf("CommandSummaryKey = %q", got)
+	}
+	if got := CommandSummaryKey("   "); got != "" {
+		t.Errorf("CommandSummaryKey(blank) = %q, want empty", got)
+	}
+	if IsCommandSummaryMessage("command_summary_") || !IsCommandSummaryMessage(MessageCommandSummaryHelp) {
+		t.Errorf("IsCommandSummaryMessage mismatch")
+	}
+
+	for _, lang := range slices.Sorted(maps.Keys(messageBundles)) {
+		bundle := messageBundles[lang]
+		var summaryCount int
+		for key, value := range bundle {
+			if !IsCommandSummaryMessage(key) {
+				continue
+			}
+			summaryCount++
+			if !utf8.ValidString(value) {
+				t.Errorf("%s.%s is not valid UTF-8", lang, key)
+			}
+			if n := utf8.RuneCountInString(value); n < MinCommandSummaryRunes || n > MaxCommandSummaryRunes {
+				t.Errorf("%s.%s rune count = %d, want [%d, %d]", lang, key, n, MinCommandSummaryRunes, MaxCommandSummaryRunes)
+			}
+			if len(MessagePlaceholders(key)) != 0 {
+				t.Errorf("%s.%s has unexpected placeholders", lang, key)
+			}
+		}
+		if summaryCount != 19 {
+			t.Errorf("bundle %q command_summary_* count = %d, want 19", lang, summaryCount)
+		}
+	}
+
+	cases := []struct {
+		name    string
+		value   string
+		wantErr bool
+	}{
+		{name: "too short", value: "hi", wantErr: true},
+		{name: "too long", value: strings.Repeat("a", MaxCommandSummaryRunes+1), wantErr: true},
+		{name: "leading whitespace", value: " help", wantErr: true},
+		{name: "trailing whitespace", value: "help ", wantErr: true},
+		{name: "newline", value: "line1\nline2", wantErr: true},
+		{name: "control char", value: "help\x00me", wantErr: true},
+		{name: "stray placeholder", value: "Run {command}", wantErr: true},
+		{name: "exact min runes", value: "abc", wantErr: false},
+		{name: "exact max runes", value: strings.Repeat("é", MaxCommandSummaryRunes), wantErr: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			override := kantorOverride()
+			override.Messages = map[string]string{MessageCommandSummaryHelp: tc.value}
+			err := (Config{Definitions: []Persona{override}}).Validate()
+			if tc.wantErr {
+				if !fault.HasCode(err, ErrorCodePersonaInvalid) {
+					t.Fatalf("Validate(%q) = %v, want %s", tc.value, err, ErrorCodePersonaInvalid)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Validate(%q) = %v, want nil", tc.value, err)
+			}
+		})
 	}
 }

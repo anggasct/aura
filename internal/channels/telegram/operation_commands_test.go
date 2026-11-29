@@ -144,11 +144,11 @@ func TestMenuStaysWithinTheCommandLimit(t *testing.T) {
 	for i := range maxMenuCommands + 20 {
 		bound = append(bound, command.Definition{Name: "group" + strconv.Itoa(i), Summary: "a group", Audience: command.AudienceOwner, Kind: command.KindOperation})
 	}
-	menu := menuCommands(bound, command.AudienceOwner)
+	menu := menuCommands(bound, nil, command.AudienceOwner)
 	if len(menu) != maxMenuCommands || menu[0].Command != "group0" || menu[len(menu)-1].Command != "group"+strconv.Itoa(maxMenuCommands-1) {
 		t.Errorf("menu = %d entries from %s to %s, want the first %d in order", len(menu), menu[0].Command, menu[len(menu)-1].Command, maxMenuCommands)
 	}
-	if got := menuCommands(nil, command.AudienceOwner); len(got) != 0 {
+	if got := menuCommands(nil, nil, command.AudienceOwner); len(got) != 0 {
 		t.Errorf("an empty binding menu = %v", got)
 	}
 }

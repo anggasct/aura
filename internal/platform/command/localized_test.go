@@ -487,4 +487,172 @@ func TestTerminalRepliesAreUnchanged(t *testing.T) {
 	if got := run(t, failing, owner, "/skill pdf"); !slices.Equal(got.Lines, []string{"aura: skill pdf: skill is not available"}) {
 		t.Errorf("terminal /skill err = %q", got.Lines)
 	}
+	if got := run(t, d, owner, "/help"); !slices.Equal(got.Lines, d.Registry().Help(ChannelTerminal, principal.ClassOwner, true)) {
+		t.Errorf("terminal /help = %q, want unchanged terminal help", got.Lines)
+	} else if len(got.Lines) == 0 || got.Lines[0] != "commands:" || !strings.Contains(strings.Join(got.Lines, "\n"), "show this help") {
+		t.Errorf("terminal /help = %q, want lowercase commands: and English catalog summaries", got.Lines)
+	}
+}
+
+func TestMessengerHelpIsLocalized(t *testing.T) {
+	cronDef := Definition{
+		Name:     "cron",
+		Usage:    "<verb> [arguments]",
+		Summary:  "Manage scheduled recurring jobs",
+		Audience: AudienceOwner,
+		Kind:     KindOperation,
+		MaxArgs:  Variadic,
+	}
+	customDef := Definition{
+		Name:     "custom-unbundled",
+		Summary:  "Fallback summary text",
+		Audience: AudienceOwner,
+		Kind:     KindLocal,
+	}
+	newHelpDispatcher := func(t *testing.T, texts Texts, extra ...Definition) *Dispatcher {
+		t.Helper()
+		defs := append(Catalog(), extra...)
+		names := append([]string{}, MessengerNames()...)
+		for i := range extra {
+			names = append(names, extra[i].Name)
+		}
+		reg, err := NewRegistry(defs, Binding{Channel: "discord", Style: StyleMessenger, Names: names})
+		if err != nil {
+			t.Fatalf("NewRegistry: %v", err)
+		}
+		d, err := NewDispatcher(reg, &Ports{Sessions: &spyPorts{}, Turns: &spyPorts{}, Skills: &spyPorts{}, Texts: texts}, nil)
+		if err != nil {
+			t.Fatalf("NewDispatcher: %v", err)
+		}
+		return d
+	}
+
+	t.Run("en and id bundles across direct owner, group owner, and guest", func(t *testing.T) {
+		for _, tc := range []struct {
+			lang       string
+			wantHeader string
+			wantHelp   string
+			wantCron   string
+			wantForget string
+		}{
+			{
+				lang:       agent.DefaultMessageLanguage,
+				wantHeader: "Commands:",
+				wantHelp:   "Show available commands",
+				wantCron:   "Manage scheduled recurring jobs",
+				wantForget: "Erase your conversations and data with this bot",
+			},
+			{
+				lang:       agent.MessageLanguageID,
+				wantHeader: "Perintah:",
+				wantHelp:   "Tampilkan daftar perintah",
+				wantCron:   "Kelola tugas terjadwal berulang",
+				wantForget: "Hapus percakapan dan datamu dengan bot ini",
+			},
+		} {
+			t.Run(tc.lang, func(t *testing.T) {
+				registry := buildTestRegistry(t, tc.lang)
+				d := newHelpDispatcher(t, registryTexts{registry: registry}, cronDef)
+
+				directOwner := &Caller{Channel: "discord", PrincipalID: principal.OwnerID, Class: principal.ClassOwner, Direct: true, AgentID: agent.DefaultID}
+				gotDirect := run(t, d, directOwner, "/help").Lines
+				if len(gotDirect) == 0 || gotDirect[0] != tc.wantHeader {
+					t.Fatalf("direct owner header = %q, want %q", gotDirect, tc.wantHeader)
+				}
+				directText := strings.Join(gotDirect, "\n")
+				if !strings.Contains(directText, tc.wantHelp) || !strings.Contains(directText, tc.wantCron) {
+					t.Errorf("direct owner /help = %q, want %q and %q", directText, tc.wantHelp, tc.wantCron)
+				}
+				prefix, _, found := strings.Cut(gotDirect[1], tc.wantHelp)
+				if !found {
+					t.Fatalf("first row %q missing %q", gotDirect[1], tc.wantHelp)
+				}
+				summaryCol := len([]rune(prefix))
+				for _, line := range gotDirect[1:] {
+					if !strings.HasPrefix(line, "  /") {
+						t.Errorf("row %q missing two-space indent", line)
+					}
+					runes := []rune(line)
+					if len(runes) <= summaryCol || string(runes[summaryCol-2:summaryCol]) != "  " {
+						t.Errorf("row %q not aligned to rune column %d", line, summaryCol)
+					}
+				}
+
+				groupOwner := &Caller{Channel: "discord", PrincipalID: principal.OwnerID, Class: principal.ClassOwner, Direct: false, AgentID: agent.DefaultID}
+				gotGroup := strings.Join(run(t, d, groupOwner, "/help").Lines, "\n")
+				if strings.Contains(gotGroup, "/cron") {
+					t.Errorf("group owner /help leaked operation group: %q", gotGroup)
+				}
+
+				for _, guestClass := range []principal.Class{principal.ClassTrusted, principal.ClassPublic} {
+					guest := &Caller{Channel: "discord", PrincipalID: "discord:2", Class: guestClass, Direct: true, AgentID: agent.DefaultID}
+					gotGuest := run(t, d, guest, "/help").Lines
+					if len(gotGuest) != 3 || gotGuest[0] != tc.wantHeader {
+						t.Fatalf("guest(%s) /help = %q, want header + 2 rows", guestClass, gotGuest)
+					}
+					guestText := strings.Join(gotGuest, "\n")
+					if !strings.Contains(guestText, tc.wantHelp) || !strings.Contains(guestText, tc.wantForget) {
+						t.Errorf("guest(%s) /help = %q, want %q and %q", guestClass, guestText, tc.wantHelp, tc.wantForget)
+					}
+					if strings.Contains(guestText, "/status") || strings.Contains(guestText, "/cron") {
+						t.Errorf("guest(%s) /help leaked owner command: %q", guestClass, guestText)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("persona overrides win over deployment bundle", func(t *testing.T) {
+		override := agent.Persona{
+			ID:           "kuma",
+			Name:         "Kuma",
+			Description:  "Helper",
+			Instructions: "Help.",
+			Messages: map[string]string{
+				agent.MessageCommandHelpHeader:  "Menu Kuma:",
+				agent.MessageCommandSummaryHelp: "Lihat bantuan Kuma",
+				agent.MessageCommandSummaryCron: "Atur jadwal otomatis",
+			},
+		}
+		registry := buildTestRegistry(t, agent.MessageLanguageID, override)
+		d := newHelpDispatcher(t, registryTexts{registry: registry}, cronDef)
+		owner := &Caller{Channel: "discord", PrincipalID: principal.OwnerID, Class: principal.ClassOwner, Direct: true, AgentID: "kuma"}
+		got := run(t, d, owner, "/help").Lines
+		if len(got) == 0 || got[0] != "Menu Kuma:" {
+			t.Fatalf("header = %q, want Menu Kuma:", got)
+		}
+		joined := strings.Join(got, "\n")
+		if !strings.Contains(joined, "Lihat bantuan Kuma") || !strings.Contains(joined, "Atur jadwal otomatis") || !strings.Contains(joined, "Mulai percakapan baru") {
+			t.Errorf("override /help = %q", joined)
+		}
+	})
+
+	t.Run("fallbacks for unsupported language, unknown/empty agent, nil Texts, and unbundled command", func(t *testing.T) {
+		for _, lang := range []string{"fr", "ms", "und"} {
+			registry := buildTestRegistry(t, lang)
+			d := newHelpDispatcher(t, registryTexts{registry: registry}, customDef)
+			owner := &Caller{Channel: "discord", PrincipalID: principal.OwnerID, Class: principal.ClassOwner, Direct: true, AgentID: agent.DefaultID}
+			got := strings.Join(run(t, d, owner, "/help").Lines, "\n")
+			if !strings.HasPrefix(got, "Commands:\n") || !strings.Contains(got, "Show available commands") || !strings.Contains(got, "Fallback summary text") {
+				t.Errorf("lang=%q /help = %q, want en + def.Summary fallback", lang, got)
+			}
+		}
+
+		idRegistry := buildTestRegistry(t, agent.MessageLanguageID)
+		d := newHelpDispatcher(t, registryTexts{registry: idRegistry}, customDef)
+		for _, agentID := range []string{"ghost", ""} {
+			owner := &Caller{Channel: "discord", PrincipalID: principal.OwnerID, Class: principal.ClassOwner, Direct: true, AgentID: agentID}
+			got := strings.Join(run(t, d, owner, "/help").Lines, "\n")
+			if !strings.HasPrefix(got, "Commands:\n") || !strings.Contains(got, "Show available commands") {
+				t.Errorf("agentID=%q /help = %q, want en fallback", agentID, got)
+			}
+		}
+
+		nilTextsDispatcher := newHelpDispatcher(t, nil, customDef)
+		owner := &Caller{Channel: "discord", PrincipalID: principal.OwnerID, Class: principal.ClassOwner, Direct: true, AgentID: agent.DefaultID}
+		got := strings.Join(run(t, nilTextsDispatcher, owner, "/help").Lines, "\n")
+		if !strings.HasPrefix(got, "Commands:\n") || !strings.Contains(got, "Show available commands") || !strings.Contains(got, "Fallback summary text") {
+			t.Errorf("nil Texts /help = %q, want en + def.Summary fallback", got)
+		}
+	})
 }

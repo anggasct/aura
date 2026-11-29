@@ -108,10 +108,10 @@ func TestCommandsRunInAPrivateChat(t *testing.T) {
 		text string
 		want string
 	}{
-		{"help lists the command set", "/help", "commands:"},
+		{"help lists the command set", "/help", "Commands:"},
 		{"status shows the persona and state without raw ids", "/status", "Persona: main\nNothing is running."},
 		{"new starts a fresh conversation without raw ids", "/new", "Started a new conversation."},
-		{"command word is case insensitive", "/Help", "commands:"},
+		{"command word is case insensitive", "/Help", "Commands:"},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,7 +163,7 @@ func TestCommandsFollowTheCallerClass(t *testing.T) {
 	rig.handle(t, privateText(10, allowedUserID, "/status"))
 	rig.handle(t, privateText(11, allowedUserID, "/help"))
 	replies := sentTo(rig.h.api, allowedUserID)
-	if len(replies) != 2 || replies[0] != command.ReplyDenied || !strings.Contains(replies[1], "commands:") {
+	if len(replies) != 2 || replies[0] != command.ReplyDenied || !strings.Contains(replies[1], "Commands:") {
 		t.Fatalf("replies = %q, want a denial then the help", replies)
 	}
 	if strings.Contains(replies[1], "/status") {
@@ -278,7 +278,7 @@ func TestBotSuffixIsStrippedWhenTheBotIdentityIsKnown(t *testing.T) {
 		rig := newCommandRig(t, accessOpts{})
 		rig.knowBot()
 		rig.handle(t, privateText(10, ownerUserID, "/help"+handle))
-		if replies := sentTo(rig.h.api, ownerUserID); len(replies) != 1 || !strings.Contains(replies[0], "commands:") {
+		if replies := sentTo(rig.h.api, ownerUserID); len(replies) != 1 || !strings.Contains(replies[0], "Commands:") {
 			t.Fatalf("replies = %q, want the help", replies)
 		}
 	})
@@ -314,7 +314,7 @@ func TestGroupCommandsNeedTheBotSuffix(t *testing.T) {
 		rig.handle(t, commandEntity(groupMessage(10, ownerUserID, "/help"+handle), "/help"+handle))
 		rig.assertQuiet(t)
 		replies := sentTo(rig.h.api, groupChatID)
-		if len(replies) != 1 || !strings.Contains(replies[0], "commands:") {
+		if len(replies) != 1 || !strings.Contains(replies[0], "Commands:") {
 			t.Fatalf("group replies = %q, want the help", replies)
 		}
 	})
@@ -369,7 +369,7 @@ func TestGroupMembersCanRunTheHelpCommand(t *testing.T) {
 	rig.knowBot()
 	rig.handle(t, commandEntity(groupMessage(10, allowedUserID, "/help"+handle), "/help"+handle))
 	replies := sentTo(rig.h.api, groupChatID)
-	if len(replies) != 1 || !strings.Contains(replies[0], "commands:") {
+	if len(replies) != 1 || !strings.Contains(replies[0], "Commands:") {
 		t.Fatalf("group replies = %q, want the help for the allowlisted member", replies)
 	}
 }
@@ -603,7 +603,7 @@ func TestCommandsDoNotCollideWhenTelegramReusesAnUpdateID(t *testing.T) {
 		if replies := sentTo(rig.h.api, ownerUserID); !slices.Equal(replies, []string{"Persona: main\nNothing is running."}) {
 			t.Fatalf("private replies = %q, want status reply", replies)
 		}
-		if replies := sentTo(rig.h.api, groupChatID); len(replies) != 1 || !strings.Contains(replies[0], "commands:") {
+		if replies := sentTo(rig.h.api, groupChatID); len(replies) != 1 || !strings.Contains(replies[0], "Commands:") {
 			t.Fatalf("group replies = %q, want help reply", replies)
 		}
 		wantKeys := []string{
@@ -766,6 +766,64 @@ func TestCommandsWithMissingChatOrMessageIDFailClosed(t *testing.T) {
 					t.Errorf("sends = %v, want none", sends)
 				}
 			})
+		}
+	})
+}
+
+func TestTelegramHelpIsLocalized(t *testing.T) {
+	override := auraagent.Persona{
+		ID:           "kuma",
+		Name:         "Kuma",
+		Description:  "Helper",
+		Instructions: "Help.",
+		Messages: map[string]string{
+			auraagent.MessageCommandHelpHeader:  "Daftar Kuma:",
+			auraagent.MessageCommandSummaryHelp: "Panduan Kuma",
+		},
+	}
+	registry, err := auraagent.Build([]auraagent.Persona{override}, nil, nil, nil, auraagent.MessageLanguageID)
+	if err != nil {
+		t.Fatalf("agent.Build: %v", err)
+	}
+	cmdReg, err := command.New(CommandBinding())
+	if err != nil {
+		t.Fatalf("command.New: %v", err)
+	}
+	sessions := &commandSessions{}
+	dispatcher, err := command.NewDispatcher(cmdReg, &command.Ports{
+		Sessions: sessions,
+		Skills:   pinningSkills{},
+		Texts:    menuRegistryTexts{registry: registry},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+
+	t.Run("id deployment bundle", func(t *testing.T) {
+		rig := newAccessRig(t, accessOpts{commands: dispatcher})
+		rig.adapter.sink = rig.sink
+		rig.adapter.router = scopedMenuRouter{registry: registry}
+		cr := &commandRig{accessRig: rig, sessions: sessions}
+		cr.handle(t, privateText(60, ownerUserID, "/help"))
+		replies := sentTo(rig.h.api, ownerUserID)
+		if len(replies) != 1 || !strings.HasPrefix(replies[0], "Perintah:\n") || !strings.Contains(replies[0], "Tampilkan daftar perintah") {
+			t.Fatalf("id /help replies = %q", replies)
+		}
+	})
+
+	t.Run("persona override", func(t *testing.T) {
+		rig := newAccessRig(t, accessOpts{commands: dispatcher})
+		rig.adapter.sink = rig.sink
+		rig.adapter.router = scopedMenuRouter{
+			registry:     registry,
+			ownerUserID:  strconv.FormatInt(ownerUserID, 10),
+			ownerPersona: "kuma",
+		}
+		cr := &commandRig{accessRig: rig, sessions: sessions}
+		cr.handle(t, privateText(61, ownerUserID, "/help"))
+		replies := sentTo(rig.h.api, ownerUserID)
+		if len(replies) != 1 || !strings.HasPrefix(replies[0], "Daftar Kuma:\n") || !strings.Contains(replies[0], "Panduan Kuma") || !strings.Contains(replies[0], "Mulai percakapan baru") {
+			t.Fatalf("override /help replies = %q", replies)
 		}
 	})
 }

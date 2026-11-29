@@ -255,6 +255,14 @@ func validateMessageValue(key, value string) error {
 		return fault.New(ErrorCodePersonaInvalid, "must not be empty")
 	case strings.ContainsFunc(value, unicode.IsControl):
 		return fault.New(ErrorCodePersonaInvalid, "must be a single line without control characters")
+	case IsCommandSummaryMessage(key):
+		if strings.TrimSpace(value) != value {
+			return fault.New(ErrorCodePersonaInvalid, "must not have leading or trailing whitespace")
+		}
+		if n := utf8.RuneCountInString(value); n < MinCommandSummaryRunes || n > MaxCommandSummaryRunes {
+			return fault.New(ErrorCodePersonaInvalid, fmt.Sprintf("must be between %d and %d characters", MinCommandSummaryRunes, MaxCommandSummaryRunes))
+		}
+		return validateMessagePlaceholders(key, value)
 	case utf8.RuneCountInString(value) > MaxPersonaMessageRunes:
 		return fault.New(ErrorCodePersonaInvalid, fmt.Sprintf("must be at most %d characters", MaxPersonaMessageRunes))
 	default:

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/channels/discord"
 	"github.com/anggasct/aura/internal/channels/kit/access"
@@ -17,6 +18,7 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -315,6 +317,7 @@ func TestChatCommandDispatcherLocalizesRepliesFromRegistry(t *testing.T) {
 		skills:   &deferredCommandSkills{},
 		texts:    commandTexts{registry: registry},
 		recorder: wireRecorder{},
+		catalogs: operationCatalogs(),
 	})
 	if err != nil {
 		t.Fatalf("newChatCommandDispatcher: %v", err)
@@ -347,6 +350,57 @@ func TestChatCommandDispatcherLocalizesRepliesFromRegistry(t *testing.T) {
 	}
 	if got := exec("ghost", key, "/status"); !slices.Equal(got, []string{"Persona: ghost", "Nothing is running."}) {
 		t.Errorf("ghost /status = %q", got)
+	}
+	helpID := strings.Join(exec("main", key, "/help"), "\n")
+	if !strings.HasPrefix(helpID, "Perintah:\n") || !strings.Contains(helpID, "Tampilkan daftar perintah") || !strings.Contains(helpID, "Kelola tugas terjadwal berulang") {
+		t.Errorf("main id /help = %q", helpID)
+	}
+	helpGhost := strings.Join(exec("ghost", key, "/help"), "\n")
+	if !strings.HasPrefix(helpGhost, "Commands:\n") || !strings.Contains(helpGhost, "Show available commands") || !strings.Contains(helpGhost, "Manage scheduled recurring jobs") {
+		t.Errorf("ghost fallback /help = %q", helpGhost)
+	}
+}
+
+func TestEveryChatCommandAndOperationGroupHasLocalizedSummary(t *testing.T) {
+	groups := operation.ChatGroups(operationCatalogs())
+	if len(groups) == 0 {
+		t.Fatal("operation.ChatGroups returned no chat groups")
+	}
+	for i := range groups {
+		if groups[i].Name == "workspace" {
+			t.Fatal("CLI-only workspace group must not be projected to chat")
+		}
+	}
+
+	names := append([]string{}, command.MessengerNames()...)
+	for i := range groups {
+		names = append(names, groups[i].Name)
+	}
+
+	for _, lang := range []string{auraagent.DefaultMessageLanguage, auraagent.MessageLanguageID} {
+		registry, err := auraagent.Build(nil, nil, nil, nil, lang)
+		if err != nil {
+			t.Fatalf("agent.Build(%q): %v", lang, err)
+		}
+		mainDef, ok := registry.Lookup(auraagent.DefaultID)
+		if !ok {
+			t.Fatalf("missing default persona for %q", lang)
+		}
+		for _, name := range names {
+			key := auraagent.CommandSummaryKey(name)
+			if key == "" {
+				t.Errorf("empty summary key for %q", name)
+				continue
+			}
+			text := mainDef.Message(key)
+			if text == "" {
+				t.Errorf("lang %q missing localized summary key %q for command %q", lang, key, name)
+				continue
+			}
+			if n := utf8.RuneCountInString(text); n < auraagent.MinCommandSummaryRunes || n > auraagent.MaxCommandSummaryRunes {
+				t.Errorf("lang %q key %q rune count = %d, want [%d, %d]", lang, key, n, auraagent.MinCommandSummaryRunes, auraagent.MaxCommandSummaryRunes)
+			}
+		}
 	}
 }
 
