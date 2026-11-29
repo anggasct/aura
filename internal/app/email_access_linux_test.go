@@ -744,14 +744,14 @@ func TestPrincipalCommandsCoverEmailPrincipals(t *testing.T) {
 		t.Fatalf("show = %q, %v", out, err)
 	}
 	out, err = runAccessCommand(t, newPrincipalCmd, h.configPath, "forget", "email:"+accessStranger)
-	if err != nil || !strings.Contains(out, "sessions: 1") || !strings.Contains(out, "email_effects: 1") || !strings.Contains(out, "dry run") {
+	if err != nil || !strings.Contains(out, "sessions: 1") || !strings.Contains(out, "email_effects: 1") || !strings.Contains(out, "this cannot be undone") {
 		t.Fatalf("dry run = %q, %v", out, err)
 	}
 	if len(h.sessionsOf("email:"+accessStranger)) != 1 {
 		t.Fatal("dry run erased the session")
 	}
 	out, err = runAccessCommand(t, newPrincipalCmd, h.configPath, "forget", "email:"+accessStranger, "--apply")
-	if err != nil || !strings.Contains(out, "erased email:"+accessStranger) {
+	if err != nil || !strings.Contains(out, "principal: email:"+accessStranger) {
 		t.Fatalf("apply = %q, %v", out, err)
 	}
 	if len(h.sessionsOf("email:"+accessStranger)) != 0 || h.effectsMentioning(accessStranger) != 0 {

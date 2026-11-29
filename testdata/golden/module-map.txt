@@ -11,6 +11,7 @@ internal/cli/
 
 internal/platform/
   internal/platform/agent
+  internal/platform/agent/ops (package agentops)
   internal/platform/approval
   internal/platform/capability
   internal/platform/capability/capabilitytest
@@ -31,6 +32,7 @@ internal/platform/
   internal/platform/operation
   internal/platform/operation/operationtest
   internal/platform/principal
+  internal/platform/principal/ops (package principalops)
   internal/platform/rerank
   internal/platform/sandbox
   internal/platform/secret

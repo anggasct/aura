@@ -111,6 +111,15 @@ func (r ErasureReport) Count(line string) int {
 	return r.counts[line]
 }
 
+func (r ErasureReport) Empty() bool {
+	for _, count := range r.counts {
+		if count > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (r ErasureReport) Lines() []string {
 	lines := make([]string, len(erasureLineOrder))
 	for i, line := range erasureLineOrder {

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -176,7 +175,7 @@ func (h *httpChatHarness) ownerKey() (plaintext, id string) {
 	if err != nil {
 		h.t.Fatalf("apikey create: %v", err)
 	}
-	plaintext = strings.TrimSpace(stdout)
+	plaintext = extractAPIKey(h.t, stdout)
 	id, err = httpchat.ParseKey(plaintext)
 	if err != nil {
 		h.t.Fatalf("ParseKey: %v", err)

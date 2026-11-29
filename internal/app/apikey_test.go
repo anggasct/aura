@@ -45,7 +45,18 @@ func createTestAPIKey(t *testing.T, cfg string) string {
 	if err != nil {
 		t.Fatalf("apikey create: %v", err)
 	}
-	return strings.TrimSpace(stdout)
+	return extractAPIKey(t, stdout)
+}
+
+func extractAPIKey(t *testing.T, stdout string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(stdout, "\n") {
+		if value, ok := strings.CutPrefix(line, "key: "); ok {
+			return strings.TrimSpace(value)
+		}
+	}
+	t.Fatalf("stdout = %q, missing key: line", stdout)
+	return ""
 }
 
 func TestAPIKeyCreatePrintsOnceAndStoresOnlyTheHash(t *testing.T) {
@@ -54,17 +65,17 @@ func TestAPIKeyCreatePrintsOnceAndStoresOnlyTheHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apikey create: %v", err)
 	}
-	plaintext := strings.TrimSuffix(stdout, "\n")
+	plaintext := extractAPIKey(t, stdout)
 	if !apiKeyShape.MatchString(plaintext) {
-		t.Fatalf("stdout = %q, want exactly the key", stdout)
+		t.Fatalf("stdout = %q, want valid key", stdout)
 	}
 	id, err := httpchat.ParseKey(plaintext)
 	if err != nil {
 		t.Fatalf("ParseKey: %v", err)
 	}
 	secret := plaintext[len(httpchat.KeyPrefix)+httpchat.KeyIDLength+1:]
-	if !strings.Contains(stderr, id) || strings.Contains(stderr, secret) {
-		t.Fatalf("stderr = %q, want the key id without the secret", stderr)
+	if strings.Contains(stderr, secret) {
+		t.Fatalf("stderr = %q, leaked key secret", stderr)
 	}
 
 	db := openAccessDB(t, cfg)
@@ -110,7 +121,7 @@ func TestAPIKeyCreateOwnerNeedsConfirmation(t *testing.T) {
 		t.Fatalf("keys after refused create = %v, %v", keys, listErr)
 	}
 	stdout, _, err := runAPIKey(t, cfg, "create", "--persona", "main", "--class", "owner", "--label", "ops", "--confirm-owner")
-	if err != nil || !apiKeyShape.MatchString(strings.TrimSpace(stdout)) {
+	if err != nil || !apiKeyShape.MatchString(extractAPIKey(t, stdout)) {
 		t.Fatalf("create owner with confirmation = %q, %v", stdout, err)
 	}
 	keys, err := principal.NewAPIKeyStore(openAccessDB(t, cfg)).List(t.Context())
@@ -188,7 +199,7 @@ func TestAPIKeyExitCodes(t *testing.T) {
 func TestAPIKeyListShowsColumnsWithoutSecrets(t *testing.T) {
 	cfg := writePrincipalCLIConfig(t)
 	stdout, _, err := runAPIKey(t, cfg, "list")
-	if err != nil || strings.TrimSpace(stdout) != "no api keys" {
+	if err != nil || strings.TrimSpace(stdout) != "ID\tPERSONA\tCLASS\tLABEL\tCREATED\tREVOKED" {
 		t.Fatalf("empty list = %q, %v", stdout, err)
 	}
 	active := createTestAPIKey(t, cfg)
@@ -244,7 +255,7 @@ func TestAPIKeyRevokeIsIdempotentAndAudited(t *testing.T) {
 		t.Fatalf("ParseKey: %v", err)
 	}
 	stdout, _, err := runAPIKey(t, cfg, "revoke", id)
-	if err != nil || strings.TrimSpace(stdout) != "revoked "+id {
+	if err != nil || !strings.Contains(stdout, "id: "+id) || !strings.Contains(stdout, "already_revoked: false") {
 		t.Fatalf("first revoke = %q, %v", stdout, err)
 	}
 	first, err := principal.NewAPIKeyStore(openAccessDB(t, cfg)).GetByID(t.Context(), id)
@@ -252,7 +263,7 @@ func TestAPIKeyRevokeIsIdempotentAndAudited(t *testing.T) {
 		t.Fatalf("key after revoke = %+v, %v", first, err)
 	}
 	stdout, _, err = runAPIKey(t, cfg, "revoke", id)
-	if err != nil || strings.TrimSpace(stdout) != "already revoked "+id {
+	if err != nil || !strings.Contains(stdout, "id: "+id) || !strings.Contains(stdout, "already_revoked: true") {
 		t.Fatalf("second revoke = %q, %v", stdout, err)
 	}
 	second, err := principal.NewAPIKeyStore(openAccessDB(t, cfg)).GetByID(t.Context(), id)

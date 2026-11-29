@@ -218,7 +218,7 @@ func createOwnerAPIKey(t *testing.T, configPath string) string {
 	if err != nil {
 		t.Fatalf("apikey create: %v", err)
 	}
-	return strings.TrimSpace(stdout)
+	return extractAPIKey(t, stdout)
 }
 
 func awaitChatListener(t *testing.T, addr string) {

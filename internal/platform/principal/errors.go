@@ -9,13 +9,18 @@ import (
 )
 
 const (
-	ErrorCodeInvalidArgument ErrorCode = "invalid_argument"
-	ErrorCodeAPIKeyConflict  ErrorCode = "apikey_conflict"
-	ErrorCodeAPIKeyNotFound  ErrorCode = "apikey_not_found"
-	ErrorCodeAPIKeyInvalid   ErrorCode = "apikey_invalid"
-	ErrorCodeKeyMalformed    ErrorCode = "key_malformed"
-	ErrorCodeKeyGeneration   ErrorCode = "key_generation_failed"
-	ErrorCodeErasureBlocked  ErrorCode = "erasure_blocked_by_live_runs"
+	ErrorCodeInvalidArgument       ErrorCode = "invalid_argument"
+	ErrorCodeAPIKeyConflict        ErrorCode = "apikey_conflict"
+	ErrorCodeAPIKeyNotFound        ErrorCode = "apikey_not_found"
+	ErrorCodeAPIKeyInvalid         ErrorCode = "apikey_invalid"
+	ErrorCodeKeyMalformed          ErrorCode = "key_malformed"
+	ErrorCodeKeyGeneration         ErrorCode = "key_generation_failed"
+	ErrorCodeErasureBlocked        ErrorCode = "erasure_blocked_by_live_runs"
+	ErrorCodePrincipalNotFound     ErrorCode = "principal_not_found"
+	ErrorCodeStandingGrantNotFound ErrorCode = "standing_grant_not_found"
+	ErrorCodePairingLocked         ErrorCode = "pairing_locked"
+	ErrorCodePairingInvalid        ErrorCode = "pairing_invalid"
+	ErrorCodeGrantNotFound         ErrorCode = "grant_not_found"
 )
 
 func errNilArgument(name string) error {

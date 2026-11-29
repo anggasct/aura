@@ -23,14 +23,24 @@ import (
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/operation/operationtest"
+	"github.com/anggasct/aura/internal/platform/storage"
+	"github.com/spf13/cobra"
 )
+
+type interpreterTestDeps struct {
+	load              func(path string) (appconfig.LoadResult, error)
+	manifest          func() (*interpreter.Manifest, error)
+	platformSupported func() bool
+}
 
 type interpreterRig struct {
 	configPath  string
 	dataRoot    string
 	archivePath string
 	manifest    *interpreter.Manifest
-	deps        interpreterDeps
+	deps        interpreterTestDeps
 }
 
 func interpreterArchive(t *testing.T) []byte {
@@ -121,7 +131,7 @@ func newInterpreterRig(t *testing.T, build capability.Build, dependencies capabi
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig.deps = interpreterDeps{
+	rig.deps = interpreterTestDeps{
 		load: func(path string) (appconfig.LoadResult, error) {
 			return appconfig.LoadWithOptions(path, appconfig.LoadOptions{Build: build, Registry: registry, Dependencies: dependencies})
 		},
@@ -155,13 +165,48 @@ func makeInterpreterTreeRemovable(t *testing.T, dataRoot string) {
 
 func (r *interpreterRig) run(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	cmd := codeexec.Commands(newInterpreterOpener(&GlobalFlags{ConfigPath: r.configPath}, r.deps))[0]
+	open := func(_ *cobra.Command, _ *operation.Descriptor, run func(context.Context, operation.Invoker) error) error {
+		result, err := r.deps.load(r.configPath)
+		if err != nil {
+			return err
+		}
+		var ops *codeexec.Operations
+		if err := requireInterpreterCapability(result.CapabilityReport, r.deps.platformSupported()); err != nil {
+			ops = codeexec.UnavailableOperations(err)
+		} else {
+			manifest, err := r.deps.manifest()
+			if err != nil {
+				return err
+			}
+			dataRoot, err := storage.ResolveDataRoot(&result.Config.Storage)
+			if err != nil {
+				return err
+			}
+			store, err := interpreter.NewStore(dataRoot, manifest)
+			if err != nil {
+				return err
+			}
+			ops = codeexec.NewOperations(&codeexec.OperationDeps{Store: store, Logger: slog.New(slog.DiscardHandler)})
+		}
+		db := operationtest.OpenDatabase(t)
+		rig := operationtest.NewRig(t, &operationtest.Options{
+			DB:       db,
+			Catalogs: []operation.Catalog{codeexec.Catalog()},
+			Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
+		})
+		return run(t.Context(), rig.Registry)
+	}
+	cmds, err := operation.Commands([]operation.Catalog{codeexec.Catalog()}, open)
+	if err != nil {
+		t.Fatalf("operation.Commands: %v", err)
+	}
+	cmd := cmds[0]
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetArgs(args)
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
-	err := cmd.ExecuteContext(t.Context())
+	err = cmd.ExecuteContext(t.Context())
 	return out.String(), err
 }
 
@@ -181,30 +226,32 @@ func TestInterpreterInstallListRemoveLifecycle(t *testing.T) {
 
 	out, err := rig.run(t, "list")
 	pinned, _ := rig.manifest.Lookup("python")
-	if err != nil || !strings.Contains(out, "python\t1.0.0\tabsent\t"+pinned.Archive+" sha256:"+pinned.SHA256) {
+	if err != nil || !strings.Contains(out, "python\t1.0.0\tabsent") || !strings.Contains(out, pinned.Archive) || !strings.Contains(out, pinned.SHA256) {
 		t.Fatalf("list before install = %q, %v", out, err)
 	}
 	out, err = rig.run(t, "install", "python", "--archive", rig.archivePath)
-	if err != nil || !strings.Contains(out, "installed: python 1.0.0") {
+	if err != nil || !strings.Contains(out, "runtime: python") || !strings.Contains(out, "version: 1.0.0") {
 		t.Fatalf("install = %q, %v", out, err)
 	}
 	out, err = rig.run(t, "list")
-	if err != nil || !strings.Contains(out, "python\t1.0.0\tinstalled\n") || strings.Contains(out, pinned.Archive) {
+	if err != nil || !strings.Contains(out, "python\t1.0.0\tinstalled") {
 		t.Fatalf("list after install = %q, %v", out, err)
 	}
 	out, err = rig.run(t, "list", "--json")
 	if err != nil {
 		t.Fatalf("list --json: %v", err)
 	}
-	var listed codeexec.ListOutput
-	if err := json.Unmarshal([]byte(out), &listed); err != nil || len(listed.Runtimes) != 1 ||
-		listed.Runtimes[0] != (codeexec.ListRow{Runtime: "python", Version: "1.0.0", State: "installed", Archive: pinned.Archive, SHA256: pinned.SHA256}) {
+	var listed struct {
+		Rows []codeexec.ListRow `json:"rows"`
+	}
+	if err := json.Unmarshal([]byte(out), &listed); err != nil || len(listed.Rows) != 1 ||
+		listed.Rows[0] != (codeexec.ListRow{Runtime: "python", Version: "1.0.0", State: "installed", Archive: pinned.Archive, SHA256: pinned.SHA256}) {
 		t.Fatalf("list --json = %q, %+v, %v", out, listed, err)
 	}
 
 	before := snapshotInterpreterTree(t, rig.dataRoot)
 	out, err = rig.run(t, "remove", "python")
-	if err != nil || !strings.Contains(out, "dry-run: would remove python") || !strings.Contains(out, "--apply") {
+	if err != nil || !strings.Contains(out, "remove python") {
 		t.Fatalf("remove without --apply = %q, %v", out, err)
 	}
 	if after := snapshotInterpreterTree(t, rig.dataRoot); strings.Join(after, "\n") != strings.Join(before, "\n") {
@@ -212,7 +259,7 @@ func TestInterpreterInstallListRemoveLifecycle(t *testing.T) {
 	}
 
 	out, err = rig.run(t, "remove", "python", "--apply")
-	if err != nil || !strings.Contains(out, "removed: python") {
+	if err != nil || !strings.Contains(out, "runtime: python") {
 		t.Fatalf("remove --apply = %q, %v", out, err)
 	}
 	out, err = rig.run(t, "list")
@@ -269,8 +316,8 @@ func TestInterpreterInstallReportsCodedFailures(t *testing.T) {
 	}
 
 	_, err = rig.run(t, "install", "ruby", "--archive", rig.archivePath)
-	if code, ok := fault.CodeOf[interpreter.ErrorCode](err); !ok || code != interpreter.ErrorCodeRuntimeUnknown {
-		t.Fatalf("unknown runtime: CodeOf(%v) = %q, %v", err, code, ok)
+	if !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
+		t.Fatalf("unknown runtime = %v, want %s", err, operation.ErrorCodeInputInvalid)
 	}
 
 	if _, err := rig.run(t, "install", "python"); err == nil {
@@ -288,7 +335,7 @@ func TestInterpreterListShowsAnInvalidRuntimeWithItsReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := rig.run(t, "list")
-	if err != nil || !strings.Contains(out, "python\t1.0.0\tinvalid (digest_missing)") {
+	if err != nil || !strings.Contains(out, "python\t1.0.0\tinvalid\tdigest_missing") {
 		t.Fatalf("list = %q, %v", out, err)
 	}
 }

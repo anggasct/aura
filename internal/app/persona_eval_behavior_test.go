@@ -71,9 +71,13 @@ func behaviorPersona(t *testing.T, cfg string) auraagent.Definition {
 	if err != nil {
 		t.Fatal(err)
 	}
-	definition, err := loadPersona(loaded.Config, "lobby")
+	reg, err := buildAgentRegistry(loaded.Config)
 	if err != nil {
 		t.Fatal(err)
+	}
+	definition, ok := reg.Lookup("lobby")
+	if !ok {
+		t.Fatal("persona lobby not registered")
 	}
 	definition.EvalBehavior = &auraagent.EvalBehavior{MinScore: 0.8, JudgeRoute: auraagent.DefaultEvalJudgeRoute}
 	return definition

@@ -682,7 +682,7 @@ func TestPersonasSeeMCPToolsOnlyWhenTheyListThem(t *testing.T) {
 	}
 
 	out, err := execute(t, "agents", "show", "main", "--config", writeShowConfig(t, "[read_file, mcp_docs]"))
-	if err != nil || !strings.Contains(out, "Tools: read_file, mcp_docs\n") {
+	if err != nil || !strings.Contains(out, "- read_file\n  - mcp_docs\n") {
 		t.Fatalf("agents show = %q, %v", out, err)
 	}
 }

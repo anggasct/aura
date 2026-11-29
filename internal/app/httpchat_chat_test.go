@@ -208,7 +208,7 @@ func (h *httpChatHarness) key(persona, class string) (plaintext, id string) {
 	if err != nil {
 		h.t.Fatalf("apikey create: %v", err)
 	}
-	plaintext = strings.TrimSpace(stdout)
+	plaintext = extractAPIKey(h.t, stdout)
 	id, err = httpchat.ParseKey(plaintext)
 	if err != nil {
 		h.t.Fatalf("ParseKey: %v", err)
@@ -528,14 +528,14 @@ func TestPrincipalForgetCoversHTTPKeyPrincipals(t *testing.T) {
 
 	dry, err := runAccessCommand(t, newPrincipalCmd, h.config, "forget", principalID)
 
-	if err != nil || !strings.Contains(dry, "sessions: 1") || !strings.Contains(dry, "dry run: pass --apply to erase "+principalID) {
+	if err != nil || !strings.Contains(dry, "sessions: 1") || !strings.Contains(dry, "this cannot be undone") {
 		t.Fatalf("dry run = %q, %v", dry, err)
 	}
 	if _, err := turnstore.NewSessionService(h.db).Get(t.Context(), created.session); err != nil {
 		t.Fatalf("a dry run removed the session: %v", err)
 	}
 	applied, err := runAccessCommand(t, newPrincipalCmd, h.config, "forget", principalID, "--apply")
-	if err != nil || !strings.Contains(applied, "erased "+principalID) {
+	if err != nil || !strings.Contains(applied, "principal: "+principalID) {
 		t.Fatalf("apply = %q, %v", applied, err)
 	}
 	if _, err := turnstore.NewSessionService(h.db).Get(t.Context(), created.session); err == nil {

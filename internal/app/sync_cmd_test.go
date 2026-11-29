@@ -12,8 +12,12 @@ import (
 
 	"github.com/spf13/cobra"
 
+	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/operation/operationtest"
+	"github.com/anggasct/aura/internal/platform/storage"
 )
 
 func writeSyncCLIConfig(t *testing.T, syncSection string) string {
@@ -48,23 +52,38 @@ func disabledSyncConfig(t *testing.T) string {
 
 func runSyncCommandWithPass(t *testing.T, cfg string, pass gitsync.RunPassFunc, args ...string) (string, error) {
 	t.Helper()
-	gf := &GlobalFlags{ConfigPath: cfg}
-	baseOpen := syncOpener(gf)
-	open := baseOpen
-	if pass != nil {
-		open = func(cmd *cobra.Command, fn func(ctx context.Context, env gitsync.CommandEnv) error) error {
-			return baseOpen(cmd, func(ctx context.Context, env gitsync.CommandEnv) error {
-				env.Pass = pass
-				return fn(ctx, env)
-			})
+	open := func(_ *cobra.Command, _ *operation.Descriptor, run func(context.Context, operation.Invoker) error) error {
+		result, err := appconfig.Load(cfg)
+		if err != nil {
+			return err
 		}
+		dataRoot, err := storage.ResolveDataRoot(&result.Config.Storage)
+		if err != nil {
+			return err
+		}
+		ops := gitsync.NewOperations(&gitsync.OperationDeps{
+			Config:   result.Config.Sync,
+			DataRoot: dataRoot,
+			Pass:     pass,
+		})
+		db := operationtest.OpenDatabase(t)
+		rig := operationtest.NewRig(t, &operationtest.Options{
+			DB:       db,
+			Catalogs: []operation.Catalog{gitsync.Catalog()},
+			Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
+		})
+		return run(t.Context(), rig.Registry)
 	}
-	cmd := gitsync.Commands(open)[0]
+	cmds, err := operation.Commands([]operation.Catalog{gitsync.Catalog()}, open)
+	if err != nil {
+		t.Fatalf("operation.Commands: %v", err)
+	}
+	cmd := cmds[0]
 	out := &bytes.Buffer{}
 	cmd.SetOut(out)
 	cmd.SetErr(out)
 	cmd.SetArgs(args)
-	err := cmd.ExecuteContext(t.Context())
+	err = cmd.ExecuteContext(t.Context())
 	return out.String(), err
 }
 
@@ -110,34 +129,11 @@ func TestSyncRunRefusedWhenDisabled(t *testing.T) {
 	}
 }
 
-func TestSyncReconcileWithoutUnknown(t *testing.T) {
+func TestSyncReconcileStubIsRemoved(t *testing.T) {
 	t.Parallel()
 	_, err := runSyncCommand(t, disabledSyncConfig(t), "reconcile")
-	if err == nil {
-		t.Fatal("reconcile without gate must fail")
-	}
-	if runtime.GOOS == "linux" {
-		enabled := writeSyncCLIConfig(t, `sync:
-  enabled: true
-  remote: "ssh://git@example.com/owner/aura-assets.git"
-  branch: "main"
-  interval: 15m
-  transport_secret_ref: "env://AURA_SYNC_TRANSPORT_SECRET"
-  known_hosts_ref: "env://AURA_SYNC_KNOWN_HOSTS"
-  git_binary: "/usr/bin/git"
-  ssh_binary: "/usr/bin/ssh"
-  include:
-    - "skills/**"
-`)
-		_, err = runSyncCommand(t, enabled, "reconcile")
-		if err == nil {
-			t.Fatal("reconcile without unknown must fail")
-		}
-		if code, ok := fault.CodeOf[gitsync.ErrorCode](err); !ok || code != gitsync.ErrorCodeNoUnknownState {
-			t.Fatalf("reconcile code = %v,%v want sync_no_unknown_state", code, ok)
-		}
-	} else {
-		t.Logf("linux-only gate assertion skipped on %s", runtime.GOOS)
+	if err == nil || !strings.Contains(err.Error(), "unknown command") {
+		t.Fatalf("sync reconcile err = %v, want unknown command", err)
 	}
 }
 
@@ -245,28 +241,6 @@ func TestSyncStatusSeesDurableCheckpoint(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("status output %q misses %q", out, want)
 		}
-	}
-}
-
-func TestSyncReconcileFindsDurableUnknown(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS != "linux" {
-		t.Skip("sync gate requires Linux")
-	}
-	gitBin := writeSyncExecutable(t)
-	sshBin := writeSyncExecutable(t)
-	cfg, dataRoot := enabledSyncConfigWithBinaries(t, gitBin, sshBin, "    - \"skills/**\"\n")
-	store, err := gitsync.NewFileStateStore(gitsync.SyncStatePath(dataRoot))
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	store.MarkUnknown("intent-durable-1", time.Now().UTC())
-	out, err := runSyncCommand(t, cfg, "reconcile")
-	if err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
-	if !strings.Contains(out, "result: unknown") {
-		t.Fatalf("reconcile output %q misses unknown result", out)
 	}
 }
 

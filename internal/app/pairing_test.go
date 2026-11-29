@@ -172,7 +172,7 @@ func TestPairingApproveRevokeListAndClear(t *testing.T) {
 	if _, err := runAccessCommand(t, newPairingCmd, cfg, "approve", "telegram", issued.Code); err == nil {
 		t.Fatal("unknown channel accepted")
 	}
-	if out, err := runAccessCommand(t, newPairingCmd, cfg, "approve", "discord", strings.ToLower(issued.Code)); err != nil || strings.TrimSpace(out) != "granted discord:1 on office" {
+	if out, err := runAccessCommand(t, newPairingCmd, cfg, "approve", "discord", strings.ToLower(issued.Code)); err != nil || !strings.Contains(out, "principal: discord:1") || !strings.Contains(out, "account: office") {
 		t.Fatalf("approve = %q, %v", out, err)
 	}
 	if granted, _ := service.Granted(t.Context(), "discord:1", "office"); !granted {
@@ -184,7 +184,7 @@ func TestPairingApproveRevokeListAndClear(t *testing.T) {
 	if _, err := runAccessCommand(t, newPairingCmd, cfg, "approve", "discord", issued.Code); err == nil || !strings.Contains(err.Error(), "pairing_invalid") {
 		t.Fatalf("reused code err = %v", err)
 	}
-	if out, err := runAccessCommand(t, newPairingCmd, cfg, "revoke", "discord", "1"); err != nil || strings.TrimSpace(out) != "revoked discord:1 on office" {
+	if out, err := runAccessCommand(t, newPairingCmd, cfg, "revoke", "discord", "1"); err != nil || !strings.Contains(out, "principal: discord:1") || !strings.Contains(out, "office") {
 		t.Fatalf("revoke = %q, %v", out, err)
 	}
 	if granted, _ := service.Granted(t.Context(), "discord:1", "office"); granted {
@@ -199,10 +199,10 @@ func TestPairingApproveRevokeListAndClear(t *testing.T) {
 	if _, err := service.Request(t.Context(), "discord:2", "office"); err != nil {
 		t.Fatalf("Request: %v", err)
 	}
-	if out, err := runAccessCommand(t, newPairingCmd, cfg, "clear-pending"); err != nil || strings.TrimSpace(out) != "cleared 1 pending pairing requests" {
+	if out, err := runAccessCommand(t, newPairingCmd, cfg, "clear-pending"); err != nil || !strings.Contains(out, "cleared: 1") {
 		t.Fatalf("clear-pending = %q, %v", out, err)
 	}
-	if out, _ := runAccessCommand(t, newPairingCmd, cfg, "list"); strings.TrimSpace(out) != "no pending pairing requests" {
+	if out, _ := runAccessCommand(t, newPairingCmd, cfg, "list"); !strings.Contains(out, "ACCOUNT\tPRINCIPAL\tEXPIRES") || strings.Contains(out, "discord:") {
 		t.Fatalf("list after clear = %q", out)
 	}
 }

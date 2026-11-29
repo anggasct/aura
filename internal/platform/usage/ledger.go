@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
 const (
@@ -461,7 +463,7 @@ func (l *Ledger) Settle(ctx context.Context, req *SettleRequest) (*Settlement, e
 }
 
 func (l *Ledger) ExpireStale(ctx context.Context) (int, error) {
-	res, err := l.db.ExecContext(ctx, `
+	res, err := sqlite.Conn(ctx, l.db).ExecContext(ctx, `
 		UPDATE usage_reservation SET state = ?, updated_at = ?
 		WHERE state = ? AND expires_at <= ?`,
 		stateExpired, fmtTime(l.now()), stateActive, fmtTime(l.now()))
@@ -476,7 +478,7 @@ func (l *Ledger) ExpireStale(ctx context.Context) (int, error) {
 }
 
 func (l *Ledger) Reconcile(ctx context.Context) (int, error) {
-	res, err := l.db.ExecContext(ctx, `
+	res, err := sqlite.Conn(ctx, l.db).ExecContext(ctx, `
 		UPDATE usage_reservation SET state = ?, updated_at = ?
 		WHERE state = ?`,
 		stateReconciled, fmtTime(l.now()), stateExpired)

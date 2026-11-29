@@ -58,6 +58,27 @@ func (p RegistryPersonas) Message(agentID, key string) string {
 	return PersonaMessageDefaults()[key]
 }
 
+func RouteLabel(route string) string {
+	if route == "" {
+		return "runtime default"
+	}
+	return route
+}
+
+func SoulSource(definition *Definition) string {
+	if definition == nil {
+		return "(none)"
+	}
+	switch {
+	case definition.SoulFile != "":
+		return definition.SoulFile
+	case definition.Instructions != "":
+		return "inline"
+	default:
+		return "(none)"
+	}
+}
+
 func LogPersonas(ctx context.Context, logger *slog.Logger, registry *Registry) {
 	if logger == nil || registry == nil {
 		return
@@ -70,7 +91,7 @@ func LogPersonas(ctx context.Context, logger *slog.Logger, registry *Registry) {
 		definition := &definitions[i]
 		fingerprint := definition.Fingerprint()
 		logger.InfoContext(ctx, "persona registered", "component", "persona", "agent_id", definition.ID, "name", definition.Name,
-			"soul_sha256", fingerprint.SoulSHA256, "tools_sha256", fingerprint.ToolsSHA256, "model_route", routeLabel(definition.ModelRoute))
+			"soul_sha256", fingerprint.SoulSHA256, "tools_sha256", fingerprint.ToolsSHA256, "model_route", RouteLabel(definition.ModelRoute))
 	}
 }
 

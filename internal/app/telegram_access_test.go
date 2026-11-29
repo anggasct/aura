@@ -53,13 +53,13 @@ func TestPairingApproveAndRevokeForTelegram(t *testing.T) {
 	if granted, _ := service.Granted(t.Context(), "telegram:1", "pocket"); granted {
 		t.Fatal("a cross-channel approval granted access")
 	}
-	if out, err := runAccessCommand(t, newPairingCmd, cfg, "approve", "telegram", strings.ToLower(issued.Code)); err != nil || strings.TrimSpace(out) != "granted telegram:1 on pocket" {
+	if out, err := runAccessCommand(t, newPairingCmd, cfg, "approve", "telegram", strings.ToLower(issued.Code)); err != nil || !strings.Contains(out, "principal: telegram:1") || !strings.Contains(out, "account: pocket") {
 		t.Fatalf("approve = %q, %v", out, err)
 	}
 	if granted, _ := service.Granted(t.Context(), "telegram:1", "pocket"); !granted {
 		t.Fatal("approval did not grant trusted access")
 	}
-	if out, err := runAccessCommand(t, newPairingCmd, cfg, "revoke", "telegram", "1"); err != nil || strings.TrimSpace(out) != "revoked telegram:1 on pocket" {
+	if out, err := runAccessCommand(t, newPairingCmd, cfg, "revoke", "telegram", "1"); err != nil || !strings.Contains(out, "principal: telegram:1") || !strings.Contains(out, "pocket") {
 		t.Fatalf("revoke = %q, %v", out, err)
 	}
 	if _, err := runAccessCommand(t, newPairingCmd, cfg, "revoke", "telegram", "-4"); err == nil {
@@ -90,7 +90,7 @@ func TestPairingWrongTelegramCodesLockOnlyTelegramApprovals(t *testing.T) {
 	if _, err := runAccessCommand(t, newPairingCmd, cfg, "approve", "telegram", telegramCode.Code); err == nil || !strings.Contains(err.Error(), "pairing_locked") {
 		t.Fatalf("approve during lockout err = %v", err)
 	}
-	if out, err := runAccessCommand(t, newPairingCmd, cfg, "approve", "discord", discordCode.Code); err != nil || strings.TrimSpace(out) != "granted discord:2 on office" {
+	if out, err := runAccessCommand(t, newPairingCmd, cfg, "approve", "discord", discordCode.Code); err != nil || !strings.Contains(out, "principal: discord:2") || !strings.Contains(out, "account: office") {
 		t.Fatalf("discord approve during a telegram lockout = %q, %v", out, err)
 	}
 }

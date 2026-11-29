@@ -13,6 +13,10 @@ import (
 
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/codeexec"
+	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
+	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
+	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/knowledge/knowledgetest"
@@ -27,18 +31,22 @@ import (
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
+	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
+	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/workspace"
 	workspaceops "github.com/anggasct/aura/internal/platform/workspace/ops"
 )
@@ -148,7 +156,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), mcp.Schema(), memory.Schema(), plugin.Schema(), profile.Schema(), skills.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), profile.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -455,6 +463,95 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		t.Fatalf("workflow.NewOperations: %v", err)
 	}
 
+	agentOperations, err := agentops.NewOperations(&agentops.OperationDeps{
+		Registry: wfAgentReg,
+		Accounts: []auraagent.ChannelAccount{{Channel: auraagent.BindingChannelDiscord, Name: "office", Persona: "main"}},
+	})
+	if err != nil {
+		t.Fatalf("agentops.NewOperations: %v", err)
+	}
+	modelCfg := model.Config{
+		Definitions: map[string]model.Definition{
+			"primary": {Protocol: model.ProtocolOpenAIChatCompat, Model: "gpt-test", BaseURL: "https://api.example.com"},
+		},
+	}
+	modelOperations, err := model.NewOperations(&model.OperationDeps{
+		Models: modelCfg,
+		Routes: map[string]model.ModelRoute{"primary": {Candidates: []string{"primary"}}},
+		DB:     db,
+	})
+	if err != nil {
+		t.Fatalf("model.NewOperations: %v", err)
+	}
+	usagePrices := usage.NewPriceRegistry()
+	usageLedger, err := usage.NewTurnLedger(usage.Default(), nil, db, usagePrices, nil)
+	if err != nil {
+		t.Fatalf("usage.NewTurnLedger: %v", err)
+	}
+	usageOperations, err := usage.NewOperations(&usage.OperationDeps{
+		Ledger: usageLedger,
+		Prices: usagePrices,
+	})
+	if err != nil {
+		t.Fatalf("usage.NewOperations: %v", err)
+	}
+	syncCfg := gitsync.Default()
+	syncCfg.Enabled = true
+	syncCfg.Remote = "https://example.com/repo.git"
+	syncCfg.Branch = "main"
+	syncCfg.Include = []string{"skills/**"}
+	syncOperations := gitsync.NewOperations(&gitsync.OperationDeps{
+		Config:   syncCfg,
+		DataRoot: t.TempDir(),
+		Pass: func(context.Context, *gitsync.Config, *gitsync.StateStore) (gitsync.PassOutcome, error) {
+			return gitsync.PassOutcome{State: gitsync.WorkerIdle, LocalRef: "abc", RemoteRef: "abc", Result: "up_to_date"}, nil
+		},
+	})
+	interpManifest, err := interpreter.DefaultManifest()
+	if err != nil {
+		t.Fatalf("interpreter.DefaultManifest: %v", err)
+	}
+	interpStore, err := interpreter.NewStore(t.TempDir(), interpManifest)
+	if err != nil {
+		t.Fatalf("interpreter.NewStore: %v", err)
+	}
+	interpreterOperations := codeexec.NewOperations(&codeexec.OperationDeps{Store: interpStore})
+	evalStore, err := personaeval.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("personaeval.NewSQLiteStore: %v", err)
+	}
+	evalSvc, err := personaeval.NewService(&personaeval.ServiceDeps{Store: evalStore, Now: clock.Now})
+	if err != nil {
+		t.Fatalf("personaeval.NewService: %v", err)
+	}
+	evalDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(evalDir, "evals", "main"), 0o700); err != nil {
+		t.Fatalf("mkdir evals: %v", err)
+	}
+	personaOperations, err := personaeval.NewOperations(&personaeval.OperationDeps{
+		Registry:   wfAgentReg,
+		ConfigPath: filepath.Join(evalDir, "config.yaml"),
+		Service:    evalSvc,
+	})
+	if err != nil {
+		t.Fatalf("personaeval.NewOperations: %v", err)
+	}
+	pairings, err := principal.NewPairingStore(db, turnstore.NewTurnStore(db))
+	if err != nil {
+		t.Fatalf("principal.NewPairingStore: %v", err)
+	}
+	principalOperations, err := principalops.NewOperations(&principalops.OperationDeps{
+		DB:       db,
+		Actions:  turnstore.NewOwnerActionRecorder(db),
+		Personas: registryPersonaChecker{registry: wfAgentReg},
+		Pairings: pairings,
+		Erasers:  []principal.Eraser{principal.NewAccessEraser(db)},
+		Now:      clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("principalops.NewOperations: %v", err)
+	}
+
 	access := &ceilingAccess{}
 	handlers := &handlerCounts{}
 	rig := operationtest.NewRig(t, &operationtest.Options{
@@ -466,17 +563,24 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		Bindings: func(*operationtest.Stubs) []operation.Binding {
 			workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 			bindings := slices.Concat(
+				agentOperations.Bindings(),
 				broadcastOperations.Bindings(),
 				childOperations.Bindings(),
 				effectOperations.Bindings(),
 				handoffOperations.Bindings(),
+				interpreterOperations.Bindings(),
 				operations.Bindings(),
 				knowledgeOperations.Bindings(),
 				mcpOperations.Bindings(),
 				memoryOperations.Bindings(),
+				modelOperations.Bindings(),
+				personaOperations.Bindings(),
 				pluginOperations.Bindings(),
+				principalOperations.Bindings(),
 				profileOperations.Bindings(),
 				skillsOperations.Bindings(),
+				syncOperations.Bindings(),
+				usageOperations.Bindings(),
 				workflowOperations.Bindings(),
 				workspaceOperations.Bindings(),
 			)
@@ -597,65 +701,76 @@ func (r *registryRig) requireNothingHappened(t *testing.T, before string) {
 }
 
 var registrySampleInput = map[string]string{
-	"aura_broadcast_notify": `{"message":"status check"}`,
-	"aura_broadcast_status": `{}`,
-	"aura_children_cancel":  `{"id":"ch-1"}`,
-	"aura_children_list":    `{}`,
-	"aura_children_show":    `{"id":"ch-1"}`,
-	"aura_cron_add":         `{"name":"nightly","schedule":"0 21 * * *","timezone":"UTC","prompt":"summarize","context":"full"}`,
-	"aura_cron_delete":      `{"id":"job-1"}`,
-	"aura_cron_list":        `{}`,
-	"aura_cron_pause":       `{"id":"job-1"}`,
-	"aura_cron_resume":      `{"id":"job-1"}`,
-	"aura_cron_run_now":     `{"id":"job-1"}`,
-	"aura_cron_runs":        `{"id":"job-1"}`,
-	"aura_effects_list":     `{}`,
-	"aura_handoff_list":     `{}`,
-	"aura_kb_add":           `{"collection":"support","source":"https://docs.example.test/refunds"}`,
-	"aura_kb_check":         `{}`,
-	"aura_kb_embed":         `{"collection":"support"}`,
-	"aura_kb_folder_sync":   `{"collection":"support"}`,
-	"aura_kb_list":          `{}`,
-	"aura_kb_refresh":       `{"collection":"support"}`,
-	"aura_kb_remove":        `{"collection":"support","source":"https://docs.example.test/refunds"}`,
-	"aura_kb_show":          `{"collection":"support"}`,
-	"aura_kb_unembed":       `{"collection":"support"}`,
-
-	"aura_mcp_list":          `{}`,
-	"aura_mcp_trust_approve": `{"server":"docs"}`,
-	"aura_mcp_trust_revoke":  `{"server":"docs"}`,
-
-	"aura_memory_forget":  `{"id":"mem-a1"}`,
-	"aura_memory_inspect": `{}`,
-	"aura_memory_purge":   `{}`,
-	"aura_memory_search":  `{"query":"alpha"}`,
-
-	"aura_plugin_disable": `{"id":"weather"}`,
-	"aura_plugin_install": `{"path":"weather-bundle"}`,
-	"aura_plugin_list":    `{}`,
-	"aura_plugin_remove":  `{"id":"weather"}`,
-	"aura_plugin_review":  `{"id":"weather"}`,
-
-	"aura_profile_accept": `{"id":"` + profileSampleCandidateID + `"}`,
-	"aura_profile_delete": `{"id":"` + profileSampleFactID + `"}`,
-	"aura_profile_list":   `{}`,
-	"aura_profile_reject": `{"id":"` + profileSampleFactID + `"}`,
-	"aura_profile_review": `{}`,
-	"aura_profile_set":    `{"category":"tool","key":"shell","value":"zsh"}`,
-	"aura_profile_show":   `{"id":"` + profileSampleFactID + `"}`,
-
-	"aura_skills_create":   `{"name":"fresh-draft","description":"Draft from test."}`,
-	"aura_skills_doctor":   `{}`,
-	"aura_skills_list":     `{}`,
-	"aura_skills_validate": `{"path":"sample-skill"}`,
-
-	"aura_workflow_proposals": `{}`,
-	"aura_workflow_propose":   `{"spec":{"goal":"Summarize news","steps":[{"id":"approve","executor":{"kind":"approval"}}]}}`,
-	"aura_workflow_runs":      `{}`,
-	"aura_workflow_validate":  `{"file":"sample-workflow.yaml"}`,
-
-	"workflow_list":  `{}`,
-	"workflow_start": `{"id":"demo"}`,
+	"aura_agents_list":          `{}`,
+	"aura_agents_show":          `{"id":"main"}`,
+	"aura_bindings_explain":     `{"channel":"discord","account":"office"}`,
+	"aura_broadcast_notify":     `{"message":"status check"}`,
+	"aura_broadcast_status":     `{}`,
+	"aura_children_cancel":      `{"id":"ch-1"}`,
+	"aura_children_list":        `{}`,
+	"aura_children_show":        `{"id":"ch-1"}`,
+	"aura_cron_add":             `{"name":"nightly","schedule":"0 21 * * *","timezone":"UTC","prompt":"summarize","context":"full"}`,
+	"aura_cron_delete":          `{"id":"job-1"}`,
+	"aura_cron_list":            `{}`,
+	"aura_cron_pause":           `{"id":"job-1"}`,
+	"aura_cron_resume":          `{"id":"job-1"}`,
+	"aura_cron_run_now":         `{"id":"job-1"}`,
+	"aura_cron_runs":            `{"id":"job-1"}`,
+	"aura_effects_list":         `{}`,
+	"aura_handoff_list":         `{}`,
+	"aura_interpreter_list":     `{}`,
+	"aura_kb_add":               `{"collection":"support","source":"https://docs.example.test/refunds"}`,
+	"aura_kb_check":             `{}`,
+	"aura_kb_embed":             `{"collection":"support"}`,
+	"aura_kb_folder_sync":       `{"collection":"support"}`,
+	"aura_kb_list":              `{}`,
+	"aura_kb_refresh":           `{"collection":"support"}`,
+	"aura_kb_remove":            `{"collection":"support","source":"https://docs.example.test/refunds"}`,
+	"aura_kb_show":              `{"collection":"support"}`,
+	"aura_kb_unembed":           `{"collection":"support"}`,
+	"aura_mcp_list":             `{}`,
+	"aura_mcp_trust_approve":    `{"server":"docs"}`,
+	"aura_mcp_trust_revoke":     `{"server":"docs"}`,
+	"aura_memory_forget":        `{"id":"mem-a1"}`,
+	"aura_memory_inspect":       `{}`,
+	"aura_memory_purge":         `{}`,
+	"aura_memory_search":        `{"query":"alpha"}`,
+	"aura_models_circuit_reset": `{"definition_id":"primary"}`,
+	"aura_models_circuits":      `{}`,
+	"aura_models_routes":        `{}`,
+	"aura_owner_whoami":         `{}`,
+	"aura_persona_eval":         `{"id":"main"}`,
+	"aura_persona_eval_results": `{"id":"main"}`,
+	"aura_persona_list":         `{}`,
+	"aura_plugin_disable":       `{"id":"weather"}`,
+	"aura_plugin_install":       `{"path":"weather-bundle"}`,
+	"aura_plugin_list":          `{}`,
+	"aura_plugin_remove":        `{"id":"weather"}`,
+	"aura_plugin_review":        `{"id":"weather"}`,
+	"aura_profile_accept":       `{"id":"` + profileSampleCandidateID + `"}`,
+	"aura_profile_delete":       `{"id":"` + profileSampleFactID + `"}`,
+	"aura_profile_list":         `{}`,
+	"aura_profile_reject":       `{"id":"` + profileSampleFactID + `"}`,
+	"aura_profile_review":       `{}`,
+	"aura_profile_set":          `{"category":"tool","key":"shell","value":"zsh"}`,
+	"aura_profile_show":         `{"id":"` + profileSampleFactID + `"}`,
+	"aura_skills_create":        `{"name":"fresh-draft","description":"Draft from test."}`,
+	"aura_skills_doctor":        `{}`,
+	"aura_skills_list":          `{}`,
+	"aura_skills_validate":      `{"path":"sample-skill"}`,
+	"aura_sync_doctor":          `{}`,
+	"aura_sync_run":             `{}`,
+	"aura_sync_status":          `{}`,
+	"aura_usage_entries":        `{}`,
+	"aura_usage_prices":         `{}`,
+	"aura_usage_reconcile":      `{}`,
+	"aura_usage_status":         `{}`,
+	"aura_workflow_proposals":   `{}`,
+	"aura_workflow_propose":     `{"spec":{"goal":"Summarize news","steps":[{"id":"approve","executor":{"kind":"approval"}}]}}`,
+	"aura_workflow_runs":        `{}`,
+	"aura_workflow_validate":    `{"file":"sample-workflow.yaml"}`,
+	"workflow_list":             `{}`,
+	"workflow_start":            `{"id":"demo"}`,
 }
 
 var (

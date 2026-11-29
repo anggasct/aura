@@ -66,7 +66,7 @@ func TestPersonaListShowsSoulSourceAndDigest(t *testing.T) {
 	if !want.MatchString(out.String()) {
 		t.Fatalf("persona list output lacks the kuma soul row:\n%s", out)
 	}
-	if !regexp.MustCompile(`^ID\s+NAME\s+SOUL\s+SOUL SHA256\s+MODEL ROUTE`).MatchString(out.String()) {
+	if !regexp.MustCompile(`(?m)^ID\tNAME\tSOUL\tSOUL_SHA256\tMODEL_ROUTE$`).MatchString(out.String()) {
 		t.Errorf("persona list header:\n%s", out)
 	}
 	for _, row := range []string{`(?m)^main\s+Aura\s+\(none\)`, `(?m)^engineer\s+engineer\s+inline`} {

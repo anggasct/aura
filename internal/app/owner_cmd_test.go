@@ -134,7 +134,7 @@ func TestOwnerRekeyDryRunApplyAndAudit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rekey apply: %v (%s)", err, out)
 	}
-	if !strings.Contains(out, "applied") || !strings.Contains(out, "session: 4") {
+	if !strings.Contains(out, "sessions: 4") {
 		t.Fatalf("apply out = %q", out)
 	}
 	for _, leak := range []string{testOwnerDiscordID, testTrustedDiscordID, current.Username} {
@@ -184,8 +184,8 @@ func TestOwnerRekeyDryRunApplyAndAudit(t *testing.T) {
 	}
 
 	out, err = runOwnerCommand(t, cfgPath, "rekey", "--apply")
-	if err != nil || !strings.Contains(out, "session: 0") {
-		t.Fatalf("second apply = %q, %v; want zero moves", out, err)
+	if err != nil || !strings.Contains(out, "nothing to rekey") {
+		t.Fatalf("second apply = %q, %v; want nothing to rekey", out, err)
 	}
 }
 

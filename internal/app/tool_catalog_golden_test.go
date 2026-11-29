@@ -16,8 +16,10 @@ import (
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
+	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
+	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/mcp"
@@ -29,12 +31,17 @@ import (
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/workflow"
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
 	"github.com/anggasct/aura/internal/platform/approval"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
+	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
+	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/workspace"
 	workspaceops "github.com/anggasct/aura/internal/platform/workspace/ops"
 )
@@ -184,19 +191,63 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("effectops.NewOperations: %v", err)
 	}
+	agentReg, err := auraagent.Build(nil, definitionNames(), nil, nil, "en")
+	if err != nil {
+		t.Fatalf("auraagent.Build: %v", err)
+	}
+	agentOps, err := agentops.NewOperations(&agentops.OperationDeps{Registry: agentReg})
+	if err != nil {
+		t.Fatalf("agentops.NewOperations: %v", err)
+	}
+	modelOps, err := model.NewOperations(&model.OperationDeps{DB: db})
+	if err != nil {
+		t.Fatalf("model.NewOperations: %v", err)
+	}
+	usagePrices := usage.NewPriceRegistry()
+	usageLedger, err := usage.NewTurnLedger(usage.Default(), nil, db, usagePrices, nil)
+	if err != nil {
+		t.Fatalf("usage.NewTurnLedger: %v", err)
+	}
+	usageOps, err := usage.NewOperations(&usage.OperationDeps{Ledger: usageLedger, Prices: usagePrices})
+	if err != nil {
+		t.Fatalf("usage.NewOperations: %v", err)
+	}
+	evalStore, err := personaeval.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("personaeval.NewSQLiteStore: %v", err)
+	}
+	evalSvc, err := personaeval.NewService(&personaeval.ServiceDeps{Store: evalStore})
+	if err != nil {
+		t.Fatalf("personaeval.NewService: %v", err)
+	}
+	personaOps, err := personaeval.NewOperations(&personaeval.OperationDeps{Registry: agentReg, Service: evalSvc})
+	if err != nil {
+		t.Fatalf("personaeval.NewOperations: %v", err)
+	}
+	principalOps, err := principalops.NewOperations(&principalops.OperationDeps{DB: db})
+	if err != nil {
+		t.Fatalf("principalops.NewOperations: %v", err)
+	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 	bindings := slices.Concat(
+		agentOps.Bindings(),
 		broadcastOps.Bindings(),
 		child.UnavailableOperations().Bindings(),
 		effectOps.Bindings(),
 		handoffOps.Bindings(),
+		codeexec.UnavailableOperations(nil).Bindings(),
 		operations.Bindings(),
 		knowledge.UnavailableOperations().Bindings(),
 		mcpOps.Bindings(),
 		memory.UnavailableOperations().Bindings(),
+		modelOps.Bindings(),
+		personaOps.Bindings(),
 		plugin.UnavailableOperations().Bindings(),
+		principalOps.Bindings(),
 		profile.UnavailableOperations().Bindings(),
 		skills.UnavailableOperations().Bindings(),
+		gitsync.NewOperations(nil).Bindings(),
+		usageOps.Bindings(),
 		workflow.UnavailableOperations().Bindings(),
 		workspaceOperations.Bindings(),
 	)
@@ -232,8 +283,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 74 {
-		t.Fatalf("registered definitions = %d, want 74", len(definitions))
+	if len(definitions) != 92 {
+		t.Fatalf("registered definitions = %d, want 92", len(definitions))
 	}
 
 	catalog := toolCatalog{}

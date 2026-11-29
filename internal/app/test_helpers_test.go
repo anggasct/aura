@@ -12,11 +12,10 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/terminal"
-	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/health"
-	"github.com/anggasct/aura/internal/platform/model"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/storage"
@@ -26,11 +25,10 @@ import (
 type accessAction = turnstore.AccessAction
 
 const (
-	exitHealthy   = health.ExitHealthy
-	exitDegraded  = health.ExitDegraded
-	exitCritical  = health.ExitCritical
-	exitCommand   = health.ExitCommand
-	exitNoPersona = auraagent.ExitNoPersona
+	exitHealthy  = health.ExitHealthy
+	exitDegraded = health.ExitDegraded
+	exitCritical = health.ExitCritical
+	exitCommand  = health.ExitCommand
 
 	liveDatabaseFilename = storage.LiveDatabaseFilename
 	apiKeyLabelMaxLength = principal.APIKeyLabelMaxLength
@@ -98,40 +96,48 @@ func findSubcommand(cmds []*cobra.Command, name string) *cobra.Command {
 	panic("command not found: " + name)
 }
 
+func findOperationGroupCmd(gf *GlobalFlags, name string) *cobra.Command {
+	cmds, err := operation.Commands(operationCatalogs(), operationOpener(gf))
+	if err != nil {
+		panic(err)
+	}
+	return findSubcommand(cmds, name)
+}
+
 func newGrantsCmd(gf *GlobalFlags) *cobra.Command {
-	return findSubcommand(principal.Commands(principalOpener(gf)), "grants")
+	return findOperationGroupCmd(gf, "grants")
 }
 
 func newAPIKeyCmd(gf *GlobalFlags) *cobra.Command {
-	return findSubcommand(principal.Commands(principalOpener(gf)), "apikey")
+	return findOperationGroupCmd(gf, "apikey")
 }
 
 func newPairingCmd(gf *GlobalFlags) *cobra.Command {
-	return findSubcommand(principal.Commands(principalOpener(gf)), "pairing")
+	return findOperationGroupCmd(gf, "pairing")
 }
 
 func newPrincipalCmd(gf *GlobalFlags) *cobra.Command {
-	return findSubcommand(principal.Commands(principalOpener(gf)), "principal")
+	return findOperationGroupCmd(gf, "principal")
 }
 
 func newOwnerCmd(gf *GlobalFlags) *cobra.Command {
-	return findSubcommand(principal.Commands(principalOpener(gf)), "owner")
+	return findOperationGroupCmd(gf, "owner")
 }
 
 func newModelsCmd(gf *GlobalFlags) *cobra.Command {
-	return findSubcommand(model.Commands(modelOpener(gf)), "models")
+	return findOperationGroupCmd(gf, "models")
 }
 
 func newAgentsCmd(gf *GlobalFlags) *cobra.Command {
-	return findSubcommand(auraagent.Commands(agentOpener(gf)), "agents")
+	return findOperationGroupCmd(gf, "agents")
 }
 
 func newPersonaCmd(gf *GlobalFlags) *cobra.Command {
-	return findSubcommand(auraagent.Commands(agentOpener(gf), personaeval.Commands(personaEvalOpener(gf))...), "persona")
+	return findOperationGroupCmd(gf, "persona")
 }
 
 func newBindingsCmd(gf *GlobalFlags) *cobra.Command {
-	return findSubcommand(auraagent.Commands(agentOpener(gf)), "bindings")
+	return findOperationGroupCmd(gf, "bindings")
 }
 
 func storagePaths(cfg *appconfig.Config) (dbPath, artifactRoot, backupDir string, err error) {

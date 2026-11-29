@@ -2,6 +2,169 @@
   "policy_version": "builtin-tools-v1",
   "definitions": [
     {
+      "key": "aura_agents_list@v1",
+      "name": "aura_agents_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List registered agent definitions\n\nLists all compiled-in and configured agent definitions with their capabilities, tools, and model route.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/agents.list/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "agents.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_agents_show@v1",
+      "name": "aura_agents_show",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show one agent definition\n\nShows one registered agent definition including its description, instructions, model route, tools, capabilities, plugins, and turn timeout.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/agents.show/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "agent definition id"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "id"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "agents.show",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_bindings_explain@v1",
+      "name": "aura_bindings_explain",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show which persona a channel scope routes to\n\nExplains which persona a Discord or Telegram message scope routes to, along with the routing score and winning binding.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/bindings.explain/v1",
+        "type": "object",
+        "properties": {
+          "channel": {
+            "type": "string",
+            "enum": [
+              "discord",
+              "telegram"
+            ],
+            "description": "channel the message arrives on",
+            "default": "discord"
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "channel account name"
+          },
+          "guild": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "discord guild id"
+          },
+          "channel_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "discord channel id (parent channel for thread messages)"
+          },
+          "thread": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "discord thread id"
+          },
+          "user": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "author user id"
+          },
+          "chat": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "telegram group chat id"
+          },
+          "topic": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "telegram forum topic id"
+          }
+        },
+        "required": [
+          "account"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "channel",
+        "account",
+        "guild",
+        "channel_id",
+        "thread",
+        "user",
+        "chat",
+        "topic"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "bindings.explain",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_broadcast_notify@v1",
       "name": "aura_broadcast_notify",
       "version": "v1",
@@ -685,6 +848,39 @@
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": true
+    },
+    {
+      "key": "aura_interpreter_list@v1",
+      "name": "aura_interpreter_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show each runtime, its pinned version, and its state\n\nLists every manifest interpreter runtime with its pinned version, verification state, reason, archive name, and SHA-256.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/interpreter.list/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": [
+        "code-interpreter"
+      ],
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "interpreter.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
     },
     {
       "key": "aura_kb_add@v1",
@@ -1427,6 +1623,111 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_models_circuit_reset@v1",
+      "name": "aura_models_circuit_reset",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Reset circuit breaker state for a model definition\n\nCloses the circuit breaker for one model definition and removes its persisted checkpoint so the next invocation can proceed immediately.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/models.circuit-reset/v1",
+        "type": "object",
+        "properties": {
+          "definition_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "model definition id or circuit key"
+          }
+        },
+        "required": [
+          "definition_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "definition_id"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "models.circuit-reset",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_models_circuits@v1",
+      "name": "aura_models_circuits",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Inspect model circuit states\n\nLists the current circuit breaker state, failure count, open-until timestamp, and last update for each registered model definition.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/models.circuits/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "models.circuits",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_models_routes@v1",
+      "name": "aura_models_routes",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List configured model routes\n\nLists configured model routes with their candidate failover chain, attempt limit, retry delay budget, and cost budget.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/models.routes/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "models.routes",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_operation_search@v1",
       "name": "aura_operation_search",
       "version": "v1",
@@ -1469,6 +1770,167 @@
       "has_validator": false,
       "risk": "",
       "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_owner_whoami@v1",
+      "name": "aura_owner_whoami",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show the canonical owner id and mapped channel identities\n\nReports the canonical owner principal id and counts of configured channel identities mapped to it.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/owner.whoami/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "owner.whoami",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_persona_eval@v1",
+      "name": "aura_persona_eval",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Run a persona evaluation and record the result\n\nRuns a persona's policy evaluation, and optionally its live behavior evaluation when --behavior is set, recording the result.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/persona.eval/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "persona id"
+          },
+          "behavior": {
+            "type": "boolean",
+            "description": "also run the live behavior evaluation (persona must set evals.behavior)"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id",
+        "behavior"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "persona.eval",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_persona_eval_results@v1",
+      "name": "aura_persona_eval_results",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List recorded evaluation results for a persona\n\nLists recorded policy and behavior evaluation runs for one persona, newest first.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/persona.eval-results/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "persona id"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "maximum results to list",
+            "default": 20
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "id",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "persona.eval-results",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_persona_list@v1",
+      "name": "aura_persona_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List personas with their soul source and digest\n\nLists every registered persona with its display name, soul source, soul SHA-256 prefix, and model route.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/persona.list/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "persona.list",
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": false
@@ -2464,6 +2926,243 @@
       "has_validator": false,
       "risk": "read",
       "operation": "skills.validate",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_sync_doctor@v1",
+      "name": "aura_sync_doctor",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Report sync gate, profile, transport, and manifest health\n\nChecks sync gate availability, profile validity, transport shape, manifest normalization, and ref state.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/sync.doctor/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "sync.doctor",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_sync_run@v1",
+      "name": "aura_sync_run",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Trigger one bounded sync pass\n\nRuns one bounded synchronization pass against the configured Git remote using content-derived idempotent push keys.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/sync.run/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "change",
+      "operation": "sync.run",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_sync_status@v1",
+      "name": "aura_sync_status",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show sync worker state and last verified refs\n\nReports the sync worker state, local and remote refs, and the last verified timestamp.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/sync.status/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "sync.status",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_usage_entries@v1",
+      "name": "aura_usage_entries",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List settled usage entries, newest first\n\nLists settled model usage ledger entries with reservation id, model definition, token counts, cost micros, accounting kind, and price version.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/usage.entries/v1",
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "maximum entries to list",
+            "default": 50
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "usage.entries",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_usage_prices@v1",
+      "name": "aura_usage_prices",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List versioned price records\n\nLists loaded model price records sorted by model definition and effective start date.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/usage.prices/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "usage.prices",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_usage_reconcile@v1",
+      "name": "aura_usage_reconcile",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Expire stale reservations and release expired ones\n\nExpires active usage reservations past their TTL and marks expired reservations reconciled without deleting ledger rows.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/usage.reconcile/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "change",
+      "operation": "usage.reconcile",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_usage_status@v1",
+      "name": "aura_usage_status",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Report current day and month spend against budget caps\n\nReports UTC day and month spend against configured caps, plus optional per-persona breakdown.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/usage.status/v1",
+        "type": "object",
+        "properties": {
+          "by": {
+            "type": "string",
+            "enum": [
+              "persona"
+            ],
+            "description": "group spend breakdown by persona"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "by"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "usage.status",
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": false
@@ -3593,6 +4292,54 @@
   ],
   "rules": [
     {
+      "tool_name": "aura_agents_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_agents_show",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_bindings_explain",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "aura_broadcast_notify",
       "tool_version": "v1",
       "requires_approval": false,
@@ -3805,6 +4552,24 @@
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_interpreter_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": [
+        "code-interpreter"
+      ],
       "allowed_trust": [
         "owner_input",
         "trusted_configuration",
@@ -4073,7 +4838,119 @@
       }
     },
     {
+      "tool_name": "aura_models_circuit_reset",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_models_circuits",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_models_routes",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "aura_operation_search",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_owner_whoami",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_persona_eval",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_persona_eval_results",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_persona_list",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,
@@ -4426,6 +5303,118 @@
     },
     {
       "tool_name": "aura_skills_validate",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_sync_doctor",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_sync_run",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_sync_status",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_usage_entries",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_usage_prices",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_usage_reconcile",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_usage_status",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

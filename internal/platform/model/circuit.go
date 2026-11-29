@@ -323,7 +323,17 @@ func (m *CircuitManager) RecordFailure(ctx context.Context, key string, class Er
 	m.persistCheckpoint(ctx, &cp)
 }
 
-func (m *CircuitManager) Reset(ctx context.Context, definitionIDOrKey string) bool {
+func (m *CircuitManager) LookupKey(definitionIDOrKey string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entry, ok := m.findEntryLocked(definitionIDOrKey)
+	if !ok {
+		return "", false
+	}
+	return entry.key, true
+}
+
+func (m *CircuitManager) ResetMemory(ctx context.Context, definitionIDOrKey string) bool {
 	m.mu.Lock()
 	entry, ok := m.findEntryLocked(definitionIDOrKey)
 	if !ok {
@@ -349,7 +359,17 @@ func (m *CircuitManager) Reset(ctx context.Context, definitionIDOrKey string) bo
 			"circuit_key", key,
 		)
 	}
+	return true
+}
 
+func (m *CircuitManager) Reset(ctx context.Context, definitionIDOrKey string) bool {
+	key, ok := m.LookupKey(definitionIDOrKey)
+	if !ok {
+		return false
+	}
+	if !m.ResetMemory(ctx, key) {
+		return false
+	}
 	if m.store != nil {
 		_ = m.store.Delete(ctx, key)
 	}
