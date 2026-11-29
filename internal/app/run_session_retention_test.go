@@ -18,6 +18,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/storage"
+	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
@@ -447,5 +448,406 @@ func TestPrincipalErasureClassifiesCronRunSessionsAndCleansOrphanedTurnRuns(t *t
 	}
 	if remainingRuns != 0 {
 		t.Fatalf("orphaned turn durable_run was not erased: remaining = %d", remainingRuns)
+	}
+}
+
+func TestRunSessionRetentionDurableAndChildBarriers(t *testing.T) {
+	ctx := t.Context()
+	db, _ := openRunSessionRetentionDB(t)
+	oldTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	oldStr := oldTime.Format(time.RFC3339Nano)
+	cutoff := time.Date(2026, 2, 15, 0, 0, 0, 0, time.UTC)
+
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO workflow_definition (id, version, goal, source, spec_json, spec_sha256, created_at)
+		 VALUES ('def-d', 1, 'goal', 'defined', '{}', 'sha', ?)`,
+		oldStr,
+	); err != nil {
+		t.Fatalf("insert workflow_definition: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO workflow_run (id, definition_id, definition_version, durable_key, goal, input_json, status, created_at, updated_at, principal_id, principal_class, agent_id)
+		 VALUES ('run-dur', 'def-d', 1, 'workflow/run-dur', 'goal', '{}', 'succeeded', ?, ?, ?, 'owner', 'main')`,
+		oldStr, oldStr, principal.OwnerID,
+	); err != nil {
+		t.Fatalf("insert workflow_run: %v", err)
+	}
+
+	cronFireSess := "cron:job-d:20260101T000000.000000000"
+	cronTurnSess := "cron:job-d:20260101T000001.000000000"
+	cronActiveSess := "cron:job-d:20260101T000002.000000000"
+	cronChildSess := "cron:job-d:20260101T000003.000000000"
+	childSubSess := "child-sub-1"
+
+	for _, sid := range []string{"wf-run-dur", cronFireSess, cronTurnSess, cronActiveSess, cronChildSess, childSubSess} {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO session (id, owner_id, metadata_json, created_at, updated_at) VALUES (?, ?, '{}', ?, ?)`,
+			sid, principal.OwnerID, oldStr, oldStr,
+		); err != nil {
+			t.Fatalf("insert session %s: %v", sid, err)
+		}
+	}
+
+	for _, dr := range []struct {
+		key     string
+		handler string
+	}{
+		{key: "workflow/run-dur", handler: "workflow"},
+		{key: "schedule/job-d/20260101T000000.000000000Z", handler: "schedule"},
+		{key: "turn-retained-1", handler: "turn"},
+		{key: "child/c-retained", handler: "child"},
+	} {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO durable_run (key, handler, payload, state, created_at, updated_at) VALUES (?, ?, '{}', 'succeeded', ?, ?)`,
+			dr.key, dr.handler, oldStr, oldStr,
+		); err != nil {
+			t.Fatalf("insert durable_run %s: %v", dr.key, err)
+		}
+	}
+
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO runtime_event (id, session_id, sequence, turn_id, invocation_id, author, kind, schema_version, payload_json, created_at)
+		 VALUES ('ev-turn-dur', ?, 1, 'turn-retained-1', 'inv-1', 'agent', 'adk_event', 1, '{}', ?),
+		        ('ev-active-turn', ?, 1, 'turn-active-1', 'inv-2', 'agent', 'adk_event', 1, '{}', ?)`,
+		cronTurnSess, oldStr, cronActiveSess, oldStr,
+	); err != nil {
+		t.Fatalf("insert runtime_event: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO durable_session_turn (turn_id, session_id, sequence, state, descriptor_json, created_at, updated_at)
+		 VALUES ('turn-active-1', ?, 1, 'active', '{}', ?, ?)`,
+		cronActiveSess, oldStr, oldStr,
+	); err != nil {
+		t.Fatalf("insert durable_session_turn: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO child_run (id, idempotency_key, parent_session_id, parent_turn_id, parent_invocation_id, child_session_id, durable_key, context_digest, grants_json, budget_json, state, deadline, created_at, updated_at)
+		 VALUES ('c-retained', 'idem-cr', ?, 't-1', 'inv-cr', ?, 'child/c-retained', 'dig', '[]', '{}', 'succeeded', ?, ?, ?)`,
+		cronChildSess, childSubSess, oldStr, oldStr, oldStr,
+	); err != nil {
+		t.Fatalf("insert child_run: %v", err)
+	}
+
+	turns := turnstore.NewTurnStore(db)
+	retainedRuns, err := durablesqlite.NewRetainedRunCheck(db)
+	if err != nil {
+		t.Fatalf("NewRetainedRunCheck: %v", err)
+	}
+	taintStore := workspace.NewTaintStore(db)
+	schedStore, err := schedule.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+
+	wfReport, err := workflow.PruneEndedRuns(ctx, db, &workflow.RetentionOptions{
+		Sessions:       turns,
+		Durable:        retainedRuns,
+		Effects:        effectRetentionPort{db: db},
+		Children:       childRetentionPort{db: db},
+		WorkspaceTaint: taintStore,
+	}, cutoff, 10)
+	if err != nil {
+		t.Fatalf("PruneEndedRuns: %v", err)
+	}
+	if wfReport.DeletedRuns != 0 || wfReport.DeletedSessions != 0 {
+		t.Fatalf("durable-backed workflow run was pruned: %+v", wfReport)
+	}
+
+	schedReport, err := schedule.PruneRunSessions(ctx, db, &schedule.SessionRetentionOptions{
+		Store:          schedStore,
+		Sessions:       turns,
+		Durable:        retainedRuns,
+		Effects:        effectRetentionPort{db: db},
+		Children:       childRetentionPort{db: db},
+		Proposals:      proposalRetentionPort{db: db},
+		WorkspaceTaint: taintStore,
+	}, cutoff, 10)
+	if err != nil {
+		t.Fatalf("PruneRunSessions: %v", err)
+	}
+	if schedReport.DeletedSessions != 0 {
+		t.Fatalf("durable/child-blocked cron sessions were pruned: %+v", schedReport)
+	}
+}
+
+func TestRunSessionRetentionEffectIntentAndApprovalBarriers(t *testing.T) {
+	ctx := t.Context()
+	db, _ := openRunSessionRetentionDB(t)
+	oldTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	oldStr := oldTime.Format(time.RFC3339Nano)
+	recentStr := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	cutoff := time.Date(2026, 2, 15, 0, 0, 0, 0, time.UTC)
+
+	sessPrepared := "cron:job-e:20260101T000001.000000000"
+	sessStarted := "cron:job-e:20260101T000002.000000000"
+	sessRecentFin := "cron:job-e:20260101T000003.000000000"
+	sessApproved := "cron:job-e:20260101T000004.000000000"
+	sessExpired := "cron:job-e:20260101T000005.000000000"
+
+	for _, sid := range []string{sessPrepared, sessStarted, sessRecentFin, sessApproved, sessExpired} {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO session (id, owner_id, metadata_json, created_at, updated_at) VALUES (?, ?, '{}', ?, ?)`,
+			sid, principal.OwnerID, oldStr, oldStr,
+		); err != nil {
+			t.Fatalf("insert session %s: %v", sid, err)
+		}
+	}
+
+	intents := []struct {
+		id         string
+		sessionID  string
+		state      string
+		finishedAt any
+	}{
+		{id: "ei-prep", sessionID: sessPrepared, state: "prepared", finishedAt: nil},
+		{id: "ei-start", sessionID: sessStarted, state: "started", finishedAt: nil},
+		{id: "ei-recent", sessionID: sessRecentFin, state: "succeeded", finishedAt: recentStr},
+		{id: "ei-appr", sessionID: sessApproved, state: "failed", finishedAt: oldStr},
+		{id: "ei-exp", sessionID: sessExpired, state: "succeeded", finishedAt: oldStr},
+	}
+	for _, in := range intents {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO effect_intent (id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation, classification, state, request_digest, request_json, prepared_at, finished_at, updated_at)
+			 VALUES (?, ?, 't-1', 'c-1', ?, 'telegram', 'send', 'effectful', ?, 'dig', '{}', ?, ?, ?)`,
+			in.id, in.sessionID, "k-"+in.id, in.state, oldStr, in.finishedAt, oldStr,
+		); err != nil {
+			t.Fatalf("insert effect_intent %s: %v", in.id, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO effect_approval (id, intent_id, action, request_digest, owner_id, reason, token_hash, issued_at, expires_at)
+		 VALUES ('ea-1', 'ei-appr', 'retry', 'dig', ?, 'audit', 'tok-hash-1', ?, ?)`,
+		principal.OwnerID, oldStr, recentStr,
+	); err != nil {
+		t.Fatalf("insert effect_approval: %v", err)
+	}
+
+	schedStore, err := schedule.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	retainedRuns, err := durablesqlite.NewRetainedRunCheck(db)
+	if err != nil {
+		t.Fatalf("NewRetainedRunCheck: %v", err)
+	}
+	report, err := schedule.PruneRunSessions(ctx, db, &schedule.SessionRetentionOptions{
+		Store:          schedStore,
+		Sessions:       turnstore.NewTurnStore(db),
+		Durable:        retainedRuns,
+		Effects:        effectRetentionPort{db: db},
+		Children:       childRetentionPort{db: db},
+		Proposals:      proposalRetentionPort{db: db},
+		WorkspaceTaint: workspace.NewTaintStore(db),
+	}, cutoff, 2)
+	if err != nil {
+		t.Fatalf("PruneRunSessions: %v", err)
+	}
+	if report.DeletedSessions != 1 {
+		t.Fatalf("DeletedSessions = %d, want 1 (only expired unapproved terminal effect session)", report.DeletedSessions)
+	}
+	var expiredIntentCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM effect_intent WHERE id = 'ei-exp'`).Scan(&expiredIntentCount); err != nil {
+		t.Fatalf("count ei-exp: %v", err)
+	}
+	if expiredIntentCount != 0 {
+		t.Fatalf("expired unapproved terminal effect_intent count = %d, want 0 (cascaded)", expiredIntentCount)
+	}
+	var protectedCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM session WHERE id IN (?, ?, ?, ?)`,
+		sessPrepared, sessStarted, sessRecentFin, sessApproved).Scan(&protectedCount); err != nil {
+		t.Fatalf("count protected sessions: %v", err)
+	}
+	if protectedCount != 4 {
+		t.Fatalf("protected sessions remaining = %d, want 4", protectedCount)
+	}
+}
+
+func TestRunSessionRetentionWorkflowTreeBarriersAndKeysetPagination(t *testing.T) {
+	ctx := t.Context()
+	db, _ := openRunSessionRetentionDB(t)
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	recentStr := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	cutoff := time.Date(2026, 2, 15, 0, 0, 0, 0, time.UTC)
+
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO workflow_definition (id, version, goal, source, spec_json, spec_sha256, created_at)
+		 VALUES ('def-t', 1, 'goal', 'defined', '{}', 'sha', ?)`,
+		t0.Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatalf("insert workflow_definition: %v", err)
+	}
+
+	runs := []struct {
+		id         string
+		status     string
+		updatedAt  string
+		originSess any
+		notifiedAt any
+		parent     any
+	}{
+		{id: "root-running-child", status: "succeeded", updatedAt: t0.Add(1 * time.Second).Format(time.RFC3339Nano)},
+		{id: "child-running", status: "running", updatedAt: t0.Add(1 * time.Second).Format(time.RFC3339Nano), parent: "root-running-child"},
+		{id: "root-recent-child", status: "succeeded", updatedAt: t0.Add(2 * time.Second).Format(time.RFC3339Nano)},
+		{id: "child-recent", status: "succeeded", updatedAt: recentStr, parent: "root-recent-child"},
+		{id: "root-unnotified", status: "succeeded", updatedAt: t0.Add(3 * time.Second).Format(time.RFC3339Nano), originSess: "owner-chat", notifiedAt: nil},
+		{id: "root-eligible", status: "succeeded", updatedAt: t0.Add(4 * time.Second).Format(time.RFC3339Nano), originSess: "owner-chat", notifiedAt: t0.Add(4 * time.Second).Format(time.RFC3339Nano)},
+	}
+	for _, r := range runs {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO workflow_run (id, definition_id, definition_version, durable_key, goal, input_json, status, created_at, updated_at, principal_id, principal_class, agent_id, origin_session_id, completion_notified_at, parent_run_id)
+			 VALUES (?, 'def-t', 1, ?, 'goal', '{}', ?, ?, ?, ?, 'owner', 'main', ?, ?, ?)`,
+			r.id, "dur-"+r.id, r.status, r.updatedAt, r.updatedAt, principal.OwnerID, r.originSess, r.notifiedAt, r.parent,
+		); err != nil {
+			t.Fatalf("insert workflow_run %s: %v", r.id, err)
+		}
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO session (id, owner_id, metadata_json, created_at, updated_at) VALUES (?, ?, '{}', ?, ?)`,
+			"wf-"+r.id, principal.OwnerID, r.updatedAt, r.updatedAt,
+		); err != nil {
+			t.Fatalf("insert session wf-%s: %v", r.id, err)
+		}
+	}
+
+	retainedRuns, err := durablesqlite.NewRetainedRunCheck(db)
+	if err != nil {
+		t.Fatalf("NewRetainedRunCheck: %v", err)
+	}
+	report, err := workflow.PruneEndedRuns(ctx, db, &workflow.RetentionOptions{
+		Sessions:       turnstore.NewTurnStore(db),
+		Durable:        retainedRuns,
+		Effects:        effectRetentionPort{db: db},
+		Children:       childRetentionPort{db: db},
+		WorkspaceTaint: workspace.NewTaintStore(db),
+	}, cutoff, 1)
+	if err != nil {
+		t.Fatalf("PruneEndedRuns: %v", err)
+	}
+	if report.DeletedRuns != 1 || report.DeletedSessions != 1 {
+		t.Fatalf("report = %+v, want DeletedRuns=1 DeletedSessions=1", report)
+	}
+	var remaining int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workflow_run WHERE id = 'root-eligible'`).Scan(&remaining); err != nil {
+		t.Fatalf("count root-eligible: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("root-eligible was not pruned")
+	}
+	var blockedRemaining int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workflow_run`).Scan(&blockedRemaining); err != nil {
+		t.Fatalf("count remaining runs: %v", err)
+	}
+	if blockedRemaining != 5 {
+		t.Fatalf("blocked workflow_run count = %d, want 5", blockedRemaining)
+	}
+}
+
+func TestRunSessionRetentionCronBarriersCascadesAndSweeperAfterPrune(t *testing.T) {
+	ctx := t.Context()
+	db, artifactRoot := openRunSessionRetentionDB(t)
+	oldTime := time.Now().UTC().Add(-60 * 24 * time.Hour).Truncate(time.Second)
+	oldStr := oldTime.Format(time.RFC3339Nano)
+	recentStr := time.Now().UTC().Add(-1 * time.Hour).Truncate(time.Second).Format(time.RFC3339Nano)
+
+	blockedRecentEv := "cron:job-c:20250101T000001.000000000"
+	blockedLegacy := "cron:job-legacy-fired"
+	eligibleSess := "cron:job-c:20250101T000002.000000000"
+
+	for _, sid := range []string{blockedRecentEv, blockedLegacy, eligibleSess} {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO session (id, owner_id, metadata_json, created_at, updated_at) VALUES (?, ?, '{}', ?, ?)`,
+			sid, principal.OwnerID, oldStr, oldStr,
+		); err != nil {
+			t.Fatalf("insert session %s: %v", sid, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO scheduled_job (id, name, cron_expression, timezone, prompt, origin_channel, origin_destination, overlap_policy, catch_up_grace_seconds, state, version, created_at, updated_at)
+		 VALUES ('job-legacy-fired', 'Legacy', '0 * * * *', 'UTC', 'run', 'terminal', 'local', 'skip', 60, 'active', 1, ?, ?)`,
+		oldStr, oldStr,
+	); err != nil {
+		t.Fatalf("insert scheduled_job: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO scheduled_occurrence (id, job_id, job_version, scheduled_for_utc, state, created_at, updated_at)
+		 VALUES ('occ-legacy-fired', 'job-legacy-fired', 1, ?, 'fired', ?, ?)`,
+		oldStr, oldStr, oldStr,
+	); err != nil {
+		t.Fatalf("insert scheduled_occurrence: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO runtime_event (id, session_id, sequence, turn_id, invocation_id, author, kind, schema_version, payload_json, created_at)
+		 VALUES ('ev-cron-recent', ?, 1, 't-rec', 'inv-1', 'agent', 'adk_event', 1, '{}', ?),
+		        ('ev-cron-taint', ?, 1, 't-el', 'inv-2', 'system', ?, 1, '{}', ?)`,
+		blockedRecentEv, recentStr, eligibleSess, turn.EventKindSessionTainted, oldStr,
+	); err != nil {
+		t.Fatalf("insert runtime_event: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO memory_document (id, owner_id, session_id, kind, source_from_sequence, source_to_sequence, content, trust_label, tainted, created_at)
+		 VALUES ('mem-el-1', ?, ?, 'event_text', 1, 1, 'cron output', 'derived_untrusted', 1, ?)`,
+		principal.OwnerID, eligibleSess, oldStr,
+	); err != nil {
+		t.Fatalf("insert memory_document: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO memory_embedding (document_id, fingerprint, content_sha256, vector, created_at)
+		 VALUES ('mem-el-1', 'fp-1', 'sha-1', X'01020304', ?)`,
+		oldStr,
+	); err != nil {
+		t.Fatalf("insert memory_embedding: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO durable_run (key, handler, payload, state, created_at, updated_at)
+		 VALUES ('schedule/job-c/20250101T000002.000000000Z', 'schedule', '{}', 'succeeded', ?, ?)`,
+		oldStr, oldStr,
+	); err != nil {
+		t.Fatalf("insert durable_run: %v", err)
+	}
+
+	afterPrune, err := runSessionRetentionAfterPrune(db, turnstore.NewTurnStore(db), artifactRoot, 30*24*time.Hour, 30*24*time.Hour)
+	if err != nil {
+		t.Fatalf("runSessionRetentionAfterPrune: %v", err)
+	}
+	sweeper, err := durablesqlite.NewRetentionSweeper(&durablesqlite.RetentionSweeperOptions{
+		Pruner:     retentionRuntime(t, db),
+		Handlers:   testRetentionHandlers(),
+		AfterPrune: afterPrune,
+		Retention:  30 * 24 * time.Hour,
+		Batch:      100,
+	})
+	if err != nil {
+		t.Fatalf("NewRetentionSweeper: %v", err)
+	}
+	counts, err := sweeper.DeleteOrphansThenPrune(ctx)
+	if err != nil {
+		t.Fatalf("DeleteOrphansThenPrune: %v", err)
+	}
+	if counts.Deleted != 1 || counts.PrunedExtra != 1 {
+		t.Fatalf("counts = %+v, want Deleted=1 PrunedExtra=1", counts)
+	}
+
+	for _, q := range []struct {
+		name string
+		sql  string
+	}{
+		{name: "eligible session", sql: `SELECT COUNT(*) FROM session WHERE id = 'cron:job-c:20250101T000002.000000000'`},
+		{name: "session.tainted.v1 event", sql: `SELECT COUNT(*) FROM runtime_event WHERE id = 'ev-cron-taint'`},
+		{name: "memory_document", sql: `SELECT COUNT(*) FROM memory_document WHERE id = 'mem-el-1'`},
+		{name: "memory_embedding", sql: `SELECT COUNT(*) FROM memory_embedding WHERE document_id = 'mem-el-1'`},
+	} {
+		var n int
+		if err := db.QueryRowContext(ctx, q.sql).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", q.name, err)
+		}
+		if n != 0 {
+			t.Fatalf("%s count = %d, want 0", q.name, n)
+		}
+	}
+	var blockedRemaining int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM session WHERE id IN (?, ?)`, blockedRecentEv, blockedLegacy).Scan(&blockedRemaining); err != nil {
+		t.Fatalf("count blocked sessions: %v", err)
+	}
+	if blockedRemaining != 2 {
+		t.Fatalf("blocked cron sessions remaining = %d, want 2", blockedRemaining)
 	}
 }

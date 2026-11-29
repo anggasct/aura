@@ -28,6 +28,13 @@ func TestSessionFireKey(t *testing.T) {
 			wantPerFire: true,
 		},
 		{
+			name:        "non-canonical fractional digits rejected",
+			sessionID:   "cron:job-1:20260812T090000.123",
+			wantJobID:   "job-1:20260812T090000.123",
+			wantFireKey: "",
+			wantPerFire: false,
+		},
+		{
 			name:        "legacy shared session",
 			sessionID:   "cron:job-legacy",
 			wantJobID:   "job-legacy",
@@ -109,5 +116,29 @@ func TestPruneAllTerminalOccurrencesRespectsBatchAndStates(t *testing.T) {
 	}
 	if remaining != 2 {
 		t.Fatalf("remaining occurrences = %d, want 2 (fired + recent)", remaining)
+	}
+}
+
+func TestActiveFireSessionsFailsClosedOnMalformedTimestamp(t *testing.T) {
+	store := mustNewSQLiteStore(t)
+	db := store.db
+	ctx := t.Context()
+	nowStr := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO scheduled_job (id, name, cron_expression, timezone, prompt, origin_channel, origin_destination, overlap_policy, catch_up_grace_seconds, state, version, created_at, updated_at)
+		 VALUES ('job-bad', 'Bad', '0 * * * *', 'UTC', 'run', 'terminal', 'local', 'skip', 60, 'active', 1, ?, ?)`,
+		nowStr, nowStr,
+	); err != nil {
+		t.Fatalf("insert job: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO scheduled_occurrence (id, job_id, job_version, scheduled_for_utc, state, created_at, updated_at)
+		 VALUES ('occ-bad', 'job-bad', 1, 'not-a-timestamp', 'fired', ?, ?)`,
+		nowStr, nowStr,
+	); err != nil {
+		t.Fatalf("insert occurrence: %v", err)
+	}
+	if _, _, err := store.ActiveFireSessions(ctx); err == nil {
+		t.Fatal("ActiveFireSessions() = nil, want error for malformed scheduled_for_utc")
 	}
 }

@@ -63,9 +63,9 @@ func SessionFireKey(sessionID string) (jobID, durableFireKey string, isPerFire b
 	idx := strings.LastIndexByte(rest, ':')
 	if idx > 0 {
 		fireStr := rest[idx+1:]
-		if _, err := time.Parse(sessionFireLayout, fireStr); err == nil {
+		if parsed, err := time.Parse(sessionFireLayout, fireStr); err == nil && parsed.UTC().Format(sessionFireLayout) == fireStr {
 			jobID = rest[:idx]
-			return jobID, HandlerName + "/" + jobID + "/" + fireStr + "Z", true
+			return jobID, fireKey(jobID, parsed), true
 		}
 	}
 	return rest, "", false
@@ -91,9 +91,11 @@ func (s *SQLiteStore) ActiveFireSessions(ctx context.Context) (exact, activeJobs
 			return nil, nil, fault.Wrap(ErrorCodeUnavailable, "scan active fire session", sqlite.Classify(err))
 		}
 		activeJobs[jobID] = true
-		if parsed, parseErr := sqlite.ParseTime(fireRaw); parseErr == nil {
-			exact[sessionKey(jobID, parsed)] = true
+		parsed, parseErr := sqlite.ParseTime(fireRaw)
+		if parseErr != nil {
+			return nil, nil, fault.Wrap(ErrorCodeUnavailable, "parse active fire time", parseErr)
 		}
+		exact[sessionKey(jobID, parsed)] = true
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, fault.Wrap(ErrorCodeUnavailable, "read active fire sessions", sqlite.Classify(err))
