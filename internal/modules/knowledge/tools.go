@@ -23,15 +23,23 @@ const (
 )
 
 var (
-	emptyKnowledgeSearch = json.RawMessage(`{"results":[],"truncated":false,"mode":"lexical"}`)
-	emptyKnowledgeRead   = json.RawMessage(`{"chunks":[],"truncated":false}`)
+	emptyKnowledgeSearchSnippet = json.RawMessage(`{"results":[],"truncated":false,"mode":"lexical","detail":"snippet"}`)
+	emptyKnowledgeSearchFull    = json.RawMessage(`{"results":[],"truncated":false,"mode":"lexical","detail":"full"}`)
+	emptyKnowledgeRead          = json.RawMessage(`{"chunks":[],"truncated":false}`)
 )
+
+func emptySearchOutput(detail string) json.RawMessage {
+	if detail == SearchDetailFull {
+		return emptyKnowledgeSearchFull
+	}
+	return emptyKnowledgeSearchSnippet
+}
 
 func SearchToolDefinition() tools.Definition {
 	return tools.Definition{
 		Name:        tools.KBSearchToolName,
 		Version:     tools.Version,
-		Schema:      []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/kb_search/v1","type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":500},"limit":{"type":"integer","minimum":1,"maximum":10}},"required":["query"],"additionalProperties":false}`),
+		Schema:      []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/kb_search/v1","type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":500},"limit":{"type":"integer","minimum":1,"maximum":10},"detail":{"type":"string","enum":["snippet","full"]}},"required":["query"],"additionalProperties":false}`),
 		OutputTaint: searchOutputTaints,
 		Validator:   validateSearchArguments,
 	}
@@ -142,14 +150,23 @@ func NewToolAdapter(retriever *Retriever) toolbroker.Adapter {
 			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "request must not be nil")
 		}
 		var args struct {
-			Query string `json:"query"`
-			Limit *int   `json:"limit"`
+			Query  string          `json:"query"`
+			Limit  *int            `json:"limit"`
+			Detail json.RawMessage `json:"detail"`
 		}
 		if err := json.Unmarshal(request.Arguments, &args); err != nil || args.Query == "" {
 			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "query must be a non-empty string")
 		}
+		detail := SearchDetailSnippet
+		if len(args.Detail) > 0 {
+			var parsed string
+			if err := json.Unmarshal(args.Detail, &parsed); err != nil || (parsed != SearchDetailSnippet && parsed != SearchDetailFull) {
+				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "detail must be %q or %q", SearchDetailSnippet, SearchDetailFull)
+			}
+			detail = parsed
+		}
 		if len(request.Knowledge) == 0 {
-			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: emptyKnowledgeSearch}, nil
+			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: emptySearchOutput(detail)}, nil
 		}
 		if retriever == nil {
 			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "knowledge search is not available")
@@ -169,7 +186,7 @@ func NewToolAdapter(retriever *Retriever) toolbroker.Adapter {
 		if err != nil {
 			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "knowledge search failed")
 		}
-		output := ShapeSearch(found.Hits, limit)
+		output := ShapeSearch(found.Hits, limit, args.Query, detail)
 		output.Mode = found.Mode
 		encoded, err := json.Marshal(output)
 		if err != nil {
@@ -238,7 +255,7 @@ func validateSearchArguments(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(object, "query", "limit"); err != nil {
+	if err := tools.RejectUnknown(object, "query", "limit", "detail"); err != nil {
 		return nil, err
 	}
 	if err := tools.ValidateString(object, "query"); err != nil {
@@ -251,7 +268,25 @@ func validateSearchArguments(raw json.RawMessage) (json.RawMessage, error) {
 	if err := validateOptionalBoundedInt(object, "limit", 1, MaxSearchResultLimit); err != nil {
 		return nil, err
 	}
+	if err := validateOptionalSearchDetail(object); err != nil {
+		return nil, err
+	}
 	return json.Marshal(object)
+}
+
+func validateOptionalSearchDetail(object map[string]any) error {
+	raw, ok := object["detail"]
+	if !ok {
+		return nil
+	}
+	value, ok := raw.(string)
+	if !ok {
+		return fmt.Errorf("argument %q must be a string", "detail")
+	}
+	if value != SearchDetailSnippet && value != SearchDetailFull {
+		return fmt.Errorf("argument %q must be %q or %q", "detail", SearchDetailSnippet, SearchDetailFull)
+	}
+	return nil
 }
 
 func validateReadArguments(raw json.RawMessage) (json.RawMessage, error) {

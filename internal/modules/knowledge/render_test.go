@@ -208,13 +208,15 @@ func TestRenderContextCannotBeClosedOrHiddenFromInsideADocument(t *testing.T) {
 			if turn.NeutralizeUntrustedMarkers(strings.Join(lines[1:2], "")) != lines[1] {
 				t.Errorf("an untrusted marker survived in %q", lines[1])
 			}
-			search := ShapeSearch([]Hit{hit}, 5)
-			encoded, err := json.Marshal(search)
-			if err != nil {
-				t.Fatalf("marshal: %v", err)
-			}
-			if turn.NeutralizeUntrustedMarkers(string(encoded)) != string(encoded) {
-				t.Errorf("an untrusted marker survived in %s", encoded)
+			for _, detail := range []string{SearchDetailSnippet, SearchDetailFull} {
+				search := ShapeSearch([]Hit{hit}, 5, "before", detail)
+				encoded, err := json.Marshal(search)
+				if err != nil {
+					t.Fatalf("marshal (%s): %v", detail, err)
+				}
+				if turn.NeutralizeUntrustedMarkers(string(encoded)) != string(encoded) {
+					t.Errorf("an untrusted marker survived in %s (%s)", encoded, detail)
+				}
 			}
 		})
 	}
@@ -268,30 +270,30 @@ func TestShapeSearchDefaultsClampsAndCapsTheTotalSize(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			out := ShapeSearch(hits, test.limit)
-			if len(out.Results) != test.want || out.Truncated != test.wantTruncated {
-				t.Errorf("results = %d truncated = %t", len(out.Results), out.Truncated)
+			out := ShapeSearch(hits, test.limit, "text", SearchDetailSnippet)
+			if len(out.Results) != test.want || out.Truncated != test.wantTruncated || out.Detail != SearchDetailSnippet {
+				t.Errorf("results = %d truncated = %t detail = %q", len(out.Results), out.Truncated, out.Detail)
 			}
 		})
 	}
-	out := ShapeSearch(hits[:3], 10)
+	out := ShapeSearch(hits[:3], 10, "text", SearchDetailSnippet)
 	if len(out.Results) != 3 || out.Truncated {
 		t.Errorf("short list = %d truncated = %t", len(out.Results), out.Truncated)
 	}
-	if empty := ShapeSearch(nil, 5); empty.Results == nil || len(empty.Results) != 0 {
-		t.Errorf("empty results = %#v", empty.Results)
+	if empty := ShapeSearch(nil, 5, "text", SearchDetailSnippet); empty.Results == nil || len(empty.Results) != 0 || empty.Detail != SearchDetailSnippet {
+		t.Errorf("empty results = %#v", empty)
 	}
 
 	big := strings.Repeat("a", 6000)
-	out = ShapeSearch([]Hit{hitWithContent("c0", big), hitWithContent("c1", big), hitWithContent("c2", big), hitWithContent("c3", big)}, 10)
-	if len(out.Results) != 2 || !out.Truncated {
-		t.Errorf("size cap kept %d results, truncated = %t", len(out.Results), out.Truncated)
+	out = ShapeSearch([]Hit{hitWithContent("c0", big), hitWithContent("c1", big), hitWithContent("c2", big), hitWithContent("c3", big)}, 10, "a", SearchDetailFull)
+	if len(out.Results) != 2 || !out.Truncated || out.Detail != SearchDetailFull {
+		t.Errorf("size cap kept %d results, truncated = %t, detail = %q", len(out.Results), out.Truncated, out.Detail)
 	}
-	one := ShapeSearch([]Hit{hitWithContent("c0", strings.Repeat("a", 20000))}, 10)
+	one := ShapeSearch([]Hit{hitWithContent("c0", strings.Repeat("a", 20000))}, 10, "a", SearchDetailFull)
 	if len(one.Results) != 1 {
 		t.Errorf("the first result must always be returned, got %d", len(one.Results))
 	}
-	if first := out.Results[0]; first.ID != "c0" || first.Label != "faq.md" || first.Heading != "Refunds" || first.Text != big {
+	if first := out.Results[0]; first.ID != "c0" || first.Label != "faq.md" || first.Heading != "Refunds" || first.Text != big || first.Truncated {
 		t.Errorf("first result = %+v", first)
 	}
 }

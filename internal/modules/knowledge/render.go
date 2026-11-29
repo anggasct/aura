@@ -97,34 +97,53 @@ func RenderContext(hits []Hit) Rendered {
 }
 
 type SearchResult struct {
-	ID      string `json:"id"`
-	Label   string `json:"label"`
-	Heading string `json:"heading"`
-	Text    string `json:"text"`
-	Trusted bool   `json:"trusted"`
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	Heading   string `json:"heading"`
+	Text      string `json:"text"`
+	Trusted   bool   `json:"trusted"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 type SearchOutput struct {
 	Results   []SearchResult `json:"results"`
 	Truncated bool           `json:"truncated"`
 	Mode      string         `json:"mode"`
+	Detail    string         `json:"detail"`
 }
 
-func ShapeSearch(hits []Hit, limit int) SearchOutput {
+func normalizeSearchDetail(detail string) string {
+	if detail == SearchDetailFull {
+		return SearchDetailFull
+	}
+	return SearchDetailSnippet
+}
+
+func ShapeSearch(hits []Hit, limit int, query, detail string) SearchOutput {
 	limit = min(max(limit, 1), MaxSearchLimit)
-	out := SearchOutput{Results: []SearchResult{}}
+	detail = normalizeSearchDetail(detail)
+	out := SearchOutput{Results: []SearchResult{}, Detail: detail}
 	size := 0
 	for i := range hits {
 		if len(out.Results) == limit {
 			out.Truncated = true
 			break
 		}
+		hit := &hits[i]
+		var text string
+		var clipped bool
+		if detail == SearchDetailFull {
+			text = turn.NeutralizeUntrustedMarkers(cleanText(hit.Content))
+		} else {
+			text, clipped = ExtractSnippet(hit.Content, query, DefaultSearchSnippetRunes)
+		}
 		result := SearchResult{
-			ID:      hits[i].ChunkID,
-			Label:   sanitizeLabel(hits[i].Label),
-			Heading: turn.NeutralizeUntrustedMarkers(cleanHeading(hits[i].Heading)),
-			Text:    turn.NeutralizeUntrustedMarkers(cleanText(hits[i].Content)),
-			Trusted: hits[i].Trusted,
+			ID:        hit.ChunkID,
+			Label:     sanitizeLabel(hit.Label),
+			Heading:   turn.NeutralizeUntrustedMarkers(cleanHeading(hit.Heading)),
+			Text:      text,
+			Trusted:   hit.Trusted,
+			Truncated: clipped,
 		}
 		size += len(result.ID) + len(result.Label) + len(result.Heading) + len(result.Text)
 		if size > MaxSearchBytes && len(out.Results) > 0 {
