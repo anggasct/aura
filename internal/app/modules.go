@@ -2917,18 +2917,34 @@ func (w *scheduleWorkflows) set(starter workflowStarter) {
 	}
 }
 
+func isPermanentWorkflowStartError(err error) bool {
+	code, ok := fault.CodeOf[workflow.ErrorCode](err)
+	if !ok {
+		return false
+	}
+	switch code {
+	case workflow.ErrorCodeDefinitionNotFound, workflow.ErrorCodeSpecInvalid, workflow.ErrorCodeInvalidArgument,
+		workflow.ErrorCodeApprovalMissing, workflow.ErrorCodeApprovalRejected, workflow.ErrorCodeNotPermitted,
+		workflow.ErrorCodeCapabilityExceeded, workflow.ErrorCodePersonaMissing, workflow.ErrorCodeOriginIncomplete,
+		workflow.ErrorCodeRoutineInvalid, workflow.ErrorCodeToolUnavailable, workflow.ErrorCodeCapabilityUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
 func (w *scheduleWorkflows) start(ctx context.Context, req *schedule.TurnRequest) (schedule.TurnResult, error) {
 	var starter *workflowStarter
 	if w != nil {
 		starter = w.starter.Load()
 	}
 	if starter == nil {
-		return schedule.TurnResult{}, errors.New("scheduled workflows have no workflow interpreter")
+		return schedule.TurnResult{}, schedule.Errorf(schedule.ErrorCodeCapabilityUnavailable, "scheduled workflows have no workflow interpreter")
 	}
 	input := &workflow.RunInput{}
 	if req.WorkflowInput != "" {
 		if err := json.Unmarshal([]byte(req.WorkflowInput), input); err != nil {
-			return schedule.TurnResult{}, fmt.Errorf("scheduled workflow input: %w", err)
+			return schedule.TurnResult{}, fault.Wrap(schedule.ErrorCodeInvalidArgument, "scheduled workflow input", err)
 		}
 	}
 	run, err := (*starter).StartConfigured(ctx, &workflow.ConfiguredStart{
@@ -2948,6 +2964,9 @@ func (w *scheduleWorkflows) start(ctx context.Context, req *schedule.TurnRequest
 		}, nil
 	}
 	if err != nil {
+		if isPermanentWorkflowStartError(err) {
+			return schedule.TurnResult{}, fault.Wrap(schedule.ErrorCodeTurnPermanent, "scheduled workflow rejected", err)
+		}
 		return schedule.TurnResult{}, err
 	}
 	return schedule.TurnResult{TurnID: run.ID, Text: fmt.Sprintf("started workflow %s (run %s)", req.WorkflowID, run.ID), Succeeded: true, Tainted: req.TaintSource != ""}, nil
@@ -3026,13 +3045,13 @@ func (r *engineTurnRunner) isTainted(ctx context.Context, turnReq *turn.TurnRequ
 
 func (r *engineTurnRunner) RunTurn(ctx context.Context, req *schedule.TurnRequest) (schedule.TurnResult, error) {
 	if req == nil {
-		return schedule.TurnResult{}, errors.New("schedule turn request must not be nil")
+		return schedule.TurnResult{}, schedule.Errorf(schedule.ErrorCodeInvalidArgument, "schedule turn request must not be nil")
 	}
 	if req.WorkflowID != "" {
 		return r.workflows.start(ctx, req)
 	}
 	if r.engine == nil {
-		return schedule.TurnResult{}, errors.New("turn engine is not wired")
+		return schedule.TurnResult{}, schedule.Errorf(schedule.ErrorCodeCapabilityUnavailable, "turn engine is not wired")
 	}
 	if refused, found := r.webOnlyRefusal(ctx, req); found {
 		return refused, nil
