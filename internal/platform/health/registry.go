@@ -43,7 +43,8 @@ const (
 )
 
 const (
-	ScopeLocal = "local"
+	ScopeLocal  = "local"
+	ScopeDaemon = "daemon"
 )
 
 type RegisteredCheck struct {

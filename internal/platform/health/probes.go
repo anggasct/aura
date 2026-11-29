@@ -1,9 +1,11 @@
 package health
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -14,6 +16,26 @@ type ProbeBody struct {
 	Code      string    `json:"code"`
 	Version   string    `json:"version,omitempty"`
 	CheckedAt time.Time `json:"checked_at"`
+}
+
+type ProbeFinding struct {
+	Component   string    `json:"component"`
+	Code        string    `json:"code"`
+	Status      Status    `json:"status"`
+	Severity    Severity  `json:"severity"`
+	Remediation string    `json:"remediation,omitempty"`
+	Stale       bool      `json:"stale,omitempty"`
+	FirstSeen   time.Time `json:"first_seen"`
+	LastSeen    time.Time `json:"last_seen"`
+	CheckedAt   time.Time `json:"checked_at"`
+}
+
+type FindingsBody struct {
+	Status    string         `json:"status"`
+	Code      string         `json:"code"`
+	Version   string         `json:"version,omitempty"`
+	CheckedAt time.Time      `json:"checked_at"`
+	Findings  []ProbeFinding `json:"findings"`
 }
 
 const (
@@ -59,7 +81,7 @@ func intakeBlocking(f *Finding) bool {
 		return f.Status != StatusUp
 	case f.Component == ComponentStorage || strings.HasPrefix(f.Component, ComponentStorage+"/"):
 		return f.Status == StatusDown || f.Status == StatusUnknown
-	case f.Component == ComponentCapability:
+	case f.Component == ComponentCapability || strings.HasPrefix(f.Component, ComponentCapability+"/"):
 		return f.Status == StatusDown
 	default:
 		return false
@@ -141,7 +163,119 @@ func ReadinessHandler(ready *Readiness, evaluate func(ctx context.Context) []Fin
 	}
 }
 
+func FindingsHandler(ready *Readiness, evaluate func(ctx context.Context) []Finding, version string, now func() time.Time) http.HandlerFunc {
+	if now == nil {
+		now = func() time.Time { return time.Now().UTC() }
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		findings := evaluate(r.Context())
+		ok, code := ready.Probe(findings)
+		body := FindingsBody{
+			Status:    ProbeStatusNotReady,
+			Code:      code,
+			Version:   version,
+			CheckedAt: now(),
+			Findings:  projectFindings(findings),
+		}
+		if ok {
+			body.Status = ProbeStatusReady
+		}
+		writeProbeJSON(w, r, http.StatusOK, body)
+	}
+}
+
+func projectFindings(findings []Finding) []ProbeFinding {
+	type dedupeKey struct {
+		component   string
+		code        string
+		status      Status
+		severity    Severity
+		remediation string
+		stale       bool
+	}
+	byKey := make(map[dedupeKey]*ProbeFinding, len(findings))
+	for i := range findings {
+		f := &findings[i]
+		sev := cmp.Or(f.Severity, SeverityFor(f.Status))
+		rem := f.Remediation
+		if f.Status == StatusUp {
+			rem = ""
+		}
+		key := dedupeKey{
+			component:   f.Component,
+			code:        f.Code,
+			status:      f.Status,
+			severity:    sev,
+			remediation: rem,
+			stale:       f.Stale,
+		}
+		existing, exists := byKey[key]
+		if !exists {
+			byKey[key] = &ProbeFinding{
+				Component:   f.Component,
+				Code:        f.Code,
+				Status:      f.Status,
+				Severity:    sev,
+				Remediation: rem,
+				Stale:       f.Stale,
+				FirstSeen:   f.FirstSeen,
+				LastSeen:    f.LastSeen,
+				CheckedAt:   f.CheckedAt,
+			}
+			continue
+		}
+		if !f.FirstSeen.IsZero() && (existing.FirstSeen.IsZero() || f.FirstSeen.Before(existing.FirstSeen)) {
+			existing.FirstSeen = f.FirstSeen
+		}
+		if f.LastSeen.After(existing.LastSeen) {
+			existing.LastSeen = f.LastSeen
+		}
+		if f.CheckedAt.After(existing.CheckedAt) {
+			existing.CheckedAt = f.CheckedAt
+		}
+	}
+	projected := make([]ProbeFinding, 0, len(byKey))
+	for _, pf := range byKey {
+		projected = append(projected, *pf)
+	}
+	slices.SortFunc(projected, func(a, b ProbeFinding) int {
+		if c := cmp.Compare(a.Component, b.Component); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Code, b.Code); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Status, b.Status); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Severity, b.Severity); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Remediation, b.Remediation); c != 0 {
+			return c
+		}
+		switch {
+		case a.Stale == b.Stale:
+			return 0
+		case !a.Stale && b.Stale:
+			return -1
+		default:
+			return 1
+		}
+	})
+	return projected
+}
+
 func writeProbe(w http.ResponseWriter, r *http.Request, status int, body ProbeBody) {
+	writeProbeJSON(w, r, status, body)
+}
+
+func writeProbeJSON(w http.ResponseWriter, r *http.Request, status int, body any) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		http.Error(w, "probe encode failed", http.StatusInternalServerError)
