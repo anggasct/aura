@@ -2,6 +2,7 @@ package broadcast
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -10,12 +11,29 @@ import (
 type recordingObserver struct {
 	mu     sync.Mutex
 	events []Observation
+	notify chan struct{}
+}
+
+func newRecordingObserver() *recordingObserver {
+	return &recordingObserver{notify: make(chan struct{}, 1)}
 }
 
 func (r *recordingObserver) observe(_ context.Context, observation *Observation) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.events = append(r.events, *observation)
+	r.mu.Unlock()
+	if r.notify != nil {
+		select {
+		case r.notify <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (r *recordingObserver) snapshot() []Observation {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.events)
 }
 
 func (r *recordingObserver) results() map[string]int {
@@ -39,8 +57,26 @@ func (r *recordingObserver) find(result string) (Observation, bool) {
 	return Observation{}, false
 }
 
+func (r *recordingObserver) waitFor(t *testing.T, result string) Observation {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		if obs, ok := r.find(result); ok {
+			return obs
+		}
+		select {
+		case <-r.notify:
+		case <-timer.C:
+			t.Fatalf("timed out waiting for observation %q (have %v)", result, r.results())
+		case <-t.Context().Done():
+			t.Fatalf("context ended waiting for observation %q (have %v)", result, r.results())
+		}
+	}
+}
+
 func TestObserver_SubmitHeldAndScheduled(t *testing.T) {
-	recorder := &recordingObserver{}
+	recorder := newRecordingObserver()
 	store := newFakeItemStore()
 	broadcaster, err := NewBroadcaster(testPolicy(), &fakeRegistry{registered: map[string]bool{"discord": true}}, store, nil, recorder.observe)
 	if err != nil {
@@ -69,24 +105,21 @@ func TestObserver_SubmitHeldAndScheduled(t *testing.T) {
 }
 
 func TestObserver_DeliveryLifecycle(t *testing.T) {
-	recorder := &recordingObserver{}
+	recorder := newRecordingObserver()
 	fixture := newRunnerFixture([]sendScript{successOutcome("intent-1")})
 	fixture.runner.observer = recorder.observe
 	now := freshFixtureTime()
 	seedRunItem(fixture, "bcst-1", StateScheduled, now)
 	startBroadcastRun(t, fixture, "bcst-1")
 	waitBroadcastState(t, fixture, "bcst-1", StateSucceeded)
-	delivered, ok := recorder.find(ResultDelivered)
-	if !ok {
-		t.Fatal("no delivered observation")
-	}
+	delivered := recorder.waitFor(t, ResultDelivered)
 	if delivered.Priority != PriorityWarning || delivered.State != StateSucceeded || delivered.Attempts != 1 {
 		t.Errorf("delivered observation = %+v", delivered)
 	}
 	if delivered.Age <= 0 {
 		t.Errorf("delivered age = %v, want positive", delivered.Age)
 	}
-	for _, event := range recorder.events {
+	for _, event := range recorder.snapshot() {
 		if event.Result == ResultSubmitted {
 			t.Errorf("runner emitted submit observation: %+v", event)
 		}
@@ -94,7 +127,7 @@ func TestObserver_DeliveryLifecycle(t *testing.T) {
 }
 
 func TestObserver_RetryFallbackAndRateDelay(t *testing.T) {
-	recorder := &recordingObserver{}
+	recorder := newRecordingObserver()
 	policy := testRunPolicy()
 	policy.DispatchGap = time.Minute
 	policy.Fallback = map[string]string{"default": "discord:fallback"}
@@ -110,6 +143,7 @@ func TestObserver_RetryFallbackAndRateDelay(t *testing.T) {
 	fixture.runner.senders["discord"] = &routeSwitchSender{primary: fixture.sender, fallback: fallbackSender}
 	startBroadcastRun(t, fixture, "bcst-1")
 	waitBroadcastState(t, fixture, "bcst-1", StateSucceeded)
+	recorder.waitFor(t, ResultDelivered)
 	counts := recorder.results()
 	for _, want := range []string{ResultRateDelayed, ResultFallback, ResultDelivered} {
 		if counts[want] != 1 {
