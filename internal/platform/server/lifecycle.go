@@ -140,12 +140,26 @@ func (g *LifecycleGroup) stopEntry(ctx context.Context, entry *lifecycleEntry) e
 	return entry.stop(stopCtx)
 }
 
+var ErrShutdown = errors.New("server shutting down")
+
+func IsShutdown(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	cause := context.Cause(ctx)
+	if errors.Is(cause, ErrShutdown) {
+		return true
+	}
+	var sig *SignalCause
+	return errors.As(cause, &sig)
+}
+
 type background struct {
 	name string
 	run  func(ctx context.Context)
 
 	mu     sync.Mutex
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	done   chan struct{}
 }
 
@@ -164,7 +178,7 @@ func (b *background) Start(ctx context.Context) error {
 	if b.done != nil {
 		return fault.New(ErrorCodeInvalidArgument, "background "+b.name+" was already started")
 	}
-	runCtx, cancel := context.WithCancel(ctx)
+	runCtx, cancel := context.WithCancelCause(ctx)
 	done := make(chan struct{})
 	b.cancel, b.done = cancel, done
 	go func() {
@@ -181,7 +195,7 @@ func (b *background) Stop(ctx context.Context) error {
 	if done == nil {
 		return nil
 	}
-	cancel()
+	cancel(ErrShutdown)
 	select {
 	case <-done:
 		return nil

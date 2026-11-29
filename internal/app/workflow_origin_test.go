@@ -137,8 +137,8 @@ func TestProposalCardAndShowSayUntrustedInput(t *testing.T) {
 			bound.mu.Lock()
 			cards := append([]kitapproval.ProposalCard(nil), bound.cards...)
 			bound.mu.Unlock()
-			if len(cards) != 1 || cards[0].Tainted != tc.tainted || cards[0].ID != proposed.ProposalID || cards[0].Plan != proposed.Plan {
-				t.Fatalf("card = %+v, want id %s, taint %v and the plan", cards, proposed.ProposalID, tc.tainted)
+			if len(cards) != 1 || cards[0].Tainted != tc.tainted || cards[0].ID != proposed.ProposalID || cards[0].AgentID != owner.AgentID || cards[0].Plan != proposed.Plan {
+				t.Fatalf("card = %+v, want id %s, agent %s, taint %v and the plan", cards, proposed.ProposalID, owner.AgentID, tc.tainted)
 			}
 			if proposed.UntrustedInput != tc.tainted {
 				t.Fatalf("untrusted_input = %v, want %v", proposed.UntrustedInput, tc.tainted)

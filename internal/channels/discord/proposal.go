@@ -1,18 +1,23 @@
 package discord
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"time"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/channels/kit/approval"
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/server"
 )
 
 const proposalCommandQuote = "`"
 
-func proposalContent(card *approval.ProposalCard) string {
-	return approval.ProposalHeading(card) + "\n" + fenceBlock(card.Plan)
+func proposalContent(card *approval.ProposalCard, persona *auraagent.Definition) string {
+	return approval.ProposalHeading(card, approval.CardOptions{Persona: persona, Clean: neutralizeMentions}) + "\n" + fenceBlock(card.Plan)
 }
 
 func (a *Adapter) OfferProposal(ctx context.Context, card approval.ProposalCard, decide approval.ProposalDecider) error {
@@ -31,17 +36,25 @@ func (a *Adapter) OfferProposal(ctx context.Context, card approval.ProposalCard,
 	if err != nil {
 		return approvalUnavailable("owner dm channel is unavailable")
 	}
-	content := proposalContent(&card)
-	if len([]rune(content)) > discordMessageLimit {
-		if err := sendText(ctx, a.httpClient, a.restBase, token, dmChannel, approval.ProposalTooLongNotice(&card, proposalCommandQuote)); err != nil {
+	definition := a.cardPersona(card.AgentID)
+	content := proposalContent(&card, &definition)
+	longest := approval.LongestProposalOutcomeLine(&approval.ProposalOutcomeLineInput{
+		Persona:  &definition,
+		Location: a.ownerLoc,
+		Clean:    neutralizeMentions,
+	}, utf8.RuneCountInString)
+	if utf8.RuneCountInString(content)+1+longest > discordMessageLimit {
+		notice := approval.ProposalTooLongNotice(&card, proposalCommandQuote, approval.CardOptions{Persona: &definition, Clean: neutralizeMentions})
+		if err := sendText(ctx, a.httpClient, a.restBase, token, dmChannel, notice); err != nil {
 			return approvalUnavailable("proposal notice delivery failed")
 		}
 		return nil
 	}
-	expiresAt := time.Now().Add(approval.ProposalCardTTL)
+	expiresAt := time.Now().Add(cmp.Or(a.proposalTTL, approval.ProposalCardTTL))
 	binding := approvalBinding{
 		principal: principal.Namespaced(principal.ChannelDiscord, owners[0]),
 		class:     principal.ClassOwner,
+		persona:   definition.ID,
 		actor:     owners[0],
 		channelID: dmChannel,
 	}
@@ -55,24 +68,61 @@ func (a *Adapter) OfferProposal(ctx context.Context, card approval.ProposalCard,
 		content:   content,
 		tokenID:   tokenID,
 		pending:   pending,
-		buttons:   approval.RenderButtons(nil, 0),
+		buttons:   approval.RenderButtons(&definition, 0),
 	})
 	if err != nil {
 		a.approvals.Drop(tokenID, pending)
 		return approvalUnavailable("proposal card delivery failed")
 	}
-	go a.awaitProposal(ctx, &openedCard{token: token, tokenID: tokenID, pending: pending, ref: cardRef{channel: dmChannel, message: cardID}}, card.ID, decide)
+	go a.awaitProposal(ctx, &openedCard{
+		token:   token,
+		tokenID: tokenID,
+		pending: pending,
+		ref:     cardRef{channel: dmChannel, message: cardID},
+		content: content,
+		persona: definition,
+	}, card.ID, decide)
 	return nil
 }
 
 func (a *Adapter) awaitProposal(ctx context.Context, card *openedCard, proposalID string, decide approval.ProposalDecider) {
-	outcome, timedOut, err := a.awaitApproval(ctx, card)
-	if timedOut || err != nil {
+	outcome, timedOut, err := a.approvals.Await(ctx, card.tokenID, card.pending)
+	if err != nil && server.IsShutdown(ctx) {
 		return
 	}
-	result, decideErr := decide(ctx, outcome.Accepted)
-	if decideErr != nil {
-		result = "proposal " + proposalID + " could not be decided: " + decideErr.Error()
+	notify := context.WithoutCancel(ctx)
+	if timedOut || errors.Is(err, context.DeadlineExceeded) {
+		a.finishProposalCard(notify, card, approval.CardOutcomeExpired, "")
+		return
 	}
-	a.postNotice(ctx, card.token, card.ref.channel, result)
+	if err != nil {
+		a.finishProposalCard(notify, card, approval.CardOutcomeCancelled, "")
+		return
+	}
+	decision, decideErr := decide(ctx, outcome.Accepted)
+	if decideErr != nil {
+		if server.IsShutdown(ctx) && errors.Is(decideErr, context.Canceled) {
+			return
+		}
+		a.finishProposalCard(notify, card, approval.CardOutcomeUndecided, "")
+		a.postNotice(notify, card.token, card.ref.channel, "proposal "+proposalID+" could not be decided: "+decideErr.Error())
+		return
+	}
+	if decision.Approved {
+		a.finishProposalCard(notify, card, approval.CardOutcomeApproved, decision.RunID)
+		return
+	}
+	a.finishProposalCard(notify, card, approval.CardOutcomeRejected, "")
+}
+
+func (a *Adapter) finishProposalCard(ctx context.Context, card *openedCard, outcome approval.CardOutcome, runID string) {
+	line := approval.RenderProposalOutcomeLine(&approval.ProposalOutcomeLineInput{
+		Persona:  &card.persona,
+		Outcome:  outcome,
+		RunID:    runID,
+		At:       a.clockNow(),
+		Location: a.ownerLoc,
+		Clean:    neutralizeMentions,
+	})
+	a.finishCard(ctx, card, line)
 }

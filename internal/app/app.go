@@ -1908,7 +1908,13 @@ func (b *build) wireWorkflowParts() error {
 	if err := b.workflowMod.BindAgentTurns(stepExecutor, b.events); err != nil {
 		return fault.Wrap(ErrorCodeInvalidArgument, "the server's workflow module cannot run agent steps", err)
 	}
-	if err := b.group.Add(server.Background("workflow_proposal_cards", b.workflowMod.ProposalCardsRunner())); err != nil {
+	if err := b.group.Add(server.Background("workflow_proposal_cards", func(ctx context.Context) {
+		shutdownCtx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+		stop := context.AfterFunc(ctx, func() { cancel(server.ErrShutdown) })
+		defer stop()
+		defer cancel(server.ErrShutdown)
+		b.workflowMod.ProposalCardsRunner()(shutdownCtx)
+	})); err != nil {
 		return err
 	}
 	s.scheduledWorkflows.set(b.interpreter)

@@ -165,6 +165,7 @@ type Adapter struct {
 	approvals      *approval.Registry
 	stops          *approval.Registry
 	ownerLoc       *time.Location
+	proposalTTL    time.Duration
 	now            func() time.Time
 	targetsMu      sync.Mutex
 	targets        map[string]approvalBinding
@@ -277,6 +278,7 @@ func New(deps *Deps) (*Adapter, error) {
 		approvals:      approvals,
 		stops:          stops,
 		ownerLoc:       deps.OwnerLocation,
+		proposalTTL:    approval.ProposalCardTTL,
 		targets:        map[string]approvalBinding{},
 		ownerDMs:       map[string]string{},
 		triggerThreads: map[string]string{},

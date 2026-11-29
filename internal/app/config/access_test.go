@@ -85,8 +85,8 @@ func TestLoad_PersonaMessagesOverrideEveryKey(t *testing.T) {
 	t.Setenv("TEST_PERSONA_SECRET", soulSecretFixture)
 	defaults := auraagent.PersonaMessageDefaults()
 	keys := slices.Sorted(maps.Keys(defaults))
-	if len(keys) != 65 {
-		t.Fatalf("message keys = %d (%v), want the 65 fixed replies", len(keys), keys)
+	if len(keys) != 69 {
+		t.Fatalf("message keys = %d (%v), want the 69 fixed replies", len(keys), keys)
 	}
 	for _, key := range keys {
 		t.Run(key, func(t *testing.T) {
@@ -150,6 +150,36 @@ func TestCardOverridesKeepPlaceholdersAndBundleOnlyKeys(t *testing.T) {
 			key:    auraagent.MessageApprovalWorkflowRun,
 			value:  "Workflow run",
 			detail: "{run}",
+		},
+		"proposal_summary without persona": {
+			key:    auraagent.MessageProposalSummary,
+			value:  "Proposes ({id}):",
+			detail: "{persona}",
+		},
+		"proposal_summary without id": {
+			key:    auraagent.MessageProposalSummary,
+			value:  "{persona} proposes:",
+			detail: "{id}",
+		},
+		"proposal_too_long without command": {
+			key:    auraagent.MessageProposalTooLong,
+			value:  "Proposal {id} is too long.",
+			detail: "{command}",
+		},
+		"card_approved_run without run": {
+			key:    auraagent.MessageCardApprovedRun,
+			value:  "Approved · {date_time}",
+			detail: "{run}",
+		},
+		"card_approved_run without date_time": {
+			key:    auraagent.MessageCardApprovedRun,
+			value:  "Approved · run {run}",
+			detail: "{date_time}",
+		},
+		"card_undecided without date_time": {
+			key:    auraagent.MessageCardUndecided,
+			value:  "Could not be decided",
+			detail: "{date_time}",
 		},
 		"button_allow_for without duration": {
 			key:    auraagent.MessageButtonAllowFor,

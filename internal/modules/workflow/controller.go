@@ -66,12 +66,18 @@ type ReplyTargeter interface {
 
 type ProposalCard struct {
 	ID      string
+	AgentID string
 	Plan    string
 	Tainted bool
 }
 
+type ProposalDecision struct {
+	Approved bool
+	RunID    string
+}
+
 type ProposalOfferer interface {
-	OfferProposal(ctx context.Context, card ProposalCard, decide func(ctx context.Context, approved bool) (string, error)) error
+	OfferProposal(ctx context.Context, card ProposalCard, decide func(ctx context.Context, approved bool) (ProposalDecision, error)) error
 	ServesSession(sessionID string) bool
 }
 
@@ -197,18 +203,18 @@ func (c *Controller) offerProposal(ctx context.Context, sessionID string, card P
 
 func (c *Controller) deliverProposalCard(ctx context.Context, offer *proposalOffer) {
 	proposalID := offer.card.ID
-	decide := func(ctx context.Context, approved bool) (string, error) {
+	decide := func(ctx context.Context, approved bool) (ProposalDecision, error) {
 		if !approved {
 			if err := c.runs.DecideProposal(ctx, proposalID, ProposalRejected, "", c.now()); err != nil {
-				return "", err
+				return ProposalDecision{}, err
 			}
-			return "rejected " + proposalID, nil
+			return ProposalDecision{Approved: false}, nil
 		}
 		runID, err := ApproveRenderedProposal(ctx, c.interpreter, c.runs, proposalID, c.showCall, c.now())
 		if err != nil {
-			return "", err
+			return ProposalDecision{}, err
 		}
-		return "approved " + proposalID + ": run " + runID, nil
+		return ProposalDecision{Approved: true, RunID: runID}, nil
 	}
 	var failures []error
 	ambiguous := false
@@ -379,7 +385,7 @@ func (c *Controller) Propose(ctx context.Context, caller *Caller, raw json.RawMe
 	}); err != nil {
 		return ProposalSummary{}, err
 	}
-	c.offerProposal(ctx, caller.SessionID, ProposalCard{ID: id, Plan: plan, Tainted: caller.Tainted})
+	c.offerProposal(ctx, caller.SessionID, ProposalCard{ID: id, AgentID: caller.AgentID, Plan: plan, Tainted: caller.Tainted})
 	return ProposalSummary{ProposalID: id, Digest: digest, Plan: plan, UntrustedInput: caller.Tainted, ApproveWith: "aura workflow proposal approve " + id}, nil
 }
 
