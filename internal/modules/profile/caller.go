@@ -79,7 +79,7 @@ func (c *llmCaller) Extract(ctx context.Context, req *ExtractRequest) (*ExtractR
 	var message strings.Builder
 	message.WriteString(req.Prompt)
 	for _, source := range req.Sources {
-		message.WriteString("\n---\n")
+		fmt.Fprintf(&message, "\n---\n[sequence=%d]\n", source.Sequence)
 		message.WriteString(source.Text)
 	}
 	var collected strings.Builder

@@ -97,6 +97,111 @@ func TestParseCandidatesRejects(t *testing.T) {
 	}
 }
 
+func TestParseCandidatesUnwrapsMarkdownCodeFence(t *testing.T) {
+	t.Parallel()
+
+	sample := `[{"category":"language","key":"backend","value":"Go","sources":[47]}]`
+
+	validCases := []struct {
+		name      string
+		input     string
+		wantCount int
+	}{
+		{
+			name:      "plain json array",
+			input:     sample,
+			wantCount: 1,
+		},
+		{
+			name:      "fenced json lowercase",
+			input:     "```json\n" + sample + "\n```",
+			wantCount: 1,
+		},
+		{
+			name:      "fenced JSON uppercase",
+			input:     "```JSON\n" + sample + "\n```",
+			wantCount: 1,
+		},
+		{
+			name:      "fenced Json mixed case",
+			input:     "```Json\n" + sample + "\n```",
+			wantCount: 1,
+		},
+		{
+			name:      "fenced without info string",
+			input:     "```\n" + sample + "\n```",
+			wantCount: 1,
+		},
+		{
+			name:      "fenced json with CRLF",
+			input:     "```json\r\n" + sample + "\r\n```",
+			wantCount: 1,
+		},
+		{
+			name:      "fenced without info string with CRLF and outer whitespace",
+			input:     "\r\n  ```\r\n" + sample + "\r\n```  \r\n",
+			wantCount: 1,
+		},
+		{
+			name:      "fenced empty array",
+			input:     "```json\n[]\n```",
+			wantCount: 0,
+		},
+	}
+
+	for _, tc := range validCases {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			candidates, err := ParseCandidates(tc.input)
+			if err != nil {
+				t.Fatalf("ParseCandidates() unexpected error: %v", err)
+			}
+			if len(candidates) != tc.wantCount {
+				t.Fatalf("len(candidates) = %d, want %d (%+v)", len(candidates), tc.wantCount, candidates)
+			}
+			if tc.wantCount == 1 {
+				if candidates[0].Category != "language" || candidates[0].Key != "backend" || candidates[0].Value != "Go" || len(candidates[0].Sources) != 1 || candidates[0].Sources[0] != 47 {
+					t.Fatalf("candidate = %+v", candidates[0])
+				}
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace only", input: "   \r\n\t  "},
+		{name: "empty fence", input: "```json\n\n```"},
+		{name: "fence without body line", input: "```json\n```"},
+		{name: "unclosed fence", input: "```json\n" + sample},
+		{name: "unclosed opening line only", input: "```json"},
+		{name: "bare backticks", input: "```"},
+		{name: "leading prose before fence", input: "Here are the facts:\n```json\n" + sample + "\n```"},
+		{name: "trailing prose after fence", input: "```json\n" + sample + "\n```\nDone."},
+		{name: "unsupported info string yaml", input: "```yaml\n" + sample + "\n```"},
+		{name: "unsupported info string extra words", input: "```json extra\n" + sample + "\n```"},
+		{name: "four backtick fence", input: "````json\n" + sample + "\n````"},
+		{name: "nested double fence", input: "```json\n```json\n" + sample + "\n```\n```"},
+		{name: "closing fence on same line", input: "```json\n" + sample + "```"},
+		{name: "invalid json inside fence", input: "```json\n[{broken]\n```"},
+		{name: "json object inside fence", input: "```json\n{\"category\":\"language\"}\n```"},
+		{name: "prose inside fence", input: "```json\nno facts here\n```"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := ParseCandidates(tc.input); err == nil {
+				t.Fatalf("expected rejection for %q", tc.input)
+			} else if !fault.HasCode(err, ErrorCodeProfileInvalid) {
+				t.Fatalf("error = %v, want code %s", err, ErrorCodeProfileInvalid)
+			}
+		})
+	}
+}
+
 func TestExtractPrompt(t *testing.T) {
 	first, err := ExtractPrompt("v1", 2048)
 	if err != nil {
