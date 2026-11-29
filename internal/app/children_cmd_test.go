@@ -67,13 +67,14 @@ children:
 func runChildrenCommand(t *testing.T, cfg string, args ...string) (string, error) {
 	t.Helper()
 	restoreDefaultLogger(t)
-	gf := &GlobalFlags{ConfigPath: cfg}
-	cmd := child.Commands(childOpener(gf))[0]
+	root := NewRootCommand()
+	full := append([]string{"--config", cfg, "children"}, args...)
 	out := &bytes.Buffer{}
-	cmd.SetOut(out)
-	cmd.SetErr(out)
-	cmd.SetArgs(args)
-	err := cmd.ExecuteContext(t.Context())
+	errOut := &bytes.Buffer{}
+	root.SetOut(out)
+	root.SetErr(errOut)
+	root.SetArgs(full)
+	err := root.ExecuteContext(t.Context())
 	return out.String(), err
 }
 
@@ -128,7 +129,7 @@ func TestChildrenCLIListEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	if strings.TrimSpace(out) != "no children" {
+	if strings.TrimSpace(out) != "ID\tSESSION\tSTATE\tDURABLE\tDEADLINE\tPARENT" {
 		t.Errorf("out = %q", out)
 	}
 }
@@ -140,14 +141,14 @@ func TestChildrenCLIListShowCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	if !strings.Contains(out, id) || !strings.Contains(out, "state=queued") {
+	if !strings.Contains(out, id+"\tsess-child-1\tqueued\t") {
 		t.Errorf("list out = %q", out)
 	}
 	out, err = runChildrenCommand(t, cfg, "list", "--state", "running")
 	if err != nil {
 		t.Fatalf("list --state: %v", err)
 	}
-	if strings.TrimSpace(out) != "no children" {
+	if strings.TrimSpace(out) != "ID\tSESSION\tSTATE\tDURABLE\tDEADLINE\tPARENT" {
 		t.Errorf("filtered list out = %q", out)
 	}
 	if _, err := runChildrenCommand(t, cfg, "list", "--state", "bogus"); err == nil {
@@ -165,7 +166,8 @@ func TestChildrenCLIListShowCancel(t *testing.T) {
 		"parent_invocation: inv-1",
 		"grants: ",
 		"budget: ",
-		"budget_usage: tokens=12 cost=34",
+		"tokens_used: 12",
+		"cost_micros: 34",
 		"result_status: completed",
 		"result_provenance: child=ch-1 session=sess-child-1 digest=digest-1 durable=child/ch-1",
 		"result_model: child-default",
@@ -195,14 +197,14 @@ func TestChildrenCLIListShowCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
-	if !strings.Contains(out, "state=cancelled") {
+	if !strings.Contains(out, "state: cancelled") {
 		t.Errorf("cancel out = %q", out)
 	}
 	out, err = runChildrenCommand(t, cfg, "cancel", id)
 	if err != nil {
 		t.Fatalf("cancel terminal: %v", err)
 	}
-	if !strings.Contains(out, "state=cancelled") {
+	if !strings.Contains(out, "state: cancelled") {
 		t.Errorf("cancel terminal out = %q", out)
 	}
 	if _, err := runChildrenCommand(t, cfg, "cancel", "missing"); err == nil {

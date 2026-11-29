@@ -12,7 +12,8 @@ func TestBroadcastConfigDefaultValidates(t *testing.T) {
 	cfg := Default()
 	if cfg.Timezone != "UTC" || !cfg.QuietHours.Enabled || cfg.QuietHours.Start != "23:00" || cfg.QuietHours.End != "07:00" ||
 		cfg.MaxDigestItems != 20 || cfg.MaxDigestBytes != 12000 || cfg.MaxAttempts != 3 ||
-		cfg.MaxDeliveryAge != configkit.Duration(24*time.Hour) || cfg.MinDispatchGap != configkit.Duration(5*time.Second) {
+		cfg.MaxDeliveryAge != configkit.Duration(24*time.Hour) || cfg.MinDispatchGap != configkit.Duration(5*time.Second) ||
+		cfg.AgentNoticesPerHour != 10 || cfg.AgentNoticesPerSessionHour != 3 {
 		t.Fatalf("Default() = %+v", cfg)
 	}
 	if err := cfg.Validate(); err != nil {
@@ -51,6 +52,14 @@ func TestBroadcastConfigValidate(t *testing.T) {
 			c.Destinations = map[string]string{"ops": "discord:ops"}
 			c.OwnerDestination = "me"
 		}, "owner_destination"},
+		{"zero agent notices per hour", func(c *Config) { c.AgentNoticesPerHour = 0 }, "agent_notices_per_hour"},
+		{"agent notices per hour over 60", func(c *Config) { c.AgentNoticesPerHour = 61 }, "agent_notices_per_hour"},
+		{"zero agent notices per session hour", func(c *Config) { c.AgentNoticesPerSessionHour = 0 }, "agent_notices_per_session_hour"},
+		{"agent notices per session hour over 60", func(c *Config) { c.AgentNoticesPerSessionHour = 61 }, "agent_notices_per_session_hour"},
+		{"agent notices per session hour over global", func(c *Config) {
+			c.AgentNoticesPerHour = 5
+			c.AgentNoticesPerSessionHour = 6
+		}, "agent_notices_per_session_hour"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

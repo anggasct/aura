@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -56,7 +57,6 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	policyapproval "github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability"
-	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -1907,6 +1907,57 @@ func broadcastEffectProviders(cfg *appconfig.Config, db *sql.DB, logger *slog.Lo
 	return providers, nil
 }
 
+type cliBroadcastChannels struct {
+	destinations map[string]string
+}
+
+func (c cliBroadcastChannels) Registered(source string) bool {
+	for _, route := range c.destinations {
+		if parsed, _, err := broadcast.ParseRoute(route); err == nil && parsed == source {
+			return true
+		}
+	}
+	return false
+}
+
+func newCLIBroadcaster(cfg *broadcast.Config, store *broadcast.SQLiteStore, rt durable.Runtime) (*broadcast.Broadcaster, error) {
+	location, err := time.LoadLocation(cfg.Timezone)
+	if err != nil {
+		return nil, err
+	}
+	startMin, err := broadcast.ParseHourMinute(cfg.QuietHours.Start)
+	if err != nil {
+		return nil, err
+	}
+	endMin, err := broadcast.ParseHourMinute(cfg.QuietHours.End)
+	if err != nil {
+		return nil, err
+	}
+	var starter broadcast.Starter
+	if rt != nil {
+		starter = func(ctx context.Context, itemID string) error {
+			return broadcast.StartItemRun(ctx, rt, itemID)
+		}
+	}
+	return broadcast.NewBroadcaster(
+		broadcast.Policy{
+			Destinations: cfg.Destinations,
+			Quiet: broadcast.QuietConfig{
+				Enabled:  cfg.QuietHours.Enabled,
+				Location: location,
+				StartMin: startMin,
+				EndMin:   endMin,
+			},
+			MaxDigestItems: cfg.MaxDigestItems,
+			MaxDigestBytes: cfg.MaxDigestBytes,
+		},
+		cliBroadcastChannels{destinations: cfg.Destinations},
+		store,
+		starter,
+		nil,
+	)
+}
+
 func broadcastRecorderObserver(recorder *telemetry.BroadcastRecorder) broadcast.Observer {
 	if recorder == nil {
 		return nil
@@ -2407,7 +2458,7 @@ func deliverToHandoff(ctx context.Context, cfg *appconfig.Config, h *handoff.Han
 	case handoff.ChannelTelegram:
 		account, ok := telegramAccount(cfg, h.Account)
 		if !ok {
-			return clikit.NewExitCodeError(1, fmt.Errorf("handoff account %q is not configured", h.Account))
+			return handoff.Errorf(handoff.ErrorCodeUnavailable, "handoff account %q is not configured", h.Account)
 		}
 		return deliverTelegramText(ctx, account, h.ReplyChannelID, h.ReplyThreadID, text)
 	case handoff.ChannelHTTP:
@@ -2415,22 +2466,52 @@ func deliverToHandoff(ctx context.Context, cfg *appconfig.Config, h *handoff.Han
 	case handoff.ChannelEmail:
 		account, ok := emailAccount(cfg, h.Account)
 		if !ok {
-			return clikit.NewExitCodeError(1, fmt.Errorf("handoff account %q is not configured", h.Account))
+			return handoff.Errorf(handoff.ErrorCodeUnavailable, "handoff account %q is not configured", h.Account)
 		}
 		return deliverEmailText(ctx, account, &email.TextReply{To: h.ReplyChannelID, Thread: email.ParseThreadReference(h.ReplyThreadID), Text: text})
 	case handoff.ChannelDiscord:
 		account, ok := discordAccount(cfg, h.Account)
 		if !ok {
-			return clikit.NewExitCodeError(1, fmt.Errorf("handoff account %q is not configured", h.Account))
+			return handoff.Errorf(handoff.ErrorCodeUnavailable, "handoff account %q is not configured", h.Account)
 		}
 		return deliverText(ctx, account, h.ReplyChannelID, text)
 	default:
-		return clikit.NewExitCodeError(1, fmt.Errorf("handoff channel %q is not supported", h.Channel))
+		return handoff.Errorf(handoff.ErrorCodeUnavailable, "handoff channel %q is not supported", h.Channel)
 	}
 }
 
 func appendPersonaReply(ctx context.Context, db *sql.DB, h *handoff.Handoff, author, text string, at time.Time) error {
 	return appendSessionText(ctx, db, h.SessionID, handoff.ReplyEventID(at), author, text, at)
+}
+
+func handoffOperationDeps(cfg *appconfig.Config, db *sql.DB, store handoff.Store, registry *auraagent.Registry, logger *slog.Logger) handoff.OperationDeps {
+	actions := turnstore.NewOwnerActionRecorder(db)
+	return handoff.OperationDeps{
+		Store: store,
+		Deliver: func(ctx context.Context, h *handoff.Handoff, text string) error {
+			return deliverToHandoff(ctx, cfg, h, text)
+		},
+		PersonaAuthor: func(agentID string) string {
+			definition, _ := registry.Lookup(agentID)
+			return cmp.Or(definition.Name, handoffReplyAuthorFallback)
+		},
+		ClosedMessage: func(agentID string) string {
+			definition, _ := registry.Lookup(agentID)
+			return definition.Message(auraagent.MessageHandoffClosed)
+		},
+		AppendReply: func(ctx context.Context, h *handoff.Handoff, author, text string, at time.Time) error {
+			return appendPersonaReply(ctx, db, h, author, text, at)
+		},
+		RecordAction: func(ctx context.Context, action string, h *handoff.Handoff, eventID string, at time.Time) error {
+			return actions.RecordAccessAction(ctx, &turnstore.AccessAction{
+				Action:    action,
+				Principal: h.PrincipalID,
+				Persona:   h.AgentID,
+				Account:   h.Account,
+			}, eventID, at)
+		},
+		Logger: logger,
+	}
 }
 
 func sessionEventWithText(id, author, text string, at time.Time) *session.Event {

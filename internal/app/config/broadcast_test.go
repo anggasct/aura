@@ -48,6 +48,9 @@ func TestLoad_BroadcastDefaults(t *testing.T) {
 	if len(broadcast.Destinations) != 0 || len(broadcast.Fallback) != 0 {
 		t.Errorf("routes default = %+v/%+v, want deny-all empty", broadcast.Destinations, broadcast.Fallback)
 	}
+	if broadcast.AgentNoticesPerHour != 10 || broadcast.AgentNoticesPerSessionHour != 3 {
+		t.Errorf("agent notice limits = %d/%d, want 10/3", broadcast.AgentNoticesPerHour, broadcast.AgentNoticesPerSessionHour)
+	}
 }
 
 func TestLoad_BroadcastValidRoutes(t *testing.T) {
@@ -93,6 +96,11 @@ func TestLoad_BroadcastRejectsInvalid(t *testing.T) {
 		{"space instance", "  destinations: {default: \"discord:has space\"}\n"},
 		{"long instance", "  destinations: {default: \"discord:" + strings.Repeat("a", 200) + "\"}\n"},
 		{"bad fallback", "  fallback: {default: \"a:b:c\"}\n"},
+		{"zero agent notices per hour", "  agent_notices_per_hour: 0\n"},
+		{"agent notices per hour over 60", "  agent_notices_per_hour: 61\n"},
+		{"zero agent notices per session hour", "  agent_notices_per_session_hour: 0\n"},
+		{"agent notices per session hour over 60", "  agent_notices_per_session_hour: 61\n"},
+		{"session limit above global limit", "  agent_notices_per_hour: 4\n  agent_notices_per_session_hour: 5\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

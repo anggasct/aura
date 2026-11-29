@@ -4,12 +4,7 @@ apikey create
 apikey list
 apikey revoke
 bindings explain
-broadcast reconcile
-broadcast status
 chat
-children cancel
-children list
-children show
 config check
 config schema
 doctor
@@ -22,8 +17,6 @@ effects retry
 exec
 grants list
 grants revoke
-handoff list
-handoff release
 interpreter install
 interpreter list
 interpreter remove
@@ -53,7 +46,6 @@ plugin review
 principal forget
 principal list
 principal show
-reply
 server
 skills accept
 skills create

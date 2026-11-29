@@ -3,9 +3,11 @@ package child
 import (
 	"context"
 	"database/sql"
+	"log/slog"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/operation"
 )
 
 type ModuleDeps struct {
@@ -15,14 +17,17 @@ type ModuleDeps struct {
 	Runtime   durable.Runtime
 	Ledger    BudgetLedger
 	Signaler  Signaler
+	Logger    *slog.Logger
+	Now       func() time.Time
 	ModelName string
 }
 
 type Module struct {
-	store    *SQLiteStore
-	registry *StoreRegistry
-	handler  *Handler
-	ledger   BudgetLedger
+	store      *SQLiteStore
+	registry   *StoreRegistry
+	handler    *Handler
+	ledger     BudgetLedger
+	operations *Operations
 }
 
 func New(deps *ModuleDeps) (*Module, error) {
@@ -76,12 +81,37 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	var canceller Canceller
+	if deps.Runtime != nil {
+		canceller, err = NewDurableCanceller(deps.Runtime)
+		if err != nil {
+			return nil, err
+		}
+	}
+	operations, err := NewOperations(&OperationDeps{
+		Store:    store,
+		Registry: registry,
+		Runs:     canceller,
+		Logger:   deps.Logger,
+		Now:      deps.Now,
+	})
+	if err != nil {
+		return nil, err
+	}
 	return &Module{
-		store:    store,
-		registry: registry,
-		handler:  handler,
-		ledger:   ledger,
+		store:      store,
+		registry:   registry,
+		handler:    handler,
+		ledger:     ledger,
+		operations: operations,
 	}, nil
+}
+
+func (m *Module) Bindings() []operation.Binding {
+	if m == nil || m.operations == nil {
+		return nil
+	}
+	return m.operations.Bindings()
 }
 
 func (m *Module) Store() *SQLiteStore {

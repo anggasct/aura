@@ -9,16 +9,21 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
 )
 
 type ModuleDeps struct {
-	Config   Config
-	DB       *sql.DB
-	Senders  map[string]Sender
-	Runtime  durable.Runtime
-	Logger   *slog.Logger
-	Observer Observer
+	Config          Config
+	DB              *sql.DB
+	Senders         map[string]Sender
+	Runtime         durable.Runtime
+	Clock           durable.Clock
+	Effects         func() (EffectReconciler, error)
+	EffectProviders func() (map[string]effect.Provider, error)
+	Logger          *slog.Logger
+	Observer        Observer
 }
 
 type Module struct {
@@ -26,6 +31,7 @@ type Module struct {
 	runner      *Runner
 	broadcaster *Broadcaster
 	runtime     durable.Runtime
+	operations  *Operations
 }
 
 type mapChannelRegistry struct {
@@ -117,12 +123,32 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	operations, err := NewOperations(&OperationDeps{
+		Config:          deps.Config,
+		Store:           store,
+		Broadcaster:     broadcaster,
+		Runtime:         rt,
+		Clock:           deps.Clock,
+		Effects:         deps.Effects,
+		EffectProviders: deps.EffectProviders,
+	})
+	if err != nil {
+		return nil, err
+	}
 	return &Module{
 		store:       store,
 		runner:      runner,
 		broadcaster: broadcaster,
 		runtime:     rt,
+		operations:  operations,
 	}, nil
+}
+
+func (m *Module) Bindings() []operation.Binding {
+	if m == nil || m.operations == nil {
+		return nil
+	}
+	return m.operations.Bindings()
 }
 
 func (m *Module) Store() *SQLiteStore {

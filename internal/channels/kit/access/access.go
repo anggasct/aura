@@ -96,7 +96,7 @@ func HandoffOwnerNotice(personaLabel, sessionID, principalID, reason string) str
 		"session: " + sessionID,
 		"principal: " + principalID,
 		"reason: " + status.TruncateRunes(strings.TrimSpace(reason), handoffReasonRunes),
-		"reply: aura reply " + sessionID + " <text>",
+		"reply: aura handoff reply " + sessionID + " <text>",
 		"release: aura handoff release " + sessionID,
 	}, "\n")
 }

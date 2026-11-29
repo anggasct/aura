@@ -13,6 +13,8 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/email"
+	"github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
@@ -158,8 +160,33 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("schedule.NewOperations: %v", err)
 	}
+	broadcastStore, err := broadcast.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
+	}
+	broadcastOps, err := broadcast.NewOperations(&broadcast.OperationDeps{Config: broadcast.Default(), Store: broadcastStore})
+	if err != nil {
+		t.Fatalf("broadcast.NewOperations: %v", err)
+	}
+	handoffStore, err := handoff.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("handoff.NewSQLiteStore: %v", err)
+	}
+	handoffOps, err := handoff.NewOperations(&handoff.OperationDeps{Store: handoffStore})
+	if err != nil {
+		t.Fatalf("handoff.NewOperations: %v", err)
+	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
-	bindings := slices.Concat(operations.Bindings(), knowledge.UnavailableOperations().Bindings(), memory.UnavailableOperations().Bindings(), profile.UnavailableOperations().Bindings(), workspaceOperations.Bindings())
+	bindings := slices.Concat(
+		broadcastOps.Bindings(),
+		child.UnavailableOperations().Bindings(),
+		handoffOps.Bindings(),
+		operations.Bindings(),
+		knowledge.UnavailableOperations().Bindings(),
+		memory.UnavailableOperations().Bindings(),
+		profile.UnavailableOperations().Bindings(),
+		workspaceOperations.Bindings(),
+	)
 	confirmer, err := operation.NewConfirmer(t.TempDir())
 	if err != nil {
 		t.Fatalf("operation.NewConfirmer: %v", err)
@@ -192,8 +219,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 44 {
-		t.Fatalf("registered definitions = %d, want 44", len(definitions))
+	if len(definitions) != 50 {
+		t.Fatalf("registered definitions = %d, want 50", len(definitions))
 	}
 
 	catalog := toolCatalog{}

@@ -639,3 +639,47 @@ func (s *SQLiteStore) listBroadcastItems(ctx context.Context, query string, args
 	}
 	return items, nil
 }
+
+type AgentNoticeEntry struct {
+	Producer       string
+	IdempotencyKey string
+	CreatedAt      time.Time
+}
+
+func escapeLikePrefix(prefix string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(prefix)
+}
+
+const maxAgentNoticeScan = 256
+
+func (s *SQLiteStore) ListAgentNoticesSince(ctx context.Context, prefix string, since time.Time) ([]AgentNoticeEntry, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "broadcast store must not be nil")
+	}
+	floor := since.UTC().Add(-2 * time.Second).Truncate(time.Second).Format(time.RFC3339)
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT producer, idempotency_key, created_at FROM broadcast_item WHERE producer LIKE ? ESCAPE '\' AND created_at >= ? ORDER BY created_at DESC LIMIT ?`,
+		escapeLikePrefix(prefix)+"%", floor, maxAgentNoticeScan)
+	if err != nil {
+		return nil, fault.Wrap(ErrorCodeUnavailable, "count agent notices", sqlite.Classify(err))
+	}
+	defer func() { _ = rows.Close() }()
+	var entries []AgentNoticeEntry
+	for rows.Next() {
+		var producer, key, createdRaw string
+		if err := rows.Scan(&producer, &key, &createdRaw); err != nil {
+			return nil, fault.Wrap(ErrorCodeUnavailable, "count agent notices", sqlite.Classify(err))
+		}
+		createdAt, err := sqlite.ParseTime(createdRaw)
+		if err != nil {
+			return nil, fault.New(ErrorCodeUnavailable, "broadcast created_at is not a valid timestamp")
+		}
+		if createdAt.After(since) {
+			entries = append(entries, AgentNoticeEntry{Producer: producer, IdempotencyKey: key, CreatedAt: createdAt})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fault.Wrap(ErrorCodeUnavailable, "count agent notices", sqlite.Classify(err))
+	}
+	return entries, nil
+}

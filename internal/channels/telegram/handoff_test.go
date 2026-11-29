@@ -52,7 +52,7 @@ func TestNotifyHandoffTellsTheOwnerAndTheRequester(t *testing.T) {
 				"session: " + handoffSession,
 				"principal: telegram:555001",
 				"reason: wants a refund",
-				"reply: aura reply " + handoffSession + " <text>",
+				"reply: aura handoff reply " + handoffSession + " <text>",
 				"release: aura handoff release " + handoffSession,
 			} {
 				if !strings.Contains(owner, want) {
@@ -155,7 +155,7 @@ func TestNotifyOwnerHandoffReachesOnlyTheOwner(t *testing.T) {
 		"session: " + session,
 		"principal: " + httpPrincipal,
 		"reason: wants a refund",
-		"reply: aura reply " + session + " <text>",
+		"reply: aura handoff reply " + session + " <text>",
 		"release: aura handoff release " + session,
 	} {
 		if !strings.Contains(owner, want) {
