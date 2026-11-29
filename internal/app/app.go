@@ -1365,12 +1365,12 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	if err != nil {
 		return toolWiring{}, err
 	}
-	emailRetry, err := recoverEmailEffects(ctx, cfg, db, b.logger)
+	channelRetry, err := recoverChannelEffects(ctx, cfg, db, b.logger)
 	if err != nil {
 		return toolWiring{}, err
 	}
-	if emailRetry.pending() {
-		if err := b.group.Add(server.Background("email_effect_recovery", emailRetry.run)); err != nil {
+	if channelRetry.pending() {
+		if err := b.group.Add(server.Background("channel_effect_recovery", channelRetry.run)); err != nil {
 			return toolWiring{}, err
 		}
 	}

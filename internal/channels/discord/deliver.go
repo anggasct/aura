@@ -12,9 +12,12 @@ import (
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 )
 
-const coalescePollInterval = 50 * time.Millisecond
+const (
+	ProviderName = "discord"
 
-const maxTrackedDeliveries = 4096
+	coalescePollInterval = 50 * time.Millisecond
+	maxTrackedDeliveries = 4096
+)
 
 type editGate struct {
 	mu       sync.Mutex
