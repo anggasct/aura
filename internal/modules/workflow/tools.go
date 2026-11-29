@@ -76,6 +76,7 @@ func ToolDefinitions() []tools.Definition {
 			OptIn:         true,
 			OwnerOptIn:    true,
 			Orchestration: true,
+			ExternalSink:  true,
 			Validator:     validateWorkflowRunIDArgs,
 		},
 	}

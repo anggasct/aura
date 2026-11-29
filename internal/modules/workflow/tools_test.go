@@ -224,6 +224,16 @@ func TestWorkflowDefinitionsAreReadTierOptInAndStrict(t *testing.T) {
 			t.Fatalf("%s = %+v, want read tier and opt-in", def.Name, def)
 		}
 	}
+	for _, name := range []string{StartToolName, CancelToolName} {
+		if !byName[name].ExternalSink {
+			t.Fatalf("%s must declare ExternalSink", name)
+		}
+	}
+	for _, name := range []string{ListToolName, StatusToolName} {
+		if byName[name].ExternalSink {
+			t.Fatalf("%s must not declare ExternalSink", name)
+		}
+	}
 	for tool, cases := range map[string]map[string]bool{
 		ListToolName: {`{}`: true, `{"id":"x"}`: false},
 		StartToolName: {

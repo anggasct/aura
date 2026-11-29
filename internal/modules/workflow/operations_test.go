@@ -496,8 +496,8 @@ func TestWorkflowOperationsKeepCallerSemantics(t *testing.T) {
 	}
 
 	taintedCancel := execTool(principal.ClassPublic, "discord:guest", "lobby", workflow.CancelToolName, `{"run_id":"`+state.RunID+`"}`, true)
-	if taintedCancel.Class != toolbroker.ResultPolicyDenied {
-		t.Fatalf("tainted cancel = %+v, want policy_denied", taintedCancel)
+	if taintedCancel.Class != toolbroker.ResultUntrustedInputNoApprover {
+		t.Fatalf("tainted cancel = %+v, want untrusted_input_no_approver", taintedCancel)
 	}
 
 	queuedStart := execTool(principal.ClassPublic, "discord:guest", "lobby", workflow.StartToolName, `{"id":"book_visit","objective":"Sunday"}`, false)

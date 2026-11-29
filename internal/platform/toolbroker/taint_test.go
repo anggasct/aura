@@ -31,7 +31,7 @@ func newTaintBroker(t *testing.T, reachable func(sessionID string) bool, access 
 		}
 	}
 	adapters := map[string]Adapter{}
-	for _, name := range []string{"read_file", "list_dir", "web_fetch", "web_search", "workflow_start", "workflow_propose", "exec", "write_file"} {
+	for _, name := range []string{"read_file", "list_dir", "web_fetch", "web_search", "workflow_start", "workflow_propose", "workflow_cancel", "handoff_to_owner", "exec", "write_file"} {
 		adapters[name+"@v1"] = adapter(name)
 	}
 	broker, err := newFixtureBrokerOrErr(t, &Options{
@@ -73,6 +73,8 @@ var sinkCalls = map[string]struct {
 	"web_search":       {`{"query":"x"}`, []string{"provider-search"}},
 	"workflow_start":   {`{"id":"refund"}`, nil},
 	"workflow_propose": {`{"spec":{"goal":"g","steps":[{"id":"a"}]}}`, nil},
+	"workflow_cancel":  {`{"run_id":"run_1"}`, nil},
+	"handoff_to_owner": {`{"reason":"wants a refund"}`, nil},
 }
 
 func TestTaintedTurnsNeedApprovalForEverySink(t *testing.T) {
@@ -279,5 +281,43 @@ func TestUntrustedInputNoApproverIsAStableClass(t *testing.T) {
 	}
 	if string(ResultUntrustedInputNoApprover) != "untrusted_input_no_approver" {
 		t.Errorf("class = %q", ResultUntrustedInputNoApprover)
+	}
+}
+
+func TestTaintedHandoffAndWorkflowCancelRefusedWithoutApprover(t *testing.T) {
+	cases := []struct {
+		name      string
+		tool      string
+		arguments string
+		class     principal.Class
+		reachable func(string) bool
+	}{
+		{"tainted public handoff never asks", "handoff_to_owner", `{"reason":"wants a refund"}`, principal.ClassPublic, always},
+		{"tainted trusted handoff without approver", "handoff_to_owner", `{"reason":"wants a refund"}`, principal.ClassTrusted, nil},
+		{"tainted owner workflow_cancel without approver", "workflow_cancel", `{"run_id":"run_1"}`, principal.ClassOwner, nil},
+		{"tainted public workflow_cancel never asks", "workflow_cancel", `{"run_id":"run_1"}`, principal.ClassPublic, always},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			access := teamAccess()
+			access.ceilings[principal.ClassPublic] = []string{tc.tool}
+			access.ceilings[principal.ClassTrusted] = []string{tc.tool}
+			harness := newTaintBroker(t, tc.reachable, access)
+
+			err := harness.call(tc.tool, tc.arguments, true, tc.class)
+			if classOf(err) != ResultUntrustedInputNoApprover {
+				t.Fatalf("tainted %s = %v, want %s", tc.tool, err, ResultUntrustedInputNoApprover)
+			}
+			if harness.prompts != 0 || harness.calls[tc.tool] != 0 {
+				t.Fatalf("tainted %s: prompts=%d calls=%d, want 0 and 0", tc.tool, harness.prompts, harness.calls[tc.tool])
+			}
+
+			if err := harness.call(tc.tool, tc.arguments, false, tc.class); err != nil {
+				t.Fatalf("untainted %s = %v, want nil", tc.tool, err)
+			}
+			if harness.prompts != 0 || harness.calls[tc.tool] != 1 {
+				t.Fatalf("untainted %s: prompts=%d calls=%d, want 0 and 1", tc.tool, harness.prompts, harness.calls[tc.tool])
+			}
+		})
 	}
 }
