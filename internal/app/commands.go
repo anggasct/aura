@@ -292,7 +292,13 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 		input := &commandInput{result: &result, parts: commandParts(descriptor.Needs)}
 		if descriptor.ID == "persona.eval" {
 			if behavior, err := cmd.Flags().GetBool("behavior"); err == nil && behavior && !slices.Contains(input.parts, PartModels) {
-				input.parts = append(input.parts, PartModels)
+				if args := cmd.Flags().Args(); len(args) > 0 {
+					if reg, regErr := buildAgentRegistry(result.Config); regErr == nil {
+						if def, ok := reg.Lookup(args[0]); ok && def.EvalBehavior != nil {
+							input.parts = append(input.parts, PartModels)
+						}
+					}
+				}
 			}
 		}
 		if strings.HasPrefix(descriptor.ID, child.GroupName+".") && !operationGroupEnabled(result.Config, child.GroupName) {

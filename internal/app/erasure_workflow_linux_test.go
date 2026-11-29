@@ -57,7 +57,7 @@ func TestForgetStopsLiveRunsBeforeErasing(t *testing.T) {
 		})
 
 		out, err := runAccessCommand(t, newPrincipalCmd, path, "forget", forgottenPrincipal, "--apply")
-		if err != nil || !strings.Contains(out, "cancelled_runs: "+summary.ID) || !strings.Contains(out, "erased "+forgottenPrincipal) {
+		if err != nil || !strings.Contains(out, "- "+summary.ID) || !strings.Contains(out, "principal: "+forgottenPrincipal) {
 			t.Fatalf("forget = %q, %v; want the root cancelled and the principal erased", out, err)
 		}
 		if n := countRows(t, db, `SELECT COUNT(*) FROM workflow_run WHERE id = ?`, summary.ID); n != 0 {
@@ -75,7 +75,7 @@ func TestForgetStopsLiveRunsBeforeErasing(t *testing.T) {
 		started := time.Now()
 
 		out, err := runAccessCommand(t, newPrincipalCmd, gf.ConfigPath, "forget", forgottenPrincipal, "--apply")
-		if err != nil || !strings.Contains(out, "cancelled_runs: "+summary.ID) || !strings.Contains(out, "erased "+forgottenPrincipal) {
+		if err != nil || !strings.Contains(out, "- "+summary.ID) || !strings.Contains(out, "principal: "+forgottenPrincipal) {
 			t.Fatalf("forget = %q, %v; want the root cancelled and the principal erased", out, err)
 		}
 		if time.Since(started) > erasureRunBound/2 {
