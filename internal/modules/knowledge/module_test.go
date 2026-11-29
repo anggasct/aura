@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"database/sql"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -93,5 +94,50 @@ func TestModuleExposesVectorLoaderWithoutSpawningGoroutine(t *testing.T) {
 	}
 	if err := mod.Close(); err != nil {
 		t.Fatalf("Close without running VectorLoader: %v", err)
+	}
+}
+
+func TestModuleReadPoolRetainsAllWarmedIdleConnections(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "aura.db")
+	db, err := sqlite.Open(t.Context(), dbPath, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("db.Close: %v", err)
+	}
+
+	mod, err := New(t.Context(), &ModuleDeps{
+		DBPath:  dbPath,
+		Scopes:  []PersonaScope{{Persona: "lobby", Class: "owner", Collections: []string{"faq"}}},
+		Secrets: &fakeSecrets{},
+		Logger:  slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = mod.Close() })
+
+	conns := make([]*sql.Conn, readPoolConns)
+	for i := range readPoolConns {
+		conn, err := mod.pool.Conn(t.Context())
+		if err != nil {
+			t.Fatalf("Conn %d: %v", i, err)
+		}
+		var one int
+		if err := conn.QueryRowContext(t.Context(), `SELECT 1`).Scan(&one); err != nil {
+			_ = conn.Close()
+			t.Fatalf("SELECT 1 on conn %d: %v", i, err)
+		}
+		conns[i] = conn
+	}
+	for i, conn := range conns {
+		if err := conn.Close(); err != nil {
+			t.Fatalf("close conn %d: %v", i, err)
+		}
+	}
+
+	if got := mod.pool.Stats().Idle; got != readPoolConns {
+		t.Fatalf("read pool idle connections = %d, want %d", got, readPoolConns)
 	}
 }
