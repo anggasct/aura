@@ -283,10 +283,7 @@ func TestPluginInstallEnforcesFileAuthorityAndNotPerformed(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "outside")
 	writePluginBundle(t, outside, testPluginManifest)
 
-	rawOutside := mustJSONBytes(t, map[string]string{"path": outside})
-	if bad := f.rig.Execute(t.Context(), operationtest.RequestFor("aura_plugin_install", rawOutside, "agent:outside")); bad.Class != toolbroker.ResultPolicyDenied {
-		t.Errorf("agent outside install = %+v, want %s", bad, toolbroker.ResultPolicyDenied)
-	}
+	assertAgentOutsideInstall(t, f, outside)
 
 	badDir := filepath.Join(f.workspace, "broken")
 	if err := os.MkdirAll(badDir, 0o700); err != nil {

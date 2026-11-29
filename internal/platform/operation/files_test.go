@@ -164,12 +164,7 @@ func TestOpenDirEnforcesSurfaceAuthority(t *testing.T) {
 	}
 	_ = opened.Close()
 
-	if bad, err := agent.OpenDir(t.Context(), hostDir); !fault.HasCode(err, ErrorCodePolicyDenied) {
-		if bad != nil {
-			_ = bad.Close()
-		}
-		t.Errorf("agent OpenDir(hostDir) = %v, want %s", err, ErrorCodePolicyDenied)
-	}
+	assertAgentDirAuthority(t, workspace, hostDir, agent)
 	if bad, err := agent.OpenDir(t.Context(), "artifact:art-1"); !fault.HasCode(err, ErrorCodeSourceUnavailable) {
 		if bad != nil {
 			_ = bad.Close()

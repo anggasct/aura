@@ -218,20 +218,7 @@ func TestSkillsValidateEnforcesFileAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	agentValidate := func(path, key string) operationtest.Outcome {
-		raw, err := json.Marshal(map[string]string{"path": path})
-		if err != nil {
-			t.Fatalf("marshal path: %v", err)
-		}
-		return f.rig.Execute(t.Context(), operationtest.RequestFor("aura_skills_validate", raw, key))
-	}
-	res := agentValidate("my-skill", "agent:val-1")
-	if res.Err != nil || res.Class != toolbroker.ResultOK || !strings.Contains(res.Output, `"valid":true`) {
-		t.Fatalf("agent validate workspace skill = %+v", res)
-	}
-	if bad := agentValidate(outside, "agent:val-2"); bad.Class != toolbroker.ResultPolicyDenied {
-		t.Errorf("agent validate outside workspace = %+v, want %s", bad, toolbroker.ResultPolicyDenied)
-	}
+	assertAgentValidateAuthority(t, f, outside)
 	rawOutside, err := json.Marshal(map[string]string{"path": outside})
 	if err != nil {
 		t.Fatalf("marshal outside path: %v", err)
