@@ -183,45 +183,93 @@ func selectSnippetWindow(totalRunes, maxRunes, termCount int, matches []snippetM
 func snapSnippetBoundaries(runes []rune, winStart, winEnd int, matches []snippetMatch) (start, end int) {
 	start, end = winStart, winEnd
 	totalRunes := len(runes)
-	hasMatch := false
-	matchStart, matchEnd := end, start
-	for _, m := range matches {
-		if m.start >= start && m.end <= end {
-			hasMatch = true
-			matchStart = min(matchStart, m.start)
-			matchEnd = max(matchEnd, m.end)
+	width := winEnd - winStart
+	if width <= 0 {
+		width = 1
+	}
+
+	if start > 0 && isMidToken(runes, start, totalRunes) {
+		if lo, hi := wordBounds(runes, start); hi-lo <= width {
+			ns, ne := lo, min(lo+width, totalRunes)
+			if windowContainsAll(matches, start, end, ns, ne) {
+				start, end = ns, ne
+			}
 		}
 	}
 
-	if start > 0 {
-		s := start
-		if !unicode.IsSpace(runes[s-1]) && !unicode.IsSpace(runes[s]) {
-			for s < end && !unicode.IsSpace(runes[s]) {
-				s++
+	if end < totalRunes && isMidToken(runes, end, totalRunes) {
+		if lo, hi := wordBounds(runes, end); hi-lo <= width {
+			if start == 0 {
+				if lo > 0 && windowContainsAll(matches, start, end, start, lo) {
+					end = lo
+				}
+			} else if ns := max(hi-width, 0); windowContainsAll(matches, start, end, ns, hi) {
+				start, end = ns, hi
 			}
-		}
-		for s < end && unicode.IsSpace(runes[s]) {
-			s++
-		}
-		if s < end && (!hasMatch || s <= matchStart) {
-			start = s
 		}
 	}
 
-	if end < totalRunes {
-		e := end
-		if !unicode.IsSpace(runes[e-1]) && !unicode.IsSpace(runes[e]) {
-			for e > start && !unicode.IsSpace(runes[e-1]) {
-				e--
+	start, end = trimSnippetEdges(runes, start, end)
+
+	for i := 0; i < 4; i++ {
+		changed := false
+		if start > 0 && start < end && isMidToken(runes, start, totalRunes) {
+			if _, hi := wordBounds(runes, start); hi < end && windowContainsAll(matches, start, end, hi, end) {
+				start = hi
+				changed = true
 			}
 		}
-		for e > start && unicode.IsSpace(runes[e-1]) {
-			e--
+		if end < totalRunes && start < end && isMidToken(runes, end, totalRunes) {
+			if lo, _ := wordBounds(runes, end); lo > start && windowContainsAll(matches, start, end, start, lo) {
+				end = lo
+				changed = true
+			}
 		}
-		if e > start && (!hasMatch || e >= matchEnd) {
-			end = e
+		if !changed {
+			break
 		}
+		start, end = trimSnippetEdges(runes, start, end)
 	}
 
 	return start, end
+}
+
+func isMidToken(runes []rune, pos, total int) bool {
+	return pos > 0 && pos < total && !unicode.IsSpace(runes[pos-1]) && !unicode.IsSpace(runes[pos])
+}
+
+func wordBounds(runes []rune, pos int) (lo, hi int) {
+	lo = pos
+	for lo > 0 && !unicode.IsSpace(runes[lo-1]) {
+		lo--
+	}
+	hi = pos
+	for hi < len(runes) && !unicode.IsSpace(runes[hi]) {
+		hi++
+	}
+	return lo, hi
+}
+
+func trimSnippetEdges(runes []rune, start, end int) (int, int) {
+	for start < end && unicode.IsSpace(runes[start]) {
+		start++
+	}
+	for end > start && unicode.IsSpace(runes[end-1]) {
+		end--
+	}
+	return start, end
+}
+
+// windowContainsAll reports whether every match inside the current window stays
+// inside the proposed replacement window, so a boundary shift never drops a hit.
+func windowContainsAll(matches []snippetMatch, curStart, curEnd, ns, ne int) bool {
+	for _, m := range matches {
+		if m.start < curStart || m.end > curEnd {
+			continue
+		}
+		if m.start < ns || m.end > ne {
+			return false
+		}
+	}
+	return true
 }

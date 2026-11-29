@@ -61,6 +61,44 @@ func TestExtractSnippetCentersOnMatchedTermsWithCleanBoundaries(t *testing.T) {
 		}
 	})
 
+	t.Run("long unbroken token containing the match keeps whole-word edges", func(t *testing.T) {
+		t.Parallel()
+		longToken := "https://example.com/" + strings.Repeat("segment/", 21) + "escalation-runbook"
+		if n := utf8.RuneCountInString(longToken); n < 200 || n > 290 {
+			t.Fatalf("test token runes = %d, want 200..290", n)
+		}
+		cases := map[string]string{
+			"token straddles leading edge":  strings.Repeat("lead words ", 40) + longToken + " " + strings.Repeat("tail words ", 40),
+			"token straddles trailing edge": strings.Repeat("lead words ", 40) + "escalation " + longToken + " " + strings.Repeat("tail words ", 40),
+		}
+		for name, chunk := range cases {
+			t.Run(name, func(t *testing.T) {
+				got, clipped := ExtractSnippet(chunk, "escalation", DefaultSearchSnippetRunes)
+				if !clipped {
+					t.Fatal("clipped = false, want true")
+				}
+				if !utf8.ValidString(got) {
+					t.Fatalf("snippet contains invalid UTF-8: %q", got)
+				}
+				body := strings.TrimSuffix(strings.TrimPrefix(got, "..."), "...")
+				if utf8.RuneCountInString(body) > DefaultSearchSnippetRunes {
+					t.Fatalf("body runes = %d, want <= %d", utf8.RuneCountInString(body), DefaultSearchSnippetRunes)
+				}
+				if !strings.Contains(body, "escalation-runbook") {
+					t.Fatalf("snippet dropped the matched token: %q", got)
+				}
+				words := strings.Fields(body)
+				if !strings.Contains(" "+chunk+" ", " "+words[0]+" ") {
+					t.Errorf("leading boundary split word: firstWord=%q in %q", words[0], got)
+				}
+				lastWord := words[len(words)-1]
+				if !strings.Contains(" "+chunk+" ", " "+lastWord+" ") {
+					t.Errorf("trailing boundary split word: lastWord=%q in %q", lastWord, got)
+				}
+			})
+		}
+	})
+
 	t.Run("long chunk with matches near end keeps trailing edge without trailing ellipsis", func(t *testing.T) {
 		t.Parallel()
 		chunk := strings.Repeat("background filler sentence here. ", 42) + "Final settlement happens after forty five days."
