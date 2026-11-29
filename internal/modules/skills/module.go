@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/command"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -20,9 +21,10 @@ type ModuleDeps struct {
 }
 
 type Module struct {
-	engine   *Engine
-	context  *SessionContext
-	commands command.Skills
+	engine     *Engine
+	context    *SessionContext
+	commands   command.Skills
+	operations *Operations
 }
 
 func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
@@ -77,10 +79,18 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if len(roots) > 0 {
 		defaultRoot = roots[0]
 	}
+	operations, err := NewOperations(&OperationDeps{
+		Engine:      engine,
+		DefaultRoot: defaultRoot,
+	})
+	if err != nil {
+		return nil, err
+	}
 	return &Module{
-		engine:   engine,
-		context:  sessionContext,
-		commands: &commandBridge{engine: engine, root: defaultRoot},
+		engine:     engine,
+		context:    sessionContext,
+		commands:   &commandBridge{engine: engine},
+		operations: operations,
 	}, nil
 }
 
@@ -119,9 +129,15 @@ func (m *Module) ChatCommands() command.Skills {
 	return m.commands
 }
 
+func (m *Module) Bindings() []operation.Binding {
+	if m == nil || m.operations == nil {
+		return nil
+	}
+	return m.operations.Bindings()
+}
+
 type commandBridge struct {
 	engine *Engine
-	root   string
 }
 
 func (b *commandBridge) Activate(ctx context.Context, name string) (command.SkillPin, error) {
@@ -144,15 +160,8 @@ func (b *commandBridge) Activate(ctx context.Context, name string) (command.Skil
 	}, nil
 }
 
-func (b *commandBridge) StageDraft(ctx context.Context, name, description string) (command.Draft, error) {
-	summary, err := b.engine.StageDraft(ctx, name, description, b.root)
-	if err != nil {
-		return command.Draft{}, err
-	}
-	return command.Draft{ID: summary.ID, Digest: summary.Digest}, nil
-}
-
 var (
 	_ turn.ContextProvider = (*Module)(nil)
+	_ operation.Provider   = (*Module)(nil)
 	_ command.Skills       = (*commandBridge)(nil)
 )

@@ -5,8 +5,11 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - cron: Manage scheduled recurring jobs: add^, confirm (owner), delete?, list, pause?, resume?, run-now?, runs
 - handoff: Inspect, reply to, and release handed-off sessions: list, release (owner), reply (owner)
 - kb: Manage knowledge collections: list, show, check, add?, refresh?, remove^, embed^, unembed^, trust (host), untrust (owner), folder add (host), folder list (host), folder sync?, folder remove (host)
+- mcp: Review configured MCP servers and their trust state: list, trust approve^, trust revoke?
 - memory: Inspect and forget projected session memory: inspect, search, forget^, purge^
+- plugin: Install, review and approve plugins: approve^, disable?, install?, list, login (host), logout (owner), remove^, review
 - profile: Inspect and manage the learned owner profile: accept (owner), delete^, list, reject?, review, set?, show
+- skills: Inspect and review agent skills: accept^, create?, disable?, doctor, list, reject?, review, show, validate
 - workspace: Inspect and clear workspace taint records: untaint (host)
 # Running on its own
 - memory: past conversations are recalled into your context when they match (memory group).

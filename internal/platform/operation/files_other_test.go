@@ -44,3 +44,19 @@ func TestWorkspaceFilesFailClosedWithoutLinux(t *testing.T) {
 		})
 	}
 }
+
+func assertAgentDirAuthority(t *testing.T, dir, hostDir string, agent *surfaceFiles) {
+	t.Helper()
+	for _, source := range []string{"skill", hostDir} {
+		bad, err := agent.OpenDir(t.Context(), source)
+		if bad != nil {
+			_ = bad.Close()
+		}
+		if !fault.HasCode(err, ErrorCodeSourceUnavailable) || !fault.HasCode(err, workspace.ErrorCodeUnsupported) {
+			t.Errorf("agent OpenDir(%q) = %v, want %s wrapping %s", source, err, ErrorCodeSourceUnavailable, workspace.ErrorCodeUnsupported)
+		}
+		if err != nil && strings.Contains(err.Error(), dir) {
+			t.Errorf("error %q names the workspace path", err)
+		}
+	}
+}

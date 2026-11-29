@@ -49,10 +49,6 @@ func (parityPorts) Activate(_ context.Context, name string) (command.SkillPin, e
 	return command.SkillPin{SkillID: "local/" + name + "@0123456789ab", Digest: "0123456789abcdef", InvocationID: "inv-parity", PolicyVersion: "1"}, nil
 }
 
-func (parityPorts) StageDraft(_ context.Context, name, _ string) (command.Draft, error) {
-	return command.Draft{ID: "local/" + name + "@0123456789ab", Digest: "0123456789abcdef"}, nil
-}
-
 func TestCommandParityAcrossTerminalAndDiscord(t *testing.T) {
 	registry, err := command.New(terminal.CommandBinding(), discord.CommandBinding())
 	if err != nil {
@@ -68,7 +64,7 @@ func TestCommandParityAcrossTerminalAndDiscord(t *testing.T) {
 		"discord dm":     {Channel: principal.ChannelDiscord, PrincipalID: principal.OwnerID, Class: principal.ClassOwner, ConversationKey: "sess-parity", SessionID: "sess-parity", AgentID: "main"},
 		"discord thread": {Channel: principal.ChannelDiscord, PrincipalID: principal.OwnerID, Class: principal.ClassOwner, ConversationKey: "sess-parity", SessionID: "sess-parity", AgentID: "main"},
 	}
-	for _, text := range []string{"/help", "/status", "/session", "/new", "/cancel", "/session sess-parity", "/skill pdf check the auth module", "/skill-create notes Keep tidy notes."} {
+	for _, text := range []string{"/help", "/status", "/session", "/new", "/cancel", "/session sess-parity", "/skill pdf check the auth module"} {
 		results := map[string][]string{}
 		turns := map[string]command.TurnStart{}
 		for name, caller := range callers {
@@ -288,15 +284,9 @@ func TestDiscordCommandWiringDelegatesToTheEngine(t *testing.T) {
 	if _, err := skills.Activate(t.Context(), "pdf"); err == nil || err.Error() != "skill support is not available" {
 		t.Errorf("unbound Activate error = %v, want skill support is not available", err)
 	}
-	if _, err := skills.StageDraft(t.Context(), "notes", "body"); err == nil || err.Error() != "skill support is not available" {
-		t.Errorf("unbound StageDraft error = %v, want skill support is not available", err)
-	}
 	skills.bind(parityPorts{})
 	if pin, err := skills.Activate(t.Context(), "pdf"); err != nil || pin.SkillID != "local/pdf@0123456789ab" {
 		t.Errorf("bound Activate = %+v, %v", pin, err)
-	}
-	if draft, err := skills.StageDraft(t.Context(), "notes", "body"); err != nil || draft.ID != "local/notes@0123456789ab" {
-		t.Errorf("bound StageDraft = %+v, %v", draft, err)
 	}
 }
 

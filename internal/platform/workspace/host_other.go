@@ -11,3 +11,7 @@ import (
 func OpenHost(string) (*os.File, error) {
 	return nil, fault.New(ErrorCodeUnsupported, "host files require a Unix platform")
 }
+
+func OpenHostDir(string) (*os.Root, error) {
+	return nil, fault.New(ErrorCodeUnsupported, "host directories require a Unix platform")
+}

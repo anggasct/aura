@@ -338,7 +338,10 @@ func synopsis(descriptor *Descriptor, surface Surface) string {
 	for i := range flags {
 		flag := &flags[i]
 		label := "--" + flag.Name
-		if flag.Kind != KindBoolean {
+		switch {
+		case flag.Secret:
+			label = "--" + flag.Name + "-file <path>"
+		case flag.Kind != KindBoolean:
 			label += " <" + placeholder(flag) + ">"
 		}
 		if !flag.Required {

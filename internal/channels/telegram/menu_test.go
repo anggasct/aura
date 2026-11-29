@@ -1,15 +1,12 @@
 package telegram
 
 import (
-	"context"
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"unicode/utf8"
 
-	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/principal"
 )
 
@@ -62,7 +59,7 @@ func TestStartRegistersTheCommandMenuPerAudience(t *testing.T) {
 	startAndAwaitPoll(t, rig)
 	want := []menuEntry{
 		{scope: "default", command: []string{"help", "forgetme"}},
-		{scope: "chat", chatID: ownerUserID, command: []string{"help", "status", "session", "new", "cancel", "skill", "skill_create"}},
+		{scope: "chat", chatID: ownerUserID, command: []string{"help", "status", "session", "new", "cancel", "skill"}},
 	}
 	got := menuCalls(t, rig)
 	if len(got) != len(want) {
@@ -72,42 +69,6 @@ func TestStartRegistersTheCommandMenuPerAudience(t *testing.T) {
 		if got[i].scope != want[i].scope || got[i].chatID != want[i].chatID || !slices.Equal(got[i].command, want[i].command) {
 			t.Errorf("setMyCommands call %d = %+v, want %+v", i, got[i], want[i])
 		}
-	}
-}
-
-func TestSkillCreateUnderscoreNameIsAcceptedOnTelegram(t *testing.T) {
-	cases := []struct {
-		name string
-		text string
-	}{
-		{"telegram name", "/skill_create a b"},
-		{"telegram name is case insensitive", "/Skill_Create a b"},
-		{"telegram name with the bot suffix", "/skill_create@" + testBotName + " a b"},
-		{"hand typed catalog name", "/skill-create a b"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			skills := &stagingSkills{}
-			registry, err := command.New(CommandBinding())
-			if err != nil {
-				t.Fatalf("command.New: %v", err)
-			}
-			dispatcher, err := command.NewDispatcher(registry, &command.Ports{Sessions: &commandSessions{}, Skills: skills}, nil)
-			if err != nil {
-				t.Fatalf("NewDispatcher: %v", err)
-			}
-			rig := newAccessRig(t, accessOpts{commands: dispatcher})
-			rig.adapter.sink = rig.sink
-			rig.adapter.identity.Store(&botIdentity{ID: testBotID, Username: testBotName})
-			item := privateText(10, ownerUserID, tc.text)
-			if err := rig.adapter.handleUpdate(t.Context(), &item); err != nil {
-				t.Fatalf("handleUpdate: %v", err)
-			}
-			if got := skills.staged(); !slices.Equal(got, []string{"a:b"}) {
-				t.Errorf("staged drafts = %v, want [a:b]", got)
-			}
-			rig.assertQuiet(t)
-		})
 	}
 }
 
@@ -138,23 +99,4 @@ func TestCommandMenuFailureDoesNotStopTheAdapter(t *testing.T) {
 			t.Errorf("logged a menu warning without a failure: %s", rig.h.logs.String())
 		}
 	})
-}
-
-type stagingSkills struct {
-	pinningSkills
-	mu     sync.Mutex
-	drafts []string
-}
-
-func (s *stagingSkills) StageDraft(_ context.Context, name, description string) (command.Draft, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.drafts = append(s.drafts, name+":"+description)
-	return command.Draft{ID: "draft-1", Digest: "digest-1"}, nil
-}
-
-func (s *stagingSkills) staged() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.drafts)
 }

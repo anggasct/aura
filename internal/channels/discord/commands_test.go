@@ -127,11 +127,6 @@ func (p *fakeCommandPorts) Activate(_ context.Context, name string) (command.Ski
 	return command.SkillPin{SkillID: "local/" + name + "@0123456789ab", Digest: "0123456789abcdef", InvocationID: "inv-" + strconv.Itoa(p.pins), PolicyVersion: "1"}, nil
 }
 
-func (p *fakeCommandPorts) StageDraft(_ context.Context, name, _ string) (command.Draft, error) {
-	p.record("StageDraft")
-	return command.Draft{ID: "local/" + name + "@0123456789ab", Digest: "0123456789abcdef"}, nil
-}
-
 func (p *fakeCommandPorts) Activity(string) (activeTurnID string, queued int) {
 	p.record("Activity")
 	p.mu.Lock()
@@ -314,7 +309,7 @@ func TestDiscordCommandRecognitionInGuildChannels(t *testing.T) {
 		{"mention mid-text", "hi <@999> /status", false, ""},
 		{"unknown slash name", "<@999> /bogus", false, ""},
 		{"new in parent", "<@999> /new", true, "Use /new inside an Aura thread or a DM."},
-		{"skill-create in parent", "<@999> /skill-create n A skill.", true, "draft local/n@0123456789ab"},
+		{"removed skill-create in parent", "<@999> /skill-create n A skill.", false, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -423,13 +418,12 @@ func TestDiscordHelpGoldensPerClass(t *testing.T) {
 	f.admit(t, dmMessage("8502", "112", "/help"))
 	replies := f.replies(t)
 	owner := "commands:\n" +
-		"  /help                                show this help\n" +
-		"  /status                              show the current session\n" +
-		"  /session [id]                        show or switch to a session\n" +
-		"  /new                                 start a new session\n" +
-		"  /cancel                              cancel the active turn\n" +
-		"  /skill <name> [request…]             activate a skill\n" +
-		"  /skill-create <name> <description…>  stage a skill draft"
+		"  /help                     show this help\n" +
+		"  /status                   show the current session\n" +
+		"  /session [id]             show or switch to a session\n" +
+		"  /new                      start a new session\n" +
+		"  /cancel                   cancel the active turn\n" +
+		"  /skill <name> [request…]  activate a skill"
 	trusted := "commands:\n" +
 		"  /help                show this help\n" +
 		"  /forgetme [confirm]  erase everything you shared with this bot"

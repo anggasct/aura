@@ -17,6 +17,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -43,6 +44,7 @@ type ModuleDeps struct {
 	ConnectorHTTPClient *http.Client
 	Starter             connector.Starter
 	TaintTracker        *workspace.Tracker
+	Audit               AuditRecorder
 	Logger              *slog.Logger
 }
 
@@ -50,11 +52,14 @@ type Module struct {
 	cfg        *Config
 	registry   *SQLiteStore
 	service    *Service
+	operations *Operations
 	plan       *Plan
 	installed  int
 	connectors *connector.Manager
 	logger     *slog.Logger
 }
+
+var _ operation.Provider = (*Module)(nil)
 
 func OpenService(db *sql.DB, dataRoot string, redactor auth.Redactor, authClient *http.Client) (*Service, error) {
 	service, _, err := openServiceWithStore(db, dataRoot, redactor, authClient)
@@ -134,13 +139,21 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	operations, err := NewOperations(&OperationDeps{
+		Service: service,
+		Audit:   deps.Audit,
+	})
+	if err != nil {
+		return nil, err
+	}
 	mod := &Module{
-		cfg:       deps.Config,
-		registry:  store,
-		service:   service,
-		plan:      plan,
-		installed: len(summaries),
-		logger:    logger,
+		cfg:        deps.Config,
+		registry:   store,
+		service:    service,
+		operations: operations,
+		plan:       plan,
+		installed:  len(summaries),
+		logger:     logger,
 	}
 	connectorConfigs := connectorConfigsFromPlan(plan)
 	if len(connectorConfigs) > 0 && deps.Broker != nil {
@@ -328,6 +341,13 @@ func (m *Module) WarnUnavailable(ctx context.Context, personas []auraagent.Defin
 			}
 		}
 	}
+}
+
+func (m *Module) Bindings() []operation.Binding {
+	if m == nil || m.operations == nil {
+		return nil
+	}
+	return m.operations.Bindings()
 }
 
 func (m *Module) Close(ctx context.Context) error {

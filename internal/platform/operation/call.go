@@ -3,6 +3,7 @@ package operation
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"strings"
 )
 
@@ -48,10 +49,26 @@ func (c *Call) File(ctx context.Context, param string) (File, error) {
 	return file, nil
 }
 
-func (n *invocation) keep(file File) {
+func (c *Call) Dir(ctx context.Context, param string) (Dir, error) {
+	if c == nil || c.run == nil || c.Files == nil {
+		return nil, nilArgument("call")
+	}
+	source, ok := c.run.paths[param]
+	if !ok {
+		return nil, NewError(ErrorCodeInputInvalid, "parameter "+param+" is not set")
+	}
+	dir, err := c.Files.OpenDir(ctx, source)
+	if err != nil {
+		return nil, err
+	}
+	c.run.keep(dir)
+	return dir, nil
+}
+
+func (n *invocation) keep(closer io.Closer) {
 	n.filesMu.Lock()
 	defer n.filesMu.Unlock()
-	n.opened = append(n.opened, file)
+	n.opened = append(n.opened, closer)
 }
 
 func (n *invocation) closeFiles() {

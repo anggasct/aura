@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 
@@ -43,4 +44,47 @@ func OpenRead(workspace, relative string) (*os.File, error) {
 		return nil, fmt.Errorf("open a workspace file: %w", err)
 	}
 	return os.NewFile(uintptr(fd), "workspace-file"), nil
+}
+
+func OpenDir(workspace, relative string) (*os.Root, error) {
+	if err := ValidateRelative(relative); err != nil {
+		return nil, err
+	}
+	rootFD, err := OpenRoot(workspace)
+	if err != nil {
+		return nil, fmt.Errorf("open the workspace: %w", err)
+	}
+	defer func() { _ = unix.Close(rootFD) }()
+	dirFD, err := OpenBeneath(rootFD, relative, uint64(unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC), 0)
+	if err != nil {
+		if Escapes(err) {
+			return nil, fault.Wrap(ErrorCodeOutside, "path is outside the workspace", err)
+		}
+		return nil, fmt.Errorf("open a workspace directory: %w", err)
+	}
+	defer func() { _ = unix.Close(dirFD) }()
+	var expected unix.Stat_t
+	if err := unix.Fstat(dirFD, &expected); err != nil {
+		return nil, fmt.Errorf("stat a workspace directory: %w", err)
+	}
+	wsRoot, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, fmt.Errorf("open the workspace: %w", err)
+	}
+	defer func() { _ = wsRoot.Close() }()
+	child, err := wsRoot.OpenRoot(relative)
+	if err != nil {
+		return nil, fmt.Errorf("open a workspace directory: %w", err)
+	}
+	info, err := child.Stat(".")
+	if err != nil {
+		_ = child.Close()
+		return nil, fmt.Errorf("stat a workspace directory: %w", err)
+	}
+	actual, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || actual.Dev != expected.Dev || actual.Ino != expected.Ino {
+		_ = child.Close()
+		return nil, fault.New(ErrorCodeOutside, "workspace directory changed while opening")
+	}
+	return child, nil
 }

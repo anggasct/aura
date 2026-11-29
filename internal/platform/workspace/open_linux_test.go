@@ -71,3 +71,75 @@ func TestOpenReadStaysBeneathTheWorkspace(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenDirStaysBeneathTheWorkspace(t *testing.T) {
+	root := t.TempDir()
+	outsideDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outsideDir, "secret.txt"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "bundles", "alpha"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bundles", "alpha", "hello.txt"), []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(root, "bundles", "escape")); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := OpenDir(root, "bundles/alpha")
+	if err != nil {
+		t.Fatalf("OpenDir(bundles/alpha): %v", err)
+	}
+	defer func() { _ = dir.Close() }()
+	got, err := dir.ReadFile("hello.txt")
+	if err != nil || string(got) != "ok" {
+		t.Fatalf("ReadFile(hello.txt) = %q, %v", got, err)
+	}
+	for _, bad := range []string{"bundles/escape", "../", outsideDir} {
+		if opened, err := OpenDir(root, bad); !fault.HasCode(err, ErrorCodeOutside) {
+			if opened != nil {
+				_ = opened.Close()
+			}
+			t.Errorf("OpenDir(%q) = %v, want %s", bad, err, ErrorCodeOutside)
+		}
+	}
+	if opened, err := OpenDir(root, "bundles/alpha/hello.txt"); err == nil {
+		_ = opened.Close()
+		t.Errorf("OpenDir on a regular file unexpectedly succeeded")
+	}
+}
+
+func TestOpenHostDirRejectsSymlinksAndFiles(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "bundle")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(target, "a.txt")
+	if err := os.WriteFile(file, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := OpenHostDir(target)
+	if err != nil {
+		t.Fatalf("OpenHostDir(target): %v", err)
+	}
+	defer func() { _ = opened.Close() }()
+	if body, err := opened.ReadFile("a.txt"); err != nil || string(body) != "hi" {
+		t.Fatalf("ReadFile = %q, %v", body, err)
+	}
+	if bad, err := OpenHostDir(link); !fault.HasCode(err, ErrorCodeSymlink) {
+		if bad != nil {
+			_ = bad.Close()
+		}
+		t.Errorf("OpenHostDir(link) = %v, want %s", err, ErrorCodeSymlink)
+	}
+	if bad, err := OpenHostDir(file); err == nil {
+		_ = bad.Close()
+		t.Errorf("OpenHostDir(file) unexpectedly succeeded")
+	}
+}

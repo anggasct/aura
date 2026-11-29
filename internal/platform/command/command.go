@@ -147,11 +147,6 @@ type TurnStart struct {
 	Skill *SkillPin
 }
 
-type Draft struct {
-	ID     string
-	Digest string
-}
-
 type Sessions interface {
 	EventCount(ctx context.Context, sessionID string) (int, error)
 	Create(ctx context.Context, caller *Caller) (Session, error)
@@ -166,7 +161,6 @@ type Turns interface {
 
 type Skills interface {
 	Activate(ctx context.Context, name string) (SkillPin, error)
-	StageDraft(ctx context.Context, name, description string) (Draft, error)
 }
 
 type OperationPrompt struct {
@@ -248,7 +242,7 @@ type Recorder interface {
 }
 
 func MessengerNames() []string {
-	return []string{"help", NameForgetMe, "status", "session", "new", "cancel", "skill", "skill-create"}
+	return []string{"help", NameForgetMe, "status", "session", "new", "cancel", "skill"}
 }
 
 func Catalog() []Definition {
@@ -260,7 +254,6 @@ func Catalog() []Definition {
 		{Name: "new", Summary: "start a new session", Audience: AudienceOwner, Kind: KindLocal, Session: true},
 		{Name: "cancel", Summary: "cancel the active turn", Audience: AudienceOwner, Kind: KindLocal, Session: true},
 		{Name: "skill", Usage: "<name> [request…]", Summary: "activate a skill", Audience: AudienceOwner, Kind: KindTurn, Session: true, MinArgs: 1, MaxArgs: Variadic},
-		{Name: "skill-create", Usage: "<name> <description…>", Summary: "stage a skill draft", Audience: AudienceOwner, Kind: KindLocal, MinArgs: 2, MaxArgs: Variadic, Prompt: "describe the skill in one line:"},
 		{Name: "exit", Aliases: []string{"quit"}, Summary: "leave the console", Audience: AudienceOwner, Kind: KindTerminalOnly, Control: ControlExit},
 		{Name: "clear", Summary: "clear the screen", Audience: AudienceOwner, Kind: KindTerminalOnly, Control: ControlClear},
 	}

@@ -77,12 +77,14 @@ func oauthManifestFor(as *authtest.Server) string {
 func runPluginCommandIn(t *testing.T, cfg string, in io.Reader, out *bytes.Buffer, args ...string) error {
 	t.Helper()
 	restoreDefaultLogger(t)
-	cmd := plugin.Commands(pluginOpener(&GlobalFlags{ConfigPath: cfg}))[0]
+	cmd := NewRootCommand()
 	errOut := &bytes.Buffer{}
 	cmd.SetOut(out)
 	cmd.SetErr(errOut)
 	cmd.SetIn(in)
-	cmd.SetArgs(args)
+	fullArgs := append([]string{"plugin"}, args...)
+	fullArgs = append(fullArgs, "--config", cfg)
+	cmd.SetArgs(fullArgs)
 	return cmd.ExecuteContext(t.Context())
 }
 
@@ -100,9 +102,21 @@ func installOAuthPlugin(t *testing.T, cfg string, as *authtest.Server, approve b
 	if err != nil {
 		t.Fatalf("review: %v", err)
 	}
-	if _, err := runPluginCommand(t, cfg, "approve", "mailer", "--digest", pluginDigestFromReview(t, review)[:16]); err != nil {
-		t.Fatalf("approve: %v", err)
+	approvePluginCLI(t, cfg, "mailer", pluginDigestFromReview(t, review)[:16])
+}
+
+func approvePluginCLI(t *testing.T, cfg, id, digest string) string {
+	t.Helper()
+	preview, err := runPluginCommand(t, cfg, "approve", id, "--digest", digest)
+	if err != nil {
+		t.Fatalf("approve preview(%s): %v", id, err)
 	}
+	code := extractConfirmCodeFromLine(t, preview)
+	out, err := runPluginCommand(t, cfg, "approve", id, "--digest", digest, "--apply", code)
+	if err != nil {
+		t.Fatalf("approve(%s): %v", id, err)
+	}
+	return out
 }
 
 func TestPluginReviewShowsTheOAuth2EndpointsAndScopes(t *testing.T) {
@@ -134,7 +148,7 @@ func TestPluginLoginAndLogoutLifecycle(t *testing.T) {
 	if err := runPluginCommandIn(t, cfg, &approvingInput{out: out, as: as}, out, "login", "mailer", "--paste"); err != nil {
 		t.Fatalf("login: %v\n%s", err, out.String())
 	}
-	if !strings.Contains(out.String(), "logged in mailer") {
+	if !strings.Contains(out.String(), "status: logged_in") {
 		t.Fatalf("login output = %q", out.String())
 	}
 	for _, leaked := range []string{as.AccessToken(1), as.RefreshToken(1), authtest.Secret} {
@@ -151,7 +165,7 @@ func TestPluginLoginAndLogoutLifecycle(t *testing.T) {
 		}
 	}
 	logout := &bytes.Buffer{}
-	if err := runPluginCommandIn(t, cfg, strings.NewReader(""), logout, "logout", "mailer"); err != nil || !strings.Contains(logout.String(), "logged out mailer") {
+	if err := runPluginCommandIn(t, cfg, strings.NewReader(""), logout, "logout", "mailer"); err != nil || !strings.Contains(logout.String(), "status: logged_out") {
 		t.Fatalf("logout = %q, %v", logout.String(), err)
 	}
 	if accessEventCount(t, cfg, plugin.AuditActionLogin) != 1 || accessEventCount(t, cfg, plugin.AuditActionLogout) != 1 {
@@ -229,9 +243,7 @@ func TestPluginLoginOnAPluginWithoutAuthNeedsNoLogin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("review: %v", err)
 	}
-	if _, err := runPluginCommand(t, cfg, "approve", "demo", "--digest", pluginDigestFromReview(t, review)[:16]); err != nil {
-		t.Fatalf("approve: %v", err)
-	}
+	approvePluginCLI(t, cfg, "demo", pluginDigestFromReview(t, review)[:16])
 	err = runPluginCommandIn(t, cfg, strings.NewReader(""), &bytes.Buffer{}, "login", "demo", "--paste")
 	if err == nil || !strings.Contains(err.Error(), "plugin_invalid_argument") {
 		t.Fatalf("login error = %v", err)

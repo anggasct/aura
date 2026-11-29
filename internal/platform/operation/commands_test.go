@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -189,5 +191,99 @@ func TestACommandFailurePrintsItsCodeAndOneSafeSentence(t *testing.T) {
 				t.Errorf("error %v no longer carries its code for a caller", err)
 			}
 		})
+	}
+}
+
+func TestSecretFlagReadsFromFileAndNeverExposesValueFlag(t *testing.T) {
+	var seenCode string
+	catalog := operation.Catalog{
+		Group: operation.Group{Name: "auth", Summary: "manage auth"},
+		Descriptors: []operation.Descriptor{{
+			ID:          "auth.login",
+			Summary:     "authenticate with a code",
+			Description: "Authenticate a target using a one-time authorization code.",
+			Exposure:    operation.ExposureHost,
+			Risk:        operation.RiskTrustGrant,
+			Commit:      operation.CommitNone,
+			Params: []operation.Param{
+				{Name: "id", Kind: operation.KindString, Position: 1, Required: true, Summary: "target id"},
+				{Name: "code", Kind: operation.KindString, Secret: true, Summary: "authorization code"},
+			},
+			Output: operation.Output{
+				Kind:   operation.OutputRecord,
+				Fields: []operation.OutputField{{Name: "id"}},
+			},
+		}},
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		Catalogs: []operation.Catalog{catalog},
+		Bindings: func(*operationtest.Stubs) []operation.Binding {
+			return []operation.Binding{{
+				ID: "auth.login",
+				Handle: func(_ context.Context, call *operation.Call) (operation.Result, error) {
+					var input struct {
+						ID   string `json:"id"`
+						Code string `json:"code"`
+					}
+					if err := call.Decode(&input); err != nil {
+						return operation.Result{}, err
+					}
+					seenCode = input.Code
+					return operation.JSONResult(map[string]any{"id": input.ID})
+				},
+			}}
+		},
+	})
+	open := func(_ *cobra.Command, _ *operation.Descriptor, run func(ctx context.Context, invoker operation.Invoker) error) error {
+		return run(t.Context(), rig.Registry)
+	}
+	commands, err := operation.Commands([]operation.Catalog{catalog}, open)
+	if err != nil {
+		t.Fatalf("Commands: %v", err)
+	}
+	cmd := &cobra.Command{Use: "aura", SilenceUsage: true, SilenceErrors: true}
+	cmd.AddCommand(commands...)
+	secretFile := filepath.Join(t.TempDir(), "code.txt")
+	if err := os.WriteFile(secretFile, []byte("secret-code-123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"auth", "login", "demo", "--code-file", secretFile})
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("Execute(--code-file): %v", err)
+	}
+	if seenCode != "secret-code-123" {
+		t.Fatalf("code = %q, want secret-code-123", seenCode)
+	}
+	cmd.SetArgs([]string{"auth", "login", "demo", "--code", "leaked"})
+	if err := cmd.ExecuteContext(t.Context()); err == nil {
+		t.Fatal("--code flag unexpectedly accepted")
+	}
+}
+
+func TestSecretParamCollidingWithSiblingFileParamIsRejected(t *testing.T) {
+	catalog := operation.Catalog{
+		Group: operation.Group{Name: "auth", Summary: "manage auth"},
+		Descriptors: []operation.Descriptor{{
+			ID:          "auth.login",
+			Summary:     "authenticate with a code",
+			Description: "Authenticate a target using a code.",
+			Exposure:    operation.ExposureHost,
+			Risk:        operation.RiskTrustGrant,
+			Commit:      operation.CommitNone,
+			Params: []operation.Param{
+				{Name: "code", Kind: operation.KindString, Secret: true, Summary: "authorization code"},
+				{Name: "code_file", Kind: operation.KindString, Summary: "colliding parameter"},
+			},
+			Output: operation.Output{
+				Kind:   operation.OutputRecord,
+				Fields: []operation.OutputField{{Name: "id"}},
+			},
+		}},
+	}
+	if err := operation.ValidateCatalogs([]operation.Catalog{catalog}); !fault.HasCode(err, operation.ErrorCodeInvalid) {
+		t.Fatalf("ValidateCatalogs = %v, want %s", err, operation.ErrorCodeInvalid)
 	}
 }

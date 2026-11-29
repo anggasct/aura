@@ -21,7 +21,7 @@ func terminalBinding() Binding {
 		Channel:     ChannelTerminal,
 		Style:       StyleTerminal,
 		Interactive: true,
-		Names:       []string{"help", "status", "session", "new", "cancel", "skill", "skill-create", "exit", "clear"},
+		Names:       []string{"help", "status", "session", "new", "cancel", "skill", "exit", "clear"},
 		Notes:       []Note{{Syntax: ".", Summary: "compose a multi-line prompt in $EDITOR (interactive)"}},
 	}
 }
@@ -90,7 +90,7 @@ func TestEachCatalogCommandIsDefinedOnce(t *testing.T) {
 			seen[name] = true
 		}
 	}
-	for _, name := range []string{"help", "status", "session", "new", "cancel", "skill", "skill-create", "exit", "quit", "clear"} {
+	for _, name := range []string{"help", "status", "session", "new", "cancel", "skill", "exit", "quit", "clear"} {
 		if !seen[name] {
 			t.Errorf("catalog is missing %q", name)
 		}
@@ -126,24 +126,22 @@ func TestHelpGoldenPerChannelAndClass(t *testing.T) {
 		want    string
 	}{
 		{"owner terminal", ChannelTerminal, principal.ClassOwner, `commands:
-  /help                                show this help
-  /status                              show the current session
-  /session [id]                        show or switch to a session
-  /new                                 start a new session
-  /cancel                              cancel the active turn
-  /skill <name> [request…]             activate a skill
-  /skill-create <name> <description…>  stage a skill draft
-  /exit, /quit                         leave the console
-  /clear                               clear the screen
-  .                                    compose a multi-line prompt in $EDITOR (interactive)`},
+  /help                     show this help
+  /status                   show the current session
+  /session [id]             show or switch to a session
+  /new                      start a new session
+  /cancel                   cancel the active turn
+  /skill <name> [request…]  activate a skill
+  /exit, /quit              leave the console
+  /clear                    clear the screen
+  .                         compose a multi-line prompt in $EDITOR (interactive)`},
 		{"owner messenger", "discord", principal.ClassOwner, `commands:
-  /help                                show this help
-  /status                              show the current session
-  /session [id]                        show or switch to a session
-  /new                                 start a new session
-  /cancel                              cancel the active turn
-  /skill <name> [request…]             activate a skill
-  /skill-create <name> <description…>  stage a skill draft`},
+  /help                     show this help
+  /status                   show the current session
+  /session [id]             show or switch to a session
+  /new                      start a new session
+  /cancel                   cancel the active turn
+  /skill <name> [request…]  activate a skill`},
 		{"trusted messenger", "discord", principal.ClassTrusted, `commands:
   /help                show this help
   /forgetme [confirm]  erase everything you shared with this bot`},

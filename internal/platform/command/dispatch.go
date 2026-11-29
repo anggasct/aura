@@ -199,8 +199,6 @@ func (d *Dispatcher) execute(ctx context.Context, caller *Caller, inv *Invocatio
 		return h.cancel(ctx)
 	case "skill":
 		return h.skill(ctx)
-	case "skill-create":
-		return h.skillCreate(ctx)
 	case NameForgetMe:
 		if b.Style == StyleMessenger {
 			return Result{Lines: []string{h.message(agent.MessageForgetmeConfirm)}}
@@ -351,21 +349,6 @@ func (h *handler) skillUnavailable(name, detail string) Result {
 		return failure(ErrorCodeSkillUnavailable, "aura: skill "+name+": "+detail)
 	}
 	return failure(ErrorCodeSkillUnavailable, h.format(agent.MessageSkillUnavailable, agent.SkillPlaceholder, name))
-}
-
-func (h *handler) skillCreate(ctx context.Context) Result {
-	if h.ports.Skills == nil {
-		return h.failed("skill-create", errors.New("skill support is not available"))
-	}
-	draft, err := h.ports.Skills.StageDraft(ctx, h.args[0], strings.Join(h.args[1:], " "))
-	if err != nil {
-		return h.failed("skill-create", err)
-	}
-	return Result{Lines: []string{
-		"draft " + draft.ID,
-		"digest " + draft.Digest,
-		"review with: aura skills review " + draft.ID,
-	}}
 }
 
 func (h *handler) failed(name string, err error) Result {

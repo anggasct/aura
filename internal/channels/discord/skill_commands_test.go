@@ -107,16 +107,3 @@ func TestDiscordSkillFailuresReplyWithoutATurn(t *testing.T) {
 		t.Errorf("port calls = %v, want only the owner activation", f.ports.calls)
 	}
 }
-
-func TestDiscordSkillCreateStagesADraft(t *testing.T) {
-	f := newCommandFixture(t)
-	f.admit(t, dmMessage("8830", "111", "/skill-create notes Keep tidy notes."))
-	f.admit(t, dmMessage("8831", "111", "/skill-create notes"))
-	want := []sentReply{
-		{channel: "555", content: "draft local/notes@0123456789ab\ndigest 0123456789abcdef\nreview with: aura skills review local/notes@0123456789ab"},
-		{channel: "555", content: "Usage: /skill-create <name> <description…>"},
-	}
-	if got := f.replies(t); !slices.Equal(got, want) {
-		t.Fatalf("replies =\n%+v\nwant\n%+v", got, want)
-	}
-}

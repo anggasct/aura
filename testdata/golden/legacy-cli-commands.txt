@@ -20,9 +20,6 @@ grants revoke
 interpreter install
 interpreter list
 interpreter remove
-mcp list
-mcp trust approve
-mcp trust revoke
 models circuit-reset
 models circuits
 models routes
@@ -35,27 +32,10 @@ pairing revoke
 persona eval
 persona eval-results
 persona list
-plugin approve
-plugin disable
-plugin install
-plugin list
-plugin login
-plugin logout
-plugin remove
-plugin review
 principal forget
 principal list
 principal show
 server
-skills accept
-skills create
-skills disable
-skills doctor
-skills list
-skills reject
-skills review
-skills show
-skills validate
 status
 storage backup
 storage gc

@@ -112,11 +112,6 @@ func TestModuleWiresContextProviderRendererAndChatCommands(t *testing.T) {
 		t.Fatalf("TurnContext = %+v, %v", blocks, err)
 	}
 
-	draft, err := mod.ChatCommands().StageDraft(t.Context(), "new-draft", "Staged via bridge.")
-	if err != nil || draft.ID == "" || draft.Digest == "" {
-		t.Fatalf("StageDraft = %+v, %v", draft, err)
-	}
-
 	var nilMod *Module
 	if blocks, err := nilMod.TurnContext(t.Context(), req); err != nil || len(blocks) != 0 {
 		t.Fatalf("nil Module.TurnContext = %v, %v", blocks, err)

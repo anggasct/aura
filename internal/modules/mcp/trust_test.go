@@ -3,12 +3,12 @@ package mcp
 import (
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 )
 
 func TestComputeTrustDigestPreservesStdioDigest(t *testing.T) {
@@ -293,10 +293,10 @@ func trustRegistryFactories(t *testing.T) map[string]func() TrustRegistry {
 	t.Helper()
 	return map[string]func() TrustRegistry{
 		"memory": func() TrustRegistry { return NewMemoryTrustRegistry() },
-		"file": func() TrustRegistry {
-			registry, err := NewFileTrustRegistry(filepath.Join(t.TempDir(), "mcp", "trust.json"))
+		"sqlite": func() TrustRegistry {
+			registry, err := NewSQLiteTrustRegistry(sqlitetest.OpenMigrated(t, Schema()))
 			if err != nil {
-				t.Fatalf("NewFileTrustRegistry(): %v", err)
+				t.Fatalf("NewSQLiteTrustRegistry(): %v", err)
 			}
 			return registry
 		},

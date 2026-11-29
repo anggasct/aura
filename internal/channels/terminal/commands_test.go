@@ -43,16 +43,15 @@ func runCommands(t *testing.T, sessions *fakeSessions, input string) (out, diag 
 func TestTerminalHelpMatchesTheRegistryGolden(t *testing.T) {
 	out, _, _, _ := runCommands(t, newFakeSessions(), "/help\n")
 	want := `commands:
-  /help                                show this help
-  /status                              show the current session
-  /session [id]                        show or switch to a session
-  /new                                 start a new session
-  /cancel                              cancel the active turn
-  /skill <name> [request…]             activate a skill
-  /skill-create <name> <description…>  stage a skill draft
-  /exit, /quit                         leave the console
-  /clear                               clear the screen
-  .                                    compose a multi-line prompt in $EDITOR (interactive)
+  /help                     show this help
+  /status                   show the current session
+  /session [id]             show or switch to a session
+  /new                      start a new session
+  /cancel                   cancel the active turn
+  /skill <name> [request…]  activate a skill
+  /exit, /quit              leave the console
+  /clear                    clear the screen
+  .                         compose a multi-line prompt in $EDITOR (interactive)
 `
 	if out != want {
 		t.Errorf("help =\n%s\nwant\n%s", out, want)

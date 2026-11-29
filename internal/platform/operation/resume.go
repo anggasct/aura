@@ -19,6 +19,10 @@ func (p resumedProvider) Invoke(ctx context.Context, invocation *effect.Invocati
 	return p.TakeoverProvider.Invoke(context.WithValue(ctx, resumedKey{}, true), invocation)
 }
 
+func IsResumed(ctx context.Context) bool {
+	return resumedRun(ctx)
+}
+
 func resumedRun(ctx context.Context) bool {
 	resumed, _ := ctx.Value(resumedKey{}).(bool)
 	return resumed

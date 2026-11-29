@@ -28,7 +28,6 @@ type ManagerOptions struct {
 	Config            *Config
 	Broker            *toolbroker.Broker
 	TrustRegistry     TrustRegistry
-	TrustRegistryPath string
 	HTTPClient        *http.Client
 	EndpointPolicy    EndpointPolicy
 	SecretResolver    SecretResolver
@@ -89,15 +88,7 @@ func NewManager(opts *ManagerOptions) (*Manager, error) {
 	}
 	registry := opts.TrustRegistry
 	if registry == nil {
-		if opts.TrustRegistryPath != "" {
-			fileRegistry, err := NewFileTrustRegistry(opts.TrustRegistryPath)
-			if err != nil {
-				return nil, err
-			}
-			registry = fileRegistry
-		} else {
-			registry = NewMemoryTrustRegistry()
-		}
+		registry = NewMemoryTrustRegistry()
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()

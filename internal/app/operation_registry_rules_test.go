@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -14,11 +16,15 @@ import (
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/knowledge/knowledgetest"
+	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/memory/memorytest"
+	"github.com/anggasct/aura/internal/modules/plugin"
+	"github.com/anggasct/aura/internal/modules/plugin/auth"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/profile/profiletest"
 	"github.com/anggasct/aura/internal/modules/schedule"
+	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -94,16 +100,48 @@ func (c *handlerCounts) handled(id string) int {
 
 type registryRig struct {
 	*operationtest.Rig
-	access   *ceilingAccess
-	kb       *knowledgetest.Rig
-	starts   *recordedStarts
-	handlers *handlerCounts
-	calls    int
+	access        *ceilingAccess
+	kb            *knowledgetest.Rig
+	starts        *recordedStarts
+	handlers      *handlerCounts
+	calls         int
+	skillID       string
+	skillDigest   string
+	pluginDigest  string
+	pluginService *plugin.Service
+	skillsEngine  *skills.Engine
+	skillsRoot    string
+	mcpRegistry   *mcp.SQLiteTrustRegistry
+	mcpServers    []mcp.ServerConfig
 }
+
+const rulesPluginManifest = `api_version: aura.plugin/v1
+id: weather
+version: 1.0.0
+name: Weather
+description: Weather forecasts.
+capabilities: [network]
+tools:
+  - name: forecast
+    description: Get a forecast for a city.
+    tier: read
+egress: [api.weather.example]
+secrets:
+  - name: API_KEY
+    ref: env://AURA_WEATHER_KEY
+auth:
+  kind: static_secret
+  secret: API_KEY
+  header: Authorization
+backend:
+  kind: mcp
+  transport: streamable_http
+  url: https://api.weather.example/mcp
+`
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), memory.Schema(), profile.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), mcp.Schema(), memory.Schema(), plugin.Schema(), profile.Schema(), skills.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -217,12 +255,112 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	if err != nil {
 		t.Fatalf("schedule.NewOperations: %v", err)
 	}
+	workspaceDir := t.TempDir()
+	wsSkillDir := filepath.Join(workspaceDir, "sample-skill")
+	if err := os.MkdirAll(wsSkillDir, 0o700); err != nil {
+		t.Fatalf("mkdir ws skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsSkillDir, "SKILL.md"), []byte("---\nname: sample-skill\ndescription: Workspace skill.\n---\nBody.\n"), 0o600); err != nil {
+		t.Fatalf("write ws skill: %v", err)
+	}
+	wsPluginDir := filepath.Join(workspaceDir, "weather-bundle")
+	if err := os.MkdirAll(wsPluginDir, 0o700); err != nil {
+		t.Fatalf("mkdir ws plugin: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsPluginDir, "plugin.yaml"), []byte(rulesPluginManifest), 0o600); err != nil {
+		t.Fatalf("write ws plugin manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsPluginDir, "server"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatalf("write ws plugin server: %v", err)
+	}
+
+	skillsRoot := t.TempDir()
+	skillsStore, err := skills.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("skills.NewSQLiteStore: %v", err)
+	}
+	skillsEngine, err := skills.NewEngine(skillsStore, &skills.EngineConfig{
+		Dirs:                 []string{skillsRoot},
+		MaxIndexed:           64,
+		MaxInstructionRunes:  16000,
+		MaxResourceBytes:     64 << 10,
+		ScriptToolName:       "exec",
+		ScriptToolCapability: "shell.execute",
+		PolicyVersion:        skills.PolicyVersion,
+	})
+	if err != nil {
+		t.Fatalf("skills.NewEngine: %v", err)
+	}
+	stagedSkill, err := skillsEngine.StageDraft(t.Context(), "seeded-skill", "A seeded quarantined skill.", skillsRoot)
+	if err != nil {
+		t.Fatalf("skills.StageDraft: %v", err)
+	}
+	skillsOperations, err := skills.NewOperations(&skills.OperationDeps{
+		Engine:      skillsEngine,
+		DefaultRoot: skillsRoot,
+	})
+	if err != nil {
+		t.Fatalf("skills.NewOperations: %v", err)
+	}
+
+	pluginStore, err := plugin.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("plugin.NewSQLiteStore: %v", err)
+	}
+	pluginAuthReg, err := auth.NewRegistry(&auth.Options{
+		Dir:        filepath.Join(t.TempDir(), "plugin-secrets"),
+		Secrets:    auth.NewSecretResolver(),
+		HTTPClient: auth.NewHTTPClient(nil),
+		Redactor:   discardRedactor{},
+	})
+	if err != nil {
+		t.Fatalf("auth.NewRegistry: %v", err)
+	}
+	pluginService, err := plugin.NewService(&plugin.Options{
+		Registry: pluginStore,
+		Auth:     pluginAuthReg,
+		Dir:      filepath.Join(t.TempDir(), "plugins"),
+		Now:      clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("plugin.NewService: %v", err)
+	}
+	installedPlugin, err := pluginService.Install(t.Context(), wsPluginDir)
+	if err != nil {
+		t.Fatalf("plugin.Install: %v", err)
+	}
+	pluginOperations, err := plugin.NewOperations(&plugin.OperationDeps{
+		Service: pluginService,
+		Audit:   &pluginAuditAdapter{db: db},
+	})
+	if err != nil {
+		t.Fatalf("plugin.NewOperations: %v", err)
+	}
+
+	mcpTrustReg, err := mcp.NewSQLiteTrustRegistry(db)
+	if err != nil {
+		t.Fatalf("mcp.NewSQLiteTrustRegistry: %v", err)
+	}
+	mcpServers := []mcp.ServerConfig{{
+		Name:      "docs",
+		Transport: "streamable_http",
+		URL:       "https://docs.example.test/mcp",
+	}}
+	mcpOperations, err := mcp.NewOperations(&mcp.OperationDeps{
+		Servers:  mcpServers,
+		Registry: mcpTrustReg,
+	})
+	if err != nil {
+		t.Fatalf("mcp.NewOperations: %v", err)
+	}
+
 	access := &ceilingAccess{}
 	handlers := &handlerCounts{}
 	rig := operationtest.NewRig(t, &operationtest.Options{
 		DB:       db,
 		Clock:    clock,
 		Catalogs: operationCatalogs(),
+		Files:    &operation.FileDeps{Workspace: workspaceDir},
 		Bindings: func(*operationtest.Stubs) []operation.Binding {
 			workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 			bindings := slices.Concat(
@@ -231,13 +369,31 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				handoffOperations.Bindings(),
 				operations.Bindings(),
 				knowledgeOperations.Bindings(),
+				mcpOperations.Bindings(),
 				memoryOperations.Bindings(),
+				pluginOperations.Bindings(),
 				profileOperations.Bindings(),
+				skillsOperations.Bindings(),
 				workspaceOperations.Bindings(),
 			)
 			seedEmbedded := func(ctx context.Context) error {
 				_, err := kb.Service.Embed(ctx, knowledgetest.Collection)
 				return err
+			}
+			resetQuarantinedSkill := func(ctx context.Context) error {
+				_, err := db.ExecContext(ctx, `UPDATE skill_package SET state = ?, granted_capabilities_json = '[]', accepted_taint_source = NULL WHERE id = ?`, skills.StateQuarantined, stagedSkill.ID)
+				return err
+			}
+			resetActiveSkill := func(ctx context.Context) error {
+				_, err := db.ExecContext(ctx, `UPDATE skill_package SET state = ? WHERE id = ?`, skills.StateActive, stagedSkill.ID)
+				return err
+			}
+			seedPlugin := func(ctx context.Context) error {
+				if _, err := pluginStore.Get(ctx, "weather"); err != nil {
+					_, err = pluginService.Install(ctx, wsPluginDir)
+					return err
+				}
+				return nil
 			}
 			reseeds := map[string]func(context.Context) error{
 				"kb.remove":      seedKnowledgeSource,
@@ -245,6 +401,11 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				"memory.forget":  seedMemory,
 				"memory.purge":   seedMemory,
 				"profile.delete": seedProfile,
+				"skills.accept":  resetQuarantinedSkill,
+				"skills.reject":  resetQuarantinedSkill,
+				"skills.disable": resetActiveSkill,
+				"plugin.approve": seedPlugin,
+				"plugin.remove":  seedPlugin,
 			}
 			for i := range bindings {
 				id, handle, preview := bindings[i].ID, bindings[i].Handle, bindings[i].Preview
@@ -279,7 +440,21 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	for i := range registrations {
 		access.tools = append(access.tools, registrations[i].Definition.Name)
 	}
-	return &registryRig{Rig: rig, access: access, kb: kb, starts: starts, handlers: handlers}
+	return &registryRig{
+		Rig:           rig,
+		access:        access,
+		kb:            kb,
+		starts:        starts,
+		handlers:      handlers,
+		skillID:       stagedSkill.ID,
+		skillDigest:   stagedSkill.Digest,
+		pluginDigest:  installedPlugin.Digest,
+		pluginService: pluginService,
+		skillsEngine:  skillsEngine,
+		skillsRoot:    skillsRoot,
+		mcpRegistry:   mcpTrustReg,
+		mcpServers:    mcpServers,
+	}
 }
 
 func (r *registryRig) request(name string, input json.RawMessage) *toolbroker.ToolRequest {
@@ -329,10 +504,20 @@ var registrySampleInput = map[string]string{
 	"aura_kb_show":          `{"collection":"support"}`,
 	"aura_kb_unembed":       `{"collection":"support"}`,
 
+	"aura_mcp_list":          `{}`,
+	"aura_mcp_trust_approve": `{"server":"docs"}`,
+	"aura_mcp_trust_revoke":  `{"server":"docs"}`,
+
 	"aura_memory_forget":  `{"id":"mem-a1"}`,
 	"aura_memory_inspect": `{}`,
 	"aura_memory_purge":   `{}`,
 	"aura_memory_search":  `{"query":"alpha"}`,
+
+	"aura_plugin_disable": `{"id":"weather"}`,
+	"aura_plugin_install": `{"path":"weather-bundle"}`,
+	"aura_plugin_list":    `{}`,
+	"aura_plugin_remove":  `{"id":"weather"}`,
+	"aura_plugin_review":  `{"id":"weather"}`,
 
 	"aura_profile_delete": `{"id":"` + profileSampleFactID + `"}`,
 	"aura_profile_list":   `{}`,
@@ -340,12 +525,43 @@ var registrySampleInput = map[string]string{
 	"aura_profile_review": `{}`,
 	"aura_profile_set":    `{"category":"tool","key":"shell","value":"zsh"}`,
 	"aura_profile_show":   `{"id":"` + profileSampleFactID + `"}`,
+
+	"aura_skills_create":   `{"name":"fresh-draft","description":"Draft from test."}`,
+	"aura_skills_doctor":   `{}`,
+	"aura_skills_list":     `{}`,
+	"aura_skills_validate": `{"path":"sample-skill"}`,
 }
 
 var profileSampleFactID = profiletest.VerifiedFactID()
 
+func marshalSampleInput(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	return raw
+}
+
 func (r *registryRig) sampleInput(t *testing.T, name string) json.RawMessage {
 	t.Helper()
+	switch name {
+	case "aura_plugin_approve":
+		return marshalSampleInput(t, struct {
+			ID     string `json:"id"`
+			Digest string `json:"digest"`
+		}{ID: "weather", Digest: r.pluginDigest[:plugin.MinDigestPrefix]})
+	case "aura_skills_accept":
+		return marshalSampleInput(t, struct {
+			ID     string   `json:"id"`
+			Digest string   `json:"digest"`
+			Grant  []string `json:"grant"`
+		}{ID: r.skillID, Digest: r.skillDigest, Grant: []string{"shell.execute"}})
+	case "aura_skills_disable", "aura_skills_reject", "aura_skills_review", "aura_skills_show":
+		return marshalSampleInput(t, struct {
+			ID string `json:"id"`
+		}{ID: r.skillID})
+	}
 	input, ok := registrySampleInput[name]
 	if !ok {
 		t.Fatalf("%s needs an entry in registrySampleInput", name)

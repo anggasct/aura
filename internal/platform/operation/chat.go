@@ -310,16 +310,20 @@ type chatCall struct {
 
 func (c *Chat) invoke(ctx context.Context, pending *chatCall) command.OperationReply {
 	descriptor, call, apply := pending.found.descriptor, pending.call, pending.run.Plan.Apply
+	resumedApply := resumedRun(ctx) && apply && !descriptor.confirmsWithCode()
 	if descriptor.appliesAfterPreview() {
 		preview, err := c.registry.Preview(ctx, descriptor.ID, call)
 		if err != nil {
-			return failedReply(err)
+			if !resumedApply {
+				return failedReply(err)
+			}
+		} else {
+			if !preview.Direct && (!apply || (preview.Empty && !resumedApply)) {
+				return recordedReply(descriptor.ID, previewLines(&preview))
+			}
+			call.PreviewDigest = preview.Digest
+			call.Confirmation = pending.run.Plan.Code
 		}
-		if !preview.Direct && (!apply || preview.Empty) {
-			return recordedReply(descriptor.ID, previewLines(&preview))
-		}
-		call.PreviewDigest = preview.Digest
-		call.Confirmation = pending.run.Plan.Code
 	}
 	result, info, err := c.registry.run(ctx, pending.found, call)
 	if err != nil {

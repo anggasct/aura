@@ -61,10 +61,6 @@ func (pinningSkills) Activate(_ context.Context, name string) (command.SkillPin,
 	return command.SkillPin{SkillID: name, Digest: "digest-1"}, nil
 }
 
-func (pinningSkills) StageDraft(context.Context, string, string) (command.Draft, error) {
-	return command.Draft{}, errors.New("unused")
-}
-
 type commandRig struct {
 	*accessRig
 	sessions *commandSessions
@@ -139,7 +135,7 @@ func TestHelpListsTheSharedCommandSet(t *testing.T) {
 	if len(replies) != 1 {
 		t.Fatalf("replies = %q", replies)
 	}
-	for _, name := range []string{"/help", "/status", "/session", "/new", "/cancel", "/skill", "/skill-create"} {
+	for _, name := range []string{"/help", "/status", "/session", "/new", "/cancel", "/skill"} {
 		if !strings.Contains(replies[0], name) {
 			t.Errorf("help does not list %s: %q", name, replies[0])
 		}

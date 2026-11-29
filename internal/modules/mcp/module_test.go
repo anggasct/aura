@@ -3,13 +3,13 @@ package mcp
 import (
 	"context"
 	"log/slog"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
 
@@ -56,7 +56,7 @@ func TestModuleHealthChecksAndNilClose(t *testing.T) {
 			},
 		},
 		Broker:       broker,
-		TrustPath:    filepath.Join(t.TempDir(), "mcp", "trust.json"),
+		DB:           sqlitetest.OpenMigrated(t, Schema()),
 		CheckTimeout: 3 * time.Second,
 		Logger:       slog.New(slog.DiscardHandler),
 	})

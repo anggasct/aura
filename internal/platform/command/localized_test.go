@@ -464,9 +464,6 @@ func TestTerminalRepliesAreUnchanged(t *testing.T) {
 	if got := run(t, d, owner, "/Bogus x"); got.Code != ErrorCodeUnknown || !slices.Equal(got.Lines, []string{"aura: unknown command /Bogus (try /help)"}) {
 		t.Errorf("terminal /Bogus = %+v", got)
 	}
-	if got := run(t, d, owner, "/skill-create n"); got.Pending == nil || !slices.Equal(got.Lines, []string{"describe the skill in one line:"}) {
-		t.Errorf("terminal /skill-create prompt = %+v", got)
-	}
 
 	idle := newLocalizedDispatcher(t, &spyPorts{events: 3}, texts)
 	if got := run(t, idle, owner, "/status"); !slices.Equal(got.Lines, []string{"session sess_k", "persona aura", "events 3", "turn idle"}) {

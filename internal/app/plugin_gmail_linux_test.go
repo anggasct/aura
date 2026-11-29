@@ -101,7 +101,7 @@ func TestGmailBundleInstallsReviewsAndApprovesShowingScopesHostsAndTools(t *test
 	cfg := writeChildrenCLIConfig(t)
 	bundle := buildGmailBundle(t)
 	out, err := runPluginCommand(t, cfg, "install", bundle)
-	if err != nil || !strings.Contains(out, "installed gmail 0.1.0 as quarantined") {
+	if err != nil || !strings.Contains(out, "id: gmail") || !strings.Contains(out, "version: 0.1.0") || !strings.Contains(out, "state: quarantined") {
 		t.Fatalf("install = %q, %v", out, err)
 	}
 	review, err := runPluginCommand(t, cfg, "review", "gmail")
@@ -111,24 +111,25 @@ func TestGmailBundleInstallsReviewsAndApprovesShowingScopesHostsAndTools(t *test
 	for _, want := range []string{
 		"https://www.googleapis.com/auth/gmail.readonly",
 		"https://www.googleapis.com/auth/gmail.compose",
-		"Egress: gmail.googleapis.com, oauth2.googleapis.com",
+		"gmail.googleapis.com",
+		"oauth2.googleapis.com",
 		"issuer https://accounts.google.com",
 		"authorize params access_type=offline prompt=consent",
 		"gmail.search [read]",
 		"gmail.read [read]",
 		"gmail.draft [effect]",
 		"gmail.send [effect]",
-		"approval shows, in order: to, cc, subject, reply_to_id, body",
+		"approval shows: to, cc, subject, reply_to_id, body",
 		"client_id -> env://AURA_GMAIL_CLIENT_ID",
-		"Backend: connector ./bin/aura-connector-gmail",
+		"backend: connector ./bin/aura-connector-gmail",
 	} {
 		if !strings.Contains(review, want) {
 			t.Errorf("review does not show %q:\n%s", want, review)
 		}
 	}
-	approved, err := runPluginCommand(t, cfg, "approve", "gmail", "--digest", pluginDigestFromReview(t, review)[:16])
-	if err != nil || !strings.Contains(approved, "approved gmail 0.1.0") || !strings.Contains(approved, "4 tools") {
-		t.Fatalf("approve = %q, %v", approved, err)
+	approved := approvePluginCLI(t, cfg, "gmail", pluginDigestFromReview(t, review)[:16])
+	if !strings.Contains(approved, "id: gmail") || !strings.Contains(approved, "state: active") || !strings.Contains(approved, "gmail.send") {
+		t.Fatalf("approve = %q", approved)
 	}
 	listed, err := runPluginCommand(t, cfg, "list")
 	if err != nil || !strings.Contains(listed, "active") {
