@@ -20,7 +20,7 @@ PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 # paths, or process vocabulary in shipped code.
 INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|development-plan|delivery queue|delivery os|hermes|kanban
 
-.PHONY: build build-all plugin-gmail test vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot image-check exec-container-check release-check clean
+.PHONY: build build-all plugin-gmail test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot image-check exec-container-check release-check clean
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/aura
@@ -44,6 +44,10 @@ plugin-gmail:
 # under the 25m CI job limit instead of failing intermittently.
 test:
 	$(GO) test -race -timeout 15m ./...
+	$(GO) test -race -tags e2e -count=1 ./internal/channels/terminal/...
+
+e2e:
+	$(GO) test -race -tags e2e -count=1 ./internal/channels/terminal/...
 
 durable-turns:
 	$(GO) test -v -race -tags durable -count=1 -run '^TestDurableTurn' ./internal/app/
@@ -64,7 +68,7 @@ fmt-check:
 	fi
 
 lint:
-	$(GO) tool golangci-lint run ./...
+	$(GO) tool golangci-lint run --build-tags e2e ./...
 
 arch-check:
 	$(GO) run ./scripts/archcheck
@@ -90,7 +94,7 @@ static-check: fmt-check vet lint refs-check model-registry-check arch-check rele
 
 static-check-darwin:
 	GOOS=darwin $(GO) vet ./...
-	GOOS=darwin $$($(GO) tool -n golangci-lint) run ./...
+	GOOS=darwin $$($(GO) tool -n golangci-lint) run --build-tags e2e ./...
 
 verify: build-all static-check test
 

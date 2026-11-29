@@ -53,7 +53,7 @@ func (r e2eRunner) Run(ctx context.Context, req *terminal.Request) iter.Seq2[ter
 				Kind:    ev.Kind,
 				Author:  ev.Author,
 				TurnID:  ev.TurnID,
-				Payload: json.RawMessage(ev.Payload),
+				Payload: ev.Payload,
 			}, nil) {
 				return
 			}

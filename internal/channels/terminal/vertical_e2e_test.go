@@ -31,92 +31,64 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	auratools "github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/turn/turntest"
 	"github.com/anggasct/aura/internal/platform/usage"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
-type e2eApprovalModel struct {
-	mu       sync.Mutex
-	calls    int
+type e2eBrokerExecutor struct {
+	broker   *toolbroker.Broker
 	toolName string
+	args     json.RawMessage
 	answer   string
 }
 
-func (m *e2eApprovalModel) Name() string { return "e2e-approval-model" }
-
-func (m *e2eApprovalModel) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		m.mu.Lock()
-		m.calls++
-		first := m.calls == 1
-		toolName := m.toolName
-		answer := m.answer
-		m.mu.Unlock()
-		parts := []*genai.Part{{Text: answer}}
-		if first {
-			parts = []*genai.Part{{
-				FunctionCall: &genai.FunctionCall{
-					ID:   "call-e2e-1",
-					Name: toolName,
-					Args: map[string]any{"command": []any{"echo", "e2e"}},
-				},
-			}}
+func (e *e2eBrokerExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2[turn.Event, error] {
+	return func(yield func(turn.Event, error) bool) {
+		_, err := e.broker.Execute(ctx, &toolbroker.ToolRequest{
+			RequestID:             "call-e2e-1",
+			TurnID:                req.TurnID,
+			SessionID:             req.SessionID,
+			PrincipalID:           req.PrincipalID,
+			ToolName:              e.toolName,
+			ToolVersion:           auratools.Version,
+			Arguments:             e.args,
+			Capabilities:          []string{"exec-linux"},
+			Trust:                 approval.TrustOwnerInput,
+			Deadline:              time.Now().Add(time.Minute),
+			IdempotencyKey:        req.TurnID + ":call-e2e-1",
+			AllocateEventSequence: true,
+			EventInvocation:       req.TurnID,
+			EventBranch:           "main",
+			EventAuthor:           "aura",
+		})
+		if err != nil && !fault.HasCode(err, toolbroker.ResultApprovalRequired) {
+			yield(turn.Event{}, err)
+			return
 		}
-		yield(&adkmodel.LLMResponse{
-			Content:      &genai.Content{Role: genai.RoleModel, Parts: parts},
-			TurnComplete: true,
+		payload, err := json.Marshal(map[string]any{
+			"content": map[string]any{
+				"role":  "model",
+				"parts": []map[string]any{{"text": e.answer}},
+			},
+			"partial": false,
+		})
+		if err != nil {
+			yield(turn.Event{}, err)
+			return
+		}
+		yield(turn.Event{
+			ID:            req.TurnID + "-answer",
+			TurnID:        req.TurnID,
+			Author:        "aura",
+			Kind:          turnstore.EventKindADK,
+			SchemaVersion: 1,
+			Payload:       payload,
+			CreatedAt:     time.Now().UTC(),
 		}, nil)
 	}
-}
-
-type e2eBuiltinTools struct {
-	broker *toolbroker.Broker
-}
-
-func (b e2eBuiltinTools) Definitions() []runtimeadk.BuiltinToolDefinition {
-	definitions := b.broker.Definitions()
-	out := make([]runtimeadk.BuiltinToolDefinition, 0, len(definitions))
-	for _, definition := range definitions {
-		out = append(out, runtimeadk.BuiltinToolDefinition{
-			Name:                 definition.Name,
-			Version:              definition.Version,
-			Description:          "Aura built-in " + definition.Name + " tool",
-			Schema:               definition.Schema,
-			RequiredCapabilities: definition.RequiredCapabilities,
-		})
-	}
-	return out
-}
-
-func (b e2eBuiltinTools) Evaluate(ctx context.Context, request *approval.ToolRequest) (approval.PolicyDecision, error) {
-	return b.broker.Evaluate(ctx, &toolbroker.ToolRequest{
-		RequestID: request.RequestID, TurnID: request.TurnID, SessionID: request.SessionID,
-		PrincipalID: request.PrincipalID, ToolName: request.ToolName, ToolVersion: request.ToolVersion,
-		Arguments: request.Arguments, RequestDigest: request.RequestDigest, Capabilities: request.Capabilities,
-		Trust: request.Trust, Deadline: request.Deadline, IdempotencyKey: request.IdempotencyKey,
-	})
-}
-
-func (b e2eBuiltinTools) Execute(ctx context.Context, request *runtimeadk.BuiltinToolRequest) (runtimeadk.BuiltinToolResult, error) {
-	result, err := b.broker.Execute(ctx, &toolbroker.ToolRequest{
-		RequestID: request.RequestID, TurnID: request.TurnID, SessionID: request.SessionID,
-		PrincipalID: request.PrincipalID, ToolName: request.ToolName, ToolVersion: request.ToolVersion,
-		Arguments: request.Arguments, Capabilities: request.Capabilities,
-		Trust: approval.TrustLabel(request.Trust), Deadline: request.Deadline, IdempotencyKey: request.IdempotencyKey,
-		AllocateEventSequence: true, EventInvocation: request.EventInvocation,
-		EventBranch: request.EventBranch, EventAuthor: request.EventAuthor,
-	})
-	if err != nil {
-		return runtimeadk.BuiltinToolResult{}, err
-	}
-	return runtimeadk.BuiltinToolResult{Output: result.Output, Untrusted: result.Untrusted, WorkspaceTainted: result.WorkspaceTainted}, nil
 }
 
 type approvalE2EStack struct {
@@ -164,12 +136,11 @@ func newApprovalE2EStack(t *testing.T, decider toolbroker.ApprovalDecider, answe
 	}, &execRule); err != nil {
 		t.Fatalf("RegisterTool: %v", err)
 	}
-	builtin := e2eBuiltinTools{broker: broker}
-	model := &e2eApprovalModel{toolName: "exec", answer: answer}
-	modelName := model.Name()
-	executor, err := runtimeadk.NewADKExecutor("aura", modelName, auramodel.Set{modelName: model}, sessions, builtin, nil, nil, runtimeadk.WithBuiltinToolExecutor(builtin))
-	if err != nil {
-		t.Fatalf("executor: %v", err)
+	executor := &e2eBrokerExecutor{
+		broker:   broker,
+		toolName: "exec",
+		args:     json.RawMessage(`{"command":["echo","e2e"]}`),
+		answer:   answer,
 	}
 	engine, err := runtimeengine.New(&runtimeengine.Deps{Events: events, Dedupe: turnstore.NewDedupeStore(db), Executor: executor, Config: runtimeengine.Default(), LiveEvents: liveEvents})
 	if err != nil {
@@ -178,11 +149,12 @@ func newApprovalE2EStack(t *testing.T, decider toolbroker.ApprovalDecider, answe
 	return &approvalE2EStack{engine: engine, sessions: sessions, calls: calls}
 }
 
-func newApprovalE2EConsole(t *testing.T, stack *approvalE2EStack, bridge *terminal.ApprovalBridge, input string) (*bytes.Buffer, *bytes.Buffer, *terminal.Console) {
+func newApprovalE2EConsole(t *testing.T, stack *approvalE2EStack, bridge *terminal.ApprovalBridge, input string) (out, diag *bytes.Buffer, console *terminal.Console) {
 	t.Helper()
-	out := &bytes.Buffer{}
-	diag := &bytes.Buffer{}
-	console, err := terminal.New(&terminal.Deps{
+	out = &bytes.Buffer{}
+	diag = &bytes.Buffer{}
+	var err error
+	console, err = terminal.New(&terminal.Deps{
 		Runner:    e2eRunner{engine: stack.engine},
 		Sessions:  e2eSessions{sessions: stack.sessions},
 		Renderer:  terminal.PlainRenderer{},
@@ -205,31 +177,9 @@ func newApprovalE2EConsole(t *testing.T, stack *approvalE2EStack, bridge *termin
 	return out, diag, console
 }
 
-func e2eDecider(bridge *terminal.ApprovalBridge) toolbroker.ApprovalDecider {
-	return func(ctx context.Context, prompt *toolbroker.ApprovalPrompt) (bool, error) {
-		if prompt == nil {
-			return false, nil
-		}
-		return bridge.Decide(ctx, &terminal.ApprovalCard{
-			ToolName:       prompt.ToolName,
-			ToolVersion:    prompt.ToolVersion,
-			SessionID:      prompt.SessionID,
-			TurnID:         prompt.TurnID,
-			PrincipalID:    prompt.PrincipalID,
-			Arguments:      prompt.Arguments,
-			Network:        prompt.Network,
-			Timeout:        prompt.Timeout,
-			MaxOutputBytes: prompt.MaxOutputBytes,
-			PolicyVersion:  prompt.PolicyVersion,
-			ReasonCode:     prompt.ReasonCode,
-			ExpiresAt:      prompt.ExpiresAt,
-		})
-	}
-}
-
 func TestTerminalApprovalAcceptVerticalSlice(t *testing.T) {
 	bridge := terminal.NewApprovalBridge()
-	stack := newApprovalE2EStack(t, e2eDecider(bridge), "tool phase done")
+	stack := newApprovalE2EStack(t, terminal.ApprovalDecider(bridge), "tool phase done")
 	out, _, console := newApprovalE2EConsole(t, stack, bridge, "run it\ny\n")
 	if err := console.Run(context.Background()); err != nil {
 		t.Fatalf("console run: %v", err)
@@ -267,7 +217,7 @@ func TestTerminalApprovalAcceptVerticalSlice(t *testing.T) {
 
 func TestTerminalApprovalRejectVerticalSlice(t *testing.T) {
 	bridge := terminal.NewApprovalBridge()
-	stack := newApprovalE2EStack(t, e2eDecider(bridge), "rejected then done")
+	stack := newApprovalE2EStack(t, terminal.ApprovalDecider(bridge), "rejected then done")
 	out, _, console := newApprovalE2EConsole(t, stack, bridge, "run it\nn\n")
 	if err := console.Run(context.Background()); err != nil {
 		t.Fatalf("console run: %v", err)
@@ -286,7 +236,7 @@ func TestTerminalApprovalRejectVerticalSlice(t *testing.T) {
 
 func TestTerminalApprovalDefaultRejectVerticalSlice(t *testing.T) {
 	bridge := terminal.NewApprovalBridge()
-	stack := newApprovalE2EStack(t, e2eDecider(bridge), "default denied")
+	stack := newApprovalE2EStack(t, terminal.ApprovalDecider(bridge), "default denied")
 	out, _, console := newApprovalE2EConsole(t, stack, bridge, "run it\n\n")
 	if err := console.Run(context.Background()); err != nil {
 		t.Fatalf("console run: %v", err)
