@@ -180,7 +180,7 @@ func Catalog() operation.Catalog {
 			},
 			{
 				ID: operationFolderSync, Summary: "Sync registered folders into a collection", Exposure: operation.ExposureAgent,
-				Risk: operation.RiskChange, Commit: operation.CommitExternalIdempotent,
+				Risk: operation.RiskChange, Commit: operation.CommitExternalIdempotent, ReachesNetwork: true,
 				Needs: needs,
 				Params: []operation.Param{
 					collectionParam(),

@@ -3,9 +3,11 @@ package knowledge
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 )
 
@@ -192,25 +194,37 @@ func (o *Operations) folderList(ctx context.Context, call *operation.Call) (oper
 	return operation.JSONResult(map[string]any{"rows": rows})
 }
 
+var refusalsBeforeFolderSync = []ErrorCode{
+	ErrorCodeCollectionInvalid, ErrorCodeFolderNotFound, ErrorCodeInvalidArgument,
+}
+
+func refusedBeforeFolderSync(err error) error {
+	code, coded := fault.CodeOf[ErrorCode](err)
+	if coded && slices.Contains(refusalsBeforeFolderSync, code) {
+		return operation.NotPerformed(code, operation.RenderedOnce[ErrorCode](err))
+	}
+	return moduleFailure(err)
+}
+
 func (o *Operations) folderSync(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	var in folderSyncInput
 	if err := o.decodeReady(call, &in); err != nil {
-		return operation.Result{}, err
+		return operation.Result{}, refusedBeforeFolderSync(err)
 	}
 	var folders []FolderRecord
 	if in.FolderID != "" {
 		folder, err := o.service.Folder(ctx, in.Collection, in.FolderID)
 		if err != nil {
-			return operation.Result{}, moduleFailure(err)
+			return operation.Result{}, refusedBeforeFolderSync(err)
 		}
 		folders = []FolderRecord{folder}
 	} else {
 		listed, err := o.service.ListFolders(ctx, in.Collection)
 		if err != nil {
-			return operation.Result{}, moduleFailure(err)
+			return operation.Result{}, refusedBeforeFolderSync(err)
 		}
 		if len(listed) == 0 {
-			return operation.Result{}, moduleFailure(Errorf(ErrorCodeFolderNotFound, "collection has no registered folders"))
+			return operation.Result{}, refusedBeforeFolderSync(Errorf(ErrorCodeFolderNotFound, "collection has no registered folders"))
 		}
 		folders = listed
 	}

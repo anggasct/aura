@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/knowledge/knowledgetest"
 	"github.com/anggasct/aura/internal/platform/command"
+	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
@@ -731,6 +732,9 @@ func TestFolderSyncAccessibleFromChatAndAgentWithoutLeakingHostPaths(t *testing.
 		if len(prompts) != 1 {
 			t.Fatalf("tainted agent sync prompts = %d, want 1", len(prompts))
 		}
+		if !prompts[0].Network {
+			t.Error("tainted agent sync approval card must declare network use")
+		}
 		assertNoPathLeak(t, "agent approval card", prompts[0].Arguments)
 		outText := outcome.Output
 		if !strings.Contains(outText, `"added":1`) || !strings.Contains(outText, `"replaced":1`) {
@@ -789,6 +793,38 @@ func TestFolderSyncAccessibleFromChatAndAgentWithoutLeakingHostPaths(t *testing.
 			t.Fatalf("empty collection sync = %v, want %s", err, knowledge.ErrorCodeFolderNotFound)
 		} else {
 			assertNoPathLeak(t, "empty collection error", err.Error())
+		}
+
+		for _, tc := range []struct {
+			name  string
+			key   string
+			input string
+			code  knowledge.ErrorCode
+		}{
+			{name: "missing collection", key: "agent-folder-sync-empty-col", input: `{"collection":"emptycol"}`, code: knowledge.ErrorCodeFolderNotFound},
+			{name: "missing folder", key: "agent-folder-sync-missing-folder", input: `{"collection":"notes","folder_id":"kbf_nonexistent"}`, code: knowledge.ErrorCodeFolderNotFound},
+			{name: "invalid collection", key: "agent-folder-sync-invalid-col", input: `{"collection":"BAD COLLECTION"}`, code: knowledge.ErrorCodeCollectionInvalid},
+		} {
+			refused := rig.Execute(ctx, operationtest.RequestFor("aura_kb_folder_sync", json.RawMessage(tc.input), tc.key))
+			if refused.Class != toolbroker.ResultExecutionFailed || refused.Err == nil || !strings.Contains(refused.Err.Error(), string(tc.code)) {
+				t.Fatalf("agent %s = %+v, want %s failure", tc.name, refused, tc.code)
+			}
+			assertNoPathLeak(t, "agent "+tc.name+" error", refused.Err.Error())
+		}
+
+		failedIntents, err := rig.Executor.Journal().ListByState(ctx, effect.StateFailed, 0)
+		if err != nil {
+			t.Fatalf("ListByState(failed): %v", err)
+		}
+		if len(failedIntents) != 3 {
+			t.Fatalf("failed intents = %d, want 3: %+v", len(failedIntents), failedIntents)
+		}
+		unknownIntents, err := rig.Executor.Journal().ListByState(ctx, effect.StateUnknown, 0)
+		if err != nil {
+			t.Fatalf("ListByState(unknown): %v", err)
+		}
+		if len(unknownIntents) != 0 {
+			t.Fatalf("unknown intents = %d, want 0: %+v", len(unknownIntents), unknownIntents)
 		}
 
 		assertNoPathLeak(t, "logs", logs.all())

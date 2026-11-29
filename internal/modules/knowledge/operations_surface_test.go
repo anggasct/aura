@@ -271,7 +271,7 @@ func TestTheAddCardForAnAddressNeedsNoAttachmentDetail(t *testing.T) {
 
 func TestOnlyTheOperationsThatReachTheNetworkSayTheirCardUsesIt(t *testing.T) {
 	rig := newOpsRig(t)
-	want := map[string]bool{"aura_kb_add": true, "aura_kb_refresh": true, "aura_kb_embed": true}
+	want := map[string]bool{"aura_kb_add": true, "aura_kb_refresh": true, "aura_kb_embed": true, "aura_kb_folder_sync": true}
 	seen := 0
 	for _, definition := range rig.Broker.Definitions() {
 		if !strings.HasPrefix(definition.Name, "aura_kb_") {
