@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -359,6 +360,51 @@ func (s *SQLiteStore) ListCollections(ctx context.Context) ([]CollectionSummary,
 		return nil, sqlite.Classify(fmt.Errorf("list knowledge collections: %w", err))
 	}
 	return out, nil
+}
+
+func (s *SQLiteStore) PopulatedCollections(ctx context.Context) (map[string]struct{}, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `SELECT DISTINCT collection FROM kb_source`)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list populated knowledge collections: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	known := map[string]struct{}{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan populated knowledge collection: %w", err))
+		}
+		known[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list populated knowledge collections: %w", err))
+	}
+	return known, nil
+}
+
+func (s *SQLiteStore) CountCollectionChunksBounded(ctx context.Context, collection string, limit int) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if limit < 0 || limit == math.MaxInt {
+		return 0, fault.New(ErrorCodeInvalidArgument, "chunk limit must be non-negative")
+	}
+	var count int
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT count(*) FROM (
+			SELECT 1
+			FROM kb_source s
+			JOIN kb_chunk k ON k.source_id = s.id
+			WHERE s.collection = ?
+			LIMIT ?
+		)`, collection, limit+1).Scan(&count)
+	if err != nil {
+		return 0, sqlite.Classify(fmt.Errorf("count knowledge collection chunks: %w", err))
+	}
+	return count, nil
 }
 
 func (s *SQLiteStore) GetCollection(ctx context.Context, collection string) (CollectionSummary, bool, error) {
