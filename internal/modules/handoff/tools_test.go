@@ -41,7 +41,7 @@ func TestHandoffToolMatchesBuiltinCatalog(t *testing.T) {
 	if got.Name != ToolName || got.Version != tools.Version || got.Validator == nil {
 		t.Fatalf("ToolDefinition() = %+v", got)
 	}
-	if !got.OptIn || !got.Orchestration || !got.ExternalSink || got.Effectful || got.RequiresApproval {
+	if !got.OptIn || !got.Orchestration || !got.StateChanging || got.ExternalSink || got.Effectful || got.RequiresApproval {
 		t.Fatalf("ToolDefinition() flags = %+v", got)
 	}
 

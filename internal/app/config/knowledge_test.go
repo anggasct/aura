@@ -125,6 +125,8 @@ func TestLoad_PersonaKnowledgeAllowsSinksWhereTheClassHasNoKnowledge(t *testing.
 		"public knowledge, sink for trusted only":     "      knowledge: [faq]\n      public_knowledge: [faq]\n      public_tools: [kb_search]\n      principal_tools: [web_fetch]\n",
 		"no knowledge at all":                         "      public_tools: [web_fetch]\n      principal_tools: [web_fetch]\n",
 		"read tier tools beside class knowledge":      "      knowledge: [faq]\n      public_knowledge: [faq]\n      public_tools: [read_file, list_dir, kb_search]\n",
+		"public knowledge beside handoff_to_owner":    "      knowledge: [faq]\n      public_knowledge: [faq]\n      public_tools: [kb_search, handoff_to_owner]\n",
+		"principal knowledge beside handoff_to_owner": "      knowledge: [faq]\n      principal_knowledge: [faq]\n      principal_tools: [kb_search, handoff_to_owner]\n",
 		"owner tools keep sinks with owner knowledge": "      knowledge: [faq]\n      tools: [web_fetch, kb_search]\n",
 	} {
 		t.Run(name, func(t *testing.T) {

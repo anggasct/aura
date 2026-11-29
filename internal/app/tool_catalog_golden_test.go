@@ -71,6 +71,7 @@ type catalogDefinition struct {
 	OptIn                bool            `json:"opt_in"`
 	OwnerOptIn           bool            `json:"owner_opt_in"`
 	ExternalSink         bool            `json:"external_sink"`
+	StateChanging        bool            `json:"state_changing,omitempty"`
 	NoStandingGrant      bool            `json:"no_standing_grant"`
 	ExactDisplay         bool            `json:"exact_display"`
 	Orchestration        bool            `json:"orchestration"`
@@ -263,6 +264,7 @@ func TestToolCatalogGolden(t *testing.T) {
 			OptIn:                definition.OptIn,
 			OwnerOptIn:           definition.OwnerOptIn,
 			ExternalSink:         definition.ExternalSink,
+			StateChanging:        definition.StateChanging,
 			NoStandingGrant:      definition.NoStandingGrant,
 			ExactDisplay:         definition.ExactDisplay,
 			Orchestration:        definition.Orchestration,

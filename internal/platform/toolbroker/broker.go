@@ -586,7 +586,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			limit:  b.outputLimit(decision.Constraints),
 		})
 	}
-	tainted := canonical.Tainted && definition.IsExternalSink() && !relief.relieved
+	tainted := canonical.Tainted && definition.RequiresTaintedApproval() && !relief.relieved
 	if (guarded || tainted || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
 		decision.Outcome = approval.OutcomeRequireApproval
 		policyOutcome = decision.Outcome

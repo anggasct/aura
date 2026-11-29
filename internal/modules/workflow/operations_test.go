@@ -500,6 +500,28 @@ func TestWorkflowOperationsKeepCallerSemantics(t *testing.T) {
 		t.Fatalf("tainted cancel = %+v, want untrusted_input_no_approver", taintedCancel)
 	}
 
+	ownerRun := execTool(principal.ClassOwner, operationtest.OwnerID, "main", workflow.StartToolName, `{"id":"refund","objective":"Order 9"}`, false)
+	if ownerRun.Class != toolbroker.ResultOK {
+		t.Fatalf("owner start = %+v, want ok", ownerRun)
+	}
+	var ownerRunState workflow.RunState
+	if err := json.Unmarshal([]byte(ownerRun.Output), &ownerRunState); err != nil || ownerRunState.RunID == "" {
+		t.Fatalf("decode owner start = %s, %v", ownerRun.Output, err)
+	}
+	promptsBefore := len(f.rig.Prompts())
+	taintedOwnerCancel := execTool(principal.ClassOwner, operationtest.OwnerID, "main", workflow.CancelToolName, `{"run_id":"`+ownerRunState.RunID+`"}`, true)
+	if taintedOwnerCancel.Class != toolbroker.ResultOK || !strings.Contains(taintedOwnerCancel.Output, `"status":"cancelled"`) {
+		t.Fatalf("approved tainted owner cancel = %+v, want ok cancelled", taintedOwnerCancel)
+	}
+	promptsAfter := f.rig.Prompts()
+	if len(promptsAfter) != promptsBefore+1 || promptsAfter[len(promptsAfter)-1].ReasonCode != approval.ReasonUntrustedInput {
+		t.Fatalf("prompts = %+v, want one untrusted_input prompt", promptsAfter[promptsBefore:])
+	}
+	storedOwnerRun, err := f.store.Run(t.Context(), ownerRunState.RunID)
+	if err != nil || storedOwnerRun.Status != workflow.RunCancelled {
+		t.Fatalf("stored owner run after approved tainted cancel = %+v, %v, want cancelled", storedOwnerRun, err)
+	}
+
 	queuedStart := execTool(principal.ClassPublic, "discord:guest", "lobby", workflow.StartToolName, `{"id":"book_visit","objective":"Sunday"}`, false)
 	if queuedStart.Class != toolbroker.ResultOK {
 		t.Fatalf("public queued start = %+v, want ok", queuedStart)
