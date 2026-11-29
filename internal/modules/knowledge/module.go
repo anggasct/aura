@@ -87,6 +87,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		return nil, err
 	}
 	pool.SetMaxOpenConns(readPoolConns)
+	pool.SetMaxIdleConns(readPoolConns)
 	mod.pool = pool
 
 	var retrieverOpts []RetrieverOption

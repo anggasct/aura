@@ -85,18 +85,11 @@ func (r *knowledgeTurnRig) queriesSent() int { return r.provider.inputCount() }
 
 func (r *knowledgeTurnRig) lastMode(t *testing.T) string {
 	t.Helper()
-	payloads := r.retrieved(t)
-	if len(payloads) == 0 {
-		t.Fatal("no kb.retrieved.v1 event")
+	ev := r.lastRetrieved(t)
+	if ev.Outcome == "timeout" || ev.Outcome == "error" {
+		t.Fatalf("kb.retrieved.v1 outcome = %q (mode %q, duration %dms), want completed retrieval", ev.Outcome, ev.Mode, ev.DurationMS)
 	}
-	var payload struct {
-		Mode    string `json:"mode"`
-		Outcome string `json:"outcome"`
-	}
-	if err := json.Unmarshal([]byte(payloads[len(payloads)-1]), &payload); err != nil {
-		t.Fatalf("decode event: %v", err)
-	}
-	return payload.Mode
+	return ev.Mode
 }
 
 func (r *knowledgeTurnRig) toolSearch(t *testing.T, scope []string, query string, class principal.Class) (mode string, results int) {
@@ -145,6 +138,7 @@ func newEmbeddedRig(t *testing.T, extraEmbedding string) *knowledgeTurnRig {
 func TestKnowledgeTurnFindsAChunkByMeaningOnceCoverageIsComplete(t *testing.T) {
 	rig := newVectorTurnRig(t, "")
 	rig.add(t, "support", "policy.md", returnsAndShippingDocument)
+	rig.warmLexical(t, "support")
 
 	rig.provider.reset()
 	rig.turn(t, "lobby", principal.ClassOwner, meaningQuery)
@@ -434,6 +428,7 @@ func TestKnowledgeOverLimitCollectionStaysLexicalAndSendsNothing(t *testing.T) {
 func TestKnowledgeUnresolvedEmbeddingCredentialKeepsLexicalRetrievalWorking(t *testing.T) {
 	rig := newVectorTurnRig(t, "    credential_ref: env://KB_VECTOR_UNSET_KEY\n")
 	rig.add(t, "support", "policy.md", "# Refunds\nRefunds are issued within thirty days.\n")
+	rig.warmLexical(t, "support")
 	if rig.vectors != nil {
 		t.Fatal("vector retrieval started without a resolvable credential")
 	}
