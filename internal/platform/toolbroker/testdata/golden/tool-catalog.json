@@ -602,6 +602,60 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_effects_list@v1",
+      "name": "aura_effects_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List safe metadata for effect intents\n\nLists durable effect intents filtered by state, showing safe metadata without request or receipt payloads.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/effects.list/v1",
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "prepared",
+              "started",
+              "succeeded",
+              "unknown",
+              "failed"
+            ],
+            "description": "state to list",
+            "default": "unknown"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "maximum intents to list",
+            "default": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "state",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "effects.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_handoff_list@v1",
       "name": "aura_handoff_list",
       "version": "v1",
@@ -2415,6 +2469,454 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_workflow_proposal_show@v1",
+      "name": "aura_workflow_proposal_show",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show a workflow proposal and its plan\n\nShows one agent-proposed workflow with its status, digest, taint flag, and rendered plan.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/workflow.proposal.show/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "proposal id"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "id"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "workflow.proposal.show",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_workflow_proposals@v1",
+      "name": "aura_workflow_proposals",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List agent-proposed workflows\n\nLists agent-proposed workflows with their status, proposing persona, creation time, and goal.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/workflow.proposals/v1",
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "approved",
+              "rejected",
+              "expired"
+            ],
+            "description": "filter by proposal status"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "status"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "workflow.proposals",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_workflow_propose@v1",
+      "name": "aura_workflow_propose",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Propose a workflow for the owner to approve\n\nPropose a workflow for the owner to approve; nothing runs until they do. Send spec with goal and steps (each with id, executor, optional depends_on, condition, retry). Executors: tool runs a registered tool; agent runs one read-only turn of agent_id over dependency outputs; approval waits for the owner; wait pauses for an event; workflow runs another workflow. Agent step tools (read_file, list_dir, web_search, web_fetch) may not mix workspace and web tools. Web steps may not depend on private steps, and effectful tool steps need a preceding approval step. Example: {\"spec\":{\"goal\":\"Summarize the latest Go release news\",\"steps\":[{\"id\":\"search\",\"executor\":{\"kind\":\"tool\",\"tool\":\"web_search\",\"args\":{\"query\":\"Go release news\"}}},{\"id\":\"summary\",\"depends_on\":[\"search\"],\"executor\":{\"kind\":\"agent\",\"agent_id\":\"main\",\"prompt\":\"Summarize the search results in five bullet points.\"}}]}}",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/workflow.propose/v1",
+        "type": "object",
+        "properties": {
+          "spec": {
+            "type": "object",
+            "properties": {
+              "goal": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "run_as": {
+                "type": "string",
+                "minLength": 1
+              },
+              "steps": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+                    },
+                    "executor": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "const": "tool"
+                            },
+                            "tool": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "args": {
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "tool"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "const": "agent"
+                            },
+                            "agent_id": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "prompt": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2000
+                            },
+                            "tools": {
+                              "type": "array",
+                              "items": {
+                                "enum": [
+                                  "read_file",
+                                  "list_dir",
+                                  "web_search",
+                                  "web_fetch"
+                                ]
+                              }
+                            },
+                            "output": {
+                              "enum": [
+                                "text",
+                                "json"
+                              ]
+                            },
+                            "max_tokens": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 200000
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "agent_id",
+                            "prompt"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "const": "approval"
+                            }
+                          },
+                          "required": [
+                            "kind"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "const": "wait"
+                            },
+                            "event": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "source": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "external_ref": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "event"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "const": "workflow"
+                            },
+                            "workflow": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "workflow"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "depends_on": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "condition": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256,
+                      "description": "steps.\u003cid\u003e.status or steps.\u003cid\u003e.output.\u003ckey\u003e compared with == or != to a literal, joined by \u0026\u0026"
+                    },
+                    "retry": {
+                      "type": "object",
+                      "properties": {
+                        "attempts": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 5
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "executor"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "goal",
+              "steps"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "spec"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "spec"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "workflow.propose",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_workflow_runs@v1",
+      "name": "aura_workflow_runs",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List workflow runs\n\nLists workflow runs with their status, definition version, and goal.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/workflow.runs/v1",
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "suspended",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ],
+            "description": "filter by run status"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "status"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "workflow.runs",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_workflow_save_routine@v1",
+      "name": "aura_workflow_save_routine",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Save a succeeded generated workflow run as a named routine\n\nSave the workflow of a succeeded run as a named routine the owner can start again.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/workflow.save-routine/v1",
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "succeeded workflow run id"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "routine name"
+          }
+        },
+        "required": [
+          "run_id",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "run_id",
+        "name"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "workflow.save-routine",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_workflow_validate@v1",
+      "name": "aura_workflow_validate",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Validate a workflow definition file\n\nValidates a workflow definition YAML file inside the workspace against configured tools, personas, and sibling workflow definitions.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/workflow.validate/v1",
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "workflow definition YAML file path inside the workspace"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "file"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "workflow.validate",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "code_execute@v1",
       "name": "code_execute",
       "version": "v1",
@@ -2960,270 +3462,6 @@
       "untrusted_output": false
     },
     {
-      "key": "workflow_propose@v1",
-      "name": "workflow_propose",
-      "version": "v1",
-      "server": "",
-      "plugin": false,
-      "description": "Propose a workflow for the owner to approve; nothing runs until they do. Send spec with goal and steps. Each step has an id, an executor, and optional depends_on, condition and retry. Executor kinds: tool runs a registered tool with args matching that tool's schema; agent runs one read-only turn of persona agent_id over its dependencies' outputs; approval waits for the owner; wait pauses for an event; workflow runs another workflow. An agent step's tools come from read_file, list_dir, web_search, web_fetch, and may not mix workspace tools (read_file, list_dir) with web tools. A step with web tools may not depend on a private step: any tool step other than web_search and web_fetch, an agent step with workspace tools, or an agent step downstream of one. A tool step that changes things needs an approval step among its predecessors. Example: {\"spec\":{\"goal\":\"Summarize the latest Go release news\",\"steps\":[{\"id\":\"search\",\"executor\":{\"kind\":\"tool\",\"tool\":\"web_search\",\"args\":{\"query\":\"Go release news\"}}},{\"id\":\"summary\",\"depends_on\":[\"search\"],\"executor\":{\"kind\":\"agent\",\"agent_id\":\"main\",\"prompt\":\"Summarize the search results in five bullet points.\"}}]}}",
-      "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$id": "aura://tools/workflow_propose/v1",
-        "type": "object",
-        "properties": {
-          "spec": {
-            "type": "object",
-            "properties": {
-              "goal": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
-              },
-              "run_as": {
-                "type": "string",
-                "minLength": 1
-              },
-              "steps": {
-                "type": "array",
-                "minItems": 1,
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string",
-                      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
-                    },
-                    "executor": {
-                      "oneOf": [
-                        {
-                          "type": "object",
-                          "properties": {
-                            "kind": {
-                              "const": "tool"
-                            },
-                            "tool": {
-                              "type": "string",
-                              "minLength": 1
-                            },
-                            "args": {
-                              "type": "object"
-                            }
-                          },
-                          "required": [
-                            "kind",
-                            "tool"
-                          ],
-                          "additionalProperties": false
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "kind": {
-                              "const": "agent"
-                            },
-                            "agent_id": {
-                              "type": "string",
-                              "minLength": 1
-                            },
-                            "prompt": {
-                              "type": "string",
-                              "minLength": 1,
-                              "maxLength": 2000
-                            },
-                            "tools": {
-                              "type": "array",
-                              "items": {
-                                "enum": [
-                                  "read_file",
-                                  "list_dir",
-                                  "web_search",
-                                  "web_fetch"
-                                ]
-                              }
-                            },
-                            "output": {
-                              "enum": [
-                                "text",
-                                "json"
-                              ]
-                            },
-                            "max_tokens": {
-                              "type": "integer",
-                              "minimum": 1,
-                              "maximum": 200000
-                            }
-                          },
-                          "required": [
-                            "kind",
-                            "agent_id",
-                            "prompt"
-                          ],
-                          "additionalProperties": false
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "kind": {
-                              "const": "approval"
-                            }
-                          },
-                          "required": [
-                            "kind"
-                          ],
-                          "additionalProperties": false
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "kind": {
-                              "const": "wait"
-                            },
-                            "event": {
-                              "type": "string",
-                              "minLength": 1,
-                              "maxLength": 128
-                            },
-                            "source": {
-                              "type": "string",
-                              "minLength": 1
-                            },
-                            "external_ref": {
-                              "type": "string",
-                              "minLength": 1
-                            }
-                          },
-                          "required": [
-                            "kind",
-                            "event"
-                          ],
-                          "additionalProperties": false
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "kind": {
-                              "const": "workflow"
-                            },
-                            "workflow": {
-                              "type": "string",
-                              "minLength": 1
-                            }
-                          },
-                          "required": [
-                            "kind",
-                            "workflow"
-                          ],
-                          "additionalProperties": false
-                        }
-                      ]
-                    },
-                    "depends_on": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "condition": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 256,
-                      "description": "steps.\u003cid\u003e.status or steps.\u003cid\u003e.output.\u003ckey\u003e compared with == or != to a literal, joined by \u0026\u0026"
-                    },
-                    "retry": {
-                      "type": "object",
-                      "properties": {
-                        "attempts": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 5
-                        }
-                      },
-                      "additionalProperties": false
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "executor"
-                  ],
-                  "additionalProperties": false
-                }
-              }
-            },
-            "required": [
-              "goal",
-              "steps"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "spec"
-        ],
-        "additionalProperties": false
-      },
-      "required_capabilities": null,
-      "requires_approval": false,
-      "effectful": false,
-      "opt_in": true,
-      "owner_opt_in": true,
-      "external_sink": true,
-      "no_standing_grant": false,
-      "exact_display": false,
-      "orchestration": true,
-      "display": null,
-      "has_validator": false,
-      "risk": "",
-      "operation": "",
-      "fresh_approval": false,
-      "owner_notice": false,
-      "untrusted_output": false
-    },
-    {
-      "key": "workflow_save_routine@v1",
-      "name": "workflow_save_routine",
-      "version": "v1",
-      "server": "",
-      "plugin": false,
-      "description": "Save the workflow of a succeeded run as a named routine the owner can start again.",
-      "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$id": "aura://tools/workflow_save_routine/v1",
-        "type": "object",
-        "properties": {
-          "run_id": {
-            "type": "string",
-            "minLength": 1
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          }
-        },
-        "required": [
-          "run_id",
-          "name"
-        ],
-        "additionalProperties": false
-      },
-      "required_capabilities": null,
-      "requires_approval": false,
-      "effectful": false,
-      "opt_in": true,
-      "owner_opt_in": true,
-      "external_sink": false,
-      "no_standing_grant": false,
-      "exact_display": false,
-      "orchestration": true,
-      "display": null,
-      "has_validator": false,
-      "risk": "",
-      "operation": "",
-      "fresh_approval": false,
-      "owner_notice": false,
-      "untrusted_output": false
-    },
-    {
       "key": "workflow_start@v1",
       "name": "workflow_start",
       "version": "v1",
@@ -3303,7 +3541,7 @@
       "operation": "",
       "fresh_approval": false,
       "owner_notice": false,
-      "untrusted_output": false
+      "untrusted_output": true
     },
     {
       "key": "write_file@v1",
@@ -3532,6 +3770,22 @@
     },
     {
       "tool_name": "aura_cron_runs",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_effects_list",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,
@@ -4187,6 +4441,102 @@
       }
     },
     {
+      "tool_name": "aura_workflow_proposal_show",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_workflow_proposals",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_workflow_propose",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_workflow_runs",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_workflow_save_routine",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_workflow_validate",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "code_execute",
       "tool_version": "v1",
       "requires_approval": true,
@@ -4376,38 +4726,6 @@
     },
     {
       "tool_name": "workflow_list",
-      "tool_version": "v1",
-      "requires_approval": false,
-      "required_capabilities": null,
-      "allowed_trust": [
-        "owner_input",
-        "trusted_configuration",
-        "derived_untrusted"
-      ],
-      "constraints": {
-        "allow_network": false,
-        "max_output_bytes": 65536,
-        "timeout": 30000000000
-      }
-    },
-    {
-      "tool_name": "workflow_propose",
-      "tool_version": "v1",
-      "requires_approval": false,
-      "required_capabilities": null,
-      "allowed_trust": [
-        "owner_input",
-        "trusted_configuration",
-        "derived_untrusted"
-      ],
-      "constraints": {
-        "allow_network": false,
-        "max_output_bytes": 65536,
-        "timeout": 30000000000
-      }
-    },
-    {
-      "tool_name": "workflow_save_routine",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

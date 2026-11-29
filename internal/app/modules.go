@@ -657,6 +657,7 @@ func (b *build) buildWorkflows(ctx context.Context, host bool) error {
 		Durable:        runtime,
 		Config:         cfg.Workflows,
 		ValidationDeps: deps,
+		Secrets:        slices.Concat(configuredToolSecrets(cfg.Tools), githubCredentialSecrets(cfg)),
 		Logger:         b.logger,
 	}
 	if host && b.broker != nil {

@@ -124,7 +124,7 @@ func offered(executor *runtimeadk.BrokerExecutor) []string {
 	return names
 }
 
-var ungatedTools = []string{"email_send", "handoff_to_owner", "kb_read", "kb_search", "workflow_cancel", "workflow_list", "workflow_propose", "workflow_save_routine", "workflow_start", "workflow_status"}
+var ungatedTools = []string{"email_send", "handoff_to_owner", "kb_read", "kb_search", "workflow_cancel", "workflow_list", "workflow_start", "workflow_status"}
 
 func TestExecutorOffersOnlyToolsWhoseCapabilityIsActive(t *testing.T) {
 	cases := []struct {
@@ -301,10 +301,10 @@ func TestBuiltinToolExecutorComposesBrokerAdapters(t *testing.T) {
 	}
 	registerFullCatalogProviders(t, executor.Broker())
 	definitions := executor.Definitions()
-	if len(definitions) != 17 {
-		t.Fatalf("builtin definitions = %d, want 17", len(definitions))
+	if len(definitions) != 15 {
+		t.Fatalf("builtin definitions = %d, want 15", len(definitions))
 	}
-	wantDefinitions := []string{"code_execute@v1", "email_send@v1", "exec@v1", "handoff_to_owner@v1", "kb_read@v1", "kb_search@v1", "list_dir@v1", "read_file@v1", "web_fetch@v1", "web_search@v1", "workflow_cancel@v1", "workflow_list@v1", "workflow_propose@v1", "workflow_save_routine@v1", "workflow_start@v1", "workflow_status@v1", "write_file@v1"}
+	wantDefinitions := []string{"code_execute@v1", "email_send@v1", "exec@v1", "handoff_to_owner@v1", "kb_read@v1", "kb_search@v1", "list_dir@v1", "read_file@v1", "web_fetch@v1", "web_search@v1", "workflow_cancel@v1", "workflow_list@v1", "workflow_start@v1", "workflow_status@v1", "write_file@v1"}
 	for i, definition := range definitions {
 		if key := definition.Name + "@" + definition.Version; key != wantDefinitions[i] {
 			t.Errorf("definition[%d] = %q, want %q", i, key, wantDefinitions[i])

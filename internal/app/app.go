@@ -44,6 +44,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
+	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/logging"
@@ -1746,8 +1747,15 @@ func (b *build) buildOperations() error {
 	if err != nil {
 		return err
 	}
+	effectOperations, err := effectops.NewOperations(&effectops.OperationDeps{
+		Journal: b.broker.Effects().Journal(),
+		Clock:   b.clock,
+	})
+	if err != nil {
+		return err
+	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(b.db))
-	bindings := slices.Concat(b.bindings, workspaceOperations.Bindings())
+	bindings := slices.Concat(b.bindings, effectOperations.Bindings(), workspaceOperations.Bindings())
 	if b.server.mcp == nil {
 		mcpRegistry, err := mcp.NewSQLiteTrustRegistry(b.db)
 		if err != nil {

@@ -42,15 +42,15 @@ func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
 }
 
 func TestStaticCatalogIgnoresTheCapabilitySet(t *testing.T) {
-	if got, want := len(definitionNames()), 17; got != want {
+	if got, want := len(definitionNames()), 15; got != want {
 		t.Fatalf("definitionNames() = %d names, want %d", got, want)
 	}
-	if got, want := len(catalogDefinitions()), 17; got != want {
+	if got, want := len(catalogDefinitions()), 15; got != want {
 		t.Fatalf("catalogDefinitions() = %d entries, want %d", got, want)
 	}
 }
 
-func TestOnlyTheSixWorkflowDefinitionsAreOwnerOptIn(t *testing.T) {
+func TestOnlyTheFourWorkflowDefinitionsAreOwnerOptIn(t *testing.T) {
 	workflowNames := []string{}
 	for _, definition := range workflow.ToolDefinitions() {
 		workflowNames = append(workflowNames, definition.Name)
@@ -58,8 +58,8 @@ func TestOnlyTheSixWorkflowDefinitionsAreOwnerOptIn(t *testing.T) {
 			t.Errorf("%s OwnerOptIn = false, want true", definition.Name)
 		}
 	}
-	if len(workflowNames) != 6 {
-		t.Fatalf("workflow definitions = %v, want 6", workflowNames)
+	if len(workflowNames) != 4 {
+		t.Fatalf("workflow definitions = %v, want 4", workflowNames)
 	}
 	for _, definition := range github.Definitions() {
 		if definition.OwnerOptIn {
@@ -92,8 +92,8 @@ func TestCatalogDefinitionsCarryTheOwnerOptInFlag(t *testing.T) {
 			ownerOptIn++
 		}
 	}
-	if ownerOptIn != 6 {
-		t.Fatalf("owner opt-in catalog definitions = %d, want 6", ownerOptIn)
+	if ownerOptIn != 4 {
+		t.Fatalf("owner opt-in catalog definitions = %d, want 4", ownerOptIn)
 	}
 }
 

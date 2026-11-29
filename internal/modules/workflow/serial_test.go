@@ -197,7 +197,7 @@ func TestDriveSerialResumeConverges(t *testing.T) {
 	runID := startSerialRun(t, interpreter, disk, spec, nil)
 
 	firstInv, _ := holdInvocation(t, fake, "holder-resume-1")
-	firstCtx, cancel := context.WithCancel(ctx)
+	firstCtx, cancel := context.WithCancelCause(ctx)
 	firstDone := make(chan error, 1)
 	go func() {
 		_, err := interpreter.DriveSerial(firstCtx, firstInv, runID)
@@ -207,16 +207,16 @@ func TestDriveSerialResumeConverges(t *testing.T) {
 	if got := len(tools.snapshotCalled()); got != 1 {
 		t.Fatalf("tool calls before cancel = %d, want 1", got)
 	}
-	cancel()
+	cancel(durable.ErrHostStopping)
 	select {
 	case err := <-firstDone:
 		if err == nil {
-			t.Fatal("cancelled drive returned nil error")
+			t.Fatal("preempted drive returned nil error")
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("cancelled drive never returned")
+		t.Fatal("preempted drive never returned")
 	}
-	waitForRunStatus(t, disk, runID, RunCancelled, 2*time.Second)
+	waitForRunStatus(t, disk, runID, RunSuspended, 2*time.Second)
 
 	secondInv, secondHolder := holdInvocation(t, fake, "holder-resume-2")
 	secondDone := make(chan struct{})

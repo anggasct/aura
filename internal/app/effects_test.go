@@ -75,7 +75,7 @@ func TestEffectsListApproveAndMark(t *testing.T) {
 	if err != nil {
 		t.Fatalf("approve: %v", err)
 	}
-	const tokenPrefix = "approval_token: "
+	const tokenPrefix = "token: "
 	lineStart := strings.Index(out, tokenPrefix)
 	if lineStart < 0 {
 		t.Fatalf("approval output missing token: %s", out)
@@ -85,7 +85,11 @@ func TestEffectsListApproveAndMark(t *testing.T) {
 		t.Fatal("approval token is empty")
 	}
 
-	out, err = execute(t, "effects", "mark", id, "--config", cfg, "--failed", "--reason", reason, "--approval-token", token)
+	tokenFile := filepath.Join(t.TempDir(), "token.txt")
+	if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatalf("write token file: %v", err)
+	}
+	out, err = execute(t, "effects", "mark", id, "--config", cfg, "--failed", "--reason", reason, "--approval-token-file", tokenFile)
 	if err != nil {
 		t.Fatalf("mark: %v", err)
 	}
@@ -100,11 +104,17 @@ func TestEffectsCommandRequiresExactApprovalInputs(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("version: 1\nstorage:\n  path: %s\n", dataRoot)), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
-	if _, err := execute(t, "effects", "approve", id, "--config", cfg, "--action", "retry"); err == nil || !strings.Contains(err.Error(), "requires --reason") {
+	if _, err := execute(t, "effects", "approve", id, "--config", cfg, "--action", "retry"); err == nil || !strings.Contains(err.Error(), "reason") {
 		t.Fatalf("approve without reason error = %v", err)
 	}
-	if _, err := execute(t, "effects", "mark", id, "--config", cfg, "--failed", "--reason", "owner decision"); err == nil || !strings.Contains(err.Error(), "requires --approval-token") {
+	if _, err := execute(t, "effects", "mark", id, "--config", cfg, "--failed", "--reason", "owner decision"); err == nil || !strings.Contains(err.Error(), "--approval-token-file") {
 		t.Fatalf("mark without token error = %v", err)
+	}
+}
+
+func TestEffectsReconcileStubIsGone(t *testing.T) {
+	if code := exitCodeOf(t, "effects", "reconcile", "eff-1"); code != 2 {
+		t.Fatalf("exitCodeOf(effects reconcile) = %d, want 2", code)
 	}
 }
 
@@ -139,7 +149,12 @@ func TestEffectsPruneUsesThirtyDayDefault(t *testing.T) {
 }
 
 func TestEffectsPruneRejectsInvalidCutoff(t *testing.T) {
-	if _, err := execute(t, "effects", "prune", "--before", "not-a-time"); err == nil || !strings.Contains(err.Error(), "RFC3339Nano") {
+	dataRoot := t.TempDir()
+	cfg, _ := seedUnknownEffect(t, dataRoot)
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("version: 1\nstorage:\n  path: %s\n", dataRoot)), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	if _, err := execute(t, "effects", "prune", "--config", cfg, "--before", "not-a-time"); err == nil || !strings.Contains(err.Error(), "RFC3339Nano") {
 		t.Fatalf("invalid cutoff error = %v", err)
 	}
 }

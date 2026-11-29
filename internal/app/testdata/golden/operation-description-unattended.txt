@@ -3,6 +3,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - broadcast: Inspect and send proactive owner notifications: notify, reconcile (owner), status
 - children: Inspect and manage durable child agent runs: cancel?, list, show
 - cron: Manage scheduled recurring jobs: add^, confirm (owner), delete?, list, pause?, resume?, run-now?, runs
+- effects: Inspect and resolve durable external effects: approve (host), list, mark (host), prune (owner), retry (host)
 - handoff: Inspect, reply to, and release handed-off sessions: list, release (owner), reply (owner)
 - kb: Manage knowledge collections: list, show, check, add?, refresh?, remove^, embed^, unembed^, trust (host), untrust (owner), folder add (host), folder list (host), folder sync?, folder remove (host)
 - mcp: Review configured MCP servers and their trust state: list, trust approve^, trust revoke?
@@ -10,6 +11,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - plugin: Install, review and approve plugins: approve^, disable?, install?, list, login (host), logout (owner), remove^, review
 - profile: Inspect and manage the learned owner profile: accept^, delete^, list, reject?, review, set^, show
 - skills: Inspect and review agent skills: accept^, create?, disable?, doctor, list, reject?, review, show, validate
+- workflow: Validate and run declarative workflows: approve (owner), cancel, definitions, inspect, proposal approve (owner), proposal reject (owner), proposal show, proposals, propose?, runs, save-routine?, signal (owner), start, validate
 - workspace: Inspect and clear workspace taint records: untaint (host)
 # Running on its own
 - memory: past conversations are recalled into your context when they match (memory group).

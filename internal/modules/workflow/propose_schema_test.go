@@ -7,22 +7,28 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/anggasct/aura/internal/platform/operation"
 )
 
 func proposeSpecNode(t *testing.T) map[string]any {
 	t.Helper()
-	definitions := ToolDefinitions()
-	for i := range definitions {
-		if definitions[i].Name != ProposeToolName {
+	catalog := Catalog()
+	for i := range catalog.Descriptors {
+		if catalog.Descriptors[i].ID != operationPropose {
 			continue
 		}
+		rawSchema, err := catalog.Descriptors[i].SchemaFor(operation.SurfaceAgent)
+		if err != nil {
+			t.Fatalf("SchemaFor(%s): %v", operationPropose, err)
+		}
 		var schema map[string]any
-		if err := json.Unmarshal(definitions[i].Schema, &schema); err != nil {
+		if err := json.Unmarshal(rawSchema, &schema); err != nil {
 			t.Fatalf("propose schema: %v", err)
 		}
 		return childNode(t, childNode(t, schema, "properties"), "spec")
 	}
-	t.Fatalf("%s is not defined", ProposeToolName)
+	t.Fatalf("%s is not in catalog", operationPropose)
 	return nil
 }
 

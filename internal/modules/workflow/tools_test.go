@@ -36,16 +36,6 @@ func (s *scriptedWorkflows) Start(_ context.Context, caller *Caller, id, objecti
 	return RunState{RunID: "run_1", WorkflowID: id, Status: "queued"}, s.err
 }
 
-func (s *scriptedWorkflows) Propose(_ context.Context, caller *Caller, spec json.RawMessage) (ProposalSummary, error) {
-	s.record(caller, "propose "+string(spec))
-	return ProposalSummary{ProposalID: "prop_1", Digest: "abc", Plan: "Plan: x", UntrustedInput: true, ApproveWith: "aura workflow proposal approve prop_1"}, s.err
-}
-
-func (s *scriptedWorkflows) SaveRoutine(_ context.Context, caller *Caller, runID, name string) (RoutineSummary, error) {
-	s.record(caller, "save "+runID+" "+name)
-	return RoutineSummary{ID: "routine_weekly", Version: 2}, s.err
-}
-
 func (s *scriptedWorkflows) Status(_ context.Context, caller *Caller, runID string) (RunState, error) {
 	s.record(caller, "status "+runID)
 	return RunState{RunID: runID, Status: "running", Steps: []StepState{{ID: "hold", Status: "running"}}}, s.err
@@ -109,8 +99,8 @@ func TestNewToolProviderRejectsNilController(t *testing.T) {
 func TestWorkflowToolsMatchBuiltinCatalog(t *testing.T) {
 	defs := ToolDefinitions()
 	rules := ToolRules()
-	if len(defs) != 6 || len(rules) != 6 {
-		t.Fatalf("definitions=%d rules=%d, want 6 each", len(defs), len(rules))
+	if len(defs) != 4 || len(rules) != 4 {
+		t.Fatalf("definitions=%d rules=%d, want 4 each", len(defs), len(rules))
 	}
 
 	payloadMatrix := map[string][]struct {
@@ -145,25 +135,15 @@ func TestWorkflowToolsMatchBuiltinCatalog(t *testing.T) {
 			{name: "empty run_id", raw: `{"run_id":""}`, ok: false},
 			{name: "unknown key", raw: `{"run_id":"r","force":true}`, ok: false},
 		},
-		ProposeToolName: {
-			{name: "valid", raw: `{"spec":{"goal":"g","steps":[{"id":"a"}]}}`, ok: true},
-			{name: "missing spec", raw: `{}`, ok: false},
-			{name: "empty spec", raw: `{"spec":{}}`, ok: false},
-			{name: "string spec", raw: `{"spec":"text"}`, ok: false},
-			{name: "unknown key", raw: `{"spec":{"goal":"g"},"run":true}`, ok: false},
-		},
-		SaveRoutineToolName: {
-			{name: "valid", raw: `{"run_id":"run_1","name":"weekly report"}`, ok: true},
-			{name: "missing name", raw: `{"run_id":"run_1"}`, ok: false},
-			{name: "missing run_id", raw: `{"name":"x"}`, ok: false},
-			{name: "unknown key", raw: `{"run_id":"r","name":"x","version":2}`, ok: false},
-		},
 	}
 
 	for i := range defs {
 		got := defs[i]
 		if got.Validator == nil {
 			t.Fatalf("%s Validator must not be nil", got.Key())
+		}
+		if got.Name == StatusToolName && !got.UntrustedOutput {
+			t.Fatalf("%s must set UntrustedOutput", got.Name)
 		}
 		wantRule := toolbroker.DefaultRule(&got)
 		if !reflect.DeepEqual(rules[i], wantRule) {
@@ -213,38 +193,6 @@ func TestWorkflowAdaptersPassTheCallerAndShapeResults(t *testing.T) {
 	}
 }
 
-func TestWorkflowProposeAdapterPassesTheSpecAndMapsRejections(t *testing.T) {
-	controller := &scriptedWorkflows{}
-	provider, err := NewToolProvider(controller)
-	if err != nil {
-		t.Fatalf("NewToolProvider: %v", err)
-	}
-	result, err := runWorkflowTool(t, provider, workflowToolRequest(principal.ClassOwner, ProposeToolName, `{"spec":{"goal":"g","steps":[]}}`))
-	if err != nil || string(result.Output) != `{"proposal_id":"prop_1","digest":"abc","plan":"Plan: x","untrusted_input":true,"approve_with":"aura workflow proposal approve prop_1"}` {
-		t.Fatalf("propose = %s, %v", result.Output, err)
-	}
-	if controller.calls[0] != `propose {"goal":"g","steps":[]}` {
-		t.Fatalf("calls = %v", controller.calls)
-	}
-	controller.err = codedError(ErrorCodeCapabilityExceeded, "step uses exec")
-	_, err = runWorkflowTool(t, provider, workflowToolRequest(principal.ClassOwner, ProposeToolName, `{"spec":{"goal":"g","steps":[]}}`))
-	if !fault.HasCode(err, toolbroker.ResultInvalidArgument) || !strings.Contains(err.Error(), "workflow_capability_exceeded: step uses exec") {
-		t.Fatalf("rejection surfaced as %v", err)
-	}
-}
-
-func TestWorkflowSaveRoutineAdapterPassesRunAndName(t *testing.T) {
-	controller := &scriptedWorkflows{}
-	provider, err := NewToolProvider(controller)
-	if err != nil {
-		t.Fatalf("NewToolProvider: %v", err)
-	}
-	result, err := runWorkflowTool(t, provider, workflowToolRequest(principal.ClassOwner, SaveRoutineToolName, `{"run_id":"run_9","name":"weekly report"}`))
-	if err != nil || string(result.Output) != `{"id":"routine_weekly","version":2}` || controller.calls[0] != "save run_9 weekly report" {
-		t.Fatalf("save routine = %s, %v, calls %v", result.Output, err, controller.calls)
-	}
-}
-
 func TestWorkflowAdaptersMapControllerErrors(t *testing.T) {
 	controller := &scriptedWorkflows{}
 	provider, err := NewToolProvider(controller)
@@ -286,14 +234,6 @@ func TestWorkflowDefinitionsAreReadTierOptInAndStrict(t *testing.T) {
 		},
 		StatusToolName: {`{"run_id":"run_1"}`: true, `{}`: false, `{"run_id":"r","id":"x"}`: false},
 		CancelToolName: {`{"run_id":"run_1"}`: true, `{"run_id":""}`: false},
-		SaveRoutineToolName: {
-			`{"run_id":"run_1","name":"weekly report"}`: true,
-			`{"run_id":"run_1"}`:                        false, `{"name":"x"}`: false, `{"run_id":"r","name":"x","version":2}`: false,
-		},
-		ProposeToolName: {
-			`{"spec":{"goal":"g","steps":[{"id":"a"}]}}`: true,
-			`{}`: false, `{"spec":{}}`: false, `{"spec":"text"}`: false, `{"spec":{"goal":"g"},"run":true}`: false,
-		},
 	} {
 		definition := byName[tool]
 		for raw, valid := range cases {

@@ -58,7 +58,7 @@ func TestCLIAndScheduledStartsRunAsTheOwnerDefaultPersona(t *testing.T) {
 		}
 		var runID string
 		for _, line := range strings.Split(out, "\n") {
-			if id, ok := strings.CutPrefix(line, "run: "); ok {
+			if id, ok := strings.CutPrefix(line, "run_id: "); ok {
 				runID = id
 			}
 		}
@@ -118,8 +118,8 @@ func TestProposalCardAndShowSayUntrustedInput(t *testing.T) {
 		wantTaint  string
 		wantNotice bool
 	}{
-		{name: "untainted proposal", tainted: false, wantTaint: "tainted: no", wantNotice: false},
-		{name: "tainted proposal", tainted: true, wantTaint: "tainted: yes", wantNotice: true},
+		{name: "untainted proposal", tainted: false, wantTaint: "tainted: false", wantNotice: false},
+		{name: "tainted proposal", tainted: true, wantTaint: "tainted: true", wantNotice: true},
 	}
 	for _, tc := range tests {
 		t.Run("card/"+tc.name, func(t *testing.T) {
@@ -178,7 +178,7 @@ func TestProposalCardAndShowSayUntrustedInput(t *testing.T) {
 			if strings.Contains(out, approval.UntrustedInputNotice) != tc.wantNotice {
 				t.Fatalf("show carries the notice = %v, want %v:\n%s", !tc.wantNotice, tc.wantNotice, out)
 			}
-			if tc.wantNotice && !strings.Contains(out, "\n"+approval.UntrustedInputNotice+"\n") {
+			if tc.wantNotice && !strings.Contains(out, "\nnotice: "+approval.UntrustedInputNotice+"\n") {
 				t.Fatalf("the notice is not on its own line:\n%s", out)
 			}
 		})

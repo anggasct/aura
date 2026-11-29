@@ -90,6 +90,7 @@ func executeWorkflowTool(t *testing.T, executor *runtimeadk.BrokerExecutor, tool
 		PrincipalClass: caller.PrincipalClass, AgentID: caller.AgentID, ToolName: tool, ToolVersion: "v1",
 		Arguments: json.RawMessage(arguments), Trust: string(approval.TrustOwnerInput),
 		Deadline: time.Now().Add(time.Minute), IdempotencyKey: "parts/" + tool,
+		Origin: turn.OriginTerminal, ContentTaintTracked: true,
 	})
 	if err != nil {
 		t.Fatalf("%s: %v", tool, err)
@@ -356,8 +357,8 @@ func TestServerOffersAProposalCardOnTheDefaultConfiguration(t *testing.T) {
 
 			var proposed workflow.ProposalSummary
 			spec := `{"spec":{"goal":"Read the note","steps":[{"id":"read","executor":{"kind":"tool","tool":"read_file","args":{"path":"first.txt"}},"timeout":60000000000}]}}`
-			if err := json.Unmarshal(executeWorkflowTool(t, b.builtin, "workflow_propose", owner, spec), &proposed); err != nil || proposed.ProposalID == "" {
-				t.Fatalf("workflow_propose = %+v, %v", proposed, err)
+			if err := json.Unmarshal(executeWorkflowTool(t, b.builtin, "aura_workflow_propose", owner, spec), &proposed); err != nil || proposed.ProposalID == "" {
+				t.Fatalf("aura_workflow_propose = %+v, %v", proposed, err)
 			}
 			if !strings.Contains(proposed.Plan, "read_file") {
 				t.Fatalf("the plan does not show the step's call:\n%s", proposed.Plan)

@@ -39,7 +39,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"children":    {"cancel", "list", "show"},
 		"config":      {"check", "schema"},
 		"cron":        {"add", "confirm", "delete", "list", "pause", "resume", "run-now", "runs"},
-		"effects":     {"approve", "list", "mark", "prune", "reconcile", "retry"},
+		"effects":     {"approve", "list", "mark", "prune", "retry"},
 		"grants":      {"list", "revoke"},
 		"handoff":     {"list", "release", "reply"},
 		"interpreter": {"install", "list", "remove"},
@@ -57,7 +57,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"storage":     {"backup", "gc", "reconcile", "restore", "upgrade", "verify"},
 		"sync":        {"doctor", "reconcile", "run", "status"},
 		"usage":       {"entries", "prices", "reconcile", "status"},
-		"workflow":    {"approve", "cancel", "definitions", "inspect", "proposal", "proposals", "runs", "signal", "start", "validate"},
+		"workflow":    {"approve", "cancel", "definitions", "inspect", "proposal", "proposals", "runs", "save-routine", "signal", "start", "validate"},
 		"workspace":   {"untaint"},
 	}
 

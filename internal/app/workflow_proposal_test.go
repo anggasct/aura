@@ -53,7 +53,7 @@ func proposalFixture(t *testing.T) *proposalHarness {
 	t.Helper()
 	base, runs, db := workflowToolFixture(t, "book_visit")
 	cfg := &appconfig.Config{Agents: &auraagent.Config{Definitions: []auraagent.Persona{{
-		ID: "ops", Description: "operator", Instructions: "You plan work.", Tools: []string{"read_file", "write_file", "web_search", "workflow_propose"},
+		ID: "ops", Description: "operator", Instructions: "You plan work.", Tools: []string{"read_file", "write_file", "web_search", "aura_workflow_propose"},
 	}}}}
 	registry, err := buildAgentRegistry(cfg)
 	if err != nil {
@@ -132,14 +132,12 @@ func TestProposeStoresAValidatedPlanForTheOwnerOnly(t *testing.T) {
 
 func proposeToolDefinition(t *testing.T) *tools.Definition {
 	t.Helper()
-	definitions := workflow.ToolDefinitions()
-	for i := range definitions {
-		if definitions[i].Name == workflow.ProposeToolName {
-			return &definitions[i]
-		}
+	rig := newRegistryRig(t, nil)
+	def, found := rig.Broker.Definition("aura_workflow_propose", tools.Version)
+	if !found {
+		t.Fatal("aura_workflow_propose is not defined")
 	}
-	t.Fatalf("%s is not defined", workflow.ProposeToolName)
-	return nil
+	return &def
 }
 
 func TestProposeExampleCompiles(t *testing.T) {
@@ -289,7 +287,7 @@ func TestWorkflowProposalShowRunsThroughTheCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proposal show: %v", err)
 	}
-	if !strings.Contains(out, "proposal: "+proposal.ID) {
+	if !strings.Contains(out, "proposal_id: "+proposal.ID) {
 		t.Fatalf("output = %q, want the proposal id", out)
 	}
 }

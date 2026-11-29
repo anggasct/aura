@@ -25,8 +25,13 @@ import (
 	"github.com/anggasct/aura/internal/modules/profile/profiletest"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/workflow"
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
+	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
+	"github.com/anggasct/aura/internal/platform/effect"
+	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -100,19 +105,21 @@ func (c *handlerCounts) handled(id string) int {
 
 type registryRig struct {
 	*operationtest.Rig
-	access        *ceilingAccess
-	kb            *knowledgetest.Rig
-	starts        *recordedStarts
-	handlers      *handlerCounts
-	calls         int
-	skillID       string
-	skillDigest   string
-	pluginDigest  string
-	pluginService *plugin.Service
-	skillsEngine  *skills.Engine
-	skillsRoot    string
-	mcpRegistry   *mcp.SQLiteTrustRegistry
-	mcpServers    []mcp.ServerConfig
+	access             *ceilingAccess
+	kb                 *knowledgetest.Rig
+	starts             *recordedStarts
+	handlers           *handlerCounts
+	calls              int
+	skillID            string
+	skillDigest        string
+	pluginDigest       string
+	pluginService      *plugin.Service
+	skillsEngine       *skills.Engine
+	skillsRoot         string
+	mcpRegistry        *mcp.SQLiteTrustRegistry
+	mcpServers         []mcp.ServerConfig
+	workflowProposalID string
+	workflowRunID      string
 }
 
 const rulesPluginManifest = `api_version: aura.plugin/v1
@@ -141,7 +148,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), mcp.Schema(), memory.Schema(), plugin.Schema(), profile.Schema(), skills.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), mcp.Schema(), memory.Schema(), plugin.Schema(), profile.Schema(), skills.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -273,6 +280,9 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	if err := os.WriteFile(filepath.Join(wsPluginDir, "server"), []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatalf("write ws plugin server: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(workspaceDir, "sample-workflow.yaml"), []byte(validWorkflowYAML), 0o600); err != nil {
+		t.Fatalf("write ws workflow yaml: %v", err)
+	}
 
 	skillsRoot := t.TempDir()
 	skillsStore, err := skills.NewSQLiteStore(db)
@@ -354,11 +364,103 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		t.Fatalf("mcp.NewOperations: %v", err)
 	}
 
+	effectJournal, err := effect.NewJournal(db, effect.Options{
+		Clock: clock,
+		Turns: turnstore.NewTurnStore(db),
+	})
+	if err != nil {
+		t.Fatalf("effect.NewJournal: %v", err)
+	}
+	effectOperations, err := effectops.NewOperations(&effectops.OperationDeps{
+		Journal: effectJournal,
+		Clock:   clock,
+	})
+	if err != nil {
+		t.Fatalf("effectops.NewOperations: %v", err)
+	}
+
+	wfDurable, err := durablesqlite.New(&durablesqlite.Options{DB: db, Clock: clock})
+	if err != nil {
+		t.Fatalf("durablesqlite.New: %v", err)
+	}
+	wfStore, err := workflow.NewStore(db, turnstore.NewTurnStore(db))
+	if err != nil {
+		t.Fatalf("workflow.NewStore: %v", err)
+	}
+	wfAgentReg, err := auraagent.Build(nil, definitionNames(), nil, nil, "en")
+	if err != nil {
+		t.Fatalf("auraagent.Build: %v", err)
+	}
+	wfValDeps := &workflow.ValidationDeps{
+		Agents:             wfAgentReg,
+		KnownTools:         []string{"read_file", "write_file", "web_search", "web_fetch", "list_dir"},
+		EffectfulTools:     []string{"write_file"},
+		CheckToolCall:      acceptToolCall,
+		StepAllowed:        acceptStepAllowed,
+		DefaultStepTimeout: time.Minute,
+	}
+	wfInterpreter, err := workflow.NewInterpreter(wfStore, wfDurable, &workflow.Options{})
+	if err != nil {
+		t.Fatalf("workflow.NewInterpreter: %v", err)
+	}
+	wfDemoSpec := &workflow.Spec{
+		ID:      "demo",
+		Goal:    "Demo workflow",
+		Version: 1,
+		Source:  workflow.SourceDefined,
+		Steps:   []workflow.StepSpec{{ID: "approve", Executor: workflow.ExecutorSpec{Kind: workflow.KindApproval}, Timeout: time.Minute}},
+	}
+	if err := wfInterpreter.Install(t.Context(), []*workflow.Spec{wfDemoSpec}, wfValDeps); err != nil {
+		t.Fatalf("wfInterpreter.Install: %v", err)
+	}
+	wfController, err := workflow.NewController(&workflow.ControllerDeps{
+		Interpreter: wfInterpreter,
+		Runs:        wfStore,
+		Registry:    wfAgentReg,
+		ShowCall:    func(toolID string, args json.RawMessage) (string, error) { return toolID + " " + string(args), nil },
+		Now:         clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("workflow.NewController: %v", err)
+	}
+	wfToolProvider, err := workflow.NewToolProvider(wfController)
+	if err != nil {
+		t.Fatalf("workflow.NewToolProvider: %v", err)
+	}
+	seededProp, err := wfController.Propose(t.Context(), &workflow.Caller{
+		SessionID:      operationtest.SessionID,
+		PrincipalID:    operationtest.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        operationtest.AgentID,
+	}, json.RawMessage(`{"goal":"Seeded proposal","steps":[{"id":"approve","executor":{"kind":"approval"}}]}`))
+	if err != nil {
+		t.Fatalf("seed workflow proposal: %v", err)
+	}
+	seededRunID, err := workflow.ApproveRenderedProposal(t.Context(), wfInterpreter, wfStore, seededProp.ProposalID, wfController.ShowCall(), clock.Now())
+	if err != nil {
+		t.Fatalf("approve seeded workflow proposal: %v", err)
+	}
+	if err := wfStore.SetRunStatus(t.Context(), seededRunID, workflow.RunSucceeded); err != nil {
+		t.Fatalf("succeed seeded workflow run: %v", err)
+	}
+	workflowOperations, err := workflow.NewOperations(&workflow.OperationDeps{
+		Store:          wfStore,
+		Interpreter:    wfInterpreter,
+		Controller:     wfController,
+		DefinitionsDir: t.TempDir(),
+		ValidationDeps: func() (*workflow.ValidationDeps, error) { return wfValDeps, nil },
+		Now:            clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("workflow.NewOperations: %v", err)
+	}
+
 	access := &ceilingAccess{}
 	handlers := &handlerCounts{}
 	rig := operationtest.NewRig(t, &operationtest.Options{
 		DB:       db,
 		Clock:    clock,
+		Tools:    wfToolProvider.Tools(),
 		Catalogs: operationCatalogs(),
 		Files:    &operation.FileDeps{Workspace: workspaceDir},
 		Bindings: func(*operationtest.Stubs) []operation.Binding {
@@ -366,6 +468,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			bindings := slices.Concat(
 				broadcastOperations.Bindings(),
 				childOperations.Bindings(),
+				effectOperations.Bindings(),
 				handoffOperations.Bindings(),
 				operations.Bindings(),
 				knowledgeOperations.Bindings(),
@@ -374,6 +477,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				pluginOperations.Bindings(),
 				profileOperations.Bindings(),
 				skillsOperations.Bindings(),
+				workflowOperations.Bindings(),
 				workspaceOperations.Bindings(),
 			)
 			seedEmbedded := func(ctx context.Context) error {
@@ -451,19 +555,21 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		access.tools = append(access.tools, registrations[i].Definition.Name)
 	}
 	return &registryRig{
-		Rig:           rig,
-		access:        access,
-		kb:            kb,
-		starts:        starts,
-		handlers:      handlers,
-		skillID:       stagedSkill.ID,
-		skillDigest:   stagedSkill.Digest,
-		pluginDigest:  installedPlugin.Digest,
-		pluginService: pluginService,
-		skillsEngine:  skillsEngine,
-		skillsRoot:    skillsRoot,
-		mcpRegistry:   mcpTrustReg,
-		mcpServers:    mcpServers,
+		Rig:                rig,
+		access:             access,
+		kb:                 kb,
+		starts:             starts,
+		handlers:           handlers,
+		skillID:            stagedSkill.ID,
+		skillDigest:        stagedSkill.Digest,
+		pluginDigest:       installedPlugin.Digest,
+		pluginService:      pluginService,
+		skillsEngine:       skillsEngine,
+		skillsRoot:         skillsRoot,
+		mcpRegistry:        mcpTrustReg,
+		mcpServers:         mcpServers,
+		workflowProposalID: seededProp.ProposalID,
+		workflowRunID:      seededRunID,
 	}
 }
 
@@ -503,6 +609,7 @@ var registrySampleInput = map[string]string{
 	"aura_cron_resume":      `{"id":"job-1"}`,
 	"aura_cron_run_now":     `{"id":"job-1"}`,
 	"aura_cron_runs":        `{"id":"job-1"}`,
+	"aura_effects_list":     `{}`,
 	"aura_handoff_list":     `{}`,
 	"aura_kb_add":           `{"collection":"support","source":"https://docs.example.test/refunds"}`,
 	"aura_kb_check":         `{}`,
@@ -541,6 +648,14 @@ var registrySampleInput = map[string]string{
 	"aura_skills_doctor":   `{}`,
 	"aura_skills_list":     `{}`,
 	"aura_skills_validate": `{"path":"sample-skill"}`,
+
+	"aura_workflow_proposals": `{}`,
+	"aura_workflow_propose":   `{"spec":{"goal":"Summarize news","steps":[{"id":"approve","executor":{"kind":"approval"}}]}}`,
+	"aura_workflow_runs":      `{}`,
+	"aura_workflow_validate":  `{"file":"sample-workflow.yaml"}`,
+
+	"workflow_list":  `{}`,
+	"workflow_start": `{"id":"demo"}`,
 }
 
 var (
@@ -575,6 +690,19 @@ func (r *registryRig) sampleInput(t *testing.T, name string) json.RawMessage {
 		return marshalSampleInput(t, struct {
 			ID string `json:"id"`
 		}{ID: r.skillID})
+	case "aura_workflow_proposal_show":
+		return marshalSampleInput(t, struct {
+			ID string `json:"id"`
+		}{ID: r.workflowProposalID})
+	case "aura_workflow_save_routine":
+		return marshalSampleInput(t, struct {
+			RunID string `json:"run_id"`
+			Name  string `json:"name"`
+		}{RunID: r.workflowRunID, Name: "rules routine"})
+	case "workflow_status", "workflow_cancel":
+		return marshalSampleInput(t, struct {
+			RunID string `json:"run_id"`
+		}{RunID: r.workflowRunID})
 	}
 	input, ok := registrySampleInput[name]
 	if !ok {
