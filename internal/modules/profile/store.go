@@ -725,17 +725,13 @@ func (s *SQLiteStore) Reinforce(ctx context.Context, factID string, evidence *Ev
 		if !fact.OwnerVerified && fact.TaintSource == "" && evidence.TaintSource != "" {
 			fact.TaintSource = evidence.TaintSource
 		}
-		if fact.Status == StatusCandidate && fact.Confidence >= minConfidence {
-			var conflicts sql.NullString
-			if err := conn.QueryRowContext(ctx,
-				`SELECT id FROM profile_fact
-				 WHERE owner_id = ? AND category = ? AND fact_key = ? AND status = 'active' AND value_digest != ? AND id != ?
-				 ORDER BY id ASC LIMIT 1`,
-				fact.OwnerID, fact.Category, fact.Key, fact.ValueDigest, fact.ID,
-			).Scan(&conflicts); err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return sqlite.Classify(fmt.Errorf("read conflicting active fact: %w", err))
-			} else if conflicts.Valid {
-				fact.ConflictsWithID = conflicts.String
+		if fact.Status == StatusCandidate && fact.Origin != OriginAgent && fact.ConflictsWithID == "" && fact.Confidence >= minConfidence {
+			conflictID, err := s.findConflictingActiveID(ctx, &fact)
+			if err != nil {
+				return err
+			}
+			if conflictID != "" {
+				fact.ConflictsWithID = conflictID
 			} else {
 				fact.Status = StatusActive
 			}
@@ -750,6 +746,41 @@ func (s *SQLiteStore) Reinforce(ctx context.Context, factID string, evidence *Ev
 		return Fact{}, err
 	}
 	return updated, nil
+}
+
+func (s *SQLiteStore) findConflictingActiveID(ctx context.Context, fact *Fact) (string, error) {
+	if fact == nil {
+		return "", fault.New(ErrorCodeInvalidArgument, "profile fact must not be nil")
+	}
+	conn := sqlite.Conn(ctx, s.db)
+	var conflicts sql.NullString
+	if err := conn.QueryRowContext(ctx,
+		`SELECT id FROM profile_fact
+		 WHERE owner_id = ? AND category = ? AND fact_key = ? AND status = 'active' AND value_digest != ? AND id != ?
+		 ORDER BY id ASC LIMIT 1`,
+		fact.OwnerID, fact.Category, fact.Key, fact.ValueDigest, fact.ID,
+	).Scan(&conflicts); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", sqlite.Classify(fmt.Errorf("read conflicting active fact: %w", err))
+	} else if conflicts.Valid {
+		return conflicts.String, nil
+	}
+	normKey := normalizeFactKey(fact.Key)
+	if normKey == "" {
+		return "", nil
+	}
+	actives, err := s.ListFacts(ctx, fact.OwnerID, StatusActive, fact.Category, dedupeScanLimit)
+	if err != nil {
+		return "", err
+	}
+	for _, active := range collectPrioritizedFacts(actives, nil) {
+		if active.ID == fact.ID || active.ValueDigest == fact.ValueDigest {
+			continue
+		}
+		if normalizeFactKey(active.Key) == normKey {
+			return active.ID, nil
+		}
+	}
+	return "", nil
 }
 
 func (s *SQLiteStore) SetState(ctx context.Context, factID, status, conflictsWith string, confidence float64, verified bool, at time.Time) error {

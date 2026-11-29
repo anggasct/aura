@@ -665,4 +665,48 @@ func TestAcceptAndSetRetireRedundantCandidates(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("accept enforces normalized-key active slot conflicts", func(t *testing.T) {
+		t.Parallel()
+		store, db := newTestSQLiteStore(t)
+		service, err := NewService(store, ServiceOptions{MinConfidence: 0.70, Scanner: &stubScanner{}})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		owner := principal.OwnerID
+
+		for i := range 3 {
+			seedProfileEvent(t, db, fmt.Sprintf("sess-norm-slot-%d", i), fmt.Sprintf("evt-norm-slot-%d", i))
+		}
+		verified, err := service.SetFact(t.Context(), owner, "language", "owner language", "Indonesian", nil, now)
+		if err != nil {
+			t.Fatalf("SetFact verified: %v", err)
+		}
+		rival := seedCandidate(t, store, owner, "language", "Owner_Language", "English", "evt-norm-slot-0", now.Add(time.Second))
+		if _, err := service.AcceptFact(t.Context(), owner, rival.ID, now.Add(2*time.Second)); !fault.HasCode(err, ErrorCodeProfileConflict) {
+			t.Fatalf("AcceptFact over verified normalized-key slot = %v, want %s", err, ErrorCodeProfileConflict)
+		}
+		gotVerified, err := service.GetFact(t.Context(), owner, verified.ID)
+		if err != nil || gotVerified.Status != StatusActive || !gotVerified.OwnerVerified {
+			t.Fatalf("verified active displaced: %+v, %v", gotVerified, err)
+		}
+
+		unverified := seedCandidate(t, store, owner, "tool", "preferred editor", "Vim", "evt-norm-slot-1", now)
+		if err := store.SetState(t.Context(), unverified.ID, StatusActive, "", 0.80, false, now); err != nil {
+			t.Fatalf("SetState unverified active: %v", err)
+		}
+		replacement := seedCandidate(t, store, owner, "tool", "Preferred_Editor", "Neovim", "evt-norm-slot-2", now.Add(time.Second))
+		accepted, err := service.AcceptFact(t.Context(), owner, replacement.ID, now.Add(2*time.Second))
+		if err != nil {
+			t.Fatalf("AcceptFact over unverified normalized-key slot: %v", err)
+		}
+		gotOld, err := service.GetFact(t.Context(), owner, unverified.ID)
+		if err != nil {
+			t.Fatalf("GetFact old unverified: %v", err)
+		}
+		if gotOld.Status != StatusRejected || gotOld.ConflictsWithID != accepted.ID {
+			t.Fatalf("old unverified active = %+v, want rejected with conflicts_with_id=%s", gotOld, accepted.ID)
+		}
+	})
 }

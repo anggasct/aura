@@ -76,10 +76,14 @@ func (f *fakeRegistry) Reinforce(ctx stdcontext.Context, factID string, evidence
 	if !stored.OwnerVerified && stored.TaintSource == "" && evidence.TaintSource != "" {
 		stored.TaintSource = evidence.TaintSource
 	}
-	if stored.Status == StatusCandidate && stored.Confidence >= minConfidence {
+	if stored.Status == StatusCandidate && stored.Origin != OriginAgent && stored.ConflictsWithID == "" && stored.Confidence >= minConfidence {
 		blocked := false
+		normKey := normalizeFactKey(stored.Key)
 		for _, other := range f.facts {
-			if other.ID != stored.ID && other.OwnerID == stored.OwnerID && other.Category == stored.Category && other.Key == stored.Key && other.Status == StatusActive && other.ValueDigest != stored.ValueDigest {
+			if other.ID == stored.ID || other.OwnerID != stored.OwnerID || other.Category != stored.Category || other.Status != StatusActive || other.ValueDigest == stored.ValueDigest {
+				continue
+			}
+			if other.Key == stored.Key || (normKey != "" && normalizeFactKey(other.Key) == normKey) {
 				blocked = true
 				stored.ConflictsWithID = other.ID
 			}

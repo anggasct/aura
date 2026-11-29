@@ -33,6 +33,12 @@ func TestNormalizeFactKeyAndValue(t *testing.T) {
 		{"Owner communicates in Indonesian using casual Jakarta slang (lu/gw).", "owner communicates in indonesian using casual jakarta slang lu gw"},
 		{"  Asia/Jakarta  ", "asia jakarta"},
 		{"Owner communicates in casual Indonesian, using informal slang as 'gw'", "owner communicates in casual indonesian using informal slang as gw"},
+		{"C++", "c++"},
+		{"C#", "c#"},
+		{"UTC+7", "utc+7"},
+		{"UTC-7", "utc-7"},
+		{"Python 3.12", "python 3.12"},
+		{"Go 1.26.1", "go 1.26.1"},
 	}
 	for _, tc := range valueCases {
 		if got := normalizeFactValue(tc.input); got != tc.want {
@@ -171,6 +177,139 @@ func TestIsNearDuplicateFact(t *testing.T) {
 			candValue:  "short",
 			existKey:   "meeting duration",
 			existValue: "short standup meetings",
+		},
+		{
+			name:       "Python 3.12 vs Python 3.11",
+			candKey:    "runtime",
+			candValue:  "Python 3.12",
+			existKey:   "runtime",
+			existValue: "Python 3.11",
+		},
+		{
+			name:       "Go 1.26.1 vs Go 1.26.2",
+			candKey:    "toolchain",
+			candValue:  "Go 1.26.1",
+			existKey:   "toolchain",
+			existValue: "Go 1.26.2",
+		},
+		{
+			name:       "currently working on Aura vs Saka",
+			candKey:    "current project",
+			candValue:  "currently working on Aura",
+			existKey:   "current project",
+			existValue: "currently working on Saka",
+		},
+		{
+			name:       "Google Cloud Platform vs Oracle Cloud Platform",
+			candKey:    "cloud provider",
+			candValue:  "Google Cloud Platform",
+			existKey:   "cloud provider",
+			existValue: "Oracle Cloud Platform",
+		},
+		{
+			name:       "UTC vs UTC+7",
+			candKey:    "timezone",
+			candValue:  "UTC+7",
+			existKey:   "timezone",
+			existValue: "UTC",
+		},
+		{
+			name:       "UTC vs UTC-7",
+			candKey:    "timezone",
+			candValue:  "UTC-7",
+			existKey:   "timezone",
+			existValue: "UTC",
+		},
+		{
+			name:       "UTC+7 vs UTC-7",
+			candKey:    "timezone",
+			candValue:  "UTC-7",
+			existKey:   "timezone",
+			existValue: "UTC+7",
+		},
+		{
+			name:       "C vs C++",
+			candKey:    "systems language",
+			candValue:  "C++",
+			existKey:   "systems language",
+			existValue: "C",
+		},
+		{
+			name:       "C vs C#",
+			candKey:    "systems language",
+			candValue:  "C#",
+			existKey:   "systems language",
+			existValue: "C",
+		},
+		{
+			name:       "C++ vs C#",
+			candKey:    "systems language",
+			candValue:  "C#",
+			existKey:   "systems language",
+			existValue: "C++",
+		},
+		{
+			name:       "English vs Indonesian and English",
+			candKey:    "language",
+			candValue:  "Indonesian and English",
+			existKey:   "language",
+			existValue: "English",
+		},
+		{
+			name:       "Go vs Go and Rust",
+			candKey:    "backend",
+			candValue:  "Go and Rust",
+			existKey:   "backend",
+			existValue: "Go",
+		},
+		{
+			name:       "vegetarian vs not vegetarian",
+			candKey:    "diet",
+			candValue:  "not vegetarian",
+			existKey:   "diet",
+			existValue: "vegetarian",
+		},
+		{
+			name:       "prefers morning meetings vs avoids morning meetings",
+			candKey:    "schedule",
+			candValue:  "avoids morning meetings",
+			existKey:   "schedule",
+			existValue: "prefers morning meetings",
+		},
+		{
+			name:       "tabs vs does not use tabs",
+			candKey:    "indentation",
+			candValue:  "does not use tabs",
+			existKey:   "indentation",
+			existValue: "tabs",
+		},
+		{
+			name:       "auto_save enabled vs dark_mode enabled",
+			candKey:    "auto_save",
+			candValue:  "enabled",
+			existKey:   "dark_mode",
+			existValue: "enabled",
+		},
+		{
+			name:       "standup daily vs exercise daily",
+			candKey:    "standup",
+			candValue:  "daily",
+			existKey:   "exercise",
+			existValue: "daily",
+		},
+		{
+			name:       "aura_status active vs saka_status active",
+			candKey:    "aura_status",
+			candValue:  "active",
+			existKey:   "saka_status",
+			existValue: "active",
+		},
+		{
+			name:       "docker yes vs kubernetes yes",
+			candKey:    "docker",
+			candValue:  "yes",
+			existKey:   "kubernetes",
+			existValue: "yes",
 		},
 	}
 	for _, tc := range negativeCases {
@@ -322,5 +461,95 @@ func TestProposeFactConsolidatesNearDuplicateCandidates(t *testing.T) {
 	goFactID := FactID("owner-1", "language", "backend", ValueDigest("Go"))
 	if normConflict.Status != StatusCandidate || normConflict.ConflictsWithID != goFactID {
 		t.Fatalf("normalized-key conflict = %+v, want candidate conflicting with %s", normConflict, goFactID)
+	}
+}
+
+func TestProposeFactDoesNotAutoPromoteAgentOrConflictingCandidates(t *testing.T) {
+	t.Parallel()
+
+	store, db := newTestSQLiteStore(t)
+	service, err := NewService(store, ServiceOptions{MinConfidence: 0.70, Scanner: &stubScanner{}})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	agentFact, err := service.ProposeAgentFact(ctx, &AgentProposal{
+		OwnerID:  "owner-1",
+		Category: "language",
+		Key:      "owner language",
+		Value:    "Communicates in Indonesian",
+	}, now)
+	if err != nil {
+		t.Fatalf("ProposeAgentFact: %v", err)
+	}
+	if agentFact.Status != StatusCandidate || agentFact.Origin != OriginAgent {
+		t.Fatalf("agentFact = %+v", agentFact)
+	}
+
+	for i := range 3 {
+		evNear := fmt.Sprintf("evt-agent-near-%d", i)
+		seedProfileEvent(t, db, fmt.Sprintf("sess-agent-near-%d", i), evNear)
+		proposed, err := service.ProposeFact(ctx, "owner-1", "language", "communication language", "Owner communicates in casual Indonesian, using informal slang", &Evidence{
+			SourceEventID: evNear, SourceDigest: ValueDigest(evNear), Provider: "p", Model: "m", PromptVersion: "v1", ObservedAt: now.Add(time.Duration(i) * time.Second),
+		}, now.Add(time.Duration(i)*time.Second))
+		if err != nil {
+			t.Fatalf("ProposeFact near-duplicate %d: %v", i, err)
+		}
+		if proposed.ID == agentFact.ID {
+			t.Fatalf("near-duplicate derived proposal reinforced OriginAgent candidate %s", agentFact.ID)
+		}
+	}
+
+	for i := range 3 {
+		evExact := fmt.Sprintf("evt-agent-exact-%d", i)
+		seedProfileEvent(t, db, fmt.Sprintf("sess-agent-exact-%d", i), evExact)
+		updated, err := service.ProposeFact(ctx, "owner-1", "language", "owner language", "Communicates in Indonesian", &Evidence{
+			SourceEventID: evExact, SourceDigest: ValueDigest(evExact), Provider: "p", Model: "m", PromptVersion: "v1", ObservedAt: now.Add(time.Duration(i+10) * time.Second),
+		}, now.Add(time.Duration(i+10)*time.Second))
+		if err != nil {
+			t.Fatalf("ProposeFact exact %d: %v", i, err)
+		}
+		if updated.ID == agentFact.ID && updated.Status != StatusCandidate {
+			t.Fatalf("OriginAgent candidate auto-promoted on reinforcement: %+v", updated)
+		}
+	}
+	gotAgent, err := service.GetFact(ctx, "owner-1", agentFact.ID)
+	if err != nil {
+		t.Fatalf("GetFact(agent): %v", err)
+	}
+	if gotAgent.Status != StatusCandidate || gotAgent.OwnerVerified {
+		t.Fatalf("OriginAgent candidate changed status without owner approval: %+v", gotAgent)
+	}
+
+	for i := range 2 {
+		evGo := fmt.Sprintf("evt-go-act-%d", i)
+		seedProfileEvent(t, db, fmt.Sprintf("sess-go-act-%d", i), evGo)
+		if _, err := service.ProposeFact(ctx, "owner-1", "language", "backend", "Go", &Evidence{
+			SourceEventID: evGo, SourceDigest: ValueDigest(evGo), Provider: "p", Model: "m", PromptVersion: "v1", ObservedAt: now,
+		}, now); err != nil {
+			t.Fatalf("ProposeFact Go %d: %v", i, err)
+		}
+	}
+	goFactID := FactID("owner-1", "language", "backend", ValueDigest("Go"))
+	var zigFact Fact
+	for i := range 4 {
+		evZig := fmt.Sprintf("evt-zig-conf-%d", i)
+		seedProfileEvent(t, db, fmt.Sprintf("sess-zig-conf-%d", i), evZig)
+		zigFact, err = service.ProposeFact(ctx, "owner-1", "language", "Backend", "Zig", &Evidence{
+			SourceEventID: evZig, SourceDigest: ValueDigest(evZig), Provider: "p", Model: "m", PromptVersion: "v1", ObservedAt: now.Add(time.Duration(i) * time.Second),
+		}, now.Add(time.Duration(i)*time.Second))
+		if err != nil {
+			t.Fatalf("ProposeFact Zig %d: %v", i, err)
+		}
+	}
+	if zigFact.Status != StatusCandidate || zigFact.ConflictsWithID != goFactID {
+		t.Fatalf("normalized-key conflicting candidate promoted or lost conflict: %+v, want candidate conflicting with %s", zigFact, goFactID)
+	}
+
+	sample := &Fact{ID: "pf-1", Status: StatusCandidate}
+	if compareFactPriority(nil, nil) != 0 || compareFactPriority(nil, sample) <= 0 || compareFactPriority(sample, nil) >= 0 {
+		t.Fatalf("compareFactPriority nil handling failed")
 	}
 }

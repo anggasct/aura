@@ -564,11 +564,15 @@ func TestExtractorLogsWarnOnParseFailureWithoutLeakingContent(t *testing.T) {
 
 type failingListRegistry struct {
 	*fakeRegistry
-	listErr error
+	listErr       error
+	failOnlyState string
 }
 
-func (r *failingListRegistry) List(_ stdcontext.Context, _, _, _ string, _ int) ([]Fact, error) {
-	return nil, r.listErr
+func (r *failingListRegistry) List(ctx stdcontext.Context, ownerID, status, category string, limit int) ([]Fact, error) {
+	if r.failOnlyState == "" || status == r.failOnlyState {
+		return nil, r.listErr
+	}
+	return r.fakeRegistry.List(ctx, ownerID, status, category, limit)
 }
 
 func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
@@ -644,11 +648,11 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 			t.Fatalf("existing_facts block framing invalid in prompt: %q", prompt)
 		}
 		wantLines := []string{
-			fmt.Sprintf("- category=timezone status=active key=%s value=%s", turn.QuoteUntrusted("home"), turn.QuoteUntrusted("Asia/Jakarta")),
-			fmt.Sprintf("- category=language status=active key=%s value=%s", turn.QuoteUntrusted("backend"), turn.QuoteUntrusted("Go")),
-			fmt.Sprintf("- category=tool status=candidate key=%s value=%s", turn.QuoteUntrusted("vcs"), turn.QuoteUntrusted("git")),
-			fmt.Sprintf("- category=tool status=candidate key=%s value=%s", turn.QuoteUntrusted("mux"), turn.QuoteUntrusted("tmux")),
-			fmt.Sprintf("- category=tool status=candidate key=%s value=%s", turn.QuoteUntrusted("shell"), turn.QuoteUntrusted("zsh")),
+			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("timezone"), turn.QuoteUntrusted("active"), turn.QuoteUntrusted("home"), turn.QuoteUntrusted("Asia/Jakarta")),
+			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("language"), turn.QuoteUntrusted("active"), turn.QuoteUntrusted("backend"), turn.QuoteUntrusted("Go")),
+			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("tool"), turn.QuoteUntrusted("candidate"), turn.QuoteUntrusted("vcs"), turn.QuoteUntrusted("git")),
+			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("tool"), turn.QuoteUntrusted("candidate"), turn.QuoteUntrusted("mux"), turn.QuoteUntrusted("tmux")),
+			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("tool"), turn.QuoteUntrusted("candidate"), turn.QuoteUntrusted("shell"), turn.QuoteUntrusted("zsh")),
 		}
 		lastIdx := blockStart
 		for _, wantLine := range wantLines {
@@ -770,15 +774,124 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 		if len(gotFacts) == 0 || len(gotFacts) >= 10 {
 			t.Fatalf("rune-capped facts = %d, want between 1 and 9", len(gotFacts))
 		}
-		totalRunes := 0
+		totalRunes := utf8.RuneCountInString(existingFactsBlockHeader) + utf8.RuneCountInString(existingFactsBlockFooter)
 		for i := range gotFacts {
-			totalRunes += utf8.RuneCountInString(gotFacts[i].Category) +
-				utf8.RuneCountInString(gotFacts[i].Status) +
-				utf8.RuneCountInString(gotFacts[i].Key) +
-				utf8.RuneCountInString(gotFacts[i].Value)
+			totalRunes += existingFactRunes(&gotFacts[i])
 		}
 		if totalRunes > maxExistingContextRunes {
-			t.Fatalf("total runes = %d, exceeds cap %d", totalRunes, maxExistingContextRunes)
+			t.Fatalf("total rendered runes = %d, exceeds cap %d", totalRunes, maxExistingContextRunes)
+		}
+	})
+
+	t.Run("screens sensitive secret and expired facts from existing context", func(t *testing.T) {
+		t.Parallel()
+		registry := newFakeRegistry()
+		now := time.Now().UTC()
+		past := now.Add(-time.Hour)
+		future := now.Add(time.Hour)
+		seed := []Fact{
+			{ID: "pf-clean", OwnerID: "owner-1", Category: "language", Key: "backend", Value: "Go", Status: StatusActive, OwnerVerified: true, Confidence: 1.0, ExpiresAt: &future},
+			{ID: "pf-expired", OwnerID: "owner-1", Category: "timezone", Key: "trip", Value: "Asia/Tokyo", Status: StatusActive, OwnerVerified: true, Confidence: 1.0, ExpiresAt: &past},
+			{ID: "pf-secret", OwnerID: "owner-1", Category: "preference", Key: "api", Value: "uses sk-live-secret-999", Status: StatusActive, OwnerVerified: true, Confidence: 1.0},
+			{ID: "pf-sensitive", OwnerID: "owner-1", Category: "habit", Key: "doctor", Value: "clinic every friday", Status: StatusCandidate, Confidence: 0.9},
+		}
+		for i := range seed {
+			f := seed[i]
+			f.ValueDigest = ValueDigest(f.Value)
+			f.Origin = OriginDerived
+			f.ConfidencePolicy = ConfidencePolicyV1
+			f.CreatedAt = now
+			f.UpdatedAt = now
+			registry.facts[f.ID] = &f
+		}
+		scanner := &stubScanner{secrets: []string{"sk-live-secret-999"}}
+		service, err := NewService(registry, ServiceOptions{MinConfidence: 0.70, Scanner: scanner})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		caller := &fakeCaller{results: []*ExtractResult{{
+			Text:     `[]`,
+			Producer: ModelProducer{Provider: "p", Model: "m"},
+		}}}
+		observer := &recordingObserver{}
+		extractor, err := NewExtractor(service, caller, scanner, "profiling", "v1", 2048, 8, slog.New(slog.DiscardHandler), WithObserver(observer.observe))
+		if err != nil {
+			t.Fatalf("NewExtractor: %v", err)
+		}
+		ctx, cancel := stdcontext.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			extractor.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		if err := extractor.Enqueue(t.Context(), Job{
+			OwnerID: "owner-1", SessionID: "sess-screen",
+			Events: []JobEvent{{ID: "evt-1", Sequence: 1, Text: "hello"}},
+		}); err != nil {
+			t.Fatalf("Enqueue: %v", err)
+		}
+		observer.waitForResult(t, ResultCompleted)
+
+		caller.mu.Lock()
+		gotFacts := caller.last.ExistingFacts
+		caller.mu.Unlock()
+		if len(gotFacts) != 1 || gotFacts[0].Key != "backend" || gotFacts[0].Value != "Go" {
+			t.Fatalf("existing facts = %+v, want only clean non-expired fact", gotFacts)
+		}
+	})
+
+	t.Run("retains active facts when candidate list fails", func(t *testing.T) {
+		t.Parallel()
+		base := newFakeRegistry()
+		now := time.Now().UTC()
+		base.facts["pf-active"] = &Fact{
+			ID: "pf-active", OwnerID: "owner-1", Category: "language", Key: "backend", Value: "Go",
+			ValueDigest: ValueDigest("Go"), Status: StatusActive, OwnerVerified: true, Origin: OriginOwner,
+			Confidence: 1.0, ConfidencePolicy: ConfidencePolicyV1, CreatedAt: now, UpdatedAt: now,
+		}
+		partialFail := &failingListRegistry{fakeRegistry: base, listErr: errors.New("candidate query failed"), failOnlyState: StatusCandidate}
+		service, err := NewService(partialFail, ServiceOptions{MinConfidence: 0.70})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		caller := &fakeCaller{results: []*ExtractResult{{
+			Text:     `[]`,
+			Producer: ModelProducer{Provider: "p", Model: "m"},
+		}}}
+		observer := &recordingObserver{}
+		extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", "v1", 2048, 8, slog.New(slog.DiscardHandler), WithObserver(observer.observe))
+		if err != nil {
+			t.Fatalf("NewExtractor: %v", err)
+		}
+		ctx, cancel := stdcontext.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			extractor.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		if err := extractor.Enqueue(t.Context(), Job{
+			OwnerID: "owner-1", SessionID: "sess-partial",
+			Events: []JobEvent{{ID: "evt-1", Sequence: 1, Text: "hello"}},
+		}); err != nil {
+			t.Fatalf("Enqueue: %v", err)
+		}
+		observer.waitForResult(t, ResultCompleted)
+
+		caller.mu.Lock()
+		gotFacts := caller.last.ExistingFacts
+		caller.mu.Unlock()
+		if len(gotFacts) != 1 || gotFacts[0].Key != "backend" || gotFacts[0].Value != "Go" {
+			t.Fatalf("existing facts = %+v, want active fact preserved on candidate list error", gotFacts)
 		}
 	})
 

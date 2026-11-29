@@ -3,6 +3,7 @@ package profile
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	adkmodel "google.golang.org/adk/v2/model"
@@ -12,6 +13,48 @@ import (
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
+
+const (
+	existingFactsBlockHeader = "\n---\n[existing_facts]\n"
+	existingFactsBlockFooter = "[/existing_facts]"
+)
+
+var existingFactMarkerPattern = regexp.MustCompile(`(?i)\[\s*/?\s*(existing_facts|sequence\s*=)`)
+
+func isDisallowedExistingFactRune(r rune) bool {
+	return (r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069) ||
+		r == 0x200E || r == 0x200F || r == 0x061C ||
+		(r >= 0x007F && r <= 0x009F)
+}
+
+func neutralizeExistingFactText(text string) string {
+	stripped := strings.Map(func(r rune) rune {
+		if isDisallowedExistingFactRune(r) {
+			return -1
+		}
+		return r
+	}, text)
+	return existingFactMarkerPattern.ReplaceAllStringFunc(stripped, func(match string) string {
+		return "(" + match[1:]
+	})
+}
+
+func sanitizeExistingFactField(text string) string {
+	return turn.QuoteUntrusted(neutralizeExistingFactText(text))
+}
+
+func formatExistingFactLine(fact *ExistingFact) string {
+	if fact == nil {
+		return ""
+	}
+	return fmt.Sprintf("- category=%s status=%s key=%s value=%s\n",
+		sanitizeExistingFactField(fact.Category),
+		sanitizeExistingFactField(fact.Status),
+		sanitizeExistingFactField(fact.Key),
+		sanitizeExistingFactField(fact.Value),
+	)
+}
 
 type ModelSource interface {
 	LLM(ctx context.Context, name string) (adkmodel.LLM, error)
@@ -80,13 +123,11 @@ func (c *llmCaller) Extract(ctx context.Context, req *ExtractRequest) (*ExtractR
 	var message strings.Builder
 	message.WriteString(req.Prompt)
 	if len(req.ExistingFacts) > 0 {
-		message.WriteString("\n---\n[existing_facts]\n")
+		message.WriteString(existingFactsBlockHeader)
 		for i := range req.ExistingFacts {
-			fact := &req.ExistingFacts[i]
-			fmt.Fprintf(&message, "- category=%s status=%s key=%s value=%s\n",
-				fact.Category, fact.Status, turn.QuoteUntrusted(fact.Key), turn.QuoteUntrusted(fact.Value))
+			message.WriteString(formatExistingFactLine(&req.ExistingFacts[i]))
 		}
-		message.WriteString("[/existing_facts]")
+		message.WriteString(existingFactsBlockFooter)
 	}
 	for _, source := range req.Sources {
 		fmt.Fprintf(&message, "\n---\n[sequence=%d]\n", source.Sequence)
