@@ -25,14 +25,14 @@ const (
 func webhookServerYAML(t *testing.T) string {
 	t.Helper()
 	t.Setenv("AURA_TEST_WEBHOOK_SECRET", "webhook-secret-0123456789abcdef")
-	return "webhook:\n  enabled: true\n  listen_address: " + freeLoopbackAddress(t) +
+	return "webhook:\n  enabled: true\n  listen_address: 127.0.0.1:8283" +
 		"\n  keys:\n    - id: primary\n      secret_env: AURA_TEST_WEBHOOK_SECRET\n"
 }
 
 func TestCompositionServerRegistersTheWebhookReconcile(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	result := loadCompositionConfig(t, writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, webhookServerYAML(t)))
+	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, webhookServerYAML(t)))
 	app := buildApp(t, serverCompositionOptions(result, &syncBuffer{}))
 	requireNames(t, "entries", app.group.Names(), []string{
 		"sqlite", "telemetry", "legacy_taint", "memory_purge", "knowledge_folder_sync", "broadcast_resume", "schedule_resume", "schedule_pass", "turn_recovery", "channels",
@@ -111,7 +111,7 @@ func TestServerSettlesTheExecutionOfARecoveredWebhookTurn(t *testing.T) {
 	model := newStubModel(t, stubAnswers)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
 	extra := "runtime:\n  shutdown_timeout: " + serverTurnShutdownTimeout.String() + "\n" + webhookServerYAML(t)
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), stubModelsYAML(model.url), extra)
+	path := writeCompositionConfig(t, stubModelsYAML(model.url), extra)
 	seedConfiguredStorage(t, path)
 	db := compositionDatabase(t, path)
 	admitLeftWebhookTurn(t, db)

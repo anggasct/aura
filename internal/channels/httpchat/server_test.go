@@ -146,3 +146,32 @@ func TestNewServerValidatesArguments(t *testing.T) {
 		})
 	}
 }
+
+func TestServerBoundAddrReportsAssignedPort(t *testing.T) {
+	fixture := newFixture(t, fixtureOptions{})
+	server, err := NewServer(fixture.handler, "127.0.0.1:0", time.Second, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- server.Start(ctx) }()
+
+	addrCtx, addrCancel := context.WithTimeout(t.Context(), testWait)
+	defer addrCancel()
+	addr, err := server.BoundAddr(addrCtx)
+	if err != nil {
+		cancel()
+		t.Fatalf("BoundAddr: %v", err)
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host != "127.0.0.1" || port == "0" {
+		cancel()
+		t.Fatalf("BoundAddr = %q (err=%v), want 127.0.0.1:<nonzero>", addr, err)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+}

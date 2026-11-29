@@ -302,19 +302,6 @@ func writeHTTPChatConfig(t *testing.T, enabled bool, listen string) string {
 	return path
 }
 
-func freeLoopbackAddress(t *testing.T) string {
-	t.Helper()
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Listen: %v", err)
-	}
-	address := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	return address
-}
-
 type bindSignal struct {
 	slog.Handler
 	seen chan struct{}
@@ -348,8 +335,7 @@ func TestHTTPChatListenerBindsOnlyWhenEnabled(t *testing.T) {
 }
 
 func TestHTTPChatListenerServesModelsForActiveKeysOnly(t *testing.T) {
-	address := freeLoopbackAddress(t)
-	path := writeHTTPChatConfig(t, true, address)
+	path := writeHTTPChatConfig(t, true, "127.0.0.1:8282")
 	active := createTestAPIKey(t, path)
 	revokedKey := createTestAPIKey(t, path)
 	revokedID, err := httpchat.ParseKey(revokedKey)
@@ -361,7 +347,16 @@ func TestHTTPChatListenerServesModelsForActiveKeysOnly(t *testing.T) {
 	}
 
 	db := openAccessDB(t, path)
-	server, checks := buildTestHTTPChat(t, path, db, slog.New(slog.DiscardHandler))
+	cfg := mustLoadConfig(t, path)
+	cfg.Channels.HTTP.ListenAddress = "127.0.0.1:0"
+	registry, err := buildAgentRegistry(cfg)
+	if err != nil {
+		t.Fatalf("buildAgentRegistry: %v", err)
+	}
+	server, checks, err := buildHTTPChat(cfg, db, idleRuntime{}, registry, nil, nil, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("buildHTTPChat: %v", err)
+	}
 	if server == nil {
 		t.Fatal("buildHTTPChat(enabled) built no server")
 	}
@@ -372,6 +367,7 @@ func TestHTTPChatListenerServesModelsForActiveKeysOnly(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- server.Start(ctx) }()
+	address := awaitBoundAddr(t, server)
 
 	status := func(bearer string) (int, string) {
 		deadline := time.Now().Add(apiKeyTestWait)

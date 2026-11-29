@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/server"
@@ -31,17 +33,45 @@ type Listener struct {
 	listen     string
 	handler    http.Handler
 	dispatcher *Dispatcher
+	addr       atomic.Pointer[string]
+	ready      chan struct{}
+	readyOnce  sync.Once
 }
 
 var _ server.Listener = (*Listener)(nil)
 
 func (l *Listener) Name() string { return "webhook" }
 
+func (l *Listener) BoundAddr(ctx context.Context) (string, error) {
+	select {
+	case <-l.ready:
+		if addr := l.addr.Load(); addr != nil {
+			return *addr, nil
+		}
+		return "", errors.New("webhook listener did not bind")
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func (l *Listener) signalReady(addr string) {
+	if addr != "" {
+		l.addr.Store(&addr)
+	}
+	l.readyOnce.Do(func() { close(l.ready) })
+}
+
 func (l *Listener) Start(ctx context.Context) error {
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", l.listen)
 	if err != nil {
+		l.signalReady("")
 		return fmt.Errorf("webhook listener: bind %s: %w", l.listen, err)
 	}
+	return l.Serve(ctx, listener)
+}
+
+func (l *Listener) Serve(ctx context.Context, listener net.Listener) error {
+	l.signalReady(listener.Addr().String())
 	srv := &http.Server{
 		Handler:           l.handler,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -166,7 +196,7 @@ func New(deps *Deps) (*Channel, error) {
 	mux := http.NewServeMux()
 	mux.Handle(platformwebhook.StatusPathPrefix, status)
 	mux.Handle("/", handler)
-	listener := &Listener{listen: deps.Config.Listen, handler: mux, dispatcher: dispatcher}
+	listener := &Listener{listen: deps.Config.Listen, handler: mux, dispatcher: dispatcher, ready: make(chan struct{})}
 	return &Channel{
 		listener:   listener,
 		handler:    mux,

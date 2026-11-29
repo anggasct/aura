@@ -134,20 +134,18 @@ func stubModelsYAML(baseURL string) string {
 }
 
 type turnServerConfig struct {
-	path     string
-	chatAddr string
+	path string
 }
 
 func writeTurnServerConfig(t *testing.T, model *stubModel, shutdownTimeout time.Duration) turnServerConfig {
 	t.Helper()
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	chatAddr := freeLoopbackAddress(t)
 	extra := "runtime:\n  shutdown_timeout: " + shutdownTimeout.String() + "\n" +
-		"channels:\n  http:\n    enabled: true\n    listen_address: " + chatAddr + "\n" +
+		"channels:\n  http:\n    enabled: true\n    listen_address: 127.0.0.1:8282\n" +
 		"children:\n  enabled: true\n"
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), stubModelsYAML(model.url), extra)
+	path := writeCompositionConfig(t, stubModelsYAML(model.url), extra)
 	seedConfiguredStorage(t, path)
-	return turnServerConfig{path: path, chatAddr: chatAddr}
+	return turnServerConfig{path: path}
 }
 
 type turnServer struct {
@@ -367,10 +365,11 @@ func TestServerTurnRunsAsADurableRun(t *testing.T) {
 	key := createOwnerAPIKey(t, cfg.path)
 	srv := buildTurnServer(t, cfg.path)
 	srv.run(t)
-	awaitChatListener(t, cfg.chatAddr)
+	chatAddr := awaitBoundAddr(t, srv.app.httpChat)
+	awaitChatListener(t, chatAddr)
 	requireNames(t, "hosted handlers", srv.hostedHandlers(t),
 		[]string{runtimeengine.HandlerName, broadcast.HandlerName, schedule.HandlerName, child.HandlerName, workflow.HandlerName})
-	turnID := postChatTurn(t, cfg.chatAddr, key)
+	turnID := postChatTurn(t, chatAddr, key)
 	db := compositionDatabase(t, cfg.path)
 	if got, want := awaitRunEnded(t, db, turnID), (storedRun{handler: runtimeengine.HandlerName, state: "succeeded"}); got != want {
 		t.Errorf("turn run = %+v, want %+v", got, want)

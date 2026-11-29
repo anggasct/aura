@@ -45,7 +45,7 @@ func TestForgetStopsLiveRunsBeforeErasing(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(definitions, "demo.yaml"), []byte(validWorkflowYAML), 0o600); err != nil {
 			t.Fatalf("write definition: %v", err)
 		}
-		path := writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, fmt.Sprintf("workflows:\n  definitions_dir: %s\n", definitions))
+		path := writeCompositionConfig(t, compositionModelsYAML, fmt.Sprintf("workflows:\n  definitions_dir: %s\n", definitions))
 		srv := buildCompositionServer(t, path)
 		srv.run(t)
 		command := buildApp(t, commandCompositionOptions(loadCompositionConfig(t, path), &syncBuffer{}, PartWorkflows))

@@ -63,6 +63,13 @@ func loadCompositionConfig(t *testing.T, path string) *appconfig.LoadResult {
 	if err != nil {
 		t.Fatalf("appconfig.Load: %v", err)
 	}
+	result.Config.Health.Listen = "127.0.0.1:0"
+	if result.Config.Channels.HTTP.Enabled {
+		result.Config.Channels.HTTP.ListenAddress = "127.0.0.1:0"
+	}
+	if result.Config.Webhook.Enabled {
+		result.Config.Webhook.Listen = "127.0.0.1:0"
+	}
 	return &result
 }
 

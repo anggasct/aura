@@ -14,7 +14,7 @@ func buildServerPhases(t *testing.T, extra string) *build {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
 	t.Setenv("AURA_TEST_OWNER_ROUTE_TOKEN", "123456:token")
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, extra)
+	path := writeCompositionConfig(t, compositionModelsYAML, extra)
 	b := newBuild(serverCompositionOptions(loadCompositionConfig(t, path), &syncBuffer{}))
 	t.Cleanup(func() {
 		if b.group != nil {

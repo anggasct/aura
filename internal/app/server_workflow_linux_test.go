@@ -35,7 +35,7 @@ func writeWorkflowServerConfig(t *testing.T) string {
 		t.Fatalf("write definition: %v", err)
 	}
 	extra := fmt.Sprintf("workflows:\n  definitions_dir: %s\n", definitions)
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), compositionModelsYAML, extra)
+	path := writeCompositionConfig(t, compositionModelsYAML, extra)
 	workspace := loadCompositionConfig(t, path).Config.Tools.Workspace
 	for _, name := range []string{"first.txt", "second.txt"} {
 		if err := os.WriteFile(filepath.Join(workspace, name), []byte(name), 0o600); err != nil {

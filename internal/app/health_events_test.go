@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"net"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -66,15 +65,9 @@ func TestShutdownFlipsDrainingBeforeSocketCloses(t *testing.T) {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	bind, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("bind: %v", err)
-	}
-	addr := bind.Addr().String()
-	_ = bind.Close()
 	cfg := appconfig.Default()
 	cfg.Storage.Path = dataRoot
-	cfg.Health.Listen = addr
+	cfg.Health.Listen = "127.0.0.1:0"
 	listener, err := buildProbeServer(&cfg, nil, turnstore.NewEventStore(db), turnstore.NewSessionService(db))
 	if err != nil {
 		t.Fatalf("buildProbeServer: %v", err)
@@ -83,6 +76,7 @@ func TestShutdownFlipsDrainingBeforeSocketCloses(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- listener.Start(ctx) }()
+	addr := awaitBoundAddr(t, listener)
 	waitForProbe(t, addr, "/livez")
 
 	cancel()

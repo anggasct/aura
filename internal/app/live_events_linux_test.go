@@ -26,7 +26,7 @@ func TestBuildRelaysAnEffectfulToolRequestToTheTurnSubscriber(t *testing.T) {
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
 	model := newStubModel(t, stubHoldsItsAnswer)
 	persona := strings.ReplaceAll(compositionPersonaYAML, "[read_file]", "[read_file, write_file]")
-	path := writeCompositionConfig(t, freeLoopbackAddress(t), stubModelsYAML(model.url), persona)
+	path := writeCompositionConfig(t, stubModelsYAML(model.url), persona)
 	seedConfiguredStorage(t, path)
 	result := loadCompositionConfig(t, path)
 	result.CapabilityReport = capabilitytest.Report(t, "workspace-write")
