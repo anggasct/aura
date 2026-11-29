@@ -117,6 +117,7 @@ func TestValidateKnowledgeTools(t *testing.T) {
 	catalog := []auratools.Definition{
 		{Name: "read_file", Version: auratools.Version},
 		{Name: "web_fetch", Version: auratools.Version, ExternalSink: true},
+		{Name: "email_send", Version: auratools.Version, Channel: "email"},
 	}
 	for _, test := range []struct {
 		name   string
@@ -126,6 +127,15 @@ func TestValidateKnowledgeTools(t *testing.T) {
 		{"principal tool that sends data out beside principal knowledge", definitionConfig(func(p *Persona) {
 			p.Knowledge, p.PrincipalKnowledge, p.PrincipalTools = []string{"docs"}, []string{"docs"}, []string{"web_fetch"}
 		}), "definitions[0].principal_tools: persona_invalid: lists \"web_fetch\", which sends data out, while agents.definitions[0].principal_knowledge is not empty"},
+		{"channel tool beside principal knowledge", definitionConfig(func(p *Persona) {
+			p.Knowledge, p.PrincipalKnowledge, p.PrincipalTools = []string{"docs"}, []string{"docs"}, []string{"email_send"}
+		}), "definitions[0].principal_tools: persona_invalid: lists \"email_send\", which sends data out, while agents.definitions[0].principal_knowledge is not empty"},
+		{"mcp entry beside principal knowledge", definitionConfig(func(p *Persona) {
+			p.Knowledge, p.PrincipalKnowledge, p.PrincipalTools = []string{"docs"}, []string{"docs"}, []string{"mcp_docs"}
+		}), "definitions[0].principal_tools: persona_invalid: lists \"mcp_docs\", which sends data out, while agents.definitions[0].principal_knowledge is not empty"},
+		{"plugin entry beside public knowledge", definitionConfig(func(p *Persona) {
+			p.Knowledge, p.PublicKnowledge, p.PublicTools = []string{"docs"}, []string{"docs"}, []string{"plugin_mail"}
+		}), "definitions[0].public_tools: persona_invalid: lists \"plugin_mail\", which sends data out, while agents.definitions[0].public_knowledge is not empty"},
 		{"public tool that is not a known tool beside public knowledge", definitionConfig(func(p *Persona) {
 			p.Knowledge, p.PublicKnowledge, p.PublicTools = []string{"docs"}, []string{"docs"}, []string{"ghost_tool"}
 		}), "definitions[0].public_tools: persona_invalid: lists \"ghost_tool\", which is not a known tool or sends data out, while agents.definitions[0].public_knowledge is not empty"},

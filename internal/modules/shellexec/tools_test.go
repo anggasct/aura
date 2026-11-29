@@ -18,8 +18,8 @@ func TestShellexecToolMatchesBuiltinCatalog(t *testing.T) {
 	if got.Name != ToolName || got.Version != tools.Version || got.Validator == nil {
 		t.Fatalf("ToolDefinition() = %+v", got)
 	}
-	if !got.RequiresApproval || !got.Effectful || !slices.Equal(got.RequiredCapabilities, []string{"exec-linux"}) {
-		t.Fatalf("ToolDefinition() = %+v, want RequiresApproval, Effectful, and exec-linux", got)
+	if !got.RequiresApproval || !got.Effectful || !got.ExternalSink || !got.IsExternalSink() || !slices.Equal(got.RequiredCapabilities, []string{"exec-linux"}) {
+		t.Fatalf("ToolDefinition() = %+v, want RequiresApproval, Effectful, ExternalSink, and exec-linux", got)
 	}
 
 	payloads := []struct {

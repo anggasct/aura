@@ -41,7 +41,7 @@ func sendToolRequest(class principal.Class, session, args string) *toolbroker.To
 
 func TestEmailSendValidation(t *testing.T) {
 	definition := SendToolDefinition()
-	if !definition.Effectful || !definition.OptIn || definition.Channel != principal.ChannelEmail {
+	if !definition.Effectful || !definition.OptIn || !definition.ExternalSink || !definition.IsExternalSink() || definition.Channel != principal.ChannelEmail {
 		t.Fatalf("definition = %+v", definition)
 	}
 	cases := []struct {

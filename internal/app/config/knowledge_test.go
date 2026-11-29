@@ -72,8 +72,14 @@ func TestLoad_PersonaKnowledgeRejectsSinksInTheMatchingClassList(t *testing.T) {
 		"web_fetch for the public":      {fields: "      knowledge: [faq]\n      public_knowledge: [faq]\n      public_tools: [web_fetch]\n", detail: "public_tools: persona_invalid: lists \"web_fetch\""},
 		"web_search for the public":     {fields: "      knowledge: [faq]\n      public_knowledge: [faq]\n      public_tools: [kb_search, web_search]\n", detail: "public_tools: persona_invalid: lists \"web_search\""},
 		"workflow_start for the public": {fields: "      knowledge: [faq]\n      public_knowledge: [faq]\n      public_tools: [workflow_start]\n", detail: "public_tools: persona_invalid: lists \"workflow_start\""},
+		"email_send for the public":     {fields: "      knowledge: [faq]\n      public_knowledge: [faq]\n      public_tools: [email_send]\n", detail: "public_tools: persona_invalid: lists \"email_send\", which sends data out"},
+		"exec for the public":           {fields: "      knowledge: [faq]\n      public_knowledge: [faq]\n      public_tools: [exec]\n", detail: "public_tools: persona_invalid: lists \"exec\", which sends data out"},
+		"mcp server for the public":     {fields: "      knowledge: [faq]\n      public_knowledge: [faq]\n      public_tools: [mcp_docs]\n", detail: "public_tools: persona_invalid: lists \"mcp_docs\", which sends data out"},
+		"plugin for the public":         {fields: "      knowledge: [faq]\n      public_knowledge: [faq]\n      public_tools: [plugin_weather]\n", detail: "public_tools: persona_invalid: lists \"plugin_weather\", which sends data out"},
 		"workflow_start for trusted":    {fields: "      knowledge: [faq]\n      principal_knowledge: [faq]\n      principal_tools: [workflow_start]\n", detail: "principal_tools: persona_invalid: lists \"workflow_start\""},
 		"web_fetch for trusted":         {fields: "      knowledge: [faq]\n      principal_knowledge: [faq]\n      principal_tools: [read_file, web_fetch]\n", detail: "principal_tools: persona_invalid: lists \"web_fetch\""},
+		"email_send for trusted":        {fields: "      knowledge: [faq]\n      principal_knowledge: [faq]\n      principal_tools: [email_send]\n", detail: "principal_tools: persona_invalid: lists \"email_send\", which sends data out"},
+		"exec for trusted":              {fields: "      knowledge: [faq]\n      principal_knowledge: [faq]\n      principal_tools: [exec]\n", detail: "principal_tools: persona_invalid: lists \"exec\", which sends data out"},
 		"mcp server for trusted":        {fields: "      knowledge: [faq]\n      principal_knowledge: [faq]\n      principal_tools: [mcp_docs]\n", detail: "principal_tools: persona_invalid: lists \"mcp_docs\""},
 		"plugin for trusted":            {fields: "      knowledge: [faq]\n      principal_knowledge: [faq]\n      principal_tools: [plugin_weather]\n", detail: "principal_tools: persona_invalid: lists \"plugin_weather\""},
 	}
@@ -96,6 +102,9 @@ func TestLoad_PersonaKnowledgeTreatsUnknownToolsAsSinks(t *testing.T) {
 		"github_comment": {tools: "[github_comment]", detail: "which is not a known tool or sends data out"},
 		"github_merge":   {tools: "[github_merge]", detail: "which is not a known tool or sends data out"},
 		"web_fetch":      {tools: "[web_fetch]", detail: "which sends data out"},
+		"email_send":     {tools: "[email_send]", detail: "which sends data out"},
+		"exec":           {tools: "[exec]", detail: "which sends data out"},
+		"code_execute":   {tools: "[code_execute]"},
 		"read_file":      {tools: "[read_file]"},
 	}
 	for name, test := range tests {
