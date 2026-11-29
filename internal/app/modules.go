@@ -3297,6 +3297,26 @@ func configuredToolSecrets(toolsCfg *appconfig.Tools) []string {
 	return toolsCfg.WebSearch.ConfiguredSecrets()
 }
 
+func newDurableEffectOwners(db *sql.DB) (effect.RetainedOwnerCheck, error) {
+	runs, err := durablesqlite.NewRetainedRunCheck(db)
+	if err != nil {
+		return nil, err
+	}
+	wfStore, err := workflow.NewStore(db, turnstore.NewTurnStore(db))
+	if err != nil {
+		return nil, err
+	}
+	bcstStore, err := broadcast.NewSQLiteStore(db)
+	if err != nil {
+		return nil, err
+	}
+	return effect.NewDurableOwnerCheck(
+		runs,
+		effect.WithWorkflowRunKeys(wfStore.DurableKeysByRunIDs),
+		effect.WithBroadcastDigestMembers(bcstStore.DigestMemberIDsByParents),
+	)
+}
+
 func newChannelEffects(db *sql.DB, logger *slog.Logger) (*effect.Executor, error) {
 	if db == nil {
 		return nil, errors.New("storage database is required")
@@ -3304,7 +3324,11 @@ func newChannelEffects(db *sql.DB, logger *slog.Logger) (*effect.Executor, error
 	if logger == nil {
 		logger = slog.Default()
 	}
-	journal, err := effect.NewJournal(db, effect.Options{Logger: logger, Turns: turnstore.NewTurnStore(db)})
+	retainedOwners, err := newDurableEffectOwners(db)
+	if err != nil {
+		return nil, err
+	}
+	journal, err := effect.NewJournal(db, effect.Options{Logger: logger, Turns: turnstore.NewTurnStore(db)}, effect.WithRetainedOwners(retainedOwners))
 	if err != nil {
 		return nil, err
 	}

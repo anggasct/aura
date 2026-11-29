@@ -126,12 +126,21 @@ type PrepareRequest struct {
 }
 
 type Journal struct {
-	db       *sql.DB
-	clock    durable.Clock
-	logger   *slog.Logger
-	observer Observer
-	events   EventPublisher
-	turns    TurnStore
+	db             *sql.DB
+	clock          durable.Clock
+	logger         *slog.Logger
+	observer       Observer
+	events         EventPublisher
+	turns          TurnStore
+	retainedOwners RetainedOwnerCheck
+}
+
+type JournalOption func(*Journal)
+
+func WithRetainedOwners(check RetainedOwnerCheck) JournalOption {
+	return func(j *Journal) {
+		j.retainedOwners = check
+	}
 }
 
 type EventPublisher interface {
@@ -152,7 +161,7 @@ type Options struct {
 	Turns    TurnStore
 }
 
-func NewJournal(db *sql.DB, opts Options) (*Journal, error) {
+func NewJournal(db *sql.DB, opts Options, extra ...JournalOption) (*Journal, error) {
 	if db == nil {
 		return nil, codedError(ErrorCodeInvalidArgument, "effect: database handle must not be nil", nil)
 	}
@@ -168,7 +177,13 @@ func NewJournal(db *sql.DB, opts Options) (*Journal, error) {
 	if opts.Observer == nil {
 		opts.Observer = observerFunc(noopObserver)
 	}
-	return &Journal{db: db, clock: opts.Clock, logger: opts.Logger, observer: opts.Observer, events: opts.Events, turns: opts.Turns}, nil
+	j := &Journal{db: db, clock: opts.Clock, logger: opts.Logger, observer: opts.Observer, events: opts.Events, turns: opts.Turns}
+	for _, opt := range extra {
+		if opt != nil {
+			opt(j)
+		}
+	}
+	return j, nil
 }
 
 const insertIntentSQL = `

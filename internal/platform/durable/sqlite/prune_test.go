@@ -143,3 +143,27 @@ func TestPruneEndedRejectsBadRequests(t *testing.T) {
 		t.Fatalf("runs = %q, want the old run kept", got)
 	}
 }
+
+func TestRetainedRunCheckReportsExistingRunsAndSessionTurns(t *testing.T) {
+	if _, err := NewRetainedRunCheck(nil); err == nil {
+		t.Fatal("NewRetainedRunCheck(nil) = nil, want error")
+	}
+	db := openDB(t, newDatabaseFile(t))
+	insertStampedRun(t, db, stampedRun{key: "run-live", handler: "job", state: durable.RunRunning, at: pruneBase})
+	insertStampedRun(t, db, stampedRun{key: "run-ended", handler: "job", state: durable.RunSucceeded, at: pruneBase})
+
+	check, err := NewRetainedRunCheck(db)
+	if err != nil {
+		t.Fatalf("NewRetainedRunCheck: %v", err)
+	}
+	runs, turns, err := check.RetainedKeys(t.Context(), []string{"run-live", "run-ended", "run-pruned"}, []string{"turn-absent"})
+	if err != nil {
+		t.Fatalf("RetainedKeys: %v", err)
+	}
+	if !runs["run-live"] || !runs["run-ended"] || runs["run-pruned"] {
+		t.Fatalf("retained runs = %v, want run-live and run-ended only", runs)
+	}
+	if len(turns) != 0 {
+		t.Fatalf("retained turns = %v, want empty", turns)
+	}
+}

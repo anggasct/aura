@@ -597,3 +597,47 @@ func (s *Store) RunByDurableKey(ctx context.Context, durableKey string) (*RunSum
 	run, err := s.Run(ctx, runID)
 	return run, err == nil, err
 }
+
+const durableKeyBatchSize = 500
+
+func (s *Store) DurableKeysByRunIDs(ctx context.Context, runIDs []string) (map[string]string, error) {
+	keys := make(map[string]string)
+	if len(runIDs) == 0 {
+		return keys, nil
+	}
+	for start := 0; start < len(runIDs); start += durableKeyBatchSize {
+		end := min(start+durableKeyBatchSize, len(runIDs))
+		if err := s.durableKeysBatch(ctx, runIDs[start:end], keys); err != nil {
+			return nil, err
+		}
+	}
+	return keys, nil
+}
+
+func (s *Store) durableKeysBatch(ctx context.Context, batch []string, out map[string]string) error {
+	encoded, err := json.Marshal(batch)
+	if err != nil {
+		return fmt.Errorf("workflow durable keys: encode batch: %w", err)
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT id, COALESCE(durable_key, '') FROM workflow_run WHERE id IN (SELECT value FROM json_each(?))`,
+		string(encoded),
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("workflow durable keys: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id, durableKey string
+		if err := rows.Scan(&id, &durableKey); err != nil {
+			return sqlite.Classify(fmt.Errorf("workflow durable keys: %w", err))
+		}
+		if durableKey != "" {
+			out[id] = durableKey
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return sqlite.Classify(fmt.Errorf("workflow durable keys: %w", err))
+	}
+	return nil
+}
