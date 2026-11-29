@@ -23,6 +23,7 @@ func TestInvalidSecretReferenceFailsAtDecodeWithItsPosition(t *testing.T) {
 		{"telemetry credential", "telemetry.credential_ref", "version: 1\ntelemetry:\n  credential_ref: " + canary + "\n"},
 		{"web search credential", "tools.web_search.credential_ref", "version: 1\ntools:\n  web_search:\n    credential_ref: " + canary + "\n"},
 		{"knowledge embedding credential", "knowledge.embedding.credential_ref", "version: 1\nknowledge:\n  embedding:\n    credential_ref: " + canary + "\n"},
+		{"knowledge rerank credential", "knowledge.rerank.credential_ref", "version: 1\nknowledge:\n  rerank:\n    credential_ref: " + canary + "\n"},
 		{"github credential", "tools.github.credentials[0].ref", "version: 1\ntools:\n  github:\n    credentials:\n      - name: ci\n        ref: " + canary + "\n"},
 		{"model api key", "models.definitions[primary].api_key_ref", "version: 1\nmodels:\n  definitions:\n    primary:\n      api_key_ref: " + canary + "\n"},
 	}

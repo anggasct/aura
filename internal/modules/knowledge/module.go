@@ -133,6 +133,18 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		}))
 	}
 
+	rerankWiring, err := NewRerankWiring(deps.Config, deps.Resolver)
+	if err != nil {
+		_ = mod.Close()
+		return nil, err
+	}
+	if rerankWiring.Settings != nil && rerankWiring.Reranker != nil {
+		retrieverOpts = append(retrieverOpts, WithReranker(&RerankWiringConfig{
+			Reranker: rerankWiring.Reranker,
+			Settings: rerankWiring.Settings,
+		}))
+	}
+
 	index, err := NewSQLiteIndex(pool)
 	if err != nil {
 		_ = mod.Close()

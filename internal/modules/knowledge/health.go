@@ -16,11 +16,13 @@ import (
 const (
 	ComponentKnowledge          = "knowledge"
 	ComponentKnowledgeEmbedding = "knowledge_embedding"
+	ComponentKnowledgeRerank    = "knowledge_rerank"
 
 	ScopeChunkLimit = 200000
 
 	RemediationReview = "review-knowledge-collections"
 	RemediationEmbed  = "embed-knowledge-collections"
+	RemediationRerank = "review-knowledge-rerank"
 )
 
 type PersonaScope struct {
@@ -199,6 +201,55 @@ func collectionEmbeddingFinding(state *EmbeddingHealthState, collection *Embeddi
 	return finding
 }
 
+type RerankHealthState struct {
+	Available   bool
+	Destination string
+	Loopback    bool
+	Model       string
+	APIStyle    string
+}
+
+type RerankChecker struct {
+	State func(ctx context.Context) (RerankHealthState, error)
+}
+
+func (c RerankChecker) Check(ctx context.Context) []health.Finding {
+	now := time.Now().UTC()
+	if c.State == nil {
+		return []health.Finding{{Component: ComponentKnowledgeRerank, Code: "knowledge_rerank_unknown", Status: health.StatusUnknown, Detail: "knowledge rerank state is not wired", CheckedAt: now}}
+	}
+	state, err := c.State(ctx)
+	if err != nil {
+		return []health.Finding{{Component: ComponentKnowledgeRerank, Code: "knowledge_rerank_unknown", Status: health.StatusUnknown, Detail: "knowledge rerank state unavailable", CheckedAt: now}}
+	}
+	if !state.Available {
+		return []health.Finding{{
+			Component:   ComponentKnowledgeRerank,
+			Code:        "kb_rerank_unavailable",
+			Status:      health.StatusDegraded,
+			Remediation: RemediationRerank,
+			Detail:      "rerank credential could not be resolved; retrieval will skip reranking",
+			CheckedAt:   now,
+		}}
+	}
+	locality := "remote"
+	if state.Loopback {
+		locality = "loopback"
+	}
+	detail := fmt.Sprintf("reranker (%s) at %s (%s) is ready", state.APIStyle, state.Destination, locality)
+	if state.Model != "" {
+		detail = fmt.Sprintf("reranker %s (%s) at %s (%s) is ready", state.Model, state.APIStyle, state.Destination, locality)
+	}
+	return []health.Finding{{
+		Component:   ComponentKnowledgeRerank,
+		Code:        "ok",
+		Status:      health.StatusUp,
+		Remediation: health.RemediationNone,
+		Detail:      detail,
+		CheckedAt:   now,
+	}}
+}
+
 func HealthChecks(cfg *Config, scopes []PersonaScope, dbPath string, timeout time.Duration) []health.RegisteredCheck {
 	var checks []health.RegisteredCheck
 	if len(scopes) > 0 {
@@ -217,7 +268,36 @@ func HealthChecks(cfg *Config, scopes []PersonaScope, dbPath string, timeout tim
 			Remediation: RemediationEmbed,
 		})
 	}
+	if cfg != nil && cfg.Rerank != nil {
+		checks = append(checks, health.RegisteredCheck{
+			ID:          ComponentKnowledgeRerank,
+			Checker:     RerankChecker{State: rerankHealthReader(cfg)},
+			Timeout:     timeout,
+			Remediation: health.RemediationNone,
+		})
+	}
 	return checks
+}
+
+func rerankHealthReader(cfg *Config) func(ctx context.Context) (RerankHealthState, error) {
+	return func(context.Context) (RerankHealthState, error) {
+		if cfg == nil || cfg.Rerank == nil {
+			return RerankHealthState{}, nil
+		}
+		rerankConfig := cfg.Rerank
+		endpoint, err := rerankConfig.Endpoint()
+		if err != nil {
+			return RerankHealthState{}, err
+		}
+		_, available := ResolveRerankCredential(rerankConfig.CredentialRef)
+		return RerankHealthState{
+			Available:   available,
+			Destination: endpoint.Authority(),
+			Loopback:    endpoint.Loopback,
+			Model:       rerankConfig.Model,
+			APIStyle:    rerankConfig.APIStyle,
+		}, nil
+	}
 }
 
 func scopeReader(configured []PersonaScope, dbPath string) func(ctx context.Context) ([]ScopeStatus, bool, error) {

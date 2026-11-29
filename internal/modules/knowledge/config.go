@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/embedding"
+	"github.com/anggasct/aura/internal/platform/rerank"
 	"github.com/anggasct/aura/internal/platform/secret"
 )
 
@@ -17,6 +19,10 @@ const (
 	EmbeddingRoleNone      = embedding.RoleStyleNone
 	EmbeddingRoleInputType = embedding.RoleStyleInputType
 	EmbeddingRolePrefix    = embedding.RoleStylePrefix
+
+	RerankAPIStyleCohere = rerank.APIStyleCohere
+	RerankAPIStyleVoyage = rerank.APIStyleVoyage
+	RerankAPIStyleTEI    = rerank.APIStyleTEI
 
 	DefaultEmbeddingDimensionsField = "dimensions"
 	DefaultEmbeddingBatchSize       = 96
@@ -26,11 +32,19 @@ const (
 	MaxEmbeddingDimensions = 8192
 	MinEmbeddingMaxMemory  = configkit.ByteSize(1 << 20)
 
+	DefaultRerankMaxCandidates = 25
+	MinRerankMaxCandidates     = 5
+	MaxRerankMaxCandidates     = rerank.MaxDocuments
+	DefaultRerankTimeout       = configkit.Duration(rerank.DefaultTimeout)
+	MinRerankTimeout           = configkit.Duration(100 * time.Millisecond)
+	MaxRerankTimeout           = configkit.Duration(3 * time.Second)
+
 	maxEmbeddingModelLength  = 200
 	maxEmbeddingPrefixLength = 256
 	maxEmbeddingFieldLength  = 32
 
 	embeddingBaseURLField = "embedding.base_url"
+	rerankBaseURLField    = "rerank.base_url"
 )
 
 var (
@@ -44,6 +58,18 @@ var (
 
 type Config struct {
 	Embedding *EmbeddingConfig `json:"embedding,omitempty"`
+	Rerank    *RerankConfig    `json:"rerank,omitempty"`
+}
+
+type RerankConfig struct {
+	BaseURL       string             `json:"base_url"`
+	Model         string             `json:"model"`
+	APIStyle      string             `json:"api_style"`
+	CredentialRef secret.Ref         `json:"credential_ref,omitzero"`
+	MaxCandidates int                `json:"max_candidates"`
+	Timeout       configkit.Duration `json:"timeout"`
+	PublicQueries bool               `json:"public_queries"`
+	Collections   []string           `json:"collections,omitempty"`
 }
 
 type EmbeddingConfig struct {
@@ -99,11 +125,52 @@ func (e *EmbeddingConfig) ClientConfig() embedding.Config {
 	}
 }
 
+func (*RerankConfig) Default() any {
+	return RerankConfig{
+		APIStyle:      RerankAPIStyleCohere,
+		MaxCandidates: DefaultRerankMaxCandidates,
+		Timeout:       DefaultRerankTimeout,
+	}
+}
+
+func (r *RerankConfig) Endpoint() (egress.ServiceEndpoint, error) {
+	if r == nil {
+		return egress.ServiceEndpoint{}, configkit.Invalid("rerank", "is not configured")
+	}
+	endpoint, err := egress.ParseServiceEndpoint(r.BaseURL)
+	if err != nil {
+		return egress.ServiceEndpoint{}, configkit.Invalid(rerankBaseURLField, err.Error())
+	}
+	return endpoint, nil
+}
+
+func (r *RerankConfig) ClientConfig() rerank.Config {
+	if r == nil {
+		return rerank.Config{}
+	}
+	return rerank.Config{
+		BaseURL:  r.BaseURL,
+		Model:    r.Model,
+		APIStyle: r.APIStyle,
+		Timeout:  time.Duration(r.Timeout),
+	}
+}
+
 func (c *Config) Validate() error {
-	if c == nil || c.Embedding == nil {
+	if c == nil {
 		return nil
 	}
-	cfg := c.Embedding
+	var problems []error
+	if c.Embedding != nil {
+		problems = append(problems, validateEmbedding(c.Embedding)...)
+	}
+	if c.Rerank != nil {
+		problems = append(problems, validateRerank(c.Rerank)...)
+	}
+	return errors.Join(problems...)
+}
+
+func validateEmbedding(cfg *EmbeddingConfig) []error {
 	var problems []error
 	if _, err := egress.ParseServiceEndpoint(cfg.BaseURL); err != nil {
 		problems = append(problems, configkit.Invalid(embeddingBaseURLField, err.Error()))
@@ -122,7 +189,59 @@ func (c *Config) Validate() error {
 	if cfg.MaxMemory < MinEmbeddingMaxMemory {
 		problems = append(problems, configkit.Invalid("embedding.max_memory", fmt.Sprintf("must be at least %s", MinEmbeddingMaxMemory)))
 	}
-	return errors.Join(problems...)
+	return problems
+}
+
+func validateRerank(cfg *RerankConfig) []error {
+	var problems []error
+	if _, err := egress.ParseServiceEndpoint(cfg.BaseURL); err != nil {
+		problems = append(problems, configkit.Invalid(rerankBaseURLField, err.Error()))
+	}
+	switch cfg.APIStyle {
+	case RerankAPIStyleCohere, RerankAPIStyleVoyage, RerankAPIStyleTEI:
+	default:
+		problems = append(problems, configkit.Invalid("rerank.api_style", "must be cohere, voyage or tei"))
+	}
+	if cfg.APIStyle == RerankAPIStyleTEI {
+		if cfg.Model != "" && (len(cfg.Model) > maxEmbeddingModelLength || !embeddingModelPattern.MatchString(cfg.Model)) {
+			problems = append(problems, configkit.Invalid("rerank.model", "must be a plain model name"))
+		}
+	} else if len(cfg.Model) > maxEmbeddingModelLength || !embeddingModelPattern.MatchString(cfg.Model) {
+		problems = append(problems, configkit.Invalid("rerank.model", "is required and must be a plain model name"))
+	}
+	if cfg.MaxCandidates < MinRerankMaxCandidates || cfg.MaxCandidates > MaxRerankMaxCandidates {
+		problems = append(problems, configkit.Invalid("rerank.max_candidates", fmt.Sprintf("must be between %d and %d", MinRerankMaxCandidates, MaxRerankMaxCandidates)))
+	}
+	if cfg.Timeout < MinRerankTimeout || cfg.Timeout > MaxRerankTimeout {
+		problems = append(problems, configkit.Invalid("rerank.timeout", fmt.Sprintf("must be between %s and %s", time.Duration(MinRerankTimeout), time.Duration(MaxRerankTimeout))))
+	}
+	problems = append(problems, validateRerankCollections(cfg.Collections)...)
+	return problems
+}
+
+func validateRerankCollections(collections []string) []error {
+	var problems []error
+	seen := make(map[string]struct{}, len(collections))
+	invalidFound := false
+	duplicateFound := false
+	for _, id := range collections {
+		if !ValidCollectionID(id) {
+			if !invalidFound {
+				problems = append(problems, configkit.Invalid("rerank.collections", "entries must be valid collection identifiers"))
+				invalidFound = true
+			}
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			if !duplicateFound {
+				problems = append(problems, configkit.Invalid("rerank.collections", "must not list a collection twice"))
+				duplicateFound = true
+			}
+			continue
+		}
+		seen[id] = struct{}{}
+	}
+	return problems
 }
 
 func validateEmbeddingField(field string) []error {

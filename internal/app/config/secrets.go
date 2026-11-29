@@ -143,6 +143,14 @@ func AdditionalConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 			secrets = append(secrets, entry)
 		}
 	}
+	if cfg.Knowledge != nil && cfg.Knowledge.Rerank != nil {
+		rerankConfig := cfg.Knowledge.Rerank
+		if ref := rerankConfig.CredentialRef.Reference(); ref.Env != "" || ref.File != "" {
+			entry := referenceSecret("knowledge_rerank_credential", ref)
+			entry.Optional = true
+			secrets = append(secrets, entry)
+		}
+	}
 	if cfg.MCP != nil {
 		for i := range cfg.MCP.Servers {
 			server := &cfg.MCP.Servers[i]

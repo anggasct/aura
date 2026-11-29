@@ -77,10 +77,30 @@ func WithEmbedTimeout(timeout time.Duration) RetrieverOption {
 	}
 }
 
+func WithReranker(cfg *RerankWiringConfig) RetrieverOption {
+	return func(r *Retriever) error {
+		if cfg == nil || cfg.Reranker == nil || cfg.Settings == nil || !cfg.Settings.valid() {
+			return Errorf(ErrorCodeInvalidArgument, "reranking needs a reranker and valid settings")
+		}
+		settings := *cfg.Settings
+		settings.Collections = slices.Clone(cfg.Settings.Collections)
+		r.rerank = &rerankPath{reranker: cfg.Reranker, settings: &settings}
+		return nil
+	}
+}
+
 type Retriever struct {
 	index   Index
 	secrets SecretSource
 	vectors *vectorPath
+	rerank  *rerankPath
+}
+
+func (r *Retriever) Budget() time.Duration {
+	if r == nil || r.rerank == nil {
+		return RetrievalBudget
+	}
+	return RetrievalBudget + min(r.rerank.settings.Timeout, time.Duration(MaxRerankTimeout))
 }
 
 func NewRetriever(index Index, secrets SecretSource, opts ...RetrieverOption) (*Retriever, error) {
@@ -144,6 +164,7 @@ func (r *Retriever) Search(ctx context.Context, request *SearchRequest) (Retriev
 			screened[i].Trusted = false
 		}
 	}
+	screened, mode = r.rerank.rerank(ctx, request, screened, mode, vault)
 	return Retrieval{Hits: screened[:min(len(screened), request.Depth)], Mode: mode}, nil
 }
 

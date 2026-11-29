@@ -162,7 +162,7 @@ func decodeKnowledgeJournal(raw []byte, fallback *knowledgeJournal) knowledgeJou
 
 func (p *ContextProvider) retrieve(ctx context.Context, req *turn.TurnRequest) []byte {
 	started := time.Now()
-	budgeted, cancel := context.WithTimeout(ctx, RetrievalBudget)
+	budgeted, cancel := context.WithTimeout(ctx, p.retriever.Budget())
 	defer cancel()
 	evidence, err := p.search(budgeted, req)
 	onlyTrusted := evidence.OnlyTrusted

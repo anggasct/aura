@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/secret/secrettest"
 )
 
 func scopesOf(scopes []ScopeStatus, indexed bool, err error) func(context.Context) ([]ScopeStatus, bool, error) {
@@ -240,4 +241,99 @@ func TestHealthChecksIncludesEmbeddingWithoutPersonaScopes(t *testing.T) {
 	if len(withScopes) != 2 || withScopes[0].ID != ComponentKnowledge || withScopes[1].ID != ComponentKnowledgeEmbedding {
 		t.Fatalf("scoped checks = %+v, want [%s, %s]", withScopes, ComponentKnowledge, ComponentKnowledgeEmbedding)
 	}
+}
+
+func TestRerankHealthCheck(t *testing.T) {
+	t.Run("silent when rerank config is nil", func(t *testing.T) {
+		checks := HealthChecks(&Config{}, nil, "/nonexistent/path/aura.db", time.Second)
+		if len(checks) != 0 {
+			t.Fatalf("checks = %+v, want none", checks)
+		}
+	})
+
+	t.Run("reports status up without opening sqlite when credential resolves", func(t *testing.T) {
+		const secretToken = "sk-rerank-health-secret-999"
+		t.Setenv("KB_RERANK_HEALTH_KEY", secretToken)
+		cfg := &Config{Rerank: &RerankConfig{
+			BaseURL:       "https://api.cohere.com/v2",
+			Model:         "rerank-v3.5",
+			APIStyle:      RerankAPIStyleCohere,
+			CredentialRef: secrettest.Ref("env://KB_RERANK_HEALTH_KEY"),
+			MaxCandidates: DefaultRerankMaxCandidates,
+			Timeout:       DefaultRerankTimeout,
+		}}
+		checks := HealthChecks(cfg, nil, "/nonexistent/path/aura.db", time.Second)
+		if len(checks) != 1 || checks[0].ID != ComponentKnowledgeRerank {
+			t.Fatalf("checks = %+v, want [%s]", checks, ComponentKnowledgeRerank)
+		}
+		findings := checks[0].Checker.Check(t.Context())
+		if len(findings) != 1 {
+			t.Fatalf("findings = %+v", findings)
+		}
+		f := findings[0]
+		if f.Component != ComponentKnowledgeRerank || f.Code != "ok" || f.Status != health.StatusUp || f.Remediation != health.RemediationNone {
+			t.Fatalf("finding = %+v, want ok/up/none", f)
+		}
+		for _, want := range []string{"rerank-v3.5", "cohere", "api.cohere.com:443", "remote"} {
+			if !strings.Contains(f.Detail, want) {
+				t.Errorf("detail %q missing %q", f.Detail, want)
+			}
+		}
+		if strings.Contains(f.Detail, secretToken) {
+			t.Errorf("detail leaked credential: %q", f.Detail)
+		}
+	})
+
+	t.Run("reports loopback tei without model", func(t *testing.T) {
+		cfg := &Config{Rerank: &RerankConfig{
+			BaseURL:       "http://127.0.0.1:8080",
+			APIStyle:      RerankAPIStyleTEI,
+			MaxCandidates: DefaultRerankMaxCandidates,
+			Timeout:       DefaultRerankTimeout,
+		}}
+		checks := HealthChecks(cfg, nil, "/nonexistent/path/aura.db", time.Second)
+		findings := checks[0].Checker.Check(t.Context())
+		if len(findings) != 1 || findings[0].Status != health.StatusUp ||
+			!strings.Contains(findings[0].Detail, "tei") ||
+			!strings.Contains(findings[0].Detail, "127.0.0.1:8080") ||
+			!strings.Contains(findings[0].Detail, "loopback") {
+			t.Fatalf("findings = %+v", findings)
+		}
+	})
+
+	t.Run("reports degraded when credential cannot be resolved", func(t *testing.T) {
+		cfg := &Config{Rerank: &RerankConfig{
+			BaseURL:       "https://api.cohere.com/v2",
+			Model:         "rerank-v3.5",
+			APIStyle:      RerankAPIStyleCohere,
+			CredentialRef: secrettest.Ref("env://KB_RERANK_UNSET_KEY"),
+			MaxCandidates: DefaultRerankMaxCandidates,
+			Timeout:       DefaultRerankTimeout,
+		}}
+		checks := HealthChecks(cfg, nil, "/nonexistent/path/aura.db", time.Second)
+		findings := checks[0].Checker.Check(t.Context())
+		if len(findings) != 1 {
+			t.Fatalf("findings = %+v", findings)
+		}
+		f := findings[0]
+		if f.Component != ComponentKnowledgeRerank || f.Code != "kb_rerank_unavailable" || f.Status != health.StatusDegraded || f.Remediation != RemediationRerank {
+			t.Fatalf("finding = %+v, want degraded kb_rerank_unavailable", f)
+		}
+	})
+
+	t.Run("reports unknown when state is unwired or errors", func(t *testing.T) {
+		for name, checker := range map[string]RerankChecker{
+			"unwired": {},
+			"error": {State: func(context.Context) (RerankHealthState, error) {
+				return RerankHealthState{}, errors.New("boom")
+			}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				findings := checker.Check(t.Context())
+				if len(findings) != 1 || findings[0].Status != health.StatusUnknown || findings[0].Code != "knowledge_rerank_unknown" {
+					t.Fatalf("findings = %+v", findings)
+				}
+			})
+		}
+	})
 }

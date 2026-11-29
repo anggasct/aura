@@ -158,7 +158,7 @@ func NewToolAdapter(retriever *Retriever) toolbroker.Adapter {
 		if args.Limit != nil {
 			limit = min(max(*args.Limit, 1), MaxSearchResultLimit)
 		}
-		budgeted, cancel := context.WithTimeout(ctx, RetrievalBudget)
+		budgeted, cancel := context.WithTimeout(ctx, retriever.Budget())
 		defer cancel()
 		found, err := retriever.Search(budgeted, &SearchRequest{
 			Scope: request.Knowledge,
