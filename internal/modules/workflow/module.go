@@ -9,6 +9,7 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
 
@@ -19,6 +20,7 @@ type ModuleDeps struct {
 	Durable         durable.Runtime
 	Config          *Config
 	ValidationDeps  *ValidationDeps
+	Secrets         []string
 	Broker          StepBroker
 	Registry        *auraagent.Registry
 	Route           OwnerRouteHolder
@@ -38,6 +40,7 @@ type Module struct {
 	store        *Store
 	interpreter  *Interpreter
 	controller   *Controller
+	operations   *Operations
 	toolProvider toolbroker.ToolProvider
 	completion   *CompletionNotifier
 	eraser       *Eraser
@@ -171,7 +174,28 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		mod.eraser = eraser
 	}
 
+	validationDeps := deps.ValidationDeps
+	ops, err := NewOperations(&OperationDeps{
+		Store:          runs,
+		Interpreter:    interpreter,
+		Controller:     mod.controller,
+		DefinitionsDir: definitionsDir,
+		ValidationDeps: func() (*ValidationDeps, error) { return validationDeps, nil },
+		Secrets:        deps.Secrets,
+	})
+	if err != nil {
+		return nil, err
+	}
+	mod.operations = ops
+
 	return mod, nil
+}
+
+func (m *Module) Bindings() []operation.Binding {
+	if m == nil || m.operations == nil {
+		return nil
+	}
+	return m.operations.Bindings()
 }
 
 func (m *Module) BindAgentTurns(turns StepTurns, events StepEvents) error {

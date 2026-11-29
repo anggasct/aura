@@ -16,8 +16,12 @@ import (
 	"github.com/spf13/cobra"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/effect"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
 type scriptedOfferer struct {
@@ -254,16 +258,52 @@ func TestProposalDecisionIsStructured(t *testing.T) {
 		t.Fatalf("stored rejected proposal = %+v, %v", storedRejected, err)
 	}
 
+	ops, err := NewOperations(&OperationDeps{
+		Store:       disk,
+		Interpreter: interpreter,
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewOperations: %v", err)
+	}
+	journal, err := effect.NewJournal(disk.db, effect.Options{Logger: slog.New(slog.DiscardHandler), Turns: turnstore.NewTurnStore(disk.db)})
+	if err != nil {
+		t.Fatalf("effect.NewJournal: %v", err)
+	}
+	effectsExec, err := effect.NewExecutor(journal)
+	if err != nil {
+		t.Fatalf("effect.NewExecutor: %v", err)
+	}
+	lookup, err := toolbroker.New(&toolbroker.Options{Effects: effectsExec})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+	toolProvider, err := NewToolProvider(controller)
+	if err != nil {
+		t.Fatalf("NewToolProvider: %v", err)
+	}
+	if err := lookup.RegisterProvider(toolProvider); err != nil {
+		t.Fatalf("RegisterProvider: %v", err)
+	}
+	opRegistry, err := operation.NewRegistry([]operation.Catalog{Catalog()}, ops.Bindings(), &operation.Deps{
+		DB:      disk.db,
+		Effects: effectsExec,
+		Tools:   lookup,
+		Logger:  slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("operation.NewRegistry: %v", err)
+	}
 	runCLI := func(args ...string) string {
 		t.Helper()
 		var out bytes.Buffer
-		cmd := Commands(func(cmd *cobra.Command, _ CommandMode, fn func(context.Context, *CommandDeps) error) error {
-			return fn(cmd.Context(), &CommandDeps{
-				Store:       disk,
-				Interpreter: interpreter,
-				Now:         func() time.Time { return now },
-			})
-		})[0]
+		cmds, err := operation.Commands([]operation.Catalog{Catalog()}, func(cmd *cobra.Command, _ *operation.Descriptor, run func(context.Context, operation.Invoker) error) error {
+			return run(cmd.Context(), opRegistry)
+		})
+		if err != nil {
+			t.Fatalf("operation.Commands: %v", err)
+		}
+		cmd := cmds[0]
 		cmd.SetOut(&out)
 		cmd.SetErr(&bytes.Buffer{})
 		cmd.SetArgs(args)
@@ -283,7 +323,7 @@ func TestProposalDecisionIsStructured(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Proposal(cli approve): %v", err)
 	}
-	wantApproveOut := "approved: " + third.ProposalID + "\nrun: " + cliApproved.RunID + "\n"
+	wantApproveOut := "approved: " + third.ProposalID + "\nrun_id: " + cliApproved.RunID + "\n"
 	if approveOut != wantApproveOut {
 		t.Fatalf("cli approve output = %q, want %q", approveOut, wantApproveOut)
 	}

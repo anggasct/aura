@@ -110,7 +110,16 @@ func (t *commandTree) group(path []string, summary string) *cobra.Command {
 			if depth == 0 {
 				short = summary
 			}
-			found = &cobra.Command{Use: path[depth], Short: short}
+			found = &cobra.Command{
+				Use:   path[depth],
+				Short: short,
+				RunE: func(cmd *cobra.Command, args []string) error {
+					if len(args) > 0 {
+						return clikit.NewUsageError(fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath()))
+					}
+					return cmd.Help()
+				},
+			}
 			t.groups[key] = found
 			if parent == nil {
 				t.roots = append(t.roots, found)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
 func sha256Hex(content []byte) string {
@@ -158,7 +159,10 @@ func (i *Interpreter) compiledFor(ctx context.Context, id string, version int) (
 		return nil, false
 	}
 	if !present {
-		i.specs.put(spec, graph)
+		savedSpec, savedGraph := spec, graph
+		sqlite.AfterCommit(ctx, i.store.db, func() {
+			i.specs.put(savedSpec, savedGraph)
+		})
 	}
 	return &compiledSpec{spec: spec, graph: graph}, true
 }
@@ -255,7 +259,10 @@ func (i *Interpreter) load(ctx context.Context, specs []*Spec, deps *ValidationD
 		if err := i.store.saveDefinition(ctx, spec, approval); err != nil {
 			return err
 		}
-		i.specs.put(spec, graphs[index])
+		savedSpec, savedGraph := spec, graphs[index]
+		sqlite.AfterCommit(ctx, i.store.db, func() {
+			i.specs.put(savedSpec, savedGraph)
+		})
 	}
 	return nil
 }

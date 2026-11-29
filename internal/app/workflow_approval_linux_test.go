@@ -40,7 +40,7 @@ func githubProposalFixture(t *testing.T) *githubHarness {
 	}
 	cfg.Tools.GitHub.Credentials = []github.Credential{{Name: "ci", Ref: secrettest.Ref("env://AURA_TEST_GITHUB_TOKEN")}}
 	cfg.Agents = &auraagent.Config{Definitions: []auraagent.Persona{{
-		ID: "ops", Description: "operator", Instructions: "You plan work.", Tools: []string{"github_comment", "workflow_propose"},
+		ID: "ops", Description: "operator", Instructions: "You plan work.", Tools: []string{"github_comment", "aura_workflow_propose"},
 	}}}
 	registry, err := buildAgentRegistry(&cfg)
 	if err != nil {
@@ -179,9 +179,22 @@ func TestApprovalBindsToTheStoredPlanText(t *testing.T) {
 		db := openAccessDB(t, gf.ConfigPath)
 		const plan = "1. approve — wait for owner approval\n2. write — run tool write_file (after approve)\n    path: note.md\n    content: [redacted]"
 		planned := unplannedProposal(t, mustWorkflowStore(t, db), db, plan)
-		out, err := runWorkflowCommand(t, gf, "proposal", "show", planned.ID)
-		if err != nil || !strings.HasSuffix(strings.TrimRight(out, "\n"), plan) {
-			t.Fatalf("proposal show = %q, %v, want the stored plan %q", out, err, plan)
+		out, err := runWorkflowCommand(t, gf, "proposal", "show", planned.ID, "--json")
+		if err != nil {
+			t.Fatalf("proposal show --json = %q, %v", out, err)
+		}
+		var shown struct {
+			Plan string `json:"plan"`
+		}
+		if err := json.Unmarshal([]byte(out), &shown); err != nil {
+			t.Fatalf("decode proposal show --json: %v\n%s", err, out)
+		}
+		if shown.Plan != plan {
+			t.Fatalf("proposal show plan = %q, want %q", shown.Plan, plan)
+		}
+		text, err := runWorkflowCommand(t, gf, "proposal", "show", planned.ID)
+		if err != nil || !strings.Contains(text, "plan: "+strings.ReplaceAll(plan, "\n", `\n`)) {
+			t.Fatalf("proposal show = %q, %v, want escaped stored plan", text, err)
 		}
 		unplanned := unplannedProposal(t, mustWorkflowStore(t, db), db)
 		out, err = runWorkflowCommand(t, gf, "proposal", "show", unplanned.ID)

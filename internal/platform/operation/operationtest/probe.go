@@ -99,7 +99,7 @@ func RequireWritesOnlyInCommit(tb testing.TB, probe *WriteProbe) {
 
 func WritesOutsideCommit(tb testing.TB, probe *WriteProbe) string {
 	tb.Helper()
-	caller := operation.Caller{Surface: operation.SurfaceChat, PrincipalID: OwnerID, Class: principal.ClassOwner, SessionID: SessionID, Direct: true}
+	caller := operation.Caller{Surface: operation.SurfaceChat, PrincipalID: OwnerID, Class: principal.ClassOwner, SessionID: SessionID, AgentID: AgentID, Direct: true}
 	var bound, code string
 	if probe.Previewed {
 		preview, err := probe.Registry.Preview(tb.Context(), probe.ID, &operation.Call{Caller: caller, Input: probe.Input})

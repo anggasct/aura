@@ -8,12 +8,6 @@ chat
 config check
 config schema
 doctor
-effects approve
-effects list
-effects mark
-effects prune
-effects reconcile
-effects retry
 exec
 grants list
 grants revoke
@@ -52,15 +46,3 @@ usage prices
 usage reconcile
 usage status
 version
-workflow approve
-workflow cancel
-workflow definitions
-workflow inspect
-workflow proposal approve
-workflow proposal reject
-workflow proposal show
-workflow proposals
-workflow runs
-workflow signal
-workflow start
-workflow validate

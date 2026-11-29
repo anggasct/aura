@@ -30,6 +30,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/approval"
+	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -39,14 +40,6 @@ import (
 )
 
 type goldenWorkflowController struct{}
-
-func (goldenWorkflowController) SaveRoutine(context.Context, *workflow.Caller, string, string) (workflow.RoutineSummary, error) {
-	return workflow.RoutineSummary{}, nil
-}
-
-func (goldenWorkflowController) Propose(context.Context, *workflow.Caller, json.RawMessage) (workflow.ProposalSummary, error) {
-	return workflow.ProposalSummary{}, nil
-}
 
 func (goldenWorkflowController) List(context.Context, *workflow.Caller) ([]workflow.Info, error) {
 	return nil, nil
@@ -187,10 +180,15 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("mcp.NewOperations: %v", err)
 	}
+	effectOps, err := effectops.NewOperations(&effectops.OperationDeps{Journal: effects.Journal()})
+	if err != nil {
+		t.Fatalf("effectops.NewOperations: %v", err)
+	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 	bindings := slices.Concat(
 		broadcastOps.Bindings(),
 		child.UnavailableOperations().Bindings(),
+		effectOps.Bindings(),
 		handoffOps.Bindings(),
 		operations.Bindings(),
 		knowledge.UnavailableOperations().Bindings(),
@@ -199,6 +197,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		plugin.UnavailableOperations().Bindings(),
 		profile.UnavailableOperations().Bindings(),
 		skills.UnavailableOperations().Bindings(),
+		workflow.UnavailableOperations().Bindings(),
 		workspaceOperations.Bindings(),
 	)
 	confirmer, err := operation.NewConfirmer(t.TempDir())
@@ -233,8 +232,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 69 {
-		t.Fatalf("registered definitions = %d, want 69", len(definitions))
+	if len(definitions) != 74 {
+		t.Fatalf("registered definitions = %d, want 74", len(definitions))
 	}
 
 	catalog := toolCatalog{}

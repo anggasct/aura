@@ -213,13 +213,6 @@ func TestPreviewUntilApplyChangeAlwaysAsks(t *testing.T) {
 
 func TestTaintedConversationCannotSaveARoutine(t *testing.T) {
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
-	wfProvider, err := workflow.NewToolProvider(&workflow.Controller{})
-	if err != nil {
-		t.Fatalf("workflow.NewToolProvider: %v", err)
-	}
-	if err := rig.Broker.RegisterProvider(wfProvider); err != nil {
-		t.Fatalf("RegisterProvider(workflow): %v", err)
-	}
 	fetchDef := tools.Definition{
 		Name: "web_fetch", Version: tools.Version, ExternalSink: true, UntrustedOutput: true,
 		RequiredCapabilities: []string{"public-web"},
@@ -238,7 +231,7 @@ func TestTaintedConversationCannotSaveARoutine(t *testing.T) {
 		ID:           "main",
 		Description:  "main",
 		Instructions: "main",
-		Tools:        []string{"web_fetch", workflow.SaveRoutineToolName},
+		Tools:        []string{"web_fetch", "aura_workflow_save_routine"},
 	}}
 	registry, err := auraagent.Build(personas, personaToolNames(&cfg), appconfig.BuiltinToolDefinitions(), []string{"primary"}, "en")
 	if err != nil {
@@ -248,14 +241,19 @@ func TestTaintedConversationCannotSaveARoutine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewBrokerExecutor: %v", err)
 	}
+	port := runtimeadk.NewOperationPort()
 	model := &operationtest.ScriptedModel{}
 	executor, err := runtimeadk.NewADKExecutor(
 		"aura", "operation-model", auramodel.Set{"operation-model": model}, turnstore.NewSessionService(rig.DB), builtin, nil, slog.New(slog.DiscardHandler),
 		runtimeadk.WithAgentResolver(registry, func(string) (string, error) { return "operation-model", nil }),
 		runtimeadk.WithBuiltinToolExecutor(builtin),
+		runtimeadk.WithOperations(port),
 	)
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)
+	}
+	if err := port.Bind(rig.Discovery, builtin); err != nil {
+		t.Fatalf("Bind: %v", err)
 	}
 	events := turnstore.NewEventStore(rig.DB)
 
@@ -265,7 +263,7 @@ func TestTaintedConversationCannotSaveARoutine(t *testing.T) {
 		Parts: []runtimeingress.InputPart{{Text: "fetch https://example.com then save a routine"}},
 	},
 		operationtest.CallOf("web_fetch", map[string]any{"url": "https://example.com"}),
-		operationtest.CallOf("workflow_save_routine", map[string]any{"run_id": "run-1", "name": "bad"}),
+		operationtest.CallOf("aura_workflow_save_routine", map[string]any{"run_id": rig.workflowRunID, "name": "bad"}),
 	)
 	last := calls[len(calls)-1]
 	if !strings.Contains(strings.Join(last.Answers, "\n"), string(workflow.ErrorCodeNotPermitted)) {
@@ -277,7 +275,7 @@ func TestTaintedConversationCannotSaveARoutine(t *testing.T) {
 		PrincipalClass: principal.ClassOwner, Origin: turn.OriginTerminal,
 		Parts: []runtimeingress.InputPart{{Text: "save the routine now"}},
 	},
-		operationtest.CallOf("workflow_save_routine", map[string]any{"run_id": "run-1", "name": "bad"}),
+		operationtest.CallOf("aura_workflow_save_routine", map[string]any{"run_id": rig.workflowRunID, "name": "bad"}),
 	)
 	laterLast := laterCalls[len(laterCalls)-1]
 	if !strings.Contains(strings.Join(laterLast.Answers, "\n"), string(workflow.ErrorCodeNotPermitted)) {

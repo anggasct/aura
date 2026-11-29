@@ -91,12 +91,16 @@ func mustWorkflowInterpreter(t *testing.T, store *workflow.Store, durableRuntime
 func runWorkflowCommand(t *testing.T, gf *GlobalFlags, args ...string) (string, error) {
 	t.Helper()
 	restoreDefaultLogger(t)
-	cmd := workflow.Commands(workflowOpener(gf))[0]
+	cmd := NewRootCommand()
 	out := &bytes.Buffer{}
 	errOut := &bytes.Buffer{}
 	cmd.SetOut(out)
 	cmd.SetErr(errOut)
-	cmd.SetArgs(args)
+	fullArgs := append([]string{"workflow"}, args...)
+	if gf != nil && gf.ConfigPath != "" {
+		fullArgs = append(fullArgs, "--config", gf.ConfigPath)
+	}
+	cmd.SetArgs(fullArgs)
 	err := cmd.ExecuteContext(t.Context())
 	return out.String(), err
 }
@@ -112,8 +116,8 @@ func TestWorkflowValidateAcceptsValidFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("validate: %v", err)
 	}
-	if !strings.Contains(out, "valid: demo") {
-		t.Fatalf("output = %q, want the valid marker", out)
+	if !strings.Contains(out, "id: demo") || !strings.Contains(out, "valid: true") {
+		t.Fatalf("output = %q, want id: demo and valid: true", out)
 	}
 }
 
@@ -152,8 +156,8 @@ func TestValidateCommandRejectsAForbiddenAgentTool(t *testing.T) {
 			}
 			out, err := runWorkflowCommand(t, writeWorkflowFixtures(t, ""), "validate", file)
 			if tc.wantCode == "" {
-				if err != nil || !strings.Contains(out, "valid: research") {
-					t.Fatalf("validate = %q, %v, want the valid marker", out, err)
+				if err != nil || !strings.Contains(out, "id: research") || !strings.Contains(out, "valid: true") {
+					t.Fatalf("validate = %q, %v, want id: research and valid: true", out, err)
 				}
 				return
 			}
@@ -268,8 +272,8 @@ func TestWorkflowValidateAcceptsOmittedTimeoutWithConfiguredDefault(t *testing.T
 	if err != nil {
 		t.Fatalf("validate rejected an omitted timeout: %v", err)
 	}
-	if !strings.Contains(out, "valid: notime") {
-		t.Fatalf("output = %q, want the valid marker", out)
+	if !strings.Contains(out, "id: notime") || !strings.Contains(out, "valid: true") {
+		t.Fatalf("output = %q, want id: notime and valid: true", out)
 	}
 }
 
@@ -381,10 +385,10 @@ func TestWorkflowInspectRendersStepOutputs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("inspect: %v", err)
 	}
-	if !strings.Contains(out, "output: {\"value\":42}") {
+	if !strings.Contains(out, `"output":{"value":42}`) {
 		t.Fatalf("inspect output = %q, want the inline step output", out)
 	}
-	if !strings.Contains(out, "artifact: sha256-inspect") {
+	if !strings.Contains(out, `"artifact_digest":"sha256-inspect"`) {
 		t.Fatalf("inspect output = %q, want the artifact digest reference", out)
 	}
 }
@@ -765,7 +769,7 @@ func TestWorkflowInspectListsCorrelations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("inspect: %v", err)
 	}
-	for _, want := range []string{"correlation:", "org/repo#42", "awaiting"} {
+	for _, want := range []string{"correlations:", "org/repo#42", "awaiting"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("inspect output = %q, want %q", out, want)
 		}

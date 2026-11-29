@@ -19,19 +19,15 @@ import (
 )
 
 const (
-	ListToolName        = "workflow_list"
-	StartToolName       = "workflow_start"
-	StatusToolName      = "workflow_status"
-	CancelToolName      = "workflow_cancel"
-	ProposeToolName     = "workflow_propose"
-	SaveRoutineToolName = "workflow_save_routine"
+	ListToolName   = "workflow_list"
+	StartToolName  = "workflow_start"
+	StatusToolName = "workflow_status"
+	CancelToolName = "workflow_cancel"
 
 	MaxObjectiveRunes = 2000
 )
 
 type ToolController interface {
-	SaveRoutine(ctx context.Context, caller *Caller, runID, name string) (RoutineSummary, error)
-	Propose(ctx context.Context, caller *Caller, spec json.RawMessage) (ProposalSummary, error)
 	List(ctx context.Context, caller *Caller) ([]Info, error)
 	Start(ctx context.Context, caller *Caller, id, objective string) (RunState, error)
 	Status(ctx context.Context, caller *Caller, runID string) (RunState, error)
@@ -62,35 +58,15 @@ func ToolDefinitions() []tools.Definition {
 			Validator:     validateWorkflowStartArgs,
 		},
 		{
-			Name:          StatusToolName,
-			Version:       tools.Version,
-			Schema:        []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/workflow_status/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1}},"required":["run_id"],"additionalProperties":false}`),
-			Description:   statusDescription,
-			OptIn:         true,
-			OwnerOptIn:    true,
-			Orchestration: true,
-			Validator:     validateWorkflowRunIDArgs,
-		},
-		{
-			Name:          ProposeToolName,
-			Version:       tools.Version,
-			Schema:        []byte(proposeToolSchema),
-			Description:   proposeDescription,
-			OptIn:         true,
-			OwnerOptIn:    true,
-			Orchestration: true,
-			ExternalSink:  true,
-			Validator:     validateWorkflowProposeArgs,
-		},
-		{
-			Name:          SaveRoutineToolName,
-			Version:       tools.Version,
-			Schema:        []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/workflow_save_routine/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1},"name":{"type":"string","minLength":1,"maxLength":64}},"required":["run_id","name"],"additionalProperties":false}`),
-			Description:   saveRoutineDescription,
-			OptIn:         true,
-			OwnerOptIn:    true,
-			Orchestration: true,
-			Validator:     validateWorkflowSaveRoutineArgs,
+			Name:            StatusToolName,
+			Version:         tools.Version,
+			Schema:          []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/workflow_status/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1}},"required":["run_id"],"additionalProperties":false}`),
+			Description:     statusDescription,
+			OptIn:           true,
+			OwnerOptIn:      true,
+			Orchestration:   true,
+			UntrustedOutput: true,
+			Validator:       validateWorkflowRunIDArgs,
 		},
 		{
 			Name:          CancelToolName,
@@ -153,11 +129,9 @@ func (p *toolProvider) Tools() []toolbroker.ToolRegistration {
 }
 
 type workflowToolArgs struct {
-	ID        string          `json:"id"`
-	Objective string          `json:"objective"`
-	RunID     string          `json:"run_id"`
-	Spec      json.RawMessage `json:"spec"`
-	Name      string          `json:"name"`
+	ID        string `json:"id"`
+	Objective string `json:"objective"`
+	RunID     string `json:"run_id"`
 }
 
 type workflowToolCall func(ctx context.Context, controller ToolController, caller *Caller, args workflowToolArgs) (any, error)
@@ -176,12 +150,6 @@ func workflowToolAdapters(controller ToolController) map[string]toolbroker.Adapt
 		}),
 		StatusToolName: workflowToolAdapter(controller, func(ctx context.Context, ctrl ToolController, caller *Caller, args workflowToolArgs) (any, error) {
 			return ctrl.Status(ctx, caller, args.RunID)
-		}),
-		ProposeToolName: workflowToolAdapter(controller, func(ctx context.Context, ctrl ToolController, caller *Caller, args workflowToolArgs) (any, error) {
-			return ctrl.Propose(ctx, caller, args.Spec)
-		}),
-		SaveRoutineToolName: workflowToolAdapter(controller, func(ctx context.Context, ctrl ToolController, caller *Caller, args workflowToolArgs) (any, error) {
-			return ctrl.SaveRoutine(ctx, caller, args.RunID, args.Name)
 		}),
 		CancelToolName: workflowToolAdapter(controller, func(ctx context.Context, ctrl ToolController, caller *Caller, args workflowToolArgs) (any, error) {
 			return ctrl.Cancel(ctx, caller, args.RunID)
@@ -314,37 +282,6 @@ func validateWorkflowRunIDArgs(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, err
 	}
 	if err := requireToolString(object, "run_id"); err != nil {
-		return nil, err
-	}
-	return json.Marshal(object)
-}
-
-func validateWorkflowProposeArgs(raw json.RawMessage) (json.RawMessage, error) {
-	object, err := decodeToolObject(raw)
-	if err != nil {
-		return nil, err
-	}
-	if err := rejectUnknownToolKeys(object, "spec"); err != nil {
-		return nil, err
-	}
-	if spec, ok := object["spec"].(map[string]any); !ok || len(spec) == 0 {
-		return nil, fmt.Errorf("argument %q must be a workflow spec object", "spec")
-	}
-	return json.Marshal(object)
-}
-
-func validateWorkflowSaveRoutineArgs(raw json.RawMessage) (json.RawMessage, error) {
-	object, err := decodeToolObject(raw)
-	if err != nil {
-		return nil, err
-	}
-	if err := rejectUnknownToolKeys(object, "run_id", "name"); err != nil {
-		return nil, err
-	}
-	if err := requireToolString(object, "run_id"); err != nil {
-		return nil, err
-	}
-	if err := requireToolString(object, "name"); err != nil {
 		return nil, err
 	}
 	return json.Marshal(object)

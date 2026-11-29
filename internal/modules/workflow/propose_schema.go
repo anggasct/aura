@@ -18,18 +18,15 @@ const (
 	proposeSpecSchema = `{"type":"object","properties":{"goal":{"type":"string","minLength":1,"maxLength":200},"run_as":{"type":"string","minLength":1},"steps":{"type":"array","minItems":1,"items":` + proposeStepSchema +
 		`}},"required":["goal","steps"],"additionalProperties":false}`
 
-	proposeToolSchema = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/workflow_propose/v1","type":"object","properties":{"spec":` + proposeSpecSchema + `},"required":["spec"],"additionalProperties":false}`
-
 	proposeExample = `{"spec":{"goal":"Summarize the latest Go release news","steps":[` +
 		`{"id":"search","executor":{"kind":"tool","tool":"web_search","args":{"query":"Go release news"}}},` +
 		`{"id":"summary","depends_on":["search"],"executor":{"kind":"agent","agent_id":"main","prompt":"Summarize the search results in five bullet points."}}]}}`
 
 	proposeDescription = "Propose a workflow for the owner to approve; nothing runs until they do. " +
-		"Send spec with goal and steps. Each step has an id, an executor, and optional depends_on, condition and retry. " +
-		"Executor kinds: tool runs a registered tool with args matching that tool's schema; agent runs one read-only turn of persona agent_id over its dependencies' outputs; approval waits for the owner; wait pauses for an event; workflow runs another workflow. " +
-		"An agent step's tools come from read_file, list_dir, web_search, web_fetch, and may not mix workspace tools (read_file, list_dir) with web tools. " +
-		"A step with web tools may not depend on a private step: any tool step other than web_search and web_fetch, an agent step with workspace tools, or an agent step downstream of one. " +
-		"A tool step that changes things needs an approval step among its predecessors. " +
+		"Send spec with goal and steps (each with id, executor, optional depends_on, condition, retry). " +
+		"Executors: tool runs a registered tool; agent runs one read-only turn of agent_id over dependency outputs; approval waits for the owner; wait pauses for an event; workflow runs another workflow. " +
+		"Agent step tools (read_file, list_dir, web_search, web_fetch) may not mix workspace and web tools. " +
+		"Web steps may not depend on private steps, and effectful tool steps need a preceding approval step. " +
 		"Example: " + proposeExample
 
 	listDescription        = "List the workflows you may start."

@@ -74,13 +74,23 @@ func describedGroups() []string {
 	return names
 }
 
-func groupTools(t *testing.T, rig *registryRig, group string) []toolbroker.ToolRegistration {
+type groupCallableTool struct {
+	name string
+	opID string
+}
+
+func groupCallableTools(t *testing.T, rig *registryRig, group string) []groupCallableTool {
 	t.Helper()
-	var found []toolbroker.ToolRegistration
-	registrations := registeredTools(t, rig)
-	for i := range registrations {
-		if strings.HasPrefix(registrations[i].Definition.Operation, group+".") {
-			found = append(found, registrations[i])
+	var found []groupCallableTool
+	for _, descriptor := range rig.Registry.Descriptors() {
+		if !strings.HasPrefix(descriptor.ID, group+".") {
+			continue
+		}
+		switch {
+		case descriptor.ModuleTool != "":
+			found = append(found, groupCallableTool{name: descriptor.ModuleTool, opID: descriptor.ID})
+		case descriptor.GeneratesTool():
+			found = append(found, groupCallableTool{name: operation.ToolName(descriptor.ID), opID: descriptor.ID})
 		}
 	}
 	if len(found) == 0 {
@@ -114,20 +124,20 @@ func TestOperationDescriptionMarkersMatchTheBrokerForTheRealRegistry(t *testing.
 				t.Run(fmt.Sprintf("%s %s tracked=%t", group, kind, tracked), func(t *testing.T) {
 					rig := newRegistryRig(t, nil)
 					markers := groupMarkers(t, describeRealRegistry(t, rig, kind, tracked), group)
-					registrations := groupTools(t, rig, group)
+					groupCallables := groupCallableTools(t, rig, group)
 					callable := 0
 					for verb := range markers {
 						if !strings.HasSuffix(verb, " (owner)") && !strings.HasSuffix(verb, " (host)") {
 							callable++
 						}
 					}
-					if callable != len(registrations) {
-						t.Fatalf("the description lists %d callable %s verbs, the registry holds %d tools", callable, group, len(registrations))
+					if callable != len(groupCallables) {
+						t.Fatalf("the description lists %d callable %s verbs, the registry holds %d tools", callable, group, len(groupCallables))
 					}
-					for i := range registrations {
-						name := registrations[i].Definition.Name
-						verb := strings.TrimPrefix(registrations[i].Definition.Operation, group+".")
-						marker, listed := markers[strings.ReplaceAll(strings.ReplaceAll(verb, "_", "-"), ".", " ")]
+					for i := range groupCallables {
+						name := groupCallables[i].name
+						verb := strings.TrimPrefix(groupCallables[i].opID, group+".")
+						marker, listed := markers[strings.ReplaceAll(verb, ".", " ")]
 						if !listed {
 							t.Fatalf("the description does not list %s", verb)
 						}
@@ -263,7 +273,7 @@ func TestOperationDiscoveryEndToEnd(t *testing.T) {
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	model := &operationtest.ScriptedModel{}
 	session := &surfaceSession{t: t, rig: rig, executor: operationSurfaceExecutor(t, rig, model), model: model, events: turnstore.NewEventStore(rig.DB)}
-	cron := len(groupTools(t, rig, "cron"))
+	cron := len(groupCallableTools(t, rig, "cron"))
 	add := operationtest.CallOf("aura_cron_add", map[string]any{"name": "nightly", "schedule": "0 21 * * *", "timezone": "UTC", "prompt": "summarize", "context": "full"})
 	list := operationtest.CallOf("aura_cron_list", map[string]any{})
 	var jobID string
@@ -404,10 +414,10 @@ func TestOperationDescriptionNeverClaimsLessFrictionThanTheBrokerOnTaintedTurns(
 					rig := newRegistryRig(t, nil)
 					description := describeRealRegistry(t, rig, kind, tracked)
 					markers := groupMarkers(t, description, group)
-					registrations := groupTools(t, rig, group)
-					for i := range registrations {
-						name := registrations[i].Definition.Name
-						verb := strings.ReplaceAll(strings.ReplaceAll(strings.TrimPrefix(registrations[i].Definition.Operation, group+"."), "_", "-"), ".", " ")
+					groupCallables := groupCallableTools(t, rig, group)
+					for i := range groupCallables {
+						name := groupCallables[i].name
+						verb := strings.ReplaceAll(strings.TrimPrefix(groupCallables[i].opID, group+"."), ".", " ")
 						request := rig.request(name, rig.sampleInput(t, name))
 						request.Tainted = true
 						request.Unattended = kind == operation.TurnUnattended

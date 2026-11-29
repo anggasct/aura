@@ -287,3 +287,17 @@ func TestSecretParamCollidingWithSiblingFileParamIsRejected(t *testing.T) {
 		t.Fatalf("ValidateCatalogs = %v, want %s", err, operation.ErrorCodeInvalid)
 	}
 }
+
+func TestGroupCommandRejectsUnknownSubcommandAndPrintsHelpWithoutArgs(t *testing.T) {
+	cli := newCLIRig(t)
+	help, err := cli.run(t, "stub")
+	if err != nil {
+		t.Fatalf("stub help error = %v", err)
+	}
+	if !strings.Contains(help, "Available Commands:") {
+		t.Fatalf("stub help = %q, want Available Commands", help)
+	}
+	if _, err := cli.run(t, "stub", "bogus", "arg"); !clikit.IsUsageError(err) {
+		t.Fatalf("stub bogus error = %v, want usage error", err)
+	}
+}

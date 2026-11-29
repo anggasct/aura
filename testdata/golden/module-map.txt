@@ -21,6 +21,7 @@ internal/platform/
   internal/platform/durable/durabletest
   internal/platform/durable/sqlite
   internal/platform/effect
+  internal/platform/effect/ops (package effectops)
   internal/platform/egress
   internal/platform/embedding
   internal/platform/fault

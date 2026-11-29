@@ -48,7 +48,7 @@ func TestWorkflowValidateChecksTheRunAsCeiling(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := runWorkflowCommand(t, gf, "validate", writeRunAsFile(t, tc.runAs, tc.tool, tc.args))
 			if tc.wantCode == "" {
-				if err != nil || !strings.Contains(out, "valid: scoped") {
+				if err != nil || !strings.Contains(out, "id: scoped") || !strings.Contains(out, "valid: true") {
 					t.Fatalf("validate = %q, %v, want valid", out, err)
 				}
 				return

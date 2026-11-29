@@ -14,6 +14,7 @@ import (
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
@@ -331,6 +332,10 @@ func (c *Controller) Status(ctx context.Context, caller *Caller, runID string) (
 	return state, nil
 }
 
+func isTerminalRunStatus(status string) bool {
+	return status == RunSucceeded || status == RunFailed || status == RunCancelled
+}
+
 func (c *Controller) Cancel(ctx context.Context, caller *Caller, runID string) (RunState, error) {
 	if caller == nil {
 		return RunState{}, codedError(ErrorCodeInvalidArgument, "caller must not be nil")
@@ -342,7 +347,16 @@ func (c *Controller) Cancel(ctx context.Context, caller *Caller, runID string) (
 	if err != nil {
 		return RunState{}, err
 	}
+	if isTerminalRunStatus(run.Status) {
+		return RunState{RunID: run.ID, WorkflowID: run.DefinitionID, Status: run.Status}, nil
+	}
 	if err := c.interpreter.Cancel(ctx, run.ID); err != nil {
+		if errors.Is(err, durable.ErrUnknownRun) {
+			if setErr := c.runs.SetRunStatus(ctx, run.ID, RunCancelled); setErr != nil {
+				return RunState{}, setErr
+			}
+			return RunState{RunID: run.ID, WorkflowID: run.DefinitionID, Status: RunCancelled}, nil
+		}
 		return RunState{}, err
 	}
 	status, err := c.interpreter.RunStatus(ctx, run.ID)
@@ -352,41 +366,51 @@ func (c *Controller) Cancel(ctx context.Context, caller *Caller, runID string) (
 	return RunState{RunID: run.ID, WorkflowID: run.DefinitionID, Status: status}, nil
 }
 
-func (c *Controller) Propose(ctx context.Context, caller *Caller, raw json.RawMessage) (ProposalSummary, error) {
+func (c *Controller) prepareProposal(caller *Caller, raw json.RawMessage) (*Proposal, ProposalSummary, error) {
 	if caller == nil {
-		return ProposalSummary{}, codedError(ErrorCodeInvalidArgument, "caller must not be nil")
+		return nil, ProposalSummary{}, codedError(ErrorCodeInvalidArgument, "caller must not be nil")
 	}
 	if caller.PrincipalClass != principal.ClassOwner {
-		return ProposalSummary{}, codedError(ErrorCodeNotPermitted, "this workflow is not available here")
+		return nil, ProposalSummary{}, codedError(ErrorCodeNotPermitted, "this workflow is not available here")
 	}
 	var spec Spec
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&spec); err != nil {
-		return ProposalSummary{}, codedError(ErrorCodeSpecInvalid, "spec is not a workflow spec: "+err.Error())
+		return nil, ProposalSummary{}, codedError(ErrorCodeSpecInvalid, "spec is not a workflow spec: "+err.Error())
 	}
 	id := NewProposalID()
 	normalized := NormalizeProposal(&spec, id)
 	graph, err := c.interpreter.CompileProposal(normalized, caller.AgentID)
 	if err != nil {
-		return ProposalSummary{}, err
+		return nil, ProposalSummary{}, err
 	}
 	plan, err := RenderPlan(normalized, graph, c.showCall)
 	if err != nil {
-		return ProposalSummary{}, err
+		return nil, ProposalSummary{}, err
 	}
 	digest, err := Digest(normalized)
 	if err != nil {
-		return ProposalSummary{}, err
+		return nil, ProposalSummary{}, err
 	}
-	if err := c.runs.CreateProposal(ctx, &Proposal{
+	proposal := &Proposal{
 		ID: id, SessionID: caller.SessionID, AgentID: caller.AgentID, PrincipalID: caller.PrincipalID, Reply: c.replyTarget(caller.SessionID), Tainted: caller.Tainted,
 		Spec: normalized, PlanText: plan, Digest: digest, CreatedAt: c.now().UTC(),
-	}); err != nil {
+	}
+	summary := ProposalSummary{ProposalID: id, Digest: digest, Plan: plan, UntrustedInput: caller.Tainted, ApproveWith: "aura workflow proposal approve " + id}
+	return proposal, summary, nil
+}
+
+func (c *Controller) Propose(ctx context.Context, caller *Caller, raw json.RawMessage) (ProposalSummary, error) {
+	proposal, summary, err := c.prepareProposal(caller, raw)
+	if err != nil {
 		return ProposalSummary{}, err
 	}
-	c.offerProposal(ctx, caller.SessionID, ProposalCard{ID: id, AgentID: caller.AgentID, Plan: plan, Tainted: caller.Tainted})
-	return ProposalSummary{ProposalID: id, Digest: digest, Plan: plan, UntrustedInput: caller.Tainted, ApproveWith: "aura workflow proposal approve " + id}, nil
+	if err := c.runs.CreateProposal(ctx, proposal); err != nil {
+		return ProposalSummary{}, err
+	}
+	c.offerProposal(ctx, caller.SessionID, ProposalCard{ID: proposal.ID, AgentID: caller.AgentID, Plan: proposal.PlanText, Tainted: caller.Tainted})
+	return summary, nil
 }
 
 func (c *Controller) SaveRoutine(ctx context.Context, caller *Caller, runID, name string) (RoutineSummary, error) {

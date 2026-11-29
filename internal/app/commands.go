@@ -30,10 +30,12 @@ import (
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	policyapproval "github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/effect"
+	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -101,13 +103,11 @@ func MountCommands(root *cobra.Command, gf *GlobalFlags) {
 	}
 	root.AddCommand(storage.Commands(storageOpener(gf))...)
 	root.AddCommand(usage.Commands(usageOpener(gf))...)
-	root.AddCommand(effect.Commands(effectOpener(gf))...)
 	root.AddCommand(auraagent.Commands(agentOpener(gf), personaeval.Commands(personaEvalOpener(gf))...)...)
 	root.AddCommand(principal.Commands(principalOpener(gf))...)
 	root.AddCommand(model.Commands(modelOpener(gf))...)
 	root.AddCommand(shellexec.Commands(NewUsageError)...)
 	root.AddCommand(gitsync.Commands(syncOpener(gf))...)
-	root.AddCommand(workflow.Commands(workflowOpener(gf))...)
 	root.AddCommand(codeexec.Commands(interpreterOpener(gf))...)
 	mountOperationCommands(root, gf)
 }
@@ -217,25 +217,6 @@ func usageOpener(gf *GlobalFlags) usage.CommandOpener {
 				Logger: app.logger,
 				Ledger: ledger,
 				Prices: reg,
-			})
-		})
-	}
-}
-
-func effectOpener(gf *GlobalFlags) effect.CommandOpener {
-	return func(cmd *cobra.Command, fn func(ctx context.Context, env *effect.CommandEnv) error) error {
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		return withApp(cmd, &commandInput{result: &result}, func(ctx context.Context, app *App) error {
-			journal, err := effect.NewJournal(app.db, effect.Options{Logger: app.logger, Turns: app.turns})
-			if err != nil {
-				return err
-			}
-			return fn(ctx, &effect.CommandEnv{
-				Logger:  app.logger,
-				Journal: journal,
 			})
 		})
 	}
@@ -383,6 +364,7 @@ func operationCatalogs() []operation.Catalog {
 	return []operation.Catalog{
 		broadcast.Catalog(),
 		child.Catalog(),
+		effectops.Catalog(),
 		handoff.Catalog(),
 		schedule.Catalog(),
 		knowledge.Catalog(),
@@ -391,6 +373,7 @@ func operationCatalogs() []operation.Catalog {
 		plugin.Catalog(),
 		profile.Catalog(),
 		skills.Catalog(),
+		workflow.Catalog(),
 		workspaceops.Catalog(),
 	}
 }
@@ -541,6 +524,39 @@ func (a *App) commandOperations() (*operation.Registry, error) {
 	if err != nil {
 		return nil, err
 	}
+	unavailableTool := func(context.Context, *toolbroker.ToolRequest, policyapproval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "tool is not available on the CLI")
+	}
+	workflowDefs := workflow.ToolDefinitions()
+	for i := range workflowDefs {
+		d := workflowDefs[i]
+		rule := toolbroker.DefaultRule(&d)
+		if err := lookup.RegisterTool(&d, unavailableTool, &rule); err != nil {
+			return nil, err
+		}
+	}
+	effectOperations, err := effectops.NewOperations(&effectops.OperationDeps{
+		Journal: effects.Journal(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	workflowStore, err := workflow.NewStore(a.db, a.turns)
+	if err != nil {
+		return nil, err
+	}
+	workflowOperations, err := workflow.NewOperations(&workflow.OperationDeps{
+		Store:          workflowStore,
+		Interpreter:    a.interpreter,
+		DefinitionsDir: workflowDefinitionsDir(cfg),
+		ValidationDeps: func() (*workflow.ValidationDeps, error) {
+			return workflowValidationDeps(cfg)
+		},
+		Secrets: slices.Concat(configuredToolSecrets(cfg.Tools), githubCredentialSecrets(cfg)),
+	})
+	if err != nil {
+		return nil, err
+	}
 	_, artifactRoot, _, err := storage.ResolvePaths(&cfg.Storage)
 	if err != nil {
 		return nil, err
@@ -650,6 +666,7 @@ func (a *App) commandOperations() (*operation.Registry, error) {
 	bindings := slices.Concat(
 		broadcastOperations.Bindings(),
 		childOperations.Bindings(),
+		effectOperations.Bindings(),
 		handoffOperations.Bindings(),
 		operations.Bindings(),
 		knowledgeOperations.Bindings(),
@@ -658,6 +675,7 @@ func (a *App) commandOperations() (*operation.Registry, error) {
 		pluginOperations.Bindings(),
 		profileOperations.Bindings(),
 		skillsOperations.Bindings(),
+		workflowOperations.Bindings(),
 		workspaceOperations.Bindings(),
 	)
 	return operation.NewRegistry(operationCatalogs(), bindings, &operation.Deps{
@@ -668,57 +686,6 @@ func (a *App) commandOperations() (*operation.Registry, error) {
 		Logger:    a.logger,
 		Confirmer: confirmer,
 	})
-}
-
-func workflowOpener(gf *GlobalFlags) workflow.CommandOpener {
-	return func(cmd *cobra.Command, mode workflow.CommandMode, fn func(ctx context.Context, deps *workflow.CommandDeps) error) error {
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		switch mode {
-		case workflow.CommandModeConfig:
-			return fn(cmd.Context(), &workflow.CommandDeps{
-				DefinitionsDir: workflowDefinitionsDir(result.Config),
-				ValidationDeps: func() (*workflow.ValidationDeps, error) {
-					return workflowValidationDeps(result.Config)
-				},
-				Config: result.Config.Workflows,
-			})
-		case workflow.CommandModeStorage:
-			return withApp(cmd, &commandInput{result: &result}, func(ctx context.Context, app *App) error {
-				runs, err := workflow.NewStore(app.db, app.turns)
-				if err != nil {
-					return err
-				}
-				return fn(ctx, &workflow.CommandDeps{
-					DefinitionsDir: workflowDefinitionsDir(result.Config),
-					Store:          runs,
-					Config:         result.Config.Workflows,
-				})
-			})
-		case workflow.CommandModeRuntime:
-			return withApp(cmd, &commandInput{result: &result, parts: []Part{PartWorkflows}}, func(ctx context.Context, app *App) error {
-				runs, err := workflow.NewStore(app.db, app.turns)
-				if err != nil {
-					return err
-				}
-				secrets := slices.Concat(configuredToolSecrets(result.Config.Tools), githubCredentialSecrets(result.Config))
-				return fn(ctx, &workflow.CommandDeps{
-					DefinitionsDir: workflowDefinitionsDir(result.Config),
-					ValidationDeps: func() (*workflow.ValidationDeps, error) {
-						return workflowValidationDeps(result.Config)
-					},
-					Store:       runs,
-					Interpreter: app.interpreter,
-					Config:      result.Config.Workflows,
-					Secrets:     secrets,
-				})
-			})
-		default:
-			return invalidOptions("unsupported workflow command mode")
-		}
-	}
 }
 
 type configLoader func(path string) (appconfig.LoadResult, error)

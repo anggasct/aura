@@ -201,8 +201,9 @@ func toolStepSpec(tool string) *workflow.Spec {
 func TestWorkflowStepsMayNotCallWorkflowOrHandoffTools(t *testing.T) {
 	forbidden := []string{
 		"handoff_to_owner", "workflow_list", "workflow_start", "workflow_status",
-		"workflow_cancel", "workflow_propose", "workflow_save_routine",
+		"workflow_cancel",
 	}
+	operationTools := []string{"aura_workflow_propose", "aura_workflow_save_routine"}
 	configured := appconfig.Default()
 	configured.Tools.GitHub.Credentials = []github.Credential{{Name: "ci", Ref: secrettest.Ref("env://AURA_TEST_GITHUB_TOKEN")}}
 	deps, err := workflowValidationDeps(&configured)
@@ -214,15 +215,21 @@ func TestWorkflowStepsMayNotCallWorkflowOrHandoffTools(t *testing.T) {
 			t.Errorf("KnownTools lacks %q", name)
 		}
 	}
-	for _, name := range forbidden {
+	for _, name := range append(slices.Clone(forbidden), operationTools...) {
 		if slices.Contains(deps.KnownTools, name) {
 			t.Errorf("KnownTools holds %q", name)
 		}
 	}
-	for _, name := range append(forbidden, "github.comment") {
+	for _, name := range append(slices.Clone(forbidden), "github.comment") {
 		err := workflow.Validate(toolStepSpec(name), deps)
 		if !fault.HasCode(err, workflow.ErrorCodeExecutorInvalid) || !strings.Contains(err.Error(), "references unknown tool") {
 			t.Errorf("Validate with %q = %v, want executor_invalid references unknown tool", name, err)
+		}
+	}
+	for _, name := range operationTools {
+		err := workflow.Validate(toolStepSpec(name), deps)
+		if !fault.HasCode(err, workflow.ErrorCodeSpecInvalid) || !strings.Contains(err.Error(), "operation tool") {
+			t.Errorf("Validate with %q = %v, want spec_invalid operation tool", name, err)
 		}
 	}
 	commentStep := toolStepSpec("github_comment")
