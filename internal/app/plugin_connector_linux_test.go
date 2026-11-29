@@ -92,36 +92,24 @@ backend:
   request_timeout: 30s
 `
 
-var (
-	testConnectorOnce  sync.Once
-	testConnectorBytes []byte
-	testConnectorErr   error
-)
-
-func cachedTestConnectorBytes() ([]byte, error) {
-	testConnectorOnce.Do(func() {
-		goBinary, err := exec.LookPath("go")
-		if err != nil {
-			testConnectorErr = fmt.Errorf("find the go toolchain: %w", err)
-			return
-		}
-		tmpDir, err := os.MkdirTemp("", "aura-test-connector-*")
-		if err != nil {
-			testConnectorErr = fmt.Errorf("create connector build dir: %w", err)
-			return
-		}
-		defer func() { _ = os.RemoveAll(tmpDir) }()
-		out := filepath.Join(tmpDir, "connector")
-		build := exec.CommandContext(context.Background(), goBinary, "build", "-o", out, "github.com/anggasct/aura/internal/modules/plugin/connector/testdata/testconnector")
-		build.Env = append(os.Environ(), "CGO_ENABLED=0")
-		if output, err := build.CombinedOutput(); err != nil {
-			testConnectorErr = fmt.Errorf("build the test connector: %w\n%s", err, output)
-			return
-		}
-		testConnectorBytes, testConnectorErr = os.ReadFile(out)
-	})
-	return testConnectorBytes, testConnectorErr
-}
+var cachedTestConnectorBytes = sync.OnceValues(func() ([]byte, error) {
+	goBinary, err := exec.LookPath("go")
+	if err != nil {
+		return nil, fmt.Errorf("find the go toolchain: %w", err)
+	}
+	tmpDir, err := os.MkdirTemp("", "aura-test-connector-*")
+	if err != nil {
+		return nil, fmt.Errorf("create connector build dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	out := filepath.Join(tmpDir, "connector")
+	build := exec.CommandContext(context.Background(), goBinary, "build", "-o", out, "github.com/anggasct/aura/internal/modules/plugin/connector/testdata/testconnector")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if output, err := build.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("build the test connector: %w\n%s", err, output)
+	}
+	return os.ReadFile(out)
+})
 
 func goTestConnector(t *testing.T) []byte {
 	t.Helper()
