@@ -3,6 +3,7 @@ package durabletest
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
 func TestFakeStartIsIdempotentPerKey(t *testing.T) {
@@ -373,4 +375,133 @@ func TestManualClockReportsArmedTimers(t *testing.T) {
 	clock.AwaitArmed(t, 1)
 	clock.Advance(time.Minute)
 	<-done
+}
+
+func TestFakeStartDefersLaunchUntilTxCommitsAndRollsBackOnAbort(t *testing.T) {
+	db, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "fake.db"), sqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.ExecContext(t.Context(), `CREATE TABLE rows_check (id TEXT PRIMARY KEY)`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+
+	t.Run("committing tx defers handler launch until after commit without tx in ctx", func(t *testing.T) {
+		fake := NewFake()
+		t.Cleanup(fake.Close)
+		var started atomic.Bool
+		var sawInTx atomic.Bool
+		var sawRow atomic.Bool
+		fake.RegisterHandler("svc", func(ctx context.Context, _ durable.Invocation) error {
+			started.Store(true)
+			sawInTx.Store(sqlite.InTx(ctx, db))
+			var count int
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rows_check WHERE id = 'r1'`).Scan(&count); err != nil {
+				return err
+			}
+			sawRow.Store(count == 1)
+			return nil
+		})
+
+		var ref durable.RunRef
+		err := sqlite.RunInTx(t.Context(), db, func(txCtx context.Context) error {
+			if _, err := sqlite.Conn(txCtx, db).ExecContext(txCtx, `INSERT INTO rows_check (id) VALUES ('r1')`); err != nil {
+				return err
+			}
+			var startErr error
+			ref, startErr = fake.Start(txCtx, durable.StartRequest{Handler: "svc", Key: "tx-commit"})
+			if startErr != nil {
+				return startErr
+			}
+			if started.Load() {
+				t.Error("handler started before transaction committed")
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("RunInTx: %v", err)
+		}
+		fake.WaitReady(ref)
+		if !started.Load() {
+			t.Fatal("handler did not run after commit")
+		}
+		if sawInTx.Load() {
+			t.Fatal("handler context still carried caller transaction")
+		}
+		if !sawRow.Load() {
+			t.Fatal("handler did not observe committed row")
+		}
+		status, err := fake.Status(t.Context(), ref)
+		if err != nil || status.State != durable.RunSucceeded {
+			t.Fatalf("status = %+v (%v), want succeeded", status, err)
+		}
+	})
+
+	t.Run("aborting tx never runs handler and removes run entry", func(t *testing.T) {
+		fake := NewFake()
+		t.Cleanup(fake.Close)
+		var ran atomic.Bool
+		fake.RegisterHandler("svc", func(_ context.Context, _ durable.Invocation) error {
+			ran.Store(true)
+			return nil
+		})
+
+		var ref durable.RunRef
+		abortErr := errors.New("abort tx")
+		err := sqlite.RunInTx(t.Context(), db, func(txCtx context.Context) error {
+			var startErr error
+			ref, startErr = fake.Start(txCtx, durable.StartRequest{Handler: "svc", Key: "tx-abort"})
+			if startErr != nil {
+				return startErr
+			}
+			return abortErr
+		})
+		if !errors.Is(err, abortErr) {
+			t.Fatalf("err = %v, want %v", err, abortErr)
+		}
+		if ran.Load() {
+			t.Fatal("handler ran for rolled-back transaction")
+		}
+		if _, err := fake.Status(t.Context(), ref); !errors.Is(err, durable.ErrUnknownRun) {
+			t.Fatalf("Status = %v, want %v", err, durable.ErrUnknownRun)
+		}
+	})
+
+	t.Run("aborting ReuseEnded tx restores prior ended run", func(t *testing.T) {
+		fake := NewFake()
+		t.Cleanup(fake.Close)
+		var runs atomic.Int32
+		fake.RegisterHandler("svc", func(_ context.Context, _ durable.Invocation) error {
+			runs.Add(1)
+			return nil
+		})
+
+		ref, err := fake.Start(t.Context(), durable.StartRequest{Handler: "svc", Key: "tx-reuse"})
+		if err != nil {
+			t.Fatalf("initial Start: %v", err)
+		}
+		fake.WaitReady(ref)
+		if got := runs.Load(); got != 1 {
+			t.Fatalf("runs = %d, want 1", got)
+		}
+
+		abortErr := errors.New("abort reuse")
+		err = sqlite.RunInTx(t.Context(), db, func(txCtx context.Context) error {
+			if _, err := fake.Start(txCtx, durable.StartRequest{Handler: "svc", Key: "tx-reuse", Reuse: durable.ReuseEnded}); err != nil {
+				return err
+			}
+			return abortErr
+		})
+		if !errors.Is(err, abortErr) {
+			t.Fatalf("err = %v, want %v", err, abortErr)
+		}
+		if got := runs.Load(); got != 1 {
+			t.Fatalf("runs after aborted reuse = %d, want 1", got)
+		}
+		status, err := fake.Status(t.Context(), ref)
+		if err != nil || status.State != durable.RunSucceeded {
+			t.Fatalf("status after aborted reuse = %+v (%v), want succeeded", status, err)
+		}
+	})
 }

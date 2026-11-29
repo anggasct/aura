@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"maps"
+	"sync"
+	"sync/atomic"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 )
@@ -19,9 +21,10 @@ type Querier interface {
 type txContextKey struct{}
 
 type txState struct {
-	tx           *sql.Tx
-	rollbackOnly bool
-	afterCommit  []func()
+	tx            *sql.Tx
+	rollbackOnly  bool
+	afterCommit   []func()
+	afterRollback []func()
 }
 
 var errRolledBackByNestedCall = errors.New("rolled back by a nested call")
@@ -46,6 +49,9 @@ func RunInTx(ctx context.Context, db *sql.DB, fn func(ctx context.Context) error
 	defer func() {
 		if !committed {
 			_ = tx.Rollback()
+			for _, hook := range state.afterRollback {
+				hook()
+			}
 		}
 	}()
 	if err := fn(txCtx); err != nil {
@@ -87,6 +93,46 @@ func AfterCommit(ctx context.Context, db *sql.DB, fn func()) {
 		return
 	}
 	fn()
+}
+
+func WithoutTx(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, txContextKey{}, nil)
+}
+
+func OnTxComplete(ctx context.Context, onCommit, onRollback func()) {
+	if ctx == nil {
+		if onCommit != nil {
+			onCommit()
+		}
+		return
+	}
+	entries, _ := ctx.Value(txContextKey{}).(map[*sql.DB]*txState)
+	if len(entries) == 0 {
+		if onCommit != nil {
+			onCommit()
+		}
+		return
+	}
+	var remaining atomic.Int64
+	remaining.Store(int64(len(entries)))
+	var rolledBack atomic.Bool
+	fireRollback := sync.OnceFunc(func() {
+		rolledBack.Store(true)
+		if onRollback != nil {
+			onRollback()
+		}
+	})
+	for _, state := range entries {
+		state.afterCommit = append(state.afterCommit, func() {
+			if remaining.Add(-1) == 0 && !rolledBack.Load() && onCommit != nil {
+				onCommit()
+			}
+		})
+		state.afterRollback = append(state.afterRollback, fireRollback)
+	}
 }
 
 func runJoinedTx(ctx context.Context, state *txState, fn func(ctx context.Context) error) (err error) {

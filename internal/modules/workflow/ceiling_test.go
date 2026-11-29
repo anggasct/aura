@@ -159,7 +159,13 @@ func TestEveryStartChecksTheCeilingBeforeTheRun(t *testing.T) {
 			return err
 		}},
 		{name: "a child run", run: func(ctx context.Context, interpreter *Interpreter) error {
-			_, err := interpreter.createChildRun(ctx, "wide", &RunInput{}, "run-parent", ownerOrigin())
+			_, err := interpreter.createChildRun(ctx, &childRunRequest{
+				WorkflowID:  "wide",
+				Input:       &RunInput{},
+				ParentRunID: "run-parent",
+				Origin:      ownerOrigin(),
+				DurableKey:  childDurableKey(childActionKey("run-parent", "child", 0)),
+			})
 			return err
 		}},
 		{name: "a root whose composed definition is outside the ceiling", key: "sched-composed", run: func(ctx context.Context, interpreter *Interpreter) error {

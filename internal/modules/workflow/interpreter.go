@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 )
@@ -307,7 +308,10 @@ func (i *Interpreter) StartApproved(ctx context.Context, proposalID string, inpu
 	return i.start(ctx, &startRequest{definitionID: approval.DefinitionID, input: input, origin: origin, durableKey: newID("dur"), claimProposalID: proposalID})
 }
 
-const ScheduledKeyPrefix = "scheduled/"
+const (
+	ScheduledKeyPrefix = "scheduled/"
+	ChildKeyPrefix     = "child/"
+)
 
 type ConfiguredStart struct {
 	DefinitionID string
@@ -323,15 +327,19 @@ func (i *Interpreter) StartConfigured(ctx context.Context, start *ConfiguredStar
 	if start == nil {
 		return nil, codedError(ErrorCodeInvalidArgument, "configured start must not be nil")
 	}
+	keyed := start.DurableKey != ""
 	durableKey := start.DurableKey
 	if start.Scheduled {
 		durableKey = ScheduledKeyPrefix + cmp.Or(durableKey, newID("dur"))
-	} else if strings.HasPrefix(durableKey, ScheduledKeyPrefix) {
-		return nil, codedError(ErrorCodeInvalidArgument, "the durable key prefix "+ScheduledKeyPrefix+" is reserved for scheduled runs")
-	}
-	if durableKey == "" {
-		durableKey = newID("dur")
 	} else {
+		if strings.HasPrefix(durableKey, ScheduledKeyPrefix) {
+			return nil, codedError(ErrorCodeInvalidArgument, "the durable key prefix "+ScheduledKeyPrefix+" is reserved for scheduled runs")
+		}
+		if strings.HasPrefix(durableKey, ChildKeyPrefix) {
+			return nil, codedError(ErrorCodeInvalidArgument, "the durable key prefix "+ChildKeyPrefix+" is reserved for child runs")
+		}
+	}
+	if keyed {
 		existing, found, err := i.store.RunByDurableKey(ctx, durableKey)
 		if err != nil {
 			return nil, err
@@ -339,9 +347,19 @@ func (i *Interpreter) StartConfigured(ctx context.Context, start *ConfiguredStar
 		if found {
 			return existing, nil
 		}
+	} else if durableKey == "" {
+		durableKey = newID("dur")
 	}
 	origin := &RunOrigin{PrincipalID: start.PrincipalID, PrincipalClass: string(start.Class), Tainted: start.Tainted}
-	return i.start(ctx, &startRequest{definitionID: start.DefinitionID, input: start.Input, origin: origin, durableKey: durableKey, configured: true, scheduled: start.Scheduled})
+	return i.start(ctx, &startRequest{
+		definitionID: start.DefinitionID,
+		input:        start.Input,
+		origin:       origin,
+		durableKey:   durableKey,
+		configured:   true,
+		scheduled:    start.Scheduled,
+		keyed:        keyed,
+	})
 }
 
 type startRequest struct {
@@ -352,6 +370,7 @@ type startRequest struct {
 	claimProposalID string
 	configured      bool
 	scheduled       bool
+	keyed           bool
 }
 
 func (i *Interpreter) start(ctx context.Context, req *startRequest) (*RunSummary, error) {
@@ -382,16 +401,43 @@ func (i *Interpreter) start(ctx context.Context, req *startRequest) (*RunSummary
 	if err := i.admitRun(ctx, compiled.spec, runOrigin); err != nil {
 		return nil, err
 	}
-	summary, err := i.store.createRun(ctx, &runCreate{Spec: compiled.spec, Input: req.input, Origin: runOrigin, DurableKey: req.durableKey, ClaimProposalID: claim})
-	if err != nil {
-		return nil, err
-	}
-	if _, err := i.durable.Start(ctx, durable.StartRequest{
-		Handler: i.options.HandlerName,
-		Key:     summary.DurableKey,
-		Payload: mustEncode(tickPayload{RunID: summary.ID, DefinitionID: compiled.spec.ID, Version: compiled.spec.Version}),
-	}); err != nil {
-		return nil, fmt.Errorf("start durable run: %w", err)
+	var summary *RunSummary
+	txErr := sqlite.RunInTx(ctx, i.store.db, func(txCtx context.Context) error {
+		if req.keyed {
+			existing, found, err := i.store.RunByDurableKey(txCtx, req.durableKey)
+			if err != nil {
+				return err
+			}
+			if found {
+				summary = existing
+				return nil
+			}
+		}
+		created, err := i.store.createRun(txCtx, &runCreate{Spec: compiled.spec, Input: req.input, Origin: runOrigin, DurableKey: req.durableKey, ClaimProposalID: claim})
+		if err != nil {
+			return err
+		}
+		if _, err := i.durable.Start(txCtx, durable.StartRequest{
+			Handler: i.options.HandlerName,
+			Key:     created.DurableKey,
+			Payload: mustEncode(tickPayload{RunID: created.ID, DefinitionID: compiled.spec.ID, Version: compiled.spec.Version}),
+		}); err != nil {
+			return fmt.Errorf("start durable run: %w", err)
+		}
+		summary = created
+		return nil
+	})
+	if txErr != nil {
+		if req.keyed && isConstraintUnique(txErr) && !sqlite.InTx(ctx, i.store.db) {
+			existing, found, err := i.store.RunByDurableKey(ctx, req.durableKey)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				return existing, nil
+			}
+		}
+		return nil, txErr
 	}
 	return summary, nil
 }
@@ -423,7 +469,24 @@ func (i *Interpreter) Cancel(ctx context.Context, runID string) error {
 	if err != nil {
 		return err
 	}
-	return i.durable.Cancel(ctx, durable.RunRef{Key: summary.DurableKey})
+	if err := i.durable.Cancel(ctx, durable.RunRef{Key: summary.DurableKey}); err != nil {
+		return err
+	}
+	return i.store.SetRunStatus(ctx, summary.ID, RunCancelled)
+}
+
+func (i *Interpreter) settleRunFailure(ctx context.Context, runID string) {
+	if runID == "" || durable.Preempted(ctx) {
+		return
+	}
+	target := RunFailed
+	if ctx.Err() != nil {
+		target = RunCancelled
+	}
+	persistCtx := context.WithoutCancel(ctx)
+	if err := i.store.SetRunStatus(persistCtx, runID, target); err != nil && !fault.HasCode(err, ErrorCodeRunNotFound) {
+		i.options.Logger.WarnContext(persistCtx, "workflow run failure status persist failed", "component", "workflow", "run_id", runID, "status", target, "error", err)
+	}
 }
 
 func (i *Interpreter) RunStatus(ctx context.Context, runID string) (string, error) {
@@ -439,6 +502,12 @@ func (i *Interpreter) handleInvocation(ctx context.Context, inv durable.Invocati
 	if err := json.Unmarshal(inv.Payload(), &tick); err != nil {
 		return fmt.Errorf("decode invocation payload: %w", err)
 	}
+	settled := false
+	defer func() {
+		if !settled {
+			i.settleRunFailure(ctx, tick.RunID)
+		}
+	}()
 	compiled, ok := i.compiledFor(ctx, tick.DefinitionID, tick.Version)
 	if !ok {
 		return codedError(ErrorCodeDefinitionNotFound, "definition "+tick.DefinitionID+" is not loaded")
@@ -470,7 +539,11 @@ func (i *Interpreter) handleInvocation(ctx context.Context, inv durable.Invocati
 		awaiting:         map[string]bool{},
 		budget:           i.budgetFor(compiled.spec, nil),
 	}
-	return execution.run(ctx)
+	if err := execution.run(ctx); err != nil {
+		return err
+	}
+	settled = true
+	return nil
 }
 
 type stepExecution struct {

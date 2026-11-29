@@ -267,10 +267,20 @@ func TestChildOfAScheduledRunIsCheckedWhenItIsCreated(t *testing.T) {
 	if err := interpreter.Install(t.Context(), []*Spec{twoStepCeilingSpec("leaf2")}, changed); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
-	if _, err := interpreter.createChildRun(t.Context(), "leaf2", nil, scheduled.ID, &scheduled.Origin); !hasCode(err, ErrorCodeUnattendedSink) {
+	if _, err := interpreter.createChildRun(t.Context(), &childRunRequest{
+		WorkflowID:  "leaf2",
+		ParentRunID: scheduled.ID,
+		Origin:      &scheduled.Origin,
+		DurableKey:  childDurableKey(childActionKey(scheduled.ID, "child", 0)),
+	}); !hasCode(err, ErrorCodeUnattendedSink) {
 		t.Errorf("a child of a scheduled run that reads then sends = %v, want %s", err, ErrorCodeUnattendedSink)
 	}
-	if _, err := interpreter.createChildRun(t.Context(), "leaf2", nil, plain.ID, &plain.Origin); err != nil {
+	if _, err := interpreter.createChildRun(t.Context(), &childRunRequest{
+		WorkflowID:  "leaf2",
+		ParentRunID: plain.ID,
+		Origin:      &plain.Origin,
+		DurableKey:  childDurableKey(childActionKey(plain.ID, "child", 0)),
+	}); err != nil {
 		t.Errorf("a child of an unscheduled run = %v, want it started", err)
 	}
 	if got := countLeafTwoRuns(t, disk, scheduled.ID); got != 0 {
