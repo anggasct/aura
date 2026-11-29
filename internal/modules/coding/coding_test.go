@@ -203,6 +203,14 @@ func TestRepoReadFileAndListDirBoundsAndLineRanges(t *testing.T) {
 	if !foundSymlink {
 		t.Fatalf("expected link.txt reported as symlink without following, got %+v", listOut.Entries)
 	}
+
+	splitUTF8 := append([]byte("hello "), []byte("é")[:1]...)
+	if got := string(trimIncompleteUTF8Tail(splitUTF8)); got != "hello " {
+		t.Fatalf("trimIncompleteUTF8Tail(split rune) = %q, want %q", got, "hello ")
+	}
+	if !isBinaryOrInvalidUTF8(trimIncompleteUTF8Tail([]byte{0xff, 'a', 'b', 'c', 'd'})) {
+		t.Fatal("invalid UTF-8 earlier in buffer must still be rejected")
+	}
 }
 
 func TestRepoGrepSearchAndFindFilesBoundedAndPureGo(t *testing.T) {
@@ -425,6 +433,7 @@ func TestRepoHardDenyListAndSecretScreening(t *testing.T) {
 	writeRepoFile(t, repoDir, "clean.go", "package main\nfunc Hello() {}\n")
 	writeRepoFile(t, repoDir, "leaked_pattern.go", "package main\nconst key = \"-----BEGIN RSA PRIVATE KEY-----\"\n")
 	writeRepoFile(t, repoDir, "leaked_vault.go", "package main\nconst secretVal = \"SUPER_SECRET_BOT_TOKEN_987654\"\n")
+	writeRepoFile(t, repoDir, "notes_SUPER_SECRET_BOT_TOKEN_987654.go", "package main\nfunc NamedAfterSecret() {}\n")
 
 	cfg := Default()
 	cfg.Repos = []RepoConfig{{Alias: "demo", Path: repoDir}}
@@ -476,8 +485,8 @@ func TestRepoHardDenyListAndSecretScreening(t *testing.T) {
 	if err := json.Unmarshal(grepRes.Output, &grepOut); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if grepOut.ScreenedFiles != 2 || len(grepOut.Matches) != 1 || grepOut.Matches[0].Path != "clean.go" {
-		t.Fatalf("expected 2 screened files and only clean.go match, got %+v", grepOut)
+	if grepOut.ScreenedFiles != 3 || len(grepOut.Matches) != 1 || grepOut.Matches[0].Path != "clean.go" {
+		t.Fatalf("expected 3 screened files and only clean.go match, got %+v", grepOut)
 	}
 
 	failMod := newTestModule(t, cfg, map[string]auraagent.Definition{

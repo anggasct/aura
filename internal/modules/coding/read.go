@@ -99,7 +99,7 @@ func (m *Module) readFile(ctx context.Context, repo RepoConfig, params *ReadFile
 	scanTruncated := false
 	if len(raw) > maxReadScanBytes {
 		scanTruncated = true
-		raw = raw[:maxReadScanBytes]
+		raw = trimIncompleteUTF8Tail(raw[:maxReadScanBytes])
 	}
 	if isBinaryOrInvalidUTF8(raw) {
 		return ReadFileResult{}, errorf(ErrorCodeInvalidArgument, "binary or non-UTF-8 files are not supported")
@@ -220,6 +220,19 @@ func isBinaryOrInvalidUTF8(data []byte) bool {
 		return true
 	}
 	return !utf8.Valid(data)
+}
+
+func trimIncompleteUTF8Tail(data []byte) []byte {
+	n := len(data)
+	if n == 0 || utf8.Valid(data) {
+		return data
+	}
+	for drop := 1; drop <= 3 && drop <= n; drop++ {
+		if utf8.Valid(data[:n-drop]) {
+			return data[:n-drop]
+		}
+	}
+	return data
 }
 
 func sliceLines(text string, reqStart, reqEnd int, maxBytes int64) (content string, startLine, endLine, totalLines int, truncated bool) {

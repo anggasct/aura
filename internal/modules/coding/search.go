@@ -304,6 +304,10 @@ func (s *grepState) scanFile(ctx context.Context, fileRel string) {
 		s.truncatedReason = "max_bytes"
 		return
 	}
+	if _, matched := secret.MatchSensitive(fileRel, s.screen); matched {
+		s.screenedFiles++
+		return
+	}
 	file, err := s.root.openFile(fileRel)
 	if err != nil {
 		return
@@ -311,9 +315,12 @@ func (s *grepState) scanFile(ctx context.Context, fileRel string) {
 	defer func() { _ = file.Close() }()
 
 	readCap := min(int64(maxSearchFileBytes), remaining)
-	raw, err := io.ReadAll(io.LimitReader(file, readCap))
+	raw, err := io.ReadAll(io.LimitReader(file, readCap+1))
 	if err != nil {
 		return
+	}
+	if int64(len(raw)) > readCap {
+		raw = trimIncompleteUTF8Tail(raw[:readCap])
 	}
 	s.filesScanned++
 	s.bytesRead += int64(len(raw))
