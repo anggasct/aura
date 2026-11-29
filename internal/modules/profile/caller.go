@@ -10,6 +10,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 type ModelSource interface {
@@ -78,6 +79,15 @@ func (c *llmCaller) Extract(ctx context.Context, req *ExtractRequest) (*ExtractR
 	}
 	var message strings.Builder
 	message.WriteString(req.Prompt)
+	if len(req.ExistingFacts) > 0 {
+		message.WriteString("\n---\n[existing_facts]\n")
+		for i := range req.ExistingFacts {
+			fact := &req.ExistingFacts[i]
+			fmt.Fprintf(&message, "- category=%s status=%s key=%s value=%s\n",
+				fact.Category, fact.Status, turn.QuoteUntrusted(fact.Key), turn.QuoteUntrusted(fact.Value))
+		}
+		message.WriteString("[/existing_facts]")
+	}
 	for _, source := range req.Sources {
 		fmt.Fprintf(&message, "\n---\n[sequence=%d]\n", source.Sequence)
 		message.WriteString(source.Text)

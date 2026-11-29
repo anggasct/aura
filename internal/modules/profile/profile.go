@@ -186,6 +186,17 @@ func (s *Service) ProposeFact(ctx stdcontext.Context, ownerID, category, key, va
 	if found {
 		return s.repropose(ctx, &existing, evidence, now)
 	}
+	categoryActives, err := s.registry.List(ctx, ownerID, StatusActive, category, dedupeScanLimit)
+	if err != nil {
+		return Fact{}, err
+	}
+	categoryCandidates, err := s.registry.List(ctx, ownerID, StatusCandidate, category, dedupeScanLimit)
+	if err != nil {
+		return Fact{}, err
+	}
+	if match, ok := selectNearDuplicateFact(categoryActives, categoryCandidates, key, value, now); ok {
+		return s.registry.Reinforce(ctx, match.ID, evidence, s.minConfidence)
+	}
 	actives, err := s.registry.Active(ctx, ownerID, category, key)
 	if err != nil {
 		return Fact{}, err
@@ -200,6 +211,20 @@ func (s *Service) ProposeFact(ctx stdcontext.Context, ownerID, category, key, va
 	for i := range actives {
 		if actives[i].ValueDigest != digest {
 			fact.ConflictsWithID = actives[i].ID
+		}
+	}
+	if fact.ConflictsWithID == "" {
+		normKey := normalizeFactKey(key)
+		if normKey != "" {
+			for _, active := range collectPrioritizedFacts(categoryActives, nil) {
+				if active.ExpiresAt != nil && !active.ExpiresAt.After(now) {
+					continue
+				}
+				if normalizeFactKey(active.Key) == normKey && active.ValueDigest != digest {
+					fact.ConflictsWithID = active.ID
+					break
+				}
+			}
 		}
 	}
 	return s.registry.InsertCandidate(ctx, &fact, evidence, s.minConfidence)

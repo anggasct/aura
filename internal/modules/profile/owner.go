@@ -82,6 +82,9 @@ func (s *Service) AcceptFact(ctx stdcontext.Context, ownerID, factID string, now
 	if err := s.registry.SetState(ctx, factID, StatusActive, "", fact.Confidence, true, now); err != nil {
 		return Fact{}, err
 	}
+	if err := s.retireRedundantCandidates(ctx, ownerID, &fact, now); err != nil {
+		return Fact{}, err
+	}
 	if err := s.recordAction(ctx, ownerID, factID, "accept", &fact, now); err != nil {
 		return Fact{}, err
 	}
@@ -144,6 +147,9 @@ func (s *Service) SetFact(ctx stdcontext.Context, ownerID, category, key, value 
 		if err != nil {
 			return Fact{}, err
 		}
+		if err := s.retireRedundantCandidates(ctx, ownerID, &verified, now); err != nil {
+			return Fact{}, err
+		}
 		s.embedFactBestEffort(ctx, &verified)
 		return verified, nil
 	}
@@ -178,6 +184,9 @@ func (s *Service) SetFact(ctx stdcontext.Context, ownerID, category, key, value 
 			}
 		}
 	}
+	if err := s.retireRedundantCandidates(ctx, ownerID, &created, now); err != nil {
+		return Fact{}, err
+	}
 	if err := s.recordAction(ctx, ownerID, created.ID, "set", &created, now); err != nil {
 		return Fact{}, err
 	}
@@ -204,11 +213,39 @@ func (s *Service) promoteExisting(ctx stdcontext.Context, existing *Fact, active
 	if err != nil {
 		return Fact{}, err
 	}
+	if err := s.retireRedundantCandidates(ctx, existing.OwnerID, &promoted, now); err != nil {
+		return Fact{}, err
+	}
 	if err := s.recordAction(ctx, existing.OwnerID, promoted.ID, "set", &promoted, now); err != nil {
 		return Fact{}, err
 	}
 	s.embedFactBestEffort(ctx, &promoted)
 	return promoted, nil
+}
+
+func (s *Service) retireRedundantCandidates(ctx stdcontext.Context, ownerID string, verified *Fact, now time.Time) error {
+	if verified == nil {
+		return fault.New(ErrorCodeInvalidArgument, "verified fact must not be nil")
+	}
+	candidates, err := s.registry.List(ctx, ownerID, StatusCandidate, verified.Category, dedupeScanLimit)
+	if err != nil {
+		return err
+	}
+	verifiedKey := normalizeFactKey(verified.Key)
+	for i := range candidates {
+		candidate := &candidates[i]
+		if candidate.ID == verified.ID {
+			continue
+		}
+		sameKey := verifiedKey != "" && normalizeFactKey(candidate.Key) == verifiedKey
+		if !sameKey && !isNearDuplicateFact(candidate.Key, candidate.Value, verified.Key, verified.Value) {
+			continue
+		}
+		if err := s.registry.SetState(ctx, candidate.ID, StatusRejected, verified.ID, candidate.Confidence, candidate.OwnerVerified, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) mustGet(ctx stdcontext.Context, factID string) (Fact, error) {
