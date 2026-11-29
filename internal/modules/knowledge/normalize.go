@@ -13,6 +13,9 @@ const (
 	FormatMarkdown Format = "markdown"
 	FormatText     Format = "text"
 	FormatHTML     Format = "html"
+	FormatPDF      Format = "pdf"
+	FormatDOCX     Format = "docx"
+	FormatCSV      Format = "csv"
 
 	markdownCommentOpen  = "<!--"
 	markdownCommentClose = "-->"

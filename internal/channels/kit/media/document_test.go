@@ -51,10 +51,11 @@ func TestAttachableAddsOnlyTheTextDocuments(t *testing.T) {
 	}{
 		{mediaType: "image/png", wantEligible: true, wantAttach: true},
 		{mediaType: "application/pdf", wantEligible: true, wantAttach: true},
+		{mediaType: docxMediaType, wantAttach: true},
 		{mediaType: "text/markdown", wantAttach: true},
 		{mediaType: "TEXT/Plain; charset=utf-8", wantAttach: true},
 		{mediaType: "text/html", wantAttach: true},
-		{mediaType: "text/csv"},
+		{mediaType: "text/csv", wantAttach: true},
 		{mediaType: "text/x-python"},
 		{mediaType: "application/zip"},
 		{mediaType: ""},
@@ -89,7 +90,12 @@ func TestNewIntakeResolvesTheStoredTypeOfADocument(t *testing.T) {
 		{name: "html by the long name", filename: "page.html", want: Intake{MediaType: "text/html", Sniff: true}, wantOK: true},
 		{name: "html by the short name", filename: "page.htm", want: Intake{MediaType: "text/html", Sniff: true}, wantOK: true},
 		{name: "a directory prefix", filename: "../dir/notes.md", want: Intake{MediaType: "text/markdown", Sniff: true}, wantOK: true},
-		{name: "an unknown extension", filename: "table.csv"},
+		{name: "csv by name", filename: "table.csv", want: Intake{MediaType: "text/csv", Sniff: true}, wantOK: true},
+		{name: "pdf with declared type keeps sniff off", filename: "doc.pdf", declared: "application/pdf", want: Intake{MediaType: "application/pdf", Sniff: false}, wantOK: true},
+		{name: "pdf with generic declared type sniffs magic", filename: "doc.pdf", declared: "application/octet-stream", want: Intake{MediaType: "application/pdf", Sniff: true}, wantOK: true},
+		{name: "docx with declared type keeps sniff off", filename: "doc.docx", declared: docxMediaType, want: Intake{MediaType: docxMediaType, Sniff: false}, wantOK: true},
+		{name: "docx with generic declared type sniffs magic", filename: "doc.docx", declared: "application/octet-stream", want: Intake{MediaType: docxMediaType, Sniff: true}, wantOK: true},
+		{name: "an unknown extension", filename: "sheet.xlsx"},
 		{name: "no extension", filename: "README"},
 		{name: "an empty name", filename: ""},
 		{name: "an unrelated declared type with a text name", filename: "notes.md", declared: "application/zip"},
@@ -187,5 +193,58 @@ func TestIntakeVerifyReadsTheWholeBodyAsText(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestIntakeVerifyChecksMagicBytesForInferredBinaryDocuments(t *testing.T) {
+	cases := []struct {
+		name   string
+		intake Intake
+		body   []byte
+		wantOK bool
+	}{
+		{name: "inferred pdf with valid header", intake: Intake{MediaType: pdfMediaType, Sniff: true}, body: []byte("%PDF-1.7\n"), wantOK: true},
+		{name: "inferred pdf with bad header", intake: Intake{MediaType: pdfMediaType, Sniff: true}, body: []byte("plain text"), wantOK: false},
+		{name: "inferred docx with valid zip header", intake: Intake{MediaType: docxMediaType, Sniff: true}, body: []byte("PK\x03\x04rest"), wantOK: true},
+		{name: "inferred docx with bad header", intake: Intake{MediaType: docxMediaType, Sniff: true}, body: []byte("plain text"), wantOK: false},
+		{name: "declared pdf skips sniff", intake: Intake{MediaType: pdfMediaType, Sniff: false}, body: []byte("dummy"), wantOK: true},
+		{name: "declared docx skips sniff", intake: Intake{MediaType: docxMediaType, Sniff: false}, body: []byte("dummy"), wantOK: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := os.CreateTemp(t.TempDir(), "bin-*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = file.Close() }()
+			if _, err := file.Write(tc.body); err != nil {
+				t.Fatal(err)
+			}
+			err = tc.intake.Verify(file)
+			if (err == nil) != tc.wantOK {
+				t.Fatalf("Verify = %v, want ok=%v", err, tc.wantOK)
+			}
+			if err != nil && !fault.HasCode(err, ErrorCodeContentMismatch) {
+				t.Errorf("Verify = %v, want %s", err, ErrorCodeContentMismatch)
+			}
+			if err == nil && tc.intake.Sniff {
+				if offset, seekErr := file.Seek(0, io.SeekCurrent); seekErr != nil || offset != 0 {
+					t.Errorf("offset = %d, %v, want 0", offset, seekErr)
+				}
+			}
+		})
+	}
+}
+
+func TestIsKnowledgeDocumentCoversTextPDFAndDOCX(t *testing.T) {
+	for _, mt := range []string{"text/markdown", "text/plain", "text/html", "text/csv", "application/pdf", docxMediaType} {
+		if !IsKnowledgeDocument(mt) {
+			t.Errorf("IsKnowledgeDocument(%q) = false, want true", mt)
+		}
+	}
+	for _, mt := range []string{"image/png", "audio/mpeg", "application/zip", ""} {
+		if IsKnowledgeDocument(mt) {
+			t.Errorf("IsKnowledgeDocument(%q) = true, want false", mt)
+		}
 	}
 }

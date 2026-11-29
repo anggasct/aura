@@ -52,8 +52,13 @@ func TestLoadStreamAcceptsSupportedFormats(t *testing.T) {
 		format Format
 	}{
 		{"markdown", "Guide.MD", FormatMarkdown},
+		{"markdown long", "guide.markdown", FormatMarkdown},
 		{"text", "notes.txt", FormatText},
 		{"html", "page.html", FormatHTML},
+		{"htm", "page.htm", FormatHTML},
+		{"csv", "table.csv", FormatCSV},
+		{"pdf", "doc.pdf", FormatPDF},
+		{"docx", "doc.docx", FormatDOCX},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,9 +95,9 @@ func TestLoadStreamRefusals(t *testing.T) {
 		setup func(t *testing.T) string
 		want  ErrorCode
 	}{
-		{"unsupported extension", func(t *testing.T) string { return writeSource(t, "doc.pdf", []byte("%PDF")) }, ErrorCodeSourceUnsupported},
+		{"unsupported extension", func(t *testing.T) string { return writeSource(t, "archive.zip", []byte("PK")) }, ErrorCodeSourceUnsupported},
 		{"no extension", func(t *testing.T) string { return writeSource(t, "README", []byte("x")) }, ErrorCodeSourceUnsupported},
-		{"htm extension", func(t *testing.T) string { return writeSource(t, "page.htm", []byte("x")) }, ErrorCodeSourceUnsupported},
+		{"legacy doc extension", func(t *testing.T) string { return writeSource(t, "old.doc", []byte("x")) }, ErrorCodeSourceUnsupported},
 		{"oversized", func(t *testing.T) string { return writeSource(t, "big.md", big) }, ErrorCodeSourceTooLarge},
 		{"invalid utf8", func(t *testing.T) string { return writeSource(t, "latin.txt", []byte{0x63, 0x61, 0x66, 0xE9}) }, ErrorCodeSourceNotUTF8},
 		{"nul bytes", func(t *testing.T) string { return writeSource(t, "binary.txt", []byte("ab\x00cd")) }, ErrorCodeSourceNotUTF8},
@@ -265,12 +270,13 @@ func TestLoadURLResponseRefusals(t *testing.T) {
 	}{
 		{"not found", &fakeDoer{status: http.StatusNotFound, header: contentType("text/html"), body: []byte("x")}, ErrorCodeFetchFailed, nil},
 		{"redirect status without follow", &fakeDoer{status: http.StatusFound, header: contentType("text/html")}, ErrorCodeFetchFailed, nil},
-		{"pdf", &fakeDoer{header: contentType("application/pdf"), body: []byte("%PDF")}, ErrorCodeSourceUnsupported, nil},
+		{"octet stream", &fakeDoer{header: contentType("application/octet-stream"), body: []byte("%PDF")}, ErrorCodeSourceUnsupported, nil},
 		{"json", &fakeDoer{header: contentType("application/json"), body: []byte("{}")}, ErrorCodeSourceUnsupported, nil},
 		{"missing content type", &fakeDoer{header: http.Header{}, body: []byte("x")}, ErrorCodeSourceUnsupported, nil},
 		{"latin1 charset", &fakeDoer{header: contentType("text/html; charset=iso-8859-1"), body: []byte("x")}, ErrorCodeSourceNotUTF8, nil},
 		{"invalid utf8 body", &fakeDoer{header: contentType("text/plain"), body: []byte{0x63, 0xE9}}, ErrorCodeSourceNotUTF8, nil},
-		{"compressed", &fakeDoer{header: http.Header{"Content-Type": []string{"text/html"}, "Content-Encoding": []string{"gzip"}}, body: []byte("x")}, ErrorCodeSourceUnsupported, nil},
+		{"unsupported br encoding", &fakeDoer{header: http.Header{"Content-Type": []string{"text/html"}, "Content-Encoding": []string{"br"}}, body: []byte("x")}, ErrorCodeSourceUnsupported, nil},
+		{"double gzip encoding", &fakeDoer{header: http.Header{"Content-Type": []string{"text/html"}, "Content-Encoding": []string{"gzip, gzip"}}, body: []byte("x")}, ErrorCodeSourceUnsupported, nil},
 		{"declared too large", &fakeDoer{header: contentType("text/html"), body: []byte("x"), length: MaxSourceBytes + 1}, ErrorCodeSourceTooLarge, nil},
 		{"streamed too large without length", &fakeDoer{header: contentType("text/html"), body: big, length: -1}, ErrorCodeSourceTooLarge, nil},
 	}

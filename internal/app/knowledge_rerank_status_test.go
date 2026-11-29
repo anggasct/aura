@@ -9,6 +9,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/secret/secrettest"
+	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
@@ -92,11 +93,13 @@ func TestRerankHealthCheck(t *testing.T) {
 		cfg.Storage.Path = dir
 		cfg.Agents = nil
 		cfg.Knowledge = statusRerankConfig()
+		logger := slog.New(slog.DiscardHandler)
 		b := &build{
 			opts:   &Options{Surface: SurfaceServer},
 			cfg:    &cfg,
 			db:     db,
-			logger: slog.New(slog.DiscardHandler),
+			logger: logger,
+			group:  server.NewLifecycleGroup(server.LifecycleOptions{Logger: logger}),
 			server: &serverBuild{},
 		}
 		if err := b.buildKnowledge(t.Context()); err != nil {

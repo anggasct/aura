@@ -399,7 +399,7 @@ func TestCaptionIsTheTurnTextAndCaptionlessPrivateMediaIsAdmitted(t *testing.T) 
 		wantText string
 	}{
 		{name: "caption becomes the turn text", caption: "what is this", wantText: "what is this"},
-		{name: "captionless media is admitted with a static note", caption: "", wantText: "[document attachment]"},
+		{name: "captionless pdf emits reference part", caption: "", wantText: ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -412,6 +412,9 @@ func TestCaptionIsTheTurnTextAndCaptionlessPrivateMediaIsAdmitted(t *testing.T) 
 			}
 			if got := accepted[0].Parts[0].Text; got != tc.wantText {
 				t.Errorf("turn text = %q, want %q", got, tc.wantText)
+			}
+			if len(accepted[0].Parts) != 2 || !strings.Contains(accepted[0].Parts[1].Text, "artifact:") {
+				t.Errorf("parts = %+v, want pdf reference part", accepted[0].Parts)
 			}
 		})
 	}
@@ -764,7 +767,7 @@ func TestGroupMediaIsAdmittedOnlyWhenItAddressesTheBot(t *testing.T) {
 	}{
 		{name: "caption mention", update: mention, wantText: "hey read this"},
 		{name: "caption command", update: command, wantText: "/status now"},
-		{name: "reply to the bot without a caption", update: replyingTo(groupMedia(10, ownerUserID, "", asDocument(file)), testBotID), wantText: "[document attachment]"},
+		{name: "reply to the bot without a caption", update: replyingTo(groupMedia(10, ownerUserID, "", asDocument(file)), testBotID), wantText: ""},
 		{name: "reply to the bot with a caption", update: replyingTo(groupMedia(10, ownerUserID, "and this", asDocument(file)), testBotID), wantText: "and this"},
 		{name: "reply to someone else", update: replyingTo(groupMedia(10, ownerUserID, "and this", asDocument(file)), 31337), wantDrops: []string{"not_mentioned"}},
 		{name: "mention of another bot", update: mentioningOther(groupMedia(10, ownerUserID, "@"+otherBotName+" read", asDocument(file)), "@"+otherBotName), wantDrops: []string{"not_mentioned"}},
@@ -992,7 +995,7 @@ func TestTelegramDocumentNameIsQuotedInTheReference(t *testing.T) {
 }
 
 func TestTelegramOtherDocumentsAreStillDropped(t *testing.T) {
-	for _, mimeType := range []string{"text/csv", "application/zip", "text/x-shellscript"} {
+	for _, mimeType := range []string{"application/json", "application/zip", "text/x-shellscript"} {
 		t.Run(mimeType, func(t *testing.T) {
 			rig := newMediaRig(t, accessOpts{})
 			rig.h.api.addFile(&fakeFile{id: "d", path: "documents/file_9.bin", declared: 4, contentType: mimeType, body: []byte("body")})
@@ -1024,6 +1027,9 @@ func TestTelegramTextDocumentsWithAGenericOrMissingTypeAreStoredByTheirExtension
 		{name: "a markdown extension spelled in full", declared: "", served: "", fileName: "Notes.MARKDOWN", body: "# Notes\n", wantType: "text/markdown"},
 		{name: "plain text", declared: "application/octet-stream", served: "", fileName: "notes.txt", body: "plain", wantType: "text/plain"},
 		{name: "html with the short extension", declared: "", served: "application/octet-stream", fileName: "page.htm", body: "<p>page</p>", wantType: "text/html"},
+		{name: "csv by extension", declared: "", served: "", fileName: "table.csv", body: "a,b\n1,2\n", wantType: "text/csv"},
+		{name: "pdf with generic type and magic bytes", declared: "application/octet-stream", served: "application/octet-stream", fileName: "spec.pdf", body: "%PDF-1.4\n", wantType: "application/pdf"},
+		{name: "docx with generic type and zip magic bytes", declared: "application/octet-stream", served: "application/octet-stream", fileName: "spec.docx", body: "PK\x03\x04body", wantType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
 		{name: "multi-byte text across the read boundary", declared: "", served: "", fileName: "long.md", body: strings.Repeat("é", 40000), wantType: "text/markdown"},
 	}
 	for _, tc := range cases {
@@ -1063,7 +1069,9 @@ func TestTelegramARefusedTextCandidateDropsTheWholeMessageLikeAnyOtherRefusedAtt
 		{name: "a truncated multi-byte character", declared: "", fileName: "cut.md", body: []byte{0x61, 0xE2, 0x82}},
 		{name: "an extension outside the text set", declared: "application/octet-stream", fileName: "archive.zip", body: []byte("text")},
 		{name: "no extension", declared: "", fileName: "README", body: []byte("text")},
-		{name: "a csv extension", declared: "", fileName: "table.csv", body: []byte("a,b")},
+		{name: "an xlsx extension", declared: "", fileName: "table.xlsx", body: []byte("PK\x03\x04")},
+		{name: "a pdf with wrong magic bytes", declared: "application/octet-stream", fileName: "fake.pdf", body: []byte("not-a-pdf")},
+		{name: "a docx with wrong magic bytes", declared: "application/octet-stream", fileName: "fake.docx", body: []byte("not-a-zip")},
 		{name: "a served type outside the text set", declared: "", served: "image/png", fileName: "notes.md", body: []byte("text")},
 		{name: "an unrelated declared type", declared: "application/zip", fileName: "notes.md", body: []byte("text")},
 	}

@@ -76,10 +76,39 @@ ALTER TABLE kb_source ADD COLUMN vouched_sha256 TEXT;
 ALTER TABLE kb_source ADD COLUMN vouched_at TEXT;
 `
 
+const folderSyncStepVersion = 38
+
+const folderSyncStepSQL = `
+CREATE TABLE kb_folder (
+    id TEXT PRIMARY KEY,
+    collection TEXT NOT NULL REFERENCES kb_collection(id) ON DELETE CASCADE,
+    root_path TEXT NOT NULL,
+    sync_interval_seconds INTEGER NOT NULL DEFAULT 0 CHECK (sync_interval_seconds >= 0),
+    max_files INTEGER NOT NULL DEFAULT 500 CHECK (max_files >= 1 AND max_files <= 5000),
+    created_at TEXT NOT NULL,
+    last_synced_at TEXT,
+    last_error TEXT,
+    UNIQUE (collection, root_path)
+);
+
+CREATE INDEX kb_folder_collection_idx ON kb_folder(collection);
+
+ALTER TABLE kb_source ADD COLUMN http_etag TEXT;
+
+ALTER TABLE kb_source ADD COLUMN http_last_modified TEXT;
+
+ALTER TABLE kb_source ADD COLUMN folder_id TEXT REFERENCES kb_folder(id) ON DELETE SET NULL;
+
+CREATE INDEX kb_source_folder_idx ON kb_source(folder_id);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
-		Name:  "knowledge",
-		SQL:   schemaSQL,
-		Steps: []sqlite.Step{{Version: trustStepVersion, SQL: trustStepSQL}},
+		Name: "knowledge",
+		SQL:  schemaSQL,
+		Steps: []sqlite.Step{
+			{Version: trustStepVersion, SQL: trustStepSQL},
+			{Version: folderSyncStepVersion, SQL: folderSyncStepSQL},
+		},
 	}
 }

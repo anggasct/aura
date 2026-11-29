@@ -70,8 +70,11 @@ CREATE TABLE kb_collection ( id TEXT PRIMARY KEY, generation INTEGER NOT NULL DE
 table kb_embedding on kb_embedding
 CREATE TABLE kb_embedding ( chunk_rowid INTEGER PRIMARY KEY REFERENCES kb_chunk(rowid) ON DELETE CASCADE, fingerprint TEXT NOT NULL, content_sha256 TEXT NOT NULL, vector BLOB NOT NULL )
 
+table kb_folder on kb_folder
+CREATE TABLE kb_folder ( id TEXT PRIMARY KEY, collection TEXT NOT NULL REFERENCES kb_collection(id) ON DELETE CASCADE, root_path TEXT NOT NULL, sync_interval_seconds INTEGER NOT NULL DEFAULT 0 CHECK (sync_interval_seconds >= 0), max_files INTEGER NOT NULL DEFAULT 500 CHECK (max_files >= 1 AND max_files <= 5000), created_at TEXT NOT NULL, last_synced_at TEXT, last_error TEXT, UNIQUE (collection, root_path) )
+
 table kb_source on kb_source
-CREATE TABLE kb_source ( rowid INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, collection TEXT NOT NULL REFERENCES kb_collection(id), kind TEXT NOT NULL CHECK (kind IN ('file','url')), uri TEXT NOT NULL, label TEXT NOT NULL, content_sha256 TEXT NOT NULL, ingest_version INTEGER NOT NULL, ingested_at TEXT NOT NULL, vouched_sha256 TEXT, vouched_at TEXT, UNIQUE (collection, uri) )
+CREATE TABLE kb_source ( rowid INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, collection TEXT NOT NULL REFERENCES kb_collection(id), kind TEXT NOT NULL CHECK (kind IN ('file','url')), uri TEXT NOT NULL, label TEXT NOT NULL, content_sha256 TEXT NOT NULL, ingest_version INTEGER NOT NULL, ingested_at TEXT NOT NULL, vouched_sha256 TEXT, vouched_at TEXT, http_etag TEXT, http_last_modified TEXT, folder_id TEXT REFERENCES kb_folder(id) ON DELETE SET NULL, UNIQUE (collection, uri) )
 
 table memory_document on memory_document
 CREATE TABLE memory_document ( id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK (kind IN ('event_text','summary')), source_from_sequence INTEGER NOT NULL CHECK (source_from_sequence > 0), source_to_sequence INTEGER NOT NULL CHECK (source_to_sequence >= source_from_sequence), content TEXT NOT NULL, trust_label TEXT NOT NULL CHECK (trust_label IN ('owner_input','untrusted_external','derived_untrusted')), prompt_version TEXT, model_protocol TEXT, model_name TEXT, created_at TEXT NOT NULL, expires_at TEXT, agent_id TEXT NOT NULL DEFAULT 'main', tainted INTEGER CHECK (tainted IN (0,1)), UNIQUE (session_id, kind, source_from_sequence, source_to_sequence, prompt_version) )
@@ -204,6 +207,12 @@ CREATE INDEX effect_intent_turn_idx ON effect_intent(session_id, turn_id, prepar
 
 index kb_chunk_source_idx on kb_chunk
 CREATE INDEX kb_chunk_source_idx ON kb_chunk(source_id)
+
+index kb_folder_collection_idx on kb_folder
+CREATE INDEX kb_folder_collection_idx ON kb_folder(collection)
+
+index kb_source_folder_idx on kb_source
+CREATE INDEX kb_source_folder_idx ON kb_source(folder_id)
 
 index memory_document_owner_agent_idx on memory_document
 CREATE INDEX memory_document_owner_agent_idx ON memory_document(owner_id, agent_id, created_at)

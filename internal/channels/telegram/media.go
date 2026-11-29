@@ -40,9 +40,11 @@ var mediaExtensions = map[string]string{
 	"audio/mp4":       ".m4a",
 	"video/mp4":       ".mp4",
 	"application/pdf": ".pdf",
-	"text/markdown":   ".md",
-	"text/plain":      ".txt",
-	"text/html":       ".html",
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+	"text/markdown": ".md",
+	"text/plain":    ".txt",
+	"text/html":     ".html",
+	"text/csv":      ".csv",
 }
 
 type MediaStore interface {
@@ -201,7 +203,7 @@ func (a *Adapter) intakeMedia(ctx context.Context, msg *message, envelope *runti
 	}
 	defer media.Discard(file)
 	if err := intake.Verify(file); err != nil {
-		return fault.Wrap(ErrorCodeAttachmentRejected, "attachment is not text", err)
+		return fault.Wrap(ErrorCodeAttachmentRejected, "attachment failed content verification", err)
 	}
 	summary, image, err := a.storeAttachment(call, &item, file, envelope, msg)
 	if err != nil {
@@ -217,7 +219,7 @@ func (a *Adapter) intakeMedia(ctx context.Context, msg *message, envelope *runti
 		detail = msg.relayedDetail()
 	}
 	emitted := false
-	if media.IsTextDocument(item.mediaType) {
+	if media.IsKnowledgeDocument(item.mediaType) {
 		envelope.Parts = append(envelope.Parts, runtimeingress.InputPart{
 			Text:   media.ReferencePart(&summary, item.mediaType),
 			Source: source,

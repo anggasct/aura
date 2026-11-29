@@ -492,21 +492,35 @@ func (l *skillActivationLog) Activations(ctx context.Context, sessionID string, 
 	return out, nil
 }
 
-func (b *build) buildKnowledgeOperations() error {
+func (b *build) buildKnowledgeOperations() (*knowledge.Service, error) {
 	service, err := newKnowledgeService(b.cfg, b.db, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	operations, err := knowledge.NewOperations(&knowledge.OperationDeps{Service: service, Logger: b.logger})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return b.registerModule("knowledge_operations", operations)
+	if err := b.registerModule("knowledge_operations", operations); err != nil {
+		return nil, err
+	}
+	return service, nil
 }
 
 func (b *build) buildKnowledge(ctx context.Context) error {
 	if b.onServer() {
-		if err := b.buildKnowledgeOperations(); err != nil {
+		service, err := b.buildKnowledgeOperations()
+		if err != nil {
+			return err
+		}
+		syncer, err := knowledge.NewFolderSyncer(&knowledge.FolderSyncerDeps{
+			Service: service,
+			Logger:  b.logger,
+		})
+		if err != nil {
+			return err
+		}
+		if err := b.group.Add(server.Background("knowledge_folder_sync", syncer.Run)); err != nil {
 			return err
 		}
 	}

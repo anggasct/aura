@@ -1,26 +1,37 @@
 package knowledge
 
 import (
+	"encoding/json"
+
 	"github.com/anggasct/aura/internal/platform/operation"
 )
 
 const (
 	GroupName = "kb"
 
-	operationAdd     = "kb.add"
-	operationCheck   = "kb.check"
-	operationEmbed   = "kb.embed"
-	operationList    = "kb.list"
-	operationRefresh = "kb.refresh"
-	operationRemove  = "kb.remove"
-	operationShow    = "kb.show"
-	operationTrust   = "kb.trust"
-	operationUnembed = "kb.unembed"
-	operationUntrust = "kb.untrust"
+	operationAdd          = "kb.add"
+	operationCheck        = "kb.check"
+	operationEmbed        = "kb.embed"
+	operationFolderAdd    = "kb.folder.add"
+	operationFolderList   = "kb.folder.list"
+	operationFolderRemove = "kb.folder.remove"
+	operationFolderSync   = "kb.folder.sync"
+	operationList         = "kb.list"
+	operationRefresh      = "kb.refresh"
+	operationRemove       = "kb.remove"
+	operationShow         = "kb.show"
+	operationTrust        = "kb.trust"
+	operationUnembed      = "kb.unembed"
+	operationUntrust      = "kb.untrust"
 
 	maxCollectionIDBytes = 48
 	maxSourceInputBytes  = 4096
+	maxFolderIDBytes     = 128
+
+	folderSurfaceReason = "only the host CLI registers and syncs host folders"
 )
+
+func int64Ptr(v int64) *int64 { return &v }
 
 func collectionParam() operation.Param {
 	return operation.Param{
@@ -94,10 +105,10 @@ func Catalog() operation.Catalog {
 			{
 				ID: operationAdd, Summary: "Ingest a document into a collection", Exposure: operation.ExposureAgent,
 				Risk: operation.RiskChange, Commit: operation.CommitTransactional, Sink: true, Preview: true, Confirmation: operation.ConfirmRunDirectly, ReachesNetwork: true, Needs: needs,
-				Description: "Reads Markdown, plain text or HTML from an https URL and stores its text as searchable chunks. An address you choose is fetched from this host.",
+				Description: "Reads Markdown, plain text, HTML, CSV, PDF or DOCX from an https URL and stores its text as searchable chunks. An address you choose is fetched from this host.",
 				Texts: []operation.SurfaceText{
-					{Surface: operation.SurfaceCLI, Text: "Reads Markdown, plain text or HTML from an https URL or a file on this host and stores its text as searchable chunks. An address you choose is fetched from this host."},
-					{Surface: operation.SurfaceAgent, Text: "Reads Markdown, plain text or HTML from an https URL, a file in the workspace or an attachment of this session and stores its text as searchable chunks. An address you choose is fetched from this host."},
+					{Surface: operation.SurfaceCLI, Text: "Reads Markdown, plain text, HTML, CSV, PDF or DOCX from an https URL or a file on this host and stores its text as searchable chunks. An address you choose is fetched from this host."},
+					{Surface: operation.SurfaceAgent, Text: "Reads Markdown, plain text, HTML, CSV, PDF or DOCX from an https URL, a file in the workspace or an attachment of this session and stores its text as searchable chunks. An address you choose is fetched from this host."},
 				},
 				Params: addParams(), Output: textOutput(),
 			},
@@ -138,6 +149,58 @@ func Catalog() operation.Catalog {
 				Risk: operation.RiskChange, Commit: operation.CommitTransactional, Needs: needs,
 				Description: "Clears the collection's trusted state and every source's vouched digest so its passages mark conversations as carrying untrusted content again.",
 				Params:      []operation.Param{collectionParam()}, Output: textOutput(),
+			},
+			{
+				ID: operationFolderAdd, Summary: "Register a host directory for knowledge ingestion and sync", Exposure: operation.ExposureHost,
+				Risk: operation.RiskChange, Commit: operation.CommitTransactional,
+				Surfaces:      []operation.Surface{operation.SurfaceCLI},
+				SurfaceReason: folderSurfaceReason,
+				Needs:         needs,
+				Description:   "Registers a host directory in a collection, runs an immediate sync after registration, and optionally schedules periodic background sync while the server runs.",
+				Params: []operation.Param{
+					collectionParam(),
+					{Name: "dir", Kind: operation.KindString, Summary: "path to a host directory", Required: true, Position: 2, MinLength: 1, MaxLength: maxSourceInputBytes},
+					{Name: "interval", Kind: operation.KindDuration, Summary: "periodic sync interval (0 for manual only, or 5m to 24h)", Default: json.RawMessage(`"0s"`)},
+					{Name: "max_files", Kind: operation.KindInteger, Summary: "maximum supported files synced from the directory", Minimum: int64Ptr(1), Maximum: int64Ptr(maxFolderFiles), Default: json.RawMessage("500")},
+				},
+				Output: textOutput(),
+			},
+			{
+				ID: operationFolderList, Summary: "List registered knowledge folders", Exposure: operation.ExposureHost,
+				Risk: operation.RiskRead, Commit: operation.CommitNone,
+				Surfaces:      []operation.Surface{operation.SurfaceCLI},
+				SurfaceReason: folderSurfaceReason,
+				Needs:         needs,
+				Params: []operation.Param{
+					{Name: "collection", Kind: operation.KindString, Summary: "collection id", Position: 1, MinLength: 1, MaxLength: maxCollectionIDBytes},
+				},
+				Output: operation.Output{Kind: operation.OutputTable, Fields: []operation.OutputField{
+					{Name: "id"}, {Name: "collection"}, {Name: "root_path"}, {Name: "interval"}, {Name: "max_files"}, {Name: "last_synced"}, {Name: "last_error"},
+				}},
+			},
+			{
+				ID: operationFolderSync, Summary: "Sync registered folders into a collection", Exposure: operation.ExposureHost,
+				Risk: operation.RiskChange, Commit: operation.CommitNone,
+				Surfaces:      []operation.Surface{operation.SurfaceCLI},
+				SurfaceReason: folderSurfaceReason,
+				Needs:         needs,
+				Params: []operation.Param{
+					collectionParam(),
+					{Name: "folder_id", Kind: operation.KindString, Summary: "folder id to sync", Position: 2, MinLength: 1, MaxLength: maxFolderIDBytes},
+				},
+				Output: textOutput(),
+			},
+			{
+				ID: operationFolderRemove, Summary: "Remove a registered folder and its synced sources", Exposure: operation.ExposureHost,
+				Risk: operation.RiskDestructive, Commit: operation.CommitTransactional, Preview: true,
+				Surfaces:      []operation.Surface{operation.SurfaceCLI},
+				SurfaceReason: folderSurfaceReason,
+				Needs:         needs,
+				Params: []operation.Param{
+					collectionParam(),
+					{Name: "folder_id", Kind: operation.KindString, Summary: "folder id to remove", Required: true, Position: 2, MinLength: 1, MaxLength: maxFolderIDBytes},
+				},
+				Output: textOutput(),
 			},
 		},
 	}
