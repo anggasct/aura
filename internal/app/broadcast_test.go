@@ -52,13 +52,14 @@ func seedBroadcastCLIItem(t *testing.T, dbPath, id, state, content string) {
 func runBroadcastCommand(t *testing.T, gf *GlobalFlags, args ...string) (string, error) {
 	t.Helper()
 	restoreDefaultLogger(t)
-	cmd := broadcast.Commands(broadcastOpener(gf))[0]
+	root := NewRootCommand()
+	full := append([]string{"--config", gf.ConfigPath, "broadcast"}, args...)
 	out := &bytes.Buffer{}
 	errBuf := &bytes.Buffer{}
-	cmd.SetOut(out)
-	cmd.SetErr(errBuf)
-	cmd.SetArgs(args)
-	err := cmd.ExecuteContext(t.Context())
+	root.SetOut(out)
+	root.SetErr(errBuf)
+	root.SetArgs(full)
+	err := root.ExecuteContext(t.Context())
 	return out.String(), err
 }
 
@@ -122,6 +123,36 @@ func TestBroadcastReconcileReportsNoop(t *testing.T) {
 	}
 	if _, err := runBroadcastCommand(t, gf, "reconcile", "missing"); err == nil {
 		t.Error("missing item accepted")
+	}
+}
+
+func TestBroadcastNotifyCLISubmitsToOwnerDestinationWithUrgent(t *testing.T) {
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "aura.db")
+	sqlitetest.Seed(t, dbPath, Schemas()...)
+
+	noOwnerCfg := writeBroadcastCLIConfig(t, dataDir)
+	if _, err := runBroadcastCommand(t, &GlobalFlags{ConfigPath: noOwnerCfg}, "notify", "hello"); err == nil || !strings.Contains(err.Error(), "capability_unavailable") {
+		t.Fatalf("notify without owner_destination err = %v, want capability_unavailable", err)
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	content := "version: 1\nstorage:\n  path: " + dataDir + "\nbroadcast:\n  destinations:\n    me: discord:owner\n  owner_destination: me\n"
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	out, err := runBroadcastCommand(t, &GlobalFlags{ConfigPath: cfgPath}, "notify", "--priority", "urgent", "backup", "complete")
+	if err != nil {
+		t.Fatalf("notify urgent: %v\n%s", err, out)
+	}
+	for _, want := range []string{"priority: urgent", "destination: me"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("notify output lacks %q:\n%s", want, out)
+		}
+	}
+	db := openDatabaseFile(t, dbPath)
+	if n := countRows(t, db, `SELECT COUNT(*) FROM broadcast_item WHERE destination_alias = 'me' AND priority = 'urgent'`); n != 1 {
+		t.Fatalf("broadcast_item rows = %d, want 1", n)
 	}
 }
 

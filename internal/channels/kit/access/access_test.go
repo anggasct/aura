@@ -27,7 +27,7 @@ func TestHandoffOwnerNotice(t *testing.T) {
 		"session: main/telegram:pocket/chat:1",
 		"principal: telegram:1",
 		"reason: " + strings.Repeat("r", handoffReasonRunes),
-		"reply: aura reply main/telegram:pocket/chat:1 <text>",
+		"reply: aura handoff reply main/telegram:pocket/chat:1 <text>",
 		"release: aura handoff release main/telegram:pocket/chat:1",
 	}
 	if len(lines) != len(want) {

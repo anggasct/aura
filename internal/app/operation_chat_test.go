@@ -6,11 +6,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/discord"
 	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
 	"github.com/anggasct/aura/internal/channels/telegram"
+	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
@@ -280,6 +283,7 @@ func TestChatCommandRegistryAndHelpOfferOnlyTheEnabledGroups(t *testing.T) {
 	cfg := appconfig.Default()
 	cfg.Memory.Enabled = false
 	cfg.Profile = nil
+	cfg.Children = nil
 	dispatcher, err := newChatCommandDispatcher(&chatCommandDeps{
 		turns: &deferredCommandTurns{}, skills: &deferredCommandSkills{}, operations: &deferredCommandOperations{},
 		recorder: wireRecorder{}, catalogs: enabledOperationCatalogs(&cfg),
@@ -287,7 +291,7 @@ func TestChatCommandRegistryAndHelpOfferOnlyTheEnabledGroups(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newChatCommandDispatcher: %v", err)
 	}
-	disabled := []string{memory.GroupName, profile.GroupName}
+	disabled := []string{memory.GroupName, profile.GroupName, child.GroupName}
 	for _, channel := range []string{principal.ChannelTelegram, principal.ChannelDiscord} {
 		for _, definition := range dispatcher.Registry().Definitions(channel) {
 			if slices.Contains(disabled, definition.Name) {
@@ -303,5 +307,109 @@ func TestChatCommandRegistryAndHelpOfferOnlyTheEnabledGroups(t *testing.T) {
 		if !strings.Contains(help, "/"+schedule.GroupName) {
 			t.Errorf("%s help lacks the always-on %s group:\n%s", channel, schedule.GroupName, help)
 		}
+	}
+}
+
+func TestBroadcastHandoffChildrenChatCommandsOnlyInDirectChatsForTheOwner(t *testing.T) {
+	commands := []string{
+		"/broadcast status",
+		"/broadcast reconcile bcst-1",
+		"/handoff list",
+		"/handoff release sess-h1",
+		"/handoff reply sess-h1 hello",
+		"/children list",
+		"/children show ch-1",
+		"/children cancel ch-1",
+	}
+	for _, channel := range []string{principal.ChannelTelegram, principal.ChannelDiscord} {
+		t.Run(channel+" refuses group or guild channels", func(t *testing.T) {
+			rig := newChatRigE2E(t)
+			for _, text := range commands {
+				got := rig.say(t, chatSender{channel: channel, class: principal.ClassOwner}, text)
+				if !slices.Equal(got, []string{command.ReplyDirectOnly}) {
+					t.Errorf("%q outside a direct chat replied %q, want scope refusal", text, got)
+				}
+			}
+		})
+		t.Run(channel+" refuses non-owners in direct chats", func(t *testing.T) {
+			rig := newChatRigE2E(t)
+			for _, class := range []principal.Class{principal.ClassTrusted, principal.ClassPublic} {
+				for _, text := range commands {
+					got := rig.say(t, chatSender{channel: channel, class: class, direct: true}, text)
+					if !slices.Equal(got, []string{command.ReplyDenied}) {
+						t.Errorf("%q for %s replied %q, want denial", text, class, got)
+					}
+				}
+			}
+		})
+		t.Run(channel+" runs in owner direct chat", func(t *testing.T) {
+			rig := newChatRigE2E(t)
+			owner := chatSender{channel: channel, class: principal.ClassOwner, direct: true}
+			for _, text := range []string{"/broadcast status", "/handoff list", "/children list"} {
+				got := rig.say(t, owner, text)
+				if len(got) == 0 || !strings.Contains(got[0], "\t") {
+					t.Errorf("%q replied %q, want a table header", text, got)
+				}
+			}
+		})
+	}
+}
+
+func TestBroadcastHandoffChildrenChatCommandsAreAnsweredOnceWhenAMessageIsRedelivered(t *testing.T) {
+	rig := newChatRigE2E(t)
+	owner := chatSender{channel: principal.ChannelTelegram, class: principal.ClassOwner, direct: true}
+
+	if _, err := rig.DB.ExecContext(t.Context(), `INSERT OR IGNORE INTO session (id, owner_id, metadata_json, created_at, updated_at) VALUES ('sess-h-chat','owner-1','{}','2026-11-29T12:00:00Z','2026-11-29T12:00:00Z')`); err != nil {
+		t.Fatalf("seed handoff session: %v", err)
+	}
+	hStore, err := handoff.NewSQLiteStore(rig.DB)
+	if err != nil {
+		t.Fatalf("handoff.NewSQLiteStore: %v", err)
+	}
+	if err := hStore.Open(t.Context(), &handoff.Handoff{
+		SessionID: "sess-h-chat", Reason: "support", PrincipalID: "discord:9", AgentID: "main", Account: "office",
+		Channel: handoff.ChannelDiscord, ReplyChannelID: "4400", OpenedAt: rig.Clock.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("Open handoff: %v", err)
+	}
+
+	rig.messages = 100
+	firstRelease := rig.say(t, owner, "/handoff release sess-h-chat")
+	rig.messages = 100
+	secondRelease := rig.say(t, owner, "/handoff release sess-h-chat")
+	if !slices.Equal(firstRelease, secondRelease) || !slices.Equal(firstRelease, []string{"released: sess-h-chat"}) {
+		t.Fatalf("handoff release redelivery: first=%q second=%q", firstRelease, secondRelease)
+	}
+	if runs := rig.handlers.handled("handoff.release"); runs != 1 {
+		t.Errorf("handoff.release ran %d times for one message, want 1", runs)
+	}
+
+	for _, id := range []string{"sess-p-chat", "sess-c-chat"} {
+		if _, err := rig.DB.ExecContext(t.Context(), `INSERT OR IGNORE INTO session (id, owner_id, metadata_json, created_at, updated_at) VALUES (?, 'owner-1', '{}', '2026-11-29T12:00:00Z', '2026-11-29T12:00:00Z')`, id); err != nil {
+			t.Fatalf("seed child session: %v", err)
+		}
+	}
+	cStore, err := child.NewSQLiteStore(rig.DB)
+	if err != nil {
+		t.Fatalf("child.NewSQLiteStore: %v", err)
+	}
+	now := rig.Clock.Now().UTC()
+	if err := cStore.InsertRun(t.Context(), &child.Run{
+		ID: "ch-chat", IdempotencyKey: "k-ch-chat", ParentSessionID: "sess-p-chat", ParentTurnID: "t1", ParentInvocation: "inv-1",
+		ChildSessionID: "sess-c-chat", DurableKey: child.DurableChildKey("ch-chat"), ContextDigest: "d1",
+		GrantsJSON: `[]`, BudgetJSON: `{}`, State: child.StatusQueued, Deadline: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("InsertRun: %v", err)
+	}
+
+	rig.messages = 200
+	firstCancel := rig.say(t, owner, "/children cancel ch-chat")
+	rig.messages = 200
+	secondCancel := rig.say(t, owner, "/children cancel ch-chat")
+	if !slices.Equal(firstCancel, secondCancel) || !slices.Equal(firstCancel, []string{"id: ch-chat", "state: cancelled"}) {
+		t.Fatalf("children cancel redelivery: first=%q second=%q", firstCancel, secondCancel)
+	}
+	if runs := rig.handlers.handled("children.cancel"); runs != 1 {
+		t.Errorf("children.cancel ran %d times for one message, want 1", runs)
 	}
 }

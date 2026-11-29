@@ -14,31 +14,41 @@ type QuietHours struct {
 	End     string `json:"end"`
 }
 
-type Config struct {
-	Timezone       string             `json:"timezone"`
-	QuietHours     QuietHours         `json:"quiet_hours"`
-	MaxDigestItems int                `json:"max_digest_items"`
-	MaxDigestBytes int64              `json:"max_digest_bytes"`
-	MaxAttempts    int                `json:"max_attempts"`
-	MaxDeliveryAge configkit.Duration `json:"max_delivery_age"`
-	MinDispatchGap configkit.Duration `json:"min_dispatch_gap"`
-	Destinations   map[string]string  `json:"destinations"`
-	Fallback       map[string]string  `json:"fallback"`
+const (
+	DefaultAgentNoticesPerHour        = 10
+	DefaultAgentNoticesPerSessionHour = 3
+	minAgentNoticesPerHour            = 1
+	maxAgentNoticesPerHour            = 60
+)
 
-	OwnerDestination string `json:"owner_destination"`
+type Config struct {
+	Timezone                   string             `json:"timezone"`
+	QuietHours                 QuietHours         `json:"quiet_hours"`
+	MaxDigestItems             int                `json:"max_digest_items"`
+	MaxDigestBytes             int64              `json:"max_digest_bytes"`
+	MaxAttempts                int                `json:"max_attempts"`
+	MaxDeliveryAge             configkit.Duration `json:"max_delivery_age"`
+	MinDispatchGap             configkit.Duration `json:"min_dispatch_gap"`
+	Destinations               map[string]string  `json:"destinations"`
+	Fallback                   map[string]string  `json:"fallback"`
+	OwnerDestination           string             `json:"owner_destination"`
+	AgentNoticesPerHour        int                `json:"agent_notices_per_hour"`
+	AgentNoticesPerSessionHour int                `json:"agent_notices_per_session_hour"`
 }
 
 func Default() Config {
 	return Config{
-		Timezone:       "UTC",
-		QuietHours:     QuietHours{Enabled: true, Start: "23:00", End: "07:00"},
-		MaxDigestItems: 20,
-		MaxDigestBytes: 12000,
-		MaxAttempts:    3,
-		MaxDeliveryAge: configkit.Duration(24 * time.Hour),
-		MinDispatchGap: configkit.Duration(5 * time.Second),
-		Destinations:   map[string]string{},
-		Fallback:       map[string]string{},
+		Timezone:                   "UTC",
+		QuietHours:                 QuietHours{Enabled: true, Start: "23:00", End: "07:00"},
+		MaxDigestItems:             20,
+		MaxDigestBytes:             12000,
+		MaxAttempts:                3,
+		MaxDeliveryAge:             configkit.Duration(24 * time.Hour),
+		MinDispatchGap:             configkit.Duration(5 * time.Second),
+		Destinations:               map[string]string{},
+		Fallback:                   map[string]string{},
+		AgentNoticesPerHour:        DefaultAgentNoticesPerHour,
+		AgentNoticesPerSessionHour: DefaultAgentNoticesPerSessionHour,
 	}
 }
 
@@ -112,6 +122,14 @@ func (c *Config) Validate() error {
 		if _, found := c.Destinations[c.OwnerDestination]; !found {
 			problems = append(problems, configkit.Invalid("owner_destination", "must name a key of destinations"))
 		}
+	}
+	if c.AgentNoticesPerHour < minAgentNoticesPerHour || c.AgentNoticesPerHour > maxAgentNoticesPerHour {
+		problems = append(problems, configkit.Invalid("agent_notices_per_hour", "must be between 1 and 60"))
+	}
+	if c.AgentNoticesPerSessionHour < minAgentNoticesPerHour || c.AgentNoticesPerSessionHour > maxAgentNoticesPerHour {
+		problems = append(problems, configkit.Invalid("agent_notices_per_session_hour", "must be between 1 and 60"))
+	} else if c.AgentNoticesPerHour >= minAgentNoticesPerHour && c.AgentNoticesPerSessionHour > c.AgentNoticesPerHour {
+		problems = append(problems, configkit.Invalid("agent_notices_per_session_hour", "must not exceed agent_notices_per_hour"))
 	}
 	return errors.Join(problems...)
 }

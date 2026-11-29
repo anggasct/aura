@@ -1,15 +1,14 @@
 package app
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -114,14 +113,11 @@ func MountCommands(root *cobra.Command, gf *GlobalFlags) {
 	root.AddCommand(model.Commands(modelOpener(gf))...)
 	root.AddCommand(shellexec.Commands(NewUsageError)...)
 	root.AddCommand(gitsync.Commands(syncOpener(gf))...)
-	root.AddCommand(handoff.Commands(handoffOpener(gf))...)
-	root.AddCommand(broadcast.Commands(broadcastOpener(gf))...)
 	root.AddCommand(plugin.Commands(pluginOpener(gf))...)
 	root.AddCommand(mcp.Commands(mcpOpener(gf))...)
 	root.AddCommand(skills.Commands(skillsOpener(gf))...)
 	root.AddCommand(workflow.Commands(workflowOpener(gf))...)
 	root.AddCommand(codeexec.Commands(interpreterOpener(gf))...)
-	root.AddCommand(child.Commands(childOpener(gf))...)
 	mountOperationCommands(root, gf)
 }
 
@@ -365,45 +361,6 @@ func principalOpener(gf *GlobalFlags) principal.CommandOpener {
 	}
 }
 
-func childOpener(gf *GlobalFlags) child.Opener {
-	return func(cmd *cobra.Command, needsDurable bool, fn func(ctx context.Context, deps *child.CommandDeps) error) error {
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		if result.Config.Children == nil || !result.Config.Children.Enabled {
-			return errors.New("subagent runner is not enabled")
-		}
-		var parts []Part
-		if needsDurable {
-			parts = []Part{PartDurable}
-		}
-		return withApp(cmd, &commandInput{result: &result, parts: parts}, func(ctx context.Context, app *App) error {
-			store, err := child.NewSQLiteStore(app.db)
-			if err != nil {
-				return err
-			}
-			deps := &child.CommandDeps{Store: store}
-			if needsDurable {
-				registry, err := child.NewStoreRegistry(store, turnstore.NewSessionService(app.db))
-				if err != nil {
-					return err
-				}
-				runs, err := child.NewDurableCanceller(app.runtime)
-				if err != nil {
-					return err
-				}
-				canceller, err := child.NewCancelService(registry, runs)
-				if err != nil {
-					return err
-				}
-				deps.Canceller = canceller
-			}
-			return fn(ctx, deps)
-		})
-	}
-}
-
 func mcpTrustRegistryPath(cfg *appconfig.Config) (string, error) {
 	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
 	if err != nil {
@@ -481,46 +438,23 @@ func syncOpener(gf *GlobalFlags) gitsync.Opener {
 	}
 }
 
-func broadcastOpener(gf *GlobalFlags) broadcast.Opener {
-	return func(cmd *cobra.Command, needDurable bool, fn func(ctx context.Context, env *broadcast.CommandEnv) error) error {
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		var parts []Part
-		if needDurable {
-			parts = []Part{PartDurable}
-		}
-		return withApp(cmd, &commandInput{result: &result, parts: parts}, func(ctx context.Context, app *App) error {
-			items, err := broadcast.NewSQLiteStore(app.db)
-			if err != nil {
-				return err
-			}
-			env := &broadcast.CommandEnv{
-				Store:   items,
-				Runtime: app.runtime,
-				Effects: func() (broadcast.EffectReconciler, error) {
-					executor, err := newChannelEffects(app.db, app.logger)
-					if err != nil {
-						return nil, err
-					}
-					return &broadcastEffectReconciler{executor: executor}, nil
-				},
-				EffectProviders: func() (map[string]effect.Provider, error) {
-					return broadcastEffectProviders(app.result.Config, app.db, app.logger)
-				},
-			}
-			return fn(ctx, env)
-		})
-	}
-}
-
 func operationCatalogs() []operation.Catalog {
-	return []operation.Catalog{schedule.Catalog(), knowledge.Catalog(), memory.Catalog(), profile.Catalog(), workspaceops.Catalog()}
+	return []operation.Catalog{
+		broadcast.Catalog(),
+		child.Catalog(),
+		handoff.Catalog(),
+		schedule.Catalog(),
+		knowledge.Catalog(),
+		memory.Catalog(),
+		profile.Catalog(),
+		workspaceops.Catalog(),
+	}
 }
 
 func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 	switch group {
+	case child.GroupName:
+		return cfg.Children != nil && cfg.Children.Enabled
 	case memory.GroupName:
 		return cfg.Memory.Enabled
 	case profile.GroupName:
@@ -589,6 +523,9 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 			return err
 		}
 		input := &commandInput{result: &result, parts: commandParts(descriptor.Needs)}
+		if strings.HasPrefix(descriptor.ID, child.GroupName+".") && !operationGroupEnabled(result.Config, child.GroupName) {
+			return errors.New("subagent runner is not enabled")
+		}
 		if slices.Contains(input.parts, PartProfile) && (result.Config.Profile == nil || !result.Config.Profile.Enabled) {
 			return errors.New("user profiling is not enabled")
 		}
@@ -666,8 +603,84 @@ func (a *App) commandOperations() (*operation.Registry, error) {
 	if err != nil {
 		return nil, err
 	}
+	broadcastStore, err := broadcast.NewSQLiteStore(a.db)
+	if err != nil {
+		return nil, err
+	}
+	broadcaster, err := newCLIBroadcaster(&cfg.Broadcast, broadcastStore, a.runtime)
+	if err != nil {
+		return nil, err
+	}
+	broadcastOperations, err := broadcast.NewOperations(&broadcast.OperationDeps{
+		Config:      cfg.Broadcast,
+		Store:       broadcastStore,
+		Broadcaster: broadcaster,
+		Runtime:     a.runtime,
+		Effects: func() (broadcast.EffectReconciler, error) {
+			executor, err := newChannelEffects(a.db, a.logger)
+			if err != nil {
+				return nil, err
+			}
+			return &broadcastEffectReconciler{executor: executor}, nil
+		},
+		EffectProviders: func() (map[string]effect.Provider, error) {
+			return broadcastEffectProviders(cfg, a.db, a.logger)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	handoffStore, err := handoff.NewSQLiteStore(a.db)
+	if err != nil {
+		return nil, err
+	}
+	agentRegistry, err := buildAgentRegistry(cfg)
+	if err != nil {
+		return nil, err
+	}
+	handoffDeps := handoffOperationDeps(cfg, a.db, handoffStore, agentRegistry, a.logger)
+	handoffOperations, err := handoff.NewOperations(&handoffDeps)
+	if err != nil {
+		return nil, err
+	}
+	childOperations := child.UnavailableOperations()
+	if operationGroupEnabled(cfg, child.GroupName) {
+		childStore, err := child.NewSQLiteStore(a.db)
+		if err != nil {
+			return nil, err
+		}
+		childRegistry, err := child.NewStoreRegistry(childStore, turnstore.NewSessionService(a.db))
+		if err != nil {
+			return nil, err
+		}
+		var childRuns child.Canceller
+		if a.runtime != nil {
+			childRuns, err = child.NewDurableCanceller(a.runtime)
+			if err != nil {
+				return nil, err
+			}
+		}
+		childOperations, err = child.NewOperations(&child.OperationDeps{
+			Store:    childStore,
+			Registry: childRegistry,
+			Runs:     childRuns,
+			Logger:   a.logger,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(a.db))
-	bindings := slices.Concat(operations.Bindings(), knowledgeOperations.Bindings(), memoryOperations.Bindings(), profileOperations.Bindings(), workspaceOperations.Bindings())
+	bindings := slices.Concat(
+		broadcastOperations.Bindings(),
+		childOperations.Bindings(),
+		handoffOperations.Bindings(),
+		operations.Bindings(),
+		knowledgeOperations.Bindings(),
+		memoryOperations.Bindings(),
+		profileOperations.Bindings(),
+		workspaceOperations.Bindings(),
+	)
 	return operation.NewRegistry(operationCatalogs(), bindings, &operation.Deps{
 		DB:        a.db,
 		Effects:   effects,
@@ -676,52 +689,6 @@ func (a *App) commandOperations() (*operation.Registry, error) {
 		Logger:    a.logger,
 		Confirmer: confirmer,
 	})
-}
-
-func handoffOpener(gf *GlobalFlags) handoff.CommandOpener {
-	return func(cmd *cobra.Command, fn func(ctx context.Context, deps *handoff.CommandDeps) error) error {
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		return withApp(cmd, &commandInput{result: &result}, func(ctx context.Context, app *App) error {
-			store, err := handoff.NewSQLiteStore(app.db)
-			if err != nil {
-				return err
-			}
-			registry, err := buildAgentRegistry(result.Config)
-			if err != nil {
-				return err
-			}
-			actions := turnstore.NewOwnerActionRecorder(app.db)
-			return fn(ctx, &handoff.CommandDeps{
-				Store: store,
-				Deliver: func(ctx context.Context, h *handoff.Handoff, text string) error {
-					return deliverToHandoff(ctx, result.Config, h, text)
-				},
-				PersonaAuthor: func(agentID string) string {
-					definition, _ := registry.Lookup(agentID)
-					return cmp.Or(definition.Name, handoffReplyAuthorFallback)
-				},
-				ClosedMessage: func(agentID string) string {
-					definition, _ := registry.Lookup(agentID)
-					return definition.Message(auraagent.MessageHandoffClosed)
-				},
-				AppendReply: func(ctx context.Context, h *handoff.Handoff, author, text string, at time.Time) error {
-					return appendPersonaReply(ctx, app.db, h, author, text, at)
-				},
-				RecordAction: func(ctx context.Context, action string, h *handoff.Handoff, eventID string, at time.Time) error {
-					return actions.RecordAccessAction(ctx, &turnstore.AccessAction{
-						Action:    action,
-						Principal: h.PrincipalID,
-						Persona:   h.AgentID,
-						Account:   h.Account,
-					}, eventID, at)
-				},
-				Logger: app.logger,
-			})
-		})
-	}
 }
 
 func workflowOpener(gf *GlobalFlags) workflow.CommandOpener {

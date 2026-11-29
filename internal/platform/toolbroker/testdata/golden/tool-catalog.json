@@ -2,6 +2,246 @@
   "policy_version": "builtin-tools-v1",
   "definitions": [
     {
+      "key": "aura_broadcast_notify@v1",
+      "name": "aura_broadcast_notify",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Send a proactive notification to the owner\n\nQueues a notification to the owner's configured destination. No approval card is needed, including on scheduled turns. Priority may be info or warning (urgent is CLI-only). Quiet hours hold notices for digest delivery. Agent notices are rate-limited per session and globally per hour, and tainted turns carry a provenance line.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/broadcast.notify/v1",
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000,
+            "description": "notification message text"
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning"
+            ],
+            "description": "notification priority (info or warning)",
+            "default": "info"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "message",
+        "priority"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "broadcast.notify",
+      "fresh_approval": false,
+      "owner_notice": true,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_broadcast_status@v1",
+      "name": "aura_broadcast_status",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List broadcast notifications\n\nLists proactive broadcast notifications without content unless show-content is set. Notification content may carry text from untrusted conversations.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/broadcast.status/v1",
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "comma-separated lifecycle states to show"
+          },
+          "show_content": {
+            "type": "boolean",
+            "description": "include notification content in the output",
+            "default": false
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "maximum rows to show",
+            "default": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "state",
+        "show_content",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "broadcast.status",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_children_cancel@v1",
+      "name": "aura_children_cancel",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Cancel a nonterminal child run\n\nCancels a nonterminal child run and its durable execution, or returns its existing terminal state.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/children.cancel/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "child run id"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "children.cancel",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_children_list@v1",
+      "name": "aura_children_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List child runs\n\nLists durable child agent runs with session, state, durable key, deadline and parent invocation.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/children.list/v1",
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled",
+              "deadline_exceeded",
+              "interrupted"
+            ],
+            "description": "filter by state"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "state"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "children.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_children_show@v1",
+      "name": "aura_children_show",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show one child run with lineage\n\nShows one child run's lineage, attenuated grants, budget, usage and result provenance without task content or tool payloads. Result fields may reflect untrusted child execution.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/children.show/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "child run id"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "id"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "children.show",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
       "key": "aura_cron_add@v1",
       "name": "aura_cron_add",
       "version": "v1",
@@ -360,6 +600,37 @@
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": false
+    },
+    {
+      "key": "aura_handoff_list@v1",
+      "name": "aura_handoff_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List open handoffs\n\nLists sessions currently handed off to the owner with principal, persona, opened time and reason. Reasons may include text from third-party conversations.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/handoff.list/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "handoff.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
     },
     {
       "key": "aura_kb_add@v1",
@@ -2262,6 +2533,86 @@
   ],
   "rules": [
     {
+      "tool_name": "aura_broadcast_notify",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_broadcast_status",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_children_cancel",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_children_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_children_show",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "aura_cron_add",
       "tool_version": "v1",
       "requires_approval": true,
@@ -2359,6 +2710,22 @@
     },
     {
       "tool_name": "aura_cron_runs",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_handoff_list",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

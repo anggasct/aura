@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/knowledge/knowledgetest"
 	"github.com/anggasct/aura/internal/modules/memory"
@@ -17,12 +20,14 @@ import (
 	"github.com/anggasct/aura/internal/modules/profile/profiletest"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/workspace"
 	workspaceops "github.com/anggasct/aura/internal/platform/workspace/ops"
 )
@@ -59,6 +64,14 @@ type fixedOwner struct{}
 
 func (fixedOwner) OwnerRoute() (alias, route string) { return "me", "telegram:owner" }
 
+type fixedBroadcastChannels map[string]bool
+
+func (c fixedBroadcastChannels) Registered(source string) bool { return c[source] }
+
+type noopChildCanceller struct{}
+
+func (noopChildCanceller) CancelRun(context.Context, string) error { return nil }
+
 type handlerCounts struct {
 	mu   sync.Mutex
 	runs map[string]int
@@ -90,7 +103,65 @@ type registryRig struct {
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, schedule.Schema(), knowledge.Schema(), memory.Schema(), profile.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), memory.Schema(), profile.Schema(), workspace.Schema())
+	broadcastStore, err := broadcast.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
+	}
+	broadcastCfg := broadcast.Default()
+	broadcastCfg.QuietHours.Enabled = false
+	broadcastCfg.Destinations = map[string]string{"me": "telegram:owner"}
+	broadcastCfg.OwnerDestination = "me"
+	broadcaster, err := broadcast.NewBroadcaster(
+		broadcast.Policy{
+			Destinations:   broadcastCfg.Destinations,
+			Quiet:          broadcast.QuietConfig{Enabled: false, Location: time.UTC},
+			MaxDigestItems: broadcastCfg.MaxDigestItems,
+			MaxDigestBytes: broadcastCfg.MaxDigestBytes,
+		},
+		fixedBroadcastChannels{"telegram": true},
+		broadcastStore,
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("broadcast.NewBroadcaster: %v", err)
+	}
+	clock := durabletest.NewManualClock(operationtest.Epoch)
+	broadcastOperations, err := broadcast.NewOperations(&broadcast.OperationDeps{
+		Config:      broadcastCfg,
+		Store:       broadcastStore,
+		Broadcaster: broadcaster,
+		Clock:       clock,
+	})
+	if err != nil {
+		t.Fatalf("broadcast.NewOperations: %v", err)
+	}
+	childStore, err := child.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("child.NewSQLiteStore: %v", err)
+	}
+	childRegistry, err := child.NewStoreRegistry(childStore, turnstore.NewSessionService(db))
+	if err != nil {
+		t.Fatalf("child.NewStoreRegistry: %v", err)
+	}
+	childOperations, err := child.NewOperations(&child.OperationDeps{
+		Store:    childStore,
+		Registry: childRegistry,
+		Runs:     noopChildCanceller{},
+		Now:      clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("child.NewOperations: %v", err)
+	}
+	handoffStore, err := handoff.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("handoff.NewSQLiteStore: %v", err)
+	}
+	handoffOperations, err := handoff.NewOperations(&handoff.OperationDeps{Store: handoffStore, Now: clock.Now})
+	if err != nil {
+		t.Fatalf("handoff.NewOperations: %v", err)
+	}
 	kb := knowledgetest.NewRig(t, db)
 	seedKnowledgeSource := func(ctx context.Context) error {
 		prepared, err := kb.Service.PrepareURL(ctx, knowledgetest.Collection, knowledgetest.PageURL)
@@ -150,10 +221,20 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	handlers := &handlerCounts{}
 	rig := operationtest.NewRig(t, &operationtest.Options{
 		DB:       db,
+		Clock:    clock,
 		Catalogs: operationCatalogs(),
 		Bindings: func(*operationtest.Stubs) []operation.Binding {
 			workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
-			bindings := slices.Concat(operations.Bindings(), knowledgeOperations.Bindings(), memoryOperations.Bindings(), profileOperations.Bindings(), workspaceOperations.Bindings())
+			bindings := slices.Concat(
+				broadcastOperations.Bindings(),
+				childOperations.Bindings(),
+				handoffOperations.Bindings(),
+				operations.Bindings(),
+				knowledgeOperations.Bindings(),
+				memoryOperations.Bindings(),
+				profileOperations.Bindings(),
+				workspaceOperations.Bindings(),
+			)
 			seedEmbedded := func(ctx context.Context) error {
 				_, err := kb.Service.Embed(ctx, knowledgetest.Collection)
 				return err
@@ -225,22 +306,28 @@ func (r *registryRig) requireNothingHappened(t *testing.T, before string) {
 }
 
 var registrySampleInput = map[string]string{
-	"aura_cron_add":       `{"name":"nightly","schedule":"0 21 * * *","timezone":"UTC","prompt":"summarize","context":"full"}`,
-	"aura_cron_delete":    `{"id":"job-1"}`,
-	"aura_cron_list":      `{}`,
-	"aura_cron_pause":     `{"id":"job-1"}`,
-	"aura_cron_resume":    `{"id":"job-1"}`,
-	"aura_cron_run_now":   `{"id":"job-1"}`,
-	"aura_cron_runs":      `{"id":"job-1"}`,
-	"aura_kb_add":         `{"collection":"support","source":"https://docs.example.test/refunds"}`,
-	"aura_kb_check":       `{}`,
-	"aura_kb_embed":       `{"collection":"support"}`,
-	"aura_kb_folder_sync": `{"collection":"support"}`,
-	"aura_kb_list":        `{}`,
-	"aura_kb_refresh":     `{"collection":"support"}`,
-	"aura_kb_remove":      `{"collection":"support","source":"https://docs.example.test/refunds"}`,
-	"aura_kb_show":        `{"collection":"support"}`,
-	"aura_kb_unembed":     `{"collection":"support"}`,
+	"aura_broadcast_notify": `{"message":"status check"}`,
+	"aura_broadcast_status": `{}`,
+	"aura_children_cancel":  `{"id":"ch-1"}`,
+	"aura_children_list":    `{}`,
+	"aura_children_show":    `{"id":"ch-1"}`,
+	"aura_cron_add":         `{"name":"nightly","schedule":"0 21 * * *","timezone":"UTC","prompt":"summarize","context":"full"}`,
+	"aura_cron_delete":      `{"id":"job-1"}`,
+	"aura_cron_list":        `{}`,
+	"aura_cron_pause":       `{"id":"job-1"}`,
+	"aura_cron_resume":      `{"id":"job-1"}`,
+	"aura_cron_run_now":     `{"id":"job-1"}`,
+	"aura_cron_runs":        `{"id":"job-1"}`,
+	"aura_handoff_list":     `{}`,
+	"aura_kb_add":           `{"collection":"support","source":"https://docs.example.test/refunds"}`,
+	"aura_kb_check":         `{}`,
+	"aura_kb_embed":         `{"collection":"support"}`,
+	"aura_kb_folder_sync":   `{"collection":"support"}`,
+	"aura_kb_list":          `{}`,
+	"aura_kb_refresh":       `{"collection":"support"}`,
+	"aura_kb_remove":        `{"collection":"support","source":"https://docs.example.test/refunds"}`,
+	"aura_kb_show":          `{"collection":"support"}`,
+	"aura_kb_unembed":       `{"collection":"support"}`,
 
 	"aura_memory_forget":  `{"id":"mem-a1"}`,
 	"aura_memory_inspect": `{}`,

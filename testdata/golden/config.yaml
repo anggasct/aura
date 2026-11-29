@@ -113,6 +113,8 @@ broadcast:
   destinations: {}
   fallback: {}
   owner_destination: ""
+  agent_notices_per_hour: 10
+  agent_notices_per_session_hour: 3
 scheduler:
   enabled: true
   default_timezone: UTC

@@ -1384,10 +1384,17 @@ func (b *build) buildServerTools(ctx context.Context) error {
 	if cfg.Access != nil {
 		handoffTimeout = time.Duration(cfg.Access.HandoffTimeout)
 	}
+	handoffOps := handoffOperationDeps(cfg, db, nil, b.registry, b.logger)
 	handoffMod, err := handoff.New(&handoff.ModuleDeps{
-		DB:        db,
-		Notifiers: notifiers,
-		Timeout:   handoffTimeout,
+		DB:            db,
+		Notifiers:     notifiers,
+		Timeout:       handoffTimeout,
+		Deliver:       handoffOps.Deliver,
+		PersonaAuthor: handoffOps.PersonaAuthor,
+		ClosedMessage: handoffOps.ClosedMessage,
+		AppendReply:   handoffOps.AppendReply,
+		RecordAction:  handoffOps.RecordAction,
+		Logger:        handoffOps.Logger,
 	})
 	if err != nil {
 		return err
@@ -1601,14 +1608,24 @@ func (b *build) buildBroadcast() error {
 		return err
 	}
 	s.broadcastMod, err = broadcast.New(&broadcast.ModuleDeps{
-		Config:   cfg.Broadcast,
-		DB:       db,
-		Senders:  senders,
-		Runtime:  s.broadcastRuntime,
+		Config:  cfg.Broadcast,
+		DB:      db,
+		Senders: senders,
+		Runtime: s.broadcastRuntime,
+		Clock:   b.clock,
+		Effects: func() (broadcast.EffectReconciler, error) {
+			return &broadcastEffectReconciler{executor: broadcastEffects}, nil
+		},
+		EffectProviders: func() (map[string]effect.Provider, error) {
+			return broadcastEffectProviders(cfg, db, logger)
+		},
 		Logger:   logger,
 		Observer: broadcastRecorderObserver(broadcastRecorder),
 	})
 	if err != nil {
+		return err
+	}
+	if err := b.registerModule("broadcast", s.broadcastMod); err != nil {
 		return err
 	}
 	registrar, ok := s.broadcastRuntime.(durable.HandlerRegistrar)
@@ -1665,7 +1682,7 @@ func (b *build) buildSchedule() error {
 	registrar.RegisterHandler(schedule.HandlerName, s.scheduleMod.Handle)
 	s.hostedHandlers = append(s.hostedHandlers, schedule.HandlerName)
 	s.childLedger = child.NewLedger(nil, 0)
-	if cfg.Children != nil && cfg.Children.Enabled {
+	if operationGroupEnabled(cfg, child.GroupName) {
 		var turns child.TurnRunner
 		if b.executor != nil {
 			turns = b.executor
@@ -1676,9 +1693,13 @@ func (b *build) buildSchedule() error {
 			Turns:     turns,
 			Runtime:   s.broadcastRuntime,
 			Ledger:    s.childLedger,
+			Logger:    logger,
 			ModelName: b.primaryModel(),
 		})
 		if err != nil {
+			return err
+		}
+		if err := b.registerModule("child", childMod); err != nil {
 			return err
 		}
 		if err := childMod.Register(registrar); err != nil {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
+	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/memory/memorytest"
 	"github.com/anggasct/aura/internal/modules/profile"
@@ -25,23 +26,29 @@ func groupNames(catalogs []operation.Catalog) []string {
 
 func TestAServerOffersAModuleGroupOnlyWhenTheModuleIsEnabled(t *testing.T) {
 	enabledProfile := profile.Default()
+	disabledChildren := child.Default()
+	disabledChildren.Enabled = false
 	cases := []struct {
-		name    string
-		memory  bool
-		profile *profile.Config
-		absent  []string
+		name     string
+		memory   bool
+		profile  *profile.Config
+		children *child.Config
+		absent   []string
 	}{
-		{name: "neither module", absent: []string{memory.GroupName, profile.GroupName}},
-		{name: "memory only", memory: true, absent: []string{profile.GroupName}},
-		{name: "profile only", profile: &enabledProfile, absent: []string{memory.GroupName}},
-		{name: "a profile section that is switched off", profile: &profile.Config{}, absent: []string{memory.GroupName, profile.GroupName}},
-		{name: "both modules", memory: true, profile: &enabledProfile},
+		{name: "neither module", children: child.Default(), absent: []string{memory.GroupName, profile.GroupName}},
+		{name: "memory only", memory: true, children: child.Default(), absent: []string{profile.GroupName}},
+		{name: "profile only", profile: &enabledProfile, children: child.Default(), absent: []string{memory.GroupName}},
+		{name: "a profile section that is switched off", profile: &profile.Config{}, children: child.Default(), absent: []string{memory.GroupName, profile.GroupName}},
+		{name: "children switched off", memory: true, profile: &enabledProfile, children: disabledChildren, absent: []string{child.GroupName}},
+		{name: "children absent", memory: true, profile: &enabledProfile, children: nil, absent: []string{child.GroupName}},
+		{name: "all modules", memory: true, profile: &enabledProfile, children: child.Default()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := appconfig.Default()
 			cfg.Memory.Enabled = tc.memory
 			cfg.Profile = tc.profile
+			cfg.Children = tc.children
 
 			got := groupNames(enabledOperationCatalogs(&cfg))
 			want := slices.DeleteFunc(groupNames(operationCatalogs()), func(name string) bool { return slices.Contains(tc.absent, name) })
@@ -126,15 +133,18 @@ func TestAPersonaMayListAModuleToolWhileTheModuleIsDisabled(t *testing.T) {
 	cfg := appconfig.Default()
 	cfg.Profile = nil
 	cfg.Memory.Enabled = false
+	cfg.Children = nil
 
 	names := personaToolNames(&cfg)
 
-	for _, want := range []string{"aura_profile_list", "aura_profile_set", "aura_memory_inspect", "aura_memory_search", "aura_memory_forget"} {
+	for _, want := range []string{"aura_profile_list", "aura_profile_set", "aura_memory_inspect", "aura_memory_search", "aura_memory_forget", "aura_children_list", "aura_children_show", "aura_children_cancel"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("the persona tool names lack %s, so a persona that lists it would stop validating when the module is switched off", want)
 		}
 	}
-	if slices.Contains(names, "aura_profile_accept") {
-		t.Error("the persona tool names hold an accept tool")
+	for _, forbidden := range []string{"aura_profile_accept", "aura_handoff_release", "aura_handoff_reply", "aura_broadcast_reconcile"} {
+		if slices.Contains(names, forbidden) {
+			t.Errorf("the persona tool names hold an owner-only tool %s", forbidden)
+		}
 	}
 }

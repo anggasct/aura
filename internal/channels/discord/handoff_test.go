@@ -60,7 +60,7 @@ func TestNotifyHandoffTellsTheOwnerAndTheRequester(t *testing.T) {
 		t.Fatalf("NotifyHandoff = %+v, %v", target, err)
 	}
 	owner := strings.Join(postContents(stub, "555"), "\n")
-	for _, want := range []string{"handoff requested", "session: " + session, "principal: discord:601", "reason: wants a refund", "aura reply " + session, "aura handoff release " + session} {
+	for _, want := range []string{"handoff requested", "session: " + session, "principal: discord:601", "reason: wants a refund", "aura handoff reply " + session, "aura handoff release " + session} {
 		if !strings.Contains(owner, want) {
 			t.Errorf("owner notice %q lacks %q", owner, want)
 		}
@@ -84,7 +84,7 @@ func TestNotifyOwnerHandoffReachesOnlyTheOwner(t *testing.T) {
 		t.Fatalf("posts = %d, want only the owner notice", posts)
 	}
 	owner := strings.Join(postContents(stub, "555"), "\n")
-	for _, want := range []string{"handoff requested", "session: " + session, "principal: " + httpPrincipal, "reason: wants a refund", "aura reply " + session, "aura handoff release " + session} {
+	for _, want := range []string{"handoff requested", "session: " + session, "principal: " + httpPrincipal, "reason: wants a refund", "aura handoff reply " + session, "aura handoff release " + session} {
 		if !strings.Contains(owner, want) {
 			t.Errorf("owner notice %q lacks %q", owner, want)
 		}

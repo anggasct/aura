@@ -900,6 +900,12 @@
         },
         "owner_destination": {
           "type": "string"
+        },
+        "agent_notices_per_hour": {
+          "type": "integer"
+        },
+        "agent_notices_per_session_hour": {
+          "type": "integer"
         }
       },
       "additionalProperties": false

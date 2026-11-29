@@ -13,7 +13,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	wantTop := []string{
 		"agents", "apikey", "bindings", "broadcast", "chat", "children", "config", "cron", "doctor",
 		"effects", "exec", "grants", "handoff", "interpreter", "kb", "mcp", "memory",
-		"models", "owner", "pairing", "persona", "plugin", "principal", "profile", "reply",
+		"models", "owner", "pairing", "persona", "plugin", "principal", "profile",
 		"server", "skills", "status", "storage", "sync", "usage", "version", "workflow", "workspace",
 	}
 
@@ -35,13 +35,13 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"agents":      {"list", "show"},
 		"apikey":      {"create", "list", "revoke"},
 		"bindings":    {"explain"},
-		"broadcast":   {"reconcile", "status"},
+		"broadcast":   {"notify", "reconcile", "status"},
 		"children":    {"cancel", "list", "show"},
 		"config":      {"check", "schema"},
 		"cron":        {"add", "confirm", "delete", "list", "pause", "resume", "run-now", "runs"},
 		"effects":     {"approve", "list", "mark", "prune", "reconcile", "retry"},
 		"grants":      {"list", "revoke"},
-		"handoff":     {"list", "release"},
+		"handoff":     {"list", "release", "reply"},
 		"interpreter": {"install", "list", "remove"},
 		"kb":          {"add", "check", "embed", "folder", "list", "refresh", "remove", "show", "trust", "unembed", "untrust"},
 		"mcp":         {"list", "trust"},

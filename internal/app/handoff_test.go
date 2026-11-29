@@ -47,27 +47,22 @@ func mustHandoffService(t *testing.T, db *sql.DB, notifiers []handoff.Notifier) 
 	return svc
 }
 
-func runHandoffSubcommand(t *testing.T, index int, cfg string, args ...string) (string, error) {
+func runHandoffCommand(t *testing.T, cfg string, args ...string) (string, error) {
 	t.Helper()
 	restoreDefaultLogger(t)
-	cmds := handoff.Commands(handoffOpener(&GlobalFlags{ConfigPath: cfg}))
-	cmd := cmds[index]
+	root := NewRootCommand()
+	full := append([]string{"--config", cfg, "handoff"}, args...)
 	var stdout, stderr bytes.Buffer
-	cmd.SetOut(&stdout)
-	cmd.SetErr(&stderr)
-	cmd.SetArgs(args)
-	err := cmd.ExecuteContext(t.Context())
+	root.SetOut(&stdout)
+	root.SetErr(&stderr)
+	root.SetArgs(full)
+	err := root.ExecuteContext(t.Context())
 	return stdout.String(), err
 }
 
 func runReplyCommand(t *testing.T, cfg string, args ...string) (string, error) {
 	t.Helper()
-	return runHandoffSubcommand(t, 0, cfg, args...)
-}
-
-func runHandoffCommand(t *testing.T, cfg string, args ...string) (string, error) {
-	t.Helper()
-	return runHandoffSubcommand(t, 1, cfg, args...)
+	return runHandoffCommand(t, cfg, append([]string{"reply"}, args...)...)
 }
 
 type deliveredText struct {
@@ -168,18 +163,27 @@ func TestReplyAndReleaseAHandoff(t *testing.T) {
 
 func TestReplyEmptyTextExitsWithUsageCode(t *testing.T) {
 	restoreDefaultLogger(t)
+	cfg := writePrincipalCLIConfig(t)
 	root := NewRootCommand()
-	args := []string{"reply", "main/discord:office/dm:9", "   "}
+	args := []string{"--config", cfg, "handoff", "reply", "main/discord:office/dm:9", "   "}
 	root.SetArgs(args)
 	var out, errOut bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&errOut)
 	err := root.ExecuteContext(t.Context())
-	if err == nil || err.Error() != "reply text must not be empty" {
+	if err == nil || !strings.Contains(err.Error(), "reply text must not be empty") {
 		t.Fatalf("err = %v, want reply text must not be empty", err)
 	}
 	if code := ExitCode(root, args, err); code != 2 {
 		t.Fatalf("ExitCode = %d, want 2", code)
+	}
+
+	legacy := NewRootCommand()
+	legacy.SetArgs([]string{"reply", "main/discord:office/dm:9", "hi"})
+	legacy.SetOut(&bytes.Buffer{})
+	legacy.SetErr(&bytes.Buffer{})
+	if err := legacy.ExecuteContext(t.Context()); err == nil {
+		t.Fatal("legacy top-level aura reply command still exists")
 	}
 }
 
@@ -290,9 +294,10 @@ func TestReplyToATelegramHandoffFailsWithoutJournaling(t *testing.T) {
 	t.Run("delivery that fails", func(t *testing.T) {
 		cfg := writeTelegramAccessConfig(t)
 		open(t, cfg, "pocket", "555001")
-		captureTelegramDeliveries(t, errors.New("telegram down"))
-		if _, err := runReplyCommand(t, cfg, session, "hi"); err == nil || !strings.Contains(err.Error(), "telegram down") {
-			t.Fatalf("err = %v", err)
+		down := errors.New("telegram down")
+		captureTelegramDeliveries(t, down)
+		if _, err := runReplyCommand(t, cfg, session, "hi"); !errors.Is(err, down) {
+			t.Fatalf("err = %v, want %v", err, down)
 		}
 		if accessEventCount(t, cfg, accessActionHandoffReply) != 0 {
 			t.Fatal("a reply that never arrived was recorded")
