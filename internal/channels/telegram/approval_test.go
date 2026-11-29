@@ -364,21 +364,6 @@ func TestOwnerCardShowsEveryScenarioOfTheApprovalDisplayWithinTheMessageLimit(t 
 	}
 }
 
-func assertKeyboardRemoved(t *testing.T, rig *approvalRig, card postedCard) {
-	t.Helper()
-	edits := rig.h.api.bodies("editMessageReplyMarkup")
-	if len(edits) != 1 {
-		t.Fatalf("keyboard removals = %d, want 1", len(edits))
-	}
-	chatID, _ := edits[0]["chat_id"].(float64)
-	messageID, _ := edits[0]["message_id"].(float64)
-	markup, _ := edits[0]["reply_markup"].(map[string]any)
-	rows, present := markup["inline_keyboard"].([]any)
-	if int64(chatID) != card.chatID || int64(messageID) != card.messageID || !present || len(rows) != 0 {
-		t.Errorf("keyboard removal = %v, want an empty keyboard on card %d/%d", edits[0], card.chatID, card.messageID)
-	}
-}
-
 func assertOutcomeEdited(t *testing.T, rig *approvalRig, card postedCard) {
 	t.Helper()
 	edits := rig.h.api.bodies("editMessageText")

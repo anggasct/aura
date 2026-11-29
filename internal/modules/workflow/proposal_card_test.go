@@ -1,14 +1,22 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
+
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/principal"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 )
 
@@ -17,10 +25,16 @@ type scriptedOfferer struct {
 	serves bool
 	err    error
 	tried  *[]string
+	cards  []ProposalCard
+	decide func(ctx context.Context, approved bool) (ProposalDecision, error)
 }
 
-func (o *scriptedOfferer) OfferProposal(_ context.Context, _ ProposalCard, _ func(ctx context.Context, approved bool) (string, error)) error {
-	*o.tried = append(*o.tried, o.name)
+func (o *scriptedOfferer) OfferProposal(_ context.Context, card ProposalCard, decide func(ctx context.Context, approved bool) (ProposalDecision, error)) error {
+	if o.tried != nil {
+		*o.tried = append(*o.tried, o.name)
+	}
+	o.cards = append(o.cards, card)
+	o.decide = decide
 	return o.err
 }
 
@@ -156,5 +170,134 @@ func TestProposalCardQueueFullWarningCarriesTheAmbiguousAttribute(t *testing.T) 
 	flag, ok := attrOf(warnings.records[0], "ambiguous")
 	if !ok || flag.Bool() {
 		t.Fatalf("ambiguous = (%v, %v), want present and false", flag.Bool(), ok)
+	}
+}
+
+func TestProposalDecisionIsStructured(t *testing.T) {
+	tools := &stepCallTools{}
+	interpreter, _, disk := driverTestSetup(t, tools, DriverConcurrent)
+	registry, err := auraagent.Build([]auraagent.Persona{{
+		ID:           "ops",
+		Name:         "Ops",
+		Description:  "ops",
+		Instructions: "ops",
+		Tools:        []string{"read_file"},
+	}}, []string{"read_file"}, nil, []string{"primary"}, "en")
+	if err != nil {
+		t.Fatalf("agent.Build: %v", err)
+	}
+	deps := testValidationDeps()
+	deps.Agents = registry
+	if err := interpreter.LoadAll(t.Context(), nil, deps); err != nil {
+		t.Fatalf("LoadAll: %v", err)
+	}
+	offerer := &scriptedOfferer{name: "telegram", serves: true}
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	controller, err := NewController(&ControllerDeps{
+		Interpreter: interpreter,
+		Runs:        disk,
+		Registry:    registry,
+		Offerers:    []ProposalOfferer{offerer},
+		ShowCall:    func(tool string, args json.RawMessage) (string, error) { return tool + " " + string(args), nil },
+		Logger:      slog.New(slog.DiscardHandler),
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+
+	caller := &Caller{
+		SessionID:      "ops/telegram:bot/chat:42",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        "ops",
+	}
+	proposalSession(t, disk, caller.SessionID)
+	rawSpec := json.RawMessage(`{"goal":"Read the note","steps":[{"id":"read","executor":{"kind":"tool","tool":"read_file","args":{"path":"a.txt"}},"timeout":60000000000}]}`)
+
+	first, err := controller.Propose(t.Context(), caller, rawSpec)
+	if err != nil {
+		t.Fatalf("Propose(approve): %v", err)
+	}
+	offer := <-controller.cards.requests
+	controller.deliverProposalCard(t.Context(), &offer)
+	if len(offerer.cards) != 1 || offerer.cards[0].ID != first.ProposalID || offerer.cards[0].AgentID != "ops" {
+		t.Fatalf("offered cards = %+v, want id %q and agent %q", offerer.cards, first.ProposalID, "ops")
+	}
+	approvedDecision, err := offerer.decide(t.Context(), true)
+	if err != nil {
+		t.Fatalf("decide(true): %v", err)
+	}
+	if !approvedDecision.Approved || approvedDecision.RunID == "" {
+		t.Fatalf("decide(true) = %+v, want Approved=true and non-empty RunID", approvedDecision)
+	}
+	storedApproved, err := disk.Proposal(t.Context(), first.ProposalID, now)
+	if err != nil || storedApproved.Status != ProposalApproved || storedApproved.RunID != approvedDecision.RunID {
+		t.Fatalf("stored approved proposal = %+v, %v", storedApproved, err)
+	}
+
+	second, err := controller.Propose(t.Context(), caller, rawSpec)
+	if err != nil {
+		t.Fatalf("Propose(reject): %v", err)
+	}
+	offer = <-controller.cards.requests
+	controller.deliverProposalCard(t.Context(), &offer)
+	rejectedDecision, err := offerer.decide(t.Context(), false)
+	if err != nil {
+		t.Fatalf("decide(false): %v", err)
+	}
+	if rejectedDecision.Approved || rejectedDecision.RunID != "" {
+		t.Fatalf("decide(false) = %+v, want Approved=false and empty RunID", rejectedDecision)
+	}
+	storedRejected, err := disk.Proposal(t.Context(), second.ProposalID, now)
+	if err != nil || storedRejected.Status != ProposalRejected {
+		t.Fatalf("stored rejected proposal = %+v, %v", storedRejected, err)
+	}
+
+	runCLI := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := Commands(func(cmd *cobra.Command, _ CommandMode, fn func(context.Context, *CommandDeps) error) error {
+			return fn(cmd.Context(), &CommandDeps{
+				Store:       disk,
+				Interpreter: interpreter,
+				Now:         func() time.Time { return now },
+			})
+		})[0]
+		cmd.SetOut(&out)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs(args)
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatalf("cli %v: %v", args, err)
+		}
+		return out.String()
+	}
+
+	third, err := controller.Propose(t.Context(), caller, rawSpec)
+	if err != nil {
+		t.Fatalf("Propose(cli approve): %v", err)
+	}
+	<-controller.cards.requests
+	approveOut := runCLI("proposal", "approve", third.ProposalID)
+	cliApproved, err := disk.Proposal(t.Context(), third.ProposalID, now)
+	if err != nil {
+		t.Fatalf("Proposal(cli approve): %v", err)
+	}
+	wantApproveOut := "approved: " + third.ProposalID + "\nrun: " + cliApproved.RunID + "\n"
+	if approveOut != wantApproveOut {
+		t.Fatalf("cli approve output = %q, want %q", approveOut, wantApproveOut)
+	}
+
+	fourth, err := controller.Propose(t.Context(), caller, rawSpec)
+	if err != nil {
+		t.Fatalf("Propose(cli reject): %v", err)
+	}
+	<-controller.cards.requests
+	rejectOut := runCLI("proposal", "reject", fourth.ProposalID)
+	if wantRejectOut := "rejected: " + fourth.ProposalID + "\n"; rejectOut != wantRejectOut {
+		t.Fatalf("cli reject output = %q, want %q", rejectOut, wantRejectOut)
+	}
+	if !strings.HasPrefix(cliApproved.RunID, "run-") {
+		t.Fatalf("cli approved run id = %q, want run- prefix", cliApproved.RunID)
 	}
 }

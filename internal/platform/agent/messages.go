@@ -28,6 +28,8 @@ const (
 	RunPlaceholder       = "{run}"
 	DurationPlaceholder  = "{duration}"
 	TimePlaceholder      = "{time}"
+	DateTimePlaceholder  = "{date_time}"
+	IDPlaceholder        = "{id}"
 	NumberPlaceholder    = "{n}"
 )
 
@@ -93,10 +95,14 @@ const (
 	MessageDurationDay                 = "duration_day"
 	MessageDurationHours               = "duration_hours"
 	MessageCardApproved                = "card_approved"
+	MessageCardApprovedRun             = "card_approved_run"
 	MessageCardAllowedFor              = "card_allowed_for"
 	MessageCardRejected                = "card_rejected"
 	MessageCardExpired                 = "card_expired"
 	MessageCardCancelled               = "card_cancelled"
+	MessageCardUndecided               = "card_undecided"
+	MessageProposalSummary             = "proposal_summary"
+	MessageProposalTooLong             = "proposal_too_long"
 )
 
 var (
@@ -138,10 +144,14 @@ var messagePlaceholders = map[string][]string{
 	MessageDurationDays:               {NumberPlaceholder},
 	MessageDurationHours:              {NumberPlaceholder},
 	MessageCardApproved:               {TimePlaceholder},
+	MessageCardApprovedRun:            {RunPlaceholder, DateTimePlaceholder},
 	MessageCardAllowedFor:             {DurationPlaceholder, TimePlaceholder},
 	MessageCardRejected:               {TimePlaceholder},
 	MessageCardExpired:                {TimePlaceholder},
 	MessageCardCancelled:              {TimePlaceholder},
+	MessageCardUndecided:              {DateTimePlaceholder},
+	MessageProposalSummary:            {PersonaPlaceholder, IDPlaceholder},
+	MessageProposalTooLong:            {IDPlaceholder, CommandPlaceholder},
 }
 
 var messageBundles = map[string]map[string]string{
@@ -207,10 +217,14 @@ var messageBundles = map[string]map[string]string{
 		MessageDurationDay:                 "1 day",
 		MessageDurationHours:               NumberPlaceholder + " hours",
 		MessageCardApproved:                "✅ Approved · " + TimePlaceholder,
+		MessageCardApprovedRun:             "✅ Approved · run " + RunPlaceholder + " · " + DateTimePlaceholder,
 		MessageCardAllowedFor:              "✅ Allowed for " + DurationPlaceholder + " · " + TimePlaceholder,
 		MessageCardRejected:                "❌ Rejected · " + TimePlaceholder,
 		MessageCardExpired:                 "⌛ Expired · " + TimePlaceholder,
 		MessageCardCancelled:               "⏹ Cancelled · " + TimePlaceholder,
+		MessageCardUndecided:               "⚠️ Could not be decided · " + DateTimePlaceholder,
+		MessageProposalSummary:             PersonaPlaceholder + " proposes a workflow (" + IDPlaceholder + "):",
+		MessageProposalTooLong:             "Workflow proposal " + IDPlaceholder + " is too long for a card. Review it with " + CommandPlaceholder + " and approve it there.",
 	},
 	MessageLanguageID: {
 		MessagePairingCode:                 "Untuk ngobrol denganku, minta pemilik menyetujui kode pairing ini: " + PairingCodePlaceholder,
@@ -274,10 +288,14 @@ var messageBundles = map[string]map[string]string{
 		MessageDurationDay:                 "1 hari",
 		MessageDurationHours:               NumberPlaceholder + " jam",
 		MessageCardApproved:                "✅ Diizinkan · " + TimePlaceholder,
+		MessageCardApprovedRun:             "✅ Disetujui · run " + RunPlaceholder + " · " + DateTimePlaceholder,
 		MessageCardAllowedFor:              "✅ Diizinkan " + DurationPlaceholder + " · " + TimePlaceholder,
 		MessageCardRejected:                "❌ Ditolak · " + TimePlaceholder,
 		MessageCardExpired:                 "⌛ Kedaluwarsa · " + TimePlaceholder,
 		MessageCardCancelled:               "⏹ Dibatalkan · " + TimePlaceholder,
+		MessageCardUndecided:               "⚠️ Tidak bisa diputuskan · " + DateTimePlaceholder,
+		MessageProposalSummary:             PersonaPlaceholder + " mengusulkan workflow (" + IDPlaceholder + "):",
+		MessageProposalTooLong:             "Usulan workflow " + IDPlaceholder + " terlalu panjang untuk kartu. Periksa dengan " + CommandPlaceholder + " lalu setujui di sana.",
 	},
 }
 

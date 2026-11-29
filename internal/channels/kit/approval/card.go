@@ -53,6 +53,7 @@ const (
 	CardOutcomeRejected   CardOutcome = "rejected"
 	CardOutcomeExpired    CardOutcome = "expired"
 	CardOutcomeCancelled  CardOutcome = "cancelled"
+	CardOutcomeUndecided  CardOutcome = "undecided"
 )
 
 type OutcomeLineInput struct {
@@ -182,6 +183,13 @@ func FormatCardTime(at time.Time, loc *time.Location) string {
 		return at.UTC().Format("15:04") + " UTC"
 	}
 	return at.In(loc).Format("15:04")
+}
+
+func FormatCardDateTime(at time.Time, loc *time.Location) string {
+	if loc == nil {
+		return at.UTC().Format("2006-01-02 15:04") + " UTC"
+	}
+	return at.In(loc).Format("2006-01-02 15:04")
 }
 
 func RenderOutcomeLine(in *OutcomeLineInput) string {

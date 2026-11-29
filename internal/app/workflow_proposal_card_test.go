@@ -73,12 +73,15 @@ func TestProposalCardsOfferTheBoundAccountAndDecideThroughTheCLIPath(t *testing.
 	if len(other.offered) != 0 || len(bound.offered) != 1 || !strings.HasPrefix(bound.offered[0], proposed.ProposalID+"|Plan: Write the release note") {
 		t.Fatalf("offers: other=%v bound=%v", other.offered, bound.offered)
 	}
-	reply, err := bound.decide(t.Context(), true)
-	if err != nil || !strings.HasPrefix(reply, "approved "+proposed.ProposalID+": run ") {
-		t.Fatalf("approve from the card = %q, %v", reply, err)
+	if len(bound.cards) != 1 || bound.cards[0].AgentID != h.owner.AgentID {
+		t.Fatalf("offered cards = %+v, want agent %q", bound.cards, h.owner.AgentID)
+	}
+	decision, err := bound.decide(t.Context(), true)
+	if err != nil || !decision.Approved || decision.RunID == "" {
+		t.Fatalf("approve from the card = %+v, %v", decision, err)
 	}
 	approved, err := h.runs.Proposal(t.Context(), proposed.ProposalID, time.Now())
-	if err != nil || approved.Status != workflow.ProposalApproved || approved.RunID == "" {
+	if err != nil || approved.Status != workflow.ProposalApproved || approved.RunID != decision.RunID {
 		t.Fatalf("proposal after the card approval = %+v, %v", approved, err)
 	}
 	if _, err := bound.decide(t.Context(), true); !hasWorkflowCode(err, workflow.ErrorCodeProposalDecided) {
@@ -90,8 +93,8 @@ func TestProposalCardsOfferTheBoundAccountAndDecideThroughTheCLIPath(t *testing.
 		t.Fatal(err)
 	}
 	bound.waitAttempts(t, 2)
-	if reply, err := bound.decide(t.Context(), false); err != nil || reply != "rejected "+second.ProposalID {
-		t.Fatalf("reject from the card = %q, %v", reply, err)
+	if decision, err := bound.decide(t.Context(), false); err != nil || decision.Approved || decision.RunID != "" {
+		t.Fatalf("reject from the card = %+v, %v", decision, err)
 	}
 	if rejected, _ := h.runs.Proposal(t.Context(), second.ProposalID, time.Now()); rejected.Status != workflow.ProposalRejected {
 		t.Fatalf("proposal after the card rejection = %+v", rejected)

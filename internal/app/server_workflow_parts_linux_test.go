@@ -370,14 +370,14 @@ func TestServerOffersAProposalCardOnTheDefaultConfiguration(t *testing.T) {
 			channel.mu.Lock()
 			cards, decide := channel.cards, channel.decide
 			channel.mu.Unlock()
-			if len(cards) != 1 || cards[0].ID != proposed.ProposalID || cards[0].Plan != proposed.Plan {
+			if len(cards) != 1 || cards[0].ID != proposed.ProposalID || cards[0].AgentID != owner.AgentID || cards[0].Plan != proposed.Plan {
 				t.Fatalf("cards = %+v, want one for %s with the proposed plan", cards, proposed.ProposalID)
 			}
-			reply, err := decide(t.Context(), true)
-			if err != nil || !strings.HasPrefix(reply, "approved "+proposed.ProposalID+": run ") {
-				t.Fatalf("approve from the card = %q, %v", reply, err)
+			decision, err := decide(t.Context(), true)
+			if err != nil || !decision.Approved || decision.RunID == "" {
+				t.Fatalf("approve from the card = %+v, %v", decision, err)
 			}
-			runID := strings.TrimPrefix(reply, "approved "+proposed.ProposalID+": run ")
+			runID := decision.RunID
 			if n := countRows(t, b.db, `SELECT COUNT(*) FROM workflow_run WHERE id = ? AND principal_id = ? AND origin_session_id = ? AND reply_channel = ? AND reply_account = ? AND reply_channel_id = ?`, runID, owner.PrincipalID, owner.SessionID, tc.target.Channel, tc.target.Account, tc.target.ChannelID); n != 1 {
 				t.Fatalf("workflow runs %s with the proposer and its conversation as origin = %d, want 1", runID, n)
 			}

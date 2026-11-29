@@ -141,13 +141,12 @@ func (a *Adapter) decideInChat(ctx context.Context, prompt *ApprovalPrompt, bind
 		return false, ctx.Err()
 	}
 	card := openedCard{
-		token:       token,
-		tokenID:     tokenID,
-		pending:     pending,
-		ref:         cardRef{channel: binding.channelID, message: cardID},
-		content:     content,
-		persona:     definition,
-		editOutcome: true,
+		token:   token,
+		tokenID: tokenID,
+		pending: pending,
+		ref:     cardRef{channel: binding.channelID, message: cardID},
+		content: content,
+		persona: definition,
 	}
 	outcome, _, err := a.awaitApproval(ctx, &card)
 	return outcome.Accepted, err
@@ -168,13 +167,12 @@ func (a *Adapter) ServesPersona(persona string) bool {
 }
 
 type openedCard struct {
-	token       string
-	tokenID     string
-	pending     *approval.Pending
-	ref         cardRef
-	content     string
-	persona     auraagent.Definition
-	editOutcome bool
+	token   string
+	tokenID string
+	pending *approval.Pending
+	ref     cardRef
+	content string
+	persona auraagent.Definition
 }
 
 type cardPostRequest struct {
@@ -282,13 +280,12 @@ func (a *Adapter) decideForOwner(ctx context.Context, prompt *ApprovalPrompt, re
 	}
 	a.postNotice(ctx, token, requester.channelID, definition.Message(auraagent.MessageWaitingForOwner))
 	outcome, timedOut, err := a.awaitApproval(ctx, &openedCard{
-		token:       token,
-		tokenID:     tokenID,
-		pending:     pending,
-		ref:         cardRef{channel: dmChannel, message: cardID},
-		content:     content,
-		persona:     definition,
-		editOutcome: true,
+		token:   token,
+		tokenID: tokenID,
+		pending: pending,
+		ref:     cardRef{channel: dmChannel, message: cardID},
+		content: content,
+		persona: definition,
 	})
 	notify := context.WithoutCancel(ctx)
 	switch {
@@ -326,18 +323,11 @@ func (a *Adapter) decideForOwner(ctx context.Context, prompt *ApprovalPrompt, re
 func (a *Adapter) awaitApproval(ctx context.Context, card *openedCard) (approval.Outcome, bool, error) {
 	outcome, timedOut, err := a.approvals.Await(ctx, card.tokenID, card.pending)
 	notify := context.WithoutCancel(ctx)
-	if card.editOutcome {
-		a.finishToolCard(notify, card, approval.CardOutcomeOf(outcome, timedOut, err))
-	} else {
-		a.disableApprovalCard(notify, card.token, card.ref.channel, card.ref.message)
-	}
+	a.finishToolCard(notify, card, approval.CardOutcomeOf(outcome, timedOut, err))
 	return outcome, timedOut, err
 }
 
 func (a *Adapter) finishToolCard(ctx context.Context, card *openedCard, outcome approval.CardOutcome) {
-	if card.ref.channel == "" || card.ref.message == "" {
-		return
-	}
 	line := approval.RenderOutcomeLine(&approval.OutcomeLineInput{
 		Persona:     &card.persona,
 		Outcome:     outcome,
@@ -346,6 +336,13 @@ func (a *Adapter) finishToolCard(ctx context.Context, card *openedCard, outcome 
 		Location:    a.ownerLoc,
 		Clean:       neutralizeMentions,
 	})
+	a.finishCard(ctx, card, line)
+}
+
+func (a *Adapter) finishCard(ctx context.Context, card *openedCard, line string) {
+	if card.ref.channel == "" || card.ref.message == "" {
+		return
+	}
 	if err := a.editApprovalCard(ctx, card, card.content+"\n"+line); err != nil {
 		a.logger.WarnContext(ctx, "approval card outcome edit failed", "component", "discord")
 		a.disableApprovalCard(ctx, card.token, card.ref.channel, card.ref.message)

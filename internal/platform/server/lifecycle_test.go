@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -338,4 +339,37 @@ func TestBackgroundStopWithoutStartIsANoOp(t *testing.T) {
 	if err := loop.Stop(t.Context()); err != nil {
 		t.Fatalf("Stop without Start: %v", err)
 	}
+}
+
+func TestIsShutdownRecognizesStopAndSignals(t *testing.T) {
+	if IsShutdown(t.Context()) {
+		t.Fatal("IsShutdown returned true for active context")
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if IsShutdown(cancelled) {
+		t.Fatal("IsShutdown returned true for a plain cancel")
+	}
+	signalled, cancelSig := context.WithCancelCause(t.Context())
+	cancelSig(&SignalCause{Signal: syscall.SIGTERM})
+	if !IsShutdown(signalled) {
+		t.Fatal("IsShutdown returned false for SignalCause")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var sawShutdown atomic.Bool
+		loop := Background("cards", func(ctx context.Context) {
+			<-ctx.Done()
+			sawShutdown.Store(IsShutdown(ctx))
+		})
+		if err := loop.Start(t.Context()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		synctest.Wait()
+		if err := loop.Stop(t.Context()); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if !sawShutdown.Load() {
+			t.Fatal("Background.Stop did not mark context as shutdown")
+		}
+	})
 }

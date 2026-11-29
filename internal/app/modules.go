@@ -3349,8 +3349,19 @@ type workflowProposalOffererAdapter struct {
 	offerer proposalOfferer
 }
 
-func (a *workflowProposalOffererAdapter) OfferProposal(ctx context.Context, card workflow.ProposalCard, decide func(ctx context.Context, approved bool) (string, error)) error {
-	return a.offerer.OfferProposal(ctx, approval.ProposalCard{ID: card.ID, Plan: card.Plan, Tainted: card.Tainted}, decide)
+func (a *workflowProposalOffererAdapter) OfferProposal(ctx context.Context, card workflow.ProposalCard, decide func(ctx context.Context, approved bool) (workflow.ProposalDecision, error)) error {
+	return a.offerer.OfferProposal(ctx, approval.ProposalCard{
+		ID:      card.ID,
+		AgentID: card.AgentID,
+		Plan:    card.Plan,
+		Tainted: card.Tainted,
+	}, func(ctx context.Context, approved bool) (approval.ProposalDecision, error) {
+		decision, err := decide(ctx, approved)
+		if err != nil {
+			return approval.ProposalDecision{}, err
+		}
+		return approval.ProposalDecision{Approved: decision.Approved, RunID: decision.RunID}, nil
+	})
 }
 
 func (a *workflowProposalOffererAdapter) ServesSession(sessionID string) bool {

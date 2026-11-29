@@ -24,25 +24,23 @@ type approvalTarget struct {
 }
 
 type cardRequest struct {
-	binding     *approval.Binding
-	dest        destination
-	text        string
-	entities    []messageEntity
-	buttons     approval.CardButtons
-	persona     auraagent.Definition
-	editOutcome bool
-	expiresAt   time.Time
+	binding   *approval.Binding
+	dest      destination
+	text      string
+	entities  []messageEntity
+	buttons   approval.CardButtons
+	persona   auraagent.Definition
+	expiresAt time.Time
 }
 
 type openedCard struct {
-	tokenID     string
-	pending     *approval.Pending
-	dest        destination
-	messageID   int64
-	text        string
-	entities    []messageEntity
-	persona     auraagent.Definition
-	editOutcome bool
+	tokenID   string
+	pending   *approval.Pending
+	dest      destination
+	messageID int64
+	text      string
+	entities  []messageEntity
+	persona   auraagent.Definition
 }
 
 func scopeOf(dest destination) [2]string {
@@ -174,14 +172,13 @@ func (a *Adapter) decideInChat(ctx context.Context, prompt *approval.Prompt, tar
 		return false, err
 	}
 	card, err := a.openCard(ctx, token, &cardRequest{
-		binding:     &target.binding,
-		dest:        target.dest,
-		text:        text,
-		entities:    entities,
-		buttons:     buttons,
-		persona:     definition,
-		editOutcome: true,
-		expiresAt:   expiresAt,
+		binding:   &target.binding,
+		dest:      target.dest,
+		text:      text,
+		entities:  entities,
+		buttons:   buttons,
+		persona:   definition,
+		expiresAt: expiresAt,
 	})
 	if err != nil {
 		a.logger.WarnContext(ctx, "approval card delivery failed", "component", "telegram", "account", a.account.Name)
@@ -228,14 +225,13 @@ func (a *Adapter) decideForOwner(ctx context.Context, prompt *approval.Prompt, r
 		Standing:  standing,
 	}
 	card, err := a.openCard(ctx, token, &cardRequest{
-		binding:     &binding,
-		dest:        ownerDest,
-		text:        text,
-		entities:    entities,
-		buttons:     buttons,
-		persona:     definition,
-		editOutcome: true,
-		expiresAt:   expiresAt,
+		binding:   &binding,
+		dest:      ownerDest,
+		text:      text,
+		entities:  entities,
+		buttons:   buttons,
+		persona:   definition,
+		expiresAt: expiresAt,
 	})
 	if err != nil {
 		a.observeRouted(ctx, approval.RoutedUnavailable)
@@ -310,14 +306,13 @@ func (a *Adapter) openCard(ctx context.Context, token string, card *cardRequest)
 		return openedCard{}, deliveryAmbiguous("approval card post has no message id")
 	}
 	return openedCard{
-		tokenID:     tokenID,
-		pending:     pending,
-		dest:        card.dest,
-		messageID:   sent.MessageID,
-		text:        card.text,
-		entities:    card.entities,
-		persona:     card.persona,
-		editOutcome: card.editOutcome,
+		tokenID:   tokenID,
+		pending:   pending,
+		dest:      card.dest,
+		messageID: sent.MessageID,
+		text:      card.text,
+		entities:  card.entities,
+		persona:   card.persona,
 	}, nil
 }
 
@@ -331,11 +326,7 @@ func cardSendError(err error) error {
 func (a *Adapter) awaitApproval(ctx context.Context, token string, card *openedCard) (approval.Outcome, bool, error) {
 	outcome, timedOut, err := a.approvals.Await(ctx, card.tokenID, card.pending)
 	notify := context.WithoutCancel(ctx)
-	if card.editOutcome {
-		a.finishToolCard(notify, token, card, approval.CardOutcomeOf(outcome, timedOut, err))
-	} else {
-		a.clearKeyboard(notify, token, card)
-	}
+	a.finishToolCard(notify, token, card, approval.CardOutcomeOf(outcome, timedOut, err))
 	return outcome, timedOut, err
 }
 
@@ -347,6 +338,10 @@ func (a *Adapter) finishToolCard(ctx context.Context, token string, card *opened
 		At:          time.Now(),
 		Location:    a.ownerLoc,
 	})
+	a.finishCard(ctx, token, card, line)
+}
+
+func (a *Adapter) finishCard(ctx context.Context, token string, card *openedCard, line string) {
 	call, cancel := context.WithTimeout(ctx, noticeTimeout)
 	defer cancel()
 	_, err := a.bot.editMessageText(call, token, &editMessageTextRequest{
