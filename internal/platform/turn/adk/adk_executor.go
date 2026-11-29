@@ -522,6 +522,9 @@ func (x *ADKExecutor) buildRunnerWithModel(ctx context.Context, sessionService s
 		model = wrapped
 	}
 	model = nameCalls(model)
+	if extra.plan != nil && extra.plan.toolset != nil {
+		model = withDeferredOperations(model, extra.plan, x.binding(), auramodel.SessionIDFromContext(ctx))
+	}
 	if _, ok := durable.TurnScopeFrom(ctx); ok {
 		model = journalModel(model)
 	}

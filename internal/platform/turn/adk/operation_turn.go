@@ -3,19 +3,23 @@ package runtimeadk
 import (
 	"context"
 	"fmt"
+	"iter"
 	"log/slog"
 	"slices"
 	"strings"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	auratools "github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 
 	"google.golang.org/adk/v2/agent"
+	adkmodel "google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/adk/v2/tool"
+	"google.golang.org/genai"
 )
 
 type OperationSurface interface {
@@ -177,9 +181,20 @@ func (p *operationPlan) offeredNames() []string {
 	return names
 }
 
+type loadedHistory struct {
+	ordered        []string
+	searchCallIDs  map[string]struct{}
+	loadedByCallID map[string][]string
+}
+
 func recordedLoads(events []*session.Event, visible func(name string) bool) []string {
-	calls := map[string]struct{}{}
-	var loaded []string
+	return recordedLoadsByCall(events, visible, nil).ordered
+}
+
+func recordedLoadsByCall(events []*session.Event, visible, excludeCore func(name string) bool) loadedHistory {
+	searchCallIDs := map[string]struct{}{}
+	loadedByCallID := map[string][]string{}
+	var ordered []string
 	for _, ev := range events {
 		if ev == nil || ev.Content == nil {
 			continue
@@ -188,23 +203,87 @@ func recordedLoads(events []*session.Event, visible func(name string) bool) []st
 			switch {
 			case part == nil:
 			case part.FunctionCall != nil && ev.Author != userAuthor && part.FunctionCall.Name == auratools.OperationSearchToolName && strings.HasPrefix(part.FunctionCall.ID, callIDPrefix):
-				calls[part.FunctionCall.ID] = struct{}{}
+				searchCallIDs[part.FunctionCall.ID] = struct{}{}
 			case part.FunctionResponse != nil && part.FunctionResponse.Name == auratools.OperationSearchToolName:
-				if _, recorded := calls[part.FunctionResponse.ID]; !recorded {
+				if _, recorded := searchCallIDs[part.FunctionResponse.ID]; !recorded {
+					continue
+				}
+				if len(ordered) >= operation.MaxLoaded {
 					continue
 				}
 				for _, name := range operation.RecordedLoads(part.FunctionResponse.Response) {
-					if visible(name) && !slices.Contains(loaded, name) {
-						loaded = append(loaded, name)
-						if len(loaded) >= operation.MaxLoaded {
-							return loaded
-						}
+					if len(ordered) >= operation.MaxLoaded {
+						break
+					}
+					if visible(name) && (excludeCore == nil || !excludeCore(name)) && !slices.Contains(ordered, name) {
+						ordered = append(ordered, name)
+						loadedByCallID[part.FunctionResponse.ID] = append(loadedByCallID[part.FunctionResponse.ID], name)
 					}
 				}
 			}
 		}
 	}
-	return loaded
+	return loadedHistory{
+		ordered:        ordered,
+		searchCallIDs:  searchCallIDs,
+		loadedByCallID: loadedByCallID,
+	}
+}
+
+type deferredOperationModel struct {
+	inner     adkmodel.LLM
+	plan      *operationPlan
+	coreNames map[string]bool
+	catalog   []*genai.FunctionDeclaration
+	sessionID string
+}
+
+func withDeferredOperations(inner adkmodel.LLM, plan *operationPlan, binding *operationBinding, sessionID string) adkmodel.LLM {
+	if inner == nil || plan == nil || plan.history == nil || plan.visible == nil || binding == nil || sessionID == "" {
+		return inner
+	}
+	coreNames := make(map[string]bool, len(plan.core))
+	for _, t := range plan.core {
+		coreNames[t.Name()] = true
+	}
+	var catalog []*genai.FunctionDeclaration
+	for _, name := range binding.order {
+		if !binding.generates(name) || coreNames[name] {
+			continue
+		}
+		provider, ok := binding.tools[name].(declarationProvider)
+		if !ok {
+			continue
+		}
+		if decl := provider.Declaration(); decl != nil {
+			catalog = append(catalog, decl)
+		}
+	}
+	if len(catalog) == 0 {
+		return inner
+	}
+	return &deferredOperationModel{
+		inner:     inner,
+		plan:      plan,
+		coreNames: coreNames,
+		catalog:   catalog,
+		sessionID: sessionID,
+	}
+}
+
+func (d *deferredOperationModel) Name() string { return d.inner.Name() }
+
+func (d *deferredOperationModel) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+	if events, err := d.plan.history.CurrentEvents(d.sessionID); err == nil {
+		hist := recordedLoadsByCall(events, d.plan.visible, func(name string) bool { return d.coreNames[name] })
+		ctx = auramodel.WithDeferredTools(ctx, &auramodel.DeferredTools{
+			SearchToolName: auratools.OperationSearchToolName,
+			Catalog:        d.catalog,
+			SearchCallIDs:  hist.searchCallIDs,
+			LoadedByCallID: hist.loadedByCallID,
+		})
+	}
+	return d.inner.GenerateContent(ctx, req, stream)
 }
 
 type operationToolset struct {

@@ -557,6 +557,9 @@
                   "tools": {
                     "type": "boolean"
                   },
+                  "deferred_tools": {
+                    "type": "boolean"
+                  },
                   "structured_output": {
                     "type": "boolean"
                   },

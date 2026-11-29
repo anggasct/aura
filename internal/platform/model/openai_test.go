@@ -444,8 +444,8 @@ func TestRequestBuild_MarshalErrorsPropagated(t *testing.T) {
 		fn   func() ([]byte, error)
 	}{
 		{name: "openai", fn: func() ([]byte, error) { return buildOpenAIRequest(req, false) }},
-		{name: "anthropic", fn: func() ([]byte, error) { return buildAnthropicRequest(req, false) }},
-		{name: "responses", fn: func() ([]byte, error) { return buildOpenAIResponsesRequest(req, false) }},
+		{name: "anthropic", fn: func() ([]byte, error) { return buildAnthropicRequest(t.Context(), req, false, false) }},
+		{name: "responses", fn: func() ([]byte, error) { return buildOpenAIResponsesRequest(t.Context(), req, false, false) }},
 	} {
 		t.Run(build.name, func(t *testing.T) {
 			if _, err := build.fn(); err == nil {

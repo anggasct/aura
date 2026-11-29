@@ -26,9 +26,9 @@ const maxResponseBytes = 64 << 20
 type providerCodec interface {
 	protocol() string
 	endpoint(baseURL string, req *adkmodel.LLMRequest, stream bool) string
-	buildRequest(req *adkmodel.LLMRequest, stream bool) ([]byte, error)
-	decodeResponse(body []byte) (*adkmodel.LLMResponse, error)
-	decodeStreamEvent(data []byte) ([]streamOp, bool, error)
+	buildRequest(ctx context.Context, req *adkmodel.LLMRequest, stream bool) ([]byte, error)
+	decodeResponse(ctx context.Context, body []byte) (*adkmodel.LLMResponse, error)
+	decodeStreamEvent(ctx context.Context, data []byte) ([]streamOp, bool, error)
 	setAuthHeaders(req *http.Request, apiKey string)
 }
 
@@ -154,7 +154,7 @@ func (c *coreClient) GenerateContent(ctx context.Context, req *adkmodel.LLMReque
 			yield(nil, fmt.Errorf("model: failed to read %s response: %w", c.codec.protocol(), err))
 			return
 		}
-		out, err := c.codec.decodeResponse(payload)
+		out, err := c.codec.decodeResponse(ctx, payload)
 		if err != nil {
 			telemetry.finish(ctx, nil, err)
 			yield(nil, err)
@@ -180,7 +180,7 @@ func (c *coreClient) do(ctx context.Context, req *adkmodel.LLMRequest, stream bo
 			return nil, retryCount, err
 		}
 	}
-	body, err := c.codec.buildRequest(req, stream)
+	body, err := c.codec.buildRequest(ctx, req, stream)
 	if err != nil {
 		return nil, retryCount, err
 	}
@@ -241,7 +241,7 @@ func (c *coreClient) stream(ctx context.Context, body io.ReadCloser, telemetry *
 				return bErr
 			}
 		}
-		ops, terminal, err := c.codec.decodeStreamEvent(data)
+		ops, terminal, err := c.codec.decodeStreamEvent(ctx, data)
 		if err != nil {
 			return err
 		}
