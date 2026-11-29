@@ -28,7 +28,7 @@ const (
 	maxSourceInputBytes  = 4096
 	maxFolderIDBytes     = 128
 
-	folderSurfaceReason = "only the host CLI registers and syncs host folders"
+	folderSurfaceReason = "only the host CLI manages host folder registrations"
 )
 
 func int64Ptr(v int64) *int64 { return &v }
@@ -179,11 +179,9 @@ func Catalog() operation.Catalog {
 				}},
 			},
 			{
-				ID: operationFolderSync, Summary: "Sync registered folders into a collection", Exposure: operation.ExposureHost,
-				Risk: operation.RiskChange, Commit: operation.CommitNone,
-				Surfaces:      []operation.Surface{operation.SurfaceCLI},
-				SurfaceReason: folderSurfaceReason,
-				Needs:         needs,
+				ID: operationFolderSync, Summary: "Sync registered folders into a collection", Exposure: operation.ExposureAgent,
+				Risk: operation.RiskChange, Commit: operation.CommitExternalIdempotent,
+				Needs: needs,
 				Params: []operation.Param{
 					collectionParam(),
 					{Name: "folder_id", Kind: operation.KindString, Summary: "folder id to sync", Position: 2, MinLength: 1, MaxLength: maxFolderIDBytes},

@@ -282,8 +282,8 @@ func TestOnlyTheOperationsThatReachTheNetworkSayTheirCardUsesIt(t *testing.T) {
 			t.Errorf("%s reaches the network = %v, want %v", definition.Name, definition.ReachesNetwork, want[definition.Name])
 		}
 	}
-	if seen != 8 {
-		t.Errorf("checked %d knowledge tools, want 8", seen)
+	if seen != 9 {
+		t.Errorf("checked %d knowledge tools, want 9", seen)
 	}
 }
 

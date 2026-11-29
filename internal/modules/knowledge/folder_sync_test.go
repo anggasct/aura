@@ -15,10 +15,12 @@ import (
 
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/knowledge/knowledgetest"
+	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
 
 type captureHandler struct {
@@ -122,8 +124,8 @@ func TestFolderSyncRespectsConfinementIgnoreCapsDeletionsAndVouching(t *testing.
 	agentCaller := operation.Caller{Surface: operation.SurfaceAgent, PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner, SessionID: operationtest.SessionID, Direct: true}
 	chatCaller := operation.Caller{Surface: operation.SurfaceChat, PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner, SessionID: operationtest.SessionID, Direct: true}
 
-	t.Run("folder operations are host CLI-only and refused on agent and chat", func(t *testing.T) {
-		for _, id := range []string{"kb.folder.add", "kb.folder.list", "kb.folder.sync", "kb.folder.remove"} {
+	t.Run("folder registration operations are host CLI-only and refused on agent and chat", func(t *testing.T) {
+		for _, id := range []string{"kb.folder.add", "kb.folder.list", "kb.folder.remove"} {
 			desc, ok := rig.Registry.Descriptor(id)
 			if !ok {
 				t.Fatalf("missing descriptor %s", id)
@@ -530,4 +532,265 @@ func canonicalOf(t *testing.T, dir string) string {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
 	return resolved
+}
+
+func TestFolderSyncAccessibleFromChatAndAgentWithoutLeakingHostPaths(t *testing.T) {
+	ctx := t.Context()
+	db := operationtest.OpenDatabase(t, knowledge.Schema())
+	store, err := knowledge.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	index, err := knowledge.NewSQLiteIndex(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteIndex: %v", err)
+	}
+	logs := &captureHandler{}
+	logger := slog.New(logs)
+	svc, err := knowledge.NewService(&knowledge.Deps{
+		Store:     store,
+		Secrets:   canarySecretVault{secret: "sk-chat-agent-sync-canary"},
+		Reducer:   func(_ context.Context, src []byte, _ int64) (string, bool, error) { return string(src), false, nil },
+		HTTP:      knowledgetest.NewSite("text/plain", "ok"),
+		Actions:   &knowledgetest.Ledger{},
+		Vectors:   store,
+		Embedder:  &knowledgetest.Provider{},
+		Embedding: knowledgetest.Settings(),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ops, err := knowledge.NewOperations(&knowledge.OperationDeps{Service: svc, Logger: logger})
+	if err != nil {
+		t.Fatalf("NewOperations: %v", err)
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{knowledge.Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
+	})
+	chat, err := operation.NewChat(&operation.ChatDeps{Registry: rig.Registry})
+	if err != nil {
+		t.Fatalf("NewChat: %v", err)
+	}
+
+	syncDesc, ok := rig.Registry.Descriptor("kb.folder.sync")
+	if !ok {
+		t.Fatal("missing descriptor kb.folder.sync")
+	}
+	if syncDesc.Exposure != operation.ExposureAgent || !syncDesc.GeneratesTool() ||
+		!syncDesc.Projects(operation.SurfaceCLI) || !syncDesc.Projects(operation.SurfaceChat) || !syncDesc.Projects(operation.SurfaceAgent) {
+		t.Fatalf("kb.folder.sync descriptor = %+v, want agent exposure on cli, chat, and agent", syncDesc)
+	}
+	if got := operation.ToolName("kb.folder.sync"); got != "aura_kb_folder_sync" {
+		t.Fatalf("ToolName(kb.folder.sync) = %q, want aura_kb_folder_sync", got)
+	}
+
+	agentCaller := operation.Caller{Surface: operation.SurfaceAgent, PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner, SessionID: operationtest.SessionID, Direct: true}
+	chatCaller := operation.Caller{Surface: operation.SurfaceChat, PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner, SessionID: operationtest.SessionID, Direct: true}
+	ownerChat := &command.Caller{Channel: "telegram", PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner, SessionID: operationtest.SessionID, AgentID: "main", Direct: true}
+
+	t.Run("folder add list and remove stay refused on chat and agent", func(t *testing.T) {
+		for _, tc := range []struct {
+			id     string
+			tokens []string
+		}{
+			{id: "kb.folder.add", tokens: []string{"folder", "add", "notes", "/tmp"}},
+			{id: "kb.folder.list", tokens: []string{"folder", "list", "notes"}},
+			{id: "kb.folder.remove", tokens: []string{"folder", "remove", "notes", "kbf_123"}},
+		} {
+			desc, ok := rig.Registry.Descriptor(tc.id)
+			if !ok {
+				t.Fatalf("missing descriptor %s", tc.id)
+			}
+			if desc.Exposure != operation.ExposureHost || desc.GeneratesTool() {
+				t.Errorf("%s exposure=%s generatesTool=%v, want host and false", tc.id, desc.Exposure, desc.GeneratesTool())
+			}
+			plan := chat.Plan("kb", tc.tokens)
+			if plan.Refusal == nil || plan.Refusal.Code != command.ErrorCodeUnavailable ||
+				!strings.HasPrefix(plan.Refusal.Lines[0], string(operation.ErrorCodeNotExposed)) {
+				t.Errorf("chat.Plan(%v) = %+v, want %s refusal", tc.tokens, plan, operation.ErrorCodeNotExposed)
+			}
+			if _, err := rig.Registry.Invoke(ctx, tc.id, &operation.Call{Caller: chatCaller, Input: json.RawMessage(`{}`)}); !fault.HasCode(err, operation.ErrorCodeNotExposed) {
+				t.Errorf("chat invoke %s = %v, want %s", tc.id, err, operation.ErrorCodeNotExposed)
+			}
+			if _, err := rig.Registry.Invoke(ctx, tc.id, &operation.Call{Caller: agentCaller, Input: json.RawMessage(`{}`)}); !fault.HasCode(err, operation.ErrorCodeNotExposed) {
+				t.Errorf("agent invoke %s = %v, want %s", tc.id, err, operation.ErrorCodeNotExposed)
+			}
+		}
+	})
+
+	rootDir := t.TempDir()
+	canonicalRoot := canonicalOf(t, rootDir)
+	mustWrite := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(rootDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertNoPathLeak := func(t *testing.T, label, text string) {
+		t.Helper()
+		for _, secretPath := range []string{rootDir, canonicalRoot} {
+			if secretPath != "" && strings.Contains(text, secretPath) {
+				t.Errorf("%s leaked host root path %q:\n%s", label, secretPath, text)
+			}
+		}
+	}
+
+	mustWrite("base.md", "# Base\nInitial base document.\n")
+	folder, err := svc.AddFolder(ctx, "notes", rootDir, 0, 50)
+	if err != nil {
+		t.Fatalf("AddFolder: %v", err)
+	}
+	if _, err := svc.SyncFolder(ctx, &folder); err != nil {
+		t.Fatalf("initial SyncFolder: %v", err)
+	}
+
+	t.Run("chat /kb folder sync plans executes preserves vouching and hides host path", func(t *testing.T) {
+		if _, err := svc.Trust(ctx, "notes"); err != nil {
+			t.Fatalf("Trust: %v", err)
+		}
+		hitsBefore, err := index.Search(ctx, []string{"notes"}, []string{"Initial"}, 5)
+		if err != nil || len(hitsBefore) == 0 || !hitsBefore[0].Trusted {
+			t.Fatalf("expected trusted hit before chat sync, got %+v, %v", hitsBefore, err)
+		}
+
+		mustWrite("base.md", "# Base\nChatUpdated base content.\n")
+		mustWrite("chat-new.md", "# ChatNew\nChatAdded fresh note.\n")
+
+		plan := chat.Plan("kb", []string{"folder", "sync", "notes", folder.ID})
+		if plan.Refusal != nil || plan.Missing != nil {
+			t.Fatalf("chat.Plan(folder sync) = %+v, want executable plan", plan)
+		}
+		if plan.Operation != "kb.folder.sync" {
+			t.Fatalf("plan.Operation = %q, want kb.folder.sync", plan.Operation)
+		}
+		reply := chat.Run(ctx, &command.OperationRun{
+			Caller:         ownerChat,
+			Plan:           &plan,
+			IdempotencyKey: "chat-folder-sync-1",
+		})
+		if reply.Code != "" {
+			t.Fatalf("chat.Run = %+v, want success", reply)
+		}
+		replyText := strings.Join(reply.Lines, "\n")
+		if !strings.Contains(replyText, "added=1") || !strings.Contains(replyText, "replaced=1") {
+			t.Fatalf("chat reply = %q, want added=1 and replaced=1", replyText)
+		}
+		assertNoPathLeak(t, "chat reply", replyText)
+
+		planAll := chat.Plan("kb", []string{"folder", "sync", "notes"})
+		if planAll.Refusal != nil || planAll.Operation != "kb.folder.sync" {
+			t.Fatalf("chat.Plan(folder sync collection only) = %+v", planAll)
+		}
+		res, err := rig.Registry.Invoke(ctx, "kb.folder.sync", &operation.Call{
+			Caller:         chatCaller,
+			Input:          planAll.Input,
+			IdempotencyKey: "chat-folder-sync-2",
+			RequestDigest:  operation.Digest(planAll.Input),
+		})
+		if err != nil {
+			t.Fatalf("chat Invoke kb.folder.sync: %v", err)
+		}
+		assertNoPathLeak(t, "chat invoke JSON", string(res.Data))
+
+		hitsUpdated, err := index.Search(ctx, []string{"notes"}, []string{"ChatUpdated"}, 5)
+		if err != nil || len(hitsUpdated) == 0 {
+			t.Fatalf("Search ChatUpdated: %+v, %v", hitsUpdated, err)
+		}
+		if hitsUpdated[0].Trusted {
+			t.Fatal("chat-synced modified file returned Trusted=true without re-vouching")
+		}
+		hitsAdded, err := index.Search(ctx, []string{"notes"}, []string{"ChatAdded"}, 5)
+		if err != nil || len(hitsAdded) == 0 {
+			t.Fatalf("Search ChatAdded: %+v, %v", hitsAdded, err)
+		}
+		if hitsAdded[0].Trusted {
+			t.Fatal("chat-synced new file returned Trusted=true without vouching")
+		}
+	})
+
+	t.Run("agent aura_kb_folder_sync executes preserves vouching gates tainted turns and hides host path", func(t *testing.T) {
+		if _, err := svc.Trust(ctx, "notes"); err != nil {
+			t.Fatalf("Trust before agent sync: %v", err)
+		}
+		mustWrite("base.md", "# Base\nAgentUpdated base content.\n")
+		mustWrite("agent-new.md", "# AgentNew\nAgentAdded fresh note.\n")
+
+		req := operationtest.RequestFor("aura_kb_folder_sync", json.RawMessage(`{"collection":"notes","folder_id":`+quote(folder.ID)+`}`), "agent-folder-sync-1")
+		req.Tainted = true
+		outcome := rig.Execute(ctx, req)
+		if outcome.Class != toolbroker.ResultOK || outcome.Err != nil {
+			t.Fatalf("agent aura_kb_folder_sync = %+v, want OK", outcome)
+		}
+		prompts := rig.Prompts()
+		if len(prompts) != 1 {
+			t.Fatalf("tainted agent sync prompts = %d, want 1", len(prompts))
+		}
+		assertNoPathLeak(t, "agent approval card", prompts[0].Arguments)
+		outText := outcome.Output
+		if !strings.Contains(outText, `"added":1`) || !strings.Contains(outText, `"replaced":1`) {
+			t.Fatalf("agent output = %s, want added=1 replaced=1", outText)
+		}
+		assertNoPathLeak(t, "agent tool output", outText)
+
+		hitsUpdated, err := index.Search(ctx, []string{"notes"}, []string{"AgentUpdated"}, 5)
+		if err != nil || len(hitsUpdated) == 0 {
+			t.Fatalf("Search AgentUpdated: %+v, %v", hitsUpdated, err)
+		}
+		if hitsUpdated[0].Trusted {
+			t.Fatal("agent-synced modified file returned Trusted=true without re-vouching")
+		}
+		hitsAdded, err := index.Search(ctx, []string{"notes"}, []string{"AgentAdded"}, 5)
+		if err != nil || len(hitsAdded) == 0 {
+			t.Fatalf("Search AgentAdded: %+v, %v", hitsAdded, err)
+		}
+		if hitsAdded[0].Trusted {
+			t.Fatal("agent-synced new file returned Trusted=true without vouching")
+		}
+	})
+
+	t.Run("folder sync errors on chat and agent never leak host root path", func(t *testing.T) {
+		if err := os.RemoveAll(rootDir); err != nil {
+			t.Fatal(err)
+		}
+
+		plan := chat.Plan("kb", []string{"folder", "sync", "notes", folder.ID})
+		if plan.Refusal != nil {
+			t.Fatalf("chat.Plan error case = %+v", plan)
+		}
+		reply := chat.Run(ctx, &command.OperationRun{
+			Caller:         ownerChat,
+			Plan:           &plan,
+			IdempotencyKey: "chat-folder-sync-missing-root",
+		})
+		replyText := strings.Join(reply.Lines, "\n")
+		if !strings.Contains(replyText, string(knowledge.ErrorCodeFolderInvalid)) {
+			t.Fatalf("chat error reply = %q, want %s", replyText, knowledge.ErrorCodeFolderInvalid)
+		}
+		assertNoPathLeak(t, "chat missing-root reply", replyText)
+
+		agentOutcome := rig.Execute(ctx, operationtest.RequestFor("aura_kb_folder_sync", json.RawMessage(`{"collection":"notes"}`), "agent-folder-sync-missing-root"))
+		if agentOutcome.Class != toolbroker.ResultOK || !strings.Contains(agentOutcome.Output, string(knowledge.ErrorCodeFolderInvalid)) {
+			t.Fatalf("agent missing-root outcome = %+v, want %s recorded in result", agentOutcome, knowledge.ErrorCodeFolderInvalid)
+		}
+		assertNoPathLeak(t, "agent missing-root output", agentOutcome.Output)
+
+		if _, err := rig.Registry.Invoke(ctx, "kb.folder.sync", &operation.Call{
+			Caller:         chatCaller,
+			Input:          json.RawMessage(`{"collection":"emptycol"}`),
+			IdempotencyKey: "chat-folder-sync-empty-col",
+			RequestDigest:  operation.Digest(json.RawMessage(`{"collection":"emptycol"}`)),
+		}); !fault.HasCode(err, knowledge.ErrorCodeFolderNotFound) {
+			t.Fatalf("empty collection sync = %v, want %s", err, knowledge.ErrorCodeFolderNotFound)
+		} else {
+			assertNoPathLeak(t, "empty collection error", err.Error())
+		}
+
+		assertNoPathLeak(t, "logs", logs.all())
+	})
 }
