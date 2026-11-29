@@ -166,17 +166,18 @@ type OutputField struct {
 }
 
 type Caller struct {
-	Surface     Surface
-	PrincipalID string
-	Class       principal.Class
-	SessionID   string
-	TurnID      string
-	AgentID     string
-	Channel     string
-	Origin      string
-	Direct      bool
-	Tainted     bool
-	TaintSource string
+	Surface             Surface
+	PrincipalID         string
+	Class               principal.Class
+	SessionID           string
+	TurnID              string
+	AgentID             string
+	Channel             string
+	Origin              string
+	Direct              bool
+	Tainted             bool
+	TaintSource         string
+	ContentTaintTracked bool
 }
 
 type Call struct {
