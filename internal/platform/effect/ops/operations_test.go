@@ -449,6 +449,11 @@ func TestEffectsReconcileLifecycle(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Register reconciler: %v", err)
 	}
+	if err := reconcilers.Register("custom", "inconclusive", nil, staticReconciler{
+		evidence: effect.Evidence{Definitive: false},
+	}); err != nil {
+		t.Fatalf("Register inconclusive reconciler: %v", err)
+	}
 	ops, err := effectops.NewOperations(&effectops.OperationDeps{
 		Journal:     journal,
 		Executor:    executor,
@@ -499,11 +504,21 @@ func TestEffectsReconcileLifecycle(t *testing.T) {
 	}
 
 	unsupported := startIntent("builtin-tools", "code_execute", "k-unsup")
+	inconclusive := startIntent("custom", "inconclusive", "k-inconc")
 	clock.Advance(61 * time.Second)
 
 	res, err := rig.Registry.Invoke(t.Context(), "effects.reconcile", reconcileCall(live.ID, "cli:rec-ok"))
 	if err != nil || !strings.Contains(string(res.Data), `"state":"succeeded"`) || !strings.Contains(string(res.Data), `"resolved":true`) {
 		t.Fatalf("reconcile expired supported = %s, %v", res.Data, err)
+	}
+
+	inconcRes, err := rig.Registry.Invoke(t.Context(), "effects.reconcile", reconcileCall(inconclusive.ID, "cli:rec-inconc"))
+	if err != nil || !strings.Contains(string(inconcRes.Data), `"state":"unknown"`) || !strings.Contains(string(inconcRes.Data), `"resolved":false`) {
+		t.Fatalf("reconcile inconclusive = %s, %v; want state=unknown resolved=false", inconcRes.Data, err)
+	}
+	gotInconc, err := journal.Get(t.Context(), inconclusive.ID)
+	if err != nil || gotInconc.State != effect.StateUnknown {
+		t.Fatalf("inconclusive intent after reconcile = %+v, %v; want unknown", gotInconc, err)
 	}
 
 	if _, err := rig.Registry.Invoke(t.Context(), "effects.reconcile", reconcileCall(unsupported.ID, "cli:rec-unsup")); !fault.HasCode(err, effect.ErrorCodeReconciliationUnsupported) {
