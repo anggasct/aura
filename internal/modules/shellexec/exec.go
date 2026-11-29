@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -36,6 +38,9 @@ type result struct {
 	Stdout     string `json:"stdout"`
 	Stderr     string `json:"stderr"`
 	ExitCode   int    `json:"exit_code"`
+	Signal     int    `json:"signal,omitempty"`
+	SignalName string `json:"signal_name,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 	Duration   int64  `json:"duration_ms"`
 	Terminated bool   `json:"terminated"`
 	Truncated  bool   `json:"truncated"`
@@ -132,14 +137,20 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	if err != nil {
 		return toolbroker.ToolResult{}, err
 	}
-	output, err := json.Marshal(result{
+	res := result{
 		Stdout:     capOutput(sandboxResult.Stdout, options.MaxStdoutBytes),
 		Stderr:     capOutput(sandboxResult.Stderr, options.MaxStderrBytes),
 		ExitCode:   sandboxResult.ExitCode,
 		Duration:   time.Since(started).Milliseconds(),
 		Terminated: sandboxResult.Terminated,
 		Truncated:  sandboxResult.Truncated,
-	})
+	}
+	if sandboxResult.Signal > 0 {
+		res.Signal = sandboxResult.Signal
+		res.SignalName = signalName(sandboxResult.Signal)
+		res.Reason = signalReason(sandboxResult.Signal, res.SignalName, sandboxResult.Terminated)
+	}
+	output, err := json.Marshal(res)
 	if err != nil {
 		return toolbroker.ToolResult{}, fmt.Errorf("exec: encode result: %w", err)
 	}
@@ -162,6 +173,59 @@ func capOutput(value string, limit int64) string {
 		return value
 	}
 	return value[:int(limit)]
+}
+
+func signalName(sig int) string {
+	switch syscall.Signal(sig) {
+	case syscall.SIGABRT:
+		return "SIGABRT"
+	case syscall.SIGALRM:
+		return "SIGALRM"
+	case syscall.SIGBUS:
+		return "SIGBUS"
+	case syscall.SIGFPE:
+		return "SIGFPE"
+	case syscall.SIGILL:
+		return "SIGILL"
+	case syscall.SIGINT:
+		return "SIGINT"
+	case syscall.SIGKILL:
+		return "SIGKILL"
+	case syscall.SIGPIPE:
+		return "SIGPIPE"
+	case syscall.SIGQUIT:
+		return "SIGQUIT"
+	case syscall.SIGSEGV:
+		return "SIGSEGV"
+	case syscall.SIGSYS:
+		return "SIGSYS"
+	case syscall.SIGTERM:
+		return "SIGTERM"
+	case syscall.SIGXCPU:
+		return "SIGXCPU"
+	case syscall.SIGXFSZ:
+		return "SIGXFSZ"
+	default:
+		return "SIG" + strconv.Itoa(sig)
+	}
+}
+
+func signalReason(sig int, name string, terminated bool) string {
+	switch syscall.Signal(sig) {
+	case syscall.SIGSYS:
+		return "killed by sandbox seccomp policy (disallowed syscall)"
+	case syscall.SIGKILL:
+		if terminated {
+			return "killed after exceeding execution limit"
+		}
+		return "killed by SIGKILL (memory or process limit)"
+	case syscall.SIGXCPU:
+		return "killed after exceeding CPU time limit"
+	case syscall.SIGXFSZ:
+		return "killed after exceeding file size limit"
+	default:
+		return "killed by signal " + name
+	}
 }
 
 func remoteCommand(command string) bool {
