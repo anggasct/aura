@@ -10,11 +10,14 @@ import (
 const (
 	MaxChunkRunes     = 1500
 	ChunkOverlapRunes = 150
-	MaxHeadingRunes   = 120
+	MaxHeadingRunes   = 200
 
-	chunkBreakWindow = 300
-	maxHeadingLevel  = 6
-	maxHeadingIndent = 3
+	chunkBreakWindow   = 300
+	maxHeadingLevel    = 6
+	maxHeadingIndent   = 3
+	minFenceRunes      = 3
+	headingSeparator   = " > "
+	chunkDigestVersion = "v2"
 )
 
 type Chunk struct {
@@ -24,7 +27,29 @@ type Chunk struct {
 	SHA256  string
 }
 
-func SplitChunks(text string, limit int) (chunks []Chunk, exceeded bool) {
+type codeFence struct {
+	char   byte
+	length int
+	header string
+}
+
+type bodyBlockKind int
+
+const (
+	blockProse bodyBlockKind = iota
+	blockCode
+	blockTable
+)
+
+type bodyBlock struct {
+	kind     bodyBlockKind
+	lines    []string
+	fence    codeFence
+	hasClose bool
+}
+
+func SplitChunks(label, text string, limit int) (chunks []Chunk, exceeded bool) {
+	var stack [maxHeadingLevel]string
 	heading := ""
 	var body []string
 	flush := func() bool {
@@ -32,26 +57,42 @@ func SplitChunks(text string, limit int) (chunks []Chunk, exceeded bool) {
 			if len(chunks) >= limit {
 				return false
 			}
-			chunks = append(chunks, Chunk{Ordinal: len(chunks), Heading: heading, Content: piece, SHA256: chunkDigest(heading, piece)})
+			chunks = append(chunks, Chunk{
+				Ordinal: len(chunks),
+				Heading: heading,
+				Content: piece,
+				SHA256:  chunkDigest(label, heading, piece),
+			})
 		}
 		body = body[:0]
 		return true
 	}
-	fence := ""
+	var activeFence codeFence
+	inFence := false
 	for _, line := range strings.Split(text, "\n") {
-		if marker := fenceMarker(line); marker != "" {
-			switch {
-			case fence == "":
-				fence = marker
-			case strings.HasPrefix(marker, fence):
-				fence = ""
+		if inFence {
+			if isClosingFence(line, activeFence) {
+				inFence = false
+				activeFence = codeFence{}
 			}
+			body = append(body, line)
+			continue
 		}
-		if title, ok := headingTitle(line); ok && fence == "" {
+		if fence, ok := parseOpeningFence(line); ok {
+			activeFence = fence
+			inFence = true
+			body = append(body, line)
+			continue
+		}
+		if level, title, ok := headingTitle(line); ok {
 			if !flush() {
 				return chunks, true
 			}
-			heading = title
+			for i := level - 1; i < maxHeadingLevel; i++ {
+				stack[i] = ""
+			}
+			stack[level-1] = title
+			heading = formatBreadcrumb(&stack)
 			continue
 		}
 		body = append(body, line)
@@ -62,43 +103,86 @@ func SplitChunks(text string, limit int) (chunks []Chunk, exceeded bool) {
 	return chunks, false
 }
 
-func chunkDigest(heading, content string) string {
-	sum := sha256.Sum256([]byte(heading + "\x00" + content))
+func chunkDigest(label, heading, content string) string {
+	sum := sha256.Sum256([]byte(chunkDigestVersion + "\x00" + label + "\x00" + heading + "\x00" + content))
 	return hex.EncodeToString(sum[:])
 }
 
-func fenceMarker(line string) string {
-	trimmed := strings.TrimLeft(line, " ")
-	if len(line)-len(trimmed) > maxHeadingIndent {
-		return ""
-	}
-	for _, marker := range []string{"```", "~~~"} {
-		if strings.HasPrefix(trimmed, marker) {
-			return marker
+func formatBreadcrumb(stack *[maxHeadingLevel]string) string {
+	parts := make([]string, 0, maxHeadingLevel)
+	for _, segment := range stack {
+		if segment != "" {
+			parts = append(parts, segment)
 		}
 	}
-	return ""
+	if len(parts) == 0 {
+		return ""
+	}
+	for len(parts) > 1 && utf8.RuneCountInString(strings.Join(parts, headingSeparator)) > MaxHeadingRunes {
+		parts = parts[1:]
+	}
+	joined := strings.Join(parts, headingSeparator)
+	if utf8.RuneCountInString(joined) > MaxHeadingRunes {
+		return truncateRunes(joined, MaxHeadingRunes)
+	}
+	return joined
 }
 
-func headingTitle(line string) (string, bool) {
+func parseOpeningFence(line string) (codeFence, bool) {
+	trimmed := strings.TrimLeft(line, " ")
+	if len(line)-len(trimmed) > maxHeadingIndent || len(trimmed) < minFenceRunes {
+		return codeFence{}, false
+	}
+	ch := trimmed[0]
+	if ch != '`' && ch != '~' {
+		return codeFence{}, false
+	}
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < minFenceRunes {
+		return codeFence{}, false
+	}
+	if ch == '`' && strings.ContainsRune(trimmed[n:], '`') {
+		return codeFence{}, false
+	}
+	return codeFence{char: ch, length: n, header: strings.TrimRight(line, " \t")}, true
+}
+
+func isClosingFence(line string, open codeFence) bool {
 	trimmed := strings.TrimLeft(line, " ")
 	if len(line)-len(trimmed) > maxHeadingIndent {
-		return "", false
+		return false
 	}
-	level := 0
+	n := 0
+	for n < len(trimmed) && trimmed[n] == open.char {
+		n++
+	}
+	if n < open.length {
+		return false
+	}
+	return strings.Trim(trimmed[n:], " \t") == ""
+}
+
+func headingTitle(line string) (level int, title string, ok bool) {
+	trimmed := strings.TrimLeft(line, " ")
+	if len(line)-len(trimmed) > maxHeadingIndent {
+		return 0, "", false
+	}
 	for level < len(trimmed) && trimmed[level] == '#' {
 		level++
 	}
 	if level == 0 || level > maxHeadingLevel {
-		return "", false
+		return 0, "", false
 	}
 	rest := trimmed[level:]
 	if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
-		return "", false
+		return 0, "", false
 	}
-	title := strings.TrimRight(strings.TrimSpace(rest), "#")
+	title = strings.TrimRight(strings.TrimSpace(rest), "#")
 	title = strings.Join(strings.Fields(title), " ")
-	return truncateRunes(title, MaxHeadingRunes), true
+	return level, title, true
 }
 
 func truncateRunes(text string, limit int) string {
@@ -108,7 +192,261 @@ func truncateRunes(text string, limit int) string {
 	return strings.TrimSpace(string([]rune(text)[:limit]))
 }
 
+func isTableHeader(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return trimmed != "" && strings.Contains(trimmed, "|")
+}
+
+func isTableSeparator(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || !strings.Contains(trimmed, "|") || !strings.Contains(trimmed, "-") {
+		return false
+	}
+	inner := strings.TrimSuffix(strings.TrimPrefix(trimmed, "|"), "|")
+	cells := strings.Split(inner, "|")
+	if len(cells) == 0 {
+		return false
+	}
+	for _, cell := range cells {
+		c := strings.TrimSpace(cell)
+		if c == "" {
+			return false
+		}
+		c = strings.TrimSuffix(strings.TrimPrefix(c, ":"), ":")
+		if c == "" {
+			return false
+		}
+		for i := range len(c) {
+			if c[i] != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func parseBodyBlocks(lines []string) []bodyBlock {
+	var blocks []bodyBlock
+	var prose []string
+	flushProse := func() {
+		if len(prose) == 0 {
+			return
+		}
+		blocks = append(blocks, bodyBlock{kind: blockProse, lines: prose})
+		prose = nil
+	}
+	for i := 0; i < len(lines); {
+		if fence, ok := parseOpeningFence(lines[i]); ok {
+			flushProse()
+			j := i + 1
+			hasClose := false
+			for j < len(lines) {
+				if isClosingFence(lines[j], fence) {
+					hasClose = true
+					j++
+					break
+				}
+				j++
+			}
+			blocks = append(blocks, bodyBlock{
+				kind:     blockCode,
+				lines:    lines[i:j],
+				fence:    fence,
+				hasClose: hasClose,
+			})
+			i = j
+			continue
+		}
+		if i+1 < len(lines) && isTableHeader(lines[i]) && isTableSeparator(lines[i+1]) {
+			flushProse()
+			j := i + 2
+			for j < len(lines) {
+				if strings.TrimSpace(lines[j]) == "" || !strings.Contains(lines[j], "|") {
+					break
+				}
+				if _, isFence := parseOpeningFence(lines[j]); isFence {
+					break
+				}
+				j++
+			}
+			blocks = append(blocks, bodyBlock{
+				kind:  blockTable,
+				lines: lines[i:j],
+			})
+			i = j
+			continue
+		}
+		prose = append(prose, lines[i])
+		i++
+	}
+	flushProse()
+	return blocks
+}
+
 func splitBody(body string) []string {
+	if strings.TrimSpace(body) == "" {
+		return nil
+	}
+	blocks := parseBodyBlocks(strings.Split(body, "\n"))
+	var pieces []string
+	buf := ""
+	flushBuf := func() {
+		if trimmed := strings.TrimSpace(buf); trimmed != "" {
+			pieces = append(pieces, trimmed)
+		}
+		buf = ""
+	}
+	for i := range blocks {
+		blk := &blocks[i]
+		raw := strings.Join(blk.lines, "\n")
+		if blk.kind == blockProse && strings.TrimSpace(raw) == "" {
+			if buf != "" && utf8.RuneCountInString(buf)+1+utf8.RuneCountInString(raw) <= MaxChunkRunes {
+				buf += "\n" + raw
+			}
+			continue
+		}
+		if buf != "" {
+			candidate := buf + "\n" + raw
+			if utf8.RuneCountInString(strings.TrimSpace(candidate)) <= MaxChunkRunes {
+				buf = candidate
+				continue
+			}
+			flushBuf()
+		}
+		trimmed := strings.TrimSpace(raw)
+		if utf8.RuneCountInString(trimmed) <= MaxChunkRunes {
+			if trimmed != "" {
+				buf = raw
+			}
+			continue
+		}
+		switch blk.kind {
+		case blockCode:
+			pieces = append(pieces, splitCodeBlock(blk)...)
+		case blockTable:
+			pieces = append(pieces, splitTableBlock(blk)...)
+		default:
+			pieces = append(pieces, splitProse(raw)...)
+		}
+	}
+	flushBuf()
+	return pieces
+}
+
+func splitCodeBlock(blk *bodyBlock) []string {
+	openLine := blk.fence.header
+	closeLine := strings.Repeat(string(blk.fence.char), blk.fence.length)
+	maxContent := MaxChunkRunes - utf8.RuneCountInString(openLine) - utf8.RuneCountInString(closeLine) - 2
+	if maxContent < 1 {
+		return splitProse(strings.Join(blk.lines, "\n"))
+	}
+	bodyLines := blk.lines[1:]
+	if blk.hasClose && len(bodyLines) > 0 {
+		bodyLines = bodyLines[:len(bodyLines)-1]
+	}
+	if len(bodyLines) == 0 {
+		return []string{openLine + "\n" + closeLine}
+	}
+	var pieces []string
+	var cur []string
+	curRunes := 0
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		pieces = append(pieces, openLine+"\n"+strings.Join(cur, "\n")+"\n"+closeLine)
+		cur = nil
+		curRunes = 0
+	}
+	for _, line := range bodyLines {
+		lineRunes := utf8.RuneCountInString(line)
+		if lineRunes > maxContent {
+			flush()
+			for _, segment := range splitRunesFixed(line, maxContent) {
+				pieces = append(pieces, openLine+"\n"+segment+"\n"+closeLine)
+			}
+			continue
+		}
+		needed := lineRunes
+		if len(cur) > 0 {
+			needed += curRunes + 1
+		}
+		if len(cur) > 0 && needed > maxContent {
+			flush()
+		}
+		if len(cur) > 0 {
+			curRunes += 1 + lineRunes
+		} else {
+			curRunes = lineRunes
+		}
+		cur = append(cur, line)
+	}
+	flush()
+	return pieces
+}
+
+func splitTableBlock(blk *bodyBlock) []string {
+	if len(blk.lines) < 2 {
+		return splitProse(strings.Join(blk.lines, "\n"))
+	}
+	prefix := blk.lines[0] + "\n" + blk.lines[1]
+	maxRows := MaxChunkRunes - utf8.RuneCountInString(prefix) - 1
+	if maxRows < 1 {
+		return splitProse(strings.Join(blk.lines, "\n"))
+	}
+	rows := blk.lines[2:]
+	if len(rows) == 0 {
+		return []string{prefix}
+	}
+	var pieces []string
+	var cur []string
+	curRunes := 0
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		pieces = append(pieces, prefix+"\n"+strings.Join(cur, "\n"))
+		cur = nil
+		curRunes = 0
+	}
+	for _, row := range rows {
+		rowRunes := utf8.RuneCountInString(row)
+		if rowRunes > maxRows {
+			flush()
+			for _, segment := range splitRunesFixed(row, maxRows) {
+				pieces = append(pieces, prefix+"\n"+segment)
+			}
+			continue
+		}
+		needed := rowRunes
+		if len(cur) > 0 {
+			needed += curRunes + 1
+		}
+		if len(cur) > 0 && needed > maxRows {
+			flush()
+		}
+		if len(cur) > 0 {
+			curRunes += 1 + rowRunes
+		} else {
+			curRunes = rowRunes
+		}
+		cur = append(cur, row)
+	}
+	flush()
+	return pieces
+}
+
+func splitRunesFixed(text string, maxRunes int) []string {
+	runes := []rune(text)
+	parts := make([]string, 0, (len(runes)+maxRunes-1)/maxRunes)
+	for start := 0; start < len(runes); start += maxRunes {
+		end := min(start+maxRunes, len(runes))
+		parts = append(parts, string(runes[start:end]))
+	}
+	return parts
+}
+
+func splitProse(body string) []string {
 	runes := []rune(strings.TrimSpace(body))
 	var pieces []string
 	for start := 0; start < len(runes); {

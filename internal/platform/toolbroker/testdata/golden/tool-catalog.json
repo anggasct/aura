@@ -1475,6 +1475,55 @@
       "untrusted_output": false
     },
     {
+      "key": "kb_read@v1",
+      "name": "kb_read",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/kb_read/v1",
+        "type": "object",
+        "properties": {
+          "chunk_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "before": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "after": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2
+          }
+        },
+        "required": [
+          "chunk_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": false,
+      "owner_opt_in": false,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "kb_search@v1",
       "name": "kb_search",
       "version": "v1",
@@ -2625,6 +2674,22 @@
     },
     {
       "tool_name": "handoff_to_owner",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "kb_read",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

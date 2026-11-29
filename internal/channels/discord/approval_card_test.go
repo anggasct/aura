@@ -3,10 +3,12 @@ package discord
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -131,6 +133,50 @@ func TestCardButtonsAreLocalized(t *testing.T) {
 	}
 }
 
+type deliveredCardBody struct {
+	data    []byte
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+	offset  int
+}
+
+func (b *deliveredCardBody) Read(p []byte) (int, error) {
+	b.once.Do(func() { close(b.started) })
+	<-b.release
+	if b.offset >= len(b.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, b.data[b.offset:])
+	b.offset += n
+	return n, nil
+}
+
+func (b *deliveredCardBody) Close() error { return nil }
+
+func gateCardDelivery(adapter *Adapter) (started, release chan struct{}) {
+	started = make(chan struct{})
+	release = make(chan struct{})
+	base := adapter.httpClient.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	adapter.httpClient.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		resp, err := base.RoundTrip(r)
+		if err != nil || r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/messages") {
+			return resp, err
+		}
+		data, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		resp.Body = &deliveredCardBody{data: data, started: started, release: release}
+		return resp, nil
+	})
+	return started, release
+}
+
 func TestCardIsEditedWithTheOutcome(t *testing.T) {
 	jakarta, err := time.LoadLocation("Asia/Jakarta")
 	if err != nil {
@@ -166,6 +212,10 @@ func TestCardIsEditedWithTheOutcome(t *testing.T) {
 			}
 			prompt := httpPrompt(time.Now().Add(lifetime))
 			prompt.Arguments = `{"path":"a.txt"}`
+			var started, release chan struct{}
+			if tc.action == "cancel" {
+				started, release = gateCardDelivery(adapter)
+			}
 			result := decideForOwnerAsync(ctx, adapter, prompt, httpRequester(principal.ClassTrusted))
 			card := stub.waitPostTo(t, "555", 1)[0]
 			originalContent, _ := card.body["content"].(string)
@@ -179,7 +229,13 @@ func TestCardIsEditedWithTheOutcome(t *testing.T) {
 			case "reject":
 				adapter.resolveComponentClick(t.Context(), clickPayload("ix-1", "777", "", "555", ids[2]))
 			case "cancel":
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					t.Fatal("timed out waiting for the card response to reach the client")
+				}
 				cancel()
+				close(release)
 			}
 			awaitDecide(t, result, 5*time.Second)
 

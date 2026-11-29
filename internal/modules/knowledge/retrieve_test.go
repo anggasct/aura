@@ -52,6 +52,14 @@ func (f *fakeIndex) Search(_ context.Context, scope, terms []string, depth int) 
 	return f.hits, nil
 }
 
+func (f *fakeIndex) ReadNeighbors(_ context.Context, scope []string, _ string, _, _ int) ([]Hit, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	f.scopes = append(f.scopes, scope)
+	return f.hits, nil
+}
+
 func newRetriever(t *testing.T, index *fakeIndex, screen SecretScreen) (*Retriever, *fakeSecrets) {
 	t.Helper()
 	secrets := &fakeSecrets{screen: screen}
@@ -72,7 +80,7 @@ func TestQueryTermsBoundNormalizeAndDeduplicate(t *testing.T) {
 		query string
 		want  []string
 	}{
-		"question":        {query: "What is your refund policy?", want: []string{"what", "is", "your", "refund", "policy"}},
+		"question":        {query: "What is your refund policy?", want: []string{"what", "is", "refund", "policy"}},
 		"empty":           {query: "  \n ", want: nil},
 		"punctuation":     {query: `"?!-- ()`, want: nil},
 		"case and repeat": {query: "Refund REFUND refund", want: []string{"refund"}},
@@ -92,6 +100,38 @@ func TestQueryTermsBoundNormalizeAndDeduplicate(t *testing.T) {
 	}
 	if got := QueryTerms(strings.Repeat("x ", MaxQueryRunes) + "tail"); slices.Contains(got, "tail") {
 		t.Errorf("query beyond %d runes was not cut: %q", MaxQueryRunes, got)
+	}
+}
+
+func TestQueryTermsFiltersBilingualStopwordsWithFallback(t *testing.T) {
+	idFilled := "yang dan di ke dari ini itu aku saya kita kami ya kan eh dong nih loh ada atau untuk pada juga dengan sudah belum lagi tadi bisa rollback server produksi"
+	gotID := QueryTerms(idFilled)
+	wantID := []string{"rollback", "server", "produksi"}
+	if !slices.Equal(gotID, wantID) {
+		t.Fatalf("QueryTerms(indonesian stopwords + terms) = %v, want %v", gotID, wantID)
+	}
+
+	enFilled := "the and for with that this from are was were you your " +
+		"yang dan dari untuk dengan ini itu " +
+		"canary deployment checklist"
+	gotEN := QueryTerms(enFilled)
+	wantEN := []string{"canary", "deployment", "checklist"}
+	if !slices.Equal(gotEN, wantEN) {
+		t.Fatalf("QueryTerms(bilingual stopwords before limit) = %v, want %v", gotEN, wantEN)
+	}
+
+	for name, tc := range map[string]struct {
+		query string
+		want  []string
+	}{
+		"indonesian all stopwords": {query: "yang dan dari untuk dengan", want: []string{"yang", "dan", "dari", "untuk", "dengan"}},
+		"english all stopwords":    {query: "the and for with from", want: []string{"the", "and", "for", "with", "from"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := QueryTerms(tc.query); !slices.Equal(got, tc.want) {
+				t.Fatalf("QueryTerms(%q) = %v, want fallback %v", tc.query, got, tc.want)
+			}
+		})
 	}
 }
 

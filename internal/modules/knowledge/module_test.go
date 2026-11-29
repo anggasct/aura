@@ -43,8 +43,12 @@ func TestModuleNewAndCloseAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if len(mod.Tools()) != 1 || mod.Retriever() == nil || mod.VectorLoader() != nil {
-		t.Fatalf("tools=%d retriever=%v loader=%v", len(mod.Tools()), mod.Retriever(), mod.VectorLoader() != nil)
+	registered := mod.Tools()
+	if len(registered) != 2 || mod.Retriever() == nil || mod.VectorLoader() != nil {
+		t.Fatalf("tools=%d retriever=%v loader=%v", len(registered), mod.Retriever(), mod.VectorLoader() != nil)
+	}
+	if registered[0].Definition.Name != "kb_search" || registered[1].Definition.Name != "kb_read" {
+		t.Fatalf("registered tools = [%s, %s], want [kb_search, kb_read]", registered[0].Definition.Name, registered[1].Definition.Name)
 	}
 	if len(mod.HealthChecks()) != 2 {
 		t.Fatalf("health checks = %d, want 2", len(mod.HealthChecks()))

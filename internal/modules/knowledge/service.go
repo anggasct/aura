@@ -285,7 +285,7 @@ func (s *Service) prepare(ctx context.Context, collection string, load func() (*
 	if err := screenText(loaded.uri+"\n"+text, screen); err != nil {
 		return nil, err
 	}
-	chunks, exceeded := SplitChunks(text, MaxChunksPerSource)
+	chunks, exceeded := SplitChunks(loaded.label, text, MaxChunksPerSource)
 	if exceeded {
 		return nil, Errorf(ErrorCodeCapExceeded, "source exceeds %d chunks", MaxChunksPerSource)
 	}

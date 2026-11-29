@@ -95,7 +95,7 @@ func (x *ADKExecutor) WithholdableTools() []string {
 		_, plugin := x.pluginTools[name]
 		_, external := x.externalServers[name]
 		_, channel := x.channelTools[name]
-		if plugin || external || channel || name == auratools.KBSearchToolName {
+		if plugin || external || channel || auratools.IsKnowledgeTool(name) {
 			continue
 		}
 		names = append(names, name)

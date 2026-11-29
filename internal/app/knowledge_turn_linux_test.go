@@ -175,7 +175,7 @@ func TestKBSearchToolIsRegisteredWithTheBuiltinExecutor(t *testing.T) {
 	for _, definition := range rig.builtin.Definitions() {
 		names[definition.Name] = true
 	}
-	if !names["kb_search"] {
-		t.Fatal("kb_search is not registered with the builtin executor")
+	if !names["kb_search"] || !names["kb_read"] {
+		t.Fatalf("knowledge tools missing from builtin executor: %v", names)
 	}
 }

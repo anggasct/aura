@@ -57,6 +57,19 @@ func (i *contextTestIndex) Search(ctx context.Context, scope, terms []string, _ 
 	return hits, err
 }
 
+func (i *contextTestIndex) ReadNeighbors(ctx context.Context, scope []string, _ string, _, _ int) ([]Hit, error) {
+	i.mu.Lock()
+	i.calls++
+	i.scopes = append(i.scopes, slices.Clone(scope))
+	hits, err, wait := slices.Clone(i.hits), i.err, i.wait
+	i.mu.Unlock()
+	if wait {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return hits, err
+}
+
 type contextJournalInvocation struct {
 	mu      sync.Mutex
 	journal map[string][]byte

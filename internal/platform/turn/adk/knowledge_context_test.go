@@ -16,7 +16,11 @@ import (
 
 func TestToolsForOffersKnowledgeSearchOnlyWithAStampedList(t *testing.T) {
 	executor := &ADKExecutor{
-		tools: []tool.Tool{namedToolStub{name: "read_file"}, namedToolStub{name: auratools.KBSearchToolName}},
+		tools: []tool.Tool{
+			namedToolStub{name: "read_file"},
+			namedToolStub{name: auratools.KBSearchToolName},
+			namedToolStub{name: auratools.KBReadToolName},
+		},
 	}
 	names := func(tools []tool.Tool) []string {
 		out := make([]string, 0, len(tools))
@@ -26,8 +30,14 @@ func TestToolsForOffersKnowledgeSearchOnlyWithAStampedList(t *testing.T) {
 		return out
 	}
 	listed := &auraagent.Definition{
-		Audience: "public", Tools: []string{"read_file", auratools.KBSearchToolName},
-		PrincipalTools: []string{"read_file", auratools.KBSearchToolName}, PublicTools: []string{auratools.KBSearchToolName},
+		Audience: "public", Tools: []string{"read_file", auratools.KBSearchToolName, auratools.KBReadToolName},
+		PrincipalTools: []string{"read_file", auratools.KBSearchToolName, auratools.KBReadToolName},
+		PublicTools:    []string{auratools.KBSearchToolName, auratools.KBReadToolName},
+	}
+	searchOnlyListed := &auraagent.Definition{
+		Audience: "public", Tools: []string{"read_file"},
+		PrincipalTools: []string{"read_file", auratools.KBSearchToolName},
+		PublicTools:    []string{auratools.KBSearchToolName},
 	}
 	explicitWithoutSearch := &auraagent.Definition{Tools: []string{"read_file"}, PrincipalTools: []string{"read_file"}, PublicTools: []string{}}
 	scope := []string{"support"}
@@ -37,14 +47,16 @@ func TestToolsForOffersKnowledgeSearchOnlyWithAStampedList(t *testing.T) {
 		knowledge  []string
 		want       []string
 	}{
-		"owner with knowledge, implicit tools":     {&auraagent.Definition{}, principal.ClassOwner, scope, []string{"read_file", "kb_search"}},
+		"owner with knowledge, implicit tools":     {&auraagent.Definition{}, principal.ClassOwner, scope, []string{"read_file", "kb_search", "kb_read"}},
 		"owner without knowledge":                  {&auraagent.Definition{}, principal.ClassOwner, nil, []string{"read_file"}},
-		"owner explicit list bypassed":             {explicitWithoutSearch, principal.ClassOwner, scope, []string{"read_file", "kb_search"}},
+		"owner explicit list bypassed":             {explicitWithoutSearch, principal.ClassOwner, scope, []string{"read_file", "kb_search", "kb_read"}},
 		"owner explicit list without knowledge":    {explicitWithoutSearch, principal.ClassOwner, nil, []string{"read_file"}},
-		"trusted listed":                           {listed, principal.ClassTrusted, scope, []string{"read_file", "kb_search"}},
+		"trusted listed both":                      {listed, principal.ClassTrusted, scope, []string{"read_file", "kb_search", "kb_read"}},
+		"trusted listed search only":               {searchOnlyListed, principal.ClassTrusted, scope, []string{"read_file", "kb_search"}},
 		"trusted listed but no knowledge":          {listed, principal.ClassTrusted, nil, []string{"read_file"}},
 		"trusted not listed":                       {explicitWithoutSearch, principal.ClassTrusted, scope, []string{"read_file"}},
-		"public listed":                            {listed, principal.ClassPublic, scope, []string{"kb_search"}},
+		"public listed both":                       {listed, principal.ClassPublic, scope, []string{"kb_search", "kb_read"}},
+		"public listed search only":                {searchOnlyListed, principal.ClassPublic, scope, []string{"kb_search"}},
 		"public not listed":                        {explicitWithoutSearch, principal.ClassPublic, scope, nil},
 		"unclassified without knowledge":           {listed, "", nil, []string{"read_file"}},
 		"persona without knowledge, implicit list": {&auraagent.Definition{}, principal.ClassOwner, nil, []string{"read_file"}},
@@ -56,6 +68,10 @@ func TestToolsForOffersKnowledgeSearchOnlyWithAStampedList(t *testing.T) {
 				t.Fatalf("tools = %v, want %v", got, tc.want)
 			}
 		})
+	}
+	withholdable := executor.WithholdableTools()
+	if !slices.Equal(withholdable, []string{"read_file"}) {
+		t.Fatalf("WithholdableTools() = %v, want [read_file] (knowledge tools excluded)", withholdable)
 	}
 }
 

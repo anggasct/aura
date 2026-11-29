@@ -92,3 +92,16 @@ func TestRunsAloneFollowsEffectsAndOrchestration(t *testing.T) {
 		})
 	}
 }
+
+func TestIsKnowledgeToolMatchesSearchAndReadOnly(t *testing.T) {
+	for _, name := range []string{KBSearchToolName, KBReadToolName} {
+		if !IsKnowledgeTool(name) {
+			t.Errorf("IsKnowledgeTool(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"", "read_file", "kb_write", "kb_search_extra", "web_search"} {
+		if IsKnowledgeTool(name) {
+			t.Errorf("IsKnowledgeTool(%q) = true, want false", name)
+		}
+	}
+}

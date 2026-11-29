@@ -81,8 +81,13 @@ func ListedInCeiling(ceiling []string, name string, definition *Definition) bool
 const (
 	Version          = "v1"
 	KBSearchToolName = "kb_search"
+	KBReadToolName   = "kb_read"
 	HandoffToolName  = "handoff_to_owner"
 )
+
+func IsKnowledgeTool(name string) bool {
+	return name == KBSearchToolName || name == KBReadToolName
+}
 
 type Definition struct {
 	Name                 string

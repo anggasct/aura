@@ -871,8 +871,8 @@ func (x *ADKExecutor) toolsFor(definition *auraagent.Definition, class principal
 			}
 			continue
 		}
-		if t.Name() == auratools.KBSearchToolName {
-			if exposesKnowledgeSearch(class, allowed, extra.knowledgeScope) {
+		if auratools.IsKnowledgeTool(t.Name()) {
+			if exposesKnowledgeTool(t.Name(), class, allowed, extra.knowledgeScope) {
 				filtered = append(filtered, t)
 			}
 			continue
@@ -895,11 +895,11 @@ func (x *ADKExecutor) ownerListed(name string, origin turn.Origin) bool {
 	return x.ownerOptIn[name] && origin != turn.OriginChild && origin != turn.OriginWorkflow
 }
 
-func exposesKnowledgeSearch(class principal.Class, allowed, knowledge []string) bool {
+func exposesKnowledgeTool(name string, class principal.Class, allowed, knowledge []string) bool {
 	if len(knowledge) == 0 {
 		return false
 	}
-	return class == principal.ClassOwner || slices.Contains(allowed, auratools.KBSearchToolName)
+	return class == principal.ClassOwner || slices.Contains(allowed, name)
 }
 
 func originOnChannel(origin turn.Origin, channel string) bool {

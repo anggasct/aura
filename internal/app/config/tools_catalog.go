@@ -14,7 +14,7 @@ import (
 )
 
 func BuiltinToolDefinitions() []tools.Definition {
-	definitions := make([]tools.Definition, 0, 16)
+	definitions := make([]tools.Definition, 0, 17)
 	definitions = append(definitions,
 		shellexec.ToolDefinition(),
 		codeexec.ToolDefinition(),
@@ -24,6 +24,7 @@ func BuiltinToolDefinitions() []tools.Definition {
 		fetch.ToolDefinition(),
 		search.ToolDefinition(),
 		knowledge.SearchToolDefinition(),
+		knowledge.ReadToolDefinition(),
 		handoff.ToolDefinition(),
 		email.SendToolDefinition(),
 	)

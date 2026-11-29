@@ -21,6 +21,7 @@ var validToolCatalog = []auratools.Definition{
 	{Name: "web_fetch", Version: auratools.Version, ExternalSink: true},
 	{Name: "web_search", Version: auratools.Version, ExternalSink: true},
 	{Name: auratools.KBSearchToolName, Version: auratools.Version},
+	{Name: auratools.KBReadToolName, Version: auratools.Version},
 }
 
 func TestBuildRegistersBuiltins(t *testing.T) {
@@ -593,10 +594,10 @@ func TestKnowledgeListsReachTheRegistryCopyAndTheEvalDigestButNotTheFingerprint(
 }
 
 func TestToolCeilingsTreatKBSearchAsAvailableWhenThePersonaHasKnowledge(t *testing.T) {
-	tools := append(slices.Clone(validTools), auratools.KBSearchToolName)
+	tools := append(slices.Clone(validTools), auratools.KBSearchToolName, auratools.KBReadToolName)
 	base := Persona{
 		ID: "lobby", Description: "d", Instructions: "x", Audience: AudiencePublic,
-		Tools: []string{"read_file"}, PrincipalTools: []string{"kb_search"}, PublicTools: []string{"kb_search"},
+		Tools: []string{"read_file"}, PrincipalTools: []string{"kb_search", "kb_read"}, PublicTools: []string{"kb_search", "kb_read"},
 	}
 	withKnowledge := base
 	withKnowledge.Knowledge, withKnowledge.PrincipalKnowledge, withKnowledge.PublicKnowledge = []string{"faq"}, []string{"faq"}, []string{"faq"}
@@ -604,7 +605,14 @@ func TestToolCeilingsTreatKBSearchAsAvailableWhenThePersonaHasKnowledge(t *testi
 		t.Fatalf("persona with knowledge: %v", err)
 	}
 	if _, err := Build([]Persona{base}, tools, validToolCatalog, nil, "en"); err == nil {
-		t.Fatal("kb_search outside the tools list of a persona without knowledge accepted")
+		t.Fatal("knowledge tools outside the tools list of a persona without knowledge accepted")
+	}
+	readOnlyWithoutKnowledge := Persona{
+		ID: "lobby", Description: "d", Instructions: "x", Audience: AudiencePublic,
+		Tools: []string{"read_file"}, PrincipalTools: []string{"kb_read"}, PublicTools: []string{"kb_read"},
+	}
+	if _, err := Build([]Persona{readOnlyWithoutKnowledge}, tools, validToolCatalog, nil, "en"); err == nil {
+		t.Fatal("kb_read outside the tools list of a persona without knowledge accepted")
 	}
 	implicit := base
 	implicit.Tools = nil
