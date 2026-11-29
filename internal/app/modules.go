@@ -147,6 +147,7 @@ func (b *build) buildModules(ctx context.Context) error {
 		b.buildGitHub,
 		b.buildInterpreter,
 		b.buildServerWorkflows,
+		b.buildServerChildren,
 		b.buildPersonaEval,
 	}
 	for _, step := range steps {
@@ -294,6 +295,97 @@ func (b *build) buildServerWorkflows(ctx context.Context) error {
 		return nil
 	}
 	return b.buildWorkflows(ctx, true)
+}
+
+func (b *build) buildServerChildren(_ context.Context) error {
+	if !b.onServer() || !operationGroupEnabled(b.cfg, child.GroupName) {
+		return nil
+	}
+	runtime, err := b.durableRuntime()
+	if err != nil {
+		return err
+	}
+	var personas child.PersonaKnowledge
+	if b.registry != nil {
+		personas = auraagent.RegistryPersonas{Registry: b.registry}
+	}
+	childMod, err := child.New(&child.ModuleDeps{
+		DB:           b.db,
+		Config:       b.cfg.Children,
+		Sessions:     b.sessions,
+		Events:       b.events,
+		Runtime:      runtime,
+		TaintReader:  turnstore.NewTaintReader(b.db),
+		AgentTools:   childAgentToolResolver{registry: b.registry, broker: b.broker},
+		Prices:       b.prices,
+		Currency:     b.cfg.Usage.Currency,
+		Personas:     personas,
+		ModelName:    b.primaryModel(),
+		ResolveModel: childModelResolver(b.registry, b.cfg),
+	})
+	if err != nil {
+		return err
+	}
+	b.childMod = childMod
+	return b.registerModule("child", childMod)
+}
+
+type childAgentToolResolver struct {
+	registry *auraagent.Registry
+	broker   *toolbroker.Broker
+}
+
+func (r childAgentToolResolver) EffectiveOwnerTools(agentID string) ([]string, bool) {
+	if r.registry == nil || r.broker == nil {
+		return nil, false
+	}
+	id := strings.TrimSpace(agentID)
+	if id == "" {
+		id = auraagent.DefaultID
+	}
+	def, ok := r.registry.Lookup(id)
+	if !ok || def.Audience != auraagent.AudienceOwner {
+		return nil, false
+	}
+	allowed := def.Tools
+	if ceiling, restricted := def.ToolCeiling(principal.ClassOwner); restricted {
+		allowed = ceiling
+	}
+	listed := len(allowed) > 0
+	knowledgeScope := def.KnowledgeFor(principal.ClassOwner)
+	defs := r.broker.Definitions()
+	out := make([]string, 0, len(defs))
+	for i := range defs {
+		d := &defs[i]
+		if d.Orchestration || d.Operation != "" || tools.IsOperationEntry(d.Name) {
+			continue
+		}
+		if d.Plugin != nil {
+			if def.ListsPlugin(d.Plugin.ID) && (!listed || tools.ListsPluginTool(allowed, d.Name, d.Plugin.ID)) {
+				out = append(out, d.Name)
+			}
+			continue
+		}
+		if d.Server != "" {
+			if tools.ListsTool(allowed, d.Name, d.Server) {
+				out = append(out, d.Name)
+			}
+			continue
+		}
+		if tools.IsKnowledgeTool(d.Name) {
+			if len(knowledgeScope) > 0 {
+				out = append(out, d.Name)
+			}
+			continue
+		}
+		if d.OptIn {
+			continue
+		}
+		if !listed || slices.Contains(allowed, d.Name) {
+			out = append(out, d.Name)
+		}
+	}
+	return out, true
 }
 
 func (b *build) addHealthCheck(check *health.RegisteredCheck) {

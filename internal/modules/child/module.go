@@ -7,6 +7,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	aurausage "github.com/anggasct/aura/internal/platform/usage"
 )
@@ -18,7 +19,11 @@ type ModuleDeps struct {
 	Events       EventStore
 	Turns        TurnRunner
 	Runtime      durable.Runtime
+	Launcher     Launcher
 	Signaler     Signaler
+	Bus          *SettlementBus
+	TaintReader  TaintReader
+	AgentTools   AgentToolResolver
 	Prices       *aurausage.PriceRegistry
 	Currency     string
 	Personas     PersonaKnowledge
@@ -30,8 +35,12 @@ type ModuleDeps struct {
 type Module struct {
 	store      *SQLiteStore
 	registry   *StoreRegistry
+	runner     *SessionRunner
 	handler    *Handler
 	operations *Operations
+	tools      toolbroker.ToolProvider
+	bus        *SettlementBus
+	cfg        *Config
 }
 
 func New(deps *ModuleDeps) (*Module, error) {
@@ -48,7 +57,11 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	registry, err := NewStoreRegistry(store, deps.Sessions, WithConfig(deps.Config))
+	cfg := deps.Config
+	if cfg == nil {
+		cfg = Default()
+	}
+	registry, err := NewStoreRegistry(store, deps.Sessions, WithConfig(cfg))
 	if err != nil {
 		return nil, err
 	}
@@ -81,10 +94,17 @@ func New(deps *ModuleDeps) (*Module, error) {
 			return nil, err
 		}
 	}
+	bus := deps.Bus
+	if bus == nil {
+		bus = NewSettlementBus()
+	}
 	handler, err := NewHandler(&HandlerDeps{
 		Runs:     runs,
 		Exec:     runner,
 		Signaler: signaler,
+		OnSettle: func(childID string, _ int, _ string) {
+			bus.Notify(childID)
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -105,12 +125,68 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	launcher := deps.Launcher
+	if launcher == nil && deps.Runtime != nil {
+		launcher, err = AdaptRuntime(deps.Runtime)
+		if err != nil {
+			return nil, err
+		}
+	}
+	taintReader := deps.TaintReader
+	if taintReader == nil {
+		taintReader = turnstore.NewTaintReader(deps.DB)
+	}
+	var toolProv toolbroker.ToolProvider
+	if launcher != nil && cfg.Enabled {
+		toolProv, err = NewToolProvider(&ToolProviderDeps{
+			Store:       store,
+			Registry:    registry,
+			Launcher:    launcher,
+			Config:      cfg,
+			Bus:         bus,
+			TaintReader: taintReader,
+			AgentTools:  deps.AgentTools,
+			Now:         deps.Now,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &Module{
 		store:      store,
 		registry:   registry,
+		runner:     runner,
 		handler:    handler,
 		operations: operations,
+		tools:      toolProv,
+		bus:        bus,
+		cfg:        cfg,
 	}, nil
+}
+
+func (m *Module) BindTurns(turns TurnRunner) error {
+	if m == nil || m.runner == nil {
+		return errNilArgument("module")
+	}
+	if turns == nil {
+		return errNilArgument("turns")
+	}
+	m.runner.BindTurns(turns)
+	return nil
+}
+
+func (m *Module) Tools() []toolbroker.ToolRegistration {
+	if m == nil || m.tools == nil || (m.cfg != nil && !m.cfg.Enabled) {
+		return nil
+	}
+	return m.tools.Tools()
+}
+
+func (m *Module) Bus() *SettlementBus {
+	if m == nil {
+		return nil
+	}
+	return m.bus
 }
 
 func (m *Module) Bindings() []operation.Binding {

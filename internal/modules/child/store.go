@@ -740,3 +740,20 @@ func (s *SQLiteStore) List(ctx context.Context, state string, limit int) ([]Run,
 	}
 	return runs, nil
 }
+
+func (s *SQLiteStore) MarkOutboxDelivered(ctx context.Context, childID string, generation int, now time.Time) error {
+	if s == nil || s.db == nil {
+		return errNilArgument("db")
+	}
+	if strings.TrimSpace(childID) == "" || generation < 1 {
+		return Errorf(ErrorCodeInvalidArgument, "child id and positive generation are required")
+	}
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE child_completion_outbox SET delivered_at = COALESCE(delivered_at, ?) WHERE child_id = ? AND generation = ?`,
+		sqlite.FormatTime(now.UTC()), childID, generation,
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("mark child outbox delivered: %w", err))
+	}
+	return nil
+}

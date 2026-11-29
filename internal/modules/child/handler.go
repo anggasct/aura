@@ -57,6 +57,7 @@ type Handler struct {
 	runs     HandlerRuns
 	exec     Executor
 	signaler Signaler
+	onSettle func(childID string, generation int, state string)
 }
 
 type Signaler interface {
@@ -107,6 +108,7 @@ type HandlerDeps struct {
 	Runs     HandlerRuns
 	Exec     Executor
 	Signaler Signaler
+	OnSettle func(childID string, generation int, state string)
 }
 
 func NewHandler(deps *HandlerDeps) (*Handler, error) {
@@ -123,6 +125,7 @@ func NewHandler(deps *HandlerDeps) (*Handler, error) {
 		runs:     deps.Runs,
 		exec:     deps.Exec,
 		signaler: deps.Signaler,
+		onSettle: deps.OnSettle,
 	}, nil
 }
 
@@ -298,6 +301,7 @@ func (h *Handler) handle(ctx stdcontext.Context, inv durable.Invocation, payload
 		if setErr := h.setState(ctx, start.ChildID, start.Generation, StatusDeadline, current); setErr != nil {
 			return setErr
 		}
+		h.notifySettled(start.ChildID, start.Generation, StatusDeadline)
 		return Errorf(ErrorCodeChildInvalid, "child deadline has passed")
 	}
 	if err := h.setState(ctx, start.ChildID, start.Generation, StatusRunning, current); err != nil {
@@ -369,7 +373,15 @@ func (h *Handler) handle(ctx stdcontext.Context, inv durable.Invocation, payload
 		}
 	}
 	h.signalSettlement(settleCtx, run.DurableKey, state)
+	h.notifySettled(start.ChildID, start.Generation, state)
 	return execErr
+}
+
+func (h *Handler) notifySettled(childID string, generation int, state string) {
+	if h == nil || h.onSettle == nil {
+		return
+	}
+	h.onSettle(childID, generation, state)
 }
 
 func (h *Handler) signalSettlement(ctx stdcontext.Context, durableKey, state string) {

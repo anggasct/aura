@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
+	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/workflow"
@@ -34,7 +35,7 @@ func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
 	builtins := appconfig.BuiltinToolDefinitions()
 	for i := range builtins {
 		name := builtins[i].Name
-		want := strings.HasPrefix(name, "workflow_") || name == handoff.ToolName
+		want := strings.HasPrefix(name, "workflow_") || name == handoff.ToolName || name == child.SpawnToolName || name == child.WaitToolName
 		if builtins[i].Orchestration != want {
 			t.Errorf("%s Orchestration = %t, want %t", name, builtins[i].Orchestration, want)
 		}
@@ -42,24 +43,30 @@ func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
 }
 
 func TestStaticCatalogIgnoresTheCapabilitySet(t *testing.T) {
-	if got, want := len(definitionNames()), 19; got != want {
+	if got, want := len(definitionNames()), 21; got != want {
 		t.Fatalf("definitionNames() = %d names, want %d", got, want)
 	}
-	if got, want := len(catalogDefinitions()), 19; got != want {
+	if got, want := len(catalogDefinitions()), 21; got != want {
 		t.Fatalf("catalogDefinitions() = %d entries, want %d", got, want)
 	}
 }
 
-func TestOnlyTheFourWorkflowDefinitionsAreOwnerOptIn(t *testing.T) {
-	workflowNames := []string{}
+func TestOnlyTheWorkflowAndChildDefinitionsAreOwnerOptIn(t *testing.T) {
+	ownerOptInNames := []string{}
 	for _, definition := range workflow.ToolDefinitions() {
-		workflowNames = append(workflowNames, definition.Name)
+		ownerOptInNames = append(ownerOptInNames, definition.Name)
 		if !definition.OwnerOptIn {
 			t.Errorf("%s OwnerOptIn = false, want true", definition.Name)
 		}
 	}
-	if len(workflowNames) != 4 {
-		t.Fatalf("workflow definitions = %v, want 4", workflowNames)
+	for _, definition := range child.ToolDefinitions() {
+		ownerOptInNames = append(ownerOptInNames, definition.Name)
+		if !definition.OwnerOptIn {
+			t.Errorf("%s OwnerOptIn = false, want true", definition.Name)
+		}
+	}
+	if len(ownerOptInNames) != 6 {
+		t.Fatalf("owner opt-in definitions = %v, want 6", ownerOptInNames)
 	}
 	for _, definition := range github.Definitions() {
 		if definition.OwnerOptIn {
@@ -71,7 +78,7 @@ func TestOnlyTheFourWorkflowDefinitionsAreOwnerOptIn(t *testing.T) {
 	}
 	builtins := appconfig.BuiltinToolDefinitions()
 	for i := range builtins {
-		if want := slices.Contains(workflowNames, builtins[i].Name); builtins[i].OwnerOptIn != want {
+		if want := slices.Contains(ownerOptInNames, builtins[i].Name); builtins[i].OwnerOptIn != want {
 			t.Errorf("%s OwnerOptIn = %t, want %t", builtins[i].Name, builtins[i].OwnerOptIn, want)
 		}
 	}
@@ -92,8 +99,8 @@ func TestCatalogDefinitionsCarryTheOwnerOptInFlag(t *testing.T) {
 			ownerOptIn++
 		}
 	}
-	if ownerOptIn != 4 {
-		t.Fatalf("owner opt-in catalog definitions = %d, want 4", ownerOptIn)
+	if ownerOptIn != 6 {
+		t.Fatalf("owner opt-in catalog definitions = %d, want 6", ownerOptIn)
 	}
 }
 

@@ -1,0 +1,579 @@
+package child
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
+)
+
+const (
+	spawnToolDescription = "Delegate a bounded task to an isolated subagent child session. Supports synchronous execution (background: false, default) or parallel background fan-out (background: true, collect with wait_children). Keep task concise when operating on a tainted conversation where approval applies."
+	waitToolDescription  = "Wait for one or more spawned child subagents owned by this session to settle and return their results."
+
+	childToolRuleMaxOutputBytes = 64 * 1024
+	childToolRuleTimeout        = 30 * time.Minute
+)
+
+type TaintReader interface {
+	SessionTaint(ctx context.Context, sessionID, branch, skipTurnID string) (turn.TaintMark, bool, error)
+}
+
+type AgentToolResolver interface {
+	EffectiveOwnerTools(agentID string) (toolNames []string, ok bool)
+}
+
+type ToolProviderDeps struct {
+	Store       *SQLiteStore
+	Registry    *StoreRegistry
+	Launcher    Launcher
+	Config      *Config
+	Bus         *SettlementBus
+	TaintReader TaintReader
+	AgentTools  AgentToolResolver
+	Now         func() time.Time
+}
+
+type toolProvider struct {
+	deps    *ToolProviderDeps
+	starter *Starter
+}
+
+func ToolDefinitions() []tools.Definition {
+	return []tools.Definition{
+		{
+			Name:          SpawnToolName,
+			Version:       tools.Version,
+			Schema:        json.RawMessage(spawnToolSchema),
+			Description:   spawnToolDescription,
+			OptIn:         true,
+			OwnerOptIn:    true,
+			Orchestration: true,
+			ExternalSink:  true,
+			ExactDisplay:  true,
+			Display:       []string{"agent_id", "background", "capabilities", "budget_tokens", "timeout_seconds", "task"},
+			OutputTaint:   spawnOutputTaints,
+			Validator:     validateSpawnArgs,
+		},
+		{
+			Name:          WaitToolName,
+			Version:       tools.Version,
+			Schema:        json.RawMessage(waitToolSchema),
+			Description:   waitToolDescription,
+			OptIn:         true,
+			OwnerOptIn:    true,
+			Orchestration: true,
+			OutputTaint:   waitOutputTaints,
+			Validator:     validateWaitArgs,
+		},
+	}
+}
+
+func ToolRules() []approval.Rule {
+	defs := ToolDefinitions()
+	rules := make([]approval.Rule, 0, len(defs))
+	for i := range defs {
+		rules = append(rules, approval.Rule{
+			ToolName:    defs[i].Name,
+			ToolVersion: defs[i].Version,
+			AllowedTrust: []approval.TrustLabel{
+				approval.TrustOwnerInput,
+				approval.TrustTrustedConfiguration,
+				approval.TrustDerivedUntrusted,
+			},
+			Constraints: approval.Constraints{
+				MaxOutputBytes: childToolRuleMaxOutputBytes,
+				Timeout:        childToolRuleTimeout,
+			},
+		})
+	}
+	return rules
+}
+
+func NewToolProvider(deps *ToolProviderDeps) (toolbroker.ToolProvider, error) {
+	if deps == nil {
+		return &toolProvider{}, nil
+	}
+	var starter *Starter
+	if deps.Registry != nil && deps.Launcher != nil {
+		svc, err := NewService(deps.Registry)
+		if err != nil {
+			return nil, err
+		}
+		starter, err = NewStarter(svc, deps.Launcher, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	copied := *deps
+	if copied.Config == nil {
+		copied.Config = Default()
+	}
+	if copied.Now == nil {
+		copied.Now = func() time.Time { return time.Now().UTC() }
+	}
+	return &toolProvider{deps: &copied, starter: starter}, nil
+}
+
+func (p *toolProvider) Tools() []toolbroker.ToolRegistration {
+	defs := ToolDefinitions()
+	rules := ToolRules()
+	adapters := map[string]toolbroker.Adapter{
+		SpawnToolName: p.handleSpawn,
+		WaitToolName:  p.handleWait,
+	}
+	registrations := make([]toolbroker.ToolRegistration, 0, len(defs))
+	for i := range defs {
+		registrations = append(registrations, toolbroker.ToolRegistration{
+			Definition: defs[i],
+			Adapter:    adapters[defs[i].Name],
+			Rule:       rules[i],
+		})
+	}
+	return registrations
+}
+
+type spawnOutput struct {
+	ChildID    string   `json:"child_id"`
+	SessionID  string   `json:"session_id"`
+	AgentID    string   `json:"agent_id"`
+	Generation int      `json:"generation"`
+	State      string   `json:"state"`
+	DurableKey string   `json:"durable_key,omitempty"`
+	Deadline   string   `json:"deadline,omitempty"`
+	Status     string   `json:"status,omitempty"`
+	Output     string   `json:"output,omitempty"`
+	Artifacts  []string `json:"artifacts,omitempty"`
+	TokensUsed int64    `json:"tokens_used,omitempty"`
+	CostMicros int64    `json:"cost_micros,omitempty"`
+	TimedOut   bool     `json:"timed_out,omitempty"`
+	Tainted    bool     `json:"tainted"`
+	Trust      string   `json:"trust,omitempty"`
+}
+
+type waitChildEntry struct {
+	ChildID    string `json:"child_id"`
+	SessionID  string `json:"session_id"`
+	AgentID    string `json:"agent_id"`
+	Generation int    `json:"generation"`
+	State      string `json:"state"`
+	Status     string `json:"status,omitempty"`
+	Output     string `json:"output,omitempty"`
+	TokensUsed int64  `json:"tokens_used"`
+	CostMicros int64  `json:"cost_micros"`
+	Tainted    bool   `json:"tainted"`
+}
+
+type waitOutput struct {
+	Children []waitChildEntry `json:"children"`
+	TimedOut bool             `json:"timed_out"`
+	Tainted  bool             `json:"tainted"`
+}
+
+func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+	if p == nil || p.deps == nil || p.deps.Store == nil || p.starter == nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "child tool provider is not configured")
+	}
+	if err := checkChildToolCaller(request, p.deps.Config); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	args, err := ParseSpawnArgs(request.Arguments)
+	if err != nil {
+		return toolbroker.ToolResult{}, mapChildToolError(err)
+	}
+	cfg := p.deps.Config
+	timeout := time.Duration(cfg.DefaultTimeout)
+	if args.TimeoutSeconds > 0 {
+		timeout = time.Duration(args.TimeoutSeconds) * time.Second
+	}
+	if timeout <= 0 || timeout > time.Duration(cfg.MaxTimeout) {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%s: timeout_seconds exceeds configured max_timeout", ErrorCodeInvalidArgument)
+	}
+	budgetTokens := args.BudgetTokens
+	if budgetTokens == 0 {
+		budgetTokens = defaultChildTokens
+	}
+	budgetTools := args.BudgetTools
+	if budgetTools == 0 {
+		budgetTools = defaultChildTools
+	}
+	parentAgent := strings.TrimSpace(request.AgentID)
+	targetAgent := strings.TrimSpace(args.AgentID)
+	if targetAgent == "" {
+		targetAgent = parentAgent
+	}
+	parentGrants, err := p.resolveAllowedGrants(parentAgent, targetAgent, args.Capabilities)
+	if err != nil {
+		return toolbroker.ToolResult{}, mapChildToolError(err)
+	}
+	requestedGrants := make([]Grant, 0, len(args.Capabilities))
+	for _, capName := range args.Capabilities {
+		requestedGrants = append(requestedGrants, Grant{Capability: strings.TrimSpace(capName)})
+	}
+	parentInvocation := strings.TrimSpace(request.TurnID)
+	if parentInvocation == "" {
+		parentInvocation = strings.TrimSpace(request.RequestID)
+	}
+	parentTurnID := cmp.Or(strings.TrimSpace(request.TurnID), parentInvocation)
+	ownerID := strings.TrimSpace(request.PrincipalID)
+	if ownerID == "" {
+		ownerID = principal.OwnerID
+	}
+	childID, err := newChildID()
+	if err != nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "generate child id: %v", err)
+	}
+	taintSource := strings.TrimSpace(request.TaintSource)
+	if taintSource == "" && request.TaintMark.Source != "" {
+		taintSource = string(request.TaintMark.Source)
+	}
+	if request.Tainted && taintSource == "" {
+		taintSource = string(turn.TaintSourceParentChild)
+	}
+
+	now := p.deps.Now().UTC()
+	spec := &Spec{
+		ID:                childID,
+		IdempotencyKey:    strings.TrimSpace(args.IdempotencyKey),
+		ParentSessionID:   strings.TrimSpace(request.SessionID),
+		ParentTurnID:      parentTurnID,
+		ParentInvocation:  parentInvocation,
+		OwnerID:           ownerID,
+		ChildSessionID:    "child:" + childID,
+		ParentDepth:       0,
+		ParentGrants:      parentGrants,
+		Task:              args.Task,
+		References:        args.References,
+		RequestedGrants:   requestedGrants,
+		AgentID:           targetAgent,
+		Budget:            Budget{MaxTokens: budgetTokens, MaxCost: args.BudgetCost, MaxTools: budgetTools, Timeout: timeout},
+		Background:        args.Background,
+		ParentOrigin:      string(request.Origin),
+		ParentTainted:     request.Tainted,
+		ParentTaintSource: taintSource,
+	}
+
+	spawn, created, err := p.starter.StartChild(ctx, spec, now)
+	if err != nil {
+		return toolbroker.ToolResult{}, mapChildToolError(err)
+	}
+
+	if args.Background {
+		out := spawnOutput{
+			ChildID:    spawn.ID,
+			SessionID:  spawn.SessionID,
+			AgentID:    cmp.Or(spawn.AgentID, targetAgent),
+			Generation: max(spawn.Generation, 1),
+			State:      StatusQueued,
+			DurableKey: spawn.DurableKey,
+			Deadline:   spawn.Deadline.UTC().Format(time.RFC3339),
+			Tainted:    false,
+		}
+		if !created {
+			if run, found, getErr := p.deps.Store.GetRun(ctx, spawn.ID); getErr == nil && found {
+				out.State = run.State
+				out.Generation = max(run.Generation, 1)
+				if isTerminalState(run.State) {
+					out.Tainted = p.sessionTainted(ctx, run.ChildSessionID)
+				}
+			}
+		}
+		return marshalToolOutput(out)
+	}
+
+	waitDeadline := spawn.Deadline
+	if !request.Deadline.IsZero() && (waitDeadline.IsZero() || request.Deadline.Before(waitDeadline)) {
+		waitDeadline = request.Deadline
+	}
+	runs, timedOut, err := waitForChildren(ctx, p.deps.Store, p.deps.Bus, []string{spawn.ID}, waitDeadline, p.deps.Now)
+	if err != nil {
+		return toolbroker.ToolResult{}, mapChildToolError(err)
+	}
+	run := runs[0]
+	tainted := p.sessionTainted(ctx, run.ChildSessionID)
+	out := spawnOutput{
+		ChildID:    run.ID,
+		SessionID:  run.ChildSessionID,
+		AgentID:    cmp.Or(run.AgentID, targetAgent),
+		Generation: max(run.Generation, 1),
+		State:      run.State,
+		Status:     run.ResultStatus,
+		Output:     run.ResultOutput,
+		Artifacts:  decodeArtifacts(run.ResultArtifactsJSON),
+		TokensUsed: run.TokensUsed,
+		CostMicros: run.CostMicros,
+		TimedOut:   timedOut,
+		Tainted:    tainted,
+		Trust:      run.ResultTrust,
+	}
+	return marshalToolOutput(out)
+}
+
+func (p *toolProvider) handleWait(ctx context.Context, request *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+	if p == nil || p.deps == nil || p.deps.Store == nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "child tool provider is not configured")
+	}
+	if err := checkChildToolCaller(request, p.deps.Config); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	args, err := ParseWaitArgs(request.Arguments)
+	if err != nil {
+		return toolbroker.ToolResult{}, mapChildToolError(err)
+	}
+	cfg := p.deps.Config
+	timeout := time.Duration(cfg.DefaultTimeout)
+	if args.TimeoutSeconds != nil {
+		timeout = time.Duration(*args.TimeoutSeconds) * time.Second
+	}
+	if timeout <= 0 || timeout > time.Duration(cfg.MaxTimeout) {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%s: timeout_seconds exceeds configured max_timeout", ErrorCodeInvalidArgument)
+	}
+	parentSessionID := strings.TrimSpace(request.SessionID)
+	for _, id := range args.ChildIDs {
+		run, found, err := p.deps.Store.GetRun(ctx, id)
+		if err != nil {
+			return toolbroker.ToolResult{}, mapChildToolError(err)
+		}
+		if !found || run.ParentSessionID != parentSessionID {
+			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%s: child %q is not found", ErrorCodeChildNotFound, id)
+		}
+	}
+
+	waitDeadline := p.deps.Now().UTC().Add(timeout)
+	if !request.Deadline.IsZero() && request.Deadline.Before(waitDeadline) {
+		waitDeadline = request.Deadline
+	}
+	runs, timedOut, err := waitForChildren(ctx, p.deps.Store, p.deps.Bus, args.ChildIDs, waitDeadline, p.deps.Now)
+	if err != nil {
+		return toolbroker.ToolResult{}, mapChildToolError(err)
+	}
+
+	now := p.deps.Now().UTC()
+	entries := make([]waitChildEntry, 0, len(runs))
+	anyTainted := false
+	for i := range runs {
+		run := &runs[i]
+		gen := max(run.Generation, 1)
+		if isTerminalState(run.State) {
+			_ = p.deps.Store.MarkOutboxDelivered(ctx, run.ID, gen, now)
+		}
+		tainted := p.sessionTainted(ctx, run.ChildSessionID)
+		if tainted {
+			anyTainted = true
+		}
+		entries = append(entries, waitChildEntry{
+			ChildID:    run.ID,
+			SessionID:  run.ChildSessionID,
+			AgentID:    run.AgentID,
+			Generation: gen,
+			State:      run.State,
+			Status:     run.ResultStatus,
+			Output:     run.ResultOutput,
+			TokensUsed: run.TokensUsed,
+			CostMicros: run.CostMicros,
+			Tainted:    tainted,
+		})
+	}
+	return marshalToolOutput(waitOutput{
+		Children: entries,
+		TimedOut: timedOut,
+		Tainted:  anyTainted,
+	})
+}
+
+func (p *toolProvider) resolveAllowedGrants(parentAgent, targetAgent string, requested []string) ([]Grant, error) {
+	if p.deps.AgentTools == nil {
+		if len(requested) == 0 {
+			return nil, nil
+		}
+		return nil, Errorf(ErrorCodeChildSpawnDenied, "child capability resolver is not configured")
+	}
+	parentTools, ok := p.deps.AgentTools.EffectiveOwnerTools(parentAgent)
+	if !ok {
+		return nil, Errorf(ErrorCodeChildSpawnDenied, "parent agent %q is not permitted to spawn children", parentAgent)
+	}
+	targetTools, ok := p.deps.AgentTools.EffectiveOwnerTools(targetAgent)
+	if !ok {
+		return nil, Errorf(ErrorCodeChildSpawnDenied, "target agent %q is not a registered owner persona", targetAgent)
+	}
+	targetSet := make(map[string]struct{}, len(targetTools))
+	for _, name := range targetTools {
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if lower != "" && !isForbiddenChildCapability(lower) {
+			targetSet[lower] = struct{}{}
+		}
+	}
+	allowed := make([]Grant, 0, len(parentTools))
+	seen := make(map[string]struct{}, len(parentTools))
+	for _, name := range parentTools {
+		trimmed := strings.TrimSpace(name)
+		lower := strings.ToLower(trimmed)
+		if lower == "" || isForbiddenChildCapability(lower) {
+			continue
+		}
+		if _, inTarget := targetSet[lower]; !inTarget {
+			continue
+		}
+		if _, dup := seen[lower]; dup {
+			continue
+		}
+		seen[lower] = struct{}{}
+		allowed = append(allowed, Grant{Capability: trimmed})
+	}
+	slices.SortFunc(allowed, func(a, b Grant) int {
+		return strings.Compare(a.Capability, b.Capability)
+	})
+	for _, req := range requested {
+		lower := strings.ToLower(strings.TrimSpace(req))
+		if _, ok := seen[lower]; !ok {
+			return nil, Errorf(ErrorCodeChildSpawnDenied, "requested capability %q is outside parent and target persona grants", req)
+		}
+	}
+	return allowed, nil
+}
+
+func (p *toolProvider) sessionTainted(ctx context.Context, sessionID string) bool {
+	if p == nil || p.deps == nil || p.deps.TaintReader == nil {
+		return true
+	}
+	readCtx := ctx
+	if readCtx.Err() != nil {
+		var cancel context.CancelFunc
+		readCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+	}
+	_, tainted, err := p.deps.TaintReader.SessionTaint(readCtx, sessionID, "", "")
+	if err != nil {
+		return true
+	}
+	return tainted
+}
+
+func checkChildToolCaller(request *toolbroker.ToolRequest, cfg *Config) error {
+	if request == nil {
+		return toolbroker.Errorf(toolbroker.ResultInvalidArgument, "request must not be nil")
+	}
+	if cfg != nil && !cfg.Enabled {
+		return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s: child subagents are disabled", ErrorCodeChildSpawnDenied)
+	}
+	if request.PrincipalClass != principal.ClassOwner {
+		return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s: child tools are restricted to owner sessions", ErrorCodeChildSpawnDenied)
+	}
+	if request.Origin == turn.OriginChild {
+		return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s: child depth exceeds the maximum of one", ErrorCodeChildDepthExceeded)
+	}
+	if request.Origin == turn.OriginWorkflow {
+		return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s: child tools are not available inside workflows", ErrorCodeChildSpawnDenied)
+	}
+	if strings.TrimSpace(request.SessionID) == "" {
+		return toolbroker.Errorf(toolbroker.ResultInvalidArgument, "session id must not be empty")
+	}
+	return nil
+}
+
+func mapChildToolError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case fault.HasCode(err, ErrorCodeChildDepthExceeded),
+		fault.HasCode(err, ErrorCodeChildSpawnDenied),
+		fault.HasCode(err, ErrorCodeChildForbidden):
+		return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s", SpawnArgsErrorDetail(err))
+	case fault.HasCode(err, ErrorCodeChildConflict),
+		fault.HasCode(err, ErrorCodeChildNotFound),
+		fault.HasCode(err, ErrorCodeChildInvalid),
+		fault.HasCode(err, ErrorCodeInvalidArgument):
+		return toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%s", SpawnArgsErrorDetail(err))
+	case errors.Is(err, context.Canceled):
+		return toolbroker.Errorf(toolbroker.ResultExecutionFailed, "child tool cancelled: %v", err)
+	default:
+		return toolbroker.Errorf(toolbroker.ResultExecutionFailed, "%s", SpawnArgsErrorDetail(err))
+	}
+}
+
+func marshalToolOutput(v any) (toolbroker.ToolResult, error) {
+	encoded, err := json.Marshal(v)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: encoded}, nil
+}
+
+func decodeArtifacts(raw string) []string {
+	if strings.TrimSpace(raw) == "" || raw == "[]" {
+		return nil
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+func newChildID() (string, error) {
+	var raw [12]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return "ch_" + hex.EncodeToString(raw[:]), nil
+}
+
+func spawnOutputTaints(raw json.RawMessage) bool {
+	var parsed struct {
+		Tainted *bool `json:"tainted"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Tainted == nil {
+		return true
+	}
+	return *parsed.Tainted
+}
+
+func waitOutputTaints(raw json.RawMessage) bool {
+	var parsed struct {
+		Tainted  *bool `json:"tainted"`
+		Children []struct {
+			Tainted *bool `json:"tainted"`
+		} `json:"children"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Tainted == nil || parsed.Children == nil {
+		return true
+	}
+	if *parsed.Tainted {
+		return true
+	}
+	for i := range parsed.Children {
+		if parsed.Children[i].Tainted == nil || *parsed.Children[i].Tainted {
+			return true
+		}
+	}
+	return false
+}
+
+func validateSpawnArgs(raw json.RawMessage) (json.RawMessage, error) {
+	args, err := ParseSpawnArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(args)
+}
+
+func validateWaitArgs(raw json.RawMessage) (json.RawMessage, error) {
+	args, err := ParseWaitArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(args)
+}

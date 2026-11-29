@@ -11,6 +11,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -484,6 +485,7 @@ type SessionRunnerDeps struct {
 }
 
 type SessionRunner struct {
+	mu           sync.RWMutex
 	store        Store
 	sessions     SessionStore
 	events       EventStore
@@ -493,6 +495,25 @@ type SessionRunner struct {
 	personas     PersonaKnowledge
 	modelName    string
 	resolveModel func(agentID string) (definitionID, modelName string)
+}
+
+func (r *SessionRunner) BindTurns(turns TurnRunner) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.turns = turns
+	r.mu.Unlock()
+}
+
+func (r *SessionRunner) turnRunner() TurnRunner {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	turns := r.turns
+	r.mu.RUnlock()
+	return turns
 }
 
 func NewSessionRunner(deps *SessionRunnerDeps) (*SessionRunner, error) {
@@ -532,7 +553,8 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 	if task == "" {
 		return Result{}, Errorf(ErrorCodeChildInvalid, "child task must not be empty")
 	}
-	if r.turns == nil {
+	turns := r.turnRunner()
+	if turns == nil {
 		return Result{}, Errorf(ErrorCodeChildUnavailable, "child executor is not configured")
 	}
 	if err := ctx.Err(); err != nil {
@@ -598,7 +620,7 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 			cost = math.MaxInt64
 		}
 	}
-	for ev, err := range r.turns.Execute(ctx, turnReq) {
+	for ev, err := range turns.Execute(ctx, turnReq) {
 		if err != nil {
 			at := time.Now().UTC()
 			recordEventUsage(&ev, at)
@@ -1076,7 +1098,7 @@ func (r *SessionRunner) enforceApprovalBinding(ctx context.Context, sessionID st
 	nested := &ToolRequest{
 		RequestID: "probe-spawn-" + projection.childID, TurnID: "turn-" + projection.childID,
 		SessionID: sessionID, PrincipalID: projection.ownerID,
-		ToolName: spawnToolName, ToolVersion: "v1",
+		ToolName: SpawnToolName, ToolVersion: "v1",
 		Deadline: deadline, IdempotencyKey: "probe-spawn-key-" + projection.childID,
 	}
 	if err := check(ctx, nested); err == nil {
