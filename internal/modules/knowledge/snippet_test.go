@@ -99,6 +99,41 @@ func TestExtractSnippetCentersOnMatchedTermsWithCleanBoundaries(t *testing.T) {
 		}
 	})
 
+	t.Run("long unbroken token windowed inside the token keeps whole-word edges", func(t *testing.T) {
+		t.Parallel()
+		longToken := strings.Repeat("p", 220) + "escalation"
+		if n := utf8.RuneCountInString(longToken); n < 200 || n > 290 {
+			t.Fatalf("test token runes = %d, want 200..290", n)
+		}
+		cases := map[string]string{
+			"window opens deep inside leading token":   strings.Repeat("lead words ", 25) + longToken + " " + strings.Repeat("tail words ", 60),
+			"window closes deep inside trailing token": strings.Repeat("lead words ", 25) + "escalation " + longToken + " " + strings.Repeat("tail words ", 60),
+		}
+		for name, chunk := range cases {
+			t.Run(name, func(t *testing.T) {
+				got, clipped := ExtractSnippet(chunk, "escalation", DefaultSearchSnippetRunes)
+				if !clipped {
+					t.Fatal("clipped = false, want true")
+				}
+				if !utf8.ValidString(got) {
+					t.Fatalf("snippet contains invalid UTF-8: %q", got)
+				}
+				body := strings.TrimSuffix(strings.TrimPrefix(got, "..."), "...")
+				if utf8.RuneCountInString(body) > DefaultSearchSnippetRunes {
+					t.Fatalf("body runes = %d, want <= %d", utf8.RuneCountInString(body), DefaultSearchSnippetRunes)
+				}
+				words := strings.Fields(body)
+				if !strings.Contains(" "+chunk+" ", " "+words[0]+" ") {
+					t.Errorf("leading boundary split word: firstWord=%q in %q", words[0], got)
+				}
+				lastWord := words[len(words)-1]
+				if !strings.Contains(" "+chunk+" ", " "+lastWord+" ") {
+					t.Errorf("trailing boundary split word: lastWord=%q in %q", lastWord, got)
+				}
+			})
+		}
+	})
+
 	t.Run("long chunk with matches near end keeps trailing edge without trailing ellipsis", func(t *testing.T) {
 		t.Parallel()
 		chunk := strings.Repeat("background filler sentence here. ", 42) + "Final settlement happens after forty five days."

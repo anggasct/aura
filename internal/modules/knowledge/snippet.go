@@ -193,6 +193,10 @@ func snapSnippetBoundaries(runes []rune, winStart, winEnd int, matches []snippet
 			ns, ne := lo, min(lo+width, totalRunes)
 			if windowContainsAll(matches, start, end, ns, ne) {
 				start, end = ns, ne
+			} else if tokenHoldsMatch(matches, lo, hi) {
+				// Word integrity outranks keeping every secondary hit: start at
+				// the token boundary even when a later match falls outside.
+				start, end = lo, ne
 			}
 		}
 	}
@@ -203,15 +207,26 @@ func snapSnippetBoundaries(runes []rune, winStart, winEnd int, matches []snippet
 				if lo > 0 && windowContainsAll(matches, start, end, start, lo) {
 					end = lo
 				}
-			} else if ns := max(hi-width, 0); windowContainsAll(matches, start, end, ns, hi) {
-				start, end = ns, hi
+			} else if ns := max(hi-width, 0); !isMidToken(runes, ns, totalRunes) {
+				if windowContainsAll(matches, start, end, ns, hi) {
+					start, end = ns, hi
+				}
+			} else if fs := nextWordStart(runes, ns); fs < hi &&
+				windowContainsAll(matches, start, end, fs, hi) {
+				// Pulling start back to fit hi would land inside a token; advance
+				// to the next whole word instead so the leading edge stays clean.
+				start, end = fs, hi
+			} else if lo > start && windowContainsAll(matches, start, end, start, lo) {
+				// No clean start fits the trailing token end; keep start aligned
+				// and cut before the trailing token rather than split a word.
+				end = lo
 			}
 		}
 	}
 
 	start, end = trimSnippetEdges(runes, start, end)
 
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		changed := false
 		if start > 0 && start < end && isMidToken(runes, start, totalRunes) {
 			if _, hi := wordBounds(runes, start); hi < end && windowContainsAll(matches, start, end, hi, end) {
@@ -250,7 +265,27 @@ func wordBounds(runes []rune, pos int) (lo, hi int) {
 	return lo, hi
 }
 
-func trimSnippetEdges(runes []rune, start, end int) (int, int) {
+// tokenHoldsMatch reports whether any match lies within the token [lo, hi).
+func tokenHoldsMatch(matches []snippetMatch, lo, hi int) bool {
+	for _, m := range matches {
+		if m.start >= lo && m.end <= hi {
+			return true
+		}
+	}
+	return false
+}
+
+func nextWordStart(runes []rune, pos int) int {
+	for pos < len(runes) && !unicode.IsSpace(runes[pos]) {
+		pos++
+	}
+	for pos < len(runes) && unicode.IsSpace(runes[pos]) {
+		pos++
+	}
+	return pos
+}
+
+func trimSnippetEdges(runes []rune, start, end int) (trimStart, trimEnd int) {
 	for start < end && unicode.IsSpace(runes[start]) {
 		start++
 	}
