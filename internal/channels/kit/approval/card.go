@@ -17,13 +17,16 @@ import (
 const workflowSessionPrefix = "wf-"
 
 var toolActionMessageKeys = map[string]string{
-	"exec":             auraagent.MessageApprovalActionExec,
-	"code_execute":     auraagent.MessageApprovalActionCodeExecute,
-	"write_file":       auraagent.MessageApprovalActionWriteFile,
-	"github_create_pr": auraagent.MessageApprovalActionGitHubCreate,
-	"github_merge":     auraagent.MessageApprovalActionGitHubMerge,
-	"github_comment":   auraagent.MessageApprovalActionGitHubComment,
-	"email_send":       auraagent.MessageApprovalActionEmailSend,
+	"exec":                    auraagent.MessageApprovalActionExec,
+	"code_execute":            auraagent.MessageApprovalActionCodeExecute,
+	"write_file":              auraagent.MessageApprovalActionWriteFile,
+	"github_create_pr":        auraagent.MessageApprovalActionGitHubCreate,
+	"github_merge":            auraagent.MessageApprovalActionGitHubMerge,
+	"github_comment":          auraagent.MessageApprovalActionGitHubComment,
+	"plugin_github_create_pr": auraagent.MessageApprovalActionGitHubCreate,
+	"plugin_github_merge":     auraagent.MessageApprovalActionGitHubMerge,
+	"plugin_github_comment":   auraagent.MessageApprovalActionGitHubComment,
+	"email_send":              auraagent.MessageApprovalActionEmailSend,
 }
 
 type CardOptions struct {

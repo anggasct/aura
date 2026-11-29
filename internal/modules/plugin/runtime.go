@@ -107,7 +107,13 @@ func authError(err error) error {
 	return Errorf(ErrAuthRequired, "the plugin has no usable authorization; run aura plugin login and restart")
 }
 
-func (s *Service) activate(ctx context.Context, plugins *os.Root, record *Record) (*Active, error) {
+type verifiedPlugin struct {
+	manifest *Manifest
+	current  Surface
+	granted  map[GrantKey]string
+}
+
+func (s *Service) verifyActiveRecord(ctx context.Context, plugins *os.Root, record *Record) (*verifiedPlugin, error) {
 	if record.ApprovedVersion == "" {
 		return nil, Errorf(ErrSurfacePending, "the plugin has no approved version")
 	}
@@ -144,31 +150,16 @@ func (s *Service) activate(ctx context.Context, plugins *os.Root, record *Record
 	if missing := requiredPending(manifest, granted); missing != "" {
 		return nil, Errorf(ErrSurfacePending, "%s is waiting for review", missing)
 	}
-	spec := manifest.AuthSpec(current.Auth)
-	strategy, err := s.auth.Strategy(&spec)
-	if err != nil {
-		return nil, Errorf(ErrSurfacePending, "the auth strategy cannot be built")
-	}
-	root := filepath.Join(s.dir, record.ID, record.Version)
-	active := &Active{
-		ID:      record.ID,
-		Version: record.Version,
-		Kind:    manifest.Backend.Kind,
-		Root:    root,
-		Server:  manifest.ServerConfig(root),
-		Auth:    strategy,
-	}
-	for _, host := range sortedCopy(manifest.Egress) {
-		if granted[GrantKey{SurfaceEgress, host}] == ValueFingerprint(SurfaceEgress, host) {
-			active.Egress = append(active.Egress, host)
-		}
-	}
+	return &verifiedPlugin{manifest: manifest, current: current, granted: granted}, nil
+}
+
+func approvedToolsFrom(manifest *Manifest, granted map[GrantKey]string) []ApprovedTool {
 	normalized := manifest.normalized()
-	active.AuthHosts = slices.Clone(normalized.Auth.Hosts)
+	out := make([]ApprovedTool, 0, len(normalized.Tools))
 	for i := range normalized.Tools {
 		tool := &normalized.Tools[i]
 		if granted[GrantKey{SurfaceTool, tool.Name}] == ToolFingerprint(tool) {
-			active.Tools = append(active.Tools, ApprovedTool{
+			out = append(out, ApprovedTool{
 				Name:            tool.Name,
 				Description:     tool.Description,
 				Tier:            tool.Tier,
@@ -178,6 +169,110 @@ func (s *Service) activate(ctx context.Context, plugins *os.Root, record *Record
 			})
 		}
 	}
+	return out
+}
+
+func (s *Service) ApprovedTools(ctx context.Context) (map[string][]ApprovedTool, error) {
+	if ctx == nil {
+		return nil, Errorf(ErrInvalidArgument, "a context is required")
+	}
+	records, err := s.registry.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]ApprovedTool{}
+	if !slices.ContainsFunc(records, func(record Record) bool { return record.State == StateActive }) {
+		return out, nil
+	}
+	plugins, err := s.openPlugins()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = plugins.Close() }()
+	for i := range records {
+		record := &records[i]
+		if record.State != StateActive {
+			continue
+		}
+		verified, err := s.verifyActiveRecord(ctx, plugins, record)
+		if err != nil {
+			continue
+		}
+		out[record.ID] = approvedToolsFrom(verified.manifest, verified.granted)
+	}
+	return out, nil
+}
+
+func (s *Service) ActiveSecretValues(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	records, err := s.registry.List(ctx)
+	if err != nil || !slices.ContainsFunc(records, func(record Record) bool { return record.State == StateActive }) {
+		return nil
+	}
+	plugins, err := s.openPlugins()
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = plugins.Close() }()
+	seen := map[string]struct{}{}
+	var values []string
+	for i := range records {
+		record := &records[i]
+		if record.State != StateActive {
+			continue
+		}
+		verified, err := s.verifyActiveRecord(ctx, plugins, record)
+		if err != nil {
+			continue
+		}
+		for j := range verified.manifest.Secrets {
+			sec := &verified.manifest.Secrets[j]
+			if verified.granted[GrantKey{SurfaceSecret, sec.Name}] != SecretFingerprint(sec) {
+				continue
+			}
+			val, err := s.auth.ResolveSecret(ctx, sec.Ref)
+			val = strings.TrimSpace(val)
+			if err != nil || val == "" {
+				continue
+			}
+			if _, ok := seen[val]; !ok {
+				seen[val] = struct{}{}
+				values = append(values, val)
+			}
+		}
+	}
+	return values
+}
+
+func (s *Service) activate(ctx context.Context, plugins *os.Root, record *Record) (*Active, error) {
+	verified, err := s.verifyActiveRecord(ctx, plugins, record)
+	if err != nil {
+		return nil, err
+	}
+	spec := verified.manifest.AuthSpec(verified.current.Auth)
+	strategy, err := s.auth.Strategy(&spec)
+	if err != nil {
+		return nil, Errorf(ErrSurfacePending, "the auth strategy cannot be built")
+	}
+	root := filepath.Join(s.dir, record.ID, record.Version)
+	active := &Active{
+		ID:      record.ID,
+		Version: record.Version,
+		Kind:    verified.manifest.Backend.Kind,
+		Root:    root,
+		Server:  verified.manifest.ServerConfig(root),
+		Auth:    strategy,
+	}
+	for _, host := range sortedCopy(verified.manifest.Egress) {
+		if verified.granted[GrantKey{SurfaceEgress, host}] == ValueFingerprint(SurfaceEgress, host) {
+			active.Egress = append(active.Egress, host)
+		}
+	}
+	normalized := verified.manifest.normalized()
+	active.AuthHosts = slices.Clone(normalized.Auth.Hosts)
+	active.Tools = approvedToolsFrom(verified.manifest, verified.granted)
 	return active, nil
 }
 

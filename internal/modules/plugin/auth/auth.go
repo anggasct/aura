@@ -127,6 +127,13 @@ func NewRegistry(opts *Options) (*Registry, error) {
 	}, nil
 }
 
+func (r *Registry) ResolveSecret(ctx context.Context, ref string) (string, error) {
+	if r == nil || r.secrets == nil {
+		return "", Errorf(ErrInvalid, "a secret resolver is required")
+	}
+	return r.secrets.ResolveSecret(ctx, ref)
+}
+
 func (r *Registry) Strategy(spec *Spec) (Strategy, error) {
 	if spec == nil {
 		return nil, Errorf(ErrInvalid, "an auth spec is required")
