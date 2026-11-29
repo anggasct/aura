@@ -69,10 +69,10 @@ func TestPublicPrincipalsInOneChannelNeverRecallEachOther(t *testing.T) {
 		}
 		return sessionsSeen
 	}
-	if got := recalled(channelSession(alice), alice); !got[channelSession(alice)] || got[channelSession(bob)] || got[thread] {
+	if got := recalled(channelSession(alice)+"~next", alice); !got[channelSession(alice)] || got[channelSession(bob)] || got[thread] {
 		t.Fatalf("alice recall = %v, want only her own channel session", got)
 	}
-	if got := recalled(channelSession(bob), bob); !got[channelSession(bob)] || got[channelSession(alice)] {
+	if got := recalled(channelSession(bob)+"~next", bob); !got[channelSession(bob)] || got[channelSession(alice)] {
 		t.Fatalf("bob recall = %v, want his own sessions only", got)
 	}
 	if got := recalled(thread, alice); got[thread] || got[channelSession(bob)] {

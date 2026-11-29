@@ -90,7 +90,7 @@ func TestForgetBySessionDeletesRowsAndFTS(t *testing.T) {
 func TestForgetBySessionApplyMatchesPreviewedSet(t *testing.T) {
 	service := testService()
 	for seq := int64(1); seq <= 12; seq++ {
-		seedStoredDocument(t, service, fmt.Sprintf("mem-a%02d", seq), "owner-1", "sess-a", "alpha recording", seq)
+		seedStoredDocument(t, service, fmt.Sprintf("mem-a%02d", seq), "owner-1", "sess-a", fmt.Sprintf("alpha recording %d", seq), seq)
 	}
 	preview, deleted, err := forgetWith(t.Context(), service, &forgetScope{owner: "owner-1", session: "sess-a", limit: 10, apply: true})
 	if err != nil {

@@ -3,6 +3,7 @@ package memory
 import (
 	"cmp"
 	"context"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -35,10 +36,16 @@ type RecallScopes interface {
 	RecallScope(agentID string) ([]string, bool)
 }
 
+type LiveWindowLookup interface {
+	CompactedUpTo(ctx context.Context, sessionID string) (endSequence uint64, compacted bool, err error)
+}
+
 type ProviderConfig struct {
 	Scopes         RecallScopes
 	Model          *SummaryModel
 	Summarizer     Summarizer
+	LiveWindow     LiveWindowLookup
+	Logger         *slog.Logger
 	TracerProvider trace.TracerProvider
 	Now            func() time.Time
 }
@@ -48,6 +55,8 @@ type Provider struct {
 	scopes     RecallScopes
 	model      *SummaryModel
 	summarizer Summarizer
+	liveWindow LiveWindowLookup
+	logger     *slog.Logger
 	tracer     trace.Tracer
 	now        func() time.Time
 }
@@ -67,11 +76,17 @@ func NewProvider(service *Service, config *ProviderConfig) (*Provider, error) {
 	if now == nil {
 		now = time.Now
 	}
+	logger := config.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Provider{
 		service:    service,
 		scopes:     config.Scopes,
 		model:      config.Model,
 		summarizer: config.Summarizer,
+		liveWindow: config.LiveWindow,
+		logger:     logger,
 		tracer:     tp.Tracer(SpanMemoryRecall),
 		now:        now,
 	}, nil
@@ -139,15 +154,28 @@ func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.Unt
 		observation.Outcome = string(ErrorCodeQueryInvalid)
 		return nil, observation, fault.New(ErrorCodeQueryInvalid, "recall persona is not registered")
 	}
+	var activeMaxSeq uint64
+	excludeActiveWindow := false
+	if p.liveWindow != nil {
+		excludeActiveWindow = true
+		endSeq, compacted, err := p.liveWindow.CompactedUpTo(ctx, req.SessionID)
+		if err != nil {
+			p.logger.DebugContext(ctx, "memory live window lookup failed", "component", "memory", "session_id", req.SessionID, "error", err)
+		} else if compacted {
+			activeMaxSeq = endSeq
+		}
+	}
 	now := p.now().UTC()
 	result, err := p.service.RecallWithSummary(ctx, &RecallRequest{
-		OwnerID:        req.PrincipalID,
-		PrincipalClass: req.PrincipalClass,
-		AgentIDs:       readable,
-		SessionID:      req.SessionID,
-		Query:          query,
-		Before:         now,
-		Now:            now,
+		OwnerID:                  req.PrincipalID,
+		PrincipalClass:           req.PrincipalClass,
+		AgentIDs:                 readable,
+		SessionID:                req.SessionID,
+		Query:                    query,
+		Before:                   now,
+		Now:                      now,
+		ExcludeActiveWindow:      excludeActiveWindow,
+		ActiveSessionMaxSequence: activeMaxSeq,
 	}, p.model, p.summarizer)
 	if err != nil {
 		observation.Outcome = string(ErrorCodeUnavailable)

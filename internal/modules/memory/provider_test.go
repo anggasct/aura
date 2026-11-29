@@ -88,6 +88,24 @@ func TestProviderRecallTurnAttachesEvidence(t *testing.T) {
 	}
 }
 
+func TestProviderWithoutLiveWindowRecallsTheQuerySession(t *testing.T) {
+	store := newFakeDocumentStore()
+	sink := &observationSink{}
+	service := providerService(t, store, sink)
+	seedProviderDocument(t, service, "sess-1", 1, "the quarterly capacity review is archived")
+	provider, err := NewProvider(service, &ProviderConfig{Scopes: testScopes})
+	if err != nil {
+		t.Fatalf("NewProvider(): %v", err)
+	}
+	evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-1", "capacity review"))
+	if err != nil {
+		t.Fatalf("RecallTurn(): %v", err)
+	}
+	if evidence == nil || len(evidence.Documents) != 1 || evidence.Documents[0].SessionID != "sess-1" {
+		t.Fatalf("evidence = %+v, want the session-first doc when no live window is wired", evidence)
+	}
+}
+
 func TestProviderEmptyQueryReturnsNoEvidence(t *testing.T) {
 	sink := &observationSink{}
 	service := providerService(t, newFakeDocumentStore(), sink)

@@ -87,17 +87,19 @@ type EmbeddingCoverage struct {
 }
 
 type VectorQuery struct {
-	OwnerID     string
-	AgentIDs    []string
-	SessionID   string
-	After       time.Time
-	Before      time.Time
-	Now         time.Time
-	Fingerprint string
-	Dimensions  int
-	QueryVector []float32
-	Limit       int
-	MaxScanRows int
+	OwnerID          string
+	AgentIDs         []string
+	SessionID        string
+	ExcludeSessionID string
+	MaxToSequence    int64
+	After            time.Time
+	Before           time.Time
+	Now              time.Time
+	Fingerprint      string
+	Dimensions       int
+	QueryVector      []float32
+	Limit            int
+	MaxScanRows      int
 }
 
 type VectorSearchResult struct {
@@ -168,7 +170,7 @@ func (s *Service) prepareQueryVector(
 	ownerID string,
 	class principal.Class,
 	agentIDs []string,
-	sessionID string,
+	sessionID, excludeSessionID string,
 	after, before, now time.Time,
 	query string,
 ) (vec []float32, mode string) {
@@ -183,13 +185,14 @@ func (s *Service) prepareQueryVector(
 		return nil, ModeLexical
 	}
 	has, err := s.vectors.HasEmbeddings(ctx, &VectorQuery{
-		OwnerID:     ownerID,
-		AgentIDs:    agentIDs,
-		SessionID:   sessionID,
-		After:       after,
-		Before:      before,
-		Now:         now,
-		Fingerprint: s.embedding.Fingerprint,
+		OwnerID:          ownerID,
+		AgentIDs:         agentIDs,
+		SessionID:        sessionID,
+		ExcludeSessionID: excludeSessionID,
+		After:            after,
+		Before:           before,
+		Now:              now,
+		Fingerprint:      s.embedding.Fingerprint,
 	})
 	if err != nil || !has {
 		return nil, ModeLexical
@@ -224,17 +227,19 @@ func (s *Service) searchHybrid(ctx context.Context, query *StoredQuery, queryVec
 		return nil, mode, err
 	}
 	vecResult, err := s.vectors.SearchVectors(ctx, &VectorQuery{
-		OwnerID:     query.OwnerID,
-		AgentIDs:    query.AgentIDs,
-		SessionID:   query.SessionID,
-		After:       query.After,
-		Before:      query.Before,
-		Now:         query.Now,
-		Fingerprint: s.embedding.Fingerprint,
-		Dimensions:  s.embedding.Dimensions,
-		QueryVector: queryVec,
-		Limit:       candidateLimit,
-		MaxScanRows: s.maxVectorScanRows,
+		OwnerID:          query.OwnerID,
+		AgentIDs:         query.AgentIDs,
+		SessionID:        query.SessionID,
+		ExcludeSessionID: query.ExcludeSessionID,
+		MaxToSequence:    query.MaxToSequence,
+		After:            query.After,
+		Before:           query.Before,
+		Now:              query.Now,
+		Fingerprint:      s.embedding.Fingerprint,
+		Dimensions:       s.embedding.Dimensions,
+		QueryVector:      queryVec,
+		Limit:            candidateLimit,
+		MaxScanRows:      s.maxVectorScanRows,
 	})
 	if err != nil {
 		if len(lexical) > query.Limit {

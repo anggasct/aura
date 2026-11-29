@@ -39,8 +39,11 @@ plugin-gmail:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/gmail/bin/aura-connector-gmail ./cmd/aura-connector-gmail
 	cp plugins/gmail/plugin.yaml dist/plugins/gmail/plugin.yaml
 
+# internal/app aggregates the composition-root integration suites and approaches
+# the 10m default per-package timeout on a loaded runner; keep explicit headroom
+# under the 25m CI job limit instead of failing intermittently.
 test:
-	$(GO) test -race ./...
+	$(GO) test -race -timeout 15m ./...
 
 durable-turns:
 	$(GO) test -v -race -tags durable -count=1 -run '^TestDurableTurn' ./internal/app/

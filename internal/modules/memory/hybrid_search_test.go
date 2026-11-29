@@ -296,7 +296,7 @@ func TestMemoryHybridSearchMatchesSynonymsAndFusesWithRRF(t *testing.T) {
 			t.Fatalf("memory.search payload = %+v, want hybrid match mem-syn-other", payload)
 		}
 
-		seedHybridDoc(t, store, "mem-tainted-vec", principal.OwnerID, "sess-primary", "dokumen tercemar terbang ke Tokyo", 2, now.Add(-30*time.Minute), true)
+		seedHybridDoc(t, store, "mem-tainted-vec", principal.OwnerID, "sess-other", "dokumen tercemar terbang ke Tokyo", 2, now.Add(-30*time.Minute), true)
 		if _, err := service.BackfillEmbeddingsOnce(t.Context(), 50); err != nil {
 			t.Fatalf("BackfillEmbeddingsOnce(tainted): %v", err)
 		}
