@@ -161,6 +161,11 @@ func TestCardOverridesKeepPlaceholdersAndBundleOnlyKeys(t *testing.T) {
 			value:  "{persona} proposes:",
 			detail: "{id}",
 		},
+		"proposal_too_long without id": {
+			key:    auraagent.MessageProposalTooLong,
+			value:  "Proposal is too long. Use {command}.",
+			detail: "{id}",
+		},
 		"proposal_too_long without command": {
 			key:    auraagent.MessageProposalTooLong,
 			value:  "Proposal {id} is too long.",

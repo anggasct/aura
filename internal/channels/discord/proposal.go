@@ -86,6 +86,9 @@ func (a *Adapter) OfferProposal(ctx context.Context, card approval.ProposalCard,
 }
 
 func (a *Adapter) awaitProposal(ctx context.Context, card *openedCard, proposalID string, decide approval.ProposalDecider) {
+	if a.proposalSettled != nil {
+		defer a.proposalSettled()
+	}
 	outcome, timedOut, err := a.approvals.Await(ctx, card.tokenID, card.pending)
 	if err != nil && server.IsShutdown(ctx) {
 		return
@@ -101,7 +104,7 @@ func (a *Adapter) awaitProposal(ctx context.Context, card *openedCard, proposalI
 	}
 	decision, decideErr := decide(ctx, outcome.Accepted)
 	if decideErr != nil {
-		if server.IsShutdown(ctx) && errors.Is(decideErr, context.Canceled) {
+		if server.IsShutdown(ctx) {
 			return
 		}
 		a.finishProposalCard(notify, card, approval.CardOutcomeUndecided, "")

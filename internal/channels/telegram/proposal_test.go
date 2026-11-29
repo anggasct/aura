@@ -244,6 +244,13 @@ func TestProposalCardIsEditedAfterTheDecision(t *testing.T) {
 			wantLine: "⌛ Kedaluwarsa · 2000-01-01 14:06 UTC",
 		},
 		{
+			name:     "en context deadline exceeded in owner timezone",
+			lang:     "en",
+			loc:      jakarta,
+			action:   "deadline",
+			wantLine: "⌛ Expired · 2000-01-01 21:06",
+		},
+		{
 			name:     "en cancel in owner timezone",
 			lang:     "en",
 			loc:      jakarta,
@@ -281,7 +288,15 @@ func TestProposalCardIsEditedAfterTheDecision(t *testing.T) {
 			}
 			synctest.Test(t, func(t *testing.T) {
 				time.Sleep(14*time.Hour + 5*time.Minute)
-				ctx, cancel := context.WithCancel(t.Context())
+				var (
+					ctx    context.Context
+					cancel context.CancelFunc
+				)
+				if tc.action == "deadline" {
+					ctx, cancel = context.WithTimeout(t.Context(), time.Minute)
+				} else {
+					ctx, cancel = context.WithCancel(t.Context())
+				}
 				defer cancel()
 				recorded := &proposalRecorder{decision: tc.decision, err: tc.decideErr}
 				gated := tc.action == "approve" || tc.action == "reject"
@@ -303,7 +318,7 @@ func TestProposalCardIsEditedAfterTheDecision(t *testing.T) {
 					rig.press(t, "cb-1", ownerUserID, card, card.buttons[0].data)
 				case "reject":
 					rig.press(t, "cb-1", ownerUserID, card, card.buttons[1].data)
-				case "expiry":
+				case "expiry", "deadline":
 					time.Sleep(time.Minute + time.Second)
 					synctest.Wait()
 				case "cancel":
@@ -418,6 +433,36 @@ func TestProposalCardIsEditedAfterTheDecision(t *testing.T) {
 				})
 			})
 		}
+		t.Run("mid-decide shutdown with non-cancel error does not edit or notify", func(t *testing.T) {
+			rig := newApprovalRig(t, accessOpts{definition: localizedPersona(t, "en", "Aura")})
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancelCause(t.Context())
+				defer cancel(nil)
+				recorded := &proposalRecorder{
+					err:     errors.New("sql: database is closed"),
+					started: make(chan struct{}),
+					release: make(chan struct{}),
+				}
+				var releaseOnce sync.Once
+				release := func() { releaseOnce.Do(func() { close(recorded.release) }) }
+				defer release()
+				if err := rig.adapter.OfferProposal(ctx, approval.ProposalCard{ID: "prop_1", AgentID: testPersona, Plan: plan}, recorded.decide); err != nil {
+					t.Fatalf("OfferProposal() = %v", err)
+				}
+				card := rig.mustCard(t, 1)
+				rig.press(t, "cb-1", ownerUserID, card, card.buttons[0].data)
+				<-recorded.started
+				cancel(server.ErrShutdown)
+				release()
+				synctest.Wait()
+				if got := len(rig.h.api.bodies("editMessageText")); got != 0 {
+					t.Errorf("editMessageText calls = %d, want 0 on mid-decide shutdown", got)
+				}
+				if got := noticesTo(rig, privateDest(ownerUserID)); len(got) != 0 {
+					t.Errorf("dm notices = %q, want none on mid-decide shutdown", got)
+				}
+			})
+		})
 	})
 }
 

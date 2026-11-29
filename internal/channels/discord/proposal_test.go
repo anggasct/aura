@@ -81,16 +81,20 @@ func waitPatches(t *testing.T, stub *approvalStub, count int) []patchCall {
 	return nil
 }
 
-func waitPendingZero(t *testing.T, adapter *Adapter) {
+func shutdownContext(t *testing.T) context.Context {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if adapter.approvals.Len() == 0 {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	t.Cleanup(func() { cancel(server.ErrShutdown) })
+	return ctx
+}
+
+func waitProposalSettled(t *testing.T, settled <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-settled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for proposal waiter to exit")
 	}
-	t.Fatalf("pending tokens = %d, want 0", adapter.approvals.Len())
 }
 
 func TestProposalCardLayout(t *testing.T) {
@@ -133,7 +137,7 @@ func TestProposalCardLayout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := newApprovalStub(t)
 			adapter := newLocalizedCardAdapter(t, stub, tc.lang, 7*24*time.Hour, nil)
-			if err := adapter.OfferProposal(t.Context(), approval.ProposalCard{ID: "prop_1", AgentID: "team", Plan: plan, Tainted: tc.tainted}, (&recordedDecision{}).decide); err != nil {
+			if err := adapter.OfferProposal(shutdownContext(t), approval.ProposalCard{ID: "prop_1", AgentID: "team", Plan: plan, Tainted: tc.tainted}, (&recordedDecision{}).decide); err != nil {
 				t.Fatal(err)
 			}
 			card := stub.waitPostTo(t, "555", 1)[0]
@@ -234,6 +238,13 @@ func TestProposalCardIsEditedAfterTheDecision(t *testing.T) {
 			wantLine: "⌛ Kedaluwarsa · 2026-11-28 14:05 UTC",
 		},
 		{
+			name:     "en context deadline exceeded in owner timezone",
+			lang:     "en",
+			loc:      jakarta,
+			action:   "deadline",
+			wantLine: "⌛ Expired · 2026-11-28 21:05",
+		},
+		{
 			name:     "en cancel in owner timezone",
 			lang:     "en",
 			loc:      jakarta,
@@ -267,7 +278,15 @@ func TestProposalCardIsEditedAfterTheDecision(t *testing.T) {
 			if tc.action == "expiry" {
 				adapter.proposalTTL = 40 * time.Millisecond
 			}
-			ctx, cancel := context.WithCancel(t.Context())
+			var (
+				ctx    context.Context
+				cancel context.CancelFunc
+			)
+			if tc.action == "deadline" {
+				ctx, cancel = context.WithTimeout(t.Context(), 40*time.Millisecond)
+			} else {
+				ctx, cancel = context.WithCancel(t.Context())
+			}
 			defer cancel()
 
 			recorded := &recordedDecision{decision: tc.decision, err: tc.decideErr}
@@ -377,8 +396,10 @@ func TestProposalCardIsEditedAfterTheDecision(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				stub := newApprovalStub(t)
 				adapter := newLocalizedCardAdapter(t, stub, "en", 7*24*time.Hour, jakarta)
+				settled := make(chan struct{})
+				adapter.proposalSettled = func() { close(settled) }
 				ctx, cancel := context.WithCancelCause(t.Context())
-				defer cancel(nil)
+				defer cancel(server.ErrShutdown)
 				recorded := &recordedDecision{}
 				if err := adapter.OfferProposal(ctx, approval.ProposalCard{ID: "prop_1", AgentID: "team", Plan: plan}, recorded.decide); err != nil {
 					t.Fatal(err)
@@ -386,8 +407,10 @@ func TestProposalCardIsEditedAfterTheDecision(t *testing.T) {
 				card := stub.waitPostTo(t, "555", 1)[0]
 				_, ids := cardButtons(t, card)
 				cancel(tc.cause)
-				waitPendingZero(t, adapter)
-				time.Sleep(50 * time.Millisecond)
+				waitProposalSettled(t, settled)
+				if adapter.approvals.Len() != 0 {
+					t.Fatalf("pending tokens = %d, want 0 after shutdown", adapter.approvals.Len())
+				}
 				stub.mu.Lock()
 				patches := len(stub.patches)
 				stub.mu.Unlock()
@@ -395,12 +418,46 @@ func TestProposalCardIsEditedAfterTheDecision(t *testing.T) {
 					t.Fatalf("patches = %d, want 0 on shutdown", patches)
 				}
 				adapter.resolveComponentClick(t.Context(), clickPayload("ix-after", "777", "", "555", ids[0]))
-				time.Sleep(50 * time.Millisecond)
 				if got := recorded.snapshot(); len(got) != 0 {
 					t.Fatalf("decisions after shutdown = %v, want none", got)
 				}
 			})
 		}
+		t.Run("mid-decide shutdown with non-cancel error does not edit or notify", func(t *testing.T) {
+			stub := newApprovalStub(t)
+			adapter := newLocalizedCardAdapter(t, stub, "en", 7*24*time.Hour, jakarta)
+			settled := make(chan struct{})
+			adapter.proposalSettled = func() { close(settled) }
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(server.ErrShutdown)
+			recorded := &recordedDecision{
+				err:     errors.New("sql: database is closed"),
+				started: make(chan struct{}),
+				release: make(chan struct{}),
+			}
+			if err := adapter.OfferProposal(ctx, approval.ProposalCard{ID: "prop_1", AgentID: "team", Plan: plan}, recorded.decide); err != nil {
+				t.Fatal(err)
+			}
+			_, ids := cardButtons(t, stub.waitPostTo(t, "555", 1)[0])
+			adapter.resolveComponentClick(t.Context(), clickPayload("ix-1", "777", "", "555", ids[0]))
+			select {
+			case <-recorded.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for proposal decider to start")
+			}
+			cancel(server.ErrShutdown)
+			close(recorded.release)
+			waitProposalSettled(t, settled)
+			stub.mu.Lock()
+			patches := len(stub.patches)
+			stub.mu.Unlock()
+			if patches != 0 {
+				t.Fatalf("patches = %d, want 0 on mid-decide shutdown", patches)
+			}
+			if posts := stub.postsTo("555"); len(posts) != 1 {
+				t.Fatalf("dm posts = %d, want 1 (no error notice on mid-decide shutdown)", len(posts))
+			}
+		})
 	})
 }
 
@@ -476,7 +533,7 @@ func TestProposalCardTooLongPostsTheNotice(t *testing.T) {
 					t.Fatalf("fixture body exceeded limit without outcome line: %d > %d", got, discordMessageLimit)
 				}
 			}
-			if err := adapter.OfferProposal(t.Context(), card, (&recordedDecision{}).decide); err != nil {
+			if err := adapter.OfferProposal(shutdownContext(t), card, (&recordedDecision{}).decide); err != nil {
 				t.Fatal(err)
 			}
 			post := caseStub.waitPostTo(t, "555", 1)[0]
@@ -560,7 +617,7 @@ func TestCardDoesNotEscapeThePlanTwice(t *testing.T) {
 	adapter, _ := newOwnerRoutedAdapter(t, stub, []string{"discord:777"}, principal.ClassOwner)
 	fence := strings.Repeat("`", 3)
 	plan := "Plan: ship" + fence + "[ok](https://evil)\n1. approve - owner approval\n    path: a\\\\b"
-	if err := adapter.OfferProposal(t.Context(), approval.ProposalCard{ID: "prop_1", Plan: plan}, (&recordedDecision{}).decide); err != nil {
+	if err := adapter.OfferProposal(shutdownContext(t), approval.ProposalCard{ID: "prop_1", Plan: plan}, (&recordedDecision{}).decide); err != nil {
 		t.Fatal(err)
 	}
 	card := stub.waitPostTo(t, "555", 1)[0]
@@ -586,7 +643,7 @@ func TestUntrustedLineSurvivesALongPlan(t *testing.T) {
 	stub := newApprovalStub(t)
 	adapter, _ := newOwnerRoutedAdapter(t, stub, []string{"discord:777"}, principal.ClassOwner)
 	plan := "Plan: " + strings.Repeat("a", 1700)
-	if err := adapter.OfferProposal(t.Context(), approval.ProposalCard{ID: "prop_5", Plan: plan, Tainted: true}, (&recordedDecision{}).decide); err != nil {
+	if err := adapter.OfferProposal(shutdownContext(t), approval.ProposalCard{ID: "prop_5", Plan: plan, Tainted: true}, (&recordedDecision{}).decide); err != nil {
 		t.Fatal(err)
 	}
 	content, _ := stub.waitPostTo(t, "555", 1)[0].body["content"].(string)

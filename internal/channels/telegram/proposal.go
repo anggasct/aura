@@ -97,7 +97,7 @@ func (a *Adapter) settleProposal(ctx context.Context, token string, flow *propos
 	}
 	decision, decideErr := flow.decide(ctx, outcome.Accepted)
 	if decideErr != nil {
-		if server.IsShutdown(ctx) && errors.Is(decideErr, context.Canceled) {
+		if server.IsShutdown(ctx) {
 			return
 		}
 		a.finishProposalCard(notify, token, &flow.card, approval.CardOutcomeUndecided, "")
