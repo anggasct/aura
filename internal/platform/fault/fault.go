@@ -1,8 +1,15 @@
 package fault
 
-import "errors"
+import (
+	"errors"
+	"slices"
+)
 
 type Code interface{ ~string }
+
+type codedError interface {
+	CodeString() string
+}
 
 type Error[C Code] struct {
 	Code   C
@@ -37,6 +44,52 @@ func (e *Error[C]) Unwrap() error {
 		return nil
 	}
 	return e.cause
+}
+
+func (e *Error[C]) CodeString() string {
+	if e == nil {
+		return ""
+	}
+	return string(e.Code)
+}
+
+func CodeString(err error) (string, bool) {
+	var target codedError
+	if errors.As(err, &target) && target != nil {
+		if code := target.CodeString(); code != "" {
+			return code, true
+		}
+	}
+	return "", false
+}
+
+func InnerCodeString(err error, skip ...string) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	var walk func(error) (string, bool)
+	walk = func(cur error) (string, bool) {
+		if cur == nil {
+			return "", false
+		}
+		if c, ok := any(cur).(codedError); ok {
+			if code := c.CodeString(); code != "" && !slices.Contains(skip, code) {
+				return code, true
+			}
+		}
+		if next := errors.Unwrap(cur); next != nil {
+			return walk(next)
+		}
+		if multi, ok := any(cur).(interface{ Unwrap() []error }); ok {
+			for _, sub := range multi.Unwrap() {
+				if code, ok := walk(sub); ok {
+					return code, true
+				}
+			}
+		}
+		return "", false
+	}
+	return walk(err)
 }
 
 func CodeOf[C Code](err error) (C, bool) {

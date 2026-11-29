@@ -3,6 +3,7 @@ package secret
 import (
 	"context"
 	"regexp"
+	"strings"
 )
 
 type Screen interface {
@@ -63,4 +64,14 @@ func MatchSensitive(text string, vault Screen) (string, bool) {
 		return "configured_secret", true
 	}
 	return "", false
+}
+
+func RedactSensitive(text string, vault *Vault) string {
+	if vault != nil {
+		text = strings.ReplaceAll(vault.Redact(text), "[redacted]", "[REDACTED]")
+	}
+	for i := range credentialPatterns {
+		text = credentialPatterns[i].re.ReplaceAllString(text, "[REDACTED]")
+	}
+	return text
 }

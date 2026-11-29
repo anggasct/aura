@@ -27,3 +27,17 @@ func TestMatchSensitiveDetectsCredentialPatternsAndVaultValues(t *testing.T) {
 		t.Fatalf("CredentialPatternNames len = %d, want 12", len(CredentialPatternNames()))
 	}
 }
+
+func TestRedactSensitiveRedactsVaultAndPatterns(t *testing.T) {
+	vault := New()
+	vault.Set("api_key", "vault-secret-999")
+	awsKey := "AKIA" + "ABCDEFGHIJKLMNOP"
+	in := "leak " + awsKey + " and vault-secret-999 end"
+	got := RedactSensitive(in, vault)
+	if strings.Contains(got, awsKey) || strings.Contains(got, "vault-secret-999") {
+		t.Fatalf("RedactSensitive leaked secret: %q", got)
+	}
+	if strings.Count(got, "[REDACTED]") != 2 {
+		t.Fatalf("RedactSensitive = %q, want two [REDACTED] markers", got)
+	}
+}

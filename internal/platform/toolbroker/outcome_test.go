@@ -56,3 +56,20 @@ func TestToolOutcomeRecordRoundTrips(t *testing.T) {
 		})
 	}
 }
+
+func TestRecordedFailureErrorCodeRoundTrip(t *testing.T) {
+	encoded, err := encodeOutcomeFailureWithCode(ResultExecutionFailed, "execution_failed: boom", "source_unsupported")
+	if err != nil {
+		t.Fatalf("encodeOutcomeFailureWithCode: %v", err)
+	}
+	decoded, code, err := decodeOutcomeWithCode(encoded)
+	if decoded != nil || !fault.HasCode(err, ResultExecutionFailed) || code != "source_unsupported" {
+		t.Fatalf("decodeOutcomeWithCode = (%s, %q, %v), want (nil, source_unsupported, execution_failed)", decoded, code, err)
+	}
+
+	legacy := []byte(`{"failure":{"class":"execution_failed","detail":"legacy failure"}}`)
+	decoded, code, err = decodeOutcomeWithCode(legacy)
+	if decoded != nil || !fault.HasCode(err, ResultExecutionFailed) || code != "" {
+		t.Fatalf("decodeOutcomeWithCode(legacy) = (%s, %q, %v), want (nil, \"\", execution_failed)", decoded, code, err)
+	}
+}

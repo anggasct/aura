@@ -25,6 +25,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
+	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -177,6 +178,7 @@ func operationCatalogs() []operation.Catalog {
 		codeexec.Catalog(),
 		schedule.Catalog(),
 		knowledge.Catalog(),
+		limitation.Catalog(),
 		mcp.Catalog(),
 		memory.Catalog(),
 		model.Catalog(),
@@ -199,6 +201,8 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 	switch group {
 	case child.GroupName:
 		return cfg.Children != nil && cfg.Children.Enabled
+	case limitation.GroupName:
+		return cfg.Limitations == nil || cfg.Limitations.Enabled
 	case memory.GroupName:
 		return cfg.Memory.Enabled
 	case profile.GroupName:
@@ -424,6 +428,19 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		if err != nil {
 			return nil, err
 		}
+	}
+	limitationStore, err := limitation.NewSQLiteStore(a.db, nil)
+	if err != nil {
+		return nil, err
+	}
+	limitationOperations, err := limitation.NewOperations(&limitation.OperationDeps{
+		Store:  limitationStore,
+		Config: cfg.Limitations,
+		Vault:  resolvedAllSecrets(cfg),
+		Logger: a.logger,
+	})
+	if err != nil {
+		return nil, err
 	}
 	memoryOperations := memory.UnavailableOperations()
 	if a.memory != nil {
@@ -692,6 +709,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		interpreterOperations.Bindings(),
 		operations.Bindings(),
 		knowledgeOperations.Bindings(),
+		limitationOperations.Bindings(),
 		mcpOperations.Bindings(),
 		memoryOperations.Bindings(),
 		modelOperations.Bindings(),

@@ -1438,6 +1438,301 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_limitations_list@v1",
+      "name": "aura_limitations_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List recorded limitations ranked by owner impact\n\nList limitation entries filtered by status, category, capability group, or source, ranked deterministically by impact.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/limitations.list/v1",
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "wanted",
+              "by_design",
+              "resolved",
+              "not_a_problem",
+              "do_not_pursue",
+              "all"
+            ],
+            "description": "filter by limitation status",
+            "default": "open"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "missing_capability",
+              "tool_failure",
+              "unsupported_source",
+              "policy_block",
+              "budget_limit",
+              "approval_friction",
+              "owner_correction",
+              "other"
+            ],
+            "description": "filter by limitation category"
+          },
+          "capability_group": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "filter by capability group"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "observed",
+              "self_report",
+              "owner",
+              "all"
+            ],
+            "description": "filter by limitation origin",
+            "default": "all"
+          },
+          "include_tainted": {
+            "type": "boolean",
+            "description": "include quarantined tainted self-reports",
+            "default": false
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "rank",
+              "frequency",
+              "recent",
+              "severity"
+            ],
+            "description": "ordering for listed limitations",
+            "default": "rank"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "maximum number of entries to return",
+            "default": 20
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "status",
+        "category",
+        "capability_group",
+        "source",
+        "include_tainted",
+        "sort",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "limitations.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_limitations_report@v1",
+      "name": "aura_limitations_report",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Record an agent self-reported limitation\n\nRecord a structured limitation noticed during an owner turn; rate-limited and taint-quarantined when invoked on tainted turns.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/limitations.report/v1",
+        "type": "object",
+        "properties": {
+          "capability_group": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "capability group identifier"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "missing_capability",
+              "tool_failure",
+              "unsupported_source",
+              "budget_limit",
+              "other"
+            ],
+            "description": "limitation category"
+          },
+          "topic": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "stable topic key for clustering"
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240,
+            "description": "concise summary of the limitation"
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "optional additional detail"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "description": "estimated severity",
+            "default": "medium"
+          }
+        },
+        "required": [
+          "capability_group",
+          "category",
+          "topic",
+          "summary"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "capability_group",
+        "category",
+        "topic",
+        "summary",
+        "detail",
+        "severity"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "limitations.report",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_limitations_show@v1",
+      "name": "aura_limitations_show",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show full details and recent occurrences for a limitation\n\nInspect a single limitation entry, its triage state, and recent occurrences.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/limitations.show/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "limitation entry identifier"
+          },
+          "occurrences": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20,
+            "description": "number of recent occurrences to include",
+            "default": 5
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "id",
+        "occurrences"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "limitations.show",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_limitations_summary@v1",
+      "name": "aura_limitations_summary",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Summarize limitation counts and top open items over a time window\n\nSummarize status/category counts, quarantined tainted count, top open items, and recently resolved limitations.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/limitations.summary/v1",
+        "type": "object",
+        "properties": {
+          "since": {
+            "type": "string",
+            "pattern": "^\\+?(0|((\\d+(\\.\\d*)?|\\.\\d+)(ns|us|µs|μs|ms|s|m|h))+)$",
+            "description": "lookback window duration",
+            "default": "168h"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "maximum items in top_open and recently_resolved",
+            "default": 5
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "since",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "limitations.summary",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
       "key": "aura_mcp_list@v1",
       "name": "aura_mcp_list",
       "version": "v1",
@@ -5409,6 +5704,70 @@
     },
     {
       "tool_name": "aura_kb_unembed",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_limitations_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_limitations_report",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_limitations_show",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_limitations_summary",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

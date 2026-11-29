@@ -47,6 +47,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
+	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -130,6 +131,28 @@ func composeTurnHooks(hooks []turn.TurnHook) func(ctx context.Context, req *turn
 	}
 }
 
+func composeOutcomeHooks(hooks []turn.OutcomeHook) func(ctx context.Context, req *turn.TurnRequest, outcome turn.Outcome, events []turn.Event) error {
+	active := make([]turn.OutcomeHook, 0, len(hooks))
+	for _, hook := range hooks {
+		if hook != nil {
+			active = append(active, hook)
+		}
+	}
+	if len(active) == 0 {
+		return nil
+	}
+	if len(active) == 1 {
+		return active[0].AfterTurnOutcome
+	}
+	return func(ctx context.Context, req *turn.TurnRequest, outcome turn.Outcome, events []turn.Event) error {
+		errs := make([]error, 0, len(active))
+		for _, hook := range active {
+			errs = append(errs, hook.AfterTurnOutcome(ctx, req, outcome, events))
+		}
+		return errors.Join(errs...)
+	}
+}
+
 type moduleParts struct {
 	skillRenderer runtimeengine.SkillRenderer
 	skills        command.Skills
@@ -146,6 +169,7 @@ func (b *build) buildModules(ctx context.Context) error {
 		b.buildCoding,
 		b.buildGitHub,
 		b.buildInterpreter,
+		b.buildLimitation,
 		b.buildServerWorkflows,
 		b.buildServerChildren,
 		b.buildPersonaEval,
@@ -407,6 +431,12 @@ func (b *build) registerModule(name string, mod any) error {
 	if th, ok := mod.(turn.TurnHook); ok {
 		b.turnHooks = append(b.turnHooks, th)
 	}
+	if oh, ok := mod.(turn.OutcomeHook); ok {
+		b.outcomeHooks = append(b.outcomeHooks, oh)
+	}
+	if to, ok := mod.(toolbroker.ToolObserver); ok {
+		b.toolObservers = append(b.toolObservers, to)
+	}
 	if hp, ok := mod.(health.HealthProvider); ok {
 		for _, check := range hp.HealthChecks() {
 			if check.Timeout == 0 {
@@ -434,6 +464,45 @@ func (b *build) registerModule(name string, mod any) error {
 		}
 	}
 	return nil
+}
+
+func (b *build) buildLimitation(_ context.Context) error {
+	if !operationGroupEnabled(b.cfg, limitation.GroupName) {
+		return nil
+	}
+	store, err := limitation.NewSQLiteStore(b.db, nil)
+	if err != nil {
+		return err
+	}
+	recorder, err := telemetry.NewLimitationRecorder(b.meters())
+	if err != nil {
+		return err
+	}
+	vault := resolvedAllSecrets(b.cfg)
+	mod, err := limitation.NewModule(&limitation.ModuleDeps{
+		Store:     store,
+		Config:    b.cfg.Limitations,
+		Vault:     vault,
+		Logger:    b.logger,
+		Telemetry: recorder,
+	})
+	if err != nil {
+		return err
+	}
+	ops, err := limitation.NewOperations(&limitation.OperationDeps{
+		Store:     store,
+		Config:    b.cfg.Limitations,
+		Vault:     vault,
+		Logger:    b.logger,
+		Telemetry: recorder,
+	})
+	if err != nil {
+		return err
+	}
+	if err := b.registerModule("limitation", mod); err != nil {
+		return err
+	}
+	return b.registerModule("limitation-ops", ops)
 }
 
 func (b *build) buildMemory(ctx context.Context) error {
@@ -1331,6 +1400,22 @@ func sweepRetention(ctx context.Context, cfg *appconfig.Config, db *sql.DB, arti
 	}
 	if _, err := operation.PruneReceipts(ctx, db, now.Add(-operation.ReceiptRetention)); err != nil {
 		return swept, err
+	}
+	if operationGroupEnabled(cfg, limitation.GroupName) {
+		limCfg := cfg.Limitations
+		if limCfg == nil {
+			limCfg = limitation.Default()
+		}
+		store, err := limitation.NewSQLiteStore(db, nil)
+		if err != nil {
+			return swept, err
+		}
+		if _, err := store.PruneOccurrences(ctx, now.Add(-time.Duration(limCfg.Retention))); err != nil {
+			return swept, err
+		}
+		if _, err := store.PruneApprovalWindow(ctx, now.Add(-time.Duration(limCfg.ApprovalFrictionWindow))); err != nil {
+			return swept, err
+		}
 	}
 	return swept, nil
 }

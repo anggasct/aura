@@ -13,6 +13,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - handoff: Inspect, reply to, and release handed-off sessions: list, release (owner), reply (owner)
 - interpreter: Manage pinned code interpreter runtimes: install (host), list, remove (host)
 - kb: Manage knowledge collections: list, show, check, add?, refresh?, remove^, embed^, unembed^, trust (host), untrust (owner), folder add (host), folder list (host), folder sync?, folder remove (host)
+- limitations: Inspect, report, and triage recorded Aura limitations: list, show, summary, report?, add (owner), triage (owner)
 - mcp: Review configured MCP servers and their trust state: list, trust approve^, trust revoke?
 - memory: Inspect and forget projected session memory: inspect, search, forget^, purge^
 - models: Inspect model routes and circuit breaker states: routes, circuits, circuit-reset?
@@ -29,4 +30,5 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - workflow: Validate and run declarative workflows: approve (owner), cancel, definitions, inspect, proposal approve (owner), proposal reject (owner), proposal show, proposals, propose?, runs, save-routine?, signal (owner), start, validate
 - workspace: Inspect and clear workspace taint records: untaint (host)
 # Running on its own
+- limitations: failed tools, missing capabilities, and turn errors are recorded automatically in the limitation journal (limitations group).
 - memory: past conversations are recalled into your context when they match (memory group).

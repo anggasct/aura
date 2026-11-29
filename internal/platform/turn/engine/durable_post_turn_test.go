@@ -381,3 +381,28 @@ func TestTurnIsCountedOnceAfterItsPostTurnHook(t *testing.T) {
 		}
 	})
 }
+
+func TestDurablePostTurnOutcomeHookRunsOnceWithNilPostTurnHook(t *testing.T) {
+	lives, crash := newCrashingLives(t)
+	var calls int
+	var gotOutcome turn.Outcome
+	lives.cfg = Deps{
+		PostTurnOutcomeHook: func(_ context.Context, _ *turn.TurnRequest, outcome turn.Outcome, _ []turn.Event) error {
+			calls++
+			gotOutcome = outcome
+			return nil
+		},
+	}
+	lives.adapter = &crashAtPresenceEnd{presenceCapture: lives.presence, crash: crash}
+	rig := lives.run(t)
+	if got := terminalRecordOf(t, rig.db, "turn-1"); got.kind != turn.EventKindTurnCompleted {
+		t.Fatalf("terminal of turn-1 = %+v, want turn.completed", got)
+	}
+	if calls != 1 {
+		t.Fatalf("PostTurnOutcomeHook calls = %d, want 1 across crash replay", calls)
+	}
+	if gotOutcome.TerminalKind != turn.EventKindTurnCompleted || gotOutcome.ErrorCode != "" {
+		t.Fatalf("gotOutcome = %+v, want terminal=%s error_code=\"\"", gotOutcome, turn.EventKindTurnCompleted)
+	}
+	requirePostTurnRecord(t, rig.db, "turn-1")
+}

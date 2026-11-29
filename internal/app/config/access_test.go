@@ -85,8 +85,8 @@ func TestLoad_PersonaMessagesOverrideEveryKey(t *testing.T) {
 	t.Setenv("TEST_PERSONA_SECRET", soulSecretFixture)
 	defaults := auraagent.PersonaMessageDefaults()
 	keys := slices.Sorted(maps.Keys(defaults))
-	if len(keys) != 104 {
-		t.Fatalf("message keys = %d (%v), want the 104 fixed replies", len(keys), keys)
+	if len(keys) != 105 {
+		t.Fatalf("message keys = %d (%v), want the 105 fixed replies", len(keys), keys)
 	}
 	for _, key := range keys {
 		t.Run(key, func(t *testing.T) {

@@ -1446,6 +1446,35 @@
       },
       "additionalProperties": false
     },
+    "limitations": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "agent_reports_per_hour": {
+          "type": "integer"
+        },
+        "agent_reports_per_session_hour": {
+          "type": "integer"
+        },
+        "approval_friction_threshold": {
+          "type": "integer"
+        },
+        "approval_friction_window": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "max_occurrences_per_entry": {
+          "type": "integer"
+        },
+        "retention": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        }
+      },
+      "additionalProperties": false
+    },
     "interpreter": {
       "type": "object",
       "properties": {

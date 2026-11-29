@@ -82,6 +82,7 @@ internal/modules/
   internal/modules/handoff
   internal/modules/knowledge
   internal/modules/knowledge/knowledgetest
+  internal/modules/limitation
   internal/modules/mcp
   internal/modules/memory
   internal/modules/memory/memorytest

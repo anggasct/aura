@@ -189,6 +189,12 @@ func TestFreshDatabaseMatchesTheSchemaSnapshot(t *testing.T) {
 	got := renderCanonicalSchemaSnapshot(t, db)
 
 	goldenPath := filepath.Join("..", "..", "testdata", "golden", "schema.txt")
+	if *updateGolden {
+		if err := os.WriteFile(goldenPath, []byte(got), 0o600); err != nil {
+			t.Fatalf("write %s: %v", goldenPath, err)
+		}
+		return
+	}
 	wantRaw, err := os.ReadFile(goldenPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", goldenPath, err)
@@ -491,7 +497,7 @@ func TestSchemaOwnersRegisteredAndForeignKeysValid(t *testing.T) {
 	owners := Schemas()
 	wantOwners := []string{
 		"turn", "durable", "effect", "usage", "principal", "model", "storage", "webhook", "knowledge", "memory", "profile",
-		"schedule", "broadcast", "workflow", "handoff", "skills", "plugin", "child", "persona_eval", "channel_resume", "telegram", "email", "operation", "workspace", "mcp",
+		"schedule", "broadcast", "workflow", "handoff", "skills", "plugin", "child", "persona_eval", "channel_resume", "telegram", "email", "operation", "workspace", "mcp", "limitation",
 	}
 	gotOwners := make([]string, 0, len(owners))
 	for _, owner := range owners {
@@ -538,8 +544,8 @@ func TestSchemaOwnersRegisteredAndForeignKeysValid(t *testing.T) {
 			}
 		}
 	}
-	if len(tableOwners) != 62 {
-		t.Fatalf("owned tables = %d, want 62", len(tableOwners))
+	if len(tableOwners) != 66 {
+		t.Fatalf("owned tables = %d, want 66", len(tableOwners))
 	}
 	finalTables := listSchemaObjectsByType(t, db, "table")
 	for _, tbl := range finalTables {

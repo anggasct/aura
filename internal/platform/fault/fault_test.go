@@ -102,3 +102,19 @@ func TestWrapKeepsTheCauseForIsAndAs(t *testing.T) {
 		t.Fatal("New has no cause")
 	}
 }
+
+func TestCodeStringAndInnerCodeString(t *testing.T) {
+	nested := fault.Wrap(a1, "outer", fault.Wrap(a2, "inner", errors.New("root")))
+	if c, ok := fault.CodeString(nested); !ok || c != string(a1) {
+		t.Fatalf("CodeString = (%q, %t), want (%q, true)", c, ok, a1)
+	}
+	if c, ok := fault.InnerCodeString(nested, string(a1)); !ok || c != string(a2) {
+		t.Fatalf("InnerCodeString = (%q, %t), want (%q, true)", c, ok, a2)
+	}
+	if c, ok := fault.InnerCodeString(nested, string(a1), string(a2)); ok || c != "" {
+		t.Fatalf("InnerCodeString skipped all = (%q, %t), want (\"\", false)", c, ok)
+	}
+	if c, ok := fault.CodeString(nil); ok || c != "" {
+		t.Fatalf("CodeString(nil) = (%q, %t), want (\"\", false)", c, ok)
+	}
+}

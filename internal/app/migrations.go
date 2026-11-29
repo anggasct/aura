@@ -11,6 +11,7 @@ import (
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
+	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -58,6 +59,7 @@ func Schemas() []sqlite.SchemaOwner {
 		operation.Schema(),
 		workspace.Schema(),
 		mcp.Schema(),
+		limitation.Schema(),
 	}
 }
 

@@ -768,9 +768,11 @@ type build struct {
 	routeModel       func(route string) (string, error)
 	ledger           *usage.Ledger
 
-	execOpts  []runtimeadk.ExecutorOption
-	turnHooks []turn.TurnHook
-	modules   moduleParts
+	execOpts      []runtimeadk.ExecutorOption
+	turnHooks     []turn.TurnHook
+	outcomeHooks  []turn.OutcomeHook
+	toolObservers []toolbroker.ToolObserver
+	modules       moduleParts
 
 	executor *runtimeadk.ADKExecutor
 
@@ -1469,7 +1471,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		onGrantUsed = built.accessRecorder.StandingGrantUsed
 	}
 	return toolWiring{
-		observer:                 toolObserver(toolRecorder),
+		observer:                 b.fanoutToolObserver(toolObserver(toolRecorder)),
 		decider:                  approval.Decider(approvalTargets),
 		access:                   auraagent.NewAccessPolicy(b.registry, principal.NewStandingGrantStore(db), onGrantUsed),
 		reachable:                approval.Reachable(approvalTargets),
@@ -1621,6 +1623,7 @@ func (b *build) buildTurnRuntime() error {
 	}
 	b.executor = executor
 	hooks := slices.Clone(b.turnHooks)
+	outcomeHooks := slices.Clone(b.outcomeHooks)
 	var durableConfig *runtimeengine.DurableConfig
 	var countTurn func(context.Context, *turn.TurnRequest)
 	var channels []runtimechannelhost.ChannelPort
@@ -1636,21 +1639,22 @@ func (b *build) buildTurnRuntime() error {
 		channels = b.server.channels
 	}
 	engine, err := runtimeengine.New(&runtimeengine.Deps{
-		Events:             b.events,
-		Dedupe:             turnstore.NewDedupeStore(b.db),
-		Executor:           executor,
-		TaintReader:        turnstore.NewTaintReader(b.db),
-		Logger:             b.logger,
-		Config:             b.cfg.Runtime,
-		DefaultAgentID:     auraagent.DefaultID,
-		Personas:           auraagent.RegistryPersonas{Registry: b.registry},
-		RepliesToRequester: b.repliesToRequester,
-		Skills:             b.modules.skillRenderer,
-		Durable:            durableConfig,
-		PostTurnHook:       composeTurnHooks(hooks),
-		CountTurn:          countTurn,
-		LiveEvents:         b.liveEvents,
-		Channels:           channels,
+		Events:              b.events,
+		Dedupe:              turnstore.NewDedupeStore(b.db),
+		Executor:            executor,
+		TaintReader:         turnstore.NewTaintReader(b.db),
+		Logger:              b.logger,
+		Config:              b.cfg.Runtime,
+		DefaultAgentID:      auraagent.DefaultID,
+		Personas:            auraagent.RegistryPersonas{Registry: b.registry},
+		RepliesToRequester:  b.repliesToRequester,
+		Skills:              b.modules.skillRenderer,
+		Durable:             durableConfig,
+		PostTurnHook:        composeTurnHooks(hooks),
+		PostTurnOutcomeHook: composeOutcomeHooks(outcomeHooks),
+		CountTurn:           countTurn,
+		LiveEvents:          b.liveEvents,
+		Channels:            channels,
 	})
 	if err != nil {
 		return err
@@ -2322,10 +2326,29 @@ func (b *build) chatToolWiring(ctx context.Context) (toolWiring, error) {
 		chat.approvals = terminal.NewApprovalBridge()
 	}
 	return toolWiring{
+		observer:      b.fanoutToolObserver(nil),
 		decider:       terminal.ApprovalDecider(chat.approvals),
 		reachable:     terminal.ApprovalReachable(chat.approvals),
 		fullViewLimit: terminal.ApprovalFullViewLimit(chat.approvals),
 	}, nil
+}
+
+func (b *build) fanoutToolObserver(base toolbroker.Observer) toolbroker.Observer {
+	return func(ctx context.Context, obs toolbroker.Observation) {
+		if base != nil {
+			base(ctx, obs)
+		}
+		for _, observer := range b.toolObservers {
+			func(o toolbroker.ToolObserver) {
+				defer func() {
+					if r := recover(); r != nil && b.logger != nil {
+						b.logger.ErrorContext(ctx, "tool observer panicked", "panic", r)
+					}
+				}()
+				o.ObserveTool(ctx, &obs)
+			}(observer)
+		}
+	}
 }
 
 func (b *build) buildChatSurface() error {

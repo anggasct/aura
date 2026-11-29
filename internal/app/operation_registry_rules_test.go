@@ -20,6 +20,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/knowledge/knowledgetest"
+	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/memory/memorytest"
@@ -130,6 +131,7 @@ type registryRig struct {
 	mcpServers         []mcp.ServerConfig
 	workflowProposalID string
 	workflowRunID      string
+	limitationID       string
 }
 
 const rulesPluginManifest = `api_version: aura.plugin/v1
@@ -158,7 +160,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), profile.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), profile.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -554,6 +556,32 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		t.Fatalf("principalops.NewOperations: %v", err)
 	}
 
+	limitationStore, err := limitation.NewSQLiteStore(db, clock.Now)
+	if err != nil {
+		t.Fatalf("limitation.NewSQLiteStore: %v", err)
+	}
+	seededLim, err := limitationStore.Record(t.Context(), &limitation.RecordInput{
+		Category:        limitation.CategoryMissingCapability,
+		CapabilityGroup: "general",
+		SignalKind:      limitation.SignalOwnerManual,
+		SubjectKey:      "seeded-limitation",
+		Origin:          limitation.OriginOwner,
+		Status:          limitation.StatusOpen,
+		Severity:        limitation.SeverityMedium,
+		Summary:         "Seeded limitation for rules test",
+		PrincipalClass:  principal.ClassOwner,
+	})
+	if err != nil {
+		t.Fatalf("seed limitation: %v", err)
+	}
+	limitationOperations, err := limitation.NewOperations(&limitation.OperationDeps{
+		Store:  limitationStore,
+		Config: limitation.Default(),
+		Now:    clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("limitation.NewOperations: %v", err)
+	}
 	access := &ceilingAccess{}
 	handlers := &handlerCounts{}
 	rig := operationtest.NewRig(t, &operationtest.Options{
@@ -576,6 +604,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				interpreterOperations.Bindings(),
 				operations.Bindings(),
 				knowledgeOperations.Bindings(),
+				limitationOperations.Bindings(),
 				mcpOperations.Bindings(),
 				memoryOperations.Bindings(),
 				modelOperations.Bindings(),
@@ -658,7 +687,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		AnswerCards: answer,
 
 		WithDiscovery: true,
-		Behaviors:     new(memory.Module).Behaviors(),
+		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors()),
 	})
 	registrations := rig.Registry.Tools()
 	for i := range registrations {
@@ -680,6 +709,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		mcpServers:         mcpServers,
 		workflowProposalID: seededProp.ProposalID,
 		workflowRunID:      seededRunID,
+		limitationID:       seededLim.ID,
 	}
 }
 
@@ -739,6 +769,9 @@ var registrySampleInput = map[string]string{
 	"aura_kb_remove":            `{"collection":"support","source":"https://docs.example.test/refunds"}`,
 	"aura_kb_show":              `{"collection":"support"}`,
 	"aura_kb_unembed":           `{"collection":"support"}`,
+	"aura_limitations_list":     `{}`,
+	"aura_limitations_report":   `{"capability_group":"general","category":"missing_capability","topic":"pdf-table","summary":"Cannot parse complex PDF tables"}`,
+	"aura_limitations_summary":  `{}`,
 	"aura_mcp_list":             `{}`,
 	"aura_mcp_trust_approve":    `{"server":"docs"}`,
 	"aura_mcp_trust_revoke":     `{"server":"docs"}`,
@@ -802,6 +835,10 @@ func marshalSampleInput(t *testing.T, value any) json.RawMessage {
 func (r *registryRig) sampleInput(t *testing.T, name string) json.RawMessage {
 	t.Helper()
 	switch name {
+	case "aura_limitations_show":
+		return marshalSampleInput(t, struct {
+			ID string `json:"id"`
+		}{ID: r.limitationID})
 	case "aura_plugin_approve":
 		return marshalSampleInput(t, struct {
 			ID     string `json:"id"`

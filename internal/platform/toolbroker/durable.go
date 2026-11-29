@@ -48,7 +48,7 @@ func (b *Broker) evaluatePolicy(ctx context.Context, slot *toolcall.Slot, reques
 	return decision, nil
 }
 
-func (b *Broker) executeDurable(ctx context.Context, slot *toolcall.Slot, call *journaledTool) (result ToolResult, err error) {
+func (b *Broker) executeDurable(ctx context.Context, slot *toolcall.Slot, call *journaledTool) (result ToolResult, errorCode string, err error) {
 	defer func() {
 		if recovered := durable.RecoveredPanic(); recovered != nil && err == nil {
 			err = b.classifyExecutionError(ctx, call.canonical, recovered)
@@ -59,17 +59,17 @@ func (b *Broker) executeDurable(ctx context.Context, slot *toolcall.Slot, call *
 		return b.runJournaledTool(ctx, call)
 	})
 	if err != nil {
-		return ToolResult{}, b.classifyExecutionError(ctx, call.canonical, err)
+		return ToolResult{}, extractObservedErrorCode(err), b.classifyExecutionError(ctx, call.canonical, err)
 	}
-	recorded, err := b.readOutcome(raw)
+	recorded, code, err := b.readOutcomeWithCode(raw)
 	if err != nil {
-		return ToolResult{}, err
+		return ToolResult{}, code, err
 	}
 	var decoded ToolResult
 	if err := json.Unmarshal(recorded, &decoded); err != nil {
-		return ToolResult{}, unreadableOutcome()
+		return ToolResult{}, "", unreadableOutcome()
 	}
-	return decoded, nil
+	return decoded, "", nil
 }
 
 func (b *Broker) validateDurable(ctx context.Context, slot *toolcall.Slot, canonical *ToolRequest) error {
