@@ -7,15 +7,21 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/operation"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	aurausage "github.com/anggasct/aura/internal/platform/usage"
 )
 
 type ModuleDeps struct {
 	DB        *sql.DB
+	Config    *Config
 	Sessions  SessionStore
+	Events    EventStore
 	Turns     TurnRunner
 	Runtime   durable.Runtime
-	Ledger    BudgetLedger
 	Signaler  Signaler
+	Prices    *aurausage.PriceRegistry
+	Currency  string
+	Personas  PersonaKnowledge
 	Now       func() time.Time
 	ModelName string
 }
@@ -24,7 +30,6 @@ type Module struct {
 	store      *SQLiteStore
 	registry   *StoreRegistry
 	handler    *Handler
-	ledger     BudgetLedger
 	operations *Operations
 }
 
@@ -42,7 +47,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	registry, err := NewStoreRegistry(store, deps.Sessions)
+	registry, err := NewStoreRegistry(store, deps.Sessions, WithConfig(deps.Config))
 	if err != nil {
 		return nil, err
 	}
@@ -50,18 +55,22 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	events := deps.Events
+	if events == nil {
+		events = turnstore.NewEventStore(deps.DB)
+	}
 	runner, err := NewSessionRunner(&SessionRunnerDeps{
 		Store:     store,
 		Sessions:  deps.Sessions,
+		Events:    events,
 		Turns:     deps.Turns,
+		Prices:    deps.Prices,
+		Currency:  deps.Currency,
+		Personas:  deps.Personas,
 		ModelName: deps.ModelName,
 	})
 	if err != nil {
 		return nil, err
-	}
-	ledger := deps.Ledger
-	if ledger == nil {
-		ledger = NewLedger(nil, 0)
 	}
 	signaler := deps.Signaler
 	if signaler == nil && deps.Runtime != nil {
@@ -73,7 +82,6 @@ func New(deps *ModuleDeps) (*Module, error) {
 	handler, err := NewHandler(&HandlerDeps{
 		Runs:     runs,
 		Exec:     runner,
-		Ledger:   ledger,
 		Signaler: signaler,
 	})
 	if err != nil {
@@ -99,7 +107,6 @@ func New(deps *ModuleDeps) (*Module, error) {
 		store:      store,
 		registry:   registry,
 		handler:    handler,
-		ledger:     ledger,
 		operations: operations,
 	}, nil
 }
@@ -130,13 +137,6 @@ func (m *Module) Handler() *Handler {
 		return nil
 	}
 	return m.handler
-}
-
-func (m *Module) Ledger() BudgetLedger {
-	if m == nil {
-		return nil
-	}
-	return m.ledger
 }
 
 func (m *Module) Handle(ctx context.Context, inv durable.Invocation) error {

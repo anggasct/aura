@@ -106,9 +106,6 @@ func (s *CancelService) CancelTree(ctx stdcontext.Context, parentSessionID strin
 	if err != nil {
 		return nil, err
 	}
-	if len(active) > 4 {
-		return nil, Errorf(ErrorCodeRuntimeOverloaded, "parent has too many active children")
-	}
 	results := make(map[string]string, len(active))
 	var firstErr error
 	for i := range active {

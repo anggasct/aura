@@ -80,7 +80,7 @@ func TestSpawnChildRoundTrip(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("SpawnChild: %+v, %v, %v", spawned, created, err)
 	}
-	if spawned.DurableKey != "child/ch-1" {
+	if spawned.DurableKey != "child/ch-1/g1" {
 		t.Errorf("spawn = %+v", spawned)
 	}
 	if len(spawned.Grants) != 1 || spawned.Grants[0].Capability != "search" {

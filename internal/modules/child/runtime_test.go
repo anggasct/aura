@@ -26,7 +26,7 @@ func TestStarterRoutesThroughDurableRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	driver, err := NewDriver(service, launcher, NewLedger(nil, 0), nil)
+	driver, err := NewDriver(service, launcher, nil)
 	if err != nil {
 		t.Fatalf("NewDriver: %v", err)
 	}
@@ -41,29 +41,29 @@ func TestStarterRoutesThroughDurableRuntime(t *testing.T) {
 		t.Fatal("durable handler never saw the start payload")
 	}
 	var decoded struct {
-		ChildID       string `json:"child_id"`
-		SessionID     string `json:"session_id"`
-		DurableKey    string `json:"durable_key"`
-		ReservationID string `json:"reservation_id"`
-		Deadline      string `json:"deadline"`
+		ChildID    string `json:"child_id"`
+		SessionID  string `json:"session_id"`
+		DurableKey string `json:"durable_key"`
+		Generation int    `json:"generation"`
+		Deadline   string `json:"deadline"`
 	}
 	if err := json.Unmarshal(gotPayload, &decoded); err != nil {
 		t.Fatalf("decode payload: %v", err)
 	}
-	if decoded.ChildID != "ch-1" || decoded.DurableKey != "child/ch-1" || decoded.ReservationID == "" {
+	if decoded.ChildID != "ch-1" || decoded.DurableKey != "child/ch-1/g1" || decoded.Generation != 1 {
 		t.Fatalf("payload = %+v", decoded)
 	}
 	if decoded.Deadline == "" {
 		t.Fatal("payload must carry the parent-confirmed deadline")
 	}
-	status, err := runtime.Status(t.Context(), durable.RunRef{Key: "child/ch-1"})
+	status, err := runtime.Status(t.Context(), durable.RunRef{Key: "child/ch-1/g1"})
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for status.State == durable.RunRunning && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
-		status, err = runtime.Status(t.Context(), durable.RunRef{Key: "child/ch-1"})
+		status, err = runtime.Status(t.Context(), durable.RunRef{Key: "child/ch-1/g1"})
 		if err != nil {
 			t.Fatalf("Status: %v", err)
 		}
@@ -73,7 +73,7 @@ func TestStarterRoutesThroughDurableRuntime(t *testing.T) {
 	}
 }
 
-func TestStarterReleasesWhenRuntimeHasNoHandler(t *testing.T) {
+func TestStarterFailsWhenRuntimeHasNoHandler(t *testing.T) {
 	runtime := durabletest.NewFake()
 	launcher, err := AdaptRuntime(runtime)
 	if err != nil {
@@ -83,18 +83,12 @@ func TestStarterReleasesWhenRuntimeHasNoHandler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	ledger := &fakeLedger{}
-	driver, err := NewDriver(service, launcher, ledger, nil)
+	driver, err := NewDriver(service, launcher, nil)
 	if err != nil {
 		t.Fatalf("NewDriver: %v", err)
 	}
 	if _, _, err := driver.RunChild(t.Context(), testSpec(), time.Now().UTC()); err == nil {
 		t.Fatal("unregistered handler must fail closed")
-	}
-	ledger.mu.Lock()
-	defer ledger.mu.Unlock()
-	if len(ledger.reserved) != 1 || len(ledger.released) != 1 {
-		t.Fatalf("reserved = %v released = %v", ledger.reserved, ledger.released)
 	}
 }
 
@@ -104,7 +98,7 @@ func TestAdaptRuntimeRejectsNil(t *testing.T) {
 	} else if code, ok := fault.CodeOf[ErrorCode](err); !ok || code != ErrorCodeChildUnavailable {
 		t.Fatalf("code = %v, %v (%v)", code, ok, err)
 	}
-	if _, err := NewStarter(nil, &fakeLauncher{}, &fakeLedger{}, nil); err == nil {
+	if _, err := NewStarter(nil, &fakeLauncher{}, nil); err == nil {
 		t.Error("expected nil service rejection")
 	}
 }

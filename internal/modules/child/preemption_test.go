@@ -21,7 +21,7 @@ const (
 	hostTTL     = time.Second
 	hostGrace   = 5 * time.Second
 	hostTimeout = 20 * time.Second
-	hostedChild = "child/ch-1"
+	hostedChild = "child/ch-1/g1"
 )
 
 type recordingRuns struct {
@@ -76,19 +76,13 @@ func (s *recordingSignaler) sent() []string {
 	return append([]string(nil), s.signals...)
 }
 
-func (f *fakeHandlerLedger) counts() (charged, released int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.charged), len(f.released)
-}
-
 type scriptedSessions struct {
 	mu      sync.Mutex
 	calls   int
 	respond func(ctx stdcontext.Context, call int) (Result, error)
 }
 
-func (s *scriptedSessions) RunSession(ctx stdcontext.Context, _ RunRequest) (Result, error) {
+func (s *scriptedSessions) RunSession(ctx stdcontext.Context, _ *RunRequest) (Result, error) {
 	s.mu.Lock()
 	s.calls++
 	call := s.calls
@@ -125,7 +119,6 @@ type childHost struct {
 	t        *testing.T
 	db       *sql.DB
 	runs     *recordingRuns
-	ledger   *fakeHandlerLedger
 	signaler *recordingSignaler
 	handler  *Handler
 	runtime  *sqlite.Runtime
@@ -135,14 +128,13 @@ type childHost struct {
 
 func newChildHost(t *testing.T, sessions *scriptedSessions) *childHost {
 	t.Helper()
-	runs := &recordingRuns{run: HandlerRun{ID: "ch-1", SessionID: "sess-child", State: StatusQueued, Deadline: time.Now().UTC().Add(time.Hour), ContextDigest: "digest-ch-1", DurableKey: hostedChild, ParentInvocation: "inv-1"}}
-	ledger := &fakeHandlerLedger{}
+	runs := &recordingRuns{run: HandlerRun{ID: "ch-1", SessionID: "sess-child", State: StatusQueued, Generation: 1, Deadline: time.Now().UTC().Add(time.Hour), ContextDigest: "digest-ch-1", DurableKey: hostedChild, ParentInvocation: "inv-1"}}
 	signaler := &recordingSignaler{}
-	handler, err := NewHandler(&HandlerDeps{Runs: runs, Exec: sessions, Ledger: ledger, Signaler: signaler})
+	handler, err := NewHandler(&HandlerDeps{Runs: runs, Exec: sessions, Signaler: signaler})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}
-	host := &childHost{t: t, db: sqlitetest.OpenMigrated(t, turnstore.Schema(), sqlite.Schema(), effect.Schema(), Schema()), runs: runs, ledger: ledger, signaler: signaler, handler: handler}
+	host := &childHost{t: t, db: sqlitetest.OpenMigrated(t, turnstore.Schema(), sqlite.Schema(), effect.Schema(), Schema()), runs: runs, signaler: signaler, handler: handler}
 	host.startHost()
 	t.Cleanup(host.stopHost)
 	return host
@@ -229,27 +221,21 @@ func (h *childHost) requireUnsettled() {
 	if results != 0 {
 		h.t.Errorf("stored results = %d, want 0", results)
 	}
-	if charged, released := h.ledger.counts(); charged != 0 || released != 0 {
-		h.t.Errorf("ledger charges = %d, releases = %d, want none", charged, released)
-	}
 	if signals := h.signaler.sent(); len(signals) != 0 {
 		h.t.Errorf("settlement signals = %v, want none", signals)
 	}
 }
 
 type settlement struct {
-	state    string
-	charged  int
-	released int
-	results  int
-	signals  int
+	state   string
+	results int
+	signals int
 }
 
 func (h *childHost) requireSettled(want settlement) {
 	h.t.Helper()
 	states, results := h.runs.recorded()
-	charged, released := h.ledger.counts()
-	got := settlement{charged: charged, released: released, results: results, signals: len(h.signaler.sent())}
+	got := settlement{results: results, signals: len(h.signaler.sent())}
 	if len(states) > 0 {
 		got.state = states[len(states)-1]
 	}
@@ -282,7 +268,7 @@ func TestHandlerLeavesAChildRunningWhenItsHostStops(t *testing.T) {
 
 	host.startHost()
 	host.awaitDurableState(ref, durable.RunSucceeded)
-	host.requireSettled(settlement{state: StatusSucceeded, charged: 1, released: 1, results: 1, signals: 1})
+	host.requireSettled(settlement{state: StatusSucceeded, results: 1, signals: 1})
 	if calls := sessions.callCount(); calls != 2 {
 		t.Errorf("executor calls = %d, want 2", calls)
 	}
@@ -317,7 +303,7 @@ func TestHandlerDoesNotJournalASessionItsHostPreempted(t *testing.T) {
 
 			host.startHost()
 			host.awaitDurableState(ref, durable.RunSucceeded)
-			host.requireSettled(settlement{state: StatusSucceeded, charged: 1, released: 1, results: 1, signals: 1})
+			host.requireSettled(settlement{state: StatusSucceeded, results: 1, signals: 1})
 			states, _ := host.runs.recorded()
 			if slices.Contains(states, StatusCancelled) || slices.Contains(states, StatusFailed) {
 				t.Errorf("states = %v, want neither %s nor %s", states, StatusCancelled, StatusFailed)
@@ -338,7 +324,7 @@ func TestHandlerKeepsAChildWhoseHostLostItsLease(t *testing.T) {
 	host.dropLease()
 	host.awaitDurableState(ref, durable.RunSucceeded)
 
-	host.requireSettled(settlement{state: StatusSucceeded, charged: 1, released: 1, results: 1, signals: 1})
+	host.requireSettled(settlement{state: StatusSucceeded, results: 1, signals: 1})
 	if states, _ := host.runs.recorded(); slices.Contains(states, StatusCancelled) {
 		t.Errorf("states = %v, want no %s", states, StatusCancelled)
 	}
@@ -358,5 +344,5 @@ func TestHandlerStillCancelsACancelledChild(t *testing.T) {
 	}
 	host.awaitDurableState(ref, durable.RunCancelled)
 
-	host.requireSettled(settlement{state: StatusCancelled, charged: 0, released: 1, results: 0, signals: 1})
+	host.requireSettled(settlement{state: StatusCancelled, results: 0, signals: 1})
 }

@@ -241,7 +241,11 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 			runCtx, cancel = context.WithTimeout(runCtx, definition.Limits.TurnTimeout)
 			defer cancel()
 		}
-		toolBudget := newTurnToolBudget(runCtx, x.toolBudget, req.TurnID, x.now, x.logger)
+		effectiveBudget := x.toolBudget
+		if req.Budget.MaxTools > 0 && (effectiveBudget.MaxTools == 0 || req.Budget.MaxTools < effectiveBudget.MaxTools) {
+			effectiveBudget.MaxTools = req.Budget.MaxTools
+		}
+		toolBudget := newTurnToolBudget(runCtx, effectiveBudget, req.TurnID, x.now, x.logger)
 		runCtx = withTurnToolBudget(runCtx, toolBudget)
 		taintTracker := x.newTurnTaintTracker(runCtx, req)
 		runCtx = withTurnTaintTracker(runCtx, taintTracker)

@@ -125,8 +125,8 @@ func CheckChildToolCall(spawn *Spawn, gate ApprovalGate, clock Clock) func(ctx s
 		if !strings.EqualFold(request.SessionID, spawn.SessionID) {
 			return Errorf(ErrorCodeChildInvalid, "tool call session does not match the child session")
 		}
-		if strings.EqualFold(request.ToolName, "spawn_child") {
-			return Errorf(ErrorCodeChildSpawnDenied, "child catalogs cannot carry spawn_child")
+		if isForbiddenChildCapability(request.ToolName) {
+			return Errorf(ErrorCodeChildSpawnDenied, "child catalogs cannot carry orchestration or operation tools")
 		}
 		if request.PrincipalID == spawn.ID || request.PrincipalID == spawn.SessionID {
 			return Errorf(ErrorCodeChildForbidden, "child cannot approve its own tool call")
@@ -198,17 +198,21 @@ func checkReplay(seen map[string]string, id, digest string) error {
 	return Errorf(ErrorCodeChildConflict, "tool request was already used")
 }
 
-func encodeStartPayload(spawn *Spawn, reservation BudgetReservation) ([]byte, error) {
+func encodeStartPayload(spawn *Spawn) ([]byte, error) {
+	gen := spawn.Generation
+	if gen < 1 {
+		gen = 1
+	}
 	payload, err := json.Marshal(struct {
-		ChildID       string `json:"child_id"`
-		SessionID     string `json:"session_id"`
-		DurableKey    string `json:"durable_key"`
-		ReservationID string `json:"reservation_id"`
-		Deadline      string `json:"deadline"`
-		Task          string `json:"task"`
+		ChildID    string `json:"child_id"`
+		SessionID  string `json:"session_id"`
+		DurableKey string `json:"durable_key"`
+		Generation int    `json:"generation"`
+		Deadline   string `json:"deadline"`
+		Task       string `json:"task"`
 	}{
 		ChildID: spawn.ID, SessionID: spawn.SessionID,
-		DurableKey: spawn.DurableKey, ReservationID: reservation.ID,
+		DurableKey: spawn.DurableKey, Generation: gen,
 		Deadline: spawn.Deadline.UTC().Format(time.RFC3339Nano),
 		Task:     spawn.Task,
 	})

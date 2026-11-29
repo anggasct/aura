@@ -4,6 +4,9 @@ import (
 	stdcontext "context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,7 +23,7 @@ const (
 )
 
 const (
-	maxTaskChars      = 8192
+	maxTaskChars      = 16000
 	maxDepthAllowed   = 1
 	maxGrants         = 64
 	maxGrantChars     = 128
@@ -46,28 +49,36 @@ type Budget struct {
 }
 
 type Spec struct {
-	ID               string
-	IdempotencyKey   string
-	ParentSessionID  string
-	ParentTurnID     string
-	ParentInvocation string
-	OwnerID          string
-	ChildSessionID   string
-	ParentDepth      int
-	ParentGrants     []Grant
-	Task             string
-	References       []Reference
-	RequestedGrants  []Grant
-	Provider         string
-	Model            string
-	Budget           Budget
-	Background       bool
-	ContextDigest    string
+	ID                     string
+	IdempotencyKey         string
+	ParentSessionID        string
+	ParentTurnID           string
+	ParentInvocation       string
+	OwnerID                string
+	ChildSessionID         string
+	ParentDepth            int
+	ParentGrants           []Grant
+	Task                   string
+	References             []Reference
+	RequestedGrants        []Grant
+	Provider               string
+	Model                  string
+	AgentID                string
+	Budget                 Budget
+	Background             bool
+	ParentOrigin           string
+	ParentReplyContextJSON string
+	ParentWakeupDepth      int
+	ParentTainted          bool
+	ParentTaintSource      string
+	ContextDigest          string
 }
 
 type Spawn struct {
 	ID               string
 	SessionID        string
+	AgentID          string
+	Generation       int
 	Grants           []Grant
 	DurableKey       string
 	ContextDigest    string
@@ -98,7 +109,31 @@ func NewService(registry Registry) (*Service, error) {
 }
 
 func DurableChildKey(childID string) string {
-	return "child/" + childID
+	return DurableChildGenKey(childID, 1)
+}
+
+func DurableChildGenKey(childID string, generation int) string {
+	if generation < 1 {
+		generation = 1
+	}
+	return "child/" + childID + "/g" + strconv.Itoa(generation)
+}
+
+func ChildTurnID(childID string, generation int) string {
+	if generation < 1 {
+		generation = 1
+	}
+	return childID + ":g" + strconv.Itoa(generation)
+}
+
+func addChecked(a, b int64) (int64, bool) {
+	if a < 0 || b < 0 {
+		return 0, false
+	}
+	if math.MaxInt64-a < b {
+		return 0, false
+	}
+	return a + b, true
 }
 
 func ContextDigest(task string, references []Reference) string {
@@ -161,6 +196,12 @@ func checkSpec(spec *Spec) error {
 	}
 	if spec.Budget.Timeout <= 0 {
 		return Errorf(ErrorCodeInvalidArgument, "child timeout must be positive")
+	}
+	if spec.ParentWakeupDepth < 0 {
+		return Errorf(ErrorCodeInvalidArgument, "parent wakeup depth must not be negative")
+	}
+	if spec.ParentReplyContextJSON != "" && !json.Valid([]byte(spec.ParentReplyContextJSON)) {
+		return Errorf(ErrorCodeInvalidArgument, "parent reply context must be valid JSON")
 	}
 	return nil
 }

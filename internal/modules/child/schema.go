@@ -41,6 +41,61 @@ CREATE TABLE child_run (
 CREATE INDEX child_parent_state_idx ON child_run(parent_session_id, state, created_at, id);
 `
 
+const childMultiStepVersion = 41
+
+const childMultiStepSQL = `
+ALTER TABLE child_run ADD COLUMN background INTEGER NOT NULL DEFAULT 0 CHECK (background IN (0,1));
+ALTER TABLE child_run ADD COLUMN agent_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE child_run ADD COLUMN parent_origin TEXT NOT NULL DEFAULT '';
+ALTER TABLE child_run ADD COLUMN parent_reply_context_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE child_run ADD COLUMN parent_wakeup_depth INTEGER NOT NULL DEFAULT 0 CHECK (parent_wakeup_depth >= 0);
+ALTER TABLE child_run ADD COLUMN parent_tainted INTEGER NOT NULL DEFAULT 0 CHECK (parent_tainted IN (0,1));
+ALTER TABLE child_run ADD COLUMN parent_taint_source TEXT;
+ALTER TABLE child_run ADD COLUMN generation INTEGER NOT NULL DEFAULT 1 CHECK (generation >= 1);
+
+CREATE TABLE child_message (
+    id TEXT PRIMARY KEY,
+    child_id TEXT NOT NULL REFERENCES child_run(id) ON DELETE CASCADE,
+    idempotency_key TEXT NOT NULL,
+    request_digest TEXT NOT NULL,
+    target_generation INTEGER NOT NULL CHECK (target_generation >= 1),
+    body TEXT NOT NULL,
+    interrupt INTEGER NOT NULL DEFAULT 0 CHECK (interrupt IN (0,1)),
+    parent_tainted INTEGER NOT NULL DEFAULT 0 CHECK (parent_tainted IN (0,1)),
+    parent_taint_source TEXT,
+    state TEXT NOT NULL CHECK (state IN ('queued','delivered','superseded')),
+    created_at TEXT NOT NULL,
+    delivered_at TEXT,
+    UNIQUE(child_id, idempotency_key)
+);
+
+CREATE INDEX child_message_pending_idx ON child_message(child_id, state, created_at, id);
+
+CREATE TABLE child_completion_outbox (
+    child_id TEXT NOT NULL REFERENCES child_run(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL CHECK (generation >= 1),
+    parent_session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+    parent_agent_id TEXT NOT NULL,
+    parent_origin TEXT NOT NULL DEFAULT '',
+    parent_reply_context_json TEXT NOT NULL DEFAULT '',
+    parent_wakeup_depth INTEGER NOT NULL DEFAULT 0 CHECK (parent_wakeup_depth >= 0),
+    child_state TEXT NOT NULL,
+    tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0,1)),
+    summary TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    claimed_at TEXT,
+    delivered_at TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (child_id, generation)
+);
+
+CREATE INDEX child_completion_outbox_pending_idx ON child_completion_outbox(delivered_at, attempts, created_at);
+`
+
 func Schema() sqlite.SchemaOwner {
-	return sqlite.StaticSchema{Name: "child", SQL: schemaSQL}
+	return sqlite.StaticSchema{
+		Name:  "child",
+		SQL:   schemaSQL,
+		Steps: []sqlite.Step{{Version: childMultiStepVersion, SQL: childMultiStepSQL}},
+	}
 }

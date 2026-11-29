@@ -740,7 +740,6 @@ type serverBuild struct {
 	scheduleMod        *schedule.Module
 	scheduledWorkflows *scheduleWorkflows
 	erasureRuns        *erasureRuns
-	childLedger        child.BudgetLedger
 	listeners          *server.Server
 	httpChat           *httpchat.Server
 }
@@ -1682,18 +1681,29 @@ func (b *build) buildSchedule() error {
 	}
 	registrar.RegisterHandler(schedule.HandlerName, s.scheduleMod.Handle)
 	s.hostedHandlers = append(s.hostedHandlers, schedule.HandlerName)
-	s.childLedger = child.NewLedger(nil, 0)
 	if operationGroupEnabled(cfg, child.GroupName) {
 		var turns child.TurnRunner
 		if b.executor != nil {
-			turns = b.executor
+			childExec, err := b.newChildExecutor()
+			if err != nil {
+				return err
+			}
+			turns = childExec
+		}
+		var personas child.PersonaKnowledge
+		if b.registry != nil {
+			personas = auraagent.RegistryPersonas{Registry: b.registry}
 		}
 		childMod, err := child.New(&child.ModuleDeps{
 			DB:        db,
+			Config:    cfg.Children,
 			Sessions:  b.sessions,
+			Events:    b.events,
 			Turns:     turns,
 			Runtime:   s.broadcastRuntime,
-			Ledger:    s.childLedger,
+			Prices:    b.prices,
+			Currency:  cfg.Usage.Currency,
+			Personas:  personas,
 			ModelName: b.primaryModel(),
 		})
 		if err != nil {

@@ -59,11 +59,11 @@ type Driver struct {
 	starter *Starter
 }
 
-func NewDriver(service *Service, launcher Launcher, ledger BudgetLedger, clocks Clock) (*Driver, error) {
+func NewDriver(service *Service, launcher Launcher, clocks Clock) (*Driver, error) {
 	if service == nil {
 		return nil, errNilArgument("service")
 	}
-	starter, err := NewStarter(service, launcher, ledger, clocks)
+	starter, err := NewStarter(service, launcher, clocks)
 	if err != nil {
 		return nil, err
 	}

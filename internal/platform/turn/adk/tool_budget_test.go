@@ -1663,3 +1663,50 @@ func TestSpoofedBudgetErrorFromAllowedToolIsNotTreatedAsRefusal(t *testing.T) {
 		}
 	})
 }
+
+func TestBudgetRefusesAfterMaxTools(t *testing.T) {
+	wantRefusal := "tool_budget_exhausted: 2 tool calls were already used in this turn. Do not call any more tools in this turn. Reply to the user now, in their language: what you tried, why it did not succeed, and what they can do next."
+
+	var runs atomic.Int64
+	broker, err := toolbroker.New(&toolbroker.Options{HostCapabilities: capabilitytest.Host(t)})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+	registerBudgetTestTool(t, broker, "read_tool", nil, func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
+		runs.Add(1)
+		return toolbroker.ToolResult{Output: json.RawMessage(`{"ok":true}`)}, nil
+	})
+	model := &budgetScriptModel{steps: []budgetScriptStep{
+		{calls: []string{"read_tool"}},
+		{calls: []string{"read_tool"}},
+		{calls: []string{"read_tool"}},
+		{text: "summarized after max tools"},
+	}}
+	logs := &logCaptureHandler{}
+	cfg := runtimeengine.Default()
+	req := ownerTurn("turn-max-tools")
+	req.Budget.MaxTools = 2
+	events, db := runDurableBudgetTurn(t, model, broker, cfg, slog.New(logs), nil, nil, req)
+
+	if last := events[len(events)-1].Kind; last != turn.EventKindTurnCompleted {
+		t.Fatalf("terminal kind = %q, want %q", last, turn.EventKindTurnCompleted)
+	}
+	if got := runs.Load(); got != 2 {
+		t.Errorf("read_tool runs = %d, want 2", got)
+	}
+	if raw := dbActionResult(t, db, "turn-max-tools", "call-3-0/budget"); raw != `{"allowed":false,"reason":"max_tools"}` {
+		t.Errorf("call-3-0/budget = %s, want max_tools refusal", raw)
+	}
+	reqs := model.requests()
+	if len(reqs) != 4 {
+		t.Fatalf("model calls = %d, want 4", len(reqs))
+	}
+	out, ok := lastFunctionResponseOutput(reqs[3], "read_tool")
+	if !ok || !strings.Contains(out, wantRefusal) {
+		t.Errorf("3rd response = %s, want %q", out, wantRefusal)
+	}
+	exhaustedLogs := logs.matching("tool budget exhausted")
+	if len(exhaustedLogs) != 1 || exhaustedLogs[0].attrs["reason"] != "max_tools" {
+		t.Errorf("exhaustion logs = %+v, want one log with reason=max_tools", exhaustedLogs)
+	}
+}

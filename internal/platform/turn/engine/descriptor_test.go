@@ -45,7 +45,7 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 		RequireRecall:    true,
 		IdempotencyKey:   "key-full",
 		Deadline:         time.Date(2031, time.March, 4, 5, 6, 7, 0, time.UTC),
-		Budget:           turn.Budget{MaxTokens: 1000, MaxCost: 2.5},
+		Budget:           turn.Budget{MaxTokens: 1000, MaxCost: 2.5, MaxTools: 8},
 		TraceParent:      "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
 		AgentID:          "main",
 		Persona:          &turn.PersonaFingerprint{AgentID: "main", SoulSHA256: "soul", ToolsSHA256: "tools", ModelRoute: "primary"},

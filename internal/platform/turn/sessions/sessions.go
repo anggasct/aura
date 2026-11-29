@@ -49,6 +49,7 @@ type Descriptor struct {
 	Deadline         time.Time                `json:"deadline,omitempty"`
 	MaxTokens        int64                    `json:"max_tokens"`
 	MaxCost          float64                  `json:"max_cost"`
+	MaxTools         int                      `json:"max_tools,omitempty"`
 	TraceParent      string                   `json:"trace_parent"`
 	AgentID          string                   `json:"agent_id"`
 	Persona          *turn.PersonaFingerprint `json:"persona_fingerprint,omitempty"`

@@ -35,6 +35,7 @@ func (o Origin) Unattended() bool {
 type Budget struct {
 	MaxTokens int64
 	MaxCost   float64
+	MaxTools  int
 }
 
 type TurnRequest struct {

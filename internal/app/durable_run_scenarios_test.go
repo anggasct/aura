@@ -27,6 +27,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker/toolbrokertest"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 const (
@@ -55,13 +56,14 @@ type runScenario struct {
 }
 
 var runScenarios = map[string]runScenario{
-	"defined":            definedWorkflow.scenario(nil),
-	"generated":          generatedWorkflow.scenario(nil),
-	"github":             proofWorkflow.scenario(approveTheGate),
-	"effect-returned":    effectReturnedWorkflow.scenario(approveTheGate),
-	"effect-interrupted": effectInterruptedWorkflow.scenario(approveTheGate),
-	"child":              {seed: seedChild, host: hostChild, firstLife: startTheChild},
-	"agent-step":         {seed: seedAgentStep, host: hostAgentStep, firstLife: startAgentStepRun, started: discoverTheRun},
+	"defined":               definedWorkflow.scenario(nil),
+	"generated":             generatedWorkflow.scenario(nil),
+	"github":                proofWorkflow.scenario(approveTheGate),
+	"effect-returned":       effectReturnedWorkflow.scenario(approveTheGate),
+	"effect-interrupted":    effectInterruptedWorkflow.scenario(approveTheGate),
+	"child":                 {seed: seedChild, host: hostChild, firstLife: startTheChild},
+	"child-budget-exceeded": {seed: seedChildTightCostBudget, host: hostChild, firstLife: startTheChild},
+	"agent-step":            {seed: seedAgentStep, host: hostAgentStep, firstLife: startAgentStepRun, started: discoverTheRun},
 }
 
 type workflowStub struct {
@@ -355,7 +357,7 @@ func (s *gitHubStub) answer(calls *atomic.Int64, status int, body string) http.H
 	}
 }
 
-func seedChild(t *testing.T, suite *runSuite) {
+func seedChildWithBudget(t *testing.T, suite *runSuite, budgetJSON string) {
 	t.Helper()
 	now := time.Now().UTC()
 	for _, id := range []string{childParent, childSession} {
@@ -366,9 +368,9 @@ func seedChild(t *testing.T, suite *runSuite) {
 	run := &child.Run{
 		ID: childID, IdempotencyKey: "key-1",
 		ParentSessionID: childParent, ParentTurnID: "turn-1", ParentInvocation: "inv-1",
-		ChildSessionID: childSession, DurableKey: child.DurableChildKey(childID),
-		ContextDigest: "digest-1", GrantsJSON: `[]`,
-		BudgetJSON: `{"max_tokens":1000}`, State: child.StatusQueued,
+		ChildSessionID: childSession, DurableKey: child.DurableChildGenKey(childID, 1),
+		ContextDigest: "digest-1", GrantsJSON: `[{"capability":"tool-a"},{"capability":"tool-b"}]`,
+		BudgetJSON: budgetJSON, State: child.StatusQueued, Generation: 1,
 		Deadline: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
 	}
 	childStore, err := child.NewSQLiteStore(suite.db)
@@ -381,14 +383,36 @@ func seedChild(t *testing.T, suite *runSuite) {
 	suite.plan.Run, suite.plan.Key = run.ID, run.DurableKey
 }
 
+func seedChild(t *testing.T, suite *runSuite) {
+	seedChildWithBudget(t, suite, `{"max_tokens":1000,"max_cost":1000}`)
+}
+
+func seedChildTightCostBudget(t *testing.T, suite *runSuite) {
+	seedChildWithBudget(t, suite, `{"max_tokens":1000,"max_cost":50}`)
+}
+
 func hostChild(t *testing.T, life *runLife) {
 	t.Helper()
 	executor := newLedgerExecutor(t, life.db, &ledgerTurn{scenario: turnScenarios["tools"], ledger: life.ledger})
+	prices := usage.NewPriceRegistry()
+	if err := prices.Put(&usage.Price{
+		ModelDefinitionID:    scriptedModelName,
+		Currency:             "USD",
+		MicrosPerInputToken:  10,
+		MicrosPerOutputToken: 20,
+		EffectiveFrom:        time.Unix(0, 0),
+		MaxReservationRate:   100,
+	}); err != nil {
+		t.Fatalf("prices.Put: %v", err)
+	}
 	childMod, err := child.New(&child.ModuleDeps{
 		DB:        life.db,
 		Sessions:  turnstore.NewSessionService(life.db),
+		Events:    turnstore.NewEventStore(life.db),
 		Turns:     executor,
 		Runtime:   life.runtime,
+		Prices:    prices,
+		Currency:  "USD",
 		ModelName: scriptedModelName,
 	})
 	if err != nil {
@@ -401,7 +425,7 @@ func hostChild(t *testing.T, life *runLife) {
 
 func startTheChild(t *testing.T, life *runLife) {
 	t.Helper()
-	payload, err := json.Marshal(child.StartPayload{ChildID: life.plan.Run, SessionID: childSession, DurableKey: life.plan.Key, ReservationID: "", Task: childTask})
+	payload, err := json.Marshal(child.StartPayload{ChildID: life.plan.Run, SessionID: childSession, DurableKey: life.plan.Key, Generation: 1, Task: childTask})
 	if err != nil {
 		t.Fatalf("encode the child start payload: %v", err)
 	}
