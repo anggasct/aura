@@ -343,7 +343,7 @@ func buildPrincipalOperations(
 		Actions:  turnstore.NewOwnerActionRecorder(db),
 		Personas: registryPersonaChecker{registry: registry},
 		PersonaNotFound: func(personaID string) error {
-			return fault.New(auraagent.ErrorCodeNotFound, "agent "+personaID+" is not registered")
+			return operation.ModuleFailure[auraagent.ErrorCode](fault.New(auraagent.ErrorCodeNotFound, "agent "+personaID+" is not registered"))
 		},
 		Activity:    turnStoreActivityReader{turns: turns},
 		Allowlisted: allowlistedPrincipals(cfg, owners),

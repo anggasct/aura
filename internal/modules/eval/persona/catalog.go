@@ -46,12 +46,13 @@ func Catalog() operation.Catalog {
 		},
 		Descriptors: []operation.Descriptor{
 			{
-				ID:          operationEval,
-				Summary:     "Run a persona evaluation and record the result",
-				Description: "Runs a persona's policy evaluation, and optionally its live behavior evaluation when --behavior is set, recording the result.",
-				Exposure:    operation.ExposureAgent,
-				Risk:        operation.RiskChange,
-				Commit:      operation.CommitExternal,
+				ID:             operationEval,
+				Summary:        "Run a persona evaluation and record the result",
+				Description:    "Runs a persona's policy evaluation, and optionally its live behavior evaluation when --behavior is set, recording the result.",
+				Exposure:       operation.ExposureAgent,
+				Risk:           operation.RiskChange,
+				Commit:         operation.CommitExternal,
+				ReachesNetwork: true,
 				Params: []operation.Param{
 					personaIDParam(),
 					{

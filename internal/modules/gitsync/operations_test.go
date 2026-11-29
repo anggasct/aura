@@ -6,10 +6,12 @@ import (
 	"testing"
 
 	"github.com/anggasct/aura/internal/modules/gitsync"
+	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
 
 func TestSyncOperations(t *testing.T) {
@@ -57,5 +59,35 @@ func TestSyncOperations(t *testing.T) {
 	}
 	if _, ok := rig.Registry.Descriptor("sync.reconcile"); ok {
 		t.Fatal("sync.reconcile stub must not be registered")
+	}
+}
+
+func TestSyncRunAgentPreEffectRefusalSettlesFailedNotUnknown(t *testing.T) {
+	db := operationtest.OpenDatabase(t)
+	ops := gitsync.NewOperations(nil)
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:          db,
+		Catalogs:    []operation.Catalog{gitsync.Catalog()},
+		Bindings:    func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
+		AnswerCards: func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil },
+	})
+	req := operationtest.RequestFor("aura_sync_run", json.RawMessage(`{}`), "sync-pre-1")
+	out := rig.Execute(t.Context(), req)
+	if out.Class == toolbroker.ResultOK {
+		t.Fatal("expected pre-effect refusal for unconfigured sync")
+	}
+	unknown, err := rig.Executor.Journal().ListByState(t.Context(), effect.StateUnknown, 10)
+	if err != nil {
+		t.Fatalf("ListByState(unknown): %v", err)
+	}
+	if len(unknown) != 0 {
+		t.Fatalf("unknown intents = %d, want 0", len(unknown))
+	}
+	failed, err := rig.Executor.Journal().ListByState(t.Context(), effect.StateFailed, 10)
+	if err != nil {
+		t.Fatalf("ListByState(failed): %v", err)
+	}
+	if len(failed) != 1 {
+		t.Fatalf("failed intents = %d, want 1", len(failed))
 	}
 }

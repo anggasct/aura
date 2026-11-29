@@ -18,6 +18,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
 type OperationDeps struct {
@@ -160,8 +161,7 @@ func (o *Operations) apiKeyCreate(ctx context.Context, call *operation.Call) (op
 	}
 	if !o.personas.Exists(in.Persona) {
 		if o.personaNotFound != nil {
-			err := o.personaNotFound(in.Persona)
-			return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+			return operation.Result{}, moduleFailure(o.personaNotFound(in.Persona))
 		}
 		return operation.Result{}, moduleFailure(fault.New(principal.ErrorCodeAPIKeyInvalid, "agent "+in.Persona+" is not registered"))
 	}
@@ -668,6 +668,19 @@ func forgetDigest(principalID string, report principal.ErasureReport) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func forgetDataDigest(principalID string, report principal.ErasureReport) string {
+	lines := make([]string, 0, len(report.Lines()))
+	prefix := principal.ErasureLineLiveWorkflowRuns + ":"
+	for _, line := range report.Lines() {
+		if strings.HasPrefix(line, prefix) {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	sum := sha256.Sum256([]byte("principal.forget.data:" + principalID + "\n" + strings.Join(lines, "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
 func forgetEmpty(report principal.ErasureReport) bool {
 	return report.Empty()
 }
@@ -725,6 +738,17 @@ func (o *Operations) principalForget(ctx context.Context, call *operation.Call) 
 	if err != nil {
 		return operation.Result{}, err
 	}
+	var preCancelDataDigest string
+	if !replayed && call.PreviewDigest != "" {
+		dry, err := principal.Erase(ctx, o.db, principal.ErasureScope{PrincipalID: in.ID, Apply: false}, o.erasers)
+		if err != nil {
+			return operation.Result{}, moduleFailure(err)
+		}
+		if forgetDigest(in.ID, dry) != call.PreviewDigest {
+			return operation.Result{}, operation.NewError(operation.ErrorCodePreviewStale, "principal data changed after the preview")
+		}
+		preCancelDataDigest = forgetDataDigest(in.ID, dry)
+	}
 	var cancelled []string
 	if !replayed && o.liveRuns != nil {
 		cancelled, err = o.liveRuns.CancelForPrincipal(ctx, in.ID)
@@ -732,14 +756,12 @@ func (o *Operations) principalForget(ctx context.Context, call *operation.Call) 
 			return operation.Result{}, moduleFailure(err)
 		}
 	}
-	var committedNow bool
-	var erasedReport principal.ErasureReport
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
 		report, err := principal.Erase(ctx, o.db, principal.ErasureScope{PrincipalID: in.ID, Apply: true}, o.erasers)
 		if err != nil {
 			return operation.Result{}, err
 		}
-		if call.PreviewDigest != "" && forgetDigest(in.ID, report) != call.PreviewDigest {
+		if preCancelDataDigest != "" && forgetDataDigest(in.ID, report) != preCancelDataDigest {
 			return operation.Result{}, operation.NewError(operation.ErrorCodePreviewStale, "principal data changed after the preview")
 		}
 		if o.actions != nil {
@@ -751,8 +773,16 @@ func (o *Operations) principalForget(ctx context.Context, call *operation.Call) 
 				return operation.Result{}, err
 			}
 		}
-		committedNow = true
-		erasedReport = report
+		if o.artifactRoot != "" && o.collectBlobs != nil &&
+			(report.Count(principal.ErasureLineSessions) > 0 ||
+				report.Count(principal.ErasureLineRunSessions) > 0 ||
+				report.Count(principal.ErasureLineLegacyStepSessions) > 0) {
+			collectCtx := context.WithoutCancel(ctx)
+			cutoff := o.now().UTC().Add(time.Second)
+			sqlite.AfterCommit(ctx, o.db, func() {
+				_, _ = o.collectBlobs(collectCtx, o.db, o.artifactRoot, cutoff)
+			})
+		}
 		cancelledList := cancelled
 		if cancelledList == nil {
 			cancelledList = []string{}
@@ -768,12 +798,6 @@ func (o *Operations) principalForget(ctx context.Context, call *operation.Call) 
 			return operation.Result{}, err
 		}
 		return operation.Result{}, moduleFailure(err)
-	}
-	if committedNow && o.artifactRoot != "" && o.collectBlobs != nil &&
-		(erasedReport.Count(principal.ErasureLineSessions) > 0 ||
-			erasedReport.Count(principal.ErasureLineRunSessions) > 0 ||
-			erasedReport.Count(principal.ErasureLineLegacyStepSessions) > 0) {
-		_, _ = o.collectBlobs(ctx, o.db, o.artifactRoot, o.now().UTC().Add(time.Second))
 	}
 	return committed, nil
 }

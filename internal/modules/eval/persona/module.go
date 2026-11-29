@@ -94,18 +94,25 @@ func (s *Service) RunPolicy(ctx context.Context, configPath string, definition *
 	})
 }
 
-func (s *Service) RunBehavior(ctx context.Context, configPath string, definition *auraagent.Definition) (Result, BehaviorReport, error) {
+func (s *Service) ValidateBehaviorReady(definition *auraagent.Definition) error {
 	if s == nil || s.store == nil {
-		return Result{}, BehaviorReport{}, fault.New(ErrorCodeInvalidArgument, "persona eval service is not initialized")
+		return fault.New(ErrorCodeInvalidArgument, "persona eval service is not initialized")
 	}
 	if definition == nil {
-		return Result{}, BehaviorReport{}, fault.New(ErrorCodeInvalidArgument, "persona definition must not be nil")
+		return fault.New(ErrorCodeInvalidArgument, "persona definition must not be nil")
 	}
 	if definition.EvalBehavior == nil {
-		return Result{}, BehaviorReport{}, invalid("persona %q does not enable behavior evaluation", definition.ID)
+		return invalid("persona %q does not enable behavior evaluation (set evals.behavior)", definition.ID)
 	}
 	if s.converse == nil || s.judgeFor == nil {
-		return Result{}, BehaviorReport{}, invalid("behavior evaluation needs a converser and a judge")
+		return invalid("behavior evaluation needs a converser and a judge")
+	}
+	return nil
+}
+
+func (s *Service) RunBehavior(ctx context.Context, configPath string, definition *auraagent.Definition) (Result, BehaviorReport, error) {
+	if err := s.ValidateBehaviorReady(definition); err != nil {
+		return Result{}, BehaviorReport{}, err
 	}
 	cases, err := LoadCases(EvalDir(configPath, definition))
 	if err != nil {

@@ -99,8 +99,13 @@ func (o *Operations) eval(ctx context.Context, call *operation.Call) (operation.
 	if err != nil {
 		return operation.Result{}, notPerformedFailure(err)
 	}
-	if in.Behavior && definition.EvalBehavior == nil {
-		return operation.Result{}, notPerformedFailure(invalid("persona %q does not enable behavior evaluation (set evals.behavior)", definition.ID))
+	if in.Behavior {
+		if err := o.service.ValidateBehaviorReady(&definition); err != nil {
+			return operation.Result{}, notPerformedFailure(err)
+		}
+	}
+	if _, err := LoadCases(EvalDir(o.configPath, &definition)); err != nil {
+		return operation.Result{}, notPerformedFailure(err)
 	}
 	recorded, err := o.service.RunPolicy(ctx, o.configPath, &definition)
 	if err != nil {
@@ -116,8 +121,9 @@ func (o *Operations) eval(ctx context.Context, call *operation.Call) (operation.
 		behaviorLines = BehaviorLines(&report)
 		passed = passed && scored.Passed
 	}
+	resultLabel := "pass"
 	if !passed {
-		return operation.Result{}, moduleFailure(fault.New(ErrorCodeFailed, "the persona evaluation did not pass"))
+		resultLabel = "fail"
 	}
 	failedCases := recorded.FailedCases
 	if failedCases == nil {
@@ -130,7 +136,7 @@ func (o *Operations) eval(ctx context.Context, call *operation.Call) (operation.
 		"failed":         recorded.CasesFailed,
 		"failed_cases":   failedCases,
 		"behavior_lines": behaviorLines,
-		"result":         "pass",
+		"result":         resultLabel,
 	})
 }
 
