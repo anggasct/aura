@@ -49,6 +49,7 @@ func approvalTokenParam() operation.Param {
 		Name:      "approval_token",
 		Kind:      operation.KindString,
 		Secret:    true,
+		MinLength: 1,
 		MaxLength: maxApprovalTokenBytes,
 		Summary:   "one-shot approval token",
 	}
@@ -128,9 +129,10 @@ func Catalog() operation.Catalog {
 					{
 						Name:    "limit",
 						Kind:    operation.KindInteger,
-						Minimum: int64Ptr(0),
+						Minimum: int64Ptr(1),
+						Maximum: int64Ptr(500),
 						Default: json.RawMessage(`100`),
-						Summary: "maximum intents to list; zero means unlimited",
+						Summary: "maximum intents to list",
 					},
 				},
 				Output: fieldsOutput(operation.OutputTable, "id", "state", "provider", "operation", "classification", "updated_at", "age"),

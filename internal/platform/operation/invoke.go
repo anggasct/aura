@@ -281,6 +281,30 @@ func (c *Call) Commit(ctx context.Context, apply func(ctx context.Context) (Resu
 	return c.run.commit(ctx, c, apply)
 }
 
+func (c *Call) CheckReceipt(ctx context.Context) (Result, bool, error) {
+	if c == nil || c.run == nil {
+		return Result{}, false, nilArgument("call")
+	}
+	if c.run.entry.descriptor.Commit != CommitTransactional || c.Caller.Surface == SurfaceCLI || c.IdempotencyKey == "" {
+		return Result{}, false, nil
+	}
+	if c.RequestDigest == "" {
+		return Result{}, false, NewError(ErrorCodeInvalidArgument, "operation: a receipt needs the request digest")
+	}
+	existing, found, err := c.run.registry.receipts.lookup(ctx, c.IdempotencyKey)
+	if err != nil {
+		return Result{}, false, err
+	}
+	if !found {
+		return Result{}, false, nil
+	}
+	recorded, err := recordedResult(&existing, c.RequestDigest)
+	if err != nil {
+		return Result{}, false, err
+	}
+	return recorded, true, nil
+}
+
 func (n *invocation) commit(ctx context.Context, call *Call, apply func(ctx context.Context) (Result, error)) (Result, error) {
 	descriptor := n.entry.descriptor
 	if descriptor.Commit != CommitTransactional {

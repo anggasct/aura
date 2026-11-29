@@ -350,18 +350,21 @@ func (c *Controller) Cancel(ctx context.Context, caller *Caller, runID string) (
 	if isTerminalRunStatus(run.Status) {
 		return RunState{RunID: run.ID, WorkflowID: run.DefinitionID, Status: run.Status}, nil
 	}
-	if err := c.interpreter.Cancel(ctx, run.ID); err != nil {
-		if errors.Is(err, durable.ErrUnknownRun) {
-			if setErr := c.runs.SetRunStatus(ctx, run.ID, RunCancelled); setErr != nil {
-				return RunState{}, setErr
-			}
-			return RunState{RunID: run.ID, WorkflowID: run.DefinitionID, Status: RunCancelled}, nil
-		}
+	if err := c.interpreter.Cancel(ctx, run.ID); err != nil && !errors.Is(err, durable.ErrUnknownRun) {
 		return RunState{}, err
 	}
 	status, err := c.interpreter.RunStatus(ctx, run.ID)
 	if err != nil {
 		return RunState{}, err
+	}
+	if !isTerminalRunStatus(status) {
+		if err := c.runs.SetRunStatus(ctx, run.ID, RunCancelled); err != nil {
+			return RunState{}, err
+		}
+		status, err = c.interpreter.RunStatus(ctx, run.ID)
+		if err != nil {
+			return RunState{}, err
+		}
 	}
 	return RunState{RunID: run.ID, WorkflowID: run.DefinitionID, Status: status}, nil
 }

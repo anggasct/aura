@@ -381,8 +381,8 @@ func (s *Store) Steps(ctx context.Context, runID string) ([]*StepRun, error) {
 
 func (s *Store) SetRunStatus(ctx context.Context, runID, status string) error {
 	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
-		`UPDATE workflow_run SET status = ?, updated_at = ? WHERE id = ?`,
-		status, time.Now().UTC().Format(time.RFC3339Nano), runID,
+		`UPDATE workflow_run SET status = ?, updated_at = ? WHERE id = ? AND status NOT IN (?, ?, ?)`,
+		status, time.Now().UTC().Format(time.RFC3339Nano), runID, RunSucceeded, RunFailed, RunCancelled,
 	)
 	if err != nil {
 		return sqlite.Classify(fmt.Errorf("update run status: %w", err))
@@ -392,7 +392,14 @@ func (s *Store) SetRunStatus(ctx context.Context, runID, status string) error {
 		return sqlite.Classify(fmt.Errorf("read run update: %w", err))
 	}
 	if affected == 0 {
-		return codedError(ErrorCodeRunNotFound, "run "+runID+" is not registered")
+		var existing string
+		err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `SELECT status FROM workflow_run WHERE id = ?`, runID).Scan(&existing)
+		if errors.Is(err, sql.ErrNoRows) {
+			return codedError(ErrorCodeRunNotFound, "run "+runID+" is not registered")
+		}
+		if err != nil {
+			return sqlite.Classify(fmt.Errorf("check run status: %w", err))
+		}
 	}
 	return nil
 }

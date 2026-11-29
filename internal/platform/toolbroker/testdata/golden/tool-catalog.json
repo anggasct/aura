@@ -627,8 +627,9 @@
           },
           "limit": {
             "type": "integer",
-            "minimum": 0,
-            "description": "maximum intents to list; zero means unlimited",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "maximum intents to list",
             "default": 100
           }
         },

@@ -177,7 +177,6 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitTransactional,
-				Needs:       needsWorkflows,
 				Params:      []operation.Param{proposalIDParam()},
 				Output:      fieldsOutput(operation.OutputRecord, "rejected"),
 			},

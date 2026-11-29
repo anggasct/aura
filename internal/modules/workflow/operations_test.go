@@ -500,6 +500,24 @@ func TestWorkflowOperationsKeepCallerSemantics(t *testing.T) {
 		t.Fatalf("tainted cancel = %+v, want policy_denied", taintedCancel)
 	}
 
+	queuedStart := execTool(principal.ClassPublic, "discord:guest", "lobby", workflow.StartToolName, `{"id":"book_visit","objective":"Sunday"}`, false)
+	if queuedStart.Class != toolbroker.ResultOK {
+		t.Fatalf("public queued start = %+v, want ok", queuedStart)
+	}
+	var queuedState workflow.RunState
+	if err := json.Unmarshal([]byte(queuedStart.Output), &queuedState); err != nil || queuedState.RunID == "" {
+		t.Fatalf("decode queued start = %s, %v", queuedStart.Output, err)
+	}
+	f.durable.cancelErr = nil
+	queuedCancel := execTool(principal.ClassPublic, "discord:guest", "lobby", workflow.CancelToolName, `{"run_id":"`+queuedState.RunID+`"}`, false)
+	if queuedCancel.Class != toolbroker.ResultOK || !strings.Contains(queuedCancel.Output, `"status":"cancelled"`) {
+		t.Fatalf("queued cancel = %+v, want ok cancelled", queuedCancel)
+	}
+	storedQueued, err := f.store.Run(t.Context(), queuedState.RunID)
+	if err != nil || storedQueued.Status != workflow.RunCancelled {
+		t.Fatalf("stored queued run after cancel = %+v, %v, want cancelled", storedQueued, err)
+	}
+
 	f.durable.cancelErr = durable.ErrUnknownRun
 	cancelled := execTool(principal.ClassPublic, "discord:guest", "lobby", workflow.CancelToolName, `{"run_id":"`+state.RunID+`"}`, false)
 	f.durable.cancelErr = nil
@@ -507,10 +525,18 @@ func TestWorkflowOperationsKeepCallerSemantics(t *testing.T) {
 		t.Fatalf("unknown-durable cancel = %+v, want ok cancelled", cancelled)
 	}
 
-	if err := f.store.SetRunStatus(t.Context(), state.RunID, workflow.RunSucceeded); err != nil {
+	finishedStart := execTool(principal.ClassOwner, operationtest.OwnerID, "main", workflow.StartToolName, `{"id":"book_visit","objective":"Done"}`, false)
+	if finishedStart.Class != toolbroker.ResultOK {
+		t.Fatalf("owner start for succeeded check = %+v, want ok", finishedStart)
+	}
+	var finishedState workflow.RunState
+	if err := json.Unmarshal([]byte(finishedStart.Output), &finishedState); err != nil || finishedState.RunID == "" {
+		t.Fatalf("decode finished start = %s, %v", finishedStart.Output, err)
+	}
+	if err := f.store.SetRunStatus(t.Context(), finishedState.RunID, workflow.RunSucceeded); err != nil {
 		t.Fatalf("SetRunStatus: %v", err)
 	}
-	finishedCancel := execTool(principal.ClassOwner, operationtest.OwnerID, "main", workflow.CancelToolName, `{"run_id":"`+state.RunID+`"}`, false)
+	finishedCancel := execTool(principal.ClassOwner, operationtest.OwnerID, "main", workflow.CancelToolName, `{"run_id":"`+finishedState.RunID+`"}`, false)
 	if finishedCancel.Class != toolbroker.ResultOK || !strings.Contains(finishedCancel.Output, `"status":"succeeded"`) {
 		t.Fatalf("finished cancel = %+v, want preserved succeeded status", finishedCancel)
 	}
@@ -588,14 +614,18 @@ func TestWorkflowOperationsParityAndValidation(t *testing.T) {
 	if err := os.WriteFile(wsFile, []byte(validYAML), 0o600); err != nil {
 		t.Fatalf("write workspace yaml: %v", err)
 	}
+	outsideFile := filepath.Join(t.TempDir(), "outside.yaml")
+	if err := os.WriteFile(outsideFile, []byte(validYAML), 0o600); err != nil {
+		t.Fatalf("write outside yaml: %v", err)
+	}
 	cliVal, err := f.rig.Registry.Invoke(t.Context(), "workflow.validate", wfCLICall(`{"file":`+mustJSON(t, wsFile)+`}`))
 	if err != nil {
 		t.Fatalf("CLI validate: %v", err)
 	}
-	agentVal := f.rig.Execute(t.Context(), operationtest.RequestFor("aura_workflow_validate", json.RawMessage(`{"file":"sample.yaml"}`), "val-1"))
-	if agentVal.Class != toolbroker.ResultOK || agentVal.Output != string(cliVal.Data) || !strings.Contains(agentVal.Output, `"valid":true`) {
-		t.Fatalf("validate CLI=%s agent=%+v", cliVal.Data, agentVal)
+	if !strings.Contains(string(cliVal.Data), `"valid":true`) {
+		t.Fatalf("CLI validate = %s, want valid:true", cliVal.Data)
 	}
+	assertAgentValidateAuthority(t, f, string(cliVal.Data), outsideFile)
 
 	proposeReq := operationtest.RequestFor("aura_workflow_propose", json.RawMessage(`{"spec":`+sampleProposalSpec+`}`), "propose-1")
 	proposeReq.ContentTaintTracked = true
@@ -986,6 +1016,81 @@ func TestWorkflowChatScopeOwnerAndRedelivery(t *testing.T) {
 	runs, err := f.store.Runs(t.Context(), "")
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("runs after redelivered chat start = %d (%v), want 1", len(runs), err)
+	}
+}
+
+func TestStoreSetRunStatusPreservesTerminalStatus(t *testing.T) {
+	f := newWorkflowOpFixture(t)
+	started, err := f.controller.Start(t.Context(), &workflow.Caller{
+		SessionID:      operationtest.SessionID,
+		PrincipalID:    operationtest.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        operationtest.AgentID,
+	}, "book_visit", "")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := f.store.SetRunStatus(t.Context(), started.RunID, workflow.RunCancelled); err != nil {
+		t.Fatalf("SetRunStatus cancelled: %v", err)
+	}
+	if err := f.store.SetRunStatus(t.Context(), started.RunID, workflow.RunSucceeded); err != nil {
+		t.Fatalf("SetRunStatus late succeeded: %v", err)
+	}
+	run, err := f.store.Run(t.Context(), started.RunID)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if run.Status != workflow.RunCancelled {
+		t.Fatalf("run status after late succeeded = %q, want %q", run.Status, workflow.RunCancelled)
+	}
+	if err := f.store.SetRunStatus(t.Context(), "missing-run", workflow.RunCancelled); !fault.HasCode(err, workflow.ErrorCodeRunNotFound) {
+		t.Fatalf("SetRunStatus missing = %v, want %s", err, workflow.ErrorCodeRunNotFound)
+	}
+}
+
+func TestWorkflowCancelDoesNotMutateDurableOnConflictingOrReplayedKey(t *testing.T) {
+	f := newWorkflowOpFixture(t)
+	owner := &workflow.Caller{
+		SessionID:      operationtest.SessionID,
+		PrincipalID:    operationtest.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        operationtest.AgentID,
+	}
+	first, err := f.controller.Start(t.Context(), owner, "book_visit", "run A")
+	if err != nil {
+		t.Fatalf("Start A: %v", err)
+	}
+	second, err := f.controller.Start(t.Context(), owner, "book_visit", "run B")
+	if err != nil {
+		t.Fatalf("Start B: %v", err)
+	}
+
+	firstRes, err := f.rig.Registry.Invoke(t.Context(), "workflow.cancel", wfChatCall(`{"run_id":"`+first.RunID+`"}`, "cancel-key-1"))
+	if err != nil {
+		t.Fatalf("first cancel: %v", err)
+	}
+	if got := f.durable.cancels(); got != 1 {
+		t.Fatalf("durable cancel calls after first cancel = %d, want 1", got)
+	}
+
+	replayedRes, err := f.rig.Registry.Invoke(t.Context(), "workflow.cancel", wfChatCall(`{"run_id":"`+first.RunID+`"}`, "cancel-key-1"))
+	if err != nil || string(replayedRes.Data) != string(firstRes.Data) {
+		t.Fatalf("replayed cancel = %s, %v; want %s", replayedRes.Data, err, firstRes.Data)
+	}
+	if got := f.durable.cancels(); got != 1 {
+		t.Fatalf("durable cancel calls after exact replay = %d, want 1", got)
+	}
+
+	_, err = f.rig.Registry.Invoke(t.Context(), "workflow.cancel", wfChatCall(`{"run_id":"`+second.RunID+`"}`, "cancel-key-1"))
+	if !fault.HasCode(err, operation.ErrorCodeKeyReused) {
+		t.Fatalf("conflicting cancel = %v, want %s", err, operation.ErrorCodeKeyReused)
+	}
+	if got := f.durable.cancels(); got != 1 {
+		t.Fatalf("durable cancel calls after conflicting key = %d, want 1", got)
+	}
+	runB, err := f.store.Run(t.Context(), second.RunID)
+	if err != nil || runB.Status != workflow.RunQueued {
+		t.Fatalf("run B after conflicting cancel = %+v, %v, want queued", runB, err)
 	}
 }
 

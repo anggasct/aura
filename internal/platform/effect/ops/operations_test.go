@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	"github.com/anggasct/aura/internal/platform/effect"
@@ -247,8 +250,34 @@ func TestEffectsValidationAndPreEffectRefusals(t *testing.T) {
 	if _, err := f.rig.Registry.Invoke(t.Context(), "effects.mark", cliCall(`{"id":"`+intent.ID+`","reason":"ok","approval_token":"tok"}`, "")); !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
 		t.Fatalf("neither succeeded nor failed = %v, want %s", err, operation.ErrorCodeInputInvalid)
 	}
+	if _, err := f.rig.Registry.Invoke(t.Context(), "effects.list", cliCall(`{"state":"unknown","limit":0}`, "")); !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
+		t.Fatalf("limit = 0 = %v, want %s", err, operation.ErrorCodeInputInvalid)
+	}
+	if _, err := f.rig.Registry.Invoke(t.Context(), "effects.list", cliCall(`{"state":"unknown","limit":501}`, "")); !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
+		t.Fatalf("limit = 501 = %v, want %s", err, operation.ErrorCodeInputInvalid)
+	}
 	if _, err := f.rig.Registry.Invoke(t.Context(), "effects.mark", cliCall(`{"id":"`+intent.ID+`","failed":true,"reason":"ok"}`, "")); !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
 		t.Fatalf("missing token = %v, want %s", err, operation.ErrorCodeInputInvalid)
+	}
+	if _, err := f.rig.Registry.Invoke(t.Context(), "effects.mark", cliCall(`{"id":"`+intent.ID+`","failed":true,"reason":"ok","approval_token":""}`, "fallback-token\n")); !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
+		t.Fatalf("empty approval_token = %v, want %s", err, operation.ErrorCodeInputInvalid)
+	}
+	emptyTokenFile := filepath.Join(t.TempDir(), "empty-token")
+	if err := os.WriteFile(emptyTokenFile, nil, 0o600); err != nil {
+		t.Fatalf("write empty token file: %v", err)
+	}
+	cmds, err := operation.Commands([]operation.Catalog{effectops.Catalog()}, func(cmd *cobra.Command, _ *operation.Descriptor, run func(context.Context, operation.Invoker) error) error {
+		return run(cmd.Context(), f.rig.Registry)
+	})
+	if err != nil {
+		t.Fatalf("operation.Commands: %v", err)
+	}
+	cmds[0].SetIn(bytes.NewBufferString("fallback-token\n"))
+	cmds[0].SetOut(&bytes.Buffer{})
+	cmds[0].SetErr(&bytes.Buffer{})
+	cmds[0].SetArgs([]string{"mark", intent.ID, "--failed", "--reason", "ok", "--approval-token-file", emptyTokenFile})
+	if err := cmds[0].ExecuteContext(t.Context()); !clikit.IsUsageError(err) {
+		t.Fatalf("empty --approval-token-file error = %v, want usage error", err)
 	}
 	if _, err := f.rig.Registry.Invoke(t.Context(), "effects.prune", cliCall(`{"before":"not-a-timestamp"}`, "")); !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
 		t.Fatalf("invalid before = %v, want %s", err, operation.ErrorCodeInputInvalid)

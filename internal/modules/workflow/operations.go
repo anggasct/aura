@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
 type OperationDeps struct {
@@ -179,7 +180,7 @@ func (o *Operations) validate(ctx context.Context, call *operation.Call) (operat
 	}
 	content, err := io.ReadAll(io.LimitReader(file, maxDefinitionBytes+1))
 	if err != nil {
-		return operation.Result{}, moduleFailure(codedError(ErrorCodeSpecInvalid, "read definition: "+err.Error()))
+		return operation.Result{}, moduleFailure(codedError(ErrorCodeSpecInvalid, "workflow definition file could not be read"))
 	}
 	if len(content) > maxDefinitionBytes {
 		return operation.Result{}, moduleFailure(codedError(ErrorCodeSpecInvalid, "workflow definition exceeds maximum size"))
@@ -449,17 +450,23 @@ func (o *Operations) cancel(ctx context.Context, call *operation.Call) (operatio
 	if caller.Tainted {
 		return operation.Result{}, moduleFailure(codedError(ErrorCodeNotPermitted, "this workflow is not available on an untrusted turn"))
 	}
-	run, err := o.visibleRunFor(ctx, caller, in.RunID)
+	_, replayed, err := call.CheckReceipt(ctx)
 	if err != nil {
-		return operation.Result{}, moduleFailure(err)
+		return operation.Result{}, err
 	}
-	if !isTerminalRunStatus(run.Status) {
-		if err := o.interpreter.Cancel(ctx, run.ID); err != nil && !errors.Is(err, durable.ErrUnknownRun) {
+	if !replayed {
+		run, err := o.visibleRunFor(ctx, caller, in.RunID)
+		if err != nil {
 			return operation.Result{}, moduleFailure(err)
+		}
+		if !isTerminalRunStatus(run.Status) {
+			if err := o.interpreter.Cancel(ctx, run.ID); err != nil && !errors.Is(err, durable.ErrUnknownRun) {
+				return operation.Result{}, moduleFailure(err)
+			}
 		}
 	}
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
-		current, err := o.visibleRunFor(ctx, caller, run.ID)
+		current, err := o.visibleRunFor(ctx, caller, in.RunID)
 		if err != nil {
 			return operation.Result{}, err
 		}
@@ -468,7 +475,11 @@ func (o *Operations) cancel(ctx context.Context, call *operation.Call) (operatio
 			if err := o.store.SetRunStatus(ctx, current.ID, RunCancelled); err != nil {
 				return operation.Result{}, err
 			}
-			status = RunCancelled
+			updated, err := o.store.Run(ctx, current.ID)
+			if err != nil {
+				return operation.Result{}, err
+			}
+			status = updated.Status
 		}
 		return operation.JSONResult(RunState{
 			RunID:      current.ID,
@@ -567,7 +578,9 @@ func (o *Operations) propose(ctx context.Context, call *operation.Call) (operati
 		if err := o.store.CreateProposal(ctx, proposal); err != nil {
 			return operation.Result{}, err
 		}
-		didCreate = true
+		sqlite.AfterCommit(ctx, o.store.db, func() {
+			didCreate = true
+		})
 		return operation.JSONResult(summary)
 	})
 	if err != nil {
