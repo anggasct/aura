@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -43,6 +44,7 @@ type ToolProviderDeps struct {
 	Bus         *SettlementBus
 	TaintReader TaintReader
 	AgentTools  AgentToolResolver
+	Logger      *slog.Logger
 	Now         func() time.Time
 }
 
@@ -145,19 +147,28 @@ func (p *toolProvider) Tools() []toolbroker.ToolRegistration {
 	return registrations
 }
 
+type spawnBackgroundOutput struct {
+	ChildID    string `json:"child_id"`
+	SessionID  string `json:"session_id"`
+	AgentID    string `json:"agent_id"`
+	Generation int    `json:"generation"`
+	State      string `json:"state"`
+	DurableKey string `json:"durable_key"`
+	Deadline   string `json:"deadline"`
+	Tainted    bool   `json:"tainted"`
+}
+
 type spawnOutput struct {
 	ChildID    string   `json:"child_id"`
 	SessionID  string   `json:"session_id"`
 	AgentID    string   `json:"agent_id"`
 	Generation int      `json:"generation"`
 	State      string   `json:"state"`
-	DurableKey string   `json:"durable_key,omitempty"`
-	Deadline   string   `json:"deadline,omitempty"`
 	Status     string   `json:"status,omitempty"`
 	Output     string   `json:"output,omitempty"`
 	Artifacts  []string `json:"artifacts,omitempty"`
-	TokensUsed int64    `json:"tokens_used,omitempty"`
-	CostMicros int64    `json:"cost_micros,omitempty"`
+	TokensUsed int64    `json:"tokens_used"`
+	CostMicros int64    `json:"cost_micros"`
 	TimedOut   bool     `json:"timed_out,omitempty"`
 	Tainted    bool     `json:"tainted"`
 	Trust      string   `json:"trust,omitempty"`
@@ -271,7 +282,7 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 	}
 
 	if args.Background {
-		out := spawnOutput{
+		out := spawnBackgroundOutput{
 			ChildID:    spawn.ID,
 			SessionID:  spawn.SessionID,
 			AgentID:    cmp.Or(spawn.AgentID, targetAgent),
@@ -367,7 +378,9 @@ func (p *toolProvider) handleWait(ctx context.Context, request *toolbroker.ToolR
 		run := &runs[i]
 		gen := max(run.Generation, 1)
 		if isTerminalState(run.State) {
-			_ = p.deps.Store.MarkOutboxDelivered(ctx, run.ID, gen, now)
+			if markErr := p.deps.Store.MarkOutboxDelivered(ctx, run.ID, gen, now); markErr != nil {
+				p.logger().WarnContext(ctx, "mark child completion outbox delivered", "component", "child", "child_id", run.ID, "generation", gen, "error", markErr)
+			}
 		}
 		tainted := p.sessionTainted(ctx, run.ChildSessionID)
 		if tainted {
@@ -442,6 +455,13 @@ func (p *toolProvider) resolveAllowedGrants(parentAgent, targetAgent string, req
 		}
 	}
 	return allowed, nil
+}
+
+func (p *toolProvider) logger() *slog.Logger {
+	if p != nil && p.deps != nil && p.deps.Logger != nil {
+		return p.deps.Logger
+	}
+	return slog.Default()
 }
 
 func (p *toolProvider) sessionTainted(ctx context.Context, sessionID string) bool {

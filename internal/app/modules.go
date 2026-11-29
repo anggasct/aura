@@ -317,6 +317,7 @@ func (b *build) buildServerChildren(_ context.Context) error {
 		Runtime:      runtime,
 		TaintReader:  turnstore.NewTaintReader(b.db),
 		AgentTools:   childAgentToolResolver{registry: b.registry, broker: b.broker},
+		Logger:       b.logger,
 		Prices:       b.prices,
 		Currency:     b.cfg.Usage.Currency,
 		Personas:     personas,

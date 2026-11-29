@@ -219,6 +219,15 @@ func TestSpawnChildSyncAndParallelWaitChildren(t *testing.T) {
 	if !strings.Contains(syncOut.Output, "analyze alpha") {
 		t.Fatalf("sync output = %q, want task echo", syncOut.Output)
 	}
+	var syncRaw map[string]any
+	if err := json.Unmarshal(syncRes.Output, &syncRaw); err != nil {
+		t.Fatalf("unmarshal sync raw map: %v", err)
+	}
+	for _, key := range []string{"tokens_used", "cost_micros"} {
+		if _, ok := syncRaw[key]; !ok {
+			t.Fatalf("sync output %s missing required key %q", string(syncRes.Output), key)
+		}
+	}
 
 	replayRes := callSpawn(&toolbroker.ToolRequest{
 		RequestID:       "req-2",

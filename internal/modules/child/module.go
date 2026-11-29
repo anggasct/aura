@@ -3,6 +3,7 @@ package child
 import (
 	"context"
 	"database/sql"
+	"log/slog"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -24,6 +25,7 @@ type ModuleDeps struct {
 	Bus          *SettlementBus
 	TaintReader  TaintReader
 	AgentTools   AgentToolResolver
+	Logger       *slog.Logger
 	Prices       *aurausage.PriceRegistry
 	Currency     string
 	Personas     PersonaKnowledge
@@ -146,6 +148,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 			Bus:         bus,
 			TaintReader: taintReader,
 			AgentTools:  deps.AgentTools,
+			Logger:      deps.Logger,
 			Now:         deps.Now,
 		})
 		if err != nil {

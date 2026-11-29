@@ -1,12 +1,20 @@
 package child
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 func TestSpawnAndWaitToolSchemaAndValidation(t *testing.T) {
@@ -85,4 +93,76 @@ func TestSettlementBusNotifyAndUnsubscribe(t *testing.T) {
 	}
 	unsub()
 	bus.Notify("ch-1")
+}
+
+type staticTaintReader struct{}
+
+func (staticTaintReader) SessionTaint(context.Context, string, string, string) (turn.TaintMark, bool, error) {
+	return turn.TaintMark{}, false, nil
+}
+
+func TestWaitChildrenLogsWarningWhenMarkOutboxDeliveredFails(t *testing.T) {
+	store, db := newTestStore(t)
+	ctx := t.Context()
+	now := time.Date(2026, 8, 12, 9, 0, 0, 0, time.UTC)
+	nowStr := now.Format(time.RFC3339Nano)
+	seedChildSessions(t, db, "sess-parent-w", "sess-child-w")
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO child_run (id, idempotency_key, parent_session_id, parent_turn_id, parent_invocation_id, child_session_id, durable_key, context_digest, grants_json, budget_json, state, deadline, created_at, updated_at, result_status, result_output)
+		 VALUES ('ch-warn-1', 'idem-w1', 'sess-parent-w', 't-1', 'inv-1', 'sess-child-w', 'child/ch-warn-1/g1', 'dig', '[]', '{}', 'succeeded', ?, ?, ?, 'completed', 'ok')`,
+		nowStr, nowStr, nowStr,
+	); err != nil {
+		t.Fatalf("insert child_run: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DROP TABLE child_completion_outbox`); err != nil {
+		t.Fatalf("drop child_completion_outbox: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	prov, err := NewToolProvider(&ToolProviderDeps{
+		Store:       store,
+		TaintReader: staticTaintReader{},
+		Logger:      slog.New(slog.NewJSONHandler(&logBuf, nil)),
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewToolProvider: %v", err)
+	}
+	var waitAdapter toolbroker.Adapter
+	for _, reg := range prov.Tools() {
+		if reg.Definition.Name == WaitToolName {
+			waitAdapter = reg.Adapter
+		}
+	}
+	if waitAdapter == nil {
+		t.Fatal("wait_children adapter not found")
+	}
+	res, err := waitAdapter(ctx, &toolbroker.ToolRequest{
+		RequestID:      "req-w1",
+		TurnID:         "t-1",
+		SessionID:      "sess-parent-w",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		ToolName:       WaitToolName,
+		ToolVersion:    tools.Version,
+		Arguments:      json.RawMessage(`{"child_ids":["ch-warn-1"]}`),
+	}, approval.Constraints{})
+	if err != nil {
+		t.Fatalf("waitAdapter: %v", err)
+	}
+	if res.Class != toolbroker.ResultOK {
+		t.Fatalf("res.Class = %q, want %q", res.Class, toolbroker.ResultOK)
+	}
+	var out waitOutput
+	if err := json.Unmarshal(res.Output, &out); err != nil {
+		t.Fatalf("unmarshal waitOutput: %v", err)
+	}
+	if len(out.Children) != 1 || out.Children[0].ChildID != "ch-warn-1" || out.Children[0].State != StatusSucceeded {
+		t.Fatalf("unexpected wait output: %+v", out)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "mark child completion outbox delivered") || !strings.Contains(logged, "ch-warn-1") {
+		t.Fatalf("expected warning log for MarkOutboxDelivered failure, got: %s", logged)
+	}
 }
