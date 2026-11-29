@@ -765,7 +765,7 @@ func (a *Adapter) postPresenceMessage(ctx context.Context, req *runtimechannelho
 	intent, err := a.effects.Execute(ctx, &effect.PrepareRequest{
 		SessionID:      req.ConversationID,
 		IdempotencyKey: idempotencyKey(req.EffectID, channelID, "s0", text),
-		Provider:       "discord",
+		Provider:       ProviderName,
 		Operation:      OpSendMessage,
 		Classification: effect.ClassificationEffectful,
 		Request:        request,
@@ -785,7 +785,7 @@ func (a *Adapter) patchPresenceMessage(ctx context.Context, req *runtimechannelh
 	intent, err := a.effects.Execute(ctx, &effect.PrepareRequest{
 		SessionID:      req.ConversationID,
 		IdempotencyKey: idempotencyKey(req.EffectID, channelID, "se0", text),
-		Provider:       "discord",
+		Provider:       ProviderName,
 		Operation:      opEditMessage,
 		Classification: effect.ClassificationEffectful,
 		Request:        request,

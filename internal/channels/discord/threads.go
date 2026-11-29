@@ -233,7 +233,7 @@ func (a *Adapter) createThreadForTrigger(ctx context.Context, msg *messagePayloa
 	intent, err := a.effects.Execute(ctx, &effect.PrepareRequest{
 		SessionID:      sessionID,
 		IdempotencyKey: "discord:thread:" + msg.ID,
-		Provider:       "discord",
+		Provider:       ProviderName,
 		Operation:      OpCreateThread,
 		Classification: effect.ClassificationEffectful,
 		Request:        request,
