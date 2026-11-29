@@ -90,6 +90,9 @@ func TestGmailManifestAgreesWithTheConnector(t *testing.T) {
 		if (tool.Tier == plugin.TierEffect) != wantEffect || (wantEffect && !slices.Equal(tool.Display, []string{"to", "cc", "subject", "reply_to_id", "body"})) {
 			t.Fatalf("tool %s tier %s display %v", tool.Name, tool.Tier, tool.Display)
 		}
+		if tool.NoStandingGrant != wantEffect || tool.ExactDisplay {
+			t.Fatalf("tool %s no_standing_grant=%t exact_display=%t, want %t and false", tool.Name, tool.NoStandingGrant, tool.ExactDisplay, wantEffect)
+		}
 	}
 	slices.Sort(declared)
 	if len(described) != len(declared) || !slices.Equal(declared, []string{"draft", "read", "search", "send"}) {
@@ -119,7 +122,7 @@ func TestGmailBundleInstallsReviewsAndApprovesShowingScopesHostsAndTools(t *test
 		"gmail.read [read]",
 		"gmail.draft [effect]",
 		"gmail.send [effect]",
-		"approval shows: to, cc, subject, reply_to_id, body",
+		"approval shows: to, cc, subject, reply_to_id, body; no_standing_grant",
 		"client_id -> env://AURA_GMAIL_CLIENT_ID",
 		"backend: connector ./bin/aura-connector-gmail",
 	} {

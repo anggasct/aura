@@ -90,6 +90,8 @@ func TestDigestChangesWithAnythingTheBundleRuns(t *testing.T) {
 		}},
 		{name: "tool description", manifest: replaceOnce(t, baseManifest, "List active alerts.", "List all alerts."), files: base},
 		{name: "tool tier", manifest: replaceOnce(t, baseManifest, "tier: read\negress", "tier: effect\negress"), files: base},
+		{name: "tool exact_display", manifest: replaceOnce(t, baseManifest, "tier: read\negress", "tier: read\n    exact_display: true\negress"), files: base},
+		{name: "tool no_standing_grant", manifest: replaceOnce(t, baseManifest, "tier: read\negress", "tier: read\n    no_standing_grant: true\negress"), files: base},
 		{name: "version", manifest: replaceOnce(t, baseManifest, "version: 1.0.0", "version: 1.0.1"), files: base},
 		{name: "egress", manifest: replaceOnce(t, baseManifest, "[api.weather.example]", "[api.weather.example, other.example]"), files: base},
 		{name: "args", manifest: replaceOnce(t, baseManifest, "[--quiet]", "[--verbose]"), files: base},

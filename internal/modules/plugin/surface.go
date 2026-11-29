@@ -25,11 +25,13 @@ const (
 	ChangeChanged = "changed"
 	ChangeRemoved = "removed"
 
-	DetailTierRaised         = "tier raised"
-	DetailTierLowered        = "tier lowered"
-	DetailDescriptionChanged = "description changed"
-	DetailDisplayChanged     = "approval display changed"
-	DetailRefChanged         = "reference changed"
+	DetailTierRaised           = "tier raised"
+	DetailTierLowered          = "tier lowered"
+	DetailDescriptionChanged   = "description changed"
+	DetailDisplayChanged       = "approval display changed"
+	DetailExactDisplayChanged  = "exact display changed"
+	DetailStandingGrantChanged = "standing grant policy changed"
+	DetailRefChanged           = "reference changed"
 )
 
 type GrantKey struct {
@@ -43,10 +45,12 @@ type Grant struct {
 }
 
 type ToolSurface struct {
-	Tier        string
-	Description string
-	Display     []string
-	Fingerprint string
+	Tier            string
+	Description     string
+	Display         []string
+	ExactDisplay    bool
+	NoStandingGrant bool
+	Fingerprint     string
 }
 
 type Surface struct {
@@ -88,6 +92,12 @@ func ToolFingerprint(tool *Tool) string {
 	if len(tool.Display) > 0 {
 		parts = append(parts, "display", strings.Join(tool.Display, ","))
 	}
+	if tool.ExactDisplay {
+		parts = append(parts, "exact_display", "true")
+	}
+	if tool.NoStandingGrant {
+		parts = append(parts, "no_standing_grant", "true")
+	}
 	return fingerprint(parts...)
 }
 
@@ -126,7 +136,14 @@ func SurfaceOf(manifest *Manifest, bundleSHA256 string) (Surface, error) {
 	}
 	for i := range normalized.Tools {
 		tool := &normalized.Tools[i]
-		surface.Tools[tool.Name] = ToolSurface{Tier: tool.Tier, Description: tool.Description, Display: slices.Clone(tool.Display), Fingerprint: ToolFingerprint(tool)}
+		surface.Tools[tool.Name] = ToolSurface{
+			Tier:            tool.Tier,
+			Description:     tool.Description,
+			Display:         slices.Clone(tool.Display),
+			ExactDisplay:    tool.ExactDisplay,
+			NoStandingGrant: tool.NoStandingGrant,
+			Fingerprint:     ToolFingerprint(tool),
+		}
 	}
 	for _, capability := range normalized.Capabilities {
 		surface.Values[GrantKey{SurfaceCapability, capability}] = ValueFingerprint(SurfaceCapability, capability)
@@ -184,7 +201,7 @@ func Compare(approved, candidate *Surface) Diff {
 		case !known:
 			diff.Widened = append(diff.Widened, Change{Surface: SurfaceTool, Value: name, Kind: ChangeAdded})
 		case previous.Fingerprint != next.Fingerprint:
-			diff.Widened = append(diff.Widened, Change{Surface: SurfaceTool, Value: name, Kind: ChangeChanged, Detail: toolChangeDetail(previous, next)})
+			diff.Widened = append(diff.Widened, Change{Surface: SurfaceTool, Value: name, Kind: ChangeChanged, Detail: toolChangeDetail(&previous, &next)})
 		}
 	}
 	for _, name := range sortedKeys(approved.Tools) {
@@ -209,17 +226,26 @@ func Compare(approved, candidate *Surface) Diff {
 	return diff
 }
 
-func toolChangeDetail(previous, next ToolSurface) string {
-	switch {
-	case tierRank(next.Tier) > tierRank(previous.Tier):
-		return DetailTierRaised
-	case tierRank(next.Tier) < tierRank(previous.Tier):
-		return DetailTierLowered
-	case previous.Description != next.Description:
-		return DetailDescriptionChanged
-	default:
-		return DetailDisplayChanged
+func toolChangeDetail(previous, next *ToolSurface) string {
+	details := make([]string, 0, 5)
+	if tierRank(next.Tier) > tierRank(previous.Tier) {
+		details = append(details, DetailTierRaised)
+	} else if tierRank(next.Tier) < tierRank(previous.Tier) {
+		details = append(details, DetailTierLowered)
 	}
+	if previous.Description != next.Description {
+		details = append(details, DetailDescriptionChanged)
+	}
+	if !slices.Equal(previous.Display, next.Display) {
+		details = append(details, DetailDisplayChanged)
+	}
+	if previous.ExactDisplay != next.ExactDisplay {
+		details = append(details, DetailExactDisplayChanged)
+	}
+	if previous.NoStandingGrant != next.NoStandingGrant {
+		details = append(details, DetailStandingGrantChanged)
+	}
+	return strings.Join(details, ", ")
 }
 
 func sortedKeys[V any](values map[string]V) []string {

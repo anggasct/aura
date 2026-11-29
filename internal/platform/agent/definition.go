@@ -123,12 +123,26 @@ func (d *Definition) StepToolAllowed(class principal.Class, tool *tools.Definiti
 		ceiling, restricted := d.ToolCeiling(class)
 		return restricted && tools.ListedInCeiling(ceiling, tool.Name, tool)
 	}
+	if tool.Plugin != nil {
+		switch class {
+		case principal.ClassOwner:
+			return d.ListsPlugin(tool.Plugin.ID)
+		case principal.ClassTrusted:
+			if !d.ListsPlugin(tool.Plugin.ID) {
+				return false
+			}
+			ceiling, _ := d.ToolCeiling(class)
+			return tools.ListedInCeiling(ceiling, tool.Name, tool)
+		default:
+			return false
+		}
+	}
 	switch class {
 	case principal.ClassOwner:
 		if len(d.Tools) > 0 {
 			return tools.ListedInCeiling(d.Tools, tool.Name, tool)
 		}
-		return tool.Server == "" && tool.Plugin == nil && !tool.OptIn
+		return tool.Server == "" && !tool.OptIn
 	case principal.ClassTrusted, principal.ClassPublic:
 		ceiling, _ := d.ToolCeiling(class)
 		return tools.ListedInCeiling(ceiling, tool.Name, tool)

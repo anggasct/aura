@@ -792,3 +792,158 @@ func TestPluginTransactionalOperationsWriteOnlyInsideCommit(t *testing.T) {
 		})
 	})
 }
+
+func TestReviewAndApprovePreviewSurfaceExactDisplayAndNoStandingGrant(t *testing.T) {
+	manifestV1 := `api_version: aura.plugin/v1
+id: forge
+version: 1.0.0
+name: Forge
+description: Repository operations.
+capabilities: [network]
+tools:
+  - name: comment
+    description: Comment on an issue.
+    tier: effect
+    display: [repo, number, body]
+    exact_display: true
+    no_standing_grant: true
+  - name: inspect
+    description: Inspect an issue.
+    tier: read
+    exact_display: true
+  - name: label
+    description: Apply a label.
+    tier: effect
+    no_standing_grant: true
+  - name: ping
+    description: Ping the API.
+    tier: read
+egress: [api.forge.example]
+secrets: []
+auth:
+  kind: none
+backend:
+  kind: mcp
+  transport: streamable_http
+  url: https://api.forge.example/mcp
+`
+	f := newPluginOpFixture(t)
+	ctx := t.Context()
+	bundleDir := filepath.Join(f.workspace, "forge")
+	writePluginBundle(t, bundleDir, manifestV1)
+
+	installed, err := f.service.Install(ctx, bundleDir)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	rev, err := f.service.Review(ctx, "forge")
+	if err != nil {
+		t.Fatalf("Review: %v", err)
+	}
+	byName := make(map[string]plugin.ReviewTool, len(rev.Tools))
+	for _, tool := range rev.Tools {
+		byName[tool.Name] = tool
+	}
+	if !byName["comment"].ExactDisplay || !byName["comment"].NoStandingGrant {
+		t.Fatalf("comment review tool = %+v", byName["comment"])
+	}
+	if !byName["inspect"].ExactDisplay || byName["inspect"].NoStandingGrant {
+		t.Fatalf("inspect review tool = %+v", byName["inspect"])
+	}
+	if byName["label"].ExactDisplay || !byName["label"].NoStandingGrant {
+		t.Fatalf("label review tool = %+v", byName["label"])
+	}
+	if byName["ping"].ExactDisplay || byName["ping"].NoStandingGrant {
+		t.Fatalf("ping review tool = %+v", byName["ping"])
+	}
+
+	formatted := strings.Join(plugin.FormatReview(rev), "\n")
+	for _, want := range []string{
+		"    approval shows, in order: repo, number, body",
+		"    approval policy: exact_display, no_standing_grant",
+		"    approval policy: exact_display",
+		"    approval policy: no_standing_grant",
+	} {
+		if !strings.Contains(formatted, want) {
+			t.Errorf("FormatReview missing %q:\n%s", want, formatted)
+		}
+	}
+
+	opReview, err := f.rig.Registry.Invoke(ctx, "plugin.review", cliPluginCall(`{"id":"forge"}`, ""))
+	if err != nil {
+		t.Fatalf("plugin.review: %v", err)
+	}
+	var reviewBody struct {
+		Tools []string `json:"tools"`
+	}
+	if err := json.Unmarshal(opReview.Data, &reviewBody); err != nil {
+		t.Fatalf("decode plugin.review: %v", err)
+	}
+	joinedReviewTools := strings.Join(reviewBody.Tools, "\n")
+	for _, want := range []string{
+		"forge.comment [effect]: Comment on an issue. (approval shows: repo, number, body; exact_display; no_standing_grant)",
+		"forge.inspect [read]: Inspect an issue. (exact_display)",
+		"forge.label [effect]: Apply a label. (no_standing_grant)",
+		"forge.ping [read]: Ping the API.",
+	} {
+		if !strings.Contains(joinedReviewTools, want) {
+			t.Errorf("plugin.review tools missing %q:\n%s", want, joinedReviewTools)
+		}
+	}
+	if strings.Contains(joinedReviewTools, "forge.ping [read]: Ping the API. (") {
+		t.Errorf("ping unexpectedly rendered policy parenthetical:\n%s", joinedReviewTools)
+	}
+
+	input := `{"id":"forge","digest":"` + installed.Digest[:16] + `"}`
+	preview, err := f.rig.Registry.Preview(ctx, "plugin.approve", cliPluginCall(input, ""))
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	previewText := strings.Join(preview.Lines, "\n")
+	for _, want := range []string{
+		"forge.comment [effect, exact_display, no_standing_grant]",
+		"forge.inspect [read, exact_display]",
+		"forge.label [effect, no_standing_grant]",
+		"forge.ping [read]",
+	} {
+		if !strings.Contains(previewText, want) {
+			t.Errorf("approve preview missing %q:\n%s", want, previewText)
+		}
+	}
+
+	approveCall := cliPluginCall(input, "cli:approve-forge-v1")
+	approveCall.PreviewDigest = preview.Digest
+	approveCall.Confirmation = preview.Code
+	if _, err := f.rig.Registry.Invoke(ctx, "plugin.approve", approveCall); err != nil {
+		t.Fatalf("plugin.approve: %v", err)
+	}
+
+	plan, err := f.service.Plan(ctx)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(plan.Active) != 1 || len(plan.Active[0].Tools) != 4 {
+		t.Fatalf("plan = %+v", plan)
+	}
+	planByName := make(map[string]plugin.ApprovedTool, len(plan.Active[0].Tools))
+	for _, tool := range plan.Active[0].Tools {
+		planByName[tool.Name] = tool
+	}
+	if !planByName["comment"].ExactDisplay || !planByName["comment"].NoStandingGrant || !planByName["inspect"].ExactDisplay || planByName["inspect"].NoStandingGrant || planByName["label"].ExactDisplay || !planByName["label"].NoStandingGrant {
+		t.Fatalf("plan tools = %+v", planByName)
+	}
+
+	manifestV2 := strings.Replace(manifestV1, "version: 1.0.0", "version: 1.0.1", 1)
+	manifestV2 = strings.Replace(manifestV2, "    exact_display: true\n    no_standing_grant: true\n", "    no_standing_grant: true\n", 1)
+	writePluginBundle(t, bundleDir, manifestV2)
+	installedV2, err := f.service.Install(ctx, bundleDir)
+	if err != nil {
+		t.Fatalf("Install v2: %v", err)
+	}
+	if installedV2.Digest == installed.Digest {
+		t.Fatal("v2 digest matched v1 after removing exact_display")
+	}
+	if _, err := f.service.Approve(ctx, "forge", installed.Digest[:16]); !fault.HasCode(err, plugin.ErrDigestMismatch) {
+		t.Fatalf("stale digest approve = %v, want %s", err, plugin.ErrDigestMismatch)
+	}
+}

@@ -56,6 +56,17 @@ func ValidateDisplayNames(display []string) error {
 	return nil
 }
 
+func strictObjectSchema(schema json.RawMessage) (map[string]json.RawMessage, error) {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(schema, &root); err != nil || root == nil {
+		return nil, errorf(ErrorCodeDisplayInvalid, "the input schema is not an object")
+	}
+	if !bytes.Equal(bytes.TrimSpace(root["additionalProperties"]), []byte("false")) {
+		return nil, errorf(ErrorCodeDisplayInvalid, "the input schema must set additionalProperties to false")
+	}
+	return root, nil
+}
+
 func CheckDisplaySchema(display []string, schema json.RawMessage) error {
 	if len(display) == 0 {
 		return nil
@@ -63,12 +74,9 @@ func CheckDisplaySchema(display []string, schema json.RawMessage) error {
 	if err := ValidateDisplayNames(display); err != nil {
 		return err
 	}
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(schema, &root); err != nil || root == nil {
-		return errorf(ErrorCodeDisplayInvalid, "the input schema is not an object")
-	}
-	if !bytes.Equal(bytes.TrimSpace(root["additionalProperties"]), []byte("false")) {
-		return errorf(ErrorCodeDisplayInvalid, "the input schema must set additionalProperties to false")
+	root, err := strictObjectSchema(schema)
+	if err != nil {
+		return err
 	}
 	var properties map[string]json.RawMessage
 	if err := json.Unmarshal(root["properties"], &properties); err != nil {
@@ -80,6 +88,17 @@ func CheckDisplaySchema(display []string, schema json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+func CheckExactDisplaySchema(display []string, exactDisplay bool, schema json.RawMessage) error {
+	if len(display) > 0 {
+		return CheckDisplaySchema(display, schema)
+	}
+	if !exactDisplay {
+		return nil
+	}
+	_, err := strictObjectSchema(schema)
+	return err
 }
 
 func (d *Definition) ApprovalText(arguments json.RawMessage, redact func(string) string) (string, error) {

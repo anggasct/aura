@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -19,6 +21,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -56,7 +59,9 @@ func newManagerFixture(t *testing.T, build func(api *fakeAPI) func(index int) fu
 	}
 	f := &managerFixture{t: t, api: newFakeAPI(t), executor: executor, approve: true}
 	f.broker, err = toolbroker.New(&toolbroker.Options{
-		HostCapabilities: capabilitytest.Host(t), Effects: executor,
+		HostCapabilities:  capabilitytest.Host(t),
+		Effects:           executor,
+		ApprovalReachable: func(string) bool { return true },
 		ApprovalDecider: func(_ context.Context, prompt *toolbroker.ApprovalPrompt) (bool, error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -567,5 +572,363 @@ func TestToolFailureTextCarriesNoInternalDetail(t *testing.T) {
 	cancelled := toolFailure(&Tool{Name: "search"}, wrapFailure(ErrBackendUnavailable, context.Canceled, "the call was cancelled"))
 	if !errors.Is(cancelled, context.Canceled) {
 		t.Fatalf("a cancelled call lost its cause: %v", cancelled)
+	}
+}
+
+type fakeStandingAccess struct {
+	ceilings map[principal.Class][]string
+	standing bool
+	lookups  atomic.Int64
+}
+
+func (a *fakeStandingAccess) ToolCeiling(_ string, class principal.Class) ([]string, bool) {
+	allowed, ok := a.ceilings[class]
+	return allowed, ok
+}
+
+func (a *fakeStandingAccess) StandingGrant(context.Context, string, string, string, string) (bool, error) {
+	a.lookups.Add(1)
+	return a.standing, nil
+}
+
+func findDefinition(broker *toolbroker.Broker, name string) (tools.Definition, bool) {
+	defs := broker.Definitions()
+	for i := range defs {
+		if defs[i].Name == name {
+			return defs[i], true
+		}
+	}
+	return tools.Definition{}, false
+}
+
+func describeStrictSchemas(schemas map[string]map[string]any) map[string]any {
+	described := make([]map[string]any, 0, len(schemas))
+	for name, schema := range schemas {
+		described = append(described, map[string]any{
+			"name": name, "description": "connector text for " + name, "input_schema": schema,
+		})
+	}
+	return map[string]any{"v": Version, "type": "tools", "tools": described}
+}
+
+func TestConnectorAndMCPHideExactDisplayToolsWithoutStrictSchema(t *testing.T) {
+	t.Run("startup hides loose schemas and accepts zero-argument strict schema", func(t *testing.T) {
+		schemas := map[string]map[string]any{
+			"loose_exact":    {"type": "object"},
+			"loose_display":  {"type": "object", "properties": map[string]any{"repo": map[string]any{"type": "string"}}},
+			"zero_arg_exact": {"type": "object", "additionalProperties": false},
+		}
+		f := newManagerFixture(t, func(*fakeAPI) func(int) func(map[string]any) (any, error) {
+			return func(int) func(map[string]any) (any, error) {
+				return func(in map[string]any) (any, error) {
+					if kindOf(in) == "describe" {
+						return describeStrictSchemas(schemas), nil
+					}
+					return resultReply(callOf(in), map[string]any{"ok": true}), nil
+				}
+			}
+		}, func(cfg *Config) {
+			cfg.Tools = []Tool{
+				{Name: "loose_exact", Description: "Loose exact.", Effect: true, ExactDisplay: true},
+				{Name: "loose_display", Description: "Loose display.", Effect: true, Display: []string{"repo"}, ExactDisplay: true},
+				{Name: "zero_arg_exact", Description: "Zero arg exact.", Effect: true, ExactDisplay: true},
+			}
+		})
+		f.starter.scripted = true
+		f.start()
+		if names := f.toolNames(); !slices.Equal(names, []string{"plugin_mailer_zero_arg_exact"}) {
+			t.Fatalf("registered tools = %v", names)
+		}
+		statuses := f.manager.Statuses()
+		drift := slices.Clone(statuses[0].Drift)
+		slices.Sort(drift)
+		if !slices.Equal(drift, []string{"loose_display", "loose_exact"}) {
+			t.Fatalf("drift = %v", drift)
+		}
+	})
+
+	t.Run("restart drift rejects exact_display tool when schema loses additionalProperties false", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			strict := map[string]map[string]any{
+				"ping": {"type": "object", "additionalProperties": false},
+			}
+			loose := map[string]map[string]any{
+				"ping": {"type": "object"},
+			}
+			starter := newStarter(func(index int) func(map[string]any) (any, error) {
+				return func(in map[string]any) (any, error) {
+					if kindOf(in) == "describe" {
+						if index == 0 {
+							return describeStrictSchemas(strict), nil
+						}
+						return describeStrictSchemas(loose), nil
+					}
+					if index == 0 {
+						return nil, errSessionGone
+					}
+					return resultReply(callOf(in), map[string]any{"ok": true}), nil
+				}
+			})
+			starter.scripted = true
+			h := newTestHost(t, nil, starter, &bearerAuth{}, Tool{Name: "ping", Description: "Ping.", ExactDisplay: true})
+			_, fail := invokeTool(t, h, readTool(h))
+			mustCode(t, fail, ErrBackendUnavailable)
+			time.Sleep(RestartInterval)
+			_, fail = invokeTool(t, h, readTool(h))
+			mustCode(t, fail, ErrToolDrift)
+			if starter.openSessions() != 0 {
+				t.Fatal("drifted session stayed open")
+			}
+		})
+	})
+}
+
+func TestConnectorAndMCPRegisterExactDisplayAndNoStandingGrantOnBroker(t *testing.T) {
+	strict := map[string]map[string]any{
+		"comment": {"type": "object", "properties": map[string]any{"repo": map[string]any{"type": "string"}, "body": map[string]any{"type": "string"}}, "additionalProperties": false},
+		"inspect": {"type": "object", "additionalProperties": false},
+	}
+	f := newManagerFixture(t, func(*fakeAPI) func(int) func(map[string]any) (any, error) {
+		return func(int) func(map[string]any) (any, error) {
+			return func(in map[string]any) (any, error) {
+				if kindOf(in) == "describe" {
+					return describeStrictSchemas(strict), nil
+				}
+				return resultReply(callOf(in), map[string]any{"ok": true}), nil
+			}
+		}
+	}, func(cfg *Config) {
+		cfg.Tools = []Tool{
+			{Name: "comment", Description: "Comment.", Effect: true, Display: []string{"repo", "body"}, ExactDisplay: true, NoStandingGrant: true},
+			{Name: "inspect", Description: "Inspect.", Effect: false, ExactDisplay: true, NoStandingGrant: true},
+		}
+	})
+	f.starter.scripted = true
+	f.start()
+	commentDef, ok := findDefinition(f.broker, "plugin_mailer_comment")
+	if !ok || !commentDef.ExactDisplay || !commentDef.NoStandingGrant || !slices.Equal(commentDef.Display, []string{"repo", "body"}) {
+		t.Fatalf("comment def = %+v, ok=%t", commentDef, ok)
+	}
+	inspectDef, ok := findDefinition(f.broker, "plugin_mailer_inspect")
+	if !ok || !inspectDef.ExactDisplay || !inspectDef.NoStandingGrant || inspectDef.Effectful {
+		t.Fatalf("inspect def = %+v, ok=%t", inspectDef, ok)
+	}
+}
+
+func TestConnectorExactDisplayRefusesOversizedAndRedactedBodies(t *testing.T) {
+	strict := map[string]map[string]any{
+		"comment": {
+			"type": "object",
+			"properties": map[string]any{
+				"repo":   map[string]any{"type": "string"},
+				"number": map[string]any{"type": "integer"},
+				"body":   map[string]any{"type": "string"},
+			},
+			"additionalProperties": false,
+		},
+		"inspect": {
+			"type": "object",
+			"properties": map[string]any{
+				"query": map[string]any{"type": "string"},
+			},
+			"additionalProperties": false,
+		},
+	}
+	f := newManagerFixture(t, func(api *fakeAPI) func(int) func(map[string]any) (any, error) {
+		return func(int) func(map[string]any) (any, error) {
+			return func(in map[string]any) (any, error) {
+				switch kindOf(in) {
+				case "describe":
+					return describeStrictSchemas(strict), nil
+				case "invoke":
+					if in["tool"] == "comment" {
+						return httpReply(callOf(in), http.MethodPost, api.url("/v1/comment"), nil, []byte(`{"ok":true}`)), nil
+					}
+					return httpReply(callOf(in), http.MethodGet, api.url("/v1/inspect"), nil, nil), nil
+				default:
+					return resultReply(callOf(in), map[string]any{"ok": true}), nil
+				}
+			}
+		}
+	}, func(cfg *Config) {
+		cfg.Tools = []Tool{
+			{Name: "comment", Description: "Comment.", Effect: true, Display: []string{"repo", "number", "body"}, ExactDisplay: true, NoStandingGrant: true},
+			{Name: "inspect", Description: "Inspect.", Effect: false, ExactDisplay: true},
+		}
+	})
+	f.broker.RegisterSecret("ghp-super-secret-value")
+	f.starter.scripted = true
+	f.start()
+
+	longBody := strings.Repeat("b", 1300)
+	_, err := f.execute(f.request("plugin_mailer_comment", `{"repo":"org/repo","number":7,"body":"`+longBody+`"}`, principal.ClassOwner))
+	if !fault.HasCode(err, toolbroker.ResultApprovalDisplayTooLarge) {
+		t.Fatalf("oversized comment err = %v, want %s", err, toolbroker.ResultApprovalDisplayTooLarge)
+	}
+	if f.promptCount() != 0 || f.invokePayloads() != 0 || len(f.intents(effect.StateSucceeded)) != 0 {
+		t.Fatalf("oversized call leaked: prompts=%d invokes=%d intents=%d", f.promptCount(), f.invokePayloads(), len(f.intents(effect.StateSucceeded)))
+	}
+
+	_, err = f.execute(f.request("plugin_mailer_comment", `{"repo":"org/repo","number":7,"body":"token ghp-super-secret-value"}`, principal.ClassOwner))
+	if !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("secret comment err = %v, want %s", err, toolbroker.ResultPolicyDenied)
+	}
+	if f.promptCount() != 0 || f.invokePayloads() != 0 || len(f.intents(effect.StateSucceeded)) != 0 {
+		t.Fatalf("secret call leaked: prompts=%d invokes=%d intents=%d", f.promptCount(), f.invokePayloads(), len(f.intents(effect.StateSucceeded)))
+	}
+
+	taintedLong := f.request("plugin_mailer_inspect", `{"query":"`+longBody+`"}`, principal.ClassOwner)
+	taintedLong.Tainted = true
+	_, err = f.execute(taintedLong)
+	if !fault.HasCode(err, toolbroker.ResultApprovalDisplayTooLarge) {
+		t.Fatalf("tainted oversized read err = %v, want %s", err, toolbroker.ResultApprovalDisplayTooLarge)
+	}
+
+	taintedSecret := f.request("plugin_mailer_inspect", `{"query":"ghp-super-secret-value"}`, principal.ClassOwner)
+	taintedSecret.Tainted = true
+	_, err = f.execute(taintedSecret)
+	if !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("tainted secret read err = %v, want %s", err, toolbroker.ResultPolicyDenied)
+	}
+	if f.promptCount() != 0 || f.invokePayloads() != 0 {
+		t.Fatalf("tainted read refusals leaked: prompts=%d invokes=%d", f.promptCount(), f.invokePayloads())
+	}
+
+	if _, err := f.execute(f.request("plugin_mailer_comment", `{"repo":"org/repo","number":7,"body":"looks good"}`, principal.ClassOwner)); err != nil {
+		t.Fatalf("fitting comment failed: %v", err)
+	}
+	if f.promptCount() != 1 || f.invokePayloads() != 1 || len(f.intents(effect.StateSucceeded)) != 1 {
+		t.Fatalf("fitting comment prompts=%d invokes=%d intents=%d", f.promptCount(), f.invokePayloads(), len(f.intents(effect.StateSucceeded)))
+	}
+}
+
+func TestConnectorNoStandingGrantAlwaysPromptsOwner(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), effect.Schema())
+	now := time.Now().UTC()
+	if err := turnstore.NewSessionService(db).Create(t.Context(), &turn.Session{ID: "session-1", OwnerID: "owner-1", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	journal, err := effect.NewJournal(db, effect.Options{Turns: turnstore.NewTurnStore(db)})
+	if err != nil {
+		t.Fatalf("NewJournal: %v", err)
+	}
+	executor, err := effect.NewExecutor(journal)
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	access := &fakeStandingAccess{
+		standing: true,
+		ceilings: map[principal.Class][]string{
+			principal.ClassTrusted: {"plugin_mailer_read_open", "plugin_mailer_read_strict", "plugin_mailer_send"},
+		},
+	}
+	var prompts []*toolbroker.ApprovalPrompt
+	broker, err := toolbroker.New(&toolbroker.Options{
+		HostCapabilities: capabilitytest.Host(t),
+		Effects:          executor,
+		Access:           access,
+		ApprovalDecider: func(_ context.Context, prompt *toolbroker.ApprovalPrompt) (bool, error) {
+			prompts = append(prompts, prompt)
+			return true, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+	api := newFakeAPI(t)
+	schemas := map[string]map[string]any{
+		"read_open":   {"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}, "additionalProperties": false},
+		"read_strict": {"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}, "additionalProperties": false},
+		"send":        {"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}, "additionalProperties": false},
+	}
+	starter := newStarter(func(int) func(map[string]any) (any, error) {
+		return func(in map[string]any) (any, error) {
+			switch kindOf(in) {
+			case "describe":
+				return describeStrictSchemas(schemas), nil
+			case "invoke":
+				method := http.MethodGet
+				if in["tool"] == "send" {
+					method = http.MethodPost
+				}
+				return httpReply(callOf(in), method, api.url("/v1/op"), nil, nil), nil
+			default:
+				return resultReply(callOf(in), map[string]any{"ok": true}), nil
+			}
+		}
+	})
+	starter.scripted = true
+	cfg := testConfig(api, &bearerAuth{token: testToken},
+		Tool{Name: "read_open", Description: "Open read.", Effect: false, NoStandingGrant: false},
+		Tool{Name: "read_strict", Description: "Strict read.", Effect: false, NoStandingGrant: true},
+		Tool{Name: "send", Description: "Send.", Effect: true, NoStandingGrant: true},
+	)
+	manager, err := NewManager(&ManagerOptions{
+		Plugins: []Config{cfg}, Broker: broker, Starter: starter, HTTPClient: api.client(), Logger: slog.New(slog.DiscardHandler),
+		Validator: func(json.RawMessage, int64) func(json.RawMessage) (json.RawMessage, error) {
+			return func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil }
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close(context.WithoutCancel(t.Context())) })
+	if err := manager.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	openDef, ok := findDefinition(broker, "plugin_mailer_read_open")
+	if !ok || openDef.NoStandingGrant {
+		t.Fatalf("read_open def = %+v, ok=%t", openDef, ok)
+	}
+	strictDef, ok := findDefinition(broker, "plugin_mailer_read_strict")
+	if !ok || !strictDef.NoStandingGrant || strictDef.Effectful {
+		t.Fatalf("read_strict def = %+v, ok=%t", strictDef, ok)
+	}
+	var seq uint64
+	trustedReq := func(name, key string) *toolbroker.ToolRequest {
+		seq++
+		return &toolbroker.ToolRequest{
+			RequestID: "req-" + key, TurnID: "turn-1", SessionID: "session-1",
+			PrincipalID: "trusted-1", PrincipalClass: principal.ClassTrusted,
+			ToolName: name, ToolVersion: "v1", Arguments: json.RawMessage(`{"q":"hi"}`),
+			Trust: approval.TrustOwnerInput, IdempotencyKey: key, EventSequence: seq,
+		}
+	}
+	allowedOpen, err := broker.StandingApprovalAllowed(t.Context(), trustedReq("plugin_mailer_read_open", "k-open"))
+	if err != nil || !allowedOpen {
+		t.Fatalf("StandingApprovalAllowed(read_open) = %t, %v; want true", allowedOpen, err)
+	}
+	allowedStrict, err := broker.StandingApprovalAllowed(t.Context(), trustedReq("plugin_mailer_read_strict", "k-strict"))
+	if err != nil || allowedStrict {
+		t.Fatalf("StandingApprovalAllowed(read_strict) = %t, %v; want false", allowedStrict, err)
+	}
+
+	if _, err := broker.Execute(t.Context(), trustedReq("plugin_mailer_send", "k-send-1")); err != nil {
+		t.Fatalf("Execute(send 1): %v", err)
+	}
+	if _, err := broker.Execute(t.Context(), trustedReq("plugin_mailer_send", "k-send-2")); err != nil {
+		t.Fatalf("Execute(send 2): %v", err)
+	}
+	if access.lookups.Load() != 0 || len(prompts) != 2 || prompts[0].StandingGrantAllowed || prompts[1].StandingGrantAllowed {
+		t.Fatalf("effect standing grant check: lookups=%d prompts=%d", access.lookups.Load(), len(prompts))
+	}
+
+	strictRule := approval.Rule{
+		ToolName:         strictDef.Name,
+		ToolVersion:      strictDef.Version,
+		RequiresApproval: true,
+		AllowedTrust:     []approval.TrustLabel{approval.TrustOwnerInput},
+	}
+	if err := broker.RegisterTool(&strictDef, func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+	}, &strictRule); err != nil {
+		t.Fatalf("RegisterTool(read_strict rule): %v", err)
+	}
+	if _, err := broker.Execute(t.Context(), trustedReq("plugin_mailer_read_strict", "k-read-strict-1")); err != nil {
+		t.Fatalf("Execute(read_strict): %v", err)
+	}
+	if access.lookups.Load() != 0 || len(prompts) != 3 || prompts[2].StandingGrantAllowed {
+		t.Fatalf("read_strict standing grant check: lookups=%d prompts=%+v", access.lookups.Load(), prompts)
 	}
 }

@@ -379,10 +379,14 @@ func (m *Manager) registerTools(ctx context.Context, client *Client, target *sta
 		namespaced := FormatToolName(serverCfg.Name, tool.Name)
 		var pluginRef *tools.PluginRef
 		var display []string
+		var exactDisplay, noStandingGrant bool
 		if target.plugin != nil {
 			namespaced = tools.PluginToolWireName(target.plugin.ID, tool.Name)
-			pluginRef = &tools.PluginRef{ID: target.plugin.ID, Description: target.plugin.approvedDescription(tool.Name)}
-			display = target.plugin.approvedDisplay(tool.Name)
+			approved, _ := target.plugin.approvedTool(tool.Name)
+			pluginRef = &tools.PluginRef{ID: target.plugin.ID, Description: approved.Description}
+			display = slices.Clone(approved.Display)
+			exactDisplay = approved.ExactDisplay
+			noStandingGrant = approved.NoStandingGrant
 		}
 		if len(namespaced) > maxExposedToolNameSize {
 			m.logger.WarnContext(ctx, "tool skipped because its exposed name is too long",
@@ -410,6 +414,8 @@ func (m *Manager) registerTools(ctx context.Context, client *Client, target *sta
 			Server:               serverNameFor(target),
 			Plugin:               pluginRef,
 			Display:              display,
+			ExactDisplay:         exactDisplay,
+			NoStandingGrant:      noStandingGrant,
 			Schema:               schema,
 			RequiredCapabilities: slices.Clone(serverCfg.Capabilities),
 			RequiresApproval:     true,

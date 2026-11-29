@@ -120,6 +120,17 @@ func diffLines(diff *Diff) []string {
 	return lines
 }
 
+func toolPolicyFlags(tool *ReviewTool) []string {
+	var flags []string
+	if tool.ExactDisplay {
+		flags = append(flags, "exact_display")
+	}
+	if tool.NoStandingGrant {
+		flags = append(flags, "no_standing_grant")
+	}
+	return flags
+}
+
 func FormatReview(review *Review) []string {
 	return reviewLines(review)
 }
@@ -149,9 +160,13 @@ func reviewLines(review *Review) []string {
 	} else {
 		lines = append(lines, "Tools:")
 		for i := range review.Tools {
-			lines = append(lines, fmt.Sprintf("  %s [%s]: %s", review.Tools[i].ID, review.Tools[i].Tier, review.Tools[i].Description))
-			if len(review.Tools[i].Display) > 0 {
-				lines = append(lines, "    approval shows, in order: "+strings.Join(review.Tools[i].Display, ", "))
+			tool := &review.Tools[i]
+			lines = append(lines, fmt.Sprintf("  %s [%s]: %s", tool.ID, tool.Tier, tool.Description))
+			if len(tool.Display) > 0 {
+				lines = append(lines, "    approval shows, in order: "+strings.Join(tool.Display, ", "))
+			}
+			if flags := toolPolicyFlags(tool); len(flags) > 0 {
+				lines = append(lines, "    approval policy: "+strings.Join(flags, ", "))
 			}
 		}
 	}
@@ -305,9 +320,15 @@ func (o *Operations) review(ctx context.Context, call *operation.Call) (operatio
 	}
 	toolSummaries := make([]string, 0, len(rev.Tools))
 	for i := range rev.Tools {
-		entry := fmt.Sprintf("%s [%s]: %s", rev.Tools[i].ID, rev.Tools[i].Tier, rev.Tools[i].Description)
-		if len(rev.Tools[i].Display) > 0 {
-			entry += " (approval shows: " + strings.Join(rev.Tools[i].Display, ", ") + ")"
+		tool := &rev.Tools[i]
+		entry := fmt.Sprintf("%s [%s]: %s", tool.ID, tool.Tier, tool.Description)
+		parts := make([]string, 0, 3)
+		if len(tool.Display) > 0 {
+			parts = append(parts, "approval shows: "+strings.Join(tool.Display, ", "))
+		}
+		parts = append(parts, toolPolicyFlags(tool)...)
+		if len(parts) > 0 {
+			entry += " (" + strings.Join(parts, "; ") + ")"
 		}
 		toolSummaries = append(toolSummaries, entry)
 	}
@@ -362,7 +383,9 @@ func (o *Operations) previewApprove(ctx context.Context, call *operation.Call) (
 	}
 	toolList := make([]string, 0, len(rev.Tools))
 	for i := range rev.Tools {
-		toolList = append(toolList, rev.Tools[i].ID+" ["+rev.Tools[i].Tier+"]")
+		tool := &rev.Tools[i]
+		tags := append([]string{tool.Tier}, toolPolicyFlags(tool)...)
+		toolList = append(toolList, tool.ID+" ["+strings.Join(tags, ", ")+"]")
 	}
 	lines := []string{
 		fmt.Sprintf("approve plugin: %s %s (%s)", rev.ID, rev.Version, rev.Name),
