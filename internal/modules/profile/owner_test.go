@@ -1,6 +1,8 @@
 package profile
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +10,8 @@ import (
 	stdcontext "context"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -454,4 +458,255 @@ func TestNormalizeKey(t *testing.T) {
 			t.Errorf("NormalizeKey(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+func TestAcceptAndSetRetireRedundantCandidates(t *testing.T) {
+	t.Parallel()
+
+	seedCandidate := func(t *testing.T, store *SQLiteStore, dbOwner, category, key, value, eventID string, now time.Time) Fact {
+		t.Helper()
+		digest := ValueDigest(value)
+		fact := Fact{
+			ID:               FactID(dbOwner, category, key, digest),
+			OwnerID:          dbOwner,
+			Category:         category,
+			Key:              key,
+			Value:            value,
+			ValueDigest:      digest,
+			Status:           StatusCandidate,
+			Origin:           OriginDerived,
+			Confidence:       ConfidenceV1(1),
+			ConfidencePolicy: ConfidencePolicyV1,
+			CreatedAt:        now,
+			UpdatedAt:        now,
+		}
+		inserted, err := store.InsertCandidate(t.Context(), &fact, &Evidence{
+			SourceEventID: eventID,
+			SourceDigest:  ValueDigest(eventID),
+			Provider:      "openai",
+			Model:         "gpt-4o-mini",
+			PromptVersion: "v1",
+			ObservedAt:    now,
+		}, 0.70)
+		if err != nil {
+			t.Fatalf("InsertCandidate(%s, %s): %v", key, value, err)
+		}
+		return inserted
+	}
+
+	reviewIDs := func(t *testing.T, ops *Operations) map[string]bool {
+		t.Helper()
+		res, err := ops.review(t.Context(), &operation.Call{Input: json.RawMessage(`{}`)})
+		if err != nil {
+			t.Fatalf("review: %v", err)
+		}
+		var payload struct {
+			Rows []reviewRow `json:"rows"`
+		}
+		if err := json.Unmarshal(res.Data, &payload); err != nil {
+			t.Fatalf("unmarshal review rows: %v", err)
+		}
+		ids := make(map[string]bool, len(payload.Rows))
+		for i := range payload.Rows {
+			ids[payload.Rows[i].ID] = true
+		}
+		return ids
+	}
+
+	t.Run("accept retires same-key and near-duplicate candidates while keeping unrelated candidates", func(t *testing.T) {
+		t.Parallel()
+		store, db := newTestSQLiteStore(t)
+		service, err := NewService(store, ServiceOptions{MinConfidence: 0.70, Scanner: &stubScanner{}})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		ops, err := NewOperations(&OperationDeps{Service: service, Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatalf("NewOperations: %v", err)
+		}
+		owner := principal.OwnerID
+
+		for i := range 6 {
+			seedProfileEvent(t, db, fmt.Sprintf("sess-acc-%d", i), fmt.Sprintf("evt-acc-%d", i))
+		}
+		chosen := seedCandidate(t, store, owner, "language", "owner language", "Owner communicates in Indonesian, often using casual slang", "evt-acc-0", now)
+		sameKeyAlt := seedCandidate(t, store, owner, "language", "Owner_Language", "English", "evt-acc-1", now)
+		dup1 := seedCandidate(t, store, owner, "language", "communicates in Indonesian", "Owner writes messages in Indonesian.", "evt-acc-2", now)
+		dup2 := seedCandidate(t, store, owner, "language", "informal Indonesian", "Owner communicates in Indonesian using casual Jakarta slang (lu/gw).", "evt-acc-3", now)
+		unrelatedSameCat := seedCandidate(t, store, owner, "language", "backend", "Go", "evt-acc-4", now)
+		unrelatedOtherCat := seedCandidate(t, store, owner, "tool", "editor", "Neovim", "evt-acc-5", now)
+
+		accepted, err := service.AcceptFact(t.Context(), owner, chosen.ID, now.Add(time.Second))
+		if err != nil {
+			t.Fatalf("AcceptFact: %v", err)
+		}
+		if accepted.Status != StatusActive || !accepted.OwnerVerified {
+			t.Fatalf("accepted = %+v", accepted)
+		}
+
+		for _, retired := range []Fact{sameKeyAlt, dup1, dup2} {
+			got, err := service.GetFact(t.Context(), owner, retired.ID)
+			if err != nil {
+				t.Fatalf("GetFact(%s): %v", retired.ID, err)
+			}
+			if got.Status != StatusRejected || got.ConflictsWithID != accepted.ID {
+				t.Errorf("retired candidate %s = %+v, want rejected with conflicts_with_id=%s", retired.ID, got, accepted.ID)
+			}
+			ev, err := service.EvidenceFor(t.Context(), retired.ID)
+			if err != nil || len(ev) != 1 {
+				t.Errorf("retired candidate %s evidence = %+v, %v, want preserved", retired.ID, ev, err)
+			}
+		}
+
+		for _, untouched := range []Fact{unrelatedSameCat, unrelatedOtherCat} {
+			got, err := service.GetFact(t.Context(), owner, untouched.ID)
+			if err != nil {
+				t.Fatalf("GetFact(%s): %v", untouched.ID, err)
+			}
+			if got.Status != StatusCandidate || got.ConflictsWithID != "" {
+				t.Errorf("unrelated candidate %s = %+v, want untouched candidate", untouched.ID, got)
+			}
+		}
+
+		listed := reviewIDs(t, ops)
+		for _, retired := range []Fact{chosen, sameKeyAlt, dup1, dup2} {
+			if listed[retired.ID] {
+				t.Errorf("review still listed retired/accepted fact %s", retired.ID)
+			}
+		}
+		for _, untouched := range []Fact{unrelatedSameCat, unrelatedOtherCat} {
+			if !listed[untouched.ID] {
+				t.Errorf("review omitted unrelated candidate %s", untouched.ID)
+			}
+		}
+	})
+
+	t.Run("set retires redundant candidates on new promote and re-verify paths", func(t *testing.T) {
+		t.Parallel()
+		store, db := newTestSQLiteStore(t)
+		service, err := NewService(store, ServiceOptions{MinConfidence: 0.70, Scanner: &stubScanner{}})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		ops, err := NewOperations(&OperationDeps{Service: service, Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatalf("NewOperations: %v", err)
+		}
+		owner := principal.OwnerID
+
+		for i := range 7 {
+			seedProfileEvent(t, db, fmt.Sprintf("sess-set-%d", i), fmt.Sprintf("evt-set-%d", i))
+		}
+		dup1 := seedCandidate(t, store, owner, "language", "communication language", "Owner communicates in casual Indonesian, using informal slang such as 'gw'.", "evt-set-0", now)
+		dup2 := seedCandidate(t, store, owner, "language", "language preference", "Owner communicates in Indonesian in an informal, casual style", "evt-set-1", now)
+		sameKey := seedCandidate(t, store, owner, "language", "Owner-Language", "English", "evt-set-2", now)
+		unrelated := seedCandidate(t, store, owner, "language", "backend", "Rust", "evt-set-3", now)
+
+		created, err := service.SetFact(t.Context(), owner, "language", "owner language", "Communicates in Indonesian", nil, now.Add(time.Second))
+		if err != nil {
+			t.Fatalf("SetFact new: %v", err)
+		}
+		for _, retired := range []Fact{dup1, dup2, sameKey} {
+			got, err := service.GetFact(t.Context(), owner, retired.ID)
+			if err != nil {
+				t.Fatalf("GetFact(%s): %v", retired.ID, err)
+			}
+			if got.Status != StatusRejected || got.ConflictsWithID != created.ID {
+				t.Errorf("retired %s = %+v, want rejected with conflicts_with_id=%s", retired.ID, got, created.ID)
+			}
+		}
+		gotUnrelated, err := service.GetFact(t.Context(), owner, unrelated.ID)
+		if err != nil {
+			t.Fatalf("GetFact(unrelated): %v", err)
+		}
+		if gotUnrelated.Status != StatusCandidate {
+			t.Errorf("unrelated = %+v, want candidate", gotUnrelated)
+		}
+
+		lateDup := seedCandidate(t, store, owner, "language", "informal Indonesian", "Owner communicates in Indonesian using casual Jakarta slang (lu/gw).", "evt-set-4", now.Add(2*time.Second))
+		reverified, err := service.SetFact(t.Context(), owner, "language", "owner language", "Communicates in Indonesian", nil, now.Add(3*time.Second))
+		if err != nil {
+			t.Fatalf("SetFact re-verify: %v", err)
+		}
+		gotLateDup, err := service.GetFact(t.Context(), owner, lateDup.ID)
+		if err != nil {
+			t.Fatalf("GetFact(lateDup): %v", err)
+		}
+		if gotLateDup.Status != StatusRejected || gotLateDup.ConflictsWithID != reverified.ID {
+			t.Errorf("late duplicate = %+v, want rejected with conflicts_with_id=%s", gotLateDup, reverified.ID)
+		}
+
+		promotedTarget := seedCandidate(t, store, owner, "tool", "editor", "Neovim", "evt-set-5", now.Add(4*time.Second))
+		toolDup := seedCandidate(t, store, owner, "tool", "preferred_editor", "Owner uses Neovim", "evt-set-6", now.Add(4*time.Second))
+		promoted, err := service.SetFact(t.Context(), owner, "tool", "editor", "Neovim", nil, now.Add(5*time.Second))
+		if err != nil {
+			t.Fatalf("SetFact promote: %v", err)
+		}
+		if promoted.ID != promotedTarget.ID {
+			t.Fatalf("promoted ID = %s, want %s", promoted.ID, promotedTarget.ID)
+		}
+		gotToolDup, err := service.GetFact(t.Context(), owner, toolDup.ID)
+		if err != nil {
+			t.Fatalf("GetFact(toolDup): %v", err)
+		}
+		if gotToolDup.Status != StatusRejected || gotToolDup.ConflictsWithID != promoted.ID {
+			t.Errorf("tool duplicate = %+v, want rejected with conflicts_with_id=%s", gotToolDup, promoted.ID)
+		}
+
+		listed := reviewIDs(t, ops)
+		if !listed[unrelated.ID] {
+			t.Errorf("review omitted unrelated candidate %s", unrelated.ID)
+		}
+		for _, retired := range []Fact{dup1, dup2, sameKey, lateDup, toolDup} {
+			if listed[retired.ID] {
+				t.Errorf("review still listed retired duplicate %s", retired.ID)
+			}
+		}
+	})
+
+	t.Run("accept enforces normalized-key active slot conflicts", func(t *testing.T) {
+		t.Parallel()
+		store, db := newTestSQLiteStore(t)
+		service, err := NewService(store, ServiceOptions{MinConfidence: 0.70, Scanner: &stubScanner{}})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		owner := principal.OwnerID
+
+		for i := range 3 {
+			seedProfileEvent(t, db, fmt.Sprintf("sess-norm-slot-%d", i), fmt.Sprintf("evt-norm-slot-%d", i))
+		}
+		verified, err := service.SetFact(t.Context(), owner, "language", "owner language", "Indonesian", nil, now)
+		if err != nil {
+			t.Fatalf("SetFact verified: %v", err)
+		}
+		rival := seedCandidate(t, store, owner, "language", "Owner_Language", "English", "evt-norm-slot-0", now.Add(time.Second))
+		if _, err := service.AcceptFact(t.Context(), owner, rival.ID, now.Add(2*time.Second)); !fault.HasCode(err, ErrorCodeProfileConflict) {
+			t.Fatalf("AcceptFact over verified normalized-key slot = %v, want %s", err, ErrorCodeProfileConflict)
+		}
+		gotVerified, err := service.GetFact(t.Context(), owner, verified.ID)
+		if err != nil || gotVerified.Status != StatusActive || !gotVerified.OwnerVerified {
+			t.Fatalf("verified active displaced: %+v, %v", gotVerified, err)
+		}
+
+		unverified := seedCandidate(t, store, owner, "tool", "preferred editor", "Vim", "evt-norm-slot-1", now)
+		if err := store.SetState(t.Context(), unverified.ID, StatusActive, "", 0.80, false, now); err != nil {
+			t.Fatalf("SetState unverified active: %v", err)
+		}
+		replacement := seedCandidate(t, store, owner, "tool", "Preferred_Editor", "Neovim", "evt-norm-slot-2", now.Add(time.Second))
+		accepted, err := service.AcceptFact(t.Context(), owner, replacement.ID, now.Add(2*time.Second))
+		if err != nil {
+			t.Fatalf("AcceptFact over unverified normalized-key slot: %v", err)
+		}
+		gotOld, err := service.GetFact(t.Context(), owner, unverified.ID)
+		if err != nil {
+			t.Fatalf("GetFact old unverified: %v", err)
+		}
+		if gotOld.Status != StatusRejected || gotOld.ConflictsWithID != accepted.ID {
+			t.Fatalf("old unverified active = %+v, want rejected with conflicts_with_id=%s", gotOld, accepted.ID)
+		}
+	})
 }

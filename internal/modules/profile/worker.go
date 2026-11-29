@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -27,9 +28,17 @@ type ExtractSource struct {
 	Text     string
 }
 
+type ExistingFact struct {
+	Category string
+	Key      string
+	Value    string
+	Status   string
+}
+
 type ExtractRequest struct {
 	Task            string
 	Prompt          string
+	ExistingFacts   []ExistingFact
 	Sources         []ExtractSource
 	MaxOutputTokens int
 }
@@ -208,7 +217,8 @@ func (e *Extractor) Run(ctx stdcontext.Context) {
 func (e *Extractor) handle(ctx stdcontext.Context, job Job, queueAge time.Duration) {
 	outcome := JobOutcome{}
 	sources, bySequence := boundSources(job.Events)
-	result, attempts, err := e.callWithRetry(ctx, sources)
+	existingFacts := e.loadExistingFacts(ctx, job.OwnerID, time.Now().UTC())
+	result, attempts, err := e.callWithRetry(ctx, sources, existingFacts)
 	outcome.Attempt = attempts
 	if err != nil {
 		outcome.Failed = true
@@ -287,7 +297,64 @@ func (e *Extractor) taintSourceAt(ctx stdcontext.Context, sessionID string, sequ
 	return mark.Label()
 }
 
-func (e *Extractor) callWithRetry(ctx stdcontext.Context, sources []ExtractSource) (*ExtractResult, int, error) {
+func (e *Extractor) loadExistingFacts(ctx stdcontext.Context, ownerID string, now time.Time) []ExistingFact {
+	actives, err := e.service.ListFacts(ctx, ownerID, StatusActive, "", existingContextListLimit)
+	if err != nil {
+		e.logger.WarnContext(ctx, "profile existing active fact load failed", "component", "profile", "error", err)
+		actives = nil
+	}
+	candidates, err := e.service.ListFacts(ctx, ownerID, StatusCandidate, "", existingContextListLimit)
+	if err != nil {
+		e.logger.WarnContext(ctx, "profile existing candidate fact load failed", "component", "profile", "error", err)
+		candidates = nil
+	}
+	return boundExistingFacts(actives, candidates, e.scanner, now)
+}
+
+func boundExistingFacts(actives, candidates []Fact, scanner SecretScanner, now time.Time) []ExistingFact {
+	prioritized := collectPrioritizedFacts(actives, candidates)
+	if len(prioritized) == 0 {
+		return nil
+	}
+	out := make([]ExistingFact, 0, min(len(prioritized), maxExistingContextFacts))
+	usedRunes := utf8.RuneCountInString(existingFactsBlockHeader) + utf8.RuneCountInString(existingFactsBlockFooter)
+	for _, fact := range prioritized {
+		if len(out) >= maxExistingContextFacts {
+			break
+		}
+		if fact.ExpiresAt != nil && !fact.ExpiresAt.After(now) {
+			continue
+		}
+		if SensitiveReason(fact.Category, fact.Key, fact.Value, scanner) != "" {
+			continue
+		}
+		item := ExistingFact{
+			Category: fact.Category,
+			Key:      fact.Key,
+			Value:    fact.Value,
+			Status:   fact.Status,
+		}
+		cost := existingFactRunes(&item)
+		if usedRunes+cost > maxExistingContextRunes {
+			continue
+		}
+		usedRunes += cost
+		out = append(out, item)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func existingFactRunes(fact *ExistingFact) int {
+	if fact == nil {
+		return 0
+	}
+	return utf8.RuneCountInString(formatExistingFactLine(fact))
+}
+
+func (e *Extractor) callWithRetry(ctx stdcontext.Context, sources []ExtractSource, existingFacts []ExistingFact) (*ExtractResult, int, error) {
 	var err error
 	var result *ExtractResult
 	attempts := 0
@@ -296,6 +363,7 @@ func (e *Extractor) callWithRetry(ctx stdcontext.Context, sources []ExtractSourc
 		result, err = e.caller.Extract(ctx, &ExtractRequest{
 			Task:            e.task,
 			Prompt:          e.prompt,
+			ExistingFacts:   existingFacts,
 			Sources:         sources,
 			MaxOutputTokens: e.maxOutputTokens,
 		})
