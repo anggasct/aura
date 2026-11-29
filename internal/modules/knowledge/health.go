@@ -255,7 +255,7 @@ func HealthChecks(cfg *Config, scopes []PersonaScope, dbPath string, timeout tim
 	if len(scopes) > 0 {
 		checks = append(checks, health.RegisteredCheck{
 			ID:          ComponentKnowledge,
-			Checker:     ScopeChecker{Scopes: scopeReader(scopes, dbPath), Limit: ScopeChunkLimit},
+			Checker:     ScopeChecker{Scopes: scopeReader(scopes, dbPath, ScopeChunkLimit), Limit: ScopeChunkLimit},
 			Timeout:     timeout,
 			Remediation: RemediationReview,
 		})
@@ -300,7 +300,10 @@ func rerankHealthReader(cfg *Config) func(ctx context.Context) (RerankHealthStat
 	}
 }
 
-func scopeReader(configured []PersonaScope, dbPath string) func(ctx context.Context) ([]ScopeStatus, bool, error) {
+func scopeReader(configured []PersonaScope, dbPath string, limit int) func(ctx context.Context) ([]ScopeStatus, bool, error) {
+	if limit <= 0 {
+		limit = ScopeChunkLimit
+	}
 	cloned := make([]PersonaScope, len(configured))
 	for i := range configured {
 		cloned[i] = PersonaScope{
@@ -326,23 +329,30 @@ func scopeReader(configured []PersonaScope, dbPath string) func(ctx context.Cont
 		if err != nil {
 			return nil, true, err
 		}
-		collections, err := kbStore.ListCollections(ctx)
+		known, err := kbStore.PopulatedCollections(ctx)
 		if err != nil {
 			return nil, true, err
 		}
-		sizes := make(map[string]int, len(collections))
-		for i := range collections {
-			sizes[collections[i].ID] = collections[i].Chunks
-		}
+		sizes := make(map[string]int, len(known))
 		scopes := make([]ScopeStatus, 0, len(cloned))
 		for i := range cloned {
 			scope := &cloned[i]
 			status := ScopeStatus{Persona: scope.Persona, Class: scope.Class}
 			for _, id := range scope.Collections {
-				size, known := sizes[id]
-				if !known {
+				if _, ok := known[id]; !ok {
 					status.Unknown = append(status.Unknown, id)
 					continue
+				}
+				if status.Chunks > limit {
+					continue
+				}
+				size, cached := sizes[id]
+				if !cached {
+					size, err = kbStore.CountCollectionChunksBounded(ctx, id, limit)
+					if err != nil {
+						return nil, true, err
+					}
+					sizes[id] = size
 				}
 				status.Chunks += size
 			}
