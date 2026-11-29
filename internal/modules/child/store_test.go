@@ -315,3 +315,29 @@ func TestChildStore_SetResultRoundTrip(t *testing.T) {
 		t.Fatal("nil result must fail")
 	}
 }
+
+func TestSetStatePreservesTerminalState(t *testing.T) {
+	s, db := newTestStore(t)
+	ctx := t.Context()
+	run := testChildRun("ch-term")
+	run.State = StatusRunning
+	seedLegacySession(t, db, run.ParentSessionID, "owner-1")
+	seedLegacySession(t, db, run.ChildSessionID, "owner-1")
+	if err := s.InsertRun(ctx, run); err != nil {
+		t.Fatalf("InsertRun: %v", err)
+	}
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	if err := s.SetState(ctx, run.ID, StatusCancelled, now); err != nil {
+		t.Fatalf("SetState(cancelled): %v", err)
+	}
+	if err := s.SetState(ctx, run.ID, StatusSucceeded, now.Add(time.Minute)); err != nil {
+		t.Fatalf("SetState(succeeded after cancelled): %v", err)
+	}
+	got, found, err := s.GetRun(ctx, run.ID)
+	if err != nil || !found {
+		t.Fatalf("GetRun: %+v, %v, %v", got, found, err)
+	}
+	if got.State != StatusCancelled {
+		t.Fatalf("state = %q, want %q", got.State, StatusCancelled)
+	}
+}

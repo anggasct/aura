@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base32"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,10 +13,17 @@ import (
 	"strings"
 	"time"
 
+	policy "github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+)
+
+const (
+	runIDPrefix     = "run"
+	idRandomByteLen = 16
+	MaxRunIDLen     = policy.MaxWorkflowRunIDLen
 )
 
 type SessionCreator interface {
@@ -35,7 +43,7 @@ func NewStore(db *sql.DB, sessions SessionCreator) (*Store, error) {
 	if sessions == nil {
 		return nil, codedError(ErrorCodeInvalidArgument, "workflow store requires a session creator")
 	}
-	return &Store{db: db, sessions: sessions, newRunID: func() string { return newID("run") }}, nil
+	return &Store{db: db, sessions: sessions, newRunID: func() string { return newID(runIDPrefix) }}, nil
 }
 
 func RunSessionID(runID string) string {
@@ -46,8 +54,14 @@ func StepSessionID(runID, stepID string, attempt int) string {
 	return RunSessionID(runID) + "-" + stepID + "-" + strconv.Itoa(attempt)
 }
 
+var idBase32 = base32.StdEncoding.WithPadding(base32.NoPadding)
+
 func newID(prefix string) string {
-	return prefix + "-" + rand.Text()
+	var raw [idRandomByteLen]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		panic(fmt.Errorf("workflow: generate random id: %w", err))
+	}
+	return prefix + "-" + idBase32.EncodeToString(raw[:])
 }
 
 func withAgentDefaults(spec *Spec) *Spec {

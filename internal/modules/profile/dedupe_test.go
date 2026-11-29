@@ -553,3 +553,53 @@ func TestProposeFactDoesNotAutoPromoteAgentOrConflictingCandidates(t *testing.T)
 		t.Fatalf("compareFactPriority nil handling failed")
 	}
 }
+
+func TestNearDuplicateReinforcementPreservesOwnerVerifiedConfidence(t *testing.T) {
+	t.Parallel()
+
+	store, db := newTestSQLiteStore(t)
+	service, err := NewService(store, ServiceOptions{MinConfidence: 0.70, Scanner: &stubScanner{}})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	verified, err := service.SetFact(ctx, "owner-1", "language", "communication language", "Communicates in Indonesian", nil, now)
+	if err != nil {
+		t.Fatalf("SetFact: %v", err)
+	}
+	if verified.Status != StatusActive || !verified.OwnerVerified || verified.Confidence != 1.0 {
+		t.Fatalf("initial verified fact = %+v, want active owner_verified confidence 1.0", verified)
+	}
+
+	seedProfileEvent(t, db, "sess-near-verified", "evt-near-verified")
+	reinforced, err := service.ProposeFact(ctx, "owner-1", "language", "owner language", "Owner communicates in casual Indonesian, using informal slang", &Evidence{
+		SourceEventID: "evt-near-verified",
+		SourceDigest:  ValueDigest("Owner communicates in casual Indonesian, using informal slang"),
+		Provider:      "openai",
+		Model:         "gpt-4o-mini",
+		PromptVersion: "v1",
+		ObservedAt:    now.Add(time.Second),
+	}, now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("ProposeFact near-duplicate: %v", err)
+	}
+	if reinforced.ID != verified.ID {
+		t.Fatalf("reinforced ID = %s, want %s", reinforced.ID, verified.ID)
+	}
+	if reinforced.Status != StatusActive || !reinforced.OwnerVerified || reinforced.Confidence != 1.0 {
+		t.Fatalf("reinforced owner-verified fact = %+v, want active owner_verified confidence 1.0", reinforced)
+	}
+	stored, err := service.GetFact(ctx, "owner-1", verified.ID)
+	if err != nil {
+		t.Fatalf("GetFact: %v", err)
+	}
+	if stored.Status != StatusActive || !stored.OwnerVerified || stored.Confidence != 1.0 {
+		t.Fatalf("stored owner-verified fact = %+v, want active owner_verified confidence 1.0", stored)
+	}
+	evidence, err := service.EvidenceFor(ctx, verified.ID)
+	if err != nil || len(evidence) != 1 {
+		t.Fatalf("evidence = %+v, %v, want 1 row", evidence, err)
+	}
+}

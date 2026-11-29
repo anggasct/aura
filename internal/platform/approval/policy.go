@@ -20,6 +20,8 @@ const (
 	TrustTrustedConfiguration TrustLabel = "trusted_configuration"
 	TrustUntrustedExternal    TrustLabel = "untrusted_external"
 	TrustDerivedUntrusted     TrustLabel = "derived_untrusted"
+
+	MaxWorkflowRunIDLen = 30
 )
 
 func (t TrustLabel) Valid() bool {

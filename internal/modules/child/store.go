@@ -288,9 +288,12 @@ func (s *SQLiteStore) SetState(ctx context.Context, id, state string, now time.T
 	if !ValidState(state) {
 		return Errorf(ErrorCodeInvalidArgument, "child run state is not valid")
 	}
-	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
-		`UPDATE child_run SET state = ?, updated_at = ? WHERE id = ?`,
+	conn := sqlite.Conn(ctx, s.db)
+	result, err := conn.ExecContext(ctx,
+		`UPDATE child_run SET state = ?, updated_at = ?
+		 WHERE id = ? AND state NOT IN (?, ?, ?, ?, ?)`,
 		state, sqlite.FormatTime(now.UTC()), id,
+		StatusSucceeded, StatusFailed, StatusCancelled, StatusDeadline, StatusInterrupted,
 	)
 	if err != nil {
 		return sqlite.Classify(fmt.Errorf("set child run state: %w", err))
@@ -299,8 +302,16 @@ func (s *SQLiteStore) SetState(ctx context.Context, id, state string, now time.T
 	if err != nil {
 		return sqlite.Classify(fmt.Errorf("set child run state: %w", err))
 	}
-	if affected == 0 {
+	if affected > 0 {
+		return nil
+	}
+	var current string
+	err = conn.QueryRowContext(ctx, `SELECT state FROM child_run WHERE id = ?`, id).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
 		return Errorf(ErrorCodeChildNotFound, "child run is not found")
+	}
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("read child run state: %w", err))
 	}
 	return nil
 }

@@ -19,10 +19,14 @@ import (
 
 type recordedCanceller struct {
 	cancelled []string
+	err       error
 }
 
 func (c *recordedCanceller) CancelRun(_ context.Context, durableKey string) error {
 	c.cancelled = append(c.cancelled, durableKey)
+	if c.err != nil {
+		return c.err
+	}
 	return nil
 }
 
@@ -246,4 +250,44 @@ func TestChildrenOperationsWriteOnlyInsideCommit(t *testing.T) {
 			return fmt.Sprintf("cancelled=%v", rig.canceller.cancelled)
 		},
 	})
+}
+
+func TestChildrenCancelDurableFailureLeavesStateUnchanged(t *testing.T) {
+	rig := newChildOpsRig(t)
+	rig.seedRun(t, "ch-fail", child.StatusRunning, rig.now.Add(time.Hour))
+	rig.canceller.err = child.Errorf(child.ErrorCodeChildUnavailable, "durable backend unreachable")
+
+	_, err := rig.Registry.Invoke(t.Context(), "children.cancel", &operation.Call{
+		Caller: operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner},
+		Input:  json.RawMessage(`{"id":"ch-fail"}`),
+	})
+	if err == nil {
+		t.Fatal("children.cancel succeeded when durable cancel failed")
+	}
+	run, found, getErr := rig.store.GetRun(t.Context(), "ch-fail")
+	if getErr != nil || !found {
+		t.Fatalf("GetRun: %+v, %v, %v", run, found, getErr)
+	}
+	if run.State != child.StatusRunning {
+		t.Fatalf("state after durable cancel failure = %q, want %q", run.State, child.StatusRunning)
+	}
+
+	rig.canceller.err = nil
+	res, err := rig.Registry.Invoke(t.Context(), "children.cancel", &operation.Call{
+		Caller: operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner},
+		Input:  json.RawMessage(`{"id":"ch-fail"}`),
+	})
+	if err != nil {
+		t.Fatalf("retry children.cancel: %v", err)
+	}
+	if string(res.Data) != `{"id":"ch-fail","state":"cancelled"}` {
+		t.Fatalf("retry result = %s, want cancelled", res.Data)
+	}
+	if err := rig.store.SetState(t.Context(), "ch-fail", child.StatusSucceeded, rig.now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("late SetState after cancel: %v", err)
+	}
+	after, found, getErr := rig.store.GetRun(t.Context(), "ch-fail")
+	if getErr != nil || !found || after.State != child.StatusCancelled {
+		t.Fatalf("state after late settle = %+v (%v, %v), want %q", after, found, getErr, child.StatusCancelled)
+	}
 }

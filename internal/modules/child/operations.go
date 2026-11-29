@@ -23,17 +23,12 @@ type Operations struct {
 	store    Store
 	registry CancelRegistry
 	runs     Canceller
-	logger   *slog.Logger
 	now      func() time.Time
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
 	if deps == nil || deps.Store == nil {
 		return nil, errNilArgument("store")
-	}
-	logger := deps.Logger
-	if logger == nil {
-		logger = slog.Default()
 	}
 	now := deps.Now
 	if now == nil {
@@ -43,13 +38,12 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		store:    deps.Store,
 		registry: deps.Registry,
 		runs:     deps.Runs,
-		logger:   logger,
 		now:      now,
 	}, nil
 }
 
 func UnavailableOperations() *Operations {
-	return &Operations{logger: slog.New(slog.DiscardHandler), now: time.Now}
+	return &Operations{now: time.Now}
 }
 
 func (o *Operations) Bindings() []operation.Binding {
@@ -195,42 +189,49 @@ func (o *Operations) cancel(ctx stdcontext.Context, call *operation.Call) (opera
 	if o.registry == nil || o.runs == nil {
 		return operation.Result{}, moduleFailure(Errorf(ErrorCodeChildUnavailable, "child canceller is not available"))
 	}
-	var durableKey string
-	var didTransition bool
+	spawn, found, err := o.registry.Get(ctx, id)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	if !found {
+		return operation.Result{}, moduleFailure(Errorf(ErrorCodeChildNotFound, "child is not found"))
+	}
+	state, err := o.registry.RunState(ctx, id)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	if !isTerminalState(state) && spawn.DurableKey != "" {
+		if err := o.runs.CancelRun(ctx, spawn.DurableKey); err != nil && !errors.Is(err, durable.ErrUnknownRun) {
+			return operation.Result{}, moduleFailure(err)
+		}
+	}
 	result, err := call.Commit(ctx, func(ctx stdcontext.Context) (operation.Result, error) {
-		spawn, found, err := o.registry.Get(ctx, id)
+		currentSpawn, found, err := o.registry.Get(ctx, id)
 		if err != nil {
 			return operation.Result{}, err
 		}
 		if !found {
 			return operation.Result{}, Errorf(ErrorCodeChildNotFound, "child is not found")
 		}
-		state, err := o.registry.RunState(ctx, id)
+		currentState, err := o.registry.RunState(ctx, id)
 		if err != nil {
 			return operation.Result{}, err
 		}
-		if isTerminalState(state) {
-			return operation.JSONResult(map[string]any{"id": id, "state": state})
+		if isTerminalState(currentState) {
+			return operation.JSONResult(map[string]any{"id": id, "state": currentState})
 		}
 		now := o.now().UTC()
 		targetState := StatusCancelled
-		if !spawn.Deadline.IsZero() && !now.Before(spawn.Deadline.UTC()) {
+		if !currentSpawn.Deadline.IsZero() && !now.Before(currentSpawn.Deadline.UTC()) {
 			targetState = StatusDeadline
 		}
 		if err := o.registry.SetChildState(ctx, id, targetState, now); err != nil {
 			return operation.Result{}, err
 		}
-		durableKey = spawn.DurableKey
-		didTransition = true
 		return operation.JSONResult(map[string]any{"id": id, "state": targetState})
 	})
 	if err != nil {
 		return result, moduleFailure(err)
-	}
-	if didTransition && durableKey != "" {
-		if err := o.runs.CancelRun(ctx, durableKey); err != nil && !errors.Is(err, durable.ErrUnknownRun) {
-			o.logger.WarnContext(ctx, "child durable cancel failed", "component", "child", "error", err)
-		}
 	}
 	return result, nil
 }
