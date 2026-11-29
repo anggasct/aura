@@ -49,6 +49,7 @@ type ExecutionStore interface {
 	MarkRunning(ctx context.Context, id string, updatedAt time.Time) (bool, error)
 	MarkTerminal(ctx context.Context, id, state, resultEventID, errorCode string, updatedAt time.Time) (bool, error)
 	DeleteExecution(ctx context.Context, id string) error
+	DeleteExpiredTerminal(ctx context.Context, now time.Time, limit int) (int, error)
 	ListUnfinished(ctx context.Context, query *UnfinishedQuery) ([]Execution, error)
 }
 
@@ -189,6 +190,40 @@ func (s *SQLiteStore) DeleteExecution(ctx context.Context, id string) error {
 		return sqlite.Classify(fmt.Errorf("delete webhook execution: %w", err))
 	}
 	return nil
+}
+
+const (
+	fixedNanoTimeFormat     = "2006-01-02T15:04:05.000000000Z"
+	normalizedExpiresAtExpr = `substr(expires_at, 1, 19) || '.' || substr(rtrim(substr(expires_at, 21), 'Z') || '000000000', 1, 9) || 'Z'`
+)
+
+func (s *SQLiteStore) DeleteExpiredTerminal(ctx context.Context, now time.Time, limit int) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, Errorf(ErrorCodeInvalidArgument, "db must not be nil")
+	}
+	if limit <= 0 {
+		return 0, Errorf(ErrorCodeInvalidArgument, "delete limit must be positive")
+	}
+	utcNow := now.UTC()
+	coarseBound := utcNow.Truncate(time.Second).Format(time.RFC3339)
+	exactBound := utcNow.Format(fixedNanoTimeFormat)
+	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`DELETE FROM webhook_execution WHERE id IN (
+			SELECT id FROM webhook_execution
+			WHERE state IN ('completed','failed','cancelled')
+			  AND expires_at <= ?
+			  AND `+normalizedExpiresAtExpr+` <= ?
+			ORDER BY `+normalizedExpiresAtExpr+`, id LIMIT ?
+		)`,
+		coarseBound, exactBound, limit)
+	if err != nil {
+		return 0, sqlite.Classify(fmt.Errorf("delete expired webhook executions: %w", err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, sqlite.Classify(fmt.Errorf("delete expired webhook executions count: %w", err))
+	}
+	return int(affected), nil
 }
 
 func (s *SQLiteStore) ListUnfinished(ctx context.Context, query *UnfinishedQuery) ([]Execution, error) {

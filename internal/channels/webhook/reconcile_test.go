@@ -15,6 +15,7 @@ import (
 
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/storage"
@@ -441,4 +442,127 @@ func TestWebhookDispatcher_ReplayAnswersItsReferenceWhenTheReconcileFails(t *tes
 			t.Fatalf("execution after an unstored terminal event = %s %q, want it left accepted", got.State, got.ErrorCode)
 		}
 	})
+}
+
+func TestWebhookChannelReconcileSweepsExpiredTerminalExecutions(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), durablesqlite.Schema(), effect.Schema(), principal.Schema(), storage.Schema(), platformwebhook.Schema())
+	var clockMu sync.Mutex
+	now := time.Date(2026, 9, 7, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	executions, err := platformwebhook.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	backend := &fakeTurnRuntime{
+		store:     turnstore.NewEventStore(db),
+		sequences: make(map[string]uint64),
+		events: func(turnID string) []turnOutcome {
+			return []turnOutcome{
+				{event: turn.Event{ID: "evt_accepted_" + turnID, TurnID: turnID, Kind: turn.EventKindTurnAccepted}},
+				{event: turn.Event{ID: "evt_completed_" + turnID, TurnID: turnID, Kind: turn.EventKindTurnCompleted}},
+			}
+		},
+	}
+	dispatcher, err := NewDispatcher(&DispatcherDeps{
+		Sessions:   turnstore.NewSessionService(db),
+		Events:     turnstore.NewTurnStore(db),
+		Executions: executions,
+		Runtime:    backend,
+		Retention:  time.Hour,
+		Clock:      clock,
+		Logger:     slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+
+	event := testAcceptedEvent()
+	ref, err := dispatcher.Dispatch(t.Context(), event)
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	if err := dispatcher.Wait(t.Context()); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if got := readExecution(t, db, ref.ExecutionID).State; got != platformwebhook.StateCompleted {
+		t.Fatalf("state = %s, want completed", got)
+	}
+
+	activeExpired := &platformwebhook.Execution{
+		ID: "whex_active_expired", KeyID: "primary", EventID: "evt-active-expired", Nonce: "nonce-active-expired",
+		BodyDigest: "digest-active", TurnID: "turn-active-expired", SessionID: "sess-active-expired",
+		State: platformwebhook.StateRunning, CreatedAt: clock(), UpdatedAt: clock(), ExpiresAt: clock().Add(10 * time.Minute),
+	}
+	if err := executions.InsertExecution(t.Context(), activeExpired); err != nil {
+		t.Fatalf("InsertExecution activeExpired: %v", err)
+	}
+
+	pass, err := dispatcher.ReconcilePass()
+	if err != nil {
+		t.Fatalf("ReconcilePass: %v", err)
+	}
+
+	advance(30 * time.Minute)
+	pass.Pass(t.Context())
+
+	if _, err := executions.Execution(t.Context(), ref.ExecutionID); err != nil {
+		t.Fatalf("unexpired execution was deleted early: %v", err)
+	}
+	replayed, err := dispatcher.Dispatch(t.Context(), event)
+	if err != nil || replayed != ref {
+		t.Fatalf("replay within retention = (%+v, %v), want %+v", replayed, err, ref)
+	}
+	conflict := testAcceptedEvent()
+	conflict.BodyDigest = "different-digest"
+	if _, err := dispatcher.Dispatch(t.Context(), conflict); !fault.HasCode(err, platformwebhook.ErrorCodeReplayConflict) {
+		t.Fatalf("conflicting replay within retention = %v, want %s", err, platformwebhook.ErrorCodeReplayConflict)
+	}
+
+	advance(time.Hour)
+	runPassWithin(t, pass)
+
+	if _, err := executions.Execution(t.Context(), ref.ExecutionID); !fault.HasCode(err, platformwebhook.ErrorCodeExecutionNotFound) {
+		t.Fatalf("expired terminal execution still present: %v", err)
+	}
+	if _, err := executions.Execution(t.Context(), activeExpired.ID); err != nil {
+		t.Fatalf("active execution past expires_at must not be deleted: %v", err)
+	}
+
+	cfg := platformwebhook.Default()
+	cfg.Keys = []platformwebhook.Key{{ID: "primary", SecretEnv: "WEBHOOK_TEST_SECRET"}}
+	ch, err := New(&Deps{
+		Config:     &cfg,
+		Sessions:   turnstore.NewSessionService(db),
+		Executions: executions,
+		Events:     turnstore.NewTurnStore(db),
+		Runtime:    backend,
+		Keys:       func(string) (string, error) { return "test-secret", nil },
+		Clock:      clock,
+		Logger:     slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("New channel: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		ch.RunReconcile(ctx)
+		close(done)
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(reconcilePassWait):
+		t.Fatal("Channel.RunReconcile did not exit on context cancellation")
+	}
 }

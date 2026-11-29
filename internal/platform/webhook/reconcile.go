@@ -25,6 +25,10 @@ type UnfinishedExecutionLister interface {
 	ListUnfinished(ctx context.Context, query *UnfinishedQuery) ([]Execution, error)
 }
 
+type ExpiredExecutionDeleter interface {
+	DeleteExpiredTerminal(ctx context.Context, now time.Time, limit int) (int, error)
+}
+
 type ExecutionOutcome struct {
 	State         string
 	ResultEventID string
@@ -196,6 +200,7 @@ func (t *reconcileTally) add(result ReconcileResult, err error) {
 
 type ReconcilePassOptions struct {
 	Executions UnfinishedExecutionLister
+	Purger     ExpiredExecutionDeleter
 	Reconciler *Reconciler
 	Reconcile  func(ctx context.Context, execution *Execution) (ReconcileResult, error)
 	Clock      func() time.Time
@@ -206,6 +211,7 @@ type ReconcilePassOptions struct {
 
 type ReconcilePass struct {
 	executions UnfinishedExecutionLister
+	purger     ExpiredExecutionDeleter
 	reconcile  func(ctx context.Context, execution *Execution) (ReconcileResult, error)
 	clock      func() time.Time
 	batch      int
@@ -244,6 +250,7 @@ func NewReconcilePass(opts *ReconcilePassOptions) (*ReconcilePass, error) {
 	}
 	return &ReconcilePass{
 		executions: opts.Executions,
+		purger:     opts.Purger,
 		reconcile:  reconcileFn,
 		clock:      opts.Clock,
 		batch:      batch,
@@ -281,10 +288,40 @@ func (p *ReconcilePass) Pass(ctx context.Context) {
 			"failed", tally.failed,
 			"error", cmp.Or(tally.first, err),
 		)
-		return
-	}
-	if tally.settled > 0 {
+	} else if tally.settled > 0 {
 		p.logger.InfoContext(ctx, "webhook executions reconciled", "component", "webhook", "settled", tally.settled)
+	}
+	if p.purger != nil && ctx.Err() == nil {
+		p.purgeExpired(ctx)
+	}
+}
+
+func (p *ReconcilePass) purgeExpired(ctx context.Context) {
+	now := p.clock().UTC()
+	total := 0
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		deleted, err := p.purger.DeleteExpiredTerminal(ctx, now, p.batch)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			p.logger.WarnContext(ctx, "webhook expiry sweep failed",
+				"component", "webhook",
+				"deleted", total,
+				"error", err,
+			)
+			return
+		}
+		total += deleted
+		if deleted <= 0 || deleted < p.batch {
+			break
+		}
+	}
+	if total > 0 {
+		p.logger.InfoContext(ctx, "webhook expired executions deleted", "component", "webhook", "deleted", total)
 	}
 }
 

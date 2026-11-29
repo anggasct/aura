@@ -109,6 +109,7 @@ func NewDispatcher(deps *DispatcherDeps) (*Dispatcher, error) {
 func (d *Dispatcher) ReconcilePass() (*platformwebhook.ReconcilePass, error) {
 	return platformwebhook.NewReconcilePass(&platformwebhook.ReconcilePassOptions{
 		Executions: d.executions,
+		Purger:     d.executions,
 		Reconciler: d.reconciler,
 		Clock:      d.clock,
 		Batch:      platformwebhook.DefaultReconcileBatch,
