@@ -1689,7 +1689,6 @@ func (b *build) buildSchedule() error {
 			Turns:     turns,
 			Runtime:   s.broadcastRuntime,
 			Ledger:    s.childLedger,
-			Logger:    logger,
 			ModelName: b.primaryModel(),
 		})
 		if err != nil {

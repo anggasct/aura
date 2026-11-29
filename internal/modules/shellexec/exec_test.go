@@ -99,12 +99,28 @@ func TestExecReportsSignalAndReason(t *testing.T) {
 			wantReason:     "killed after exceeding CPU time limit",
 		},
 		{
+			name:           "sigxfsz",
+			sandboxResult:  sandbox.Result{ExitCode: -1, Signal: int(syscall.SIGXFSZ)},
+			wantClass:      toolbroker.ResultExecutionFailed,
+			wantSignal:     int(syscall.SIGXFSZ),
+			wantSignalName: "SIGXFSZ",
+			wantReason:     "killed after exceeding file size limit",
+		},
+		{
 			name:           "sigterm",
 			sandboxResult:  sandbox.Result{ExitCode: -1, Signal: int(syscall.SIGTERM)},
 			wantClass:      toolbroker.ResultExecutionFailed,
 			wantSignal:     int(syscall.SIGTERM),
 			wantSignalName: "SIGTERM",
 			wantReason:     "killed by signal SIGTERM",
+		},
+		{
+			name:           "unmapped signal fallback",
+			sandboxResult:  sandbox.Result{ExitCode: -1, Signal: 99},
+			wantClass:      toolbroker.ResultExecutionFailed,
+			wantSignal:     99,
+			wantSignalName: "SIG99",
+			wantReason:     "killed by signal SIG99",
 		},
 		{
 			name:          "normal exit omits signal fields",

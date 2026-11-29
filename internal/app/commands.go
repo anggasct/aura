@@ -610,7 +610,6 @@ func (a *App) commandOperations() (*operation.Registry, error) {
 			Store:    childStore,
 			Registry: childRegistry,
 			Runs:     childRuns,
-			Logger:   a.logger,
 		})
 		if err != nil {
 			return nil, err

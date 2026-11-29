@@ -3,16 +3,20 @@ package approval
 import (
 	"cmp"
 	"context"
+	"strings"
 	"time"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	policy "github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 const (
 	ProposalCardTTL     = 24 * time.Hour
-	sampleProposalRunID = "run-00000000000000000000000000"
+	proposalRunIDPrefix = "run-"
 )
+
+var sampleProposalRunID = proposalRunIDPrefix + strings.Repeat("0", policy.MaxWorkflowRunIDLen-len(proposalRunIDPrefix))
 
 type ProposalDecision struct {
 	Approved bool

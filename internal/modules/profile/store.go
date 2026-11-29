@@ -721,7 +721,9 @@ func (s *SQLiteStore) Reinforce(ctx context.Context, factID string, evidence *Ev
 		).Scan(&count); err != nil {
 			return sqlite.Classify(fmt.Errorf("count profile evidence: %w", err))
 		}
-		fact.Confidence = ConfidenceV1(count)
+		if !fact.OwnerVerified {
+			fact.Confidence = ConfidenceV1(count)
+		}
 		if !fact.OwnerVerified && fact.TaintSource == "" && evidence.TaintSource != "" {
 			fact.TaintSource = evidence.TaintSource
 		}

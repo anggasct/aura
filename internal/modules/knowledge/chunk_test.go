@@ -285,9 +285,9 @@ func TestSplitChunksBuildsHierarchicalHeadingsAndPreservesBlocks(t *testing.T) {
 		}
 	})
 
-	t.Run("v1 to v2 refresh invalidates top-level and heading-less chunks and re-embeds with label", func(t *testing.T) {
-		if IngestVersion != 2 {
-			t.Fatalf("IngestVersion = %d, want 2", IngestVersion)
+	t.Run("v1 to current refresh invalidates top-level and heading-less chunks and re-embeds with label", func(t *testing.T) {
+		if IngestVersion != 3 {
+			t.Fatalf("IngestVersion = %d, want 3", IngestVersion)
 		}
 		ctx := t.Context()
 		db, store := newEmbeddingStore(t)
@@ -631,5 +631,96 @@ func TestSplitChunksDigestVersionIsV3(t *testing.T) {
 	otherBody, _ := SplitChunks(label, "# "+heading+"\n"+body+" Extra.", 10)
 	if otherBody[0].SHA256 == chunks[0].SHA256 {
 		t.Fatal("digest did not change when content changed")
+	}
+}
+
+func TestRefreshFromV2RechunksUnchangedProseSource(t *testing.T) {
+	ctx := t.Context()
+	db, store := newEmbeddingStore(t)
+	uri := "/docs/guide.md"
+	label := "guide.md"
+	var prose strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&prose, "Sentence number %02d explains an important operational policy clearly. ", i)
+	}
+	content := "# Guide\n" + strings.TrimSpace(prose.String())
+	bodySum := sha256.Sum256([]byte(content))
+	contentSHA := hex.EncodeToString(bodySum[:])
+	staleChunk := content[:800]
+	v2Sum := sha256.Sum256([]byte("v2\x00" + label + "\x00Guide\x00" + staleChunk))
+	v2Digest := hex.EncodeToString(v2Sum[:])
+
+	_, err := store.ReplaceSource(ctx, &SourceWrite{
+		Collection:    "ops",
+		Kind:          SourceKindFile,
+		URI:           uri,
+		Label:         label,
+		ContentSHA256: contentSHA,
+		IngestVersion: 2,
+		IngestedAt:    time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC),
+		Chunks:        []Chunk{{Ordinal: 0, Heading: "Guide", Content: staleChunk, SHA256: v2Digest}},
+		CollectionCap: MaxChunksPerCollection,
+		TotalCap:      MaxChunksTotal,
+	})
+	if err != nil {
+		t.Fatalf("seed v2 source: %v", err)
+	}
+
+	svc, err := NewService(&Deps{
+		Store:   store,
+		Secrets: &fakeSecrets{},
+		Reducer: func(context.Context, []byte, int64) (string, bool, error) { return "", false, nil },
+		HTTP:    &fakeDoer{},
+		Actions: &recordedActions{},
+		Now:     func() time.Time { return time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	prepared, err := svc.PrepareStream(ctx, "ops", &Stream{
+		URI:       uri,
+		Name:      label,
+		MediaType: "text/markdown",
+		Size:      int64(len(content)),
+		Reader:    strings.NewReader(content),
+	})
+	if err != nil {
+		t.Fatalf("PrepareStream: %v", err)
+	}
+	written, err := svc.Write(ctx, ActionRefresh, prepared)
+	if err != nil {
+		t.Fatalf("Write refresh: %v", err)
+	}
+	if written.Status != StatusReplaced || written.ChunksRemoved != 1 || written.ChunksAdded < 2 || written.ChunksKept != 0 {
+		t.Fatalf("v2->v3 refresh WriteResult = %+v, want replaced with 1 removed and >=2 added", written)
+	}
+	rec, found, err := store.GetSource(ctx, "ops", uri)
+	if err != nil || !found || rec.IngestVersion != IngestVersion {
+		t.Fatalf("source after refresh = %+v (found=%v, err=%v), want ingest_version=%d", rec, found, err, IngestVersion)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT content, content_sha256 FROM kb_chunk WHERE source_id = ? ORDER BY ordinal`, rec.ID)
+	if err != nil {
+		t.Fatalf("query chunks: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	count := 0
+	for rows.Next() {
+		var body, digest string
+		if err := rows.Scan(&body, &digest); err != nil {
+			t.Fatalf("scan chunk: %v", err)
+		}
+		if digest == v2Digest {
+			t.Fatalf("chunk %d still carries v2 digest", count)
+		}
+		if !strings.HasSuffix(body, ".") {
+			t.Errorf("chunk %d does not end on a sentence boundary: %q", count, body[max(0, len(body)-30):])
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows.Err: %v", err)
+	}
+	if count < 2 {
+		t.Fatalf("stored chunks = %d, want >= 2", count)
 	}
 }
