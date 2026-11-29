@@ -391,3 +391,245 @@ func TestSplitChunksBuildsHierarchicalHeadingsAndPreservesBlocks(t *testing.T) {
 		}
 	})
 }
+
+func TestSplitChunksBreaksAtSentenceBoundaries(t *testing.T) {
+	t.Run("long prose without newlines breaks at period, question, exclamation, and quoted terminators", func(t *testing.T) {
+		terminators := []struct {
+			name   string
+			ending string
+		}{
+			{"period", "Final sentence ends cleanly here."},
+			{"question", "Should the chunk end right here?"},
+			{"exclamation", "Always break after this sentence!"},
+			{"closing quote", `He said "keep this sentence intact."`},
+			{"closing paren", "Check the note (already verified!)"},
+			{"closing bracket", "Review the entry [confirmed?]"},
+		}
+		for _, tc := range terminators {
+			t.Run(tc.name, func(t *testing.T) {
+				lead := strings.Repeat("alpha beta gamma delta ", 58)
+				tail := " " + strings.Repeat("continuation words without sentence end ", 12)
+				doc := lead + tc.ending + tail
+				chunks, exceeded := SplitChunks("prose.md", doc, 10)
+				if exceeded || len(chunks) < 2 {
+					t.Fatalf("chunks = %d exceeded = %v, want >= 2", len(chunks), exceeded)
+				}
+				if !strings.HasSuffix(chunks[0].Content, tc.ending) {
+					t.Fatalf("chunk 0 ended with %q, want suffix %q", chunks[0].Content[max(len(chunks[0].Content)-60, 0):], tc.ending)
+				}
+				if utf8.RuneCountInString(chunks[0].Content) > MaxChunkRunes {
+					t.Fatalf("chunk 0 has %d runes, want <= %d", utf8.RuneCountInString(chunks[0].Content), MaxChunkRunes)
+				}
+			})
+		}
+	})
+
+	t.Run("does not split inside decimals, filenames, or URLs", func(t *testing.T) {
+		lead := strings.Repeat("alpha beta gamma delta ", 58)
+		sentenceEnd := "Previous sentence finishes cleanly."
+		tricky := " Check version 3.14 inside aura.yaml and fetch https://example.com/a.b before retrying " + strings.Repeat("trailing words ", 25)
+		doc := lead + sentenceEnd + tricky
+		chunks, exceeded := SplitChunks("tech.md", doc, 10)
+		if exceeded || len(chunks) < 2 {
+			t.Fatalf("chunks = %d exceeded = %v, want >= 2", len(chunks), exceeded)
+		}
+		if !strings.HasSuffix(chunks[0].Content, sentenceEnd) {
+			t.Fatalf("chunk 0 ended with %q, want clean break at %q", chunks[0].Content[max(len(chunks[0].Content)-80, 0):], sentenceEnd)
+		}
+
+		noSentenceLead := strings.Repeat("word ", 270)
+		noSentenceDoc := noSentenceLead + "value 3.14 config aura.yaml link https://example.com/a.b " + strings.Repeat("after ", 40)
+		noSentenceChunks, exceeded := SplitChunks("tokens.md", noSentenceDoc, 10)
+		if exceeded || len(noSentenceChunks) < 2 {
+			t.Fatalf("noSentenceChunks = %d exceeded = %v, want >= 2", len(noSentenceChunks), exceeded)
+		}
+		for _, badSuffix := range []string{"3.", "aura.", "example.", "a."} {
+			if strings.HasSuffix(noSentenceChunks[0].Content, badSuffix) {
+				t.Fatalf("chunk 0 split inside dotted token, ended with %q", badSuffix)
+			}
+		}
+		joined := noSentenceChunks[0].Content + " " + noSentenceChunks[1].Content
+		for _, token := range []string{"3.14", "aura.yaml", "https://example.com/a.b"} {
+			if !strings.Contains(joined, token) {
+				t.Errorf("token %q lost across chunks", token)
+			}
+		}
+	})
+
+	t.Run("paragraph and line breaks take priority over sentence boundaries", func(t *testing.T) {
+		lead := strings.Repeat("word ", 255)
+		doc := lead + "Paragraph one ends.\n\nParagraph two starts. Another sentence.\nLine two. " + strings.Repeat("tail ", 60)
+		chunks, _ := SplitChunks("prio.md", doc, 10)
+		if len(chunks) < 2 {
+			t.Fatalf("chunks = %d, want >= 2", len(chunks))
+		}
+		if !strings.HasSuffix(chunks[0].Content, "Paragraph one ends.") {
+			t.Fatalf("paragraph break did not win, ended with %q", chunks[0].Content[max(len(chunks[0].Content)-60, 0):])
+		}
+
+		lineDoc := lead + "Line one ends.\nLine two has sentence. " + strings.Repeat("tail ", 60)
+		lineChunks, _ := SplitChunks("line.md", lineDoc, 10)
+		if len(lineChunks) < 2 {
+			t.Fatalf("lineChunks = %d, want >= 2", len(lineChunks))
+		}
+		if !strings.HasSuffix(lineChunks[0].Content, "Line one ends.") {
+			t.Fatalf("line break did not win, ended with %q", lineChunks[0].Content[max(len(lineChunks[0].Content)-60, 0):])
+		}
+	})
+}
+
+func TestSplitChunksOverlapNeverStartsMidWord(t *testing.T) {
+	t.Run("reproduces mid-word overlap cut on bayar and snaps to clean word start", func(t *testing.T) {
+		afterBayar := " buat kebenaran skemanya serta anggap aja badge trust dan tip untuk semua peserta aktif di forum komunitas yang menjaga kualitas prosesnya tetap."
+		lead := strings.Repeat("kata ", 265)
+		doc := lead + "orang mau bayar" + afterBayar + " " + strings.Repeat("lanjutan ", 80) + "selesai."
+
+		firstEnd := breakPoint([]rune(doc), 0, MaxChunkRunes)
+		rawTarget := firstEnd - ChunkOverlapRunes
+		bayarIdx := strings.Index(doc, "bayar")
+		if rawTarget != bayarIdx+1 {
+			t.Fatalf("fixture setup placed raw overlap target at %d, want %d ('a' in 'bayar')", rawTarget, bayarIdx+1)
+		}
+
+		chunks, exceeded := SplitChunks("notes.md", doc, 20)
+		if exceeded || len(chunks) < 2 {
+			t.Fatalf("chunks = %d exceeded = %v, want >= 2", len(chunks), exceeded)
+		}
+		if strings.HasPrefix(chunks[1].Content, "ayar") {
+			t.Fatalf("chunk 1 started mid-word: %q", chunks[1].Content[:min(len(chunks[1].Content), 40)])
+		}
+		if !strings.HasPrefix(chunks[1].Content, "buat kebenaran skemanya") {
+			t.Fatalf("chunk 1 = %q, want prefix %q", chunks[1].Content[:min(len(chunks[1].Content), 60)], "buat kebenaran skemanya")
+		}
+	})
+
+	t.Run("snaps mid-word overlap forward to sentence start when sentence boundary lies in overlap window", func(t *testing.T) {
+		afterBayar := " cepat. Kalimat baru dimulai di sini dengan penjelasan yang cukup panjang agar tetap tersisa sebelum akhir potongan pertama dokumen penting saja."
+		lead := strings.Repeat("kata ", 265)
+		doc := lead + "orang mau bayar" + afterBayar + " " + strings.Repeat("lanjutan ", 80) + "selesai."
+
+		firstEnd := breakPoint([]rune(doc), 0, MaxChunkRunes)
+		rawTarget := firstEnd - ChunkOverlapRunes
+		bayarIdx := strings.Index(doc, "bayar")
+		if rawTarget != bayarIdx+1 {
+			t.Fatalf("fixture setup placed raw overlap target at %d, want %d ('a' in 'bayar')", rawTarget, bayarIdx+1)
+		}
+
+		chunks, exceeded := SplitChunks("sentence-overlap.md", doc, 20)
+		if exceeded || len(chunks) < 2 {
+			t.Fatalf("chunks = %d exceeded = %v, want >= 2", len(chunks), exceeded)
+		}
+		if !strings.HasPrefix(chunks[1].Content, "Kalimat baru dimulai di sini") {
+			t.Fatalf("chunk 1 = %q, want sentence-aligned start", chunks[1].Content[:min(len(chunks[1].Content), 60)])
+		}
+	})
+
+	t.Run("every overlapping chunk across multi-chunk prose begins on a word boundary", func(t *testing.T) {
+		var sb strings.Builder
+		for i := range 90 {
+			fmt.Fprintf(&sb, "Sentence number %03d describes reliability checks for service_%03d cleanly. ", i, i)
+		}
+		doc := strings.TrimSpace(sb.String())
+		chunks, exceeded := SplitChunks("multi.md", doc, 50)
+		if exceeded || len(chunks) < 4 {
+			t.Fatalf("chunks = %d exceeded = %v, want >= 4", len(chunks), exceeded)
+		}
+		runes := []rune(doc)
+		for i, c := range chunks {
+			if count := utf8.RuneCountInString(c.Content); count == 0 || count > MaxChunkRunes {
+				t.Fatalf("chunk %d rune count = %d, want 1..%d", i, count, MaxChunkRunes)
+			}
+			if i == 0 {
+				continue
+			}
+			firstWord := strings.Fields(c.Content)[0]
+			idx := strings.Index(doc, c.Content[:min(len(c.Content), 32)])
+			if idx < 0 {
+				t.Fatalf("chunk %d prefix not found in source: %q", i, c.Content[:min(len(c.Content), 32)])
+			}
+			runeIdx := utf8.RuneCountInString(doc[:idx])
+			if runeIdx > 0 && runes[runeIdx-1] != ' ' && runes[runeIdx-1] != '\n' && runes[runeIdx-1] != '\t' {
+				t.Fatalf("chunk %d started mid-word with %q (preceded by %q)", i, firstWord, string(runes[runeIdx-1]))
+			}
+		}
+	})
+
+	t.Run("single unbroken token spanning overlap window falls back cleanly without losing progress", func(t *testing.T) {
+		lead := strings.Repeat("word ", 240)
+		longToken := strings.Repeat("z", ChunkOverlapRunes+80)
+		tail := strings.Repeat(" after", 80)
+		doc := lead + longToken + tail
+		chunks, exceeded := SplitChunks("long-token.md", doc, 20)
+		if exceeded || len(chunks) < 2 {
+			t.Fatalf("chunks = %d exceeded = %v, want >= 2", len(chunks), exceeded)
+		}
+		for i, c := range chunks {
+			if count := utf8.RuneCountInString(c.Content); count == 0 || count > MaxChunkRunes {
+				t.Fatalf("chunk %d rune count = %d, want 1..%d", i, count, MaxChunkRunes)
+			}
+		}
+		if !strings.HasPrefix(chunks[1].Content, "after") {
+			t.Fatalf("chunk 1 = %q, want clean start after unbroken overlap token", chunks[1].Content[:min(len(chunks[1].Content), 30)])
+		}
+	})
+
+	t.Run("pathological non-space ASCII, multibyte UTF-8, and emoji terminate within bounds", func(t *testing.T) {
+		inputs := map[string]string{
+			"ascii 5000":     strings.Repeat("x", 5000),
+			"multibyte 5100": strings.Repeat("日本語", 1700),
+			"emoji 5000":     strings.Repeat("\U0001F600", 5000),
+		}
+		for name, doc := range inputs {
+			t.Run(name, func(t *testing.T) {
+				chunks, exceeded := SplitChunks("pathological.md", doc, 50)
+				if exceeded || len(chunks) < 3 {
+					t.Fatalf("chunks = %d exceeded = %v, want >= 3", len(chunks), exceeded)
+				}
+				totalRunes := 0
+				for i, c := range chunks {
+					if !utf8.ValidString(c.Content) {
+						t.Fatalf("chunk %d invalid UTF-8", i)
+					}
+					count := utf8.RuneCountInString(c.Content)
+					if count == 0 || count > MaxChunkRunes {
+						t.Fatalf("chunk %d rune count = %d, want 1..%d", i, count, MaxChunkRunes)
+					}
+					totalRunes += count
+				}
+				if totalRunes != utf8.RuneCountInString(doc) {
+					t.Fatalf("total runes = %d, want %d", totalRunes, utf8.RuneCountInString(doc))
+				}
+			})
+		}
+	})
+}
+
+func TestSplitChunksDigestVersionIsV3(t *testing.T) {
+	if chunkDigestVersion != "v3" {
+		t.Fatalf("chunkDigestVersion = %q, want %q", chunkDigestVersion, "v3")
+	}
+	label := "guide.md"
+	heading := "Overview"
+	body := "Sentence one. Sentence two."
+	chunks, exceeded := SplitChunks(label, "# "+heading+"\n"+body, 10)
+	if exceeded || len(chunks) != 1 {
+		t.Fatalf("chunks = %+v exceeded = %v", chunks, exceeded)
+	}
+	wantSum := sha256.Sum256([]byte("v3\x00" + label + "\x00" + heading + "\x00" + body))
+	wantHex := hex.EncodeToString(wantSum[:])
+	if chunks[0].SHA256 != wantHex {
+		t.Fatalf("digest = %q, want %q", chunks[0].SHA256, wantHex)
+	}
+	v2Sum := sha256.Sum256([]byte("v2\x00" + label + "\x00" + heading + "\x00" + body))
+	if chunks[0].SHA256 == hex.EncodeToString(v2Sum[:]) {
+		t.Fatal("v3 digest matched v2 digest")
+	}
+	again, _ := SplitChunks(label, "# "+heading+"\n"+body, 10)
+	if again[0].SHA256 != chunks[0].SHA256 {
+		t.Fatal("digest is not deterministic")
+	}
+	otherBody, _ := SplitChunks(label, "# "+heading+"\n"+body+" Extra.", 10)
+	if otherBody[0].SHA256 == chunks[0].SHA256 {
+		t.Fatal("digest did not change when content changed")
+	}
+}
