@@ -54,29 +54,16 @@ func TestChatWithoutModelFailsLoudly(t *testing.T) {
 	}
 }
 
-func TestExecStub(t *testing.T) {
-	_, err := execute(t, "exec", "--", "ls", "-la")
-	if err == nil {
-		t.Fatal("expected exec to fail loudly, got nil")
-	}
-	if !strings.Contains(err.Error(), "not yet implemented") {
-		t.Errorf("unexpected exec error: %v", err)
-	}
-	if code := exitCodeOf(t, "exec", "--", "ls", "-la"); code != 1 {
-		t.Errorf("exec exit code = %d, want 1", code)
-	}
-}
-
-func TestExecRequiresArgument(t *testing.T) {
+func TestRootHasNoExecCommand(t *testing.T) {
 	_, err := execute(t, "exec")
 	if err == nil {
-		t.Fatal("expected usage error for exec without arguments, got nil")
+		t.Fatal("expected error for the removed exec stub, got nil")
 	}
-	if !strings.Contains(err.Error(), "requires at least one argument") {
-		t.Errorf("unexpected exec usage error: %v", err)
+	if !strings.Contains(err.Error(), `unknown command "exec"`) {
+		t.Errorf("unexpected error: %v", err)
 	}
 	if code := exitCodeOf(t, "exec"); code != 2 {
-		t.Errorf("exec without arguments exit code = %d, want 2", code)
+		t.Errorf("exec exit code = %d, want 2", code)
 	}
 }
 

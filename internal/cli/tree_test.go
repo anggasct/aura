@@ -1,9 +1,6 @@
 package cli
 
 import (
-	"flag"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,10 +9,6 @@ import (
 
 	"github.com/anggasct/aura/internal/app"
 )
-
-var updateGolden = flag.Bool("update", false, "rewrite golden files")
-
-const legacyCommandsGolden = "legacy-cli-commands.txt"
 
 func commandLeaves(root *cobra.Command) (generated, handWritten []string) {
 	var walk func(cmd *cobra.Command)
@@ -45,34 +38,11 @@ func commandLeaves(root *cobra.Command) (generated, handWritten []string) {
 
 func TestCLICommandsComeFromTheRegistry(t *testing.T) {
 	generated, handWritten := commandLeaves(NewRootCommand())
-	path := filepath.Join("..", "..", "testdata", "golden", legacyCommandsGolden)
-	rendered := strings.Join(handWritten, "\n") + "\n"
-	if *updateGolden {
-		if err := os.WriteFile(path, []byte(rendered), 0o600); err != nil {
-			t.Fatalf("write %s: %v", path, err)
-		}
-		return
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	listed := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	for _, name := range handWritten {
-		if !slices.Contains(listed, name) {
-			t.Errorf("the hand-written command %q is not generated from an operation and is not listed in %s", name, legacyCommandsGolden)
-		}
-	}
-	for _, name := range listed {
-		switch {
-		case slices.Contains(generated, name):
-			t.Errorf("the command %q is generated from an operation and must leave %s", name, legacyCommandsGolden)
-		case !slices.Contains(handWritten, name):
-			t.Errorf("%s lists %q, which is no command of the root", legacyCommandsGolden, name)
-		}
+	if len(handWritten) > 0 {
+		t.Fatalf("hand-written commands remain outside the operation registry: %v", handWritten)
 	}
 	if len(generated) == 0 {
-		t.Error("no leaf command of the root is generated from an operation")
+		t.Fatal("no leaf command of the root is generated from an operation")
 	}
 }
 

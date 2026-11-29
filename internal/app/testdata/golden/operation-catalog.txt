@@ -3,6 +3,11 @@ agents.show exposure=agent risk=read commit=none fresh=false notice=false sink=f
 apikey.create exposure=host risk=trust_grant commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=out:key caps=- tool=-
 apikey.list exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 apikey.revoke exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+aura.chat exposure=host risk=change commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
+aura.doctor exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_aura_doctor
+aura.server exposure=host risk=change commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
+aura.status exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_aura_status
+aura.version exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_aura_version
 bindings.explain exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_bindings_explain
 broadcast.notify exposure=agent risk=change commit=external_idempotent fresh=false notice=true sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,agent secret=- caps=- tool=aura_broadcast_notify
 broadcast.reconcile exposure=owner risk=change commit=external fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
@@ -10,6 +15,8 @@ broadcast.status exposure=agent risk=read commit=none fresh=false notice=false s
 children.cancel exposure=agent risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_children_cancel
 children.list exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_children_list
 children.show exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=true preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_children_show
+config.check exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_config_check
+config.schema exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_config_schema
 cron.add exposure=agent risk=trust_grant commit=transactional fresh=false notice=false sink=true untrusted=false preview=true confirm=run_directly network=false grant=labels surfaces=cli,chat,agent secret=- caps=- tool=aura_cron_add
 cron.confirm exposure=owner risk=trust_grant commit=transactional fresh=false notice=false sink=false untrusted=false preview=true confirm=preview_with_code network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 cron.delete exposure=agent risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_cron_delete
@@ -91,6 +98,12 @@ skills.reject exposure=agent risk=change commit=transactional fresh=false notice
 skills.review exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=true preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_skills_review
 skills.show exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=true preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_skills_show
 skills.validate exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,agent secret=- caps=- tool=aura_skills_validate
+storage.backup exposure=host risk=change commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
+storage.gc exposure=host risk=destructive commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
+storage.reconcile exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_storage_reconcile
+storage.restore exposure=host risk=destructive commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
+storage.upgrade exposure=host risk=change commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
+storage.verify exposure=host risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 sync.doctor exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_sync_doctor
 sync.run exposure=agent risk=change commit=external_idempotent fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=true grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_sync_run
 sync.status exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_sync_status

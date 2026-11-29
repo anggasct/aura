@@ -3,8 +3,12 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -26,7 +30,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
-	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -38,12 +41,15 @@ import (
 	"github.com/anggasct/aura/internal/platform/effect"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
+	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/storage"
+	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -103,8 +109,6 @@ func MountCommands(root *cobra.Command, gf *GlobalFlags) {
 	if gf == nil {
 		gf = &GlobalFlags{}
 	}
-	root.AddCommand(storage.Commands(storageOpener(gf))...)
-	root.AddCommand(shellexec.Commands(NewUsageError)...)
 	mountOperationCommands(root, gf)
 }
 
@@ -120,34 +124,6 @@ func loadCommandConfig(cmd *cobra.Command, gf *GlobalFlags) (appconfig.LoadResul
 	}
 	logConfigResult(cmd.Context(), logger, &result)
 	return result, logger, nil
-}
-
-func storageOpener(gf *GlobalFlags) storage.CommandOpener {
-	return func(cmd *cobra.Command, needDB bool, fn func(ctx context.Context, env *storage.CommandEnv) error) error {
-		if !needDB {
-			result, logger, err := loadCommandConfig(cmd, gf)
-			if err != nil {
-				return err
-			}
-			return fn(cmd.Context(), &storage.CommandEnv{
-				Logger:     logger,
-				Config:     &result.Config.Storage,
-				Migrations: Migrations(),
-			})
-		}
-		result, err := appconfig.Load(gf.ConfigPath)
-		if err != nil {
-			return err
-		}
-		return withApp(cmd, &commandInput{result: &result}, func(ctx context.Context, app *App) error {
-			return fn(ctx, &storage.CommandEnv{
-				Logger:     app.logger,
-				Config:     &result.Config.Storage,
-				DB:         app.db,
-				Migrations: Migrations(),
-			})
-		})
-	}
 }
 
 type registryPersonaChecker struct {
@@ -190,9 +166,11 @@ func operationCatalogs() []operation.Catalog {
 	return []operation.Catalog{
 		agentops.AgentsCatalog(),
 		principalops.APIKeyCatalog(),
+		auraCatalog(),
 		agentops.BindingsCatalog(),
 		broadcast.Catalog(),
 		child.Catalog(),
+		configCatalog(),
 		effectops.Catalog(),
 		principalops.GrantsCatalog(),
 		handoff.Catalog(),
@@ -209,6 +187,7 @@ func operationCatalogs() []operation.Catalog {
 		principalops.PrincipalCatalog(),
 		profile.Catalog(),
 		skills.Catalog(),
+		storageops.Catalog(),
 		gitsync.Catalog(),
 		usage.Catalog(),
 		workflow.Catalog(),
@@ -258,21 +237,10 @@ func mountOperationCommands(root *cobra.Command, gf *GlobalFlags) {
 	catalogs := operationCatalogs()
 	commands, err := operation.Commands(catalogs, operationOpener(gf))
 	if err != nil {
-		for i := range catalogs {
-			root.AddCommand(refusedGroup(catalogs[i].Group, err))
-		}
+		root.AddCommand(operation.RefusedCommands(catalogs, err)...)
 		return
 	}
 	root.AddCommand(commands...)
-}
-
-func refusedGroup(group operation.Group, cause error) *cobra.Command {
-	return &cobra.Command{
-		Use:                group.Name,
-		Short:              group.Summary,
-		DisableFlagParsing: true,
-		RunE:               func(*cobra.Command, []string) error { return cause },
-	}
 }
 
 func commandParts(needs []string) []Part {
@@ -285,6 +253,67 @@ func commandParts(needs []string) []Part {
 
 func operationOpener(gf *GlobalFlags) operation.Opener {
 	return func(cmd *cobra.Command, descriptor *operation.Descriptor, run func(ctx context.Context, invoker operation.Invoker) error) error {
+		switch descriptor.ID {
+		case "aura.server":
+			return RunServer(cmd, gf)
+		case "aura.chat":
+			plain, _ := cmd.Flags().GetBool("plain")
+			sessionID, _ := cmd.Flags().GetString("session")
+			persona, _ := cmd.Flags().GetString("persona")
+			return RunChat(cmd, gf, ChatCommandFlags{Plain: plain, SessionID: sessionID, Persona: persona})
+		case "aura.status":
+			asJSON, _ := cmd.Flags().GetBool("json")
+			offline, _ := cmd.Flags().GetBool("offline")
+			probe, _ := cmd.Flags().GetString("probe")
+			return RunStatus(cmd, gf, StatusCommandFlags{AsJSON: asJSON, Offline: offline, Probe: probe})
+		case "aura.doctor":
+			checkID, _ := cmd.Flags().GetString("check")
+			asJSON, _ := cmd.Flags().GetBool("json")
+			return RunDoctor(cmd, gf, DoctorCommandFlags{CheckID: checkID, AsJSON: asJSON})
+		case "aura.version":
+			if asJSON, _ := cmd.Flags().GetBool("json"); !asJSON {
+				return writeVersionText(cmd)
+			}
+			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{auraCatalog()}, auraBindings(nil, capability.Report{}, nil))
+			if err != nil {
+				return err
+			}
+			return run(cmd.Context(), invoker)
+		case "config.schema":
+			return ConfigSchema(cmd.OutOrStdout())
+		case "config.check":
+			if asJSON, _ := cmd.Flags().GetBool("json"); !asJSON {
+				return ConfigCheck(cmd, gf)
+			}
+			configPath := ""
+			if gf != nil {
+				configPath = gf.ConfigPath
+			}
+			loaded, err := appconfig.Load(configPath)
+			if err != nil {
+				return err
+			}
+			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{configCatalog()}, configBindings(loaded.Config, loaded.Path))
+			if err != nil {
+				return err
+			}
+			return run(cmd.Context(), invoker)
+		case "storage.upgrade", "storage.verify", "storage.restore":
+			result, logger, err := loadCommandConfig(cmd, gf)
+			if err != nil {
+				return err
+			}
+			storageOps := storageops.NewOperations(&storageops.OperationDeps{
+				Logger:     logger,
+				Config:     &result.Config.Storage,
+				Migrations: Migrations(),
+			})
+			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{storageops.Catalog()}, storageOps.Bindings())
+			if err != nil {
+				return err
+			}
+			return run(cmd.Context(), invoker)
+		}
 		result, err := appconfig.Load(gf.ConfigPath)
 		if err != nil {
 			return err
@@ -640,10 +669,18 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	storageOperations := storageops.NewOperations(&storageops.OperationDeps{
+		Logger:     a.logger,
+		Config:     &cfg.Storage,
+		DB:         a.db,
+		Migrations: Migrations(),
+	})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
+		auraBindings(cfg, a.result.CapabilityReport, nil),
 		broadcastOperations.Bindings(),
 		childOperations.Bindings(),
+		configBindings(cfg, a.result.Path),
 		effectOperations.Bindings(),
 		handoffOperations.Bindings(),
 		interpreterOperations.Bindings(),
@@ -657,6 +694,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		principalOperations.Bindings(),
 		profileOperations.Bindings(),
 		skillsOperations.Bindings(),
+		storageOperations.Bindings(),
 		syncOperations.Bindings(),
 		usageOperations.Bindings(),
 		workflowOperations.Bindings(),
@@ -696,4 +734,291 @@ func requireInterpreterCapability(report capability.Report, platformSupported bo
 		return fault.New(capability.ErrorCodeCapabilityUnavailable, codeexec.CapabilityName+": runtimes need linux/amd64")
 	}
 	return nil
+}
+
+func auraCatalog() operation.Catalog {
+	return operation.Catalog{
+		Group: operation.Group{
+			Name:    "aura",
+			Summary: "Process lifecycle, status, diagnostics, and build metadata",
+		},
+		Descriptors: []operation.Descriptor{
+			{
+				ID:          "aura.server",
+				Summary:     "Start the daemon with all listeners",
+				Description: "Start the Aura server process and its configured listeners.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitNone,
+				Output:      operation.Output{Kind: operation.OutputText},
+			},
+			{
+				ID:          "aura.chat",
+				Summary:     "Interactive terminal console",
+				Description: "Open an interactive terminal chat session with Aura.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{Name: "plain", Kind: operation.KindBoolean, Summary: "force non-TTY plain output"},
+					{Name: "session", Kind: operation.KindString, Summary: "resume an existing session"},
+					{Name: "persona", Kind: operation.KindString, Summary: "run turns as this persona (default main; a resumed session keeps its own)"},
+				},
+				Output: operation.Output{Kind: operation.OutputText},
+			},
+			{
+				ID:          "aura.status",
+				Summary:     "Report system and sandbox health",
+				Description: "Report current system, capability, and sandbox health.",
+				Exposure:    operation.ExposureAgent,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{Name: "offline", Kind: operation.KindBoolean, Surfaces: []operation.Surface{operation.SurfaceCLI}, Summary: "skip the live process probe and use local stores only"},
+					{Name: "probe", Kind: operation.KindString, Surfaces: []operation.Surface{operation.SurfaceCLI}, Summary: "query the running process's live or ready probe and exit 0 only when it passes (container health check)"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "status"},
+						{Name: "findings"},
+					},
+				},
+			},
+			{
+				ID:          "aura.doctor",
+				Summary:     "Run local diagnostics and print detailed findings",
+				Description: "Run health and configuration diagnostics and return detailed findings.",
+				Exposure:    operation.ExposureAgent,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{Name: "check", Kind: operation.KindString, Summary: "report only the named check"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "status"},
+						{Name: "findings"},
+					},
+				},
+			},
+			{
+				ID:          "aura.version",
+				Summary:     "Print build metadata",
+				Description: "Report version, commit, build date, Go runtime, platform, profile, and compiled capabilities.",
+				Exposure:    operation.ExposureAgent,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "version"},
+						{Name: "commit"},
+						{Name: "built"},
+						{Name: "go"},
+						{Name: "platform"},
+						{Name: "profile"},
+						{Name: "capabilities"},
+					},
+				},
+			},
+		},
+	}
+}
+
+func configCatalog() operation.Catalog {
+	return operation.Catalog{
+		Group: operation.Group{
+			Name:    "config",
+			Summary: "Inspect and validate the configuration",
+		},
+		Descriptors: []operation.Descriptor{
+			{
+				ID:          "config.check",
+				Summary:     "Load and validate the configuration without starting anything",
+				Description: "Validate the configuration file and report findings only, never configuration values.",
+				Exposure:    operation.ExposureAgent,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "ok"},
+						{Name: "file"},
+					},
+				},
+			},
+			{
+				ID:          "config.schema",
+				Summary:     "Print the JSON Schema of the configuration file",
+				Description: "Return the JSON Schema describing the Aura configuration file.",
+				Exposure:    operation.ExposureAgent,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				Output:      operation.Output{Kind: operation.OutputText},
+			},
+		},
+	}
+}
+
+func writeVersionText(cmd *cobra.Command) error {
+	info, err := BuildInfo()
+	if err != nil {
+		return err
+	}
+	compiled := strings.Join(info.Capabilities, ", ")
+	if compiled == "" {
+		compiled = "none"
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), `aura %s
+  commit:   %s
+  built:    %s
+  go:       %s
+  platform: %s/%s
+  profile:  %s
+  capabilities: %s
+`, info.Version, info.Commit, info.Date, runtime.Version(), runtime.GOOS, runtime.GOARCH, info.Profile, compiled)
+	return err
+}
+
+func auraBindings(cfg *appconfig.Config, report capability.Report, extra func() []health.RegisteredCheck) []operation.Binding {
+	hostOnly := func(_ context.Context, _ *operation.Call) (operation.Result, error) {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeNotExposed, "operation is only available from the host CLI")
+	}
+	resolveExtra := func() []health.RegisteredCheck {
+		if extra == nil {
+			return nil
+		}
+		return extra()
+	}
+	return []operation.Binding{
+		{ID: "aura.server", Handle: hostOnly},
+		{ID: "aura.chat", Handle: hostOnly},
+		{
+			ID: "aura.status",
+			Handle: func(ctx context.Context, _ *operation.Call) (operation.Result, error) {
+				return evaluateHealthRecord(ctx, cfg, report, resolveExtra(), "")
+			},
+		},
+		{
+			ID: "aura.doctor",
+			Handle: func(ctx context.Context, call *operation.Call) (operation.Result, error) {
+				var in struct {
+					Check string `json:"check"`
+				}
+				if len(call.Input) > 0 {
+					if err := json.Unmarshal(call.Input, &in); err != nil {
+						return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "invalid doctor input")
+					}
+				}
+				return evaluateHealthRecord(ctx, cfg, report, resolveExtra(), in.Check)
+			},
+		},
+		{
+			ID: "aura.version",
+			Handle: func(_ context.Context, _ *operation.Call) (operation.Result, error) {
+				info, err := BuildInfo()
+				if err != nil {
+					return operation.Result{}, err
+				}
+				raw, err := json.Marshal(map[string]any{
+					"version":      info.Version,
+					"commit":       info.Commit,
+					"built":        info.Date,
+					"go":           runtime.Version(),
+					"platform":     runtime.GOOS + "/" + runtime.GOARCH,
+					"profile":      info.Profile,
+					"capabilities": info.Capabilities,
+				})
+				if err != nil {
+					return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "failed to encode version metadata")
+				}
+				return operation.Result{Data: raw}, nil
+			},
+		},
+	}
+}
+
+func evaluateHealthRecord(ctx context.Context, cfg *appconfig.Config, report capability.Report, extra []health.RegisteredCheck, checkID string) (operation.Result, error) {
+	if cfg == nil {
+		raw, err := json.Marshal(map[string]any{"status": string(health.StatusUp), "findings": []health.Finding{}})
+		if err != nil {
+			return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "failed to encode health status")
+		}
+		return operation.Result{Data: raw}, nil
+	}
+	registry, err := buildHealthRegistry(cfg, mapCapabilityStatuses(report), localSandboxSupport(sandbox.Negotiate), defaultProcessProbe, extra...)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	findings := registry.Evaluate(ctx)
+	if checkID != "" {
+		findings = health.FilterFindingsByCheck(findings, checkID)
+		if len(findings) == 0 {
+			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, fmt.Sprintf("no findings for check %q", checkID))
+		}
+	}
+	if findings == nil {
+		findings = []health.Finding{}
+	}
+	status := health.WorstStatus(findings)
+	if status == "" {
+		status = health.StatusUp
+	}
+	raw, err := json.Marshal(map[string]any{
+		"status":   string(status),
+		"findings": findings,
+	})
+	if err != nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "failed to encode health findings")
+	}
+	return operation.Result{Data: raw}, nil
+}
+
+func configBindings(cfg *appconfig.Config, configPath string) []operation.Binding {
+	return []operation.Binding{
+		{
+			ID: "config.check",
+			Handle: func(_ context.Context, _ *operation.Call) (operation.Result, error) {
+				var file string
+				var target *appconfig.Config
+				switch {
+				case configPath != "":
+					loaded, err := appconfig.Load(configPath)
+					if err != nil {
+						return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+					}
+					target = loaded.Config
+					file = filepath.Base(loaded.Path)
+				case cfg != nil:
+					target = cfg
+				}
+				if target != nil {
+					if err := validateLoadedConfig(target); err != nil {
+						return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+					}
+				}
+				raw, err := json.Marshal(map[string]any{"ok": true, "file": file})
+				if err != nil {
+					return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "failed to encode config check result")
+				}
+				return operation.Result{Data: raw}, nil
+			},
+		},
+		{
+			ID: "config.schema",
+			Handle: func(_ context.Context, _ *operation.Call) (operation.Result, error) {
+				schema, err := appconfig.Schema()
+				if err != nil {
+					return operation.Result{}, err
+				}
+				raw, err := json.Marshal(map[string]any{"text": string(schema)})
+				if err != nil {
+					return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "failed to encode config schema")
+				}
+				return operation.Result{Data: raw}, nil
+			},
+		},
+	}
 }

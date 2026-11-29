@@ -19,14 +19,6 @@ func NewRootCommand() *cobra.Command {
 	pf.StringVar(&gf.LogLevel, "log-level", "info", "log level (debug, info, warn, error)")
 	pf.StringVar(&gf.LogFormat, "log-format", "text", "log format (text, json)")
 
-	root.AddCommand(
-		newVersionCmd(),
-		newServerCmd(gf),
-		newChatCmd(gf),
-		newStatusCmd(gf),
-		newDoctorCmd(gf),
-		newConfigCmd(gf),
-	)
 	app.MountCommands(root, gf)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return app.NewUsageError(err)

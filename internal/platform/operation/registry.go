@@ -1,6 +1,7 @@
 package operation
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
@@ -116,6 +117,57 @@ func compareStrings(a, b string) int {
 		return 1
 	}
 	return 0
+}
+
+type offlineInvoker struct {
+	entries map[string]*entry
+}
+
+func NewOfflineInvoker(catalogs []Catalog, bindings []Binding) (Invoker, error) {
+	if err := ValidateCatalogs(catalogs); err != nil {
+		return nil, err
+	}
+	bound := make(map[string]*Binding, len(bindings))
+	for i := range bindings {
+		binding := &bindings[i]
+		if binding.Handle == nil {
+			return nil, NewError(ErrorCodeInvalidArgument, "operation: "+binding.ID+": the binding has no handler")
+		}
+		if bound[binding.ID] != nil {
+			return nil, NewError(ErrorCodeInvalidArgument, "operation: "+binding.ID+": the id has more than one binding")
+		}
+		bound[binding.ID] = binding
+	}
+	entries := make(map[string]*entry)
+	for i := range catalogs {
+		for j := range catalogs[i].Descriptors {
+			descriptor := catalogs[i].Descriptors[j].clone()
+			binding := bound[descriptor.ID]
+			if binding == nil {
+				return nil, NewError(ErrorCodeInvalidArgument, "operation: "+descriptor.ID+": the operation has no binding")
+			}
+			entries[descriptor.ID] = &entry{descriptor: &descriptor, binding: *binding}
+		}
+	}
+	return &offlineInvoker{entries: entries}, nil
+}
+
+func (o *offlineInvoker) Invoke(ctx context.Context, id string, call *Call) (Result, error) {
+	found, ok := o.entries[id]
+	if !ok {
+		return Result{}, NewError(ErrorCodeUnknown, "operation: no such operation")
+	}
+	if call == nil {
+		call = &Call{}
+	}
+	return found.binding.Handle(ctx, call)
+}
+
+func (o *offlineInvoker) Preview(_ context.Context, id string, _ *Call) (Preview, error) {
+	if _, ok := o.entries[id]; !ok {
+		return Preview{}, NewError(ErrorCodeUnknown, "operation: no such operation")
+	}
+	return Preview{}, NewError(ErrorCodeInvalidArgument, "operation: preview is not supported offline")
 }
 
 func (d *Descriptor) clone() Descriptor {

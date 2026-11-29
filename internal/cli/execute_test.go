@@ -11,7 +11,7 @@ func TestExecuteContextExitCodes(t *testing.T) {
 	if code := ExecuteContext(context.Background(), nil, "version"); code != 0 {
 		t.Errorf("version exit code = %d, want 0", code)
 	}
-	if code := ExecuteContext(context.Background(), nil, "exec"); code != 2 {
+	if code := ExecuteContext(context.Background(), nil, "storage", "verify"); code != 2 {
 		t.Errorf("usage error exit code = %d, want 2", code)
 	}
 	if code := ExecuteContext(context.Background(), nil, "bogus"); code != 2 {

@@ -34,11 +34,13 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
 	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/capability"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
+	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/usage"
@@ -230,10 +232,13 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		t.Fatalf("principalops.NewOperations: %v", err)
 	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
+	storageOperations := storageops.NewOperations(nil)
 	bindings := slices.Concat(
+		auraBindings(nil, capability.Report{}, nil),
 		agentOps.Bindings(),
 		broadcastOps.Bindings(),
 		child.UnavailableOperations().Bindings(),
+		configBindings(nil, ""),
 		effectOps.Bindings(),
 		handoffOps.Bindings(),
 		codeexec.UnavailableOperations(nil).Bindings(),
@@ -247,6 +252,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		principalOps.Bindings(),
 		profile.UnavailableOperations().Bindings(),
 		skills.UnavailableOperations().Bindings(),
+		storageOperations.Bindings(),
 		gitsync.NewOperations(nil).Bindings(),
 		usageOps.Bindings(),
 		workflow.UnavailableOperations().Bindings(),
@@ -284,8 +290,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 92 {
-		t.Fatalf("registered definitions = %d, want 92", len(definitions))
+	if len(definitions) != 98 {
+		t.Fatalf("registered definitions = %d, want 98", len(definitions))
 	}
 
 	catalog := toolCatalog{}

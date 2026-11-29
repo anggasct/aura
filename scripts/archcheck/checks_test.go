@@ -906,3 +906,101 @@ func TestModuleMap(t *testing.T) {
 		}
 	})
 }
+
+func TestArchcheckOperationsRule(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write := func(rel, body string) string {
+		t.Helper()
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return full
+	}
+
+	rootFile := write("internal/cli/root.go", `package cli
+import "github.com/spf13/cobra"
+func newRoot() *cobra.Command { return &cobra.Command{Use: "aura"} }
+`)
+	cliExtraFile := write("internal/cli/extra.go", `package cli
+import "github.com/spf13/cobra"
+func newExtra() *cobra.Command { return &cobra.Command{Use: "extra"} }
+`)
+	opFile := write("internal/platform/operation/commands.go", `package operation
+import "github.com/spf13/cobra"
+func build() *cobra.Command { return &cobra.Command{Use: "op"} }
+`)
+	moduleFile := write("internal/modules/sample/commands.go", `package sample
+import cmd "github.com/spf13/cobra"
+func Commands() *cmd.Command { return &cmd.Command{Use: "sample"} }
+`)
+	cleanFile := write("internal/app/commands.go", `package app
+import "github.com/spf13/cobra"
+func mount(root *cobra.Command) { _ = root }
+`)
+
+	packages := []repoPackage{
+		{
+			path:  "internal/cli",
+			name:  "cli",
+			files: []packageFile{{path: rootFile, built: true}, {path: cliExtraFile, built: true}},
+		},
+		{
+			path:  "internal/platform/operation",
+			name:  "operation",
+			files: []packageFile{{path: opFile, built: true}},
+		},
+		{
+			path:  "internal/modules/sample",
+			name:  "sample",
+			files: []packageFile{{path: moduleFile, built: true}},
+		},
+		{
+			path:  "internal/app",
+			name:  "app",
+			files: []packageFile{{path: cleanFile, built: true}},
+		},
+	}
+
+	sources, err := parseSources(packages)
+	if err != nil {
+		t.Fatalf("parseSources: %v", err)
+	}
+	got := findOperations(sources)
+	want := []string{
+		"operations: internal/cli constructs cobra.Command outside internal/platform/operation and internal/cli/root.go",
+		"operations: internal/modules/sample constructs cobra.Command outside internal/platform/operation and internal/cli/root.go",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("findOperations() = %v, want %v", got, want)
+	}
+
+	cleanPackages := []repoPackage{
+		{
+			path:  "internal/cli",
+			name:  "cli",
+			files: []packageFile{{path: rootFile, built: true}},
+		},
+		{
+			path:  "internal/platform/operation",
+			name:  "operation",
+			files: []packageFile{{path: opFile, built: true}},
+		},
+		{
+			path:  "internal/app",
+			name:  "app",
+			files: []packageFile{{path: cleanFile, built: true}},
+		},
+	}
+	cleanSources, err := parseSources(cleanPackages)
+	if err != nil {
+		t.Fatalf("parseSources(clean): %v", err)
+	}
+	if violations := findOperations(cleanSources); len(violations) != 0 {
+		t.Fatalf("findOperations(clean) = %v, want none", violations)
+	}
+}

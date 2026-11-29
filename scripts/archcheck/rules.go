@@ -7,9 +7,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 )
 
-const faultPackage = "internal/platform/fault"
+const (
+	faultPackage    = "internal/platform/fault"
+	operationsCheck = "operations"
+	cobraImportPath = "github.com/spf13/cobra"
+)
 
 var (
 	fakeName   = regexp.MustCompile(`^(New)?(Fake|Stub|Mock)([A-Z_]|$)`)
@@ -33,6 +38,7 @@ var sourceChecks = []sourceCheck{
 	{name: "setters", find: findSetters},
 	{name: "codederrors", find: findCodedErrors},
 	{name: operationDefinitionsCheck, find: findOperationDefinitions},
+	{name: operationsCheck, find: findOperations},
 }
 
 func findFakes(packages []sourcePackage) []string {
@@ -170,6 +176,77 @@ func findCodedErrors(packages []sourcePackage) []string {
 		}
 	}
 	return uniqueSorted(violations)
+}
+
+func findOperations(packages []sourcePackage) []string {
+	var violations []string
+	for i := range packages {
+		pkg := &packages[i]
+		if isTestKit(pkg.name) || within(pkg.path, operationPackage) {
+			continue
+		}
+		for _, file := range pkg.files {
+			filename := ""
+			if pkg.fset != nil {
+				filename = pkg.fset.Position(file.Pos()).Filename
+			}
+			if pkg.path == "internal/cli" && filepath.Base(filename) == "root.go" {
+				continue
+			}
+			aliases, dotImported := cobraAliases(file)
+			if len(aliases) == 0 && !dotImported {
+				continue
+			}
+			found := false
+			ast.Inspect(file, func(node ast.Node) bool {
+				lit, ok := node.(*ast.CompositeLit)
+				if !ok {
+					return !found
+				}
+				if isCobraCommandType(lit.Type, aliases, dotImported) {
+					found = true
+					return false
+				}
+				return true
+			})
+			if found {
+				violations = append(violations, fmt.Sprintf("operations: %s constructs cobra.Command outside %s and internal/cli/root.go", pkg.path, operationPackage))
+			}
+		}
+	}
+	return uniqueSorted(violations)
+}
+
+func cobraAliases(file *ast.File) (aliases []string, dotImported bool) {
+	for _, imp := range file.Imports {
+		if strings.Trim(imp.Path.Value, `"`) != cobraImportPath {
+			continue
+		}
+		if imp.Name == nil {
+			aliases = append(aliases, "cobra")
+			continue
+		}
+		switch imp.Name.Name {
+		case ".":
+			dotImported = true
+		case "_":
+		default:
+			aliases = append(aliases, imp.Name.Name)
+		}
+	}
+	return aliases, dotImported
+}
+
+func isCobraCommandType(expr ast.Expr, aliases []string, dotImported bool) bool {
+	switch node := ast.Unparen(expr).(type) {
+	case *ast.SelectorExpr:
+		ident, ok := ast.Unparen(node.X).(*ast.Ident)
+		return ok && node.Sel.Name == "Command" && slices.Contains(aliases, ident.Name)
+	case *ast.Ident:
+		return dotImported && node.Name == "Command"
+	default:
+		return false
+	}
 }
 
 func checkSources(ctx context.Context, selected []string, packages []repoPackage, deps runDeps) ([]string, error) {
