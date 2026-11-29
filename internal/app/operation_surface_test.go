@@ -127,7 +127,7 @@ func TestOperationDescriptionMarkersMatchTheBrokerForTheRealRegistry(t *testing.
 					for i := range registrations {
 						name := registrations[i].Definition.Name
 						verb := strings.TrimPrefix(registrations[i].Definition.Operation, group+".")
-						marker, listed := markers[strings.ReplaceAll(verb, "_", "-")]
+						marker, listed := markers[strings.ReplaceAll(strings.ReplaceAll(verb, "_", "-"), ".", " ")]
 						if !listed {
 							t.Fatalf("the description does not list %s", verb)
 						}
@@ -407,7 +407,7 @@ func TestOperationDescriptionNeverClaimsLessFrictionThanTheBrokerOnTaintedTurns(
 					registrations := groupTools(t, rig, group)
 					for i := range registrations {
 						name := registrations[i].Definition.Name
-						verb := strings.ReplaceAll(strings.TrimPrefix(registrations[i].Definition.Operation, group+"."), "_", "-")
+						verb := strings.ReplaceAll(strings.ReplaceAll(strings.TrimPrefix(registrations[i].Definition.Operation, group+"."), "_", "-"), ".", " ")
 						request := rig.request(name, rig.sampleInput(t, name))
 						request.Tainted = true
 						request.Unattended = kind == operation.TurnUnattended

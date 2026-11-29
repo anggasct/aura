@@ -271,7 +271,7 @@ func TestTheAddCardForAnAddressNeedsNoAttachmentDetail(t *testing.T) {
 
 func TestOnlyTheOperationsThatReachTheNetworkSayTheirCardUsesIt(t *testing.T) {
 	rig := newOpsRig(t)
-	want := map[string]bool{"aura_kb_add": true, "aura_kb_refresh": true, "aura_kb_embed": true}
+	want := map[string]bool{"aura_kb_add": true, "aura_kb_refresh": true, "aura_kb_embed": true, "aura_kb_folder_sync": true}
 	seen := 0
 	for _, definition := range rig.Broker.Definitions() {
 		if !strings.HasPrefix(definition.Name, "aura_kb_") {
@@ -282,8 +282,8 @@ func TestOnlyTheOperationsThatReachTheNetworkSayTheirCardUsesIt(t *testing.T) {
 			t.Errorf("%s reaches the network = %v, want %v", definition.Name, definition.ReachesNetwork, want[definition.Name])
 		}
 	}
-	if seen != 8 {
-		t.Errorf("checked %d knowledge tools, want 8", seen)
+	if seen != 9 {
+		t.Errorf("checked %d knowledge tools, want 9", seen)
 	}
 }
 

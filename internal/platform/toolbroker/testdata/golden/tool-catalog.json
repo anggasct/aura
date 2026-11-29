@@ -487,6 +487,56 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_kb_folder_sync@v1",
+      "name": "aura_kb_folder_sync",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Sync registered folders into a collection",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/kb.folder.sync/v1",
+        "type": "object",
+        "properties": {
+          "collection": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48,
+            "description": "collection id"
+          },
+          "folder_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "folder id to sync"
+          }
+        },
+        "required": [
+          "collection"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "collection",
+        "folder_id"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "kb.folder.sync",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_kb_list@v1",
       "name": "aura_kb_list",
       "version": "v1",
@@ -2359,6 +2409,22 @@
       "tool_name": "aura_kb_embed",
       "tool_version": "v1",
       "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_kb_folder_sync",
+      "tool_version": "v1",
+      "requires_approval": false,
       "required_capabilities": null,
       "allowed_trust": [
         "owner_input",

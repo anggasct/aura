@@ -12,7 +12,7 @@ kb.embed exposure=agent risk=trust_grant commit=external fresh=false notice=fals
 kb.folder.add exposure=host risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 kb.folder.list exposure=host risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 kb.folder.remove exposure=host risk=destructive commit=transactional fresh=false notice=false sink=false untrusted=false preview=true confirm=preview_until_apply network=false grant=- surfaces=cli secret=- caps=- tool=-
-kb.folder.sync exposure=host risk=change commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
+kb.folder.sync exposure=agent risk=change commit=external_idempotent fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=true grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_kb_folder_sync
 kb.list exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_kb_list
 kb.refresh exposure=agent risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=true grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_kb_refresh
 kb.remove exposure=agent risk=destructive commit=transactional fresh=false notice=false sink=false untrusted=false preview=true confirm=preview_until_apply network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_kb_remove
