@@ -28,6 +28,9 @@ const (
 	maxFilterRunes      = 200
 	maxNameRunes        = 255
 	maxDisplayNameRunes = 256
+	maxOwnerFieldRunes  = 256
+	maxWebViewLinkRunes = 512
+	maxPageTokenRunes   = 512
 	maxDescriptionRunes = 2048
 	maxOwners           = 10
 	defaultPageSize     = 20
@@ -221,7 +224,7 @@ func baseMediaType(raw string) string {
 }
 
 func isSensitiveFilename(name string) bool {
-	cleaned := strings.ReplaceAll(strings.TrimSpace(name), `\`, `/`)
+	cleaned := strings.ReplaceAll(strings.TrimSpace(googleapi.SanitizeText(name)), `\`, `/`)
 	base := strings.ToLower(path.Base(cleaned))
 	if base == "" || base == "." || base == "/" {
 		return false
@@ -281,13 +284,18 @@ func headerValue(headers map[string]string, name string) string {
 	return ""
 }
 
+func sanitizeBounded(s string, maxRunes int) string {
+	out, _ := googleapi.TruncateRunes(googleapi.SanitizeText(s), maxRunes)
+	return out
+}
+
 func sanitizeParents(parents []string) []string {
 	if len(parents) == 0 {
 		return nil
 	}
 	out := make([]string, 0, len(parents))
 	for _, p := range parents {
-		out = append(out, googleapi.SanitizeText(p))
+		out = append(out, sanitizeBounded(p, maxDriveIDLen))
 	}
 	return out
 }
@@ -376,23 +384,21 @@ func (s *Service) searchFiles(ctx context.Context, call *wire.Call, do wire.Do) 
 		if err != nil {
 			return nil, err
 		}
-		name, _ := googleapi.TruncateRunes(googleapi.SanitizeText(item.Name), maxDisplayNameRunes)
-		mimeType := googleapi.SanitizeText(item.MimeType)
 		files = append(files, searchFileOutput{
-			ID:             googleapi.SanitizeText(item.ID),
-			Name:           name,
-			MimeType:       mimeType,
+			ID:             sanitizeBounded(item.ID, maxDriveIDLen),
+			Name:           sanitizeBounded(item.Name, maxDisplayNameRunes),
+			MimeType:       googleapi.SanitizeText(item.MimeType),
 			IsFolder:       baseMediaType(item.MimeType) == folderMIME,
 			SizeBytes:      optionalInt64(sizeVal, hasSize),
 			ModifiedTime:   googleapi.SanitizeText(item.ModifiedTime),
 			Parents:        sanitizeParents(item.Parents),
-			WebViewLink:    googleapi.SanitizeText(item.WebViewLink),
+			WebViewLink:    sanitizeBounded(item.WebViewLink, maxWebViewLinkRunes),
 			ReadableAsText: isReadableAsText(item.MimeType, item.Name),
 		})
 	}
 	return googleapi.MarshalOutput(searchFilesOutput{
 		Files:         files,
-		NextPageToken: googleapi.SanitizeText(apiResp.NextPageToken),
+		NextPageToken: sanitizeBounded(apiResp.NextPageToken, maxPageTokenRunes),
 	})
 }
 
@@ -419,7 +425,6 @@ func (s *Service) getFileMetadata(ctx context.Context, call *wire.Call, do wire.
 	if err != nil {
 		return nil, err
 	}
-	name, _ := googleapi.TruncateRunes(googleapi.SanitizeText(apiResp.Name), maxDisplayNameRunes)
 	desc, descTruncated := googleapi.TruncateRunes(googleapi.SanitizeText(apiResp.Description), maxDescriptionRunes)
 	ownersCap := min(len(apiResp.Owners), maxOwners)
 	var owners []fileOwnerOutput
@@ -428,8 +433,8 @@ func (s *Service) getFileMetadata(ctx context.Context, call *wire.Call, do wire.
 		for i := range ownersCap {
 			o := apiResp.Owners[i]
 			owners = append(owners, fileOwnerOutput{
-				DisplayName: googleapi.SanitizeText(o.DisplayName),
-				Email:       googleapi.SanitizeText(o.EmailAddress),
+				DisplayName: sanitizeBounded(o.DisplayName, maxOwnerFieldRunes),
+				Email:       sanitizeBounded(o.EmailAddress, maxOwnerFieldRunes),
 			})
 		}
 	}
@@ -439,15 +444,15 @@ func (s *Service) getFileMetadata(ctx context.Context, call *wire.Call, do wire.
 		canDownload = apiResp.Capabilities.CanDownload
 	}
 	return googleapi.MarshalOutput(fileMetadataOutput{
-		ID:                   googleapi.SanitizeText(apiResp.ID),
-		Name:                 name,
+		ID:                   sanitizeBounded(apiResp.ID, maxDriveIDLen),
+		Name:                 sanitizeBounded(apiResp.Name, maxDisplayNameRunes),
 		MimeType:             googleapi.SanitizeText(apiResp.MimeType),
 		IsFolder:             baseMediaType(apiResp.MimeType) == folderMIME,
 		SizeBytes:            optionalInt64(sizeVal, hasSize),
 		CreatedTime:          googleapi.SanitizeText(apiResp.CreatedTime),
 		ModifiedTime:         googleapi.SanitizeText(apiResp.ModifiedTime),
 		Parents:              sanitizeParents(apiResp.Parents),
-		WebViewLink:          googleapi.SanitizeText(apiResp.WebViewLink),
+		WebViewLink:          sanitizeBounded(apiResp.WebViewLink, maxWebViewLinkRunes),
 		Description:          desc,
 		DescriptionTruncated: descTruncated,
 		Trashed:              apiResp.Trashed,
@@ -576,10 +581,9 @@ func (s *Service) readTextFile(ctx context.Context, call *wire.Call, do wire.Do)
 
 	sanitized := googleapi.SanitizeText(string(resp.Body))
 	content, truncated := googleapi.TruncateBytesUTF8([]byte(sanitized), maxBytes)
-	name, _ := googleapi.TruncateRunes(googleapi.SanitizeText(meta.Name), maxDisplayNameRunes)
 	return googleapi.MarshalOutput(readTextFileOutput{
-		FileID:          googleapi.SanitizeText(meta.ID),
-		Name:            name,
+		FileID:          sanitizeBounded(meta.ID, maxDriveIDLen),
+		Name:            sanitizeBounded(meta.Name, maxDisplayNameRunes),
 		MimeType:        googleapi.SanitizeText(meta.MimeType),
 		ContentMimeType: contentMIME,
 		Content:         content,

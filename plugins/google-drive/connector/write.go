@@ -66,13 +66,12 @@ func (s *Service) createFolder(ctx context.Context, call *wire.Call, do wire.Do)
 	}, &apiResp); err != nil {
 		return nil, err
 	}
-	name, _ := googleapi.TruncateRunes(googleapi.SanitizeText(apiResp.Name), maxDisplayNameRunes)
 	return googleapi.MarshalOutput(writeFileOutput{
-		ID:          googleapi.SanitizeText(apiResp.ID),
-		Name:        name,
+		ID:          sanitizeBounded(apiResp.ID, maxDriveIDLen),
+		Name:        sanitizeBounded(apiResp.Name, maxDisplayNameRunes),
 		MimeType:    googleapi.SanitizeText(apiResp.MimeType),
 		Parents:     sanitizeParents(apiResp.Parents),
-		WebViewLink: googleapi.SanitizeText(apiResp.WebViewLink),
+		WebViewLink: sanitizeBounded(apiResp.WebViewLink, maxWebViewLinkRunes),
 	})
 }
 
@@ -149,12 +148,11 @@ func (s *Service) moveRename(ctx context.Context, call *wire.Call, do wire.Do) (
 	}, &apiResp); err != nil {
 		return nil, err
 	}
-	name, _ := googleapi.TruncateRunes(googleapi.SanitizeText(apiResp.Name), maxDisplayNameRunes)
 	return googleapi.MarshalOutput(writeFileOutput{
-		ID:          googleapi.SanitizeText(apiResp.ID),
-		Name:        name,
+		ID:          sanitizeBounded(apiResp.ID, maxDriveIDLen),
+		Name:        sanitizeBounded(apiResp.Name, maxDisplayNameRunes),
 		MimeType:    googleapi.SanitizeText(apiResp.MimeType),
 		Parents:     sanitizeParents(apiResp.Parents),
-		WebViewLink: googleapi.SanitizeText(apiResp.WebViewLink),
+		WebViewLink: sanitizeBounded(apiResp.WebViewLink, maxWebViewLinkRunes),
 	})
 }
