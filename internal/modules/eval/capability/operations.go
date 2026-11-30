@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -16,11 +18,14 @@ const GroupName = "evals"
 
 var (
 	allKinds   = []string{KindDeterministic, KindRubric}
+	allModes   = []string{ModeDeterministic, ModeLive, ModeAll}
 	listStatus = []string{StatusActive, StatusProposed, StatusRetired, "all"}
 )
 
 type OperationDeps struct {
 	Store  *SQLiteStore
+	Runner *Runner
+	Config Config
 	Vault  *secret.Vault
 	Logger *slog.Logger
 	Now    func() time.Time
@@ -28,6 +33,8 @@ type OperationDeps struct {
 
 type Operations struct {
 	store  *SQLiteStore
+	runner *Runner
+	cfg    Config
 	vault  *secret.Vault
 	logger *slog.Logger
 	now    func() time.Time
@@ -110,6 +117,101 @@ func Catalog() operation.Catalog {
 						{Name: "tainted"},
 						{Name: "retired_reason"},
 						{Name: "recent_results"},
+					},
+				},
+			},
+			{
+				ID:              "evals.results",
+				Summary:         "List persisted capability evaluation runs",
+				Description:     "List historical capability evaluation runs filtered by agent or label.",
+				Exposure:        operation.ExposureAgent,
+				Risk:            operation.RiskRead,
+				Commit:          operation.CommitNone,
+				UntrustedOutput: true,
+				Params: []operation.Param{
+					{Name: "agent_id", Kind: operation.KindString, MaxLength: MaxAgentIDBytes, Summary: "filter by agent identifier"},
+					{Name: "label", Kind: operation.KindString, MaxLength: 128, Summary: "filter by run label"},
+					{Name: "limit", Kind: operation.KindInteger, Minimum: ptrInt64(1), Maximum: ptrInt64(50), Default: json.RawMessage(`20`), Summary: "maximum number of runs to return"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputTable,
+					Fields: []operation.OutputField{
+						{Name: "id"},
+						{Name: "label"},
+						{Name: "agent_id"},
+						{Name: "mode"},
+						{Name: "status"},
+						{Name: "cases_total"},
+						{Name: "cases_passed"},
+						{Name: "cases_failed"},
+						{Name: "cases_skipped"},
+						{Name: "mean_score"},
+						{Name: "cost_micros"},
+						{Name: "created_at"},
+					},
+				},
+			},
+			{
+				ID:              "evals.compare",
+				Summary:         "Compare baseline and candidate evaluation runs",
+				Description:     "Compare a baseline and candidate evaluation run for improvements and regressions.",
+				Exposure:        operation.ExposureAgent,
+				Risk:            operation.RiskRead,
+				Commit:          operation.CommitNone,
+				UntrustedOutput: true,
+				Params: []operation.Param{
+					{Name: "baseline", Kind: operation.KindString, Required: true, MinLength: 1, MaxLength: 64, Summary: "baseline run identifier"},
+					{Name: "candidate", Kind: operation.KindString, Required: true, MinLength: 1, MaxLength: 64, Summary: "candidate run identifier"},
+					{Name: "target", Kind: operation.KindStrings, MaxLength: 64, Summary: "case IDs or slugs expected to pass"},
+					{Name: "tolerance", Kind: operation.KindString, MaxLength: 16, Summary: "allowed score drop tolerance in 0.00..0.50"},
+					{Name: "fail_on_regression", Kind: operation.KindBoolean, Default: json.RawMessage(`false`), Surfaces: []operation.Surface{operation.SurfaceCLI}, Summary: "return non-zero exit status on regression"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "verdict"},
+						{Name: "baseline_id"},
+						{Name: "candidate_id"},
+						{Name: "candidate_status"},
+						{Name: "improved"},
+						{Name: "regressed"},
+						{Name: "unchanged"},
+						{Name: "missing_targets"},
+						{Name: "mean_score_delta"},
+					},
+				},
+			},
+			{
+				ID:             "evals.run",
+				Summary:        "Run active capability evaluation cases",
+				Description:    "Execute active deterministic or budgeted live capability evaluation cases and persist immutable run results.",
+				Exposure:       operation.ExposureAgent,
+				Risk:           operation.RiskChange,
+				Commit:         operation.CommitExternal,
+				Needs:          []string{"models"},
+				ReachesNetwork: true,
+				Params: []operation.Param{
+					{Name: "mode", Kind: operation.KindEnum, Enum: enumValues(allModes...), Default: json.RawMessage(`"deterministic"`), Summary: "execution mode (deterministic, live, or all)"},
+					{Name: "agent_id", Kind: operation.KindString, Default: json.RawMessage(`"main"`), MinLength: 1, MaxLength: MaxAgentIDBytes, Summary: "target agent identifier"},
+					{Name: "capability_group", Kind: operation.KindString, MaxLength: MaxGroupBytes, Summary: "filter cases by capability group"},
+					{Name: "case", Kind: operation.KindStrings, MaxLength: 64, Summary: "specific active case IDs or slugs to run"},
+					{Name: "label", Kind: operation.KindString, MaxLength: 128, Summary: "optional run label"},
+					{Name: "budget_micros", Kind: operation.KindInteger, Minimum: ptrInt64(0), Maximum: ptrInt64(MaxBudgetMicros), Summary: "maximum spend in microdollars for live cases"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "run_id"},
+						{Name: "status"},
+						{Name: "mode"},
+						{Name: "cases_total"},
+						{Name: "cases_passed"},
+						{Name: "cases_failed"},
+						{Name: "cases_skipped"},
+						{Name: "mean_score"},
+						{Name: "cost_micros"},
+						{Name: "budget_micros"},
+						{Name: "failed_cases"},
 					},
 				},
 			},
@@ -233,6 +335,8 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	}
 	return &Operations{
 		store:  deps.Store,
+		runner: deps.Runner,
+		cfg:    deps.Config.normalized(),
 		vault:  deps.Vault,
 		logger: logger,
 		now:    now,
@@ -240,13 +344,16 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 }
 
 func UnavailableOperations() *Operations {
-	return &Operations{logger: slog.New(slog.DiscardHandler), now: time.Now}
+	return &Operations{cfg: DefaultConfig(), logger: slog.New(slog.DiscardHandler), now: time.Now}
 }
 
 func (o *Operations) Bindings() []operation.Binding {
 	return []operation.Binding{
 		{ID: "evals.list", Handle: o.handleList},
 		{ID: "evals.show", Handle: o.handleShow},
+		{ID: "evals.results", Handle: o.handleResults},
+		{ID: "evals.compare", Handle: o.handleCompare},
+		{ID: "evals.run", Handle: o.handleRun},
 		{ID: "evals.propose", Handle: o.handlePropose, RateLimit: o.checkProposalRateLimit},
 		{ID: "evals.activate", Handle: o.handleActivate, Preview: o.previewActivate},
 		{ID: "evals.update", Handle: o.handleUpdate, Preview: o.previewUpdate},
@@ -281,10 +388,10 @@ func (o *Operations) checkProposalRateLimit(ctx context.Context, call *operation
 	if err != nil {
 		return operation.ModuleFailure[ErrorCode](err)
 	}
-	if sessionID != "" && sessCount >= DefaultAgentProposalsPerSessionHour {
+	if sessionID != "" && sessCount >= o.cfg.AgentProposalsPerSessionHour {
 		return operation.NotPerformed(string(ErrorCodeRateLimited), errorf(ErrorCodeRateLimited, "session eval proposal rate limit reached"))
 	}
-	if globCount >= DefaultAgentProposalsPerHour {
+	if globCount >= o.cfg.AgentProposalsPerHour {
 		return operation.NotPerformed(string(ErrorCodeRateLimited), errorf(ErrorCodeRateLimited, "global eval proposal rate limit reached"))
 	}
 	return nil
@@ -336,6 +443,119 @@ func (o *Operations) handleShow(ctx context.Context, call *operation.Call) (oper
 		return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
 	}
 	return operation.JSONResult(detail)
+}
+
+func (o *Operations) handleResults(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o == nil || o.store == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeSourceUnavailable, "capability evaluations are not available")
+	}
+	var in struct {
+		AgentID string `json:"agent_id"`
+		Label   string `json:"label"`
+		Limit   int    `json:"limit"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	runs, err := o.store.ListRuns(ctx, &RunListFilter{
+		AgentID: in.AgentID,
+		Label:   in.Label,
+		Limit:   in.Limit,
+	})
+	if err != nil {
+		return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
+	}
+	if runs == nil {
+		runs = []EvalRun{}
+	}
+	return operation.JSONResult(map[string]any{"rows": runs})
+}
+
+func (o *Operations) handleCompare(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o == nil || o.store == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeSourceUnavailable, "capability evaluations are not available")
+	}
+	var in struct {
+		Baseline         string   `json:"baseline"`
+		Candidate        string   `json:"candidate"`
+		Target           []string `json:"target"`
+		Tolerance        string   `json:"tolerance"`
+		FailOnRegression bool     `json:"fail_on_regression"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	var tolPtr *float64
+	if rawTol := strings.TrimSpace(in.Tolerance); rawTol != "" {
+		parsed, err := strconv.ParseFloat(rawTol, 64)
+		if err != nil {
+			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "tolerance must be a decimal number between 0.00 and 0.50")
+		}
+		tolPtr = &parsed
+	}
+	report, err := CompareRuns(ctx, o.store, o.cfg, &CompareRequest{
+		BaselineID:  in.Baseline,
+		CandidateID: in.Candidate,
+		Targets:     in.Target,
+		Tolerance:   tolPtr,
+	})
+	if err != nil {
+		return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
+	}
+	if in.FailOnRegression && report.Verdict == "fail" {
+		return operation.Result{}, operation.ModuleFailure[ErrorCode](errorf(ErrorCodeRegressionDetected, "%s", FormatRegressionDetail(report)))
+	}
+	return operation.JSONResult(report)
+}
+
+func (o *Operations) handleRun(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o == nil || o.store == nil || o.runner == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeSourceUnavailable, "capability evaluation runner is not available")
+	}
+	var in struct {
+		Mode            string   `json:"mode"`
+		AgentID         string   `json:"agent_id"`
+		CapabilityGroup string   `json:"capability_group"`
+		Case            []string `json:"case"`
+		Label           string   `json:"label"`
+		BudgetMicros    *int64   `json:"budget_micros"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	agentID := in.AgentID
+	if agentID == "" {
+		agentID = "main"
+	}
+	if !agentPattern.MatchString(agentID) {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "agent_id must match ^[a-z][a-z0-9_-]{0,63}$")
+	}
+	if in.CapabilityGroup != "" && !groupPattern.MatchString(in.CapabilityGroup) {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "capability_group must match ^[a-z][a-z0-9_-]{0,63}$")
+	}
+	label, err := ValidateExplicitText("label", in.Label, 128, false, false, o.vault)
+	if err != nil {
+		return operation.Result{}, wrapExplicitValidationErr(err)
+	}
+	budgetPtr := in.BudgetMicros
+	if call.Caller.Surface == operation.SurfaceAgent {
+		capVal := o.cfg.DefaultBudgetMicros
+		if budgetPtr == nil || *budgetPtr > capVal {
+			budgetPtr = &capVal
+		}
+	}
+	report, err := o.runner.Run(ctx, &RunRequest{
+		Mode:            in.Mode,
+		AgentID:         agentID,
+		CapabilityGroup: in.CapabilityGroup,
+		Cases:           in.Case,
+		Label:           label,
+		BudgetMicros:    budgetPtr,
+	})
+	if err != nil {
+		return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
+	}
+	return operation.JSONResult(report)
 }
 
 func (o *Operations) handlePropose(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -407,8 +627,8 @@ func (o *Operations) handlePropose(ctx context.Context, call *operation.Call) (o
 			TaintSource:           taintSource,
 			SessionID:             sanitizeMetaString(call.Caller.SessionID, 128),
 			IdempotencyKey:        sanitizeMetaString(call.IdempotencyKey, 256),
-			MaxPerHour:            DefaultAgentProposalsPerHour,
-			MaxPerSessionPerHour:  DefaultAgentProposalsPerSessionHour,
+			MaxPerHour:            o.cfg.AgentProposalsPerHour,
+			MaxPerSessionPerHour:  o.cfg.AgentProposalsPerSessionHour,
 			EnforceAgentRateLimit: origin == OriginAgent,
 		})
 		if err != nil {

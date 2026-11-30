@@ -456,14 +456,6 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	capabilityEvalOperations, err := capabilityeval.NewOperations(&capabilityeval.OperationDeps{
-		Store:  capabilityEvalStore,
-		Vault:  secretVault,
-		Logger: a.logger,
-	})
-	if err != nil {
-		return nil, err
-	}
 	memoryOperations := memory.UnavailableOperations()
 	if a.memory != nil {
 		memoryOperations, err = memory.NewOperations(&memory.OperationDeps{
@@ -700,6 +692,20 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		Registry:   agentRegistry,
 		ConfigPath: a.result.Path,
 		Service:    evalSvc,
+	})
+	if err != nil {
+		return nil, err
+	}
+	capabilityEvalRunner, err := newCapabilityEvalRunner(cfg, capabilityEvalStore, agentRegistry, modelSourceOrNil(a.models), priceReg, nil, a.logger)
+	if err != nil {
+		return nil, err
+	}
+	capabilityEvalOperations, err := capabilityeval.NewOperations(&capabilityeval.OperationDeps{
+		Store:  capabilityEvalStore,
+		Runner: capabilityEvalRunner,
+		Config: capabilityConfigFromLimitation(cfg.Limitations),
+		Vault:  secretVault,
+		Logger: a.logger,
 	})
 	if err != nil {
 		return nil, err

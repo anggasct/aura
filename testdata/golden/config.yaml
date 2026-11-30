@@ -224,6 +224,14 @@ limitations:
   approval_friction_window: 168h0m0s
   max_occurrences_per_entry: 50
   retention: 2160h0m0s
+  eval:
+    default_budget_micros: 500000
+    max_cases_per_run: 50
+    judge_route: auxiliary
+    min_score: 0.8
+    regression_tolerance: 0.1
+    agent_proposals_per_hour: 10
+    agent_proposals_per_session_hour: 3
 interpreter:
   timeout: 30s
   build_timeout: 1m0s

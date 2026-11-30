@@ -609,9 +609,43 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	if err != nil {
 		t.Fatalf("seed active eval: %v", err)
 	}
+	capEvalRunner, err := capabilityeval.NewRunner(&capabilityeval.RunnerDeps{
+		Store:  capEvalStore,
+		Config: capabilityeval.DefaultConfig(),
+		CheckOperation: func(context.Context, string, string) (bool, error) {
+			return true, nil
+		},
+		Now: clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("capabilityeval.NewRunner: %v", err)
+	}
+	for _, runID := range []string{"cer_rules_base", "cer_rules_cand"} {
+		if err := capEvalStore.SaveRun(t.Context(), &capabilityeval.EvalRun{
+			ID:           runID,
+			Label:        runID,
+			AgentID:      "main",
+			EvalDigest:   activeEval.ContentDigest,
+			SuiteDigest:  activeEval.ContentDigest,
+			Mode:         capabilityeval.ModeDeterministic,
+			Status:       capabilityeval.RunStatusPassed,
+			CasesTotal:   1,
+			CasesPassed:  1,
+			MeanScore:    1.0,
+			BudgetMicros: 500000,
+		}, []capabilityeval.RunCaseResult{{
+			CaseID:     activeEval.ID,
+			CaseDigest: activeEval.ContentDigest,
+			Passed:     true,
+			Score:      1.0,
+		}}); err != nil {
+			t.Fatalf("capEvalStore.SaveRun(%s): %v", runID, err)
+		}
+	}
 	capEvalOperations, err := capabilityeval.NewOperations(&capabilityeval.OperationDeps{
-		Store: capEvalStore,
-		Now:   clock.Now,
+		Store:  capEvalStore,
+		Runner: capEvalRunner,
+		Now:    clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("capabilityeval.NewOperations: %v", err)
@@ -817,9 +851,12 @@ var registrySampleInput = map[string]string{
 	"aura_cron_runs":            `{"id":"job-1"}`,
 	"aura_effects_list":         `{}`,
 	"aura_evals_activate":       `{"id":"seeded-proposed-eval"}`,
+	"aura_evals_compare":        `{"baseline":"cer_rules_base","candidate":"cer_rules_cand"}`,
 	"aura_evals_list":           `{}`,
 	"aura_evals_propose":        `{"slug":"rules-propose-case","title":"Rules proposed case","capability_group":"kb","kind":"deterministic","spec":{"check":"operation_available","operation_id":"kb.list"}}`,
+	"aura_evals_results":        `{}`,
 	"aura_evals_retire":         `{"id":"seeded-active-eval","reason":"Superseded"}`,
+	"aura_evals_run":            `{"mode":"deterministic"}`,
 	"aura_evals_show":           `{"id":"seeded-active-eval"}`,
 	"aura_evals_update":         `{"id":"seeded-active-eval","spec":{"check":"operation_available","operation_id":"kb.show"},"reason":"Refine check"}`,
 	"aura_handoff_list":         `{}`,

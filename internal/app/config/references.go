@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/discord"
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/channels/telegram"
+	"github.com/anggasct/aura/internal/modules/limitation"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -30,8 +31,32 @@ func validateReferences(cfg *Config, doc *document) error {
 		errors.Join(bindingAccountProblems(cfg.Bindings, &cfg.Channels)...),
 		configkit.Under("agents", auraagent.ValidateKnowledgeTools(cfg.Agents, BuiltinToolDefinitions())),
 		embeddingReferenceProblems(cfg),
+		limitationEvalRouteProblem(cfg, doc),
 		screenOwnerSecrets(cfg.Owner, cfg),
 	)
+}
+
+func limitationEvalRouteProblem(cfg *Config, doc *document) error {
+	if cfg == nil || cfg.Limitations == nil || !cfg.Limitations.Enabled {
+		return nil
+	}
+	route := strings.TrimSpace(cfg.Limitations.Eval.JudgeRoute)
+	if route == "" {
+		return nil
+	}
+	if doc != nil && route == limitation.DefaultEvalJudgeRoute && !doc.setByFileOrEnvironment("limitations.eval.judge_route") {
+		return nil
+	}
+	if len(cfg.Models.Definitions) == 0 && route == limitation.DefaultEvalJudgeRoute {
+		return nil
+	}
+	if _, ok := cfg.Models.Definitions[route]; ok {
+		return nil
+	}
+	if _, ok := cfg.ModelRoutes[route]; ok {
+		return nil
+	}
+	return configkit.Invalid("limitations.eval.judge_route", "references unknown model definition or model route")
 }
 
 func embeddingReferenceProblems(cfg *Config) error {

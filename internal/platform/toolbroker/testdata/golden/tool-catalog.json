@@ -1024,6 +1024,73 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_evals_compare@v1",
+      "name": "aura_evals_compare",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Compare baseline and candidate evaluation runs\n\nCompare a baseline and candidate evaluation run for improvements and regressions.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/evals.compare/v1",
+        "type": "object",
+        "properties": {
+          "baseline": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "baseline run identifier"
+          },
+          "candidate": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "candidate run identifier"
+          },
+          "target": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "maxItems": 32,
+            "description": "case IDs or slugs expected to pass"
+          },
+          "tolerance": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "allowed score drop tolerance in 0.00..0.50"
+          }
+        },
+        "required": [
+          "baseline",
+          "candidate"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "baseline",
+        "candidate",
+        "target",
+        "tolerance"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "evals.compare",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
       "key": "aura_evals_list@v1",
       "name": "aura_evals_list",
       "version": "v1",
@@ -1186,6 +1253,59 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_evals_results@v1",
+      "name": "aura_evals_results",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List persisted capability evaluation runs\n\nList historical capability evaluation runs filtered by agent or label.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/evals.results/v1",
+        "type": "object",
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "filter by agent identifier"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "filter by run label"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "maximum number of runs to return",
+            "default": 20
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "agent_id",
+        "label",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "evals.results",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
       "key": "aura_evals_retire@v1",
       "name": "aura_evals_retire",
       "version": "v1",
@@ -1233,6 +1353,87 @@
       "risk": "trust_grant",
       "operation": "evals.retire",
       "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_evals_run@v1",
+      "name": "aura_evals_run",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Run active capability evaluation cases\n\nExecute active deterministic or budgeted live capability evaluation cases and persist immutable run results.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/evals.run/v1",
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "deterministic",
+              "live",
+              "all"
+            ],
+            "description": "execution mode (deterministic, live, or all)",
+            "default": "deterministic"
+          },
+          "agent_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "target agent identifier",
+            "default": "main"
+          },
+          "capability_group": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "filter cases by capability group"
+          },
+          "case": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "maxItems": 32,
+            "description": "specific active case IDs or slugs to run"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional run label"
+          },
+          "budget_micros": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 50000000,
+            "description": "maximum spend in microdollars for live cases"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "mode",
+        "agent_id",
+        "capability_group",
+        "case",
+        "label",
+        "budget_micros"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "evals.run",
+      "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": false
     },
@@ -5971,6 +6172,22 @@
       }
     },
     {
+      "tool_name": "aura_evals_compare",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "aura_evals_list",
       "tool_version": "v1",
       "requires_approval": false,
@@ -6003,9 +6220,41 @@
       }
     },
     {
+      "tool_name": "aura_evals_results",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "aura_evals_retire",
       "tool_version": "v1",
       "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_evals_run",
+      "tool_version": "v1",
+      "requires_approval": false,
       "required_capabilities": null,
       "allowed_trust": [
         "owner_input",

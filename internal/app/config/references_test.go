@@ -85,3 +85,50 @@ func TestReferenceHelpersGuardNilPointers(t *testing.T) {
 		})
 	}
 }
+
+func TestLimitationEvalJudgeRouteReferenceValidation(t *testing.T) {
+	t.Parallel()
+	baseDoc, err := parseDocument([]byte("version: 1\n"))
+	if err != nil {
+		t.Fatalf("parseDocument(base): %v", err)
+	}
+	explicitDoc, err := parseDocument([]byte("version: 1\nlimitations:\n  eval:\n    judge_route: unknown-route\n"))
+	if err != nil {
+		t.Fatalf("parseDocument(explicit): %v", err)
+	}
+
+	cfgDefault := Default()
+	cfgDefault.Models.Definitions = map[string]model.Definition{"primary": {}}
+	if err := limitationEvalRouteProblem(&cfgDefault, baseDoc); err != nil {
+		t.Fatalf("default unset auxiliary on single-model config failed: %v", err)
+	}
+
+	cfgUnknown := Default()
+	cfgUnknown.Models.Definitions = map[string]model.Definition{"primary": {}}
+	cfgUnknown.Limitations.Eval.JudgeRoute = "unknown-route"
+	if err := limitationEvalRouteProblem(&cfgUnknown, explicitDoc); !fault.HasCode(err, configkit.ErrorCodeInvalid) {
+		t.Fatalf("explicit unknown judge_route err = %v, want %s", err, configkit.ErrorCodeInvalid)
+	}
+
+	cfgUnknownEmptyModels := Default()
+	cfgUnknownEmptyModels.Models.Definitions = nil
+	cfgUnknownEmptyModels.Limitations.Eval.JudgeRoute = "unknown-route"
+	if err := limitationEvalRouteProblem(&cfgUnknownEmptyModels, explicitDoc); !fault.HasCode(err, configkit.ErrorCodeInvalid) {
+		t.Fatalf("explicit unknown judge_route with empty models.definitions err = %v, want %s", err, configkit.ErrorCodeInvalid)
+	}
+
+	cfgDef := Default()
+	cfgDef.Models.Definitions = map[string]model.Definition{"primary": {}, "judge": {}}
+	cfgDef.Limitations.Eval.JudgeRoute = "judge"
+	if err := limitationEvalRouteProblem(&cfgDef, explicitDoc); err != nil {
+		t.Fatalf("known model definition judge_route failed: %v", err)
+	}
+
+	cfgRoute := Default()
+	cfgRoute.Models.Definitions = map[string]model.Definition{"primary": {}}
+	cfgRoute.ModelRoutes = map[string]model.ModelRoute{"judge-pool": {Candidates: []string{"primary"}}}
+	cfgRoute.Limitations.Eval.JudgeRoute = "judge-pool"
+	if err := limitationEvalRouteProblem(&cfgRoute, explicitDoc); err != nil {
+		t.Fatalf("known model_routes judge_route failed: %v", err)
+	}
+}
