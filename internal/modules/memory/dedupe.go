@@ -19,15 +19,13 @@ const (
 	maxRecallDocRunes           = 600
 	maxRecallDocBytes           = 1024
 	defaultMaxRecallRenderBytes = 4096
-	hardMaxRecallRenderBytes    = 16384
 )
 
 func recallRenderByteBudget(tokenBudget int) int {
-	budget := defaultMaxRecallRenderBytes
 	if tokenBudget > 0 {
-		budget = min(budget, tokenBudget*4)
+		return min(defaultMaxRecallRenderBytes, tokenBudget*4)
 	}
-	return min(budget, hardMaxRecallRenderBytes)
+	return defaultMaxRecallRenderBytes
 }
 
 type coveredSummaryRange struct {

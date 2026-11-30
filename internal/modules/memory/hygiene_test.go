@@ -55,6 +55,100 @@ func TestProviderTurnContextUsesEphemeralPlacementAndBoundedRender(t *testing.T)
 	}
 }
 
+func TestProviderDroppedTrailingTaintedDocumentDoesNotTaintTurnOrCountInObservation(t *testing.T) {
+	db, store := newTestSQLiteStore(t)
+	ctx := t.Context()
+	seedMemorySession(t, db, "sess-prev", principal.OwnerID)
+	obs := &observationSink{}
+	service, err := NewService(store, &fakeSecrets{known: map[string]bool{}}, &ServiceOptions{
+		Observer: obs.observe,
+	})
+	if err != nil {
+		t.Fatalf("NewService(): %v", err)
+	}
+	now := time.Now().UTC()
+	cleanTopics := []string{"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"}
+	for i, topic := range cleanTopics {
+		doc := testMemoryDocument("mem-clean-"+topic, "sess-prev", KindEventText)
+		doc.OwnerID = principal.OwnerID
+		doc.FromSequence, doc.ToSequence = int64(i+2), int64(i+2)
+		doc.Tainted = boolPtr(false)
+		doc.CreatedAt = now.Add(-time.Duration(i+1) * time.Minute)
+		doc.Content = "deployment checklist " + topic + " " + strings.Repeat("runbook "+topic+" ", 45)
+		if _, err := store.UpsertDocument(ctx, doc); err != nil {
+			t.Fatalf("UpsertDocument(%s): %v", topic, err)
+		}
+	}
+	taintedDoc := testMemoryDocument("mem-tainted-tail", "sess-prev", KindEventText)
+	taintedDoc.OwnerID = principal.OwnerID
+	taintedDoc.FromSequence, taintedDoc.ToSequence = 1, 1
+	taintedDoc.Tainted = boolPtr(true)
+	taintedDoc.CreatedAt = now.Add(-48 * time.Hour)
+	taintedDoc.Content = "deployment checklist omega " + strings.Repeat("legacy note ", 45)
+	if _, err := store.UpsertDocument(ctx, taintedDoc); err != nil {
+		t.Fatalf("UpsertDocument(tainted): %v", err)
+	}
+
+	provider, err := NewProvider(service, &ProviderConfig{Scopes: testScopes})
+	if err != nil {
+		t.Fatalf("NewProvider(): %v", err)
+	}
+	blocks, err := provider.TurnContext(ctx, turnRequest("sess-now", "deployment checklist"))
+	if err != nil {
+		t.Fatalf("TurnContext(): %v", err)
+	}
+	if len(blocks) != 1 {
+		t.Fatalf("len(blocks) = %d, want 1", len(blocks))
+	}
+	if blocks[0].Taint != nil {
+		t.Fatalf("blocks[0].Taint = %+v, want nil when trailing tainted doc is dropped by render cap", blocks[0].Taint)
+	}
+	if strings.Contains(blocks[0].Content, "mem-tainted-tail") {
+		t.Fatalf("tainted tail doc should have been dropped by render cap:\n%s", blocks[0].Content)
+	}
+	if len(obs.observations) != 1 {
+		t.Fatalf("observations = %d, want 1", len(obs.observations))
+	}
+	if obs.observations[0].Documents >= len(cleanTopics)+1 {
+		t.Fatalf("observation.Documents = %d, want < %d", obs.observations[0].Documents, len(cleanTopics)+1)
+	}
+	for _, id := range obs.observations[0].SourceIDs {
+		if id == "mem-tainted-tail" {
+			t.Fatalf("dropped tainted doc recorded in observation.SourceIDs: %v", obs.observations[0].SourceIDs)
+		}
+	}
+}
+
+func TestProviderTinyTokenBudgetReturnsNilContextBlock(t *testing.T) {
+	store := newFakeDocumentStore()
+	obs := &observationSink{}
+	service, err := NewService(store, &fakeSecrets{known: map[string]bool{}}, &ServiceOptions{
+		TokenBudget: 20,
+		Observer:    obs.observe,
+	})
+	if err != nil {
+		t.Fatalf("NewService(): %v", err)
+	}
+	event := batchEvent(t, "sess-prev", 1, "user", "adk_event", "deployment checklist for production cluster")
+	if _, _, err := service.ProjectEvent(t.Context(), principal.OwnerID, event); err != nil {
+		t.Fatalf("ProjectEvent(): %v", err)
+	}
+	provider, err := NewProvider(service, &ProviderConfig{Scopes: testScopes})
+	if err != nil {
+		t.Fatalf("NewProvider(): %v", err)
+	}
+	blocks, err := provider.TurnContext(t.Context(), turnRequest("sess-now", "deployment checklist"))
+	if err != nil {
+		t.Fatalf("TurnContext(): %v", err)
+	}
+	if len(blocks) != 0 {
+		t.Fatalf("len(blocks) = %d, want 0 for tiny token budget", len(blocks))
+	}
+	if len(obs.observations) != 1 || obs.observations[0].Outcome != OutcomeEmpty {
+		t.Fatalf("observations = %+v, want OutcomeEmpty", obs.observations)
+	}
+}
+
 func TestProviderNoiseQueryGateSkipsDBAndEmbedder(t *testing.T) {
 	db, base := newTestSQLiteStore(t)
 	seedMemorySession(t, db, "sess-1", principal.OwnerID)

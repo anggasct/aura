@@ -106,10 +106,14 @@ func (p *Provider) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]tu
 	if evidence == nil {
 		return nil, nil
 	}
+	content := turn.RenderUntrustedRecallBounded(evidence, recallRenderByteBudget(p.service.tokens))
+	if content == "" {
+		return nil, nil
+	}
 	block := turn.ContextBlock{
 		Order:     turn.ContextOrderRecall,
 		Placement: turn.ContextPlacementEphemeral,
-		Content:   turn.RenderUntrustedRecallBounded(evidence, recallRenderByteBudget(p.service.tokens)),
+		Content:   content,
 		Caveat:    turn.RecallEvidenceCaveat,
 	}
 	if evidence.Tainted {
@@ -228,6 +232,20 @@ func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.Unt
 	summaryTainted := result.Tainted
 	screened := p.screen(&result)
 	observation.Screened = screened
+	if len(result.Documents) > 0 || result.Summary != "" {
+		rendered, includedDocs, includedSummary := turn.FitUntrustedRecall(result.Evidence(), recallRenderByteBudget(p.service.tokens))
+		if rendered == "" {
+			result.Documents = nil
+			result.Summary = ""
+		} else {
+			if includedDocs < len(result.Documents) {
+				result.Documents = result.Documents[:includedDocs]
+			}
+			if !includedSummary {
+				result.Summary = ""
+			}
+		}
+	}
 	observation.Summarized = result.Summary != ""
 	if p.model != nil {
 		observation.ModelProtocol = p.model.Protocol

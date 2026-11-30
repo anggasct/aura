@@ -35,4 +35,9 @@ func TestRenderUntrustedRecallBoundedRespectsPostQuotingCapAndUTF8(t *testing.T)
 	if len(unbounded) <= capBytes {
 		t.Fatalf("expected unbounded render > %d bytes, got %d", capBytes, len(unbounded))
 	}
+
+	tooSmall := RenderUntrustedRecallBounded(recall, len(recallHeaderLine)+len(RecallEvidenceEnd)+10)
+	if tooSmall != "" {
+		t.Fatalf("expected empty output when no evidence or summary fits, got %q", tooSmall)
+	}
 }

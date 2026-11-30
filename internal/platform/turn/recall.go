@@ -32,18 +32,27 @@ func RenderUntrustedRecall(recall *UntrustedRecall) string {
 }
 
 func RenderUntrustedRecallBounded(recall *UntrustedRecall, maxBytes int) string {
+	rendered, _, _ := FitUntrustedRecall(recall, maxBytes)
+	return rendered
+}
+
+func FitUntrustedRecall(recall *UntrustedRecall, maxBytes int) (rendered string, includedDocs int, includedSummary bool) {
 	if recall == nil {
-		return ""
+		return "", 0, false
 	}
+	hasSummary := strings.TrimSpace(recall.Summary) != ""
 	if maxBytes <= 0 {
-		return RenderUntrustedRecall(recall)
+		return RenderUntrustedRecall(recall), len(recall.Documents), hasSummary
 	}
 	if len(recallHeaderLine)+len(RecallEvidenceEnd) > maxBytes {
-		return ""
+		return "", 0, false
+	}
+	if len(recall.Documents) == 0 && !hasSummary {
+		return "", 0, false
 	}
 	full := RenderUntrustedRecall(recall)
 	if len(full) <= maxBytes {
-		return full
+		return full, len(recall.Documents), hasSummary
 	}
 
 	budget := maxBytes - len(recallHeaderLine) - len(RecallEvidenceEnd)
@@ -86,16 +95,20 @@ func RenderUntrustedRecallBounded(recall *UntrustedRecall, maxBytes int) string 
 		if addedDocs == 0 {
 			if fitted := fitQuotedLine(prefix, document.Content, docBudget); fitted != "" {
 				block.WriteString(fitted)
+				addedDocs = 1
 			}
 		}
 		break
 	}
 
+	if addedDocs == 0 && summaryLine == "" {
+		return "", 0, false
+	}
 	if summaryLine != "" {
 		block.WriteString(summaryLine)
 	}
 	block.WriteString(RecallEvidenceEnd)
-	return block.String()
+	return block.String(), addedDocs, summaryLine != ""
 }
 
 func fitQuotedLine(prefix, content string, maxBytes int) string {
