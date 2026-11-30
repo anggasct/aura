@@ -143,8 +143,9 @@ type Result struct {
 type SkillPin = runtimeingress.SkillPin
 
 type TurnStart struct {
-	Text  string
-	Skill *SkillPin
+	Text     string
+	Skill    *SkillPin
+	TierHint string
 }
 
 type Sessions interface {
@@ -242,7 +243,7 @@ type Recorder interface {
 }
 
 func MessengerNames() []string {
-	return []string{"help", NameForgetMe, "status", "session", "new", "cancel", "skill"}
+	return []string{"help", NameForgetMe, "status", "session", "new", "cancel", "skill", "fast", "deep"}
 }
 
 func Catalog() []Definition {
@@ -254,6 +255,8 @@ func Catalog() []Definition {
 		{Name: "new", Summary: "start a new session", Audience: AudienceOwner, Kind: KindLocal, Session: true},
 		{Name: "cancel", Summary: "cancel the active turn", Audience: AudienceOwner, Kind: KindLocal, Session: true},
 		{Name: "skill", Usage: "<name> [request…]", Summary: "activate a skill", Audience: AudienceOwner, Kind: KindTurn, Session: true, MinArgs: 1, MaxArgs: Variadic},
+		{Name: "fast", Usage: "<message…>", Summary: "run this turn on the fast model tier", Audience: AudienceOwner, Kind: KindTurn, Session: true, MinArgs: 1, MaxArgs: Variadic},
+		{Name: "deep", Usage: "<message…>", Summary: "run this turn on the deep model tier", Audience: AudienceOwner, Kind: KindTurn, Session: true, MinArgs: 1, MaxArgs: Variadic},
 		{Name: "exit", Aliases: []string{"quit"}, Summary: "leave the console", Audience: AudienceOwner, Kind: KindTerminalOnly, Control: ControlExit},
 		{Name: "clear", Summary: "clear the screen", Audience: AudienceOwner, Kind: KindTerminalOnly, Control: ControlClear},
 	}

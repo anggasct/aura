@@ -24,6 +24,7 @@ import (
 func validateReferences(cfg *Config, doc *document) error {
 	return errors.Join(
 		modelRouteReferenceProblems(cfg.ModelRoutes, cfg.Models),
+		adaptiveRoutingReferenceProblems(&cfg.Models, cfg.ModelRoutes, cfg.Agents),
 		validateRouting(cfg.Models, doc),
 		webhookListenProblem(&cfg.Webhook, cfg.Health.Listen),
 		errors.Join(telegramDiscordTokenProblems(&cfg.Channels.Telegram, &cfg.Channels.Discord)...),
@@ -36,6 +37,64 @@ func validateReferences(cfg *Config, doc *document) error {
 		limitationEvalRouteProblem(cfg, doc),
 		screenOwnerSecrets(cfg.Owner, cfg),
 	)
+}
+
+func adaptiveRoutingReferenceProblems(models *model.Config, routes model.Routes, agents *auraagent.Config) error {
+	if models == nil {
+		return nil
+	}
+	routeKnown := func(name string) bool {
+		if _, ok := routes[name]; ok {
+			return true
+		}
+		if def, ok := models.Definitions[name]; ok && def.Model != "" {
+			return true
+		}
+		return false
+	}
+	var problems []error
+	globalEnabled := models.Adaptive != nil && models.Adaptive.Enabled
+	globalFast := ""
+	if globalEnabled {
+		globalFast = strings.TrimSpace(models.Adaptive.FastRoute)
+		if globalFast != "" && !routeKnown(globalFast) {
+			problems = append(problems, configkit.Invalid("models.adaptive.fast_route", "references unknown model route or definition"))
+		}
+		if deep := strings.TrimSpace(models.Adaptive.DeepRoute); deep != "" && !routeKnown(deep) {
+			problems = append(problems, configkit.Invalid("models.adaptive.deep_route", "references unknown model route or definition"))
+		}
+	}
+	if agents == nil {
+		return errors.Join(problems...)
+	}
+	for i := range agents.Definitions {
+		persona := &agents.Definitions[i]
+		ar := persona.AdaptiveRouting
+		if ar == nil {
+			continue
+		}
+		effectiveEnabled := globalEnabled
+		if ar.Enabled != nil {
+			effectiveEnabled = *ar.Enabled
+		}
+		if !effectiveEnabled {
+			continue
+		}
+		prefix := fmt.Sprintf("agents.definitions[%d].adaptive_routing", i)
+		fast := strings.TrimSpace(ar.FastRoute)
+		if fast == "" {
+			fast = globalFast
+		}
+		if fast == "" {
+			problems = append(problems, configkit.Invalid(prefix+".fast_route", "is required when adaptive routing is enabled"))
+		} else if !routeKnown(fast) {
+			problems = append(problems, configkit.Invalid(prefix+".fast_route", "references unknown model route or definition"))
+		}
+		if deep := strings.TrimSpace(ar.DeepRoute); deep != "" && !routeKnown(deep) {
+			problems = append(problems, configkit.Invalid(prefix+".deep_route", "references unknown model route or definition"))
+		}
+	}
+	return errors.Join(problems...)
 }
 
 func limitationEvalRouteProblem(cfg *Config, doc *document) error {

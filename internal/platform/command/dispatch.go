@@ -224,6 +224,10 @@ func (d *Dispatcher) execute(ctx context.Context, caller *Caller, inv *Invocatio
 		return h.cancel(ctx)
 	case "skill":
 		return h.skill(ctx)
+	case "fast":
+		return Result{Turn: &TurnStart{Text: strings.Join(h.args, " "), TierHint: "fast"}}
+	case "deep":
+		return Result{Turn: &TurnStart{Text: strings.Join(h.args, " "), TierHint: "deep"}}
 	case NameForgetMe:
 		if b.Style == StyleMessenger {
 			return Result{Lines: []string{h.message(agent.MessageForgetmeConfirm)}}

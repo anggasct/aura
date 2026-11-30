@@ -55,6 +55,7 @@ type TurnRequest struct {
 	AgentID              string
 	Persona              *PersonaFingerprint
 	Skill                *SkillPin
+	TierHint             string
 	StreamPartial        bool
 	Knowledge            []string
 	KnowledgeContextMode string

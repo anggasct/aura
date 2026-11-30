@@ -32,6 +32,7 @@ type IngressEnvelope struct {
 	ReceivedAt     time.Time
 	TraceParent    string
 	Skill          *SkillPin
+	TierHint       string
 }
 
 type SkillPin struct {

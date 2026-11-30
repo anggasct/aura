@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/sqlite"
@@ -303,10 +304,11 @@ func validateReserveRequest(req *ReserveRequest) error {
 }
 
 type SettleRequest struct {
-	ReservationID   string
-	ProviderUsageID string
-	Usage           Usage
-	UsageJSON       json.RawMessage
+	ReservationID           string
+	ProviderUsageID         string
+	ActualModelDefinitionID string
+	Usage                   Usage
+	UsageJSON               json.RawMessage
 }
 
 type Settlement struct {
@@ -374,7 +376,11 @@ func (l *Ledger) Settle(ctx context.Context, req *SettleRequest) (*Settlement, e
 			fmt.Sprintf("usage: reservation %q is already %s", req.ReservationID, state), nil)
 	}
 
-	price, err := l.prices.At(modelDefinitionID, l.currency, now)
+	pricingModelID := modelDefinitionID
+	if actual := strings.TrimSpace(req.ActualModelDefinitionID); actual != "" {
+		pricingModelID = actual
+	}
+	price, err := l.prices.At(pricingModelID, l.currency, now)
 	if err != nil {
 		return nil, err
 	}
@@ -446,8 +452,8 @@ func (l *Ledger) Settle(ctx context.Context, req *SettleRequest) (*Settlement, e
 		return nil, fmt.Errorf("usage: insert settlement: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE usage_reservation SET state = ?, updated_at = ? WHERE id = ?`,
-		stateSettled, fmtTime(now), req.ReservationID); err != nil {
+		UPDATE usage_reservation SET state = ?, model_definition_id = ?, updated_at = ? WHERE id = ?`,
+		stateSettled, pricingModelID, fmtTime(now), req.ReservationID); err != nil {
 		return nil, fmt.Errorf("usage: settle reservation: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

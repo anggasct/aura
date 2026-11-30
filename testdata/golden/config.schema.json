@@ -227,6 +227,21 @@
               "model_route": {
                 "type": "string"
               },
+              "adaptive_routing": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "fast_route": {
+                    "type": "string"
+                  },
+                  "deep_route": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
               "memory_scope": {
                 "type": "string"
               },
@@ -667,6 +682,45 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "adaptive": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "fast_route": {
+              "type": "string"
+            },
+            "deep_route": {
+              "type": "string"
+            },
+            "short_prompt_runes": {
+              "type": "integer"
+            },
+            "max_fast_history_messages": {
+              "type": "integer"
+            },
+            "escalate_on_tool_iteration": {
+              "type": "integer"
+            },
+            "escalate_on_fast_failure": {
+              "type": "boolean"
+            },
+            "force_deep_tools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "force_deep_origins": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

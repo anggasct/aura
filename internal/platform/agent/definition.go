@@ -22,6 +22,7 @@ type Definition struct {
 	Tools           []string
 	Capabilities    []string
 	ModelRoute      string
+	AdaptiveRouting *PersonaAdaptiveRouting
 	MemoryScope     string
 	Limits          Limits
 	Audience        string
@@ -287,6 +288,7 @@ func (d *Definition) clone() Definition {
 		Tools:           append([]string(nil), d.Tools...),
 		Capabilities:    append([]string(nil), d.Capabilities...),
 		ModelRoute:      d.ModelRoute,
+		AdaptiveRouting: cloneAdaptiveRouting(d.AdaptiveRouting),
 		MemoryScope:     d.MemoryScope,
 		Limits:          d.Limits,
 		Audience:        d.Audience,
@@ -307,6 +309,18 @@ func (d *Definition) clone() Definition {
 		KnowledgeContextMode: d.KnowledgeContextMode,
 		bundle:               d.bundle,
 	}
+}
+
+func cloneAdaptiveRouting(r *PersonaAdaptiveRouting) *PersonaAdaptiveRouting {
+	if r == nil {
+		return nil
+	}
+	copied := *r
+	if r.Enabled != nil {
+		enabled := *r.Enabled
+		copied.Enabled = &enabled
+	}
+	return &copied
 }
 
 func (b *EvalBehavior) clone() *EvalBehavior {

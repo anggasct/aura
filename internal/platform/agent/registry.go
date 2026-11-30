@@ -140,6 +140,7 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		ID:              override.ID,
 		Description:     override.Description,
 		ModelRoute:      override.ModelRoute,
+		AdaptiveRouting: cloneAdaptiveRouting(override.AdaptiveRouting),
 		MemoryScope:     cmp.Or(override.MemoryScope, MemoryScopePersona),
 		Limits:          Limits{TurnTimeout: time.Duration(override.Limits.TurnTimeout)},
 		Audience:        cmp.Or(override.Audience, AudienceOwner),

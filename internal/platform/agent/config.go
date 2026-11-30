@@ -68,32 +68,39 @@ type PersonaLimits struct {
 }
 
 type Persona struct {
-	ID              string             `json:"id"`
-	Name            string             `json:"name,omitempty"`
-	Description     string             `json:"description"`
-	Instructions    string             `json:"instructions"`
-	SoulFile        string             `json:"soul_file"`
-	Soul            string             `json:"-"`
-	Tools           []string           `json:"tools"`
-	Capabilities    []string           `json:"capabilities"`
-	ModelRoute      string             `json:"model_route"`
-	MemoryScope     string             `json:"memory_scope,omitempty"`
-	Limits          PersonaLimits      `json:"limits"`
-	Audience        string             `json:"audience,omitempty"`
-	Pairing         bool               `json:"pairing,omitempty"`
-	PrincipalTools  []string           `json:"principal_tools,omitempty"`
-	PublicTools     []string           `json:"public_tools,omitempty"`
-	ApprovalTimeout configkit.Duration `json:"approval_timeout,omitempty"`
-	Messages        map[string]string  `json:"messages,omitempty"`
-	GroupContext    string             `json:"group_context,omitempty"`
-	Evals           PersonaEvals       `json:"evals,omitzero"`
-	Workflows       []string           `json:"workflows,omitempty"`
-	Plugins         []string           `json:"plugins,omitempty"`
+	ID              string                  `json:"id"`
+	Name            string                  `json:"name,omitempty"`
+	Description     string                  `json:"description"`
+	Instructions    string                  `json:"instructions"`
+	SoulFile        string                  `json:"soul_file"`
+	Soul            string                  `json:"-"`
+	Tools           []string                `json:"tools"`
+	Capabilities    []string                `json:"capabilities"`
+	ModelRoute      string                  `json:"model_route"`
+	AdaptiveRouting *PersonaAdaptiveRouting `json:"adaptive_routing,omitempty"`
+	MemoryScope     string                  `json:"memory_scope,omitempty"`
+	Limits          PersonaLimits           `json:"limits"`
+	Audience        string                  `json:"audience,omitempty"`
+	Pairing         bool                    `json:"pairing,omitempty"`
+	PrincipalTools  []string                `json:"principal_tools,omitempty"`
+	PublicTools     []string                `json:"public_tools,omitempty"`
+	ApprovalTimeout configkit.Duration      `json:"approval_timeout,omitempty"`
+	Messages        map[string]string       `json:"messages,omitempty"`
+	GroupContext    string                  `json:"group_context,omitempty"`
+	Evals           PersonaEvals            `json:"evals,omitzero"`
+	Workflows       []string                `json:"workflows,omitempty"`
+	Plugins         []string                `json:"plugins,omitempty"`
 
 	Knowledge            []string `json:"knowledge,omitempty"`
 	PrincipalKnowledge   []string `json:"principal_knowledge,omitempty"`
 	PublicKnowledge      []string `json:"public_knowledge,omitempty"`
 	KnowledgeContextMode string   `json:"knowledge_context_mode,omitempty"`
+}
+
+type PersonaAdaptiveRouting struct {
+	Enabled   *bool  `json:"enabled,omitempty"`
+	FastRoute string `json:"fast_route,omitempty"`
+	DeepRoute string `json:"deep_route,omitempty"`
 }
 
 type PersonaEvals struct {

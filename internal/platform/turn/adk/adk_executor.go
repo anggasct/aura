@@ -57,6 +57,7 @@ type ADKExecutor struct {
 	builtins          BuiltinToolExecutor
 	agents            AgentResolver
 	modelForRoute     func(route string) (string, error)
+	adaptiveWrap      func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel adkmodel.LLM) (adkmodel.LLM, error)
 	ledger            *usage.Ledger
 	modelDefinitionID string
 	ownerContext      string
@@ -117,6 +118,13 @@ func WithAgentResolver(resolver AgentResolver, modelForRoute func(route string) 
 		}
 		e.agents = resolver
 		e.modelForRoute = modelForRoute
+		return nil
+	}
+}
+
+func WithAdaptiveModelResolver(wrap func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel adkmodel.LLM) (adkmodel.LLM, error)) ExecutorOption {
+	return func(e *ADKExecutor) error {
+		e.adaptiveWrap = wrap
 		return nil
 	}
 }
@@ -296,6 +304,11 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 		}
 		extra.plan = x.planOperations(runCtx, &planInput{definition: &definition, req: req, extra: &extra})
 		runCtx = withOperationPlan(runCtx, extra.plan)
+		runCtx = auramodel.WithAdaptiveHints(runCtx, auramodel.AdaptiveHints{
+			TierHint:    auramodel.TierHint(req.TierHint),
+			Origin:      string(req.Origin),
+			HasSkillPin: req.Skill != nil,
+		})
 		ownerCtx := x.ownerContextFor(req)
 		modelName, resolvedModel, err := x.resolveModelWithName(runCtx, &definition)
 		if err != nil {
@@ -871,6 +884,13 @@ func (x *ADKExecutor) resolveModelWithName(ctx context.Context, definition *aura
 	model, err := x.models.LLM(ctx, modelName)
 	if err != nil {
 		return "", nil, fmt.Errorf("resolve model %q: %w", modelName, err)
+	}
+	if x.adaptiveWrap != nil {
+		wrapped, err := x.adaptiveWrap(ctx, definition, modelName, model)
+		if err != nil {
+			return "", nil, fmt.Errorf("wrap adaptive model %q: %w", modelName, err)
+		}
+		model = wrapped
 	}
 	return modelName, model, nil
 }

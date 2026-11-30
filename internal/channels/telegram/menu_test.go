@@ -62,7 +62,7 @@ func TestStartRegistersTheCommandMenuPerAudience(t *testing.T) {
 	startAndAwaitPoll(t, rig)
 	want := []menuEntry{
 		{scope: "default", command: []string{"help", "forgetme"}},
-		{scope: "chat", chatID: ownerUserID, command: []string{"help", "status", "session", "new", "cancel", "skill"}},
+		{scope: "chat", chatID: ownerUserID, command: []string{"help", "status", "session", "new", "cancel", "skill", "fast", "deep"}},
 	}
 	got := menuCalls(t, rig)
 	if len(got) != len(want) {

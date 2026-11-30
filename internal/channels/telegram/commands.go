@@ -107,8 +107,9 @@ func (a *Adapter) runCommand(ctx context.Context, msg *message, inv *command.Inv
 	if outcome.Receipt == nil {
 		return true, nil
 	}
-	if outcome.Receipt.Skill != nil {
+	if outcome.Receipt.Skill != nil || outcome.Receipt.TierHint != "" {
 		envelope.Skill = outcome.Receipt.Skill
+		envelope.TierHint = outcome.Receipt.TierHint
 		return false, nil
 	}
 	if err := a.replyCommand(ctx, msg, outcome.IntentID, active, outcome.Receipt.Lines); err != nil {

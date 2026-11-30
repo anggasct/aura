@@ -1,0 +1,202 @@
+package model
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+
+	"github.com/anggasct/aura/internal/platform/configkit"
+)
+
+type TierHint string
+
+const (
+	TierHintAuto TierHint = ""
+	TierHintFast TierHint = "fast"
+	TierHintDeep TierHint = "deep"
+)
+
+func ParseTierHint(raw string) (TierHint, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return TierHintAuto, true
+	case string(TierHintFast):
+		return TierHintFast, true
+	case string(TierHintDeep):
+		return TierHintDeep, true
+	default:
+		return TierHintAuto, false
+	}
+}
+
+const (
+	DefaultShortPromptRunes        = 320
+	MinShortPromptRunes            = 32
+	MaxShortPromptRunes            = 4096
+	DefaultMaxFastHistoryMessages  = 12
+	MaxFastHistoryMessagesLimit    = 200
+	DefaultEscalateOnToolIteration = 2
+	MinEscalateOnToolIteration     = 1
+	MaxEscalateOnToolIteration     = 20
+	MaxForceDeepTools              = 64
+	MaxForceDeepOrigins            = 16
+)
+
+const (
+	AdaptiveReasonSimpleTurn            = "simple_turn"
+	AdaptiveReasonOwnerOverrideFast     = "owner_override_fast"
+	AdaptiveReasonOwnerOverrideDeep     = "owner_override_deep"
+	AdaptiveReasonCapabilityGate        = "capability_gate"
+	AdaptiveReasonFastCircuitOpen       = "fast_circuit_open"
+	AdaptiveReasonOriginDeep            = "origin_deep"
+	AdaptiveReasonSkillActive           = "skill_active"
+	AdaptiveReasonToolIterationEscalate = "tool_iteration_escalate"
+	AdaptiveReasonComplexToolActive     = "complex_tool_active"
+	AdaptiveReasonHistoryDepth          = "history_depth"
+	AdaptiveReasonPromptComplexity      = "prompt_complexity"
+	AdaptiveReasonFastFailureEscalated  = "fast_failure_escalated"
+)
+
+var defaultForceDeepTools = []string{
+	"code_mode_run",
+	"code_execute",
+	"exec",
+	"spawn_child",
+	"workflow_start",
+	"cc_start_run",
+	"cc_verify_proposal",
+}
+
+var defaultForceDeepOrigins = []string{
+	"workflow",
+	"child",
+}
+
+type AdaptiveConfig struct {
+	Enabled                 bool     `json:"enabled"`
+	FastRoute               string   `json:"fast_route,omitempty"`
+	DeepRoute               string   `json:"deep_route,omitempty"`
+	ShortPromptRunes        int      `json:"short_prompt_runes,omitempty"`
+	MaxFastHistoryMessages  int      `json:"max_fast_history_messages,omitempty"`
+	EscalateOnToolIteration int      `json:"escalate_on_tool_iteration,omitempty"`
+	EscalateOnFastFailure   *bool    `json:"escalate_on_fast_failure,omitempty"`
+	ForceDeepTools          []string `json:"force_deep_tools,omitempty"`
+	ForceDeepOrigins        []string `json:"force_deep_origins,omitempty"`
+}
+
+func (c *AdaptiveConfig) Validate() error {
+	if c == nil || !c.Enabled {
+		return nil
+	}
+	var problems []error
+	fast := strings.TrimSpace(c.FastRoute)
+	if fast == "" {
+		problems = append(problems, configkit.Invalid("fast_route", "is required when adaptive routing is enabled"))
+	} else if !namePattern.MatchString(fast) {
+		problems = append(problems, configkit.Invalid("fast_route", "must be a valid route or model definition name"))
+	}
+	if deep := strings.TrimSpace(c.DeepRoute); deep != "" && !namePattern.MatchString(deep) {
+		problems = append(problems, configkit.Invalid("deep_route", "must be a valid route or model definition name"))
+	}
+	if c.ShortPromptRunes != 0 && (c.ShortPromptRunes < MinShortPromptRunes || c.ShortPromptRunes > MaxShortPromptRunes) {
+		problems = append(problems, configkit.Invalid("short_prompt_runes", "must be between 32 and 4096"))
+	}
+	if c.MaxFastHistoryMessages < 0 || c.MaxFastHistoryMessages > MaxFastHistoryMessagesLimit {
+		problems = append(problems, configkit.Invalid("max_fast_history_messages", "must be between 0 and 200"))
+	}
+	if c.EscalateOnToolIteration != 0 && (c.EscalateOnToolIteration < MinEscalateOnToolIteration || c.EscalateOnToolIteration > MaxEscalateOnToolIteration) {
+		problems = append(problems, configkit.Invalid("escalate_on_tool_iteration", "must be between 1 and 20"))
+	}
+	if len(c.ForceDeepTools) > MaxForceDeepTools {
+		problems = append(problems, configkit.Invalid("force_deep_tools", "must contain at most 64 entries"))
+	}
+	for _, tool := range c.ForceDeepTools {
+		if strings.TrimSpace(tool) == "" || !namePattern.MatchString(tool) {
+			problems = append(problems, configkit.Invalid("force_deep_tools", "entries must be valid tool names"))
+			break
+		}
+	}
+	if len(c.ForceDeepOrigins) > MaxForceDeepOrigins {
+		problems = append(problems, configkit.Invalid("force_deep_origins", "must contain at most 16 entries"))
+	}
+	for _, origin := range c.ForceDeepOrigins {
+		if strings.TrimSpace(origin) == "" {
+			problems = append(problems, configkit.Invalid("force_deep_origins", "entries must not be empty"))
+			break
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func (c *AdaptiveConfig) EffectiveShortPromptRunes() int {
+	if c != nil && c.ShortPromptRunes > 0 {
+		return c.ShortPromptRunes
+	}
+	return DefaultShortPromptRunes
+}
+
+func (c *AdaptiveConfig) EffectiveMaxFastHistoryMessages() int {
+	if c != nil && c.MaxFastHistoryMessages > 0 {
+		return c.MaxFastHistoryMessages
+	}
+	return DefaultMaxFastHistoryMessages
+}
+
+func (c *AdaptiveConfig) EffectiveEscalateOnToolIteration() int {
+	if c != nil && c.EscalateOnToolIteration > 0 {
+		return c.EscalateOnToolIteration
+	}
+	return DefaultEscalateOnToolIteration
+}
+
+func (c *AdaptiveConfig) EffectiveEscalateOnFastFailure() bool {
+	if c != nil && c.EscalateOnFastFailure != nil {
+		return *c.EscalateOnFastFailure
+	}
+	return true
+}
+
+func (c *AdaptiveConfig) EffectiveForceDeepTools() []string {
+	if c != nil && c.ForceDeepTools != nil {
+		return slices.Clone(c.ForceDeepTools)
+	}
+	return slices.Clone(defaultForceDeepTools)
+}
+
+func (c *AdaptiveConfig) EffectiveForceDeepOrigins() []string {
+	if c != nil && c.ForceDeepOrigins != nil {
+		return slices.Clone(c.ForceDeepOrigins)
+	}
+	return slices.Clone(defaultForceDeepOrigins)
+}
+
+type AdaptiveDecision struct {
+	Tier      TierHint
+	Route     string
+	Reason    string
+	Escalated bool
+}
+
+type AdaptiveHints struct {
+	TierHint    TierHint
+	Origin      string
+	HasSkillPin bool
+}
+
+type adaptiveHintsContextKey struct{}
+
+func WithAdaptiveHints(ctx context.Context, hints AdaptiveHints) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, adaptiveHintsContextKey{}, hints)
+}
+
+func AdaptiveHintsFromContext(ctx context.Context) AdaptiveHints {
+	if ctx == nil {
+		return AdaptiveHints{}
+	}
+	hints, _ := ctx.Value(adaptiveHintsContextKey{}).(AdaptiveHints)
+	return hints
+}
