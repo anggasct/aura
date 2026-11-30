@@ -1112,7 +1112,7 @@ func TestStatusTextsComeFromThePersona(t *testing.T) {
 				auraagent.MessageButtonStop:         "Batal",
 			},
 		},
-	}, []string{"read_file", "write_file", "list_dir", "exec", "web_fetch", "web_search"}, accessTestToolCatalog, []string{"primary"}, "id")
+	}, []string{"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_files", "exec", "web_fetch", "web_search"}, accessTestToolCatalog, []string{"primary"}, "id")
 	if err != nil {
 		t.Fatalf("agent.Build: %v", err)
 	}

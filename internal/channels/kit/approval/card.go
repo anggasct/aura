@@ -78,6 +78,7 @@ var toolActionMessageKeys = map[string]string{
 	"exec":                    auraagent.MessageApprovalActionExec,
 	"code_execute":            auraagent.MessageApprovalActionCodeExecute,
 	"write_file":              auraagent.MessageApprovalActionWriteFile,
+	"edit_file":               auraagent.MessageApprovalActionEditFile,
 	"plugin_github_create_pr": auraagent.MessageApprovalActionGitHubCreate,
 	"plugin_github_merge":     auraagent.MessageApprovalActionGitHubMerge,
 	"plugin_github_comment":   auraagent.MessageApprovalActionGitHubComment,

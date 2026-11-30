@@ -2,6 +2,8 @@ package filesystem
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -9,9 +11,21 @@ import (
 )
 
 const (
-	ReadFileToolName  = "read_file"
-	WriteFileToolName = "write_file"
-	ListDirToolName   = "list_dir"
+	ReadFileToolName   = "read_file"
+	WriteFileToolName  = "write_file"
+	EditFileToolName   = "edit_file"
+	ListDirToolName    = "list_dir"
+	GrepSearchToolName = "grep_search"
+	FindFilesToolName  = "find_files"
+
+	maxGrepPatternBytes = 512
+	maxGlobPatternBytes = 128
+	maxGrepMatches      = 500
+	defaultGrepMatches  = 100
+	maxFindDepth        = 32
+	defaultFindDepth    = 16
+	maxFindResults      = 500
+	defaultFindResults  = 200
 )
 
 func ToolDefinitions() []tools.Definition {
@@ -19,20 +33,31 @@ func ToolDefinitions() []tools.Definition {
 		{
 			Name:                 ReadFileToolName,
 			Version:              tools.Version,
-			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/read_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"max_bytes":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
+			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/read_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"max_bytes":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
 			Validator:            validateReadFile,
 		},
 		{
 			Name:                 WriteFileToolName,
 			Version:              tools.Version,
-			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/write_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"content":{"type":"string"},"overwrite":{"type":"boolean"}},"required":["path","content"],"additionalProperties":false}`),
+			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/write_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"overwrite":{"type":"boolean"},"append":{"type":"boolean"}},"required":["path","content"],"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-write"},
-			RequiresApproval:     true,
 			Effectful:            true,
+			StateChanging:        true,
 			ExactDisplay:         true,
-			Display:              []string{"path", "overwrite", "content"},
+			Display:              []string{"path", "overwrite", "append", "content"},
 			Validator:            validateWriteFile,
+		},
+		{
+			Name:                 EditFileToolName,
+			Version:              tools.Version,
+			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/edit_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"target":{"type":"string","minLength":1},"replacement":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"replace_all":{"type":"boolean"}},"required":["path","target","replacement"],"additionalProperties":false}`),
+			RequiredCapabilities: []string{"workspace-write"},
+			Effectful:            true,
+			StateChanging:        true,
+			ExactDisplay:         true,
+			Display:              []string{"path", "replace_all", "start_line", "end_line", "target", "replacement"},
+			Validator:            validateEditFile,
 		},
 		{
 			Name:                 ListDirToolName,
@@ -40,6 +65,20 @@ func ToolDefinitions() []tools.Definition {
 			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/list_dir/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"recursive":{"type":"boolean"}},"required":["path"],"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
 			Validator:            validateListDir,
+		},
+		{
+			Name:                 GrepSearchToolName,
+			Version:              tools.Version,
+			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/grep_search/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"pattern":{"type":"string","minLength":1,"maxLength":512},"regex":{"type":"boolean"},"case_sensitive":{"type":"boolean"},"include":{"type":"string","minLength":1,"maxLength":128},"max_matches":{"type":"integer","minimum":1,"maximum":500}},"required":["pattern"],"additionalProperties":false}`),
+			RequiredCapabilities: []string{"workspace-read"},
+			Validator:            validateGrepSearch,
+		},
+		{
+			Name:                 FindFilesToolName,
+			Version:              tools.Version,
+			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/find_files/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"pattern":{"type":"string","minLength":1,"maxLength":128},"max_depth":{"type":"integer","minimum":0,"maximum":32},"max_results":{"type":"integer","minimum":1,"maximum":500}},"additionalProperties":false}`),
+			RequiredCapabilities: []string{"workspace-read"},
+			Validator:            validateFindFiles,
 		},
 	}
 }
@@ -94,10 +133,13 @@ func validateReadFile(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "path", "max_bytes"); err != nil {
+	if err := tools.RejectUnknown(value, "path", "start_line", "end_line", "max_bytes"); err != nil {
 		return nil, err
 	}
 	if err := tools.ValidateString(value, "path"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalLineRange(value); err != nil {
 		return nil, err
 	}
 	if err := tools.ValidateOptionalInteger(value, "max_bytes", 1); err != nil {
@@ -111,7 +153,7 @@ func validateWriteFile(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "path", "content", "overwrite"); err != nil {
+	if err := tools.RejectUnknown(value, "path", "content", "overwrite", "append"); err != nil {
 		return nil, err
 	}
 	if err := tools.ValidateString(value, "path"); err != nil {
@@ -121,6 +163,44 @@ func validateWriteFile(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, err
 	}
 	if err := tools.ValidateOptionalBool(value, "overwrite"); err != nil {
+		return nil, err
+	}
+	if err := tools.ValidateOptionalBool(value, "append"); err != nil {
+		return nil, err
+	}
+	overwrite, _ := value["overwrite"].(bool)
+	appendMode, _ := value["append"].(bool)
+	if overwrite && appendMode {
+		return nil, errors.New(`arguments "overwrite" and "append" cannot both be true`)
+	}
+	return json.Marshal(value)
+}
+
+func validateEditFile(raw json.RawMessage) (json.RawMessage, error) {
+	value, err := tools.DecodeObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := tools.RejectUnknown(value, "path", "target", "replacement", "start_line", "end_line", "replace_all"); err != nil {
+		return nil, err
+	}
+	if err := tools.ValidateString(value, "path"); err != nil {
+		return nil, err
+	}
+	if err := tools.ValidateString(value, "target"); err != nil {
+		return nil, err
+	}
+	rawReplacement, ok := value["replacement"]
+	if !ok {
+		return nil, errors.New(`argument "replacement" is required`)
+	}
+	if _, ok := rawReplacement.(string); !ok {
+		return nil, errors.New(`argument "replacement" must be a string`)
+	}
+	if err := validateOptionalLineRange(value); err != nil {
+		return nil, err
+	}
+	if err := tools.ValidateOptionalBool(value, "replace_all"); err != nil {
 		return nil, err
 	}
 	return json.Marshal(value)
@@ -141,4 +221,127 @@ func validateListDir(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, err
 	}
 	return json.Marshal(value)
+}
+
+func validateGrepSearch(raw json.RawMessage) (json.RawMessage, error) {
+	value, err := tools.DecodeObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := tools.RejectUnknown(value, "path", "pattern", "regex", "case_sensitive", "include", "max_matches"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalNonEmptyString(value, "path", 0); err != nil {
+		return nil, err
+	}
+	if err := tools.ValidateString(value, "pattern"); err != nil {
+		return nil, err
+	}
+	pattern, ok := value["pattern"].(string)
+	if !ok || len(pattern) > maxGrepPatternBytes {
+		return nil, fmt.Errorf(`argument "pattern" must be at most %d bytes`, maxGrepPatternBytes)
+	}
+	if err := tools.ValidateOptionalBool(value, "regex"); err != nil {
+		return nil, err
+	}
+	if err := tools.ValidateOptionalBool(value, "case_sensitive"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalNonEmptyString(value, "include", maxGlobPatternBytes); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalBoundedInteger(value, "max_matches", 1, maxGrepMatches); err != nil {
+		return nil, err
+	}
+	return json.Marshal(value)
+}
+
+func validateFindFiles(raw json.RawMessage) (json.RawMessage, error) {
+	value, err := tools.DecodeObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := tools.RejectUnknown(value, "path", "pattern", "max_depth", "max_results"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalNonEmptyString(value, "path", 0); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalNonEmptyString(value, "pattern", maxGlobPatternBytes); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalBoundedInteger(value, "max_depth", 0, maxFindDepth); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalBoundedInteger(value, "max_results", 1, maxFindResults); err != nil {
+		return nil, err
+	}
+	return json.Marshal(value)
+}
+
+func validateOptionalLineRange(value map[string]any) error {
+	if err := tools.ValidateOptionalInteger(value, "start_line", 1); err != nil {
+		return err
+	}
+	if err := tools.ValidateOptionalInteger(value, "end_line", 1); err != nil {
+		return err
+	}
+	rawStart, hasStart := value["start_line"]
+	rawEnd, hasEnd := value["end_line"]
+	if hasStart && hasEnd {
+		startNum, ok := rawStart.(json.Number)
+		if !ok {
+			return errors.New(`argument "start_line" must be an integer`)
+		}
+		start, err := startNum.Int64()
+		if err != nil {
+			return errors.New(`argument "start_line" must be an integer`)
+		}
+		endNum, ok := rawEnd.(json.Number)
+		if !ok {
+			return errors.New(`argument "end_line" must be an integer`)
+		}
+		end, err := endNum.Int64()
+		if err != nil {
+			return errors.New(`argument "end_line" must be an integer`)
+		}
+		if end < start {
+			return errors.New(`argument "end_line" must be greater than or equal to "start_line"`)
+		}
+	}
+	return nil
+}
+
+func validateOptionalNonEmptyString(value map[string]any, key string, maxBytes int) error {
+	raw, ok := value[key]
+	if !ok {
+		return nil
+	}
+	s, ok := raw.(string)
+	if !ok || s == "" {
+		return fmt.Errorf("argument %q must be a non-empty string", key)
+	}
+	if maxBytes > 0 && len(s) > maxBytes {
+		return fmt.Errorf("argument %q must be at most %d bytes", key, maxBytes)
+	}
+	return nil
+}
+
+func validateOptionalBoundedInteger(value map[string]any, key string, minimum, maximum int64) error {
+	if err := tools.ValidateOptionalInteger(value, key, minimum); err != nil {
+		return err
+	}
+	raw, ok := value[key]
+	if !ok {
+		return nil
+	}
+	num, ok := raw.(json.Number)
+	if !ok {
+		return fmt.Errorf("argument %q must be an integer", key)
+	}
+	v, err := num.Int64()
+	if err != nil || v > maximum {
+		return fmt.Errorf("argument %q must be at most %d", key, maximum)
+	}
+	return nil
 }

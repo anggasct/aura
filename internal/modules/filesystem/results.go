@@ -3,8 +3,17 @@
 package filesystem
 
 type fileResult struct {
-	Content   string `json:"content"`
-	Truncated bool   `json:"truncated"`
+	Content    string `json:"content"`
+	Truncated  bool   `json:"truncated"`
+	StartLine  *int   `json:"start_line,omitempty"`
+	EndLine    *int   `json:"end_line,omitempty"`
+	TotalLines *int   `json:"total_lines,omitempty"`
+}
+
+type editResult struct {
+	Path         string `json:"path"`
+	Replacements int    `json:"replacements"`
+	BytesWritten int    `json:"bytes_written"`
 }
 
 type directoryEntry struct {
@@ -16,4 +25,22 @@ type directoryEntry struct {
 type directoryResult struct {
 	Entries   []directoryEntry `json:"entries"`
 	Truncated bool             `json:"truncated"`
+}
+
+type grepMatch struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Text string `json:"text"`
+}
+
+type grepResult struct {
+	Matches         []grepMatch `json:"matches"`
+	Truncated       bool        `json:"truncated"`
+	TruncatedReason string      `json:"truncated_reason,omitempty"`
+}
+
+type findResult struct {
+	Files           []directoryEntry `json:"files"`
+	Truncated       bool             `json:"truncated"`
+	TruncatedReason string           `json:"truncated_reason,omitempty"`
 }

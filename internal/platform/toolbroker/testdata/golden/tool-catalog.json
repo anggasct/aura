@@ -4172,6 +4172,74 @@
       "untrusted_output": false
     },
     {
+      "key": "edit_file@v1",
+      "name": "edit_file",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/edit_file/v1",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "replacement": {
+            "type": "string"
+          },
+          "start_line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "end_line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "replace_all": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "target",
+          "replacement"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": [
+        "workspace-write"
+      ],
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": false,
+      "owner_opt_in": false,
+      "external_sink": false,
+      "state_changing": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "path",
+        "replace_all",
+        "start_line",
+        "end_line",
+        "target",
+        "replacement"
+      ],
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "email_send@v1",
       "name": "email_send",
       "version": "v1",
@@ -4274,6 +4342,119 @@
         "shell",
         "command"
       ],
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "find_files@v1",
+      "name": "find_files",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/find_files/v1",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pattern": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "max_depth": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 32
+          },
+          "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": [
+        "workspace-read"
+      ],
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": false,
+      "owner_opt_in": false,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "grep_search@v1",
+      "name": "grep_search",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/grep_search/v1",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pattern": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "regex": {
+            "type": "boolean"
+          },
+          "case_sensitive": {
+            "type": "boolean"
+          },
+          "include": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "max_matches": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": [
+        "workspace-read"
+      ],
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": false,
+      "owner_opt_in": false,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
       "has_validator": false,
       "risk": "",
       "operation": "",
@@ -4480,6 +4661,14 @@
           "path": {
             "type": "string",
             "minLength": 1
+          },
+          "start_line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "end_line": {
+            "type": "integer",
+            "minimum": 1
           },
           "max_bytes": {
             "type": "integer",
@@ -4935,9 +5124,13 @@
             "minLength": 1
           },
           "content": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "overwrite": {
+            "type": "boolean"
+          },
+          "append": {
             "type": "boolean"
           }
         },
@@ -4950,17 +5143,19 @@
       "required_capabilities": [
         "workspace-write"
       ],
-      "requires_approval": true,
+      "requires_approval": false,
       "effectful": true,
       "opt_in": false,
       "owner_opt_in": false,
       "external_sink": false,
+      "state_changing": true,
       "no_standing_grant": false,
       "exact_display": true,
       "orchestration": false,
       "display": [
         "path",
         "overwrite",
+        "append",
         "content"
       ],
       "has_validator": false,
@@ -6385,6 +6580,24 @@
       }
     },
     {
+      "tool_name": "edit_file",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": [
+        "workspace-write"
+      ],
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "email_send",
       "tool_version": "v1",
       "requires_approval": false,
@@ -6406,6 +6619,42 @@
       "requires_approval": true,
       "required_capabilities": [
         "exec-linux"
+      ],
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "find_files",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": [
+        "workspace-read"
+      ],
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": [
+        "workspace-read"
       ],
       "allowed_trust": [
         "owner_input",
@@ -6637,7 +6886,7 @@
     {
       "tool_name": "write_file",
       "tool_version": "v1",
-      "requires_approval": true,
+      "requires_approval": false,
       "required_capabilities": [
         "workspace-write"
       ],

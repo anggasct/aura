@@ -530,7 +530,7 @@ func inferCapabilityGroup(operationID, toolName string) string {
 		return "codeexec"
 	case toolName == "exec":
 		return "shellexec"
-	case toolName == "read_file" || toolName == "write_file" || toolName == "list_dir":
+	case toolName == "read_file" || toolName == "write_file" || toolName == "edit_file" || toolName == "list_dir" || toolName == "grep_search" || toolName == "find_files":
 		return "filesystem"
 	case strings.HasPrefix(toolName, "email_"):
 		return "email"

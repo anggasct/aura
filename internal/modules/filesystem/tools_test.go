@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -15,8 +16,8 @@ import (
 func TestFilesystemToolsMatchBuiltinCatalog(t *testing.T) {
 	definitions := ToolDefinitions()
 	rules := ToolRules()
-	if len(definitions) != 3 {
-		t.Fatalf("ToolDefinitions() count = %d, want 3", len(definitions))
+	if len(definitions) != 6 {
+		t.Fatalf("ToolDefinitions() count = %d, want 6", len(definitions))
 	}
 	if len(rules) != len(definitions) {
 		t.Fatalf("ToolRules() count = %d, want %d", len(rules), len(definitions))
@@ -30,6 +31,11 @@ func TestFilesystemToolsMatchBuiltinCatalog(t *testing.T) {
 		ReadFileToolName: {
 			{name: "valid path only", raw: `{"path":"note.txt"}`, ok: true},
 			{name: "valid with max_bytes", raw: `{"path":"note.txt","max_bytes":1024}`, ok: true},
+			{name: "valid with line range", raw: `{"path":"note.txt","start_line":2,"end_line":5}`, ok: true},
+			{name: "valid with start_line only", raw: `{"path":"note.txt","start_line":3}`, ok: true},
+			{name: "valid with end_line only", raw: `{"path":"note.txt","end_line":10}`, ok: true},
+			{name: "end_line before start_line", raw: `{"path":"note.txt","start_line":5,"end_line":2}`, ok: false},
+			{name: "zero start_line", raw: `{"path":"note.txt","start_line":0}`, ok: false},
 			{name: "missing path", raw: `{}`, ok: false},
 			{name: "empty path", raw: `{"path":""}`, ok: false},
 			{name: "non-string path", raw: `{"path":1}`, ok: false},
@@ -46,16 +52,29 @@ func TestFilesystemToolsMatchBuiltinCatalog(t *testing.T) {
 		WriteFileToolName: {
 			{name: "valid minimal", raw: `{"path":"note.txt","content":"hello"}`, ok: true},
 			{name: "valid with overwrite", raw: `{"path":"note.txt","content":"hello","overwrite":true}`, ok: true},
+			{name: "valid with append", raw: `{"path":"note.txt","content":"hello","append":true}`, ok: true},
+			{name: "overwrite and append both true", raw: `{"path":"note.txt","content":"hello","overwrite":true,"append":true}`, ok: false},
 			{name: "missing path", raw: `{"content":"hello"}`, ok: false},
 			{name: "empty path", raw: `{"path":"","content":"hello"}`, ok: false},
 			{name: "missing content", raw: `{"path":"note.txt"}`, ok: false},
 			{name: "empty content", raw: `{"path":"note.txt","content":""}`, ok: false},
 			{name: "non-string content", raw: `{"path":"note.txt","content":123}`, ok: false},
 			{name: "non-bool overwrite", raw: `{"path":"note.txt","content":"x","overwrite":"yes"}`, ok: false},
+			{name: "non-bool append", raw: `{"path":"note.txt","content":"x","append":"yes"}`, ok: false},
 			{name: "unknown key", raw: `{"path":"note.txt","content":"x","extra":1}`, ok: false},
 			{name: "duplicate key", raw: `{"path":"a","path":"b","content":"x"}`, ok: false},
 			{name: "trailing data", raw: `{"path":"a","content":"x"} {}`, ok: false},
 			{name: "not object", raw: `"x"`, ok: false},
+		},
+		EditFileToolName: {
+			{name: "valid minimal", raw: `{"path":"a.go","target":"old","replacement":"new"}`, ok: true},
+			{name: "valid empty replacement", raw: `{"path":"a.go","target":"old","replacement":""}`, ok: true},
+			{name: "valid line window and replace_all", raw: `{"path":"a.go","target":"x","replacement":"y","start_line":1,"end_line":10,"replace_all":true}`, ok: true},
+			{name: "end_line before start_line", raw: `{"path":"a.go","target":"x","replacement":"y","start_line":5,"end_line":3}`, ok: false},
+			{name: "empty target", raw: `{"path":"a.go","target":"","replacement":"y"}`, ok: false},
+			{name: "missing replacement", raw: `{"path":"a.go","target":"x"}`, ok: false},
+			{name: "non-string replacement", raw: `{"path":"a.go","target":"x","replacement":42}`, ok: false},
+			{name: "unknown key", raw: `{"path":"a.go","target":"x","replacement":"y","extra":1}`, ok: false},
 		},
 		ListDirToolName: {
 			{name: "valid minimal", raw: `{"path":"."}`, ok: true},
@@ -67,6 +86,26 @@ func TestFilesystemToolsMatchBuiltinCatalog(t *testing.T) {
 			{name: "duplicate key", raw: `{"path":".","path":"sub"}`, ok: false},
 			{name: "trailing data", raw: `{"path":"."} {}`, ok: false},
 			{name: "not object", raw: `123`, ok: false},
+		},
+		GrepSearchToolName: {
+			{name: "valid minimal", raw: `{"pattern":"func main"}`, ok: true},
+			{name: "valid all options", raw: `{"path":"src","pattern":"foo.*bar","regex":true,"case_sensitive":false,"include":"*.go","max_matches":50}`, ok: true},
+			{name: "missing pattern", raw: `{"path":"."}`, ok: false},
+			{name: "empty pattern", raw: `{"pattern":""}`, ok: false},
+			{name: "oversized pattern", raw: `{"pattern":"` + strings.Repeat("a", 513) + `"}`, ok: false},
+			{name: "max_matches over cap", raw: `{"pattern":"x","max_matches":501}`, ok: false},
+			{name: "empty include", raw: `{"pattern":"x","include":""}`, ok: false},
+			{name: "unknown key", raw: `{"pattern":"x","extra":1}`, ok: false},
+		},
+		FindFilesToolName: {
+			{name: "valid empty object", raw: `{}`, ok: true},
+			{name: "valid all options", raw: `{"path":"internal","pattern":"**/*.go","max_depth":4,"max_results":100}`, ok: true},
+			{name: "valid zero max_depth", raw: `{"max_depth":0}`, ok: true},
+			{name: "max_depth over cap", raw: `{"max_depth":33}`, ok: false},
+			{name: "max_results over cap", raw: `{"max_results":501}`, ok: false},
+			{name: "empty path", raw: `{"path":""}`, ok: false},
+			{name: "empty pattern", raw: `{"pattern":""}`, ok: false},
+			{name: "unknown key", raw: `{"extra":true}`, ok: false},
 		},
 	}
 
@@ -80,8 +119,8 @@ func TestFilesystemToolsMatchBuiltinCatalog(t *testing.T) {
 			if !reflect.DeepEqual(rules[i], wantRule) {
 				t.Fatalf("rule mismatch:\n got: %+v\nwant: %+v", rules[i], wantRule)
 			}
-			if got.Name == WriteFileToolName && (!got.RequiresApproval || !got.Effectful) {
-				t.Fatalf("write_file must require approval and be effectful: %+v", got)
+			if (got.Name == WriteFileToolName || got.Name == EditFileToolName) && (got.RequiresApproval || !got.Effectful || !got.StateChanging || !got.ExactDisplay) {
+				t.Fatalf("%s flags mismatch: %+v", got.Name, got)
 			}
 
 			for _, tc := range payloads[got.Name] {
@@ -121,14 +160,17 @@ func TestNewToolProviderRegistersWithBroker(t *testing.T) {
 		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{}`)}, nil
 	}
 	adapters := map[string]toolbroker.Adapter{
-		ReadFileToolName + "@" + tools.Version:  stub,
-		WriteFileToolName + "@" + tools.Version: stub,
-		ListDirToolName + "@" + tools.Version:   stub,
+		ReadFileToolName + "@" + tools.Version:   stub,
+		WriteFileToolName + "@" + tools.Version:  stub,
+		EditFileToolName + "@" + tools.Version:   stub,
+		ListDirToolName + "@" + tools.Version:    stub,
+		GrepSearchToolName + "@" + tools.Version: stub,
+		FindFilesToolName + "@" + tools.Version:  stub,
 	}
 	provider := NewToolProvider(adapters)
 	registrations := provider.Tools()
-	if len(registrations) != 3 {
-		t.Fatalf("registrations = %d, want 3", len(registrations))
+	if len(registrations) != 6 {
+		t.Fatalf("registrations = %d, want 6", len(registrations))
 	}
 
 	broker, err := toolbroker.New(&toolbroker.Options{
@@ -141,7 +183,7 @@ func TestNewToolProviderRegistersWithBroker(t *testing.T) {
 		t.Fatalf("RegisterProvider: %v", err)
 	}
 	policy := broker.Policy()
-	for _, name := range []string{ReadFileToolName, WriteFileToolName, ListDirToolName} {
+	for _, name := range []string{ReadFileToolName, WriteFileToolName, EditFileToolName, ListDirToolName, GrepSearchToolName, FindFilesToolName} {
 		if _, ok := policy.Rules[name]; !ok {
 			t.Errorf("policy missing rule for %q", name)
 		}
