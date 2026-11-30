@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -246,6 +247,7 @@ type Broker struct {
 	resilience               RetryRecorder
 	randFloat64              func() float64
 	sleep                    func(context.Context, time.Duration) error
+	catalogVersion           atomic.Uint64
 }
 
 func New(options *Options) (*Broker, error) {
@@ -456,6 +458,7 @@ func (b *Broker) RegisterTool(definition *tools.Definition, adapter Adapter, rul
 		}
 		return err
 	}
+	b.catalogVersion.Add(1)
 	return nil
 }
 
@@ -472,6 +475,114 @@ func (b *Broker) UnregisterTool(toolName, toolVersion string) {
 	delete(b.guards, toolName)
 	delete(b.scopers, toolName)
 	b.engine.UnregisterRule(toolName)
+	b.catalogVersion.Add(1)
+}
+
+func (b *Broker) CatalogVersion() uint64 {
+	if b == nil {
+		return 0
+	}
+	return b.catalogVersion.Load()
+}
+
+func (b *Broker) ReplacePluginTools(pluginID string, regs []ToolRegistration) error {
+	if b == nil {
+		return errorf(ResultInvalidArgument, "tool broker must not be nil")
+	}
+	if strings.TrimSpace(pluginID) == "" {
+		return errorf(ResultInvalidArgument, "plugin id must not be empty")
+	}
+	seenNames := make(map[string]struct{}, len(regs))
+	newRules := make([]approval.Rule, len(regs))
+	clonedDefs := make([]tools.Definition, len(regs))
+	for i := range regs {
+		reg := &regs[i]
+		if reg.Definition.Name == "" || reg.Definition.Version == "" {
+			return errorf(ResultInvalidArgument, "tool definition requires name and version")
+		}
+		if reg.Adapter == nil {
+			return errorf(ResultInvalidArgument, "adapter must not be nil")
+		}
+		if reg.Definition.Plugin == nil || reg.Definition.Plugin.ID != pluginID {
+			return errorf(ResultInvalidArgument, "tool %q does not belong to plugin %q", reg.Definition.Name, pluginID)
+		}
+		if reg.Rule.ToolName != reg.Definition.Name || reg.Rule.ToolVersion != reg.Definition.Version {
+			return errorf(ResultInvalidArgument, "rule tool %q version %q does not match definition %q version %q", reg.Rule.ToolName, reg.Rule.ToolVersion, reg.Definition.Name, reg.Definition.Version)
+		}
+		if _, dup := seenNames[reg.Definition.Name]; dup {
+			return errorf(ResultInvalidArgument, "duplicate tool %q for plugin %q", reg.Definition.Name, pluginID)
+		}
+		if err := checkOperationRegistration(&reg.Definition, &reg.Rule, reg.Preview); err != nil {
+			return err
+		}
+		seenNames[reg.Definition.Name] = struct{}{}
+		newRules[i] = reg.Rule
+		clonedDefs[i] = cloneDefinition(&reg.Definition)
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	var oldKeys []string
+	var oldNames []string
+	for key, def := range b.definitions {
+		if def != nil && def.Plugin != nil && def.Plugin.ID == pluginID {
+			oldKeys = append(oldKeys, key)
+			oldNames = append(oldNames, def.Name)
+		}
+	}
+	for i := range clonedDefs {
+		incoming := &clonedDefs[i]
+		incomingKey := incoming.Key()
+		for key, existing := range b.definitions {
+			if existing == nil {
+				continue
+			}
+			if (key == incomingKey || existing.Name == incoming.Name) && (existing.Plugin == nil || existing.Plugin.ID != pluginID) {
+				return errorf(ResultInvalidArgument, "tool %q is already owned by another provider", incoming.Name)
+			}
+		}
+	}
+	if len(oldKeys) == 0 && len(regs) == 0 {
+		return nil
+	}
+	if err := b.engine.ReplaceRules(oldNames, newRules); err != nil {
+		return err
+	}
+	for i, key := range oldKeys {
+		name := oldNames[i]
+		delete(b.definitions, key)
+		delete(b.adapters, key)
+		delete(b.argumentChecks, key)
+		delete(b.previewers, key)
+		delete(b.recoveries, key)
+		delete(b.guards, name)
+		delete(b.scopers, name)
+	}
+	for i := range regs {
+		reg := &regs[i]
+		defCopy := clonedDefs[i]
+		key := defCopy.Key()
+		b.definitions[key] = &defCopy
+		b.adapters[key] = reg.Adapter
+		if reg.ArgumentCheck != nil {
+			b.argumentChecks[key] = reg.ArgumentCheck
+		}
+		if reg.ApprovalGuard != nil {
+			b.guards[defCopy.Name] = reg.ApprovalGuard
+		}
+		if reg.ApprovalScoper != nil {
+			b.scopers[defCopy.Name] = reg.ApprovalScoper
+		}
+		if reg.Preview != nil {
+			b.previewers[key] = reg.Preview
+		}
+		if reg.Recovery != nil {
+			b.recoveries[key] = reg.Recovery
+		}
+	}
+	b.catalogVersion.Add(1)
+	return nil
 }
 
 func (b *Broker) Effects() *effect.Executor {

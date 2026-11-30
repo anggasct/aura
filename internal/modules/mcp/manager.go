@@ -57,6 +57,7 @@ type Manager struct {
 	customTransports  map[string]sdk.Transport
 	plugins           []PluginServer
 	pluginDrift       map[string][]string
+	pluginMu          map[string]*sync.Mutex
 	taintTracker      *workspace.Tracker
 	mu                sync.Mutex
 	closed            bool
@@ -116,6 +117,7 @@ func NewManager(opts *ManagerOptions) (*Manager, error) {
 		customTransports:  make(map[string]sdk.Transport),
 		plugins:           clonePluginServers(opts.Plugins),
 		pluginDrift:       make(map[string][]string),
+		pluginMu:          make(map[string]*sync.Mutex),
 	}, nil
 }
 
@@ -374,6 +376,10 @@ func (m *Manager) pinToolSurface(ctx context.Context, serverCfg *ServerConfig, d
 func (m *Manager) registerTools(ctx context.Context, client *Client, target *startTarget, discovered []DiscoveredTool) ([]string, error) {
 	serverCfg := target.server
 	registered := make([]string, 0, len(discovered))
+	var pluginRegs []toolbroker.ToolRegistration
+	if target.plugin != nil {
+		pluginRegs = make([]toolbroker.ToolRegistration, 0, len(discovered))
+	}
 	for i := range discovered {
 		tool := &discovered[i]
 		namespaced := FormatToolName(serverCfg.Name, tool.Name)
@@ -439,6 +445,15 @@ func (m *Manager) registerTools(ctx context.Context, client *Client, target *sta
 			},
 		}
 		adapter := NewAdapterWithTracker(client, tool.Name, int64(serverCfg.MaxMessageSize), m.taintTracker)
+		if target.plugin != nil {
+			pluginRegs = append(pluginRegs, toolbroker.ToolRegistration{
+				Definition: def,
+				Adapter:    adapter,
+				Rule:       rule,
+			})
+			registered = append(registered, namespaced)
+			continue
+		}
 		if err := m.broker.RegisterTool(&def, adapter, &rule); err != nil {
 			m.releaseToolName(namespaced)
 			m.unregister(registered)
@@ -446,7 +461,135 @@ func (m *Manager) registerTools(ctx context.Context, client *Client, target *sta
 		}
 		registered = append(registered, namespaced)
 	}
+	if target.plugin != nil {
+		if err := m.broker.ReplacePluginTools(target.plugin.ID, pluginRegs); err != nil {
+			for _, name := range registered {
+				m.releaseToolName(name)
+			}
+			return nil, Wrap(ErrServerUnavailable, err, "failed to register plugin tools in broker")
+		}
+	}
 	return registered, nil
+}
+
+const defaultMCPDrainGrace = 15 * time.Second
+
+func (m *Manager) pluginLock(id string) *sync.Mutex {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pluginMu == nil {
+		m.pluginMu = make(map[string]*sync.Mutex)
+	}
+	lock, ok := m.pluginMu[id]
+	if !ok {
+		lock = &sync.Mutex{}
+		m.pluginMu[id] = lock
+	}
+	return lock
+}
+
+func (m *Manager) UpsertPlugin(ctx context.Context, srv *PluginServer, drainGrace time.Duration) error {
+	if ctx == nil {
+		return Errorf(ErrConfigInvalid, "context must not be nil")
+	}
+	if srv == nil {
+		return Errorf(ErrConfigInvalid, "plugin server is required")
+	}
+	if err := validatePluginServers([]PluginServer{*srv}, m.cfg); err != nil {
+		return err
+	}
+	if drainGrace <= 0 {
+		drainGrace = defaultMCPDrainGrace
+	}
+	cloned := clonePluginServer(srv)
+	key := pluginKey(cloned.ID)
+
+	lock := m.pluginLock(cloned.ID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return Errorf(ErrServerUnavailable, "manager is closed")
+	}
+	oldClient := m.clients[key]
+	oldTools := slices.Clone(m.registeredTools[key])
+	delete(m.clients, key)
+	delete(m.registeredTools, key)
+	delete(m.failures, key)
+	delete(m.pluginDrift, cloned.ID)
+	for _, name := range oldTools {
+		delete(m.toolOwners, name)
+	}
+	replaced := false
+	for i := range m.plugins {
+		if m.plugins[i].ID == cloned.ID {
+			m.plugins[i] = cloned
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		m.plugins = append(m.plugins, cloned)
+	}
+	transport := m.customTransports[key]
+	m.mu.Unlock()
+
+	_ = m.broker.ReplacePluginTools(cloned.ID, nil)
+	if oldClient != nil {
+		_ = oldClient.DrainAndClose(ctx, drainGrace)
+	}
+
+	server := cloned.Server
+	server.Name = pluginServerName(cloned.ID)
+	target := startTarget{key: key, server: &server, plugin: &cloned}
+	err := m.startServer(ctx, &target, transport)
+	if err != nil {
+		_ = m.broker.ReplacePluginTools(cloned.ID, nil)
+		m.recordOutcome(ctx, key, err)
+		return err
+	}
+	return nil
+}
+
+func (m *Manager) RemovePlugin(ctx context.Context, id string, drainGrace time.Duration) error {
+	if ctx == nil {
+		return Errorf(ErrConfigInvalid, "context must not be nil")
+	}
+	if strings.TrimSpace(id) == "" {
+		return Errorf(ErrConfigInvalid, "plugin id is required")
+	}
+	if drainGrace <= 0 {
+		drainGrace = defaultMCPDrainGrace
+	}
+	key := pluginKey(id)
+
+	lock := m.pluginLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+
+	_ = m.broker.ReplacePluginTools(id, nil)
+
+	m.mu.Lock()
+	oldClient := m.clients[key]
+	oldTools := slices.Clone(m.registeredTools[key])
+	delete(m.clients, key)
+	delete(m.registeredTools, key)
+	delete(m.failures, key)
+	delete(m.pluginDrift, id)
+	for _, name := range oldTools {
+		delete(m.toolOwners, name)
+	}
+	m.plugins = slices.DeleteFunc(m.plugins, func(p PluginServer) bool {
+		return p.ID == id
+	})
+	m.mu.Unlock()
+
+	if oldClient != nil {
+		return oldClient.DrainAndClose(ctx, drainGrace)
+	}
+	return nil
 }
 
 func serverNameFor(target *startTarget) string {

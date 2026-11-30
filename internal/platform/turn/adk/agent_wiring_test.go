@@ -137,7 +137,8 @@ func TestResolveDefinitionPassesRequestedID(t *testing.T) {
 }
 
 func TestToolsForNarrowsToDeclaredTools(t *testing.T) {
-	executor := &ADKExecutor{tools: []tool.Tool{namedToolStub{name: "read_file"}, namedToolStub{name: "web_fetch"}}}
+	executor := &ADKExecutor{}
+	executor.catalog.Store(&toolCatalogSnapshot{tools: []tool.Tool{namedToolStub{name: "read_file"}, namedToolStub{name: "web_fetch"}}})
 	narrowed := executor.toolsFor(&auraagent.Definition{Tools: []string{"web_fetch"}}, principal.ClassOwner, "", &turnContext{})
 	if len(narrowed) != 1 || narrowed[0].Name() != "web_fetch" {
 		t.Fatalf("tools = %v, want only web_fetch", narrowed)
@@ -208,10 +209,11 @@ func TestRegistryBuiltinsResolvePerCapability(t *testing.T) {
 }
 
 func TestToolsForOffersOptInToolsOnlyWhenListedForNonOwners(t *testing.T) {
-	executor := &ADKExecutor{
+	executor := &ADKExecutor{}
+	executor.catalog.Store(&toolCatalogSnapshot{
 		tools: []tool.Tool{namedToolStub{name: "read_file"}, namedToolStub{name: "handoff_to_owner"}},
 		optIn: map[string]bool{"handoff_to_owner": true},
-	}
+	})
 	names := func(tools []tool.Tool) []string {
 		out := make([]string, 0, len(tools))
 		for _, t := range tools {
@@ -271,12 +273,13 @@ func ownerListableToolSet() (tools []tool.Tool, optIn, ownerOptIn map[string]boo
 
 func TestToolsForOffersOwnerOptInToolsOnlyToListedOwnerServerTurns(t *testing.T) {
 	tools, optIn, ownerOptIn := ownerListableToolSet()
-	executor := &ADKExecutor{
+	executor := &ADKExecutor{}
+	executor.catalog.Store(&toolCatalogSnapshot{
 		tools:        tools,
 		optIn:        optIn,
 		ownerOptIn:   ownerOptIn,
 		channelTools: map[string]string{"email_send": "email"},
-	}
+	})
 	withRead := func(names ...string) []string { return append([]string{"read_file"}, names...) }
 	allSix := &auraagent.Definition{Tools: withRead(workflowToolNames...), PrincipalTools: withRead(), PublicTools: nil}
 	mixed := &auraagent.Definition{Tools: withRead(append(slices.Clone(workflowToolNames), "workflow_future", "handoff_to_owner", "email_send")...)}
@@ -340,11 +343,12 @@ func TestWithBuiltinToolExecutorOffersOwnerOptInDefinitionsToListedOwners(t *tes
 }
 
 func TestToolsForOffersChannelBoundToolsOnlyOnTheirChannel(t *testing.T) {
-	executor := &ADKExecutor{
+	executor := &ADKExecutor{}
+	executor.catalog.Store(&toolCatalogSnapshot{
 		tools:        []tool.Tool{namedToolStub{name: "read_file"}, namedToolStub{name: "email_send"}},
 		optIn:        map[string]bool{"email_send": true},
 		channelTools: map[string]string{"email_send": "email"},
-	}
+	})
 	names := func(tools []tool.Tool) []string {
 		out := make([]string, 0, len(tools))
 		for _, t := range tools {
@@ -380,12 +384,13 @@ func TestToolsForOffersChannelBoundToolsOnlyOnTheirChannel(t *testing.T) {
 }
 
 func TestToolsForExposesExternalToolsOnlyToListedOwnerPersonas(t *testing.T) {
-	executor := &ADKExecutor{
+	executor := &ADKExecutor{}
+	executor.catalog.Store(&toolCatalogSnapshot{
 		tools: []tool.Tool{namedToolStub{name: "read_file"}, namedToolStub{name: "mcp_docs_search"}, namedToolStub{name: "mcp_docs_write"}, namedToolStub{name: "mcp_files_ls"}},
 		externalServers: map[string]string{
 			"mcp_docs_search": "docs", "mcp_docs_write": "docs", "mcp_files_ls": "files",
 		},
-	}
+	})
 	names := func(tools []tool.Tool) []string {
 		out := make([]string, 0, len(tools))
 		for _, t := range tools {

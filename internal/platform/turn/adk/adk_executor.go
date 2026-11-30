@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -40,19 +42,29 @@ type ModelSource interface {
 	LLM(ctx context.Context, name string) (adkmodel.LLM, error)
 }
 
+type catalogVersioner interface {
+	CatalogVersion() uint64
+}
+
+type toolCatalogSnapshot struct {
+	version         uint64
+	tools           []tool.Tool
+	optIn           map[string]bool
+	ownerOptIn      map[string]bool
+	channelTools    map[string]string
+	externalServers map[string]string
+	pluginTools     map[string]string
+}
+
 type ADKExecutor struct {
 	appName           string
 	modelName         string
 	models            ModelSource
 	sessions          SessionPort
 	broker            turn.ToolBroker
-	tools             []tool.Tool
 	operations        *OperationPort
-	optIn             map[string]bool
-	ownerOptIn        map[string]bool
-	channelTools      map[string]string
-	externalServers   map[string]string
-	pluginTools       map[string]string
+	catalog           atomic.Pointer[toolCatalogSnapshot]
+	catalogMu         sync.Mutex
 	logger            *slog.Logger
 	builtins          BuiltinToolExecutor
 	agents            AgentResolver
@@ -98,9 +110,11 @@ func NewADKExecutor(appName, modelName string, models ModelSource, sessions Sess
 		models:    models,
 		sessions:  sessions,
 		broker:    broker,
-		tools:     tools,
 		logger:    logger,
 	}
+	e.catalog.Store(&toolCatalogSnapshot{
+		tools: slices.Clone(tools),
+	})
 	for _, opt := range opts {
 		if err := opt(e); err != nil {
 			return nil, err
@@ -153,44 +167,102 @@ func (x *ADKExecutor) loadBuiltins(executor BuiltinToolExecutor) error {
 	if executor == nil {
 		return invalidArgument("builtin tool executor must not be nil")
 	}
-	all := cloneBuiltinDefinitions(executor.Definitions())
-	if len(all) == 0 {
-		return invalidArgument("builtin tool definitions must not be empty")
+	snap, err := buildToolCatalogSnapshot(executor)
+	if err != nil {
+		return err
 	}
+	x.builtins = executor
+	x.catalog.Store(snap)
+	return nil
+}
+
+func builtinCatalogVersion(executor BuiltinToolExecutor) uint64 {
+	if v, ok := executor.(catalogVersioner); ok {
+		return v.CatalogVersion()
+	}
+	return 0
+}
+
+func buildToolCatalogSnapshot(executor BuiltinToolExecutor) (*toolCatalogSnapshot, error) {
+	version := builtinCatalogVersion(executor)
+	all := cloneBuiltinDefinitions(executor.Definitions())
 	definitions := slices.DeleteFunc(all, func(d BuiltinToolDefinition) bool { return isOperationDefinition(&d) })
-	var tools []tool.Tool
+	var builtTools []tool.Tool
 	if len(definitions) > 0 {
 		built, err := buildBuiltinTools(definitions)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		tools = built
+		builtTools = built
 	}
-	x.builtins = executor
-	x.tools = tools
-	x.optIn = map[string]bool{}
-	x.ownerOptIn = map[string]bool{}
-	x.channelTools = map[string]string{}
-	x.externalServers = map[string]string{}
-	x.pluginTools = map[string]string{}
+	snap := &toolCatalogSnapshot{
+		version:         version,
+		tools:           builtTools,
+		optIn:           make(map[string]bool),
+		ownerOptIn:      make(map[string]bool),
+		channelTools:    make(map[string]string),
+		externalServers: make(map[string]string),
+		pluginTools:     make(map[string]string),
+	}
 	for i := range definitions {
 		if definitions[i].OptIn {
-			x.optIn[definitions[i].Name] = true
+			snap.optIn[definitions[i].Name] = true
 		}
 		if definitions[i].OwnerOptIn {
-			x.ownerOptIn[definitions[i].Name] = true
+			snap.ownerOptIn[definitions[i].Name] = true
 		}
 		if definitions[i].Channel != "" {
-			x.channelTools[definitions[i].Name] = definitions[i].Channel
+			snap.channelTools[definitions[i].Name] = definitions[i].Channel
 		}
 		if definitions[i].Server != "" {
-			x.externalServers[definitions[i].Name] = definitions[i].Server
+			snap.externalServers[definitions[i].Name] = definitions[i].Server
 		}
 		if definitions[i].Plugin != "" {
-			x.pluginTools[definitions[i].Name] = definitions[i].Plugin
+			snap.pluginTools[definitions[i].Name] = definitions[i].Plugin
 		}
 	}
-	return nil
+	return snap, nil
+}
+
+func (x *ADKExecutor) currentToolSnapshot() (*toolCatalogSnapshot, error) {
+	s := x.catalog.Load()
+	if x.builtins == nil {
+		if s == nil {
+			return &toolCatalogSnapshot{}, nil
+		}
+		return s, nil
+	}
+	wantVersion := builtinCatalogVersion(x.builtins)
+	if s != nil && s.version == wantVersion {
+		return s, nil
+	}
+	x.catalogMu.Lock()
+	defer x.catalogMu.Unlock()
+	s = x.catalog.Load()
+	wantVersion = builtinCatalogVersion(x.builtins)
+	if s != nil && s.version == wantVersion {
+		return s, nil
+	}
+	next, err := buildToolCatalogSnapshot(x.builtins)
+	if err != nil {
+		return nil, err
+	}
+	x.catalog.Store(next)
+	return next, nil
+}
+
+func (x *ADKExecutor) snapshotOrCurrent(extra *turnContext) *toolCatalogSnapshot {
+	if extra != nil && extra.catalog != nil {
+		return extra.catalog
+	}
+	snap, err := x.currentToolSnapshot()
+	if err == nil && snap != nil {
+		return snap
+	}
+	if s := x.catalog.Load(); s != nil {
+		return s
+	}
+	return &toolCatalogSnapshot{}
 }
 
 func WithOwnerContext(block string) ExecutorOption {
@@ -285,11 +357,17 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 				}
 			}
 		}()
+		catalogSnap, err := x.currentToolSnapshot()
+		if err != nil {
+			yield(turn.Event{}, err)
+			return
+		}
 		extra := turnContext{
 			blocks:            blocks,
 			knowledgeScope:    req.Knowledge,
 			restriction:       req.ToolRestriction,
 			history:           sessionService,
+			catalog:           catalogSnap,
 			compactionEnabled: x.compactor != nil,
 			checkEventsErr:    sessionService.eventsError,
 		}
@@ -297,7 +375,7 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 			extra.knowledgeScope = nil
 			extra.restriction = turn.WebOnlyRestriction()
 			extra.webOnly = webOnlyInstruction(x.now(), req.Timezone)
-			if len(x.webOnlyTools(&definition, req.PrincipalClass, extra.restriction)) == 0 {
+			if len(x.webOnlyTools(catalogSnap, &definition, req.PrincipalClass, extra.restriction)) == 0 {
 				yield(turn.Event{}, codedError(turn.ErrorCodeWebOnlyUnavailable, "the persona offers neither web_search nor web_fetch to a web-only run", nil))
 				return
 			}
@@ -490,6 +568,7 @@ type turnContext struct {
 	knowledgeScope    []string
 	restriction       *turn.ToolRestriction
 	history           historyReader
+	catalog           *toolCatalogSnapshot
 	plan              *operationPlan
 	webOnly           string
 	compactionEnabled bool
@@ -896,42 +975,47 @@ func (x *ADKExecutor) resolveModelWithName(ctx context.Context, definition *aura
 }
 
 func (x *ADKExecutor) toolsFor(definition *auraagent.Definition, class principal.Class, origin turn.Origin, extra *turnContext) []tool.Tool {
-	if extra.webOnly != "" {
-		return x.webOnlyTools(definition, class, extra.restriction)
+	snap := x.snapshotOrCurrent(extra)
+	if extra != nil && extra.webOnly != "" {
+		return x.webOnlyTools(snap, definition, class, extra.restriction)
 	}
 	allowed, ok := definition.ListedTools(class)
 	if !ok {
 		return nil
 	}
 	listed := len(allowed) > 0
-	filtered := make([]tool.Tool, 0, len(x.tools))
-	for _, t := range x.tools {
-		if extra.restriction != nil && !slices.Contains(extra.restriction.Allowed, t.Name()) {
+	filtered := make([]tool.Tool, 0, len(snap.tools))
+	for _, t := range snap.tools {
+		if extra != nil && extra.restriction != nil && !slices.Contains(extra.restriction.Allowed, t.Name()) {
 			continue
 		}
-		if plugin, owned := x.pluginTools[t.Name()]; owned {
+		if plugin, owned := snap.pluginTools[t.Name()]; owned {
 			if exposesPluginTool(definition, class, t.Name(), plugin) {
 				filtered = append(filtered, t)
 			}
 			continue
 		}
-		if server, external := x.externalServers[t.Name()]; external {
+		if server, external := snap.externalServers[t.Name()]; external {
 			if exposesExternalTool(definition, class, t.Name(), server) {
 				filtered = append(filtered, t)
 			}
 			continue
 		}
 		if auratools.IsKnowledgeTool(t.Name()) {
-			if exposesKnowledgeTool(t.Name(), class, allowed, extra.knowledgeScope) {
+			var scope []string
+			if extra != nil {
+				scope = extra.knowledgeScope
+			}
+			if exposesKnowledgeTool(t.Name(), class, allowed, scope) {
 				filtered = append(filtered, t)
 			}
 			continue
 		}
-		channel := x.channelTools[t.Name()]
+		channel := snap.channelTools[t.Name()]
 		if channel != "" && !originOnChannel(origin, channel) {
 			continue
 		}
-		if x.optIn[t.Name()] && (!listed || class == "" || (class == principal.ClassOwner && channel == "" && !x.ownerListed(t.Name(), origin))) {
+		if snap.optIn[t.Name()] && (!listed || class == "" || (class == principal.ClassOwner && channel == "" && !ownerListed(snap, t.Name(), origin))) {
 			continue
 		}
 		if !listed || slices.Contains(allowed, t.Name()) {
@@ -941,8 +1025,8 @@ func (x *ADKExecutor) toolsFor(definition *auraagent.Definition, class principal
 	return append(filtered, x.listedOperationTools(definition, class, origin, extra, allowed)...)
 }
 
-func (x *ADKExecutor) ownerListed(name string, origin turn.Origin) bool {
-	return x.ownerOptIn[name] && origin != turn.OriginChild && origin != turn.OriginWorkflow
+func ownerListed(snap *toolCatalogSnapshot, name string, origin turn.Origin) bool {
+	return snap.ownerOptIn[name] && origin != turn.OriginChild && origin != turn.OriginWorkflow
 }
 
 func exposesKnowledgeTool(name string, class principal.Class, allowed, knowledge []string) bool {

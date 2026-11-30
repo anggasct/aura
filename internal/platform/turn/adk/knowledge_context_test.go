@@ -15,13 +15,14 @@ import (
 )
 
 func TestToolsForOffersKnowledgeSearchOnlyWithAStampedList(t *testing.T) {
-	executor := &ADKExecutor{
+	executor := &ADKExecutor{}
+	executor.catalog.Store(&toolCatalogSnapshot{
 		tools: []tool.Tool{
 			namedToolStub{name: "read_file"},
 			namedToolStub{name: auratools.KBSearchToolName},
 			namedToolStub{name: auratools.KBReadToolName},
 		},
-	}
+	})
 	names := func(tools []tool.Tool) []string {
 		out := make([]string, 0, len(tools))
 		for _, t := range tools {

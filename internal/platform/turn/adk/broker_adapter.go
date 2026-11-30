@@ -36,6 +36,13 @@ func (e *BrokerExecutor) Broker() *toolbroker.Broker {
 	return e.broker
 }
 
+func (e *BrokerExecutor) CatalogVersion() uint64 {
+	if e == nil || e.broker == nil {
+		return 0
+	}
+	return e.broker.CatalogVersion()
+}
+
 func (e *BrokerExecutor) ReliefLimits() (toolbroker.WebOnlyLimits, toolbroker.TaintedLimits) {
 	if e == nil || e.broker == nil {
 		return toolbroker.WebOnlyLimits{}, toolbroker.TaintedLimits{}

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -38,6 +39,11 @@ type Client struct {
 	customTransport  bool
 	mu               sync.Mutex
 	closed           bool
+	draining         atomic.Bool
+	drainMu          sync.Mutex
+	inFlight         sync.WaitGroup
+	activeCalls      map[uint64]context.CancelFunc
+	nextCallID       uint64
 }
 
 func NewClient(cfg *ServerConfig, logger *slog.Logger, opts ...ClientOption) (*Client, error) {
@@ -493,6 +499,17 @@ func (c *Client) CallTool(ctx context.Context, toolName string, arguments json.R
 	if ctx == nil {
 		return nil, Errorf(ErrConfigInvalid, "context must not be nil")
 	}
+	c.drainMu.Lock()
+	if c.draining.Load() {
+		c.drainMu.Unlock()
+		return nil, Errorf(ErrServerUnavailable, "client is reloading or shutting down")
+	}
+	c.inFlight.Add(1)
+	callID := c.nextCallID + 1
+	c.nextCallID = callID
+	c.drainMu.Unlock()
+	defer c.inFlight.Done()
+
 	start := time.Now()
 
 	c.mu.Lock()
@@ -531,6 +548,21 @@ func (c *Client) CallTool(ctx context.Context, toolName string, arguments json.R
 
 	callCtx, cancel := context.WithTimeout(ctx, time.Duration(c.cfg.RequestTimeout))
 	defer cancel()
+	c.drainMu.Lock()
+	if c.draining.Load() {
+		c.drainMu.Unlock()
+		return nil, Errorf(ErrServerUnavailable, "client is reloading or shutting down")
+	}
+	if c.activeCalls == nil {
+		c.activeCalls = make(map[uint64]context.CancelFunc)
+	}
+	c.activeCalls[callID] = cancel
+	c.drainMu.Unlock()
+	defer func() {
+		c.drainMu.Lock()
+		delete(c.activeCalls, callID)
+		c.drainMu.Unlock()
+	}()
 
 	res, err := session.CallTool(callCtx, params)
 	if err != nil {
@@ -573,6 +605,56 @@ func (c *Client) CallTool(ctx context.Context, toolName string, arguments json.R
 		Duration:        time.Since(start),
 	})
 	return res, nil
+}
+
+func (c *Client) DrainAndClose(ctx context.Context, grace time.Duration) error {
+	if ctx == nil {
+		return Errorf(ErrConfigInvalid, "context must not be nil")
+	}
+	c.drainMu.Lock()
+	c.draining.Store(true)
+	c.drainMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		c.inFlight.Wait()
+		close(done)
+	}()
+
+	var drainErr error
+	if grace <= 0 {
+		select {
+		case <-done:
+		default:
+			c.cancelActiveCalls()
+		}
+	} else {
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			c.cancelActiveCalls()
+		case <-ctx.Done():
+			drainErr = ctx.Err()
+			c.cancelActiveCalls()
+		}
+	}
+
+	closeErr := c.Close(context.WithoutCancel(ctx))
+	return errors.Join(drainErr, closeErr)
+}
+
+func (c *Client) cancelActiveCalls() {
+	c.drainMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(c.activeCalls))
+	for _, cancel := range c.activeCalls {
+		cancels = append(cancels, cancel)
+	}
+	c.drainMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 
 func (c *Client) Close(ctx context.Context) error {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -85,21 +86,27 @@ type callState struct {
 }
 
 type host struct {
-	cfg       Config
-	starter   Starter
-	client    *http.Client
-	logger    *slog.Logger
-	allowed   map[string]bool
-	credited  map[string]bool
-	gate      chan struct{}
-	session   Session
-	described []describedTool
-	agreed    []string
-	lastStart time.Time
-	closed    bool
-	alive     atomic.Bool
-	calls     atomic.Uint64
-	starts    atomic.Uint64
+	cfg          Config
+	starter      Starter
+	client       *http.Client
+	logger       *slog.Logger
+	allowed      map[string]bool
+	credited     map[string]bool
+	gate         chan struct{}
+	sessionMu    sync.Mutex
+	session      Session
+	described    []describedTool
+	agreed       []string
+	lastStart    time.Time
+	closed       bool
+	draining     atomic.Bool
+	drainCh      chan struct{}
+	activeMu     sync.Mutex
+	activeCancel context.CancelFunc
+	inFlight     sync.WaitGroup
+	alive        atomic.Bool
+	calls        atomic.Uint64
+	starts       atomic.Uint64
 }
 
 func newHost(cfg *Config, starter Starter, client *http.Client, logger *slog.Logger) *host {
@@ -113,6 +120,7 @@ func newHost(cfg *Config, starter Starter, client *http.Client, logger *slog.Log
 		allowed:  egressSet(cfg.Egress),
 		credited: egressSet(cfg.AuthHosts),
 		gate:     make(chan struct{}, 1),
+		drainCh:  make(chan struct{}),
 	}
 }
 
@@ -132,6 +140,8 @@ func (h *host) acquire(ctx context.Context) error {
 	select {
 	case h.gate <- struct{}{}:
 		return nil
+	case <-h.drainCh:
+		return errors.New("connector draining")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -142,12 +152,17 @@ func (h *host) release() {
 }
 
 func (h *host) ensureSession(ctx, callCtx context.Context) (Session, *callFailure) {
-	if h.closed {
+	h.sessionMu.Lock()
+	if h.closed || h.draining.Load() {
+		h.sessionMu.Unlock()
 		return nil, failf(ErrBackendUnavailable, "the connector is shut down")
 	}
 	if h.session != nil {
-		return h.session, nil
+		session := h.session
+		h.sessionMu.Unlock()
+		return session, nil
 	}
+	h.sessionMu.Unlock()
 	if !h.lastStart.IsZero() && time.Since(h.lastStart) < RestartInterval {
 		return nil, failf(ErrBackendUnavailable, "the connector restarted too recently")
 	}
@@ -165,8 +180,15 @@ func (h *host) ensureSession(ctx, callCtx context.Context) (Session, *callFailur
 	if err != nil || session == nil {
 		return nil, wrapFailure(ErrBackendUnavailable, err, "the connector session could not start")
 	}
+	h.sessionMu.Lock()
+	if h.closed || h.draining.Load() {
+		h.sessionMu.Unlock()
+		_ = session.Close(context.WithoutCancel(ctx))
+		return nil, failf(ErrBackendUnavailable, "the connector is shut down")
+	}
 	h.session = session
 	h.alive.Store(true)
+	h.sessionMu.Unlock()
 	raw, fail := h.exchange(ctx, callCtx, session, &describeMessage{V: Version, Type: typeDescribe, HostCapabilities: slices.Clone(hostCapabilities)})
 	var described *description
 	if fail == nil {
@@ -182,25 +204,78 @@ func (h *host) ensureSession(ctx, callCtx context.Context) (Session, *callFailur
 }
 
 func (h *host) drop(ctx context.Context) {
-	if h.session == nil {
-		return
-	}
+	h.sessionMu.Lock()
 	session := h.session
 	h.session = nil
 	h.alive.Store(false)
+	h.sessionMu.Unlock()
+	if session == nil {
+		return
+	}
 	if err := session.Close(context.WithoutCancel(ctx)); err != nil {
 		h.logger.WarnContext(ctx, "connector session close failed", "component", "plugin_connector", "plugin", h.cfg.ID)
 	}
 }
 
 func (h *host) close(ctx context.Context) error {
-	if err := h.acquire(ctx); err != nil {
-		return err
+	return h.drainAndClose(ctx, 0)
+}
+
+const defaultDrainGrace = 15 * time.Second
+
+func (h *host) drainAndClose(ctx context.Context, grace time.Duration) error {
+	h.activeMu.Lock()
+	if !h.draining.Swap(true) {
+		close(h.drainCh)
 	}
-	defer h.release()
+	h.activeMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		h.inFlight.Wait()
+		close(done)
+	}()
+
+	var waitCh <-chan time.Time
+	var timer *time.Timer
+	if grace > 0 {
+		timer = time.NewTimer(grace)
+		defer timer.Stop()
+		waitCh = timer.C
+	}
+
+	var drainErr error
+	if grace <= 0 {
+		select {
+		case <-done:
+		default:
+			h.cancelActiveCall()
+		}
+	} else {
+		select {
+		case <-done:
+		case <-waitCh:
+			h.cancelActiveCall()
+		case <-ctx.Done():
+			drainErr = ctx.Err()
+			h.cancelActiveCall()
+		}
+	}
+
+	h.sessionMu.Lock()
 	h.closed = true
-	h.drop(ctx)
-	return nil
+	h.sessionMu.Unlock()
+	h.drop(context.WithoutCancel(ctx))
+	return drainErr
+}
+
+func (h *host) cancelActiveCall() {
+	h.activeMu.Lock()
+	cancel := h.activeCancel
+	h.activeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (h *host) exchange(ctx, callCtx context.Context, session Session, message any) ([]byte, *callFailure) {
@@ -248,15 +323,41 @@ func (h *host) describes(tool *Tool) bool {
 }
 
 func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *callFailure) {
+	h.activeMu.Lock()
+	if h.draining.Load() {
+		h.activeMu.Unlock()
+		return nil, failf(ErrBackendUnavailable, "the connector is reloading or shutting down")
+	}
+	h.inFlight.Add(1)
+	h.activeMu.Unlock()
+	defer h.inFlight.Done()
+
 	callCtx, cancel := context.WithTimeout(ctx, h.cfg.RequestTimeout)
 	defer cancel()
+
 	if err := h.acquire(callCtx); err != nil {
+		if h.draining.Load() {
+			return nil, failf(ErrBackendUnavailable, "the connector is reloading or shutting down")
+		}
 		if ctx.Err() != nil {
 			return nil, wrapFailure(ErrBackendUnavailable, ctx.Err(), "the call was cancelled")
 		}
 		return nil, failf(ErrRPCLimit, "the call exceeded its time limit")
 	}
 	defer h.release()
+
+	h.activeMu.Lock()
+	if h.draining.Load() {
+		h.activeMu.Unlock()
+		return nil, failf(ErrBackendUnavailable, "the connector is reloading or shutting down")
+	}
+	h.activeCancel = cancel
+	h.activeMu.Unlock()
+	defer func() {
+		h.activeMu.Lock()
+		h.activeCancel = nil
+		h.activeMu.Unlock()
+	}()
 	session, fail := h.ensureSession(ctx, callCtx)
 	if fail != nil {
 		return nil, fail
