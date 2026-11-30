@@ -3,6 +3,7 @@ cmd/
   cmd/aura-connector-github
   cmd/aura-connector-gmail
   cmd/aura-connector-google-calendar
+  cmd/aura-connector-google-sheets
 
 internal/app/
   internal/app
@@ -117,4 +118,5 @@ plugins/
   plugins/github/connector
   plugins/gmail/connector
   plugins/google-calendar/connector
+  plugins/google-sheets/connector
   plugins/internal/googleapi
