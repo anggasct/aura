@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 const tarHeaderAllowanceBytes = 16 << 20
@@ -79,6 +81,22 @@ func (b *boundedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+type extractedEntry struct {
+	exact    string
+	kind     byte
+	implicit bool
+}
+
+func wrapExtractError(err error, msg string) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if _, ok := fault.CodeOf[ErrorCode](err); ok {
+		return err
+	}
+	return errorf(ErrorCodeExtractInvalid, "%s: %v", msg, err)
+}
+
 func ExtractTarGz(ctx context.Context, archive io.Reader, dst *os.Root, limits ExtractLimits) error {
 	if ctx == nil {
 		return errorf(ErrorCodeExtractInvalid, "context is required")
@@ -98,7 +116,7 @@ func ExtractTarGz(ctx context.Context, archive io.Reader, dst *os.Root, limits E
 	}
 	gz, err := gzip.NewReader(compReader)
 	if err != nil {
-		return errorf(ErrorCodeExtractInvalid, "invalid gzip archive: %v", err)
+		return wrapExtractError(err, "invalid gzip archive")
 	}
 	defer func() { _ = gz.Close() }()
 
@@ -110,7 +128,7 @@ func ExtractTarGz(ctx context.Context, archive io.Reader, dst *os.Root, limits E
 	}
 	tr := tar.NewReader(decompReader)
 
-	seenLower := make(map[string]byte)
+	seenLower := make(map[string]extractedEntry)
 	entries := 0
 	var expanded int64
 
@@ -123,7 +141,7 @@ func ExtractTarGz(ctx context.Context, archive io.Reader, dst *os.Root, limits E
 			break
 		}
 		if err != nil {
-			return errorf(ErrorCodeExtractInvalid, "read tar header: %v", err)
+			return wrapExtractError(err, "read tar header")
 		}
 		if hdr.Typeflag == tar.TypeXHeader || hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeGNULongName || hdr.Typeflag == tar.TypeGNULongLink {
 			continue
@@ -149,16 +167,20 @@ func ExtractTarGz(ctx context.Context, archive io.Reader, dst *os.Root, limits E
 
 		lower := strings.ToLower(rel)
 		if existing, exists := seenLower[lower]; exists {
-			if existing != tar.TypeDir || hdr.Typeflag != tar.TypeDir {
-				return errorf(ErrorCodeExtractInvalid, "duplicate or case-colliding archive entry %q", rel)
+			if existing.kind == tar.TypeDir && hdr.Typeflag == tar.TypeDir && existing.implicit && existing.exact == rel {
+				seenLower[lower] = extractedEntry{exact: rel, kind: tar.TypeDir, implicit: false}
+				continue
 			}
-			return errorf(ErrorCodeExtractInvalid, "duplicate archive entry %q", rel)
+			return errorf(ErrorCodeExtractInvalid, "duplicate or case-colliding archive entry %q", rel)
 		}
-		seenLower[lower] = hdr.Typeflag
+		seenLower[lower] = extractedEntry{exact: rel, kind: hdr.Typeflag, implicit: false}
 
 		if hdr.Typeflag == tar.TypeDir {
-			if err := ensureParentDirs(dst, rel, seenLower); err != nil {
-				return err
+			parent := path.Dir(rel)
+			if parent != "." {
+				if err := ensureParentDirs(dst, parent, seenLower); err != nil {
+					return err
+				}
 			}
 			if err := mkdirIfAbsent(dst, rel); err != nil {
 				return err
@@ -192,7 +214,7 @@ func ExtractTarGz(ctx context.Context, archive io.Reader, dst *os.Root, limits E
 		written, copyErr := io.Copy(file, io.LimitReader(tr, fileLimit+1))
 		if copyErr != nil {
 			_ = file.Close()
-			return errorf(ErrorCodeExtractInvalid, "write extracted file %q: %v", rel, copyErr)
+			return wrapExtractError(copyErr, "write extracted file")
 		}
 		if written > fileLimit || written != hdr.Size {
 			_ = file.Close()
@@ -213,10 +235,10 @@ func ExtractTarGz(ctx context.Context, archive io.Reader, dst *os.Root, limits E
 	}
 
 	if _, err := io.Copy(io.Discard, decompReader); err != nil {
-		return errorf(ErrorCodeExtractInvalid, "drain gzip stream: %v", err)
+		return wrapExtractError(err, "drain gzip stream")
 	}
 	if err := gz.Close(); err != nil {
-		return errorf(ErrorCodeExtractInvalid, "close gzip stream: %v", err)
+		return wrapExtractError(err, "close gzip stream")
 	}
 	return nil
 }
@@ -269,7 +291,7 @@ func sanitizeTarPath(raw string, isDir bool, maxBytes, maxDepth int) (string, er
 	return strings.Join(segments, "/"), nil
 }
 
-func ensureParentDirs(dst *os.Root, dirPath string, seenLower map[string]byte) error {
+func ensureParentDirs(dst *os.Root, dirPath string, seenLower map[string]extractedEntry) error {
 	segments := strings.Split(dirPath, "/")
 	cur := ""
 	for _, seg := range segments {
@@ -279,8 +301,12 @@ func ensureParentDirs(dst *os.Root, dirPath string, seenLower map[string]byte) e
 			cur += "/" + seg
 		}
 		lower := strings.ToLower(cur)
-		if kind, exists := seenLower[lower]; exists && kind != tar.TypeDir {
-			return errorf(ErrorCodeExtractInvalid, "path collision between file and directory %q", cur)
+		if existing, exists := seenLower[lower]; exists {
+			if existing.kind != tar.TypeDir || existing.exact != cur {
+				return errorf(ErrorCodeExtractInvalid, "path or case collision on directory %q", cur)
+			}
+		} else {
+			seenLower[lower] = extractedEntry{exact: cur, kind: tar.TypeDir, implicit: true}
 		}
 		if err := mkdirIfAbsent(dst, cur); err != nil {
 			return err

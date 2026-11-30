@@ -5,12 +5,14 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/egress"
+	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 const (
@@ -45,10 +48,35 @@ type Client struct {
 }
 
 type registryState struct {
-	RegistryID string    `json:"registry_id"`
-	LastSerial uint64    `json:"last_serial"`
-	FetchedAt  time.Time `json:"fetched_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	RegistryID string            `json:"registry_id"`
+	IndexURL   string            `json:"index_url"`
+	LastSerial uint64            `json:"last_serial"`
+	Serials    map[string]uint64 `json:"serials,omitempty"`
+	FetchedAt  time.Time         `json:"fetched_at"`
+	UpdatedAt  time.Time         `json:"updated_at"`
+}
+
+func (s *registryState) lastSerialFor(registryID string) uint64 {
+	if s == nil {
+		return 0
+	}
+	if v, ok := s.Serials[registryID]; ok {
+		return v
+	}
+	if s.RegistryID == registryID {
+		return s.LastSerial
+	}
+	return 0
+}
+
+func classifyFetchError(err error, msg string) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if fault.HasCode(err, egress.ErrorCodeEgressDenied) {
+		return err
+	}
+	return fault.Wrap(ErrorCodeFetchFailed, msg, err)
 }
 
 func NewClient(cfg *Config, dataRoot string, opts *ClientOptions) (*Client, error) {
@@ -99,6 +127,9 @@ func (c *Client) LoadIndex(ctx context.Context) (*Index, error) {
 	if !c.Enabled() {
 		return nil, errorf(ErrorCodeRegistryDisabled, "curated registry is disabled")
 	}
+	if ctx == nil {
+		return nil, errorf(ErrorCodeFetchFailed, "context is required")
+	}
 	now := c.now().UTC()
 
 	c.mu.Lock()
@@ -120,8 +151,9 @@ func (c *Client) LoadIndex(ctx context.Context) (*Index, error) {
 	if err != nil {
 		return nil, err
 	}
-	if hasState && c.cfg.CacheTTL > 0 && !state.FetchedAt.IsZero() && now.Sub(state.FetchedAt) < time.Duration(c.cfg.CacheTTL) {
-		if cached, ok := c.loadCachedIndex(root, now); ok && cached.Serial >= state.LastSerial {
+	elapsed := now.Sub(state.FetchedAt)
+	if hasState && c.cfg.CacheTTL > 0 && !state.FetchedAt.IsZero() && elapsed >= 0 && elapsed < time.Duration(c.cfg.CacheTTL) && state.IndexURL == c.cfg.IndexURL {
+		if cached, ok := c.loadCachedIndex(root, now); ok && cached.Serial >= state.lastSerialFor(cached.RegistryID) {
 			return cached, nil
 		}
 	}
@@ -139,13 +171,26 @@ func (c *Client) LoadIndex(ctx context.Context) (*Index, error) {
 	if err != nil {
 		return nil, err
 	}
-	if hasState && state.RegistryID == idx.RegistryID && idx.Serial < state.LastSerial {
-		return nil, errorf(ErrorCodeIndexRollback, "registry index serial %d is older than last seen serial %d", idx.Serial, state.LastSerial)
+	if hasState {
+		if prev := state.lastSerialFor(idx.RegistryID); idx.Serial < prev {
+			return nil, errorf(ErrorCodeIndexRollback, "registry index serial %d is older than last seen serial %d", idx.Serial, prev)
+		}
 	}
+
+	serials := make(map[string]uint64, len(state.Serials)+2)
+	if hasState {
+		maps.Copy(serials, state.Serials)
+		if state.RegistryID != "" && state.LastSerial > serials[state.RegistryID] {
+			serials[state.RegistryID] = state.LastSerial
+		}
+	}
+	serials[idx.RegistryID] = idx.Serial
 
 	newState := registryState{
 		RegistryID: idx.RegistryID,
+		IndexURL:   c.cfg.IndexURL,
 		LastSerial: idx.Serial,
+		Serials:    serials,
 		FetchedAt:  now,
 		UpdatedAt:  now,
 	}
@@ -168,6 +213,9 @@ func (c *Client) LoadIndex(ctx context.Context) (*Index, error) {
 func (c *Client) FetchAndExtract(ctx context.Context, artifact Artifact, stageRoot *os.Root, limits ExtractLimits) error {
 	if !c.Enabled() {
 		return errorf(ErrorCodeRegistryDisabled, "curated registry is disabled")
+	}
+	if ctx == nil {
+		return errorf(ErrorCodeFetchFailed, "context is required")
 	}
 	if stageRoot == nil {
 		return errorf(ErrorCodeExtractInvalid, "staging root is required")
@@ -213,7 +261,7 @@ func (c *Client) FetchAndExtract(ctx context.Context, artifact Artifact, stageRo
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return errorf(ErrorCodeFetchFailed, "download artifact: %v", err)
+		return classifyFetchError(err, "download artifact")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -224,7 +272,7 @@ func (c *Client) FetchAndExtract(ctx context.Context, artifact Artifact, stageRo
 	hasher := sha256.New()
 	written, err := io.Copy(tmpFile, io.TeeReader(io.LimitReader(resp.Body, limit+1), hasher))
 	if err != nil {
-		return errorf(ErrorCodeFetchFailed, "stream artifact: %v", err)
+		return classifyFetchError(err, "stream artifact")
 	}
 	if written > limit {
 		return errorf(ErrorCodeArchiveTooLarge, "artifact exceeds declared or configured size limit")
@@ -233,7 +281,7 @@ func (c *Client) FetchAndExtract(ctx context.Context, artifact Artifact, stageRo
 		return errorf(ErrorCodeDigestMismatch, "artifact byte count %d does not match declared %d", written, artifact.SizeBytes)
 	}
 	gotHex := hex.EncodeToString(hasher.Sum(nil))
-	if gotHex != artifact.SHA256 {
+	if subtle.ConstantTimeCompare([]byte(gotHex), []byte(artifact.SHA256)) != 1 {
 		return errorf(ErrorCodeDigestMismatch, "artifact sha256 mismatch")
 	}
 
@@ -281,7 +329,7 @@ func (c *Client) fetchBytes(ctx context.Context, rawURL string, maxBytes int64, 
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, errorf(ErrorCodeFetchFailed, "fetch registry resource: %v", err)
+		return nil, classifyFetchError(err, "fetch registry resource")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -289,7 +337,7 @@ func (c *Client) fetchBytes(ctx context.Context, rawURL string, maxBytes int64, 
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, errorf(ErrorCodeFetchFailed, "read registry resource: %v", err)
+		return nil, classifyFetchError(err, "read registry resource")
 	}
 	if int64(len(data)) > maxBytes {
 		return nil, errorf(tooLargeCode, "registry resource exceeds %d bytes", maxBytes)

@@ -261,7 +261,7 @@ func TestRefParamRoutesRegistryRefsAndLocalPaths(t *testing.T) {
 		},
 	})
 
-	for _, refVal := range []string{"gmail", "gmail@1.2.0", "gmail@bad..ver", "google-calendar@0.1.0-rc.1"} {
+	for _, refVal := range []string{"gmail", "gmail@1.2.0", "gmail@bad..ver", "google-calendar@0.1.0-rc.1", "2fa-helper", strings.Repeat("a", 64) + "@1.0.0"} {
 		gotRef, gotHasFile = "", false
 		if _, err := rig.Registry.Invoke(t.Context(), "pkg.install", cliPathCall(operation.SurfaceCLI, `{"path":"`+refVal+`"}`)); err != nil {
 			t.Fatalf("Invoke(%q): %v", refVal, err)

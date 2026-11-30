@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-var registryRefPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,47}(?:@[^/\\]*)?$`)
+var registryRefPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,63}(?:@[^/\\]*)?$`)
 
 func (c *Call) Decode(into any) error {
 	if c == nil {

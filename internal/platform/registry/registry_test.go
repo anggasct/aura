@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
 )
 
@@ -319,6 +320,17 @@ func TestExtractTarGzHardening(t *testing.T) {
 			limits: SkillExtractLimits(),
 		},
 		{
+			name: "implicit dir case collision",
+			entries: []struct {
+				hdr  tar.Header
+				body []byte
+			}{
+				{hdr: tar.Header{Name: "bin/a", Typeflag: tar.TypeReg, Mode: 0o600}, body: []byte("a")},
+				{hdr: tar.Header{Name: "BIN/b", Typeflag: tar.TypeReg, Mode: 0o600}, body: []byte("b")},
+			},
+			limits: SkillExtractLimits(),
+		},
+		{
 			name: "bidi rune in path",
 			entries: []struct {
 				hdr  tar.Header
@@ -349,6 +361,16 @@ func TestExtractTarGzHardening(t *testing.T) {
 			}
 		})
 	}
+
+	compLimited := ExtractLimits{MaxCompressedBytes: 16, MaxExpandedBytes: 1 << 20, MaxFileBytes: 1 << 20, MaxEntries: 10, MaxDepth: 4, MaxPathBytes: 256}
+	compRoot, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = compRoot.Close() }()
+	if err := ExtractTarGz(t.Context(), bytes.NewReader(goodArchive), compRoot, compLimited); !fault.HasCode(err, ErrorCodeArchiveTooLarge) {
+		t.Fatalf("compressed limit exceeded = %v, want %s", err, ErrorCodeArchiveTooLarge)
+	}
 }
 
 func TestClientLoadIndexRollbackCacheAndFetchAndExtract(t *testing.T) {
@@ -362,10 +384,10 @@ func TestClientLoadIndexRollbackCacheAndFetchAndExtract(t *testing.T) {
 	archSum := sha256.Sum256(archiveBytes)
 	archSHA := hex.EncodeToString(archSum[:])
 
-	makeSigned := func(serial uint64) ([]byte, []byte) {
+	makeSignedFor := func(registryID string, serial uint64) ([]byte, []byte) {
 		raw, err := json.Marshal(Index{
 			SchemaVersion: IndexSchemaVersion,
-			RegistryID:    "aura-official",
+			RegistryID:    registryID,
 			Serial:        serial,
 			GeneratedAt:   now.Add(-time.Hour),
 			ExpiresAt:     now.Add(24 * time.Hour),
@@ -393,6 +415,9 @@ func TestClientLoadIndexRollbackCacheAndFetchAndExtract(t *testing.T) {
 		}
 		return raw, sig
 	}
+	makeSigned := func(serial uint64) ([]byte, []byte) {
+		return makeSignedFor("aura-official", serial)
+	}
 
 	var mu sync.Mutex
 	curIndex, curSig := makeSigned(5)
@@ -402,10 +427,10 @@ func TestClientLoadIndexRollbackCacheAndFetchAndExtract(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			switch req.URL.Path {
-			case "/index.json":
+			case "/index.json", "/alt/index.json":
 				fetches++
 				return &http.Response{StatusCode: http.StatusOK, Body: ioNopCloser(curIndex), Request: req}, nil
-			case "/index.json.sig":
+			case "/index.json.sig", "/alt/index.json.sig":
 				return &http.Response{StatusCode: http.StatusOK, Body: ioNopCloser(curSig), Request: req}, nil
 			case "/org/repo/demo.tar.gz":
 				return &http.Response{StatusCode: http.StatusOK, Body: ioNopCloser(archiveBytes), Request: req}, nil
@@ -479,6 +504,64 @@ func TestClientLoadIndexRollbackCacheAndFetchAndExtract(t *testing.T) {
 	defer func() { _ = badStage.Close() }()
 	if err := client.FetchAndExtract(t.Context(), badArt, badStage, SkillExtractLimits()); !fault.HasCode(err, ErrorCodeDigestMismatch) {
 		t.Fatalf("digest mismatch = %v, want %s", err, ErrorCodeDigestMismatch)
+	}
+	tmpEntries, err := os.ReadDir(filepath.Join(dataRoot, registryDirName, tmpDirName))
+	if err != nil || len(tmpEntries) != 0 {
+		t.Fatalf("leftover temp files after digest mismatch: %v (err=%v)", tmpEntries, err)
+	}
+
+	curTime = now.Add(-5 * time.Minute)
+	mu.Lock()
+	curIndex, curSig = makeSigned(5)
+	mu.Unlock()
+	if _, err := client.LoadIndex(t.Context()); err != nil {
+		t.Fatalf("backward clock skew refetch failed: %v", err)
+	}
+	if fetches < 3 {
+		t.Fatalf("backward clock skew should bypass cache, fetches=%d", fetches)
+	}
+
+	altCfg := *cfg
+	altCfg.IndexURL = "https://raw.githubusercontent.com/alt/index.json"
+	altClient, err := NewClient(&altCfg, dataRoot, &ClientOptions{
+		HTTPClient: mockHTTP,
+		Now:        func() time.Time { return curTime },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	curIndex, curSig = makeSignedFor("other-registry", 1)
+	mu.Unlock()
+	prevFetches := fetches
+	if _, err := altClient.LoadIndex(t.Context()); err != nil {
+		t.Fatalf("alt IndexURL load failed: %v", err)
+	}
+	if fetches != prevFetches+1 {
+		t.Fatalf("IndexURL change should bypass cache")
+	}
+
+	curTime = curTime.Add(20 * time.Minute)
+	mu.Lock()
+	curIndex, curSig = makeSignedFor("aura-official", 4)
+	mu.Unlock()
+	if _, err := client.LoadIndex(t.Context()); !fault.HasCode(err, ErrorCodeIndexRollback) {
+		t.Fatalf("per-registry rollback after other-registry = %v, want %s", err, ErrorCodeIndexRollback)
+	}
+
+	deniedClient, err := NewClient(cfg, dataRoot, &ClientOptions{
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				return nil, egress.Errorf(egress.ErrorCodeEgressDenied, "blocked by egress")
+			}),
+		},
+		Now: func() time.Time { return curTime.Add(time.Hour) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deniedClient.LoadIndex(t.Context()); !fault.HasCode(err, egress.ErrorCodeEgressDenied) {
+		t.Fatalf("egress denied propagation = %v, want %s", err, egress.ErrorCodeEgressDenied)
 	}
 
 	disabledClient, err := NewClient(&Config{Enabled: false}, dataRoot, nil)
