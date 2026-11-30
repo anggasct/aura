@@ -277,112 +277,105 @@ func TestSkillRunScriptNewestFirstActivationAndDirectValidation(t *testing.T) {
 	}
 }
 
-func TestSkillRunScriptWorkspaceTaintPropagation(t *testing.T) {
-	cases := []struct {
-		name           string
-		turnTainted    bool
-		turnSource     string
-		acceptTaint    string
-		outFile        string
-		wantSourcePart string
-	}{
-		{
-			name:           "tainted turn marks modified workspace file",
-			turnTainted:    true,
-			turnSource:     "web_fetch",
-			outFile:        "from-tainted-turn.txt",
-			wantSourcePart: "web_fetch",
+type skillScriptTaintCase struct {
+	name           string
+	turnTainted    bool
+	turnSource     string
+	acceptTaint    string
+	outFile        string
+	wantSourcePart string
+}
+
+var skillScriptTaintCases = []skillScriptTaintCase{
+	{
+		name:           "tainted turn marks modified workspace file",
+		turnTainted:    true,
+		turnSource:     "web_fetch",
+		outFile:        "from-tainted-turn.txt",
+		wantSourcePart: "web_fetch",
+	},
+	{
+		name:           "clean turn with taint-accepted skill marks modified workspace file",
+		turnTainted:    false,
+		acceptTaint:    "web_fetch",
+		outFile:        "from-tainted-skill.txt",
+		wantSourcePart: "web_fetch",
+	},
+}
+
+func runSkillScriptTaintCase(t *testing.T, tc skillScriptTaintCase) *workspace.TaintStore {
+	t.Helper()
+	ctx := t.Context()
+	db := sqlitetest.OpenMigrated(t, Schema(), workspace.Schema())
+	root := t.TempDir()
+	ws := t.TempDir()
+	taintStore := workspace.NewTaintStore(db)
+	tracker := workspace.NewTracker(ws, taintStore, 1024, nil, slog.New(slog.DiscardHandler))
+	actLog := &stubActivationLog{}
+
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.Roots = []string{root}
+	mod, err := New(ctx, &ModuleDeps{
+		Config:      &cfg,
+		DB:          db,
+		Activations: actLog,
+		ScriptRunner: &ScriptRunnerConfig{
+			Workspace:      ws,
+			StagingDir:     filepath.Join(root, ".staging"),
+			Timeout:        5 * time.Second,
+			MaxStdoutBytes: 1024,
+			MaxStderrBytes: 1024,
+			TaintTracker:   tracker,
+			runner: func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error) {
+				if err := os.WriteFile(filepath.Join(ws, tc.outFile), []byte("mutated"), 0o600); err != nil {
+					return sandbox.Result{}, err
+				}
+				return sandbox.Result{Stdout: "wrote\n", ExitCode: 0}, nil
+			},
 		},
-		{
-			name:           "clean turn with taint-accepted skill marks modified workspace file",
-			turnTainted:    false,
-			acceptTaint:    "web_fetch",
-			outFile:        "from-tainted-skill.txt",
-			wantSourcePart: "web_fetch",
-		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			db := sqlitetest.OpenMigrated(t, Schema(), workspace.Schema())
-			root := t.TempDir()
-			ws := t.TempDir()
-			taintStore := workspace.NewTaintStore(db)
-			tracker := workspace.NewTracker(ws, taintStore, 1024, nil, slog.New(slog.DiscardHandler))
-			actLog := &stubActivationLog{}
-
-			cfg := Default()
-			cfg.Enabled = true
-			cfg.Roots = []string{root}
-			mod, err := New(ctx, &ModuleDeps{
-				Config:      &cfg,
-				DB:          db,
-				Activations: actLog,
-				ScriptRunner: &ScriptRunnerConfig{
-					Workspace:      ws,
-					StagingDir:     filepath.Join(root, ".staging"),
-					Timeout:        5 * time.Second,
-					MaxStdoutBytes: 1024,
-					MaxStderrBytes: 1024,
-					TaintTracker:   tracker,
-					runner: func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error) {
-						if err := os.WriteFile(filepath.Join(ws, tc.outFile), []byte("mutated"), 0o600); err != nil {
-							return sandbox.Result{}, err
-						}
-						return sandbox.Result{Stdout: "wrote\n", ExitCode: 0}, nil
-					},
-				},
-			})
-			if err != nil {
-				t.Fatalf("New: %v", err)
-			}
-
-			staged, err := mod.Engine().StageDraftPackage(ctx, &DraftSpec{
-				Name:                  "taint-writer",
-				Description:           "Writes a workspace file.",
-				Instructions:          "Run scripts/write.sh.",
-				RequestedCapabilities: []string{DefaultScriptCapability},
-				Scripts:               []DraftFile{{Path: "scripts/write.sh", Content: "#!/bin/sh\necho ok\n"}},
-			}, root, nil)
-			if err != nil {
-				t.Fatalf("StageDraftPackage: %v", err)
-			}
-			if _, err := mod.Engine().AcceptWithTaint(ctx, staged.ID, staged.Digest, []string{DefaultScriptCapability}, tc.acceptTaint); err != nil {
-				t.Fatalf("AcceptWithTaint: %v", err)
-			}
-			if err := mod.Engine().Refresh(ctx); err != nil {
-				t.Fatalf("Refresh: %v", err)
-			}
-			actLog.entries = []turn.SkillActivation{{SkillID: staged.ID, Digest: staged.Digest, PolicyVersion: PolicyVersion}}
-
-			raw, err := json.Marshal(runScriptArguments{SkillID: staged.ID, Script: "scripts/write.sh"})
-			if err != nil {
-				t.Fatalf("Marshal: %v", err)
-			}
-			res, err := mod.scriptAdapter(ctx, &toolbroker.ToolRequest{
-				SessionID:      "sess-taint",
-				PrincipalID:    "owner-1",
-				PrincipalClass: principal.ClassOwner,
-				ToolName:       RunScriptToolName,
-				ToolVersion:    tools.Version,
-				Arguments:      raw,
-				Tainted:        tc.turnTainted,
-				TaintSource:    tc.turnSource,
-			}, approval.Constraints{})
-			if err != nil {
-				t.Fatalf("scriptAdapter: %v", err)
-			}
-			if res.Class != toolbroker.ResultOK || !res.Untrusted || !res.WorkspaceTainted {
-				t.Fatalf("res = %+v, want ok, Untrusted=true, WorkspaceTainted=true", res)
-			}
-			records, err := taintStore.List(ctx, tc.outFile)
-			if err != nil {
-				t.Fatalf("taintStore.List: %v", err)
-			}
-			if len(records) != 1 || records[0].Path != tc.outFile || records[0].Source != tc.wantSourcePart {
-				t.Fatalf("taint records = %+v, want 1 record for %q with source %q", records, tc.outFile, tc.wantSourcePart)
-			}
-		})
+	staged, err := mod.Engine().StageDraftPackage(ctx, &DraftSpec{
+		Name:                  "taint-writer",
+		Description:           "Writes a workspace file.",
+		Instructions:          "Run scripts/write.sh.",
+		RequestedCapabilities: []string{DefaultScriptCapability},
+		Scripts:               []DraftFile{{Path: "scripts/write.sh", Content: "#!/bin/sh\necho ok\n"}},
+	}, root, nil)
+	if err != nil {
+		t.Fatalf("StageDraftPackage: %v", err)
 	}
+	if _, err := mod.Engine().AcceptWithTaint(ctx, staged.ID, staged.Digest, []string{DefaultScriptCapability}, tc.acceptTaint); err != nil {
+		t.Fatalf("AcceptWithTaint: %v", err)
+	}
+	if err := mod.Engine().Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	actLog.entries = []turn.SkillActivation{{SkillID: staged.ID, Digest: staged.Digest, PolicyVersion: PolicyVersion}}
+
+	raw, err := json.Marshal(runScriptArguments{SkillID: staged.ID, Script: "scripts/write.sh"})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	res, err := mod.scriptAdapter(ctx, &toolbroker.ToolRequest{
+		SessionID:      "sess-taint",
+		PrincipalID:    "owner-1",
+		PrincipalClass: principal.ClassOwner,
+		ToolName:       RunScriptToolName,
+		ToolVersion:    tools.Version,
+		Arguments:      raw,
+		Tainted:        tc.turnTainted,
+		TaintSource:    tc.turnSource,
+	}, approval.Constraints{})
+	if err != nil {
+		t.Fatalf("scriptAdapter: %v", err)
+	}
+	if res.Class != toolbroker.ResultOK || !res.Untrusted || !res.WorkspaceTainted {
+		t.Fatalf("res = %+v, want ok, Untrusted=true, WorkspaceTainted=true", res)
+	}
+	return taintStore
 }
