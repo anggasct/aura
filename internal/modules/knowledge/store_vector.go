@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/anggasct/aura/internal/platform/embedding"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -19,7 +20,9 @@ const (
 const kbCollectionVersionsSQL = `SELECT id, generation, coalesce(embedding_fingerprint, '')
 	FROM kb_collection WHERE id IN (SELECT value FROM json_each(?))`
 
-const kbChunksByRowIDSQL = `SELECT k.rowid, k.id, k.source_id, s.collection, s.label, coalesce(k.heading, ''), k.ordinal, k.content, k.content_sha256,
+const kbChunksByRowIDSQL = `SELECT k.rowid, k.id, k.source_id, s.collection, s.label, coalesce(k.heading, ''), k.ordinal,
+	(SELECT count(*) FROM kb_chunk tc WHERE tc.source_id = k.source_id),
+	k.content, k.content_sha256,
 	(c.trust = 'trusted' AND s.vouched_sha256 IS NOT NULL AND s.vouched_sha256 <> '' AND s.vouched_sha256 = s.content_sha256)
 	FROM kb_chunk k
 	JOIN kb_source s ON s.id = k.source_id
@@ -39,8 +42,9 @@ type SQLiteVectorSource struct {
 }
 
 var (
-	_ VectorReader = (*SQLiteVectorSource)(nil)
-	_ VectorLoader = (*SQLiteVectorSource)(nil)
+	_ VectorReader         = (*SQLiteVectorSource)(nil)
+	_ FilteredVectorReader = (*SQLiteVectorSource)(nil)
+	_ VectorLoader         = (*SQLiteVectorSource)(nil)
 )
 
 func NewSQLiteVectorSource(db *sql.DB) (*SQLiteVectorSource, error) {
@@ -143,7 +147,7 @@ func (s *SQLiteVectorSource) Chunks(ctx context.Context, rowIDs []int64) ([]Vect
 		var vouched int
 		if err := rows.Scan(
 			&chunk.RowID, &chunk.Hit.ChunkID, &chunk.Hit.SourceID, &chunk.Hit.Collection,
-			&chunk.Hit.Label, &chunk.Hit.Heading, &chunk.Hit.Ordinal, &chunk.Hit.Content, &chunk.SHA256, &vouched,
+			&chunk.Hit.Label, &chunk.Hit.Heading, &chunk.Hit.Ordinal, &chunk.Hit.TotalChunks, &chunk.Hit.Content, &chunk.SHA256, &vouched,
 		); err != nil {
 			return nil, sqlite.Classify(fmt.Errorf("scan knowledge chunk: %w", err))
 		}
@@ -154,4 +158,45 @@ func (s *SQLiteVectorSource) Chunks(ctx context.Context, rowIDs []int64) ([]Vect
 		return nil, sqlite.Classify(fmt.Errorf("read knowledge chunks: %w", err))
 	}
 	return chunks, nil
+}
+
+func (s *SQLiteVectorSource) MatchingRowIDs(ctx context.Context, collections []string, labelPrefix string) (map[int64]struct{}, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if err := validateSearchCollections(collections); err != nil {
+		return nil, err
+	}
+	if labelPrefix == "" {
+		return nil, Errorf(ErrorCodeInvalidArgument, "label prefix must not be empty")
+	}
+	likePattern := escapeLikePrefix(strings.ToLower(labelPrefix)) + "%"
+	args := make([]any, 0, len(collections)+1)
+	args = append(args, stringArgs(collections)...)
+	args = append(args, likePattern)
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT k.rowid, s.label
+		 FROM kb_chunk k
+		 JOIN kb_source s ON s.id = k.source_id
+		 WHERE s.collection IN (`+placeholders(len(collections))+`)
+		   AND LOWER(s.label) LIKE ? ESCAPE '\'`, args...)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list filtered knowledge rows: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	matched := make(map[int64]struct{})
+	for rows.Next() {
+		var rowID int64
+		var label string
+		if err := rows.Scan(&rowID, &label); err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan filtered knowledge row: %w", err))
+		}
+		if hasLabelPrefix(label, labelPrefix) {
+			matched[rowID] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list filtered knowledge rows: %w", err))
+	}
+	return matched, nil
 }

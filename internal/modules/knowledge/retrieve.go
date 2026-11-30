@@ -31,15 +31,16 @@ const (
 )
 
 type Hit struct {
-	ChunkID    string
-	SourceID   string
-	Collection string
-	Label      string
-	Heading    string
-	Ordinal    int
-	Content    string
-	Score      float64
-	Trusted    bool
+	ChunkID     string
+	SourceID    string
+	Collection  string
+	Label       string
+	Heading     string
+	Ordinal     int
+	TotalChunks int
+	Content     string
+	Score       float64
+	Trusted     bool
 }
 
 type Index interface {
@@ -47,6 +48,11 @@ type Index interface {
 	TermFrequency(ctx context.Context, collections []string, term string, limit int) (int, error)
 	Search(ctx context.Context, collections []string, terms []string, depth int) ([]Hit, error)
 	ReadNeighbors(ctx context.Context, collections []string, chunkID string, before, after int) ([]Hit, error)
+}
+
+type FilteredIndex interface {
+	SearchFiltered(ctx context.Context, collections []string, labelPrefix string, terms []string, depth int) ([]Hit, error)
+	ReadSourceRange(ctx context.Context, collection, label string, startOrdinal, limit int) ([]Hit, error)
 }
 
 type VectorConfig struct {
@@ -117,10 +123,11 @@ func NewRetriever(index Index, secrets SecretSource, opts ...RetrieverOption) (*
 }
 
 type SearchRequest struct {
-	Scope []string
-	Query string
-	Depth int
-	Class principal.Class
+	Scope       []string
+	Query       string
+	LabelPrefix string
+	Depth       int
+	Class       principal.Class
 }
 
 type Retrieval struct {
@@ -143,7 +150,7 @@ func (r *Retriever) Search(ctx context.Context, request *SearchRequest) (Retriev
 	var lexical []Hit
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		found, err := r.lexicalHits(groupCtx, collections, QueryTerms(request.Query))
+		found, err := r.lexicalHits(groupCtx, collections, request.LabelPrefix, QueryTerms(request.Query))
 		lexical = found
 		return err
 	})
@@ -155,7 +162,7 @@ func (r *Retriever) Search(ctx context.Context, request *SearchRequest) (Retriev
 	if mode == ModeHybrid {
 		hits = Fuse(lexical, semantic)
 	}
-	screened, err := r.screen(ctx, hits, collections, vault)
+	screened, err := r.screen(ctx, hits, collections, request.LabelPrefix, vault)
 	if err != nil {
 		return Retrieval{}, err
 	}
@@ -194,7 +201,7 @@ func (r *Retriever) ReadNeighbors(ctx context.Context, request *ReadRequest) ([]
 	if err != nil {
 		return nil, err
 	}
-	screened, err := r.screen(ctx, hits, collections, &vaultSnapshot{source: r.secrets})
+	screened, err := r.screen(ctx, hits, collections, "", &vaultSnapshot{source: r.secrets})
 	if err != nil {
 		return nil, err
 	}
@@ -206,13 +213,70 @@ func (r *Retriever) ReadNeighbors(ctx context.Context, request *ReadRequest) ([]
 	return screened, nil
 }
 
-func (r *Retriever) lexicalHits(ctx context.Context, collections, terms []string) ([]Hit, error) {
+type ReadRangeRequest struct {
+	Scope        []string
+	Collection   string
+	Label        string
+	StartOrdinal int
+	Limit        int
+	Class        principal.Class
+}
+
+func (r *Retriever) ReadSourceRange(ctx context.Context, request *ReadRangeRequest) ([]Hit, error) {
+	if request == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "read range request must not be nil")
+	}
+	collections, err := validScope(request.Scope)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireCollection(request.Collection); err != nil {
+		return nil, err
+	}
+	if request.Label == "" || len(request.Label) > MaxReadLabelBytes {
+		return nil, Errorf(ErrorCodeInvalidArgument, "label must be between 1 and %d bytes", MaxReadLabelBytes)
+	}
+	if request.StartOrdinal < 0 || request.StartOrdinal > MaxReadStartOrdinal {
+		return nil, Errorf(ErrorCodeInvalidArgument, "start_ordinal must be between 0 and %d", MaxReadStartOrdinal)
+	}
+	if request.Limit <= 0 || request.Limit > MaxReadRangeLimit {
+		return nil, Errorf(ErrorCodeInvalidArgument, "limit must be between 1 and %d", MaxReadRangeLimit)
+	}
+	if !slices.Contains(collections, request.Collection) {
+		return nil, nil
+	}
+	fi, ok := r.index.(FilteredIndex)
+	if !ok {
+		return nil, Errorf(ErrorCodeUnavailable, "knowledge range read is not available")
+	}
+	hits, err := fi.ReadSourceRange(ctx, request.Collection, request.Label, request.StartOrdinal, request.Limit)
+	if err != nil {
+		return nil, err
+	}
+	screened, err := r.screen(ctx, hits, []string{request.Collection}, "", &vaultSnapshot{source: r.secrets})
+	if err != nil {
+		return nil, err
+	}
+	if request.Class != principal.ClassOwner {
+		for i := range screened {
+			screened[i].Trusted = false
+		}
+	}
+	return screened, nil
+}
+
+func (r *Retriever) lexicalHits(ctx context.Context, collections []string, labelPrefix string, terms []string) ([]Hit, error) {
 	if len(terms) == 0 {
 		return nil, nil
 	}
 	chosen, err := r.chooseTerms(ctx, collections, terms)
 	if err != nil || len(chosen) == 0 {
 		return nil, err
+	}
+	if labelPrefix != "" {
+		if fi, ok := r.index.(FilteredIndex); ok {
+			return fi.SearchFiltered(ctx, collections, labelPrefix, chosen, SearchDepth)
+		}
 	}
 	return r.index.Search(ctx, collections, chosen, SearchDepth)
 }
@@ -313,7 +377,7 @@ func (r *Retriever) chooseTerms(ctx context.Context, collections, terms []string
 	return chosen, nil
 }
 
-func (r *Retriever) screen(ctx context.Context, hits []Hit, collections []string, snapshot *vaultSnapshot) ([]Hit, error) {
+func (r *Retriever) screen(ctx context.Context, hits []Hit, collections []string, labelPrefix string, snapshot *vaultSnapshot) ([]Hit, error) {
 	if len(hits) == 0 {
 		return nil, nil
 	}
@@ -325,6 +389,9 @@ func (r *Retriever) screen(ctx context.Context, hits []Hit, collections []string
 	for i := range hits {
 		hit := &hits[i]
 		if !slices.Contains(collections, hit.Collection) {
+			continue
+		}
+		if labelPrefix != "" && !hasLabelPrefix(hit.Label, labelPrefix) {
 			continue
 		}
 		if vault != nil && vault.Contains(hit.Label+"\n"+hit.Heading+"\n"+hit.Content) {

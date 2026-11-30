@@ -23,6 +23,7 @@ const (
 	ErrorCodeSourceNotFound    ErrorCode = "kb_source_not_found"
 	ErrorCodeIndexDamaged      ErrorCode = "kb_index_damaged"
 	ErrorCodeNothingRefreshed  ErrorCode = "kb_nothing_refreshed"
+	ErrorCodeUnavailable       ErrorCode = "kb_unavailable"
 
 	ErrorCodeEmbeddingUnavailable ErrorCode = "kb_embedding_unavailable"
 	ErrorCodeEmbeddingFailed      ErrorCode = "kb_embedding_failed"
