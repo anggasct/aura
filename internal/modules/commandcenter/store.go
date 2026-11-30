@@ -275,15 +275,51 @@ func (s *SQLiteStore) UpdateWakeupDepthTx(ctx context.Context, runID string, dep
 	return nil
 }
 
+func (s *SQLiteStore) BeginVerificationTx(ctx context.Context, runID string, now time.Time) (bool, error) {
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE command_run
+		 SET state = ?, updated_at = ?
+		 WHERE id = ? AND state IN (?, ?)`,
+		string(cc.RunStateVerifying), sqlite.FormatTime(now.UTC()), runID,
+		string(cc.RunStateRunning), string(cc.RunStateAwaitingClarification),
+	)
+	if err != nil {
+		return false, sqlite.Classify(fmt.Errorf("begin command run verification: %w", err))
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, sqlite.Classify(fmt.Errorf("begin command run verification rows: %w", err))
+	}
+	return n > 0, nil
+}
+
+func (s *SQLiteStore) AbortVerificationTx(ctx context.Context, runID string, now time.Time) error {
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE command_run
+		 SET state = ?, updated_at = ?
+		 WHERE id = ? AND state = ?`,
+		string(cc.RunStateRunning), sqlite.FormatTime(now.UTC()), runID, string(cc.RunStateVerifying),
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("abort command run verification: %w", err))
+	}
+	return nil
+}
+
 func (s *SQLiteStore) UpdateVerificationTx(ctx context.Context, runID string, state cc.VerdictStatus, round int, verdictJSON string, runState cc.RunState, tainted bool, now time.Time) error {
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
 		`UPDATE command_run
-		 SET verification_state = ?, verification_round = ?, verification_json = ?, state = ?,
+		 SET verification_state = ?, verification_round = ?, verification_json = ?,
+		     state = CASE WHEN state = ? THEN ? ELSE state END,
 		     tainted = CASE WHEN ? = 1 THEN 1 ELSE tainted END,
 		     taint_source = CASE WHEN ? = 1 AND taint_source = '' THEN 'command_center' ELSE taint_source END,
 		     updated_at = ?
-		 WHERE id = ?`,
-		string(state), round, verdictJSON, string(runState), boolToInt(tainted), boolToInt(tainted), sqlite.FormatTime(now.UTC()), runID,
+		 WHERE id = ? AND state NOT IN (?, ?, ?, ?)`,
+		string(state), round, verdictJSON,
+		string(cc.RunStateVerifying), string(runState),
+		boolToInt(tainted), boolToInt(tainted),
+		sqlite.FormatTime(now.UTC()), runID,
+		string(cc.RunStateSucceeded), string(cc.RunStateFailed), string(cc.RunStateCancelled), string(cc.RunStateInterrupted),
 	)
 	if err != nil {
 		return sqlite.Classify(fmt.Errorf("update command run verification: %w", err))

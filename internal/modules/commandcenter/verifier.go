@@ -3,7 +3,9 @@ package commandcenter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +29,7 @@ const (
 type VerifyProposalInput struct {
 	RunID              string
 	SessionID          string
+	ParentInvocation   string
 	OwnerID            string
 	IdempotencyKey     string
 	ProposalSummary    string
@@ -58,6 +61,9 @@ func NewVerifierService(mgr *Manager, inspector ToolInspector) *VerifierService 
 }
 
 func FilterReadOnlyDefinitions(defs []tools.Definition, allowedNames []string) []string {
+	if len(allowedNames) == 0 {
+		return nil
+	}
 	allowed := make(map[string]bool, len(allowedNames))
 	for _, n := range allowedNames {
 		allowed[n] = true
@@ -65,7 +71,7 @@ func FilterReadOnlyDefinitions(defs []tools.Definition, allowedNames []string) [
 	out := make([]string, 0, len(defs))
 	for i := range defs {
 		d := &defs[i]
-		if len(allowedNames) > 0 && !allowed[d.Name] {
+		if !allowed[d.Name] {
 			continue
 		}
 		if d.Effectful || d.StateChanging || d.IsExternalSink() ||
@@ -131,7 +137,27 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 	prompt := buildVerifierPrompt(in.ProposalSummary, in.ArtifactRefs, in.AcceptanceCriteria, nextRound)
 
 	if err := sqlite.RunInTx(ctx, v.mgr.store.db, func(txCtx context.Context) error {
-		return v.mgr.store.UpdateRunState(txCtx, run.ID, cc.RunStateVerifying, "", time.Time{}, v.mgr.now().UTC())
+		latest, ok, gErr := v.mgr.store.GetRun(txCtx, run.ID)
+		if gErr != nil {
+			return gErr
+		}
+		if !ok {
+			return Errorf(ErrorCodeRunNotFound, "command run %q not found", run.ID)
+		}
+		if latest.State.IsTerminal() {
+			return Errorf(ErrorCodeRunTerminal, "command run %q is terminal (%s)", run.ID, latest.State)
+		}
+		if latest.State == cc.RunStateVerifying {
+			return Errorf(ErrorCodeWorkerConflict, "command run %q is already verifying", run.ID)
+		}
+		updated, bErr := v.mgr.store.BeginVerificationTx(txCtx, run.ID, v.mgr.now().UTC())
+		if bErr != nil {
+			return bErr
+		}
+		if !updated {
+			return Errorf(ErrorCodeWorkerConflict, "command run %q cannot enter verification state", run.ID)
+		}
+		return nil
 	}); err != nil {
 		return VerifyProposalResult{}, err
 	}
@@ -159,6 +185,7 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 		IdempotencyKey:           in.IdempotencyKey,
 		ParentSessionID:          run.SessionID,
 		ParentTurnID:             run.ParentTurnID,
+		ParentInvocation:         in.ParentInvocation,
 		OwnerID:                  in.OwnerID,
 		ParentAgentID:            run.ParentAgentID,
 		ParentOrigin:             turn.Origin(run.ParentOrigin),
@@ -174,9 +201,10 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 		SuppressCompletionWakeup: true,
 	})
 	if err != nil {
-		_ = sqlite.RunInTx(ctx, v.mgr.store.db, func(txCtx context.Context) error {
-			return v.mgr.store.UpdateRunState(txCtx, run.ID, cc.RunStateRunning, "", time.Time{}, v.mgr.now().UTC())
+		_ = sqlite.RunInTx(context.WithoutCancel(ctx), v.mgr.store.db, func(txCtx context.Context) error {
+			return v.mgr.store.AbortVerificationTx(txCtx, run.ID, v.mgr.now().UTC())
 		})
+		v.mgr.notifySnapshot(context.WithoutCancel(ctx), run.ID)
 		return VerifyProposalResult{}, err
 	}
 
@@ -197,6 +225,10 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 		return v.mgr.store.InsertWorker(txCtx, &rec)
 	}); err != nil {
 		_, _ = v.mgr.launcher.CancelWorker(context.WithoutCancel(ctx), spawnRes.ChildID)
+		_ = sqlite.RunInTx(context.WithoutCancel(ctx), v.mgr.store.db, func(txCtx context.Context) error {
+			return v.mgr.store.AbortVerificationTx(txCtx, run.ID, v.mgr.now().UTC())
+		})
+		v.mgr.notifySnapshot(context.WithoutCancel(ctx), run.ID)
 		return VerifyProposalResult{}, err
 	}
 
@@ -287,6 +319,9 @@ func ParseVerificationVerdict(rawOutput string, round int, verifierID string, co
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&parsed); err != nil {
 		return failClosedVerdict(round, verifierID, completedAt, "verifier did not produce a valid structured verdict")
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return failClosedVerdict(round, verifierID, completedAt, "verifier output contained trailing data after verdict JSON")
 	}
 	summary := strings.TrimSpace(parsed.Summary)
 	if summary == "" || len([]rune(summary)) > maxVerifierSummaryRunes {

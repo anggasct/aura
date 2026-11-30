@@ -59,6 +59,8 @@ type SpawnWorkerInput struct {
 	RunID                 string
 	WorkerName            string
 	Role                  cc.WorkerRole
+	SessionID             string
+	ParentInvocation      string
 	IdempotencyKey        string
 	OwnerID               string
 	TargetAgentID         string
@@ -289,6 +291,9 @@ func (m *Manager) SpawnWorker(ctx context.Context, in *SpawnWorkerInput) (Worker
 	if !found {
 		return WorkerRecord{}, Errorf(ErrorCodeRunNotFound, "command run %q not found", in.RunID)
 	}
+	if strings.TrimSpace(in.SessionID) == "" || strings.TrimSpace(in.SessionID) != run.SessionID {
+		return WorkerRecord{}, Errorf(ErrorCodePermissionDenied, "session does not own command run %q", run.ID)
+	}
 	if run.State.IsTerminal() {
 		return WorkerRecord{}, Errorf(ErrorCodeRunTerminal, "command run %q is terminal (%s)", run.ID, run.State)
 	}
@@ -334,6 +339,7 @@ func (m *Manager) SpawnWorker(ctx context.Context, in *SpawnWorkerInput) (Worker
 		IdempotencyKey:           in.IdempotencyKey,
 		ParentSessionID:          run.SessionID,
 		ParentTurnID:             run.ParentTurnID,
+		ParentInvocation:         in.ParentInvocation,
 		OwnerID:                  in.OwnerID,
 		ParentAgentID:            run.ParentAgentID,
 		TargetAgentID:            in.TargetAgentID,
@@ -404,7 +410,7 @@ func (m *Manager) SpawnWorker(ctx context.Context, in *SpawnWorkerInput) (Worker
 	return rec, nil
 }
 
-func (m *Manager) UpdateSteps(ctx context.Context, runID, focus string, steps []cc.RunStep) (*cc.CommandCenterSnapshot, error) {
+func (m *Manager) UpdateSteps(ctx context.Context, runID, sessionID, focus string, steps []cc.RunStep) (*cc.CommandCenterSnapshot, error) {
 	focus = strings.TrimSpace(focus)
 	if len([]rune(focus)) > maxFocusRunes {
 		return nil, Errorf(ErrorCodeInvalidArgument, "focus exceeds %d runes", maxFocusRunes)
@@ -424,6 +430,9 @@ func (m *Manager) UpdateSteps(ctx context.Context, runID, focus string, steps []
 		if !found {
 			return Errorf(ErrorCodeRunNotFound, "command run %q not found", runID)
 		}
+		if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(sessionID) != run.SessionID {
+			return Errorf(ErrorCodePermissionDenied, "session does not own command run %q", runID)
+		}
 		if run.State.IsTerminal() {
 			return Errorf(ErrorCodeRunTerminal, "command run %q is terminal (%s)", runID, run.State)
 		}
@@ -441,7 +450,11 @@ func (m *Manager) UpdateSteps(ctx context.Context, runID, focus string, steps []
 	return m.GetSnapshot(ctx, runID, true)
 }
 
-func (m *Manager) FinishRun(ctx context.Context, runID string, finalState cc.RunState) (*cc.CommandCenterSnapshot, error) {
+func (m *Manager) FinishRun(ctx context.Context, runID, sessionID string, finalState cc.RunState) (*cc.CommandCenterSnapshot, error) {
+	return m.finishRun(ctx, runID, sessionID, finalState, true)
+}
+
+func (m *Manager) finishRun(ctx context.Context, runID, sessionID string, finalState cc.RunState, checkSession bool) (*cc.CommandCenterSnapshot, error) {
 	if !finalState.IsTerminal() {
 		return nil, Errorf(ErrorCodeInvalidArgument, "final state %q must be terminal", finalState)
 	}
@@ -454,6 +467,9 @@ func (m *Manager) FinishRun(ctx context.Context, runID string, finalState cc.Run
 		}
 		if !found {
 			return Errorf(ErrorCodeRunNotFound, "command run %q not found", runID)
+		}
+		if checkSession && (strings.TrimSpace(sessionID) == "" || strings.TrimSpace(sessionID) != run.SessionID) {
+			return Errorf(ErrorCodePermissionDenied, "session does not own command run %q", runID)
 		}
 		if run.State.IsTerminal() {
 			return nil
@@ -492,7 +508,7 @@ func (m *Manager) FinishRun(ctx context.Context, runID string, finalState cc.Run
 }
 
 func (m *Manager) CancelRun(ctx context.Context, runID string) (cc.RunState, error) {
-	snap, err := m.FinishRun(ctx, runID, cc.RunStateCancelled)
+	snap, err := m.finishRun(ctx, runID, "", cc.RunStateCancelled, false)
 	if err != nil {
 		return "", err
 	}

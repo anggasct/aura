@@ -1802,12 +1802,12 @@ func (b *build) buildServerSurface(ctx context.Context) error {
 		b.buildBroadcast,
 		b.buildSchedule,
 		b.wireChildParts,
-		b.wireCommandCenterParts,
 		b.buildOperations,
 		func() error { return b.buildWorkflowHost(ctx) },
 		b.registerExecJobsStage,
 		b.buildDurableHost,
 		b.wireExecWakeup,
+		b.wireCommandCenterParts,
 		b.buildProbe,
 		b.wireWorkflowParts,
 		b.bindErasureRuns,
@@ -2419,20 +2419,58 @@ func (b *build) wireChildParts() error {
 	return nil
 }
 
+type commandCenterReconcileStage struct {
+	mgr    *commandcenter.Manager
+	logger *slog.Logger
+
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	unsub  func()
+}
+
+func (s *commandCenterReconcileStage) Name() string { return "commandcenter_reconcile" }
+
+func (s *commandCenterReconcileStage) Start(ctx context.Context) error {
+	if s == nil || s.mgr == nil {
+		return nil
+	}
+	if err := s.mgr.ReconcileOnStart(ctx); err != nil && ctx.Err() == nil && s.logger != nil {
+		s.logger.WarnContext(ctx, "command center startup reconciliation failed", "component", "commandcenter", "error", err)
+	}
+	syncCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	unsub := s.mgr.StartSettlementSync(syncCtx)
+	s.mu.Lock()
+	s.cancel = cancel
+	s.unsub = unsub
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *commandCenterReconcileStage) Stop(context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	unsub := s.unsub
+	cancel := s.cancel
+	s.unsub = nil
+	s.cancel = nil
+	s.mu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
 func (b *build) wireCommandCenterParts() error {
 	if b.commandCenterMod == nil {
 		return nil
 	}
 	mgr := b.commandCenterMod.Manager()
-	logger := b.logger
-	if err := b.group.Add(server.Background("commandcenter_reconcile", func(ctx context.Context) {
-		if err := mgr.ReconcileOnStart(ctx); err != nil && ctx.Err() == nil && logger != nil {
-			logger.WarnContext(ctx, "command center startup reconciliation failed", "component", "commandcenter", "error", err)
-		}
-		unsub := mgr.StartSettlementSync(ctx)
-		<-ctx.Done()
-		unsub()
-	})); err != nil {
+	if err := b.group.Add(&commandCenterReconcileStage{mgr: mgr, logger: b.logger}); err != nil {
 		return err
 	}
 	if err := b.group.Add(server.Background("commandcenter_outbox", func(ctx context.Context) {

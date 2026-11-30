@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base32"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -396,10 +397,11 @@ func (b *build) buildServerCommandCenter(_ context.Context) error {
 			return err
 		}
 		launcher = &childCommandCenterLauncher{
-			childMod:  b.childMod,
-			starter:   starter,
-			canceller: canceller,
-			cfg:       b.cfg.Children,
+			childMod:    b.childMod,
+			starter:     starter,
+			canceller:   canceller,
+			taintReader: turnstore.NewTaintReader(b.db),
+			cfg:         b.cfg.Children,
 		}
 	}
 	mod, err := commandcenter.New(&commandcenter.ModuleDeps{
@@ -462,15 +464,28 @@ func (a *commandCenterWakeupAdmitter) AdmitCommandCenterWakeup(ctx context.Conte
 }
 
 type childCommandCenterLauncher struct {
-	childMod  *child.Module
-	starter   *child.Starter
-	canceller child.Canceller
-	cfg       *child.Config
+	childMod    *child.Module
+	starter     *child.Starter
+	canceller   child.Canceller
+	taintReader turnstore.TaintReader
+	cfg         *child.Config
+}
+
+func newCommandCenterChildID() (string, error) {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return "ch-" + hex.EncodeToString(raw[:]), nil
 }
 
 func (l *childCommandCenterLauncher) SpawnWorker(ctx context.Context, req *commandcenter.WorkerSpawnRequest) (commandcenter.WorkerSpawnResult, error) {
 	if l == nil || l.starter == nil || req == nil {
 		return commandcenter.WorkerSpawnResult{}, commandcenter.Errorf(commandcenter.ErrorCodeUnavailable, "child worker launcher is unavailable")
+	}
+	childID, err := newCommandCenterChildID()
+	if err != nil {
+		return commandcenter.WorkerSpawnResult{}, commandcenter.Wrapf(commandcenter.ErrorCodeUnavailable, err, "generate child worker id")
 	}
 	parentGrants := make([]child.Grant, 0, len(req.ParentCapabilities)+2)
 	for _, capName := range req.ParentCapabilities {
@@ -486,12 +501,30 @@ func (l *childCommandCenterLauncher) SpawnWorker(ctx context.Context, req *comma
 			requestedGrants = append(requestedGrants, child.Grant{Capability: boardTool})
 		}
 	}
+	parentTurnID := strings.TrimSpace(req.ParentTurnID)
+	parentInvocation := strings.TrimSpace(req.ParentInvocation)
+	if parentInvocation == "" {
+		parentInvocation = cmp.Or(parentTurnID, strings.TrimSpace(req.IdempotencyKey), childID)
+	}
+	if parentTurnID == "" {
+		parentTurnID = parentInvocation
+	}
+	idemKey := strings.TrimSpace(req.IdempotencyKey)
+	if idemKey == "" {
+		idemKey = childID
+	}
+	ownerID := strings.TrimSpace(req.OwnerID)
+	if ownerID == "" {
+		ownerID = principal.OwnerID
+	}
 	spec := &child.Spec{
-		IdempotencyKey:           req.IdempotencyKey,
+		ID:                       childID,
+		ChildSessionID:           "child:" + childID,
+		IdempotencyKey:           idemKey,
 		ParentSessionID:          req.ParentSessionID,
-		ParentTurnID:             req.ParentTurnID,
-		ParentInvocation:         req.ParentInvocation,
-		OwnerID:                  req.OwnerID,
+		ParentTurnID:             parentTurnID,
+		ParentInvocation:         parentInvocation,
+		OwnerID:                  ownerID,
 		ParentGrants:             parentGrants,
 		RequestedGrants:          requestedGrants,
 		Task:                     req.Task,
@@ -571,11 +604,18 @@ func (l *childCommandCenterLauncher) GetWorker(ctx context.Context, childID stri
 	if err != nil || !found {
 		return commandcenter.WorkerStateView{}, found, err
 	}
+	tainted := run.ParentTainted
+	if !tainted && l.taintReader != nil && run.ChildSessionID != "" {
+		_, hasTaint, tErr := l.taintReader.SessionTaint(ctx, run.ChildSessionID, "", "")
+		if tErr != nil || hasTaint {
+			tainted = true
+		}
+	}
 	return commandcenter.WorkerStateView{
 		ChildID:        run.ID,
 		ChildSessionID: run.ChildSessionID,
 		State:          run.State,
-		Tainted:        run.ParentTainted,
+		Tainted:        tainted,
 		TokensUsed:     run.TokensUsed,
 		CostMicros:     run.CostMicros,
 		ResultOutput:   run.ResultOutput,

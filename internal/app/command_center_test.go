@@ -7,11 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
 	"github.com/anggasct/aura/internal/platform/approval"
 	cc "github.com/anggasct/aura/internal/platform/commandcenter"
+	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
@@ -19,6 +22,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
 type fakeAppCCLauncher struct {
@@ -283,3 +287,113 @@ type staticCCProvider struct {
 }
 
 func (p staticCCProvider) Tools() []toolbroker.ToolRegistration { return p.regs }
+
+func TestChildCommandCenterLauncherRealStarterAndChildTaint(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, Schemas()...)
+	now := time.Date(2026, 12, 1, 16, 0, 0, 0, time.UTC)
+	if _, err := db.ExecContext(t.Context(),
+		`INSERT INTO session (id, owner_id, agent_id, created_at, updated_at) VALUES (?, ?, 'main', ?, ?)`,
+		"sess-parent", principal.OwnerID, sqlite.FormatTime(now), sqlite.FormatTime(now),
+	); err != nil {
+		t.Fatalf("seed parent session: %v", err)
+	}
+
+	fakeRuntime := durabletest.NewFake()
+	fakeRuntime.RegisterHandler(child.HandlerName, func(context.Context, durable.Invocation) error {
+		return nil
+	})
+	childCfg := child.Default()
+	childCfg.Enabled = true
+	sessions := turnstore.NewSessionService(db)
+	events := turnstore.NewEventStore(db)
+	childMod, err := child.New(&child.ModuleDeps{
+		DB:       db,
+		Config:   childCfg,
+		Sessions: sessions,
+		Events:   events,
+		Runtime:  fakeRuntime,
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("child.New: %v", err)
+	}
+	svc, err := child.NewService(childMod.Registry())
+	if err != nil {
+		t.Fatalf("child.NewService: %v", err)
+	}
+	durableLauncher, err := child.AdaptRuntime(fakeRuntime)
+	if err != nil {
+		t.Fatalf("child.AdaptRuntime: %v", err)
+	}
+	starter, err := child.NewStarter(svc, durableLauncher, nil)
+	if err != nil {
+		t.Fatalf("child.NewStarter: %v", err)
+	}
+	canceller, err := child.NewDurableCanceller(fakeRuntime)
+	if err != nil {
+		t.Fatalf("child.NewDurableCanceller: %v", err)
+	}
+	launcher := &childCommandCenterLauncher{
+		childMod:    childMod,
+		starter:     starter,
+		canceller:   canceller,
+		taintReader: turnstore.NewTaintReader(db),
+		cfg:         childCfg,
+	}
+
+	spawnRes, err := launcher.SpawnWorker(t.Context(), &commandcenter.WorkerSpawnRequest{
+		RunID:                    "cc-real-1",
+		WorkerName:               "spec-real",
+		Role:                     cc.WorkerRoleSpecialist,
+		IdempotencyKey:           "idem-real-spec",
+		ParentSessionID:          "sess-parent",
+		ParentTurnID:             "turn-1",
+		ParentInvocation:         "inv-1",
+		OwnerID:                  principal.OwnerID,
+		ParentOrigin:             turn.OriginTerminal,
+		Task:                     "Inspect workspace",
+		ParentCapabilities:       []string{"read_file"},
+		RequestedCapabilities:    []string{"read_file"},
+		BudgetTokens:             1000,
+		BudgetCostMicros:         5000,
+		BudgetTools:              5,
+		Timeout:                  time.Minute,
+		Background:               true,
+		SuppressCompletionWakeup: true,
+	})
+	if err != nil {
+		t.Fatalf("SpawnWorker(specialist): %v", err)
+	}
+	if spawnRes.ChildID == "" || spawnRes.ChildSessionID != "child:"+spawnRes.ChildID {
+		t.Fatalf("unexpected spawn result: %+v", spawnRes)
+	}
+
+	view, found, err := launcher.GetWorker(t.Context(), spawnRes.ChildID)
+	if err != nil || !found {
+		t.Fatalf("GetWorker(clean) = (%+v, %v, %v)", view, found, err)
+	}
+	if view.Tainted {
+		t.Fatal("expected clean child worker to report Tainted == false")
+	}
+
+	if _, err := events.AppendSequenced(t.Context(), spawnRes.ChildSessionID, &turn.Event{
+		ID:            "ev-child-taint-1",
+		SessionID:     spawnRes.ChildSessionID,
+		TurnID:        "child-turn-1",
+		Author:        "system",
+		Kind:          turn.EventKindSessionTainted,
+		SchemaVersion: 1,
+		Payload:       json.RawMessage(`{"source":"web_fetch","detail":"untrusted fetch"}`),
+		CreatedAt:     now,
+	}); err != nil {
+		t.Fatalf("append child taint event: %v", err)
+	}
+
+	viewAfter, found, err := launcher.GetWorker(t.Context(), spawnRes.ChildID)
+	if err != nil || !found {
+		t.Fatalf("GetWorker(tainted) = (%+v, %v, %v)", viewAfter, found, err)
+	}
+	if !viewAfter.Tainted {
+		t.Fatal("expected child worker with tainted child session to report Tainted == true")
+	}
+}

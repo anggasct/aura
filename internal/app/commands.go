@@ -619,6 +619,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		ccMgr, err := commandcenter.NewManager(&commandcenter.ManagerDeps{
 			Config: cfg.CommandCenter,
 			Store:  ccStore,
+			Vault:  resolvedAllSecrets(cfg),
 			Logger: a.logger,
 		})
 		if err != nil {

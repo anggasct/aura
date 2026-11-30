@@ -213,6 +213,7 @@ func TestBoardOutboxTaintAntiLoopAndSettlementSync(t *testing.T) {
 
 	worker, err := mgr.SpawnWorker(t.Context(), &SpawnWorkerInput{
 		RunID:          snap.RunID,
+		SessionID:      "sess-main",
 		WorkerName:     "research-1",
 		Role:           cc.WorkerRoleSpecialist,
 		IdempotencyKey: "idem-w1",
@@ -271,6 +272,7 @@ func TestBoardOutboxTaintAntiLoopAndSettlementSync(t *testing.T) {
 
 	worker2, err := mgr.SpawnWorker(t.Context(), &SpawnWorkerInput{
 		RunID:          snap.RunID,
+		SessionID:      "sess-main",
 		WorkerName:     "silent-2",
 		Role:           cc.WorkerRoleSpecialist,
 		IdempotencyKey: "idem-w2",
@@ -337,6 +339,7 @@ func TestBoardOutboxTaintAntiLoopAndSettlementSync(t *testing.T) {
 	}
 	deepWorker, err := mgr.SpawnWorker(t.Context(), &SpawnWorkerInput{
 		RunID:          deepSnap.RunID,
+		SessionID:      "sess-deep",
 		WorkerName:     "deep-w",
 		IdempotencyKey: "idem-deep",
 		OwnerID:        "owner",
@@ -425,6 +428,7 @@ func TestClarificationPauseCrashReconcileAndCascadeDelete(t *testing.T) {
 	}
 	if _, err := mgr.SpawnWorker(t.Context(), &SpawnWorkerInput{
 		RunID:          orphan.RunID,
+		SessionID:      "sess-orphan",
 		WorkerName:     "worker-o",
 		IdempotencyKey: "idem-o",
 		OwnerID:        "owner",
@@ -527,6 +531,7 @@ func TestReviewFixInvariants(t *testing.T) {
 
 	specWorker, err := mgr.SpawnWorker(t.Context(), &SpawnWorkerInput{
 		RunID:          snap.RunID,
+		SessionID:      "sess-inv",
 		WorkerName:     "worker-a",
 		Role:           cc.WorkerRoleSpecialist,
 		IdempotencyKey: "idem-a",
@@ -538,6 +543,7 @@ func TestReviewFixInvariants(t *testing.T) {
 	}
 	verifier, err := mgr.SpawnWorker(t.Context(), &SpawnWorkerInput{
 		RunID:          snap.RunID,
+		SessionID:      "sess-inv",
 		WorkerName:     "verifier-r1",
 		Role:           cc.WorkerRoleVerifier,
 		IdempotencyKey: "idem-v1",

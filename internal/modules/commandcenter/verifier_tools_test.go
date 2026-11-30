@@ -30,7 +30,14 @@ func TestVerifierReadOnlyCeilingFailClosedAndBoundedRounds(t *testing.T) {
 		{Name: "cc_post_message"},
 		{Name: "aura_memory_search", Operation: "memory.search", Risk: tools.RiskRead},
 	}
-	filtered := FilterReadOnlyDefinitions(defs, nil)
+	if got := FilterReadOnlyDefinitions(defs, nil); len(got) != 0 {
+		t.Fatalf("FilterReadOnlyDefinitions(nil) = %v, want empty (fail closed)", got)
+	}
+	allNames := []string{
+		"read_file", "list_dir", "kb_search", "write_file", "edit_file",
+		"web_fetch", "exec", "cc_post_message", "aura_memory_search",
+	}
+	filtered := FilterReadOnlyDefinitions(defs, allNames)
 	want := []string{"kb_search", "list_dir", "read_file"}
 	if !slices.Equal(filtered, want) {
 		t.Fatalf("FilterReadOnlyDefinitions = %v, want %v", filtered, want)
@@ -40,6 +47,10 @@ func TestVerifierReadOnlyCeilingFailClosedAndBoundedRounds(t *testing.T) {
 	badVerdict := ParseVerificationVerdict("not json", 1, "v-1", now)
 	if badVerdict.Status != cc.VerdictChangesRequested || len(badVerdict.Findings) != 1 || badVerdict.Findings[0].Severity != cc.SeverityP0 {
 		t.Fatalf("malformed verdict = %+v, want fail-closed CHANGES_REQUESTED P0", badVerdict)
+	}
+	trailingVerdict := ParseVerificationVerdict(`{"verdict":"APPROVED","summary":"ok","findings":[]} trailing`, 1, "v-1", now)
+	if trailingVerdict.Status != cc.VerdictChangesRequested || len(trailingVerdict.Findings) != 1 || trailingVerdict.Findings[0].Severity != cc.SeverityP0 {
+		t.Fatalf("trailing garbage verdict = %+v, want fail-closed CHANGES_REQUESTED P0", trailingVerdict)
 	}
 
 	downgraded := ParseVerificationVerdict(`{"verdict":"APPROVED","summary":"looks good","findings":[{"severity":"P1","issue":"missing guard"}]}`, 1, "v-1", now)
@@ -137,5 +148,66 @@ func TestOutputTaintsFailClosed(t *testing.T) {
 	}
 	if outputTaints([]byte(`{"tainted":false}`)) {
 		t.Fatal("expected tainted:false to return false")
+	}
+}
+
+func TestCoordinatorSessionOwnershipAndTerminalVerificationGuard(t *testing.T) {
+	db := openCommandCenterTestDB(t)
+	seedTestSession(t.Context(), t, db, "sess-owner")
+	seedTestSession(t.Context(), t, db, "sess-other")
+	store, err := NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	launcher := &fakeLauncher{t: t, db: db}
+	now := time.Date(2026, 12, 1, 16, 0, 0, 0, time.UTC)
+	mgr, err := NewManager(&ManagerDeps{
+		Config:   Default(),
+		Store:    store,
+		Launcher: launcher,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	snap, err := mgr.StartRun(t.Context(), &StartRunInput{
+		SessionID:     "sess-owner",
+		ParentTurnID:  "turn-1",
+		ParentAgentID: "main",
+		Title:         "Owned Run",
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+
+	if _, err := mgr.SpawnWorker(t.Context(), &SpawnWorkerInput{
+		RunID:          snap.RunID,
+		SessionID:      "sess-other",
+		WorkerName:     "worker-x",
+		IdempotencyKey: "idem-x",
+		Task:           "steal",
+	}); !fault.HasCode(err, ErrorCodePermissionDenied) {
+		t.Fatalf("cross-session SpawnWorker err = %v, want cc_permission_denied", err)
+	}
+	if _, err := mgr.UpdateSteps(t.Context(), snap.RunID, "sess-other", "hijack", []cc.RunStep{{Title: "x", Status: cc.StepPending}}); !fault.HasCode(err, ErrorCodePermissionDenied) {
+		t.Fatalf("cross-session UpdateSteps err = %v, want cc_permission_denied", err)
+	}
+	if _, err := mgr.FinishRun(t.Context(), snap.RunID, "sess-other", cc.RunStateSucceeded); !fault.HasCode(err, ErrorCodePermissionDenied) {
+		t.Fatalf("cross-session FinishRun err = %v, want cc_permission_denied", err)
+	}
+
+	state, err := mgr.CancelRun(t.Context(), snap.RunID)
+	if err != nil || state != cc.RunStateCancelled {
+		t.Fatalf("CancelRun = (%s, %v), want (cancelled, nil)", state, err)
+	}
+	if err := store.UpdateVerificationTx(t.Context(), snap.RunID, cc.VerdictApproved, 1, `{}`, cc.RunStateRunning, false, now); err != nil {
+		t.Fatalf("UpdateVerificationTx: %v", err)
+	}
+	after, found, err := store.GetRun(t.Context(), snap.RunID)
+	if err != nil || !found {
+		t.Fatalf("GetRun = (%v, %v)", found, err)
+	}
+	if after.State != cc.RunStateCancelled {
+		t.Fatalf("cancelled run state = %s after UpdateVerificationTx, want cancelled", after.State)
 	}
 }

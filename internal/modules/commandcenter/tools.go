@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -276,11 +277,24 @@ func (p *toolProvider) execSpawnWorker(ctx context.Context, req *toolbroker.Tool
 	if p.agentTools != nil {
 		parentCaps, _ = p.agentTools.EffectiveOwnerTools(req.AgentID)
 	}
+	parentInvocation := strings.TrimSpace(req.EventInvocation)
+	if parentInvocation == "" {
+		parentInvocation = strings.TrimSpace(req.TurnID)
+	}
+	if parentInvocation == "" {
+		parentInvocation = strings.TrimSpace(req.RequestID)
+	}
+	idemKey := strings.TrimSpace(req.IdempotencyKey)
+	if idemKey == "" {
+		idemKey = fmt.Sprintf("cc:%s:%s:%s", req.SessionID, parentInvocation, args.WorkerName)
+	}
 	rec, err := p.mgr.SpawnWorker(ctx, &SpawnWorkerInput{
 		RunID:                 args.RunID,
 		WorkerName:            args.WorkerName,
 		Role:                  cc.WorkerRoleSpecialist,
-		IdempotencyKey:        req.IdempotencyKey,
+		SessionID:             req.SessionID,
+		ParentInvocation:      parentInvocation,
+		IdempotencyKey:        idemKey,
 		OwnerID:               req.PrincipalID,
 		TargetAgentID:         args.AgentID,
 		Task:                  args.Task,
@@ -321,7 +335,7 @@ func (p *toolProvider) execUpdateSteps(ctx context.Context, req *toolbroker.Tool
 	if err := json.Unmarshal(req.Arguments, &args); err != nil {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "decode arguments: %v", err)
 	}
-	snap, err := p.mgr.UpdateSteps(ctx, args.RunID, args.Focus, args.Steps)
+	snap, err := p.mgr.UpdateSteps(ctx, args.RunID, req.SessionID, args.Focus, args.Steps)
 	if err != nil {
 		return toolbroker.ToolResult{}, err
 	}
@@ -349,11 +363,23 @@ func (p *toolProvider) execVerifyProposal(ctx context.Context, req *toolbroker.T
 	if p.agentTools != nil {
 		parentCaps, _ = p.agentTools.EffectiveOwnerTools(req.AgentID)
 	}
+	parentInvocation := strings.TrimSpace(req.EventInvocation)
+	if parentInvocation == "" {
+		parentInvocation = strings.TrimSpace(req.TurnID)
+	}
+	if parentInvocation == "" {
+		parentInvocation = strings.TrimSpace(req.RequestID)
+	}
+	idemKey := strings.TrimSpace(req.IdempotencyKey)
+	if idemKey == "" {
+		idemKey = fmt.Sprintf("cc-verify:%s:%s:%s", req.SessionID, parentInvocation, args.RunID)
+	}
 	res, err := p.verifier.VerifyProposal(ctx, &VerifyProposalInput{
 		RunID:              args.RunID,
 		SessionID:          req.SessionID,
+		ParentInvocation:   parentInvocation,
 		OwnerID:            req.PrincipalID,
-		IdempotencyKey:     req.IdempotencyKey,
+		IdempotencyKey:     idemKey,
 		ProposalSummary:    args.ProposalSummary,
 		ArtifactRefs:       args.ArtifactRefs,
 		AcceptanceCriteria: args.AcceptanceCriteria,
@@ -382,7 +408,7 @@ func (p *toolProvider) execFinishRun(ctx context.Context, req *toolbroker.ToolRe
 	if err := json.Unmarshal(req.Arguments, &args); err != nil {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "decode arguments: %v", err)
 	}
-	snap, err := p.mgr.FinishRun(ctx, args.RunID, args.State)
+	snap, err := p.mgr.FinishRun(ctx, args.RunID, req.SessionID, args.State)
 	if err != nil {
 		return toolbroker.ToolResult{}, err
 	}
