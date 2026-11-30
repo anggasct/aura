@@ -18,12 +18,20 @@ const (
 	operationShow   = "profile.show"
 
 	maxFactIDBytes   = 128
+	maxBatchFactIDs  = 32
 	maxExpiresBytes  = 40
 	reviewedFactsCap = 1000
 )
 
 func factIDParam() operation.Param {
 	return operation.Param{Name: "id", Kind: operation.KindString, Summary: "fact id", Required: true, Position: 1, MinLength: 1, MaxLength: maxFactIDBytes}
+}
+
+func batchTargetParams() []operation.Param {
+	return []operation.Param{
+		{Name: "id", Kind: operation.KindString, Summary: "single fact id", Required: false, Position: 1, MinLength: 1, MaxLength: maxFactIDBytes},
+		{Name: "ids", Kind: operation.KindStrings, Summary: "batch of 1-32 fact ids (mutually exclusive with id)", Required: false, MinLength: 1, MaxLength: maxFactIDBytes},
+	}
 }
 
 func categoryEnum() []operation.EnumValue {
@@ -86,10 +94,10 @@ func Catalog() operation.Catalog {
 				Output: fieldsOutput(operation.OutputRecord, "accepted", "category", "key", "value", "origin"),
 			},
 			{
-				ID: operationDelete, Summary: "Preview or delete a profile fact", Exposure: operation.ExposureAgent,
+				ID: operationDelete, Summary: "Preview or delete one or more profile facts", Exposure: operation.ExposureAgent,
 				Risk: operation.RiskDestructive, Commit: operation.CommitTransactional, Preview: true, Needs: needs,
-				Description: "Deletes a profile fact so it is never injected again and keeps a tombstone of the deletion. The preview shows the whole fact, key and value, and the delete removes exactly that fact; a fact too long to show whole is deleted from the CLI or chat command instead. A fact that is already deleted needs nothing.",
-				Params:      []operation.Param{factIDParam()}, Output: textOutput(),
+				Description: "Deletes one or more profile facts (via id or 1-32 mutually exclusive ids) atomically in one transaction so they are never injected again, keeping deletion tombstones. One preview and approval card shows every target fact; batches too large to show whole are split or run from the CLI or chat command. Already deleted facts need nothing.",
+				Params:      batchTargetParams(), Output: textOutput(),
 			},
 			{
 				ID: operationList, Summary: "List profile facts", Exposure: operation.ExposureAgent,
@@ -102,10 +110,10 @@ func Catalog() operation.Catalog {
 				Output: fieldsOutput(operation.OutputTable, "id", "category", "key", "value", "status", "confidence", "origin", "verified", "conflicts_with"),
 			},
 			{
-				ID: operationReject, Summary: "Reject a profile fact", Exposure: operation.ExposureAgent,
-				Risk: operation.RiskChange, Commit: operation.CommitTransactional, Needs: needs,
-				Description: "Rejects a fact so it is no longer injected into owner turns.",
-				Params:      []operation.Param{factIDParam()}, Output: textOutput(),
+				ID: operationReject, Summary: "Reject one or more profile facts", Exposure: operation.ExposureAgent,
+				Risk: operation.RiskChange, Commit: operation.CommitTransactional, Preview: true, Confirmation: operation.ConfirmRunDirectly, Needs: needs,
+				Description: "Rejects one or more profile facts (via id or 1-32 mutually exclusive ids) atomically in one transaction so they are no longer injected into owner turns. Agent turns show one exact preview and approval card for all target facts; CLI and chat run directly.",
+				Params:      batchTargetParams(), Output: textOutput(),
 			},
 			{
 				ID: operationReview, Summary: "List facts that need review, conflicts first", Exposure: operation.ExposureAgent,

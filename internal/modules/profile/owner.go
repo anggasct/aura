@@ -108,7 +108,7 @@ func (s *Service) RejectFact(ctx stdcontext.Context, ownerID, factID string, now
 	if !found || fact.OwnerID != ownerID {
 		return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
 	}
-	if fact.Status == StatusDeleted {
+	if fact.Status == StatusDeleted || fact.Status == StatusRejected {
 		return nil
 	}
 	if err := s.registry.SetState(ctx, factID, StatusRejected, fact.ConflictsWithID, fact.Confidence, fact.OwnerVerified, now); err != nil {

@@ -3265,7 +3265,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Preview or delete a profile fact\n\nDeletes a profile fact so it is never injected again and keeps a tombstone of the deletion. The preview shows the whole fact, key and value, and the delete removes exactly that fact; a fact too long to show whole is deleted from the CLI or chat command instead. A fact that is already deleted needs nothing.",
+      "description": "Preview or delete one or more profile facts\n\nDeletes one or more profile facts (via id or 1-32 mutually exclusive ids) atomically in one transaction so they are never injected again, keeping deletion tombstones. One preview and approval card shows every target fact; batches too large to show whole are split or run from the CLI or chat command. Already deleted facts need nothing.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/profile.delete/v1",
@@ -3275,12 +3275,19 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "description": "fact id"
+            "description": "single fact id"
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "maxItems": 32,
+            "description": "batch of 1-32 fact ids (mutually exclusive with id)"
           }
         },
-        "required": [
-          "id"
-        ],
         "additionalProperties": false
       },
       "required_capabilities": null,
@@ -3293,7 +3300,8 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
-        "id"
+        "id",
+        "ids"
       ],
       "has_validator": false,
       "risk": "destructive",
@@ -3367,7 +3375,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Reject a profile fact\n\nRejects a fact so it is no longer injected into owner turns.",
+      "description": "Reject one or more profile facts\n\nRejects one or more profile facts (via id or 1-32 mutually exclusive ids) atomically in one transaction so they are no longer injected into owner turns. Agent turns show one exact preview and approval card for all target facts; CLI and chat run directly.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/profile.reject/v1",
@@ -3377,12 +3385,19 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "description": "fact id"
+            "description": "single fact id"
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "maxItems": 32,
+            "description": "batch of 1-32 fact ids (mutually exclusive with id)"
           }
         },
-        "required": [
-          "id"
-        ],
         "additionalProperties": false
       },
       "required_capabilities": null,
@@ -3395,7 +3410,8 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
-        "id"
+        "id",
+        "ids"
       ],
       "has_validator": false,
       "risk": "change",
