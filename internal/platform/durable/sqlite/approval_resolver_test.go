@@ -388,3 +388,33 @@ func TestPrefixedInvocationApprovalSignalIsSlashFree(t *testing.T) {
 		return err == nil && st.State == durable.RunSucceeded
 	})
 }
+
+func TestListOrphanedOpenCardsFractionalSecondBoundary(t *testing.T) {
+	base := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	clock := durabletest.NewManualClock(base)
+	rt, db := newApprovalTestRuntime(t, clock)
+	seedApprovalTestRun(t, db, rt, "turn-frac")
+
+	store := NewApprovalCardStore(db)
+	card := sampleApprovalCard("turn-frac", "gggggggggggggggggggggggggg", "appr-call-1-0", base)
+	card.ExpiresAt = base.Add(500 * time.Millisecond)
+	if err := store.CreateCard(t.Context(), card); err != nil {
+		t.Fatalf("CreateCard: %v", err)
+	}
+
+	orphans, err := store.ListOrphanedOpenCards(t.Context(), base, 10)
+	if err != nil {
+		t.Fatalf("ListOrphanedOpenCards at T: %v", err)
+	}
+	if len(orphans) != 0 {
+		t.Fatalf("orphans at T = %d, want 0 (card expires at T+500ms)", len(orphans))
+	}
+
+	orphans, err = store.ListOrphanedOpenCards(t.Context(), base.Add(500*time.Millisecond), 10)
+	if err != nil {
+		t.Fatalf("ListOrphanedOpenCards at T+500ms: %v", err)
+	}
+	if len(orphans) != 1 || orphans[0].TokenID != card.TokenID {
+		t.Fatalf("orphans at T+500ms = %+v, want [%s]", orphans, card.TokenID)
+	}
+}

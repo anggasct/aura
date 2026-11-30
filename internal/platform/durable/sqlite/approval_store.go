@@ -352,6 +352,7 @@ func (s *ApprovalCardStore) ListOrphanedOpenCards(ctx context.Context, now time.
 	if limit <= 0 {
 		limit = 100
 	}
+	nowUTC := now.UTC()
 	query := `SELECT
 		c.token_id, c.approval_id, c.run_key, c.signal_name, c.session_id, c.turn_id,
 		c.tool_name, c.tool_version, c.arguments_digest, c.preview_digest,
@@ -361,7 +362,8 @@ func (s *ApprovalCardStore) ListOrphanedOpenCards(ctx context.Context, now time.
 		c.delivery_closed, c.is_document, c.card_text, c.card_entities_json,
 		c.full_arguments_text, c.reason_code, c.taint_source,
 		c.standing_allowed, c.standing_ttl_ns, c.scoped_grant_key, c.scoped_grant_label,
-		c.state, c.decision, c.resolved_by, c.created_at, c.expires_at, c.resolved_at
+		c.state, c.decision, c.resolved_by, c.created_at, c.expires_at, c.resolved_at,
+		COALESCE(r.state, ''), COALESCE(r.cancel_requested, 0), COALESCE(w.outcome, '')
 		FROM durable_approval_card c
 		LEFT JOIN durable_run r ON r.key = c.run_key
 		LEFT JOIN durable_wait w ON w.run_key = c.run_key AND w.name = c.signal_name AND w.seq = 0
@@ -372,9 +374,76 @@ func (s *ApprovalCardStore) ListOrphanedOpenCards(ctx context.Context, now time.
 		      OR r.cancel_requested = 1
 		      OR (c.expires_at <= ? AND (w.outcome = 'timeout' OR w.outcome IS NULL))
 		  )
-		ORDER BY c.created_at ASC
-		LIMIT ?`
-	return s.queryCards(ctx, query, now.UTC().Format(time.RFC3339Nano), limit)
+		ORDER BY c.created_at ASC`
+	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, query, nowUTC.Add(time.Second).Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, fmt.Errorf("query orphaned approval cards: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []durable.ApprovalCard
+	for rows.Next() {
+		var c durable.ApprovalCard
+		var deliveryClosed, isDocument, standingAllowed, cancelRequested int
+		var standingTTLNS int64
+		var fullArgs sql.NullString
+		var createdAt, expiresAt, resolvedAt, runState, waitOutcome string
+		if err := rows.Scan(
+			&c.TokenID, &c.ApprovalID, &c.RunKey, &c.SignalName, &c.SessionID, &c.TurnID,
+			&c.ToolName, &c.ToolVersion, &c.ArgumentsDigest, &c.PreviewDigest,
+			&c.Requester, &c.RequesterClass, &c.PersonaID,
+			&c.Channel, &c.AccountName, &c.OwnerActor, &c.ScopeA, &c.ScopeB,
+			&c.RequesterDestJSON, &c.DeliveryChannel, &c.DeliveryMessageID,
+			&deliveryClosed, &isDocument, &c.CardText, &c.CardEntitiesJSON,
+			&fullArgs, &c.ReasonCode, &c.TaintSource,
+			&standingAllowed, &standingTTLNS, &c.ScopedGrantKey, &c.ScopedGrantLabel,
+			&c.State, &c.Decision, &c.ResolvedBy, &createdAt, &expiresAt, &resolvedAt,
+			&runState, &cancelRequested, &waitOutcome,
+		); err != nil {
+			return nil, fmt.Errorf("scan orphaned approval card: %w", err)
+		}
+		c.DeliveryClosed = deliveryClosed != 0
+		c.IsDocument = isDocument != 0
+		c.StandingAllowed = standingAllowed != 0
+		c.StandingTTL = time.Duration(standingTTLNS)
+		if fullArgs.Valid {
+			v := fullArgs.String
+			c.FullArgumentsText = &v
+		}
+		if createdAt != "" {
+			parsed, pErr := time.Parse(time.RFC3339Nano, createdAt)
+			if pErr != nil {
+				return nil, fmt.Errorf("parse created_at: %w", pErr)
+			}
+			c.CreatedAt = parsed.UTC()
+		}
+		if expiresAt != "" {
+			parsed, pErr := time.Parse(time.RFC3339Nano, expiresAt)
+			if pErr != nil {
+				return nil, fmt.Errorf("parse expires_at: %w", pErr)
+			}
+			c.ExpiresAt = parsed.UTC()
+		}
+		if resolvedAt != "" {
+			parsed, pErr := time.Parse(time.RFC3339Nano, resolvedAt)
+			if pErr != nil {
+				return nil, fmt.Errorf("parse resolved_at: %w", pErr)
+			}
+			c.ResolvedAt = parsed.UTC()
+		}
+		runInactive := durable.RunState(runState) != durable.RunRunning || cancelRequested != 0
+		expired := !nowUTC.Before(c.ExpiresAt) && (waitOutcome == waitTimedOut || waitOutcome == "")
+		if !runInactive && !expired {
+			continue
+		}
+		out = append(out, c)
+		if len(out) >= limit {
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate orphaned approval cards: %w", err)
+	}
+	return out, nil
 }
 
 func (s *ApprovalCardStore) queryCards(ctx context.Context, query string, args ...any) ([]durable.ApprovalCard, error) {

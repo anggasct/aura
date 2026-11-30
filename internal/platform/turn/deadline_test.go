@@ -112,4 +112,28 @@ func TestDeadlineControllerRefCountedPauseCreditAndExplicitCap(t *testing.T) {
 			t.Fatalf("ContextErr(execCtx) = %v, want context.DeadlineExceeded", ContextErr(execCtx))
 		}
 	})
+
+	t.Run("PauseForApproval propagates invocation cancel cause synchronously", func(t *testing.T) {
+		type ctxKey struct{}
+		sentinel := errors.New("host stopping")
+		invCtx, cancelInv := context.WithCancelCause(t.Context())
+		execCtx, ctrl := NewDeadlineController(invCtx, &DeadlineControllerOptions{
+			StartedAt:     time.Now().UTC(),
+			TurnTimeout:   5 * time.Minute,
+			AnswerReserve: 30 * time.Second,
+		})
+		defer ctrl.Close()
+
+		enriched := context.WithValue(execCtx, ctxKey{}, "preserved-value")
+		waitCtx, cleanup := ctrl.PauseForApproval(enriched)
+		defer cleanup()
+
+		if got := waitCtx.Value(ctxKey{}); got != "preserved-value" {
+			t.Fatalf("waitCtx.Value = %v, want preserved-value", got)
+		}
+		cancelInv(sentinel)
+		if !errors.Is(context.Cause(waitCtx), sentinel) {
+			t.Fatalf("context.Cause(waitCtx) = %v, want %v synchronously", context.Cause(waitCtx), sentinel)
+		}
+	})
 }

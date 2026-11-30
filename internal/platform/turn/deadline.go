@@ -27,16 +27,19 @@ type DeadlineControllerOptions struct {
 }
 
 type DeadlineController struct {
-	capCancel     context.CancelFunc
-	execCancel    context.CancelCauseFunc
-	invCause      func() error
-	onInvDone     func(fn func()) (stop func() bool)
-	clock         func() time.Time
-	startedAt     time.Time
-	explicitCap   time.Time
-	answerReserve time.Duration
-	onPark        func()
-	onUnpark      func()
+	capCancel        context.CancelFunc
+	execCancel       context.CancelCauseFunc
+	invDeadline      func() (time.Time, bool)
+	invDone          <-chan struct{}
+	invErr           func() error
+	invValue         func(key any) any
+	invStrippedValue func(key any) any
+	clock            func() time.Time
+	startedAt        time.Time
+	explicitCap      time.Time
+	answerReserve    time.Duration
+	onPark           func()
+	onUnpark         func()
 
 	mu            sync.Mutex
 	hardDeadline  time.Time
@@ -123,18 +126,22 @@ func NewDeadlineController(invCtx context.Context, opts *DeadlineControllerOptio
 		invCtx, capCancel = context.WithDeadline(invCtx, opts.ExplicitDeadline.UTC())
 	}
 	rawExecCtx, execCancel := context.WithCancelCause(invCtx)
+	strippedInv := context.WithoutCancel(invCtx)
 	c := &DeadlineController{
-		capCancel:     capCancel,
-		execCancel:    execCancel,
-		invCause:      func() error { return context.Cause(invCtx) },
-		onInvDone:     func(fn func()) func() bool { return context.AfterFunc(invCtx, fn) },
-		clock:         clock,
-		startedAt:     opts.StartedAt.UTC(),
-		explicitCap:   opts.ExplicitDeadline.UTC(),
-		answerReserve: opts.AnswerReserve,
-		startPaused:   opts.StartPaused,
-		onPark:        opts.OnPark,
-		onUnpark:      opts.OnUnpark,
+		capCancel:        capCancel,
+		execCancel:       execCancel,
+		invDeadline:      invCtx.Deadline,
+		invDone:          invCtx.Done(),
+		invErr:           invCtx.Err,
+		invValue:         invCtx.Value,
+		invStrippedValue: strippedInv.Value,
+		clock:            clock,
+		startedAt:        opts.StartedAt.UTC(),
+		explicitCap:      opts.ExplicitDeadline.UTC(),
+		answerReserve:    opts.AnswerReserve,
+		startPaused:      opts.StartPaused,
+		onPark:           opts.OnPark,
+		onUnpark:         opts.OnUnpark,
 	}
 	for _, iv := range opts.CompletedWaits {
 		c.addIntervalLocked(iv.OpenedAt, iv.EndedAt)
@@ -183,6 +190,27 @@ func (c *DeadlineController) OnCredit(fn func(delta time.Duration)) {
 	c.mu.Unlock()
 }
 
+type approvalWaitContext struct {
+	deadline         func() (time.Time, bool)
+	done             <-chan struct{}
+	err              func() error
+	invValue         func(key any) any
+	invStrippedValue func(key any) any
+	ctxValue         func(key any) any
+}
+
+func (w *approvalWaitContext) Deadline() (time.Time, bool) { return w.deadline() }
+func (w *approvalWaitContext) Done() <-chan struct{}       { return w.done }
+func (w *approvalWaitContext) Err() error                  { return w.err() }
+func (w *approvalWaitContext) Value(key any) any {
+	if w.invStrippedValue(key) == nil {
+		if v := w.invValue(key); v != nil {
+			return v
+		}
+	}
+	return w.ctxValue(key)
+}
+
 func (c *DeadlineController) PauseForApproval(ctx context.Context) (waitCtx context.Context, cleanup func()) {
 	c.mu.Lock()
 	c.pauseCount++
@@ -196,15 +224,14 @@ func (c *DeadlineController) PauseForApproval(ctx context.Context) (waitCtx cont
 	if park && onPark != nil {
 		onPark()
 	}
-	waitCtx, cancelWait := context.WithCancelCause(context.WithoutCancel(ctx))
-	stopAfter := c.onInvDone(func() {
-		cancelWait(c.invCause())
-	})
-	cleanup = func() {
-		stopAfter()
-		cancelWait(nil)
-	}
-	return waitCtx, cleanup
+	return &approvalWaitContext{
+		deadline:         c.invDeadline,
+		done:             c.invDone,
+		err:              c.invErr,
+		invValue:         c.invValue,
+		invStrippedValue: c.invStrippedValue,
+		ctxValue:         ctx.Value,
+	}, func() {}
 }
 
 func (c *DeadlineController) ResumeAfterApproval(openedAt, endedAt time.Time) {

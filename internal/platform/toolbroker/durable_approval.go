@@ -228,11 +228,18 @@ func (b *Broker) waitDurableApproval(ctx context.Context, scope *durable.TurnSco
 	payload, timedOut, ok := inv.WaitUntil(waitCtx, openRec.SignalName, openRec.ExpiresAt)
 	endedAt := b.clock.Now().UTC()
 	if !ok {
-		if !durable.Preempted(waitCtx) {
+		preempted := durable.Preempted(waitCtx) || durable.Preempted(ctx)
+		if !preempted {
 			_ = b.durableApprovals.CancelCard(context.WithoutCancel(ctx), openRec.TokenID, endedAt)
 		}
 		if ctrl != nil {
 			ctrl.ResumeAfterApproval(time.Time{}, time.Time{})
+		}
+		if durable.Preempted(waitCtx) {
+			return durableWaitOutcome{}, context.Cause(waitCtx)
+		}
+		if durable.Preempted(ctx) {
+			return durableWaitOutcome{}, context.Cause(ctx)
 		}
 		if waitCtx.Err() != nil {
 			return durableWaitOutcome{}, waitCtx.Err()
@@ -240,9 +247,10 @@ func (b *Broker) waitDurableApproval(ctx context.Context, scope *durable.TurnSco
 		return durableWaitOutcome{}, context.Canceled
 	}
 	if timedOut {
-		_ = b.durableApprovals.ExpireCard(context.WithoutCancel(ctx), openRec.TokenID, endedAt)
+		waitEnd := openRec.ExpiresAt.UTC()
+		_ = b.durableApprovals.ExpireCard(context.WithoutCancel(ctx), openRec.TokenID, waitEnd)
 		if ctrl != nil {
-			ctrl.ResumeAfterApproval(openRec.OpenedAt, endedAt)
+			ctrl.ResumeAfterApproval(openRec.OpenedAt, waitEnd)
 		}
 		return durableWaitOutcome{
 			Failure: &recordedFailure{
@@ -250,14 +258,18 @@ func (b *Broker) waitDurableApproval(ctx context.Context, scope *durable.TurnSco
 				Detail: "tool " + `"` + key + `"` + " approval failed closed: approval_timeout: owner did not answer the approval in time",
 			},
 			WaitOpenedAt: openRec.OpenedAt,
-			WaitEndedAt:  endedAt,
+			WaitEndedAt:  waitEnd,
 		}, nil
 	}
 
 	decision, validDecision := durable.DecodeApprovalDecisionPayload(payload)
 	if !validDecision || decision.ArgumentsDigest != openRec.ArgsDigest || decision.PreviewDigest != openRec.PrevDigest {
+		waitEnd := endedAt
+		if !openRec.ExpiresAt.IsZero() && waitEnd.After(openRec.ExpiresAt.UTC()) {
+			waitEnd = openRec.ExpiresAt.UTC()
+		}
 		if ctrl != nil {
-			ctrl.ResumeAfterApproval(openRec.OpenedAt, endedAt)
+			ctrl.ResumeAfterApproval(openRec.OpenedAt, waitEnd)
 		}
 		return durableWaitOutcome{
 			Failure: &recordedFailure{
@@ -265,7 +277,7 @@ func (b *Broker) waitDurableApproval(ctx context.Context, scope *durable.TurnSco
 				Detail: "tool " + `"` + key + `"` + " approval decision payload failed verification",
 			},
 			WaitOpenedAt: openRec.OpenedAt,
-			WaitEndedAt:  endedAt,
+			WaitEndedAt:  waitEnd,
 		}, nil
 	}
 	waitEnd := decision.ResolvedAt.UTC()
