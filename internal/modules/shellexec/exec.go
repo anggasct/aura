@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -32,6 +33,7 @@ type Options struct {
 type arguments struct {
 	Command []string `json:"command"`
 	Shell   bool     `json:"shell"`
+	Cwd     string   `json:"cwd,omitempty"`
 }
 
 type result struct {
@@ -73,6 +75,9 @@ func NewAdapter(options *Options) (toolbroker.Adapter, error) {
 			return nil, errors.New("exec: invalid environment entry")
 		}
 	}
+	if !hasEnvironmentKey(environment, "GIT_OPTIONAL_LOCKS") {
+		environment = append(environment, "GIT_OPTIONAL_LOCKS=0")
+	}
 	return func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
 		return run(ctx, request, constraints, &opts, environment)
 	}, nil
@@ -94,6 +99,10 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	}
 	if remoteCommandLine(args.Command) {
 		return toolbroker.ToolResult{}, errors.New("exec: remote command execution is not allowed")
+	}
+	subdir, err := resolveSubdir(options.Workspace, args.Cwd)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
 	}
 	command := args.Command[0]
 	commandArgs := slices.Clone(args.Command[1:])
@@ -119,6 +128,7 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	}
 	spec := &sandbox.Spec{
 		WorkingDir:     options.Workspace,
+		Subdir:         subdir,
 		ReadWritePaths: []string{options.Workspace},
 		AllowEnv:       environment,
 		Limits: sandbox.Limits{
@@ -168,6 +178,48 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	}, nil
 }
 
+func resolveSubdir(wsRoot, cwd string) (string, error) {
+	if cwd == "" {
+		return "", nil
+	}
+	if err := workspace.ValidateRelative(cwd); err != nil {
+		var coded *fault.Error[workspace.ErrorCode]
+		if errors.As(err, &coded) {
+			return "", toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s", coded.Detail)
+		}
+		return "", err
+	}
+	clean := filepath.ToSlash(filepath.Clean(cwd))
+	if clean == "." {
+		return "", nil
+	}
+	dir, err := workspace.OpenDir(wsRoot, clean)
+	if err != nil {
+		if fault.HasCode(err, workspace.ErrorCodeOutside) {
+			return "", toolbroker.Errorf(toolbroker.ResultPolicyDenied, "cwd is outside the workspace or uses a symlink")
+		}
+		if fault.HasCode(err, workspace.ErrorCodeUnsupported) {
+			return "", toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "workspace cwd confinement requires Linux")
+		}
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) {
+			return "", toolbroker.Errorf(toolbroker.ResultInvalidArgument, "cwd does not name an existing workspace directory")
+		}
+		return "", toolbroker.Errorf(toolbroker.ResultPolicyDenied, "cwd is not accessible")
+	}
+	_ = dir.Close()
+	return clean, nil
+}
+
+func hasEnvironmentKey(entries []string, key string) bool {
+	prefix := key + "="
+	for _, entry := range entries {
+		if strings.HasPrefix(entry, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func capOutput(value string, limit int64) string {
 	if limit <= 0 || int64(len(value)) <= limit {
 		return value
@@ -185,6 +237,8 @@ func signalName(sig int) string {
 		return "SIGBUS"
 	case syscall.SIGFPE:
 		return "SIGFPE"
+	case syscall.SIGHUP:
+		return "SIGHUP"
 	case syscall.SIGILL:
 		return "SIGILL"
 	case syscall.SIGINT:

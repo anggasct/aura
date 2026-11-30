@@ -94,6 +94,52 @@ func TestIntegrationWorkingDirConfined(t *testing.T) {
 	}
 }
 
+func TestIntegrationSubdirConfinedWithLandlock(t *testing.T) {
+	ws := t.TempDir()
+	nested := filepath.Join(ws, "pkg", "sub")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "ok.txt"), []byte("inside-sub"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(ws, "escape")); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := baseSpec(t)
+	spec.WorkingDir = ws
+	spec.Subdir = "pkg/sub"
+	spec.ReadWritePaths = []string{ws}
+	res, err := Run(t.Context(), &spec, "sh", "-c", "test -f ok.txt && pwd")
+	if err != nil {
+		t.Fatalf("Run subdir: %v", err)
+	}
+	if res.ExitCode != 0 || strings.TrimSpace(res.Output) != nested {
+		t.Fatalf("subdir result = %+v, want exit 0 pwd=%q", res, nested)
+	}
+
+	denyRead, err := Run(t.Context(), &spec, "cat", filepath.Join(outside, "secret.txt"))
+	if err != nil {
+		t.Fatalf("Run outside read: %v", err)
+	}
+	if denyRead.ExitCode == 0 {
+		t.Fatalf("landlock failed to block outside read from subdir: %+v", denyRead)
+	}
+
+	symSpec := baseSpec(t)
+	symSpec.WorkingDir = ws
+	symSpec.Subdir = "escape"
+	symSpec.ReadWritePaths = []string{ws}
+	if _, err := Run(t.Context(), &symSpec, "pwd"); !fault.HasCode(err, ErrorCodeSandboxInitFailed) {
+		t.Fatalf("symlink subdir err = %v, want sandbox_init_failed", err)
+	}
+}
+
 func TestIntegrationKillsWholeProcessGroupOnTimeout(t *testing.T) {
 	spec := baseSpec(t)
 	spec.Limits.Timeout = 400 * time.Millisecond

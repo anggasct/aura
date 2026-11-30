@@ -1,9 +1,11 @@
 package shellexec
 
 import (
+	"database/sql"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
@@ -13,13 +15,20 @@ type Deps struct {
 	Config       Config
 	Environment  []string
 	TaintTracker *workspace.Tracker
+	DB           *sql.DB
+	Now          func() time.Time
 }
 
 type Module struct {
 	adapter toolbroker.Adapter
+	store   *AllowStore
+	ops     *Operations
 }
 
-var _ toolbroker.ToolProvider = (*Module)(nil)
+var (
+	_ toolbroker.ToolProvider = (*Module)(nil)
+	_ operation.Provider      = (*Module)(nil)
+)
 
 func New(deps *Deps) (*Module, error) {
 	if deps == nil {
@@ -36,7 +45,15 @@ func New(deps *Deps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Module{adapter: adapter}, nil
+	var store *AllowStore
+	var ops *Operations
+	if deps.DB != nil {
+		store = NewAllowStore(deps.DB)
+		ops = NewOperations(deps.DB, deps.Now)
+	} else {
+		ops = UnavailableOperations()
+	}
+	return &Module{adapter: adapter, store: store, ops: ops}, nil
 }
 
 func (m *Module) Tools() []toolbroker.ToolRegistration {
@@ -44,4 +61,18 @@ func (m *Module) Tools() []toolbroker.ToolRegistration {
 		return nil
 	}
 	return []toolbroker.ToolRegistration{ToolRegistration(m.adapter)}
+}
+
+func (m *Module) Bindings() []operation.Binding {
+	if m == nil || m.ops == nil {
+		return UnavailableOperations().Bindings()
+	}
+	return m.ops.Bindings()
+}
+
+func (m *Module) AllowStore() *AllowStore {
+	if m == nil {
+		return nil
+	}
+	return m.store
 }

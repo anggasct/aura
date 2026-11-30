@@ -4320,6 +4320,10 @@
           },
           "shell": {
             "type": "boolean"
+          },
+          "cwd": {
+            "type": "string",
+            "minLength": 1
           }
         },
         "required": [
@@ -4339,6 +4343,7 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
+        "cwd",
         "shell",
         "command"
       ],

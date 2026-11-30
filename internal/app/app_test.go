@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -420,4 +421,40 @@ func newDurableRuntimeBuild() *build {
 	b := newBuild(&Options{Surface: SurfaceCommand, Config: &appconfig.LoadResult{Config: &cfg}})
 	b.logger = slog.New(slog.DiscardHandler)
 	return b
+}
+
+func TestExecAllowOperationsRegisterOnServerAndCommandSurfaces(t *testing.T) {
+	restoreDefaultLogger(t)
+	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
+
+	t.Run("server with tools registers exec operations", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("filesystem builtin tools require Linux")
+		}
+		ws := t.TempDir()
+		result := loadCompositionConfig(t, writeChatCompositionConfig(t, fmt.Sprintf("tools:\n  workspace: %s\n", ws)))
+		application := buildApp(t, &Options{
+			Surface:   SurfaceServer,
+			Config:    result,
+			LogLevel:  "debug",
+			LogFormat: "json",
+			LogOutput: io.Discard,
+		})
+		t.Cleanup(func() { _ = application.Close(context.Background()) })
+	})
+
+	t.Run("command surface without tools section registers exec operations", func(t *testing.T) {
+		result := loadCompositionConfig(t, writeChatCompositionConfig(t, ""))
+		result.Config.Tools = nil
+		var logs bytes.Buffer
+		application := buildApp(t, commandCompositionOptions(result, &logs, PartDurable))
+		t.Cleanup(func() { _ = application.Close(context.Background()) })
+		reg, err := application.commandOperations(t.Context())
+		if err != nil {
+			t.Fatalf("commandOperations: %v", err)
+		}
+		if _, ok := reg.Descriptor("exec.allow-list"); !ok {
+			t.Fatal("command operations registry is missing exec.allow-list")
+		}
+	})
 }

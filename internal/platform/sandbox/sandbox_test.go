@@ -5,6 +5,7 @@ package sandbox
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -41,6 +42,46 @@ func TestRunInvalidSpecFailsClosed(t *testing.T) {
 	_, err = Run(ctx, &Spec{WorkingDir: t.TempDir()}, "true")
 	if !fault.HasCode(err, ErrorCodeInvalidArgument) {
 		t.Fatalf("Run(zero timeout) = %v, want invalid_argument", err)
+	}
+	for _, bad := range []string{"/etc", "../outside", "a/../..", `a\b`, "a\x00b"} {
+		spec := &Spec{WorkingDir: t.TempDir(), Subdir: bad, Limits: Limits{Timeout: time.Second}}
+		if err := spec.validate(); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+			t.Fatalf("validate(Subdir=%q) = %v, want invalid_argument", bad, err)
+		}
+	}
+}
+
+func TestChdirSubdirConfinesToWorkingDir(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	nested := filepath.Join(root, "pkg", "sub")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := chdirSubdir(root, "escape"); err == nil {
+		t.Fatal("chdirSubdir followed symlink outside working dir")
+	}
+	if err := chdirSubdir(root, "../outside"); err == nil {
+		t.Fatal("chdirSubdir allowed parent traversal")
+	}
+	if err := chdirSubdir(root, "pkg/sub"); err != nil {
+		t.Fatalf("chdirSubdir valid subdir: %v", err)
+	}
+	got, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(nested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("cwd after chdirSubdir = %q, want %q", got, want)
 	}
 }
 

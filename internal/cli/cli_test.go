@@ -54,16 +54,15 @@ func TestChatWithoutModelFailsLoudly(t *testing.T) {
 	}
 }
 
-func TestRootHasNoExecCommand(t *testing.T) {
-	_, err := execute(t, "exec")
-	if err == nil {
-		t.Fatal("expected error for the removed exec stub, got nil")
+func TestRootExecCommandMountsAllowlistSubcommands(t *testing.T) {
+	out, err := execute(t, "exec", "--help")
+	if err != nil {
+		t.Fatalf("exec --help: %v", err)
 	}
-	if !strings.Contains(err.Error(), `unknown command "exec"`) {
-		t.Errorf("unexpected error: %v", err)
-	}
-	if code := exitCodeOf(t, "exec"); code != 2 {
-		t.Errorf("exec exit code = %d, want 2", code)
+	for _, sub := range []string{"allow-list", "allow-add", "allow-revoke"} {
+		if !strings.Contains(out, sub) {
+			t.Errorf("exec --help missing %q:\n%s", sub, out)
+		}
 	}
 }
 

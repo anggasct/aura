@@ -31,6 +31,9 @@ effects.mark exposure=host risk=change commit=transactional fresh=false notice=f
 effects.prune exposure=owner risk=destructive commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 effects.reconcile exposure=host risk=change commit=external fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 effects.retry exposure=host risk=change commit=external fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=in:approval_token caps=- tool=-
+exec.allow-add exposure=owner risk=trust_grant commit=transactional fresh=true notice=false sink=false untrusted=false preview=true confirm=preview_with_code network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+exec.allow-list exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+exec.allow-revoke exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 grants.list exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 grants.revoke exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 handoff.list exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=true preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_handoff_list
