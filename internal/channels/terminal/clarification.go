@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +17,7 @@ import (
 type clarificationAsk struct {
 	prompt  durable.ClarificationPrompt
 	reply   chan durable.ClarificationResolution
+	done    chan struct{}
 	claimed bool
 }
 
@@ -45,7 +45,12 @@ func (b *ClarificationBridge) Ask(ctx context.Context, prompt durable.Clarificat
 	if len(prompt.Questions) == 0 {
 		return durable.ClarificationResolution{}, errors.New("terminal: clarification prompt requires at least one question")
 	}
-	ask := &clarificationAsk{prompt: prompt, reply: make(chan durable.ClarificationResolution, 1)}
+	ask := &clarificationAsk{
+		prompt: prompt,
+		reply:  make(chan durable.ClarificationResolution, 1),
+		done:   make(chan struct{}),
+	}
+	defer close(ask.done)
 	b.mu.Lock()
 	if b.pending != nil {
 		b.mu.Unlock()
@@ -198,6 +203,8 @@ func serveClarificationPrompt(
 		awaitingOther := false
 		for {
 			select {
+			case <-ask.done:
+				return
 			case <-ctx.Done():
 				ask.answer(&durable.ClarificationResolution{
 					Status:  durable.ClarificationStateCancelled,
@@ -205,14 +212,17 @@ func serveClarificationPrompt(
 				})
 				return
 			case res, open := <-lines:
-				if !open || (res.err != nil && errors.Is(res.err, io.EOF)) {
+				if !open {
 					ask.answer(&durable.ClarificationResolution{
 						Status:  durable.ClarificationStateCancelled,
 						Answers: []durable.ClarificationAnswer{},
 					})
 					return
 				}
-				if res.err != nil {
+				if res.ack != nil {
+					close(res.ack)
+				}
+				if res.eof || res.err != nil {
 					ask.answer(&durable.ClarificationResolution{
 						Status:  durable.ClarificationStateCancelled,
 						Answers: []durable.ClarificationAnswer{},

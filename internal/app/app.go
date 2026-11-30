@@ -1746,6 +1746,20 @@ func (b *build) buildTurnRuntime() error {
 	if b.liveEvents == nil {
 		return invalidOptions("the turn runtime requires the live event bus")
 	}
+	var durableConfig *runtimeengine.DurableConfig
+	var countTurn func(context.Context, *turn.TurnRequest)
+	var channels []runtimechannelhost.ChannelPort
+	if b.onServer() {
+		if err := b.buildServerDurable(); err != nil {
+			return err
+		}
+		durableConfig = b.server.durableConfig
+		recorder := b.server.personaRecorder
+		countTurn = func(ctx context.Context, req *turn.TurnRequest) {
+			recorder.Turn(ctx, req.AgentID)
+		}
+		channels = b.server.channels
+	}
 	var broker turn.ToolBroker = terminal.DenyPolicy{}
 	b.operationPort = runtimeadk.NewOperationPort()
 	execOpts := append([]runtimeadk.ExecutorOption{runtimeadk.WithToolBudget(toolBudgetFromRuntime(b.cfg.Runtime)), runtimeadk.WithOperations(b.operationPort)}, b.execOpts...)
@@ -1762,20 +1776,6 @@ func (b *build) buildTurnRuntime() error {
 	b.executor = executor
 	hooks := slices.Clone(b.turnHooks)
 	outcomeHooks := slices.Clone(b.outcomeHooks)
-	var durableConfig *runtimeengine.DurableConfig
-	var countTurn func(context.Context, *turn.TurnRequest)
-	var channels []runtimechannelhost.ChannelPort
-	if b.onServer() {
-		if err := b.buildServerDurable(); err != nil {
-			return err
-		}
-		durableConfig = b.server.durableConfig
-		recorder := b.server.personaRecorder
-		countTurn = func(ctx context.Context, req *turn.TurnRequest) {
-			recorder.Turn(ctx, req.AgentID)
-		}
-		channels = b.server.channels
-	}
 	var onTurnCancel func(context.Context, *turn.TurnRequest)
 	if b.childMod != nil {
 		childMod := b.childMod

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
+	"github.com/anggasct/aura/internal/platform/turn"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 )
 
@@ -95,5 +97,29 @@ func TestDurableClarificationBridgeReconcileAndMissingAdapter(t *testing.T) {
 	got, _, _ = store.GetByToken(t.Context(), "fghijklmnopqrstuvwxyzabcde")
 	if !got.DeliveryClosed || len(stub.closed) != 1 {
 		t.Fatalf("loaded adapter should close delivery: closed=%v stub.closed=%v", got.DeliveryClosed, stub.closed)
+	}
+}
+
+func TestResolveClarificationScopeTelegramTopicsAndDiscordThreads(t *testing.T) {
+	t.Parallel()
+
+	tgPrivate, ok := resolveClarificationScope(turn.Origin("telegram:main"), json.RawMessage(`{"chat_id":100,"from_id":42}`))
+	if !ok || tgPrivate.Channel != durable.ClarificationChannelTelegram || tgPrivate.AccountName != "main" || tgPrivate.OwnerActor != "42" || tgPrivate.ScopeA != "100" || tgPrivate.ScopeB != "0" {
+		t.Fatalf("telegram private = %+v, %v", tgPrivate, ok)
+	}
+
+	tgTopic, ok := resolveClarificationScope(turn.Origin("telegram:main"), json.RawMessage(`{"chat_id":-100123,"message_thread_id":777,"from_id":42}`))
+	if !ok || tgTopic.ScopeA != "-100123" || tgTopic.ScopeB != "777" {
+		t.Fatalf("telegram topic = %+v, %v; want ScopeA=-100123 ScopeB=777", tgTopic, ok)
+	}
+
+	dcChan, ok := resolveClarificationScope(turn.Origin("discord:main"), json.RawMessage(`{"guild_id":"g1","channel_id":"c1","author_id":"u1"}`))
+	if !ok || dcChan.Channel != durable.ClarificationChannelDiscord || dcChan.ScopeA != "g1" || dcChan.ScopeB != "c1" || dcChan.OwnerActor != "u1" {
+		t.Fatalf("discord channel = %+v, %v", dcChan, ok)
+	}
+
+	dcThread, ok := resolveClarificationScope(turn.Origin("discord:main"), json.RawMessage(`{"guild_id":"g1","channel_id":"c-parent","thread_id":"t-child","author_id":"u1"}`))
+	if !ok || dcThread.ScopeA != "g1" || dcThread.ScopeB != "t-child" {
+		t.Fatalf("discord thread = %+v, %v; want ScopeA=g1 ScopeB=t-child", dcThread, ok)
 	}
 }

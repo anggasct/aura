@@ -6184,7 +6184,7 @@ func resolveClarificationScope(origin turn.Origin, replyContext json.RawMessage)
 	if account, ok := strings.CutPrefix(raw, "telegram:"); ok {
 		var ref struct {
 			ChatID   int64 `json:"chat_id"`
-			ThreadID int64 `json:"thread_id"`
+			ThreadID int64 `json:"message_thread_id"`
 			FromID   int64 `json:"from_id"`
 		}
 		if err := json.Unmarshal(replyContext, &ref); err != nil || ref.ChatID == 0 {
@@ -6208,17 +6208,22 @@ func resolveClarificationScope(origin turn.Origin, replyContext json.RawMessage)
 		var ref struct {
 			GuildID   string `json:"guild_id"`
 			ChannelID string `json:"channel_id"`
+			ThreadID  string `json:"thread_id"`
 			AuthorID  string `json:"author_id"`
 		}
-		if err := json.Unmarshal(replyContext, &ref); err != nil || ref.ChannelID == "" {
+		if err := json.Unmarshal(replyContext, &ref); err != nil || (ref.ChannelID == "" && ref.ThreadID == "") {
 			return clarify.ScopeBinding{}, false
+		}
+		scopeB := ref.ChannelID
+		if ref.ThreadID != "" {
+			scopeB = ref.ThreadID
 		}
 		return clarify.ScopeBinding{
 			Channel:     durable.ClarificationChannelDiscord,
 			AccountName: account,
 			OwnerActor:  ref.AuthorID,
 			ScopeA:      ref.GuildID,
-			ScopeB:      ref.ChannelID,
+			ScopeB:      scopeB,
 		}, true
 	}
 	return clarify.ScopeBinding{}, false

@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -95,6 +96,104 @@ func TestTerminalClarificationBridgeSingleMultiOtherAndCancel(t *testing.T) {
 		}
 		if res.Status != durable.ClarificationStateCancelled {
 			t.Fatalf("status = %s, want cancelled", res.Status)
+		}
+	})
+
+	t.Run("real readLines with ack handles multi-question and subsequent turn without deadlock", func(t *testing.T) {
+		t.Parallel()
+		bridge := NewClarificationBridge()
+		lines, _, _, stop := readLines(t.Context(), strings.NewReader("1\n1,2\no\ncustom note\nnext-turn-line\n"), 4096, nil)
+		defer stop()
+
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			<-bridge.readyCh()
+			ask := bridge.take()
+			serveClarificationPrompt(t.Context(), ask, func(string) {}, lines)
+		}()
+
+		res, err := bridge.Ask(t.Context(), durable.ClarificationPrompt{Questions: questions, Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("Ask: %v", err)
+		}
+		<-served
+		if res.Status != durable.ClarificationStateAnswered || len(res.Answers) != 3 {
+			t.Fatalf("res = %+v", res)
+		}
+		select {
+		case next := <-lines:
+			if next.ack != nil {
+				close(next.ack)
+			}
+			if next.line != "next-turn-line" {
+				t.Fatalf("next line = %q, want %q", next.line, "next-turn-line")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out reading subsequent line after clarification")
+		}
+	})
+
+	t.Run("real readLines EOF cancels cleanly", func(t *testing.T) {
+		t.Parallel()
+		bridge := NewClarificationBridge()
+		lines, _, _, stop := readLines(t.Context(), strings.NewReader(""), 4096, nil)
+		defer stop()
+
+		go func() {
+			<-bridge.readyCh()
+			ask := bridge.take()
+			serveClarificationPrompt(t.Context(), ask, func(string) {}, lines)
+		}()
+
+		res, err := bridge.Ask(t.Context(), durable.ClarificationPrompt{Questions: questions[:1], Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("Ask: %v", err)
+		}
+		if res.Status != durable.ClarificationStateCancelled {
+			t.Fatalf("status on EOF = %s, want cancelled", res.Status)
+		}
+	})
+
+	t.Run("timeout exits serveClarificationPrompt immediately without stealing future input", func(t *testing.T) {
+		t.Parallel()
+		bridge := NewClarificationBridge()
+		pr, pw := io.Pipe()
+		defer func() { _ = pw.Close() }()
+		lines, _, _, stop := readLines(t.Context(), pr, 4096, func() { _ = pr.Close() })
+		defer stop()
+
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			<-bridge.readyCh()
+			ask := bridge.take()
+			serveClarificationPrompt(t.Context(), ask, func(string) {}, lines)
+		}()
+
+		res, err := bridge.Ask(t.Context(), durable.ClarificationPrompt{Questions: questions[:1], Timeout: 25 * time.Millisecond})
+		if err != nil {
+			t.Fatalf("Ask: %v", err)
+		}
+		if res.Status != durable.ClarificationStateExpired {
+			t.Fatalf("status on timeout = %s, want expired", res.Status)
+		}
+		select {
+		case <-served:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("serveClarificationPrompt did not exit on Ask timeout")
+		}
+		_, _ = io.WriteString(pw, "after-timeout\n")
+		select {
+		case next := <-lines:
+			if next.ack != nil {
+				close(next.ack)
+			}
+			if next.line != "after-timeout" {
+				t.Fatalf("line after timeout = %q, want %q", next.line, "after-timeout")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out reading line after timeout")
 		}
 	})
 }
