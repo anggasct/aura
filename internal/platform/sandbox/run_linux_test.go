@@ -2,9 +2,13 @@ package sandbox
 
 import (
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 func TestUsernsProbeLeavesTheProcessNamespaceUnchanged(t *testing.T) {
@@ -76,4 +80,46 @@ func TestChildSysProcAttrIsolatesTheProcessTree(t *testing.T) {
 	if !attr.Setpgid {
 		t.Error("the child must lead its own process group")
 	}
+}
+
+func TestResolveExecutableSlashPathVsBareName(t *testing.T) {
+	if _, err := resolveExecutable("definitely-missing-aura-binary"); !fault.HasCode(err, ErrorCodeSandboxUnavailable) {
+		t.Fatalf("bare missing command err = %v, want %s", err, ErrorCodeSandboxUnavailable)
+	}
+	got, err := resolveExecutable("/nonexistent/aura/bin")
+	if err != nil || got != "/nonexistent/aura/bin" {
+		t.Fatalf("slash path = (%q, %v), want (/nonexistent/aura/bin, nil)", got, err)
+	}
+}
+
+func TestAwaitChildSetupBoundedReadAndCleanEOF(t *testing.T) {
+	t.Run("clean EOF succeeds", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe: %v", err)
+		}
+		defer func() { _ = r.Close() }()
+		_ = w.Close()
+		if err := awaitChildSetup(r, time.Second); err != nil {
+			t.Fatalf("awaitChildSetup = %v, want nil", err)
+		}
+	})
+	t.Run("oversized child error is bounded to maxChildInitErrBytes", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe: %v", err)
+		}
+		defer func() { _ = r.Close() }()
+		go func() {
+			_, _ = w.WriteString(strings.Repeat("x", maxChildInitErrBytes*2))
+			_ = w.Close()
+		}()
+		err = awaitChildSetup(r, time.Second)
+		if !fault.HasCode(err, ErrorCodeSandboxInitFailed) {
+			t.Fatalf("err = %v, want %s", err, ErrorCodeSandboxInitFailed)
+		}
+		if len(err.Error()) > maxChildInitErrBytes+128 {
+			t.Fatalf("err length = %d, want bounded near %d", len(err.Error()), maxChildInitErrBytes)
+		}
+	})
 }

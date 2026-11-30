@@ -217,7 +217,7 @@ func runWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec, comman
 	go func() { waitDone <- cmd.Wait() }()
 	initErrCh := make(chan error, 1)
 	go func() {
-		initErr, _ := io.ReadAll(errR)
+		initErr, _ := io.ReadAll(io.LimitReader(errR, maxChildInitErrBytes))
 		_ = errR.Close()
 		if len(initErr) > 0 {
 			initErrCh <- Errorf(ErrorCodeSandboxInitFailed, "child setup: %s", strings.TrimSpace(string(initErr)))

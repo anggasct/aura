@@ -3,10 +3,12 @@ package shellexec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/sandbox"
@@ -47,11 +49,15 @@ func TestAdapterRejectsRemoteCommandsBeforeSandbox(t *testing.T) {
 }
 
 func TestCapOutput(t *testing.T) {
-	if got := capOutput("abcdef", 3); got != "abc" {
-		t.Fatalf("capOutput = %q, want abc", got)
+	if got, truncated := capOutput("abcdef", 3); got != "abc" || !truncated {
+		t.Fatalf("capOutput = (%q, %v), want (abc, true)", got, truncated)
 	}
-	if got := capOutput("abc", 3); got != "abc" {
-		t.Fatalf("capOutput preserved value = %q", got)
+	if got, truncated := capOutput("abc", 3); got != "abc" || truncated {
+		t.Fatalf("capOutput = (%q, %v), want (abc, false)", got, truncated)
+	}
+	got, truncated := capOutput("aéé", 2)
+	if !truncated || got != "a" || !utf8.ValidString(got) {
+		t.Fatalf("capOutput UTF-8 = (%q, %v), want (a, true)", got, truncated)
 	}
 }
 
@@ -174,6 +180,198 @@ func TestExecReportsSignalAndReason(t *testing.T) {
 			}
 			if decoded.Signal != tc.wantSignal || decoded.SignalName != tc.wantSignalName || decoded.Reason != tc.wantReason {
 				t.Fatalf("got (%d, %q, %q), want (%d, %q, %q)", decoded.Signal, decoded.SignalName, decoded.Reason, tc.wantSignal, tc.wantSignalName, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestExecDiagnosticClassifierAndFlags(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		sandbox   sandbox.Result
+		wantClass toolbroker.ResultClass
+		wantCode  ErrorCode
+		wantText  string
+	}{
+		{
+			name:      "oom killed",
+			sandbox:   sandbox.Result{ExitCode: -1, Signal: int(syscall.SIGKILL), OOMKilled: true, Stderr: "secret-stderr-marker"},
+			wantClass: toolbroker.ResultExecutionFailed,
+			wantCode:  ErrorCodeExecOOMKilled,
+			wantText:  "killed by cgroup OOM killer (memory limit exceeded)",
+		},
+		{
+			name:      "disk limited overrides terminated",
+			sandbox:   sandbox.Result{ExitCode: -1, Signal: int(syscall.SIGKILL), Terminated: true, DiskLimited: true, Stderr: "secret-stderr-marker"},
+			wantClass: toolbroker.ResultExecutionFailed,
+			wantCode:  ErrorCodeExecDiskLimited,
+			wantText:  "killed after exceeding workspace disk limit",
+		},
+		{
+			name:      "file limited",
+			sandbox:   sandbox.Result{ExitCode: -1, FileLimited: true},
+			wantClass: toolbroker.ResultExecutionFailed,
+			wantCode:  ErrorCodeExecFileLimited,
+			wantText:  "killed after exceeding file size limit",
+		},
+		{
+			name:      "pids limited",
+			sandbox:   sandbox.Result{ExitCode: 1, PidsLimited: true},
+			wantClass: toolbroker.ResultExecutionFailed,
+			wantCode:  ErrorCodeExecPidsLimited,
+			wantText:  "failed after exceeding process limit (cgroup pids.max)",
+		},
+		{
+			name:      "timed out",
+			sandbox:   sandbox.Result{ExitCode: -1, Signal: int(syscall.SIGKILL), Terminated: true, TimedOut: true},
+			wantClass: toolbroker.ResultDeadlineExceeded,
+			wantCode:  ErrorCodeExecTimedOut,
+			wantText:  "killed after exceeding execution timeout",
+		},
+		{
+			name:      "exit 127 command not found",
+			sandbox:   sandbox.Result{ExitCode: 127},
+			wantClass: toolbroker.ResultExecutionFailed,
+			wantCode:  ErrorCodeExecCommandNotFound,
+			wantText:  "command not found (exit code 127)",
+		},
+		{
+			name:      "exit 126 not executable",
+			sandbox:   sandbox.Result{ExitCode: 126},
+			wantClass: toolbroker.ResultExecutionFailed,
+			wantCode:  ErrorCodeExecNotExecutable,
+			wantText:  "command could not be executed (exit code 126)",
+		},
+		{
+			name:      "silent non-zero exit",
+			sandbox:   sandbox.Result{ExitCode: 2},
+			wantClass: toolbroker.ResultExecutionFailed,
+			wantCode:  ErrorCodeExecNonZeroExit,
+			wantText:  "command exited with status 2",
+		},
+		{
+			name:      "abnormal negative exit without signal",
+			sandbox:   sandbox.Result{ExitCode: -1},
+			wantClass: toolbroker.ResultExecutionFailed,
+			wantCode:  ErrorCodeExecAbnormalExit,
+			wantText:  "command exited abnormally (exit code -1)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adapter, err := NewAdapter(&Options{
+				Workspace:      t.TempDir(),
+				Timeout:        time.Second,
+				MaxStdoutBytes: 8,
+				MaxStderrBytes: 8,
+				runner: func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error) {
+					return tc.sandbox, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			got, err := adapter(t.Context(), &toolbroker.ToolRequest{
+				ToolName:    "exec",
+				ToolVersion: "v1",
+				Arguments:   json.RawMessage(`{"command":["run"]}`),
+			}, approval.Constraints{})
+			if err != nil {
+				t.Fatalf("adapter: %v", err)
+			}
+			if got.Class != tc.wantClass || got.ErrorCode != string(tc.wantCode) || got.Diagnostic != tc.wantText {
+				t.Fatalf("got (%s, %q, %q), want (%s, %q, %q)", got.Class, got.ErrorCode, got.Diagnostic, tc.wantClass, tc.wantCode, tc.wantText)
+			}
+			if strings.Contains(got.Diagnostic, "secret-stderr-marker") {
+				t.Fatalf("Diagnostic leaked raw stderr: %q", got.Diagnostic)
+			}
+			var decoded result
+			if err := json.Unmarshal(got.Output, &decoded); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if decoded.Reason != tc.wantText || decoded.OOMKilled != tc.sandbox.OOMKilled || decoded.DiskLimited != tc.sandbox.DiskLimited || decoded.FileLimited != tc.sandbox.FileLimited || decoded.PidsLimited != tc.sandbox.PidsLimited || decoded.TimedOut != tc.sandbox.TimedOut {
+				t.Fatalf("decoded = %+v, want reason %q and matching flags", decoded, tc.wantText)
+			}
+		})
+	}
+}
+
+func TestExecPreExecutionFailuresWrapNotPerformed(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		args       string
+		runnerErr  error
+		wantCode   string
+		wantNotPrf bool
+	}{
+		{
+			name:       "remote command",
+			args:       `{"command":["ssh","host"]}`,
+			wantCode:   string(ErrorCodeRemoteCommandDenied),
+			wantNotPrf: true,
+		},
+		{
+			name:       "missing cwd",
+			args:       `{"command":["ls"],"cwd":"missing-dir"}`,
+			wantCode:   string(ErrorCodeCwdNotFound),
+			wantNotPrf: true,
+		},
+		{
+			name:       "sandbox init failed",
+			args:       `{"command":["/nonexistent/bin"]}`,
+			runnerErr:  sandbox.Errorf(sandbox.ErrorCodeSandboxInitFailed, "child setup: exec /nonexistent/bin: no such file or directory"),
+			wantCode:   string(sandbox.ErrorCodeSandboxInitFailed),
+			wantNotPrf: true,
+		},
+		{
+			name:       "sandbox unavailable",
+			args:       `{"command":["missing-cmd"]}`,
+			runnerErr:  sandbox.Errorf(sandbox.ErrorCodeSandboxUnavailable, "resolve missing-cmd: not found"),
+			wantCode:   string(sandbox.ErrorCodeSandboxUnavailable),
+			wantNotPrf: true,
+		},
+		{
+			name:       "unknown post-launch error stays unwrapped",
+			args:       `{"command":["ls"]}`,
+			runnerErr:  errors.New("unexpected wait error"),
+			wantNotPrf: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adapter, err := NewAdapter(&Options{
+				Workspace:      t.TempDir(),
+				Timeout:        time.Second,
+				MaxStdoutBytes: 1024,
+				MaxStderrBytes: 1024,
+				runner: func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error) {
+					return sandbox.Result{}, tc.runnerErr
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			_, err = adapter(t.Context(), &toolbroker.ToolRequest{
+				ToolName:    "exec",
+				ToolVersion: "v1",
+				Arguments:   json.RawMessage(tc.args),
+			}, approval.Constraints{})
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			var np *toolbroker.NotPerformedError
+			isNP := errors.As(err, &np)
+			if isNP != tc.wantNotPrf {
+				t.Fatalf("NotPerformed = %v (err=%v), want %v", isNP, err, tc.wantNotPrf)
+			}
+			if tc.wantNotPrf && np.Code != tc.wantCode {
+				t.Fatalf("NotPerformed code = %q, want %q", np.Code, tc.wantCode)
 			}
 		})
 	}

@@ -223,6 +223,12 @@ func (m *Module) mapToolObservation(obs *toolbroker.Observation) (*RecordInput, 
 		idempotencyKey = fmt.Sprintf("nonowner:%s:%s:%s:%d", obs.AgentID, obs.ToolName, obs.Class, m.now().UTC().Unix()/60)
 	}
 
+	var detail, excerpt string
+	if pClass == principal.ClassOwner && !obs.Tainted && obs.Diagnostic != "" && diagnosticCategoryAllowed(category) {
+		detail = SanitizeObservedText(obs.Diagnostic, MaxDetailBytes, m.vault)
+		excerpt = SanitizeObservedText(obs.Diagnostic, MaxExcerptBytes, m.vault)
+	}
+
 	return &RecordInput{
 		Category:          category,
 		CapabilityGroup:   group,
@@ -232,7 +238,7 @@ func (m *Module) mapToolObservation(obs *toolbroker.Observation) (*RecordInput, 
 		Status:            status,
 		Severity:          severity,
 		Summary:           sanitizeMetaString(summary, MaxSummaryBytes),
-		Detail:            "",
+		Detail:            detail,
 		EntryTainted:      false,
 		EntryTaintSource:  "",
 		OccurrenceTainted: obs.Tainted,
@@ -244,10 +250,14 @@ func (m *Module) mapToolObservation(obs *toolbroker.Observation) (*RecordInput, 
 		TurnID:            obs.TurnID,
 		ToolName:          sanitizeMetaString(obs.ToolName, 128),
 		ErrorCode:         sanitizeMetaString(errOrClass, 64),
-		Excerpt:           "",
+		Excerpt:           excerpt,
 		IdempotencyKey:    sanitizeMetaString(idempotencyKey, 256),
 		MaxOccurrences:    m.cfg.MaxOccurrencesPerEntry,
 	}, true
+}
+
+func diagnosticCategoryAllowed(category string) bool {
+	return category == CategoryToolFailure || category == CategoryMissingCapability || category == CategoryUnsupportedSource
 }
 
 func (m *Module) AfterTurnOutcome(ctx context.Context, req *turn.TurnRequest, outcome turn.Outcome, events []turn.Event) error {

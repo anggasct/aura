@@ -152,7 +152,7 @@ func launchSession(ctx context.Context, cgroups *cgroupHost, req *SessionRequest
 
 func awaitChildSetup(errR *os.File, limit time.Duration) error {
 	_ = errR.SetReadDeadline(time.Now().Add(limit))
-	initErr, readErr := io.ReadAll(errR)
+	initErr, readErr := io.ReadAll(io.LimitReader(errR, maxChildInitErrBytes))
 	if len(initErr) > 0 {
 		return Errorf(ErrorCodeSandboxInitFailed, "child setup: %s", strings.TrimSpace(string(initErr)))
 	}

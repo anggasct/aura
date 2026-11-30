@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -35,6 +37,49 @@ var resultClassSkip = []string{
 	string(ResultUntrustedInputTrustGrant),
 	string(ResultOwnerTurnRequired),
 	string(ResultFreshApprovalRequired),
+}
+
+const (
+	maxDiagnosticBytes = 256
+	maxErrorCodeBytes  = 64
+)
+
+func trimUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		if maxBytes <= 0 {
+			return ""
+		}
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
+func sanitizeErrorCode(code string) string {
+	return trimUTF8Bytes(strings.TrimSpace(code), maxErrorCodeBytes)
+}
+
+func sanitizeDiagnostic(raw string, secrets []string) string {
+	if raw == "" {
+		return ""
+	}
+	redacted := string(redact([]byte(raw), secrets))
+	single := strings.Join(strings.Fields(redacted), " ")
+	return trimUTF8Bytes(single, maxDiagnosticBytes)
+}
+
+func extractObservedDiagnostic(err error, secrets []string) string {
+	if err == nil {
+		return ""
+	}
+	var fe *fault.Error[ResultClass]
+	if errors.As(err, &fe) && fe != nil && fe.Detail != "" {
+		return sanitizeDiagnostic(fe.Detail, secrets)
+	}
+	return sanitizeDiagnostic(err.Error(), secrets)
 }
 
 func extractObservedErrorCode(err error) string {
@@ -185,7 +230,10 @@ func (b *Broker) runJournaledTool(ctx context.Context, call *journaledTool) ([]b
 		classified := b.classifyExecutionError(ctx, call.canonical, err)
 		return encodeOutcomeFailureWithCode(classified.Code, classified.Detail, errorCode)
 	}
-	result.Output = redactOutput(result.Output, b.secretValues())
+	secrets := b.secretValues()
+	result.Output = redactOutput(result.Output, secrets)
+	result.ErrorCode = sanitizeErrorCode(result.ErrorCode)
+	result.Diagnostic = sanitizeDiagnostic(result.Diagnostic, secrets)
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		return encodeOutcomeFailure(ResultExecutionFailed, fmt.Sprintf("tool %q returned output that is not valid JSON", toolKey(call.canonical)))

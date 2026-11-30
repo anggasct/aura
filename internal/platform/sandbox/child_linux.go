@@ -12,7 +12,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const childInitFailedExit = 126
+const (
+	childInitFailedExit  = 126
+	maxChildInitErrBytes = 4096
+)
 
 type childConfig struct {
 	Profile        Profile  `json:"profile"`
@@ -37,7 +40,6 @@ func RunChild() int {
 		reportChildInit(err)
 		return childInitFailedExit
 	}
-	_ = unix.Close(4) // init-error pipe: silence EOF signals a clean setup
 	if err := unix.Exec(cfg.Command, append([]string{cfg.Command}, cfg.Args...), cfg.AllowEnv); err != nil {
 		reportChildInit(fmt.Errorf("exec %s: %w", cfg.Command, err))
 		return childInitFailedExit
@@ -61,6 +63,9 @@ func readChildConfig() (childConfig, error) {
 func setupChild(cfg *childConfig) error {
 	if err := closeExtraFds(); err != nil {
 		return err
+	}
+	if _, err := unix.FcntlInt(4, unix.F_SETFD, unix.FD_CLOEXEC); err != nil {
+		return fmt.Errorf("set init-err cloexec: %w", err)
 	}
 	if err := applyRlimits(cfg.Profile, &cfg.Limits); err != nil {
 		return err
@@ -104,10 +109,27 @@ func chdirSubdir(workingDir, subdir string) error {
 }
 
 func reportChildInit(err error) {
-	if f := os.NewFile(4, "init-err"); f != nil {
-		_, _ = f.WriteString(err.Error())
-		_ = f.Close()
+	if err == nil {
+		_ = unix.Close(4)
+		return
 	}
+	msg := []byte(err.Error())
+	for len(msg) > 0 {
+		n, werr := unix.Write(4, msg)
+		if n > 0 {
+			msg = msg[n:]
+		}
+		if werr != nil {
+			if errors.Is(werr, unix.EINTR) {
+				continue
+			}
+			break
+		}
+		if n == 0 {
+			break
+		}
+	}
+	_ = unix.Close(4)
 }
 
 func closeExtraFds() error {
