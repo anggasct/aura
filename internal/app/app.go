@@ -426,6 +426,10 @@ func ConfigSchema(out io.Writer) error {
 	return err
 }
 
+func ValidateConfig(cfg *appconfig.Config) error {
+	return validateLoadedConfig(cfg)
+}
+
 func validateLoadedConfig(cfg *appconfig.Config) error {
 	registry, err := buildAgentRegistry(cfg)
 	if err != nil {

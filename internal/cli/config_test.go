@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -75,5 +77,104 @@ func TestConfigCheckReportsOKAndFailures(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Dir(missing)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the directory of an explicit missing path was created: stat err = %v", err)
+	}
+}
+
+func TestConfigInitEndToEndAndExitCodes(t *testing.T) {
+	home := t.TempDir()
+	xdgConfig := filepath.Join(home, "xdg-config")
+	xdgData := filepath.Join(home, "xdg-data")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	t.Setenv("AURA_CONFIG", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+
+	outDir := t.TempDir()
+	for _, profile := range []string{"minimal", "full"} {
+		t.Run("roundtrip_"+profile, func(t *testing.T) {
+			dest := filepath.Join(outDir, profile+".yaml")
+			out, err := execute(t, "config", "init", "--out", dest, "--profile", profile, "--json")
+			if err != nil {
+				t.Fatalf("config init (%s): %v", profile, err)
+			}
+			var payload struct {
+				Path         string `json:"path"`
+				Profile      string `json:"profile"`
+				BytesWritten int64  `json:"bytes_written"`
+				Overwritten  bool   `json:"overwritten"`
+			}
+			if err := json.Unmarshal([]byte(out), &payload); err != nil {
+				t.Fatalf("unmarshal --json output %q: %v", out, err)
+			}
+			if payload.Path != dest || payload.Profile != profile || payload.BytesWritten <= 0 || payload.Overwritten {
+				t.Fatalf("unexpected json payload: %+v", payload)
+			}
+			checkOut, err := execute(t, "config", "check", "--config", dest)
+			if err != nil {
+				t.Fatalf("config check (%s): %v", profile, err)
+			}
+			if !strings.Contains(checkOut, "config ok: "+profile+".yaml") {
+				t.Fatalf("check output = %q, want config ok", checkOut)
+			}
+		})
+	}
+
+	if _, err := os.Stat(filepath.Join(xdgConfig, "aura", "config.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("config init --out unexpectedly created default config: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(xdgData, "aura")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("config init --out unexpectedly created data directory: %v", err)
+	}
+
+	viaFlag := filepath.Join(outDir, "via-flag.yaml")
+	if _, err := execute(t, "config", "init", "--config", viaFlag); err != nil {
+		t.Fatalf("config init --config: %v", err)
+	}
+	if _, err := os.Stat(viaFlag); err != nil {
+		t.Fatalf("expected file at --config path: %v", err)
+	}
+
+	viaEnv := filepath.Join(outDir, "via-env.yaml")
+	t.Setenv("AURA_CONFIG", viaEnv)
+	if _, err := execute(t, "config", "init"); err != nil {
+		t.Fatalf("config init via AURA_CONFIG: %v", err)
+	}
+	if _, err := os.Stat(viaEnv); err != nil {
+		t.Fatalf("expected file at AURA_CONFIG path: %v", err)
+	}
+	t.Setenv("AURA_CONFIG", "")
+
+	sentinel := []byte("version: 1\n# keep\n")
+	if err := os.WriteFile(viaFlag, sentinel, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := exitCodeOf(t, "config", "init", "--out", viaFlag); code != 1 {
+		t.Fatalf("no-clobber exit code = %d, want 1", code)
+	}
+	gotAfterNoClobber, err := os.ReadFile(viaFlag)
+	if err != nil || !bytes.Equal(gotAfterNoClobber, sentinel) {
+		t.Fatalf("existing file modified on no-clobber failure")
+	}
+	if code := exitCodeOf(t, "config", "init", "--out", viaFlag, "--overwrite"); code != 0 {
+		t.Fatalf("overwrite exit code = %d, want 0", code)
+	}
+
+	linkPath := filepath.Join(outDir, "symlink.yaml")
+	if err := os.Symlink(viaFlag, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if code := exitCodeOf(t, "config", "init", "--out", linkPath, "--overwrite"); code != 1 {
+		t.Fatalf("symlink overwrite exit code = %d, want 1", code)
+	}
+
+	if code := exitCodeOf(t, "config", "init", "--out", filepath.Join(outDir, "bad.yaml"), "--profile", "unknown"); code != 2 {
+		t.Fatalf("invalid --profile exit code = %d, want 2", code)
+	}
+	if code := exitCodeOf(t, "config", "init", "--out", ""); code != 2 {
+		t.Fatalf("empty --out exit code = %d, want 2", code)
+	}
+	if code := exitCodeOf(t, "config", "init", "--out", outDir+"/"); code != 2 {
+		t.Fatalf("trailing-slash --out exit code = %d, want 2", code)
 	}
 }

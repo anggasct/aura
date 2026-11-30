@@ -293,6 +293,16 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 			return run(cmd.Context(), invoker)
 		case "config.schema":
 			return ConfigSchema(cmd.OutOrStdout())
+		case "config.init":
+			configPath := ""
+			if gf != nil {
+				configPath = gf.ConfigPath
+			}
+			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{configCatalog()}, configBindings(nil, configPath))
+			if err != nil {
+				return err
+			}
+			return run(cmd.Context(), invoker)
 		case "config.check":
 			if asJSON, _ := cmd.Flags().GetBool("json"); !asJSON {
 				return ConfigCheck(cmd, gf)
@@ -911,6 +921,43 @@ func configCatalog() operation.Catalog {
 				},
 			},
 			{
+				ID:          "config.init",
+				Summary:     "Write an annotated starter Aura configuration file",
+				Description: "Create an annotated, valid version-1 Aura configuration file on the host with 0600 permissions without overwriting existing files unless --overwrite is set.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{
+						Name:      "out",
+						Kind:      operation.KindString,
+						MaxLength: 4096,
+						Summary:   "destination config file path (defaults to --config, AURA_CONFIG, or standard user config path)",
+					},
+					{
+						Name:    "overwrite",
+						Kind:    operation.KindBoolean,
+						Summary: "overwrite an existing regular destination file",
+					},
+					{
+						Name:    "profile",
+						Kind:    operation.KindEnum,
+						Enum:    []operation.EnumValue{{Value: appconfig.InitProfileMinimal}, {Value: appconfig.InitProfileFull}},
+						Default: json.RawMessage(`"minimal"`),
+						Summary: "starter template profile (minimal or full)",
+					},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "path"},
+						{Name: "profile"},
+						{Name: "bytes_written"},
+						{Name: "overwritten"},
+					},
+				},
+			},
+			{
 				ID:          "config.schema",
 				Summary:     "Print the JSON Schema of the configuration file",
 				Description: "Return the JSON Schema describing the Aura configuration file.",
@@ -1065,6 +1112,37 @@ func configBindings(cfg *appconfig.Config, configPath string) []operation.Bindin
 					return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "failed to encode config check result")
 				}
 				return operation.Result{Data: raw}, nil
+			},
+		},
+		{
+			ID: "config.init",
+			Handle: func(_ context.Context, call *operation.Call) (operation.Result, error) {
+				var in struct {
+					Out       *string `json:"out"`
+					Overwrite bool    `json:"overwrite"`
+					Profile   string  `json:"profile"`
+				}
+				if err := call.Decode(&in); err != nil {
+					return operation.Result{}, err
+				}
+				var targetPath string
+				if in.Out != nil {
+					targetPath = *in.Out
+				} else {
+					resolved, _, err := appconfig.ResolvePath(configPath)
+					if err != nil {
+						return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+					}
+					targetPath = resolved
+				}
+				res, err := appconfig.WriteStarterConfig(targetPath, in.Profile, in.Overwrite)
+				if err != nil {
+					if fault.HasCode(err, appconfig.ErrorCodeInvalidInitInput) {
+						return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, err.Error())
+					}
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				return operation.JSONResult(res)
 			},
 		},
 		{

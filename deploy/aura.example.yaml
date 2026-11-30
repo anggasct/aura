@@ -1,0 +1,181 @@
+# Aura production reference configuration.
+# Copy to config.yaml (or generate one with: aura config init --profile full)
+# and validate any edits with: aura config check --config /path/to/config.yaml
+#
+# Secrets must always be referenced via env://VAR or file:///abs/path;
+# never embed raw API keys or channel tokens in YAML.
+version: 1
+
+models:
+  definitions:
+    primary:
+      protocol: anthropic_messages
+      model: claude-sonnet-5-5
+      api_key_ref: env://ANTHROPIC_API_KEY
+      capabilities:
+        streaming: true
+        tools: true
+        structured_output: true
+        reasoning: true
+        context_tokens: 200000
+        tokenizer: cl100k
+        usage_reporting: true
+    # auxiliary:
+    #   protocol: anthropic_messages
+    #   model: claude-haiku-4-5
+    #   api_key_ref: env://ANTHROPIC_API_KEY
+  # routing:
+  #   default: primary
+  #   compression: auxiliary
+
+# Keep storage.path and tools.workspace in separate, non-nested directories.
+storage:
+  path: /var/lib/aura/data
+  busy_timeout: 5s
+  artifact_quota: 1GiB
+  backup_directory: backups
+  backup_retention: 14
+
+tools:
+  workspace: /var/lib/aura/workspace
+  exec:
+    timeout: 30s
+    max_stdout_bytes: 65536
+    max_stderr_bytes: 65536
+  fetch:
+    timeout: 30s
+    max_redirects: 5
+    max_encoded_bytes: 2097152
+    max_decoded_bytes: 8388608
+  web_search:
+    provider: duckduckgo
+    max_results: 5
+
+workflows:
+  definitions_dir: /etc/aura/workflows
+  max_concurrent_steps: 4
+  default_step_timeout: 5m0s
+
+# Channels are disabled by default. Configure accounts via env:// or file:// refs.
+channels:
+  discord:
+    enabled: false
+    # accounts:
+    #   - id: main
+    #     token_ref: env://DISCORD_BOT_TOKEN
+    #     # Always quote 64-bit Discord snowflake IDs as strings.
+    #     owner_user_id: "123456789012345678"
+    #     # Keep link_previews false unless you explicitly want embed expansion.
+    #     link_previews: false
+  telegram:
+    enabled: false
+    # accounts:
+    #   - id: main
+    #     token_ref: file:///etc/aura/secrets/telegram-bot-token
+    #     owner_user_id: "123456789"
+    #     link_previews: false
+  email:
+    enabled: false
+  http:
+    enabled: false
+    listen_address: 127.0.0.1:8284
+
+broadcast:
+  timezone: UTC
+  quiet_hours:
+    enabled: false
+    start: "23:00"
+    end: "07:00"
+  agent_notices_per_hour: 10
+  max_digest_items: 20
+
+scheduler:
+  enabled: true
+  default_timezone: UTC
+  occurrence_retention: 720h0m0s
+
+skills:
+  enabled: true
+  roots:
+    - /srv/aura/skills
+  auto_select: true
+  max_indexed_skills: 256
+  max_instruction_tokens: 5000
+  max_session_context_tokens: 15000
+  max_resource_bytes: 8388608
+
+children:
+  enabled: true
+  max_depth: 1
+  max_active_per_parent: 2
+  max_active_global: 4
+  default_timeout: 5m0s
+  max_timeout: 30m0s
+  recovery: interrupt
+
+# Enabling memory.embedding_enabled or profile.embedding_enabled requires
+# configuring knowledge.embedding.
+memory:
+  enabled: true
+  embedding_enabled: false
+  recall_token_budget: 2000
+  summary_ttl: 720h0m0s
+
+profile:
+  enabled: true
+  embedding_enabled: false
+  max_context_facts: 20
+  max_context_tokens: 1024
+  candidate_min_confidence: 0.7
+
+context:
+  enabled: true
+  recent_complete_turns: 10
+  safety_margin_tokens: 1024
+  high_water_ratio: 0.9
+  summary:
+    task: compression
+    max_source_tokens: 32768
+    max_output_tokens: 2048
+    prompt_version: v1
+
+vision:
+  enabled: true
+  max_encoded_bytes: 20971520
+  max_images: 4
+  detail: auto
+
+replay:
+  enabled: true
+  max_events: 10000
+  max_transcript_bytes: 8MiB
+
+plugins:
+  desired: []
+  # desired:
+  #   - id: google-calendar
+  #     version: 0.1.0
+
+# Optional reference blocks (uncomment as needed):
+# owner:
+#   secret_ref: env://AURA_OWNER_SECRET
+# agents:
+#   default: main
+# bindings: []
+# knowledge:
+#   enabled: false
+# mcp:
+#   servers: []
+# capabilities:
+#   enabled: []
+# logging:
+#   level: info
+#   format: text
+# server:
+#   listen_address: 127.0.0.1:8080
+# health:
+#   enabled: true
+# usage:
+#   enabled: true
+# telemetry:
+#   enabled: false
