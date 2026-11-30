@@ -176,11 +176,10 @@ func startBridgeWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec
 	_ = stdinR.Close()
 	_ = stdoutW.Close()
 	_ = configR.Close()
-	_, _ = configW.Write(payload)
-	_ = configW.Close()
-	_ = errW.Close()
 
 	if err := cg.attach(cmd.Process.Pid); err != nil {
+		_ = configW.Close()
+		_ = errW.Close()
 		_ = stdinW.Close()
 		_ = stdoutR.Close()
 		_ = errR.Close()
@@ -190,6 +189,10 @@ func startBridgeWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec
 		_ = cg.destroy()
 		return nil, Errorf(ErrorCodeSandboxInitFailed, "attach child to cgroup: %v", pathlessCause(err))
 	}
+
+	_, _ = configW.Write(payload)
+	_ = configW.Close()
+	_ = errW.Close()
 
 	if err := awaitBridgeSetup(ctx, errR, opts.SetupTimeout); err != nil {
 		_ = stdinW.Close()
@@ -257,7 +260,7 @@ func startBridgeWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec
 			waitErr = <-waitDone
 		case req := <-stopCh:
 			_ = stdinW.Close()
-			if req.grace > 0 {
+			if req.grace > 0 && !sigtermDroppedByInit(cmd.Process.Pid) {
 				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 				graceTimer := time.NewTimer(req.grace)
 				select {

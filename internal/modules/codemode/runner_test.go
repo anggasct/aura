@@ -553,3 +553,82 @@ func TestModuleRegistration(t *testing.T) {
 		t.Fatalf("unexpected registrations: %+v", regs)
 	}
 }
+
+func TestReviewFixRegressions(t *testing.T) {
+	if got := mapInnerResultClass(toolbroker.ResultUntrustedInputNoApprover); got != ErrorCodeApprovalRequired {
+		t.Fatalf("mapInnerResultClass(ResultUntrustedInputNoApprover) = %q, want %q", got, ErrorCodeApprovalRequired)
+	}
+	if got := mapInnerBrokerError(toolbroker.Errorf(toolbroker.ResultUntrustedInputNoApprover, "no approver")); got != ErrorCodeApprovalRequired {
+		t.Fatalf("mapInnerBrokerError(ResultUntrustedInputNoApprover) = %q, want %q", got, ErrorCodeApprovalRequired)
+	}
+
+	const keySecret = "secret-map-key-token-445566"
+	vault := secret.New()
+	vault.Set("key_secret", keySecret)
+	redacted := redactValue(map[string]any{
+		"prefix_" + keySecret: "val_" + keySecret,
+	}, vault)
+	raw, err := json.Marshal(redacted)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(raw), keySecret) {
+		t.Fatalf("secret leaked in redacted JSON map key or value: %s", raw)
+	}
+
+	cfg := Default()
+	cfg.MaxOutputBytes = 4096
+	cfg.MaxToolCalls = 50
+	broker := &fakeBroker{
+		defs: map[string]tools.Definition{
+			"kb_search": {Name: "kb_search", Version: tools.Version},
+		},
+		handler: func(_ context.Context, _ *toolbroker.ToolRequest) (toolbroker.ToolResult, error) {
+			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+		},
+	}
+	runner, err := NewRunner(&RunnerDeps{
+		Config:           cfg,
+		Broker:           broker,
+		ToolResolver:     stubToolResolver{allowedTools: map[string]bool{"kb_search": true}},
+		HostCapabilities: []string{"exec-linux"},
+		RunRoot:          t.TempDir(),
+		startBridge:      startLocalTestBridge,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	outerReq := &toolbroker.ToolRequest{
+		RequestID:      "req-overflow",
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        "main",
+		Origin:         turn.OriginTerminal,
+	}
+
+	cancelledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := runner.Run(cancelledCtx, outerReq, `aura.output(1)`, time.Second); err == nil {
+		t.Fatal("expected pre-cancelled context to fail before running")
+	}
+
+	script := `
+for _ in range(50):
+    aura.call("kb_search", {})
+aura.output("x" * 5000)
+`
+	res, err := runner.Run(t.Context(), outerReq, script, 10*time.Second)
+	if err != nil {
+		t.Fatalf("Run(overflow): %v", err)
+	}
+	if int64(len(res.Output)) > cfg.MaxOutputBytes {
+		t.Fatalf("overflow output length %d exceeds MaxOutputBytes %d", len(res.Output), cfg.MaxOutputBytes)
+	}
+	var out RunOutput
+	if err := json.Unmarshal(res.Output, &out); err != nil {
+		t.Fatalf("Unmarshal overflow: %v", err)
+	}
+	if out.OK || out.ErrorCode != ErrorCodeSandboxFailed {
+		t.Fatalf("overflow output = %+v", out)
+	}
+}

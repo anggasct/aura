@@ -22,6 +22,9 @@ type Bridge struct {
 }
 
 func StartBridge(ctx context.Context, spec *Spec, opts BridgeOptions, command string, args ...string) (*Bridge, error) {
+	if ctx == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "context must not be nil")
+	}
 	if spec == nil {
 		return nil, Errorf(ErrorCodeInvalidArgument, "spec must not be nil")
 	}

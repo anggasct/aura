@@ -142,8 +142,16 @@ type RunOutput struct {
 	Error            string           `json:"error,omitempty"`
 }
 
+const (
+	sealedDirMode   os.FileMode = 0o500
+	writableDirMode os.FileMode = 0o700
+)
+
 func (r *Runner) Run(ctx context.Context, outerReq *toolbroker.ToolRequest, script string, timeout time.Duration) (toolbroker.ToolResult, error) {
 	started := time.Now()
+	if err := ctx.Err(); err != nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultDeadlineExceeded, "code_mode_run cancelled before acquiring concurrency slot")
+	}
 	select {
 	case r.sem <- struct{}{}:
 		defer func() { <-r.sem }()
@@ -161,7 +169,7 @@ func (r *Runner) Run(ctx context.Context, outerReq *toolbroker.ToolRequest, scri
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeSandboxFailed), toolbroker.Errorf(toolbroker.ResultExecutionFailed, "stage code mode run directory"))
 	}
 	defer func() {
-		_ = os.RemoveAll(runDir)
+		cleanupRunDir(runDir)
 	}()
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -298,6 +306,13 @@ func (r *Runner) Run(ctx context.Context, outerReq *toolbroker.ToolRequest, scri
 		if encErr != nil {
 			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "encode code_mode_run overflow output: %v", encErr)
 		}
+		if int64(len(encoded)) > r.cfg.MaxOutputBytes {
+			out.ToolTrace = nil
+			encoded, encErr = json.Marshal(out)
+			if encErr != nil {
+				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "encode code_mode_run minimal overflow output: %v", encErr)
+			}
+		}
 	}
 
 	if r.observer != nil {
@@ -330,15 +345,15 @@ func stageRunDir(runRoot, script string) (runDir, roDir, scratchDir, harnessPath
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = os.RemoveAll(runDir)
+			cleanupRunDir(runDir)
 		}
 	}()
 	roDir = filepath.Join(runDir, "ro")
 	scratchDir = filepath.Join(runDir, "scratch")
-	if err := os.Mkdir(roDir, 0o700); err != nil {
+	if err := os.Mkdir(roDir, writableDirMode); err != nil {
 		return "", "", "", "", err
 	}
-	if err := os.Mkdir(scratchDir, 0o700); err != nil {
+	if err := os.Mkdir(scratchDir, writableDirMode); err != nil {
 		return "", "", "", "", err
 	}
 	harnessPath = filepath.Join(roDir, "aura_harness.py")
@@ -349,8 +364,24 @@ func stageRunDir(runRoot, script string) (runDir, roDir, scratchDir, harnessPath
 	if err := os.WriteFile(scriptPath, []byte(script), 0o400); err != nil {
 		return "", "", "", "", err
 	}
+	root, err := os.OpenRoot(runDir)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.Chmod("ro", sealedDirMode); err != nil {
+		return "", "", "", "", err
+	}
 	cleanup = false
 	return runDir, roDir, scratchDir, harnessPath, nil
+}
+
+func cleanupRunDir(runDir string) {
+	if root, err := os.OpenRoot(runDir); err == nil {
+		_ = root.Chmod("ro", writableDirMode)
+		_ = root.Close()
+	}
+	_ = os.RemoveAll(runDir)
 }
 
 func existingRuntimeRoots() []string {
@@ -376,7 +407,8 @@ func redactValue(v any, vault *secret.Vault) any {
 	case map[string]any:
 		out := make(map[string]any, len(val))
 		for k, elem := range val {
-			out[k] = redactValue(elem, vault)
+			redactedKey := secret.RedactSensitive(k, vault)
+			out[redactedKey] = redactValue(elem, vault)
 		}
 		return out
 	default:

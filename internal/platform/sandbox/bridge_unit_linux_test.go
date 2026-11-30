@@ -15,6 +15,10 @@ import (
 )
 
 func TestStartBridgeValidationAndCgroupFailClosed(t *testing.T) {
+	var nilCtx context.Context
+	if _, err := StartBridge(nilCtx, &Spec{}, BridgeOptions{}, "python3"); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("StartBridge(nilCtx) = %v, want %q", err, ErrorCodeInvalidArgument)
+	}
 	if _, err := StartBridge(t.Context(), nil, BridgeOptions{}, "python3"); !fault.HasCode(err, ErrorCodeInvalidArgument) {
 		t.Fatalf("StartBridge(nil) = %v, want %q", err, ErrorCodeInvalidArgument)
 	}

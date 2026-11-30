@@ -255,7 +255,7 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 
 func mapInnerResultClass(class toolbroker.ResultClass) ErrorCode {
 	switch class {
-	case toolbroker.ResultApprovalRequired:
+	case toolbroker.ResultApprovalRequired, toolbroker.ResultUntrustedInputNoApprover:
 		return ErrorCodeApprovalRequired
 	case toolbroker.ResultPolicyDenied, toolbroker.ResultToolTierDenied:
 		return ErrorCodePolicyDenied
@@ -275,7 +275,7 @@ func mapInnerBrokerError(err error) ErrorCode {
 		return code
 	}
 	switch {
-	case fault.HasCode(err, toolbroker.ResultApprovalRequired):
+	case fault.HasCode(err, toolbroker.ResultApprovalRequired), fault.HasCode(err, toolbroker.ResultUntrustedInputNoApprover):
 		return ErrorCodeApprovalRequired
 	case fault.HasCode(err, toolbroker.ResultPolicyDenied), fault.HasCode(err, toolbroker.ResultToolTierDenied):
 		return ErrorCodePolicyDenied
