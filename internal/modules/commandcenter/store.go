@@ -261,6 +261,20 @@ func (s *SQLiteStore) UpdateRunState(ctx context.Context, runID string, state cc
 	return nil
 }
 
+func (s *SQLiteStore) UpdateWakeupDepthTx(ctx context.Context, runID string, depth int, now time.Time) error {
+	if depth < 0 {
+		depth = 0
+	}
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE command_run SET parent_wakeup_depth = ?, updated_at = ? WHERE id = ?`,
+		depth, sqlite.FormatTime(now.UTC()), runID,
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("update command run wakeup depth: %w", err))
+	}
+	return nil
+}
+
 func (s *SQLiteStore) UpdateStepsTx(ctx context.Context, runID, focus string, steps []cc.RunStep, now time.Time) error {
 	conn := sqlite.Conn(ctx, s.db)
 	if focus != "" {

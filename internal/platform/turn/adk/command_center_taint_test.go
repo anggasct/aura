@@ -45,7 +45,8 @@ func TestCommandCenterTaintAndChildBoardToolExposure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildBuiltinTools: %v", err)
 	}
-	exec := &ADKExecutor{
+	exec := &ADKExecutor{}
+	exec.catalog.Store(&toolCatalogSnapshot{
 		tools: built,
 		optIn: map[string]bool{
 			"cc_post_message": true,
@@ -63,7 +64,7 @@ func TestCommandCenterTaintAndChildBoardToolExposure(t *testing.T) {
 		channelTools:    map[string]string{},
 		externalServers: map[string]string{},
 		pluginTools:     map[string]string{},
-	}
+	})
 	persona := &auraagent.Definition{
 		ID:       "main",
 		Audience: auraagent.AudienceOwner,

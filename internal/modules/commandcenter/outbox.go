@@ -175,7 +175,7 @@ func (s *OutboxSweeper) deliverRow(ctx context.Context, row *OutboxRow) {
 		if err != nil {
 			return
 		}
-		if !found || isTerminalWorkerState(worker.State) {
+		if !found || worker.Role == cc.WorkerRoleVerifier || isTerminalWorkerState(worker.State) {
 			_ = s.store.MarkOutboxDelivered(ctx, row.RunID, row.Seq, row.TargetKind, row.TargetName, s.now().UTC())
 			return
 		}

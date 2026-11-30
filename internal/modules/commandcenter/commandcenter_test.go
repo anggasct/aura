@@ -330,14 +330,39 @@ func TestBoardOutboxTaintAntiLoopAndSettlementSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartRun(deep): %v", err)
 	}
-	if _, err := mgr.SteerRun(t.Context(), deepSnap.RunID, "continue", "coordinator"); err != nil {
-		t.Fatalf("SteerRun: %v", err)
+	deepWorker, err := mgr.SpawnWorker(t.Context(), &SpawnWorkerInput{
+		RunID:          deepSnap.RunID,
+		WorkerName:     "deep-w",
+		IdempotencyKey: "idem-deep",
+		OwnerID:        "owner",
+		WakeupDepth:    2,
+		Task:           "Deep work",
+	})
+	if err != nil {
+		t.Fatalf("SpawnWorker(deep): %v", err)
+	}
+	if _, err := mgr.Board().PostMessage(t.Context(), &PostMessageInput{
+		RunID:         deepSnap.RunID,
+		SessionID:     deepWorker.ChildSessionID,
+		IsChildOrigin: true,
+		Body:          "@coordinator continue",
+	}); err != nil {
+		t.Fatalf("PostMessage(deep): %v", err)
 	}
 	if err := deepSweeper.DrainOnce(t.Context()); err != nil {
 		t.Fatalf("deepSweeper.DrainOnce: %v", err)
 	}
 	if depthDropped != 1 {
 		t.Fatalf("depthDropped = %d, want 1", depthDropped)
+	}
+	if _, err := mgr.SteerRun(t.Context(), deepSnap.RunID, "operator reset", "coordinator"); err != nil {
+		t.Fatalf("SteerRun: %v", err)
+	}
+	if err := deepSweeper.DrainOnce(t.Context()); err != nil {
+		t.Fatalf("deepSweeper.DrainOnce(steer): %v", err)
+	}
+	if depthDropped != 1 {
+		t.Fatalf("operator steer should reset wakeup depth, depthDropped = %d", depthDropped)
 	}
 }
 
@@ -435,5 +460,172 @@ func TestClarificationPauseCrashReconcileAndCascadeDelete(t *testing.T) {
 	}
 	if _, found, err := store.GetRun(t.Context(), orphan.RunID); err != nil || found {
 		t.Fatalf("expected ON DELETE CASCADE to remove orphan run, got found=%v err=%v", found, err)
+	}
+}
+
+func TestReviewFixInvariants(t *testing.T) {
+	db := openCommandCenterTestDB(t)
+	store, err := NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	seedTestSession(t.Context(), t, db, "sess-inv")
+
+	now := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+	launcher := &fakeLauncher{db: db, t: t}
+	wakeups := &fakeWakeups{}
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.MaxWakeupDepth = 2
+	cfg.MaxMessagesPerRun = 8
+
+	var depthDropped int
+	mgr, err := NewManager(&ManagerDeps{
+		Config:   cfg,
+		Store:    store,
+		Launcher: launcher,
+		Wakeups:  wakeups,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	sweeper, err := NewOutboxSweeper(&OutboxSweeperDeps{
+		Config:         cfg,
+		Store:          store,
+		Launcher:       launcher,
+		Wakeups:        wakeups,
+		Now:            func() time.Time { return now },
+		OnDepthDropped: func(string, int64) { depthDropped++ },
+	})
+	if err != nil {
+		t.Fatalf("NewOutboxSweeper: %v", err)
+	}
+
+	snap, err := mgr.StartRun(t.Context(), &StartRunInput{
+		SessionID:         "sess-inv",
+		ParentTurnID:      "turn-inv",
+		ParentAgentID:     "main",
+		ParentWakeupDepth: 0,
+		Title:             "Invariant Run",
+		MaxMessages:       3,
+		Duration:          5 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+
+	specWorker, err := mgr.SpawnWorker(t.Context(), &SpawnWorkerInput{
+		RunID:          snap.RunID,
+		WorkerName:     "worker-a",
+		Role:           cc.WorkerRoleSpecialist,
+		IdempotencyKey: "idem-a",
+		OwnerID:        "owner",
+		Task:           "Do work",
+	})
+	if err != nil {
+		t.Fatalf("SpawnWorker(specialist): %v", err)
+	}
+	verifier, err := mgr.SpawnWorker(t.Context(), &SpawnWorkerInput{
+		RunID:          snap.RunID,
+		WorkerName:     "verifier-r1",
+		Role:           cc.WorkerRoleVerifier,
+		IdempotencyKey: "idem-v1",
+		OwnerID:        "owner",
+		Task:           "Verify",
+	})
+	if err != nil {
+		t.Fatalf("SpawnWorker(verifier): %v", err)
+	}
+
+	if _, err := mgr.Board().PostMessage(t.Context(), &PostMessageInput{
+		RunID:         snap.RunID,
+		SessionID:     verifier.ChildSessionID,
+		IsChildOrigin: true,
+		Body:          "@coordinator verifier should not post",
+	}); !fault.HasCode(err, ErrorCodePermissionDenied) {
+		t.Fatalf("verifier PostMessage err = %v, want %q", err, ErrorCodePermissionDenied)
+	}
+	if _, err := mgr.Board().ReadBoard(t.Context(), snap.RunID, verifier.ChildSessionID, true, false, 0, 10); !fault.HasCode(err, ErrorCodePermissionDenied) {
+		t.Fatalf("verifier ReadBoard err = %v, want %q", err, ErrorCodePermissionDenied)
+	}
+	if _, err := mgr.Board().PostMessage(t.Context(), &PostMessageInput{
+		RunID: snap.RunID,
+		Body:  "empty session id",
+	}); !fault.HasCode(err, ErrorCodePermissionDenied) {
+		t.Fatalf("empty sessionID PostMessage err = %v, want %q", err, ErrorCodePermissionDenied)
+	}
+	if _, err := mgr.Board().ReadBoard(t.Context(), snap.RunID, "", false, false, 0, 10); !fault.HasCode(err, ErrorCodePermissionDenied) {
+		t.Fatalf("empty sessionID ReadBoard err = %v, want %q", err, ErrorCodePermissionDenied)
+	}
+
+	if _, err := mgr.Board().PostMessage(t.Context(), &PostMessageInput{
+		RunID:       snap.RunID,
+		SessionID:   "sess-inv",
+		WakeupDepth: 0,
+		Body:        "@all @verifier-r1 start",
+	}); err != nil {
+		t.Fatalf("coordinator @all PostMessage: %v", err)
+	}
+	if err := sweeper.DrainOnce(t.Context()); err != nil {
+		t.Fatalf("DrainOnce(@all): %v", err)
+	}
+	for _, m := range launcher.messages {
+		if strings.HasPrefix(m, verifier.ChildID+":") {
+			t.Fatalf("verifier received board wakeup: %q", m)
+		}
+	}
+
+	if _, err := mgr.Board().PostMessage(t.Context(), &PostMessageInput{
+		RunID:       snap.RunID,
+		SessionID:   "sess-inv",
+		WakeupDepth: 2,
+		Body:        "@worker-a hop 2",
+	}); err != nil {
+		t.Fatalf("coordinator hop-2 PostMessage: %v", err)
+	}
+	if _, err := mgr.Board().PostMessage(t.Context(), &PostMessageInput{
+		RunID:         snap.RunID,
+		SessionID:     specWorker.ChildSessionID,
+		IsChildOrigin: true,
+		Body:          "@coordinator hop 3 should drop",
+	}); err != nil {
+		t.Fatalf("worker hop-3 PostMessage: %v", err)
+	}
+	if err := sweeper.DrainOnce(t.Context()); err != nil {
+		t.Fatalf("DrainOnce(hop-3): %v", err)
+	}
+	if depthDropped != 1 {
+		t.Fatalf("expected dynamic wakeup depth progression from 0 -> 2 -> 3 to drop, depthDropped=%d", depthDropped)
+	}
+
+	launcher.mu.Lock()
+	launcher.views[specWorker.ChildID] = WorkerStateView{
+		ChildID:        specWorker.ChildID,
+		ChildSessionID: specWorker.ChildSessionID,
+		State:          "succeeded",
+		Tainted:        true,
+		TokensUsed:     777,
+		CostMicros:     333,
+		ResultOutput:   "done at message limit",
+	}
+	launcher.mu.Unlock()
+	mgr.SyncWorkerSettlement(t.Context(), specWorker.ChildID)
+
+	afterFull, err := mgr.GetSnapshot(t.Context(), snap.RunID, false)
+	if err != nil {
+		t.Fatalf("GetSnapshot: %v", err)
+	}
+	if afterFull.TokensUsed != 777 || afterFull.CostMicros != 333 || !afterFull.Tainted {
+		t.Fatalf("settlement rolled back at max_messages: tokens=%d cost=%d tainted=%v", afterFull.TokensUsed, afterFull.CostMicros, afterFull.Tainted)
+	}
+
+	now = now.Add(10 * time.Minute)
+	if _, err := mgr.Board().PostMessage(t.Context(), &PostMessageInput{
+		RunID:     snap.RunID,
+		SessionID: "sess-inv",
+		Body:      "after deadline",
+	}); !fault.HasCode(err, ErrorCodeBudgetExceeded) {
+		t.Fatalf("post after deadline err = %v, want %q", err, ErrorCodeBudgetExceeded)
 	}
 }

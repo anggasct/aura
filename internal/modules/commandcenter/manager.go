@@ -12,6 +12,7 @@ import (
 	"time"
 
 	cc "github.com/anggasct/aura/internal/platform/commandcenter"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -68,6 +69,7 @@ type SpawnWorkerInput struct {
 	BudgetCostMicros      int64
 	BudgetTools           int
 	Timeout               time.Duration
+	WakeupDepth           int
 	ParentTainted         bool
 	ParentTaintSource     string
 }
@@ -306,13 +308,23 @@ func (m *Manager) SpawnWorker(ctx context.Context, in *SpawnWorkerInput) (Worker
 		}
 	}
 
-	remaining := time.Until(run.DeadlineAt)
-	if !m.now().IsZero() {
-		remaining = run.DeadlineAt.Sub(m.now().UTC())
-	}
+	remaining := run.DeadlineAt.Sub(m.now().UTC())
 	timeout := in.Timeout
 	if timeout <= 0 || timeout > remaining {
 		timeout = remaining
+	}
+
+	parentTainted := run.Tainted || in.ParentTainted
+	parentTaintSource := in.ParentTaintSource
+	if parentTainted && parentTaintSource == "" {
+		parentTaintSource = run.TaintSource
+		if parentTaintSource == "" {
+			parentTaintSource = "command_center"
+		}
+	}
+	wakeupDepth := run.ParentWakeupDepth
+	if in.WakeupDepth > 0 {
+		wakeupDepth = in.WakeupDepth
 	}
 
 	spawnRes, err := m.launcher.SpawnWorker(ctx, &WorkerSpawnRequest{
@@ -327,9 +339,9 @@ func (m *Manager) SpawnWorker(ctx context.Context, in *SpawnWorkerInput) (Worker
 		TargetAgentID:            in.TargetAgentID,
 		ParentOrigin:             turn.Origin(run.ParentOrigin),
 		ParentReplyContextJSON:   run.ParentReplyContextJSON,
-		ParentWakeupDepth:        run.ParentWakeupDepth,
-		ParentTainted:            run.Tainted || in.ParentTainted,
-		ParentTaintSource:        in.ParentTaintSource,
+		ParentWakeupDepth:        wakeupDepth,
+		ParentTainted:            parentTainted,
+		ParentTaintSource:        parentTaintSource,
 		Task:                     in.Task,
 		RequestedCapabilities:    in.RequestedCapabilities,
 		ParentCapabilities:       in.ParentCapabilities,
@@ -353,11 +365,36 @@ func (m *Manager) SpawnWorker(ctx context.Context, in *SpawnWorkerInput) (Worker
 		ChildSessionID: spawnRes.ChildSessionID,
 		AgentID:        spawnRes.AgentID,
 		State:          spawnRes.State,
-		Tainted:        run.Tainted || in.ParentTainted,
+		Tainted:        parentTainted,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
 	if err := sqlite.RunInTx(ctx, m.store.db, func(txCtx context.Context) error {
+		latestRun, ok, gErr := m.store.GetRun(txCtx, run.ID)
+		if gErr != nil {
+			return gErr
+		}
+		if !ok {
+			return Errorf(ErrorCodeRunNotFound, "command run %q not found", run.ID)
+		}
+		if latestRun.State.IsTerminal() {
+			return Errorf(ErrorCodeRunTerminal, "command run %q is terminal (%s)", run.ID, latestRun.State)
+		}
+		if bErr := checkRunBudgetsAt(&latestRun, now); bErr != nil {
+			return bErr
+		}
+		currentWorkers, lErr := m.store.ListWorkers(txCtx, run.ID)
+		if lErr != nil {
+			return lErr
+		}
+		if len(currentWorkers) >= latestRun.MaxWorkers {
+			return Errorf(ErrorCodeWorkerLimitExceeded, "command run %q reached worker limit (%d)", run.ID, latestRun.MaxWorkers)
+		}
+		if in.WakeupDepth >= 0 && in.WakeupDepth != latestRun.ParentWakeupDepth {
+			if uErr := m.store.UpdateWakeupDepthTx(txCtx, run.ID, in.WakeupDepth, now); uErr != nil {
+				return uErr
+			}
+		}
 		return m.store.InsertWorker(txCtx, &rec)
 	}); err != nil {
 		_, _ = m.launcher.CancelWorker(context.WithoutCancel(ctx), spawnRes.ChildID)
@@ -506,7 +543,7 @@ func (m *Manager) GetSnapshot(ctx context.Context, runID string, includePanel bo
 }
 
 func (m *Manager) ListMessages(ctx context.Context, runID string, sinceSeq int64, limit int) ([]cc.BoardMessage, error) {
-	return m.board.ReadBoard(ctx, runID, "", false, sinceSeq, limit)
+	return m.board.ReadBoard(ctx, runID, "", false, true, sinceSeq, limit)
 }
 
 func (m *Manager) OnClarificationOpened(ctx context.Context, sessionID, clarificationID, summary string, expiresAt time.Time, maxCredit time.Duration) error {
@@ -579,6 +616,7 @@ func (m *Manager) SyncWorkerSettlement(ctx context.Context, childID string) {
 		return
 	}
 	var updatedRunID string
+	var fallbackMsg *cc.BoardMessage
 	err = sqlite.RunInTx(ctx, m.store.db, func(txCtx context.Context) error {
 		w, ok, err := m.store.SyncWorkerSettlementTx(txCtx, childID, &view, m.now().UTC())
 		if err != nil || !ok {
@@ -601,7 +639,7 @@ func (m *Manager) SyncWorkerSettlement(ctx context.Context, childID string) {
 			summary = view.State
 		}
 		body := fmt.Sprintf("@coordinator Worker %s finished (%s): %s", w.WorkerName, view.State, summary)
-		if _, err := m.store.AppendMessageAndOutboxTx(txCtx, &AppendMessageParams{
+		created, err := m.store.AppendMessageAndOutboxTx(txCtx, &AppendMessageParams{
 			RunID:       w.RunID,
 			MaxMessages: run.MaxMessages,
 			SenderRole:  "worker",
@@ -612,15 +650,23 @@ func (m *Manager) SyncWorkerSettlement(ctx context.Context, childID string) {
 			TaintSource: "command_center",
 			Targets:     []OutboxTarget{{Kind: "coordinator", Name: "coordinator"}},
 			Now:         m.now().UTC(),
-		}); err != nil {
+		})
+		if err != nil {
+			if fault.HasCode(err, ErrorCodeMessageLimitExceeded) {
+				return nil
+			}
 			return err
 		}
+		fallbackMsg = &created
 		sqlite.AfterCommit(txCtx, m.store.db, m.sweeper.Nudge)
 		return nil
 	})
 	if err != nil {
 		m.logger.WarnContext(ctx, "command center settlement sync failed", "component", "commandcenter", "child_id", childID, "error", err)
 		return
+	}
+	if fallbackMsg != nil {
+		m.notifyBoardMessage(ctx, fallbackMsg)
 	}
 	if updatedRunID != "" {
 		m.notifySnapshot(ctx, updatedRunID)
@@ -775,7 +821,11 @@ func (m *Manager) validateSteps(steps []cc.RunStep) error {
 }
 
 func (m *Manager) checkRunBudgets(run *RunRecord) error {
-	if !run.DeadlineAt.IsZero() && m.now().UTC().After(run.DeadlineAt) {
+	return checkRunBudgetsAt(run, m.now().UTC())
+}
+
+func checkRunBudgetsAt(run *RunRecord, now time.Time) error {
+	if !run.DeadlineAt.IsZero() && !now.Before(run.DeadlineAt) {
 		return Errorf(ErrorCodeBudgetExceeded, "command run %q deadline exceeded", run.ID)
 	}
 	if run.MaxTokens > 0 && run.TokensUsed >= run.MaxTokens {

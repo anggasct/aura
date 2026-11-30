@@ -57,6 +57,7 @@ type PostMessageInput struct {
 	SessionID     string
 	IsChildOrigin bool
 	IsOperator    bool
+	WakeupDepth   int
 	Body          string
 	Target        string
 	Tainted       bool
@@ -116,6 +117,12 @@ func (b *BoardService) PostMessage(ctx context.Context, in *PostMessageInput) (c
 		if run.State.IsTerminal() {
 			return Errorf(ErrorCodeRunTerminal, "command run %q is terminal (%s)", in.RunID, run.State)
 		}
+		now := b.now().UTC()
+		if !in.IsOperator {
+			if err := checkRunBudgetsAt(&run, now); err != nil {
+				return err
+			}
+		}
 
 		senderRole := "coordinator"
 		senderName := "coordinator"
@@ -125,6 +132,9 @@ func (b *BoardService) PostMessage(ctx context.Context, in *PostMessageInput) (c
 		case in.IsOperator:
 			senderRole = "operator"
 			senderName = "owner"
+			if err := b.store.UpdateWakeupDepthTx(txCtx, in.RunID, 0, now); err != nil {
+				return err
+			}
 		case in.IsChildOrigin:
 			worker, ok, wErr := b.store.GetWorkerBySessionID(txCtx, in.SessionID)
 			if wErr != nil {
@@ -133,17 +143,22 @@ func (b *BoardService) PostMessage(ctx context.Context, in *PostMessageInput) (c
 			if !ok || worker.RunID != in.RunID {
 				return Errorf(ErrorCodeWorkerNotBound, "child session is not bound to command run %q", in.RunID)
 			}
-			senderRole = "worker"
 			if worker.Role == cc.WorkerRoleVerifier {
-				senderRole = "verifier"
+				return Errorf(ErrorCodePermissionDenied, "verifier workers cannot access the coordination board")
 			}
+			senderRole = "worker"
 			senderName = worker.WorkerName
 			if worker.Tainted {
 				tainted = true
 			}
 		default:
-			if in.SessionID != "" && in.SessionID != run.SessionID {
+			if in.SessionID == "" || in.SessionID != run.SessionID {
 				return Errorf(ErrorCodePermissionDenied, "session does not own command run %q", in.RunID)
+			}
+			if in.WakeupDepth >= 0 {
+				if err := b.store.UpdateWakeupDepthTx(txCtx, in.RunID, in.WakeupDepth, now); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -167,7 +182,7 @@ func (b *BoardService) PostMessage(ctx context.Context, in *PostMessageInput) (c
 			Tainted:     tainted,
 			TaintSource: taintSource,
 			Targets:     targets,
-			Now:         b.now().UTC(),
+			Now:         now,
 		})
 		if err != nil {
 			return err
@@ -187,7 +202,7 @@ func (b *BoardService) PostMessage(ctx context.Context, in *PostMessageInput) (c
 	return msg, nil
 }
 
-func (b *BoardService) ReadBoard(ctx context.Context, runID, sessionID string, isChildOrigin bool, sinceSeq int64, limit int) ([]cc.BoardMessage, error) {
+func (b *BoardService) ReadBoard(ctx context.Context, runID, sessionID string, isChildOrigin, isOperator bool, sinceSeq int64, limit int) ([]cc.BoardMessage, error) {
 	if b == nil || b.store == nil {
 		return nil, Errorf(ErrorCodeUnavailable, "board service is unavailable")
 	}
@@ -198,7 +213,9 @@ func (b *BoardService) ReadBoard(ctx context.Context, runID, sessionID string, i
 	if !found {
 		return nil, Errorf(ErrorCodeRunNotFound, "command run %q not found", runID)
 	}
-	if isChildOrigin {
+	switch {
+	case isOperator:
+	case isChildOrigin:
 		worker, ok, wErr := b.store.GetWorkerBySessionID(ctx, sessionID)
 		if wErr != nil {
 			return nil, wErr
@@ -206,8 +223,13 @@ func (b *BoardService) ReadBoard(ctx context.Context, runID, sessionID string, i
 		if !ok || worker.RunID != runID {
 			return nil, Errorf(ErrorCodeWorkerNotBound, "child session is not bound to command run %q", runID)
 		}
-	} else if sessionID != "" && sessionID != run.SessionID {
-		return nil, Errorf(ErrorCodePermissionDenied, "session does not own command run %q", runID)
+		if worker.Role == cc.WorkerRoleVerifier {
+			return nil, Errorf(ErrorCodePermissionDenied, "verifier workers cannot access the coordination board")
+		}
+	default:
+		if sessionID == "" || sessionID != run.SessionID {
+			return nil, Errorf(ErrorCodePermissionDenied, "session does not own command run %q", runID)
+		}
 	}
 	return b.store.ListMessages(ctx, runID, sinceSeq, limit)
 }
@@ -240,12 +262,12 @@ func resolveOutboxTargets(senderName string, mentions []string, workers []Worker
 		case "all":
 			add("coordinator", "coordinator")
 			for i := range workers {
-				if !isTerminalWorkerState(workers[i].State) {
+				if workers[i].Role != cc.WorkerRoleVerifier && !isTerminalWorkerState(workers[i].State) {
 					add("worker", workers[i].WorkerName)
 				}
 			}
 		default:
-			if w, ok := workerByName[m]; ok && !isTerminalWorkerState(w.State) {
+			if w, ok := workerByName[m]; ok && w.Role != cc.WorkerRoleVerifier && !isTerminalWorkerState(w.State) {
 				add("worker", w.WorkerName)
 			}
 		}
