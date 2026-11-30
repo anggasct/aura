@@ -12,11 +12,11 @@ const (
 )
 
 type AlertNotifier interface {
-	NotifyQuarantine(ctx context.Context, event TransitionEvent)
+	NotifyQuarantine(ctx context.Context, event *TransitionEvent)
 }
 
 type EscalationSink interface {
-	RecordDependencyQuarantine(ctx context.Context, event TransitionEvent)
+	RecordDependencyQuarantine(ctx context.Context, event *TransitionEvent)
 }
 
 type TransitionDispatcher struct {
@@ -30,7 +30,7 @@ type TransitionDispatcher struct {
 	done   chan struct{}
 }
 
-func NewTransitionDispatcher(alert AlertNotifier, sink EscalationSink, timeout time.Duration) *TransitionDispatcher {
+func NewTransitionDispatcher(ctx context.Context, alert AlertNotifier, sink EscalationSink, timeout time.Duration) *TransitionDispatcher {
 	if timeout <= 0 {
 		timeout = defaultDispatchTimeout
 	}
@@ -41,7 +41,7 @@ func NewTransitionDispatcher(alert AlertNotifier, sink EscalationSink, timeout t
 		ch:      make(chan TransitionEvent, defaultDispatchCapacity),
 		done:    make(chan struct{}),
 	}
-	go d.run()
+	go d.run(context.WithoutCancel(ctx))
 	return d
 }
 
@@ -76,20 +76,20 @@ func (d *TransitionDispatcher) Close() {
 	<-d.done
 }
 
-func (d *TransitionDispatcher) run() {
+func (d *TransitionDispatcher) run(baseCtx context.Context) {
 	defer close(d.done)
 	for event := range d.ch {
 		if !event.QuarantineEntered {
 			continue
 		}
 		if d.alert != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), d.timeout)
-			d.alert.NotifyQuarantine(ctx, event)
+			ctx, cancel := context.WithTimeout(baseCtx, d.timeout)
+			d.alert.NotifyQuarantine(ctx, &event)
 			cancel()
 		}
 		if d.sink != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), d.timeout)
-			d.sink.RecordDependencyQuarantine(ctx, event)
+			ctx, cancel := context.WithTimeout(baseCtx, d.timeout)
+			d.sink.RecordDependencyQuarantine(ctx, &event)
 			cancel()
 		}
 	}
