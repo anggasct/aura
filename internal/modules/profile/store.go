@@ -45,6 +45,7 @@ var profileCategories = map[string]bool{
 	"timezone":   true,
 	"project":    true,
 	"habit":      true,
+	"person":     true,
 }
 
 var profileStatuses = map[string]bool{

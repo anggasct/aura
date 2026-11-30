@@ -440,6 +440,106 @@ func (s *SQLiteStore) searchFactVectors(ctx stdcontext.Context, ownerID, categor
 	return top, true, nil
 }
 
+func (s *SQLiteStore) FindSemanticDuplicate(ctx stdcontext.Context, ownerID, category, key, value string, minCosine float64, now time.Time) (match Fact, bestScore float64, matched bool, err error) {
+	if !s.EmbeddingActive() || sqlite.InTx(ctx, s.db) || minCosine <= 0 {
+		return Fact{}, 0, false, nil
+	}
+	embedText := factEmbedText(key, value)
+	if len(embedText) > MaxEmbedQueryBytes || strings.TrimSpace(embedText) == "" {
+		return Fact{}, 0, false, nil
+	}
+	nowUTC := now.UTC()
+	has, err := s.hasFactEmbeddings(ctx, ownerID, "", s.embedding.Settings.Fingerprint, nowUTC)
+	if err != nil {
+		return Fact{}, 0, false, err
+	}
+	if !has {
+		return Fact{}, 0, false, nil
+	}
+	screen, err := s.embedScreenSnapshot(ctx)
+	if err != nil || s.factBlockedForEmbed(category, key, value, screen) {
+		return Fact{}, 0, false, nil
+	}
+	embedCtx, cancel := stdcontext.WithTimeout(ctx, s.embedding.Settings.queryTimeout())
+	defer cancel()
+	vectors, err := s.embedding.Embedder.Embed(embedCtx, embedding.RoleQuery, []string{embedText})
+	if err != nil || len(vectors) != 1 {
+		s.logger.DebugContext(ctx, "profile semantic dedupe embed skipped", "component", "profile", "error", err)
+		return Fact{}, 0, false, nil
+	}
+	queryVec, ok := embedding.Normalize(vectors[0], s.embedding.Settings.Dimensions)
+	if !ok {
+		return Fact{}, 0, false, nil
+	}
+	sqlQuery := `SELECT f.id, f.owner_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
+		f.owner_verified, f.confidence, f.confidence_policy_version, f.conflicts_with_id,
+		f.expires_at, f.created_at, f.updated_at, f.taint_source, e.content_sha256, e.vector
+		FROM profile_embedding e
+		JOIN profile_fact f ON f.id = e.fact_id
+		WHERE e.fingerprint = ? AND f.owner_id = ? AND f.status = 'active' AND f.owner_verified = 1
+		AND (f.expires_at IS NULL OR f.expires_at > ?)
+		ORDER BY f.updated_at DESC, f.id ASC`
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, sqlQuery, s.embedding.Settings.Fingerprint, ownerID, sqlite.FormatTime(nowUTC.Add(-time.Second)))
+	if err != nil {
+		return Fact{}, 0, false, sqlite.Classify(fmt.Errorf("search profile semantic duplicates: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+
+	maxScan := s.embedding.MaxVectorScanRows
+	if maxScan <= 0 {
+		maxScan = maxVectorScanRows
+	}
+	var best Fact
+	var bestCosine float64
+	found := false
+	scanned := 0
+	for rows.Next() {
+		if scanned >= maxScan {
+			break
+		}
+		if scanned%vectorScanCancelInterval == 0 {
+			if err := ctx.Err(); err != nil {
+				return Fact{}, 0, false, err
+			}
+		}
+		scanned++
+		fact, digest, blob, err := scanProfileVectorRow(rows)
+		if err != nil {
+			return Fact{}, 0, false, err
+		}
+		if fact.ExpiresAt != nil && !fact.ExpiresAt.After(nowUTC) {
+			continue
+		}
+		if factContentSHA256(factEmbedText(fact.Key, fact.Value)) != digest {
+			continue
+		}
+		vec, err := embedding.Decode(blob, s.embedding.Settings.Dimensions)
+		if err != nil {
+			continue
+		}
+		dot := float64(embedding.Dot(queryVec, vec))
+		if dot <= 0 || math.IsNaN(dot) || math.IsInf(dot, 0) {
+			continue
+		}
+		cosine := min(dot, 1.0)
+		if cosine < minCosine {
+			continue
+		}
+		if !isSemanticEntityCompatible(key, value, fact.Key, fact.Value) {
+			continue
+		}
+		if !found || cosine > bestCosine || (cosine == bestCosine && compareFactPriority(&fact, &best) < 0) {
+			best = fact
+			bestCosine = cosine
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Fact{}, 0, false, sqlite.Classify(fmt.Errorf("search profile semantic duplicates: %w", err))
+	}
+	return best, bestCosine, found, nil
+}
+
 func scanProfileVectorRow(rows *sql.Rows) (fact Fact, digest string, blob []byte, err error) {
 	var verified int64
 	var conflicts sql.NullString

@@ -24,7 +24,7 @@ func Default() Config {
 		MaxContextTokens:        1024,
 		ExtractionQueueCapacity: 64,
 		CandidateMinConfidence:  0.70,
-		PromptVersion:           "v1",
+		PromptVersion:           "v2",
 	}
 }
 

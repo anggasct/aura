@@ -675,7 +675,7 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 		t.Parallel()
 		registry := newFakeRegistry()
 		now := time.Now().UTC()
-		for i := range 60 {
+		for i := range 100 {
 			id := fmt.Sprintf("pf-%03d", i)
 			registry.facts[id] = &Fact{
 				ID: id, OwnerID: "owner-1", Category: "preference",

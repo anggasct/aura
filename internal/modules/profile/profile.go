@@ -29,7 +29,7 @@ const (
 	maxValueChars = 4000
 )
 
-var Categories = []string{"preference", "tool", "language", "timezone", "project", "habit"}
+var Categories = []string{"preference", "tool", "language", "timezone", "project", "habit", "person"}
 
 type Fact struct {
 	ID               string
@@ -86,6 +86,7 @@ type ServiceOptions struct {
 type Service struct {
 	registry      Registry
 	embedder      factEmbedder
+	semantic      semanticFactMatcher
 	minConfidence float64
 	scanner       SecretScanner
 	actions       ActionSink
@@ -107,7 +108,11 @@ func NewService(registry Registry, options ServiceOptions) (*Service, error) {
 	if fe, ok := registry.(factEmbedder); ok {
 		embedder = fe
 	}
-	return &Service{registry: registry, embedder: embedder, minConfidence: options.MinConfidence, scanner: scanner, actions: options.Actions, observer: options.Observer}, nil
+	var semantic semanticFactMatcher
+	if sm, ok := registry.(semanticFactMatcher); ok {
+		semantic = sm
+	}
+	return &Service{registry: registry, embedder: embedder, semantic: semantic, minConfidence: options.MinConfidence, scanner: scanner, actions: options.Actions, observer: options.Observer}, nil
 }
 
 func (s *Service) EmbedFactBestEffort(ctx stdcontext.Context, fact *Fact) {
@@ -185,6 +190,9 @@ func (s *Service) ProposeFact(ctx stdcontext.Context, ownerID, category, key, va
 	if err := checkProposal(ownerID, category, key, value); err != nil {
 		return Fact{}, err
 	}
+	if DerivedSensitiveReason(category, key, value, s.scanner) != "" {
+		return Fact{}, fault.New(ErrorCodeProfileInvalid, "derived fact is not persistable")
+	}
 	if evidence == nil {
 		return Fact{}, fault.New(ErrorCodeInvalidArgument, "evidence must not be nil")
 	}
@@ -210,6 +218,22 @@ func (s *Service) ProposeFact(ctx stdcontext.Context, ownerID, category, key, va
 	}
 	if match, ok := selectNearDuplicateFact(categoryActives, categoryCandidates, key, value, now); ok {
 		return s.registry.Reinforce(ctx, match.ID, evidence, s.minConfidence)
+	}
+	allActives, err := s.registry.List(ctx, ownerID, StatusActive, "", dedupeScanLimit)
+	if err != nil {
+		return Fact{}, err
+	}
+	allCandidates, err := s.registry.List(ctx, ownerID, StatusCandidate, "", dedupeScanLimit)
+	if err != nil {
+		return Fact{}, err
+	}
+	if match, ok := selectCrossCategoryNearDuplicateFact(allActives, allCandidates, category, key, value, now); ok {
+		return s.registry.Reinforce(ctx, match.ID, evidence, s.minConfidence)
+	}
+	if s.semantic != nil {
+		if match, _, ok, semErr := s.semantic.FindSemanticDuplicate(ctx, ownerID, category, key, value, semanticDedupeCosineThreshold, now); semErr == nil && ok {
+			return s.registry.Reinforce(ctx, match.ID, evidence, s.minConfidence)
+		}
 	}
 	actives, err := s.registry.Active(ctx, ownerID, category, key)
 	if err != nil {

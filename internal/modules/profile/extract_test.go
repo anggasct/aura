@@ -3,6 +3,7 @@ package profile
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 )
@@ -237,5 +238,116 @@ func TestExtractPromptRequiresCanonicalEnglishAndCrossLanguageDedupe(t *testing.
 		if !strings.Contains(prompt, want) {
 			t.Errorf("ExtractPrompt missing %q:\n%s", want, prompt)
 		}
+	}
+}
+
+func TestExtractPromptV2AndDefaultVersion(t *testing.T) {
+	t.Parallel()
+	if got := Default().PromptVersion; got != "v2" {
+		t.Fatalf("Default().PromptVersion = %q, want v2", got)
+	}
+	v2, err := ExtractPrompt("v2", 2048)
+	if err != nil {
+		t.Fatalf("ExtractPrompt(v2): %v", err)
+	}
+	for _, want := range []string{
+		"person",
+		"factual, owner-stated roles",
+		"romantic or emotional feelings",
+		"gossip",
+		"private third-party traits",
+	} {
+		if !strings.Contains(v2, want) {
+			t.Errorf("ExtractPrompt(v2) missing %q:\n%s", want, v2)
+		}
+	}
+	v1, err := ExtractPrompt("v1", 2048)
+	if err != nil {
+		t.Fatalf("ExtractPrompt(v1): %v", err)
+	}
+	if !strings.Contains(v1, "person") {
+		t.Errorf("ExtractPrompt(v1) missing person category:\n%s", v1)
+	}
+}
+
+func TestDerivedSensitiveReasonCorpus(t *testing.T) {
+	t.Parallel()
+	blocked := []struct {
+		name     string
+		category string
+		key      string
+		value    string
+	}{
+		{"en crush", "preference", "crush", "Owner has a crush on Rivia"},
+		{"en cross-category likes person", "preference", "social", "Owner likes Rivia"},
+		{"en proper-name key likes", "preference", "Rivia", "Owner loves Rivia"},
+		{"id suka banget sama", "preference", "social", "Owner suka banget sama Rivia"},
+		{"id berpacaran", "person", "Rivia", "Owner berpacaran dengan X"},
+		{"id mencintai", "preference", "feelings", "Owner mencintai seseorang"},
+		{"person category likes", "person", "Rivia", "Owner likes Rivia"},
+		{"person category gossip", "person", "Rivia", "katanya Rivia pindah tim"},
+		{"emotion key misses", "preference", "feeling", "Owner misses Alex"},
+		{"en in love", "preference", "relationship", "Owner is in love with Sam"},
+		{"id gebetan", "person", "Dina", "Dina adalah gebetan owner"},
+	}
+	for _, tc := range blocked {
+		t.Run("block/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			if reason := DerivedSensitiveReason(tc.category, tc.key, tc.value, &stubScanner{}); reason == "" {
+				t.Errorf("DerivedSensitiveReason(%q, %q, %q) = empty, want blocked", tc.category, tc.key, tc.value)
+			}
+		})
+	}
+
+	allowed := []struct {
+		name     string
+		category string
+		key      string
+		value    string
+	}{
+		{"factual person role", "person", "Rivia", "teammate, Product Owner"},
+		{"coffee dark roast", "preference", "coffee", "loves dark roast"},
+		{"backend likes Go", "preference", "backend", "Owner likes Go"},
+		{"indonesian masukan", "preference", "feedback", "appreciates direct masukan"},
+		{"glove embeddings", "tool", "glove", "uses glove embeddings"},
+	}
+	for _, tc := range allowed {
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			if reason := DerivedSensitiveReason(tc.category, tc.key, tc.value, &stubScanner{}); reason != "" {
+				t.Errorf("DerivedSensitiveReason(%q, %q, %q) = %q, want allowed", tc.category, tc.key, tc.value, reason)
+			}
+		})
+	}
+}
+
+func TestProposeFactRejectsDerivedSensitiveWhileOwnerSetPermitsBenign(t *testing.T) {
+	t.Parallel()
+	store, db := newTestSQLiteStore(t)
+	service, err := NewService(store, ServiceOptions{MinConfidence: 0.70, Scanner: &stubScanner{}})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	seedProfileEvent(t, db, "sess-sens", "evt-sens")
+	_, err = service.ProposeFact(t.Context(), "owner-1", "preference", "social", "Owner likes Rivia", &Evidence{
+		SourceEventID: "evt-sens",
+		SourceDigest:  ValueDigest("Owner likes Rivia"),
+		Provider:      "p",
+		Model:         "m",
+		PromptVersion: "v2",
+		ObservedAt:    now,
+	}, now)
+	if !fault.HasCode(err, ErrorCodeProfileInvalid) {
+		t.Fatalf("ProposeFact derived romantic = %v, want %s", err, ErrorCodeProfileInvalid)
+	}
+	if facts, listErr := service.ListFacts(t.Context(), "owner-1", "", "", 10); listErr != nil || len(facts) != 0 {
+		t.Fatalf("facts = %+v, %v, want 0", facts, listErr)
+	}
+	if _, err := service.SetFact(t.Context(), "owner-1", "preference", "coffee", "loves dark roast", nil, now); err != nil {
+		t.Fatalf("SetFact benign owner preference = %v, want nil", err)
+	}
+	if _, err := service.SetFact(t.Context(), "owner-1", "person", "Rivia", "teammate, Product Owner", nil, now); err != nil {
+		t.Fatalf("SetFact factual person = %v, want nil", err)
 	}
 }

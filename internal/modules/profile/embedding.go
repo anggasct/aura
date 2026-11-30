@@ -22,8 +22,9 @@ const (
 	vectorScanCancelInterval = 256
 	postWriteEmbedTimeout    = 10 * time.Second
 
-	semanticCosineWeight  = 0.85
-	semanticRecencyWeight = 0.15
+	semanticCosineWeight          = 0.85
+	semanticRecencyWeight         = 0.15
+	semanticDedupeCosineThreshold = 0.88
 )
 
 type Embedder interface {
@@ -78,6 +79,10 @@ type EmbeddingCoverage struct {
 
 type factEmbedder interface {
 	EmbedFactBestEffort(ctx stdcontext.Context, fact *Fact)
+}
+
+type semanticFactMatcher interface {
+	FindSemanticDuplicate(ctx stdcontext.Context, ownerID, category, key, value string, minCosine float64, now time.Time) (Fact, float64, bool, error)
 }
 
 func factEmbedText(key, value string) string {
