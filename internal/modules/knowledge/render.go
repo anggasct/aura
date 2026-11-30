@@ -45,10 +45,6 @@ type Rendered struct {
 	ChunkIDs []string
 }
 
-func estimateTokens(text string) int {
-	return max(len(text)/4, 1)
-}
-
 func cleanText(text string) string {
 	return strings.TrimSpace(Normalize(text, FormatText))
 }

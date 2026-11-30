@@ -221,11 +221,12 @@ func TestSelectContextContinuesPastOversizedChunksAndDiversifiesSources(t *testi
 
 func TestSelectContextFirstChunkOfFourByteRunesStillFits(t *testing.T) {
 	content := strings.Repeat("\U0001F600", MaxChunkRunes)
+	cappedTokens := max(min(len(content), MaxContextChunkRunes*4)/4, 1)
 	if got := SelectContext([]Hit{hitWithContent("c0", content)}); len(got) != 1 {
-		t.Fatalf("a full chunk of 4-byte runes did not fit: %d bytes, %d tokens", len(content), estimateTokens(content))
+		t.Fatalf("a full chunk of 4-byte runes did not fit: %d bytes, %d tokens", len(content), cappedTokens)
 	}
-	if utf8.RuneCountInString(content) != MaxChunkRunes || estimateTokens(content) != MaxContextTokens {
-		t.Errorf("worst case = %d tokens", estimateTokens(content))
+	if utf8.RuneCountInString(content) != MaxChunkRunes || cappedTokens != MaxContextChunkRunes {
+		t.Errorf("capped worst case = %d tokens, want %d", cappedTokens, MaxContextChunkRunes)
 	}
 }
 
