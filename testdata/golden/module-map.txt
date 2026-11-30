@@ -57,6 +57,7 @@ internal/platform/
   internal/platform/toolcall
   internal/platform/tools
   internal/platform/tools/displaytest
+  internal/platform/trigger
   internal/platform/turn
   internal/platform/turn/adk (package runtimeadk)
   internal/platform/turn/channelhost (package runtimechannelhost)

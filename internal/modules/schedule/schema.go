@@ -65,10 +65,52 @@ WHERE id IN (
 );
 `
 
+const triggerStepVersion = 54
+
+const triggerStepSQL = `
+ALTER TABLE scheduled_job ADD COLUMN trigger_skill_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE scheduled_job ADD COLUMN trigger_script TEXT NOT NULL DEFAULT '';
+ALTER TABLE scheduled_job ADD COLUMN trigger_script_sha256 TEXT NOT NULL DEFAULT '' CHECK (trigger_script_sha256 = '' OR length(trigger_script_sha256) = 64);
+ALTER TABLE scheduled_job ADD COLUMN trigger_mode TEXT NOT NULL DEFAULT '' CHECK (trigger_mode IN ('','llm_turn','direct_broadcast'));
+ALTER TABLE scheduled_job ADD COLUMN trigger_timeout_seconds INTEGER NOT NULL DEFAULT 0 CHECK (trigger_timeout_seconds >= 0 AND trigger_timeout_seconds <= 60);
+ALTER TABLE scheduled_job ADD COLUMN trigger_alert_on_failure INTEGER NOT NULL DEFAULT 1 CHECK (trigger_alert_on_failure IN (0, 1));
+
+PRAGMA defer_foreign_keys = ON;
+
+CREATE TABLE scheduled_occurrence_new (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES scheduled_job(id) ON DELETE CASCADE,
+    job_version INTEGER NOT NULL,
+    scheduled_for_utc TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('fired','completed','failed','expired','skipped_overlap','cancelled','noop','script_failed')),
+    turn_id TEXT UNIQUE,
+    result_event_id TEXT REFERENCES runtime_event(id) ON DELETE SET NULL,
+    safe_error_code TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (job_id, scheduled_for_utc)
+);
+
+INSERT INTO scheduled_occurrence_new (
+    id, job_id, job_version, scheduled_for_utc, state, turn_id,
+    result_event_id, safe_error_code, created_at, updated_at
+)
+SELECT id, job_id, job_version, scheduled_for_utc, state, turn_id,
+       result_event_id, safe_error_code, created_at, updated_at
+FROM scheduled_occurrence;
+
+DROP TABLE scheduled_occurrence;
+ALTER TABLE scheduled_occurrence_new RENAME TO scheduled_occurrence;
+CREATE INDEX scheduled_occurrence_job_idx ON scheduled_occurrence(job_id, scheduled_for_utc);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
-		Name:  "schedule",
-		SQL:   schemaSQL,
-		Steps: []sqlite.Step{{Version: taintStepVersion, SQL: taintStepSQL}},
+		Name: "schedule",
+		SQL:  schemaSQL,
+		Steps: []sqlite.Step{
+			{Version: taintStepVersion, SQL: taintStepSQL},
+			{Version: triggerStepVersion, SQL: triggerStepSQL},
+		},
 	}
 }

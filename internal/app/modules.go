@@ -88,6 +88,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/trigger"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
@@ -4613,17 +4614,52 @@ func (r *engineTurnRunner) RunTurn(ctx context.Context, req *schedule.TurnReques
 
 func scheduledTurn(req *schedule.TurnRequest) *turn.TurnRequest {
 	return &turn.TurnRequest{
-		SessionID:      req.SessionID,
-		PrincipalID:    req.PrincipalID,
-		PrincipalClass: principal.ClassForPrincipal(req.PrincipalID),
-		Origin:         turn.Origin(req.Origin),
-		Parts:          []runtimeingress.InputPart{{Text: req.Prompt}},
-		IdempotencyKey: req.IdempotencyKey,
-		JobID:          req.JobID,
-		JobTaint:       req.TaintSource,
-		WebOnly:        req.Context == schedule.ContextWebOnly,
-		Timezone:       req.Timezone,
+		SessionID:        req.SessionID,
+		PrincipalID:      req.PrincipalID,
+		PrincipalClass:   principal.ClassForPrincipal(req.PrincipalID),
+		Origin:           turn.Origin(req.Origin),
+		Parts:            []runtimeingress.InputPart{{Text: req.Prompt}},
+		IdempotencyKey:   req.IdempotencyKey,
+		JobID:            req.JobID,
+		JobTaint:         req.TaintSource,
+		InputTainted:     req.InputTainted,
+		InputTaintSource: turn.TaintSource(req.InputTaintSource),
+		WebOnly:          req.Context == schedule.ContextWebOnly,
+		Timezone:         req.Timezone,
 	}
+}
+
+type skillsScriptSource struct {
+	engine *skills.Engine
+}
+
+func (s *skillsScriptSource) ResolveAndVerify(ctx context.Context, skillID, relPath, expectedSHA256 string) (content []byte, actualSHA256 string, err error) {
+	if s == nil || s.engine == nil {
+		return nil, "", fault.New(trigger.ErrorCodeSkillUnavailable, "skills engine is not configured")
+	}
+	content, actualSHA256, err = s.engine.ResolveAndVerifyScript(ctx, skillID, relPath, expectedSHA256)
+	if err != nil {
+		if fault.HasCode(err, skills.ErrorCodeSkillDigestChanged) {
+			return nil, "", fault.Wrap(trigger.ErrorCodeDigestMismatch, "trigger script digest mismatch", err)
+		}
+		return nil, "", fault.Wrap(trigger.ErrorCodeSkillUnavailable, "trigger script unavailable", err)
+	}
+	return content, actualSHA256, nil
+}
+
+func (s *skillsScriptSource) ResolveTriggerPin(ctx context.Context, skillID, script string) (string, error) {
+	_, digest, err := s.ResolveAndVerify(ctx, skillID, script, "")
+	if err != nil {
+		return "", err
+	}
+	return digest, nil
+}
+
+func triggerStagingRoot(cfg *appconfig.Config) string {
+	if cfg != nil && strings.TrimSpace(cfg.Storage.Path) != "" && cfg.Storage.Path != ":memory:" {
+		return filepath.Join(cfg.Storage.Path, "trigger-runs")
+	}
+	return filepath.Join(os.TempDir(), "aura-trigger-runs")
 }
 
 func ensureCronSession(ctx context.Context, sessions turnstore.SessionService, sessionID string) error {

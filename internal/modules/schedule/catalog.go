@@ -52,6 +52,7 @@ func addParams() []operation.Param {
 		{Name: "input", Kind: operation.KindJSON, Summary: `workflow input as JSON, for example {"objective":"..."}`, Schema: json.RawMessage(`{"type":"object","properties":{"objective":{"type":"string"}},"additionalProperties":false}`)},
 		{Name: "overlap", Kind: operation.KindEnum, Summary: "overlap policy", Default: json.RawMessage(`"skip"`), Enum: []operation.EnumValue{{Value: OverlapSkip}, {Value: OverlapQueueOne}}},
 		{Name: "grace", Kind: operation.KindDuration, Summary: "catch-up grace (default from config)"},
+		{Name: "trigger", Kind: operation.KindJSON, Summary: "optional zero-LLM sandboxed pre-check trigger referencing an active, shell.execute-granted skill script", Schema: json.RawMessage(`{"type":"object","description":"Optional zero-LLM sandboxed pre-check trigger referencing an active, shell.execute-granted skill script.","properties":{"skill_id":{"type":"string","minLength":1,"maxLength":256},"script":{"type":"string","minLength":1,"maxLength":256},"mode":{"type":"string","enum":["llm_turn","direct_broadcast"]},"timeout":{"type":"string","maxLength":16},"alert_on_failure":{"type":"boolean"}},"required":["skill_id","script"],"additionalProperties":false}`)},
 	}
 }
 

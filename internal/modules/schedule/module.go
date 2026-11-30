@@ -9,6 +9,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/trigger"
 )
 
 const DefaultPassInterval = 5 * time.Minute
@@ -22,6 +23,8 @@ type ModuleDeps struct {
 	PassInterval time.Duration
 	Logger       *slog.Logger
 	Observer     Observer
+	Trigger      trigger.Evaluator
+	TriggerPin   TriggerPinResolver
 
 	WorkflowChecker WorkflowChecker
 	WebTools        WebToolsOffered
@@ -74,6 +77,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Logger:    logger,
 		Retention: time.Duration(deps.Config.OccurrenceRetention),
 		Observer:  deps.Observer,
+		Trigger:   deps.Trigger,
 	})
 	if err != nil {
 		return nil, err
@@ -81,6 +85,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 	operations, err := NewOperations(&OperationDeps{
 		Config: deps.Config, Store: store, Service: service, Starter: deps.Starter,
 		WorkflowChecker: deps.WorkflowChecker, WebTools: deps.WebTools, Owner: deps.Owner,
+		TriggerPin: deps.TriggerPin,
 	})
 	if err != nil {
 		return nil, err

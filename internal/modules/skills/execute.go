@@ -123,6 +123,61 @@ func (e *Engine) ResolveSessionActivation(ctx context.Context, skillID, digest, 
 	}, record.AcceptedTaintSource, nil
 }
 
+func (e *Engine) ResolveAndVerifyScript(ctx context.Context, skillID, relPath, expectedSHA256 string) (content []byte, actualSHA256 string, err error) {
+	if ctx == nil {
+		return nil, "", errNilArgument("ctx")
+	}
+	if strings.TrimSpace(skillID) == "" {
+		return nil, "", Errorf(ErrorCodeInvalidArgument, "skill id must not be empty")
+	}
+	if err := validateScriptRelPath(relPath); err != nil {
+		return nil, "", Errorf(ErrorCodeInvalidArgument, "%s", err.Error())
+	}
+	record, err := e.registry.Get(ctx, skillID)
+	if err != nil {
+		if fault.HasCode(err, ErrorCodeSkillNotFound) {
+			return nil, "", Errorf(ErrorCodeSkillUnavailable, "skill is not active")
+		}
+		return nil, "", err
+	}
+	if record.State != StateActive {
+		return nil, "", Errorf(ErrorCodeSkillUnavailable, "skill is not active")
+	}
+	grants, err := decodeCapabilities(record.Granted)
+	if err != nil {
+		return nil, "", err
+	}
+	if !slicesContains(grants, e.scriptCapability) {
+		return nil, "", Errorf(ErrorCodeSkillUnavailable, "skill grant does not cover script execution")
+	}
+	e.mu.RLock()
+	loaded, ok := e.entries[record.ID]
+	e.mu.RUnlock()
+	if !ok || loaded == nil || loaded.record.Digest != record.Digest {
+		return nil, "", Errorf(ErrorCodeSkillUnavailable, "skill package is not loaded at the active digest")
+	}
+	entry, err := snapshotEntry(Snapshot{Digest: record.Digest, Files: loaded.files}, relPath)
+	if err != nil {
+		return nil, "", err
+	}
+	if !strings.HasPrefix(entry.Path, "scripts/") {
+		return nil, "", Errorf(ErrorCodeSkillUnavailable, "only bundled scripts under scripts/ are allowed")
+	}
+	if entry.Size > e.maxResource {
+		return nil, "", Errorf(ErrorCodeSkillInvalid, "skill script exceeds the resource bound")
+	}
+	content, err = e.readVerified(loaded, entry)
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(content)
+	actualSHA256 = hex.EncodeToString(sum[:])
+	if expectedSHA256 != "" && actualSHA256 != expectedSHA256 {
+		return nil, "", Errorf(ErrorCodeSkillDigestChanged, "trigger script digest does not match pinned sha256")
+	}
+	return content, actualSHA256, nil
+}
+
 func (e *Engine) RunScript(ctx context.Context, broker ScriptBroker, activation *Activation, relPath string, args []string, stagingDir string, approval any) (ScriptResult, error) {
 	if ctx == nil {
 		return ScriptResult{}, errNilArgument("ctx")

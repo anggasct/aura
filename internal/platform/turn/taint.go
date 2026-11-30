@@ -42,6 +42,7 @@ const (
 	TaintSourceWorkspace      TaintSource = "workspace"
 	TaintSourceToolResult     TaintSource = "tool_result"
 	TaintSourceLegacy         TaintSource = "legacy"
+	TaintSourceTriggerPayload TaintSource = "trigger_payload"
 )
 
 const MaxTaintDetailBytes = 120
@@ -110,6 +111,8 @@ func (m TaintMark) label() string {
 		return toolResultLabel(m.Detail)
 	case TaintSourceLegacy:
 		return "content this conversation held before taint tracking"
+	case TaintSourceTriggerPayload:
+		return "a trigger pre-check script payload"
 	default:
 		return "content from outside your control"
 	}
@@ -162,7 +165,8 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceSkill,
 		TaintSourceWorkspace,
 		TaintSourceToolResult,
-		TaintSourceLegacy:
+		TaintSourceLegacy,
+		TaintSourceTriggerPayload:
 		return true
 	default:
 		return false
@@ -181,7 +185,8 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceWebOnly,
 		TaintSourceKnowledgeScope,
 		TaintSourceRelayedInput,
-		TaintSourceAttachment:
+		TaintSourceAttachment,
+		TaintSourceTriggerPayload:
 		return true
 	default:
 		return false

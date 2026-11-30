@@ -9,6 +9,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/trigger"
 )
 
 type SQLiteStore struct {
@@ -43,7 +44,9 @@ func validJobState(state string) bool {
 const jobColumns = `id, name, cron_expression, timezone, prompt, origin_channel, origin_destination,
 		overlap_policy, catch_up_grace_seconds, state, version, created_at, updated_at,
 		COALESCE(workflow_id, ''), COALESCE(workflow_input_json, ''),
-		context, tainted, COALESCE(taint_source, '')`
+		context, tainted, COALESCE(taint_source, ''),
+		trigger_skill_id, trigger_script, trigger_script_sha256, trigger_mode,
+		trigger_timeout_seconds, trigger_alert_on_failure`
 
 func validOverlapPolicy(policy string) bool {
 	return policy == OverlapSkip || policy == OverlapQueueOne
@@ -52,7 +55,8 @@ func validOverlapPolicy(policy string) bool {
 func validOccurrenceState(state string) bool {
 	switch state {
 	case OccurrenceFired, OccurrenceCompleted, OccurrenceFailed,
-		OccurrenceExpired, OccurrenceSkippedOverlap, OccurrenceCancelled:
+		OccurrenceExpired, OccurrenceSkippedOverlap, OccurrenceCancelled,
+		OccurrenceNoop, OccurrenceScriptFailed:
 		return true
 	default:
 		return false
@@ -66,7 +70,26 @@ func validateStoredJob(job *Job) error {
 	if job.ID == "" || job.Name == "" || job.CronExpression == "" || job.Timezone == "" {
 		return fault.New(ErrorCodeInvalidArgument, "schedule job identity, name, expression, and timezone must not be empty")
 	}
-	if (job.Prompt == "") == (job.WorkflowID == "") || job.OriginChannel == "" || job.OriginDestination == "" {
+	if job.OriginChannel == "" || job.OriginDestination == "" {
+		return fault.New(ErrorCodeInvalidArgument, "schedule needs an origin channel and destination")
+	}
+	hasTrigger := job.TriggerSkillID != "" || job.TriggerScript != "" || job.TriggerScriptSHA256 != "" || job.TriggerMode != ""
+	if hasTrigger {
+		if job.TriggerSkillID == "" || trigger.ValidateScriptPath(job.TriggerScript) != nil || !trigger.ValidSHA256(job.TriggerScriptSHA256) || !trigger.ValidMode(job.TriggerMode) {
+			return fault.New(ErrorCodeInvalidArgument, "schedule job trigger fields are not valid")
+		}
+		if job.TriggerTimeoutSeconds < 0 || job.TriggerTimeoutSeconds > int(trigger.MaxTimeout.Seconds()) {
+			return fault.New(ErrorCodeInvalidArgument, "schedule job trigger timeout is out of range")
+		}
+		if job.WorkflowID != "" {
+			return fault.New(ErrorCodeInvalidArgument, "trigger is not supported with workflow jobs")
+		}
+	}
+	if job.TriggerMode == trigger.ModeDirectBroadcast {
+		if job.Prompt != "" || job.WorkflowID != "" {
+			return fault.New(ErrorCodeInvalidArgument, "direct_broadcast trigger job must not set prompt or workflow")
+		}
+	} else if (job.Prompt == "") == (job.WorkflowID == "") {
 		return fault.New(ErrorCodeInvalidArgument, "schedule needs exactly one of a prompt or a workflow, and an origin")
 	}
 	if !validOverlapPolicy(job.OverlapPolicy) {
@@ -81,7 +104,7 @@ func validateStoredJob(job *Job) error {
 	if job.Version <= 0 {
 		return fault.New(ErrorCodeInvalidArgument, "schedule job version must be positive")
 	}
-	if !validContext(job.Context) || (job.Context == ContextWebOnly && job.WorkflowID != "") {
+	if !validContext(job.Context) || (job.Context == ContextWebOnly && (job.WorkflowID != "" || job.TriggerMode == trigger.ModeDirectBroadcast)) {
 		return fault.New(ErrorCodeInvalidArgument, "schedule job context is not valid")
 	}
 	if job.Tainted != (job.TaintSource != "") || len(job.TaintSource) > maxTaintSourceSize {
@@ -97,17 +120,25 @@ func (s *SQLiteStore) InsertJob(ctx context.Context, job *Job) error {
 	if err := validateStoredJob(job); err != nil {
 		return err
 	}
+	alertOnFailure := 0
+	if job.TriggerAlertOnFailure {
+		alertOnFailure = 1
+	}
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
 		`INSERT INTO scheduled_job (
 			id, name, cron_expression, timezone, prompt, origin_channel, origin_destination,
 			overlap_policy, catch_up_grace_seconds, state, version, created_at, updated_at,
-			workflow_id, workflow_input_json, context, tainted, taint_source
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			workflow_id, workflow_input_json, context, tainted, taint_source,
+			trigger_skill_id, trigger_script, trigger_script_sha256, trigger_mode,
+			trigger_timeout_seconds, trigger_alert_on_failure
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		job.ID, job.Name, job.CronExpression, job.Timezone, job.Prompt,
 		job.OriginChannel, job.OriginDestination, job.OverlapPolicy, job.CatchUpGraceSeconds,
 		job.State, job.Version, sqlite.FormatTime(job.CreatedAt.UTC()), sqlite.FormatTime(job.UpdatedAt.UTC()),
 		nullableText(job.WorkflowID), nullableText(job.WorkflowInput),
 		job.Context, job.Tainted, nullableText(job.TaintSource),
+		job.TriggerSkillID, job.TriggerScript, job.TriggerScriptSHA256, job.TriggerMode,
+		job.TriggerTimeoutSeconds, alertOnFailure,
 	)
 	if err != nil {
 		classified := sqlite.Classify(err)
@@ -148,6 +179,9 @@ func (s *SQLiteStore) EditJob(ctx context.Context, id string, edit *JobEdit, exp
 		OverlapPolicy: edit.OverlapPolicy, CatchUpGraceSeconds: edit.CatchUpGraceSeconds,
 		State: JobActive, Version: expectedVersion + 1, WorkflowID: current.WorkflowID,
 		Context: current.Context, Tainted: current.Tainted, TaintSource: current.TaintSource,
+		TriggerSkillID: current.TriggerSkillID, TriggerScript: current.TriggerScript,
+		TriggerScriptSHA256: current.TriggerScriptSHA256, TriggerMode: current.TriggerMode,
+		TriggerTimeoutSeconds: current.TriggerTimeoutSeconds, TriggerAlertOnFailure: current.TriggerAlertOnFailure,
 	}
 	if err := validateStoredJob(candidate); err != nil {
 		return Job{}, err
@@ -370,7 +404,8 @@ func (s *SQLiteStore) SettleOccurrence(ctx context.Context, id, state, turnID, r
 		return fault.New(ErrorCodeInvalidArgument, "occurrence id must not be empty")
 	}
 	if state != OccurrenceCompleted && state != OccurrenceFailed && state != OccurrenceExpired &&
-		state != OccurrenceSkippedOverlap && state != OccurrenceCancelled {
+		state != OccurrenceSkippedOverlap && state != OccurrenceCancelled &&
+		state != OccurrenceNoop && state != OccurrenceScriptFailed {
 		return fault.New(ErrorCodeInvalidArgument, "settle state is not terminal")
 	}
 	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
@@ -432,12 +467,16 @@ func (s *SQLiteStore) Occurrences(ctx context.Context, jobID string, limit int) 
 func scanOneScheduledJob(row rowScanner) (Job, bool, error) {
 	var job Job
 	var createdAtRaw, updatedAtRaw string
+	var alertOnFailure int
 	err := row.Scan(
 		&job.ID, &job.Name, &job.CronExpression, &job.Timezone, &job.Prompt,
 		&job.OriginChannel, &job.OriginDestination, &job.OverlapPolicy, &job.CatchUpGraceSeconds,
 		&job.State, &job.Version, &createdAtRaw, &updatedAtRaw, &job.WorkflowID, &job.WorkflowInput,
 		&job.Context, &job.Tainted, &job.TaintSource,
+		&job.TriggerSkillID, &job.TriggerScript, &job.TriggerScriptSHA256, &job.TriggerMode,
+		&job.TriggerTimeoutSeconds, &alertOnFailure,
 	)
+	job.TriggerAlertOnFailure = alertOnFailure != 0
 	if errors.Is(err, sql.ErrNoRows) {
 		return Job{}, false, nil
 	}
@@ -673,7 +712,7 @@ func (s *SQLiteStore) PruneOccurrences(ctx context.Context, jobID string, before
 	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
 		`DELETE FROM scheduled_occurrence WHERE id IN (
 			SELECT id FROM scheduled_occurrence
-			WHERE job_id = ? AND state IN ('completed','failed','expired','skipped_overlap','cancelled')
+			WHERE job_id = ? AND state IN ('completed','failed','expired','skipped_overlap','cancelled','noop','script_failed')
 			AND updated_at < ? ORDER BY updated_at, id LIMIT ?
 		)`,
 		jobID, sqlite.FormatTime(before.UTC()), limit)

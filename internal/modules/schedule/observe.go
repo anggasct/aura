@@ -10,6 +10,7 @@ const (
 	ResultSettled      = "settled"
 	ResultRetried      = "retried"
 	ResultNotifyFailed = "notify_failed"
+	ResultTrigger      = "trigger"
 )
 
 type Observation struct {
