@@ -170,7 +170,7 @@ func TestExecutorOmitsEnabledCapabilitiesThatAreNotAvailable(t *testing.T) {
 	}
 	report, _ := registry.Resolve(build, []string{"exec-linux", "workspace-read"}, capability.Dependencies{})
 	fixture := newGateFixture(t, report, true)
-	want := slices.Sorted(slices.Values(append(slices.Clone(ungatedTools), "list_dir", "read_file")))
+	want := slices.Sorted(slices.Values(append(slices.Clone(ungatedTools), "find_files", "grep_search", "list_dir", "read_file")))
 	if got := offered(fixture.executor); !slices.Equal(got, want) {
 		t.Fatalf("offered = %v, want %v", got, want)
 	}
