@@ -55,6 +55,18 @@ workflows:
   generated:
     max_steps: 20
     max_tokens: 200000
+registry:
+  enabled: true
+  index_url: https://raw.githubusercontent.com/anggasct/aura-registry/main/index.json
+  allowed_download_hosts:
+    - raw.githubusercontent.com
+    - github.com
+    - objects.githubusercontent.com
+    - release-assets.githubusercontent.com
+  cache_ttl: 15m0s
+  request_timeout: 30s
+  max_index_bytes: 2097152
+  max_archive_bytes: 67108864
 server:
   host: 127.0.0.1
   port: 8280

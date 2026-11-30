@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"regexp"
 	"strings"
 )
+
+var registryRefPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,47}(?:@[^/\\]*)?$`)
 
 func (c *Call) Decode(into any) error {
 	if c == nil {
@@ -84,6 +87,10 @@ func isURLReference(value string) bool {
 	return strings.Contains(value, "://")
 }
 
+func isRegistryRef(value string) bool {
+	return registryRefPattern.MatchString(value)
+}
+
 func (d *Descriptor) extractPaths(surface Surface, input json.RawMessage) (json.RawMessage, map[string]string, error) {
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(input, &object); err != nil {
@@ -102,6 +109,10 @@ func (d *Descriptor) extractPaths(surface Surface, input json.RawMessage) (json.
 		delete(object, param.Name)
 		if param.URLParam != "" && isURLReference(value) {
 			object[param.URLParam] = raw
+			continue
+		}
+		if param.RefParam != "" && isRegistryRef(value) {
+			object[param.RefParam] = raw
 			continue
 		}
 		if paths == nil {

@@ -29,6 +29,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
+	curatedregistry "github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/secret"
@@ -157,6 +158,7 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		validateWorkflows(cfg.Workflows),
 		validateMCP(cfg.MCP),
 		validatePlugins(cfg.Plugins),
+		validateRegistry(cfg.Registry),
 		configkit.Under("webhook", cfg.Webhook.Validate()),
 		configkit.Under("channels.discord", cfg.Channels.Discord.Validate()),
 		configkit.Under("channels.telegram", cfg.Channels.Telegram.Validate()),
@@ -447,6 +449,13 @@ func validatePlugins(section *plugin.Config) error {
 		return nil
 	}
 	return configkit.Under("plugins", section.Validate())
+}
+
+func validateRegistry(section *curatedregistry.Config) error {
+	if section == nil {
+		return nil
+	}
+	return configkit.Under("registry", section.Validate())
 }
 
 func validateSkills(section *skills.Config) error {

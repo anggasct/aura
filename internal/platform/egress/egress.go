@@ -252,6 +252,90 @@ func NewAPIClient(resolver Resolver) *http.Client {
 	return newClient(resolver, originTarget)
 }
 
+type allowedHostsTransport struct {
+	resolver Resolver
+	allowed  map[string]struct{}
+	next     http.RoundTripper
+}
+
+func (t *allowedHostsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, Errorf(ErrorCodeEgressDenied, "destination URL is required")
+	}
+	if req.URL.Scheme != "https" {
+		return nil, Errorf(ErrorCodeEgressDenied, "scheme %q is not allowed: https is required", req.URL.Scheme)
+	}
+	if req.URL.User != nil {
+		return nil, Errorf(ErrorCodeEgressDenied, "credentials in the destination URL are not allowed")
+	}
+	host := strings.ToLower(req.URL.Hostname())
+	if _, ok := t.allowed[host]; !ok {
+		return nil, Errorf(ErrorCodeEgressDenied, "host %q is not in allowed_download_hosts", host)
+	}
+	destination, err := Validate(req.Context(), originTarget(req.URL), t.resolver)
+	if err != nil {
+		return nil, err
+	}
+	return t.next.RoundTrip(req.WithContext(withDestination(req.Context(), destination)))
+}
+
+func (t *allowedHostsTransport) CloseIdleConnections() {
+	if closer, ok := t.next.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+func NewAllowedHostsClient(resolver Resolver, allowedHosts []string, maxRedirects int) *http.Client {
+	if resolver == nil {
+		resolver = systemResolver{}
+	}
+	if maxRedirects <= 0 {
+		maxRedirects = 5
+	}
+	allowed := make(map[string]struct{}, len(allowedHosts))
+	for _, h := range allowedHosts {
+		trimmed := strings.ToLower(strings.TrimSpace(h))
+		if trimmed != "" {
+			allowed[trimmed] = struct{}{}
+		}
+	}
+	pinned := &http.Transport{
+		Proxy:       nil,
+		DialContext: PinnedDialer{Resolver: resolver}.DialContext,
+	}
+	return &http.Client{
+		Transport: &allowedHostsTransport{
+			resolver: resolver,
+			allowed:  allowed,
+			next:     pinned,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return errors.New("too many redirects")
+			}
+			if req.URL == nil || req.URL.Scheme != "https" {
+				return Errorf(ErrorCodeEgressDenied, "redirect scheme must be https")
+			}
+			if req.URL.User != nil {
+				return Errorf(ErrorCodeEgressDenied, "credentials in redirect URL are not allowed")
+			}
+			host := strings.ToLower(req.URL.Hostname())
+			if _, ok := allowed[host]; !ok {
+				return Errorf(ErrorCodeEgressDenied, "redirect host %q is not in allowed_download_hosts", host)
+			}
+			if len(via) > 0 {
+				prev := via[len(via)-1].URL
+				if prev.Scheme != req.URL.Scheme || !strings.EqualFold(prev.Host, req.URL.Host) {
+					req.Header.Del("Authorization")
+					req.Header.Del("Cookie")
+					req.Header.Del("Proxy-Authorization")
+				}
+			}
+			return nil
+		},
+	}
+}
+
 func newClient(resolver Resolver, target func(*url.URL) string) *http.Client {
 	if resolver == nil {
 		resolver = systemResolver{}

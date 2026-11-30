@@ -441,19 +441,32 @@ func (v *validation) pathParam(d *Descriptor, p *Param) {
 		if p.URLParam != "" {
 			v.reject(id, "the parameter %q names a URL parameter and is not a path", p.Name)
 		}
+		if p.RefParam != "" {
+			v.reject(id, "the parameter %q names a registry ref parameter and is not a path", p.Name)
+		}
 		return
 	}
-	if p.URLParam == "" {
+	if p.URLParam != "" && p.RefParam != "" {
+		v.reject(id, "the path parameter %q cannot name both a URL parameter and a registry ref parameter", p.Name)
 		return
 	}
-	index := slices.IndexFunc(d.Params, func(candidate Param) bool { return candidate.Name == p.URLParam })
+	altName := p.URLParam
+	altLabel := "URL"
+	if p.RefParam != "" {
+		altName = p.RefParam
+		altLabel = "registry ref"
+	}
+	if altName == "" {
+		return
+	}
+	index := slices.IndexFunc(d.Params, func(candidate Param) bool { return candidate.Name == altName })
 	if index < 0 || d.Params[index].Kind != KindString {
-		v.reject(id, "the URL parameter %q of %q is not a string parameter of the operation", p.URLParam, p.Name)
+		v.reject(id, "the %s parameter %q of %q is not a string parameter of the operation", altLabel, altName, p.Name)
 		return
 	}
 	for _, surface := range allSurfaces() {
 		if p.on(surface) && d.Params[index].on(surface) {
-			v.reject(id, "the URL parameter %q of %q is projected on %s with the path", p.URLParam, p.Name, surface)
+			v.reject(id, "the %s parameter %q of %q is projected on %s with the path", altLabel, altName, p.Name, surface)
 		}
 	}
 }
