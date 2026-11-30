@@ -16,7 +16,7 @@ import (
 
 var optionalSections = []string{
 	"agents", "tools", "mcp", "plugins", "skills", "context", "profile",
-	"owner", "children", "sync", "vision", "knowledge", "coding",
+	"owner", "children", "sync", "vision", "knowledge",
 }
 
 var rootType = reflect.TypeFor[Config]()

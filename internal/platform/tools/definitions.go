@@ -79,23 +79,14 @@ func ListedInCeiling(ceiling []string, name string, definition *Definition) bool
 }
 
 const (
-	Version              = "v1"
-	KBSearchToolName     = "kb_search"
-	KBReadToolName       = "kb_read"
-	HandoffToolName      = "handoff_to_owner"
-	RepoToolPrefix       = "repo_"
-	RepoReadFileToolName = "repo_read_file"
-	RepoListDirToolName  = "repo_list_dir"
-	RepoGrepToolName     = "repo_grep_search"
-	RepoFindToolName     = "repo_find_files"
+	Version          = "v1"
+	KBSearchToolName = "kb_search"
+	KBReadToolName   = "kb_read"
+	HandoffToolName  = "handoff_to_owner"
 )
 
 func IsKnowledgeTool(name string) bool {
 	return name == KBSearchToolName || name == KBReadToolName
-}
-
-func IsRepoTool(name string) bool {
-	return strings.HasPrefix(name, RepoToolPrefix)
 }
 
 type Definition struct {

@@ -212,17 +212,6 @@ vision:
   detail: auto
   transform_version: v1
   max_transform_memory_bytes: 256MiB
-coding:
-  git_binary: /usr/bin/git
-  max_file_bytes: 49152
-  max_dir_entries: 500
-  max_search_matches: 100
-  max_search_files: 5000
-  max_search_bytes: 16777216
-  search_timeout: 10s
-  git_timeout: 10s
-  max_git_output_bytes: 49152
-  repos: []
 limitations:
   enabled: true
   agent_reports_per_hour: 20

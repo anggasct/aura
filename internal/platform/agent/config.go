@@ -51,14 +51,11 @@ const (
 const (
 	KnowledgeCollectionIDPattern = `^[a-z][a-z0-9-]{1,47}$`
 	MaxPersonaCollections        = 32
-	RepoAliasPattern             = `^[a-z][a-z0-9_-]{0,63}$`
-	MaxPersonaRepos              = 32
 )
 
 var (
 	knowledgeCollectionID = regexp.MustCompile(KnowledgeCollectionIDPattern)
 	pluginID              = regexp.MustCompile(`^[a-z][a-z0-9-]{1,47}$`)
-	repoAlias             = regexp.MustCompile(RepoAliasPattern)
 )
 
 type Config struct {
@@ -91,7 +88,6 @@ type Persona struct {
 	Evals           PersonaEvals       `json:"evals,omitzero"`
 	Workflows       []string           `json:"workflows,omitempty"`
 	Plugins         []string           `json:"plugins,omitempty"`
-	Repos           []string           `json:"repos,omitempty"`
 
 	Knowledge          []string `json:"knowledge,omitempty"`
 	PrincipalKnowledge []string `json:"principal_knowledge,omitempty"`
@@ -134,10 +130,6 @@ func ValidKnowledgeCollectionID(id string) bool {
 
 func ValidPluginID(id string) bool {
 	return pluginID.MatchString(id)
-}
-
-func ValidRepoAlias(alias string) bool {
-	return repoAlias.MatchString(alias)
 }
 
 func (c Config) Validate() error {
@@ -199,9 +191,6 @@ func (c Config) validateAccess() error {
 		if path, detail := operationToolDefect(cmp.Or(definition.Audience, AudienceOwner), &toolLists{listed: definition.Tools, principal: definition.PrincipalTools, public: definition.PublicTools}); path != "" {
 			return configkit.Field(field+"."+path, fault.New(ErrorCodePersonaInvalid, detail))
 		}
-		if path, detail := repoToolDefect(cmp.Or(definition.Audience, AudienceOwner), &toolLists{listed: definition.Tools, principal: definition.PrincipalTools, public: definition.PublicTools}); path != "" {
-			return configkit.Field(field+"."+path, fault.New(ErrorCodePersonaInvalid, detail))
-		}
 		for _, id := range definition.Workflows {
 			if strings.TrimSpace(id) == "" || id != strings.TrimSpace(id) {
 				return configkit.Field(field+".workflows", fault.New(ErrorCodePersonaInvalid, "entries must be non-empty workflow ids"))
@@ -211,9 +200,6 @@ func (c Config) validateAccess() error {
 			return configkit.Field(field+".workflows", fault.New(ErrorCodePersonaInvalid, "must not list a workflow twice"))
 		}
 		if err := validatePluginList(field, definition.Plugins); err != nil {
-			return err
-		}
-		if err := validateRepos(field, cmp.Or(definition.Audience, AudienceOwner), definition.Repos); err != nil {
 			return err
 		}
 		if err := validateKnowledge(field, definition); err != nil {
@@ -245,41 +231,6 @@ func operationToolDefect(audience string, lists *toolLists) (path, detail string
 		return "tools", "operation tools need audience \"owner\""
 	}
 	return "", ""
-}
-
-func repoToolDefect(audience string, lists *toolLists) (path, detail string) {
-	switch {
-	case slices.ContainsFunc(lists.principal, tools.IsRepoTool):
-		return "principal_tools", "repository tools are never available to principals other than the owner"
-	case slices.ContainsFunc(lists.public, tools.IsRepoTool):
-		return "public_tools", "repository tools are never available to principals other than the owner"
-	case audience != AudienceOwner && slices.ContainsFunc(lists.listed, tools.IsRepoTool):
-		return "tools", "repository tools need audience \"owner\""
-	}
-	return "", ""
-}
-
-func validateRepos(field, audience string, repos []string) error {
-	if len(repos) == 0 {
-		return nil
-	}
-	if audience != AudienceOwner {
-		return configkit.Field(field+".repos", fault.New(ErrorCodePersonaInvalid, "repos requires audience \"owner\""))
-	}
-	if len(repos) > MaxPersonaRepos {
-		return configkit.Field(field+".repos", fault.New(ErrorCodePersonaInvalid, fmt.Sprintf("must list at most %d repositories", MaxPersonaRepos)))
-	}
-	seen := make(map[string]struct{}, len(repos))
-	for i, alias := range repos {
-		if !ValidRepoAlias(alias) {
-			return configkit.Field(fmt.Sprintf("%s.repos[%d]", field, i), fault.New(ErrorCodePersonaInvalid, "must be lowercase letters, digits, '-' or '_', start with a letter, and be at most 64 characters"))
-		}
-		if _, dup := seen[alias]; dup {
-			return configkit.Field(fmt.Sprintf("%s.repos[%d]", field, i), fault.New(ErrorCodePersonaInvalid, "must not list a repository twice"))
-		}
-		seen[alias] = struct{}{}
-	}
-	return nil
 }
 
 func validateMessages(field string, messages map[string]string) error {

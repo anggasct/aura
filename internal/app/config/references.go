@@ -16,7 +16,6 @@ import (
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
-	"github.com/anggasct/aura/internal/platform/storage"
 	platformwebhook "github.com/anggasct/aura/internal/platform/webhook"
 )
 
@@ -31,50 +30,8 @@ func validateReferences(cfg *Config, doc *document) error {
 		errors.Join(bindingAccountProblems(cfg.Bindings, &cfg.Channels)...),
 		configkit.Under("agents", auraagent.ValidateKnowledgeTools(cfg.Agents, BuiltinToolDefinitions())),
 		embeddingReferenceProblems(cfg),
-		codingReferenceProblems(cfg),
 		screenOwnerSecrets(cfg.Owner, cfg),
 	)
-}
-
-func codingReferenceProblems(cfg *Config) error {
-	if cfg == nil {
-		return nil
-	}
-	var problems []error
-	knownRepos := map[string]struct{}{}
-	if cfg.Coding != nil {
-		knownRepos = make(map[string]struct{}, len(cfg.Coding.Repos))
-		_, artifactRoot, backupDir, pathsErr := storage.ResolvePaths(&cfg.Storage)
-		vault := configuredSecretVault(cfg)
-		for i := range cfg.Coding.Repos {
-			repo := &cfg.Coding.Repos[i]
-			knownRepos[repo.Alias] = struct{}{}
-			if pathsErr == nil && repo.Path != "" {
-				if ContainsPath(repo.Path, artifactRoot) || ContainsPath(artifactRoot, repo.Path) {
-					problems = append(problems, configkit.Invalid(fmt.Sprintf("coding.repos[%d].path", i), "must not equal, enclose, or lie inside the storage data directory"))
-				}
-				if ContainsPath(repo.Path, backupDir) || ContainsPath(backupDir, repo.Path) {
-					problems = append(problems, configkit.Invalid(fmt.Sprintf("coding.repos[%d].path", i), "must not equal, enclose, or lie inside the storage backup directory"))
-				}
-			}
-			if repo.Description != "" {
-				if _, matched := secret.MatchSensitive(repo.Description, vault); matched {
-					problems = append(problems, configkit.Invalid(fmt.Sprintf("coding.repos[%d].description", i), "must not contain a secret or credential"))
-				}
-			}
-		}
-	}
-	if cfg.Agents != nil {
-		for i := range cfg.Agents.Definitions {
-			def := &cfg.Agents.Definitions[i]
-			for j, alias := range def.Repos {
-				if _, ok := knownRepos[alias]; !ok {
-					problems = append(problems, configkit.Invalid(fmt.Sprintf("agents.definitions[%d].repos[%d]", i, j), "references unknown coding repository alias"))
-				}
-			}
-		}
-	}
-	return errors.Join(problems...)
 }
 
 func embeddingReferenceProblems(cfg *Config) error {
