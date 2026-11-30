@@ -6,14 +6,16 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/durable"
 )
 
 const (
-	DoneButtonLabel   = "Done ✓"
-	OtherButtonLabel  = "Other (type reply)"
-	CancelButtonLabel = "Cancel"
+	DoneButtonLabel       = "Done ✓"
+	OtherButtonLabel      = "Other (type reply)"
+	CancelButtonLabel     = "Cancel"
+	MaxClosedSummaryRunes = 1900
 )
 
 type RenderedButton struct {
@@ -165,7 +167,18 @@ func RenderClosedSummary(rec *durable.PendingClarification) string {
 	default:
 		b.WriteString("Closed")
 	}
-	return b.String()
+	return truncateRunes(b.String(), MaxClosedSummaryRunes)
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	if maxRunes == 1 {
+		return "…"
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes-1]) + "…"
 }
 
 func formatOptionLabel(label string, recommended, multiSelect, selected bool) string {

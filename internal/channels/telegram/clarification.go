@@ -157,13 +157,18 @@ func (a *Adapter) handleClarificationCallback(ctx context.Context, query *callba
 	case fault.HasCode(err, durablesqlite.ErrorCodeRunTerminal):
 		a.clearStaleClarificationKeyboard(ctx, query.Message.Chat.ID, query.Message.MessageID)
 		return true, "This question was cancelled"
+	case fault.HasCode(err, durablesqlite.ErrorCodeInvalidArgument):
+		return true, "Please select an option before continuing"
 	default:
-		return true, err.Error()
+		return true, "Could not process response; please try again"
 	}
 }
 
 func (a *Adapter) clarificationHeld(ctx context.Context, msg *message, text string, envelope *runtimeingress.IngressEnvelope) bool {
 	if a.clarificationResolver == nil || a.clarificationStore == nil || msg == nil || msg.From == nil || envelope == nil {
+		return false
+	}
+	if msg.relayed() {
 		return false
 	}
 	if principal.ParseClass(envelope.PrincipalClass) != principal.ClassOwner {

@@ -188,13 +188,26 @@ func TestDiscordClarificationOpenStepCloseAndSecurity(t *testing.T) {
 		GuildID:   "guild-1",
 		ChannelID: "chan-1",
 		User:      &userPayload{ID: "owner-dc"},
+		Message:   &interactionMessageRef{ID: "dmsg-1", ChannelID: "chan-1"},
 		Data:      interactionData{CustomID: cbDone},
 	})
 	mu.Lock()
-	last := calls[len(calls)-1]
+	snapshot := append([]recordedDiscordCall(nil), calls...)
 	mu.Unlock()
+	last := snapshot[len(snapshot)-1]
 	if data, _ := last.body["data"].(map[string]any); data["content"] != "This question was already answered" {
 		t.Fatalf("double-click ack = %+v, want ephemeral already answered", last.body)
+	}
+	var sawStalePatch bool
+	for _, c := range snapshot {
+		if c.method == http.MethodPatch && c.path == "/channels/chan-1/messages/dmsg-1" {
+			if comps, ok := c.body["components"].([]any); ok && len(comps) == 0 {
+				sawStalePatch = true
+			}
+		}
+	}
+	if !sawStalePatch {
+		t.Fatalf("expected stale-button PATCH with empty components on double-click")
 	}
 }
 
@@ -260,6 +273,14 @@ func TestDiscordClarificationFreeTextAndEmptyMediaGuard(t *testing.T) {
 	}
 	if adapter.clarificationHeld(t.Context(), msg, emptyEnv, "chan-1") {
 		t.Fatalf("empty/whitespace media text must not resolve clarification")
+	}
+	relayedEnv := &runtimeingress.IngressEnvelope{
+		ConversationID: "sess-dc-ft",
+		PrincipalClass: string(principal.ClassOwner),
+		Parts:          []runtimeingress.InputPart{{Text: "forwarded answer", Source: runtimeingress.PartSourceRelayed}},
+	}
+	if adapter.clarificationHeld(t.Context(), msg, relayedEnv, "chan-1") {
+		t.Fatalf("relayed/forwarded message must not resolve clarification")
 	}
 
 	textEnv := &runtimeingress.IngressEnvelope{

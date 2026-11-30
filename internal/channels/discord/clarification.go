@@ -156,17 +156,27 @@ func (a *Adapter) handleClarificationComponent(ctx context.Context, interaction 
 		return true
 	}
 	actor := interaction.actorID()
+	var deliveryMsgID string
+	var msgChannelID string
+	if interaction.Message != nil {
+		deliveryMsgID = interaction.Message.ID
+		msgChannelID = interaction.Message.ChannelID
+	}
+	if msgChannelID == "" {
+		msgChannelID = interaction.ChannelID
+	}
 	_, err := a.clarificationResolver.HandleCallback(ctx, &durable.HandleClarificationCallbackRequest{
-		TokenID:          cb.TokenID,
-		Op:               cb.Op,
-		QuestionIndex:    cb.QuestionIndex,
-		OptionIndex:      cb.OptionIndex,
-		Channel:          durable.ClarificationChannelDiscord,
-		AccountName:      a.account.Name,
-		Actor:            actor,
-		Scope:            [2]string{interaction.GuildID, interaction.ChannelID},
-		ResolvedBy:       principal.Namespaced(principal.ChannelDiscord, actor),
-		CheckChannelAuth: true,
+		TokenID:           cb.TokenID,
+		Op:                cb.Op,
+		QuestionIndex:     cb.QuestionIndex,
+		OptionIndex:       cb.OptionIndex,
+		Channel:           durable.ClarificationChannelDiscord,
+		AccountName:       a.account.Name,
+		Actor:             actor,
+		Scope:             [2]string{interaction.GuildID, interaction.ChannelID},
+		DeliveryMessageID: deliveryMsgID,
+		ResolvedBy:        principal.Namespaced(principal.ChannelDiscord, actor),
+		CheckChannelAuth:  true,
 	})
 	if err == nil {
 		a.ackInteraction(ctx, interaction)
@@ -177,19 +187,38 @@ func (a *Adapter) handleClarificationComponent(ctx context.Context, interaction 
 		fault.HasCode(err, durablesqlite.ErrorCodeClarificationNotFound):
 		a.ackInteraction(ctx, interaction)
 	case fault.HasCode(err, durablesqlite.ErrorCodeClarificationConsumed):
+		a.clearStaleDiscordClarificationComponents(ctx, msgChannelID, deliveryMsgID)
 		a.ackInteractionEphemeral(ctx, interaction, "This question was already answered")
 	case fault.HasCode(err, durablesqlite.ErrorCodeClarificationExpired):
+		a.clearStaleDiscordClarificationComponents(ctx, msgChannelID, deliveryMsgID)
 		a.ackInteractionEphemeral(ctx, interaction, "This question has expired")
 	case fault.HasCode(err, durablesqlite.ErrorCodeRunTerminal):
+		a.clearStaleDiscordClarificationComponents(ctx, msgChannelID, deliveryMsgID)
 		a.ackInteractionEphemeral(ctx, interaction, "This question was cancelled")
+	case fault.HasCode(err, durablesqlite.ErrorCodeInvalidArgument):
+		a.ackInteractionEphemeral(ctx, interaction, "Please select an option before continuing")
 	default:
-		a.ackInteractionEphemeral(ctx, interaction, err.Error())
+		a.ackInteractionEphemeral(ctx, interaction, "Could not process response; please try again")
 	}
 	return true
 }
 
+func (a *Adapter) clearStaleDiscordClarificationComponents(ctx context.Context, channelID, messageID string) {
+	if channelID == "" || messageID == "" {
+		return
+	}
+	token, err := a.tokenRef.Resolve()
+	if err != nil {
+		return
+	}
+	a.disableApprovalCard(ctx, token, channelID, messageID)
+}
+
 func (a *Adapter) clarificationHeld(ctx context.Context, msg *messagePayload, envelope *runtimeingress.IngressEnvelope, bindingChannel string) bool {
 	if a.clarificationResolver == nil || a.clarificationStore == nil || msg == nil || envelope == nil {
+		return false
+	}
+	if msg.isForward() {
 		return false
 	}
 	if principal.ParseClass(envelope.PrincipalClass) != principal.ClassOwner {
@@ -197,6 +226,9 @@ func (a *Adapter) clarificationHeld(ctx context.Context, msg *messagePayload, en
 	}
 	text := ""
 	if len(envelope.Parts) > 0 {
+		if envelope.Parts[0].Source == runtimeingress.PartSourceRelayed {
+			return false
+		}
 		text = envelope.Parts[0].Text
 	}
 	if strings.TrimSpace(text) == "" {

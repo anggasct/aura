@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	kitclarify "github.com/anggasct/aura/internal/channels/kit/clarify"
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -52,6 +53,8 @@ func TestCallbackFormatParseAndIsolation(t *testing.T) {
 		"aq:short:x",
 		"aq:" + sampleToken + ":o4.0",
 		"aq:" + sampleToken + ":o0.5",
+		"aq:" + sampleToken + ":o+0.0",
+		"aq:" + sampleToken + ":d00",
 		"aq:" + sampleToken + ":z",
 	}
 	for _, raw := range rejected {
@@ -117,5 +120,27 @@ func TestRenderPromptAndClosedSummary(t *testing.T) {
 	summary := kitclarify.RenderClosedSummary(rec)
 	if !strings.Contains(summary, "[Question] Answered") || !strings.Contains(summary, "aura") {
 		t.Fatalf("unexpected closed summary:\n%s", summary)
+	}
+
+	longText := strings.Repeat("é", 2000)
+	longRes, err := (&durable.ClarificationResolution{
+		Status: durable.ClarificationStateAnswered,
+		Answers: []durable.ClarificationAnswer{
+			{ID: "q1", Prompt: "Q1", OtherText: longText},
+			{ID: "q2", Prompt: "Q2", OtherText: longText},
+			{ID: "q3", Prompt: "Q3", OtherText: longText},
+			{ID: "q4", Prompt: "Q4", OtherText: longText},
+		},
+	}).Encode()
+	if err != nil {
+		t.Fatalf("encode long resolution: %v", err)
+	}
+	rec.ResolutionJSON = string(longRes)
+	capped := kitclarify.RenderClosedSummary(rec)
+	if got := utf8.RuneCountInString(capped); got > kitclarify.MaxClosedSummaryRunes {
+		t.Fatalf("capped summary runes = %d, want <= %d", got, kitclarify.MaxClosedSummaryRunes)
+	}
+	if !strings.HasSuffix(capped, "…") {
+		t.Fatalf("capped summary missing ellipsis suffix")
 	}
 }

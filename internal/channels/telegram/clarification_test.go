@@ -227,6 +227,14 @@ func TestTelegramClarificationFreeTextAndEmptyMediaGuard(t *testing.T) {
 	if adapter.clarificationHeld(t.Context(), msg, "   ", env) {
 		t.Fatalf("empty/whitespace media text must not resolve clarification")
 	}
+	forwarded := &message{
+		From:          &user{ID: 42},
+		Chat:          chat{ID: 100, Type: chatTypePrivate},
+		ForwardOrigin: json.RawMessage(`{"type":"user"}`),
+	}
+	if adapter.clarificationHeld(t.Context(), forwarded, "forwarded answer", env) {
+		t.Fatalf("forwarded/relayed message must not resolve clarification")
+	}
 	stillOpen, _, _ := store.GetByToken(t.Context(), tok)
 	if stillOpen.State != durable.ClarificationStatePending {
 		t.Fatalf("state after empty text = %s, want pending", stillOpen.State)

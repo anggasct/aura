@@ -3,7 +3,6 @@ package clarify
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -90,13 +89,12 @@ func ParseCallback(raw string) (CallbackData, bool) {
 	}
 	switch opPart[0] {
 	case 'o', 't':
-		qStr, optStr, ok := strings.Cut(opPart[1:], ".")
-		if !ok {
+		if len(opPart) != 4 || opPart[2] != '.' {
 			return CallbackData{}, false
 		}
-		qIdx, qErr := strconv.Atoi(qStr)
-		optIdx, optErr := strconv.Atoi(optStr)
-		if qErr != nil || optErr != nil || qIdx < 0 || qIdx > maxQuestionIndex || optIdx < 0 || optIdx > maxOptionIndex {
+		qIdx, qOK := parseSingleDigit(opPart[1], maxQuestionIndex)
+		optIdx, optOK := parseSingleDigit(opPart[3], maxOptionIndex)
+		if !qOK || !optOK {
 			return CallbackData{}, false
 		}
 		op := durable.ClarificationOpSelect
@@ -110,8 +108,11 @@ func ParseCallback(raw string) (CallbackData, bool) {
 			OptionIndex:   optIdx,
 		}, true
 	case 'd', 'f':
-		qIdx, err := strconv.Atoi(opPart[1:])
-		if err != nil || qIdx < 0 || qIdx > maxQuestionIndex {
+		if len(opPart) != 2 {
+			return CallbackData{}, false
+		}
+		qIdx, ok := parseSingleDigit(opPart[1], maxQuestionIndex)
+		if !ok {
 			return CallbackData{}, false
 		}
 		op := durable.ClarificationOpDone
@@ -126,4 +127,15 @@ func ParseCallback(raw string) (CallbackData, bool) {
 	default:
 		return CallbackData{}, false
 	}
+}
+
+func parseSingleDigit(b byte, maxVal int) (int, bool) {
+	if b < '0' || b > '9' {
+		return 0, false
+	}
+	v := int(b - '0')
+	if v > maxVal {
+		return 0, false
+	}
+	return v, true
 }
