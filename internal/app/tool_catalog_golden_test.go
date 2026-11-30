@@ -37,6 +37,8 @@ import (
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability"
+	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
+	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -242,12 +244,17 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("principalops.NewOperations: %v", err)
 	}
+	approvalOps, err := durableops.NewOperations(&durableops.OperationDeps{Store: durablesqlite.NewApprovalCardStore(db)})
+	if err != nil {
+		t.Fatalf("durableops.NewOperations: %v", err)
+	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 	storageOperations := storageops.NewOperations(nil)
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db})
 	bindings := slices.Concat(
 		auraBindings(nil, capability.Report{}, nil),
 		agentOps.Bindings(),
+		approvalOps.Bindings(),
 		broadcastOps.Bindings(),
 		child.UnavailableOperations().Bindings(),
 		configBindings(nil, ""),

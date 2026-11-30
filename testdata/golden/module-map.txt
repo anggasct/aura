@@ -24,6 +24,7 @@ internal/platform/
   internal/platform/configkit
   internal/platform/durable
   internal/platform/durable/durabletest
+  internal/platform/durable/ops (package durableops)
   internal/platform/durable/sqlite
   internal/platform/effect
   internal/platform/effect/ops (package effectops)

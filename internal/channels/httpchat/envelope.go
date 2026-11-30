@@ -123,6 +123,46 @@ var (
 		status: http.StatusTooManyRequests, kind: errorTypeInsufficient, code: "budget_exhausted",
 		message: "The usage budget for this API key is exhausted.",
 	}
+	errPolicyDenied = errorSpec{
+		status: http.StatusForbidden, kind: errorTypePermission, code: "policy_denied",
+		message: "Only owner API keys may access approval endpoints.",
+	}
+	errApprovalActionDenied = errorSpec{
+		status: http.StatusForbidden, kind: errorTypePermission, code: "policy_denied",
+		message: "The requested approval action is not permitted for this card.",
+	}
+	errApprovalNotFound = errorSpec{
+		status: http.StatusNotFound, kind: errorTypeInvalidRequest, code: "approval_not_found",
+		message: "The requested approval does not exist.",
+	}
+	errApprovalConsumed = errorSpec{
+		status: http.StatusConflict, kind: errorTypeInvalidRequest, code: "approval_consumed",
+		message: "This approval was already resolved.",
+	}
+	errApprovalExpired = errorSpec{
+		status: http.StatusConflict, kind: errorTypeInvalidRequest, code: "approval_expired",
+		message: "This approval has expired.",
+	}
+	errApprovalDigestMismatch = errorSpec{
+		status: http.StatusConflict, kind: errorTypeInvalidRequest, code: "approval_digest_mismatch",
+		message: "The supplied arguments digest does not match this approval.",
+	}
+	errRunTerminal = errorSpec{
+		status: http.StatusConflict, kind: errorTypeInvalidRequest, code: "run_terminal",
+		message: "The turn for this approval is no longer active.",
+	}
+	errApprovalTokenInvalid = errorSpec{
+		status: http.StatusBadRequest, kind: errorTypeInvalidRequest, code: "invalid_request",
+		message: "The approval token id is malformed.",
+	}
+	errApprovalLimitInvalid = errorSpec{
+		status: http.StatusBadRequest, kind: errorTypeInvalidRequest, code: "invalid_request",
+		message: "The limit query parameter must be an integer between 1 and 100.",
+	}
+	errApprovalResolveInvalid = errorSpec{
+		status: http.StatusBadRequest, kind: errorTypeInvalidRequest, code: "invalid_request",
+		message: "The resolve request must specify a valid decision and 64-hex arguments_digest.",
+	}
 	errInternal = errorSpec{
 		status: http.StatusInternalServerError, kind: errorTypeServer, code: "internal_error",
 		message: "The server could not complete the request.",

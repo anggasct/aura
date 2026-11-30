@@ -2186,7 +2186,7 @@ func (r *httpHandoffReplies) List(ctx context.Context, sessionID string, afterSe
 	return replies, nil
 }
 
-func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime, registry *auraagent.Registry, recorder *telemetry.AccessRecorder, approvals *approval.OwnerRoute, logger *slog.Logger) (*httpchat.Server, []health.RegisteredCheck, error) {
+func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime, registry *auraagent.Registry, recorder *telemetry.AccessRecorder, approvals *approval.OwnerRoute, logger *slog.Logger, durableBridges ...*durableApprovalBridge) (*httpchat.Server, []health.RegisteredCheck, error) {
 	settings := &cfg.Channels.HTTP
 	if !settings.Enabled {
 		return nil, nil, nil
@@ -2195,18 +2195,26 @@ func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime,
 	if err != nil {
 		return nil, nil, err
 	}
+	var approvalCards durable.ApprovalCardStore
+	var approvalResolver durable.ApprovalResolver
+	if len(durableBridges) > 0 && durableBridges[0] != nil {
+		approvalCards = durableBridges[0].Store()
+		approvalResolver = durableBridges[0].Resolver()
+	}
 	srv, err := httpchat.New(&httpchat.Deps{
-		Config:        settings,
-		Keys:          &apiKeyDirectory{keys: principal.NewAPIKeyStore(db)},
-		Sessions:      &httpSessionStore{sessions: turnstore.NewSessionService(db)},
-		Replies:       &httpHandoffReplies{replies: replyStore},
-		Personas:      registry,
-		Runtime:       backend,
-		Access:        channelAccessSettings(cfg, db, recorder, nil),
-		Approvals:     approvals,
-		AnswerTexts:   runtimeengine.DeliveryTexts,
-		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
-		Logger:        logger,
+		Config:           settings,
+		Keys:             &apiKeyDirectory{keys: principal.NewAPIKeyStore(db)},
+		Sessions:         &httpSessionStore{sessions: turnstore.NewSessionService(db)},
+		Replies:          &httpHandoffReplies{replies: replyStore},
+		Personas:         registry,
+		Runtime:          backend,
+		Access:           channelAccessSettings(cfg, db, recorder, nil),
+		Approvals:        approvals,
+		ApprovalCards:    approvalCards,
+		ApprovalResolver: approvalResolver,
+		AnswerTexts:      runtimeengine.DeliveryTexts,
+		ShutdownGrace:    time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
+		Logger:           logger,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -5055,15 +5063,18 @@ func priceMetadata(prices *usage.PriceRegistry, modelDefID, currency string, met
 const approvalCardReconcileInterval = time.Minute
 
 type durableApprovalBridge struct {
-	store    *durablesqlite.ApprovalCardStore
-	discord  []*discord.Adapter
-	telegram []*telegram.Adapter
-	registry *auraagent.Registry
-	access   *principal.Config
-	events   turnstore.EventStore
-	clock    durable.Clock
-	logger   *slog.Logger
-	closer   durable.ApprovalCardCloser
+	store       *durablesqlite.ApprovalCardStore
+	discord     []*discord.Adapter
+	telegram    []*telegram.Adapter
+	registry    *auraagent.Registry
+	access      *principal.Config
+	events      turnstore.EventStore
+	clock       durable.Clock
+	logger      *slog.Logger
+	closer      durable.ApprovalCardCloser
+	resolver    durable.ApprovalResolver
+	vault       secret.Screen
+	httpEnabled bool
 }
 
 func newDurableApprovalBridge(
@@ -5100,10 +5111,25 @@ func newDurableApprovalBridge(
 	return b
 }
 
+func (b *durableApprovalBridge) Store() durable.ApprovalCardStore {
+	if b == nil {
+		return nil
+	}
+	return b.store
+}
+
+func (b *durableApprovalBridge) Resolver() durable.ApprovalResolver {
+	if b == nil {
+		return nil
+	}
+	return b.resolver
+}
+
 func (b *durableApprovalBridge) BindResolver(resolver durable.ApprovalResolver) {
 	if b == nil {
 		return
 	}
+	b.resolver = resolver
 	for _, a := range b.discord {
 		a.SetDurableApproval(b.store, resolver)
 	}
@@ -5122,7 +5148,7 @@ func (b *durableApprovalBridge) Reachable(_ string, origin turn.Origin, replyCon
 	if a := b.pickTelegram(origin, replyContext, principal.ClassOwner); a != nil {
 		return true
 	}
-	return false
+	return b.httpEnabled && origin == turn.Origin(principal.ChannelHTTP)
 }
 
 func (b *durableApprovalBridge) FullViewLimit(_ string, origin turn.Origin, replyContext json.RawMessage) int {
@@ -5144,6 +5170,9 @@ func (b *durableApprovalBridge) FullViewLimit(_ string, origin turn.Origin, repl
 	}
 	if a := b.pickTelegram(origin, replyContext, principal.ClassOwner); a != nil {
 		return a.OwnerFullViewLimit()
+	}
+	if b.httpEnabled && origin == turn.Origin(principal.ChannelHTTP) {
+		return tools.ApprovalFullViewLimit
 	}
 	return 0
 }
@@ -5199,6 +5228,8 @@ func (b *durableApprovalBridge) OpenCard(ctx context.Context, req *toolbroker.Du
 			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
 		} else if a := b.pickTelegram(req.Origin, req.ReplyContext, req.RequesterClass); a != nil {
 			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
+		} else if b.httpEnabled && req.Origin == turn.Origin(principal.ChannelHTTP) {
+			card, err = b.openHTTPApprovalCard(ctx, req, tokenID)
 		}
 	}
 	if err != nil {
@@ -5214,6 +5245,76 @@ func (b *durableApprovalBridge) OpenCard(ctx context.Context, req *toolbroker.Du
 		OpenedAt:   card.CreatedAt,
 		ExpiresAt:  card.ExpiresAt,
 	}, nil
+}
+
+func (b *durableApprovalBridge) openHTTPApprovalCard(ctx context.Context, req *toolbroker.DurableApprovalOpenRequest, tokenID string) (*durable.ApprovalCard, error) {
+	if req == nil || req.Prompt == nil {
+		return nil, fault.New(toolbroker.ResultPolicyDenied, "durable approval prompt is required")
+	}
+	p := req.Prompt
+	if _, matched := secret.MatchSensitive(p.Arguments, b.vault); matched {
+		return nil, fault.New(toolbroker.ResultPolicyDenied, "approval arguments contain a sensitive secret")
+	}
+	if _, matched := secret.MatchSensitive(p.FullArguments, b.vault); matched {
+		return nil, fault.New(toolbroker.ResultPolicyDenied, "approval full arguments contain a sensitive secret")
+	}
+	var fullArgs *string
+	if p.FullViewRequired && p.FullArguments != "" {
+		if len(p.FullArguments) > durable.MaxApprovalFullArgumentsBytes {
+			return nil, fault.New(toolbroker.ResultPolicyDenied, "full arguments exceed approval full-view limit")
+		}
+		v := p.FullArguments
+		fullArgs = &v
+	}
+	cardText := p.Arguments
+	if cardText == "" {
+		cardText = p.ToolName
+	}
+	var standingTTL time.Duration
+	if p.StandingGrantAllowed && b.access != nil {
+		standingTTL = time.Duration(b.access.StandingGrantTTL)
+	}
+	card := &durable.ApprovalCard{
+		TokenID:           tokenID,
+		ApprovalID:        req.ApprovalID,
+		RunKey:            req.RunKey,
+		SignalName:        req.SignalName,
+		SessionID:         p.SessionID,
+		TurnID:            p.TurnID,
+		ToolName:          p.ToolName,
+		ToolVersion:       p.ToolVersion,
+		ArgumentsDigest:   p.ArgumentsDigest,
+		PreviewDigest:     p.PreviewDigest,
+		Requester:         p.PrincipalID,
+		RequesterClass:    string(req.RequesterClass),
+		PersonaID:         req.AgentID,
+		Channel:           durable.ApprovalChannelHTTP,
+		AccountName:       principal.ChannelHTTP,
+		OwnerActor:        principal.OwnerID,
+		DeliveryClosed:    true,
+		CardText:          cardText,
+		FullArgumentsText: fullArgs,
+		ReasonCode:        p.ReasonCode,
+		TaintSource:       p.TaintSource,
+		StandingAllowed:   p.StandingGrantAllowed && p.ScopedGrantKey == "" && standingTTL > 0,
+		StandingTTL:       standingTTL,
+		ScopedGrantKey:    p.ScopedGrantKey,
+		ScopedGrantLabel:  p.ScopedGrantLabel,
+		State:             durable.ApprovalCardStatePending,
+		CreatedAt:         req.OpenedAt.UTC(),
+		ExpiresAt:         req.ExpiresAt.UTC(),
+	}
+	if err := b.store.CreateCard(ctx, card); err != nil {
+		existing, found, getErr := b.store.GetCardByApprovalID(ctx, req.ApprovalID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if found {
+			return existing, nil
+		}
+		return nil, err
+	}
+	return card, nil
 }
 
 func (b *durableApprovalBridge) ExpireCard(ctx context.Context, tokenID string, now time.Time) error {

@@ -38,6 +38,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
+	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
@@ -668,12 +669,19 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		Catalogs: operationCatalogs(),
 		Files:    &operation.FileDeps{Workspace: workspaceDir},
 		Bindings: func(*operationtest.Stubs) []operation.Binding {
+			approvalOperations, err := durableops.NewOperations(&durableops.OperationDeps{
+				Store: durablesqlite.NewApprovalCardStore(db),
+			})
+			if err != nil {
+				t.Fatalf("durableops.NewOperations: %v", err)
+			}
 			workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 			storageOperations := storageops.NewOperations(&storageops.OperationDeps{DB: db})
 			turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db, Clock: clock})
 			bindings := slices.Concat(
 				auraBindings(nil, capability.Report{}, nil),
 				agentOperations.Bindings(),
+				approvalOperations.Bindings(),
 				broadcastOperations.Bindings(),
 				childOperations.Bindings(),
 				configBindings(nil, ""),

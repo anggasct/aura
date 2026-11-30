@@ -732,7 +732,11 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			return ToolResult{}, err
 		}
 	default:
-		if unattendedRequest(&canonical, definition) && decision.Outcome == approval.OutcomeRequireApproval {
+		unattended := unattendedRequest(&canonical, definition)
+		if unattended && scoped && !canonical.Unattended && canonical.Origin == turn.OriginHTTP && b.durableApprovals != nil && b.durableApprovals.Reachable(canonical.SessionID, canonical.Origin, canonical.ReplyContext) {
+			unattended = false
+		}
+		if unattended && decision.Outcome == approval.OutcomeRequireApproval {
 			approvalState = ApprovalMissing
 			err = unattendedRefusal(&canonical, definition)
 			if fault.HasCode(err, ResultUntrustedInputNoApprover) {
@@ -761,7 +765,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			canonical.Origin != "" &&
 			canonical.Origin != turn.OriginChild &&
 			canonical.Origin != turn.OriginWorkflow &&
-			!unattendedRequest(&canonical, definition) {
+			!unattended {
 			scope, hasScope, scopeErr := b.evaluateApprovalScope(ctx, slot, &canonical)
 			if scopeErr != nil {
 				approvalState = ApprovalRejected

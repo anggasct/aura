@@ -48,6 +48,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/durable"
+	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
@@ -1470,6 +1471,8 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		b.clock,
 		b.logger,
 	)
+	s.durableApprovals.httpEnabled = cfg.Channels.HTTP.Enabled
+	s.durableApprovals.vault = resolvedAllSecrets(cfg)
 	approvalTargets := approvalChannels(built.approvers, built.ownerRoute, built.workflowRoute)
 	var onGrantUsed func(context.Context)
 	if built.accessRecorder != nil {
@@ -1926,6 +1929,17 @@ func (b *build) buildOperations() error {
 	if err != nil {
 		return err
 	}
+	var approvalResolver durable.ApprovalResolver
+	if b.server != nil && b.server.durableApprovals != nil {
+		approvalResolver = b.server.durableApprovals.Resolver()
+	}
+	approvalOperations, err := durableops.NewOperations(&durableops.OperationDeps{
+		Store:    durablesqlite.NewApprovalCardStore(b.db),
+		Resolver: approvalResolver,
+	})
+	if err != nil {
+		return err
+	}
 	effectOperations, err := effectops.NewOperations(&effectops.OperationDeps{
 		Journal:     b.broker.Effects().Journal(),
 		Executor:    b.broker.Effects(),
@@ -1997,6 +2011,7 @@ func (b *build) buildOperations() error {
 	bindings := slices.Concat(
 		b.bindings,
 		agentOperations.Bindings(),
+		approvalOperations.Bindings(),
 		auraBindings(b.cfg, b.result.CapabilityReport, extraChecks),
 		configBindings(b.cfg, b.result.Path),
 		effectOperations.Bindings(),
@@ -2120,7 +2135,7 @@ func (b *build) buildDurableHost() error {
 
 func (b *build) buildProbe() error {
 	cfg, s := b.cfg, b.server
-	httpChat, httpChatChecks, err := buildHTTPChat(cfg, b.db, b.engine, b.registry, s.accessRecorder, s.ownerRoute, b.logger)
+	httpChat, httpChatChecks, err := buildHTTPChat(cfg, b.db, b.engine, b.registry, s.accessRecorder, s.ownerRoute, b.logger, s.durableApprovals)
 	if err != nil {
 		return err
 	}
