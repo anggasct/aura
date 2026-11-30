@@ -57,6 +57,8 @@ type Descriptor struct {
 	StreamPartial    bool                     `json:"stream_partial,omitempty"`
 	Knowledge        []string                 `json:"knowledge,omitempty"`
 	InputTainted     bool                     `json:"input_tainted,omitempty"`
+	InputTaintSource string                   `json:"input_taint_source,omitempty"`
+	WakeupDepth      int                      `json:"wakeup_depth,omitempty"`
 	ToolRestriction  *turn.ToolRestriction    `json:"tool_restriction,omitempty"`
 	JobTaint         string                   `json:"job_taint,omitempty"`
 	JobID            string                   `json:"job_id,omitempty"`

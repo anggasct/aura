@@ -20,19 +20,27 @@ func (e *Engine) Accept(ctx context.Context, env *runtimeingress.IngressEnvelope
 	if err != nil {
 		return runtimeingress.TurnRef{}, err
 	}
-	accepted, originalTurnID, replay, granted, err := e.claim(ctx, req, nil)
+	return e.Admit(ctx, req)
+}
+
+func (e *Engine) Admit(ctx context.Context, req *turn.TurnRequest) (runtimeingress.TurnRef, error) {
+	if req == nil {
+		return runtimeingress.TurnRef{}, invalidArgument("turn request must not be nil")
+	}
+	copied := *req
+	accepted, originalTurnID, replay, granted, err := e.claim(ctx, &copied, nil)
 	if err != nil {
 		return runtimeingress.TurnRef{}, err
 	}
 	if replay {
 		e.releasePending()
-		return runtimeingress.TurnRef{TurnID: originalTurnID, SessionID: req.SessionID, Replayed: true}, nil
+		return runtimeingress.TurnRef{TurnID: originalTurnID, SessionID: copied.SessionID, Replayed: true}, nil
 	}
 	if e.sessionStore != nil {
-		e.stageDurable(context.WithoutCancel(ctx), &durableStaging{req: req, accepted: &accepted, granted: granted})
-		return runtimeingress.TurnRef{TurnID: req.TurnID, SessionID: req.SessionID}, nil
+		e.stageDurable(context.WithoutCancel(ctx), &durableStaging{req: &copied, accepted: &accepted, granted: granted})
+		return runtimeingress.TurnRef{TurnID: copied.TurnID, SessionID: copied.SessionID}, nil
 	}
-	return runtimeingress.TurnRef{TurnID: req.TurnID, SessionID: req.SessionID}, nil
+	return runtimeingress.TurnRef{TurnID: copied.TurnID, SessionID: copied.SessionID}, nil
 }
 
 func turnRequestFromEnvelope(env *runtimeingress.IngressEnvelope) (*turn.TurnRequest, error) {

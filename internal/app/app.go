@@ -1625,6 +1625,21 @@ func (b *build) buildTurnRuntime() error {
 		}
 		channels = b.server.channels
 	}
+	var onTurnCancel func(context.Context, *turn.TurnRequest)
+	if b.childMod != nil {
+		childMod := b.childMod
+		logger := b.logger
+		onTurnCancel = func(ctx context.Context, req *turn.TurnRequest) {
+			if req == nil || strings.TrimSpace(req.SessionID) == "" {
+				return
+			}
+			cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if _, err := childMod.CancelTree(cancelCtx, req.SessionID, time.Now().UTC(), true); err != nil && logger != nil {
+				logger.WarnContext(cancelCtx, "cancel child tree on parent turn cancel", "component", "child", "session_id", req.SessionID, "error", err)
+			}
+		}
+	}
 	engine, err := runtimeengine.New(&runtimeengine.Deps{
 		Events:              b.events,
 		Dedupe:              turnstore.NewDedupeStore(b.db),
@@ -1639,6 +1654,7 @@ func (b *build) buildTurnRuntime() error {
 		Durable:             durableConfig,
 		PostTurnHook:        composeTurnHooks(hooks),
 		PostTurnOutcomeHook: composeOutcomeHooks(outcomeHooks),
+		OnTurnCancel:        onTurnCancel,
 		CountTurn:           countTurn,
 		LiveEvents:          b.liveEvents,
 		Channels:            channels,
@@ -2172,6 +2188,16 @@ func (b *build) wireChildParts() error {
 		}
 		if err := b.childMod.BindTurns(childExec); err != nil {
 			return err
+		}
+	}
+	if b.engine != nil {
+		b.childMod.BindParentWakeup(&childWakeupAdmitter{engine: b.engine, sessions: b.sessions})
+	}
+	if b.cfg.Children != nil && b.cfg.Children.Enabled {
+		if run := b.childMod.OutboxRunner(); run != nil {
+			if err := b.group.Add(server.Background("child_completion_outbox", run)); err != nil {
+				return err
+			}
 		}
 	}
 	registrar, ok := b.server.broadcastRuntime.(durable.HandlerRegistrar)

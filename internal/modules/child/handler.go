@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -54,10 +55,14 @@ type Result struct {
 }
 
 type Handler struct {
-	runs     HandlerRuns
-	exec     Executor
-	signaler Signaler
-	onSettle func(childID string, generation int, state string)
+	runs        HandlerRuns
+	exec        Executor
+	signaler    Signaler
+	launcher    Launcher
+	taintReader TaintReader
+	logger      *slog.Logger
+	onSettle    func(childID string, generation int, state string)
+	onOutbox    func()
 }
 
 type Signaler interface {
@@ -79,6 +84,10 @@ type HandlerResultStore interface {
 
 type HandlerSettler interface {
 	Settle(ctx stdcontext.Context, id string, generation int, state string, result *Result, now time.Time) error
+}
+
+type HandlerOutcomeSettler interface {
+	SettleWithOutcome(ctx stdcontext.Context, id string, generation int, state string, result *Result, tainted bool, now time.Time) (SettleOutcome, error)
 }
 
 type HandlerRun struct {
@@ -105,10 +114,14 @@ type HandlerRun struct {
 }
 
 type HandlerDeps struct {
-	Runs     HandlerRuns
-	Exec     Executor
-	Signaler Signaler
-	OnSettle func(childID string, generation int, state string)
+	Runs        HandlerRuns
+	Exec        Executor
+	Signaler    Signaler
+	Launcher    Launcher
+	TaintReader TaintReader
+	Logger      *slog.Logger
+	OnSettle    func(childID string, generation int, state string)
+	OnOutbox    func()
 }
 
 func NewHandler(deps *HandlerDeps) (*Handler, error) {
@@ -121,11 +134,19 @@ func NewHandler(deps *HandlerDeps) (*Handler, error) {
 	if deps.Exec == nil {
 		return nil, errNilArgument("executor")
 	}
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	return &Handler{
-		runs:     deps.Runs,
-		exec:     deps.Exec,
-		signaler: deps.Signaler,
-		onSettle: deps.OnSettle,
+		runs:        deps.Runs,
+		exec:        deps.Exec,
+		signaler:    deps.Signaler,
+		launcher:    deps.Launcher,
+		taintReader: deps.TaintReader,
+		logger:      logger,
+		onSettle:    deps.OnSettle,
+		onOutbox:    deps.OnOutbox,
 	}, nil
 }
 
@@ -298,10 +319,11 @@ func (h *Handler) handle(ctx stdcontext.Context, inv durable.Invocation, payload
 	}
 	current := now().UTC()
 	if !run.Deadline.IsZero() && !current.Before(run.Deadline.UTC()) {
-		if setErr := h.setState(ctx, start.ChildID, start.Generation, StatusDeadline, current); setErr != nil {
+		outcome, setErr := h.settleRun(ctx, &run, start.Generation, StatusDeadline, nil, current)
+		if setErr != nil {
 			return setErr
 		}
-		h.notifySettled(start.ChildID, start.Generation, StatusDeadline)
+		h.afterSettle(ctx, &run, start.Generation, StatusDeadline, outcome)
 		return Errorf(ErrorCodeChildInvalid, "child deadline has passed")
 	}
 	if err := h.setState(ctx, start.ChildID, start.Generation, StatusRunning, current); err != nil {
@@ -332,49 +354,86 @@ func (h *Handler) handle(ctx stdcontext.Context, inv durable.Invocation, payload
 	if result.CompletedAt.IsZero() {
 		result.CompletedAt = settled
 	}
-	if settler, ok := h.runs.(HandlerSettler); ok {
-		var res *Result
-		switch {
-		case execErr == nil && state == StatusSucceeded:
-			res = &result
-		case result.TokensUsed >= 0 && result.CostMicros >= 0 && (result.TokensUsed > 0 || result.CostMicros > 0):
-			res = &Result{TokensUsed: result.TokensUsed, CostMicros: result.CostMicros}
-		}
-		if setErr := settler.Settle(settleCtx, start.ChildID, start.Generation, state, res, settled); setErr != nil {
-			if fault.HasCode(setErr, ErrorCodeBudgetExceeded) {
-				execErr = setErr
-				state = StatusFailed
-			} else {
-				if execErr == nil {
-					if stateErr := h.setState(settleCtx, start.ChildID, start.Generation, StatusFailed, settled); stateErr != nil {
-						return stateErr
-					}
-				}
-				return setErr
-			}
-		}
-	} else {
-		if execErr == nil && state == StatusSucceeded {
-			if _, _, budgetErr := checkRunBudget(run.BudgetJSON, run.TokensUsed, run.CostMicros, result.TokensUsed, result.CostMicros); budgetErr != nil {
-				execErr = budgetErr
-				state = StatusFailed
-			}
-		}
-		if store, ok := h.runs.(HandlerResultStore); ok && execErr == nil && state == StatusSucceeded {
-			if setErr := store.SetResult(settleCtx, start.ChildID, &result, settled); setErr != nil {
+	var res *Result
+	switch {
+	case execErr == nil && state == StatusSucceeded:
+		res = &result
+	case result.TokensUsed >= 0 && result.CostMicros >= 0 && (result.TokensUsed > 0 || result.CostMicros > 0):
+		res = &Result{TokensUsed: result.TokensUsed, CostMicros: result.CostMicros}
+	}
+	outcome, setErr := h.settleRun(settleCtx, &run, start.Generation, state, res, settled)
+	if setErr != nil {
+		if fault.HasCode(setErr, ErrorCodeBudgetExceeded) {
+			execErr = setErr
+			state = StatusFailed
+		} else {
+			if execErr == nil {
 				if stateErr := h.setState(settleCtx, start.ChildID, start.Generation, StatusFailed, settled); stateErr != nil {
 					return stateErr
 				}
-				return setErr
 			}
-		}
-		if setErr := h.setState(settleCtx, start.ChildID, start.Generation, state, settled); setErr != nil {
 			return setErr
 		}
 	}
-	h.signalSettlement(settleCtx, run.DurableKey, state)
-	h.notifySettled(start.ChildID, start.Generation, state)
+	h.afterSettle(settleCtx, &run, start.Generation, state, outcome)
 	return execErr
+}
+
+func (h *Handler) settleRun(ctx stdcontext.Context, run *HandlerRun, generation int, state string, res *Result, now time.Time) (SettleOutcome, error) {
+	tainted := run.ParentTainted || h.sessionTainted(ctx, run.SessionID)
+	if settler, ok := h.runs.(HandlerOutcomeSettler); ok {
+		return settler.SettleWithOutcome(ctx, run.ID, generation, state, res, tainted, now)
+	}
+	if settler, ok := h.runs.(HandlerSettler); ok {
+		return SettleOutcome{}, settler.Settle(ctx, run.ID, generation, state, res, now)
+	}
+	if res != nil && state == StatusSucceeded {
+		if _, _, budgetErr := checkRunBudget(run.BudgetJSON, run.TokensUsed, run.CostMicros, res.TokensUsed, res.CostMicros); budgetErr != nil {
+			if setErr := h.setState(ctx, run.ID, generation, StatusFailed, now); setErr != nil {
+				return SettleOutcome{}, setErr
+			}
+			return SettleOutcome{}, budgetErr
+		}
+		if store, ok := h.runs.(HandlerResultStore); ok {
+			if setErr := store.SetResult(ctx, run.ID, res, now); setErr != nil {
+				return SettleOutcome{}, setErr
+			}
+		}
+	}
+	return SettleOutcome{}, h.setState(ctx, run.ID, generation, state, now)
+}
+
+func (h *Handler) afterSettle(ctx stdcontext.Context, run *HandlerRun, generation int, state string, outcome SettleOutcome) {
+	if outcome.NextStart != nil && h.launcher != nil {
+		launchCtx, cancel := stdcontext.WithTimeout(stdcontext.WithoutCancel(ctx), 10*time.Second)
+		payload, err := json.Marshal(outcome.NextStart)
+		if err != nil {
+			h.logger.WarnContext(launchCtx, "encode follow-up child generation payload", "component", "child", "child_id", outcome.NextStart.ChildID, "generation", outcome.NextStart.Generation, "error", err)
+		} else if _, err := h.launcher.Start(launchCtx, StartRequest{
+			Handler:    HandlerName,
+			DurableKey: DurableChildGenKey(outcome.NextStart.ChildID, outcome.NextStart.Generation),
+			Payload:    payload,
+		}); err != nil {
+			h.logger.WarnContext(launchCtx, "start follow-up child generation", "component", "child", "child_id", outcome.NextStart.ChildID, "generation", outcome.NextStart.Generation, "error", err)
+		}
+		cancel()
+	}
+	if outcome.OutboxEnqueued && h.onOutbox != nil {
+		h.onOutbox()
+	}
+	h.signalSettlement(ctx, run.DurableKey, state)
+	h.notifySettled(run.ID, generation, state)
+}
+
+func (h *Handler) sessionTainted(ctx stdcontext.Context, sessionID string) bool {
+	if h == nil || h.taintReader == nil || strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	_, tainted, err := h.taintReader.SessionTaint(ctx, sessionID, "", "")
+	if err != nil {
+		return true
+	}
+	return tainted
 }
 
 func (h *Handler) notifySettled(childID string, generation int, state string) {

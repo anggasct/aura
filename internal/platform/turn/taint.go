@@ -228,7 +228,10 @@ func (r *TurnRequest) AdmissionTaint() (TaintMark, bool) {
 	case r.UntrustedContext != nil:
 		return TaintMark{Source: TaintSourceClientHistory}, true
 	case r.InputTainted:
-		if r.Origin == OriginChild {
+		if r.InputTaintSource != "" && IsValidTaintSource(r.InputTaintSource) {
+			return TaintMark{Source: r.InputTaintSource}, true
+		}
+		if r.Origin == OriginChild || r.WakeupDepth > 0 {
 			return TaintMark{Source: TaintSourceParentChild}, true
 		}
 		return TaintMark{Source: TaintSourceWorkflowInput}, true

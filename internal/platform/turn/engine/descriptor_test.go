@@ -53,6 +53,8 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 		StreamPartial:    true,
 		Knowledge:        []string{"support", "hr-docs"},
 		InputTainted:     true,
+		InputTaintSource: turn.TaintSourceParentChild,
+		WakeupDepth:      1,
 		ToolRestriction:  &turn.ToolRestriction{Allowed: []string{"read_file"}},
 		JobTaint:         "a schedule created in a conversation with untrusted content",
 		JobID:            "job-7",

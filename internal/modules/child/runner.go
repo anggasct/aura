@@ -356,27 +356,39 @@ type storeSettler interface {
 	Settle(ctx context.Context, id string, generation int, state string, result *StoredResult, now time.Time) error
 }
 
+type storeOutcomeSettler interface {
+	SettleWithOutcome(ctx context.Context, id string, generation int, state string, result *StoredResult, tainted bool, now time.Time) (SettleOutcome, error)
+}
+
 func (r *StoreHandlerRuns) Settle(ctx context.Context, id string, generation int, state string, result *Result, now time.Time) error {
+	_, err := r.SettleWithOutcome(ctx, id, generation, state, result, false, now)
+	return err
+}
+
+func (r *StoreHandlerRuns) SettleWithOutcome(ctx context.Context, id string, generation int, state string, result *Result, tainted bool, now time.Time) (SettleOutcome, error) {
 	if r == nil || r.store == nil {
-		return errNilArgument("store")
+		return SettleOutcome{}, errNilArgument("store")
 	}
 	var stored *StoredResult
 	if result != nil {
 		var err error
 		stored, err = r.buildStoredResult(ctx, id, result, now)
 		if err != nil {
-			return err
+			return SettleOutcome{}, err
 		}
 	}
+	if settler, ok := r.store.(storeOutcomeSettler); ok {
+		return settler.SettleWithOutcome(ctx, id, generation, state, stored, tainted, now)
+	}
 	if settler, ok := r.store.(storeSettler); ok {
-		return settler.Settle(ctx, id, generation, state, stored, now)
+		return SettleOutcome{}, settler.Settle(ctx, id, generation, state, stored, now)
 	}
 	if stored != nil && state == StatusSucceeded {
 		if err := r.store.SetResult(ctx, id, stored, now); err != nil {
-			return err
+			return SettleOutcome{}, err
 		}
 	}
-	return r.store.SetState(ctx, id, state, now)
+	return SettleOutcome{}, r.store.SetState(ctx, id, state, now)
 }
 
 func (r *StoreHandlerRuns) buildStoredResult(ctx context.Context, id string, result *Result, now time.Time) (*StoredResult, error) {

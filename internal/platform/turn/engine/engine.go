@@ -34,6 +34,7 @@ type Deps struct {
 	Durable             *DurableConfig
 	PostTurnHook        func(ctx context.Context, req *turn.TurnRequest, events []turn.Event) error
 	PostTurnOutcomeHook func(ctx context.Context, req *turn.TurnRequest, outcome turn.Outcome, events []turn.Event) error
+	OnTurnCancel        func(ctx context.Context, req *turn.TurnRequest)
 	CountTurn           func(ctx context.Context, req *turn.TurnRequest)
 	LiveEvents          LiveEventSource
 	Channels            []runtimechannelhost.ChannelPort
@@ -708,6 +709,9 @@ func (e *Engine) runTurn(ctx context.Context, t *turnState) {
 	end := e.endOf(ctx.Err(), execErr)
 	if end.cancelled {
 		terminalKind, terminalPayload = turn.EventKindTurnCancelled, cancelledPayload("turn cancelled", e.agentID(&t.req))
+		if e.deps.OnTurnCancel != nil {
+			e.deps.OnTurnCancel(context.WithoutCancel(ctx), &t.req)
+		}
 	} else {
 		deliveryCtx := context.WithoutCancel(ctx)
 		final := e.planFinalMessage(deliveryCtx, &t.req, executed, end)

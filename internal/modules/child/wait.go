@@ -177,3 +177,160 @@ func waitForChildren(
 		}
 	}
 }
+
+func waitForChildGeneration(
+	ctx context.Context,
+	store *SQLiteStore,
+	bus *SettlementBus,
+	childID string,
+	minGeneration int,
+	deadline time.Time,
+	now func() time.Time,
+) (run Run, timedOut bool, err error) {
+	if now == nil {
+		now = func() time.Time { return time.Now().UTC() }
+	}
+	var sub <-chan struct{}
+	if bus != nil {
+		var unsub func()
+		sub, unsub = bus.Subscribe(childID)
+		defer unsub()
+	}
+	readOne := func(readCtx context.Context) (Run, bool, error) {
+		r, found, err := store.GetRun(readCtx, childID)
+		if err != nil {
+			return Run{}, false, err
+		}
+		if !found {
+			return Run{}, false, Errorf(ErrorCodeChildNotFound, "child %q is not found", childID)
+		}
+		gen := max(r.Generation, 1)
+		return r, gen >= minGeneration && isTerminalState(r.State), nil
+	}
+	run, done, err := readOne(ctx)
+	if err != nil || done {
+		return run, false, err
+	}
+	var deadlineCh <-chan time.Time
+	var timer *time.Timer
+	if !deadline.IsZero() {
+		rem := deadline.Sub(now().UTC())
+		if rem <= 0 {
+			return run, true, nil
+		}
+		timer = time.NewTimer(rem)
+		defer timer.Stop()
+		deadlineCh = timer.C
+	}
+	ticker := time.NewTicker(waitPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			if ctx.Err() == context.DeadlineExceeded {
+				snapCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				snap, snapDone, readErr := readOne(snapCtx)
+				cancel()
+				if readErr == nil {
+					return snap, !snapDone, nil
+				}
+			}
+			return Run{}, false, ctx.Err()
+		case <-deadlineCh:
+			snap, snapDone, readErr := readOne(ctx)
+			if readErr != nil {
+				return Run{}, false, readErr
+			}
+			return snap, !snapDone, nil
+		case <-sub:
+		case <-ticker.C:
+		}
+		run, done, err = readOne(ctx)
+		if err != nil || done {
+			return run, false, err
+		}
+	}
+}
+
+func waitForQueuedMessage(
+	ctx context.Context,
+	store *SQLiteStore,
+	bus *SettlementBus,
+	childID string,
+	messageID string,
+	deadline time.Time,
+	now func() time.Time,
+) (run Run, timedOut bool, err error) {
+	if now == nil {
+		now = func() time.Time { return time.Now().UTC() }
+	}
+	var sub <-chan struct{}
+	if bus != nil {
+		var unsub func()
+		sub, unsub = bus.Subscribe(childID)
+		defer unsub()
+	}
+	var deadlineCh <-chan time.Time
+	var timer *time.Timer
+	if !deadline.IsZero() {
+		rem := deadline.Sub(now().UTC())
+		if rem <= 0 {
+			r, found, err := store.GetRun(ctx, childID)
+			if err != nil {
+				return Run{}, false, err
+			}
+			if !found {
+				return Run{}, false, Errorf(ErrorCodeChildNotFound, "child %q is not found", childID)
+			}
+			return r, true, nil
+		}
+		timer = time.NewTimer(rem)
+		defer timer.Stop()
+		deadlineCh = timer.C
+	}
+	ticker := time.NewTicker(waitPollInterval)
+	defer ticker.Stop()
+
+	for {
+		msg, found, err := store.GetChildMessageByID(ctx, messageID)
+		if err != nil {
+			return Run{}, false, err
+		}
+		if !found || msg.State == messageStateSuperseded {
+			r, ok, getErr := store.GetRun(ctx, childID)
+			if getErr != nil {
+				return Run{}, false, getErr
+			}
+			if !ok {
+				return Run{}, false, Errorf(ErrorCodeChildNotFound, "child %q is not found", childID)
+			}
+			return r, false, nil
+		}
+		if msg.State == messageStateDelivered {
+			return waitForChildGeneration(ctx, store, bus, childID, max(msg.TargetGeneration, 1), deadline, now)
+		}
+		select {
+		case <-ctx.Done():
+			if ctx.Err() == context.DeadlineExceeded {
+				snapCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				snap, ok, readErr := store.GetRun(snapCtx, childID)
+				cancel()
+				if readErr == nil && ok {
+					return snap, true, nil
+				}
+			}
+			return Run{}, false, ctx.Err()
+		case <-deadlineCh:
+			snap, ok, readErr := store.GetRun(ctx, childID)
+			if readErr != nil {
+				return Run{}, false, readErr
+			}
+			if !ok {
+				return Run{}, false, Errorf(ErrorCodeChildNotFound, "child %q is not found", childID)
+			}
+			return snap, true, nil
+		case <-sub:
+		case <-ticker.C:
+		}
+	}
+}

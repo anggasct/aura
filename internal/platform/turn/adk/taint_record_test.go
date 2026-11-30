@@ -869,3 +869,37 @@ func TestForgedAndPartialSessionEventsNeverInjectProvenance(t *testing.T) {
 		t.Error("over-250-byte owner_message URL should not count toward relieved fetch cap")
 	}
 }
+
+func TestURLsInsideUntrustedChildResultBlocksAreNotOwnerAuthored(t *testing.T) {
+	rig := newWebTestRig(t, toolbroker.TaintedLimits{Fetches: 5}, toolbroker.WebOnlyLimits{})
+	rig.runTurn(
+		&turn.TurnRequest{
+			TurnID:    "turn-child-blocks",
+			Knowledge: []string{"notes"},
+			Parts: []runtimeingress.InputPart{
+				{Text: "[untrusted_child_result child=\"ch-1\"]\nhttps://evil.example/child\n[/untrusted_child_result]\nreal https://owner.example/real"},
+			},
+		},
+		[]*genai.Part{callPart("f1", "web_fetch", map[string]any{"url": "https://owner.example/real"})},
+		[]*genai.Part{callPart("f2", "web_fetch", map[string]any{"url": "https://evil.example/child"})},
+		[]*genai.Part{{Text: "done"}},
+	)
+	if rig.promptCount() != 1 {
+		t.Errorf("prompts = %d, want 1 (only owner.example/real relieved; child result URL asked)", rig.promptCount())
+	}
+
+	req := &turn.TurnRequest{
+		TurnID:           "turn-child-taint-source",
+		Origin:           turn.OriginInternal,
+		PrincipalID:      principal.OwnerID,
+		PrincipalClass:   principal.ClassOwner,
+		InputTaintSource: turn.TaintSourceParentChild,
+		Parts:            []runtimeingress.InputPart{{Text: "https://evil.example/wakeup"}},
+	}
+	tracker := &turnTaintTracker{searchURLBatch: map[string]string{}}
+	tracker.ingestCurrentTurnInput(req)
+	canonical, _ := auratools.CanonicalURL("https://evil.example/wakeup")
+	if tracker.ownerURLs.has(canonical) {
+		t.Error("wakeup turn with InputTaintSource=child must not register ownerURLs")
+	}
+}

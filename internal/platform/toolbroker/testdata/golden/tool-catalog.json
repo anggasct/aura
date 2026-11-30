@@ -4653,6 +4653,83 @@
       "untrusted_output": false
     },
     {
+      "key": "message_child@v1",
+      "name": "message_child",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Send follow-up instructions or a mid-flight revision (interrupt: true) to an existing child subagent owned by this session, continuing on the same child session without widening grants. Keep message concise when operating on a tainted conversation where approval applies.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/message_child/v1",
+        "type": "object",
+        "properties": {
+          "child_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "idempotency_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16000
+          },
+          "interrupt": {
+            "type": "boolean"
+          },
+          "background": {
+            "type": "boolean"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400
+          },
+          "additional_tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 500000
+          },
+          "additional_cost": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "child_id",
+          "idempotency_key",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": true,
+      "display": [
+        "child_id",
+        "interrupt",
+        "background",
+        "additional_tokens",
+        "message"
+      ],
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "read_file@v1",
       "name": "read_file",
       "version": "v1",
@@ -6736,6 +6813,22 @@
         "allow_network": false,
         "max_output_bytes": 65536,
         "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "message_child",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 1800000000000
       }
     },
     {

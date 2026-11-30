@@ -19,19 +19,32 @@ import (
 
 func TestSpawnAndWaitToolSchemaAndValidation(t *testing.T) {
 	defs := ToolDefinitions()
-	if len(defs) != 2 {
-		t.Fatalf("ToolDefinitions() = %d, want 2", len(defs))
+	if len(defs) != 3 {
+		t.Fatalf("ToolDefinitions() = %d, want 3", len(defs))
 	}
 	spawnDef := defs[0]
 	waitDef := defs[1]
-	if spawnDef.Name != SpawnToolName || waitDef.Name != WaitToolName {
-		t.Fatalf("names = (%q, %q), want (%q, %q)", spawnDef.Name, waitDef.Name, SpawnToolName, WaitToolName)
+	msgDef := defs[2]
+	if spawnDef.Name != SpawnToolName || waitDef.Name != WaitToolName || msgDef.Name != MessageToolName {
+		t.Fatalf("names = (%q, %q, %q), want (%q, %q, %q)", spawnDef.Name, waitDef.Name, msgDef.Name, SpawnToolName, WaitToolName, MessageToolName)
 	}
 	if !spawnDef.OptIn || !spawnDef.OwnerOptIn || !spawnDef.Orchestration || !spawnDef.ExternalSink || !spawnDef.ExactDisplay {
 		t.Fatalf("spawn_child flags mismatch: %+v", spawnDef)
 	}
 	if !waitDef.OptIn || !waitDef.OwnerOptIn || !waitDef.Orchestration || waitDef.ExternalSink {
 		t.Fatalf("wait_children flags mismatch: %+v", waitDef)
+	}
+	if !msgDef.OptIn || !msgDef.OwnerOptIn || !msgDef.Orchestration || !msgDef.ExternalSink || !msgDef.ExactDisplay {
+		t.Fatalf("message_child flags mismatch: %+v", msgDef)
+	}
+	if _, err := ParseMessageArgs([]byte(`{"child_id":"c1","idempotency_key":"k1","message":"hi","extra":1}`)); !fault.HasCode(err, ErrorCodeChildInvalid) {
+		t.Fatalf("message_child unknown field err = %v, want %s", err, ErrorCodeChildInvalid)
+	}
+	if _, err := ParseMessageArgs([]byte(`{"child_id":"c1","idempotency_key":"k1","message":"hi","additional_tokens":500001}`)); !fault.HasCode(err, ErrorCodeChildInvalid) {
+		t.Fatalf("message_child over-cap tokens err = %v, want %s", err, ErrorCodeChildInvalid)
+	}
+	if !msgDef.OutputTaint(json.RawMessage(`not-json`)) || !msgDef.OutputTaint(json.RawMessage(`{"tainted":true}`)) || msgDef.OutputTaint(json.RawMessage(`{"tainted":false}`)) {
+		t.Fatal("message_child OutputTaint failed fail-closed contract")
 	}
 
 	if _, err := ParseSpawnArgs([]byte(`{"idempotency_key":"k1","task":"hi","extra":1}`)); !fault.HasCode(err, ErrorCodeChildInvalid) {
