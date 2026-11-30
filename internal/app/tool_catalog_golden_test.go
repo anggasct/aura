@@ -44,6 +44,7 @@ import (
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
+	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
 	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/workspace"
 	workspaceops "github.com/anggasct/aura/internal/platform/workspace/ops"
@@ -242,6 +243,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 	storageOperations := storageops.NewOperations(nil)
+	turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db})
 	bindings := slices.Concat(
 		auraBindings(nil, capability.Report{}, nil),
 		agentOps.Bindings(),
@@ -262,6 +264,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		plugin.UnavailableOperations().Bindings(),
 		principalOps.Bindings(),
 		profile.UnavailableOperations().Bindings(),
+		turnOperations.Bindings(),
 		skills.UnavailableOperations().Bindings(),
 		storageOperations.Bindings(),
 		gitsync.NewOperations(nil).Bindings(),

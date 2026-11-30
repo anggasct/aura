@@ -30,6 +30,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
 	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/vision"
 	platformwebhook "github.com/anggasct/aura/internal/platform/webhook"
@@ -45,6 +46,7 @@ type Channels struct {
 type Config struct {
 	Version      int                         `json:"version"`
 	Runtime      runtimeengine.Config        `json:"runtime"`
+	Replay       turnops.Config              `json:"replay"`
 	Capabilities capability.Config           `json:"capabilities"`
 	Tools        *Tools                      `json:"tools,omitempty"`
 	Agents       *auraagent.Config           `json:"agents,omitempty"`
@@ -90,6 +92,7 @@ func Default() Config {
 	return Config{
 		Version:      1,
 		Runtime:      runtimeengine.Default(),
+		Replay:       turnops.DefaultConfig(),
 		Capabilities: capability.Default(),
 		Agents:       &defaultAgents,
 		Workflows:    &defaultWorkflows,

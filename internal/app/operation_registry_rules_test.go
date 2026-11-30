@@ -49,6 +49,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
+	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -594,6 +595,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		Bindings: func(*operationtest.Stubs) []operation.Binding {
 			workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 			storageOperations := storageops.NewOperations(&storageops.OperationDeps{DB: db})
+			turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db, Clock: clock})
 			bindings := slices.Concat(
 				auraBindings(nil, capability.Report{}, nil),
 				agentOperations.Bindings(),
@@ -614,6 +616,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				pluginOperations.Bindings(),
 				principalOperations.Bindings(),
 				profileOperations.Bindings(),
+				turnOperations.Bindings(),
 				skillsOperations.Bindings(),
 				storageOperations.Bindings(),
 				syncOperations.Bindings(),

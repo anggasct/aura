@@ -117,6 +117,7 @@ const (
 	MessageCommandSummaryUsage         = "command_summary_usage"
 	MessageCommandSummaryAura          = "command_summary_aura"
 	MessageCommandSummaryConfig        = "command_summary_config"
+	MessageCommandSummarySessions      = "command_summary_sessions"
 	MessageCommandSummaryStorage       = "command_summary_storage"
 	MessageCommandSummaryExec          = "command_summary_exec"
 	MessageApprovalSummary             = "approval_summary"
@@ -282,6 +283,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryUsage:         "Inspect model spend, entries, prices, and reconcile reservations",
 		MessageCommandSummaryAura:          "Inspect Aura status, diagnostics, and version",
 		MessageCommandSummaryConfig:        "Validate configuration and inspect the config schema",
+		MessageCommandSummarySessions:      "Fork, replay, and export durable sessions",
 		MessageCommandSummaryStorage:       "Inspect and reconcile local storage",
 		MessageCommandSummaryExec:          "Manage auto-approved exec command prefixes",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
@@ -393,6 +395,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryUsage:         "Periksa penggunaan model, biaya, harga, dan rekonsiliasi reservasi",
 		MessageCommandSummaryAura:          "Periksa status, diagnostik, dan versi Aura",
 		MessageCommandSummaryConfig:        "Validasi konfigurasi dan periksa skema konfigurasi",
+		MessageCommandSummarySessions:      "Cabangkan, putar ulang, dan ekspor sesi",
 		MessageCommandSummaryStorage:       "Periksa dan rekonsiliasi penyimpanan lokal",
 		MessageCommandSummaryExec:          "Kelola awalan perintah exec yang disetujui otomatis",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",
