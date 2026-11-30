@@ -15,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/secret"
@@ -630,5 +631,94 @@ aura.output("x" * 5000)
 	}
 	if out.OK || out.ErrorCode != ErrorCodeSandboxFailed {
 		t.Fatalf("overflow output = %+v", out)
+	}
+}
+
+func TestBrokerEnforcesConfiguredScriptAndTimeoutLimits(t *testing.T) {
+	newBrokerForConfig := func(t *testing.T, cfg *Config) *toolbroker.Broker {
+		t.Helper()
+		broker, err := toolbroker.New(&toolbroker.Options{
+			HostCapabilities: []string{"exec-linux"},
+		})
+		if err != nil {
+			t.Fatalf("toolbroker.New: %v", err)
+		}
+		mod, err := New(&Deps{
+			Config:           cfg,
+			Broker:           &fakeBroker{defs: map[string]tools.Definition{}},
+			ToolResolver:     stubToolResolver{},
+			HostCapabilities: []string{"exec-linux"},
+			RunRoot:          t.TempDir(),
+			startBridge:      startLocalTestBridge,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := broker.RegisterProvider(mod); err != nil {
+			t.Fatalf("RegisterProvider: %v", err)
+		}
+		return broker
+	}
+
+	largeScript := "# " + strings.Repeat("a", 128<<10) + "\naura.output(42)\n"
+	largeArgs, err := json.Marshal(map[string]any{
+		"script":          largeScript,
+		"timeout_seconds": 150,
+	})
+	if err != nil {
+		t.Fatalf("marshal largeArgs: %v", err)
+	}
+	reqFor := func(id string, args json.RawMessage) *toolbroker.ToolRequest {
+		return &toolbroker.ToolRequest{
+			RequestID:      id,
+			TurnID:         "turn-limits",
+			SessionID:      "sess-limits",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			AgentID:        "main",
+			Origin:         turn.OriginTerminal,
+			ToolName:       ToolName,
+			ToolVersion:    tools.Version,
+			Arguments:      args,
+			Trust:          approval.TrustOwnerInput,
+			Deadline:       time.Now().Add(5 * time.Minute),
+			IdempotencyKey: id,
+		}
+	}
+
+	raisedCfg := Default()
+	raisedCfg.MaxScriptBytes = hardMaxScriptBytes
+	raisedCfg.MaxTimeout = configkit.Duration(hardMaxTimeout)
+	raisedBroker := newBrokerForConfig(t, raisedCfg)
+
+	res, err := raisedBroker.Execute(t.Context(), reqFor("req-raised-ok", largeArgs))
+	if err != nil {
+		t.Fatalf("raised broker Execute(128KiB, 150s): %v", err)
+	}
+	var out RunOutput
+	if err := json.Unmarshal(res.Output, &out); err != nil {
+		t.Fatalf("unmarshal raised output: %v", err)
+	}
+	if !out.OK || out.Result != float64(42) {
+		t.Fatalf("raised output = %+v, want OK result 42", out)
+	}
+
+	tooBigArgs, err := json.Marshal(map[string]any{"script": strings.Repeat("a", hardMaxScriptBytes+1)})
+	if err != nil {
+		t.Fatalf("marshal tooBigArgs: %v", err)
+	}
+	if _, err := raisedBroker.Execute(t.Context(), reqFor("req-over-cap", tooBigArgs)); !fault.HasCode(err, toolbroker.ResultInvalidArgument) {
+		t.Fatalf("over hard script cap err = %v, want %s", err, toolbroker.ResultInvalidArgument)
+	}
+	if _, err := raisedBroker.Execute(t.Context(), reqFor("req-over-timeout", json.RawMessage(`{"script":"aura.output(1)","timeout_seconds":301}`))); !fault.HasCode(err, toolbroker.ResultInvalidArgument) {
+		t.Fatalf("over hard timeout cap err = %v, want %s", err, toolbroker.ResultInvalidArgument)
+	}
+
+	defaultBroker := newBrokerForConfig(t, Default())
+	if _, err := defaultBroker.Execute(t.Context(), reqFor("req-default-script", largeArgs)); !fault.HasCode(err, toolbroker.ResultInvalidArgument) {
+		t.Fatalf("default broker 128KiB script err = %v, want %s", err, toolbroker.ResultInvalidArgument)
+	}
+	if _, err := defaultBroker.Execute(t.Context(), reqFor("req-default-timeout", json.RawMessage(`{"script":"aura.output(1)","timeout_seconds":150}`))); !fault.HasCode(err, toolbroker.ResultInvalidArgument) {
+		t.Fatalf("default broker 150s timeout err = %v, want %s", err, toolbroker.ResultInvalidArgument)
 	}
 }

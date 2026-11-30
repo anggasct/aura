@@ -15,12 +15,12 @@ import (
 const (
 	ToolName             = "code_mode_run"
 	minTimeoutSeconds    = 1
-	maxTimeoutSecondsCap = 120
+	maxTimeoutSecondsCap = 300
 	minRuleTimeout       = 5 * time.Minute
 	minRuleOutputBytes   = 64 * 1024
 )
 
-var toolSchema = json.RawMessage(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/code_mode_run/v1","type":"object","properties":{"script":{"type":"string","minLength":1,"maxLength":65536},"timeout_seconds":{"type":"integer","minimum":1,"maximum":120}},"required":["script"],"additionalProperties":false}`)
+var toolSchema = json.RawMessage(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/code_mode_run/v1","type":"object","properties":{"script":{"type":"string","minLength":1,"maxLength":262144},"timeout_seconds":{"type":"integer","minimum":1,"maximum":300}},"required":["script"],"additionalProperties":false}`)
 
 type runArguments struct {
 	Script         string `json:"script"`
@@ -78,7 +78,7 @@ func codeModeOutputTaints(output json.RawMessage) bool {
 }
 
 func validateToolArguments(raw json.RawMessage) (json.RawMessage, error) {
-	parsed, err := decodeRunArguments(raw, defaultMaxScriptBytes, maxTimeoutSecondsCap)
+	parsed, err := decodeRunArguments(raw, hardMaxScriptBytes, maxTimeoutSecondsCap)
 	if err != nil {
 		return nil, err
 	}

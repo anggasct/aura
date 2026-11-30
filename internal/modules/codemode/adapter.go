@@ -46,11 +46,15 @@ func (a *Adapter) Execute(ctx context.Context, req *toolbroker.ToolRequest, cons
 	if inCodeMode(ctx) {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "recursive code_mode_run invocation is not permitted")
 	}
+	maxScriptBytes := a.cfg.MaxScriptBytes
+	if maxScriptBytes <= 0 {
+		maxScriptBytes = defaultMaxScriptBytes
+	}
 	maxTimeoutSec := int(time.Duration(a.cfg.MaxTimeout).Seconds())
 	if maxTimeoutSec < minTimeoutSeconds {
-		maxTimeoutSec = maxTimeoutSecondsCap
+		maxTimeoutSec = int(defaultMaxTimeout.Seconds())
 	}
-	args, err := decodeRunArguments(req.Arguments, a.cfg.MaxScriptBytes, maxTimeoutSec)
+	args, err := decodeRunArguments(req.Arguments, maxScriptBytes, maxTimeoutSec)
 	if err != nil {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%v", err)
 	}
