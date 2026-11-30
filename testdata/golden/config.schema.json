@@ -90,6 +90,48 @@
             },
             "max_stderr_bytes": {
               "type": "integer"
+            },
+            "background": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "default_duration": {
+                  "type": "string",
+                  "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                },
+                "max_duration": {
+                  "type": "string",
+                  "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                },
+                "max_concurrent_per_session": {
+                  "type": "integer"
+                },
+                "max_concurrent_global": {
+                  "type": "integer"
+                },
+                "max_output_bytes": {
+                  "type": "integer"
+                },
+                "memory_bytes": {
+                  "type": "integer"
+                },
+                "max_processes": {
+                  "type": "integer"
+                },
+                "max_open_files": {
+                  "type": "integer"
+                },
+                "file_bytes": {
+                  "type": "integer"
+                },
+                "retention": {
+                  "type": "string",
+                  "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false

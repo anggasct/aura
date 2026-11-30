@@ -42,7 +42,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"cron":        {"add", "confirm", "delete", "list", "pause", "resume", "run-now", "runs"},
 		"effects":     {"approve", "list", "mark", "prune", "reconcile", "retry"},
 		"evals":       {"activate", "compare", "list", "propose", "results", "retire", "run", "show", "update"},
-		"exec":        {"allow-add", "allow-list", "allow-revoke"},
+		"exec":        {"allow-add", "allow-list", "allow-revoke", "jobs-list", "jobs-status"},
 		"grants":      {"list", "revoke"},
 		"handoff":     {"list", "release", "reply"},
 		"interpreter": {"install", "list", "remove"},

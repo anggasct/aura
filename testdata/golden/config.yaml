@@ -22,6 +22,18 @@ tools:
     timeout: 30s
     max_stdout_bytes: 65536
     max_stderr_bytes: 65536
+    background:
+      enabled: true
+      default_duration: 10m0s
+      max_duration: 1h0m0s
+      max_concurrent_per_session: 2
+      max_concurrent_global: 6
+      max_output_bytes: 65536
+      memory_bytes: 1073741824
+      max_processes: 128
+      max_open_files: 1024
+      file_bytes: 268435456
+      retention: 168h0m0s
   fetch:
     timeout: 30s
     max_redirects: 5

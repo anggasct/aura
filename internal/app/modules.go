@@ -274,15 +274,19 @@ func (b *build) buildBuiltinTools(context.Context) error {
 	}
 	toolsCfg := b.cfg.Tools
 	shellMod, err := shellexec.New(&shellexec.Deps{
-		Workspace:    toolsCfg.Workspace,
-		Config:       toolsCfg.Exec,
-		TaintTracker: b.workspaceTracker,
-		DB:           b.db,
-		Now:          b.clock.Now,
+		Workspace:        toolsCfg.Workspace,
+		Config:           toolsCfg.Exec,
+		TaintTracker:     b.workspaceTracker,
+		DB:               b.db,
+		Vault:            resolvedAllSecrets(b.cfg),
+		Logger:           b.logger,
+		EnableBackground: b.onServer(),
+		Now:              b.clock.Now,
 	})
 	if err != nil {
 		return err
 	}
+	b.shellMod = shellMod
 	if err := b.registerModule("shellexec", shellMod); err != nil {
 		return err
 	}
@@ -1513,12 +1517,23 @@ func sweepRetention(ctx context.Context, cfg *appconfig.Config, db *sql.DB, arti
 
 func runRetentionSweeps(ctx context.Context, cfg *appconfig.Config, db *sql.DB, artifactRoot string, logger *slog.Logger) {
 	sweep := func() {
-		swept, err := sweepRetention(ctx, cfg, db, artifactRoot, time.Now().UTC())
+		now := time.Now().UTC()
+		swept, err := sweepRetention(ctx, cfg, db, artifactRoot, now)
 		if err != nil {
 			logger.WarnContext(ctx, "retention sweep failed", "component", "access", "error", err)
 			return
 		}
 		logger.InfoContext(ctx, "retention sweep", "component", "access", "trusted", swept[principal.ClassTrusted], "public", swept[principal.ClassPublic])
+		if db != nil && cfg != nil && cfg.Tools != nil {
+			retention := time.Duration(cfg.Tools.Exec.Background.Retention)
+			if retention > 0 {
+				if pruned, err := shellexec.NewJobStore(db, nil).PruneTerminal(ctx, now.Add(-retention)); err != nil {
+					logger.WarnContext(ctx, "exec job retention sweep failed", "component", "shellexec", "error", err)
+				} else if pruned > 0 {
+					logger.InfoContext(ctx, "exec job retention sweep", "component", "shellexec", "pruned", pruned)
+				}
+			}
+		}
 	}
 	sweep()
 	ticker := time.NewTicker(retentionSweepInterval)

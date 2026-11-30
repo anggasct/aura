@@ -203,8 +203,11 @@ func TestExecAllowStoreAndOperations(t *testing.T) {
 			},
 		})
 		for _, desc := range Catalog().Descriptors {
-			if desc.GeneratesTool() {
-				t.Fatalf("exec operation %q must be owner-only and generate no agent tool", desc.ID)
+			if strings.HasPrefix(desc.ID, "exec.allow-") && desc.GeneratesTool() {
+				t.Fatalf("exec allow operation %q must be owner-only and generate no agent tool", desc.ID)
+			}
+			if strings.HasPrefix(desc.ID, "exec.jobs-") && !desc.GeneratesTool() {
+				t.Fatalf("exec jobs operation %q must generate an agent tool", desc.ID)
 			}
 		}
 

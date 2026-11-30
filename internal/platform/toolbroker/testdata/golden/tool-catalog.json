@@ -1551,6 +1551,148 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_exec_jobs_list@v1",
+      "name": "aura_exec_jobs_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List background exec jobs\n\nLists background exec jobs and their metadata without raw output streams.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/exec.jobs-list/v1",
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "all",
+              "running",
+              "succeeded",
+              "failed",
+              "timed_out",
+              "stopped",
+              "interrupted_by_restart"
+            ],
+            "description": "filter jobs by state",
+            "default": "all"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "maximum number of jobs to return",
+            "default": 20
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "state",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "exec.jobs-list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_exec_jobs_status@v1",
+      "name": "aura_exec_jobs_status",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Inspect a background exec job and its output tail\n\nShows status, diagnostics, and redacted live or persisted stdout/stderr tails for a background exec job.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/exec.jobs-status/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "background exec job identifier"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "id"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "exec.jobs-status",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_exec_jobs_stop@v1",
+      "name": "aura_exec_jobs_stop",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Stop a running background exec job\n\nTerminates a running background exec job cleanly and is idempotent on already-terminal jobs.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/exec.jobs-stop/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "background exec job identifier"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "exec.jobs-stop",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_handoff_list@v1",
       "name": "aura_handoff_list",
       "version": "v1",
@@ -4976,6 +5118,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "Run a command in the Linux workspace sandbox. Set background=true (with optional timeout_seconds and wait_seconds) for long-running commands, and use aura_operation_search for exec jobs-list, jobs-status, and jobs-stop.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/exec/v1",
@@ -4994,6 +5137,19 @@
           "cwd": {
             "type": "string",
             "minLength": 1
+          },
+          "background": {
+            "type": "boolean"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400
+          },
+          "wait_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15
           }
         },
         "required": [
@@ -5015,6 +5171,9 @@
       "display": [
         "cwd",
         "shell",
+        "background",
+        "timeout_seconds",
+        "wait_seconds",
         "command"
       ],
       "has_validator": false,
@@ -6489,6 +6648,54 @@
       "tool_name": "aura_evals_update",
       "tool_version": "v1",
       "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_exec_jobs_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_exec_jobs_status",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_exec_jobs_stop",
+      "tool_version": "v1",
+      "requires_approval": false,
       "required_capabilities": null,
       "allowed_trust": [
         "owner_input",

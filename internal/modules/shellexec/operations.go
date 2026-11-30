@@ -14,11 +14,21 @@ import (
 )
 
 type Operations struct {
-	store *AllowStore
-	now   func() time.Time
+	store    *AllowStore
+	jobStore *JobStore
+	jobs     *JobManager
+	now      func() time.Time
 }
 
 func NewOperations(db *sql.DB, now func() time.Time) *Operations {
+	var jobStore *JobStore
+	if db != nil {
+		jobStore = NewJobStore(db, now)
+	}
+	return NewOperationsWithJobs(db, jobStore, nil, now)
+}
+
+func NewOperationsWithJobs(db *sql.DB, jobStore *JobStore, jobs *JobManager, now func() time.Time) *Operations {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
@@ -26,7 +36,12 @@ func NewOperations(db *sql.DB, now func() time.Time) *Operations {
 	if db != nil {
 		store = NewAllowStore(db)
 	}
-	return &Operations{store: store, now: now}
+	return &Operations{
+		store:    store,
+		jobStore: jobStore,
+		jobs:     jobs,
+		now:      now,
+	}
 }
 
 func UnavailableOperations() *Operations {
@@ -47,6 +62,18 @@ func (o *Operations) Bindings() []operation.Binding {
 		{
 			ID:     operationExecAllowRevoke,
 			Handle: o.allowRevoke,
+		},
+		{
+			ID:     operationExecJobsList,
+			Handle: o.jobsList,
+		},
+		{
+			ID:     operationExecJobsStatus,
+			Handle: o.jobsStatus,
+		},
+		{
+			ID:     operationExecJobsStop,
+			Handle: o.jobsStop,
 		},
 	}
 }
@@ -216,4 +243,150 @@ func (o *Operations) allowRevoke(ctx context.Context, call *operation.Call) (ope
 func previewDigest(canonical string) string {
 	sum := sha256.Sum256([]byte("exec.allow-add:" + canonical))
 	return hex.EncodeToString(sum[:])
+}
+
+func requireOwnerJobCaller(call *operation.Call) error {
+	if call == nil {
+		return operation.NewError(operation.ErrorCodeInputInvalid, "operation call must not be nil")
+	}
+	if (call.Caller.Surface == operation.SurfaceAgent || call.Caller.Surface == operation.SurfaceChat) &&
+		call.Caller.Class != principal.ClassOwner {
+		return operation.NewError(operation.ErrorCodePolicyDenied, "exec job operations are owner-only")
+	}
+	return nil
+}
+
+func (o *Operations) jobsList(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return operation.Result{}, err
+	}
+	if err := requireOwnerJobCaller(call); err != nil {
+		return operation.Result{}, err
+	}
+	if o == nil || o.jobStore == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeSourceUnavailable, "exec job store is not available")
+	}
+	var in struct {
+		State string `json:"state"`
+		Limit int    `json:"limit"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	filter := &JobListFilter{
+		State: in.State,
+		Limit: in.Limit,
+	}
+	if call.Caller.Surface == operation.SurfaceAgent {
+		if call.Caller.SessionID == "" {
+			return operation.JSONResult(map[string]any{"rows": []map[string]any{}})
+		}
+		filter.SessionID = call.Caller.SessionID
+	}
+	jobs, err := o.jobStore.List(ctx, filter)
+	if err != nil {
+		return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
+	}
+	rows := make([]map[string]any, 0, len(jobs))
+	for i := range jobs {
+		j := &jobs[i]
+		row := map[string]any{
+			"id":          j.ID,
+			"state":       j.State,
+			"command":     j.CommandSummary,
+			"cwd":         j.Cwd,
+			"started_at":  j.StartedAt,
+			"finished_at": j.FinishedAt,
+			"session_id":  j.SessionID,
+		}
+		if j.ExitCode != nil {
+			row["exit_code"] = *j.ExitCode
+		} else {
+			row["exit_code"] = ""
+		}
+		rows = append(rows, row)
+	}
+	return operation.JSONResult(map[string]any{"rows": rows})
+}
+
+func (o *Operations) jobsStatus(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return operation.Result{}, err
+	}
+	if err := requireOwnerJobCaller(call); err != nil {
+		return operation.Result{}, err
+	}
+	if o == nil || o.jobStore == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeSourceUnavailable, "exec job store is not available")
+	}
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	var job *Job
+	var err error
+	if o.jobs != nil {
+		job, err = o.jobs.Status(ctx, in.ID)
+	} else {
+		job, err = o.jobStore.Get(ctx, in.ID)
+	}
+	if err != nil {
+		return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
+	}
+	if call.Caller.Surface == operation.SurfaceAgent && job.SessionID != call.Caller.SessionID {
+		return operation.Result{}, operation.ModuleFailure[ErrorCode](fault.New(ErrorCodeExecJobNotFound, "exec job not found"))
+	}
+	return operation.JSONResult(job)
+}
+
+func (o *Operations) jobsStop(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return operation.Result{}, err
+	}
+	if err := requireOwnerJobCaller(call); err != nil {
+		return operation.Result{}, err
+	}
+	if o == nil || o.jobStore == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeSourceUnavailable, "exec job store is not available")
+	}
+	if o.jobs == nil {
+		return operation.Result{}, notPerformed(fault.New(ErrorCodeExecJobUnavailable, "background exec supervisor is not running"))
+	}
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	existing, err := o.jobs.Status(ctx, in.ID)
+	if err != nil {
+		if fault.HasCode(err, ErrorCodeExecJobNotFound) {
+			return operation.Result{}, notPerformed(err)
+		}
+		return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
+	}
+	if call.Caller.Surface == operation.SurfaceAgent && existing.SessionID != call.Caller.SessionID {
+		return operation.Result{}, notPerformed(fault.New(ErrorCodeExecJobNotFound, "exec job not found"))
+	}
+	job, stopped, err := o.jobs.Stop(ctx, in.ID)
+	if err != nil {
+		if fault.HasCode(err, ErrorCodeExecJobNotFound) || fault.HasCode(err, ErrorCodeExecJobUnavailable) {
+			return operation.Result{}, notPerformed(err)
+		}
+		return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
+	}
+	out := map[string]any{
+		"id":          job.ID,
+		"state":       job.State,
+		"stopped":     stopped,
+		"signal":      job.Signal,
+		"signal_name": job.SignalName,
+		"reason":      job.Reason,
+	}
+	if job.ExitCode != nil {
+		out["exit_code"] = *job.ExitCode
+	}
+	return operation.JSONResult(out)
 }

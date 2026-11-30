@@ -38,6 +38,10 @@ func NewApprovalScoper(store *AllowStore, tracker *workspace.Tracker, wsRoot str
 		}
 		gitTainted := isGitConfigTainted(ctx, tracker, wsRoot, args.Cwd)
 		decision := EvaluateInvocation(args.Command, args.Shell, ownerRules, gitTainted)
+		if args.Background && decision.AutoOnTainted {
+			decision.AutoOnTainted = false
+			decision.AutoOnClean = true
+		}
 		return toolbroker.ApprovalScope{
 			AutoOnTainted: decision.AutoOnTainted,
 			AutoOnClean:   decision.AutoOnClean,
