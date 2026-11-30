@@ -1308,10 +1308,17 @@ func (b *build) buildKernel(ctx context.Context) error {
 		return err
 	}
 	b.ledger = ledger
+	adaptiveRecorder, err := telemetry.NewAdaptiveRecorder(b.meters())
+	if err != nil {
+		return err
+	}
+	adaptiveObserver := func(ctx context.Context, d model.AdaptiveDecision) {
+		adaptiveRecorder.RecordDecision(ctx, string(d.Tier), d.Reason, d.Escalated)
+	}
 	b.execOpts = append(b.execOpts,
 		runtimeadk.WithBudgetLedger(ledger, "primary"),
 		runtimeadk.WithAgentResolver(registry, routeModel),
-		runtimeadk.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger)),
+		runtimeadk.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger, adaptiveObserver)),
 		runtimeadk.WithTaintObserver(func(ctx context.Context, source turn.TaintSource) {
 			b.taintRecorder.RecordMark(ctx, string(source))
 		}),

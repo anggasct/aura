@@ -80,7 +80,8 @@ func TestMetricNamesPinned(t *testing.T) {
 		"MetricResilienceCircuitRejectionsTotal":  MetricResilienceCircuitRejectionsTotal,
 		"MetricResilienceQuarantineAlertsTotal":   MetricResilienceQuarantineAlertsTotal,
 
-		"MetricToolCacheEventsTotal": MetricToolCacheEventsTotal,
+		"MetricToolCacheEventsTotal":        MetricToolCacheEventsTotal,
+		"MetricModelAdaptiveDecisionsTotal": MetricModelAdaptiveDecisionsTotal,
 	}
 	want := map[string]string{
 		"MetricTurnsTotal":            "runtime.turns.total",
@@ -125,7 +126,8 @@ func TestMetricNamesPinned(t *testing.T) {
 		"MetricResilienceCircuitRejectionsTotal":  "resilience.circuit.rejections.total",
 		"MetricResilienceQuarantineAlertsTotal":   "resilience.quarantine.alerts.total",
 
-		"MetricToolCacheEventsTotal": "aura.tool.cache.events_total",
+		"MetricToolCacheEventsTotal":        "aura.tool.cache.events_total",
+		"MetricModelAdaptiveDecisionsTotal": "aura.model.adaptive_decisions_total",
 	}
 	for name, got := range metrics {
 		if got != want[name] {

@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"iter"
 	"log/slog"
 	"slices"
 	"testing"
@@ -10,11 +13,14 @@ import (
 
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	adkmodel "google.golang.org/adk/v2/model"
+	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
+	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/telemetry"
@@ -188,6 +194,154 @@ func TestReadCacheProductionTelemetryWiring(t *testing.T) {
 	for _, want := range []string{"miss:workspace", "hit:workspace", "invalidate:workspace"} {
 		if counts[want] != 1 {
 			t.Errorf("metric %s[%s] = %d, want 1 (all=%v)", telemetry.MetricToolCacheEventsTotal, want, counts[want], counts)
+		}
+	}
+}
+
+type stubTelemetryLLM struct {
+	name string
+	fail bool
+}
+
+func (s *stubTelemetryLLM) Name() string { return s.name }
+
+func (s *stubTelemetryLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+		if s.fail {
+			yield(nil, errors.New("upstream unavailable"))
+			return
+		}
+		yield(&adkmodel.LLMResponse{
+			Content: &genai.Content{
+				Role:  "model",
+				Parts: []*genai.Part{genai.NewPartFromText("ok")},
+			},
+		}, nil)
+	}
+}
+
+func TestAdaptiveRoutingProductionTelemetryWiring(t *testing.T) {
+	t.Parallel()
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+
+	recorder, err := telemetry.NewAdaptiveRecorder(mp)
+	if err != nil {
+		t.Fatalf("NewAdaptiveRecorder: %v", err)
+	}
+
+	fastStub := &stubTelemetryLLM{name: "fast-llm"}
+	deepStub := &stubTelemetryLLM{name: "deep-llm"}
+	adapter, err := model.NewAdaptiveRouteAdapter(&model.AdaptiveRouteOptions{
+		Name:          "primary",
+		FastRouteName: "fast",
+		FastRoute:     model.SingleCandidateRoute("fast"),
+		FastAdapter:   fastStub,
+		DeepRouteName: "primary",
+		DeepRoute:     model.SingleCandidateRoute("primary"),
+		DeepAdapter:   deepStub,
+		Definitions: map[string]model.Definition{
+			"fast": {
+				Protocol: model.ProtocolOpenAIResponses,
+				Model:    "fast-1",
+				BaseURL:  "https://fast.example",
+				Capabilities: model.Capabilities{
+					Streaming:     true,
+					Tools:         true,
+					ContextTokens: 32000,
+					Tokenizer:     "cl100k",
+				},
+			},
+			"primary": {
+				Protocol: model.ProtocolOpenAIResponses,
+				Model:    "deep-1",
+				BaseURL:  "https://deep.example",
+				Capabilities: model.Capabilities{
+					Streaming:     true,
+					Tools:         true,
+					ContextTokens: 128000,
+					Tokenizer:     "cl100k",
+				},
+			},
+		},
+		Policy: model.AdaptiveConfig{
+			Enabled:   true,
+			FastRoute: "fast",
+			DeepRoute: "primary",
+		},
+		Observer: func(ctx context.Context, d model.AdaptiveDecision) {
+			recorder.RecordDecision(ctx, string(d.Tier), d.Reason, d.Escalated)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
+	}
+
+	req := &adkmodel.LLMRequest{
+		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{genai.NewPartFromText("hi")}}},
+	}
+	run := func(ctx context.Context) {
+		for _, genErr := range adapter.GenerateContent(ctx, req, false) {
+			if genErr != nil {
+				t.Fatalf("GenerateContent: %v", genErr)
+			}
+		}
+	}
+
+	run(t.Context())
+
+	deepCtx := model.WithAdaptiveHints(t.Context(), model.AdaptiveHints{TierHint: model.TierHintDeep})
+	run(deepCtx)
+
+	fastStub.fail = true
+	run(t.Context())
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &rm); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	allowed := telemetry.AllowedMetricLabels(telemetry.MetricModelAdaptiveDecisionsTotal)
+	counts := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != telemetry.MetricModelAdaptiveDecisionsTotal {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok {
+				t.Fatalf("metric %s data = %T, want Sum[int64]", m.Name, m.Data)
+			}
+			for _, dp := range sum.DataPoints {
+				var tier, reason string
+				var escalated bool
+				for _, kv := range dp.Attributes.ToSlice() {
+					key := string(kv.Key)
+					if !slices.Contains(allowed, key) {
+						t.Errorf("unexpected label %q on %s", key, m.Name)
+					}
+					switch key {
+					case telemetry.AttrModelAdaptiveTier:
+						tier = kv.Value.AsString()
+					case telemetry.AttrModelAdaptiveReason:
+						reason = kv.Value.AsString()
+					case telemetry.AttrModelAdaptiveEscalated:
+						escalated = kv.Value.AsBool()
+					}
+				}
+				counts[fmt.Sprintf("%s:%s:%t", tier, reason, escalated)] += dp.Value
+			}
+		}
+	}
+
+	for _, want := range []string{
+		"fast:simple_turn:false",
+		"deep:owner_override_deep:false",
+		"deep:fast_failure_escalated:true",
+	} {
+		if counts[want] != 1 {
+			t.Errorf("metric %s[%s] = %d, want 1 (all=%v)", telemetry.MetricModelAdaptiveDecisionsTotal, want, counts[want], counts)
 		}
 	}
 }
