@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -301,6 +302,10 @@ func TestExecDiagnosticClassifierAndFlags(t *testing.T) {
 
 func TestExecPreExecutionFailuresWrapNotPerformed(t *testing.T) {
 	t.Parallel()
+	missingCwdCode := string(ErrorCodeCwdNotFound)
+	if runtime.GOOS != "linux" {
+		missingCwdCode = string(ErrorCodeCwdUnavailable)
+	}
 	cases := []struct {
 		name       string
 		args       string
@@ -317,7 +322,7 @@ func TestExecPreExecutionFailuresWrapNotPerformed(t *testing.T) {
 		{
 			name:       "missing cwd",
 			args:       `{"command":["ls"],"cwd":"missing-dir"}`,
-			wantCode:   string(ErrorCodeCwdNotFound),
+			wantCode:   missingCwdCode,
 			wantNotPrf: true,
 		},
 		{
