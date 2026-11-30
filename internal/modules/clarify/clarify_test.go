@@ -3,6 +3,7 @@ package clarify_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -405,5 +406,82 @@ func TestBrokerDurableWaitClarificationParkPreemptAndResume(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		st, _ := rt.Status(t.Context(), durable.RunRef{Key: "turn-durable-1"})
 		t.Fatalf("timed out waiting for clarification result (run status=%+v)", st)
+	}
+}
+
+type stubOpener struct {
+	fail bool
+	msg  string
+}
+
+func (s *stubOpener) OpenPrompt(context.Context, *durable.PendingClarification) (deliveryChannel, deliveryMessageID string, err error) {
+	if s.fail {
+		return "", "", errors.New("telegram api failed")
+	}
+	return "telegram", s.msg, nil
+}
+
+func TestOpenWaitDeletesOpeningRowOnOpenerFailureAndBridgeOnlyRegistration(t *testing.T) {
+	t.Parallel()
+	bridgeReg := clarify.ToolRegistration(clarify.NewAdapter(&clarify.AdapterDeps{
+		Bridge: stubBridge{},
+	}))
+	if bridgeReg.DurableWait != nil {
+		t.Fatalf("bridge-only registration set DurableWait != nil, want nil")
+	}
+
+	path := filepath.Join(t.TempDir(), "open-fail.db")
+	sqlitetest.Seed(t, path, durablesqlite.Schema())
+	db, err := sqlite.Open(t.Context(), path, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	now := time.Now().UTC()
+	ts := now.Format(time.RFC3339Nano)
+	if _, err := db.ExecContext(t.Context(),
+		`INSERT INTO durable_run (key, handler, payload, state, created_at, updated_at) VALUES ('run-open-fail', 'turn', X'7B7D', 'running', ?, ?)`,
+		ts, ts); err != nil {
+		t.Fatalf("insert durable_run: %v", err)
+	}
+
+	store := durablesqlite.NewClarificationStore(db)
+	opener := &stubOpener{fail: true, msg: "msg-2"}
+	adapter := clarify.NewAdapter(&clarify.AdapterDeps{
+		Store:  store,
+		Opener: opener,
+		Clock:  durabletest.NewManualClock(now),
+	})
+
+	req := &toolbroker.DurableWaitOpenRequest{
+		RunKey:     "run-open-fail",
+		SignalName: "clrf-1",
+		SlotKey:    "call-1",
+		OpenedAt:   now,
+		Request: &toolbroker.ToolRequest{
+			RequestID:      "req-1",
+			TurnID:         "run-open-fail",
+			SessionID:      "sess-open-fail",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			Origin:         turn.Origin("telegram:main"),
+			ToolName:       clarify.ToolName,
+			ToolVersion:    "v1",
+			Arguments:      json.RawMessage(`{"questions":[{"prompt":"Which repo?","options":[{"label":"aura","recommended":true},{"label":"vault"}]}]}`),
+		},
+	}
+	if _, err := adapter.OpenWait(t.Context(), req); err == nil {
+		t.Fatalf("OpenWait with failing opener = nil, want error")
+	}
+	if _, found, err := store.GetActiveBySession(t.Context(), "sess-open-fail"); err != nil || found {
+		t.Fatalf("after opener failure: found=%v err=%v, want false, nil", found, err)
+	}
+
+	opener.fail = false
+	req.SignalName = "clrf-2"
+	res, err := adapter.OpenWait(t.Context(), req)
+	if err != nil || res.Refused || res.TokenID == "" {
+		t.Fatalf("second OpenWait after cleanup = %+v, %v; want success", res, err)
 	}
 }

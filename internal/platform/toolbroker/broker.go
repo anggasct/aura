@@ -448,12 +448,14 @@ func (b *Broker) RegisterTool(definition *tools.Definition, adapter Adapter, rul
 	oldAdapter, hadOldAdapter := b.adapters[key]
 	oldPreviewer, hadOldPreviewer := b.previewers[key]
 	oldRecovery, hadOldRecovery := b.recoveries[key]
+	oldDurableWait, hadOldDurableWait := b.durableWaits[key]
 	oldScoper, hadOldScoper := b.scopers[defCopy.Name]
 
 	b.definitions[key] = &defCopy
 	b.adapters[key] = adapter
 	delete(b.previewers, key)
 	delete(b.recoveries, key)
+	delete(b.durableWaits, key)
 	delete(b.scopers, defCopy.Name)
 
 	if err := b.engine.RegisterRule(rule); err != nil {
@@ -472,6 +474,9 @@ func (b *Broker) RegisterTool(definition *tools.Definition, adapter Adapter, rul
 		}
 		if hadOldRecovery {
 			b.recoveries[key] = oldRecovery
+		}
+		if hadOldDurableWait {
+			b.durableWaits[key] = oldDurableWait
 		}
 		if hadOldScoper {
 			b.scopers[defCopy.Name] = oldScoper
@@ -492,6 +497,7 @@ func (b *Broker) UnregisterTool(toolName, toolVersion string) {
 	delete(b.argumentChecks, key)
 	delete(b.previewers, key)
 	delete(b.recoveries, key)
+	delete(b.durableWaits, key)
 	delete(b.guards, toolName)
 	delete(b.scopers, toolName)
 	b.engine.UnregisterRule(toolName)

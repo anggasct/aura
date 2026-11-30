@@ -244,6 +244,10 @@ func TestClarificationResolverMultiStepAndFreeText(t *testing.T) {
 	if len(closer.closed) != 1 || closer.closed[0] != "tok-step" {
 		t.Fatalf("closer.closed = %v, want [tok-step]", closer.closed)
 	}
+	reloaded, found, err := store.GetByToken(t.Context(), "tok-step")
+	if err != nil || !found || !reloaded.DeliveryClosed {
+		t.Fatalf("reloaded DeliveryClosed = %v (found=%v, err=%v), want true", reloaded, found, err)
+	}
 
 	if _, err := resolver.HandleCallback(t.Context(), &durable.HandleClarificationCallbackRequest{
 		TokenID: "tok-step",

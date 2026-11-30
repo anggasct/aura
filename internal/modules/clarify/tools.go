@@ -126,11 +126,12 @@ func ToolRegistration(adapter *Adapter) toolbroker.ToolRegistration {
 	}
 	if adapter != nil {
 		reg.Adapter = adapter.Execute
-		reg.DurableWait = adapter
+		if adapter.store != nil {
+			reg.DurableWait = adapter
+		}
 	} else {
 		fallback := NewAdapter(nil)
 		reg.Adapter = fallback.Execute
-		reg.DurableWait = fallback
 	}
 	return reg
 }

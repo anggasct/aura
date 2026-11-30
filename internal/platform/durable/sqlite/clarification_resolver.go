@@ -110,7 +110,7 @@ func (r *ClarificationResolver) HandleCallback(ctx context.Context, req *durable
 				ResolvedBy: resolvedBy,
 				ResolvedAt: now,
 			}
-			return r.finalizeTx(txCtx, rec, req.DeliveryMessageID, &res, &result)
+			return r.finalizeTx(ctx, txCtx, rec, req.DeliveryMessageID, &res, &result)
 
 		case durable.ClarificationOpSelect:
 			if req.QuestionIndex != rec.CurrentIndex || req.QuestionIndex < 0 || req.QuestionIndex >= len(questions) {
@@ -124,7 +124,7 @@ func (r *ClarificationResolver) HandleCallback(ctx context.Context, req *durable
 				return invalidArgument("option index out of range")
 			}
 			drafts[q.ID] = draftAnswer{Selected: []string{q.Options[req.OptionIndex].Label}}
-			return r.advanceOrFinalizeTx(txCtx, rec, questions, drafts, req.DeliveryMessageID, resolvedBy, now, &result)
+			return r.advanceOrFinalizeTx(ctx, txCtx, rec, questions, drafts, req.DeliveryMessageID, resolvedBy, now, &result)
 
 		case durable.ClarificationOpToggle:
 			if req.QuestionIndex != rec.CurrentIndex || req.QuestionIndex < 0 || req.QuestionIndex >= len(questions) {
@@ -146,7 +146,7 @@ func (r *ClarificationResolver) HandleCallback(ctx context.Context, req *durable
 			}
 			cur.OtherText = ""
 			drafts[q.ID] = cur
-			return r.updateProgressTx(txCtx, rec, drafts, rec.CurrentIndex, false, req.DeliveryMessageID, &result)
+			return r.updateProgressTx(ctx, txCtx, rec, drafts, rec.CurrentIndex, false, req.DeliveryMessageID, &result)
 
 		case durable.ClarificationOpDone:
 			if req.QuestionIndex != rec.CurrentIndex || req.QuestionIndex < 0 || req.QuestionIndex >= len(questions) {
@@ -160,13 +160,13 @@ func (r *ClarificationResolver) HandleCallback(ctx context.Context, req *durable
 			if len(cur.Selected) == 0 && strings.TrimSpace(cur.OtherText) == "" {
 				return invalidArgument("select at least one option before continuing")
 			}
-			return r.advanceOrFinalizeTx(txCtx, rec, questions, drafts, req.DeliveryMessageID, resolvedBy, now, &result)
+			return r.advanceOrFinalizeTx(ctx, txCtx, rec, questions, drafts, req.DeliveryMessageID, resolvedBy, now, &result)
 
 		case durable.ClarificationOpOther:
 			if req.QuestionIndex != rec.CurrentIndex || req.QuestionIndex < 0 || req.QuestionIndex >= len(questions) {
 				return invalidArgument("question index out of range")
 			}
-			return r.updateProgressTx(txCtx, rec, drafts, rec.CurrentIndex, true, req.DeliveryMessageID, &result)
+			return r.updateProgressTx(ctx, txCtx, rec, drafts, rec.CurrentIndex, true, req.DeliveryMessageID, &result)
 
 		default:
 			return invalidArgument("unsupported clarification callback op")
@@ -237,7 +237,7 @@ func (r *ClarificationResolver) AnswerFreeText(ctx context.Context, req *durable
 			}
 			q := questions[rec.CurrentIndex]
 			drafts[q.ID] = draftAnswer{OtherText: trimmed}
-			return r.advanceOrFinalizeTx(txCtx, rec, questions, drafts, "", resolvedBy, now, &result)
+			return r.advanceOrFinalizeTx(ctx, txCtx, rec, questions, drafts, "", resolvedBy, now, &result)
 		}
 		res := durable.ClarificationResolution{
 			Status:     durable.ClarificationStateFreeText,
@@ -246,7 +246,7 @@ func (r *ClarificationResolver) AnswerFreeText(ctx context.Context, req *durable
 			ResolvedBy: resolvedBy,
 			ResolvedAt: now,
 		}
-		return r.finalizeTx(txCtx, rec, "", &res, &result)
+		return r.finalizeTx(ctx, txCtx, rec, "", &res, &result)
 	})
 	if txErr != nil {
 		return durable.ClarificationActionResult{}, txErr
@@ -296,7 +296,7 @@ func (r *ClarificationResolver) ResolveComplete(ctx context.Context, req *durabl
 				ResolvedBy: req.ResolvedBy,
 				ResolvedAt: now,
 			}
-			return r.finalizeTx(txCtx, rec, "", &res, &result)
+			return r.finalizeTx(ctx, txCtx, rec, "", &res, &result)
 
 		case durable.ClarificationStateFreeText:
 			if req.ResolvedBy == "" {
@@ -313,7 +313,7 @@ func (r *ClarificationResolver) ResolveComplete(ctx context.Context, req *durabl
 				ResolvedBy: req.ResolvedBy,
 				ResolvedAt: now,
 			}
-			return r.finalizeTx(txCtx, rec, "", &res, &result)
+			return r.finalizeTx(ctx, txCtx, rec, "", &res, &result)
 
 		case durable.ClarificationStateAnswered:
 			if req.ResolvedBy == "" {
@@ -329,7 +329,7 @@ func (r *ClarificationResolver) ResolveComplete(ctx context.Context, req *durabl
 				ResolvedBy: req.ResolvedBy,
 				ResolvedAt: now,
 			}
-			return r.finalizeTx(txCtx, rec, "", &res, &result)
+			return r.finalizeTx(ctx, txCtx, rec, "", &res, &result)
 
 		default:
 			return invalidArgument("status must be answered, free_text, or cancelled")
@@ -411,6 +411,7 @@ func (r *ClarificationResolver) markTerminalTx(txCtx context.Context, tokenID, s
 }
 
 func (r *ClarificationResolver) advanceOrFinalizeTx(
+	outerCtx context.Context,
 	txCtx context.Context,
 	rec *durable.PendingClarification,
 	questions []durable.ClarificationQuestion,
@@ -422,7 +423,7 @@ func (r *ClarificationResolver) advanceOrFinalizeTx(
 ) error {
 	nextIndex := rec.CurrentIndex + 1
 	if nextIndex < len(questions) {
-		return r.updateProgressTx(txCtx, rec, drafts, nextIndex, false, deliveryMessageID, out)
+		return r.updateProgressTx(outerCtx, txCtx, rec, drafts, nextIndex, false, deliveryMessageID, out)
 	}
 	if resolvedBy == "" {
 		return invalidArgument("resolved_by is required")
@@ -447,10 +448,11 @@ func (r *ClarificationResolver) advanceOrFinalizeTx(
 		ResolvedBy: resolvedBy,
 		ResolvedAt: now,
 	}
-	return r.finalizeTx(txCtx, rec, deliveryMessageID, &res, out)
+	return r.finalizeTx(outerCtx, txCtx, rec, deliveryMessageID, &res, out)
 }
 
 func (r *ClarificationResolver) updateProgressTx(
+	outerCtx context.Context,
 	txCtx context.Context,
 	rec *durable.PendingClarification,
 	drafts map[string]draftAnswer,
@@ -494,15 +496,17 @@ func (r *ClarificationResolver) updateProgressTx(
 	*out = durable.ClarificationActionResult{Record: &updated}
 	if r.editor != nil && updated.DeliveryMessageID != "" {
 		snapshot := updated
-		bgCtx := context.WithoutCancel(txCtx)
 		dbsqlite.AfterCommit(txCtx, r.db, func() {
-			_ = r.editor.EditPrompt(bgCtx, &snapshot)
+			editCtx, cancel := context.WithTimeout(context.WithoutCancel(outerCtx), 10*time.Second)
+			defer cancel()
+			_ = r.editor.EditPrompt(editCtx, &snapshot)
 		})
 	}
 	return nil
 }
 
 func (r *ClarificationResolver) finalizeTx(
+	outerCtx context.Context,
 	txCtx context.Context,
 	rec *durable.PendingClarification,
 	deliveryMessageID string,
@@ -562,9 +566,8 @@ func (r *ClarificationResolver) finalizeTx(
 	}
 	if r.closer != nil && updated.DeliveryMessageID != "" {
 		snapshot := updated
-		bgCtx := context.WithoutCancel(txCtx)
 		dbsqlite.AfterCommit(txCtx, r.db, func() {
-			closeCtx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
+			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(outerCtx), 10*time.Second)
 			defer cancel()
 			if err := r.closer.ClosePrompt(closeCtx, &snapshot); err == nil {
 				_ = r.store.MarkDeliveryClosed(closeCtx, snapshot.TokenID)

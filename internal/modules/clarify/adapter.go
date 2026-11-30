@@ -271,6 +271,7 @@ func (a *Adapter) deliverAndMarkPending(ctx context.Context, rec *durable.Pendin
 	}
 	deliveryChannel, deliveryMessageID, err := a.opener.OpenPrompt(ctx, rec)
 	if err != nil {
+		_ = a.store.DeleteOpening(context.WithoutCancel(ctx), rec.TokenID)
 		return err
 	}
 	return a.store.MarkPending(ctx, rec.TokenID, deliveryChannel, deliveryMessageID)
@@ -301,8 +302,12 @@ func (a *Adapter) validateAndGate(ctx context.Context, req *toolbroker.ToolReque
 			fault.New(ErrorCodeUnavailableUnattended, "ask_question requires an interactive owner surface"),
 		)
 	}
+	normalized, err := validateArguments(req.Arguments)
+	if err != nil {
+		return nil, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%s", err.Error())
+	}
 	var args askQuestionArgs
-	if err := json.Unmarshal(req.Arguments, &args); err != nil || len(args.Questions) == 0 {
+	if err := json.Unmarshal(normalized, &args); err != nil || len(args.Questions) == 0 {
 		return nil, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "invalid ask_question arguments")
 	}
 	if err := a.screenQuestions(ctx, args.Questions); err != nil {
