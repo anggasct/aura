@@ -299,6 +299,10 @@ func (a *Adapter) Account() string {
 	return a.account.Name
 }
 
+func (a *Adapter) AccountName() string {
+	return a.Account()
+}
+
 func (a *Adapter) source() string {
 	return principal.ChannelTelegram + ":" + a.account.Name
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 const (
@@ -494,6 +495,10 @@ func (r *Runner) deliverOne(ctx context.Context, inv durable.Invocation, item *I
 			return err
 		}
 		if sendErr != nil {
+			if isPermanentRouteError(sendErr) {
+				r.logger.WarnContext(ctx, "broadcast route rejected", "component", "broadcast", "destination", item.DestinationAlias, "channel", source, "error", sendErr)
+				return r.fallbackOrFail(ctx, inv, &deliverable, keyBase, text, sessionID, "", attempt)
+			}
 			if attempt < r.maxAttempts {
 				r.observe(ctx, &Observation{Priority: item.Priority, State: item.State, Result: ResultRetried, Attempts: attempt})
 				if err := inv.Sleep(retryBackoff(attempt)); err != nil {
@@ -550,6 +555,9 @@ func (r *Runner) fallbackOrFail(ctx context.Context, inv durable.Invocation, ite
 		return err
 	}
 	if sendErr != nil {
+		if isPermanentRouteError(sendErr) {
+			return r.settleObserved(ctx, item, StateFailed, intentID, now, attempts, ResultFailed)
+		}
 		return r.settleObserved(ctx, item, StateUnknown, intentID, now, attempts, ResultUnknown)
 	}
 	if outcome.Ambiguous {
@@ -559,6 +567,10 @@ func (r *Runner) fallbackOrFail(ctx context.Context, inv durable.Invocation, ite
 		return r.settleObserved(ctx, item, StateSucceeded, outcome.IntentID, now, attempts, ResultDelivered)
 	}
 	return r.settleObserved(ctx, item, StateFailed, outcome.IntentID, now, attempts, ResultFailed)
+}
+
+func isPermanentRouteError(err error) bool {
+	return fault.HasCode(err, ErrorCodeInvalidArgument) || fault.HasCode(err, ErrorCodeChannelUnknown)
 }
 
 func (r *Runner) settleObserved(ctx context.Context, item *Item, state, effectID string, now time.Time, attempts int, result string) error {

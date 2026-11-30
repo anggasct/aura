@@ -17,6 +17,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2229,7 +2230,7 @@ func (s *discordBroadcastSender) Send(ctx context.Context, req *broadcast.SendRe
 		return broadcast.SendOutcome{}, errors.New("broadcast send request must not be nil")
 	}
 	if !isBroadcastChannelID(req.Route.Instance) {
-		return broadcast.SendOutcome{}, nil
+		return broadcast.SendOutcome{}, broadcast.Errorf(broadcast.ErrorCodeInvalidArgument, "discord broadcast route instance must be a numeric channel id")
 	}
 	if s.adapter == nil || s.effects == nil {
 		return broadcast.SendOutcome{}, errors.New("discord broadcast sender is not wired")
@@ -2302,15 +2303,116 @@ func ensureBroadcastSession(ctx context.Context, sessions turnstore.SessionServi
 	return err
 }
 
-func buildBroadcastSenders(adapters []runtimechannelhost.ChannelPort, effects *effect.Executor, sessions turnstore.SessionService) map[string]broadcast.Sender {
-	senders := map[string]broadcast.Sender{}
-	for _, adapter := range adapters {
-		concrete, ok := adapter.(*discord.Adapter)
-		if !ok {
-			continue
+type telegramBroadcastSender struct {
+	adapters map[string]*telegram.Adapter
+	cfg      *telegram.Config
+	owner    *principal.Owner
+	effects  *effect.Executor
+	sessions turnstore.SessionService
+}
+
+func telegramBroadcastProviderName(cfg *telegram.Config, accountName string) string {
+	if cfg != nil && len(cfg.Accounts) > 1 {
+		return telegram.ProviderName + ":" + accountName
+	}
+	return telegram.ProviderName
+}
+
+func (s *telegramBroadcastSender) Send(ctx context.Context, req *broadcast.SendRequest) (broadcast.SendOutcome, error) {
+	if req == nil || s.effects == nil || strings.TrimSpace(req.Text) == "" {
+		return broadcast.SendOutcome{}, broadcast.Errorf(broadcast.ErrorCodeInvalidArgument, "telegram broadcast send request is not valid")
+	}
+	target, err := telegram.ResolveBroadcastTarget(s.cfg, s.owner, req.Route.Instance)
+	if err != nil {
+		return broadcast.SendOutcome{}, broadcast.Errorf(broadcast.ErrorCodeInvalidArgument, "%v", err)
+	}
+	adapter := s.adapters[target.AccountName]
+	if adapter == nil {
+		return broadcast.SendOutcome{}, broadcast.Errorf(broadcast.ErrorCodeChannelUnknown, "telegram broadcast account is not wired")
+	}
+	if s.sessions != nil {
+		if err := ensureBroadcastSession(ctx, s.sessions, req.SessionID); err != nil {
+			return broadcast.SendOutcome{}, err
 		}
-		senders["discord"] = &discordBroadcastSender{adapter: concrete, effects: effects, sessions: sessions}
-		break
+	}
+	providerName := telegramBroadcastProviderName(s.cfg, target.AccountName)
+	chunks := telegram.SplitMessage(req.Text)
+	deliveredAny := false
+	latestIntentID := ""
+	var outcome broadcast.SendOutcome
+	for i, chunk := range chunks {
+		payload, err := json.Marshal(telegram.SendOperation{
+			ChatID:   target.ChatID,
+			Text:     chunk,
+			HTML:     telegram.RenderHTML(chunk),
+			Previews: !req.Tainted,
+		})
+		if err != nil {
+			if deliveredAny {
+				return broadcast.SendOutcome{IntentID: latestIntentID, Ambiguous: true}, nil
+			}
+			return broadcast.SendOutcome{}, err
+		}
+		key := req.IdempotencyKey
+		if i > 0 {
+			key = req.IdempotencyKey + ":c" + strconv.Itoa(i)
+		}
+		intent, err := s.effects.Execute(ctx, &effect.PrepareRequest{
+			SessionID:      req.SessionID,
+			IdempotencyKey: key,
+			Provider:       providerName,
+			Operation:      telegram.OpSendMessage,
+			Classification: effect.ClassificationEffectful,
+			Request:        payload,
+			EventKind:      effect.EventKindChannelRequested,
+		}, adapter)
+		if intent != nil && intent.ID != "" {
+			latestIntentID = intent.ID
+		}
+		if err != nil {
+			if deliveredAny {
+				return broadcast.SendOutcome{IntentID: latestIntentID, Ambiguous: true}, nil
+			}
+			return broadcast.SendOutcome{}, err
+		}
+		if intent == nil || intent.State == effect.StateUnknown || intent.State == effect.StateStarted {
+			return broadcast.SendOutcome{IntentID: latestIntentID, Ambiguous: true}, nil
+		}
+		if intent.State != effect.StateSucceeded {
+			if deliveredAny {
+				return broadcast.SendOutcome{IntentID: latestIntentID, Ambiguous: true}, nil
+			}
+			return broadcast.SendOutcome{IntentID: latestIntentID}, nil
+		}
+		deliveredAny = true
+		outcome = broadcast.SendOutcome{IntentID: intent.ID, Receipt: intent.ProviderReceipt, Succeeded: true}
+	}
+	return outcome, nil
+}
+
+func buildBroadcastSenders(cfg *appconfig.Config, adapters []runtimechannelhost.ChannelPort, effects *effect.Executor, sessions turnstore.SessionService) map[string]broadcast.Sender {
+	senders := map[string]broadcast.Sender{}
+	tgAdapters := map[string]*telegram.Adapter{}
+	for _, adapter := range adapters {
+		switch concrete := adapter.(type) {
+		case *discord.Adapter:
+			if _, exists := senders["discord"]; !exists {
+				senders["discord"] = &discordBroadcastSender{adapter: concrete, effects: effects, sessions: sessions}
+			}
+		case *telegram.Adapter:
+			if name := concrete.AccountName(); name != "" {
+				tgAdapters[name] = concrete
+			}
+		}
+	}
+	if len(tgAdapters) > 0 && cfg != nil {
+		senders[telegram.ProviderName] = &telegramBroadcastSender{
+			adapters: tgAdapters,
+			cfg:      &cfg.Channels.Telegram,
+			owner:    cfg.Owner,
+			effects:  effects,
+			sessions: sessions,
+		}
 	}
 	return senders
 }
@@ -2329,44 +2431,86 @@ func (r *broadcastEffectReconciler) Reconcile(ctx context.Context, id string, pr
 
 func broadcastEffectProviders(cfg *appconfig.Config, db *sql.DB, logger *slog.Logger) (map[string]effect.Provider, error) {
 	providers := map[string]effect.Provider{}
-	if cfg == nil || !cfg.Channels.Discord.Enabled || len(cfg.Channels.Discord.Accounts) == 0 {
+	if cfg == nil {
 		return providers, nil
 	}
-	_, artifactRoot, _, err := storage.ResolvePaths(&cfg.Storage)
-	if err != nil {
-		return nil, err
+	if cfg.Channels.Discord.Enabled && len(cfg.Channels.Discord.Accounts) > 0 {
+		_, artifactRoot, _, err := storage.ResolvePaths(&cfg.Storage)
+		if err != nil {
+			return nil, err
+		}
+		adapter, err := buildDiscordAdapter(cfg, &cfg.Channels.Discord.Accounts[0], db, artifactRoot, &discord.Deps{Logger: logger})
+		if err != nil {
+			return nil, err
+		}
+		providers["discord"] = adapter
 	}
-	adapter, err := buildDiscordAdapter(cfg, &cfg.Channels.Discord.Accounts[0], db, artifactRoot, &discord.Deps{Logger: logger})
-	if err != nil {
-		return nil, err
+	if cfg.Channels.Telegram.Enabled && len(cfg.Channels.Telegram.Accounts) > 0 {
+		cursors, err := telegram.NewSQLiteCursorStore(db)
+		if err != nil {
+			return nil, err
+		}
+		effects, err := newChannelEffects(db, logger)
+		if err != nil {
+			return nil, err
+		}
+		sessions, err := access.NewSessionEnsurer(turnstore.NewSessionService(db))
+		if err != nil {
+			return nil, err
+		}
+		vault := appconfig.BuildSecretVault(cfg)
+		for i := range cfg.Channels.Telegram.Accounts {
+			acct := &cfg.Channels.Telegram.Accounts[i]
+			adapter, err := telegram.New(&telegram.Deps{
+				Config:      &cfg.Channels.Telegram,
+				Account:     acct,
+				Cursors:     cursors,
+				Effects:     effects,
+				Sessions:    sessions,
+				Logger:      logger,
+				SecretVault: vault,
+			})
+			if err != nil {
+				return nil, err
+			}
+			providers[telegram.ProviderName+":"+acct.Name] = adapter
+			if i == 0 {
+				providers[telegram.ProviderName] = adapter
+			}
+		}
 	}
-	providers["discord"] = adapter
 	return providers, nil
 }
 
 type cliBroadcastChannels struct {
-	destinations map[string]string
+	channels *appconfig.Channels
 }
 
 func (c cliBroadcastChannels) Registered(source string) bool {
-	for _, route := range c.destinations {
-		if parsed, _, err := broadcast.ParseRoute(route); err == nil && parsed == source {
-			return true
-		}
+	if c.channels == nil {
+		return false
 	}
-	return false
+	switch source {
+	case "discord":
+		return c.channels.Discord.Enabled && len(c.channels.Discord.Accounts) > 0
+	case telegram.ProviderName:
+		return c.channels.Telegram.Enabled && len(c.channels.Telegram.Accounts) > 0
+	default:
+		return false
+	}
 }
 
-func newCLIBroadcaster(cfg *broadcast.Config, store *broadcast.SQLiteStore, rt durable.Runtime) (*broadcast.Broadcaster, error) {
-	location, err := time.LoadLocation(cfg.Timezone)
+func newCLIBroadcaster(cfg *appconfig.Config, store *broadcast.SQLiteStore, rt durable.Runtime) (*broadcast.Broadcaster, error) {
+	bc := &cfg.Broadcast
+	location, err := time.LoadLocation(bc.Timezone)
 	if err != nil {
 		return nil, err
 	}
-	startMin, err := broadcast.ParseHourMinute(cfg.QuietHours.Start)
+	startMin, err := broadcast.ParseHourMinute(bc.QuietHours.Start)
 	if err != nil {
 		return nil, err
 	}
-	endMin, err := broadcast.ParseHourMinute(cfg.QuietHours.End)
+	endMin, err := broadcast.ParseHourMinute(bc.QuietHours.End)
 	if err != nil {
 		return nil, err
 	}
@@ -2378,17 +2522,17 @@ func newCLIBroadcaster(cfg *broadcast.Config, store *broadcast.SQLiteStore, rt d
 	}
 	return broadcast.NewBroadcaster(
 		broadcast.Policy{
-			Destinations: cfg.Destinations,
+			Destinations: bc.Destinations,
 			Quiet: broadcast.QuietConfig{
-				Enabled:  cfg.QuietHours.Enabled,
+				Enabled:  bc.QuietHours.Enabled,
 				Location: location,
 				StartMin: startMin,
 				EndMin:   endMin,
 			},
-			MaxDigestItems: cfg.MaxDigestItems,
-			MaxDigestBytes: cfg.MaxDigestBytes,
+			MaxDigestItems: bc.MaxDigestItems,
+			MaxDigestBytes: bc.MaxDigestBytes,
 		},
-		cliBroadcastChannels{destinations: cfg.Destinations},
+		cliBroadcastChannels{channels: &cfg.Channels},
 		store,
 		starter,
 		nil,

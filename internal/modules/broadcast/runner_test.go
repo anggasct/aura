@@ -857,3 +857,48 @@ func TestRunner_CarriesTaintThroughDirectDigestAndFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestRunner_FastFailsPermanentRouteErrorsWithoutRetry(t *testing.T) {
+	t.Run("no fallback settles failed on first attempt", func(t *testing.T) {
+		fixture := newRunnerFixture([]sendScript{
+			{err: Errorf(ErrorCodeInvalidArgument, "bad route instance")},
+		})
+		now := freshFixtureTime()
+		fixture.store.seed(&ItemRecord{
+			ID: "bcst-perm-1", Producer: "cron", IdempotencyKey: "key-perm-1", ContentDigest: "d-perm-1",
+			Priority: PriorityUrgent, DestinationAlias: "default", ContentJSON: `{"text":"alert"}`,
+			State: StateScheduled, NotBefore: now, CreatedAt: now, UpdatedAt: now,
+		})
+		startBroadcastRun(t, fixture, "bcst-perm-1")
+		waitBroadcastState(t, fixture, "bcst-perm-1", StateFailed)
+		if fixture.sender.callCount() != 1 {
+			t.Fatalf("sender calls = %d, want 1 (no retries on permanent route error)", fixture.sender.callCount())
+		}
+	})
+
+	t.Run("permanent error on fallback settles failed instead of unknown", func(t *testing.T) {
+		policy := testRunPolicy()
+		policy.Fallback = map[string]string{"default": "discord:fallback-channel"}
+		fixture := newRunnerFixtureWithPolicy(policy, []sendScript{
+			{err: Errorf(ErrorCodeChannelUnknown, "primary account unwired")},
+		})
+		fallbackSender := &fakeSender{scripts: []sendScript{
+			{err: Errorf(ErrorCodeInvalidArgument, "fallback route invalid")},
+		}}
+		fixture.runner.senders["discord"] = &routeSwitchSender{primary: fixture.sender, fallback: fallbackSender}
+		now := freshFixtureTime()
+		fixture.store.seed(&ItemRecord{
+			ID: "bcst-perm-2", Producer: "cron", IdempotencyKey: "key-perm-2", ContentDigest: "d-perm-2",
+			Priority: PriorityUrgent, DestinationAlias: "default", ContentJSON: `{"text":"alert"}`,
+			State: StateScheduled, NotBefore: now, CreatedAt: now, UpdatedAt: now,
+		})
+		startBroadcastRun(t, fixture, "bcst-perm-2")
+		waitBroadcastState(t, fixture, "bcst-perm-2", StateFailed)
+		if fixture.sender.callCount() != 1 {
+			t.Fatalf("primary calls = %d, want 1", fixture.sender.callCount())
+		}
+		if fallbackSender.callCount() != 1 {
+			t.Fatalf("fallback calls = %d, want 1", fallbackSender.callCount())
+		}
+	})
+}

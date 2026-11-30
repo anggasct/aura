@@ -137,7 +137,7 @@ func TestBroadcastNotifyCLISubmitsToOwnerDestinationWithUrgent(t *testing.T) {
 	}
 
 	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
-	content := "version: 1\nstorage:\n  path: " + dataDir + "\nbroadcast:\n  destinations:\n    me: discord:owner\n  owner_destination: me\n"
+	content := "version: 1\nstorage:\n  path: " + dataDir + "\nchannels:\n  telegram:\n    enabled: true\n    accounts:\n      - name: owner\n        bot_token_ref: env://TELEGRAM_BOT_TOKEN\n        allowed_user_ids: [\"1065778107\"]\nbroadcast:\n  destinations:\n    me: telegram:owner\n  owner_destination: me\n"
 	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}

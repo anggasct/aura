@@ -55,14 +55,27 @@ func TestLoad_BroadcastDefaults(t *testing.T) {
 
 func TestLoad_BroadcastValidRoutes(t *testing.T) {
 	path := writeBroadcastConfig(t, `version: 1
+channels:
+  discord:
+    enabled: true
+    accounts:
+      - name: owner
+        bot_token_ref: env://DISCORD_BOT_TOKEN
+        allowed_user_ids: ["123456789012345678"]
+  telegram:
+    enabled: true
+    accounts:
+      - name: owner
+        bot_token_ref: env://TELEGRAM_BOT_TOKEN
+        allowed_user_ids: ["1065778107"]
 broadcast:
   timezone: America/New_York
   destinations:
-    default: discord:owner
-    plain: discord
-    digits: discord2:owner
+    default: discord:123456789012345678
+    me: telegram:owner
+    group: telegram:-1001234567890
   fallback:
-    default: discord:owner
+    default: telegram:owner
     empty: ""
 `)
 	res, err := Load(path)
@@ -73,7 +86,7 @@ broadcast:
 	if broadcast.Timezone != "America/New_York" {
 		t.Errorf("timezone = %q", broadcast.Timezone)
 	}
-	if broadcast.Destinations["default"] != "discord:owner" || broadcast.Destinations["plain"] != "discord" {
+	if broadcast.Destinations["default"] != "discord:123456789012345678" || broadcast.Destinations["me"] != "telegram:owner" {
 		t.Errorf("destinations = %+v", broadcast.Destinations)
 	}
 }
@@ -113,8 +126,16 @@ func TestLoad_BroadcastRejectsInvalid(t *testing.T) {
 }
 
 func TestLoad_BroadcastOwnerDestination(t *testing.T) {
+	const enabledTelegram = `channels:
+  telegram:
+    enabled: true
+    accounts:
+      - name: owner
+        bot_token_ref: env://TELEGRAM_BOT_TOKEN
+        allowed_user_ids: ["1065778107"]
+`
 	t.Run("a key of the destinations is accepted", func(t *testing.T) {
-		path := writeBroadcastConfig(t, "version: 1\nbroadcast:\n  owner_destination: me\n  destinations:\n    me: telegram:owner\n")
+		path := writeBroadcastConfig(t, "version: 1\n"+enabledTelegram+"broadcast:\n  owner_destination: me\n  destinations:\n    me: telegram:owner\n")
 		res, err := Load(path)
 		if err != nil {
 			t.Fatalf("Load: %v", err)
@@ -133,7 +154,7 @@ func TestLoad_BroadcastOwnerDestination(t *testing.T) {
 		}
 	})
 	t.Run("a key that names no destination is refused with its path and without its value", func(t *testing.T) {
-		path := writeBroadcastConfig(t, "version: 1\nbroadcast:\n  owner_destination: stranger\n  destinations:\n    me: telegram:owner\n")
+		path := writeBroadcastConfig(t, "version: 1\n"+enabledTelegram+"broadcast:\n  owner_destination: stranger\n  destinations:\n    me: telegram:owner\n")
 		_, err := Load(path)
 		if err == nil {
 			t.Fatal("an owner destination outside the destinations was accepted")
@@ -164,7 +185,7 @@ func TestLoad_BroadcastRejectsBadShapes(t *testing.T) {
 }
 
 func TestLoad_BroadcastRouteParity(t *testing.T) {
-	corpus := []struct {
+	syntactic := []struct {
 		route string
 		want  bool
 	}{
@@ -175,18 +196,145 @@ func TestLoad_BroadcastRouteParity(t *testing.T) {
 		{"discord:has space", false},
 		{"discord:" + strings.Repeat("a", 200), false},
 	}
-	for _, tc := range corpus {
+	for _, tc := range syntactic {
 		_, _, err := broadcastpkg.ParseRoute(tc.route)
 		if got := err == nil; got != tc.want {
 			t.Errorf("ParseRoute(%q) = %v, want accept=%v", tc.route, got, tc.want)
 		}
 		if got := broadcastpkg.ValidRoute(tc.route); got != tc.want {
-			t.Errorf("validBroadcastRoute(%q) = %v, want %v", tc.route, got, tc.want)
+			t.Errorf("ValidRoute(%q) = %v, want %v", tc.route, got, tc.want)
 		}
-		path := writeBroadcastConfig(t, "version: 1\nbroadcast:\n  destinations: {default: \""+tc.route+"\"}\n")
-		_, err = Load(path)
+	}
+
+	const enabledChannels = `channels:
+  discord:
+    enabled: true
+    accounts:
+      - name: owner
+        bot_token_ref: env://DISCORD_BOT_TOKEN
+        allowed_user_ids: ["123456789012345678"]
+  telegram:
+    enabled: true
+    accounts:
+      - name: owner
+        bot_token_ref: env://TELEGRAM_BOT_TOKEN
+        allowed_user_ids: ["1065778107"]
+`
+	crossSection := []struct {
+		route string
+		want  bool
+	}{
+		{"discord:123456789012345678", true},
+		{"telegram:owner", true},
+		{"telegram:1065778107", true},
+		{"telegram:-1001234567890", true},
+		{"discord:owner", false},
+		{"discord", false},
+		{"discord2:owner", false},
+		{"slack:ops", false},
+		{"telegram", false},
+		{"telegram:unknown", false},
+	}
+	for _, tc := range crossSection {
+		path := writeBroadcastConfig(t, "version: 1\n"+enabledChannels+"broadcast:\n  destinations: {default: \""+tc.route+"\"}\n")
+		_, err := Load(path)
 		if got := err == nil; got != tc.want {
-			t.Errorf("Load(%q) accepted = %v, want %v", tc.route, got, tc.want)
+			t.Errorf("Load(%q) accepted = %v (err=%v), want %v", tc.route, got, err, tc.want)
 		}
+	}
+}
+
+func TestLoad_BroadcastRejectsUnroutableChannels(t *testing.T) {
+	cases := []struct {
+		name      string
+		yaml      string
+		wantField string
+	}{
+		{
+			name: "disabled telegram channel",
+			yaml: `version: 1
+broadcast:
+  destinations:
+    me: telegram:owner
+`,
+			wantField: "broadcast.destinations[me]",
+		},
+		{
+			name: "disabled discord channel",
+			yaml: `version: 1
+broadcast:
+  destinations:
+    ops: discord:123456789012345678
+`,
+			wantField: "broadcast.destinations[ops]",
+		},
+		{
+			name: "unsupported channel in fallback",
+			yaml: `version: 1
+channels:
+  telegram:
+    enabled: true
+    accounts:
+      - name: owner
+        bot_token_ref: env://TELEGRAM_BOT_TOKEN
+        allowed_user_ids: ["1065778107"]
+broadcast:
+  destinations:
+    me: telegram:owner
+  fallback:
+    me: slack:ops
+`,
+			wantField: "broadcast.fallback[me]",
+		},
+		{
+			name: "telegram alias with accept_private_chats disabled",
+			yaml: `version: 1
+channels:
+  telegram:
+    enabled: true
+    accounts:
+      - name: owner
+        bot_token_ref: env://TELEGRAM_BOT_TOKEN
+        accept_private_chats: false
+        allowed_user_ids: ["1065778107"]
+broadcast:
+  destinations:
+    me: telegram:owner
+`,
+			wantField: "broadcast.destinations[me]",
+		},
+		{
+			name: "multi-account telegram unallowlisted chat id",
+			yaml: `version: 1
+channels:
+  telegram:
+    enabled: true
+    accounts:
+      - name: first
+        bot_token_ref: env://TELEGRAM_BOT_TOKEN_1
+        allowed_user_ids: ["1001"]
+      - name: second
+        bot_token_ref: env://TELEGRAM_BOT_TOKEN_2
+        allowed_user_ids: ["2002"]
+broadcast:
+  destinations:
+    me: telegram:3003
+`,
+			wantField: "broadcast.destinations[me]",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(writeBroadcastConfig(t, tc.yaml))
+			if err == nil {
+				t.Fatalf("Load() succeeded, want error citing %s", tc.wantField)
+			}
+			if !strings.Contains(err.Error(), tc.wantField) {
+				t.Errorf("err = %q, want field %q", err.Error(), tc.wantField)
+			}
+			if strings.Contains(err.Error(), "TELEGRAM_BOT_TOKEN") {
+				t.Errorf("err leaked token reference: %q", err.Error())
+			}
+		})
 	}
 }
