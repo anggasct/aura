@@ -8,6 +8,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/search"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
 
 const (
@@ -17,12 +18,13 @@ const (
 )
 
 type Tools struct {
-	Workspace                 string           `json:"workspace"`
-	MaxInlineResultBytes      int64            `json:"max_inline_result_bytes"`
-	WorkspaceTaintScanEntries int              `json:"workspace_taint_scan_entries"`
-	Exec                      shellexec.Config `json:"exec"`
-	Fetch                     fetch.Config     `json:"fetch"`
-	WebSearch                 search.Config    `json:"web_search"`
+	Workspace                 string                      `json:"workspace"`
+	MaxInlineResultBytes      int64                       `json:"max_inline_result_bytes"`
+	WorkspaceTaintScanEntries int                         `json:"workspace_taint_scan_entries"`
+	Exec                      shellexec.Config            `json:"exec"`
+	Fetch                     fetch.Config                `json:"fetch"`
+	WebSearch                 search.Config               `json:"web_search"`
+	ReadCache                 *toolbroker.ReadCacheConfig `json:"read_cache,omitempty"`
 }
 
 func DefaultTools() *Tools {
@@ -58,5 +60,11 @@ func (t *Tools) Validate() error {
 	if err := configkit.Under("fetch", t.Fetch.Validate()); err != nil {
 		return err
 	}
-	return configkit.Under("web_search", t.WebSearch.Validate())
+	if err := configkit.Under("web_search", t.WebSearch.Validate()); err != nil {
+		return err
+	}
+	if t.ReadCache != nil {
+		return configkit.Under("read_cache", t.ReadCache.Validate())
+	}
+	return nil
 }

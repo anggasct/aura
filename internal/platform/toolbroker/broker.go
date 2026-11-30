@@ -106,6 +106,7 @@ const (
 
 	ExecutorDirect = "direct"
 	ExecutorEffect = "effect"
+	ExecutorCache  = "cache"
 )
 
 type Observation struct {
@@ -210,6 +211,8 @@ type Options struct {
 	Resilience               RetryRecorder
 	RandFloat64              func() float64
 	Sleep                    func(context.Context, time.Duration) error
+	ReadCache                *ReadCacheConfig
+	ObserveReadCache         func(ctx context.Context, outcome, domain string)
 }
 
 type ArgumentCheck func(arguments json.RawMessage) error
@@ -241,6 +244,7 @@ type Broker struct {
 	tainted                  TaintedLimits
 	observeTaintRelief       func(ctx context.Context, toolName, relief, outcome string)
 	observeTaintedTrustGrant func(ctx context.Context, outcome string)
+	readCache                *ReadCache
 	batchGrants              batchGrantStore
 	retry                    RetryConfig
 	resilience               RetryRecorder
@@ -283,6 +287,13 @@ func New(options *Options) (*Broker, error) {
 	maps.Copy(scopers, options.ApprovalScopers)
 	argumentChecks := make(map[string]ArgumentCheck, len(options.ArgumentChecks))
 	maps.Copy(argumentChecks, options.ArgumentChecks)
+	var readCache *ReadCache
+	if options.ReadCache != nil && options.ReadCache.Enabled {
+		readCache, err = NewReadCache(options.ReadCache, clock, options.ObserveReadCache)
+		if err != nil {
+			return nil, fmt.Errorf("toolbroker: invalid read cache config: %w", err)
+		}
+	}
 	return &Broker{
 		definitions:              definitions,
 		engine:                   engine,
@@ -312,7 +323,14 @@ func New(options *Options) (*Broker, error) {
 		resilience:               options.Resilience,
 		randFloat64:              options.RandFloat64,
 		sleep:                    options.Sleep,
+		readCache:                readCache,
 	}, nil
+}
+
+func (b *Broker) ClearReadCache() {
+	if b != nil && b.readCache != nil {
+		b.readCache.Clear()
+	}
 }
 
 func (b *Broker) ReliefLimits() (WebOnlyLimits, TaintedLimits) {
@@ -836,13 +854,22 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			return ToolResult{}, contextError(ctx, entryDeadline)
 		}
 	}
+	if b.readCache != nil {
+		if domains := cacheDomainsToInvalidate(definition); len(domains) > 0 {
+			b.readCache.InvalidateDomains(ctx, canonical.PrincipalID, canonical.AgentID, domains)
+			defer b.readCache.InvalidateDomains(ctx, canonical.PrincipalID, canonical.AgentID, domains)
+		}
+	}
+	allowReadCache := b.readCache != nil && decision.Outcome == approval.OutcomeAllow && b.readCache.isEligible(definition)
 	execCall := &journaledTool{
 		canonical:        &canonical,
+		definition:       definition,
 		constraints:      decision.Constraints,
 		adapter:          adapter,
 		effectful:        definition.Effectful,
 		stateChanging:    definition.StateChanging,
 		idempotentEffect: definition.IdempotentEffect,
+		allowReadCache:   allowReadCache,
 		provider:         providerFor(definition),
 		recovery:         b.recoveryFor(definition),
 	}
@@ -851,14 +878,15 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	} else if definition.Plugin != nil && definition.Plugin.ID != "" {
 		execCall.dependencyID = "plugin:" + definition.Plugin.ID
 	}
+	cacheHit := false
 	if scoped {
-		result, observedErrorCode, err = b.executeDurable(ctx, slot, execCall)
+		result, cacheHit, observedErrorCode, err = b.executeDurable(ctx, slot, execCall)
 	} else {
 		execCall.liveExecuted = true
 		if definition.Effectful {
 			result, err = b.executeEffect(ctx, execCall)
 		} else {
-			result, err = b.executeDirectWithRetry(ctx, execCall)
+			result, cacheHit, err = b.executeDirectWithCache(ctx, execCall)
 		}
 		if err != nil {
 			observedErrorCode = extractObservedErrorCode(err)
@@ -878,15 +906,66 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	}
 	observedDependencyID = execCall.dependencyID
 	b.emitRetryTelemetry(ctx, execCall)
-	if definition.Effectful {
+	switch {
+	case definition.Effectful:
 		executorClass = ExecutorEffect
-	} else {
+	case cacheHit:
+		executorClass = ExecutorCache
+	default:
 		executorClass = ExecutorDirect
 	}
 	if err != nil {
 		return ToolResult{}, err
 	}
 	return b.finalize(ctx, &canonical, definition, &pendingResult{result: result, limit: b.outputLimit(decision.Constraints)})
+}
+
+func (b *Broker) executeDirectWithCache(ctx context.Context, call *journaledTool) (result ToolResult, cacheHit bool, err error) {
+	if !call.allowReadCache || b.readCache == nil {
+		res, err := b.executeDirectWithRetry(ctx, call)
+		return res, false, err
+	}
+	canonical := call.canonical
+	definition := call.definition
+	constraints := call.constraints
+	domain := cacheDomainFor(definition)
+	ttl := b.readCache.ttlFor(definition)
+	key, ok := readCacheKey(canonical, definition)
+	if !ok || ttl <= 0 {
+		b.readCache.observe(ctx, "bypass", domain)
+		res, err := b.executeDirectWithRetry(ctx, call)
+		return res, false, err
+	}
+	if entry, hit := b.readCache.Lookup(ctx, key, domain); hit {
+		return ToolResult{
+			Class:            ResultOK,
+			Untrusted:        entry.untrusted,
+			WorkspaceTainted: entry.workspaceTainted,
+			Output:           entry.output,
+		}, true, nil
+	}
+	res, err := b.executeDirectWithRetry(ctx, call)
+	if err != nil {
+		return res, false, err
+	}
+	if (res.Class == "" || res.Class == ResultOK) && !res.Truncated {
+		redacted := redactOutput(res.Output, b.secretValues())
+		maxAllowed := min(b.readCache.maxEntryBytes, b.outputLimit(constraints))
+		if int64(len(redacted)) <= maxAllowed {
+			untrusted := res.Untrusted || res.WorkspaceTainted || definitionResultTaints(definition, res.Output)
+			b.readCache.Put(key, &cachedEntry{
+				output:           redacted,
+				untrusted:        untrusted,
+				workspaceTainted: res.WorkspaceTainted,
+				expiresAt:        b.clock.Now().Add(ttl),
+				domain:           domain,
+				sharedDomain:     isSharedCacheDomain(domain),
+				principalID:      canonical.PrincipalID,
+				agentID:          canonical.AgentID,
+			})
+		}
+	}
+	return res, false, nil
 }
 
 type pendingResult struct {

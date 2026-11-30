@@ -42,19 +42,20 @@ type runScriptArguments struct {
 
 func ToolDefinition() tools.Definition {
 	return tools.Definition{
-		Name:                 RunScriptToolName,
-		Version:              tools.Version,
-		Description:          "Execute a bundled script from an active, script-granted skill inside the Linux sandbox.",
-		Schema:               []byte(runScriptSchema),
-		RequiredCapabilities: []string{"exec-linux"},
-		RequiresApproval:     true,
-		NoStandingGrant:      true,
-		Effectful:            true,
-		ExternalSink:         true,
-		ExactDisplay:         true,
-		UntrustedOutput:      true,
-		Display:              []string{"skill_id", "script", "cwd", "args", "stdin"},
-		Validator:            validateRunScriptArguments,
+		Name:                    RunScriptToolName,
+		Version:                 tools.Version,
+		Description:             "Execute a bundled script from an active, script-granted skill inside the Linux sandbox.",
+		Schema:                  []byte(runScriptSchema),
+		RequiredCapabilities:    []string{"exec-linux"},
+		RequiresApproval:        true,
+		NoStandingGrant:         true,
+		Effectful:               true,
+		ExternalSink:            true,
+		ExactDisplay:            true,
+		UntrustedOutput:         true,
+		Display:                 []string{"skill_id", "script", "cwd", "args", "stdin"},
+		InvalidatesCacheDomains: []string{"workspace"},
+		Validator:               validateRunScriptArguments,
 	}
 }
 

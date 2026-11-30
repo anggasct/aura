@@ -685,6 +685,7 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 		},
 		ObserveTaintRelief:       wiring.observeTaintRelief,
 		ObserveTaintedTrustGrant: wiring.observeTaintedTrustGrant,
+		ReadCache:                in.result.Config.Tools.ReadCache,
 	})
 	if err != nil {
 		return nil, nil, nil, err

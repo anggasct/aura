@@ -2,6 +2,7 @@ package search
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -21,6 +22,7 @@ func ToolDefinition() tools.Definition {
 		ExactDisplay:         true,
 		Display:              []string{"query", "max_results"},
 		SinkRelief:           &tools.SinkRelief{Kind: tools.SinkReliefBoundedQuery, Argument: "query", MaxBytes: MaxQueryBytes},
+		ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "web", DefaultTTL: 45 * time.Second},
 		Validator:            validateSearchArguments,
 	}
 }
