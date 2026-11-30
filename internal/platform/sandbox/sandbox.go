@@ -55,6 +55,7 @@ type Limits struct {
 type Spec struct {
 	Profile        Profile
 	WorkingDir     string
+	Subdir         string
 	ReadOnlyPaths  []string
 	ReadWritePaths []string
 	AllowEnv       []string
@@ -66,6 +67,16 @@ type Spec struct {
 func (s *Spec) validate() error {
 	if strings.TrimSpace(s.WorkingDir) == "" {
 		return Errorf(ErrorCodeInvalidArgument, "working directory must not be empty")
+	}
+	if s.Subdir != "" {
+		if strings.HasPrefix(s.Subdir, "/") || strings.ContainsAny(s.Subdir, "\\\x00") {
+			return Errorf(ErrorCodeInvalidArgument, "subdir must be a relative path")
+		}
+		for _, part := range strings.Split(s.Subdir, "/") {
+			if part == ".." {
+				return Errorf(ErrorCodeInvalidArgument, "subdir must not traverse outside working directory")
+			}
+		}
 	}
 	if s.Limits.Timeout <= 0 {
 		return Errorf(ErrorCodeInvalidArgument, "timeout must be positive")

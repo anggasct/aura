@@ -17,6 +17,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
+	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
@@ -60,6 +61,7 @@ func Schemas() []sqlite.SchemaOwner {
 		workspace.Schema(),
 		mcp.Schema(),
 		limitation.Schema(),
+		shellexec.Schema(),
 	}
 }
 

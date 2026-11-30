@@ -249,6 +249,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		child.UnavailableOperations().Bindings(),
 		configBindings(nil, ""),
 		effectOps.Bindings(),
+		shellexec.UnavailableOperations().Bindings(),
 		handoffOps.Bindings(),
 		codeexec.UnavailableOperations(nil).Bindings(),
 		operations.Bindings(),

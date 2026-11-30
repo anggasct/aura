@@ -29,6 +29,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/profile/profiletest"
 	"github.com/anggasct/aura/internal/modules/schedule"
+	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -600,6 +601,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				childOperations.Bindings(),
 				configBindings(nil, ""),
 				effectOperations.Bindings(),
+				shellexec.NewOperations(db, clock.Now).Bindings(),
 				handoffOperations.Bindings(),
 				interpreterOperations.Bindings(),
 				operations.Bindings(),

@@ -117,6 +117,7 @@ const (
 	MessageCommandSummaryAura          = "command_summary_aura"
 	MessageCommandSummaryConfig        = "command_summary_config"
 	MessageCommandSummaryStorage       = "command_summary_storage"
+	MessageCommandSummaryExec          = "command_summary_exec"
 	MessageApprovalSummary             = "approval_summary"
 	MessageApprovalActionExec          = "approval_action_exec"
 	MessageApprovalActionCodeExecute   = "approval_action_code_execute"
@@ -277,6 +278,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryAura:          "Inspect Aura status, diagnostics, and version",
 		MessageCommandSummaryConfig:        "Validate configuration and inspect the config schema",
 		MessageCommandSummaryStorage:       "Inspect and reconcile local storage",
+		MessageCommandSummaryExec:          "Manage auto-approved exec command prefixes",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "run a command",
 		MessageApprovalActionCodeExecute:   "run code",
@@ -385,6 +387,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryAura:          "Periksa status, diagnostik, dan versi Aura",
 		MessageCommandSummaryConfig:        "Validasi konfigurasi dan periksa skema konfigurasi",
 		MessageCommandSummaryStorage:       "Periksa dan rekonsiliasi penyimpanan lokal",
+		MessageCommandSummaryExec:          "Kelola awalan perintah exec yang disetujui otomatis",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "menjalankan perintah",
 		MessageApprovalActionCodeExecute:   "menjalankan kode",

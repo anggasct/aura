@@ -145,7 +145,7 @@ func runWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec, comman
 	}
 	defer removeScratch(scratch)
 	payload, err := json.Marshal(childConfig{
-		Profile: spec.Profile, WorkingDir: spec.WorkingDir, ReadOnlyPaths: spec.ReadOnlyPaths, ReadWritePaths: spec.ReadWritePaths,
+		Profile: spec.Profile, WorkingDir: spec.WorkingDir, Subdir: spec.Subdir, ReadOnlyPaths: spec.ReadOnlyPaths, ReadWritePaths: spec.ReadWritePaths,
 		AllowEnv: spec.AllowEnv, Limits: spec.Limits, Command: resolved, Args: args,
 	})
 	if err != nil {

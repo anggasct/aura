@@ -31,6 +31,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
+	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -173,6 +174,7 @@ func operationCatalogs() []operation.Catalog {
 		child.Catalog(),
 		configCatalog(),
 		effectops.Catalog(),
+		shellexec.Catalog(),
 		principalops.GrantsCatalog(),
 		handoff.Catalog(),
 		codeexec.Catalog(),
@@ -705,6 +707,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		childOperations.Bindings(),
 		configBindings(cfg, a.result.Path),
 		effectOperations.Bindings(),
+		shellexec.NewOperations(a.db, nil).Bindings(),
 		handoffOperations.Bindings(),
 		interpreterOperations.Bindings(),
 		operations.Bindings(),

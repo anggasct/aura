@@ -38,6 +38,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
+	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -1943,6 +1944,9 @@ func (b *build) buildOperations() error {
 		usageOperations.Bindings(),
 		workspaceOperations.Bindings(),
 	)
+	if b.cfg.Tools == nil {
+		bindings = slices.Concat(bindings, shellexec.NewOperations(b.db, b.clock.Now).Bindings())
+	}
 	if !interpreterEnabled(b.result.CapabilityReport) {
 		bindings = slices.Concat(bindings, codeexec.UnavailableOperations(requireInterpreterCapability(b.result.CapabilityReport, interpreter.HostSupported())).Bindings())
 	}

@@ -61,6 +61,9 @@ CREATE TABLE effect_intent (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERE
 table email_cursor on email_cursor
 CREATE TABLE email_cursor (source TEXT PRIMARY KEY, uid_validity INTEGER NOT NULL CHECK (uid_validity >= 0), last_uid INTEGER NOT NULL CHECK (last_uid >= 0), updated_at TEXT NOT NULL)
 
+table exec_allow_rule on exec_allow_rule
+CREATE TABLE exec_allow_rule (id TEXT PRIMARY KEY, pattern TEXT NOT NULL, label TEXT NOT NULL, created_at TEXT NOT NULL, created_by TEXT NOT NULL, revoked_at TEXT, CHECK (length(trim(pattern)) > 0), CHECK (length(trim(label)) > 0), CHECK (length(trim(created_by)) > 0), CHECK (revoked_at IS NULL OR length(trim(revoked_at)) > 0))
+
 table ingress_dedupe on ingress_dedupe
 CREATE TABLE ingress_dedupe (source TEXT NOT NULL, external_id TEXT NOT NULL, accepted_at TEXT NOT NULL, expires_at TEXT NOT NULL, turn_id TEXT NOT NULL, PRIMARY KEY (source, external_id))
 
@@ -231,6 +234,12 @@ CREATE INDEX effect_intent_recovery_idx ON effect_intent(state, updated_at)
 
 index effect_intent_turn_idx on effect_intent
 CREATE INDEX effect_intent_turn_idx ON effect_intent(session_id, turn_id, prepared_at)
+
+index exec_allow_rule_active_pattern_idx on exec_allow_rule
+CREATE UNIQUE INDEX exec_allow_rule_active_pattern_idx ON exec_allow_rule(pattern) WHERE revoked_at IS NULL
+
+index exec_allow_rule_created_idx on exec_allow_rule
+CREATE INDEX exec_allow_rule_created_idx ON exec_allow_rule(created_at DESC)
 
 index kb_chunk_source_idx on kb_chunk
 CREATE INDEX kb_chunk_source_idx ON kb_chunk(source_id)

@@ -273,6 +273,8 @@ func (b *build) buildBuiltinTools(context.Context) error {
 		Workspace:    toolsCfg.Workspace,
 		Config:       toolsCfg.Exec,
 		TaintTracker: b.workspaceTracker,
+		DB:           b.db,
+		Now:          b.clock.Now,
 	})
 	if err != nil {
 		return err
