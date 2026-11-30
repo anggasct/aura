@@ -162,7 +162,7 @@ func newApprovalHTTPHarness(t *testing.T, adapters []approvalAdapter, routed *ro
 		t.Fatalf("newOwnerRoute: %v", err)
 	}
 	decider := approval.Decider(approvalChannels(adapters, approvals))
-	server, _, err := buildHTTPChat(cfg, db, decidingRuntime{decide: decider}, registry, nil, approvals, slog.New(slog.DiscardHandler))
+	server, _, err := buildHTTPChat(cfg, db, decidingRuntime{decide: decider}, registry, nil, approvals, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("buildHTTPChat: %v", err)
 	}

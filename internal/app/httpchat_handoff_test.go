@@ -76,7 +76,7 @@ func newHandoffHTTPHarness(t *testing.T, build func(log *askLog) []approvalAdapt
 	}
 	service := mustHandoffService(t, db, []handoff.Notifier{httpNotifier})
 	backend := &handoffTurnRuntime{opener: service}
-	server, _, err := buildHTTPChat(cfg, db, backend, registry, nil, approvals, slog.New(slog.DiscardHandler))
+	server, _, err := buildHTTPChat(cfg, db, backend, registry, nil, approvals, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("buildHTTPChat: %v", err)
 	}

@@ -6692,3 +6692,168 @@ func clarificationReconcileLoop(reconciler *durablesqlite.ClarificationReconcile
 		}
 	}
 }
+
+type activePresence struct {
+	turnID string
+	req    *runtimechannelhost.DeliveryRequest
+	port   runtimechannelhost.PresencePort
+}
+
+type commandCenterPresenceBridge struct {
+	mu        sync.RWMutex
+	bySession map[string]activePresence
+	byTurn    map[string]string
+}
+
+func newCommandCenterPresenceBridge() *commandCenterPresenceBridge {
+	return &commandCenterPresenceBridge{
+		bySession: make(map[string]activePresence),
+		byTurn:    make(map[string]string),
+	}
+}
+
+func (b *commandCenterPresenceBridge) WrapChannels(ports []runtimechannelhost.ChannelPort) []runtimechannelhost.ChannelPort {
+	if b == nil || len(ports) == 0 {
+		return ports
+	}
+	wrapped := make([]runtimechannelhost.ChannelPort, len(ports))
+	for i, ch := range ports {
+		presence, ok := ch.(runtimechannelhost.PresencePort)
+		if !ok {
+			wrapped[i] = ch
+			continue
+		}
+		wrapped[i] = &bridgedPresenceChannel{
+			ChannelPort: ch,
+			presence:    presence,
+			bridge:      b,
+		}
+	}
+	return wrapped
+}
+
+func (b *commandCenterPresenceBridge) recordStart(req *runtimechannelhost.DeliveryRequest, port runtimechannelhost.PresencePort) {
+	if b == nil || req == nil || port == nil {
+		return
+	}
+	sessionID := strings.TrimSpace(req.ConversationID)
+	turnID := strings.TrimSpace(req.EffectID)
+	if sessionID == "" || turnID == "" {
+		return
+	}
+	cp := *req
+	b.mu.Lock()
+	if prev, exists := b.bySession[sessionID]; exists && prev.turnID != turnID {
+		delete(b.byTurn, prev.turnID)
+	}
+	b.bySession[sessionID] = activePresence{
+		turnID: turnID,
+		req:    &cp,
+		port:   port,
+	}
+	b.byTurn[turnID] = sessionID
+	b.mu.Unlock()
+}
+
+func (b *commandCenterPresenceBridge) recordEnd(turnID string) {
+	if b == nil {
+		return
+	}
+	turnID = strings.TrimSpace(turnID)
+	if turnID == "" {
+		return
+	}
+	b.mu.Lock()
+	if sessionID, ok := b.byTurn[turnID]; ok {
+		delete(b.byTurn, turnID)
+		if cur, exists := b.bySession[sessionID]; exists && cur.turnID == turnID {
+			delete(b.bySession, sessionID)
+		}
+	}
+	b.mu.Unlock()
+}
+
+func (b *commandCenterPresenceBridge) OnSnapshot(ctx context.Context, snap *cc.CommandCenterSnapshot) {
+	if b == nil || snap == nil || strings.TrimSpace(snap.SessionID) == "" {
+		return
+	}
+	b.mu.RLock()
+	active, ok := b.bySession[snap.SessionID]
+	b.mu.RUnlock()
+	if !ok || active.port == nil || active.req == nil {
+		return
+	}
+	checklist := checklistUpdateFromSnapshot(snap)
+	_ = active.port.PresenceUpdated(ctx, active.req, runtimechannelhost.PresenceUpdate{
+		Checklist: checklist,
+	})
+}
+
+func (b *commandCenterPresenceBridge) OnBoardMessage(context.Context, *cc.BoardMessage) {}
+
+func checklistUpdateFromSnapshot(snap *cc.CommandCenterSnapshot) *runtimechannelhost.ChecklistUpdate {
+	steps := make([]runtimechannelhost.ChecklistStep, 0, len(snap.Steps))
+	for i := range snap.Steps {
+		s := &snap.Steps[i]
+		steps = append(steps, runtimechannelhost.ChecklistStep{
+			Title:       s.Title,
+			Status:      string(s.Status),
+			OwnerWorker: s.OwnerWorker,
+		})
+	}
+	activeWorkers := 0
+	for i := range snap.Workers {
+		switch snap.Workers[i].State {
+		case "queued", "running":
+			activeWorkers++
+		}
+	}
+	verification := ""
+	if snap.Verification != nil {
+		verification = string(snap.Verification.Status)
+	}
+	pendingAction := ""
+	if snap.PendingAction != nil {
+		pendingAction = strings.TrimSpace(snap.PendingAction.Kind + ": " + snap.PendingAction.Summary)
+	}
+	return &runtimechannelhost.ChecklistUpdate{
+		Title:         snap.Title,
+		Focus:         snap.Focus,
+		State:         string(snap.State),
+		Steps:         steps,
+		ActiveWorkers: activeWorkers,
+		Verification:  verification,
+		PendingAction: pendingAction,
+	}
+}
+
+type bridgedPresenceChannel struct {
+	runtimechannelhost.ChannelPort
+	presence runtimechannelhost.PresencePort
+	bridge   *commandCenterPresenceBridge
+}
+
+func (c *bridgedPresenceChannel) Start(ctx context.Context, sink runtimeingress.IngressSink) error {
+	return c.ChannelPort.Start(ctx, sink)
+}
+
+func (c *bridgedPresenceChannel) ChannelName() string {
+	if id, ok := c.ChannelPort.(runtimechannelhost.ChannelIdentity); ok {
+		return id.ChannelName()
+	}
+	return ""
+}
+
+func (c *bridgedPresenceChannel) PresenceStarted(ctx context.Context, req *runtimechannelhost.DeliveryRequest) error {
+	c.bridge.recordStart(req, c.presence)
+	return c.presence.PresenceStarted(ctx, req)
+}
+
+func (c *bridgedPresenceChannel) PresenceUpdated(ctx context.Context, req *runtimechannelhost.DeliveryRequest, update runtimechannelhost.PresenceUpdate) error {
+	return c.presence.PresenceUpdated(ctx, req, update)
+}
+
+func (c *bridgedPresenceChannel) PresenceEnded(ctx context.Context, turnID string, end runtimechannelhost.PresenceEnd) error {
+	c.bridge.recordEnd(turnID)
+	return c.presence.PresenceEnded(ctx, turnID, end)
+}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -57,16 +58,18 @@ type ChatHandler interface {
 }
 
 type Options struct {
-	Keys                  KeyStore
-	Chat                  ChatHandler
-	Replies               RepliesHandler
-	DurableApprovals      DurableApprovalsHandler
-	ClarificationStore    durable.ClarificationStore
-	ClarificationResolver durable.ClarificationResolver
-	MaxBodyBytes          int64
-	RequestsPerMinute     int
-	MaxConcurrentPerKey   int
-	Logger                *slog.Logger
+	Keys                   KeyStore
+	Chat                   ChatHandler
+	Replies                RepliesHandler
+	DurableApprovals       DurableApprovalsHandler
+	ClarificationStore     durable.ClarificationStore
+	ClarificationResolver  durable.ClarificationResolver
+	CommandCenter          cc.ControlService
+	CommandCenterKeepalive time.Duration
+	MaxBodyBytes           int64
+	RequestsPerMinute      int
+	MaxConcurrentPerKey    int
+	Logger                 *slog.Logger
 }
 
 type route struct {
@@ -76,15 +79,18 @@ type route struct {
 }
 
 type Handler struct {
-	keys                  KeyStore
-	routes                map[string]route
-	durableApprovals      DurableApprovalsHandler
-	clarificationStore    durable.ClarificationStore
-	clarificationResolver durable.ClarificationResolver
-	maxBodyBytes          int64
-	limiter               *rateLimiter
-	slots                 *slotTable
-	logger                *slog.Logger
+	keys                   KeyStore
+	routes                 map[string]route
+	durableApprovals       DurableApprovalsHandler
+	clarificationStore     durable.ClarificationStore
+	clarificationResolver  durable.ClarificationResolver
+	commandCenter          cc.ControlService
+	commandCenterKeepalive time.Duration
+	sseSlots               *slotTable
+	maxBodyBytes           int64
+	limiter                *rateLimiter
+	slots                  *slotTable
+	logger                 *slog.Logger
 }
 
 func NewHandler(opts *Options) (*Handler, error) {
@@ -102,15 +108,22 @@ func NewHandler(opts *Options) (*Handler, error) {
 	case opts.Logger == nil:
 		return nil, fault.New(ErrorCodeInvalidArgument, "logger must not be nil")
 	}
+	ccKeepalive := opts.CommandCenterKeepalive
+	if ccKeepalive <= 0 {
+		ccKeepalive = defaultCommandCenterKeepalive
+	}
 	h := &Handler{
-		keys:                  opts.Keys,
-		routes:                map[string]route{routeModels: {method: http.MethodGet, serve: serveModels}},
-		clarificationStore:    opts.ClarificationStore,
-		clarificationResolver: opts.ClarificationResolver,
-		maxBodyBytes:          opts.MaxBodyBytes,
-		limiter:               newRateLimiter(opts.RequestsPerMinute),
-		slots:                 newSlotTable(opts.MaxConcurrentPerKey),
-		logger:                opts.Logger,
+		keys:                   opts.Keys,
+		routes:                 map[string]route{routeModels: {method: http.MethodGet, serve: serveModels}},
+		clarificationStore:     opts.ClarificationStore,
+		clarificationResolver:  opts.ClarificationResolver,
+		commandCenter:          opts.CommandCenter,
+		commandCenterKeepalive: ccKeepalive,
+		sseSlots:               newSlotTable(maxSSEStreamsPerKey),
+		maxBodyBytes:           opts.MaxBodyBytes,
+		limiter:                newRateLimiter(opts.RequestsPerMinute),
+		slots:                  newSlotTable(opts.MaxConcurrentPerKey),
+		logger:                 opts.Logger,
 	}
 	if opts.Chat != nil {
 		chat := opts.Chat
@@ -139,6 +152,11 @@ func (h *Handler) matchRoute(path string) (route, bool) {
 	}
 	if target, ok := h.matchClarificationRoute(path); ok {
 		return target, true
+	}
+	if h.commandCenter != nil {
+		if target, ok := h.matchCommandCenterRoute(path); ok {
+			return target, true
+		}
 	}
 	if h.durableApprovals == nil || !strings.HasPrefix(path, routeApprovalsPrefix) {
 		return route{}, false

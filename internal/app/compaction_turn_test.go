@@ -402,7 +402,7 @@ func TestLongSessionCompactsWithinModelBudget(t *testing.T) {
 		if err != nil {
 			t.Fatalf("runtimeengine.New: %v", err)
 		}
-		server, _, err := buildHTTPChat(cfg, db, engine, registry, nil, nil, slog.New(slog.DiscardHandler))
+		server, _, err := buildHTTPChat(cfg, db, engine, registry, nil, nil, nil, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatalf("buildHTTPChat: %v", err)
 		}

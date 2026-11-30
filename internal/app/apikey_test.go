@@ -353,7 +353,7 @@ func TestHTTPChatListenerServesModelsForActiveKeysOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildAgentRegistry: %v", err)
 	}
-	server, checks, err := buildHTTPChat(cfg, db, idleRuntime{}, registry, nil, nil, slog.New(slog.DiscardHandler))
+	server, checks, err := buildHTTPChat(cfg, db, idleRuntime{}, registry, nil, nil, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("buildHTTPChat: %v", err)
 	}

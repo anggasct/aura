@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -40,6 +41,7 @@ type presenceSession struct {
 	stopPending  *approval.Pending
 	stopCallback string
 	steps        []status.TrackedStep
+	checklist    *runtimechannelhost.ChecklistUpdate
 	shownText    string
 	lastEdit     time.Time
 	lastTick     time.Time
@@ -106,11 +108,26 @@ func (a *Adapter) statusTexts(agentID string) status.Texts {
 func (a *Adapter) renderSession(session *presenceSession, now time.Time) (display string, version uint64) {
 	a.presenceMu.Lock()
 	steps := status.StepsOf(session.steps)
+	checklist := cloneChecklistUpdate(session.checklist)
 	started := session.started
 	agentID := session.agentID
 	version = session.version
 	a.presenceMu.Unlock()
+	if checklist != nil {
+		return status.RenderChecklist(checklist, status.DiscordMaxChecklistRunes, a.vaultOrNil()), version
+	}
 	return status.Render(steps, now.Sub(started), a.statusTexts(agentID), a.vaultOrNil()), version
+}
+
+func cloneChecklistUpdate(in *runtimechannelhost.ChecklistUpdate) *runtimechannelhost.ChecklistUpdate {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if len(in.Steps) > 0 {
+		cp.Steps = slices.Clone(in.Steps)
+	}
+	return &cp
 }
 
 func (a *Adapter) triggerTyping(ctx context.Context, channelID string) error {
@@ -377,7 +394,11 @@ func (a *Adapter) PresenceUpdated(ctx context.Context, req *runtimechannelhost.D
 		a.presenceMu.Unlock()
 		return nil
 	}
-	session.steps = status.ApplyUpdate(session.steps, update)
+	if update.Checklist != nil {
+		session.checklist = cloneChecklistUpdate(update.Checklist)
+	} else {
+		session.steps = status.ApplyUpdate(session.steps, update)
+	}
 	session.version++
 	session.dirty = true
 	statusID := session.statusID

@@ -48,6 +48,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
+	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
@@ -789,8 +790,9 @@ type build struct {
 
 	executor *runtimeadk.ADKExecutor
 
-	operationPort *runtimeadk.OperationPort
-	engine        *runtimeengine.Engine
+	operationPort  *runtimeadk.OperationPort
+	engine         *runtimeengine.Engine
+	presenceBridge *commandCenterPresenceBridge
 
 	serve func(ctx context.Context) error
 
@@ -1761,6 +1763,10 @@ func (b *build) buildTurnRuntime() error {
 			recorder.Turn(ctx, req.AgentID)
 		}
 		channels = b.server.channels
+		if b.commandCenterMod != nil {
+			b.presenceBridge = newCommandCenterPresenceBridge()
+			channels = b.presenceBridge.WrapChannels(channels)
+		}
 	}
 	var broker turn.ToolBroker = terminal.DenyPolicy{}
 	b.operationPort = runtimeadk.NewOperationPort()
@@ -2324,6 +2330,9 @@ func (b *build) buildProbe() error {
 		}
 		deps.ClarificationStore = s.clarificationStore
 		deps.ClarificationResolver = s.clarificationResolver
+		if b.commandCenterMod != nil {
+			deps.CommandCenter = b.commandCenterMod.Control()
+		}
 	})
 	if err != nil {
 		return err
@@ -2465,7 +2474,11 @@ func (b *build) wireChildParts() error {
 
 type commandCenterReconcileStage struct {
 	mgr    *commandcenter.Manager
+	bridge *commandCenterPresenceBridge
 	logger *slog.Logger
+
+	mu          sync.Mutex
+	unsubBridge func()
 }
 
 func (s *commandCenterReconcileStage) Name() string { return "commandcenter_reconcile" }
@@ -2477,17 +2490,35 @@ func (s *commandCenterReconcileStage) Start(ctx context.Context) error {
 	if err := s.mgr.ReconcileOnStart(ctx); err != nil && ctx.Err() == nil && s.logger != nil {
 		s.logger.WarnContext(ctx, "command center startup reconciliation failed", "component", "commandcenter", "error", err)
 	}
+	if s.bridge != nil {
+		unsubBridge := s.mgr.Subscribe("", s.bridge)
+		s.mu.Lock()
+		s.unsubBridge = unsubBridge
+		s.mu.Unlock()
+	}
 	return nil
 }
 
-func (s *commandCenterReconcileStage) Stop(context.Context) error { return nil }
+func (s *commandCenterReconcileStage) Stop(context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	unsubBridge := s.unsubBridge
+	s.unsubBridge = nil
+	s.mu.Unlock()
+	if unsubBridge != nil {
+		unsubBridge()
+	}
+	return nil
+}
 
 func (b *build) wireCommandCenterParts() error {
 	if b.commandCenterMod == nil {
 		return nil
 	}
 	mgr := b.commandCenterMod.Manager()
-	if err := b.group.Add(&commandCenterReconcileStage{mgr: mgr, logger: b.logger}); err != nil {
+	if err := b.group.Add(&commandCenterReconcileStage{mgr: mgr, bridge: b.presenceBridge, logger: b.logger}); err != nil {
 		return err
 	}
 	if err := b.group.Add(server.Background("commandcenter_settlement_sync", mgr.RunSettlementSync)); err != nil {

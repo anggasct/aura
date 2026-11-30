@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 )
 
 const (
@@ -198,12 +200,62 @@ func (r *TTYRenderer) Observe(ev Event) {
 		r.appendProgress("tool completed: " + ev.Author)
 	case "approval.required":
 		r.appendProgress("approval required but denied")
+	case "commandcenter.snapshot":
+		var snap cc.CommandCenterSnapshot
+		if err := json.Unmarshal(ev.Payload, &snap); err != nil {
+			return
+		}
+		r.applyCommandCenterSnapshot(&snap)
 	case "turn.completed", "turn.failed", "turn.cancelled":
 		r.terminalHit = true
 	default:
 		return
 	}
 	r.dirty = true
+}
+
+func (r *TTYRenderer) applyCommandCenterSnapshot(snap *cc.CommandCenterSnapshot) {
+	if snap == nil {
+		return
+	}
+	lines := make([]string, 0, maxProgressLines)
+	if focus := strings.TrimSpace(snap.Focus); focus != "" {
+		lines = append(lines, limitText(sanitizeText("focus: "+focus)))
+	}
+	stepCap := maxProgressLines - len(lines)
+	steps := snap.Steps
+	if len(steps) > stepCap && stepCap > 0 {
+		steps = steps[len(steps)-stepCap:]
+	}
+	for i := range steps {
+		if len(lines) >= maxProgressLines {
+			break
+		}
+		step := &steps[i]
+		glyph := "○"
+		switch step.Status {
+		case cc.StepInProgress:
+			glyph = "⏳"
+		case cc.StepDone:
+			glyph = "✓"
+		case cc.StepFailed:
+			glyph = "✗"
+		case cc.StepSkipped:
+			glyph = "⊘"
+		case cc.StepPending:
+			glyph = "○"
+		}
+		entry := glyph + " " + strings.TrimSpace(step.Title)
+		if owner := strings.TrimSpace(step.OwnerWorker); owner != "" {
+			entry += " [" + owner + "]"
+		}
+		lines = append(lines, limitText(sanitizeText(entry)))
+	}
+	if len(lines) == 0 {
+		return
+	}
+	r.progress = lines
+	r.progressEmitted = 0
 }
 
 func (r *TTYRenderer) appendProgress(line string) {

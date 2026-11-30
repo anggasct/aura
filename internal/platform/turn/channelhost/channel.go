@@ -61,10 +61,27 @@ const (
 	StepFailed  StepOutcome = "failed"
 )
 
+type ChecklistStep struct {
+	Title       string
+	Status      string
+	OwnerWorker string
+}
+
+type ChecklistUpdate struct {
+	Title         string
+	Focus         string
+	State         string
+	Steps         []ChecklistStep
+	ActiveWorkers int
+	Verification  string
+	PendingAction string
+}
+
 type PresenceUpdate struct {
-	CallIDs  []string
-	Activity string
-	Outcome  StepOutcome
+	CallIDs   []string
+	Activity  string
+	Outcome   StepOutcome
+	Checklist *ChecklistUpdate
 }
 
 type PresenceEnd struct {
