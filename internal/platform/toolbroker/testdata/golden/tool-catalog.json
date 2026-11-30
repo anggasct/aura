@@ -981,6 +981,375 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_evals_activate@v1",
+      "name": "aura_evals_activate",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Activate a proposed capability evaluation case\n\nPromote a proposed capability evaluation case to active and clear any taint flag after owner confirmation.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/evals.activate/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "proposed case identifier or slug"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id"
+      ],
+      "has_validator": false,
+      "risk": "trust_grant",
+      "operation": "evals.activate",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_evals_list@v1",
+      "name": "aura_evals_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List capability evaluation cases\n\nList capability evaluation cases filtered by status, capability group, agent, or kind.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/evals.list/v1",
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "proposed",
+              "retired",
+              "all"
+            ],
+            "description": "filter by case status",
+            "default": "active"
+          },
+          "capability_group": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "filter by capability group"
+          },
+          "agent_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "filter by agent identifier"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "deterministic",
+              "rubric"
+            ],
+            "description": "filter by case kind"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "maximum number of cases to return",
+            "default": 50
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "status",
+        "capability_group",
+        "agent_id",
+        "kind",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "evals.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_evals_propose@v1",
+      "name": "aura_evals_propose",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Propose a new capability evaluation case\n\nCreate a proposed capability evaluation case awaiting owner activation; never modifies the active suite directly.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/evals.propose/v1",
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "unique case slug"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "description": "concise case title"
+          },
+          "capability_group": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "capability group identifier"
+          },
+          "agent_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "target agent identifier",
+            "default": "main"
+          },
+          "limitation_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional linked limitation entry identifier"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "deterministic",
+              "rubric"
+            ],
+            "description": "case kind (deterministic or rubric)"
+          },
+          "spec": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "slug",
+          "title",
+          "capability_group",
+          "kind",
+          "spec"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "slug",
+        "title",
+        "capability_group",
+        "agent_id",
+        "limitation_id",
+        "kind",
+        "spec"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "evals.propose",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_evals_retire@v1",
+      "name": "aura_evals_retire",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Soft-retire a capability evaluation case\n\nSoft-retire a capability evaluation case with a recorded reason so historical run evidence remains intact.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/evals.retire/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "case identifier or slug"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "reason for retiring the case"
+          }
+        },
+        "required": [
+          "id",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id",
+        "reason"
+      ],
+      "has_validator": false,
+      "risk": "trust_grant",
+      "operation": "evals.retire",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_evals_show@v1",
+      "name": "aura_evals_show",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show a capability evaluation case and recent results\n\nInspect a capability evaluation case by ID or slug, including its spec, content digest, and recent run results.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/evals.show/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "case identifier or slug"
+          },
+          "runs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20,
+            "description": "number of recent run results to include",
+            "default": 5
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "id",
+        "runs"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "evals.show",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_evals_update@v1",
+      "name": "aura_evals_update",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Update a capability evaluation case spec or title\n\nUpdate a capability evaluation case specification and bump its version after fresh owner confirmation.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/evals.update/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "case identifier or slug"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 160,
+            "description": "optional updated title"
+          },
+          "spec": {
+            "type": "object"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "audit reason for updating the case"
+          }
+        },
+        "required": [
+          "id",
+          "spec",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id",
+        "title",
+        "spec",
+        "reason"
+      ],
+      "has_validator": false,
+      "risk": "trust_grant",
+      "operation": "evals.update",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_handoff_list@v1",
       "name": "aura_handoff_list",
       "version": "v1",
@@ -5573,6 +5942,102 @@
       "tool_name": "aura_effects_list",
       "tool_version": "v1",
       "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_evals_activate",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_evals_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_evals_propose",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_evals_retire",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_evals_show",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_evals_update",
+      "tool_version": "v1",
+      "requires_approval": true,
       "required_capabilities": null,
       "allowed_trust": [
         "owner_input",

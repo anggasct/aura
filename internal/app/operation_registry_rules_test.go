@@ -15,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
+	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/handoff"
@@ -162,7 +163,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), profile.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), profile.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -576,10 +577,50 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	if err != nil {
 		t.Fatalf("seed limitation: %v", err)
 	}
+	capEvalStore, err := capabilityeval.NewSQLiteStore(db, clock.Now)
+	if err != nil {
+		t.Fatalf("capabilityeval.NewSQLiteStore: %v", err)
+	}
+	proposedSpec := `{"check":"operation_available","operation_id":"kb.list"}`
+	proposedEval, _, err := capEvalStore.Propose(t.Context(), &capabilityeval.ProposeInput{
+		Slug:            "seeded-proposed-eval",
+		Title:           "Seeded proposed eval",
+		CapabilityGroup: "kb",
+		AgentID:         "main",
+		Kind:            capabilityeval.KindDeterministic,
+		Origin:          capabilityeval.OriginOwner,
+		Surface:         "cli",
+		CanonicalSpec:   proposedSpec,
+		ContentDigest:   capabilityeval.ContentDigest(capabilityeval.KindDeterministic, "main", "kb", proposedSpec),
+	})
+	if err != nil {
+		t.Fatalf("seed proposed eval: %v", err)
+	}
+	activeEval, err := capEvalStore.CreateActiveFromLimitation(t.Context(), &capabilityeval.CreateActiveInput{
+		Slug:            "seeded-active-eval",
+		Title:           "Seeded active eval",
+		CapabilityGroup: "kb",
+		AgentID:         "main",
+		Kind:            capabilityeval.KindDeterministic,
+		CanonicalSpec:   proposedSpec,
+		ContentDigest:   capabilityeval.ContentDigest(capabilityeval.KindDeterministic, "main", "kb", proposedSpec),
+		Surface:         "cli",
+	})
+	if err != nil {
+		t.Fatalf("seed active eval: %v", err)
+	}
+	capEvalOperations, err := capabilityeval.NewOperations(&capabilityeval.OperationDeps{
+		Store: capEvalStore,
+		Now:   clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("capabilityeval.NewOperations: %v", err)
+	}
 	limitationOperations, err := limitation.NewOperations(&limitation.OperationDeps{
-		Store:  limitationStore,
-		Config: limitation.Default(),
-		Now:    clock.Now,
+		Store:    limitationStore,
+		Config:   limitation.Default(),
+		Promoter: &limitationEvalPromoter{store: capEvalStore},
+		Now:      clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("limitation.NewOperations: %v", err)
@@ -603,6 +644,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				childOperations.Bindings(),
 				configBindings(nil, ""),
 				effectOperations.Bindings(),
+				capEvalOperations.Bindings(),
 				shellexec.NewOperations(db, clock.Now).Bindings(),
 				handoffOperations.Bindings(),
 				interpreterOperations.Bindings(),
@@ -651,7 +693,18 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				_, err := db.ExecContext(ctx, `DELETE FROM profile_fact WHERE owner_id = ? AND category = 'tool' AND fact_key = 'shell'`, principal.OwnerID)
 				return err
 			}
+			resetProposedEval := func(ctx context.Context) error {
+				_, err := db.ExecContext(ctx, `UPDATE capability_eval_case SET status = 'proposed', activated_at = NULL WHERE id = ?`, proposedEval.ID)
+				return err
+			}
+			resetActiveEval := func(ctx context.Context) error {
+				_, err := db.ExecContext(ctx, `UPDATE capability_eval_case SET status = 'active', retired_reason = '', retired_at = NULL WHERE id = ?`, activeEval.ID)
+				return err
+			}
 			reseeds := map[string]func(context.Context) error{
+				"evals.activate": resetProposedEval,
+				"evals.retire":   resetActiveEval,
+				"evals.update":   resetActiveEval,
 				"kb.remove":      seedKnowledgeSource,
 				"kb.unembed":     seedEmbedded,
 				"memory.forget":  seedMemory,
@@ -763,6 +816,12 @@ var registrySampleInput = map[string]string{
 	"aura_cron_run_now":         `{"id":"job-1"}`,
 	"aura_cron_runs":            `{"id":"job-1"}`,
 	"aura_effects_list":         `{}`,
+	"aura_evals_activate":       `{"id":"seeded-proposed-eval"}`,
+	"aura_evals_list":           `{}`,
+	"aura_evals_propose":        `{"slug":"rules-propose-case","title":"Rules proposed case","capability_group":"kb","kind":"deterministic","spec":{"check":"operation_available","operation_id":"kb.list"}}`,
+	"aura_evals_retire":         `{"id":"seeded-active-eval","reason":"Superseded"}`,
+	"aura_evals_show":           `{"id":"seeded-active-eval"}`,
+	"aura_evals_update":         `{"id":"seeded-active-eval","spec":{"check":"operation_available","operation_id":"kb.show"},"reason":"Refine check"}`,
 	"aura_handoff_list":         `{}`,
 	"aura_interpreter_list":     `{}`,
 	"aura_kb_add":               `{"collection":"support","source":"https://docs.example.test/refunds"}`,
@@ -1003,8 +1062,12 @@ func TestEveryPrivilegedOperationAlwaysAsksTheOwner(t *testing.T) {
 
 			got := rig.Execute(t.Context(), request)
 
-			if got.Class != toolbroker.ResultToolTierDenied {
-				t.Fatalf("outcome = %+v, want %s", got, toolbroker.ResultToolTierDenied)
+			wantClass := toolbroker.ResultToolTierDenied
+			if definition.FreshApproval {
+				wantClass = toolbroker.ResultFreshApprovalRequired
+			}
+			if got.Class != wantClass {
+				t.Fatalf("outcome = %+v, want %s", got, wantClass)
 			}
 			rig.requireNothingHappened(t, before)
 		})

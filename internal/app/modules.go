@@ -40,6 +40,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/compaction"
+	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
@@ -496,11 +497,68 @@ func (b *build) registerModule(name string, mod any) error {
 	return nil
 }
 
+type limitationEvalPromoter struct {
+	store *capabilityeval.SQLiteStore
+	vault *secret.Vault
+}
+
+func (p *limitationEvalPromoter) ValidatePromoteSpec(_ context.Context, req *limitation.PromoteEvalRequest) (limitation.PromoteEvalPreview, error) {
+	canonical, err := capabilityeval.ValidateAndCanonicalizeSpec(req.Kind, req.Spec, p.vault)
+	if err != nil {
+		if fault.HasCode(err, capabilityeval.ErrorCodeSecretDetected) {
+			return limitation.PromoteEvalPreview{}, operation.NotPerformed(string(capabilityeval.ErrorCodeSecretDetected), err)
+		}
+		return limitation.PromoteEvalPreview{}, operation.NewError(operation.ErrorCodeInputInvalid, err.Error())
+	}
+	return limitation.PromoteEvalPreview{
+		ContentDigest: capabilityeval.ContentDigest(req.Kind, req.AgentID, req.CapabilityGroup, canonical),
+	}, nil
+}
+
+func (p *limitationEvalPromoter) CreateActiveFromLimitation(ctx context.Context, req *limitation.PromoteEvalRequest) (limitation.PromotedEvalCase, error) {
+	canonical, err := capabilityeval.ValidateAndCanonicalizeSpec(req.Kind, req.Spec, p.vault)
+	if err != nil {
+		if fault.HasCode(err, capabilityeval.ErrorCodeSecretDetected) {
+			return limitation.PromotedEvalCase{}, operation.NotPerformed(string(capabilityeval.ErrorCodeSecretDetected), err)
+		}
+		return limitation.PromotedEvalCase{}, operation.NewError(operation.ErrorCodeInputInvalid, err.Error())
+	}
+	digest := capabilityeval.ContentDigest(req.Kind, req.AgentID, req.CapabilityGroup, canonical)
+	created, err := p.store.CreateActiveFromLimitation(ctx, &capabilityeval.CreateActiveInput{
+		Slug:            req.Slug,
+		Title:           req.Title,
+		CapabilityGroup: req.CapabilityGroup,
+		AgentID:         req.AgentID,
+		LimitationID:    req.LimitationID,
+		Kind:            req.Kind,
+		CanonicalSpec:   canonical,
+		ContentDigest:   digest,
+		Surface:         req.Surface,
+	})
+	if err != nil {
+		return limitation.PromotedEvalCase{}, operation.ModuleFailure[capabilityeval.ErrorCode](err)
+	}
+	return limitation.PromotedEvalCase{
+		ID:            created.ID,
+		Slug:          created.Slug,
+		Status:        created.Status,
+		ContentDigest: created.ContentDigest,
+	}, nil
+}
+
+func (p *limitationEvalPromoter) IsCaseRetired(ctx context.Context, caseID string) (bool, error) {
+	return p.store.IsCaseRetired(ctx, caseID)
+}
+
 func (b *build) buildLimitation(_ context.Context) error {
 	if !operationGroupEnabled(b.cfg, limitation.GroupName) {
 		return nil
 	}
 	store, err := limitation.NewSQLiteStore(b.db, nil)
+	if err != nil {
+		return err
+	}
+	evalStore, err := capabilityeval.NewSQLiteStore(b.db, nil)
 	if err != nil {
 		return err
 	}
@@ -525,6 +583,15 @@ func (b *build) buildLimitation(_ context.Context) error {
 		Vault:     vault,
 		Logger:    b.logger,
 		Telemetry: recorder,
+		Promoter:  &limitationEvalPromoter{store: evalStore, vault: vault},
+	})
+	if err != nil {
+		return err
+	}
+	evalOps, err := capabilityeval.NewOperations(&capabilityeval.OperationDeps{
+		Store:  evalStore,
+		Vault:  vault,
+		Logger: b.logger,
 	})
 	if err != nil {
 		return err
@@ -532,7 +599,10 @@ func (b *build) buildLimitation(_ context.Context) error {
 	if err := b.registerModule("limitation", mod); err != nil {
 		return err
 	}
-	return b.registerModule("limitation-ops", ops)
+	if err := b.registerModule("limitation-ops", ops); err != nil {
+		return err
+	}
+	return b.registerModule("capability-eval-ops", evalOps)
 }
 
 func (b *build) buildMemory(ctx context.Context) error {

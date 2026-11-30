@@ -74,6 +74,7 @@ internal/modules/
   internal/modules/codeexec/interpreter
   internal/modules/compaction
   internal/modules/eval
+  internal/modules/eval/capability
   internal/modules/eval/persona (package personaeval)
   internal/modules/fetch
   internal/modules/filesystem

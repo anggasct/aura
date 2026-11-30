@@ -2,8 +2,12 @@ package limitation
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,12 +62,41 @@ var (
 	addStatuses      = []string{StatusWanted, StatusOpen}
 )
 
+type PromoteEvalRequest struct {
+	Slug            string
+	Title           string
+	CapabilityGroup string
+	AgentID         string
+	LimitationID    string
+	Kind            string
+	Spec            json.RawMessage
+	Surface         string
+}
+
+type PromoteEvalPreview struct {
+	ContentDigest string
+}
+
+type PromotedEvalCase struct {
+	ID            string
+	Slug          string
+	Status        string
+	ContentDigest string
+}
+
+type EvalPromoter interface {
+	ValidatePromoteSpec(ctx context.Context, req *PromoteEvalRequest) (PromoteEvalPreview, error)
+	CreateActiveFromLimitation(ctx context.Context, req *PromoteEvalRequest) (PromotedEvalCase, error)
+	IsCaseRetired(ctx context.Context, caseID string) (bool, error)
+}
+
 type OperationDeps struct {
 	Store     *SQLiteStore
 	Config    *Config
 	Vault     *secret.Vault
 	Logger    *slog.Logger
 	Telemetry *telemetry.LimitationRecorder
+	Promoter  EvalPromoter
 	Now       func() time.Time
 }
 
@@ -73,6 +106,7 @@ type Operations struct {
 	vault     *secret.Vault
 	logger    *slog.Logger
 	telemetry *telemetry.LimitationRecorder
+	promoter  EvalPromoter
 	now       func() time.Time
 }
 
@@ -269,6 +303,34 @@ func Catalog() operation.Catalog {
 					},
 				},
 			},
+			{
+				ID:           "limitations.promote-eval",
+				Summary:      "Promote a limitation into an active capability evaluation case",
+				Description:  "Atomically create an active capability evaluation case and link it to a limitation entry after owner confirmation.",
+				Exposure:     operation.ExposureOwner,
+				Risk:         operation.RiskTrustGrant,
+				Commit:       operation.CommitTransactional,
+				Preview:      true,
+				Confirmation: operation.ConfirmPreviewWithCode,
+				Params: []operation.Param{
+					{Name: "id", Kind: operation.KindString, Required: true, Position: 1, MinLength: 1, MaxLength: 64, Summary: "limitation entry identifier"},
+					{Name: "slug", Kind: operation.KindString, Required: true, MinLength: 1, MaxLength: 64, Summary: "unique evaluation case slug"},
+					{Name: "title", Kind: operation.KindString, MaxLength: 160, Summary: "optional evaluation case title (defaults to limitation summary)"},
+					{Name: "agent_id", Kind: operation.KindString, Default: json.RawMessage(`"main"`), MinLength: 1, MaxLength: 64, Summary: "target agent identifier"},
+					{Name: "kind", Kind: operation.KindEnum, Required: true, Enum: enumValues("deterministic", "rubric"), Summary: "evaluation case kind"},
+					{Name: "spec", Kind: operation.KindJSON, Required: true, Schema: json.RawMessage(`{"type":"object"}`), Summary: "evaluation case specification JSON"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "limitation_id"},
+						{Name: "eval_case_id"},
+						{Name: "slug"},
+						{Name: "status"},
+						{Name: "content_digest"},
+					},
+				},
+			},
 		},
 	}
 }
@@ -297,6 +359,7 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		vault:     deps.Vault,
 		logger:    logger,
 		telemetry: deps.Telemetry,
+		promoter:  deps.Promoter,
 		now:       now,
 	}, nil
 }
@@ -313,6 +376,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: "limitations.report", Handle: o.handleReport, RateLimit: o.checkReportRateLimit},
 		{ID: "limitations.add", Handle: o.handleAdd},
 		{ID: "limitations.triage", Handle: o.handleTriage},
+		{ID: "limitations.promote-eval", Handle: o.handlePromoteEval, Preview: o.previewPromoteEval},
 	}
 }
 
@@ -639,6 +703,145 @@ func (o *Operations) handleTriage(ctx context.Context, call *operation.Call) (op
 		o.telemetry.RecordTriage(ctx, triageRes.ToStatus)
 	}
 	return result, nil
+}
+
+type promoteEvalInput struct {
+	ID      string          `json:"id"`
+	Slug    string          `json:"slug"`
+	Title   string          `json:"title"`
+	AgentID string          `json:"agent_id"`
+	Kind    string          `json:"kind"`
+	Spec    json.RawMessage `json:"spec"`
+}
+
+func promotePreviewDigest(entry *Entry, req *PromoteEvalRequest, contentDigest string) string {
+	h := sha256.New()
+	for _, part := range []string{
+		entry.ID,
+		entry.Status,
+		entry.EvalCaseID,
+		strconv.FormatBool(entry.Tainted),
+		entry.TaintSource,
+		entry.Summary,
+		req.Slug,
+		req.Title,
+		req.AgentID,
+		req.Kind,
+		contentDigest,
+	} {
+		_, _ = h.Write([]byte(part))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (o *Operations) preparePromote(ctx context.Context, call *operation.Call) (*Entry, *PromoteEvalRequest, string, error) {
+	if o == nil || o.store == nil || o.promoter == nil {
+		return nil, nil, "", operation.NewError(operation.ErrorCodeSourceUnavailable, "capability evaluation promotion is not available")
+	}
+	var in promoteEvalInput
+	if err := call.Decode(&in); err != nil {
+		return nil, nil, "", err
+	}
+	if !groupPattern.MatchString(in.Slug) {
+		return nil, nil, "", operation.NewError(operation.ErrorCodeInputInvalid, "slug must match ^[a-z][a-z0-9_-]{0,63}$")
+	}
+	agentID := in.AgentID
+	if agentID == "" {
+		agentID = "main"
+	}
+	if !groupPattern.MatchString(agentID) {
+		return nil, nil, "", operation.NewError(operation.ErrorCodeInputInvalid, "agent_id must match ^[a-z][a-z0-9_-]{0,63}$")
+	}
+	detail, err := o.store.Show(ctx, in.ID, 0)
+	if err != nil {
+		return nil, nil, "", operation.ModuleFailure[ErrorCode](err)
+	}
+	entry := &detail.Entry
+	if entry.EvalCaseID != "" {
+		retired, err := o.promoter.IsCaseRetired(ctx, entry.EvalCaseID)
+		if err != nil {
+			return nil, nil, "", operation.ModuleFailure[ErrorCode](err)
+		}
+		if !retired {
+			return nil, nil, "", operation.NotPerformed(string(ErrorCodeAlreadyLinked), errorf(ErrorCodeAlreadyLinked, "limitation %q is already linked to active eval case %q", entry.ID, entry.EvalCaseID))
+		}
+	}
+	title := in.Title
+	if strings.TrimSpace(title) == "" {
+		title = truncateUTF8(entry.Summary, 160)
+	}
+	validatedTitle, err := ValidateExplicitText("title", title, 160, true, false, o.vault)
+	if err != nil {
+		return nil, nil, "", wrapExplicitValidationErr(err)
+	}
+	surface := string(call.Caller.Surface)
+	if surface != string(operation.SurfaceCLI) && surface != string(operation.SurfaceChat) {
+		surface = string(operation.SurfaceCLI)
+	}
+	req := &PromoteEvalRequest{
+		Slug:            in.Slug,
+		Title:           validatedTitle,
+		CapabilityGroup: entry.CapabilityGroup,
+		AgentID:         agentID,
+		LimitationID:    entry.ID,
+		Kind:            in.Kind,
+		Spec:            in.Spec,
+		Surface:         surface,
+	}
+	preview, err := o.promoter.ValidatePromoteSpec(ctx, req)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return entry, req, preview.ContentDigest, nil
+}
+
+func (o *Operations) previewPromoteEval(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	entry, req, contentDigest, err := o.preparePromote(ctx, call)
+	if err != nil {
+		return operation.Preview{}, err
+	}
+	taintLine := fmt.Sprintf("tainted=false kind=%s agent=%s", req.Kind, req.AgentID)
+	if entry.Tainted {
+		taintLine = fmt.Sprintf("tainted=true taint_source=%q kind=%s agent=%s", entry.TaintSource, req.Kind, req.AgentID)
+	}
+	lines := []string{
+		fmt.Sprintf("promote limitation %s -> eval case %s", entry.ID, req.Slug),
+		fmt.Sprintf("summary=%q", entry.Summary),
+		taintLine,
+		"content_digest=" + contentDigest,
+	}
+	return operation.Preview{
+		Lines:  lines,
+		Digest: promotePreviewDigest(entry, req, contentDigest),
+	}, nil
+}
+
+func (o *Operations) handlePromoteEval(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		entry, req, contentDigest, err := o.preparePromote(txCtx, call)
+		if err != nil {
+			return operation.Result{}, err
+		}
+		curDigest := promotePreviewDigest(entry, req, contentDigest)
+		if call.PreviewDigest != "" && call.PreviewDigest != curDigest {
+			return operation.Result{}, operation.NotPerformed(operation.ErrorCodePreviewStale, errorf(ErrorCodeInvalidArgument, "limitation changed since preview"))
+		}
+		promoted, err := o.promoter.CreateActiveFromLimitation(txCtx, req)
+		if err != nil {
+			return operation.Result{}, err
+		}
+		if err := o.store.LinkEvalCase(txCtx, entry.ID, promoted.ID, req.Surface); err != nil {
+			return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
+		}
+		return operation.JSONResult(map[string]any{
+			"limitation_id":  entry.ID,
+			"eval_case_id":   promoted.ID,
+			"slug":           promoted.Slug,
+			"status":         promoted.Status,
+			"content_digest": promoted.ContentDigest,
+		})
+	})
 }
 
 func wrapExplicitValidationErr(err error) error {

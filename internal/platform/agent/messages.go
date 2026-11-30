@@ -93,6 +93,7 @@ const (
 	MessageCommandSummaryBroadcast     = "command_summary_broadcast"
 	MessageCommandSummaryChildren      = "command_summary_children"
 	MessageCommandSummaryEffects       = "command_summary_effects"
+	MessageCommandSummaryEvals         = "command_summary_evals"
 	MessageCommandSummaryHandoff       = "command_summary_handoff"
 	MessageCommandSummaryCron          = "command_summary_cron"
 	MessageCommandSummaryKB            = "command_summary_kb"
@@ -259,6 +260,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryBroadcast:     "Inspect and send proactive owner notifications",
 		MessageCommandSummaryChildren:      "Inspect and manage durable child agent runs",
 		MessageCommandSummaryEffects:       "Inspect and resolve durable external effects",
+		MessageCommandSummaryEvals:         "Manage and run Aura capability evaluation cases",
 		MessageCommandSummaryHandoff:       "Inspect, reply to, and release handed-off sessions",
 		MessageCommandSummaryCron:          "Manage scheduled recurring jobs",
 		MessageCommandSummaryKB:            "Manage knowledge collections",
@@ -371,6 +373,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryBroadcast:     "Periksa dan kirim notifikasi proaktif pemilik",
 		MessageCommandSummaryChildren:      "Periksa dan kelola run child agent",
 		MessageCommandSummaryEffects:       "Periksa dan selesaikan efek eksternal",
+		MessageCommandSummaryEvals:         "Kelola dan jalankan evaluasi kapabilitas Aura",
 		MessageCommandSummaryHandoff:       "Periksa, balas, dan lepaskan percakapan handoff",
 		MessageCommandSummaryCron:          "Kelola tugas terjadwal berulang",
 		MessageCommandSummaryKB:            "Kelola koleksi pengetahuan",

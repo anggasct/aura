@@ -12,7 +12,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 
 	wantTop := []string{
 		"agents", "apikey", "bindings", "broadcast", "chat", "children", "config", "cron", "doctor",
-		"effects", "exec", "grants", "handoff", "interpreter", "kb", "limitations", "mcp", "memory",
+		"effects", "evals", "exec", "grants", "handoff", "interpreter", "kb", "limitations", "mcp", "memory",
 		"models", "owner", "pairing", "persona", "plugin", "principal", "profile",
 		"server", "sessions", "skills", "status", "storage", "sync", "usage", "version", "workflow", "workspace",
 	}
@@ -40,12 +40,13 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"config":      {"check", "schema"},
 		"cron":        {"add", "confirm", "delete", "list", "pause", "resume", "run-now", "runs"},
 		"effects":     {"approve", "list", "mark", "prune", "reconcile", "retry"},
+		"evals":       {"activate", "list", "propose", "retire", "show", "update"},
 		"exec":        {"allow-add", "allow-list", "allow-revoke"},
 		"grants":      {"list", "revoke"},
 		"handoff":     {"list", "release", "reply"},
 		"interpreter": {"install", "list", "remove"},
 		"kb":          {"add", "check", "embed", "folder", "list", "refresh", "remove", "show", "trust", "unembed", "untrust"},
-		"limitations": {"add", "list", "show", "summary", "triage"},
+		"limitations": {"add", "list", "promote-eval", "show", "summary", "triage"},
 		"mcp":         {"list", "trust"},
 		"memory":      {"forget", "inspect", "purge", "search"},
 		"models":      {"circuit-reset", "circuits", "routes"},
