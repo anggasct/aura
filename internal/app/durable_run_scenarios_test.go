@@ -478,7 +478,9 @@ func registerGitHubOnTheStub(t *testing.T, life *runLife, runner *workflow.ToolS
 	if err != nil {
 		t.Fatalf("connector.NewManager: %v", err)
 	}
-	_ = manager.Start(t.Context())
+	if err := manager.Start(t.Context()); err != nil {
+		t.Fatalf("manager.Start: %v", err)
+	}
 	t.Cleanup(func() { _ = manager.Close(context.WithoutCancel(t.Context())) })
 	return runner
 }
