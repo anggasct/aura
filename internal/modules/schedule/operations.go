@@ -392,7 +392,11 @@ func previewOf(spec *JobSpec, route string) operation.Preview {
 	if route != "" {
 		lines = append(lines, "Delivers to: "+route)
 	}
-	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	digestInput := strings.Join(lines, "\n")
+	if spec.hasTrigger() {
+		digestInput += fmt.Sprintf("\ntrigger_sha256=%s\ntrigger_alert_on_failure=%t", spec.TriggerScriptSHA256, spec.alertOnFailure())
+	}
+	sum := sha256.Sum256([]byte(digestInput))
 	return operation.Preview{Lines: lines, Digest: hex.EncodeToString(sum[:])}
 }
 
@@ -405,8 +409,12 @@ func (o *Operations) add(ctx context.Context, call *operation.Call) (operation.R
 		return operation.Result{}, err
 	}
 	if call.PreviewDigest != "" && previewOf(spec, o.routeOf(spec.OriginDestination)).Digest != call.PreviewDigest {
+		detail := "the owner destination changed after the preview"
+		if spec.hasTrigger() {
+			detail = "the owner destination or pinned trigger script changed after the preview"
+		}
 		return operation.Result{}, operation.NotPerformed(operation.ErrorCodePreviewStale,
-			operation.NewError(operation.ErrorCodePreviewStale, "the owner destination changed after the preview"))
+			operation.NewError(operation.ErrorCodePreviewStale, detail))
 	}
 	if err := o.checkRun(ctx, spec); err != nil {
 		return operation.Result{}, err

@@ -146,7 +146,23 @@ func (r *SandboxRunner) Evaluate(ctx context.Context, spec *Spec, input *Input) 
 	}
 	roDir := filepath.Join(runDir, "ro")
 	scratchDir := filepath.Join(runDir, "scratch")
-	defer func() { _ = os.RemoveAll(runDir) }()
+	chmodRO := func(mode os.FileMode) error {
+		root, openErr := os.OpenRoot(runDir)
+		if openErr != nil {
+			return openErr
+		}
+		defer func() { _ = root.Close() }()
+		f, openErr := root.Open("ro")
+		if openErr != nil {
+			return openErr
+		}
+		defer func() { _ = f.Close() }()
+		return f.Chmod(mode)
+	}
+	defer func() {
+		_ = chmodRO(0o700)
+		_ = os.RemoveAll(runDir)
+	}()
 	if err := os.Mkdir(roDir, 0o700); err != nil {
 		return fail("staging_failed")
 	}
@@ -155,6 +171,9 @@ func (r *SandboxRunner) Evaluate(ctx context.Context, spec *Spec, input *Input) 
 	}
 	stagedPath := filepath.Join(roDir, stagedScriptSubName+path.Ext(spec.Script))
 	if err := os.WriteFile(stagedPath, content, 0o400); err != nil {
+		return fail("staging_failed")
+	}
+	if err := chmodRO(0o500); err != nil {
 		return fail("staging_failed")
 	}
 
@@ -330,7 +349,7 @@ func clampTimeout(d time.Duration) time.Duration {
 
 func sanitizePath(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") {
 		return defaultRunnerPath
 	}
 	return trimmed

@@ -1386,6 +1386,7 @@ func (b *build) buildSkills(ctx context.Context) error {
 	if err := b.registerModule("skills", mod); err != nil {
 		return err
 	}
+	b.skillsEngine = mod.Engine()
 	b.modules.skillRenderer = mod.Renderer()
 	b.modules.skills = mod.ChatCommands()
 	if b.onServer() && b.server.commandSkills != nil {
@@ -4630,14 +4631,44 @@ func scheduledTurn(req *schedule.TurnRequest) *turn.TurnRequest {
 }
 
 type skillsScriptSource struct {
+	mu     sync.Mutex
 	engine *skills.Engine
+	cfg    *appconfig.Config
+	db     *sql.DB
+	logger *slog.Logger
+}
+
+func (s *skillsScriptSource) getEngine(ctx context.Context) (*skills.Engine, error) {
+	if s == nil {
+		return nil, fault.New(trigger.ErrorCodeSkillUnavailable, "skills engine is not configured")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.engine != nil {
+		return s.engine, nil
+	}
+	if s.cfg == nil || s.cfg.Skills == nil || !s.cfg.Skills.Enabled || s.db == nil {
+		return nil, fault.New(trigger.ErrorCodeSkillUnavailable, "skills engine is not configured")
+	}
+	mod, err := skills.New(ctx, &skills.ModuleDeps{
+		Config:      s.cfg.Skills,
+		DB:          s.db,
+		Activations: &skillActivationLog{events: turnstore.NewEventKindReader(s.db)},
+		Logger:      s.logger,
+	})
+	if err != nil {
+		return nil, fault.Wrap(trigger.ErrorCodeSkillUnavailable, "load skills engine", err)
+	}
+	s.engine = mod.Engine()
+	return s.engine, nil
 }
 
 func (s *skillsScriptSource) ResolveAndVerify(ctx context.Context, skillID, relPath, expectedSHA256 string) (content []byte, actualSHA256 string, err error) {
-	if s == nil || s.engine == nil {
-		return nil, "", fault.New(trigger.ErrorCodeSkillUnavailable, "skills engine is not configured")
+	engine, err := s.getEngine(ctx)
+	if err != nil {
+		return nil, "", err
 	}
-	content, actualSHA256, err = s.engine.ResolveAndVerifyScript(ctx, skillID, relPath, expectedSHA256)
+	content, actualSHA256, err = engine.ResolveAndVerifyScript(ctx, skillID, relPath, expectedSHA256)
 	if err != nil {
 		if fault.HasCode(err, skills.ErrorCodeSkillDigestChanged) {
 			return nil, "", fault.Wrap(trigger.ErrorCodeDigestMismatch, "trigger script digest mismatch", err)
