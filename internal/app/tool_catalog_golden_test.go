@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
+	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
@@ -251,6 +252,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		child.UnavailableOperations().Bindings(),
 		configBindings(nil, ""),
 		effectOps.Bindings(),
+		capabilityeval.UnavailableOperations().Bindings(),
 		shellexec.UnavailableOperations().Bindings(),
 		handoffOps.Bindings(),
 		codeexec.UnavailableOperations(nil).Bindings(),
@@ -304,8 +306,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 108 {
-		t.Fatalf("registered definitions = %d, want 108", len(definitions))
+	if len(definitions) != 114 {
+		t.Fatalf("registered definitions = %d, want 114", len(definitions))
 	}
 
 	catalog := toolCatalog{}

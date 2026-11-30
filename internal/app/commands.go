@@ -21,6 +21,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
+	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/handoff"
@@ -175,6 +176,7 @@ func operationCatalogs() []operation.Catalog {
 		child.Catalog(),
 		configCatalog(),
 		effectops.Catalog(),
+		capabilityeval.Catalog(),
 		shellexec.Catalog(),
 		principalops.GrantsCatalog(),
 		handoff.Catalog(),
@@ -205,7 +207,7 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 	switch group {
 	case child.GroupName:
 		return cfg.Children != nil && cfg.Children.Enabled
-	case limitation.GroupName:
+	case limitation.GroupName, capabilityeval.GroupName:
 		return cfg.Limitations == nil || cfg.Limitations.Enabled
 	case memory.GroupName:
 		return cfg.Memory.Enabled
@@ -439,10 +441,24 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	capabilityEvalStore, err := capabilityeval.NewSQLiteStore(a.db, nil)
+	if err != nil {
+		return nil, err
+	}
+	secretVault := resolvedAllSecrets(cfg)
 	limitationOperations, err := limitation.NewOperations(&limitation.OperationDeps{
-		Store:  limitationStore,
-		Config: cfg.Limitations,
-		Vault:  resolvedAllSecrets(cfg),
+		Store:    limitationStore,
+		Config:   cfg.Limitations,
+		Vault:    secretVault,
+		Logger:   a.logger,
+		Promoter: &limitationEvalPromoter{store: capabilityEvalStore, vault: secretVault},
+	})
+	if err != nil {
+		return nil, err
+	}
+	capabilityEvalOperations, err := capabilityeval.NewOperations(&capabilityeval.OperationDeps{
+		Store:  capabilityEvalStore,
+		Vault:  secretVault,
 		Logger: a.logger,
 	})
 	if err != nil {
@@ -717,6 +733,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		childOperations.Bindings(),
 		configBindings(cfg, a.result.Path),
 		effectOperations.Bindings(),
+		capabilityEvalOperations.Bindings(),
 		shellexec.NewOperations(a.db, nil).Bindings(),
 		handoffOperations.Bindings(),
 		interpreterOperations.Bindings(),

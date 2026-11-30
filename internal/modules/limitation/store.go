@@ -883,6 +883,47 @@ func (s *SQLiteStore) Triage(ctx context.Context, in *TriageInput) (*TriageResul
 	return out, err
 }
 
+func (s *SQLiteStore) LinkEvalCase(ctx context.Context, limitationID, evalCaseID, surface string) error {
+	if limitationID == "" || evalCaseID == "" {
+		return errorf(ErrorCodeInvalidArgument, "limitation id and eval case id are required")
+	}
+	return s.withTx(ctx, func(txCtx context.Context, conn sqlite.Querier) error {
+		var status, severity string
+		err := conn.QueryRowContext(txCtx, `
+			SELECT status, severity FROM limitation_entry WHERE id = ?`, limitationID).Scan(&status, &severity)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errorf(ErrorCodeNotFound, "limitation %q not found", limitationID)
+		}
+		if err != nil {
+			return storageErr(err, "load limitation for eval link")
+		}
+		nowStr := s.formatTime(s.now().UTC())
+		if _, err := conn.ExecContext(txCtx, `
+			UPDATE limitation_entry
+			SET eval_case_id = ?, tainted = 0, taint_source = '', updated_at = ?
+			WHERE id = ?`, evalCaseID, nowStr, limitationID); err != nil {
+			return storageErr(err, "link eval case to limitation")
+		}
+		evID, err := newID("ltg_")
+		if err != nil {
+			return err
+		}
+		if surface != "cli" && surface != "chat" {
+			surface = "cli"
+		}
+		if _, err := conn.ExecContext(txCtx, `
+			INSERT INTO limitation_triage_event (
+				id, entry_id, surface, from_status, to_status,
+				from_severity, to_severity, eval_case_id, note, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			evID, limitationID, surface, status, status,
+			severity, severity, evalCaseID, "promoted to capability eval case", nowStr); err != nil {
+			return storageErr(err, "insert promote-eval triage event")
+		}
+		return nil
+	})
+}
+
 func (s *SQLiteStore) PruneOccurrences(ctx context.Context, cutoff time.Time) (int64, error) {
 	var deleted int64
 	err := s.withTx(ctx, func(txCtx context.Context, conn sqlite.Querier) error {
