@@ -182,12 +182,13 @@ func (m *Module) scriptAdapter(ctx context.Context, req *toolbroker.ToolRequest,
 	if req.PrincipalClass != principal.ClassOwner {
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeSkillUnavailable), toolbroker.Errorf(toolbroker.ResultPolicyDenied, "skill_run_script is restricted to the owner"))
 	}
-	var args runScriptArguments
-	if err := json.Unmarshal(req.Arguments, &args); err != nil {
-		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, "invalid skill_run_script arguments"))
-	}
-	if err := validateScriptRelPath(args.Script); err != nil {
+	canonicalArgs, err := validateRunScriptArguments(req.Arguments)
+	if err != nil {
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%s", err.Error()))
+	}
+	var args runScriptArguments
+	if err := json.Unmarshal(canonicalArgs, &args); err != nil {
+		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, "invalid skill_run_script arguments"))
 	}
 	if strings.TrimSpace(req.SessionID) == "" {
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeSkillUnavailable), toolbroker.Errorf(toolbroker.ResultPolicyDenied, "skill_run_script requires an active session"))
@@ -232,7 +233,7 @@ func (m *Module) scriptAdapter(ctx context.Context, req *toolbroker.ToolRequest,
 }
 
 func latestSessionActivation(history []turn.SkillActivation, skillID string) (turn.SkillActivation, bool) {
-	for i := len(history) - 1; i >= 0; i-- {
+	for i := range history {
 		if history[i].SkillID == skillID {
 			return history[i], true
 		}
