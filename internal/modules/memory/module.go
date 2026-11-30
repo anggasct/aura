@@ -81,6 +81,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		TokenBudget:          deps.Config.RecallTokenBudget,
 		SummaryPromptVersion: deps.Config.SummaryPromptVersion,
 		SummaryTTL:           time.Duration(deps.Config.SummaryTTL),
+		EventTTL:             time.Duration(deps.Config.EventTTL),
 		RangeThreshold:       deps.Config.RangeThreshold,
 		RangeLiveWindow:      deps.Config.RangeLiveWindow,
 		TaintMarks:           taintMarks,

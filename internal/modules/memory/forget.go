@@ -161,7 +161,7 @@ func (s *Service) PreviewPurge(ctx context.Context, now time.Time, limit int) ([
 	if limit <= 0 || limit > maxPurgeLimit {
 		return nil, fault.New(ErrorCodeInvalidArgument, "purge limit is out of bounds")
 	}
-	expired, err := s.documents.ListExpiredSummaries(ctx, now.UTC(), limit)
+	expired, err := s.documents.ListExpiredDocuments(ctx, now.UTC(), limit)
 	if err != nil {
 		return nil, err
 	}

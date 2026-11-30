@@ -18,12 +18,14 @@ func rangeServiceWithStore(store *fakeDocumentStore) *Service {
 func seedRangeSession(t *testing.T, service *Service, session string, count int) {
 	t.Helper()
 	now := time.Now().UTC()
+	topics := []string{"primary cluster snapshot", "offsite vault replication", "ledger integrity audit", "cold storage rotation", "replica failover verification", "checksum manifest upload"}
 	for i := 1; i <= count; i++ {
-		content := "archive backup old note"
+		prefix := "archive backup"
 		if i > 4 {
-			content = "live backup recent note"
+			prefix = "live backup"
 		}
-		event := batchEvent(t, session, uint64(i), "user", "adk_event", content+" "+string(rune('a'+i)))
+		topic := topics[(i-1)%len(topics)]
+		event := batchEvent(t, session, uint64(i), "user", "adk_event", prefix+" "+topic+" "+string(rune('a'+i)))
 		event.CreatedAt = now
 		if _, _, err := service.ProjectEvent(t.Context(), "owner-1", event); err != nil {
 			t.Fatalf("seed %d: %v", i, err)

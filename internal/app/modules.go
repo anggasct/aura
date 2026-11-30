@@ -635,7 +635,7 @@ func (b *build) buildMemory(ctx context.Context) error {
 		DB:           b.db,
 		Sessions:     turnstore.NewSessionService(b.db),
 		TaintMarks:   turnstore.NewTaintReader(b.db),
-		LiveWindow:   &compactionLiveWindow{events: turnstore.NewEventKindReader(b.db)},
+		LiveWindow:   &compactionLiveWindow{events: turnstore.NewEventKindReader(b.db), enabled: cfg.Context != nil && cfg.Context.Enabled},
 		Scopes:       b.registry,
 		Secrets:      resolvedAllSecrets(cfg),
 		SecretSource: &strictSecretSource{cfg: cfg},
@@ -690,11 +690,12 @@ func memoryRecorderObserver(recorder *telemetry.MemoryRecorder) memory.Observer 
 const compactionLiveWindowScanLimit = 16
 
 type compactionLiveWindow struct {
-	events turnstore.EventKindReader
+	events  turnstore.EventKindReader
+	enabled bool
 }
 
 func (w *compactionLiveWindow) CompactedUpTo(ctx context.Context, sessionID string) (endSequence uint64, compacted bool, err error) {
-	if w == nil || w.events == nil || strings.TrimSpace(sessionID) == "" {
+	if w == nil || !w.enabled || w.events == nil || strings.TrimSpace(sessionID) == "" {
 		return 0, false, nil
 	}
 	rows, err := w.events.LatestByKind(ctx, sessionID, compaction.SummaryKind, compactionLiveWindowScanLimit)
@@ -4396,7 +4397,7 @@ func (p recallMarkerProvider) TurnContext(_ context.Context, req *turn.TurnReque
 	}
 	return []turn.ContextBlock{{
 		Order:     turn.ContextOrderRecall,
-		Placement: turn.ContextPlacementUserPart,
+		Placement: turn.ContextPlacementEphemeral,
 		Content:   turn.RenderUntrustedRecall(recall),
 		Caveat:    turn.RecallEvidenceCaveat,
 	}}, nil

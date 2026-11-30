@@ -196,9 +196,9 @@ func TestMemoryStore_WatermarkDeleteAndExpiry(t *testing.T) {
 	if _, err := s.UpsertDocument(ctx, summary); err != nil {
 		t.Fatalf("seed summary: %v", err)
 	}
-	pruned, err := s.DeleteExpiredSummaries(ctx, now, 10)
+	pruned, err := s.DeleteExpiredDocuments(ctx, now, 10)
 	if err != nil {
-		t.Fatalf("DeleteExpiredSummaries(): %v", err)
+		t.Fatalf("DeleteExpiredDocuments(): %v", err)
 	}
 	if pruned != 1 {
 		t.Errorf("pruned = %d, want 1", pruned)
@@ -210,8 +210,8 @@ func TestMemoryStore_WatermarkDeleteAndExpiry(t *testing.T) {
 	if _, err := s.UpsertDocument(ctx, event); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	if pruned, err := s.DeleteExpiredSummaries(ctx, now, 10); err != nil || pruned != 0 {
-		t.Errorf("event rows must follow session retention, not summary GC: %d, %v", pruned, err)
+	if pruned, err := s.DeleteExpiredDocuments(ctx, now, 10); err != nil || pruned != 0 {
+		t.Errorf("event rows without expires_at must not be pruned: %d, %v", pruned, err)
 	}
 	if err := s.DeleteSessionDocuments(ctx, "sess-1"); err != nil {
 		t.Fatalf("DeleteSessionDocuments(): %v", err)
@@ -222,7 +222,7 @@ func TestMemoryStore_WatermarkDeleteAndExpiry(t *testing.T) {
 	}
 }
 
-func TestMemoryStore_ListsExactlyTheExpiredSummariesThatThePurgeDeletes(t *testing.T) {
+func TestMemoryStore_ListsExactlyTheExpiredDocumentsThatThePurgeDeletes(t *testing.T) {
 	db, s := newTestSQLiteStore(t)
 	ctx := t.Context()
 	seedMemorySession(t, db, "sess-1", "owner-1")
@@ -238,20 +238,22 @@ func TestMemoryStore_ListsExactlyTheExpiredSummariesThatThePurgeDeletes(t *testi
 	seed("mem-newer", KindSummary, 1, &newer)
 	seed("mem-older", KindSummary, 2, &older)
 	seed("mem-future", KindSummary, 3, &future)
-	seed("mem-event", KindEventText, 4, nil)
+	seed("mem-event-no-exp", KindEventText, 4, nil)
+	seed("mem-event-expired", KindEventText, 5, &newer)
+	seed("mem-event-future", KindEventText, 6, &future)
 
-	listed, err := s.ListExpiredSummaries(ctx, now, 1)
+	listed, err := s.ListExpiredDocuments(ctx, now, 1)
 	if err != nil || len(listed) != 1 || listed[0].ID != "mem-older" {
 		t.Fatalf("listed = %+v, %v, want the oldest expiry first within the limit", listed, err)
 	}
-	all, err := s.ListExpiredSummaries(ctx, now, 10)
-	if err != nil || len(all) != 2 {
-		t.Fatalf("listed = %+v, %v, want both expired summaries and no event or live summary", all, err)
+	all, err := s.ListExpiredDocuments(ctx, now, 10)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("listed = %+v, %v, want 2 expired summaries and 1 expired event", all, err)
 	}
-	if _, err := s.ListExpiredSummaries(ctx, now, 0); err == nil {
+	if _, err := s.ListExpiredDocuments(ctx, now, 0); err == nil {
 		t.Error("a zero limit was accepted")
 	}
-	pruned, err := s.DeleteExpiredSummaries(ctx, now, 10)
+	pruned, err := s.DeleteExpiredDocuments(ctx, now, 10)
 	if err != nil || pruned != len(all) {
 		t.Fatalf("pruned = %d, %v, want the %d documents that were listed", pruned, err, len(all))
 	}

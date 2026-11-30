@@ -22,6 +22,9 @@ func TestMemoryConfigValidate(t *testing.T) {
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("Default().Validate() = %v", err)
 		}
+		if cfg.EventTTL != configkit.Duration(720*time.Hour) {
+			t.Fatalf("Default().EventTTL = %v, want 720h", cfg.EventTTL)
+		}
 	})
 
 	t.Run("accepted boundaries", func(t *testing.T) {
@@ -34,6 +37,8 @@ func TestMemoryConfigValidate(t *testing.T) {
 			{"min budget", func(c *Config) { c.RecallTokenBudget = 1 }},
 			{"max budget", func(c *Config) { c.RecallTokenBudget = 8000 }},
 			{"positive ttl", func(c *Config) { c.SummaryTTL = configkit.Duration(time.Second) }},
+			{"zero event ttl disables expiry", func(c *Config) { c.EventTTL = 0 }},
+			{"positive event ttl", func(c *Config) { c.EventTTL = configkit.Duration(24 * time.Hour) }},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -58,6 +63,7 @@ func TestMemoryConfigValidate(t *testing.T) {
 			{"too large budget", func(c *Config) { c.RecallTokenBudget = 8001 }, "recall_token_budget"},
 			{"blank prompt version", func(c *Config) { c.SummaryPromptVersion = "   " }, "summary_prompt_version"},
 			{"non-positive ttl", func(c *Config) { c.SummaryTTL = 0 }, "summary_ttl"},
+			{"negative event ttl", func(c *Config) { c.EventTTL = configkit.Duration(-time.Second) }, "event_ttl"},
 			{"english stemming", func(c *Config) { c.EnglishStemming = true }, "english_stemming"},
 			{"locale", func(c *Config) { c.Locale = "en-US" }, "locale"},
 		}

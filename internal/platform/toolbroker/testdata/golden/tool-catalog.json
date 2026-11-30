@@ -2542,7 +2542,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Preview or delete expired summary documents\n\nDeletes summary documents whose retention period has already ended, for every persona; recall no longer returns them and the server runs the same cleanup on a timer. It deletes nothing that is still within its retention. The preview lists the documents that would be deleted and the delete removes exactly those.",
+      "description": "Preview or delete expired memory documents\n\nDeletes memory documents whose retention period has already ended, for every persona; recall no longer returns them and the server runs the same cleanup on a timer. It deletes nothing that is still within its retention. The preview lists the documents that would be deleted and the delete removes exactly those.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/memory.purge/v1",

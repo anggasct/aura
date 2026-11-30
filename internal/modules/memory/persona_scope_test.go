@@ -54,9 +54,9 @@ func recalledSessions(t *testing.T, provider *Provider, fixture *TurnRequestFixt
 func TestPersonaScopedRecallIsolatesPersonasForTheSamePrincipal(t *testing.T) {
 	store := newFakeDocumentStore()
 	service := providerService(t, store, &observationSink{})
-	seedPersonaDocument(t, service, store, "solo/discord:home/dm:1", "solo", "the nightly backup finished for solo")
-	seedPersonaDocument(t, service, store, "kuma/discord:home/dm:1", "kuma", "the nightly backup finished for kuma")
-	seedPersonaDocument(t, service, store, "nara/discord:home/dm:1", "nara", "the nightly backup finished for nara")
+	seedPersonaDocument(t, service, store, "solo/discord:home/dm:1", "solo", "solo verified the nightly backup checksum for local volumes")
+	seedPersonaDocument(t, service, store, "kuma/discord:home/dm:1", "kuma", "kuma completed the nightly database backup on primary cluster")
+	seedPersonaDocument(t, service, store, "nara/discord:home/dm:1", "nara", "nara archived the nightly backup manifest to offsite vault")
 	provider, err := NewProvider(service, &ProviderConfig{Scopes: staticScopes{
 		"solo":   {"solo"},
 		"kuma":   {"kuma", "nara"},

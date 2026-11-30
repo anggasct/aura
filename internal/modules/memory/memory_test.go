@@ -208,13 +208,13 @@ func (s *fakeDocumentStore) DeleteDocumentsByIDsOwned(_ context.Context, ownerID
 	return deleted, nil
 }
 
-func (s *fakeDocumentStore) ListExpiredSummaries(_ context.Context, now time.Time, limit int) ([]StoredDocument, error) {
+func (s *fakeDocumentStore) ListExpiredDocuments(_ context.Context, now time.Time, limit int) ([]StoredDocument, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var expired []StoredDocument
 	for id := range s.records {
 		record := s.records[id]
-		if record.Kind == KindSummary && record.ExpiresAt != nil && record.ExpiresAt.Before(now) {
+		if record.ExpiresAt != nil && !record.ExpiresAt.After(now) {
 			expired = append(expired, record)
 		}
 	}
@@ -227,7 +227,7 @@ func (s *fakeDocumentStore) ListExpiredSummaries(_ context.Context, now time.Tim
 	return expired[:min(len(expired), limit)], nil
 }
 
-func (s *fakeDocumentStore) DeleteExpiredSummaries(_ context.Context, now time.Time, limit int) (int, error) {
+func (s *fakeDocumentStore) DeleteExpiredDocuments(_ context.Context, now time.Time, limit int) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	pruned := 0
@@ -236,7 +236,7 @@ func (s *fakeDocumentStore) DeleteExpiredSummaries(_ context.Context, now time.T
 		if pruned >= limit {
 			break
 		}
-		if record.Kind != KindSummary || record.ExpiresAt == nil || !record.ExpiresAt.Before(now) {
+		if record.ExpiresAt == nil || record.ExpiresAt.After(now) {
 			continue
 		}
 		delete(s.records, id)

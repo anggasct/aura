@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -13,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/textsearch"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
@@ -103,16 +106,57 @@ func (p *Provider) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]tu
 	if evidence == nil {
 		return nil, nil
 	}
+	content := turn.RenderUntrustedRecallBounded(evidence, recallRenderByteBudget(p.service.tokens))
+	if content == "" {
+		return nil, nil
+	}
 	block := turn.ContextBlock{
 		Order:     turn.ContextOrderRecall,
-		Placement: turn.ContextPlacementUserPart,
-		Content:   turn.RenderUntrustedRecall(evidence),
+		Placement: turn.ContextPlacementEphemeral,
+		Content:   content,
 		Caveat:    turn.RecallEvidenceCaveat,
 	}
 	if evidence.Tainted {
 		block.Taint = &turn.TaintMark{Source: turn.TaintSourceRecall}
 	}
 	return []turn.ContextBlock{block}, nil
+}
+
+func isShortAcronym(token string) bool {
+	if utf8.RuneCountInString(token) != 2 {
+		return false
+	}
+	hasUpper := false
+	for _, r := range token {
+		if !unicode.IsLetter(r) {
+			return false
+		}
+		if unicode.IsUpper(r) {
+			hasUpper = true
+		}
+	}
+	return hasUpper
+}
+
+func hasTechIdentifierHint(s string) bool {
+	for _, r := range s {
+		if (r >= '0' && r <= '9') || strings.ContainsRune("/_-.:`#", r) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNoiseRecallQuery(query string) bool {
+	raw := textsearch.Tokenize(query)
+	meaningful := textsearch.MeaningfulTokens(raw)
+	if len(meaningful) == 0 {
+		return true
+	}
+	if len(meaningful) == 1 && utf8.RuneCountInString(meaningful[0]) < 3 && !hasTechIdentifierHint(query) && !isShortAcronym(meaningful[0]) {
+		return true
+	}
+	return false
 }
 
 func (p *Provider) Required(req *turn.TurnRequest) bool {
@@ -145,7 +189,7 @@ func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.Unt
 		return nil, observation, fault.New(ErrorCodeInvalidArgument, "recall owner and session must not be empty")
 	}
 	query := runtimeingress.QueryText(req.Parts)
-	if query == "" {
+	if query == "" || isNoiseRecallQuery(query) {
 		observation.Outcome = OutcomeEmpty
 		return nil, observation, nil
 	}
@@ -188,6 +232,20 @@ func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.Unt
 	summaryTainted := result.Tainted
 	screened := p.screen(&result)
 	observation.Screened = screened
+	if len(result.Documents) > 0 || result.Summary != "" {
+		rendered, includedDocs, includedSummary := turn.FitUntrustedRecall(result.Evidence(), recallRenderByteBudget(p.service.tokens))
+		if rendered == "" {
+			result.Documents = nil
+			result.Summary = ""
+		} else {
+			if includedDocs < len(result.Documents) {
+				result.Documents = result.Documents[:includedDocs]
+			}
+			if !includedSummary {
+				result.Summary = ""
+			}
+		}
+	}
 	observation.Summarized = result.Summary != ""
 	if p.model != nil {
 		observation.ModelProtocol = p.model.Protocol

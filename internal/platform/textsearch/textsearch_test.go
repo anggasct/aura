@@ -39,6 +39,22 @@ func TestFilterStopwordsDropsFillersAndKeepsAllStopwordQueries(t *testing.T) {
 	}
 }
 
+func TestMeaningfulTokensDropsStopwordsAndFillersWithoutFallback(t *testing.T) {
+	for _, noise := range []string{"coba lu kasih saran", "helo", "kok lama", "ok thanks please", "The and yang ini"} {
+		if got := MeaningfulTokens(Tokenize(noise)); len(got) != 0 {
+			t.Errorf("MeaningfulTokens(%q) = %v, want empty", noise, got)
+		}
+	}
+	if got, want := MeaningfulTokens(Tokenize("apa itu DNS?")), []string{"DNS"}; !slices.Equal(got, want) {
+		t.Errorf("MeaningfulTokens(apa itu DNS?) = %v, want %v", got, want)
+	}
+	for _, preserved := range []string{"min", "help", "good", "great", "tidak", "bukan", "gak", "nggak", "enggak", "Rivia", "Redis"} {
+		if got := MeaningfulTokens([]string{preserved}); !slices.Equal(got, []string{preserved}) {
+			t.Errorf("MeaningfulTokens(%q) = %v, want preserved", preserved, got)
+		}
+	}
+}
+
 func TestFTSQueriesQuoteAndJoinTokens(t *testing.T) {
 	tokens := []string{"rencana", `liburan"2026`, "Jepang"}
 	if got, want := FTSAndQuery(tokens), `"rencana" "liburan""2026" "Jepang"`; got != want {

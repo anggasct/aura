@@ -476,7 +476,7 @@ func (o *Operations) previewPurge(ctx context.Context, call *operation.Call) (op
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
-	headline := fmt.Sprintf("would delete %d expired summary documents", len(documents))
+	headline := fmt.Sprintf("would delete %d expired memory documents", len(documents))
 	return deletionPreview(call.Caller.Surface, headline, documents), nil
 }
 

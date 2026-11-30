@@ -318,7 +318,15 @@ func (s *SQLiteStore) Search(ctx context.Context, query *StoredQuery) ([]StoredH
 	if query.Mode == MatchStrict {
 		return s.searchFTS(ctx, query, textsearch.FTSAndQuery(rawTokens), now, query.Limit)
 	}
-	meaningful := textsearch.FilterStopwords(rawTokens)
+	var meaningful []string
+	if query.DropAllStopword {
+		meaningful = textsearch.MeaningfulTokens(rawTokens)
+		if len(meaningful) == 0 {
+			return []StoredHit{}, nil
+		}
+	} else {
+		meaningful = textsearch.FilterStopwords(rawTokens)
+	}
 	candidateLimit := max(query.Limit, min(max(query.Limit*4, minSearchCandidateRows), maxSearchCandidateRows))
 	stage1, err := s.searchFTS(ctx, query, textsearch.FTSAndQuery(meaningful), now, candidateLimit)
 	if err != nil {
@@ -403,7 +411,7 @@ func (s *SQLiteStore) DeleteSessionDocuments(ctx context.Context, sessionID stri
 	return nil
 }
 
-func (s *SQLiteStore) DeleteExpiredSummaries(ctx context.Context, now time.Time, limit int) (int, error) {
+func (s *SQLiteStore) DeleteExpiredDocuments(ctx context.Context, now time.Time, limit int) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, fault.New(ErrorCodeInvalidArgument, "db must not be nil")
 	}
@@ -413,20 +421,20 @@ func (s *SQLiteStore) DeleteExpiredSummaries(ctx context.Context, now time.Time,
 	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
 		`DELETE FROM memory_document WHERE id IN (
 			SELECT id FROM memory_document
-			WHERE kind = ? AND expires_at IS NOT NULL AND expires_at <= ?
+			WHERE expires_at IS NOT NULL AND expires_at <= ?
 			ORDER BY expires_at, id LIMIT ?
-		)`, KindSummary, sqlite.FormatTime(now.UTC()), limit)
+		)`, sqlite.FormatTime(now.UTC()), limit)
 	if err != nil {
-		return 0, sqlite.Classify(fmt.Errorf("delete expired summaries: %w", err))
+		return 0, sqlite.Classify(fmt.Errorf("delete expired documents: %w", err))
 	}
 	affected, err := result.RowsAffected()
 	if err != nil {
-		return 0, sqlite.Classify(fmt.Errorf("delete expired summaries: %w", err))
+		return 0, sqlite.Classify(fmt.Errorf("delete expired documents: %w", err))
 	}
 	return int(affected), nil
 }
 
-func (s *SQLiteStore) ListExpiredSummaries(ctx context.Context, now time.Time, limit int) ([]StoredDocument, error) {
+func (s *SQLiteStore) ListExpiredDocuments(ctx context.Context, now time.Time, limit int) ([]StoredDocument, error) {
 	if s == nil || s.db == nil {
 		return nil, fault.New(ErrorCodeInvalidArgument, "db must not be nil")
 	}
@@ -435,10 +443,10 @@ func (s *SQLiteStore) ListExpiredSummaries(ctx context.Context, now time.Time, l
 	}
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
 		`SELECT `+selectMemoryDocumentColumns+` FROM memory_document d
-		WHERE d.kind = ? AND d.expires_at IS NOT NULL AND d.expires_at <= ?
-		ORDER BY d.expires_at, d.id LIMIT ?`, KindSummary, sqlite.FormatTime(now.UTC()), limit)
+		WHERE d.expires_at IS NOT NULL AND d.expires_at <= ?
+		ORDER BY d.expires_at, d.id LIMIT ?`, sqlite.FormatTime(now.UTC()), limit)
 	if err != nil {
-		return nil, sqlite.Classify(fmt.Errorf("list expired summaries: %w", err))
+		return nil, sqlite.Classify(fmt.Errorf("list expired documents: %w", err))
 	}
 	defer func() { _ = rows.Close() }()
 	var documents []StoredDocument
@@ -450,7 +458,7 @@ func (s *SQLiteStore) ListExpiredSummaries(ctx context.Context, now time.Time, l
 		documents = append(documents, document)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, sqlite.Classify(fmt.Errorf("list expired summaries: %w", err))
+		return nil, sqlite.Classify(fmt.Errorf("list expired documents: %w", err))
 	}
 	return documents, nil
 }

@@ -64,6 +64,36 @@ func FilterStopwords(tokens []string) []string {
 	return filtered
 }
 
+func isConversationalFiller(token string) bool {
+	switch strings.ToLower(token) {
+	case "hi", "hey", "hello", "ok", "okay", "thanks", "thank", "thx", "please", "pls",
+		"yes", "yeah", "yep", "nope", "nah", "sure", "cool", "nice", "just", "really",
+		"maybe", "actually", "give", "tell", "what", "how", "why", "who", "when", "where",
+		"can", "could", "would", "should",
+		"helo", "halo", "hai", "oke", "okey", "sip", "siap", "makasih", "terima",
+		"coba", "lu", "lo", "gue", "gw", "kamu", "kau", "kasih", "minta", "tolong",
+		"saran", "kok", "lama", "bantu", "gimana", "bagaimana", "kenapa", "mengapa",
+		"apa", "aja", "saja", "banget", "bgt", "deh", "sih", "yah", "yuk", "iya",
+		"udah", "tuh", "nya", "bro", "gan", "kak", "mas", "mbak":
+		return true
+	default:
+		return false
+	}
+}
+
+func MeaningfulTokens(tokens []string) []string {
+	if len(tokens) == 0 {
+		return nil
+	}
+	var meaningful []string
+	for _, token := range tokens {
+		if !isStopword(token) && !isConversationalFiller(token) {
+			meaningful = append(meaningful, token)
+		}
+	}
+	return meaningful
+}
+
 func quoteToken(token string) string {
 	return `"` + strings.ReplaceAll(token, `"`, `""`) + `"`
 }
