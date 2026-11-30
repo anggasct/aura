@@ -15,6 +15,7 @@ import (
 )
 
 func TestBuiltinToolExecutorFailsClosedWithoutLinux(t *testing.T) {
+	t.Parallel()
 	db, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "aura.db"), sqlite.Options{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)

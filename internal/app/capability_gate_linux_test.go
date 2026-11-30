@@ -37,6 +37,7 @@ func loadForBuild(t *testing.T, profile, compiled string, enabled []string) appc
 }
 
 func TestWorkflowToolRunnerFollowsTheHostCapabilitySet(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		profile    string
@@ -103,6 +104,7 @@ func TestWorkflowToolRunnerFollowsTheHostCapabilitySet(t *testing.T) {
 }
 
 func TestCoreBuildListingExecLinuxReportsAStateErrorTheWorkflowCommandsIgnore(t *testing.T) {
+	t.Parallel()
 	result := loadForBuild(t, "core", "", []string{"exec-linux"})
 	if result.CapabilityStateError == nil {
 		t.Fatal("a core build listing exec-linux reported no capability state error")

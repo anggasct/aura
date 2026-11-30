@@ -90,6 +90,7 @@ func (r *chatRigE2E) jobs(t *testing.T) string {
 }
 
 func TestOperationChatCommandsOnlyInDirectChats(t *testing.T) {
+	t.Parallel()
 	for _, channel := range []string{principal.ChannelTelegram, principal.ChannelDiscord} {
 		owner := chatSender{channel: channel, class: principal.ClassOwner, direct: true}
 		t.Run(channel+" owner in a direct chat", func(t *testing.T) {
@@ -147,6 +148,7 @@ func TestOperationChatCommandsOnlyInDirectChats(t *testing.T) {
 }
 
 func TestChatOperationCommandsAreAnsweredOnceWhenAMessageIsRedelivered(t *testing.T) {
+	t.Parallel()
 	rig := newChatRigE2E(t)
 	owner := chatSender{channel: principal.ChannelTelegram, class: principal.ClassOwner, direct: true}
 	added := rig.say(t, owner, `/cron add --name nightly --schedule "0 21 * * *" --timezone UTC --prompt "summarize the day" --context full --channel telegram --destination me`)
@@ -166,6 +168,7 @@ func TestChatOperationCommandsAreAnsweredOnceWhenAMessageIsRedelivered(t *testin
 }
 
 func TestDeferredCommandOperationsFailClosedUntilBoundAndBindOnce(t *testing.T) {
+	t.Parallel()
 	deferred := &deferredCommandOperations{}
 	plan := deferred.Plan("cron", []string{"list"})
 	if plan.Refusal == nil || plan.Refusal.Code != command.ErrorCodeUnavailable || plan.Operation != "" {
@@ -195,6 +198,7 @@ func TestDeferredCommandOperationsFailClosedUntilBoundAndBindOnce(t *testing.T) 
 }
 
 func TestChatCommandRegistryListsEveryOperationGroupOnBothMessengers(t *testing.T) {
+	t.Parallel()
 	dispatcher, err := newChatCommandDispatcher(&chatCommandDeps{turns: &deferredCommandTurns{}, skills: &deferredCommandSkills{}, operations: &deferredCommandOperations{}, recorder: wireRecorder{}, catalogs: operationCatalogs()})
 	if err != nil {
 		t.Fatalf("newChatCommandDispatcher: %v", err)
@@ -217,6 +221,7 @@ func TestChatCommandRegistryListsEveryOperationGroupOnBothMessengers(t *testing.
 }
 
 func TestChatCommandsAreNamedOnlyWhereTheOwnerCanUseThem(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		identity []string
@@ -260,6 +265,7 @@ func TestChatCommandsAreNamedOnlyWhereTheOwnerCanUseThem(t *testing.T) {
 }
 
 func TestOperationDescriptionOnAMessengerTurnNamesTheChatCommandsAndNew(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, nil)
 	chat, err := operation.NewDiscovery(&operation.DiscoveryDeps{Registry: rig.Registry, ChatCommands: true})
 	if err != nil {
@@ -281,6 +287,7 @@ func TestOperationDescriptionOnAMessengerTurnNamesTheChatCommandsAndNew(t *testi
 }
 
 func TestChatCommandRegistryAndHelpOfferOnlyTheEnabledGroups(t *testing.T) {
+	t.Parallel()
 	cfg := appconfig.Default()
 	cfg.Memory.Enabled = false
 	cfg.Profile = nil
@@ -312,6 +319,7 @@ func TestChatCommandRegistryAndHelpOfferOnlyTheEnabledGroups(t *testing.T) {
 }
 
 func TestBroadcastHandoffChildrenChatCommandsOnlyInDirectChatsForTheOwner(t *testing.T) {
+	t.Parallel()
 	commands := []string{
 		"/broadcast status",
 		"/broadcast reconcile bcst-1",
@@ -357,6 +365,7 @@ func TestBroadcastHandoffChildrenChatCommandsOnlyInDirectChatsForTheOwner(t *tes
 }
 
 func TestBroadcastHandoffChildrenChatCommandsAreAnsweredOnceWhenAMessageIsRedelivered(t *testing.T) {
+	t.Parallel()
 	rig := newChatRigE2E(t)
 	owner := chatSender{channel: principal.ChannelTelegram, class: principal.ClassOwner, direct: true}
 
@@ -416,6 +425,7 @@ func TestBroadcastHandoffChildrenChatCommandsAreAnsweredOnceWhenAMessageIsRedeli
 }
 
 func TestChatPreSideEffectRefusalsSettleFailedWithZeroUnknownIntents(t *testing.T) {
+	t.Parallel()
 	rig := newChatRigE2E(t)
 	owner := chatSender{channel: principal.ChannelTelegram, class: principal.ClassOwner, direct: true}
 

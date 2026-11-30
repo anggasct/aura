@@ -97,6 +97,7 @@ func listedIDs(t *testing.T, controller *workflow.Controller, who *workflow.Call
 }
 
 func TestOwnerStartsAnyLoadedWorkflowAndReadsItsSteps(t *testing.T) {
+	t.Parallel()
 	controller, runs, _ := workflowToolFixture(t, "book_visit")
 	owner := caller(principal.ClassOwner, principal.OwnerID)
 	if got := listedIDs(t, controller, owner); got != "book_visit,refund" {
@@ -127,6 +128,7 @@ func TestOwnerStartsAnyLoadedWorkflowAndReadsItsSteps(t *testing.T) {
 }
 
 func TestNonOwnersStartOnlyAllowlistedWorkflowsAndSeeOnlyTheirRuns(t *testing.T) {
+	t.Parallel()
 	controller, _, _ := workflowToolFixture(t, "book_visit")
 	visitor := caller(principal.ClassPublic, "discord:111")
 	other := caller(principal.ClassTrusted, "discord:222")
@@ -174,6 +176,7 @@ func TestNonOwnersStartOnlyAllowlistedWorkflowsAndSeeOnlyTheirRuns(t *testing.T)
 }
 
 func TestAllowlistNamingAnUnloadedWorkflowFailsStartup(t *testing.T) {
+	t.Parallel()
 	db := openAccessDB(t, writePersonaEvalConfig(t, "x", "web_search"))
 	runs := mustWorkflowStore(t, db)
 	interpreter := mustWorkflowInterpreter(t, runs, durabletest.NewFake(), &workflow.Options{Logger: slog.New(slog.DiscardHandler)})
@@ -199,6 +202,7 @@ func toolStepSpec(tool string) *workflow.Spec {
 }
 
 func TestWorkflowStepsMayNotCallWorkflowOrHandoffTools(t *testing.T) {
+	t.Parallel()
 	forbidden := []string{
 		"handoff_to_owner", "workflow_list", "workflow_start", "workflow_status",
 		"workflow_cancel",

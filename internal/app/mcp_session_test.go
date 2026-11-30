@@ -13,6 +13,7 @@ import (
 )
 
 func TestMCPSessionStarterMapping(t *testing.T) {
+	t.Parallel()
 	var got *sandbox.SessionRequest
 	starter := mcp.NewSandboxSessionStarter(func(_ context.Context, req *sandbox.SessionRequest) (*sandbox.Session, error) {
 		got = req
@@ -56,6 +57,7 @@ func TestMCPSessionStarterMapping(t *testing.T) {
 }
 
 func TestTranslateSessionError(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		err  error
 		code mcp.ErrorCode
@@ -82,6 +84,7 @@ func TestTranslateSessionError(t *testing.T) {
 }
 
 func TestBaseSessionStarterKeepsTheBaseProfile(t *testing.T) {
+	t.Parallel()
 	var got *sandbox.SessionRequest
 	starter := mcp.NewSandboxSessionStarter(func(_ context.Context, req *sandbox.SessionRequest) (*sandbox.Session, error) {
 		got = req

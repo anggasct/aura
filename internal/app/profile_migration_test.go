@@ -15,6 +15,7 @@ import (
 const profileAgentOriginStep = 28
 
 func TestProfileAgentOriginStepKeepsEveryFactItsEvidenceAndItsIndex(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	var before []sqlite.Migration
 	history := Migrations()

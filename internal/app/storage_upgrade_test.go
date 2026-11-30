@@ -31,6 +31,7 @@ func execOrFail(t *testing.T, db *sql.DB, statements ...string) {
 }
 
 func TestStorageUpgradeInitializesAFreshInstall(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	cfg := writeStorageConfig(t, dataRoot)
 	if err := executeNoErr(t, "storage", "upgrade", "--config", cfg); err != nil {
@@ -47,6 +48,7 @@ func TestStorageUpgradeInitializesAFreshInstall(t *testing.T) {
 }
 
 func TestFailedStorageUpgradeLeavesARestorableBackup(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	cfg := writeStorageConfig(t, dataRoot)
 	if err := executeNoErr(t, "storage", "upgrade", "--config", cfg); err != nil {
@@ -92,6 +94,7 @@ func TestFailedStorageUpgradeLeavesARestorableBackup(t *testing.T) {
 }
 
 func TestStorageUpgradeOfACurrentSchemaIsANoOp(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	cfg := writeStorageConfig(t, dataRoot)
 	for range 2 {

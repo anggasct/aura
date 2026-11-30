@@ -37,6 +37,7 @@ func requireRekeyCounts(t *testing.T, got principal.RekeyReport, sessions, memor
 }
 
 func TestRekeyOwners_DryRunApplyIdempotent(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	ctx := t.Context()
 	osUser := principal.OwnerMove{From: "kuma", To: "local-owner"}
@@ -116,6 +117,7 @@ func TestRekeyOwners_DryRunApplyIdempotent(t *testing.T) {
 }
 
 func TestRekeyOwners_NoMatchesReportsZero(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	report, err := principal.Rekey(t.Context(), db, []principal.OwnerMove{{From: "kuma", To: "local-owner"}}, true, mustRekeyParticipants(t, db))
 	if err != nil {
@@ -125,6 +127,7 @@ func TestRekeyOwners_NoMatchesReportsZero(t *testing.T) {
 }
 
 func TestRekeyOwners_RejectsInvalidMoves(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	participants, err := rekeyParticipants(db)
 	if err != nil {

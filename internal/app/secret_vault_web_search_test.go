@@ -18,6 +18,7 @@ func webSearchSecretEntry(cfg *appconfig.Config) *appconfig.ConfiguredSecret {
 }
 
 func TestWebSearchCredentialIsOptionalOnlyAtTheSelectedProvidersDefaultReference(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		provider string
 		ref      string

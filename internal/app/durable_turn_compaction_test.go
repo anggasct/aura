@@ -129,6 +129,7 @@ func compactionAcrossLives(t *testing.T, db *sql.DB, ledger *turnLedger) lifeWir
 }
 
 func TestDurableTurnCompactionReplaysDeterministically(t *testing.T) {
+	t.Parallel()
 	suite := startKilledSuite(t, "compaction-replay")
 	suite.child.waitKillPoint(t, "tool-a is entered after step 1 compaction", suite.ledger.exists(t, "tool-a.entered"))
 	suite.ledger.requireCount(t, compactionSummarizerKind, 1)

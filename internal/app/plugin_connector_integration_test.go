@@ -13,6 +13,7 @@ import (
 )
 
 func TestIntegrationConnectorPluginRunsInsideTheSandboxWithoutANetwork(t *testing.T) {
+	t.Parallel()
 	f := newConnectorFixtureWith(t, connectorNoAuthManifest, goTestConnector(t), nil)
 	f.startWithStarter(t, connector.NewSandboxStarter(sandbox.Start))
 	if statuses := f.module.ConnectorStatuses(); len(statuses) != 1 || statuses[0].Code != "" || !statuses[0].Connected {

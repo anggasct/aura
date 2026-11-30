@@ -61,6 +61,7 @@ func runStatusAgainst(t *testing.T, listen string, offline bool) (string, error)
 }
 
 func TestStatusSandboxFollowsDaemon(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		body       *health.ProbeBody
@@ -120,6 +121,7 @@ func TestStatusSandboxFollowsDaemon(t *testing.T) {
 }
 
 func TestSandboxSupportNamesCgroupRoot(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		have      sandbox.Primitives
@@ -164,6 +166,7 @@ func TestSandboxSupportNamesCgroupRoot(t *testing.T) {
 }
 
 func TestDoctorSandboxDetailCarriesCliScope(t *testing.T) {
+	t.Parallel()
 	supported, detail := localSandboxSupport(cliWithoutDelegation)()
 	if supported || !strings.HasPrefix(detail, "scope=cli: missing: cgroup_v2") {
 		t.Fatalf("localSandboxSupport = %v %q, want unsupported with scope=cli prefix", supported, detail)

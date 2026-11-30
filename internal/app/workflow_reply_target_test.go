@@ -48,6 +48,7 @@ func (h *proposalHarness) approveProposal(t *testing.T, card *fakeOfferer, viaCa
 }
 
 func TestApprovedProposalRunInheritsTheProposingConversation(t *testing.T) {
+	t.Parallel()
 	telegramTopic := access.HandoffTarget{Channel: "telegram", Account: "pocket", ChannelID: "-1001234567890", ThreadID: "7"}
 	discordChannel := access.HandoffTarget{Channel: "discord", Account: "front", ChannelID: "333"}
 	cases := []struct {
@@ -85,6 +86,7 @@ func TestApprovedProposalRunInheritsTheProposingConversation(t *testing.T) {
 }
 
 func TestApprovedProposalRunsPostTheirCompletion(t *testing.T) {
+	t.Parallel()
 	h := proposalFixture(t)
 	sessions := map[string]access.HandoffTarget{h.owner.SessionID: {Channel: "telegram", Account: "pocket", ChannelID: "-1001234567890", ThreadID: "7"}}
 	card := h.targetOwnerSession(t, sessions)

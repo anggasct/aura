@@ -68,6 +68,7 @@ func (m *skillProbeLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMReques
 }
 
 func TestSkillContextBlockTaintsExecutorTurns(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), effect.Schema())
 	sessions := turnstore.NewSessionService(db)
 	now := time.Now().UTC()

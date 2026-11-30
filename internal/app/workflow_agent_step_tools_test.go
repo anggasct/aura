@@ -56,6 +56,7 @@ func definitionsNamed(names ...string) []runtimeadk.BuiltinToolDefinition {
 }
 
 func TestAgentStepBuiltinsExposeOnlyReadOnlyTools(t *testing.T) {
+	t.Parallel()
 	everything := []string{
 		"exec", "code_execute", "read_file", "write_file", "list_dir", "web_fetch", "web_search", "kb_search",
 		"email_send", "handoff_to_owner", "github_create_pr", "mcp_files_read", "workflow_start", "workflow_propose",
@@ -247,6 +248,7 @@ func (r *stepExecutorRig) run(t *testing.T, tainted bool, allowed []string) {
 }
 
 func TestAgentStepExecutorRefusesACallThatNeedsApprovalWithoutAsking(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		tainted bool
@@ -283,6 +285,7 @@ func TestAgentStepExecutorRefusesACallThatNeedsApprovalWithoutAsking(t *testing.
 }
 
 func TestAgentStepExecutorOffersNoToolWhenTheHostRegistersNoReadOnlyTool(t *testing.T) {
+	t.Parallel()
 	rig := newStepExecutorRig(t, map[string]bool{"write_file": false, "exec": false}, []agentScriptStep{{text: "thought it through"}})
 	rig.run(t, false, []string{"web_search"})
 	requests := rig.model.seen()

@@ -8,6 +8,7 @@ import (
 )
 
 func TestNewToolExecutorRefusesANilEventBus(t *testing.T) {
+	t.Parallel()
 	executor, err := newTestToolExecutor(&toolExecutorInput{result: &appconfig.LoadResult{}, wiring: &toolWiring{}})
 	if executor != nil {
 		t.Fatalf("newToolExecutor returned %v without an event bus", executor)
@@ -18,6 +19,7 @@ func TestNewToolExecutorRefusesANilEventBus(t *testing.T) {
 }
 
 func TestBuildTurnRuntimeRefusesANilEventBus(t *testing.T) {
+	t.Parallel()
 	b := &build{}
 	err := b.buildTurnRuntime()
 	if !fault.HasCode(err, ErrorCodeInvalidArgument) {

@@ -31,6 +31,7 @@ func containedFixture(t *testing.T) string {
 }
 
 func TestContainedRealSessionExchange(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	helper := containedFixture(t)
 	workDir := filepath.Dir(helper)

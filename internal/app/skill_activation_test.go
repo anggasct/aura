@@ -211,6 +211,7 @@ func defaultSkillConfig() *skills.Config {
 }
 
 func TestSkillActivationReachesTheModelAndPersistsInTheSession(t *testing.T) {
+	t.Parallel()
 	h := newSkillHarness(t, map[string]string{"review-pr": skillBodyMarker + " Check auth paths first."}, defaultSkillConfig())
 	h.turn(t, "hello", principal.ClassOwner, nil)
 	baseline := h.model.last(t)
@@ -266,6 +267,7 @@ func TestSkillActivationReachesTheModelAndPersistsInTheSession(t *testing.T) {
 }
 
 func TestSkillSessionBudgetEvictsTheOldestActivation(t *testing.T) {
+	t.Parallel()
 	filler := strings.Repeat("y", 300)
 	cfg := defaultSkillConfig()
 	cfg.MaxSessionContextTokens = 200
@@ -287,6 +289,7 @@ func TestSkillSessionBudgetEvictsTheOldestActivation(t *testing.T) {
 }
 
 func TestBuildSkillRuntimeRejectsASessionBoundBelowOneActivation(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	cfg := defaultSkillConfig()
 	cfg.Enabled, cfg.Roots, cfg.MaxSessionContextTokens = true, []string{t.TempDir()}, 99

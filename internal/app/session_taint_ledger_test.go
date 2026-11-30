@@ -68,6 +68,7 @@ func seedCronJobForTaintTest(t *testing.T, rig *registryRig, model *operationtes
 }
 
 func TestExecutorTracksContentTaint(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	var seenTracked bool
 	probeDef := tools.Definition{
@@ -105,6 +106,7 @@ func TestExecutorTracksContentTaint(t *testing.T) {
 }
 
 func TestUntaintedOwnerChangeRunsWithoutACard(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	model := &operationtest.ScriptedModel{}
 	executor := operationSurfaceExecutor(t, rig, model)
@@ -127,6 +129,7 @@ func TestUntaintedOwnerChangeRunsWithoutACard(t *testing.T) {
 }
 
 func TestExecutorFetchThenChangeAsks(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	fetchDef := tools.Definition{
 		Name: "web_fetch", Version: tools.Version, ExternalSink: true, UntrustedOutput: true,
@@ -167,6 +170,7 @@ func TestExecutorFetchThenChangeAsks(t *testing.T) {
 }
 
 func TestTaintedChangeOperationAsks(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	model := &operationtest.ScriptedModel{}
 	executor := operationSurfaceExecutor(t, rig, model)
@@ -187,6 +191,7 @@ func TestTaintedChangeOperationAsks(t *testing.T) {
 }
 
 func TestPreviewUntilApplyChangeAlwaysAsks(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	model := &operationtest.ScriptedModel{}
 	executor := operationSurfaceExecutor(t, rig, model)
@@ -212,6 +217,7 @@ func TestPreviewUntilApplyChangeAlwaysAsks(t *testing.T) {
 }
 
 func TestTaintedConversationCannotSaveARoutine(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	fetchDef := tools.Definition{
 		Name: "web_fetch", Version: tools.Version, ExternalSink: true, UntrustedOutput: true,

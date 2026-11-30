@@ -145,6 +145,7 @@ func (p endStateEmailProvider) Tools() []toolbroker.ToolRegistration {
 }
 
 func TestMainPersonaUsesKnowledgeMemorySchedulesAndWebTogether(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db, err := sqlite.OpenAndMigrate(ctx, filepath.Join(t.TempDir(), "endstate.db"), sqlite.Options{}, Migrations())
 	if err != nil {

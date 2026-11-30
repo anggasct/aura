@@ -178,6 +178,7 @@ func streamRequestBody(prompt string) string {
 }
 
 func TestHTTPChatStreamsTokenChunksThroughTheRealRuntime(t *testing.T) {
+	t.Parallel()
 	model := &tokenStreamModel{chunks: []string{"The ", "answer ", "is 42"}, finish: genai.FinishReasonStop}
 	h := newHTTPChatHarnessWithModel(t, "50", model)
 	key, _ := h.key("lobby", "public")
@@ -224,6 +225,7 @@ func TestHTTPChatStreamsTokenChunksThroughTheRealRuntime(t *testing.T) {
 }
 
 func TestHTTPChatReportsTruncationInBothModes(t *testing.T) {
+	t.Parallel()
 	model := &tokenStreamModel{chunks: []string{"cut ", "off"}, finish: genai.FinishReasonMaxTokens}
 	h := newHTTPChatHarnessWithModel(t, "50", model)
 	key, _ := h.key("lobby", "public")
@@ -248,6 +250,7 @@ func TestHTTPChatReportsTruncationInBothModes(t *testing.T) {
 }
 
 func TestHTTPChatStreamFailureAfterPartialTextEndsWithOneError(t *testing.T) {
+	t.Parallel()
 	model := &tokenStreamModel{chunks: []string{"The ", "answer"}, failure: errors.New("provider stream broke")}
 	h := newHTTPChatHarnessWithModel(t, "50", model)
 	key, _ := h.key("lobby", "public")

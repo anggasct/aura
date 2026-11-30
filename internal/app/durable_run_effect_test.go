@@ -89,6 +89,7 @@ type effectKill struct {
 }
 
 func TestDurableWorkflowDoesNotRepeatAnEffectThatSucceededBeforeAKill(t *testing.T) {
+	t.Parallel()
 	runEffectKill(t, effectKill{
 		scenario: "effect-returned", gate: effectReturnedGate,
 		intent: effect.StateSucceeded, executed: 1, replay: requireReturnedEffectOutcome,
@@ -96,6 +97,7 @@ func TestDurableWorkflowDoesNotRepeatAnEffectThatSucceededBeforeAKill(t *testing
 }
 
 func TestDurableWorkflowDoesNotRepeatAnEffectInterruptedByAKill(t *testing.T) {
+	t.Parallel()
 	runEffectKill(t, effectKill{
 		scenario: "effect-interrupted", gate: effectTool,
 		intent: effect.StateStarted, executed: 0, replay: requireInterruptedEffectOutcome,

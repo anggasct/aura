@@ -13,6 +13,7 @@ import (
 )
 
 func TestChatCapabilityGate(t *testing.T) {
+	t.Parallel()
 	missing := fault.New(capability.ErrorCodeDependencyMissing, "exec-linux: required dependency process-containment is missing")
 	unavailable := fault.New(capability.ErrorCodeCapabilityUnavailable, "exec-linux: capability is absent from this artifact")
 	cases := []struct {

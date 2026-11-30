@@ -11,6 +11,7 @@ import (
 )
 
 func TestPrincipalBudgetGateReadsTheTurnLedger(t *testing.T) {
+	t.Parallel()
 	cfg := writeChildrenCLIConfig(t)
 	db := openAccessDB(t, cfg)
 	loaded, err := appconfig.Load(cfg)

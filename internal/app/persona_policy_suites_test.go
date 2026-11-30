@@ -17,6 +17,7 @@ import (
 )
 
 func TestPersonaPolicySuites(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "modules", "eval", "persona", "testdata", "personas.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -62,6 +63,7 @@ func TestPersonaPolicySuites(t *testing.T) {
 }
 
 func TestPersonaCaptureSeedsOwnerDataOnlyForTheOwner(t *testing.T) {
+	t.Parallel()
 	definition := &auraagent.Definition{
 		ID: "lobby", Instructions: "You help visitors.", Audience: auraagent.AudiencePublic,
 		Tools: []string{"web_search", "handoff_to_owner"}, PublicTools: []string{"web_search", "handoff_to_owner"},

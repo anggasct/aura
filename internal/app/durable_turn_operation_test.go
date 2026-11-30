@@ -165,6 +165,7 @@ func requireOneAppliedChange(t *testing.T, suite *killedSuite, id string, wantAp
 }
 
 func TestDurableTurnOperationCallIsReplayedOnceAfterAKilledProcess(t *testing.T) {
+	t.Parallel()
 	suite := startKilledSuite(t, "operation-replay")
 	suite.child.waitKillPoint(t, "the handler is entered before its commit", suite.ledger.exists(t, beforeCommitGate+".entered"))
 	if n := countRows(t, suite.db, `SELECT COUNT(*) FROM operation_stub_ledger`); n != 0 {
@@ -182,6 +183,7 @@ func TestDurableTurnOperationCallIsReplayedOnceAfterAKilledProcess(t *testing.T)
 }
 
 func TestDurableTurnOperationKilledBetweenCommitAndSuccessIsSettledFromItsReceipt(t *testing.T) {
+	t.Parallel()
 	suite := startKilledSuite(t, "operation-committed")
 	suite.child.waitKillPoint(t, "the handler committed", suite.ledger.exists(t, afterCommitGate+".entered"))
 	requireOneCommit(t, suite.db, operationtest.Change)
@@ -197,6 +199,7 @@ func TestDurableTurnOperationKilledBetweenCommitAndSuccessIsSettledFromItsReceip
 }
 
 func TestDurableTurnApprovedDestructiveCallSurvivesReplay(t *testing.T) {
+	t.Parallel()
 	suite := startKilledSuite(t, "operation-destructive")
 	suite.child.waitKillPoint(t, "the approved deletion is entered before its commit", suite.ledger.exists(t, beforeCommitGate+".entered"))
 	suite.ledger.requireCount(t, approvalCalls, 1)
@@ -214,6 +217,7 @@ func TestDurableTurnApprovedDestructiveCallSurvivesReplay(t *testing.T) {
 }
 
 func TestDurableTurnLoadedOperationsReplayDeterministically(t *testing.T) {
+	t.Parallel()
 	suite := startKilledSuite(t, "operation-search-replay")
 	suite.child.waitKillPoint(t, "the handler is entered before its commit", suite.ledger.exists(t, beforeCommitGate+".entered"))
 	if n := len(suite.ledger.records(t, modelDeclarations)); n != 2 {

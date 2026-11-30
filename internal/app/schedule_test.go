@@ -72,6 +72,7 @@ func cronCompletedBatch(turnID, text string) []turn.Event {
 }
 
 func TestEngineTurnRunnerRendersTerminalText(t *testing.T) {
+	t.Parallel()
 	db := cronTestDB(t)
 	engine := &fakeCronEngine{batches: [][]turn.Event{cronCompletedBatch("turn-1", "nightly done")}}
 	runner := &engineTurnRunner{engine: engine, sessions: turnstore.NewSessionService(db)}
@@ -95,6 +96,7 @@ func TestEngineTurnRunnerRendersTerminalText(t *testing.T) {
 }
 
 func TestEngineTurnRunnerFailedAndTruncated(t *testing.T) {
+	t.Parallel()
 	db := cronTestDB(t)
 	engine := &fakeCronEngine{batches: [][]turn.Event{
 		{
@@ -127,6 +129,7 @@ func TestEngineTurnRunnerFailedAndTruncated(t *testing.T) {
 }
 
 func TestEngineTurnRunnerMapsOverload(t *testing.T) {
+	t.Parallel()
 	db := cronTestDB(t)
 	engine := &fakeCronEngine{errs: []error{fault.New(turn.ErrorCodeRuntimeOverloaded, "full")}}
 	runner := &engineTurnRunner{engine: engine, sessions: turnstore.NewSessionService(db)}
@@ -177,6 +180,7 @@ func testCronBroadcaster(t *testing.T, db *sql.DB, started *[]string) *broadcast
 }
 
 func TestCronNotifierSubmitsBroadcast(t *testing.T) {
+	t.Parallel()
 	db := cronTestDB(t)
 	var started []string
 	notifier := &cronNotifier{broadcaster: testCronBroadcaster(t, db, &started)}
@@ -209,6 +213,7 @@ func TestCronNotifierSubmitsBroadcast(t *testing.T) {
 }
 
 func TestScheduleStoreAdapterRoundTrip(t *testing.T) {
+	t.Parallel()
 	db := cronTestDB(t)
 	jobs, err := schedule.NewSQLiteStore(db)
 	if err != nil {
@@ -232,6 +237,7 @@ func TestScheduleStoreAdapterRoundTrip(t *testing.T) {
 }
 
 func TestBuildScheduleRunnerSmoke(t *testing.T) {
+	t.Parallel()
 	db := cronTestDB(t)
 	var started []string
 	mod, err := schedule.New(&schedule.ModuleDeps{
@@ -271,6 +277,7 @@ func (r *recordingScheduleRegistrar) RegisterHandler(name string, _ durable.Hand
 }
 
 func TestRegisterScheduleHandler(t *testing.T) {
+	t.Parallel()
 	db := cronTestDB(t)
 	var started []string
 	mod, err := schedule.New(&schedule.ModuleDeps{
@@ -413,6 +420,7 @@ func testScheduleModule(t *testing.T, db *sql.DB, starter schedule.Starter, logg
 }
 
 func TestResumeScheduleRuns(t *testing.T) {
+	t.Parallel()
 	db := cronTestDB(t)
 	yesterday := time.Now().UTC().Truncate(24 * time.Hour).Add(-3 * time.Hour)
 	manual := time.Now().UTC().Add(-time.Hour).Truncate(time.Second).Add(7 * time.Nanosecond)
@@ -483,6 +491,7 @@ func (l *passLogs) warned() bool {
 }
 
 func TestSchedulePassPicksUpAManualOccurrence(t *testing.T) {
+	t.Parallel()
 	db := cronTestDB(t)
 	seedScheduleJobs(t, db, []scheduleSeed{{id: "job-1", state: schedule.JobActive}})
 	rt := durabletest.NewFake()
@@ -583,6 +592,7 @@ func runState(t *testing.T, rt durable.Runtime, key string) durable.RunState {
 }
 
 func TestScheduleRunsAreRestartedAtBootOnly(t *testing.T) {
+	t.Parallel()
 	db := cronTestDB(t)
 	manual := time.Now().UTC().Add(-time.Hour).Truncate(time.Second).Add(7 * time.Nanosecond)
 	seedScheduleJobs(t, db, []scheduleSeed{{id: "job-1", state: schedule.JobActive, fired: manual}})

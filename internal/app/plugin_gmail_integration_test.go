@@ -12,6 +12,7 @@ import (
 )
 
 func TestIntegrationGmailConnectorRunsInsideTheSandbox(t *testing.T) {
+	t.Parallel()
 	f := newGmailFixture(t, connector.NewSandboxStarter(sandbox.Start))
 	f.api.setList("m1", "m2")
 	for _, id := range []string{"m1", "m2"} {

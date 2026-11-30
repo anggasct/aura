@@ -44,6 +44,7 @@ func chatTestConfig(t *testing.T, suffix, failingURL, backupURL string) (cfg *ap
 }
 
 func TestChatWireFailsOverThroughRoute(t *testing.T) {
+	t.Parallel()
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 
 	failingHits := 0
@@ -121,6 +122,7 @@ func TestChatWireFailsOverThroughRoute(t *testing.T) {
 }
 
 func TestChatWireUnknownRouteFailsClosed(t *testing.T) {
+	t.Parallel()
 	cfg, _ := chatTestConfig(t, "failclosed", "http://127.0.0.1:1", "http://127.0.0.1:2")
 	routeModel, err := model.RouteModelName(cfg.Models, cfg.ModelRoutes, "fallback-model")
 	if err != nil {
@@ -138,6 +140,7 @@ func TestChatWireUnknownRouteFailsClosed(t *testing.T) {
 }
 
 func TestChatWireCostBudget(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name          string
 		costBudgetUSD float64

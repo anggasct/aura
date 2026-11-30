@@ -33,6 +33,7 @@ func hookTurnRequest() *turn.TurnRequest {
 }
 
 func TestMemoryProjectionJournalSeeded(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db := newMemoryTestDB(t)
 	sessions := turnstore.NewSessionService(db)
@@ -111,6 +112,7 @@ func TestMemoryProjectionJournalSeeded(t *testing.T) {
 }
 
 func TestMemoryProjectionCrossSessionFallbackRealStore(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db := newMemoryTestDB(t)
 	sessions := turnstore.NewSessionService(db)
@@ -160,6 +162,7 @@ func TestMemoryProjectionCrossSessionFallbackRealStore(t *testing.T) {
 }
 
 func TestMemoryProjectionSecretDropRealStore(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db := newMemoryTestDB(t)
 	sessions := turnstore.NewSessionService(db)
@@ -198,6 +201,7 @@ func TestMemoryProjectionSecretDropRealStore(t *testing.T) {
 }
 
 func TestMemoryHookProjectsAndPurges(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db := newMemoryTestDB(t)
 	sessions := turnstore.NewSessionService(db)
@@ -229,6 +233,7 @@ func TestMemoryHookProjectsAndPurges(t *testing.T) {
 }
 
 func TestMemoryHookLabelsUserInputByPrincipal(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		principal string
@@ -295,6 +300,7 @@ func capableMemorySummaryModel() *memory.SummaryModel {
 }
 
 func TestMemoryHookSummarizesClosedRange(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db := newMemoryTestDB(t)
 	sessions := turnstore.NewSessionService(db)
@@ -359,6 +365,7 @@ func TestMemoryHookSummarizesClosedRange(t *testing.T) {
 }
 
 func TestMemoryHookSkipsRangeSummaryWithoutSummarizer(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db := newMemoryTestDB(t)
 	sessions := turnstore.NewSessionService(db)
@@ -389,6 +396,7 @@ func TestMemoryHookSkipsRangeSummaryWithoutSummarizer(t *testing.T) {
 }
 
 func TestOwnerDiscordMemoryIsOwnerKeyedAndHiddenFromTrusted(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db := newMemoryTestDB(t)
 	sessions := turnstore.NewSessionService(db)

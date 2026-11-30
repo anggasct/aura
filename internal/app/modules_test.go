@@ -10,6 +10,7 @@ import (
 )
 
 func TestComposePostTurnHooks(t *testing.T) {
+	t.Parallel()
 	if composeTurnHooks(nil) != nil || composeTurnHooks([]turn.TurnHook{nil}) != nil {
 		t.Fatal("composed hook from nothing")
 	}

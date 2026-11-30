@@ -22,6 +22,7 @@ func registerGitHubModule(t *testing.T, executor *runtimeadk.BrokerExecutor, cfg
 }
 
 func TestWorkflowCorrelationStoreMapsErrorsAndDurableKey(t *testing.T) {
+	t.Parallel()
 	_, wfStore := githubTestStore(t)
 	runID := githubTestBinding(t, wfStore, durabletest.NewFake())
 	adapted := newWorkflowCorrelationStore(wfStore)

@@ -60,6 +60,7 @@ func (f *fakeOfferer) ReplyTarget(sessionID string) (access.HandoffTarget, bool)
 }
 
 func TestProposalCardsOfferTheBoundAccountAndDecideThroughTheCLIPath(t *testing.T) {
+	t.Parallel()
 	h := proposalFixture(t)
 	other := &fakeOfferer{}
 	bound := &fakeOfferer{sessions: map[string]bool{h.owner.SessionID: true}}
@@ -102,6 +103,7 @@ func TestProposalCardsOfferTheBoundAccountAndDecideThroughTheCLIPath(t *testing.
 }
 
 func TestProposalIsKeptWhenNoCardCanBeOffered(t *testing.T) {
+	t.Parallel()
 	h := proposalFixture(t)
 	failing := &fakeOfferer{fail: errors.New("owner has no discord identity")}
 	h.rebuildController(t, &workflowProposalOffererAdapter{offerer: failing})
@@ -117,6 +119,7 @@ func TestProposalIsKeptWhenNoCardCanBeOffered(t *testing.T) {
 }
 
 func TestProposalOfferersFollowTheChannelOrderOfTheBuiltPorts(t *testing.T) {
+	t.Parallel()
 	db := discordTestDB(t)
 	cfg := enabledDiscordConfig()
 	telegramCfg := enabledTelegramConfig()

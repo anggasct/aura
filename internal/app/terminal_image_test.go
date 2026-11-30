@@ -20,6 +20,7 @@ func (c *captureEngine) Run(_ context.Context, req *turn.TurnRequest) iter.Seq2[
 }
 
 func TestTerminalRunnerPreservesImageParts(t *testing.T) {
+	t.Parallel()
 	engine := &captureEngine{}
 	runner, err := terminal.NewRuntimeRunner(engine, "")
 	if err != nil {

@@ -32,6 +32,7 @@ func openSkillsTestStore(t *testing.T) *skills.SQLiteStore {
 }
 
 func TestSkillStoreRegistryRoundTrip(t *testing.T) {
+	t.Parallel()
 	registry := openSkillsTestStore(t)
 	ctx := t.Context()
 	inserted, err := registry.UpsertScan(ctx, &skills.Record{
@@ -58,6 +59,7 @@ func TestSkillStoreRegistryRoundTrip(t *testing.T) {
 }
 
 func TestBuildSkillsEngine(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "chat.db")
 	sqlitetest.Seed(t, dbPath, Schemas()...)
 	chatDB, err := sqlite.Open(t.Context(), dbPath, sqlite.Options{})
@@ -96,6 +98,7 @@ func TestBuildSkillsEngine(t *testing.T) {
 }
 
 func TestSkillStoreBusyStaysStorageBusy(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "busy.db")
 	sqlitetest.Seed(t, dbPath, Schemas()...)
 	holder, err := sqlite.Open(t.Context(), dbPath, sqlite.Options{BusyTimeout: time.Millisecond})

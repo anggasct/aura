@@ -18,6 +18,7 @@ import (
 )
 
 func TestTrustGrantCardsShowWhatTheyGrant(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		opID   string
 		tokens []string
@@ -59,6 +60,7 @@ func TestTrustGrantCardsShowWhatTheyGrant(t *testing.T) {
 }
 
 func TestSkillsCreateChatPromptsForDescription(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	chat, err := operation.NewChat(&operation.ChatDeps{Registry: rig.Registry})
 	if err != nil {
@@ -135,6 +137,7 @@ func (l fixedActivationLog) Activations(_ context.Context, _ string, _ int) ([]t
 }
 
 func TestSkillsAcceptedOnTaintedTurnPersistsTaintSource(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	staged, err := rig.skillsEngine.StageDraft(t.Context(), "tainted-reaccept", "A skill accepted on a tainted turn.", rig.skillsRoot)
 	if err != nil {
@@ -258,6 +261,7 @@ func TestSkillsAcceptedOnTaintedTurnPersistsTaintSource(t *testing.T) {
 }
 
 func TestExtensionsParityAcrossSurfaces(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	chat, err := operation.NewChat(&operation.ChatDeps{Registry: rig.Registry})
 	if err != nil {
@@ -313,6 +317,7 @@ func TestExtensionsParityAcrossSurfaces(t *testing.T) {
 }
 
 func TestExtensionsChatCommandsRequireDirectOwnerChat(t *testing.T) {
+	t.Parallel()
 	for _, channel := range []string{principal.ChannelTelegram, principal.ChannelDiscord} {
 		t.Run(channel+" refuses non-direct channels", func(t *testing.T) {
 			rig := newChatRigE2E(t)
@@ -346,6 +351,7 @@ func TestExtensionsChatCommandsRequireDirectOwnerChat(t *testing.T) {
 }
 
 func TestExtensionsChatTrustGrantsRequireConfirmationCode(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		command func(rig *chatRigE2E) string
@@ -405,6 +411,7 @@ func TestExtensionsChatTrustGrantsRequireConfirmationCode(t *testing.T) {
 }
 
 func TestExtensionsChatCommandsAreAnsweredOnceWhenAMessageIsRedelivered(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		setup   func(t *testing.T, rig *chatRigE2E)

@@ -153,6 +153,7 @@ func waitBroadcastRow(t *testing.T, fixture *replayFixture, id, want string) {
 }
 
 func TestBroadcastReplay_CrashBetweenSendAndSettle(t *testing.T) {
+	t.Parallel()
 	fixture := newReplayFixture(t, 0)
 	seedReplayItem(t, fixture, "bcst-1", "scheduled", time.Now().UTC())
 
@@ -223,6 +224,7 @@ func (s *crashAdapter) ClaimDispatchSlot(ctx context.Context, alias string, now 
 }
 
 func TestBroadcastReplay_CancelMidSleepRedrives(t *testing.T) {
+	t.Parallel()
 	clock := durabletest.NewManualClock(time.Now().UTC())
 	first := durabletest.NewFake().WithClock(clock)
 	fixture := newReplayFixture(t, time.Hour)

@@ -65,5 +65,6 @@ func joinOrDash(values []string) string {
 }
 
 func TestOperationCatalogGolden(t *testing.T) {
+	t.Parallel()
 	compareAppGolden(t, "operation-catalog.txt", strings.Join(operationCatalogLines(operationCatalogs()), "\n")+"\n")
 }

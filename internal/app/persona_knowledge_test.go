@@ -9,6 +9,7 @@ import (
 )
 
 func TestRegistryPersonasListKnowledgeByClassFromTheConfig(t *testing.T) {
+	t.Parallel()
 	path := writeAgentsConfig(t, `storage:
   path: `+t.TempDir()+`
 agents:

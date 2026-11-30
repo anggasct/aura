@@ -11,6 +11,7 @@ import (
 )
 
 func TestApprovedProposalRecordsTheApprover(t *testing.T) {
+	t.Parallel()
 	approvals := []string{"cli", "card"}
 	for _, via := range approvals {
 		for _, tainted := range []bool{false, true} {

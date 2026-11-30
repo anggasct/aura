@@ -8,6 +8,7 @@ import (
 )
 
 func TestForwardInterrupts(t *testing.T) {
+	t.Parallel()
 	signals := make(chan os.Signal, 1)
 	forwarded, stop := forwardInterrupts(context.Background(), signals)
 	signals <- os.Interrupt
@@ -20,6 +21,7 @@ func TestForwardInterrupts(t *testing.T) {
 }
 
 func TestShouldUseTTY(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name          string
 		present       chatPresentation

@@ -34,6 +34,7 @@ func newMemoryTestDB(t *testing.T) *sql.DB {
 }
 
 func TestMemoryDocumentStoreRoundTrip(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db := newMemoryTestDB(t)
 	if _, err := db.ExecContext(ctx, `INSERT INTO session (id, owner_id, metadata_json, created_at, updated_at) VALUES (?,?,?,?,?)`,
@@ -69,6 +70,7 @@ func TestMemoryDocumentStoreRoundTrip(t *testing.T) {
 }
 
 func TestBuildMemoryRuntime(t *testing.T) {
+	t.Parallel()
 	db := newMemoryTestDB(t)
 	cfg := appconfig.Default()
 	mod, err := memory.New(t.Context(), &memory.Deps{
@@ -182,6 +184,7 @@ func recallTurnRequest(sessionID, text string) *turn.TurnRequest {
 }
 
 func TestBuildMemorySummaryDefaultsToAuxiliaryRoute(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	auxModel := "aux-" + suffix
@@ -227,6 +230,7 @@ func TestBuildMemorySummaryDefaultsToAuxiliaryRoute(t *testing.T) {
 }
 
 func TestBuildMemorySummaryHonorsSummarizeOverride(t *testing.T) {
+	t.Parallel()
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	route := "summary-route-" + suffix
 	overrideModel := "override-" + suffix
@@ -250,6 +254,7 @@ func TestBuildMemorySummaryHonorsSummarizeOverride(t *testing.T) {
 }
 
 func TestMemoryRuntimeRecallStaysRaw(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	route := "memory-recall-" + suffix
@@ -357,6 +362,7 @@ func (f *capturingRecallLLM) GenerateContent(_ context.Context, req *adkmodel.LL
 }
 
 func TestBuildMemoryWiresCompactionLiveWindow(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db := newMemoryTestDB(t)
 	cfg := appconfig.Default()

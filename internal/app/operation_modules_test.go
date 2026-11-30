@@ -26,6 +26,7 @@ func groupNames(catalogs []operation.Catalog) []string {
 }
 
 func TestAServerOffersAModuleGroupOnlyWhenTheModuleIsEnabled(t *testing.T) {
+	t.Parallel()
 	enabledProfile := profile.Default()
 	disabledChildren := child.Default()
 	disabledChildren.Enabled = false
@@ -69,6 +70,7 @@ func TestAServerOffersAModuleGroupOnlyWhenTheModuleIsEnabled(t *testing.T) {
 }
 
 func TestADisabledProfileLeavesNoToolAndNoDescriptionLine(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		profile bool
@@ -138,6 +140,7 @@ func onlyGroups(catalogs []operation.Catalog, names ...string) []operation.Catal
 }
 
 func TestAPersonaMayListAModuleToolWhileTheModuleIsDisabled(t *testing.T) {
+	t.Parallel()
 	cfg := appconfig.Default()
 	cfg.Profile = nil
 	cfg.Memory.Enabled = false

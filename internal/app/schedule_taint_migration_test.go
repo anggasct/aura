@@ -100,6 +100,7 @@ func readMarkedJobs(t *testing.T, db *sql.DB) map[string]markedJob {
 }
 
 func TestAgentCreatedJobsAreTaintedOnUpgrade(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	history := Migrations()
 	step := slices.IndexFunc(history, func(m sqlite.Migration) bool { return m.Owner == "schedule" && m.Version == 29 })
