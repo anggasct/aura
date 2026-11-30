@@ -113,7 +113,7 @@ func Catalog() operation.Catalog {
 					{Name: "limit", Kind: operation.KindInteger, Summary: "maximum rows to show", Minimum: ptr(1), Maximum: ptr(maxRunsPerListed), Default: json.RawMessage(defaultRunsLimit)},
 				},
 				Output: operation.Output{Kind: operation.OutputTable, Fields: []operation.OutputField{
-					{Name: "id"}, {Name: "scheduled_for"}, {Name: "state"}, {Name: "turn"},
+					{Name: "id"}, {Name: "scheduled_for"}, {Name: "state"}, {Name: "turn"}, {Name: "error"},
 				}},
 			},
 		},

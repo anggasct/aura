@@ -20,6 +20,7 @@ func TestScheduleRecorderEmitsLifecycleMetrics(t *testing.T) {
 	recorder.Record(ctx, &ScheduleObservation{State: "completed", Result: "settled", Age: 30 * time.Second})
 	recorder.Record(ctx, &ScheduleObservation{State: "failed", Result: "settled", Age: time.Minute})
 	recorder.Record(ctx, &ScheduleObservation{Result: "retried"})
+	recorder.Record(ctx, &ScheduleObservation{State: "failed", Result: "notify_failed"})
 	names := map[string]bool{}
 	for _, scope := range collectMetrics(t, reader).ScopeMetrics {
 		for _, point := range scope.Metrics {
@@ -32,6 +33,7 @@ func TestScheduleRecorderEmitsLifecycleMetrics(t *testing.T) {
 		MetricScheduleSettlesTotal,
 		MetricScheduleSettleAge,
 		MetricScheduleRetriesTotal,
+		MetricScheduleNotifyFailuresTotal,
 	} {
 		if !names[want] {
 			t.Errorf("metric %q missing", want)

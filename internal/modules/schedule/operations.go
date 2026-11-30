@@ -418,6 +418,7 @@ type listedRun struct {
 	ScheduledFor string `json:"scheduled_for"`
 	State        string `json:"state"`
 	Turn         string `json:"turn"`
+	Error        string `json:"error"`
 }
 
 func (o *Operations) runs(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -436,7 +437,7 @@ func (o *Operations) runs(ctx context.Context, call *operation.Call) (operation.
 	for i := range items {
 		rows = append(rows, listedRun{
 			ID: items[i].ID, ScheduledFor: items[i].ScheduledForUTC.Format(time.RFC3339),
-			State: items[i].State, Turn: items[i].TurnID,
+			State: items[i].State, Turn: items[i].TurnID, Error: items[i].SafeErrorCode,
 		})
 	}
 	if err := ctx.Err(); err != nil {

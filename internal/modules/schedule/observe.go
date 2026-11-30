@@ -6,9 +6,10 @@ import (
 )
 
 const (
-	ResultFired   = "fired"
-	ResultSettled = "settled"
-	ResultRetried = "retried"
+	ResultFired        = "fired"
+	ResultSettled      = "settled"
+	ResultRetried      = "retried"
+	ResultNotifyFailed = "notify_failed"
 )
 
 type Observation struct {

@@ -159,6 +159,17 @@ func (s *fakeJobStore) stateAt(jobID string, instant time.Time) string {
 	return s.occurrences[id].State
 }
 
+func (s *fakeJobStore) occurrenceAt(jobID string, instant time.Time) *Occurrence {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, ok := s.byFire[jobID+"|"+instant.UTC().Format(time.RFC3339Nano)]
+	if !ok {
+		return nil
+	}
+	row := s.occurrences[id]
+	return &row
+}
+
 func (s *fakeJobStore) recordedWrites() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -357,6 +368,14 @@ type runFixture struct {
 	service *Service
 	job     Job
 	horizon time.Time
+	obsMu   sync.Mutex
+	obs     []Observation
+}
+
+func (f *runFixture) observed() []Observation {
+	f.obsMu.Lock()
+	defer f.obsMu.Unlock()
+	return slices.Clone(f.obs)
 }
 
 func newRunFixture(t *testing.T, mutate func(*JobSpec)) *runFixture {
@@ -366,7 +385,21 @@ func newRunFixture(t *testing.T, mutate func(*JobSpec)) *runFixture {
 		mutate(spec)
 	}
 	f := &runFixture{store: newFakeJobStore(), turns: &fakeTurnRunner{}, notify: &fakeNotifier{}, starter: &recordingStarter{}, logs: &recordingLogs{}, runtime: durabletest.NewFake()}
-	runner, err := NewRunner(&RunnerDeps{Jobs: f.store, Turns: f.turns, Notify: f.notify, Starter: f.starter, Logger: slog.New(f.logs)})
+	runner, err := NewRunner(&RunnerDeps{
+		Jobs:    f.store,
+		Turns:   f.turns,
+		Notify:  f.notify,
+		Starter: f.starter,
+		Logger:  slog.New(f.logs),
+		Observer: func(_ context.Context, observation *Observation) {
+			if observation == nil {
+				return
+			}
+			f.obsMu.Lock()
+			f.obs = append(f.obs, *observation)
+			f.obsMu.Unlock()
+		},
+	})
 	if err != nil {
 		t.Fatalf("NewRunner(): %v", err)
 	}
@@ -941,14 +974,97 @@ func TestOccurrenceRunSettlesFailedOnPermanentTurnError(t *testing.T) {
 	}
 }
 
+type testNotifyCode string
+
 func TestOccurrenceRunGoesOnAfterANotifierError(t *testing.T) {
 	inBubble(t, nil, func(t *testing.T, f *runFixture) {
 		f.notify.err = errors.New("broadcast unavailable")
 		fire := f.nextFire(t)
 		f.succeed(t, f.scheduled(t, fire))
-		f.expectRow(t, fire, rowExpectation{state: OccurrenceCompleted, turns: 1, next: 1})
+		f.expectRow(t, fire, rowExpectation{state: OccurrenceFailed, turns: 1, next: 1})
+		row := f.store.occurrenceAt(f.job.ID, fire)
+		if row == nil {
+			t.Fatal("occurrence row not found")
+		}
+		if row.TurnID == "" {
+			t.Error("turn_id was cleared on notify failure, want preserved turn_id")
+		}
+		if row.SafeErrorCode != "notify_failed:unknown" {
+			t.Errorf("safe_error_code = %q, want notify_failed:unknown", row.SafeErrorCode)
+		}
 		if warnings := f.logs.warned(); !slices.Equal(warnings, []string{"schedule notification failed"}) {
 			t.Errorf("warnings = %v, want one notification warning", warnings)
+		}
+		notifyFailedObs := 0
+		for _, obs := range f.observed() {
+			if obs.Result == ResultNotifyFailed {
+				notifyFailedObs++
+			}
+		}
+		if notifyFailedObs != 1 {
+			t.Errorf("ResultNotifyFailed observations = %d, want 1", notifyFailedObs)
+		}
+	})
+}
+
+func TestOccurrenceNotifierCodedFaultRecordsSafeErrorCode(t *testing.T) {
+	inBubble(t, nil, func(t *testing.T, f *runFixture) {
+		f.notify.err = fault.New(testNotifyCode("channel_unknown"), "destination channel is not registered")
+		fire := f.nextFire(t)
+		f.succeed(t, f.scheduled(t, fire))
+		f.expectRow(t, fire, rowExpectation{state: OccurrenceFailed, turns: 1, next: 1})
+		row := f.store.occurrenceAt(f.job.ID, fire)
+		if row == nil {
+			t.Fatal("occurrence row not found")
+		}
+		if row.TurnID == "" {
+			t.Error("turn_id was cleared on coded notify failure, want preserved turn_id")
+		}
+		if row.SafeErrorCode != "notify_failed:channel_unknown" {
+			t.Errorf("safe_error_code = %q, want notify_failed:channel_unknown", row.SafeErrorCode)
+		}
+	})
+}
+
+func TestDecodeNotifyJournalLegacyAndSanitization(t *testing.T) {
+	if got := decodeNotifyJournal([]byte(notifySent)); got != "" {
+		t.Errorf("sent = %q, want empty", got)
+	}
+	if got := decodeNotifyJournal(nil); got != "" {
+		t.Errorf("empty = %q, want empty", got)
+	}
+	if got := decodeNotifyJournal([]byte(notifyFailed)); got != "notify_failed:unknown" {
+		t.Errorf("legacy failed = %q, want notify_failed:unknown", got)
+	}
+	if got := decodeNotifyJournal([]byte("notify_failed:channel_unknown")); got != "notify_failed:channel_unknown" {
+		t.Errorf("coded = %q, want notify_failed:channel_unknown", got)
+	}
+	if got := sanitizeNotifyErrorCode(fault.New(testNotifyCode("INVALID SPACE!"), "bad")); got != "notify_failed:unknown" {
+		t.Errorf("invalid code = %q, want notify_failed:unknown", got)
+	}
+}
+
+func TestSettleConflictDoesNotEmitNotifyFailedMetric(t *testing.T) {
+	inBubble(t, nil, func(t *testing.T, f *runFixture) {
+		fire := f.nextFire(t)
+		occ := &Occurrence{ID: "occ-conflict", JobID: f.job.ID, ScheduledForUTC: fire, State: OccurrenceCompleted}
+		f.store.mu.Lock()
+		f.store.occurrences[occ.ID] = *occ
+		f.store.mu.Unlock()
+
+		before := len(f.observed())
+		if err := f.runner.settle(t.Context(), occ, &settlement{
+			state:         OccurrenceFailed,
+			turnID:        "turn-1",
+			safeErrorCode: "notify_failed:channel_unknown",
+			notifyFailed:  true,
+		}); err != nil {
+			t.Fatalf("settle(conflict): %v", err)
+		}
+		for _, obs := range f.observed()[before:] {
+			if obs.Result == ResultNotifyFailed {
+				t.Fatalf("emitted ResultNotifyFailed on settle conflict: %+v", obs)
+			}
 		}
 	})
 }
