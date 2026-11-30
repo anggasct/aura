@@ -3615,7 +3615,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Stage a new skill draft into quarantine\n\nStages a new skill draft with a SKILL.md manifest under the pending staging area and registers it in quarantine for review.",
+      "description": "Stage a new skill draft into quarantine\n\nStages a new skill draft with a SKILL.md manifest and optional instructions, scripts, references, and requested capabilities under the pending staging area and registers it in quarantine for review.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/skills.create/v1",
@@ -3632,6 +3632,82 @@
             "minLength": 1,
             "maxLength": 1024,
             "description": "skill description"
+          },
+          "instructions": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536,
+            "description": "skill markdown instructions body"
+          },
+          "requested_capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "description": "requested capabilities"
+          },
+          "compatibility": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "compatibility notes"
+          },
+          "license": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "skill license"
+          },
+          "scripts": {
+            "type": "array",
+            "description": "Bundled scripts staged under scripts/ (max 16 files, 64 KiB each).",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "content": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 65536
+                }
+              },
+              "required": [
+                "path",
+                "content"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "references": {
+            "type": "array",
+            "description": "Reference files staged under references/ (max 16 files, 64 KiB each).",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "content": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 65536
+                }
+              },
+              "required": [
+                "path",
+                "content"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -3651,7 +3727,13 @@
       "orchestration": false,
       "display": [
         "name",
-        "description"
+        "description",
+        "instructions",
+        "requested_capabilities",
+        "compatibility",
+        "license",
+        "scripts",
+        "references"
       ],
       "has_validator": false,
       "risk": "change",

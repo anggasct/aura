@@ -176,6 +176,9 @@ func (e *Engine) Refresh(ctx context.Context) error {
 			continue
 		}
 		scanned, ok := fresh[record.ID]
+		if !ok {
+			scanned, ok = e.loadPendingRecord(ctx, record)
+		}
 		if !ok || scanned.Manifest == nil {
 			continue
 		}
@@ -252,6 +255,45 @@ func (e *Engine) scanRoots(ctx context.Context) (map[string]*ScannedDir, error) 
 	return fresh, nil
 }
 
+func (e *Engine) loadPendingRecord(ctx context.Context, record *Record) (*ScannedDir, bool) {
+	origin, err := parseLocalOrigin(record.Origin)
+	if err != nil || origin.Kind != OriginPending {
+		return nil, false
+	}
+	if !e.isPendingOriginDir(origin.Root, origin.Scope) {
+		e.logger.WarnContext(ctx, "accepted pending skill failed verification on refresh",
+			"component", "skills",
+			"id", record.ID)
+		return nil, false
+	}
+	res := ScanDir(ctx, origin.Root, origin.Scope)
+	if res.Err != nil || len(res.Findings) > 0 || res.Scanned == nil || res.Scanned.Manifest == nil || res.Scanned.Digest != record.Digest {
+		e.logger.WarnContext(ctx, "accepted pending skill failed verification on refresh",
+			"component", "skills",
+			"id", record.ID)
+		return nil, false
+	}
+	res.Scanned.Contents = nil
+	return res.Scanned, true
+}
+
+func (e *Engine) isPendingOriginDir(dir, scope string) bool {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return false
+	}
+	parent := filepath.Dir(dir)
+	name := filepath.Base(dir)
+	if !validSkillName(name) {
+		return false
+	}
+	for _, root := range e.roots {
+		if root.scope == scope && parent == filepath.Join(root.dir, pendingDirName) {
+			return true
+		}
+	}
+	return false
+}
+
 func readRootDirs(handle *os.Root) ([]string, error) {
 	dir, err := handle.Open(".")
 	if err != nil {
@@ -264,7 +306,7 @@ func readRootDirs(handle *os.Root) ([]string, error) {
 	}
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || entry.Name() == pendingDirName {
 			continue
 		}
 		names = append(names, entry.Name())

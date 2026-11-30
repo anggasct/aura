@@ -3,6 +3,7 @@ package skills
 import (
 	"context"
 	"encoding/json"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,17 +17,27 @@ const (
 )
 
 const (
-	maxGrantRunes   = 128
-	maxReasonRunes  = 500
-	maxReviewLinks  = 64
-	maxLinkRunes    = 2048
-	maxLinkScanKiB  = 32
-	maxLinkScanFile = 8
+	maxGrantRunes        = 128
+	maxReasonRunes       = 500
+	maxReviewLinks       = 64
+	maxLinkRunes         = 2048
+	maxLinkScanKiB       = 32
+	maxLinkScanFile      = 8
+	maxScriptPreviewByte = 4096
+	maxShebangBytes      = 256
 )
 
 var validGrantPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._:-]{0,127}$`)
 
 var linkPattern = regexp.MustCompile(`https?://[^\s)'">\]]+`)
+
+type ScriptInfo struct {
+	Path        string `json:"path"`
+	SizeBytes   int64  `json:"size_bytes"`
+	SHA256      string `json:"sha256"`
+	Interpreter string `json:"interpreter"`
+	Preview     string `json:"preview"`
+}
 
 type ReviewBundle struct {
 	ID                  string
@@ -40,11 +51,13 @@ type ReviewBundle struct {
 	AllowedTools        []string
 	Granted             []string
 	Scripts             []string
+	ScriptDetails       []ScriptInfo
 	Files               []string
 	Links               []string
 	Findings            []string
 	ReviewedAt          string
 	AcceptedTaintSource string
+	AuthoredTaintSource string
 	DigestChanged       bool
 }
 
@@ -58,9 +71,10 @@ type AuditEvent struct {
 }
 
 type localOrigin struct {
-	Kind  string `json:"kind"`
-	Scope string `json:"scope"`
-	Root  string `json:"root"`
+	Kind                string `json:"kind"`
+	Scope               string `json:"scope"`
+	Root                string `json:"root"`
+	AuthoredTaintSource string `json:"authored_taint_source,omitempty"`
 }
 
 func parseLocalOrigin(raw string) (localOrigin, error) {
@@ -103,6 +117,7 @@ func (e *Engine) Review(ctx context.Context, id string) (ReviewBundle, error) {
 		State:               record.State,
 		ReviewedAt:          record.ReviewedAt,
 		AcceptedTaintSource: record.AcceptedTaintSource,
+		AuthoredTaintSource: origin.AuthoredTaintSource,
 	}
 	requested, err := decodeCapabilities(record.Requested)
 	if err != nil {
@@ -128,10 +143,21 @@ func (e *Engine) Review(ctx context.Context, id string) (ReviewBundle, error) {
 		bundle.Files = append(bundle.Files, file.Path)
 		if strings.HasPrefix(file.Path, "scripts/") {
 			bundle.Scripts = append(bundle.Scripts, file.Path)
+			content := scanned.Contents[file.Path]
+			bundle.ScriptDetails = append(bundle.ScriptDetails, ScriptInfo{
+				Path:        file.Path,
+				SizeBytes:   file.Size,
+				SHA256:      file.Digest,
+				Interpreter: classifyScriptInterpreter(file.Path, content),
+				Preview:     scriptPreview(content),
+			})
 		}
 	}
 	slices.Sort(bundle.Files)
 	slices.Sort(bundle.Scripts)
+	slices.SortFunc(bundle.ScriptDetails, func(a, b ScriptInfo) int {
+		return strings.Compare(a.Path, b.Path)
+	})
 	if scanned.Manifest == nil {
 		return bundle, nil
 	}
@@ -313,4 +339,65 @@ func normalizeGrants(grants []string) ([]string, error) {
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+func classifyScriptInterpreter(relPath string, content []byte) string {
+	if !utf8.Valid(content) {
+		return "unsupported"
+	}
+	if len(content) >= 2 && content[0] == '#' && content[1] == '!' {
+		firstLine := string(content)
+		if idx := strings.IndexByte(firstLine, '\n'); idx >= 0 {
+			firstLine = firstLine[:idx]
+		}
+		firstLine = strings.TrimRight(firstLine, "\r")
+		if len(firstLine) > maxShebangBytes {
+			return "unsupported"
+		}
+		for i := range len(firstLine) {
+			if firstLine[i] < 0x20 || firstLine[i] > 0x7e {
+				return "unsupported"
+			}
+		}
+		switch firstLine {
+		case "#!/bin/sh", "#!/usr/bin/env sh":
+			return "sh"
+		case "#!/bin/bash", "#!/usr/bin/env bash":
+			return "bash"
+		case "#!/usr/bin/env python3", "#!/usr/bin/python3":
+			return "python3"
+		case "#!/usr/bin/env node", "#!/usr/bin/node":
+			return "node"
+		default:
+			return "unsupported"
+		}
+	}
+	switch strings.ToLower(path.Ext(relPath)) {
+	case ".sh":
+		return "sh"
+	case ".bash":
+		return "bash"
+	case ".py":
+		return "python3"
+	case ".js", ".mjs":
+		return "node"
+	default:
+		return "unsupported"
+	}
+}
+
+func scriptPreview(content []byte) string {
+	if !utf8.Valid(content) {
+		return ""
+	}
+	if len(content) <= maxScriptPreviewByte {
+		return string(content)
+	}
+	const suffix = "...[truncated]"
+	limit := maxScriptPreviewByte - len(suffix)
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(content[cut]) {
+		cut--
+	}
+	return string(content[:cut]) + suffix
 }

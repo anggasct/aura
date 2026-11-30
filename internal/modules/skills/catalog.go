@@ -1,6 +1,8 @@
 package skills
 
 import (
+	"encoding/json"
+
 	"github.com/anggasct/aura/internal/platform/operation"
 )
 
@@ -17,12 +19,24 @@ const (
 	operationShow     = "skills.show"
 	operationValidate = "skills.validate"
 
-	maxSkillIDBytes    = 256
-	maxDigestBytes     = 128
-	maxSkillNameBytes  = 64
-	maxSkillDescBytes  = 1024
-	maxSkillRootBytes  = 4096
-	maxSkillReasonText = 500
+	maxSkillIDBytes       = 256
+	maxDigestBytes        = 128
+	maxSkillNameBytes     = 64
+	maxSkillDescBytes     = 1024
+	maxSkillRootBytes     = 4096
+	maxSkillReasonText    = 500
+	maxCompatibilityBytes = 500
+	maxLicenseBytes       = 256
+	maxDraftFileCount     = 16
+	maxDraftFilePathBytes = 128
+	maxDraftFileBytes     = 64 << 10
+	maxDraftTotalBytes    = 512 << 10
+	maxRequestedCapCount  = 32
+)
+
+var (
+	createScriptsParamSchema    = json.RawMessage(`{"type":"array","description":"Bundled scripts staged under scripts/ (max 16 files, 64 KiB each).","maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":128},"content":{"type":"string","minLength":1,"maxLength":65536}},"required":["path","content"],"additionalProperties":false}}`)
+	createReferencesParamSchema = json.RawMessage(`{"type":"array","description":"Reference files staged under references/ (max 16 files, 64 KiB each).","maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":128},"content":{"type":"string","minLength":1,"maxLength":65536}},"required":["path","content"],"additionalProperties":false}}`)
 )
 
 func fieldsOutput(kind operation.OutputKind, names ...string) operation.Output {
@@ -71,7 +85,7 @@ func Catalog() operation.Catalog {
 			{
 				ID:          operationCreate,
 				Summary:     "Stage a new skill draft into quarantine",
-				Description: "Stages a new skill draft with a SKILL.md manifest under the pending staging area and registers it in quarantine for review.",
+				Description: "Stages a new skill draft with a SKILL.md manifest and optional instructions, scripts, references, and requested capabilities under the pending staging area and registers it in quarantine for review.",
 				Exposure:    operation.ExposureAgent,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitExternal,
@@ -79,9 +93,15 @@ func Catalog() operation.Catalog {
 				Params: []operation.Param{
 					{Name: "name", Kind: operation.KindString, Summary: "skill name", Required: true, MinLength: 1, MaxLength: maxSkillNameBytes},
 					{Name: "description", Kind: operation.KindString, Summary: "skill description", Required: true, MinLength: 1, MaxLength: maxSkillDescBytes, Prompt: "describe the skill"},
+					{Name: "instructions", Kind: operation.KindString, Summary: "skill markdown instructions body", MinLength: 1, MaxLength: maxInstructionRunes},
+					{Name: "requested_capabilities", Kind: operation.KindStrings, Summary: "requested capabilities"},
+					{Name: "compatibility", Kind: operation.KindString, Summary: "compatibility notes", MinLength: 1, MaxLength: maxCompatibilityBytes},
+					{Name: "license", Kind: operation.KindString, Summary: "skill license", MinLength: 1, MaxLength: maxLicenseBytes},
+					{Name: "scripts", Kind: operation.KindJSON, Summary: "bundled scripts under scripts/", Schema: createScriptsParamSchema},
+					{Name: "references", Kind: operation.KindJSON, Summary: "reference files under references/", Schema: createReferencesParamSchema},
 					{Name: "root", Kind: operation.KindString, Summary: "skill root (default: first configured root)", MinLength: 1, MaxLength: maxSkillRootBytes, Surfaces: []operation.Surface{operation.SurfaceCLI}},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "id", "name", "state", "digest"),
+				Output: fieldsOutput(operation.OutputRecord, "id", "name", "state", "digest", "files", "scripts", "requested", "authored_taint_source"),
 			},
 			{
 				ID:          operationDisable,
@@ -162,7 +182,8 @@ func Catalog() operation.Catalog {
 					operation.OutputRecord,
 					"id", "name", "state", "origin", "digest", "digest_changed",
 					"description", "compatibility", "requested", "allowed_tools",
-					"granted", "scripts", "files", "links", "findings",
+					"granted", "scripts", "script_details", "files", "links", "findings",
+					"authored_taint_source",
 				),
 			},
 			{

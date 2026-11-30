@@ -10,14 +10,16 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 type ModuleDeps struct {
-	Config      *Config
-	DB          *sql.DB
-	Activations ActivationLog
-	Logger      *slog.Logger
+	Config       *Config
+	DB           *sql.DB
+	Activations  ActivationLog
+	SecretSource secret.Source
+	Logger       *slog.Logger
 }
 
 type Module struct {
@@ -80,8 +82,9 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		defaultRoot = roots[0]
 	}
 	operations, err := NewOperations(&OperationDeps{
-		Engine:      engine,
-		DefaultRoot: defaultRoot,
+		Engine:       engine,
+		DefaultRoot:  defaultRoot,
+		SecretSource: deps.SecretSource,
 	})
 	if err != nil {
 		return nil, err

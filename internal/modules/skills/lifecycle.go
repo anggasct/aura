@@ -8,8 +8,12 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/anggasct/aura/internal/platform/secret"
 )
 
 const (
@@ -17,6 +21,23 @@ const (
 	maxSweepPerCycle = 16
 	maxDoctorRows    = 1024
 )
+
+type DraftFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+type DraftSpec struct {
+	Name                  string
+	Description           string
+	Instructions          string
+	License               string
+	Compatibility         string
+	RequestedCapabilities []string
+	Scripts               []DraftFile
+	References            []DraftFile
+	AuthoredTaintSource   string
+}
 
 type DoctorRow struct {
 	ID       string
@@ -59,43 +80,221 @@ func (e *Engine) checkStageDraft(ctx context.Context, name, description, root st
 }
 
 func (e *Engine) StageDraft(ctx context.Context, name, description, root string) (ScanSummary, error) {
-	scope, err := e.checkStageDraft(ctx, name, description, root)
+	return e.StageDraftPackage(ctx, &DraftSpec{
+		Name:        name,
+		Description: description,
+	}, root, nil)
+}
+
+func (e *Engine) StageDraftPackage(ctx context.Context, spec *DraftSpec, root string, secretScreen secret.Screen) (ScanSummary, error) {
+	if spec == nil {
+		return ScanSummary{}, errNilArgument("spec")
+	}
+	scope, err := e.checkStageDraft(ctx, spec.Name, spec.Description, root)
 	if err != nil {
 		return ScanSummary{}, err
 	}
+	maxInstr := maxInstructionRunes
+	if e.maxRunes > 0 && e.maxRunes < maxInstr {
+		maxInstr = e.maxRunes
+	}
+	if spec.Instructions != "" && !utf8.ValidString(spec.Instructions) {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill instructions are not valid")
+	}
+	if spec.License != "" && !validOptionalSingleLine(spec.License, maxLicenseBytes) {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill license is not valid")
+	}
+	if spec.Compatibility != "" && !validOptionalSingleLine(spec.Compatibility, maxCompatibilityBytes) {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill compatibility is not valid")
+	}
+	grants, err := normalizeGrants(spec.RequestedCapabilities)
+	if err != nil {
+		return ScanSummary{}, err
+	}
+	if len(grants) > maxRequestedCapCount || len(grants) > maxAllowedTools {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "requested capabilities exceed limit")
+	}
+	allowedTools := strings.Join(grants, " ")
+	if len(allowedTools) > maxAllowedToolsBytes {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "requested capabilities exceed byte limit")
+	}
+	stagedFiles, filesBytes, err := prepareDraftFiles(spec.Scripts, spec.References)
+	if err != nil {
+		return ScanSummary{}, err
+	}
+	front, err := yaml.Marshal(struct {
+		Name          string `yaml:"name"`
+		Description   string `yaml:"description"`
+		License       string `yaml:"license,omitempty"`
+		Compatibility string `yaml:"compatibility,omitempty"`
+		AllowedTools  string `yaml:"allowed-tools,omitempty"`
+	}{
+		Name:          spec.Name,
+		Description:   spec.Description,
+		License:       spec.License,
+		Compatibility: spec.Compatibility,
+		AllowedTools:  allowedTools,
+	})
+	if err != nil {
+		return ScanSummary{}, codedError(ErrorCodeSkillUnavailable, "stage skill draft", err)
+	}
+	body := spec.Instructions
+	if body == "" {
+		body = "# " + spec.Name + "\n\n" + spec.Description + "\n"
+	} else if !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	if utf8.RuneCountInString(body) > maxInstr {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill instructions are not valid")
+	}
+	document := "---\n" + string(front) + "---\n" + body
+	if len(document)+filesBytes > maxDraftTotalBytes {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill draft exceeds maximum total size")
+	}
+	if err := screenDraftSecrets(spec, stagedFiles, secretScreen); err != nil {
+		return ScanSummary{}, err
+	}
+
 	pending := filepath.Join(root, pendingDirName)
 	if err := os.MkdirAll(pending, 0o700); err != nil {
 		return ScanSummary{}, codedError(ErrorCodeSkillUnavailable, "prepare staging area", err)
 	}
-	pkgdir := filepath.Join(pending, name)
+	pkgdir := filepath.Join(pending, spec.Name)
 	if err := os.Mkdir(pkgdir, 0o700); err != nil {
 		if os.IsExist(err) {
 			return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill draft already exists")
 		}
 		return ScanSummary{}, codedError(ErrorCodeSkillUnavailable, "prepare staging area", err)
 	}
-	front, err := yaml.Marshal(struct {
-		Name        string `yaml:"name"`
-		Description string `yaml:"description"`
-	}{Name: name, Description: description})
-	if err != nil {
-		_ = os.RemoveAll(pkgdir)
-		return ScanSummary{}, codedError(ErrorCodeSkillUnavailable, "stage skill draft", err)
-	}
-	document := "---\n" + string(front) + "---\n# " + name + "\n\n" + description + "\n"
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.RemoveAll(pkgdir)
+		}
+	}()
+
 	if err := atomicWriteFile(pkgdir, "SKILL.md", []byte(document)); err != nil {
-		_ = os.RemoveAll(pkgdir)
 		return ScanSummary{}, err
 	}
+	for i := range stagedFiles {
+		fullPath := filepath.Join(pkgdir, filepath.FromSlash(stagedFiles[i].Path))
+		if err := atomicWriteFile(filepath.Dir(fullPath), filepath.Base(fullPath), []byte(stagedFiles[i].Content)); err != nil {
+			return ScanSummary{}, err
+		}
+	}
 	result := ScanDir(ctx, pkgdir, scope)
-	summary, findings, err := registerResult(ctx, e.registry, pkgdir, scope, OriginPending, result)
+	if result.Err != nil {
+		return ScanSummary{}, result.Err
+	}
+	if len(result.Findings) > 0 || result.Scanned == nil || result.Scanned.Manifest == nil {
+		return ScanSummary{}, Errorf(ErrorCodeSkillInvalid, "staged draft is not valid")
+	}
+	summary, findings, err := registerResultWithOrigin(ctx, e.registry, pkgdir, scope, OriginPending, spec.AuthoredTaintSource, result)
 	if err != nil {
 		return ScanSummary{}, err
 	}
 	if len(findings) > 0 {
 		return ScanSummary{}, Errorf(ErrorCodeSkillInvalid, "staged draft is not valid")
 	}
+	if !summary.Inserted {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill draft already exists")
+	}
+	committed = true
 	return summary, nil
+}
+
+func validOptionalSingleLine(value string, maxRunes int) bool {
+	if !utf8.ValidString(value) || utf8.RuneCountInString(value) > maxRunes {
+		return false
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func prepareDraftFiles(scripts, references []DraftFile) ([]DraftFile, int, error) {
+	if len(scripts) > maxDraftFileCount {
+		return nil, 0, Errorf(ErrorCodeInvalidArgument, "scripts exceed maximum file count")
+	}
+	if len(references) > maxDraftFileCount {
+		return nil, 0, Errorf(ErrorCodeInvalidArgument, "references exceed maximum file count")
+	}
+	seenFold := map[string]struct{}{"skill.md": {}}
+	out := make([]DraftFile, 0, len(scripts)+len(references))
+	totalBytes := 0
+	addGroup := func(prefix string, files []DraftFile) error {
+		for i := range files {
+			relPath, err := normalizeDraftFilePath(prefix, files[i].Path)
+			if err != nil {
+				return err
+			}
+			fold := strings.ToLower(relPath)
+			if _, exists := seenFold[fold]; exists {
+				return Errorf(ErrorCodeInvalidArgument, "duplicate or colliding draft file path")
+			}
+			if files[i].Content == "" || !utf8.ValidString(files[i].Content) || len(files[i].Content) > maxDraftFileBytes {
+				return Errorf(ErrorCodeInvalidArgument, "draft file content is not valid")
+			}
+			seenFold[fold] = struct{}{}
+			totalBytes += len(files[i].Content)
+			out = append(out, DraftFile{Path: relPath, Content: files[i].Content})
+		}
+		return nil
+	}
+	if err := addGroup("scripts/", scripts); err != nil {
+		return nil, 0, err
+	}
+	if err := addGroup("references/", references); err != nil {
+		return nil, 0, err
+	}
+	return out, totalBytes, nil
+}
+
+func normalizeDraftFilePath(prefix, raw string) (string, error) {
+	if raw == "" || len(raw) > maxDraftFilePathBytes {
+		return "", Errorf(ErrorCodeInvalidArgument, "draft file path is not valid")
+	}
+	if strings.HasPrefix(raw, "/") || strings.HasSuffix(raw, "/") || strings.ContainsAny(raw, "\\\x00") {
+		return "", Errorf(ErrorCodeInvalidArgument, "draft file path is not valid")
+	}
+	relPath := raw
+	if !strings.HasPrefix(relPath, prefix) {
+		relPath = prefix + relPath
+	}
+	if len(relPath) > maxDraftFilePathBytes {
+		return "", Errorf(ErrorCodeInvalidArgument, "draft file path is not valid")
+	}
+	segments := strings.Split(relPath, "/")
+	if len(segments) < 2 || len(segments) > maxPackageDepth {
+		return "", Errorf(ErrorCodeInvalidArgument, "draft file path depth is not valid")
+	}
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." || !validComponent(seg) {
+			return "", Errorf(ErrorCodeInvalidArgument, "draft file path segment is not valid")
+		}
+	}
+	return relPath, nil
+}
+
+func screenDraftSecrets(spec *DraftSpec, files []DraftFile, screen secret.Screen) error {
+	fields := []string{spec.Description, spec.Instructions, spec.Compatibility, spec.License}
+	for _, text := range fields {
+		if text == "" {
+			continue
+		}
+		if _, matched := secret.MatchSensitive(text, screen); matched {
+			return Errorf(ErrorCodeSkillInvalid, "skill draft contains sensitive credential material")
+		}
+	}
+	for i := range files {
+		if _, matched := secret.MatchSensitive(files[i].Content, screen); matched {
+			return Errorf(ErrorCodeSkillInvalid, "skill draft contains sensitive credential material")
+		}
+	}
+	return nil
 }
 
 func (e *Engine) scopeForRoot(root string) (string, bool) {

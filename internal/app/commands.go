@@ -618,8 +618,9 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	skillsOperations := skills.UnavailableOperations()
 	if a.skillsEngine != nil {
 		skillsOperations, err = skills.NewOperations(&skills.OperationDeps{
-			Engine:      a.skillsEngine,
-			DefaultRoot: a.skillsRoot,
+			Engine:       a.skillsEngine,
+			DefaultRoot:  a.skillsRoot,
+			SecretSource: staticSecretSource{screen: secretVault},
 		})
 		if err != nil {
 			return nil, err
