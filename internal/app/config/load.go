@@ -14,6 +14,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/codemode"
+	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/knowledge"
@@ -138,6 +139,7 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		validateContext(cfg.Context),
 		validateProfile(cfg.Profile),
 		validateChildren(cfg.Children),
+		validateCommandCenter(cfg.CommandCenter),
 		validateLimitations(cfg.Limitations),
 		validateResilience(cfg.Resilience),
 		validateAccess(cfg.Access),
@@ -498,6 +500,13 @@ func validateChildren(section *child.Config) error {
 		return nil
 	}
 	return configkit.Under("children", section.Validate())
+}
+
+func validateCommandCenter(section *commandcenter.Config) error {
+	if section == nil {
+		return nil
+	}
+	return section.Validate()
 }
 
 func validateLimitations(section *limitation.Config) error {

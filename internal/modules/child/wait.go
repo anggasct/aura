@@ -9,13 +9,39 @@ import (
 const waitPollInterval = 100 * time.Millisecond
 
 type SettlementBus struct {
-	mu      sync.Mutex
-	waiters map[string]map[chan struct{}]struct{}
+	mu          sync.Mutex
+	waiters     map[string]map[chan struct{}]struct{}
+	allWatchers map[int]func(string)
+	nextAllID   int
 }
 
 func NewSettlementBus() *SettlementBus {
 	return &SettlementBus{
-		waiters: make(map[string]map[chan struct{}]struct{}),
+		waiters:     make(map[string]map[chan struct{}]struct{}),
+		allWatchers: make(map[int]func(string)),
+	}
+}
+
+func (b *SettlementBus) SubscribeAll(fn func(childID string)) (unsubscribe func()) {
+	if b == nil || fn == nil {
+		return func() {}
+	}
+	b.mu.Lock()
+	if b.allWatchers == nil {
+		b.allWatchers = make(map[int]func(string))
+	}
+	id := b.nextAllID
+	b.nextAllID++
+	b.allWatchers[id] = fn
+	b.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.mu.Lock()
+			delete(b.allWatchers, id)
+			b.mu.Unlock()
+		})
 	}
 }
 
@@ -65,7 +91,17 @@ func (b *SettlementBus) Notify(childID string) {
 		default:
 		}
 	}
+	var listeners []func(string)
+	if len(b.allWatchers) > 0 {
+		listeners = make([]func(string), 0, len(b.allWatchers))
+		for _, fn := range b.allWatchers {
+			listeners = append(listeners, fn)
+		}
+	}
 	b.mu.Unlock()
+	for _, fn := range listeners {
+		fn(childID)
+	}
 }
 
 func waitForChildren(

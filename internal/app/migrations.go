@@ -8,6 +8,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/commandcenter"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/handoff"
@@ -64,6 +65,7 @@ func Schemas() []sqlite.SchemaOwner {
 		limitation.Schema(),
 		shellexec.Schema(),
 		capabilityeval.Schema(),
+		commandcenter.Schema(),
 	}
 }
 

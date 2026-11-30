@@ -49,29 +49,30 @@ type Budget struct {
 }
 
 type Spec struct {
-	ID                     string
-	IdempotencyKey         string
-	ParentSessionID        string
-	ParentTurnID           string
-	ParentInvocation       string
-	OwnerID                string
-	ChildSessionID         string
-	ParentDepth            int
-	ParentGrants           []Grant
-	Task                   string
-	References             []Reference
-	RequestedGrants        []Grant
-	Provider               string
-	Model                  string
-	AgentID                string
-	Budget                 Budget
-	Background             bool
-	ParentOrigin           string
-	ParentReplyContextJSON string
-	ParentWakeupDepth      int
-	ParentTainted          bool
-	ParentTaintSource      string
-	ContextDigest          string
+	ID                       string
+	IdempotencyKey           string
+	ParentSessionID          string
+	ParentTurnID             string
+	ParentInvocation         string
+	OwnerID                  string
+	ChildSessionID           string
+	ParentDepth              int
+	ParentGrants             []Grant
+	Task                     string
+	References               []Reference
+	RequestedGrants          []Grant
+	Provider                 string
+	Model                    string
+	AgentID                  string
+	Budget                   Budget
+	Background               bool
+	SuppressCompletionWakeup bool
+	ParentOrigin             string
+	ParentReplyContextJSON   string
+	ParentWakeupDepth        int
+	ParentTainted            bool
+	ParentTaintSource        string
+	ContextDigest            string
 }
 
 type Spawn struct {

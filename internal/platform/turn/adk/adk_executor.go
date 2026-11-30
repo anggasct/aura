@@ -51,6 +51,7 @@ type toolCatalogSnapshot struct {
 	tools           []tool.Tool
 	optIn           map[string]bool
 	ownerOptIn      map[string]bool
+	orchestration   map[string]bool
 	channelTools    map[string]string
 	externalServers map[string]string
 	pluginTools     map[string]string
@@ -200,6 +201,7 @@ func buildToolCatalogSnapshot(executor BuiltinToolExecutor) (*toolCatalogSnapsho
 		tools:           builtTools,
 		optIn:           make(map[string]bool),
 		ownerOptIn:      make(map[string]bool),
+		orchestration:   make(map[string]bool),
 		channelTools:    make(map[string]string),
 		externalServers: make(map[string]string),
 		pluginTools:     make(map[string]string),
@@ -210,6 +212,9 @@ func buildToolCatalogSnapshot(executor BuiltinToolExecutor) (*toolCatalogSnapsho
 		}
 		if definitions[i].OwnerOptIn {
 			snap.ownerOptIn[definitions[i].Name] = true
+		}
+		if definitions[i].Orchestration {
+			snap.orchestration[definitions[i].Name] = true
 		}
 		if definitions[i].Channel != "" {
 			snap.channelTools[definitions[i].Name] = definitions[i].Channel
@@ -1015,8 +1020,14 @@ func (x *ADKExecutor) toolsFor(definition *auraagent.Definition, class principal
 		if channel != "" && !originOnChannel(origin, channel) {
 			continue
 		}
-		if snap.optIn[t.Name()] && (!listed || class == "" || (class == principal.ClassOwner && channel == "" && !ownerListed(snap, t.Name(), origin))) {
-			continue
+		if snap.optIn[t.Name()] {
+			if origin == turn.OriginChild && extra.restriction != nil && slices.Contains(extra.restriction.Allowed, t.Name()) && !snap.orchestration[t.Name()] {
+				filtered = append(filtered, t)
+				continue
+			}
+			if !listed || class == "" || (class == principal.ClassOwner && channel == "" && !ownerListed(snap, t.Name(), origin)) {
+				continue
+			}
 		}
 		if !listed || slices.Contains(allowed, t.Name()) {
 			filtered = append(filtered, t)
