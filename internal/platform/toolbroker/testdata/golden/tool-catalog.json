@@ -3322,7 +3322,8 @@
               "language",
               "timezone",
               "project",
-              "habit"
+              "habit",
+              "person"
             ],
             "description": "only facts of this category"
           },
@@ -3454,7 +3455,8 @@
               "language",
               "timezone",
               "project",
-              "habit"
+              "habit",
+              "person"
             ],
             "description": "fact category"
           },

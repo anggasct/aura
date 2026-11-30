@@ -603,3 +603,69 @@ func TestNearDuplicateReinforcementPreservesOwnerVerifiedConfidence(t *testing.T
 		t.Fatalf("evidence = %+v, %v, want 1 row", evidence, err)
 	}
 }
+
+func TestProposeFactDeduplicatesParaphrasesAndCrossCategory(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store, db := newTestSQLiteStore(t)
+	service, err := NewService(store, ServiceOptions{MinConfidence: 0.70, Scanner: &stubScanner{}})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	ev := func(id string, step int) *Evidence {
+		seedProfileEvent(t, db, "sess-"+id, id)
+		return &Evidence{
+			SourceEventID: id,
+			SourceDigest:  ValueDigest(id),
+			Provider:      "p",
+			Model:         "m",
+			PromptVersion: "v2",
+			ObservedAt:    now.Add(time.Duration(step) * time.Second),
+		}
+	}
+
+	first, err := service.ProposeFact(ctx, "owner-1", "preference", "programming language", "Owner likes Go", ev("ev-1", 1), now)
+	if err != nil {
+		t.Fatalf("ProposeFact first: %v", err)
+	}
+	second, err := service.ProposeFact(ctx, "owner-1", "preference", "programming language", "Owner enjoys Go", ev("ev-2", 2), now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("ProposeFact enjoys: %v", err)
+	}
+	third, err := service.ProposeFact(ctx, "owner-1", "preference", "programming language", "Owner prefers Go", ev("ev-3", 3), now.Add(2*time.Second))
+	if err != nil {
+		t.Fatalf("ProposeFact prefers: %v", err)
+	}
+	if second.ID != first.ID || third.ID != first.ID {
+		t.Fatalf("paraphrase IDs = %s, %s, want %s", second.ID, third.ID, first.ID)
+	}
+
+	negated, err := service.ProposeFact(ctx, "owner-1", "preference", "programming language", "Owner dislikes Go", ev("ev-4", 4), now.Add(3*time.Second))
+	if err != nil {
+		t.Fatalf("ProposeFact negated: %v", err)
+	}
+	if negated.ID == first.ID {
+		t.Fatalf("negated fact merged into %s", first.ID)
+	}
+
+	multi, err := service.ProposeFact(ctx, "owner-1", "preference", "programming language", "Go and Rust", ev("ev-5", 5), now.Add(4*time.Second))
+	if err != nil {
+		t.Fatalf("ProposeFact multi: %v", err)
+	}
+	if multi.ID == first.ID {
+		t.Fatalf("distinct multi-entity fact merged into %s", first.ID)
+	}
+
+	langFact, err := service.ProposeFact(ctx, "owner-1", "language", "owner language", "Indonesian", ev("ev-6", 6), now.Add(5*time.Second))
+	if err != nil {
+		t.Fatalf("ProposeFact language: %v", err)
+	}
+	crossCat, err := service.ProposeFact(ctx, "owner-1", "preference", "language preference", "Indonesian language", ev("ev-7", 7), now.Add(6*time.Second))
+	if err != nil {
+		t.Fatalf("ProposeFact cross-category: %v", err)
+	}
+	if crossCat.ID != langFact.ID {
+		t.Fatalf("cross-category ID = %s, want %s", crossCat.ID, langFact.ID)
+	}
+}

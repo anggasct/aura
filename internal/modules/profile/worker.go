@@ -240,7 +240,7 @@ func (e *Extractor) handle(ctx stdcontext.Context, job Job, queueAge time.Durati
 	}
 	now := time.Now().UTC()
 	for _, candidate := range candidates {
-		if reason := SensitiveReason(candidate.Category, candidate.Key, candidate.Value, e.scanner); reason != "" {
+		if reason := DerivedSensitiveReason(candidate.Category, candidate.Key, candidate.Value, e.scanner); reason != "" {
 			outcome.Screened++
 			continue
 		}

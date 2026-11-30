@@ -88,6 +88,10 @@ func isFactStopword(token string) bool {
 		"ya", "kan", "eh", "dong", "nih", "loh", "ada", "atau", "untuk", "pada", "juga",
 		"dengan", "sudah", "belum", "lagi", "tadi", "bisa",
 		"owner", "user", "prefers", "prefer", "preferred", "preference",
+		"like", "likes", "liked", "love", "loves", "loved",
+		"enjoy", "enjoys", "enjoying", "fond", "appreciate", "appreciates",
+		"favor", "favors", "want", "wants",
+		"suka", "pakai", "memakai", "menggunakan",
 		"writes", "write", "writing", "messages", "message",
 		"communicates", "communicate", "communicating", "communication",
 		"speaks", "speak", "speaking",
@@ -111,7 +115,7 @@ func isGenericKeyBoilerplate(token string) bool {
 
 func isCategoryGenericToken(token string) bool {
 	switch token {
-	case "preference", "tool", "language", "timezone", "project", "habit":
+	case "preference", "tool", "language", "timezone", "project", "habit", "person":
 		return true
 	default:
 		return false
@@ -262,23 +266,58 @@ func hasRegisterQualifier(tokens map[string]struct{}) bool {
 	return false
 }
 
-func isNearDuplicateFact(candKey, candValue, existKey, existValue string) bool {
+func extraTokensAreQualifierOrInKey(longerVal, shorterVal, keyA, keyB map[string]struct{}) bool {
+	for token := range longerVal {
+		if _, ok := shorterVal[token]; ok {
+			continue
+		}
+		if isRegisterQualifierToken(token) {
+			continue
+		}
+		if _, ok := keyA[token]; ok {
+			continue
+		}
+		if _, ok := keyB[token]; ok {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+type factPairAnalysis struct {
+	rawValA              []string
+	rawValB              []string
+	normValA             string
+	normValB             string
+	keyA                 map[string]struct{}
+	keyB                 map[string]struct{}
+	valA                 map[string]struct{}
+	valB                 map[string]struct{}
+	combA                map[string]struct{}
+	combB                map[string]struct{}
+	valInter             int
+	disjointKeyEntities  bool
+	bothDisjointEntities bool
+	keysRelated          bool
+	compatible           bool
+}
+
+func analyzeFactPair(candKey, candValue, existKey, existValue string) factPairAnalysis {
 	rawKeyA := extractKeyTokens(candKey)
 	rawKeyB := extractKeyTokens(existKey)
 	rawValA := extractValueTokens(candValue)
 	rawValB := extractValueTokens(existValue)
 	if len(rawValA) == 0 || len(rawValB) == 0 {
-		return false
+		return factPairAnalysis{}
 	}
-
 	if (hasNegationPolarity(rawKeyA) || hasNegationPolarity(rawValA)) !=
 		(hasNegationPolarity(rawKeyB) || hasNegationPolarity(rawValB)) {
-		return false
+		return factPairAnalysis{}
 	}
 	if !maps.Equal(extractNumericTokens(rawValA), extractNumericTokens(rawValB)) {
-		return false
+		return factPairAnalysis{}
 	}
-
 	normKeyA := strings.Join(rawKeyA, " ")
 	normKeyB := strings.Join(rawKeyB, " ")
 	normValA := strings.Join(rawValA, " ")
@@ -293,72 +332,113 @@ func isNearDuplicateFact(candKey, candValue, existKey, existValue string) bool {
 
 	valInter := tokenIntersectionCount(valA, valB)
 	disjointKeyEntities := countKeyEntityDiff(keyA, combB) > 0 && countKeyEntityDiff(keyB, combA) > 0
+	bothDisjointEntities := countNonQualifierDiff(valA, combB) > 0 && countNonQualifierDiff(valB, combA) > 0
 	keysRelated := !disjointKeyEntities && ((normKeyA != "" && normKeyA == normKeyB) ||
 		tokenIntersectionCount(keyA, keyB) > 0 ||
 		tokenIntersectionCount(keyA, valB) > 0 ||
 		tokenIntersectionCount(keyB, valA) > 0)
 
-	if normValA == normValB {
-		return keysRelated || (!disjointKeyEntities && len(valA) >= 2)
+	return factPairAnalysis{
+		rawValA:              rawValA,
+		rawValB:              rawValB,
+		normValA:             normValA,
+		normValB:             normValB,
+		keyA:                 keyA,
+		keyB:                 keyB,
+		valA:                 valA,
+		valB:                 valB,
+		combA:                combA,
+		combB:                combB,
+		valInter:             valInter,
+		disjointKeyEntities:  disjointKeyEntities,
+		bothDisjointEntities: bothDisjointEntities,
+		keysRelated:          keysRelated,
+		compatible:           true,
 	}
+}
 
-	if valInter == 0 || len(valA) == 0 || len(valB) == 0 {
+func isSemanticEntityCompatible(candKey, candValue, existKey, existValue string) bool {
+	pair := analyzeFactPair(candKey, candValue, existKey, existValue)
+	return pair.compatible && !pair.disjointKeyEntities && !pair.bothDisjointEntities
+}
+
+func isNearDuplicatePair(pair *factPairAnalysis) bool {
+	if !pair.compatible {
+		return false
+	}
+	if pair.normValA == pair.normValB {
+		return pair.keysRelated || (!pair.disjointKeyEntities && len(pair.valA) >= 2)
+	}
+	if pair.valInter == 0 || len(pair.valA) == 0 || len(pair.valB) == 0 {
+		return false
+	}
+	if pair.bothDisjointEntities {
 		return false
 	}
 
-	bothDisjointEntities := countNonQualifierDiff(valA, combB) > 0 && countNonQualifierDiff(valB, combA) > 0
-	if bothDisjointEntities {
-		return false
-	}
-
-	conjA := hasConjunction(rawValA)
-	conjB := hasConjunction(rawValB)
-	if min(len(valA), len(valB)) == 1 && len(valA) != len(valB) {
+	conjA := hasConjunction(pair.rawValA)
+	conjB := hasConjunction(pair.rawValB)
+	if min(len(pair.valA), len(pair.valB)) == 1 && len(pair.valA) != len(pair.valB) {
 		if conjA != conjB {
 			return false
 		}
-		longerRaw, longerVal := rawValA, valA
-		if len(valB) > len(valA) {
-			longerRaw, longerVal = rawValB, valB
+		longerRaw, longerVal, shorterVal := pair.rawValA, pair.valA, pair.valB
+		if len(pair.valB) > len(pair.valA) {
+			longerRaw, longerVal, shorterVal = pair.rawValB, pair.valB, pair.valA
 		}
 		if len(longerRaw) == len(longerVal) && !hasRegisterQualifier(longerVal) {
-			return false
+			if !pair.keysRelated || !extraTokensAreQualifierOrInKey(longerVal, shorterVal, pair.keyA, pair.keyB) {
+				return false
+			}
 		}
 	}
 
-	shorter, longer := normValA, normValB
+	shorter, longer := pair.normValA, pair.normValB
 	if utf8.RuneCountInString(shorter) > utf8.RuneCountInString(longer) {
 		shorter, longer = longer, shorter
 	}
 	if utf8.RuneCountInString(shorter) >= nearDuplicateMinContainmentRunes &&
 		strings.Contains(longer, shorter) &&
 		conjA == conjB &&
-		(keysRelated || (!disjointKeyEntities && valInter >= 2)) {
+		(pair.keysRelated || (!pair.disjointKeyEntities && pair.valInter >= 2)) {
 		return true
 	}
 
-	valUnion := len(valA) + len(valB) - valInter
-	valJaccard := float64(valInter) / float64(valUnion)
+	valUnion := len(pair.valA) + len(pair.valB) - pair.valInter
+	valJaccard := float64(pair.valInter) / float64(valUnion)
 	if valJaccard == 1.0 {
-		return keysRelated || (!disjointKeyEntities && len(valA) >= 2)
+		return pair.keysRelated || (!pair.disjointKeyEntities && len(pair.valA) >= 2)
 	}
-	valOverlap := float64(valInter) / float64(min(len(valA), len(valB)))
-	if keysRelated && valOverlap >= nearDuplicateOverlapThreshold {
+	valOverlap := float64(pair.valInter) / float64(min(len(pair.valA), len(pair.valB)))
+	if pair.keysRelated && valOverlap >= nearDuplicateOverlapThreshold {
 		return true
 	}
-	if !disjointKeyEntities && valInter >= 2 && valJaccard >= nearDuplicateJaccardThreshold {
+	if !pair.disjointKeyEntities && pair.valInter >= 2 && valJaccard >= nearDuplicateJaccardThreshold {
 		return true
 	}
-	if !disjointKeyEntities && valInter >= 2 {
-		combInter := tokenIntersectionCount(combA, combB)
-		if combInter >= 2 && len(combA) > 0 && len(combB) > 0 {
-			combOverlap := float64(combInter) / float64(min(len(combA), len(combB)))
+	if !pair.disjointKeyEntities && pair.valInter >= 2 {
+		combInter := tokenIntersectionCount(pair.combA, pair.combB)
+		if combInter >= 2 && len(pair.combA) > 0 && len(pair.combB) > 0 {
+			combOverlap := float64(combInter) / float64(min(len(pair.combA), len(pair.combB)))
 			if combOverlap >= nearDuplicateOverlapThreshold {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func isNearDuplicateFact(candKey, candValue, existKey, existValue string) bool {
+	pair := analyzeFactPair(candKey, candValue, existKey, existValue)
+	return isNearDuplicatePair(&pair)
+}
+
+func isCrossCategoryNearDuplicateFact(candKey, candValue, existKey, existValue string) bool {
+	pair := analyzeFactPair(candKey, candValue, existKey, existValue)
+	if !pair.compatible || !pair.keysRelated || pair.valInter < 1 {
+		return false
+	}
+	return isNearDuplicatePair(&pair)
 }
 
 func factPriorityRank(fact *Fact) int {
@@ -419,6 +499,25 @@ func selectNearDuplicateFact(actives, candidates []Fact, key, value string, now 
 			continue
 		}
 		if isNearDuplicateFact(key, value, existing.Key, existing.Value) {
+			return *existing, true
+		}
+	}
+	return Fact{}, false
+}
+
+func selectCrossCategoryNearDuplicateFact(actives, candidates []Fact, skipCategory, key, value string, now time.Time) (Fact, bool) {
+	prioritized := collectPrioritizedFacts(actives, candidates)
+	for _, existing := range prioritized {
+		if existing.Category == skipCategory {
+			continue
+		}
+		if existing.ExpiresAt != nil && !existing.ExpiresAt.After(now) {
+			continue
+		}
+		if existing.Status == StatusCandidate && existing.Origin == OriginAgent {
+			continue
+		}
+		if isCrossCategoryNearDuplicateFact(key, value, existing.Key, existing.Value) {
 			return *existing, true
 		}
 	}
