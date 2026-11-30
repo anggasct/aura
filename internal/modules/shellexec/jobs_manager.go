@@ -185,6 +185,7 @@ func (m *JobManager) Launch(ctx context.Context, req *LaunchJobRequest) (*Launch
 	}
 	m.active[jobID] = nil
 	m.sessionCount[req.SessionID]++
+	m.wg.Add(1)
 	m.mu.Unlock()
 
 	releaseSlot := func() {
@@ -196,6 +197,7 @@ func (m *JobManager) Launch(ctx context.Context, req *LaunchJobRequest) (*Launch
 			delete(m.sessionCount, req.SessionID)
 		}
 		m.mu.Unlock()
+		m.wg.Done()
 	}
 
 	var effectScope workspace.EffectScope
@@ -264,6 +266,19 @@ func (m *JobManager) Launch(ctx context.Context, req *LaunchJobRequest) (*Launch
 		return nil, err
 	}
 
+	m.mu.Lock()
+	shuttingDownAfterStart := m.shuttingDown
+	m.mu.Unlock()
+	if shuttingDownAfterStart {
+		procCancel()
+		_ = proc.Stop(context.WithoutCancel(ctx), 0)
+		if m.tracker != nil {
+			_ = m.tracker.EndEffect(context.WithoutCancel(ctx), &effectScope)
+		}
+		releaseSlot()
+		return nil, fault.New(ErrorCodeExecJobUnavailable, "background exec supervisor is shutting down")
+	}
+
 	started := m.now().UTC()
 	job := Job{
 		ID:               jobID,
@@ -312,10 +327,28 @@ func (m *JobManager) Launch(ctx context.Context, req *LaunchJobRequest) (*Launch
 	}
 
 	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		procCancel()
+		_ = proc.Stop(context.WithoutCancel(ctx), 0)
+		if m.tracker != nil {
+			_ = m.tracker.EndEffect(context.WithoutCancel(ctx), &effectScope)
+		}
+		_ = m.store.Settle(context.WithoutCancel(ctx), &JobSettleUpdate{
+			ID:            jobID,
+			State:         JobStateInterruptedByRestart,
+			Tainted:       launchTainted,
+			TaintSource:   taintSource,
+			Reason:        "process terminated when aura server restarted",
+			EnqueueOutbox: true,
+			OutboxSummary: "process terminated when aura server restarted",
+		})
+		releaseSlot()
+		return nil, fault.New(ErrorCodeExecJobUnavailable, "background exec supervisor is shutting down")
+	}
 	m.active[jobID] = aj
 	m.mu.Unlock()
 
-	m.wg.Add(1)
 	go m.supervise(procCtx, aj)
 
 	if req.WaitSeconds > 0 {
@@ -328,12 +361,14 @@ func (m *JobManager) Launch(ctx context.Context, req *LaunchJobRequest) (*Launch
 		case <-ctx.Done():
 		}
 		aj.mu.Lock()
-		aj.waitingInline = false
+		claimed := aj.suppressWakeup
+		if !claimed {
+			aj.waitingInline = false
+		}
 		aj.mu.Unlock()
-		select {
-		case <-aj.done:
+		if claimed {
+			<-aj.done
 			return m.inlineResult(aj, launchTainted), nil
-		default:
 		}
 	}
 
@@ -521,9 +556,9 @@ func (m *JobManager) Stop(ctx context.Context, id string) (*Job, bool, error) {
 	<-aj.done
 	job, err := m.store.Get(ctx, id)
 	if err != nil {
-		return nil, true, err
+		return nil, false, err
 	}
-	return job, true, nil
+	return job, job.State == JobStateStopped, nil
 }
 
 func (m *JobManager) ReconcileOnStart(ctx context.Context) (int, error) {

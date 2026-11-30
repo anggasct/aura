@@ -312,12 +312,17 @@ func runBackground(ctx context.Context, request *toolbroker.ToolRequest, args *a
 		waitSec = *args.WaitSeconds
 	}
 
+	ownerID := strings.TrimSpace(request.PrincipalID)
+	if ownerID == "" {
+		ownerID = principal.OwnerID
+	}
+
 	launchRes, err := options.Jobs.Launch(ctx, &LaunchJobRequest{
 		IdempotencyKey:   request.IdempotencyKey,
 		SessionID:        request.SessionID,
 		TurnID:           request.TurnID,
 		AgentID:          request.AgentID,
-		OwnerID:          request.PrincipalID,
+		OwnerID:          ownerID,
 		Origin:           string(request.Origin),
 		ReplyContextJSON: request.ReplyContext,
 		WakeupDepth:      request.WakeupDepth,

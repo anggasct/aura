@@ -24,6 +24,9 @@ type Process struct {
 }
 
 func StartProcess(ctx context.Context, spec *Spec, opts ProcessOptions, command string, args ...string) (*Process, error) {
+	if ctx == nil {
+		return nil, Errorf(ErrorCodeSandboxInitFailed, "context is required")
+	}
 	if spec == nil {
 		return nil, Errorf(ErrorCodeSandboxInitFailed, "sandbox spec is required")
 	}

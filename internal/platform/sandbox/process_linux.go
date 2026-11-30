@@ -122,12 +122,11 @@ func startProcess(ctx context.Context, spec *Spec, opts ProcessOptions, command 
 		return nil, Errorf(ErrorCodeSandboxUnavailable, "start child: %v", err)
 	}
 	_ = configR.Close()
-	_, _ = configW.Write(payload)
-	_ = configW.Close()
 	_ = errW.Close()
 
 	pid := cmd.Process.Pid
 	if err := cg.attach(pid); err != nil {
+		_ = configW.Close()
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		_ = cg.kill()
 		_ = cmd.Wait()
@@ -136,6 +135,8 @@ func startProcess(ctx context.Context, spec *Spec, opts ProcessOptions, command 
 		removeScratch(scratch)
 		return nil, Errorf(ErrorCodeSandboxInitFailed, "attach child to cgroup: %v", pathlessCause(err))
 	}
+	_, _ = configW.Write(payload)
+	_ = configW.Close()
 
 	setupTimeout := opts.SetupTimeout
 	if setupTimeout <= 0 {
@@ -271,7 +272,7 @@ func (p *linuxProcess) wait() Result {
 }
 
 func (p *linuxProcess) stop(ctx context.Context, grace time.Duration) Result {
-	if grace <= 0 {
+	if grace < 0 {
 		grace = defaultProcessStopGrace
 	}
 	if ctx != nil {

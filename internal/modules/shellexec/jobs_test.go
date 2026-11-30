@@ -3,8 +3,10 @@ package shellexec_test
 import (
 	"context"
 	"encoding/json"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,10 +27,11 @@ import (
 )
 
 type fakeJobProcess struct {
-	doneCh chan struct{}
-	once   sync.Once
-	mu     sync.Mutex
-	res    sandbox.Result
+	doneCh  chan struct{}
+	once    sync.Once
+	mu      sync.Mutex
+	res     sandbox.Result
+	stopped atomic.Bool
 }
 
 func newFakeJobProcess() *fakeJobProcess {
@@ -54,6 +57,7 @@ func (p *fakeJobProcess) Wait() sandbox.Result {
 }
 
 func (p *fakeJobProcess) Stop(_ context.Context, _ time.Duration) sandbox.Result {
+	p.stopped.Store(true)
 	p.finish(sandbox.Result{ExitCode: -1, Signal: 15, Terminated: true})
 	return p.Wait()
 }
@@ -343,5 +347,210 @@ func TestBackgroundExecLifecycleGatesTaintAndOperations(t *testing.T) {
 	pruned, err := jobStore.PruneTerminal(t.Context(), clock.Now().Add(time.Hour))
 	if err != nil || pruned != 2 {
 		t.Fatalf("PruneTerminal = %d, err=%v, want 2", pruned, err)
+	}
+}
+
+func TestJobManagerLaunchDuringShutdownRace(t *testing.T) {
+	t.Parallel()
+	db := operationtest.OpenDatabase(t, workspace.Schema(), shellexec.Schema())
+	clock := durabletest.NewManualClock(operationtest.Epoch)
+	seedExecSession(t, turnstore.NewSessionService(db), "sess-race")
+
+	enteredStart := make(chan struct{})
+	releaseStart := make(chan struct{})
+	proc := newFakeJobProcess()
+	bgCfg := shellexec.DefaultBackgroundConfig()
+	bgCfg.MaxConcurrentPerSession = 1
+
+	mgr := shellexec.NewJobManager(&shellexec.JobManagerDeps{
+		Store:     shellexec.NewJobStore(db, clock.Now),
+		Config:    bgCfg,
+		Workspace: t.TempDir(),
+		Now:       clock.Now,
+		StartProcess: func(_ context.Context, _ *sandbox.Spec, _ sandbox.ProcessOptions, _ string, _ ...string) (shellexec.JobProcess, error) {
+			close(enteredStart)
+			<-releaseStart
+			return proc, nil
+		},
+	})
+
+	launchErrCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.Launch(t.Context(), &shellexec.LaunchJobRequest{
+			SessionID: "sess-race",
+			OwnerID:   operationtest.OwnerID,
+			Origin:    "discord",
+			Command:   []string{"echo", "race"},
+			Timeout:   time.Minute,
+		})
+		launchErrCh <- err
+	}()
+
+	<-enteredStart
+
+	shutdownErrCh := make(chan error, 1)
+	go func() {
+		shutdownErrCh <- mgr.Shutdown(t.Context())
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, probeErr := mgr.Launch(t.Context(), &shellexec.LaunchJobRequest{
+			SessionID: "sess-race",
+			OwnerID:   operationtest.OwnerID,
+			Origin:    "discord",
+			Command:   []string{"echo", "probe"},
+			Timeout:   time.Minute,
+		})
+		if fault.HasCode(probeErr, shellexec.ErrorCodeExecJobUnavailable) {
+			break
+		}
+		runtime.Gosched()
+	}
+
+	close(releaseStart)
+
+	launchErr := <-launchErrCh
+	if !fault.HasCode(launchErr, shellexec.ErrorCodeExecJobUnavailable) {
+		t.Fatalf("Launch during Shutdown err = %v, want %s", launchErr, shellexec.ErrorCodeExecJobUnavailable)
+	}
+	if err := <-shutdownErrCh; err != nil {
+		t.Fatalf("Shutdown err = %v", err)
+	}
+	if !proc.stopped.Load() {
+		t.Fatal("expected spawned process to be stopped when Shutdown raced with Launch")
+	}
+}
+
+func TestJobManagerWaitSecondsInlineAndOutboxParity(t *testing.T) {
+	t.Parallel()
+	db := operationtest.OpenDatabase(t, workspace.Schema(), shellexec.Schema())
+	clock := durabletest.NewManualClock(operationtest.Epoch)
+	seedExecSession(t, turnstore.NewSessionService(db), "sess-wait")
+
+	wsDir := t.TempDir()
+	jobStore := shellexec.NewJobStore(db, clock.Now)
+
+	var mu sync.Mutex
+	var finishImmediately bool
+	var onSpawn func(*fakeJobProcess)
+	mgr := shellexec.NewJobManager(&shellexec.JobManagerDeps{
+		Store:     jobStore,
+		Config:    shellexec.DefaultBackgroundConfig(),
+		Workspace: wsDir,
+		Now:       clock.Now,
+		StartProcess: func(_ context.Context, _ *sandbox.Spec, opts sandbox.ProcessOptions, _ string, _ ...string) (shellexec.JobProcess, error) {
+			p := newFakeJobProcess()
+			_, _ = opts.Stdout.Write([]byte("inline output\n"))
+			mu.Lock()
+			imm := finishImmediately
+			cb := onSpawn
+			mu.Unlock()
+			if imm {
+				p.finish(sandbox.Result{ExitCode: 0})
+			}
+			if cb != nil {
+				cb(p)
+			}
+			return p, nil
+		},
+	})
+	t.Cleanup(func() { _ = mgr.Shutdown(context.Background()) })
+
+	countOutbox := func(jobID string) int {
+		t.Helper()
+		var n int
+		if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM exec_completion_outbox WHERE job_id = ?`, jobID).Scan(&n); err != nil {
+			t.Fatalf("query exec_completion_outbox: %v", err)
+		}
+		return n
+	}
+
+	mu.Lock()
+	finishImmediately = true
+	mu.Unlock()
+	inlineRes, err := mgr.Launch(t.Context(), &shellexec.LaunchJobRequest{
+		SessionID:   "sess-wait",
+		OwnerID:     operationtest.OwnerID,
+		Origin:      "discord",
+		Command:     []string{"echo", "fast"},
+		Timeout:     time.Minute,
+		WaitSeconds: 5,
+	})
+	if err != nil {
+		t.Fatalf("inline Launch: %v", err)
+	}
+	if !inlineRes.FinishedInline || !inlineRes.WakeupSuppressed || inlineRes.Job.State != shellexec.JobStateSucceeded {
+		t.Fatalf("inlineRes = %+v, want FinishedInline=true WakeupSuppressed=true State=succeeded", inlineRes)
+	}
+	if got := countOutbox(inlineRes.Job.ID); got != 0 {
+		t.Fatalf("inline outbox count = %d, want 0", got)
+	}
+
+	var asyncProc *fakeJobProcess
+	ctxCancel, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	mu.Lock()
+	finishImmediately = false
+	onSpawn = func(p *fakeJobProcess) {
+		asyncProc = p
+		cancel()
+	}
+	mu.Unlock()
+
+	asyncRes, err := mgr.Launch(ctxCancel, &shellexec.LaunchJobRequest{
+		SessionID:   "sess-wait",
+		OwnerID:     operationtest.OwnerID,
+		Origin:      "discord",
+		Command:     []string{"echo", "slow"},
+		Timeout:     time.Minute,
+		WaitSeconds: 5,
+	})
+	if err != nil {
+		t.Fatalf("async Launch: %v", err)
+	}
+	if asyncRes.FinishedInline || asyncRes.WakeupSuppressed || asyncRes.Job.State != shellexec.JobStateRunning {
+		t.Fatalf("asyncRes = %+v, want FinishedInline=false WakeupSuppressed=false State=running", asyncRes)
+	}
+
+	asyncProc.finish(sandbox.Result{ExitCode: 0})
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, sErr := mgr.Status(t.Context(), asyncRes.Job.ID)
+		if sErr == nil && snap.State == shellexec.JobStateSucceeded {
+			break
+		}
+		runtime.Gosched()
+	}
+	if got := countOutbox(asyncRes.Job.ID); got != 1 {
+		t.Fatalf("async outbox count = %d, want 1", got)
+	}
+
+	mu.Lock()
+	finishImmediately = true
+	onSpawn = nil
+	mu.Unlock()
+	adapter, err := shellexec.NewAdapter(&shellexec.Options{
+		Workspace:      wsDir,
+		Timeout:        30 * time.Second,
+		MaxStdoutBytes: 65536,
+		MaxStderrBytes: 65536,
+		Background:     shellexec.DefaultBackgroundConfig(),
+		Jobs:           mgr,
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	fallbackRes, err := adapter(t.Context(), &toolbroker.ToolRequest{
+		ToolName:       "exec",
+		ToolVersion:    "v1",
+		PrincipalClass: principal.ClassOwner,
+		PrincipalID:    "",
+		SessionID:      "sess-wait",
+		Origin:         turn.Origin("discord"),
+		Arguments:      json.RawMessage(`{"command":["echo","owner"],"background":true,"wait_seconds":5}`),
+	}, approval.Constraints{})
+	if err != nil || fallbackRes.Class != toolbroker.ResultOK {
+		t.Fatalf("empty PrincipalID background exec = %+v, err=%v", fallbackRes, err)
 	}
 }
