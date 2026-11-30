@@ -763,10 +763,11 @@ func (b *build) buildSkills(ctx context.Context) error {
 		return nil
 	}
 	mod, err := skills.New(ctx, &skills.ModuleDeps{
-		Config:      b.cfg.Skills,
-		DB:          b.db,
-		Activations: &skillActivationLog{events: turnstore.NewEventKindReader(b.db)},
-		Logger:      b.logger,
+		Config:       b.cfg.Skills,
+		DB:           b.db,
+		Activations:  &skillActivationLog{events: turnstore.NewEventKindReader(b.db)},
+		SecretSource: &strictSecretSource{cfg: b.cfg},
+		Logger:       b.logger,
 	})
 	if err != nil {
 		return err
@@ -2959,6 +2960,14 @@ func (s *strictSecretSource) Snapshot(_ context.Context) (secret.Screen, error) 
 		return nil, err
 	}
 	return vault, nil
+}
+
+type staticSecretSource struct {
+	screen secret.Screen
+}
+
+func (s staticSecretSource) Snapshot(context.Context) (secret.Screen, error) {
+	return s.screen, nil
 }
 
 func resolvedAllSecrets(cfg *appconfig.Config) *secret.Vault {

@@ -63,6 +63,10 @@ func RegisterScan(ctx context.Context, registry Registry, dir, scope string) (Sc
 }
 
 func registerResult(ctx context.Context, registry Registry, dir, scope, kind string, result ScanResult) (ScanSummary, []string, error) {
+	return registerResultWithOrigin(ctx, registry, dir, scope, kind, "", result)
+}
+
+func registerResultWithOrigin(ctx context.Context, registry Registry, dir, scope, kind, authoredTaintSource string, result ScanResult) (ScanSummary, []string, error) {
 	if result.Err != nil {
 		return ScanSummary{}, nil, result.Err
 	}
@@ -87,7 +91,12 @@ func registerResult(ctx context.Context, registry Registry, dir, scope, kind str
 		State:   StateQuarantined,
 		Granted: "[]",
 	}
-	origin, err := json.Marshal(map[string]string{"kind": kind, "scope": scope, "root": dir})
+	origin, err := json.Marshal(localOrigin{
+		Kind:                kind,
+		Scope:               scope,
+		Root:                dir,
+		AuthoredTaintSource: authoredTaintSource,
+	})
 	if err != nil {
 		return ScanSummary{}, nil, codedError(ErrorCodeSkillInvalid, "encode skill origin", err)
 	}
