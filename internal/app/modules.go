@@ -6742,6 +6742,7 @@ func (b *commandCenterPresenceBridge) recordStart(req *runtimechannelhost.Delive
 		return
 	}
 	cp := *req
+	cp.ReplyContext = slices.Clone(req.ReplyContext)
 	b.mu.Lock()
 	if prev, exists := b.bySession[sessionID]; exists && prev.turnID != turnID {
 		delete(b.byTurn, prev.turnID)
@@ -6845,8 +6846,11 @@ func (c *bridgedPresenceChannel) ChannelName() string {
 }
 
 func (c *bridgedPresenceChannel) PresenceStarted(ctx context.Context, req *runtimechannelhost.DeliveryRequest) error {
+	if err := c.presence.PresenceStarted(ctx, req); err != nil {
+		return err
+	}
 	c.bridge.recordStart(req, c.presence)
-	return c.presence.PresenceStarted(ctx, req)
+	return nil
 }
 
 func (c *bridgedPresenceChannel) PresenceUpdated(ctx context.Context, req *runtimechannelhost.DeliveryRequest, update runtimechannelhost.PresenceUpdate) error {

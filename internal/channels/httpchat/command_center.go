@@ -22,7 +22,8 @@ const (
 	routeCommandCenterRunsPrefix  = "/v1/command-center/runs/"
 	maxCommandCenterListLimit     = 50
 	defaultCommandCenterListLimit = 20
-	maxCommandCenterReplayLimit   = 200
+	commandCenterReplayPageSize   = 100
+	maxCommandCenterReplayTotal   = 512
 	maxSSEStreamsPerKey           = 4
 	defaultCommandCenterKeepalive = 15 * time.Second
 	commandCenterEventQueueSize   = 64
@@ -263,6 +264,16 @@ func (o *channelHubObserver) OnSnapshot(_ context.Context, snap *cc.CommandCente
 	select {
 	case o.ch <- item:
 	default:
+		if item.done {
+			select {
+			case <-o.ch:
+			default:
+			}
+			select {
+			case o.ch <- item:
+			default:
+			}
+		}
 	}
 }
 
@@ -326,10 +337,23 @@ func (h *Handler) serveCommandCenterEvents(w http.ResponseWriter, r *http.Reques
 		h.writeCommandCenterError(ctx, w, err)
 		return
 	}
-	missed, err := h.commandCenter.ListMessages(ctx, runID, since, maxCommandCenterReplayLimit)
-	if err != nil {
-		h.writeCommandCenterError(ctx, w, err)
-		return
+	var missed []cc.BoardMessage
+	cursor := since
+	for len(missed) < maxCommandCenterReplayTotal {
+		pageSize := min(commandCenterReplayPageSize, maxCommandCenterReplayTotal-len(missed))
+		batch, lErr := h.commandCenter.ListMessages(ctx, runID, cursor, pageSize)
+		if lErr != nil {
+			h.writeCommandCenterError(ctx, w, lErr)
+			return
+		}
+		if len(batch) == 0 {
+			break
+		}
+		missed = append(missed, batch...)
+		cursor = batch[len(batch)-1].Seq
+		if len(batch) < pageSize {
+			break
+		}
 	}
 
 	rc := http.NewResponseController(w)
@@ -385,7 +409,7 @@ func (h *Handler) serveCommandCenterEvents(w http.ResponseWriter, r *http.Reques
 	if err := writeEvent("snapshot", "", snap); err != nil {
 		return
 	}
-	var lastEmittedSeq int64
+	lastEmittedSeq := since
 	for i := range missed {
 		msg := &missed[i]
 		if err := writeEvent("board_message", strconv.FormatInt(msg.Seq, 10), msg); err != nil {

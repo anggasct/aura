@@ -62,14 +62,22 @@ func (f *fakeCCControl) GetSnapshot(_ context.Context, runID string, includePane
 	return &cp, nil
 }
 
-func (f *fakeCCControl) ListMessages(_ context.Context, runID string, sinceSeq int64, _ int) ([]cc.BoardMessage, error) {
+func (f *fakeCCControl) ListMessages(_ context.Context, runID string, sinceSeq int64, limit int) ([]cc.BoardMessage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if limit <= 0 {
+		limit = 20
+	} else if limit > 100 {
+		limit = 100
+	}
 	var out []cc.BoardMessage
 	msgs := f.messages[runID]
 	for i := range msgs {
 		if msgs[i].Seq > sinceSeq {
 			out = append(out, msgs[i])
+			if len(out) >= limit {
+				break
+			}
 		}
 	}
 	return out, nil
@@ -308,5 +316,27 @@ func TestCommandCenterHTTPAuthSkipSlotsCRUDAndSSE(t *testing.T) {
 	_ = cancelResp.Body.Close()
 	if cancelResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST /cancel = %d, want 200", cancelResp.StatusCode)
+	}
+
+	ctrl.runs["cc-paginated"] = cc.CommandCenterSnapshot{RunID: "cc-paginated", State: cc.RunStateSucceeded}
+	many := make([]cc.BoardMessage, 0, 135)
+	for seq := int64(1); seq <= 135; seq++ {
+		many = append(many, cc.BoardMessage{RunID: "cc-paginated", Seq: seq, SenderRole: "worker", SenderName: "spec-1", Body: "msg"})
+	}
+	ctrl.messages["cc-paginated"] = many
+	replayResp := doReq(http.MethodGet, "/v1/command-center/runs/cc-paginated/events?since=5", ownerToken, "", nil)
+	defer func() { _ = replayResp.Body.Close() }()
+	if replayResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /events paginated = %d, want 200", replayResp.StatusCode)
+	}
+	replayScanner := bufio.NewScanner(replayResp.Body)
+	msgEvents := 0
+	for replayScanner.Scan() {
+		if replayScanner.Text() == "event: board_message" {
+			msgEvents++
+		}
+	}
+	if msgEvents != 130 {
+		t.Fatalf("paginated SSE replay board_message count = %d, want 130", msgEvents)
 	}
 }

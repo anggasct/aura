@@ -223,10 +223,7 @@ func (r *TTYRenderer) applyCommandCenterSnapshot(snap *cc.CommandCenterSnapshot)
 		lines = append(lines, limitText(sanitizeText("focus: "+focus)))
 	}
 	stepCap := maxProgressLines - len(lines)
-	steps := snap.Steps
-	if len(steps) > stepCap && stepCap > 0 {
-		steps = steps[len(steps)-stepCap:]
-	}
+	steps := selectTerminalChecklistSteps(snap.Steps, stepCap)
 	for i := range steps {
 		if len(lines) >= maxProgressLines {
 			break
@@ -256,6 +253,33 @@ func (r *TTYRenderer) applyCommandCenterSnapshot(snap *cc.CommandCenterSnapshot)
 	}
 	r.progress = lines
 	r.progressEmitted = 0
+}
+
+func selectTerminalChecklistSteps(steps []cc.RunStep, capLimit int) []cc.RunStep {
+	if capLimit <= 0 || len(steps) <= capLimit {
+		return steps
+	}
+	selected := make([]bool, len(steps))
+	chosen := 0
+	for i := range steps {
+		if steps[i].Status == cc.StepInProgress && chosen < capLimit {
+			selected[i] = true
+			chosen++
+		}
+	}
+	for i := len(steps) - 1; i >= 0 && chosen < capLimit; i-- {
+		if !selected[i] {
+			selected[i] = true
+			chosen++
+		}
+	}
+	out := make([]cc.RunStep, 0, chosen)
+	for i := range steps {
+		if selected[i] {
+			out = append(out, steps[i])
+		}
+	}
+	return out
 }
 
 func (r *TTYRenderer) appendProgress(line string) {
