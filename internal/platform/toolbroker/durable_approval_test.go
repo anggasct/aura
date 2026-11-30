@@ -56,7 +56,7 @@ func (b *testDurableBridge) ApprovalTimeout(string) time.Duration {
 	return 30 * time.Minute
 }
 
-func (b *testDurableBridge) OpenCard(ctx context.Context, req DurableApprovalOpenRequest) (DurableApprovalOpenResult, error) {
+func (b *testDurableBridge) OpenCard(ctx context.Context, req *DurableApprovalOpenRequest) (DurableApprovalOpenResult, error) {
 	b.mu.Lock()
 	b.openCalls++
 	p := *req.Prompt
@@ -130,14 +130,14 @@ func (b *testDurableBridge) CancelCard(ctx context.Context, tokenID string, now 
 	return err
 }
 
-func (b *testDurableBridge) EmitApprovalRequired(_ context.Context, _ DurableApprovalOpenRequest, open DurableApprovalOpenResult) error {
+func (b *testDurableBridge) EmitApprovalRequired(_ context.Context, _ *DurableApprovalOpenRequest, open *DurableApprovalOpenResult) error {
 	b.mu.Lock()
-	b.emitted = append(b.emitted, open)
+	b.emitted = append(b.emitted, *open)
 	ch := b.openedSignal
 	b.mu.Unlock()
 	if ch != nil {
 		select {
-		case ch <- open:
+		case ch <- *open:
 		default:
 		}
 	}

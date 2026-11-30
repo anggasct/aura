@@ -19,9 +19,11 @@ import (
 )
 
 const (
-	botAPIBase                = "https://api.telegram.org"
-	maxResponseBytes          = 4 << 20
-	deleteNotFoundDescription = "message to delete not found"
+	botAPIBase                 = "https://api.telegram.org"
+	maxResponseBytes           = 4 << 20
+	deleteNotFoundDescription  = "message to delete not found"
+	editNotFoundDescription    = "message to edit not found"
+	editNotModifiedDescription = "message is not modified"
 )
 
 type apiResponse struct {
@@ -35,10 +37,12 @@ type apiResponse struct {
 }
 
 type APIError struct {
-	Method         string
-	Status         int
-	RetryAfter     time.Duration
-	DeleteNotFound bool
+	Method          string
+	Status          int
+	RetryAfter      time.Duration
+	DeleteNotFound  bool
+	EditNotFound    bool
+	EditNotModified bool
 }
 
 func (e *APIError) Error() string {
@@ -108,10 +112,13 @@ func (c *botClient) doRequest(ctx context.Context, token, method, contentType st
 		return fault.New(ErrorCodeProtocolInvalid, fmt.Sprintf("bot api %s response is not decodable", method))
 	}
 	if !envelope.OK || resp.StatusCode != http.StatusOK {
+		desc := strings.ToLower(envelope.Description)
 		apiErr := &APIError{
-			Method:         method,
-			Status:         envelope.ErrorCode,
-			DeleteNotFound: strings.Contains(strings.ToLower(envelope.Description), deleteNotFoundDescription),
+			Method:          method,
+			Status:          envelope.ErrorCode,
+			DeleteNotFound:  strings.Contains(desc, deleteNotFoundDescription),
+			EditNotFound:    strings.Contains(desc, editNotFoundDescription),
+			EditNotModified: strings.Contains(desc, editNotModifiedDescription),
 		}
 		if apiErr.Status == 0 {
 			apiErr.Status = resp.StatusCode
@@ -444,18 +451,18 @@ func (c *botClient) sendDocument(ctx context.Context, token string, req *sendDoc
 	return sent, err
 }
 
-func (c *botClient) editMessageCaption(ctx context.Context, token string, req *editMessageCaptionRequest) (sentMessage, error) {
+func (c *botClient) editMessageCaption(ctx context.Context, token string, req *editMessageCaptionRequest) error {
 	var result json.RawMessage
 	if err := c.call(ctx, token, "editMessageCaption", req, &result); err != nil {
-		return sentMessage{}, err
+		return err
 	}
 	var edited sentMessage
 	if len(result) > 0 && result[0] == '{' {
 		if err := json.Unmarshal(result, &edited); err != nil {
-			return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api editMessageCaption result is not decodable")
+			return fault.New(ErrorCodeProtocolInvalid, "bot api editMessageCaption result is not decodable")
 		}
 	}
-	return edited, nil
+	return nil
 }
 
 func (c *botClient) sendChatAction(ctx context.Context, token string, target destination, action string) error {
@@ -464,6 +471,13 @@ func (c *botClient) sendChatAction(ctx context.Context, token string, target des
 
 func (c *botClient) answerCallbackQuery(ctx context.Context, token, callbackQueryID string) error {
 	return c.call(ctx, token, "answerCallbackQuery", answerCallbackRequest{CallbackQueryID: callbackQueryID}, nil)
+}
+
+func (c *botClient) answerCallbackQueryWithText(ctx context.Context, token, callbackQueryID, text string) error {
+	return c.call(ctx, token, "answerCallbackQuery", struct {
+		CallbackQueryID string `json:"callback_query_id"`
+		Text            string `json:"text,omitempty"`
+	}{CallbackQueryID: callbackQueryID, Text: text}, nil)
 }
 
 type deleteMessageRequest struct {

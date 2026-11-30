@@ -130,8 +130,11 @@ type ApprovalWaitInterval struct {
 
 type StandingGrantRecordRequest struct {
 	SessionID  string
+	AgentID    string
 	ToolName   string
 	Principal  string
+	OwnerID    string
+	TTL        time.Duration
 	ExpiresAt  time.Time
 	ReasonCode string
 }
@@ -141,7 +144,7 @@ type ScopedGrantRecordRequest struct {
 }
 
 type ApprovalStandingGrantRecorder interface {
-	RecordStandingGrant(ctx context.Context, req StandingGrantRecordRequest) error
+	RecordStandingGrant(ctx context.Context, req *StandingGrantRecordRequest) error
 }
 
 type ApprovalScopedGrantRecorder interface {

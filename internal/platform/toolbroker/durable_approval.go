@@ -45,10 +45,10 @@ type DurableApprovalBridge interface {
 	Reachable(sessionID string, origin turn.Origin, replyContext json.RawMessage) bool
 	FullViewLimit(sessionID string, origin turn.Origin, replyContext json.RawMessage) int
 	ApprovalTimeout(agentID string) time.Duration
-	OpenCard(ctx context.Context, req DurableApprovalOpenRequest) (DurableApprovalOpenResult, error)
+	OpenCard(ctx context.Context, req *DurableApprovalOpenRequest) (DurableApprovalOpenResult, error)
 	ExpireCard(ctx context.Context, tokenID string, now time.Time) error
 	CancelCard(ctx context.Context, tokenID string, now time.Time) error
-	EmitApprovalRequired(ctx context.Context, req DurableApprovalOpenRequest, open DurableApprovalOpenResult) error
+	EmitApprovalRequired(ctx context.Context, req *DurableApprovalOpenRequest, open *DurableApprovalOpenResult) error
 }
 
 type durableApprovalOpenRecord struct {
@@ -173,7 +173,7 @@ func (b *Broker) waitDurableApproval(ctx context.Context, scope *durable.TurnSco
 			OpenedAt:       now,
 			ExpiresAt:      expiresAt,
 		}
-		openRes, openErr := b.durableApprovals.OpenCard(actionCtx, openReq)
+		openRes, openErr := b.durableApprovals.OpenCard(actionCtx, &openReq)
 		if openErr != nil {
 			var refusal *fault.Error[ResultClass]
 			if actionCtx.Err() == nil && errors.As(openErr, &refusal) && recordableClass(refusal.Code) {
@@ -196,7 +196,7 @@ func (b *Broker) waitDurableApproval(ctx context.Context, scope *durable.TurnSco
 		if openRes.ApprovalID == "" {
 			openRes.ApprovalID = approvalID
 		}
-		_ = b.durableApprovals.EmitApprovalRequired(actionCtx, openReq, openRes)
+		_ = b.durableApprovals.EmitApprovalRequired(actionCtx, &openReq, &openRes)
 		return json.Marshal(durableApprovalOpenRecord{
 			TokenID:    openRes.TokenID,
 			ApprovalID: openRes.ApprovalID,

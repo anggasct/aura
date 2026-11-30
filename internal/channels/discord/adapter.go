@@ -18,6 +18,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/command"
+	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -163,6 +164,8 @@ type Adapter struct {
 	holdMu          sync.Mutex
 	holds           map[string]time.Time
 	latestDM        latestInbound
+	durableStore    durable.ApprovalCardStore
+	durableResolver durable.ApprovalResolver
 	approvals       *approval.Registry
 	stops           *approval.Registry
 	ownerLoc        *time.Location
