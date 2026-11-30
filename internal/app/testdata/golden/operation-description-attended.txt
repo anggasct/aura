@@ -9,7 +9,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - config: Inspect and validate the configuration: check, schema
 - cron: Manage scheduled recurring jobs: add^, confirm (owner), delete?, list, pause?, resume?, run-now?, runs
 - effects: Inspect and resolve durable external effects: approve (host), list, mark (host), prune (owner), reconcile (host), retry (host)
-- evals: Manage and run Aura capability evaluation cases: list, show, propose?, activate^, update^, retire^
+- evals: Manage and run Aura capability evaluation cases: list, show, results, compare, run?, propose?, activate^, update^, retire^
 - exec: Manage auto-approved exec command prefixes: allow-list (owner), allow-add (owner), allow-revoke (owner)
 - grants: Inspect and revoke owner standing grants: list (owner), revoke (owner)
 - handoff: Inspect, reply to, and release handed-off sessions: list, release (owner), reply (owner)

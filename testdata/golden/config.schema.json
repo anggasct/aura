@@ -1406,6 +1406,33 @@
         "retention": {
           "type": "string",
           "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "eval": {
+          "type": "object",
+          "properties": {
+            "default_budget_micros": {
+              "type": "integer"
+            },
+            "max_cases_per_run": {
+              "type": "integer"
+            },
+            "judge_route": {
+              "type": "string"
+            },
+            "min_score": {
+              "type": "number"
+            },
+            "regression_tolerance": {
+              "type": "number"
+            },
+            "agent_proposals_per_hour": {
+              "type": "integer"
+            },
+            "agent_proposals_per_session_hour": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

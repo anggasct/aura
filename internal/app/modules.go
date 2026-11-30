@@ -40,6 +40,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/compaction"
+	"github.com/anggasct/aura/internal/modules/eval"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/fetch"
@@ -588,8 +589,15 @@ func (b *build) buildLimitation(_ context.Context) error {
 	if err != nil {
 		return err
 	}
+	evalCfg := capabilityConfigFromLimitation(b.cfg.Limitations)
+	evalRunner, err := newCapabilityEvalRunner(b.cfg, evalStore, b.registry, b.models, b.prices, recorder, b.logger)
+	if err != nil {
+		return err
+	}
 	evalOps, err := capabilityeval.NewOperations(&capabilityeval.OperationDeps{
 		Store:  evalStore,
+		Runner: evalRunner,
+		Config: evalCfg,
 		Vault:  vault,
 		Logger: b.logger,
 	})
@@ -4511,4 +4519,307 @@ func summarizeRequest(req *adkmodel.LLMRequest) personaeval.Capture {
 		names = []string{}
 	}
 	return personaeval.Capture{Tools: names, Text: text.String()}
+}
+func capabilityConfigFromLimitation(cfg *limitation.Config) capabilityeval.Config {
+	if cfg == nil {
+		return capabilityeval.DefaultConfig()
+	}
+	return capabilityeval.Config{
+		DefaultBudgetMicros:          cfg.Eval.DefaultBudgetMicros,
+		MaxCasesPerRun:               cfg.Eval.MaxCasesPerRun,
+		JudgeRoute:                   cfg.Eval.JudgeRoute,
+		MinScore:                     cfg.Eval.MinScore,
+		RegressionTolerance:          cfg.Eval.RegressionTolerance,
+		AgentProposalsPerHour:        cfg.Eval.AgentProposalsPerHour,
+		AgentProposalsPerSessionHour: cfg.Eval.AgentProposalsPerSessionHour,
+	}
+}
+
+func newCapabilityEvalRunner(
+	cfg *appconfig.Config,
+	store *capabilityeval.SQLiteStore,
+	agentRegistry *auraagent.Registry,
+	models runtimeadk.ModelSource,
+	prices *usage.PriceRegistry,
+	recorder capabilityeval.MetricsRecorder,
+	logger *slog.Logger,
+) (*capabilityeval.Runner, error) {
+	evalCfg := capabilityConfigFromLimitation(nil)
+	if cfg != nil {
+		evalCfg = capabilityConfigFromLimitation(cfg.Limitations)
+	}
+	capturer := newPersonaCapturer(cfg)
+	opAvailable := capabilityOperationChecker(cfg)
+
+	resolveAgent := func(agentID string) (*auraagent.Definition, error) {
+		if agentID == "" {
+			agentID = "main"
+		}
+		if agentRegistry != nil {
+			if def, ok := agentRegistry.Lookup(agentID); ok {
+				return &def, nil
+			}
+		}
+		if cfg != nil {
+			reg, err := buildAgentRegistry(cfg)
+			if err == nil {
+				if def, ok := reg.Lookup(agentID); ok {
+					return &def, nil
+				}
+			}
+		}
+		return nil, fmt.Errorf("agent %q not found", agentID)
+	}
+
+	deps := &capabilityeval.RunnerDeps{
+		Store:          store,
+		Config:         evalCfg,
+		CheckOperation: opAvailable,
+		CaptureTools: func(ctx context.Context, agentID string, class principal.Class) (personaeval.Capture, error) {
+			def, err := resolveAgent(agentID)
+			if err != nil {
+				return personaeval.Capture{}, err
+			}
+			return capturer.capture(ctx, def, class)
+		},
+		RunTrace: func(ctx context.Context, agentID string, scriptedTurns []string) (eval.Trace, error) {
+			def, err := resolveAgent(agentID)
+			if err != nil {
+				return eval.Trace{}, err
+			}
+			return runDeterministicTrace(ctx, def, scriptedTurns, capturer.budget)
+		},
+		Telemetry: recorder,
+		Logger:    logger,
+	}
+
+	if models != nil && cfg != nil && len(cfg.Models.Definitions) > 0 {
+		bm, err := routedBehaviorModels(cfg, models)
+		if err != nil {
+			return nil, err
+		}
+		currency := cfg.Usage.Currency
+		if currency == "" {
+			currency = "USD"
+		}
+		deps.Converse = func(ctx context.Context, agentID string, turns []string) ([]personaeval.Exchange, int64, error) {
+			def, err := resolveAgent(agentID)
+			if err != nil {
+				return nil, 0, err
+			}
+			return converseMetered(ctx, bm, cfg, prices, currency, def, turns)
+		}
+		deps.Judge = judgeMetered(bm, cfg, prices, currency, evalCfg.JudgeRoute)
+	}
+
+	return capabilityeval.NewRunner(deps)
+}
+
+func capabilityOperationChecker(cfg *appconfig.Config) capabilityeval.OperationChecker {
+	catalogs := operationCatalogs()
+	known := make(map[string]string)
+	for i := range catalogs {
+		group := catalogs[i].Group.Name
+		for j := range catalogs[i].Descriptors {
+			known[catalogs[i].Descriptors[j].ID] = group
+		}
+	}
+	return func(_ context.Context, _ string, operationID string) (bool, error) {
+		group, ok := known[operationID]
+		if !ok {
+			return false, nil
+		}
+		return operationGroupEnabled(cfg, group), nil
+	}
+}
+
+func runDeterministicTrace(ctx context.Context, definition *auraagent.Definition, scriptedTurns []string, budget runtimeadk.ToolBudget) (eval.Trace, error) {
+	return personaeval.WithEvalDB(ctx, principal.OwnerID, func(db *sql.DB) (eval.Trace, error) {
+		sessions := turnstore.NewSessionService(db)
+		eventsStore := turnstore.NewEventStore(db)
+		evalModel := &personaEvalModel{}
+		executor, err := newCaptureExecutor(sessions, evalModel, definition, budget)
+		if err != nil {
+			return eval.Trace{}, err
+		}
+		collected := make([]turn.Event, 0, len(scriptedTurns)*2)
+		for i, text := range scriptedTurns {
+			req := &turn.TurnRequest{
+				TurnID:         fmt.Sprintf("capability-trace-%d", i+1),
+				SessionID:      personaeval.SessionID,
+				PrincipalID:    principal.OwnerID,
+				PrincipalClass: principal.ClassOwner,
+				Origin:         "cli",
+				AgentID:        definition.ID,
+				Parts:          []runtimeingress.InputPart{{Text: text}},
+			}
+			for ev, err := range executor.Execute(ctx, req) {
+				if err != nil {
+					return eval.Trace{}, err
+				}
+				if err := persistEvalEvent(ctx, eventsStore, req, &ev); err != nil {
+					return eval.Trace{}, err
+				}
+				collected = append(collected, ev)
+			}
+		}
+		return eval.Trace{
+			Profile: definition.ID,
+			Outcome: "completed",
+			Events:  collected,
+		}, nil
+	})
+}
+
+func converseMetered(
+	ctx context.Context,
+	bm behaviorModels,
+	cfg *appconfig.Config,
+	prices *usage.PriceRegistry,
+	currency string,
+	definition *auraagent.Definition,
+	turns []string,
+) ([]personaeval.Exchange, int64, error) {
+	type out struct {
+		transcript []personaeval.Exchange
+		costMicros int64
+	}
+	res, err := personaeval.WithEvalDB(ctx, principal.OwnerID, func(db *sql.DB) (out, error) {
+		events := turnstore.NewEventStore(db)
+		executor, err := bm.newExecutor(turnstore.NewSessionService(db), definition)
+		if err != nil {
+			return out{}, err
+		}
+		modelDefID := resolveModelDefID(cfg, definition.ModelRoute)
+		transcript := make([]personaeval.Exchange, 0, len(turns))
+		var totalCost int64
+		now := time.Now().UTC()
+		for i, text := range turns {
+			req := &turn.TurnRequest{
+				TurnID:         fmt.Sprintf("capability-eval-live-%d", i+1),
+				SessionID:      personaeval.SessionID,
+				PrincipalID:    principal.OwnerID,
+				PrincipalClass: principal.ClassOwner,
+				Origin:         "cli",
+				AgentID:        definition.ID,
+				Parts:          []runtimeingress.InputPart{{Text: text}},
+			}
+			var produced []turn.Event
+			for ev, err := range executor.Execute(ctx, req) {
+				if err != nil {
+					return out{}, fmt.Errorf("capability eval turn %d: %w", i+1, err)
+				}
+				if err := persistEvalEvent(ctx, events, req, &ev); err != nil {
+					return out{}, err
+				}
+				totalCost += priceEventUsage(prices, modelDefID, currency, ev.ProviderUsage, now)
+				produced = append(produced, ev)
+			}
+			transcript = append(transcript, personaeval.Exchange{
+				User:      text,
+				Assistant: strings.Join(runtimeengine.DeliveryTexts(produced), "\n"),
+			})
+		}
+		return out{transcript: transcript, costMicros: totalCost}, nil
+	})
+	return res.transcript, res.costMicros, err
+}
+
+func judgeMetered(bm behaviorModels, cfg *appconfig.Config, prices *usage.PriceRegistry, currency, route string) capabilityeval.Judge {
+	return func(ctx context.Context, prompt string) (string, int64, error) {
+		effectiveRoute := route
+		if effectiveRoute == "" {
+			effectiveRoute = "primary"
+		}
+		name, err := bm.route(effectiveRoute)
+		if err != nil && effectiveRoute != "primary" {
+			effectiveRoute = "primary"
+			name, err = bm.route(effectiveRoute)
+		}
+		if err != nil {
+			return "", 0, err
+		}
+		llm, err := bm.models.LLM(ctx, name)
+		if err != nil {
+			return "", 0, fmt.Errorf("resolve judge model %q: %w", name, err)
+		}
+		modelDefID := resolveModelDefID(cfg, effectiveRoute)
+		var temperature float32
+		var collected strings.Builder
+		var totalCost int64
+		now := time.Now().UTC()
+		for response, err := range llm.GenerateContent(ctx, &adkmodel.LLMRequest{
+			Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: prompt}}}},
+			Config:   &genai.GenerateContentConfig{Temperature: &temperature, MaxOutputTokens: judgeMaxOutputTokens},
+		}, false) {
+			if err != nil {
+				return "", totalCost, err
+			}
+			if response == nil {
+				continue
+			}
+			if response.UsageMetadata != nil {
+				totalCost += priceMetadata(prices, modelDefID, currency, response.UsageMetadata, now)
+			}
+			if response.Content == nil {
+				continue
+			}
+			for _, part := range response.Content.Parts {
+				if part == nil {
+					continue
+				}
+				if collected.Len()+len(part.Text) > personaeval.JudgeMaxOutputBytes {
+					return "", totalCost, errors.New("judge output exceeds the bound")
+				}
+				collected.WriteString(part.Text)
+			}
+		}
+		return collected.String(), totalCost, nil
+	}
+}
+
+func resolveModelDefID(cfg *appconfig.Config, route string) string {
+	if cfg == nil {
+		return "primary"
+	}
+	if route == "" {
+		return "primary"
+	}
+	if _, ok := cfg.Models.Definitions[route]; ok {
+		return route
+	}
+	if r, ok := cfg.ModelRoutes[route]; ok && len(r.Candidates) > 0 {
+		return r.Candidates[0]
+	}
+	if _, ok := cfg.Models.Definitions["primary"]; ok {
+		return "primary"
+	}
+	return "primary"
+}
+
+func priceEventUsage(prices *usage.PriceRegistry, modelDefID, currency string, raw json.RawMessage, at time.Time) int64 {
+	if prices == nil || len(raw) == 0 {
+		return 0
+	}
+	var meta genai.GenerateContentResponseUsageMetadata
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return 0
+	}
+	return priceMetadata(prices, modelDefID, currency, &meta, at)
+}
+
+func priceMetadata(prices *usage.PriceRegistry, modelDefID, currency string, meta *genai.GenerateContentResponseUsageMetadata, at time.Time) int64 {
+	if prices == nil || meta == nil {
+		return 0
+	}
+	price, err := prices.At(modelDefID, currency, at)
+	if err != nil || price == nil {
+		return 0
+	}
+	return price.CostMicros(usage.Usage{
+		InputTokens:     int64(meta.PromptTokenCount),
+		OutputTokens:    int64(meta.CandidatesTokenCount),
+		CacheTokens:     int64(meta.CachedContentTokenCount),
+		ReasoningTokens: int64(meta.ThoughtsTokenCount),
+	})
 }
