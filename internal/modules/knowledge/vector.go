@@ -44,6 +44,10 @@ type VectorReader interface {
 	Chunks(ctx context.Context, rowIDs []int64) ([]VectorChunk, error)
 }
 
+type FilteredVectorReader interface {
+	MatchingRowIDs(ctx context.Context, collections []string, labelPrefix string) (map[int64]struct{}, error)
+}
+
 type VectorLoader interface {
 	Versions(ctx context.Context, collections []string) ([]CollectionVersion, error)
 	EmbeddingState(ctx context.Context, collection, fingerprint string) (EmbeddingState, error)
@@ -53,6 +57,11 @@ type VectorLoader interface {
 type VectorView interface {
 	Len() int
 	Search(ctx context.Context, query []float32, depth int) ([]Hit, error)
+}
+
+type FilteredVectorView interface {
+	HasMatchingRows(ctx context.Context, labelPrefix string) (bool, error)
+	SearchFiltered(ctx context.Context, query []float32, depth int, labelPrefix string) ([]Hit, error)
 }
 
 type VectorIndex interface {

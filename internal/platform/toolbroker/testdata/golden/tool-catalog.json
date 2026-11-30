@@ -5085,6 +5085,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "Read knowledge chunks using either chunk_id (with optional before/after up to 10) or collection and label (with optional start_ordinal and limit up to 20). Follow has_more to paginate.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/kb_read/v1",
@@ -5098,17 +5099,35 @@
           "before": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 2
+            "maximum": 10
           },
           "after": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 2
+            "maximum": 10
+          },
+          "collection": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 48,
+            "pattern": "^[a-z][a-z0-9-]{1,47}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "start_ordinal": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7999
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
           }
         },
-        "required": [
-          "chunk_id"
-        ],
         "additionalProperties": false
       },
       "required_capabilities": null,
@@ -5134,6 +5153,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "Search attached knowledge collections by query, with optional collection and label_prefix filters, limit (1-10), and detail (snippet or full).",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/kb_search/v1",
@@ -5155,6 +5175,17 @@
               "snippet",
               "full"
             ]
+          },
+          "collection": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 48,
+            "pattern": "^[a-z][a-z0-9-]{1,47}$"
+          },
+          "label_prefix": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           }
         },
         "required": [

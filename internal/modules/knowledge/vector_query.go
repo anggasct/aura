@@ -49,6 +49,17 @@ func (p *vectorPath) search(ctx context.Context, collections []string, request *
 	if err != nil || screenText(text, screen) != nil {
 		return nil, ModeLexical
 	}
+	if request.LabelPrefix != "" {
+		if fv, ok := view.(FilteredVectorView); ok {
+			hasRows, matchErr := fv.HasMatchingRows(ctx, request.LabelPrefix)
+			if matchErr != nil {
+				return nil, ModeLexicalFallback
+			}
+			if !hasRows {
+				return nil, ModeLexical
+			}
+		}
+	}
 	embedCtx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	vectors, err := p.embedder.Embed(embedCtx, EmbedRoleQuery, []string{text})
@@ -59,7 +70,15 @@ func (p *vectorPath) search(ctx context.Context, collections []string, request *
 	if !ok {
 		return nil, ModeLexicalFallback
 	}
-	hits, err = view.Search(ctx, query, SearchDepth)
+	if request.LabelPrefix != "" {
+		if fv, ok := view.(FilteredVectorView); ok {
+			hits, err = fv.SearchFiltered(ctx, query, SearchDepth, request.LabelPrefix)
+		} else {
+			hits, err = view.Search(ctx, query, SearchDepth)
+		}
+	} else {
+		hits, err = view.Search(ctx, query, SearchDepth)
+	}
 	if err != nil {
 		return nil, ModeLexicalFallback
 	}

@@ -300,12 +300,15 @@ func RenderContextForQuery(hits []Hit, query string) Rendered {
 }
 
 type SearchResult struct {
-	ID        string `json:"id"`
-	Label     string `json:"label"`
-	Heading   string `json:"heading"`
-	Text      string `json:"text"`
-	Trusted   bool   `json:"trusted"`
-	Truncated bool   `json:"truncated,omitempty"`
+	ID          string `json:"id"`
+	Collection  string `json:"collection,omitempty"`
+	Label       string `json:"label"`
+	Heading     string `json:"heading"`
+	Ordinal     int    `json:"ordinal"`
+	TotalChunks int    `json:"total_chunks,omitempty"`
+	Text        string `json:"text"`
+	Trusted     bool   `json:"trusted"`
+	Truncated   bool   `json:"truncated,omitempty"`
 }
 
 type SearchOutput struct {
@@ -341,14 +344,17 @@ func ShapeSearch(hits []Hit, limit int, query, detail string) SearchOutput {
 			text, clipped = ExtractSnippet(hit.Content, query, DefaultSearchSnippetRunes)
 		}
 		result := SearchResult{
-			ID:        hit.ChunkID,
-			Label:     sanitizeLabel(hit.Label),
-			Heading:   turn.NeutralizeUntrustedMarkers(cleanHeading(hit.Heading)),
-			Text:      text,
-			Trusted:   hit.Trusted,
-			Truncated: clipped,
+			ID:          hit.ChunkID,
+			Collection:  hit.Collection,
+			Label:       sanitizeLabel(hit.Label),
+			Heading:     turn.NeutralizeUntrustedMarkers(cleanHeading(hit.Heading)),
+			Ordinal:     hit.Ordinal,
+			TotalChunks: hit.TotalChunks,
+			Text:        text,
+			Trusted:     hit.Trusted,
+			Truncated:   clipped,
 		}
-		size += len(result.ID) + len(result.Label) + len(result.Heading) + len(result.Text)
+		size += len(result.ID) + len(result.Collection) + len(result.Label) + len(result.Heading) + len(result.Text)
 		if size > MaxSearchBytes && len(out.Results) > 0 {
 			out.Truncated = true
 			break
@@ -368,8 +374,12 @@ type ReadChunk struct {
 }
 
 type ReadOutput struct {
-	Chunks    []ReadChunk `json:"chunks"`
-	Truncated bool        `json:"truncated"`
+	Collection  string      `json:"collection,omitempty"`
+	Label       string      `json:"label,omitempty"`
+	TotalChunks int         `json:"total_chunks,omitempty"`
+	Chunks      []ReadChunk `json:"chunks"`
+	Truncated   bool        `json:"truncated"`
+	HasMore     bool        `json:"has_more,omitempty"`
 }
 
 func ShapeRead(hits []Hit, anchorID string) ReadOutput {
@@ -384,7 +394,8 @@ func ShapeRead(hits []Hit, anchorID string) ReadOutput {
 	if anchorIdx < 0 {
 		return out
 	}
-	anchorOrdinal := hits[anchorIdx].Ordinal
+	anchor := hits[anchorIdx]
+	anchorOrdinal := anchor.Ordinal
 	ordered := slices.Clone(hits)
 	slices.SortFunc(ordered, func(a, b Hit) int {
 		distA := absInt(a.Ordinal - anchorOrdinal)
@@ -392,6 +403,7 @@ func ShapeRead(hits []Hit, anchorID string) ReadOutput {
 		return cmp.Or(cmp.Compare(distA, distB), cmp.Compare(a.Ordinal, b.Ordinal))
 	})
 	size := 0
+	var skippedOrdinals []int
 	for i := range ordered {
 		chunk := ReadChunk{
 			ID:      ordered[i].ChunkID,
@@ -404,6 +416,7 @@ func ShapeRead(hits []Hit, anchorID string) ReadOutput {
 		cost := len(chunk.ID) + len(chunk.Label) + len(chunk.Heading) + len(chunk.Text)
 		if len(out.Chunks) > 0 && size+cost > MaxReadBytes {
 			out.Truncated = true
+			skippedOrdinals = append(skippedOrdinals, ordered[i].Ordinal)
 			continue
 		}
 		size += cost
@@ -412,6 +425,67 @@ func ShapeRead(hits []Hit, anchorID string) ReadOutput {
 	slices.SortFunc(out.Chunks, func(a, b ReadChunk) int {
 		return cmp.Compare(a.Ordinal, b.Ordinal)
 	})
+	if len(out.Chunks) > 0 {
+		out.Collection = anchor.Collection
+		out.Label = sanitizeLabel(anchor.Label)
+		out.TotalChunks = anchor.TotalChunks
+		lastOrdinal := out.Chunks[len(out.Chunks)-1].Ordinal
+		if out.TotalChunks > 0 {
+			out.HasMore = lastOrdinal+1 < out.TotalChunks
+		} else {
+			for _, ord := range skippedOrdinals {
+				if ord > lastOrdinal {
+					out.HasMore = true
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+func ShapeReadRange(hits []Hit, limit int) ReadOutput {
+	out := ReadOutput{Chunks: []ReadChunk{}}
+	if len(hits) == 0 {
+		return out
+	}
+	if limit <= 0 {
+		limit = DefaultReadRangeLimit
+	}
+	limit = min(limit, MaxReadRangeLimit)
+	ordered := slices.Clone(hits)
+	slices.SortFunc(ordered, func(a, b Hit) int {
+		return cmp.Compare(a.Ordinal, b.Ordinal)
+	})
+	size := 0
+	for i := range ordered {
+		if len(out.Chunks) == limit {
+			out.Truncated = true
+			break
+		}
+		chunk := ReadChunk{
+			ID:      ordered[i].ChunkID,
+			Ordinal: ordered[i].Ordinal,
+			Label:   sanitizeLabel(ordered[i].Label),
+			Heading: turn.NeutralizeUntrustedMarkers(cleanHeading(ordered[i].Heading)),
+			Text:    turn.NeutralizeUntrustedMarkers(cleanText(ordered[i].Content)),
+			Trusted: ordered[i].Trusted,
+		}
+		cost := len(chunk.ID) + len(chunk.Label) + len(chunk.Heading) + len(chunk.Text)
+		if len(out.Chunks) > 0 && size+cost > MaxReadBytes {
+			out.Truncated = true
+			break
+		}
+		size += cost
+		out.Chunks = append(out.Chunks, chunk)
+	}
+	if len(out.Chunks) > 0 {
+		out.Collection = ordered[0].Collection
+		out.Label = sanitizeLabel(ordered[0].Label)
+		out.TotalChunks = ordered[0].TotalChunks
+		lastOrdinal := out.Chunks[len(out.Chunks)-1].Ordinal
+		out.HasMore = out.Truncated || (out.TotalChunks > 0 && lastOrdinal+1 < out.TotalChunks)
+	}
 	return out
 }
 

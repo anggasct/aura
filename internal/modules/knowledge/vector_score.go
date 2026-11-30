@@ -54,7 +54,7 @@ type scoreTask struct {
 	entry, from, to int
 }
 
-func scoreEntries(ctx context.Context, entries []*vectorEntry, query []float32, depth int) ([]scoredRow, error) {
+func scoreEntries(ctx context.Context, entries []*vectorEntry, query []float32, depth int, allowedRows map[int64]struct{}) ([]scoredRow, error) {
 	dimensions := len(query)
 	var tasks []scoreTask
 	for i, entry := range entries {
@@ -75,6 +75,11 @@ func scoreEntries(ctx context.Context, entries []*vectorEntry, query []float32, 
 				if (row-task.from)%scoreCancelRows == 0 {
 					if err := groupCtx.Err(); err != nil {
 						return err
+					}
+				}
+				if allowedRows != nil {
+					if _, ok := allowedRows[entry.rowIDs[row]]; !ok {
+						continue
 					}
 				}
 				candidate := scoredRow{score: embedding.Dot(query, entry.values[row*dimensions:(row+1)*dimensions]), rowID: entry.rowIDs[row], entry: task.entry, row: row}
@@ -101,13 +106,76 @@ type memoryView struct {
 	entries []*vectorEntry
 }
 
+var _ FilteredVectorView = (*memoryView)(nil)
+
 func (v *memoryView) Len() int { return len(v.entries) }
 
+func (v *memoryView) collections() []string {
+	cols := make([]string, 0, len(v.entries))
+	for _, entry := range v.entries {
+		cols = append(cols, entry.collection)
+	}
+	return cols
+}
+
+func (v *memoryView) HasMatchingRows(ctx context.Context, labelPrefix string) (bool, error) {
+	if len(v.entries) == 0 {
+		return false, nil
+	}
+	if labelPrefix == "" {
+		return true, nil
+	}
+	fr, ok := v.index.reader.(FilteredVectorReader)
+	if !ok {
+		return true, nil
+	}
+	allowed, err := fr.MatchingRowIDs(ctx, v.collections(), labelPrefix)
+	if err != nil {
+		return false, err
+	}
+	if len(allowed) == 0 {
+		return false, nil
+	}
+	for _, entry := range v.entries {
+		for _, rowID := range entry.rowIDs {
+			if _, match := allowed[rowID]; match {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 func (v *memoryView) Search(ctx context.Context, query []float32, depth int) ([]Hit, error) {
+	return v.searchWithAllowed(ctx, query, depth, nil)
+}
+
+func (v *memoryView) SearchFiltered(ctx context.Context, query []float32, depth int, labelPrefix string) ([]Hit, error) {
+	if labelPrefix == "" {
+		return v.Search(ctx, query, depth)
+	}
 	if len(query) != v.index.dimensions || depth <= 0 || depth > SearchDepth {
 		return nil, Errorf(ErrorCodeInvalidArgument, "vector query needs %d dimensions and a depth between 1 and %d", v.index.dimensions, SearchDepth)
 	}
-	rows, err := scoreEntries(ctx, v.entries, query, depth)
+	var allowed map[int64]struct{}
+	if fr, ok := v.index.reader.(FilteredVectorReader); ok {
+		var err error
+		allowed, err = fr.MatchingRowIDs(ctx, v.collections(), labelPrefix)
+		if err != nil {
+			return nil, err
+		}
+		if len(allowed) == 0 {
+			return nil, nil
+		}
+	}
+	return v.searchWithAllowed(ctx, query, depth, allowed)
+}
+
+func (v *memoryView) searchWithAllowed(ctx context.Context, query []float32, depth int, allowed map[int64]struct{}) ([]Hit, error) {
+	if len(query) != v.index.dimensions || depth <= 0 || depth > SearchDepth {
+		return nil, Errorf(ErrorCodeInvalidArgument, "vector query needs %d dimensions and a depth between 1 and %d", v.index.dimensions, SearchDepth)
+	}
+	rows, err := scoreEntries(ctx, v.entries, query, depth, allowed)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
