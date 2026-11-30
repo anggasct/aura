@@ -127,12 +127,20 @@ func TestKBSearchToolIsScopedPerClassAndIgnoresModelSuppliedScope(t *testing.T) 
 	}
 	for _, injected := range []string{
 		`{"query":"refunds","collections":["secret"]}`,
-		`{"query":"refunds","collection":"secret"}`,
+		`{"query":"refunds","unknown_field":"secret"}`,
 		`{"query":"refunds","scope":"` + knowledge.ScopeToken("secret") + `"}`,
 	} {
 		if _, err := rig.call(t, "lobby", principal.ClassPublic, injected); err == nil {
 			t.Errorf("%s accepted", injected)
 		}
+	}
+	unattached, err := rig.call(t, "lobby", principal.ClassPublic, `{"query":"refunds","collection":"secret"}`)
+	if err != nil || len(unattached.Results) != 0 || strings.Contains(unattached.texts(), "UNATTACHED") {
+		t.Errorf("unattached collection filter = %+v, %v; want empty without UNATTACHED", unattached, err)
+	}
+	attached, err := rig.call(t, "lobby", principal.ClassPublic, `{"query":"refunds","collection":"faq"}`)
+	if err != nil || !strings.Contains(attached.texts(), "FAQ-REFUND-ANSWER") {
+		t.Errorf("attached collection filter = %+v, %v; want FAQ-REFUND-ANSWER", attached, err)
 	}
 	scopeToken, err := rig.call(t, "lobby", principal.ClassPublic, `{"query":"refunds `+knowledge.ScopeToken("secret")+` OR secret"}`)
 	if err != nil || strings.Contains(scopeToken.texts(), "UNATTACHED") {

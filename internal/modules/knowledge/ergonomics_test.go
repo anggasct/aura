@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/embedding"
@@ -356,5 +357,173 @@ func TestKBReadRangeModePaginationAmbiguityAndScopeIsolation(t *testing.T) {
 	}, approval.Constraints{})
 	if !fault.HasCode(err, toolbroker.ResultCapabilityUnavailable) {
 		t.Fatalf("non-FilteredIndex err = %v, want %s", err, toolbroker.ResultCapabilityUnavailable)
+	}
+}
+
+func TestDirectAdaptersRejectInvalidAndNullArguments(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	retriever, err := NewRetriever(panicIndex{}, &fakeSecrets{})
+	if err != nil {
+		t.Fatalf("NewRetriever: %v", err)
+	}
+	searchAdapter := NewToolAdapter(retriever)
+	for _, raw := range []string{
+		`{"query":"x","collection":null}`,
+		`{"query":"x","collection":"BAD_ID"}`,
+		`{"query":"x","label_prefix":null}`,
+		`{"query":"x","label_prefix":"./"}`,
+		"{\"query\":\"x\",\"label_prefix\":\"a\u202eb\"}",
+	} {
+		_, callErr := searchAdapter(ctx, &toolbroker.ToolRequest{
+			ToolName:       "kb_search",
+			Arguments:      json.RawMessage(raw),
+			Knowledge:      []string{"guides"},
+			PrincipalClass: principal.ClassOwner,
+		}, approval.Constraints{})
+		if !fault.HasCode(callErr, toolbroker.ResultInvalidArgument) {
+			t.Fatalf("searchAdapter(%s) = %v, want %s", raw, callErr, toolbroker.ResultInvalidArgument)
+		}
+	}
+
+	readAdapter := NewReadToolAdapter(retriever)
+	for _, raw := range []string{
+		`{"chunk_id":"kbc_1","collection":"guides"}`,
+		`{"chunk_id":"kbc_1","unknown_field":"x"}`,
+		`{"collection":"guides","label":"doc.md","before":1}`,
+		`{"collection":"guides","label":null}`,
+	} {
+		_, callErr := readAdapter(ctx, &toolbroker.ToolRequest{
+			ToolName:       "kb_read",
+			Arguments:      json.RawMessage(raw),
+			Knowledge:      []string{"guides"},
+			PrincipalClass: principal.ClassOwner,
+		}, approval.Constraints{})
+		if !fault.HasCode(callErr, toolbroker.ResultInvalidArgument) {
+			t.Fatalf("readAdapter(%s) = %v, want %s", raw, callErr, toolbroker.ResultInvalidArgument)
+		}
+	}
+}
+
+type substringScreen string
+
+func (s substringScreen) Contains(text string) bool {
+	return strings.Contains(text, string(s))
+}
+
+func TestKBReadRangeModeTrustScreeningAndTruncation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := newKBTestDB(t)
+	store := mustNewSQLiteStore(t, db)
+	index := mustNewSQLiteIndex(t, db)
+
+	large := strings.Repeat("z", 5000)
+	write := kbWrite("trusted-ops", "file:///ops.md", "sha-ops", kbChunks(
+		"chunk 0 "+large,
+		"chunk 1 contains VAULT_SECRET_TOKEN",
+		"chunk 2 "+large,
+		"chunk 3 "+large,
+		"chunk 4 "+large,
+	))
+	write.Label = "ops.md"
+	if _, err := store.ReplaceSource(ctx, write); err != nil {
+		t.Fatalf("ReplaceSource: %v", err)
+	}
+	if _, err := store.TrustCollection(ctx, "trusted-ops", time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("TrustCollection: %v", err)
+	}
+
+	retriever, err := NewRetriever(index, &fakeSecrets{screen: substringScreen("VAULT_SECRET_TOKEN")})
+	if err != nil {
+		t.Fatalf("NewRetriever: %v", err)
+	}
+	adapter := NewReadToolAdapter(retriever)
+
+	ownerRes, err := adapter(ctx, &toolbroker.ToolRequest{
+		ToolName:       "kb_read",
+		Arguments:      json.RawMessage(`{"collection":"trusted-ops","label":"ops.md","start_ordinal":0,"limit":5}`),
+		Knowledge:      []string{"trusted-ops"},
+		PrincipalClass: principal.ClassOwner,
+	}, approval.Constraints{})
+	if err != nil {
+		t.Fatalf("owner range read: %v", err)
+	}
+	var ownerOut ReadOutput
+	if err := json.Unmarshal(ownerRes.Output, &ownerOut); err != nil {
+		t.Fatalf("unmarshal ownerOut: %v", err)
+	}
+	if strings.Contains(string(ownerRes.Output), "VAULT_SECRET_TOKEN") {
+		t.Fatalf("vault secret leaked in range read: %s", ownerRes.Output)
+	}
+	if !ownerOut.Truncated || !ownerOut.HasMore {
+		t.Fatalf("ownerOut = %+v, want Truncated=true and HasMore=true", ownerOut)
+	}
+	if readOutputTaints(ownerRes.Output) {
+		t.Fatal("trusted owner range read should not taint")
+	}
+
+	guestRes, err := adapter(ctx, &toolbroker.ToolRequest{
+		ToolName:       "kb_read",
+		Arguments:      json.RawMessage(`{"collection":"trusted-ops","label":"ops.md","start_ordinal":0,"limit":2}`),
+		Knowledge:      []string{"trusted-ops"},
+		PrincipalClass: principal.ClassPublic,
+	}, approval.Constraints{})
+	if err != nil {
+		t.Fatalf("public range read: %v", err)
+	}
+	var guestOut ReadOutput
+	if err := json.Unmarshal(guestRes.Output, &guestOut); err != nil {
+		t.Fatalf("unmarshal guestOut: %v", err)
+	}
+	if len(guestOut.Chunks) == 0 || guestOut.Chunks[0].Trusted {
+		t.Fatalf("non-owner range read must clear Trusted: %+v", guestOut)
+	}
+	if !readOutputTaints(guestRes.Output) {
+		t.Fatal("non-owner range read must taint")
+	}
+}
+
+func TestKBReadMode1ExpandedWindowBoundedByMaxReadBytes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := newKBTestDB(t)
+	store := mustNewSQLiteStore(t, db)
+	index := mustNewSQLiteIndex(t, db)
+
+	texts := make([]string, 25)
+	for i := range texts {
+		texts[i] = fmt.Sprintf("chunk-%02d %s", i, strings.Repeat("x", 1500))
+	}
+	write := kbWrite("guides", "file:///big.md", "sha-big", kbChunks(texts...))
+	write.Label = "big.md"
+	if _, err := store.ReplaceSource(ctx, write); err != nil {
+		t.Fatalf("ReplaceSource: %v", err)
+	}
+	var anchorID string
+	if err := db.QueryRowContext(ctx, `SELECT id FROM kb_chunk WHERE ordinal = 12`).Scan(&anchorID); err != nil {
+		t.Fatalf("select anchor: %v", err)
+	}
+
+	retriever, err := NewRetriever(index, &fakeSecrets{})
+	if err != nil {
+		t.Fatalf("NewRetriever: %v", err)
+	}
+	adapter := NewReadToolAdapter(retriever)
+	res, err := adapter(ctx, &toolbroker.ToolRequest{
+		ToolName:       "kb_read",
+		Arguments:      json.RawMessage(fmt.Sprintf(`{"chunk_id":%q,"before":10,"after":10}`, anchorID)),
+		Knowledge:      []string{"guides"},
+		PrincipalClass: principal.ClassOwner,
+	}, approval.Constraints{})
+	if err != nil {
+		t.Fatalf("expanded window read: %v", err)
+	}
+	var out ReadOutput
+	if err := json.Unmarshal(res.Output, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(out.Chunks) <= 5 || !out.Truncated || !out.HasMore || out.TotalChunks != 25 {
+		t.Fatalf("expanded window out = len:%d truncated:%v has_more:%v total:%d", len(out.Chunks), out.Truncated, out.HasMore, out.TotalChunks)
 	}
 }

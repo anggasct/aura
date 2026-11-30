@@ -195,8 +195,8 @@ func NewToolAdapter(retriever *Retriever) toolbroker.Adapter {
 			Query       string          `json:"query"`
 			Limit       *int            `json:"limit"`
 			Detail      json.RawMessage `json:"detail"`
-			Collection  *string         `json:"collection"`
-			LabelPrefix *string         `json:"label_prefix"`
+			Collection  json.RawMessage `json:"collection"`
+			LabelPrefix json.RawMessage `json:"label_prefix"`
 		}
 		if err := json.Unmarshal(request.Arguments, &args); err != nil || args.Query == "" {
 			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "query must be a non-empty string")
@@ -210,15 +210,20 @@ func NewToolAdapter(retriever *Retriever) toolbroker.Adapter {
 			detail = parsed
 		}
 		var collection string
-		if args.Collection != nil {
-			if !ValidCollectionID(*args.Collection) {
+		if len(args.Collection) > 0 {
+			var parsed string
+			if err := json.Unmarshal(args.Collection, &parsed); err != nil || !ValidCollectionID(parsed) {
 				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "collection must be a valid collection id")
 			}
-			collection = *args.Collection
+			collection = parsed
 		}
 		var labelPrefix string
-		if args.LabelPrefix != nil {
-			normalized, err := normalizeLabelFilter(*args.LabelPrefix, MaxLabelPrefixRunes, 0)
+		if len(args.LabelPrefix) > 0 {
+			var parsed string
+			if err := json.Unmarshal(args.LabelPrefix, &parsed); err != nil {
+				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "label_prefix must be a string")
+			}
+			normalized, err := normalizeLabelFilter(parsed, MaxLabelPrefixRunes, 0)
 			if err != nil {
 				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "label_prefix: %v", err)
 			}
