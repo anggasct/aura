@@ -90,6 +90,8 @@ const (
 	MessageCommandSummaryNew           = "command_summary_new"
 	MessageCommandSummaryCancel        = "command_summary_cancel"
 	MessageCommandSummarySkill         = "command_summary_skill"
+	MessageCommandSummaryFast          = "command_summary_fast"
+	MessageCommandSummaryDeep          = "command_summary_deep"
 	MessageCommandSummaryBroadcast     = "command_summary_broadcast"
 	MessageCommandSummaryChildren      = "command_summary_children"
 	MessageCommandSummaryEffects       = "command_summary_effects"
@@ -257,6 +259,8 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryNew:           "Start a new conversation",
 		MessageCommandSummaryCancel:        "Stop the current request",
 		MessageCommandSummarySkill:         "Activate a skill",
+		MessageCommandSummaryFast:          "Force the fast model tier for this turn",
+		MessageCommandSummaryDeep:          "Force the deep model tier for this turn",
 		MessageCommandSummaryBroadcast:     "Inspect and send proactive owner notifications",
 		MessageCommandSummaryChildren:      "Inspect and manage durable child agent runs",
 		MessageCommandSummaryEffects:       "Inspect and resolve durable external effects",
@@ -370,6 +374,8 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryNew:           "Mulai percakapan baru",
 		MessageCommandSummaryCancel:        "Hentikan permintaan yang berjalan",
 		MessageCommandSummarySkill:         "Aktifkan skill",
+		MessageCommandSummaryFast:          "Gunakan tier model cepat untuk giliran ini",
+		MessageCommandSummaryDeep:          "Gunakan tier model mendalam untuk giliran ini",
 		MessageCommandSummaryBroadcast:     "Periksa dan kirim notifikasi proaktif pemilik",
 		MessageCommandSummaryChildren:      "Periksa dan kelola run child agent",
 		MessageCommandSummaryEffects:       "Periksa dan selesaikan efek eksternal",

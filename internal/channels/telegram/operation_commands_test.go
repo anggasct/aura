@@ -127,7 +127,7 @@ func TestTelegramMenuListsOperationGroups(t *testing.T) {
 
 	want := []menuEntry{
 		{scope: "default", command: []string{"help", "forgetme"}},
-		{scope: "chat", chatID: ownerUserID, command: []string{"help", "status", "session", "new", "cancel", "skill", "cron"}},
+		{scope: "chat", chatID: ownerUserID, command: []string{"help", "status", "session", "new", "cancel", "skill", "fast", "deep", "cron"}},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("setMyCommands calls = %+v, want %+v", got, want)

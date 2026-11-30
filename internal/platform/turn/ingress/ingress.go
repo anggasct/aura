@@ -3,8 +3,30 @@ package runtimeingress
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 )
+
+type TierHint string
+
+const (
+	TierHintAuto TierHint = ""
+	TierHintFast TierHint = "fast"
+	TierHintDeep TierHint = "deep"
+)
+
+func ParseTierHint(raw string) (TierHint, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return TierHintAuto, true
+	case string(TierHintFast):
+		return TierHintFast, true
+	case string(TierHintDeep):
+		return TierHintDeep, true
+	default:
+		return TierHintAuto, false
+	}
+}
 
 type PartSource string
 
@@ -32,6 +54,7 @@ type IngressEnvelope struct {
 	ReceivedAt     time.Time
 	TraceParent    string
 	Skill          *SkillPin
+	TierHint       TierHint
 }
 
 type SkillPin struct {

@@ -619,6 +619,92 @@ func (b *build) buildLimitation(_ context.Context) error {
 	return b.registerModule("capability-eval-ops", evalOps)
 }
 
+func modelRouteFor(cfg *appconfig.Config, routeName string) model.ModelRoute {
+	if cfg != nil {
+		if r, ok := cfg.ModelRoutes[routeName]; ok && len(r.Candidates) > 0 {
+			return r
+		}
+	}
+	if routeName == "" {
+		routeName = "primary"
+	}
+	return model.SingleCandidateRoute(routeName)
+}
+
+func adaptiveModelResolver(
+	cfg *appconfig.Config,
+	registry *model.Registry,
+	routeModel func(route string) (string, error),
+	logger *slog.Logger,
+) func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel adkmodel.LLM) (adkmodel.LLM, error) {
+	if cfg == nil || registry == nil || routeModel == nil {
+		return nil
+	}
+	return func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel adkmodel.LLM) (adkmodel.LLM, error) {
+		var policy model.AdaptiveConfig
+		if cfg.Models.Adaptive != nil {
+			policy = *cfg.Models.Adaptive
+		}
+		enabled := policy.Enabled
+		fastRouteName := strings.TrimSpace(policy.FastRoute)
+		deepRouteName := strings.TrimSpace(policy.DeepRoute)
+		if definition != nil && definition.AdaptiveRouting != nil {
+			if definition.AdaptiveRouting.Enabled != nil {
+				enabled = *definition.AdaptiveRouting.Enabled
+			}
+			if f := strings.TrimSpace(definition.AdaptiveRouting.FastRoute); f != "" {
+				fastRouteName = f
+			}
+			if d := strings.TrimSpace(definition.AdaptiveRouting.DeepRoute); d != "" {
+				deepRouteName = d
+			}
+		}
+		if !enabled || fastRouteName == "" {
+			return deepModel, nil
+		}
+		fastModelName, err := routeModel(fastRouteName)
+		if err != nil {
+			return nil, err
+		}
+		fastAdapter, err := registry.LLM(ctx, fastModelName)
+		if err != nil {
+			return nil, err
+		}
+		resolvedDeep := deepModel
+		switch {
+		case deepRouteName != "":
+			overrideDeepName, err := routeModel(deepRouteName)
+			if err != nil {
+				return nil, err
+			}
+			if overrideDeepName != deepModelName {
+				resolvedDeep, err = registry.LLM(ctx, overrideDeepName)
+				if err != nil {
+					return nil, err
+				}
+			}
+		case definition != nil && definition.ModelRoute != "":
+			deepRouteName = definition.ModelRoute
+		default:
+			deepRouteName = "primary"
+		}
+		return model.NewAdaptiveRouteAdapter(&model.AdaptiveRouteOptions{
+			Name:          deepRouteName,
+			FastRouteName: fastRouteName,
+			FastRoute:     modelRouteFor(cfg, fastRouteName),
+			FastAdapter:   fastAdapter,
+			DeepRouteName: deepRouteName,
+			DeepRoute:     modelRouteFor(cfg, deepRouteName),
+			DeepAdapter:   resolvedDeep,
+			Definitions:   cfg.Models.Definitions,
+			Providers:     cfg.Models.Providers,
+			Circuits:      registry.Circuits(),
+			Policy:        policy,
+			Logger:        logger,
+		})
+	}
+}
+
 func (b *build) buildMemory(ctx context.Context) error {
 	cfg, logger := b.cfg, b.logger
 	if !operationGroupEnabled(cfg, memory.GroupName) {

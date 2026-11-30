@@ -133,6 +133,8 @@ func TestAuthorizationMatrix(t *testing.T) {
 		"new":      "/new",
 		"cancel":   "/cancel",
 		"skill":    "/skill pdf now",
+		"fast":     "/fast hello",
+		"deep":     "/deep hello",
 		"forgetme": "/forgetme",
 	}
 	for _, class := range []principal.Class{principal.ClassOwner, principal.ClassTrusted, principal.ClassPublic} {

@@ -357,6 +357,19 @@ func ephemeralBlocksText(blocks []turn.ContextBlock) string {
 }
 
 func (x *ADKExecutor) lookupCapabilities(modelName string, llm adkmodel.LLM) ModelCapabilities {
+	if llm != nil {
+		if provider, ok := llm.(interface {
+			Capabilities() (auramodel.Capabilities, bool)
+		}); ok {
+			if caps, found := provider.Capabilities(); found {
+				return ModelCapabilities{
+					ID:            modelName,
+					ContextTokens: caps.ContextTokens,
+					Tokenizer:     caps.Tokenizer,
+				}
+			}
+		}
+	}
 	if x.capabilities != nil {
 		if caps, ok := x.capabilities.ModelCapabilities(modelName); ok {
 			if caps.ID == "" {
@@ -381,19 +394,6 @@ func (x *ADKExecutor) lookupCapabilities(modelName string, llm adkmodel.LLM) Mod
 				ID:            modelName,
 				ContextTokens: caps.ContextTokens,
 				Tokenizer:     caps.Tokenizer,
-			}
-		}
-	}
-	if llm != nil {
-		if provider, ok := llm.(interface {
-			Capabilities() (auramodel.Capabilities, bool)
-		}); ok {
-			if caps, found := provider.Capabilities(); found {
-				return ModelCapabilities{
-					ID:            modelName,
-					ContextTokens: caps.ContextTokens,
-					Tokenizer:     caps.Tokenizer,
-				}
 			}
 		}
 	}

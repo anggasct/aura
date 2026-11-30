@@ -15,7 +15,7 @@ func CommandBinding() command.Binding {
 		Channel:     command.ChannelTerminal,
 		Style:       command.StyleTerminal,
 		Interactive: true,
-		Names:       []string{"help", "status", "session", "new", "cancel", "skill", "exit", "clear"},
+		Names:       []string{"help", "status", "session", "new", "cancel", "skill", "fast", "deep", "exit", "clear"},
 		Notes:       []command.Note{{Syntax: ".", Summary: "compose a multi-line prompt in $EDITOR (interactive)"}},
 	}
 }
@@ -83,7 +83,7 @@ func (c *Console) execute(ctx context.Context, inv *command.Invocation) (bool, e
 	}
 	c.pending = result.Pending
 	if result.Turn != nil {
-		return true, c.runTurn(ctx, result.Turn.Text, result.Turn.Skill)
+		return true, c.runTurn(ctx, result.Turn.Text, result.Turn.Skill, result.Turn.TierHint)
 	}
 	w := c.out
 	if result.Diagnostic {

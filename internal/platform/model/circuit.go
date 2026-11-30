@@ -183,6 +183,30 @@ func (m *CircuitManager) Register(definitionID, endpoint, configDigest string, p
 	}
 }
 
+func (m *CircuitManager) canAllow(key string) bool {
+	if m == nil {
+		return true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	entry, ok := m.findEntryLocked(key)
+	if !ok {
+		return true
+	}
+	now := m.now()
+	switch entry.state {
+	case CircuitStateClosed:
+		return true
+	case CircuitStateOpen:
+		return !entry.authFailed && !now.Before(entry.openUntil)
+	case CircuitStateHalfOpen:
+		return !entry.probeActive
+	default:
+		return true
+	}
+}
+
 func (m *CircuitManager) Allow(key string) (allowed, isProbe bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

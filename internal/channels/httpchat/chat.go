@@ -15,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
+	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/turn/ingress"
@@ -23,6 +24,7 @@ import (
 
 const (
 	SessionHeader = "X-Aura-Session"
+	TierHeader    = "X-Aura-Tier"
 
 	sessionSource      = "http"
 	sessionTokenLength = 26
@@ -140,6 +142,15 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 		c.reject(ctx, w, spec, "persona_gate")
 		return
 	}
+	tierHint := auramodel.TierHintAuto
+	if rawTier := strings.TrimSpace(r.Header.Get(TierHeader)); rawTier != "" && caller.Class == principal.ClassOwner {
+		parsed, ok := auramodel.ParseTierHint(rawTier)
+		if !ok {
+			c.reject(ctx, w, &errTierHeaderInvalid, "invalid_tier")
+			return
+		}
+		tierHint = parsed
+	}
 	sessionID, continuing, spec := c.resolveSession(ctx, r, caller)
 	if spec != nil {
 		c.reject(ctx, w, spec, "session")
@@ -170,6 +181,7 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 		Origin:         turn.OriginHTTP,
 		Parts:          []runtimeingress.InputPart{{Text: request.final().text}},
 		AgentID:        caller.PersonaID,
+		TierHint:       tierHint,
 	}
 	release := c.approvals.Hold(sessionID, &approval.Requester{Principal: caller.ID, Class: caller.Class, Persona: caller.PersonaID})
 	defer release()

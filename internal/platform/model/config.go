@@ -42,6 +42,7 @@ type Config struct {
 	RequestTimeout       configkit.Duration        `json:"request_timeout"`
 	StreamingIdleTimeout configkit.Duration        `json:"streaming_idle_timeout"`
 	Routing              map[string]string         `json:"routing"`
+	Adaptive             *AdaptiveConfig           `json:"adaptive,omitempty"`
 }
 
 type Definition struct {
@@ -303,6 +304,11 @@ func (c Config) Validate() error {
 		}
 		definition := c.Definitions[name]
 		problems = append(problems, c.definitionProblems(name, &definition)...)
+	}
+	if c.Adaptive != nil {
+		if err := c.Adaptive.Validate(); err != nil {
+			problems = append(problems, configkit.Under("adaptive", err))
+		}
 	}
 	return errors.Join(problems...)
 }

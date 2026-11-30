@@ -424,7 +424,9 @@ func TestDiscordHelpGoldensPerClass(t *testing.T) {
 		"  /session [id]             Show or switch the current conversation\n" +
 		"  /new                      Start a new conversation\n" +
 		"  /cancel                   Stop the current request\n" +
-		"  /skill <name> [request…]  Activate a skill"
+		"  /skill <name> [request…]  Activate a skill\n" +
+		"  /fast <message…>          Force the fast model tier for this turn\n" +
+		"  /deep <message…>          Force the deep model tier for this turn"
 	trusted := "Commands:\n" +
 		"  /help                Show available commands\n" +
 		"  /forgetme [confirm]  Erase your conversations and data with this bot"

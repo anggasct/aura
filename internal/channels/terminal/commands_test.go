@@ -49,6 +49,8 @@ func TestTerminalHelpMatchesTheRegistryGolden(t *testing.T) {
   /new                      start a new session
   /cancel                   cancel the active turn
   /skill <name> [request…]  activate a skill
+  /fast <message…>          run this turn on the fast model tier
+  /deep <message…>          run this turn on the deep model tier
   /exit, /quit              leave the console
   /clear                    clear the screen
   .                         compose a multi-line prompt in $EDITOR (interactive)

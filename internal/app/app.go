@@ -1300,6 +1300,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 	b.execOpts = append(b.execOpts,
 		runtimeadk.WithBudgetLedger(ledger, "primary"),
 		runtimeadk.WithAgentResolver(registry, routeModel),
+		runtimeadk.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger)),
 		runtimeadk.WithTaintObserver(func(ctx context.Context, source turn.TaintSource) {
 			b.taintRecorder.RecordMark(ctx, string(source))
 		}),

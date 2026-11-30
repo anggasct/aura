@@ -95,6 +95,10 @@ var (
 		status: http.StatusBadRequest, kind: errorTypeInvalidRequest, code: "invalid_request",
 		message: "The X-Aura-Session header is required.", param: paramSessionHeader,
 	}
+	errTierHeaderInvalid = errorSpec{
+		status: http.StatusBadRequest, kind: errorTypeInvalidRequest, code: "invalid_request",
+		message: "The X-Aura-Tier header must be fast or deep.", param: TierHeader,
+	}
 	errCursorInvalid = errorSpec{
 		status: http.StatusBadRequest, kind: errorTypeInvalidRequest, code: "invalid_request",
 		message: "The after cursor must be a reply id from an earlier response.", param: paramAfter,

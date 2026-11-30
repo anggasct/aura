@@ -6,6 +6,7 @@ import (
 	"errors"
 	"iter"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 
 	adkmodel "google.golang.org/adk/v2/model"
@@ -126,10 +127,17 @@ func settleForResponse(reservationID string, resp *adkmodel.LLMResponse) *Settle
 	if err != nil {
 		payload = []byte("{}")
 	}
+	var actualModelDefinitionID string
+	if resp.CustomMetadata != nil {
+		if raw, ok := resp.CustomMetadata["model_definition_id"].(string); ok {
+			actualModelDefinitionID = strings.TrimSpace(raw)
+		}
+	}
 	return &SettleRequest{
-		ReservationID: reservationID,
-		Usage:         usage,
-		UsageJSON:     payload,
+		ReservationID:           reservationID,
+		ActualModelDefinitionID: actualModelDefinitionID,
+		Usage:                   usage,
+		UsageJSON:               payload,
 	}
 }
 

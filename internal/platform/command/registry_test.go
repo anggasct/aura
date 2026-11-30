@@ -141,7 +141,9 @@ func TestHelpGoldenPerChannelAndClass(t *testing.T) {
   /session [id]             show or switch to a session
   /new                      start a new session
   /cancel                   cancel the active turn
-  /skill <name> [request…]  activate a skill`},
+  /skill <name> [request…]  activate a skill
+  /fast <message…>          run this turn on the fast model tier
+  /deep <message…>          run this turn on the deep model tier`},
 		{"trusted messenger", "discord", principal.ClassTrusted, `commands:
   /help                show this help
   /forgetme [confirm]  erase everything you shared with this bot`},
