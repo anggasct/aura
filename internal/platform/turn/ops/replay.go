@@ -1,6 +1,7 @@
 package turnops
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sqlite"
@@ -122,6 +124,10 @@ func loadAuthorizedRangeEvents(ctx context.Context, db *sql.DB, sessionID, calle
 	}
 	events, err := svc.ListEvents(ctx, sessionID, afterSeq, maxEvents+1)
 	if err != nil {
+		var parseErr *time.ParseError
+		if fault.HasCode(err, turnstore.ErrorCodeEventSchemaVersionInvalid) || errors.As(err, &parseErr) {
+			return turn.Session{}, nil, fault.New(turnstore.ErrorCodeReplayEventInvalid, "stored event has invalid structure")
+		}
 		return turn.Session{}, nil, err
 	}
 	if toSeq > 0 {
@@ -152,6 +158,9 @@ func ReplaySession(ctx context.Context, db *sql.DB, effects EffectStateReader, r
 	}
 	sess, events, err := loadAuthorizedRangeEvents(ctx, db, req.SessionID, req.CallerOwnerID, req.FromSequence, req.ToSequence, req.MaxEvents)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateEventStructure(events); err != nil {
 		return nil, err
 	}
 	sourceDigest, err := turnstore.ComputeEventRangeDigest(events)
@@ -265,6 +274,30 @@ func ReplaySession(ctx context.Context, db *sql.DB, effects EffectStateReader, r
 		PolicyVersion:          policyVersion,
 		ResultDigest:           "sha256:" + hexSum,
 	}, nil
+}
+
+func validateEventStructure(events []turn.Event) error {
+	var prevSeq uint64
+	for i := range events {
+		ev := &events[i]
+		if ev.Sequence == 0 || (i > 0 && ev.Sequence <= prevSeq) {
+			return fault.New(turnstore.ErrorCodeReplayEventInvalid, fmt.Sprintf("event %d has non-monotonic sequence %d", i, ev.Sequence))
+		}
+		if ev.SchemaVersion == 0 {
+			return fault.New(turnstore.ErrorCodeReplayEventInvalid, fmt.Sprintf("event sequence %d has invalid schema_version 0", ev.Sequence))
+		}
+		if ev.CreatedAt.IsZero() {
+			return fault.New(turnstore.ErrorCodeReplayEventInvalid, fmt.Sprintf("event sequence %d has missing created_at", ev.Sequence))
+		}
+		if len(bytes.TrimSpace(ev.Payload)) == 0 || !json.Valid(ev.Payload) {
+			return fault.New(turnstore.ErrorCodeReplayEventInvalid, fmt.Sprintf("event sequence %d has invalid payload_json", ev.Sequence))
+		}
+		if len(bytes.TrimSpace(ev.ProviderUsage)) > 0 && !json.Valid(ev.ProviderUsage) {
+			return fault.New(turnstore.ErrorCodeReplayEventInvalid, fmt.Sprintf("event sequence %d has invalid provider_usage_json", ev.Sequence))
+		}
+		prevSeq = ev.Sequence
+	}
+	return nil
 }
 
 func isLineageTaintedAt(ctx context.Context, db *sql.DB, sessionID string, atSeq uint64, ownerID string) (bool, error) {

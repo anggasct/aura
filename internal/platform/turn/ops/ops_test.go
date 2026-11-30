@@ -173,6 +173,87 @@ func TestReplaySessionDeterministicAndForwardCompatible(t *testing.T) {
 	}
 }
 
+func TestReplaySessionRejectsStructurallyCorruptEvents(t *testing.T) {
+	now := sqlite.FormatTime(time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC))
+	cases := []struct {
+		name          string
+		kind          string
+		schemaVersion int
+		payload       string
+		providerUsage any
+		createdAt     string
+	}{
+		{
+			name:          "unknown kind with invalid payload_json",
+			kind:          "future.custom.v9",
+			schemaVersion: 1,
+			payload:       "{not-valid-json",
+			providerUsage: nil,
+			createdAt:     now,
+		},
+		{
+			name:          "known kind with corrupt provider_usage_json",
+			kind:          turnstore.EventKindADK,
+			schemaVersion: 1,
+			payload:       `{"content":{"role":"user","parts":[{"text":"ok"}]}}`,
+			providerUsage: "{bad-usage",
+			createdAt:     now,
+		},
+		{
+			name:          "schema_version out of uint16 range",
+			kind:          "future.custom.v9",
+			schemaVersion: 70000,
+			payload:       `{"ok":true}`,
+			providerUsage: nil,
+			createdAt:     now,
+		},
+		{
+			name:          "corrupt created_at timestamp",
+			kind:          "future.custom.v9",
+			schemaVersion: 1,
+			payload:       `{"ok":true}`,
+			providerUsage: nil,
+			createdAt:     "not-a-timestamp",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openOpsTestDB(t)
+			seedOpsSession(t, db, "sess-corrupt", "owner-1")
+			if _, err := db.ExecContext(t.Context(),
+				`INSERT INTO runtime_event (
+					id, session_id, sequence, turn_id, invocation_id, branch, author, kind,
+					schema_version, payload_json, provider_usage_json, created_at
+				) VALUES ('ev-bad', 'sess-corrupt', 1, 't1', 'inv1', '', 'system', ?, ?, ?, ?, ?)`,
+				tc.kind, tc.schemaVersion, tc.payload, tc.providerUsage, tc.createdAt,
+			); err != nil {
+				t.Fatalf("insert corrupt event: %v", err)
+			}
+			res, err := ReplaySession(t.Context(), db, nil, &ReplayRequest{
+				SessionID: "sess-corrupt", CallerOwnerID: "owner-1",
+			})
+			if res != nil {
+				t.Fatalf("expected nil result on corrupt event, got %+v", res)
+			}
+			if !fault.HasCode(err, turnstore.ErrorCodeReplayEventInvalid) {
+				t.Fatalf("ReplaySession(%s) = %v, want %s", tc.name, err, turnstore.ErrorCodeReplayEventInvalid)
+			}
+		})
+	}
+
+	if err := validateEventStructure([]turn.Event{{
+		ID:            "ev-v0",
+		Sequence:      1,
+		Kind:          "future.custom.v9",
+		SchemaVersion: 0,
+		Payload:       json.RawMessage(`{"ok":true}`),
+		CreatedAt:     time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+	}}); !fault.HasCode(err, turnstore.ErrorCodeReplayEventInvalid) {
+		t.Fatalf("validateEventStructure(schema_version=0) = %v, want %s", err, turnstore.ErrorCodeReplayEventInvalid)
+	}
+}
+
 func TestTranscriptTableRedactionAndByteCap(t *testing.T) {
 	db := openOpsTestDB(t)
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
