@@ -11,6 +11,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -19,14 +20,18 @@ type ModuleDeps struct {
 	DB           *sql.DB
 	Activations  ActivationLog
 	SecretSource secret.Source
+	ScriptRunner *ScriptRunnerConfig
 	Logger       *slog.Logger
 }
 
 type Module struct {
-	engine     *Engine
-	context    *SessionContext
-	commands   command.Skills
-	operations *Operations
+	engine           *Engine
+	context          *SessionContext
+	commands         command.Skills
+	operations       *Operations
+	activations      ActivationLog
+	scriptBroker     ScriptBroker
+	scriptStagingDir string
 }
 
 func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
@@ -61,8 +66,8 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		MaxIndexed:           deps.Config.MaxIndexedSkills,
 		MaxInstructionRunes:  deps.Config.MaxInstructionTokens * CharsPerToken,
 		MaxResourceBytes:     deps.Config.MaxResourceBytes,
-		ScriptToolName:       "exec",
-		ScriptToolCapability: "shell.execute",
+		ScriptToolName:       RunScriptToolName,
+		ScriptToolCapability: DefaultScriptCapability,
 		QuarantineRetention:  time.Duration(deps.Config.QuarantineRetention),
 		PolicyVersion:        PolicyVersion,
 		Logger:               deps.Logger,
@@ -89,11 +94,24 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	var scriptBroker ScriptBroker
+	var stagingDir string
+	if deps.ScriptRunner != nil {
+		broker, err := newSandboxScriptBroker(deps.ScriptRunner)
+		if err != nil {
+			return nil, err
+		}
+		scriptBroker = broker
+		stagingDir = deps.ScriptRunner.StagingDir
+	}
 	return &Module{
-		engine:     engine,
-		context:    sessionContext,
-		commands:   &commandBridge{engine: engine},
-		operations: operations,
+		engine:           engine,
+		context:          sessionContext,
+		commands:         &commandBridge{engine: engine},
+		operations:       operations,
+		activations:      deps.Activations,
+		scriptBroker:     scriptBroker,
+		scriptStagingDir: stagingDir,
 	}, nil
 }
 
@@ -139,6 +157,13 @@ func (m *Module) Bindings() []operation.Binding {
 	return m.operations.Bindings()
 }
 
+func (m *Module) Tools() []toolbroker.ToolRegistration {
+	if m == nil {
+		return nil
+	}
+	return []toolbroker.ToolRegistration{ToolRegistration(m.scriptAdapter)}
+}
+
 type commandBridge struct {
 	engine *Engine
 }
@@ -164,7 +189,8 @@ func (b *commandBridge) Activate(ctx context.Context, name string) (command.Skil
 }
 
 var (
-	_ turn.ContextProvider = (*Module)(nil)
-	_ operation.Provider   = (*Module)(nil)
-	_ command.Skills       = (*commandBridge)(nil)
+	_ turn.ContextProvider    = (*Module)(nil)
+	_ operation.Provider      = (*Module)(nil)
+	_ toolbroker.ToolProvider = (*Module)(nil)
+	_ command.Skills          = (*commandBridge)(nil)
 )

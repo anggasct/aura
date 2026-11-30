@@ -1,0 +1,195 @@
+package skills
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/sandbox"
+	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
+)
+
+type stubActivationLog struct {
+	entries []turn.SkillActivation
+}
+
+func (s *stubActivationLog) Activations(context.Context, string, int) ([]turn.SkillActivation, error) {
+	return append([]turn.SkillActivation(nil), s.entries...), nil
+}
+
+func TestSkillRunScriptToolDefinitionAndValidator(t *testing.T) {
+	t.Parallel()
+	def := ToolDefinition()
+	if !def.RequiresApproval || !def.NoStandingGrant || !def.Effectful || !def.ExternalSink || !def.ExactDisplay || !def.UntrustedOutput {
+		t.Fatalf("definition security flags incomplete: %+v", def)
+	}
+	if err := tools.CheckDisplaySchema(def.Display, def.Schema); err != nil {
+		t.Fatalf("CheckDisplaySchema: %v", err)
+	}
+	if _, err := def.Validator(json.RawMessage(`{"skill_id":"skills/ops@aaaaaaaaaaaa","script":"scripts/run.sh","args":["a"],"cwd":"sub","stdin":"hi"}`)); err != nil {
+		t.Fatalf("valid arguments rejected: %v", err)
+	}
+	invalid := []string{
+		`{"skill_id":"","script":"scripts/run.sh"}`,
+		`{"skill_id":"bad id","script":"scripts/run.sh"}`,
+		`{"skill_id":"skills/ops@aaaaaaaaaaaa","script":"references/doc.md"}`,
+		`{"skill_id":"skills/ops@aaaaaaaaaaaa","script":"scripts/../SKILL.md"}`,
+		`{"skill_id":"skills/ops@aaaaaaaaaaaa","script":"scripts/run.sh","extra":1}`,
+		`{"skill_id":"skills/ops@aaaaaaaaaaaa","script":"scripts/run.sh","args":["ok\u0000bad"]}`,
+	}
+	for _, raw := range invalid {
+		if _, err := def.Validator(json.RawMessage(raw)); err == nil {
+			t.Errorf("invalid arguments accepted: %s", raw)
+		}
+	}
+}
+
+func TestSkillRunScriptAdapterGatingAndExecution(t *testing.T) {
+	ctx := t.Context()
+	db := sqlitetest.OpenMigrated(t, Schema())
+	root := makeExecRoot(t)
+	ws := t.TempDir()
+	staging := filepath.Join(root, ".staging")
+	actLog := &stubActivationLog{}
+
+	var runnerErr error
+	var runnerRes sandbox.Result
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.Roots = []string{root}
+	mod, err := New(ctx, &ModuleDeps{
+		Config:      &cfg,
+		DB:          db,
+		Activations: actLog,
+		ScriptRunner: &ScriptRunnerConfig{
+			Workspace:      ws,
+			StagingDir:     staging,
+			Timeout:        5 * time.Second,
+			MaxStdoutBytes: 1024,
+			MaxStderrBytes: 1024,
+			runner: func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error) {
+				if runnerErr != nil {
+					return sandbox.Result{}, runnerErr
+				}
+				return runnerRes, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	records, err := mod.Engine().registry.ListByState(ctx, StateQuarantined, 16)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("ListByState quarantined = (%d, %v), want 1", len(records), err)
+	}
+	skillID := records[0].ID
+	digest := records[0].Digest
+
+	callAdapter := func(pClass principal.Class) (toolbroker.ToolResult, error) {
+		raw, err := json.Marshal(runScriptArguments{SkillID: skillID, Script: "scripts/run.sh", Args: []string{"arg1"}})
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		return mod.scriptAdapter(ctx, &toolbroker.ToolRequest{
+			SessionID:      "sess-1",
+			PrincipalID:    "user-1",
+			PrincipalClass: pClass,
+			ToolName:       RunScriptToolName,
+			ToolVersion:    tools.Version,
+			Arguments:      raw,
+		}, approval.Constraints{})
+	}
+
+	if _, err := callAdapter(principal.ClassTrusted); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("non-owner err = %v, want policy_denied", err)
+	}
+	if _, err := callAdapter(principal.ClassOwner); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("unactivated skill err = %v, want policy_denied", err)
+	}
+
+	actLog.entries = []turn.SkillActivation{{SkillID: skillID, Digest: digest, PolicyVersion: PolicyVersion}}
+	if _, err := callAdapter(principal.ClassOwner); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("quarantined skill err = %v, want policy_denied", err)
+	}
+
+	if _, err := mod.Engine().Accept(ctx, skillID, digest, nil); err != nil {
+		t.Fatalf("Accept without grant: %v", err)
+	}
+	if err := mod.Engine().Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if _, err := callAdapter(principal.ClassOwner); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("missing shell.execute grant err = %v, want policy_denied", err)
+	}
+
+	if err := mod.Engine().Disable(ctx, skillID); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if err := mod.Engine().Refresh(ctx); err != nil {
+		t.Fatalf("Refresh after disable: %v", err)
+	}
+	if _, err := callAdapter(principal.ClassOwner); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("disabled skill err = %v, want policy_denied", err)
+	}
+
+	staged, err := mod.Engine().StageDraftPackage(ctx, &DraftSpec{
+		Name:                  "ops-granted",
+		Description:           "Granted ops helper.",
+		Instructions:          "Run scripts/run.sh.",
+		RequestedCapabilities: []string{DefaultScriptCapability},
+		Scripts:               []DraftFile{{Path: "scripts/run.sh", Content: "#!/bin/sh\necho hi\n"}},
+	}, root, nil)
+	if err != nil {
+		t.Fatalf("StageDraftPackage: %v", err)
+	}
+	skillID = staged.ID
+	digest = staged.Digest
+	actLog.entries = []turn.SkillActivation{{SkillID: skillID, Digest: digest, PolicyVersion: PolicyVersion}}
+
+	if _, err := mod.Engine().Accept(ctx, skillID, digest, []string{DefaultScriptCapability}); err != nil {
+		t.Fatalf("Accept with grant: %v", err)
+	}
+	if err := mod.Engine().Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	runnerRes = sandbox.Result{Stdout: "hello\n", ExitCode: 0}
+	res, err := callAdapter(principal.ClassOwner)
+	if err != nil {
+		t.Fatalf("granted execution err = %v", err)
+	}
+	if res.Class != toolbroker.ResultOK || !res.Untrusted {
+		t.Fatalf("res = %+v, want ok and Untrusted=true", res)
+	}
+	entries, err := os.ReadDir(staging)
+	if err != nil {
+		t.Fatalf("ReadDir staging: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("staging dir leaked %d entries after execution", len(entries))
+	}
+
+	runnerErr = sandbox.Errorf(sandbox.ErrorCodeSandboxUnavailable, "darwin")
+	_, err = callAdapter(principal.ClassOwner)
+	var np *toolbroker.NotPerformedError
+	if !errors.As(err, &np) || np.Code != string(sandbox.ErrorCodeSandboxUnavailable) || !fault.HasCode(err, toolbroker.ResultCapabilityUnavailable) {
+		t.Fatalf("sandbox unavailable err = %v, want NotPerformed(sandbox_unavailable, capability_unavailable)", err)
+	}
+	runnerErr = nil
+
+	writePackageFile(t, filepath.Join(root, "pending", "ops-granted"), filepath.Join("scripts", "run.sh"), "#!/bin/sh\necho tampered\n")
+	if _, err := callAdapter(principal.ClassOwner); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("tampered script err = %v, want policy_denied", err)
+	}
+}
