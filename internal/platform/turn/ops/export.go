@@ -132,8 +132,8 @@ func renderExportBytes(events []turn.Event, format string, vault *secret.Vault, 
 		case ExportFormatJSONL:
 			var payloadVal any
 			if isKnownReplayKind(ev.Kind) {
-				var decoded any
-				if err := json.Unmarshal(ev.Payload, &decoded); err != nil {
+				decoded, err := decodeJSONWithNumbers(ev.Payload)
+				if err != nil {
 					payloadVal = RedactText(string(ev.Payload), vault)
 				} else {
 					payloadVal = redactJSONValue(decoded, vault)
@@ -174,6 +174,16 @@ func renderExportBytes(events []turn.Event, format string, vault *secret.Vault, 
 		buf.Write(line)
 	}
 	return buf.Bytes(), nil
+}
+
+func decodeJSONWithNumbers(raw json.RawMessage) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var decoded any
+	if err := dec.Decode(&decoded); err != nil {
+		return nil, err
+	}
+	return decoded, nil
 }
 
 func redactJSONValue(v any, vault *secret.Vault) any {

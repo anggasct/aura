@@ -15,14 +15,15 @@ const (
 )
 
 var (
-	secretRefPattern       = regexp.MustCompile(`\b(?:env://[A-Za-z_][A-Za-z0-9_]*|file:///[^\s"'<>|)\]}]+)`)
-	unixAbsPathPattern     = regexp.MustCompile(`/(?:home|Users|var|etc|tmp|opt|root|srv|private/var)/[^\s"'<>|,;)\]}]+`)
-	windowsAbsPathPattern  = regexp.MustCompile(`\b[A-Za-z]:\\[^\s"'<>|,;)\]}]+`)
-	ipv4LiteralPattern     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	ipv6LiteralPattern     = regexp.MustCompile(`(?i)(?:^|[\s"'(\[:=])((?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4})(?:$|[\s"')\],;])`)
-	privateIPv4Prefixes    = mustParsePrefixes("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16")
-	privateIPv6Prefixes    = mustParsePrefixes("::1/128", "fc00::/7", "fe80::/10")
-	whitespaceCollapseExpr = regexp.MustCompile(`[\r\n\t]+`)
+	pemPrivateKeyBlockPattern = regexp.MustCompile(`(?s)-{5}BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-{5}.*?-{5}END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-{5}`)
+	secretRefPattern          = regexp.MustCompile(`\b(?:env://[A-Za-z_][A-Za-z0-9_]*|file:///[^\s"'<>|)\]}]+)`)
+	unixAbsPathPattern        = regexp.MustCompile(`/(?:home|Users|var|etc|tmp|opt|root|srv|private/var)/[^\s"'<>|,;)\]}]+`)
+	windowsAbsPathPattern     = regexp.MustCompile(`\b[A-Za-z]:\\[^\s"'<>|,;)\]}]+`)
+	ipv4LiteralPattern        = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	ipv6LiteralPattern        = regexp.MustCompile(`(?i)(?:^|[\s"'(\[:=])((?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4})(?:$|[\s"')\],;])`)
+	privateIPv4Prefixes       = mustParsePrefixes("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16")
+	privateIPv6Prefixes       = mustParsePrefixes("::1/128", "fc00::/7", "fe80::/10")
+	whitespaceCollapseExpr    = regexp.MustCompile(`[\r\n\t]+`)
 )
 
 func mustParsePrefixes(raw ...string) []netip.Prefix {
@@ -55,7 +56,8 @@ func RedactText(text string, vault *secret.Vault) string {
 	if text == "" {
 		return ""
 	}
-	out := secret.RedactSensitive(text, vault)
+	out := pemPrivateKeyBlockPattern.ReplaceAllString(text, redactedSecret)
+	out = secret.RedactSensitive(out, vault)
 	out = secretRefPattern.ReplaceAllString(out, redactedSecret)
 	out = unixAbsPathPattern.ReplaceAllString(out, redactedPath)
 	out = windowsAbsPathPattern.ReplaceAllString(out, redactedPath)

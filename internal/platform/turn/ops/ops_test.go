@@ -140,6 +140,11 @@ func TestReplaySessionDeterministicAndForwardCompatible(t *testing.T) {
 		t.Fatalf("live mode = %v, want %s", err, ErrorCodeReplayModeUnsupported)
 	}
 	if _, err := ReplaySession(t.Context(), reopened, nil, &ReplayRequest{
+		SessionID: "missing-session", CallerOwnerID: "owner-1",
+	}); !fault.HasCode(err, turnstore.ErrorCodeSessionNotFound) {
+		t.Fatalf("missing session = %v, want %s", err, turnstore.ErrorCodeSessionNotFound)
+	}
+	if _, err := ReplaySession(t.Context(), reopened, nil, &ReplayRequest{
 		SessionID: "sess-r1", CallerOwnerID: "owner-2",
 	}); !fault.HasCode(err, turnstore.ErrorCodePolicyDenied) {
 		t.Fatalf("wrong owner = %v, want %s", err, turnstore.ErrorCodePolicyDenied)
@@ -184,14 +189,23 @@ func TestTranscriptTableRedactionAndByteCap(t *testing.T) {
 		CreatedAt:     now,
 	})
 
+	pemBody := "MIIEpAIBAAKCAQEAsecretBody12345"
+	pemBlock := "-----BEGIN RSA PRIVATE KEY-----\\n" + pemBody + "\\n-----END RSA PRIVATE KEY-----"
+	appendOpsEvent(t, db, &turn.Event{
+		ID: "et2", SessionID: "sess-t1", TurnID: "turn-2", InvocationID: "inv-2", Author: "system",
+		Kind: "tool.result", SchemaVersion: 1,
+		Payload:   json.RawMessage(`{"escaped_key":"\u0041KIA` + `IOSFODNN7EXAMPLE","escaped_path":"\/home\/alice\/escaped.pem","pem":"` + pemBlock + `"}`),
+		CreatedAt: now.Add(time.Second),
+	})
+
 	res, err := TranscriptTable(t.Context(), db, vault, &TranscriptRequest{
 		SessionID: "sess-t1", CallerOwnerID: "owner-1", MaxEvents: 100, MaxTranscriptBytes: 4096,
 	})
 	if err != nil {
 		t.Fatalf("TranscriptTable: %v", err)
 	}
-	if len(res.Rows) != 1 {
-		t.Fatalf("len(rows) = %d, want 1", len(res.Rows))
+	if len(res.Rows) != 2 {
+		t.Fatalf("len(rows) = %d, want 2", len(res.Rows))
 	}
 	summary := res.Rows[0].Summary
 	for _, forbidden := range []string{"super-secret-vault-value-99", awsKey, "env://DB_PASS", "/home/alice/key.pem", `C:\Users\bob\id_rsa`, "192.168.1.42"} {
@@ -201,6 +215,28 @@ func TestTranscriptTableRedactionAndByteCap(t *testing.T) {
 	}
 	if !strings.Contains(summary, "8.8.8.8") {
 		t.Fatalf("summary unexpectedly redacted public IP: %s", summary)
+	}
+	summary2 := res.Rows[1].Summary
+	for _, forbidden := range []string{awsKey, "/home/alice/escaped.pem", pemBody, "BEGIN RSA PRIVATE KEY"} {
+		if strings.Contains(summary2, forbidden) {
+			t.Fatalf("escaped/PEM summary leaked %q: %s", forbidden, summary2)
+		}
+	}
+
+	pemOut := filepath.Join(t.TempDir(), "pem.jsonl")
+	if _, err := ExportTranscript(t.Context(), db, vault, &ExportRequest{
+		SessionID: "sess-t1", CallerOwnerID: "owner-1", OutPath: pemOut, Format: ExportFormatJSONL,
+	}); err != nil {
+		t.Fatalf("ExportTranscript pem: %v", err)
+	}
+	pemExported, err := os.ReadFile(pemOut)
+	if err != nil {
+		t.Fatalf("read pem export: %v", err)
+	}
+	for _, forbidden := range []string{awsKey, "/home/alice/escaped.pem", pemBody, "BEGIN RSA PRIVATE KEY"} {
+		if strings.Contains(string(pemExported), forbidden) {
+			t.Fatalf("jsonl export leaked %q: %s", forbidden, string(pemExported))
+		}
 	}
 
 	if _, err := TranscriptTable(t.Context(), db, vault, &TranscriptRequest{
@@ -401,8 +437,14 @@ func TestSessionsOperationRegistryHandlers(t *testing.T) {
 	if _, err := reg.Invoke(t.Context(), OperationReplay, &operation.Call{
 		Caller: operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: "other-owner", Class: principal.ClassOwner},
 		Input:  json.RawMessage(`{"session":"sess-op"}`),
-	}); !fault.HasCode(err, turnstore.ErrorCodePolicyDenied) {
-		t.Fatalf("unauthorized replay = %v, want %s", err, turnstore.ErrorCodePolicyDenied)
+	}); !fault.HasCode(err, operation.ErrorCodePolicyDenied) {
+		t.Fatalf("unauthorized replay = %v, want %s", err, operation.ErrorCodePolicyDenied)
+	}
+	if _, err := reg.Invoke(t.Context(), OperationExport, &operation.Call{
+		Caller: caller,
+		Input:  json.RawMessage(`{"session":"sess-op","out":"/","format":"jsonl"}`),
+	}); !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
+		t.Fatalf("invalid export path = %v, want %s", err, operation.ErrorCodeInputInvalid)
 	}
 }
 

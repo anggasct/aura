@@ -89,7 +89,16 @@ func summarizeEvent(ev *turn.Event, vault *secret.Vault) string {
 			return RedactSummary(text, vault, maxTranscriptSummaryRunes)
 		}
 	}
-	return RedactSummary(string(ev.Payload), vault, maxTranscriptSummaryRunes)
+	decoded, err := decodeJSONWithNumbers(ev.Payload)
+	if err != nil {
+		return RedactSummary(string(ev.Payload), vault, maxTranscriptSummaryRunes)
+	}
+	redactedVal := redactJSONValue(decoded, vault)
+	encoded, err := json.Marshal(redactedVal)
+	if err != nil {
+		return RedactSummary(string(ev.Payload), vault, maxTranscriptSummaryRunes)
+	}
+	return RedactSummary(string(encoded), vault, maxTranscriptSummaryRunes)
 }
 
 func extractADKText(payload json.RawMessage) string {

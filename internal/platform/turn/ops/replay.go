@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -104,6 +105,9 @@ func loadAuthorizedRangeEvents(ctx context.Context, db *sql.DB, sessionID, calle
 	svc := turnstore.NewSessionService(db)
 	sess, err := svc.Get(ctx, sessionID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return turn.Session{}, nil, fault.New(turnstore.ErrorCodeSessionNotFound, "session not found")
+		}
 		return turn.Session{}, nil, err
 	}
 	if sess.OwnerID != callerOwnerID {

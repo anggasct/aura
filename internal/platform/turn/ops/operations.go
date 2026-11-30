@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
-	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -86,6 +85,12 @@ func (o *Operations) Bindings() []operation.Binding {
 }
 
 func moduleFailure(err error) error {
+	if fault.HasCode(err, turnstore.ErrorCodePolicyDenied) {
+		return fault.New(operation.ErrorCodePolicyDenied, "session access denied")
+	}
+	if fault.HasCode(err, ErrorCodeInvalidArgument) || fault.HasCode(err, turnstore.ErrorCodeInvalidArgument) {
+		return operation.NewError(operation.ErrorCodeInputInvalid, err.Error())
+	}
 	if _, ok := fault.CodeOf[ErrorCode](err); ok {
 		return operation.ModuleFailure[ErrorCode](err)
 	}
@@ -167,7 +172,7 @@ func (o *Operations) handleFork(ctx context.Context, call *operation.Call) (oper
 		})
 	})
 
-	durationMS := time.Since(started).Milliseconds()
+	durationMS := o.clock.Now().Sub(started).Milliseconds()
 	code := errorCodeString(err)
 	attrs := []attribute.KeyValue{
 		attribute.String("component", componentName),
@@ -232,7 +237,7 @@ func (o *Operations) handleReplay(ctx context.Context, call *operation.Call) (op
 		PolicyVersion:  DefaultPolicyVersion,
 	})
 
-	durationMS := time.Since(started).Milliseconds()
+	durationMS := o.clock.Now().Sub(started).Milliseconds()
 	code := errorCodeString(err)
 	attrs := []attribute.KeyValue{
 		attribute.String("component", componentName),
@@ -303,7 +308,7 @@ func (o *Operations) handleTranscript(ctx context.Context, call *operation.Call)
 		MaxTranscriptBytes: int64(o.cfg.MaxTranscriptBytes),
 	})
 
-	durationMS := time.Since(started).Milliseconds()
+	durationMS := o.clock.Now().Sub(started).Milliseconds()
 	code := errorCodeString(err)
 	attrs := []attribute.KeyValue{
 		attribute.String("component", componentName),
@@ -372,7 +377,7 @@ func (o *Operations) handleExport(ctx context.Context, call *operation.Call) (op
 		MaxTranscriptBytes: int64(o.cfg.MaxTranscriptBytes),
 	})
 
-	durationMS := time.Since(started).Milliseconds()
+	durationMS := o.clock.Now().Sub(started).Milliseconds()
 	code := errorCodeString(err)
 	attrs := []attribute.KeyValue{
 		attribute.String("component", componentName),

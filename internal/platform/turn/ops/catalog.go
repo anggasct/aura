@@ -67,7 +67,7 @@ func Catalog() operation.Catalog {
 				},
 				Output: fieldsOutput(operation.OutputRecord,
 					"replay_id", "session_id", "from_sequence", "to_sequence", "event_count",
-					"unrecognized_event_count", "model_turns", "tool_calls", "effect_states",
+					"unrecognized_event_count", "model_turns", "tool_calls", "approval_outcomes", "effect_states",
 					"tainted", "source_digest", "policy_version", "result_digest",
 				),
 			},
