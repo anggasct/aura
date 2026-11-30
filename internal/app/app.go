@@ -736,6 +736,7 @@ type build struct {
 	runtime        durable.Runtime
 	workflowMod    *workflow.Module
 	childMod       *child.Module
+	shellMod       *shellexec.Module
 	personaEvalMod *personaeval.Module
 	interpreter    *workflow.Interpreter
 	knowledge      *knowledge.Service
@@ -1721,6 +1722,7 @@ func (b *build) buildServerSurface(ctx context.Context) error {
 		b.wireChildParts,
 		b.buildOperations,
 		func() error { return b.buildWorkflowHost(ctx) },
+		b.registerExecJobsStage,
 		b.buildDurableHost,
 		b.buildProbe,
 		b.wireWorkflowParts,
@@ -2111,6 +2113,41 @@ func (b *build) buildWorkflowHost(ctx context.Context) error {
 	s := b.server
 	s.hostedHandlers = append(s.hostedHandlers, workflow.HandlerName)
 	return nil
+}
+
+type execJobsStage struct {
+	jobs   *shellexec.JobManager
+	logger *slog.Logger
+}
+
+func (s *execJobsStage) Name() string { return "exec_jobs" }
+
+func (s *execJobsStage) Start(ctx context.Context) error {
+	if s == nil || s.jobs == nil {
+		return nil
+	}
+	reconciled, err := s.jobs.ReconcileOnStart(ctx)
+	if err != nil {
+		return err
+	}
+	if reconciled > 0 && s.logger != nil {
+		s.logger.InfoContext(ctx, "reconciled interrupted background exec jobs", "component", "shellexec", "count", reconciled)
+	}
+	return nil
+}
+
+func (s *execJobsStage) Stop(ctx context.Context) error {
+	if s == nil || s.jobs == nil {
+		return nil
+	}
+	return s.jobs.Shutdown(ctx)
+}
+
+func (b *build) registerExecJobsStage() error {
+	if b.shellMod == nil || b.shellMod.Jobs() == nil {
+		return nil
+	}
+	return b.group.Add(&execJobsStage{jobs: b.shellMod.Jobs(), logger: b.logger})
 }
 
 func (b *build) buildDurableHost() error {

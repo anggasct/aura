@@ -3,25 +3,32 @@ package shellexec
 import (
 	"encoding/json"
 	"errors"
+	"math"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
 
-const ToolName = "exec"
+const (
+	ToolName           = "exec"
+	maxTimeoutSeconds  = 86400
+	maxWaitSeconds     = 15
+	maxExecWakeupDepth = 2
+)
 
 func ToolDefinition() tools.Definition {
 	return tools.Definition{
 		Name:                 ToolName,
 		Version:              tools.Version,
-		Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/exec/v1","type":"object","properties":{"command":{"type":"array","items":{"type":"string"},"minItems":1},"shell":{"type":"boolean"},"cwd":{"type":"string","minLength":1}},"required":["command"],"additionalProperties":false}`),
+		Description:          "Run a command in the Linux workspace sandbox. Set background=true (with optional timeout_seconds and wait_seconds) for long-running commands, and use aura_operation_search for exec jobs-list, jobs-status, and jobs-stop.",
+		Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/exec/v1","type":"object","properties":{"command":{"type":"array","items":{"type":"string"},"minItems":1},"shell":{"type":"boolean"},"cwd":{"type":"string","minLength":1},"background":{"type":"boolean"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":86400},"wait_seconds":{"type":"integer","minimum":0,"maximum":15}},"required":["command"],"additionalProperties":false}`),
 		RequiredCapabilities: []string{"exec-linux"},
 		RequiresApproval:     true,
 		Effectful:            true,
 		ExternalSink:         true,
 		ExactDisplay:         true,
-		Display:              []string{"cwd", "shell", "command"},
+		Display:              []string{"cwd", "shell", "background", "timeout_seconds", "wait_seconds", "command"},
 		Validator:            validateArguments,
 	}
 }
@@ -59,7 +66,7 @@ func validateArguments(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "command", "shell", "cwd"); err != nil {
+	if err := tools.RejectUnknown(value, "command", "shell", "cwd", "background", "timeout_seconds", "wait_seconds"); err != nil {
 		return nil, err
 	}
 	if err := tools.ValidateStringArray(value, "command", true); err != nil {
@@ -68,11 +75,54 @@ func validateArguments(raw json.RawMessage) (json.RawMessage, error) {
 	if err := tools.ValidateOptionalBool(value, "shell"); err != nil {
 		return nil, err
 	}
+	if err := tools.ValidateOptionalBool(value, "background"); err != nil {
+		return nil, err
+	}
 	if rawCwd, ok := value["cwd"]; ok {
 		s, ok := rawCwd.(string)
 		if !ok || s == "" {
 			return nil, errors.New(`argument "cwd" must be a non-empty string`)
 		}
 	}
+	bg, _ := value["background"].(bool)
+	if rawTimeout, ok := value["timeout_seconds"]; ok {
+		if !bg {
+			return nil, errors.New(`argument "timeout_seconds" requires background=true`)
+		}
+		v, ok := decodeIntArg(rawTimeout)
+		if !ok || v < 1 || v > maxTimeoutSeconds {
+			return nil, errors.New(`argument "timeout_seconds" must be an integer between 1 and 86400`)
+		}
+	}
+	if rawWait, ok := value["wait_seconds"]; ok {
+		if !bg {
+			return nil, errors.New(`argument "wait_seconds" requires background=true`)
+		}
+		v, ok := decodeIntArg(rawWait)
+		if !ok || v < 0 || v > maxWaitSeconds {
+			return nil, errors.New(`argument "wait_seconds" must be an integer between 0 and 15`)
+		}
+	}
 	return json.Marshal(value)
+}
+
+func decodeIntArg(raw any) (int, bool) {
+	switch v := raw.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+			return 0, false
+		}
+		if v < math.MinInt32 || v > math.MaxInt32 {
+			return 0, false
+		}
+		return int(v), true
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil || n < math.MinInt32 || n > math.MaxInt32 {
+			return 0, false
+		}
+		return int(n), true
+	default:
+		return 0, false
+	}
 }

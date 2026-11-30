@@ -16,8 +16,10 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
@@ -26,15 +28,55 @@ type Options struct {
 	Timeout        time.Duration
 	MaxStdoutBytes int64
 	MaxStderrBytes int64
+	Background     BackgroundConfig
+	Jobs           *JobManager
 	Environment    []string
 	TaintTracker   *workspace.Tracker
 	runner         func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error)
 }
 
 type arguments struct {
-	Command []string `json:"command"`
-	Shell   bool     `json:"shell"`
-	Cwd     string   `json:"cwd,omitempty"`
+	Command        []string `json:"command"`
+	Shell          bool     `json:"shell"`
+	Cwd            string   `json:"cwd,omitempty"`
+	Background     bool     `json:"background,omitempty"`
+	TimeoutSeconds *int     `json:"timeout_seconds,omitempty"`
+	WaitSeconds    *int     `json:"wait_seconds,omitempty"`
+}
+
+type backgroundRunningResult struct {
+	JobID           string `json:"job_id"`
+	State           string `json:"state"`
+	Background      bool   `json:"background"`
+	Cwd             string `json:"cwd"`
+	TimeoutMS       int64  `json:"timeout_ms"`
+	StartedAt       string `json:"started_at"`
+	Stdout          string `json:"stdout"`
+	Stderr          string `json:"stderr"`
+	StdoutTruncated bool   `json:"stdout_truncated"`
+	StderrTruncated bool   `json:"stderr_truncated"`
+	Tainted         bool   `json:"tainted"`
+}
+
+type backgroundFinishedResult struct {
+	JobID            string `json:"job_id"`
+	State            string `json:"state"`
+	Background       bool   `json:"background"`
+	ExitCode         int    `json:"exit_code"`
+	Signal           int    `json:"signal,omitempty"`
+	SignalName       string `json:"signal_name,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	DurationMS       int64  `json:"duration_ms"`
+	Stdout           string `json:"stdout"`
+	Stderr           string `json:"stderr"`
+	StdoutTruncated  bool   `json:"stdout_truncated"`
+	StderrTruncated  bool   `json:"stderr_truncated"`
+	OOMKilled        bool   `json:"oom_killed,omitempty"`
+	PidsLimited      bool   `json:"pids_limited,omitempty"`
+	DiskLimited      bool   `json:"disk_limited,omitempty"`
+	FileLimited      bool   `json:"file_limited,omitempty"`
+	Tainted          bool   `json:"tainted"`
+	WakeupSuppressed bool   `json:"wakeup_suppressed,omitempty"`
 }
 
 type result struct {
@@ -108,9 +150,34 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	if remoteCommandLine(args.Command) {
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeRemoteCommandDenied), toolbroker.Errorf(toolbroker.ResultPolicyDenied, "exec: remote command execution is not allowed"))
 	}
+	if !args.Background {
+		if args.TimeoutSeconds != nil {
+			return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, `argument "timeout_seconds" requires background=true`))
+		}
+		if args.WaitSeconds != nil {
+			return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, `argument "wait_seconds" requires background=true`))
+		}
+	} else {
+		if args.TimeoutSeconds != nil && (*args.TimeoutSeconds < 1 || *args.TimeoutSeconds > maxTimeoutSeconds) {
+			return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, `argument "timeout_seconds" must be between 1 and 86400`))
+		}
+		if args.WaitSeconds != nil && (*args.WaitSeconds < 0 || *args.WaitSeconds > maxWaitSeconds) {
+			return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, `argument "wait_seconds" must be between 0 and 15`))
+		}
+	}
 	subdir, err := resolveSubdir(options.Workspace, args.Cwd)
 	if err != nil {
+		if args.Background {
+			code, _ := fault.InnerCodeString(err)
+			if code == "" {
+				code = string(ErrorCodeInvalidArgument)
+			}
+			return toolbroker.ToolResult{}, toolbroker.NotPerformed(code, err)
+		}
 		return toolbroker.ToolResult{}, err
+	}
+	if args.Background {
+		return runBackground(ctx, request, &args, subdir, options)
 	}
 	command := args.Command[0]
 	commandArgs := slices.Clone(args.Command[1:])
@@ -200,6 +267,161 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 		Untrusted:        outputTainted,
 		WorkspaceTainted: outputTainted,
 	}, nil
+}
+
+func runBackground(ctx context.Context, request *toolbroker.ToolRequest, args *arguments, subdir string, options *Options) (toolbroker.ToolResult, error) {
+	if !options.Background.Enabled {
+		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeExecBackgroundDisabled),
+			toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "background exec is disabled in configuration"))
+	}
+	if options.Jobs == nil {
+		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeExecBackgroundDisabled),
+			toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "background exec requires aura server"))
+	}
+	if request.PrincipalClass != principal.ClassOwner ||
+		strings.TrimSpace(request.SessionID) == "" ||
+		request.Origin == "" ||
+		request.Origin == turn.OriginChild ||
+		request.Origin == turn.OriginWorkflow ||
+		request.Unattended {
+		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeExecBackgroundDenied),
+			toolbroker.Errorf(toolbroker.ResultPolicyDenied, "background exec is available only on attended owner turns"))
+	}
+	if request.WakeupDepth >= maxExecWakeupDepth {
+		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeExecWakeupDepth),
+			toolbroker.Errorf(toolbroker.ResultPolicyDenied, "background exec is not permitted at wakeup depth %d", request.WakeupDepth))
+	}
+
+	timeout := time.Duration(options.Background.DefaultDuration)
+	if timeout <= 0 {
+		timeout = time.Duration(DefaultBackgroundConfig().DefaultDuration)
+	}
+	maxDur := time.Duration(options.Background.MaxDuration)
+	if maxDur <= 0 {
+		maxDur = time.Duration(DefaultBackgroundConfig().MaxDuration)
+	}
+	if args.TimeoutSeconds != nil {
+		timeout = time.Duration(*args.TimeoutSeconds) * time.Second
+		if timeout > maxDur {
+			return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument),
+				toolbroker.Errorf(toolbroker.ResultInvalidArgument, "timeout_seconds exceeds configured max_duration (%s)", maxDur))
+		}
+	}
+	waitSec := 0
+	if args.WaitSeconds != nil {
+		waitSec = *args.WaitSeconds
+	}
+
+	launchRes, err := options.Jobs.Launch(ctx, &LaunchJobRequest{
+		IdempotencyKey:   request.IdempotencyKey,
+		SessionID:        request.SessionID,
+		TurnID:           request.TurnID,
+		AgentID:          request.AgentID,
+		OwnerID:          request.PrincipalID,
+		Origin:           string(request.Origin),
+		ReplyContextJSON: request.ReplyContext,
+		WakeupDepth:      request.WakeupDepth,
+		Command:          args.Command,
+		Shell:            args.Shell,
+		Cwd:              args.Cwd,
+		Subdir:           subdir,
+		Timeout:          timeout,
+		WaitSeconds:      waitSec,
+		Tainted:          request.Tainted,
+		TaintSource:      request.TaintSource,
+	})
+	if err != nil {
+		return toolbroker.ToolResult{}, mapBackgroundLaunchErr(err)
+	}
+
+	j := launchRes.Job
+	if !launchRes.FinishedInline {
+		out, err := json.Marshal(backgroundRunningResult{
+			JobID:           j.ID,
+			State:           JobStateRunning,
+			Background:      true,
+			Cwd:             j.Cwd,
+			TimeoutMS:       j.TimeoutMS,
+			StartedAt:       j.StartedAt,
+			Stdout:          j.StdoutTail,
+			Stderr:          j.StderrTail,
+			StdoutTruncated: j.StdoutTruncated,
+			StderrTruncated: j.StderrTruncated,
+			Tainted:         launchRes.LaunchTainted,
+		})
+		if err != nil {
+			return toolbroker.ToolResult{}, fmt.Errorf("exec: encode background result: %w", err)
+		}
+		return toolbroker.ToolResult{
+			Class:            toolbroker.ResultOK,
+			Output:           out,
+			Untrusted:        launchRes.LaunchTainted,
+			WorkspaceTainted: launchRes.LaunchTainted,
+		}, nil
+	}
+
+	exitCode := 0
+	if j.ExitCode != nil {
+		exitCode = *j.ExitCode
+	}
+	out, err := json.Marshal(backgroundFinishedResult{
+		JobID:            j.ID,
+		State:            j.State,
+		Background:       true,
+		ExitCode:         exitCode,
+		Signal:           j.Signal,
+		SignalName:       j.SignalName,
+		Reason:           j.Reason,
+		DurationMS:       j.DurationMS,
+		Stdout:           j.StdoutTail,
+		Stderr:           j.StderrTail,
+		StdoutTruncated:  j.StdoutTruncated,
+		StderrTruncated:  j.StderrTruncated,
+		OOMKilled:        j.OOMKilled,
+		PidsLimited:      j.PidsLimited,
+		DiskLimited:      j.DiskLimited,
+		FileLimited:      j.FileLimited,
+		Tainted:          j.Tainted,
+		WakeupSuppressed: launchRes.WakeupSuppressed,
+	})
+	if err != nil {
+		return toolbroker.ToolResult{}, fmt.Errorf("exec: encode background finished result: %w", err)
+	}
+	var class toolbroker.ResultClass
+	switch j.State {
+	case JobStateSucceeded:
+		class = toolbroker.ResultOK
+	case JobStateTimedOut:
+		class = toolbroker.ResultDeadlineExceeded
+	default:
+		class = toolbroker.ResultExecutionFailed
+	}
+	return toolbroker.ToolResult{
+		Class:            class,
+		Output:           out,
+		Untrusted:        j.Tainted,
+		WorkspaceTainted: j.Tainted,
+	}, nil
+}
+
+func mapBackgroundLaunchErr(err error) error {
+	switch {
+	case fault.HasCode(err, sandbox.ErrorCodeSandboxUnavailable):
+		return toolbroker.NotPerformed(string(sandbox.ErrorCodeSandboxUnavailable),
+			toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "%v", err))
+	case fault.HasCode(err, ErrorCodeExecConcurrencyLimit):
+		return toolbroker.NotPerformed(string(ErrorCodeExecConcurrencyLimit),
+			toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%v", err))
+	case fault.HasCode(err, ErrorCodeExecJobUnavailable):
+		return toolbroker.NotPerformed(string(ErrorCodeExecJobUnavailable),
+			toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "%v", err))
+	default:
+		code, _ := fault.InnerCodeString(err)
+		if code == "" {
+			code = string(ErrorCodeExecJobStorageFailed)
+		}
+		return toolbroker.NotPerformed(code, err)
+	}
 }
 
 func resolveSubdir(wsRoot, cwd string) (string, error) {

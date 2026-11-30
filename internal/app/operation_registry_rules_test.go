@@ -164,7 +164,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), profile.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), profile.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -660,6 +660,25 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	if err != nil {
 		t.Fatalf("limitation.NewOperations: %v", err)
 	}
+	execJobStore := shellexec.NewJobStore(db, clock.Now)
+	if err := execJobStore.Insert(t.Context(), &shellexec.Job{
+		ID:             "ej_rules_1",
+		SessionID:      operationtest.SessionID,
+		OwnerID:        principal.OwnerID,
+		CommandSummary: "echo ok",
+		State:          shellexec.JobStateSucceeded,
+		TimeoutMS:      60000,
+	}); err != nil {
+		t.Fatalf("seed exec job: %v", err)
+	}
+	execJobMgr := shellexec.NewJobManager(&shellexec.JobManagerDeps{
+		Store:     execJobStore,
+		Config:    shellexec.DefaultBackgroundConfig(),
+		Workspace: workspaceDir,
+		Now:       clock.Now,
+	})
+	t.Cleanup(func() { _ = execJobMgr.Shutdown(context.Background()) })
+	shellExecOperations := shellexec.NewOperationsWithJobs(db, execJobStore, execJobMgr, clock.Now)
 	access := &ceilingAccess{}
 	handlers := &handlerCounts{}
 	rig := operationtest.NewRig(t, &operationtest.Options{
@@ -687,7 +706,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				configBindings(nil, ""),
 				effectOperations.Bindings(),
 				capEvalOperations.Bindings(),
-				shellexec.NewOperations(db, clock.Now).Bindings(),
+				shellExecOperations.Bindings(),
 				handoffOperations.Bindings(),
 				interpreterOperations.Bindings(),
 				operations.Bindings(),
@@ -868,6 +887,9 @@ var registrySampleInput = map[string]string{
 	"aura_evals_run":            `{"mode":"deterministic"}`,
 	"aura_evals_show":           `{"id":"seeded-active-eval"}`,
 	"aura_evals_update":         `{"id":"seeded-active-eval","spec":{"check":"operation_available","operation_id":"kb.show"},"reason":"Refine check"}`,
+	"aura_exec_jobs_list":       `{}`,
+	"aura_exec_jobs_status":     `{"id":"ej_rules_1"}`,
+	"aura_exec_jobs_stop":       `{"id":"ej_rules_1"}`,
 	"aura_handoff_list":         `{}`,
 	"aura_interpreter_list":     `{}`,
 	"aura_kb_add":               `{"collection":"support","source":"https://docs.example.test/refunds"}`,

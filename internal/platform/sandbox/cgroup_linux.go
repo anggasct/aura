@@ -335,6 +335,14 @@ func (c cgroup) attach(pid int) error {
 	return c.writeFile("cgroup.procs", strconv.Itoa(pid))
 }
 
+func (c cgroup) kill() error {
+	err := c.writeFile("cgroup.kill", "1")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func (c cgroup) destroy() error {
 	return c.host.tree.Remove(c.name)
 }
