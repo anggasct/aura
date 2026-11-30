@@ -13,6 +13,12 @@ import (
 	"github.com/anggasct/aura/internal/platform/embedding"
 	"github.com/anggasct/aura/internal/platform/rerank"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/turn"
+)
+
+const (
+	ContextModeAuto     = turn.KnowledgeContextModeAuto
+	ContextModeOnDemand = turn.KnowledgeContextModeOnDemand
 )
 
 const (
@@ -57,8 +63,16 @@ var (
 )
 
 type Config struct {
-	Embedding *EmbeddingConfig `json:"embedding,omitempty"`
-	Rerank    *RerankConfig    `json:"rerank,omitempty"`
+	ContextMode string           `json:"context_mode,omitempty"`
+	Embedding   *EmbeddingConfig `json:"embedding,omitempty"`
+	Rerank      *RerankConfig    `json:"rerank,omitempty"`
+}
+
+func (c *Config) EffectiveContextMode() string {
+	if c != nil && c.ContextMode == ContextModeOnDemand {
+		return ContextModeOnDemand
+	}
+	return ContextModeAuto
 }
 
 type RerankConfig struct {
@@ -161,6 +175,9 @@ func (c *Config) Validate() error {
 		return nil
 	}
 	var problems []error
+	if c.ContextMode != "" && !turn.ValidKnowledgeContextMode(c.ContextMode) {
+		problems = append(problems, configkit.Invalid("context_mode", "must be auto or on_demand"))
+	}
 	if c.Embedding != nil {
 		problems = append(problems, validateEmbedding(c.Embedding)...)
 	}

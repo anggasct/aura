@@ -15,7 +15,8 @@ type SessionAgentGetter interface {
 }
 
 type RegistryPersonas struct {
-	Registry *Registry
+	Registry                    *Registry
+	DefaultKnowledgeContextMode string
 }
 
 func (p RegistryPersonas) Fingerprint(agentID string) (turn.PersonaFingerprint, bool) {
@@ -44,6 +45,18 @@ func (p RegistryPersonas) Knowledge(agentID string, class principal.Class) []str
 		return nil
 	}
 	return definition.KnowledgeFor(class)
+}
+
+func (p RegistryPersonas) KnowledgeContextMode(agentID string) string {
+	if p.Registry != nil {
+		if definition, ok := p.Registry.Lookup(agentID); ok && definition.KnowledgeContextMode != "" {
+			return definition.KnowledgeContextMode
+		}
+	}
+	if p.DefaultKnowledgeContextMode != "" {
+		return p.DefaultKnowledgeContextMode
+	}
+	return turn.KnowledgeContextModeAuto
 }
 
 func (p RegistryPersonas) Message(agentID, key string) string {

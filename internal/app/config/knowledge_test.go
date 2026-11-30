@@ -145,3 +145,34 @@ func TestLoad_PersonaKnowledgeAllowsSinksWhereTheClassHasNoKnowledge(t *testing.
 		})
 	}
 }
+
+func TestLoad_KnowledgeContextMode(t *testing.T) {
+	t.Run("accepts valid global and persona context modes", func(t *testing.T) {
+		raw := "version: 1\nknowledge:\n  context_mode: on_demand\nagents:\n  definitions:\n    - id: lobby\n      description: Front desk\n      instructions: Help visitors.\n      knowledge: [faq]\n      knowledge_context_mode: auto\n"
+		result, err := Load(writeDiscordConfig(t, raw))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if result.Config.Knowledge == nil || result.Config.Knowledge.EffectiveContextMode() != "on_demand" {
+			t.Fatalf("global knowledge = %+v, want on_demand", result.Config.Knowledge)
+		}
+		if got := result.Config.Agents.Definitions[0].KnowledgeContextMode; got != "auto" {
+			t.Fatalf("persona knowledge_context_mode = %q, want auto", got)
+		}
+	})
+
+	t.Run("rejects invalid global context_mode", func(t *testing.T) {
+		raw := "version: 1\nknowledge:\n  context_mode: lazy\n"
+		_, err := Load(writeDiscordConfig(t, raw))
+		if err == nil || !strings.Contains(err.Error(), "knowledge.context_mode") {
+			t.Fatalf("Load(invalid global) = %v, want knowledge.context_mode error", err)
+		}
+	})
+
+	t.Run("rejects invalid persona knowledge_context_mode", func(t *testing.T) {
+		_, err := Load(writeDiscordConfig(t, personaKnowledgeConfig("      knowledge_context_mode: lazy\n")))
+		if err == nil || !strings.Contains(stripPositions(err.Error()), "knowledge_context_mode: persona_invalid") {
+			t.Fatalf("Load(invalid persona) = %v, want persona_invalid", err)
+		}
+	})
+}

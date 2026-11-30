@@ -166,11 +166,14 @@ agents:
 		t.Fatalf("memory.NewService: %v", err)
 	}
 	rig.engine, err = runtimeengine.New(&runtimeengine.Deps{
-		Events:       events,
-		Dedupe:       turnstore.NewDedupeStore(db),
-		Executor:     executor,
-		Config:       engineLimits(2, 4),
-		Personas:     auraagent.RegistryPersonas{Registry: personaRegistry(t, path)},
+		Events:   events,
+		Dedupe:   turnstore.NewDedupeStore(db),
+		Executor: executor,
+		Config:   engineLimits(2, 4),
+		Personas: auraagent.RegistryPersonas{
+			Registry:                    personaRegistry(t, path),
+			DefaultKnowledgeContextMode: cfg.Knowledge.EffectiveContextMode(),
+		},
 		PostTurnHook: memory.NewTurnHook(memoryService, nil, nil, nil).AfterTurn,
 		LiveEvents:   turn.NewEventBus(nil),
 	})

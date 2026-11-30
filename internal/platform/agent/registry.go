@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 var validID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
@@ -152,9 +153,10 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		Workflows:       slices.Clone(override.Workflows),
 		Plugins:         slices.Clone(override.Plugins),
 
-		Knowledge:          slices.Clone(override.Knowledge),
-		PrincipalKnowledge: slices.Clone(override.PrincipalKnowledge),
-		PublicKnowledge:    slices.Clone(override.PublicKnowledge),
+		Knowledge:            slices.Clone(override.Knowledge),
+		PrincipalKnowledge:   slices.Clone(override.PrincipalKnowledge),
+		PublicKnowledge:      slices.Clone(override.PublicKnowledge),
+		KnowledgeContextMode: override.KnowledgeContextMode,
 	}
 	if behavior := override.Evals.Behavior; behavior != nil {
 		definition.EvalBehavior = &EvalBehavior{
@@ -167,6 +169,9 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	}
 	if definition.MemoryScope != MemoryScopePersona && definition.MemoryScope != MemoryScopeShared {
 		return nil, codedError(ErrorCodeDefinitionInvalid, fmt.Sprintf("%s.memory_scope must be %q or %q", field, MemoryScopePersona, MemoryScopeShared))
+	}
+	if definition.KnowledgeContextMode != "" && !turn.ValidKnowledgeContextMode(definition.KnowledgeContextMode) {
+		return nil, codedError(ErrorCodeDefinitionInvalid, fmt.Sprintf("%s.knowledge_context_mode must be %q or %q", field, turn.KnowledgeContextModeAuto, turn.KnowledgeContextModeOnDemand))
 	}
 	builtin, isBuiltin := builtinByID(override.ID)
 	if isBuiltin {

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -92,6 +93,43 @@ func MeaningfulTokens(tokens []string) []string {
 		}
 	}
 	return meaningful
+}
+
+func isShortAcronym(token string) bool {
+	if utf8.RuneCountInString(token) != 2 {
+		return false
+	}
+	hasUpper := false
+	for _, r := range token {
+		if !unicode.IsLetter(r) {
+			return false
+		}
+		if unicode.IsUpper(r) {
+			hasUpper = true
+		}
+	}
+	return hasUpper
+}
+
+func hasTechIdentifierHint(s string) bool {
+	for _, r := range s {
+		if (r >= '0' && r <= '9') || strings.ContainsRune("/_-.:`#", r) {
+			return true
+		}
+	}
+	return false
+}
+
+func IsNoiseQuery(query string) bool {
+	raw := Tokenize(query)
+	meaningful := MeaningfulTokens(raw)
+	if len(meaningful) == 0 {
+		return true
+	}
+	if len(meaningful) == 1 && utf8.RuneCountInString(meaningful[0]) < 3 && !hasTechIdentifierHint(query) && !isShortAcronym(meaningful[0]) {
+		return true
+	}
+	return false
 }
 
 func quoteToken(token string) string {

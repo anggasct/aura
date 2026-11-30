@@ -512,3 +512,128 @@ func TestContextProviderOmittedUntrustedChunkDoesNotTaintTurn(t *testing.T) {
 		t.Fatalf("block bytes = %d, want <= %d", len(blocks[0].Content), MaxContextRenderBytes)
 	}
 }
+
+func TestContextProviderOnDemandSkipsSearchAndProtectsNonOwnerCaveat(t *testing.T) {
+	index := &contextTestIndex{hits: sampleContextHits()}
+	retriever, err := NewRetriever(index, &fakeSecrets{})
+	if err != nil {
+		t.Fatalf("NewRetriever: %v", err)
+	}
+	provider, err := NewContextProvider(retriever, slog.New(slog.DiscardHandler), WithContextMode(ContextModeOnDemand))
+	if err != nil {
+		t.Fatalf("NewContextProvider: %v", err)
+	}
+
+	inv := &contextJournalInvocation{}
+	ownerReq := contextTurnRequest("zebra-notes", "alpha-docs")
+	ownerReq.PrincipalClass = principal.ClassOwner
+	blocks, err := provider.TurnContext(durable.WithTurnScope(t.Context(), durable.NewTurnScope(inv)), ownerReq)
+	if err != nil {
+		t.Fatalf("TurnContext(owner): %v", err)
+	}
+	if len(blocks) != 1 {
+		t.Fatalf("blocks = %d, want 1", len(blocks))
+	}
+	if blocks[0].Content != "" || blocks[0].Taint != nil {
+		t.Fatalf("owner on_demand block = %+v, want empty content and nil taint", blocks[0])
+	}
+	if index.calls != 0 || len(inv.journal) != 0 {
+		t.Fatalf("index calls = %d journal = %v, want 0", index.calls, inv.journal)
+	}
+	ev := decodeContextRetrieved(t, &blocks[0].Events[0])
+	if ev.Outcome != knowledgeOutcomeSkippedOnDemand || ev.DurationMS != 0 || ev.Counts.Retrieved != 0 || ev.Counts.Rendered != 0 || len(ev.ChunkIDs) != 0 {
+		t.Fatalf("owner event = %+v, want skipped_on_demand with zero counts", ev)
+	}
+	if !strings.Contains(blocks[0].Caveat, "Attached collections: alpha-docs, zebra-notes.") || !strings.Contains(blocks[0].Caveat, "kb_search") {
+		t.Fatalf("owner caveat = %q, want sorted attached collections and kb_search guidance", blocks[0].Caveat)
+	}
+
+	for _, class := range []principal.Class{principal.ClassTrusted, principal.ClassPublic} {
+		nonOwnerReq := contextTurnRequest("secret-ops", "alpha-docs")
+		nonOwnerReq.PrincipalClass = class
+		nonOwnerBlocks, err := provider.TurnContext(t.Context(), nonOwnerReq)
+		if err != nil {
+			t.Fatalf("TurnContext(%s): %v", class, err)
+		}
+		if len(nonOwnerBlocks) != 1 {
+			t.Fatalf("%s blocks = %d, want 1", class, len(nonOwnerBlocks))
+		}
+		if nonOwnerBlocks[0].Caveat != Caveat {
+			t.Fatalf("%s caveat = %q, want standard Caveat without collection names", class, nonOwnerBlocks[0].Caveat)
+		}
+		if strings.Contains(nonOwnerBlocks[0].Caveat, "secret-ops") || strings.Contains(nonOwnerBlocks[0].Caveat, "alpha-docs") {
+			t.Fatalf("%s caveat leaked collection names: %q", class, nonOwnerBlocks[0].Caveat)
+		}
+	}
+
+	autoOverrideReq := contextTurnRequest("support")
+	autoOverrideReq.KnowledgeContextMode = ContextModeAuto
+	autoBlocks, err := provider.TurnContext(t.Context(), autoOverrideReq)
+	if err != nil {
+		t.Fatalf("TurnContext(auto override): %v", err)
+	}
+	if index.calls != 1 || decodeContextRetrieved(t, &autoBlocks[0].Events[0]).Outcome != knowledgeOutcomeOK {
+		t.Fatalf("auto override calls = %d event = %+v, want normal search", index.calls, decodeContextRetrieved(t, &autoBlocks[0].Events[0]))
+	}
+}
+
+func TestContextProviderAutoModeNoiseGate(t *testing.T) {
+	for _, noise := range []string{"ok", "halo", "thanks", "ok thanks", "kok lama", "coba lu kasih saran"} {
+		t.Run("noise/"+noise, func(t *testing.T) {
+			index := &contextTestIndex{hits: sampleContextHits()}
+			provider := newTestContextProvider(t, index)
+			inv := &contextJournalInvocation{}
+			req := contextTurnRequest("support")
+			req.Parts = []runtimeingress.InputPart{{Text: noise}}
+			blocks, err := provider.TurnContext(durable.WithTurnScope(t.Context(), durable.NewTurnScope(inv)), req)
+			if err != nil {
+				t.Fatalf("TurnContext(%q): %v", noise, err)
+			}
+			if len(blocks) != 1 || blocks[0].Content != "" || blocks[0].Taint != nil || blocks[0].Caveat != Caveat {
+				t.Fatalf("noise block = %+v, want empty untainted block with standard caveat", blocks)
+			}
+			if index.calls != 0 || len(inv.journal) != 0 {
+				t.Fatalf("noise query %q called index %d times (journal=%v), want 0", noise, index.calls, inv.journal)
+			}
+			ev := decodeContextRetrieved(t, &blocks[0].Events[0])
+			if ev.Outcome != knowledgeOutcomeSkippedNoise || ev.DurationMS != 0 {
+				t.Fatalf("noise event = %+v, want skipped_noise", ev)
+			}
+		})
+	}
+
+	t.Run("empty query preserves outcome empty", func(t *testing.T) {
+		index := &contextTestIndex{hits: sampleContextHits()}
+		provider := newTestContextProvider(t, index)
+		req := contextTurnRequest("support")
+		req.Parts = []runtimeingress.InputPart{{Text: "   "}}
+		blocks, err := provider.TurnContext(t.Context(), req)
+		if err != nil {
+			t.Fatalf("TurnContext(empty): %v", err)
+		}
+		ev := decodeContextRetrieved(t, &blocks[0].Events[0])
+		if ev.Outcome != knowledgeOutcomeEmpty {
+			t.Fatalf("empty query outcome = %q, want %q", ev.Outcome, knowledgeOutcomeEmpty)
+		}
+	})
+
+	for _, query := range []string{"refund policy", "PR #426", "AI", "v2.1"} {
+		t.Run("real/"+query, func(t *testing.T) {
+			index := &contextTestIndex{hits: sampleContextHits()}
+			provider := newTestContextProvider(t, index)
+			req := contextTurnRequest("support")
+			req.Parts = []runtimeingress.InputPart{{Text: query}}
+			blocks, err := provider.TurnContext(t.Context(), req)
+			if err != nil {
+				t.Fatalf("TurnContext(%q): %v", query, err)
+			}
+			if index.calls != 1 {
+				t.Fatalf("real query %q index calls = %d, want 1", query, index.calls)
+			}
+			ev := decodeContextRetrieved(t, &blocks[0].Events[0])
+			if ev.Outcome != knowledgeOutcomeOK {
+				t.Fatalf("real query %q outcome = %q, want %q", query, ev.Outcome, knowledgeOutcomeOK)
+			}
+		})
+	}
+}

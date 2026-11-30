@@ -6,8 +6,6 @@ import (
 	"log/slog"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -122,41 +120,8 @@ func (p *Provider) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]tu
 	return []turn.ContextBlock{block}, nil
 }
 
-func isShortAcronym(token string) bool {
-	if utf8.RuneCountInString(token) != 2 {
-		return false
-	}
-	hasUpper := false
-	for _, r := range token {
-		if !unicode.IsLetter(r) {
-			return false
-		}
-		if unicode.IsUpper(r) {
-			hasUpper = true
-		}
-	}
-	return hasUpper
-}
-
-func hasTechIdentifierHint(s string) bool {
-	for _, r := range s {
-		if (r >= '0' && r <= '9') || strings.ContainsRune("/_-.:`#", r) {
-			return true
-		}
-	}
-	return false
-}
-
 func isNoiseRecallQuery(query string) bool {
-	raw := textsearch.Tokenize(query)
-	meaningful := textsearch.MeaningfulTokens(raw)
-	if len(meaningful) == 0 {
-		return true
-	}
-	if len(meaningful) == 1 && utf8.RuneCountInString(meaningful[0]) < 3 && !hasTechIdentifierHint(query) && !isShortAcronym(meaningful[0]) {
-		return true
-	}
-	return false
+	return textsearch.IsNoiseQuery(query)
 }
 
 func (p *Provider) Required(req *turn.TurnRequest) bool {

@@ -53,6 +53,8 @@ func (s stubPersonas) Fingerprint(agentID string) (turn.PersonaFingerprint, bool
 
 func (s stubPersonas) Knowledge(string, principal.Class) []string { return nil }
 
+func (s stubPersonas) KnowledgeContextMode(string) string { return "" }
+
 func (s stubPersonas) Message(string, string) string { return "" }
 
 func personaFixture(agentID, soul string) turn.PersonaFingerprint {
@@ -149,5 +151,66 @@ func TestDurableDescriptorKeepsAcceptedPersona(t *testing.T) {
 	}
 	if resumed.AgentID != "kuma" || resumed.Persona == nil || resumed.Persona.SoulSHA256 != "soul-v1" {
 		t.Fatalf("resumed persona = %q %+v, want the accepted soul-v1 fingerprint", resumed.AgentID, resumed.Persona)
+	}
+}
+
+type knowledgeModePersonas struct {
+	stubPersonas
+	collections []string
+	mode        string
+}
+
+func (p knowledgeModePersonas) Knowledge(string, principal.Class) []string { return p.collections }
+
+func (p knowledgeModePersonas) KnowledgeContextMode(string) string { return p.mode }
+
+func TestDurableDescriptorKnowledgeContextModeRoundTripAndLegacyDefault(t *testing.T) {
+	personas := knowledgeModePersonas{
+		stubPersonas: stubPersonas{"kuma": personaFixture("kuma", "soul-v1")},
+		collections:  []string{"notes"},
+		mode:         turn.KnowledgeContextModeOnDemand,
+	}
+	engine, _, _ := newTestRuntime(t, Deps{Config: Default(), DefaultAgentID: "kuma", Personas: personas}, turntest.NewFakeExecutor(nil))
+
+	req := sampleRequest("session-a", "turn-on-demand")
+	req.AgentID = "kuma"
+	if err := engine.stampPersona(req); err != nil {
+		t.Fatalf("stampPersona: %v", err)
+	}
+	if req.KnowledgeContextMode != turn.KnowledgeContextModeOnDemand {
+		t.Fatalf("stamped KnowledgeContextMode = %q, want %q", req.KnowledgeContextMode, turn.KnowledgeContextModeOnDemand)
+	}
+	payload, err := json.Marshal(turnDescriptorFromRequest(req))
+	if err != nil {
+		t.Fatalf("marshal descriptor: %v", err)
+	}
+	var stored runtimesessions.Descriptor
+	if err := json.Unmarshal(payload, &stored); err != nil {
+		t.Fatalf("unmarshal descriptor: %v", err)
+	}
+	resumed := turnRequestFromDescriptor(&stored)
+	if resumed.KnowledgeContextMode != turn.KnowledgeContextModeOnDemand {
+		t.Fatalf("resumed KnowledgeContextMode = %q, want %q", resumed.KnowledgeContextMode, turn.KnowledgeContextModeOnDemand)
+	}
+
+	stored.KnowledgeContextMode = ""
+	legacyResumed := turnRequestFromDescriptor(&stored)
+	if legacyResumed.KnowledgeContextMode != turn.KnowledgeContextModeAuto {
+		t.Fatalf("legacy resumed KnowledgeContextMode = %q, want %q", legacyResumed.KnowledgeContextMode, turn.KnowledgeContextModeAuto)
+	}
+
+	webReq := sampleRequest("session-a", "turn-web-only")
+	webReq.AgentID = "kuma"
+	webReq.WebOnly = true
+	if err := engine.stampPersona(webReq); err != nil {
+		t.Fatalf("stampPersona(WebOnly): %v", err)
+	}
+	if len(webReq.Knowledge) != 0 || webReq.KnowledgeContextMode != "" {
+		t.Fatalf("WebOnly stamped knowledge=%v mode=%q, want empty", webReq.Knowledge, webReq.KnowledgeContextMode)
+	}
+	webDesc := turnDescriptorFromRequest(webReq)
+	webResumed := turnRequestFromDescriptor(&webDesc)
+	if webResumed.KnowledgeContextMode != "" {
+		t.Fatalf("WebOnly resumed KnowledgeContextMode = %q, want empty", webResumed.KnowledgeContextMode)
 	}
 }

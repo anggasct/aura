@@ -288,6 +288,9 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "knowledge_context_mode": {
+                "type": "string"
               }
             },
             "additionalProperties": false
@@ -1306,6 +1309,9 @@
     "knowledge": {
       "type": "object",
       "properties": {
+        "context_mode": {
+          "type": "string"
+        },
         "embedding": {
           "type": "object",
           "properties": {

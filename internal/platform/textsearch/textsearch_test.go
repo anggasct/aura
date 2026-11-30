@@ -55,6 +55,21 @@ func TestMeaningfulTokensDropsStopwordsAndFillersWithoutFallback(t *testing.T) {
 	}
 }
 
+func TestIsNoiseQueryClassifiesFillerVsRealQueries(t *testing.T) {
+	noise := []string{"ok", "halo", "helo", "thanks", "ok thanks", "ya", "kok lama", "coba lu kasih saran", "   ", "yo"}
+	for _, q := range noise {
+		if !IsNoiseQuery(q) {
+			t.Errorf("IsNoiseQuery(%q) = false, want true", q)
+		}
+	}
+	realQueries := []string{"refund policy", "PR #426", "AI", "GO", "KB", "DB", "v2.1", "src/main.go", "Q3 revenue"}
+	for _, q := range realQueries {
+		if IsNoiseQuery(q) {
+			t.Errorf("IsNoiseQuery(%q) = true, want false", q)
+		}
+	}
+}
+
 func TestFTSQueriesQuoteAndJoinTokens(t *testing.T) {
 	tokens := []string{"rencana", `liburan"2026`, "Jepang"}
 	if got, want := FTSAndQuery(tokens), `"rencana" "liburan""2026" "Jepang"`; got != want {
