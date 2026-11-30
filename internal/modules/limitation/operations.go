@@ -3,7 +3,6 @@ package limitation
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -649,5 +648,5 @@ func wrapExplicitValidationErr(err error) error {
 	if fault.HasCode(err, ErrorCodeSecretDetected) {
 		return operation.NotPerformed(string(ErrorCodeSecretDetected), err)
 	}
-	return operation.NewError(operation.ErrorCodeInputInvalid, fmt.Sprintf("%v", err))
+	return fault.Wrap(operation.ErrorCodeInputInvalid, err.Error(), err)
 }

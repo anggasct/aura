@@ -13,7 +13,6 @@ const (
 	ErrorCodeNotFound        ErrorCode = "limitation_not_found"
 	ErrorCodeSecretDetected  ErrorCode = "limitation_secret_detected"
 	ErrorCodeRateLimited     ErrorCode = "limitation_rate_limited"
-	ErrorCodeAlreadyLinked   ErrorCode = "limitation_already_linked"
 	ErrorCodeStorageFailed   ErrorCode = "limitation_storage_failed"
 )
 

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -2342,7 +2343,7 @@ func (b *build) fanoutToolObserver(base toolbroker.Observer) toolbroker.Observer
 			func(o toolbroker.ToolObserver) {
 				defer func() {
 					if r := recover(); r != nil && b.logger != nil {
-						b.logger.ErrorContext(ctx, "tool observer panicked", "panic", r)
+						b.logger.ErrorContext(ctx, "tool observer panicked", "component", "toolbroker", "panic", r, "stack", string(debug.Stack()))
 					}
 				}()
 				o.ObserveTool(ctx, &obs)

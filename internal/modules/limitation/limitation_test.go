@@ -656,3 +656,142 @@ func TestOperationsRegistryEndToEndAndReplay(t *testing.T) {
 		t.Fatalf("unattended tainted report = %+v, want %s", got, toolbroker.ResultUntrustedInputNoApprover)
 	}
 }
+
+func TestConfigValidateDoesNotEchoConfiguredValues(t *testing.T) {
+	cfg := limitation.Default()
+	cfg.AgentReportsPerHour = 999
+	cfg.AgentReportsPerSessionHour = 777
+	cfg.ApprovalFrictionThreshold = 888
+	cfg.ApprovalFrictionWindow = configkit.Duration(10 * time.Minute)
+	cfg.MaxOccurrencesPerEntry = 666
+	cfg.Retention = configkit.Duration(2 * time.Hour)
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected config validation error")
+	}
+	msg := err.Error()
+	for _, secret := range []string{"999", "777", "888", "10m0s", "666", "2h0m0s"} {
+		if strings.Contains(msg, secret) {
+			t.Errorf("validation error echoed configured value %q: %s", secret, msg)
+		}
+	}
+}
+
+func TestStoreBoundarySafetyAndSubsecondApprovalWindow(t *testing.T) {
+	store, _, _ := openLimitationTestDB(t)
+
+	if _, err := store.RecordApproval(t.Context(), nil); !fault.HasCode(err, limitation.ErrorCodeInvalidArgument) {
+		t.Fatalf("RecordApproval(nil) err = %v, want %s", err, limitation.ErrorCodeInvalidArgument)
+	}
+	if _, err := store.List(t.Context(), nil); !fault.HasCode(err, limitation.ErrorCodeInvalidArgument) {
+		t.Fatalf("List(nil) err = %v, want %s", err, limitation.ErrorCodeInvalidArgument)
+	}
+	if _, err := store.List(t.Context(), &limitation.ListFilter{Limit: -1}); !fault.HasCode(err, limitation.ErrorCodeInvalidArgument) {
+		t.Fatalf("List(Limit=-1) err = %v, want %s", err, limitation.ErrorCodeInvalidArgument)
+	}
+	if _, err := store.Show(t.Context(), "lim_x", -1); !fault.HasCode(err, limitation.ErrorCodeInvalidArgument) {
+		t.Fatalf("Show(occLimit=-1) err = %v, want %s", err, limitation.ErrorCodeInvalidArgument)
+	}
+	if _, err := store.Summary(t.Context(), time.Hour, -1); !fault.HasCode(err, limitation.ErrorCodeInvalidArgument) {
+		t.Fatalf("Summary(limit=-1) err = %v, want %s", err, limitation.ErrorCodeInvalidArgument)
+	}
+
+	recorded, err := store.RecordApproval(t.Context(), &limitation.ApprovalInput{
+		AgentID:        "main",
+		ToolName:       "exec",
+		Threshold:      1,
+		Window:         500 * time.Millisecond,
+		IdempotencyKey: "subsec-1",
+	})
+	if err != nil {
+		t.Fatalf("RecordApproval subsecond window: %v", err)
+	}
+	if !recorded {
+		t.Fatal("expected first threshold approval to record friction")
+	}
+}
+
+func TestObserverOwnerEmptyTurnIDAndTaintedRepeatedRequest(t *testing.T) {
+	store, clock, _ := openLimitationTestDB(t)
+	mod, err := limitation.NewModule(&limitation.ModuleDeps{
+		Store:  store,
+		Config: limitation.Default(),
+		Now:    clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewModule: %v", err)
+	}
+
+	if err := mod.AfterTurnOutcome(t.Context(), &turn.TurnRequest{
+		AgentID:        "main",
+		SessionID:      "sess-empty-turn",
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+	}, turn.Outcome{ErrorCode: turn.ErrorCodeTurnDeadlineExceeded}, nil); err != nil {
+		t.Fatalf("AfterTurnOutcome error turn: %v", err)
+	}
+
+	entries, err := store.List(t.Context(), &limitation.ListFilter{Status: "all", IncludeTainted: true, Limit: 10})
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("list entries after owner empty-TurnID error: len=%d err=%v", len(entries), err)
+	}
+	detail, err := store.Show(t.Context(), entries[0].ID, 5)
+	if err != nil || len(detail.RecentOccurrences) != 1 {
+		t.Fatalf("show owner empty-TurnID entry: %+v err=%v", detail, err)
+	}
+	if strings.HasPrefix(detail.RecentOccurrences[0].IdempotencyKey, "nonowner:") {
+		t.Fatalf("owner turn with empty TurnID got nonowner idempotency key: %q", detail.RecentOccurrences[0].IdempotencyKey)
+	}
+
+	replyEvents := []turn.Event{{Author: "assistant", Kind: turn.EventKindMessageCompleted}}
+	prompt := "please fetch the deployment logs from staging cluster now"
+	first := &turn.TurnRequest{
+		AgentID:        "main",
+		SessionID:      "sess-tainted-rep",
+		TurnID:         "turn-rep-1",
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Parts:          []runtimeingress.InputPart{{Text: prompt}},
+	}
+	second := &turn.TurnRequest{
+		AgentID:        "main",
+		SessionID:      "sess-tainted-rep",
+		TurnID:         "turn-rep-2",
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Parts:          []runtimeingress.InputPart{{Text: prompt, Source: turn.PartSourceRelayed, Detail: "forwarded"}},
+	}
+	if err := mod.AfterTurnOutcome(t.Context(), first, turn.Outcome{}, replyEvents); err != nil {
+		t.Fatalf("AfterTurnOutcome first: %v", err)
+	}
+	if err := mod.AfterTurnOutcome(t.Context(), second, turn.Outcome{}, replyEvents); err != nil {
+		t.Fatalf("AfterTurnOutcome second: %v", err)
+	}
+
+	all, err := store.List(t.Context(), &limitation.ListFilter{Status: "all", IncludeTainted: true, Limit: 10})
+	if err != nil {
+		t.Fatalf("list repeated entries: %v", err)
+	}
+	var repID string
+	for _, e := range all {
+		if e.SignalKind == limitation.SignalRepeatedRequest {
+			repID = e.ID
+			break
+		}
+	}
+	if repID == "" {
+		t.Fatalf("expected repeated_request entry, got %+v", all)
+	}
+	repDetail, err := store.Show(t.Context(), repID, 5)
+	if err != nil || len(repDetail.RecentOccurrences) != 1 {
+		t.Fatalf("show repeated_request: %+v err=%v", repDetail, err)
+	}
+	occ := repDetail.RecentOccurrences[0]
+	if !occ.Tainted || occ.TaintSource != string(turn.TaintSourceRelayedInput) {
+		t.Fatalf("repeated_request occurrence taint = (%v, %q), want (true, %q)", occ.Tainted, occ.TaintSource, turn.TaintSourceRelayedInput)
+	}
+	if occ.Excerpt != "" {
+		t.Fatalf("tainted repeated_request excerpt = %q, want empty", occ.Excerpt)
+	}
+}

@@ -2,7 +2,6 @@ package limitation
 
 import (
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
@@ -45,27 +44,27 @@ func (c *Config) Validate() error {
 	}
 	var problems []error
 	if c.AgentReportsPerHour < 1 || c.AgentReportsPerHour > 60 {
-		problems = append(problems, configkit.Invalid("agent_reports_per_hour", fmt.Sprintf("must be in [1, 60] (got %d)", c.AgentReportsPerHour)))
+		problems = append(problems, configkit.Invalid("agent_reports_per_hour", "must be between 1 and 60"))
 	}
 	if c.AgentReportsPerSessionHour < 1 || c.AgentReportsPerSessionHour > 60 {
-		problems = append(problems, configkit.Invalid("agent_reports_per_session_hour", fmt.Sprintf("must be in [1, 60] (got %d)", c.AgentReportsPerSessionHour)))
+		problems = append(problems, configkit.Invalid("agent_reports_per_session_hour", "must be between 1 and 60"))
 	}
 	if c.AgentReportsPerSessionHour > c.AgentReportsPerHour {
-		problems = append(problems, configkit.Invalid("agent_reports_per_session_hour", fmt.Sprintf("(%d) must not exceed agent_reports_per_hour (%d)", c.AgentReportsPerSessionHour, c.AgentReportsPerHour)))
+		problems = append(problems, configkit.Invalid("agent_reports_per_session_hour", "must not exceed agent_reports_per_hour"))
 	}
 	if c.ApprovalFrictionThreshold < 2 || c.ApprovalFrictionThreshold > 50 {
-		problems = append(problems, configkit.Invalid("approval_friction_threshold", fmt.Sprintf("must be in [2, 50] (got %d)", c.ApprovalFrictionThreshold)))
+		problems = append(problems, configkit.Invalid("approval_friction_threshold", "must be between 2 and 50"))
 	}
 	window := time.Duration(c.ApprovalFrictionWindow)
 	if window < time.Hour || window > 720*time.Hour {
-		problems = append(problems, configkit.Invalid("approval_friction_window", fmt.Sprintf("must be in [1h, 720h] (got %s)", window)))
+		problems = append(problems, configkit.Invalid("approval_friction_window", "must be between 1h and 720h"))
 	}
 	if c.MaxOccurrencesPerEntry < 5 || c.MaxOccurrencesPerEntry > 500 {
-		problems = append(problems, configkit.Invalid("max_occurrences_per_entry", fmt.Sprintf("must be in [5, 500] (got %d)", c.MaxOccurrencesPerEntry)))
+		problems = append(problems, configkit.Invalid("max_occurrences_per_entry", "must be between 5 and 500"))
 	}
 	retention := time.Duration(c.Retention)
 	if retention < 24*time.Hour || retention > 8760*time.Hour {
-		problems = append(problems, configkit.Invalid("retention", fmt.Sprintf("must be in [24h, 8760h] (got %s)", retention)))
+		problems = append(problems, configkit.Invalid("retention", "must be between 24h and 8760h"))
 	}
 	return errors.Join(problems...)
 }

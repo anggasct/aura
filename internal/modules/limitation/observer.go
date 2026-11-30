@@ -317,8 +317,10 @@ func (m *Module) mapTurnError(req *turn.TurnRequest, code turn.ErrorCode) (*Reco
 		pClass = principal.ClassOwner
 	}
 	var idempotencyKey string
-	if pClass == principal.ClassOwner && req.TurnID != "" {
-		idempotencyKey = fmt.Sprintf("turn:%s:%s", req.TurnID, code)
+	if pClass == principal.ClassOwner {
+		if req.TurnID != "" {
+			idempotencyKey = fmt.Sprintf("turn:%s:%s", req.TurnID, code)
+		}
 	} else {
 		idempotencyKey = fmt.Sprintf("nonowner:%s:turn:%s:%d", req.AgentID, code, m.now().UTC().Unix()/60)
 	}
@@ -416,8 +418,14 @@ func (m *Module) checkRepeatedRequest(ctx context.Context, req *turn.TurnRequest
 	if !matched {
 		return
 	}
+	mark, admTainted := req.AdmissionTaint()
+	isTainted := req.Tainted() || admTainted
+	taintSource := ""
+	if admTainted {
+		taintSource = sanitizeMetaString(string(mark.Source), MaxTaintBytes)
+	}
 	excerpt := ""
-	if !req.InputTainted {
+	if !isTainted {
 		excerpt = SanitizeObservedText(trimmed, MaxExcerptBytes, m.vault)
 	}
 	idempotencyKey := ""
@@ -429,22 +437,24 @@ func (m *Module) checkRepeatedRequest(ctx context.Context, req *turn.TurnRequest
 		agentID = "main"
 	}
 	res, err := m.store.Record(ctx, &RecordInput{
-		Category:        CategoryOwnerCorrection,
-		CapabilityGroup: "general",
-		SignalKind:      SignalRepeatedRequest,
-		SubjectKey:      sanitizeMetaString("agent:"+agentID+":repeated_request", MaxSubjectKeyBytes),
-		Origin:          OriginObserved,
-		Status:          StatusOpen,
-		Severity:        SeverityMedium,
-		Summary:         "Owner repeated a similar request in the same session",
-		PrincipalClass:  principal.ClassOwner,
-		AgentID:         sanitizeMetaString(req.AgentID, 64),
-		TurnOrigin:      sanitizeMetaString(string(req.Origin), 64),
-		SessionID:       req.SessionID,
-		TurnID:          req.TurnID,
-		Excerpt:         excerpt,
-		IdempotencyKey:  sanitizeMetaString(idempotencyKey, 256),
-		MaxOccurrences:  m.cfg.MaxOccurrencesPerEntry,
+		Category:          CategoryOwnerCorrection,
+		CapabilityGroup:   "general",
+		SignalKind:        SignalRepeatedRequest,
+		SubjectKey:        sanitizeMetaString("agent:"+agentID+":repeated_request", MaxSubjectKeyBytes),
+		Origin:            OriginObserved,
+		Status:            StatusOpen,
+		Severity:          SeverityMedium,
+		Summary:           "Owner repeated a similar request in the same session",
+		OccurrenceTainted: isTainted,
+		OccurrenceTaint:   taintSource,
+		PrincipalClass:    principal.ClassOwner,
+		AgentID:           sanitizeMetaString(req.AgentID, 64),
+		TurnOrigin:        sanitizeMetaString(string(req.Origin), 64),
+		SessionID:         req.SessionID,
+		TurnID:            req.TurnID,
+		Excerpt:           excerpt,
+		IdempotencyKey:    sanitizeMetaString(idempotencyKey, 256),
+		MaxOccurrences:    m.cfg.MaxOccurrencesPerEntry,
 	})
 	if err != nil {
 		m.logger.WarnContext(ctx, "limitation repeated request record failed", "component", "limitation", "error", err)

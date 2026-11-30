@@ -471,7 +471,10 @@ func (s *SQLiteStore) pruneEntryOccurrences(ctx context.Context, conn sqlite.Que
 }
 
 func (s *SQLiteStore) RecordApproval(ctx context.Context, in *ApprovalInput) (bool, error) {
-	if in == nil || in.AgentID == "" || in.ToolName == "" {
+	if in == nil {
+		return false, errorf(ErrorCodeInvalidArgument, "approval input is required")
+	}
+	if in.AgentID == "" || in.ToolName == "" {
 		return false, nil
 	}
 	threshold := in.Threshold
@@ -516,9 +519,10 @@ func (s *SQLiteStore) RecordApproval(ctx context.Context, in *ApprovalInput) (bo
 			group := inferCapabilityGroup(in.OperationID, in.ToolName)
 			subject := sanitizeMetaString(in.AgentID+":"+in.ToolName, MaxSubjectKeyBytes)
 			summary := sanitizeMetaString(fmt.Sprintf("Repeated manual approvals required for %s on agent %s", in.ToolName, in.AgentID), MaxSummaryBytes)
-			bucket := now.Unix() / int64(window.Seconds())
+			windowSecs := max(int64(window/time.Second), 1)
+			bucket := now.Unix() / windowSecs
 			dedupeKey := fmt.Sprintf("friction:%s:%s:%d:%d", in.AgentID, in.ToolName, bucket, count/threshold)
-			if _, err := s.recordInConn(txCtx, conn, &RecordInput{
+			recRes, err := s.recordInConn(txCtx, conn, &RecordInput{
 				Category:        CategoryApprovalFriction,
 				CapabilityGroup: group,
 				SignalKind:      SignalApprovalFriction,
@@ -532,10 +536,11 @@ func (s *SQLiteStore) RecordApproval(ctx context.Context, in *ApprovalInput) (bo
 				ToolName:        in.ToolName,
 				IdempotencyKey:  dedupeKey,
 				MaxOccurrences:  in.MaxOccurrences,
-			}); err != nil {
+			})
+			if err != nil {
 				return err
 			}
-			recordedFriction = true
+			recordedFriction = !recRes.Deduplicated
 		}
 		return nil
 	})
@@ -583,7 +588,10 @@ func (s *SQLiteStore) CountSelfReportsSince(ctx context.Context, sessionID strin
 
 func (s *SQLiteStore) List(ctx context.Context, filter *ListFilter) ([]Entry, error) {
 	if filter == nil {
-		filter = &ListFilter{}
+		return nil, errorf(ErrorCodeInvalidArgument, "list filter is required")
+	}
+	if filter.Limit < 0 {
+		return nil, errorf(ErrorCodeInvalidArgument, "limit must not be negative")
 	}
 	conn := sqlite.Conn(ctx, s.db)
 	query := `
@@ -636,7 +644,7 @@ func (s *SQLiteStore) List(ctx context.Context, filter *ListFilter) ([]Entry, er
 
 	sortEntries(entries, filter.Sort)
 	limit := filter.Limit
-	if limit <= 0 {
+	if limit == 0 {
 		limit = 20
 	}
 	if len(entries) > limit {
@@ -686,6 +694,9 @@ func sortEntries(entries []Entry, sortBy string) {
 }
 
 func (s *SQLiteStore) Show(ctx context.Context, id string, occLimit int) (*EntryDetail, error) {
+	if occLimit < 0 {
+		return nil, errorf(ErrorCodeInvalidArgument, "occurrence limit must not be negative")
+	}
 	conn := sqlite.Conn(ctx, s.db)
 	row := conn.QueryRowContext(ctx, `
 		SELECT id, fingerprint, category, capability_group, signal_kind, subject_key,
@@ -739,7 +750,10 @@ func (s *SQLiteStore) Show(ctx context.Context, id string, occLimit int) (*Entry
 }
 
 func (s *SQLiteStore) Summary(ctx context.Context, since time.Duration, limit int) (*SummaryReport, error) {
-	if limit <= 0 {
+	if limit < 0 {
+		return nil, errorf(ErrorCodeInvalidArgument, "limit must not be negative")
+	}
+	if limit == 0 {
 		limit = 5
 	}
 	now := s.now().UTC()
