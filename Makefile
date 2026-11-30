@@ -21,7 +21,7 @@ PROFILES  := core exec-linux browser-linux native-linux
 # paths, or process vocabulary in shipped code.
 INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|development-plan|delivery queue|delivery os|hermes|kanban
 
-.PHONY: build build-all build-profiles plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot image-check exec-container-check release-check clean
+.PHONY: build build-all build-profiles plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugins-google test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot image-check exec-container-check release-check clean
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/aura
@@ -65,6 +65,14 @@ plugin-google-sheets:
 	mkdir -p dist/plugins/google-sheets/bin
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/google-sheets/bin/aura-connector-google-sheets ./cmd/aura-connector-google-sheets
 	cp plugins/google-sheets/plugin.yaml dist/plugins/google-sheets/plugin.yaml
+
+plugin-google-drive:
+	rm -rf dist/plugins/google-drive
+	mkdir -p dist/plugins/google-drive/bin
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/google-drive/bin/aura-connector-google-drive ./cmd/aura-connector-google-drive
+	cp plugins/google-drive/plugin.yaml dist/plugins/google-drive/plugin.yaml
+
+plugins-google: plugin-google-calendar plugin-google-sheets plugin-google-drive
 
 # internal/app aggregates the composition-root integration suites and approaches
 # the 10m default per-package timeout on a loaded runner; keep explicit headroom
