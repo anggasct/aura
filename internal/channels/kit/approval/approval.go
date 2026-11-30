@@ -63,6 +63,8 @@ type Prompt struct {
 	ExpiresAt        time.Time
 
 	StandingGrantAllowed bool
+	ScopedGrantKey       string
+	ScopedGrantLabel     string
 }
 
 type Requester struct {
@@ -82,6 +84,7 @@ type Binding struct {
 	TurnID          string
 	ArgumentsDigest string
 	PreviewDigest   string
+	ScopedGrantKey  string
 }
 
 type Presser struct {
@@ -184,7 +187,7 @@ func (r *Registry) NoteSeen(id string) bool {
 
 func (r *Registry) mac(tokenID, action string, binding *Binding, expiryUnix int64) string {
 	mac := hmac.New(sha256.New, r.key[:])
-	_, _ = mac.Write([]byte(tokenID + "|" + action + "|" + binding.Actor + "|" + binding.Scope[0] + "|" + binding.Scope[1] + "|" + strconv.FormatInt(expiryUnix, 10) + "|" + binding.ArgumentsDigest + "|" + binding.PreviewDigest))
+	_, _ = mac.Write([]byte(tokenID + "|" + action + "|" + binding.Actor + "|" + binding.Scope[0] + "|" + binding.Scope[1] + "|" + strconv.FormatInt(expiryUnix, 10) + "|" + binding.ArgumentsDigest + "|" + binding.PreviewDigest + "|" + binding.ScopedGrantKey))
 	return hex.EncodeToString(mac.Sum(nil)[:macBytes])
 }
 
@@ -319,6 +322,31 @@ type StandingGrantRecorder interface {
 }
 
 type StandingGrantRequest = principal.StandingGrantRequest
+
+type ScopedGrantRequest struct {
+	ToolName string
+	GrantKey string
+	OwnerID  string
+}
+
+type ScopedGrantRecorder interface {
+	RecordScopedGrant(ctx context.Context, req *ScopedGrantRequest) error
+}
+
+func OffersScopedReason(reasonCode string) bool {
+	switch reasonCode {
+	case policy.ReasonUntrustedInput, policy.ReasonUntrustedTrustGrant, policy.ReasonContentUnverified:
+		return false
+	}
+	return true
+}
+
+func OffersScopedGrant(prompt *Prompt, recorder ScopedGrantRecorder) bool {
+	if prompt == nil || recorder == nil || prompt.ScopedGrantKey == "" || prompt.ScopedGrantLabel == "" {
+		return false
+	}
+	return OffersScopedReason(prompt.ReasonCode)
+}
 
 type StandingOffer struct {
 	Grants StandingGrantRecorder

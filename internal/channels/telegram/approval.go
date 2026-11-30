@@ -45,14 +45,15 @@ type builtToolCard struct {
 }
 
 type openedCard struct {
-	tokenID    string
-	pending    *approval.Pending
-	dest       destination
-	messageID  int64
-	text       string
-	entities   []messageEntity
-	persona    auraagent.Definition
-	isDocument bool
+	tokenID          string
+	pending          *approval.Pending
+	dest             destination
+	messageID        int64
+	text             string
+	entities         []messageEntity
+	persona          auraagent.Definition
+	isDocument       bool
+	scopedGrantLabel string
 }
 
 func scopeOf(dest destination) [2]string {
@@ -155,18 +156,19 @@ func (a *Adapter) cardPersona(personaID string) auraagent.Definition {
 	return definition
 }
 
-func (a *Adapter) buildToolCard(prompt *approval.Prompt, persona *auraagent.Definition, standing bool) (builtToolCard, error) {
+func (a *Adapter) buildToolCard(prompt *approval.Prompt, persona *auraagent.Definition, standing bool, scopedLabel string) (builtToolCard, error) {
 	rendered := approval.RenderCard(prompt, approval.CardOptions{Persona: persona})
 	longest := approval.LongestOutcomeLine(&approval.OutcomeLineInput{
-		Persona:     persona,
-		StandingTTL: a.access.StandingGrantTTL,
-		Location:    a.ownerLoc,
+		Persona:          persona,
+		StandingTTL:      a.access.StandingGrantTTL,
+		ScopedGrantLabel: scopedLabel,
+		Location:         a.ownerLoc,
 	}, standing, utf16Len)
 	var standingTTL time.Duration
-	if standing {
+	if standing && scopedLabel == "" {
 		standingTTL = a.access.StandingGrantTTL
 	}
-	buttons := approval.RenderButtons(persona, standingTTL)
+	buttons := approval.RenderScopedButtons(persona, standingTTL, scopedLabel)
 	if !prompt.FullViewRequired {
 		head := rendered.Header + "\n"
 		text := head + rendered.Details
@@ -262,13 +264,22 @@ func (a *Adapter) decideInChat(ctx context.Context, prompt *approval.Prompt, tar
 		return false, ctx.Err()
 	}
 	definition := a.cardPersona(target.binding.Persona)
-	built, err := a.buildToolCard(prompt, &definition, false)
+	scoped := approval.OffersScopedGrant(prompt, a.access.ScopedGrants)
+	scopedLabel := ""
+	if scoped {
+		scopedLabel = prompt.ScopedGrantLabel
+	}
+	built, err := a.buildToolCard(prompt, &definition, scoped, scopedLabel)
 	if err != nil {
 		return false, err
 	}
 	binding := target.binding
+	binding.Standing = scoped
 	binding.ArgumentsDigest = prompt.ArgumentsDigest
 	binding.PreviewDigest = prompt.PreviewDigest
+	if scoped {
+		binding.ScopedGrantKey = prompt.ScopedGrantKey
+	}
 	card, err := a.openCard(ctx, token, &cardRequest{
 		binding:   &binding,
 		dest:      target.dest,
@@ -284,7 +295,23 @@ func (a *Adapter) decideInChat(ctx context.Context, prompt *approval.Prompt, tar
 		a.logger.WarnContext(ctx, "approval card delivery failed", "component", "telegram", "account", a.account.Name)
 		return false, ctx.Err()
 	}
-	outcome, _, err := a.awaitApproval(ctx, token, &card)
+	card.scopedGrantLabel = scopedLabel
+	outcome, timedOut, err := a.approvals.Await(ctx, card.tokenID, card.pending)
+	notify := context.WithoutCancel(ctx)
+	cardOutcome := approval.CardOutcomeOf(outcome, timedOut, err)
+	if scoped && outcome.Standing && err == nil && !timedOut {
+		if recordErr := a.access.ScopedGrants.RecordScopedGrant(notify, &approval.ScopedGrantRequest{
+			ToolName: prompt.ToolName,
+			GrantKey: prompt.ScopedGrantKey,
+			OwnerID:  principal.Namespaced(principal.ChannelTelegram, binding.Actor),
+		}); recordErr != nil {
+			a.logger.WarnContext(ctx, "scoped grant record failed", "component", "telegram", "account", a.account.Name)
+			cardOutcome = approval.CardOutcomeApproved
+		} else {
+			cardOutcome = approval.CardOutcomeAllowedScoped
+		}
+	}
+	a.finishToolCard(notify, token, &card, cardOutcome)
 	return outcome.Accepted, err
 }
 
@@ -311,7 +338,7 @@ func (a *Adapter) decideForOwner(ctx context.Context, prompt *approval.Prompt, r
 	}
 	ownerDest := destination{chatID: ownerChat}
 	standing := approval.OffersStandingGrant(prompt, requester.binding.Class, approval.StandingOffer{Grants: a.access.Grants, TTL: a.access.StandingGrantTTL})
-	built, err := a.buildToolCard(prompt, &definition, standing)
+	built, err := a.buildToolCard(prompt, &definition, standing, "")
 	if err != nil {
 		a.observeRouted(ctx, approval.RoutedUnavailable)
 		return false, err
@@ -451,11 +478,12 @@ func (a *Adapter) awaitApproval(ctx context.Context, token string, card *openedC
 
 func (a *Adapter) finishToolCard(ctx context.Context, token string, card *openedCard, outcome approval.CardOutcome) {
 	line := approval.RenderOutcomeLine(&approval.OutcomeLineInput{
-		Persona:     &card.persona,
-		Outcome:     outcome,
-		StandingTTL: a.access.StandingGrantTTL,
-		At:          time.Now(),
-		Location:    a.ownerLoc,
+		Persona:          &card.persona,
+		Outcome:          outcome,
+		StandingTTL:      a.access.StandingGrantTTL,
+		ScopedGrantLabel: card.scopedGrantLabel,
+		At:               time.Now(),
+		Location:         a.ownerLoc,
 	})
 	a.finishCard(ctx, token, card, line)
 }

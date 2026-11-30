@@ -32,6 +32,7 @@ const (
 	RequesterPlaceholder = "{requester}"
 	RunPlaceholder       = "{run}"
 	DurationPlaceholder  = "{duration}"
+	ScopePlaceholder     = "{scope}"
 	TimePlaceholder      = "{time}"
 	DateTimePlaceholder  = "{date_time}"
 	IDPlaceholder        = "{id}"
@@ -134,12 +135,14 @@ const (
 	MessageButtonApprove               = "button_approve"
 	MessageButtonReject                = "button_reject"
 	MessageButtonAllowFor              = "button_allow_for"
+	MessageButtonAlwaysAllow           = "button_always_allow"
 	MessageDurationDays                = "duration_days"
 	MessageDurationDay                 = "duration_day"
 	MessageDurationHours               = "duration_hours"
 	MessageCardApproved                = "card_approved"
 	MessageCardApprovedRun             = "card_approved_run"
 	MessageCardAllowedFor              = "card_allowed_for"
+	MessageCardAllowedScoped           = "card_allowed_scoped"
 	MessageCardRejected                = "card_rejected"
 	MessageCardExpired                 = "card_expired"
 	MessageCardCancelled               = "card_cancelled"
@@ -185,11 +188,13 @@ var messagePlaceholders = map[string][]string{
 	MessageApprovalRequestedBy:        {RequesterPlaceholder},
 	MessageApprovalWorkflowRun:        {RunPlaceholder},
 	MessageButtonAllowFor:             {DurationPlaceholder},
+	MessageButtonAlwaysAllow:          {ScopePlaceholder},
 	MessageDurationDays:               {NumberPlaceholder},
 	MessageDurationHours:              {NumberPlaceholder},
 	MessageCardApproved:               {TimePlaceholder},
 	MessageCardApprovedRun:            {RunPlaceholder, DateTimePlaceholder},
 	MessageCardAllowedFor:             {DurationPlaceholder, TimePlaceholder},
+	MessageCardAllowedScoped:          {ScopePlaceholder, TimePlaceholder},
 	MessageCardRejected:               {TimePlaceholder},
 	MessageCardExpired:                {TimePlaceholder},
 	MessageCardCancelled:              {TimePlaceholder},
@@ -295,12 +300,14 @@ var messageBundles = map[string]map[string]string{
 		MessageButtonApprove:               "Approve",
 		MessageButtonReject:                "Reject",
 		MessageButtonAllowFor:              "Allow for " + DurationPlaceholder,
+		MessageButtonAlwaysAllow:           "Always allow " + ScopePlaceholder,
 		MessageDurationDays:                NumberPlaceholder + " days",
 		MessageDurationDay:                 "1 day",
 		MessageDurationHours:               NumberPlaceholder + " hours",
 		MessageCardApproved:                "✅ Approved · " + TimePlaceholder,
 		MessageCardApprovedRun:             "✅ Approved · run " + RunPlaceholder + " · " + DateTimePlaceholder,
 		MessageCardAllowedFor:              "✅ Allowed for " + DurationPlaceholder + " · " + TimePlaceholder,
+		MessageCardAllowedScoped:           "✅ Always allowed (" + ScopePlaceholder + ") · " + TimePlaceholder,
 		MessageCardRejected:                "❌ Rejected · " + TimePlaceholder,
 		MessageCardExpired:                 "⌛ Expired · " + TimePlaceholder,
 		MessageCardCancelled:               "⏹ Cancelled · " + TimePlaceholder,
@@ -404,12 +411,14 @@ var messageBundles = map[string]map[string]string{
 		MessageButtonApprove:               "Izinkan",
 		MessageButtonReject:                "Tolak",
 		MessageButtonAllowFor:              "Izinkan " + DurationPlaceholder,
+		MessageButtonAlwaysAllow:           "Selalu izinkan " + ScopePlaceholder,
 		MessageDurationDays:                NumberPlaceholder + " hari",
 		MessageDurationDay:                 "1 hari",
 		MessageDurationHours:               NumberPlaceholder + " jam",
 		MessageCardApproved:                "✅ Diizinkan · " + TimePlaceholder,
 		MessageCardApprovedRun:             "✅ Disetujui · run " + RunPlaceholder + " · " + DateTimePlaceholder,
 		MessageCardAllowedFor:              "✅ Diizinkan " + DurationPlaceholder + " · " + TimePlaceholder,
+		MessageCardAllowedScoped:           "✅ Selalu diizinkan (" + ScopePlaceholder + ") · " + TimePlaceholder,
 		MessageCardRejected:                "❌ Ditolak · " + TimePlaceholder,
 		MessageCardExpired:                 "⌛ Kedaluwarsa · " + TimePlaceholder,
 		MessageCardCancelled:               "⏹ Dibatalkan · " + TimePlaceholder,

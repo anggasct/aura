@@ -133,13 +133,22 @@ func (a *Adapter) decideInChat(ctx context.Context, prompt *ApprovalPrompt, bind
 		return false, ctx.Err()
 	}
 	definition := a.cardPersona(binding.persona)
-	built, err := a.buildToolCard(prompt, &definition, false)
+	scoped := approval.OffersScopedGrant(prompt, a.access.ScopedGrants)
+	scopedLabel := ""
+	if scoped {
+		scopedLabel = prompt.ScopedGrantLabel
+	}
+	built, err := a.buildToolCard(prompt, &definition, scoped, scopedLabel)
 	if err != nil {
 		return false, err
 	}
 	shared := binding.shared()
+	shared.Standing = scoped
 	shared.ArgumentsDigest = prompt.ArgumentsDigest
 	shared.PreviewDigest = prompt.PreviewDigest
+	if scoped {
+		shared.ScopedGrantKey = prompt.ScopedGrantKey
+	}
 	tokenID, pending, err := a.approvals.Issue(shared, expiresAt)
 	if err != nil {
 		a.logger.WarnContext(ctx, "approval token mint failed", "component", "discord")
@@ -161,14 +170,30 @@ func (a *Adapter) decideInChat(ctx context.Context, prompt *ApprovalPrompt, bind
 		return false, ctx.Err()
 	}
 	card := openedCard{
-		token:   token,
-		tokenID: tokenID,
-		pending: pending,
-		ref:     cardRef{channel: binding.channelID, message: cardID},
-		content: built.content,
-		persona: definition,
+		token:            token,
+		tokenID:          tokenID,
+		pending:          pending,
+		ref:              cardRef{channel: binding.channelID, message: cardID},
+		content:          built.content,
+		persona:          definition,
+		scopedGrantLabel: scopedLabel,
 	}
-	outcome, _, err := a.awaitApproval(ctx, &card)
+	outcome, timedOut, err := a.approvals.Await(ctx, card.tokenID, card.pending)
+	notify := context.WithoutCancel(ctx)
+	cardOutcome := approval.CardOutcomeOf(outcome, timedOut, err)
+	if scoped && outcome.Standing && err == nil && !timedOut {
+		if recordErr := a.access.ScopedGrants.RecordScopedGrant(notify, &approval.ScopedGrantRequest{
+			ToolName: prompt.ToolName,
+			GrantKey: prompt.ScopedGrantKey,
+			OwnerID:  principal.Namespaced(principal.ChannelDiscord, binding.actor),
+		}); recordErr != nil {
+			a.logger.WarnContext(ctx, "scoped grant record failed", "component", "discord")
+			cardOutcome = approval.CardOutcomeApproved
+		} else {
+			cardOutcome = approval.CardOutcomeAllowedScoped
+		}
+	}
+	a.finishToolCard(notify, &card, cardOutcome)
 	return outcome.Accepted, err
 }
 
@@ -187,12 +212,13 @@ func (a *Adapter) ServesPersona(persona string) bool {
 }
 
 type openedCard struct {
-	token   string
-	tokenID string
-	pending *approval.Pending
-	ref     cardRef
-	content string
-	persona auraagent.Definition
+	token            string
+	tokenID          string
+	pending          *approval.Pending
+	ref              cardRef
+	content          string
+	persona          auraagent.Definition
+	scopedGrantLabel string
 }
 
 type cardPostRequest struct {
@@ -231,18 +257,19 @@ func (a *Adapter) cardPersona(personaID string) auraagent.Definition {
 	return definition
 }
 
-func (a *Adapter) buildToolCard(prompt *ApprovalPrompt, persona *auraagent.Definition, standing bool) (builtToolCard, error) {
+func (a *Adapter) buildToolCard(prompt *ApprovalPrompt, persona *auraagent.Definition, standing bool, scopedLabel string) (builtToolCard, error) {
 	longest := approval.LongestOutcomeLine(&approval.OutcomeLineInput{
-		Persona:     persona,
-		StandingTTL: a.access.StandingGrantTTL,
-		Location:    a.ownerLoc,
-		Clean:       neutralizeMentions,
+		Persona:          persona,
+		StandingTTL:      a.access.StandingGrantTTL,
+		ScopedGrantLabel: scopedLabel,
+		Location:         a.ownerLoc,
+		Clean:            neutralizeMentions,
 	}, standing, utf8.RuneCountInString)
 	var standingTTL time.Duration
-	if standing {
+	if standing && scopedLabel == "" {
 		standingTTL = a.access.StandingGrantTTL
 	}
-	buttons := approval.RenderButtons(persona, standingTTL)
+	buttons := approval.RenderScopedButtons(persona, standingTTL, scopedLabel)
 	if !prompt.FullViewRequired {
 		content := renderApprovalCard(prompt, persona)
 		if utf8.RuneCountInString(content)+1+longest > discordMessageLimit {
@@ -325,7 +352,7 @@ func (a *Adapter) decideForOwner(ctx context.Context, prompt *ApprovalPrompt, re
 		return false, approvalUnavailable("approval token is unavailable")
 	}
 	standing := a.offersStandingGrant(prompt, requester.class)
-	built, err := a.buildToolCard(prompt, &definition, standing)
+	built, err := a.buildToolCard(prompt, &definition, standing, "")
 	if err != nil {
 		a.observeRouted(ctx, approval.RoutedUnavailable)
 		return false, err
@@ -426,12 +453,13 @@ func (a *Adapter) awaitApproval(ctx context.Context, card *openedCard) (approval
 
 func (a *Adapter) finishToolCard(ctx context.Context, card *openedCard, outcome approval.CardOutcome) {
 	line := approval.RenderOutcomeLine(&approval.OutcomeLineInput{
-		Persona:     &card.persona,
-		Outcome:     outcome,
-		StandingTTL: a.access.StandingGrantTTL,
-		At:          a.clockNow(),
-		Location:    a.ownerLoc,
-		Clean:       neutralizeMentions,
+		Persona:          &card.persona,
+		Outcome:          outcome,
+		StandingTTL:      a.access.StandingGrantTTL,
+		ScopedGrantLabel: card.scopedGrantLabel,
+		At:               a.clockNow(),
+		Location:         a.ownerLoc,
+		Clean:            neutralizeMentions,
 	})
 	a.finishCard(ctx, card, line)
 }

@@ -116,6 +116,18 @@ func (s *AllowStore) HasActive(ctx context.Context, pattern string) (bool, error
 	return found, err
 }
 
+func (s *AllowStore) RecordScopedGrant(ctx context.Context, toolName, grantKey, ownerID string, now time.Time) error {
+	if toolName != ToolName {
+		return fault.New(ErrorCodeAllowInvalidPattern, "scoped grant tool is not supported")
+	}
+	canonical, ok := PatternFromScopedGrantKey(grantKey)
+	if !ok {
+		return fault.New(ErrorCodeAllowInvalidPattern, "invalid exec scoped grant key")
+	}
+	_, _, err := s.Add(ctx, canonical, ownerID, now)
+	return err
+}
+
 func (s *AllowStore) CountActive(ctx context.Context) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, fault.New(ErrorCodeAllowStorageFailed, "exec allow store is not available")

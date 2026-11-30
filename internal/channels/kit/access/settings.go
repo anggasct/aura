@@ -11,6 +11,7 @@ type Settings struct {
 	ApprovalTimeout  time.Duration
 	StandingGrantTTL time.Duration
 	Grants           approval.StandingGrantRecorder
+	ScopedGrants     approval.ScopedGrantRecorder
 	Pairing          PairingService
 	Budgets          BudgetGate
 	Erasure          PrincipalEraser

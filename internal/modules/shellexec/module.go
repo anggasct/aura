@@ -20,9 +20,11 @@ type Deps struct {
 }
 
 type Module struct {
-	adapter toolbroker.Adapter
-	store   *AllowStore
-	ops     *Operations
+	adapter   toolbroker.Adapter
+	store     *AllowStore
+	ops       *Operations
+	tracker   *workspace.Tracker
+	workspace string
 }
 
 var (
@@ -53,14 +55,22 @@ func New(deps *Deps) (*Module, error) {
 	} else {
 		ops = UnavailableOperations()
 	}
-	return &Module{adapter: adapter, store: store, ops: ops}, nil
+	return &Module{
+		adapter:   adapter,
+		store:     store,
+		ops:       ops,
+		tracker:   deps.TaintTracker,
+		workspace: deps.Workspace,
+	}, nil
 }
 
 func (m *Module) Tools() []toolbroker.ToolRegistration {
 	if m == nil || m.adapter == nil {
 		return nil
 	}
-	return []toolbroker.ToolRegistration{ToolRegistration(m.adapter)}
+	reg := ToolRegistration(m.adapter)
+	reg.ApprovalScoper = NewApprovalScoper(m.store, m.tracker, m.workspace)
+	return []toolbroker.ToolRegistration{reg}
 }
 
 func (m *Module) Bindings() []operation.Binding {

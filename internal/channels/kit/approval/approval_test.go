@@ -940,3 +940,72 @@ func TestCardNamesTheTaintSource(t *testing.T) {
 		})
 	}
 }
+
+type noopScopedGrantRecorder struct{}
+
+func (noopScopedGrantRecorder) RecordScopedGrant(context.Context, *ScopedGrantRequest) error {
+	return nil
+}
+
+func TestScopedGrantHMACBindingButtonsAndOutcomes(t *testing.T) {
+	reg := newTestRegistry(t)
+	expires := time.Now().Add(time.Minute)
+	b1 := &Binding{
+		Principal:      principal.OwnerID,
+		Class:          principal.ClassOwner,
+		Actor:          "42",
+		Scope:          [2]string{"c1", ""},
+		Standing:       true,
+		ScopedGrantKey: "exec:prefix:go test",
+	}
+	tokenID, _, err := reg.Issue(b1, expires)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	cbs1 := reg.Callbacks(tokenID, b1, expires)
+	if len(cbs1.Standing) != 40 {
+		t.Fatalf("callback len = %d, want 40 (%q)", len(cbs1.Standing), cbs1.Standing)
+	}
+	b2 := *b1
+	b2.ScopedGrantKey = "exec:prefix:go run"
+	if reg.Callback(tokenID, ActionStanding, &b2, expires) == cbs1.Standing {
+		t.Fatal("HMAC did not bind ScopedGrantKey")
+	}
+
+	if OffersScopedGrant(&Prompt{ScopedGrantKey: "exec:prefix:go test", ScopedGrantLabel: "go test *", ReasonCode: policy.ReasonUntrustedInput}, noopScopedGrantRecorder{}) {
+		t.Fatal("OffersScopedGrant must deny untrusted_input")
+	}
+	if OffersScopedGrant(&Prompt{ScopedGrantKey: "exec:prefix:go test", ScopedGrantLabel: "go test *", ReasonCode: policy.ReasonUntrustedTrustGrant}, noopScopedGrantRecorder{}) {
+		t.Fatal("OffersScopedGrant must deny untrusted_trust_grant")
+	}
+	if !OffersScopedGrant(&Prompt{ScopedGrantKey: "exec:prefix:go test", ScopedGrantLabel: "go test *"}, noopScopedGrantRecorder{}) {
+		t.Fatal("OffersScopedGrant rejected clean scoped prompt")
+	}
+
+	enBtn := RenderScopedButtons(nil, 0, "go test *")
+	if enBtn.Standing != "Always allow go test *" {
+		t.Fatalf("en standing button = %q", enBtn.Standing)
+	}
+	idDef := builtPersona(t, "id", "Aura", nil)
+	idBtn := RenderScopedButtons(&idDef, 0, "go test *")
+	if idBtn.Standing != "Selalu izinkan go test *" {
+		t.Fatalf("id standing button = %q", idBtn.Standing)
+	}
+	capped := RenderScopedButtons(nil, 0, strings.Repeat("a", 90)+" *")
+	if len([]rune(capped.Standing)) > maxButtonLabelRunes {
+		t.Fatalf("capped standing button rune len = %d > %d", len([]rune(capped.Standing)), maxButtonLabelRunes)
+	}
+
+	line := RenderOutcomeLine(&OutcomeLineInput{
+		Outcome:          CardOutcomeAllowedScoped,
+		ScopedGrantLabel: "go test *",
+		At:               time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+	})
+	if !strings.Contains(line, "Always allowed (go test *)") {
+		t.Fatalf("scoped outcome line = %q", line)
+	}
+	longest := LongestOutcomeLine(&OutcomeLineInput{ScopedGrantLabel: "go test *"}, true, func(s string) int { return len(s) })
+	if longest < len(line) {
+		t.Fatalf("LongestOutcomeLine = %d < %d", longest, len(line))
+	}
+}

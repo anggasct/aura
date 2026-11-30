@@ -6,13 +6,14 @@ import (
 )
 
 type ToolRegistration struct {
-	Definition    tools.Definition
-	Adapter       Adapter
-	Rule          approval.Rule
-	ArgumentCheck ArgumentCheck
-	ApprovalGuard ApprovalGuard
-	Preview       Previewer
-	Recovery      Recovery
+	Definition     tools.Definition
+	Adapter        Adapter
+	Rule           approval.Rule
+	ArgumentCheck  ArgumentCheck
+	ApprovalGuard  ApprovalGuard
+	ApprovalScoper ApprovalScoper
+	Preview        Previewer
+	Recovery       Recovery
 }
 
 type ToolProvider interface {
@@ -83,6 +84,11 @@ func (b *Broker) RegisterProvider(provider ToolProvider) error {
 			b.guards[defCopy.Name] = registrations[i].ApprovalGuard
 		} else {
 			delete(b.guards, defCopy.Name)
+		}
+		if registrations[i].ApprovalScoper != nil {
+			b.scopers[defCopy.Name] = registrations[i].ApprovalScoper
+		} else {
+			delete(b.scopers, defCopy.Name)
 		}
 		if registrations[i].Preview != nil {
 			b.previewers[key] = registrations[i].Preview

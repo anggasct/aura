@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"time"
 
+	kitapproval "github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -164,14 +166,21 @@ func ApprovalFullViewLimit(approvals *ApprovalBridge) func(sessionID string) int
 }
 
 func ApprovalDecider(approvals *ApprovalBridge) toolbroker.ApprovalDecider {
+	return ApprovalDeciderWithScopedGrants(approvals, nil, nil)
+}
+
+func ApprovalDeciderWithScopedGrants(approvals *ApprovalBridge, scopedGrants kitapproval.ScopedGrantRecorder, logger *slog.Logger) toolbroker.ApprovalDecider {
 	if approvals == nil {
 		return nil
+	}
+	if logger == nil {
+		logger = slog.Default()
 	}
 	return func(ctx context.Context, prompt *toolbroker.ApprovalPrompt) (bool, error) {
 		if prompt == nil {
 			return false, errNilArgument("approval prompt")
 		}
-		return approvals.Decide(ctx, &ApprovalCard{
+		card := &ApprovalCard{
 			ToolName:         prompt.ToolName,
 			ToolVersion:      prompt.ToolVersion,
 			SessionID:        prompt.SessionID,
@@ -189,7 +198,30 @@ func ApprovalDecider(approvals *ApprovalBridge) toolbroker.ApprovalDecider {
 			ReasonCode:       prompt.ReasonCode,
 			TaintSource:      prompt.TaintSource,
 			ExpiresAt:        prompt.ExpiresAt,
-		})
+		}
+		if scopedGrants != nil && prompt.ScopedGrantKey != "" && prompt.ScopedGrantLabel != "" && kitapproval.OffersScopedReason(prompt.ReasonCode) {
+			card.ScopedGrantKey = prompt.ScopedGrantKey
+			card.ScopedGrantLabel = prompt.ScopedGrantLabel
+			card.recordAlways = func(recordCtx context.Context) error {
+				err := scopedGrants.RecordScopedGrant(recordCtx, &kitapproval.ScopedGrantRequest{
+					ToolName: prompt.ToolName,
+					GrantKey: card.ScopedGrantKey,
+					OwnerID:  principal.OwnerID,
+				})
+				if err != nil {
+					logger.WarnContext(recordCtx, "scoped grant record failed", "component", "terminal", "error", err)
+				}
+				return err
+			}
+		}
+		accepted, always, recorded, err := approvals.decide(ctx, card)
+		if err != nil {
+			return false, err
+		}
+		if accepted && always && !recorded && card.recordAlways != nil {
+			_ = card.recordAlways(context.WithoutCancel(ctx))
+		}
+		return accepted, nil
 	}
 }
 

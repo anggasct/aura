@@ -47,6 +47,8 @@ func Decider(channels []Channel) toolbroker.ApprovalDecider {
 				TaintSource:          prompt.TaintSource,
 				ExpiresAt:            prompt.ExpiresAt,
 				StandingGrantAllowed: prompt.StandingGrantAllowed,
+				ScopedGrantKey:       prompt.ScopedGrantKey,
+				ScopedGrantLabel:     prompt.ScopedGrantLabel,
 			})
 		}
 		return false, nil
