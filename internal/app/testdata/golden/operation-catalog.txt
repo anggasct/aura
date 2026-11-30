@@ -3,6 +3,9 @@ agents.show exposure=agent risk=read commit=none fresh=false notice=false sink=f
 apikey.create exposure=host risk=trust_grant commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=out:key caps=- tool=-
 apikey.list exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 apikey.revoke exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+approvals.list exposure=host risk=read commit=none fresh=false notice=false sink=false untrusted=true preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
+approvals.resolve exposure=host risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
+approvals.show exposure=host risk=read commit=none fresh=false notice=false sink=false untrusted=true preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 aura.chat exposure=host risk=change commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 aura.doctor exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_aura_doctor
 aura.server exposure=host risk=change commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-

@@ -732,7 +732,11 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			return ToolResult{}, err
 		}
 	default:
-		if unattendedRequest(&canonical, definition) && decision.Outcome == approval.OutcomeRequireApproval {
+		unattended := unattendedRequest(&canonical, definition)
+		if unattended && !canonical.Unattended && canonical.Origin == turn.OriginHTTP && b.durableApprovals != nil && b.durableApprovals.Reachable(canonical.SessionID, canonical.Origin, canonical.ReplyContext) {
+			unattended = false
+		}
+		if unattended && decision.Outcome == approval.OutcomeRequireApproval {
 			approvalState = ApprovalMissing
 			err = unattendedRefusal(&canonical, definition)
 			if fault.HasCode(err, ResultUntrustedInputNoApprover) {

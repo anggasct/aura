@@ -41,6 +41,9 @@ import (
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
+	"github.com/anggasct/aura/internal/platform/durable"
+	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
+	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -170,6 +173,7 @@ func operationCatalogs() []operation.Catalog {
 	return []operation.Catalog{
 		agentops.AgentsCatalog(),
 		principalops.APIKeyCatalog(),
+		durableops.Catalog(),
 		auraCatalog(),
 		agentops.BindingsCatalog(),
 		broadcast.Catalog(),
@@ -506,6 +510,29 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	durableRT, err := durablesqlite.New(&durablesqlite.Options{
+		DB:     a.db,
+		Logger: a.logger,
+		Clock:  durable.RealClock(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	approvalStanding := &durableStandingGrantAdapter{
+		recorder: principal.NewStandingGrantRecorder(principal.NewStandingGrantStore(a.db), turnstore.NewOwnerActionRecorder(a.db)),
+	}
+	approvalScoped := &durableScopedGrantAdapter{
+		store: shellexec.NewAllowStore(a.db),
+		now:   durable.RealClock().Now,
+	}
+	approvalResolver := durablesqlite.NewApprovalResolver(a.db, durableRT, durable.RealClock(), approvalStanding, approvalScoped, nil)
+	approvalOperations, err := durableops.NewOperations(&durableops.OperationDeps{
+		Store:    durablesqlite.NewApprovalCardStore(a.db),
+		Resolver: approvalResolver,
+	})
+	if err != nil {
+		return nil, err
+	}
 	effectOperations, err := effectops.NewOperations(&effectops.OperationDeps{
 		Journal:     effects.Journal(),
 		Executor:    effects,
@@ -745,6 +772,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
+		approvalOperations.Bindings(),
 		auraBindings(cfg, a.result.CapabilityReport, nil),
 		broadcastOperations.Bindings(),
 		childOperations.Bindings(),

@@ -59,6 +59,7 @@ type Options struct {
 	Keys                KeyStore
 	Chat                ChatHandler
 	Replies             RepliesHandler
+	DurableApprovals    DurableApprovalsHandler
 	MaxBodyBytes        int64
 	RequestsPerMinute   int
 	MaxConcurrentPerKey int
@@ -66,17 +67,19 @@ type Options struct {
 }
 
 type route struct {
-	method string
-	serve  func(w http.ResponseWriter, r *http.Request, caller *Principal)
+	method    string
+	skipSlots bool
+	serve     func(w http.ResponseWriter, r *http.Request, caller *Principal)
 }
 
 type Handler struct {
-	keys         KeyStore
-	routes       map[string]route
-	maxBodyBytes int64
-	limiter      *rateLimiter
-	slots        *slotTable
-	logger       *slog.Logger
+	keys             KeyStore
+	routes           map[string]route
+	durableApprovals DurableApprovalsHandler
+	maxBodyBytes     int64
+	limiter          *rateLimiter
+	slots            *slotTable
+	logger           *slog.Logger
 }
 
 func NewHandler(opts *Options) (*Handler, error) {
@@ -112,12 +115,56 @@ func NewHandler(opts *Options) (*Handler, error) {
 	if opts.Replies != nil {
 		h.routes[routeHandoffReplies] = route{method: http.MethodGet, serve: opts.Replies.ServeReplies}
 	}
+	if opts.DurableApprovals != nil {
+		h.durableApprovals = opts.DurableApprovals
+		h.routes[routeApprovals] = route{
+			method:    http.MethodGet,
+			skipSlots: true,
+			serve:     opts.DurableApprovals.ServeList,
+		}
+	}
 	return h, nil
+}
+
+func (h *Handler) matchRoute(path string) (route, bool) {
+	if target, ok := h.routes[path]; ok {
+		return target, true
+	}
+	if h.durableApprovals == nil || !strings.HasPrefix(path, routeApprovalsPrefix) {
+		return route{}, false
+	}
+	rest := strings.TrimPrefix(path, routeApprovalsPrefix)
+	if rest == "" {
+		return route{}, false
+	}
+	tokenID, tail, hasSlash := strings.Cut(rest, "/")
+	if tokenID == "" {
+		return route{}, false
+	}
+	if !hasSlash {
+		return route{
+			method:    http.MethodGet,
+			skipSlots: true,
+			serve: func(w http.ResponseWriter, r *http.Request, caller *Principal) {
+				h.durableApprovals.ServeShow(w, r, caller, tokenID)
+			},
+		}, true
+	}
+	if tail == "resolve" {
+		return route{
+			method:    http.MethodPost,
+			skipSlots: true,
+			serve: func(w http.ResponseWriter, r *http.Request, caller *Principal) {
+				h.durableApprovals.ServeResolve(w, r, caller, tokenID)
+			},
+		}, true
+	}
+	return route{}, false
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	target, mounted := h.routes[r.URL.Path]
+	target, mounted := h.matchRoute(r.URL.Path)
 	if !mounted {
 		h.reject(ctx, w, &errNotFound, "route")
 		return
@@ -132,12 +179,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.reject(ctx, w, spec, reason)
 		return
 	}
-	if !h.slots.acquire(key.ID) {
-		w.Header().Set("Retry-After", overloadRetryAfter)
-		h.reject(ctx, w, &errRuntimeOverloaded, "concurrency")
-		return
+	if !target.skipSlots {
+		if !h.slots.acquire(key.ID) {
+			w.Header().Set("Retry-After", overloadRetryAfter)
+			h.reject(ctx, w, &errRuntimeOverloaded, "concurrency")
+			return
+		}
+		defer h.slots.release(key.ID)
 	}
-	defer h.slots.release(key.ID)
 	if allowed, wait := h.limiter.allow(key.ID, time.Now()); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)))
 		h.reject(ctx, w, &errRateLimited, "rate")

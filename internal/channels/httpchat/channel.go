@@ -6,22 +6,25 @@ import (
 
 	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/channels/kit/approval"
+	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 type Deps struct {
-	Config        *Config
-	Keys          KeyStore
-	Sessions      SessionStore
-	Replies       HandoffReplySource
-	Personas      Personas
-	Runtime       turn.AgentRuntime
-	Access        access.Settings
-	Approvals     *approval.OwnerRoute
-	AnswerTexts   func(events []turn.Event) []string
-	ShutdownGrace time.Duration
-	Logger        *slog.Logger
+	Config           *Config
+	Keys             KeyStore
+	Sessions         SessionStore
+	Replies          HandoffReplySource
+	Personas         Personas
+	Runtime          turn.AgentRuntime
+	Access           access.Settings
+	Approvals        *approval.OwnerRoute
+	ApprovalCards    durable.ApprovalCardStore
+	ApprovalResolver durable.ApprovalResolver
+	AnswerTexts      func(events []turn.Event) []string
+	ShutdownGrace    time.Duration
+	Logger           *slog.Logger
 }
 
 func New(deps *Deps) (*Server, error) {
@@ -58,10 +61,24 @@ func New(deps *Deps) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	var durableApprovals DurableApprovalsHandler
+	if deps.ApprovalCards != nil && deps.ApprovalResolver != nil {
+		da, err := NewDurableApprovals(&DurableApprovalsOptions{
+			Store:        deps.ApprovalCards,
+			Resolver:     deps.ApprovalResolver,
+			MaxBodyBytes: deps.Config.MaxBodyBytes,
+			Logger:       deps.Logger,
+		})
+		if err != nil {
+			return nil, err
+		}
+		durableApprovals = da
+	}
 	handler, err := NewHandler(&Options{
 		Keys:                deps.Keys,
 		Chat:                chat,
 		Replies:             replies,
+		DurableApprovals:    durableApprovals,
 		MaxBodyBytes:        deps.Config.MaxBodyBytes,
 		RequestsPerMinute:   deps.Config.RequestsPerMinute,
 		MaxConcurrentPerKey: deps.Config.MaxConcurrentPerKey,
