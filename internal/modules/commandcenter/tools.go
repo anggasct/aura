@@ -1,0 +1,586 @@
+package commandcenter
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/approval"
+	cc "github.com/anggasct/aura/internal/platform/commandcenter"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
+)
+
+const (
+	StartRunToolName       = "cc_start_run"
+	SpawnWorkerToolName    = "cc_spawn_worker"
+	UpdateStepsToolName    = "cc_update_steps"
+	VerifyProposalToolName = "cc_verify_proposal"
+	FinishRunToolName      = "cc_finish_run"
+	PostMessageToolName    = "cc_post_message"
+	ReadBoardToolName      = "cc_read_board"
+
+	toolRuleMaxOutputBytes = 64 * 1024
+	toolRuleTimeout        = 30 * time.Minute
+)
+
+const (
+	startRunSchema       = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_start_run/v1","type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":120},"focus":{"type":"string","maxLength":100},"steps":{"type":"array","maxItems":24,"items":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":80},"status":{"type":"string","enum":["pending","in_progress","done","skipped","failed"]},"owner_worker":{"type":"string","maxLength":32}},"required":["title","status"],"additionalProperties":false}},"max_workers":{"type":"integer","minimum":1,"maximum":12},"max_messages":{"type":"integer","minimum":8,"maximum":512},"max_tokens":{"type":"integer","minimum":1000,"maximum":10000000},"timeout_seconds":{"type":"integer","minimum":60,"maximum":14400}},"required":["title"],"additionalProperties":false}`
+	spawnWorkerSchema    = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_spawn_worker/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"worker_name":{"type":"string","minLength":1,"maxLength":24},"agent_id":{"type":"string","maxLength":64},"task":{"type":"string","minLength":1,"maxLength":4000},"capabilities":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"budget_tokens":{"type":"integer","minimum":1000},"timeout_seconds":{"type":"integer","minimum":10}},"required":["run_id","worker_name","task"],"additionalProperties":false}`
+	updateStepsSchema    = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_update_steps/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"focus":{"type":"string","maxLength":100},"steps":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":80},"status":{"type":"string","enum":["pending","in_progress","done","skipped","failed"]},"owner_worker":{"type":"string","maxLength":32}},"required":["title","status"],"additionalProperties":false}}},"required":["run_id","steps"],"additionalProperties":false}`
+	verifyProposalSchema = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_verify_proposal/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"proposal_summary":{"type":"string","minLength":1,"maxLength":4000},"artifact_refs":{"type":"array","maxItems":16,"items":{"type":"string","minLength":1,"maxLength":256}},"acceptance_criteria":{"type":"array","maxItems":16,"items":{"type":"string","minLength":1,"maxLength":400}},"timeout_seconds":{"type":"integer","minimum":10}},"required":["run_id","proposal_summary"],"additionalProperties":false}`
+	finishRunSchema      = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_finish_run/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"state":{"type":"string","enum":["succeeded","failed","cancelled"]}},"required":["run_id","state"],"additionalProperties":false}`
+	postMessageSchema    = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_post_message/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"body":{"type":"string","minLength":1,"maxLength":4096}},"required":["run_id","body"],"additionalProperties":false}`
+	readBoardSchema      = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_read_board/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"since":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["run_id"],"additionalProperties":false}`
+)
+
+type AgentToolResolver interface {
+	EffectiveOwnerTools(agentID string) (toolNames []string, ok bool)
+}
+
+func ToolDefinitions() []tools.Definition {
+	return []tools.Definition{
+		{
+			Name:          StartRunToolName,
+			Version:       tools.Version,
+			Schema:        json.RawMessage(startRunSchema),
+			Description:   "Start a durable Command Center orchestration run with a title, initial checklist steps, and bounded budget.",
+			OptIn:         true,
+			OwnerOptIn:    true,
+			Orchestration: true,
+			Validator:     validateStartRunArgs,
+		},
+		{
+			Name:          SpawnWorkerToolName,
+			Version:       tools.Version,
+			Schema:        json.RawMessage(spawnWorkerSchema),
+			Description:   "Spawn a named specialist worker bound to a Command Center run with strictly attenuated capabilities.",
+			OptIn:         true,
+			OwnerOptIn:    true,
+			Orchestration: true,
+			ExternalSink:  true,
+			ExactDisplay:  true,
+			Display:       []string{"run_id", "worker_name", "agent_id", "capabilities", "budget_tokens", "timeout_seconds", "task"},
+			OutputTaint:   outputTaints,
+			Validator:     validateSpawnWorkerArgs,
+		},
+		{
+			Name:          UpdateStepsToolName,
+			Version:       tools.Version,
+			Schema:        json.RawMessage(updateStepsSchema),
+			Description:   "Atomically replace a Command Center run's parallel progress checklist steps and live focus summary.",
+			OptIn:         true,
+			OwnerOptIn:    true,
+			Orchestration: true,
+			Validator:     validateUpdateStepsArgs,
+		},
+		{
+			Name:          VerifyProposalToolName,
+			Version:       tools.Version,
+			Schema:        json.RawMessage(verifyProposalSchema),
+			Description:   "Dispatch an independent read-only adversarial verifier to audit a proposal and return a structured APPROVED or CHANGES_REQUESTED verdict.",
+			OptIn:         true,
+			OwnerOptIn:    true,
+			Orchestration: true,
+			OutputTaint:   outputTaints,
+			Validator:     validateVerifyProposalArgs,
+		},
+		{
+			Name:          FinishRunToolName,
+			Version:       tools.Version,
+			Schema:        json.RawMessage(finishRunSchema),
+			Description:   "Close a Command Center run with a terminal state (succeeded, failed, or cancelled) and cascade-cancel any active workers.",
+			OptIn:         true,
+			OwnerOptIn:    true,
+			Orchestration: true,
+			Validator:     validateFinishRunArgs,
+		},
+		{
+			Name:          PostMessageToolName,
+			Version:       tools.Version,
+			Schema:        json.RawMessage(postMessageSchema),
+			Description:   "Append a message to a Command Center run's shared coordination board and wake @mentioned targets.",
+			OptIn:         true,
+			OwnerOptIn:    true,
+			Orchestration: false,
+			OutputTaint:   outputTaints,
+			Validator:     validatePostMessageArgs,
+		},
+		{
+			Name:          ReadBoardToolName,
+			Version:       tools.Version,
+			Schema:        json.RawMessage(readBoardSchema),
+			Description:   "Read bounded coordination board messages since a sequence cursor along with current roster and step summary.",
+			OptIn:         true,
+			OwnerOptIn:    true,
+			Orchestration: false,
+			OutputTaint:   outputTaints,
+			Validator:     validateReadBoardArgs,
+		},
+	}
+}
+
+func ToolRule(def *tools.Definition) approval.Rule {
+	rule := toolbroker.DefaultRule(def)
+	rule.AllowedTrust = []approval.TrustLabel{
+		approval.TrustOwnerInput,
+		approval.TrustTrustedConfiguration,
+		approval.TrustDerivedUntrusted,
+	}
+	rule.Constraints.Timeout = toolRuleTimeout
+	rule.Constraints.MaxOutputBytes = toolRuleMaxOutputBytes
+	return rule
+}
+
+func outputTaints(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return true
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return true
+	}
+	taintedRaw, ok := payload["tainted"]
+	if !ok {
+		return true
+	}
+	var tainted bool
+	if err := json.Unmarshal(taintedRaw, &tainted); err != nil {
+		return true
+	}
+	return tainted
+}
+
+type toolProvider struct {
+	mgr        *Manager
+	verifier   *VerifierService
+	agentTools AgentToolResolver
+}
+
+func NewToolProvider(mgr *Manager, verifier *VerifierService, agentTools AgentToolResolver) toolbroker.ToolProvider {
+	return &toolProvider{
+		mgr:        mgr,
+		verifier:   verifier,
+		agentTools: agentTools,
+	}
+}
+
+func (p *toolProvider) Tools() []toolbroker.ToolRegistration {
+	defs := ToolDefinitions()
+	regs := make([]toolbroker.ToolRegistration, 0, len(defs))
+	for i := range defs {
+		def := defs[i]
+		var adapter toolbroker.Adapter
+		switch def.Name {
+		case StartRunToolName:
+			adapter = p.execStartRun
+		case SpawnWorkerToolName:
+			adapter = p.execSpawnWorker
+		case UpdateStepsToolName:
+			adapter = p.execUpdateSteps
+		case VerifyProposalToolName:
+			adapter = p.execVerifyProposal
+		case FinishRunToolName:
+			adapter = p.execFinishRun
+		case PostMessageToolName:
+			adapter = p.execPostMessage
+		case ReadBoardToolName:
+			adapter = p.execReadBoard
+		}
+		regs = append(regs, toolbroker.ToolRegistration{
+			Definition: def,
+			Rule:       ToolRule(&def),
+			Adapter:    adapter,
+		})
+	}
+	return regs
+}
+
+func requireCoordinatorRequest(req *toolbroker.ToolRequest) error {
+	if req == nil || req.PrincipalClass != principal.ClassOwner {
+		return toolbroker.Errorf(toolbroker.ResultToolTierDenied, "command center coordinator tools require owner principal")
+	}
+	if req.Origin == turn.OriginChild || req.Origin == turn.OriginWorkflow {
+		return toolbroker.Errorf(toolbroker.ResultToolTierDenied, "command center coordinator tools are forbidden on child or workflow turns")
+	}
+	return nil
+}
+
+func (p *toolProvider) execStartRun(ctx context.Context, req *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+	if err := requireCoordinatorRequest(req); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	if p.mgr == nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "command center is unavailable")
+	}
+	var args struct {
+		Title          string       `json:"title"`
+		Focus          string       `json:"focus"`
+		Steps          []cc.RunStep `json:"steps"`
+		MaxWorkers     int          `json:"max_workers"`
+		MaxMessages    int          `json:"max_messages"`
+		MaxTokens      int64        `json:"max_tokens"`
+		TimeoutSeconds int          `json:"timeout_seconds"`
+	}
+	if err := json.Unmarshal(req.Arguments, &args); err != nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "decode arguments: %v", err)
+	}
+	snap, err := p.mgr.StartRun(ctx, &StartRunInput{
+		SessionID:              req.SessionID,
+		ParentTurnID:           req.TurnID,
+		ParentAgentID:          req.AgentID,
+		ParentOrigin:           req.Origin,
+		ParentReplyContextJSON: string(req.ReplyContext),
+		ParentWakeupDepth:      req.WakeupDepth,
+		Title:                  args.Title,
+		Focus:                  args.Focus,
+		Steps:                  args.Steps,
+		MaxWorkers:             args.MaxWorkers,
+		MaxMessages:            args.MaxMessages,
+		MaxTokens:              args.MaxTokens,
+		Duration:               time.Duration(args.TimeoutSeconds) * time.Second,
+		Tainted:                req.Tainted,
+		TaintSource:            req.TaintSource,
+	})
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	return marshalToolResult(snap, snap.Tainted)
+}
+
+func (p *toolProvider) execSpawnWorker(ctx context.Context, req *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+	if err := requireCoordinatorRequest(req); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	if p.mgr == nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "command center is unavailable")
+	}
+	var args struct {
+		RunID          string   `json:"run_id"`
+		WorkerName     string   `json:"worker_name"`
+		AgentID        string   `json:"agent_id"`
+		Task           string   `json:"task"`
+		Capabilities   []string `json:"capabilities"`
+		BudgetTokens   int64    `json:"budget_tokens"`
+		TimeoutSeconds int      `json:"timeout_seconds"`
+	}
+	if err := json.Unmarshal(req.Arguments, &args); err != nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "decode arguments: %v", err)
+	}
+	var parentCaps []string
+	if p.agentTools != nil {
+		parentCaps, _ = p.agentTools.EffectiveOwnerTools(req.AgentID)
+	}
+	rec, err := p.mgr.SpawnWorker(ctx, &SpawnWorkerInput{
+		RunID:                 args.RunID,
+		WorkerName:            args.WorkerName,
+		Role:                  cc.WorkerRoleSpecialist,
+		IdempotencyKey:        req.IdempotencyKey,
+		OwnerID:               req.PrincipalID,
+		TargetAgentID:         args.AgentID,
+		Task:                  args.Task,
+		RequestedCapabilities: args.Capabilities,
+		ParentCapabilities:    parentCaps,
+		BudgetTokens:          args.BudgetTokens,
+		Timeout:               time.Duration(args.TimeoutSeconds) * time.Second,
+		WakeupDepth:           req.WakeupDepth,
+		ParentTainted:         req.Tainted,
+		ParentTaintSource:     req.TaintSource,
+	})
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	payload := map[string]any{
+		"run_id":           rec.RunID,
+		"worker_name":      rec.WorkerName,
+		"child_id":         rec.ChildID,
+		"child_session_id": rec.ChildSessionID,
+		"state":            rec.State,
+		"tainted":          rec.Tainted,
+	}
+	return marshalToolResult(payload, rec.Tainted)
+}
+
+func (p *toolProvider) execUpdateSteps(ctx context.Context, req *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+	if err := requireCoordinatorRequest(req); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	if p.mgr == nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "command center is unavailable")
+	}
+	var args struct {
+		RunID string       `json:"run_id"`
+		Focus string       `json:"focus"`
+		Steps []cc.RunStep `json:"steps"`
+	}
+	if err := json.Unmarshal(req.Arguments, &args); err != nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "decode arguments: %v", err)
+	}
+	snap, err := p.mgr.UpdateSteps(ctx, args.RunID, args.Focus, args.Steps)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	return marshalToolResult(snap, snap.Tainted)
+}
+
+func (p *toolProvider) execVerifyProposal(ctx context.Context, req *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+	if err := requireCoordinatorRequest(req); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	if p.verifier == nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "command center verifier is unavailable")
+	}
+	var args struct {
+		RunID              string   `json:"run_id"`
+		ProposalSummary    string   `json:"proposal_summary"`
+		ArtifactRefs       []string `json:"artifact_refs"`
+		AcceptanceCriteria []string `json:"acceptance_criteria"`
+		TimeoutSeconds     int      `json:"timeout_seconds"`
+	}
+	if err := json.Unmarshal(req.Arguments, &args); err != nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "decode arguments: %v", err)
+	}
+	var parentCaps []string
+	if p.agentTools != nil {
+		parentCaps, _ = p.agentTools.EffectiveOwnerTools(req.AgentID)
+	}
+	res, err := p.verifier.VerifyProposal(ctx, &VerifyProposalInput{
+		RunID:              args.RunID,
+		SessionID:          req.SessionID,
+		OwnerID:            req.PrincipalID,
+		IdempotencyKey:     req.IdempotencyKey,
+		ProposalSummary:    args.ProposalSummary,
+		ArtifactRefs:       args.ArtifactRefs,
+		AcceptanceCriteria: args.AcceptanceCriteria,
+		ParentCapabilities: parentCaps,
+		ParentTainted:      req.Tainted,
+		ParentTaintSource:  req.TaintSource,
+		Timeout:            time.Duration(args.TimeoutSeconds) * time.Second,
+	})
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	return marshalToolResult(res, res.RunTainted)
+}
+
+func (p *toolProvider) execFinishRun(ctx context.Context, req *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+	if err := requireCoordinatorRequest(req); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	if p.mgr == nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "command center is unavailable")
+	}
+	var args struct {
+		RunID string      `json:"run_id"`
+		State cc.RunState `json:"state"`
+	}
+	if err := json.Unmarshal(req.Arguments, &args); err != nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "decode arguments: %v", err)
+	}
+	snap, err := p.mgr.FinishRun(ctx, args.RunID, args.State)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	return marshalToolResult(snap, snap.Tainted)
+}
+
+func (p *toolProvider) execPostMessage(ctx context.Context, req *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+	if req == nil || req.PrincipalClass != principal.ClassOwner {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "cc_post_message requires owner principal")
+	}
+	if req.Origin == turn.OriginWorkflow {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "cc_post_message is forbidden on workflow turns")
+	}
+	if p.mgr == nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "command center is unavailable")
+	}
+	var args struct {
+		RunID string `json:"run_id"`
+		Body  string `json:"body"`
+	}
+	if err := json.Unmarshal(req.Arguments, &args); err != nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "decode arguments: %v", err)
+	}
+	msg, err := p.mgr.Board().PostMessage(ctx, &PostMessageInput{
+		RunID:         args.RunID,
+		SessionID:     req.SessionID,
+		IsChildOrigin: req.Origin == turn.OriginChild,
+		WakeupDepth:   req.WakeupDepth,
+		Body:          args.Body,
+		Tainted:       req.Tainted,
+		TaintSource:   req.TaintSource,
+	})
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	return marshalToolResult(msg, msg.Tainted)
+}
+
+func (p *toolProvider) execReadBoard(ctx context.Context, req *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+	if req == nil || req.PrincipalClass != principal.ClassOwner {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "cc_read_board requires owner principal")
+	}
+	if req.Origin == turn.OriginWorkflow {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "cc_read_board is forbidden on workflow turns")
+	}
+	if p.mgr == nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "command center is unavailable")
+	}
+	var args struct {
+		RunID string `json:"run_id"`
+		Since int64  `json:"since"`
+		Limit int    `json:"limit"`
+	}
+	if err := json.Unmarshal(req.Arguments, &args); err != nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "decode arguments: %v", err)
+	}
+	msgs, err := p.mgr.Board().ReadBoard(ctx, args.RunID, req.SessionID, req.Origin == turn.OriginChild, false, args.Since, args.Limit)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	snap, err := p.mgr.GetSnapshot(ctx, args.RunID, false)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	tainted := snap.Tainted
+	for i := range msgs {
+		if msgs[i].Tainted {
+			tainted = true
+			break
+		}
+	}
+	payload := map[string]any{
+		"run_id":   snap.RunID,
+		"state":    snap.State,
+		"focus":    snap.Focus,
+		"tainted":  tainted,
+		"steps":    snap.Steps,
+		"workers":  snap.Workers,
+		"messages": msgs,
+	}
+	return marshalToolResult(payload, tainted)
+}
+
+func marshalToolResult(v any, untrusted bool) (toolbroker.ToolResult, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "encode command center result: %v", err)
+	}
+	return toolbroker.ToolResult{
+		Class:     toolbroker.ResultOK,
+		Untrusted: untrusted,
+		Output:    raw,
+	}, nil
+}
+
+func validateStrictArgs(raw json.RawMessage, allowed ...string) (map[string]any, error) {
+	fields, err := tools.DecodeObject(raw)
+	if err != nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
+	}
+	if err := tools.RejectUnknown(fields, allowed...); err != nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
+	}
+	return fields, nil
+}
+
+func validateStartRunArgs(raw json.RawMessage) (json.RawMessage, error) {
+	fields, err := validateStrictArgs(raw, "title", "focus", "steps", "max_workers", "max_messages", "max_tokens", "timeout_seconds")
+	if err != nil {
+		return nil, err
+	}
+	if err := tools.ValidateString(fields, "title"); err != nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
+	}
+	return raw, nil
+}
+
+func validateSpawnWorkerArgs(raw json.RawMessage) (json.RawMessage, error) {
+	fields, err := validateStrictArgs(raw, "run_id", "worker_name", "agent_id", "task", "capabilities", "budget_tokens", "timeout_seconds")
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range []string{"run_id", "worker_name", "task"} {
+		if err := tools.ValidateString(fields, k); err != nil {
+			return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
+		}
+	}
+	if name, ok := fields["worker_name"].(string); !ok || !ValidWorkerName(name) {
+		return nil, Errorf(ErrorCodeInvalidArgument, "invalid worker_name")
+	}
+	return raw, nil
+}
+
+func validateUpdateStepsArgs(raw json.RawMessage) (json.RawMessage, error) {
+	fields, err := validateStrictArgs(raw, "run_id", "focus", "steps")
+	if err != nil {
+		return nil, err
+	}
+	if err := tools.ValidateString(fields, "run_id"); err != nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
+	}
+	steps, ok := fields["steps"].([]any)
+	if !ok || len(steps) == 0 {
+		return nil, Errorf(ErrorCodeInvalidArgument, "steps must be a non-empty array")
+	}
+	return raw, nil
+}
+
+func validateVerifyProposalArgs(raw json.RawMessage) (json.RawMessage, error) {
+	fields, err := validateStrictArgs(raw, "run_id", "proposal_summary", "artifact_refs", "acceptance_criteria", "timeout_seconds")
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range []string{"run_id", "proposal_summary"} {
+		if err := tools.ValidateString(fields, k); err != nil {
+			return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
+		}
+	}
+	return raw, nil
+}
+
+func validateFinishRunArgs(raw json.RawMessage) (json.RawMessage, error) {
+	fields, err := validateStrictArgs(raw, "run_id", "state")
+	if err != nil {
+		return nil, err
+	}
+	if err := tools.ValidateString(fields, "run_id"); err != nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
+	}
+	state, _ := fields["state"].(string)
+	switch strings.TrimSpace(state) {
+	case string(cc.RunStateSucceeded), string(cc.RunStateFailed), string(cc.RunStateCancelled):
+		return raw, nil
+	default:
+		return nil, Errorf(ErrorCodeInvalidArgument, "state must be succeeded, failed, or cancelled")
+	}
+}
+
+func validatePostMessageArgs(raw json.RawMessage) (json.RawMessage, error) {
+	fields, err := validateStrictArgs(raw, "run_id", "body")
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range []string{"run_id", "body"} {
+		if err := tools.ValidateString(fields, k); err != nil {
+			return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
+		}
+	}
+	return raw, nil
+}
+
+func validateReadBoardArgs(raw json.RawMessage) (json.RawMessage, error) {
+	fields, err := validateStrictArgs(raw, "run_id", "since", "limit")
+	if err != nil {
+		return nil, err
+	}
+	if err := tools.ValidateString(fields, "run_id"); err != nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
+	}
+	return raw, nil
+}

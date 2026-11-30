@@ -275,6 +275,36 @@ func (s *SQLiteStore) UpdateWakeupDepthTx(ctx context.Context, runID string, dep
 	return nil
 }
 
+func (s *SQLiteStore) UpdateVerificationTx(ctx context.Context, runID string, state cc.VerdictStatus, round int, verdictJSON string, runState cc.RunState, tainted bool, now time.Time) error {
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE command_run
+		 SET verification_state = ?, verification_round = ?, verification_json = ?, state = ?,
+		     tainted = CASE WHEN ? = 1 THEN 1 ELSE tainted END,
+		     taint_source = CASE WHEN ? = 1 AND taint_source = '' THEN 'command_center' ELSE taint_source END,
+		     updated_at = ?
+		 WHERE id = ?`,
+		string(state), round, verdictJSON, string(runState), boolToInt(tainted), boolToInt(tainted), sqlite.FormatTime(now.UTC()), runID,
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("update command run verification: %w", err))
+	}
+	return nil
+}
+
+func (s *SQLiteStore) UpdateWorkerVerdictTx(ctx context.Context, childID, verdictJSON, state string, tainted bool, tokens, cost int64, now time.Time) error {
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE command_run_worker
+		 SET verdict_json = ?, state = ?, tainted = CASE WHEN ? = 1 THEN 1 ELSE tainted END,
+		     tokens_used = ?, cost_micros = ?, updated_at = ?, completed_at = COALESCE(completed_at, ?)
+		 WHERE child_id = ?`,
+		verdictJSON, state, boolToInt(tainted), tokens, cost, sqlite.FormatTime(now.UTC()), sqlite.FormatTime(now.UTC()), childID,
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("update worker verdict: %w", err))
+	}
+	return nil
+}
+
 func (s *SQLiteStore) UpdateStepsTx(ctx context.Context, runID, focus string, steps []cc.RunStep, now time.Time) error {
 	conn := sqlite.Conn(ctx, s.db)
 	if focus != "" {

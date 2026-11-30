@@ -6,6 +6,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
+	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
 	"github.com/anggasct/aura/internal/modules/handoff"
@@ -37,5 +38,6 @@ func BuiltinToolDefinitions() []tools.Definition {
 	)
 	definitions = append(definitions, workflow.ToolDefinitions()...)
 	definitions = append(definitions, child.ToolDefinitions()...)
+	definitions = append(definitions, commandcenter.ToolDefinitions()...)
 	return definitions
 }

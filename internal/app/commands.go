@@ -21,6 +21,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
+	"github.com/anggasct/aura/internal/modules/commandcenter"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/gitsync"
@@ -177,6 +178,7 @@ func operationCatalogs() []operation.Catalog {
 		auraCatalog(),
 		agentops.BindingsCatalog(),
 		broadcast.Catalog(),
+		commandcenter.Catalog(),
 		child.Catalog(),
 		configCatalog(),
 		effectops.Catalog(),
@@ -211,6 +213,8 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 	switch group {
 	case child.GroupName:
 		return cfg.Children != nil && cfg.Children.Enabled
+	case commandcenter.GroupName:
+		return cfg.CommandCenter != nil && cfg.CommandCenter.Enabled
 	case limitation.GroupName, capabilityeval.GroupName:
 		return cfg.Limitations == nil || cfg.Limitations.Enabled
 	case memory.GroupName:
@@ -606,6 +610,22 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		return nil, err
 	}
 	childOperations := child.UnavailableOperations()
+	commandCenterOperations := commandcenter.UnavailableOperations()
+	if operationGroupEnabled(cfg, commandcenter.GroupName) {
+		ccStore, err := commandcenter.NewSQLiteStore(a.db)
+		if err != nil {
+			return nil, err
+		}
+		ccMgr, err := commandcenter.NewManager(&commandcenter.ManagerDeps{
+			Config: cfg.CommandCenter,
+			Store:  ccStore,
+			Logger: a.logger,
+		})
+		if err != nil {
+			return nil, err
+		}
+		commandCenterOperations = commandcenter.NewOperations(ccMgr)
+	}
 	if operationGroupEnabled(cfg, child.GroupName) {
 		childStore, err := child.NewSQLiteStore(a.db)
 		if err != nil {
@@ -782,6 +802,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		approvalOperations.Bindings(),
 		auraBindings(cfg, a.result.CapabilityReport, nil),
 		broadcastOperations.Bindings(),
+		commandCenterOperations.Bindings(),
 		childOperations.Bindings(),
 		configBindings(cfg, a.result.Path),
 		effectOperations.Bindings(),
