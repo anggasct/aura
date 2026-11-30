@@ -132,3 +132,124 @@ func TestEngineParkTurnAndShutdownPreservesApprovalParkedSession(t *testing.T) {
 
 	close(releaseA)
 }
+
+func TestPollDurableTurnDetachWinsOverCancelledContext(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	exec := parkTestExecutor{
+		onExecute: func(ctx context.Context, _ *turn.TurnRequest) iter.Seq2[turn.Event, error] {
+			return func(yield func(turn.Event, error) bool) {
+				close(started)
+				select {
+				case <-release:
+					yield(turn.Event{Kind: turn.EventKindMessageCompleted, Payload: textStep("done").Payload}, nil)
+				case <-ctx.Done():
+					yield(turn.Event{}, ctx.Err())
+				}
+			}
+		},
+	}
+
+	rig := newDurableHostRig(t, Deps{Config: testLimits(2, 8).withShutdownTimeout(5 * time.Second)}, exec)
+	store := durablesqlite.NewApprovalCardStore(rig.db)
+	rig.engine.approvalCards = store
+	mustCreateSession(t, rig.db, "session-detach")
+	rig.startHost()
+
+	req := sampleRequest("session-detach", "turn-detach-race")
+	turnDone := make(chan struct{})
+	go func() {
+		defer close(turnDone)
+		for range rig.engine.Run(context.Background(), req) {
+		}
+	}()
+	<-started
+
+	if err := store.CreateCard(t.Context(), &durable.ApprovalCard{
+		TokenID:         "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+		ApprovalID:      durable.FormatApprovalAddr(req.TurnID, "appr-call-1-0"),
+		RunKey:          req.TurnID,
+		SignalName:      "appr-call-1-0",
+		SessionID:       req.SessionID,
+		TurnID:          req.TurnID,
+		ToolName:        "exec",
+		ToolVersion:     "1",
+		ArgumentsDigest: strings.Repeat("b", 64),
+		Requester:       "user-1",
+		RequesterClass:  "owner",
+		PersonaID:       "main",
+		Channel:         durable.ApprovalChannelHTTP,
+		DeliveryClosed:  true,
+		CardText:        "Run exec?",
+		State:           durable.ApprovalCardStatePending,
+		CreatedAt:       time.Now().UTC(),
+		ExpiresAt:       time.Now().UTC().Add(30 * time.Minute),
+	}); err != nil {
+		t.Fatalf("CreateCard: %v", err)
+	}
+
+	if err := rig.engine.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	<-turnDone
+
+	for range 20 {
+		pollCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+		sub := &subscriber{events: make(chan turn.Event, 4), done: make(chan struct{})}
+		ts := &turnState{
+			turnID:   req.TurnID,
+			req:      *req,
+			subs:     map[*subscriber]struct{}{sub: {}},
+			done:     make(chan struct{}),
+			detach:   make(chan struct{}),
+			attached: true,
+		}
+		ts.requestDetach()
+		rig.engine.wg.Add(1)
+		rig.engine.pollDurableTurn(pollCtx, ts)
+
+		st, err := rig.runtime.Status(t.Context(), durable.RunRef{Key: req.TurnID})
+		if err != nil || st.State != durable.RunRunning {
+			t.Fatalf("durable_run status = (%+v, %v), want running when detached+cancelled", st, err)
+		}
+		if terms := terminalsOf(t, rig.db, req.TurnID); len(terms) != 0 {
+			t.Fatalf("terminal events = %v, want none when detached+cancelled", terms)
+		}
+		for range sub.events {
+		}
+	}
+
+	st, err := rig.runtime.Status(t.Context(), durable.RunRef{Key: req.TurnID})
+	if err != nil || st.State != durable.RunRunning {
+		t.Fatalf("durable_run status after shutdown = (%+v, %v), want running", st, err)
+	}
+
+	recovered, err := New(&Deps{
+		Events:   rig.engine.events,
+		Dedupe:   rig.engine.dedupe,
+		Executor: exec,
+		Config:   testLimits(2, 8).withShutdownTimeout(5 * time.Second),
+		Durable: &DurableConfig{
+			Sessions: rig.sessions,
+			Runtime:  rig.runtime,
+		},
+	})
+	if err != nil {
+		t.Fatalf("New recovery engine: %v", err)
+	}
+	if activeTurn, _ := storeActiveTurn(t, rig.sessions, "session-detach"); activeTurn != req.TurnID {
+		t.Fatalf("activeTurn before RecoverTurns = %q, want %q", activeTurn, req.TurnID)
+	}
+	if err := recovered.RecoverTurns(t.Context()); err != nil {
+		t.Fatalf("RecoverTurns: %v", err)
+	}
+	if !engineKnows(recovered, req.TurnID) {
+		t.Fatalf("recovery engine did not re-attach %s", req.TurnID)
+	}
+	close(release)
+	requireTerminals(t, rig.db, eventFilter{turnID: req.TurnID, kinds: []string{turn.EventKindTurnCompleted}})
+	if err := recovered.Shutdown(t.Context()); err != nil {
+		t.Fatalf("recovered Shutdown: %v", err)
+	}
+}

@@ -206,6 +206,18 @@ func (t *turnState) requestDetach() {
 	}
 }
 
+func (t *turnState) isDetached() bool {
+	if t.detach == nil {
+		return false
+	}
+	select {
+	case <-t.detach:
+		return true
+	default:
+		return false
+	}
+}
+
 type subscriber struct {
 	events  chan turn.Event
 	done    chan struct{}

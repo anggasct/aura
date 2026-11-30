@@ -1012,6 +1012,10 @@ func (e *Engine) pollDurableTurn(ctx context.Context, t *turnState) {
 	e.broadcast(t, &t.accepted)
 	ref := durable.RunRef{Key: t.turnID}
 	if !t.attached {
+		if t.isDetached() {
+			e.closeSubscribers(t)
+			return
+		}
 		if ctx.Err() != nil {
 			e.endCancelledTurn(ctx, t)
 			return
@@ -1031,11 +1035,19 @@ func (e *Engine) pollDurableTurn(ctx context.Context, t *turnState) {
 	ticker := time.NewTicker(e.statusPoll)
 	defer ticker.Stop()
 	for {
+		if t.isDetached() {
+			e.closeSubscribers(t)
+			return
+		}
 		select {
 		case <-t.detach:
 			e.closeSubscribers(t)
 			return
 		case <-ctx.Done():
+			if t.isDetached() {
+				e.closeSubscribers(t)
+				return
+			}
 			e.cancelDurableTurn(ctx, t, ref)
 			return
 		case <-ticker.C:
@@ -1106,6 +1118,10 @@ func (e *Engine) recordRunEnd(ctx context.Context, t *turnState, status *durable
 }
 
 func (e *Engine) cancelDurableTurn(ctx context.Context, t *turnState, ref durable.RunRef) {
+	if t.isDetached() {
+		e.closeSubscribers(t)
+		return
+	}
 	if e.letGoOfEndedTurn(ctx, t) {
 		return
 	}
