@@ -27,6 +27,7 @@ const (
 	TaintSourceClientHistory  TaintSource = "client_history"
 	TaintSourceWorkflowInput  TaintSource = "workflow_input"
 	TaintSourceParentChild    TaintSource = "parent_child"
+	TaintSourceExecBackground TaintSource = "exec_background"
 	TaintSourceScheduleOrigin TaintSource = "schedule_origin"
 	TaintSourceWebOnly        TaintSource = "web_only"
 	TaintSourceKnowledgeScope TaintSource = "knowledge_scope"
@@ -71,6 +72,8 @@ func (m TaintMark) label() string {
 		return "a workflow step"
 	case TaintSourceParentChild:
 		return "parent conversation"
+	case TaintSourceExecBackground:
+		return "a background exec job"
 	case TaintSourceScheduleOrigin:
 		return "a schedule created in a conversation with untrusted content"
 	case TaintSourceWebOnly:
@@ -142,6 +145,7 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceClientHistory,
 		TaintSourceWorkflowInput,
 		TaintSourceParentChild,
+		TaintSourceExecBackground,
 		TaintSourceScheduleOrigin,
 		TaintSourceWebOnly,
 		TaintSourceKnowledgeScope,
@@ -167,6 +171,7 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceClientHistory,
 		TaintSourceWorkflowInput,
 		TaintSourceParentChild,
+		TaintSourceExecBackground,
 		TaintSourceScheduleOrigin,
 		TaintSourceWebOnly,
 		TaintSourceKnowledgeScope,

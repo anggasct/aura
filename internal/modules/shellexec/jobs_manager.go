@@ -28,15 +28,16 @@ type JobProcess interface {
 type ProcessStarter func(ctx context.Context, spec *sandbox.Spec, opts sandbox.ProcessOptions, command string, args ...string) (JobProcess, error)
 
 type JobManagerDeps struct {
-	Store        *JobStore
-	Config       BackgroundConfig
-	Workspace    string
-	Environment  []string
-	Vault        *secret.Vault
-	TaintTracker *workspace.Tracker
-	Logger       *slog.Logger
-	Now          func() time.Time
-	StartProcess ProcessStarter
+	Store            *JobStore
+	Config           BackgroundConfig
+	Workspace        string
+	Environment      []string
+	Vault            *secret.Vault
+	TaintTracker     *workspace.Tracker
+	Logger           *slog.Logger
+	Now              func() time.Time
+	StartProcess     ProcessStarter
+	OnOutboxEnqueued func()
 }
 
 type activeJob struct {
@@ -61,15 +62,16 @@ type activeJob struct {
 }
 
 type JobManager struct {
-	store       *JobStore
-	cfg         BackgroundConfig
-	workspace   string
-	environment []string
-	vault       *secret.Vault
-	tracker     *workspace.Tracker
-	logger      *slog.Logger
-	now         func() time.Time
-	startProc   ProcessStarter
+	store            *JobStore
+	cfg              BackgroundConfig
+	workspace        string
+	environment      []string
+	vault            *secret.Vault
+	tracker          *workspace.Tracker
+	logger           *slog.Logger
+	now              func() time.Time
+	startProc        ProcessStarter
+	onOutboxEnqueued func()
 
 	mu           sync.Mutex
 	shuttingDown bool
@@ -99,17 +101,24 @@ func NewJobManager(deps *JobManagerDeps) *JobManager {
 		}
 	}
 	return &JobManager{
-		store:        deps.Store,
-		cfg:          cfg,
-		workspace:    deps.Workspace,
-		environment:  normalizeEnvironment(deps.Environment),
-		vault:        deps.Vault,
-		tracker:      deps.TaintTracker,
-		logger:       logger,
-		now:          now,
-		startProc:    starter,
-		active:       make(map[string]*activeJob),
-		sessionCount: make(map[string]int),
+		store:            deps.Store,
+		cfg:              cfg,
+		workspace:        deps.Workspace,
+		environment:      normalizeEnvironment(deps.Environment),
+		vault:            deps.Vault,
+		tracker:          deps.TaintTracker,
+		logger:           logger,
+		now:              now,
+		startProc:        starter,
+		onOutboxEnqueued: deps.OnOutboxEnqueued,
+		active:           make(map[string]*activeJob),
+		sessionCount:     make(map[string]int),
+	}
+}
+
+func (m *JobManager) nudgeOutbox() {
+	if m != nil && m.onOutboxEnqueued != nil {
+		m.onOutboxEnqueued()
 	}
 }
 
@@ -473,7 +482,7 @@ func (m *JobManager) supervise(procCtx context.Context, aj *activeJob) {
 		StderrTruncated: errTrunc,
 		DurationMS:      durationMS,
 		EnqueueOutbox:   !suppressWakeup,
-		OutboxSummary:   reason,
+		OutboxSummary:   BuildOutboxSummary(redOut, redErr, reason, m.vault),
 	}
 
 	if err := m.store.Settle(bgCtx, settle); err != nil {
@@ -482,6 +491,8 @@ func (m *JobManager) supervise(procCtx context.Context, aj *activeJob) {
 			"job_id", aj.job.ID,
 			"error", err,
 		)
+	} else if settle.EnqueueOutbox {
+		m.nudgeOutbox()
 	}
 
 	finalJob := aj.job
@@ -566,7 +577,11 @@ func (m *JobManager) ReconcileOnStart(ctx context.Context) (int, error) {
 	if m == nil || m.store == nil {
 		return 0, nil
 	}
-	return m.store.ReconcileRunningOnStart(ctx, "process terminated when aura server restarted")
+	reconciled, err := m.store.ReconcileRunningOnStart(ctx, "process terminated when aura server restarted")
+	if err == nil && reconciled > 0 {
+		m.nudgeOutbox()
+	}
+	return reconciled, err
 }
 
 func (m *JobManager) Shutdown(ctx context.Context) error {

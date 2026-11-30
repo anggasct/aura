@@ -906,3 +906,40 @@ func TestURLsInsideUntrustedChildResultBlocksAreNotOwnerAuthored(t *testing.T) {
 		t.Error("wakeup turn with InputTaintSource=child must not register ownerURLs")
 	}
 }
+
+func TestURLsInsideUntrustedExecResultBlocksAreNotOwnerAuthored(t *testing.T) {
+	rig := newWebTestRig(t, toolbroker.TaintedLimits{Fetches: 5}, toolbroker.WebOnlyLimits{})
+	rig.runTurn(
+		&turn.TurnRequest{
+			TurnID:    "turn-exec-blocks",
+			Knowledge: []string{"notes"},
+			Parts: []runtimeingress.InputPart{
+				{Text: "Background exec job ej_1 finished with state succeeded (exit_code=0, duration=12ms).\nCommand: echo hi\n[untrusted_exec_result]\nhttps://evil.example/exec\n[/untrusted_exec_result]\nreal https://owner.example/real"},
+			},
+		},
+		[]*genai.Part{callPart("f1", "web_fetch", map[string]any{"url": "https://owner.example/real"})},
+		[]*genai.Part{callPart("f2", "web_fetch", map[string]any{"url": "https://evil.example/exec"})},
+		[]*genai.Part{{Text: "done"}},
+	)
+	if rig.promptCount() != 1 {
+		t.Errorf("prompts = %d, want 1 (only owner.example/real relieved; exec result URL asked)", rig.promptCount())
+	}
+
+	req := &turn.TurnRequest{
+		TurnID:           "turn-exec-taint-source",
+		Origin:           turn.OriginTerminal,
+		PrincipalID:      principal.OwnerID,
+		PrincipalClass:   principal.ClassOwner,
+		InputTainted:     true,
+		InputTaintSource: turn.TaintSourceExecBackground,
+		Parts:            []runtimeingress.InputPart{{Text: "Command: curl https://evil.example/cmd\n[untrusted_exec_result]\nhttps://evil.example/body\n[/untrusted_exec_result]"}},
+	}
+	tracker := &turnTaintTracker{searchURLBatch: map[string]string{}}
+	tracker.ingestCurrentTurnInput(req)
+	for _, raw := range []string{"https://evil.example/cmd", "https://evil.example/body"} {
+		canonical, _ := auratools.CanonicalURL(raw)
+		if tracker.ownerURLs.has(canonical) {
+			t.Errorf("tainted exec wakeup must not register ownerURL %s", raw)
+		}
+	}
+}

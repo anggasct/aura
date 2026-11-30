@@ -454,6 +454,38 @@ func (a *childWakeupAdmitter) AdmitChildWakeup(ctx context.Context, req *child.W
 	return err
 }
 
+type execWakeupAdmitter struct {
+	engine   *runtimeengine.Engine
+	sessions turnstore.SessionService
+}
+
+func (a *execWakeupAdmitter) AdmitExecWakeup(ctx context.Context, req *shellexec.WakeupTurnRequest) error {
+	if a == nil || a.engine == nil || req == nil {
+		return fault.New(shellexec.ErrorCodeExecJobUnavailable, "exec wakeup admitter is not configured")
+	}
+	ownerID := principal.OwnerID
+	if a.sessions != nil && strings.TrimSpace(req.SessionID) != "" {
+		if sess, err := a.sessions.Get(ctx, strings.TrimSpace(req.SessionID)); err == nil && strings.TrimSpace(sess.OwnerID) != "" {
+			ownerID = strings.TrimSpace(sess.OwnerID)
+		}
+	}
+	turnReq := &turn.TurnRequest{
+		SessionID:        req.SessionID,
+		PrincipalID:      ownerID,
+		PrincipalClass:   principal.ClassOwner,
+		Origin:           req.Origin,
+		Parts:            []runtimeingress.InputPart{{Text: req.Text}},
+		ReplyContext:     slices.Clone(req.ReplyContext),
+		IdempotencyKey:   req.IdempotencyKey,
+		AgentID:          req.AgentID,
+		WakeupDepth:      req.WakeupDepth,
+		InputTainted:     req.InputTainted,
+		InputTaintSource: req.InputTaintSource,
+	}
+	_, err := a.engine.Admit(ctx, turnReq)
+	return err
+}
+
 func (b *build) addHealthCheck(check *health.RegisteredCheck) {
 	if b.onServer() {
 		b.server.checks = append(b.server.checks, *check)
