@@ -2,14 +2,18 @@ package skills
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/sandbox"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
 
 type Snapshot struct {
@@ -18,16 +22,23 @@ type Snapshot struct {
 }
 
 type ScriptCall struct {
-	ToolName   string
-	Capability string
-	Script     string
-	Args       []string
-	Approval   any
+	ToolName    string
+	Capability  string
+	Script      string
+	Args        []string
+	Approval    any
+	SkillID     string
+	SkillDigest string
+	RelPath     string
+	RunDir      string
 }
 
 type ScriptResult struct {
-	Output    []byte
-	Truncated bool
+	Output           []byte
+	Truncated        bool
+	Class            string
+	WorkspaceTainted bool
+	Diagnostic       string
 }
 
 type ScriptBroker interface {
@@ -64,6 +75,54 @@ func (e *Engine) ReadResource(ctx context.Context, activation *Activation, relPa
 	return content, nil
 }
 
+func (e *Engine) ResolveSessionActivation(ctx context.Context, skillID, digest, policyVersion string) (Activation, string, error) {
+	if ctx == nil {
+		return Activation{}, "", errNilArgument("ctx")
+	}
+	if strings.TrimSpace(skillID) == "" || strings.TrimSpace(digest) == "" {
+		return Activation{}, "", Errorf(ErrorCodeInvalidArgument, "skill id and digest must not be empty")
+	}
+	if policyVersion != e.policy {
+		return Activation{}, "", Errorf(ErrorCodeSkillUnavailable, "skill activation policy version is not current")
+	}
+	e.mu.RLock()
+	loaded, ok := e.entries[skillID]
+	var files []FileEntry
+	var loadedDigest string
+	if ok {
+		loadedDigest = loaded.record.Digest
+		files = append([]FileEntry(nil), loaded.files...)
+	}
+	e.mu.RUnlock()
+	if !ok || loadedDigest != digest {
+		return Activation{}, "", Errorf(ErrorCodeSkillUnavailable, "skill activation is not current")
+	}
+	record, err := e.registry.Get(ctx, skillID)
+	if err != nil {
+		if fault.HasCode(err, ErrorCodeSkillNotFound) {
+			return Activation{}, "", Errorf(ErrorCodeSkillUnavailable, "skill is not active")
+		}
+		return Activation{}, "", err
+	}
+	if record.State != StateActive || record.Digest != digest {
+		return Activation{}, "", Errorf(ErrorCodeSkillUnavailable, "skill is not active at the pinned digest")
+	}
+	grants, err := decodeCapabilities(record.Granted)
+	if err != nil {
+		return Activation{}, "", err
+	}
+	return Activation{
+		SkillID:       record.ID,
+		Digest:        record.Digest,
+		Grants:        grants,
+		PolicyVersion: e.policy,
+		Snapshot: Snapshot{
+			Digest: record.Digest,
+			Files:  files,
+		},
+	}, record.AcceptedTaintSource, nil
+}
+
 func (e *Engine) RunScript(ctx context.Context, broker ScriptBroker, activation *Activation, relPath string, args []string, stagingDir string, approval any) (ScriptResult, error) {
 	if ctx == nil {
 		return ScriptResult{}, errNilArgument("ctx")
@@ -96,26 +155,51 @@ func (e *Engine) RunScript(ctx context.Context, broker ScriptBroker, activation 
 	if err != nil {
 		return ScriptResult{}, err
 	}
-	staged, err := stageScript(stagingDir, activation.Digest, path.Base(entry.Path), content)
+	runDir, staged, err := stageScriptRun(stagingDir, activation.Digest, path.Base(entry.Path), content)
 	if err != nil {
 		return ScriptResult{}, err
 	}
+	defer func() { _ = os.RemoveAll(runDir) }()
 	e.logger.InfoContext(ctx, "skill script started",
 		"component", "skills",
 		"skill_id", activation.SkillID,
 		"capability", e.scriptCapability,
 		"args", len(args))
 	result, err := broker.RunScriptTool(ctx, &ScriptCall{
-		ToolName:   e.scriptTool,
-		Capability: e.scriptCapability,
-		Script:     staged,
-		Args:       append([]string(nil), args...),
-		Approval:   approval,
+		ToolName:    e.scriptTool,
+		Capability:  e.scriptCapability,
+		Script:      staged,
+		Args:        append([]string(nil), args...),
+		Approval:    approval,
+		SkillID:     activation.SkillID,
+		SkillDigest: activation.Digest,
+		RelPath:     entry.Path,
+		RunDir:      runDir,
 	})
 	if err != nil {
+		if preserveScriptBrokerError(err) {
+			return ScriptResult{}, err
+		}
 		return ScriptResult{}, codedError(ErrorCodeSkillUnavailable, "skill script failed", err)
 	}
 	return result, nil
+}
+
+func preserveScriptBrokerError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var np *toolbroker.NotPerformedError
+	if errors.As(err, &np) {
+		return true
+	}
+	if _, ok := fault.CodeOf[toolbroker.ResultClass](err); ok {
+		return true
+	}
+	if fault.HasCode(err, sandbox.ErrorCodeSandboxUnavailable) {
+		return true
+	}
+	return fault.HasCode(err, ErrorCodeSkillInvalid) || fault.HasCode(err, ErrorCodeSkillDigestChanged)
 }
 
 func (e *Engine) applyActivation(activation *Activation) (*loadedPackage, error) {
@@ -176,44 +260,53 @@ func (e *Engine) readVerified(loaded *loadedPackage, entry FileEntry) ([]byte, e
 	return content, nil
 }
 
-func stageScript(stagingDir, digest, base string, content []byte) (string, error) {
+func stageScriptRun(stagingDir, digest, base string, content []byte) (runDir, staged string, err error) {
 	if !filepath.IsAbs(stagingDir) || filepath.Clean(stagingDir) != stagingDir {
-		return "", Errorf(ErrorCodeInvalidArgument, "staging directory must be absolute and clean")
+		return "", "", Errorf(ErrorCodeInvalidArgument, "staging directory must be absolute and clean")
+	}
+	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
+		return "", "", Errorf(ErrorCodeInvalidArgument, "staging directory is not available")
 	}
 	info, err := os.Stat(stagingDir)
 	if err != nil || !info.IsDir() {
-		return "", Errorf(ErrorCodeInvalidArgument, "staging directory is not available")
+		return "", "", Errorf(ErrorCodeInvalidArgument, "staging directory is not available")
 	}
-	name := digest[:12] + "-" + rand.Text()[:6] + "-" + base
-	staged := filepath.Join(stagingDir, name)
-	tmp, err := os.CreateTemp(stagingDir, ".stage-*")
+	runDir, err = os.MkdirTemp(stagingDir, "run-*")
 	if err != nil {
-		return "", codedError(ErrorCodeSkillUnavailable, "stage skill script", err)
+		return "", "", codedError(ErrorCodeSkillUnavailable, "create script run directory", err)
 	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return "", codedError(ErrorCodeSkillUnavailable, "stage skill script", err)
+	root, err := os.OpenRoot(runDir)
+	if err != nil {
+		_ = os.RemoveAll(runDir)
+		return "", "", codedError(ErrorCodeSkillUnavailable, "open script run directory", err)
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return "", codedError(ErrorCodeSkillUnavailable, "stage skill script", err)
+	defer func() { _ = root.Close() }()
+	prefix := digest
+	if len(prefix) > 12 {
+		prefix = prefix[:12]
 	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return "", codedError(ErrorCodeSkillUnavailable, "stage skill script", err)
+	filename := prefix + "-" + base
+	staged = filepath.Join(runDir, filename)
+	f, err := root.OpenFile(filename, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o400)
+	if err != nil {
+		_ = os.RemoveAll(runDir)
+		return "", "", codedError(ErrorCodeSkillUnavailable, "stage skill script", err)
 	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
-		_ = os.Remove(tmpName)
-		return "", codedError(ErrorCodeSkillUnavailable, "stage skill script", err)
+	if _, err := f.Write(content); err != nil {
+		_ = f.Close()
+		_ = os.RemoveAll(runDir)
+		return "", "", codedError(ErrorCodeSkillUnavailable, "stage skill script", err)
 	}
-	if err := os.Rename(tmpName, staged); err != nil {
-		_ = os.Remove(tmpName)
-		return "", codedError(ErrorCodeSkillUnavailable, "stage skill script", err)
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.RemoveAll(runDir)
+		return "", "", codedError(ErrorCodeSkillUnavailable, "stage skill script", err)
 	}
-	return staged, nil
+	if err := f.Close(); err != nil {
+		_ = os.RemoveAll(runDir)
+		return "", "", codedError(ErrorCodeSkillUnavailable, "stage skill script", err)
+	}
+	return runDir, staged, nil
 }
 
 func slicesContains(values []string, want string) bool {

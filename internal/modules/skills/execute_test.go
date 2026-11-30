@@ -9,11 +9,15 @@ import (
 )
 
 type fakeBroker struct {
-	calls []*ScriptCall
-	err   error
+	calls     []*ScriptCall
+	err       error
+	onRunCall func(call *ScriptCall)
 }
 
 func (f *fakeBroker) RunScriptTool(_ context.Context, call *ScriptCall) (ScriptResult, error) {
+	if f.onRunCall != nil {
+		f.onRunCall(call)
+	}
 	if f.err != nil {
 		return ScriptResult{}, f.err
 	}
@@ -122,7 +126,24 @@ func TestRunScriptGranted(t *testing.T) {
 	engine := execEngine(t, registry, root)
 	activation := activateOps(t, engine, registry, []string{"shell.execute"})
 
-	broker := &fakeBroker{}
+	var seenMode os.FileMode
+	var seenContent string
+	broker := &fakeBroker{
+		onRunCall: func(call *ScriptCall) {
+			info, statErr := os.Stat(call.Script)
+			if statErr != nil {
+				t.Errorf("staged during run: %v", statErr)
+				return
+			}
+			seenMode = info.Mode().Perm()
+			data, readErr := os.ReadFile(call.Script)
+			if readErr != nil {
+				t.Errorf("read staged during run: %v", readErr)
+				return
+			}
+			seenContent = string(data)
+		},
+	}
 	staging := t.TempDir()
 	result, err := engine.RunScript(t.Context(), broker, &activation, "scripts/run.sh", []string{"a", "b"}, staging, "approval-token")
 	if err != nil {
@@ -141,19 +162,17 @@ func TestRunScriptGranted(t *testing.T) {
 	if len(call.Args) != 2 || call.Approval != "approval-token" {
 		t.Errorf("call = %+v", call)
 	}
-	info, err := os.Stat(call.Script)
-	if err != nil {
-		t.Fatalf("staged: %v", err)
+	if seenMode != 0o400 {
+		t.Errorf("staged mode = %o, want 400", seenMode)
 	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("staged mode = %o", info.Mode().Perm())
+	if !strings.Contains(seenContent, "echo hi") {
+		t.Errorf("staged content = %q", seenContent)
 	}
-	content, err := os.ReadFile(call.Script)
-	if err != nil {
-		t.Fatalf("read staged: %v", err)
+	if _, err := os.Stat(call.Script); !os.IsNotExist(err) {
+		t.Errorf("staged script was not cleaned up: %v", err)
 	}
-	if !strings.Contains(string(content), "echo hi") {
-		t.Errorf("staged content = %q", content)
+	if _, err := os.Stat(filepath.Dir(call.Script)); !os.IsNotExist(err) {
+		t.Errorf("staged run directory was not cleaned up: %v", err)
 	}
 	if _, err := engine.RunScript(t.Context(), broker, &activation, "references/guide.md", nil, staging, nil); !isCode(err, ErrorCodeSkillUnavailable) {
 		t.Errorf("non-script err = %v", err)

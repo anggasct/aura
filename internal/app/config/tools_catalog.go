@@ -10,15 +10,17 @@ import (
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/search"
 	"github.com/anggasct/aura/internal/modules/shellexec"
+	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 func BuiltinToolDefinitions() []tools.Definition {
-	definitions := make([]tools.Definition, 0, 22)
+	definitions := make([]tools.Definition, 0, 23)
 	definitions = append(definitions,
 		shellexec.ToolDefinition(),
 		codeexec.ToolDefinition(),
+		skills.ToolDefinition(),
 	)
 	definitions = append(definitions, filesystem.ToolDefinitions()...)
 	definitions = append(definitions,

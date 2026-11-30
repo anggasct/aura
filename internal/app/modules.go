@@ -16,6 +16,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -763,11 +764,23 @@ func (b *build) buildSkills(ctx context.Context) error {
 	if b.cfg.Skills == nil || !b.cfg.Skills.Enabled {
 		return nil
 	}
+	var scriptRunner *skills.ScriptRunnerConfig
+	if b.cfg.Tools != nil && len(b.cfg.Skills.Roots) > 0 && filepath.IsAbs(b.cfg.Tools.Workspace) {
+		scriptRunner = &skills.ScriptRunnerConfig{
+			Workspace:      b.cfg.Tools.Workspace,
+			StagingDir:     filepath.Join(b.cfg.Skills.Roots[0], ".staging"),
+			Timeout:        time.Duration(b.cfg.Tools.Exec.Timeout),
+			MaxStdoutBytes: b.cfg.Tools.Exec.MaxStdoutBytes,
+			MaxStderrBytes: b.cfg.Tools.Exec.MaxStderrBytes,
+			TaintTracker:   b.workspaceTracker,
+		}
+	}
 	mod, err := skills.New(ctx, &skills.ModuleDeps{
 		Config:       b.cfg.Skills,
 		DB:           b.db,
 		Activations:  &skillActivationLog{events: turnstore.NewEventKindReader(b.db)},
 		SecretSource: &strictSecretSource{cfg: b.cfg},
+		ScriptRunner: scriptRunner,
 		Logger:       b.logger,
 	})
 	if err != nil {

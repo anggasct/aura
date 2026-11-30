@@ -150,6 +150,7 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 		knowledge.NewToolProvider(nil),
 		handoff.NewToolProvider(nil),
 		email.NewToolProvider(),
+		skills.NewToolProvider(noop),
 		workflowProvider,
 		childProvider,
 	}
@@ -313,8 +314,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 117 {
-		t.Fatalf("registered definitions = %d, want 117", len(definitions))
+	if len(definitions) != 118 {
+		t.Fatalf("registered definitions = %d, want 118", len(definitions))
 	}
 
 	catalog := toolCatalog{}
