@@ -218,3 +218,82 @@ func TestEachSurfaceReadsItsOwnDescriptionOfAPathOperation(t *testing.T) {
 		t.Errorf("agent schema = %s, %v; want the agent summary of the path", schema, err)
 	}
 }
+
+func TestRefParamRoutesRegistryRefsAndLocalPaths(t *testing.T) {
+	refCatalog := operation.Catalog{
+		Group: operation.Group{Name: "pkg", Summary: "package fixtures"},
+		Descriptors: []operation.Descriptor{{
+			ID: "pkg.install", Summary: "install a package", Description: "installs a local dir or registry ref",
+			Exposure: operation.ExposureAgent, Risk: operation.RiskRead, Commit: operation.CommitNone,
+			Params: []operation.Param{
+				{
+					Name: "path", Kind: operation.KindPath, Summary: "local dir or registry ref", Required: true, Position: 1, RefParam: "ref",
+					Surfaces: []operation.Surface{operation.SurfaceCLI, operation.SurfaceAgent},
+				},
+				{Name: "ref", Kind: operation.KindString, Summary: "registry ref", Required: true, Position: 2, MinLength: 2, MaxLength: 113, Surfaces: []operation.Surface{operation.SurfaceChat}},
+			},
+			Output: operation.Output{Kind: operation.OutputRecord, Fields: []operation.OutputField{{Name: "ok"}}},
+		}},
+	}
+
+	var gotRef string
+	var gotHasFile bool
+	workspace := t.TempDir()
+	localBundle := filepath.Join(workspace, "gmail")
+	if err := os.Mkdir(localBundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		Catalogs: []operation.Catalog{refCatalog},
+		Files:    &operation.FileDeps{Workspace: workspace},
+		Bindings: func(*operationtest.Stubs) []operation.Binding {
+			return []operation.Binding{{ID: "pkg.install", Handle: func(_ context.Context, call *operation.Call) (operation.Result, error) {
+				gotHasFile = call.HasFile("path")
+				var in struct {
+					Ref string `json:"ref"`
+				}
+				if err := call.Decode(&in); err != nil {
+					return operation.Result{}, err
+				}
+				gotRef = in.Ref
+				return operation.JSONResult(map[string]any{"ok": true})
+			}}}
+		},
+	})
+
+	for _, refVal := range []string{"gmail", "gmail@1.2.0", "gmail@bad..ver", "google-calendar@0.1.0-rc.1", "2fa-helper", strings.Repeat("a", 64) + "@1.0.0"} {
+		gotRef, gotHasFile = "", false
+		if _, err := rig.Registry.Invoke(t.Context(), "pkg.install", cliPathCall(operation.SurfaceCLI, `{"path":"`+refVal+`"}`)); err != nil {
+			t.Fatalf("Invoke(%q): %v", refVal, err)
+		}
+		if gotHasFile || gotRef != refVal {
+			t.Fatalf("ref %q routed to (hasFile=%v, ref=%q), want (false, %q)", refVal, gotHasFile, gotRef, refVal)
+		}
+	}
+
+	for _, localVal := range []string{"./gmail", "../gmail", localBundle, "sub/gmail"} {
+		gotRef, gotHasFile = "", false
+		if _, err := rig.Registry.Invoke(t.Context(), "pkg.install", cliPathCall(operation.SurfaceCLI, `{"path":"`+localVal+`"}`)); err != nil {
+			t.Fatalf("Invoke(%q): %v", localVal, err)
+		}
+		if !gotHasFile || gotRef != "" {
+			t.Fatalf("local %q routed to (hasFile=%v, ref=%q), want (true, \"\")", localVal, gotHasFile, gotRef)
+		}
+	}
+
+	if err := operation.ValidateCatalogs([]operation.Catalog{{
+		Group: operation.Group{Name: "badref", Summary: "bad"},
+		Descriptors: []operation.Descriptor{{
+			ID: "badref.op", Summary: "bad", Description: "bad",
+			Exposure: operation.ExposureAgent, Risk: operation.RiskRead, Commit: operation.CommitNone,
+			Params: []operation.Param{
+				{Name: "p", Kind: operation.KindPath, URLParam: "u", RefParam: "r", Surfaces: []operation.Surface{operation.SurfaceCLI}},
+				{Name: "u", Kind: operation.KindString, Surfaces: []operation.Surface{operation.SurfaceChat}},
+				{Name: "r", Kind: operation.KindString, Surfaces: []operation.Surface{operation.SurfaceChat}},
+			},
+			Output: operation.Output{Kind: operation.OutputRecord, Fields: []operation.OutputField{{Name: "ok"}}},
+		}},
+	}}); err == nil {
+		t.Fatal("expected ValidateCatalogs to reject param with both URLParam and RefParam")
+	}
+}

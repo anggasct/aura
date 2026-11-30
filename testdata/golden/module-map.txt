@@ -38,6 +38,7 @@ internal/platform/
   internal/platform/operation/operationtest
   internal/platform/principal
   internal/platform/principal/ops (package principalops)
+  internal/platform/registry
   internal/platform/rerank
   internal/platform/resilience
   internal/platform/sandbox

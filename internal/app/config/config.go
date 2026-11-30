@@ -27,6 +27,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/storage"
@@ -55,6 +56,7 @@ type Config struct {
 	Workflows    *workflow.Config            `json:"workflows,omitempty"`
 	MCP          *mcp.Config                 `json:"mcp,omitempty"`
 	Plugins      *plugin.Config              `json:"plugins,omitempty"`
+	Registry     *registry.Config            `json:"registry,omitempty"`
 	Server       server.Config               `json:"server"`
 	Logging      logging.Config              `json:"logging"`
 	Models       model.Config                `json:"models"`
@@ -102,6 +104,7 @@ func Default() Config {
 		Agents:       &defaultAgents,
 		Workflows:    &defaultWorkflows,
 		Tools:        DefaultTools(),
+		Registry:     registry.Default(),
 		Server:       server.Default(),
 		Logging:      logging.Default(),
 		Models:       model.Default(),

@@ -563,6 +563,59 @@
       },
       "additionalProperties": false
     },
+    "registry": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "index_url": {
+          "type": "string"
+        },
+        "signature_url": {
+          "type": "string"
+        },
+        "public_keys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "algorithm": {
+                "type": "string"
+              },
+              "public_key": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "allowed_download_hosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cache_ttl": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "request_timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "max_index_bytes": {
+          "type": "integer"
+        },
+        "max_archive_bytes": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
     "server": {
       "type": "object",
       "properties": {

@@ -128,6 +128,7 @@ type Param struct {
 	Schema    json.RawMessage
 	Prompt    string
 	URLParam  string
+	RefParam  string
 	Texts     []SurfaceText
 }
 

@@ -2,6 +2,7 @@ package egress
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -471,5 +472,132 @@ func TestLoopbackClientDialsOnlyItsPinnedAddress(t *testing.T) {
 		if !fault.HasCode(err, ErrorCodeEgressDenied) {
 			t.Fatalf("Do(%q) = %v, want egress_denied", other, err)
 		}
+	}
+}
+
+type countingResolver struct {
+	ips     map[string][]net.IP
+	lookups map[string]int
+}
+
+func (r *countingResolver) LookupIP(_ context.Context, host string) ([]net.IP, error) {
+	if r.lookups == nil {
+		r.lookups = map[string]int{}
+	}
+	r.lookups[host]++
+	if ips, ok := r.ips[host]; ok {
+		return ips, nil
+	}
+	return nil, errors.New("no such host")
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestAllowedHostsClientSingleResolutionAndCrossOriginRedirect(t *testing.T) {
+	publicIP := net.ParseIP("93.184.216.34")
+	resolver := &countingResolver{
+		ips: map[string][]net.IP{
+			"github.com":                           {publicIP},
+			"release-assets.githubusercontent.com": {publicIP},
+			"evil.example":                         {publicIP},
+			"private.allowed":                      {net.ParseIP("10.0.0.1")},
+		},
+	}
+	client := NewAllowedHostsClient(resolver, []string{"github.com", "release-assets.githubusercontent.com", "private.allowed"}, 3)
+	tr, ok := client.Transport.(*allowedHostsTransport)
+	if !ok {
+		t.Fatalf("transport is %T, want *allowedHostsTransport", client.Transport)
+	}
+	if base, ok := tr.next.(*http.Transport); !ok || base.Proxy != nil {
+		t.Fatal("allowed hosts client must use http.Transport with Proxy: nil")
+	}
+
+	var gotSecondHeaders http.Header
+	tr.next = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		dest, hasDest := destinationFromContext(req.Context())
+		if !hasDest || !dest.IP.Equal(publicIP) {
+			t.Fatalf("missing pinned destination in context for %s", req.URL)
+		}
+		if req.URL.Hostname() == "github.com" {
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": {"https://release-assets.githubusercontent.com/dl/a.tar.gz?sig=abc"}},
+				Body:       http.NoBody,
+				Request:    req,
+			}, nil
+		}
+		gotSecondHeaders = req.Header.Clone()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+			Body:       http.NoBody,
+			Request:    req,
+		}, nil
+	})
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://github.com/org/repo/releases/download/v1/a.tar.gz", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Cookie", "sid=1")
+	req.Header.Set("Proxy-Authorization", "Basic xyz")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("allowed cross-origin redirect failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if resolver.lookups["github.com"] != 1 || resolver.lookups["release-assets.githubusercontent.com"] != 1 {
+		t.Fatalf("expected exactly 1 DNS lookup per hop, got %+v", resolver.lookups)
+	}
+	for _, stripped := range []string{"Authorization", "Cookie", "Proxy-Authorization"} {
+		if gotSecondHeaders.Get(stripped) != "" {
+			t.Fatalf("cross-origin redirect leaked header %q", stripped)
+		}
+	}
+
+	for _, badURL := range []string{
+		"http://github.com/a",
+		"https://evil.example/a",
+		"https://user:pass@github.com/a",
+		"https://private.allowed/a",
+	} {
+		badReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, badURL, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badResp, err := client.Do(badReq)
+		if badResp != nil {
+			_ = badResp.Body.Close()
+		}
+		if !fault.HasCode(err, ErrorCodeEgressDenied) {
+			t.Fatalf("Do(%q) = %v, want egress_denied", badURL, err)
+		}
+	}
+
+	tr.next = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     http.Header{"Location": {"https://evil.example/payload"}},
+			Body:       http.NoBody,
+			Request:    req,
+		}, nil
+	})
+	redirReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://github.com/redir", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirResp, err := client.Do(redirReq)
+	if redirResp != nil {
+		_ = redirResp.Body.Close()
+	}
+	if !fault.HasCode(err, ErrorCodeEgressDenied) {
+		t.Fatalf("unapproved redirect = %v, want egress_denied", err)
 	}
 }
