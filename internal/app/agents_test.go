@@ -8,10 +8,8 @@ import (
 	"testing"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
-	"github.com/anggasct/aura/internal/modules/github"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
-	"github.com/anggasct/aura/internal/platform/secret/secrettest"
 )
 
 func writeAgentsConfig(t *testing.T, agentsSection string) string {
@@ -131,32 +129,29 @@ agents:
 	}
 }
 
-func TestPersonasMayListTheGitHubTools(t *testing.T) {
-	persona := func(tools, principalTools, publicTools []string) []auraagent.Persona {
+func TestPersonasMayListTheGitHubPlugin(t *testing.T) {
+	persona := func(plugins, tools, principalTools, publicTools []string) []auraagent.Persona {
 		return []auraagent.Persona{{
 			ID: "ops", Description: "d", Instructions: "i", Audience: auraagent.AudienceTrusted,
-			Tools: tools, PrincipalTools: principalTools, PublicTools: publicTools,
+			Plugins: plugins, Tools: tools, PrincipalTools: principalTools, PublicTools: publicTools,
 		}}
 	}
-	configured := appconfig.Default()
-	configured.Tools.GitHub.Credentials = []github.Credential{{Name: "ci", Ref: secrettest.Ref("env://AURA_TEST_GITHUB_TOKEN")}}
-	bare := appconfig.Default()
 	cases := []struct {
 		name        string
-		cfg         *appconfig.Config
 		definitions []auraagent.Persona
 		code        auraagent.ErrorCode
 	}{
-		{"configured, merge listed", &configured, persona([]string{"read_file", "github_merge"}, []string{"github_merge"}, nil), ""},
-		{"configured, unknown github tool", &configured, persona([]string{"github_delete_repo"}, nil, nil), auraagent.ErrorCodeUnknownTool},
-		{"configured, dotted name", &configured, persona([]string{"github.merge"}, nil, nil), auraagent.ErrorCodeUnknownTool},
-		{"configured, public list", &configured, persona([]string{"github_merge"}, nil, []string{"github_merge"}), auraagent.ErrorCodePersonaInvalid},
-		{"not configured, merge listed", &bare, persona([]string{"read_file", "github_merge"}, []string{"github_merge"}, nil), auraagent.ErrorCodeUnknownTool},
+		{"github plugin with trusted ceiling", persona([]string{"github"}, []string{"read_file"}, []string{"plugin_github_merge"}, nil), ""},
+		{"legacy builtin github_merge rejected", persona(nil, []string{"read_file", "github_merge"}, []string{"github_merge"}, nil), auraagent.ErrorCodeUnknownTool},
+		{"plugin tool in tools rejected", persona([]string{"github"}, []string{"plugin_github_merge"}, nil, nil), auraagent.ErrorCodeUnknownTool},
+		{"plugin tool in public_tools rejected", persona([]string{"github"}, nil, nil, []string{"plugin_github_merge"}), auraagent.ErrorCodePersonaInvalid},
+		{"plugin tool without plugin listed rejected", persona(nil, nil, []string{"plugin_github_merge"}, nil), auraagent.ErrorCodePersonaInvalid},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.cfg.Agents = &auraagent.Config{Definitions: tc.definitions}
-			_, err := buildAgentRegistry(tc.cfg)
+			cfg := appconfig.Default()
+			cfg.Agents = &auraagent.Config{Definitions: tc.definitions}
+			_, err := buildAgentRegistry(&cfg)
 			if tc.code == "" {
 				if err != nil {
 					t.Fatalf("buildAgentRegistry: %v", err)

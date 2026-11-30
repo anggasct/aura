@@ -149,7 +149,6 @@ func buildSurface(t *testing.T, in *surfaceInput) *surfaceRig {
 	if err != nil {
 		t.Fatalf("newTestToolExecutor: %v", err)
 	}
-	registerGitHubModule(t, executor, result.Config)
 	runner, err := workflow.NewToolStepRunner(&workflow.ToolStepRunnerDeps{
 		Broker: executor.Broker(), Sessions: turnstore.NewSessionService(in.db), Registry: registry, Runs: mustWorkflowStore(t, in.db),
 		Route: newWorkflowOwnerRoute(route), Logger: logger,

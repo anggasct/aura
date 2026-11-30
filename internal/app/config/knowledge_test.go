@@ -99,13 +99,13 @@ func TestLoad_PersonaKnowledgeTreatsUnknownToolsAsSinks(t *testing.T) {
 		tools  string
 		detail string
 	}{
-		"github_comment": {tools: "[github_comment]", detail: "which is not a known tool or sends data out"},
-		"github_merge":   {tools: "[github_merge]", detail: "which is not a known tool or sends data out"},
-		"web_fetch":      {tools: "[web_fetch]", detail: "which sends data out"},
-		"email_send":     {tools: "[email_send]", detail: "which sends data out"},
-		"exec":           {tools: "[exec]", detail: "which sends data out"},
-		"code_execute":   {tools: "[code_execute]"},
-		"read_file":      {tools: "[read_file]"},
+		"unknown_tool":          {tools: "[unknown_tool]", detail: "which is not a known tool or sends data out"},
+		"plugin_github_comment": {tools: "[plugin_github_comment]", detail: "which sends data out"},
+		"web_fetch":             {tools: "[web_fetch]", detail: "which sends data out"},
+		"email_send":            {tools: "[email_send]", detail: "which sends data out"},
+		"exec":                  {tools: "[exec]", detail: "which sends data out"},
+		"code_execute":          {tools: "[code_execute]"},
+		"read_file":             {tools: "[read_file]"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

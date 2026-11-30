@@ -127,28 +127,6 @@
             }
           },
           "additionalProperties": false
-        },
-        "github": {
-          "type": "object",
-          "properties": {
-            "credentials": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "type": "string"
-                  },
-                  "ref": {
-                    "type": "string",
-                    "pattern": "^(|env://[A-Za-z_][A-Za-z0-9_]*|file:///.*)$"
-                  }
-                },
-                "additionalProperties": false
-              }
-            }
-          },
-          "additionalProperties": false
         }
       },
       "additionalProperties": false

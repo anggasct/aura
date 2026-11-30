@@ -44,7 +44,6 @@ import (
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
-	"github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
@@ -167,7 +166,6 @@ func (b *build) buildModules(ctx context.Context) error {
 		b.buildSkills,
 		b.buildKnowledge,
 		b.buildCoding,
-		b.buildGitHub,
 		b.buildInterpreter,
 		b.buildLimitation,
 		b.buildServerWorkflows,
@@ -786,14 +784,6 @@ func (b *build) buildKnowledge(ctx context.Context) error {
 	return nil
 }
 
-func (b *build) buildGitHub(context.Context) error {
-	mod, err := github.New(&github.ModuleDeps{Config: githubConfig(b.cfg)})
-	if err != nil {
-		return err
-	}
-	return b.registerModule("github", mod)
-}
-
 func (b *build) buildInterpreter(ctx context.Context) error {
 	cfg, logger := b.cfg, b.logger
 	if b.broker == nil || !interpreterEnabled(b.result.CapabilityReport) {
@@ -844,7 +834,7 @@ func (b *build) buildWorkflows(ctx context.Context, host bool) error {
 		Durable:        runtime,
 		Config:         cfg.Workflows,
 		ValidationDeps: deps,
-		Secrets:        slices.Concat(configuredToolSecrets(cfg.Tools), githubCredentialSecrets(cfg), emailAccountSecrets(cfg), activePluginSecrets(ctx, cfg, db)),
+		Secrets:        slices.Concat(configuredToolSecrets(cfg.Tools), emailAccountSecrets(cfg), activePluginSecrets(ctx, cfg, db)),
 		Logger:         b.logger,
 	}
 	if host && b.broker != nil {
@@ -911,12 +901,8 @@ func parsePersonaEvalCron(expr string) (func(loc *time.Location, now time.Time) 
 	}, nil
 }
 
-func personaToolNames(cfg *appconfig.Config) []string {
-	names := append(definitionNames(), operationToolNames()...)
-	if len(githubCredentials(cfg)) > 0 {
-		names = append(names, github.ToolNames()...)
-	}
-	return names
+func personaToolNames() []string {
+	return append(definitionNames(), operationToolNames()...)
 }
 
 func buildAgentRegistry(cfg *appconfig.Config) (*auraagent.Registry, error) {
@@ -933,12 +919,12 @@ func buildAgentRegistry(cfg *appconfig.Config) (*auraagent.Registry, error) {
 	if cfg.Agents != nil {
 		overrides = cfg.Agents.Definitions
 	}
-	catalog := append(appconfig.BuiltinToolDefinitions(), github.Definitions()...)
+	catalog := appconfig.BuiltinToolDefinitions()
 	deploymentLanguage := ""
 	if cfg.Owner != nil {
 		deploymentLanguage = cfg.Owner.Language
 	}
-	registry, err := auraagent.BuildWithMCP(overrides, personaToolNames(cfg), catalog, cfg.MCP.ServerNames(), modelRoutes, deploymentLanguage)
+	registry, err := auraagent.BuildWithMCP(overrides, personaToolNames(), catalog, cfg.MCP.ServerNames(), modelRoutes, deploymentLanguage)
 	if err != nil {
 		return nil, err
 	}
@@ -2586,78 +2572,6 @@ func newChatCommandDispatcher(deps *chatCommandDeps) (*command.Dispatcher, error
 	}, deps.recorder)
 }
 
-func githubConfig(cfg *appconfig.Config) *github.Config {
-	if cfg == nil || cfg.Tools == nil {
-		return nil
-	}
-	return &cfg.Tools.GitHub
-}
-
-type workflowCorrelationStore struct {
-	store *workflow.Store
-}
-
-func newWorkflowCorrelationStore(store *workflow.Store) *workflowCorrelationStore {
-	return &workflowCorrelationStore{store: store}
-}
-
-func (s *workflowCorrelationStore) BindCorrelation(ctx context.Context, correlation *github.Correlation) error {
-	if correlation == nil {
-		return fault.New(github.ErrorCodeInvalidArgument, "correlation must not be nil")
-	}
-	err := s.store.BindCorrelation(ctx, &workflow.Correlation{
-		Source:     correlation.Source,
-		EventType:  correlation.EventType,
-		ExternalID: correlation.ExternalID,
-		RunID:      correlation.RunID,
-		SignalName: correlation.SignalName,
-		DedupeKey:  correlation.DedupeKey,
-	})
-	return mapCorrelationError(err)
-}
-
-func (s *workflowCorrelationStore) ResolveCorrelation(ctx context.Context, source, eventType, externalID, dedupeKey string) (github.Correlation, error) {
-	found, err := s.store.ResolveCorrelation(ctx, source, eventType, externalID, dedupeKey)
-	if err != nil {
-		return github.Correlation{}, mapCorrelationError(err)
-	}
-	return github.Correlation{
-		Source:     found.Source,
-		EventType:  found.EventType,
-		ExternalID: found.ExternalID,
-		RunID:      found.RunID,
-		SignalName: found.SignalName,
-		DedupeKey:  found.DedupeKey,
-	}, nil
-}
-
-func (s *workflowCorrelationStore) DeleteCorrelation(ctx context.Context, source, eventType, externalID, dedupeKey string) error {
-	return mapCorrelationError(s.store.DeleteCorrelation(ctx, source, eventType, externalID, dedupeKey))
-}
-
-func (s *workflowCorrelationStore) RunDurableKey(ctx context.Context, runID string) (string, error) {
-	summary, err := s.store.Run(ctx, runID)
-	if err != nil {
-		return "", err
-	}
-	return summary.DurableKey, nil
-}
-
-func mapCorrelationError(err error) error {
-	if err == nil {
-		return nil
-	}
-	if code, ok := fault.CodeOf[workflow.ErrorCode](err); ok {
-		if code == workflow.ErrorCodeCorrelationUnmatched {
-			return fault.Wrap(github.ErrorCodeCorrelationUnmatched, err.Error(), err)
-		}
-		if code == workflow.ErrorCodeCorrelationConflict {
-			return fault.Wrap(github.ErrorCodeCorrelationConflict, err.Error(), err)
-		}
-	}
-	return err
-}
-
 type channelHandoffTarget interface {
 	NotifyHandoff(ctx context.Context, sessionID, reason string) (access.HandoffTarget, error)
 }
@@ -3864,21 +3778,12 @@ func stepToolCatalogWithPlugins(ctx context.Context, src *workflowToolsSource) (
 	if src != nil {
 		cfg = src.cfg
 	}
-	extra := []tools.Definition{email.WorkflowSendToolDefinition(enabledEmailAccounts(cfg))}
-	if cfg != nil {
-		credentials := githubCredentials(cfg)
-		if len(credentials) > 0 {
-			definitions, err := github.CheckedDefinitions(credentials)
-			if err != nil {
-				return nil, nil, fmt.Errorf("prepare github step tools: %w", err)
-			}
-			extra = append(extra, definitions...)
-		}
-	}
 	pluginDefs, err := pluginStepDefinitions(ctx, src)
 	if err != nil {
 		return nil, nil, fmt.Errorf("prepare plugin step tools: %w", err)
 	}
+	extra := make([]tools.Definition, 0, 1+len(pluginDefs))
+	extra = append(extra, email.WorkflowSendToolDefinition(enabledEmailAccounts(cfg)))
 	extra = append(extra, pluginDefs...)
 	return newStepCatalog(extra), pluginDefs, nil
 }
@@ -3892,8 +3797,8 @@ func workflowValidationDepsWithPlugins(ctx context.Context, src *workflowToolsSo
 	if src != nil {
 		cfg = src.cfg
 	}
-	known := stepToolNames(personaToolNames(cfg))
-	effectful := append(effectfulToolNames(), github.ToolNames()...)
+	known := stepToolNames(personaToolNames())
+	effectful := effectfulToolNames()
 	for i := range pluginDefs {
 		if !slices.Contains(known, pluginDefs[i].Name) {
 			known = append(known, pluginDefs[i].Name)

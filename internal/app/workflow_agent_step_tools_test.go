@@ -59,7 +59,7 @@ func TestAgentStepBuiltinsExposeOnlyReadOnlyTools(t *testing.T) {
 	t.Parallel()
 	everything := []string{
 		"exec", "code_execute", "read_file", "write_file", "list_dir", "web_fetch", "web_search", "kb_search",
-		"email_send", "handoff_to_owner", "github_create_pr", "mcp_files_read", "workflow_start", "workflow_propose",
+		"email_send", "handoff_to_owner", "plugin_github_create_pr", "mcp_files_read", "workflow_start", "workflow_propose",
 	}
 	tests := []struct {
 		name       string

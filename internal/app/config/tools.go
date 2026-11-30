@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/anggasct/aura/internal/modules/fetch"
-	"github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/search"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/platform/configkit"
@@ -24,7 +23,6 @@ type Tools struct {
 	Exec                      shellexec.Config `json:"exec"`
 	Fetch                     fetch.Config     `json:"fetch"`
 	WebSearch                 search.Config    `json:"web_search"`
-	GitHub                    github.Config    `json:"github,omitzero"`
 }
 
 func DefaultTools() *Tools {
@@ -58,9 +56,6 @@ func (t *Tools) Validate() error {
 		return err
 	}
 	if err := configkit.Under("fetch", t.Fetch.Validate()); err != nil {
-		return err
-	}
-	if err := configkit.Under("github", t.GitHub.Validate()); err != nil {
 		return err
 	}
 	return configkit.Under("web_search", t.WebSearch.Validate())

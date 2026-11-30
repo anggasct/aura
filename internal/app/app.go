@@ -30,7 +30,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
-	"github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
@@ -674,7 +673,7 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	for _, value := range slices.Concat(githubCredentialSecrets(in.result.Config), emailAccountSecrets(in.result.Config)) {
+	for _, value := range emailAccountSecrets(in.result.Config) {
 		broker.RegisterSecret(value)
 	}
 	executor, err := runtimeadk.NewBrokerExecutor(broker, host)
@@ -684,25 +683,11 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 	return broker, executor, artifacts, nil
 }
 
-func githubCredentialSecrets(cfg *appconfig.Config) []string {
-	if cfg == nil || cfg.Tools == nil {
-		return nil
-	}
-	return cfg.Tools.GitHub.SecretValues()
-}
-
 func emailAccountSecrets(cfg *appconfig.Config) []string {
 	if cfg == nil {
 		return nil
 	}
 	return cfg.Channels.Email.SecretValues()
-}
-
-func githubCredentials(cfg *appconfig.Config) []github.Credential {
-	if cfg == nil || cfg.Tools == nil {
-		return nil
-	}
-	return cfg.Tools.GitHub.Credentials
 }
 
 type lifecycleStage struct {
@@ -2101,7 +2086,7 @@ func (b *build) addEdgeListeners() error {
 		if err != nil {
 			return err
 		}
-		githubAdapter, err := github.NewAdapter(newWorkflowCorrelationStore(runs), runtime, b.logger)
+		githubAdapter, err := workflow.NewGitHubWebhookAdapter(runs, runtime, b.logger)
 		if err != nil {
 			return err
 		}

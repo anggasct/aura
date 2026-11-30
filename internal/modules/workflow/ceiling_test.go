@@ -23,7 +23,7 @@ func ceilingTestCatalog() []tools.Definition {
 		{Name: "list_dir", Version: tools.Version},
 		{Name: "web_fetch", Version: tools.Version, ExternalSink: true},
 		{Name: "web_search", Version: tools.Version, ExternalSink: true},
-		{Name: "github_comment", Version: tools.Version, OptIn: true, Effectful: true},
+		{Name: "email_send", Version: tools.Version, OptIn: true, Effectful: true},
 	}
 }
 
@@ -51,9 +51,9 @@ func ceilingTestRegistry(t *testing.T) *auraagent.Registry {
 	overrides := []auraagent.Persona{
 		{ID: "open", Description: "no list", Instructions: "work"},
 		{ID: "lister", Description: "lists one", Instructions: "work", Tools: []string{"read_file"}},
-		{ID: "gh", Description: "lists github", Instructions: "work", Tools: []string{"github_comment"}},
+		{ID: "gh", Description: "lists email", Instructions: "work", Tools: []string{"email_send"}},
 	}
-	known := []string{"read_file", "write_file", "exec", "list_dir", "web_fetch", "web_search", "github_comment"}
+	known := []string{"read_file", "write_file", "exec", "list_dir", "web_fetch", "web_search", "email_send"}
 	registry, err := auraagent.Build(overrides, known, ceilingTestCatalog(), []string{"primary"}, "en")
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +63,9 @@ func ceilingTestRegistry(t *testing.T) *auraagent.Registry {
 
 func ceilingSpec(toolID string) *Spec {
 	args := json.RawMessage(`{"path":"a","content":"b"}`)
+	if toolID == emailSendToolName {
+		args = json.RawMessage(`{"account":"work","to":"a@example.com","subject":"hi","body":"hello"}`)
+	}
 	return &Spec{ID: "gen_ceiling", Goal: "Check the ceiling", Version: 1, Source: SourceGenerated, Steps: []StepSpec{
 		{ID: "approve", Executor: ExecutorSpec{Kind: KindApproval}, Timeout: time.Minute},
 		{ID: "act", DependsOn: []string{"approve"}, Executor: ExecutorSpec{Kind: KindTool, ToolID: &toolID, ToolArgs: args}, Timeout: time.Minute},
@@ -71,7 +74,7 @@ func ceilingSpec(toolID string) *Spec {
 
 func TestProposalCeilingUsesTheSharedPredicate(t *testing.T) {
 	registry := ceilingTestRegistry(t)
-	comment := tools.Definition{Name: "github_comment", Version: tools.Version, OptIn: true, Effectful: true}
+	comment := tools.Definition{Name: "email_send", Version: tools.Version, OptIn: true, Effectful: true}
 	tests := []struct {
 		name     string
 		persona  string
@@ -80,8 +83,8 @@ func TestProposalCeilingUsesTheSharedPredicate(t *testing.T) {
 		wantCode ErrorCode
 	}{
 		{name: "an empty list allows a plain builtin", persona: "open", tool: "write_file"},
-		{name: "an empty list refuses an opt-in tool", persona: "open", tool: "github_comment", wantCode: ErrorCodeCapabilityExceeded},
-		{name: "a listed opt-in tool is allowed", persona: "gh", tool: "github_comment"},
+		{name: "an empty list refuses an opt-in tool", persona: "open", tool: "email_send", wantCode: ErrorCodeCapabilityExceeded},
+		{name: "a listed opt-in tool is allowed", persona: "gh", tool: "email_send"},
 		{name: "an unlisted tool is refused", persona: "lister", tool: "write_file", wantCode: ErrorCodeCapabilityExceeded},
 		{name: "an unknown persona is refused", persona: "ghost", tool: "write_file", wantCode: ErrorCodePersonaMissing},
 		{name: "a missing predicate refuses every tool step", persona: "open", tool: "write_file", noRule: true, wantCode: ErrorCodeCapabilityExceeded},
@@ -89,10 +92,16 @@ func TestProposalCeilingUsesTheSharedPredicate(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			deps := testValidationDeps()
-			deps.KnownTools = append(deps.KnownTools, "github_comment")
-			deps.EffectfulTools = append(deps.EffectfulTools, "github_comment")
+			deps.KnownTools = append(deps.KnownTools, "email_send")
+			deps.EffectfulTools = append(deps.EffectfulTools, "email_send")
 			deps.Agents = registry
 			deps.StepAllowed = registryStepAllowed(registry, comment)
+			deps.EmailAccount = func(name string) (EmailAccount, bool) {
+				if name == "work" {
+					return EmailAccount{Name: "work", Address: "work@example.com", Persona: "gh"}, true
+				}
+				return EmailAccount{}, false
+			}
 			if tc.noRule {
 				deps.StepAllowed = nil
 			}
@@ -377,7 +386,7 @@ func agentCeilingRegistry(t *testing.T) *auraagent.Registry {
 		{ID: "reader", Description: "lists one", Instructions: "work", Audience: auraagent.AudiencePublic, Tools: []string{"read_file"}, PrincipalTools: []string{"read_file"}, PublicTools: []string{"read_file"}},
 		{ID: "inner", Description: "owner only", Instructions: "work", Audience: auraagent.AudienceOwner, Tools: listing},
 	}
-	known := []string{"read_file", "write_file", "exec", "list_dir", "web_fetch", "web_search", "github_comment"}
+	known := []string{"read_file", "write_file", "exec", "list_dir", "web_fetch", "web_search", "email_send"}
 	registry, err := auraagent.Build(overrides, known, ceilingTestCatalog(), []string{"primary"}, "en")
 	if err != nil {
 		t.Fatal(err)

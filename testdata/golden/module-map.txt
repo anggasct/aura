@@ -77,7 +77,6 @@ internal/modules/
   internal/modules/eval/persona (package personaeval)
   internal/modules/fetch
   internal/modules/filesystem
-  internal/modules/github
   internal/modules/gitsync
   internal/modules/handoff
   internal/modules/knowledge

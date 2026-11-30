@@ -3,49 +3,58 @@
 package app
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/child"
-	githubadapter "github.com/anggasct/aura/internal/modules/github"
+	"github.com/anggasct/aura/internal/modules/mcp"
+	"github.com/anggasct/aura/internal/modules/plugin"
+	"github.com/anggasct/aura/internal/modules/plugin/connector"
+	"github.com/anggasct/aura/internal/modules/plugin/wire"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/principal"
-	"github.com/anggasct/aura/internal/platform/secret/secrettest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/toolbroker/toolbrokertest"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
+	ghconnector "github.com/anggasct/aura/plugins/github/connector"
 )
 
 const (
-	stubBuildTool   = "stub-build"
-	stubShipTool    = "stub-ship"
-	holdSignal      = "wait.hold"
-	generatedID     = "gen_crash_resume"
-	proofTokenEnv   = "AURA_PROOF_GITHUB_TOKEN"
-	proofCredential = "proof"
-	proofToken      = "proof-token"
-	proofPullID     = "org/repo#42"
-	childID         = "child-1"
-	childParent     = "session-parent"
-	childSession    = "session-child"
-	childTask       = "CHILD-TASK"
-	gateSignal      = "approval.gate"
-	mergeSignal     = "approval.approve_merge"
-	approveOutcome  = `{"decision":"approve"}`
+	stubBuildTool  = "stub-build"
+	stubShipTool   = "stub-ship"
+	holdSignal     = "wait.hold"
+	generatedID    = "gen_crash_resume"
+	proofTokenEnv  = "AURA_PROOF_GITHUB_TOKEN"
+	proofToken     = "proof-token"
+	proofPullID    = "org/repo#42"
+	childID        = "child-1"
+	childParent    = "session-parent"
+	childSession   = "session-child"
+	childTask      = "CHILD-TASK"
+	gateSignal     = "approval.gate"
+	mergeSignal    = "approval.approve_merge"
+	approveOutcome = `{"decision":"approve"}`
 )
 
 type runScenario struct {
@@ -76,6 +85,7 @@ type workflowShape struct {
 	spec            func() *workflow.Spec
 	known           []string
 	effectful       []string
+	plugins         []string
 	budget          workflow.Budget
 	resumeFromStore bool
 	stubs           []workflowStub
@@ -108,10 +118,13 @@ var generatedWorkflow = &workflowShape{
 	stubs:           buildAndShipStubs,
 }
 
+var pluginGitHubWriteTools = []string{"plugin_github_create_pr", "plugin_github_comment", "plugin_github_merge"}
+
 var proofWorkflow = &workflowShape{
-	spec:      func() *workflow.Spec { return proofSpec(proofCredential) },
-	known:     githubadapter.ToolNames(),
-	effectful: githubadapter.ToolNames(),
+	spec:      proofSpec,
+	known:     pluginGitHubWriteTools,
+	effectful: pluginGitHubWriteTools,
+	plugins:   []string{"github"},
 	wire:      registerGitHubOnTheStub,
 }
 
@@ -130,8 +143,14 @@ const scenarioPersona = "scenario"
 
 func (w *workflowShape) registry(t *testing.T) *auraagent.Registry {
 	t.Helper()
-	persona := auraagent.Persona{ID: scenarioPersona, Description: "runs the scenario tools", Instructions: "run the listed tools", Tools: w.known}
-	registry, err := auraagent.Build([]auraagent.Persona{persona}, w.known, appconfig.BuiltinToolDefinitions(), []string{"primary"}, "en")
+	persona := auraagent.Persona{ID: scenarioPersona, Description: "runs the scenario tools", Instructions: "run the listed tools", Plugins: w.plugins}
+	known := w.known
+	if len(w.plugins) == 0 {
+		persona.Tools = w.known
+	} else {
+		known = nil
+	}
+	registry, err := auraagent.Build([]auraagent.Persona{persona}, known, appconfig.BuiltinToolDefinitions(), []string{"primary"}, "en")
 	if err != nil {
 		t.Fatalf("agent registry: %v", err)
 	}
@@ -300,7 +319,7 @@ func (okAgentRunner) RunStep(context.Context, *workflow.AgentStepCall) (workflow
 	return workflow.AgentStepResult{Output: json.RawMessage(`{"ok":true}`)}, nil
 }
 
-func proofSpec(credential string) *workflow.Spec {
+func proofSpec() *workflow.Spec {
 	tool := func(id, toolID, args string, depends ...string) workflow.StepSpec {
 		return workflow.StepSpec{
 			ID: id, DependsOn: depends,
@@ -322,19 +341,81 @@ func proofSpec(credential string) *workflow.Spec {
 			{ID: "gate", Executor: workflow.ExecutorSpec{Kind: workflow.KindApproval}, Timeout: 10 * time.Minute},
 			agent("implement", engineer, "gate"),
 			agent("test", engineer, "implement"),
-			tool("open_pr", githubadapter.ToolCreatePR,
-				`{"repo":"org/repo","title":"Add thing","head":"feature","base":"main","credential_name":"`+credential+`"}`, "test"),
+			tool("open_pr", "plugin_github_create_pr",
+				`{"repo":"org/repo","title":"Add thing","head":"feature","base":"main"}`, "test"),
 			{ID: "hold_ci", DependsOn: []string{"open_pr"},
 				Executor: workflow.ExecutorSpec{Kind: workflow.KindWait, Event: &ciEvent, ExternalRef: &openPR},
 				Timeout:  10 * time.Minute},
-			tool("review", githubadapter.ToolComment,
-				`{"repo":"org/repo","number":42,"body":"looks good","credential_name":"`+credential+`"}`, "hold_ci"),
+			tool("review", "plugin_github_comment",
+				`{"repo":"org/repo","number":42,"body":"looks good"}`, "hold_ci"),
 			{ID: "approve_merge", DependsOn: []string{"review"},
 				Executor: workflow.ExecutorSpec{Kind: workflow.KindApproval}, Timeout: 10 * time.Minute},
-			tool("merge_pr", githubadapter.ToolMerge,
-				`{"repo":"org/repo","number":42,"sha":"0123456789abcdef0123456789abcdef01234567","merge_method":"merge","credential_name":"`+credential+`"}`, "approve_merge"),
+			tool("merge_pr", "plugin_github_merge",
+				`{"repo":"org/repo","number":42,"sha":"0123456789abcdef0123456789abcdef01234567","merge_method":"merge"}`, "approve_merge"),
 		},
 	}
+}
+
+type durablePipeSession struct {
+	mu     sync.Mutex
+	inW    *io.PipeWriter
+	outR   *bufio.Reader
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (s *durablePipeSession) Request(ctx context.Context, payload []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.inW.Write(append(bytes.Clone(payload), '\n')); err != nil {
+		return nil, err
+	}
+	type result struct {
+		line []byte
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		line, err := s.outR.ReadBytes('\n')
+		ch <- result{line: bytes.TrimSuffix(line, []byte("\n")), err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-ch:
+		return r.line, r.err
+	}
+}
+
+func (s *durablePipeSession) Close(context.Context) error {
+	s.cancel()
+	_ = s.inW.Close()
+	<-s.done
+	return nil
+}
+
+type durablePipeStarter struct{}
+
+func (durablePipeStarter) StartSession(ctx context.Context, _ *connector.SessionRequest) (connector.Session, error) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	serveCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() { _ = outW.Close() }()
+		_ = wire.Serve(serveCtx, inR, outW, ghconnector.New())
+	}()
+	return &durablePipeSession{inW: inW, outR: bufio.NewReaderSize(outR, 2<<20), cancel: cancel, done: done}, nil
+}
+
+type durableProofBearer struct{}
+
+func (durableProofBearer) Ready(context.Context) error { return nil }
+
+func (durableProofBearer) Authorize(_ context.Context, req *http.Request) error {
+	req.Header.Set("Authorization", "Bearer "+os.Getenv(proofTokenEnv))
+	return nil
 }
 
 func registerGitHubOnTheStub(t *testing.T, life *runLife, runner *workflow.ToolStepRunner) workflow.ToolRunner {
@@ -343,13 +424,64 @@ func registerGitHubOnTheStub(t *testing.T, life *runLife, runner *workflow.ToolS
 	if !ok {
 		t.Fatalf("broker is %T, want *toolbroker.Broker", runner.Broker())
 	}
-	provider, err := githubadapter.NewToolProvider(&githubadapter.ToolOptions{BaseURL: life.plan.GitHub, HTTPClient: &http.Client{}, Credentials: []githubadapter.Credential{{Name: proofCredential, Ref: secrettest.Ref("env://" + proofTokenEnv)}}})
+	parsed, err := url.Parse(life.plan.GitHub)
 	if err != nil {
-		t.Fatalf("build the github tools: %v", err)
+		t.Fatalf("parse github stub url: %v", err)
 	}
-	if err := broker.RegisterProvider(provider); err != nil {
-		t.Fatalf("register the github tools: %v", err)
+	manifestData, err := os.ReadFile("../../plugins/github/plugin.yaml")
+	if err != nil {
+		t.Fatalf("read github manifest: %v", err)
 	}
+	manifest, err := plugin.ParseManifest(manifestData)
+	if err != nil {
+		t.Fatalf("parse github manifest: %v", err)
+	}
+	cfg := connector.Config{
+		ID:              manifest.ID,
+		Executable:      "/in-process",
+		WorkingDir:      t.TempDir(),
+		StartupTimeout:  10 * time.Second,
+		RequestTimeout:  30 * time.Second,
+		MaxMessageBytes: 1 << 20,
+		Egress:          manifest.Egress,
+		Auth:            durableProofBearer{},
+		AuthHosts:       manifest.Auth.Hosts,
+	}
+	for i := range manifest.Tools {
+		tool := &manifest.Tools[i]
+		cfg.Tools = append(cfg.Tools, connector.Tool{
+			Name:            tool.Name,
+			Description:     tool.Description,
+			Effect:          tool.Tier == plugin.TierEffect,
+			Display:         tool.Display,
+			ExactDisplay:    tool.ExactDisplay,
+			NoStandingGrant: tool.NoStandingGrant,
+		})
+	}
+	dialer := &net.Dialer{}
+	client := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true},
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return dialer.DialContext(ctx, network, parsed.Host)
+			},
+		},
+	}
+	manager, err := connector.NewManager(&connector.ManagerOptions{
+		Broker:     broker,
+		Logger:     slog.New(slog.DiscardHandler),
+		Starter:    durablePipeStarter{},
+		HTTPClient: client,
+		Validator:  mcp.MakeValidator,
+		Plugins:    []connector.Config{cfg},
+	})
+	if err != nil {
+		t.Fatalf("connector.NewManager: %v", err)
+	}
+	if err := manager.Start(t.Context()); err != nil {
+		t.Fatalf("manager.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close(context.WithoutCancel(t.Context())) })
 	return runner
 }
 
@@ -372,10 +504,18 @@ func startGitHubStub(t *testing.T) *gitHubStub {
 	t.Helper()
 	stub := &gitHubStub{}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /repos/org/repo/pulls", stub.answer(&stub.creates, http.StatusCreated, `{"number":42,"html_url":"https://github.com/org/repo/pull/42"}`))
-	mux.HandleFunc("/repos/org/repo/pulls/42/merge", stub.answer(&stub.merges, http.StatusOK, `{"merged":true,"sha":"deadbeef"}`))
-	mux.HandleFunc("/repos/org/repo/issues/42/comments", stub.answer(&stub.notes, http.StatusCreated, `{"id":99,"html_url":"https://github.com/org/repo/pull/42#issuecomment-99"}`))
-	stub.server = httptest.NewServer(mux)
+	mux.HandleFunc("POST /repos/org/repo/pulls", stub.answer(&stub.creates, http.StatusCreated, `{"number":42,"draft":false,"head":{"sha":"0123456789abcdef0123456789abcdef01234567"},"html_url":"https://github.com/org/repo/pull/42"}`))
+	mux.HandleFunc("GET /repos/org/repo/pulls/42", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+proofToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"number":42,"state":"open","draft":false,"merged":false,"head":{"sha":"0123456789abcdef0123456789abcdef01234567"}}`))
+	})
+	mux.HandleFunc("PUT /repos/org/repo/pulls/42/merge", stub.answer(&stub.merges, http.StatusOK, `{"merged":true,"sha":"deadbeef"}`))
+	mux.HandleFunc("POST /repos/org/repo/issues/42/comments", stub.answer(&stub.notes, http.StatusCreated, `{"id":99,"html_url":"https://github.com/org/repo/pull/42#issuecomment-99"}`))
+	stub.server = httptest.NewTLSServer(mux)
 	t.Cleanup(stub.server.Close)
 	return stub
 }

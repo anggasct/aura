@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/search"
 	"github.com/anggasct/aura/internal/platform/secret"
 )
@@ -42,13 +41,6 @@ func fileSecret(name, path string) ConfiguredSecret {
 
 func literalSecret(name, value string) ConfiguredSecret {
 	return ConfiguredSecret{Name: name, Resolve: func() (string, error) { return value, nil }}
-}
-
-func githubCredentials(cfg *Config) []github.Credential {
-	if cfg == nil || cfg.Tools == nil {
-		return nil
-	}
-	return cfg.Tools.GitHub.Credentials
 }
 
 func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
@@ -91,9 +83,6 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 		if key.SecretEnv != "" {
 			secrets = append(secrets, environmentSecret("webhook_"+key.ID, key.SecretEnv))
 		}
-	}
-	for _, credential := range githubCredentials(cfg) {
-		secrets = append(secrets, ConfiguredSecret{Name: "github_credential_" + credential.Name, Optional: true, Resolve: credential.Ref.Reference().Resolve})
 	}
 	for name := range cfg.Models.Definitions {
 		def := cfg.Models.Definitions[name]

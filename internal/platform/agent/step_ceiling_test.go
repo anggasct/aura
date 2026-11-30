@@ -9,7 +9,7 @@ import (
 
 func TestStepToolAllowedByClass(t *testing.T) {
 	read := tools.Definition{Name: "read_file", Version: tools.Version}
-	comment := tools.Definition{Name: "github_comment", Version: tools.Version, OptIn: true}
+	comment := tools.Definition{Name: "email_send", Version: tools.Version, OptIn: true}
 	remote := tools.Definition{Name: "srv_lookup", Version: tools.Version, Server: "srv"}
 	plugged := tools.Definition{Name: "ext.search", Version: tools.Version, Plugin: &tools.PluginRef{ID: "ext"}}
 	search := tools.Definition{Name: tools.KBSearchToolName, Version: tools.Version}
@@ -24,7 +24,7 @@ func TestStepToolAllowedByClass(t *testing.T) {
 	}{
 		{name: "owner lists the tool", definition: Definition{Tools: []string{"read_file"}}, class: principal.ClassOwner, tool: &read, want: true},
 		{name: "owner does not list the tool", definition: Definition{Tools: []string{"write_file"}}, class: principal.ClassOwner, tool: &read},
-		{name: "owner lists an opt-in tool", definition: Definition{Tools: []string{"github_comment"}}, class: principal.ClassOwner, tool: &comment, want: true},
+		{name: "owner lists an opt-in tool", definition: Definition{Tools: []string{"email_send"}}, class: principal.ClassOwner, tool: &comment, want: true},
 		{name: "owner lists a server's tools", definition: Definition{Tools: []string{tools.MCPServerEntry("srv")}}, class: principal.ClassOwner, tool: &remote, want: true},
 		{name: "owner lists a plugin", definition: Definition{Tools: []string{"read_file"}, Plugins: []string{"ext"}}, class: principal.ClassOwner, tool: &plugged, want: true},
 		{name: "owner without plugin in Plugins is denied", definition: Definition{Tools: []string{"read_file"}, Plugins: []string{"other"}}, class: principal.ClassOwner, tool: &plugged},

@@ -463,7 +463,7 @@ func withCondition(step StepSpec, source string) StepSpec {
 
 func agentGraphDeps() *ValidationDeps {
 	deps := testValidationDeps()
-	deps.KnownTools = []string{"read_file", "write_file", "exec", "code_execute", "kb_search", "web_search", "web_fetch", "github_comment"}
+	deps.KnownTools = []string{"read_file", "write_file", "exec", "code_execute", "kb_search", "web_search", "web_fetch", "email_send"}
 	deps.EffectfulTools = nil
 	return deps
 }
@@ -538,7 +538,7 @@ func TestValidateAgentStep(t *testing.T) {
 		{name: "json output with the largest budget", mutate: foreign(func(e *ExecutorSpec) { e.Output = OutputJSON; e.MaxTokens = intPtr(MaxAgentMaxTokens) })},
 		{name: "prompt of 2000 runes with newlines", mutate: foreign(func(e *ExecutorSpec) { e.Prompt = strings.Repeat("é\n", 1000) })},
 	}
-	for _, forbidden := range []string{"write_file", "exec", "code_execute", "email_send", "handoff_to_owner", "github_create_pr", "mcp_files_read", "plugin_weather_lookup", "workflow_start", "kb_search"} {
+	for _, forbidden := range []string{"write_file", "exec", "code_execute", "email_send", "handoff_to_owner", "plugin_github_create_pr", "mcp_files_read", "plugin_weather_lookup", "workflow_start", "kb_search"} {
 		cases = append(cases, struct {
 			name     string
 			mutate   func(*Spec)

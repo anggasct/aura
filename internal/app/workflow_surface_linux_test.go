@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,7 +23,6 @@ import (
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/email"
 	kitapproval "github.com/anggasct/aura/internal/channels/kit/approval"
-	"github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -32,7 +30,6 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
-	"github.com/anggasct/aura/internal/platform/secret/secrettest"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/toolbroker/toolbrokertest"
@@ -41,64 +38,52 @@ import (
 )
 
 const (
-	opsPersona   = "ops"
-	lobbyPersona = "lobby"
-	gitHubToken  = "AURA_TEST_GITHUB_TOKEN"
-	trustedID    = "discord:111"
-	publicID     = "discord:222"
-	recordedTool = "record_call"
+	opsPersona              = "ops"
+	lobbyPersona            = "lobby"
+	pluginGitHubCommentTool = "plugin_github_comment"
+	trustedID               = "discord:111"
+	publicID                = "discord:222"
+	recordedTool            = "record_call"
 )
 
 func surfacePersonas(cfg *appconfig.Config) {
-	cfg.Tools.GitHub.Credentials = []github.Credential{{Name: "ci", Ref: secrettest.Ref("env://" + gitHubToken)}}
 	withProbePersona(cfg)
 	cfg.Agents.Definitions = append(cfg.Agents.Definitions,
 		auraagent.Persona{
 			ID: opsPersona, Description: "d", Instructions: "i", Audience: auraagent.AudienceTrusted,
-			Tools: []string{"read_file", "write_file", github.ToolComment}, PrincipalTools: []string{"write_file", github.ToolComment},
+			Plugins: []string{"github"}, Tools: []string{"read_file", "write_file"}, PrincipalTools: []string{"write_file", pluginGitHubCommentTool},
 		},
 		auraagent.Persona{
 			ID: lobbyPersona, Description: "d", Instructions: "i", Audience: auraagent.AudiencePublic,
-			Tools: []string{"read_file", "write_file", github.ToolComment}, PrincipalTools: []string{"read_file"}, PublicTools: []string{"read_file"},
+			Plugins: []string{"github"}, Tools: []string{"read_file", "write_file"}, PrincipalTools: []string{"read_file"}, PublicTools: []string{"read_file"},
 		},
 	)
 }
 
 type gitHubCommentStub struct {
+	api      *githubPluginAPI
 	comments atomic.Int64
 }
 
 func startGitHubCommentStub(t *testing.T) *gitHubCommentStub {
 	t.Helper()
-	stub := &gitHubCommentStub{}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /repos/org/repo/issues/7/comments", func(w http.ResponseWriter, _ *http.Request) {
-		stub.comments.Add(1)
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"id":99,"html_url":"https://github.com/org/repo/issues/7#issuecomment-99"}`))
+	stub := &gitHubCommentStub{api: newGitHubPluginAPI(t)}
+	stub.api.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/repos/org/repo/issues/7/comments" {
+			stub.comments.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":99,"html_url":"https://github.com/org/repo/issues/7#issuecomment-99"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
 	})
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	t.Setenv(gitHubToken, "ghp-test-token")
-	t.Setenv("AURA_TEST_GITHUB_BASE", server.URL)
 	return stub
 }
 
-func (r *surfaceRig) pointGitHubAtTheStub(t *testing.T) {
+func (r *surfaceRig) pointGitHubAtTheStub(t *testing.T, stub *gitHubCommentStub) {
 	t.Helper()
-	for _, name := range github.ToolNames() {
-		r.executor.Broker().UnregisterTool(name, github.ToolVersion)
-	}
-	provider, err := github.NewToolProvider(&github.ToolOptions{
-		BaseURL: os.Getenv("AURA_TEST_GITHUB_BASE"), HTTPClient: &http.Client{},
-		Credentials: []github.Credential{{Name: "ci", Ref: secrettest.Ref("env://" + gitHubToken)}},
-	})
-	if err != nil {
-		t.Fatalf("build the github tools on the stub: %v", err)
-	}
-	if err := r.executor.Broker().RegisterProvider(provider); err != nil {
-		t.Fatalf("register the github tools on the stub: %v", err)
-	}
+	registerGitHubPluginOnBroker(t, r.executor.Broker(), stub.api)
 }
 
 type recordedGrants struct {
@@ -212,7 +197,7 @@ func fileExists(t *testing.T, workspace, name string) bool {
 }
 
 func commentArgs() json.RawMessage {
-	return json.RawMessage(`{"repo":"org/repo","number":7,"body":"hi","credential_name":"ci"}`)
+	return json.RawMessage(`{"repo":"org/repo","number":7,"body":"hi"}`)
 }
 
 func (o *workflowOwnerCards) asked() []workflowCard {
@@ -252,7 +237,7 @@ func TestWorkflowAttachRule(t *testing.T) {
 	stub := startGitHubCommentStub(t)
 	owner := &workflowOwnerCards{}
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
-	rig.pointGitHubAtTheStub(t)
+	rig.pointGitHubAtTheStub(t, stub)
 	if err := os.WriteFile(filepath.Join(rig.workspace, "seed.txt"), []byte("seed"), 0o600); err != nil {
 		t.Fatalf("seed the workspace: %v", err)
 	}
@@ -274,21 +259,21 @@ func TestWorkflowAttachRule(t *testing.T) {
 		{name: "owner installed write_file", origin: ownerOrigin, kind: workflow.ApprovalInstalled, tool: "write_file", want: attached},
 		{name: "owner proposal write_file", origin: ownerOrigin, kind: workflow.ApprovalProposal, tool: "write_file", want: attached},
 		{name: "owner routine write_file", origin: ownerOrigin, kind: workflow.ApprovalRoutine, tool: "write_file", want: attached},
-		{name: "owner installed github_comment", origin: ownerOrigin, kind: workflow.ApprovalInstalled, tool: github.ToolComment, want: attached},
-		{name: "owner proposal github_comment", origin: ownerOrigin, kind: workflow.ApprovalProposal, tool: github.ToolComment, want: attached},
-		{name: "owner routine github_comment", origin: ownerOrigin, kind: workflow.ApprovalRoutine, tool: github.ToolComment, want: attached},
+		{name: "owner installed github_comment", origin: ownerOrigin, kind: workflow.ApprovalInstalled, tool: pluginGitHubCommentTool, want: attached},
+		{name: "owner proposal github_comment", origin: ownerOrigin, kind: workflow.ApprovalProposal, tool: pluginGitHubCommentTool, want: attached},
+		{name: "owner routine github_comment", origin: ownerOrigin, kind: workflow.ApprovalRoutine, tool: pluginGitHubCommentTool, want: attached},
 		{name: "trusted installed write_file in its principal_tools", origin: trustedOrigin, kind: workflow.ApprovalInstalled, tool: "write_file", want: attached},
 		{name: "trusted proposal write_file in its principal_tools", origin: trustedOrigin, kind: workflow.ApprovalProposal, tool: "write_file", want: attached},
 		{name: "trusted routine write_file in its principal_tools", origin: trustedOrigin, kind: workflow.ApprovalRoutine, tool: "write_file", want: attached},
-		{name: "trusted installed github_comment", origin: trustedOrigin, kind: workflow.ApprovalInstalled, tool: github.ToolComment, want: card},
-		{name: "trusted proposal github_comment", origin: trustedOrigin, kind: workflow.ApprovalProposal, tool: github.ToolComment, want: card},
-		{name: "trusted routine github_comment", origin: trustedOrigin, kind: workflow.ApprovalRoutine, tool: github.ToolComment, want: card},
+		{name: "trusted installed github_comment", origin: trustedOrigin, kind: workflow.ApprovalInstalled, tool: pluginGitHubCommentTool, want: card},
+		{name: "trusted proposal github_comment", origin: trustedOrigin, kind: workflow.ApprovalProposal, tool: pluginGitHubCommentTool, want: card},
+		{name: "trusted routine github_comment", origin: trustedOrigin, kind: workflow.ApprovalRoutine, tool: pluginGitHubCommentTool, want: card},
 		{name: "trusted write_file with invalid arguments", origin: trustedOrigin, kind: workflow.ApprovalInstalled, tool: "write_file", args: json.RawMessage(`{"path":""}`), want: refused, wantCode: string(toolbroker.ResultInvalidArgument)},
 		{name: "public installed write_file", origin: publicOrigin, kind: workflow.ApprovalInstalled, tool: "write_file", want: refused, wantWorkflowCode: workflow.ErrorCodeCapabilityExceeded},
 		{name: "public installed read_file", origin: publicOrigin, kind: workflow.ApprovalInstalled, tool: "read_file", args: json.RawMessage(`{"path":"seed.txt"}`), want: plain},
 		{name: "public proposal read_file", origin: publicOrigin, kind: workflow.ApprovalProposal, tool: "read_file", args: json.RawMessage(`{"path":"seed.txt"}`), want: plain},
-		{name: "owner class under another principal id", origin: surfaceOrigin{principal: trustedID, class: principal.ClassOwner, agent: opsPersona}, kind: workflow.ApprovalInstalled, tool: github.ToolComment, want: card},
-		{name: "owner id under the trusted class", origin: surfaceOrigin{principal: principal.OwnerID, class: principal.ClassTrusted, agent: opsPersona}, kind: workflow.ApprovalInstalled, tool: github.ToolComment, want: card},
+		{name: "owner class under another principal id", origin: surfaceOrigin{principal: trustedID, class: principal.ClassOwner, agent: opsPersona}, kind: workflow.ApprovalInstalled, tool: pluginGitHubCommentTool, want: card},
+		{name: "owner id under the trusted class", origin: surfaceOrigin{principal: principal.OwnerID, class: principal.ClassTrusted, agent: opsPersona}, kind: workflow.ApprovalInstalled, tool: pluginGitHubCommentTool, want: card},
 		{name: "owner tainted origin installed", origin: ownerOrigin, originTainted: true, kind: workflow.ApprovalInstalled, tool: "write_file", want: card},
 		{name: "owner tainted approval installed", origin: ownerOrigin, approvalTaint: true, kind: workflow.ApprovalInstalled, tool: "write_file", want: card},
 		{name: "owner tainted re-run of an untainted proposal", origin: ownerOrigin, originTainted: true, kind: workflow.ApprovalProposal, tool: "write_file", want: card},
@@ -312,7 +297,7 @@ func TestWorkflowAttachRule(t *testing.T) {
 			args := tc.args
 			if args == nil {
 				args = writeFileArgs(t, runID+".txt", "content")
-				if tc.tool == github.ToolComment {
+				if tc.tool == pluginGitHubCommentTool {
 					args = commentArgs()
 				}
 			}
@@ -367,7 +352,7 @@ func TestWorkflowAttachRule(t *testing.T) {
 			if tc.want == refused || tc.want == plain {
 				return
 			}
-			if tc.tool == github.ToolComment && stub.comments.Load()-commentsBefore != 1 {
+			if tc.tool == pluginGitHubCommentTool && stub.comments.Load()-commentsBefore != 1 {
 				t.Fatalf("github comments performed = %d, want 1", stub.comments.Load()-commentsBefore)
 			}
 			if tc.tool == "write_file" && !fileExists(t, rig.workspace, runID+".txt") {
@@ -439,15 +424,15 @@ func TestDelegatedInstalledGitHubStepAsksTheOwnerPerCall(t *testing.T) {
 	stub := startGitHubCommentStub(t)
 	owner := &workflowOwnerCards{}
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
-	rig.pointGitHubAtTheStub(t)
-	wantText, err := rig.runner.Broker().ExactCallText(github.ToolComment, commentArgs())
+	rig.pointGitHubAtTheStub(t, stub)
+	wantText, err := rig.runner.Broker().ExactCallText(pluginGitHubCommentTool, commentArgs())
 	if err != nil {
 		t.Fatalf("ExactCallText: %v", err)
 	}
 
 	t.Run("an approved card performs the effect once", func(t *testing.T) {
 		call := surfaceCall("run-card-approved", trustedOrigin, workflow.ApprovalInstalled)
-		if _, err := rig.runner.Invoke(stepContextFor(t, rig.db, call), github.ToolComment, commentArgs()); err != nil {
+		if _, err := rig.runner.Invoke(stepContextFor(t, rig.db, call), pluginGitHubCommentTool, commentArgs()); err != nil {
 			t.Fatalf("Invoke: %v", err)
 		}
 		cards := owner.asked()
@@ -478,7 +463,7 @@ func TestDelegatedInstalledGitHubStepAsksTheOwnerPerCall(t *testing.T) {
 		owner.mu.Unlock()
 		before := stub.comments.Load()
 		call := surfaceCall("run-card-rejected", trustedOrigin, workflow.ApprovalInstalled)
-		_, err := rig.runner.Invoke(stepContextFor(t, rig.db, call), github.ToolComment, commentArgs())
+		_, err := rig.runner.Invoke(stepContextFor(t, rig.db, call), pluginGitHubCommentTool, commentArgs())
 		codeIs(t, err, workflow.ErrorCodeApprovalRejected)
 		if stub.comments.Load() != before {
 			t.Fatal("a rejected call performed its effect")
@@ -488,7 +473,7 @@ func TestDelegatedInstalledGitHubStepAsksTheOwnerPerCall(t *testing.T) {
 	t.Run("the same definition started by the owner runs with no card", func(t *testing.T) {
 		cardsBefore, before := len(owner.asked()), stub.comments.Load()
 		call := surfaceCall("run-owner-started", ownerOrigin, workflow.ApprovalInstalled)
-		if _, err := rig.runner.Invoke(stepContextFor(t, rig.db, call), github.ToolComment, commentArgs()); err != nil {
+		if _, err := rig.runner.Invoke(stepContextFor(t, rig.db, call), pluginGitHubCommentTool, commentArgs()); err != nil {
 			t.Fatalf("Invoke: %v", err)
 		}
 		if len(owner.asked()) != cardsBefore || stub.comments.Load() != before+1 {

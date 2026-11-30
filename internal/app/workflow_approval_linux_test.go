@@ -13,12 +13,10 @@ import (
 	"time"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
-	"github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
-	"github.com/anggasct/aura/internal/platform/secret/secrettest"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -38,19 +36,11 @@ func githubProposalFixture(t *testing.T) *githubHarness {
 	if err := os.MkdirAll(cfg.Tools.Workspace, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Tools.GitHub.Credentials = []github.Credential{{Name: "ci", Ref: secrettest.Ref("env://AURA_TEST_GITHUB_TOKEN")}}
 	cfg.Agents = &auraagent.Config{Definitions: []auraagent.Persona{{
-		ID: "ops", Description: "operator", Instructions: "You plan work.", Tools: []string{"github_comment", "aura_workflow_propose"},
+		ID: "ops", Description: "operator", Instructions: "You plan work.", Plugins: []string{"github"}, Tools: []string{"aura_workflow_propose"},
 	}}}
 	registry, err := buildAgentRegistry(&cfg)
 	if err != nil {
-		t.Fatal(err)
-	}
-	deps, err := workflowValidationDeps(&cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := h.interpreter.LoadAll(t.Context(), nil, deps); err != nil {
 		t.Fatal(err)
 	}
 	executor, err := newTestToolExecutor(&toolExecutorInput{
@@ -60,7 +50,14 @@ func githubProposalFixture(t *testing.T) *githubHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registerGitHubModule(t, executor, &cfg)
+	registerGitHubPluginOnBroker(t, executor.Broker(), nil)
+	deps, err := workflowValidationDepsWithPlugins(t.Context(), &workflowToolsSource{cfg: &cfg, broker: executor.Broker()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.interpreter.LoadAll(t.Context(), nil, deps); err != nil {
+		t.Fatal(err)
+	}
 	h.registry = registry
 	h.cfg = &cfg
 	h.showCall = executor.Broker().ExactCallText
@@ -75,10 +72,10 @@ func commentProposal(t *testing.T, body string) json.RawMessage {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := `{"repo":"org/repo","number":7,"body":` + string(encoded) + `,"credential_name":"ci"}`
+	args := `{"repo":"org/repo","number":7,"body":` + string(encoded) + `}`
 	return json.RawMessage(`{"goal":"Comment on the pull request","steps":[
 	{"id":"approve","executor":{"kind":"approval"},"timeout":60000000000},
-	{"id":"comment","depends_on":["approve"],"executor":{"kind":"tool","tool":"github_comment","args":` + args + `},"timeout":60000000000}]}`)
+	{"id":"comment","depends_on":["approve"],"executor":{"kind":"tool","tool":"plugin_github_comment","args":` + args + `},"timeout":60000000000}]}`)
 }
 
 func TestProposalPlanUsesTheToolsApprovalDisplay(t *testing.T) {
@@ -89,10 +86,9 @@ func TestProposalPlanUsesTheToolsApprovalDisplay(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := strings.Join([]string{
-			"2. comment — run tool github_comment (after approve)",
+			"2. comment — run tool plugin_github_comment (after approve)",
 			"    repo: org/repo",
 			"    number: 7",
-			"    credential_name: ci",
 			"    body: looks good",
 		}, "\n")
 		if !strings.Contains(proposed.Plan, want) {
@@ -101,7 +97,7 @@ func TestProposalPlanUsesTheToolsApprovalDisplay(t *testing.T) {
 	})
 	t.Run("a call that does not fit the display is refused at propose time", func(t *testing.T) {
 		h := githubProposalFixture(t)
-		_, err := h.controller.Propose(t.Context(), h.owner, commentProposal(t, strings.Repeat("x", 2000)))
+		_, err := h.controller.Propose(t.Context(), h.owner, commentProposal(t, strings.Repeat("x", 1190)))
 		if !fault.HasCode(err, workflow.ErrorCodePlanUnshowable) || !strings.Contains(err.Error(), `step "comment"`) {
 			t.Fatalf("Propose = %v, want a %s rejection naming the step", err, workflow.ErrorCodePlanUnshowable)
 		}

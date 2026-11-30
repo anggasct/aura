@@ -204,7 +204,6 @@ func TestMainPersonaUsesKnowledgeMemorySchedulesAndWebTogether(t *testing.T) {
 		t.Fatalf("knowledge.NewOperations: %v", err)
 	}
 
-	cfg := appconfig.Default()
 	personas := []auraagent.Persona{{
 		ID:           "main",
 		Description:  "main personal assistant",
@@ -212,7 +211,7 @@ func TestMainPersonaUsesKnowledgeMemorySchedulesAndWebTogether(t *testing.T) {
 		Tools:        []string{"web_search", "web_fetch", "kb_search", "email_send", tools.OperationSearchToolName},
 		Knowledge:    []string{endStateTrustedCollection, endStateUntrustedCollection},
 	}}
-	agentRegistry, err := auraagent.Build(personas, personaToolNames(&cfg), appconfig.BuiltinToolDefinitions(), []string{"primary"}, "en")
+	agentRegistry, err := auraagent.Build(personas, personaToolNames(), appconfig.BuiltinToolDefinitions(), []string{"primary"}, "en")
 	if err != nil {
 		t.Fatalf("agent.Build: %v", err)
 	}

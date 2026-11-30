@@ -262,7 +262,7 @@ func ownerListableToolSet() (tools []tool.Tool, optIn, ownerOptIn map[string]boo
 		optIn[name] = true
 		ownerOptIn[name] = true
 	}
-	for _, name := range []string{"workflow_future", "handoff_to_owner", "github_create_pr", "email_send"} {
+	for _, name := range []string{"workflow_future", "handoff_to_owner", "email_send"} {
 		tools = append(tools, namedToolStub{name: name})
 		optIn[name] = true
 	}
@@ -279,7 +279,7 @@ func TestToolsForOffersOwnerOptInToolsOnlyToListedOwnerServerTurns(t *testing.T)
 	}
 	withRead := func(names ...string) []string { return append([]string{"read_file"}, names...) }
 	allSix := &auraagent.Definition{Tools: withRead(workflowToolNames...), PrincipalTools: withRead(), PublicTools: nil}
-	mixed := &auraagent.Definition{Tools: withRead(append(slices.Clone(workflowToolNames), "workflow_future", "handoff_to_owner", "github_create_pr", "email_send")...)}
+	mixed := &auraagent.Definition{Tools: withRead(append(slices.Clone(workflowToolNames), "workflow_future", "handoff_to_owner", "email_send")...)}
 	cases := map[string]struct {
 		definition *auraagent.Definition
 		class      principal.Class

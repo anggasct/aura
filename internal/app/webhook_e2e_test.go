@@ -11,7 +11,6 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
-	"github.com/anggasct/aura/internal/modules/github"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
@@ -111,9 +110,9 @@ func TestBuildWebhookListener(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workflow.NewStore: %v", err)
 	}
-	githubAdapter, err := github.NewAdapter(newWorkflowCorrelationStore(runs), runtime, slog.New(slog.DiscardHandler))
+	githubAdapter, err := workflow.NewGitHubWebhookAdapter(runs, runtime, slog.New(slog.DiscardHandler))
 	if err != nil {
-		t.Fatalf("github.NewAdapter: %v", err)
+		t.Fatalf("workflow.NewGitHubWebhookAdapter: %v", err)
 	}
 	ch, err := gatewaywebhook.New(&gatewaywebhook.Deps{
 		Config:     &cfg.Webhook,
