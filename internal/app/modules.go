@@ -4698,20 +4698,19 @@ func converseMetered(
 	definition *auraagent.Definition,
 	turns []string,
 ) ([]personaeval.Exchange, int64, error) {
-	type out struct {
-		transcript []personaeval.Exchange
-		costMicros int64
+	modelDefID := resolveModelDefID(cfg, definition.ModelRoute)
+	now := time.Now().UTC()
+	if err := requireModelPrice(prices, modelDefID, currency, now); err != nil {
+		return nil, 0, err
 	}
-	res, err := personaeval.WithEvalDB(ctx, principal.OwnerID, func(db *sql.DB) (out, error) {
+	var totalCost int64
+	transcript, err := personaeval.WithEvalDB(ctx, principal.OwnerID, func(db *sql.DB) ([]personaeval.Exchange, error) {
 		events := turnstore.NewEventStore(db)
 		executor, err := bm.newExecutor(turnstore.NewSessionService(db), definition)
 		if err != nil {
-			return out{}, err
+			return nil, err
 		}
-		modelDefID := resolveModelDefID(cfg, definition.ModelRoute)
-		transcript := make([]personaeval.Exchange, 0, len(turns))
-		var totalCost int64
-		now := time.Now().UTC()
+		out := make([]personaeval.Exchange, 0, len(turns))
 		for i, text := range turns {
 			req := &turn.TurnRequest{
 				TurnID:         fmt.Sprintf("capability-eval-live-%d", i+1),
@@ -4725,26 +4724,30 @@ func converseMetered(
 			var produced []turn.Event
 			for ev, err := range executor.Execute(ctx, req) {
 				if err != nil {
-					return out{}, fmt.Errorf("capability eval turn %d: %w", i+1, err)
+					return nil, fmt.Errorf("capability eval turn %d: %w", i+1, err)
 				}
 				if err := persistEvalEvent(ctx, events, req, &ev); err != nil {
-					return out{}, err
+					return nil, err
 				}
 				evModelDefID := ev.ModelDefinitionID
 				if evModelDefID == "" {
 					evModelDefID = modelDefID
 				}
-				totalCost += priceEventUsage(prices, evModelDefID, currency, ev.ProviderUsage, now)
+				cost, err := priceEventUsage(prices, evModelDefID, currency, ev.ProviderUsage, now)
+				if err != nil {
+					return nil, err
+				}
+				totalCost += cost
 				produced = append(produced, ev)
 			}
-			transcript = append(transcript, personaeval.Exchange{
+			out = append(out, personaeval.Exchange{
 				User:      text,
 				Assistant: strings.Join(runtimeengine.DeliveryTexts(produced), "\n"),
 			})
 		}
-		return out{transcript: transcript, costMicros: totalCost}, nil
+		return out, nil
 	})
-	return res.transcript, res.costMicros, err
+	return transcript, totalCost, err
 }
 
 func judgeMetered(bm behaviorModels, cfg *appconfig.Config, prices *usage.PriceRegistry, currency, route string) capabilityeval.Judge {
@@ -4761,15 +4764,18 @@ func judgeMetered(bm behaviorModels, cfg *appconfig.Config, prices *usage.PriceR
 		if err != nil {
 			return "", 0, err
 		}
+		modelDefID := resolveModelDefIDForName(cfg, effectiveRoute, name)
+		now := time.Now().UTC()
+		if err := requireModelPrice(prices, modelDefID, currency, now); err != nil {
+			return "", 0, err
+		}
 		llm, err := bm.models.LLM(ctx, name)
 		if err != nil {
 			return "", 0, fmt.Errorf("resolve judge model %q: %w", name, err)
 		}
-		modelDefID := resolveModelDefIDForName(cfg, effectiveRoute, name)
 		var temperature float32
 		var collected strings.Builder
 		var totalCost int64
-		now := time.Now().UTC()
 		for response, err := range llm.GenerateContent(ctx, &adkmodel.LLMRequest{
 			Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: prompt}}}},
 			Config:   &genai.GenerateContentConfig{Temperature: &temperature, MaxOutputTokens: judgeMaxOutputTokens},
@@ -4781,7 +4787,11 @@ func judgeMetered(bm behaviorModels, cfg *appconfig.Config, prices *usage.PriceR
 				continue
 			}
 			if response.UsageMetadata != nil {
-				totalCost += priceMetadata(prices, modelDefID, currency, response.UsageMetadata, now)
+				cost, err := priceMetadata(prices, modelDefID, currency, response.UsageMetadata, now)
+				if err != nil {
+					return "", totalCost, err
+				}
+				totalCost += cost
 			}
 			if response.Content == nil {
 				continue
@@ -4840,29 +4850,43 @@ func resolveModelDefID(cfg *appconfig.Config, route string) string {
 	return "primary"
 }
 
-func priceEventUsage(prices *usage.PriceRegistry, modelDefID, currency string, raw json.RawMessage, at time.Time) int64 {
-	if prices == nil || len(raw) == 0 {
-		return 0
+func requireModelPrice(prices *usage.PriceRegistry, modelDefID, currency string, at time.Time) error {
+	if prices == nil {
+		return fault.New(capabilityeval.ErrorCodeModelUnpriced, fmt.Sprintf("price registry unavailable for model %q", modelDefID))
+	}
+	price, err := prices.At(modelDefID, currency, at)
+	if err != nil || price == nil {
+		return fault.New(capabilityeval.ErrorCodeModelUnpriced, fmt.Sprintf("model %q has no price entry for currency %q", modelDefID, currency))
+	}
+	return nil
+}
+
+func priceEventUsage(prices *usage.PriceRegistry, modelDefID, currency string, raw json.RawMessage, at time.Time) (int64, error) {
+	if len(raw) == 0 {
+		return 0, nil
 	}
 	var meta genai.GenerateContentResponseUsageMetadata
 	if err := json.Unmarshal(raw, &meta); err != nil {
-		return 0
+		return 0, fmt.Errorf("parse provider usage: %w", err)
 	}
 	return priceMetadata(prices, modelDefID, currency, &meta, at)
 }
 
-func priceMetadata(prices *usage.PriceRegistry, modelDefID, currency string, meta *genai.GenerateContentResponseUsageMetadata, at time.Time) int64 {
-	if prices == nil || meta == nil {
-		return 0
+func priceMetadata(prices *usage.PriceRegistry, modelDefID, currency string, meta *genai.GenerateContentResponseUsageMetadata, at time.Time) (int64, error) {
+	if err := requireModelPrice(prices, modelDefID, currency, at); err != nil {
+		return 0, err
+	}
+	if meta == nil {
+		return 0, nil
 	}
 	price, err := prices.At(modelDefID, currency, at)
 	if err != nil || price == nil {
-		return 0
+		return 0, fault.New(capabilityeval.ErrorCodeModelUnpriced, fmt.Sprintf("model %q has no price entry for currency %q", modelDefID, currency))
 	}
 	return price.CostMicros(usage.Usage{
 		InputTokens:     int64(meta.PromptTokenCount),
 		OutputTokens:    int64(meta.CandidatesTokenCount),
 		CacheTokens:     int64(meta.CachedContentTokenCount),
 		ReasoningTokens: int64(meta.ThoughtsTokenCount),
-	})
+	}), nil
 }

@@ -19,6 +19,7 @@ const (
 	ErrorCodeInvalidState       ErrorCode = errorCodePrefix + "invalid_state"
 	ErrorCodeRunFailed          ErrorCode = errorCodePrefix + "run_failed"
 	ErrorCodeBudgetExhausted    ErrorCode = errorCodePrefix + "budget_exhausted"
+	ErrorCodeModelUnpriced      ErrorCode = errorCodePrefix + "model_unpriced"
 	ErrorCodeRegressionDetected ErrorCode = errorCodePrefix + "regression_detected"
 	ErrorCodeStorageFailed      ErrorCode = errorCodePrefix + "storage_failed"
 )

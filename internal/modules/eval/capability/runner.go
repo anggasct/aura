@@ -14,6 +14,7 @@ import (
 
 	"github.com/anggasct/aura/internal/modules/eval"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 )
 
@@ -439,7 +440,11 @@ func (r *Runner) executeRubric(ctx context.Context, c *EvalCase, base *RunCaseRe
 		base.CostMicros += convCost
 	}
 	if err != nil {
-		base.FailureCode = "converser_failed"
+		if fault.HasCode(err, ErrorCodeModelUnpriced) {
+			base.FailureCode = string(ErrorCodeModelUnpriced)
+		} else {
+			base.FailureCode = "converser_failed"
+		}
 		return
 	}
 	raw, judgeCost, err := r.judge(ctx, personaeval.JudgePrompt(spec.Rubric, transcript))
@@ -447,7 +452,11 @@ func (r *Runner) executeRubric(ctx context.Context, c *EvalCase, base *RunCaseRe
 		base.CostMicros += judgeCost
 	}
 	if err != nil {
-		base.FailureCode = "judge_failed"
+		if fault.HasCode(err, ErrorCodeModelUnpriced) {
+			base.FailureCode = string(ErrorCodeModelUnpriced)
+		} else {
+			base.FailureCode = "judge_failed"
+		}
 		return
 	}
 	score, _, ok := personaeval.ParseJudgment(raw)

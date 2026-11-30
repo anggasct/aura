@@ -110,6 +110,13 @@ func TestLimitationEvalJudgeRouteReferenceValidation(t *testing.T) {
 		t.Fatalf("explicit unknown judge_route err = %v, want %s", err, configkit.ErrorCodeInvalid)
 	}
 
+	cfgUnknownEmptyModels := Default()
+	cfgUnknownEmptyModels.Models.Definitions = nil
+	cfgUnknownEmptyModels.Limitations.Eval.JudgeRoute = "unknown-route"
+	if err := limitationEvalRouteProblem(&cfgUnknownEmptyModels, explicitDoc); !fault.HasCode(err, configkit.ErrorCodeInvalid) {
+		t.Fatalf("explicit unknown judge_route with empty models.definitions err = %v, want %s", err, configkit.ErrorCodeInvalid)
+	}
+
 	cfgDef := Default()
 	cfgDef.Models.Definitions = map[string]model.Definition{"primary": {}, "judge": {}}
 	cfgDef.Limitations.Eval.JudgeRoute = "judge"

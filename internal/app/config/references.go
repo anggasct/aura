@@ -41,10 +41,13 @@ func limitationEvalRouteProblem(cfg *Config, doc *document) error {
 		return nil
 	}
 	route := strings.TrimSpace(cfg.Limitations.Eval.JudgeRoute)
-	if route == "" || len(cfg.Models.Definitions) == 0 {
+	if route == "" {
 		return nil
 	}
 	if doc != nil && route == limitation.DefaultEvalJudgeRoute && !doc.setByFileOrEnvironment("limitations.eval.judge_route") {
+		return nil
+	}
+	if len(cfg.Models.Definitions) == 0 && route == limitation.DefaultEvalJudgeRoute {
 		return nil
 	}
 	if _, ok := cfg.Models.Definitions[route]; ok {

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"testing"
 	"time"
@@ -20,15 +21,23 @@ import (
 )
 
 type meteredTestModel struct {
-	name  string
-	reply string
-	inTok int32
-	outTk int32
+	name       string
+	reply      string
+	inTok      int32
+	outTk      int32
+	failOnCall int
+	calls      int
 }
 
 func (m *meteredTestModel) Name() string { return m.name }
 
 func (m *meteredTestModel) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+	m.calls++
+	if m.failOnCall > 0 && m.calls >= m.failOnCall {
+		return func(yield func(*adkmodel.LLMResponse, error) bool) {
+			yield(nil, errors.New("simulated turn failure"))
+		}
+	}
 	return func(yield func(*adkmodel.LLMResponse, error) bool) {
 		yield(&adkmodel.LLMResponse{
 			Content: genai.NewContentFromText(m.reply, genai.RoleModel),
@@ -163,5 +172,59 @@ func TestCapabilityEvalAppRunnerDeterministicAndLiveMetered(t *testing.T) {
 	})
 	if !fault.HasCode(budgetErr, capabilityeval.ErrorCodeBudgetExhausted) {
 		t.Fatalf("zero-budget live Run err = %v, want %s", budgetErr, capabilityeval.ErrorCodeBudgetExhausted)
+	}
+
+	unpricedRunner, err := newCapabilityEvalRunner(&cfg, store, agentReg, modelSet, usage.NewPriceRegistry(), nil, nil)
+	if err != nil {
+		t.Fatalf("newCapabilityEvalRunner(unpriced): %v", err)
+	}
+	unpricedDet, err := unpricedRunner.Run(t.Context(), &capabilityeval.RunRequest{
+		Mode:    capabilityeval.ModeDeterministic,
+		AgentID: "main",
+		Label:   "app-det-unpriced",
+	})
+	if err != nil || unpricedDet.Status != capabilityeval.RunStatusPassed {
+		t.Fatalf("deterministic Run with empty prices = %+v, err=%v", unpricedDet, err)
+	}
+	unpricedLive, unpricedErr := unpricedRunner.Run(t.Context(), &capabilityeval.RunRequest{
+		Mode:         capabilityeval.ModeLive,
+		AgentID:      "main",
+		Label:        "app-live-unpriced",
+		BudgetMicros: &liveBudget,
+	})
+	if !fault.HasCode(unpricedErr, capabilityeval.ErrorCodeRunFailed) {
+		t.Fatalf("unpriced live Run err = %v, want %s", unpricedErr, capabilityeval.ErrorCodeRunFailed)
+	}
+	unpricedResults, err := store.GetRunResults(t.Context(), unpricedLive.RunID)
+	if err != nil || len(unpricedResults) != 1 || unpricedResults[0].FailureCode != string(capabilityeval.ErrorCodeModelUnpriced) {
+		t.Fatalf("unpriced results = %+v, err=%v, want failure_code=%s", unpricedResults, err, capabilityeval.ErrorCodeModelUnpriced)
+	}
+
+	seedCase("app-rubric-two-turns", "main", capabilityeval.KindRubric, `{"turns":["turn 1","turn 2"],"rubric":"respond clearly","min_score":0.8}`)
+	failingSet := model.Set{
+		"metered-persona": &meteredTestModel{name: "metered-persona", reply: "Turn 1 ok.", inTok: 100, outTk: 50, failOnCall: 2},
+		"metered-judge":   &meteredTestModel{name: "metered-judge", reply: `{"score":0.92,"reason":"ok"}`, inTok: 80, outTk: 20},
+	}
+	failingRunner, err := newCapabilityEvalRunner(&cfg, store, agentReg, failingSet, prices, nil, nil)
+	if err != nil {
+		t.Fatalf("newCapabilityEvalRunner(failing): %v", err)
+	}
+	partialReport, partialErr := failingRunner.Run(t.Context(), &capabilityeval.RunRequest{
+		Mode:         capabilityeval.ModeLive,
+		AgentID:      "main",
+		Cases:        []string{"app-rubric-two-turns"},
+		Label:        "app-live-partial-cost",
+		BudgetMicros: &liveBudget,
+	})
+	if !fault.HasCode(partialErr, capabilityeval.ErrorCodeRunFailed) {
+		t.Fatalf("partial turn failure err = %v, want %s", partialErr, capabilityeval.ErrorCodeRunFailed)
+	}
+	wantTurn1Cost := int64(100*10 + 50*20)
+	if partialReport.CostMicros != wantTurn1Cost {
+		t.Fatalf("partialReport.CostMicros = %d, want turn-1 spend %d", partialReport.CostMicros, wantTurn1Cost)
+	}
+	partialResults, err := store.GetRunResults(t.Context(), partialReport.RunID)
+	if err != nil || len(partialResults) != 1 || partialResults[0].CostMicros != wantTurn1Cost {
+		t.Fatalf("partialResults = %+v, err=%v, want CostMicros=%d", partialResults, err, wantTurn1Cost)
 	}
 }
