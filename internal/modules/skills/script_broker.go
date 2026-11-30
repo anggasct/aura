@@ -111,9 +111,9 @@ func (b *sandboxScriptBroker) RunScriptTool(ctx context.Context, call *ScriptCal
 	if call == nil {
 		return ScriptResult{}, errNilArgument("call")
 	}
-	meta, _ := call.Approval.(*scriptExecutionMeta)
-	if meta == nil {
-		meta = &scriptExecutionMeta{}
+	meta, ok := call.Approval.(*scriptExecutionMeta)
+	if !ok || meta == nil {
+		return ScriptResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, "skill script execution metadata is required"))
 	}
 	content, err := os.ReadFile(call.Script)
 	if err != nil {

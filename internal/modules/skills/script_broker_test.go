@@ -234,3 +234,97 @@ func TestSandboxScriptBrokerLimitClassificationAndUnavailable(t *testing.T) {
 		t.Fatalf("mapped unavailable = %v, want NotPerformed(sandbox_unavailable, capability_unavailable)", mapped)
 	}
 }
+
+func TestSandboxScriptBrokerPathSanitizationAndMetaRequired(t *testing.T) {
+	ws := t.TempDir()
+	staging := t.TempDir()
+	runDir := filepath.Join(staging, "run-meta")
+	if err := os.Mkdir(runDir, 0o700); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	stagedScript := filepath.Join(runDir, "abc-run.sh")
+	if err := os.WriteFile(stagedScript, []byte("#!/bin/sh\necho ok\n"), 0o400); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	t.Setenv("PATH", "/host-secret-path:/bin")
+
+	cases := []struct {
+		name     string
+		cfgPath  string
+		wantPath string
+	}{
+		{"explicit path propagates", "/custom/bin:/usr/bin", "/custom/bin:/usr/bin"},
+		{"unset path defaults cleanly without host PATH", "", defaultScriptPath},
+		{"invalid path with control char defaults cleanly", "/bin\nEVIL=1", defaultScriptPath},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotEnv []string
+			broker, err := newSandboxScriptBroker(&ScriptRunnerConfig{
+				Workspace:      ws,
+				StagingDir:     staging,
+				Timeout:        5 * time.Second,
+				MaxStdoutBytes: 1024,
+				MaxStderrBytes: 1024,
+				Path:           tc.cfgPath,
+				runner: func(_ context.Context, spec *sandbox.Spec, _ string, _ ...string) (sandbox.Result, error) {
+					gotEnv = slices.Clone(spec.AllowEnv)
+					return sandbox.Result{Stdout: "ok", ExitCode: 0}, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("newSandboxScriptBroker: %v", err)
+			}
+			_, err = broker.RunScriptTool(t.Context(), &ScriptCall{
+				Script:  stagedScript,
+				SkillID: "skills/test@aaaaaaaaaaaa",
+				RelPath: "scripts/run.sh",
+				RunDir:  runDir,
+				Approval: &scriptExecutionMeta{
+					SessionID: "sess-1",
+				},
+			})
+			if err != nil {
+				t.Fatalf("RunScriptTool: %v", err)
+			}
+			if len(gotEnv) != 4 || gotEnv[0] != "PATH="+tc.wantPath {
+				t.Fatalf("AllowEnv = %v, want PATH=%s", gotEnv, tc.wantPath)
+			}
+		})
+	}
+
+	t.Run("non-meta approval fails closed without executing", func(t *testing.T) {
+		called := false
+		broker, err := newSandboxScriptBroker(&ScriptRunnerConfig{
+			Workspace:      ws,
+			StagingDir:     staging,
+			Timeout:        5 * time.Second,
+			MaxStdoutBytes: 1024,
+			MaxStderrBytes: 1024,
+			runner: func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error) {
+				called = true
+				return sandbox.Result{}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("newSandboxScriptBroker: %v", err)
+		}
+		for _, badApproval := range []any{nil, "string-token", (*scriptExecutionMeta)(nil)} {
+			_, err := broker.RunScriptTool(t.Context(), &ScriptCall{
+				Script:   stagedScript,
+				SkillID:  "skills/test@aaaaaaaaaaaa",
+				RelPath:  "scripts/run.sh",
+				RunDir:   runDir,
+				Approval: badApproval,
+			})
+			var np *toolbroker.NotPerformedError
+			if !errors.As(err, &np) || np.Code != string(ErrorCodeInvalidArgument) || !fault.HasCode(err, toolbroker.ResultInvalidArgument) {
+				t.Fatalf("approval %#v err = %v, want NotPerformed(invalid_argument, invalid_argument)", badApproval, err)
+			}
+			if called {
+				t.Fatalf("runner was called for invalid approval %#v", badApproval)
+			}
+		}
+	})
+}
