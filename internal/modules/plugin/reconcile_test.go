@@ -108,8 +108,8 @@ func (f *fakeMCPRuntime) PluginStatuses() []RuntimeStatus {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make([]RuntimeStatus, 0, len(f.active))
-	for _, st := range f.active {
-		out = append(out, st)
+	for id := range f.active {
+		out = append(out, f.active[id])
 	}
 	return out
 }
