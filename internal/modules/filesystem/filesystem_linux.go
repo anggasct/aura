@@ -305,31 +305,42 @@ func preModifyTaintState(ctx context.Context, tracker *workspace.Tracker, turnTa
 func writeFile(ctx context.Context, request *toolbroker.ToolRequest, options Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
 	var args fileArguments
 	if err := decodeArguments(request, &args); err != nil {
-		return toolbroker.ToolResult{}, err
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
 	}
 	if err := validateRelativePath(args.Path); err != nil {
-		return toolbroker.ToolResult{}, err
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodePathOutsideWorkspace, err)
 	}
 	if err := rejectTrailingSlashOrEmptyBase(args.Path); err != nil {
-		return toolbroker.ToolResult{}, err
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeIsDirectory, err)
 	}
 	if int64(len(args.Content)) > options.MaxFileBytes {
-		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "file content exceeds configured limit")
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeFileTooLarge, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "file content (%d bytes) exceeds configured limit (%d bytes)", len(args.Content), options.MaxFileBytes))
 	}
 	if err := ctx.Err(); err != nil {
-		return toolbroker.ToolResult{}, err
+		return toolbroker.ToolResult{}, toolbroker.NotPerformed("deadline_exceeded", err)
 	}
 	root, err := workspace.OpenRoot(options.Workspace)
 	if err != nil {
-		return toolbroker.ToolResult{}, err
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeWorkspaceUnavailable, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "workspace is unavailable: %v", err))
 	}
 	defer func() { _ = unix.Close(root) }()
 	parentPath, base := splitParent(args.Path)
-	parent, err := ensureParentDir(root, parentPath)
+	parent, createdAny, err := ensureParentDir(root, parentPath)
 	if err != nil {
-		return toolbroker.ToolResult{}, pathError("write", args.Path, err)
+		code, classified := classifyPathFailure("write", args.Path, err)
+		if !createdAny {
+			return toolbroker.ToolResult{}, notPerformed(code, classified)
+		}
+		return toolbroker.ToolResult{}, classified
 	}
 	defer func() { _ = unix.Close(parent) }()
+
+	maybeNotPerformed := func(code ErrorCode, err error) error {
+		if !createdAny {
+			return notPerformed(code, err)
+		}
+		return err
+	}
 
 	targetTainted := false
 	switch {
@@ -337,13 +348,13 @@ func writeFile(ctx context.Context, request *toolbroker.ToolRequest, options Opt
 		payload := []byte(args.Content)
 		needHash, failClosed := preModifyTaintState(ctx, options.TaintTracker, request.Tainted)
 		targetTainted = failClosed
-		target, exists, readErr := readEditableTarget(ctx, parent, base, options.MaxFileBytes, needHash)
+		target, exists, readErr := readEditableTarget(ctx, parent, base, options.MaxFileBytes, needHash, !createdAny)
 		if readErr != nil {
 			return toolbroker.ToolResult{}, readErr
 		}
 		if exists {
 			if int64(len(target.content))+int64(len(payload)) > options.MaxFileBytes {
-				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "appended file content exceeds configured limit")
+				return toolbroker.ToolResult{}, maybeNotPerformed(ErrorCodeFileTooLarge, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "appended file content (%d bytes) exceeds configured limit (%d bytes)", int64(len(target.content))+int64(len(payload)), options.MaxFileBytes))
 			}
 			if needHash && !targetTainted {
 				matched, checkErr := options.TaintTracker.CheckReadFile(ctx, args.Path, target.sha256Hex, target.dev, target.ino)
@@ -352,7 +363,7 @@ func writeFile(ctx context.Context, request *toolbroker.ToolRequest, options Opt
 				}
 			}
 			if err := ctx.Err(); err != nil {
-				return toolbroker.ToolResult{}, err
+				return toolbroker.ToolResult{}, maybeNotPerformed("deadline_exceeded", err)
 			}
 			combined := make([]byte, 0, len(target.content)+len(payload))
 			combined = append(combined, target.content...)
@@ -362,22 +373,42 @@ func writeFile(ctx context.Context, request *toolbroker.ToolRequest, options Opt
 			}
 		} else {
 			if err := ctx.Err(); err != nil {
-				return toolbroker.ToolResult{}, err
+				return toolbroker.ToolResult{}, maybeNotPerformed("deadline_exceeded", err)
 			}
-			if err := createNewFile(parent, base, payload, 0o600); err != nil {
+			fd, openErr := openNewWithMode(parent, base, 0o600)
+			if openErr != nil {
+				code, classified := classifyPathFailure("create", args.Path, openErr)
+				return toolbroker.ToolResult{}, maybeNotPerformed(code, classified)
+			}
+			if err := finishNewFile(parent, base, fd, payload); err != nil {
 				return toolbroker.ToolResult{}, pathError("create", args.Path, err)
 			}
 		}
 	default:
-		mode, exists, inspectErr := inspectTargetFile(parent, base)
+		mode, exists, inspectErr := inspectTargetFile(parent, base, !createdAny)
 		if inspectErr != nil {
 			return toolbroker.ToolResult{}, inspectErr
 		}
 		if err := ctx.Err(); err != nil {
-			return toolbroker.ToolResult{}, err
+			return toolbroker.ToolResult{}, maybeNotPerformed("deadline_exceeded", err)
 		}
 		if !args.Overwrite {
-			if err := createNewFile(parent, base, []byte(args.Content), 0o600); err != nil {
+			if exists {
+				return toolbroker.ToolResult{}, maybeNotPerformed(
+					ErrorCodeFileExists,
+					toolbroker.Errorf(
+						toolbroker.ResultExecutionFailed,
+						"file %q already exists; pass overwrite: true to replace it, append: true to append, or use edit_file for targeted edits",
+						args.Path,
+					),
+				)
+			}
+			fd, openErr := openNewWithMode(parent, base, 0o600)
+			if openErr != nil {
+				code, classified := classifyPathFailure("create", args.Path, openErr)
+				return toolbroker.ToolResult{}, maybeNotPerformed(code, classified)
+			}
+			if err := finishNewFile(parent, base, fd, []byte(args.Content)); err != nil {
 				return toolbroker.ToolResult{}, pathError("create", args.Path, err)
 			}
 		} else {
@@ -413,50 +444,54 @@ func writeFile(ctx context.Context, request *toolbroker.ToolRequest, options Opt
 func editFile(ctx context.Context, request *toolbroker.ToolRequest, options Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
 	var args editArguments
 	if err := decodeArguments(request, &args); err != nil {
-		return toolbroker.ToolResult{}, err
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
 	}
 	if err := validateRelativePath(args.Path); err != nil {
-		return toolbroker.ToolResult{}, err
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodePathOutsideWorkspace, err)
 	}
 	if err := rejectTrailingSlashOrEmptyBase(args.Path); err != nil {
-		return toolbroker.ToolResult{}, err
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeIsDirectory, err)
 	}
 	if err := ctx.Err(); err != nil {
-		return toolbroker.ToolResult{}, err
+		return toolbroker.ToolResult{}, toolbroker.NotPerformed("deadline_exceeded", err)
 	}
 	root, err := workspace.OpenRoot(options.Workspace)
 	if err != nil {
-		return toolbroker.ToolResult{}, err
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeWorkspaceUnavailable, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "workspace is unavailable: %v", err))
 	}
 	defer func() { _ = unix.Close(root) }()
 	parentPath, base := splitParent(args.Path)
 	parent, err := workspace.OpenBeneath(root, parentPath, uint64(unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC), 0)
 	if err != nil {
-		return toolbroker.ToolResult{}, pathError("edit", args.Path, err)
+		code, classified := classifyPathFailure("edit", args.Path, err)
+		return toolbroker.ToolResult{}, notPerformed(code, classified)
 	}
 	defer func() { _ = unix.Close(parent) }()
 
 	needHash, targetTainted := preModifyTaintState(ctx, options.TaintTracker, request.Tainted)
-	target, exists, err := readEditableTarget(ctx, parent, base, options.MaxFileBytes, needHash)
+	target, exists, err := readEditableTarget(ctx, parent, base, options.MaxFileBytes, needHash, true)
 	if err != nil {
 		return toolbroker.ToolResult{}, err
 	}
 	if !exists {
-		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "target file does not exist")
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeFileNotFound, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "target file %q does not exist; use write_file to create it", args.Path))
 	}
 	existing := target.content
 	if bytes.IndexByte(existing, 0) >= 0 {
-		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "binary files cannot be edited")
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeBinaryFile, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "binary files cannot be edited"))
 	}
 
 	spanStart, spanEnd := byteSpanForLines(existing, args.StartLine, args.EndLine)
 	segment := string(existing[spanStart:spanEnd])
 	count := strings.Count(segment, args.Target)
 	if count == 0 {
-		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "target text not found")
+		if args.StartLine > 0 || args.EndLine > 0 {
+			return toolbroker.ToolResult{}, notPerformed(ErrorCodeTargetNotFound, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "target text not found in %q within lines %d-%d", args.Path, args.StartLine, args.EndLine))
+		}
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeTargetNotFound, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "target text not found in %q", args.Path))
 	}
 	if count > 1 && !args.ReplaceAll {
-		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "target text matches %d locations; narrow with start_line/end_line or set replace_all", count)
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeTargetAmbiguous, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "target text matches %d locations; narrow with start_line/end_line or set replace_all", count))
 	}
 	replacements := 1
 	if args.ReplaceAll {
@@ -466,7 +501,7 @@ func editFile(ctx context.Context, request *toolbroker.ToolRequest, options Opti
 	if delta > 0 {
 		remaining := options.MaxFileBytes - int64(len(existing))
 		if remaining < 0 || int64(replacements) > remaining/delta {
-			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "edited file content exceeds configured limit")
+			return toolbroker.ToolResult{}, notPerformed(ErrorCodeFileTooLarge, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "edited file content exceeds configured limit (%d bytes)", options.MaxFileBytes))
 		}
 	}
 	if needHash && !targetTainted {
@@ -476,7 +511,7 @@ func editFile(ctx context.Context, request *toolbroker.ToolRequest, options Opti
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return toolbroker.ToolResult{}, err
+		return toolbroker.ToolResult{}, toolbroker.NotPerformed("deadline_exceeded", err)
 	}
 	var replaced string
 	if args.ReplaceAll {
@@ -486,7 +521,7 @@ func editFile(ctx context.Context, request *toolbroker.ToolRequest, options Opti
 	}
 	newLen := int64(spanStart) + int64(len(replaced)) + int64(len(existing)-spanEnd)
 	if newLen > options.MaxFileBytes {
-		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "edited file content exceeds configured limit")
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeFileTooLarge, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "edited file content (%d bytes) exceeds configured limit (%d bytes)", newLen, options.MaxFileBytes))
 	}
 	updated := make([]byte, 0, newLen)
 	updated = append(updated, existing[:spanStart]...)
@@ -555,14 +590,15 @@ func rejectTrailingSlashOrEmptyBase(path string) error {
 	return nil
 }
 
-func ensureParentDir(root int, parentPath string) (int, error) {
+func ensureParentDir(root int, parentPath string) (fd int, createdAny bool, err error) {
 	if parentPath == "." {
-		return workspace.OpenBeneath(root, ".", uint64(unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC), 0)
+		fd, err = workspace.OpenBeneath(root, ".", uint64(unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC), 0)
+		return fd, false, err
 	}
 	segments := strings.Split(filepath.ToSlash(filepath.Clean(parentPath)), "/")
 	curFD, err := workspace.OpenBeneath(root, ".", uint64(unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC), 0)
 	if err != nil {
-		return -1, err
+		return -1, false, err
 	}
 	for _, seg := range segments {
 		if seg == "" || seg == "." {
@@ -574,50 +610,61 @@ func ensureParentDir(root int, parentPath string) (int, error) {
 			mkErr := unix.Mkdirat(curFD, seg, 0o700)
 			if mkErr == nil {
 				created = true
+				createdAny = true
 			} else if !errors.Is(mkErr, unix.EEXIST) {
 				_ = unix.Close(curFD)
-				return -1, mkErr
+				return -1, createdAny, mkErr
 			}
 			nextFD, openErr = workspace.OpenBeneath(curFD, seg, uint64(unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC), 0)
 			if openErr != nil {
 				_ = unix.Close(curFD)
-				return -1, openErr
+				return -1, createdAny, openErr
 			}
 			if created {
 				if err := sysFsync(curFD); err != nil {
 					_ = unix.Close(nextFD)
 					_ = unix.Close(curFD)
-					return -1, err
+					return -1, createdAny, err
 				}
 			}
 		} else if openErr != nil {
 			_ = unix.Close(curFD)
-			return -1, openErr
+			return -1, createdAny, openErr
 		}
 		_ = unix.Close(curFD)
 		curFD = nextFD
 	}
-	return curFD, nil
+	return curFD, createdAny, nil
 }
 
-func inspectTargetFile(parent int, name string) (mode uint32, exists bool, err error) {
+func inspectTargetFile(parent int, name string, preMutation bool) (mode uint32, exists bool, err error) {
+	wrap := func(code ErrorCode, e error) error {
+		if preMutation {
+			return notPerformed(code, e)
+		}
+		return e
+	}
 	fd, openErr := workspace.OpenBeneath(parent, name, uint64(unix.O_PATH|unix.O_CLOEXEC), 0)
 	if errors.Is(openErr, unix.ENOENT) {
 		return 0, false, nil
 	}
 	if openErr != nil {
-		return 0, false, pathError("inspect", name, openErr)
+		code, classified := classifyPathFailure("inspect", name, openErr)
+		return 0, false, wrap(code, classified)
 	}
 	defer func() { _ = unix.Close(fd) }()
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
-		return 0, false, fmt.Errorf("filesystem: inspect file: %w", err)
+		return 0, false, wrap("io_error", fmt.Errorf("filesystem: inspect file: %w", err))
+	}
+	if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+		return 0, true, wrap(ErrorCodeIsDirectory, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "destination %q is a directory, not a regular file", name))
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return 0, true, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "destination is not a regular file")
+		return 0, true, wrap(ErrorCodeNotRegularFile, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "destination %q is not a regular file", name))
 	}
 	if st.Nlink > 1 {
-		return 0, true, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "hard-linked destinations are not writable")
+		return 0, true, wrap(ErrorCodeHardLinkRefused, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "hard-linked destinations are not writable"))
 	}
 	return st.Mode, true, nil
 }
@@ -630,32 +677,42 @@ type editableTarget struct {
 	ino       int64
 }
 
-func readEditableTarget(ctx context.Context, parent int, name string, maxBytes int64, computeHash bool) (*editableTarget, bool, error) {
+func readEditableTarget(ctx context.Context, parent int, name string, maxBytes int64, computeHash, preMutation bool) (*editableTarget, bool, error) {
+	wrap := func(code ErrorCode, e error) error {
+		if preMutation {
+			return notPerformed(code, e)
+		}
+		return e
+	}
 	fd, err := workspace.OpenBeneath(parent, name, uint64(unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOFOLLOW), 0)
 	if errors.Is(err, unix.ENOENT) {
 		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, pathError("read", name, err)
+		code, classified := classifyPathFailure("read", name, err)
+		return nil, false, wrap(code, classified)
 	}
 	file := os.NewFile(uintptr(fd), "edit-target")
 	if file == nil {
 		_ = unix.Close(fd)
-		return nil, false, errors.New("filesystem: file handle unavailable")
+		return nil, false, wrap("io_error", errors.New("filesystem: file handle unavailable"))
 	}
 	defer func() { _ = file.Close() }()
 	var st unix.Stat_t
 	if err := unix.Fstat(int(file.Fd()), &st); err != nil {
-		return nil, true, fmt.Errorf("filesystem: inspect file: %w", err)
+		return nil, true, wrap("io_error", fmt.Errorf("filesystem: inspect file: %w", err))
+	}
+	if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+		return nil, true, wrap(ErrorCodeIsDirectory, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "destination %q is a directory, not a regular file", name))
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return nil, true, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "destination is not a regular file")
+		return nil, true, wrap(ErrorCodeNotRegularFile, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "destination %q is not a regular file", name))
 	}
 	if st.Nlink > 1 {
-		return nil, true, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "hard-linked destinations are not writable")
+		return nil, true, wrap(ErrorCodeHardLinkRefused, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "hard-linked destinations are not writable"))
 	}
 	if st.Size > maxBytes {
-		return nil, true, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "file exceeds configured limit")
+		return nil, true, wrap(ErrorCodeFileTooLarge, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "file %q (%d bytes) exceeds configured limit (%d bytes)", name, st.Size, maxBytes))
 	}
 	sink := io.Discard
 	var hasher interface {
@@ -669,7 +726,13 @@ func readEditableTarget(ctx context.Context, parent int, name string, maxBytes i
 	}
 	data, err := readBoundedWithHash(ctx, file, sink, maxBytes)
 	if err != nil {
-		return nil, true, err
+		if ctx.Err() != nil {
+			return nil, true, wrap("deadline_exceeded", err)
+		}
+		if fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+			return nil, true, wrap(ErrorCodeFileTooLarge, err)
+		}
+		return nil, true, wrap("io_error", err)
 	}
 	dev, ino := statDevIno(&st)
 	out := &editableTarget{
@@ -688,11 +751,7 @@ func preserveOwnerMode(existingMode uint32) uint32 {
 	return (existingMode & 0o700) | 0o600
 }
 
-func createNewFile(parent int, name string, content []byte, mode uint32) error {
-	fd, err := openNewWithMode(parent, name, mode)
-	if err != nil {
-		return err
-	}
+func finishNewFile(parent int, name string, fd int, content []byte) error {
 	if err := writeAndSync(fd, content); err != nil {
 		_ = unix.Close(fd)
 		_ = unix.Unlinkat(parent, name, 0)
@@ -841,6 +900,35 @@ func validateRelativePath(path string) error {
 		return err
 	}
 	return nil
+}
+
+func notPerformed(code ErrorCode, err error) error {
+	return toolbroker.NotPerformed(string(code), err)
+}
+
+func classifyPathFailure(operation, path string, err error) (ErrorCode, error) {
+	switch {
+	case errors.Is(err, unix.EEXIST):
+		return ErrorCodeFileExists, toolbroker.Errorf(
+			toolbroker.ResultExecutionFailed,
+			"file %q already exists; pass overwrite: true to replace it, append: true to append, or use edit_file for targeted edits",
+			path,
+		)
+	case errors.Is(err, unix.ELOOP):
+		return ErrorCodeSymlinkRefused, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s path %q traverses or targets a symlink", operation, path)
+	case workspace.Escapes(err) || fault.HasCode(err, workspace.ErrorCodeOutside):
+		return ErrorCodePathOutsideWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s path is outside the workspace", operation)
+	case errors.Is(err, unix.EISDIR):
+		return ErrorCodeIsDirectory, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "destination %q is a directory, not a regular file", path)
+	case errors.Is(err, unix.ENOTDIR):
+		return ErrorCodeNotRegularFile, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "parent path component for %q is not a directory", path)
+	case errors.Is(err, unix.ENOENT):
+		return ErrorCodeFileNotFound, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "parent directory for %q does not exist; use write_file to create it", path)
+	case errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM):
+		return ErrorCodePermissionDenied, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "permission denied for %s %q", operation, path)
+	default:
+		return ErrorCode("io_error"), fmt.Errorf("filesystem: %s %s: %w", operation, path, err)
+	}
 }
 
 func pathError(operation, path string, err error) error {

@@ -56,8 +56,12 @@ func TestWriteFileIsAtomicAndRejectsHardLinks(t *testing.T) {
 	}
 	request = fsRequest(t, map[string]any{"path": "note.txt", "content": "two"})
 	result, writeErr := write(context.Background(), request, approvalConstraints())
-	if class := classOfError(&result, writeErr); class != toolbroker.ResultPolicyDenied {
-		t.Fatalf("overwrite=false class = %q", class)
+	if class := classOfError(&result, writeErr); class != toolbroker.ResultExecutionFailed {
+		t.Fatalf("overwrite=false class = %q, err = %v", class, writeErr)
+	}
+	var np *toolbroker.NotPerformedError
+	if !errors.As(writeErr, &np) || np.Code != string(ErrorCodeFileExists) || !strings.Contains(writeErr.Error(), "overwrite: true") {
+		t.Fatalf("overwrite=false err = %v, want NotPerformed(file_exists) with overwrite hint", writeErr)
 	}
 	request = fsRequest(t, map[string]any{"path": "note.txt", "content": "two", "overwrite": true})
 	if _, err := write(context.Background(), request, approvalConstraints()); err != nil {

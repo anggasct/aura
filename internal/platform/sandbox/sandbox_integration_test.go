@@ -684,3 +684,50 @@ func TestIntegrationBaseDeniedLinkAndWhiteoutSyscallsKillWithSIGSYS(t *testing.T
 	}
 	requireFileContent(t, target, "target")
 }
+
+func TestIntegrationExecFailureReportsKernelErrno(t *testing.T) {
+	t.Run("slash path ENOENT returns sandbox_init_failed with errno", func(t *testing.T) {
+		spec := baseSpec(t)
+		_, err := Run(t.Context(), &spec, "/nonexistent/aura-missing-bin")
+		if !fault.HasCode(err, ErrorCodeSandboxInitFailed) {
+			t.Fatalf("err = %v, want %s", err, ErrorCodeSandboxInitFailed)
+		}
+		if !strings.Contains(err.Error(), "/nonexistent/aura-missing-bin") || !strings.Contains(err.Error(), "no such file or directory") {
+			t.Fatalf("err = %q, want command path and ENOENT text", err.Error())
+		}
+	})
+
+	t.Run("non-executable file EACCES returns sandbox_init_failed with errno", func(t *testing.T) {
+		spec := baseSpec(t)
+		nonExec := filepath.Join(spec.WorkingDir, "not-exec")
+		if err := os.WriteFile(nonExec, []byte("#!/bin/sh\necho hi\n"), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		_, err := Run(t.Context(), &spec, nonExec)
+		if !fault.HasCode(err, ErrorCodeSandboxInitFailed) {
+			t.Fatalf("err = %v, want %s", err, ErrorCodeSandboxInitFailed)
+		}
+		if !strings.Contains(err.Error(), nonExec) || !strings.Contains(err.Error(), "permission denied") {
+			t.Fatalf("err = %q, want command path and EACCES text", err.Error())
+		}
+	})
+
+	t.Run("bare missing command returns sandbox_unavailable before spawn", func(t *testing.T) {
+		spec := baseSpec(t)
+		_, err := Run(t.Context(), &spec, "definitely-missing-aura-cmd")
+		if !fault.HasCode(err, ErrorCodeSandboxUnavailable) {
+			t.Fatalf("err = %v, want %s", err, ErrorCodeSandboxUnavailable)
+		}
+	})
+
+	t.Run("successful exec closes fd 4 cleanly", func(t *testing.T) {
+		spec := baseSpec(t)
+		res, err := Run(t.Context(), &spec, "/bin/sh", "-c", "test ! -e /proc/$$/fd/4")
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if res.ExitCode != 0 {
+			t.Fatalf("fd 4 leaked into exec'd child: exit=%d stderr=%q", res.ExitCode, res.Stderr)
+		}
+	})
+}

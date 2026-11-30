@@ -266,10 +266,16 @@ func (s *SQLiteStore) recordInConn(ctx context.Context, conn sqlite.Querier, in 
 	}
 	sessionID := sanitizeMetaString(in.SessionID, 128)
 	turnID := sanitizeMetaString(in.TurnID, 128)
+	detail := in.Detail
 	excerpt := in.Excerpt
 	if pClass != principal.ClassOwner {
 		sessionID = ""
 		turnID = ""
+		excerpt = ""
+		detail = ""
+	}
+	if in.Origin == OriginObserved && (in.OccurrenceTainted || in.Category == CategoryPolicyBlock) {
+		detail = ""
 		excerpt = ""
 	}
 	maxOcc := in.MaxOccurrences
@@ -357,12 +363,16 @@ func (s *SQLiteStore) recordInConn(ctx context.Context, conn sqlite.Querier, in 
 			newSev = SeverityMedium
 		}
 
+		backfillDetail := ""
+		if pClass == principal.ClassOwner && !in.OccurrenceTainted && detail != "" && (in.Origin != OriginObserved || diagnosticCategoryAllowed(in.Category)) {
+			backfillDetail = detail
+		}
 		if _, err := conn.ExecContext(ctx, `
 			UPDATE limitation_entry
 			SET occurrence_count = ?, distinct_sessions = ?, owner_occurrences = ?, non_owner_occurrences = ?,
-			    severity = ?, last_seen_at = ?, updated_at = ?
+			    severity = ?, detail = CASE WHEN detail = '' THEN ? ELSE detail END, last_seen_at = ?, updated_at = ?
 			WHERE id = ?`,
-			occCount, distSess, ownerOcc, nonOwnerOcc, newSev, nowStr, nowStr, existingID); err != nil {
+			occCount, distSess, ownerOcc, nonOwnerOcc, newSev, backfillDetail, nowStr, nowStr, existingID); err != nil {
 			return RecordResult{}, storageErr(err, "update limitation entry")
 		}
 
@@ -405,7 +415,7 @@ func (s *SQLiteStore) recordInConn(ctx context.Context, conn sqlite.Querier, in 
 			eval_case_id, triage_note, triaged_at, first_seen_at, last_seen_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, '', '', NULL, ?, ?, ?)`,
 		entryID, fp, in.Category, in.CapabilityGroup, in.SignalKind, in.SubjectKey,
-		in.Origin, in.Status, in.Severity, in.Summary, in.Detail, boolToInt(in.EntryTainted), in.EntryTaintSource,
+		in.Origin, in.Status, in.Severity, in.Summary, detail, boolToInt(in.EntryTainted), in.EntryTaintSource,
 		initDistinct, initOwner, initNonOwner, nowStr, nowStr, nowStr); err != nil {
 		return RecordResult{}, storageErr(err, "insert limitation entry")
 	}

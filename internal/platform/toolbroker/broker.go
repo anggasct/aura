@@ -80,6 +80,8 @@ type ToolResult struct {
 	WorkspaceTainted bool            `json:"workspace_tainted,omitempty"`
 	Output           json.RawMessage `json:"output"`
 	Truncated        bool            `json:"truncated"`
+	ErrorCode        string          `json:"error_code,omitempty"`
+	Diagnostic       string          `json:"diagnostic,omitempty"`
 	Audit            json.RawMessage `json:"-"`
 }
 
@@ -122,6 +124,7 @@ type Observation struct {
 	TaintSource    string
 	IdempotencyKey string
 	ErrorCode      string
+	Diagnostic     string
 }
 
 type Observer func(context.Context, Observation)
@@ -539,6 +542,16 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		if errCode == "" && err != nil {
 			errCode = extractObservedErrorCode(err)
 		}
+		if errCode == "" {
+			errCode = result.ErrorCode
+		}
+		errCode = sanitizeErrorCode(errCode)
+		var diagnostic string
+		if err != nil {
+			diagnostic = extractObservedDiagnostic(err, b.secretValues())
+		} else if result.Class != "" && result.Class != ResultOK {
+			diagnostic = sanitizeDiagnostic(result.Diagnostic, b.secretValues())
+		}
 		observation := Observation{
 			Class:         class,
 			PolicyOutcome: policyOutcome,
@@ -547,6 +560,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			Duration:      time.Since(started),
 			OutputBytes:   int64(len(result.Output)),
 			ErrorCode:     errCode,
+			Diagnostic:    diagnostic,
 		}
 		if request != nil {
 			observation.ToolName = request.ToolName
@@ -848,7 +862,10 @@ func (b *Broker) finalize(ctx context.Context, canonical *ToolRequest, definitio
 	result.ToolName = canonical.ToolName
 	result.ToolVersion = canonical.ToolVersion
 	result.Untrusted = result.Untrusted || result.WorkspaceTainted || definitionResultTaints(definition, result.Output)
-	result.Output = redactOutput(result.Output, b.secretValues())
+	secrets := b.secretValues()
+	result.Output = redactOutput(result.Output, secrets)
+	result.ErrorCode = sanitizeErrorCode(result.ErrorCode)
+	result.Diagnostic = sanitizeDiagnostic(result.Diagnostic, secrets)
 	if result.Class == "" {
 		result.Class = ResultOK
 	}
@@ -1135,6 +1152,9 @@ func (b *Broker) executeEffect(ctx context.Context, call *journaledTool) (ToolRe
 	}
 	if invocation.notDone != nil && intent.State == effect.StateFailed {
 		return ToolResult{}, invocation.notDone
+	}
+	if intent.State == effect.StateFailed && intent.SafeErrorCode != "" {
+		return ToolResult{}, NotPerformed(intent.SafeErrorCode, errorf(ResultExecutionFailed, "effectful tool previously failed (%s)", intent.SafeErrorCode))
 	}
 	if intent.State != effect.StateSucceeded {
 		return ToolResult{}, errorf(ResultExecutionFailed, "effectful tool settled as %s", intent.State)
