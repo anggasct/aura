@@ -2,7 +2,6 @@ package shellexec_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -239,8 +238,5 @@ func TestOutboxSweeperDeliveryOverloadAndNudge(t *testing.T) {
 	}
 	if attempts != 1 {
 		t.Fatalf("attempts after non-overload failure = %d, want 1", attempts)
-	}
-	if !json.Valid([]byte(`{"ok":true}`)) {
-		t.Fatal("unreachable")
 	}
 }

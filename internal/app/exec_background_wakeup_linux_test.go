@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sandbox"
@@ -227,7 +229,7 @@ func TestExecBackgroundWakeupEndToEnd(t *testing.T) {
 		t.Fatalf("wakeup text missing untrusted_exec_result block: %q", firstWakeup.Parts[0].Text)
 	}
 
-	if _, err := adapter(ctx, &toolbroker.ToolRequest{
+	_, err = adapter(ctx, &toolbroker.ToolRequest{
 		ToolName:       "exec",
 		ToolVersion:    "v1",
 		PrincipalClass: principal.ClassOwner,
@@ -236,8 +238,10 @@ func TestExecBackgroundWakeupEndToEnd(t *testing.T) {
 		Origin:         turn.Origin("discord:main"),
 		WakeupDepth:    2,
 		Arguments:      json.RawMessage(`{"command":["echo","loop"],"background":true}`),
-	}, approval.Constraints{}); err == nil || !strings.Contains(err.Error(), "wakeup depth") {
-		t.Fatalf("wakeup depth 2 err = %v, want denial", err)
+	}, approval.Constraints{})
+	var np *toolbroker.NotPerformedError
+	if !errors.As(err, &np) || np.Code != string(shellexec.ErrorCodeExecWakeupDepth) || !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("wakeup depth 2 err = %v, want NotPerformed(%s, %s)", err, shellexec.ErrorCodeExecWakeupDepth, toolbroker.ResultPolicyDenied)
 	}
 
 	procMu.Lock()
