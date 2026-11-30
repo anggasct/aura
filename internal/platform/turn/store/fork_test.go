@@ -157,6 +157,14 @@ func TestForkSessionAtomicIdempotencyAndBoundaries(t *testing.T) {
 		}
 	}
 
+	var forkSessionCount int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM session WHERE id GLOB 'fork:*'`).Scan(&forkSessionCount); err != nil {
+		t.Fatalf("count fork sessions: %v", err)
+	}
+	if forkSessionCount != 1 {
+		t.Fatalf("fork session rows after concurrent race = %d, want 1", forkSessionCount)
+	}
+
 	childSess, err := svc.Get(t.Context(), first.ChildSessionID)
 	if err != nil {
 		t.Fatalf("Get(child): %v", err)
@@ -167,6 +175,29 @@ func TestForkSessionAtomicIdempotencyAndBoundaries(t *testing.T) {
 	srcAfter, err := svc.ListEvents(t.Context(), "sess-root", 0, 100)
 	if err != nil || len(srcAfter) != 3 {
 		t.Fatalf("source session mutated: len=%d err=%v", len(srcAfter), err)
+	}
+
+	laterMark, err := turn.EncodeTaintMark(turn.TaintMark{
+		Source: turn.TaintSourceOtherPrincipal, Principal: "guest-later", AtSequence: 4,
+	})
+	if err != nil {
+		t.Fatalf("EncodeTaintMark: %v", err)
+	}
+	if _, err := NewEventStore(db).AppendSequenced(t.Context(), first.ChildSessionID, &turn.Event{
+		ID: "ev-later-taint", SessionID: first.ChildSessionID, TurnID: "turn-later", InvocationID: "inv-later",
+		Author: "system", Kind: turn.EventKindSessionTainted, SchemaVersion: 1, Payload: laterMark, CreatedAt: now.Add(time.Second),
+	}); err != nil {
+		t.Fatalf("append later taint: %v", err)
+	}
+	retryAfterLaterTaint, err := ForkSession(t.Context(), db, &ForkRequest{
+		SourceSessionID: "sess-root", SourceSequence: 2, CallerOwnerID: "owner-1",
+		ExpectedDigest: wantDigest, IdempotencyKey: "idem-fork-1", Now: now,
+	})
+	if err != nil {
+		t.Fatalf("idempotent retry after later taint: %v", err)
+	}
+	if retryAfterLaterTaint.Tainted {
+		t.Fatalf("idempotent retry flipped Tainted=true from later child turn")
 	}
 
 	if _, err := ForkSession(t.Context(), db, &ForkRequest{
@@ -428,6 +459,114 @@ func TestForkSessionDDLSafetyErasureAndRekey(t *testing.T) {
 	var remaining int
 	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM session WHERE owner_id = 'discord:123'`).Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatalf("remaining sessions = %d (%v), want 0", remaining, err)
+	}
+}
+
+func TestNestedForkAtEarlierAncestorSequence(t *testing.T) {
+	db := openForkTestDB(t)
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	svc := NewSessionService(db)
+	evSvc := NewEventStore(db)
+	kindReader := NewEventKindReader(db)
+
+	if err := svc.Create(t.Context(), &turn.Session{
+		ID: "s0", OwnerID: "owner-1", AgentID: "main", Metadata: json.RawMessage(`{}`), CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("create s0: %v", err)
+	}
+	taintPayload, err := turn.EncodeTaintMark(turn.TaintMark{
+		Source: turn.TaintSourceOtherPrincipal, Principal: "other-principal", AtSequence: 3,
+	})
+	if err != nil {
+		t.Fatalf("EncodeTaintMark: %v", err)
+	}
+	s0Specs := []struct {
+		id      string
+		kind    string
+		payload json.RawMessage
+	}{
+		{id: "s0-1", kind: "adk.event.v1", payload: json.RawMessage(`{"n":1}`)},
+		{id: "s0-2", kind: "adk.event.v1", payload: json.RawMessage(`{"n":2}`)},
+		{id: "s0-3", kind: turn.EventKindSessionTainted, payload: taintPayload},
+		{id: "s0-4", kind: ContextSummaryEventKind, payload: json.RawMessage(`{"summary":"s0-at-4"}`)},
+		{id: "s0-5", kind: "adk.event.v1", payload: json.RawMessage(`{"n":5}`)},
+	}
+	for i, sp := range s0Specs {
+		if _, err := evSvc.AppendSequenced(t.Context(), "s0", &turn.Event{
+			ID: sp.id, SessionID: "s0", TurnID: "turn-s0", InvocationID: "inv-s0",
+			Author: "system", Kind: sp.kind, SchemaVersion: 1, Payload: sp.payload,
+			CreatedAt: now.Add(time.Duration(i+1) * time.Second),
+		}); err != nil {
+			t.Fatalf("append %s: %v", sp.id, err)
+		}
+	}
+
+	s1, err := ForkSession(t.Context(), db, &ForkRequest{
+		SourceSessionID: "s0", SourceSequence: 4, CallerOwnerID: "owner-1", Now: now.Add(10 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("fork s1: %v", err)
+	}
+	if !s1.Tainted {
+		t.Fatalf("s1 should be tainted from s0@3")
+	}
+
+	s2, err := ForkSession(t.Context(), db, &ForkRequest{
+		SourceSessionID: s1.ChildSessionID, SourceSequence: 2, CallerOwnerID: "owner-1", Now: now.Add(11 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("fork s2 at earlier ancestor seq 2: %v", err)
+	}
+	if s2.Tainted {
+		t.Fatalf("s2 forked at seq 2 before s0@3 taint must be clean")
+	}
+	if _, err := evSvc.AppendSequenced(t.Context(), s2.ChildSessionID, &turn.Event{
+		ID: "s2-4", SessionID: s2.ChildSessionID, TurnID: "turn-s2", InvocationID: "inv-s2",
+		Author: "assistant", Kind: ContextSummaryEventKind, SchemaVersion: 1,
+		Payload: json.RawMessage(`{"summary":"s2-at-4"}`), CreatedAt: now.Add(12 * time.Second),
+	}); err != nil {
+		t.Fatalf("append s2-4: %v", err)
+	}
+
+	s3, err := ForkSession(t.Context(), db, &ForkRequest{
+		SourceSessionID: s2.ChildSessionID, SourceSequence: 4, CallerOwnerID: "owner-1", Now: now.Add(13 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("fork s3 from s2@4: %v", err)
+	}
+	if s3.Tainted {
+		t.Fatalf("s3 forked from clean s2@4 must be clean")
+	}
+
+	s2Events, err := svc.ListEvents(t.Context(), s2.ChildSessionID, 0, 100)
+	if err != nil {
+		t.Fatalf("ListEvents(s2): %v", err)
+	}
+	if len(s2Events) != 4 || s2Events[0].ID != "s0-1" || s2Events[1].ID != "s0-2" || s2Events[2].Kind != EventKindSessionForked || s2Events[3].ID != "s2-4" {
+		t.Fatalf("s2Events = %+v, want [s0-1, s0-2, session.forked.v1, s2-4]", s2Events)
+	}
+
+	s3Events, err := svc.ListEvents(t.Context(), s3.ChildSessionID, 0, 100)
+	if err != nil {
+		t.Fatalf("ListEvents(s3): %v", err)
+	}
+	if len(s3Events) != 5 || s3Events[0].ID != "s0-1" || s3Events[1].ID != "s0-2" || s3Events[3].ID != "s2-4" || s3Events[4].Kind != EventKindSessionForked {
+		t.Fatalf("s3Events = %+v, want [s0-1, s0-2, s2-forked, s2-4, s3-forked]", s3Events)
+	}
+
+	s3Summaries, err := kindReader.LatestByKind(t.Context(), s3.ChildSessionID, ContextSummaryEventKind, 10)
+	if err != nil {
+		t.Fatalf("LatestByKind(s3): %v", err)
+	}
+	if len(s3Summaries) != 1 || s3Summaries[0].ID != "s2-4" {
+		t.Fatalf("s3Summaries = %+v, want only [s2-4] without s0-4", s3Summaries)
+	}
+
+	if _, err := db.ExecContext(t.Context(), `UPDATE runtime_event SET payload_json = '{"n":999}' WHERE id = 's0-1'`); err != nil {
+		t.Fatalf("tamper s0-1: %v", err)
+	}
+	if _, err := svc.ListEvents(t.Context(), s3.ChildSessionID, 0, 100); !fault.HasCode(err, ErrorCodeReplaySourceChanged) {
+		t.Fatalf("ListEvents(s3) after s0 tamper = %v, want %s", err, ErrorCodeReplaySourceChanged)
 	}
 }
 

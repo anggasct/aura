@@ -94,4 +94,34 @@ func TestADKSessionServiceLoadsSingleAndNestedForkedHistory(t *testing.T) {
 	if len(gotChild2) != 4 || gotChild2[0] != "e1" || gotChild2[1] != "e2" || gotChild2[2] != "e4" || gotChild2[3] != "e5" {
 		t.Fatalf("child2 events = %v, want [e1 e2 e4 e5]", gotChild2)
 	}
+
+	fEarlier, err := turnstore.ForkSession(t.Context(), db, &turnstore.ForkRequest{
+		SourceSessionID: f2.ChildSessionID, SourceSequence: 1, CallerOwnerID: "user-1", Now: now.Add(8 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession earlier ancestor seq 1: %v", err)
+	}
+	seqEarlier := persistADK(fEarlier.ChildSessionID, "e6", "user", "earlier branch", 9)
+
+	fGrandEarlier, err := turnstore.ForkSession(t.Context(), db, &turnstore.ForkRequest{
+		SourceSessionID: fEarlier.ChildSessionID, SourceSequence: seqEarlier, CallerOwnerID: "user-1", Now: now.Add(10 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession from earlier branch: %v", err)
+	}
+	persistADK(fGrandEarlier.ChildSessionID, "e7", "model", "earlier grandchild", 11)
+
+	reloadedEarlier, err := svc.Get(t.Context(), &session.GetRequest{
+		AppName: "aura", UserID: "user-1", SessionID: fGrandEarlier.ChildSessionID,
+	})
+	if err != nil {
+		t.Fatalf("Get(grandEarlier): %v", err)
+	}
+	var gotEarlier []string
+	for ev := range reloadedEarlier.Session.Events().All() {
+		gotEarlier = append(gotEarlier, ev.ID)
+	}
+	if len(gotEarlier) != 3 || gotEarlier[0] != "e1" || gotEarlier[1] != "e6" || gotEarlier[2] != "e7" {
+		t.Fatalf("grandEarlier events = %v, want [e1 e6 e7]", gotEarlier)
+	}
 }

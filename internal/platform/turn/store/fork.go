@@ -22,7 +22,10 @@ const (
 	childSessionPrefix     = "child/"
 )
 
-var forkBase32 = base32.StdEncoding.WithPadding(base32.NoPadding)
+var (
+	forkBase32                = base32.StdEncoding.WithPadding(base32.NoPadding)
+	errIdempotentForkConflict = errors.New("idempotent fork conflict")
+)
 
 type ForkRequest struct {
 	SourceSessionID string
@@ -76,9 +79,19 @@ func ForkSession(ctx context.Context, db *sql.DB, req *ForkRequest) (*ForkResult
 	var out *ForkResult
 	err := sqlite.RunInTx(ctx, db, func(txCtx context.Context) error {
 		var txErr error
-		out, txErr = ForkSessionInTx(txCtx, sqlite.Conn(txCtx, db), req)
+		out, txErr = forkSessionInTx(txCtx, sqlite.Conn(txCtx, db), req, false)
 		return txErr
 	})
+	if errors.Is(err, errIdempotentForkConflict) {
+		existing, found, lookupErr := lookupIdempotentFork(ctx, sqlite.Conn(ctx, db), req)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if found {
+			return existing, nil
+		}
+		return nil, classify(fmt.Errorf("insert session_fork: %w", err))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -86,6 +99,10 @@ func ForkSession(ctx context.Context, db *sql.DB, req *ForkRequest) (*ForkResult
 }
 
 func ForkSessionInTx(ctx context.Context, q sqlite.Querier, req *ForkRequest) (*ForkResult, error) {
+	return forkSessionInTx(ctx, q, req, true)
+}
+
+func forkSessionInTx(ctx context.Context, q sqlite.Querier, req *ForkRequest, inlineIdempotentFallback bool) (*ForkResult, error) {
 	if req == nil {
 		return nil, errNilArgument("request")
 	}
@@ -204,6 +221,12 @@ func ForkSessionInTx(ctx context.Context, q sqlite.Querier, req *ForkRequest) (*
 	)
 	if err != nil {
 		if req.IdempotencyKey != "" && isConstraintUnique(err) {
+			if !inlineIdempotentFallback {
+				return nil, fmt.Errorf("%w: %w", errIdempotentForkConflict, err)
+			}
+			if _, delErr := q.ExecContext(ctx, `DELETE FROM session WHERE id = ?`, childID); delErr != nil {
+				return nil, classify(fmt.Errorf("cleanup speculative fork session %s: %w", childID, delErr))
+			}
 			existing, found, lookupErr := lookupIdempotentFork(ctx, q, req)
 			if lookupErr != nil {
 				return nil, lookupErr
@@ -294,15 +317,18 @@ func ForkSessionInTx(ctx context.Context, q sqlite.Querier, req *ForkRequest) (*
 }
 
 func resolveLineageTaint(ctx context.Context, q sqlite.Querier, segments []LineageSegment, sourceSeq uint64, ownerID string) (turn.TaintMark, bool, error) {
+	if len(segments) == 0 {
+		return turn.TaintMark{}, false, nil
+	}
+	cutoffs := make([]uint64, len(segments))
+	cutoffs[len(segments)-1] = sourceSeq
+	for i := len(segments) - 2; i >= 0; i-- {
+		cutoffs[i] = min(cutoffs[i+1], segments[i].MaxSequence)
+	}
 	var best turn.TaintMark
 	found := false
 	for i := range segments {
-		seg := segments[i]
-		cutoff := sourceSeq
-		if i < len(segments)-1 && seg.MaxSequence < cutoff {
-			cutoff = seg.MaxSequence
-		}
-		mark, ok, err := querySessionTaintAt(ctx, q, seg.SessionID, cutoff, ownerID)
+		mark, ok, err := querySessionTaintAt(ctx, q, segments[i].SessionID, cutoffs[i], ownerID)
 		if err != nil {
 			return turn.TaintMark{}, false, err
 		}
@@ -369,9 +395,13 @@ func lookupIdempotentFork(ctx context.Context, q sqlite.Querier, req *ForkReques
 	if err != nil {
 		return nil, false, fmt.Errorf("parse fork created_at: %w", err)
 	}
+	nextSeqDB, err := sequenceToDB(sourceSeq + 1)
+	if err != nil {
+		return nil, false, err
+	}
 	tainted := rowExists(ctx, q,
-		`SELECT 1 FROM runtime_event WHERE session_id = ? AND kind = ? LIMIT 1`,
-		childID, turn.EventKindSessionTainted,
+		`SELECT 1 FROM runtime_event WHERE session_id = ? AND kind = ? AND sequence = ? LIMIT 1`,
+		childID, turn.EventKindSessionTainted, nextSeqDB,
 	)
 	return &ForkResult{
 		ForkID:            forkID,

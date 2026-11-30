@@ -133,13 +133,20 @@ func verifyAncestorPrefix(ctx context.Context, q sqlite.Querier, segments []Line
 	for i := range len(segments) - 1 {
 		seg := segments[i]
 		if seg.MaxSequence < lastCutoff {
-			return nil, 0, errorf(ErrorCodeReplayEventInvalid, "ancestor fork boundary is not monotonic")
+			trimmed := prefix[:0]
+			for j := range prefix {
+				if prefix[j].Sequence <= seg.MaxSequence {
+					trimmed = append(trimmed, prefix[j])
+				}
+			}
+			prefix = trimmed
+		} else {
+			segEvents, err := querySegmentEvents(ctx, q, seg.SessionID, lastCutoff, seg.MaxSequence, true)
+			if err != nil {
+				return nil, 0, err
+			}
+			prefix = append(prefix, segEvents...)
 		}
-		segEvents, err := querySegmentEvents(ctx, q, seg.SessionID, lastCutoff, seg.MaxSequence, true)
-		if err != nil {
-			return nil, 0, err
-		}
-		prefix = append(prefix, segEvents...)
 		gotDigest, err := ComputeEventRangeDigest(prefix)
 		if err != nil {
 			return nil, 0, err
