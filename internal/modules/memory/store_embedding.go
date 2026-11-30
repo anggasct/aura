@@ -278,8 +278,12 @@ func (s *SQLiteStore) SearchVectors(ctx context.Context, query *VectorQuery) (Ve
 		if err != nil {
 			continue
 		}
+		minCosine := query.MinCosine
+		if minCosine <= 0 || minCosine > 1 || math.IsNaN(minCosine) {
+			minCosine = defaultMinVectorCosine
+		}
 		dot := float64(embedding.Dot(query.QueryVector, vector))
-		if dot <= 0 || math.IsNaN(dot) || math.IsInf(dot, 0) {
+		if dot < minCosine || math.IsNaN(dot) || math.IsInf(dot, 0) {
 			continue
 		}
 		cosine := min(dot, 1.0)

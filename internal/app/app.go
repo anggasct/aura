@@ -878,6 +878,7 @@ func (b *build) buildCommandParts(ctx context.Context) error {
 			TokenBudget:          b.cfg.Memory.RecallTokenBudget,
 			SummaryPromptVersion: b.cfg.Memory.SummaryPromptVersion,
 			SummaryTTL:           time.Duration(b.cfg.Memory.SummaryTTL),
+			EventTTL:             time.Duration(b.cfg.Memory.EventTTL),
 			RangeThreshold:       b.cfg.Memory.RangeThreshold,
 			RangeLiveWindow:      b.cfg.Memory.RangeLiveWindow,
 			TaintMarks:           turnstore.NewTaintReader(b.db),

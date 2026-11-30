@@ -41,6 +41,9 @@ func TestLoad_MemoryDefaults(t *testing.T) {
 	if memory.SummaryTTL != configkit.Duration(720*time.Hour) {
 		t.Errorf("summary_ttl = %v", memory.SummaryTTL)
 	}
+	if memory.EventTTL != configkit.Duration(720*time.Hour) {
+		t.Errorf("event_ttl = %v, want 720h", memory.EventTTL)
+	}
 }
 
 func TestLoad_MemoryValid(t *testing.T) {
@@ -51,13 +54,14 @@ memory:
   recall_token_budget: 4000
   summary_prompt_version: memory-summary-v2
   summary_ttl: 48h
+  event_ttl: 0s
 `)
 	res, err := Load(path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	memory := res.Config.Memory
-	if memory.Enabled || memory.MaxDocuments != 25 || memory.EnglishStemming {
+	if memory.Enabled || memory.MaxDocuments != 25 || memory.EnglishStemming || memory.EventTTL != 0 {
 		t.Errorf("memory = %+v", memory)
 	}
 	if strings.TrimSpace(memory.Locale) != "" {
@@ -76,6 +80,7 @@ func TestLoad_MemoryRejectsInvalid(t *testing.T) {
 		{"over hard max budget", "  recall_token_budget: 8001\n"},
 		{"empty prompt version", "  summary_prompt_version: \"\"\n"},
 		{"zero ttl", "  summary_ttl: 0s\n"},
+		{"negative event ttl", "  event_ttl: -1h\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

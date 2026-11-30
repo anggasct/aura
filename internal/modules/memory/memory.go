@@ -90,8 +90,8 @@ type DocumentStore interface {
 	ProjectionWatermark(ctx context.Context, sessionID string) (int64, bool, error)
 	Search(ctx context.Context, query *StoredQuery) ([]StoredHit, error)
 	DeleteSessionDocuments(ctx context.Context, sessionID string) error
-	DeleteExpiredSummaries(ctx context.Context, now time.Time, limit int) (int, error)
-	ListExpiredSummaries(ctx context.Context, now time.Time, limit int) ([]StoredDocument, error)
+	DeleteExpiredDocuments(ctx context.Context, now time.Time, limit int) (int, error)
+	ListExpiredDocuments(ctx context.Context, now time.Time, limit int) ([]StoredDocument, error)
 	ListDocuments(ctx context.Context, filter *DocumentFilter) ([]StoredDocument, error)
 	ListSessionDocumentsByKind(ctx context.Context, ownerID, sessionID, kind string, limit int) ([]StoredDocument, error)
 	ListSessionDocumentsByKindInRange(ctx context.Context, ownerID, sessionID, kind string, from, to int64, limit int) ([]StoredDocument, error)
@@ -146,6 +146,7 @@ type StoredQuery struct {
 	MaxToSequence    int64
 	Terms            string
 	Mode             MatchMode
+	DropAllStopword  bool
 	After            time.Time
 	Before           time.Time
 	Now              time.Time
@@ -246,6 +247,7 @@ type ServiceOptions struct {
 	MaxContentBytes      int
 	SummaryPromptVersion string
 	SummaryTTL           time.Duration
+	EventTTL             time.Duration
 	FallbackMaxDocuments int
 	FallbackTokenBudget  int
 	RangeThreshold       int
@@ -258,6 +260,7 @@ type ServiceOptions struct {
 	SecretSource         SecretSource
 	Vectors              VectorStore
 	MaxVectorScanRows    int
+	MinVectorCosine      float64
 }
 
 type Service struct {
@@ -271,11 +274,13 @@ type Service struct {
 	embedding          *EmbeddingSettings
 	vectors            VectorStore
 	maxVectorScanRows  int
+	minVectorCosine    float64
 	maxDocs            int
 	tokens             int
 	maxBytes           int
 	summaryPrompt      string
 	summaryTTL         time.Duration
+	eventTTL           time.Duration
 	fallbackDocs       int
 	fallbackTokens     int
 	rangeThreshold     int
@@ -312,6 +317,16 @@ func NewService(documents DocumentStore, secrets Secrets, config *ServiceOptions
 	summaryTTL := config.SummaryTTL
 	if summaryTTL == 0 {
 		summaryTTL = defaultSummaryTTL
+	}
+	if config.EventTTL < 0 {
+		return nil, fault.New(ErrorCodeInvalidArgument, "event ttl must not be negative")
+	}
+	if config.MinVectorCosine < 0 || config.MinVectorCosine > 1 || math.IsNaN(config.MinVectorCosine) {
+		return nil, fault.New(ErrorCodeInvalidArgument, "min vector cosine must be between 0 and 1")
+	}
+	minVectorCosine := config.MinVectorCosine
+	if minVectorCosine == 0 {
+		minVectorCosine = defaultMinVectorCosine
 	}
 	fallbackDocs := config.FallbackMaxDocuments
 	if fallbackDocs == 0 {
@@ -356,11 +371,13 @@ func NewService(documents DocumentStore, secrets Secrets, config *ServiceOptions
 		embedding:         config.Embedding,
 		vectors:           vectors,
 		maxVectorScanRows: maxScan,
+		minVectorCosine:   minVectorCosine,
 		maxDocs:           maxDocs,
 		tokens:            tokens,
 		maxBytes:          maxBytes,
 		summaryPrompt:     summaryPrompt,
 		summaryTTL:        summaryTTL,
+		eventTTL:          config.EventTTL,
 		fallbackDocs:      fallbackDocs,
 		fallbackTokens:    fallbackTokens,
 		rangeThreshold:    rangeThreshold,
@@ -571,6 +588,17 @@ type projection struct {
 	createdAt time.Time
 }
 
+func isTrivialEventText(content string) bool {
+	meaningful := textsearch.MeaningfulTokens(textsearch.Tokenize(content))
+	if len(meaningful) == 0 {
+		return true
+	}
+	if len(meaningful) == 1 && utf8.RuneCountInString(meaningful[0]) <= 2 && !hasTechIdentifierHint(content) && !isShortAcronym(meaningful[0]) {
+		return true
+	}
+	return false
+}
+
 func (s *Service) writeProjection(ctx context.Context, ownerID string, p *projection) (doc Document, indexed, inserted bool, err error) {
 	from, err := sequenceToDB(p.from)
 	if err != nil {
@@ -591,6 +619,9 @@ func (s *Service) writeProjection(ctx context.Context, ownerID string, p *projec
 	if !ok {
 		return Document{}, false, false, nil
 	}
+	if isTrivialEventText(content) {
+		return Document{}, false, false, nil
+	}
 	if s.secrets != nil && s.secrets.Contains(content) {
 		s.secretDrops.Add(1)
 		return Document{}, false, false, nil
@@ -598,6 +629,11 @@ func (s *Service) writeProjection(ctx context.Context, ownerID string, p *projec
 	createdAt := p.createdAt.UTC()
 	if createdAt.IsZero() {
 		createdAt = time.Now().UTC()
+	}
+	var expiresAt *time.Time
+	if s.eventTTL > 0 {
+		exp := createdAt.Add(s.eventTTL)
+		expiresAt = &exp
 	}
 	document := Document{
 		ID:           documentID(p.sessionID, KindEventText, p.from, p.to, ""),
@@ -610,6 +646,7 @@ func (s *Service) writeProjection(ctx context.Context, ownerID string, p *projec
 		Trust:        p.trust,
 		Tainted:      p.tainted,
 		CreatedAt:    createdAt,
+		ExpiresAt:    expiresAt,
 	}
 	inserted, err = s.documents.UpsertDocument(ctx, &StoredDocument{
 		ID:           document.ID,
@@ -622,6 +659,7 @@ func (s *Service) writeProjection(ctx context.Context, ownerID string, p *projec
 		TrustLabel:   string(document.Trust),
 		Tainted:      boolPtr(document.Tainted),
 		CreatedAt:    document.CreatedAt,
+		ExpiresAt:    expiresAt,
 	})
 	if err != nil {
 		return Document{}, false, false, err
@@ -706,14 +744,15 @@ func (s *Service) recallWithMode(ctx context.Context, req *RecallRequest) ([]Rec
 	}
 	queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, "", "", time.Time{}, req.Before, req.Now, req.Query)
 	hits, mode, err := s.searchHybrid(ctx, &StoredQuery{
-		OwnerID:   req.OwnerID,
-		AgentIDs:  req.AgentIDs,
-		SessionID: req.SessionID,
-		Terms:     req.Query,
-		Mode:      MatchFallbackOR,
-		Before:    req.Before,
-		Now:       req.Now,
-		Limit:     fetchLimit,
+		OwnerID:         req.OwnerID,
+		AgentIDs:        req.AgentIDs,
+		SessionID:       req.SessionID,
+		Terms:           req.Query,
+		Mode:            MatchFallbackOR,
+		DropAllStopword: true,
+		Before:          req.Before,
+		Now:             req.Now,
+		Limit:           fetchLimit,
 	}, queryVec, mode)
 	if err != nil {
 		return nil, mode, err
@@ -751,15 +790,16 @@ func (s *Service) recallExcludingLiveWindow(
 	}
 	queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, "", "", time.Time{}, req.Before, req.Now, req.Query)
 	hits, mode, err := s.searchHybrid(ctx, &StoredQuery{
-		OwnerID:       req.OwnerID,
-		AgentIDs:      req.AgentIDs,
-		SessionID:     req.SessionID,
-		MaxToSequence: maxSeqDB,
-		Terms:         req.Query,
-		Mode:          MatchFallbackOR,
-		Before:        req.Before,
-		Now:           req.Now,
-		Limit:         fetchLimit,
+		OwnerID:         req.OwnerID,
+		AgentIDs:        req.AgentIDs,
+		SessionID:       req.SessionID,
+		MaxToSequence:   maxSeqDB,
+		Terms:           req.Query,
+		Mode:            MatchFallbackOR,
+		DropAllStopword: true,
+		Before:          req.Before,
+		Now:             req.Now,
+		Limit:           fetchLimit,
 	}, queryVec, mode)
 	if err != nil {
 		return nil, mode, err
@@ -803,6 +843,7 @@ func (s *Service) recallCrossSession(
 		ExcludeSessionID: req.SessionID,
 		Terms:            req.Query,
 		Mode:             MatchFallbackOR,
+		DropAllStopword:  true,
 		Before:           req.Before,
 		Now:              req.Now,
 		Limit:            fetchLimit,
@@ -1021,6 +1062,7 @@ func (s *Service) recallFallback(
 		ExcludeSessionID: req.SessionID,
 		Terms:            req.Query,
 		Mode:             MatchFallbackOR,
+		DropAllStopword:  true,
 		Before:           req.Before,
 		Now:              req.Now,
 		Limit:            fetchLimit,
@@ -1106,7 +1148,7 @@ func (s *Service) PurgeExpired(ctx context.Context, now time.Time, limit int) (i
 	if limit <= 0 || limit > maxPurgeLimit {
 		return 0, fault.New(ErrorCodeInvalidArgument, "purge limit is out of bounds")
 	}
-	return s.documents.DeleteExpiredSummaries(ctx, now.UTC(), limit)
+	return s.documents.DeleteExpiredDocuments(ctx, now.UTC(), limit)
 }
 
 func provenanceFor(documents []RecallDocument) []ProvenanceRef {

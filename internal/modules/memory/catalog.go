@@ -131,9 +131,9 @@ func Catalog() operation.Catalog {
 				Output: textOutput(),
 			},
 			{
-				ID: operationPurge, Summary: "Preview or delete expired summary documents", Exposure: operation.ExposureAgent,
+				ID: operationPurge, Summary: "Preview or delete expired memory documents", Exposure: operation.ExposureAgent,
 				Risk: operation.RiskDestructive, Commit: operation.CommitTransactional, Preview: true, Needs: needs,
-				Description: "Deletes summary documents whose retention period has already ended, for every persona; recall no longer returns them and the server runs the same cleanup on a timer. It deletes nothing that is still within its retention. The preview lists the documents that would be deleted and the delete removes exactly those.",
+				Description: "Deletes memory documents whose retention period has already ended, for every persona; recall no longer returns them and the server runs the same cleanup on a timer. It deletes nothing that is still within its retention. The preview lists the documents that would be deleted and the delete removes exactly those.",
 				Params:      []operation.Param{limitParam("maximum expired documents to delete", maxPurgeLimit, defaultPurgeLimit)},
 				Output:      textOutput(),
 			},

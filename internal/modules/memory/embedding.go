@@ -86,6 +86,8 @@ type EmbeddingCoverage struct {
 	Stale    int
 }
 
+const defaultMinVectorCosine = 0.25
+
 type VectorQuery struct {
 	OwnerID          string
 	AgentIDs         []string
@@ -98,6 +100,7 @@ type VectorQuery struct {
 	Fingerprint      string
 	Dimensions       int
 	QueryVector      []float32
+	MinCosine        float64
 	Limit            int
 	MaxScanRows      int
 }
@@ -238,6 +241,7 @@ func (s *Service) searchHybrid(ctx context.Context, query *StoredQuery, queryVec
 		Fingerprint:      s.embedding.Fingerprint,
 		Dimensions:       s.embedding.Dimensions,
 		QueryVector:      queryVec,
+		MinCosine:        s.minVectorCosine,
 		Limit:            candidateLimit,
 		MaxScanRows:      s.maxVectorScanRows,
 	})

@@ -17,6 +17,7 @@ type Config struct {
 	EnglishStemming      bool               `json:"english_stemming"`
 	SummaryPromptVersion string             `json:"summary_prompt_version"`
 	SummaryTTL           configkit.Duration `json:"summary_ttl"`
+	EventTTL             configkit.Duration `json:"event_ttl"`
 	RangeThreshold       int                `json:"range_threshold"`
 	RangeLiveWindow      int                `json:"range_live_window"`
 	PurgeInterval        configkit.Duration `json:"purge_interval"`
@@ -30,6 +31,7 @@ func Default() Config {
 		RecallTokenBudget:    2000,
 		SummaryPromptVersion: "memory-summary-v1",
 		SummaryTTL:           configkit.Duration(720 * time.Hour),
+		EventTTL:             configkit.Duration(720 * time.Hour),
 		RangeThreshold:       20,
 		RangeLiveWindow:      5,
 		PurgeInterval:        configkit.Duration(1 * time.Hour),
@@ -53,6 +55,9 @@ func (c *Config) Validate() error {
 	}
 	if c.SummaryTTL <= 0 {
 		problems = append(problems, configkit.Invalid("summary_ttl", "must be positive"))
+	}
+	if c.EventTTL < 0 {
+		problems = append(problems, configkit.Invalid("event_ttl", "must be non-negative"))
 	}
 	if c.EnglishStemming {
 		problems = append(problems, configkit.Invalid("english_stemming", "is not supported by this build"))

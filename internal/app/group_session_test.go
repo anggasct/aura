@@ -46,9 +46,9 @@ func TestPublicPrincipalsInOneChannelNeverRecallEachOther(t *testing.T) {
 			t.Fatalf("hook(%s): %v", eventID, err)
 		}
 	}
-	project(channelSession(alice), alice, "ev-alice", "my parcel tracking number is alpha")
-	project(channelSession(bob), bob, "ev-bob", "my parcel tracking number is bravo")
-	project(thread, bob, "ev-bob-thread", "my parcel tracking number is charlie")
+	project(channelSession(alice), alice, "ev-alice", "alice saved parcel tracking number alpha for courier express")
+	project(channelSession(bob), bob, "ev-bob", "bob recorded parcel tracking number bravo for warehouse pickup")
+	project(thread, bob, "ev-bob-thread", "bob shared parcel tracking number charlie on delivery thread")
 	provider, err := memory.NewProvider(service, &memory.ProviderConfig{Scopes: defaultRecallScopes(t)})
 	if err != nil {
 		t.Fatalf("NewProvider(): %v", err)

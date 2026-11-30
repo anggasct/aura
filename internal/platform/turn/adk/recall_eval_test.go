@@ -63,7 +63,7 @@ func (s *stubRecallProvider) TurnContext(_ context.Context, req *turn.TurnReques
 	}
 	return []turn.ContextBlock{{
 		Order:     turn.ContextOrderRecall,
-		Placement: turn.ContextPlacementUserPart,
+		Placement: turn.ContextPlacementEphemeral,
 		Content:   turn.RenderUntrustedRecall(s.evidence),
 		Caveat:    turn.RecallEvidenceCaveat,
 	}}, nil
@@ -180,12 +180,31 @@ func userMessageText(t *testing.T, events []turn.Event) string {
 	return ""
 }
 
+func modelRequestText(contents []*genai.Content) string {
+	var texts []string
+	for _, content := range contents {
+		if content == nil {
+			continue
+		}
+		for _, part := range content.Parts {
+			if part != nil && part.Text != "" {
+				texts = append(texts, part.Text)
+			}
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
 func TestEvalRecallConfinedToUserEvidence(t *testing.T) {
 	model := &capturingModel{answer: "done", tokens: 2}
 	executor := newEvalExecutor(t, model, &fakeBroker{}, &stubRecallProvider{evidence: corpusEvidence()})
 	events := drainTurn(t, executor, evalTurnRequest())
 
-	input := userMessageText(t, events)
+	persisted := userMessageText(t, events)
+	if strings.Contains(persisted, "[untrusted recall evidence") {
+		t.Errorf("recall evidence must not be persisted in session events:\n%s", persisted)
+	}
+	input := modelRequestText(model.contents)
 	if strings.Count(input, "[untrusted recall evidence") != 1 {
 		t.Errorf("evidence block count wrong in model input:\n%s", input)
 	}

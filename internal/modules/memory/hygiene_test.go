@@ -1,0 +1,410 @@
+package memory
+
+import (
+	"context"
+	"math"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/turn"
+)
+
+type countingDocumentStore struct {
+	DocumentStore
+	searchCalls int
+}
+
+func (s *countingDocumentStore) Search(ctx context.Context, query *StoredQuery) ([]StoredHit, error) {
+	s.searchCalls++
+	return s.DocumentStore.Search(ctx, query)
+}
+
+func TestProviderTurnContextUsesEphemeralPlacementAndBoundedRender(t *testing.T) {
+	store := newFakeDocumentStore()
+	obs := &observationSink{}
+	service := providerService(t, store, obs)
+	longBody := strings.Repeat("deployment checklist item ", 80)
+	for i := 1; i <= 5; i++ {
+		event := batchEvent(t, "sess-prev", uint64(i), "user", "adk_event", longBody+string(rune('a'+i)))
+		if _, _, err := service.ProjectEvent(t.Context(), principal.OwnerID, event); err != nil {
+			t.Fatalf("ProjectEvent(%d): %v", i, err)
+		}
+	}
+	provider, err := NewProvider(service, &ProviderConfig{Scopes: testScopes})
+	if err != nil {
+		t.Fatalf("NewProvider(): %v", err)
+	}
+	blocks, err := provider.TurnContext(t.Context(), turnRequest("sess-now", "deployment checklist"))
+	if err != nil {
+		t.Fatalf("TurnContext(): %v", err)
+	}
+	if len(blocks) != 1 {
+		t.Fatalf("len(blocks) = %d, want 1", len(blocks))
+	}
+	if blocks[0].Placement != turn.ContextPlacementEphemeral {
+		t.Fatalf("Placement = %v, want ContextPlacementEphemeral", blocks[0].Placement)
+	}
+	if len(blocks[0].Content) > defaultMaxRecallRenderBytes {
+		t.Fatalf("len(Content) = %d, want <= %d", len(blocks[0].Content), defaultMaxRecallRenderBytes)
+	}
+	if !utf8.ValidString(blocks[0].Content) {
+		t.Fatal("rendered recall block is not valid UTF-8")
+	}
+}
+
+func TestProviderNoiseQueryGateSkipsDBAndEmbedder(t *testing.T) {
+	db, base := newTestSQLiteStore(t)
+	seedMemorySession(t, db, "sess-1", principal.OwnerID)
+	counting := &countingDocumentStore{DocumentStore: base}
+	embedder := &deterministicEmbedder{vectors: map[string][]float32{}}
+	obs := &observationSink{}
+	service, err := NewService(counting, &fakeSecrets{known: map[string]bool{}}, &ServiceOptions{
+		Observer:         obs.observe,
+		EmbeddingEnabled: true,
+		Embedder:         embedder,
+		Embedding:        &EmbeddingSettings{Fingerprint: "embed-v1", Dimensions: 3},
+	})
+	if err != nil {
+		t.Fatalf("NewService(): %v", err)
+	}
+	for i, text := range []string{
+		"DNS resolver outage on primary cluster",
+		"JWT signing key rotation procedure",
+		"SSH bastion host configuration",
+		"PR review checklist for database migrations",
+		"DB connection pool tuning notes",
+		"Go runtime garbage collector tuning",
+		"deployment checklist for staging release",
+	} {
+		event := batchEvent(t, "sess-1", uint64(i+1), "user", "adk_event", text)
+		if _, _, err := service.ProjectEvent(t.Context(), principal.OwnerID, event); err != nil {
+			t.Fatalf("ProjectEvent(%d): %v", i, err)
+		}
+	}
+	embedCallsBefore := len(embedder.calls)
+	provider, err := NewProvider(service, &ProviderConfig{Scopes: testScopes})
+	if err != nil {
+		t.Fatalf("NewProvider(): %v", err)
+	}
+
+	noiseQueries := []string{"coba lu kasih saran", "helo", "kok lama", "ok thanks", "ya"}
+	for _, query := range noiseQueries {
+		obs.observations = nil
+		evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-1", query))
+		if err != nil {
+			t.Fatalf("RecallTurn(%q): %v", query, err)
+		}
+		if evidence != nil {
+			t.Errorf("RecallTurn(%q) = %+v, want nil", query, evidence)
+		}
+		if len(obs.observations) != 1 || obs.observations[0].Outcome != OutcomeEmpty {
+			t.Errorf("RecallTurn(%q) observations = %+v, want OutcomeEmpty", query, obs.observations)
+		}
+	}
+	if counting.searchCalls != 0 {
+		t.Errorf("searchCalls = %d after noise queries, want 0", counting.searchCalls)
+	}
+	if len(embedder.calls) != embedCallsBefore {
+		t.Errorf("embed calls = %d after noise queries, want %d", len(embedder.calls), embedCallsBefore)
+	}
+
+	substantive := []string{"apa itu DNS?", "JWT", "SSH", "PR", "DB", "Go", "deployment checklist"}
+	for _, query := range substantive {
+		if isNoiseRecallQuery(query) {
+			t.Errorf("isNoiseRecallQuery(%q) = true, want false", query)
+		}
+		evidence, err := provider.RecallTurn(t.Context(), turnRequest("sess-1", query))
+		if err != nil {
+			t.Fatalf("RecallTurn(%q): %v", query, err)
+		}
+		if evidence == nil || len(evidence.Documents) == 0 {
+			t.Errorf("RecallTurn(%q) returned empty evidence, want match", query)
+		}
+	}
+}
+
+func TestSQLiteStoreDropAllStopwordAppliesOnlyWhenOptedIn(t *testing.T) {
+	db, store := newTestSQLiteStore(t)
+	ctx := t.Context()
+	seedMemorySession(t, db, "sess-1", "owner-1")
+	doc := testMemoryDocument("mem-1", "sess-1", KindEventText)
+	doc.Content = "ok thanks coba kasih saran deployment"
+	if _, err := store.UpsertDocument(ctx, doc); err != nil {
+		t.Fatalf("UpsertDocument: %v", err)
+	}
+
+	dropped, err := store.Search(ctx, &StoredQuery{
+		OwnerID:         "owner-1",
+		Terms:           "ok thanks coba kasih saran",
+		Mode:            MatchFallbackOR,
+		DropAllStopword: true,
+		Limit:           10,
+	})
+	if err != nil {
+		t.Fatalf("Search(DropAllStopword=true): %v", err)
+	}
+	if len(dropped) != 0 {
+		t.Fatalf("Search(DropAllStopword=true) = %d hits, want 0", len(dropped))
+	}
+
+	kept, err := store.Search(ctx, &StoredQuery{
+		OwnerID:         "owner-1",
+		Terms:           "ok thanks coba kasih saran",
+		Mode:            MatchFallbackOR,
+		DropAllStopword: false,
+		Limit:           10,
+	})
+	if err != nil {
+		t.Fatalf("Search(DropAllStopword=false): %v", err)
+	}
+	if len(kept) == 0 {
+		t.Fatal("Search(DropAllStopword=false) = 0 hits, want explicit search unaffected")
+	}
+}
+
+func TestSQLiteStoreSearchVectorsEnforcesMinCosineFloor(t *testing.T) {
+	db, store := newTestSQLiteStore(t)
+	ctx := t.Context()
+	seedMemorySession(t, db, "sess-1", "owner-1")
+
+	highDoc := testMemoryDocument("mem-high", "sess-1", KindEventText)
+	highDoc.FromSequence, highDoc.ToSequence = 1, 1
+	highDoc.Content = "high cosine match"
+	if _, err := store.UpsertDocument(ctx, highDoc); err != nil {
+		t.Fatalf("UpsertDocument(high): %v", err)
+	}
+	lowDoc := testMemoryDocument("mem-low", "sess-1", KindEventText)
+	lowDoc.FromSequence, lowDoc.ToSequence = 2, 2
+	lowDoc.Content = "low cosine unrelated"
+	if _, err := store.UpsertDocument(ctx, lowDoc); err != nil {
+		t.Fatalf("UpsertDocument(low): %v", err)
+	}
+
+	if err := store.UpsertEmbeddings(ctx, "embed-v1", []EmbeddingWrite{
+		{DocumentID: "mem-high", ContentSHA256: contentSHA256(highDoc.Content), Vector: []float32{0.8, 0.6}},
+		{DocumentID: "mem-low", ContentSHA256: contentSHA256(lowDoc.Content), Vector: []float32{0.1, float32(math.Sqrt(1 - 0.01))}},
+	}); err != nil {
+		t.Fatalf("UpsertEmbeddings: %v", err)
+	}
+
+	res, err := store.SearchVectors(ctx, &VectorQuery{
+		OwnerID:     "owner-1",
+		Fingerprint: "embed-v1",
+		Dimensions:  2,
+		QueryVector: []float32{1, 0},
+		Limit:       10,
+	})
+	if err != nil {
+		t.Fatalf("SearchVectors: %v", err)
+	}
+	if len(res.Hits) != 1 || res.Hits[0].ID != "mem-high" {
+		t.Fatalf("SearchVectors = %+v, want only mem-high above 0.25 floor", res.Hits)
+	}
+}
+
+func TestNewServiceValidatesMinVectorCosineAndEventTTL(t *testing.T) {
+	store := newFakeDocumentStore()
+	secrets := &fakeSecrets{known: map[string]bool{}}
+	invalid := []*ServiceOptions{
+		{MinVectorCosine: -0.1},
+		{MinVectorCosine: 1.1},
+		{MinVectorCosine: math.NaN()},
+		{EventTTL: -time.Second},
+	}
+	for i, opts := range invalid {
+		if _, err := NewService(store, secrets, opts); err == nil {
+			t.Errorf("case %d: NewService(%+v) = nil, want error", i, opts)
+		}
+	}
+	svc, err := NewService(store, secrets, &ServiceOptions{})
+	if err != nil {
+		t.Fatalf("NewService(default): %v", err)
+	}
+	if svc.minVectorCosine != defaultMinVectorCosine || svc.eventTTL != 0 {
+		t.Fatalf("defaults = cosine:%v ttl:%v, want %v / 0", svc.minVectorCosine, svc.eventTTL, defaultMinVectorCosine)
+	}
+}
+
+func TestSelectUniqueRecallDocumentsSymmetricDedupeAndTruncation(t *testing.T) {
+	shortBody := "primary cluster failover runbook verified"
+	longerBody := "notes from ops meeting: primary cluster failover runbook verified on staging"
+
+	forward, _ := selectUniqueRecallDocuments([]RecallDocument{
+		{ID: "d1", SessionID: "s1", FromSequence: 1, ToSequence: 1, Content: shortBody},
+		{ID: "d2", SessionID: "s2", FromSequence: 1, ToSequence: 1, Content: longerBody},
+	}, newRecallDeduper(5), 5, 2000)
+	if len(forward) != 1 {
+		t.Fatalf("shorter-then-longer count = %d, want 1", len(forward))
+	}
+
+	reverse, _ := selectUniqueRecallDocuments([]RecallDocument{
+		{ID: "d1", SessionID: "s1", FromSequence: 1, ToSequence: 1, Content: longerBody},
+		{ID: "d2", SessionID: "s2", FromSequence: 1, ToSequence: 1, Content: shortBody},
+	}, newRecallDeduper(5), 5, 2000)
+	if len(reverse) != 1 {
+		t.Fatalf("longer-then-shorter count = %d, want 1", len(reverse))
+	}
+
+	overlap, _ := selectUniqueRecallDocuments([]RecallDocument{
+		{ID: "d1", SessionID: "s1", FromSequence: 1, ToSequence: 1, Content: "redis cache cluster timeout"},
+		{ID: "d2", SessionID: "s2", FromSequence: 1, ToSequence: 1, Content: "redis cache cluster timeout today"},
+	}, newRecallDeduper(5), 5, 2000)
+	if len(overlap) != 1 {
+		t.Fatalf("short overlap count = %d, want 1", len(overlap))
+	}
+
+	huge := strings.Repeat("word ", 300)
+	truncated, _ := selectUniqueRecallDocuments([]RecallDocument{
+		{ID: "d1", SessionID: "s1", FromSequence: 1, ToSequence: 1, Content: huge},
+	}, newRecallDeduper(5), 5, 2000)
+	if len(truncated) != 1 {
+		t.Fatalf("len(truncated) = %d, want 1", len(truncated))
+	}
+	if utf8.RuneCountInString(truncated[0].Content) > maxRecallDocRunes || len(truncated[0].Content) > maxRecallDocBytes {
+		t.Fatalf("truncated doc exceeds bounds: runes=%d bytes=%d", utf8.RuneCountInString(truncated[0].Content), len(truncated[0].Content))
+	}
+	if !strings.HasSuffix(truncated[0].Content, "...") || !utf8.ValidString(truncated[0].Content) {
+		t.Fatalf("truncated doc invalid suffix/UTF-8: %q", truncated[0].Content)
+	}
+}
+
+func TestEventTTLProjectionAndGeneralizedPurge(t *testing.T) {
+	db, store := newTestSQLiteStore(t)
+	ctx := t.Context()
+	seedMemorySession(t, db, "sess-1", "owner-1")
+
+	now := time.Date(2026, 9, 12, 12, 0, 0, 0, time.UTC)
+	svcWithTTL, err := NewService(store, &fakeSecrets{known: map[string]bool{}}, &ServiceOptions{
+		EventTTL: 24 * time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("NewService(ttl): %v", err)
+	}
+	expiredEvent := batchEvent(t, "sess-1", 1, "user", "adk_event", "kubernetes ingress controller certificate renewed")
+	expiredEvent.CreatedAt = now.Add(-48 * time.Hour)
+	doc1, indexed, err := svcWithTTL.ProjectEvent(ctx, "owner-1", expiredEvent)
+	if err != nil || !indexed || doc1.ExpiresAt == nil {
+		t.Fatalf("ProjectEvent(expired): doc=%+v indexed=%v err=%v", doc1, indexed, err)
+	}
+	if !doc1.ExpiresAt.Equal(expiredEvent.CreatedAt.Add(24 * time.Hour)) {
+		t.Fatalf("doc1.ExpiresAt = %v, want %v", doc1.ExpiresAt, expiredEvent.CreatedAt.Add(24*time.Hour))
+	}
+	if err := store.UpsertEmbeddings(ctx, "embed-v1", []EmbeddingWrite{
+		{DocumentID: doc1.ID, ContentSHA256: strings.Repeat("b", 64), Vector: []float32{1, 0}},
+	}); err != nil {
+		t.Fatalf("UpsertEmbeddings: %v", err)
+	}
+
+	liveEvent := batchEvent(t, "sess-1", 2, "user", "adk_event", "postgres vacuum schedule configured")
+	liveEvent.CreatedAt = now.Add(-2 * time.Hour)
+	doc2, indexed, err := svcWithTTL.ProjectEvent(ctx, "owner-1", liveEvent)
+	if err != nil || !indexed || doc2.ExpiresAt == nil {
+		t.Fatalf("ProjectEvent(live): doc=%+v indexed=%v err=%v", doc2, indexed, err)
+	}
+
+	svcNoTTL, err := NewService(store, &fakeSecrets{known: map[string]bool{}}, &ServiceOptions{EventTTL: 0})
+	if err != nil {
+		t.Fatalf("NewService(no-ttl): %v", err)
+	}
+	nullEvent := batchEvent(t, "sess-1", 3, "user", "adk_event", "terraform state bucket policy updated")
+	nullEvent.CreatedAt = now.Add(-1000 * time.Hour)
+	doc3, indexed, err := svcNoTTL.ProjectEvent(ctx, "owner-1", nullEvent)
+	if err != nil || !indexed || doc3.ExpiresAt != nil {
+		t.Fatalf("ProjectEvent(no-ttl): doc=%+v indexed=%v err=%v", doc3, indexed, err)
+	}
+
+	expiredSummaryTime := now.Add(-time.Hour)
+	summary := testMemoryDocument("mem-sum-expired", "sess-1", KindSummary)
+	summary.FromSequence, summary.ToSequence = 1, 2
+	summary.ExpiresAt = &expiredSummaryTime
+	if _, err := store.UpsertDocument(ctx, summary); err != nil {
+		t.Fatalf("UpsertDocument(summary): %v", err)
+	}
+
+	pruned, err := svcWithTTL.PurgeExpired(ctx, now, 10)
+	if err != nil {
+		t.Fatalf("PurgeExpired(): %v", err)
+	}
+	if pruned != 2 {
+		t.Fatalf("pruned = %d, want 2 (expired event_text + expired summary)", pruned)
+	}
+	if _, found, err := store.GetDocument(ctx, doc1.ID); err != nil || found {
+		t.Errorf("expired event_text still present: found=%v err=%v", found, err)
+	}
+	if _, found, err := store.GetDocument(ctx, doc2.ID); err != nil || !found {
+		t.Errorf("live event_text missing: found=%v err=%v", found, err)
+	}
+	if _, found, err := store.GetDocument(ctx, doc3.ID); err != nil || !found {
+		t.Errorf("null-expiry event_text missing: found=%v err=%v", found, err)
+	}
+	var embCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM memory_embedding WHERE document_id = ?`, doc1.ID).Scan(&embCount); err != nil {
+		t.Fatalf("count memory_embedding: %v", err)
+	}
+	if embCount != 0 {
+		t.Errorf("memory_embedding count for purged doc = %d, want 0", embCount)
+	}
+	hits, err := store.Search(ctx, &StoredQuery{OwnerID: "owner-1", Terms: "kubernetes", Limit: 10})
+	if err != nil || len(hits) != 0 {
+		t.Errorf("FTS still matched purged doc: hits=%d err=%v", len(hits), err)
+	}
+}
+
+func TestProjectBatchSkipsTrivialChitchatAndKeepsSubstantiveShortAnswers(t *testing.T) {
+	db, store := newTestSQLiteStore(t)
+	ctx := t.Context()
+	seedMemorySession(t, db, "sess-1", "owner-1")
+	embedder := &deterministicEmbedder{vectors: map[string][]float32{}}
+	service, err := NewService(store, &fakeSecrets{known: map[string]bool{}}, &ServiceOptions{
+		EmbeddingEnabled: true,
+		Embedder:         embedder,
+		Embedding:        &EmbeddingSettings{Fingerprint: "embed-v1", Dimensions: 3},
+	})
+	if err != nil {
+		t.Fatalf("NewService(): %v", err)
+	}
+
+	trivial := []string{"helo", "ok", "kok lama", "thanks bro"}
+	substantive := []string{"Rivia", "Jakarta", "Redis", "PostgreSQL", "DNS", "ERR_502", "PR #420", "/etc/hosts", "Go"}
+
+	var events []*Event
+	seq := uint64(1)
+	for _, msg := range trivial {
+		events = append(events, batchEvent(t, "sess-1", seq, "user", "adk_event", msg))
+		seq++
+	}
+	for _, msg := range substantive {
+		events = append(events, batchEvent(t, "sess-1", seq, "user", "adk_event", msg))
+		seq++
+	}
+
+	res, err := service.ProjectBatch(ctx, "owner-1", events)
+	if err != nil {
+		t.Fatalf("ProjectBatch(): %v", err)
+	}
+	if res.Skipped != len(trivial) {
+		t.Errorf("Skipped = %d, want %d", res.Skipped, len(trivial))
+	}
+	if res.Indexed != len(substantive) {
+		t.Errorf("Indexed = %d, want %d", res.Indexed, len(substantive))
+	}
+	count, err := store.CountSessionDocuments(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("CountSessionDocuments(): %v", err)
+	}
+	if count != len(substantive) {
+		t.Errorf("stored docs = %d, want %d", count, len(substantive))
+	}
+	for _, call := range embedder.calls {
+		for _, text := range call.texts {
+			for _, bad := range trivial {
+				if text == bad {
+					t.Errorf("trivial text %q was sent to embedder", bad)
+				}
+			}
+		}
+	}
+}
