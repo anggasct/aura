@@ -94,9 +94,9 @@ func TestCompositionServerStartsAndStopsInOrder(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 	requireNames(t, "lifecycle started", lifecycleNames(t, logs.String(), "lifecycle started"),
-		[]string{"legacy_taint", "effect_started_sweep", "memory_purge", "knowledge_folder_sync", "broadcast_resume", "schedule_resume", "schedule_pass", "turn_recovery", "channels", "approval_card_reconcile", "exec_jobs", "durable_host", "turn_engine", "turn_recovery_pass", "plugin_reconciler", "exec_completion_outbox", "workflow_proposal_cards", "retention_sweeps", "run_retention", "workflow_completion", "persona_eval_schedules"})
+		[]string{"legacy_taint", "effect_started_sweep", "memory_purge", "knowledge_folder_sync", "broadcast_resume", "schedule_resume", "schedule_pass", "turn_recovery", "channels", "approval_card_reconcile", "exec_jobs", "durable_host", "turn_engine", "turn_recovery_pass", "plugin_reconciler", "clarification_reconcile", "exec_completion_outbox", "workflow_proposal_cards", "retention_sweeps", "run_retention", "workflow_completion", "persona_eval_schedules"})
 	requireNames(t, "lifecycle stopped", lifecycleNames(t, logs.String(), "lifecycle stopped"),
-		[]string{"persona_eval_schedules", "workflow_completion", "run_retention", "retention_sweeps", "workflow_proposal_cards", "exec_completion_outbox", "plugin_reconciler", "turn_recovery_pass", "turn_engine", "durable_host", "exec_jobs", "approval_card_reconcile", "channels", "turn_recovery", "schedule_pass", "schedule_resume", "broadcast_resume", "knowledge_folder_sync", "memory_purge", "mcp", "plugin_connector", "effect_started_sweep", "resilience_dispatcher", "legacy_taint", "telemetry", "sqlite"})
+		[]string{"persona_eval_schedules", "workflow_completion", "run_retention", "retention_sweeps", "workflow_proposal_cards", "exec_completion_outbox", "clarification_reconcile", "plugin_reconciler", "turn_recovery_pass", "turn_engine", "durable_host", "exec_jobs", "approval_card_reconcile", "channels", "turn_recovery", "schedule_pass", "schedule_resume", "broadcast_resume", "knowledge_folder_sync", "memory_purge", "mcp", "plugin_connector", "effect_started_sweep", "resilience_dispatcher", "legacy_taint", "telemetry", "sqlite"})
 }
 
 func TestCompositionServerBuildFailureReleasesWhatWasBuilt(t *testing.T) {
@@ -120,7 +120,7 @@ func TestCompositionServerRegistersEveryConfiguredEntry(t *testing.T) {
 	app := buildApp(t, serverCompositionOptions(result, &syncBuffer{}))
 	requireNames(t, "entries", app.group.Names(), []string{
 		"sqlite", "telemetry", "legacy_taint", "resilience_dispatcher", "effect_started_sweep", "plugin_connector", "mcp", "memory_purge", "profile_extraction", "knowledge_folder_sync", "broadcast_resume", "schedule_resume",
-		"schedule_pass", "turn_recovery", "channels", "approval_card_reconcile", "exec_jobs", "durable_host", "turn_engine", "turn_recovery_pass", "plugin_reconciler", "exec_completion_outbox", "workflow_proposal_cards", "retention_sweeps", "run_retention", "workflow_completion", "persona_eval_schedules",
+		"schedule_pass", "turn_recovery", "channels", "approval_card_reconcile", "exec_jobs", "durable_host", "turn_engine", "turn_recovery_pass", "plugin_reconciler", "clarification_reconcile", "exec_completion_outbox", "workflow_proposal_cards", "retention_sweeps", "run_retention", "workflow_completion", "persona_eval_schedules",
 	})
 	if err := app.Close(t.Context()); err != nil {
 		t.Fatalf("Close without Run: %v", err)
