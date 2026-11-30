@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -427,6 +428,9 @@ func TestExecAllowOperationsRegisterOnServerAndCommandSurfaces(t *testing.T) {
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
 
 	t.Run("server with tools registers exec operations", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("filesystem builtin tools require Linux")
+		}
 		ws := t.TempDir()
 		result := loadCompositionConfig(t, writeChatCompositionConfig(t, fmt.Sprintf("tools:\n  workspace: %s\n", ws)))
 		application := buildApp(t, &Options{
