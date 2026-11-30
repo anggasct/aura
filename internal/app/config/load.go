@@ -29,6 +29,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/secret"
 )
@@ -137,6 +138,7 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		validateProfile(cfg.Profile),
 		validateChildren(cfg.Children),
 		validateLimitations(cfg.Limitations),
+		validateResilience(cfg.Resilience),
 		validateAccess(cfg.Access),
 		validateSync(cfg.Sync),
 		validateVision(cfg.Vision),
@@ -494,4 +496,11 @@ func validateLimitations(section *limitation.Config) error {
 		return nil
 	}
 	return configkit.Under("limitations", section.Validate())
+}
+
+func validateResilience(section *resilience.Config) error {
+	if section == nil {
+		return nil
+	}
+	return configkit.Under("resilience", section.Validate())
 }

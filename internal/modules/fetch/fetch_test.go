@@ -136,6 +136,43 @@ func TestFetchSendsTheQueryAndDropsTheFragment(t *testing.T) {
 	}
 }
 
+func TestFetchPopulatesTransientStatusOnlyForRetryableCodes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status int
+		want   int
+	}{
+		{http.StatusTooManyRequests, http.StatusTooManyRequests},
+		{http.StatusBadGateway, http.StatusBadGateway},
+		{http.StatusServiceUnavailable, http.StatusServiceUnavailable},
+		{http.StatusGatewayTimeout, http.StatusGatewayTimeout},
+		{http.StatusBadRequest, 0},
+		{http.StatusNotFound, 0},
+		{http.StatusInternalServerError, 0},
+	} {
+		adapter, err := NewAdapter(Options{
+			Timeout:         time.Second,
+			MaxEncodedBytes: 1024,
+			MaxDecodedBytes: 1024,
+			client: cannedClient(func(req *http.Request) (*http.Response, error) {
+				resp := cannedResponse(req, "text/plain", "err")
+				resp.StatusCode = tc.status
+				return resp, nil
+			}),
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter(%d): %v", tc.status, err)
+		}
+		got, err := adapter(context.Background(), fetchRequest("https://public.example/doc"), constraints())
+		if err != nil {
+			t.Fatalf("fetch(%d): %v", tc.status, err)
+		}
+		if got.Class != toolbroker.ResultExecutionFailed || got.TransientStatus != tc.want {
+			t.Errorf("fetch(%d) = (Class=%s, TransientStatus=%d), want (execution_failed, %d)", tc.status, got.Class, got.TransientStatus, tc.want)
+		}
+	}
+}
+
 func TestFetchDeniesUnsafeDestinationsCarryingAQuery(t *testing.T) {
 	adapter, err := NewAdapter(Options{
 		Timeout:         time.Second,

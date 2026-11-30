@@ -23,6 +23,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/toolcall"
@@ -83,6 +84,8 @@ type ToolResult struct {
 	ErrorCode        string          `json:"error_code,omitempty"`
 	Diagnostic       string          `json:"diagnostic,omitempty"`
 	Audit            json.RawMessage `json:"-"`
+	TransientStatus  int             `json:"-"`
+	TransientReason  string          `json:"-"`
 }
 
 type Adapter func(context.Context, *ToolRequest, approval.Constraints) (ToolResult, error)
@@ -125,6 +128,10 @@ type Observation struct {
 	IdempotencyKey string
 	ErrorCode      string
 	Diagnostic     string
+	RetryAttempts  int
+	RetryExhausted bool
+	CircuitState   string
+	DependencyID   string
 }
 
 type Observer func(context.Context, Observation)
@@ -199,6 +206,10 @@ type Options struct {
 	Tainted                  TaintedLimits
 	ObserveTaintRelief       func(ctx context.Context, toolName, relief, outcome string)
 	ObserveTaintedTrustGrant func(ctx context.Context, outcome string)
+	Retry                    RetryConfig
+	Resilience               RetryRecorder
+	RandFloat64              func() float64
+	Sleep                    func(context.Context, time.Duration) error
 }
 
 type ArgumentCheck func(arguments json.RawMessage) error
@@ -231,6 +242,10 @@ type Broker struct {
 	observeTaintRelief       func(ctx context.Context, toolName, relief, outcome string)
 	observeTaintedTrustGrant func(ctx context.Context, outcome string)
 	batchGrants              batchGrantStore
+	retry                    RetryConfig
+	resilience               RetryRecorder
+	randFloat64              func() float64
+	sleep                    func(context.Context, time.Duration) error
 }
 
 func New(options *Options) (*Broker, error) {
@@ -293,6 +308,10 @@ func New(options *Options) (*Broker, error) {
 		tainted:                  options.Tainted,
 		observeTaintRelief:       options.ObserveTaintRelief,
 		observeTaintedTrustGrant: options.ObserveTaintedTrustGrant,
+		retry:                    options.Retry.normalized(),
+		resilience:               options.Resilience,
+		randFloat64:              options.RandFloat64,
+		sleep:                    options.Sleep,
 	}, nil
 }
 
@@ -524,6 +543,9 @@ func (b *Broker) StandingApprovalAllowed(ctx context.Context, request *ToolReque
 func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result ToolResult, err error) {
 	started := time.Now()
 	var policyOutcome, approvalState, executorClass, observedErrorCode string
+	var observedRetryAttempts int
+	var observedRetryExhausted bool
+	var observedCircuitState, observedDependencyID string
 	defer func() {
 		if b.observer == nil {
 			return
@@ -553,14 +575,18 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			diagnostic = sanitizeDiagnostic(result.Diagnostic, b.secretValues())
 		}
 		observation := Observation{
-			Class:         class,
-			PolicyOutcome: policyOutcome,
-			Approval:      approvalState,
-			Executor:      executorClass,
-			Duration:      time.Since(started),
-			OutputBytes:   int64(len(result.Output)),
-			ErrorCode:     errCode,
-			Diagnostic:    diagnostic,
+			Class:          class,
+			PolicyOutcome:  policyOutcome,
+			Approval:       approvalState,
+			Executor:       executorClass,
+			Duration:       time.Since(started),
+			OutputBytes:    int64(len(result.Output)),
+			ErrorCode:      errCode,
+			Diagnostic:     diagnostic,
+			RetryAttempts:  observedRetryAttempts,
+			RetryExhausted: observedRetryExhausted,
+			CircuitState:   observedCircuitState,
+			DependencyID:   observedDependencyID,
 		}
 		if request != nil {
 			observation.ToolName = request.ToolName
@@ -810,19 +836,48 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			return ToolResult{}, contextError(ctx, entryDeadline)
 		}
 	}
+	execCall := &journaledTool{
+		canonical:        &canonical,
+		constraints:      decision.Constraints,
+		adapter:          adapter,
+		effectful:        definition.Effectful,
+		stateChanging:    definition.StateChanging,
+		idempotentEffect: definition.IdempotentEffect,
+		provider:         providerFor(definition),
+		recovery:         b.recoveryFor(definition),
+	}
+	if definition.Server != "" {
+		execCall.dependencyID = "mcp:" + definition.Server
+	} else if definition.Plugin != nil && definition.Plugin.ID != "" {
+		execCall.dependencyID = "plugin:" + definition.Plugin.ID
+	}
 	if scoped {
-		result, observedErrorCode, err = b.executeDurable(ctx, slot, &journaledTool{canonical: &canonical, constraints: decision.Constraints, adapter: adapter, effectful: definition.Effectful, provider: providerFor(definition), recovery: b.recoveryFor(definition)})
+		result, observedErrorCode, err = b.executeDurable(ctx, slot, execCall)
 	} else {
+		execCall.liveExecuted = true
 		if definition.Effectful {
-			result, err = b.executeEffect(ctx, &journaledTool{canonical: &canonical, constraints: decision.Constraints, adapter: adapter, effectful: true, provider: providerFor(definition), recovery: b.recoveryFor(definition)})
+			result, err = b.executeEffect(ctx, execCall)
 		} else {
-			result, err = adapter(ctx, &canonical, decision.Constraints)
+			result, err = b.executeDirectWithRetry(ctx, execCall)
 		}
 		if err != nil {
 			observedErrorCode = extractObservedErrorCode(err)
 			err = b.classifyExecutionError(ctx, &canonical, err)
 		}
 	}
+	observedRetryAttempts = execCall.retryAttempts
+	observedRetryExhausted = execCall.retryExhausted
+	observedCircuitState = execCall.circuitState
+	if observedCircuitState == "" {
+		switch {
+		case observedErrorCode == string(resilience.ErrQuarantined) || fault.HasCode(err, resilience.ErrQuarantined):
+			observedCircuitState = "quarantined"
+		case observedErrorCode == string(resilience.ErrCircuitOpen) || fault.HasCode(err, resilience.ErrCircuitOpen):
+			observedCircuitState = string(resilience.CircuitOpen)
+		}
+	}
+	observedDependencyID = execCall.dependencyID
+	b.emitRetryTelemetry(ctx, execCall)
 	if definition.Effectful {
 		executorClass = ExecutorEffect
 	} else {
@@ -998,34 +1053,176 @@ func (b *Broker) withFinalizationTimeout(ctx context.Context) (fctx context.Cont
 }
 
 type effectInvocation struct {
-	adapter     Adapter
-	request     *ToolRequest
-	constraints approval.Constraints
-	limit       int64
-	withTimeout func(context.Context) (context.Context, func())
-	finalize    func(context.Context, *pendingResult) (ToolResult, error)
-	result      ToolResult
-	invoked     bool
-	notDone     error
-	failure     error
-	takeover    bool
+	adapter             Adapter
+	request             *ToolRequest
+	constraints         approval.Constraints
+	limit               int64
+	withTimeout         func(context.Context) (context.Context, func())
+	finalize            func(context.Context, *pendingResult) (ToolResult, error)
+	result              ToolResult
+	invoked             bool
+	notDone             error
+	failure             error
+	takeover            bool
+	supportsIdempotency bool
+	retry               RetryConfig
+	clock               durable.Clock
+	randFloat64         func() float64
+	sleep               func(context.Context, time.Duration) error
+	call                *journaledTool
 }
 
-func (i *effectInvocation) SupportsIdempotency() bool { return false }
+func (i *effectInvocation) SupportsIdempotency() bool { return i.supportsIdempotency }
 
 func (i *effectInvocation) SupportsTakeover() bool { return i.takeover }
 
 func (i *effectInvocation) Invoke(ctx context.Context, _ *effect.Invocation) (effect.Outcome, error) {
-	result, err := i.adapter(ctx, i.request, i.constraints)
-	if err != nil {
+	maxAttempts := 1
+	if i.retry.Enabled && i.retry.MaxAttempts > 1 {
+		maxAttempts = i.retry.MaxAttempts
+	}
+	var lastReason string
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		i.notDone = nil
+		result, err := i.adapter(ctx, i.request, i.constraints)
+		if err == nil {
+			if attempt > 1 && i.call != nil {
+				i.call.retryAttempts = attempt - 1
+				i.call.retryReason = lastReason
+				i.call.retryOutcome = "recovered"
+			}
+			return i.complete(ctx, &result)
+		}
 		var notPerformed *NotPerformedError
 		if errors.As(err, &notPerformed) {
-			i.notDone = err
+			lastNotDone := err
+			if notPerformed.Code == string(resilience.ErrCircuitOpen) || notPerformed.Code == string(resilience.ErrQuarantined) {
+				i.notDone = lastNotDone
+				if i.call != nil {
+					if notPerformed.Code == string(resilience.ErrQuarantined) {
+						i.call.circuitState = "quarantined"
+					} else {
+						i.call.circuitState = string(resilience.CircuitOpen)
+					}
+				}
+				return effect.Outcome{SafeErrorCode: notPerformed.Code}, nil
+			}
+			transient, reason := resilience.ClassifyTransient(err)
+			if ctx.Err() == nil && transient && attempt < maxAttempts {
+				lastReason = reason
+				delay := i.retry.Backoff().Delay(attempt, i.randFloat64)
+				if !i.hasRetryBudget(delay) {
+					i.notDone = lastNotDone
+					if i.call != nil {
+						i.call.retryAttempts = attempt - 1
+						i.call.retryExhausted = true
+						i.call.retryReason = lastReason
+						i.call.retryOutcome = "exhausted"
+					}
+					return effect.Outcome{SafeErrorCode: notPerformed.Code}, nil
+				}
+				if sleepErr := i.sleepWait(ctx, delay); sleepErr != nil {
+					i.notDone = lastNotDone
+					if i.call != nil {
+						i.call.retryAttempts = attempt - 1
+						i.call.retryReason = lastReason
+						i.call.retryOutcome = "aborted"
+					}
+					return effect.Outcome{SafeErrorCode: notPerformed.Code}, nil
+				}
+				continue
+			}
+			i.notDone = lastNotDone
+			if attempt > 1 && i.call != nil {
+				i.call.retryAttempts = attempt - 1
+				i.call.retryReason = lastReason
+				if transient {
+					i.call.retryExhausted = true
+					i.call.retryOutcome = "exhausted"
+				} else {
+					i.call.retryOutcome = "aborted"
+				}
+			}
 			return effect.Outcome{SafeErrorCode: notPerformed.Code}, nil
+		}
+
+		canRetry := effect.CanAutoRetry(effect.ClassificationEffectful, i.SupportsIdempotency()) &&
+			i.request.IdempotencyKey != "" &&
+			ctx.Err() == nil &&
+			!isAmbiguousError(err)
+		transient, reason := resilience.ClassifyTransient(err)
+		if canRetry && transient && attempt < maxAttempts {
+			lastReason = reason
+			delay := i.retry.Backoff().Delay(attempt, i.randFloat64)
+			if !i.hasRetryBudget(delay) {
+				if i.call != nil {
+					i.call.retryAttempts = attempt - 1
+					i.call.retryExhausted = true
+					i.call.retryReason = lastReason
+					i.call.retryOutcome = "exhausted"
+				}
+				return effect.Outcome{}, err
+			}
+			if sleepErr := i.sleepWait(ctx, delay); sleepErr != nil {
+				if i.call != nil {
+					i.call.retryAttempts = attempt - 1
+					i.call.retryReason = lastReason
+					i.call.retryOutcome = "aborted"
+				}
+				return effect.Outcome{}, sleepErr
+			}
+			continue
+		}
+		if attempt > 1 && i.call != nil {
+			i.call.retryAttempts = attempt - 1
+			i.call.retryReason = lastReason
+			if canRetry && transient {
+				i.call.retryExhausted = true
+				i.call.retryOutcome = "exhausted"
+			} else {
+				i.call.retryOutcome = "aborted"
+			}
 		}
 		return effect.Outcome{}, err
 	}
-	return i.complete(ctx, &result)
+	return effect.Outcome{}, errorf(ResultExecutionFailed, "effect retry loop terminated unexpectedly")
+}
+
+func (i *effectInvocation) hasRetryBudget(delay time.Duration) bool {
+	if i.request == nil || i.request.Deadline.IsZero() {
+		return true
+	}
+	now := time.Now()
+	if i.clock != nil {
+		now = i.clock.Now()
+	}
+	return !now.Add(delay).Add(i.retry.MinBudget).After(i.request.Deadline)
+}
+
+func (i *effectInvocation) sleepWait(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	if i.sleep != nil {
+		return i.sleep(ctx, delay)
+	}
+	if i.clock != nil {
+		timer := i.clock.Timer(delay)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer:
+			return nil
+		}
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (i *effectInvocation) complete(ctx context.Context, result *ToolResult) (effect.Outcome, error) {
@@ -1125,8 +1322,14 @@ func (b *Broker) executeEffect(ctx context.Context, call *journaledTool) (ToolRe
 	}
 	invocation := &effectInvocation{
 		adapter: call.adapter, request: request, constraints: call.constraints, limit: b.outputLimit(call.constraints),
-		withTimeout: b.withFinalizationTimeout,
-		takeover:    call.recovery != nil,
+		withTimeout:         b.withFinalizationTimeout,
+		takeover:            call.recovery != nil,
+		supportsIdempotency: call.idempotentEffect,
+		retry:               b.retry,
+		clock:               b.clock,
+		randFloat64:         b.randFloat64,
+		sleep:               b.sleep,
+		call:                call,
 		finalize: func(ctx context.Context, pending *pendingResult) (ToolResult, error) {
 			var defPtr *tools.Definition
 			if def, ok := b.Definition(request.ToolName, request.ToolVersion); ok {

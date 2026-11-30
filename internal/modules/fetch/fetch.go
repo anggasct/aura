@@ -140,10 +140,15 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 		return toolbroker.ToolResult{}, fmt.Errorf("fetch: encode result: %w", err)
 	}
 	class := toolbroker.ResultOK
+	transientStatus := 0
 	if response.StatusCode >= 400 {
 		class = toolbroker.ResultExecutionFailed
+		switch response.StatusCode {
+		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			transientStatus = response.StatusCode
+		}
 	}
-	return toolbroker.ToolResult{Class: class, Output: encoded}, nil
+	return toolbroker.ToolResult{Class: class, Output: encoded, TransientStatus: transientStatus}, nil
 }
 
 func withoutURL(err error) error {

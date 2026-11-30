@@ -39,6 +39,7 @@ internal/platform/
   internal/platform/principal
   internal/platform/principal/ops (package principalops)
   internal/platform/rerank
+  internal/platform/resilience
   internal/platform/sandbox
   internal/platform/secret
   internal/platform/secret/secrettest

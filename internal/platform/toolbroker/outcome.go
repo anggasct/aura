@@ -18,9 +18,11 @@ const (
 )
 
 type recordedFailure struct {
-	Class     ResultClass `json:"class"`
-	Detail    string      `json:"detail"`
-	ErrorCode string      `json:"error_code,omitempty"`
+	Class          ResultClass `json:"class"`
+	Detail         string      `json:"detail"`
+	ErrorCode      string      `json:"error_code,omitempty"`
+	RetryAttempts  int         `json:"retry_attempts,omitempty"`
+	RetryExhausted bool        `json:"retry_exhausted,omitempty"`
 }
 
 var resultClassSkip = []string{
@@ -129,7 +131,17 @@ func encodeOutcomeFailure(class ResultClass, detail string) ([]byte, error) {
 }
 
 func encodeOutcomeFailureWithCode(class ResultClass, detail, errorCode string) ([]byte, error) {
-	return json.Marshal(map[string]recordedFailure{outcomeFailureKey: {Class: class, Detail: detail, ErrorCode: errorCode}})
+	return encodeOutcomeFailureWithMeta(class, detail, errorCode, 0, false)
+}
+
+func encodeOutcomeFailureWithMeta(class ResultClass, detail, errorCode string, retryAttempts int, retryExhausted bool) ([]byte, error) {
+	return json.Marshal(map[string]recordedFailure{outcomeFailureKey: {
+		Class:          class,
+		Detail:         detail,
+		ErrorCode:      errorCode,
+		RetryAttempts:  retryAttempts,
+		RetryExhausted: retryExhausted,
+	}})
 }
 
 func unreadableOutcome() error {
@@ -137,44 +149,49 @@ func unreadableOutcome() error {
 }
 
 func decodeOutcome(raw []byte) (json.RawMessage, error) {
-	result, _, err := decodeOutcomeWithCode(raw)
+	result, _, err := decodeOutcomeWithMeta(raw)
 	return result, err
 }
 
 func decodeOutcomeWithCode(raw []byte) (json.RawMessage, string, error) {
+	result, meta, err := decodeOutcomeWithMeta(raw)
+	return result, meta.ErrorCode, err
+}
+
+func decodeOutcomeWithMeta(raw []byte) (json.RawMessage, recordedFailure, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != 1 {
-		return nil, "", unreadableOutcome()
+		return nil, recordedFailure{}, unreadableOutcome()
 	}
 	if result, ok := fields[outcomeResultKey]; ok {
-		return result, "", nil
+		return result, recordedFailure{}, nil
 	}
 	encoded, ok := fields[outcomeFailureKey]
 	if !ok {
-		return nil, "", unreadableOutcome()
+		return nil, recordedFailure{}, unreadableOutcome()
 	}
 	var failure recordedFailure
 	if err := json.Unmarshal(encoded, &failure); err != nil || !failure.Class.stable() || failure.Class == ResultOK {
-		return nil, "", unreadableOutcome()
+		return nil, recordedFailure{}, unreadableOutcome()
 	}
-	return nil, failure.ErrorCode, fault.New(failure.Class, failure.Detail)
+	return nil, failure, fault.New(failure.Class, failure.Detail)
 }
 
 func (b *Broker) readOutcome(raw []byte) (json.RawMessage, error) {
-	result, _, err := b.readOutcomeWithCode(raw)
+	result, _, err := b.readOutcomeWithMeta(raw)
 	return result, err
 }
 
-func (b *Broker) readOutcomeWithCode(raw []byte) (json.RawMessage, string, error) {
-	result, errorCode, err := decodeOutcomeWithCode(raw)
+func (b *Broker) readOutcomeWithMeta(raw []byte) (json.RawMessage, recordedFailure, error) {
+	result, failureMeta, err := decodeOutcomeWithMeta(raw)
 	if err == nil {
-		return result, "", nil
+		return result, recordedFailure{}, nil
 	}
 	var failure *fault.Error[ResultClass]
 	if !errors.As(err, &failure) {
-		return nil, errorCode, err
+		return nil, failureMeta, err
 	}
-	return nil, errorCode, fault.New(failure.Code, string(redact([]byte(failure.Detail), b.secretValues())))
+	return nil, failureMeta, fault.New(failure.Code, string(redact([]byte(failure.Detail), b.secretValues())))
 }
 
 func (b *Broker) recordApproval(action func(ctx context.Context) ([]byte, error)) func(ctx context.Context) ([]byte, error) {
@@ -196,22 +213,33 @@ func (b *Broker) recordApproval(action func(ctx context.Context) ([]byte, error)
 }
 
 type journaledTool struct {
-	canonical   *ToolRequest
-	constraints approval.Constraints
-	adapter     Adapter
-	effectful   bool
-	provider    string
-	recovery    Recovery
+	canonical        *ToolRequest
+	constraints      approval.Constraints
+	adapter          Adapter
+	effectful        bool
+	stateChanging    bool
+	idempotentEffect bool
+	provider         string
+	recovery         Recovery
+
+	liveExecuted   bool
+	retryAttempts  int
+	retryExhausted bool
+	retryReason    string
+	retryOutcome   string
+	circuitState   string
+	dependencyID   string
 }
 
 func (b *Broker) runJournaledTool(ctx context.Context, call *journaledTool) ([]byte, error) {
+	call.liveExecuted = true
 	if err := contextError(ctx, call.canonical.Deadline); err != nil {
 		if ctx.Err() != nil {
 			return nil, b.interruption(toolKey(call.canonical), ResultDeadlineExceeded, err)
 		}
 		errorCode := extractObservedErrorCode(err)
 		classified := b.classifyExecutionError(ctx, call.canonical, err)
-		return encodeOutcomeFailureWithCode(classified.Code, classified.Detail, errorCode)
+		return encodeOutcomeFailureWithMeta(classified.Code, classified.Detail, errorCode, call.retryAttempts, call.retryExhausted)
 	}
 	callCtx, cancel := withCallDeadline(ctx, call.canonical.Deadline)
 	defer cancel()
@@ -220,7 +248,7 @@ func (b *Broker) runJournaledTool(ctx context.Context, call *journaledTool) ([]b
 	if call.effectful {
 		result, err = b.executeEffect(callCtx, call)
 	} else {
-		result, err = call.adapter(callCtx, call.canonical, call.constraints)
+		result, err = b.executeDirectWithRetry(callCtx, call)
 	}
 	if ctx.Err() != nil && (err != nil || (result.Class != "" && result.Class != ResultOK)) {
 		return nil, b.interruption(toolKey(call.canonical), result.Class, err)
@@ -228,7 +256,7 @@ func (b *Broker) runJournaledTool(ctx context.Context, call *journaledTool) ([]b
 	if err != nil {
 		errorCode := extractObservedErrorCode(err)
 		classified := b.classifyExecutionError(ctx, call.canonical, err)
-		return encodeOutcomeFailureWithCode(classified.Code, classified.Detail, errorCode)
+		return encodeOutcomeFailureWithMeta(classified.Code, classified.Detail, errorCode, call.retryAttempts, call.retryExhausted)
 	}
 	secrets := b.secretValues()
 	result.Output = redactOutput(result.Output, secrets)
