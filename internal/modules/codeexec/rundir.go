@@ -10,12 +10,15 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const (
-	runDirAttempts  = 8
-	runDirNameBytes = 8
-	reopenedDirMode = 0o700
+	runDirAttempts      = 8
+	runDirNameBytes     = 8
+	reopenedDirMode     = 0o700
+	stagingDirPrefix    = ".staging-"
+	defaultStagingGrace = time.Minute
 )
 
 type runDir struct {
@@ -58,39 +61,51 @@ func (r *Runner) newRunDir() (*runDir, error) {
 		return nil, wrapf(ErrorCodeRunFailed, pathFree(err), "open the run root")
 	}
 	for range runDirAttempts {
-		name, err := randomRunDirName()
+		suffix, err := randomRunDirSuffix()
 		if err != nil {
 			_ = parent.Close()
 			return nil, err
 		}
-		if err := parent.Mkdir(name, runDirMode); err != nil {
+		staging := stagingDirPrefix + suffix
+		name := runDirPrefix + suffix
+		if err := parent.Mkdir(staging, runDirMode); err != nil {
 			if errors.Is(err, fs.ErrExist) {
 				continue
 			}
 			_ = parent.Close()
 			return nil, wrapf(ErrorCodeRunFailed, pathFree(err), "create the run directory")
 		}
-		lock := lockRunDir(parent, name)
+		lock := lockRunDir(parent, staging)
 		if lock == nil {
 			continue
 		}
-		dir := &runDir{path: filepath.Join(r.runRoot, name), name: name, parent: parent, lock: lock}
-		if err := parent.Mkdir(name+"/"+outputDirName, outputDirMode); err != nil {
-			dir.release()
+		if err := parent.Mkdir(staging+"/"+outputDirName, outputDirMode); err != nil {
+			removeRunDir(parent, staging)
+			_ = lock.Close()
+			_ = parent.Close()
 			return nil, wrapf(ErrorCodeRunFailed, pathFree(err), "create the output directory")
 		}
-		return dir, nil
+		if err := parent.Rename(staging, name); err != nil {
+			removeRunDir(parent, staging)
+			_ = lock.Close()
+			if errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+				continue
+			}
+			_ = parent.Close()
+			return nil, wrapf(ErrorCodeRunFailed, pathFree(err), "publish the run directory")
+		}
+		return &runDir{path: filepath.Join(r.runRoot, name), name: name, parent: parent, lock: lock}, nil
 	}
 	_ = parent.Close()
 	return nil, Errorf(ErrorCodeRunFailed, "the run directory kept being swept before it was locked")
 }
 
-func randomRunDirName() (string, error) {
+func randomRunDirSuffix() (string, error) {
 	var raw [runDirNameBytes]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", wrapf(ErrorCodeRunFailed, err, "generate a run directory name")
 	}
-	return runDirPrefix + hex.EncodeToString(raw[:]), nil
+	return hex.EncodeToString(raw[:]), nil
 }
 
 func lockRunDir(parent *os.Root, name string) *os.File {
@@ -128,16 +143,24 @@ func (r *Runner) SweepStale(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, wrapf(ErrorCodeRunFailed, pathFree(err), "read the run root")
 	}
+	now := time.Now()
 	removed := 0
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return removed, wrapf(ErrorCodeRunFailed, err, "the sweep was cancelled")
 		}
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), runDirPrefix) {
+		if !entry.IsDir() {
 			continue
 		}
-		if sweepRunDir(parent, entry.Name()) {
-			removed++
+		switch {
+		case strings.HasPrefix(entry.Name(), runDirPrefix):
+			if sweepRunDir(parent, entry.Name()) {
+				removed++
+			}
+		case strings.HasPrefix(entry.Name(), stagingDirPrefix):
+			if sweepStagingDir(parent, entry.Name(), now, defaultStagingGrace) {
+				removed++
+			}
 		}
 	}
 	return removed, nil
@@ -150,6 +173,43 @@ func sweepRunDir(parent *os.Root, name string) bool {
 	}
 	defer func() { _ = handle.Close() }()
 	if lockDir(handle) != nil {
+		return false
+	}
+	opened, err := handle.Stat()
+	if err != nil || !opened.IsDir() {
+		return false
+	}
+	current, err := parent.Lstat(name)
+	if err != nil || !os.SameFile(opened, current) {
+		return false
+	}
+	removeRunDir(parent, name)
+	_, statErr := parent.Lstat(name)
+	return errors.Is(statErr, fs.ErrNotExist)
+}
+
+func sweepStagingDir(parent *os.Root, name string, now time.Time, grace time.Duration) bool {
+	pre, err := parent.Lstat(name)
+	if err != nil || !pre.IsDir() || now.Sub(pre.ModTime()) < grace {
+		return false
+	}
+	handle, err := parent.Open(name)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = handle.Close() }()
+	if lockDir(handle) != nil {
+		return false
+	}
+	opened, err := handle.Stat()
+	if err != nil || !opened.IsDir() {
+		return false
+	}
+	current, err := parent.Lstat(name)
+	if err != nil || !os.SameFile(opened, current) {
+		return false
+	}
+	if now.Sub(opened.ModTime()) < grace {
 		return false
 	}
 	removeRunDir(parent, name)
