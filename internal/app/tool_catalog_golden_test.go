@@ -126,6 +126,10 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("workflow.NewToolProvider: %v", err)
 	}
+	childProvider, err := child.NewToolProvider(nil)
+	if err != nil {
+		t.Fatalf("child.NewToolProvider: %v", err)
+	}
 	providers := []toolbroker.ToolProvider{
 		shellexec.NewToolProvider(noop),
 		codeexec.NewToolProvider(noop, nil),
@@ -146,6 +150,7 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 		handoff.NewToolProvider(nil),
 		email.NewToolProvider(),
 		workflowProvider,
+		childProvider,
 	}
 	for i, provider := range providers {
 		if err := broker.RegisterProvider(provider); err != nil {
@@ -297,8 +302,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 102 {
-		t.Fatalf("registered definitions = %d, want 102", len(definitions))
+	if len(definitions) != 104 {
+		t.Fatalf("registered definitions = %d, want 104", len(definitions))
 	}
 
 	catalog := toolCatalog{}

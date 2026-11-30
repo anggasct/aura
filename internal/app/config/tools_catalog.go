@@ -2,6 +2,7 @@ package config
 
 import (
 	"github.com/anggasct/aura/internal/channels/email"
+	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/coding"
 	"github.com/anggasct/aura/internal/modules/fetch"
@@ -15,7 +16,7 @@ import (
 )
 
 func BuiltinToolDefinitions() []tools.Definition {
-	definitions := make([]tools.Definition, 0, 21)
+	definitions := make([]tools.Definition, 0, 23)
 	definitions = append(definitions,
 		shellexec.ToolDefinition(),
 		codeexec.ToolDefinition(),
@@ -31,5 +32,6 @@ func BuiltinToolDefinitions() []tools.Definition {
 		email.SendToolDefinition(),
 	)
 	definitions = append(definitions, workflow.ToolDefinitions()...)
+	definitions = append(definitions, child.ToolDefinitions()...)
 	return definitions
 }

@@ -4448,6 +4448,167 @@
       "untrusted_output": true
     },
     {
+      "key": "spawn_child@v1",
+      "name": "spawn_child",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Delegate a bounded task to an isolated subagent child session. Supports synchronous execution (background: false, default) or parallel background fan-out (background: true, collect with wait_children). Keep task concise when operating on a tainted conversation where approval applies.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/spawn_child/v1",
+        "type": "object",
+        "properties": {
+          "idempotency_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "task": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16000
+          },
+          "agent_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "maxItems": 64
+          },
+          "references": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "required": [
+                "kind",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 32
+          },
+          "budget_tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 500000
+          },
+          "budget_cost": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "budget_tools": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400
+          },
+          "background": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "idempotency_key",
+          "task"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": true,
+      "display": [
+        "agent_id",
+        "background",
+        "capabilities",
+        "budget_tokens",
+        "timeout_seconds",
+        "task"
+      ],
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "wait_children@v1",
+      "name": "wait_children",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Wait for one or more spawned child subagents owned by this session to settle and return their results.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/wait_children/v1",
+        "type": "object",
+        "properties": {
+          "child_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400
+          }
+        },
+        "required": [
+          "child_ids"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": true,
+      "display": null,
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "web_fetch@v1",
       "name": "web_fetch",
       "version": "v1",
@@ -6276,6 +6437,38 @@
         "allow_network": false,
         "max_output_bytes": 65536,
         "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "spawn_child",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 1800000000000
+      }
+    },
+    {
+      "tool_name": "wait_children",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 1800000000000
       }
     },
     {

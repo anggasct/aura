@@ -740,6 +740,7 @@ type build struct {
 	models         *model.Registry
 	runtime        durable.Runtime
 	workflowMod    *workflow.Module
+	childMod       *child.Module
 	personaEvalMod *personaeval.Module
 	interpreter    *workflow.Interpreter
 	knowledge      *knowledge.Service
@@ -1673,6 +1674,7 @@ func (b *build) buildServerSurface(ctx context.Context) error {
 		b.buildChannelHost,
 		b.buildBroadcast,
 		b.buildSchedule,
+		b.wireChildParts,
 		b.buildOperations,
 		func() error { return b.buildWorkflowHost(ctx) },
 		b.buildDurableHost,
@@ -1785,43 +1787,6 @@ func (b *build) buildSchedule() error {
 	}
 	registrar.RegisterHandler(schedule.HandlerName, s.scheduleMod.Handle)
 	s.hostedHandlers = append(s.hostedHandlers, schedule.HandlerName)
-	if operationGroupEnabled(cfg, child.GroupName) {
-		var turns child.TurnRunner
-		if b.executor != nil {
-			childExec, err := b.newChildExecutor()
-			if err != nil {
-				return err
-			}
-			turns = childExec
-		}
-		var personas child.PersonaKnowledge
-		if b.registry != nil {
-			personas = auraagent.RegistryPersonas{Registry: b.registry}
-		}
-		childMod, err := child.New(&child.ModuleDeps{
-			DB:           db,
-			Config:       cfg.Children,
-			Sessions:     b.sessions,
-			Events:       b.events,
-			Turns:        turns,
-			Runtime:      s.broadcastRuntime,
-			Prices:       b.prices,
-			Currency:     cfg.Usage.Currency,
-			Personas:     personas,
-			ModelName:    b.primaryModel(),
-			ResolveModel: childModelResolver(b.registry, cfg),
-		})
-		if err != nil {
-			return err
-		}
-		if err := b.registerModule("child", childMod); err != nil {
-			return err
-		}
-		if err := childMod.Register(registrar); err != nil {
-			return err
-		}
-		s.hostedHandlers = append(s.hostedHandlers, child.HandlerName)
-	}
 	scheduleMod, host := s.scheduleMod, s.host
 	if err := b.group.Add(&lifecycleStage{name: "schedule_resume", start: func(ctx context.Context) error {
 		resumed, err := scheduleMod.Resume(ctx)
@@ -2199,6 +2164,30 @@ func (b *build) wireWorkflowParts() error {
 		return err
 	}
 	s.scheduledWorkflows.set(b.interpreter)
+	return nil
+}
+
+func (b *build) wireChildParts() error {
+	if b.childMod == nil {
+		return nil
+	}
+	if b.executor != nil {
+		childExec, err := b.newChildExecutor()
+		if err != nil {
+			return err
+		}
+		if err := b.childMod.BindTurns(childExec); err != nil {
+			return err
+		}
+	}
+	registrar, ok := b.server.broadcastRuntime.(durable.HandlerRegistrar)
+	if !ok || registrar == nil {
+		return errors.New("child handler target does not accept handlers")
+	}
+	if err := b.childMod.Register(registrar); err != nil {
+		return err
+	}
+	b.server.hostedHandlers = append(b.server.hostedHandlers, child.HandlerName)
 	return nil
 }
 
