@@ -184,7 +184,7 @@ func startBridgeWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec
 		_ = stdoutR.Close()
 		_ = errR.Close()
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		cg.kill()
+		_ = cg.kill()
 		_ = cmd.Wait()
 		_ = cg.destroy()
 		return nil, Errorf(ErrorCodeSandboxInitFailed, "attach child to cgroup: %v", pathlessCause(err))
@@ -198,7 +198,7 @@ func startBridgeWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec
 		_ = stdinW.Close()
 		_ = stdoutR.Close()
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		cg.kill()
+		_ = cg.kill()
 		_ = cmd.Wait()
 		_ = cg.destroy()
 		return nil, err
@@ -244,19 +244,19 @@ func startBridgeWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec
 			end = runEnd{terminated: true, timedOut: true}
 			_ = stdinW.Close()
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			cg.kill()
+			_ = cg.kill()
 			waitErr = <-waitDone
 		case <-ctx.Done():
 			end = runEnd{terminated: true}
 			_ = stdinW.Close()
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			cg.kill()
+			_ = cg.kill()
 			waitErr = <-waitDone
 		case <-diskExceeded:
 			end = runEnd{terminated: true, diskLimited: true}
 			_ = stdinW.Close()
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			cg.kill()
+			_ = cg.kill()
 			waitErr = <-waitDone
 		case req := <-stopCh:
 			_ = stdinW.Close()
@@ -269,19 +269,19 @@ func startBridgeWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec
 				case <-graceTimer.C:
 					end = runEnd{terminated: true}
 					_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-					cg.kill()
+					_ = cg.kill()
 					waitErr = <-waitDone
 				case <-req.cancelDone:
 					graceTimer.Stop()
 					end = runEnd{terminated: true}
 					_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-					cg.kill()
+					_ = cg.kill()
 					waitErr = <-waitDone
 				}
 			} else {
 				end = runEnd{terminated: true}
 				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				cg.kill()
+				_ = cg.kill()
 				waitErr = <-waitDone
 			}
 		}
