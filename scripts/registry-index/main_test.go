@@ -233,6 +233,63 @@ auth:
 		}
 	}
 
-	verifyInstall("linux-amd64", resLinux, "aura-plugin-multi-conn_1.0.0_linux_amd64.tar.gz")
-	verifyInstall("darwin-arm64", resDarwin, "aura-plugin-multi-conn_1.0.0_darwin_arm64.tar.gz")
+	verifyInstall("linux-amd64", resLinux, "aura-registry-plugin-multi-conn_1.0.0_linux_amd64.tar.gz")
+	verifyInstall("darwin-arm64", resDarwin, "aura-registry-plugin-multi-conn_1.0.0_darwin_arm64.tar.gz")
+}
+
+func TestSkillMetadataVersionValidationAndDefault(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	badSkillDir := t.TempDir()
+	const badSkillFile = `---
+name: bad-ver-skill
+description: Skill with malformed metadata version.
+metadata:
+  version: "banana"
+---
+Body.
+`
+	if err := os.WriteFile(filepath.Join(badSkillDir, "SKILL.md"), []byte(badSkillFile), 0o600); err != nil {
+		t.Fatalf("write bad SKILL.md: %v", err)
+	}
+	badOpts := options{
+		registryID: "aura-official",
+		serial:     1,
+		ttl:        24 * time.Hour,
+		baseURL:    "https://github.com/anggasct/aura/releases/download/v1.0.0",
+		keyID:      "aura-official-2026-01",
+		trustTier:  "official",
+		skills:     []string{badSkillDir},
+		sign:       true,
+		signingKey: base64.StdEncoding.EncodeToString(priv),
+		outDir:     t.TempDir(),
+	}
+	if _, _, _, err := buildAndWrite(t.Context(), &badOpts, now); err == nil {
+		t.Fatalf("expected error for invalid metadata.version \"banana\", got nil")
+	}
+
+	defaultSkillDir := t.TempDir()
+	const defaultSkillFile = `---
+name: default-ver-skill
+description: Skill without metadata version.
+---
+Body.
+`
+	if err := os.WriteFile(filepath.Join(defaultSkillDir, "SKILL.md"), []byte(defaultSkillFile), 0o600); err != nil {
+		t.Fatalf("write default SKILL.md: %v", err)
+	}
+	defaultOpts := badOpts
+	defaultOpts.skills = []string{defaultSkillDir}
+	defaultOpts.outDir = t.TempDir()
+	idx, _, _, err := buildAndWrite(t.Context(), &defaultOpts, now)
+	if err != nil {
+		t.Fatalf("buildAndWrite default version: %v", err)
+	}
+	if len(idx.Skills) != 1 || len(idx.Skills[0].Versions) != 1 || idx.Skills[0].Versions[0].Version != "1.0.0" {
+		t.Fatalf("expected default version 1.0.0, got %+v", idx.Skills)
+	}
 }

@@ -188,7 +188,7 @@ func addPluginBundle(pluginMap map[string]*registry.PluginEntry, platform, dir s
 		return fmt.Errorf("inspect plugin %q: %w", dir, err)
 	}
 	m := insp.Manifest
-	archiveName := fmt.Sprintf("aura-plugin-%s_%s_%s.tar.gz", m.ID, m.Version, strings.ReplaceAll(platform, "-", "_"))
+	archiveName := fmt.Sprintf("aura-registry-plugin-%s_%s_%s.tar.gz", m.ID, m.Version, strings.ReplaceAll(platform, "-", "_"))
 	archivePath := filepath.Join(opts.outDir, archiveName)
 	archiveSHA, sizeBytes, err := packDeterministicTarGz(dir, archivePath)
 	if err != nil {
@@ -247,7 +247,10 @@ func addSkillBundle(ctx context.Context, dir string, opts *options, now time.Tim
 	}
 	m := res.Scanned.Manifest
 	version := "1.0.0"
-	if v := strings.TrimSpace(m.Metadata["version"]); v != "" && registry.ValidSemVer(v) {
+	if v := strings.TrimSpace(m.Metadata["version"]); v != "" {
+		if !registry.ValidSemVer(v) {
+			return registry.SkillEntry{}, fmt.Errorf("skill %q has invalid metadata.version %q", m.Name, v)
+		}
 		version = v
 	}
 	archiveName := fmt.Sprintf("aura-skill-%s_%s_any.tar.gz", m.Name, version)
