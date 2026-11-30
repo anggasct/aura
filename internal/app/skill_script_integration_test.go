@@ -116,6 +116,9 @@ func TestIntegrationSkillRunScriptRealSandbox(t *testing.T) {
 	}
 
 	execScript := func(seq uint64, script string, args []string, deadline time.Time) (toolbroker.ToolResult, error) {
+		if args == nil {
+			args = []string{}
+		}
 		payload, err := json.Marshal(map[string]any{
 			"skill_id": staged.ID,
 			"script":   script,
