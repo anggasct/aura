@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/resilience"
 )
 
 const (
@@ -84,19 +85,27 @@ func (c *ServerChecker) Check(ctx context.Context) []health.Finding {
 		now = c.now().UTC()
 	}
 	var findings []health.Finding
-	for _, status := range c.source() {
+	statuses := c.source()
+	for i := range statuses {
+		status := &statuses[i]
 		code := status.Code
-		var detail string
+		var findingCode, detail string
 		switch {
+		case status.Quarantined:
+			findingCode = string(resilience.ErrQuarantined)
+			detail = "MCP server " + status.Name + " quarantined after crash loop"
+		case status.CircuitState == resilience.CircuitOpen:
+			findingCode = string(resilience.ErrCircuitOpen)
+			detail = "MCP server " + status.Name + " circuit open until " + status.NextProbeAt.UTC().Format(time.RFC3339)
 		case code != "":
+			findingCode = findingCodeFor(code)
 			detail = "server " + status.Name + " is not running (" + string(code) + ")"
 		case !status.Connected:
-			code = ErrServerUnavailable
+			findingCode = findingCodeFor(ErrServerUnavailable)
 			detail = "server " + status.Name + " lost its connection"
 		default:
 			continue
 		}
-		findingCode := findingCodeFor(code)
 		findings = append(findings, health.Finding{
 			ID:          findingCode + ":" + status.Name,
 			Component:   healthComponentServers,

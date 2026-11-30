@@ -58,6 +58,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/sqlite"
@@ -1584,6 +1585,11 @@ func (b *build) startMCPServers(ctx context.Context, plugins *plugin.Module) err
 	if err := checkMCPWorkingDir(cfg, mcpPlugins); err != nil {
 		return err
 	}
+	var circuitCfg *resilience.CircuitConfig
+	if cfg.Resilience != nil {
+		c := cfg.Resilience.DependencyCircuit
+		circuitCfg = &c
+	}
 	mod, err := mcp.New(ctx, &mcp.ModuleDeps{
 		Config:       cfg.MCP,
 		Plugins:      mcpPlugins,
@@ -1594,6 +1600,7 @@ func (b *build) startMCPServers(ctx context.Context, plugins *plugin.Module) err
 		Personas:     b.registry.Definitions(),
 		CheckTimeout: time.Duration(cfg.Health.CheckTimeout),
 		TaintTracker: b.workspaceTracker,
+		Circuit:      circuitCfg,
 		Logger:       logger,
 	})
 	if err != nil {

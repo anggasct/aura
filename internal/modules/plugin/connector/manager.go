@@ -15,6 +15,7 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -37,14 +38,21 @@ type ManagerOptions struct {
 	CapabilityChecker func([]string) error
 	Logger            *slog.Logger
 	TaintTracker      *workspace.Tracker
+	Circuit           *resilience.CircuitConfig
+	Now               func() time.Time
+	OnTransition      func(resilience.TransitionEvent)
 }
 
 type Status struct {
-	ID        string
-	Code      ErrorCode
-	Connected bool
-	Tools     []string
-	Drift     []string
+	ID               string
+	Code             ErrorCode
+	Connected        bool
+	Tools            []string
+	Drift            []string
+	CircuitState     resilience.CircuitState
+	Quarantined      bool
+	QuarantineReason string
+	NextProbeAt      time.Time
 }
 
 type entry struct {
@@ -64,6 +72,9 @@ type Manager struct {
 	capability   func([]string) error
 	logger       *slog.Logger
 	taintTracker *workspace.Tracker
+	circuit      *resilience.CircuitConfig
+	now          func() time.Time
+	onTransition func(resilience.TransitionEvent)
 
 	mu       sync.Mutex
 	entries  []*entry
@@ -83,6 +94,7 @@ func NewManager(opts *ManagerOptions) (*Manager, error) {
 		broker: opts.Broker, starter: opts.Starter, client: opts.HTTPClient, validator: opts.Validator,
 		capability: opts.CapabilityChecker, logger: logger, taintTracker: opts.TaintTracker,
 		pluginMu: make(map[string]*sync.Mutex),
+		circuit:  opts.Circuit, now: opts.Now, onTransition: opts.OnTransition,
 	}
 	seen := make(map[string]bool, len(opts.Plugins))
 	for i := range opts.Plugins {
@@ -169,7 +181,7 @@ func (m *Manager) bringUp(ctx context.Context, e *entry) *callFailure {
 			return wrapFailure(ErrBackendUnavailable, err, "a required capability is unavailable")
 		}
 	}
-	runner := newHost(&e.cfg, m.starter, m.client, m.logger)
+	runner := newHostWithResilience(&e.cfg, m.starter, m.client, m.logger, m.circuit, m.now, m.onTransition)
 	described, fail := runner.describe(ctx)
 	if fail != nil {
 		_ = runner.close(ctx)
@@ -402,9 +414,29 @@ func contextCause(err error) error {
 }
 
 func toolFailure(tool *Tool, fail *callFailure) error {
-	cause := contextCause(fail.cause)
 	if tool.Effect && fail.requestSent {
-		return fault.Wrap(toolbroker.ResultExecutionFailed, "plugin tool outcome is unknown and the request was not retried: "+fail.Public(), cause)
+		return fault.Wrap(toolbroker.ResultExecutionFailed, "plugin tool outcome is unknown and the request was not retried: "+fail.Public(), contextCause(fail.cause))
+	}
+	if fail.code == ErrCircuitOpen {
+		npCode := string(resilience.ErrCircuitOpen)
+		causeCode := resilience.ErrCircuitOpen
+		if fault.HasCode(fail.cause, resilience.ErrQuarantined) {
+			npCode = string(resilience.ErrQuarantined)
+			causeCode = resilience.ErrQuarantined
+		}
+		failure := fault.Wrap(toolbroker.ResultExecutionFailed, "plugin tool failed: "+fail.Public(), fault.New(causeCode, string(causeCode)))
+		return toolbroker.NotPerformed(npCode, failure)
+	}
+	cause := contextCause(fail.cause)
+	if cause == nil {
+		var he resilience.HTTPStatusError
+		if errors.As(fail.cause, &he) {
+			if ok, _ := resilience.IsTransientHTTPStatus(he.HTTPStatusCode()); ok {
+				cause = transientHTTPStatusFault{status: he.HTTPStatusCode()}
+			}
+		} else if fail.code == ErrBackendUnavailable {
+			cause = transientBackendFault{}
+		}
 	}
 	failure := fault.Wrap(toolbroker.ResultExecutionFailed, "plugin tool failed: "+fail.Public(), cause)
 	if tool.Effect {
@@ -423,12 +455,39 @@ func (m *Manager) Statuses() []Status {
 			status.Connected = e.host.alive.Load()
 			status.Tools = slices.Clone(e.registered)
 			status.Drift = slices.Clone(e.drift)
+			if e.host != nil && e.host.supervisor != nil {
+				snap := e.host.supervisor.Snapshot()
+				status.CircuitState = snap.State
+				status.Quarantined = snap.Quarantined
+				status.QuarantineReason = snap.QuarantineReason
+				status.NextProbeAt = snap.OpenUntil
+			}
 		} else if e.code == "" {
 			status.Code = ErrBackendUnavailable
 		}
 		statuses = append(statuses, status)
 	}
 	return statuses
+}
+
+func (m *Manager) ResetDependency(id string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	var target *host
+	for _, e := range m.entries {
+		if e.cfg.ID == id && e.host != nil {
+			target = e.host
+			break
+		}
+	}
+	m.mu.Unlock()
+	if target == nil || target.supervisor == nil {
+		return false
+	}
+	target.supervisor.Reset()
+	return true
 }
 
 func (m *Manager) Close(ctx context.Context) error {

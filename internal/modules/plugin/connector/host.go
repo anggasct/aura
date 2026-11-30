@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
+	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
 
@@ -97,7 +99,7 @@ type host struct {
 	session      Session
 	described    []describedTool
 	agreed       []string
-	lastStart    time.Time
+	supervisor   *resilience.Supervisor
 	closed       bool
 	draining     atomic.Bool
 	drainCh      chan struct{}
@@ -109,19 +111,45 @@ type host struct {
 	starts       atomic.Uint64
 }
 
+func defaultConnectorCircuitConfig() resilience.CircuitConfig {
+	cfg := resilience.DefaultCircuitConfig()
+	cfg.RestartInitial = configkit.Duration(RestartInterval)
+	return cfg
+}
+
 func newHost(cfg *Config, starter Starter, client *http.Client, logger *slog.Logger) *host {
+	return newHostWithResilience(cfg, starter, client, logger, nil, nil, nil)
+}
+
+func newHostWithResilience(cfg *Config, starter Starter, client *http.Client, logger *slog.Logger, circuit *resilience.CircuitConfig, now func() time.Time, onTransition func(resilience.TransitionEvent)) *host {
 	clone := *client
 	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &host{
-		cfg:      *cfg,
-		starter:  starter,
-		client:   &clone,
-		logger:   logger,
-		allowed:  egressSet(cfg.Egress),
-		credited: egressSet(cfg.AuthHosts),
-		gate:     make(chan struct{}, 1),
-		drainCh:  make(chan struct{}),
+	circuitCfg := defaultConnectorCircuitConfig()
+	if circuit != nil && circuit.Validate() == nil {
+		circuitCfg = *circuit
 	}
+	return &host{
+		cfg:        *cfg,
+		starter:    starter,
+		client:     &clone,
+		logger:     logger,
+		allowed:    egressSet(cfg.Egress),
+		credited:   egressSet(cfg.AuthHosts),
+		gate:       make(chan struct{}, 1),
+		drainCh:    make(chan struct{}),
+		supervisor: resilience.NewSupervisor(resilience.DependencyPlugin, cfg.ID, circuitCfg, now, onTransition),
+	}
+}
+
+func formatConnectorCircuitDiagnostic(snap *resilience.Snapshot) string {
+	if snap == nil {
+		return "plugin circuit is open"
+	}
+	retryAfter := snap.OpenUntil.UTC().Format(time.RFC3339)
+	if snap.Quarantined {
+		return fmt.Sprintf("plugin %q is quarantined after crash loop (retry_after=%s)", snap.ID, retryAfter)
+	}
+	return fmt.Sprintf("plugin %q is temporarily isolated (circuit=%s, retry_after=%s)", snap.ID, snap.State, retryAfter)
 }
 
 func egressSet(entries []string) map[string]bool {
@@ -163,10 +191,17 @@ func (h *host) ensureSession(ctx, callCtx context.Context) (Session, *callFailur
 		return session, nil
 	}
 	h.sessionMu.Unlock()
-	if !h.lastStart.IsZero() && time.Since(h.lastStart) < RestartInterval {
-		return nil, failf(ErrBackendUnavailable, "the connector restarted too recently")
+	wait, err := h.supervisor.AllowRestart()
+	if err != nil {
+		snap := h.supervisor.Snapshot()
+		return nil, wrapFailure(ErrCircuitOpen, err, formatConnectorCircuitDiagnostic(&snap))
 	}
-	h.lastStart = time.Now()
+	if wait > 0 {
+		fail := failf(ErrBackendUnavailable, "the connector restarted too recently")
+		fail.backoffWait = true
+		return nil, fail
+	}
+	h.supervisor.RecordRestartAttempt("start")
 	session, err := h.starter.StartSession(context.WithoutCancel(callCtx), &SessionRequest{
 		RequestID:      fmt.Sprintf("connector-%s-%d", h.cfg.ID, h.starts.Add(1)),
 		Name:           h.cfg.ID,
@@ -322,6 +357,13 @@ func (h *host) describes(tool *Tool) bool {
 	return index >= 0 && tools.CheckExactDisplaySchema(tool.Display, tool.ExactDisplay, h.described[index].InputSchema) == nil
 }
 
+func isConnectorHealthFailure(ctx context.Context, fail *callFailure) bool {
+	if fail == nil || fail.backoffWait || ctx.Err() != nil {
+		return false
+	}
+	return fail.code == ErrBackendUnavailable || fail.code == ErrRPCLimit
+}
+
 func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *callFailure) {
 	h.activeMu.Lock()
 	if h.draining.Load() {
@@ -331,6 +373,13 @@ func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *cal
 	h.inFlight.Add(1)
 	h.activeMu.Unlock()
 	defer h.inFlight.Done()
+
+	permit, err := h.supervisor.AllowCall()
+	if err != nil {
+		snap := h.supervisor.Snapshot()
+		return nil, wrapFailure(ErrCircuitOpen, err, formatConnectorCircuitDiagnostic(&snap))
+	}
+	defer permit.ReleaseNeutral()
 
 	callCtx, cancel := context.WithTimeout(ctx, h.cfg.RequestTimeout)
 	defer cancel()
@@ -342,6 +391,7 @@ func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *cal
 		if ctx.Err() != nil {
 			return nil, wrapFailure(ErrBackendUnavailable, ctx.Err(), "the call was cancelled")
 		}
+		permit.Complete(resilience.ProbeFailure, "acquire_timeout")
 		return nil, failf(ErrRPCLimit, "the call exceeded its time limit")
 	}
 	defer h.release()
@@ -360,6 +410,9 @@ func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *cal
 	}()
 	session, fail := h.ensureSession(ctx, callCtx)
 	if fail != nil {
+		if isConnectorHealthFailure(ctx, fail) {
+			permit.Complete(resilience.ProbeFailure, string(fail.code))
+		}
 		return nil, fail
 	}
 	if !h.describes(request.tool) {
@@ -381,6 +434,9 @@ func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *cal
 			parsed, fail = decodeReply(raw, state.id, h.cfg.MaxMessageBytes)
 		}
 		if fail != nil {
+			if isConnectorHealthFailure(ctx, fail) {
+				permit.Complete(resilience.ProbeFailure, string(fail.code))
+			}
 			return nil, h.abort(ctx, state, fail)
 		}
 		switch {
@@ -388,6 +444,7 @@ func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *cal
 			if request.tool.Effect && state.lastMutation != mutationAccepted {
 				return nil, h.finish(state, failf(ErrEffectNotPerformed, "the connector ended an effect without a confirmed state-changing request"))
 			}
+			permit.Complete(resilience.ProbeSuccess, "")
 			return parsed.result, nil
 		case parsed.http == nil:
 			return nil, h.finish(state, &callFailure{code: ErrConnector, reported: parsed.code})
@@ -398,6 +455,9 @@ func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *cal
 		}
 		result, fail := h.perform(callCtx, ctx, request.tool, state, parsed.http)
 		if fail != nil {
+			if isConnectorHealthFailure(ctx, fail) {
+				permit.Complete(resilience.ProbeFailure, string(fail.code))
+			}
 			return nil, h.abort(ctx, state, fail)
 		}
 		message = result

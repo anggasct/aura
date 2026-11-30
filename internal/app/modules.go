@@ -77,6 +77,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/storage"
@@ -3592,6 +3593,11 @@ func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, b
 	if err != nil {
 		return nil, err
 	}
+	var circuitCfg *resilience.CircuitConfig
+	if cfg.Resilience != nil {
+		c := cfg.Resilience.DependencyCircuit
+		circuitCfg = &c
+	}
 	return plugin.New(ctx, &plugin.ModuleDeps{
 		Config:       cfg.Plugins,
 		DB:           db,
@@ -3601,6 +3607,7 @@ func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, b
 		Validator:    mcp.MakeValidator,
 		TaintTracker: tracker,
 		Audit:        &pluginAuditAdapter{db: db},
+		Circuit:      circuitCfg,
 		Logger:       logger,
 	})
 }
@@ -3689,11 +3696,16 @@ func mcpPluginStatuses(mcpServers *mcp.Module) []plugin.RuntimeStatus {
 	}
 	statuses := mcpServers.PluginStatuses()
 	out := make([]plugin.RuntimeStatus, 0, len(statuses))
-	for _, status := range statuses {
+	for i := range statuses {
+		status := &statuses[i]
 		out = append(out, plugin.RuntimeStatus{
-			ID:      status.ID,
-			Running: status.Code == "" && status.Connected,
-			Drift:   status.Drift,
+			ID:               status.ID,
+			Running:          status.Code == "" && status.Connected,
+			Drift:            status.Drift,
+			CircuitState:     status.CircuitState,
+			Quarantined:      status.Quarantined,
+			QuarantineReason: status.QuarantineReason,
+			NextProbeAt:      status.NextProbeAt,
 		})
 	}
 	return out

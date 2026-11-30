@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
 
@@ -18,11 +19,15 @@ const (
 )
 
 type RuntimeStatus struct {
-	ID      string
-	Running bool
-	Drift   []string
-	Auth    ErrorCode
-	Backend ErrorCode
+	ID               string
+	Running          bool
+	Drift            []string
+	Auth             ErrorCode
+	Backend          ErrorCode
+	CircuitState     resilience.CircuitState
+	Quarantined      bool
+	QuarantineReason string
+	NextProbeAt      time.Time
 }
 
 type DriftItem struct {
@@ -128,7 +133,9 @@ func (c *Checker) Check(ctx context.Context) []health.Finding {
 		findings = append(findings, c.finding(held.Code, held.ID, status, "plugin "+held.ID+" is kept off: "+held.Detail, at))
 	}
 	if c.runtime != nil {
-		for _, status := range c.runtime(ctx) {
+		statuses := c.runtime(ctx)
+		for i := range statuses {
+			status := &statuses[i]
 			if status.Auth != "" {
 				findings = append(findings, c.finding(status.Auth, status.ID, health.StatusDegraded,
 					"plugin "+status.ID+" has no usable authorization; run aura plugin login and restart", at))
@@ -136,6 +143,13 @@ func (c *Checker) Check(ctx context.Context) []health.Finding {
 			if status.Backend != "" {
 				findings = append(findings, c.finding(status.Backend, status.ID, health.StatusDegraded,
 					"plugin "+status.ID+" is kept off: its backend cannot run on this host", at))
+			}
+			if status.Quarantined {
+				findings = append(findings, c.finding(ErrorCode(resilience.ErrQuarantined), status.ID, health.StatusDegraded,
+					"plugin "+status.ID+" quarantined after crash loop", at))
+			} else if status.CircuitState == resilience.CircuitOpen {
+				findings = append(findings, c.finding(ErrorCode(resilience.ErrCircuitOpen), status.ID, health.StatusDegraded,
+					"plugin "+status.ID+" circuit open until "+status.NextProbeAt.UTC().Format(time.RFC3339), at))
 			}
 			if len(status.Drift) == 0 {
 				continue
