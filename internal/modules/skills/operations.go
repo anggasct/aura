@@ -611,10 +611,11 @@ func (o *Operations) search(ctx context.Context, call *operation.Call) (operatio
 		if query != "" && !skillEntryMatches(entry, query) {
 			continue
 		}
-		latest := latestSkillVersion(entry)
-		if latest == "" {
+		resolved, err := registry.ResolveSkill(idx, entry.ID, runtime.GOOS, runtime.GOARCH)
+		if err != nil {
 			continue
 		}
+		latest := resolved.Version.Version
 		rows = append(rows, map[string]any{
 			"id":             entry.ID,
 			"name":           entry.Name,
@@ -635,24 +636,6 @@ func skillEntryMatches(entry *registry.SkillEntry, query string) bool {
 	return strings.Contains(strings.ToLower(entry.ID), query) ||
 		strings.Contains(strings.ToLower(entry.Name), query) ||
 		strings.Contains(strings.ToLower(entry.Description), query)
-}
-
-func latestSkillVersion(entry *registry.SkillEntry) string {
-	var best string
-	for i := range entry.Versions {
-		v := &entry.Versions[i]
-		if v.Yanked {
-			continue
-		}
-		if best == "" {
-			best = v.Version
-			continue
-		}
-		if cmp, err := registry.CompareSemVer(v.Version, best); err == nil && cmp > 0 {
-			best = v.Version
-		}
-	}
-	return best
 }
 
 func (o *Operations) install(ctx context.Context, call *operation.Call) (operation.Result, error) {

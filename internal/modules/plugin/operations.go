@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
-	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -328,10 +327,11 @@ func (o *Operations) search(ctx context.Context, call *operation.Call) (operatio
 		if query != "" && !pluginEntryMatches(entry, query) {
 			continue
 		}
-		latest := latestPluginVersion(entry)
-		if latest == "" {
+		resolved, err := registry.ResolvePlugin(idx, entry.ID, runtime.GOOS, runtime.GOARCH)
+		if err != nil {
 			continue
 		}
+		latest := resolved.Version.Version
 		toolNames := make([]string, 0, len(entry.Tools))
 		for j := range entry.Tools {
 			toolNames = append(toolNames, entry.Tools[j].Name)
@@ -366,24 +366,6 @@ func pluginEntryMatches(entry *registry.PluginEntry, query string) bool {
 		}
 	}
 	return false
-}
-
-func latestPluginVersion(entry *registry.PluginEntry) string {
-	var best string
-	for i := range entry.Versions {
-		v := &entry.Versions[i]
-		if v.Yanked {
-			continue
-		}
-		if best == "" {
-			best = v.Version
-			continue
-		}
-		if cmp, err := registry.CompareSemVer(v.Version, best); err == nil && cmp > 0 {
-			best = v.Version
-		}
-	}
-	return best
 }
 
 func (o *Operations) install(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -467,20 +449,15 @@ func (o *Operations) installFromRegistry(ctx context.Context, rawRef string) (*I
 	if err != nil {
 		return nil, false, err
 	}
-	tmpDir, err := os.MkdirTemp("", "aura-plugin-reg-*")
+	stageRoot, cleanup, err := o.service.openRegistryStaging()
 	if err != nil {
-		return nil, false, fault.New(ErrStorage, "the registry staging directory cannot be created")
+		return nil, false, err
 	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-	stageRoot, err := os.OpenRoot(tmpDir)
-	if err != nil {
-		return nil, false, fault.New(ErrStorage, "the registry staging directory cannot be opened")
-	}
-	defer func() { _ = stageRoot.Close() }()
+	defer cleanup()
 	if err := o.registry.FetchAndExtract(ctx, resolved.Artifact, stageRoot, pluginExtractLimits()); err != nil {
 		return nil, false, err
 	}
-	return o.service.installFromRegistryWithOutcome(ctx, stageRoot, resolved.Version.ContentDigest)
+	return o.service.installFromRegistryWithOutcome(ctx, stageRoot, resolved.Entry.ID, resolved.Version.Version, resolved.ExpectedContentDigest())
 }
 
 func (o *Operations) review(ctx context.Context, call *operation.Call) (operation.Result, error) {

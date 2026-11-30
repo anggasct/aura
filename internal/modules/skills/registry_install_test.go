@@ -181,6 +181,30 @@ func TestSkillsRegistrySearchInstallUpgradeEvictionRetentionAndAirGap(t *testing
 							"any": {URL: baseURL + "/pdf-1.1.0.tar.gz", SHA256: shaV2, SizeBytes: int64(len(archiveV2))},
 						},
 					},
+					{
+						Version:       "2.0.0",
+						ReleasedAt:    now.Add(2 * time.Minute),
+						ContentDigest: digestV2,
+						Artifacts: map[string]registry.Artifact{
+							"plan9-386": {URL: baseURL + "/pdf-2.0.0-plan9.tar.gz", SHA256: shaV2, SizeBytes: int64(len(archiveV2))},
+						},
+					},
+				},
+			},
+			{
+				ID:          "plan9-pdf",
+				Name:        "plan9-pdf",
+				Description: "PDF tool only on plan9.",
+				TrustTier:   "official",
+				Versions: []registry.VersionEntry{
+					{
+						Version:       "1.0.0",
+						ReleasedAt:    now,
+						ContentDigest: digestV1,
+						Artifacts: map[string]registry.Artifact{
+							"plan9-386": {URL: baseURL + "/plan9-pdf.tar.gz", SHA256: shaV1, SizeBytes: int64(len(archiveV1))},
+						},
+					},
 				},
 			},
 			{
@@ -287,6 +311,28 @@ func TestSkillsRegistrySearchInstallUpgradeEvictionRetentionAndAirGap(t *testing
 	actV1, err := engine.Activate(ctx, "pdf-extract", "test")
 	if err != nil || actV1.SkillID != idV1 {
 		t.Fatalf("activate v1.0.0: act=%+v err=%v", actV1, err)
+	}
+
+	conflictResolved := &registry.ResolvedSkill{
+		Entry: registry.SkillEntry{ID: "pdf-extract", Name: "pdf-extract"},
+		Version: registry.VersionEntry{
+			Version:       "1.0.0",
+			ContentDigest: digestV2,
+		},
+		Artifact: registry.Artifact{
+			URL:           baseURL + "/pdf-1.1.0.tar.gz",
+			SHA256:        shaV2,
+			SizeBytes:     int64(len(archiveV2)),
+			ContentDigest: digestV2,
+		},
+		Platform: "any",
+	}
+	if _, err := engine.InstallFromRegistry(ctx, conflictResolved, regClient, rootDir); !fault.HasCode(err, ErrorCodeSkillDigestChanged) {
+		t.Fatalf("expected ErrorCodeSkillDigestChanged when overwriting registered version dir, got %v", err)
+	}
+	diskCheck := ScanDir(ctx, filepath.Join(rootDir, registryDirName, "pdf-extract", "1.0.0"), scope)
+	if diskCheck.Err != nil || diskCheck.Scanned == nil || diskCheck.Scanned.Digest != digestV1 {
+		t.Fatalf("active v1.0.0 directory on disk was mutated on conflict: %+v", diskCheck)
 	}
 
 	orphanDir := filepath.Join(rootDir, registryDirName, "pdf-extract", "1.1.0")

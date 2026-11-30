@@ -643,7 +643,7 @@ func (e *Engine) InstallFromRegistry(ctx context.Context, resolved *registry.Res
 	if res.Scanned.Name != resolved.Entry.ID {
 		return nil, Errorf(ErrorCodeSkillInvalid, "skill manifest name %q does not match registry id %q", res.Scanned.Name, resolved.Entry.ID)
 	}
-	if subtle.ConstantTimeCompare([]byte(res.Scanned.Digest), []byte(resolved.Version.ContentDigest)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(res.Scanned.Digest), []byte(resolved.ExpectedContentDigest())) != 1 {
 		return nil, Errorf(ErrorCodeSkillInvalid, "skill package content digest does not match signed registry index")
 	}
 
@@ -652,6 +652,9 @@ func (e *Engine) InstallFromRegistry(ctx context.Context, resolved *registry.Res
 	skillID := scope + "/" + res.Scanned.Name + "@" + res.Scanned.Digest[:shortDigestLen]
 	if existing, unchanged := e.checkExistingInstalledSkill(ctx, skillID, res.Scanned.Digest, finalAbs, scope); unchanged {
 		return buildInstallResult(skillID, resolved.Version.Version, "registry", existing.State, true, res.Scanned), nil
+	}
+	if err := e.checkDirOwnershipConflict(ctx, finalAbs, res.Scanned.Digest); err != nil {
+		return nil, err
 	}
 
 	if err := regRoot.MkdirAll(resolved.Entry.ID, 0o700); err != nil {
@@ -706,6 +709,9 @@ func (e *Engine) InstallLocalDir(ctx context.Context, src *os.Root, dirName, tar
 	finalAbs := filepath.Join(regBase, localRegistrySubdir, res.Scanned.Name, digest12)
 	if existing, unchanged := e.checkExistingInstalledSkill(ctx, skillID, res.Scanned.Digest, finalAbs, scope); unchanged {
 		return buildInstallResult(skillID, "", "local", existing.State, true, res.Scanned), nil
+	}
+	if err := e.checkDirOwnershipConflict(ctx, finalAbs, res.Scanned.Digest); err != nil {
+		return nil, err
 	}
 
 	if err := os.MkdirAll(regBase, 0o700); err != nil {
@@ -763,6 +769,24 @@ func (e *Engine) InstallLocalDir(ctx context.Context, src *os.Root, dirName, tar
 		return nil, err
 	}
 	return buildInstallResult(summary.ID, "", "local", StateQuarantined, false, res.Scanned), nil
+}
+
+func (e *Engine) checkDirOwnershipConflict(ctx context.Context, targetDir, expectedDigest string) error {
+	records, err := e.registry.ListAll(ctx, maxConflictScan)
+	if err != nil {
+		return err
+	}
+	for i := range records {
+		rec := &records[i]
+		origin, parseErr := parseLocalOrigin(rec.Origin)
+		if parseErr != nil {
+			continue
+		}
+		if origin.Root == targetDir && rec.Digest != expectedDigest {
+			return Errorf(ErrorCodeSkillDigestChanged, "skill version directory is already registered with a different digest")
+		}
+	}
+	return nil
 }
 
 func (e *Engine) checkExistingInstalledSkill(ctx context.Context, skillID, expectedDigest, finalAbs, scope string) (Record, bool) {

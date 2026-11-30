@@ -86,9 +86,10 @@ type VersionEntry struct {
 }
 
 type Artifact struct {
-	URL       string `json:"url"`
-	SHA256    string `json:"sha256"`
-	SizeBytes int64  `json:"size_bytes"`
+	URL           string `json:"url"`
+	SHA256        string `json:"sha256"`
+	SizeBytes     int64  `json:"size_bytes"`
+	ContentDigest string `json:"content_digest,omitempty"`
 }
 
 type ResolvedPlugin struct {
@@ -98,11 +99,31 @@ type ResolvedPlugin struct {
 	Platform string
 }
 
+func (r *ResolvedPlugin) ExpectedContentDigest() string {
+	if r == nil {
+		return ""
+	}
+	if r.Artifact.ContentDigest != "" {
+		return r.Artifact.ContentDigest
+	}
+	return r.Version.ContentDigest
+}
+
 type ResolvedSkill struct {
 	Entry    SkillEntry
 	Version  VersionEntry
 	Artifact Artifact
 	Platform string
+}
+
+func (r *ResolvedSkill) ExpectedContentDigest() string {
+	if r == nil {
+		return ""
+	}
+	if r.Artifact.ContentDigest != "" {
+		return r.Artifact.ContentDigest
+	}
+	return r.Version.ContentDigest
 }
 
 func SignIndex(rawIndex []byte, keyID string, priv ed25519.PrivateKey) ([]byte, error) {
@@ -294,6 +315,9 @@ func validateVersions(id string, versions []VersionEntry, allowed map[string]str
 			}
 			if !sha256HexPattern.MatchString(art.SHA256) {
 				return errorf(ErrorCodeIndexInvalid, "invalid artifact sha256 for %s@%s (%s)", id, v.Version, platform)
+			}
+			if art.ContentDigest != "" && !sha256HexPattern.MatchString(art.ContentDigest) {
+				return errorf(ErrorCodeIndexInvalid, "invalid artifact content_digest for %s@%s (%s)", id, v.Version, platform)
 			}
 			if art.SizeBytes < 1 || art.SizeBytes > maxArchiveBytes {
 				return errorf(ErrorCodeIndexInvalid, "artifact size_bytes out of range for %s@%s (%s)", id, v.Version, platform)

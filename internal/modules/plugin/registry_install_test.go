@@ -217,6 +217,41 @@ func TestPluginRegistrySearchInstallUpgradeQuarantineAndAirGap(t *testing.T) {
 							},
 						},
 					},
+					{
+						Version:       "2.0.0",
+						ReleasedAt:    now.Add(2 * time.Minute),
+						ContentDigest: digestV2,
+						Artifacts: map[string]registry.Artifact{
+							"plan9-386": {
+								URL:       baseURL + "/sample-reg-2.0.0-plan9.tar.gz",
+								SHA256:    shaV2,
+								SizeBytes: int64(len(archiveV2)),
+							},
+						},
+					},
+				},
+			},
+			{
+				ID:          "plan9-only",
+				Name:        "Plan9 Only Plugin",
+				Description: "Ping tool only on plan9.",
+				TrustTier:   "official",
+				BackendKind: "connector",
+				AuthKind:    "none",
+				Tools:       []registry.PluginToolSummary{{Name: "ping", Tier: "read"}},
+				Versions: []registry.VersionEntry{
+					{
+						Version:       "1.0.0",
+						ReleasedAt:    now,
+						ContentDigest: digestV1,
+						Artifacts: map[string]registry.Artifact{
+							"plan9-386": {
+								URL:       baseURL + "/plan9-only.tar.gz",
+								SHA256:    shaV1,
+								SizeBytes: int64(len(archiveV1)),
+							},
+						},
+					},
 				},
 			},
 		},
@@ -368,9 +403,16 @@ func TestPluginInstallFromRegistryRejectsTamperedContentDigest(t *testing.T) {
 	}
 	defer func() { _ = root.Close() }()
 
-	_, err = svc.InstallFromRegistry(ctx, root, "0000000000000000000000000000000000000000000000000000000000000000")
+	_, err = svc.InstallFromRegistry(ctx, root, "sample-reg", "1.0.0", "0000000000000000000000000000000000000000000000000000000000000000")
 	if !fault.HasCode(err, ErrTampered) {
 		t.Fatalf("expected ErrTampered on content_digest mismatch, got %v", err)
+	}
+	digest := inspectBundleBytes(t, files)
+	if _, err := svc.InstallFromRegistry(ctx, root, "other-plugin", "1.0.0", digest); !fault.HasCode(err, ErrTampered) {
+		t.Fatalf("expected ErrTampered on manifest id mismatch, got %v", err)
+	}
+	if _, err := svc.InstallFromRegistry(ctx, root, "sample-reg", "9.9.9", digest); !fault.HasCode(err, ErrTampered) {
+		t.Fatalf("expected ErrTampered on manifest version mismatch, got %v", err)
 	}
 }
 

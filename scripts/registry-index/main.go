@@ -217,9 +217,10 @@ func addPluginBundle(pluginMap map[string]*registry.PluginEntry, platform, dir s
 		pluginMap[m.ID] = entry
 	}
 	artifact := registry.Artifact{
-		URL:       strings.TrimRight(opts.baseURL, "/") + "/" + archiveName,
-		SHA256:    archiveSHA,
-		SizeBytes: sizeBytes,
+		URL:           strings.TrimRight(opts.baseURL, "/") + "/" + archiveName,
+		SHA256:        archiveSHA,
+		SizeBytes:     sizeBytes,
+		ContentDigest: insp.Digest,
 	}
 	for i := range entry.Versions {
 		if entry.Versions[i].Version == m.Version {
@@ -277,9 +278,10 @@ func addSkillBundle(ctx context.Context, dir string, opts *options, now time.Tim
 				ContentDigest: res.Scanned.Digest,
 				Artifacts: map[string]registry.Artifact{
 					"any": {
-						URL:       strings.TrimRight(opts.baseURL, "/") + "/" + archiveName,
-						SHA256:    archiveSHA,
-						SizeBytes: sizeBytes,
+						URL:           strings.TrimRight(opts.baseURL, "/") + "/" + archiveName,
+						SHA256:        archiveSHA,
+						SizeBytes:     sizeBytes,
+						ContentDigest: res.Scanned.Digest,
 					},
 				},
 			},
