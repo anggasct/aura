@@ -79,34 +79,22 @@ func resolveLineage(ctx context.Context, q sqlite.Querier, sessionID string) ([]
 	return reverse, nil
 }
 
-func querySegmentEvents(ctx context.Context, q sqlite.Querier, sessionID string, afterSeq, maxSeq uint64, bounded bool) ([]turn.Event, error) {
+func querySegmentEvents(ctx context.Context, q sqlite.Querier, sessionID string, afterSeq, maxSeq uint64) ([]turn.Event, error) {
 	afterDB, err := sequenceToDB(afterSeq)
 	if err != nil {
 		return nil, err
 	}
-	var rows *sql.Rows
-	if bounded {
-		var maxDB int64
-		maxDB, err = sequenceToDB(maxSeq)
-		if err != nil {
-			return nil, err
-		}
-		rows, err = q.QueryContext(ctx,
-			`SELECT `+selectRuntimeEventColumns+`
-			 FROM runtime_event
-			 WHERE session_id = ? AND sequence > ? AND sequence <= ?
-			 ORDER BY sequence ASC`,
-			sessionID, afterDB, maxDB,
-		)
-	} else {
-		rows, err = q.QueryContext(ctx,
-			`SELECT `+selectRuntimeEventColumns+`
-			 FROM runtime_event
-			 WHERE session_id = ? AND sequence > ?
-			 ORDER BY sequence ASC`,
-			sessionID, afterDB,
-		)
+	maxDB, err := sequenceToDB(maxSeq)
+	if err != nil {
+		return nil, err
 	}
+	rows, err := q.QueryContext(ctx,
+		`SELECT `+selectRuntimeEventColumns+`
+		 FROM runtime_event
+		 WHERE session_id = ? AND sequence > ? AND sequence <= ?
+		 ORDER BY sequence ASC`,
+		sessionID, afterDB, maxDB,
+	)
 	if err != nil {
 		return nil, classify(fmt.Errorf("query lineage events for session %s: %w", sessionID, err))
 	}
@@ -141,7 +129,7 @@ func verifyAncestorPrefix(ctx context.Context, q sqlite.Querier, segments []Line
 			}
 			prefix = trimmed
 		} else {
-			segEvents, err := querySegmentEvents(ctx, q, seg.SessionID, lastCutoff, seg.MaxSequence, true)
+			segEvents, err := querySegmentEvents(ctx, q, seg.SessionID, lastCutoff, seg.MaxSequence)
 			if err != nil {
 				return nil, 0, err
 			}

@@ -158,7 +158,7 @@ func forkSessionInTx(ctx context.Context, q sqlite.Querier, req *ForkRequest, in
 		}
 	}
 	if req.SourceSequence > parentCutoff {
-		sourceEvents, err := querySegmentEvents(ctx, q, source.ID, parentCutoff, req.SourceSequence, true)
+		sourceEvents, err := querySegmentEvents(ctx, q, source.ID, parentCutoff, req.SourceSequence)
 		if err != nil {
 			return nil, err
 		}
