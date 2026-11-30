@@ -16,6 +16,7 @@ import (
 const (
 	defaultSessionAgentID = "main"
 	workflowSessionPrefix = "wf-"
+	forkSessionPrefix     = "fork:"
 )
 
 type SessionService interface {
@@ -40,6 +41,12 @@ func (s *sqliteSessionService) Create(ctx context.Context, sess *turn.Session) e
 		return fault.New(
 			ErrorCodeInvalidArgument,
 			"session ids starting with "+workflowSessionPrefix+" are reserved for workflow runs",
+		)
+	}
+	if strings.HasPrefix(sess.ID, forkSessionPrefix) {
+		return fault.New(
+			ErrorCodeInvalidArgument,
+			"session ids starting with "+forkSessionPrefix+" are reserved for forked sessions",
 		)
 	}
 	return sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
@@ -101,33 +108,5 @@ func (s *sqliteSessionService) ListEvents(ctx context.Context, sessionID string,
 			"limit must not be negative",
 		)
 	}
-	after, err := sequenceToDB(afterSequence)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
-		`SELECT `+selectRuntimeEventColumns+`
-		 FROM runtime_event
-		 WHERE session_id = ? AND sequence > ?
-		 ORDER BY sequence ASC
-		 LIMIT ?`,
-		sessionID, after, limit,
-	)
-	if err != nil {
-		return nil, classify(fmt.Errorf("list events for session %s: %w", sessionID, err))
-	}
-	defer func() { _ = rows.Close() }()
-
-	var events []turn.Event
-	for rows.Next() {
-		e, err := scanRuntimeEvent(rows)
-		if err != nil {
-			return nil, fmt.Errorf("list events for session %s: %w", sessionID, err)
-		}
-		events = append(events, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, classify(fmt.Errorf("list events for session %s: %w", sessionID, err))
-	}
-	return events, nil
+	return listLineageEvents(ctx, sqlite.Conn(ctx, s.db), sessionID, afterSequence, limit)
 }

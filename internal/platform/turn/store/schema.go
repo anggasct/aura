@@ -56,10 +56,31 @@ const sessionKindIndexStepSQL = `
 CREATE INDEX runtime_event_session_kind_idx ON runtime_event(session_id, kind, sequence);
 `
 
+const forkSchemaStepVersion = 45
+
+const forkSchemaStepSQL = `
+CREATE TABLE session_fork (
+    id TEXT PRIMARY KEY,
+    source_session_id TEXT NOT NULL REFERENCES session(id) ON DELETE RESTRICT,
+    child_session_id TEXT NOT NULL UNIQUE REFERENCES session(id) ON DELETE CASCADE,
+    source_sequence INTEGER NOT NULL CHECK (source_sequence > 0),
+    source_event_digest TEXT NOT NULL,
+    idempotency_key TEXT UNIQUE,
+    created_at TEXT NOT NULL,
+    CHECK (source_session_id <> child_session_id)
+);
+
+CREATE INDEX session_fork_source_idx
+    ON session_fork(source_session_id, source_sequence, created_at, id);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
-		Name:  "turn",
-		SQL:   schemaSQL,
-		Steps: []sqlite.Step{{Version: sessionKindIndexStepVersion, SQL: sessionKindIndexStepSQL}},
+		Name: "turn",
+		SQL:  schemaSQL,
+		Steps: []sqlite.Step{
+			{Version: sessionKindIndexStepVersion, SQL: sessionKindIndexStepSQL},
+			{Version: forkSchemaStepVersion, SQL: forkSchemaStepSQL},
+		},
 	}
 }
