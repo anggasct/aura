@@ -631,6 +631,8 @@ func (x *ADKExecutor) executeBuiltinTool(callCtx context.Context, actx agent.Con
 		AgentID:             access.agentID,
 		Knowledge:           slices.Clone(access.knowledge),
 		Origin:              access.origin,
+		ReplyContext:        slices.Clone(access.replyContext),
+		WakeupDepth:         access.wakeupDepth,
 		Unattended:          access.unattended && x.generatesOperation(definition.Name),
 		WebOnlyRelief:       access.webOnlyRelief,
 		ToolName:            definition.Name,

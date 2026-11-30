@@ -579,6 +579,14 @@ func (f *failOnceSettler) Settle(ctx stdcontext.Context, id string, generation i
 	return f.StoreHandlerRuns.Settle(ctx, id, generation, state, result, now)
 }
 
+func (f *failOnceSettler) SettleWithOutcome(ctx stdcontext.Context, id string, generation int, state string, result *Result, tainted bool, now time.Time) (SettleOutcome, error) {
+	if f.failSettle {
+		f.failSettle = false
+		return SettleOutcome{}, f.err
+	}
+	return f.StoreHandlerRuns.SettleWithOutcome(ctx, id, generation, state, result, tainted, now)
+}
+
 func TestHandlerDurableReplayPreservesFailedTurnUsage(t *testing.T) {
 	store, db := newTestStore(t)
 	ctx := t.Context()

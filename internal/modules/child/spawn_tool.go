@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	SpawnToolName = "spawn_child"
-	WaitToolName  = "wait_children"
+	SpawnToolName   = "spawn_child"
+	WaitToolName    = "wait_children"
+	MessageToolName = "message_child"
 
 	spawnToolVersion = "v1"
 
@@ -30,6 +31,19 @@ const (
 const spawnToolSchema = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/spawn_child/v1","type":"object","properties":{"idempotency_key":{"type":"string","minLength":1,"maxLength":128},"task":{"type":"string","minLength":1,"maxLength":16000},"agent_id":{"type":"string","minLength":1,"maxLength":64},"capabilities":{"type":"array","items":{"type":"string","minLength":1},"maxItems":64},"references":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string","minLength":1},"id":{"type":"string","minLength":1,"maxLength":512}},"required":["kind","id"],"additionalProperties":false},"maxItems":32},"budget_tokens":{"type":"integer","minimum":0,"maximum":500000},"budget_cost":{"type":"integer","minimum":0},"budget_tools":{"type":"integer","minimum":0,"maximum":100},"timeout_seconds":{"type":"integer","minimum":0,"maximum":86400},"background":{"type":"boolean"}},"required":["idempotency_key","task"],"additionalProperties":false}`
 
 const waitToolSchema = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/wait_children/v1","type":"object","properties":{"child_ids":{"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":8,"uniqueItems":true},"timeout_seconds":{"type":"integer","minimum":1,"maximum":86400}},"required":["child_ids"],"additionalProperties":false}`
+
+const messageToolSchema = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/message_child/v1","type":"object","properties":{"child_id":{"type":"string","minLength":1},"idempotency_key":{"type":"string","minLength":1,"maxLength":128},"message":{"type":"string","minLength":1,"maxLength":16000},"interrupt":{"type":"boolean"},"background":{"type":"boolean"},"timeout_seconds":{"type":"integer","minimum":0,"maximum":86400},"additional_tokens":{"type":"integer","minimum":0,"maximum":500000},"additional_cost":{"type":"integer","minimum":0}},"required":["child_id","idempotency_key","message"],"additionalProperties":false}`
+
+type MessageArgs struct {
+	ChildID          string `json:"child_id"`
+	IdempotencyKey   string `json:"idempotency_key"`
+	Message          string `json:"message"`
+	Interrupt        bool   `json:"interrupt,omitempty"`
+	Background       bool   `json:"background,omitempty"`
+	TimeoutSeconds   int64  `json:"timeout_seconds,omitempty"`
+	AdditionalTokens int64  `json:"additional_tokens,omitempty"`
+	AdditionalCost   int64  `json:"additional_cost,omitempty"`
+}
 
 type SpawnArgs struct {
 	Task           string      `json:"task"`
@@ -150,6 +164,41 @@ func ParseWaitArgs(raw []byte) (WaitArgs, error) {
 	}
 	if args.TimeoutSeconds != nil && (*args.TimeoutSeconds < 1 || *args.TimeoutSeconds > 86400) {
 		return WaitArgs{}, Errorf(ErrorCodeChildInvalid, "wait_children timeout is out of range")
+	}
+	return args, nil
+}
+
+func ParseMessageArgs(raw []byte) (MessageArgs, error) {
+	if len(raw) == 0 {
+		return MessageArgs{}, Errorf(ErrorCodeChildInvalid, "message_child arguments are empty")
+	}
+	if len(raw) > 1<<20 {
+		return MessageArgs{}, Errorf(ErrorCodeChildInvalid, "message_child arguments exceed the bound")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var args MessageArgs
+	if err := decoder.Decode(&args); err != nil {
+		return MessageArgs{}, Errorf(ErrorCodeChildInvalid, "message_child arguments are not valid: %v", err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return MessageArgs{}, Errorf(ErrorCodeChildInvalid, "message_child arguments contain trailing data")
+	}
+	if strings.TrimSpace(args.ChildID) == "" {
+		return MessageArgs{}, Errorf(ErrorCodeChildInvalid, "message_child child_id must not be empty")
+	}
+	if strings.TrimSpace(args.IdempotencyKey) == "" || utf8.RuneCountInString(args.IdempotencyKey) > maxIdempotencyKeyRunes {
+		return MessageArgs{}, Errorf(ErrorCodeChildInvalid, "message_child idempotency_key is out of range")
+	}
+	if strings.TrimSpace(args.Message) == "" || utf8.RuneCountInString(args.Message) > maxTaskChars {
+		return MessageArgs{}, Errorf(ErrorCodeChildInvalid, "message_child message length is out of range")
+	}
+	if args.AdditionalTokens < 0 || args.AdditionalTokens > maxChildTokens || args.AdditionalCost < 0 {
+		return MessageArgs{}, Errorf(ErrorCodeChildInvalid, "message_child additional budget is out of range")
+	}
+	if args.TimeoutSeconds < 0 || args.TimeoutSeconds > 86400 {
+		return MessageArgs{}, Errorf(ErrorCodeChildInvalid, "message_child timeout is out of range")
 	}
 	return args, nil
 }

@@ -114,6 +114,7 @@ func TestStepOneAdmissionSourcesAndLabels(t *testing.T) {
 		"webhook":              {req: &TurnRequest{Origin: OriginWebhook}, wantSource: TaintSourceOrigin, wantDetail: "webhook", wantLabel: "a webhook"},
 		"webhook account":      {req: &TurnRequest{Origin: "webhook:main"}, wantSource: TaintSourceOrigin, wantDetail: "webhook:main", wantLabel: "a webhook"},
 		"parent child":         {req: &TurnRequest{Origin: OriginChild, InputTainted: true}, wantSource: TaintSourceParentChild, wantLabel: "parent conversation"},
+		"child wakeup":         {req: &TurnRequest{Origin: OriginTerminal, InputTainted: true, WakeupDepth: 1}, wantSource: TaintSourceParentChild, wantLabel: "parent conversation"},
 		"client history":       {req: &TurnRequest{Origin: OriginHTTP, UntrustedContext: &UntrustedRecall{}}, wantSource: TaintSourceClientHistory, wantLabel: "HTTP client history"},
 		"workflow input":       {req: &TurnRequest{Origin: OriginWorkflow, InputTainted: true}, wantSource: TaintSourceWorkflowInput, wantLabel: "a workflow step"},
 		"tainted job":          {req: &TurnRequest{Origin: OriginSchedule, JobTaint: "x", JobID: "job-1"}, wantSource: TaintSourceScheduleOrigin, wantDetail: "job-1", wantLabel: "a schedule created in a conversation with untrusted content"},

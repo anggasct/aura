@@ -14,24 +14,26 @@ import (
 )
 
 type ModuleDeps struct {
-	DB           *sql.DB
-	Config       *Config
-	Sessions     SessionStore
-	Events       EventStore
-	Turns        TurnRunner
-	Runtime      durable.Runtime
-	Launcher     Launcher
-	Signaler     Signaler
-	Bus          *SettlementBus
-	TaintReader  TaintReader
-	AgentTools   AgentToolResolver
-	Logger       *slog.Logger
-	Prices       *aurausage.PriceRegistry
-	Currency     string
-	Personas     PersonaKnowledge
-	Now          func() time.Time
-	ModelName    string
-	ResolveModel func(agentID string) (definitionID, modelName string)
+	DB            *sql.DB
+	Config        *Config
+	Sessions      SessionStore
+	Events        EventStore
+	Turns         TurnRunner
+	Runtime       durable.Runtime
+	Launcher      Launcher
+	Signaler      Signaler
+	Bus           *SettlementBus
+	TaintReader   TaintReader
+	AgentTools    AgentToolResolver
+	ReplyContexts ReplyContextResolver
+	WakeupAdmit   ParentTurnAdmitter
+	Logger        *slog.Logger
+	Prices        *aurausage.PriceRegistry
+	Currency      string
+	Personas      PersonaKnowledge
+	Now           func() time.Time
+	ModelName     string
+	ResolveModel  func(agentID string) (definitionID, modelName string)
 }
 
 type Module struct {
@@ -41,6 +43,9 @@ type Module struct {
 	handler    *Handler
 	operations *Operations
 	tools      toolbroker.ToolProvider
+	messages   *MessageService
+	cancel     *CancelService
+	outbox     *OutboxSweeper
 	bus        *SettlementBus
 	cfg        *Config
 }
@@ -96,17 +101,35 @@ func New(deps *ModuleDeps) (*Module, error) {
 			return nil, err
 		}
 	}
+	launcher := deps.Launcher
+	if launcher == nil && deps.Runtime != nil {
+		launcher, err = AdaptRuntime(deps.Runtime)
+		if err != nil {
+			return nil, err
+		}
+	}
+	taintReader := deps.TaintReader
+	if taintReader == nil {
+		taintReader = turnstore.NewTaintReader(deps.DB)
+	}
+	outbox, err := NewOutboxSweeper(deps.DB, deps.WakeupAdmit, deps.Logger, deps.Now)
+	if err != nil {
+		return nil, err
+	}
 	bus := deps.Bus
 	if bus == nil {
 		bus = NewSettlementBus()
 	}
 	handler, err := NewHandler(&HandlerDeps{
-		Runs:     runs,
-		Exec:     runner,
-		Signaler: signaler,
+		Runs:        runs,
+		Exec:        runner,
+		Signaler:    signaler,
+		Launcher:    launcher,
+		TaintReader: taintReader,
 		OnSettle: func(childID string, _ int, _ string) {
 			bus.Notify(childID)
 		},
+		OnOutbox: outbox.Nudge,
 	})
 	if err != nil {
 		return nil, err
@@ -114,6 +137,13 @@ func New(deps *ModuleDeps) (*Module, error) {
 	var canceller Canceller
 	if deps.Runtime != nil {
 		canceller, err = NewDurableCanceller(deps.Runtime)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var cancelSvc *CancelService
+	if canceller != nil {
+		cancelSvc, err = NewCancelService(registry, canceller)
 		if err != nil {
 			return nil, err
 		}
@@ -127,29 +157,31 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	launcher := deps.Launcher
-	if launcher == nil && deps.Runtime != nil {
-		launcher, err = AdaptRuntime(deps.Runtime)
-		if err != nil {
-			return nil, err
-		}
-	}
-	taintReader := deps.TaintReader
-	if taintReader == nil {
-		taintReader = turnstore.NewTaintReader(deps.DB)
+	messages, err := NewMessageService(&MessageServiceDeps{
+		Store:     store,
+		Launcher:  launcher,
+		Canceller: canceller,
+		Events:    events,
+		Config:    cfg,
+		Now:       deps.Now,
+	})
+	if err != nil {
+		return nil, err
 	}
 	var toolProv toolbroker.ToolProvider
 	if launcher != nil && cfg.Enabled {
 		toolProv, err = NewToolProvider(&ToolProviderDeps{
-			Store:       store,
-			Registry:    registry,
-			Launcher:    launcher,
-			Config:      cfg,
-			Bus:         bus,
-			TaintReader: taintReader,
-			AgentTools:  deps.AgentTools,
-			Logger:      deps.Logger,
-			Now:         deps.Now,
+			Store:         store,
+			Registry:      registry,
+			Launcher:      launcher,
+			Messages:      messages,
+			Config:        cfg,
+			Bus:           bus,
+			TaintReader:   taintReader,
+			AgentTools:    deps.AgentTools,
+			ReplyContexts: deps.ReplyContexts,
+			Logger:        deps.Logger,
+			Now:           deps.Now,
 		})
 		if err != nil {
 			return nil, err
@@ -162,6 +194,9 @@ func New(deps *ModuleDeps) (*Module, error) {
 		handler:    handler,
 		operations: operations,
 		tools:      toolProv,
+		messages:   messages,
+		cancel:     cancelSvc,
+		outbox:     outbox,
 		bus:        bus,
 		cfg:        cfg,
 	}, nil
@@ -176,6 +211,41 @@ func (m *Module) BindTurns(turns TurnRunner) error {
 	}
 	m.runner.BindTurns(turns)
 	return nil
+}
+
+func (m *Module) BindParentWakeup(admitter ParentTurnAdmitter) {
+	if m == nil || m.outbox == nil {
+		return
+	}
+	m.outbox.BindAdmitter(admitter)
+}
+
+func (m *Module) OutboxRunner() func(context.Context) {
+	if m == nil || m.outbox == nil || (m.cfg != nil && !m.cfg.Enabled) {
+		return nil
+	}
+	return m.outbox.Run
+}
+
+func (m *Module) Outbox() *OutboxSweeper {
+	if m == nil {
+		return nil
+	}
+	return m.outbox
+}
+
+func (m *Module) Messages() *MessageService {
+	if m == nil {
+		return nil
+	}
+	return m.messages
+}
+
+func (m *Module) CancelTree(ctx context.Context, parentSessionID string, now time.Time, leaveBackground bool) (map[string]string, error) {
+	if m == nil || m.cancel == nil {
+		return map[string]string{}, nil
+	}
+	return m.cancel.CancelTree(ctx, parentSessionID, now, leaveBackground)
 }
 
 func (m *Module) Tools() []toolbroker.ToolRegistration {

@@ -58,6 +58,8 @@ type TurnRequest struct {
 	StreamPartial    bool
 	Knowledge        []string
 	InputTainted     bool
+	InputTaintSource TaintSource
+	WakeupDepth      int
 	ToolRestriction  *ToolRestriction
 	JobTaint         string
 	JobID            string

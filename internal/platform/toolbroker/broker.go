@@ -64,6 +64,8 @@ type ToolRequest struct {
 	WebOnlyRelief     bool
 
 	Origin              turn.Origin
+	ReplyContext        json.RawMessage
+	WakeupDepth         int
 	ContentTaintTracked bool
 	PreviewDigest       string
 

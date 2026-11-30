@@ -69,6 +69,8 @@ type BuiltinToolRequest struct {
 	Unattended        bool
 	WebOnlyRelief     bool
 	Origin            turn.Origin
+	ReplyContext      json.RawMessage
+	WakeupDepth       int
 
 	ContentTaintTracked bool
 }
@@ -103,6 +105,8 @@ type turnAccess struct {
 	agentID             string
 	knowledge           []string
 	origin              turn.Origin
+	replyContext        json.RawMessage
+	wakeupDepth         int
 	unattended          bool
 	webOnlyRelief       bool
 	contentTaintTracked bool
@@ -119,6 +123,8 @@ func (x *ADKExecutor) withTurnAccess(ctx context.Context, req *turn.TurnRequest,
 		agentID:             agentID,
 		knowledge:           knowledge,
 		origin:              req.Origin,
+		replyContext:        slices.Clone(req.ReplyContext),
+		wakeupDepth:         req.WakeupDepth,
 		unattended:          x.turnKind(req.Origin) == operation.TurnUnattended,
 		webOnlyRelief:       req.WebOnly && req.JobTaint == "",
 		contentTaintTracked: true,

@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	spawnToolDescription = "Delegate a bounded task to an isolated subagent child session. Supports synchronous execution (background: false, default) or parallel background fan-out (background: true, collect with wait_children). Keep task concise when operating on a tainted conversation where approval applies."
-	waitToolDescription  = "Wait for one or more spawned child subagents owned by this session to settle and return their results."
+	spawnToolDescription   = "Delegate a bounded task to an isolated subagent child session. Supports synchronous execution (background: false, default) or parallel background fan-out (background: true, collect with wait_children). Keep task concise when operating on a tainted conversation where approval applies."
+	waitToolDescription    = "Wait for one or more spawned child subagents owned by this session to settle and return their results."
+	messageToolDescription = "Send follow-up instructions or a mid-flight revision (interrupt: true) to an existing child subagent owned by this session, continuing on the same child session without widening grants. Keep message concise when operating on a tainted conversation where approval applies."
 
 	childToolRuleMaxOutputBytes = 64 * 1024
 	childToolRuleTimeout        = 30 * time.Minute
@@ -36,16 +37,22 @@ type AgentToolResolver interface {
 	EffectiveOwnerTools(agentID string) (toolNames []string, ok bool)
 }
 
+type ReplyContextResolver interface {
+	ResolveReplyContext(ctx context.Context, sessionID string, origin turn.Origin) json.RawMessage
+}
+
 type ToolProviderDeps struct {
-	Store       *SQLiteStore
-	Registry    *StoreRegistry
-	Launcher    Launcher
-	Config      *Config
-	Bus         *SettlementBus
-	TaintReader TaintReader
-	AgentTools  AgentToolResolver
-	Logger      *slog.Logger
-	Now         func() time.Time
+	Store         *SQLiteStore
+	Registry      *StoreRegistry
+	Launcher      Launcher
+	Messages      *MessageService
+	Config        *Config
+	Bus           *SettlementBus
+	TaintReader   TaintReader
+	AgentTools    AgentToolResolver
+	ReplyContexts ReplyContextResolver
+	Logger        *slog.Logger
+	Now           func() time.Time
 }
 
 type toolProvider struct {
@@ -79,6 +86,20 @@ func ToolDefinitions() []tools.Definition {
 			Orchestration: true,
 			OutputTaint:   waitOutputTaints,
 			Validator:     validateWaitArgs,
+		},
+		{
+			Name:          MessageToolName,
+			Version:       tools.Version,
+			Schema:        json.RawMessage(messageToolSchema),
+			Description:   messageToolDescription,
+			OptIn:         true,
+			OwnerOptIn:    true,
+			Orchestration: true,
+			ExternalSink:  true,
+			ExactDisplay:  true,
+			Display:       []string{"child_id", "interrupt", "background", "additional_tokens", "message"},
+			OutputTaint:   spawnOutputTaints,
+			Validator:     validateMessageArgs,
 		},
 	}
 }
@@ -133,8 +154,9 @@ func (p *toolProvider) Tools() []toolbroker.ToolRegistration {
 	defs := ToolDefinitions()
 	rules := ToolRules()
 	adapters := map[string]toolbroker.Adapter{
-		SpawnToolName: p.handleSpawn,
-		WaitToolName:  p.handleWait,
+		SpawnToolName:   p.handleSpawn,
+		WaitToolName:    p.handleWait,
+		MessageToolName: p.handleMessage,
 	}
 	registrations := make([]toolbroker.ToolRegistration, 0, len(defs))
 	for i := range defs {
@@ -193,6 +215,20 @@ type waitOutput struct {
 	Tainted  bool             `json:"tainted"`
 }
 
+type messageOutput struct {
+	ChildID       string `json:"child_id"`
+	SessionID     string `json:"session_id"`
+	Generation    int    `json:"generation"`
+	State         string `json:"state"`
+	DeliveredMode string `json:"delivered_mode"`
+	Status        string `json:"status,omitempty"`
+	Output        string `json:"output,omitempty"`
+	TokensUsed    int64  `json:"tokens_used"`
+	CostMicros    int64  `json:"cost_micros"`
+	TimedOut      bool   `json:"timed_out,omitempty"`
+	Tainted       bool   `json:"tainted"`
+}
+
 func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
 	if p == nil || p.deps == nil || p.deps.Store == nil || p.starter == nil {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "child tool provider is not configured")
@@ -203,6 +239,9 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 	args, err := ParseSpawnArgs(request.Arguments)
 	if err != nil {
 		return toolbroker.ToolResult{}, mapChildToolError(err)
+	}
+	if args.Background && request.WakeupDepth >= maxChildWakeupDepth {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s: background child spawn is not permitted at wakeup depth %d", ErrorCodeChildSpawnDenied, request.WakeupDepth)
 	}
 	cfg := p.deps.Config
 	timeout := time.Duration(cfg.DefaultTimeout)
@@ -255,25 +294,28 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 	}
 
 	now := p.deps.Now().UTC()
+	replyCtxJSON := p.resolveReplyContextJSON(ctx, strings.TrimSpace(request.SessionID), request.Origin, request.ReplyContext)
 	spec := &Spec{
-		ID:                childID,
-		IdempotencyKey:    strings.TrimSpace(args.IdempotencyKey),
-		ParentSessionID:   strings.TrimSpace(request.SessionID),
-		ParentTurnID:      parentTurnID,
-		ParentInvocation:  parentInvocation,
-		OwnerID:           ownerID,
-		ChildSessionID:    "child:" + childID,
-		ParentDepth:       0,
-		ParentGrants:      parentGrants,
-		Task:              args.Task,
-		References:        args.References,
-		RequestedGrants:   requestedGrants,
-		AgentID:           targetAgent,
-		Budget:            Budget{MaxTokens: budgetTokens, MaxCost: args.BudgetCost, MaxTools: budgetTools, Timeout: timeout},
-		Background:        args.Background,
-		ParentOrigin:      string(request.Origin),
-		ParentTainted:     request.Tainted,
-		ParentTaintSource: taintSource,
+		ID:                     childID,
+		IdempotencyKey:         strings.TrimSpace(args.IdempotencyKey),
+		ParentSessionID:        strings.TrimSpace(request.SessionID),
+		ParentTurnID:           parentTurnID,
+		ParentInvocation:       parentInvocation,
+		OwnerID:                ownerID,
+		ChildSessionID:         "child:" + childID,
+		ParentDepth:            0,
+		ParentGrants:           parentGrants,
+		Task:                   args.Task,
+		References:             args.References,
+		RequestedGrants:        requestedGrants,
+		AgentID:                targetAgent,
+		Budget:                 Budget{MaxTokens: budgetTokens, MaxCost: args.BudgetCost, MaxTools: budgetTools, Timeout: timeout},
+		Background:             args.Background,
+		ParentOrigin:           string(request.Origin),
+		ParentReplyContextJSON: replyCtxJSON,
+		ParentWakeupDepth:      request.WakeupDepth,
+		ParentTainted:          request.Tainted,
+		ParentTaintSource:      taintSource,
 	}
 
 	spawn, created, err := p.starter.StartChild(ctx, spec, now)
@@ -404,6 +446,116 @@ func (p *toolProvider) handleWait(ctx context.Context, request *toolbroker.ToolR
 		TimedOut: timedOut,
 		Tainted:  anyTainted,
 	})
+}
+
+func (p *toolProvider) handleMessage(ctx context.Context, request *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+	if p == nil || p.deps == nil || p.deps.Store == nil || p.deps.Messages == nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "child message service is not configured")
+	}
+	if err := checkChildToolCaller(request, p.deps.Config); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	args, err := ParseMessageArgs(request.Arguments)
+	if err != nil {
+		return toolbroker.ToolResult{}, mapChildToolError(err)
+	}
+	if args.Background && request.WakeupDepth >= maxChildWakeupDepth {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s: background child message is not permitted at wakeup depth %d", ErrorCodeChildSpawnDenied, request.WakeupDepth)
+	}
+	cfg := p.deps.Config
+	var timeout time.Duration
+	if args.TimeoutSeconds > 0 {
+		timeout = time.Duration(args.TimeoutSeconds) * time.Second
+		if timeout > time.Duration(cfg.MaxTimeout) {
+			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%s: timeout_seconds exceeds configured max_timeout", ErrorCodeInvalidArgument)
+		}
+	}
+	taintSource := strings.TrimSpace(request.TaintSource)
+	if taintSource == "" && request.TaintMark.Source != "" {
+		taintSource = string(request.TaintMark.Source)
+	}
+	if request.Tainted && taintSource == "" {
+		taintSource = string(turn.TaintSourceParentChild)
+	}
+	outcome, err := p.deps.Messages.Send(ctx, &MessageRequest{
+		ChildID:           args.ChildID,
+		ParentSessionID:   strings.TrimSpace(request.SessionID),
+		IdempotencyKey:    args.IdempotencyKey,
+		Body:              args.Message,
+		Interrupt:         args.Interrupt,
+		Background:        args.Background,
+		Timeout:           timeout,
+		AdditionalTokens:  args.AdditionalTokens,
+		AdditionalCost:    args.AdditionalCost,
+		ParentTainted:     request.Tainted,
+		ParentTaintSource: taintSource,
+	})
+	if err != nil {
+		return toolbroker.ToolResult{}, mapChildToolError(err)
+	}
+
+	if args.Background {
+		tainted := false
+		if run, found, getErr := p.deps.Store.GetRun(ctx, outcome.ChildID); getErr == nil && found && isTerminalState(run.State) {
+			tainted = p.sessionTainted(ctx, run.ChildSessionID)
+		}
+		return marshalToolOutput(messageOutput{
+			ChildID:       outcome.ChildID,
+			SessionID:     outcome.SessionID,
+			Generation:    outcome.Generation,
+			State:         outcome.State,
+			DeliveredMode: outcome.DeliveredMode,
+			Tainted:       tainted,
+		})
+	}
+
+	waitTimeout := timeout
+	if waitTimeout <= 0 {
+		waitTimeout = time.Duration(cfg.DefaultTimeout)
+	}
+	waitDeadline := p.deps.Now().UTC().Add(waitTimeout)
+	if !request.Deadline.IsZero() && request.Deadline.Before(waitDeadline) {
+		waitDeadline = request.Deadline
+	}
+
+	var run Run
+	var timedOut bool
+	if outcome.DeliveredMode == DeliveredModeQueuedFollowup {
+		run, timedOut, err = waitForQueuedMessage(ctx, p.deps.Store, p.deps.Bus, outcome.ChildID, outcome.MessageID, waitDeadline, p.deps.Now)
+	} else {
+		run, timedOut, err = waitForChildGeneration(ctx, p.deps.Store, p.deps.Bus, outcome.ChildID, outcome.Generation, waitDeadline, p.deps.Now)
+	}
+	if err != nil {
+		return toolbroker.ToolResult{}, mapChildToolError(err)
+	}
+	tainted := run.ParentTainted || p.sessionTainted(ctx, run.ChildSessionID)
+	return marshalToolOutput(messageOutput{
+		ChildID:       run.ID,
+		SessionID:     run.ChildSessionID,
+		Generation:    max(run.Generation, 1),
+		State:         run.State,
+		DeliveredMode: outcome.DeliveredMode,
+		Status:        run.ResultStatus,
+		Output:        run.ResultOutput,
+		TokensUsed:    run.TokensUsed,
+		CostMicros:    run.CostMicros,
+		TimedOut:      timedOut,
+		Tainted:       tainted,
+	})
+}
+
+func (p *toolProvider) resolveReplyContextJSON(ctx context.Context, sessionID string, origin turn.Origin, raw json.RawMessage) string {
+	if trimmed := strings.TrimSpace(string(raw)); trimmed != "" && json.Valid([]byte(trimmed)) {
+		return trimmed
+	}
+	if p != nil && p.deps != nil && p.deps.ReplyContexts != nil {
+		if resolved := p.deps.ReplyContexts.ResolveReplyContext(ctx, sessionID, origin); len(resolved) > 0 {
+			if trimmed := strings.TrimSpace(string(resolved)); trimmed != "" && json.Valid([]byte(trimmed)) {
+				return trimmed
+			}
+		}
+	}
+	return ""
 }
 
 func (p *toolProvider) resolveAllowedGrants(parentAgent, targetAgent string, requested []string) ([]Grant, error) {
@@ -592,6 +744,14 @@ func validateSpawnArgs(raw json.RawMessage) (json.RawMessage, error) {
 
 func validateWaitArgs(raw json.RawMessage) (json.RawMessage, error) {
 	args, err := ParseWaitArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(args)
+}
+
+func validateMessageArgs(raw json.RawMessage) (json.RawMessage, error) {
+	args, err := ParseMessageArgs(raw)
 	if err != nil {
 		return nil, err
 	}

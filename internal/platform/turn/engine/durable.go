@@ -61,6 +61,8 @@ func turnDescriptorFromRequest(req *turn.TurnRequest) runtimesessions.Descriptor
 		StreamPartial:    req.StreamPartial,
 		Knowledge:        slices.Clone(req.Knowledge),
 		InputTainted:     req.InputTainted,
+		InputTaintSource: string(req.InputTaintSource),
+		WakeupDepth:      req.WakeupDepth,
 		ToolRestriction:  cloneToolRestriction(req.ToolRestriction),
 		JobTaint:         req.JobTaint,
 		JobID:            req.JobID,
@@ -106,6 +108,8 @@ func turnRequestFromDescriptor(desc *runtimesessions.Descriptor) *turn.TurnReque
 		StreamPartial:    desc.StreamPartial,
 		Knowledge:        slices.Clone(desc.Knowledge),
 		InputTainted:     desc.InputTainted,
+		InputTaintSource: turn.TaintSource(desc.InputTaintSource),
+		WakeupDepth:      desc.WakeupDepth,
 		ToolRestriction:  cloneToolRestriction(desc.ToolRestriction),
 		JobTaint:         desc.JobTaint,
 		JobID:            desc.JobID,
@@ -789,6 +793,9 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 	if end.cancelled {
 		stopped := !durable.Preempted(ctx)
 		if stopped {
+			if e.deps.OnTurnCancel != nil {
+				e.deps.OnTurnCancel(context.WithoutCancel(ctx), req)
+			}
 			outcome := turn.Outcome{TerminalKind: turn.EventKindTurnCancelled, ErrorCode: turn.ErrorCodeTurnCancelled}
 			if err := e.journalPostTurn(context.WithoutCancel(ctx), scope, ended, outcome); err != nil {
 				e.logger.ErrorContext(ctx, "post-turn record failed", "error", err, "turn_id", req.TurnID)

@@ -411,6 +411,35 @@ func (r childAgentToolResolver) EffectiveOwnerTools(agentID string) ([]string, b
 	return out, true
 }
 
+type childWakeupAdmitter struct {
+	engine *runtimeengine.Engine
+}
+
+func (a *childWakeupAdmitter) AdmitChildWakeup(ctx context.Context, req *child.WakeupTurnRequest) error {
+	if a == nil || a.engine == nil || req == nil {
+		return child.Errorf(child.ErrorCodeChildUnavailable, "parent turn admitter is not configured")
+	}
+	turnReq := &turn.TurnRequest{
+		SessionID:        req.SessionID,
+		PrincipalID:      principal.OwnerID,
+		PrincipalClass:   principal.ClassOwner,
+		Origin:           req.Origin,
+		Parts:            []runtimeingress.InputPart{{Text: req.Text}},
+		ReplyContext:     slices.Clone(req.ReplyContext),
+		IdempotencyKey:   req.IdempotencyKey,
+		AgentID:          req.AgentID,
+		WakeupDepth:      req.WakeupDepth,
+		InputTainted:     req.InputTainted,
+		InputTaintSource: req.InputTaintSource,
+	}
+	for _, err := range a.engine.Run(ctx, turnReq) {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *build) addHealthCheck(check *health.RegisteredCheck) {
 	if b.onServer() {
 		b.server.checks = append(b.server.checks, *check)

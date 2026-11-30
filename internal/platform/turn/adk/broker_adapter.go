@@ -139,7 +139,8 @@ func (e *BrokerExecutor) Execute(ctx context.Context, request *BuiltinToolReques
 		TaintMark: request.TaintMark, LinkProvenance: request.LinkProvenance, ResultBatch: request.ResultBatch,
 		FetchCount: request.FetchCount, QueryCount: request.QueryCount, TrustGrantOrdinal: request.TrustGrantOrdinal,
 		SessionRecord: slices.Clone(request.SessionRecord), Unattended: request.Unattended, WebOnlyRelief: request.WebOnlyRelief,
-		Origin: request.Origin, ContentTaintTracked: request.ContentTaintTracked,
+		Origin: request.Origin, ReplyContext: slices.Clone(request.ReplyContext), WakeupDepth: request.WakeupDepth,
+		ContentTaintTracked: request.ContentTaintTracked,
 	})
 	if err != nil {
 		return BuiltinToolResult{}, err

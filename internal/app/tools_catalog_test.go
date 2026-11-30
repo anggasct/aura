@@ -34,7 +34,7 @@ func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
 	builtins := appconfig.BuiltinToolDefinitions()
 	for i := range builtins {
 		name := builtins[i].Name
-		want := strings.HasPrefix(name, "workflow_") || name == handoff.ToolName || name == child.SpawnToolName || name == child.WaitToolName
+		want := strings.HasPrefix(name, "workflow_") || name == handoff.ToolName || name == child.SpawnToolName || name == child.WaitToolName || name == child.MessageToolName
 		if builtins[i].Orchestration != want {
 			t.Errorf("%s Orchestration = %t, want %t", name, builtins[i].Orchestration, want)
 		}
@@ -42,10 +42,10 @@ func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
 }
 
 func TestStaticCatalogIgnoresTheCapabilitySet(t *testing.T) {
-	if got, want := len(definitionNames()), 20; got != want {
+	if got, want := len(definitionNames()), 21; got != want {
 		t.Fatalf("definitionNames() = %d names, want %d", got, want)
 	}
-	if got, want := len(catalogDefinitions()), 20; got != want {
+	if got, want := len(catalogDefinitions()), 21; got != want {
 		t.Fatalf("catalogDefinitions() = %d entries, want %d", got, want)
 	}
 }
@@ -64,8 +64,8 @@ func TestOnlyTheWorkflowAndChildDefinitionsAreOwnerOptIn(t *testing.T) {
 			t.Errorf("%s OwnerOptIn = false, want true", definition.Name)
 		}
 	}
-	if len(ownerOptInNames) != 6 {
-		t.Fatalf("owner opt-in definitions = %v, want 6", ownerOptInNames)
+	if len(ownerOptInNames) != 7 {
+		t.Fatalf("owner opt-in definitions = %v, want 7", ownerOptInNames)
 	}
 	if definition := handoff.ToolDefinition(); definition.OwnerOptIn {
 		t.Errorf("%s OwnerOptIn = true, want false", definition.Name)
@@ -93,8 +93,8 @@ func TestCatalogDefinitionsCarryTheOwnerOptInFlag(t *testing.T) {
 			ownerOptIn++
 		}
 	}
-	if ownerOptIn != 6 {
-		t.Fatalf("owner opt-in catalog definitions = %d, want 6", ownerOptIn)
+	if ownerOptIn != 7 {
+		t.Fatalf("owner opt-in catalog definitions = %d, want 7", ownerOptIn)
 	}
 }
 
