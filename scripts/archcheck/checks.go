@@ -26,7 +26,10 @@ type group struct {
 
 var allowedInternalDirs = []string{"app", "channels", "cli", "modules", "platform"}
 
-const pluginWire = "internal/modules/plugin/wire"
+const (
+	pluginWire     = "internal/modules/plugin/wire"
+	pluginInternal = "plugins/internal"
+)
 
 func within(path, root string) bool {
 	return path == root || strings.HasPrefix(path, root+"/")
@@ -68,9 +71,9 @@ func layerViolation(from, to string) bool {
 		return false
 	}
 	if source.kind == kindPlugin {
-		return !within(to, pluginWire)
+		return !within(to, pluginWire) && !within(to, pluginInternal)
 	}
-	upward := target.kind == kindApp || target.kind == kindCLI
+	upward := target.kind == kindApp || target.kind == kindCLI || target.kind == kindPlugin
 	switch source.kind {
 	case kindPlatform:
 		return upward || target.kind == kindModule || target.kind == kindChannel || target.kind == kindChannelKit
