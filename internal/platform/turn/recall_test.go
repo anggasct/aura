@@ -40,4 +40,10 @@ func TestRenderUntrustedRecallBoundedRespectsPostQuotingCapAndUTF8(t *testing.T)
 	if tooSmall != "" {
 		t.Fatalf("expected empty output when no evidence or summary fits, got %q", tooSmall)
 	}
+	if zero := RenderUntrustedRecallBounded(recall, 0); zero != "" {
+		t.Fatalf("expected empty output for maxBytes=0, got %q", zero)
+	}
+	if neg := RenderUntrustedRecallBounded(recall, -1); neg != "" {
+		t.Fatalf("expected empty output for maxBytes=-1, got %q", neg)
+	}
 }

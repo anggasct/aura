@@ -37,13 +37,10 @@ func RenderUntrustedRecallBounded(recall *UntrustedRecall, maxBytes int) string 
 }
 
 func FitUntrustedRecall(recall *UntrustedRecall, maxBytes int) (rendered string, includedDocs int, includedSummary bool) {
-	if recall == nil {
+	if recall == nil || maxBytes <= 0 {
 		return "", 0, false
 	}
 	hasSummary := strings.TrimSpace(recall.Summary) != ""
-	if maxBytes <= 0 {
-		return RenderUntrustedRecall(recall), len(recall.Documents), hasSummary
-	}
 	if len(recallHeaderLine)+len(RecallEvidenceEnd) > maxBytes {
 		return "", 0, false
 	}
