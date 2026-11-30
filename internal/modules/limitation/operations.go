@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -715,7 +716,19 @@ type promoteEvalInput struct {
 
 func promotePreviewDigest(entry *Entry, req *PromoteEvalRequest, contentDigest string) string {
 	h := sha256.New()
-	for _, part := range []string{entry.ID, entry.Status, entry.EvalCaseID, req.Slug, req.Title, req.AgentID, req.Kind, contentDigest} {
+	for _, part := range []string{
+		entry.ID,
+		entry.Status,
+		entry.EvalCaseID,
+		strconv.FormatBool(entry.Tainted),
+		entry.TaintSource,
+		entry.Summary,
+		req.Slug,
+		req.Title,
+		req.AgentID,
+		req.Kind,
+		contentDigest,
+	} {
 		_, _ = h.Write([]byte(part))
 		_, _ = h.Write([]byte{0})
 	}
@@ -788,10 +801,14 @@ func (o *Operations) previewPromoteEval(ctx context.Context, call *operation.Cal
 	if err != nil {
 		return operation.Preview{}, err
 	}
+	taintLine := fmt.Sprintf("tainted=false kind=%s agent=%s", req.Kind, req.AgentID)
+	if entry.Tainted {
+		taintLine = fmt.Sprintf("tainted=true taint_source=%q kind=%s agent=%s", entry.TaintSource, req.Kind, req.AgentID)
+	}
 	lines := []string{
 		fmt.Sprintf("promote limitation %s -> eval case %s", entry.ID, req.Slug),
 		fmt.Sprintf("summary=%q", entry.Summary),
-		fmt.Sprintf("tainted=%t kind=%s agent=%s", entry.Tainted, req.Kind, req.AgentID),
+		taintLine,
 		"content_digest=" + contentDigest,
 	}
 	return operation.Preview{

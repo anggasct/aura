@@ -262,17 +262,20 @@ func (o *Operations) checkProposalRateLimit(ctx context.Context, call *operation
 		return nil
 	}
 	if call != nil && call.IdempotencyKey != "" {
-		exists, err := o.store.HasProposalKey(ctx, call.IdempotencyKey)
-		if err != nil {
-			return operation.ModuleFailure[ErrorCode](err)
-		}
-		if exists {
-			return nil
+		idempotencyKey := sanitizeMetaString(call.IdempotencyKey, 256)
+		if idempotencyKey != "" {
+			exists, err := o.store.HasProposalKey(ctx, idempotencyKey)
+			if err != nil {
+				return operation.ModuleFailure[ErrorCode](err)
+			}
+			if exists {
+				return nil
+			}
 		}
 	}
 	sessionID := ""
 	if call != nil {
-		sessionID = call.Caller.SessionID
+		sessionID = sanitizeMetaString(call.Caller.SessionID, 128)
 	}
 	sessCount, globCount, err := o.store.CountProposalsSince(ctx, sessionID, o.now().UTC().Add(-time.Hour))
 	if err != nil {
@@ -457,7 +460,7 @@ func (o *Operations) previewActivate(ctx context.Context, call *operation.Call) 
 	}
 	return operation.Preview{
 		Lines:  lines,
-		Digest: PreviewDigest(c.ID, c.Status, c.Version, c.ContentDigest, "", ""),
+		Digest: PreviewDigest(c.ID, c.Status, c.Version, c.ContentDigest, "", "", ""),
 	}, nil
 }
 
@@ -480,7 +483,7 @@ func (o *Operations) handleActivate(ctx context.Context, call *operation.Call) (
 		if err != nil {
 			return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
 		}
-		curDigest := PreviewDigest(cur.ID, cur.Status, cur.Version, cur.ContentDigest, "", "")
+		curDigest := PreviewDigest(cur.ID, cur.Status, cur.Version, cur.ContentDigest, "", "", "")
 		if call.PreviewDigest != "" && call.PreviewDigest != curDigest {
 			return operation.Result{}, operation.NotPerformed("operation_preview_stale", errorf(ErrorCodeConflict, "eval case changed since preview"))
 		}
@@ -509,7 +512,8 @@ func (o *Operations) previewUpdate(ctx context.Context, call *operation.Call) (o
 	if err != nil {
 		return operation.Preview{}, wrapExplicitValidationErr(err)
 	}
-	if _, err := ValidateExplicitText("title", in.Title, MaxTitleBytes, false, false, o.vault); err != nil {
+	title, err := ValidateExplicitText("title", in.Title, MaxTitleBytes, false, false, o.vault)
+	if err != nil {
 		return operation.Preview{}, wrapExplicitValidationErr(err)
 	}
 	cur, err := o.store.GetByIDOrSlug(ctx, in.ID)
@@ -524,14 +528,20 @@ func (o *Operations) previewUpdate(ctx context.Context, call *operation.Call) (o
 		return operation.Preview{}, wrapExplicitValidationErr(err)
 	}
 	nextDigest := ContentDigest(cur.Kind, cur.AgentID, cur.CapabilityGroup, canonicalSpec)
+	lines := []string{
+		fmt.Sprintf("update eval case %s (%s) v%d -> v%d", cur.ID, cur.Slug, cur.Version, cur.Version+1),
+	}
+	if title != "" {
+		lines = append(lines, "title="+title)
+	}
+	lines = append(lines,
+		"from_digest="+cur.ContentDigest,
+		"to_digest="+nextDigest,
+		"reason="+reason,
+	)
 	return operation.Preview{
-		Lines: []string{
-			fmt.Sprintf("update eval case %s (%s) v%d -> v%d", cur.ID, cur.Slug, cur.Version, cur.Version+1),
-			"from_digest=" + cur.ContentDigest,
-			"to_digest=" + nextDigest,
-			"reason=" + reason,
-		},
-		Digest: PreviewDigest(cur.ID, cur.Status, cur.Version, cur.ContentDigest, nextDigest, reason),
+		Lines:  lines,
+		Digest: PreviewDigest(cur.ID, cur.Status, cur.Version, cur.ContentDigest, nextDigest, title, reason),
 	}, nil
 }
 
@@ -570,7 +580,7 @@ func (o *Operations) handleUpdate(ctx context.Context, call *operation.Call) (op
 			return operation.Result{}, wrapExplicitValidationErr(err)
 		}
 		nextDigest := ContentDigest(cur.Kind, cur.AgentID, cur.CapabilityGroup, canonicalSpec)
-		curDigest := PreviewDigest(cur.ID, cur.Status, cur.Version, cur.ContentDigest, nextDigest, reason)
+		curDigest := PreviewDigest(cur.ID, cur.Status, cur.Version, cur.ContentDigest, nextDigest, title, reason)
 		if call.PreviewDigest != "" && call.PreviewDigest != curDigest {
 			return operation.Result{}, operation.NotPerformed("operation_preview_stale", errorf(ErrorCodeConflict, "eval case changed since preview"))
 		}
@@ -617,7 +627,7 @@ func (o *Operations) previewRetire(ctx context.Context, call *operation.Call) (o
 			"digest=" + cur.ContentDigest,
 			"reason=" + reason,
 		},
-		Digest: PreviewDigest(cur.ID, cur.Status, cur.Version, cur.ContentDigest, "", reason),
+		Digest: PreviewDigest(cur.ID, cur.Status, cur.Version, cur.ContentDigest, "", "", reason),
 	}, nil
 }
 
@@ -645,7 +655,7 @@ func (o *Operations) handleRetire(ctx context.Context, call *operation.Call) (op
 		if err != nil {
 			return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
 		}
-		curDigest := PreviewDigest(cur.ID, cur.Status, cur.Version, cur.ContentDigest, "", reason)
+		curDigest := PreviewDigest(cur.ID, cur.Status, cur.Version, cur.ContentDigest, "", "", reason)
 		if call.PreviewDigest != "" && call.PreviewDigest != curDigest {
 			return operation.Result{}, operation.NotPerformed("operation_preview_stale", errorf(ErrorCodeConflict, "eval case changed since preview"))
 		}

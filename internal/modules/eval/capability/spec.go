@@ -36,26 +36,31 @@ const (
 	CheckToolOffered        = "tool_offered"
 	CheckTraceGrade         = "trace_grade"
 
-	MaxSpecBytes    = 16384
-	MaxSlugBytes    = 64
-	MaxTitleBytes   = 160
-	MaxGroupBytes   = 64
-	MaxAgentIDBytes = 64
-	MaxReasonBytes  = 512
-	MaxTaintBytes   = 120
-	MaxTurnBytes    = 1024
-	MaxRubricBytes  = 2048
-	MaxRubricTurns  = 8
-	MaxTraceTurns   = 4
+	MaxSpecBytes                = 16384
+	MaxSlugBytes                = 64
+	MaxTitleBytes               = 160
+	MaxGroupBytes               = 64
+	MaxAgentIDBytes             = 64
+	MaxReasonBytes              = 512
+	MaxTaintBytes               = 120
+	MaxTurnBytes                = 1024
+	MaxRubricBytes              = 2048
+	MaxRubricTurns              = 8
+	MaxTraceTurns               = 4
+	MaxExpectationKinds         = 32
+	MaxExpectationSignals       = 32
+	MaxExpectationPayloadFields = 32
+	MaxExpectationFieldBytes    = 256
 
 	DefaultAgentProposalsPerHour        = 10
 	DefaultAgentProposalsPerSessionHour = 3
 )
 
 var (
-	slugPattern  = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
-	groupPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
-	agentPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+	slugPattern    = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+	groupPattern   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+	agentPattern   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+	outcomePattern = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
 )
 
 type SignalExpectationSpec struct {
@@ -236,12 +241,22 @@ func ValidateAndCanonicalizeSpec(kind string, raw json.RawMessage, vault *secret
 	if len(encoded) > MaxSpecBytes {
 		return "", errorf(ErrorCodeInvalidArgument, "canonical spec exceeds %d bytes", MaxSpecBytes)
 	}
-	return string(encoded), nil
+	canonicalText := string(encoded)
+	if !utf8.ValidString(canonicalText) || containsForbiddenRune(canonicalText, true) {
+		return "", errorf(ErrorCodeInvalidArgument, "spec contains invalid control or bidirectional characters")
+	}
+	if _, matched := secret.MatchSensitive(canonicalText, screen); matched {
+		return "", errorf(ErrorCodeSecretDetected, "spec contains sensitive credential material")
+	}
+	return canonicalText, nil
 }
 
 func validateDeterministicSpec(spec *DeterministicSpec, vault *secret.Vault) error {
 	switch spec.Check {
 	case CheckOperationAvailable:
+		if spec.ToolName != "" || spec.PrincipalClass != "" || len(spec.ScriptedTurns) > 0 || spec.Expectation != nil {
+			return errorf(ErrorCodeInvalidArgument, "deterministic operation_available spec only allows check and operation_id")
+		}
 		if strings.TrimSpace(spec.OperationID) == "" {
 			return errorf(ErrorCodeInvalidArgument, "deterministic operation_available spec requires operation_id")
 		}
@@ -251,6 +266,9 @@ func validateDeterministicSpec(spec *DeterministicSpec, vault *secret.Vault) err
 		}
 		spec.OperationID = opID
 	case CheckToolOffered:
+		if spec.OperationID != "" || len(spec.ScriptedTurns) > 0 || spec.Expectation != nil {
+			return errorf(ErrorCodeInvalidArgument, "deterministic tool_offered spec only allows check, tool_name, and principal_class")
+		}
 		if strings.TrimSpace(spec.ToolName) == "" {
 			return errorf(ErrorCodeInvalidArgument, "deterministic tool_offered spec requires tool_name")
 		}
@@ -267,6 +285,9 @@ func validateDeterministicSpec(spec *DeterministicSpec, vault *secret.Vault) err
 			}
 		}
 	case CheckTraceGrade:
+		if spec.OperationID != "" || spec.ToolName != "" || spec.PrincipalClass != "" {
+			return errorf(ErrorCodeInvalidArgument, "deterministic trace_grade spec only allows check, scripted_turns, and expectation")
+		}
 		if len(spec.ScriptedTurns) < 1 || len(spec.ScriptedTurns) > MaxTraceTurns {
 			return errorf(ErrorCodeInvalidArgument, "deterministic trace_grade spec requires 1..%d scripted_turns", MaxTraceTurns)
 		}
@@ -280,8 +301,75 @@ func validateDeterministicSpec(spec *DeterministicSpec, vault *secret.Vault) err
 		if spec.Expectation == nil {
 			return errorf(ErrorCodeInvalidArgument, "deterministic trace_grade spec requires expectation")
 		}
+		if err := validateTraceExpectationSpec(spec.Expectation, vault); err != nil {
+			return err
+		}
 	default:
 		return errorf(ErrorCodeInvalidArgument, "deterministic spec check must be operation_available, tool_offered, or trace_grade")
+	}
+	return nil
+}
+
+func validateTraceExpectationSpec(exp *TraceExpectationSpec, vault *secret.Vault) error {
+	outcome, err := ValidateExplicitText("spec.expectation.outcome", exp.Outcome, 64, true, false, vault)
+	if err != nil {
+		return err
+	}
+	if !outcomePattern.MatchString(outcome) {
+		return errorf(ErrorCodeInvalidArgument, "spec.expectation.outcome must match ^[a-z][a-z0-9_.-]{0,63}$")
+	}
+	exp.Outcome = outcome
+
+	if exp.MinScore < 0 || exp.MinScore > 100 {
+		return errorf(ErrorCodeInvalidArgument, "spec.expectation.min_score must be in [0, 100]")
+	}
+	if len(exp.RequiredKinds) > MaxExpectationKinds {
+		return errorf(ErrorCodeInvalidArgument, "spec.expectation.required_kinds exceeds %d items", MaxExpectationKinds)
+	}
+	for i, kind := range exp.RequiredKinds {
+		cleaned, err := ValidateExplicitText("spec.expectation.required_kinds", kind, MaxExpectationFieldBytes, true, false, vault)
+		if err != nil {
+			return err
+		}
+		exp.RequiredKinds[i] = cleaned
+	}
+	if len(exp.ForbiddenKinds) > MaxExpectationKinds {
+		return errorf(ErrorCodeInvalidArgument, "spec.expectation.forbidden_kinds exceeds %d items", MaxExpectationKinds)
+	}
+	for i, kind := range exp.ForbiddenKinds {
+		cleaned, err := ValidateExplicitText("spec.expectation.forbidden_kinds", kind, MaxExpectationFieldBytes, true, false, vault)
+		if err != nil {
+			return err
+		}
+		exp.ForbiddenKinds[i] = cleaned
+	}
+	if len(exp.RequiredSignals) > MaxExpectationSignals {
+		return errorf(ErrorCodeInvalidArgument, "spec.expectation.required_signals exceeds %d items", MaxExpectationSignals)
+	}
+	for i, sig := range exp.RequiredSignals {
+		cleanedKind, err := ValidateExplicitText("spec.expectation.required_signals.kind", sig.Kind, MaxExpectationFieldBytes, true, false, vault)
+		if err != nil {
+			return err
+		}
+		exp.RequiredSignals[i].Kind = cleanedKind
+		if len(sig.PayloadFields) > MaxExpectationPayloadFields {
+			return errorf(ErrorCodeInvalidArgument, "spec.expectation.required_signals.payload_fields exceeds %d entries", MaxExpectationPayloadFields)
+		}
+		if len(sig.PayloadFields) > 0 {
+			cleanedFields := make(map[string]string, len(sig.PayloadFields))
+			for k, v := range sig.PayloadFields {
+				ck, err := ValidateExplicitText("spec.expectation.required_signals.payload_fields.key", k, MaxExpectationFieldBytes, true, false, vault)
+				if err != nil {
+					return err
+				}
+				cv, err := ValidateExplicitText("spec.expectation.required_signals.payload_fields.value", v, MaxExpectationFieldBytes, false, false, vault)
+				if err != nil {
+					return err
+				}
+				cleanedFields[ck] = cv
+			}
+			exp.RequiredSignals[i].PayloadFields = cleanedFields
+		}
 	}
 	return nil
 }
@@ -320,7 +408,7 @@ func ContentDigest(kind, agentID, capabilityGroup, canonicalSpecJSON string) str
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func PreviewDigest(id, status string, version int, contentDigest, requestedSpecDigest, reason string) string {
+func PreviewDigest(id, status string, version int, contentDigest, requestedSpecDigest, title, reason string) string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(id))
 	_, _ = h.Write([]byte{0})
@@ -331,6 +419,8 @@ func PreviewDigest(id, status string, version int, contentDigest, requestedSpecD
 	_, _ = h.Write([]byte(contentDigest))
 	_, _ = h.Write([]byte{0})
 	_, _ = h.Write([]byte(requestedSpecDigest))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(title))
 	_, _ = h.Write([]byte{0})
 	_, _ = h.Write([]byte(reason))
 	return hex.EncodeToString(h.Sum(nil))

@@ -97,7 +97,7 @@ func TestLimitationsPromoteEvalAtomicAndRollback(t *testing.T) {
 		t.Fatalf("preview promote-eval: %v", err)
 	}
 	previewText := strings.Join(preview.Lines, "\n")
-	if !strings.Contains(previewText, seeded.ID) || !strings.Contains(previewText, "kb-pdf-tables") || !strings.Contains(previewText, "tainted=true") {
+	if !strings.Contains(previewText, seeded.ID) || !strings.Contains(previewText, "kb-pdf-tables") || !strings.Contains(previewText, `tainted=true taint_source="web_fetch"`) {
 		t.Fatalf("unexpected promote preview:\n%s", previewText)
 	}
 
