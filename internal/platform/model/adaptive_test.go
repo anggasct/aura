@@ -294,4 +294,139 @@ func TestAdaptiveRouteAdapterSharedBudgetAndPreStreamEscalation(t *testing.T) {
 			t.Fatalf("partials=%d err=%v deepCalls=%d, want 1 partial, error surfaced, 0 deep calls", partials, sawErr, deep.calls)
 		}
 	})
+
+	t.Run("stamps single-candidate model_definition_id when unset and preserves existing", func(t *testing.T) {
+		fastUnstamped := &scriptAdapter{
+			name: "fast",
+			responses: []*adkmodel.LLMResponse{{
+				Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "fast"}}},
+				TurnComplete: true,
+			}},
+		}
+		deepStamped := &scriptAdapter{
+			name:      "deep",
+			responses: []*adkmodel.LLMResponse{textResponse("deep", "fallback_candidate_2")},
+		}
+		adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
+			Name:          "deep",
+			FastRouteName: "fast",
+			FastRoute:     SingleCandidateRoute("fast_def"),
+			FastAdapter:   fastUnstamped,
+			DeepRouteName: "deep",
+			DeepRoute:     SingleCandidateRoute("deep_def"),
+			DeepAdapter:   deepStamped,
+			Definitions:   defs,
+			Policy:        AdaptiveConfig{Enabled: true, FastRoute: "fast", DeepRoute: "deep"},
+		})
+		if err != nil {
+			t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
+		}
+		var gotFast *adkmodel.LLMResponse
+		for resp, err := range adapter.GenerateContent(t.Context(), simpleReq, false) {
+			if err != nil {
+				t.Fatalf("fast GenerateContent: %v", err)
+			}
+			gotFast = resp
+		}
+		if gotFast == nil || gotFast.CustomMetadata["model_definition_id"] != "fast_def" {
+			t.Fatalf("fast metadata = %+v, want model_definition_id=fast_def", gotFast)
+		}
+
+		deepCtx := WithAdaptiveHints(t.Context(), AdaptiveHints{TierHint: TierHintDeep})
+		var gotDeep *adkmodel.LLMResponse
+		for resp, err := range adapter.GenerateContent(deepCtx, simpleReq, false) {
+			if err != nil {
+				t.Fatalf("deep GenerateContent: %v", err)
+			}
+			gotDeep = resp
+		}
+		if gotDeep == nil || gotDeep.CustomMetadata["model_definition_id"] != "fallback_candidate_2" {
+			t.Fatalf("deep metadata = %+v, want preserved model_definition_id=fallback_candidate_2", gotDeep)
+		}
+	})
+
+	t.Run("escalates pre-stream on empty or malformed fast response", func(t *testing.T) {
+		fastEmpty := &scriptAdapter{
+			name: "fast",
+			responses: []*adkmodel.LLMResponse{{
+				Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "   "}}},
+				TurnComplete: true,
+			}},
+		}
+		deep := &scriptAdapter{name: "deep", responses: []*adkmodel.LLMResponse{textResponse("deep answer", "deep_def")}}
+		adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
+			Name:          "deep",
+			FastRouteName: "fast",
+			FastRoute:     SingleCandidateRoute("fast_def"),
+			FastAdapter:   fastEmpty,
+			DeepRouteName: "deep",
+			DeepRoute:     SingleCandidateRoute("deep_def"),
+			DeepAdapter:   deep,
+			Definitions:   defs,
+			Policy:        AdaptiveConfig{Enabled: true, FastRoute: "fast", DeepRoute: "deep"},
+		})
+		if err != nil {
+			t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
+		}
+		var got *adkmodel.LLMResponse
+		for resp, err := range adapter.GenerateContent(t.Context(), simpleReq, false) {
+			if err != nil {
+				t.Fatalf("GenerateContent: %v", err)
+			}
+			got = resp
+		}
+		if fastEmpty.calls != 1 || deep.calls != 1 || got == nil || got.CustomMetadata["adaptive_escalated"] != true {
+			t.Fatalf("empty-response escalation failed: fast=%d deep=%d got=%+v", fastEmpty.calls, deep.calls, got)
+		}
+	})
+
+	t.Run("respects EscalateOnFastFailure false", func(t *testing.T) {
+		disableEscalate := false
+		fast := &scriptAdapter{name: "fast", err: errors.New("fast failed")}
+		deep := &scriptAdapter{name: "deep", responses: []*adkmodel.LLMResponse{textResponse("should not run", "deep_def")}}
+		adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
+			Name:          "deep",
+			FastRouteName: "fast",
+			FastRoute:     SingleCandidateRoute("fast_def"),
+			FastAdapter:   fast,
+			DeepRouteName: "deep",
+			DeepRoute:     SingleCandidateRoute("deep_def"),
+			DeepAdapter:   deep,
+			Definitions:   defs,
+			Policy:        AdaptiveConfig{Enabled: true, FastRoute: "fast", DeepRoute: "deep", EscalateOnFastFailure: &disableEscalate},
+		})
+		if err != nil {
+			t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
+		}
+		var sawErr error
+		for _, err := range adapter.GenerateContent(t.Context(), simpleReq, false) {
+			if err != nil {
+				sawErr = err
+			}
+		}
+		if sawErr == nil || deep.calls != 0 {
+			t.Fatalf("err=%v deepCalls=%d, want fast error surfaced with 0 deep calls", sawErr, deep.calls)
+		}
+	})
+}
+
+func TestCircuitManagerCanAllowDoesNotConsumeHalfOpenProbe(t *testing.T) {
+	now := time.Date(2026, 9, 12, 12, 0, 0, 0, time.UTC)
+	circuits := NewCircuitManager(nil, nil)
+	circuits.now = func() time.Time { return now }
+	key := FormatCircuitKey("fast_def", "https://fast.example")
+	circuits.Register("fast_def", "https://fast.example", "d1", CircuitPolicy{FailureThreshold: 1, OpenDuration: time.Minute})
+	circuits.RecordFailure(t.Context(), key, ErrorClassTransient)
+
+	if circuits.canAllow(key) {
+		t.Fatal("canAllow = true while open, want false")
+	}
+	now = now.Add(2 * time.Minute)
+	if !circuits.canAllow(key) {
+		t.Fatal("canAllow = false after open duration, want true")
+	}
+	allowed, isProbe := circuits.Allow(key)
+	if !allowed || !isProbe {
+		t.Fatalf("Allow() after canAllow() = (%v, %v), want (true, true)", allowed, isProbe)
+	}
 }

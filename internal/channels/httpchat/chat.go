@@ -142,6 +142,15 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 		c.reject(ctx, w, spec, "persona_gate")
 		return
 	}
+	var tierHint string
+	if rawTier := strings.TrimSpace(r.Header.Get(TierHeader)); rawTier != "" && caller.Class == principal.ClassOwner {
+		parsed, ok := auramodel.ParseTierHint(rawTier)
+		if !ok {
+			c.reject(ctx, w, &errTierHeaderInvalid, "invalid_tier")
+			return
+		}
+		tierHint = string(parsed)
+	}
 	sessionID, continuing, spec := c.resolveSession(ctx, r, caller)
 	if spec != nil {
 		c.reject(ctx, w, spec, "session")
@@ -163,15 +172,6 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 		c.logger.ErrorContext(ctx, "http session create failed", "component", "http", "error", err)
 		c.reject(ctx, w, &errInternal, "session_create")
 		return
-	}
-	var tierHint string
-	if rawTier := strings.TrimSpace(r.Header.Get(TierHeader)); rawTier != "" && caller.Class == principal.ClassOwner {
-		parsed, ok := auramodel.ParseTierHint(rawTier)
-		if !ok {
-			c.reject(ctx, w, &errTierHeaderInvalid, "invalid_tier")
-			return
-		}
-		tierHint = string(parsed)
 	}
 	w.Header().Set(SessionHeader, sessionID)
 	turnRequest := &turn.TurnRequest{

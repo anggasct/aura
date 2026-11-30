@@ -79,4 +79,59 @@ models:
 			t.Fatalf("err = %v, want models.adaptive.fast_route error", err)
 		}
 	})
+
+	t.Run("persona adaptive_routing validates enabled unknown route and allows disabled override", func(t *testing.T) {
+		const validModels = `models:
+  definitions:
+    primary:
+      protocol: openai_responses
+      model: gpt-5
+      base_url: https://api.openai.com/v1
+      api_key_ref: env://OPENAI_API_KEY
+      capabilities:
+        streaming: true
+        tools: true
+        context_tokens: 128000
+        tokenizer: cl100k
+    fast_model:
+      protocol: openai_responses
+      model: gpt-5-mini
+      base_url: https://api.openai.com/v1
+      api_key_ref: env://OPENAI_API_KEY
+      capabilities:
+        streaming: true
+        tools: true
+        context_tokens: 32000
+        tokenizer: cl100k
+  adaptive:
+    enabled: true
+    fast_route: fast_model
+    deep_route: primary
+`
+		badPersona := writeAdaptiveConfig(t, "version: 1\n"+validModels+`agents:
+  definitions:
+    - id: helper
+      description: helper
+      instructions: help
+      adaptive_routing:
+        enabled: true
+        fast_route: missing_persona_route
+`)
+		if _, err := Load(badPersona); err == nil || !strings.Contains(err.Error(), "agents.definitions[0].adaptive_routing.fast_route") {
+			t.Fatalf("bad persona err = %v, want agents.definitions[0].adaptive_routing.fast_route", err)
+		}
+
+		disabledPersona := writeAdaptiveConfig(t, "version: 1\n"+validModels+`agents:
+  definitions:
+    - id: helper
+      description: helper
+      instructions: help
+      adaptive_routing:
+        enabled: false
+        fast_route: nonexistent_ignored
+`)
+		if _, err := Load(disabledPersona); err != nil {
+			t.Fatalf("persona adaptive_routing enabled:false override rejected: %v", err)
+		}
+	})
 }

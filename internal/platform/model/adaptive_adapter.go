@@ -162,7 +162,7 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *adkmode
 		decision := a.Decide(reqCtx, req)
 		if decision.Tier == TierHintDeep {
 			a.emitDecision(reqCtx, decision)
-			a.streamFrom(reqCtx, a.deepAdapter, req, stream, decision, yield)
+			a.streamFrom(reqCtx, a.deepAdapter, req, stream, decision, a.deepRoute, yield)
 			return
 		}
 
@@ -200,7 +200,7 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *adkmode
 				Escalated: true,
 			}
 			a.emitDecision(reqCtx, escalated)
-			a.streamFrom(reqCtx, a.deepAdapter, req, stream, escalated, yield)
+			a.streamFrom(reqCtx, a.deepAdapter, req, stream, escalated, a.deepRoute, yield)
 			return
 		}
 
@@ -210,7 +210,7 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *adkmode
 			return
 		}
 		if finalResp != nil {
-			yield(stampAdaptiveResponse(finalResp, decision), nil)
+			yield(stampAdaptiveResponse(finalResp, decision, a.fastRoute), nil)
 		}
 	}
 }
@@ -248,6 +248,7 @@ func (a *AdaptiveRouteAdapter) streamFrom(
 	req *adkmodel.LLMRequest,
 	stream bool,
 	decision AdaptiveDecision,
+	route ModelRoute,
 	yield func(*adkmodel.LLMResponse, error) bool,
 ) {
 	for resp, err := range adapter.GenerateContent(ctx, req, stream) {
@@ -256,7 +257,7 @@ func (a *AdaptiveRouteAdapter) streamFrom(
 			return
 		}
 		if resp != nil && !resp.Partial {
-			resp = stampAdaptiveResponse(resp, decision)
+			resp = stampAdaptiveResponse(resp, decision, route)
 		}
 		if !yield(resp, nil) {
 			return
@@ -442,13 +443,17 @@ func isMalformedOrEmptyResponse(resp *adkmodel.LLMResponse) bool {
 	return !hasUseful
 }
 
-func stampAdaptiveResponse(resp *adkmodel.LLMResponse, decision AdaptiveDecision) *adkmodel.LLMResponse {
+func stampAdaptiveResponse(resp *adkmodel.LLMResponse, decision AdaptiveDecision, route ModelRoute) *adkmodel.LLMResponse {
 	if resp == nil {
 		return nil
 	}
 	cloned := *resp
-	meta := make(map[string]any, len(resp.CustomMetadata)+3)
+	meta := make(map[string]any, len(resp.CustomMetadata)+4)
 	maps.Copy(meta, resp.CustomMetadata)
+	existingModelDefID, _ := meta["model_definition_id"].(string)
+	if strings.TrimSpace(existingModelDefID) == "" && len(route.Candidates) == 1 && strings.TrimSpace(route.Candidates[0]) != "" {
+		meta["model_definition_id"] = route.Candidates[0]
+	}
 	meta["adaptive_tier"] = string(decision.Tier)
 	meta["adaptive_reason"] = decision.Reason
 	meta["adaptive_escalated"] = decision.Escalated

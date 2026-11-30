@@ -35,6 +35,9 @@ func TestChatCompletionTierHeaderOwnerOnly(t *testing.T) {
 	if rec := postWithTier(ownerKey.Plaintext, "turbo"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("owner invalid tier status = %d, want 400", rec.Code)
 	}
+	if created := fixture.sessions.createdSessions(); len(created) != 2 {
+		t.Fatalf("created sessions after invalid tier = %d, want 2 (zero session created on 400)", len(created))
+	}
 	if rec := postWithTier(guestKey.Plaintext, "deep"); rec.Code != http.StatusOK {
 		t.Fatalf("guest deep tier status = %d, want 200 (silently ignored)", rec.Code)
 	}
