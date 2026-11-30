@@ -609,6 +609,7 @@ type toolWiring struct {
 	observeTaintRelief       func(ctx context.Context, toolName, relief, outcome string)
 	observeTaintedTrustGrant func(ctx context.Context, outcome string)
 	resilience               *telemetry.ResilienceRecorder
+	observeReadCache         func(ctx context.Context, outcome, domain string)
 }
 
 type toolExecutorInput struct {
@@ -686,6 +687,7 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 		ObserveTaintRelief:       wiring.observeTaintRelief,
 		ObserveTaintedTrustGrant: wiring.observeTaintedTrustGrant,
 		ReadCache:                in.result.Config.Tools.ReadCache,
+		ObserveReadCache:         wiring.observeReadCache,
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -1503,6 +1505,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		observeTaintRelief:       toolRecorder.RecordTaintRelief,
 		observeTaintedTrustGrant: toolRecorder.RecordTaintedTrustGrant,
 		resilience:               resilienceRecorder,
+		observeReadCache:         toolRecorder.RecordReadCacheEvent,
 	}, nil
 }
 

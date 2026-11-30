@@ -56,6 +56,8 @@ const (
 	MetricCodeModeInnerCallsTotal = "aura_code_mode_inner_calls_total"
 	MetricCodeModeRunDuration     = "aura_code_mode_run_duration_seconds"
 	MetricCodeModeCallsPerRun     = "aura_code_mode_calls_per_run"
+
+	MetricToolCacheEventsTotal = "aura.tool.cache.events_total"
 )
 
 const (
@@ -87,6 +89,9 @@ const (
 
 	AttrToolOutputBucket = "tool.output.bucket"
 	AttrToolOutputBytes  = "tool.output.bytes"
+
+	AttrToolCacheOutcome = "tool.cache.outcome"
+	AttrToolCacheDomain  = "tool.cache.domain"
 
 	AttrCodeModeOutcome = "outcome"
 	AttrCodeModeTainted = "tainted"
@@ -222,6 +227,7 @@ var metricLabelAttrs = map[string][]string{
 	MetricTurnTaintMarksTotal:              {AttrTaintSource},
 	MetricWorkspaceTaintRecordsTotal:       {AttrWorkspaceTaintKind},
 	MetricOperationConfirmationTotal:       {AttrOutcome},
+	MetricToolCacheEventsTotal:             {AttrToolCacheOutcome, AttrToolCacheDomain},
 }
 
 func AllowedSpanAttrs(spanName string) []string {
