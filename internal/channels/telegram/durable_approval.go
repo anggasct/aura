@@ -31,13 +31,6 @@ func (a *Adapter) clockNow() time.Time {
 	return time.Now()
 }
 
-func (a *Adapter) AccountName() string {
-	if a == nil || a.account == nil {
-		return ""
-	}
-	return a.account.Name
-}
-
 func (a *Adapter) HasOwnerApprovalRoute() bool {
 	if a == nil {
 		return false
