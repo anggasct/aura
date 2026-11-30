@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"runtime"
@@ -24,7 +25,9 @@ const (
 	AuditActionLogin   = "plugin_login"
 	AuditActionLogout  = "plugin_logout"
 
-	restartNotice = "takes effect at the next server start"
+	restartNotice      = "applies automatically on a running server"
+	cliReloadNotice    = "running server reconciles automatically within poll_interval (or send SIGHUP)"
+	inProcessReloadErr = "saved; live reload reported an error (check health)"
 )
 
 type AuditRecorder interface {
@@ -35,19 +38,29 @@ type OperationDeps struct {
 	Service  *Service
 	Audit    AuditRecorder
 	Registry *registry.Client
+	OnMutate func(ctx context.Context, pluginID string) error
+	OnReload func(ctx context.Context) (ReconcileSummary, error)
 }
 
 type Operations struct {
 	service  *Service
 	audit    AuditRecorder
 	registry *registry.Client
+	onMutate func(ctx context.Context, pluginID string) error
+	onReload func(ctx context.Context) (ReconcileSummary, error)
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
 	if deps == nil || deps.Service == nil {
 		return nil, Errorf(ErrInvalidArgument, "plugin operation deps need a service")
 	}
-	return &Operations{service: deps.Service, audit: deps.Audit, registry: deps.Registry}, nil
+	return &Operations{
+		service:  deps.Service,
+		audit:    deps.Audit,
+		registry: deps.Registry,
+		onMutate: deps.OnMutate,
+		onReload: deps.OnReload,
+	}, nil
 }
 
 func UnavailableOperations() *Operations {
@@ -62,10 +75,34 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationList, Handle: o.list},
 		{ID: operationLogin, Handle: o.login},
 		{ID: operationLogout, Handle: o.logout},
+		{ID: operationReload, Handle: o.reload},
 		{ID: operationRemove, Handle: o.remove, Preview: o.previewRemove},
 		{ID: operationReview, Handle: o.review},
 		{ID: operationSearch, Handle: o.search},
 	}
+}
+
+func (o *Operations) notifyMutated(ctx context.Context, pluginID string) string {
+	if o == nil || o.onMutate == nil {
+		return restartNotice
+	}
+	if err := o.onMutate(ctx, pluginID); err != nil {
+		return inProcessReloadErr
+	}
+	return restartNotice
+}
+
+func withNotice(res operation.Result, notice string) operation.Result {
+	var body map[string]any
+	if err := json.Unmarshal(res.Data, &body); err != nil || body == nil {
+		return res
+	}
+	body["notice"] = notice
+	updated, err := operation.JSONResult(body)
+	if err != nil {
+		return res
+	}
+	return updated
 }
 
 func moduleFailure(err error) error {
@@ -578,7 +615,6 @@ func (o *Operations) approve(ctx context.Context, call *operation.Call) (operati
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
-	defer unlock()
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
 		prepared, err := o.service.prepareApprove(ctx, in.ID, in.Digest)
 		if err != nil {
@@ -608,10 +644,11 @@ func (o *Operations) approve(ctx context.Context, call *operation.Call) (operati
 			"notice":  restartNotice,
 		})
 	})
+	unlock()
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
-	return committed, nil
+	return withNotice(committed, o.notifyMutated(ctx, in.ID)), nil
 }
 
 func (o *Operations) disable(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -628,7 +665,6 @@ func (o *Operations) disable(ctx context.Context, call *operation.Call) (operati
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
-	defer unlock()
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
 		if err := o.service.commitDisable(ctx, in.ID); err != nil {
 			return operation.Result{}, err
@@ -642,10 +678,11 @@ func (o *Operations) disable(ctx context.Context, call *operation.Call) (operati
 			"notice": restartNotice,
 		})
 	})
+	unlock()
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
-	return committed, nil
+	return withNotice(committed, o.notifyMutated(ctx, in.ID)), nil
 }
 
 func (o *Operations) previewRemove(ctx context.Context, call *operation.Call) (operation.Preview, error) {
@@ -717,7 +754,7 @@ func (o *Operations) remove(ctx context.Context, call *operation.Call) (operatio
 		"version": plan.Version,
 		"state":   plan.State,
 		"removed": true,
-		"notice":  restartNotice,
+		"notice":  o.notifyMutated(ctx, plan.ID),
 	})
 }
 
@@ -759,7 +796,7 @@ func (o *Operations) login(ctx context.Context, call *operation.Call) (operation
 	return operation.JSONResult(map[string]any{
 		"id":     in.ID,
 		"status": "logged_in",
-		"notice": restartNotice,
+		"notice": o.notifyMutated(ctx, in.ID),
 	})
 }
 
@@ -786,7 +823,36 @@ func (o *Operations) logout(ctx context.Context, call *operation.Call) (operatio
 	return operation.JSONResult(map[string]any{
 		"id":     in.ID,
 		"status": "logged_out",
-		"notice": restartNotice,
+		"notice": o.notifyMutated(ctx, in.ID),
+	})
+}
+
+func (o *Operations) reload(ctx context.Context, _ *operation.Call) (operation.Result, error) {
+	if err := o.requireService(); err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	if o.onReload == nil {
+		return operation.JSONResult(map[string]any{
+			"reloaded": []string{},
+			"active":   []string{},
+			"held":     []string{},
+			"notice":   cliReloadNotice,
+		})
+	}
+	summary, err := o.onReload(ctx)
+	heldIDs := make([]string, 0, len(summary.Held))
+	for i := range summary.Held {
+		heldIDs = append(heldIDs, summary.Held[i].ID+":"+string(summary.Held[i].Code))
+	}
+	notice := "reconciled"
+	if err != nil {
+		notice = inProcessReloadErr
+	}
+	return operation.JSONResult(map[string]any{
+		"reloaded": nonNilStrings(summary.Reloaded),
+		"active":   nonNilStrings(summary.Active),
+		"held":     heldIDs,
+		"notice":   notice,
 	})
 }
 

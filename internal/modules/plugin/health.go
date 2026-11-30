@@ -70,19 +70,21 @@ func Drift(desired *Config, installed []Record) []DriftItem {
 }
 
 type CheckerOptions struct {
-	Registry Registry
-	Desired  *Config
-	Held     []Held
-	Runtime  func(ctx context.Context) []RuntimeStatus
-	Now      func() time.Time
+	Registry   Registry
+	Desired    *Config
+	Held       []Held
+	HeldSource func() []Held
+	Runtime    func(ctx context.Context) []RuntimeStatus
+	Now        func() time.Time
 }
 
 type Checker struct {
-	registry Registry
-	desired  *Config
-	held     []Held
-	runtime  func(ctx context.Context) []RuntimeStatus
-	now      func() time.Time
+	registry   Registry
+	desired    *Config
+	held       []Held
+	heldSource func() []Held
+	runtime    func(ctx context.Context) []RuntimeStatus
+	now        func() time.Time
 }
 
 func NewChecker(opts *CheckerOptions) (*Checker, error) {
@@ -93,7 +95,14 @@ func NewChecker(opts *CheckerOptions) (*Checker, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Checker{registry: opts.Registry, desired: opts.Desired, held: slices.Clone(opts.Held), runtime: opts.Runtime, now: now}, nil
+	return &Checker{
+		registry:   opts.Registry,
+		desired:    opts.Desired,
+		held:       slices.Clone(opts.Held),
+		heldSource: opts.HeldSource,
+		runtime:    opts.Runtime,
+		now:        now,
+	}, nil
 }
 
 func remediationFor(code ErrorCode) string {
@@ -125,7 +134,11 @@ func (c *Checker) Check(ctx context.Context) []health.Finding {
 	}
 	at := c.now().UTC()
 	var findings []health.Finding
-	for _, held := range c.held {
+	heldList := c.held
+	if c.heldSource != nil {
+		heldList = c.heldSource()
+	}
+	for _, held := range heldList {
 		status := health.StatusDegraded
 		if held.Code == ErrTampered {
 			status = health.StatusDown

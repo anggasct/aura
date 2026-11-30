@@ -3732,6 +3732,24 @@ func runsStdioServer(cfg *appconfig.Config, plugins []mcp.PluginServer) bool {
 	return false
 }
 
+func mcpPluginFromBackend(active *plugin.Active) mcp.PluginServer {
+	srv := mcp.PluginServer{
+		ID:         active.ID,
+		Server:     mcpServerFromBackend(&active.Server),
+		Authorizer: active.Auth,
+	}
+	for _, tool := range active.Tools {
+		srv.Tools = append(srv.Tools, mcp.PluginTool{
+			Name:            tool.Name,
+			Description:     tool.Description,
+			Display:         slices.Clone(tool.Display),
+			ExactDisplay:    tool.ExactDisplay,
+			NoStandingGrant: tool.NoStandingGrant,
+		})
+	}
+	return srv
+}
+
 func mcpPluginsFromBackends(backends []plugin.Active) []mcp.PluginServer {
 	servers := make([]mcp.PluginServer, 0, len(backends))
 	for i := range backends {
@@ -3739,23 +3757,49 @@ func mcpPluginsFromBackends(backends []plugin.Active) []mcp.PluginServer {
 		if active.Kind != plugin.BackendMCP {
 			continue
 		}
-		srv := mcp.PluginServer{
-			ID:         active.ID,
-			Server:     mcpServerFromBackend(&active.Server),
-			Authorizer: active.Auth,
-		}
-		for _, tool := range active.Tools {
-			srv.Tools = append(srv.Tools, mcp.PluginTool{
-				Name:            tool.Name,
-				Description:     tool.Description,
-				Display:         slices.Clone(tool.Display),
-				ExactDisplay:    tool.ExactDisplay,
-				NoStandingGrant: tool.NoStandingGrant,
-			})
-		}
-		servers = append(servers, srv)
+		servers = append(servers, mcpPluginFromBackend(active))
 	}
 	return servers
+}
+
+type mcpPluginRuntimeAdapter struct {
+	cfg *appconfig.Config
+	mod *mcp.Module
+}
+
+func (a *mcpPluginRuntimeAdapter) UpsertPlugin(ctx context.Context, active *plugin.Active, drainGrace time.Duration) error {
+	if a == nil || a.mod == nil || active == nil {
+		return fault.New(plugin.ErrStorage, "mcp plugin runtime is not configured")
+	}
+	srv := mcpPluginFromBackend(active)
+	if err := checkMCPWorkingDir(a.cfg, []mcp.PluginServer{srv}); err != nil {
+		return err
+	}
+	return a.mod.UpsertPlugin(ctx, &srv, drainGrace)
+}
+
+func (a *mcpPluginRuntimeAdapter) RemovePlugin(ctx context.Context, id string, drainGrace time.Duration) error {
+	if a == nil || a.mod == nil {
+		return nil
+	}
+	return a.mod.RemovePlugin(ctx, id, drainGrace)
+}
+
+func (a *mcpPluginRuntimeAdapter) PluginStatuses() []plugin.RuntimeStatus {
+	if a == nil || a.mod == nil {
+		return nil
+	}
+	statuses := a.mod.PluginStatuses()
+	out := make([]plugin.RuntimeStatus, 0, len(statuses))
+	for i := range statuses {
+		out = append(out, plugin.RuntimeStatus{
+			ID:      statuses[i].ID,
+			Running: statuses[i].Code == "",
+			Drift:   statuses[i].Drift,
+			Backend: plugin.ErrorCode(statuses[i].Code),
+		})
+	}
+	return out
 }
 
 func mcpPluginStatuses(mcpServers *mcp.Module) []plugin.RuntimeStatus {

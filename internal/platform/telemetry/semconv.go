@@ -59,11 +59,17 @@ const (
 
 	MetricToolCacheEventsTotal        = "aura.tool.cache.events_total"
 	MetricModelAdaptiveDecisionsTotal = "aura.model.adaptive_decisions_total"
+
+	MetricPluginReloadEventsTotal   = "plugin.reload.events.total"
+	MetricPluginReloadDrainDuration = "plugin.reload.drain.duration"
 )
 
 const (
 	AttrChildState  = "child.state"
 	AttrChildResult = "child.result"
+
+	AttrPluginReloadAction  = "action"
+	AttrPluginReloadOutcome = "outcome"
 
 	AttrSessionID       = "session.id"
 	AttrTurnID          = "turn.id"
@@ -232,8 +238,13 @@ var metricLabelAttrs = map[string][]string{
 	MetricTurnTaintMarksTotal:              {AttrTaintSource},
 	MetricWorkspaceTaintRecordsTotal:       {AttrWorkspaceTaintKind},
 	MetricOperationConfirmationTotal:       {AttrOutcome},
+<<<<<<< HEAD
 	MetricToolCacheEventsTotal:             {AttrToolCacheOutcome, AttrToolCacheDomain},
 	MetricModelAdaptiveDecisionsTotal:      {AttrModelAdaptiveTier, AttrModelAdaptiveReason, AttrModelAdaptiveEscalated},
+=======
+	MetricPluginReloadEventsTotal:          {AttrPluginReloadAction, AttrPluginReloadOutcome},
+	MetricPluginReloadDrainDuration:        {AttrPluginReloadAction},
+>>>>>>> 5da82b75 (feat(plugin): add desired-state hot-reload reconciler and plugin.reload op)
 }
 
 func AllowedSpanAttrs(spanName string) []string {
