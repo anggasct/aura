@@ -162,22 +162,42 @@ func brokerError(err error, info runInfo) error {
 	return toolbroker.NotPerformed(code, mapped)
 }
 
+type brokerCodedError struct {
+	base error
+	code string
+}
+
+func (e *brokerCodedError) Error() string      { return e.base.Error() }
+func (e *brokerCodedError) Unwrap() error      { return e.base }
+func (e *brokerCodedError) CodeString() string { return e.code }
+
+func withInnerCode(base, raw error) error {
+	code, ok := fault.InnerCodeString(raw, string(ErrorCodeFailed))
+	if !ok || code == "" {
+		code, _ = fault.CodeString(raw)
+	}
+	if code == "" {
+		return base
+	}
+	return &brokerCodedError{base: base, code: code}
+}
+
 func mapToBroker(err error) error {
 	if interrupted(err) {
 		return err
 	}
 	var failure *fault.Error[ErrorCode]
 	if !errors.As(err, &failure) {
-		return toolbroker.Errorf(toolbroker.ResultExecutionFailed, "%s", string(ErrorCodeFailed))
+		return withInnerCode(toolbroker.Errorf(toolbroker.ResultExecutionFailed, "%s", string(ErrorCodeFailed)), err)
 	}
 	detail := safeText(err)
 	switch {
 	case failure.Code == ErrorCodeInputInvalid:
-		return toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%s", detail)
+		return withInnerCode(toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%s", detail), err)
 	case failure.Code == ErrorCodePolicyDenied:
-		return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s", detail)
+		return withInnerCode(toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s", detail), err)
 	case deniedAtTier(failure.Code):
-		return toolbroker.Errorf(toolbroker.ResultToolTierDenied, "%s", detail)
+		return withInnerCode(toolbroker.Errorf(toolbroker.ResultToolTierDenied, "%s", detail), err)
 	}
-	return toolbroker.Errorf(toolbroker.ResultExecutionFailed, "%s", detail)
+	return withInnerCode(toolbroker.Errorf(toolbroker.ResultExecutionFailed, "%s", detail), err)
 }

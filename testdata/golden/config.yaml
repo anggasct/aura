@@ -223,6 +223,14 @@ coding:
   git_timeout: 10s
   max_git_output_bytes: 49152
   repos: []
+limitations:
+  enabled: true
+  agent_reports_per_hour: 20
+  agent_reports_per_session_hour: 5
+  approval_friction_threshold: 5
+  approval_friction_window: 168h0m0s
+  max_occurrences_per_entry: 50
+  retention: 2160h0m0s
 interpreter:
   timeout: 30s
   build_timeout: 1m0s

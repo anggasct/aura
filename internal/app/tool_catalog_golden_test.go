@@ -23,6 +23,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
+	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -256,6 +257,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		codeexec.UnavailableOperations(nil).Bindings(),
 		operations.Bindings(),
 		knowledge.UnavailableOperations().Bindings(),
+		limitation.UnavailableOperations().Bindings(),
 		mcpOps.Bindings(),
 		memory.UnavailableOperations().Bindings(),
 		modelOps.Bindings(),
@@ -302,8 +304,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 104 {
-		t.Fatalf("registered definitions = %d, want 104", len(definitions))
+	if len(definitions) != 108 {
+		t.Fatalf("registered definitions = %d, want 108", len(definitions))
 	}
 
 	catalog := toolCatalog{}

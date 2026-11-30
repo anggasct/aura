@@ -21,21 +21,22 @@ import (
 )
 
 type Deps struct {
-	Events             EventStore
-	Dedupe             DedupeStore
-	Executor           TurnExecutor
-	TaintReader        turnstore.TaintReader
-	Logger             *slog.Logger
-	Config             Config
-	DefaultAgentID     string
-	Personas           turn.Personas
-	RepliesToRequester func(toolName string) bool
-	Skills             SkillRenderer
-	Durable            *DurableConfig
-	PostTurnHook       func(ctx context.Context, req *turn.TurnRequest, events []turn.Event) error
-	CountTurn          func(ctx context.Context, req *turn.TurnRequest)
-	LiveEvents         LiveEventSource
-	Channels           []runtimechannelhost.ChannelPort
+	Events              EventStore
+	Dedupe              DedupeStore
+	Executor            TurnExecutor
+	TaintReader         turnstore.TaintReader
+	Logger              *slog.Logger
+	Config              Config
+	DefaultAgentID      string
+	Personas            turn.Personas
+	RepliesToRequester  func(toolName string) bool
+	Skills              SkillRenderer
+	Durable             *DurableConfig
+	PostTurnHook        func(ctx context.Context, req *turn.TurnRequest, events []turn.Event) error
+	PostTurnOutcomeHook func(ctx context.Context, req *turn.TurnRequest, outcome turn.Outcome, events []turn.Event) error
+	CountTurn           func(ctx context.Context, req *turn.TurnRequest)
+	LiveEvents          LiveEventSource
+	Channels            []runtimechannelhost.ChannelPort
 }
 
 type LiveEventSource interface {
@@ -713,10 +714,20 @@ func (e *Engine) runTurn(ctx context.Context, t *turnState) {
 		deliveryErr := e.deliverFinalMessage(deliveryCtx, &t.req, &final)
 		terminalKind, terminalPayload = e.inMemoryTerminal(deliveryCtx, &t.req, &final, deliveryErr)
 	}
+	outcome := turn.Outcome{TerminalKind: terminalKind, ErrorCode: end.code}
+	if end.cancelled {
+		outcome.ErrorCode = turn.ErrorCodeTurnCancelled
+	}
 	if e.deps.PostTurnHook != nil {
 		hookCtx := context.WithoutCancel(ctx)
 		if hookErr := e.deps.PostTurnHook(hookCtx, &t.req, executed); hookErr != nil {
 			e.logger.ErrorContext(hookCtx, "post-turn hook failed", "error", hookErr, "turn_id", t.turnID)
+		}
+	}
+	if e.deps.PostTurnOutcomeHook != nil {
+		hookCtx := context.WithoutCancel(ctx)
+		if hookErr := e.deps.PostTurnOutcomeHook(hookCtx, &t.req, outcome, executed); hookErr != nil {
+			e.logger.ErrorContext(hookCtx, "post-turn outcome hook failed", "error", hookErr, "turn_id", t.turnID)
 		}
 	}
 	if e.deps.CountTurn != nil {

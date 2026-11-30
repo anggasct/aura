@@ -17,6 +17,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/knowledge"
+	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/profile"
@@ -137,6 +138,7 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		validateContext(cfg.Context),
 		validateProfile(cfg.Profile),
 		validateChildren(cfg.Children),
+		validateLimitations(cfg.Limitations),
 		validateAccess(cfg.Access),
 		validateSync(cfg.Sync),
 		validateVision(cfg.Vision),
@@ -485,4 +487,11 @@ func validateCoding(section *coding.Config) error {
 		return nil
 	}
 	return configkit.Under("coding", section.Validate())
+}
+
+func validateLimitations(section *limitation.Config) error {
+	if section == nil {
+		return nil
+	}
+	return configkit.Under("limitations", section.Validate())
 }

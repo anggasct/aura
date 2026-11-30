@@ -102,18 +102,31 @@ const (
 )
 
 type Observation struct {
-	ToolName      string
-	ToolVersion   string
-	Class         ResultClass
-	PolicyOutcome string
-	Approval      string
-	Executor      string
-	Duration      time.Duration
-	OutputBytes   int64
-	OperationID   string
+	ToolName       string
+	ToolVersion    string
+	Class          ResultClass
+	PolicyOutcome  string
+	Approval       string
+	Executor       string
+	Duration       time.Duration
+	OutputBytes    int64
+	OperationID    string
+	SessionID      string
+	TurnID         string
+	AgentID        string
+	PrincipalClass principal.Class
+	Origin         turn.Origin
+	Tainted        bool
+	TaintSource    string
+	IdempotencyKey string
+	ErrorCode      string
 }
 
 type Observer func(context.Context, Observation)
+
+type ToolObserver interface {
+	ObserveTool(ctx context.Context, obs *Observation)
+}
 
 type ApprovalPrompt struct {
 	ToolName         string
@@ -479,7 +492,7 @@ func (b *Broker) StandingApprovalAllowed(ctx context.Context, request *ToolReque
 
 func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result ToolResult, err error) {
 	started := time.Now()
-	var policyOutcome, approvalState, executorClass string
+	var policyOutcome, approvalState, executorClass, observedErrorCode string
 	defer func() {
 		if b.observer == nil {
 			return
@@ -494,10 +507,30 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		if policyOutcome == "" {
 			policyOutcome = PolicyOutcomeNotEvaluated
 		}
-		observation := Observation{Class: class, PolicyOutcome: policyOutcome, Approval: approvalState, Executor: executorClass, Duration: time.Since(started), OutputBytes: int64(len(result.Output))}
+		errCode := observedErrorCode
+		if errCode == "" && err != nil {
+			errCode = extractObservedErrorCode(err)
+		}
+		observation := Observation{
+			Class:         class,
+			PolicyOutcome: policyOutcome,
+			Approval:      approvalState,
+			Executor:      executorClass,
+			Duration:      time.Since(started),
+			OutputBytes:   int64(len(result.Output)),
+			ErrorCode:     errCode,
+		}
 		if request != nil {
 			observation.ToolName = request.ToolName
 			observation.ToolVersion = request.ToolVersion
+			observation.SessionID = request.SessionID
+			observation.TurnID = request.TurnID
+			observation.AgentID = request.AgentID
+			observation.PrincipalClass = requestClass(request)
+			observation.Origin = request.Origin
+			observation.Tainted = request.Tainted
+			observation.TaintSource = boundedTaintSource(request)
+			observation.IdempotencyKey = request.IdempotencyKey
 			b.mu.RLock()
 			if definition := b.definitions[request.ToolName+"@"+request.ToolVersion]; definition != nil {
 				observation.OperationID = definition.Operation
@@ -677,7 +710,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		}
 	}
 	if scoped {
-		result, err = b.executeDurable(ctx, slot, &journaledTool{canonical: &canonical, constraints: decision.Constraints, adapter: adapter, effectful: definition.Effectful, provider: providerFor(definition), recovery: b.recoveryFor(definition)})
+		result, observedErrorCode, err = b.executeDurable(ctx, slot, &journaledTool{canonical: &canonical, constraints: decision.Constraints, adapter: adapter, effectful: definition.Effectful, provider: providerFor(definition), recovery: b.recoveryFor(definition)})
 	} else {
 		if definition.Effectful {
 			result, err = b.executeEffect(ctx, &journaledTool{canonical: &canonical, constraints: decision.Constraints, adapter: adapter, effectful: true, provider: providerFor(definition), recovery: b.recoveryFor(definition)})
@@ -685,6 +718,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			result, err = adapter(ctx, &canonical, decision.Constraints)
 		}
 		if err != nil {
+			observedErrorCode = extractObservedErrorCode(err)
 			err = b.classifyExecutionError(ctx, &canonical, err)
 		}
 	}

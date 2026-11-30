@@ -95,6 +95,7 @@ const (
 	MessageCommandSummaryHandoff       = "command_summary_handoff"
 	MessageCommandSummaryCron          = "command_summary_cron"
 	MessageCommandSummaryKB            = "command_summary_kb"
+	MessageCommandSummaryLimitations   = "command_summary_limitations"
 	MessageCommandSummaryMCP           = "command_summary_mcp"
 	MessageCommandSummaryMemory        = "command_summary_memory"
 	MessageCommandSummaryPlugin        = "command_summary_plugin"
@@ -252,6 +253,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryHandoff:       "Inspect, reply to, and release handed-off sessions",
 		MessageCommandSummaryCron:          "Manage scheduled recurring jobs",
 		MessageCommandSummaryKB:            "Manage knowledge collections",
+		MessageCommandSummaryLimitations:   "Inspect, report, and triage recorded Aura limitations",
 		MessageCommandSummaryMCP:           "Review configured MCP servers and their trust state",
 		MessageCommandSummaryMemory:        "Inspect and forget projected session memory",
 		MessageCommandSummaryPlugin:        "Install, review and approve plugins",
@@ -358,6 +360,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryHandoff:       "Periksa, balas, dan lepaskan percakapan handoff",
 		MessageCommandSummaryCron:          "Kelola tugas terjadwal berulang",
 		MessageCommandSummaryKB:            "Kelola koleksi pengetahuan",
+		MessageCommandSummaryLimitations:   "Periksa, laporkan, dan triase keterbatasan Aura yang tercatat",
 		MessageCommandSummaryMCP:           "Tinjau server MCP dan status kepercayaannya",
 		MessageCommandSummaryMemory:        "Periksa dan hapus memori percakapan",
 		MessageCommandSummaryPlugin:        "Pasang, tinjau, dan setujui plugin",

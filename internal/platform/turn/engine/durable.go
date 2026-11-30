@@ -789,7 +789,8 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 	if end.cancelled {
 		stopped := !durable.Preempted(ctx)
 		if stopped {
-			if err := e.journalPostTurn(context.WithoutCancel(ctx), scope, ended); err != nil {
+			outcome := turn.Outcome{TerminalKind: turn.EventKindTurnCancelled, ErrorCode: turn.ErrorCodeTurnCancelled}
+			if err := e.journalPostTurn(context.WithoutCancel(ctx), scope, ended, outcome); err != nil {
 				e.logger.ErrorContext(ctx, "post-turn record failed", "error", err, "turn_id", req.TurnID)
 			}
 		}
@@ -805,7 +806,7 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 		return err
 	}
 	terminalKind, terminalPayload := final.terminal(e.agentID(req), record)
-	if err := e.journalPostTurn(context.WithoutCancel(ctx), scope, ended); err != nil {
+	if err := e.journalPostTurn(context.WithoutCancel(ctx), scope, ended, turn.Outcome{TerminalKind: terminalKind, ErrorCode: end.code}); err != nil {
 		return err
 	}
 	e.notifyPresenceEnded(ctx, req, runtimechannelhost.PresenceEnd{})
@@ -820,8 +821,8 @@ const deliveryAction = "delivery"
 
 const postTurnAction = "post-turn"
 
-func (e *Engine) journalPostTurn(ctx context.Context, scope *durable.TurnScope, done *endedTurn) error {
-	if e.deps.PostTurnHook == nil && e.deps.CountTurn == nil {
+func (e *Engine) journalPostTurn(ctx context.Context, scope *durable.TurnScope, done *endedTurn, outcome turn.Outcome) error {
+	if e.deps.PostTurnHook == nil && e.deps.PostTurnOutcomeHook == nil && e.deps.CountTurn == nil {
 		return nil
 	}
 	ran := false
@@ -831,6 +832,12 @@ func (e *Engine) journalPostTurn(ctx context.Context, scope *durable.TurnScope, 
 			hookCtx := context.WithoutCancel(ctx)
 			if hookErr := e.deps.PostTurnHook(hookCtx, done.req, done.events); hookErr != nil {
 				e.logger.ErrorContext(hookCtx, "post-turn hook failed", "error", hookErr, "turn_id", done.req.TurnID)
+			}
+		}
+		if e.deps.PostTurnOutcomeHook != nil {
+			hookCtx := context.WithoutCancel(ctx)
+			if hookErr := e.deps.PostTurnOutcomeHook(hookCtx, done.req, outcome, done.events); hookErr != nil {
+				e.logger.ErrorContext(hookCtx, "post-turn outcome hook failed", "error", hookErr, "turn_id", done.req.TurnID)
 			}
 		}
 		return []byte("{}"), nil

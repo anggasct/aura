@@ -13,6 +13,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/knowledge"
+	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -74,6 +75,7 @@ type Config struct {
 	Vision       *vision.Config              `json:"vision,omitempty"`
 	Knowledge    *knowledge.Config           `json:"knowledge,omitempty"`
 	Coding       *coding.Config              `json:"coding,omitempty"`
+	Limitations  *limitation.Config          `json:"limitations,omitempty"`
 	Interpreter  codeexec.Config             `json:"interpreter"`
 	Channels     Channels                    `json:"channels"`
 	Bindings     auraagent.Bindings          `json:"bindings,omitempty"`
@@ -121,5 +123,6 @@ func Default() Config {
 		Children:    child.Default(),
 		Access:      &defaultAccess,
 		Coding:      coding.Default(),
+		Limitations: limitation.Default(),
 	}
 }
