@@ -655,6 +655,10 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 	host := in.result.CapabilityReport.Active()
 	artifacts := storage.NewArtifactStore(in.db, in.artifactRoot, int64(in.result.Config.Storage.ArtifactQuota))
 	wiring := in.wiring
+	var retryCfg toolbroker.RetryConfig
+	if in.result.Config.Resilience != nil {
+		retryCfg = toolbroker.RetryConfigFromResilience(in.result.Config.Resilience.ToolRetry)
+	}
 	broker, err := toolbroker.New(&toolbroker.Options{
 		Secrets:               configuredToolSecrets(in.result.Config.Tools),
 		MaxInlineResultBytes:  in.result.Config.Tools.MaxInlineResultBytes,
@@ -668,6 +672,7 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 		ApprovalReachable:     wiring.reachable,
 		ApprovalFullViewLimit: wiring.fullViewLimit,
 		Clock:                 in.clock,
+		Retry:                 retryCfg,
 		WebOnly: toolbroker.WebOnlyLimits{
 			Fetches: in.result.Config.Tools.Fetch.WebOnlyFetchesPerRun,
 			Queries: in.result.Config.Tools.WebSearch.WebOnlyQueriesPerRun,

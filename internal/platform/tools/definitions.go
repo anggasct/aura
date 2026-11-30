@@ -99,6 +99,7 @@ type Definition struct {
 	RequiredCapabilities []string
 	RequiresApproval     bool
 	Effectful            bool
+	IdempotentEffect     bool
 	OptIn                bool
 	OwnerOptIn           bool
 	ExternalSink         bool

@@ -245,6 +245,25 @@ limitations:
     regression_tolerance: 0.1
     agent_proposals_per_hour: 10
     agent_proposals_per_session_hour: 3
+resilience:
+  tool_retry:
+    enabled: true
+    max_attempts: 3
+    initial_backoff: 250ms
+    max_backoff: 4s
+    multiplier: 2
+    jitter: 0.25
+  dependency_circuit:
+    failure_threshold: 5
+    open_duration: 30s
+    max_open_duration: 5m0s
+    max_restarts: 5
+    crash_window: 5m0s
+    quarantine_cooldown: 15m0s
+    restart_initial_backoff: 1s
+    restart_max_backoff: 30s
+  quarantine_alerts:
+    enabled: true
 interpreter:
   timeout: 30s
   build_timeout: 1m0s

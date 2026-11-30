@@ -27,6 +27,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/telemetry"
@@ -77,6 +78,7 @@ type Config struct {
 	Vision       *vision.Config              `json:"vision,omitempty"`
 	Knowledge    *knowledge.Config           `json:"knowledge,omitempty"`
 	Limitations  *limitation.Config          `json:"limitations,omitempty"`
+	Resilience   *resilience.Config          `json:"resilience,omitempty"`
 	Interpreter  codeexec.Config             `json:"interpreter"`
 	CodeMode     *codemode.Config            `json:"code_mode,omitempty"`
 	Channels     Channels                    `json:"channels"`
@@ -91,6 +93,7 @@ func Default() Config {
 	defaultContext := compaction.Default()
 	defaultProfile := profile.Default()
 	defaultWorkflows := workflow.Default()
+	defaultResilience := resilience.Default()
 	return Config{
 		Version:      1,
 		Runtime:      runtimeengine.Default(),
@@ -127,5 +130,6 @@ func Default() Config {
 		Children:    child.Default(),
 		Access:      &defaultAccess,
 		Limitations: limitation.Default(),
+		Resilience:  &defaultResilience,
 	}
 }

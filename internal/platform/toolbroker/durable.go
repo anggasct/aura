@@ -61,9 +61,13 @@ func (b *Broker) executeDurable(ctx context.Context, slot *toolcall.Slot, call *
 	if err != nil {
 		return ToolResult{}, extractObservedErrorCode(err), b.classifyExecutionError(ctx, call.canonical, err)
 	}
-	recorded, code, err := b.readOutcomeWithCode(raw)
+	recorded, failureMeta, err := b.readOutcomeWithMeta(raw)
 	if err != nil {
-		return ToolResult{}, code, err
+		if !call.liveExecuted {
+			call.retryAttempts = failureMeta.RetryAttempts
+			call.retryExhausted = failureMeta.RetryExhausted
+		}
+		return ToolResult{}, failureMeta.ErrorCode, err
 	}
 	var decoded ToolResult
 	if err := json.Unmarshal(recorded, &decoded); err != nil {

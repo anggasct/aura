@@ -275,18 +275,35 @@ func transportError(err error) error {
 	return toolbroker.Errorf(toolbroker.ResultExecutionFailed, detailRequestFailed)
 }
 
+type httpStatusFault struct {
+	status int
+	err    error
+}
+
+func (e *httpStatusFault) Error() string {
+	return e.err.Error()
+}
+
+func (e *httpStatusFault) Unwrap() error {
+	return e.err
+}
+
+func (e *httpStatusFault) HTTPStatusCode() int {
+	return e.status
+}
+
 func statusError(status int) error {
 	switch {
 	case status >= 200 && status < 300:
 		return nil
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, detailRefused)
+		return &httpStatusFault{status: status, err: toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, detailRefused)}
 	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
-		return toolbroker.Errorf(toolbroker.ResultInvalidArgument, detailRejected)
+		return &httpStatusFault{status: status, err: toolbroker.Errorf(toolbroker.ResultInvalidArgument, detailRejected)}
 	case status == http.StatusTooManyRequests || status == 432 || status == 433:
-		return toolbroker.Errorf(toolbroker.ResultExecutionFailed, detailRateLimited)
+		return &httpStatusFault{status: status, err: toolbroker.Errorf(toolbroker.ResultExecutionFailed, detailRateLimited)}
 	}
-	return toolbroker.Errorf(toolbroker.ResultExecutionFailed, "search provider returned status %d", status)
+	return &httpStatusFault{status: status, err: toolbroker.Errorf(toolbroker.ResultExecutionFailed, "search provider returned status %d", status)}
 }
 
 func newProviderRequest(ctx context.Context, method, target string, body io.Reader, accept string) (*http.Request, error) {
