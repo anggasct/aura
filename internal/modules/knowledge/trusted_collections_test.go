@@ -39,6 +39,9 @@ func (j *trustTestJournal) Timer(time.Duration) <-chan time.Time { return nil }
 func (j *trustTestJournal) Wait(context.Context, string, time.Duration) (payload []byte, timedOut, ok bool) {
 	return nil, false, false
 }
+func (j *trustTestJournal) WaitUntil(context.Context, string, time.Time) (payload []byte, timedOut, ok bool) {
+	return nil, false, false
+}
 
 func (j *trustTestJournal) RunAction(ctx context.Context, key string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
 	if raw, ok := j.journal[key]; ok {

@@ -12,7 +12,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn/turntest"
 )
 
-var freshTurnStart = regexp.MustCompile(`^\{"started_at":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z","journal":4\}$`)
+var freshTurnStart = regexp.MustCompile(`^\{"started_at":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z","journal":5\}$`)
 
 func turnStartResult(t *testing.T, rig *durableHostRig, turnID string) string {
 	t.Helper()
@@ -104,7 +104,7 @@ func TestTurnJournalOfAnotherVersionIsRefused(t *testing.T) {
 			t.Fatalf("turn ended with %q, want turn.completed", got)
 		}
 		if raw := turnStartResult(t, rig, "turn-1"); !freshTurnStart.MatchString(raw) {
-			t.Errorf("turn-start record = %s, want {\"started_at\":<instant>,\"journal\":4}", raw)
+			t.Errorf("turn-start record = %s, want {\"started_at\":<instant>,\"journal\":5}", raw)
 		}
 	})
 }

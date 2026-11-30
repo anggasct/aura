@@ -264,6 +264,7 @@ func (e *Engine) stageDurable(ctx context.Context, staging *durableStaging) {
 		subs:         subs,
 		cancel:       cancel,
 		done:         make(chan struct{}),
+		detach:       make(chan struct{}),
 		holdsPending: !staging.adopted,
 	}
 	t.start = func() { e.pollDurableTurn(turnCtx, t) }
@@ -535,6 +536,7 @@ func (e *Engine) attachDurable(ctx context.Context, req *turn.TurnRequest, accep
 		subs:     map[*subscriber]struct{}{},
 		cancel:   cancel,
 		done:     make(chan struct{}),
+		detach:   make(chan struct{}),
 		attached: true,
 	}
 	t.start = func() { e.pollDurableTurn(turnCtx, t) }
@@ -630,9 +632,61 @@ func (e *Engine) fillTurnEvent(t *turnState, ev *turn.Event) {
 	}
 }
 
+func (e *Engine) detachStaged(t *turnState) {
+	for sub := range t.subs {
+		sub.closeEvents()
+	}
+	e.mu.Lock()
+	delete(e.turns, t.turnID)
+	delete(e.staged, t.turnID)
+	delete(e.granted, t.turnID)
+	select {
+	case <-t.done:
+	default:
+		close(t.done)
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) ParkTurn(ctx context.Context, turnID string) {
+	e.mu.Lock()
+	t, ok := e.turns[turnID]
+	if !ok {
+		e.mu.Unlock()
+		return
+	}
+	t.parkCount++
+	released := false
+	if t.parkCount == 1 && t.running && !t.parked {
+		t.parked = true
+		e.active--
+		released = true
+	}
+	e.mu.Unlock()
+	if released {
+		e.schedule(ctx)
+	}
+}
+
+func (e *Engine) UnparkTurn(turnID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, ok := e.turns[turnID]
+	if !ok || t.parkCount == 0 {
+		return
+	}
+	t.parkCount--
+	if t.parkCount == 0 && t.running && t.parked {
+		t.parked = false
+		e.active++
+	}
+}
+
 func (e *Engine) finishTurn(ctx context.Context, t *turnState) {
 	e.mu.Lock()
-	e.active--
+	if !t.parked {
+		e.active--
+	}
 	close(t.done)
 	delete(e.turns, t.turnID)
 	e.mu.Unlock()
@@ -648,7 +702,7 @@ type turnStartRecord struct {
 	Journal   int       `json:"journal"`
 }
 
-const turnJournalVersion = 4
+const turnJournalVersion = 5
 
 func decodeTurnStart(raw []byte) (turnStartRecord, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -721,13 +775,37 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 	}
 	ctx = durable.WithTurnScope(ctx, scope)
 	t := &turnState{req: *req, turnID: req.TurnID, accepted: *accepted}
-	startedAt, deadline, err := e.turnDeadline(ctx, inv, req)
+	startedAt, _, err := e.turnDeadline(ctx, inv, req)
 	if err != nil {
 		return err
 	}
-	ctx = turn.WithStartedAt(ctx, startedAt)
-	ctx, stop := context.WithDeadline(ctx, deadline)
-	defer stop()
+	var completedWaits []turn.WaitInterval
+	var startPaused bool
+	if e.approvalCards != nil {
+		if intervals, ivErr := e.approvalCards.CompletedWaitIntervals(ctx, req.TurnID); ivErr == nil {
+			for _, iv := range intervals {
+				completedWaits = append(completedWaits, turn.WaitInterval{OpenedAt: iv.OpenedAt, EndedAt: iv.EndedAt})
+			}
+		}
+		if pending, pErr := e.approvalCards.HasPendingForRun(ctx, req.TurnID); pErr == nil {
+			startPaused = pending
+		}
+	}
+	invCtx := turn.WithStartedAt(ctx, startedAt)
+	execCtx, ctrl := turn.NewDeadlineController(invCtx, &turn.DeadlineControllerOptions{
+		StartedAt:        startedAt,
+		TurnTimeout:      time.Duration(e.cfg.TurnTimeout),
+		ExplicitDeadline: req.Deadline,
+		AnswerReserve:    time.Duration(e.cfg.AnswerReserve),
+		CompletedWaits:   completedWaits,
+		StartPaused:      startPaused,
+		Clock:            e.clock,
+		OnPark:           func() { e.ParkTurn(invCtx, req.TurnID) },
+		OnUnpark:         func() { e.UnparkTurn(req.TurnID) },
+	})
+	defer ctrl.Close()
+	ctx = execCtx
+	deadline := ctrl.CurrentHardDeadline()
 
 	persist := func(ctx context.Context, ev *turn.Event) error {
 		if ev.ID == "" {
@@ -789,7 +867,7 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 		}
 	}
 	ended := &endedTurn{req: req, events: executed}
-	end := e.endOf(ctx.Err(), execErr)
+	end := e.endOf(turn.ContextErr(ctx), execErr)
 	if end.cancelled {
 		stopped := !durable.Preempted(ctx)
 		if stopped {
@@ -934,6 +1012,10 @@ func (e *Engine) pollDurableTurn(ctx context.Context, t *turnState) {
 	e.broadcast(t, &t.accepted)
 	ref := durable.RunRef{Key: t.turnID}
 	if !t.attached {
+		if t.isDetached() {
+			e.closeSubscribers(t)
+			return
+		}
 		if ctx.Err() != nil {
 			e.endCancelledTurn(ctx, t)
 			return
@@ -953,8 +1035,19 @@ func (e *Engine) pollDurableTurn(ctx context.Context, t *turnState) {
 	ticker := time.NewTicker(e.statusPoll)
 	defer ticker.Stop()
 	for {
+		if t.isDetached() {
+			e.closeSubscribers(t)
+			return
+		}
 		select {
+		case <-t.detach:
+			e.closeSubscribers(t)
+			return
 		case <-ctx.Done():
+			if t.isDetached() {
+				e.closeSubscribers(t)
+				return
+			}
 			e.cancelDurableTurn(ctx, t, ref)
 			return
 		case <-ticker.C:
@@ -1025,6 +1118,10 @@ func (e *Engine) recordRunEnd(ctx context.Context, t *turnState, status *durable
 }
 
 func (e *Engine) cancelDurableTurn(ctx context.Context, t *turnState, ref durable.RunRef) {
+	if t.isDetached() {
+		e.closeSubscribers(t)
+		return
+	}
 	if e.letGoOfEndedTurn(ctx, t) {
 		return
 	}

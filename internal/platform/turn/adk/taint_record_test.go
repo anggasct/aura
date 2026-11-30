@@ -491,6 +491,9 @@ func (p *plantedTaintInvocation) Timer(time.Duration) <-chan time.Time          
 func (p *plantedTaintInvocation) Wait(context.Context, string, time.Duration) (payload []byte, timedOut, ok bool) {
 	return nil, false, false
 }
+func (p *plantedTaintInvocation) WaitUntil(context.Context, string, time.Time) (payload []byte, timedOut, ok bool) {
+	return nil, false, false
+}
 func (p *plantedTaintInvocation) RunAction(ctx context.Context, key string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
 	p.mu.Lock()
 	if raw, ok := p.actions[key]; ok {

@@ -80,6 +80,15 @@ const (
 	ContentUnverifiedNotice   = "content not verified: Aura cannot tell whether content from outside your control shaped this request, so check it before you approve"
 )
 
+func OffersScopedReason(reasonCode string) bool {
+	switch reasonCode {
+	case ReasonUntrustedInput, ReasonUntrustedTrustGrant, ReasonContentUnverified:
+		return false
+	default:
+		return true
+	}
+}
+
 type ToolResult struct {
 	ToolName  string
 	Output    json.RawMessage

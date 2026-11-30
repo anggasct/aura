@@ -190,6 +190,10 @@ func (i *invocation) Timer(d time.Duration) <-chan time.Time {
 }
 
 func (i *invocation) Wait(ctx context.Context, name string, timeout time.Duration) (payload []byte, timedOut, ok bool) {
+	return i.WaitUntil(ctx, name, i.clock.Now().Add(timeout))
+}
+
+func (i *invocation) WaitUntil(ctx context.Context, name string, deadline time.Time) (payload []byte, timedOut, ok bool) {
 	i.mu.Lock()
 	if cached, found := i.waits[name]; found && cached.ok {
 		out := append([]byte(nil), cached.payload...)
@@ -215,7 +219,8 @@ func (i *invocation) Wait(ctx context.Context, name string, timeout time.Duratio
 	reply := make(chan signalDelivery, 1)
 	queue.waiter = reply
 	i.mu.Unlock()
-	timer := i.clock.Timer(timeout)
+	remaining := max(deadline.Sub(i.clock.Now()), 0)
+	timer := i.clock.Timer(remaining)
 	select {
 	case delivery := <-reply:
 		i.mu.Lock()

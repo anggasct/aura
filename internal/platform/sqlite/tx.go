@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"maps"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,7 @@ type txContextKey struct{}
 type txState struct {
 	tx            *sql.Tx
 	rollbackOnly  bool
+	savepointSeq  *atomic.Int64
 	afterCommit   []func()
 	afterRollback []func()
 }
@@ -43,7 +45,7 @@ func RunInTx(ctx context.Context, db *sql.DB, fn func(ctx context.Context) error
 	if err != nil {
 		return wrapTxError("begin transaction", err)
 	}
-	state := &txState{tx: tx}
+	state := &txState{tx: tx, savepointSeq: &atomic.Int64{}}
 	txCtx := withTx(ctx, db, state)
 	committed := false
 	defer func() {
@@ -67,6 +69,52 @@ func RunInTx(ctx context.Context, db *sql.DB, fn func(ctx context.Context) error
 	for _, hook := range state.afterCommit {
 		hook()
 	}
+	return nil
+}
+
+func RunInSavepoint(ctx context.Context, db *sql.DB, fn func(ctx context.Context) error) error {
+	if db == nil {
+		return fault.New(ErrorCodeInvalidArgument, "database is required")
+	}
+	if fn == nil {
+		return fault.New(ErrorCodeInvalidArgument, "transaction function is required")
+	}
+	parent := txFor(ctx, db)
+	if parent == nil {
+		return RunInTx(ctx, db, fn)
+	}
+	if parent.savepointSeq == nil {
+		parent.savepointSeq = &atomic.Int64{}
+	}
+	name := fmt.Sprintf("sp_%d", parent.savepointSeq.Add(1))
+	if _, err := parent.tx.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
+		return wrapTxError("begin savepoint", err)
+	}
+	child := &txState{tx: parent.tx, savepointSeq: parent.savepointSeq}
+	childCtx := withTx(ctx, db, child)
+	released := false
+	defer func() {
+		if !released {
+			rollbackCtx := context.WithoutCancel(ctx)
+			_, _ = parent.tx.ExecContext(rollbackCtx, "ROLLBACK TO SAVEPOINT "+name)
+			_, _ = parent.tx.ExecContext(rollbackCtx, "RELEASE SAVEPOINT "+name)
+			for _, hook := range child.afterRollback {
+				hook()
+			}
+		}
+	}()
+	if err := fn(childCtx); err != nil {
+		return err
+	}
+	if child.rollbackOnly {
+		return fault.Wrap(ErrorCodeFailed, "release savepoint", errRolledBackByNestedCall)
+	}
+	if _, err := parent.tx.ExecContext(ctx, "RELEASE SAVEPOINT "+name); err != nil {
+		return wrapTxError("release savepoint", err)
+	}
+	released = true
+	parent.afterCommit = append(parent.afterCommit, child.afterCommit...)
+	parent.afterRollback = append(parent.afterRollback, child.afterRollback...)
 	return nil
 }
 

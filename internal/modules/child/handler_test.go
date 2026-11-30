@@ -110,6 +110,12 @@ func (f *fakeJournalInvocation) Wait(_ stdcontext.Context, _ string, _ time.Dura
 	f.mu.Unlock()
 	return nil, false, false
 }
+func (f *fakeJournalInvocation) WaitUntil(_ stdcontext.Context, _ string, _ time.Time) (payload []byte, timedOut, ok bool) {
+	f.mu.Lock()
+	f.waits++
+	f.mu.Unlock()
+	return nil, false, false
+}
 func (f *fakeJournalInvocation) RunAction(ctx stdcontext.Context, key string, fn func(stdcontext.Context) ([]byte, error)) ([]byte, error) {
 	f.mu.Lock()
 	if cached, ok := f.journal[key]; ok {

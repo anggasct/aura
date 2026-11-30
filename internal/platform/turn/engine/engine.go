@@ -47,8 +47,10 @@ type LiveEventSource interface {
 const HandlerName = "turn"
 
 type DurableConfig struct {
-	Sessions SessionStore
-	Runtime  durable.Runtime
+	Sessions      SessionStore
+	Runtime       durable.Runtime
+	ApprovalCards durable.ApprovalCardStore
+	Clock         func() time.Time
 }
 
 type TurnExecutor interface {
@@ -65,6 +67,8 @@ type Engine struct {
 	logger         *slog.Logger
 	sessionStore   SessionStore
 	durableRuntime durable.Runtime
+	approvalCards  durable.ApprovalCardStore
+	clock          func() time.Time
 	adapters       []runtimechannelhost.ChannelPort
 	delivered      map[string]time.Time
 	statusPoll     time.Duration
@@ -142,6 +146,11 @@ func New(deps *Deps) (*Engine, error) {
 	if d.Durable != nil {
 		engine.sessionStore = d.Durable.Sessions
 		engine.durableRuntime = d.Durable.Runtime
+		engine.approvalCards = d.Durable.ApprovalCards
+		engine.clock = d.Durable.Clock
+	}
+	if engine.clock == nil {
+		engine.clock = time.Now
 	}
 	if registrar, ok := engine.durableRuntime.(durable.HandlerRegistrar); ok {
 		registrar.RegisterHandler(HandlerName, engine.serveTurn)
@@ -182,9 +191,31 @@ type turnState struct {
 	cancel       context.CancelFunc
 	start        func()
 	done         chan struct{}
+	detach       chan struct{}
+	detachOnce   sync.Once
 	running      bool
 	holdsPending bool
 	attached     bool
+	parkCount    int
+	parked       bool
+}
+
+func (t *turnState) requestDetach() {
+	if t.detach != nil {
+		t.detachOnce.Do(func() { close(t.detach) })
+	}
+}
+
+func (t *turnState) isDetached() bool {
+	if t.detach == nil {
+		return false
+	}
+	select {
+	case <-t.detach:
+		return true
+	default:
+		return false
+	}
 }
 
 type subscriber struct {
@@ -893,34 +924,77 @@ func (e *Engine) replay(ctx context.Context, original turnRef, sub *subscriber) 
 }
 
 func (e *Engine) Shutdown(ctx context.Context) error {
+	drainCtx := context.WithoutCancel(ctx)
+
 	e.mu.Lock()
 	e.shutdown = true
+	var candidateDurable []*turnState
+	if e.sessionStore != nil {
+		for _, t := range e.turns {
+			if t.running {
+				candidateDurable = append(candidateDurable, t)
+			}
+		}
+	}
+	e.mu.Unlock()
+
+	preservedSessions := map[string]struct{}{}
+	var preservedTurns []*turnState
+	for _, t := range candidateDurable {
+		e.mu.Lock()
+		isParked := t.parked
+		e.mu.Unlock()
+		hasPending := isParked
+		if !hasPending && e.approvalCards != nil {
+			if pending, err := e.approvalCards.HasPendingForRun(drainCtx, t.turnID); err == nil && pending {
+				hasPending = true
+			}
+		}
+		if hasPending {
+			preservedSessions[t.req.SessionID] = struct{}{}
+			preservedTurns = append(preservedTurns, t)
+		}
+	}
+
+	e.mu.Lock()
 	var queued []*turnState
 	for _, sq := range e.sessions {
 		queued = append(queued, sq.queue...)
 		sq.queue = nil
 	}
-	var staged []*turnState
+	var stagedToCancel []*turnState
+	var stagedToPreserve []*turnState
 	var sesKeys []string
 	if e.sessionStore != nil {
 		for _, t := range e.staged {
-			staged = append(staged, t)
+			if _, preserved := preservedSessions[t.req.SessionID]; preserved {
+				stagedToPreserve = append(stagedToPreserve, t)
+			} else {
+				stagedToCancel = append(stagedToCancel, t)
+			}
 		}
 		clear(e.staged)
 		clear(e.granted)
 		for key := range e.sesKeys {
-			sesKeys = append(sesKeys, key)
+			if _, preserved := preservedSessions[key]; !preserved {
+				sesKeys = append(sesKeys, key)
+			}
 		}
 		clear(e.sesKeys)
 	}
 	e.pending = 0
 	e.mu.Unlock()
 
-	drainCtx := context.WithoutCancel(ctx)
+	for _, t := range stagedToPreserve {
+		e.detachStaged(t)
+	}
+	for _, t := range preservedTurns {
+		t.requestDetach()
+	}
 	for _, t := range queued {
 		e.terminateQueued(drainCtx, t)
 	}
-	for _, t := range staged {
+	for _, t := range stagedToCancel {
 		e.terminateStaged(drainCtx, t)
 	}
 	for _, key := range sesKeys {

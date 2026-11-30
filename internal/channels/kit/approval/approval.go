@@ -334,11 +334,7 @@ type ScopedGrantRecorder interface {
 }
 
 func OffersScopedReason(reasonCode string) bool {
-	switch reasonCode {
-	case policy.ReasonUntrustedInput, policy.ReasonUntrustedTrustGrant, policy.ReasonContentUnverified:
-		return false
-	}
-	return true
+	return policy.OffersScopedReason(reasonCode)
 }
 
 func OffersScopedGrant(prompt *Prompt, recorder ScopedGrantRecorder) bool {

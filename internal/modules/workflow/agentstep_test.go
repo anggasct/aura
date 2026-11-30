@@ -869,11 +869,11 @@ func TestAgentStepJournalVersionIsFenced(t *testing.T) {
 		name   string
 		record string
 	}{
-		{name: "previous version", record: `{"journal":3}`},
+		{name: "previous version", record: `{"journal":4}`},
 		{name: "zero version", record: `{"journal":0}`},
-		{name: "unknown field", record: `{"journal":4,"extra":true}`},
-		{name: "trailing data", record: `{"journal":4} {}`},
-		{name: "bare number", record: `4`},
+		{name: "unknown field", record: `{"journal":5,"extra":true}`},
+		{name: "trailing data", record: `{"journal":5} {}`},
+		{name: "bare number", record: `5`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -897,7 +897,7 @@ func TestAgentStepJournalVersionIsFenced(t *testing.T) {
 			}
 		})
 	}
-	t.Run("fresh attempt writes journal version 4", func(t *testing.T) {
+	t.Run("fresh attempt writes journal version 5", func(t *testing.T) {
 		h := newAgentHarness(t, &Options{})
 		h.turns.replies = finalAnswer("done")
 		h.prepare(t, agentSpec("fresh-journal", agentStep("s", agentExec("go", ""))))
@@ -912,8 +912,8 @@ func TestAgentStepJournalVersionIsFenced(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read journal record: %v", err)
 		}
-		if string(raw) != `{"journal":4}` {
-			t.Fatalf("journal record = %s, want {\"journal\":4}", raw)
+		if string(raw) != `{"journal":5}` {
+			t.Fatalf("journal record = %s, want {\"journal\":5}", raw)
 		}
 	})
 }

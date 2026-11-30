@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -164,7 +165,7 @@ func TestLegacyToolsKeepTheirJournaledPathPromptsAndResults(t *testing.T) {
 				prompts[i].ExpiresAt = time.Time{}
 				wantPrompt := tc.prompts[i]
 				wantPrompt.ArgumentsDigest = wantDigest
-				if prompts[i] != wantPrompt {
+				if !reflect.DeepEqual(prompts[i], wantPrompt) {
 					t.Errorf("prompt = %+v, want %+v", prompts[i], wantPrompt)
 				}
 			}
