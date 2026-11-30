@@ -3921,6 +3921,7 @@ func (b *resilienceAlertBridge) logSkip(ctx context.Context, reason, kind, id st
 		return
 	}
 	args := []any{
+		"component", "resilience",
 		"reason", reason,
 		"dependency_kind", kind,
 		"dependency_id", id,

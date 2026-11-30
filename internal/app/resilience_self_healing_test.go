@@ -112,6 +112,30 @@ func (h *captureLogHandler) warnCount() int {
 	return n
 }
 
+func (h *captureLogHandler) allWarnsHaveComponent(want string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	found := false
+	for i := range h.records {
+		if h.records[i].Level != slog.LevelWarn {
+			continue
+		}
+		found = true
+		matched := false
+		h.records[i].Attrs(func(a slog.Attr) bool {
+			if a.Key == "component" && a.Value.String() == want {
+				matched = true
+				return false
+			}
+			return true
+		})
+		if !matched {
+			return false
+		}
+	}
+	return found
+}
+
 func TestResilienceSelfHealingQuarantineAlertEscalationAndRecovery(t *testing.T) {
 	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), effect.Schema(), broadcast.Schema(), limitation.Schema())
@@ -369,6 +393,9 @@ func TestResilienceAlertBridgeSkipsCleanlyWhenDisabledOrMissingDefault(t *testin
 	bridge.NotifyQuarantine(t.Context(), ev)
 	if logHandler.warnCount() != 1 {
 		t.Fatalf("unbound warnCount = %d, want 1", logHandler.warnCount())
+	}
+	if !logHandler.allWarnsHaveComponent("resilience") {
+		t.Fatal("expected quarantine skip warning to include component=resilience")
 	}
 
 	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), effect.Schema(), broadcast.Schema(), limitation.Schema())
