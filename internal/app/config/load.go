@@ -169,6 +169,10 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 	)
 }
 
+func ResolvePath(flagPath string) (path string, explicit bool, err error) {
+	return resolvePath(flagPath)
+}
+
 func resolvePath(flagPath string) (path string, explicit bool, err error) {
 	if flagPath != "" {
 		return flagPath, true, nil
