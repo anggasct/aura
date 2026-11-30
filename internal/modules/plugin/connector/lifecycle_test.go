@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -119,21 +120,25 @@ func TestCrashFailsTheCallAndTheNextCallsRecoverNoSoonerThanTheRestartInterval(t
 			}
 		})
 		h := newTestHost(t, nil, starter, &bearerAuth{})
+		started := time.Now()
 		_, fail := invokeTool(t, h, readTool(h))
 		mustCode(t, fail, ErrBackendUnavailable)
 		if h.alive.Load() || starter.openSessions() != 0 {
 			t.Fatal("the crashed session was not released")
 		}
-		time.Sleep(RestartInterval - time.Nanosecond)
-		_, fail = invokeTool(t, h, readTool(h))
+		shortCtx, cancel := context.WithTimeout(t.Context(), RestartInterval-time.Millisecond)
+		defer cancel()
+		_, fail = h.invoke(shortCtx, &call{tool: readTool(h), arguments: json.RawMessage(`{"q":"hello"}`), idempotencyKey: "key-1"})
 		mustCode(t, fail, ErrBackendUnavailable)
 		if starter.started() != 1 {
 			t.Fatalf("starts = %d, a restart inside the interval must not start a session", starter.started())
 		}
-		time.Sleep(time.Nanosecond)
 		output, fail := invokeTool(t, h, readTool(h))
 		if fail != nil || decodeResultOutput(t, output)["session"] != float64(1) {
 			t.Fatalf("recovery call = %s, %v", output, fail)
+		}
+		if elapsed := time.Since(started); elapsed < RestartInterval {
+			t.Fatalf("elapsed = %v, want >= %v", elapsed, RestartInterval)
 		}
 		if starter.started() != 2 || !h.alive.Load() {
 			t.Fatalf("starts = %d, alive = %v", starter.started(), h.alive.Load())
@@ -154,16 +159,21 @@ func TestAFailedStartCountsAgainstTheRestartInterval(t *testing.T) {
 		})
 		starter.failures[0] = errors.New("sandbox refused")
 		h := newTestHost(t, nil, starter, &bearerAuth{})
+		started := time.Now()
 		_, fail := invokeTool(t, h, readTool(h))
 		mustCode(t, fail, ErrBackendUnavailable)
-		_, fail = invokeTool(t, h, readTool(h))
+		shortCtx, cancel := context.WithTimeout(t.Context(), RestartInterval-time.Millisecond)
+		defer cancel()
+		_, fail = h.invoke(shortCtx, &call{tool: readTool(h), arguments: json.RawMessage(`{"q":"hello"}`), idempotencyKey: "key-1"})
 		mustCode(t, fail, ErrBackendUnavailable)
 		if starter.started() != 1 {
 			t.Fatalf("starts = %d, want 1", starter.started())
 		}
-		time.Sleep(RestartInterval)
 		if _, fail := invokeTool(t, h, readTool(h)); fail != nil {
 			t.Fatalf("invoke after the interval: %v", fail)
+		}
+		if elapsed := time.Since(started); elapsed < RestartInterval {
+			t.Fatalf("elapsed = %v, want >= %v", elapsed, RestartInterval)
 		}
 	})
 }

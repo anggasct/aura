@@ -179,28 +179,83 @@ func (h *host) release() {
 	<-h.gate
 }
 
-func (h *host) ensureSession(ctx, callCtx context.Context) (Session, *callFailure) {
-	h.sessionMu.Lock()
-	if h.closed || h.draining.Load() {
-		h.sessionMu.Unlock()
-		return nil, failf(ErrBackendUnavailable, "the connector is shut down")
+func (h *host) acquireFailure(ctx, callCtx context.Context, err error) *callFailure {
+	if h.draining.Load() {
+		return failf(ErrBackendUnavailable, "the connector is reloading or shutting down")
 	}
-	if h.session != nil {
-		session := h.session
+	if ctx.Err() != nil {
+		return wrapFailure(ErrBackendUnavailable, ctx.Err(), "the call was cancelled")
+	}
+	if callCtx.Err() != nil {
+		fail := failf(ErrRPCLimit, "the call exceeded its time limit")
+		fail.timeout = true
+		return fail
+	}
+	return wrapFailure(ErrBackendUnavailable, err, "the connector is busy")
+}
+
+func (h *host) waitRestartBackoff(ctx, callCtx context.Context, wait time.Duration) *callFailure {
+	if deadline, ok := callCtx.Deadline(); ok && time.Until(deadline) <= wait {
+		fail := failf(ErrBackendUnavailable, "the connector restart backoff exceeds call deadline")
+		fail.backoffWait = true
+		return fail
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return wrapFailure(ErrBackendUnavailable, ctx.Err(), "the call was cancelled")
+	case <-callCtx.Done():
+		fail := failf(ErrBackendUnavailable, "the connector restart backoff timed out")
+		fail.backoffWait = true
+		return fail
+	case <-h.drainCh:
+		return failf(ErrBackendUnavailable, "the connector is shut down")
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (h *host) acquireSession(ctx, callCtx context.Context) (Session, *callFailure) {
+	for {
+		if err := h.acquire(callCtx); err != nil {
+			return nil, h.acquireFailure(ctx, callCtx, err)
+		}
+		h.sessionMu.Lock()
+		if h.closed || h.draining.Load() {
+			h.sessionMu.Unlock()
+			h.release()
+			return nil, failf(ErrBackendUnavailable, "the connector is shut down")
+		}
+		if h.session != nil {
+			session := h.session
+			h.sessionMu.Unlock()
+			return session, nil
+		}
 		h.sessionMu.Unlock()
+		wait, err := h.supervisor.AllowRestart()
+		if err != nil {
+			h.release()
+			snap := h.supervisor.Snapshot()
+			return nil, wrapFailure(ErrCircuitOpen, err, formatConnectorCircuitDiagnostic(&snap))
+		}
+		if wait > 0 {
+			h.release()
+			if fail := h.waitRestartBackoff(ctx, callCtx, wait); fail != nil {
+				return nil, fail
+			}
+			continue
+		}
+		session, fail := h.startSessionLocked(ctx, callCtx)
+		if fail != nil {
+			h.release()
+			return nil, fail
+		}
 		return session, nil
 	}
-	h.sessionMu.Unlock()
-	wait, err := h.supervisor.AllowRestart()
-	if err != nil {
-		snap := h.supervisor.Snapshot()
-		return nil, wrapFailure(ErrCircuitOpen, err, formatConnectorCircuitDiagnostic(&snap))
-	}
-	if wait > 0 {
-		fail := failf(ErrBackendUnavailable, "the connector restarted too recently")
-		fail.backoffWait = true
-		return nil, fail
-	}
+}
+
+func (h *host) startSessionLocked(ctx, callCtx context.Context) (Session, *callFailure) {
 	h.supervisor.RecordRestartAttempt("start")
 	session, err := h.starter.StartSession(context.WithoutCancel(callCtx), &SessionRequest{
 		RequestID:      fmt.Sprintf("connector-%s-%d", h.cfg.ID, h.starts.Add(1)),
@@ -344,13 +399,10 @@ func (h *host) requestFailure(ctx, callCtx context.Context, err error) *callFail
 func (h *host) describe(ctx context.Context) ([]describedTool, *callFailure) {
 	callCtx, cancel := context.WithTimeout(ctx, h.cfg.RequestTimeout)
 	defer cancel()
-	if err := h.acquire(callCtx); err != nil {
-		return nil, wrapFailure(ErrBackendUnavailable, err, "the connector is busy")
-	}
-	defer h.release()
-	if _, fail := h.ensureSession(ctx, callCtx); fail != nil {
+	if _, fail := h.acquireSession(ctx, callCtx); fail != nil {
 		return nil, fail
 	}
+	defer h.release()
 	return slices.Clone(h.described), nil
 }
 
@@ -385,17 +437,11 @@ func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *cal
 
 	callCtx, cancel := context.WithTimeout(ctx, h.cfg.RequestTimeout)
 	defer cancel()
-
-	if err := h.acquire(callCtx); err != nil {
-		if h.draining.Load() {
-			return nil, failf(ErrBackendUnavailable, "the connector is reloading or shutting down")
+	session, fail := h.acquireSession(ctx, callCtx)
+	if fail != nil {
+		if !h.draining.Load() && isConnectorHealthFailure(ctx, fail) {
+			permit.Complete(resilience.ProbeFailure, string(fail.code))
 		}
-		if ctx.Err() != nil {
-			return nil, wrapFailure(ErrBackendUnavailable, ctx.Err(), "the call was cancelled")
-		}
-		permit.Complete(resilience.ProbeFailure, "acquire_timeout")
-		fail := failf(ErrRPCLimit, "the call exceeded its time limit")
-		fail.timeout = true
 		return nil, fail
 	}
 	defer h.release()
@@ -412,13 +458,6 @@ func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *cal
 		h.activeCancel = nil
 		h.activeMu.Unlock()
 	}()
-	session, fail := h.ensureSession(ctx, callCtx)
-	if fail != nil {
-		if isConnectorHealthFailure(ctx, fail) {
-			permit.Complete(resilience.ProbeFailure, string(fail.code))
-		}
-		return nil, fail
-	}
 	if !h.describes(request.tool) {
 		h.drop(ctx)
 		return nil, failf(ErrToolDrift, "the connector no longer describes this tool as approved")

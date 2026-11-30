@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
@@ -140,4 +141,105 @@ func TestConnectorCircuitFastFailAndToolFailureClassification(t *testing.T) {
 	if qHost.supervisor.Snapshot().Quarantined || qHost.supervisor.Snapshot().State != resilience.CircuitClosed {
 		t.Fatalf("after ResetDependency snap = %+v", qHost.supervisor.Snapshot())
 	}
+}
+
+func TestConnectorRestartBackoffWaitsWithoutHoldingGate(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		circuitCfg := resilience.DefaultCircuitConfig()
+		circuitCfg.RestartInitial = configkit.Duration(2 * time.Second)
+		circuitCfg.RestartMax = configkit.Duration(10 * time.Second)
+
+		starter := newStarter(func(index int) func(map[string]any) (any, error) {
+			return func(in map[string]any) (any, error) {
+				return resultReply(callOf(in), map[string]any{"session": index}), nil
+			}
+		})
+		starter.failures[0] = errors.New("boom 1")
+
+		cfg := testConfig(nil, &bearerAuth{})
+		cfg.RequestTimeout = 10 * time.Second
+		h := newHostWithResilience(&cfg, starter, &http.Client{}, slog.New(slog.DiscardHandler), &circuitCfg, time.Now, nil)
+
+		started := time.Now()
+		if _, fail := h.invoke(t.Context(), &call{tool: readTool(h), arguments: json.RawMessage(`{"q":"hello"}`)}); fail == nil || fail.code != ErrBackendUnavailable {
+			t.Fatalf("call 1 fail = %+v, want ErrBackendUnavailable", fail)
+		}
+
+		type invokeResult struct {
+			out  json.RawMessage
+			fail *callFailure
+		}
+		done := make(chan invokeResult, 1)
+		go func() {
+			out, fail := h.invoke(t.Context(), &call{tool: readTool(h), arguments: json.RawMessage(`{"q":"hello"}`)})
+			done <- invokeResult{out: out, fail: fail}
+		}()
+
+		synctest.Wait()
+
+		select {
+		case h.gate <- struct{}{}:
+			<-h.gate
+		default:
+			t.Fatal("host gate must be released during restart backoff wait")
+		}
+		mgr := &Manager{entries: []*entry{{cfg: cfg, host: h, started: true}}}
+		if statuses := mgr.Statuses(); len(statuses) != 1 || statuses[0].ID != cfg.ID {
+			t.Fatalf("Statuses() during backoff = %+v", statuses)
+		}
+
+		res := <-done
+		if res.fail != nil {
+			t.Fatalf("call 2 after backoff wait failed: %+v", res.fail)
+		}
+		if elapsed := time.Since(started); elapsed != 2*time.Second {
+			t.Fatalf("call 2 elapsed = %v, want 2s", elapsed)
+		}
+		if starter.started() != 2 {
+			t.Fatalf("starts = %d, want 2", starter.started())
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		circuitCfg := resilience.DefaultCircuitConfig()
+		circuitCfg.RestartInitial = configkit.Duration(2 * time.Second)
+
+		starter := newStarter(func(int) func(map[string]any) (any, error) {
+			return func(in map[string]any) (any, error) { return resultReply(callOf(in), true), nil }
+		})
+		starter.failures[0] = errors.New("boom 1")
+
+		cfg := testConfig(nil, &bearerAuth{})
+		cfg.RequestTimeout = 10 * time.Second
+		h := newHostWithResilience(&cfg, starter, &http.Client{}, slog.New(slog.DiscardHandler), &circuitCfg, time.Now, nil)
+
+		if _, fail := h.invoke(t.Context(), &call{tool: readTool(h), arguments: json.RawMessage(`{"q":"hello"}`)}); fail == nil || fail.code != ErrBackendUnavailable {
+			t.Fatalf("call 1 fail = %+v, want ErrBackendUnavailable", fail)
+		}
+
+		done := make(chan *callFailure, 1)
+		go func() {
+			_, fail := h.invoke(t.Context(), &call{tool: readTool(h), arguments: json.RawMessage(`{"q":"hello"}`)})
+			done <- fail
+		}()
+
+		synctest.Wait()
+
+		closeStarted := time.Now()
+		if err := h.close(t.Context()); err != nil {
+			t.Fatalf("close() during backoff wait = %v", err)
+		}
+		if elapsed := time.Since(closeStarted); elapsed != 0 {
+			t.Fatalf("close() blocked for %v during backoff wait, want 0", elapsed)
+		}
+
+		fail := <-done
+		if fail == nil || fail.code != ErrBackendUnavailable {
+			t.Fatalf("waiting call after close = %+v, want ErrBackendUnavailable", fail)
+		}
+		if starter.started() != 1 {
+			t.Fatalf("starts = %d, want 1", starter.started())
+		}
+	})
 }
