@@ -2,6 +2,7 @@ package deploy_test
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -84,4 +85,41 @@ func TestShippedAndExampleConfigsValidateAcrossBuildProfiles(t *testing.T) {
 	if !strings.Contains(text, "env://") || !strings.Contains(text, "file:///") {
 		t.Errorf("aura.example.yaml must document both env:// and file:/// secret placeholders")
 	}
+
+	uncommented := uncommentExampleSnippets(text)
+	uncommentedPath := filepath.Join(t.TempDir(), "example-uncommented.yaml")
+	if err := os.WriteFile(uncommentedPath, []byte(uncommented), 0o600); err != nil {
+		t.Fatalf("write uncommented example: %v", err)
+	}
+	uncommentedRes, err := appconfig.LoadWithOptions(uncommentedPath, appconfig.LoadOptions{
+		Build:        execBuild,
+		Registry:     registry,
+		Dependencies: capability.Dependencies{capability.DependencyProcessContainment: true},
+	})
+	if err != nil {
+		t.Fatalf("LoadWithOptions(uncommented aura.example.yaml, exec-linux): %v", err)
+	}
+	if err := app.ValidateConfig(uncommentedRes.Config); err != nil {
+		t.Fatalf("ValidateConfig(uncommented aura.example.yaml): %v", err)
+	}
+}
+
+func uncommentExampleSnippets(raw string) string {
+	lines := strings.Split(raw, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		idx := strings.Index(line, "# ")
+		if idx >= 0 && strings.TrimSpace(line[:idx]) == "" {
+			candidate := line[idx+2:]
+			trimmed := strings.TrimSpace(candidate)
+			key, _, hasColon := strings.Cut(trimmed, ":")
+			isYAMLKey := hasColon && key != "" && key[0] >= 'a' && key[0] <= 'z' && !strings.ContainsAny(key, " \t")
+			if trimmed != "" && !strings.HasPrefix(trimmed, "#") && (strings.HasPrefix(trimmed, "- ") || isYAMLKey) {
+				out = append(out, line[:idx]+candidate)
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
 }

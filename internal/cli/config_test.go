@@ -143,7 +143,46 @@ func TestConfigInitEndToEndAndExitCodes(t *testing.T) {
 	if _, err := os.Stat(viaEnv); err != nil {
 		t.Fatalf("expected file at AURA_CONFIG path: %v", err)
 	}
+
+	precOut := filepath.Join(outDir, "prec-out.yaml")
+	precCfg := filepath.Join(outDir, "prec-cfg.yaml")
+	precEnv := filepath.Join(outDir, "prec-env.yaml")
+	t.Setenv("AURA_CONFIG", precEnv)
+	if _, err := execute(t, "config", "init", "--out", precOut, "--config", precCfg); err != nil {
+		t.Fatalf("config init precedence (--out > --config > AURA_CONFIG): %v", err)
+	}
+	if _, err := os.Stat(precOut); err != nil {
+		t.Fatalf("expected --out to win over --config and AURA_CONFIG: %v", err)
+	}
+	if _, err := os.Stat(precCfg); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("--config should not be written when --out is set: %v", err)
+	}
+	if _, err := os.Stat(precEnv); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("AURA_CONFIG should not be written when --out is set: %v", err)
+	}
+
+	if _, err := execute(t, "config", "init", "--config", precCfg); err != nil {
+		t.Fatalf("config init precedence (--config > AURA_CONFIG): %v", err)
+	}
+	if _, err := os.Stat(precCfg); err != nil {
+		t.Fatalf("expected --config to win over AURA_CONFIG: %v", err)
+	}
+	if _, err := os.Stat(precEnv); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("AURA_CONFIG should not be written when --config is set: %v", err)
+	}
 	t.Setenv("AURA_CONFIG", "")
+
+	defaultDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("os.UserConfigDir: %v", err)
+	}
+	defaultPath := filepath.Join(defaultDir, "aura", "config.yaml")
+	if _, err := execute(t, "config", "init"); err != nil {
+		t.Fatalf("config init default fallback: %v", err)
+	}
+	if _, err := os.Stat(defaultPath); err != nil {
+		t.Fatalf("expected file at default UserConfigDir path %s: %v", defaultPath, err)
+	}
 
 	sentinel := []byte("version: 1\n# keep\n")
 	if err := os.WriteFile(viaFlag, sentinel, 0o600); err != nil {

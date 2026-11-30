@@ -263,6 +263,14 @@ models:
     #   protocol: anthropic_messages
     #   model: claude-haiku-4-5
     #   api_key_ref: env://ANTHROPIC_API_KEY
+    #   capabilities:
+    #     streaming: true
+    #     tools: true
+    #     structured_output: true
+    #     reasoning: false
+    #     context_tokens: 200000
+    #     tokenizer: cl100k
+    #     usage_reporting: true
   # routing:
   #   default: primary
   #   compression: auxiliary
@@ -289,13 +297,19 @@ vision: {}
 #   discord:
 #     enabled: true
 #     accounts:
-#       - id: main
-#         token_ref: env://DISCORD_BOT_TOKEN
+#       - name: main
+#         bot_token_ref: env://DISCORD_BOT_TOKEN
+#         allowed_user_ids:
+#           - "123456789012345678"
+#         link_previews: false
 #   telegram:
 #     enabled: true
 #     accounts:
-#       - id: main
-#         token_ref: file:///etc/aura/secrets/telegram-bot-token
+#       - name: main
+#         bot_token_ref: file:///etc/aura/secrets/telegram-bot-token
+#         allowed_user_ids:
+#           - "123456789"
+#         link_previews: false
 `
 
 const fullStarterTemplate = `# Aura starter configuration (full profile).
@@ -321,6 +335,14 @@ models:
     #   protocol: anthropic_messages
     #   model: claude-haiku-4-5
     #   api_key_ref: env://ANTHROPIC_API_KEY
+    #   capabilities:
+    #     streaming: true
+    #     tools: true
+    #     structured_output: true
+    #     reasoning: false
+    #     context_tokens: 200000
+    #     tokenizer: cl100k
+    #     usage_reporting: true
   # routing:
   #   default: primary
   #   compression: auxiliary
@@ -357,17 +379,19 @@ channels:
   discord:
     enabled: false
     # accounts:
-    #   - id: main
-    #     token_ref: env://DISCORD_BOT_TOKEN
+    #   - name: main
+    #     bot_token_ref: env://DISCORD_BOT_TOKEN
     #     # Quote 64-bit Discord snowflake IDs as strings.
-    #     owner_user_id: "123456789012345678"
+    #     allowed_user_ids:
+    #       - "123456789012345678"
     #     link_previews: false
   telegram:
     enabled: false
     # accounts:
-    #   - id: main
-    #     token_ref: file:///etc/aura/secrets/telegram-bot-token
-    #     owner_user_id: "123456789"
+    #   - name: main
+    #     bot_token_ref: file:///etc/aura/secrets/telegram-bot-token
+    #     allowed_user_ids:
+    #       - "123456789"
     #     link_previews: false
   email:
     enabled: false
@@ -447,31 +471,35 @@ replay:
 
 plugins:
   desired: []
-  # desired:
-  #   - id: google-calendar
-  #     version: 0.1.0
 
 # Optional sections (uncomment as needed):
 # capabilities:
 #   enabled: []
 # owner:
-#   secret_ref: env://AURA_OWNER_SECRET
+#   name: Owner
+#   language: en
+#   timezone: UTC
+#   identities:
+#     - "discord:123456789012345678"
 # agents:
-#   default: main
+#   definitions: []
 # bindings: []
-# knowledge:
-#   enabled: false
+# knowledge: {}
 # mcp:
 #   servers: []
 # logging:
 #   level: info
 #   format: text
 # server:
-#   listen_address: 127.0.0.1:8080
+#   host: 127.0.0.1
+#   port: 8280
 # health:
-#   enabled: true
+#   listen: 127.0.0.1:8281
+#   check_interval: 1m0s
 # usage:
-#   enabled: true
+#   currency: USD
+#   daily_budget_micros: 10000000
 # telemetry:
-#   enabled: false
+#   exporter: none
+#   sample_ratio: 0.1
 `
