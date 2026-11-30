@@ -35,18 +35,19 @@ const (
 )
 
 type Options struct {
-	DB           *sql.DB
-	Clock        *durabletest.ManualClock
-	Catalogs     []operation.Catalog
-	Bindings     func(stubs *Stubs) []operation.Binding
-	Tools        []toolbroker.ToolRegistration
-	NoApprover   bool
-	Access       toolbroker.AccessPolicy
-	Observer     effect.Observer
-	ToolObserver toolbroker.Observer
-	Logger       *slog.Logger
-	Telemetry    *telemetry.OperationRecorder
-	AnswerCards  func(ctx context.Context, prompt *toolbroker.ApprovalPrompt) (bool, error)
+	DB                    *sql.DB
+	Clock                 *durabletest.ManualClock
+	Catalogs              []operation.Catalog
+	Bindings              func(stubs *Stubs) []operation.Binding
+	Tools                 []toolbroker.ToolRegistration
+	NoApprover            bool
+	Access                toolbroker.AccessPolicy
+	Observer              effect.Observer
+	ToolObserver          toolbroker.Observer
+	Logger                *slog.Logger
+	Telemetry             *telemetry.OperationRecorder
+	AnswerCards           func(ctx context.Context, prompt *toolbroker.ApprovalPrompt) (bool, error)
+	ApprovalFullViewLimit func(sessionID string) int
 
 	AllowInvalid bool
 
@@ -137,7 +138,8 @@ func NewRig(tb testing.TB, options *Options) *Rig {
 			}
 			return true, nil
 		},
-		ApprovalReachable: func(string) bool { return rig.approver },
+		ApprovalReachable:     func(string) bool { return rig.approver },
+		ApprovalFullViewLimit: options.ApprovalFullViewLimit,
 	})
 	if err != nil {
 		tb.Fatalf("new broker: %v", err)

@@ -48,7 +48,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationAccept, Handle: o.accept, Preview: o.previewAccept},
 		{ID: operationDelete, Handle: o.delete, Preview: o.previewDelete},
 		{ID: operationList, Handle: o.list},
-		{ID: operationReject, Handle: o.reject},
+		{ID: operationReject, Handle: o.reject, Preview: o.previewReject},
 		{ID: operationReview, Handle: o.review},
 		{ID: operationSet, Handle: o.set, Preview: o.previewSet},
 		{ID: operationShow, Handle: o.show},
@@ -399,17 +399,184 @@ func (o *Operations) accept(ctx context.Context, call *operation.Call) (operatio
 	return result, nil
 }
 
+type factTargetsInput struct {
+	ID  string   `json:"id"`
+	IDs []string `json:"ids"`
+}
+
+func resolveFactTargets(in factTargetsInput) ([]string, error) {
+	hasID := in.ID != ""
+	hasIDs := in.IDs != nil
+	if !hasID && !hasIDs {
+		return nil, usage("provide either id or ids")
+	}
+	if hasID && hasIDs {
+		return nil, usage("id and ids are mutually exclusive")
+	}
+	if hasID {
+		if strings.TrimSpace(in.ID) == "" {
+			return nil, usage("id must not be empty")
+		}
+		return []string{in.ID}, nil
+	}
+	if len(in.IDs) == 0 {
+		return nil, usage("ids must not be empty")
+	}
+	if len(in.IDs) > maxBatchFactIDs {
+		return nil, usage(fmt.Sprintf("ids must contain at most %d items", maxBatchFactIDs))
+	}
+	seen := make(map[string]bool, len(in.IDs))
+	out := make([]string, 0, len(in.IDs))
+	for _, id := range in.IDs {
+		if strings.TrimSpace(id) == "" {
+			return nil, usage("ids must not contain empty values")
+		}
+		if seen[id] {
+			return nil, usage("ids must not contain duplicate values")
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+func (o *Operations) loadTargetFacts(ctx context.Context, ids []string) ([]Fact, error) {
+	facts := make([]Fact, 0, len(ids))
+	for _, id := range ids {
+		fact, err := o.service.GetFact(ctx, principal.OwnerID, id)
+		if err != nil {
+			return nil, err
+		}
+		facts = append(facts, fact)
+	}
+	return facts, nil
+}
+
+func sortedFactsByID(facts []Fact) []Fact {
+	ordered := slices.Clone(facts)
+	slices.SortFunc(ordered, func(a, b Fact) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return ordered
+}
+
+func batchFactDigest(facts []Fact) string {
+	ordered := sortedFactsByID(facts)
+	h := sha256.New()
+	writeDigestPart(h, strconv.Itoa(len(ordered)))
+	for i := range ordered {
+		writeDigestPart(h, factDigest(&ordered[i]))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func rejectPreviewLines(facts []Fact) []string {
+	heading := "would reject 1 profile fact"
+	if len(facts) != 1 {
+		heading = fmt.Sprintf("would reject %d profile facts", len(facts))
+	}
+	lines := make([]string, 0, len(facts)+2)
+	lines = append(lines, heading)
+	for i := range facts {
+		fact := &facts[i]
+		lines = append(lines, fmt.Sprintf("%s %s/%s = %s status=%s origin=%s%s",
+			fact.ID, fact.Category, turn.QuoteUntrustedName(fact.Key), turn.QuoteUntrustedName(fact.Value),
+			fact.Status, fact.Origin, verifiedMark(fact.OwnerVerified)))
+	}
+	lines = append(lines, "rejected facts are no longer injected into owner turns")
+	return lines
+}
+
+func (o *Operations) previewReject(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	var in factTargetsInput
+	if err := o.ready(call, &in); err != nil {
+		return operation.Preview{}, err
+	}
+	ids, err := resolveFactTargets(in)
+	if err != nil {
+		return operation.Preview{}, err
+	}
+	facts, err := o.loadTargetFacts(ctx, ids)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	digest := batchFactDigest(facts)
+	switch call.Caller.Surface {
+	case operation.SurfaceCLI, operation.SurfaceChat:
+		return operation.Preview{Digest: digest, Direct: true}, nil
+	case operation.SurfaceAgent:
+		ordered := sortedFactsByID(facts)
+		actionable := make([]Fact, 0, len(ordered))
+		for i := range ordered {
+			if ordered[i].Status != StatusRejected && ordered[i].Status != StatusDeleted {
+				actionable = append(actionable, ordered[i])
+			}
+		}
+		if len(actionable) == 0 {
+			return operation.Preview{Lines: []string{"nothing to reject"}, Digest: digest, Empty: true}, nil
+		}
+		return operation.Preview{Lines: rejectPreviewLines(actionable), Digest: digest}, nil
+	default:
+		return operation.Preview{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot reject a fact")
+	}
+}
+
 func (o *Operations) reject(ctx context.Context, call *operation.Call) (operation.Result, error) {
-	var in factInput
+	var in factTargetsInput
 	if err := o.ready(call, &in); err != nil {
 		return operation.Result{}, err
 	}
-	result, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
-		if err := o.service.RejectFact(ctx, principal.OwnerID, in.ID, o.now().UTC()); err != nil {
-			return operation.Result{}, err
+	ids, err := resolveFactTargets(in)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	sortedIDs := slices.Clone(ids)
+	slices.Sort(sortedIDs)
+	var apply func(ctx context.Context) (operation.Result, error)
+	switch call.Caller.Surface {
+	case operation.SurfaceCLI, operation.SurfaceChat:
+		apply = func(txCtx context.Context) (operation.Result, error) {
+			if _, err := o.loadTargetFacts(txCtx, sortedIDs); err != nil {
+				return operation.Result{}, err
+			}
+			now := o.now().UTC()
+			for _, id := range sortedIDs {
+				if err := o.service.RejectFact(txCtx, principal.OwnerID, id, now); err != nil {
+					return operation.Result{}, err
+				}
+			}
+			if len(sortedIDs) == 1 {
+				return textResult("rejected: " + sortedIDs[0])
+			}
+			return textResult(fmt.Sprintf("rejected %d facts: %s", len(sortedIDs), strings.Join(sortedIDs, ", ")))
 		}
-		return textResult("rejected: " + in.ID)
-	})
+	case operation.SurfaceAgent:
+		apply = func(txCtx context.Context) (operation.Result, error) {
+			if call.PreviewDigest == "" {
+				return operation.Result{}, staleSet("no preview binds this call")
+			}
+			facts, err := o.loadTargetFacts(txCtx, sortedIDs)
+			if err != nil {
+				return operation.Result{}, err
+			}
+			if batchFactDigest(facts) != call.PreviewDigest {
+				return operation.Result{}, staleSet("the fact changed after the preview")
+			}
+			now := o.now().UTC()
+			for _, id := range sortedIDs {
+				if err := o.service.RejectFact(txCtx, principal.OwnerID, id, now); err != nil {
+					return operation.Result{}, err
+				}
+			}
+			if len(sortedIDs) == 1 {
+				return textResult("rejected: " + sortedIDs[0])
+			}
+			return textResult(fmt.Sprintf("rejected %d facts: %s", len(sortedIDs), strings.Join(sortedIDs, ", ")))
+		}
+	default:
+		return operation.Result{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot reject a fact")
+	}
+	result, err := call.Commit(ctx, apply)
 	return result, moduleFailure(err)
 }
 
@@ -612,45 +779,96 @@ func ownerDeleteLines(fact *Fact) []string {
 	}
 }
 
+func batchCardLines(facts []Fact) []string {
+	if len(facts) == 1 {
+		return cardLines(&facts[0])
+	}
+	lines := make([]string, 0, len(facts)+2)
+	lines = append(lines, fmt.Sprintf("would delete %d profile facts", len(facts)))
+	for i := range facts {
+		fact := &facts[i]
+		lines = append(lines, fmt.Sprintf("%s %s/%s = %s origin=%s%s", fact.ID, fact.Category, turn.QuoteUntrustedName(fact.Key), turn.QuoteUntrustedName(fact.Value), fact.Origin, verifiedMark(fact.OwnerVerified)))
+	}
+	lines = append(lines, "this cannot be undone")
+	return lines
+}
+
+func batchOwnerDeleteLines(facts []Fact) []string {
+	if len(facts) == 1 {
+		return ownerDeleteLines(&facts[0])
+	}
+	lines := make([]string, 0, len(facts)+1)
+	lines = append(lines, fmt.Sprintf("dry-run: would delete %d profile facts", len(facts)))
+	for i := range facts {
+		fact := &facts[i]
+		lines = append(lines, fmt.Sprintf("%s %s/%s=%s status=%s conf=%.2f origin=%s%s", fact.ID, fact.Category, fact.Key, fact.Value, fact.Status, fact.Confidence, fact.Origin, verifiedMark(fact.OwnerVerified)))
+	}
+	return lines
+}
+
 func (o *Operations) previewDelete(ctx context.Context, call *operation.Call) (operation.Preview, error) {
-	var in factInput
+	var in factTargetsInput
 	if err := o.ready(call, &in); err != nil {
 		return operation.Preview{}, err
 	}
-	fact, err := o.service.GetFact(ctx, principal.OwnerID, in.ID)
+	ids, err := resolveFactTargets(in)
+	if err != nil {
+		return operation.Preview{}, err
+	}
+	facts, err := o.loadTargetFacts(ctx, ids)
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
-	if fact.Status == StatusDeleted {
-		return operation.Preview{Lines: []string{"nothing to delete"}, Digest: factDigest(&fact), Empty: true}, nil
+	digest := batchFactDigest(facts)
+	ordered := sortedFactsByID(facts)
+	actionable := make([]Fact, 0, len(ordered))
+	for i := range ordered {
+		if ordered[i].Status != StatusDeleted {
+			actionable = append(actionable, ordered[i])
+		}
 	}
-	lines := cardLines(&fact)
+	if len(actionable) == 0 {
+		return operation.Preview{Lines: []string{"nothing to delete"}, Digest: digest, Empty: true}, nil
+	}
+	lines := batchCardLines(actionable)
 	if surface := call.Caller.Surface; surface == operation.SurfaceCLI || surface == operation.SurfaceChat {
-		lines = ownerDeleteLines(&fact)
+		lines = batchOwnerDeleteLines(actionable)
 	}
-	return operation.Preview{Lines: lines, Digest: factDigest(&fact)}, nil
+	return operation.Preview{Lines: lines, Digest: digest}, nil
 }
 
 func (o *Operations) delete(ctx context.Context, call *operation.Call) (operation.Result, error) {
-	var in factInput
+	var in factTargetsInput
 	if err := o.ready(call, &in); err != nil {
+		return operation.Result{}, err
+	}
+	ids, err := resolveFactTargets(in)
+	if err != nil {
 		return operation.Result{}, err
 	}
 	if call.PreviewDigest == "" {
 		return operation.Result{}, staleSet("no preview binds this call")
 	}
+	sortedIDs := slices.Clone(ids)
+	slices.Sort(sortedIDs)
 	result, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
-		fact, err := o.service.GetFact(ctx, principal.OwnerID, in.ID)
+		facts, err := o.loadTargetFacts(ctx, sortedIDs)
 		if err != nil {
 			return operation.Result{}, err
 		}
-		if factDigest(&fact) != call.PreviewDigest {
+		if batchFactDigest(facts) != call.PreviewDigest {
 			return operation.Result{}, staleSet("the fact changed after the preview")
 		}
-		if err := o.service.DeleteFact(ctx, principal.OwnerID, in.ID, o.now().UTC()); err != nil {
-			return operation.Result{}, err
+		now := o.now().UTC()
+		for _, id := range sortedIDs {
+			if err := o.service.DeleteFact(ctx, principal.OwnerID, id, now); err != nil {
+				return operation.Result{}, err
+			}
 		}
-		return textResult("deleted: " + in.ID)
+		if len(sortedIDs) == 1 {
+			return textResult("deleted: " + sortedIDs[0])
+		}
+		return textResult(fmt.Sprintf("deleted %d facts: %s", len(sortedIDs), strings.Join(sortedIDs, ", ")))
 	})
 	return result, moduleFailure(err)
 }

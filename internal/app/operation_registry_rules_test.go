@@ -745,6 +745,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				"memory.purge":   seedMemory,
 				"profile.accept": resetProfileCandidate,
 				"profile.delete": seedProfile,
+				"profile.reject": seedProfile,
 				"profile.set":    resetProfileSetTarget,
 				"skills.accept":  resetQuarantinedSkill,
 				"skills.reject":  resetQuarantinedSkill,
