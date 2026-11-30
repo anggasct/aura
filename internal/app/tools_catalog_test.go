@@ -8,6 +8,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/workflow"
@@ -35,7 +36,7 @@ func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
 	builtins := appconfig.BuiltinToolDefinitions()
 	for i := range builtins {
 		name := builtins[i].Name
-		want := strings.HasPrefix(name, "workflow_") || name == handoff.ToolName || name == child.SpawnToolName || name == child.WaitToolName || name == child.MessageToolName || name == codemode.ToolName
+		want := strings.HasPrefix(name, "workflow_") || name == handoff.ToolName || name == clarify.ToolName || name == child.SpawnToolName || name == child.WaitToolName || name == child.MessageToolName || name == codemode.ToolName
 		if builtins[i].Orchestration != want {
 			t.Errorf("%s Orchestration = %t, want %t", name, builtins[i].Orchestration, want)
 		}

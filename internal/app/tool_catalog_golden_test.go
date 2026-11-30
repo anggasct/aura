@@ -15,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
@@ -150,6 +151,7 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 		searchMod,
 		knowledge.NewToolProvider(nil),
 		handoff.NewToolProvider(nil),
+		clarify.NewToolProvider(nil),
 		email.NewToolProvider(),
 		skills.NewToolProvider(noop),
 		workflowProvider,

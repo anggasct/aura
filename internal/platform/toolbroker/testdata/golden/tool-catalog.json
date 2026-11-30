@@ -2,6 +2,96 @@
   "policy_version": "builtin-tools-v1",
   "definitions": [
     {
+      "key": "ask_question@v1",
+      "name": "ask_question",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Ask the owner 1 to 4 structured multiple-choice clarifying questions with a recommended option and free-text Other fallback. Never use this to request permission for risky tool calls.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/ask_question/v1",
+        "type": "object",
+        "properties": {
+          "questions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32,
+                  "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+                },
+                "prompt": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "multi_select": {
+                  "type": "boolean"
+                },
+                "options": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 5,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "label": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 60
+                      },
+                      "description": {
+                        "type": "string",
+                        "maxLength": 120
+                      },
+                      "recommended": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "label"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "prompt",
+                "options"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "questions"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": false,
+      "owner_opt_in": false,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": true,
+      "display": null,
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_agents_list@v1",
       "name": "aura_agents_list",
       "version": "v1",
@@ -6332,6 +6422,22 @@
     }
   ],
   "rules": [
+    {
+      "tool_name": "ask_question",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
     {
       "tool_name": "aura_agents_list",
       "tool_version": "v1",

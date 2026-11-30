@@ -239,6 +239,7 @@ type Broker struct {
 	argumentChecks           map[string]ArgumentCheck
 	previewers               map[string]Previewer
 	recoveries               map[string]Recovery
+	durableWaits             map[string]DurableWaitHandler
 	clock                    durable.Clock
 	finalizationTimeout      time.Duration
 	webOnly                  WebOnlyLimits
@@ -315,6 +316,7 @@ func New(options *Options) (*Broker, error) {
 		argumentChecks:           argumentChecks,
 		previewers:               map[string]Previewer{},
 		recoveries:               map[string]Recovery{},
+		durableWaits:             map[string]DurableWaitHandler{},
 		clock:                    clock,
 		finalizationTimeout:      finalizationTimeout,
 		webOnly:                  options.WebOnly,
@@ -991,7 +993,15 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	}
 	cacheHit := false
 	if scoped {
-		result, cacheHit, observedErrorCode, err = b.executeDurable(ctx, slot, execCall)
+		if definition.DurableWait {
+			if handler := b.durableWaitFor(definition); handler != nil {
+				result, observedErrorCode, err = b.executeDurableWait(ctx, slot, execCall, handler, &entryDeadline)
+			} else {
+				result, cacheHit, observedErrorCode, err = b.executeDurable(ctx, slot, execCall)
+			}
+		} else {
+			result, cacheHit, observedErrorCode, err = b.executeDurable(ctx, slot, execCall)
+		}
 	} else {
 		execCall.liveExecuted = true
 		if definition.Effectful {

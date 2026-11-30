@@ -62,6 +62,10 @@ func (p *prefixedInvocation) signalName(name string) string {
 	if strings.HasPrefix(name, approvalPrefix) {
 		return sanitizeSignalPart(name)
 	}
+	clarificationPrefix := "clrf-" + cleanPrefix
+	if strings.HasPrefix(name, clarificationPrefix) {
+		return sanitizeSignalPart(name)
+	}
 	return cleanPrefix + sanitizeSignalPart(name)
 }
 
@@ -71,6 +75,10 @@ func sanitizeSignalPart(s string) string {
 
 func (s *TurnScope) ApprovalSignal(base string) string {
 	return "appr-" + sanitizeSignalPart(s.prefix+base)
+}
+
+func (s *TurnScope) ClarificationSignal(base string) string {
+	return "clrf-" + sanitizeSignalPart(s.prefix+base)
 }
 
 func (s *TurnScope) Invocation() Invocation {

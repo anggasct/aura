@@ -14,6 +14,7 @@ type ToolRegistration struct {
 	ApprovalScoper ApprovalScoper
 	Preview        Previewer
 	Recovery       Recovery
+	DurableWait    DurableWaitHandler
 }
 
 type ToolProvider interface {
@@ -99,6 +100,11 @@ func (b *Broker) RegisterProvider(provider ToolProvider) error {
 			b.recoveries[key] = registrations[i].Recovery
 		} else {
 			delete(b.recoveries, key)
+		}
+		if registrations[i].DurableWait != nil {
+			b.durableWaits[key] = registrations[i].DurableWait
+		} else {
+			delete(b.durableWaits, key)
 		}
 	}
 	return nil
