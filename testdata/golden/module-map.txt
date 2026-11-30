@@ -56,6 +56,7 @@ internal/platform/
   internal/platform/turn/checkpoint (package runtimecheckpoint)
   internal/platform/turn/engine (package runtimeengine)
   internal/platform/turn/ingress (package runtimeingress)
+  internal/platform/turn/ops (package turnops)
   internal/platform/turn/sessions (package runtimesessions)
   internal/platform/turn/store (package turnstore)
   internal/platform/turn/turntest

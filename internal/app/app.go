@@ -69,6 +69,7 @@ import (
 	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/vision"
@@ -1943,6 +1944,13 @@ func (b *build) buildOperations() error {
 		DB:         b.db,
 		Migrations: Migrations(),
 	})
+	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
+		DB:     b.db,
+		Config: &b.cfg.Replay,
+		Vault:  resolvedAllSecrets(b.cfg),
+		Logger: b.logger,
+		Clock:  b.clock,
+	})
 	var extraChecks func() []health.RegisteredCheck
 	if b.server != nil {
 		extraChecks = func() []health.RegisteredCheck { return b.server.checks }
@@ -1955,6 +1963,7 @@ func (b *build) buildOperations() error {
 		effectOperations.Bindings(),
 		modelOperations.Bindings(),
 		principalOperations.Bindings(),
+		turnOperations.Bindings(),
 		storageOperations.Bindings(),
 		syncOperations.Bindings(),
 		usageOperations.Bindings(),

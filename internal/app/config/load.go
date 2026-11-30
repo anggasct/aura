@@ -101,6 +101,9 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 		return LoadResult{}, positionProblems(doc, err)
 	}
 	deriveDefaults(cfg)
+	if !doc.setByFileOrEnvironment("replay.max_transcript_bytes") && cfg.Storage.ArtifactQuota > 0 && cfg.Replay.MaxTranscriptBytes > cfg.Storage.ArtifactQuota {
+		cfg.Replay.MaxTranscriptBytes = cfg.Storage.ArtifactQuota
+	}
 	if err := validateLoaded(cfg, doc, options.Build.Profile()); err != nil {
 		return LoadResult{}, positionProblems(doc, err)
 	}
@@ -139,6 +142,7 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		validateKnowledge(cfg.Knowledge),
 		configkit.Under("interpreter", cfg.Interpreter.Validate()),
 		configkit.Under("runtime", cfg.Runtime.Validate()),
+		configkit.Under("replay", cfg.Replay.Validate(cfg.Storage.ArtifactQuota)),
 		configkit.Under("server", cfg.Server.Validate()),
 		configkit.Under("logging", cfg.Logging.Validate()),
 		configkit.Under("storage", cfg.Storage.Validate()),

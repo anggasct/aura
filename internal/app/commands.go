@@ -54,6 +54,7 @@ import (
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
+	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -190,6 +191,7 @@ func operationCatalogs() []operation.Catalog {
 		plugin.Catalog(),
 		principalops.PrincipalCatalog(),
 		profile.Catalog(),
+		turnops.Catalog(),
 		skills.Catalog(),
 		storageops.Catalog(),
 		gitsync.Catalog(),
@@ -209,6 +211,8 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Memory.Enabled
 	case profile.GroupName:
 		return cfg.Profile != nil && cfg.Profile.Enabled
+	case turnops.GroupName:
+		return cfg.Replay.Enabled
 	case skills.GroupName:
 		return cfg.Skills != nil && cfg.Skills.Enabled
 	}
@@ -700,6 +704,12 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		DB:         a.db,
 		Migrations: Migrations(),
 	})
+	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
+		DB:     a.db,
+		Config: &cfg.Replay,
+		Vault:  resolvedAllSecrets(cfg),
+		Logger: a.logger,
+	})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
 		auraBindings(cfg, a.result.CapabilityReport, nil),
@@ -720,6 +730,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		pluginOperations.Bindings(),
 		principalOperations.Bindings(),
 		profileOperations.Bindings(),
+		turnOperations.Bindings(),
 		skillsOperations.Bindings(),
 		storageOperations.Bindings(),
 		syncOperations.Bindings(),

@@ -8,6 +8,10 @@ runtime:
   max_tool_errors_per_turn: 8
   shutdown_timeout: 30s
   run_retention: 720h0m0s
+replay:
+  enabled: true
+  max_events: 10000
+  max_transcript_bytes: 8MiB
 capabilities:
   enabled: []
 tools:

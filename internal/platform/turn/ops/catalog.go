@@ -1,0 +1,118 @@
+package turnops
+
+import (
+	"encoding/json"
+
+	"github.com/anggasct/aura/internal/platform/operation"
+)
+
+const (
+	GroupName = "sessions"
+
+	OperationFork       = "sessions.fork"
+	OperationReplay     = "sessions.replay"
+	OperationTranscript = "sessions.transcript"
+	OperationExport     = "sessions.export"
+)
+
+func int64Ptr(v int64) *int64 {
+	return &v
+}
+
+func fieldsOutput(kind operation.OutputKind, names ...string) operation.Output {
+	fields := make([]operation.OutputField, len(names))
+	for i, name := range names {
+		fields[i] = operation.OutputField{Name: name}
+	}
+	return operation.Output{Kind: kind, Fields: fields}
+}
+
+func Catalog() operation.Catalog {
+	return operation.Catalog{
+		Group: operation.Group{
+			Name:    GroupName,
+			Summary: "Fork, replay, and export durable sessions",
+		},
+		Descriptors: []operation.Descriptor{
+			{
+				ID:          OperationFork,
+				Summary:     "Fork a conversational session at a durable event sequence boundary",
+				Description: "Create a new child session anchored to an immutable prefix of an owned conversational session without copying source event bytes.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitTransactional,
+				Params: []operation.Param{
+					{Name: "source", Kind: operation.KindString, Required: true, Position: 1, Summary: "source session id to fork"},
+					{Name: "at", Kind: operation.KindInteger, Required: true, Minimum: int64Ptr(1), Summary: "durable event sequence boundary to fork at"},
+					{Name: "digest", Kind: operation.KindString, Summary: "expected source event range digest"},
+					{Name: "idempotency_key", Kind: operation.KindString, Summary: "idempotency key for deduplicating fork requests"},
+				},
+				Output: fieldsOutput(operation.OutputRecord,
+					"fork_id", "source_session_id", "child_session_id", "source_sequence", "source_event_digest", "tainted",
+				),
+			},
+			{
+				ID:              OperationReplay,
+				Summary:         "Run a deterministic provider-free replay projection over a session",
+				Description:     "Inspect a deterministic, read-only projection of durable session events and effect states without invoking models, tools, or effects.",
+				Exposure:        operation.ExposureHost,
+				Risk:            operation.RiskRead,
+				Commit:          operation.CommitNone,
+				UntrustedOutput: true,
+				Params: []operation.Param{
+					{Name: "session", Kind: operation.KindString, Required: true, Position: 1, Summary: "session id to replay"},
+					{Name: "from", Kind: operation.KindInteger, Minimum: int64Ptr(1), Summary: "start sequence number (inclusive)"},
+					{Name: "to", Kind: operation.KindInteger, Minimum: int64Ptr(1), Summary: "end sequence number (inclusive)"},
+					{Name: "digest", Kind: operation.KindString, Summary: "expected source event range digest"},
+				},
+				Output: fieldsOutput(operation.OutputRecord,
+					"replay_id", "session_id", "from_sequence", "to_sequence", "event_count",
+					"unrecognized_event_count", "model_turns", "tool_calls", "approval_outcomes", "effect_states",
+					"tainted", "source_digest", "policy_version", "result_digest",
+				),
+			},
+			{
+				ID:              OperationTranscript,
+				Summary:         "List a bounded redacted transcript table for a session",
+				Description:     "Read lineage-resolved session events and print a bounded, redacted transcript table.",
+				Exposure:        operation.ExposureHost,
+				Risk:            operation.RiskRead,
+				Commit:          operation.CommitNone,
+				UntrustedOutput: true,
+				Params: []operation.Param{
+					{Name: "session", Kind: operation.KindString, Required: true, Position: 1, Summary: "session id to inspect"},
+					{Name: "from", Kind: operation.KindInteger, Minimum: int64Ptr(1), Summary: "start sequence number (inclusive)"},
+					{Name: "to", Kind: operation.KindInteger, Minimum: int64Ptr(1), Summary: "end sequence number (inclusive)"},
+				},
+				Output: fieldsOutput(operation.OutputTable,
+					"sequence", "turn_id", "author", "kind", "summary",
+				),
+			},
+			{
+				ID:          OperationExport,
+				Summary:     "Export a bounded redacted session transcript to a host file",
+				Description: "Write a deterministic, redacted JSONL or text transcript to a regular file on the host.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{Name: "session", Kind: operation.KindString, Required: true, Position: 1, Summary: "session id to export"},
+					{Name: "out", Kind: operation.KindString, Required: true, Summary: "destination file path on host"},
+					{
+						Name:    "format",
+						Kind:    operation.KindEnum,
+						Enum:    []operation.EnumValue{{Value: ExportFormatJSONL}, {Value: ExportFormatText}},
+						Default: json.RawMessage(`"jsonl"`),
+						Summary: "export format (jsonl or text)",
+					},
+					{Name: "from", Kind: operation.KindInteger, Minimum: int64Ptr(1), Summary: "start sequence number (inclusive)"},
+					{Name: "to", Kind: operation.KindInteger, Minimum: int64Ptr(1), Summary: "end sequence number (inclusive)"},
+					{Name: "overwrite", Kind: operation.KindBoolean, Summary: "overwrite an existing regular destination file"},
+				},
+				Output: fieldsOutput(operation.OutputRecord,
+					"session_id", "format", "path", "event_count", "bytes_written", "source_digest",
+				),
+			},
+		},
+	}
+}

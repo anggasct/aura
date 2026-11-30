@@ -38,6 +38,22 @@
       },
       "additionalProperties": false
     },
+    "replay": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "max_events": {
+          "type": "integer"
+        },
+        "max_transcript_bytes": {
+          "type": "string",
+          "pattern": "^\\s*\\+?[0-9]+\\s*(KiB|MiB|GiB|TiB|KB|MB|GB|TB)?\\s*$"
+        }
+      },
+      "additionalProperties": false
+    },
     "capabilities": {
       "type": "object",
       "properties": {
