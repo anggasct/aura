@@ -305,7 +305,7 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 		extra.plan = x.planOperations(runCtx, &planInput{definition: &definition, req: req, extra: &extra})
 		runCtx = withOperationPlan(runCtx, extra.plan)
 		runCtx = auramodel.WithAdaptiveHints(runCtx, auramodel.AdaptiveHints{
-			TierHint:    auramodel.TierHint(req.TierHint),
+			TierHint:    req.TierHint,
 			Origin:      string(req.Origin),
 			HasSkillPin: req.Skill != nil,
 		})

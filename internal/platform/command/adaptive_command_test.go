@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/anggasct/aura/internal/platform/principal"
+	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
 
 func TestFastAndDeepCommandsOwnerOnly(t *testing.T) {
@@ -22,11 +23,11 @@ func TestFastAndDeepCommandsOwnerOnly(t *testing.T) {
 	guest := &Caller{Channel: "telegram", PrincipalID: "telegram:guest", Class: principal.ClassPublic, Direct: true}
 
 	fastRes := dispatcher.Execute(t.Context(), owner, &Invocation{Name: "fast", Args: []string{"hello", "world"}, Text: "/fast hello world"})
-	if fastRes.Code != "" || fastRes.Turn == nil || fastRes.Turn.TierHint != "fast" || fastRes.Turn.Text != "hello world" {
+	if fastRes.Code != "" || fastRes.Turn == nil || fastRes.Turn.TierHint != runtimeingress.TierHintFast || fastRes.Turn.Text != "hello world" {
 		t.Fatalf("owner /fast = %+v, want TurnStart{Text: hello world, TierHint: fast}", fastRes)
 	}
 	deepRes := dispatcher.Execute(t.Context(), owner, &Invocation{Name: "deep", Args: []string{"analyze", "this"}, Text: "/deep analyze this"})
-	if deepRes.Code != "" || deepRes.Turn == nil || deepRes.Turn.TierHint != "deep" || deepRes.Turn.Text != "analyze this" {
+	if deepRes.Code != "" || deepRes.Turn == nil || deepRes.Turn.TierHint != runtimeingress.TierHintDeep || deepRes.Turn.Text != "analyze this" {
 		t.Fatalf("owner /deep = %+v, want TurnStart{Text: analyze this, TierHint: deep}", deepRes)
 	}
 

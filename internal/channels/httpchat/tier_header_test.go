@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
 )
 
@@ -49,16 +50,16 @@ func TestChatCompletionTierHeaderOwnerOnly(t *testing.T) {
 	if len(turns) != 4 {
 		t.Fatalf("turns = %d, want 4", len(turns))
 	}
-	if turns[0].TierHint != "fast" {
+	if turns[0].TierHint != auramodel.TierHintFast {
 		t.Errorf("turns[0].TierHint = %q, want fast", turns[0].TierHint)
 	}
-	if turns[1].TierHint != "deep" {
+	if turns[1].TierHint != auramodel.TierHintDeep {
 		t.Errorf("turns[1].TierHint = %q, want deep", turns[1].TierHint)
 	}
-	if turns[2].TierHint != "" {
+	if turns[2].TierHint != auramodel.TierHintAuto {
 		t.Errorf("guest deep turns[2].TierHint = %q, want empty", turns[2].TierHint)
 	}
-	if turns[3].TierHint != "" {
+	if turns[3].TierHint != auramodel.TierHintAuto {
 		t.Errorf("guest invalid turns[3].TierHint = %q, want empty", turns[3].TierHint)
 	}
 }

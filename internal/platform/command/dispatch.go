@@ -10,6 +10,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
+	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
 
 const (
@@ -225,9 +226,9 @@ func (d *Dispatcher) execute(ctx context.Context, caller *Caller, inv *Invocatio
 	case "skill":
 		return h.skill(ctx)
 	case "fast":
-		return Result{Turn: &TurnStart{Text: strings.Join(h.args, " "), TierHint: "fast"}}
+		return Result{Turn: &TurnStart{Text: strings.Join(h.args, " "), TierHint: runtimeingress.TierHintFast}}
 	case "deep":
-		return Result{Turn: &TurnStart{Text: strings.Join(h.args, " "), TierHint: "deep"}}
+		return Result{Turn: &TurnStart{Text: strings.Join(h.args, " "), TierHint: runtimeingress.TierHintDeep}}
 	case NameForgetMe:
 		if b.Style == StyleMessenger {
 			return Result{Lines: []string{h.message(agent.MessageForgetmeConfirm)}}

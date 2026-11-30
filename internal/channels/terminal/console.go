@@ -249,7 +249,7 @@ func (c *Console) run(ctx context.Context, interrupts <-chan struct{}) error {
 	}
 }
 
-func (c *Console) runTurn(ctx context.Context, line string, skill *command.SkillPin, tierHint string) error {
+func (c *Console) runTurn(ctx context.Context, line string, skill *command.SkillPin, tierHint command.TierHint) error {
 	turnCtx, cancel := context.WithCancel(ctx)
 	c.setTurnCancel(cancel)
 	defer c.clearTurnCancel(cancel)

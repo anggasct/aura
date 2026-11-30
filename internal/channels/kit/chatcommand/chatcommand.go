@@ -40,7 +40,7 @@ type Receipt struct {
 	Lines    []string                 `json:"lines"`
 	Code     string                   `json:"code,omitempty"`
 	Skill    *runtimeingress.SkillPin `json:"skill,omitempty"`
-	TierHint string                   `json:"tier_hint,omitempty"`
+	TierHint runtimeingress.TierHint  `json:"tier_hint,omitempty"`
 }
 
 type Run struct {
@@ -205,7 +205,7 @@ func (p *commandProvider) Invoke(ctx context.Context, _ *effect.Invocation) (eff
 		}
 	}
 	var skill *runtimeingress.SkillPin
-	var tierHint string
+	var tierHint runtimeingress.TierHint
 	if result.Turn != nil {
 		skill = result.Turn.Skill
 		tierHint = result.Turn.TierHint

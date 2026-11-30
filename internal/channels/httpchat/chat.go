@@ -142,14 +142,14 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 		c.reject(ctx, w, spec, "persona_gate")
 		return
 	}
-	var tierHint string
+	tierHint := auramodel.TierHintAuto
 	if rawTier := strings.TrimSpace(r.Header.Get(TierHeader)); rawTier != "" && caller.Class == principal.ClassOwner {
 		parsed, ok := auramodel.ParseTierHint(rawTier)
 		if !ok {
 			c.reject(ctx, w, &errTierHeaderInvalid, "invalid_tier")
 			return
 		}
-		tierHint = string(parsed)
+		tierHint = parsed
 	}
 	sessionID, continuing, spec := c.resolveSession(ctx, r, caller)
 	if spec != nil {

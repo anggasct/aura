@@ -141,11 +141,12 @@ type Result struct {
 }
 
 type SkillPin = runtimeingress.SkillPin
+type TierHint = runtimeingress.TierHint
 
 type TurnStart struct {
 	Text     string
 	Skill    *SkillPin
-	TierHint string
+	TierHint TierHint
 }
 
 type Sessions interface {

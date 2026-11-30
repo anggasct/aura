@@ -7,27 +7,19 @@ import (
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
+	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
 
-type TierHint string
+type TierHint = runtimeingress.TierHint
 
 const (
-	TierHintAuto TierHint = ""
-	TierHintFast TierHint = "fast"
-	TierHintDeep TierHint = "deep"
+	TierHintAuto = runtimeingress.TierHintAuto
+	TierHintFast = runtimeingress.TierHintFast
+	TierHintDeep = runtimeingress.TierHintDeep
 )
 
 func ParseTierHint(raw string) (TierHint, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "":
-		return TierHintAuto, true
-	case string(TierHintFast):
-		return TierHintFast, true
-	case string(TierHintDeep):
-		return TierHintDeep, true
-	default:
-		return TierHintAuto, false
-	}
+	return runtimeingress.ParseTierHint(raw)
 }
 
 const (
