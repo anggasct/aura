@@ -212,10 +212,17 @@ func (p *ContextProvider) search(ctx context.Context, req *turn.TurnRequest) (kn
 		return knowledgeEvidence{}, err
 	}
 	selected := SelectContext(found.Hits)
-	rendered := RenderContext(selected)
-	onlyTrusted := req.PrincipalClass == principal.ClassOwner && len(selected) > 0
+	rendered := RenderContextForQuery(selected, query)
+	renderedIDs := make(map[string]struct{}, len(rendered.ChunkIDs))
+	for _, id := range rendered.ChunkIDs {
+		renderedIDs[id] = struct{}{}
+	}
+	onlyTrusted := req.PrincipalClass == principal.ClassOwner && len(rendered.ChunkIDs) > 0
 	var collections []string
 	for i := range selected {
+		if _, ok := renderedIDs[selected[i].ChunkID]; !ok {
+			continue
+		}
 		if !selected[i].Trusted {
 			onlyTrusted = false
 			if selected[i].Collection != "" && !slices.Contains(collections, selected[i].Collection) {

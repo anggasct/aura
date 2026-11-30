@@ -214,7 +214,7 @@ func TestDurableTurnKnowledgeIsRetrievedOnceAcrossAKilledProcess(t *testing.T) {
 	if len(retrieved) != 1 {
 		t.Fatalf("kb.retrieved.v1 events = %d, want 1", len(retrieved))
 	}
-	if got := retrieved[0]; got.Outcome != "ok" || !slices.Equal(got.ChunkIDs, []string{originalChunk}) || got.Counts.Retrieved != knowledgeRetrievals {
+	if got := retrieved[0]; got.Outcome != "ok" || !slices.Equal(got.ChunkIDs, []string{originalChunk, "kbc_extra_1"}) || got.Counts.Retrieved != knowledgeRetrievals {
 		t.Errorf("kb.retrieved.v1 payload = %+v, want the recorded original retrieval", got)
 	}
 	requests := suite.ledger.records(t, modelCalls)

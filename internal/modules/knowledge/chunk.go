@@ -18,7 +18,7 @@ const (
 	maxHeadingIndent   = 3
 	minFenceRunes      = 3
 	headingSeparator   = " > "
-	chunkDigestVersion = "v3"
+	chunkDigestVersion = "v4"
 )
 
 type Chunk struct {
@@ -187,10 +187,23 @@ func headingTitle(line string) (level int, title string, ok bool) {
 }
 
 func truncateRunes(text string, limit int) string {
-	if utf8.RuneCountInString(text) <= limit {
+	if limit <= 0 {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) <= limit {
 		return text
 	}
-	return strings.TrimSpace(string([]rune(text)[:limit]))
+	floor := max(limit-32, limit/2)
+	if unicode.IsSpace(runes[limit]) {
+		return strings.TrimSpace(string(runes[:limit]))
+	}
+	for i := limit - 1; i >= floor; i-- {
+		if unicode.IsSpace(runes[i]) {
+			return strings.TrimSpace(string(runes[:i]))
+		}
+	}
+	return strings.TrimSpace(string(runes[:limit]))
 }
 
 func isTableHeader(line string) bool {
@@ -455,7 +468,11 @@ func splitProse(body string) []string {
 		if end < len(runes) {
 			end = breakPoint(runes, start, end)
 		}
-		if piece := strings.TrimSpace(string(runes[start:end])); piece != "" {
+		rawPiece := string(runes[start:end])
+		if start > 0 {
+			rawPiece = trimOverlapLeadingArtifacts(rawPiece)
+		}
+		if piece := strings.TrimSpace(rawPiece); piece != "" {
 			pieces = append(pieces, piece)
 		}
 		if end >= len(runes) {
@@ -505,6 +522,57 @@ func breakPoint(runes []rune, start, end int) int {
 	return end
 }
 
+func trimOverlapLeadingArtifacts(piece string) string {
+	for piece != "" {
+		nl := strings.IndexByte(piece, '\n')
+		var line, rest string
+		if nl < 0 {
+			line = piece
+			rest = ""
+		} else {
+			line = piece[:nl]
+			rest = piece[nl+1:]
+		}
+		if !isOverlapArtifactLine(line) {
+			return piece
+		}
+		piece = rest
+	}
+	return ""
+}
+
+func isOverlapArtifactLine(line string) bool {
+	trimmed := strings.Trim(line, " \t\r")
+	if trimmed == "" {
+		return true
+	}
+	if len(trimmed) >= 3 && (trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '_' || trimmed[0] == '=') {
+		delim := trimmed[0]
+		allDelim := true
+		for i := 1; i < len(trimmed); i++ {
+			if trimmed[i] != delim {
+				allDelim = false
+				break
+			}
+		}
+		if allDelim {
+			return true
+		}
+	}
+	leftTrimmed := strings.TrimLeft(line, " \t")
+	hashes := 0
+	for hashes < len(leftTrimmed) && leftTrimmed[hashes] == '#' {
+		hashes++
+	}
+	if hashes >= 1 && hashes <= maxHeadingLevel && hashes < len(leftTrimmed) {
+		after := leftTrimmed[hashes:]
+		if (after[0] == ' ' || after[0] == '\t') && strings.Trim(after, " \t\r") == "" {
+			return true
+		}
+	}
+	return false
+}
+
 func snapOverlapStart(runes []rune, prevStart, target, end int) int {
 	if target <= prevStart {
 		target = prevStart + 1
@@ -512,11 +580,25 @@ func snapOverlapStart(runes []rune, prevStart, target, end int) int {
 	if target >= end {
 		return max(end, prevStart+1)
 	}
-	if target == 0 || unicode.IsSpace(runes[target-1]) {
+	if target == 0 || runes[target-1] == '\n' || isSentenceBoundarySpace(runes, prevStart, target-1) {
 		if next := skipSpaces(runes, target, end); next < end {
 			return next
 		}
 		return end
+	}
+	for i := target; i+1 < end; i++ {
+		if runes[i] == '\n' && runes[i+1] == '\n' {
+			if next := skipSpaces(runes, i+2, end); next < end {
+				return next
+			}
+		}
+	}
+	for i := target; i < end; i++ {
+		if runes[i] == '\n' {
+			if next := skipSpaces(runes, i+1, end); next < end {
+				return next
+			}
+		}
 	}
 	for i := target; i < end; i++ {
 		if isSentenceBoundarySpace(runes, prevStart, i) {

@@ -15,9 +15,20 @@ func hitWithContent(id, content string) Hit {
 }
 
 func TestSelectContextStopsAtFiveChunks(t *testing.T) {
+	topics := []string{
+		"refund policy for annual subscriptions",
+		"database backup encryption key rotation",
+		"kubernetes ingress tls certificate renewal",
+		"incident pager escalation schedule",
+		"invoice billing cycle reconciliation",
+		"onboarding laptop security checklist",
+		"warehouse inventory audit procedure",
+		"customer support escalation matrix",
+		"release pipeline canary rollout",
+	}
 	var hits []Hit
-	for i := range 9 {
-		hits = append(hits, hitWithContent(fmt.Sprintf("c%d", i), "short"))
+	for i, text := range topics {
+		hits = append(hits, hitWithContent(fmt.Sprintf("c%d", i), text))
 	}
 	selected := SelectContext(hits)
 	if len(selected) != MaxContextChunks || selected[0].ChunkID != "c0" || selected[4].ChunkID != "c4" {
@@ -25,15 +36,15 @@ func TestSelectContextStopsAtFiveChunks(t *testing.T) {
 	}
 }
 
-func TestSelectContextCountsContentTokensAndNeverTruncates(t *testing.T) {
+func TestSelectContextCountsCappedContentTokens(t *testing.T) {
 	tests := map[string]struct {
 		sizes   []int
 		wantIDs []string
 	}{
-		"five fit":                        {sizes: []int{1200, 1200, 1200, 1200, 1200}, wantIDs: []string{"c0", "c1", "c2", "c3", "c4"}},
-		"skips oversized third keeps 4th": {sizes: []int{3000, 2000, 1500, 100}, wantIDs: []string{"c0", "c1", "c3"}},
-		"first always fits":               {sizes: []int{6000, 4}, wantIDs: []string{"c0"}},
-		"continues past oversized second": {sizes: []int{3000, 3200, 40, 40}, wantIDs: []string{"c0", "c2", "c3"}},
+		"five fit":                         {sizes: []int{1200, 1200, 1200, 1200, 1200}, wantIDs: []string{"c0", "c1", "c2", "c3", "c4"}},
+		"skips third at cap keeps 4th":     {sizes: []int{2400, 2400, 2400, 800}, wantIDs: []string{"c0", "c1", "c3"}},
+		"oversized chunk uses capped cost": {sizes: []int{6000, 2400, 1200}, wantIDs: []string{"c0", "c1", "c2"}},
+		"continues past over-budget item":  {sizes: []int{2400, 2400, 1600, 40, 40}, wantIDs: []string{"c0", "c1", "c3", "c4"}},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -41,7 +52,7 @@ func TestSelectContextCountsContentTokensAndNeverTruncates(t *testing.T) {
 			byID := make(map[string]string, len(test.sizes))
 			for i, size := range test.sizes {
 				id := fmt.Sprintf("c%d", i)
-				content := strings.Repeat("a", size)
+				content := strings.Repeat(string(rune('a'+i)), size)
 				hits = append(hits, hitWithContent(id, content))
 				byID[id] = content
 			}
@@ -50,7 +61,7 @@ func TestSelectContextCountsContentTokensAndNeverTruncates(t *testing.T) {
 			for i := range selected {
 				gotIDs = append(gotIDs, selected[i].ChunkID)
 				if selected[i].Content != byID[selected[i].ChunkID] {
-					t.Errorf("chunk %s was truncated", selected[i].ChunkID)
+					t.Errorf("chunk %s was mutated during SelectContext", selected[i].ChunkID)
 				}
 			}
 			if strings.Join(gotIDs, ",") != strings.Join(test.wantIDs, ",") {
@@ -61,16 +72,16 @@ func TestSelectContextCountsContentTokensAndNeverTruncates(t *testing.T) {
 }
 
 func TestSelectContextContinuesPastOversizedChunksAndDiversifiesSources(t *testing.T) {
-	t.Run("oversized second chunk does not drop smaller later chunks", func(t *testing.T) {
+	t.Run("over-budget chunk does not drop smaller later chunks", func(t *testing.T) {
 		hits := []Hit{
 			{ChunkID: "k1", SourceID: "s1", Content: strings.Repeat("a", 2400)},
-			{ChunkID: "k2", SourceID: "s2", Content: strings.Repeat("b", 4000)},
-			{ChunkID: "k3", SourceID: "s3", Content: strings.Repeat("c", 400)},
+			{ChunkID: "k2", SourceID: "s2", Content: strings.Repeat("b", 2400)},
+			{ChunkID: "k3", SourceID: "s3", Content: strings.Repeat("c", 2000)},
 			{ChunkID: "k4", SourceID: "s4", Content: strings.Repeat("d", 400)},
 			{ChunkID: "k5", SourceID: "s5", Content: strings.Repeat("e", 400)},
 		}
 		selected := SelectContext(hits)
-		want := []string{"k1", "k3", "k4", "k5"}
+		want := []string{"k1", "k2", "k4", "k5"}
 		if len(selected) != len(want) {
 			t.Fatalf("selected %d chunks (%+v), want %v", len(selected), selected, want)
 		}
@@ -81,15 +92,15 @@ func TestSelectContextContinuesPastOversizedChunksAndDiversifiesSources(t *testi
 		}
 	})
 
-	t.Run("three or more sources cap pass one at two per source", func(t *testing.T) {
+	t.Run("three or more sources cap at two per source", func(t *testing.T) {
 		hits := []Hit{
-			{ChunkID: "a1", SourceID: "src-a", Content: "short"},
-			{ChunkID: "a2", SourceID: "src-a", Content: "short"},
-			{ChunkID: "a3", SourceID: "src-a", Content: "short"},
-			{ChunkID: "a4", SourceID: "src-a", Content: "short"},
-			{ChunkID: "b1", SourceID: "src-b", Content: "short"},
-			{ChunkID: "b2", SourceID: "src-b", Content: "short"},
-			{ChunkID: "c1", SourceID: "src-c", Content: "short"},
+			{ChunkID: "a1", SourceID: "src-a", Content: "alpha one"},
+			{ChunkID: "a2", SourceID: "src-a", Content: "alpha two"},
+			{ChunkID: "a3", SourceID: "src-a", Content: "alpha three"},
+			{ChunkID: "a4", SourceID: "src-a", Content: "alpha four"},
+			{ChunkID: "b1", SourceID: "src-b", Content: "beta one"},
+			{ChunkID: "b2", SourceID: "src-b", Content: "beta two"},
+			{ChunkID: "c1", SourceID: "src-c", Content: "gamma one"},
 		}
 		selected := SelectContext(hits)
 		want := []string{"a1", "a2", "b1", "b2", "c1"}
@@ -103,16 +114,16 @@ func TestSelectContextContinuesPastOversizedChunksAndDiversifiesSources(t *testi
 		}
 	})
 
-	t.Run("pass two fills remaining slots for fewer sources and single source uses up to five", func(t *testing.T) {
+	t.Run("strict two-per-source cap has no second-pass relaxation", func(t *testing.T) {
 		twoSources := []Hit{
-			{ChunkID: "a1", SourceID: "src-a", Content: "short"},
-			{ChunkID: "a2", SourceID: "src-a", Content: "short"},
-			{ChunkID: "a3", SourceID: "src-a", Content: "short"},
-			{ChunkID: "a4", SourceID: "src-a", Content: "short"},
-			{ChunkID: "b1", SourceID: "src-b", Content: "short"},
+			{ChunkID: "a1", SourceID: "src-a", Content: "alpha one"},
+			{ChunkID: "a2", SourceID: "src-a", Content: "alpha two"},
+			{ChunkID: "a3", SourceID: "src-a", Content: "alpha three"},
+			{ChunkID: "a4", SourceID: "src-a", Content: "alpha four"},
+			{ChunkID: "b1", SourceID: "src-b", Content: "beta one"},
 		}
 		gotTwo := SelectContext(twoSources)
-		wantTwo := []string{"a1", "a2", "b1", "a3", "a4"}
+		wantTwo := []string{"a1", "a2", "b1"}
 		if len(gotTwo) != len(wantTwo) {
 			t.Fatalf("twoSources selected %d, want %d", len(gotTwo), len(wantTwo))
 		}
@@ -124,16 +135,66 @@ func TestSelectContextContinuesPastOversizedChunksAndDiversifiesSources(t *testi
 
 		singleSource := make([]Hit, 0, 6)
 		for i := range 6 {
-			singleSource = append(singleSource, Hit{ChunkID: fmt.Sprintf("s%d", i), SourceID: "only-src", Content: "short"})
+			singleSource = append(singleSource, Hit{ChunkID: fmt.Sprintf("s%d", i), SourceID: "only-src", Content: fmt.Sprintf("unique item %d", i)})
 		}
 		gotSingle := SelectContext(singleSource)
-		if len(gotSingle) != MaxContextChunks {
-			t.Fatalf("single source selected %d, want %d", len(gotSingle), MaxContextChunks)
+		if len(gotSingle) != maxContextChunksPerSource {
+			t.Fatalf("single source selected %d, want %d", len(gotSingle), maxContextChunksPerSource)
 		}
-		for i := range MaxContextChunks {
+		for i := range maxContextChunksPerSource {
 			if wantID := fmt.Sprintf("s%d", i); gotSingle[i].ChunkID != wantID {
 				t.Errorf("single[%d] = %q, want %q", i, gotSingle[i].ChunkID, wantID)
 			}
+		}
+	})
+
+	t.Run("deduplicates exact, bidirectional substring, and high-overlap near duplicates", func(t *testing.T) {
+		hits := []Hit{
+			{ChunkID: "d1", SourceID: "s1", Content: "The deployment runbook requires staging verification before production rollout."},
+			{ChunkID: "d2", SourceID: "s2", Content: "The deployment runbook requires staging verification before production rollout."},
+			{ChunkID: "d3", SourceID: "s3", Content: "requires staging verification before production"},
+			{ChunkID: "d4", SourceID: "s4", Content: "Always remember: the deployment runbook requires staging verification before production rollout today."},
+			{ChunkID: "d5", SourceID: "s5", Content: "deployment runbook requires staging verification production rollout"},
+			{ChunkID: "d6", SourceID: "s6", Content: "Database backup retention keeps thirty daily snapshots in cold storage."},
+		}
+		selected := SelectContext(hits)
+		if len(selected) != 2 || selected[0].ChunkID != "d1" || selected[1].ChunkID != "d6" {
+			t.Fatalf("selected = %+v, want [d1 d6]", selected)
+		}
+	})
+
+	t.Run("RenderContextForQuery enforces per-chunk snippet cap and post-quoting MaxContextRenderBytes", func(t *testing.T) {
+		longText := strings.Repeat("Deployment verification step ensures rollback readiness. ", 30)
+		hits := []Hit{
+			{ChunkID: "r1", SourceID: "s1", Label: "runbook.md", Heading: "Deploy", Ordinal: 0, Content: longText},
+			{ChunkID: "r2", SourceID: "s2", Label: "html.md", Heading: "Escaping", Ordinal: 1, Content: strings.Repeat("<script>&\"日本語🚀", 250)},
+			{ChunkID: "r3", SourceID: "s3", Label: "extra.md", Heading: "Extra", Ordinal: 2, Content: strings.Repeat("Additional operations guidance for incident response. ", 30)},
+			{ChunkID: "r4", SourceID: "s4", Label: "more.md", Heading: "More", Ordinal: 3, Content: strings.Repeat("Secondary failover checklist for regional clusters. ", 30)},
+			{ChunkID: "r5", SourceID: "s5", Label: "last.md", Heading: "Last", Ordinal: 4, Content: strings.Repeat("Final audit checklist for quarterly compliance review. ", 30)},
+		}
+		rendered := RenderContextForQuery(hits, "rollback readiness")
+		if rendered.Block == "" || len(rendered.Block) > MaxContextRenderBytes {
+			t.Fatalf("rendered bytes = %d, want 1..%d", len(rendered.Block), MaxContextRenderBytes)
+		}
+		if !utf8.ValidString(rendered.Block) {
+			t.Fatal("rendered block is not valid UTF-8")
+		}
+		if !strings.HasPrefix(rendered.Block, contextHeader+"\n") || !strings.HasSuffix(rendered.Block, ContextEnd) {
+			t.Fatalf("rendered block missing framing: %q", rendered.Block[:min(80, len(rendered.Block))])
+		}
+
+		pathological := RenderContextForQuery([]Hit{{
+			ChunkID: "p1", SourceID: "s1", Label: "escape.md", Heading: "Tags", Ordinal: 0,
+			Content: strings.Repeat("<>&\"日本語", 200),
+		}}, "")
+		if pathological.Block == "" || len(pathological.Block) > MaxContextRenderBytes {
+			t.Fatalf("pathological rendered bytes = %d, want 1..%d", len(pathological.Block), MaxContextRenderBytes)
+		}
+		if !utf8.ValidString(pathological.Block) {
+			t.Fatal("pathological rendered block is not valid UTF-8")
+		}
+		if len(pathological.ChunkIDs) != 1 || pathological.ChunkIDs[0] != "p1" {
+			t.Fatalf("pathological chunk IDs = %v, want [p1]", pathological.ChunkIDs)
 		}
 	})
 
@@ -160,11 +221,12 @@ func TestSelectContextContinuesPastOversizedChunksAndDiversifiesSources(t *testi
 
 func TestSelectContextFirstChunkOfFourByteRunesStillFits(t *testing.T) {
 	content := strings.Repeat("\U0001F600", MaxChunkRunes)
+	cappedTokens := max(min(len(content), MaxContextChunkRunes*4)/4, 1)
 	if got := SelectContext([]Hit{hitWithContent("c0", content)}); len(got) != 1 {
-		t.Fatalf("a full chunk of 4-byte runes did not fit: %d bytes, %d tokens", len(content), estimateTokens(content))
+		t.Fatalf("a full chunk of 4-byte runes did not fit: %d bytes, %d tokens", len(content), cappedTokens)
 	}
-	if utf8.RuneCountInString(content) != MaxChunkRunes || estimateTokens(content) != MaxContextTokens {
-		t.Errorf("worst case = %d tokens", estimateTokens(content))
+	if utf8.RuneCountInString(content) != MaxChunkRunes || cappedTokens != MaxContextChunkRunes {
+		t.Errorf("capped worst case = %d tokens, want %d", cappedTokens, MaxContextChunkRunes)
 	}
 }
 

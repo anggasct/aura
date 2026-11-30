@@ -452,3 +452,60 @@ func TestKnowledgeJournalWrittenBeforeModeExistedStillDecodes(t *testing.T) {
 		t.Errorf("decoded = %+v", got)
 	}
 }
+
+func TestContextProviderOmittedUntrustedChunkDoesNotTaintTurn(t *testing.T) {
+	index := &contextTestIndex{
+		hits: []Hit{
+			{
+				ChunkID:    "trusted-1",
+				SourceID:   "src-t1",
+				Collection: "owner-notes",
+				Label:      "notes-a.md",
+				Heading:    "Policy Alpha",
+				Ordinal:    0,
+				Content:    "alpha policy " + strings.Repeat("日", 580),
+				Trusted:    true,
+			},
+			{
+				ChunkID:    "trusted-2",
+				SourceID:   "src-t2",
+				Collection: "owner-notes",
+				Label:      "notes-b.md",
+				Heading:    "Policy Beta",
+				Ordinal:    0,
+				Content:    "beta runbook " + strings.Repeat("本", 580),
+				Trusted:    true,
+			},
+			{
+				ChunkID:    "untrusted-omitted",
+				SourceID:   "src-u1",
+				Collection: "external-docs",
+				Label:      "ext.md",
+				Heading:    "External",
+				Ordinal:    0,
+				Content:    "omega external " + strings.Repeat("語", 580),
+				Trusted:    false,
+			},
+		},
+	}
+	provider := newTestContextProvider(t, index)
+	req := contextTurnRequest("owner-notes", "external-docs")
+	req.Parts = []runtimeingress.InputPart{{Text: "alpha beta omega"}}
+	blocks, err := provider.TurnContext(t.Context(), req)
+	if err != nil {
+		t.Fatalf("TurnContext: %v", err)
+	}
+	if len(blocks) != 1 {
+		t.Fatalf("blocks = %d, want 1", len(blocks))
+	}
+	if blocks[0].Taint != nil {
+		t.Fatalf("omitted untrusted chunk tainted owner turn: %+v", blocks[0].Taint)
+	}
+	ev := decodeContextRetrieved(t, &blocks[0].Events[0])
+	if !slices.Equal(ev.ChunkIDs, []string{"trusted-1", "trusted-2"}) {
+		t.Fatalf("rendered chunk_ids = %v, want [trusted-1 trusted-2]", ev.ChunkIDs)
+	}
+	if len(blocks[0].Content) > MaxContextRenderBytes {
+		t.Fatalf("block bytes = %d, want <= %d", len(blocks[0].Content), MaxContextRenderBytes)
+	}
+}
