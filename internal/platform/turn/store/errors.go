@@ -19,6 +19,11 @@ const (
 	ErrorCodeEventSequenceInvalid      ErrorCode = "event_sequence_invalid"
 	ErrorCodeEventSchemaVersionInvalid ErrorCode = "event_schema_version_invalid"
 	ErrorCodeEventPayloadInvalid       ErrorCode = "event_payload_invalid"
+	ErrorCodeEventBoundaryInvalid      ErrorCode = "event_boundary_invalid"
+	ErrorCodeReplaySourceChanged       ErrorCode = "replay_source_changed"
+	ErrorCodeReplayEventInvalid        ErrorCode = "replay_event_invalid"
+	ErrorCodeReplayTooLarge            ErrorCode = "replay_too_large"
+	ErrorCodePolicyDenied              ErrorCode = "policy_denied"
 )
 
 func errorf(code ErrorCode, detail string) error {

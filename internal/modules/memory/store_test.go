@@ -307,8 +307,9 @@ func TestMemoryStore_SchemaAppliesLatest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersions(): %v", err)
 	}
-	if latest != embeddingTableStepVersion || applied != embeddingTableStepVersion {
-		t.Errorf("schema = applied %d latest %d, want %d", applied, latest, embeddingTableStepVersion)
+	wantLatest := migrations[len(migrations)-1].Version
+	if applied != wantLatest || latest != wantLatest || latest < embeddingTableStepVersion {
+		t.Errorf("schema = applied %d latest %d, want %d (>= %d)", applied, latest, wantLatest, embeddingTableStepVersion)
 	}
 	var ftsSQL string
 	if err := db.QueryRowContext(t.Context(), `SELECT sql FROM sqlite_master WHERE name = 'memory_document_fts'`).Scan(&ftsSQL); err != nil {

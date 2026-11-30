@@ -21,7 +21,15 @@ func (s *sqliteEventStore) LatestByKind(ctx context.Context, sessionID, kind str
 	if limit <= 0 {
 		return nil, errorf(ErrorCodeInvalidArgument, "limit must be positive")
 	}
-	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+	q := sqlite.Conn(ctx, s.db)
+	if kind == ContextSummaryEventKind {
+		return latestContextSummariesWithLineage(ctx, q, sessionID, limit)
+	}
+	return latestSingleSessionByKind(ctx, q, sessionID, kind, limit)
+}
+
+func latestSingleSessionByKind(ctx context.Context, q sqlite.Querier, sessionID, kind string, limit int) ([]turn.Event, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT `+selectRuntimeEventColumns+`
 		 FROM runtime_event
 		 WHERE session_id = ? AND kind = ?

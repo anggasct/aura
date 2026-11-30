@@ -157,6 +157,9 @@ CREATE TABLE scheduled_occurrence (id TEXT PRIMARY KEY, job_id TEXT NOT NULL REF
 table session on session
 CREATE TABLE session (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT 'main')
 
+table session_fork on session_fork
+CREATE TABLE session_fork (id TEXT PRIMARY KEY, source_session_id TEXT NOT NULL REFERENCES session(id) ON DELETE RESTRICT, child_session_id TEXT NOT NULL UNIQUE REFERENCES session(id) ON DELETE CASCADE, source_sequence INTEGER NOT NULL CHECK (source_sequence > 0), source_event_digest TEXT NOT NULL, idempotency_key TEXT UNIQUE, created_at TEXT NOT NULL, CHECK (source_session_id <> child_session_id))
+
 table session_handoff on session_handoff
 CREATE TABLE session_handoff (session_id TEXT PRIMARY KEY REFERENCES session(id) ON DELETE CASCADE, reason TEXT NOT NULL, opened_at TEXT NOT NULL, released_at TEXT, principal_id TEXT NOT NULL DEFAULT '', agent_id TEXT NOT NULL DEFAULT '', account TEXT NOT NULL DEFAULT '', reply_channel_id TEXT NOT NULL DEFAULT '', channel TEXT NOT NULL DEFAULT 'discord' CHECK (channel IN ('discord','telegram','http','email')), reply_thread_id TEXT NOT NULL DEFAULT '')
 
@@ -318,6 +321,9 @@ CREATE INDEX runtime_event_turn_idx ON runtime_event(turn_id, session_id, sequen
 
 index scheduled_occurrence_job_idx on scheduled_occurrence
 CREATE INDEX scheduled_occurrence_job_idx ON scheduled_occurrence(job_id, scheduled_for_utc)
+
+index session_fork_source_idx on session_fork
+CREATE INDEX session_fork_source_idx ON session_fork(source_session_id, source_sequence, created_at, id)
 
 index session_handoff_open_idx on session_handoff
 CREATE INDEX session_handoff_open_idx ON session_handoff(released_at, opened_at)

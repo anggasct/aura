@@ -47,7 +47,65 @@ func (e *SessionEraser) ErasePrincipal(ctx context.Context, state *principal.Era
 	if !scope.Apply || count == 0 {
 		return nil
 	}
+	if !e.runSessions {
+		if err := deleteOwnedSessionsBottomUp(ctx, conn, scope.PrincipalID); err != nil {
+			return err
+		}
+		return nil
+	}
 	if _, err := conn.ExecContext(ctx, deleteQuery, scope.PrincipalID); err != nil {
+		return classify(fmt.Errorf("erase principal data: %w", err))
+	}
+	return nil
+}
+
+func listOwnedForkSessionIDs(ctx context.Context, conn sqlite.Querier, ownerID string) ([]string, error) {
+	rows, err := conn.QueryContext(ctx, `
+		WITH RECURSIVE fork_tree(id, depth) AS (
+			SELECT s.id, 0
+			FROM session s
+			WHERE s.owner_id = ? AND NOT `+runSessionPredicate+`
+			  AND NOT EXISTS (SELECT 1 FROM session_fork f WHERE f.child_session_id = s.id)
+			UNION ALL
+			SELECT f.child_session_id, ft.depth + 1
+			FROM session_fork f
+			JOIN fork_tree ft ON ft.id = f.source_session_id
+			JOIN session cs ON cs.id = f.child_session_id
+			WHERE cs.owner_id = ? AND ft.depth < 64
+		)
+		SELECT id FROM fork_tree ORDER BY depth DESC, id ASC`,
+		ownerID, ownerID,
+	)
+	if err != nil {
+		return nil, classify(fmt.Errorf("list owned fork sessions: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+
+	var orderedIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, classify(fmt.Errorf("scan owned fork session: %w", err))
+		}
+		orderedIDs = append(orderedIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classify(fmt.Errorf("iterate owned fork sessions: %w", err))
+	}
+	return orderedIDs, nil
+}
+
+func deleteOwnedSessionsBottomUp(ctx context.Context, conn sqlite.Querier, ownerID string) error {
+	orderedIDs, err := listOwnedForkSessionIDs(ctx, conn, ownerID)
+	if err != nil {
+		return err
+	}
+	for _, id := range orderedIDs {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM session WHERE id = ? AND owner_id = ?`, id, ownerID); err != nil {
+			return classify(fmt.Errorf("erase principal session %s: %w", id, err))
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM session WHERE owner_id = ? AND NOT `+runSessionPredicate, ownerID); err != nil {
 		return classify(fmt.Errorf("erase principal data: %w", err))
 	}
 	return nil
