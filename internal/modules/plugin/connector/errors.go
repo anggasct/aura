@@ -32,6 +32,7 @@ type callFailure struct {
 	reported    string
 	requestSent bool
 	backoffWait bool
+	timeout     bool
 	cause       error
 }
 

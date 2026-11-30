@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/resilience"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -55,7 +56,7 @@ func (c *Client) ensureConnected(ctx context.Context) error {
 			c.mu.Unlock()
 			return Errorf(ErrServerUnavailable, "client session is not connected")
 		}
-		if c.cfg.Restart == nil && c.cfg.Circuit == nil && c.circuitCfg == nil {
+		if c.cfg.Restart == nil && c.cfg.Circuit == nil && c.circuitCfg == nil && !c.customSupervisor {
 			c.mu.Unlock()
 			return Errorf(ErrServerUnavailable, "server %q reconnect budget exhausted", c.cfg.Name)
 		}
@@ -89,9 +90,17 @@ func (c *Client) ensureConnected(ctx context.Context) error {
 			c.mu.Unlock()
 			return nil
 		}
-		if c.cfg.Restart != nil && !c.reconnectAllowedLocked(time.Now()) {
-			c.mu.Unlock()
-			return Errorf(ErrServerUnavailable, "server %q reconnect budget exhausted", c.cfg.Name)
+		if c.supervisor.Snapshot().State == resilience.CircuitHalfOpen {
+			c.restarts = nil
+		} else if c.cfg.Restart != nil {
+			now := time.Now()
+			if c.circuitNow != nil {
+				now = c.circuitNow()
+			}
+			if !c.reconnectAllowedLocked(now) {
+				c.mu.Unlock()
+				return Errorf(ErrServerUnavailable, "server %q reconnect budget exhausted", c.cfg.Name)
+			}
 		}
 		c.supervisor.RecordRestartAttempt("reconnect")
 		err = c.connectLocked(ctx, nil)

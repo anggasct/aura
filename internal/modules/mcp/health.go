@@ -96,7 +96,11 @@ func (c *ServerChecker) Check(ctx context.Context) []health.Finding {
 			detail = "MCP server " + status.Name + " quarantined after crash loop"
 		case status.CircuitState == resilience.CircuitOpen:
 			findingCode = string(resilience.ErrCircuitOpen)
-			detail = "MCP server " + status.Name + " circuit open until " + status.NextProbeAt.UTC().Format(time.RFC3339)
+			if !status.NextProbeAt.IsZero() {
+				detail = "MCP server " + status.Name + " circuit open until " + status.NextProbeAt.UTC().Format(time.RFC3339)
+			} else {
+				detail = "MCP server " + status.Name + " circuit open"
+			}
 		case code != "":
 			findingCode = findingCodeFor(code)
 			detail = "server " + status.Name + " is not running (" + string(code) + ")"

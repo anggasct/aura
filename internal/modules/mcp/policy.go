@@ -78,5 +78,6 @@ func WithCircuitConfig(kind resilience.DependencyKind, id string, cfg resilience
 func WithSupervisor(supervisor *resilience.Supervisor) ClientOption {
 	return func(c *Client) {
 		c.supervisor = supervisor
+		c.customSupervisor = supervisor != nil
 	}
 }

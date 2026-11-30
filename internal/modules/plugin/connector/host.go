@@ -331,7 +331,9 @@ func (h *host) requestFailure(ctx, callCtx context.Context, err error) *callFail
 	case ctx.Err() != nil:
 		return wrapFailure(ErrBackendUnavailable, ctx.Err(), "the call was cancelled")
 	case callCtx.Err() != nil:
-		return failf(ErrRPCLimit, "the call exceeded its time limit")
+		fail := failf(ErrRPCLimit, "the call exceeded its time limit")
+		fail.timeout = true
+		return fail
 	case errors.As(err, &coded):
 		return &callFailure{code: coded.Code, detail: coded.Detail}
 	default:
@@ -361,7 +363,7 @@ func isConnectorHealthFailure(ctx context.Context, fail *callFailure) bool {
 	if fail == nil || fail.backoffWait || ctx.Err() != nil {
 		return false
 	}
-	return fail.code == ErrBackendUnavailable || fail.code == ErrRPCLimit
+	return fail.code == ErrBackendUnavailable || (fail.code == ErrRPCLimit && fail.timeout)
 }
 
 func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *callFailure) {
@@ -392,7 +394,9 @@ func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *cal
 			return nil, wrapFailure(ErrBackendUnavailable, ctx.Err(), "the call was cancelled")
 		}
 		permit.Complete(resilience.ProbeFailure, "acquire_timeout")
-		return nil, failf(ErrRPCLimit, "the call exceeded its time limit")
+		fail := failf(ErrRPCLimit, "the call exceeded its time limit")
+		fail.timeout = true
+		return nil, fail
 	}
 	defer h.release()
 

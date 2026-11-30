@@ -45,6 +45,7 @@ type Client struct {
 	circuitNow       func() time.Time
 	onTransition     func(resilience.TransitionEvent)
 	supervisor       *resilience.Supervisor
+	customSupervisor bool
 	mu               sync.Mutex
 	closed           bool
 	draining         atomic.Bool
@@ -140,10 +141,15 @@ func (c *Client) CircuitSnapshot() resilience.Snapshot {
 }
 
 func (c *Client) ResetCircuit() {
-	if c == nil || c.supervisor == nil {
+	if c == nil {
 		return
 	}
-	c.supervisor.Reset()
+	c.mu.Lock()
+	c.restarts = nil
+	c.mu.Unlock()
+	if c.supervisor != nil {
+		c.supervisor.Reset()
+	}
 }
 
 func (c *Client) Connect(ctx context.Context, customTransport sdk.Transport) error {

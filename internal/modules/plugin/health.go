@@ -148,8 +148,11 @@ func (c *Checker) Check(ctx context.Context) []health.Finding {
 				findings = append(findings, c.finding(ErrorCode(resilience.ErrQuarantined), status.ID, health.StatusDegraded,
 					"plugin "+status.ID+" quarantined after crash loop", at))
 			} else if status.CircuitState == resilience.CircuitOpen {
-				findings = append(findings, c.finding(ErrorCode(resilience.ErrCircuitOpen), status.ID, health.StatusDegraded,
-					"plugin "+status.ID+" circuit open until "+status.NextProbeAt.UTC().Format(time.RFC3339), at))
+				detail := "plugin " + status.ID + " circuit open"
+				if !status.NextProbeAt.IsZero() {
+					detail += " until " + status.NextProbeAt.UTC().Format(time.RFC3339)
+				}
+				findings = append(findings, c.finding(ErrorCode(resilience.ErrCircuitOpen), status.ID, health.StatusDegraded, detail, at))
 			}
 			if len(status.Drift) == 0 {
 				continue
