@@ -5,13 +5,18 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/anggasct/aura/internal/platform/textsearch"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 const (
-	MaxContextChunks = 5
-	MaxContextTokens = 1500
+	MaxContextChunks      = 5
+	MaxContextTokens      = 1500
+	MaxContextChunkRunes  = 600
+	MaxContextRenderBytes = 4096
 
 	DefaultSearchLimit = 5
 	MaxSearchLimit     = 10
@@ -21,6 +26,13 @@ const (
 	KnowledgeTrust = "untrusted_external"
 
 	maxContextChunksPerSource = 2
+	minContextSubstringRunes  = 24
+	minContextJaccardTokens   = 5
+	contextJaccardNum         = 7
+	contextJaccardDen         = 10
+	minContextOverlapTokens   = 3
+	contextOverlapNum         = 4
+	contextOverlapDen         = 5
 )
 
 const (
@@ -45,43 +57,206 @@ func cleanHeading(heading string) string {
 	return truncateRunes(strings.Join(strings.Fields(cleanText(heading)), " "), MaxHeadingRunes)
 }
 
+type contextDedupeEntry struct {
+	normalized string
+	runeCount  int
+	tokens     map[string]struct{}
+}
+
+func makeContextDedupeEntry(content string) contextDedupeEntry {
+	normalized := strings.ToLower(strings.Join(strings.Fields(cleanText(content)), " "))
+	rawTokens := textsearch.Tokenize(normalized)
+	tokens := make(map[string]struct{}, len(rawTokens))
+	for _, tok := range rawTokens {
+		if tok != "" {
+			tokens[tok] = struct{}{}
+		}
+	}
+	return contextDedupeEntry{
+		normalized: normalized,
+		runeCount:  utf8.RuneCountInString(normalized),
+		tokens:     tokens,
+	}
+}
+
+func isContextNearDuplicate(cand contextDedupeEntry, seen []contextDedupeEntry) bool {
+	if cand.normalized == "" {
+		return false
+	}
+	for i := range seen {
+		entry := &seen[i]
+		if cand.normalized == entry.normalized {
+			return true
+		}
+		shorter, longer, shorterRunes := cand.normalized, entry.normalized, cand.runeCount
+		if entry.runeCount < cand.runeCount {
+			shorter, longer, shorterRunes = entry.normalized, cand.normalized, entry.runeCount
+		}
+		if shorterRunes >= minContextSubstringRunes && strings.Contains(longer, shorter) {
+			return true
+		}
+		if len(cand.tokens) == 0 || len(entry.tokens) == 0 {
+			continue
+		}
+		inter := 0
+		small, large := cand.tokens, entry.tokens
+		if len(large) < len(small) {
+			small, large = large, small
+		}
+		for tok := range small {
+			if _, ok := large[tok]; ok {
+				inter++
+			}
+		}
+		if len(cand.tokens) >= minContextJaccardTokens && len(entry.tokens) >= minContextJaccardTokens {
+			union := len(cand.tokens) + len(entry.tokens) - inter
+			if union > 0 && inter*contextJaccardDen >= union*contextJaccardNum {
+				return true
+			}
+		}
+		minLen := min(len(cand.tokens), len(entry.tokens))
+		if minLen >= minContextOverlapTokens && inter*contextOverlapDen >= minLen*contextOverlapNum {
+			return true
+		}
+	}
+	return false
+}
+
 func SelectContext(hits []Hit) []Hit {
 	selected := make([]Hit, 0, MaxContextChunks)
 	perSource := make(map[string]int, len(hits))
-	skipped := make([]Hit, 0, len(hits))
+	seenChunkIDs := make(map[string]struct{}, len(hits))
+	seenContent := make([]contextDedupeEntry, 0, MaxContextChunks)
 	tokens := 0
 	for i := range hits {
 		if len(selected) == MaxContextChunks {
 			break
 		}
 		hit := hits[i]
-		if perSource[hit.SourceID] >= maxContextChunksPerSource {
-			skipped = append(skipped, hit)
+		if hit.ChunkID != "" {
+			if _, dup := seenChunkIDs[hit.ChunkID]; dup {
+				continue
+			}
+		}
+		sourceKey := hit.SourceID
+		if sourceKey == "" {
+			if hit.ChunkID != "" {
+				sourceKey = "chunk:" + hit.ChunkID
+			} else {
+				sourceKey = fmt.Sprintf("idx:%d", i)
+			}
+		}
+		if perSource[sourceKey] >= maxContextChunksPerSource {
 			continue
 		}
-		cost := estimateTokens(hit.Content)
+		entry := makeContextDedupeEntry(hit.Content)
+		if isContextNearDuplicate(entry, seenContent) {
+			continue
+		}
+		cappedLen := min(len(hit.Content), MaxContextChunkRunes*4)
+		cost := max(cappedLen/4, 1)
 		if tokens+cost > MaxContextTokens {
 			continue
 		}
 		tokens += cost
-		perSource[hit.SourceID]++
+		perSource[sourceKey]++
+		if hit.ChunkID != "" {
+			seenChunkIDs[hit.ChunkID] = struct{}{}
+		}
+		seenContent = append(seenContent, entry)
 		selected = append(selected, hit)
-	}
-	for i := range skipped {
-		if len(selected) == MaxContextChunks {
-			break
-		}
-		cost := estimateTokens(skipped[i].Content)
-		if tokens+cost > MaxContextTokens {
-			continue
-		}
-		tokens += cost
-		selected = append(selected, skipped[i])
 	}
 	return selected
 }
 
+func truncateContextText(text string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	bodyLimit := max(limit-3, 1)
+	floor := max(bodyLimit-48, bodyLimit/2)
+	cut := bodyLimit
+	found := false
+	for i := bodyLimit - 1; i >= floor; i-- {
+		if isSentenceBoundarySpace(runes, 0, i) {
+			cut = i
+			found = true
+			break
+		}
+	}
+	if !found {
+		if bodyLimit < len(runes) && unicode.IsSpace(runes[bodyLimit]) {
+			cut = bodyLimit
+		} else {
+			for i := bodyLimit - 1; i >= floor; i-- {
+				if unicode.IsSpace(runes[i]) {
+					cut = i
+					break
+				}
+			}
+		}
+	}
+	trimmed := strings.TrimSpace(string(runes[:cut]))
+	if trimmed == "" {
+		return string(runes[:bodyLimit]) + "..."
+	}
+	return trimmed + "..."
+}
+
+func formatContextPassage(hit *Hit, heading, text string) string {
+	return fmt.Sprintf("passage [id=%s source=%s#%d trust=%s] heading: %s text: %s\n",
+		hit.ChunkID, sanitizeLabel(hit.Label), hit.Ordinal, KnowledgeTrust,
+		turn.QuoteUntrusted(heading), turn.QuoteUntrusted(text))
+}
+
+func fitFirstContextPassage(hit *Hit, heading, text string, maxLineBytes int) string {
+	if line := formatContextPassage(hit, heading, text); len(line) <= maxLineBytes {
+		return line
+	}
+	runes := []rune(text)
+	lo, hi := 0, len(runes)
+	best := ""
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		candidateText := string(runes[:mid])
+		if mid < len(runes) && mid > 3 {
+			candidateText = strings.TrimSpace(string(runes[:mid-3])) + "..."
+		}
+		line := formatContextPassage(hit, heading, candidateText)
+		if len(line) <= maxLineBytes {
+			best = line
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best != "" {
+		return best
+	}
+	headRunes := []rune(heading)
+	lo, hi = 0, len(headRunes)
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		line := formatContextPassage(hit, string(headRunes[:mid]), "")
+		if len(line) <= maxLineBytes {
+			best = line
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return best
+}
+
 func RenderContext(hits []Hit) Rendered {
+	return RenderContextForQuery(hits, "")
+}
+
+func RenderContextForQuery(hits []Hit, query string) Rendered {
 	if len(hits) == 0 {
 		return Rendered{}
 	}
@@ -89,14 +264,40 @@ func RenderContext(hits []Hit) Rendered {
 	block.WriteString(contextHeader + "\n")
 	ids := make([]string, 0, len(hits))
 	for i := range hits {
-		if i > 0 {
+		hit := &hits[i]
+		heading := cleanHeading(hit.Heading)
+		var text string
+		if query != "" {
+			text, _ = ExtractSnippet(hit.Content, query, MaxContextChunkRunes)
+		} else {
+			text = truncateContextText(cleanText(hit.Content), MaxContextChunkRunes)
+		}
+		line := formatContextPassage(hit, heading, text)
+		sepLen := 0
+		if len(ids) > 0 {
+			sepLen = len(passageSeparator) + 1
+		}
+		if block.Len()+sepLen+len(line)+len(ContextEnd) > MaxContextRenderBytes {
+			if len(ids) > 0 {
+				continue
+			}
+			maxLineBytes := MaxContextRenderBytes - block.Len() - len(ContextEnd)
+			if maxLineBytes <= 0 {
+				break
+			}
+			line = fitFirstContextPassage(hit, heading, text, maxLineBytes)
+			if line == "" {
+				break
+			}
+		}
+		if len(ids) > 0 {
 			block.WriteString(passageSeparator + "\n")
 		}
-		hit := &hits[i]
-		fmt.Fprintf(&block, "passage [id=%s source=%s#%d trust=%s] heading: %s text: %s\n",
-			hit.ChunkID, sanitizeLabel(hit.Label), hit.Ordinal, KnowledgeTrust,
-			turn.QuoteUntrusted(cleanHeading(hit.Heading)), turn.QuoteUntrusted(cleanText(hit.Content)))
+		block.WriteString(line)
 		ids = append(ids, hit.ChunkID)
+	}
+	if len(ids) == 0 {
+		return Rendered{}
 	}
 	block.WriteString(ContextEnd)
 	return Rendered{Block: block.String(), ChunkIDs: ids}

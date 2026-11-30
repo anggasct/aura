@@ -286,8 +286,8 @@ func TestSplitChunksBuildsHierarchicalHeadingsAndPreservesBlocks(t *testing.T) {
 	})
 
 	t.Run("v1 to current refresh invalidates top-level and heading-less chunks and re-embeds with label", func(t *testing.T) {
-		if IngestVersion != 3 {
-			t.Fatalf("IngestVersion = %d, want 3", IngestVersion)
+		if IngestVersion != 4 {
+			t.Fatalf("IngestVersion = %d, want 4", IngestVersion)
 		}
 		ctx := t.Context()
 		db, store := newEmbeddingStore(t)
@@ -604,9 +604,9 @@ func TestSplitChunksOverlapNeverStartsMidWord(t *testing.T) {
 	})
 }
 
-func TestSplitChunksDigestVersionIsV3(t *testing.T) {
-	if chunkDigestVersion != "v3" {
-		t.Fatalf("chunkDigestVersion = %q, want %q", chunkDigestVersion, "v3")
+func TestSplitChunksDigestVersionIsV4(t *testing.T) {
+	if chunkDigestVersion != "v4" {
+		t.Fatalf("chunkDigestVersion = %q, want %q", chunkDigestVersion, "v4")
 	}
 	label := "guide.md"
 	heading := "Overview"
@@ -615,14 +615,14 @@ func TestSplitChunksDigestVersionIsV3(t *testing.T) {
 	if exceeded || len(chunks) != 1 {
 		t.Fatalf("chunks = %+v exceeded = %v", chunks, exceeded)
 	}
-	wantSum := sha256.Sum256([]byte("v3\x00" + label + "\x00" + heading + "\x00" + body))
+	wantSum := sha256.Sum256([]byte("v4\x00" + label + "\x00" + heading + "\x00" + body))
 	wantHex := hex.EncodeToString(wantSum[:])
 	if chunks[0].SHA256 != wantHex {
 		t.Fatalf("digest = %q, want %q", chunks[0].SHA256, wantHex)
 	}
-	v2Sum := sha256.Sum256([]byte("v2\x00" + label + "\x00" + heading + "\x00" + body))
-	if chunks[0].SHA256 == hex.EncodeToString(v2Sum[:]) {
-		t.Fatal("v3 digest matched v2 digest")
+	v3Sum := sha256.Sum256([]byte("v3\x00" + label + "\x00" + heading + "\x00" + body))
+	if chunks[0].SHA256 == hex.EncodeToString(v3Sum[:]) {
+		t.Fatal("v4 digest matched v3 digest")
 	}
 	again, _ := SplitChunks(label, "# "+heading+"\n"+body, 10)
 	if again[0].SHA256 != chunks[0].SHA256 {
@@ -631,6 +631,167 @@ func TestSplitChunksDigestVersionIsV3(t *testing.T) {
 	otherBody, _ := SplitChunks(label, "# "+heading+"\n"+body+" Extra.", 10)
 	if otherBody[0].SHA256 == chunks[0].SHA256 {
 		t.Fatal("digest did not change when content changed")
+	}
+}
+
+func TestSplitChunksOverlapSnapsToCleanBoundariesAndTrimsArtifacts(t *testing.T) {
+	t.Run("multi-sentence prose overlap starts at sentence boundary not mid-sentence", func(t *testing.T) {
+		var sb strings.Builder
+		for i := 1; i <= 40; i++ {
+			fmt.Fprintf(&sb, "Policy sentence %02d defines a distinct operational rule clearly. ", i)
+		}
+		chunks, exceeded := SplitChunks("policy.md", strings.TrimSpace(sb.String()), 20)
+		if exceeded || len(chunks) < 2 {
+			t.Fatalf("chunks = %d exceeded = %v, want >= 2", len(chunks), exceeded)
+		}
+		for i := 1; i < len(chunks); i++ {
+			if !strings.HasPrefix(chunks[i].Content, "Policy sentence ") {
+				t.Errorf("chunk %d started mid-sentence: %q", i, chunks[i].Content[:min(40, len(chunks[i].Content))])
+			}
+		}
+	})
+
+	t.Run("snapOverlapStart preserves clean target boundary and prefers paragraph then line then sentence", func(t *testing.T) {
+		clean := []rune("First sentence. Second sentence. Third sentence.")
+		target := len([]rune("First sentence. "))
+		if got := snapOverlapStart(clean, 0, target, len(clean)); got != target {
+			t.Errorf("clean target = %d, want %d", got, target)
+		}
+
+		para := []rune("word1 word2 word3\n\nNext paragraph here.")
+		paraTarget := len([]rune("word1 "))
+		wantPara := len([]rune("word1 word2 word3\n\n"))
+		if got := snapOverlapStart(para, 0, paraTarget, len(para)); got != wantPara {
+			t.Errorf("paragraph snap = %d (%q), want %d (%q)", got, string(para[got:]), wantPara, string(para[wantPara:]))
+		}
+
+		bullet := []rune("word1 word2 word3\n- bullet item here.")
+		bulletTarget := len([]rune("word1 "))
+		wantBullet := len([]rune("word1 word2 word3\n"))
+		if got := snapOverlapStart(bullet, 0, bulletTarget, len(bullet)); got != wantBullet {
+			t.Errorf("bullet snap = %d (%q), want %d (%q)", got, string(bullet[got:]), wantBullet, string(bullet[wantBullet:]))
+		}
+	})
+
+	t.Run("trims clipped leading delimiter and bare heading artifacts while preserving hashtags", func(t *testing.T) {
+		cases := []struct {
+			in   string
+			want string
+		}{
+			{in: "---\nActual content.", want: "Actual content."},
+			{in: "  ***  \n___\n===\nReal body.", want: "Real body."},
+			{in: "## \n###\t\nKept line.", want: "Kept line."},
+			{in: "#hashtag stays intact.", want: "#hashtag stays intact."},
+			{in: "---\n### ", want: ""},
+		}
+		for _, tc := range cases {
+			got := strings.TrimSpace(trimOverlapLeadingArtifacts(tc.in))
+			if got != tc.want {
+				t.Errorf("trimOverlapLeadingArtifacts(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("truncateRunes snaps to word boundary", func(t *testing.T) {
+		got := truncateRunes("Alpha beta gamma delta epsilon zeta", 20)
+		if got != "Alpha beta gamma" {
+			t.Errorf("truncateRunes = %q, want %q", got, "Alpha beta gamma")
+		}
+		exact := truncateRunes("Alpha beta gamma", 10)
+		if exact != "Alpha beta" {
+			t.Errorf("truncateRunes exact space = %q, want %q", exact, "Alpha beta")
+		}
+	})
+}
+
+func TestRefreshFromV3RechunksUnchangedProseSource(t *testing.T) {
+	ctx := t.Context()
+	db, store := newEmbeddingStore(t)
+	uri := "/docs/policy-v3.md"
+	label := "policy-v3.md"
+	var prose strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&prose, "Policy sentence %02d explains an important operational rule clearly. ", i)
+	}
+	content := "# Policy\n" + strings.TrimSpace(prose.String())
+	bodySum := sha256.Sum256([]byte(content))
+	contentSHA := hex.EncodeToString(bodySum[:])
+	staleChunk := content[:800]
+	v3Sum := sha256.Sum256([]byte("v3\x00" + label + "\x00Policy\x00" + staleChunk))
+	v3Digest := hex.EncodeToString(v3Sum[:])
+
+	_, err := store.ReplaceSource(ctx, &SourceWrite{
+		Collection:    "ops",
+		Kind:          SourceKindFile,
+		URI:           uri,
+		Label:         label,
+		ContentSHA256: contentSHA,
+		IngestVersion: 3,
+		IngestedAt:    time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC),
+		Chunks:        []Chunk{{Ordinal: 0, Heading: "Policy", Content: staleChunk, SHA256: v3Digest}},
+		CollectionCap: MaxChunksPerCollection,
+		TotalCap:      MaxChunksTotal,
+	})
+	if err != nil {
+		t.Fatalf("seed v3 source: %v", err)
+	}
+
+	svc, err := NewService(&Deps{
+		Store:   store,
+		Secrets: &fakeSecrets{},
+		Reducer: func(context.Context, []byte, int64) (string, bool, error) { return "", false, nil },
+		HTTP:    &fakeDoer{},
+		Actions: &recordedActions{},
+		Now:     func() time.Time { return time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	prepared, err := svc.PrepareStream(ctx, "ops", &Stream{
+		URI:       uri,
+		Name:      label,
+		MediaType: "text/markdown",
+		Size:      int64(len(content)),
+		Reader:    strings.NewReader(content),
+	})
+	if err != nil {
+		t.Fatalf("PrepareStream: %v", err)
+	}
+	written, err := svc.Write(ctx, ActionRefresh, prepared)
+	if err != nil {
+		t.Fatalf("Write refresh: %v", err)
+	}
+	if written.Status != StatusReplaced || written.ChunksRemoved != 1 || written.ChunksAdded < 2 || written.ChunksKept != 0 {
+		t.Fatalf("v3->v4 refresh WriteResult = %+v, want replaced with 1 removed and >=2 added", written)
+	}
+	rec, found, err := store.GetSource(ctx, "ops", uri)
+	if err != nil || !found || rec.IngestVersion != IngestVersion {
+		t.Fatalf("source after refresh = %+v (found=%v, err=%v), want ingest_version=%d", rec, found, err, IngestVersion)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT content, content_sha256 FROM kb_chunk WHERE source_id = ? ORDER BY ordinal`, rec.ID)
+	if err != nil {
+		t.Fatalf("query chunks: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	count := 0
+	for rows.Next() {
+		var body, digest string
+		if err := rows.Scan(&body, &digest); err != nil {
+			t.Fatalf("scan chunk: %v", err)
+		}
+		if digest == v3Digest {
+			t.Fatalf("chunk %d still carries v3 digest", count)
+		}
+		if !strings.HasPrefix(body, "Policy sentence ") {
+			t.Errorf("chunk %d started mid-sentence: %q", count, body[:min(30, len(body))])
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows.Err: %v", err)
+	}
+	if count < 2 {
+		t.Fatalf("stored chunks = %d, want >= 2", count)
 	}
 }
 

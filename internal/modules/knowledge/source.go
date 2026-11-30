@@ -24,7 +24,7 @@ const (
 	MaxChunksPerSource     = 8000
 	MaxChunksPerCollection = 100000
 	MaxChunksTotal         = 500000
-	IngestVersion          = 3
+	IngestVersion          = 4
 
 	mediaTypePDF  = "application/pdf"
 	mediaTypeDOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
