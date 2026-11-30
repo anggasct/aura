@@ -1,6 +1,8 @@
 package plugin
 
 import (
+	"encoding/json"
+
 	"github.com/anggasct/aura/internal/platform/operation"
 )
 
@@ -15,10 +17,17 @@ const (
 	operationLogout  = "plugin.logout"
 	operationRemove  = "plugin.remove"
 	operationReview  = "plugin.review"
+	operationSearch  = "plugin.search"
 
-	maxPluginIDBytes   = 64
-	maxPluginCodeBytes = 64 << 10
+	maxPluginIDBytes    = 64
+	maxPluginRefBytes   = 113
+	maxSearchQueryBytes = 128
+	maxPluginCodeBytes  = 64 << 10
 )
+
+func int64Ptr(v int64) *int64 {
+	return &v
+}
 
 func fieldsOutput(kind operation.OutputKind, names ...string) operation.Output {
 	fields := make([]operation.OutputField, 0, len(names))
@@ -74,32 +83,45 @@ func Catalog() operation.Catalog {
 			},
 			{
 				ID:          operationInstall,
-				Summary:     "Copy a plugin bundle into quarantine without running it",
-				Description: "Copies a plugin bundle directory into quarantine without running it. Reinstalling the same version and digest is a no-op.",
+				Summary:     "Install a plugin from a directory or curated registry into quarantine",
+				Description: "Installs a plugin from a local bundle directory or curated registry reference into quarantine without running it. Reinstalling the same version and digest is a no-op. Manifest fields come from the plugin bundle.",
 				Texts: []operation.SurfaceText{
-					{Surface: operation.SurfaceCLI, Text: "Copies a plugin bundle directory from this host into quarantine without running it. Reinstalling the same version and digest is a no-op."},
-					{Surface: operation.SurfaceAgent, Text: "Copies a plugin bundle directory from the workspace into quarantine without running it. Reinstalling the same version and digest is a no-op."},
+					{Surface: operation.SurfaceCLI, Text: "Installs a plugin from a local bundle directory on this host or a curated registry id[@version] into quarantine without running it."},
+					{Surface: operation.SurfaceChat, Text: "Installs a plugin from the curated registry by id or id@version into quarantine without running it."},
+					{Surface: operation.SurfaceAgent, Text: "Installs a plugin from a workspace bundle directory or curated registry id[@version] into quarantine without running it."},
 				},
-				Exposure:      operation.ExposureAgent,
-				Risk:          operation.RiskChange,
-				Commit:        operation.CommitExternalIdempotent,
-				Surfaces:      []operation.Surface{operation.SurfaceCLI, operation.SurfaceAgent},
-				SurfaceReason: "plugin bundle directories are opened from the host CLI or agent workspace, not from chat",
-				Needs:         needs,
+				Exposure:        operation.ExposureAgent,
+				Risk:            operation.RiskChange,
+				Commit:          operation.CommitExternalIdempotent,
+				UntrustedOutput: true,
+				ReachesNetwork:  true,
+				Needs:           needs,
 				Params: []operation.Param{
 					{
 						Name:     "path",
 						Kind:     operation.KindPath,
 						Position: 1,
 						Required: true,
-						Summary:  "plugin bundle directory",
+						RefParam: "ref",
+						Surfaces: []operation.Surface{operation.SurfaceCLI, operation.SurfaceAgent},
+						Summary:  "local plugin bundle directory or curated registry id[@version]",
 						Texts: []operation.SurfaceText{
-							{Surface: operation.SurfaceCLI, Text: "plugin bundle directory path on this host"},
-							{Surface: operation.SurfaceAgent, Text: "plugin bundle directory path inside the workspace"},
+							{Surface: operation.SurfaceCLI, Text: "local plugin bundle directory on this host or curated registry id[@version]"},
+							{Surface: operation.SurfaceAgent, Text: "local plugin bundle directory inside the workspace or curated registry id[@version]"},
 						},
 					},
+					{
+						Name:      "ref",
+						Kind:      operation.KindString,
+						Position:  2,
+						Required:  true,
+						MinLength: 2,
+						MaxLength: maxPluginRefBytes,
+						Surfaces:  []operation.Surface{operation.SurfaceChat},
+						Summary:   "curated plugin id or id@version",
+					},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "id", "version", "digest", "state", "unchanged", "accepted", "changes", "next"),
+				Output: fieldsOutput(operation.OutputRecord, "id", "version", "digest", "state", "source", "unchanged", "accepted", "egress", "auth_kind", "capabilities", "tools", "changes", "next"),
 			},
 			{
 				ID:          operationList,
@@ -166,6 +188,49 @@ func Catalog() operation.Catalog {
 					"id", "name", "state", "version", "approved_version", "digest",
 					"description", "backend", "auth", "capabilities", "egress",
 					"secrets", "tools", "changes",
+				),
+			},
+			{
+				ID:              operationSearch,
+				Summary:         "Search the curated plugin registry",
+				Description:     "Searches the signed curated plugin registry for official and verified plugins matching an optional query and backend kind. Catalog metadata comes from the remote registry.",
+				Exposure:        operation.ExposureAgent,
+				Risk:            operation.RiskRead,
+				Commit:          operation.CommitNone,
+				UntrustedOutput: true,
+				ReachesNetwork:  true,
+				Needs:           needs,
+				Params: []operation.Param{
+					{
+						Name:      "query",
+						Kind:      operation.KindString,
+						Position:  1,
+						MaxLength: maxSearchQueryBytes,
+						Summary:   "search terms matching id, name, description, or tool names",
+					},
+					{
+						Name:    "kind",
+						Kind:    operation.KindEnum,
+						Summary: "filter by backend kind",
+						Default: json.RawMessage(`"all"`),
+						Enum: []operation.EnumValue{
+							{Value: "all"},
+							{Value: "connector"},
+							{Value: "mcp"},
+						},
+					},
+					{
+						Name:    "limit",
+						Kind:    operation.KindInteger,
+						Summary: "maximum results to return",
+						Default: json.RawMessage(`20`),
+						Minimum: int64Ptr(1),
+						Maximum: int64Ptr(50),
+					},
+				},
+				Output: fieldsOutput(
+					operation.OutputTable,
+					"id", "name", "latest_version", "trust_tier", "backend", "auth", "egress", "tools", "description",
 				),
 			},
 		},

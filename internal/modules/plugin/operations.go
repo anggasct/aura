@@ -6,12 +6,16 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
+	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/registry"
 )
 
 const (
@@ -29,20 +33,22 @@ type AuditRecorder interface {
 }
 
 type OperationDeps struct {
-	Service *Service
-	Audit   AuditRecorder
+	Service  *Service
+	Audit    AuditRecorder
+	Registry *registry.Client
 }
 
 type Operations struct {
-	service *Service
-	audit   AuditRecorder
+	service  *Service
+	audit    AuditRecorder
+	registry *registry.Client
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
 	if deps == nil || deps.Service == nil {
 		return nil, Errorf(ErrInvalidArgument, "plugin operation deps need a service")
 	}
-	return &Operations{service: deps.Service, audit: deps.Audit}, nil
+	return &Operations{service: deps.Service, audit: deps.Audit, registry: deps.Registry}, nil
 }
 
 func UnavailableOperations() *Operations {
@@ -59,12 +65,19 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationLogout, Handle: o.logout},
 		{ID: operationRemove, Handle: o.remove, Preview: o.previewRemove},
 		{ID: operationReview, Handle: o.review},
+		{ID: operationSearch, Handle: o.search},
 	}
 }
 
 func moduleFailure(err error) error {
 	if _, ok := fault.CodeOf[auth.ErrorCode](err); ok {
 		return operation.ModuleFailure[auth.ErrorCode](err)
+	}
+	if _, ok := fault.CodeOf[registry.ErrorCode](err); ok {
+		return operation.ModuleFailure[registry.ErrorCode](err)
+	}
+	if _, ok := fault.CodeOf[egress.ErrorCode](err); ok {
+		return operation.ModuleFailure[egress.ErrorCode](err)
 	}
 	return operation.ModuleFailure[ErrorCode](err)
 }
@@ -75,6 +88,12 @@ func notPerformedFailure(err error) error {
 	}
 	if code, ok := fault.CodeOf[auth.ErrorCode](err); ok {
 		return operation.NotPerformed(code, operation.RenderedOnce[auth.ErrorCode](err))
+	}
+	if code, ok := fault.CodeOf[registry.ErrorCode](err); ok {
+		return operation.NotPerformed(code, operation.RenderedOnce[registry.ErrorCode](err))
+	}
+	if code, ok := fault.CodeOf[egress.ErrorCode](err); ok {
+		return operation.NotPerformed(code, operation.RenderedOnce[egress.ErrorCode](err))
 	}
 	if code, ok := fault.CodeOf[ErrorCode](err); ok {
 		return operation.NotPerformed(code, operation.RenderedOnce[ErrorCode](err))
@@ -263,15 +282,136 @@ func (o *Operations) list(ctx context.Context, _ *operation.Call) (operation.Res
 	return operation.JSONResult(map[string]any{"rows": rows})
 }
 
+func pluginExtractLimits() registry.ExtractLimits {
+	return registry.ExtractLimits{
+		MaxCompressedBytes: MaxBundleFileBytes,
+		MaxExpandedBytes:   MaxBundleBytes,
+		MaxFileBytes:       MaxBundleFileBytes,
+		MaxEntries:         MaxBundleEntries,
+		MaxDepth:           16,
+		MaxPathBytes:       512,
+	}
+}
+
+func (o *Operations) search(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := o.requireService(); err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	if o.registry == nil {
+		return operation.Result{}, moduleFailure(fault.New(registry.ErrorCodeRegistryDisabled, "curated registry is disabled"))
+	}
+	var in struct {
+		Query string `json:"query"`
+		Kind  string `json:"kind"`
+		Limit int    `json:"limit"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	if in.Kind == "" {
+		in.Kind = "all"
+	}
+	if in.Limit <= 0 {
+		in.Limit = 20
+	}
+	idx, err := o.registry.LoadIndex(ctx)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	query := strings.ToLower(strings.TrimSpace(in.Query))
+	rows := make([]map[string]any, 0, min(len(idx.Plugins), in.Limit))
+	for i := range idx.Plugins {
+		entry := &idx.Plugins[i]
+		if in.Kind != "all" && entry.BackendKind != in.Kind {
+			continue
+		}
+		if query != "" && !pluginEntryMatches(entry, query) {
+			continue
+		}
+		latest := latestPluginVersion(entry)
+		if latest == "" {
+			continue
+		}
+		toolNames := make([]string, 0, len(entry.Tools))
+		for j := range entry.Tools {
+			toolNames = append(toolNames, entry.Tools[j].Name)
+		}
+		rows = append(rows, map[string]any{
+			"id":             entry.ID,
+			"name":           entry.Name,
+			"latest_version": latest,
+			"trust_tier":     entry.TrustTier,
+			"backend":        entry.BackendKind,
+			"auth":           dashIfEmpty(entry.AuthKind),
+			"egress":         dashIfEmpty(strings.Join(entry.Egress, ", ")),
+			"tools":          dashIfEmpty(strings.Join(toolNames, ", ")),
+			"description":    entry.Description,
+		})
+		if len(rows) >= in.Limit {
+			break
+		}
+	}
+	return operation.JSONResult(map[string]any{"rows": rows})
+}
+
+func pluginEntryMatches(entry *registry.PluginEntry, query string) bool {
+	if strings.Contains(strings.ToLower(entry.ID), query) ||
+		strings.Contains(strings.ToLower(entry.Name), query) ||
+		strings.Contains(strings.ToLower(entry.Description), query) {
+		return true
+	}
+	for i := range entry.Tools {
+		if strings.Contains(strings.ToLower(entry.Tools[i].Name), query) {
+			return true
+		}
+	}
+	return false
+}
+
+func latestPluginVersion(entry *registry.PluginEntry) string {
+	var best string
+	for i := range entry.Versions {
+		v := &entry.Versions[i]
+		if v.Yanked {
+			continue
+		}
+		if best == "" {
+			best = v.Version
+			continue
+		}
+		if cmp, err := registry.CompareSemVer(v.Version, best); err == nil && cmp > 0 {
+			best = v.Version
+		}
+	}
+	return best
+}
+
 func (o *Operations) install(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	if err := o.requireService(); err != nil {
 		return operation.Result{}, notPerformedFailure(err)
 	}
-	dir, err := call.Dir(ctx, "path")
-	if err != nil {
+	var in struct {
+		Ref string `json:"ref"`
+	}
+	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, notPerformedFailure(err)
 	}
-	result, performed, err := o.service.installRootWithOutcome(ctx, dir.Root())
+	var (
+		result    *InstallResult
+		performed bool
+		err       error
+		source    = "local"
+	)
+	if strings.TrimSpace(in.Ref) != "" {
+		source = "registry"
+		result, performed, err = o.installFromRegistry(ctx, in.Ref)
+	} else {
+		dir, dirErr := call.Dir(ctx, "path")
+		if dirErr != nil {
+			return operation.Result{}, notPerformedFailure(dirErr)
+		}
+		result, performed, err = o.service.installRootWithOutcome(ctx, dir.Root())
+	}
 	if err != nil {
 		if !performed {
 			return operation.Result{}, notPerformedFailure(err)
@@ -282,22 +422,65 @@ func (o *Operations) install(ctx context.Context, call *operation.Call) (operati
 	for _, line := range diffLines(&result.Diff) {
 		changes = append(changes, strings.TrimSpace(line))
 	}
-	next := "review it with: aura plugin review " + result.ID
+	shortDigest := result.Digest
+	if len(shortDigest) > MinDigestPrefix {
+		shortDigest = shortDigest[:MinDigestPrefix]
+	}
+	next := fmt.Sprintf("review with: aura plugin review %s; approve with: aura plugin approve %s --digest %s", result.ID, result.ID, shortDigest)
+	if result.AuthKind == auth.KindOAuth2 {
+		next += "; then authorize with: aura plugin login " + result.ID
+	}
 	if result.Unchanged {
 		next = "already installed; no change"
 	} else if result.Accepted {
 		next = "the update only removed surface and was accepted; " + restartNotice
 	}
 	return operation.JSONResult(map[string]any{
-		"id":        result.ID,
-		"version":   result.Version,
-		"digest":    result.Digest,
-		"state":     result.State,
-		"unchanged": result.Unchanged,
-		"accepted":  result.Accepted,
-		"changes":   changes,
-		"next":      next,
+		"id":           result.ID,
+		"version":      result.Version,
+		"digest":       result.Digest,
+		"state":        result.State,
+		"source":       source,
+		"unchanged":    result.Unchanged,
+		"accepted":     result.Accepted,
+		"egress":       nonNilStrings(result.Egress),
+		"auth_kind":    result.AuthKind,
+		"capabilities": nonNilStrings(result.Capabilities),
+		"tools":        nonNilStrings(result.Tools),
+		"changes":      changes,
+		"next":         next,
 	})
+}
+
+func (o *Operations) installFromRegistry(ctx context.Context, rawRef string) (*InstallResult, bool, error) {
+	if o.registry == nil {
+		return nil, false, fault.New(registry.ErrorCodeRegistryDisabled, "curated registry is disabled")
+	}
+	if _, _, err := registry.ParseRef(rawRef, registry.KindPlugin); err != nil {
+		return nil, false, err
+	}
+	idx, err := o.registry.LoadIndex(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	resolved, err := registry.ResolvePlugin(idx, rawRef, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return nil, false, err
+	}
+	tmpDir, err := os.MkdirTemp("", "aura-plugin-reg-*")
+	if err != nil {
+		return nil, false, fault.New(ErrStorage, "the registry staging directory cannot be created")
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	stageRoot, err := os.OpenRoot(tmpDir)
+	if err != nil {
+		return nil, false, fault.New(ErrStorage, "the registry staging directory cannot be opened")
+	}
+	defer func() { _ = stageRoot.Close() }()
+	if err := o.registry.FetchAndExtract(ctx, resolved.Artifact, stageRoot, pluginExtractLimits()); err != nil {
+		return nil, false, err
+	}
+	return o.service.installFromRegistryWithOutcome(ctx, stageRoot, resolved.Version.ContentDigest)
 }
 
 func (o *Operations) review(ctx context.Context, call *operation.Call) (operation.Result, error) {

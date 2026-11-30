@@ -218,36 +218,95 @@ func bindSkillTimes(record *Record, reviewed, created, updated sql.NullString) e
 	return nil
 }
 
-func (s *SQLiteStore) AcceptSkill(ctx context.Context, id, digest, granted, taintSource string) error {
+func (s *SQLiteStore) AcceptSkill(ctx context.Context, id, digest, granted, taintSource string) ([]string, error) {
 	if s == nil || s.db == nil {
-		return fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
 	}
 	if ctx == nil {
-		return errNilArgument("ctx")
+		return nil, errNilArgument("ctx")
 	}
 	if id == "" || digest == "" {
-		return Errorf(ErrorCodeInvalidArgument, "skill id and digest must not be empty")
+		return nil, Errorf(ErrorCodeInvalidArgument, "skill id and digest must not be empty")
 	}
 	if !json.Valid([]byte(granted)) {
-		return Errorf(ErrorCodeSkillInvalid, "skill grants must be valid JSON")
+		return nil, Errorf(ErrorCodeSkillInvalid, "skill grants must be valid JSON")
 	}
-	now := sqlite.FormatTime(time.Now().UTC())
-	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+	var supersededIDs []string
+	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := sqlite.Conn(txCtx, s.db)
+		now := sqlite.FormatTime(time.Now().UTC())
+		result, err := conn.ExecContext(txCtx, `
 UPDATE skill_package
 SET state = ?, granted_capabilities_json = ?, reviewed_at = ?, updated_at = ?, accepted_taint_source = NULLIF(?, '')
 WHERE id = ? AND state = ? AND content_digest = ?
 `, StateActive, granted, now, now, taintSource, id, StateQuarantined, digest)
-	if err != nil {
-		return fmt.Errorf("accept skill: %w", sqlite.Classify(err))
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("accept skill: %w", sqlite.Classify(err))
-	}
-	if affected == 1 {
+		if err != nil {
+			return fmt.Errorf("accept skill: %w", sqlite.Classify(err))
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("accept skill: %w", sqlite.Classify(err))
+		}
+		if affected != 1 {
+			return s.classifyReviewConflict(txCtx, id, digest)
+		}
+		var canonicalName, originRaw string
+		if err := conn.QueryRowContext(txCtx, `SELECT canonical_name, origin_json FROM skill_package WHERE id = ?`, id).Scan(&canonicalName, &originRaw); err != nil {
+			return fmt.Errorf("load accepted skill origin: %w", sqlite.Classify(err))
+		}
+		registryID, ok := supersedingRegistryID(originRaw)
+		if !ok {
+			return nil
+		}
+		rows, err := conn.QueryContext(txCtx, `
+SELECT id, origin_json
+FROM skill_package
+WHERE canonical_name = ? AND state = ? AND id != ?
+`, canonicalName, StateActive, id)
+		if err != nil {
+			return fmt.Errorf("query superseded registry skills: %w", sqlite.Classify(err))
+		}
+		defer func() { _ = rows.Close() }()
+		var toDisable []string
+		for rows.Next() {
+			var otherID, otherOriginRaw string
+			if err := rows.Scan(&otherID, &otherOriginRaw); err != nil {
+				return fmt.Errorf("scan superseded registry skill: %w", sqlite.Classify(err))
+			}
+			if otherRegistryID, ok := supersedingRegistryID(otherOriginRaw); ok && otherRegistryID == registryID {
+				toDisable = append(toDisable, otherID)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterate superseded registry skills: %w", sqlite.Classify(err))
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("close superseded registry skills: %w", sqlite.Classify(err))
+		}
+		for _, otherID := range toDisable {
+			if _, err := conn.ExecContext(txCtx, `
+UPDATE skill_package
+SET state = ?, updated_at = ?
+WHERE id = ? AND state = ?
+`, StateDisabled, now, otherID, StateActive); err != nil {
+				return fmt.Errorf("disable superseded registry skill: %w", sqlite.Classify(err))
+			}
+		}
+		supersededIDs = toDisable
 		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return s.classifyReviewConflict(ctx, id, digest)
+	return supersededIDs, nil
+}
+
+func supersedingRegistryID(originRaw string) (string, bool) {
+	origin, err := parseLocalOrigin(originRaw)
+	if err != nil || origin.Kind != OriginRegistry || origin.RegistryID == "" {
+		return "", false
+	}
+	return origin.RegistryID, true
 }
 
 func (s *SQLiteStore) ClearSkillTaint(ctx context.Context, id, digest, granted string) error {

@@ -18,6 +18,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -48,6 +49,7 @@ type ModuleDeps struct {
 	Audit               AuditRecorder
 	Circuit             *resilience.CircuitConfig
 	OnTransition        func(resilience.TransitionEvent)
+	Registry            *registry.Client
 	Logger              *slog.Logger
 }
 
@@ -143,8 +145,9 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		return nil, err
 	}
 	operations, err := NewOperations(&OperationDeps{
-		Service: service,
-		Audit:   deps.Audit,
+		Service:  service,
+		Audit:    deps.Audit,
+		Registry: deps.Registry,
 	})
 	if err != nil {
 		return nil, err

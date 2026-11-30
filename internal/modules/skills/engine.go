@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	auraregistry "github.com/anggasct/aura/internal/platform/registry"
 )
 
 const ContextKindUntrusted = "untrusted_skill_context"
@@ -177,7 +179,7 @@ func (e *Engine) Refresh(ctx context.Context) error {
 		}
 		scanned, ok := fresh[record.ID]
 		if !ok {
-			scanned, ok = e.loadPendingRecord(ctx, record)
+			scanned, ok = e.loadStagedRecord(ctx, record)
 		}
 		if !ok || scanned.Manifest == nil {
 			continue
@@ -255,20 +257,29 @@ func (e *Engine) scanRoots(ctx context.Context) (map[string]*ScannedDir, error) 
 	return fresh, nil
 }
 
-func (e *Engine) loadPendingRecord(ctx context.Context, record *Record) (*ScannedDir, bool) {
+func (e *Engine) loadStagedRecord(ctx context.Context, record *Record) (*ScannedDir, bool) {
 	origin, err := parseLocalOrigin(record.Origin)
-	if err != nil || origin.Kind != OriginPending {
+	if err != nil {
 		return nil, false
 	}
-	if !e.isPendingOriginDir(origin.Root, origin.Scope) {
-		e.logger.WarnContext(ctx, "accepted pending skill failed verification on refresh",
+	var allowed bool
+	switch origin.Kind {
+	case OriginPending:
+		allowed = e.isPendingOriginDir(origin.Root, origin.Scope)
+	case OriginRegistry:
+		allowed = e.isRegistryOriginDir(origin.Root, origin.Scope)
+	default:
+		return nil, false
+	}
+	if !allowed {
+		e.logger.WarnContext(ctx, "accepted staged skill failed verification on refresh",
 			"component", "skills",
 			"id", record.ID)
 		return nil, false
 	}
 	res := ScanDir(ctx, origin.Root, origin.Scope)
 	if res.Err != nil || len(res.Findings) > 0 || res.Scanned == nil || res.Scanned.Manifest == nil || res.Scanned.Digest != record.Digest {
-		e.logger.WarnContext(ctx, "accepted pending skill failed verification on refresh",
+		e.logger.WarnContext(ctx, "accepted staged skill failed verification on refresh",
 			"component", "skills",
 			"id", record.ID)
 		return nil, false
@@ -294,6 +305,47 @@ func (e *Engine) isPendingOriginDir(dir, scope string) bool {
 	return false
 }
 
+func (e *Engine) isRegistryOriginDir(dir, scope string) bool {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return false
+	}
+	for _, root := range e.roots {
+		if root.scope != scope {
+			continue
+		}
+		regBase := filepath.Join(root.dir, registryDirName)
+		rel, err := filepath.Rel(regBase, dir)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		switch len(parts) {
+		case 2:
+			if auraregistry.ValidSkillID(parts[0]) && auraregistry.ValidSemVer(parts[1]) {
+				return true
+			}
+		case 3:
+			if parts[0] == localRegistrySubdir && validSkillName(parts[1]) && isHex12(parts[2]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isHex12(s string) bool {
+	if len(s) != shortDigestLen {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func readRootDirs(handle *os.Root) ([]string, error) {
 	dir, err := handle.Open(".")
 	if err != nil {
@@ -306,7 +358,7 @@ func readRootDirs(handle *os.Root) ([]string, error) {
 	}
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || entry.Name() == pendingDirName {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || entry.Name() == pendingDirName || entry.Name() == registryDirName {
 			continue
 		}
 		names = append(names, entry.Name())

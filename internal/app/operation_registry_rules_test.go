@@ -1,12 +1,19 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -47,6 +54,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
 	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
+	"github.com/anggasct/aura/internal/platform/registry"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
@@ -321,9 +329,11 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	if err != nil {
 		t.Fatalf("skills.StageDraft: %v", err)
 	}
+	stubRegClient := newStubRegistryClient(t, clock.Now)
 	skillsOperations, err := skills.NewOperations(&skills.OperationDeps{
 		Engine:      skillsEngine,
 		DefaultRoot: skillsRoot,
+		Registry:    stubRegClient,
 	})
 	if err != nil {
 		t.Fatalf("skills.NewOperations: %v", err)
@@ -356,8 +366,9 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		t.Fatalf("plugin.Install: %v", err)
 	}
 	pluginOperations, err := plugin.NewOperations(&plugin.OperationDeps{
-		Service: pluginService,
-		Audit:   &pluginAuditAdapter{db: db},
+		Service:  pluginService,
+		Audit:    &pluginAuditAdapter{db: db},
+		Registry: stubRegClient,
 	})
 	if err != nil {
 		t.Fatalf("plugin.NewOperations: %v", err)
@@ -919,10 +930,11 @@ var registrySampleInput = map[string]string{
 	"aura_persona_eval_results": `{"id":"main"}`,
 	"aura_persona_list":         `{}`,
 	"aura_plugin_disable":       `{"id":"weather"}`,
-	"aura_plugin_install":       `{"path":"weather-bundle"}`,
+	"aura_plugin_install":       `{"path":"./weather-bundle"}`,
 	"aura_plugin_list":          `{}`,
 	"aura_plugin_remove":        `{"id":"weather"}`,
 	"aura_plugin_review":        `{"id":"weather"}`,
+	"aura_plugin_search":        `{}`,
 	"aura_profile_accept":       `{"id":"` + profileSampleCandidateID + `"}`,
 	"aura_profile_delete":       `{"id":"` + profileSampleFactID + `"}`,
 	"aura_profile_list":         `{}`,
@@ -933,6 +945,7 @@ var registrySampleInput = map[string]string{
 	"aura_skills_create":        `{"name":"fresh-draft","description":"Draft from test."}`,
 	"aura_skills_doctor":        `{}`,
 	"aura_skills_list":          `{}`,
+	"aura_skills_search":        `{}`,
 	"aura_skills_validate":      `{"path":"sample-skill"}`,
 	"aura_storage_reconcile":    `{}`,
 	"aura_sync_doctor":          `{}`,
@@ -1155,4 +1168,121 @@ func TestEveryPrivilegedOperationAlwaysAsksTheOwner(t *testing.T) {
 	if privileged == 0 {
 		t.Fatal("the registry holds no privileged operation to check")
 	}
+}
+
+type stubRoundTripper func(*http.Request) (*http.Response, error)
+
+func (fn stubRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}
+
+func newStubRegistryClient(t *testing.T, now func() time.Time) *registry.Client {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ed25519 key: %v", err)
+	}
+	baseTime := now().UTC()
+	idx := registry.Index{
+		SchemaVersion: registry.IndexSchemaVersion,
+		RegistryID:    "test-registry",
+		Serial:        1,
+		GeneratedAt:   baseTime.Add(-time.Hour),
+		ExpiresAt:     baseTime.Add(24 * time.Hour),
+		Plugins: []registry.PluginEntry{
+			{
+				ID:          "gmail",
+				Name:        "Gmail",
+				Description: "Gmail connector plugin",
+				TrustTier:   "official",
+				BackendKind: "connector",
+				AuthKind:    "oauth2",
+				Egress:      []string{"gmail.googleapis.com"},
+				Tools:       []registry.PluginToolSummary{{Name: "search_messages", Tier: "read"}},
+				Versions: []registry.VersionEntry{
+					{
+						Version:       "1.0.0",
+						ReleasedAt:    baseTime,
+						ContentDigest: strings.Repeat("a", 64),
+						Artifacts: map[string]registry.Artifact{
+							"any": {
+								URL:       "https://registry.example.test/gmail.tar.gz",
+								SHA256:    strings.Repeat("b", 64),
+								SizeBytes: 128,
+							},
+						},
+					},
+				},
+			},
+		},
+		Skills: []registry.SkillEntry{
+			{
+				ID:          "pdf-extract",
+				Name:        "pdf-extract",
+				Description: "Extract text from PDFs",
+				TrustTier:   "official",
+				Versions: []registry.VersionEntry{
+					{
+						Version:       "1.0.0",
+						ReleasedAt:    baseTime,
+						ContentDigest: strings.Repeat("c", 64),
+						Artifacts: map[string]registry.Artifact{
+							"any": {
+								URL:       "https://registry.example.test/pdf.tar.gz",
+								SHA256:    strings.Repeat("d", 64),
+								SizeBytes: 64,
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	rawIndex, err := json.Marshal(idx)
+	if err != nil {
+		t.Fatalf("marshal stub index: %v", err)
+	}
+	rawSig, err := registry.SignIndex(rawIndex, "test-key-1", priv)
+	if err != nil {
+		t.Fatalf("sign stub index: %v", err)
+	}
+	cfg := registry.Default()
+	cfg.IndexURL = "https://registry.example.test/index.json"
+	cfg.SignatureURL = "https://registry.example.test/index.json.sig"
+	cfg.AllowedDownloadHosts = []string{"registry.example.test"}
+	cfg.PublicKeys = []registry.PublicKey{{
+		ID:        "test-key-1",
+		Algorithm: "ed25519",
+		PublicKey: base64.StdEncoding.EncodeToString(pub),
+	}}
+	httpClient := &http.Client{
+		Transport: stubRoundTripper(func(req *http.Request) (*http.Response, error) {
+			var body []byte
+			switch req.URL.Path {
+			case "/index.json":
+				body = rawIndex
+			case "/index.json.sig":
+				body = rawSig
+			default:
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Body:       io.NopCloser(bytes.NewReader(nil)),
+					Header:     make(http.Header),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewReader(body)),
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+			}, nil
+		}),
+	}
+	client, err := registry.NewClient(cfg, t.TempDir(), &registry.ClientOptions{
+		HTTPClient: httpClient,
+		Now:        now,
+	})
+	if err != nil {
+		t.Fatalf("registry.NewClient: %v", err)
+	}
+	return client
 }

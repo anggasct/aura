@@ -10,6 +10,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/operation"
+	auraregistry "github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -21,6 +22,7 @@ type ModuleDeps struct {
 	Activations  ActivationLog
 	SecretSource secret.Source
 	ScriptRunner *ScriptRunnerConfig
+	Registry     *auraregistry.Client
 	Logger       *slog.Logger
 }
 
@@ -90,6 +92,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		Engine:       engine,
 		DefaultRoot:  defaultRoot,
 		SecretSource: deps.SecretSource,
+		Registry:     deps.Registry,
 	})
 	if err != nil {
 		return nil, err

@@ -8,8 +8,9 @@ import (
 )
 
 const (
-	OriginLocal   = "local"
-	OriginPending = "pending"
+	OriginLocal    = "local"
+	OriginPending  = "pending"
+	OriginRegistry = "registry"
 )
 
 const (
@@ -38,7 +39,7 @@ type Registry interface {
 	Get(ctx context.Context, id string) (Record, error)
 	ListByState(ctx context.Context, state string, limit int) ([]Record, error)
 	ListAll(ctx context.Context, limit int) ([]Record, error)
-	AcceptSkill(ctx context.Context, id, digest, granted, taintSource string) error
+	AcceptSkill(ctx context.Context, id, digest, granted, taintSource string) ([]string, error)
 	ClearSkillTaint(ctx context.Context, id, digest, granted string) error
 	RejectSkill(ctx context.Context, id string) error
 	DisableSkill(ctx context.Context, id string) error
@@ -67,9 +68,20 @@ func registerResult(ctx context.Context, registry Registry, dir, scope, kind str
 }
 
 func registerResultWithOrigin(ctx context.Context, registry Registry, dir, scope, kind, authoredTaintSource string, result ScanResult) (ScanSummary, []string, error) {
+	return registerResultWithLocalOrigin(ctx, registry, &localOrigin{
+		Kind:                kind,
+		Scope:               scope,
+		Root:                dir,
+		AuthoredTaintSource: authoredTaintSource,
+	}, result)
+}
+
+func registerResultWithLocalOrigin(ctx context.Context, registry Registry, originInfo *localOrigin, result ScanResult) (ScanSummary, []string, error) {
 	if result.Err != nil {
 		return ScanSummary{}, nil, result.Err
 	}
+	dir := originInfo.Root
+	scope := originInfo.Scope
 	scanned := result.Scanned
 	if scanned == nil {
 		digest := quarantineDigest(scope, dirBase(dir), result.Findings)
@@ -91,12 +103,7 @@ func registerResultWithOrigin(ctx context.Context, registry Registry, dir, scope
 		State:   StateQuarantined,
 		Granted: "[]",
 	}
-	origin, err := json.Marshal(localOrigin{
-		Kind:                kind,
-		Scope:               scope,
-		Root:                dir,
-		AuthoredTaintSource: authoredTaintSource,
-	})
+	origin, err := json.Marshal(originInfo)
 	if err != nil {
 		return ScanSummary{}, nil, codedError(ErrorCodeSkillInvalid, "encode skill origin", err)
 	}

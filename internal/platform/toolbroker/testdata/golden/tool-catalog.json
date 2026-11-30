@@ -3204,7 +3204,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Copy a plugin bundle into quarantine without running it\n\nCopies a plugin bundle directory from the workspace into quarantine without running it. Reinstalling the same version and digest is a no-op.",
+      "description": "Install a plugin from a directory or curated registry into quarantine\n\nInstalls a plugin from a workspace bundle directory or curated registry id[@version] into quarantine without running it.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/plugin.install/v1",
@@ -3214,7 +3214,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 4096,
-            "description": "plugin bundle directory path inside the workspace"
+            "description": "local plugin bundle directory inside the workspace or curated registry id[@version]"
           }
         },
         "required": [
@@ -3239,7 +3239,7 @@
       "operation": "plugin.install",
       "fresh_approval": false,
       "owner_notice": false,
-      "untrusted_output": false
+      "untrusted_output": true
     },
     {
       "key": "aura_plugin_list@v1",
@@ -3354,6 +3354,64 @@
       "has_validator": false,
       "risk": "read",
       "operation": "plugin.review",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_plugin_search@v1",
+      "name": "aura_plugin_search",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Search the curated plugin registry\n\nSearches the signed curated plugin registry for official and verified plugins matching an optional query and backend kind. Catalog metadata comes from the remote registry.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/plugin.search/v1",
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "search terms matching id, name, description, or tool names"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "all",
+              "connector",
+              "mcp"
+            ],
+            "description": "filter by backend kind",
+            "default": "all"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "maximum results to return",
+            "default": 20
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "query",
+        "kind",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "plugin.search",
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": true
@@ -4109,6 +4167,53 @@
       "has_validator": false,
       "risk": "read",
       "operation": "skills.review",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_skills_search@v1",
+      "name": "aura_skills_search",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Search the curated skill registry\n\nSearches the signed curated skill registry for official and verified skills matching an optional query. Catalog metadata comes from the remote registry.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/skills.search/v1",
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "search terms matching id, name, or description"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "maximum results to return",
+            "default": 20
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "query",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "skills.search",
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": true
@@ -7334,6 +7439,22 @@
       }
     },
     {
+      "tool_name": "aura_plugin_search",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "aura_profile_accept",
       "tool_version": "v1",
       "requires_approval": true,
@@ -7543,6 +7664,22 @@
     },
     {
       "tool_name": "aura_skills_review",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_skills_search",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

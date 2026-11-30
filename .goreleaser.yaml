@@ -23,11 +23,127 @@ builds:
       - -X github.com/anggasct/aura/internal/app.date={{.Date}}
       - -X github.com/anggasct/aura/internal/platform/capability.buildProfile=core
       - -X github.com/anggasct/aura/internal/platform/capability.buildCapabilities=
+  - id: plugin-gmail
+    main: ./cmd/aura-connector-gmail
+    binary: bin/aura-connector-gmail
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+  - id: plugin-github
+    main: ./cmd/aura-connector-github
+    binary: bin/aura-connector-github
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+  - id: plugin-google-calendar
+    main: ./cmd/aura-connector-google-calendar
+    binary: bin/aura-connector-google-calendar
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+  - id: plugin-google-sheets
+    main: ./cmd/aura-connector-google-sheets
+    binary: bin/aura-connector-google-sheets
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+  - id: plugin-google-drive
+    main: ./cmd/aura-connector-google-drive
+    binary: bin/aura-connector-google-drive
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
 
 archives:
   - id: aura
+    ids: [aura]
     formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+  - id: plugin-gmail
+    ids: [plugin-gmail]
+    formats: [tar.gz]
+    name_template: "aura-plugin-gmail_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: plugins/gmail/plugin.yaml
+        dst: plugin.yaml
+        strip_parent: true
+  - id: plugin-github
+    ids: [plugin-github]
+    formats: [tar.gz]
+    name_template: "aura-plugin-github_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: plugins/github/plugin.yaml
+        dst: plugin.yaml
+        strip_parent: true
+  - id: plugin-google-calendar
+    ids: [plugin-google-calendar]
+    formats: [tar.gz]
+    name_template: "aura-plugin-google-calendar_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: plugins/google-calendar/plugin.yaml
+        dst: plugin.yaml
+        strip_parent: true
+  - id: plugin-google-sheets
+    ids: [plugin-google-sheets]
+    formats: [tar.gz]
+    name_template: "aura-plugin-google-sheets_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: plugins/google-sheets/plugin.yaml
+        dst: plugin.yaml
+        strip_parent: true
+  - id: plugin-google-drive
+    ids: [plugin-google-drive]
+    formats: [tar.gz]
+    name_template: "aura-plugin-google-drive_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: plugins/google-drive/plugin.yaml
+        dst: plugin.yaml
+        strip_parent: true
 
 checksum:
   name_template: "checksums.txt"

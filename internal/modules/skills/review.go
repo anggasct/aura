@@ -75,6 +75,9 @@ type localOrigin struct {
 	Scope               string `json:"scope"`
 	Root                string `json:"root"`
 	AuthoredTaintSource string `json:"authored_taint_source,omitempty"`
+	RegistryID          string `json:"registry_id,omitempty"`
+	RegistryVersion     string `json:"registry_version,omitempty"`
+	ArtifactSHA256      string `json:"artifact_sha256,omitempty"`
 }
 
 func parseLocalOrigin(raw string) (localOrigin, error) {
@@ -82,7 +85,7 @@ func parseLocalOrigin(raw string) (localOrigin, error) {
 	if err := json.Unmarshal([]byte(raw), &origin); err != nil {
 		return localOrigin{}, Errorf(ErrorCodeSkillInvalid, "skill origin is not valid")
 	}
-	if origin.Kind != OriginLocal && origin.Kind != OriginPending {
+	if origin.Kind != OriginLocal && origin.Kind != OriginPending && origin.Kind != OriginRegistry {
 		return localOrigin{}, Errorf(ErrorCodeSkillInvalid, "skill origin is not supported")
 	}
 	if !validScope(origin.Scope) || origin.Root == "" {
@@ -215,10 +218,11 @@ func (e *Engine) AcceptWithTaint(ctx context.Context, id, expectedDigest string,
 	if err != nil {
 		return AuditEvent{}, err
 	}
-	if err := e.commitAccept(ctx, id, expectedDigest, encoded, taintSource); err != nil {
+	superseded, err := e.commitAccept(ctx, id, expectedDigest, encoded, taintSource)
+	if err != nil {
 		return AuditEvent{}, err
 	}
-	return e.finishAccept(ctx, id, expectedDigest), nil
+	return e.finishAccept(ctx, id, expectedDigest, superseded), nil
 }
 
 func (e *Engine) prepareAccept(ctx context.Context, id, expectedDigest string, grants []string, allowClearTaint bool) (record Record, granted []string, encoded string, clearingTaint bool, err error) {
@@ -254,7 +258,7 @@ func (e *Engine) prepareAccept(ctx context.Context, id, expectedDigest string, g
 	return record, granted, string(encodedBytes), clearingTaint, nil
 }
 
-func (e *Engine) commitAccept(ctx context.Context, id, expectedDigest, encodedGrants, taintSource string) error {
+func (e *Engine) commitAccept(ctx context.Context, id, expectedDigest, encodedGrants, taintSource string) ([]string, error) {
 	return e.registry.AcceptSkill(ctx, id, expectedDigest, encodedGrants, taintSource)
 }
 
@@ -262,7 +266,10 @@ func (e *Engine) commitClearTaint(ctx context.Context, id, expectedDigest, encod
 	return e.registry.ClearSkillTaint(ctx, id, expectedDigest, encodedGrants)
 }
 
-func (e *Engine) finishAccept(ctx context.Context, id, expectedDigest string) AuditEvent {
+func (e *Engine) finishAccept(ctx context.Context, id, expectedDigest string, supersededIDs []string) AuditEvent {
+	for _, supersededID := range supersededIDs {
+		e.evict(supersededID)
+	}
 	e.evict(id)
 	e.indexOne(ctx, id, expectedDigest)
 	return e.audit(ctx, id, expectedDigest, DecisionAccepted, "")

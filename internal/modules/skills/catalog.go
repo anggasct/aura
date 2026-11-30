@@ -13,13 +13,17 @@ const (
 	operationCreate   = "skills.create"
 	operationDisable  = "skills.disable"
 	operationDoctor   = "skills.doctor"
+	operationInstall  = "skills.install"
 	operationList     = "skills.list"
 	operationReject   = "skills.reject"
 	operationReview   = "skills.review"
+	operationSearch   = "skills.search"
 	operationShow     = "skills.show"
 	operationValidate = "skills.validate"
 
 	maxSkillIDBytes       = 256
+	maxSkillRefBytes      = 129
+	maxSearchQueryBytes   = 128
 	maxDigestBytes        = 128
 	maxSkillNameBytes     = 64
 	maxSkillDescBytes     = 1024
@@ -38,6 +42,10 @@ var (
 	createScriptsParamSchema    = json.RawMessage(`{"type":"array","description":"Bundled scripts staged under scripts/ (max 16 files, 64 KiB each).","maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":128},"content":{"type":"string","minLength":1,"maxLength":65536}},"required":["path","content"],"additionalProperties":false}}`)
 	createReferencesParamSchema = json.RawMessage(`{"type":"array","description":"Reference files staged under references/ (max 16 files, 64 KiB each).","maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":128},"content":{"type":"string","minLength":1,"maxLength":65536}},"required":["path","content"],"additionalProperties":false}}`)
 )
+
+func int64Ptr(v int64) *int64 {
+	return &v
+}
 
 func fieldsOutput(kind operation.OutputKind, names ...string) operation.Output {
 	fields := make([]operation.OutputField, 0, len(names))
@@ -131,6 +139,50 @@ func Catalog() operation.Catalog {
 				},
 			},
 			{
+				ID:          operationInstall,
+				Summary:     "Install a skill from a directory or curated registry into quarantine",
+				Description: "Installs a skill package from a local directory or curated registry reference into quarantine without activating it. Reinstalling the same package digest is a no-op.",
+				Texts: []operation.SurfaceText{
+					{Surface: operation.SurfaceCLI, Text: "Installs a skill package from a local directory on this host or a curated registry id[@version] into quarantine without activating it."},
+					{Surface: operation.SurfaceChat, Text: "Installs a skill package from the curated registry by id or id@version into quarantine without activating it."},
+				},
+				Exposure:       operation.ExposureOwner,
+				Risk:           operation.RiskChange,
+				Commit:         operation.CommitExternalIdempotent,
+				ReachesNetwork: true,
+				Needs:          needs,
+				Params: []operation.Param{
+					{
+						Name:     "path",
+						Kind:     operation.KindPath,
+						Position: 1,
+						Required: true,
+						RefParam: "ref",
+						Surfaces: []operation.Surface{operation.SurfaceCLI},
+						Summary:  "local skill directory or curated registry id[@version]",
+					},
+					{
+						Name:      "ref",
+						Kind:      operation.KindString,
+						Position:  2,
+						Required:  true,
+						MinLength: 2,
+						MaxLength: maxSkillRefBytes,
+						Surfaces:  []operation.Surface{operation.SurfaceChat},
+						Summary:   "curated skill id or id@version",
+					},
+					{
+						Name:      "root",
+						Kind:      operation.KindString,
+						MinLength: 1,
+						MaxLength: maxSkillRootBytes,
+						Surfaces:  []operation.Surface{operation.SurfaceCLI},
+						Summary:   "target skill root (default: first configured root)",
+					},
+				},
+				Output: fieldsOutput(operation.OutputRecord, "id", "name", "version", "digest", "state", "source", "unchanged", "requested", "scripts", "files", "next"),
+			},
+			{
 				ID:          operationList,
 				Summary:     "List skill packages",
 				Description: "Lists registered skill packages with their state, content digest, and origin scope, optionally filtered by lifecycle state.",
@@ -184,6 +236,38 @@ func Catalog() operation.Catalog {
 					"description", "compatibility", "requested", "allowed_tools",
 					"granted", "scripts", "script_details", "files", "links", "findings",
 					"authored_taint_source",
+				),
+			},
+			{
+				ID:              operationSearch,
+				Summary:         "Search the curated skill registry",
+				Description:     "Searches the signed curated skill registry for official and verified skills matching an optional query. Catalog metadata comes from the remote registry.",
+				Exposure:        operation.ExposureAgent,
+				Risk:            operation.RiskRead,
+				Commit:          operation.CommitNone,
+				UntrustedOutput: true,
+				ReachesNetwork:  true,
+				Needs:           needs,
+				Params: []operation.Param{
+					{
+						Name:      "query",
+						Kind:      operation.KindString,
+						Position:  1,
+						MaxLength: maxSearchQueryBytes,
+						Summary:   "search terms matching id, name, or description",
+					},
+					{
+						Name:    "limit",
+						Kind:    operation.KindInteger,
+						Summary: "maximum results to return",
+						Default: json.RawMessage(`20`),
+						Minimum: int64Ptr(1),
+						Maximum: int64Ptr(50),
+					},
+				},
+				Output: fieldsOutput(
+					operation.OutputTable,
+					"id", "name", "latest_version", "trust_tier", "requested", "has_scripts", "description",
 				),
 			},
 			{
