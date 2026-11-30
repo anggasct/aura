@@ -63,12 +63,52 @@ func Digest(spec *Spec) (string, error) {
 	return sha256Hex(encoded), nil
 }
 
+const emailSendToolName = "email_send"
+
+type emailSendArgs struct {
+	Account string `json:"account"`
+	To      string `json:"to"`
+}
+
+func checkEmailStepAccess(stepID string, rawArgs json.RawMessage, agentID string, class principal.Class, lookup EmailAccountLookup) error {
+	if class == principal.ClassPublic {
+		return codedError(ErrorCodeNotPermitted, fmt.Sprintf("step %q uses %s, which is not permitted for public runs", stepID, emailSendToolName))
+	}
+	var args emailSendArgs
+	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Account) == "" {
+		return codedError(ErrorCodeExecutorInvalid, fmt.Sprintf("step %q requires an explicit email account", stepID))
+	}
+	if lookup == nil {
+		return codedError(ErrorCodeCapabilityUnavailable, fmt.Sprintf("step %q references email account %q, but no email accounts are available", stepID, args.Account))
+	}
+	info, ok := lookup(args.Account)
+	if !ok {
+		return codedError(ErrorCodeCapabilityUnavailable, fmt.Sprintf("step %q references email account %q, which is not configured", stepID, args.Account))
+	}
+	if class == principal.ClassTrusted && info.Persona != agentID {
+		return codedError(ErrorCodeNotPermitted, fmt.Sprintf("step %q uses email account %q, which belongs to another persona", stepID, args.Account))
+	}
+	if strings.EqualFold(strings.TrimSpace(args.To), strings.TrimSpace(info.Address)) {
+		return codedError(ErrorCodeExecutorInvalid, fmt.Sprintf("step %q cannot send email to the sending account's own address", stepID))
+	}
+	return nil
+}
+
 func CheckCeiling(spec *Spec, agentID string, class principal.Class, deps *ValidationDeps) error {
 	for index := range spec.Steps {
 		step := &spec.Steps[index]
 		if step.Executor.Kind == KindTool && step.Executor.ToolID != nil {
-			if err := checkStepTool(step, agentID, class, *step.Executor.ToolID, deps); err != nil {
+			toolID := *step.Executor.ToolID
+			if toolID == emailSendToolName && class == principal.ClassPublic {
+				return codedError(ErrorCodeNotPermitted, fmt.Sprintf("step %q uses %s, which is not permitted for public runs", step.ID, emailSendToolName))
+			}
+			if err := checkStepTool(step, agentID, class, toolID, deps); err != nil {
 				return err
+			}
+			if toolID == emailSendToolName {
+				if err := checkEmailStepAccess(step.ID, step.Executor.ToolArgs, agentID, class, deps.EmailAccount); err != nil {
+					return err
+				}
 			}
 		}
 		if step.Executor.Kind == KindAgent {

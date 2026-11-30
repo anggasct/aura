@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/modules/workflow"
 )
 
@@ -35,13 +36,22 @@ func TestPlanRendersCallsExactlyOrNotAtAll(t *testing.T) {
 		args map[string]any
 	}{
 		{name: "a write_file whose content exceeds the display budget", tool: "write_file", args: map[string]any{"path": "note.md", "content": strings.Repeat("c", 3000)}},
-		{name: "an email_send whose body would be tail-cut", tool: "email_send", args: map[string]any{"to": "a@mail.example", "subject": "Notes", "body": strings.Repeat("b", 3000)}},
-		{name: "an email_send holding a configured secret", tool: "email_send", args: map[string]any{"to": "a@mail.example", "subject": "Notes", "body": "token " + secret}},
+		{name: "an email_send whose body would be tail-cut", tool: "email_send", args: map[string]any{"account": "work", "to": "a@mail.example", "subject": "Notes", "body": strings.Repeat("b", 3000)}},
+		{name: "an email_send holding a configured secret", tool: "email_send", args: map[string]any{"account": "work", "to": "a@mail.example", "subject": "Notes", "body": "token " + secret}},
 		{name: "an exec holding a configured secret", tool: "exec", args: map[string]any{"command": []string{"echo", secret}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := githubProposalFixture(t)
+			h.cfg.Channels.Email.Enabled = true
+			h.cfg.Channels.Email.Accounts = []email.Account{{Name: "work", Persona: "ops", Address: "work@mail.example"}}
+			deps, err := workflowValidationDeps(h.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.interpreter.LoadAll(t.Context(), nil, deps); err != nil {
+				t.Fatal(err)
+			}
 			h.secrets(secret)
 			spec := toolPlanSpec(t, tc.tool, tc.args)
 			graph, err := workflow.Compile(spec, h.interpreter.ValidationDeps())

@@ -117,6 +117,9 @@ func (d *Definition) StepToolAllowed(class principal.Class, tool *tools.Definiti
 	if tools.IsRepoTool(tool.Name) {
 		return class == principal.ClassOwner && d.Audience == AudienceOwner && len(d.Repos) > 0 && (len(d.Tools) == 0 || slices.Contains(d.Tools, tool.Name))
 	}
+	if tool.Channel == principal.ChannelEmail && class == principal.ClassPublic {
+		return false
+	}
 	if tools.IsKnowledgeTool(tool.Name) {
 		if len(d.KnowledgeFor(class)) == 0 {
 			return false

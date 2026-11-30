@@ -673,7 +673,7 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	for _, value := range githubCredentialSecrets(in.result.Config) {
+	for _, value := range slices.Concat(githubCredentialSecrets(in.result.Config), emailAccountSecrets(in.result.Config)) {
 		broker.RegisterSecret(value)
 	}
 	executor, err := runtimeadk.NewBrokerExecutor(broker, host)
@@ -688,6 +688,13 @@ func githubCredentialSecrets(cfg *appconfig.Config) []string {
 		return nil
 	}
 	return cfg.Tools.GitHub.SecretValues()
+}
+
+func emailAccountSecrets(cfg *appconfig.Config) []string {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.Channels.Email.SecretValues()
 }
 
 func githubCredentials(cfg *appconfig.Config) []github.Credential {

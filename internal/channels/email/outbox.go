@@ -33,6 +33,12 @@ func (adapters Adapters) HealthChecks() []health.RegisteredCheck {
 	}}
 }
 
+type AccountInfo struct {
+	Name    string
+	Address string
+	Persona string
+}
+
 type Outbox struct {
 	adapters []*Adapter
 }
@@ -53,9 +59,29 @@ func (o *Outbox) adapterFor(sessionID string) (*Adapter, Route, bool) {
 	return nil, Route{}, false
 }
 
+func (o *Outbox) adapterByAccount(name string) (*Adapter, bool) {
+	if o == nil || name == "" {
+		return nil, false
+	}
+	for _, adapter := range o.adapters {
+		if adapter.Account() == name {
+			return adapter, true
+		}
+	}
+	return nil, false
+}
+
 func (o *Outbox) RouteOf(sessionID string) (Route, bool) {
 	_, route, ok := o.adapterFor(sessionID)
 	return route, ok
+}
+
+func (o *Outbox) AccountInfo(name string) (AccountInfo, bool) {
+	adapter, ok := o.adapterByAccount(name)
+	if !ok {
+		return AccountInfo{}, false
+	}
+	return adapter.AccountInfo(), true
 }
 
 func (o *Outbox) Send(ctx context.Context, outgoing *Outgoing) (string, error) {
@@ -63,6 +89,16 @@ func (o *Outbox) Send(ctx context.Context, outgoing *Outgoing) (string, error) {
 		return "", fault.New(ErrorCodeInvalidArgument, "outgoing message must not be nil")
 	}
 	adapter, _, ok := o.adapterFor(outgoing.SessionID)
+	if !ok {
+		return "", ErrNoRoute
+	}
+	return adapter.Send(ctx, outgoing)
+}
+func (o *Outbox) SendFromAccount(ctx context.Context, account string, outgoing *Outgoing) (string, error) {
+	if outgoing == nil {
+		return "", fault.New(ErrorCodeInvalidArgument, "outgoing message must not be nil")
+	}
+	adapter, ok := o.adapterByAccount(account)
 	if !ok {
 		return "", ErrNoRoute
 	}

@@ -17,6 +17,14 @@ type AgentResolver interface {
 	Resolve(required []string, preferID *string) (auraagent.Definition, error)
 }
 
+type EmailAccount struct {
+	Name    string
+	Address string
+	Persona string
+}
+
+type EmailAccountLookup func(name string) (EmailAccount, bool)
+
 type ValidationDeps struct {
 	KnownTools         []string
 	EffectfulTools     []string
@@ -25,6 +33,7 @@ type ValidationDeps struct {
 	DefaultStepTimeout time.Duration
 	CheckToolCall      func(toolID string, args json.RawMessage) error
 	StepAllowed        func(agentID string, class principal.Class, toolID string) (allowed, personaKnown bool)
+	EmailAccount       EmailAccountLookup
 }
 
 const MaxCompositionDepth = 3
