@@ -558,13 +558,17 @@ func CompareRuns(ctx context.Context, store *SQLiteStore, cfg Config, req *Compa
 		bPassed := b.Passed
 		c, found := candByID[b.CaseID]
 		if !found {
-			if b.CaseStatus == StatusActive && candidateRun.Status == RunStatusBudgetExhausted {
+			if b.CaseStatus == StatusActive {
+				reason := "missing_in_candidate"
+				if candidateRun.Status == RunStatusBudgetExhausted {
+					reason = "skipped_budget_exhausted"
+				}
 				report.Regressed = append(report.Regressed, CaseDiff{
 					CaseID:         b.CaseID,
 					Slug:           b.CaseSlug,
 					BaselinePassed: &bPassed,
 					BaselineScore:  b.Score,
-					Reason:         "skipped_budget_exhausted",
+					Reason:         reason,
 				})
 				regressedIDs[b.CaseID] = true
 			}

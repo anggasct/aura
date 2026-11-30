@@ -242,7 +242,7 @@ func TestBudgetedLiveRunnerAndCompareFailOnRegression(t *testing.T) {
 	agentReq := operationtest.RequestFor("aura_evals_run", json.RawMessage(`{"mode":"live","label":"agent-capped","budget_micros":50000}`), "agent-run-1")
 	agentOut := rig.Execute(t.Context(), agentReq)
 	if agentOut.Class == toolbroker.ResultOK {
-		t.Fatalf("agent live run with default_budget_micros=1000 should exhaust budget on 2nd case, got ok: %+v", agentOut)
+		t.Fatalf("agent live run with default_budget_micros=500 should exhaust budget on 2nd case, got ok: %+v", agentOut)
 	}
 
 	runs, err := store.ListRuns(t.Context(), &capability.RunListFilter{Label: "tight-budget", Limit: 1})
@@ -285,5 +285,49 @@ func TestBudgetedLiveRunnerAndCompareFailOnRegression(t *testing.T) {
 	}
 	if !strings.Contains(regErr.Error(), "rubric-b") || !strings.Contains(regErr.Error(), baseReport.RunID) {
 		t.Fatalf("regression detail missing slugs/ids: %v", regErr)
+	}
+
+	narrowRes, err := rig.Registry.Invoke(t.Context(), "evals.run", &operation.Call{
+		Caller: ownerCLI,
+		Input:  json.RawMessage(`{"mode":"live","label":"narrow","case":["rubric-a"],"budget_micros":2000}`),
+	})
+	if err != nil {
+		t.Fatalf("narrow live run: %v", err)
+	}
+	var narrowReport capability.RunReport
+	if err := json.Unmarshal(narrowRes.Data, &narrowReport); err != nil {
+		t.Fatalf("unmarshal narrowReport: %v", err)
+	}
+	compNarrow, err := rig.Registry.Invoke(t.Context(), "evals.compare", &operation.Call{
+		Caller: ownerCLI,
+		Input:  json.RawMessage(`{"baseline":"` + baseReport.RunID + `","candidate":"` + narrowReport.RunID + `"}`),
+	})
+	if err != nil {
+		t.Fatalf("evals.compare narrow: %v", err)
+	}
+	var narrowDiff capability.CompareReport
+	if err := json.Unmarshal(compNarrow.Data, &narrowDiff); err != nil {
+		t.Fatalf("unmarshal narrowDiff: %v", err)
+	}
+	if narrowDiff.Verdict != "fail" || len(narrowDiff.Regressed) != 1 || narrowDiff.Regressed[0].Slug != "rubric-b" || narrowDiff.Regressed[0].Reason != "missing_in_candidate" {
+		t.Fatalf("narrowDiff = %+v, want fail with rubric-b missing_in_candidate", narrowDiff)
+	}
+
+	if _, err := store.Retire(t.Context(), &capability.RetireInput{ID: "rubric-b", Reason: "retired for test", Surface: "cli"}); err != nil {
+		t.Fatalf("retire rubric-b: %v", err)
+	}
+	compRetired, err := rig.Registry.Invoke(t.Context(), "evals.compare", &operation.Call{
+		Caller: ownerCLI,
+		Input:  json.RawMessage(`{"baseline":"` + baseReport.RunID + `","candidate":"` + narrowReport.RunID + `"}`),
+	})
+	if err != nil {
+		t.Fatalf("evals.compare after retire: %v", err)
+	}
+	var retiredDiff capability.CompareReport
+	if err := json.Unmarshal(compRetired.Data, &retiredDiff); err != nil {
+		t.Fatalf("unmarshal retiredDiff: %v", err)
+	}
+	if retiredDiff.Verdict != "pass" || len(retiredDiff.Regressed) != 0 {
+		t.Fatalf("retiredDiff = %+v, want pass when omitted baseline case is retired", retiredDiff)
 	}
 }

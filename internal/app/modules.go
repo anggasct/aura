@@ -4549,7 +4549,6 @@ func newCapabilityEvalRunner(
 		evalCfg = capabilityConfigFromLimitation(cfg.Limitations)
 	}
 	capturer := newPersonaCapturer(cfg)
-	opAvailable := capabilityOperationChecker(cfg)
 
 	resolveAgent := func(agentID string) (*auraagent.Definition, error) {
 		if agentID == "" {
@@ -4570,6 +4569,7 @@ func newCapabilityEvalRunner(
 		}
 		return nil, fmt.Errorf("agent %q not found", agentID)
 	}
+	opAvailable := capabilityOperationChecker(cfg, resolveAgent)
 
 	deps := &capabilityeval.RunnerDeps{
 		Store:          store,
@@ -4615,21 +4615,39 @@ func newCapabilityEvalRunner(
 	return capabilityeval.NewRunner(deps)
 }
 
-func capabilityOperationChecker(cfg *appconfig.Config) capabilityeval.OperationChecker {
+func capabilityOperationChecker(cfg *appconfig.Config, resolveAgent func(string) (*auraagent.Definition, error)) capabilityeval.OperationChecker {
+	type opMeta struct {
+		group    string
+		exposure operation.Exposure
+	}
 	catalogs := operationCatalogs()
-	known := make(map[string]string)
+	known := make(map[string]opMeta)
 	for i := range catalogs {
 		group := catalogs[i].Group.Name
 		for j := range catalogs[i].Descriptors {
-			known[catalogs[i].Descriptors[j].ID] = group
+			d := &catalogs[i].Descriptors[j]
+			known[d.ID] = opMeta{group: group, exposure: d.Exposure}
 		}
 	}
-	return func(_ context.Context, _ string, operationID string) (bool, error) {
-		group, ok := known[operationID]
-		if !ok {
+	return func(_ context.Context, agentID, operationID string) (bool, error) {
+		meta, ok := known[operationID]
+		if !ok || !operationGroupEnabled(cfg, meta.group) {
 			return false, nil
 		}
-		return operationGroupEnabled(cfg, group), nil
+		if resolveAgent != nil {
+			def, err := resolveAgent(agentID)
+			if err != nil {
+				return false, err
+			}
+			if meta.exposure == operation.ExposureAgent {
+				if ceiling, restricted := def.ToolCeiling(principal.ClassOwner); restricted {
+					if !slices.Contains(ceiling, operation.ToolName(operationID)) {
+						return false, nil
+					}
+				}
+			}
+		}
+		return true, nil
 	}
 }
 
@@ -4712,7 +4730,11 @@ func converseMetered(
 				if err := persistEvalEvent(ctx, events, req, &ev); err != nil {
 					return out{}, err
 				}
-				totalCost += priceEventUsage(prices, modelDefID, currency, ev.ProviderUsage, now)
+				evModelDefID := ev.ModelDefinitionID
+				if evModelDefID == "" {
+					evModelDefID = modelDefID
+				}
+				totalCost += priceEventUsage(prices, evModelDefID, currency, ev.ProviderUsage, now)
 				produced = append(produced, ev)
 			}
 			transcript = append(transcript, personaeval.Exchange{
@@ -4743,7 +4765,7 @@ func judgeMetered(bm behaviorModels, cfg *appconfig.Config, prices *usage.PriceR
 		if err != nil {
 			return "", 0, fmt.Errorf("resolve judge model %q: %w", name, err)
 		}
-		modelDefID := resolveModelDefID(cfg, effectiveRoute)
+		modelDefID := resolveModelDefIDForName(cfg, effectiveRoute, name)
 		var temperature float32
 		var collected strings.Builder
 		var totalCost int64
@@ -4776,6 +4798,27 @@ func judgeMetered(bm behaviorModels, cfg *appconfig.Config, prices *usage.PriceR
 		}
 		return collected.String(), totalCost, nil
 	}
+}
+
+func resolveModelDefIDForName(cfg *appconfig.Config, route, modelName string) string {
+	if cfg != nil && modelName != "" {
+		if _, ok := cfg.Models.Definitions[modelName]; ok {
+			return modelName
+		}
+		if r, ok := cfg.ModelRoutes[route]; ok {
+			for _, cand := range r.Candidates {
+				if def, exists := cfg.Models.Definitions[cand]; exists && def.Model == modelName {
+					return cand
+				}
+			}
+		}
+		for id := range cfg.Models.Definitions {
+			if cfg.Models.Definitions[id].Model == modelName {
+				return id
+			}
+		}
+	}
+	return resolveModelDefID(cfg, route)
 }
 
 func resolveModelDefID(cfg *appconfig.Config, route string) string {
