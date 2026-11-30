@@ -107,6 +107,13 @@ func WithTurnScope(ctx context.Context, scope *TurnScope) context.Context {
 	return context.WithValue(ctx, turnScopeKey{}, scope)
 }
 
+func WithoutTurnScope(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, turnScopeKey{}, (*TurnScope)(nil))
+}
+
 func TurnScopeFrom(ctx context.Context) (*TurnScope, bool) {
 	scope, ok := ctx.Value(turnScopeKey{}).(*TurnScope)
 	if !ok || scope == nil {
