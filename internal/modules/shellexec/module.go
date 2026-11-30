@@ -1,6 +1,7 @@
 package shellexec
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"time"
@@ -29,6 +30,7 @@ type Module struct {
 	store     *AllowStore
 	jobStore  *JobStore
 	jobs      *JobManager
+	outbox    *OutboxSweeper
 	ops       *Operations
 	tracker   *workspace.Tracker
 	workspace string
@@ -47,20 +49,27 @@ func New(deps *Deps) (*Module, error) {
 	var store *AllowStore
 	var jobStore *JobStore
 	var jobs *JobManager
+	var outbox *OutboxSweeper
 	var ops *Operations
 	if deps.DB != nil {
 		store = NewAllowStore(deps.DB)
 		jobStore = NewJobStore(deps.DB, deps.Now)
 		if deps.EnableBackground && deps.Config.Background.Enabled {
+			var err error
+			outbox, err = NewOutboxSweeper(deps.DB, nil, deps.Vault, deps.Logger, deps.Now)
+			if err != nil {
+				return nil, err
+			}
 			jobs = NewJobManager(&JobManagerDeps{
-				Store:        jobStore,
-				Config:       deps.Config.Background,
-				Workspace:    deps.Workspace,
-				Environment:  deps.Environment,
-				Vault:        deps.Vault,
-				TaintTracker: deps.TaintTracker,
-				Logger:       deps.Logger,
-				Now:          deps.Now,
+				Store:            jobStore,
+				Config:           deps.Config.Background,
+				Workspace:        deps.Workspace,
+				Environment:      deps.Environment,
+				Vault:            deps.Vault,
+				TaintTracker:     deps.TaintTracker,
+				Logger:           deps.Logger,
+				Now:              deps.Now,
+				OnOutboxEnqueued: outbox.Nudge,
 			})
 		}
 		ops = NewOperationsWithJobs(deps.DB, jobStore, jobs, deps.Now)
@@ -86,10 +95,32 @@ func New(deps *Deps) (*Module, error) {
 		store:     store,
 		jobStore:  jobStore,
 		jobs:      jobs,
+		outbox:    outbox,
 		ops:       ops,
 		tracker:   deps.TaintTracker,
 		workspace: deps.Workspace,
 	}, nil
+}
+
+func (m *Module) BindWakeup(admitter WakeupAdmitter) {
+	if m == nil || m.outbox == nil {
+		return
+	}
+	m.outbox.BindAdmitter(admitter)
+}
+
+func (m *Module) OutboxRunner() func(context.Context) {
+	if m == nil || m.outbox == nil {
+		return nil
+	}
+	return m.outbox.Run
+}
+
+func (m *Module) Outbox() *OutboxSweeper {
+	if m == nil {
+		return nil
+	}
+	return m.outbox
 }
 
 func (m *Module) Jobs() *JobManager {

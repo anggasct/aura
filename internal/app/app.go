@@ -1727,6 +1727,7 @@ func (b *build) buildServerSurface(ctx context.Context) error {
 		func() error { return b.buildWorkflowHost(ctx) },
 		b.registerExecJobsStage,
 		b.buildDurableHost,
+		b.wireExecWakeup,
 		b.buildProbe,
 		b.wireWorkflowParts,
 		b.bindErasureRuns,
@@ -2151,6 +2152,19 @@ func (b *build) registerExecJobsStage() error {
 		return nil
 	}
 	return b.group.Add(&execJobsStage{jobs: b.shellMod.Jobs(), logger: b.logger})
+}
+
+func (b *build) wireExecWakeup() error {
+	if b.shellMod == nil {
+		return nil
+	}
+	if b.engine != nil {
+		b.shellMod.BindWakeup(&execWakeupAdmitter{engine: b.engine, sessions: b.sessions})
+	}
+	if run := b.shellMod.OutboxRunner(); run != nil {
+		return b.group.Add(server.Background("exec_completion_outbox", run))
+	}
+	return nil
 }
 
 func (b *build) buildDurableHost() error {
