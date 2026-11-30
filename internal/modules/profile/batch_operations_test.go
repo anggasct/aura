@@ -14,6 +14,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 func seedBatchFacts(t *testing.T, rig *opsRig, count int) []string {
@@ -227,6 +228,101 @@ func TestBatchRejectRunsDirectlyOnCLIAndChat(t *testing.T) {
 				got, err := rig.module.Service().GetFact(t.Context(), principal.OwnerID, id)
 				if err != nil || got.Status != profile.StatusRejected {
 					t.Fatalf("fact %s = %+v, %v; want rejected", id, got, err)
+				}
+			}
+		})
+	}
+}
+
+func seedOversizedBatchFacts(t *testing.T, rig *opsRig, count int) []string {
+	t.Helper()
+	ctx := t.Context()
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	ids := make([]string, 0, count)
+	val := strings.Repeat("v", 280)
+	for i := range count {
+		key := fmt.Sprintf("overflow_key_%02d", i)
+		fact, err := rig.module.Service().SetFact(ctx, principal.OwnerID, "preference", key, val, nil, now.Add(time.Duration(i)*time.Second))
+		if err != nil {
+			t.Fatalf("SetFact %d: %v", i, err)
+		}
+		ids = append(ids, fact.ID)
+	}
+	return ids
+}
+
+func TestBatchDeleteAndRejectApprovalDisplayOverflow(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		opID       string
+		wantStatus string
+	}{
+		{opID: "profile.delete", wantStatus: profile.StatusDeleted},
+		{opID: "profile.reject", wantStatus: profile.StatusRejected},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.opID+"/refuses when full view disabled", func(t *testing.T) {
+			t.Parallel()
+			rig := newOpsRigWithFullView(t, nil, func(string) int { return 0 })
+			ids := seedOversizedBatchFacts(t, rig, 5)
+			input, err := json.Marshal(map[string]any{"ids": ids})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+
+			outcome := rig.tool(tc.opID, string(input))
+			if outcome.Class != toolbroker.ResultApprovalDisplayTooLarge {
+				t.Fatalf("outcome = %+v, want %s", outcome, toolbroker.ResultApprovalDisplayTooLarge)
+			}
+			if len(rig.Prompts()) != 0 {
+				t.Fatalf("prompts = %d, want 0", len(rig.Prompts()))
+			}
+			for _, id := range ids {
+				got, err := rig.module.Service().GetFact(t.Context(), principal.OwnerID, id)
+				if err != nil || got.Status != profile.StatusActive {
+					t.Fatalf("fact %s mutated on overflow refusal: %+v, %v", id, got, err)
+				}
+			}
+		})
+
+		t.Run(tc.opID+"/attaches full view and commits on approval", func(t *testing.T) {
+			t.Parallel()
+			rig := newOpsRigWithFullView(t, nil, func(string) int { return tools.ApprovalFullViewLimit })
+			ids := seedOversizedBatchFacts(t, rig, 5)
+			input, err := json.Marshal(map[string]any{"ids": ids})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+
+			outcome := rig.tool(tc.opID, string(input))
+			if outcome.Class != toolbroker.ResultOK || outcome.Err != nil {
+				t.Fatalf("outcome = %+v, want OK", outcome)
+			}
+			prompts := rig.Prompts()
+			if len(prompts) != 1 {
+				t.Fatalf("prompts = %d, want 1", len(prompts))
+			}
+			p := prompts[0]
+			if !p.FullViewRequired {
+				t.Fatalf("FullViewRequired = false, want true")
+			}
+			if len(p.Arguments) > tools.ApprovalDisplayLimit || !strings.HasSuffix(p.Arguments, "...[see full view]") {
+				t.Fatalf("summary = %q (len=%d), want <= %d bytes ending with full-view marker", p.Arguments, len(p.Arguments), tools.ApprovalDisplayLimit)
+			}
+			if len(p.FullArguments) <= tools.ApprovalDisplayLimit || len(p.FullArguments) > tools.ApprovalFullViewLimit {
+				t.Fatalf("len(FullArguments) = %d, want (%d, %d]", len(p.FullArguments), tools.ApprovalDisplayLimit, tools.ApprovalFullViewLimit)
+			}
+			if len(p.ArgumentsDigest) != 64 {
+				t.Fatalf("len(ArgumentsDigest) = %d, want 64", len(p.ArgumentsDigest))
+			}
+			for _, id := range ids {
+				if !strings.Contains(p.FullArguments, id) {
+					t.Errorf("FullArguments missing fact %s", id)
+				}
+				got, err := rig.module.Service().GetFact(t.Context(), principal.OwnerID, id)
+				if err != nil || got.Status != tc.wantStatus {
+					t.Fatalf("fact %s = %+v, %v; want %s", id, got, err, tc.wantStatus)
 				}
 			}
 		})

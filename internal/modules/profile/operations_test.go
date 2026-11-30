@@ -38,6 +38,11 @@ func newOpsRig(t *testing.T) *opsRig {
 
 func newOpsRigAnswering(t *testing.T, answer func(ctx context.Context, prompt *toolbroker.ApprovalPrompt) (bool, error)) *opsRig {
 	t.Helper()
+	return newOpsRigWithFullView(t, answer, nil)
+}
+
+func newOpsRigWithFullView(t *testing.T, answer func(ctx context.Context, prompt *toolbroker.ApprovalPrompt) (bool, error), fullViewLimit func(sessionID string) int) *opsRig {
+	t.Helper()
 	db := operationtest.OpenDatabase(t, profile.Schema())
 	vault := secret.New()
 	vault.Set("api_key", "sk-canary-secret-123456")
@@ -53,11 +58,12 @@ func newOpsRigAnswering(t *testing.T, answer func(ctx context.Context, prompt *t
 		t.Fatalf("profile.New: %v", err)
 	}
 	rig := operationtest.NewRig(t, &operationtest.Options{
-		DB:            db,
-		Catalogs:      []operation.Catalog{profile.Catalog()},
-		Bindings:      func(*operationtest.Stubs) []operation.Binding { return module.Bindings() },
-		AnswerCards:   answer,
-		WithDiscovery: true,
+		DB:                    db,
+		Catalogs:              []operation.Catalog{profile.Catalog()},
+		Bindings:              func(*operationtest.Stubs) []operation.Binding { return module.Bindings() },
+		AnswerCards:           answer,
+		ApprovalFullViewLimit: fullViewLimit,
+		WithDiscovery:         true,
 	})
 	return &opsRig{Rig: rig, profile: profiletest.NewRig(t, db), module: module}
 }
