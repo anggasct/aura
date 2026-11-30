@@ -98,6 +98,21 @@ type result struct {
 	FileLimited     bool   `json:"file_limited,omitempty"`
 }
 
+func normalizeEnvironment(raw []string) []string {
+	environment := slices.Clone(raw)
+	if len(environment) == 0 {
+		path := os.Getenv("PATH")
+		if path == "" {
+			path = "/usr/bin:/bin"
+		}
+		environment = []string{"PATH=" + path}
+	}
+	if !hasEnvironmentKey(environment, "GIT_OPTIONAL_LOCKS") {
+		environment = append(environment, "GIT_OPTIONAL_LOCKS=0")
+	}
+	return environment
+}
+
 func NewAdapter(options *Options) (toolbroker.Adapter, error) {
 	if options == nil {
 		return nil, errors.New("exec: options must not be nil")
@@ -112,21 +127,11 @@ func NewAdapter(options *Options) (toolbroker.Adapter, error) {
 	if opts.MaxStdoutBytes <= 0 || opts.MaxStderrBytes <= 0 {
 		return nil, errors.New("exec: output limits must be positive")
 	}
-	environment := slices.Clone(opts.Environment)
-	if len(environment) == 0 {
-		path := os.Getenv("PATH")
-		if path == "" {
-			path = "/usr/bin:/bin"
-		}
-		environment = []string{"PATH=" + path}
-	}
+	environment := normalizeEnvironment(opts.Environment)
 	for _, entry := range environment {
 		if !validEnvironmentEntry(entry) {
 			return nil, errors.New("exec: invalid environment entry")
 		}
-	}
-	if !hasEnvironmentKey(environment, "GIT_OPTIONAL_LOCKS") {
-		environment = append(environment, "GIT_OPTIONAL_LOCKS=0")
 	}
 	return func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
 		return run(ctx, request, constraints, &opts, environment)

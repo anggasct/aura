@@ -3,8 +3,6 @@ package shellexec
 import (
 	"database/sql"
 	"log/slog"
-	"os"
-	"slices"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -45,17 +43,6 @@ func New(deps *Deps) (*Module, error) {
 	if deps == nil {
 		return nil, fault.New(ErrorCodeInvalidArgument, "shellexec module dependencies must not be nil")
 	}
-	env := slices.Clone(deps.Environment)
-	if len(env) == 0 {
-		path := os.Getenv("PATH")
-		if path == "" {
-			path = "/usr/bin:/bin"
-		}
-		env = []string{"PATH=" + path}
-	}
-	if !hasEnvironmentKey(env, "GIT_OPTIONAL_LOCKS") {
-		env = append(env, "GIT_OPTIONAL_LOCKS=0")
-	}
 
 	var store *AllowStore
 	var jobStore *JobStore
@@ -69,7 +56,7 @@ func New(deps *Deps) (*Module, error) {
 				Store:        jobStore,
 				Config:       deps.Config.Background,
 				Workspace:    deps.Workspace,
-				Environment:  env,
+				Environment:  deps.Environment,
 				Vault:        deps.Vault,
 				TaintTracker: deps.TaintTracker,
 				Logger:       deps.Logger,
@@ -88,7 +75,7 @@ func New(deps *Deps) (*Module, error) {
 		MaxStderrBytes: deps.Config.MaxStderrBytes,
 		Background:     deps.Config.Background,
 		Jobs:           jobs,
-		Environment:    env,
+		Environment:    deps.Environment,
 		TaintTracker:   deps.TaintTracker,
 	})
 	if err != nil {

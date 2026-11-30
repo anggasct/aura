@@ -102,7 +102,7 @@ func NewJobManager(deps *JobManagerDeps) *JobManager {
 		store:        deps.Store,
 		cfg:          cfg,
 		workspace:    deps.Workspace,
-		environment:  slices.Clone(deps.Environment),
+		environment:  normalizeEnvironment(deps.Environment),
 		vault:        deps.Vault,
 		tracker:      deps.TaintTracker,
 		logger:       logger,
@@ -279,7 +279,8 @@ func (m *JobManager) Launch(ctx context.Context, req *LaunchJobRequest) (*Launch
 		return nil, fault.New(ErrorCodeExecJobUnavailable, "background exec supervisor is shutting down")
 	}
 
-	started := m.now().UTC()
+	started := m.now()
+	startedText := started.UTC().Format(jobTimeFormat)
 	job := Job{
 		ID:               jobID,
 		IdempotencyKey:   req.IdempotencyKey,
@@ -297,8 +298,8 @@ func (m *JobManager) Launch(ctx context.Context, req *LaunchJobRequest) (*Launch
 		Tainted:          launchTainted,
 		TaintSource:      taintSource,
 		TimeoutMS:        req.Timeout.Milliseconds(),
-		StartedAt:        started.Format(jobTimeFormat),
-		UpdatedAt:        started.Format(jobTimeFormat),
+		StartedAt:        startedText,
+		UpdatedAt:        startedText,
 	}
 
 	if err := m.store.Insert(context.WithoutCancel(ctx), &job); err != nil {
@@ -432,7 +433,7 @@ func (m *JobManager) supervise(procCtx context.Context, aj *activeJob) {
 	redOut := redactStream(rawOut, m.vault)
 	redErr := redactStream(rawErr, m.vault)
 
-	durationMS := m.now().UTC().Sub(aj.started).Milliseconds()
+	durationMS := m.now().Sub(aj.started).Milliseconds()
 	if durationMS < 0 {
 		durationMS = 0
 	}
@@ -611,7 +612,7 @@ func (m *JobManager) snapshotActive(aj *activeJob) Job {
 	snap.StderrBytes = errBytes
 	snap.StdoutTruncated = outTrunc
 	snap.StderrTruncated = errTrunc
-	dur := m.now().UTC().Sub(aj.started).Milliseconds()
+	dur := m.now().Sub(aj.started).Milliseconds()
 	if dur < 0 {
 		dur = 0
 	}

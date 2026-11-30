@@ -3,6 +3,7 @@ package shellexec_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"runtime"
 	"strings"
 	"sync"
@@ -198,8 +199,10 @@ func TestBackgroundExecLifecycleGatesTaintAndOperations(t *testing.T) {
 		SessionID:      "sess-1",
 		Origin:         turn.Origin("discord"),
 		Arguments:      json.RawMessage(`{"command":["echo","hi"],"background":true}`),
-	}, approval.Constraints{}); err == nil || !strings.Contains(err.Error(), "attended owner turns") {
-		t.Fatalf("non-owner background exec err = %v, want denial", err)
+	}, approval.Constraints{}); err == nil {
+		t.Fatal("non-owner background exec err = nil, want denial")
+	} else {
+		requireNotPerformedCode(t, err, shellexec.ErrorCodeExecBackgroundDenied)
 	}
 
 	if _, err := adapter(t.Context(), &toolbroker.ToolRequest{
@@ -211,8 +214,10 @@ func TestBackgroundExecLifecycleGatesTaintAndOperations(t *testing.T) {
 		Origin:         turn.Origin("discord"),
 		WakeupDepth:    2,
 		Arguments:      json.RawMessage(`{"command":["echo","hi"],"background":true}`),
-	}, approval.Constraints{}); err == nil || !strings.Contains(err.Error(), "wakeup depth") {
-		t.Fatalf("wakeup depth 2 err = %v, want denial", err)
+	}, approval.Constraints{}); err == nil {
+		t.Fatal("wakeup depth 2 err = nil, want denial")
+	} else {
+		requireNotPerformedCode(t, err, shellexec.ErrorCodeExecWakeupDepth)
 	}
 
 	ctxCancel, cancel := context.WithCancel(t.Context())
@@ -275,8 +280,10 @@ func TestBackgroundExecLifecycleGatesTaintAndOperations(t *testing.T) {
 		Origin:         turn.Origin("discord"),
 		IdempotencyKey: "bg-key-2",
 		Arguments:      json.RawMessage(`{"command":["echo","second"],"background":true}`),
-	}, approval.Constraints{}); err == nil || !strings.Contains(err.Error(), "concurrency limit") {
-		t.Fatalf("2nd session job err = %v, want concurrency limit", err)
+	}, approval.Constraints{}); err == nil {
+		t.Fatal("2nd session job err = nil, want concurrency limit")
+	} else {
+		requireNotPerformedCode(t, err, shellexec.ErrorCodeExecConcurrencyLimit)
 	}
 
 	ops := shellexec.NewOperationsWithJobs(db, jobStore, mgr, clock.Now)
@@ -553,4 +560,117 @@ func TestJobManagerWaitSecondsInlineAndOutboxParity(t *testing.T) {
 	if err != nil || fallbackRes.Class != toolbroker.ResultOK {
 		t.Fatalf("empty PrincipalID background exec = %+v, err=%v", fallbackRes, err)
 	}
+}
+
+func requireNotPerformedCode(t *testing.T, err error, want shellexec.ErrorCode) {
+	t.Helper()
+	var np *toolbroker.NotPerformedError
+	if !errors.As(err, &np) || np.Code != string(want) {
+		t.Fatalf("err = %v, want NotPerformedError with code %s", err, want)
+	}
+	if !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("err = %v, want ResultPolicyDenied", err)
+	}
+}
+
+func TestJobManagerElapsedDurationUsesRawClockAndClampsBackwardJump(t *testing.T) {
+	t.Parallel()
+	db := operationtest.OpenDatabase(t, workspace.Schema(), shellexec.Schema())
+	seedExecSession(t, turnstore.NewSessionService(db), "sess-clock")
+	wsDir := t.TempDir()
+	var currentMu sync.Mutex
+	base := time.Date(2026, 4, 1, 12, 0, 0, 0, time.FixedZone("UTC+7", 7*3600))
+	current := base
+	nowFn := func() time.Time {
+		currentMu.Lock()
+		defer currentMu.Unlock()
+		return current
+	}
+	setNow := func(ts time.Time) {
+		currentMu.Lock()
+		current = ts
+		currentMu.Unlock()
+	}
+
+	var procMu sync.Mutex
+	var lastProc *fakeJobProcess
+	var capturedEnv []string
+	mgr := shellexec.NewJobManager(&shellexec.JobManagerDeps{
+		Store:     shellexec.NewJobStore(db, nowFn),
+		Config:    shellexec.DefaultBackgroundConfig(),
+		Workspace: wsDir,
+		Now:       nowFn,
+		StartProcess: func(_ context.Context, spec *sandbox.Spec, _ sandbox.ProcessOptions, _ string, _ ...string) (shellexec.JobProcess, error) {
+			proc := newFakeJobProcess()
+			procMu.Lock()
+			lastProc = proc
+			capturedEnv = append([]string(nil), spec.AllowEnv...)
+			procMu.Unlock()
+			return proc, nil
+		},
+	})
+	t.Cleanup(func() { _ = mgr.Shutdown(t.Context()) })
+
+	res, err := mgr.Launch(t.Context(), &shellexec.LaunchJobRequest{
+		SessionID: "sess-clock",
+		OwnerID:   operationtest.OwnerID,
+		Origin:    "discord",
+		Command:   []string{"sleep", "5"},
+		Timeout:   time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if !strings.HasSuffix(res.Job.StartedAt, "Z") {
+		t.Fatalf("StartedAt = %q, want UTC RFC3339 timestamp", res.Job.StartedAt)
+	}
+	procMu.Lock()
+	envSnap := append([]string(nil), capturedEnv...)
+	proc := lastProc
+	procMu.Unlock()
+	var hasPath, hasGitLocks bool
+	for _, kv := range envSnap {
+		if strings.HasPrefix(kv, "PATH=") {
+			hasPath = true
+		}
+		if kv == "GIT_OPTIONAL_LOCKS=0" {
+			hasGitLocks = true
+		}
+	}
+	if !hasPath || !hasGitLocks {
+		t.Fatalf("normalized AllowEnv = %v, want PATH and GIT_OPTIONAL_LOCKS=0", envSnap)
+	}
+
+	setNow(base.Add(750 * time.Millisecond))
+	snap, err := mgr.Status(t.Context(), res.Job.ID)
+	if err != nil {
+		t.Fatalf("Status forward: %v", err)
+	}
+	if snap.DurationMS != 750 {
+		t.Fatalf("active DurationMS = %d, want 750", snap.DurationMS)
+	}
+
+	setNow(base.Add(-5 * time.Second))
+	snapBack, err := mgr.Status(t.Context(), res.Job.ID)
+	if err != nil {
+		t.Fatalf("Status backward: %v", err)
+	}
+	if snapBack.DurationMS != 0 {
+		t.Fatalf("backward jump active DurationMS = %d, want 0", snapBack.DurationMS)
+	}
+
+	setNow(base.Add(1500 * time.Millisecond))
+	proc.finish(sandbox.Result{ExitCode: 0})
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		settled, sErr := mgr.Status(t.Context(), res.Job.ID)
+		if sErr == nil && settled.State == shellexec.JobStateSucceeded {
+			if settled.DurationMS != 1500 {
+				t.Fatalf("settled DurationMS = %d, want 1500", settled.DurationMS)
+			}
+			return
+		}
+		runtime.Gosched()
+	}
+	t.Fatal("job did not settle before deadline")
 }
