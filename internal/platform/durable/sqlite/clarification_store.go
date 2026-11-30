@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -159,10 +158,13 @@ func (s *ClarificationStore) Create(ctx context.Context, rec *durable.PendingCla
 		resolvedAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "pending_clarification.session_id") || strings.Contains(err.Error(), "pending_clarification_active_session_uidx") {
-			return fault.New(ErrorCodeClarificationAlreadyPending, "another clarification is already active for this session")
+		classified := dbsqlite.Classify(err)
+		if fault.HasCode(classified, dbsqlite.ErrorCodeConstraintUnique) {
+			if _, activeExists, checkErr := s.GetActiveBySession(ctx, rec.SessionID); checkErr == nil && activeExists {
+				return fault.New(ErrorCodeClarificationAlreadyPending, "another clarification is already active for this session")
+			}
 		}
-		return fmt.Errorf("create clarification: %w", err)
+		return fmt.Errorf("create clarification: %w", classified)
 	}
 	return nil
 }
