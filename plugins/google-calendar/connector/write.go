@@ -238,7 +238,7 @@ func (s *Service) updateEvent(ctx context.Context, call *wire.Call, do wire.Do) 
 	if (args.Start != nil) != (args.End != nil) {
 		return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
 	}
-	if args.Start == nil && (args.TimeZone != nil || args.AllDay) {
+	if args.Start == nil && args.AllDay {
 		return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
 	}
 	tz := ""
@@ -247,6 +247,9 @@ func (s *Service) updateEvent(ctx context.Context, call *wire.Call, do wire.Do) 
 			return nil, err
 		}
 		tz = *args.TimeZone
+		if args.Start == nil && tz == "" {
+			return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
+		}
 	}
 	if args.Start != nil && args.End != nil {
 		startObj, endObj, err := validateEventWindow(*args.Start, *args.End, tz, args.AllDay)
@@ -266,6 +269,9 @@ func (s *Service) updateEvent(ctx context.Context, call *wire.Call, do wire.Do) 
 			patch["start"] = startPatch
 			patch["end"] = endPatch
 		}
+	} else if tz != "" {
+		patch["start"] = map[string]any{"timeZone": tz}
+		patch["end"] = map[string]any{"timeZone": tz}
 	}
 	if args.Location != nil {
 		if utf8.RuneCountInString(*args.Location) > maxWriteLocationRunes || googleapi.HasControlChars(*args.Location, false) {

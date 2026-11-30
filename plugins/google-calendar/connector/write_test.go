@@ -171,6 +171,55 @@ func TestWriteToolsCreateUpdateDelete(t *testing.T) {
 		}
 	})
 
+	t.Run("update_event accepts standalone time_zone without start or end", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			args        string
+			wantTZ      string
+			wantSummary string
+		}{
+			{name: "time_zone only", args: `{"event_id":"evt-1","time_zone":"UTC"}`, wantTZ: "UTC"},
+			{name: "time_zone with summary", args: `{"event_id":"evt-1","time_zone":"Asia/Jakarta","summary":"Updated"}`, wantTZ: "Asia/Jakarta", wantSummary: "Updated"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var gotBody map[string]any
+				do := func(_ context.Context, req *wire.Request) (*wire.Response, error) {
+					if req.Method != http.MethodPatch {
+						t.Fatalf("method = %s, want PATCH", req.Method)
+					}
+					if err := json.Unmarshal(req.Body, &gotBody); err != nil {
+						t.Fatalf("unmarshal PATCH body: %v", err)
+					}
+					return &wire.Response{
+						Status: http.StatusOK,
+						Body:   []byte(`{"id":"evt-1","summary":"Updated","start":{"dateTime":"2026-11-30T10:00:00Z","timeZone":"` + tc.wantTZ + `"},"end":{"dateTime":"2026-11-30T11:00:00Z","timeZone":"` + tc.wantTZ + `"}}`),
+					}, nil
+				}
+				if _, err := svc.Invoke(t.Context(), &wire.Call{Tool: "update_event", Arguments: json.RawMessage(tc.args)}, do); err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				for _, key := range []string{"start", "end"} {
+					obj, ok := gotBody[key].(map[string]any)
+					if !ok {
+						t.Fatalf("patch[%s] = %#v, want object", key, gotBody[key])
+					}
+					if obj["timeZone"] != tc.wantTZ {
+						t.Fatalf("patch[%s].timeZone = %#v, want %q", key, obj["timeZone"], tc.wantTZ)
+					}
+					if _, hasDate := obj["date"]; hasDate {
+						t.Fatalf("patch[%s] unexpectedly contains date: %#v", key, obj)
+					}
+					if _, hasDateTime := obj["dateTime"]; hasDateTime {
+						t.Fatalf("patch[%s] unexpectedly contains dateTime: %#v", key, obj)
+					}
+				}
+				if tc.wantSummary != "" && gotBody["summary"] != tc.wantSummary {
+					t.Fatalf("patch.summary = %#v, want %q", gotBody["summary"], tc.wantSummary)
+				}
+			})
+		}
+	})
+
 	t.Run("rejects display-name email smuggling, duplicate keys, and partial update window", func(t *testing.T) {
 		noHTTP := func(_ context.Context, _ *wire.Request) (*wire.Response, error) {
 			t.Fatal("unexpected HTTP call")
@@ -184,7 +233,8 @@ func TestWriteToolsCreateUpdateDelete(t *testing.T) {
 			{"create_event", `{"summary":"x","Summary":"y","start":"2026-11-30T10:00:00Z","end":"2026-11-30T11:00:00Z"}`},
 			{"create_event", `{"summary":"x","start":"2026-11-30","end":"2026-11-30","all_day":true}`},
 			{"update_event", `{"event_id":"evt-1","start":"2026-11-30T10:00:00Z"}`},
-			{"update_event", `{"event_id":"evt-1","time_zone":"UTC","summary":"x"}`},
+			{"update_event", `{"event_id":"evt-1","time_zone":""}`},
+			{"update_event", `{"event_id":"evt-1","time_zone":"","summary":"x"}`},
 			{"update_event", `{"event_id":"evt-1","all_day":true,"summary":"x"}`},
 			{"update_event", `{"event_id":"evt-1","start":"2026-11-30","end":"2026-12-01","all_day":true,"time_zone":"UTC"}`},
 			{"update_event", `{"event_id":"evt-1","expected_etag":"   ","summary":"x"}`},
