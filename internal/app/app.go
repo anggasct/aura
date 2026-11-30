@@ -1432,7 +1432,8 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		return toolWiring{}, err
 	}
 	s.resilienceRecorder = resilienceRecorder
-	s.resilienceAlerts = newResilienceAlertBridge(resolvedAllSecrets(cfg), resilienceRecorder, b.logger)
+	quarantineAlertsEnabled := cfg.Resilience == nil || cfg.Resilience.QuarantineAlerts.Enabled
+	s.resilienceAlerts = newResilienceAlertBridge(quarantineAlertsEnabled, resolvedAllSecrets(cfg), resilienceRecorder, b.logger)
 	s.resilienceEscalation = &resilienceEscalationBridge{}
 	resilienceCtx := context.WithoutCancel(ctx)
 	s.resilienceDispatcher = resilience.NewTransitionDispatcher(resilienceCtx, s.resilienceAlerts, s.resilienceEscalation, 5*time.Second)

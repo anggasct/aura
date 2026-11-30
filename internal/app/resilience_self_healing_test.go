@@ -12,6 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	policyapproval "github.com/anggasct/aura/internal/platform/approval"
@@ -149,12 +153,14 @@ func TestResilienceSelfHealingQuarantineAlertEscalationAndRecovery(t *testing.T)
 		t.Fatalf("limitation.NewModule: %v", err)
 	}
 
-	recorder, err := telemetry.NewResilienceRecorder(nil)
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	recorder, err := telemetry.NewResilienceRecorder(mp)
 	if err != nil {
 		t.Fatalf("NewResilienceRecorder: %v", err)
 	}
 	logHandler := &captureLogHandler{}
-	alerts := newResilienceAlertBridge(vault, recorder, slog.New(logHandler))
+	alerts := newResilienceAlertBridge(true, vault, recorder, slog.New(logHandler))
 	alerts.set(broadcaster)
 	escalation := &resilienceEscalationBridge{}
 	escalation.set(limMod)
@@ -277,6 +283,19 @@ func TestResilienceSelfHealingQuarantineAlertEscalationAndRecovery(t *testing.T)
 	if strings.Contains(contentJSON, "vault-secret-token-77") {
 		t.Fatalf("broadcast payload leaked secret: %s", contentJSON)
 	}
+	var alertPayload struct {
+		Type        string `json:"type"`
+		Remediation string `json:"remediation"`
+	}
+	if err := json.Unmarshal([]byte(contentJSON), &alertPayload); err != nil {
+		t.Fatalf("decode broadcast payload: %v", err)
+	}
+	if alertPayload.Type != "dependency_quarantined" || alertPayload.Remediation != resilienceAlertRemediation {
+		t.Fatalf("alertPayload = %+v", alertPayload)
+	}
+	if got := quarantineAlertMetricCount(t, reader, "plugin", "sent"); got != 1 {
+		t.Fatalf("resilience.quarantine.alerts.total (plugin, sent) = %d, want 1", got)
+	}
 
 	entries, err := limStore.List(t.Context(), &limitation.ListFilter{Limit: 10})
 	if err != nil {
@@ -298,14 +317,45 @@ func TestResilienceSelfHealingQuarantineAlertEscalationAndRecovery(t *testing.T)
 	}
 }
 
+func quarantineAlertMetricCount(t *testing.T, reader *sdkmetric.ManualReader, kind, outcome string) int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &rm); err != nil {
+		t.Fatalf("Collect metrics: %v", err)
+	}
+	var total int64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != telemetry.MetricResilienceQuarantineAlertsTotal {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok {
+				continue
+			}
+			for i := range sum.DataPoints {
+				dp := &sum.DataPoints[i]
+				kVal, _ := dp.Attributes.Value(attribute.Key(telemetry.AttrResilienceDependencyKind))
+				oVal, _ := dp.Attributes.Value(attribute.Key(telemetry.AttrResilienceAlertOutcome))
+				if kVal.AsString() == kind && oVal.AsString() == outcome {
+					total += dp.Value
+				}
+			}
+		}
+	}
+	return total
+}
+
 func TestResilienceAlertBridgeSkipsCleanlyWhenDisabledOrMissingDefault(t *testing.T) {
 	t.Parallel()
-	recorder, err := telemetry.NewResilienceRecorder(nil)
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	recorder, err := telemetry.NewResilienceRecorder(mp)
 	if err != nil {
 		t.Fatalf("NewResilienceRecorder: %v", err)
 	}
 	logHandler := &captureLogHandler{}
-	bridge := newResilienceAlertBridge(nil, recorder, slog.New(logHandler))
+	bridge := newResilienceAlertBridge(true, nil, recorder, slog.New(logHandler))
 
 	ev := &resilience.TransitionEvent{
 		Kind:              resilience.DependencyMCP,
@@ -321,7 +371,7 @@ func TestResilienceAlertBridgeSkipsCleanlyWhenDisabledOrMissingDefault(t *testin
 		t.Fatalf("unbound warnCount = %d, want 1", logHandler.warnCount())
 	}
 
-	db := sqlitetest.OpenMigrated(t, broadcast.Schema())
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), effect.Schema(), broadcast.Schema(), limitation.Schema())
 	bcStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -347,12 +397,58 @@ func TestResilienceAlertBridgeSkipsCleanlyWhenDisabledOrMissingDefault(t *testin
 		t.Fatalf("missing-default warnCount = %d, want 2", logHandler.warnCount())
 	}
 
+	broadcasterWithDefault, err := broadcast.NewBroadcaster(
+		broadcast.Policy{
+			Destinations:   map[string]string{"default": "telegram:owner"},
+			Quiet:          broadcast.QuietConfig{Enabled: false, Location: time.UTC},
+			MaxDigestItems: 10,
+			MaxDigestBytes: 16384,
+		},
+		stubBroadcastChannels{registered: map[string]bool{"telegram": true}},
+		bcStore,
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("broadcast.NewBroadcaster(default): %v", err)
+	}
+	disabledBridge := newResilienceAlertBridge(false, nil, recorder, slog.New(logHandler))
+	disabledBridge.set(broadcasterWithDefault)
+	clock := durabletest.NewManualClock(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	limStore, err := limitation.NewSQLiteStore(db, clock.Now)
+	if err != nil {
+		t.Fatalf("limitation.NewSQLiteStore: %v", err)
+	}
+	limMod, err := limitation.NewModule(&limitation.ModuleDeps{
+		Store:  limStore,
+		Config: limitation.Default(),
+		Now:    clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("limitation.NewModule: %v", err)
+	}
+	escalation := &resilienceEscalationBridge{}
+	escalation.set(limMod)
+	dispatcher := resilience.NewTransitionDispatcher(t.Context(), disabledBridge, escalation, 5*time.Second)
+	dispatcher.Dispatch(ev)
+	dispatcher.Close()
+
 	var count int
 	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM broadcast_item`).Scan(&count); err != nil {
 		t.Fatalf("count broadcast_item: %v", err)
 	}
 	if count != 0 {
 		t.Fatalf("broadcast_item count = %d, want 0", count)
+	}
+	if got := quarantineAlertMetricCount(t, reader, "mcp", "skipped"); got != 3 {
+		t.Fatalf("resilience.quarantine.alerts.total (mcp, skipped) = %d, want 3", got)
+	}
+	entries, err := limStore.List(t.Context(), &limitation.ListFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("limStore.List: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("limitation entries when alerts disabled = %d, want 1", len(entries))
 	}
 }
 

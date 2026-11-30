@@ -3813,17 +3813,20 @@ func (w *scheduleWorkflows) set(starter workflowStarter) {
 const (
 	resilienceAlertProducer    = "runtime.resilience"
 	resilienceAlertDestination = "default"
+	resilienceAlertRemediation = "Check aura status and logs; unrelated tools remain operational."
 )
 
 type resilienceAlertBridge struct {
+	enabled     bool
 	broadcaster atomic.Pointer[broadcast.Broadcaster]
 	vault       *secret.Vault
 	logger      *slog.Logger
 	recorder    *telemetry.ResilienceRecorder
 }
 
-func newResilienceAlertBridge(vault *secret.Vault, recorder *telemetry.ResilienceRecorder, logger *slog.Logger) *resilienceAlertBridge {
+func newResilienceAlertBridge(enabled bool, vault *secret.Vault, recorder *telemetry.ResilienceRecorder, logger *slog.Logger) *resilienceAlertBridge {
 	return &resilienceAlertBridge{
+		enabled:  enabled,
 		vault:    vault,
 		logger:   logger,
 		recorder: recorder,
@@ -3855,6 +3858,10 @@ func (b *resilienceAlertBridge) NotifyQuarantine(ctx context.Context, event *res
 	kind := string(event.Kind)
 	id := b.redact(event.ID)
 	reason := b.redact(event.Reason)
+	if !b.enabled {
+		b.recorder.RecordQuarantineAlert(ctx, kind, "skipped")
+		return
+	}
 	broadcaster := b.broadcaster.Load()
 	if broadcaster == nil {
 		b.logSkip(ctx, "broadcast disabled or unbound", kind, id, event.QuarantineEpoch, nil)
@@ -3862,18 +3869,20 @@ func (b *resilienceAlertBridge) NotifyQuarantine(ctx context.Context, event *res
 		return
 	}
 	payload := struct {
-		Event           string `json:"event"`
+		Type            string `json:"type"`
 		DependencyKind  string `json:"dependency_kind"`
 		DependencyID    string `json:"dependency_id"`
 		Reason          string `json:"reason"`
 		QuarantineEpoch uint64 `json:"quarantine_epoch"`
 		NextProbeAt     string `json:"next_probe_at,omitempty"`
+		Remediation     string `json:"remediation"`
 	}{
-		Event:           "dependency_quarantined",
+		Type:            "dependency_quarantined",
 		DependencyKind:  kind,
 		DependencyID:    id,
 		Reason:          reason,
 		QuarantineEpoch: event.QuarantineEpoch,
+		Remediation:     resilienceAlertRemediation,
 	}
 	if !event.OpenUntil.IsZero() {
 		payload.NextProbeAt = event.OpenUntil.UTC().Format(time.RFC3339)
@@ -3904,7 +3913,7 @@ func (b *resilienceAlertBridge) NotifyQuarantine(ctx context.Context, event *res
 		b.recorder.RecordQuarantineAlert(ctx, kind, "failed")
 		return
 	}
-	b.recorder.RecordQuarantineAlert(ctx, kind, "submitted")
+	b.recorder.RecordQuarantineAlert(ctx, kind, "sent")
 }
 
 func (b *resilienceAlertBridge) logSkip(ctx context.Context, reason, kind, id string, epoch uint64, err error) {

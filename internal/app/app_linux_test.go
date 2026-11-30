@@ -96,7 +96,7 @@ func TestCompositionServerStartsAndStopsInOrder(t *testing.T) {
 	requireNames(t, "lifecycle started", lifecycleNames(t, logs.String(), "lifecycle started"),
 		[]string{"legacy_taint", "effect_started_sweep", "memory_purge", "knowledge_folder_sync", "broadcast_resume", "schedule_resume", "schedule_pass", "turn_recovery", "channels", "approval_card_reconcile", "exec_jobs", "durable_host", "turn_engine", "turn_recovery_pass", "exec_completion_outbox", "workflow_proposal_cards", "retention_sweeps", "run_retention", "workflow_completion", "persona_eval_schedules"})
 	requireNames(t, "lifecycle stopped", lifecycleNames(t, logs.String(), "lifecycle stopped"),
-		[]string{"persona_eval_schedules", "workflow_completion", "run_retention", "retention_sweeps", "workflow_proposal_cards", "exec_completion_outbox", "turn_recovery_pass", "turn_engine", "durable_host", "exec_jobs", "approval_card_reconcile", "channels", "turn_recovery", "schedule_pass", "schedule_resume", "broadcast_resume", "knowledge_folder_sync", "memory_purge", "effect_started_sweep", "legacy_taint", "telemetry", "sqlite"})
+		[]string{"persona_eval_schedules", "workflow_completion", "run_retention", "retention_sweeps", "workflow_proposal_cards", "exec_completion_outbox", "turn_recovery_pass", "turn_engine", "durable_host", "exec_jobs", "approval_card_reconcile", "channels", "turn_recovery", "schedule_pass", "schedule_resume", "broadcast_resume", "knowledge_folder_sync", "memory_purge", "effect_started_sweep", "resilience_dispatcher", "legacy_taint", "telemetry", "sqlite"})
 }
 
 func TestCompositionServerBuildFailureReleasesWhatWasBuilt(t *testing.T) {
@@ -110,7 +110,7 @@ func TestCompositionServerBuildFailureReleasesWhatWasBuilt(t *testing.T) {
 	if !fault.HasCode(err, configkit.ErrorCodeInvalid) {
 		t.Fatalf("Build error = %v, want %s", err, configkit.ErrorCodeInvalid)
 	}
-	requireNames(t, "lifecycle stopped", lifecycleNames(t, logs.String(), "lifecycle stopped"), []string{"telemetry", "sqlite"})
+	requireNames(t, "lifecycle stopped", lifecycleNames(t, logs.String(), "lifecycle stopped"), []string{"resilience_dispatcher", "telemetry", "sqlite"})
 }
 
 func TestCompositionServerRegistersEveryConfiguredEntry(t *testing.T) {
@@ -119,7 +119,7 @@ func TestCompositionServerRegistersEveryConfiguredEntry(t *testing.T) {
 	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, "profile:\n  enabled: true\n"))
 	app := buildApp(t, serverCompositionOptions(result, &syncBuffer{}))
 	requireNames(t, "entries", app.group.Names(), []string{
-		"sqlite", "telemetry", "legacy_taint", "effect_started_sweep", "memory_purge", "profile_extraction", "knowledge_folder_sync", "broadcast_resume", "schedule_resume",
+		"sqlite", "telemetry", "legacy_taint", "resilience_dispatcher", "effect_started_sweep", "memory_purge", "profile_extraction", "knowledge_folder_sync", "broadcast_resume", "schedule_resume",
 		"schedule_pass", "turn_recovery", "channels", "approval_card_reconcile", "exec_jobs", "durable_host", "turn_engine", "turn_recovery_pass", "exec_completion_outbox", "workflow_proposal_cards", "retention_sweeps", "run_retention", "workflow_completion", "persona_eval_schedules",
 	})
 	if err := app.Close(t.Context()); err != nil {
@@ -199,7 +199,7 @@ func TestCompositionCloseWithoutRunReleasesResources(t *testing.T) {
 	if err := app.Close(t.Context()); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}
-	requireNames(t, "lifecycle stopped", lifecycleNames(t, logs.String(), "lifecycle stopped"), []string{"telemetry", "sqlite"})
+	requireNames(t, "lifecycle stopped", lifecycleNames(t, logs.String(), "lifecycle stopped"), []string{"resilience_dispatcher", "telemetry", "sqlite"})
 	if started := lifecycleNames(t, logs.String(), "lifecycle started"); len(started) != 0 {
 		t.Fatalf("lifecycle started = %v, want none", started)
 	}
