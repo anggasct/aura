@@ -13,6 +13,7 @@ import (
 
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
+	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/knowledge"
@@ -141,6 +142,7 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		validateVision(cfg.Vision),
 		validateKnowledge(cfg.Knowledge),
 		configkit.Under("interpreter", cfg.Interpreter.Validate()),
+		validateCodeMode(cfg.CodeMode),
 		configkit.Under("runtime", cfg.Runtime.Validate()),
 		configkit.Under("replay", cfg.Replay.Validate(cfg.Storage.ArtifactQuota)),
 		configkit.Under("server", cfg.Server.Validate()),
@@ -450,6 +452,13 @@ func validateSkills(section *skills.Config) error {
 		return nil
 	}
 	return configkit.Under("skills", section.Validate())
+}
+
+func validateCodeMode(section *codemode.Config) error {
+	if section == nil {
+		return nil
+	}
+	return section.Validate()
 }
 
 func validateProfile(section *profile.Config) error {

@@ -19,6 +19,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/codeexec"
+	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/search"
@@ -53,8 +54,17 @@ func registerFullCatalogProviders(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("workflow.NewToolProvider: %v", err)
 	}
+	cmProvider, err := codemode.New(&codemode.Deps{
+		Config:  codemode.Default(),
+		Broker:  broker,
+		RunRoot: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("codemode.New: %v", err)
+	}
 	for _, provider := range []toolbroker.ToolProvider{
 		codeexec.NewToolProvider(noop, nil),
+		cmProvider,
 		knowledge.NewToolProvider(nil),
 		handoff.NewToolProvider(nil),
 		skills.NewToolProvider(noop),
@@ -137,11 +147,11 @@ func TestExecutorOffersOnlyToolsWhoseCapabilityIsActive(t *testing.T) {
 		{name: "no capability enabled", enabled: nil, gated: nil},
 		{name: "workspace read", enabled: []string{"workspace-read"}, gated: []string{"find_files", "grep_search", "list_dir", "read_file"}},
 		{name: "workspace write", enabled: []string{"workspace-write"}, gated: []string{"edit_file", "write_file"}},
-		{name: "exec", enabled: []string{"exec-linux"}, gated: []string{"exec", "skill_run_script"}},
+		{name: "exec", enabled: []string{"exec-linux"}, gated: []string{"code_mode_run", "exec", "skill_run_script"}},
 		{name: "public web", enabled: []string{"public-web"}, gated: []string{"web_fetch"}},
 		{name: "provider search", enabled: []string{"provider-search"}, gated: []string{"web_search"}},
 		{name: "code interpreter", enabled: []string{"code-interpreter"}, gated: []string{"code_execute"}},
-		{name: "everything", enabled: []string{"exec-linux", "workspace-read", "workspace-write", "public-web", "provider-search", "code-interpreter"}, gated: []string{"code_execute", "edit_file", "exec", "find_files", "grep_search", "list_dir", "read_file", "skill_run_script", "web_fetch", "web_search", "write_file"}},
+		{name: "everything", enabled: []string{"exec-linux", "workspace-read", "workspace-write", "public-web", "provider-search", "code-interpreter"}, gated: []string{"code_execute", "code_mode_run", "edit_file", "exec", "find_files", "grep_search", "list_dir", "read_file", "skill_run_script", "web_fetch", "web_search", "write_file"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,6 +203,7 @@ func TestDirectCallsToUnavailableToolsAreDeniedWithoutEffect(t *testing.T) {
 		{tool: "web_search", arguments: `{"query":"aura"}`, capability: "provider-search"},
 		{tool: "code_execute", arguments: `{"runtime":"python","source":"open('marker', 'w')"}`, capability: "code-interpreter", effect: markerExists("marker")},
 		{tool: "skill_run_script", arguments: `{"skill_id":"skills/ops@aaaaaaaaaaaa","script":"scripts/run.sh"}`, capability: "exec-linux"},
+		{tool: "code_mode_run", arguments: `{"script":"aura.output(1)"}`, capability: "exec-linux"},
 	}
 	for _, tc := range cases {
 		reports := map[string]capability.Report{

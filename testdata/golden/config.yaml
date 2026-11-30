@@ -257,6 +257,20 @@ interpreter:
   max_memory_bytes: 512MiB
   max_processes: 64
   max_run_dir_bytes: 256MiB
+code_mode:
+  enabled: true
+  default_timeout: 30s
+  max_timeout: 2m0s
+  max_script_bytes: 65536
+  max_tool_calls: 20
+  max_batch_size: 8
+  max_parallel_calls: 4
+  max_inner_request_bytes: 65536
+  max_inner_result_bytes: 65536
+  max_output_bytes: 65536
+  max_concurrent_runs: 4
+  memory_bytes: 268435456
+  max_processes: 16
 channels:
   discord:
     enabled: false

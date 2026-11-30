@@ -4,6 +4,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
+	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
 	"github.com/anggasct/aura/internal/modules/handoff"
@@ -16,11 +17,12 @@ import (
 )
 
 func BuiltinToolDefinitions() []tools.Definition {
-	definitions := make([]tools.Definition, 0, 23)
+	definitions := make([]tools.Definition, 0, 24)
 	definitions = append(definitions,
 		shellexec.ToolDefinition(),
 		codeexec.ToolDefinition(),
 		skills.ToolDefinition(),
+		codemode.ToolDefinition(),
 	)
 	definitions = append(definitions, filesystem.ToolDefinitions()...)
 	definitions = append(definitions,

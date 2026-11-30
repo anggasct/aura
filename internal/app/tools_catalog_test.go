@@ -8,6 +8,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
@@ -34,7 +35,7 @@ func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
 	builtins := appconfig.BuiltinToolDefinitions()
 	for i := range builtins {
 		name := builtins[i].Name
-		want := strings.HasPrefix(name, "workflow_") || name == handoff.ToolName || name == child.SpawnToolName || name == child.WaitToolName || name == child.MessageToolName
+		want := strings.HasPrefix(name, "workflow_") || name == handoff.ToolName || name == child.SpawnToolName || name == child.WaitToolName || name == child.MessageToolName || name == codemode.ToolName
 		if builtins[i].Orchestration != want {
 			t.Errorf("%s Orchestration = %t, want %t", name, builtins[i].Orchestration, want)
 		}
@@ -64,8 +65,13 @@ func TestOnlyTheWorkflowAndChildDefinitionsAreOwnerOptIn(t *testing.T) {
 			t.Errorf("%s OwnerOptIn = false, want true", definition.Name)
 		}
 	}
-	if len(ownerOptInNames) != 7 {
-		t.Fatalf("owner opt-in definitions = %v, want 7", ownerOptInNames)
+	if definition := codemode.ToolDefinition(); !definition.OwnerOptIn {
+		t.Errorf("%s OwnerOptIn = false, want true", definition.Name)
+	} else {
+		ownerOptInNames = append(ownerOptInNames, definition.Name)
+	}
+	if len(ownerOptInNames) != 8 {
+		t.Fatalf("owner opt-in definitions = %v, want 8", ownerOptInNames)
 	}
 	if definition := handoff.ToolDefinition(); definition.OwnerOptIn {
 		t.Errorf("%s OwnerOptIn = true, want false", definition.Name)
@@ -93,8 +99,8 @@ func TestCatalogDefinitionsCarryTheOwnerOptInFlag(t *testing.T) {
 			ownerOptIn++
 		}
 	}
-	if ownerOptIn != 7 {
-		t.Fatalf("owner opt-in catalog definitions = %d, want 7", ownerOptIn)
+	if ownerOptIn != 8 {
+		t.Fatalf("owner opt-in catalog definitions = %d, want 8", ownerOptIn)
 	}
 }
 
