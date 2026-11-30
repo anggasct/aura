@@ -261,6 +261,10 @@ func (d *Dispatcher) startDrain(ctx context.Context, executionID string, next tu
 	d.drains.Go(func() { d.drain(ctx, executionID, next, stop) })
 }
 
+type handlerWaiter interface {
+	Wait(ctx context.Context) error
+}
+
 func (d *Dispatcher) Wait(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
@@ -269,10 +273,17 @@ func (d *Dispatcher) Wait(ctx context.Context) error {
 	}()
 	select {
 	case <-done:
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	for _, h := range d.handlers {
+		if w, ok := h.(handlerWaiter); ok {
+			if err := w.Wait(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (d *Dispatcher) drain(ctx context.Context, executionID string, next turnStep, stop func()) {

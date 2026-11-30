@@ -18,7 +18,6 @@ func TestWebhookTriggerConfigValidation(t *testing.T) {
 		cfg.Webhook.Keys = []platformwebhook.Key{{ID: "k1", SecretEnv: "AURA_WH_SECRET"}}
 		cfg.Broadcast.Destinations = map[string]string{"ops": "telegram:owner"}
 		cfg.Channels.Telegram.Enabled = true
-		cfg.Channels.Telegram.Accounts = append(cfg.Channels.Telegram.Accounts, cfg.Channels.Telegram.Accounts...)
 		return cfg
 	}
 

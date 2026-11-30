@@ -62,18 +62,26 @@ type captureWebhookRuntime struct {
 	calls atomic.Int32
 	mu    sync.Mutex
 	reqs  []*turn.TurnRequest
+	store *turnstore.TurnStore
 }
 
-func (r *captureWebhookRuntime) Run(_ context.Context, req *turn.TurnRequest) iter.Seq2[turn.Event, error] {
+func (r *captureWebhookRuntime) Run(ctx context.Context, req *turn.TurnRequest) iter.Seq2[turn.Event, error] {
 	r.calls.Add(1)
 	r.mu.Lock()
 	r.reqs = append(r.reqs, req)
+	store := r.store
 	r.mu.Unlock()
 	return func(yield func(turn.Event, error) bool) {
-		if !yield(turn.Event{ID: "ev-1", TurnID: req.TurnID, Kind: turn.EventKindTurnAccepted}, nil) {
+		ev1 := turn.Event{ID: "ev-acc-" + req.TurnID, SessionID: req.SessionID, TurnID: req.TurnID, Kind: turn.EventKindTurnAccepted, Sequence: 1, SchemaVersion: 1, Payload: json.RawMessage(`{}`), CreatedAt: time.Now().UTC()}
+		ev2 := turn.Event{ID: "ev-done-" + req.TurnID, SessionID: req.SessionID, TurnID: req.TurnID, Kind: turn.EventKindTurnCompleted, Sequence: 2, SchemaVersion: 1, Payload: json.RawMessage(`{}`), CreatedAt: time.Now().UTC()}
+		if store != nil {
+			_ = store.AppendEvent(ctx, &ev1)
+			_ = store.AppendEvent(ctx, &ev2)
+		}
+		if !yield(ev1, nil) {
 			return
 		}
-		yield(turn.Event{ID: "ev-2", TurnID: req.TurnID, Kind: turn.EventKindTurnCompleted}, nil)
+		yield(ev2, nil)
 	}
 }
 
@@ -114,7 +122,7 @@ func TestTriggerEventHandlerNoopConcurrentReplayAndPrune(t *testing.T) {
 	}
 	sessions := turnstore.NewSessionService(db)
 	turns := turnstore.NewTurnStore(db)
-	rt := &captureWebhookRuntime{}
+	rt := &captureWebhookRuntime{store: turns}
 	eval := &stubWebhookTriggerEval{outcome: trigger.Outcome{Status: trigger.StatusNoop, Summary: "ignored"}}
 	reader := sdkmetric.NewManualReader()
 	recorder, err := telemetry.NewWebhookRecorder(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
@@ -234,7 +242,7 @@ func TestTriggerEventHandlerScriptFailedDirectBroadcastAndLLMTurn(t *testing.T) 
 	}
 	sessions := turnstore.NewSessionService(db)
 	turns := turnstore.NewTurnStore(db)
-	rt := &captureWebhookRuntime{}
+	rt := &captureWebhookRuntime{store: turns}
 	notifier := &captureWebhookNotifier{}
 	eval := &stubWebhookTriggerEval{}
 	reader := sdkmetric.NewManualReader()
@@ -331,5 +339,168 @@ func TestTriggerEventHandlerScriptFailedDirectBroadcastAndLLMTurn(t *testing.T) 
 	}
 	if got := webhookTriggerMetricCount(t, reader, trigger.StatusTriggered); got != 2 {
 		t.Fatalf("triggered metric = %d, want 2", got)
+	}
+}
+
+type conflictOnceStore struct {
+	ExecutionStore
+	skipFirstLookup atomic.Bool
+}
+
+func (s *conflictOnceStore) ExecutionByNonce(ctx context.Context, keyID, nonce string) (platformwebhook.Execution, bool, error) {
+	if s.skipFirstLookup.CompareAndSwap(true, false) {
+		return platformwebhook.Execution{}, false, nil
+	}
+	return s.ExecutionStore.ExecutionByNonce(ctx, keyID, nonce)
+}
+
+func (s *conflictOnceStore) ExecutionByEvent(ctx context.Context, keyID, eventID string) (platformwebhook.Execution, bool, error) {
+	if s.skipFirstLookup.Load() {
+		return platformwebhook.Execution{}, false, nil
+	}
+	return s.ExecutionStore.ExecutionByEvent(ctx, keyID, eventID)
+}
+
+func TestTriggerDirectBroadcastFailuresConflictReplayAndDispatcherWait(t *testing.T) {
+	t.Parallel()
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), platformwebhook.Schema())
+	baseExecutions, err := platformwebhook.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	executions := &conflictOnceStore{ExecutionStore: baseExecutions}
+	sessions := turnstore.NewSessionService(db)
+	turns := turnstore.NewTurnStore(db)
+	rt := &captureWebhookRuntime{store: turns}
+	notifier := &captureWebhookNotifier{err: fault.New("channel_unavailable", "down")}
+	eval := &stubWebhookTriggerEval{outcome: trigger.Outcome{Status: trigger.StatusTriggered, Summary: "deploy"}}
+	reader := sdkmetric.NewManualReader()
+	recorder, err := telemetry.NewWebhookRecorder(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	if err != nil {
+		t.Fatalf("NewWebhookRecorder: %v", err)
+	}
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	handler, err := NewTriggerEventHandler(&TriggerHandlerDeps{
+		Routes: []platformwebhook.TriggerRoute{
+			{
+				KeyID:        "k1",
+				EventType:    "direct",
+				SkillID:      "ops/a",
+				Script:       "scripts/a.sh",
+				ScriptSHA256: testWebhookDigest,
+				Mode:         trigger.ModeDirectBroadcast,
+				Destination:  "ops",
+			},
+			{
+				KeyID:        "k1",
+				EventType:    "llm",
+				SkillID:      "ops/a",
+				Script:       "scripts/a.sh",
+				ScriptSHA256: testWebhookDigest,
+				Mode:         trigger.ModeLLMTurn,
+			},
+		},
+		Evaluator:  eval,
+		Sessions:   sessions,
+		Events:     turns,
+		Executions: executions,
+		Runtime:    rt,
+		Notifier:   notifier,
+		Retention:  time.Hour,
+		Clock:      func() time.Time { return now },
+		Recorder:   recorder,
+	})
+	if err != nil {
+		t.Fatalf("NewTriggerEventHandler: %v", err)
+	}
+
+	_, failRef, err := handler.Handle(t.Context(), &platformwebhook.AcceptedEvent{
+		KeyID: "k1", Nonce: "nf1", BodyDigest: "df1", Envelope: platformwebhook.Envelope{EventID: "ef1", EventType: "direct"},
+	})
+	if err != nil {
+		t.Fatalf("direct_broadcast notify failure err = %v", err)
+	}
+	failRow, err := baseExecutions.Execution(t.Context(), failRef.ExecutionID)
+	if err != nil || failRow.State != platformwebhook.StateFailed || failRow.ErrorCode != "notify_failed:channel_unavailable" {
+		t.Fatalf("failRow = (%+v, %v), want failed / notify_failed:channel_unavailable", failRow, err)
+	}
+
+	unconfiguredHandler, err := NewTriggerEventHandler(&TriggerHandlerDeps{
+		Routes: []platformwebhook.TriggerRoute{{
+			KeyID: "k1", EventType: "direct", SkillID: "ops/a", Script: "scripts/a.sh",
+			ScriptSHA256: testWebhookDigest, Mode: trigger.ModeDirectBroadcast, Destination: "ops",
+		}},
+		Evaluator:  eval,
+		Sessions:   sessions,
+		Events:     turns,
+		Executions: baseExecutions,
+		Runtime:    rt,
+		Retention:  time.Hour,
+		Clock:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewTriggerEventHandler(nil notifier): %v", err)
+	}
+	_, unconfRef, err := unconfiguredHandler.Handle(t.Context(), &platformwebhook.AcceptedEvent{
+		KeyID: "k1", Nonce: "nf2", BodyDigest: "df2", Envelope: platformwebhook.Envelope{EventID: "ef2", EventType: "direct"},
+	})
+	if err != nil {
+		t.Fatalf("nil notifier err = %v", err)
+	}
+	unconfRow, err := baseExecutions.Execution(t.Context(), unconfRef.ExecutionID)
+	if err != nil || unconfRow.State != platformwebhook.StateFailed || unconfRow.ErrorCode != "notify_failed:unconfigured" {
+		t.Fatalf("unconfRow = (%+v, %v), want failed / notify_failed:unconfigured", unconfRow, err)
+	}
+
+	eval.set(trigger.Outcome{Status: trigger.StatusNoop})
+	noopEv := &platformwebhook.AcceptedEvent{
+		KeyID: "k1", Nonce: "nc1", BodyDigest: "dc1", Envelope: platformwebhook.Envelope{EventID: "ec1", EventType: "direct"},
+	}
+	_, firstNoop, err := handler.Handle(t.Context(), noopEv)
+	if err != nil {
+		t.Fatalf("first noop err = %v", err)
+	}
+	executions.skipFirstLookup.Store(true)
+	_, conflictNoop, err := handler.Handle(t.Context(), noopEv)
+	if err != nil || conflictNoop.ExecutionID != firstNoop.ExecutionID {
+		t.Fatalf("conflict replay noop = (%+v, %v), want %s", conflictNoop, err, firstNoop.ExecutionID)
+	}
+	if got := webhookTriggerMetricCount(t, reader, trigger.StatusNoop); got != 1 {
+		t.Fatalf("noop metric after conflict replay = %d, want 1", got)
+	}
+
+	eval.set(trigger.Outcome{Status: trigger.StatusTriggered, Summary: "go"})
+	dispatcher, err := NewDispatcher(&DispatcherDeps{
+		Sessions:   sessions,
+		Events:     turns,
+		Executions: executions,
+		Runtime:    rt,
+		Retention:  time.Hour,
+		Clock:      func() time.Time { return now },
+		Handlers:   []EventHandler{handler},
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+	llmEv := &platformwebhook.AcceptedEvent{
+		KeyID: "k1", Nonce: "nl1", BodyDigest: "dl1", Envelope: platformwebhook.Envelope{EventID: "el1", EventType: "llm", Subject: "s"},
+	}
+	llmRef, err := dispatcher.Dispatch(t.Context(), llmEv)
+	if err != nil || llmRef.TurnID == "" {
+		t.Fatalf("Dispatch llm_turn = (%+v, %v)", llmRef, err)
+	}
+	if err := dispatcher.Wait(t.Context()); err != nil {
+		t.Fatalf("Dispatcher.Wait: %v", err)
+	}
+	llmRow, err := baseExecutions.Execution(t.Context(), llmRef.ExecutionID)
+	if err != nil || llmRow.State != platformwebhook.StateCompleted {
+		t.Fatalf("after Dispatcher.Wait llmRow = (%+v, %v), want completed", llmRow, err)
+	}
+
+	executions.skipFirstLookup.Store(true)
+	conflictLLM, err := dispatcher.Dispatch(t.Context(), llmEv)
+	if err != nil || conflictLLM.ExecutionID != llmRef.ExecutionID || conflictLLM.TurnID != llmRef.TurnID {
+		t.Fatalf("conflict replay llm = (%+v, %v), want %+v", conflictLLM, err, llmRef)
 	}
 }

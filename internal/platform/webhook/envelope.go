@@ -47,6 +47,11 @@ func validateEnvelope(envelope *Envelope) error {
 	if count := utf8.RuneCountInString(envelope.EventID); count < 1 || count > maxEventIDChars || containsControl(envelope.EventID) {
 		problems = append(problems, fmt.Errorf("event_id must be 1-%d visible characters", maxEventIDChars))
 	}
+	if envelope.EventType != "" {
+		if count := utf8.RuneCountInString(envelope.EventType); count > maxEventIDChars || containsControl(envelope.EventType) {
+			problems = append(problems, fmt.Errorf("event_type must be at most %d visible characters", maxEventIDChars))
+		}
+	}
 	if count := utf8.RuneCountInString(envelope.Subject); count < 1 || count > maxSubjectChars {
 		problems = append(problems, fmt.Errorf("subject must be 1-%d characters", maxSubjectChars))
 	}

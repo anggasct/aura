@@ -199,7 +199,7 @@ func (h *TriggerEventHandler) Handle(ctx context.Context, event *platformwebhook
 			dest := cmp.Or(route.Destination, triggerDefaultDest)
 			if notifyErr := h.notifier.Notify(ctx, &TriggerNotifyRequest{
 				Producer:         triggerProducer,
-				Key:              "webhook:trigger_failed:" + executionID,
+				Key:              "webhook:trigger_failed:" + event.KeyID + ":" + event.Envelope.EventID,
 				Priority:         triggerPriorityWarning,
 				DestinationAlias: dest,
 				Text:             fmt.Sprintf("Webhook trigger for key %q failed (%s).", event.KeyID, errCode),
@@ -244,7 +244,7 @@ func (h *TriggerEventHandler) finishDirectBroadcast(ctx context.Context, event *
 	} else {
 		notifyErr := h.notifier.Notify(ctx, &TriggerNotifyRequest{
 			Producer:         triggerProducer,
-			Key:              "webhook:trigger:" + executionID,
+			Key:              "webhook:trigger:" + event.KeyID + ":" + event.Envelope.EventID,
 			Priority:         triggerPriorityInfo,
 			DestinationAlias: route.Destination,
 			Text:             trigger.FormatBroadcastText(outcome),
