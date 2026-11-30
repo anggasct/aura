@@ -465,7 +465,7 @@ type childClockRecord struct {
 	Journal int       `json:"journal"`
 }
 
-const childJournalVersion = 4
+const childJournalVersion = 5
 
 func decodeChildClock(raw []byte) (childClockRecord, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))

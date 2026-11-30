@@ -251,6 +251,9 @@ func (j *skillJournalInvocation) Timer(time.Duration) <-chan time.Time { return 
 func (j *skillJournalInvocation) Wait(context.Context, string, time.Duration) (payload []byte, timedOut, ok bool) {
 	return nil, false, false
 }
+func (j *skillJournalInvocation) WaitUntil(context.Context, string, time.Time) (payload []byte, timedOut, ok bool) {
+	return nil, false, false
+}
 
 func (j *skillJournalInvocation) RunAction(ctx context.Context, key string, fn func(ctx context.Context) ([]byte, error)) ([]byte, error) {
 	j.mu.Lock()

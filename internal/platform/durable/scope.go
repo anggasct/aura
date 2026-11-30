@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"time"
 )
 
 type TurnScope struct {
 	mu     sync.Mutex
 	inv    Invocation
+	prefix string
 	models uint64
 	evs    uint64
 	clocks uint64
@@ -26,7 +29,7 @@ func NewTurnScopeWithin(inv Invocation, prefix string) *TurnScope {
 	if inv == nil {
 		return nil
 	}
-	return &TurnScope{inv: &prefixedInvocation{Invocation: inv, prefix: prefix}}
+	return &TurnScope{inv: &prefixedInvocation{Invocation: inv, prefix: prefix}, prefix: prefix}
 }
 
 type prefixedInvocation struct {
@@ -38,8 +41,36 @@ func (p *prefixedInvocation) RunAction(ctx context.Context, key string, fn func(
 	return p.Invocation.RunAction(ctx, p.prefix+key, fn)
 }
 
+func (p *prefixedInvocation) Wait(ctx context.Context, name string, timeout time.Duration) (payload []byte, timedOut, ok bool) {
+	return p.Invocation.Wait(ctx, p.signalName(name), timeout)
+}
+
+func (p *prefixedInvocation) WaitUntil(ctx context.Context, name string, deadline time.Time) (payload []byte, timedOut, ok bool) {
+	return p.Invocation.WaitUntil(ctx, p.signalName(name), deadline)
+}
+
 func (p *prefixedInvocation) ConcurrentActions() bool {
 	return ConcurrentActions(p.Invocation)
+}
+
+func (p *prefixedInvocation) signalName(name string) string {
+	cleanPrefix := sanitizeSignalPart(p.prefix)
+	if cleanPrefix == "" {
+		return sanitizeSignalPart(name)
+	}
+	approvalPrefix := "appr-" + cleanPrefix
+	if strings.HasPrefix(name, approvalPrefix) {
+		return sanitizeSignalPart(name)
+	}
+	return cleanPrefix + sanitizeSignalPart(name)
+}
+
+func sanitizeSignalPart(s string) string {
+	return strings.ReplaceAll(s, "/", "-")
+}
+
+func (s *TurnScope) ApprovalSignal(base string) string {
+	return "appr-" + sanitizeSignalPart(s.prefix+base)
 }
 
 func (s *TurnScope) Invocation() Invocation {

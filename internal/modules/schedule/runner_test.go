@@ -970,6 +970,9 @@ func (payloadInvocation) Timer(time.Duration) <-chan time.Time { return nil }
 func (payloadInvocation) Wait(context.Context, string, time.Duration) (payload []byte, timedOut, ok bool) {
 	return nil, false, false
 }
+func (payloadInvocation) WaitUntil(context.Context, string, time.Time) (payload []byte, timedOut, ok bool) {
+	return nil, false, false
+}
 
 func (payloadInvocation) RunAction(context.Context, string, func(context.Context) ([]byte, error)) ([]byte, error) {
 	return nil, errors.New("payload invocation does not run actions")

@@ -525,6 +525,10 @@ func (inv *invocation) awaitSignal(ctx context.Context, name string) ([]byte, bo
 }
 
 func (inv *invocation) Wait(ctx context.Context, name string, timeout time.Duration) (payload []byte, timedOut, ok bool) {
+	return inv.WaitUntil(ctx, name, inv.rt.clock.Now().Add(timeout))
+}
+
+func (inv *invocation) WaitUntil(ctx context.Context, name string, deadline time.Time) (payload []byte, timedOut, ok bool) {
 	if name == "" || ctx.Err() != nil || inv.ended() {
 		return nil, false, false
 	}
@@ -540,7 +544,7 @@ func (inv *invocation) Wait(ctx context.Context, name string, timeout time.Durat
 	inv.mu.Unlock()
 	if !found {
 		inv.releaseSlot()
-		record = waitRecord{deadline: inv.rt.clock.Now().Add(timeout), outcome: waitPending}
+		record = waitRecord{deadline: deadline.UTC(), outcome: waitPending}
 		if !inv.retry(ctx, func(ctx context.Context) error { return inv.recordWait(ctx, key, record.deadline) }) {
 			return nil, false, false
 		}

@@ -547,6 +547,9 @@ func (i *lateCancelInvocation) Timer(time.Duration) <-chan time.Time { return ma
 func (i *lateCancelInvocation) Wait(context.Context, string, time.Duration) (payload []byte, timedOut, ok bool) {
 	return nil, false, false
 }
+func (i *lateCancelInvocation) WaitUntil(context.Context, string, time.Time) (payload []byte, timedOut, ok bool) {
+	return nil, false, false
+}
 
 func (i *lateCancelInvocation) RunAction(ctx context.Context, key string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
 	i.mu.Lock()

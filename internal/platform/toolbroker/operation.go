@@ -295,7 +295,7 @@ func (b *Broker) previewAction(ctx context.Context, call *operationCall) (Previe
 		return Preview{}, errorf(ResultExecutionFailed, "tool %q returned a preview without lines or without a digest", toolKey(call.canonical))
 	}
 	if call.definition.ExactDisplay {
-		if _, err := b.exactCardText(call.definition, call.canonical.SessionID, call.canonical.Arguments, preview.Lines); err != nil {
+		if _, err := b.exactCardText(call.definition, call.canonical, preview.Lines); err != nil {
 			return Preview{}, err
 		}
 	} else if _, err := b.cardText(call.definition, call.canonical.Arguments, preview.Lines); err != nil {

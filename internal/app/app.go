@@ -1585,7 +1585,11 @@ func (b *build) buildServerDurable() error {
 	if err != nil {
 		return err
 	}
-	b.server.durableConfig = &runtimeengine.DurableConfig{Sessions: sessions, Runtime: runtime}
+	b.server.durableConfig = &runtimeengine.DurableConfig{
+		Sessions:      sessions,
+		Runtime:       runtime,
+		ApprovalCards: durablesqlite.NewApprovalCardStore(b.db),
+	}
 	b.server.hostedHandlers = append(b.server.hostedHandlers, runtimeengine.HandlerName)
 	return nil
 }

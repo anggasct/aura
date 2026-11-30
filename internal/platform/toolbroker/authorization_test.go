@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -179,7 +180,7 @@ func TestDurableApprovalAsksTheDeciderOnce(t *testing.T) {
 			if got := outcomeOf(inMemory.broker.Execute(t.Context(), request)); got != probeSucceeded {
 				t.Fatalf("in-memory call = %+v, want %+v", got, probeSucceeded)
 			}
-			if want := inMemory.decider.asked(); len(want) != 1 || prompts[0] != want[0] {
+			if want := inMemory.decider.asked(); len(want) != 1 || !reflect.DeepEqual(prompts[0], want[0]) {
 				t.Errorf("durable prompt = %+v, want the in-memory prompt %+v", prompts[0], want)
 			}
 		})

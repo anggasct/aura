@@ -136,6 +136,7 @@ type ApprovalPrompt struct {
 	SessionID        string
 	TurnID           string
 	PrincipalID      string
+	ReplyContext     json.RawMessage
 	Arguments        string
 	ArgumentsDigest  string
 	PreviewDigest    string
@@ -181,6 +182,7 @@ type Options struct {
 	Effects                  *effect.Executor
 	Observer                 Observer
 	ApprovalDecider          ApprovalDecider
+	DurableApprovals         DurableApprovalBridge
 	Access                   AccessPolicy
 	ApprovalGuards           map[string]ApprovalGuard
 	ApprovalScopers          map[string]ApprovalScoper
@@ -210,6 +212,7 @@ type Broker struct {
 	effects                  *effect.Executor
 	observer                 Observer
 	decider                  ApprovalDecider
+	durableApprovals         DurableApprovalBridge
 	access                   AccessPolicy
 	guards                   map[string]ApprovalGuard
 	scopers                  map[string]ApprovalScoper
@@ -272,6 +275,7 @@ func New(options *Options) (*Broker, error) {
 		effects:                  options.Effects,
 		observer:                 options.Observer,
 		decider:                  options.ApprovalDecider,
+		durableApprovals:         options.DurableApprovals,
 		access:                   options.Access,
 		guards:                   guards,
 		scopers:                  scopers,
@@ -647,6 +651,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		}
 		return ToolResult{}, err
 	}
+	refreshDeadlines(ctx, &canonical.Deadline, &entryDeadline)
 	if relief.fromSessionRecord {
 		output, recErr := sessionRecordOutput(canonical.SessionRecord)
 		if recErr != nil {
@@ -779,6 +784,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			}
 			return ToolResult{}, err
 		}
+		refreshDeadlines(ctx, &canonical.Deadline, &entryDeadline)
 	}
 	if slot != nil {
 		slot.Authorized(definition.RunsAlone())
@@ -1192,8 +1198,31 @@ func (b *Broker) enforceToolTier(request *ToolRequest, class principal.Class, de
 	return nil
 }
 
-func (b *Broker) sessionReachable(sessionID string) bool {
-	return b.approvalReachable != nil && b.approvalReachable(sessionID)
+func refreshDeadlines(ctx context.Context, canonicalDeadline, entryDeadline *time.Time) {
+	ctrl := turn.DeadlineControllerFrom(ctx)
+	if ctrl == nil {
+		return
+	}
+	refreshed := ctrl.CurrentSoftDeadline()
+	if refreshed.IsZero() {
+		return
+	}
+	if canonicalDeadline != nil && (canonicalDeadline.IsZero() || refreshed.After(*canonicalDeadline)) {
+		*canonicalDeadline = refreshed
+	}
+	if entryDeadline != nil && (entryDeadline.IsZero() || refreshed.After(*entryDeadline)) {
+		*entryDeadline = refreshed
+	}
+}
+
+func (b *Broker) sessionReachable(request *ToolRequest) bool {
+	if request == nil {
+		return false
+	}
+	if b.durableApprovals != nil && b.durableApprovals.Reachable(request.SessionID, request.Origin, request.ReplyContext) {
+		return true
+	}
+	return b.approvalReachable != nil && b.approvalReachable(request.SessionID)
 }
 
 func (b *Broker) guardRequires(ctx context.Context, request *ToolRequest) (bool, error) {
@@ -1325,9 +1354,9 @@ func (b *Broker) cardText(definition *tools.Definition, arguments json.RawMessag
 	})
 }
 
-func (b *Broker) exactCardText(definition *tools.Definition, sessionID string, arguments json.RawMessage, previewLines []string) (string, error) {
-	effectiveLimit := max(tools.ApprovalDisplayLimit, b.fullViewLimit(sessionID))
-	return b.renderedText(arguments, definition.Name, func(arguments json.RawMessage, redact func(string) string) (string, error) {
+func (b *Broker) exactCardText(definition *tools.Definition, request *ToolRequest, previewLines []string) (string, error) {
+	effectiveLimit := max(tools.ApprovalDisplayLimit, b.fullViewLimit(request))
+	return b.renderedText(request.Arguments, definition.Name, func(arguments json.RawMessage, redact func(string) string) (string, error) {
 		if len(previewLines) > 0 {
 			return definition.PreviewApprovalTextWithLimit(arguments, previewLines, redact, effectiveLimit)
 		}
@@ -1382,11 +1411,17 @@ func (b *Broker) ExactCallText(toolName string, args json.RawMessage) (string, e
 	return b.renderedText(arguments, definition.Name, definition.ExactApprovalText)
 }
 
-func (b *Broker) fullViewLimit(sessionID string) int {
-	if b.approvalFullViewLimit == nil {
+func (b *Broker) fullViewLimit(request *ToolRequest) int {
+	if request == nil {
 		return 0
 	}
-	limit := b.approvalFullViewLimit(sessionID)
+	var limit int
+	if b.durableApprovals != nil {
+		limit = b.durableApprovals.FullViewLimit(request.SessionID, request.Origin, request.ReplyContext)
+	}
+	if limit <= tools.ApprovalDisplayLimit && b.approvalFullViewLimit != nil {
+		limit = b.approvalFullViewLimit(request.SessionID)
+	}
 	if limit <= tools.ApprovalDisplayLimit {
 		return 0
 	}
@@ -1430,7 +1465,7 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 			return nil, err
 		}
 	} else {
-		exactText, err := b.exactCardText(call.definition, request.SessionID, request.Arguments, call.previewLines)
+		exactText, err := b.exactCardText(call.definition, request, call.previewLines)
 		if err != nil {
 			return nil, err
 		}
@@ -1454,6 +1489,7 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 		SessionID:        request.SessionID,
 		TurnID:           request.TurnID,
 		PrincipalID:      request.PrincipalID,
+		ReplyContext:     slices.Clone(request.ReplyContext),
 		Arguments:        display,
 		ArgumentsDigest:  argsDigest,
 		PreviewDigest:    request.PreviewDigest,

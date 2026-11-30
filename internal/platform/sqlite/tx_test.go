@@ -528,3 +528,116 @@ func TestOnTxCompleteRunsCommitOrRollbackHooks(t *testing.T) {
 		}
 	})
 }
+
+func TestRunInSavepoint(t *testing.T) {
+	t.Run("isolates nested RunInTx error without poisoning outer tx", func(t *testing.T) {
+		db, _ := openTxTestDB(t, Options{})
+		var events []string
+		wantErr := errors.New("limit exceeded")
+		err := RunInTx(t.Context(), db, func(outerCtx context.Context) error {
+			AfterCommit(outerCtx, db, func() { events = append(events, "outer-commit") })
+			if _, err := Conn(outerCtx, db).ExecContext(outerCtx, `INSERT INTO items (id) VALUES ('outer')`); err != nil {
+				return err
+			}
+			spErr := RunInSavepoint(outerCtx, db, func(spCtx context.Context) error {
+				OnTxComplete(spCtx,
+					func() { events = append(events, "sp-commit") },
+					func() { events = append(events, "sp-rollback") },
+				)
+				return RunInTx(spCtx, db, func(innerCtx context.Context) error {
+					if _, err := Conn(innerCtx, db).ExecContext(innerCtx, `INSERT INTO items (id) VALUES ('inner')`); err != nil {
+						return err
+					}
+					return wantErr
+				})
+			})
+			if !errors.Is(spErr, wantErr) {
+				t.Fatalf("savepoint err = %v, want %v", spErr, wantErr)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("outer RunInTx: %v", err)
+		}
+		if got := countItems(t.Context(), t, db); got != 1 {
+			t.Fatalf("items = %d, want 1 (outer only)", got)
+		}
+		var id string
+		if err := db.QueryRowContext(t.Context(), `SELECT id FROM items`).Scan(&id); err != nil {
+			t.Fatalf("scan item: %v", err)
+		}
+		if id != "outer" {
+			t.Fatalf("item = %q, want outer", id)
+		}
+		if !slices.Equal(events, []string{"sp-rollback", "outer-commit"}) {
+			t.Fatalf("events = %v, want [sp-rollback outer-commit]", events)
+		}
+	})
+
+	t.Run("merges afterCommit hooks into parent on release", func(t *testing.T) {
+		db, _ := openTxTestDB(t, Options{})
+		var events []string
+		err := RunInTx(t.Context(), db, func(outerCtx context.Context) error {
+			AfterCommit(outerCtx, db, func() { events = append(events, "outer") })
+			if err := RunInSavepoint(outerCtx, db, func(spCtx context.Context) error {
+				AfterCommit(spCtx, db, func() { events = append(events, "sp") })
+				_, err := Conn(spCtx, db).ExecContext(spCtx, `INSERT INTO items (id) VALUES ('sp-row')`)
+				return err
+			}); err != nil {
+				return err
+			}
+			if len(events) != 0 {
+				t.Fatalf("hooks fired before outer commit: %v", events)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("outer RunInTx: %v", err)
+		}
+		if got := countItems(t.Context(), t, db); got != 1 {
+			t.Fatalf("items = %d, want 1", got)
+		}
+		if !slices.Equal(events, []string{"outer", "sp"}) {
+			t.Fatalf("events = %v, want [outer sp]", events)
+		}
+	})
+
+	t.Run("rolls back savepoint on swallowed nested error", func(t *testing.T) {
+		db, _ := openTxTestDB(t, Options{})
+		err := RunInTx(t.Context(), db, func(outerCtx context.Context) error {
+			if _, err := Conn(outerCtx, db).ExecContext(outerCtx, `INSERT INTO items (id) VALUES ('outer')`); err != nil {
+				return err
+			}
+			spErr := RunInSavepoint(outerCtx, db, func(spCtx context.Context) error {
+				_ = RunInTx(spCtx, db, func(innerCtx context.Context) error {
+					_, _ = Conn(innerCtx, db).ExecContext(innerCtx, `INSERT INTO items (id) VALUES ('swallowed')`)
+					return errors.New("inner failed")
+				})
+				return nil
+			})
+			if !fault.HasCode(spErr, ErrorCodeFailed) {
+				t.Fatalf("savepoint err = %v, want %s", spErr, ErrorCodeFailed)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("outer RunInTx: %v", err)
+		}
+		if got := countItems(t.Context(), t, db); got != 1 {
+			t.Fatalf("items = %d, want 1", got)
+		}
+	})
+
+	t.Run("delegates to RunInTx when no outer tx exists", func(t *testing.T) {
+		db, _ := openTxTestDB(t, Options{})
+		if err := RunInSavepoint(t.Context(), db, func(txCtx context.Context) error {
+			_, err := Conn(txCtx, db).ExecContext(txCtx, `INSERT INTO items (id) VALUES ('standalone')`)
+			return err
+		}); err != nil {
+			t.Fatalf("RunInSavepoint standalone: %v", err)
+		}
+		if got := countItems(t.Context(), t, db); got != 1 {
+			t.Fatalf("items = %d, want 1", got)
+		}
+	})
+}

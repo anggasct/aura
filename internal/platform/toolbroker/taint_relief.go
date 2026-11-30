@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -63,6 +64,8 @@ type resultBatchGrant struct {
 	Remaining       int              `json:"remaining"`
 	StartFetchCount int              `json:"start_fetch_count"`
 	Failure         *recordedFailure `json:"failure,omitempty"`
+	WaitOpenedAt    *time.Time       `json:"wait_opened_at,omitempty"`
+	WaitEndedAt     *time.Time       `json:"wait_ended_at,omitempty"`
 }
 
 type batchGrantStore struct {
@@ -306,6 +309,9 @@ func (b *Broker) resolveBatchGrant(ctx context.Context, request *ToolRequest, de
 		}
 		return grant, nil
 	}
+	if b.durableApprovals != nil {
+		return b.resolveBatchGrantDurable(ctx, scope, request, decision)
+	}
 	raw, err := scope.Invocation().RunAction(ctx, resultBatchAction, func(ctx context.Context) ([]byte, error) {
 		callCtx, cancel := withCallDeadline(ctx, request.Deadline)
 		defer cancel()
@@ -322,6 +328,117 @@ func (b *Broker) resolveBatchGrant(ctx context.Context, request *ToolRequest, de
 	if !ok {
 		return resultBatchGrant{}, errorf(ResultPolicyDenied, "tool %q has an unreadable search result batch grant", toolKey(request))
 	}
+	if grant.WaitOpenedAt != nil && grant.WaitEndedAt != nil {
+		if ctrl := turn.DeadlineControllerFrom(ctx); ctrl != nil {
+			ctrl.CreditCompletedWait(*grant.WaitOpenedAt, *grant.WaitEndedAt)
+		}
+	}
+	b.batchGrants.put(request.TurnID, grant)
+	if grant.Failure != nil {
+		return resultBatchGrant{}, fault.New(grant.Failure.Class, string(redact([]byte(grant.Failure.Detail), b.secretValues())))
+	}
+	return grant, nil
+}
+
+const resultBatchOpenAction = "search-result-batch-open"
+
+func (b *Broker) resolveBatchGrantDurable(ctx context.Context, scope *durable.TurnScope, request *ToolRequest, decision approval.PolicyDecision) (resultBatchGrant, error) {
+	var renderedURLs []string
+	var remaining int
+	outcome, err := b.waitDurableApproval(ctx, scope, durableApprovalParams{
+		request:       request,
+		openActionKey: resultBatchOpenAction,
+		slotKey:       resultBatchAction,
+		buildPrompt: func(actionCtx context.Context) (*ApprovalPrompt, error) {
+			if err := contextError(actionCtx, request.Deadline); err != nil {
+				return nil, err
+			}
+			key := toolKey(request)
+			if !b.sessionReachable(request) {
+				return nil, errorf(ResultUntrustedInputNoApprover, "tool %q needs approval because this turn carries untrusted input, and nobody can be asked", key)
+			}
+			remaining = b.tainted.Fetches - request.FetchCount
+			if remaining <= 0 {
+				return nil, errorf(ResultApprovalRequired, "tool %q search result batch budget is exhausted", key)
+			}
+			text, urls, renderErr := renderBatchCardText(request.ToolName, remaining, request.ResultBatch, b.secretValues())
+			if renderErr != nil {
+				return nil, renderErr
+			}
+			renderedURLs = urls
+			return &ApprovalPrompt{
+				ToolName:             request.ToolName,
+				ToolVersion:          request.ToolVersion,
+				SessionID:            request.SessionID,
+				TurnID:               request.TurnID,
+				PrincipalID:          request.PrincipalID,
+				ReplyContext:         slices.Clone(request.ReplyContext),
+				Arguments:            text,
+				ArgumentsDigest:      sha256HexString(text),
+				PreviewDigest:        "",
+				Network:              decision.Constraints.AllowNetwork,
+				Timeout:              decision.Constraints.Timeout,
+				MaxOutputBytes:       decision.Constraints.MaxOutputBytes,
+				PolicyVersion:        decision.PolicyVersion,
+				ReasonCode:           approval.ReasonUntrustedInput,
+				TaintSource:          taintSourceOf(request),
+				ExpiresAt:            absoluteApprovalExpiry(request.Deadline),
+				StandingGrantAllowed: false,
+				ScopedGrantKey:       "",
+				ScopedGrantLabel:     "",
+			}, nil
+		},
+	})
+	if err != nil {
+		return resultBatchGrant{}, err
+	}
+
+	raw, err := scope.Invocation().RunAction(ctx, resultBatchAction, func(context.Context) ([]byte, error) {
+		grant := resultBatchGrant{}
+		if !outcome.WaitOpenedAt.IsZero() && !outcome.WaitEndedAt.IsZero() {
+			opened := outcome.WaitOpenedAt.UTC()
+			ended := outcome.WaitEndedAt.UTC()
+			grant.WaitOpenedAt = &opened
+			grant.WaitEndedAt = &ended
+		}
+		if outcome.Failure != nil {
+			if outcome.Failure.Class == ResultApprovalRequired && outcome.Decision == durable.ApprovalDecisionRejected {
+				grant.Approved = false
+				return json.Marshal(grant)
+			}
+			grant.Failure = outcome.Failure
+			return json.Marshal(grant)
+		}
+		if !outcome.Approved {
+			grant.Approved = false
+			return json.Marshal(grant)
+		}
+		if len(renderedURLs) == 0 {
+			remaining = b.tainted.Fetches - request.FetchCount
+			_, urls, renderErr := renderBatchCardText(request.ToolName, remaining, request.ResultBatch, b.secretValues())
+			if renderErr != nil {
+				return json.Marshal(recordedBatchFailure(renderErr, b.secretValues()))
+			}
+			renderedURLs = urls
+		}
+		grant.Approved = true
+		grant.URLs = renderedURLs
+		grant.Remaining = remaining
+		grant.StartFetchCount = request.FetchCount
+		return json.Marshal(grant)
+	})
+	if err != nil {
+		return resultBatchGrant{}, b.unrecordedAuthorization(request, err)
+	}
+	grant, ok := decodeBatchGrant(raw)
+	if !ok {
+		return resultBatchGrant{}, errorf(ResultPolicyDenied, "tool %q has an unreadable search result batch grant", toolKey(request))
+	}
+	if grant.WaitOpenedAt != nil && grant.WaitEndedAt != nil {
+		if ctrl := turn.DeadlineControllerFrom(ctx); ctrl != nil {
+			ctrl.CreditCompletedWait(*grant.WaitOpenedAt, *grant.WaitEndedAt)
+		}
+	}
 	b.batchGrants.put(request.TurnID, grant)
 	if grant.Failure != nil {
 		return resultBatchGrant{}, fault.New(grant.Failure.Class, string(redact([]byte(grant.Failure.Detail), b.secretValues())))
@@ -334,7 +451,7 @@ func (b *Broker) askBatchCard(ctx context.Context, request *ToolRequest, decisio
 		return resultBatchGrant{}, err
 	}
 	key := toolKey(request)
-	if !b.sessionReachable(request.SessionID) {
+	if !b.sessionReachable(request) {
 		err := errorf(ResultUntrustedInputNoApprover, "tool %q needs approval because this turn carries untrusted input, and nobody can be asked", key)
 		return recordedBatchFailure(err, b.secretValues()), nil
 	}
@@ -357,7 +474,9 @@ func (b *Broker) askBatchCard(ctx context.Context, request *ToolRequest, decisio
 		SessionID:            request.SessionID,
 		TurnID:               request.TurnID,
 		PrincipalID:          request.PrincipalID,
+		ReplyContext:         slices.Clone(request.ReplyContext),
 		Arguments:            text,
+		ArgumentsDigest:      sha256HexString(text),
 		Network:              decision.Constraints.AllowNetwork,
 		Timeout:              decision.Constraints.Timeout,
 		MaxOutputBytes:       decision.Constraints.MaxOutputBytes,

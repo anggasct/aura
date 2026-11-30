@@ -102,6 +102,7 @@ type turnToolBudget struct {
 	hardDeadline    time.Time
 	hasSoftDeadline bool
 	softDeadline    time.Time
+	explicitCap     time.Time
 	now             func() time.Time
 	logger          *slog.Logger
 
@@ -129,6 +130,15 @@ func newTurnToolBudget(ctx context.Context, cfg ToolBudget, turnID string, now f
 		streaks:        map[string]int{},
 		refusedCallIDs: map[string]bool{},
 	}
+	if ctrl := turn.DeadlineControllerFrom(ctx); ctrl != nil {
+		b.hasHardDeadline = true
+		b.hardDeadline = ctrl.CurrentHardDeadline()
+		b.hasSoftDeadline = true
+		b.softDeadline = ctrl.CurrentSoftDeadline()
+		b.explicitCap = ctrl.ExplicitDeadline()
+		ctrl.OnCredit(b.CreditWait)
+		return b
+	}
 	if deadline, ok := ctx.Deadline(); ok {
 		deadline = deadline.UTC()
 		start, hasStart := turn.StartedAtFrom(ctx)
@@ -138,21 +148,33 @@ func newTurnToolBudget(ctx context.Context, cfg ToolBudget, turnID string, now f
 		b.hasHardDeadline = true
 		b.hardDeadline = deadline
 		b.hasSoftDeadline = true
-		b.softDeadline = computeSoftDeadline(start, deadline, cfg.AnswerReserve)
+		b.softDeadline = turn.ComputeSoftDeadline(start, deadline, cfg.AnswerReserve)
 	}
 	return b
 }
 
-func computeSoftDeadline(start, deadline time.Time, reserve time.Duration) time.Time {
-	if reserve <= 0 {
-		return deadline
+func (b *turnToolBudget) CreditWait(delta time.Duration) {
+	if b == nil || delta <= 0 {
+		return
 	}
-	window := deadline.Sub(start)
-	if window <= 0 {
-		return deadline
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.hasHardDeadline {
+		return
 	}
-	effective := min(reserve, window/2)
-	return deadline.Add(-effective)
+	oldHard := b.hardDeadline
+	newHard := oldHard.Add(delta)
+	if !b.explicitCap.IsZero() && newHard.After(b.explicitCap) {
+		newHard = b.explicitCap
+	}
+	shift := newHard.Sub(oldHard)
+	if shift <= 0 {
+		return
+	}
+	b.hardDeadline = newHard
+	if b.hasSoftDeadline {
+		b.softDeadline = b.softDeadline.Add(shift)
+	}
 }
 
 func isBudgetExempt(toolName string) bool {
@@ -249,6 +271,8 @@ func (b *turnToolBudget) check(ctx context.Context, slot *toolcall.Slot, toolNam
 }
 
 func (b *turnToolBudget) evaluate(toolName string) budgetDecisionRecord {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if isBudgetExempt(toolName) {
 		record := budgetDecisionRecord{Allowed: true}
 		if b.hasHardDeadline {
@@ -257,8 +281,6 @@ func (b *turnToolBudget) evaluate(toolName string) budgetDecisionRecord {
 		}
 		return record
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.exhausted {
 		return budgetDecisionRecord{Allowed: false, Reason: b.reason}
 	}
