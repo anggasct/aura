@@ -11,7 +11,8 @@ import (
 )
 
 func TestToolsForExposesPluginToolsOnlyToPersonasListingThePlugin(t *testing.T) {
-	executor := &ADKExecutor{
+	executor := &ADKExecutor{}
+	executor.catalog.Store(&toolCatalogSnapshot{
 		tools: []tool.Tool{
 			namedToolStub{name: "read_file"},
 			namedToolStub{name: "plugin_weather_forecast"},
@@ -21,7 +22,7 @@ func TestToolsForExposesPluginToolsOnlyToPersonasListingThePlugin(t *testing.T) 
 		pluginTools: map[string]string{
 			"plugin_weather_forecast": "weather", "plugin_weather_alerts": "weather", "plugin_mail_read": "mail",
 		},
-	}
+	})
 	names := func(tools []tool.Tool) []string {
 		out := make([]string, 0, len(tools))
 		for _, t := range tools {

@@ -24,11 +24,14 @@ func webOnlyInstruction(now time.Time, timezone string) string {
 	return fmt.Sprintf("%s\nCurrent date and time: %s (time zone %s).", webOnlyPreamble, now.In(location).Format("Monday, 2 January 2006 15:04"), location)
 }
 
-func (x *ADKExecutor) webOnlyTools(definition *auraagent.Definition, class principal.Class, restriction *turn.ToolRestriction) []tool.Tool {
+func (x *ADKExecutor) webOnlyTools(snap *toolCatalogSnapshot, definition *auraagent.Definition, class principal.Class, restriction *turn.ToolRestriction) []tool.Tool {
+	if snap == nil {
+		snap = x.snapshotOrCurrent(nil)
+	}
 	var offered []tool.Tool
-	for _, t := range x.tools {
-		_, plugin := x.pluginTools[t.Name()]
-		_, external := x.externalServers[t.Name()]
+	for _, t := range snap.tools {
+		_, plugin := snap.pluginTools[t.Name()]
+		_, external := snap.externalServers[t.Name()]
 		if slices.Contains(restriction.Allowed, t.Name()) && !plugin && !external && definition.OffersPlainTool(class, t.Name()) {
 			offered = append(offered, t)
 		}

@@ -36,6 +36,7 @@ type ModuleDeps struct {
 	Personas       []auraagent.Definition
 	CheckTimeout   time.Duration
 	TaintTracker   *workspace.Tracker
+	AllowEmpty     bool
 	Logger         *slog.Logger
 }
 
@@ -61,7 +62,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if deps.Config != nil {
 		servers = deps.Config.Servers
 	}
-	if len(servers) == 0 && len(deps.Plugins) == 0 {
+	if !deps.AllowEmpty && len(servers) == 0 && len(deps.Plugins) == 0 {
 		return nil, Errorf(ErrConfigInvalid, "no mcp servers or plugins are configured")
 	}
 	mcpConfig := deps.Config
@@ -156,6 +157,20 @@ func (m *Module) HealthChecks() []health.RegisteredCheck {
 			Remediation: RemediationReviewServer,
 		},
 	}
+}
+
+func (m *Module) UpsertPlugin(ctx context.Context, srv *PluginServer, drainGrace time.Duration) error {
+	if m == nil || m.manager == nil {
+		return Errorf(ErrServerUnavailable, "mcp manager is not configured")
+	}
+	return m.manager.UpsertPlugin(ctx, srv, drainGrace)
+}
+
+func (m *Module) RemovePlugin(ctx context.Context, id string, drainGrace time.Duration) error {
+	if m == nil || m.manager == nil {
+		return Errorf(ErrServerUnavailable, "mcp manager is not configured")
+	}
+	return m.manager.RemovePlugin(ctx, id, drainGrace)
 }
 
 func (m *Module) Close(ctx context.Context) error {

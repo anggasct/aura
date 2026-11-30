@@ -12,14 +12,15 @@ import (
 )
 
 func TestToolsForHonoursTheRestriction(t *testing.T) {
-	executor := &ADKExecutor{
+	executor := &ADKExecutor{}
+	executor.catalog.Store(&toolCatalogSnapshot{
 		tools: []tool.Tool{
 			namedToolStub{name: "read_file"}, namedToolStub{name: "list_dir"}, namedToolStub{name: "web_fetch"},
 			namedToolStub{name: "exec"}, namedToolStub{name: "workflow_list"},
 		},
 		optIn:      map[string]bool{"workflow_list": true},
 		ownerOptIn: map[string]bool{"workflow_list": true},
-	}
+	})
 	listed := &auraagent.Definition{Tools: []string{"read_file", "list_dir", "workflow_list"}}
 	implicit := &auraagent.Definition{}
 	cases := []struct {

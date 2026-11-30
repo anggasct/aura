@@ -105,7 +105,7 @@ func TestToolsForOffersOperationToolsOnlyToOwnerAudiencePersonasThatListThem(t *
 
 func TestOperationToolsComeOnlyFromTheBoundPort(t *testing.T) {
 	executor, port := executorWithOperationTool(t)
-	if got := namesOf(executor.tools); !slices.Equal(got, []string{"read_file"}) {
+	if got := namesOf(executor.catalog.Load().tools); !slices.Equal(got, []string{"read_file"}) {
 		t.Fatalf("tools = %v, want the operation definitions kept out of the construction snapshot", got)
 	}
 	if executor.isOperationTool("aura_cron_list") {
@@ -117,7 +117,7 @@ func TestOperationToolsComeOnlyFromTheBoundPort(t *testing.T) {
 	if !executor.isOperationTool("aura_cron_list") || !executor.generatesOperation("aura_cron_add") {
 		t.Fatal("the bound operation tools are not known to the executor")
 	}
-	if got := namesOf(executor.tools); !slices.Equal(got, []string{"read_file"}) {
+	if got := namesOf(executor.catalog.Load().tools); !slices.Equal(got, []string{"read_file"}) {
 		t.Fatalf("tools = %v, want the snapshot unchanged by the binding", got)
 	}
 }

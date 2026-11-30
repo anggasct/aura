@@ -218,6 +218,32 @@ func (e *Engine) UnregisterRule(toolName string) {
 	delete(e.policy.Rules, toolName)
 }
 
+func (e *Engine) ReplaceRules(remove []string, add []Rule) error {
+	seen := make(map[string]struct{}, len(add))
+	for i := range add {
+		if err := validateRule(&add[i]); err != nil {
+			return err
+		}
+		if _, dup := seen[add[i].ToolName]; dup {
+			return Errorf(ErrorCodeInvalidArgument, "duplicate rule for tool %q", add[i].ToolName)
+		}
+		seen[add[i].ToolName] = struct{}{}
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, name := range remove {
+		delete(e.policy.Rules, name)
+	}
+	if len(add) > 0 && e.policy.Rules == nil {
+		e.policy.Rules = make(map[string]Rule, len(add))
+	}
+	for i := range add {
+		e.policy.Rules[add[i].ToolName] = cloneRule(&add[i])
+	}
+	return nil
+}
+
 func (e *Engine) Grant(ctx context.Context, request *ToolRequest, ttl time.Duration) (ApprovalGrant, error) {
 	if err := validateContext(ctx); err != nil {
 		return ApprovalGrant{}, err

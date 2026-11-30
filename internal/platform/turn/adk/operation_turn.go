@@ -93,12 +93,13 @@ func (x *ADKExecutor) listedOperationTools(definition *auraagent.Definition, cla
 }
 
 func (x *ADKExecutor) WithholdableTools() []string {
+	snap := x.snapshotOrCurrent(nil)
 	var names []string
-	for _, t := range x.tools {
+	for _, t := range snap.tools {
 		name := t.Name()
-		_, plugin := x.pluginTools[name]
-		_, external := x.externalServers[name]
-		_, channel := x.channelTools[name]
+		_, plugin := snap.pluginTools[name]
+		_, external := snap.externalServers[name]
+		_, channel := snap.channelTools[name]
 		if plugin || external || channel || auratools.IsKnowledgeTool(name) {
 			continue
 		}

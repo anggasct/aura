@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -64,9 +65,10 @@ type Manager struct {
 	logger       *slog.Logger
 	taintTracker *workspace.Tracker
 
-	mu      sync.Mutex
-	entries []*entry
-	closed  bool
+	mu       sync.Mutex
+	entries  []*entry
+	pluginMu map[string]*sync.Mutex
+	closed   bool
 }
 
 func NewManager(opts *ManagerOptions) (*Manager, error) {
@@ -80,6 +82,7 @@ func NewManager(opts *ManagerOptions) (*Manager, error) {
 	manager := &Manager{
 		broker: opts.Broker, starter: opts.Starter, client: opts.HTTPClient, validator: opts.Validator,
 		capability: opts.CapabilityChecker, logger: logger, taintTracker: opts.TaintTracker,
+		pluginMu: make(map[string]*sync.Mutex),
 	}
 	seen := make(map[string]bool, len(opts.Plugins))
 	for i := range opts.Plugins {
@@ -204,12 +207,12 @@ func splitApproved(described []describedTool, approved []Tool) (exposed []descri
 }
 
 func (m *Manager) register(runner *host, cfg *Config, exposed []describedTool) ([]string, error) {
+	regs := make([]toolbroker.ToolRegistration, 0, len(exposed))
 	registered := make([]string, 0, len(exposed))
 	for i := range exposed {
 		approved := cfg.Tools[slices.IndexFunc(cfg.Tools, func(tool Tool) bool { return tool.Name == exposed[i].Name })]
 		wire := tools.PluginToolWireName(cfg.ID, approved.Name)
 		if len(wire) > tools.MaxPluginToolWireLen {
-			m.unregister(registered)
 			return nil, errors.New("a tool name is too long")
 		}
 		schema := exposed[i].InputSchema
@@ -241,13 +244,126 @@ func (m *Manager) register(runner *host, cfg *Config, exposed []describedTool) (
 			},
 			Constraints: approval.Constraints{MaxOutputBytes: cfg.MaxMessageBytes, Timeout: cfg.RequestTimeout},
 		}
-		if err := m.broker.RegisterTool(&definition, adapter(runner, &approved, m.taintTracker), &rule); err != nil {
-			m.unregister(registered)
-			return nil, err
-		}
+		regs = append(regs, toolbroker.ToolRegistration{
+			Definition: definition,
+			Adapter:    adapter(runner, &approved, m.taintTracker),
+			Rule:       rule,
+		})
 		registered = append(registered, wire)
 	}
+	if err := m.broker.ReplacePluginTools(cfg.ID, regs); err != nil {
+		return nil, err
+	}
 	return registered, nil
+}
+
+func (m *Manager) pluginLock(id string) *sync.Mutex {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pluginMu == nil {
+		m.pluginMu = make(map[string]*sync.Mutex)
+	}
+	lock, ok := m.pluginMu[id]
+	if !ok {
+		lock = &sync.Mutex{}
+		m.pluginMu[id] = lock
+	}
+	return lock
+}
+
+func (m *Manager) UpsertPlugin(ctx context.Context, cfg *Config, drainGrace time.Duration) error {
+	if ctx == nil {
+		return Errorf(ErrConfigInvalid, "a context is required")
+	}
+	if cfg == nil || validateConfig(cfg) != nil {
+		return Errorf(ErrConfigInvalid, "a connector plugin configuration is not valid")
+	}
+	if drainGrace <= 0 {
+		drainGrace = defaultDrainGrace
+	}
+	cloned := cloneConfig(cfg)
+
+	lock := m.pluginLock(cloned.ID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return Errorf(ErrBackendUnavailable, "the manager is closed")
+	}
+	var target *entry
+	var oldHost *host
+	for _, e := range m.entries {
+		if e.cfg.ID != cloned.ID {
+			continue
+		}
+		target = e
+		oldHost = e.host
+		e.host = nil
+		e.started = false
+		e.registered = nil
+		e.drift = nil
+		break
+	}
+	if target == nil {
+		target = &entry{cfg: cloned}
+		m.entries = append(m.entries, target)
+	} else {
+		target.cfg = cloned
+	}
+	m.mu.Unlock()
+
+	_ = m.broker.ReplacePluginTools(cloned.ID, nil)
+	if oldHost != nil {
+		_ = oldHost.drainAndClose(ctx, drainGrace)
+	}
+
+	if fail := m.bringUp(ctx, target); fail != nil {
+		_ = m.broker.ReplacePluginTools(cloned.ID, nil)
+		m.mu.Lock()
+		target.code = ErrBackendUnavailable
+		target.started = false
+		target.host = nil
+		m.mu.Unlock()
+		m.logger.WarnContext(ctx, "connector plugin upsert failed", "component", "plugin_connector", "plugin", cloned.ID, "code", string(fail.code))
+		return Wrap(ErrBackendUnavailable, fail, "the plugin could not start")
+	}
+	return nil
+}
+
+func (m *Manager) RemovePlugin(ctx context.Context, id string, drainGrace time.Duration) error {
+	if ctx == nil {
+		return Errorf(ErrConfigInvalid, "a context is required")
+	}
+	if !auraagent.ValidPluginID(id) {
+		return Errorf(ErrConfigInvalid, "a valid plugin id is required")
+	}
+	if drainGrace <= 0 {
+		drainGrace = defaultDrainGrace
+	}
+
+	lock := m.pluginLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+
+	_ = m.broker.ReplacePluginTools(id, nil)
+
+	m.mu.Lock()
+	var oldHost *host
+	m.entries = slices.DeleteFunc(m.entries, func(e *entry) bool {
+		if e.cfg.ID == id {
+			oldHost = e.host
+			return true
+		}
+		return false
+	})
+	m.mu.Unlock()
+
+	if oldHost != nil {
+		return oldHost.drainAndClose(ctx, drainGrace)
+	}
+	return nil
 }
 
 func (m *Manager) unregister(names []string) {
