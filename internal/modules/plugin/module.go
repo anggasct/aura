@@ -181,9 +181,10 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		mod.held[h.ID] = h
 	}
 	operations, err := NewOperations(&OperationDeps{
-		Service:  service,
-		Audit:    deps.Audit,
-		Registry: deps.Registry,
+		Service:           service,
+		Audit:             deps.Audit,
+		Registry:          deps.Registry,
+		HotReloadDisabled: !hotReload.Enabled,
 		OnMutate: func(mctx context.Context, pluginID string) error {
 			return mod.reconcileMutation(mctx, pluginID)
 		},
@@ -337,7 +338,7 @@ func (m *Module) HeldSnapshot() []Held {
 
 func (m *Module) reconcileMutation(ctx context.Context, pluginID string) error {
 	if m == nil || !m.hotReload.Enabled {
-		return nil
+		return errHotReloadDisabled
 	}
 	m.mu.RLock()
 	r := m.reconciler
@@ -351,13 +352,13 @@ func (m *Module) reconcileMutation(ctx context.Context, pluginID string) error {
 
 func (m *Module) reconcileAllNow(ctx context.Context) (ReconcileSummary, error) {
 	if m == nil || !m.hotReload.Enabled {
-		return ReconcileSummary{}, nil
+		return ReconcileSummary{}, errHotReloadDisabled
 	}
 	m.mu.RLock()
 	r := m.reconciler
 	m.mu.RUnlock()
 	if r == nil {
-		return ReconcileSummary{}, nil
+		return ReconcileSummary{}, errNoLiveReconciler
 	}
 	return r.ReconcileAll(ctx)
 }

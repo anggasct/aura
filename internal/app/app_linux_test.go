@@ -199,7 +199,7 @@ func TestCompositionCloseWithoutRunReleasesResources(t *testing.T) {
 	if err := app.Close(t.Context()); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}
-	requireNames(t, "lifecycle stopped", lifecycleNames(t, logs.String(), "lifecycle stopped"), []string{"resilience_dispatcher", "telemetry", "sqlite"})
+	requireNames(t, "lifecycle stopped", lifecycleNames(t, logs.String(), "lifecycle stopped"), []string{"mcp", "plugin_connector", "resilience_dispatcher", "telemetry", "sqlite"})
 	if started := lifecycleNames(t, logs.String(), "lifecycle started"); len(started) != 0 {
 		t.Fatalf("lifecycle started = %v, want none", started)
 	}

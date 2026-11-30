@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"runtime"
@@ -26,8 +27,14 @@ const (
 	AuditActionLogout  = "plugin_logout"
 
 	restartNotice      = "applies automatically on a running server"
+	nextStartNotice    = "takes effect at the next server start"
 	cliReloadNotice    = "running server reconciles automatically within poll_interval (or send SIGHUP)"
 	inProcessReloadErr = "saved; live reload reported an error (check health)"
+)
+
+var (
+	errNoLiveReconciler  = errors.New("no live plugin reconciler")
+	errHotReloadDisabled = errors.New("plugin hot reload is disabled")
 )
 
 type AuditRecorder interface {
@@ -35,19 +42,21 @@ type AuditRecorder interface {
 }
 
 type OperationDeps struct {
-	Service  *Service
-	Audit    AuditRecorder
-	Registry *registry.Client
-	OnMutate func(ctx context.Context, pluginID string) error
-	OnReload func(ctx context.Context) (ReconcileSummary, error)
+	Service           *Service
+	Audit             AuditRecorder
+	Registry          *registry.Client
+	HotReloadDisabled bool
+	OnMutate          func(ctx context.Context, pluginID string) error
+	OnReload          func(ctx context.Context) (ReconcileSummary, error)
 }
 
 type Operations struct {
-	service  *Service
-	audit    AuditRecorder
-	registry *registry.Client
-	onMutate func(ctx context.Context, pluginID string) error
-	onReload func(ctx context.Context) (ReconcileSummary, error)
+	service           *Service
+	audit             AuditRecorder
+	registry          *registry.Client
+	hotReloadDisabled bool
+	onMutate          func(ctx context.Context, pluginID string) error
+	onReload          func(ctx context.Context) (ReconcileSummary, error)
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -55,11 +64,12 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		return nil, Errorf(ErrInvalidArgument, "plugin operation deps need a service")
 	}
 	return &Operations{
-		service:  deps.Service,
-		audit:    deps.Audit,
-		registry: deps.Registry,
-		onMutate: deps.OnMutate,
-		onReload: deps.OnReload,
+		service:           deps.Service,
+		audit:             deps.Audit,
+		registry:          deps.Registry,
+		hotReloadDisabled: deps.HotReloadDisabled,
+		onMutate:          deps.OnMutate,
+		onReload:          deps.OnReload,
 	}, nil
 }
 
@@ -83,10 +93,16 @@ func (o *Operations) Bindings() []operation.Binding {
 }
 
 func (o *Operations) notifyMutated(ctx context.Context, pluginID string) string {
+	if o != nil && o.hotReloadDisabled {
+		return nextStartNotice
+	}
 	if o == nil || o.onMutate == nil {
 		return restartNotice
 	}
 	if err := o.onMutate(ctx, pluginID); err != nil {
+		if errors.Is(err, errHotReloadDisabled) {
+			return nextStartNotice
+		}
 		return inProcessReloadErr
 	}
 	return restartNotice
@@ -612,40 +628,42 @@ func (o *Operations) approve(ctx context.Context, call *operation.Call) (operati
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
 	}
-	unlock, err := o.service.acquireLock(ctx)
-	if err != nil {
-		return operation.Result{}, moduleFailure(err)
-	}
-	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
-		prepared, err := o.service.prepareApprove(ctx, in.ID, in.Digest)
-		if err != nil {
-			return operation.Result{}, err
+	committed, err := func() (operation.Result, error) {
+		unlock, lockErr := o.service.acquireLock(ctx)
+		if lockErr != nil {
+			return operation.Result{}, lockErr
 		}
-		if call.PreviewDigest != "" {
-			current := approvePreviewDigest(prepared.result.ID, prepared.result.Version, prepared.result.Digest)
-			if current != call.PreviewDigest {
-				return operation.Result{}, operation.NotPerformed(
-					operation.ErrorCodePreviewStale,
-					operation.NewError(operation.ErrorCodePreviewStale, "the plugin changed since the preview"),
-				)
+		defer unlock()
+		return call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
+			prepared, err := o.service.prepareApprove(ctx, in.ID, in.Digest)
+			if err != nil {
+				return operation.Result{}, err
 			}
-		}
-		if err := o.service.commitApprove(ctx, &prepared.approval); err != nil {
-			return operation.Result{}, err
-		}
-		if err := recordAudit(ctx, o.audit, AuditActionApprove, prepared.result.ID, prepared.result.Version); err != nil {
-			return operation.Result{}, err
-		}
-		return operation.JSONResult(map[string]any{
-			"id":      prepared.result.ID,
-			"version": prepared.result.Version,
-			"digest":  prepared.result.Digest,
-			"state":   StateActive,
-			"tools":   nonNilStrings(prepared.result.Tools),
-			"notice":  restartNotice,
+			if call.PreviewDigest != "" {
+				current := approvePreviewDigest(prepared.result.ID, prepared.result.Version, prepared.result.Digest)
+				if current != call.PreviewDigest {
+					return operation.Result{}, operation.NotPerformed(
+						operation.ErrorCodePreviewStale,
+						operation.NewError(operation.ErrorCodePreviewStale, "the plugin changed since the preview"),
+					)
+				}
+			}
+			if err := o.service.commitApprove(ctx, &prepared.approval); err != nil {
+				return operation.Result{}, err
+			}
+			if err := recordAudit(ctx, o.audit, AuditActionApprove, prepared.result.ID, prepared.result.Version); err != nil {
+				return operation.Result{}, err
+			}
+			return operation.JSONResult(map[string]any{
+				"id":      prepared.result.ID,
+				"version": prepared.result.Version,
+				"digest":  prepared.result.Digest,
+				"state":   StateActive,
+				"tools":   nonNilStrings(prepared.result.Tools),
+				"notice":  restartNotice,
+			})
 		})
-	})
-	unlock()
+	}()
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
@@ -662,24 +680,26 @@ func (o *Operations) disable(ctx context.Context, call *operation.Call) (operati
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
 	}
-	unlock, err := o.service.acquireLock(ctx)
-	if err != nil {
-		return operation.Result{}, moduleFailure(err)
-	}
-	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
-		if err := o.service.commitDisable(ctx, in.ID); err != nil {
-			return operation.Result{}, err
+	committed, err := func() (operation.Result, error) {
+		unlock, lockErr := o.service.acquireLock(ctx)
+		if lockErr != nil {
+			return operation.Result{}, lockErr
 		}
-		if err := recordAudit(ctx, o.audit, AuditActionDisable, in.ID, ""); err != nil {
-			return operation.Result{}, err
-		}
-		return operation.JSONResult(map[string]any{
-			"id":     in.ID,
-			"state":  StateDisabled,
-			"notice": restartNotice,
+		defer unlock()
+		return call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
+			if err := o.service.commitDisable(ctx, in.ID); err != nil {
+				return operation.Result{}, err
+			}
+			if err := recordAudit(ctx, o.audit, AuditActionDisable, in.ID, ""); err != nil {
+				return operation.Result{}, err
+			}
+			return operation.JSONResult(map[string]any{
+				"id":     in.ID,
+				"state":  StateDisabled,
+				"notice": restartNotice,
+			})
 		})
-	})
-	unlock()
+	}()
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
@@ -832,6 +852,14 @@ func (o *Operations) reload(ctx context.Context, _ *operation.Call) (operation.R
 	if err := o.requireService(); err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
+	if o.hotReloadDisabled {
+		return operation.JSONResult(map[string]any{
+			"reloaded": []string{},
+			"active":   []string{},
+			"held":     []string{},
+			"notice":   nextStartNotice,
+		})
+	}
 	if o.onReload == nil {
 		return operation.JSONResult(map[string]any{
 			"reloaded": []string{},
@@ -841,6 +869,22 @@ func (o *Operations) reload(ctx context.Context, _ *operation.Call) (operation.R
 		})
 	}
 	summary, err := o.onReload(ctx)
+	if errors.Is(err, errNoLiveReconciler) {
+		return operation.JSONResult(map[string]any{
+			"reloaded": []string{},
+			"active":   []string{},
+			"held":     []string{},
+			"notice":   cliReloadNotice,
+		})
+	}
+	if errors.Is(err, errHotReloadDisabled) {
+		return operation.JSONResult(map[string]any{
+			"reloaded": []string{},
+			"active":   []string{},
+			"held":     []string{},
+			"notice":   nextStartNotice,
+		})
+	}
 	heldIDs := make([]string, 0, len(summary.Held))
 	for i := range summary.Held {
 		heldIDs = append(heldIDs, summary.Held[i].ID+":"+string(summary.Held[i].Code))

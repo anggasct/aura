@@ -69,20 +69,30 @@ type fakeMCPRuntime struct {
 	removes   []string
 	active    map[string]RuntimeStatus
 	upsertErr error
+	onUpsert  chan string
 }
 
 func (f *fakeMCPRuntime) UpsertPlugin(_ context.Context, active *Active, _ time.Duration) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.active == nil {
 		f.active = make(map[string]RuntimeStatus)
 	}
 	f.upserts = append(f.upserts, active.ID)
+	onUpsert := f.onUpsert
 	if f.upsertErr != nil {
 		f.active[active.ID] = RuntimeStatus{ID: active.ID, Running: false, Backend: ErrBackendUnavailable}
-		return f.upsertErr
+		err := f.upsertErr
+		f.mu.Unlock()
+		return err
 	}
 	f.active[active.ID] = RuntimeStatus{ID: active.ID, Running: true}
+	f.mu.Unlock()
+	if onUpsert != nil {
+		select {
+		case onUpsert <- active.ID:
+		default:
+		}
+	}
 	return nil
 }
 
@@ -529,5 +539,277 @@ func TestPluginReconcilerFailedStartDisableClearsHealthAndTransientSelfHeals(t *
 	}
 	if findings := regCheck.Checker.Check(ctx); len(findings) != 1 || findings[0].Status != health.StatusUp {
 		t.Fatalf("health after self-heal = %+v, want up", findings)
+	}
+}
+
+func TestPluginReloadWithoutLiveReconcilerAndDisabledNotice(t *testing.T) {
+	ctx := t.Context()
+	db := operationtest.OpenDatabase(t, Schema())
+	dataRoot := t.TempDir()
+
+	modCLI, err := New(ctx, &ModuleDeps{
+		Config:   &Config{HotReload: &HotReloadConfig{Enabled: true}},
+		DB:       db,
+		DataRoot: dataRoot,
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("New modCLI: %v", err)
+	}
+	reloadRes, err := modCLI.operations.reload(ctx, &operation.Call{})
+	if err != nil {
+		t.Fatalf("reload without reconciler: %v", err)
+	}
+	var reloadBody struct {
+		Notice string `json:"notice"`
+	}
+	if err := json.Unmarshal(reloadRes.Data, &reloadBody); err != nil {
+		t.Fatalf("Unmarshal reload: %v", err)
+	}
+	if reloadBody.Notice != cliReloadNotice {
+		t.Fatalf("reload notice = %q, want %q", reloadBody.Notice, cliReloadNotice)
+	}
+
+	modDisabled, err := New(ctx, &ModuleDeps{
+		Config:   &Config{HotReload: &HotReloadConfig{Enabled: false}},
+		DB:       db,
+		DataRoot: dataRoot,
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("New modDisabled: %v", err)
+	}
+	srcDir := filepath.Join(t.TempDir(), "bundle-disabled")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, ManifestFile), []byte(hotReloadMCPManifest), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	installed, err := modDisabled.Service().Install(ctx, srcDir)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return modDisabled.Bindings() },
+	})
+	approveArgs, err := json.Marshal(map[string]string{"id": installed.ID, "digest": installed.Digest[:MinDigestPrefix]})
+	if err != nil {
+		t.Fatalf("Marshal approve: %v", err)
+	}
+	got := rig.Execute(ctx, operationtest.RequestFor("aura_plugin_approve", approveArgs, "approve-disabled"))
+	if got.Class != toolbroker.ResultOK {
+		t.Fatalf("approve failed: %+v", got)
+	}
+	var approveBody struct {
+		Notice string `json:"notice"`
+	}
+	if err := json.Unmarshal([]byte(got.Output), &approveBody); err != nil {
+		t.Fatalf("Unmarshal approve: %v", err)
+	}
+	if approveBody.Notice != nextStartNotice {
+		t.Fatalf("disabled approve notice = %q, want %q", approveBody.Notice, nextStartNotice)
+	}
+}
+
+type panicAuditRecorder struct{}
+
+func (panicAuditRecorder) Record(context.Context, string, string, string) error {
+	panic("boom")
+}
+
+func TestPluginApproveReleasesLockOnCommitPanic(t *testing.T) {
+	ctx := t.Context()
+	db := operationtest.OpenDatabase(t, Schema())
+	dataRoot := t.TempDir()
+	mod, err := New(ctx, &ModuleDeps{
+		DB:       db,
+		DataRoot: dataRoot,
+		Audit:    panicAuditRecorder{},
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	srcDir := filepath.Join(t.TempDir(), "bundle-panic")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, ManifestFile), []byte(hotReloadMCPManifest), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	installed, err := mod.Service().Install(ctx, srcDir)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
+	})
+	approveArgs, err := json.Marshal(map[string]string{"id": installed.ID, "digest": installed.Digest[:MinDigestPrefix]})
+	if err != nil {
+		t.Fatalf("Marshal approve: %v", err)
+	}
+	panicked := false
+	func() {
+		defer func() {
+			if recover() != nil {
+				panicked = true
+			}
+		}()
+		_ = rig.Execute(ctx, operationtest.RequestFor("aura_plugin_approve", approveArgs, "approve-panic"))
+	}()
+	if !panicked {
+		t.Fatal("expected panic from audit recorder inside call.Commit")
+	}
+	unlock, err := mod.Service().acquireLock(ctx)
+	if err != nil {
+		t.Fatalf("lock remained held after panic: %v", err)
+	}
+	unlock()
+}
+
+const hotReloadOAuthMCPManifest = `api_version: aura.plugin/v1
+id: oauth-mcp
+version: 1.0.0
+name: OAuth MCP
+description: OAuth MCP plugin for hot reload tests.
+capabilities: [network]
+tools:
+  - name: status
+    description: Get status.
+    tier: read
+egress: [api.oauth.example, auth.oauth.example]
+secrets:
+  - name: client_id
+    ref: env://OAUTH_MCP_CLIENT_ID
+auth:
+  kind: oauth2
+  authorize_url: https://auth.oauth.example/authorize
+  token_url: https://auth.oauth.example/token
+  scopes: [read]
+  redirect_uri: http://127.0.0.1:8765/callback
+  client_id_secret: client_id
+backend:
+  kind: mcp
+  transport: streamable_http
+  url: https://api.oauth.example/mcp
+`
+
+func TestPluginReconcilerOAuthTokenDeltaAndRunLoop(t *testing.T) {
+	t.Setenv("OAUTH_MCP_CLIENT_ID", "test-client-id")
+	ctx := t.Context()
+	db := sqlitetest.OpenMigrated(t, Schema())
+	dataRoot := t.TempDir()
+
+	mod, err := New(ctx, &ModuleDeps{
+		Config: &Config{HotReload: &HotReloadConfig{
+			Enabled:      true,
+			PollInterval: configkit.Duration(time.Hour),
+			DrainGrace:   configkit.Duration(50 * time.Millisecond),
+		}},
+		DB:       db,
+		DataRoot: dataRoot,
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	upsertCh := make(chan string, 4)
+	fakeMCP := &fakeMCPRuntime{onUpsert: upsertCh}
+	reconciler := mod.NewReconciler(fakeMCP, nil)
+
+	srcDir := filepath.Join(t.TempDir(), "bundle-oauth")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, ManifestFile), []byte(hotReloadOAuthMCPManifest), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	installed, err := mod.Service().Install(ctx, srcDir)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if _, err := mod.Service().Approve(ctx, installed.ID, installed.Digest[:MinDigestPrefix]); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	summary, err := reconciler.Reconcile(ctx)
+	if err != nil {
+		t.Fatalf("Reconcile before token: %v", err)
+	}
+	if slices.Contains(summary.Active, installed.ID) || len(summary.Held) != 1 || summary.Held[0].Code != ErrAuthRequired {
+		t.Fatalf("summary before login = %+v, want held with %s", summary, ErrAuthRequired)
+	}
+
+	manifest, err := ParseManifest([]byte(hotReloadOAuthMCPManifest))
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	surface, err := SurfaceOf(manifest, srcDir)
+	if err != nil {
+		t.Fatalf("SurfaceOf: %v", err)
+	}
+	tokenDir := filepath.Join(dataRoot, secretsDirName, installed.ID)
+	if err := os.MkdirAll(tokenDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll tokenDir: %v", err)
+	}
+	tokenPath := filepath.Join(tokenDir, "token.json")
+	tokenBytes, err := json.Marshal(map[string]any{
+		"version":       1,
+		"state":         "ok",
+		"fingerprint":   surface.Auth,
+		"access_token":  "tok-1",
+		"refresh_token": "ref-1",
+		"expiry":        "2099-01-01T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("Marshal token: %v", err)
+	}
+	if err := os.WriteFile(tokenPath, tokenBytes, 0o600); err != nil {
+		t.Fatalf("WriteFile token: %v", err)
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		reconciler.Run(runCtx)
+	}()
+
+	reconciler.TriggerWake()
+	select {
+	case id := <-upsertCh:
+		if id != installed.ID {
+			t.Fatalf("upserted id = %q, want %q", id, installed.ID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Reconciler.Run wake activation")
+	}
+
+	cancel()
+	select {
+	case <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Reconciler.Run did not exit on context cancel")
+	}
+
+	if err := os.Remove(tokenPath); err != nil {
+		t.Fatalf("Remove token: %v", err)
+	}
+	afterLogout, err := reconciler.Reconcile(ctx)
+	if err != nil {
+		t.Fatalf("Reconcile after token removal: %v", err)
+	}
+	if slices.Contains(afterLogout.Active, installed.ID) || len(afterLogout.Held) != 1 || afterLogout.Held[0].Code != ErrAuthRequired {
+		t.Fatalf("summary after logout = %+v, want held with %s", afterLogout, ErrAuthRequired)
+	}
+	fakeMCP.mu.Lock()
+	removed := slices.Contains(fakeMCP.removes, installed.ID)
+	fakeMCP.mu.Unlock()
+	if !removed {
+		t.Fatalf("expected RemovePlugin(%q) after token removal", installed.ID)
 	}
 }

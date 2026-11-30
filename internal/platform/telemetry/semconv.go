@@ -238,13 +238,10 @@ var metricLabelAttrs = map[string][]string{
 	MetricTurnTaintMarksTotal:              {AttrTaintSource},
 	MetricWorkspaceTaintRecordsTotal:       {AttrWorkspaceTaintKind},
 	MetricOperationConfirmationTotal:       {AttrOutcome},
-<<<<<<< HEAD
 	MetricToolCacheEventsTotal:             {AttrToolCacheOutcome, AttrToolCacheDomain},
 	MetricModelAdaptiveDecisionsTotal:      {AttrModelAdaptiveTier, AttrModelAdaptiveReason, AttrModelAdaptiveEscalated},
-=======
 	MetricPluginReloadEventsTotal:          {AttrPluginReloadAction, AttrPluginReloadOutcome},
 	MetricPluginReloadDrainDuration:        {AttrPluginReloadAction},
->>>>>>> 5da82b75 (feat(plugin): add desired-state hot-reload reconciler and plugin.reload op)
 }
 
 func AllowedSpanAttrs(spanName string) []string {
