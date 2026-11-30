@@ -326,7 +326,7 @@ func builtPersona(t *testing.T, lang, name string, overrides map[string]string) 
 		Name:     name,
 		Messages: overrides,
 	}
-	registry, err := auraagent.Build([]auraagent.Persona{persona}, []string{"read_file", "write_file", "list_dir", "exec", "web_fetch", "web_search", "aura_operation_search"}, nil, []string{"primary"}, lang)
+	registry, err := auraagent.Build([]auraagent.Persona{persona}, []string{"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_files", "exec", "web_fetch", "web_search", "aura_operation_search"}, nil, []string{"primary"}, lang)
 	if err != nil {
 		t.Fatalf("agent.Build(%q): %v", lang, err)
 	}

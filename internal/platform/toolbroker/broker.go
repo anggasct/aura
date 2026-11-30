@@ -636,7 +636,8 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		})
 	}
 	tainted := canonical.Tainted && definition.RequiresTaintedApproval() && !relief.relieved
-	if (guarded || tainted || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
+	nonAttendedStateChange := definition.Effectful && definition.StateChanging && (unattendedRequest(&canonical, definition) || canonical.Origin == turn.OriginChild || canonical.Origin == turn.OriginWorkflow)
+	if (guarded || tainted || nonAttendedStateChange || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
 		decision.Outcome = approval.OutcomeRequireApproval
 		policyOutcome = decision.Outcome
 	}
@@ -646,6 +647,12 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			return ToolResult{}, err
 		}
 		policyOutcome = decision.Outcome
+	}
+	if decision.Outcome == approval.OutcomeAllow {
+		if err := b.rejectConfiguredSecretArguments(definition, canonical.Arguments); err != nil {
+			policyOutcome = PolicyOutcomeDeny
+			return ToolResult{}, err
+		}
 	}
 	if canonical.Tainted && decision.Outcome == approval.OutcomeRequireApproval {
 		if definition.Operation != "" && definition.Risk == tools.RiskTrustGrant {
@@ -677,6 +684,10 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		if err := b.validateDurable(ctx, slot, &canonical); err != nil {
 			return ToolResult{}, mapApprovalError(err)
 		}
+		if err := b.rejectConfiguredSecretArguments(definition, canonical.Arguments); err != nil {
+			policyOutcome = PolicyOutcomeDeny
+			return ToolResult{}, err
+		}
 	default:
 		if unattendedRequest(&canonical, definition) && decision.Outcome == approval.OutcomeRequireApproval {
 			approvalState = ApprovalMissing
@@ -692,6 +703,12 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			if err != nil {
 				approvalState = ApprovalRejected
 				return ToolResult{}, err
+			}
+			if call.standing {
+				if err := b.rejectConfiguredSecretArguments(definition, canonical.Arguments); err != nil {
+					policyOutcome = PolicyOutcomeDeny
+					return ToolResult{}, err
+				}
 			}
 		}
 		call.expiry = absoluteApprovalExpiry(canonical.Deadline)
@@ -1216,6 +1233,21 @@ func (b *Broker) renderedText(arguments json.RawMessage, toolName string, render
 		return "", errorf(ResultPolicyDenied, "tool %q approval display failed closed", toolName)
 	}
 	return display, nil
+}
+
+func (b *Broker) rejectConfiguredSecretArguments(definition *tools.Definition, arguments json.RawMessage) error {
+	if !definition.ExactDisplay || !definition.Effectful || len(arguments) == 0 {
+		return nil
+	}
+	secrets := b.secretValues()
+	if len(secrets) == 0 {
+		return nil
+	}
+	forms := secretForms(secrets)
+	if containsForm(arguments, forms) || !bytes.Equal(redactStrings(arguments, forms), arguments) {
+		return errorf(ResultPolicyDenied, "tool %q arguments hold a configured secret", definition.Name)
+	}
+	return nil
 }
 
 func (b *Broker) ExactCallText(toolName string, args json.RawMessage) (string, error) {

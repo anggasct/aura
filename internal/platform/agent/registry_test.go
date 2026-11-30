@@ -10,13 +10,16 @@ import (
 	auratools "github.com/anggasct/aura/internal/platform/tools"
 )
 
-var validTools = []string{"read_file", "write_file", "list_dir", "exec", "web_fetch", "web_search", auratools.OperationSearchToolName}
+var validTools = []string{"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_files", "exec", "web_fetch", "web_search", auratools.OperationSearchToolName}
 
 var validToolCatalog = []auratools.Definition{
 	{Name: auratools.OperationSearchToolName, Version: auratools.Version},
 	{Name: "read_file", Version: auratools.Version},
-	{Name: "write_file", Version: auratools.Version, RequiresApproval: true, Effectful: true},
+	{Name: "write_file", Version: auratools.Version, Effectful: true, StateChanging: true},
+	{Name: "edit_file", Version: auratools.Version, Effectful: true, StateChanging: true},
 	{Name: "list_dir", Version: auratools.Version},
+	{Name: "grep_search", Version: auratools.Version},
+	{Name: "find_files", Version: auratools.Version},
 	{Name: "exec", Version: auratools.Version, RequiresApproval: true, Effectful: true},
 	{Name: "web_fetch", Version: auratools.Version, ExternalSink: true},
 	{Name: "web_search", Version: auratools.Version, ExternalSink: true},
@@ -282,7 +285,7 @@ func TestOverrideReplacesBuiltinWithoutDuplicates(t *testing.T) {
 	if engineer.ModelRoute != "auxiliary" {
 		t.Errorf("model route = %q, want auxiliary", engineer.ModelRoute)
 	}
-	if !slices.Equal(engineer.Tools, []string{"read_file", "write_file", "list_dir", "exec"}) {
+	if !slices.Equal(engineer.Tools, []string{"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_files", "exec"}) {
 		t.Errorf("tools = %v, want the retained builtin defaults on omitted field", engineer.Tools)
 	}
 	ids := make([]string, 0, len(definitions))

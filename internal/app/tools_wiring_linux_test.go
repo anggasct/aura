@@ -133,13 +133,13 @@ func TestExecutorOffersOnlyToolsWhoseCapabilityIsActive(t *testing.T) {
 		gated   []string
 	}{
 		{name: "no capability enabled", enabled: nil, gated: nil},
-		{name: "workspace read", enabled: []string{"workspace-read"}, gated: []string{"list_dir", "read_file"}},
-		{name: "workspace write", enabled: []string{"workspace-write"}, gated: []string{"write_file"}},
+		{name: "workspace read", enabled: []string{"workspace-read"}, gated: []string{"find_files", "grep_search", "list_dir", "read_file"}},
+		{name: "workspace write", enabled: []string{"workspace-write"}, gated: []string{"edit_file", "write_file"}},
 		{name: "exec", enabled: []string{"exec-linux"}, gated: []string{"exec"}},
 		{name: "public web", enabled: []string{"public-web"}, gated: []string{"web_fetch"}},
 		{name: "provider search", enabled: []string{"provider-search"}, gated: []string{"web_search"}},
 		{name: "code interpreter", enabled: []string{"code-interpreter"}, gated: []string{"code_execute"}},
-		{name: "everything", enabled: []string{"exec-linux", "workspace-read", "workspace-write", "public-web", "provider-search", "code-interpreter"}, gated: []string{"code_execute", "exec", "list_dir", "read_file", "web_fetch", "web_search", "write_file"}},
+		{name: "everything", enabled: []string{"exec-linux", "workspace-read", "workspace-write", "public-web", "provider-search", "code-interpreter"}, gated: []string{"code_execute", "edit_file", "exec", "find_files", "grep_search", "list_dir", "read_file", "web_fetch", "web_search", "write_file"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -301,10 +301,10 @@ func TestBuiltinToolExecutorComposesBrokerAdapters(t *testing.T) {
 	}
 	registerFullCatalogProviders(t, executor.Broker())
 	definitions := executor.Definitions()
-	if len(definitions) != 15 {
-		t.Fatalf("builtin definitions = %d, want 15", len(definitions))
+	if len(definitions) != 18 {
+		t.Fatalf("builtin definitions = %d, want 18", len(definitions))
 	}
-	wantDefinitions := []string{"code_execute@v1", "email_send@v1", "exec@v1", "handoff_to_owner@v1", "kb_read@v1", "kb_search@v1", "list_dir@v1", "read_file@v1", "web_fetch@v1", "web_search@v1", "workflow_cancel@v1", "workflow_list@v1", "workflow_start@v1", "workflow_status@v1", "write_file@v1"}
+	wantDefinitions := []string{"code_execute@v1", "edit_file@v1", "email_send@v1", "exec@v1", "find_files@v1", "grep_search@v1", "handoff_to_owner@v1", "kb_read@v1", "kb_search@v1", "list_dir@v1", "read_file@v1", "web_fetch@v1", "web_search@v1", "workflow_cancel@v1", "workflow_list@v1", "workflow_start@v1", "workflow_status@v1", "write_file@v1"}
 	for i, definition := range definitions {
 		if key := definition.Name + "@" + definition.Version; key != wantDefinitions[i] {
 			t.Errorf("definition[%d] = %q, want %q", i, key, wantDefinitions[i])
@@ -500,6 +500,7 @@ func TestBuiltinToolExecutorRedactsConfiguredSecretAcrossBoundaries(t *testing.T
 		Arguments:      json.RawMessage(`{"path":"out.txt","content":"safe"}`),
 		Capabilities:   []string{"workspace-write"},
 		Trust:          string(approval.TrustOwnerInput),
+		Tainted:        true,
 		IdempotencyKey: "diagnostic-secret-1",
 	})
 	if err == nil {
@@ -566,7 +567,7 @@ func TestWiringRegistersEveryBuiltinAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newTestToolExecutor: %v", err)
 	}
-	want := []string{"email_send", "exec", "list_dir", "read_file", "web_fetch", "web_search", "write_file"}
+	want := []string{"edit_file", "email_send", "exec", "find_files", "grep_search", "list_dir", "read_file", "web_fetch", "web_search", "write_file"}
 	if got := offered(executor); !slices.Equal(got, want) {
 		t.Fatalf("registered core tools = %v, want %v", got, want)
 	}

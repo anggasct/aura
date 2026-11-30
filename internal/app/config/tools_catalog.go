@@ -15,7 +15,7 @@ import (
 )
 
 func BuiltinToolDefinitions() []tools.Definition {
-	definitions := make([]tools.Definition, 0, 19)
+	definitions := make([]tools.Definition, 0, 22)
 	definitions = append(definitions,
 		shellexec.ToolDefinition(),
 		codeexec.ToolDefinition(),

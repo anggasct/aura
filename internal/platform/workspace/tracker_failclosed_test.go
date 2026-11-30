@@ -31,6 +31,9 @@ func (f *failingApplyStore) RecordWorkspaceWide(_ context.Context, source, sessi
 }
 
 func (f *failingApplyStore) ClearPath(context.Context, string) (int64, error) { return 0, nil }
+func (f *failingApplyStore) RefreshPath(context.Context, string, string, int64, int64) (bool, error) {
+	return false, nil
+}
 func (f *failingApplyStore) HasRecords(context.Context) (bool, error) {
 	return false, f.hasRecordsErr
 }

@@ -229,6 +229,27 @@ func (s *TaintStore) ClearPath(ctx context.Context, path string) (int64, error) 
 	return res.RowsAffected()
 }
 
+func (s *TaintStore) RefreshPath(ctx context.Context, path, sha256Hex string, device, inode int64) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, nil
+	}
+	cleanPath := normalizeRelativePath(path)
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE workspace_taint
+		 SET content_sha256 = ?, device = ?, inode = ?, recorded_at = ?
+		 WHERE scope = ? AND path = ?`,
+		sha256Hex, device, inode, sqlite.FormatTime(s.now()), ScopeFile, cleanPath,
+	)
+	if err != nil {
+		return false, fmt.Errorf("workspace: refresh taint path %s: %w", cleanPath, err)
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return rows > 0, nil
+}
+
 func (s *TaintStore) HasRecords(ctx context.Context) (bool, error) {
 	if s == nil || s.db == nil {
 		return false, nil

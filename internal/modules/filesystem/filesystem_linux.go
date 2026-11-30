@@ -3,6 +3,7 @@
 package filesystem
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -16,6 +17,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -26,9 +29,21 @@ import (
 
 type fileArguments struct {
 	Path      string `json:"path"`
+	StartLine int    `json:"start_line"`
+	EndLine   int    `json:"end_line"`
 	MaxBytes  int64  `json:"max_bytes"`
 	Content   string `json:"content"`
 	Overwrite bool   `json:"overwrite"`
+	Append    bool   `json:"append"`
+}
+
+type editArguments struct {
+	Path        string `json:"path"`
+	Target      string `json:"target"`
+	Replacement string `json:"replacement"`
+	StartLine   int    `json:"start_line"`
+	EndLine     int    `json:"end_line"`
+	ReplaceAll  bool   `json:"replace_all"`
 }
 
 type dirArguments struct {
@@ -52,8 +67,17 @@ func NewAdapters(options Options) (map[string]toolbroker.Adapter, error) {
 		"write_file@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
 			return writeFile(ctx, request, options, constraints)
 		},
+		"edit_file@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
+			return editFile(ctx, request, options, constraints)
+		},
 		"list_dir@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
 			return listDir(ctx, request, options, constraints)
+		},
+		"grep_search@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
+			return grepSearch(ctx, request, options, constraints)
+		},
+		"find_files@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
+			return findFiles(ctx, request, options, constraints)
 		},
 	}, nil
 }
@@ -75,46 +99,207 @@ func readFile(ctx context.Context, request *toolbroker.ToolRequest, options Opti
 		return toolbroker.ToolResult{}, pathError("read", args.Path, err)
 	}
 	defer func() { _ = file.Close() }()
-	hasher := sha256.New()
-	data, err := io.ReadAll(io.LimitReader(io.TeeReader(file, hasher), limit+1))
-	if err != nil {
-		return toolbroker.ToolResult{}, fmt.Errorf("filesystem: read file: %w", err)
+	var st unix.Stat_t
+	if statErr := unix.Fstat(int(file.Fd()), &st); statErr != nil {
+		return toolbroker.ToolResult{}, fmt.Errorf("filesystem: stat file: %w", statErr)
 	}
-	truncated := int64(len(data)) > limit
-	if truncated {
-		data = data[:limit]
-		if options.TaintTracker != nil {
-			if _, err := io.Copy(hasher, file); err != nil {
-				return toolbroker.ToolResult{}, fmt.Errorf("filesystem: hash file: %w", err)
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "only regular files may be read")
+	}
+
+	hasher := sha256.New()
+	var out fileResult
+	if args.StartLine > 0 || args.EndLine > 0 {
+		if st.Size > options.MaxFileBytes {
+			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "file exceeds configured limit for line-range read")
+		}
+		data, err := readBoundedWithHash(ctx, file, hasher, options.MaxFileBytes)
+		if err != nil {
+			return toolbroker.ToolResult{}, err
+		}
+		if bytes.IndexByte(data, 0) >= 0 {
+			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "binary files do not support line-range reads")
+		}
+		out = sliceLineRange(data, args.StartLine, args.EndLine, limit)
+	} else {
+		data, err := io.ReadAll(io.LimitReader(io.TeeReader(file, hasher), limit+1))
+		if err != nil {
+			return toolbroker.ToolResult{}, fmt.Errorf("filesystem: read file: %w", err)
+		}
+		truncated := int64(len(data)) > limit
+		if truncated {
+			data = data[:limit]
+			if options.TaintTracker != nil {
+				if _, err := io.Copy(hasher, file); err != nil {
+					return toolbroker.ToolResult{}, fmt.Errorf("filesystem: hash file: %w", err)
+				}
 			}
 		}
+		out = fileResult{Content: string(data), Truncated: truncated}
 	}
-	res, err := encodeResult(fileResult{Content: string(data), Truncated: truncated})
+
+	res, err := encodeResult(out)
 	if err != nil {
 		return toolbroker.ToolResult{}, err
 	}
 	if options.TaintTracker != nil {
-		var st unix.Stat_t
-		if statErr := unix.Fstat(int(file.Fd()), &st); statErr != nil {
-			res.WorkspaceTainted = true
-			res.Untrusted = true
-		} else {
-			dev := int64(math.MaxInt64)
-			if st.Dev <= math.MaxInt64 {
-				dev = int64(st.Dev)
-			}
-			ino := int64(math.MaxInt64)
-			if st.Ino <= math.MaxInt64 {
-				ino = int64(st.Ino)
-			}
-			matched, checkErr := options.TaintTracker.CheckReadFile(ctx, args.Path, hex.EncodeToString(hasher.Sum(nil)), dev, ino)
-			if checkErr != nil || matched {
-				res.WorkspaceTainted = true
-				res.Untrusted = true
-			}
-		}
+		applyReadFileTaint(ctx, options.TaintTracker, args.Path, hex.EncodeToString(hasher.Sum(nil)), &st, &res)
 	}
 	return res, nil
+}
+
+func readBoundedWithHash(ctx context.Context, file *os.File, hasher io.Writer, maxBytes int64) ([]byte, error) {
+	var buf bytes.Buffer
+	chunk := make([]byte, 32*1024)
+	var total int64
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+		n, err := file.Read(chunk)
+		if n > 0 {
+			total += int64(n)
+			if total > maxBytes {
+				return nil, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "file exceeds configured limit")
+			}
+			_, _ = hasher.Write(chunk[:n])
+			_, _ = buf.Write(chunk[:n])
+		}
+		if errors.Is(err, io.EOF) {
+			return buf.Bytes(), nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("filesystem: read file: %w", err)
+		}
+	}
+}
+
+const postWriteTaintTimeout = 5 * time.Second
+
+func intPtr(v int) *int {
+	return &v
+}
+
+func sliceLineRange(data []byte, startLine, endLine int, limit int64) fileResult {
+	if startLine <= 0 {
+		startLine = 1
+	}
+	lines := splitLinesPreserve(data)
+	totalLines := len(lines)
+	if totalLines == 0 || startLine > totalLines {
+		return fileResult{
+			Content:    "",
+			Truncated:  false,
+			StartLine:  intPtr(startLine),
+			EndLine:    intPtr(0),
+			TotalLines: intPtr(totalLines),
+		}
+	}
+	if endLine <= 0 || endLine > totalLines {
+		endLine = totalLines
+	}
+	var b strings.Builder
+	actualEnd := startLine - 1
+	truncated := false
+	for i := startLine - 1; i < endLine; i++ {
+		line := lines[i]
+		remaining := limit - int64(b.Len())
+		if remaining <= 0 {
+			truncated = true
+			break
+		}
+		if int64(len(line)) > remaining {
+			trimmed := trimUTF8Bytes(line, int(remaining))
+			if len(trimmed) > 0 {
+				b.Write(trimmed)
+				actualEnd = i + 1
+			}
+			truncated = true
+			break
+		}
+		b.Write(line)
+		actualEnd = i + 1
+	}
+	if actualEnd < startLine {
+		actualEnd = 0
+	}
+	return fileResult{
+		Content:    b.String(),
+		Truncated:  truncated,
+		StartLine:  intPtr(startLine),
+		EndLine:    intPtr(actualEnd),
+		TotalLines: intPtr(totalLines),
+	}
+}
+
+func splitLinesPreserve(data []byte) [][]byte {
+	if len(data) == 0 {
+		return nil
+	}
+	var lines [][]byte
+	start := 0
+	for i, ch := range data {
+		if ch == '\n' {
+			lines = append(lines, data[start:i+1])
+			start = i + 1
+		}
+	}
+	if start < len(data) {
+		lines = append(lines, data[start:])
+	}
+	return lines
+}
+
+func trimUTF8Bytes(data []byte, maxBytes int) []byte {
+	if maxBytes <= 0 {
+		return nil
+	}
+	if len(data) <= maxBytes {
+		return data
+	}
+	cut := maxBytes
+	start := cut
+	for start > 0 && cut-start < utf8.UTFMax && !utf8.RuneStart(data[start]) {
+		start--
+	}
+	if start < cut && !utf8.FullRune(data[start:cut]) {
+		return data[:start]
+	}
+	return data[:cut]
+}
+
+func applyReadFileTaint(ctx context.Context, tracker *workspace.Tracker, relPath, sha256Hex string, st *unix.Stat_t, res *toolbroker.ToolResult) {
+	dev, ino := statDevIno(st)
+	matched, checkErr := tracker.CheckReadFile(ctx, relPath, sha256Hex, dev, ino)
+	if checkErr != nil || matched {
+		res.WorkspaceTainted = true
+		res.Untrusted = true
+	}
+}
+
+func statDevIno(st *unix.Stat_t) (dev, ino int64) {
+	dev = int64(math.MaxInt64)
+	if st.Dev <= math.MaxInt64 {
+		dev = int64(st.Dev)
+	}
+	ino = int64(math.MaxInt64)
+	if st.Ino <= math.MaxInt64 {
+		ino = int64(st.Ino)
+	}
+	return dev, ino
+}
+
+func preModifyTaintState(ctx context.Context, tracker *workspace.Tracker, turnTainted bool) (needHash, failClosedTainted bool) {
+	if tracker == nil || turnTainted {
+		return false, false
+	}
+	has, err := tracker.HasRecords(ctx)
+	if err != nil {
+		return false, true
+	}
+	return has, false
 }
 
 func writeFile(ctx context.Context, request *toolbroker.ToolRequest, options Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
@@ -125,8 +310,119 @@ func writeFile(ctx context.Context, request *toolbroker.ToolRequest, options Opt
 	if err := validateRelativePath(args.Path); err != nil {
 		return toolbroker.ToolResult{}, err
 	}
+	if err := rejectTrailingSlashOrEmptyBase(args.Path); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
 	if int64(len(args.Content)) > options.MaxFileBytes {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "file content exceeds configured limit")
+	}
+	if err := ctx.Err(); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	root, err := workspace.OpenRoot(options.Workspace)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	defer func() { _ = unix.Close(root) }()
+	parentPath, base := splitParent(args.Path)
+	parent, err := ensureParentDir(root, parentPath)
+	if err != nil {
+		return toolbroker.ToolResult{}, pathError("write", args.Path, err)
+	}
+	defer func() { _ = unix.Close(parent) }()
+
+	targetTainted := false
+	switch {
+	case args.Append:
+		payload := []byte(args.Content)
+		needHash, failClosed := preModifyTaintState(ctx, options.TaintTracker, request.Tainted)
+		targetTainted = failClosed
+		target, exists, readErr := readEditableTarget(ctx, parent, base, options.MaxFileBytes, needHash)
+		if readErr != nil {
+			return toolbroker.ToolResult{}, readErr
+		}
+		if exists {
+			if int64(len(target.content))+int64(len(payload)) > options.MaxFileBytes {
+				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "appended file content exceeds configured limit")
+			}
+			if needHash && !targetTainted {
+				matched, checkErr := options.TaintTracker.CheckReadFile(ctx, args.Path, target.sha256Hex, target.dev, target.ino)
+				if checkErr != nil || matched {
+					targetTainted = true
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return toolbroker.ToolResult{}, err
+			}
+			combined := make([]byte, 0, len(target.content)+len(payload))
+			combined = append(combined, target.content...)
+			combined = append(combined, payload...)
+			if err := atomicReplaceWithMode(parent, base, combined, preserveOwnerMode(target.mode)); err != nil {
+				return toolbroker.ToolResult{}, pathError("append", args.Path, err)
+			}
+		} else {
+			if err := ctx.Err(); err != nil {
+				return toolbroker.ToolResult{}, err
+			}
+			if err := createNewFile(parent, base, payload, 0o600); err != nil {
+				return toolbroker.ToolResult{}, pathError("create", args.Path, err)
+			}
+		}
+	default:
+		mode, exists, inspectErr := inspectTargetFile(parent, base)
+		if inspectErr != nil {
+			return toolbroker.ToolResult{}, inspectErr
+		}
+		if err := ctx.Err(); err != nil {
+			return toolbroker.ToolResult{}, err
+		}
+		if !args.Overwrite {
+			if err := createNewFile(parent, base, []byte(args.Content), 0o600); err != nil {
+				return toolbroker.ToolResult{}, pathError("create", args.Path, err)
+			}
+		} else {
+			writeMode := uint32(0o600)
+			if exists {
+				writeMode = preserveOwnerMode(mode)
+			}
+			if err := atomicReplaceWithMode(parent, base, []byte(args.Content), writeMode); err != nil {
+				return toolbroker.ToolResult{}, pathError("replace", args.Path, err)
+			}
+		}
+	}
+
+	if options.TaintTracker != nil {
+		taintCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postWriteTaintTimeout)
+		defer cancel()
+		var taintErr error
+		if args.Append {
+			taintErr = options.TaintTracker.OnModifyFile(taintCtx, args.Path, request.Tainted, targetTainted, request.TaintSource, request.SessionID)
+		} else {
+			taintErr = options.TaintTracker.OnWriteFile(taintCtx, args.Path, request.Tainted, request.TaintSource, request.SessionID, args.Overwrite)
+		}
+		if taintErr != nil {
+			return toolbroker.ToolResult{}, fmt.Errorf("filesystem: record workspace taint: %w", taintErr)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	return encodeResult(fileResult{Content: "", Truncated: false})
+}
+
+func editFile(ctx context.Context, request *toolbroker.ToolRequest, options Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
+	var args editArguments
+	if err := decodeArguments(request, &args); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	if err := validateRelativePath(args.Path); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	if err := rejectTrailingSlashOrEmptyBase(args.Path); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return toolbroker.ToolResult{}, err
 	}
 	root, err := workspace.OpenRoot(options.Workspace)
 	if err != nil {
@@ -136,43 +432,280 @@ func writeFile(ctx context.Context, request *toolbroker.ToolRequest, options Opt
 	parentPath, base := splitParent(args.Path)
 	parent, err := workspace.OpenBeneath(root, parentPath, uint64(unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC), 0)
 	if err != nil {
-		return toolbroker.ToolResult{}, pathError("write", args.Path, err)
+		return toolbroker.ToolResult{}, pathError("edit", args.Path, err)
 	}
 	defer func() { _ = unix.Close(parent) }()
-	if err := rejectHardLink(parent, base); err != nil {
+
+	needHash, targetTainted := preModifyTaintState(ctx, options.TaintTracker, request.Tainted)
+	target, exists, err := readEditableTarget(ctx, parent, base, options.MaxFileBytes, needHash)
+	if err != nil {
 		return toolbroker.ToolResult{}, err
 	}
-	if !args.Overwrite {
-		fd, err := openNew(parent, base)
-		if err != nil {
-			return toolbroker.ToolResult{}, pathError("create", args.Path, err)
-		}
-		if err := writeAndSync(fd, []byte(args.Content)); err != nil {
-			_ = unix.Close(fd)
-			_ = unix.Unlinkat(parent, base, 0)
-			return toolbroker.ToolResult{}, fmt.Errorf("filesystem: write file: %w", err)
-		}
-		if err := sysClose(fd); err != nil {
-			_ = unix.Unlinkat(parent, base, 0)
-			return toolbroker.ToolResult{}, fmt.Errorf("filesystem: write file: %w", err)
-		}
-		if err := sysFsync(parent); err != nil {
-			return toolbroker.ToolResult{}, fmt.Errorf("filesystem: sync directory: %w", err)
-		}
-	} else if err := atomicReplace(parent, base, []byte(args.Content)); err != nil {
-		return toolbroker.ToolResult{}, pathError("replace", args.Path, err)
+	if !exists {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "target file does not exist")
 	}
-	select {
-	case <-ctx.Done():
-		return toolbroker.ToolResult{}, ctx.Err()
-	default:
+	existing := target.content
+	if bytes.IndexByte(existing, 0) >= 0 {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "binary files cannot be edited")
+	}
+
+	spanStart, spanEnd := byteSpanForLines(existing, args.StartLine, args.EndLine)
+	segment := string(existing[spanStart:spanEnd])
+	count := strings.Count(segment, args.Target)
+	if count == 0 {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "target text not found")
+	}
+	if count > 1 && !args.ReplaceAll {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "target text matches %d locations; narrow with start_line/end_line or set replace_all", count)
+	}
+	replacements := 1
+	if args.ReplaceAll {
+		replacements = count
+	}
+	delta := int64(len(args.Replacement)) - int64(len(args.Target))
+	if delta > 0 {
+		remaining := options.MaxFileBytes - int64(len(existing))
+		if remaining < 0 || int64(replacements) > remaining/delta {
+			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "edited file content exceeds configured limit")
+		}
+	}
+	if needHash && !targetTainted {
+		matched, checkErr := options.TaintTracker.CheckReadFile(ctx, args.Path, target.sha256Hex, target.dev, target.ino)
+		if checkErr != nil || matched {
+			targetTainted = true
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	var replaced string
+	if args.ReplaceAll {
+		replaced = strings.ReplaceAll(segment, args.Target, args.Replacement)
+	} else {
+		replaced = strings.Replace(segment, args.Target, args.Replacement, 1)
+	}
+	newLen := int64(spanStart) + int64(len(replaced)) + int64(len(existing)-spanEnd)
+	if newLen > options.MaxFileBytes {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "edited file content exceeds configured limit")
+	}
+	updated := make([]byte, 0, newLen)
+	updated = append(updated, existing[:spanStart]...)
+	updated = append(updated, replaced...)
+	updated = append(updated, existing[spanEnd:]...)
+
+	if err := atomicReplaceWithMode(parent, base, updated, preserveOwnerMode(target.mode)); err != nil {
+		return toolbroker.ToolResult{}, pathError("edit", args.Path, err)
 	}
 	if options.TaintTracker != nil {
-		if err := options.TaintTracker.OnWriteFile(ctx, args.Path, request.Tainted, request.TaintSource, request.SessionID, args.Overwrite); err != nil {
+		taintCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postWriteTaintTimeout)
+		defer cancel()
+		if err := options.TaintTracker.OnModifyFile(taintCtx, args.Path, request.Tainted, targetTainted, request.TaintSource, request.SessionID); err != nil {
 			return toolbroker.ToolResult{}, fmt.Errorf("filesystem: record workspace taint: %w", err)
 		}
 	}
-	return encodeResult(fileResult{Content: "", Truncated: false})
+	if err := ctx.Err(); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	return encodeResult(editResult{
+		Path:         args.Path,
+		Replacements: replacements,
+		BytesWritten: len(updated),
+	})
+}
+
+func byteSpanForLines(data []byte, startLine, endLine int) (spanStart, spanEnd int) {
+	if startLine <= 0 && endLine <= 0 {
+		return 0, len(data)
+	}
+	if startLine <= 0 {
+		startLine = 1
+	}
+	lines := splitLinesPreserve(data)
+	if len(lines) == 0 || startLine > len(lines) {
+		return len(data), len(data)
+	}
+	if endLine <= 0 || endLine > len(lines) {
+		endLine = len(lines)
+	}
+	offset := 0
+	spanStart = len(data)
+	spanEnd = len(data)
+	for i, line := range lines {
+		lineNum := i + 1
+		if lineNum == startLine {
+			spanStart = offset
+		}
+		offset += len(line)
+		if lineNum == endLine {
+			spanEnd = offset
+			break
+		}
+	}
+	return spanStart, spanEnd
+}
+
+func rejectTrailingSlashOrEmptyBase(path string) error {
+	if strings.HasSuffix(path, "/") || strings.HasSuffix(path, string(filepath.Separator)) {
+		return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "file path must not end with a directory separator")
+	}
+	_, base := splitParent(path)
+	if base == "" || base == "." {
+		return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "file path must name a file")
+	}
+	return nil
+}
+
+func ensureParentDir(root int, parentPath string) (int, error) {
+	if parentPath == "." {
+		return workspace.OpenBeneath(root, ".", uint64(unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC), 0)
+	}
+	segments := strings.Split(filepath.ToSlash(filepath.Clean(parentPath)), "/")
+	curFD, err := workspace.OpenBeneath(root, ".", uint64(unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC), 0)
+	if err != nil {
+		return -1, err
+	}
+	for _, seg := range segments {
+		if seg == "" || seg == "." {
+			continue
+		}
+		nextFD, openErr := workspace.OpenBeneath(curFD, seg, uint64(unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC), 0)
+		if errors.Is(openErr, unix.ENOENT) {
+			created := false
+			mkErr := unix.Mkdirat(curFD, seg, 0o700)
+			if mkErr == nil {
+				created = true
+			} else if !errors.Is(mkErr, unix.EEXIST) {
+				_ = unix.Close(curFD)
+				return -1, mkErr
+			}
+			nextFD, openErr = workspace.OpenBeneath(curFD, seg, uint64(unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC), 0)
+			if openErr != nil {
+				_ = unix.Close(curFD)
+				return -1, openErr
+			}
+			if created {
+				if err := sysFsync(curFD); err != nil {
+					_ = unix.Close(nextFD)
+					_ = unix.Close(curFD)
+					return -1, err
+				}
+			}
+		} else if openErr != nil {
+			_ = unix.Close(curFD)
+			return -1, openErr
+		}
+		_ = unix.Close(curFD)
+		curFD = nextFD
+	}
+	return curFD, nil
+}
+
+func inspectTargetFile(parent int, name string) (mode uint32, exists bool, err error) {
+	fd, openErr := workspace.OpenBeneath(parent, name, uint64(unix.O_PATH|unix.O_CLOEXEC), 0)
+	if errors.Is(openErr, unix.ENOENT) {
+		return 0, false, nil
+	}
+	if openErr != nil {
+		return 0, false, pathError("inspect", name, openErr)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return 0, false, fmt.Errorf("filesystem: inspect file: %w", err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return 0, true, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "destination is not a regular file")
+	}
+	if st.Nlink > 1 {
+		return 0, true, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "hard-linked destinations are not writable")
+	}
+	return st.Mode, true, nil
+}
+
+type editableTarget struct {
+	content   []byte
+	mode      uint32
+	sha256Hex string
+	dev       int64
+	ino       int64
+}
+
+func readEditableTarget(ctx context.Context, parent int, name string, maxBytes int64, computeHash bool) (*editableTarget, bool, error) {
+	fd, err := workspace.OpenBeneath(parent, name, uint64(unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOFOLLOW), 0)
+	if errors.Is(err, unix.ENOENT) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, pathError("read", name, err)
+	}
+	file := os.NewFile(uintptr(fd), "edit-target")
+	if file == nil {
+		_ = unix.Close(fd)
+		return nil, false, errors.New("filesystem: file handle unavailable")
+	}
+	defer func() { _ = file.Close() }()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &st); err != nil {
+		return nil, true, fmt.Errorf("filesystem: inspect file: %w", err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return nil, true, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "destination is not a regular file")
+	}
+	if st.Nlink > 1 {
+		return nil, true, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "hard-linked destinations are not writable")
+	}
+	if st.Size > maxBytes {
+		return nil, true, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "file exceeds configured limit")
+	}
+	sink := io.Discard
+	var hasher interface {
+		io.Writer
+		Sum([]byte) []byte
+	}
+	if computeHash {
+		h := sha256.New()
+		hasher = h
+		sink = h
+	}
+	data, err := readBoundedWithHash(ctx, file, sink, maxBytes)
+	if err != nil {
+		return nil, true, err
+	}
+	dev, ino := statDevIno(&st)
+	out := &editableTarget{
+		content: data,
+		mode:    st.Mode,
+		dev:     dev,
+		ino:     ino,
+	}
+	if hasher != nil {
+		out.sha256Hex = hex.EncodeToString(hasher.Sum(nil))
+	}
+	return out, true, nil
+}
+
+func preserveOwnerMode(existingMode uint32) uint32 {
+	return (existingMode & 0o700) | 0o600
+}
+
+func createNewFile(parent int, name string, content []byte, mode uint32) error {
+	fd, err := openNewWithMode(parent, name, mode)
+	if err != nil {
+		return err
+	}
+	if err := writeAndSync(fd, content); err != nil {
+		_ = unix.Close(fd)
+		_ = unix.Unlinkat(parent, name, 0)
+		return fmt.Errorf("filesystem: write file: %w", err)
+	}
+	if err := sysClose(fd); err != nil {
+		_ = unix.Unlinkat(parent, name, 0)
+		return fmt.Errorf("filesystem: write file: %w", err)
+	}
+	if err := sysFsync(parent); err != nil {
+		return fmt.Errorf("filesystem: sync directory: %w", err)
+	}
+	return nil
 }
 
 func listDir(ctx context.Context, request *toolbroker.ToolRequest, options Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
@@ -326,27 +859,8 @@ func splitParent(path string) (dir, base string) {
 	return dir, base
 }
 
-func openNew(parent int, name string) (int, error) {
-	return workspace.OpenBeneath(parent, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0o600)
-}
-
-func rejectHardLink(parent int, name string) error {
-	fd, err := workspace.OpenBeneath(parent, name, uint64(unix.O_PATH|unix.O_CLOEXEC), 0)
-	if errors.Is(err, unix.ENOENT) {
-		return nil
-	}
-	if err != nil {
-		return pathError("inspect", name, err)
-	}
-	defer func() { _ = unix.Close(fd) }()
-	var stat unix.Stat_t
-	if err := unix.Fstat(fd, &stat); err != nil {
-		return fmt.Errorf("filesystem: inspect file: %w", err)
-	}
-	if stat.Nlink > 1 {
-		return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "hard-linked destinations are not writable")
-	}
-	return nil
+func openNewWithMode(parent int, name string, mode uint32) (int, error) {
+	return workspace.OpenBeneath(parent, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, uint64(mode))
 }
 
 func writeAndSync(fd int, content []byte) error {
@@ -360,18 +874,20 @@ func writeAndSync(fd int, content []byte) error {
 	return sysFsync(fd)
 }
 
-func atomicReplace(parent int, name string, content []byte) error {
+func atomicReplaceWithMode(parent int, name string, content []byte, mode uint32) error {
 	tmp, err := temporaryName()
 	if err != nil {
 		return err
 	}
-	fd, err := openNew(parent, tmp)
+	fd, err := openNewWithMode(parent, tmp, mode)
 	if err != nil {
 		return err
 	}
 	removeTemp := true
 	defer func() {
-		_ = unix.Close(fd)
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
 		if removeTemp {
 			_ = unix.Unlinkat(parent, tmp, 0)
 		}
@@ -379,10 +895,11 @@ func atomicReplace(parent int, name string, content []byte) error {
 	if err := writeAndSync(fd, content); err != nil {
 		return err
 	}
-	if err := sysClose(fd); err != nil {
+	closedFD := fd
+	fd = -1
+	if err := sysClose(closedFD); err != nil {
 		return err
 	}
-	fd = -1
 	if err := unix.Renameat(parent, tmp, parent, name); err != nil {
 		return err
 	}

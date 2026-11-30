@@ -35,6 +35,7 @@ type taintStoreBackend interface {
 	RecordFile(ctx context.Context, path, sha256Hex string, device, inode int64, source, sessionID string) error
 	RecordWorkspaceWide(ctx context.Context, source, sessionID string) (bool, error)
 	ClearPath(ctx context.Context, path string) (int64, error)
+	RefreshPath(ctx context.Context, path, sha256Hex string, device, inode int64) (bool, error)
 	HasRecords(ctx context.Context) (bool, error)
 	HasWorkspaceWide(ctx context.Context) (bool, error)
 	OldestSource(ctx context.Context) (string, bool, error)
@@ -94,6 +95,13 @@ func (t *Tracker) recordMetric(ctx context.Context, kind string) {
 	}
 }
 
+func (t *Tracker) HasRecords(ctx context.Context) (bool, error) {
+	if t == nil || t.backend == nil {
+		return false, nil
+	}
+	return t.backend.HasRecords(ctx)
+}
+
 func (t *Tracker) OnWriteFile(ctx context.Context, relative string, tainted bool, taintSource, sessionID string, overwrite bool) error {
 	if t == nil || t.backend == nil {
 		return nil
@@ -103,7 +111,16 @@ func (t *Tracker) OnWriteFile(ctx context.Context, relative string, tainted bool
 			_, err := t.backend.ClearPath(ctx, relative)
 			return err
 		}
-		return nil
+		has, err := t.backend.HasRecords(ctx)
+		if err != nil || !has {
+			return err
+		}
+		sha256Hex, dev, ino, err := statAndHashWorkspaceFile(t.root, relative)
+		if err != nil {
+			return err
+		}
+		_, err = t.backend.RefreshPath(ctx, relative, sha256Hex, dev, ino)
+		return err
 	}
 	sha256Hex, dev, ino, err := statAndHashWorkspaceFile(t.root, relative)
 	if err != nil {
@@ -113,6 +130,42 @@ func (t *Tracker) OnWriteFile(ctx context.Context, relative string, tainted bool
 		return err
 	}
 	t.recordMetric(ctx, RecordKindWrite)
+	return nil
+}
+
+func (t *Tracker) OnModifyFile(ctx context.Context, relative string, turnTainted, targetTainted bool, taintSource, sessionID string) error {
+	if t == nil || t.backend == nil {
+		return nil
+	}
+	if turnTainted {
+		return t.OnWriteFile(ctx, relative, true, taintSource, sessionID, false)
+	}
+	has, err := t.backend.HasRecords(ctx)
+	if err != nil {
+		return err
+	}
+	if !has && !targetTainted {
+		return nil
+	}
+	sha256Hex, dev, ino, err := statAndHashWorkspaceFile(t.root, relative)
+	if err != nil {
+		return err
+	}
+	refreshed, err := t.backend.RefreshPath(ctx, relative, sha256Hex, dev, ino)
+	if err != nil {
+		return err
+	}
+	if refreshed || !targetTainted {
+		return nil
+	}
+	source := "workspace"
+	if oldest, found, oerr := t.backend.OldestSource(ctx); oerr == nil && found {
+		source = oldest
+	}
+	if err := t.backend.RecordFile(ctx, relative, sha256Hex, dev, ino, source, sessionID); err != nil {
+		return err
+	}
+	t.recordMetric(ctx, RecordKindCarried)
 	return nil
 }
 

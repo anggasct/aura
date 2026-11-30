@@ -119,6 +119,7 @@ func newFullViewEffectBroker(
 		HostCapabilities:      capabilitytest.Host(t),
 		Effects:               effects,
 		Secrets:               secrets,
+		ApprovalReachable:     func(string) bool { return true },
 		ApprovalDecider:       decider,
 		ApprovalFullViewLimit: fullViewLimit,
 	})
@@ -158,6 +159,7 @@ func writeFileRequest(t *testing.T, sessionID, idempotencyKey, path, content str
 		ToolVersion:     tools.Version,
 		Arguments:       raw,
 		Trust:           approvalpolicy.TrustOwnerInput,
+		Tainted:         true,
 		IdempotencyKey:  idempotencyKey,
 		EventSequence:   1,
 		EventInvocation: "inv-" + idempotencyKey,
@@ -196,6 +198,7 @@ func TestFullViewApprovalEndToEndTerminal(t *testing.T) {
 		HostCapabilities:      capabilitytest.Host(t),
 		Effects:               effects,
 		Secrets:               []string{configuredSecret},
+		ApprovalReachable:     func(string) bool { return true },
 		ApprovalDecider:       terminal.ApprovalDecider(bridge),
 		ApprovalFullViewLimit: terminal.ApprovalFullViewLimit(bridge),
 	})

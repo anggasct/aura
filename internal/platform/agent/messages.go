@@ -121,6 +121,7 @@ const (
 	MessageApprovalActionExec          = "approval_action_exec"
 	MessageApprovalActionCodeExecute   = "approval_action_code_execute"
 	MessageApprovalActionWriteFile     = "approval_action_write_file"
+	MessageApprovalActionEditFile      = "approval_action_edit_file"
 	MessageApprovalActionGitHubCreate  = "approval_action_github_create_pr"
 	MessageApprovalActionGitHubMerge   = "approval_action_github_merge"
 	MessageApprovalActionGitHubComment = "approval_action_github_comment"
@@ -157,6 +158,7 @@ var bundleOnlyMessages = map[string]bool{
 	MessageApprovalActionExec:          true,
 	MessageApprovalActionCodeExecute:   true,
 	MessageApprovalActionWriteFile:     true,
+	MessageApprovalActionEditFile:      true,
 	MessageApprovalActionGitHubCreate:  true,
 	MessageApprovalActionGitHubMerge:   true,
 	MessageApprovalActionGitHubComment: true,
@@ -279,6 +281,7 @@ var messageBundles = map[string]map[string]string{
 		MessageApprovalActionExec:          "run a command",
 		MessageApprovalActionCodeExecute:   "run code",
 		MessageApprovalActionWriteFile:     "write a file",
+		MessageApprovalActionEditFile:      "edit a file",
 		MessageApprovalActionGitHubCreate:  "open a pull request",
 		MessageApprovalActionGitHubMerge:   "merge a pull request",
 		MessageApprovalActionGitHubComment: "post a comment on GitHub",
@@ -386,6 +389,7 @@ var messageBundles = map[string]map[string]string{
 		MessageApprovalActionExec:          "menjalankan perintah",
 		MessageApprovalActionCodeExecute:   "menjalankan kode",
 		MessageApprovalActionWriteFile:     "menulis file",
+		MessageApprovalActionEditFile:      "mengedit file",
 		MessageApprovalActionGitHubCreate:  "membuat pull request",
 		MessageApprovalActionGitHubMerge:   "menggabungkan pull request",
 		MessageApprovalActionGitHubComment: "mengirim komentar di GitHub",

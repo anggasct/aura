@@ -134,9 +134,12 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 		shellexec.NewToolProvider(noop),
 		codeexec.NewToolProvider(noop, nil),
 		filesystem.NewToolProvider(map[string]toolbroker.Adapter{
-			filesystem.ReadFileToolName + "@" + tools.Version:  noop,
-			filesystem.WriteFileToolName + "@" + tools.Version: noop,
-			filesystem.ListDirToolName + "@" + tools.Version:   noop,
+			filesystem.ReadFileToolName + "@" + tools.Version:   noop,
+			filesystem.WriteFileToolName + "@" + tools.Version:  noop,
+			filesystem.EditFileToolName + "@" + tools.Version:   noop,
+			filesystem.ListDirToolName + "@" + tools.Version:    noop,
+			filesystem.GrepSearchToolName + "@" + tools.Version: noop,
+			filesystem.FindFilesToolName + "@" + tools.Version:  noop,
 		}),
 		fetchMod,
 		searchMod,
@@ -297,8 +300,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 104 {
-		t.Fatalf("registered definitions = %d, want 104", len(definitions))
+	if len(definitions) != 107 {
+		t.Fatalf("registered definitions = %d, want 107", len(definitions))
 	}
 
 	catalog := toolCatalog{}

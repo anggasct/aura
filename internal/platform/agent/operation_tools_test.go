@@ -168,7 +168,7 @@ func TestBuiltinMainPersonaShapeIsPinned(t *testing.T) {
 	if main.Instructions != "" {
 		t.Errorf("main instructions = %q, want none: any text here changes every default turn's system prompt", main.Instructions)
 	}
-	want := []string{"read_file", "write_file", "list_dir", "exec", "web_fetch", "web_search", auratools.OperationSearchToolName}
+	want := []string{"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_files", "exec", "web_fetch", "web_search", auratools.OperationSearchToolName}
 	if !slices.Equal(main.Tools, want) {
 		t.Errorf("main tools = %v, want %v", main.Tools, want)
 	}
