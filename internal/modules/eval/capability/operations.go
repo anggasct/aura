@@ -485,7 +485,7 @@ func (o *Operations) handleActivate(ctx context.Context, call *operation.Call) (
 		}
 		curDigest := PreviewDigest(cur.ID, cur.Status, cur.Version, cur.ContentDigest, "", "", "")
 		if call.PreviewDigest != "" && call.PreviewDigest != curDigest {
-			return operation.Result{}, operation.NotPerformed("operation_preview_stale", errorf(ErrorCodeConflict, "eval case changed since preview"))
+			return operation.Result{}, operation.NotPerformed(operation.ErrorCodePreviewStale, errorf(ErrorCodeConflict, "eval case changed since preview"))
 		}
 		res, err := o.store.Activate(txCtx, &ActivateInput{ID: cur.ID, Surface: surface})
 		if err != nil {
@@ -582,7 +582,7 @@ func (o *Operations) handleUpdate(ctx context.Context, call *operation.Call) (op
 		nextDigest := ContentDigest(cur.Kind, cur.AgentID, cur.CapabilityGroup, canonicalSpec)
 		curDigest := PreviewDigest(cur.ID, cur.Status, cur.Version, cur.ContentDigest, nextDigest, title, reason)
 		if call.PreviewDigest != "" && call.PreviewDigest != curDigest {
-			return operation.Result{}, operation.NotPerformed("operation_preview_stale", errorf(ErrorCodeConflict, "eval case changed since preview"))
+			return operation.Result{}, operation.NotPerformed(operation.ErrorCodePreviewStale, errorf(ErrorCodeConflict, "eval case changed since preview"))
 		}
 		res, err := o.store.Update(txCtx, &UpdateInput{
 			ID:            cur.ID,
@@ -657,7 +657,7 @@ func (o *Operations) handleRetire(ctx context.Context, call *operation.Call) (op
 		}
 		curDigest := PreviewDigest(cur.ID, cur.Status, cur.Version, cur.ContentDigest, "", "", reason)
 		if call.PreviewDigest != "" && call.PreviewDigest != curDigest {
-			return operation.Result{}, operation.NotPerformed("operation_preview_stale", errorf(ErrorCodeConflict, "eval case changed since preview"))
+			return operation.Result{}, operation.NotPerformed(operation.ErrorCodePreviewStale, errorf(ErrorCodeConflict, "eval case changed since preview"))
 		}
 		res, err := o.store.Retire(txCtx, &RetireInput{
 			ID:      cur.ID,

@@ -825,7 +825,7 @@ func (o *Operations) handlePromoteEval(ctx context.Context, call *operation.Call
 		}
 		curDigest := promotePreviewDigest(entry, req, contentDigest)
 		if call.PreviewDigest != "" && call.PreviewDigest != curDigest {
-			return operation.Result{}, operation.NotPerformed("operation_preview_stale", errorf(ErrorCodeInvalidArgument, "limitation changed since preview"))
+			return operation.Result{}, operation.NotPerformed(operation.ErrorCodePreviewStale, errorf(ErrorCodeInvalidArgument, "limitation changed since preview"))
 		}
 		promoted, err := o.promoter.CreateActiveFromLimitation(txCtx, req)
 		if err != nil {
