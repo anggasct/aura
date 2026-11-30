@@ -69,6 +69,11 @@ func TestMetricNamesPinned(t *testing.T) {
 		"MetricPairingRequestsTotal":   MetricPairingRequestsTotal,
 		"MetricBudgetExhaustedTotal":   MetricBudgetExhaustedTotal,
 		"MetricIngressDroppedTotal":    MetricIngressDroppedTotal,
+
+		"MetricCodeModeRunsTotal":       MetricCodeModeRunsTotal,
+		"MetricCodeModeInnerCallsTotal": MetricCodeModeInnerCallsTotal,
+		"MetricCodeModeRunDuration":     MetricCodeModeRunDuration,
+		"MetricCodeModeCallsPerRun":     MetricCodeModeCallsPerRun,
 	}
 	want := map[string]string{
 		"MetricTurnsTotal":            "runtime.turns.total",
@@ -102,6 +107,11 @@ func TestMetricNamesPinned(t *testing.T) {
 		"MetricPairingRequestsTotal":   "pairing.requests.total",
 		"MetricBudgetExhaustedTotal":   "budget.exhausted.total",
 		"MetricIngressDroppedTotal":    "channel.ingress.dropped.total",
+
+		"MetricCodeModeRunsTotal":       "aura_code_mode_runs_total",
+		"MetricCodeModeInnerCallsTotal": "aura_code_mode_inner_calls_total",
+		"MetricCodeModeRunDuration":     "aura_code_mode_run_duration_seconds",
+		"MetricCodeModeCallsPerRun":     "aura_code_mode_calls_per_run",
 	}
 	for name, got := range metrics {
 		if got != want[name] {

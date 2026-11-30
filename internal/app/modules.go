@@ -1020,7 +1020,15 @@ func newCodeModeToolResolver(cfg *appconfig.Config, registry *auraagent.Registry
 	for i := range catalogs {
 		group := catalogs[i].Group.Name
 		for j := range catalogs[i].Descriptors {
-			opGroups[operation.ToolName(catalogs[i].Descriptors[j].ID)] = group
+			d := &catalogs[i].Descriptors[j]
+			if d.Exposure != operation.ExposureAgent {
+				continue
+			}
+			name := d.ModuleTool
+			if name == "" {
+				name = operation.ToolName(d.ID)
+			}
+			opGroups[name] = group
 		}
 	}
 	return &codeModeToolResolver{
@@ -1088,10 +1096,7 @@ func (r *codeModeToolResolver) AllowsReadOperation(agentID, toolName string) boo
 	if ceiling, restricted := persona.ToolCeiling(principal.ClassOwner); restricted && !slices.Contains(ceiling, toolName) {
 		return false
 	}
-	if len(allowed) > 0 && !slices.Contains(allowed, toolName) {
-		return false
-	}
-	return true
+	return slices.Contains(allowed, tools.OperationSearchToolName) || slices.Contains(allowed, toolName)
 }
 
 func (b *build) buildWorkflows(ctx context.Context, host bool) error {
