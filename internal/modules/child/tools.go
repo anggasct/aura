@@ -37,22 +37,17 @@ type AgentToolResolver interface {
 	EffectiveOwnerTools(agentID string) (toolNames []string, ok bool)
 }
 
-type ReplyContextResolver interface {
-	ResolveReplyContext(ctx context.Context, sessionID string, origin turn.Origin) json.RawMessage
-}
-
 type ToolProviderDeps struct {
-	Store         *SQLiteStore
-	Registry      *StoreRegistry
-	Launcher      Launcher
-	Messages      *MessageService
-	Config        *Config
-	Bus           *SettlementBus
-	TaintReader   TaintReader
-	AgentTools    AgentToolResolver
-	ReplyContexts ReplyContextResolver
-	Logger        *slog.Logger
-	Now           func() time.Time
+	Store       *SQLiteStore
+	Registry    *StoreRegistry
+	Launcher    Launcher
+	Messages    *MessageService
+	Config      *Config
+	Bus         *SettlementBus
+	TaintReader TaintReader
+	AgentTools  AgentToolResolver
+	Logger      *slog.Logger
+	Now         func() time.Time
 }
 
 type toolProvider struct {
@@ -294,7 +289,7 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 	}
 
 	now := p.deps.Now().UTC()
-	replyCtxJSON := p.resolveReplyContextJSON(ctx, strings.TrimSpace(request.SessionID), request.Origin, request.ReplyContext)
+	replyCtxJSON := normalizeReplyContextJSON(request.ReplyContext)
 	spec := &Spec{
 		ID:                     childID,
 		IdempotencyKey:         strings.TrimSpace(args.IdempotencyKey),
@@ -339,7 +334,7 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 				out.State = run.State
 				out.Generation = max(run.Generation, 1)
 				if isTerminalState(run.State) {
-					out.Tainted = p.sessionTainted(ctx, run.ChildSessionID)
+					out.Tainted = run.ParentTainted || p.sessionTainted(ctx, run.ChildSessionID)
 				}
 			}
 		}
@@ -355,7 +350,7 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 		return toolbroker.ToolResult{}, mapChildToolError(err)
 	}
 	run := runs[0]
-	tainted := p.sessionTainted(ctx, run.ChildSessionID)
+	tainted := run.ParentTainted || p.sessionTainted(ctx, run.ChildSessionID)
 	out := spawnOutput{
 		ChildID:    run.ID,
 		SessionID:  run.ChildSessionID,
@@ -424,7 +419,7 @@ func (p *toolProvider) handleWait(ctx context.Context, request *toolbroker.ToolR
 				p.logger().WarnContext(ctx, "mark child completion outbox delivered", "component", "child", "child_id", run.ID, "generation", gen, "error", markErr)
 			}
 		}
-		tainted := p.sessionTainted(ctx, run.ChildSessionID)
+		tainted := run.ParentTainted || p.sessionTainted(ctx, run.ChildSessionID)
 		if tainted {
 			anyTainted = true
 		}
@@ -497,7 +492,7 @@ func (p *toolProvider) handleMessage(ctx context.Context, request *toolbroker.To
 	if args.Background {
 		tainted := false
 		if run, found, getErr := p.deps.Store.GetRun(ctx, outcome.ChildID); getErr == nil && found && isTerminalState(run.State) {
-			tainted = p.sessionTainted(ctx, run.ChildSessionID)
+			tainted = run.ParentTainted || p.sessionTainted(ctx, run.ChildSessionID)
 		}
 		return marshalToolOutput(messageOutput{
 			ChildID:       outcome.ChildID,
@@ -528,11 +523,17 @@ func (p *toolProvider) handleMessage(ctx context.Context, request *toolbroker.To
 	if err != nil {
 		return toolbroker.ToolResult{}, mapChildToolError(err)
 	}
+	gen := max(run.Generation, 1)
+	if isTerminalState(run.State) {
+		if markErr := p.deps.Store.MarkOutboxDelivered(ctx, run.ID, gen, p.deps.Now().UTC()); markErr != nil {
+			p.logger().WarnContext(ctx, "mark child completion outbox delivered", "component", "child", "child_id", run.ID, "generation", gen, "error", markErr)
+		}
+	}
 	tainted := run.ParentTainted || p.sessionTainted(ctx, run.ChildSessionID)
 	return marshalToolOutput(messageOutput{
 		ChildID:       run.ID,
 		SessionID:     run.ChildSessionID,
-		Generation:    max(run.Generation, 1),
+		Generation:    gen,
 		State:         run.State,
 		DeliveredMode: outcome.DeliveredMode,
 		Status:        run.ResultStatus,
@@ -544,16 +545,9 @@ func (p *toolProvider) handleMessage(ctx context.Context, request *toolbroker.To
 	})
 }
 
-func (p *toolProvider) resolveReplyContextJSON(ctx context.Context, sessionID string, origin turn.Origin, raw json.RawMessage) string {
+func normalizeReplyContextJSON(raw json.RawMessage) string {
 	if trimmed := strings.TrimSpace(string(raw)); trimmed != "" && json.Valid([]byte(trimmed)) {
 		return trimmed
-	}
-	if p != nil && p.deps != nil && p.deps.ReplyContexts != nil {
-		if resolved := p.deps.ReplyContexts.ResolveReplyContext(ctx, sessionID, origin); len(resolved) > 0 {
-			if trimmed := strings.TrimSpace(string(resolved)); trimmed != "" && json.Valid([]byte(trimmed)) {
-				return trimmed
-			}
-		}
 	}
 	return ""
 }

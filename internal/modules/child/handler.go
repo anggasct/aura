@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -59,6 +60,7 @@ type Handler struct {
 	signaler    Signaler
 	launcher    Launcher
 	taintReader TaintReader
+	logger      *slog.Logger
 	onSettle    func(childID string, generation int, state string)
 	onOutbox    func()
 }
@@ -117,6 +119,7 @@ type HandlerDeps struct {
 	Signaler    Signaler
 	Launcher    Launcher
 	TaintReader TaintReader
+	Logger      *slog.Logger
 	OnSettle    func(childID string, generation int, state string)
 	OnOutbox    func()
 }
@@ -131,12 +134,17 @@ func NewHandler(deps *HandlerDeps) (*Handler, error) {
 	if deps.Exec == nil {
 		return nil, errNilArgument("executor")
 	}
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	return &Handler{
 		runs:        deps.Runs,
 		exec:        deps.Exec,
 		signaler:    deps.Signaler,
 		launcher:    deps.Launcher,
 		taintReader: deps.TaintReader,
+		logger:      logger,
 		onSettle:    deps.OnSettle,
 		onOutbox:    deps.OnOutbox,
 	}, nil
@@ -397,13 +405,18 @@ func (h *Handler) settleRun(ctx stdcontext.Context, run *HandlerRun, generation 
 
 func (h *Handler) afterSettle(ctx stdcontext.Context, run *HandlerRun, generation int, state string, outcome SettleOutcome) {
 	if outcome.NextStart != nil && h.launcher != nil {
-		if payload, err := json.Marshal(outcome.NextStart); err == nil {
-			_, _ = h.launcher.Start(ctx, StartRequest{
-				Handler:    HandlerName,
-				DurableKey: DurableChildGenKey(outcome.NextStart.ChildID, outcome.NextStart.Generation),
-				Payload:    payload,
-			})
+		launchCtx, cancel := stdcontext.WithTimeout(stdcontext.WithoutCancel(ctx), 10*time.Second)
+		payload, err := json.Marshal(outcome.NextStart)
+		if err != nil {
+			h.logger.WarnContext(launchCtx, "encode follow-up child generation payload", "component", "child", "child_id", outcome.NextStart.ChildID, "generation", outcome.NextStart.Generation, "error", err)
+		} else if _, err := h.launcher.Start(launchCtx, StartRequest{
+			Handler:    HandlerName,
+			DurableKey: DurableChildGenKey(outcome.NextStart.ChildID, outcome.NextStart.Generation),
+			Payload:    payload,
+		}); err != nil {
+			h.logger.WarnContext(launchCtx, "start follow-up child generation", "component", "child", "child_id", outcome.NextStart.ChildID, "generation", outcome.NextStart.Generation, "error", err)
 		}
+		cancel()
 	}
 	if outcome.OutboxEnqueued && h.onOutbox != nil {
 		h.onOutbox()

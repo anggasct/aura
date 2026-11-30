@@ -282,11 +282,15 @@ func TestBackgroundChildCompletionWakesParentSession(t *testing.T) {
 	admitter := &testWakeupAdmitter{}
 	h.mod.BindParentWakeup(admitter)
 
+	if _, err := h.db.ExecContext(ctx, `UPDATE session SET owner_id = 'telegram:999', agent_id = 'main' WHERE id = 'parent-sess-1'`); err != nil {
+		t.Fatalf("update parent session owner/agent: %v", err)
+	}
+
 	bgRes, err := h.broker.Execute(ctx, &toolbroker.ToolRequest{
 		RequestID:      "req-bg-wake",
 		TurnID:         "turn-wake-1",
 		SessionID:      "parent-sess-1",
-		PrincipalID:    principal.OwnerID,
+		PrincipalID:    "telegram:999",
 		PrincipalClass: principal.ClassOwner,
 		AgentID:        "main",
 		Origin:         turn.Origin("telegram:main"),
@@ -295,7 +299,7 @@ func TestBackgroundChildCompletionWakesParentSession(t *testing.T) {
 		ToolName:       child.SpawnToolName,
 		ToolVersion:    tools.Version,
 		Trust:          approval.TrustOwnerInput,
-		Arguments:      json.RawMessage(`{"idempotency_key":"wake-1","task":"background job","background":true}`),
+		Arguments:      json.RawMessage(`{"idempotency_key":"wake-1","task":"background job","agent_id":"specialist","background":true}`),
 	})
 	if err != nil {
 		t.Fatalf("spawn_child background: %v", err)
@@ -331,7 +335,7 @@ func TestBackgroundChildCompletionWakesParentSession(t *testing.T) {
 		t.Fatalf("delivered = %d, want 1", delivered)
 	}
 	reqs := admitter.snapshot()
-	if len(reqs) != 1 || reqs[0].SessionID != "parent-sess-1" || reqs[0].WakeupDepth != 1 || reqs[0].InputTainted || string(reqs[0].ReplyContext) != `{"chat_id":"123"}` {
+	if len(reqs) != 1 || reqs[0].SessionID != "parent-sess-1" || reqs[0].AgentID != "main" || reqs[0].WakeupDepth != 1 || reqs[0].InputTainted || string(reqs[0].ReplyContext) != `{"chat_id":"123"}` {
 		t.Fatalf("unexpected wakeup request: %+v", reqs)
 	}
 

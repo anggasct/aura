@@ -682,6 +682,11 @@ func (s *SQLiteStore) SettleWithOutcome(ctx context.Context, id string, generati
 			if current.ParentTainted || tainted {
 				outboxTainted = 1
 			}
+			parentAgentID := current.AgentID
+			var sessAgent sql.NullString
+			if qErr := conn.QueryRowContext(txCtx, `SELECT agent_id FROM session WHERE id = ?`, current.ParentSessionID).Scan(&sessAgent); qErr == nil && strings.TrimSpace(sessAgent.String) != "" {
+				parentAgentID = strings.TrimSpace(sessAgent.String)
+			}
 			nowFormatted := sqlite.FormatTime(now.UTC())
 			res, err := conn.ExecContext(txCtx,
 				`INSERT INTO child_completion_outbox (
@@ -690,7 +695,7 @@ func (s *SQLiteStore) SettleWithOutcome(ctx context.Context, id string, generati
 					child_state, tainted, summary, attempts, created_at
 				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
 				ON CONFLICT(child_id, generation) DO NOTHING`,
-				current.ID, generation, current.ParentSessionID, current.AgentID,
+				current.ID, generation, current.ParentSessionID, parentAgentID,
 				current.ParentOrigin, current.ParentReplyContextJSON, current.ParentWakeupDepth,
 				finalState, outboxTainted, summary, nowFormatted,
 			)
@@ -711,55 +716,33 @@ func (s *SQLiteStore) SettleWithOutcome(ctx context.Context, id string, generati
 
 func (s *SQLiteStore) handoffQueuedMessagesTx(txCtx context.Context, current *Run, generation int, now time.Time) (StartPayload, bool, error) {
 	conn := sqlite.Conn(txCtx, s.db)
-	rows, err := conn.QueryContext(txCtx,
+	var msgID, body, taintSource string
+	var pt int
+	err := conn.QueryRowContext(txCtx,
 		`SELECT id, body, parent_tainted, COALESCE(parent_taint_source, '')
 		 FROM child_message
 		 WHERE child_id = ? AND state = 'queued'
-		 ORDER BY created_at ASC, id ASC`,
+		 ORDER BY created_at ASC, id ASC
+		 LIMIT 1`,
 		current.ID,
-	)
-	if err != nil {
-		return StartPayload{}, false, sqlite.Classify(fmt.Errorf("list queued child messages: %w", err))
-	}
-	defer func() { _ = rows.Close() }()
-	var ids []string
-	var bodies []string
-	var anyTainted bool
-	var taintSource string
-	for rows.Next() {
-		var msgID, body, src string
-		var pt int
-		if err := rows.Scan(&msgID, &body, &pt, &src); err != nil {
-			return StartPayload{}, false, sqlite.Classify(fmt.Errorf("scan queued child message: %w", err))
-		}
-		ids = append(ids, msgID)
-		bodies = append(bodies, body)
-		if pt != 0 {
-			anyTainted = true
-			if taintSource == "" && strings.TrimSpace(src) != "" {
-				taintSource = strings.TrimSpace(src)
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return StartPayload{}, false, sqlite.Classify(fmt.Errorf("read queued child messages: %w", err))
-	}
-	if len(ids) == 0 {
+	).Scan(&msgID, &body, &pt, &taintSource)
+	if errors.Is(err, sql.ErrNoRows) {
 		return StartPayload{}, false, nil
+	}
+	if err != nil {
+		return StartPayload{}, false, sqlite.Classify(fmt.Errorf("query queued child message: %w", err))
 	}
 	nextGen := generation + 1
 	nextKey := DurableChildGenKey(current.ID, nextGen)
 	nowFormatted := sqlite.FormatTime(now.UTC())
 	nextDeadline := now.UTC().Add(timeoutFromBudgetJSON(current.BudgetJSON))
-	for _, msgID := range ids {
-		if _, err := conn.ExecContext(txCtx,
-			`UPDATE child_message SET state = 'delivered', target_generation = ?, delivered_at = ? WHERE id = ?`,
-			nextGen, nowFormatted, msgID,
-		); err != nil {
-			return StartPayload{}, false, sqlite.Classify(fmt.Errorf("deliver queued child message: %w", err))
-		}
+	if _, err := conn.ExecContext(txCtx,
+		`UPDATE child_message SET state = 'delivered', target_generation = ?, delivered_at = ? WHERE id = ?`,
+		nextGen, nowFormatted, msgID,
+	); err != nil {
+		return StartPayload{}, false, sqlite.Classify(fmt.Errorf("deliver queued child message: %w", err))
 	}
-	if anyTainted {
+	if pt != 0 {
 		if _, err := conn.ExecContext(txCtx,
 			`UPDATE child_run
 			 SET state = ?, generation = ?, durable_key = ?, deadline = ?,
@@ -767,7 +750,7 @@ func (s *SQLiteStore) handoffQueuedMessagesTx(txCtx context.Context, current *Ru
 			     updated_at = ?
 			 WHERE id = ? AND generation = ?`,
 			StatusQueued, nextGen, nextKey, sqlite.FormatTime(nextDeadline),
-			nullableText(taintSource), nowFormatted, current.ID, generation,
+			nullableText(strings.TrimSpace(taintSource)), nowFormatted, current.ID, generation,
 		); err != nil {
 			return StartPayload{}, false, sqlite.Classify(fmt.Errorf("advance child generation: %w", err))
 		}
@@ -786,7 +769,7 @@ func (s *SQLiteStore) handoffQueuedMessagesTx(txCtx context.Context, current *Ru
 		ChildID:    current.ID,
 		SessionID:  current.ChildSessionID,
 		Generation: nextGen,
-		Task:       strings.Join(bodies, "\n\n"),
+		Task:       body,
 	}, true, nil
 }
 

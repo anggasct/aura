@@ -143,6 +143,9 @@ func (s *MessageService) Send(ctx context.Context, req *MessageRequest) (Message
 		if existing.RequestDigest != digest {
 			return MessageOutcome{}, Errorf(ErrorCodeChildConflict, "message_child idempotency key conflicts with an existing message")
 		}
+		if err := s.healQueuedReplayStart(ctx, &preRun, &existing); err != nil {
+			return MessageOutcome{}, err
+		}
 		return outcomeFromExisting(&preRun, &existing), nil
 	}
 
@@ -160,8 +163,8 @@ func (s *MessageService) Send(ctx context.Context, req *MessageRequest) (Message
 	now := s.now().UTC()
 	var outcome MessageOutcome
 	var startPayload *StartPayload
-	var childSessionID string
-	var needTaintEvent bool
+	var replayHeal *ChildMessage
+	var replayRun Run
 	taintSource := strings.TrimSpace(req.ParentTaintSource)
 	if req.ParentTainted && taintSource == "" {
 		taintSource = string(turn.TaintSourceParentChild)
@@ -175,13 +178,15 @@ func (s *MessageService) Send(ctx context.Context, req *MessageRequest) (Message
 		if !ok || current.ParentSessionID != parentSessionID {
 			return Errorf(ErrorCodeChildNotFound, "child %q is not found", childID)
 		}
-		childSessionID = current.ChildSessionID
 		if existing, hasMsg, err := s.store.GetChildMessageByIdempotencyKey(txCtx, childID, idemKey); err != nil {
 			return err
 		} else if hasMsg {
 			if existing.RequestDigest != digest {
 				return Errorf(ErrorCodeChildConflict, "message_child idempotency key conflicts with an existing message")
 			}
+			copied := existing
+			replayHeal = &copied
+			replayRun = current
 			outcome = outcomeFromExisting(&current, &existing)
 			return nil
 		}
@@ -197,7 +202,30 @@ func (s *MessageService) Send(ctx context.Context, req *MessageRequest) (Message
 		parentTaintedInt := 0
 		if req.ParentTainted {
 			parentTaintedInt = 1
-			needTaintEvent = true
+		}
+		persistTaintEvent := func() error {
+			if !req.ParentTainted || s.events == nil || strings.TrimSpace(current.ChildSessionID) == "" {
+				return nil
+			}
+			payload, encErr := turn.EncodeTaintMark(turn.TaintMark{Source: turn.TaintSourceParentChild, Detail: taintSource})
+			if encErr != nil {
+				return fmt.Errorf("child: encode taint mark: %w", encErr)
+			}
+			eventID := "child-taint:" + msgID
+			if _, _, upsertErr := s.events.UpsertEvent(txCtx, &turn.Event{
+				ID:            eventID,
+				SessionID:     current.ChildSessionID,
+				TurnID:        "",
+				InvocationID:  eventID,
+				Author:        "system",
+				Kind:          turn.EventKindSessionTainted,
+				SchemaVersion: 1,
+				Payload:       payload,
+				CreatedAt:     now,
+			}); upsertErr != nil {
+				return fmt.Errorf("child: persist parent taint event: %w", upsertErr)
+			}
+			return nil
 		}
 
 		if !isTerminalState(current.State) && !req.Interrupt {
@@ -229,6 +257,9 @@ func (s *MessageService) Send(ctx context.Context, req *MessageRequest) (Message
 				parentTaintedInt, nullableText(taintSource), messageStateQueued, nowFormatted,
 			); err != nil {
 				return sqlite.Classify(fmt.Errorf("insert queued child message: %w", err))
+			}
+			if err := persistTaintEvent(); err != nil {
+				return err
 			}
 			outcome = MessageOutcome{
 				ChildID:       current.ID,
@@ -327,6 +358,9 @@ func (s *MessageService) Send(ctx context.Context, req *MessageRequest) (Message
 		); err != nil {
 			return sqlite.Classify(fmt.Errorf("insert delivered child message: %w", err))
 		}
+		if err := persistTaintEvent(); err != nil {
+			return err
+		}
 		mode := DeliveredModeNewGeneration
 		if req.Interrupt && (preWasActive || !wasTerminal) {
 			mode = DeliveredModeInterrupted
@@ -352,25 +386,11 @@ func (s *MessageService) Send(ctx context.Context, req *MessageRequest) (Message
 		return MessageOutcome{}, txErr
 	}
 
-	if needTaintEvent && s.events != nil && strings.TrimSpace(childSessionID) != "" {
-		payload, encErr := turn.EncodeTaintMark(turn.TaintMark{Source: turn.TaintSourceParentChild, Detail: taintSource})
-		if encErr != nil {
-			return MessageOutcome{}, fmt.Errorf("child: encode taint mark: %w", encErr)
+	if replayHeal != nil {
+		if err := s.healQueuedReplayStart(ctx, &replayRun, replayHeal); err != nil {
+			return MessageOutcome{}, err
 		}
-		turnID := ChildTurnID(childID, outcome.Generation)
-		if _, _, upsertErr := s.events.UpsertEvent(ctx, &turn.Event{
-			ID:            "child-taint:" + msgID,
-			SessionID:     childSessionID,
-			TurnID:        turnID,
-			InvocationID:  turnID,
-			Author:        "system",
-			Kind:          turn.EventKindSessionTainted,
-			SchemaVersion: 1,
-			Payload:       payload,
-			CreatedAt:     now,
-		}); upsertErr != nil {
-			return MessageOutcome{}, fmt.Errorf("child: persist parent taint event: %w", upsertErr)
-		}
+		return outcome, nil
 	}
 
 	if startPayload != nil && s.launcher != nil {
@@ -387,6 +407,32 @@ func (s *MessageService) Send(ctx context.Context, req *MessageRequest) (Message
 		}
 	}
 	return outcome, nil
+}
+
+func (s *MessageService) healQueuedReplayStart(ctx context.Context, run *Run, msg *ChildMessage) error {
+	if s == nil || s.launcher == nil || run == nil || msg == nil {
+		return nil
+	}
+	if msg.State != messageStateDelivered || run.State != StatusQueued || max(run.Generation, 1) != msg.TargetGeneration {
+		return nil
+	}
+	encoded, err := json.Marshal(&StartPayload{
+		ChildID:    run.ID,
+		SessionID:  run.ChildSessionID,
+		Generation: msg.TargetGeneration,
+		Task:       msg.Body,
+	})
+	if err != nil {
+		return fmt.Errorf("child: encode replay start payload: %w", err)
+	}
+	if _, err := s.launcher.Start(ctx, StartRequest{
+		Handler:    HandlerName,
+		DurableKey: DurableChildGenKey(run.ID, msg.TargetGeneration),
+		Payload:    encoded,
+	}); err != nil {
+		return fmt.Errorf("child: heal replay start: %w", err)
+	}
+	return nil
 }
 
 func outcomeFromExisting(run *Run, msg *ChildMessage) MessageOutcome {

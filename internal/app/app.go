@@ -2191,7 +2191,7 @@ func (b *build) wireChildParts() error {
 		}
 	}
 	if b.engine != nil {
-		b.childMod.BindParentWakeup(&childWakeupAdmitter{engine: b.engine})
+		b.childMod.BindParentWakeup(&childWakeupAdmitter{engine: b.engine, sessions: b.sessions})
 	}
 	if b.cfg.Children != nil && b.cfg.Children.Enabled {
 		if run := b.childMod.OutboxRunner(); run != nil {

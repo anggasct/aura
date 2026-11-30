@@ -14,26 +14,25 @@ import (
 )
 
 type ModuleDeps struct {
-	DB            *sql.DB
-	Config        *Config
-	Sessions      SessionStore
-	Events        EventStore
-	Turns         TurnRunner
-	Runtime       durable.Runtime
-	Launcher      Launcher
-	Signaler      Signaler
-	Bus           *SettlementBus
-	TaintReader   TaintReader
-	AgentTools    AgentToolResolver
-	ReplyContexts ReplyContextResolver
-	WakeupAdmit   ParentTurnAdmitter
-	Logger        *slog.Logger
-	Prices        *aurausage.PriceRegistry
-	Currency      string
-	Personas      PersonaKnowledge
-	Now           func() time.Time
-	ModelName     string
-	ResolveModel  func(agentID string) (definitionID, modelName string)
+	DB           *sql.DB
+	Config       *Config
+	Sessions     SessionStore
+	Events       EventStore
+	Turns        TurnRunner
+	Runtime      durable.Runtime
+	Launcher     Launcher
+	Signaler     Signaler
+	Bus          *SettlementBus
+	TaintReader  TaintReader
+	AgentTools   AgentToolResolver
+	WakeupAdmit  ParentTurnAdmitter
+	Logger       *slog.Logger
+	Prices       *aurausage.PriceRegistry
+	Currency     string
+	Personas     PersonaKnowledge
+	Now          func() time.Time
+	ModelName    string
+	ResolveModel func(agentID string) (definitionID, modelName string)
 }
 
 type Module struct {
@@ -126,6 +125,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Signaler:    signaler,
 		Launcher:    launcher,
 		TaintReader: taintReader,
+		Logger:      deps.Logger,
 		OnSettle: func(childID string, _ int, _ string) {
 			bus.Notify(childID)
 		},
@@ -171,17 +171,16 @@ func New(deps *ModuleDeps) (*Module, error) {
 	var toolProv toolbroker.ToolProvider
 	if launcher != nil && cfg.Enabled {
 		toolProv, err = NewToolProvider(&ToolProviderDeps{
-			Store:         store,
-			Registry:      registry,
-			Launcher:      launcher,
-			Messages:      messages,
-			Config:        cfg,
-			Bus:           bus,
-			TaintReader:   taintReader,
-			AgentTools:    deps.AgentTools,
-			ReplyContexts: deps.ReplyContexts,
-			Logger:        deps.Logger,
-			Now:           deps.Now,
+			Store:       store,
+			Registry:    registry,
+			Launcher:    launcher,
+			Messages:    messages,
+			Config:      cfg,
+			Bus:         bus,
+			TaintReader: taintReader,
+			AgentTools:  deps.AgentTools,
+			Logger:      deps.Logger,
+			Now:         deps.Now,
 		})
 		if err != nil {
 			return nil, err
