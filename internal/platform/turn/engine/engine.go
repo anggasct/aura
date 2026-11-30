@@ -603,10 +603,12 @@ func (e *Engine) stampPersona(req *turn.TurnRequest) error {
 	req.Persona = &fingerprint
 	if req.WebOnly {
 		req.Knowledge = nil
+		req.KnowledgeContextMode = ""
 		req.ToolRestriction = turn.WebOnlyRestriction()
 		return nil
 	}
 	req.Knowledge = e.deps.Personas.Knowledge(req.AgentID, req.PrincipalClass)
+	req.KnowledgeContextMode = e.deps.Personas.KnowledgeContextMode(req.AgentID)
 	return nil
 }
 

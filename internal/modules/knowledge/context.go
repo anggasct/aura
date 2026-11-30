@@ -13,6 +13,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/textsearch"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
@@ -27,10 +28,12 @@ const (
 
 	knowledgeAction = "knowledge-context"
 
-	knowledgeOutcomeOK      = "ok"
-	knowledgeOutcomeEmpty   = "empty"
-	knowledgeOutcomeTimeout = "timeout"
-	knowledgeOutcomeError   = "error"
+	knowledgeOutcomeOK              = "ok"
+	knowledgeOutcomeEmpty           = "empty"
+	knowledgeOutcomeTimeout         = "timeout"
+	knowledgeOutcomeError           = "error"
+	knowledgeOutcomeSkippedOnDemand = "skipped_on_demand"
+	knowledgeOutcomeSkippedNoise    = "skipped_noise"
 )
 
 type knowledgeEvidence struct {
@@ -66,23 +69,81 @@ type knowledgeRetrievedPayload struct {
 	Outcome    string          `json:"outcome"`
 }
 
-type ContextProvider struct {
-	retriever *Retriever
-	logger    *slog.Logger
+type ContextProviderOption func(*ContextProvider)
+
+func WithContextMode(mode string) ContextProviderOption {
+	return func(p *ContextProvider) {
+		if turn.ValidKnowledgeContextMode(mode) {
+			p.defaultMode = mode
+		}
+	}
 }
 
-func NewContextProvider(retriever *Retriever, logger *slog.Logger) (*ContextProvider, error) {
+type ContextProvider struct {
+	retriever   *Retriever
+	logger      *slog.Logger
+	defaultMode string
+}
+
+func NewContextProvider(retriever *Retriever, logger *slog.Logger, opts ...ContextProviderOption) (*ContextProvider, error) {
 	if retriever == nil {
 		return nil, Errorf(ErrorCodeInvalidArgument, "retriever must not be nil")
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &ContextProvider{retriever: retriever, logger: logger}, nil
+	p := &ContextProvider{
+		retriever:   retriever,
+		logger:      logger,
+		defaultMode: ContextModeAuto,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
+	}
+	return p, nil
 }
 
 func (p *ContextProvider) Required(_ *turn.TurnRequest) bool {
 	return false
+}
+
+func (p *ContextProvider) effectiveMode(req *turn.TurnRequest) string {
+	if req.KnowledgeContextMode != "" {
+		return req.KnowledgeContextMode
+	}
+	if p.defaultMode != "" {
+		return p.defaultMode
+	}
+	return ContextModeAuto
+}
+
+func onDemandCaveat(req *turn.TurnRequest) string {
+	if req.PrincipalClass != principal.ClassOwner {
+		return Caveat
+	}
+	collections := joinCollections(req.Knowledge, len(req.Knowledge))
+	if collections == "" {
+		return Caveat
+	}
+	return Caveat + "\nKnowledge retrieval is on-demand for this turn. Attached collections: " + collections + ". Call kb_search (optionally filtered by collection) and kb_read when the user asks about documents, notes, or stored knowledge."
+}
+
+func skippedBlock(outcome, caveat string) ([]turn.ContextBlock, error) {
+	journal := knowledgeJournal{
+		ChunkIDs: []string{},
+		Outcome:  outcome,
+	}
+	ev, err := retrievedEvent(&journal)
+	if err != nil {
+		return nil, err
+	}
+	return []turn.ContextBlock{{
+		Order:  turn.ContextOrderKnowledge,
+		Caveat: caveat,
+		Events: []turn.Event{ev},
+	}}, nil
 }
 
 func (p *ContextProvider) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
@@ -91,6 +152,12 @@ func (p *ContextProvider) TurnContext(ctx context.Context, req *turn.TurnRequest
 	}
 	if len(req.Knowledge) == 0 {
 		return nil, nil
+	}
+	if p.effectiveMode(req) == ContextModeOnDemand {
+		return skippedBlock(knowledgeOutcomeSkippedOnDemand, onDemandCaveat(req))
+	}
+	if query := strings.TrimSpace(runtimeingress.QueryText(req.Parts)); query != "" && textsearch.IsNoiseQuery(query) {
+		return skippedBlock(knowledgeOutcomeSkippedNoise, Caveat)
 	}
 	journal := p.journalFor(ctx, req)
 	ev, err := retrievedEvent(&journal)

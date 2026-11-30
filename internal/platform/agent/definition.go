@@ -36,9 +36,10 @@ type Definition struct {
 	Plugins         []string
 	EvalBehavior    *EvalBehavior
 
-	Knowledge          []string
-	PrincipalKnowledge []string
-	PublicKnowledge    []string
+	Knowledge            []string
+	PrincipalKnowledge   []string
+	PublicKnowledge      []string
+	KnowledgeContextMode string
 
 	bundle map[string]string
 }
@@ -261,6 +262,9 @@ func (d *Definition) EvalDigest() string {
 	if len(d.PublicKnowledge) > 0 {
 		canonical += "\npublic_knowledge=" + sorted(d.PublicKnowledge)
 	}
+	if d.KnowledgeContextMode != "" {
+		canonical += "\nknowledge_context_mode=" + d.KnowledgeContextMode
+	}
 	return sha256Hex(canonical)
 }
 
@@ -297,10 +301,11 @@ func (d *Definition) clone() Definition {
 		Plugins:         slices.Clone(d.Plugins),
 		EvalBehavior:    d.EvalBehavior.clone(),
 
-		Knowledge:          slices.Clone(d.Knowledge),
-		PrincipalKnowledge: slices.Clone(d.PrincipalKnowledge),
-		PublicKnowledge:    slices.Clone(d.PublicKnowledge),
-		bundle:             d.bundle,
+		Knowledge:            slices.Clone(d.Knowledge),
+		PrincipalKnowledge:   slices.Clone(d.PrincipalKnowledge),
+		PublicKnowledge:      slices.Clone(d.PublicKnowledge),
+		KnowledgeContextMode: d.KnowledgeContextMode,
+		bundle:               d.bundle,
 	}
 }
 

@@ -1679,14 +1679,17 @@ func (b *build) buildTurnRuntime() error {
 		}
 	}
 	engine, err := runtimeengine.New(&runtimeengine.Deps{
-		Events:              b.events,
-		Dedupe:              turnstore.NewDedupeStore(b.db),
-		Executor:            executor,
-		TaintReader:         turnstore.NewTaintReader(b.db),
-		Logger:              b.logger,
-		Config:              b.cfg.Runtime,
-		DefaultAgentID:      auraagent.DefaultID,
-		Personas:            auraagent.RegistryPersonas{Registry: b.registry},
+		Events:         b.events,
+		Dedupe:         turnstore.NewDedupeStore(b.db),
+		Executor:       executor,
+		TaintReader:    turnstore.NewTaintReader(b.db),
+		Logger:         b.logger,
+		Config:         b.cfg.Runtime,
+		DefaultAgentID: auraagent.DefaultID,
+		Personas: auraagent.RegistryPersonas{
+			Registry:                    b.registry,
+			DefaultKnowledgeContextMode: b.cfg.Knowledge.EffectiveContextMode(),
+		},
 		RepliesToRequester:  b.repliesToRequester,
 		Skills:              b.modules.skillRenderer,
 		Durable:             durableConfig,

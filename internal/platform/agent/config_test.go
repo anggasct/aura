@@ -214,3 +214,19 @@ func TestBindingsValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigValidatesKnowledgeContextMode(t *testing.T) {
+	for _, valid := range []string{"", "auto", "on_demand"} {
+		cfg := Default()
+		cfg.Definitions = []Persona{{ID: "kuma", Description: "d", Instructions: "i", KnowledgeContextMode: valid}}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("Validate(mode=%q): %v", valid, err)
+		}
+	}
+	cfg := Default()
+	cfg.Definitions = []Persona{{ID: "kuma", Description: "d", Instructions: "i", KnowledgeContextMode: "lazy"}}
+	err := cfg.Validate()
+	if !fault.HasCode(err, ErrorCodePersonaInvalid) || !strings.Contains(err.Error(), "knowledge_context_mode") {
+		t.Fatalf("Validate(invalid mode) = %v, want %s", err, ErrorCodePersonaInvalid)
+	}
+}

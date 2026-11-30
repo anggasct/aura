@@ -8,6 +8,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	auratools "github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 var validTools = []string{"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_files", "exec", "web_fetch", "web_search", auratools.OperationSearchToolName}
@@ -444,6 +445,50 @@ func TestBuildRejectsUnknownMemoryScope(t *testing.T) {
 	}, validTools, validToolCatalog, []string{"primary"}, "en")
 	if !fault.HasCode(err, ErrorCodeDefinitionInvalid) {
 		t.Fatalf("Build error = %v, want %s", err, ErrorCodeDefinitionInvalid)
+	}
+}
+
+func TestBuildAndRegistryPersonasKnowledgeContextMode(t *testing.T) {
+	_, err := Build([]Persona{
+		{ID: "kuma", Description: "Casual", Instructions: "Be casual.", KnowledgeContextMode: "lazy"},
+	}, validTools, validToolCatalog, []string{"primary"}, "en")
+	if !fault.HasCode(err, ErrorCodeDefinitionInvalid) {
+		t.Fatalf("Build(invalid knowledge_context_mode) = %v, want %s", err, ErrorCodeDefinitionInvalid)
+	}
+
+	registry, err := Build([]Persona{
+		{ID: "inherit", Description: "d", Instructions: "i"},
+		{ID: "forced_auto", Description: "d", Instructions: "i", KnowledgeContextMode: turn.KnowledgeContextModeAuto},
+		{ID: "forced_on_demand", Description: "d", Instructions: "i", KnowledgeContextMode: turn.KnowledgeContextModeOnDemand},
+	}, validTools, validToolCatalog, []string{"primary"}, "en")
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	globalAuto := RegistryPersonas{Registry: registry, DefaultKnowledgeContextMode: turn.KnowledgeContextModeAuto}
+	if got := globalAuto.KnowledgeContextMode("inherit"); got != turn.KnowledgeContextModeAuto {
+		t.Errorf("globalAuto.KnowledgeContextMode(inherit) = %q, want auto", got)
+	}
+	if got := globalAuto.KnowledgeContextMode("forced_on_demand"); got != turn.KnowledgeContextModeOnDemand {
+		t.Errorf("globalAuto.KnowledgeContextMode(forced_on_demand) = %q, want on_demand", got)
+	}
+
+	globalOnDemand := RegistryPersonas{Registry: registry, DefaultKnowledgeContextMode: turn.KnowledgeContextModeOnDemand}
+	if got := globalOnDemand.KnowledgeContextMode("inherit"); got != turn.KnowledgeContextModeOnDemand {
+		t.Errorf("globalOnDemand.KnowledgeContextMode(inherit) = %q, want on_demand", got)
+	}
+	if got := globalOnDemand.KnowledgeContextMode("forced_auto"); got != turn.KnowledgeContextModeAuto {
+		t.Errorf("globalOnDemand.KnowledgeContextMode(forced_auto) = %q, want auto", got)
+	}
+	if got := (RegistryPersonas{}).KnowledgeContextMode("missing"); got != turn.KnowledgeContextModeAuto {
+		t.Errorf("empty RegistryPersonas.KnowledgeContextMode(missing) = %q, want auto", got)
+	}
+
+	base := Definition{ID: "kuma", Instructions: "i"}
+	withMode := base
+	withMode.KnowledgeContextMode = turn.KnowledgeContextModeOnDemand
+	if base.EvalDigest() == withMode.EvalDigest() {
+		t.Fatal("setting KnowledgeContextMode kept EvalDigest unchanged")
 	}
 }
 

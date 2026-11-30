@@ -261,6 +261,8 @@ func (p *crashInFinalMessage) Fingerprint(string) (turn.PersonaFingerprint, bool
 
 func (p *crashInFinalMessage) Knowledge(string, principal.Class) []string { return nil }
 
+func (p *crashInFinalMessage) KnowledgeContextMode(string) string { return "" }
+
 func (p *crashInFinalMessage) Message(string, string) string {
 	p.once.Do(func() {
 		p.hand()
@@ -697,6 +699,8 @@ func (p fixedMessagePersonas) Fingerprint(string) (turn.PersonaFingerprint, bool
 }
 
 func (p fixedMessagePersonas) Knowledge(string, principal.Class) []string { return nil }
+
+func (p fixedMessagePersonas) KnowledgeContextMode(string) string { return "" }
 
 func (p fixedMessagePersonas) Message(string, string) string { return string(p) }
 

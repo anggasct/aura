@@ -589,14 +589,7 @@ type projection struct {
 }
 
 func isTrivialEventText(content string) bool {
-	meaningful := textsearch.MeaningfulTokens(textsearch.Tokenize(content))
-	if len(meaningful) == 0 {
-		return true
-	}
-	if len(meaningful) == 1 && utf8.RuneCountInString(meaningful[0]) <= 2 && !hasTechIdentifierHint(content) && !isShortAcronym(meaningful[0]) {
-		return true
-	}
-	return false
+	return textsearch.IsNoiseQuery(content)
 }
 
 func (s *Service) writeProjection(ctx context.Context, ownerID string, p *projection) (doc Document, indexed, inserted bool, err error) {

@@ -123,3 +123,26 @@ func TestEmbeddingConfigEndpointAndClientConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigContextModeValidationAndDefault(t *testing.T) {
+	if got := (*Config)(nil).EffectiveContextMode(); got != ContextModeAuto {
+		t.Fatalf("nil EffectiveContextMode() = %q, want %q", got, ContextModeAuto)
+	}
+	if got := (&Config{}).EffectiveContextMode(); got != ContextModeAuto {
+		t.Fatalf("empty EffectiveContextMode() = %q, want %q", got, ContextModeAuto)
+	}
+	if got := (&Config{ContextMode: ContextModeOnDemand}).EffectiveContextMode(); got != ContextModeOnDemand {
+		t.Fatalf("on_demand EffectiveContextMode() = %q, want %q", got, ContextModeOnDemand)
+	}
+	for _, valid := range []string{"", ContextModeAuto, ContextModeOnDemand} {
+		cfg := Config{ContextMode: valid}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("Validate(context_mode=%q): %v", valid, err)
+		}
+	}
+	cfg := Config{ContextMode: "lazy"}
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "context_mode") {
+		t.Fatalf("Validate(invalid context_mode) = %v, want context_mode error", err)
+	}
+}

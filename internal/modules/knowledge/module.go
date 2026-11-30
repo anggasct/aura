@@ -156,7 +156,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		_ = mod.Close()
 		return nil, err
 	}
-	provider, err := NewContextProvider(retriever, logger)
+	provider, err := NewContextProvider(retriever, logger, WithContextMode(deps.Config.EffectiveContextMode()))
 	if err != nil {
 		_ = mod.Close()
 		return nil, err

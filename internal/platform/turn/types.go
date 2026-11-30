@@ -39,32 +39,33 @@ type Budget struct {
 }
 
 type TurnRequest struct {
-	TurnID           string
-	SessionID        string
-	PrincipalID      string
-	PrincipalClass   principal.Class
-	Origin           Origin
-	Parts            []runtimeingress.InputPart
-	ReplyContext     json.RawMessage
-	UntrustedContext *UntrustedRecall
-	RequireRecall    bool
-	IdempotencyKey   string
-	Deadline         time.Time
-	Budget           Budget
-	TraceParent      string
-	AgentID          string
-	Persona          *PersonaFingerprint
-	Skill            *SkillPin
-	StreamPartial    bool
-	Knowledge        []string
-	InputTainted     bool
-	InputTaintSource TaintSource
-	WakeupDepth      int
-	ToolRestriction  *ToolRestriction
-	JobTaint         string
-	JobID            string
-	WebOnly          bool
-	Timezone         string
+	TurnID               string
+	SessionID            string
+	PrincipalID          string
+	PrincipalClass       principal.Class
+	Origin               Origin
+	Parts                []runtimeingress.InputPart
+	ReplyContext         json.RawMessage
+	UntrustedContext     *UntrustedRecall
+	RequireRecall        bool
+	IdempotencyKey       string
+	Deadline             time.Time
+	Budget               Budget
+	TraceParent          string
+	AgentID              string
+	Persona              *PersonaFingerprint
+	Skill                *SkillPin
+	StreamPartial        bool
+	Knowledge            []string
+	KnowledgeContextMode string
+	InputTainted         bool
+	InputTaintSource     TaintSource
+	WakeupDepth          int
+	ToolRestriction      *ToolRestriction
+	JobTaint             string
+	JobID                string
+	WebOnly              bool
+	Timezone             string
 }
 
 type ToolRestriction struct {
@@ -90,9 +91,19 @@ type PersonaFingerprint struct {
 	ModelRoute  string `json:"model_route"`
 }
 
+const (
+	KnowledgeContextModeAuto     = "auto"
+	KnowledgeContextModeOnDemand = "on_demand"
+)
+
+func ValidKnowledgeContextMode(mode string) bool {
+	return mode == KnowledgeContextModeAuto || mode == KnowledgeContextModeOnDemand
+}
+
 type Personas interface {
 	Fingerprint(agentID string) (PersonaFingerprint, bool)
 	Knowledge(agentID string, class principal.Class) []string
+	KnowledgeContextMode(agentID string) string
 	Message(agentID, key string) string
 }
 

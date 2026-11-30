@@ -187,3 +187,59 @@ func TestKBSearchToolIsRegisteredWithTheBuiltinExecutor(t *testing.T) {
 		t.Fatalf("knowledge tools missing from builtin executor: %v", names)
 	}
 }
+
+func TestKnowledgeContextModeOnDemandAndNoiseGateEndToEnd(t *testing.T) {
+	extraYAML := `    - id: auto_bot
+      description: Always auto
+      instructions: Answer from docs.
+      knowledge: [support]
+      knowledge_context_mode: auto
+knowledge:
+  context_mode: on_demand
+`
+	rig := newKnowledgeTurnRigWith(t, extraYAML, nil)
+	rig.add(t, "support", "support.md", "Refunds for premium plans: SUPPORT-REFUND-ANSWER.")
+	rig.add(t, "faq", "faq.md", "Refunds are listed on the website: FAQ-REFUND-ANSWER.")
+
+	ownerEvents := rig.turn(t, "lobby", principal.ClassOwner, "What is the refund policy?")
+	if got := rig.lastRetrieved(t); got.Outcome != "skipped_on_demand" || got.DurationMS != 0 {
+		t.Fatalf("owner retrieved = %+v, want skipped_on_demand with duration 0", got)
+	}
+	for _, ev := range ownerEvents {
+		if ev.Kind == turn.EventKindSessionTainted {
+			t.Fatalf("on_demand owner turn unexpectedly tainted session")
+		}
+	}
+	ownerCapture := rig.model.last(t)
+	if strings.Contains(ownerCapture.joined(), knowledge.ContextStart) {
+		t.Fatalf("on_demand owner turn injected knowledge passage: %q", ownerCapture.joined())
+	}
+	if !strings.Contains(ownerCapture.system, "Attached collections: faq, hr-docs, support.") || !strings.Contains(ownerCapture.system, "kb_search") {
+		t.Fatalf("on_demand owner system instruction missing collection hint: %q", ownerCapture.system)
+	}
+
+	rig.turn(t, "lobby", principal.ClassPublic, "What is the refund policy?")
+	if got := rig.lastRetrieved(t); got.Outcome != "skipped_on_demand" {
+		t.Fatalf("public retrieved = %+v, want skipped_on_demand", got)
+	}
+	publicCapture := rig.model.last(t)
+	if strings.Contains(publicCapture.system, "Attached collections:") || strings.Contains(publicCapture.system, "hr-docs") {
+		t.Fatalf("on_demand public system instruction leaked collection names: %q", publicCapture.system)
+	}
+
+	rig.turn(t, "auto_bot", principal.ClassOwner, "halo")
+	if got := rig.lastRetrieved(t); got.Outcome != "skipped_noise" {
+		t.Fatalf("auto_bot noise retrieved = %+v, want skipped_noise", got)
+	}
+	if strings.Contains(rig.model.last(t).joined(), knowledge.ContextStart) {
+		t.Fatalf("auto_bot noise turn injected knowledge passage")
+	}
+
+	rig.turn(t, "auto_bot", principal.ClassOwner, "refund policy")
+	if got := rig.lastRetrieved(t); got.Outcome != "ok" {
+		t.Fatalf("auto_bot real query retrieved = %+v, want ok", got)
+	}
+	if !strings.Contains(rig.model.last(t).joined(), "SUPPORT-REFUND-ANSWER") {
+		t.Fatalf("auto_bot real query did not inject knowledge passage: %q", rig.model.last(t).joined())
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 const (
@@ -89,9 +90,10 @@ type Persona struct {
 	Workflows       []string           `json:"workflows,omitempty"`
 	Plugins         []string           `json:"plugins,omitempty"`
 
-	Knowledge          []string `json:"knowledge,omitempty"`
-	PrincipalKnowledge []string `json:"principal_knowledge,omitempty"`
-	PublicKnowledge    []string `json:"public_knowledge,omitempty"`
+	Knowledge            []string `json:"knowledge,omitempty"`
+	PrincipalKnowledge   []string `json:"principal_knowledge,omitempty"`
+	PublicKnowledge      []string `json:"public_knowledge,omitempty"`
+	KnowledgeContextMode string   `json:"knowledge_context_mode,omitempty"`
 }
 
 type PersonaEvals struct {
@@ -314,6 +316,9 @@ func validateKnowledge(field string, definition *Persona) error {
 				return configkit.Field(field+"."+list.name, fault.New(ErrorCodePersonaInvalid, fmt.Sprintf("lists %q, which is not in %s.%s.knowledge", id, sectionKey, field)))
 			}
 		}
+	}
+	if definition.KnowledgeContextMode != "" && !turn.ValidKnowledgeContextMode(definition.KnowledgeContextMode) {
+		return configkit.Field(field+".knowledge_context_mode", fault.New(ErrorCodePersonaInvalid, "must be auto or on_demand"))
 	}
 	return nil
 }
