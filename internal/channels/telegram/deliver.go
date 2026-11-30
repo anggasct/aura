@@ -27,7 +27,7 @@ const (
 	sendMaxAttempts      = 3
 )
 
-type sendOperation struct {
+type SendOperation struct {
 	ChatID      int64           `json:"chat_id"`
 	ThreadID    int64           `json:"message_thread_id,omitempty"`
 	Text        string          `json:"text"`
@@ -36,6 +36,14 @@ type sendOperation struct {
 	ReplyMarkup *inlineKeyboard `json:"reply_markup,omitempty"`
 	Status      bool            `json:"status,omitempty"`
 	Previews    bool            `json:"previews,omitempty"`
+}
+
+func RenderHTML(text string) string {
+	return renderHTML(text)
+}
+
+func SplitMessage(text string) []string {
+	return splitMessage(text)
 }
 
 type editOperation struct {
@@ -96,7 +104,7 @@ func (a *Adapter) deliver(ctx context.Context, req *runtimechannelhost.DeliveryR
 	var receipt runtimechannelhost.ProviderReceipt
 	quote := a.shouldQuote(&target)
 	for index, chunk := range splitMessage(strings.Join(texts, "\n")) {
-		operation := sendOperation{ChatID: target.ChatID, ThreadID: target.ThreadID, Text: chunk, HTML: renderHTML(chunk), Previews: previews}
+		operation := SendOperation{ChatID: target.ChatID, ThreadID: target.ThreadID, Text: chunk, HTML: renderHTML(chunk), Previews: previews}
 		if index == 0 && quote {
 			operation.ReplyTo = target.MessageID
 		}
@@ -150,7 +158,7 @@ func (a *Adapter) deleteStatus(ctx context.Context, req *runtimechannelhost.Deli
 	}
 }
 
-func (a *Adapter) executeSend(ctx context.Context, req *runtimechannelhost.DeliveryRequest, index int, operation *sendOperation) (int64, error) {
+func (a *Adapter) executeSend(ctx context.Context, req *runtimechannelhost.DeliveryRequest, index int, operation *SendOperation) (int64, error) {
 	request, err := json.Marshal(operation)
 	if err != nil {
 		return 0, fault.New(ErrorCodeProtocolInvalid, "send request is not serializable")
@@ -242,7 +250,7 @@ func (a *Adapter) Invoke(ctx context.Context, invocation *effect.Invocation) (ef
 }
 
 func (a *Adapter) invokeSend(ctx context.Context, raw json.RawMessage) (effect.Outcome, error) {
-	var operation sendOperation
+	var operation SendOperation
 	if err := json.Unmarshal(raw, &operation); err != nil {
 		return effect.Outcome{}, fault.New(ErrorCodeInvalidArgument, "send request is not decodable")
 	}

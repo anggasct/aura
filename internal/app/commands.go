@@ -532,7 +532,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	broadcaster, err := newCLIBroadcaster(&cfg.Broadcast, broadcastStore, a.runtime)
+	broadcaster, err := newCLIBroadcaster(cfg, broadcastStore, a.runtime)
 	if err != nil {
 		return nil, err
 	}

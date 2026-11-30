@@ -1741,7 +1741,7 @@ func (b *build) buildBroadcast() error {
 	if err != nil {
 		return err
 	}
-	senders := buildBroadcastSenders(s.channels, broadcastEffects, b.sessions)
+	senders := buildBroadcastSenders(cfg, s.channels, broadcastEffects, b.sessions)
 	broadcastRecorder, err := telemetry.NewBroadcastRecorder(b.meters())
 	if err != nil {
 		return err

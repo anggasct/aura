@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/discord"
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/channels/telegram"
+	broadcastpkg "github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/configkit"
@@ -29,6 +30,7 @@ func validateReferences(cfg *Config, doc *document) error {
 		telegramOwnerProblem(&cfg.Channels.Telegram, cfg.Owner),
 		emailOwnerProblem(&cfg.Channels.Email, cfg.Owner),
 		errors.Join(bindingAccountProblems(cfg.Bindings, &cfg.Channels)...),
+		broadcastDestinationProblems(&cfg.Broadcast, &cfg.Channels, cfg.Owner),
 		configkit.Under("agents", auraagent.ValidateKnowledgeTools(cfg.Agents, BuiltinToolDefinitions())),
 		embeddingReferenceProblems(cfg),
 		limitationEvalRouteProblem(cfg, doc),
@@ -57,6 +59,59 @@ func limitationEvalRouteProblem(cfg *Config, doc *document) error {
 		return nil
 	}
 	return configkit.Invalid("limitations.eval.judge_route", "references unknown model definition or model route")
+}
+
+func broadcastDestinationProblems(bc *broadcastpkg.Config, channels *Channels, owner *principal.Owner) error {
+	if bc == nil || channels == nil {
+		return nil
+	}
+	var problems []error
+	validateMap := func(prefix string, routes map[string]string, skipEmpty bool) {
+		for _, alias := range slices.Sorted(maps.Keys(routes)) {
+			route := routes[alias]
+			if skipEmpty && route == "" {
+				continue
+			}
+			source, instance, err := broadcastpkg.ParseRoute(route)
+			if err != nil {
+				continue
+			}
+			field := fmt.Sprintf("%s[%s]", prefix, alias)
+			switch source {
+			case "telegram":
+				if _, err := telegram.ResolveBroadcastTarget(&channels.Telegram, owner, instance); err != nil {
+					problems = append(problems, configkit.Invalid(field, err.Error()))
+				}
+			case "discord":
+				if !channels.Discord.Enabled || len(channels.Discord.Accounts) == 0 {
+					problems = append(problems, configkit.Invalid(field, "requires channels.discord.enabled with at least one account"))
+				} else if !isDiscordSnowflakeID(instance) {
+					problems = append(problems, configkit.Invalid(field, "discord broadcast route instance must be a numeric channel id"))
+				}
+			default:
+				problems = append(problems, configkit.Invalid(field, "unsupported broadcast channel; supported channels are discord and telegram"))
+			}
+		}
+	}
+	validateMap("broadcast.destinations", bc.Destinations, false)
+	validateMap("broadcast.fallback", bc.Fallback, true)
+	return errors.Join(problems...)
+}
+
+func isDiscordSnowflakeID(id string) bool {
+	if id == "" || len(id) > 20 {
+		return false
+	}
+	nonZero := false
+	for i := range len(id) {
+		if id[i] < '0' || id[i] > '9' {
+			return false
+		}
+		if id[i] != '0' {
+			nonZero = true
+		}
+	}
+	return nonZero
 }
 
 func embeddingReferenceProblems(cfg *Config) error {

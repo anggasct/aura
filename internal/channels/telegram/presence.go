@@ -485,7 +485,7 @@ func (a *Adapter) recordShown(session *presenceSession, statusID int64, display 
 }
 
 func (a *Adapter) postStatusMessage(ctx context.Context, session *presenceSession, attempt int, text string, markup *inlineKeyboard) (int64, error) {
-	request, err := json.Marshal(sendOperation{ChatID: session.chatID, ThreadID: session.threadID, Text: text, ReplyMarkup: markup, Status: true})
+	request, err := json.Marshal(SendOperation{ChatID: session.chatID, ThreadID: session.threadID, Text: text, ReplyMarkup: markup, Status: true})
 	if err != nil {
 		return 0, fault.New(ErrorCodeProtocolInvalid, "status request is not serializable")
 	}
