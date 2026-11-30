@@ -590,7 +590,7 @@ func (b *build) buildLimitation(_ context.Context) error {
 		return err
 	}
 	evalCfg := capabilityConfigFromLimitation(b.cfg.Limitations)
-	evalRunner, err := newCapabilityEvalRunner(b.cfg, evalStore, b.registry, b.models, b.prices, recorder, b.logger)
+	evalRunner, err := newCapabilityEvalRunner(b.cfg, evalStore, b.registry, modelSourceOrNil(b.models), b.prices, recorder, b.logger)
 	if err != nil {
 		return err
 	}
@@ -4520,6 +4520,13 @@ func summarizeRequest(req *adkmodel.LLMRequest) personaeval.Capture {
 	}
 	return personaeval.Capture{Tools: names, Text: text.String()}
 }
+func modelSourceOrNil(r *model.Registry) runtimeadk.ModelSource {
+	if r == nil {
+		return nil
+	}
+	return r
+}
+
 func capabilityConfigFromLimitation(cfg *limitation.Config) capabilityeval.Config {
 	if cfg == nil {
 		return capabilityeval.DefaultConfig()
@@ -4593,7 +4600,7 @@ func newCapabilityEvalRunner(
 		Logger:    logger,
 	}
 
-	if models != nil && cfg != nil && len(cfg.Models.Definitions) > 0 {
+	if models != nil && cfg != nil && cfg.Models.Definitions["primary"].Model != "" {
 		bm, err := routedBehaviorModels(cfg, models)
 		if err != nil {
 			return nil, err

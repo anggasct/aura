@@ -696,7 +696,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	capabilityEvalRunner, err := newCapabilityEvalRunner(cfg, capabilityEvalStore, agentRegistry, a.models, priceReg, nil, a.logger)
+	capabilityEvalRunner, err := newCapabilityEvalRunner(cfg, capabilityEvalStore, agentRegistry, modelSourceOrNil(a.models), priceReg, nil, a.logger)
 	if err != nil {
 		return nil, err
 	}
