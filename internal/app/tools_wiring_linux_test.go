@@ -138,7 +138,7 @@ func offered(executor *runtimeadk.BrokerExecutor) []string {
 	return names
 }
 
-var ungatedTools = []string{"email_send", "handoff_to_owner", "kb_read", "kb_search", "workflow_cancel", "workflow_list", "workflow_start", "workflow_status"}
+var ungatedTools = []string{"ask_question", "email_send", "handoff_to_owner", "kb_read", "kb_search", "workflow_cancel", "workflow_list", "workflow_start", "workflow_status"}
 
 func TestExecutorOffersOnlyToolsWhoseCapabilityIsActive(t *testing.T) {
 	cases := []struct {
