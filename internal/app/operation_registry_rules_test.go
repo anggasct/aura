@@ -704,6 +704,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			reseeds := map[string]func(context.Context) error{
 				"evals.activate": resetProposedEval,
 				"evals.retire":   resetActiveEval,
+				"evals.update":   resetActiveEval,
 				"kb.remove":      seedKnowledgeSource,
 				"kb.unembed":     seedEmbedded,
 				"memory.forget":  seedMemory,
