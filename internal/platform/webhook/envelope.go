@@ -19,10 +19,11 @@ const (
 )
 
 type Envelope struct {
-	EventID  string            `json:"event_id"`
-	Subject  string            `json:"subject"`
-	Payload  json.RawMessage   `json:"payload"`
-	Metadata map[string]string `json:"metadata"`
+	EventID   string            `json:"event_id"`
+	EventType string            `json:"event_type,omitempty"`
+	Subject   string            `json:"subject"`
+	Payload   json.RawMessage   `json:"payload"`
+	Metadata  map[string]string `json:"metadata"`
 }
 
 func ParseEnvelope(body []byte) (Envelope, error) {

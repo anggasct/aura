@@ -2382,14 +2382,49 @@ func (b *build) addEdgeListeners() error {
 		if err != nil {
 			return err
 		}
+		sessions := turnstore.NewSessionService(b.db)
+		handlers := make([]gatewaywebhook.EventHandler, 0, 2)
+		if len(cfg.Webhook.Triggers) > 0 {
+			webhookRecorder, err := telemetry.NewWebhookRecorder(b.meters())
+			if err != nil {
+				return err
+			}
+			scriptSource := &skillsScriptSource{engine: b.skillsEngine}
+			triggerRunner := trigger.NewSandboxRunner(&trigger.SandboxRunnerConfig{
+				Scripts:     scriptSource,
+				StagingRoot: triggerStagingRoot(cfg),
+				Vault:       resolvedAllSecrets(cfg),
+			})
+			var notifier gatewaywebhook.TriggerNotifier
+			if s.broadcastMod != nil && s.broadcastMod.Broadcaster() != nil {
+				notifier = &webhookTriggerNotifier{broadcaster: s.broadcastMod.Broadcaster()}
+			}
+			triggerHandler, err := gatewaywebhook.NewTriggerEventHandler(&gatewaywebhook.TriggerHandlerDeps{
+				Routes:     cfg.Webhook.Triggers,
+				Evaluator:  triggerRunner,
+				Sessions:   sessions,
+				Events:     turns,
+				Executions: executions,
+				Runtime:    b.engine,
+				Notifier:   notifier,
+				Retention:  time.Duration(cfg.Webhook.ReplayRetention),
+				Logger:     b.logger,
+				Recorder:   webhookRecorder,
+			})
+			if err != nil {
+				return err
+			}
+			handlers = append(handlers, triggerHandler)
+		}
+		handlers = append(handlers, githubAdapter)
 		ch, err := gatewaywebhook.New(&gatewaywebhook.Deps{
 			Config:     &cfg.Webhook,
-			Sessions:   turnstore.NewSessionService(b.db),
+			Sessions:   sessions,
 			Executions: executions,
 			Events:     turns,
 			Runtime:    b.engine,
 			Keys:       gatewaywebhook.EnvKeySource,
-			Handlers:   []gatewaywebhook.EventHandler{githubAdapter},
+			Handlers:   handlers,
 			Logger:     b.logger,
 		})
 		if err != nil {

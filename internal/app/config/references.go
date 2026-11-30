@@ -27,6 +27,7 @@ func validateReferences(cfg *Config, doc *document) error {
 		adaptiveRoutingReferenceProblems(&cfg.Models, cfg.ModelRoutes, cfg.Agents),
 		validateRouting(cfg.Models, doc),
 		webhookListenProblem(&cfg.Webhook, cfg.Health.Listen),
+		webhookTriggerProblems(&cfg.Webhook, &cfg.Broadcast),
 		errors.Join(telegramDiscordTokenProblems(&cfg.Channels.Telegram, &cfg.Channels.Discord)...),
 		telegramOwnerProblem(&cfg.Channels.Telegram, cfg.Owner),
 		emailOwnerProblem(&cfg.Channels.Email, cfg.Owner),
@@ -118,6 +119,30 @@ func limitationEvalRouteProblem(cfg *Config, doc *document) error {
 		return nil
 	}
 	return configkit.Invalid("limitations.eval.judge_route", "references unknown model definition or model route")
+}
+
+func webhookTriggerProblems(wh *platformwebhook.Config, bc *broadcastpkg.Config) error {
+	if wh == nil || len(wh.Triggers) == 0 {
+		return nil
+	}
+	keys := make(map[string]bool, len(wh.Keys))
+	for i := range wh.Keys {
+		keys[wh.Keys[i].ID] = true
+	}
+	var problems []error
+	for i := range wh.Triggers {
+		r := &wh.Triggers[i]
+		field := fmt.Sprintf("webhook.triggers[%d]", i)
+		if r.KeyID != "" && !keys[r.KeyID] {
+			problems = append(problems, configkit.Invalid(field+".key_id", fmt.Sprintf("references unknown webhook key %q", r.KeyID)))
+		}
+		if r.Destination != "" {
+			if bc == nil || bc.Destinations[r.Destination] == "" {
+				problems = append(problems, configkit.Invalid(field+".destination", fmt.Sprintf("references unknown broadcast destination %q", r.Destination)))
+			}
+		}
+	}
+	return errors.Join(problems...)
 }
 
 func broadcastDestinationProblems(bc *broadcastpkg.Config, channels *Channels, owner *principal.Owner) error {

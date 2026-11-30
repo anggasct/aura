@@ -87,6 +87,7 @@ func TestMetricNamesPinned(t *testing.T) {
 		"MetricPluginReloadDrainDuration": MetricPluginReloadDrainDuration,
 
 		"MetricScheduleTriggersTotal": MetricScheduleTriggersTotal,
+		"MetricWebhookTriggersTotal":  MetricWebhookTriggersTotal,
 	}
 	want := map[string]string{
 		"MetricTurnsTotal":            "runtime.turns.total",
@@ -138,6 +139,7 @@ func TestMetricNamesPinned(t *testing.T) {
 		"MetricPluginReloadDrainDuration": "plugin.reload.drain.duration",
 
 		"MetricScheduleTriggersTotal": "schedule.triggers.total",
+		"MetricWebhookTriggersTotal":  "webhook.triggers.total",
 	}
 	for name, got := range metrics {
 		if got != want[name] {

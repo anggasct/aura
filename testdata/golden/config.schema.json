@@ -1085,6 +1085,43 @@
             },
             "additionalProperties": false
           }
+        },
+        "triggers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key_id": {
+                "type": "string"
+              },
+              "event_type": {
+                "type": "string"
+              },
+              "skill_id": {
+                "type": "string"
+              },
+              "script": {
+                "type": "string"
+              },
+              "script_sha256": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "destination": {
+                "type": "string"
+              },
+              "timeout": {
+                "type": "string",
+                "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+              },
+              "alert_on_failure": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false
