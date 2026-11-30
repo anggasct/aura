@@ -4998,12 +4998,12 @@
           "script": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 65536
+            "maxLength": 262144
           },
           "timeout_seconds": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 120
+            "maximum": 300
           }
         },
         "required": [
