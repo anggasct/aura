@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"slices"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -152,7 +152,7 @@ func TestConnectorHostDrainGracefulAndTimeoutForceClose(t *testing.T) {
 		}()
 
 		for !h.draining.Load() {
-			slices.Sort([]int{1})
+			runtime.Gosched()
 		}
 		if _, fail := h.invoke(t.Context(), &call{tool: tool, arguments: json.RawMessage(`{}`)}); fail == nil || fail.code != ErrBackendUnavailable {
 			t.Fatalf("invoke while draining = %+v, want ErrBackendUnavailable", fail)

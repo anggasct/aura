@@ -531,6 +531,18 @@ func (b *Broker) ReplacePluginTools(pluginID string, regs []ToolRegistration) er
 			oldNames = append(oldNames, def.Name)
 		}
 	}
+	for i := range clonedDefs {
+		incoming := &clonedDefs[i]
+		incomingKey := incoming.Key()
+		for key, existing := range b.definitions {
+			if existing == nil {
+				continue
+			}
+			if (key == incomingKey || existing.Name == incoming.Name) && (existing.Plugin == nil || existing.Plugin.ID != pluginID) {
+				return errorf(ResultInvalidArgument, "tool %q is already owned by another provider", incoming.Name)
+			}
+		}
+	}
 	if len(oldKeys) == 0 && len(regs) == 0 {
 		return nil
 	}

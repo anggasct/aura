@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -97,7 +98,7 @@ func TestMCPClientDrainAndCloseWaitsForInFlightAndRejectsNew(t *testing.T) {
 	}()
 
 	for !client.draining.Load() {
-		slices.Sort([]int{1})
+		runtime.Gosched()
 	}
 	if _, err := client.CallTool(t.Context(), "slow_op", json.RawMessage(`{}`)); err == nil {
 		t.Fatal("CallTool while draining succeeded, want error")
@@ -109,6 +110,143 @@ func TestMCPClientDrainAndCloseWaitsForInFlightAndRejectsNew(t *testing.T) {
 	}
 	if err := <-drainDone; err != nil {
 		t.Fatalf("DrainAndClose: %v", err)
+	}
+	if err := client.DrainAndClose(t.Context(), time.Second); err != nil {
+		t.Fatalf("second DrainAndClose: %v", err)
+	}
+}
+
+func TestMCPClientDrainAndCloseTimeoutCancelsStuckCallAndIsIdempotent(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	clientTransport, cleanup := newInMemoryMCPServer(t, "stuck_op", func(ctx context.Context) error {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	t.Cleanup(cleanup)
+
+	cfg := startableStdioConfig("stuck")
+	client, err := NewClient(&cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	if err := client.Connect(t.Context(), clientTransport); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	callDone := make(chan error, 1)
+	go func() {
+		_, callErr := client.CallTool(t.Context(), "stuck_op", json.RawMessage(`{}`))
+		callDone <- callErr
+	}()
+	<-entered
+
+	if err := client.DrainAndClose(t.Context(), 10*time.Millisecond); err != nil {
+		t.Fatalf("DrainAndClose(timeout): %v", err)
+	}
+	if err := <-callDone; err == nil {
+		t.Fatal("stuck CallTool returned nil after drain timeout, want error")
+	}
+	if client.Connected() {
+		t.Fatal("client still connected after DrainAndClose")
+	}
+	if err := client.DrainAndClose(t.Context(), time.Second); err != nil {
+		t.Fatalf("second DrainAndClose: %v", err)
+	}
+}
+
+func TestMCPManagerUpsertUpgradeAndRemovePreservesStaticServer(t *testing.T) {
+	broker, err := toolbroker.New(&toolbroker.Options{HostCapabilities: capabilitytest.Host(t)})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+	staticCfg := startableStdioConfig("static-srv")
+	staticCfg.Capabilities = nil
+	trust := NewMemoryTrustRegistry()
+	digest, err := ComputeConfigDigest(&staticCfg)
+	if err != nil {
+		t.Fatalf("ComputeConfigDigest: %v", err)
+	}
+	if err := trust.ApproveConfig(t.Context(), staticCfg.Name, digest); err != nil {
+		t.Fatalf("ApproveConfig: %v", err)
+	}
+
+	mgr, err := NewManager(&ManagerOptions{
+		Config:        &Config{Servers: []ServerConfig{staticCfg}},
+		Broker:        broker,
+		TrustRegistry: trust,
+		Logger:        slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close(context.WithoutCancel(t.Context())) })
+
+	staticTransport, staticCleanup := newInMemoryMCPServer(t, "ping", nil)
+	t.Cleanup(staticCleanup)
+	mgr.SetCustomTransport(staticCfg.Name, staticTransport)
+	if err := mgr.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	staticToolName := FormatToolName(staticCfg.Name, "ping")
+	if _, ok := broker.Definition(staticToolName, toolVersion); !ok {
+		t.Fatalf("expected static tool %s registered", staticToolName)
+	}
+
+	srvV1 := pluginServer("cal", "list_v1")
+	srvV1.Server.Capabilities = nil
+	t1, c1 := newInMemoryMCPServer(t, "list_v1", nil)
+	t.Cleanup(c1)
+	mgr.SetCustomTransport(pluginKey("cal"), t1)
+	if err := mgr.UpsertPlugin(t.Context(), &srvV1, time.Second); err != nil {
+		t.Fatalf("UpsertPlugin(v1): %v", err)
+	}
+	mgr.mu.Lock()
+	oldClient := mgr.clients[pluginKey("cal")]
+	mgr.mu.Unlock()
+	if oldClient == nil || !oldClient.Connected() {
+		t.Fatal("expected v1 plugin client connected")
+	}
+
+	srvV2 := pluginServer("cal", "list_v2")
+	srvV2.Server.Capabilities = nil
+	t2, c2 := newInMemoryMCPServer(t, "list_v2", nil)
+	t.Cleanup(c2)
+	mgr.SetCustomTransport(pluginKey("cal"), t2)
+	if err := mgr.UpsertPlugin(t.Context(), &srvV2, time.Second); err != nil {
+		t.Fatalf("UpsertPlugin(v2): %v", err)
+	}
+	if oldClient.Connected() {
+		t.Fatal("old v1 plugin client still connected after stop-then-start UpsertPlugin")
+	}
+	if got := pluginToolNames(broker); !slices.Equal(got, []string{"plugin_cal_list_v2"}) {
+		t.Fatalf("plugin tools after upgrade = %v, want [plugin_cal_list_v2]", got)
+	}
+	if _, ok := broker.Definition(staticToolName, toolVersion); !ok {
+		t.Fatalf("static tool %s missing after plugin UpsertPlugin", staticToolName)
+	}
+
+	if err := mgr.RemovePlugin(t.Context(), "cal", time.Second); err != nil {
+		t.Fatalf("RemovePlugin: %v", err)
+	}
+	if got := pluginToolNames(broker); len(got) != 0 {
+		t.Fatalf("plugin tools after RemovePlugin = %v, want empty", got)
+	}
+	if _, ok := broker.Definition(staticToolName, toolVersion); !ok {
+		t.Fatalf("static tool %s missing after plugin RemovePlugin", staticToolName)
+	}
+	statuses := mgr.Statuses()
+	if len(statuses) != 1 || statuses[0].Name != staticCfg.Name || !statuses[0].Connected {
+		t.Fatalf("static server status after plugin churn = %+v, want connected static-srv", statuses)
 	}
 }
 
