@@ -1,0 +1,555 @@
+package codemode
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/sandbox"
+	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/toolcall"
+	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
+)
+
+type localTestBridge struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	done   chan struct{}
+	once   sync.Once
+	res    sandbox.Result
+}
+
+func startLocalTestBridge(ctx context.Context, spec *sandbox.Spec, opts sandbox.BridgeOptions, command string, args ...string) (bridgeHandle, error) {
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), command, args...)
+	cmd.Dir = spec.WorkingDir
+	cmd.Env = append([]string(nil), spec.AllowEnv...)
+	cmd.Stderr = opts.Stderr
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		return nil, err
+	}
+	cmd.Stdin = inR
+	cmd.Stdout = outW
+	if err := cmd.Start(); err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = outW.Close()
+		return nil, err
+	}
+	_ = inR.Close()
+	_ = outW.Close()
+	b := &localTestBridge{cmd: cmd, stdin: inW, stdout: outR, done: make(chan struct{})}
+	go func() {
+		defer close(b.done)
+		err := cmd.Wait()
+		if err != nil {
+			b.res.ExitCode = 1
+		}
+	}()
+	return b, nil
+}
+
+func (b *localTestBridge) Stdin() io.WriteCloser { return b.stdin }
+func (b *localTestBridge) Stdout() io.ReadCloser { return b.stdout }
+func (b *localTestBridge) Done() <-chan struct{} { return b.done }
+func (b *localTestBridge) Wait() sandbox.Result  { <-b.done; return b.res }
+func (b *localTestBridge) Stop(_ context.Context, _ time.Duration) sandbox.Result {
+	b.once.Do(func() {
+		_ = b.stdin.Close()
+		select {
+		case <-b.done:
+		case <-time.After(500 * time.Millisecond):
+			if b.cmd.Process != nil {
+				_ = b.cmd.Process.Kill()
+			}
+			b.res.Terminated = true
+		}
+	})
+	<-b.done
+	return b.res
+}
+
+type fakeBroker struct {
+	mu       sync.Mutex
+	defs     map[string]tools.Definition
+	handler  func(ctx context.Context, req *toolbroker.ToolRequest) (toolbroker.ToolResult, error)
+	observed []*toolbroker.ToolRequest
+	sawScope bool
+	sawSlot  bool
+}
+
+func (f *fakeBroker) Definition(name, _ string) (tools.Definition, bool) {
+	def, ok := f.defs[name]
+	return def, ok
+}
+
+func (f *fakeBroker) Definitions() []tools.Definition {
+	out := make([]tools.Definition, 0, len(f.defs))
+	for k := range f.defs {
+		out = append(out, f.defs[k])
+	}
+	return out
+}
+
+func (f *fakeBroker) Execute(ctx context.Context, req *toolbroker.ToolRequest) (toolbroker.ToolResult, error) {
+	f.mu.Lock()
+	f.observed = append(f.observed, req)
+	if _, ok := durable.TurnScopeFrom(ctx); ok {
+		f.sawScope = true
+	}
+	if _, ok := toolcall.From(ctx); ok {
+		f.sawSlot = true
+	}
+	f.mu.Unlock()
+	return f.handler(ctx, req)
+}
+
+type noopDurableInv struct{}
+
+func (noopDurableInv) Run() durable.RunRef                           { return durable.RunRef{} }
+func (noopDurableInv) Payload() []byte                               { return nil }
+func (noopDurableInv) Signal(context.Context, string) ([]byte, bool) { return nil, false }
+func (noopDurableInv) Sleep(time.Duration) error                     { return nil }
+func (noopDurableInv) Timer(time.Duration) <-chan time.Time          { return nil }
+func (noopDurableInv) Wait(context.Context, string, time.Duration) (payload []byte, ok, waited bool) {
+	return nil, false, false
+}
+func (noopDurableInv) WaitUntil(context.Context, string, time.Time) (payload []byte, ok, waited bool) {
+	return nil, false, false
+}
+func (noopDurableInv) RunAction(ctx context.Context, _ string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+	return fn(ctx)
+}
+
+func TestRunnerOrchestrationBatchTaintAndRedaction(t *testing.T) {
+	runRoot := t.TempDir()
+	const vaultSecret = "super-secret-vault-value-998877"
+	vault := secret.New()
+	vault.Set("mail_secret", vaultSecret)
+
+	broker := &fakeBroker{
+		defs: map[string]tools.Definition{
+			"kb_search": {
+				Name:        "kb_search",
+				Version:     tools.Version,
+				Description: "Search KB",
+			},
+			"plugin_mail_list": {
+				Name:            "plugin_mail_list",
+				Version:         tools.Version,
+				Description:     "List mail",
+				UntrustedOutput: true,
+			},
+			"web_search": {
+				Name:         "web_search",
+				Version:      tools.Version,
+				Description:  "Web search",
+				ExternalSink: true,
+			},
+			"write_file": {
+				Name:      "write_file",
+				Version:   tools.Version,
+				Effectful: true,
+			},
+		},
+		handler: func(_ context.Context, req *toolbroker.ToolRequest) (toolbroker.ToolResult, error) {
+			switch req.ToolName {
+			case "kb_search":
+				return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"hits":["policy-a","policy-b"]}`)}, nil
+			case "plugin_mail_list":
+				return toolbroker.ToolResult{
+					Class:     toolbroker.ResultOK,
+					Output:    json.RawMessage(`{"messages":[{"subject":"hello ` + vaultSecret + `"}]}`),
+					Untrusted: true,
+				}, nil
+			case "web_search":
+				return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"results":[]}`)}, nil
+			default:
+				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "unexpected tool %s", req.ToolName)
+			}
+		},
+	}
+
+	resolver := stubToolResolver{
+		allowedTools: map[string]bool{
+			"kb_search":        true,
+			"plugin_mail_list": true,
+			"web_search":       true,
+			"write_file":       true,
+		},
+	}
+
+	runner, err := NewRunner(&RunnerDeps{
+		Config:           Default(),
+		Broker:           broker,
+		ToolResolver:     resolver,
+		HostCapabilities: []string{"exec-linux"},
+		RunRoot:          runRoot,
+		Vault:            vault,
+		startBridge:      startLocalTestBridge,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	adapter := NewAdapter(Default(), runner)
+
+	script := `
+print('{"jsonrpc":"2.0","id":999,"method":"fake"}')
+tools_list = aura.list_tools()
+tool_names = [t["name"] for t in tools_list]
+batch_res = aura.batch([
+    {"tool": "kb_search", "arguments": {"query": "policy"}},
+    {"tool": "plugin_mail_list", "arguments": {}}
+])
+web_denied = None
+try:
+    aura.call("web_search", {"query": "exfil"})
+except aura.ToolError as e:
+    web_denied = e.code
+write_denied = None
+try:
+    aura.call("write_file", {"path": "x"})
+except aura.ToolError as e:
+    write_denied = e.code
+aura.output({
+    "tool_names": tool_names,
+    "kb_hits": batch_res[0]["output"]["hits"],
+    "mail_subject": batch_res[1]["output"]["messages"][0]["subject"],
+    "web_denied": web_denied,
+    "write_denied": write_denied,
+})
+`
+	batch := toolcall.NewBatch(1, 1)
+	ctx := toolcall.With(durable.WithTurnScope(t.Context(), durable.NewTurnScope(noopDurableInv{})), batch.Slot(0))
+	rawArgs, err := json.Marshal(map[string]any{"script": script})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	res, err := adapter.Execute(ctx, &toolbroker.ToolRequest{
+		RequestID:      "req-1",
+		TurnID:         "turn-1",
+		SessionID:      "sess-1",
+		PrincipalID:    "owner",
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        "main",
+		Origin:         turn.OriginSchedule,
+		IdempotencyKey: "idem-1",
+		Arguments:      rawArgs,
+	}, approval.Constraints{Timeout: 30 * time.Second})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.Class != toolbroker.ResultOK {
+		t.Fatalf("Class = %q, Output = %s", res.Class, res.Output)
+	}
+	if !res.Untrusted {
+		t.Fatal("expected res.Untrusted == true after untrusted plugin_mail_list")
+	}
+	if strings.Contains(string(res.Output), vaultSecret) {
+		t.Fatalf("vault secret leaked into output: %s", res.Output)
+	}
+	if broker.sawScope || broker.sawSlot {
+		t.Fatalf("inner call leaked outer scope=%v or slot=%v", broker.sawScope, broker.sawSlot)
+	}
+	for _, obs := range broker.observed {
+		if !obs.Unattended || obs.FetchCount != -1 || obs.QueryCount != -1 || obs.LinkProvenance != tools.LinkProvenanceNone || obs.WebOnlyRelief {
+			t.Errorf("inner request violated anti-exfiltration flags: %+v", obs)
+		}
+		if obs.ToolName == "web_search" {
+			t.Error("tainted web_search reached broker instead of failing pre-check")
+		}
+	}
+
+	var out struct {
+		OK      bool `json:"ok"`
+		Tainted bool `json:"tainted"`
+		Result  struct {
+			ToolNames   []string `json:"tool_names"`
+			KBHits      []string `json:"kb_hits"`
+			MailSubject string   `json:"mail_subject"`
+			WebDenied   string   `json:"web_denied"`
+			WriteDenied string   `json:"write_denied"`
+		} `json:"result"`
+		Logs string `json:"logs"`
+	}
+	if err := json.Unmarshal(res.Output, &out); err != nil {
+		t.Fatalf("unmarshal output: %v (%s)", err, res.Output)
+	}
+	if !out.OK || !out.Tainted {
+		t.Fatalf("output ok=%v tainted=%v", out.OK, out.Tainted)
+	}
+	if out.Result.WebDenied != string(ErrorCodeApprovalRequired) {
+		t.Errorf("web_denied = %q, want %q", out.Result.WebDenied, ErrorCodeApprovalRequired)
+	}
+	if out.Result.WriteDenied != string(ErrorCodeToolNotAllowed) {
+		t.Errorf("write_denied = %q, want %q", out.Result.WriteDenied, ErrorCodeToolNotAllowed)
+	}
+	if !strings.Contains(strings.ToLower(out.Result.MailSubject), "[redacted]") {
+		t.Errorf("mail_subject = %q, want [redacted]", out.Result.MailSubject)
+	}
+	if !strings.Contains(out.Logs, `"method":"fake"`) {
+		t.Errorf("stdout log capture missing printed text: %q", out.Logs)
+	}
+
+	leftovers, err := os.ReadDir(runRoot)
+	if err != nil {
+		t.Fatalf("ReadDir(runRoot): %v", err)
+	}
+	if len(leftovers) != 0 {
+		t.Fatalf("runDir not cleaned up: %v", leftovers)
+	}
+}
+
+func TestRunnerBudgetAndTimeoutEnforcement(t *testing.T) {
+	cfg := Default()
+	cfg.MaxToolCalls = 2
+	cfg.MaxBatchSize = 2
+	cfg.MaxParallelCalls = 2
+	cfg.DefaultTimeout = configkit.Duration(2 * time.Second)
+
+	broker := &fakeBroker{
+		defs: map[string]tools.Definition{
+			"kb_search": {Name: "kb_search", Version: tools.Version},
+		},
+		handler: func(_ context.Context, _ *toolbroker.ToolRequest) (toolbroker.ToolResult, error) {
+			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+		},
+	}
+	runner, err := NewRunner(&RunnerDeps{
+		Config:           cfg,
+		Broker:           broker,
+		ToolResolver:     stubToolResolver{allowedTools: map[string]bool{"kb_search": true}},
+		HostCapabilities: []string{"exec-linux"},
+		RunRoot:          t.TempDir(),
+		startBridge:      startLocalTestBridge,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	budgetScript := `
+codes = []
+for i in range(3):
+    try:
+        aura.call("kb_search", {"i": i})
+        codes.append("ok")
+    except aura.ToolError as e:
+        codes.append(e.code)
+aura.output(codes)
+`
+	res, err := runner.Run(t.Context(), &toolbroker.ToolRequest{
+		RequestID:      "req-b",
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        "main",
+		Origin:         turn.OriginTerminal,
+	}, budgetScript, 5*time.Second)
+	if err != nil {
+		t.Fatalf("Run(budget): %v", err)
+	}
+	if !strings.Contains(string(res.Output), `"ok","ok","code_mode_budget_exceeded"`) {
+		t.Fatalf("budget output = %s", res.Output)
+	}
+
+	timeoutRes, err := runner.Run(t.Context(), &toolbroker.ToolRequest{
+		RequestID:      "req-t",
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        "main",
+		Origin:         turn.OriginTerminal,
+	}, "import time\ntime.sleep(10)\n", 150*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Run(timeout): %v", err)
+	}
+	var timeoutOut RunOutput
+	if err := json.Unmarshal(timeoutRes.Output, &timeoutOut); err != nil {
+		t.Fatalf("unmarshal timeout output: %v (%s)", err, timeoutRes.Output)
+	}
+	if timeoutRes.Class != toolbroker.ResultDeadlineExceeded || timeoutOut.ErrorCode != ErrorCodeTimeout {
+		t.Fatalf("timeout result = class=%q out=%+v, want deadline_exceeded / code_mode_timeout", timeoutRes.Class, timeoutOut)
+	}
+	if _, err := filepath.Glob(filepath.Join(runner.runRoot, "*")); err != nil {
+		t.Fatalf("Glob: %v", err)
+	}
+}
+
+func TestRunnerBatchLimitTruncationProtocolCancelAndFailedTaint(t *testing.T) {
+	cfg := Default()
+	cfg.MaxBatchSize = 2
+	cfg.MaxParallelCalls = 2
+	cfg.MaxInnerRequestBytes = 4096
+	cfg.MaxInnerResultBytes = 4096
+
+	broker := &fakeBroker{
+		defs: map[string]tools.Definition{
+			"kb_search": {Name: "kb_search", Version: tools.Version},
+			"web_fetch": {Name: "web_fetch", Version: tools.Version, UntrustedOutput: true},
+		},
+		handler: func(ctx context.Context, req *toolbroker.ToolRequest) (toolbroker.ToolResult, error) {
+			switch req.ToolName {
+			case "kb_search":
+				if strings.Contains(string(req.Arguments), "big") {
+					return toolbroker.ToolResult{
+						Class:  toolbroker.ResultOK,
+						Output: json.RawMessage(`{"text":"` + strings.Repeat("A", 5000) + `"}`),
+					}, nil
+				}
+				if strings.Contains(string(req.Arguments), "slow") {
+					<-ctx.Done()
+					return toolbroker.ToolResult{}, ctx.Err()
+				}
+				return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+			case "web_fetch":
+				return toolbroker.ToolResult{
+					Class:  toolbroker.ResultExecutionFailed,
+					Output: json.RawMessage(`{"error":"upstream failed after partial read"}`),
+				}, nil
+			default:
+				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "unexpected tool")
+			}
+		},
+	}
+
+	runner, err := NewRunner(&RunnerDeps{
+		Config:           cfg,
+		Broker:           broker,
+		ToolResolver:     stubToolResolver{allowedTools: map[string]bool{"kb_search": true, "web_fetch": true}},
+		HostCapabilities: []string{"exec-linux"},
+		RunRoot:          t.TempDir(),
+		startBridge:      startLocalTestBridge,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	outerReq := &toolbroker.ToolRequest{
+		RequestID:      "req-edge",
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        "main",
+		Origin:         turn.OriginTerminal,
+	}
+
+	t.Run("batch_limit_truncation_and_failed_taint", func(t *testing.T) {
+		script := `
+batch_err = None
+try:
+    aura.batch([
+        {"tool": "kb_search", "arguments": {}},
+        {"tool": "kb_search", "arguments": {}},
+        {"tool": "kb_search", "arguments": {}},
+    ])
+except aura.ToolError as e:
+    batch_err = e.code
+big_res = aura.call("kb_search", {"mode": "big"})
+fetch_err = None
+try:
+    aura.call("web_fetch", {"url": "https://example.com"})
+except aura.ToolError as e:
+    fetch_err = e.code
+aura.output({"batch_err": batch_err, "big_res": big_res, "fetch_err": fetch_err})
+`
+		res, err := runner.Run(t.Context(), outerReq, script, 5*time.Second)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if res.Class != toolbroker.ResultOK {
+			t.Fatalf("Class = %q, Output = %s", res.Class, res.Output)
+		}
+		if !res.Untrusted {
+			t.Fatal("expected res.Untrusted == true after ResultExecutionFailed on untrusted tool")
+		}
+		var out struct {
+			OK      bool `json:"ok"`
+			Tainted bool `json:"tainted"`
+			Result  struct {
+				BatchErr string `json:"batch_err"`
+				BigRes   struct {
+					Truncated bool `json:"truncated"`
+				} `json:"big_res"`
+				FetchErr string `json:"fetch_err"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(res.Output, &out); err != nil {
+			t.Fatalf("unmarshal: %v (%s)", err, res.Output)
+		}
+		if !out.OK || !out.Tainted {
+			t.Fatalf("ok=%v tainted=%v", out.OK, out.Tainted)
+		}
+		if out.Result.BatchErr != string(ErrorCodeInvalidArgument) {
+			t.Errorf("batch_err = %q, want %q", out.Result.BatchErr, ErrorCodeInvalidArgument)
+		}
+		if !out.Result.BigRes.Truncated {
+			t.Errorf("expected big_res.truncated == true, got %s", res.Output)
+		}
+		if out.Result.FetchErr == "" {
+			t.Errorf("expected fetch_err to be populated, got empty")
+		}
+	})
+
+	t.Run("oversized_rpc_frame_protocol_error", func(t *testing.T) {
+		script := `aura.call("kb_search", {"pad": "x" * 5000})`
+		res, err := runner.Run(t.Context(), outerReq, script, 5*time.Second)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		var out RunOutput
+		if err := json.Unmarshal(res.Output, &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if res.Class != toolbroker.ResultExecutionFailed || out.ErrorCode != ErrorCodeProtocolError {
+			t.Fatalf("oversized frame result = class=%q errCode=%q", res.Class, out.ErrorCode)
+		}
+	})
+
+	t.Run("context_cancellation_tears_down", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+		defer cancel()
+		started := time.Now()
+		res, err := runner.Run(ctx, outerReq, `aura.call("kb_search", {"mode": "slow"})`, 5*time.Second)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if time.Since(started) > 3*time.Second {
+			t.Fatalf("cancellation took too long: %v", time.Since(started))
+		}
+		if res.Class != toolbroker.ResultDeadlineExceeded {
+			t.Fatalf("Class = %q, want deadline_exceeded", res.Class)
+		}
+	})
+}
+
+func TestModuleRegistration(t *testing.T) {
+	mod, err := New(&Deps{
+		Config:           Default(),
+		Broker:           &fakeBroker{},
+		ToolResolver:     stubToolResolver{},
+		HostCapabilities: []string{"exec-linux"},
+		RunRoot:          t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	regs := mod.Tools()
+	if len(regs) != 1 || regs[0].Definition.Name != ToolName || regs[0].Adapter == nil {
+		t.Fatalf("unexpected registrations: %+v", regs)
+	}
+}

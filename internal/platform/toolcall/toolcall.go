@@ -62,6 +62,13 @@ func With(ctx context.Context, slot *Slot) context.Context {
 	return context.WithValue(ctx, slotKey{}, slot)
 }
 
+func WithoutSlot(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, slotKey{}, (*Slot)(nil))
+}
+
 func From(ctx context.Context) (*Slot, bool) {
 	slot, ok := ctx.Value(slotKey{}).(*Slot)
 	if !ok || slot == nil {
