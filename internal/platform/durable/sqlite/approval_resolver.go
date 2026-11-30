@@ -139,7 +139,7 @@ func (r *ApprovalResolver) Resolve(ctx context.Context, req *durable.ResolveAppr
 			}
 		}
 
-		decision, degraded, err := r.applyActionTx(txCtx, card, req.Action, now)
+		decision, degraded, err := r.applyActionTx(txCtx, card, req, now)
 		if err != nil {
 			return err
 		}
@@ -228,8 +228,8 @@ func (r *ApprovalResolver) Resolve(ctx context.Context, req *durable.ResolveAppr
 	return result, nil
 }
 
-func (r *ApprovalResolver) applyActionTx(txCtx context.Context, card *durable.ApprovalCard, action string, now time.Time) (decision string, degraded bool, err error) {
-	switch action {
+func (r *ApprovalResolver) applyActionTx(txCtx context.Context, card *durable.ApprovalCard, req *durable.ResolveApprovalCardRequest, now time.Time) (decision string, degraded bool, err error) {
+	switch req.Action {
 	case durable.ApprovalActionApprove:
 		return durable.ApprovalDecisionApproved, false, nil
 	case durable.ApprovalActionReject:
@@ -246,10 +246,17 @@ func (r *ApprovalResolver) applyActionTx(txCtx context.Context, card *durable.Ap
 		if !card.StandingAllowed || card.StandingTTL <= 0 || r.standingGrants == nil {
 			return "", false, fault.New(ErrorCodeApprovalDenied, "standing grant is not allowed for this approval")
 		}
-		if err := r.standingGrants.RecordStandingGrant(txCtx, durable.StandingGrantRecordRequest{
+		ownerID := req.ResolvedBy
+		if ownerID == "" {
+			ownerID = req.Actor
+		}
+		if err := r.standingGrants.RecordStandingGrant(txCtx, &durable.StandingGrantRecordRequest{
 			SessionID:  card.SessionID,
+			AgentID:    card.PersonaID,
 			ToolName:   card.ToolName,
 			Principal:  card.Requester,
+			OwnerID:    ownerID,
+			TTL:        card.StandingTTL,
 			ExpiresAt:  now.Add(card.StandingTTL),
 			ReasonCode: card.ReasonCode,
 		}); err != nil {

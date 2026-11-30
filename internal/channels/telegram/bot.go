@@ -444,18 +444,18 @@ func (c *botClient) sendDocument(ctx context.Context, token string, req *sendDoc
 	return sent, err
 }
 
-func (c *botClient) editMessageCaption(ctx context.Context, token string, req *editMessageCaptionRequest) (sentMessage, error) {
+func (c *botClient) editMessageCaption(ctx context.Context, token string, req *editMessageCaptionRequest) error {
 	var result json.RawMessage
 	if err := c.call(ctx, token, "editMessageCaption", req, &result); err != nil {
-		return sentMessage{}, err
+		return err
 	}
 	var edited sentMessage
 	if len(result) > 0 && result[0] == '{' {
 		if err := json.Unmarshal(result, &edited); err != nil {
-			return sentMessage{}, fault.New(ErrorCodeProtocolInvalid, "bot api editMessageCaption result is not decodable")
+			return fault.New(ErrorCodeProtocolInvalid, "bot api editMessageCaption result is not decodable")
 		}
 	}
-	return edited, nil
+	return nil
 }
 
 func (c *botClient) sendChatAction(ctx context.Context, token string, target destination, action string) error {
@@ -464,6 +464,13 @@ func (c *botClient) sendChatAction(ctx context.Context, token string, target des
 
 func (c *botClient) answerCallbackQuery(ctx context.Context, token, callbackQueryID string) error {
 	return c.call(ctx, token, "answerCallbackQuery", answerCallbackRequest{CallbackQueryID: callbackQueryID}, nil)
+}
+
+func (c *botClient) answerCallbackQueryWithText(ctx context.Context, token, callbackQueryID, text string) error {
+	return c.call(ctx, token, "answerCallbackQuery", struct {
+		CallbackQueryID string `json:"callback_query_id"`
+		Text            string `json:"text,omitempty"`
+	}{CallbackQueryID: callbackQueryID, Text: text}, nil)
 }
 
 type deleteMessageRequest struct {

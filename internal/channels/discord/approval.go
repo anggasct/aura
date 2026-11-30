@@ -658,6 +658,10 @@ func (a *Adapter) resolveComponentClick(ctx context.Context, interaction *intera
 	if interaction.Type != interactionMessageComponent {
 		return
 	}
+	if tokenID, action, ok := approval.ParseDurableCallbackData(interaction.Data.CustomID); ok {
+		a.resolveDurableClick(ctx, interaction, tokenID, action)
+		return
+	}
 	defer a.ackInteraction(ctx, interaction)
 	presser := &approval.Presser{
 		Actor: interaction.actorID(),

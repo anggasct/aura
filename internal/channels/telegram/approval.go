@@ -493,7 +493,7 @@ func (a *Adapter) finishCard(ctx context.Context, token string, card *openedCard
 	defer cancel()
 	var err error
 	if card.isDocument {
-		_, err = a.bot.editMessageCaption(call, token, &editMessageCaptionRequest{
+		err = a.bot.editMessageCaption(call, token, &editMessageCaptionRequest{
 			ChatID:          card.dest.chatID,
 			MessageID:       card.messageID,
 			Caption:         card.text + "\n" + line,
@@ -525,6 +525,16 @@ func (a *Adapter) clearKeyboard(ctx context.Context, token string, card *openedC
 }
 
 func (a *Adapter) handleCallback(ctx context.Context, query *callbackQuery) {
+	if query != nil {
+		if tokenID, action, ok := approval.ParseDurableCallbackData(query.Data); ok {
+			resolved, notice := a.resolveDurableCallback(ctx, query, tokenID, action)
+			a.answerCallbackWithText(ctx, query, notice)
+			if !resolved {
+				a.drop(ctx, callbackScope(query), dropCallbackRejected, true)
+			}
+			return
+		}
+	}
 	resolved := a.resolveCallback(ctx, query)
 	a.answerCallback(ctx, query)
 	if !resolved {

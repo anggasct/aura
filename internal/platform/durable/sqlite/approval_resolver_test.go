@@ -23,9 +23,9 @@ type fakeStandingRecorder struct {
 	err   error
 }
 
-func (f *fakeStandingRecorder) RecordStandingGrant(ctx context.Context, req durable.StandingGrantRecordRequest) error {
+func (f *fakeStandingRecorder) RecordStandingGrant(ctx context.Context, req *durable.StandingGrantRecordRequest) error {
 	f.mu.Lock()
-	f.calls = append(f.calls, req)
+	f.calls = append(f.calls, *req)
 	f.mu.Unlock()
 	if f.db != nil {
 		if _, err := dbsqlite.Conn(ctx, f.db).ExecContext(ctx, `INSERT INTO test_grants (id) VALUES (?)`, req.ToolName+":"+req.SessionID); err != nil {

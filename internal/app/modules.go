@@ -4898,3 +4898,391 @@ func priceMetadata(prices *usage.PriceRegistry, modelDefID, currency string, met
 		ReasoningTokens: int64(meta.ThoughtsTokenCount),
 	}), nil
 }
+
+const approvalCardReconcileInterval = time.Minute
+
+type durableApprovalBridge struct {
+	store    *durablesqlite.ApprovalCardStore
+	discord  []*discord.Adapter
+	telegram []*telegram.Adapter
+	registry *auraagent.Registry
+	access   *principal.Config
+	events   turnstore.EventStore
+	clock    durable.Clock
+	logger   *slog.Logger
+}
+
+func newDurableApprovalBridge(
+	store *durablesqlite.ApprovalCardStore,
+	approvers []approvalAdapter,
+	registry *auraagent.Registry,
+	accessCfg *principal.Config,
+	events turnstore.EventStore,
+	clock durable.Clock,
+	logger *slog.Logger,
+) *durableApprovalBridge {
+	if clock == nil {
+		clock = durable.RealClock()
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	b := &durableApprovalBridge{
+		store:    store,
+		registry: registry,
+		access:   accessCfg,
+		events:   events,
+		clock:    clock,
+		logger:   logger,
+	}
+	for _, a := range approvers {
+		switch typed := a.(type) {
+		case *discord.Adapter:
+			b.discord = append(b.discord, typed)
+		case *telegram.Adapter:
+			b.telegram = append(b.telegram, typed)
+		}
+	}
+	return b
+}
+
+func (b *durableApprovalBridge) BindResolver(resolver durable.ApprovalResolver) {
+	if b == nil {
+		return
+	}
+	for _, a := range b.discord {
+		a.SetDurableApproval(b.store, resolver)
+	}
+	for _, a := range b.telegram {
+		a.SetDurableApproval(b.store, resolver)
+	}
+}
+
+func (b *durableApprovalBridge) Reachable(_ string, origin turn.Origin, replyContext json.RawMessage) bool {
+	if b == nil {
+		return false
+	}
+	if a := b.pickDiscord(origin, replyContext, principal.ClassOwner); a != nil {
+		return true
+	}
+	if a := b.pickTelegram(origin, replyContext, principal.ClassOwner); a != nil {
+		return true
+	}
+	return false
+}
+
+func (b *durableApprovalBridge) FullViewLimit(_ string, origin turn.Origin, replyContext json.RawMessage) int {
+	if b == nil {
+		return 0
+	}
+	if strings.HasPrefix(string(origin), "discord:") {
+		if a := b.pickDiscord(origin, replyContext, principal.ClassOwner); a != nil {
+			return a.OwnerFullViewLimit()
+		}
+	}
+	if strings.HasPrefix(string(origin), "telegram:") {
+		if a := b.pickTelegram(origin, replyContext, principal.ClassOwner); a != nil {
+			return a.OwnerFullViewLimit()
+		}
+	}
+	if a := b.pickDiscord(origin, replyContext, principal.ClassOwner); a != nil {
+		return a.OwnerFullViewLimit()
+	}
+	if a := b.pickTelegram(origin, replyContext, principal.ClassOwner); a != nil {
+		return a.OwnerFullViewLimit()
+	}
+	return 0
+}
+
+func (b *durableApprovalBridge) ApprovalTimeout(agentID string) time.Duration {
+	var accessTTL time.Duration
+	if b != nil && b.access != nil {
+		accessTTL = time.Duration(b.access.ApprovalTimeout)
+	}
+	var personaTTL time.Duration
+	if b != nil && b.registry != nil && agentID != "" {
+		if def, ok := b.registry.Lookup(agentID); ok {
+			personaTTL = def.ApprovalTimeout
+		}
+	}
+	return approval.OwnerTimeout(personaTTL, accessTTL)
+}
+
+func (b *durableApprovalBridge) OpenCard(ctx context.Context, req *toolbroker.DurableApprovalOpenRequest) (toolbroker.DurableApprovalOpenResult, error) {
+	if b == nil || b.store == nil || req == nil {
+		return toolbroker.DurableApprovalOpenResult{}, fault.New(toolbroker.ResultPolicyDenied, "durable approval bridge is not configured")
+	}
+	if existing, found, err := b.store.GetCardByApprovalID(ctx, req.ApprovalID); err == nil && found && existing.State != durable.ApprovalCardStateOpening {
+		return toolbroker.DurableApprovalOpenResult{
+			TokenID:    existing.TokenID,
+			ApprovalID: existing.ApprovalID,
+			SignalName: existing.SignalName,
+			OpenedAt:   existing.CreatedAt,
+			ExpiresAt:  existing.ExpiresAt,
+		}, nil
+	}
+	tokenID, err := approval.NewDurableTokenID()
+	if err != nil {
+		return toolbroker.DurableApprovalOpenResult{}, err
+	}
+
+	var card *durable.ApprovalCard
+	switch {
+	case strings.HasPrefix(string(req.Origin), "discord:"):
+		if a := b.pickDiscord(req.Origin, req.ReplyContext, req.RequesterClass); a != nil {
+			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
+		} else if a := b.pickTelegram(req.Origin, req.ReplyContext, req.RequesterClass); a != nil {
+			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
+		}
+	case strings.HasPrefix(string(req.Origin), "telegram:"):
+		if a := b.pickTelegram(req.Origin, req.ReplyContext, req.RequesterClass); a != nil {
+			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
+		} else if a := b.pickDiscord(req.Origin, req.ReplyContext, req.RequesterClass); a != nil {
+			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
+		}
+	default:
+		if a := b.pickDiscord(req.Origin, req.ReplyContext, req.RequesterClass); a != nil {
+			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
+		} else if a := b.pickTelegram(req.Origin, req.ReplyContext, req.RequesterClass); a != nil {
+			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
+		}
+	}
+	if err != nil {
+		return toolbroker.DurableApprovalOpenResult{}, err
+	}
+	if card == nil {
+		return toolbroker.DurableApprovalOpenResult{}, fault.New(toolbroker.ResultUntrustedInputNoApprover, "no durable approval channel is available")
+	}
+	return toolbroker.DurableApprovalOpenResult{
+		TokenID:    card.TokenID,
+		ApprovalID: card.ApprovalID,
+		SignalName: card.SignalName,
+		OpenedAt:   card.CreatedAt,
+		ExpiresAt:  card.ExpiresAt,
+	}, nil
+}
+
+func (b *durableApprovalBridge) ExpireCard(ctx context.Context, tokenID string, now time.Time) error {
+	if b == nil || b.store == nil {
+		return nil
+	}
+	transitioned, card, err := b.store.TransitionCardTerminal(ctx, tokenID, durable.ApprovalCardStateExpired, now)
+	if err != nil || !transitioned || card == nil {
+		return err
+	}
+	if card.DeliveryMessageID != "" {
+		if closeErr := b.CloseCard(ctx, card); closeErr == nil {
+			_ = b.store.MarkDeliveryClosed(ctx, card.TokenID)
+		}
+	}
+	return nil
+}
+
+func (b *durableApprovalBridge) CancelCard(ctx context.Context, tokenID string, now time.Time) error {
+	if b == nil || b.store == nil {
+		return nil
+	}
+	transitioned, card, err := b.store.TransitionCardTerminal(ctx, tokenID, durable.ApprovalCardStateCancelled, now)
+	if err != nil || !transitioned || card == nil {
+		return err
+	}
+	if card.DeliveryMessageID != "" {
+		if closeErr := b.CloseCard(ctx, card); closeErr == nil {
+			_ = b.store.MarkDeliveryClosed(ctx, card.TokenID)
+		}
+	}
+	return nil
+}
+
+func (b *durableApprovalBridge) EmitApprovalRequired(ctx context.Context, req *toolbroker.DurableApprovalOpenRequest, open *toolbroker.DurableApprovalOpenResult) error {
+	if b == nil || b.events == nil || req == nil || req.Prompt == nil || open == nil {
+		return nil
+	}
+	payload, err := json.Marshal(struct {
+		TokenID         string `json:"token_id"`
+		ApprovalID      string `json:"approval_id"`
+		ToolName        string `json:"tool_name"`
+		ArgumentsDigest string `json:"arguments_digest"`
+		ExpiresAt       string `json:"expires_at"`
+	}{
+		TokenID:         open.TokenID,
+		ApprovalID:      open.ApprovalID,
+		ToolName:        req.Prompt.ToolName,
+		ArgumentsDigest: req.Prompt.ArgumentsDigest,
+		ExpiresAt:       open.ExpiresAt.UTC().Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		return err
+	}
+	eventID := req.Prompt.TurnID + "-" + open.SignalName
+	_, _, err = b.events.UpsertEvent(ctx, &turn.Event{
+		ID:            eventID,
+		SessionID:     req.Prompt.SessionID,
+		TurnID:        req.Prompt.TurnID,
+		InvocationID:  eventID,
+		Author:        req.Prompt.PrincipalID,
+		Kind:          turn.EventKindApprovalRequired,
+		SchemaVersion: 1,
+		Payload:       payload,
+		CreatedAt:     open.OpenedAt.UTC(),
+	})
+	return err
+}
+
+func (b *durableApprovalBridge) CloseCard(ctx context.Context, card *durable.ApprovalCard) error {
+	if b == nil || card == nil || card.DeliveryMessageID == "" {
+		return nil
+	}
+	switch card.Channel {
+	case durable.ApprovalChannelDiscord:
+		for _, a := range b.discord {
+			if a.AccountName() == card.AccountName {
+				return a.CloseDurableApprovalCard(ctx, card)
+			}
+		}
+	case durable.ApprovalChannelTelegram:
+		for _, a := range b.telegram {
+			if a.AccountName() == card.AccountName {
+				return a.CloseDurableApprovalCard(ctx, card)
+			}
+		}
+	}
+	return nil
+}
+
+func (b *durableApprovalBridge) ReconcileOnce(ctx context.Context) (orphansClosed, unclosedClosed int, err error) {
+	if b == nil || b.store == nil {
+		return 0, 0, nil
+	}
+	now := b.clock.Now().UTC()
+	orphans, err := b.store.ListOrphanedOpenCards(ctx, now, 100)
+	if err != nil {
+		return 0, 0, err
+	}
+	for i := range orphans {
+		card := &orphans[i]
+		state := durable.ApprovalCardStateCancelled
+		if !now.Before(card.ExpiresAt) {
+			state = durable.ApprovalCardStateExpired
+		}
+		transitioned, updated, tErr := b.store.TransitionCardTerminal(ctx, card.TokenID, state, now)
+		if tErr != nil {
+			b.logger.WarnContext(ctx, "durable approval orphan transition failed", "component", "durable_approval", "token_id", card.TokenID, "error", tErr)
+			continue
+		}
+		if transitioned && updated != nil {
+			orphansClosed++
+			if updated.DeliveryMessageID != "" {
+				if closeErr := b.CloseCard(ctx, updated); closeErr == nil {
+					_ = b.store.MarkDeliveryClosed(ctx, updated.TokenID)
+				}
+			}
+		}
+	}
+
+	unclosed, err := b.store.ListUnclosedTerminalCards(ctx, 100)
+	if err != nil {
+		return orphansClosed, 0, err
+	}
+	for i := range unclosed {
+		card := &unclosed[i]
+		if closeErr := b.CloseCard(ctx, card); closeErr == nil {
+			if markErr := b.store.MarkDeliveryClosed(ctx, card.TokenID); markErr == nil {
+				unclosedClosed++
+			}
+		}
+	}
+	return orphansClosed, unclosedClosed, nil
+}
+
+func (b *durableApprovalBridge) RunReconciler(ctx context.Context) {
+	if b == nil || b.store == nil {
+		return
+	}
+	if _, _, err := b.ReconcileOnce(ctx); err != nil {
+		b.logger.WarnContext(ctx, "durable approval initial reconcile failed", "component", "durable_approval", "error", err)
+	}
+	ticker := time.NewTicker(approvalCardReconcileInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, _, err := b.ReconcileOnce(ctx); err != nil {
+				b.logger.WarnContext(ctx, "durable approval periodic reconcile failed", "component", "durable_approval", "error", err)
+			}
+		}
+	}
+}
+
+func (b *durableApprovalBridge) pickDiscord(origin turn.Origin, replyContext json.RawMessage, class principal.Class) *discord.Adapter {
+	accountName := strings.TrimPrefix(string(origin), "discord:")
+	if strings.HasPrefix(string(origin), "discord:") {
+		for _, a := range b.discord {
+			if a.AccountName() == accountName && a.CanOpenDurableApproval(origin, replyContext, class) {
+				return a
+			}
+		}
+	}
+	for _, a := range b.discord {
+		if a.HasOwnerApprovalRoute() {
+			return a
+		}
+	}
+	return nil
+}
+
+func (b *durableApprovalBridge) pickTelegram(origin turn.Origin, replyContext json.RawMessage, class principal.Class) *telegram.Adapter {
+	accountName := strings.TrimPrefix(string(origin), "telegram:")
+	if strings.HasPrefix(string(origin), "telegram:") {
+		for _, a := range b.telegram {
+			if a.AccountName() == accountName && a.CanOpenDurableApproval(origin, replyContext, class) {
+				return a
+			}
+		}
+	}
+	for _, a := range b.telegram {
+		if a.HasOwnerApprovalRoute() {
+			return a
+		}
+	}
+	return nil
+}
+
+type durableStandingGrantAdapter struct {
+	recorder *principal.StandingGrantRecorder
+}
+
+func (a *durableStandingGrantAdapter) RecordStandingGrant(ctx context.Context, req *durable.StandingGrantRecordRequest) error {
+	if a == nil || a.recorder == nil || req == nil {
+		return fault.New(ErrorCodeInvalidArgument, "standing grant recorder is not configured")
+	}
+	return a.recorder.RecordStandingGrant(ctx, &principal.StandingGrantRequest{
+		PrincipalID: req.Principal,
+		AgentID:     req.AgentID,
+		ToolName:    req.ToolName,
+		OwnerID:     req.OwnerID,
+		TTL:         req.TTL,
+	})
+}
+
+type durableScopedGrantAdapter struct {
+	store *shellexec.AllowStore
+	now   func() time.Time
+}
+
+func (a *durableScopedGrantAdapter) RecordScopedGrant(ctx context.Context, req durable.ScopedGrantRecordRequest) error {
+	if a == nil || a.store == nil || req.Card == nil {
+		return fault.New(ErrorCodeInvalidArgument, "scoped grant recorder is not configured")
+	}
+	now := time.Now
+	if a.now != nil {
+		now = a.now
+	}
+	ownerID := req.Card.OwnerActor
+	if req.Card.Channel != "" && ownerID != "" && !strings.Contains(ownerID, ":") {
+		ownerID = principal.Namespaced(req.Card.Channel, ownerID)
+	}
+	return a.store.RecordScopedGrant(ctx, req.Card.ToolName, req.Card.ScopedGrantKey, ownerID, now())
+}

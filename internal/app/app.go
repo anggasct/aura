@@ -597,6 +597,7 @@ func openPriceRegistry(ctx context.Context, logger *slog.Logger, cfg *appconfig.
 type toolWiring struct {
 	observer                 toolbroker.Observer
 	decider                  toolbroker.ApprovalDecider
+	durableApprovals         toolbroker.DurableApprovalBridge
 	access                   toolbroker.AccessPolicy
 	reachable                func(sessionID string) bool
 	fullViewLimit            func(sessionID string) int
@@ -656,6 +657,7 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 		Effects:               effects,
 		Observer:              wiring.observer,
 		ApprovalDecider:       wiring.decider,
+		DurableApprovals:      wiring.durableApprovals,
 		Access:                wiring.access,
 		HostCapabilities:      host,
 		ApprovalReachable:     wiring.reachable,
@@ -777,6 +779,7 @@ type serverBuild struct {
 	channels           []runtimechannelhost.ChannelPort
 	checks             []health.RegisteredCheck
 	approvalAdapters   []approvalAdapter
+	durableApprovals   *durableApprovalBridge
 	emailMailboxes     []*email.Adapter
 	ownerRoute         *approval.OwnerRoute
 	workflowRoute      *approval.OwnerRoute
@@ -1454,6 +1457,15 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	s.channels, s.checks, s.approvalAdapters = built.ports, built.checks, built.approvers
 	s.ownerRoute, s.workflowRoute, s.accessRecorder = built.ownerRoute, built.workflowRoute, built.accessRecorder
 	s.emailMailboxes = built.emailMailboxes
+	s.durableApprovals = newDurableApprovalBridge(
+		durablesqlite.NewApprovalCardStore(db),
+		built.approvers,
+		b.registry,
+		cfg.Access,
+		b.events,
+		b.clock,
+		b.logger,
+	)
 	approvalTargets := approvalChannels(built.approvers, built.ownerRoute, built.workflowRoute)
 	var onGrantUsed func(context.Context)
 	if built.accessRecorder != nil {
@@ -1462,6 +1474,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	return toolWiring{
 		observer:                 b.fanoutToolObserver(toolObserver(toolRecorder)),
 		decider:                  approval.Decider(approvalTargets),
+		durableApprovals:         s.durableApprovals,
 		access:                   auraagent.NewAccessPolicy(b.registry, principal.NewStandingGrantStore(db), onGrantUsed),
 		reachable:                approval.Reachable(approvalTargets),
 		fullViewLimit:            approval.FullViewLimit(approvalTargets),
@@ -1590,6 +1603,17 @@ func (b *build) buildServerDurable() error {
 		Sessions:      sessions,
 		Runtime:       runtime,
 		ApprovalCards: durablesqlite.NewApprovalCardStore(b.db),
+	}
+	if b.server.durableApprovals != nil {
+		standingRecorder := &durableStandingGrantAdapter{
+			recorder: principal.NewStandingGrantRecorder(principal.NewStandingGrantStore(b.db), nil),
+		}
+		scopedRecorder := &durableScopedGrantAdapter{
+			store: shellexec.NewAllowStore(b.db),
+			now:   b.clock.Now,
+		}
+		resolver := durablesqlite.NewApprovalResolver(b.db, runtime, b.clock, standingRecorder, scopedRecorder, b.server.durableApprovals)
+		b.server.durableApprovals.BindResolver(resolver)
 	}
 	b.server.hostedHandlers = append(b.server.hostedHandlers, runtimeengine.HandlerName)
 	return nil
@@ -1820,7 +1844,13 @@ func (b *build) buildSchedule() error {
 	if err := b.group.Add(&lifecycleStage{name: "turn_recovery", start: recovery.Start}); err != nil {
 		return err
 	}
-	return b.group.Add(&lifecycleStage{name: "channels", start: host.Start, stop: host.Shutdown})
+	if err := b.group.Add(&lifecycleStage{name: "channels", start: host.Start, stop: host.Shutdown}); err != nil {
+		return err
+	}
+	if b.server.durableApprovals != nil {
+		return b.group.Add(server.Background("approval_card_reconcile", b.server.durableApprovals.RunReconciler))
+	}
+	return nil
 }
 
 func operationConfirmer(cfg *appconfig.Config) (*operation.Confirmer, error) {
