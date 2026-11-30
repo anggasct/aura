@@ -313,6 +313,7 @@ type fileInfo struct {
 
 type answerCallbackRequest struct {
 	CallbackQueryID string `json:"callback_query_id"`
+	Text            string `json:"text,omitempty"`
 }
 
 type clearKeyboardRequest struct {
@@ -478,6 +479,10 @@ func (c *botClient) answerCallbackQueryWithText(ctx context.Context, token, call
 		CallbackQueryID string `json:"callback_query_id"`
 		Text            string `json:"text,omitempty"`
 	}{CallbackQueryID: callbackQueryID, Text: text}, nil)
+}
+
+func (c *botClient) answerCallbackQueryText(ctx context.Context, token, callbackQueryID, text string) error {
+	return c.call(ctx, token, "answerCallbackQuery", answerCallbackRequest{CallbackQueryID: callbackQueryID, Text: text}, nil)
 }
 
 type deleteMessageRequest struct {

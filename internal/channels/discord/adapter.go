@@ -77,24 +77,26 @@ type threadRoute struct {
 }
 
 type Deps struct {
-	Config            *Config
-	Account           *Account
-	Resumes           ResumeStore
-	Effects           EffectRunner
-	Media             MediaStore
-	Sessions          SessionEnsurer
-	Logger            *slog.Logger
-	SessionResolver   SessionResolver
-	PersonaRouter     PersonaRouter
-	PrincipalResolver *principal.Resolver
-	Commands          *command.Dispatcher
-	SecretVault       *secret.Vault
-	Vision            *vision.Service
-	Access            *access.Settings
-	OwnerLocation     *time.Location
-	Transport         http.RoundTripper
-	OnAdmitted        func(context.Context, principal.Class)
-	OnDropped         func(context.Context, string)
+	Config                *Config
+	Account               *Account
+	Resumes               ResumeStore
+	Effects               EffectRunner
+	Media                 MediaStore
+	Sessions              SessionEnsurer
+	Logger                *slog.Logger
+	SessionResolver       SessionResolver
+	PersonaRouter         PersonaRouter
+	PrincipalResolver     *principal.Resolver
+	Commands              *command.Dispatcher
+	SecretVault           *secret.Vault
+	Vision                *vision.Service
+	Access                *access.Settings
+	OwnerLocation         *time.Location
+	Transport             http.RoundTripper
+	OnAdmitted            func(context.Context, principal.Class)
+	OnDropped             func(context.Context, string)
+	ClarificationStore    durable.ClarificationStore
+	ClarificationResolver durable.ClarificationResolver
 }
 
 type Adapters []*Adapter
@@ -121,70 +123,72 @@ func (adapters Adapters) HealthChecks() []health.RegisteredCheck {
 }
 
 type Adapter struct {
-	cfg             *Config
-	account         *Account
-	tokenRef        secret.Reference
-	digest          string
-	resumes         ResumeStore
-	logger          *slog.Logger
-	sink            runtimeingress.IngressSink
-	dial            func(ctx context.Context, url string) (*websocket.Conn, error)
-	dialConn        func(ctx context.Context, url string) (*gatewayConn, error)
-	gatewayURL      string
-	restBase        string
-	httpClient      *http.Client
-	resumeURL       atomic.Value
-	retryBase       time.Duration
-	retryCap        time.Duration
-	invalidDelay    time.Duration
-	rateCap         time.Duration
-	effects         EffectRunner
-	media           MediaStore
-	sessions        SessionEnsurer
-	resolver        SessionResolver
-	router          PersonaRouter
-	commands        *command.Dispatcher
-	owners          *principal.Resolver
-	admitted        func(ctx context.Context, class principal.Class)
-	dropped         func(ctx context.Context, reason string)
-	images          atomic.Pointer[vision.Service]
-	gate            *editGate
-	postedMu        sync.Mutex
-	posted          map[string][]string
-	threadsMu       sync.Mutex
-	triggerThreads  map[string]string
-	threadParents   map[string]threadRoute
-	presenceMu      sync.Mutex
-	presence        map[string]*presenceSession
-	secretVault     *secret.Vault
-	typingRefresh   time.Duration
-	statusAfter     time.Duration
-	elapsedTick     time.Duration
-	deleteTimeout   time.Duration
-	holdMu          sync.Mutex
-	holds           map[string]time.Time
-	latestDM        latestInbound
-	durableStore    durable.ApprovalCardStore
-	durableResolver durable.ApprovalResolver
-	approvals       *approval.Registry
-	stops           *approval.Registry
-	ownerLoc        *time.Location
-	proposalTTL     time.Duration
-	proposalSettled func()
-	now             func() time.Time
-	targetsMu       sync.Mutex
-	targets         map[string]approvalBinding
-	access          AccessSettings
-	ownerDMsMu      sync.Mutex
-	ownerDMs        map[string]string
-	deliverSem      chan struct{}
-	selfID          string
-	selfName        string
-	sessionID       string
-	sequence        atomic.Int64
-	hasSeq          atomic.Bool
-	state           atomic.Int32
-	gap             atomic.Bool
+	cfg                   *Config
+	account               *Account
+	tokenRef              secret.Reference
+	digest                string
+	resumes               ResumeStore
+	logger                *slog.Logger
+	sink                  runtimeingress.IngressSink
+	dial                  func(ctx context.Context, url string) (*websocket.Conn, error)
+	dialConn              func(ctx context.Context, url string) (*gatewayConn, error)
+	gatewayURL            string
+	restBase              string
+	httpClient            *http.Client
+	resumeURL             atomic.Value
+	retryBase             time.Duration
+	retryCap              time.Duration
+	invalidDelay          time.Duration
+	rateCap               time.Duration
+	effects               EffectRunner
+	media                 MediaStore
+	sessions              SessionEnsurer
+	resolver              SessionResolver
+	router                PersonaRouter
+	commands              *command.Dispatcher
+	owners                *principal.Resolver
+	admitted              func(ctx context.Context, class principal.Class)
+	dropped               func(ctx context.Context, reason string)
+	images                atomic.Pointer[vision.Service]
+	gate                  *editGate
+	postedMu              sync.Mutex
+	posted                map[string][]string
+	threadsMu             sync.Mutex
+	triggerThreads        map[string]string
+	threadParents         map[string]threadRoute
+	presenceMu            sync.Mutex
+	presence              map[string]*presenceSession
+	secretVault           *secret.Vault
+	typingRefresh         time.Duration
+	statusAfter           time.Duration
+	elapsedTick           time.Duration
+	deleteTimeout         time.Duration
+	holdMu                sync.Mutex
+	holds                 map[string]time.Time
+	latestDM              latestInbound
+	durableStore          durable.ApprovalCardStore
+	durableResolver       durable.ApprovalResolver
+	approvals             *approval.Registry
+	stops                 *approval.Registry
+	clarificationStore    durable.ClarificationStore
+	clarificationResolver durable.ClarificationResolver
+	ownerLoc              *time.Location
+	proposalTTL           time.Duration
+	proposalSettled       func()
+	now                   func() time.Time
+	targetsMu             sync.Mutex
+	targets               map[string]approvalBinding
+	access                AccessSettings
+	ownerDMsMu            sync.Mutex
+	ownerDMs              map[string]string
+	deliverSem            chan struct{}
+	selfID                string
+	selfName              string
+	sessionID             string
+	sequence              atomic.Int64
+	hasSeq                atomic.Bool
+	state                 atomic.Int32
+	gap                   atomic.Bool
 }
 
 func (a *Adapter) activeSession(ctx context.Context, conversationKey string) (string, error) {
@@ -258,41 +262,43 @@ func New(deps *Deps) (*Adapter, error) {
 		return nil, fault.Wrap(ErrorCodeConnectionFailed, "stop token key is unavailable", err)
 	}
 	adapter := &Adapter{
-		cfg:            deps.Config,
-		account:        deps.Account,
-		tokenRef:       tokenRef,
-		digest:         digestDiscordConfig(deps.Config, deps.Account),
-		resumes:        deps.Resumes,
-		effects:        deps.Effects,
-		media:          deps.Media,
-		sessions:       deps.Sessions,
-		logger:         logger,
-		resolver:       deps.SessionResolver,
-		router:         deps.PersonaRouter,
-		owners:         deps.PrincipalResolver,
-		commands:       deps.Commands,
-		secretVault:    deps.SecretVault,
-		admitted:       deps.OnAdmitted,
-		dropped:        deps.OnDropped,
-		gatewayURL:     gatewayURL,
-		restBase:       discordRestBase,
-		httpClient:     &http.Client{Timeout: mediaTimeout, Transport: deps.Transport},
-		gate:           newEditGate(time.Duration(deps.Config.MinEditInterval)),
-		posted:         map[string][]string{},
-		holds:          map[string]time.Time{},
-		approvals:      approvals,
-		stops:          stops,
-		ownerLoc:       deps.OwnerLocation,
-		proposalTTL:    approval.ProposalCardTTL,
-		targets:        map[string]approvalBinding{},
-		ownerDMs:       map[string]string{},
-		triggerThreads: map[string]string{},
-		threadParents:  map[string]threadRoute{},
-		deliverSem:     make(chan struct{}, maxDeliverInflight),
-		retryBase:      backoffBase,
-		retryCap:       backoffMax,
-		invalidDelay:   invalidWait,
-		rateCap:        rateLimitCap,
+		cfg:                   deps.Config,
+		account:               deps.Account,
+		tokenRef:              tokenRef,
+		digest:                digestDiscordConfig(deps.Config, deps.Account),
+		resumes:               deps.Resumes,
+		effects:               deps.Effects,
+		media:                 deps.Media,
+		sessions:              deps.Sessions,
+		logger:                logger,
+		resolver:              deps.SessionResolver,
+		router:                deps.PersonaRouter,
+		owners:                deps.PrincipalResolver,
+		commands:              deps.Commands,
+		secretVault:           deps.SecretVault,
+		admitted:              deps.OnAdmitted,
+		dropped:               deps.OnDropped,
+		clarificationStore:    deps.ClarificationStore,
+		clarificationResolver: deps.ClarificationResolver,
+		gatewayURL:            gatewayURL,
+		restBase:              discordRestBase,
+		httpClient:            &http.Client{Timeout: mediaTimeout, Transport: deps.Transport},
+		gate:                  newEditGate(time.Duration(deps.Config.MinEditInterval)),
+		posted:                map[string][]string{},
+		holds:                 map[string]time.Time{},
+		approvals:             approvals,
+		stops:                 stops,
+		ownerLoc:              deps.OwnerLocation,
+		proposalTTL:           approval.ProposalCardTTL,
+		targets:               map[string]approvalBinding{},
+		ownerDMs:              map[string]string{},
+		triggerThreads:        map[string]string{},
+		threadParents:         map[string]threadRoute{},
+		deliverSem:            make(chan struct{}, maxDeliverInflight),
+		retryBase:             backoffBase,
+		retryCap:              backoffMax,
+		invalidDelay:          invalidWait,
+		rateCap:               rateLimitCap,
 	}
 	if deps.Vision != nil {
 		adapter.images.Store(deps.Vision)

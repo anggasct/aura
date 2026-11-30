@@ -525,6 +525,10 @@ func (a *Adapter) clearKeyboard(ctx context.Context, token string, card *openedC
 }
 
 func (a *Adapter) handleCallback(ctx context.Context, query *callbackQuery) {
+	if handled, toast := a.handleClarificationCallback(ctx, query); handled {
+		a.answerCallbackText(ctx, query, toast)
+		return
+	}
 	if query != nil {
 		if tokenID, action, ok := approval.ParseDurableCallbackData(query.Data); ok {
 			resolved, notice := a.resolveDurableCallback(ctx, query, tokenID, action)
