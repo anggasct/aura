@@ -79,7 +79,7 @@ func (d *TransitionDispatcher) Close() {
 func (d *TransitionDispatcher) run() {
 	defer close(d.done)
 	for event := range d.ch {
-		if !event.Quarantined {
+		if !event.QuarantineEntered {
 			continue
 		}
 		if d.alert != nil {

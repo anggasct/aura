@@ -868,6 +868,14 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	observedRetryAttempts = execCall.retryAttempts
 	observedRetryExhausted = execCall.retryExhausted
 	observedCircuitState = execCall.circuitState
+	if observedCircuitState == "" {
+		switch {
+		case observedErrorCode == string(resilience.ErrQuarantined) || fault.HasCode(err, resilience.ErrQuarantined):
+			observedCircuitState = "quarantined"
+		case observedErrorCode == string(resilience.ErrCircuitOpen) || fault.HasCode(err, resilience.ErrCircuitOpen):
+			observedCircuitState = string(resilience.CircuitOpen)
+		}
+	}
 	observedDependencyID = execCall.dependencyID
 	b.emitRetryTelemetry(ctx, execCall)
 	if definition.Effectful {

@@ -12,13 +12,16 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	"github.com/anggasct/aura/internal/platform/effect"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/toolcall"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -419,4 +422,329 @@ func TestNonIdempotentAndStateUnknownNeverAutoRetry(t *testing.T) {
 	if err != nil || !coFound || coIntent.State != effect.StateFailed {
 		t.Fatalf("circuit-open intent = (%+v, %v, %v), want StateFailed", coIntent, coFound, err)
 	}
+}
+
+type recordingRetryTelemetry struct {
+	mu       sync.Mutex
+	outcomes []string
+}
+
+func (r *recordingRetryTelemetry) RecordToolRetry(_ context.Context, _, _, outcome string) {
+	r.mu.Lock()
+	r.outcomes = append(r.outcomes, outcome)
+	r.mu.Unlock()
+}
+
+func (r *recordingRetryTelemetry) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.outcomes)
+}
+
+type stubReplayInvocation struct {
+	mu      sync.Mutex
+	actions map[string][]byte
+}
+
+func (s *stubReplayInvocation) Run() durable.RunRef {
+	return durable.RunRef{}
+}
+
+func (s *stubReplayInvocation) Payload() []byte                               { return nil }
+func (s *stubReplayInvocation) Signal(context.Context, string) ([]byte, bool) { return nil, false }
+func (s *stubReplayInvocation) Sleep(time.Duration) error                     { return nil }
+func (s *stubReplayInvocation) Timer(time.Duration) <-chan time.Time          { return make(chan time.Time) }
+func (s *stubReplayInvocation) Wait(context.Context, string, time.Duration) (payload []byte, timedOut, ok bool) {
+	return nil, false, false
+}
+func (s *stubReplayInvocation) WaitUntil(context.Context, string, time.Time) (payload []byte, timedOut, ok bool) {
+	return nil, false, false
+}
+func (s *stubReplayInvocation) RunAction(ctx context.Context, key string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+	s.mu.Lock()
+	if raw, ok := s.actions[key]; ok {
+		s.mu.Unlock()
+		return raw, nil
+	}
+	s.mu.Unlock()
+	raw, err := fn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.actions[key] = raw
+	s.mu.Unlock()
+	return raw, nil
+}
+
+func TestRetryDeadlineBudgetStaleNotDoneApprovalDenialAndCircuitState(t *testing.T) {
+	t.Parallel()
+	clock := durabletest.NewManualClock(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	var obsMu sync.Mutex
+	var obs []toolbroker.Observation
+	var sleeps []time.Duration
+	denyApproval := false
+	decider := func(_ context.Context, _ *toolbroker.ApprovalPrompt) (bool, error) {
+		return !denyApproval, nil
+	}
+	broker, journal := newRetryTestBroker(t, clock, func(_ context.Context, o toolbroker.Observation) {
+		obsMu.Lock()
+		obs = append(obs, o)
+		obsMu.Unlock()
+	}, decider, &sleeps)
+
+	var budgetCalls atomic.Int32
+	budgetDef := tools.Definition{
+		Name:      "budget_read",
+		Version:   "v1",
+		Schema:    json.RawMessage(`{"type":"object"}`),
+		Validator: passThroughValidator,
+	}
+	if err := broker.RegisterTool(&budgetDef, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		budgetCalls.Add(1)
+		return toolbroker.ToolResult{}, io.ErrUnexpectedEOF
+	}, rulePtr(toolbroker.DefaultRule(&budgetDef))); err != nil {
+		t.Fatalf("RegisterTool budget_read: %v", err)
+	}
+	if _, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:      "rb-1",
+		ToolName:       "budget_read",
+		ToolVersion:    "v1",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Trust:          approval.TrustOwnerInput,
+		Deadline:       clock.Now().Add(250 * time.Millisecond),
+		Arguments:      json.RawMessage(`{}`),
+	}); err == nil {
+		t.Fatal("expected deadline-budget exhaustion error")
+	}
+	if budgetCalls.Load() != 1 || len(sleeps) != 0 {
+		t.Fatalf("budgetCalls=%d sleeps=%v, want 1 call and 0 sleeps", budgetCalls.Load(), sleeps)
+	}
+	obsMu.Lock()
+	if len(obs) != 1 || !obs[0].RetryExhausted {
+		t.Fatalf("budget obs = %+v, want RetryExhausted=true", obs)
+	}
+	obs = nil
+	obsMu.Unlock()
+
+	var staleCalls atomic.Int32
+	staleDef := tools.Definition{
+		Name:      "stale_notdone",
+		Version:   "v1",
+		Effectful: true,
+		Schema:    json.RawMessage(`{"type":"object"}`),
+		Validator: passThroughValidator,
+	}
+	if err := broker.RegisterTool(&staleDef, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		if staleCalls.Add(1) == 1 {
+			return toolbroker.ToolResult{}, toolbroker.NotPerformed("connect_reset", io.ErrUnexpectedEOF)
+		}
+		return toolbroker.ToolResult{}, io.ErrUnexpectedEOF
+	}, rulePtr(toolbroker.DefaultRule(&staleDef))); err != nil {
+		t.Fatalf("RegisterTool stale_notdone: %v", err)
+	}
+	if _, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:      "stale-1",
+		SessionID:      "s1",
+		TurnID:         "t-stale",
+		EventSequence:  2,
+		IdempotencyKey: "k-stale-notdone",
+		ToolName:       "stale_notdone",
+		ToolVersion:    "v1",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Trust:          approval.TrustOwnerInput,
+		Arguments:      json.RawMessage(`{}`),
+	}); err == nil {
+		t.Fatal("expected post-dispatch error on attempt 2")
+	}
+	if staleCalls.Load() != 2 {
+		t.Fatalf("staleCalls = %d, want 2", staleCalls.Load())
+	}
+	staleIntent, found, err := journal.GetByKey(t.Context(), "builtin-tools", "stale_notdone", "k-stale-notdone")
+	if err != nil || !found || staleIntent.State != effect.StateUnknown {
+		t.Fatalf("stale notDone intent = (%+v, %v, %v), want StateUnknown", staleIntent, found, err)
+	}
+
+	var deniedCalls atomic.Int32
+	deniedDef := tools.Definition{
+		Name:             "gated_tool",
+		Version:          "v1",
+		RequiresApproval: true,
+		Schema:           json.RawMessage(`{"type":"object"}`),
+		Validator:        passThroughValidator,
+	}
+	if err := broker.RegisterTool(&deniedDef, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		deniedCalls.Add(1)
+		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{}`)}, nil
+	}, rulePtr(toolbroker.DefaultRule(&deniedDef))); err != nil {
+		t.Fatalf("RegisterTool gated_tool: %v", err)
+	}
+	denyApproval = true
+	if _, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:      "deny-1",
+		ToolName:       "gated_tool",
+		ToolVersion:    "v1",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Trust:          approval.TrustOwnerInput,
+		Arguments:      json.RawMessage(`{}`),
+	}); err == nil {
+		t.Fatal("expected approval denial error")
+	}
+	if deniedCalls.Load() != 0 {
+		t.Fatalf("deniedCalls = %d, want 0", deniedCalls.Load())
+	}
+	denyApproval = false
+
+	directCircuitDef := tools.Definition{
+		Name:      "direct_circuit",
+		Version:   "v1",
+		Schema:    json.RawMessage(`{"type":"object"}`),
+		Validator: passThroughValidator,
+	}
+	if err := broker.RegisterTool(&directCircuitDef, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{}, fault.New(resilience.ErrQuarantined, "quarantined")
+	}, rulePtr(toolbroker.DefaultRule(&directCircuitDef))); err != nil {
+		t.Fatalf("RegisterTool direct_circuit: %v", err)
+	}
+	obsMu.Lock()
+	obs = nil
+	obsMu.Unlock()
+	if _, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:      "dc-1",
+		ToolName:       "direct_circuit",
+		ToolVersion:    "v1",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Trust:          approval.TrustOwnerInput,
+		Arguments:      json.RawMessage(`{}`),
+	}); err == nil {
+		t.Fatal("expected quarantined error from direct tool")
+	}
+	obsMu.Lock()
+	if len(obs) != 1 || obs[0].CircuitState != "quarantined" {
+		t.Fatalf("direct circuit obs = %+v, want CircuitState=quarantined", obs)
+	}
+	obsMu.Unlock()
+}
+
+func TestDurableReplayRetryTelemetryAndFailureMetadata(t *testing.T) {
+	t.Parallel()
+	clock := durabletest.NewManualClock(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	rec := &recordingRetryTelemetry{}
+	var obsMu sync.Mutex
+	var obs []toolbroker.Observation
+
+	broker, err := toolbroker.New(&toolbroker.Options{
+		Clock:      clock,
+		Resilience: rec,
+		Observer: func(_ context.Context, o toolbroker.Observation) {
+			obsMu.Lock()
+			obs = append(obs, o)
+			obsMu.Unlock()
+		},
+		Retry: toolbroker.RetryConfig{
+			Enabled:     true,
+			MaxAttempts: 3,
+			InitialWait: 100 * time.Millisecond,
+			MaxWait:     time.Second,
+			Multiplier:  2.0,
+			Jitter:      0,
+		},
+		Sleep: func(ctx context.Context, d time.Duration) error {
+			clock.Advance(d)
+			return ctx.Err()
+		},
+	})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+
+	var okCalls atomic.Int32
+	okDef := tools.Definition{
+		Name:      "durable_ok",
+		Version:   "v1",
+		Schema:    json.RawMessage(`{"type":"object"}`),
+		Validator: passThroughValidator,
+	}
+	if err := broker.RegisterTool(&okDef, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		if okCalls.Add(1) < 3 {
+			return toolbroker.ToolResult{}, io.ErrUnexpectedEOF
+		}
+		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+	}, rulePtr(toolbroker.DefaultRule(&okDef))); err != nil {
+		t.Fatalf("RegisterTool durable_ok: %v", err)
+	}
+
+	inv := &stubReplayInvocation{actions: map[string][]byte{}}
+	runScoped := func(batchNum int, callKey, toolName string) (toolbroker.ToolResult, error) {
+		scopedCtx := durable.WithTurnScope(t.Context(), durable.NewTurnScope(inv))
+		slot := toolcall.NewBatch(batchNum, 1).Slot(0)
+		scopedCtx = toolcall.With(scopedCtx, slot)
+		return broker.Execute(scopedCtx, &toolbroker.ToolRequest{
+			RequestID:      callKey,
+			ToolName:       toolName,
+			ToolVersion:    "v1",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			Origin:         turn.OriginTerminal,
+			Trust:          approval.TrustOwnerInput,
+			Arguments:      json.RawMessage(`{}`),
+		})
+	}
+
+	if res, err := runScoped(1, "call-ok-1", "durable_ok"); err != nil || res.Class != toolbroker.ResultOK {
+		t.Fatalf("live durable ok = (%+v, %v)", res, err)
+	}
+	if rec.count() != 1 || okCalls.Load() != 3 {
+		t.Fatalf("live rec=%d calls=%d, want 1 and 3", rec.count(), okCalls.Load())
+	}
+
+	if res, err := runScoped(1, "call-ok-1", "durable_ok"); err != nil || res.Class != toolbroker.ResultOK {
+		t.Fatalf("replay durable ok = (%+v, %v)", res, err)
+	}
+	if rec.count() != 1 || okCalls.Load() != 3 {
+		t.Fatalf("replay rec=%d calls=%d, want 1 and 3 (zero double counting)", rec.count(), okCalls.Load())
+	}
+	obsMu.Lock()
+	if len(obs) != 2 || obs[0].RetryAttempts != 2 || obs[1].RetryAttempts != 0 {
+		t.Fatalf("ok observations = %+v, want [2, 0]", obs)
+	}
+	obs = nil
+	obsMu.Unlock()
+
+	failDef := tools.Definition{
+		Name:      "durable_fail",
+		Version:   "v1",
+		Schema:    json.RawMessage(`{"type":"object"}`),
+		Validator: passThroughValidator,
+	}
+	if err := broker.RegisterTool(&failDef, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{}, io.ErrUnexpectedEOF
+	}, rulePtr(toolbroker.DefaultRule(&failDef))); err != nil {
+		t.Fatalf("RegisterTool durable_fail: %v", err)
+	}
+	if _, err := runScoped(2, "call-fail-1", "durable_fail"); err == nil {
+		t.Fatal("expected live durable failure")
+	}
+	if rec.count() != 2 {
+		t.Fatalf("rec after live fail = %d, want 2", rec.count())
+	}
+	if _, err := runScoped(2, "call-fail-1", "durable_fail"); err == nil {
+		t.Fatal("expected replayed durable failure")
+	}
+	if rec.count() != 2 {
+		t.Fatalf("rec after replayed fail = %d, want 2 (no duplicate telemetry)", rec.count())
+	}
+	obsMu.Lock()
+	if len(obs) != 2 || obs[1].RetryAttempts != 2 || !obs[1].RetryExhausted {
+		t.Fatalf("failed replay obs = %+v, want RetryAttempts=2 RetryExhausted=true preserved", obs)
+	}
+	obsMu.Unlock()
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/secret/secrettest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -764,5 +765,36 @@ func TestLoopbackClientRefusesAnythingButItsOwnAddress(t *testing.T) {
 	}
 	if !fault.HasCode(err, egress.ErrorCodeEgressDenied) {
 		t.Fatalf("err = %v, want egress_denied", err)
+	}
+}
+
+func TestSearchStatusErrorExposesHTTPStatusCode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status    int
+		wantClass toolbroker.ResultClass
+		transient bool
+	}{
+		{http.StatusTooManyRequests, toolbroker.ResultExecutionFailed, true},
+		{http.StatusBadGateway, toolbroker.ResultExecutionFailed, true},
+		{http.StatusServiceUnavailable, toolbroker.ResultExecutionFailed, true},
+		{http.StatusGatewayTimeout, toolbroker.ResultExecutionFailed, true},
+		{http.StatusUnauthorized, toolbroker.ResultCapabilityUnavailable, false},
+		{http.StatusForbidden, toolbroker.ResultCapabilityUnavailable, false},
+		{http.StatusBadRequest, toolbroker.ResultInvalidArgument, false},
+		{http.StatusUnprocessableEntity, toolbroker.ResultInvalidArgument, false},
+		{http.StatusInternalServerError, toolbroker.ResultExecutionFailed, false},
+	} {
+		err := statusError(tc.status)
+		if !fault.HasCode(err, tc.wantClass) {
+			t.Errorf("statusError(%d) class = %v, want %s", tc.status, err, tc.wantClass)
+		}
+		var he resilience.HTTPStatusError
+		if !errors.As(err, &he) || he.HTTPStatusCode() != tc.status {
+			t.Errorf("statusError(%d) does not expose HTTPStatusCode() == %d", tc.status, tc.status)
+		}
+		if got, _ := resilience.ClassifyTransient(err); got != tc.transient {
+			t.Errorf("ClassifyTransient(statusError(%d)) = %v, want %v", tc.status, got, tc.transient)
+		}
 	}
 }

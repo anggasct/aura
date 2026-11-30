@@ -297,10 +297,11 @@ func TestTransitionDispatcherNonBlocking(t *testing.T) {
 	sink := &stubEscalationSink{}
 	d := resilience.NewTransitionDispatcher(alert, sink, time.Second)
 	d.Dispatch(&resilience.TransitionEvent{Kind: resilience.DependencyMCP, ID: "a", Quarantined: false})
-	d.Dispatch(&resilience.TransitionEvent{Kind: resilience.DependencyPlugin, ID: "github", Quarantined: true, QuarantineEpoch: 1})
+	d.Dispatch(&resilience.TransitionEvent{Kind: resilience.DependencyPlugin, ID: "github", Quarantined: true, QuarantineEntered: false, QuarantineEpoch: 1})
+	d.Dispatch(&resilience.TransitionEvent{Kind: resilience.DependencyPlugin, ID: "github", Quarantined: true, QuarantineEntered: true, QuarantineEpoch: 1})
 	select {
 	case ev := <-alert.done:
-		if ev.ID != "github" || !ev.Quarantined {
+		if ev.ID != "github" || !ev.Quarantined || !ev.QuarantineEntered {
 			t.Fatalf("dispatched event = %+v", ev)
 		}
 	case <-time.After(3 * time.Second):
@@ -309,5 +310,119 @@ func TestTransitionDispatcherNonBlocking(t *testing.T) {
 	d.Close()
 	if alert.calls.Load() != 1 || sink.calls.Load() != 1 {
 		t.Fatalf("calls = (alert=%d, sink=%d), want (1, 1)", alert.calls.Load(), sink.calls.Load())
+	}
+}
+
+func TestSupervisorStaleNonProbeAndQuarantineHalfOpenInvariants(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	cfg := resilience.DefaultCircuitConfig()
+	cfg.FailureThreshold = 1
+	cfg.OpenDuration = configkit.Duration(30 * time.Second)
+	cfg.MaxOpenDuration = configkit.Duration(5 * time.Minute)
+	cfg.MaxRestarts = 2
+	cfg.CrashWindow = configkit.Duration(5 * time.Minute)
+	cfg.QuarantineCooldown = configkit.Duration(15 * time.Minute)
+	cfg.RestartInitial = configkit.Duration(time.Second)
+	cfg.RestartMax = configkit.Duration(4 * time.Second)
+
+	var quarantineEntries int
+	sup := resilience.NewSupervisor(resilience.DependencyMCP, "stale", cfg, func() time.Time { return now }, func(ev resilience.TransitionEvent) {
+		if ev.QuarantineEntered {
+			quarantineEntries++
+		}
+	})
+
+	p1, err := sup.AllowCall()
+	if err != nil {
+		t.Fatalf("AllowCall p1: %v", err)
+	}
+	staleSuccess, err := sup.AllowCall()
+	if err != nil {
+		t.Fatalf("AllowCall staleSuccess: %v", err)
+	}
+	staleFailure, err := sup.AllowCall()
+	if err != nil {
+		t.Fatalf("AllowCall staleFailure: %v", err)
+	}
+	p1.Complete(resilience.ProbeFailure, "timeout")
+	if sup.Snapshot().State != resilience.CircuitOpen {
+		t.Fatalf("state after p1 failure = %s, want open", sup.Snapshot().State)
+	}
+
+	staleSuccess.Complete(resilience.ProbeSuccess, "late_ok")
+	if sup.Snapshot().State != resilience.CircuitOpen {
+		t.Fatalf("stale non-probe success corrupted Open state: %s", sup.Snapshot().State)
+	}
+
+	now = now.Add(30 * time.Second)
+	halfProbe, err := sup.AllowCall()
+	if err != nil {
+		t.Fatalf("AllowCall halfProbe: %v", err)
+	}
+	staleFailure.Complete(resilience.ProbeFailure, "late_fail")
+	if sup.Snapshot().State != resilience.CircuitHalfOpen {
+		t.Fatalf("stale non-probe failure corrupted HalfOpen state: %s", sup.Snapshot().State)
+	}
+	if _, err := sup.AllowCall(); !fault.HasCode(err, resilience.ErrCircuitOpen) {
+		t.Fatalf("concurrent AllowCall while halfProbe active = %v, want %s", err, resilience.ErrCircuitOpen)
+	}
+	halfProbe.Complete(resilience.ProbeSuccess, "ok")
+	if sup.Snapshot().State != resilience.CircuitClosed {
+		t.Fatalf("state after halfProbe success = %s, want closed", sup.Snapshot().State)
+	}
+
+	sup.RecordRestartAttempt("oom")
+	now = now.Add(time.Second)
+	sup.RecordRestartAttempt("oom")
+	if _, err := sup.AllowRestart(); !fault.HasCode(err, resilience.ErrQuarantined) {
+		t.Fatalf("AllowRestart quarantine = %v, want %s", err, resilience.ErrQuarantined)
+	}
+	if quarantineEntries != 1 {
+		t.Fatalf("quarantineEntries = %d, want 1", quarantineEntries)
+	}
+
+	now = now.Add(15 * time.Minute)
+	qProbe, err := sup.AllowCall()
+	if err != nil {
+		t.Fatalf("AllowCall post-quarantine probe: %v", err)
+	}
+	qProbe.Complete(resilience.ProbeFailure, "still_crashing")
+	snap := sup.Snapshot()
+	if !snap.OpenUntil.Equal(now.Add(15 * time.Minute)) {
+		t.Fatalf("post-quarantine failed probe OpenUntil = %s, want %s (must not shrink below QuarantineCooldown)", snap.OpenUntil, now.Add(15*time.Minute))
+	}
+	if quarantineEntries != 1 {
+		t.Fatalf("quarantineEntries after half-open transitions = %d, want 1", quarantineEntries)
+	}
+
+	shortCfg := cfg
+	shortCfg.QuarantineCooldown = configkit.Duration(time.Minute)
+	shortCfg.CrashWindow = configkit.Duration(5 * time.Minute)
+	shortNow := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	shortSup := resilience.NewSupervisor(resilience.DependencyPlugin, "shortq", shortCfg, func() time.Time { return shortNow }, nil)
+	shortSup.RecordRestartAttempt("crash")
+	shortNow = shortNow.Add(time.Second)
+	shortSup.RecordRestartAttempt("crash")
+	if _, err := shortSup.AllowRestart(); !fault.HasCode(err, resilience.ErrQuarantined) {
+		t.Fatalf("shortSup AllowRestart quarantine = %v, want %s", err, resilience.ErrQuarantined)
+	}
+	epochBefore := shortSup.Snapshot().QuarantineEpoch
+	shortNow = shortNow.Add(time.Minute)
+	shortProbe, err := shortSup.AllowCall()
+	if err != nil {
+		t.Fatalf("shortSup post-quarantine AllowCall: %v", err)
+	}
+	wait, err := shortSup.AllowRestart()
+	if err != nil || wait != 0 {
+		t.Fatalf("shortSup AllowRestart during post-quarantine half-open probe = (%s, %v), want (0, nil)", wait, err)
+	}
+	if shortSup.Snapshot().QuarantineEpoch != epochBefore {
+		t.Fatalf("QuarantineEpoch incremented during half-open probe: got %d want %d", shortSup.Snapshot().QuarantineEpoch, epochBefore)
+	}
+	shortProbe.Complete(resilience.ProbeSuccess, "recovered")
+	if shortSup.Snapshot().Quarantined || shortSup.Snapshot().State != resilience.CircuitClosed {
+		t.Fatalf("shortSup after recovery = %+v, want closed & unquarantined", shortSup.Snapshot())
 	}
 }

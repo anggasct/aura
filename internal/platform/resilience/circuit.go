@@ -53,15 +53,16 @@ type Snapshot struct {
 }
 
 type TransitionEvent struct {
-	Kind            DependencyKind
-	ID              string
-	FromState       CircuitState
-	ToState         CircuitState
-	Quarantined     bool
-	QuarantineEpoch uint64
-	Reason          string
-	OpenUntil       time.Time
-	Timestamp       time.Time
+	Kind              DependencyKind
+	ID                string
+	FromState         CircuitState
+	ToState           CircuitState
+	Quarantined       bool
+	QuarantineEntered bool
+	QuarantineEpoch   uint64
+	Reason            string
+	OpenUntil         time.Time
+	Timestamp         time.Time
 }
 
 type CallPermit struct {
@@ -145,6 +146,11 @@ func (s *Supervisor) AllowCall() (*CallPermit, error) {
 		from := s.state
 		s.state = CircuitHalfOpen
 		s.probeActive = true
+		if s.quarantined {
+			s.restarts = nil
+			s.restartBackoffStep = 0
+			s.nextRestartAt = time.Time{}
+		}
 		s.updatedAt = now
 		ev := s.transitionEventLocked(from, CircuitHalfOpen, "probe_admitted", now)
 		event = &ev
@@ -197,6 +203,14 @@ func (s *Supervisor) completeCall(probe bool, outcome ProbeOutcome, reason strin
 		now := s.now().UTC()
 		var event *TransitionEvent
 		s.mu.Lock()
+		if !probe {
+			if s.state == CircuitClosed {
+				s.consecutiveFailures = 0
+				s.updatedAt = now
+			}
+			s.mu.Unlock()
+			return
+		}
 		from := s.state
 		wasQuarantined := s.quarantined
 		s.state = CircuitClosed
@@ -220,34 +234,49 @@ func (s *Supervisor) completeCall(probe bool, outcome ProbeOutcome, reason strin
 		now := s.now().UTC()
 		var event *TransitionEvent
 		s.mu.Lock()
-		s.consecutiveFailures++
-		s.updatedAt = now
-		if probe || s.state == CircuitHalfOpen {
-			from := s.state
-			s.probeActive = false
-			s.state = CircuitOpen
-			openDur := time.Duration(s.cfg.OpenDuration)
-			maxOpen := time.Duration(s.cfg.MaxOpenDuration)
-			if s.currentOpenDuration <= 0 {
-				s.currentOpenDuration = openDur
-			} else {
-				doubled := s.currentOpenDuration * 2
-				if doubled > maxOpen || doubled < s.currentOpenDuration {
-					doubled = maxOpen
-				}
-				s.currentOpenDuration = doubled
+		if !probe {
+			if s.state != CircuitClosed {
+				s.mu.Unlock()
+				return
 			}
-			s.openUntil = now.Add(s.currentOpenDuration)
-			ev := s.transitionEventLocked(from, CircuitOpen, reason, now)
-			event = &ev
-		} else if s.state == CircuitClosed && s.consecutiveFailures >= s.cfg.FailureThreshold {
-			from := s.state
-			s.state = CircuitOpen
-			s.currentOpenDuration = time.Duration(s.cfg.OpenDuration)
-			s.openUntil = now.Add(s.currentOpenDuration)
-			ev := s.transitionEventLocked(from, CircuitOpen, reason, now)
-			event = &ev
+			s.consecutiveFailures++
+			s.updatedAt = now
+			if s.consecutiveFailures >= s.cfg.FailureThreshold {
+				from := s.state
+				s.state = CircuitOpen
+				s.currentOpenDuration = time.Duration(s.cfg.OpenDuration)
+				s.openUntil = now.Add(s.currentOpenDuration)
+				ev := s.transitionEventLocked(from, CircuitOpen, reason, now)
+				event = &ev
+			}
+			s.mu.Unlock()
+			s.emit(event)
+			return
 		}
+		from := s.state
+		s.consecutiveFailures++
+		s.probeActive = false
+		s.state = CircuitOpen
+		openDur := time.Duration(s.cfg.OpenDuration)
+		capDur := time.Duration(s.cfg.MaxOpenDuration)
+		if s.quarantined {
+			if qDur := time.Duration(s.cfg.QuarantineCooldown); qDur > capDur {
+				capDur = qDur
+			}
+		}
+		if s.currentOpenDuration <= 0 {
+			s.currentOpenDuration = openDur
+		} else {
+			doubled := s.currentOpenDuration * 2
+			if doubled > capDur || doubled < s.currentOpenDuration {
+				doubled = capDur
+			}
+			s.currentOpenDuration = doubled
+		}
+		s.openUntil = now.Add(s.currentOpenDuration)
+		s.updatedAt = now
+		ev := s.transitionEventLocked(from, CircuitOpen, reason, now)
+		event = &ev
 		s.mu.Unlock()
 		s.emit(event)
 	}
@@ -262,6 +291,10 @@ func (s *Supervisor) AllowRestart() (time.Duration, error) {
 
 	s.mu.Lock()
 	s.pruneRestartsLocked(now)
+	if s.state == CircuitHalfOpen && s.probeActive {
+		s.mu.Unlock()
+		return 0, nil
+	}
 	if s.quarantined && now.Before(s.openUntil) {
 		err := s.blockedErrorLocked()
 		s.mu.Unlock()
@@ -282,6 +315,7 @@ func (s *Supervisor) AllowRestart() (time.Duration, error) {
 		s.openUntil = now.Add(s.currentOpenDuration)
 		s.updatedAt = now
 		ev := s.transitionEventLocked(from, CircuitOpen, reason, now)
+		ev.QuarantineEntered = true
 		event = &ev
 		err := s.blockedErrorLocked()
 		s.mu.Unlock()

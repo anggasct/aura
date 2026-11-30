@@ -608,6 +608,7 @@ type toolWiring struct {
 	fullViewLimit            func(sessionID string) int
 	observeTaintRelief       func(ctx context.Context, toolName, relief, outcome string)
 	observeTaintedTrustGrant func(ctx context.Context, outcome string)
+	resilience               *telemetry.ResilienceRecorder
 }
 
 type toolExecutorInput struct {
@@ -673,6 +674,7 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 		ApprovalFullViewLimit: wiring.fullViewLimit,
 		Clock:                 in.clock,
 		Retry:                 retryCfg,
+		Resilience:            wiring.resilience,
 		WebOnly: toolbroker.WebOnlyLimits{
 			Fetches: in.result.Config.Tools.Fetch.WebOnlyFetchesPerRun,
 			Queries: in.result.Config.Tools.WebSearch.WebOnlyQueriesPerRun,
@@ -1407,6 +1409,10 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	if err != nil {
 		return toolWiring{}, err
 	}
+	resilienceRecorder, err := telemetry.NewResilienceRecorder(meters)
+	if err != nil {
+		return toolWiring{}, err
+	}
 	personaRecorder, err := telemetry.NewPersonaRecorder(meters)
 	if err != nil {
 		return toolWiring{}, err
@@ -1495,6 +1501,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		fullViewLimit:            approval.FullViewLimit(approvalTargets),
 		observeTaintRelief:       toolRecorder.RecordTaintRelief,
 		observeTaintedTrustGrant: toolRecorder.RecordTaintedTrustGrant,
+		resilience:               resilienceRecorder,
 	}, nil
 }
 
