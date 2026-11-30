@@ -1,10 +1,12 @@
 package schedule
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -405,6 +407,48 @@ type turnEnd struct {
 	outcome    *turnOutcome
 }
 
+const notifyErrorPrefix = "notify_failed:"
+
+func isValidSafeErrorCode(code string) bool {
+	if code == "" || len(code) > 64 {
+		return false
+	}
+	first := code[0]
+	if (first < 'a' || first > 'z') && (first < '0' || first > '9') {
+		return false
+	}
+	for i := 1; i < len(code); i++ {
+		c := code[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func sanitizeNotifyErrorCode(err error) string {
+	code, ok := fault.CodeString(err)
+	if !ok || !isValidSafeErrorCode(code) {
+		return notifyErrorPrefix + "unknown"
+	}
+	return notifyErrorPrefix + code
+}
+
+func decodeNotifyJournal(raw []byte) string {
+	text := string(raw)
+	switch {
+	case text == "", text == notifySent:
+		return ""
+	case text == notifyFailed:
+		return notifyErrorPrefix + "unknown"
+	case strings.HasPrefix(text, notifyErrorPrefix):
+		return text
+	default:
+		return notifyErrorPrefix + "unknown"
+	}
+}
+
 func (r *Runner) conclude(ctx context.Context, inv durable.Invocation, end *turnEnd) error {
 	occurrence, outcome := end.occurrence, end.outcome
 	switch outcome.Kind {
@@ -418,17 +462,33 @@ func (r *Runner) conclude(ctx context.Context, inv durable.Invocation, end *turn
 			return settledElsewhere(err)
 		}
 	}
-	if err := r.notifyOutcome(ctx, inv, end); err != nil {
+	notifyErrCode, err := r.notifyOutcome(ctx, inv, end)
+	if err != nil {
 		return err
 	}
-	terminal := settlement{state: OccurrenceCompleted, turnID: outcome.TurnID}
-	if !outcome.Succeeded {
-		terminal = settlement{state: OccurrenceFailed, turnID: outcome.TurnID, safeErrorCode: outcome.SafeErrorCode}
+	var terminal settlement
+	switch {
+	case !outcome.Succeeded:
+		terminal = settlement{
+			state:         OccurrenceFailed,
+			turnID:        outcome.TurnID,
+			safeErrorCode: cmp.Or(outcome.SafeErrorCode, notifyErrCode),
+			notifyFailed:  notifyErrCode != "",
+		}
+	case notifyErrCode != "":
+		terminal = settlement{
+			state:         OccurrenceFailed,
+			turnID:        outcome.TurnID,
+			safeErrorCode: notifyErrCode,
+			notifyFailed:  true,
+		}
+	default:
+		terminal = settlement{state: OccurrenceCompleted, turnID: outcome.TurnID}
 	}
 	return r.settle(ctx, occurrence, &terminal)
 }
 
-func (r *Runner) notifyOutcome(ctx context.Context, inv durable.Invocation, n *turnEnd) error {
+func (r *Runner) notifyOutcome(ctx context.Context, inv durable.Invocation, n *turnEnd) (string, error) {
 	priority := PriorityInfo
 	if !n.outcome.Succeeded {
 		priority = PriorityWarning
@@ -437,30 +497,47 @@ func (r *Runner) notifyOutcome(ctx context.Context, inv durable.Invocation, n *t
 		Producer: "cron", Key: "cron:" + n.occurrence.ID, Priority: priority,
 		DestinationAlias: n.outcome.Destination, Text: n.outcome.Text, Tainted: n.outcome.Tainted,
 	}
-	_, err := inv.RunAction(ctx, actionNotify, func(actionCtx context.Context) ([]byte, error) {
+	raw, err := inv.RunAction(ctx, actionNotify, func(actionCtx context.Context) ([]byte, error) {
 		err := r.notify.Notify(actionCtx, req)
 		if durable.Preempted(actionCtx) {
 			return nil, context.Cause(actionCtx)
 		}
 		if err != nil {
-			r.logger.WarnContext(actionCtx, "schedule notification failed", "component", "schedule", "error", err)
-			return []byte(notifyFailed), nil
+			safeCode := sanitizeNotifyErrorCode(err)
+			r.logger.WarnContext(
+				actionCtx,
+				"schedule notification failed",
+				"component", "schedule",
+				"job_id", n.occurrence.JobID,
+				"occurrence_id", n.occurrence.ID,
+				"destination", n.outcome.Destination,
+				"error_code", safeCode,
+				"error", err,
+			)
+			return []byte(safeCode), nil
 		}
 		return []byte(notifySent), nil
 	})
-	return err
+	if err != nil {
+		return "", err
+	}
+	return decodeNotifyJournal(raw), nil
 }
 
 type settlement struct {
 	state         string
 	turnID        string
 	safeErrorCode string
+	notifyFailed  bool
 }
 
 func (r *Runner) settle(ctx context.Context, occurrence *Occurrence, terminal *settlement) error {
 	now := r.now()
 	if err := r.jobs.SettleOccurrence(ctx, occurrence.ID, terminal.state, terminal.turnID, "", terminal.safeErrorCode, now); err != nil {
 		return settledElsewhere(err)
+	}
+	if terminal.notifyFailed || strings.HasPrefix(terminal.safeErrorCode, notifyErrorPrefix) {
+		r.observe(ctx, &Observation{State: terminal.state, Result: ResultNotifyFailed})
 	}
 	settled := *occurrence
 	settled.State = terminal.state

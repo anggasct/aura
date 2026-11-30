@@ -11,11 +11,12 @@ import (
 )
 
 const (
-	MetricScheduleFiresTotal   = "schedule.fires.total"
-	MetricScheduleFireLag      = "schedule.fire.lag"
-	MetricScheduleSettlesTotal = "schedule.settles.total"
-	MetricScheduleSettleAge    = "schedule.settle.age"
-	MetricScheduleRetriesTotal = "schedule.retries.total"
+	MetricScheduleFiresTotal          = "schedule.fires.total"
+	MetricScheduleFireLag             = "schedule.fire.lag"
+	MetricScheduleSettlesTotal        = "schedule.settles.total"
+	MetricScheduleSettleAge           = "schedule.settle.age"
+	MetricScheduleRetriesTotal        = "schedule.retries.total"
+	MetricScheduleNotifyFailuresTotal = "schedule.notify_failures.total"
 )
 
 const (
@@ -31,11 +32,12 @@ type ScheduleObservation struct {
 }
 
 type ScheduleRecorder struct {
-	fires   metric.Int64Counter
-	lag     metric.Float64Histogram
-	settles metric.Int64Counter
-	age     metric.Float64Histogram
-	retries metric.Int64Counter
+	fires          metric.Int64Counter
+	lag            metric.Float64Histogram
+	settles        metric.Int64Counter
+	age            metric.Float64Histogram
+	retries        metric.Int64Counter
+	notifyFailures metric.Int64Counter
 }
 
 func NewScheduleRecorder(mp metric.MeterProvider) (*ScheduleRecorder, error) {
@@ -65,6 +67,10 @@ func NewScheduleRecorder(mp metric.MeterProvider) (*ScheduleRecorder, error) {
 		metric.WithDescription("overload retries")); err != nil {
 		return nil, fmt.Errorf("telemetry: create schedule retries counter: %w", err)
 	}
+	if recorder.notifyFailures, err = meter.Int64Counter(MetricScheduleNotifyFailuresTotal,
+		metric.WithDescription("schedule notification failures")); err != nil {
+		return nil, fmt.Errorf("telemetry: create schedule notify failures counter: %w", err)
+	}
 	return recorder, nil
 }
 
@@ -85,5 +91,7 @@ func (r *ScheduleRecorder) Record(ctx context.Context, observation *ScheduleObse
 		r.age.Record(ctx, observation.Age.Seconds(), opt)
 	case "retried":
 		r.retries.Add(ctx, 1, opt)
+	case "notify_failed":
+		r.notifyFailures.Add(ctx, 1, opt)
 	}
 }

@@ -503,13 +503,13 @@ func TestServerScheduleRunCompletesItsTurn(t *testing.T) {
 	awaitSchedule(t, "the fired occurrence settles", func() bool {
 		return countRows(t, db, `SELECT COUNT(*) FROM scheduled_occurrence WHERE id = ? AND state <> 'fired'`, occurrenceID) == 1
 	})
-	var state, turnID, scheduledFor string
-	if err := db.QueryRowContext(t.Context(), `SELECT state, COALESCE(turn_id, ''), scheduled_for_utc FROM scheduled_occurrence WHERE id = ?`, occurrenceID).
-		Scan(&state, &turnID, &scheduledFor); err != nil {
+	var state, turnID, safeErrorCode, scheduledFor string
+	if err := db.QueryRowContext(t.Context(), `SELECT state, COALESCE(turn_id, ''), COALESCE(safe_error_code, ''), scheduled_for_utc FROM scheduled_occurrence WHERE id = ?`, occurrenceID).
+		Scan(&state, &turnID, &safeErrorCode, &scheduledFor); err != nil {
 		t.Fatalf("read the occurrence: %v", err)
 	}
-	if state != "completed" || turnID == "" {
-		t.Fatalf("occurrence = %s with turn %q, want completed with a turn", state, turnID)
+	if state != "failed" || turnID == "" || safeErrorCode != "notify_failed:unknown_alias" {
+		t.Fatalf("occurrence = %s with turn %q error %q, want failed with turn and notify_failed:unknown_alias", state, turnID, safeErrorCode)
 	}
 	instant, err := time.Parse(time.RFC3339Nano, scheduledFor)
 	if err != nil {

@@ -357,3 +357,66 @@ func TestWriteGuardSeesARunStartedOutsideCommit(t *testing.T) {
 		t.Fatal("a run started before Commit went unnoticed")
 	}
 }
+
+func TestCronRunsSurfacesSafeErrorCode(t *testing.T) {
+	rig := newScheduleRig(t, nil)
+	owner := operation.Caller{Surface: operation.SurfaceChat, PrincipalID: principal.OwnerID, Class: principal.ClassOwner, Direct: true}
+	created, err := rig.service.Create(t.Context(), &JobSpec{
+		Name: "digest", CronExpression: "0 9 * * *", Timezone: "UTC", Prompt: "check status", Context: ContextFull,
+		OriginChannel: "telegram", OriginDestination: "me", OverlapPolicy: OverlapSkip,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	t1 := time.Date(2026, 9, 12, 9, 0, 0, 0, time.UTC)
+	t2 := t1.Add(24 * time.Hour)
+	t3 := t2.Add(24 * time.Hour)
+	occ1 := Occurrence{ID: "occ-1", JobID: created.ID, JobVersion: created.Version, ScheduledForUTC: t1, State: OccurrenceFired, CreatedAt: t1, UpdatedAt: t1}
+	if err := rig.store.RecordFire(t.Context(), &occ1); err != nil {
+		t.Fatalf("RecordFire(1): %v", err)
+	}
+	if err := rig.store.SettleOccurrence(t.Context(), occ1.ID, OccurrenceCompleted, "turn-ok", "", "", t1.Add(time.Minute)); err != nil {
+		t.Fatalf("SettleOccurrence(1): %v", err)
+	}
+	occ2 := Occurrence{ID: "occ-2", JobID: created.ID, JobVersion: created.Version, ScheduledForUTC: t2, State: OccurrenceFired, CreatedAt: t2, UpdatedAt: t2}
+	if err := rig.store.RecordFire(t.Context(), &occ2); err != nil {
+		t.Fatalf("RecordFire(2): %v", err)
+	}
+	if err := rig.store.SettleOccurrence(t.Context(), occ2.ID, OccurrenceFailed, "turn-notify", "", "notify_failed:channel_unknown", t2.Add(time.Minute)); err != nil {
+		t.Fatalf("SettleOccurrence(2): %v", err)
+	}
+	occ3 := Occurrence{ID: "occ-3", JobID: created.ID, JobVersion: created.Version, ScheduledForUTC: t3, State: OccurrenceFired, CreatedAt: t3, UpdatedAt: t3}
+	if err := rig.store.RecordFire(t.Context(), &occ3); err != nil {
+		t.Fatalf("RecordFire(3): %v", err)
+	}
+	if err := rig.store.SettleOccurrence(t.Context(), occ3.ID, OccurrenceFailed, "turn-err", "", "model_unavailable", t3.Add(time.Minute)); err != nil {
+		t.Fatalf("SettleOccurrence(3): %v", err)
+	}
+
+	runs, err := rig.Registry.Invoke(t.Context(), "cron.runs", &operation.Call{Caller: owner, Input: json.RawMessage(`{"id":"` + created.ID + `"}`)})
+	if err != nil {
+		t.Fatalf("cron.runs: %v", err)
+	}
+	var payload struct {
+		Rows []listedRun `json:"rows"`
+	}
+	if err := json.Unmarshal(runs.Data, &payload); err != nil {
+		t.Fatalf("decode cron.runs: %v", err)
+	}
+	if len(payload.Rows) != 3 {
+		t.Fatalf("rows = %d, want 3", len(payload.Rows))
+	}
+	gotByID := map[string]listedRun{}
+	for _, row := range payload.Rows {
+		gotByID[row.ID] = row
+	}
+	if gotByID[occ1.ID].Error != "" || gotByID[occ1.ID].State != OccurrenceCompleted {
+		t.Errorf("clean run = %+v, want completed with empty error", gotByID[occ1.ID])
+	}
+	if gotByID[occ2.ID].Error != "notify_failed:channel_unknown" || gotByID[occ2.ID].Turn != "turn-notify" {
+		t.Errorf("notify-failed run = %+v, want notify_failed:channel_unknown with turn-notify", gotByID[occ2.ID])
+	}
+	if gotByID[occ3.ID].Error != "model_unavailable" {
+		t.Errorf("turn-failed run = %+v, want model_unavailable", gotByID[occ3.ID])
+	}
+}
