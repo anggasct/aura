@@ -17,6 +17,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	policy "github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -985,4 +986,99 @@ func TestHoldsApprovalTarget(t *testing.T) {
 	if !rig.adapter.HoldsApprovalTarget("session-1") || rig.adapter.HoldsApprovalTarget("session-2") {
 		t.Error("HoldsApprovalTarget does not follow remembered targets")
 	}
+}
+
+type fakeScopedGrantRecorder struct {
+	mu       sync.Mutex
+	requests []approval.ScopedGrantRequest
+	err      error
+	onRecord func()
+}
+
+func (f *fakeScopedGrantRecorder) RecordScopedGrant(_ context.Context, req *approval.ScopedGrantRequest) error {
+	f.mu.Lock()
+	f.requests = append(f.requests, *req)
+	err := f.err
+	hook := f.onRecord
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return err
+}
+
+func TestChannelsExecScopedGrantCards(t *testing.T) {
+	t.Run("owner clean card offers Always allow button and records before editing card", func(t *testing.T) {
+		editsAtRecord := -1
+		var rig *approvalRig
+		rec := &fakeScopedGrantRecorder{
+			onRecord: func() { editsAtRecord = len(rig.h.api.callsOf("editMessageText")) },
+		}
+		rig = newApprovalRig(t, accessOpts{settings: access.Settings{ScopedGrants: rec}})
+		synctest.Test(t, func(t *testing.T) {
+			rig.adapter.rememberTarget("session-owner", ownerTarget(privateDest(ownerUserID)))
+			prompt := approvalPrompt("session-owner", principal.OwnerID)
+			prompt.ToolName = "exec"
+			prompt.ScopedGrantKey = "exec:prefix:go test"
+			prompt.ScopedGrantLabel = "go test *"
+			result := rig.decide(t.Context(), prompt)
+			card := rig.mustCard(t, 1)
+			alwaysData := card.data(t, "Always allow go test *")
+			if len(alwaysData) != 40 {
+				t.Fatalf("callback len = %d, want 40", len(alwaysData))
+			}
+			rig.press(t, "cb-always", ownerUserID, card, alwaysData)
+			outcome, done := settled(result)
+			if !done || !outcome.accepted || outcome.err != nil {
+				t.Fatalf("outcome = %+v (done=%v), want accepted", outcome, done)
+			}
+			if len(rec.requests) != 1 || rec.requests[0].GrantKey != "exec:prefix:go test" || rec.requests[0].ToolName != "exec" {
+				t.Fatalf("recorded scoped grants = %+v", rec.requests)
+			}
+			edits := rig.h.api.callsOf("editMessageText")
+			editText, _ := edits[len(edits)-1].body["text"].(string)
+			if len(edits) == 0 || !strings.Contains(editText, "Always allowed (go test *)") {
+				t.Fatalf("card edit missing scoped outcome line: %q", editText)
+			}
+			if editsAtRecord != 0 {
+				t.Fatalf("editMessageText calls at record time = %d, want 0", editsAtRecord)
+			}
+		})
+	})
+
+	t.Run("record failure downgrades outcome line to Approved and tainted omits button", func(t *testing.T) {
+		rec := &fakeScopedGrantRecorder{err: errors.New("limit reached")}
+		rig := newApprovalRig(t, accessOpts{settings: access.Settings{ScopedGrants: rec}})
+		synctest.Test(t, func(t *testing.T) {
+			rig.adapter.rememberTarget("session-owner", ownerTarget(privateDest(ownerUserID)))
+			prompt := approvalPrompt("session-owner", principal.OwnerID)
+			prompt.ToolName = "exec"
+			prompt.ScopedGrantKey = "exec:prefix:go test"
+			prompt.ScopedGrantLabel = "go test *"
+			result := rig.decide(t.Context(), prompt)
+			card := rig.mustCard(t, 1)
+			rig.press(t, "cb-fail", ownerUserID, card, card.data(t, "Always allow go test *"))
+			if outcome, done := settled(result); !done || !outcome.accepted {
+				t.Fatalf("record failure should still approve current call: %+v", outcome)
+			}
+			edits := rig.h.api.callsOf("editMessageText")
+			editText, _ := edits[len(edits)-1].body["text"].(string)
+			if len(edits) == 0 || strings.Contains(editText, "Always allowed") || !strings.Contains(editText, "Approved") {
+				t.Fatalf("record failure must downgrade outcome to Approved: %q", editText)
+			}
+
+			taintedPrompt := approvalPrompt("session-owner", principal.OwnerID)
+			taintedPrompt.ToolName = "exec"
+			taintedPrompt.ReasonCode = policy.ReasonUntrustedInput
+			taintedPrompt.ScopedGrantKey = "exec:prefix:go test"
+			taintedPrompt.ScopedGrantLabel = "go test *"
+			res2 := rig.decide(t.Context(), taintedPrompt)
+			card2 := rig.mustCard(t, 2)
+			if len(card2.buttons) != 2 {
+				t.Fatalf("tainted card must omit standing button, got %+v", card2.buttons)
+			}
+			rig.press(t, "cb-tainted-reject", ownerUserID, card2, card2.data(t, "Reject"))
+			_, _ = settled(res2)
+		})
+	})
 }

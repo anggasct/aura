@@ -22,10 +22,13 @@ type authorization struct {
 	decision   approval.PolicyDecision
 	expiry     time.Time
 	standing   bool
+	scopedAuto bool
 
 	previewLines []string
 
-	standingAllowed bool
+	standingAllowed  bool
+	scopedGrantKey   string
+	scopedGrantLabel string
 }
 
 func (a *authorization) forOperation() bool {
@@ -61,7 +64,7 @@ func (b *Broker) decideAuthorizationWith(turnCtx, callCtx context.Context, call 
 		return ApprovalRejected, err
 	}
 	key := toolKey(call.canonical)
-	if call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing {
+	if call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto {
 		if call.forOperation() && !b.sessionReachable(call.canonical.SessionID) {
 			return ApprovalMissing, operationNoApprover(call.canonical, call.definition)
 		}
@@ -104,6 +107,9 @@ func unattendedRefusal(request *ToolRequest, definition *tools.Definition) error
 }
 
 func (b *Broker) approvalAnswer(ctx context.Context, call *authorization) (string, error) {
+	if call.scopedAuto {
+		return ApprovalAuto, nil
+	}
 	if call.standing {
 		return ApprovalStanding, nil
 	}

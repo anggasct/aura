@@ -3,8 +3,10 @@ package terminal
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"iter"
+	"log/slog"
 	goruntime "runtime"
 	"strconv"
 	"strings"
@@ -12,8 +14,11 @@ import (
 	"testing"
 	"time"
 
+	kitapproval "github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools/displaytest"
 )
 
@@ -490,7 +495,7 @@ func TestApprovalBridgeSecondAskFailsClosedWhileServing(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("second concurrent ask blocked instead of failing closed")
 	}
-	ask.answer(true)
+	ask.answer(approvalDecision{accepted: true})
 	if err := <-first; err != nil {
 		t.Fatalf("first ask ended with error: %v", err)
 	}
@@ -547,5 +552,120 @@ func TestApprovalCardStatesTheContentUnverifiedReason(t *testing.T) {
 	lines := strings.Split(rendered, "\n")
 	if lines[1] != approval.ContentUnverifiedNotice || strings.Contains(rendered, approval.UntrustedInputNotice) {
 		t.Errorf("card does not state the unverified content reason on the line after its header: %q", lines[:3])
+	}
+}
+
+type terminalScopedRecorder struct {
+	mu       sync.Mutex
+	requests []kitapproval.ScopedGrantRequest
+	err      error
+}
+
+func (r *terminalScopedRecorder) RecordScopedGrant(_ context.Context, req *kitapproval.ScopedGrantRequest) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.requests = append(r.requests, *req)
+	return r.err
+}
+
+func TestChannelsExecScopedGrantCards(t *testing.T) {
+	cleanCard := &ApprovalCard{
+		ToolName:         "exec",
+		ToolVersion:      "v1",
+		SessionID:        "sess-1",
+		PrincipalID:      principal.OwnerID,
+		Arguments:        `{"command":["go","test","./..."]}`,
+		ScopedGrantKey:   "exec:prefix:go test",
+		ScopedGrantLabel: "go test *",
+	}
+	rendered := renderApprovalCard(cleanCard, 0)
+	if !strings.Contains(rendered, `approve? [y] once / [a] always allow "go test *" / [N] deny: `) {
+		t.Fatalf("clean scoped card missing always-allow prompt:\n%s", rendered)
+	}
+
+	taintedCard := *cleanCard
+	taintedCard.ReasonCode = approval.ReasonUntrustedInput
+	renderedTainted := renderApprovalCard(&taintedCard, 0)
+	if strings.Contains(renderedTainted, "[a] always allow") || !strings.Contains(renderedTainted, "approve exactly this request? [y/N]") {
+		t.Fatalf("tainted card must omit always-allow option:\n%s", renderedTainted)
+	}
+
+	if accepted, always := approvalChoice("a", false); accepted || always {
+		t.Fatalf("approvalChoice('a', false) = (%v, %v), want (false, false)", accepted, always)
+	}
+	if accepted, always := approvalChoice("a", true); !accepted || !always {
+		t.Fatalf("approvalChoice('a', true) = (%v, %v), want (true, true)", accepted, always)
+	}
+
+	bridge := NewApprovalBridge()
+	rec := &terminalScopedRecorder{}
+	decider := ApprovalDeciderWithScopedGrants(bridge, rec, slog.New(slog.DiscardHandler))
+	done := make(chan bool, 1)
+	go func() {
+		ok, err := decider(t.Context(), &toolbroker.ApprovalPrompt{
+			ToolName:         "exec",
+			ToolVersion:      "v1",
+			SessionID:        "sess-1",
+			PrincipalID:      principal.OwnerID,
+			Arguments:        `{"command":["go","test","./..."]}`,
+			ScopedGrantKey:   "exec:prefix:go test",
+			ScopedGrantLabel: "go test *",
+		})
+		if err != nil {
+			t.Errorf("decider: %v", err)
+		}
+		done <- ok
+	}()
+	<-bridge.readyCh()
+	ask := bridge.take()
+	if ask == nil || ask.card.ScopedGrantKey != "exec:prefix:go test" || ask.card.recordAlways == nil {
+		t.Fatalf("ask card = %+v", ask)
+	}
+	ask.answer(approvalDecision{accepted: true, always: true})
+	if !<-done {
+		t.Fatal("decider returned false for always-allow")
+	}
+	if len(rec.requests) != 1 || rec.requests[0].GrantKey != "exec:prefix:go test" || rec.requests[0].OwnerID != principal.OwnerID {
+		t.Fatalf("recorded scoped grants = %+v", rec.requests)
+	}
+
+	failRec := &terminalScopedRecorder{err: errors.New("cap reached")}
+	runner := &scopedPromptRunner{
+		prompt: &toolbroker.ApprovalPrompt{
+			ToolName:         "exec",
+			ToolVersion:      "v1",
+			SessionID:        "sess-1",
+			PrincipalID:      principal.OwnerID,
+			Arguments:        `{"command":["go","test","./..."]}`,
+			ScopedGrantKey:   "exec:prefix:go test",
+			ScopedGrantLabel: "go test *",
+		},
+	}
+	console, failBridge, outBuf := newApprovalConsole(t, runner, newFakeSessions(), strings.NewReader("run\na\n"))
+	runner.decider = ApprovalDeciderWithScopedGrants(failBridge, failRec, slog.New(slog.DiscardHandler))
+	if err := console.Run(t.Context()); err != nil {
+		t.Fatalf("console.Run: %v", err)
+	}
+	if strings.Contains(outBuf.String(), "always allowed") || !strings.Contains(outBuf.String(), "approval accepted: exec@v1") {
+		t.Fatalf("record failure must downgrade terminal outcome to accepted, got:\n%s", outBuf.String())
+	}
+	if len(failRec.requests) != 1 {
+		t.Fatalf("expected 1 scoped grant attempt, got %d", len(failRec.requests))
+	}
+}
+
+type scopedPromptRunner struct {
+	decider toolbroker.ApprovalDecider
+	prompt  *toolbroker.ApprovalPrompt
+}
+
+func (r *scopedPromptRunner) Run(ctx context.Context, _ *Request) iter.Seq2[Event, error] {
+	return func(yield func(Event, error) bool) {
+		accepted, err := r.decider(ctx, r.prompt)
+		if err != nil || !accepted {
+			yield(Event{Kind: "turn.failed"}, err)
+			return
+		}
+		yield(Event{Kind: "turn.completed"}, nil)
 	}
 }

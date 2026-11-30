@@ -320,12 +320,12 @@ func (c *Console) streamTurn(turnCtx context.Context, req *Request, failed, canc
 	var expiry <-chan time.Time
 	var turnDone <-chan struct{}
 	var expiryTimer *time.Timer
-	answer := func(accepted bool, outcome string) {
+	answer := func(decision approvalDecision, outcome string) {
 		if serving == nil {
 			return
 		}
 		card := serving.card
-		serving.answer(accepted)
+		serving.answer(decision)
 		if expiryTimer != nil {
 			expiryTimer.Stop()
 			expiryTimer = nil
@@ -342,7 +342,7 @@ func (c *Console) streamTurn(turnCtx context.Context, req *Request, failed, canc
 		if serving != nil {
 			c.discardNextApproval = true
 		}
-		answer(false, outcome)
+		answer(approvalDecision{}, outcome)
 	}
 loop:
 	for {
@@ -377,7 +377,7 @@ loop:
 			if err != nil {
 				c.tty.setErr(err)
 				c.discardNextApproval = true
-				ask.answer(false)
+				ask.answer(approvalDecision{})
 				streamErr = err
 				break loop
 			}
@@ -395,20 +395,32 @@ loop:
 		case r, ok := <-answers:
 			if !ok {
 				answers = nil
-				answer(false, "rejected (input closed)")
+				answer(approvalDecision{}, "rejected (input closed)")
 				continue
 			}
 			if r.ack != nil {
 				close(r.ack)
 			}
 			if r.err != nil || r.eof {
-				answer(false, "rejected (input closed)")
+				answer(approvalDecision{}, "rejected (input closed)")
 				continue
 			}
-			if approvalAccepted(r.line) {
-				answer(true, "accepted")
-			} else {
-				answer(false, "rejected")
+			accepted, always := approvalChoice(r.line, cardOffersAlways(serving.card))
+			switch {
+			case always:
+				outcomeText := "always allowed (" + sanitizeText(serving.card.ScopedGrantLabel) + ")"
+				recorded := false
+				if serving.card.recordAlways != nil {
+					if err := serving.card.recordAlways(context.WithoutCancel(turnCtx)); err != nil {
+						outcomeText = "accepted"
+					}
+					recorded = true
+				}
+				answer(approvalDecision{accepted: true, always: true, recorded: recorded}, outcomeText)
+			case accepted:
+				answer(approvalDecision{accepted: true}, "accepted")
+			default:
+				answer(approvalDecision{}, "rejected")
 			}
 		case <-expiry:
 			rejectPending("rejected (expired)")

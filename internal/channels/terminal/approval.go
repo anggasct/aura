@@ -31,17 +31,26 @@ type ApprovalCard struct {
 	ReasonCode       string
 	TaintSource      string
 	ExpiresAt        time.Time
+	ScopedGrantKey   string
+	ScopedGrantLabel string
+	recordAlways     func(context.Context) error
+}
+
+type approvalDecision struct {
+	accepted bool
+	always   bool
+	recorded bool
 }
 
 type approvalAsk struct {
 	card    *ApprovalCard
-	reply   chan bool
+	reply   chan approvalDecision
 	claimed bool
 }
 
-func (a *approvalAsk) answer(accepted bool) {
+func (a *approvalAsk) answer(decision approvalDecision) {
 	select {
-	case a.reply <- accepted:
+	case a.reply <- decision:
 	default:
 	}
 }
@@ -57,22 +66,32 @@ func NewApprovalBridge() *ApprovalBridge {
 }
 
 func (b *ApprovalBridge) Decide(ctx context.Context, card *ApprovalCard) (bool, error) {
+	accepted, _, _, err := b.decide(ctx, card)
+	return accepted, err
+}
+
+func (b *ApprovalBridge) DecideWithScope(ctx context.Context, card *ApprovalCard) (accepted, always bool, err error) {
+	accepted, always, _, err = b.decide(ctx, card)
+	return accepted, always, err
+}
+
+func (b *ApprovalBridge) decide(ctx context.Context, card *ApprovalCard) (accepted, always, recorded bool, err error) {
 	if ctx == nil {
-		return false, fmt.Errorf("terminal: %w", errNilArgument("context"))
+		return false, false, false, fmt.Errorf("terminal: %w", errNilArgument("context"))
 	}
 	if card == nil {
-		return false, fmt.Errorf("terminal: %w", errNilArgument("card"))
+		return false, false, false, fmt.Errorf("terminal: %w", errNilArgument("card"))
 	}
 	if card.FullViewRequired {
 		if card.FullArguments == "" || len(card.FullArguments) > tools.ApprovalFullViewLimit || !kitapproval.IsValidDigest(card.ArgumentsDigest) || (card.PreviewDigest != "" && !kitapproval.IsValidDigest(card.PreviewDigest)) {
-			return false, errors.New("terminal: full-arguments approval card is incomplete or invalid")
+			return false, false, false, errors.New("terminal: full-arguments approval card is incomplete or invalid")
 		}
 	}
-	ask := &approvalAsk{card: card, reply: make(chan bool, 1)}
+	ask := &approvalAsk{card: card, reply: make(chan approvalDecision, 1)}
 	b.mu.Lock()
 	if b.pending != nil {
 		b.mu.Unlock()
-		return false, errors.New("terminal: another approval is already pending")
+		return false, false, false, errors.New("terminal: another approval is already pending")
 	}
 	b.pending = ask
 	b.mu.Unlock()
@@ -88,10 +107,10 @@ func (b *ApprovalBridge) Decide(ctx context.Context, card *ApprovalCard) (bool, 
 	default:
 	}
 	select {
-	case accepted := <-ask.reply:
-		return accepted, nil
+	case decision := <-ask.reply:
+		return decision.accepted, decision.always, decision.recorded, nil
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return false, false, false, ctx.Err()
 	}
 }
 
@@ -110,12 +129,28 @@ func (b *ApprovalBridge) take() *approvalAsk {
 	return ask
 }
 
+func cardOffersAlways(card *ApprovalCard) bool {
+	if card == nil || card.ScopedGrantKey == "" || card.ScopedGrantLabel == "" {
+		return false
+	}
+	return kitapproval.OffersScopedReason(card.ReasonCode)
+}
+
 func approvalAccepted(line string) bool {
+	accepted, _ := approvalChoice(line, false)
+	return accepted
+}
+
+func approvalChoice(line string, allowAlways bool) (accepted, always bool) {
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":
-		return true
+		return true, false
+	case "a", "always":
+		if allowAlways {
+			return true, true
+		}
 	}
-	return false
+	return false, false
 }
 
 func renderApprovalCard(card *ApprovalCard, width int) string {
@@ -158,7 +193,11 @@ func renderApprovalCard(card *ApprovalCard, width int) string {
 	if !card.ExpiresAt.IsZero() {
 		fmt.Fprintf(&b, "  expires: %s\n", card.ExpiresAt.UTC().Format(time.RFC3339))
 	}
-	b.WriteString("approve exactly this request? [y/N] ")
+	if cardOffersAlways(card) {
+		fmt.Fprintf(&b, "approve? [y] once / [a] always allow %q / [N] deny: ", sanitizeText(card.ScopedGrantLabel))
+	} else {
+		b.WriteString("approve exactly this request? [y/N] ")
+	}
 	cardText := b.String()
 	if width < 1 {
 		return cardText

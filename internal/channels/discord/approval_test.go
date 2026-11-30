@@ -1,12 +1,9 @@
 package discord
 
 import (
-	"errors"
-	"github.com/anggasct/aura/internal/platform/principal"
-	"github.com/anggasct/aura/internal/platform/tools/displaytest"
-
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +12,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/anggasct/aura/internal/channels/kit/approval"
+	policy "github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/tools/displaytest"
 )
 
 type cardPost struct {
@@ -46,11 +48,12 @@ type approvalStub struct {
 	dmCode     int
 	dmCalls    int
 	patchCodes []int
+	postNotify chan struct{}
 }
 
 func newApprovalStub(t *testing.T) *approvalStub {
 	t.Helper()
-	stub := &approvalStub{postID: "card-7", postCode: http.StatusOK, dmID: "555", dmCode: http.StatusOK}
+	stub := &approvalStub{postID: "card-7", postCode: http.StatusOK, dmID: "555", dmCode: http.StatusOK, postNotify: make(chan struct{}, 16)}
 	stub.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(io.LimitReader(r.Body, approvalHTTPBytes))
 		_ = r.Body.Close()
@@ -70,6 +73,10 @@ func newApprovalStub(t *testing.T) *approvalStub {
 			}
 		case r.Method == http.MethodPost && len(segments) == 3 && segments[0] == "channels" && segments[2] == "messages":
 			stub.posts = append(stub.posts, cardPost{channel: segments[1], body: decoded})
+			select {
+			case stub.postNotify <- struct{}{}:
+			default:
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(stub.postCode)
 			if stub.postCode == http.StatusOK {
@@ -613,4 +620,151 @@ func TestDecide_PrincipalMismatchDeclinesWithoutCard(t *testing.T) {
 	if posts, _, _ := stub.counts(); posts != 0 {
 		t.Errorf("posts = %d, want no card for a raw-id prompt", posts)
 	}
+}
+
+type discordScopedGrantRecorder struct {
+	mu       sync.Mutex
+	requests []approval.ScopedGrantRequest
+	err      error
+}
+
+func (r *discordScopedGrantRecorder) RecordScopedGrant(_ context.Context, req *approval.ScopedGrantRequest) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.requests = append(r.requests, *req)
+	return r.err
+}
+
+func discordCardButtons(t *testing.T, post cardPost) []map[string]any {
+	t.Helper()
+	components, _ := post.body["components"].([]any)
+	if len(components) != 1 {
+		t.Fatalf("card components = %v, want 1 row", post.body["components"])
+	}
+	row, _ := components[0].(map[string]any)
+	rawBtns, _ := row["components"].([]any)
+	out := make([]map[string]any, 0, len(rawBtns))
+	for _, b := range rawBtns {
+		if m, ok := b.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (s *approvalStub) waitPostIndex(t *testing.T, count int, timeout time.Duration) cardPost {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		s.mu.Lock()
+		if len(s.posts) >= count {
+			post := s.posts[count-1]
+			s.mu.Unlock()
+			return post
+		}
+		s.mu.Unlock()
+		select {
+		case <-s.postNotify:
+		case <-timer.C:
+			t.Fatalf("timed out waiting for post #%d", count)
+			return cardPost{}
+		}
+	}
+}
+
+func (s *approvalStub) lastPatchContent() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.patches) == 0 {
+		return ""
+	}
+	content, _ := s.patches[len(s.patches)-1].body["content"].(string)
+	return content
+}
+
+func TestChannelsExecScopedGrantCards(t *testing.T) {
+	t.Run("clean owner card offers Always allow button and records before editing card", func(t *testing.T) {
+		rec := &discordScopedGrantRecorder{}
+		stub := newApprovalStub(t)
+		adapter := newApprovalAdapter(t, stub, nil)
+		adapter.access.ScopedGrants = rec
+		adapter.rememberTarget("dm:777", &approvalBinding{principal: principal.OwnerID, class: principal.ClassOwner, actor: "777", channelID: "333"})
+		prompt := testPrompt("dm:777", time.Now().Add(time.Minute))
+		prompt.PrincipalID = principal.OwnerID
+		prompt.ToolName = "exec"
+		prompt.ScopedGrantKey = "exec:prefix:go test"
+		prompt.ScopedGrantLabel = "go test *"
+		result := decideAsync(t.Context(), adapter, prompt)
+		post := stub.waitPostIndex(t, 1, 5*time.Second)
+		var standingID string
+		var standingLabel string
+		for _, btn := range discordCardButtons(t, post) {
+			cid, _ := btn["custom_id"].(string)
+			lbl, _ := btn["label"].(string)
+			if strings.Contains(cid, ":s:") {
+				standingID = cid
+				standingLabel = lbl
+			}
+		}
+		if standingLabel != "Always allow go test *" || len(standingID) != 40 {
+			t.Fatalf("standing button = (%q, %q)", standingLabel, standingID)
+		}
+		adapter.resolveComponentClick(t.Context(), clickPayload("ix-scoped", "777", "", "333", standingID))
+		if outcome := awaitDecide(t, result, 5*time.Second); outcome.err != nil || !outcome.accepted {
+			t.Fatalf("outcome = %+v, want accepted", outcome)
+		}
+		if len(rec.requests) != 1 || rec.requests[0].GrantKey != "exec:prefix:go test" {
+			t.Fatalf("recorded scoped grants = %+v", rec.requests)
+		}
+		content := stub.lastPatchContent()
+		if !strings.Contains(content, "Always allowed (go test *)") {
+			t.Fatalf("patched card content = %q", content)
+		}
+	})
+
+	t.Run("record failure downgrades outcome to Approved and tainted omits button", func(t *testing.T) {
+		rec := &discordScopedGrantRecorder{err: errors.New("db failed")}
+		stub := newApprovalStub(t)
+		adapter := newApprovalAdapter(t, stub, nil)
+		adapter.access.ScopedGrants = rec
+		adapter.rememberTarget("dm:777", &approvalBinding{principal: principal.OwnerID, class: principal.ClassOwner, actor: "777", channelID: "333"})
+		prompt := testPrompt("dm:777", time.Now().Add(time.Minute))
+		prompt.PrincipalID = principal.OwnerID
+		prompt.ToolName = "exec"
+		prompt.ScopedGrantKey = "exec:prefix:go test"
+		prompt.ScopedGrantLabel = "go test *"
+		result := decideAsync(t.Context(), adapter, prompt)
+		post := stub.waitPostIndex(t, 1, 5*time.Second)
+		var standingID string
+		for _, btn := range discordCardButtons(t, post) {
+			cid, _ := btn["custom_id"].(string)
+			if strings.Contains(cid, ":s:") {
+				standingID = cid
+			}
+		}
+		adapter.resolveComponentClick(t.Context(), clickPayload("ix-fail", "777", "", "333", standingID))
+		if outcome := awaitDecide(t, result, 5*time.Second); outcome.err != nil || !outcome.accepted {
+			t.Fatalf("outcome = %+v, want accepted", outcome)
+		}
+		content := stub.lastPatchContent()
+		if strings.Contains(content, "Always allowed") || !strings.Contains(content, "Approved") {
+			t.Fatalf("record failure must downgrade outcome to Approved, got %q", content)
+		}
+
+		tainted := testPrompt("dm:777", time.Now().Add(time.Minute))
+		tainted.PrincipalID = principal.OwnerID
+		tainted.ToolName = "exec"
+		tainted.ReasonCode = policy.ReasonUntrustedInput
+		tainted.ScopedGrantKey = "exec:prefix:go test"
+		tainted.ScopedGrantLabel = "go test *"
+		res2 := decideAsync(t.Context(), adapter, tainted)
+		post2 := stub.waitPostIndex(t, 2, 5*time.Second)
+		if btns := discordCardButtons(t, post2); len(btns) != 2 {
+			t.Fatalf("tainted Discord card must have 2 buttons, got %d", len(btns))
+		}
+		_, reject := cardCustomIDs(t, post2)
+		adapter.resolveComponentClick(t.Context(), clickPayload("ix-tainted", "777", "", "333", reject))
+		_ = awaitDecide(t, res2, 5*time.Second)
+	})
 }

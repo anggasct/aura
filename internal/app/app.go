@@ -2315,9 +2315,13 @@ func (b *build) chatToolWiring(ctx context.Context) (toolWiring, error) {
 	if b.cfg.Tools != nil && chat.useTTY {
 		chat.approvals = terminal.NewApprovalBridge()
 	}
+	var scopedGrants approval.ScopedGrantRecorder
+	if b.db != nil {
+		scopedGrants = &execScopedGrantRecorder{store: shellexec.NewAllowStore(b.db), now: b.clock.Now}
+	}
 	return toolWiring{
 		observer:      b.fanoutToolObserver(nil),
-		decider:       terminal.ApprovalDecider(chat.approvals),
+		decider:       terminal.ApprovalDeciderWithScopedGrants(chat.approvals, scopedGrants, b.logger),
 		reachable:     terminal.ApprovalReachable(chat.approvals),
 		fullViewLimit: terminal.ApprovalFullViewLimit(chat.approvals),
 	}, nil

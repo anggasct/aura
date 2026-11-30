@@ -148,6 +148,8 @@ type ApprovalPrompt struct {
 	ExpiresAt        time.Time
 
 	StandingGrantAllowed bool
+	ScopedGrantKey       string
+	ScopedGrantLabel     string
 }
 
 type ApprovalDecider func(ctx context.Context, prompt *ApprovalPrompt) (bool, error)
@@ -158,6 +160,15 @@ type AccessPolicy interface {
 }
 
 type ApprovalGuard func(ctx context.Context, request *ToolRequest) (required bool, err error)
+
+type ApprovalScope struct {
+	AutoOnTainted bool   `json:"auto_on_tainted,omitempty"`
+	AutoOnClean   bool   `json:"auto_on_clean,omitempty"`
+	GrantKey      string `json:"grant_key,omitempty"`
+	GrantLabel    string `json:"grant_label,omitempty"`
+}
+
+type ApprovalScoper func(ctx context.Context, request *ToolRequest) (ApprovalScope, error)
 
 type Options struct {
 	Policy                   approval.Policy
@@ -170,6 +181,7 @@ type Options struct {
 	ApprovalDecider          ApprovalDecider
 	Access                   AccessPolicy
 	ApprovalGuards           map[string]ApprovalGuard
+	ApprovalScopers          map[string]ApprovalScoper
 	ApprovalReachable        func(sessionID string) bool
 	ApprovalFullViewLimit    func(sessionID string) int
 	HostCapabilities         []string
@@ -198,6 +210,7 @@ type Broker struct {
 	decider                  ApprovalDecider
 	access                   AccessPolicy
 	guards                   map[string]ApprovalGuard
+	scopers                  map[string]ApprovalScoper
 	approvalReachable        func(sessionID string) bool
 	approvalFullViewLimit    func(sessionID string) int
 	argumentChecks           map[string]ArgumentCheck
@@ -243,6 +256,8 @@ func New(options *Options) (*Broker, error) {
 	}
 	guards := make(map[string]ApprovalGuard, len(options.ApprovalGuards))
 	maps.Copy(guards, options.ApprovalGuards)
+	scopers := make(map[string]ApprovalScoper, len(options.ApprovalScopers))
+	maps.Copy(scopers, options.ApprovalScopers)
 	argumentChecks := make(map[string]ArgumentCheck, len(options.ArgumentChecks))
 	maps.Copy(argumentChecks, options.ArgumentChecks)
 	return &Broker{
@@ -257,6 +272,7 @@ func New(options *Options) (*Broker, error) {
 		decider:                  options.ApprovalDecider,
 		access:                   options.Access,
 		guards:                   guards,
+		scopers:                  scopers,
 		approvalReachable:        options.ApprovalReachable,
 		approvalFullViewLimit:    options.ApprovalFullViewLimit,
 		argumentChecks:           argumentChecks,
@@ -382,11 +398,13 @@ func (b *Broker) RegisterTool(definition *tools.Definition, adapter Adapter, rul
 	oldAdapter, hadOldAdapter := b.adapters[key]
 	oldPreviewer, hadOldPreviewer := b.previewers[key]
 	oldRecovery, hadOldRecovery := b.recoveries[key]
+	oldScoper, hadOldScoper := b.scopers[defCopy.Name]
 
 	b.definitions[key] = &defCopy
 	b.adapters[key] = adapter
 	delete(b.previewers, key)
 	delete(b.recoveries, key)
+	delete(b.scopers, defCopy.Name)
 
 	if err := b.engine.RegisterRule(rule); err != nil {
 		if hadOldDef {
@@ -405,6 +423,9 @@ func (b *Broker) RegisterTool(definition *tools.Definition, adapter Adapter, rul
 		if hadOldRecovery {
 			b.recoveries[key] = oldRecovery
 		}
+		if hadOldScoper {
+			b.scopers[defCopy.Name] = oldScoper
+		}
 		return err
 	}
 	return nil
@@ -421,6 +442,7 @@ func (b *Broker) UnregisterTool(toolName, toolVersion string) {
 	delete(b.previewers, key)
 	delete(b.recoveries, key)
 	delete(b.guards, toolName)
+	delete(b.scopers, toolName)
 	b.engine.UnregisterRule(toolName)
 }
 
@@ -708,6 +730,42 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				if err := b.rejectConfiguredSecretArguments(definition, canonical.Arguments); err != nil {
 					policyOutcome = PolicyOutcomeDeny
 					return ToolResult{}, err
+				}
+			}
+		}
+		if decision.Outcome == approval.OutcomeRequireApproval &&
+			class == principal.ClassOwner &&
+			definition.Operation == "" &&
+			!guarded &&
+			canonical.Origin != "" &&
+			canonical.Origin != turn.OriginChild &&
+			canonical.Origin != turn.OriginWorkflow &&
+			!unattendedRequest(&canonical, definition) {
+			scope, hasScope, scopeErr := b.evaluateApprovalScope(ctx, slot, &canonical)
+			if scopeErr != nil {
+				approvalState = ApprovalRejected
+				policyOutcome = PolicyOutcomeDeny
+				return ToolResult{}, scopeErr
+			}
+			if hasScope {
+				switch {
+				case scope.AutoOnTainted:
+					if err := b.rejectConfiguredSecretArguments(definition, canonical.Arguments); err != nil {
+						approvalState = ApprovalRejected
+						policyOutcome = PolicyOutcomeDeny
+						return ToolResult{}, err
+					}
+					call.scopedAuto = true
+				case scope.AutoOnClean && !canonical.Tainted:
+					if err := b.rejectConfiguredSecretArguments(definition, canonical.Arguments); err != nil {
+						approvalState = ApprovalRejected
+						policyOutcome = PolicyOutcomeDeny
+						return ToolResult{}, err
+					}
+					call.standing = true
+				case !canonical.Tainted && scope.GrantKey != "":
+					call.scopedGrantKey = scope.GrantKey
+					call.scopedGrantLabel = scope.GrantLabel
 				}
 			}
 		}
@@ -1150,6 +1208,64 @@ func (b *Broker) guardRequires(ctx context.Context, request *ToolRequest) (bool,
 	return required, nil
 }
 
+type approvalScopeRecord struct {
+	Scope         ApprovalScope `json:"scope"`
+	RequestDigest string        `json:"request_digest"`
+}
+
+func (b *Broker) evaluateApprovalScope(ctx context.Context, slot *toolcall.Slot, canonical *ToolRequest) (ApprovalScope, bool, error) {
+	b.mu.RLock()
+	scoper := b.scopers[canonical.ToolName]
+	b.mu.RUnlock()
+	if scoper == nil {
+		return ApprovalScope{}, false, nil
+	}
+	lookup := func(ctx context.Context) ([]byte, error) {
+		if err := contextError(ctx, canonical.Deadline); err != nil {
+			return nil, err
+		}
+		callCtx, cancel := withCallDeadline(ctx, canonical.Deadline)
+		defer cancel()
+		reqCopy := *canonical
+		reqCopy.Arguments = slices.Clone(canonical.Arguments)
+		reqCopy.Capabilities = slices.Clone(canonical.Capabilities)
+		scope, err := scoper(callCtx, &reqCopy)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(approvalScopeRecord{
+			Scope:         scope,
+			RequestDigest: canonical.RequestDigest,
+		})
+	}
+	var raw []byte
+	var err error
+	if turnScope, ok := durable.TurnScopeFrom(ctx); ok && slot != nil {
+		raw, err = turnScope.Invocation().RunAction(ctx, slot.Action("approval-scope"), lookup)
+	} else {
+		raw, err = lookup(ctx)
+	}
+	if err != nil {
+		if fault.HasCode(err, ResultDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+			return ApprovalScope{}, false, errorf(ResultDeadlineExceeded, "tool request deadline exceeded")
+		}
+		return ApprovalScope{}, false, errorf(ResultPolicyDenied, "tool %q approval scope failed closed", canonical.ToolName)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var record approvalScopeRecord
+	if err := decoder.Decode(&record); err != nil {
+		return ApprovalScope{}, false, errorf(ResultPolicyDenied, "tool %q approval scope failed closed", canonical.ToolName)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return ApprovalScope{}, false, errorf(ResultPolicyDenied, "tool %q approval scope failed closed", canonical.ToolName)
+	}
+	if record.RequestDigest != canonical.RequestDigest {
+		return ApprovalScope{}, false, errorf(ResultPolicyDenied, "tool %q has a recorded approval scope that does not belong to this request", toolKey(canonical))
+	}
+	return record.Scope, true, nil
+}
+
 func (b *Broker) standingGrant(ctx context.Context, slot *toolcall.Slot, call *authorization) (bool, error) {
 	request := call.canonical
 	if b.access == nil || request.AgentID == "" {
@@ -1350,6 +1466,8 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 		ExpiresAt:        call.expiry,
 
 		StandingGrantAllowed: call.standingAllowed,
+		ScopedGrantKey:       call.scopedGrantKey,
+		ScopedGrantLabel:     call.scopedGrantLabel,
 	}, nil
 }
 

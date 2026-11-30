@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	policy "github.com/anggasct/aura/internal/platform/approval"
@@ -107,21 +108,25 @@ type CardButtons struct {
 type CardOutcome string
 
 const (
-	CardOutcomeApproved   CardOutcome = "approved"
-	CardOutcomeAllowedFor CardOutcome = "allowed_for"
-	CardOutcomeRejected   CardOutcome = "rejected"
-	CardOutcomeExpired    CardOutcome = "expired"
-	CardOutcomeCancelled  CardOutcome = "cancelled"
-	CardOutcomeUndecided  CardOutcome = "undecided"
+	CardOutcomeApproved      CardOutcome = "approved"
+	CardOutcomeAllowedFor    CardOutcome = "allowed_for"
+	CardOutcomeAllowedScoped CardOutcome = "allowed_scoped"
+	CardOutcomeRejected      CardOutcome = "rejected"
+	CardOutcomeExpired       CardOutcome = "expired"
+	CardOutcomeCancelled     CardOutcome = "cancelled"
+	CardOutcomeUndecided     CardOutcome = "undecided"
 )
 
+const maxButtonLabelRunes = 80
+
 type OutcomeLineInput struct {
-	Persona     *auraagent.Definition
-	Outcome     CardOutcome
-	StandingTTL time.Duration
-	At          time.Time
-	Location    *time.Location
-	Clean       func(string) string
+	Persona          *auraagent.Definition
+	Outcome          CardOutcome
+	StandingTTL      time.Duration
+	ScopedGrantLabel string
+	At               time.Time
+	Location         *time.Location
+	Clean            func(string) string
 }
 
 func RenderCard(prompt *Prompt, opts CardOptions) RenderedCard {
@@ -222,6 +227,10 @@ func FormatDuration(persona *auraagent.Definition, ttl time.Duration) string {
 }
 
 func RenderButtons(persona *auraagent.Definition, standingTTL time.Duration) CardButtons {
+	return RenderScopedButtons(persona, standingTTL, "")
+}
+
+func RenderScopedButtons(persona *auraagent.Definition, standingTTL time.Duration, scopedGrantLabel string) CardButtons {
 	var def auraagent.Definition
 	if persona != nil {
 		def = *persona
@@ -230,11 +239,27 @@ func RenderButtons(persona *auraagent.Definition, standingTTL time.Duration) Car
 		Approve: def.Message(auraagent.MessageButtonApprove),
 		Reject:  def.Message(auraagent.MessageButtonReject),
 	}
-	if standingTTL > 0 {
+	switch {
+	case scopedGrantLabel != "":
+		label := tools.EscapeDisplayText(scopedGrantLabel)
+		formatted := def.FormatMessage(auraagent.MessageButtonAlwaysAllow, auraagent.ScopePlaceholder, label)
+		buttons.Standing = capButtonRunes(formatted, maxButtonLabelRunes)
+	case standingTTL > 0:
 		duration := tools.EscapeDisplayText(FormatDuration(&def, standingTTL))
-		buttons.Standing = def.FormatMessage(auraagent.MessageButtonAllowFor, auraagent.DurationPlaceholder, duration)
+		buttons.Standing = capButtonRunes(def.FormatMessage(auraagent.MessageButtonAllowFor, auraagent.DurationPlaceholder, duration), maxButtonLabelRunes)
 	}
 	return buttons
+}
+
+func capButtonRunes(text string, limit int) string {
+	if limit <= 0 || utf8.RuneCountInString(text) <= limit {
+		return text
+	}
+	runes := []rune(text)
+	if limit == 1 {
+		return "…"
+	}
+	return string(runes[:limit-1]) + "…"
 }
 
 func FormatCardTime(at time.Time, loc *time.Location) string {
@@ -265,6 +290,13 @@ func RenderOutcomeLine(in *OutcomeLineInput) string {
 	}
 	timeText := tools.EscapeDisplayText(FormatCardTime(in.At, in.Location))
 	switch in.Outcome {
+	case CardOutcomeAllowedScoped:
+		scope := tools.EscapeDisplayText(in.ScopedGrantLabel)
+		return clean(def.FormatMessage(
+			auraagent.MessageCardAllowedScoped,
+			auraagent.ScopePlaceholder, scope,
+			auraagent.TimePlaceholder, timeText,
+		))
 	case CardOutcomeAllowedFor:
 		duration := tools.EscapeDisplayText(FormatDuration(&def, in.StandingTTL))
 		return clean(def.FormatMessage(
@@ -311,7 +343,11 @@ func LongestOutcomeLine(in *OutcomeLineInput, includeStanding bool, measure func
 		CardOutcomeCancelled,
 	}
 	if includeStanding {
-		outcomes = append(outcomes, CardOutcomeAllowedFor)
+		if in.ScopedGrantLabel != "" {
+			outcomes = append(outcomes, CardOutcomeAllowedScoped)
+		} else {
+			outcomes = append(outcomes, CardOutcomeAllowedFor)
+		}
 	}
 	longest := 0
 	for _, outcome := range outcomes {

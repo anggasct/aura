@@ -1407,10 +1407,28 @@ func runRetentionSweeps(ctx context.Context, cfg *appconfig.Config, db *sql.DB, 
 	}
 }
 
+type execScopedGrantRecorder struct {
+	store *shellexec.AllowStore
+	now   func() time.Time
+}
+
+func (r *execScopedGrantRecorder) RecordScopedGrant(ctx context.Context, req *approval.ScopedGrantRequest) error {
+	if r == nil || r.store == nil || req == nil {
+		return fault.New(ErrorCodeInvalidArgument, "scoped grant recorder and request must not be nil")
+	}
+	now := time.Now
+	if r.now != nil {
+		now = r.now
+	}
+	return r.store.RecordScopedGrant(ctx, req.ToolName, req.GrantKey, req.OwnerID, now())
+}
+
 func channelAccessSettings(cfg *appconfig.Config, db *sql.DB, recorder *telemetry.AccessRecorder, runs *erasureRuns) access.Settings {
 	var grants approval.StandingGrantRecorder
+	var scopedGrants approval.ScopedGrantRecorder
 	if db != nil {
 		grants = principal.NewStandingGrantRecorder(principal.NewStandingGrantStore(db), turnstore.NewOwnerActionRecorder(db))
+		scopedGrants = &execScopedGrantRecorder{store: shellexec.NewAllowStore(db), now: time.Now}
 	} else {
 		grants = principal.NewStandingGrantRecorder(nil, nil)
 	}
@@ -1426,6 +1444,7 @@ func channelAccessSettings(cfg *appconfig.Config, db *sql.DB, recorder *telemetr
 	}
 	settings := access.Settings{
 		Grants:         grants,
+		ScopedGrants:   scopedGrants,
 		Denied:         denied,
 		ApprovalRouted: approvalRouted,
 	}
