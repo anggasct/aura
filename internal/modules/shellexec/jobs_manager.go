@@ -635,17 +635,13 @@ func classifyJobOutcome(res *sandbox.Result, stoppedByUser, shuttingDown bool) (
 	case res.PidsLimited:
 		return JobStateFailed, "failed after exceeding process limit", sigName
 	case res.Terminated:
-		if sigName != "" {
-			return JobStateFailed, signalReason(res.Signal, sigName, true), sigName
-		}
-		return JobStateFailed, "terminated before completion", sigName
+		_, _, reason := classifyExecFailure(res, sigName)
+		return JobStateFailed, reason, sigName
 	case res.ExitCode == 0 && res.Signal == 0:
 		return JobStateSucceeded, "", ""
 	default:
-		if sigName != "" {
-			return JobStateFailed, signalReason(res.Signal, sigName, false), sigName
-		}
-		return JobStateFailed, "command exited with non-zero status", ""
+		_, _, reason := classifyExecFailure(res, sigName)
+		return JobStateFailed, reason, sigName
 	}
 }
 
