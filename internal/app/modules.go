@@ -5296,7 +5296,7 @@ func (b *durableApprovalBridge) openHTTPApprovalCard(ctx context.Context, req *t
 		FullArgumentsText: fullArgs,
 		ReasonCode:        p.ReasonCode,
 		TaintSource:       p.TaintSource,
-		StandingAllowed:   p.StandingGrantAllowed && p.ScopedGrantKey == "",
+		StandingAllowed:   p.StandingGrantAllowed && p.ScopedGrantKey == "" && standingTTL > 0,
 		StandingTTL:       standingTTL,
 		ScopedGrantKey:    p.ScopedGrantKey,
 		ScopedGrantLabel:  p.ScopedGrantLabel,
