@@ -16,6 +16,16 @@ func TestLandlockWriteMaskPerABI(t *testing.T) {
 	if v1&unix.LANDLOCK_ACCESS_FS_WRITE_FILE == 0 {
 		t.Error("write mask must always include WRITE_FILE")
 	}
+	for _, right := range []uint64{
+		unix.LANDLOCK_ACCESS_FS_MAKE_DIR,
+		unix.LANDLOCK_ACCESS_FS_REMOVE_DIR,
+		unix.LANDLOCK_ACCESS_FS_REMOVE_FILE,
+		unix.LANDLOCK_ACCESS_FS_MAKE_REG,
+	} {
+		if v1&right == 0 {
+			t.Errorf("write mask must always include %#x", right)
+		}
+	}
 	if v1&unix.LANDLOCK_ACCESS_FS_READ_FILE == 0 {
 		t.Error("write mask must include the read mask")
 	}
@@ -30,6 +40,23 @@ func TestLandlockWriteMaskPerABI(t *testing.T) {
 	}
 	if v3&unix.LANDLOCK_ACCESS_FS_TRUNCATE == 0 {
 		t.Error("ABI v3 must request TRUNCATE")
+	}
+	forbiddenReadMask := uint64(
+		unix.LANDLOCK_ACCESS_FS_WRITE_FILE |
+			unix.LANDLOCK_ACCESS_FS_MAKE_REG |
+			unix.LANDLOCK_ACCESS_FS_MAKE_DIR |
+			unix.LANDLOCK_ACCESS_FS_REMOVE_FILE |
+			unix.LANDLOCK_ACCESS_FS_REMOVE_DIR |
+			unix.LANDLOCK_ACCESS_FS_MAKE_SYM |
+			unix.LANDLOCK_ACCESS_FS_MAKE_CHAR |
+			unix.LANDLOCK_ACCESS_FS_MAKE_SOCK |
+			unix.LANDLOCK_ACCESS_FS_MAKE_FIFO |
+			unix.LANDLOCK_ACCESS_FS_MAKE_BLOCK |
+			unix.LANDLOCK_ACCESS_FS_REFER |
+			unix.LANDLOCK_ACCESS_FS_TRUNCATE,
+	)
+	if landlockReadMask&forbiddenReadMask != 0 {
+		t.Errorf("read mask %#x must exclude mutation and reparenting rights %#x", landlockReadMask, landlockReadMask&forbiddenReadMask)
 	}
 }
 

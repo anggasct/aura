@@ -603,3 +603,143 @@ func TestIntegrationTeardownDoesNotWaitForATargetWithoutASIGTERMHandler(t *testi
 		t.Fatalf("Close took %v for a target that SIGTERM would have ended, want under %v", elapsed, sessionCloseGrace)
 	}
 }
+
+func TestIntegrationConnectorFileSyscallsConfinedToScratch(t *testing.T) {
+	req := connectorSessionRequest(t)
+	bundleFile := filepath.Join(req.WorkingDir, "bundle.txt")
+	bundleDir := filepath.Join(req.WorkingDir, "bundledir")
+	if err := os.WriteFile(bundleFile, []byte("bundle-keep"), 0o600); err != nil {
+		t.Fatalf("write bundle file: %v", err)
+	}
+	if err := os.Mkdir(bundleDir, 0o700); err != nil {
+		t.Fatalf("mkdir bundle dir: %v", err)
+	}
+
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "keep.txt")
+	outsideDir := filepath.Join(outside, "keepdir")
+	if err := os.WriteFile(outsideFile, []byte("outside-keep"), 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	if err := os.Mkdir(outsideDir, 0o700); err != nil {
+		t.Fatalf("mkdir outside dir: %v", err)
+	}
+
+	session := startConnector(t, req)
+	tmpReply, err := probe(t, session, "tmpdir")
+	if err != nil {
+		t.Fatalf("tmpdir probe: %v", err)
+	}
+	scratchDir := tmpReply.Note
+
+	scratchSub := filepath.Join(scratchDir, "sub")
+	reply, err := probe(t, session, "mkdir "+scratchSub)
+	if err != nil || reply.Errno != 0 {
+		t.Fatalf("mkdir in scratch = %+v, %v", reply, err)
+	}
+
+	scratchA := filepath.Join(scratchDir, "a.txt")
+	scratchB := filepath.Join(scratchDir, "b.txt")
+	scratchExch1 := filepath.Join(scratchDir, "exch1.txt")
+	scratchExch2 := filepath.Join(scratchDir, "exch2.txt")
+	if err := os.WriteFile(scratchA, []byte("alpha"), 0o600); err != nil {
+		t.Fatalf("write scratch a: %v", err)
+	}
+	if err := os.WriteFile(scratchExch1, []byte("one"), 0o600); err != nil {
+		t.Fatalf("write scratch exch1: %v", err)
+	}
+	if err := os.WriteFile(scratchExch2, []byte("two"), 0o600); err != nil {
+		t.Fatalf("write scratch exch2: %v", err)
+	}
+
+	reply, err = probe(t, session, "rename "+scratchA+" "+scratchB)
+	if err != nil || reply.Errno != 0 {
+		t.Fatalf("rename in scratch = %+v, %v", reply, err)
+	}
+	requireFileContent(t, scratchB, "alpha")
+	requireNotExist(t, scratchA)
+
+	reply, err = probe(t, session, "rename-exchange "+scratchExch1+" "+scratchExch2)
+	if err != nil || reply.Errno != 0 {
+		t.Fatalf("rename-exchange in scratch = %+v, %v", reply, err)
+	}
+	requireFileContent(t, scratchExch1, "two")
+	requireFileContent(t, scratchExch2, "one")
+
+	reply, err = probe(t, session, "unlink "+scratchB)
+	if err != nil || reply.Errno != 0 {
+		t.Fatalf("unlink in scratch = %+v, %v", reply, err)
+	}
+	requireNotExist(t, scratchB)
+
+	reply, err = probe(t, session, "rmdir "+scratchSub)
+	if err != nil || reply.Errno != 0 {
+		t.Fatalf("rmdir in scratch = %+v, %v", reply, err)
+	}
+	requireNotExist(t, scratchSub)
+
+	deniedOps := []struct {
+		name    string
+		command string
+		created string
+	}{
+		{"mkdir bundle", "mkdir " + filepath.Join(req.WorkingDir, "denied"), filepath.Join(req.WorkingDir, "denied")},
+		{"mkdir outside", "mkdir " + filepath.Join(outside, "denied"), filepath.Join(outside, "denied")},
+		{"rename within bundle", "rename " + bundleFile + " " + filepath.Join(req.WorkingDir, "moved.txt"), filepath.Join(req.WorkingDir, "moved.txt")},
+		{"rename within outside", "rename " + outsideFile + " " + filepath.Join(outside, "moved.txt"), filepath.Join(outside, "moved.txt")},
+		{"rename scratch to bundle", "rename " + scratchExch1 + " " + filepath.Join(req.WorkingDir, "from-scratch.txt"), filepath.Join(req.WorkingDir, "from-scratch.txt")},
+		{"rename bundle to scratch", "rename " + bundleFile + " " + filepath.Join(scratchDir, "from-bundle.txt"), filepath.Join(scratchDir, "from-bundle.txt")},
+		{"rename scratch to outside", "rename " + scratchExch1 + " " + filepath.Join(outside, "from-scratch.txt"), filepath.Join(outside, "from-scratch.txt")},
+		{"rename outside to scratch", "rename " + outsideFile + " " + filepath.Join(scratchDir, "from-outside.txt"), filepath.Join(scratchDir, "from-outside.txt")},
+		{"rename-exchange scratch and bundle", "rename-exchange " + scratchExch1 + " " + bundleFile, ""},
+		{"rename-exchange scratch and outside", "rename-exchange " + scratchExch1 + " " + outsideFile, ""},
+		{"unlink bundle", "unlink " + bundleFile, ""},
+		{"unlink outside", "unlink " + outsideFile, ""},
+		{"rmdir bundle", "rmdir " + bundleDir, ""},
+		{"rmdir outside", "rmdir " + outsideDir, ""},
+	}
+	for _, tc := range deniedOps {
+		t.Run(tc.name, func(t *testing.T) {
+			denied, err := probe(t, session, tc.command)
+			if err != nil {
+				t.Fatalf("%s probe error: %v", tc.name, err)
+			}
+			requireLandlockDeniedErrno(t, tc.name, denied.Errno)
+			if tc.created != "" {
+				requireNotExist(t, tc.created)
+			}
+		})
+	}
+	requireFileContent(t, bundleFile, "bundle-keep")
+	requireFileContent(t, outsideFile, "outside-keep")
+	requireFileContent(t, scratchExch1, "two")
+	if _, err := os.Stat(bundleDir); err != nil {
+		t.Fatalf("bundleDir removed: %v", err)
+	}
+	if _, err := os.Stat(outsideDir); err != nil {
+		t.Fatalf("outsideDir removed: %v", err)
+	}
+
+	killModes := []string{"symlink", "link", "rename-whiteout"}
+	for _, mode := range killModes {
+		t.Run("kill "+mode, func(t *testing.T) {
+			killSession := startConnector(t, connectorSessionRequest(t))
+			killTmp, err := probe(t, killSession, "tmpdir")
+			if err != nil {
+				t.Fatalf("tmpdir probe: %v", err)
+			}
+			src := filepath.Join(killTmp.Note, "src.txt")
+			dst := filepath.Join(killTmp.Note, "dst.txt")
+			if err := os.WriteFile(src, []byte("src"), 0o600); err != nil {
+				t.Fatalf("write src: %v", err)
+			}
+			if _, err := probe(t, killSession, mode+" "+src+" "+dst); err == nil {
+				t.Fatalf("%s returned instead of being stopped", mode)
+			}
+			if got := awaitChildSignal(t, killSession); got != syscall.SIGSYS {
+				t.Fatalf("%s child signal = %v, want SIGSYS", mode, got)
+			}
+			requireNotExist(t, dst)
+		})
+	}
+}
