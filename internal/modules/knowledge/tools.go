@@ -51,6 +51,7 @@ func SearchToolDefinition() tools.Definition {
 		Description: "Search attached knowledge collections by query, with optional collection and label_prefix filters, limit (1-10), and detail (snippet or full).",
 		Schema:      []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/kb_search/v1","type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":500},"limit":{"type":"integer","minimum":1,"maximum":10},"detail":{"type":"string","enum":["snippet","full"]},"collection":{"type":"string","minLength":2,"maxLength":48,"pattern":"^[a-z][a-z0-9-]{1,47}$"},"label_prefix":{"type":"string","minLength":1,"maxLength":256}},"required":["query"],"additionalProperties":false}`),
 		OutputTaint: searchOutputTaints,
+		ReadCache:   &tools.ReadCachePolicy{Cacheable: true, Domain: "kb", DefaultTTL: 30 * time.Second},
 		Validator:   validateSearchArguments,
 	}
 }
@@ -62,6 +63,7 @@ func ReadToolDefinition() tools.Definition {
 		Description: "Read knowledge chunks using either chunk_id (with optional before/after up to 10) or collection and label (with optional start_ordinal and limit up to 20). Follow has_more to paginate.",
 		Schema:      []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/kb_read/v1","type":"object","properties":{"chunk_id":{"type":"string","minLength":1,"maxLength":128},"before":{"type":"integer","minimum":0,"maximum":10},"after":{"type":"integer","minimum":0,"maximum":10},"collection":{"type":"string","minLength":2,"maxLength":48,"pattern":"^[a-z][a-z0-9-]{1,47}$"},"label":{"type":"string","minLength":1,"maxLength":256},"start_ordinal":{"type":"integer","minimum":0,"maximum":7999},"limit":{"type":"integer","minimum":1,"maximum":20}},"additionalProperties":false}`),
 		OutputTaint: readOutputTaints,
+		ReadCache:   &tools.ReadCachePolicy{Cacheable: true, Domain: "kb", DefaultTTL: 30 * time.Second},
 		Validator:   validateReadArguments,
 	}
 }

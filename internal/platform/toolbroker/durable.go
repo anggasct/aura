@@ -48,18 +48,21 @@ func (b *Broker) evaluatePolicy(ctx context.Context, slot *toolcall.Slot, reques
 	return decision, nil
 }
 
-func (b *Broker) executeDurable(ctx context.Context, slot *toolcall.Slot, call *journaledTool) (result ToolResult, errorCode string, err error) {
+func (b *Broker) executeDurable(ctx context.Context, slot *toolcall.Slot, call *journaledTool) (result ToolResult, cacheHit bool, errorCode string, err error) {
 	defer func() {
 		if recovered := durable.RecoveredPanic(); recovered != nil && err == nil {
 			err = b.classifyExecutionError(ctx, call.canonical, recovered)
 		}
 	}()
 	scope, _ := durable.TurnScopeFrom(ctx)
+	freshCacheHit := false
 	raw, err := scope.Invocation().RunAction(ctx, slot.Action("execution"), func(ctx context.Context) ([]byte, error) {
-		return b.runJournaledTool(ctx, call)
+		out, hit, runErr := b.runJournaledTool(ctx, call)
+		freshCacheHit = hit
+		return out, runErr
 	})
 	if err != nil {
-		return ToolResult{}, extractObservedErrorCode(err), b.classifyExecutionError(ctx, call.canonical, err)
+		return ToolResult{}, false, extractObservedErrorCode(err), b.classifyExecutionError(ctx, call.canonical, err)
 	}
 	recorded, failureMeta, err := b.readOutcomeWithMeta(raw)
 	if err != nil {
@@ -67,13 +70,13 @@ func (b *Broker) executeDurable(ctx context.Context, slot *toolcall.Slot, call *
 			call.retryAttempts = failureMeta.RetryAttempts
 			call.retryExhausted = failureMeta.RetryExhausted
 		}
-		return ToolResult{}, failureMeta.ErrorCode, err
+		return ToolResult{}, false, failureMeta.ErrorCode, err
 	}
 	var decoded ToolResult
 	if err := json.Unmarshal(recorded, &decoded); err != nil {
-		return ToolResult{}, "", unreadableOutcome()
+		return ToolResult{}, false, "", unreadableOutcome()
 	}
-	return decoded, "", nil
+	return decoded, freshCacheHit, "", nil
 }
 
 func (b *Broker) validateDurable(ctx context.Context, slot *toolcall.Slot, canonical *ToolRequest) error {

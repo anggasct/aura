@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -80,6 +81,9 @@ func (r *Registry) definition(descriptor *Descriptor) (tools.Definition, error) 
 		Validator: func(raw json.RawMessage) (json.RawMessage, error) {
 			return descriptor.Validate(SurfaceAgent, raw)
 		},
+	}
+	if descriptor.ID == "kb.list" || descriptor.ID == "kb.show" {
+		definition.ReadCache = &tools.ReadCachePolicy{Cacheable: true, Domain: "kb", DefaultTTL: 30 * time.Second}
 	}
 	if err := definition.ApplyOperationFlags(); err != nil {
 		return tools.Definition{}, wrapError(ErrorCodeInvalid, descriptor.ID+": the tool definition is invalid", err)

@@ -671,6 +671,7 @@ func adaptiveModelResolver(
 	registry *model.Registry,
 	routeModel func(route string) (string, error),
 	logger *slog.Logger,
+	observer func(ctx context.Context, decision model.AdaptiveDecision),
 ) func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel adkmodel.LLM) (adkmodel.LLM, error) {
 	if cfg == nil || registry == nil || routeModel == nil {
 		return nil
@@ -736,6 +737,7 @@ func adaptiveModelResolver(
 			Circuits:      registry.Circuits(),
 			Policy:        policy,
 			Logger:        logger,
+			Observer:      observer,
 		})
 	}
 }

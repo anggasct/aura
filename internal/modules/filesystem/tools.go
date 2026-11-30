@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -35,35 +36,39 @@ func ToolDefinitions() []tools.Definition {
 			Version:              tools.Version,
 			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/read_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"max_bytes":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
+			ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "workspace", DefaultTTL: 15 * time.Second},
 			Validator:            validateReadFile,
 		},
 		{
-			Name:                 WriteFileToolName,
-			Version:              tools.Version,
-			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/write_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"overwrite":{"type":"boolean"},"append":{"type":"boolean"}},"required":["path","content"],"additionalProperties":false}`),
-			RequiredCapabilities: []string{"workspace-write"},
-			Effectful:            true,
-			StateChanging:        true,
-			ExactDisplay:         true,
-			Display:              []string{"path", "overwrite", "append", "content"},
-			Validator:            validateWriteFile,
+			Name:                    WriteFileToolName,
+			Version:                 tools.Version,
+			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/write_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"overwrite":{"type":"boolean"},"append":{"type":"boolean"}},"required":["path","content"],"additionalProperties":false}`),
+			RequiredCapabilities:    []string{"workspace-write"},
+			Effectful:               true,
+			StateChanging:           true,
+			ExactDisplay:            true,
+			Display:                 []string{"path", "overwrite", "append", "content"},
+			InvalidatesCacheDomains: []string{"workspace"},
+			Validator:               validateWriteFile,
 		},
 		{
-			Name:                 EditFileToolName,
-			Version:              tools.Version,
-			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/edit_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"target":{"type":"string","minLength":1},"replacement":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"replace_all":{"type":"boolean"}},"required":["path","target","replacement"],"additionalProperties":false}`),
-			RequiredCapabilities: []string{"workspace-write"},
-			Effectful:            true,
-			StateChanging:        true,
-			ExactDisplay:         true,
-			Display:              []string{"path", "replace_all", "start_line", "end_line", "target", "replacement"},
-			Validator:            validateEditFile,
+			Name:                    EditFileToolName,
+			Version:                 tools.Version,
+			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/edit_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"target":{"type":"string","minLength":1},"replacement":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"replace_all":{"type":"boolean"}},"required":["path","target","replacement"],"additionalProperties":false}`),
+			RequiredCapabilities:    []string{"workspace-write"},
+			Effectful:               true,
+			StateChanging:           true,
+			ExactDisplay:            true,
+			Display:                 []string{"path", "replace_all", "start_line", "end_line", "target", "replacement"},
+			InvalidatesCacheDomains: []string{"workspace"},
+			Validator:               validateEditFile,
 		},
 		{
 			Name:                 ListDirToolName,
 			Version:              tools.Version,
 			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/list_dir/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"recursive":{"type":"boolean"}},"required":["path"],"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
+			ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "workspace", DefaultTTL: 15 * time.Second},
 			Validator:            validateListDir,
 		},
 		{
@@ -71,6 +76,7 @@ func ToolDefinitions() []tools.Definition {
 			Version:              tools.Version,
 			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/grep_search/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"pattern":{"type":"string","minLength":1,"maxLength":512},"regex":{"type":"boolean"},"case_sensitive":{"type":"boolean"},"include":{"type":"string","minLength":1,"maxLength":128},"max_matches":{"type":"integer","minimum":1,"maximum":500}},"required":["pattern"],"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
+			ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "workspace", DefaultTTL: 15 * time.Second},
 			Validator:            validateGrepSearch,
 		},
 		{
@@ -78,6 +84,7 @@ func ToolDefinitions() []tools.Definition {
 			Version:              tools.Version,
 			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/find_files/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"pattern":{"type":"string","minLength":1,"maxLength":128},"max_depth":{"type":"integer","minimum":0,"maximum":32},"max_results":{"type":"integer","minimum":1,"maximum":500}},"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
+			ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "workspace", DefaultTTL: 15 * time.Second},
 			Validator:            validateFindFiles,
 		},
 	}

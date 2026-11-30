@@ -10,6 +10,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 const (
@@ -214,11 +215,13 @@ func (b *Broker) recordApproval(action func(ctx context.Context) ([]byte, error)
 
 type journaledTool struct {
 	canonical        *ToolRequest
+	definition       *tools.Definition
 	constraints      approval.Constraints
 	adapter          Adapter
 	effectful        bool
 	stateChanging    bool
 	idempotentEffect bool
+	allowReadCache   bool
 	provider         string
 	recovery         Recovery
 
@@ -231,42 +234,45 @@ type journaledTool struct {
 	dependencyID   string
 }
 
-func (b *Broker) runJournaledTool(ctx context.Context, call *journaledTool) ([]byte, error) {
+func (b *Broker) runJournaledTool(ctx context.Context, call *journaledTool) (encoded []byte, cacheHit bool, err error) {
 	call.liveExecuted = true
 	if err := contextError(ctx, call.canonical.Deadline); err != nil {
 		if ctx.Err() != nil {
-			return nil, b.interruption(toolKey(call.canonical), ResultDeadlineExceeded, err)
+			return nil, false, b.interruption(toolKey(call.canonical), ResultDeadlineExceeded, err)
 		}
 		errorCode := extractObservedErrorCode(err)
 		classified := b.classifyExecutionError(ctx, call.canonical, err)
-		return encodeOutcomeFailureWithMeta(classified.Code, classified.Detail, errorCode, call.retryAttempts, call.retryExhausted)
+		encoded, encErr := encodeOutcomeFailureWithMeta(classified.Code, classified.Detail, errorCode, call.retryAttempts, call.retryExhausted)
+		return encoded, false, encErr
 	}
 	callCtx, cancel := withCallDeadline(ctx, call.canonical.Deadline)
 	defer cancel()
 	var result ToolResult
-	var err error
 	if call.effectful {
 		result, err = b.executeEffect(callCtx, call)
 	} else {
-		result, err = b.executeDirectWithRetry(callCtx, call)
+		result, cacheHit, err = b.executeDirectWithCache(callCtx, call)
 	}
 	if ctx.Err() != nil && (err != nil || (result.Class != "" && result.Class != ResultOK)) {
-		return nil, b.interruption(toolKey(call.canonical), result.Class, err)
+		return nil, false, b.interruption(toolKey(call.canonical), result.Class, err)
 	}
 	if err != nil {
 		errorCode := extractObservedErrorCode(err)
 		classified := b.classifyExecutionError(ctx, call.canonical, err)
-		return encodeOutcomeFailureWithMeta(classified.Code, classified.Detail, errorCode, call.retryAttempts, call.retryExhausted)
+		encoded, encErr := encodeOutcomeFailureWithMeta(classified.Code, classified.Detail, errorCode, call.retryAttempts, call.retryExhausted)
+		return encoded, false, encErr
 	}
 	secrets := b.secretValues()
 	result.Output = redactOutput(result.Output, secrets)
 	result.ErrorCode = sanitizeErrorCode(result.ErrorCode)
 	result.Diagnostic = sanitizeDiagnostic(result.Diagnostic, secrets)
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return encodeOutcomeFailure(ResultExecutionFailed, fmt.Sprintf("tool %q returned output that is not valid JSON", toolKey(call.canonical)))
+	rawResult, marshalErr := json.Marshal(result)
+	if marshalErr != nil {
+		failure, encErr := encodeOutcomeFailure(ResultExecutionFailed, fmt.Sprintf("tool %q returned output that is not valid JSON", toolKey(call.canonical)))
+		return failure, false, encErr
 	}
-	return encodeOutcomeResult(encoded)
+	out, encErr := encodeOutcomeResult(rawResult)
+	return out, cacheHit, encErr
 }
 
 func (b *Broker) interruption(key string, class ResultClass, err error) error {

@@ -32,6 +32,7 @@ type ToolRecorder struct {
 	duration          metric.Float64Histogram
 	taintRelief       metric.Int64Counter
 	taintedTrustGrant metric.Int64Counter
+	readCacheEvents   metric.Int64Counter
 }
 
 func NewToolRecorder(tp trace.TracerProvider, mp metric.MeterProvider) (*ToolRecorder, error) {
@@ -58,12 +59,17 @@ func NewToolRecorder(tp trace.TracerProvider, mp metric.MeterProvider) (*ToolRec
 	if err != nil {
 		return nil, fmt.Errorf("telemetry: create tainted trust grant counter: %w", err)
 	}
+	readCacheEvents, err := meter.Int64Counter(MetricToolCacheEventsTotal, metric.WithDescription("toolbroker read cache events by outcome and domain"))
+	if err != nil {
+		return nil, fmt.Errorf("telemetry: create tool cache events counter: %w", err)
+	}
 	return &ToolRecorder{
 		tracer:            tp.Tracer(ScopeName),
 		calls:             calls,
 		duration:          duration,
 		taintRelief:       taintRelief,
 		taintedTrustGrant: taintedTrustGrant,
+		readCacheEvents:   readCacheEvents,
 	}, nil
 }
 
@@ -84,6 +90,16 @@ func (r *ToolRecorder) RecordTaintedTrustGrant(ctx context.Context, outcome stri
 	}
 	r.taintedTrustGrant.Add(ctx, 1, metric.WithAttributes(
 		attribute.String(AttrOutcome, outcome),
+	))
+}
+
+func (r *ToolRecorder) RecordReadCacheEvent(ctx context.Context, outcome, domain string) {
+	if r == nil || r.readCacheEvents == nil {
+		return
+	}
+	r.readCacheEvents.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrToolCacheOutcome, outcome),
+		attribute.String(AttrToolCacheDomain, domain),
 	))
 }
 

@@ -2,6 +2,7 @@ package fetch
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -21,6 +22,7 @@ func ToolDefinition() tools.Definition {
 		ExactDisplay:         true,
 		Display:              []string{"url"},
 		SinkRelief:           &tools.SinkRelief{Kind: tools.SinkReliefLinkProvenance, Argument: "url"},
+		ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "web", DefaultTTL: 45 * time.Second},
 		Validator:            validateFetchArguments,
 	}
 }

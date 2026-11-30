@@ -31,15 +31,16 @@ func CodeRuntimes() []string {
 
 func ToolDefinition() tools.Definition {
 	return tools.Definition{
-		Name:                 ToolName,
-		Version:              tools.Version,
-		Schema:               codeExecuteSchema(),
-		RequiredCapabilities: []string{CapabilityName},
-		RequiresApproval:     true,
-		Effectful:            true,
-		ExactDisplay:         true,
-		Display:              []string{"runtime", "output_files", "stdin", "source"},
-		Validator:            validateToolArguments,
+		Name:                    ToolName,
+		Version:                 tools.Version,
+		Schema:                  codeExecuteSchema(),
+		RequiredCapabilities:    []string{CapabilityName},
+		RequiresApproval:        true,
+		Effectful:               true,
+		ExactDisplay:            true,
+		Display:                 []string{"runtime", "output_files", "stdin", "source"},
+		InvalidatesCacheDomains: []string{"workspace"},
+		Validator:               validateToolArguments,
 	}
 }
 

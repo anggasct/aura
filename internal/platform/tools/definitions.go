@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -89,38 +90,46 @@ func IsKnowledgeTool(name string) bool {
 	return name == KBSearchToolName || name == KBReadToolName
 }
 
+type ReadCachePolicy struct {
+	Cacheable  bool
+	Domain     string
+	DefaultTTL time.Duration
+}
+
 type Definition struct {
-	Name                 string
-	Version              string
-	Channel              string
-	Server               string
-	Plugin               *PluginRef
-	Schema               json.RawMessage
-	RequiredCapabilities []string
-	RequiresApproval     bool
-	Effectful            bool
-	IdempotentEffect     bool
-	OptIn                bool
-	OwnerOptIn           bool
-	ExternalSink         bool
-	StateChanging        bool
-	ReachesNetwork       bool
-	NoStandingGrant      bool
-	Orchestration        bool
-	RepliesToRequester   bool
-	ExactDisplay         bool
-	Risk                 Risk
-	Operation            string
-	FreshApproval        bool
-	PreviewUntilApply    bool
-	TaintedGrant         TaintedGrant
-	OwnerNotice          bool
-	UntrustedOutput      bool
-	OutputTaint          func(json.RawMessage) bool
-	SinkRelief           *SinkRelief
-	Description          string
-	Display              []string
-	Validator            func(raw json.RawMessage) (json.RawMessage, error)
+	Name                    string
+	Version                 string
+	Channel                 string
+	Server                  string
+	Plugin                  *PluginRef
+	Schema                  json.RawMessage
+	RequiredCapabilities    []string
+	RequiresApproval        bool
+	Effectful               bool
+	IdempotentEffect        bool
+	OptIn                   bool
+	OwnerOptIn              bool
+	ExternalSink            bool
+	StateChanging           bool
+	ReachesNetwork          bool
+	NoStandingGrant         bool
+	Orchestration           bool
+	RepliesToRequester      bool
+	ExactDisplay            bool
+	Risk                    Risk
+	Operation               string
+	FreshApproval           bool
+	PreviewUntilApply       bool
+	TaintedGrant            TaintedGrant
+	OwnerNotice             bool
+	UntrustedOutput         bool
+	OutputTaint             func(json.RawMessage) bool
+	SinkRelief              *SinkRelief
+	ReadCache               *ReadCachePolicy
+	InvalidatesCacheDomains []string
+	Description             string
+	Display                 []string
+	Validator               func(raw json.RawMessage) (json.RawMessage, error)
 }
 
 type TaintedGrant string
@@ -157,6 +166,21 @@ func (d *Definition) ResultMayTaint() bool {
 
 func (d *Definition) RunsAlone() bool {
 	return d.Effectful || d.Orchestration
+}
+
+func (d *Definition) IsReadCacheEligible() bool {
+	if d == nil || d.ReadCache == nil || !d.ReadCache.Cacheable || strings.TrimSpace(d.ReadCache.Domain) == "" {
+		return false
+	}
+	if d.Effectful || d.StateChanging || d.RequiresApproval ||
+		d.Orchestration || d.FreshApproval || d.NoStandingGrant ||
+		d.PreviewUntilApply {
+		return false
+	}
+	if d.Operation != "" && d.Risk != RiskRead {
+		return false
+	}
+	return true
 }
 
 func (d *Definition) Key() string {

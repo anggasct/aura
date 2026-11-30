@@ -19,17 +19,18 @@ const (
 
 func ToolDefinition() tools.Definition {
 	return tools.Definition{
-		Name:                 ToolName,
-		Version:              tools.Version,
-		Description:          "Run a command in the Linux workspace sandbox. Set background=true (with optional timeout_seconds and wait_seconds) for long-running commands, and use aura_operation_search for exec jobs-list, jobs-status, and jobs-stop.",
-		Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/exec/v1","type":"object","properties":{"command":{"type":"array","items":{"type":"string"},"minItems":1},"shell":{"type":"boolean"},"cwd":{"type":"string","minLength":1},"background":{"type":"boolean"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":86400},"wait_seconds":{"type":"integer","minimum":0,"maximum":15}},"required":["command"],"additionalProperties":false}`),
-		RequiredCapabilities: []string{"exec-linux"},
-		RequiresApproval:     true,
-		Effectful:            true,
-		ExternalSink:         true,
-		ExactDisplay:         true,
-		Display:              []string{"cwd", "shell", "background", "timeout_seconds", "wait_seconds", "command"},
-		Validator:            validateArguments,
+		Name:                    ToolName,
+		Version:                 tools.Version,
+		Description:             "Run a command in the Linux workspace sandbox. Set background=true (with optional timeout_seconds and wait_seconds) for long-running commands, and use aura_operation_search for exec jobs-list, jobs-status, and jobs-stop.",
+		Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/exec/v1","type":"object","properties":{"command":{"type":"array","items":{"type":"string"},"minItems":1},"shell":{"type":"boolean"},"cwd":{"type":"string","minLength":1},"background":{"type":"boolean"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":86400},"wait_seconds":{"type":"integer","minimum":0,"maximum":15}},"required":["command"],"additionalProperties":false}`),
+		RequiredCapabilities:    []string{"exec-linux"},
+		RequiresApproval:        true,
+		Effectful:               true,
+		ExternalSink:            true,
+		ExactDisplay:            true,
+		Display:                 []string{"cwd", "shell", "background", "timeout_seconds", "wait_seconds", "command"},
+		InvalidatesCacheDomains: []string{"workspace"},
+		Validator:               validateArguments,
 	}
 }
 
