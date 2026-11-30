@@ -621,6 +621,9 @@ func (b *build) buildLimitation(_ context.Context) error {
 	if err != nil {
 		return err
 	}
+	if b.onServer() && b.server.resilienceEscalation != nil {
+		b.server.resilienceEscalation.set(mod)
+	}
 	ops, err := limitation.NewOperations(&limitation.OperationDeps{
 		Store:     store,
 		Config:    b.cfg.Limitations,
@@ -3651,7 +3654,7 @@ func openPluginService(cfg *appconfig.Config, db *sql.DB, redactor auth.Redactor
 	return plugin.OpenService(db, dataRoot, redactor, nil)
 }
 
-func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, broker *toolbroker.Broker, capabilities capability.Report, tracker *workspace.Tracker, regClient *auraregistry.Client, logger *slog.Logger) (*plugin.Module, error) {
+func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, broker *toolbroker.Broker, capabilities capability.Report, tracker *workspace.Tracker, regClient *auraregistry.Client, onTransition func(resilience.TransitionEvent), logger *slog.Logger) (*plugin.Module, error) {
 	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
 	if err != nil {
 		return nil, err
@@ -3672,6 +3675,7 @@ func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, b
 		Audit:        &pluginAuditAdapter{db: db},
 		Circuit:      circuitCfg,
 		Registry:     regClient,
+		OnTransition: onTransition,
 		Logger:       logger,
 	})
 }
@@ -3804,6 +3808,150 @@ func (w *scheduleWorkflows) set(starter workflowStarter) {
 	if w != nil && starter != nil {
 		w.starter.Store(&starter)
 	}
+}
+
+const (
+	resilienceAlertProducer    = "runtime.resilience"
+	resilienceAlertDestination = "default"
+	resilienceAlertRemediation = "Check aura status and logs; unrelated tools remain operational."
+)
+
+type resilienceAlertBridge struct {
+	enabled     bool
+	broadcaster atomic.Pointer[broadcast.Broadcaster]
+	vault       *secret.Vault
+	logger      *slog.Logger
+	recorder    *telemetry.ResilienceRecorder
+}
+
+func newResilienceAlertBridge(enabled bool, vault *secret.Vault, recorder *telemetry.ResilienceRecorder, logger *slog.Logger) *resilienceAlertBridge {
+	return &resilienceAlertBridge{
+		enabled:  enabled,
+		vault:    vault,
+		logger:   logger,
+		recorder: recorder,
+	}
+}
+
+func (b *resilienceAlertBridge) set(broadcaster *broadcast.Broadcaster) {
+	if b != nil && broadcaster != nil {
+		b.broadcaster.Store(broadcaster)
+	}
+}
+
+func (b *resilienceAlertBridge) redact(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+	var vault *secret.Vault
+	if b != nil {
+		vault = b.vault
+	}
+	return secret.RedactSensitive(trimmed, vault)
+}
+
+func (b *resilienceAlertBridge) NotifyQuarantine(ctx context.Context, event *resilience.TransitionEvent) {
+	if b == nil || event == nil {
+		return
+	}
+	kind := string(event.Kind)
+	id := b.redact(event.ID)
+	reason := b.redact(event.Reason)
+	if !b.enabled {
+		b.recorder.RecordQuarantineAlert(ctx, kind, "skipped")
+		return
+	}
+	broadcaster := b.broadcaster.Load()
+	if broadcaster == nil {
+		b.logSkip(ctx, "broadcast disabled or unbound", kind, id, event.QuarantineEpoch, nil)
+		b.recorder.RecordQuarantineAlert(ctx, kind, "skipped")
+		return
+	}
+	payload := struct {
+		Type            string `json:"type"`
+		DependencyKind  string `json:"dependency_kind"`
+		DependencyID    string `json:"dependency_id"`
+		Reason          string `json:"reason"`
+		QuarantineEpoch uint64 `json:"quarantine_epoch"`
+		NextProbeAt     string `json:"next_probe_at,omitempty"`
+		Remediation     string `json:"remediation"`
+	}{
+		Type:            "dependency_quarantined",
+		DependencyKind:  kind,
+		DependencyID:    id,
+		Reason:          reason,
+		QuarantineEpoch: event.QuarantineEpoch,
+		Remediation:     resilienceAlertRemediation,
+	}
+	if !event.OpenUntil.IsZero() {
+		payload.NextProbeAt = event.OpenUntil.UTC().Format(time.RFC3339)
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		b.logSkip(ctx, "marshal alert payload failed", kind, id, event.QuarantineEpoch, err)
+		b.recorder.RecordQuarantineAlert(ctx, kind, "failed")
+		return
+	}
+	idempotencyKey := fmt.Sprintf("resilience:quarantine:%s:%s:%d", kind, id, event.QuarantineEpoch)
+	_, _, err = broadcaster.Submit(ctx, &broadcast.Notification{
+		Producer:         resilienceAlertProducer,
+		IdempotencyKey:   idempotencyKey,
+		Priority:         broadcast.PriorityWarning,
+		DestinationAlias: resilienceAlertDestination,
+		ContentJSON:      string(raw),
+		CreatedAt:        event.Timestamp,
+		Tainted:          false,
+	})
+	if err != nil {
+		if code, ok := fault.CodeOf[broadcast.ErrorCode](err); ok && (code == broadcast.ErrorCodeUnknownAlias || code == broadcast.ErrorCodeChannelUnknown) {
+			b.logSkip(ctx, "broadcast destination unavailable", kind, id, event.QuarantineEpoch, err)
+			b.recorder.RecordQuarantineAlert(ctx, kind, "skipped")
+			return
+		}
+		b.logSkip(ctx, "broadcast submit failed", kind, id, event.QuarantineEpoch, err)
+		b.recorder.RecordQuarantineAlert(ctx, kind, "failed")
+		return
+	}
+	b.recorder.RecordQuarantineAlert(ctx, kind, "sent")
+}
+
+func (b *resilienceAlertBridge) logSkip(ctx context.Context, reason, kind, id string, epoch uint64, err error) {
+	if b.logger == nil {
+		return
+	}
+	args := []any{
+		"component", "resilience",
+		"reason", reason,
+		"dependency_kind", kind,
+		"dependency_id", id,
+		"quarantine_epoch", epoch,
+	}
+	if err != nil {
+		args = append(args, "err", b.redact(err.Error()))
+	}
+	b.logger.WarnContext(ctx, "resilience quarantine alert not delivered", args...)
+}
+
+type resilienceEscalationBridge struct {
+	mod atomic.Pointer[limitation.Module]
+}
+
+func (b *resilienceEscalationBridge) set(mod *limitation.Module) {
+	if b != nil && mod != nil {
+		b.mod.Store(mod)
+	}
+}
+
+func (b *resilienceEscalationBridge) RecordDependencyQuarantine(ctx context.Context, event *resilience.TransitionEvent) {
+	if b == nil || event == nil {
+		return
+	}
+	mod := b.mod.Load()
+	if mod == nil {
+		return
+	}
+	mod.RecordDependencyQuarantine(ctx, string(event.Kind), event.ID, event.Reason, event.QuarantineEpoch)
 }
 
 func isPermanentWorkflowStartError(err error) bool {

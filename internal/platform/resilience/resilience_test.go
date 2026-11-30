@@ -275,10 +275,13 @@ type stubAlertNotifier struct {
 	done  chan resilience.TransitionEvent
 }
 
-func (n *stubAlertNotifier) NotifyQuarantine(_ context.Context, ev resilience.TransitionEvent) {
+func (n *stubAlertNotifier) NotifyQuarantine(_ context.Context, ev *resilience.TransitionEvent) {
 	n.calls.Add(1)
+	if ev == nil {
+		return
+	}
 	select {
-	case n.done <- ev:
+	case n.done <- *ev:
 	default:
 	}
 }
@@ -287,7 +290,7 @@ type stubEscalationSink struct {
 	calls atomic.Int32
 }
 
-func (s *stubEscalationSink) RecordDependencyQuarantine(_ context.Context, _ resilience.TransitionEvent) {
+func (s *stubEscalationSink) RecordDependencyQuarantine(_ context.Context, _ *resilience.TransitionEvent) {
 	s.calls.Add(1)
 }
 
@@ -295,7 +298,7 @@ func TestTransitionDispatcherNonBlocking(t *testing.T) {
 	t.Parallel()
 	alert := &stubAlertNotifier{done: make(chan resilience.TransitionEvent, 4)}
 	sink := &stubEscalationSink{}
-	d := resilience.NewTransitionDispatcher(alert, sink, time.Second)
+	d := resilience.NewTransitionDispatcher(t.Context(), alert, sink, time.Second)
 	d.Dispatch(&resilience.TransitionEvent{Kind: resilience.DependencyMCP, ID: "a", Quarantined: false})
 	d.Dispatch(&resilience.TransitionEvent{Kind: resilience.DependencyPlugin, ID: "github", Quarantined: true, QuarantineEntered: false, QuarantineEpoch: 1})
 	d.Dispatch(&resilience.TransitionEvent{Kind: resilience.DependencyPlugin, ID: "github", Quarantined: true, QuarantineEntered: true, QuarantineEpoch: 1})

@@ -796,30 +796,35 @@ type build struct {
 }
 
 type serverBuild struct {
-	channels           []runtimechannelhost.ChannelPort
-	checks             []health.RegisteredCheck
-	approvalAdapters   []approvalAdapter
-	durableApprovals   *durableApprovalBridge
-	emailMailboxes     []*email.Adapter
-	ownerRoute         *approval.OwnerRoute
-	workflowRoute      *approval.OwnerRoute
-	accessRecorder     *telemetry.AccessRecorder
-	commandTurns       *deferredCommandTurns
-	commandSkills      *deferredCommandSkills
-	commandOperations  *deferredCommandOperations
-	mcp                *mcp.Module
-	personaRecorder    *telemetry.PersonaRecorder
-	durableConfig      *runtimeengine.DurableConfig
-	host               *runtimeengine.Host
-	broadcastRuntime   durable.Runtime
-	hostedHandlers     []string
-	broadcastMod       *broadcast.Module
-	scheduleMod        *schedule.Module
-	scheduledWorkflows *scheduleWorkflows
-	erasureRuns        *erasureRuns
-	listeners          *server.Server
-	probe              *health.ProbeServer
-	httpChat           *httpchat.Server
+	channels               []runtimechannelhost.ChannelPort
+	checks                 []health.RegisteredCheck
+	approvalAdapters       []approvalAdapter
+	durableApprovals       *durableApprovalBridge
+	emailMailboxes         []*email.Adapter
+	ownerRoute             *approval.OwnerRoute
+	workflowRoute          *approval.OwnerRoute
+	accessRecorder         *telemetry.AccessRecorder
+	commandTurns           *deferredCommandTurns
+	commandSkills          *deferredCommandSkills
+	commandOperations      *deferredCommandOperations
+	mcp                    *mcp.Module
+	personaRecorder        *telemetry.PersonaRecorder
+	resilienceRecorder     *telemetry.ResilienceRecorder
+	resilienceAlerts       *resilienceAlertBridge
+	resilienceEscalation   *resilienceEscalationBridge
+	resilienceDispatcher   *resilience.TransitionDispatcher
+	resilienceOnTransition func(resilience.TransitionEvent)
+	durableConfig          *runtimeengine.DurableConfig
+	host                   *runtimeengine.Host
+	broadcastRuntime       durable.Runtime
+	hostedHandlers         []string
+	broadcastMod           *broadcast.Module
+	scheduleMod            *schedule.Module
+	scheduledWorkflows     *scheduleWorkflows
+	erasureRuns            *erasureRuns
+	listeners              *server.Server
+	probe                  *health.ProbeServer
+	httpChat               *httpchat.Server
 }
 
 type chatPresentation struct {
@@ -1426,6 +1431,24 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	if err != nil {
 		return toolWiring{}, err
 	}
+	s.resilienceRecorder = resilienceRecorder
+	quarantineAlertsEnabled := cfg.Resilience == nil || cfg.Resilience.QuarantineAlerts.Enabled
+	s.resilienceAlerts = newResilienceAlertBridge(quarantineAlertsEnabled, resolvedAllSecrets(cfg), resilienceRecorder, b.logger)
+	s.resilienceEscalation = &resilienceEscalationBridge{}
+	resilienceCtx := context.WithoutCancel(ctx)
+	s.resilienceDispatcher = resilience.NewTransitionDispatcher(resilienceCtx, s.resilienceAlerts, s.resilienceEscalation, 5*time.Second)
+	resilienceDispatcher := s.resilienceDispatcher
+	if err := b.group.Defer("resilience_dispatcher", func(context.Context) error {
+		resilienceDispatcher.Close()
+		return nil
+	}); err != nil {
+		resilienceDispatcher.Close()
+		return toolWiring{}, err
+	}
+	s.resilienceOnTransition = func(ev resilience.TransitionEvent) {
+		resilienceRecorder.RecordCircuitTransition(resilienceCtx, string(ev.Kind), string(ev.FromState), string(ev.ToState), ev.Quarantined)
+		resilienceDispatcher.Dispatch(&ev)
+	}
 	personaRecorder, err := telemetry.NewPersonaRecorder(meters)
 	if err != nil {
 		return toolWiring{}, err
@@ -1558,7 +1581,7 @@ func (b *build) buildServerTools(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	pluginMod, err := buildPluginModule(ctx, cfg, db, b.broker, b.result.CapabilityReport, b.workspaceTracker, regClient, b.logger)
+	pluginMod, err := buildPluginModule(ctx, cfg, db, b.broker, b.result.CapabilityReport, b.workspaceTracker, regClient, s.resilienceOnTransition, b.logger)
 	if err != nil {
 		return err
 	}
@@ -1618,6 +1641,7 @@ func (b *build) startMCPServers(ctx context.Context, plugins *plugin.Module) err
 		CheckTimeout: time.Duration(cfg.Health.CheckTimeout),
 		TaintTracker: b.workspaceTracker,
 		Circuit:      circuitCfg,
+		OnTransition: b.server.resilienceOnTransition,
 		Logger:       logger,
 	})
 	if err != nil {
@@ -1821,6 +1845,9 @@ func (b *build) buildBroadcast() error {
 	}
 	if err := b.registerModule("broadcast", s.broadcastMod); err != nil {
 		return err
+	}
+	if s.resilienceAlerts != nil {
+		s.resilienceAlerts.set(s.broadcastMod.Broadcaster())
 	}
 	registrar, ok := s.broadcastRuntime.(durable.HandlerRegistrar)
 	if !ok || registrar == nil {

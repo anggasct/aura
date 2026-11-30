@@ -11,6 +11,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -131,6 +132,45 @@ func (m *Module) ObserveTool(ctx context.Context, obs *toolbroker.Observation) {
 	}
 }
 
+func (m *Module) RecordDependencyQuarantine(ctx context.Context, kind, id, reason string, epoch uint64) {
+	if m == nil || m.store == nil || m.cfg == nil || !m.cfg.Enabled {
+		return
+	}
+	safeKind := sanitizeMetaString(kind, 32)
+	if safeKind == "" {
+		safeKind = "dependency"
+	}
+	safeID := sanitizeMetaString(secret.RedactSensitive(id, m.vault), 64)
+	if safeID == "" {
+		safeID = "unknown"
+	}
+	redactedReason := sanitizeMetaString(secret.RedactSensitive(reason, m.vault), 96)
+	if redactedReason == "" {
+		redactedReason = "crash_loop"
+	}
+	res, err := m.store.Record(ctx, &RecordInput{
+		Category:        CategoryToolFailure,
+		CapabilityGroup: "runtime",
+		SignalKind:      SignalToolError,
+		SubjectKey:      sanitizeMetaString(fmt.Sprintf("dependency:%s:%s:quarantined", safeKind, safeID), MaxSubjectKeyBytes),
+		Origin:          OriginObserved,
+		Status:          StatusOpen,
+		Severity:        SeverityHigh,
+		Summary:         sanitizeMetaString(fmt.Sprintf("%s dependency %s quarantined after crash loop (%s)", safeKind, safeID, redactedReason), MaxSummaryBytes),
+		PrincipalClass:  principal.ClassOwner,
+		ErrorCode:       string(resilience.ErrCircuitOpen),
+		IdempotencyKey:  sanitizeMetaString(fmt.Sprintf("resilience:quarantine:%s:%s:%d", safeKind, safeID, epoch), 256),
+		MaxOccurrences:  m.cfg.MaxOccurrencesPerEntry,
+	})
+	if err != nil {
+		m.logger.WarnContext(ctx, "limitation quarantine record failed", "component", "limitation", "dependency_kind", safeKind, "dependency_id", safeID, "error", err)
+		return
+	}
+	if !res.Deduplicated {
+		m.telemetry.RecordLimitation(ctx, OriginObserved, CategoryToolFailure, res.Status, false)
+	}
+}
+
 func isIgnoredControlFlowError(code string) bool {
 	switch code {
 	case "operation_preview_stale", "operation_confirmation_invalid", "operation_rate_limited", "effect_in_progress":
@@ -195,13 +235,28 @@ func (m *Module) mapToolObservation(obs *toolbroker.Observation) (*RecordInput, 
 		category = CategoryToolFailure
 		signalKind = SignalToolError
 		status = StatusOpen
-		severity = SeverityLow
 		codeOrClass := obs.ErrorCode
 		if codeOrClass == "" {
 			codeOrClass = string(obs.Class)
 		}
-		subject = target + ":" + codeOrClass
-		summary = fmt.Sprintf("Tool %s failed (%s)", target, codeOrClass)
+		switch {
+		case obs.ErrorCode == string(resilience.ErrCircuitOpen) || obs.ErrorCode == string(resilience.ErrQuarantined):
+			severity = SeverityHigh
+			subject = target + ":dependency_circuit_open"
+			safeDep := sanitizeMetaString(secret.RedactSensitive(obs.DependencyID, m.vault), 64)
+			if safeDep == "" {
+				safeDep = target
+			}
+			summary = fmt.Sprintf("Tool %s blocked by open dependency circuit (%s)", target, safeDep)
+		case obs.RetryExhausted:
+			severity = SeverityHigh
+			subject = target + ":" + codeOrClass + ":retries_exhausted"
+			summary = fmt.Sprintf("Tool %s failed after %d retries (%s)", target, obs.RetryAttempts, codeOrClass)
+		default:
+			severity = SeverityLow
+			subject = target + ":" + codeOrClass
+			summary = fmt.Sprintf("Tool %s failed (%s)", target, codeOrClass)
+		}
 	default:
 		return nil, false
 	}
