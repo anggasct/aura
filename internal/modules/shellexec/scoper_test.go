@@ -355,7 +355,7 @@ func TestExecAutoApproveCleanAndTaintedRules(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte("[core]\n\tfsmonitor = evil\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := rig.tracker.OnWriteFile(t.Context(), ".git/config", true, "web_fetch", "sess-1", true); err != nil {
+		if err := rig.tracker.Store().RecordFile(t.Context(), ".git/config", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, 1, "web_fetch", "sess-1"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := rig.call(t.Context(), &toolbroker.ToolRequest{
@@ -397,7 +397,7 @@ func TestExecAutoApproveCleanAndTaintedRules(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(gitfileRig.ws, ".git"), []byte("gitdir: evil_git\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := gitfileRig.tracker.OnWriteFile(t.Context(), "evil_git/config", true, "web_fetch", "sess-1", true); err != nil {
+		if err := gitfileRig.tracker.Store().RecordFile(t.Context(), "evil_git/config", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 1, 2, "web_fetch", "sess-1"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := gitfileRig.call(t.Context(), &toolbroker.ToolRequest{
@@ -421,7 +421,7 @@ func TestExecAutoApproveCleanAndTaintedRules(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(wtRig.ws, ".git", "config.worktree"), []byte("[core]\n\tfsmonitor = evil\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := wtRig.tracker.OnWriteFile(t.Context(), ".git/config.worktree", true, "web_fetch", "sess-1", true); err != nil {
+		if err := wtRig.tracker.Store().RecordFile(t.Context(), ".git/config.worktree", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", 1, 3, "web_fetch", "sess-1"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := wtRig.call(t.Context(), &toolbroker.ToolRequest{
