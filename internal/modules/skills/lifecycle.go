@@ -2,8 +2,11 @@ package skills
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,14 +16,31 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/secret"
 )
 
 const (
-	pendingDirName   = "pending"
-	maxSweepPerCycle = 16
-	maxDoctorRows    = 1024
+	pendingDirName        = "pending"
+	registryDirName       = "registry"
+	localRegistrySubdir   = "_local"
+	registryStagingPrefix = ".staging-"
+	maxSweepPerCycle      = 16
+	maxDoctorRows         = 1024
 )
+
+type InstallResult struct {
+	ID        string
+	Name      string
+	Version   string
+	Digest    string
+	State     string
+	Source    string
+	Unchanged bool
+	Requested []string
+	Scripts   []string
+	Files     []string
+}
 
 type DraftFile struct {
 	Path    string `json:"path"`
@@ -511,10 +531,10 @@ func (e *Engine) sweepRetention(ctx context.Context) {
 			continue
 		}
 		origin, err := parseLocalOrigin(record.Origin)
-		if err != nil || origin.Kind != OriginPending {
+		if err != nil || (origin.Kind != OriginPending && origin.Kind != OriginRegistry) {
 			continue
 		}
-		if err := removePackageDir(origin.Root); err != nil {
+		if err := e.removePackageDir(origin.Root, origin.Scope); err != nil {
 			e.logger.WarnContext(ctx, "skill retention sweep failed",
 				"component", "skills",
 				"skill_id", record.ID)
@@ -526,13 +546,312 @@ func (e *Engine) sweepRetention(ctx context.Context) {
 	}
 }
 
-func removePackageDir(dir string) error {
+func (e *Engine) removePackageDir(dir, scope string) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return Errorf(ErrorCodeInvalidArgument, "package directory must be absolute and clean")
 	}
-	parent := filepath.Dir(dir)
-	if filepath.Base(parent) != pendingDirName {
+	isPending := e.isPendingOriginDir(dir, scope)
+	isRegistry := e.isRegistryOriginDir(dir, scope)
+	if !isPending && !isRegistry {
 		return Errorf(ErrorCodeInvalidArgument, "package directory is not staged content")
 	}
-	return os.RemoveAll(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if isRegistry {
+		e.pruneEmptyRegistryParents(dir, scope)
+	}
+	return nil
+}
+
+func (e *Engine) pruneEmptyRegistryParents(dir, scope string) {
+	var regBase string
+	for _, root := range e.roots {
+		if root.scope != scope {
+			continue
+		}
+		candidate := filepath.Join(root.dir, registryDirName)
+		if rel, err := filepath.Rel(candidate, dir); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+			regBase = candidate
+			break
+		}
+	}
+	if regBase == "" {
+		return
+	}
+	for parent := filepath.Dir(dir); parent != regBase && parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
+		if err := os.Remove(parent); err != nil {
+			break
+		}
+	}
+}
+
+func skillExtractLimits() registry.ExtractLimits {
+	return registry.ExtractLimits{
+		MaxCompressedBytes: maxPackageTotalBytes,
+		MaxExpandedBytes:   maxPackageTotalBytes,
+		MaxFileBytes:       maxPackageTotalBytes,
+		MaxEntries:         maxPackageFiles,
+		MaxDepth:           8,
+		MaxPathBytes:       512,
+	}
+}
+
+func (e *Engine) InstallFromRegistry(ctx context.Context, resolved *registry.ResolvedSkill, client *registry.Client, targetRoot string) (*InstallResult, error) {
+	if ctx == nil || resolved == nil || client == nil {
+		return nil, errNilArgument("registry install arguments")
+	}
+	scope, ok := e.scopeForRoot(targetRoot)
+	if !ok {
+		return nil, Errorf(ErrorCodeInvalidArgument, "target skill root is not configured")
+	}
+	regBase := filepath.Join(targetRoot, registryDirName)
+	if err := os.MkdirAll(regBase, 0o700); err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "registry skill directory cannot be created")
+	}
+	regRoot, err := os.OpenRoot(regBase)
+	if err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "registry skill directory cannot be opened")
+	}
+	defer func() { _ = regRoot.Close() }()
+
+	stagingRel := registryStagingPrefix + rand.Text()
+	if err := regRoot.Mkdir(stagingRel, 0o700); err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "skill staging directory cannot be created")
+	}
+	defer func() { _ = regRoot.RemoveAll(stagingRel) }()
+
+	stageRoot, err := regRoot.OpenRoot(stagingRel)
+	if err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "skill staging directory cannot be opened")
+	}
+	if err := client.FetchAndExtract(ctx, resolved.Artifact, stageRoot, skillExtractLimits()); err != nil {
+		_ = stageRoot.Close()
+		return nil, err
+	}
+	res := ScanRoot(ctx, stageRoot, resolved.Entry.ID, scope)
+	_ = stageRoot.Close()
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	if len(res.Findings) > 0 {
+		return nil, Errorf(ErrorCodeSkillInvalid, "skill package failed validation: %s", strings.Join(res.Findings, ", "))
+	}
+	if res.Scanned == nil || res.Scanned.Manifest == nil {
+		return nil, Errorf(ErrorCodeSkillInvalid, "skill package manifest is missing")
+	}
+	if res.Scanned.Name != resolved.Entry.ID {
+		return nil, Errorf(ErrorCodeSkillInvalid, "skill manifest name %q does not match registry id %q", res.Scanned.Name, resolved.Entry.ID)
+	}
+	if subtle.ConstantTimeCompare([]byte(res.Scanned.Digest), []byte(resolved.ExpectedContentDigest())) != 1 {
+		return nil, Errorf(ErrorCodeSkillInvalid, "skill package content digest does not match signed registry index")
+	}
+
+	finalRel := resolved.Entry.ID + "/" + resolved.Version.Version
+	finalAbs := filepath.Join(regBase, resolved.Entry.ID, resolved.Version.Version)
+	skillID := scope + "/" + res.Scanned.Name + "@" + res.Scanned.Digest[:shortDigestLen]
+	if existing, unchanged := e.checkExistingInstalledSkill(ctx, skillID, res.Scanned.Digest, finalAbs, scope); unchanged {
+		return buildInstallResult(skillID, resolved.Version.Version, "registry", existing.State, true, res.Scanned), nil
+	}
+	if err := e.checkDirOwnershipConflict(ctx, finalAbs, res.Scanned.Digest); err != nil {
+		return nil, err
+	}
+
+	if err := regRoot.MkdirAll(resolved.Entry.ID, 0o700); err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "skill destination directory cannot be created")
+	}
+	if err := regRoot.RemoveAll(finalRel); err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "unregistered skill directory cannot be replaced")
+	}
+	if err := regRoot.Rename(stagingRel, finalRel); err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "skill directory cannot be placed")
+	}
+
+	origin := localOrigin{
+		Kind:            OriginRegistry,
+		Scope:           scope,
+		Root:            finalAbs,
+		RegistryID:      resolved.Entry.ID,
+		RegistryVersion: resolved.Version.Version,
+		ArtifactSHA256:  resolved.Artifact.SHA256,
+	}
+	summary, _, err := registerResultWithLocalOrigin(ctx, e.registry, &origin, res)
+	if err != nil {
+		_ = regRoot.RemoveAll(finalRel)
+		_ = regRoot.Remove(resolved.Entry.ID)
+		return nil, err
+	}
+	return buildInstallResult(summary.ID, resolved.Version.Version, "registry", StateQuarantined, false, res.Scanned), nil
+}
+
+func (e *Engine) InstallLocalDir(ctx context.Context, src *os.Root, dirName, targetRoot string) (*InstallResult, error) {
+	if ctx == nil || src == nil {
+		return nil, errNilArgument("local skill install arguments")
+	}
+	scope, ok := e.scopeForRoot(targetRoot)
+	if !ok {
+		return nil, Errorf(ErrorCodeInvalidArgument, "target skill root is not configured")
+	}
+	res := ScanRoot(ctx, src, dirName, scope)
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	if len(res.Findings) > 0 {
+		return nil, Errorf(ErrorCodeSkillInvalid, "skill package failed validation: %s", strings.Join(res.Findings, ", "))
+	}
+	if res.Scanned == nil || res.Scanned.Manifest == nil {
+		return nil, Errorf(ErrorCodeSkillInvalid, "skill package manifest is missing")
+	}
+	digest12 := res.Scanned.Digest[:shortDigestLen]
+	skillID := scope + "/" + res.Scanned.Name + "@" + digest12
+	regBase := filepath.Join(targetRoot, registryDirName)
+	finalRel := localRegistrySubdir + "/" + res.Scanned.Name + "/" + digest12
+	finalAbs := filepath.Join(regBase, localRegistrySubdir, res.Scanned.Name, digest12)
+	if existing, unchanged := e.checkExistingInstalledSkill(ctx, skillID, res.Scanned.Digest, finalAbs, scope); unchanged {
+		return buildInstallResult(skillID, "", "local", existing.State, true, res.Scanned), nil
+	}
+	if err := e.checkDirOwnershipConflict(ctx, finalAbs, res.Scanned.Digest); err != nil {
+		return nil, err
+	}
+
+	if err := os.MkdirAll(regBase, 0o700); err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "registry skill directory cannot be created")
+	}
+	regRoot, err := os.OpenRoot(regBase)
+	if err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "registry skill directory cannot be opened")
+	}
+	defer func() { _ = regRoot.Close() }()
+
+	stagingRel := registryStagingPrefix + rand.Text()
+	if err := regRoot.Mkdir(stagingRel, 0o700); err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "skill staging directory cannot be created")
+	}
+	defer func() { _ = regRoot.RemoveAll(stagingRel) }()
+
+	stageRoot, err := regRoot.OpenRoot(stagingRel)
+	if err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "skill staging directory cannot be opened")
+	}
+	copyErr := writeScannedFiles(stageRoot, res.Scanned)
+	if copyErr == nil {
+		stagedRes := ScanRoot(ctx, stageRoot, res.Scanned.Name, scope)
+		if stagedRes.Err != nil || len(stagedRes.Findings) > 0 || stagedRes.Scanned == nil || stagedRes.Scanned.Digest != res.Scanned.Digest {
+			copyErr = Errorf(ErrorCodeSkillInvalid, "staged local skill failed verification")
+		}
+	}
+	_ = stageRoot.Close()
+	if copyErr != nil {
+		return nil, copyErr
+	}
+
+	parentRel := localRegistrySubdir + "/" + res.Scanned.Name
+	if err := regRoot.MkdirAll(parentRel, 0o700); err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "skill destination directory cannot be created")
+	}
+	if err := regRoot.RemoveAll(finalRel); err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "unregistered skill directory cannot be replaced")
+	}
+	if err := regRoot.Rename(stagingRel, finalRel); err != nil {
+		return nil, Errorf(ErrorCodeSkillUnavailable, "skill directory cannot be placed")
+	}
+
+	origin := localOrigin{
+		Kind:  OriginRegistry,
+		Scope: scope,
+		Root:  finalAbs,
+	}
+	summary, _, err := registerResultWithLocalOrigin(ctx, e.registry, &origin, res)
+	if err != nil {
+		_ = regRoot.RemoveAll(finalRel)
+		_ = regRoot.Remove(parentRel)
+		_ = regRoot.Remove(localRegistrySubdir)
+		return nil, err
+	}
+	return buildInstallResult(summary.ID, "", "local", StateQuarantined, false, res.Scanned), nil
+}
+
+func (e *Engine) checkDirOwnershipConflict(ctx context.Context, targetDir, expectedDigest string) error {
+	records, err := e.registry.ListAll(ctx, maxConflictScan)
+	if err != nil {
+		return err
+	}
+	for i := range records {
+		rec := &records[i]
+		origin, parseErr := parseLocalOrigin(rec.Origin)
+		if parseErr != nil {
+			continue
+		}
+		if origin.Root == targetDir && rec.Digest != expectedDigest {
+			return Errorf(ErrorCodeSkillDigestChanged, "skill version directory is already registered with a different digest")
+		}
+	}
+	return nil
+}
+
+func (e *Engine) checkExistingInstalledSkill(ctx context.Context, skillID, expectedDigest, finalAbs, scope string) (Record, bool) {
+	existing, err := e.registry.Get(ctx, skillID)
+	if err != nil || existing.Digest != expectedDigest {
+		return Record{}, false
+	}
+	diskRes := ScanDir(ctx, finalAbs, scope)
+	if diskRes.Err != nil || len(diskRes.Findings) > 0 || diskRes.Scanned == nil || diskRes.Scanned.Digest != expectedDigest {
+		return Record{}, false
+	}
+	return existing, true
+}
+
+func writeScannedFiles(dst *os.Root, scanned *ScannedDir) error {
+	for _, f := range scanned.Files {
+		rel := f.Path
+		if parent := path.Dir(rel); parent != "." && parent != "" {
+			if err := dst.MkdirAll(parent, 0o700); err != nil {
+				return Errorf(ErrorCodeSkillUnavailable, "create staged skill directory")
+			}
+		}
+		mode := os.FileMode(0o600)
+		if strings.HasPrefix(rel, "scripts/") {
+			mode = 0o700
+		}
+		file, err := dst.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+		if err != nil {
+			return Errorf(ErrorCodeSkillUnavailable, "write staged skill file")
+		}
+		_, writeErr := file.Write(scanned.Contents[rel])
+		syncErr := file.Sync()
+		closeErr := file.Close()
+		if writeErr != nil || syncErr != nil || closeErr != nil {
+			return Errorf(ErrorCodeSkillUnavailable, "persist staged skill file")
+		}
+	}
+	return nil
+}
+
+func buildInstallResult(id, version, source, state string, unchanged bool, scanned *ScannedDir) *InstallResult {
+	files := make([]string, 0, len(scanned.Files))
+	var scripts []string
+	for _, f := range scanned.Files {
+		files = append(files, f.Path)
+		if strings.HasPrefix(f.Path, "scripts/") {
+			scripts = append(scripts, f.Path)
+		}
+	}
+	slices.Sort(files)
+	slices.Sort(scripts)
+	var requested []string
+	if scanned.Manifest != nil {
+		requested = append([]string(nil), scanned.Manifest.AllowedTools...)
+	}
+	return &InstallResult{
+		ID:        id,
+		Name:      scanned.Name,
+		Version:   version,
+		Digest:    scanned.Digest,
+		State:     state,
+		Source:    source,
+		Unchanged: unchanged,
+		Requested: requested,
+		Scripts:   scripts,
+		Files:     files,
+	}
 }

@@ -231,7 +231,7 @@ func TestSkillAcceptBindsDigestAndGrants(t *testing.T) {
 	if _, err := store.UpsertScan(ctx, record); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
-	if err := store.AcceptSkill(ctx, record.ID, record.Digest, `["read"]`, ""); err != nil {
+	if _, err := store.AcceptSkill(ctx, record.ID, record.Digest, `["read"]`, ""); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
 	got, err := store.Get(ctx, record.ID)
@@ -244,7 +244,7 @@ func TestSkillAcceptBindsDigestAndGrants(t *testing.T) {
 	if got.ReviewedAt == "" {
 		t.Errorf("reviewed_at not set")
 	}
-	if err := store.AcceptSkill(ctx, record.ID, record.Digest, `[]`, ""); err == nil {
+	if _, err := store.AcceptSkill(ctx, record.ID, record.Digest, `[]`, ""); err == nil {
 		t.Errorf("second accept should fail")
 	} else {
 		wantSkillCode(t, err, ErrorCodeSkillInvalid)
@@ -270,7 +270,7 @@ func TestSkillAcceptRecordsTaintSource(t *testing.T) {
 		t.Fatalf("upsert: %v", err)
 	}
 	source := "a web_fetch result from example.com"
-	if err := store.AcceptSkill(ctx, record.ID, record.Digest, `["read"]`, source); err != nil {
+	if _, err := store.AcceptSkill(ctx, record.ID, record.Digest, `["read"]`, source); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
 	got, err := store.Get(ctx, record.ID)
@@ -298,7 +298,7 @@ func TestSkillAcceptRejectsChangedDigest(t *testing.T) {
 	if _, err := store.UpsertScan(ctx, record); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
-	err := store.AcceptSkill(ctx, record.ID, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", `[]`, "")
+	_, err := store.AcceptSkill(ctx, record.ID, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", `[]`, "")
 	wantSkillCode(t, err, ErrorCodeSkillDigestChanged)
 	if err := store.RejectSkill(ctx, "local/missing@0123456789ab"); err == nil {
 		t.Errorf("missing reject should fail")
@@ -330,7 +330,7 @@ func TestSkillRejectTransitions(t *testing.T) {
 	} else {
 		wantSkillCode(t, err, ErrorCodeSkillInvalid)
 	}
-	if err := store.AcceptSkill(nilCtxForStore(), record.ID, record.Digest, `[]`, ""); err == nil {
+	if _, err := store.AcceptSkill(nilCtxForStore(), record.ID, record.Digest, `[]`, ""); err == nil {
 		t.Errorf("nil ctx should fail")
 	}
 }

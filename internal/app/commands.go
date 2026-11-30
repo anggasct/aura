@@ -642,11 +642,16 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	registryClient, err := buildRegistryClient(cfg)
+	if err != nil {
+		return nil, err
+	}
 	pluginOperations := plugin.UnavailableOperations()
 	if a.plugins != nil {
 		pluginOperations, err = plugin.NewOperations(&plugin.OperationDeps{
-			Service: a.plugins,
-			Audit:   &pluginAuditAdapter{db: a.db},
+			Service:  a.plugins,
+			Audit:    &pluginAuditAdapter{db: a.db},
+			Registry: registryClient,
 		})
 		if err != nil {
 			return nil, err
@@ -658,6 +663,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			Engine:       a.skillsEngine,
 			DefaultRoot:  a.skillsRoot,
 			SecretSource: staticSecretSource{screen: secretVault},
+			Registry:     registryClient,
 		})
 		if err != nil {
 			return nil, err

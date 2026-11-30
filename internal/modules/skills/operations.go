@@ -8,10 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 
+	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/secret"
 )
 
@@ -24,12 +27,14 @@ type OperationDeps struct {
 	Engine       *Engine
 	DefaultRoot  string
 	SecretSource secret.Source
+	Registry     *registry.Client
 }
 
 type Operations struct {
 	engine       *Engine
 	defaultRoot  string
 	secretSource secret.Source
+	registry     *registry.Client
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -40,6 +45,7 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		engine:       deps.Engine,
 		defaultRoot:  deps.DefaultRoot,
 		secretSource: deps.SecretSource,
+		registry:     deps.Registry,
 	}, nil
 }
 
@@ -53,21 +59,35 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationCreate, Handle: o.create},
 		{ID: operationDisable, Handle: o.disable},
 		{ID: operationDoctor, Handle: o.doctor},
+		{ID: operationInstall, Handle: o.install},
 		{ID: operationList, Handle: o.list},
 		{ID: operationReject, Handle: o.reject},
 		{ID: operationReview, Handle: o.review},
+		{ID: operationSearch, Handle: o.search},
 		{ID: operationShow, Handle: o.show},
 		{ID: operationValidate, Handle: o.validate},
 	}
 }
 
 func moduleFailure(err error) error {
+	if _, ok := fault.CodeOf[registry.ErrorCode](err); ok {
+		return operation.ModuleFailure[registry.ErrorCode](err)
+	}
+	if _, ok := fault.CodeOf[egress.ErrorCode](err); ok {
+		return operation.ModuleFailure[egress.ErrorCode](err)
+	}
 	return operation.ModuleFailure[ErrorCode](err)
 }
 
 func notPerformedFailure(err error) error {
 	if code, ok := fault.CodeOf[operation.ErrorCode](err); ok {
 		return operation.NotPerformed(code, err)
+	}
+	if code, ok := fault.CodeOf[registry.ErrorCode](err); ok {
+		return operation.NotPerformed(code, operation.RenderedOnce[registry.ErrorCode](err))
+	}
+	if code, ok := fault.CodeOf[egress.ErrorCode](err); ok {
+		return operation.NotPerformed(code, operation.RenderedOnce[egress.ErrorCode](err))
 	}
 	if code, ok := fault.CodeOf[ErrorCode](err); ok {
 		return operation.NotPerformed(code, operation.RenderedOnce[ErrorCode](err))
@@ -491,7 +511,10 @@ func (o *Operations) accept(ctx context.Context, call *operation.Call) (operatio
 	}
 	callerTaint := callerTaintSource(&call.Caller)
 	allowClearTaint := call.Caller.Surface != operation.SurfaceAgent && callerTaint == ""
-	var applied bool
+	var (
+		applied       bool
+		supersededIDs []string
+	)
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
 		record, granted, encoded, clearingTaint, err := o.engine.prepareAccept(ctx, in.ID, in.Digest, in.Grant, allowClearTaint)
 		if err != nil {
@@ -534,8 +557,10 @@ func (o *Operations) accept(ctx context.Context, call *operation.Call) (operatio
 				return operation.Result{}, err
 			}
 		} else {
-			if err := o.engine.commitAccept(ctx, in.ID, in.Digest, encoded, effectiveTaint); err != nil {
-				return operation.Result{}, err
+			var commitErr error
+			supersededIDs, commitErr = o.engine.commitAccept(ctx, in.ID, in.Digest, encoded, effectiveTaint)
+			if commitErr != nil {
+				return operation.Result{}, commitErr
 			}
 		}
 		applied = true
@@ -554,8 +579,130 @@ func (o *Operations) accept(ctx context.Context, call *operation.Call) (operatio
 	if !applied {
 		return committed, nil
 	}
-	o.engine.finishAccept(ctx, in.ID, in.Digest)
+	o.engine.finishAccept(ctx, in.ID, in.Digest, supersededIDs)
 	return committed, nil
+}
+
+func (o *Operations) search(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := o.requireEngine(); err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	if o.registry == nil {
+		return operation.Result{}, moduleFailure(fault.New(registry.ErrorCodeRegistryDisabled, "curated registry is disabled"))
+	}
+	var in struct {
+		Query string `json:"query"`
+		Limit int    `json:"limit"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	if in.Limit <= 0 {
+		in.Limit = 20
+	}
+	idx, err := o.registry.LoadIndex(ctx)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	query := strings.ToLower(strings.TrimSpace(in.Query))
+	rows := make([]map[string]any, 0, min(len(idx.Skills), in.Limit))
+	for i := range idx.Skills {
+		entry := &idx.Skills[i]
+		if query != "" && !skillEntryMatches(entry, query) {
+			continue
+		}
+		resolved, err := registry.ResolveSkill(idx, entry.ID, runtime.GOOS, runtime.GOARCH)
+		if err != nil {
+			continue
+		}
+		latest := resolved.Version.Version
+		rows = append(rows, map[string]any{
+			"id":             entry.ID,
+			"name":           entry.Name,
+			"latest_version": latest,
+			"trust_tier":     entry.TrustTier,
+			"requested":      formatGrantList(entry.RequestedCapabilities),
+			"has_scripts":    entry.HasScripts,
+			"description":    entry.Description,
+		})
+		if len(rows) >= in.Limit {
+			break
+		}
+	}
+	return operation.JSONResult(map[string]any{"rows": rows})
+}
+
+func skillEntryMatches(entry *registry.SkillEntry, query string) bool {
+	return strings.Contains(strings.ToLower(entry.ID), query) ||
+		strings.Contains(strings.ToLower(entry.Name), query) ||
+		strings.Contains(strings.ToLower(entry.Description), query)
+}
+
+func (o *Operations) install(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := o.requireEngine(); err != nil {
+		return operation.Result{}, notPerformedFailure(err)
+	}
+	var in struct {
+		Ref  string `json:"ref"`
+		Root string `json:"root"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, notPerformedFailure(err)
+	}
+	targetRoot := in.Root
+	if targetRoot == "" {
+		targetRoot = o.defaultRoot
+	}
+	if targetRoot == "" {
+		return operation.Result{}, notPerformedFailure(Errorf(ErrorCodeInvalidArgument, "skills roots are not configured"))
+	}
+	var (
+		res *InstallResult
+		err error
+	)
+	if strings.TrimSpace(in.Ref) != "" {
+		if o.registry == nil {
+			return operation.Result{}, notPerformedFailure(fault.New(registry.ErrorCodeRegistryDisabled, "curated registry is disabled"))
+		}
+		if _, _, parseErr := registry.ParseRef(in.Ref, registry.KindSkill); parseErr != nil {
+			return operation.Result{}, notPerformedFailure(parseErr)
+		}
+		idx, loadErr := o.registry.LoadIndex(ctx)
+		if loadErr != nil {
+			return operation.Result{}, notPerformedFailure(loadErr)
+		}
+		resolved, resolveErr := registry.ResolveSkill(idx, in.Ref, runtime.GOOS, runtime.GOARCH)
+		if resolveErr != nil {
+			return operation.Result{}, notPerformedFailure(resolveErr)
+		}
+		res, err = o.engine.InstallFromRegistry(ctx, resolved, o.registry, targetRoot)
+	} else {
+		dir, dirErr := call.Dir(ctx, "path")
+		if dirErr != nil {
+			return operation.Result{}, notPerformedFailure(dirErr)
+		}
+		res, err = o.engine.InstallLocalDir(ctx, dir.Root(), dir.Name(), targetRoot)
+	}
+	if err != nil {
+		return operation.Result{}, notPerformedFailure(err)
+	}
+	next := fmt.Sprintf("review with: aura skills review %s; accept with: aura skills accept %s --digest %s", res.ID, res.ID, res.Digest)
+	if res.Unchanged {
+		next = "already installed; no change"
+	}
+	return operation.JSONResult(map[string]any{
+		"id":        res.ID,
+		"name":      res.Name,
+		"version":   res.Version,
+		"digest":    res.Digest,
+		"state":     res.State,
+		"source":    res.Source,
+		"unchanged": res.Unchanged,
+		"requested": nonNilSlice(res.Requested),
+		"scripts":   nonNilSlice(res.Scripts),
+		"files":     nonNilSlice(res.Files),
+		"next":      next,
+	})
 }
 
 func (o *Operations) reject(ctx context.Context, call *operation.Call) (operation.Result, error) {

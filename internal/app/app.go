@@ -58,6 +58,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	auraregistry "github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/server"
@@ -755,6 +756,7 @@ type build struct {
 	memory         *memory.Service
 	profile        *profile.Service
 	plugins        *plugin.Service
+	registryClient *auraregistry.Client
 	skillsEngine   *skills.Engine
 	skillsRoot     string
 	quarantined    []workflow.Quarantined
@@ -1552,7 +1554,11 @@ func (b *build) buildServerTools(ctx context.Context) error {
 	if err := b.broker.RegisterProvider(email.NewToolProvider(s.emailMailboxes...)); err != nil {
 		return err
 	}
-	pluginMod, err := buildPluginModule(ctx, cfg, db, b.broker, b.result.CapabilityReport, b.workspaceTracker, b.logger)
+	regClient, err := b.ensureRegistryClient()
+	if err != nil {
+		return err
+	}
+	pluginMod, err := buildPluginModule(ctx, cfg, db, b.broker, b.result.CapabilityReport, b.workspaceTracker, regClient, b.logger)
 	if err != nil {
 		return err
 	}

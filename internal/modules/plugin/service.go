@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -53,13 +54,17 @@ func NewService(opts *Options) (*Service, error) {
 }
 
 type InstallResult struct {
-	ID        string
-	Version   string
-	Digest    string
-	State     string
-	Unchanged bool
-	Diff      Diff
-	Accepted  bool
+	ID           string
+	Version      string
+	Digest       string
+	State        string
+	Unchanged    bool
+	Diff         Diff
+	Accepted     bool
+	Egress       []string
+	AuthKind     string
+	Capabilities []string
+	Tools        []string
 }
 
 func (s *Service) openPlugins() (*os.Root, error) {
@@ -92,12 +97,51 @@ func (s *Service) Install(ctx context.Context, source string) (*InstallResult, e
 	return s.InstallRoot(ctx, src)
 }
 
+func (s *Service) openRegistryStaging() (stage *os.Root, cleanup func(), err error) {
+	plugins, err := s.openPlugins()
+	if err != nil {
+		return nil, nil, err
+	}
+	name := ".reg-staging-" + rand.Text()
+	if err := plugins.Mkdir(name, dirMode); err != nil {
+		_ = plugins.Close()
+		return nil, nil, fault.New(ErrStorage, "the registry staging directory cannot be created")
+	}
+	stage, err = plugins.OpenRoot(name)
+	if err != nil {
+		_ = plugins.RemoveAll(name)
+		_ = plugins.Close()
+		return nil, nil, fault.New(ErrStorage, "the registry staging directory cannot be opened")
+	}
+	return stage, func() {
+		_ = stage.Close()
+		_ = plugins.RemoveAll(name)
+		_ = plugins.Close()
+	}, nil
+}
+
 func (s *Service) InstallRoot(ctx context.Context, src *os.Root) (*InstallResult, error) {
 	result, _, err := s.installRootWithOutcome(ctx, src)
 	return result, err
 }
 
+func (s *Service) InstallFromRegistry(ctx context.Context, src *os.Root, expectedID, expectedVersion, expectedContentDigest string) (*InstallResult, error) {
+	result, _, err := s.installFromRegistryWithOutcome(ctx, src, expectedID, expectedVersion, expectedContentDigest)
+	return result, err
+}
+
 func (s *Service) installRootWithOutcome(ctx context.Context, src *os.Root) (*InstallResult, bool, error) {
+	return s.installWithOptions(ctx, src, "", "", "", false)
+}
+
+func (s *Service) installFromRegistryWithOutcome(ctx context.Context, src *os.Root, expectedID, expectedVersion, expectedContentDigest string) (*InstallResult, bool, error) {
+	if strings.TrimSpace(expectedID) == "" || strings.TrimSpace(expectedVersion) == "" || strings.TrimSpace(expectedContentDigest) == "" {
+		return nil, false, Errorf(ErrInvalidArgument, "expected id, version, and content digest are required for registry installs")
+	}
+	return s.installWithOptions(ctx, src, expectedID, expectedVersion, expectedContentDigest, true)
+}
+
+func (s *Service) installWithOptions(ctx context.Context, src *os.Root, expectedID, expectedVersion, expectedContentDigest string, forceQuarantine bool) (*InstallResult, bool, error) {
 	if ctx == nil || src == nil {
 		return nil, false, Errorf(ErrInvalidArgument, "a context and a source directory are required")
 	}
@@ -127,7 +171,16 @@ func (s *Service) installRootWithOutcome(ctx context.Context, src *os.Root) (*In
 	if insp.Manifest.ID != first.ID || insp.Manifest.Version != first.Version {
 		return nil, false, Errorf(ErrManifestInvalid, "the manifest changed while it was installed")
 	}
-	return s.register(ctx, plugins, staging, insp)
+	if expectedID != "" && insp.Manifest.ID != expectedID {
+		return nil, false, Errorf(ErrTampered, "the plugin manifest id %q does not match registry id %q", insp.Manifest.ID, expectedID)
+	}
+	if expectedVersion != "" && insp.Manifest.Version != expectedVersion {
+		return nil, false, Errorf(ErrTampered, "the plugin manifest version %q does not match registry version %q", insp.Manifest.Version, expectedVersion)
+	}
+	if expectedContentDigest != "" && subtle.ConstantTimeCompare([]byte(insp.Digest), []byte(expectedContentDigest)) != 1 {
+		return nil, false, Errorf(ErrTampered, "the plugin bundle digest does not match the signed registry index")
+	}
+	return s.register(ctx, plugins, staging, insp, forceQuarantine)
 }
 
 func (s *Service) stage(plugins, src *os.Root, staging string) (*Inspection, error) {
@@ -142,7 +195,7 @@ func (s *Service) stage(plugins, src *os.Root, staging string) (*Inspection, err
 	return Inspect(stage)
 }
 
-func (s *Service) register(ctx context.Context, plugins *os.Root, staging string, insp *Inspection) (*InstallResult, bool, error) {
+func (s *Service) register(ctx context.Context, plugins *os.Root, staging string, insp *Inspection, forceQuarantine bool) (*InstallResult, bool, error) {
 	manifest := insp.Manifest
 	candidate, err := SurfaceOf(manifest, insp.BundleSHA256)
 	if err != nil {
@@ -153,7 +206,20 @@ func (s *Service) register(ctx context.Context, plugins *os.Root, staging string
 		return nil, false, err
 	}
 	now := s.now().UTC()
-	result := &InstallResult{ID: manifest.ID, Version: manifest.Version, Digest: insp.Digest, State: StateQuarantined}
+	toolIDs := make([]string, 0, len(manifest.Tools))
+	for i := range manifest.Tools {
+		toolIDs = append(toolIDs, manifest.Tools[i].Name)
+	}
+	result := &InstallResult{
+		ID:           manifest.ID,
+		Version:      manifest.Version,
+		Digest:       insp.Digest,
+		State:        StateQuarantined,
+		Egress:       append([]string(nil), manifest.Egress...),
+		AuthKind:     manifest.Auth.Kind,
+		Capabilities: append([]string(nil), manifest.Capabilities...),
+		Tools:        toolIDs,
+	}
 	record := InstallRecord{
 		Plugin:  Record{ID: manifest.ID, State: StateQuarantined, Version: manifest.Version, UpdatedAt: now},
 		Version: VersionRecord{ID: manifest.ID, Version: manifest.Version, Digest: insp.Digest, ManifestJSON: manifestJSON, InstalledAt: now},
@@ -161,7 +227,7 @@ func (s *Service) register(ctx context.Context, plugins *os.Root, staging string
 	existing, err := s.registry.Get(ctx, manifest.ID)
 	switch {
 	case err == nil:
-		unchanged, err := s.planUpdate(ctx, &existing, insp, &candidate, &record, result)
+		unchanged, err := s.planUpdate(ctx, &existing, insp, &candidate, &record, result, forceQuarantine)
 		if err != nil {
 			return nil, false, err
 		}
@@ -194,7 +260,7 @@ func (s *Service) register(ctx context.Context, plugins *os.Root, staging string
 	return result, true, nil
 }
 
-func (s *Service) planUpdate(ctx context.Context, existing *Record, insp *Inspection, candidate *Surface, record *InstallRecord, result *InstallResult) (bool, error) {
+func (s *Service) planUpdate(ctx context.Context, existing *Record, insp *Inspection, candidate *Surface, record *InstallRecord, result *InstallResult, forceQuarantine bool) (bool, error) {
 	manifest := insp.Manifest
 	known, err := s.registry.Version(ctx, manifest.ID, manifest.Version)
 	switch {
@@ -221,6 +287,11 @@ func (s *Service) planUpdate(ctx context.Context, existing *Record, insp *Inspec
 	}
 	diff := Compare(&approved, candidate)
 	result.Diff = diff
+	if forceQuarantine {
+		record.Plugin.State = StateQuarantined
+		result.State = StateQuarantined
+		return false, nil
+	}
 	switch {
 	case diff.Quarantines():
 		record.Plugin.State = StateQuarantined

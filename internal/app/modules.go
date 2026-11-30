@@ -77,6 +77,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	auraregistry "github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/server"
@@ -888,6 +889,29 @@ func (b *build) buildProfile(ctx context.Context) error {
 	return b.group.Add(server.Background("profile_extraction", mod.Run))
 }
 
+func buildRegistryClient(cfg *appconfig.Config) (*auraregistry.Client, error) {
+	if cfg == nil {
+		return nil, errors.New("config is required")
+	}
+	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
+	if err != nil {
+		return nil, err
+	}
+	return auraregistry.NewClient(cfg.Registry, dataRoot, nil)
+}
+
+func (b *build) ensureRegistryClient() (*auraregistry.Client, error) {
+	if b.registryClient != nil {
+		return b.registryClient, nil
+	}
+	client, err := buildRegistryClient(b.cfg)
+	if err != nil {
+		return nil, err
+	}
+	b.registryClient = client
+	return client, nil
+}
+
 func (b *build) buildSkills(ctx context.Context) error {
 	if b.cfg.Skills == nil || !b.cfg.Skills.Enabled {
 		return nil
@@ -903,12 +927,17 @@ func (b *build) buildSkills(ctx context.Context) error {
 			TaintTracker:   b.workspaceTracker,
 		}
 	}
+	regClient, err := b.ensureRegistryClient()
+	if err != nil {
+		return err
+	}
 	mod, err := skills.New(ctx, &skills.ModuleDeps{
 		Config:       b.cfg.Skills,
 		DB:           b.db,
 		Activations:  &skillActivationLog{events: turnstore.NewEventKindReader(b.db)},
 		SecretSource: &strictSecretSource{cfg: b.cfg},
 		ScriptRunner: scriptRunner,
+		Registry:     regClient,
 		Logger:       b.logger,
 	})
 	if err != nil {
@@ -3622,7 +3651,7 @@ func openPluginService(cfg *appconfig.Config, db *sql.DB, redactor auth.Redactor
 	return plugin.OpenService(db, dataRoot, redactor, nil)
 }
 
-func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, broker *toolbroker.Broker, capabilities capability.Report, tracker *workspace.Tracker, logger *slog.Logger) (*plugin.Module, error) {
+func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, broker *toolbroker.Broker, capabilities capability.Report, tracker *workspace.Tracker, regClient *auraregistry.Client, logger *slog.Logger) (*plugin.Module, error) {
 	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
 	if err != nil {
 		return nil, err
@@ -3642,6 +3671,7 @@ func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, b
 		TaintTracker: tracker,
 		Audit:        &pluginAuditAdapter{db: db},
 		Circuit:      circuitCfg,
+		Registry:     regClient,
 		Logger:       logger,
 	})
 }
