@@ -9,7 +9,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
-	"github.com/anggasct/aura/internal/modules/coding"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/knowledge"
@@ -74,7 +73,6 @@ type Config struct {
 	Sync         *gitsync.Config             `json:"sync,omitempty"`
 	Vision       *vision.Config              `json:"vision,omitempty"`
 	Knowledge    *knowledge.Config           `json:"knowledge,omitempty"`
-	Coding       *coding.Config              `json:"coding,omitempty"`
 	Limitations  *limitation.Config          `json:"limitations,omitempty"`
 	Interpreter  codeexec.Config             `json:"interpreter"`
 	Channels     Channels                    `json:"channels"`
@@ -122,7 +120,6 @@ func Default() Config {
 		Profile:     &defaultProfile,
 		Children:    child.Default(),
 		Access:      &defaultAccess,
-		Coding:      coding.Default(),
 		Limitations: limitation.Default(),
 	}
 }

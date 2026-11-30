@@ -13,7 +13,6 @@ import (
 
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
-	"github.com/anggasct/aura/internal/modules/coding"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/knowledge"
@@ -138,7 +137,6 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		validateSync(cfg.Sync),
 		validateVision(cfg.Vision),
 		validateKnowledge(cfg.Knowledge),
-		validateCoding(cfg.Coding),
 		configkit.Under("interpreter", cfg.Interpreter.Validate()),
 		configkit.Under("runtime", cfg.Runtime.Validate()),
 		configkit.Under("server", cfg.Server.Validate()),
@@ -472,13 +470,6 @@ func validateChildren(section *child.Config) error {
 		return nil
 	}
 	return configkit.Under("children", section.Validate())
-}
-
-func validateCoding(section *coding.Config) error {
-	if section == nil {
-		return nil
-	}
-	return configkit.Under("coding", section.Validate())
 }
 
 func validateLimitations(section *limitation.Config) error {
