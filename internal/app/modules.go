@@ -16,6 +16,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -41,6 +42,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
+	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/eval"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
@@ -169,6 +171,7 @@ func (b *build) buildModules(ctx context.Context) error {
 		b.buildSkills,
 		b.buildKnowledge,
 		b.buildInterpreter,
+		b.buildCodeMode,
 		b.buildLimitation,
 		b.buildServerWorkflows,
 		b.buildServerChildren,
@@ -1010,7 +1013,176 @@ func (b *build) buildInterpreter(ctx context.Context) error {
 	if err := b.registerModule("interpreter", mod); err != nil {
 		return err
 	}
+	b.codeExecMod = mod
 	return b.group.Add(server.Background("interpreter_verification", mod.VerifyRun))
+}
+
+func (b *build) buildCodeMode(_ context.Context) error {
+	if b.broker == nil {
+		return nil
+	}
+	cfg := b.cfg.CodeMode
+	if cfg == nil {
+		cfg = codemode.Default()
+	}
+	if !cfg.Enabled {
+		return nil
+	}
+	dataRoot, err := storage.ResolveDataRoot(&b.cfg.Storage)
+	if err != nil {
+		return err
+	}
+	var observer codemode.Observer
+	if b.onServer() {
+		recorder, err := telemetry.NewCodeModeRecorder(b.meters())
+		if err != nil {
+			return err
+		}
+		observer = &codeModeObserver{recorder: recorder}
+	}
+	mod, err := codemode.New(&codemode.Deps{
+		Config:           cfg,
+		Broker:           b.broker,
+		ToolResolver:     newCodeModeToolResolver(b.cfg, b.registry),
+		HostCapabilities: b.result.CapabilityReport.Active(),
+		PythonResolver:   &codeModePythonResolver{codeExec: b.codeExecMod},
+		RunRoot:          filepath.Join(dataRoot, "codemode-runs"),
+		Vault:            resolvedAllSecrets(b.cfg),
+		Observer:         observer,
+		Logger:           b.logger,
+	})
+	if err != nil {
+		return err
+	}
+	return b.registerModule("codemode", mod)
+}
+
+type codeModeObserver struct {
+	recorder *telemetry.CodeModeRecorder
+}
+
+func (o *codeModeObserver) RecordRun(outcome string, tainted bool, durationSeconds float64, callsMade int) {
+	if o == nil || o.recorder == nil {
+		return
+	}
+	o.recorder.RecordRun(context.Background(), outcome, tainted, durationSeconds, callsMade)
+}
+
+func (o *codeModeObserver) RecordInnerCall(outcome string) {
+	if o == nil || o.recorder == nil {
+		return
+	}
+	o.recorder.RecordInnerCall(context.Background(), outcome)
+}
+
+type codeModePythonResolver struct {
+	codeExec *codeexec.Module
+}
+
+func (r *codeModePythonResolver) ResolvePython() (binary string, readOnlyRoots []string, err error) {
+	if r != nil && r.codeExec != nil && r.codeExec.Verified() != nil && r.codeExec.Verified().Verified("python") {
+		if store := r.codeExec.Store(); store != nil {
+			if bundle, err := store.Bundle("python"); err == nil && bundle.Executable != "" {
+				return bundle.Executable, []string{bundle.Dir}, nil
+			}
+		}
+	}
+	bin, err := exec.LookPath("python3")
+	if err != nil {
+		return "", nil, err
+	}
+	return bin, nil, nil
+}
+
+type codeModeToolResolver struct {
+	cfg      *appconfig.Config
+	registry *auraagent.Registry
+	opGroups map[string]string
+}
+
+func newCodeModeToolResolver(cfg *appconfig.Config, registry *auraagent.Registry) *codeModeToolResolver {
+	catalogs := operationCatalogs()
+	opGroups := make(map[string]string)
+	for i := range catalogs {
+		group := catalogs[i].Group.Name
+		for j := range catalogs[i].Descriptors {
+			d := &catalogs[i].Descriptors[j]
+			if d.Exposure != operation.ExposureAgent {
+				continue
+			}
+			name := d.ModuleTool
+			if name == "" {
+				name = operation.ToolName(d.ID)
+			}
+			opGroups[name] = group
+		}
+	}
+	return &codeModeToolResolver{
+		cfg:      cfg,
+		registry: registry,
+		opGroups: opGroups,
+	}
+}
+
+func (r *codeModeToolResolver) AllowsTool(agentID string, class principal.Class, def *tools.Definition) bool {
+	if r == nil || r.registry == nil || def == nil || class != principal.ClassOwner {
+		return false
+	}
+	toolName := def.Name
+	persona, ok := r.registry.Lookup(agentID)
+	if !ok {
+		return false
+	}
+	allowed, ok := persona.ListedTools(class)
+	if !ok {
+		return false
+	}
+	if def.Plugin != nil {
+		if !persona.ListsPlugin(def.Plugin.ID) {
+			return false
+		}
+		ceiling, restricted := persona.ToolCeiling(class)
+		return !restricted || tools.ListsPluginTool(ceiling, toolName, def.Plugin.ID)
+	}
+	if def.Server != "" {
+		list := persona.Tools
+		if ceiling, restricted := persona.ToolCeiling(class); restricted {
+			list = ceiling
+		}
+		return tools.ListsTool(list, toolName, def.Server)
+	}
+	if tools.IsKnowledgeTool(toolName) {
+		return len(persona.KnowledgeFor(class)) > 0
+	}
+	if def.Channel != "" {
+		return false
+	}
+	if def.OptIn {
+		return len(allowed) > 0 && def.OwnerOptIn && slices.Contains(allowed, toolName)
+	}
+	return len(allowed) == 0 || slices.Contains(allowed, toolName)
+}
+
+func (r *codeModeToolResolver) AllowsReadOperation(agentID, toolName string) bool {
+	if r == nil || r.registry == nil || r.cfg == nil {
+		return false
+	}
+	persona, ok := r.registry.Lookup(agentID)
+	if !ok || persona.Audience != auraagent.AudienceOwner {
+		return false
+	}
+	group, ok := r.opGroups[toolName]
+	if !ok || !operationGroupEnabled(r.cfg, group) {
+		return false
+	}
+	allowed, ok := persona.ListedTools(principal.ClassOwner)
+	if !ok {
+		return false
+	}
+	if ceiling, restricted := persona.ToolCeiling(principal.ClassOwner); restricted && !slices.Contains(ceiling, toolName) {
+		return false
+	}
+	return slices.Contains(allowed, tools.OperationSearchToolName) || slices.Contains(allowed, toolName)
 }
 
 func (b *build) buildWorkflows(ctx context.Context, host bool) error {

@@ -738,6 +738,7 @@ type build struct {
 	childMod       *child.Module
 	shellMod       *shellexec.Module
 	personaEvalMod *personaeval.Module
+	codeExecMod    *codeexec.Module
 	interpreter    *workflow.Interpreter
 	knowledge      *knowledge.Service
 	memory         *memory.Service

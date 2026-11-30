@@ -4984,6 +4984,53 @@
       "untrusted_output": false
     },
     {
+      "key": "code_mode_run@v1",
+      "name": "code_mode_run",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Execute a short Python 3 orchestration script inside the Linux sandbox to batch read-only Aura tool calls via aura.call(tool, args), aura.batch(calls), aura.list_tools(), and aura.output(value) in a single turn. Only permitted read-only tools are allowed; effectful or approval-gated tools fail closed.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/code_mode_run/v1",
+        "type": "object",
+        "properties": {
+          "script": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 262144
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300
+          }
+        },
+        "required": [
+          "script"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": [
+        "exec-linux"
+      ],
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": true,
+      "display": null,
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "edit_file@v1",
       "name": "edit_file",
       "version": "v1",
@@ -7782,6 +7829,24 @@
         "allow_network": false,
         "max_output_bytes": 65536,
         "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "code_mode_run",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": [
+        "exec-linux"
+      ],
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 300000000000
       }
     },
     {

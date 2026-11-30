@@ -9,6 +9,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
+	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/knowledge"
@@ -77,6 +78,7 @@ type Config struct {
 	Knowledge    *knowledge.Config           `json:"knowledge,omitempty"`
 	Limitations  *limitation.Config          `json:"limitations,omitempty"`
 	Interpreter  codeexec.Config             `json:"interpreter"`
+	CodeMode     *codemode.Config            `json:"code_mode,omitempty"`
 	Channels     Channels                    `json:"channels"`
 	Bindings     auraagent.Bindings          `json:"bindings,omitempty"`
 }
@@ -116,6 +118,7 @@ func Default() Config {
 		Scheduler:   schedule.Default(),
 		Memory:      memory.Default(),
 		Interpreter: codeexec.Default(),
+		CodeMode:    codemode.Default(),
 		Skills:      &defaultSkills,
 		Sync:        gitsync.Default(),
 		Vision:      &defaultVision,

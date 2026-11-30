@@ -51,6 +51,11 @@ const (
 	MetricTurnTaintMarksTotal              = "turn.taint.marks.total"
 	MetricWorkspaceTaintRecordsTotal       = "workspace.taint.records.total"
 	MetricOperationConfirmationTotal       = "operation.confirmation.total"
+
+	MetricCodeModeRunsTotal       = "aura_code_mode_runs_total"
+	MetricCodeModeInnerCallsTotal = "aura_code_mode_inner_calls_total"
+	MetricCodeModeRunDuration     = "aura_code_mode_run_duration_seconds"
+	MetricCodeModeCallsPerRun     = "aura_code_mode_calls_per_run"
 )
 
 const (
@@ -82,6 +87,9 @@ const (
 
 	AttrToolOutputBucket = "tool.output.bucket"
 	AttrToolOutputBytes  = "tool.output.bytes"
+
+	AttrCodeModeOutcome = "outcome"
+	AttrCodeModeTainted = "tainted"
 
 	AttrSemconvVersion = "aura.semconv.version"
 
