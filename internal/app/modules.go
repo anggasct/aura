@@ -3693,11 +3693,12 @@ func stepToolCatalogWithPlugins(ctx context.Context, src *workflowToolsSource) (
 	if src != nil {
 		cfg = src.cfg
 	}
-	extra := []tools.Definition{email.WorkflowSendToolDefinition(enabledEmailAccounts(cfg))}
 	pluginDefs, err := pluginStepDefinitions(ctx, src)
 	if err != nil {
 		return nil, nil, fmt.Errorf("prepare plugin step tools: %w", err)
 	}
+	extra := make([]tools.Definition, 0, 1+len(pluginDefs))
+	extra = append(extra, email.WorkflowSendToolDefinition(enabledEmailAccounts(cfg)))
 	extra = append(extra, pluginDefs...)
 	return newStepCatalog(extra), pluginDefs, nil
 }

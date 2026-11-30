@@ -63,6 +63,9 @@ func ceilingTestRegistry(t *testing.T) *auraagent.Registry {
 
 func ceilingSpec(toolID string) *Spec {
 	args := json.RawMessage(`{"path":"a","content":"b"}`)
+	if toolID == emailSendToolName {
+		args = json.RawMessage(`{"account":"work","to":"a@example.com","subject":"hi","body":"hello"}`)
+	}
 	return &Spec{ID: "gen_ceiling", Goal: "Check the ceiling", Version: 1, Source: SourceGenerated, Steps: []StepSpec{
 		{ID: "approve", Executor: ExecutorSpec{Kind: KindApproval}, Timeout: time.Minute},
 		{ID: "act", DependsOn: []string{"approve"}, Executor: ExecutorSpec{Kind: KindTool, ToolID: &toolID, ToolArgs: args}, Timeout: time.Minute},
@@ -93,6 +96,12 @@ func TestProposalCeilingUsesTheSharedPredicate(t *testing.T) {
 			deps.EffectfulTools = append(deps.EffectfulTools, "email_send")
 			deps.Agents = registry
 			deps.StepAllowed = registryStepAllowed(registry, comment)
+			deps.EmailAccount = func(name string) (EmailAccount, bool) {
+				if name == "work" {
+					return EmailAccount{Name: "work", Address: "work@example.com", Persona: "gh"}, true
+				}
+				return EmailAccount{}, false
+			}
 			if tc.noRule {
 				deps.StepAllowed = nil
 			}
