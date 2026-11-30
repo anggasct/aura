@@ -166,6 +166,7 @@ type Adapter struct {
 	artifacts       MediaStore
 	durableStore    durable.ApprovalCardStore
 	durableResolver durable.ApprovalResolver
+	now             func() time.Time
 	images          *vision.Service
 	ledger          UpdateLedger
 	mediaTimeout    time.Duration

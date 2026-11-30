@@ -1606,7 +1606,7 @@ func (b *build) buildServerDurable() error {
 	}
 	if b.server.durableApprovals != nil {
 		standingRecorder := &durableStandingGrantAdapter{
-			recorder: principal.NewStandingGrantRecorder(principal.NewStandingGrantStore(b.db), nil),
+			recorder: principal.NewStandingGrantRecorder(principal.NewStandingGrantStore(b.db), turnstore.NewOwnerActionRecorder(b.db)),
 		}
 		scopedRecorder := &durableScopedGrantAdapter{
 			store: shellexec.NewAllowStore(b.db),

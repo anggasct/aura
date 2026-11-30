@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,6 +97,7 @@ func TestTelegramDurableApprovalSurvivesRestartAndHandlesDoubleClick(t *testing.
 	}
 
 	restarted := newApprovalRig(t, accessOpts{})
+	restarted.adapter.now = clock.Now
 	resolver := durablesqlite.NewApprovalResolver(db, rt, clock, nil, nil, telegramCloserFunc(restarted.adapter.CloseDurableApprovalCard))
 	restarted.adapter.SetDurableApproval(store, resolver)
 
@@ -131,4 +134,101 @@ func TestTelegramDurableApprovalSurvivesRestartAndHandlesDoubleClick(t *testing.
 		Message: &message{MessageID: msgID, Chat: chat{ID: ownerUserID, Type: chatTypePrivate}},
 		Data:    approval.DurableCallbackData(tokenID, approval.ActionApprove),
 	})
+}
+
+func TestTelegramDurableFullViewRespectsClockExpiry(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	clock := durabletest.NewManualClock(now)
+	dbPath := filepath.Join(t.TempDir(), "telegram-fullview.db")
+	sqlitetest.Seed(t, dbPath, turnstore.Schema(), durablesqlite.Schema())
+	db, err := dbsqlite.Open(t.Context(), dbPath, dbsqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	rt, err := durablesqlite.New(&durablesqlite.Options{
+		DB:           db,
+		Logger:       slog.New(slog.DiscardHandler),
+		Clock:        clock,
+		PollInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("durablesqlite.New: %v", err)
+	}
+	rt.DeclareHandlers("turn")
+	if _, err := rt.Start(t.Context(), durable.StartRequest{Handler: "turn", Key: "turn-fv", Payload: []byte(`{}`)}); err != nil {
+		t.Fatalf("rt.Start: %v", err)
+	}
+
+	store := durablesqlite.NewApprovalCardStore(db)
+	fullArgs := `{"command":"echo full-args"}`
+	tokenID, err := approval.NewDurableTokenID()
+	if err != nil {
+		t.Fatalf("NewDurableTokenID: %v", err)
+	}
+	var sendDocCalls atomic.Int32
+	rig := newApprovalRig(t, accessOpts{})
+	rig.adapter.bot.http = &http.Client{
+		Transport: inProcessTransport{
+			handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/sendDocument") {
+					sendDocCalls.Add(1)
+					_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":77}}`))
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}),
+		},
+	}
+	rig.adapter.now = clock.Now
+	rig.adapter.SetDurableApproval(store, nil)
+
+	ownerActor := strconv.FormatInt(ownerUserID, 10)
+	if err := store.CreateCard(t.Context(), &durable.ApprovalCard{
+		TokenID:           tokenID,
+		ApprovalID:        durable.FormatApprovalAddr("turn-fv", "appr-call-1-0"),
+		RunKey:            "turn-fv",
+		SignalName:        "appr-call-1-0",
+		SessionID:         "tg:owner",
+		TurnID:            "turn-fv",
+		ToolName:          "exec",
+		ToolVersion:       "v1",
+		ArgumentsDigest:   strings.Repeat("c", 64),
+		Requester:         principal.OwnerID,
+		RequesterClass:    string(principal.ClassOwner),
+		PersonaID:         testPersona,
+		Channel:           durable.ApprovalChannelTelegram,
+		AccountName:       rig.adapter.AccountName(),
+		OwnerActor:        ownerActor,
+		ScopeA:            ownerActor,
+		ScopeB:            "42",
+		DeliveryChannel:   ownerActor,
+		DeliveryMessageID: "42",
+		CardText:          "Run exec?",
+		FullArgumentsText: &fullArgs,
+		State:             durable.ApprovalCardStatePending,
+		CreatedAt:         now,
+		ExpiresAt:         now.Add(30 * time.Minute),
+	}); err != nil {
+		t.Fatalf("CreateCard: %v", err)
+	}
+
+	dest := destination{chatID: ownerUserID}
+	scope := [2]string{ownerActor, "42"}
+	if ok, msg := rig.adapter.handleDurableFullViewCallback(t.Context(), tokenID, ownerActor, dest, scope); !ok || msg != "" {
+		t.Fatalf("live full view = (%v, %q), want (true, \"\")", ok, msg)
+	}
+	if sendDocCalls.Load() != 1 {
+		t.Fatalf("sendDocument calls after live full view = %d, want 1", sendDocCalls.Load())
+	}
+
+	clock.Advance(31 * time.Minute)
+	if ok, msg := rig.adapter.handleDurableFullViewCallback(t.Context(), tokenID, ownerActor, dest, scope); ok || msg != "" {
+		t.Fatalf("expired full view = (%v, %q), want (false, \"\")", ok, msg)
+	}
+	if sendDocCalls.Load() != 1 {
+		t.Fatalf("sendDocument calls after expired full view = %d, want 1", sendDocCalls.Load())
+	}
 }

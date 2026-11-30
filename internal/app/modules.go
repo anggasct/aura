@@ -4910,6 +4910,7 @@ type durableApprovalBridge struct {
 	events   turnstore.EventStore
 	clock    durable.Clock
 	logger   *slog.Logger
+	closer   durable.ApprovalCardCloser
 }
 
 func newDurableApprovalBridge(
@@ -5133,6 +5134,9 @@ func (b *durableApprovalBridge) CloseCard(ctx context.Context, card *durable.App
 	if b == nil || card == nil || card.DeliveryMessageID == "" {
 		return nil
 	}
+	if b.closer != nil {
+		return b.closer.CloseCard(ctx, card)
+	}
 	switch card.Channel {
 	case durable.ApprovalChannelDiscord:
 		for _, a := range b.discord {
@@ -5147,7 +5151,7 @@ func (b *durableApprovalBridge) CloseCard(ctx context.Context, card *durable.App
 			}
 		}
 	}
-	return nil
+	return fault.New(ErrorCodeInvalidArgument, "no approval adapter loaded for "+card.Channel+":"+card.AccountName)
 }
 
 func (b *durableApprovalBridge) ReconcileOnce(ctx context.Context) (orphansClosed, unclosedClosed int, err error) {
@@ -5160,6 +5164,9 @@ func (b *durableApprovalBridge) ReconcileOnce(ctx context.Context) (orphansClose
 		return 0, 0, err
 	}
 	for i := range orphans {
+		if ctx.Err() != nil {
+			return orphansClosed, unclosedClosed, ctx.Err()
+		}
 		card := &orphans[i]
 		state := durable.ApprovalCardStateCancelled
 		if !now.Before(card.ExpiresAt) {
@@ -5185,6 +5192,9 @@ func (b *durableApprovalBridge) ReconcileOnce(ctx context.Context) (orphansClose
 		return orphansClosed, 0, err
 	}
 	for i := range unclosed {
+		if ctx.Err() != nil {
+			return orphansClosed, unclosedClosed, ctx.Err()
+		}
 		card := &unclosed[i]
 		if closeErr := b.CloseCard(ctx, card); closeErr == nil {
 			if markErr := b.store.MarkDeliveryClosed(ctx, card.TokenID); markErr == nil {

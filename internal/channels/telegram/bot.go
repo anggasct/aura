@@ -19,9 +19,11 @@ import (
 )
 
 const (
-	botAPIBase                = "https://api.telegram.org"
-	maxResponseBytes          = 4 << 20
-	deleteNotFoundDescription = "message to delete not found"
+	botAPIBase                 = "https://api.telegram.org"
+	maxResponseBytes           = 4 << 20
+	deleteNotFoundDescription  = "message to delete not found"
+	editNotFoundDescription    = "message to edit not found"
+	editNotModifiedDescription = "message is not modified"
 )
 
 type apiResponse struct {
@@ -35,10 +37,12 @@ type apiResponse struct {
 }
 
 type APIError struct {
-	Method         string
-	Status         int
-	RetryAfter     time.Duration
-	DeleteNotFound bool
+	Method          string
+	Status          int
+	RetryAfter      time.Duration
+	DeleteNotFound  bool
+	EditNotFound    bool
+	EditNotModified bool
 }
 
 func (e *APIError) Error() string {
@@ -108,10 +112,13 @@ func (c *botClient) doRequest(ctx context.Context, token, method, contentType st
 		return fault.New(ErrorCodeProtocolInvalid, fmt.Sprintf("bot api %s response is not decodable", method))
 	}
 	if !envelope.OK || resp.StatusCode != http.StatusOK {
+		desc := strings.ToLower(envelope.Description)
 		apiErr := &APIError{
-			Method:         method,
-			Status:         envelope.ErrorCode,
-			DeleteNotFound: strings.Contains(strings.ToLower(envelope.Description), deleteNotFoundDescription),
+			Method:          method,
+			Status:          envelope.ErrorCode,
+			DeleteNotFound:  strings.Contains(desc, deleteNotFoundDescription),
+			EditNotFound:    strings.Contains(desc, editNotFoundDescription),
+			EditNotModified: strings.Contains(desc, editNotModifiedDescription),
 		}
 		if apiErr.Status == 0 {
 			apiErr.Status = resp.StatusCode

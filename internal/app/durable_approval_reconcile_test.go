@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -15,8 +16,14 @@ import (
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
-func TestDurableApprovalReconcileClosesOrphansAndUnclosedTerminalCards(t *testing.T) {
-	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+type testApprovalCardCloser func(ctx context.Context, card *durable.ApprovalCard) error
+
+func (f testApprovalCardCloser) CloseCard(ctx context.Context, card *durable.ApprovalCard) error {
+	return f(ctx, card)
+}
+
+func seedReconcileApprovalCards(t *testing.T, now time.Time) (*durablesqlite.ApprovalCardStore, *durabletest.ManualClock) {
+	t.Helper()
 	clock := durabletest.NewManualClock(now)
 	dbPath := filepath.Join(t.TempDir(), "reconcile-appr.db")
 	sqlitetest.Seed(t, dbPath, turnstore.Schema(), durablesqlite.Schema())
@@ -98,15 +105,29 @@ func TestDurableApprovalReconcileClosesOrphansAndUnclosedTerminalCards(t *testin
 	}); err != nil {
 		t.Fatalf("CreateCard cli-resolved: %v", err)
 	}
+	return store, clock
+}
+
+func TestDurableApprovalReconcileClosesOrphansAndUnclosedTerminalCards(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	store, clock := seedReconcileApprovalCards(t, now)
 
 	clock.Advance(10 * time.Minute)
 	bridge := newDurableApprovalBridge(store, nil, nil, nil, nil, clock, slog.New(slog.DiscardHandler))
+	closed := make(map[string]int)
+	bridge.closer = testApprovalCardCloser(func(_ context.Context, card *durable.ApprovalCard) error {
+		closed[card.TokenID]++
+		return nil
+	})
 	orphansClosed, unclosedClosed, err := bridge.ReconcileOnce(t.Context())
 	if err != nil {
 		t.Fatalf("ReconcileOnce: %v", err)
 	}
 	if orphansClosed != 1 || unclosedClosed != 1 {
 		t.Fatalf("ReconcileOnce = (orphans=%d, unclosed=%d), want (1, 1)", orphansClosed, unclosedClosed)
+	}
+	if closed["aaaaaaaaaaaaaaaaaaaaaaaaaa"] != 1 || closed["bbbbbbbbbbbbbbbbbbbbbbbbbb"] != 1 {
+		t.Fatalf("CloseCard calls = %v, want 1 each for orphan and cli cards", closed)
 	}
 
 	expCard, found, err := store.GetCardByToken(t.Context(), "aaaaaaaaaaaaaaaaaaaaaaaaaa")
@@ -123,5 +144,36 @@ func TestDurableApprovalReconcileClosesOrphansAndUnclosedTerminalCards(t *testin
 	}
 	if !cliCard.DeliveryClosed {
 		t.Fatalf("cliCard.DeliveryClosed = false, want true")
+	}
+}
+
+func TestDurableApprovalReconcileLeavesDeliveryUnclosedWithoutAdapter(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	store, clock := seedReconcileApprovalCards(t, now)
+
+	clock.Advance(10 * time.Minute)
+	bridge := newDurableApprovalBridge(store, nil, nil, nil, nil, clock, slog.New(slog.DiscardHandler))
+	orphansClosed, unclosedClosed, err := bridge.ReconcileOnce(t.Context())
+	if err != nil {
+		t.Fatalf("ReconcileOnce: %v", err)
+	}
+	if orphansClosed != 1 || unclosedClosed != 0 {
+		t.Fatalf("ReconcileOnce = (orphans=%d, unclosed=%d), want (1, 0)", orphansClosed, unclosedClosed)
+	}
+
+	expCard, found, err := store.GetCardByToken(t.Context(), "aaaaaaaaaaaaaaaaaaaaaaaaaa")
+	if err != nil || !found {
+		t.Fatalf("GetCardByToken expired: found=%v err=%v", found, err)
+	}
+	if expCard.State != durable.ApprovalCardStateExpired || expCard.FullArgumentsText != nil || expCard.DeliveryClosed {
+		t.Fatalf("expCard = %+v, want expired, nil full_arguments_text, delivery_closed=false", expCard)
+	}
+
+	cliCard, found, err := store.GetCardByToken(t.Context(), "bbbbbbbbbbbbbbbbbbbbbbbbbb")
+	if err != nil || !found {
+		t.Fatalf("GetCardByToken cli: found=%v err=%v", found, err)
+	}
+	if cliCard.DeliveryClosed {
+		t.Fatalf("cliCard.DeliveryClosed = true, want false when no adapter is loaded")
 	}
 }

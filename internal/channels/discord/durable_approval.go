@@ -157,7 +157,11 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 	}
 
 	if a.durableStore != nil {
-		if existing, found, getErr := a.durableStore.GetCardByApprovalID(ctx, req.ApprovalID); getErr == nil && found {
+		existing, found, getErr := a.durableStore.GetCardByApprovalID(ctx, req.ApprovalID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if found {
 			if existing.State != durable.ApprovalCardStateOpening {
 				return existing, nil
 			}
@@ -262,12 +266,12 @@ func (a *Adapter) postDurableApprovalCard(ctx context.Context, token, channelID,
 	req.Header.Set("Content-Type", contentType)
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
-		return "", err
+		return "", deliveryAmbiguous("approval card post transport error")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, approvalHTTPBytes))
 	if err != nil {
-		return "", err
+		return "", deliveryAmbiguous("approval card post response unreadable")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fault.New(ErrorCodeDeliveryFailed, "approval card post did not succeed")
@@ -303,10 +307,41 @@ func (a *Adapter) CloseDurableApprovalCard(ctx context.Context, card *durable.Ap
 		Location:         a.ownerLoc,
 		Clean:            neutralizeMentions,
 	})
-	return a.editApprovalCard(ctx, &openedCard{
-		token: token,
-		ref:   cardRef{channel: card.DeliveryChannel, message: card.DeliveryMessageID},
-	}, card.CardText+"\n"+line)
+	return a.editDurableApprovalCard(ctx, token, card.DeliveryChannel, card.DeliveryMessageID, card.CardText+"\n"+line)
+}
+
+func (a *Adapter) editDurableApprovalCard(ctx context.Context, token, channelID, messageID, content string) error {
+	payload, err := json.Marshal(map[string]any{
+		"content":          content,
+		"components":       []componentPayload{},
+		"flags":            suppressEmbedsFlags,
+		"allowed_mentions": map[string]any{"parse": []string{}},
+	})
+	if err != nil {
+		return fault.New(ErrorCodeProtocolInvalid, "approval card edit is not serializable")
+	}
+	call, cancel := context.WithTimeout(ctx, restTimeout)
+	defer cancel()
+	endpoint := a.restBase + "/channels/" + channelID + "/messages/" + messageID
+	req, err := http.NewRequestWithContext(call, http.MethodPatch, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bot "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := a.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, approvalHTTPBytes))
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fault.New(ErrorCodeDeliveryFailed, "approval card edit did not succeed")
+	}
+	return nil
 }
 
 func (a *Adapter) resolveDurableClick(ctx context.Context, interaction *interactionPayload, tokenID, action string) {
@@ -368,9 +403,18 @@ func (a *Adapter) resolveDurableClick(ctx context.Context, interaction *interact
 		return
 	}
 	a.respondInteractionEphemeral(ctx, interaction, notice, "", nil)
-	if token, tokErr := a.tokenRef.Resolve(); tokErr == nil && msgID != "" {
-		a.disableApprovalCard(ctx, token, interaction.ChannelID, msgID)
-		_ = a.durableStore.MarkDeliveryClosed(ctx, tokenID)
+	if latest, found, getErr := a.durableStore.GetCardByToken(ctx, tokenID); getErr == nil && found {
+		if latest.DeliveryChannel == "" {
+			latest.DeliveryChannel = interaction.ChannelID
+		}
+		if latest.DeliveryMessageID == "" {
+			latest.DeliveryMessageID = msgID
+		}
+		if latest.DeliveryMessageID != "" {
+			if closeErr := a.CloseDurableApprovalCard(ctx, latest); closeErr == nil {
+				_ = a.durableStore.MarkDeliveryClosed(ctx, tokenID)
+			}
+		}
 	}
 }
 

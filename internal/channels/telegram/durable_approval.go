@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -21,6 +22,13 @@ func (a *Adapter) SetDurableApproval(store durable.ApprovalCardStore, resolver d
 	}
 	a.durableStore = store
 	a.durableResolver = resolver
+}
+
+func (a *Adapter) clockNow() time.Time {
+	if a != nil && a.now != nil {
+		return a.now()
+	}
+	return time.Now()
 }
 
 func (a *Adapter) AccountName() string {
@@ -158,7 +166,11 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 	}
 
 	if a.durableStore != nil {
-		if existing, found, getErr := a.durableStore.GetCardByApprovalID(ctx, req.ApprovalID); getErr == nil && found {
+		existing, found, getErr := a.durableStore.GetCardByApprovalID(ctx, req.ApprovalID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if found {
 			if existing.State != durable.ApprovalCardStateOpening {
 				return existing, nil
 			}
@@ -266,7 +278,7 @@ func (a *Adapter) CloseDurableApprovalCard(ctx context.Context, card *durable.Ap
 	persona := a.cardPersona(card.PersonaID)
 	at := card.ResolvedAt
 	if at.IsZero() {
-		at = time.Now()
+		at = a.clockNow()
 	}
 	line := approval.RenderOutcomeLine(&approval.OutcomeLineInput{
 		Persona:          &persona,
@@ -296,7 +308,21 @@ func (a *Adapter) CloseDurableApprovalCard(ctx context.Context, card *durable.Ap
 			LinkPreviewOptions: previewsDisabled(),
 		})
 	}
+	if isPermanentTelegramCloseError(err) {
+		return nil
+	}
 	return err
+}
+
+func isPermanentTelegramCloseError(err error) bool {
+	if err == nil {
+		return false
+	}
+	apiErr, ok := apiErrorOf(err)
+	if !ok {
+		return false
+	}
+	return apiErr.Status == http.StatusNotFound || apiErr.EditNotFound || apiErr.EditNotModified
 }
 
 func (a *Adapter) resolveDurableCallback(ctx context.Context, query *callbackQuery, tokenID, action string) (resolved bool, notice string) {
@@ -353,11 +379,18 @@ func (a *Adapter) resolveDurableCallback(ctx context.Context, query *callbackQue
 	default:
 		return false, ""
 	}
-	if token, ok := a.botToken(); ok && query.Message.MessageID != 0 {
-		call, cancel := context.WithTimeout(ctx, noticeTimeout)
-		_ = a.bot.clearKeyboard(call, token, query.Message.Chat.ID, query.Message.MessageID)
-		cancel()
-		_ = a.durableStore.MarkDeliveryClosed(ctx, tokenID)
+	if latest, found, getErr := a.durableStore.GetCardByToken(ctx, tokenID); getErr == nil && found {
+		if latest.DeliveryChannel == "" {
+			latest.DeliveryChannel = strconv.FormatInt(query.Message.Chat.ID, 10)
+		}
+		if latest.DeliveryMessageID == "" && msgID != "" {
+			latest.DeliveryMessageID = msgID
+		}
+		if latest.DeliveryMessageID != "" {
+			if closeErr := a.CloseDurableApprovalCard(ctx, latest); closeErr == nil {
+				_ = a.durableStore.MarkDeliveryClosed(ctx, tokenID)
+			}
+		}
 	}
 	return true, notice
 }
@@ -375,7 +408,7 @@ func (a *Adapter) handleDurableFullViewCallback(ctx context.Context, tokenID, ac
 		return false, ""
 	}
 	if (card.State != durable.ApprovalCardStateOpening && card.State != durable.ApprovalCardStatePending) ||
-		!time.Now().UTC().Before(card.ExpiresAt) ||
+		!a.clockNow().UTC().Before(card.ExpiresAt) ||
 		card.FullArgumentsText == nil {
 		return false, ""
 	}
