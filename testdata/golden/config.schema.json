@@ -483,6 +483,42 @@
                 },
                 "additionalProperties": false
               },
+              "circuit": {
+                "type": "object",
+                "properties": {
+                  "failure_threshold": {
+                    "type": "integer"
+                  },
+                  "open_duration": {
+                    "type": "string",
+                    "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                  },
+                  "max_open_duration": {
+                    "type": "string",
+                    "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                  },
+                  "max_restarts": {
+                    "type": "integer"
+                  },
+                  "crash_window": {
+                    "type": "string",
+                    "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                  },
+                  "quarantine_cooldown": {
+                    "type": "string",
+                    "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                  },
+                  "restart_initial_backoff": {
+                    "type": "string",
+                    "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                  },
+                  "restart_max_backoff": {
+                    "type": "string",
+                    "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                  }
+                },
+                "additionalProperties": false
+              },
               "url": {
                 "type": "string"
               },

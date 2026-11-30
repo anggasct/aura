@@ -28,6 +28,8 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin/auth/authtest"
 	"github.com/anggasct/aura/internal/modules/plugin/connector"
 	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
@@ -331,6 +333,7 @@ func (f *connectorFixture) startWithStarter(t *testing.T, starter connector.Star
 		Validator:           mcp.MakeValidator,
 		ConnectorHTTPClient: f.api.server.Client(),
 		Starter:             starter,
+		Circuit:             &f.h.cfg.Resilience.DependencyCircuit,
 		Logger:              slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
@@ -347,11 +350,16 @@ func (f *connectorFixture) start(t *testing.T) {
 
 func (f *connectorFixture) call(t *testing.T, tool, id string, class principal.Class, arguments map[string]any) (json.RawMessage, error) {
 	t.Helper()
+	return f.callContext(t.Context(), t, tool, id, class, arguments)
+}
+
+func (f *connectorFixture) callContext(ctx context.Context, t *testing.T, tool, id string, class principal.Class, arguments map[string]any) (json.RawMessage, error) {
+	t.Helper()
 	raw, err := json.Marshal(arguments)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	res, err := f.h.executor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	res, err := f.h.executor.Execute(ctx, &runtimeadk.BuiltinToolRequest{
 		RequestID: id, TurnID: "turn-" + id, SessionID: "session-1", PrincipalID: "owner-1", PrincipalClass: class,
 		ToolName: "plugin_mailer_" + tool, ToolVersion: "v1", Arguments: raw,
 		Trust: string(approval.TrustDerivedUntrusted), IdempotencyKey: "key-" + id,
@@ -492,7 +500,10 @@ func TestConnectorPluginEffectsAreApprovedJournaledAndNeverResent(t *testing.T) 
 }
 
 func TestConnectorCrashFailsTheCallAndTheNextOneWaitsForTheRestartLimit(t *testing.T) {
-	f := newConnectorFixture(t, connectorNoAuthManifest, nil)
+	f := newConnectorFixture(t, connectorNoAuthManifest, func(f *connectorFixture) {
+		f.h.cfg.Resilience.DependencyCircuit.RestartInitial = configkit.Duration(time.Second)
+		f.h.cfg.Resilience.DependencyCircuit.RestartMax = configkit.Duration(2 * time.Second)
+	})
 	f.start(t)
 	_, err := f.call(t, "send", "crash-1", principal.ClassOwner, map[string]any{"mode": "crash"})
 	if !connectorCode(err, "plugin_backend_unavailable") {
@@ -501,14 +512,31 @@ func TestConnectorCrashFailsTheCallAndTheNextOneWaitsForTheRestartLimit(t *testi
 	if countEffectsIn(t, f.h.db, "failed") != 1 || countEffectsIn(t, f.h.db, "unknown") != 0 {
 		t.Fatalf("failed=%d unknown=%d", countEffectsIn(t, f.h.db, "failed"), countEffectsIn(t, f.h.db, "unknown"))
 	}
-	_, err = f.call(t, "search", "after-crash", principal.ClassOwner, map[string]any{"url": f.api.server.URL + "/x"})
-	if !connectorCode(err, "plugin_backend_unavailable") {
-		t.Fatalf("a call right after a crash = %v, want the restart limit", err)
+	f.starter.mu.Lock()
+	startsAfterCrash := len(f.starter.requests)
+	f.starter.mu.Unlock()
+
+	shortCtx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	_, err = f.callContext(shortCtx, t, "search", "after-crash-short", principal.ClassOwner, map[string]any{"url": f.api.server.URL + "/x"})
+	if !connectorCode(err, "plugin_backend_unavailable") && !fault.HasCode(err, toolbroker.ResultDeadlineExceeded) {
+		t.Fatalf("short-deadline call during restart backoff = %v, want plugin_backend_unavailable or deadline_exceeded", err)
 	}
 	f.starter.mu.Lock()
-	defer f.starter.mu.Unlock()
-	if len(f.starter.requests) != 1 {
-		t.Fatalf("sessions started = %d, a restart inside the interval must not start one", len(f.starter.requests))
+	startsAfterShort := len(f.starter.requests)
+	f.starter.mu.Unlock()
+	if startsAfterShort != startsAfterCrash {
+		t.Fatalf("sessions started = %d -> %d, a restart inside the backoff window with insufficient deadline must not start one", startsAfterCrash, startsAfterShort)
+	}
+
+	if _, err := f.call(t, "search", "after-crash-recover", principal.ClassOwner, map[string]any{"url": f.api.server.URL + "/x"}); err != nil {
+		t.Fatalf("recovery call after restart backoff = %v, want nil", err)
+	}
+	f.starter.mu.Lock()
+	startsAfterRecover := len(f.starter.requests)
+	f.starter.mu.Unlock()
+	if startsAfterRecover != startsAfterCrash+1 {
+		t.Fatalf("sessions started after recovery = %d, want %d", startsAfterRecover, startsAfterCrash+1)
 	}
 }
 

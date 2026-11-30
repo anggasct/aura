@@ -15,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -37,6 +38,8 @@ type ModuleDeps struct {
 	CheckTimeout   time.Duration
 	TaintTracker   *workspace.Tracker
 	AllowEmpty     bool
+	Circuit        *resilience.CircuitConfig
+	OnTransition   func(resilience.TransitionEvent)
 	Logger         *slog.Logger
 }
 
@@ -106,6 +109,8 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		Logger:            logger,
 		CapabilityChecker: deps.Capabilities.Require,
 		TaintTracker:      deps.TaintTracker,
+		Circuit:           deps.Circuit,
+		OnTransition:      deps.OnTransition,
 	})
 	if err != nil {
 		return nil, err

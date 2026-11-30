@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"net/http"
+	"time"
 
+	"github.com/anggasct/aura/internal/platform/resilience"
 	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 )
 
@@ -60,5 +62,22 @@ func WithObserver(observer Observer) ClientOption {
 func WithSessionStarter(starter SessionStarter) ClientOption {
 	return func(c *Client) {
 		c.sessionStarter = starter
+	}
+}
+
+func WithCircuitConfig(kind resilience.DependencyKind, id string, cfg resilience.CircuitConfig, now func() time.Time, onTransition func(resilience.TransitionEvent)) ClientOption {
+	return func(c *Client) {
+		c.circuitKind = kind
+		c.circuitID = id
+		c.circuitCfg = &cfg
+		c.circuitNow = now
+		c.onTransition = onTransition
+	}
+}
+
+func WithSupervisor(supervisor *resilience.Supervisor) ClientOption {
+	return func(c *Client) {
+		c.supervisor = supervisor
+		c.customSupervisor = supervisor != nil
 	}
 }

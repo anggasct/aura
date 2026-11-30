@@ -9,6 +9,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/egress"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/secret"
 )
 
@@ -30,21 +31,22 @@ type Config struct {
 }
 
 type ServerConfig struct {
-	Name             string              `json:"name"`
-	Transport        string              `json:"transport"`
-	Command          string              `json:"command,omitempty"`
-	Args             []string            `json:"args,omitempty"`
-	Environment      map[string]string   `json:"environment,omitempty"`
-	Capabilities     []string            `json:"capabilities,omitempty"`
-	StartupTimeout   configkit.Duration  `json:"startup_timeout,omitempty"`
-	RequestTimeout   configkit.Duration  `json:"request_timeout,omitempty"`
-	MaxMessageSize   configkit.ByteSize  `json:"max_message_size,omitempty"`
-	Restart          *RestartConfig      `json:"restart,omitempty"`
-	URL              string              `json:"url,omitempty"`
-	Auth             *AuthConfig         `json:"auth,omitempty"`
-	ConnectTimeout   *configkit.Duration `json:"connect_timeout,omitempty"`
-	AllowRedirects   *bool               `json:"allow_redirects,omitempty"`
-	CompatibilityAck bool                `json:"compatibility_ack,omitempty"`
+	Name             string                    `json:"name"`
+	Transport        string                    `json:"transport"`
+	Command          string                    `json:"command,omitempty"`
+	Args             []string                  `json:"args,omitempty"`
+	Environment      map[string]string         `json:"environment,omitempty"`
+	Capabilities     []string                  `json:"capabilities,omitempty"`
+	StartupTimeout   configkit.Duration        `json:"startup_timeout,omitempty"`
+	RequestTimeout   configkit.Duration        `json:"request_timeout,omitempty"`
+	MaxMessageSize   configkit.ByteSize        `json:"max_message_size,omitempty"`
+	Restart          *RestartConfig            `json:"restart,omitempty"`
+	Circuit          *resilience.CircuitConfig `json:"circuit,omitempty"`
+	URL              string                    `json:"url,omitempty"`
+	Auth             *AuthConfig               `json:"auth,omitempty"`
+	ConnectTimeout   *configkit.Duration       `json:"connect_timeout,omitempty"`
+	AllowRedirects   *bool                     `json:"allow_redirects,omitempty"`
+	CompatibilityAck bool                      `json:"compatibility_ack,omitempty"`
 }
 
 type RestartConfig struct {
@@ -209,6 +211,11 @@ func ValidateServer(s *ServerConfig, field string) error {
 		}
 		if s.Restart.Window < 0 {
 			problems = append(problems, configkit.Invalid(field+".restart.window", "must not be negative"))
+		}
+	}
+	if s.Circuit != nil {
+		if err := s.Circuit.Validate(); err != nil {
+			problems = append(problems, configkit.Under(field+".circuit", err))
 		}
 	}
 

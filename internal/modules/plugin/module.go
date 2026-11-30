@@ -18,6 +18,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -45,6 +46,8 @@ type ModuleDeps struct {
 	Starter             connector.Starter
 	TaintTracker        *workspace.Tracker
 	Audit               AuditRecorder
+	Circuit             *resilience.CircuitConfig
+	OnTransition        func(resilience.TransitionEvent)
 	Logger              *slog.Logger
 }
 
@@ -169,6 +172,8 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 			Validator:         deps.Validator,
 			CapabilityChecker: deps.Capabilities.Require,
 			TaintTracker:      deps.TaintTracker,
+			Circuit:           deps.Circuit,
+			OnTransition:      deps.OnTransition,
 			Logger:            logger,
 		})
 		if err != nil {
@@ -290,7 +295,9 @@ func (m *Module) HealthCheck(mcpStatus func() []RuntimeStatus, checkTimeout time
 		source = func(ctx context.Context) []RuntimeStatus {
 			var out []RuntimeStatus
 			if mcpStatus != nil {
-				for _, status := range mcpStatus() {
+				statuses := mcpStatus()
+				for i := range statuses {
+					status := statuses[i]
 					if status.Auth == "" {
 						status.Auth = m.AuthStatus(ctx, status.ID)
 					}
@@ -298,13 +305,19 @@ func (m *Module) HealthCheck(mcpStatus func() []RuntimeStatus, checkTimeout time
 				}
 			}
 			if m.connectors != nil {
-				for _, status := range m.connectors.Statuses() {
+				statuses := m.connectors.Statuses()
+				for i := range statuses {
+					status := &statuses[i]
 					out = append(out, RuntimeStatus{
-						ID:      status.ID,
-						Running: status.Code == "",
-						Drift:   status.Drift,
-						Auth:    m.AuthStatus(ctx, status.ID),
-						Backend: ErrorCode(status.Code),
+						ID:               status.ID,
+						Running:          status.Code == "",
+						Drift:            status.Drift,
+						Auth:             m.AuthStatus(ctx, status.ID),
+						Backend:          ErrorCode(status.Code),
+						CircuitState:     status.CircuitState,
+						Quarantined:      status.Quarantined,
+						QuarantineReason: status.QuarantineReason,
+						NextProbeAt:      status.NextProbeAt,
 					})
 				}
 			}

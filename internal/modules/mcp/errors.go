@@ -20,12 +20,33 @@ const (
 	ErrRequestTimeout        ErrorCode = "mcp_request_timeout"
 	ErrResultInvalid         ErrorCode = "mcp_result_invalid"
 	ErrTrustRequired         ErrorCode = "mcp_trust_required"
+	ErrCircuitOpen           ErrorCode = "dependency_circuit_open"
 )
 
+type transientFault struct {
+	err error
+}
+
+func (e transientFault) Error() string     { return e.err.Error() }
+func (e transientFault) Unwrap() error     { return e.err }
+func (e transientFault) IsTransient() bool { return true }
+
+func isTransientCode(code ErrorCode) bool {
+	return code == ErrServerUnavailable || code == ErrRequestTimeout
+}
+
 func Errorf(code ErrorCode, format string, args ...any) error {
-	return fault.New(code, fmt.Sprintf(format, args...))
+	err := fault.New(code, fmt.Sprintf(format, args...))
+	if isTransientCode(code) {
+		return transientFault{err: err}
+	}
+	return err
 }
 
 func Wrap(code ErrorCode, err error, detail string) error {
-	return fault.Wrap(code, detail, err)
+	wrapped := fault.Wrap(code, detail, err)
+	if isTransientCode(code) {
+		return transientFault{err: wrapped}
+	}
+	return wrapped
 }

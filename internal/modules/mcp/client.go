@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -37,6 +39,13 @@ type Client struct {
 	protocolVersion  string
 	restarts         []time.Time
 	customTransport  bool
+	circuitKind      resilience.DependencyKind
+	circuitID        string
+	circuitCfg       *resilience.CircuitConfig
+	circuitNow       func() time.Time
+	onTransition     func(resilience.TransitionEvent)
+	supervisor       *resilience.Supervisor
+	customSupervisor bool
 	mu               sync.Mutex
 	closed           bool
 	draining         atomic.Bool
@@ -77,7 +86,70 @@ func NewClient(cfg *ServerConfig, logger *slog.Logger, opts ...ClientOption) (*C
 			opt(client)
 		}
 	}
+	if client.supervisor == nil {
+		kind := client.circuitKind
+		if kind == "" {
+			kind = resilience.DependencyMCP
+		}
+		id := client.circuitID
+		if id == "" {
+			id = cfg.Name
+		}
+		circuitCfg := effectiveServerCircuitConfig(cfg, client.circuitCfg)
+		client.supervisor = resilience.NewSupervisor(kind, id, circuitCfg, client.circuitNow, client.onTransition)
+	}
 	return client, nil
+}
+
+func effectiveServerCircuitConfig(server *ServerConfig, base *resilience.CircuitConfig) resilience.CircuitConfig {
+	cfg := resilience.DefaultCircuitConfig()
+	if base != nil && base.Validate() == nil {
+		cfg = *base
+	}
+	if server != nil {
+		if server.Circuit != nil && server.Circuit.Validate() == nil {
+			cfg = *server.Circuit
+		}
+		if server.Restart != nil {
+			if server.Restart.MaxAttempts > 0 {
+				cfg.MaxRestarts = server.Restart.MaxAttempts
+			}
+			if server.Restart.Window > 0 {
+				cfg.CrashWindow = server.Restart.Window
+			}
+		}
+	}
+	return cfg
+}
+
+func formatCircuitDiagnostic(snap *resilience.Snapshot) string {
+	if snap == nil {
+		return "dependency circuit is open"
+	}
+	retryAfter := snap.OpenUntil.UTC().Format(time.RFC3339)
+	if snap.Quarantined {
+		return fmt.Sprintf("%s server %q is quarantined after crash loop (retry_after=%s)", snap.Kind, snap.ID, retryAfter)
+	}
+	return fmt.Sprintf("%s server %q is temporarily isolated (circuit=%s, retry_after=%s)", snap.Kind, snap.ID, snap.State, retryAfter)
+}
+
+func (c *Client) CircuitSnapshot() resilience.Snapshot {
+	if c == nil || c.supervisor == nil {
+		return resilience.Snapshot{}
+	}
+	return c.supervisor.Snapshot()
+}
+
+func (c *Client) ResetCircuit() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.restarts = nil
+	c.mu.Unlock()
+	if c.supervisor != nil {
+		c.supervisor.Reset()
+	}
 }
 
 func (c *Client) Connect(ctx context.Context, customTransport sdk.Transport) error {
@@ -396,7 +468,19 @@ func (c *Client) DiscoverTools(ctx context.Context) ([]DiscoveredTool, error) {
 	version := c.protocolVersion
 	c.mu.Unlock()
 
+	permit, err := c.supervisor.AllowCall()
+	if err != nil {
+		snap := c.supervisor.Snapshot()
+		circuitErr := Wrap(ErrCircuitOpen, err, formatCircuitDiagnostic(&snap))
+		c.observeFailure(ctx, start, version, "", circuitErr)
+		return nil, circuitErr
+	}
+	defer permit.ReleaseNeutral()
+
 	if err := c.ensureConnected(ctx); err != nil {
+		if !fault.HasCode(err, ErrCircuitOpen) && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			permit.Complete(resilience.ProbeFailure, "connect_failed")
+		}
 		c.observeFailure(ctx, start, version, "", err)
 		return nil, err
 	}
@@ -407,6 +491,7 @@ func (c *Client) DiscoverTools(ctx context.Context) ([]DiscoveredTool, error) {
 	c.mu.Unlock()
 
 	if session == nil {
+		permit.Complete(resilience.ProbeFailure, "session_disconnected")
 		err := Errorf(ErrServerUnavailable, "client session is not connected")
 		c.observeFailure(ctx, start, version, "", err)
 		return nil, err
@@ -417,8 +502,13 @@ func (c *Client) DiscoverTools(ctx context.Context) ([]DiscoveredTool, error) {
 
 	toolsResult, err := session.ListTools(listCtx, nil)
 	if err != nil {
+		if ctx.Err() != nil && errors.Is(ctx.Err(), context.Canceled) {
+			c.observeFailure(ctx, start, version, "", ctx.Err())
+			return nil, ctx.Err()
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			c.noteDead(ctx)
+			permit.Complete(resilience.ProbeFailure, "timeout")
 			err := Errorf(ErrRequestTimeout, "list tools request timed out")
 			c.observeFailure(ctx, start, version, "", err)
 			return nil, err
@@ -434,6 +524,7 @@ func (c *Client) DiscoverTools(ctx context.Context) ([]DiscoveredTool, error) {
 			return nil, err
 		}
 		c.noteDead(ctx)
+		permit.Complete(resilience.ProbeFailure, "server_unavailable")
 		err := Wrap(ErrServerUnavailable, err, "failed to list tools")
 		c.observeFailure(ctx, start, version, "", err)
 		return nil, err
@@ -481,6 +572,7 @@ func (c *Client) DiscoverTools(ctx context.Context) ([]DiscoveredTool, error) {
 	c.mu.Lock()
 	c.resetReconnectsLocked()
 	c.mu.Unlock()
+	permit.Complete(resilience.ProbeSuccess, "")
 	c.observe(ctx, &Observation{
 		Server:          c.cfg.Name,
 		Transport:       c.cfg.Transport,
@@ -516,7 +608,19 @@ func (c *Client) CallTool(ctx context.Context, toolName string, arguments json.R
 	version := c.protocolVersion
 	c.mu.Unlock()
 
+	permit, err := c.supervisor.AllowCall()
+	if err != nil {
+		snap := c.supervisor.Snapshot()
+		circuitErr := Wrap(ErrCircuitOpen, err, formatCircuitDiagnostic(&snap))
+		c.observeFailure(ctx, start, version, toolName, circuitErr)
+		return nil, circuitErr
+	}
+	defer permit.ReleaseNeutral()
+
 	if err := c.ensureConnected(ctx); err != nil {
+		if !fault.HasCode(err, ErrCircuitOpen) && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			permit.Complete(resilience.ProbeFailure, "connect_failed")
+		}
 		c.observeFailure(ctx, start, version, toolName, err)
 		return nil, err
 	}
@@ -527,6 +631,7 @@ func (c *Client) CallTool(ctx context.Context, toolName string, arguments json.R
 	c.mu.Unlock()
 
 	if session == nil {
+		permit.Complete(resilience.ProbeFailure, "session_disconnected")
 		err := Errorf(ErrServerUnavailable, "client session not connected")
 		c.observeFailure(ctx, start, version, toolName, err)
 		return nil, err
@@ -566,8 +671,13 @@ func (c *Client) CallTool(ctx context.Context, toolName string, arguments json.R
 
 	res, err := session.CallTool(callCtx, params)
 	if err != nil {
+		if ctx.Err() != nil && errors.Is(ctx.Err(), context.Canceled) {
+			c.observeFailure(ctx, start, version, toolName, ctx.Err())
+			return nil, ctx.Err()
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			c.noteDead(ctx)
+			permit.Complete(resilience.ProbeFailure, "timeout")
 			err := Errorf(ErrRequestTimeout, "tool call timed out")
 			c.observeFailure(ctx, start, version, toolName, err)
 			return nil, err
@@ -583,6 +693,7 @@ func (c *Client) CallTool(ctx context.Context, toolName string, arguments json.R
 			return nil, err
 		}
 		c.noteDead(ctx)
+		permit.Complete(resilience.ProbeFailure, "server_unavailable")
 		err := Wrap(ErrServerUnavailable, err, "tool call failed")
 		c.observeFailure(ctx, start, version, toolName, err)
 		return nil, err
@@ -590,6 +701,7 @@ func (c *Client) CallTool(ctx context.Context, toolName string, arguments json.R
 	c.mu.Lock()
 	c.resetReconnectsLocked()
 	c.mu.Unlock()
+	permit.Complete(resilience.ProbeSuccess, "")
 	var resultSize int64
 	if raw, err := json.Marshal(res); err == nil {
 		resultSize = int64(len(raw))

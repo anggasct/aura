@@ -16,6 +16,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -37,6 +38,8 @@ type ManagerOptions struct {
 	CapabilityChecker func([]string) error
 	Plugins           []PluginServer
 	TaintTracker      *workspace.Tracker
+	Circuit           *resilience.CircuitConfig
+	OnTransition      func(resilience.TransitionEvent)
 }
 
 type Manager struct {
@@ -59,16 +62,22 @@ type Manager struct {
 	pluginDrift       map[string][]string
 	pluginMu          map[string]*sync.Mutex
 	taintTracker      *workspace.Tracker
+	circuit           *resilience.CircuitConfig
+	onTransition      func(resilience.TransitionEvent)
 	mu                sync.Mutex
 	closed            bool
 }
 
 type ServerStatus struct {
-	Name      string
-	Transport string
-	Code      ErrorCode
-	Connected bool
-	Tools     []string
+	Name             string
+	Transport        string
+	Code             ErrorCode
+	Connected        bool
+	Tools            []string
+	CircuitState     resilience.CircuitState
+	Quarantined      bool
+	QuarantineReason string
+	NextProbeAt      time.Time
 }
 
 const (
@@ -110,6 +119,8 @@ func NewManager(opts *ManagerOptions) (*Manager, error) {
 		logger:            opts.Logger,
 		capabilityChecker: opts.CapabilityChecker,
 		taintTracker:      opts.TaintTracker,
+		circuit:           opts.Circuit,
+		onTransition:      opts.OnTransition,
 		clients:           make(map[string]*Client),
 		registeredTools:   make(map[string][]string),
 		toolOwners:        make(map[string]string),
@@ -138,12 +149,31 @@ func (m *Manager) Statuses() []ServerStatus {
 			status.Code = ""
 			status.Connected = client.Connected()
 			status.Tools = slices.Clone(m.registeredTools[server.Name])
+			snap := client.CircuitSnapshot()
+			status.CircuitState = snap.State
+			status.Quarantined = snap.Quarantined
+			status.QuarantineReason = snap.QuarantineReason
+			status.NextProbeAt = snap.OpenUntil
 		} else if code, failed := m.failures[server.Name]; failed {
 			status.Code = code
 		}
 		statuses = append(statuses, status)
 	}
 	return statuses
+}
+
+func (m *Manager) ResetDependency(key string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	client, ok := m.clients[key]
+	m.mu.Unlock()
+	if !ok || client == nil {
+		return false
+	}
+	client.ResetCircuit()
+	return true
 }
 
 func (m *Manager) UnexposedEntries(entries []string) []string {
@@ -259,9 +289,15 @@ func (m *Manager) startServer(ctx context.Context, target *startTarget, transpor
 		WithSessionStarter(m.sessionStarter),
 		WithObserver(m.observer),
 	}
+	kind := resilience.DependencyMCP
+	depID := serverCfg.Name
 	if target.plugin != nil {
+		kind = resilience.DependencyPlugin
+		depID = target.plugin.ID
 		options = append(options, WithRequestAuthorizer(target.plugin.Authorizer))
 	}
+	circuitCfg := effectiveServerCircuitConfig(serverCfg, m.circuit)
+	options = append(options, WithCircuitConfig(kind, depID, circuitCfg, nil, m.onTransition))
 	client, err := NewClient(serverCfg, m.logger, options...)
 	if err != nil {
 		return err

@@ -16,7 +16,10 @@ const (
 	ResultFailed       = "failed"
 )
 
-const ResultCodeOK = "ok"
+const (
+	ResultCodeOK          = "ok"
+	ResultCodeCircuitOpen = "dependency_circuit_open"
+)
 
 type Observation struct {
 	Server          string

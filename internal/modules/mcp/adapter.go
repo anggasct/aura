@@ -10,6 +10,8 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -98,10 +100,17 @@ func NewAdapterWithTracker(client *Client, toolName string, maxMessageSize int64
 		res, err := client.CallTool(callCtx, toolName, request.Arguments)
 		tracker.EndEffect(context.WithoutCancel(ctx), &effectScope)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultDeadlineExceeded, "tool call timed out")
+			if fault.HasCode(err, ErrCircuitOpen) || fault.HasCode(err, resilience.ErrCircuitOpen) || fault.HasCode(err, resilience.ErrQuarantined) {
+				code := string(resilience.ErrCircuitOpen)
+				if fault.HasCode(err, resilience.ErrQuarantined) {
+					code = string(resilience.ErrQuarantined)
+				}
+				return toolbroker.ToolResult{}, toolbroker.NotPerformed(code, fault.Wrap(toolbroker.ResultExecutionFailed, err.Error(), err))
 			}
-			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "tool call failed: %v", err)
+			if errors.Is(err, context.DeadlineExceeded) {
+				return toolbroker.ToolResult{}, fault.Wrap(toolbroker.ResultDeadlineExceeded, "tool call timed out", err)
+			}
+			return toolbroker.ToolResult{}, fault.Wrap(toolbroker.ResultExecutionFailed, "tool call failed", err)
 		}
 
 		maxBytes := constraints.MaxOutputBytes

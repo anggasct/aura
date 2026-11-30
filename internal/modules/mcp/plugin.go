@@ -2,8 +2,10 @@ package mcp
 
 import (
 	"slices"
+	"time"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/tools"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -29,11 +31,15 @@ type PluginServer struct {
 }
 
 type PluginStatus struct {
-	ID        string
-	Code      ErrorCode
-	Connected bool
-	Tools     []string
-	Drift     []string
+	ID               string
+	Code             ErrorCode
+	Connected        bool
+	Tools            []string
+	Drift            []string
+	CircuitState     resilience.CircuitState
+	Quarantined      bool
+	QuarantineReason string
+	NextProbeAt      time.Time
 }
 
 type startTarget struct {
@@ -137,6 +143,11 @@ func (m *Manager) PluginStatuses() []PluginStatus {
 			status.Connected = client.Connected()
 			status.Tools = slices.Clone(m.registeredTools[key])
 			status.Drift = slices.Clone(m.pluginDrift[id])
+			snap := client.CircuitSnapshot()
+			status.CircuitState = snap.State
+			status.Quarantined = snap.Quarantined
+			status.QuarantineReason = snap.QuarantineReason
+			status.NextProbeAt = snap.OpenUntil
 		} else if code, failed := m.failures[key]; failed {
 			status.Code = code
 		}

@@ -20,6 +20,7 @@ const (
 	ErrConfigInvalid      ErrorCode = "plugin_connector_config_invalid"
 	ErrEffectNotPerformed ErrorCode = "plugin_effect_not_performed"
 	ErrToolDrift          ErrorCode = "plugin_tool_drift"
+	ErrCircuitOpen        ErrorCode = "dependency_circuit_open"
 	ErrAuthRequired       ErrorCode = ErrorCode(auth.ErrRequired)
 	ErrAuthFailed         ErrorCode = ErrorCode(auth.ErrFailed)
 	ErrAuthUnavailable    ErrorCode = ErrorCode(auth.ErrUnavailable)
@@ -30,8 +31,22 @@ type callFailure struct {
 	detail      string
 	reported    string
 	requestSent bool
+	backoffWait bool
+	timeout     bool
 	cause       error
 }
+
+type transientBackendFault struct{}
+
+func (transientBackendFault) Error() string     { return "backend temporarily unavailable" }
+func (transientBackendFault) IsTransient() bool { return true }
+
+type transientHTTPStatusFault struct {
+	status int
+}
+
+func (e transientHTTPStatusFault) Error() string       { return fmt.Sprintf("http %d", e.status) }
+func (e transientHTTPStatusFault) HTTPStatusCode() int { return e.status }
 
 func (e *callFailure) Error() string {
 	if e == nil {

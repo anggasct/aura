@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/resilience"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -41,21 +42,71 @@ func (c *Client) resetReconnectsLocked() {
 }
 
 func (c *Client) ensureConnected(ctx context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return Errorf(ErrServerUnavailable, "client is already closed")
+	for {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return Errorf(ErrServerUnavailable, "client is already closed")
+		}
+		if c.session != nil {
+			c.mu.Unlock()
+			return nil
+		}
+		if c.customTransport {
+			c.mu.Unlock()
+			return Errorf(ErrServerUnavailable, "client session is not connected")
+		}
+		if c.cfg.Restart == nil && c.cfg.Circuit == nil && c.circuitCfg == nil && !c.customSupervisor {
+			c.mu.Unlock()
+			return Errorf(ErrServerUnavailable, "server %q reconnect budget exhausted", c.cfg.Name)
+		}
+		c.mu.Unlock()
+
+		wait, err := c.supervisor.AllowRestart()
+		if err != nil {
+			snap := c.supervisor.Snapshot()
+			return Wrap(ErrCircuitOpen, err, formatCircuitDiagnostic(&snap))
+		}
+		if wait > 0 {
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= wait {
+				return Errorf(ErrServerUnavailable, "server %q restart backoff exceeds call deadline", c.cfg.Name)
+			}
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			continue
+		}
+
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return Errorf(ErrServerUnavailable, "client is already closed")
+		}
+		if c.session != nil {
+			c.mu.Unlock()
+			return nil
+		}
+		if c.supervisor.Snapshot().State == resilience.CircuitHalfOpen {
+			c.restarts = nil
+		} else if c.cfg.Restart != nil {
+			now := time.Now()
+			if c.circuitNow != nil {
+				now = c.circuitNow()
+			}
+			if !c.reconnectAllowedLocked(now) {
+				c.mu.Unlock()
+				return Errorf(ErrServerUnavailable, "server %q reconnect budget exhausted", c.cfg.Name)
+			}
+		}
+		c.supervisor.RecordRestartAttempt("reconnect")
+		err = c.connectLocked(ctx, nil)
+		c.mu.Unlock()
+		return err
 	}
-	if c.session != nil {
-		return nil
-	}
-	if c.customTransport {
-		return Errorf(ErrServerUnavailable, "client session is not connected")
-	}
-	if !c.reconnectAllowedLocked(time.Now()) {
-		return Errorf(ErrServerUnavailable, "server %q reconnect budget exhausted", c.cfg.Name)
-	}
-	return c.connectLocked(ctx, nil)
 }
 
 func (c *Client) noteDeadLocked(ctx context.Context) {
