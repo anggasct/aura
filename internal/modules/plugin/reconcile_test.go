@@ -64,10 +64,11 @@ backend:
 `
 
 type fakeMCPRuntime struct {
-	mu      sync.Mutex
-	upserts []string
-	removes []string
-	active  map[string]RuntimeStatus
+	mu        sync.Mutex
+	upserts   []string
+	removes   []string
+	active    map[string]RuntimeStatus
+	upsertErr error
 }
 
 func (f *fakeMCPRuntime) UpsertPlugin(_ context.Context, active *Active, _ time.Duration) error {
@@ -77,6 +78,10 @@ func (f *fakeMCPRuntime) UpsertPlugin(_ context.Context, active *Active, _ time.
 		f.active = make(map[string]RuntimeStatus)
 	}
 	f.upserts = append(f.upserts, active.ID)
+	if f.upsertErr != nil {
+		f.active[active.ID] = RuntimeStatus{ID: active.ID, Running: false, Backend: ErrBackendUnavailable}
+		return f.upsertErr
+	}
 	f.active[active.ID] = RuntimeStatus{ID: active.ID, Running: true}
 	return nil
 }
@@ -442,5 +447,87 @@ func TestOperationsOnMutatePostUnlockAndReloadOp(t *testing.T) {
 	}
 	if !strings.Contains(string(cliRes.Data), cliReloadNotice) {
 		t.Fatalf("standalone CLI reload = %s, want %q", cliRes.Data, cliReloadNotice)
+	}
+}
+
+func TestPluginReconcilerFailedStartDisableClearsHealthAndTransientSelfHeals(t *testing.T) {
+	ctx := t.Context()
+	db := sqlitetest.OpenMigrated(t, Schema())
+	dataRoot := t.TempDir()
+	fakeMCP := &fakeMCPRuntime{upsertErr: errors.New("upstream unavailable")}
+
+	mod, err := New(ctx, &ModuleDeps{
+		DB:       db,
+		DataRoot: dataRoot,
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = mod.Close(context.Background()) }()
+
+	reconciler := mod.NewReconciler(fakeMCP, nil)
+	if err := reconciler.SeedApplied(ctx); err != nil {
+		t.Fatalf("SeedApplied: %v", err)
+	}
+	regCheck, ok, err := mod.HealthCheck(fakeMCP.PluginStatuses, time.Second)
+	if err != nil || !ok {
+		t.Fatalf("HealthCheck = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	mcpDir := t.TempDir()
+	writeFile(t, filepath.Join(mcpDir, ManifestFile), hotReloadMCPManifest, 0o600)
+	installed, err := mod.Service().Install(ctx, mcpDir)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if _, err := mod.Service().Approve(ctx, installed.ID, installed.Digest[:MinDigestPrefix]); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+
+	sum, err := reconciler.Reconcile(ctx)
+	if err == nil {
+		t.Fatalf("Reconcile with failing UpsertPlugin = nil, want error")
+	}
+	if len(sum.Held) != 1 || sum.Held[0].ID != "weather-mcp" || sum.Held[0].Code != ErrBackendUnavailable {
+		t.Fatalf("sum.Held = %+v, want weather-mcp/%s", sum.Held, ErrBackendUnavailable)
+	}
+	if !slices.Contains(fakeMCP.removes, "weather-mcp") {
+		t.Fatalf("failed UpsertPlugin did not clean up manager entry; removes=%v", fakeMCP.removes)
+	}
+	if findings := regCheck.Checker.Check(ctx); !hasFindingStatus(findings, health.StatusDegraded) {
+		t.Fatalf("health after failed start = %+v, want degraded", findings)
+	}
+
+	if err := mod.Service().Disable(ctx, "weather-mcp"); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if _, err := reconciler.Reconcile(ctx); err != nil {
+		t.Fatalf("Reconcile after disable: %v", err)
+	}
+	if findings := regCheck.Checker.Check(ctx); len(findings) != 1 || findings[0].Status != health.StatusUp {
+		t.Fatalf("health after disable = %+v, want up", findings)
+	}
+
+	if _, err := mod.Service().Approve(ctx, installed.ID, installed.Digest[:MinDigestPrefix]); err != nil {
+		t.Fatalf("re-Approve: %v", err)
+	}
+	if _, err := reconciler.Reconcile(ctx); err == nil {
+		t.Fatalf("first Reconcile on transient error = nil, want error")
+	}
+
+	fakeMCP.mu.Lock()
+	fakeMCP.upsertErr = nil
+	fakeMCP.mu.Unlock()
+
+	healed, err := reconciler.Reconcile(ctx)
+	if err != nil {
+		t.Fatalf("second Reconcile after transient error cleared: %v", err)
+	}
+	if !slices.Contains(healed.Active, "weather-mcp") || len(healed.Held) != 0 {
+		t.Fatalf("healed = %+v, want active weather-mcp and no held", healed)
+	}
+	if findings := regCheck.Checker.Check(ctx); len(findings) != 1 || findings[0].Status != health.StatusUp {
+		t.Fatalf("health after self-heal = %+v, want up", findings)
 	}
 }

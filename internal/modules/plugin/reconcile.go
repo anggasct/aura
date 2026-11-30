@@ -199,12 +199,12 @@ func (r *PluginReconciler) reconcile(ctx context.Context, onlyIDs []string, forc
 		if changed {
 			reloaded = append(reloaded, id)
 		}
-		if rErr != nil {
+		switch {
+		case rErr != nil:
 			errs = append(errs, rErr)
-		}
-		if exists {
+		case exists:
 			r.applied[id] = fp
-		} else {
+		default:
 			delete(r.applied, id)
 		}
 	}
@@ -276,10 +276,14 @@ func (r *PluginReconciler) reconcileOne(ctx context.Context, id string, exists b
 	if wasRunning {
 		action = "upgrade"
 	}
+	var switchStopErr error
 	if wasRunning && prevKind != active.Kind {
 		drainStart := r.clock()
-		_ = r.stopRuntime(ctx, id, prevKind, grace)
+		switchStopErr = r.stopRuntime(ctx, id, prevKind, grace)
 		r.recorder.RecordDrain(ctx, action, r.clock().Sub(drainStart))
+		if switchStopErr != nil {
+			r.logger.WarnContext(ctx, "plugin reload backend switch stop failed", "component", "plugin_reconcile", "plugin_id", id, "action", action, "error", switchStopErr)
+		}
 	}
 
 	drainStart := r.clock()
@@ -288,13 +292,15 @@ func (r *PluginReconciler) reconcileOne(ctx context.Context, id string, exists b
 		r.recorder.RecordDrain(ctx, action, r.clock().Sub(drainStart))
 	}
 	if upsertErr != nil {
+		_ = r.stopRuntime(ctx, id, active.Kind, grace)
 		r.mod.mu.Lock()
 		delete(r.mod.active, id)
 		delete(r.mod.backends, id)
+		r.mod.held[id] = Held{ID: id, Code: ErrBackendUnavailable, Detail: upsertErr.Error()}
 		r.mod.mu.Unlock()
 		r.recorder.RecordEvent(ctx, action, "failed")
 		r.logger.WarnContext(ctx, "plugin reload activation failed", "component", "plugin_reconcile", "plugin_id", id, "action", action, "duration_ms", r.clock().Sub(start).Milliseconds())
-		return true, upsertErr
+		return true, errors.Join(switchStopErr, upsertErr)
 	}
 
 	r.mod.mu.Lock()
@@ -304,7 +310,7 @@ func (r *PluginReconciler) reconcileOne(ctx context.Context, id string, exists b
 	r.mod.mu.Unlock()
 	r.recorder.RecordEvent(ctx, action, "ok")
 	r.logger.InfoContext(ctx, "plugin reloaded", "component", "plugin_reconcile", "plugin_id", id, "action", action, "duration_ms", r.clock().Sub(start).Milliseconds())
-	return true, nil
+	return true, switchStopErr
 }
 
 func (r *PluginReconciler) startRuntime(ctx context.Context, active *Active, grace time.Duration) error {

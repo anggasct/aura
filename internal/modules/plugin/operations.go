@@ -452,7 +452,8 @@ func (o *Operations) install(ctx context.Context, call *operation.Call) (operati
 	if result.Unchanged {
 		next = "already installed; no change"
 	} else if result.Accepted {
-		next = "the update only removed surface and was accepted; " + restartNotice
+		notice := o.notifyMutated(ctx, result.ID)
+		next = "the update only removed surface and was accepted; " + notice
 	}
 	return operation.JSONResult(map[string]any{
 		"id":           result.ID,
