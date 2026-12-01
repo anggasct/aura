@@ -225,14 +225,14 @@ func TestConfidenceV1(t *testing.T) {
 func TestProposeActivatesUncontested(t *testing.T) {
 	service := testService()
 	now := time.Now().UTC()
-	first, err := service.ProposeFact(t.Context(), "owner-1", "language", "backend", "Go", testEvidence("d1"), now)
+	first, err := service.ProposeFact(t.Context(), "owner-1", "communication", "backend", "Go", testEvidence("d1"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
 	if first.Status != StatusCandidate || first.Confidence != 0.60 {
 		t.Errorf("fact = %+v", first)
 	}
-	second, err := service.ProposeFact(t.Context(), "owner-1", "language", "backend", "Go", testEvidence("d2"), now)
+	second, err := service.ProposeFact(t.Context(), "owner-1", "communication", "backend", "Go", testEvidence("d2"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
@@ -244,14 +244,14 @@ func TestProposeActivatesUncontested(t *testing.T) {
 func TestConflictingValuesCoexist(t *testing.T) {
 	service := testService()
 	now := time.Now().UTC()
-	goFact, err := service.ProposeFact(t.Context(), "owner-1", "language", "backend", "Go", testEvidence("d1"), now)
+	goFact, err := service.ProposeFact(t.Context(), "owner-1", "communication", "backend", "Go", testEvidence("d1"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
-	if _, err := service.ProposeFact(t.Context(), "owner-1", "language", "backend", "Go", testEvidence("d2"), now); err != nil {
+	if _, err := service.ProposeFact(t.Context(), "owner-1", "communication", "backend", "Go", testEvidence("d2"), now); err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
-	rustFact, err := service.ProposeFact(t.Context(), "owner-1", "language", "backend", "Rust", testEvidence("d3"), now)
+	rustFact, err := service.ProposeFact(t.Context(), "owner-1", "communication", "backend", "Rust", testEvidence("d3"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
@@ -280,14 +280,14 @@ func TestVerifiedActiveBlocksDerived(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 	now := time.Now().UTC()
-	derived, err := service.ProposeFact(t.Context(), "owner-1", "tool", "editor", "vim", testEvidence("d1"), now)
+	derived, err := service.ProposeFact(t.Context(), "owner-1", "workflow", "editor", "vim", testEvidence("d1"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
 	if err := registry.SetState(t.Context(), derived.ID, StatusActive, "", derived.Confidence, true, now); err != nil {
 		t.Fatalf("SetState: %v", err)
 	}
-	rival, err := service.ProposeFact(t.Context(), "owner-1", "tool", "editor", "neovim", testEvidence("d2"), now)
+	rival, err := service.ProposeFact(t.Context(), "owner-1", "workflow", "editor", "neovim", testEvidence("d2"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
@@ -299,19 +299,19 @@ func TestVerifiedActiveBlocksDerived(t *testing.T) {
 func TestResurrectionGuard(t *testing.T) {
 	service := testService()
 	now := time.Now().UTC()
-	fact, err := service.ProposeFact(t.Context(), "owner-1", "habit", "standup", "async", testEvidence("d1"), now)
+	fact, err := service.ProposeFact(t.Context(), "owner-1", "routine", "standup", "async", testEvidence("d1"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
 	if err := service.DeleteFact(t.Context(), "owner-1", fact.ID, now); err != nil {
 		t.Fatalf("DeleteFact: %v", err)
 	}
-	if _, err := service.ProposeFact(t.Context(), "owner-1", "habit", "standup", "async", testEvidence("d1"), now); err == nil {
+	if _, err := service.ProposeFact(t.Context(), "owner-1", "routine", "standup", "async", testEvidence("d1"), now); err == nil {
 		t.Fatalf("expected resurrection refusal")
 	} else if code, ok := fault.CodeOf[ErrorCode](err); !ok || code != ErrorCodeProfileConflict {
 		t.Fatalf("code = %v, %v (%v)", code, ok, err)
 	}
-	revived, err := service.ProposeFact(t.Context(), "owner-1", "habit", "standup", "async", testEvidence("d9"), now)
+	revived, err := service.ProposeFact(t.Context(), "owner-1", "routine", "standup", "async", testEvidence("d9"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
@@ -348,7 +348,7 @@ func TestExpireFacts(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	past := now.Add(-time.Hour)
-	fact, err := service.ProposeFact(t.Context(), "owner-1", "timezone", "home", "WIB", testEvidence("d1"), now)
+	fact, err := service.ProposeFact(t.Context(), "owner-1", "identity", "home", "WIB", testEvidence("d1"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
@@ -404,7 +404,7 @@ func TestConcurrentProposeConverges(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			fact, err := service.ProposeFact(stdcontext.Background(), "owner-1", "language", "backend", "Go", testEvidence("converge-"+strconv.Itoa(w)), now)
+			fact, err := service.ProposeFact(stdcontext.Background(), "owner-1", "communication", "backend", "Go", testEvidence("converge-"+strconv.Itoa(w)), now)
 			if err == nil {
 				ids[w] = fact.ID
 			}
@@ -449,11 +449,11 @@ func TestConcurrentConflictsSingleActive(t *testing.T) {
 			if w%2 == 1 {
 				value = "Rust"
 			}
-			_, _ = service.ProposeFact(stdcontext.Background(), "owner-1", "language", "backend", value, testEvidence("worker-"+strconv.Itoa(w)), now)
+			_, _ = service.ProposeFact(stdcontext.Background(), "owner-1", "communication", "backend", value, testEvidence("worker-"+strconv.Itoa(w)), now)
 		}()
 	}
 	wg.Wait()
-	actives, err := registry.Active(stdcontext.Background(), "owner-1", "language", "backend")
+	actives, err := registry.Active(stdcontext.Background(), "owner-1", "communication", "backend")
 	if err != nil {
 		t.Fatalf("Active: %v", err)
 	}

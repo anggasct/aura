@@ -14,11 +14,11 @@ import (
 var SeededAt = time.Date(2026, 8, 12, 9, 0, 0, 0, time.UTC)
 
 const (
-	VerifiedCategory = "language"
+	VerifiedCategory = "communication"
 	VerifiedKey      = "backend"
 	VerifiedValue    = "Go"
 
-	CandidateCategory = "tool"
+	CandidateCategory = "workflow"
 	CandidateKey      = "editor"
 	CandidateValue    = "neovim"
 )

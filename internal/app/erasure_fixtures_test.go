@@ -62,7 +62,7 @@ func testMemoryDocument(id, session, kind string) *memory.StoredDocument {
 func testProfileFact(id string) *profile.Fact {
 	now := time.Now().UTC().Truncate(time.Second)
 	return &profile.Fact{
-		ID: id, OwnerID: "owner-1", Category: "language", Key: "backend",
+		ID: id, OwnerID: "owner-1", Category: "communication", Key: "backend",
 		Value: "Go", ValueDigest: "digest-go", Status: "candidate", Origin: "derived",
 		Confidence: 0.5, ConfidencePolicy: "conf-v1", CreatedAt: now, UpdatedAt: now,
 	}

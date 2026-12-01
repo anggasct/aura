@@ -102,7 +102,7 @@ func TestModelCallerIncludesSourceSequenceInPrompt(t *testing.T) {
 					!strings.Contains(prompt, "[sequence=48]\nI write backend services in Go") {
 					return "[]"
 				}
-				return "```json\n" + `[{"category":"language","key":"backend","value":"Go","sources":[48]}]` + "\n```"
+				return "```json\n" + `[{"category":"communication","key":"backend","value":"Go","sources":[48]}]` + "\n```"
 			},
 		}
 		caller := NewModelCaller(llm, ModelProducer{Provider: model.ProtocolOpenAIResponses, Model: "gpt-4o-mini"}, 2048)
@@ -150,7 +150,7 @@ func TestModelCallerIncludesSourceSequenceInPrompt(t *testing.T) {
 		if completed.Accepted != 1 {
 			t.Fatalf("completed observation = %+v, want Accepted=1", completed)
 		}
-		factID := FactID("owner-1", "language", "backend", ValueDigest("Go"))
+		factID := FactID("owner-1", "communication", "backend", ValueDigest("Go"))
 		stored, found, err := registry.Get(t.Context(), factID)
 		if err != nil || !found {
 			t.Fatalf("Get: found=%v err=%v", found, err)

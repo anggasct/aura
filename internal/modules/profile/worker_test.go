@@ -81,7 +81,7 @@ func runExtractor(t *testing.T, extractor *Extractor, registry *fakeRegistry, jo
 
 func TestExtractorEndToEnd(t *testing.T) {
 	caller := &fakeCaller{results: []*ExtractResult{{
-		Text:     `[{"category":"language","key":"backend","value":"Go","sources":[3]}]`,
+		Text:     `[{"category":"communication","key":"backend","value":"Go","sources":[3]}]`,
 		Producer: ModelProducer{Provider: "p", Model: "m", ModelVersion: "v1"},
 	}}}
 	extractor, registry := testExtractor(t, caller, 64)
@@ -92,7 +92,7 @@ func TestExtractorEndToEnd(t *testing.T) {
 			{ID: "evt-2", Sequence: 3, Text: "i write all backends in Go"},
 		},
 	})
-	stored, found, err := registry.Get(stdcontext.Background(), FactID("owner-1", "language", "backend", ValueDigest("Go")))
+	stored, found, err := registry.Get(stdcontext.Background(), FactID("owner-1", "communication", "backend", ValueDigest("Go")))
 	if err != nil || !found {
 		t.Fatalf("Get: %v, %v", err, found)
 	}
@@ -118,7 +118,7 @@ func TestExtractorEndToEnd(t *testing.T) {
 
 func TestExtractRequestCarriesSourceIdentity(t *testing.T) {
 	caller := &fakeCaller{results: []*ExtractResult{{
-		Text:     `[{"category":"language","key":"backend","value":"Go","sources":[2]}]`,
+		Text:     `[{"category":"communication","key":"backend","value":"Go","sources":[2]}]`,
 		Producer: ModelProducer{Provider: "p", Model: "m"},
 	}}}
 	extractor, registry := testExtractor(t, caller, 64)
@@ -146,7 +146,7 @@ func TestExtractRequestCarriesSourceIdentity(t *testing.T) {
 
 func TestExtractorDropsHallucinatedCitation(t *testing.T) {
 	caller := &fakeCaller{results: []*ExtractResult{{
-		Text:     `[{"category":"language","key":"backend","value":"Go","sources":[1,99]}]`,
+		Text:     `[{"category":"communication","key":"backend","value":"Go","sources":[1,99]}]`,
 		Producer: ModelProducer{Provider: "p", Model: "m"},
 	}}}
 	extractor, registry := testExtractor(t, caller, 64)
@@ -154,7 +154,7 @@ func TestExtractorDropsHallucinatedCitation(t *testing.T) {
 		OwnerID: "owner-1", SessionID: "sess-1",
 		Events: []JobEvent{{ID: "evt-1", Sequence: 1, Text: "i write all backends in Go"}},
 	})
-	evidence, err := registry.Evidence(stdcontext.Background(), FactID("owner-1", "language", "backend", ValueDigest("Go")))
+	evidence, err := registry.Evidence(stdcontext.Background(), FactID("owner-1", "communication", "backend", ValueDigest("Go")))
 	if err != nil {
 		t.Fatalf("Evidence: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestExtractorDropsHallucinatedCitation(t *testing.T) {
 
 func TestExtractorScreensSensitive(t *testing.T) {
 	caller := &fakeCaller{results: []*ExtractResult{{
-		Text:     `[{"category":"tool","key":"db password","value":"hunter2","sources":[1]},{"category":"language","key":"backend","value":"Go","sources":[1]}]`,
+		Text:     `[{"category":"workflow","key":"db password","value":"hunter2","sources":[1]},{"category":"communication","key":"backend","value":"Go","sources":[1]}]`,
 		Producer: ModelProducer{Provider: "p", Model: "m"},
 	}}}
 	extractor, registry := testExtractor(t, caller, 64)
@@ -183,7 +183,7 @@ func TestExtractorScreensSensitive(t *testing.T) {
 
 func TestExtractorRejectsUnknownSources(t *testing.T) {
 	caller := &fakeCaller{results: []*ExtractResult{{
-		Text:     `[{"category":"language","key":"backend","value":"Go","sources":[99]}]`,
+		Text:     `[{"category":"communication","key":"backend","value":"Go","sources":[99]}]`,
 		Producer: ModelProducer{Provider: "p", Model: "m"},
 	}}}
 	extractor, registry := testExtractor(t, caller, 64)
@@ -243,7 +243,7 @@ func TestExtractorRetriesThenDeadLetters(t *testing.T) {
 func TestExtractorRecoversAfterTransient(t *testing.T) {
 	caller := &fakeCaller{
 		errs:    []error{errors.New("boom")},
-		results: []*ExtractResult{{Text: `[{"category":"language","key":"backend","value":"Go","sources":[1]}]`, Producer: ModelProducer{Provider: "p", Model: "m"}}},
+		results: []*ExtractResult{{Text: `[{"category":"communication","key":"backend","value":"Go","sources":[1]}]`, Producer: ModelProducer{Provider: "p", Model: "m"}}},
 	}
 	extractor, registry := testExtractor(t, caller, 64)
 	runExtractor(t, extractor, registry, Job{
@@ -266,8 +266,8 @@ func TestExtractorRecoversAfterTransient(t *testing.T) {
 
 func TestExtractorReprocessingIdempotent(t *testing.T) {
 	caller := &fakeCaller{results: []*ExtractResult{
-		{Text: `[{"category":"language","key":"backend","value":"Go","sources":[1]}]`, Producer: ModelProducer{Provider: "p", Model: "m"}},
-		{Text: `[{"category":"language","key":"backend","value":"Go","sources":[1]}]`, Producer: ModelProducer{Provider: "p", Model: "m"}},
+		{Text: `[{"category":"communication","key":"backend","value":"Go","sources":[1]}]`, Producer: ModelProducer{Provider: "p", Model: "m"}},
+		{Text: `[{"category":"communication","key":"backend","value":"Go","sources":[1]}]`, Producer: ModelProducer{Provider: "p", Model: "m"}},
 	}}
 	extractor, registry := testExtractor(t, caller, 64)
 	job := Job{
@@ -292,7 +292,7 @@ func TestExtractorReprocessingIdempotent(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	evidence, err := registry.Evidence(stdcontext.Background(), FactID("owner-1", "language", "backend", ValueDigest("Go")))
+	evidence, err := registry.Evidence(stdcontext.Background(), FactID("owner-1", "communication", "backend", ValueDigest("Go")))
 	if err != nil || len(evidence) != 1 {
 		t.Errorf("evidence = %+v, %v", evidence, err)
 	}
@@ -583,13 +583,13 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 		registry := newFakeRegistry()
 		now := time.Now().UTC()
 		seed := []Fact{
-			{ID: "pf-cand-low", OwnerID: "owner-1", Category: "tool", Key: "shell", Value: "zsh", Status: StatusCandidate, Confidence: 0.60},
-			{ID: "pf-cand-high-b", OwnerID: "owner-1", Category: "tool", Key: "mux", Value: "tmux", Status: StatusCandidate, Confidence: 0.85},
-			{ID: "pf-cand-high-a", OwnerID: "owner-1", Category: "tool", Key: "vcs", Value: "git", Status: StatusCandidate, Confidence: 0.85},
-			{ID: "pf-active-unv", OwnerID: "owner-1", Category: "language", Key: "backend", Value: "Go", Status: StatusActive, OwnerVerified: false, Confidence: 0.90},
-			{ID: "pf-active-ver", OwnerID: "owner-1", Category: "timezone", Key: "home", Value: "Asia/Jakarta", Status: StatusActive, OwnerVerified: true, Confidence: 0.50},
-			{ID: "pf-rejected", OwnerID: "owner-1", Category: "tool", Key: "ignored", Value: "emacs", Status: StatusRejected, Confidence: 0.95},
-			{ID: "pf-other-owner", OwnerID: "owner-2", Category: "language", Key: "other", Value: "Rust", Status: StatusActive, OwnerVerified: true, Confidence: 1.0},
+			{ID: "pf-cand-low", OwnerID: "owner-1", Category: "workflow", Key: "shell", Value: "zsh", Status: StatusCandidate, Confidence: 0.60},
+			{ID: "pf-cand-high-b", OwnerID: "owner-1", Category: "workflow", Key: "mux", Value: "tmux", Status: StatusCandidate, Confidence: 0.85},
+			{ID: "pf-cand-high-a", OwnerID: "owner-1", Category: "workflow", Key: "vcs", Value: "git", Status: StatusCandidate, Confidence: 0.85},
+			{ID: "pf-active-unv", OwnerID: "owner-1", Category: "communication", Key: "backend", Value: "Go", Status: StatusActive, OwnerVerified: false, Confidence: 0.90},
+			{ID: "pf-active-ver", OwnerID: "owner-1", Category: "identity", Key: "home", Value: "Asia/Jakarta", Status: StatusActive, OwnerVerified: true, Confidence: 0.50},
+			{ID: "pf-rejected", OwnerID: "owner-1", Category: "workflow", Key: "ignored", Value: "emacs", Status: StatusRejected, Confidence: 0.95},
+			{ID: "pf-other-owner", OwnerID: "owner-2", Category: "communication", Key: "other", Value: "Rust", Status: StatusActive, OwnerVerified: true, Confidence: 1.0},
 		}
 		for i := range seed {
 			f := seed[i]
@@ -603,7 +603,7 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 
 		llm := &capturingExtractLLM{
 			reply: func(_ string) string {
-				return `[{"category":"language","key":"backend","value":"Go","sources":[1]}]`
+				return `[{"category":"communication","key":"backend","value":"Go","sources":[1]}]`
 			},
 		}
 		caller := NewModelCaller(llm, ModelProducer{Provider: model.ProtocolOpenAIResponses, Model: "gpt-4o-mini"}, 2048)
@@ -648,11 +648,11 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 			t.Fatalf("existing_facts block framing invalid in prompt: %q", prompt)
 		}
 		wantLines := []string{
-			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("timezone"), turn.QuoteUntrusted("active"), turn.QuoteUntrusted("home"), turn.QuoteUntrusted("Asia/Jakarta")),
-			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("language"), turn.QuoteUntrusted("active"), turn.QuoteUntrusted("backend"), turn.QuoteUntrusted("Go")),
-			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("tool"), turn.QuoteUntrusted("candidate"), turn.QuoteUntrusted("vcs"), turn.QuoteUntrusted("git")),
-			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("tool"), turn.QuoteUntrusted("candidate"), turn.QuoteUntrusted("mux"), turn.QuoteUntrusted("tmux")),
-			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("tool"), turn.QuoteUntrusted("candidate"), turn.QuoteUntrusted("shell"), turn.QuoteUntrusted("zsh")),
+			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("identity"), turn.QuoteUntrusted("active"), turn.QuoteUntrusted("home"), turn.QuoteUntrusted("Asia/Jakarta")),
+			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("communication"), turn.QuoteUntrusted("active"), turn.QuoteUntrusted("backend"), turn.QuoteUntrusted("Go")),
+			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("workflow"), turn.QuoteUntrusted("candidate"), turn.QuoteUntrusted("vcs"), turn.QuoteUntrusted("git")),
+			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("workflow"), turn.QuoteUntrusted("candidate"), turn.QuoteUntrusted("mux"), turn.QuoteUntrusted("tmux")),
+			fmt.Sprintf("- category=%s status=%s key=%s value=%s", turn.QuoteUntrusted("workflow"), turn.QuoteUntrusted("candidate"), turn.QuoteUntrusted("shell"), turn.QuoteUntrusted("zsh")),
 		}
 		lastIdx := blockStart
 		for _, wantLine := range wantLines {
@@ -790,10 +790,10 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 		past := now.Add(-time.Hour)
 		future := now.Add(time.Hour)
 		seed := []Fact{
-			{ID: "pf-clean", OwnerID: "owner-1", Category: "language", Key: "backend", Value: "Go", Status: StatusActive, OwnerVerified: true, Confidence: 1.0, ExpiresAt: &future},
-			{ID: "pf-expired", OwnerID: "owner-1", Category: "timezone", Key: "trip", Value: "Asia/Tokyo", Status: StatusActive, OwnerVerified: true, Confidence: 1.0, ExpiresAt: &past},
+			{ID: "pf-clean", OwnerID: "owner-1", Category: "communication", Key: "backend", Value: "Go", Status: StatusActive, OwnerVerified: true, Confidence: 1.0, ExpiresAt: &future},
+			{ID: "pf-expired", OwnerID: "owner-1", Category: "identity", Key: "trip", Value: "Asia/Tokyo", Status: StatusActive, OwnerVerified: true, Confidence: 1.0, ExpiresAt: &past},
 			{ID: "pf-secret", OwnerID: "owner-1", Category: "preference", Key: "api", Value: "uses sk-live-secret-999", Status: StatusActive, OwnerVerified: true, Confidence: 1.0},
-			{ID: "pf-sensitive", OwnerID: "owner-1", Category: "habit", Key: "doctor", Value: "clinic every friday", Status: StatusCandidate, Confidence: 0.9},
+			{ID: "pf-sensitive", OwnerID: "owner-1", Category: "routine", Key: "doctor", Value: "clinic every friday", Status: StatusCandidate, Confidence: 0.9},
 		}
 		for i := range seed {
 			f := seed[i]
@@ -850,7 +850,7 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 		base := newFakeRegistry()
 		now := time.Now().UTC()
 		base.facts["pf-active"] = &Fact{
-			ID: "pf-active", OwnerID: "owner-1", Category: "language", Key: "backend", Value: "Go",
+			ID: "pf-active", OwnerID: "owner-1", Category: "communication", Key: "backend", Value: "Go",
 			ValueDigest: ValueDigest("Go"), Status: StatusActive, OwnerVerified: true, Origin: OriginOwner,
 			Confidence: 1.0, ConfidencePolicy: ConfidencePolicyV1, CreatedAt: now, UpdatedAt: now,
 		}

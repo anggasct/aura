@@ -38,14 +38,8 @@ func NewSQLiteStore(db *sql.DB) (*SQLiteStore, error) {
 	return &SQLiteStore{db: db, logger: slog.Default()}, nil
 }
 
-var profileCategories = map[string]bool{
-	"preference": true,
-	"tool":       true,
-	"language":   true,
-	"timezone":   true,
-	"project":    true,
-	"habit":      true,
-	"person":     true,
+func validProfileCategory(category string) bool {
+	return slices.Contains(Categories, category)
 }
 
 var profileStatuses = map[string]bool{
@@ -67,7 +61,7 @@ func checkStoredFact(fact *Fact) error {
 	if strings.TrimSpace(fact.ID) == "" || strings.TrimSpace(fact.OwnerID) == "" {
 		return fault.New(ErrorCodeInvalidArgument, "profile fact identity must not be empty")
 	}
-	if !profileCategories[fact.Category] {
+	if !validProfileCategory(fact.Category) {
 		return fault.New(ErrorCodeProfileInvalid, "profile fact category is not valid")
 	}
 	if strings.TrimSpace(fact.Key) == "" || fact.Value == "" {
@@ -414,7 +408,7 @@ func (s *SQLiteStore) ListFacts(ctx context.Context, ownerID, status, category s
 		args = append(args, status)
 	}
 	if category != "" {
-		if !profileCategories[category] {
+		if !validProfileCategory(category) {
 			return nil, fault.New(ErrorCodeProfileInvalid, "profile fact category is not valid")
 		}
 		sqlQuery += ` AND category = ?`
@@ -562,7 +556,7 @@ func (s *SQLiteStore) SearchFacts(ctx context.Context, ownerID, category, query 
 	if now.IsZero() {
 		return nil, fault.New(ErrorCodeInvalidArgument, "profile search timestamp must not be zero")
 	}
-	if category != "" && !profileCategories[category] {
+	if category != "" && !validProfileCategory(category) {
 		return nil, fault.New(ErrorCodeProfileInvalid, "profile fact category is not valid")
 	}
 	nowUTC := now.UTC()

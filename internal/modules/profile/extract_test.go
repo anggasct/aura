@@ -60,7 +60,7 @@ func TestSensitiveReasonWithoutScanner(t *testing.T) {
 }
 
 func TestParseCandidates(t *testing.T) {
-	text := `[{"category":"language","key":"backend","value":"Go","sources":[4,7]},{"category":"tool","key":"editor","value":"neovim","sources":[9]}]`
+	text := `[{"category":"communication","key":"backend","value":"Go","sources":[4,7]},{"category":"workflow","key":"editor","value":"neovim","sources":[9]}]`
 	candidates, err := ParseCandidates(text)
 	if err != nil {
 		t.Fatalf("ParseCandidates: %v", err)
@@ -71,7 +71,7 @@ func TestParseCandidates(t *testing.T) {
 }
 
 func TestParseCandidatesSkipsIncomplete(t *testing.T) {
-	text := `[{"category":"language","key":"backend","value":"Go","sources":[1]},{"category":"","key":"x","value":"y","sources":[1]},{"category":"tool","key":"e","value":"","sources":[]}]`
+	text := `[{"category":"communication","key":"backend","value":"Go","sources":[1]},{"category":"","key":"x","value":"y","sources":[1]},{"category":"workflow","key":"e","value":"","sources":[]}]`
 	candidates, err := ParseCandidates(text)
 	if err != nil {
 		t.Fatalf("ParseCandidates: %v", err)
@@ -85,7 +85,7 @@ func TestParseCandidatesRejects(t *testing.T) {
 	for name, text := range map[string]string{
 		"empty":    "",
 		"prose":    "no facts here",
-		"object":   `{"category":"language"}`,
+		"object":   `{"category":"communication"}`,
 		"bad json": `[{broken]`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -101,7 +101,7 @@ func TestParseCandidatesRejects(t *testing.T) {
 func TestParseCandidatesUnwrapsMarkdownCodeFence(t *testing.T) {
 	t.Parallel()
 
-	sample := `[{"category":"language","key":"backend","value":"Go","sources":[47]}]`
+	sample := `[{"category":"communication","key":"backend","value":"Go","sources":[47]}]`
 
 	validCases := []struct {
 		name      string
@@ -161,7 +161,7 @@ func TestParseCandidatesUnwrapsMarkdownCodeFence(t *testing.T) {
 				t.Fatalf("len(candidates) = %d, want %d (%+v)", len(candidates), tc.wantCount, candidates)
 			}
 			if tc.wantCount == 1 {
-				if candidates[0].Category != "language" || candidates[0].Key != "backend" || candidates[0].Value != "Go" || len(candidates[0].Sources) != 1 || candidates[0].Sources[0] != 47 {
+				if candidates[0].Category != "communication" || candidates[0].Key != "backend" || candidates[0].Value != "Go" || len(candidates[0].Sources) != 1 || candidates[0].Sources[0] != 47 {
 					t.Fatalf("candidate = %+v", candidates[0])
 				}
 			}
@@ -218,6 +218,9 @@ func TestExtractPrompt(t *testing.T) {
 	if _, err := ExtractPrompt("v1", 2048); err == nil {
 		t.Errorf("expected retired v1 rejection")
 	}
+	if _, err := ExtractPrompt("v2", 2048); err == nil {
+		t.Errorf("expected retired v2 rejection")
+	}
 	if _, err := ExtractPrompt("v9", 2048); err == nil {
 		t.Errorf("expected version rejection")
 	}
@@ -244,24 +247,30 @@ func TestExtractPromptRequiresCanonicalEnglishAndCrossLanguageDedupe(t *testing.
 	}
 }
 
-func TestExtractPromptV2AndDefaultVersion(t *testing.T) {
+func TestExtractPromptV3AndDefaultVersion(t *testing.T) {
 	t.Parallel()
-	if CurrentPromptVersion != "v2" {
-		t.Fatalf("CurrentPromptVersion = %q, want v2", CurrentPromptVersion)
+	if CurrentPromptVersion != "v3" {
+		t.Fatalf("CurrentPromptVersion = %q, want v3", CurrentPromptVersion)
 	}
-	v2, err := ExtractPrompt(CurrentPromptVersion, 2048)
+	v3, err := ExtractPrompt(CurrentPromptVersion, 2048)
 	if err != nil {
-		t.Fatalf("ExtractPrompt(v2): %v", err)
+		t.Fatalf("ExtractPrompt(v3): %v", err)
+	}
+	for _, cat := range Categories {
+		if !strings.Contains(v3, cat) {
+			t.Errorf("ExtractPrompt(v3) missing category %q:\n%s", cat, v3)
+		}
 	}
 	for _, want := range []string{
-		"person",
 		"factual, owner-stated roles",
 		"romantic or emotional feelings",
 		"gossip",
 		"private third-party traits",
+		"ephemeral states",
+		"internal Aura runtime tool",
 	} {
-		if !strings.Contains(v2, want) {
-			t.Errorf("ExtractPrompt(v2) missing %q:\n%s", want, v2)
+		if !strings.Contains(v3, want) {
+			t.Errorf("ExtractPrompt(v3) missing %q:\n%s", want, v3)
 		}
 	}
 }

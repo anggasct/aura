@@ -17,7 +17,7 @@ import (
 func testStoredFact(id string) *Fact {
 	now := time.Now().UTC().Truncate(time.Second)
 	return &Fact{
-		ID: id, OwnerID: "owner-1", Category: "language", Key: "backend",
+		ID: id, OwnerID: "owner-1", Category: "communication", Key: "backend",
 		Value: "Go", ValueDigest: "digest-go", Status: StatusCandidate, Origin: OriginDerived,
 		Confidence: 0.5, ConfidencePolicy: ConfidencePolicyV1, CreatedAt: now, UpdatedAt: now,
 	}
@@ -89,7 +89,7 @@ func TestProfileStore_RoundTrip(t *testing.T) {
 	if err := s.UpdateFact(ctx, update); err != nil {
 		t.Fatalf("UpdateFact: %v", err)
 	}
-	active, err := s.ListActive(ctx, "owner-1", "language", "backend")
+	active, err := s.ListActive(ctx, "owner-1", "communication", "backend")
 	if err != nil || len(active) != 1 || active[0].Status != StatusActive {
 		t.Fatalf("ListActive: %+v, %v", active, err)
 	}

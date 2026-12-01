@@ -48,7 +48,7 @@ func TestExtractorObservesResults(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 	caller := &fakeCaller{results: []*ExtractResult{{
-		Text:     `[{"category":"tool","key":"editor","value":"neovim","sources":[1]}]`,
+		Text:     `[{"category":"workflow","key":"editor","value":"neovim","sources":[1]}]`,
 		Producer: ModelProducer{Provider: "test", Model: "m1"},
 	}}}
 	extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", CurrentPromptVersion, 2048, 8, nil, WithObserver(observer.observe))
@@ -144,7 +144,7 @@ func TestExpireObservesLag(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	past := now.Add(-90 * time.Minute)
-	fact, err := service.ProposeFact(t.Context(), "owner-1", "timezone", "home", "WIB", testEvidence("d1"), now)
+	fact, err := service.ProposeFact(t.Context(), "owner-1", "identity", "home", "WIB", testEvidence("d1"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}

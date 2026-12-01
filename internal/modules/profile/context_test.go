@@ -25,7 +25,7 @@ func TestProfileContextOnlyAsksForOwnerTurns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	if _, err := svc.SetFact(t.Context(), principal.OwnerID, "tool", "editor", "neovim", nil, time.Now().UTC()); err != nil {
+	if _, err := svc.SetFact(t.Context(), principal.OwnerID, "workflow", "editor", "neovim", nil, time.Now().UTC()); err != nil {
 		t.Fatalf("SetFact: %v", err)
 	}
 	mod := &Module{

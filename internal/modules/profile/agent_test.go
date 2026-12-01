@@ -30,7 +30,7 @@ func TestAnAgentProposalIsAnUnverifiedCandidateTheOwnerContextNeverServes(t *tes
 	service := newStoredService(t)
 	now := time.Now().UTC()
 
-	fact, err := service.ProposeAgentFact(t.Context(), &AgentProposal{OwnerID: "owner-1", Category: "tool", Key: "editor", Value: "neovim"}, now)
+	fact, err := service.ProposeAgentFact(t.Context(), &AgentProposal{OwnerID: "owner-1", Category: "workflow", Key: "editor", Value: "neovim"}, now)
 
 	if err != nil {
 		t.Fatalf("ProposeAgentFact: %v", err)
@@ -50,12 +50,12 @@ func TestAnAgentProposalIsAnUnverifiedCandidateTheOwnerContextNeverServes(t *tes
 func TestAnAgentProposalNeverShadowsAnOwnerVerifiedFact(t *testing.T) {
 	service := newStoredService(t)
 	now := time.Now().UTC()
-	verified, err := service.SetFact(t.Context(), "owner-1", "tool", "editor", "neovim", nil, now)
+	verified, err := service.SetFact(t.Context(), "owner-1", "workflow", "editor", "neovim", nil, now)
 	if err != nil {
 		t.Fatalf("SetFact: %v", err)
 	}
 
-	rival, err := service.ProposeAgentFact(t.Context(), &AgentProposal{OwnerID: "owner-1", Category: "tool", Key: "editor", Value: "emacs"}, now)
+	rival, err := service.ProposeAgentFact(t.Context(), &AgentProposal{OwnerID: "owner-1", Category: "workflow", Key: "editor", Value: "emacs"}, now)
 
 	if err != nil {
 		t.Fatalf("ProposeAgentFact: %v", err)
@@ -78,7 +78,7 @@ func TestAnAgentProposalNeverShadowsAnOwnerVerifiedFact(t *testing.T) {
 func TestTheOwnerAcceptingAnAgentProposalIsWhatVerifiesIt(t *testing.T) {
 	service := newStoredService(t)
 	now := time.Now().UTC()
-	fact, err := service.ProposeAgentFact(t.Context(), &AgentProposal{OwnerID: "owner-1", Category: "language", Key: "backend", Value: "Go"}, now)
+	fact, err := service.ProposeAgentFact(t.Context(), &AgentProposal{OwnerID: "owner-1", Category: "communication", Key: "backend", Value: "Go"}, now)
 	if err != nil {
 		t.Fatalf("ProposeAgentFact: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestTheOwnerAcceptingAnAgentProposalIsWhatVerifiesIt(t *testing.T) {
 func TestAnAgentProposalRepeatsWithoutChangeAndNeverRevivesADecidedValue(t *testing.T) {
 	service := newStoredService(t)
 	now := time.Now().UTC()
-	proposal := &AgentProposal{OwnerID: "owner-1", Category: "habit", Key: "standup", Value: "09:30"}
+	proposal := &AgentProposal{OwnerID: "owner-1", Category: "routine", Key: "standup", Value: "09:30"}
 	first, err := service.ProposeAgentFact(t.Context(), proposal, now)
 	if err != nil {
 		t.Fatalf("ProposeAgentFact: %v", err)
@@ -126,10 +126,10 @@ func TestAnAgentProposalIsRefusedWhenItCannotBePersisted(t *testing.T) {
 		proposal *AgentProposal
 		want     ErrorCode
 	}{
-		{name: "a sensitive trait", proposal: &AgentProposal{OwnerID: "owner-1", Category: "habit", Key: "religion", Value: "none"}, want: ErrorCodeProfileInvalid},
+		{name: "a sensitive trait", proposal: &AgentProposal{OwnerID: "owner-1", Category: "routine", Key: "religion", Value: "none"}, want: ErrorCodeProfileInvalid},
 		{name: "an unknown category", proposal: &AgentProposal{OwnerID: "owner-1", Category: "mood", Key: "k", Value: "v"}, want: ErrorCodeInvalidArgument},
-		{name: "an empty value", proposal: &AgentProposal{OwnerID: "owner-1", Category: "tool", Key: "k"}, want: ErrorCodeInvalidArgument},
-		{name: "no owner", proposal: &AgentProposal{Category: "tool", Key: "k", Value: "v"}, want: ErrorCodeInvalidArgument},
+		{name: "an empty value", proposal: &AgentProposal{OwnerID: "owner-1", Category: "workflow", Key: "k"}, want: ErrorCodeInvalidArgument},
+		{name: "no owner", proposal: &AgentProposal{Category: "workflow", Key: "k", Value: "v"}, want: ErrorCodeInvalidArgument},
 		{name: "no proposal", want: ErrorCodeInvalidArgument},
 	}
 	for _, tc := range cases {

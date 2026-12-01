@@ -103,7 +103,7 @@ INSERT INTO profile_fact (
 	}
 
 	agent := profile.Fact{
-		ID: "pf-agent", OwnerID: "owner-1", Category: "habit", Key: "standup", Value: "09:30", ValueDigest: "d-agent",
+		ID: "pf-agent", OwnerID: "owner-1", Category: "routine", Key: "standup", Value: "09:30", ValueDigest: "d-agent",
 		Status: profile.StatusCandidate, Origin: profile.OriginAgent, Confidence: 0.5,
 		ConfidencePolicy: profile.ConfidencePolicyV1, CreatedAt: now, UpdatedAt: now,
 	}
@@ -265,7 +265,128 @@ VALUES ('pf-higher', 'fp-1', 'sha-1', X'0000803F', ?)`, stamp); err != nil {
 	if err != nil || len(hits) != 1 || hits[0].ID != "pf-person" {
 		t.Fatalf("SearchFacts person = %+v, %v, want pf-person via FTS", hits, err)
 	}
-	if _, err := db.ExecContext(ctx, `UPDATE profile_fact SET category = 'invalid_cat' WHERE id = 'pf-person'`); !fault.HasCode(sqlite.Classify(err), sqlite.ErrorCodeConstraintCheck) {
-		t.Fatalf("invalid category update = %v, want %s", err, sqlite.ErrorCodeConstraintCheck)
+	if _, err := db.ExecContext(ctx, `UPDATE profile_fact SET category = '   ' WHERE id = 'pf-person'`); !fault.HasCode(sqlite.Classify(err), sqlite.ErrorCodeConstraintCheck) {
+		t.Fatalf("blank category update = %v, want %s", err, sqlite.ErrorCodeConstraintCheck)
+	}
+}
+
+const profileTaxonomyStep = 53
+
+func TestProfileTaxonomyStep53RemapsCategoriesAndDropsHardcodedCheck(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var before []sqlite.Migration
+	history := Migrations()
+	for _, step := range history {
+		if step.Version < profileTaxonomyStep {
+			before = append(before, step)
+		}
+	}
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "profile-taxonomy.db"), sqlite.Options{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := sqlite.Migrate(ctx, db, before); err != nil {
+		t.Fatalf("Migrate before step 53: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	stamp := now.Format(time.RFC3339Nano)
+	if err := turnstore.NewSessionService(db).Create(ctx, &turn.Session{ID: "sess-t1", OwnerID: "owner-1", CreatedAt: now, UpdatedAt: now, Metadata: []byte(`{}`)}); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := turnstore.NewEventStore(db).AppendSequenced(ctx, "sess-t1", &turn.Event{
+		ID: "evt-t1", SessionID: "sess-t1", TurnID: "t1", InvocationID: "inv-1", Author: "owner-1",
+		Kind: "message.completed", SchemaVersion: 1, Payload: []byte(`{"text":"profile taxonomy seed"}`), CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("append event: %v", err)
+	}
+
+	seeded := []struct {
+		id      string
+		oldCat  string
+		wantCat string
+		key     string
+		val     string
+	}{
+		{"pf-tz", "timezone", "identity", "timezone", "Asia/Jakarta"},
+		{"pf-lang", "language", "communication", "chat_language", "Indonesian"},
+		{"pf-tool", "tool", "workflow", "editor", "neovim"},
+		{"pf-habit", "habit", "routine", "standup", "09:30"},
+		{"pf-pref", "preference", "preference", "theme", "dark"},
+		{"pf-proj", "project", "project", "main", "Aura"},
+		{"pf-pers", "person", "person", "Rivia", "teammate, Product Owner"},
+	}
+	for _, row := range seeded {
+		if _, err := db.ExecContext(ctx, `
+INSERT INTO profile_fact (
+	id, owner_id, category, fact_key, fact_value, value_digest,
+	status, origin, owner_verified, confidence, confidence_policy_version,
+	conflicts_with_id, expires_at, created_at, updated_at, taint_source
+) VALUES (?, 'owner-1', ?, ?, ?, ?, 'active', 'owner', 1, 1.0, 'conf-v1', NULL, NULL, ?, ?, NULL)`,
+			row.id, row.oldCat, row.key, row.val, "dig-"+row.id, stamp, stamp,
+		); err != nil {
+			t.Fatalf("seed %s: %v", row.id, err)
+		}
+	}
+	store, err := profile.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	if added, err := store.AddEvidence(ctx, "pf-tool", &profile.Evidence{
+		SourceEventID: "evt-t1", SourceDigest: "digest-t1", Provider: "p", Model: "m", PromptVersion: "v2", ObservedAt: now,
+	}); err != nil || !added {
+		t.Fatalf("seed evidence: %v, %v", added, err)
+	}
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO profile_embedding (fact_id, fingerprint, content_sha256, vector, created_at)
+VALUES ('pf-tool', 'fp-1', 'sha-1', X'0000803F', ?)`, stamp); err != nil {
+		t.Fatalf("seed embedding: %v", err)
+	}
+
+	if err := sqlite.Migrate(ctx, db, history); err != nil {
+		t.Fatalf("Migrate through step 53: %v", err)
+	}
+
+	for _, row := range seeded {
+		got, found, err := store.GetFact(ctx, row.id)
+		if err != nil || !found {
+			t.Fatalf("GetFact(%s) = %+v, %v, %v", row.id, got, found, err)
+		}
+		if got.Category != row.wantCat {
+			t.Errorf("fact %s category = %q, want %q", row.id, got.Category, row.wantCat)
+		}
+	}
+	ev, err := store.ListEvidence(ctx, "pf-tool")
+	if err != nil || len(ev) != 1 {
+		t.Fatalf("evidence = %+v, %v, want 1 row preserved", ev, err)
+	}
+	var embedCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM profile_embedding WHERE fact_id = 'pf-tool'`).Scan(&embedCount); err != nil || embedCount != 1 {
+		t.Fatalf("embedding count = %d, %v, want 1 preserved", embedCount, err)
+	}
+
+	for _, cat := range profile.Categories {
+		f := profile.Fact{
+			ID: "pf-new-" + cat, OwnerID: "owner-1", Category: cat, Key: "k-" + cat, Value: "v-" + cat,
+			ValueDigest: "d-new-" + cat, Status: profile.StatusActive, Origin: profile.OriginOwner, OwnerVerified: true,
+			Confidence: 1.0, ConfidencePolicy: profile.ConfidencePolicyV1, CreatedAt: now, UpdatedAt: now,
+		}
+		if err := store.InsertFact(ctx, &f); err != nil {
+			t.Fatalf("InsertFact(%s): %v", cat, err)
+		}
+	}
+	for _, retired := range []string{"timezone", "language", "tool", "habit", "unknown"} {
+		f := profile.Fact{
+			ID: "pf-bad-" + retired, OwnerID: "owner-1", Category: retired, Key: "k", Value: "v",
+			ValueDigest: "d-bad-" + retired, Status: profile.StatusActive, Origin: profile.OriginOwner, OwnerVerified: true,
+			Confidence: 1.0, ConfidencePolicy: profile.ConfidencePolicyV1, CreatedAt: now, UpdatedAt: now,
+		}
+		if err := store.InsertFact(ctx, &f); !fault.HasCode(err, profile.ErrorCodeProfileInvalid) {
+			t.Errorf("InsertFact(%s) = %v, want %s", retired, err, profile.ErrorCodeProfileInvalid)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE profile_fact SET category = '' WHERE id = 'pf-tz'`); !fault.HasCode(sqlite.Classify(err), sqlite.ErrorCodeConstraintCheck) {
+		t.Fatalf("empty category update = %v, want %s", err, sqlite.ErrorCodeConstraintCheck)
 	}
 }

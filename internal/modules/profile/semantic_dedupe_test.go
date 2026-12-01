@@ -95,7 +95,7 @@ func TestProposeFactSemanticDedupeAndGuards(t *testing.T) {
 			factEmbedText("language", "Indonesian daily conversation"): {0.95, 0.31, 0, 0},
 		}}
 		store, service := setup(t, emb, &stubScanner{})
-		verified, err := service.SetFact(ctx, "owner-1", "language", "language", "Indonesian", nil, now)
+		verified, err := service.SetFact(ctx, "owner-1", "communication", "language", "Indonesian", nil, now)
 		if err != nil {
 			t.Fatalf("SetFact: %v", err)
 		}
@@ -123,7 +123,7 @@ func TestProposeFactSemanticDedupeAndGuards(t *testing.T) {
 			factEmbedText("language", "Indonesian daily conversation"): {0.5, 0.866, 0, 0},
 		}}
 		store, service := setup(t, emb, &stubScanner{})
-		verified, err := service.SetFact(ctx, "owner-1", "language", "language", "Indonesian", nil, now)
+		verified, err := service.SetFact(ctx, "owner-1", "communication", "language", "Indonesian", nil, now)
 		if err != nil {
 			t.Fatalf("SetFact: %v", err)
 		}
@@ -153,7 +153,7 @@ func TestProposeFactSemanticDedupeAndGuards(t *testing.T) {
 			{"disjoint person entities", "person", "Rivia", "Rivia is a teammate and Product Owner", "person", "Budi", "Budi is a teammate and Product Owner"},
 			{"disjoint project entities", "project", "alpha", "alpha service in Go", "project", "beta", "beta service in Go"},
 			{"negation polarity mismatch", "preference", "ui theme", "prefers dark mode", "preference", "ui theme", "does not prefer dark mode"},
-			{"numeric token mismatch", "timezone", "local timezone", "UTC+7", "timezone", "local timezone", "UTC+8"},
+			{"numeric token mismatch", "identity", "local timezone", "UTC+7", "identity", "local timezone", "UTC+8"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -186,7 +186,7 @@ func TestProposeFactSemanticDedupeAndGuards(t *testing.T) {
 			factEmbedText("morning routine", "drinks black coffee early"): {1, 0, 0, 0},
 		}}
 		store, service := setup(t, emb, &stubScanner{})
-		verified, err := service.SetFact(ctx, "owner-1", "habit", "morning routine", "drinks black coffee early", nil, now)
+		verified, err := service.SetFact(ctx, "owner-1", "routine", "morning routine", "drinks black coffee early", nil, now)
 		if err != nil {
 			t.Fatalf("SetFact: %v", err)
 		}
@@ -214,7 +214,7 @@ func TestProposeFactSemanticDedupeAndGuards(t *testing.T) {
 		}}
 		scanner := &stubScanner{secrets: []string{"sk-live-secret"}}
 		store, service := setup(t, emb, scanner)
-		verified, err := service.SetFact(ctx, "owner-1", "language", "language", "Indonesian", nil, now)
+		verified, err := service.SetFact(ctx, "owner-1", "communication", "language", "Indonesian", nil, now)
 		if err != nil {
 			t.Fatalf("SetFact: %v", err)
 		}
@@ -236,7 +236,7 @@ func TestProposeFactSemanticDedupeAndGuards(t *testing.T) {
 			factEmbedText("morning routine", "drinks black coffee early"): {1, 0, 0, 0},
 		}}
 		store, service := setup(t, emb, &stubScanner{})
-		verified, err := service.SetFact(ctx, "owner-1", "habit", "morning routine", "drinks black coffee early", nil, now)
+		verified, err := service.SetFact(ctx, "owner-1", "routine", "morning routine", "drinks black coffee early", nil, now)
 		if err != nil {
 			t.Fatalf("SetFact: %v", err)
 		}
