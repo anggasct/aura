@@ -191,13 +191,24 @@ func (d *Dispatcher) Dispatch(ctx context.Context, event *platformwebhook.Accept
 }
 
 func (d *Dispatcher) replayIdentical(ctx context.Context, event *platformwebhook.AcceptedEvent) (platformwebhook.ExecutionRef, error) {
+	return replayIdenticalExecution(ctx, d.executions, event, func(ctx context.Context, previous *platformwebhook.Execution) {
+		d.settleReplayed(ctx, previous, event)
+	})
+}
+
+func replayIdenticalExecution(
+	ctx context.Context,
+	executions ExecutionStore,
+	event *platformwebhook.AcceptedEvent,
+	onUnfinished func(ctx context.Context, previous *platformwebhook.Execution),
+) (platformwebhook.ExecutionRef, error) {
 	empty := platformwebhook.ExecutionRef{}
-	previous, found, err := d.executions.ExecutionByNonce(ctx, event.KeyID, event.Nonce)
+	previous, found, err := executions.ExecutionByNonce(ctx, event.KeyID, event.Nonce)
 	if err != nil {
 		return empty, platformwebhook.Errorf(platformwebhook.ErrorCodeInvalidRequest, "execution identity could not be read")
 	}
 	if !found {
-		previous, found, err = d.executions.ExecutionByEvent(ctx, event.KeyID, event.Envelope.EventID)
+		previous, found, err = executions.ExecutionByEvent(ctx, event.KeyID, event.Envelope.EventID)
 		if err != nil {
 			return empty, platformwebhook.Errorf(platformwebhook.ErrorCodeInvalidRequest, "execution identity could not be read")
 		}
@@ -208,8 +219,8 @@ func (d *Dispatcher) replayIdentical(ctx context.Context, event *platformwebhook
 	if previous.BodyDigest != event.BodyDigest {
 		return empty, platformwebhook.Errorf(platformwebhook.ErrorCodeReplayConflict, "identity was already used with different content")
 	}
-	if previous.State == platformwebhook.StateAccepted || previous.State == platformwebhook.StateRunning {
-		d.settleReplayed(ctx, &previous, event)
+	if (previous.State == platformwebhook.StateAccepted || previous.State == platformwebhook.StateRunning) && onUnfinished != nil {
+		onUnfinished(ctx, &previous)
 	}
 	return platformwebhook.ExecutionRef{ExecutionID: previous.ID, TurnID: previous.TurnID}, nil
 }
@@ -287,6 +298,17 @@ func (d *Dispatcher) Wait(ctx context.Context) error {
 }
 
 func (d *Dispatcher) drain(ctx context.Context, executionID string, next turnStep, stop func()) {
+	drainExecutionEvents(ctx, d.reconciler, d.logger, executionID, next, stop)
+}
+
+func drainExecutionEvents(
+	ctx context.Context,
+	reconciler *platformwebhook.Reconciler,
+	logger *slog.Logger,
+	executionID string,
+	next turnStep,
+	stop func(),
+) {
 	defer stop()
 	var derivation platformwebhook.ExecutionDerivation
 	for {
@@ -298,20 +320,16 @@ func (d *Dispatcher) drain(ctx context.Context, executionID string, next turnSte
 		if terminal && event.ID == "" {
 			return
 		}
-		d.transition(ctx, executionID, &outcome)
+		if _, writeErr := reconciler.Write(ctx, executionID, &outcome); writeErr != nil {
+			logger.WarnContext(ctx, "webhook state transition failed",
+				"component", "webhook",
+				"state", outcome.State,
+				"error", writeErr,
+			)
+		}
 		if terminal {
 			return
 		}
-	}
-}
-
-func (d *Dispatcher) transition(ctx context.Context, executionID string, outcome *platformwebhook.ExecutionOutcome) {
-	if _, err := d.reconciler.Write(ctx, executionID, outcome); err != nil {
-		d.logger.WarnContext(ctx, "webhook state transition failed",
-			"component", "webhook",
-			"state", outcome.State,
-			"error", err,
-		)
 	}
 }
 

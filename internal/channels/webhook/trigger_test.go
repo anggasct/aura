@@ -884,3 +884,94 @@ func TestWebhookTriggerHTTPOversizedFailsClosed(t *testing.T) {
 		t.Fatalf("runtime calls = %d, want 0", rt.calls.Load())
 	}
 }
+
+func TestKeyedLocksConcurrentWaitersAndCancel(t *testing.T) {
+	t.Parallel()
+	var locks keyedLocks
+	if err := locks.acquire(t.Context(), "shared"); err != nil {
+		t.Fatalf("initial acquire: %v", err)
+	}
+
+	const (
+		normalWaiters = 4
+		cancelWaiters = 2
+	)
+	var inFlight atomic.Int32
+	var completed atomic.Int32
+	var cancelDone sync.WaitGroup
+	var normalDone sync.WaitGroup
+
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	cancelErrs := make(chan error, cancelWaiters)
+	for range cancelWaiters {
+		cancelDone.Add(1)
+		go func() {
+			defer cancelDone.Done()
+			cancelErrs <- locks.acquire(cancelCtx, "shared")
+		}()
+	}
+
+	normalErrs := make(chan error, normalWaiters)
+	for range normalWaiters {
+		normalDone.Add(1)
+		go func() {
+			defer normalDone.Done()
+			if err := locks.acquire(t.Context(), "shared"); err != nil {
+				normalErrs <- err
+				return
+			}
+			if cur := inFlight.Add(1); cur != 1 {
+				normalErrs <- errors.New("mutual exclusion violated")
+			}
+			time.Sleep(5 * time.Millisecond)
+			inFlight.Add(-1)
+			completed.Add(1)
+			locks.release("shared")
+		}()
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		locks.mu.Lock()
+		refs := 0
+		if entry := locks.entries["shared"]; entry != nil {
+			refs = entry.refs
+		}
+		locks.mu.Unlock()
+		if refs == 1+normalWaiters+cancelWaiters {
+			break
+		}
+		if time.Now().After(deadline) {
+			locks.release("shared")
+			t.Fatalf("timed out waiting for waiters to enqueue, refs=%d", refs)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	cancel()
+	cancelDone.Wait()
+	close(cancelErrs)
+	for err := range cancelErrs {
+		if !errors.Is(err, context.Canceled) {
+			locks.release("shared")
+			t.Fatalf("cancelled waiter err = %v, want context.Canceled", err)
+		}
+	}
+
+	locks.release("shared")
+	normalDone.Wait()
+	close(normalErrs)
+	for err := range normalErrs {
+		t.Fatalf("normal waiter err = %v", err)
+	}
+	if completed.Load() != normalWaiters {
+		t.Fatalf("completed = %d, want %d", completed.Load(), normalWaiters)
+	}
+
+	locks.mu.Lock()
+	remaining := len(locks.entries)
+	locks.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("remaining lock entries = %d, want 0", remaining)
+	}
+}

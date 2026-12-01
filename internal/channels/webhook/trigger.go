@@ -58,37 +58,51 @@ type TriggerHandlerDeps struct {
 	Recorder                *telemetry.WebhookRecorder
 }
 
+type keyLockEntry struct {
+	sem  chan struct{}
+	refs int
+}
+
 type keyedLocks struct {
 	mu      sync.Mutex
-	entries map[string]chan struct{}
+	entries map[string]*keyLockEntry
 }
 
 func (l *keyedLocks) acquire(ctx context.Context, key string) error {
-	for {
+	l.mu.Lock()
+	if l.entries == nil {
+		l.entries = make(map[string]*keyLockEntry)
+	}
+	entry, ok := l.entries[key]
+	if !ok {
+		entry = &keyLockEntry{sem: make(chan struct{}, 1)}
+		l.entries[key] = entry
+	}
+	entry.refs++
+	l.mu.Unlock()
+
+	select {
+	case entry.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
 		l.mu.Lock()
-		ch, busy := l.entries[key]
-		if !busy {
-			if l.entries == nil {
-				l.entries = make(map[string]chan struct{})
-			}
-			l.entries[key] = make(chan struct{})
-			l.mu.Unlock()
-			return nil
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.entries, key)
 		}
 		l.mu.Unlock()
-		select {
-		case <-ch:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+		return ctx.Err()
 	}
 }
 
 func (l *keyedLocks) release(key string) {
 	l.mu.Lock()
-	if ch, ok := l.entries[key]; ok {
-		delete(l.entries, key)
-		close(ch)
+	if entry, ok := l.entries[key]; ok {
+		<-entry.sem
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.entries, key)
+		}
 	}
 	l.mu.Unlock()
 }
@@ -390,33 +404,15 @@ func (h *TriggerEventHandler) finishLLMTurn(ctx context.Context, event *platform
 }
 
 func (h *TriggerEventHandler) replayIdentical(ctx context.Context, event *platformwebhook.AcceptedEvent) (platformwebhook.ExecutionRef, error) {
-	empty := platformwebhook.ExecutionRef{}
-	previous, found, err := h.executions.ExecutionByNonce(ctx, event.KeyID, event.Nonce)
-	if err != nil {
-		return empty, platformwebhook.Errorf(platformwebhook.ErrorCodeInvalidRequest, "execution identity could not be read")
-	}
-	if !found {
-		previous, found, err = h.executions.ExecutionByEvent(ctx, event.KeyID, event.Envelope.EventID)
-		if err != nil {
-			return empty, platformwebhook.Errorf(platformwebhook.ErrorCodeInvalidRequest, "execution identity could not be read")
-		}
-		if !found {
-			return empty, nil
-		}
-	}
-	if previous.BodyDigest != event.BodyDigest {
-		return empty, platformwebhook.Errorf(platformwebhook.ErrorCodeReplayConflict, "identity was already used with different content")
-	}
-	if previous.State == platformwebhook.StateAccepted || previous.State == platformwebhook.StateRunning {
-		if _, reconcileErr := h.reconciler.Reconcile(ctx, &previous); reconcileErr != nil {
+	return replayIdenticalExecution(ctx, h.executions, event, func(ctx context.Context, previous *platformwebhook.Execution) {
+		if _, reconcileErr := h.reconciler.Reconcile(ctx, previous); reconcileErr != nil {
 			h.logger.WarnContext(ctx, "webhook trigger replay reconcile failed",
 				"component", "webhook",
 				"key_id", event.KeyID,
 				"error", reconcileErr,
 			)
 		}
-	}
-	return platformwebhook.ExecutionRef{ExecutionID: previous.ID, TurnID: previous.TurnID}, nil
+	})
 }
 
 func triggerNotifyKey(prefix, keyID, eventID string) string {
@@ -442,24 +438,7 @@ func (h *TriggerEventHandler) createSession(ctx context.Context, sessionID, keyI
 }
 
 func (h *TriggerEventHandler) drain(ctx context.Context, executionID string, next turnStep, stop func()) {
-	defer stop()
-	var derivation platformwebhook.ExecutionDerivation
-	for {
-		event, err, ok := next()
-		if !ok || err != nil {
-			return
-		}
-		outcome, terminal := derivation.Next(&event)
-		if terminal && event.ID == "" {
-			return
-		}
-		if _, writeErr := h.reconciler.Write(ctx, executionID, &outcome); writeErr != nil {
-			h.logger.WarnContext(ctx, "webhook triggered state transition failed", "component", "webhook", "state", outcome.State, "error", writeErr)
-		}
-		if terminal {
-			return
-		}
-	}
+	drainExecutionEvents(ctx, h.reconciler, h.logger, executionID, next, stop)
 }
 
 func (h *TriggerEventHandler) Wait(ctx context.Context) error {
