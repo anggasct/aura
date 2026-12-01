@@ -762,7 +762,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				return err
 			}
 			resetProfileSetTarget := func(ctx context.Context) error {
-				_, err := db.ExecContext(ctx, `DELETE FROM profile_fact WHERE owner_id = ? AND category = 'tool' AND fact_key = 'shell'`, principal.OwnerID)
+				_, err := db.ExecContext(ctx, `DELETE FROM profile_fact WHERE owner_id = ? AND category = 'workflow' AND fact_key = 'shell'`, principal.OwnerID)
 				return err
 			}
 			resetProposedEval := func(ctx context.Context) error {
@@ -940,7 +940,7 @@ var registrySampleInput = map[string]string{
 	"aura_profile_list":         `{}`,
 	"aura_profile_reject":       `{"id":"` + profileSampleFactID + `"}`,
 	"aura_profile_review":       `{}`,
-	"aura_profile_set":          `{"category":"tool","key":"shell","value":"zsh"}`,
+	"aura_profile_set":          `{"category":"workflow","key":"shell","value":"zsh"}`,
 	"aura_profile_show":         `{"id":"` + profileSampleFactID + `"}`,
 	"aura_skills_create":        `{"name":"fresh-draft","description":"Draft from test."}`,
 	"aura_skills_doctor":        `{}`,

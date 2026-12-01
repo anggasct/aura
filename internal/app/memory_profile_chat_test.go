@@ -52,7 +52,7 @@ func TestMemoryAndProfileChatCommandsOnlyInDirectChatsForTheOwner(t *testing.T) 
 			if rig.memoryDocuments(t) != before-1 {
 				t.Errorf("documents = %d, want only the previewed document gone from %d", rig.memoryDocuments(t), before)
 			}
-			set := rig.say(t, owner, "/profile set --category tool --key shell --value zsh")
+			set := rig.say(t, owner, "/profile set --category workflow --key shell --value zsh")
 			if len(set) != 1 || !strings.HasPrefix(set[0], "set: pf-") {
 				t.Fatalf("set replied %q", set)
 			}
@@ -75,7 +75,7 @@ func TestMemoryAndProfileChatCommandsOnlyInDirectChatsForTheOwner(t *testing.T) 
 			rig := newChatRigE2E(t)
 			documents, facts := rig.memoryDocuments(t), rig.factState(t, candidate)
 
-			for _, text := range []string{"/memory inspect", "/memory forget --id mem-a1 --apply", "/memory purge --apply", "/profile list", "/profile accept " + candidate, "/profile set --category tool --key shell --value zsh", "/profile nonsense"} {
+			for _, text := range []string{"/memory inspect", "/memory forget --id mem-a1 --apply", "/memory purge --apply", "/profile list", "/profile accept " + candidate, "/profile set --category workflow --key shell --value zsh", "/profile nonsense"} {
 				got := rig.say(t, chatSender{channel: channel, class: principal.ClassOwner}, text)
 				if !slices.Equal(got, []string{command.ReplyDirectOnly}) {
 					t.Errorf("%q outside a direct chat replied %q, want only the scope refusal", text, got)
@@ -113,7 +113,7 @@ func TestMemoryAndProfileChatCommandsAreAnsweredOnceWhenAMessageIsRedelivered(t 
 		handler string
 		want    []string
 	}{
-		{name: "an accept", command: "/profile accept " + candidate, handler: "profile.accept", want: []string{"accepted: " + candidate, "category: tool", "key: editor", "value: neovim", "origin: agent"}},
+		{name: "an accept", command: "/profile accept " + candidate, handler: "profile.accept", want: []string{"accepted: " + candidate, "category: workflow", "key: editor", "value: neovim", "origin: agent"}},
 		{name: "a forget that deletes", command: "/memory forget --id mem-a1 --apply", handler: "memory.forget", want: []string{"deleted: 1"}},
 		{name: "a purge that deletes", command: "/memory purge --apply", handler: "memory.purge", want: []string{"purged: 1"}},
 	}
