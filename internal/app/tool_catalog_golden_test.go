@@ -24,6 +24,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
 	"github.com/anggasct/aura/internal/modules/gitsync"
+	"github.com/anggasct/aura/internal/modules/gittools"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
@@ -160,6 +161,16 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 		childProvider,
 		commandcenter.NewToolProvider(nil, nil, nil),
 	}
+	gitCfg := gittools.Default()
+	gitCfg.Enabled = true
+	gitMod, err := gittools.New(&gittools.Deps{
+		Workspace: t.TempDir(),
+		Config:    gitCfg,
+	})
+	if err != nil {
+		t.Fatalf("gittools.New: %v", err)
+	}
+	providers = append(providers, gitMod)
 	cmProvider, err := codemode.New(&codemode.Deps{
 		Config:  codemode.Default(),
 		Broker:  broker,
@@ -330,8 +341,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 138 {
-		t.Fatalf("registered definitions = %d, want 138", len(definitions))
+	if len(definitions) != 144 {
+		t.Fatalf("registered definitions = %d, want 144", len(definitions))
 	}
 
 	catalog := toolCatalog{}

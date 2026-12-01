@@ -816,6 +816,21 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			return b.finalize(ctx, &canonical, definition, &pendingResult{result: admitted.result, limit: b.outputLimit(decision.Constraints)})
 		}
 		previewLines = admitted.lines
+	} else if decision.Outcome != approval.OutcomeDeny {
+		b.mu.RLock()
+		hasPreviewer := b.previewers[definition.Key()] != nil
+		b.mu.RUnlock()
+		if hasPreviewer {
+			admitted, err := b.admitOperation(ctx, slot, &operationCall{canonical: &canonical, definition: definition})
+			if err != nil {
+				policyOutcome = PolicyOutcomeDeny
+				return ToolResult{}, err
+			}
+			if admitted.finished {
+				return b.finalize(ctx, &canonical, definition, &pendingResult{result: admitted.result, limit: b.outputLimit(decision.Constraints)})
+			}
+			previewLines = admitted.lines
+		}
 	}
 	guarded, err := b.guardRequires(ctx, &canonical)
 	if err != nil {
@@ -1967,7 +1982,7 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 		PreviewDigest:    request.PreviewDigest,
 		FullArguments:    fullArgs,
 		FullViewRequired: fullView,
-		Network:          decision.Constraints.AllowNetwork || (call.definition.Operation != "" && call.definition.ReachesNetwork),
+		Network:          decision.Constraints.AllowNetwork || call.definition.ReachesNetwork,
 		Timeout:          decision.Constraints.Timeout,
 		MaxOutputBytes:   decision.Constraints.MaxOutputBytes,
 		PolicyVersion:    decision.PolicyVersion,

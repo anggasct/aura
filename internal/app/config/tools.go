@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/anggasct/aura/internal/modules/fetch"
+	"github.com/anggasct/aura/internal/modules/gittools"
 	"github.com/anggasct/aura/internal/modules/search"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/platform/configkit"
@@ -24,6 +25,7 @@ type Tools struct {
 	Exec                      shellexec.Config            `json:"exec"`
 	Fetch                     fetch.Config                `json:"fetch"`
 	WebSearch                 search.Config               `json:"web_search"`
+	Git                       *gittools.Config            `json:"git,omitempty"`
 	ReadCache                 *toolbroker.ReadCacheConfig `json:"read_cache,omitempty"`
 }
 
@@ -62,6 +64,11 @@ func (t *Tools) Validate() error {
 	}
 	if err := configkit.Under("web_search", t.WebSearch.Validate()); err != nil {
 		return err
+	}
+	if t.Git != nil {
+		if err := configkit.Under("git", t.Git.Validate()); err != nil {
+			return err
+		}
 	}
 	if t.ReadCache != nil {
 		return configkit.Under("read_cache", t.ReadCache.Validate())

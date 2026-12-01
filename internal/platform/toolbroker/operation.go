@@ -57,8 +57,8 @@ func checkOperationRegistration(definition *tools.Definition, rule *approval.Rul
 		return errorf(ResultInvalidArgument, "tool name %q is reserved for operation tools", definition.Name)
 	}
 	if definition.Operation == "" {
-		if previewer != nil {
-			return errorf(ResultInvalidArgument, "tool %q has a previewer but no operation", definition.Name)
+		if previewer != nil && (!definition.RequiresApproval || !definition.ExactDisplay) {
+			return errorf(ResultInvalidArgument, "tool %q has a previewer without requiring approval and exact display", definition.Name)
 		}
 		return nil
 	}
