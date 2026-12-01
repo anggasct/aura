@@ -13,6 +13,7 @@ const (
 	OperationReplay     = "sessions.replay"
 	OperationTranscript = "sessions.transcript"
 	OperationExport     = "sessions.export"
+	OperationCompact    = "sessions.compact"
 )
 
 func int64Ptr(v int64) *int64 {
@@ -31,7 +32,7 @@ func Catalog() operation.Catalog {
 	return operation.Catalog{
 		Group: operation.Group{
 			Name:    GroupName,
-			Summary: "Fork, replay, and export durable sessions",
+			Summary: "Fork, replay, compact, and export durable sessions",
 		},
 		Descriptors: []operation.Descriptor{
 			{
@@ -111,6 +112,23 @@ func Catalog() operation.Catalog {
 				},
 				Output: fieldsOutput(operation.OutputRecord,
 					"session_id", "format", "path", "event_count", "bytes_written", "source_digest",
+				),
+			},
+			{
+				ID:              OperationCompact,
+				Summary:         "Proactively compact older turns of a session into durable summaries",
+				Description:     "Summarizes older completed turns of an owned session into durable compaction summaries without modifying original events or the active turn.",
+				Exposure:        operation.ExposureAgent,
+				Risk:            operation.RiskChange,
+				Commit:          operation.CommitExternalIdempotent,
+				UntrustedOutput: false,
+				Params: []operation.Param{
+					{Name: "session", Kind: operation.KindString, Position: 1, MaxLength: 256, Summary: "session id to compact (defaults to active session)"},
+					{Name: "keep_recent_turns", Kind: operation.KindInteger, Minimum: int64Ptr(1), Maximum: int64Ptr(20), Summary: "number of recent complete turns to keep verbatim"},
+				},
+				Output: fieldsOutput(operation.OutputRecord,
+					"session_id", "compacted", "before_tokens", "after_tokens",
+					"summaries_written", "covered_through_sequence", "degraded", "reason",
 				),
 			},
 		},

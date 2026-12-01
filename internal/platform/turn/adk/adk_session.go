@@ -82,17 +82,29 @@ type adkSession struct {
 	onEventsError func(error)
 	onAppend      func()
 
-	mu            sync.Mutex
-	appended      []*session.Event
-	view          []*session.Event
-	viewErr       error
-	viewed        bool
-	priorLoaded   bool
-	priorRaw      []turn.Event
-	priorBySeq    map[uint64]*session.Event
-	compactedBase []*session.Event
-	hasCompacted  bool
-	compactStep   uint64
+	mu             sync.Mutex
+	appended       []*session.Event
+	view           []*session.Event
+	viewErr        error
+	viewed         bool
+	priorLoaded    bool
+	priorRaw       []turn.Event
+	priorBySeq     map[uint64]*session.Event
+	compactedBase  []*session.Event
+	hasCompacted   bool
+	compactStep    uint64
+	lastUsedTokens int
+	lastEffective  int
+	hasBudgetStats bool
+}
+
+func (s *adkSession) lastBudgetStats() (used, effective int, ok bool) {
+	if s == nil {
+		return 0, 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastUsedTokens, s.lastEffective, s.hasBudgetStats
 }
 
 func (s *adkSession) ID() string                { return s.id }
@@ -174,6 +186,11 @@ func (s *adkSession) merged() ([]*session.Event, error) {
 	if err != nil {
 		s.view, s.viewErr, s.viewed = nil, err, true
 		return nil, err
+	}
+	if res != nil {
+		s.lastUsedTokens = res.UsedTokens
+		s.lastEffective = res.Effective
+		s.hasBudgetStats = true
 	}
 	base, err := materializeCompactedEvents(res, s.priorBySeq)
 	if err != nil {
@@ -366,6 +383,13 @@ func (s *ADKSessionService) Get(ctx context.Context, req *session.GetRequest) (*
 	s.clearEventsError()
 	s.current.Store(loaded)
 	return &session.GetResponse{Session: loaded}, nil
+}
+
+func (s *ADKSessionService) lastBudgetStats() (used, effective int, ok bool) {
+	if s == nil {
+		return 0, 0, false
+	}
+	return s.current.Load().lastBudgetStats()
 }
 
 func (s *ADKSessionService) CurrentEvents(sessionID string) ([]*session.Event, error) {

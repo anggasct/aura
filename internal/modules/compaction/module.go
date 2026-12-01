@@ -31,6 +31,7 @@ type ModuleDeps struct {
 	ModelConfig model.Config
 	ModelRoutes model.Routes
 	Store       SummaryStore
+	Events      EventLister
 	Summarizer  Summarizer
 	Counter     TokenCounter
 	Observer    Observer
@@ -41,6 +42,7 @@ type Module struct {
 	cfg          Config
 	policy       *SelectionPolicy
 	store        SummaryStore
+	events       EventLister
 	service      *Service
 	promptDigest string
 	counter      TokenCounter
@@ -146,10 +148,17 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 			service.WithObserver(deps.Observer)
 		}
 	}
+	events := deps.Events
+	if events == nil {
+		if es, ok := deps.Store.(*EventSummaryStore); ok && es.sessions != nil {
+			events = es.sessions
+		}
+	}
 	return &Module{
 		cfg:          deps.Config,
 		policy:       policy,
 		store:        deps.Store,
+		events:       events,
 		service:      service,
 		promptDigest: promptDigestOf(prompt),
 		counter:      deps.Counter,
@@ -240,6 +249,7 @@ type resolvedSummaryEntry struct {
 	Text       string
 	Tokens     int
 	Degraded   bool
+	Cached     bool
 	StartSeq   uint64
 	EndSeq     uint64
 	EventCount int
@@ -434,6 +444,7 @@ func (m *Module) resolveChunkEntry(ctx context.Context, sessionID string, chunk 
 			Text:       rendered,
 			Tokens:     max(counter.Count(rendered), 0),
 			Degraded:   false,
+			Cached:     true,
 			StartSeq:   startSeq,
 			EndSeq:     endSeq,
 			EventCount: len(chunk),

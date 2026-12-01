@@ -9,4 +9,5 @@ const (
 	ErrorCodeSummaryInvalid     ErrorCode = "summary_invalid"
 	ErrorCodeSummaryStale       ErrorCode = "summary_stale"
 	ErrorCodeSummaryUnavailable ErrorCode = "summary_unavailable"
+	ErrorCodeSessionNotFound    ErrorCode = "session_not_found"
 )

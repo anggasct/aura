@@ -22,21 +22,23 @@ const (
 )
 
 type OperationDeps struct {
-	DB      *sql.DB
-	Config  *Config
-	Vault   *secret.Vault
-	Effects EffectStateReader
-	Logger  *slog.Logger
-	Clock   durable.Clock
+	DB        *sql.DB
+	Config    *Config
+	Vault     *secret.Vault
+	Effects   EffectStateReader
+	Compactor SessionCompactor
+	Logger    *slog.Logger
+	Clock     durable.Clock
 }
 
 type Operations struct {
-	db      *sql.DB
-	cfg     Config
-	vault   *secret.Vault
-	effects EffectStateReader
-	logger  *slog.Logger
-	clock   durable.Clock
+	db        *sql.DB
+	cfg       Config
+	vault     *secret.Vault
+	effects   EffectStateReader
+	compactor SessionCompactor
+	logger    *slog.Logger
+	clock     durable.Clock
 }
 
 func NewOperations(deps *OperationDeps) *Operations {
@@ -44,6 +46,7 @@ func NewOperations(deps *OperationDeps) *Operations {
 	var db *sql.DB
 	var vault *secret.Vault
 	var effects EffectStateReader
+	var compactor SessionCompactor
 	var logger *slog.Logger
 	var clock durable.Clock
 	if deps != nil {
@@ -53,6 +56,7 @@ func NewOperations(deps *OperationDeps) *Operations {
 		}
 		vault = deps.Vault
 		effects = deps.Effects
+		compactor = deps.Compactor
 		logger = deps.Logger
 		clock = deps.Clock
 	}
@@ -66,12 +70,13 @@ func NewOperations(deps *OperationDeps) *Operations {
 		clock = durable.RealClock()
 	}
 	return &Operations{
-		db:      db,
-		cfg:     cfg,
-		vault:   vault,
-		effects: effects,
-		logger:  logger,
-		clock:   clock,
+		db:        db,
+		cfg:       cfg,
+		vault:     vault,
+		effects:   effects,
+		compactor: compactor,
+		logger:    logger,
+		clock:     clock,
 	}
 }
 
@@ -81,6 +86,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: OperationReplay, Handle: o.handleReplay},
 		{ID: OperationTranscript, Handle: o.handleTranscript},
 		{ID: OperationExport, Handle: o.handleExport},
+		{ID: OperationCompact, Handle: o.handleCompact},
 	}
 }
 
