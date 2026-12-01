@@ -7,6 +7,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/memory/memorytest"
 	"github.com/anggasct/aura/internal/modules/profile"
@@ -30,26 +31,33 @@ func TestAServerOffersAModuleGroupOnlyWhenTheModuleIsEnabled(t *testing.T) {
 	enabledProfile := profile.Default()
 	disabledChildren := child.Default()
 	disabledChildren.Enabled = false
+	enabledCommandCenter := commandcenter.Default()
+	enabledCommandCenter.Enabled = true
+	disabledCommandCenter := commandcenter.Default()
+	disabledCommandCenter.Enabled = false
 	enabledSkills := skills.Default()
 	disabledSkills := skills.Default()
 	disabledSkills.Enabled = false
 	cases := []struct {
-		name     string
-		memory   bool
-		profile  *profile.Config
-		children *child.Config
-		skills   *skills.Config
-		absent   []string
+		name          string
+		memory        bool
+		profile       *profile.Config
+		children      *child.Config
+		commandCenter *commandcenter.Config
+		skills        *skills.Config
+		absent        []string
 	}{
-		{name: "neither module", children: child.Default(), skills: &enabledSkills, absent: []string{memory.GroupName, profile.GroupName}},
-		{name: "memory only", memory: true, children: child.Default(), skills: &enabledSkills, absent: []string{profile.GroupName}},
-		{name: "profile only", profile: &enabledProfile, children: child.Default(), skills: &enabledSkills, absent: []string{memory.GroupName}},
-		{name: "a profile section that is switched off", profile: &profile.Config{}, children: child.Default(), skills: &enabledSkills, absent: []string{memory.GroupName, profile.GroupName}},
-		{name: "children switched off", memory: true, profile: &enabledProfile, children: disabledChildren, skills: &enabledSkills, absent: []string{child.GroupName}},
-		{name: "children absent", memory: true, profile: &enabledProfile, children: nil, skills: &enabledSkills, absent: []string{child.GroupName}},
-		{name: "skills switched off", memory: true, profile: &enabledProfile, children: child.Default(), skills: &disabledSkills, absent: []string{skills.GroupName}},
-		{name: "skills absent", memory: true, profile: &enabledProfile, children: child.Default(), skills: nil, absent: []string{skills.GroupName}},
-		{name: "all modules", memory: true, profile: &enabledProfile, children: child.Default(), skills: &enabledSkills},
+		{name: "neither module", children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{memory.GroupName, profile.GroupName}},
+		{name: "memory only", memory: true, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{profile.GroupName}},
+		{name: "profile only", profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{memory.GroupName}},
+		{name: "a profile section that is switched off", profile: &profile.Config{}, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{memory.GroupName, profile.GroupName}},
+		{name: "children switched off", memory: true, profile: &enabledProfile, children: disabledChildren, commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{child.GroupName}},
+		{name: "children absent", memory: true, profile: &enabledProfile, children: nil, commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{child.GroupName}},
+		{name: "command center switched off", memory: true, profile: &enabledProfile, children: child.Default(), commandCenter: disabledCommandCenter, skills: &enabledSkills, absent: []string{commandcenter.GroupName}},
+		{name: "command center absent", memory: true, profile: &enabledProfile, children: child.Default(), commandCenter: nil, skills: &enabledSkills, absent: []string{commandcenter.GroupName}},
+		{name: "skills switched off", memory: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, skills: &disabledSkills, absent: []string{skills.GroupName}},
+		{name: "skills absent", memory: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, skills: nil, absent: []string{skills.GroupName}},
+		{name: "all modules", memory: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,6 +65,7 @@ func TestAServerOffersAModuleGroupOnlyWhenTheModuleIsEnabled(t *testing.T) {
 			cfg.Memory.Enabled = tc.memory
 			cfg.Profile = tc.profile
 			cfg.Children = tc.children
+			cfg.CommandCenter = tc.commandCenter
 			cfg.Skills = tc.skills
 
 			got := groupNames(enabledOperationCatalogs(&cfg))
@@ -148,12 +157,12 @@ func TestAPersonaMayListAModuleToolWhileTheModuleIsDisabled(t *testing.T) {
 
 	names := personaToolNames()
 
-	for _, want := range []string{"aura_profile_accept", "aura_profile_list", "aura_profile_set", "aura_memory_inspect", "aura_memory_search", "aura_memory_forget", "aura_children_list", "aura_children_show", "aura_children_cancel"} {
+	for _, want := range []string{"aura_profile_accept", "aura_profile_list", "aura_profile_set", "aura_memory_inspect", "aura_memory_search", "aura_memory_forget", "aura_children_list", "aura_children_show", "aura_children_cancel", "aura_center_status", "aura_center_log", "aura_center_cancel"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("the persona tool names lack %s, so a persona that lists it would stop validating when the module is switched off", want)
 		}
 	}
-	for _, forbidden := range []string{"aura_handoff_release", "aura_handoff_reply", "aura_broadcast_reconcile"} {
+	for _, forbidden := range []string{"aura_handoff_release", "aura_handoff_reply", "aura_broadcast_reconcile", "aura_center_steer"} {
 		if slices.Contains(names, forbidden) {
 			t.Errorf("the persona tool names hold an owner-only tool %s", forbidden)
 		}
