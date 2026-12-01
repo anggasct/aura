@@ -67,7 +67,7 @@ func (b *Broker) authorizeDurable(ctx context.Context, scope *durable.TurnScope,
 		openActionKey: slot.Action("approval-open"),
 		slotKey:       slot.Key(),
 		buildPrompt: func(actionCtx context.Context) (*ApprovalPrompt, error) {
-			if err := contextError(actionCtx, call.canonical.Deadline); err != nil {
+			if err := b.contextError(actionCtx, call.canonical.Deadline); err != nil {
 				return nil, err
 			}
 			key := toolKey(call.canonical)
@@ -117,9 +117,9 @@ func (b *Broker) authorizeDurable(ctx context.Context, scope *durable.TurnScope,
 				call.expiry = refreshed
 			}
 		}
-		callCtx, cancel := withCallDeadline(actionCtx, call.expiry)
+		callCtx, cancel := b.withCallDeadline(actionCtx, call.expiry)
 		defer cancel()
-		if err := contextError(actionCtx, call.expiry); err != nil {
+		if err := b.contextError(actionCtx, call.expiry); err != nil {
 			return nil, b.redactedAuthorizationError(err)
 		}
 		grant, grantErr := b.engine.GrantUntil(callCtx, toApprovalRequest(call.canonical, b.PolicyVersion()), call.expiry)
@@ -143,7 +143,7 @@ func (b *Broker) decideAuthorization(ctx context.Context, call *authorization) (
 }
 
 func (b *Broker) decideAuthorizationWith(turnCtx, callCtx context.Context, call *authorization) (string, error) {
-	if err := contextError(turnCtx, call.canonical.Deadline); err != nil {
+	if err := b.contextError(turnCtx, call.canonical.Deadline); err != nil {
 		return ApprovalRejected, err
 	}
 	key := toolKey(call.canonical)
@@ -165,7 +165,7 @@ func (b *Broker) decideAuthorizationWith(turnCtx, callCtx context.Context, call 
 	if err != nil {
 		return state, err
 	}
-	if err := contextError(turnCtx, call.expiry); err != nil {
+	if err := b.contextError(turnCtx, call.expiry); err != nil {
 		return ApprovalRejected, err
 	}
 	grant, err := b.engine.GrantUntil(callCtx, toApprovalRequest(call.canonical, b.PolicyVersion()), call.expiry)
@@ -221,7 +221,7 @@ func (b *Broker) approvalAnswer(ctx context.Context, call *authorization) (strin
 }
 
 func (b *Broker) recordAuthorization(ctx context.Context, call *authorization) ([]byte, error) {
-	callCtx, cancel := withCallDeadline(ctx, call.canonical.Deadline)
+	callCtx, cancel := b.withCallDeadline(ctx, call.canonical.Deadline)
 	defer cancel()
 	state, err := b.decideAuthorizationWith(ctx, callCtx, call)
 	record := authorizationRecord{State: state, RequestDigest: call.canonical.RequestDigest}

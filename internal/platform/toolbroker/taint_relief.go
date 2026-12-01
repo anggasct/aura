@@ -313,7 +313,7 @@ func (b *Broker) resolveBatchGrant(ctx context.Context, request *ToolRequest, de
 		return b.resolveBatchGrantDurable(ctx, scope, request, decision)
 	}
 	raw, err := scope.Invocation().RunAction(ctx, resultBatchAction, func(ctx context.Context) ([]byte, error) {
-		callCtx, cancel := withCallDeadline(ctx, request.Deadline)
+		callCtx, cancel := b.withCallDeadline(ctx, request.Deadline)
 		defer cancel()
 		grant, askErr := b.askBatchCard(callCtx, request, decision)
 		if askErr != nil {
@@ -350,7 +350,7 @@ func (b *Broker) resolveBatchGrantDurable(ctx context.Context, scope *durable.Tu
 		openActionKey: resultBatchOpenAction,
 		slotKey:       resultBatchAction,
 		buildPrompt: func(actionCtx context.Context) (*ApprovalPrompt, error) {
-			if err := contextError(actionCtx, request.Deadline); err != nil {
+			if err := b.contextError(actionCtx, request.Deadline); err != nil {
 				return nil, err
 			}
 			key := toolKey(request)
@@ -382,7 +382,7 @@ func (b *Broker) resolveBatchGrantDurable(ctx context.Context, scope *durable.Tu
 				PolicyVersion:        decision.PolicyVersion,
 				ReasonCode:           approval.ReasonUntrustedInput,
 				TaintSource:          taintSourceOf(request),
-				ExpiresAt:            absoluteApprovalExpiry(request.Deadline),
+				ExpiresAt:            b.absoluteApprovalExpiry(request.Deadline),
 				StandingGrantAllowed: false,
 				ScopedGrantKey:       "",
 				ScopedGrantLabel:     "",
@@ -447,7 +447,7 @@ func (b *Broker) resolveBatchGrantDurable(ctx context.Context, scope *durable.Tu
 }
 
 func (b *Broker) askBatchCard(ctx context.Context, request *ToolRequest, decision approval.PolicyDecision) (resultBatchGrant, error) {
-	if err := contextError(ctx, request.Deadline); err != nil {
+	if err := b.contextError(ctx, request.Deadline); err != nil {
 		return resultBatchGrant{}, err
 	}
 	key := toolKey(request)
@@ -483,7 +483,7 @@ func (b *Broker) askBatchCard(ctx context.Context, request *ToolRequest, decisio
 		PolicyVersion:        decision.PolicyVersion,
 		ReasonCode:           approval.ReasonUntrustedInput,
 		TaintSource:          taintSourceOf(request),
-		ExpiresAt:            absoluteApprovalExpiry(request.Deadline),
+		ExpiresAt:            b.absoluteApprovalExpiry(request.Deadline),
 		StandingGrantAllowed: false,
 	}
 	accepted, err := b.decider(ctx, prompt)
