@@ -39,7 +39,7 @@ func WithBudgetSnapshotReader(r BudgetSnapshotReader) ExecutorOption {
 
 func WithContextBudgetPolicy(highWaterRatio float64, compactAvailable bool) ExecutorOption {
 	return func(e *ADKExecutor) error {
-		if highWaterRatio <= 0 || highWaterRatio >= 1 {
+		if !(highWaterRatio > 0 && highWaterRatio < 1) {
 			return invalidArgument("high water ratio must be in (0,1)")
 		}
 		e.contextHighWaterRatio = highWaterRatio
@@ -102,7 +102,7 @@ func formatRuntimeBudgetLine(usedTokens, windowTokens, effectiveWindow int, high
 	if windowTokens <= 0 {
 		return ""
 	}
-	if highWaterRatio <= 0 || highWaterRatio >= 1 {
+	if !(highWaterRatio > 0 && highWaterRatio < 1) {
 		highWaterRatio = defaultContextHighWaterRatio
 	}
 	if effectiveWindow <= 0 {

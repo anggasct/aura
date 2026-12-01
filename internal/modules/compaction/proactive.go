@@ -142,14 +142,20 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 		}, nil
 	}
 
+	rawGroups := copyGroups(groups)
+	if _, err := projectOversizedToolResults(groups, protected, m.cfg.MaxToolExcerptBytes, counter); err != nil {
+		return nil, err
+	}
+
 	afterTokens := 0
 	summariesWritten := 0
+	durableSummaries := 0
 	var coveredThrough uint64
 	degraded := false
 
 	for i := range groups {
 		if protected[i] {
-			afterTokens, err = checkedAdd(afterTokens, groups[i].Tokens)
+			afterTokens, err = checkedAdd(afterTokens, rawGroups[i].Tokens)
 			if err != nil {
 				return nil, err
 			}
@@ -176,6 +182,19 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 		}
 		for k := range entries {
 			entry := &entries[k]
+			if entry.Degraded {
+				degraded = true
+				uncompacted, uerr := rawRangeTokens(rawGroups, entry.StartSeq, entry.EndSeq, counter)
+				if uerr != nil {
+					return nil, uerr
+				}
+				afterTokens, err = checkedAdd(afterTokens, uncompacted)
+				if err != nil {
+					return nil, err
+				}
+				continue
+			}
+			durableSummaries++
 			afterTokens, err = checkedAdd(afterTokens, entry.Tokens)
 			if err != nil {
 				return nil, err
@@ -183,14 +202,13 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 			if entry.EndSeq > coveredThrough {
 				coveredThrough = entry.EndSeq
 			}
-			if entry.Degraded {
-				degraded = true
-			} else if !entry.Cached {
+			if !entry.Cached {
 				summariesWritten++
 			}
 		}
 	}
 
+	compacted := durableSummaries > 0
 	reason := "compacted"
 	if degraded {
 		reason = "degraded"
@@ -199,7 +217,7 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 	}
 	return &ProactiveCompactResult{
 		SessionID:              sessionID,
-		Compacted:              true,
+		Compacted:              compacted,
 		BeforeTokens:           beforeTokens,
 		AfterTokens:            afterTokens,
 		SummariesWritten:       summariesWritten,
@@ -207,6 +225,19 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 		Degraded:               degraded,
 		Reason:                 reason,
 	}, nil
+}
+
+func rawRangeTokens(groups []Group, startSeq, endSeq uint64, counter TokenCounter) (int, error) {
+	var texts []string
+	for i := range groups {
+		for j := range groups[i].Events {
+			ev := &groups[i].Events[j]
+			if ev.Sequence >= startSeq && ev.Sequence <= endSeq {
+				texts = append(texts, ev.Text)
+			}
+		}
+	}
+	return sumCounts(counter, texts)
 }
 
 func listAllSessionEvents(ctx context.Context, lister EventLister, sessionID string) ([]turn.Event, error) {

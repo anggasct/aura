@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -289,8 +290,8 @@ func TestCompactSessionNothingToCompactDisabledDegradedAndNotFound(t *testing.T)
 		if err != nil {
 			t.Fatalf("CompactSession: %v", err)
 		}
-		if !res.Compacted || !res.Degraded || res.SummariesWritten != 0 || res.Reason != "degraded" {
-			t.Fatalf("res = %+v, want degraded", res)
+		if res.Compacted || !res.Degraded || res.SummariesWritten != 0 || res.CoveredThroughSequence != 0 || res.AfterTokens != res.BeforeTokens || res.Reason != "degraded" {
+			t.Fatalf("res = %+v, want uncompacted degraded with zero covered sequence and unchanged tokens", res)
 		}
 	})
 
@@ -310,4 +311,193 @@ func TestCompactSessionNothingToCompactDisabledDegradedAndNotFound(t *testing.T)
 			t.Fatalf("err = %v, want %s", err, ErrorCodeSessionNotFound)
 		}
 	})
+}
+
+func TestCompactSessionOversizedToolResultReusesEmergencyCompactionCache(t *testing.T) {
+	sessions, events, summaryStore := seedProactiveSession(t, "sess-oversized", 1, false)
+	now := time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC)
+	oversizedResp, err := json.Marshal(map[string]any{
+		"content": map[string]any{
+			"role": "user",
+			"parts": []map[string]any{{
+				"functionResponse": map[string]any{
+					"id":       "call-1",
+					"name":     "read_file",
+					"response": map[string]any{"output": strings.Repeat("Z", 5000)},
+				},
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal oversized tool response: %v", err)
+	}
+	if _, err := events.AppendSequenced(t.Context(), "sess-oversized", &turn.Event{
+		ID:            "t1-tool-resp",
+		SessionID:     "sess-oversized",
+		TurnID:        "t1",
+		InvocationID:  "inv-t1",
+		Author:        "user",
+		Kind:          turnstore.EventKindADK,
+		SchemaVersion: 1,
+		Payload:       oversizedResp,
+		CreatedAt:     now,
+	}); err != nil {
+		t.Fatalf("append oversized tool event: %v", err)
+	}
+	for i := 2; i <= 3; i++ {
+		turnID := "t" + string(rune('0'+i))
+		userPayload, err := json.Marshal(map[string]any{
+			"content": map[string]any{
+				"role":  "user",
+				"parts": []map[string]any{{"text": strings.Repeat("recent-turn ", 10) + turnID}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal recent user payload: %v", err)
+		}
+		if _, err := events.AppendSequenced(t.Context(), "sess-oversized", &turn.Event{
+			ID:            turnID + "-u",
+			SessionID:     "sess-oversized",
+			TurnID:        turnID,
+			InvocationID:  "inv-" + turnID,
+			Author:        "user",
+			Kind:          turnstore.EventKindADK,
+			SchemaVersion: 1,
+			Payload:       userPayload,
+			CreatedAt:     now.Add(time.Duration(i*2) * time.Second),
+		}); err != nil {
+			t.Fatalf("append recent user event: %v", err)
+		}
+		modelPayload, err := json.Marshal(map[string]any{
+			"content": map[string]any{
+				"role":  "model",
+				"parts": []map[string]any{{"text": strings.Repeat("recent-reply ", 10) + turnID}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal recent model payload: %v", err)
+		}
+		if _, err := events.AppendSequenced(t.Context(), "sess-oversized", &turn.Event{
+			ID:            turnID + "-a",
+			SessionID:     "sess-oversized",
+			TurnID:        turnID,
+			InvocationID:  "inv-" + turnID,
+			Author:        "aura",
+			Kind:          turnstore.EventKindADK,
+			SchemaVersion: 1,
+			Payload:       modelPayload,
+			CreatedAt:     now.Add(time.Duration(i*2+1) * time.Second),
+		}); err != nil {
+			t.Fatalf("append recent model event: %v", err)
+		}
+	}
+
+	summarizer := &countingSummarizer{}
+	cfg := Default()
+	cfg.RecentCompleteTurns = 2
+	cfg.SafetyMarginTokens = 64
+	cfg.Summary.MaxOutputTokens = 256
+	mod, err := New(t.Context(), &ModuleDeps{
+		Config:     cfg,
+		Store:      summaryStore,
+		Events:     sessions,
+		Summarizer: summarizer,
+		Logger:     slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("compaction.New: %v", err)
+	}
+
+	proactiveRes, err := mod.CompactSession(t.Context(), ProactiveCompactRequest{
+		SessionID:       "sess-oversized",
+		KeepRecentTurns: 2,
+	})
+	if err != nil {
+		t.Fatalf("CompactSession: %v", err)
+	}
+	if !proactiveRes.Compacted || proactiveRes.SummariesWritten != 1 {
+		t.Fatalf("proactiveRes = %+v, want compacted with 1 summary", proactiveRes)
+	}
+	if summarizer.calls.Load() != 1 {
+		t.Fatalf("summarizer calls after proactive = %d, want 1", summarizer.calls.Load())
+	}
+
+	stored, err := sessions.ListEvents(t.Context(), "sess-oversized", 0, 100)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	var prior []turn.Event
+	for i := range stored {
+		if stored[i].Kind == turnstore.EventKindADK {
+			prior = append(prior, stored[i])
+		}
+	}
+	emergRes, err := mod.Compact(t.Context(), &CompactInput{
+		SessionID:   "sess-oversized",
+		TurnID:      "t-live",
+		Capability:  Capability{ID: "small-window", ContextTokens: 900},
+		PriorEvents: prior,
+	})
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if !emergRes.Compacted {
+		t.Fatalf("expected emergency compaction to compact")
+	}
+	if summarizer.calls.Load() != 1 {
+		t.Fatalf("emergency compaction missed proactive summary cache: summarizer calls = %d, want 1", summarizer.calls.Load())
+	}
+}
+
+func TestCompactSessionConcurrentIdempotent(t *testing.T) {
+	sessions, _, summaryStore := seedProactiveSession(t, "sess-concurrent", 6, false)
+	summarizer := &countingSummarizer{}
+	cfg := Default()
+	cfg.RecentCompleteTurns = 2
+	mod, err := New(t.Context(), &ModuleDeps{
+		Config:     cfg,
+		Store:      summaryStore,
+		Events:     sessions,
+		Summarizer: summarizer,
+		Logger:     slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("compaction.New: %v", err)
+	}
+
+	const workers = 4
+	results := make([]*ProactiveCompactResult, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := range workers {
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = mod.CompactSession(t.Context(), ProactiveCompactRequest{
+				SessionID:       "sess-concurrent",
+				ExcludeTurnID:   "t6",
+				KeepRecentTurns: 2,
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	for i := range workers {
+		if errs[i] != nil {
+			t.Fatalf("worker %d error: %v", i, errs[i])
+		}
+		if results[i] == nil || !results[i].Compacted || results[i].Degraded {
+			t.Fatalf("worker %d result = %+v, want compacted non-degraded", i, results[i])
+		}
+		if results[i].CoveredThroughSequence != results[0].CoveredThroughSequence {
+			t.Fatalf("worker %d covered=%d != worker 0 covered=%d", i, results[i].CoveredThroughSequence, results[0].CoveredThroughSequence)
+		}
+	}
+	summaries, err := summaryStore.ListSummaries(t.Context(), "sess-concurrent")
+	if err != nil {
+		t.Fatalf("ListSummaries: %v", err)
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("persisted summaries = %d, want 1", len(summaries))
+	}
 }

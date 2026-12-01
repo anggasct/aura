@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -365,5 +366,8 @@ func TestWithBudgetOptionsValidation(t *testing.T) {
 	}
 	if err := WithContextBudgetPolicy(1, true)(&ADKExecutor{}); !fault.HasCode(err, turn.ErrorCodeInvalidArgument) {
 		t.Fatalf("one ratio err = %v, want %s", err, turn.ErrorCodeInvalidArgument)
+	}
+	if err := WithContextBudgetPolicy(math.NaN(), true)(&ADKExecutor{}); !fault.HasCode(err, turn.ErrorCodeInvalidArgument) {
+		t.Fatalf("NaN ratio err = %v, want %s", err, turn.ErrorCodeInvalidArgument)
 	}
 }

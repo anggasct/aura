@@ -361,6 +361,9 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 				}
 			}
 		}
+		if descriptor.ID == turnops.OperationCompact && result.Config.Context != nil && result.Config.Context.Enabled && !slices.Contains(input.parts, PartModels) {
+			input.parts = append(input.parts, PartModels)
+		}
 		if strings.HasPrefix(descriptor.ID, child.GroupName+".") && !operationGroupEnabled(result.Config, child.GroupName) {
 			return errors.New("subagent runner is not enabled")
 		}

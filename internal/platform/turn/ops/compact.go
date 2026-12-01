@@ -55,24 +55,28 @@ func (o *Operations) handleCompact(ctx context.Context, call *operation.Call) (o
 		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "session id is required")
 	}
 
-	if o.db != nil {
-		if strings.TrimSpace(call.Caller.PrincipalID) == "" {
-			return operation.Result{}, moduleFailure(fault.New(turnstore.ErrorCodePolicyDenied, "session access denied"))
-		}
-		sess, err := turnstore.NewSessionService(o.db).Get(ctx, sessionID)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return operation.Result{}, moduleFailure(fault.New(turnstore.ErrorCodeSessionNotFound, "session not found"))
-			}
-			return operation.Result{}, moduleFailure(err)
-		}
-		if sess.OwnerID != call.Caller.PrincipalID {
+	if call.Caller.Surface == operation.SurfaceAgent {
+		callerSession := strings.TrimSpace(call.Caller.SessionID)
+		if callerSession == "" || sessionID != callerSession {
 			return operation.Result{}, moduleFailure(fault.New(turnstore.ErrorCodePolicyDenied, "session access denied"))
 		}
 	}
 
+	if o.db == nil || strings.TrimSpace(call.Caller.PrincipalID) == "" {
+		return operation.Result{}, moduleFailure(fault.New(turnstore.ErrorCodePolicyDenied, "session access denied"))
+	}
+	sess, err := turnstore.NewSessionService(o.db).Get(ctx, sessionID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return operation.Result{}, moduleFailure(fault.New(turnstore.ErrorCodeSessionNotFound, "session not found"))
+		}
+		return operation.Result{}, moduleFailure(err)
+	}
+	if sess.OwnerID != call.Caller.PrincipalID {
+		return operation.Result{}, moduleFailure(fault.New(turnstore.ErrorCodePolicyDenied, "session access denied"))
+	}
+
 	var report *CompactReport
-	var err error
 	if o.compactor == nil {
 		report = &CompactReport{
 			SessionID: sessionID,

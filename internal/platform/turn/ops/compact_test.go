@@ -34,6 +34,7 @@ func (r *recordingCompactor) CompactSession(_ context.Context, req CompactReques
 func TestCompactOperationCLIChatAgentAndOwnership(t *testing.T) {
 	db := openOpsTestDB(t)
 	seedOpsSession(t, db, "sess-owned", principal.OwnerID)
+	seedOpsSession(t, db, "sess-owned-2", principal.OwnerID)
 	seedOpsSession(t, db, "sess-other", "other-owner")
 
 	compactor := &recordingCompactor{
@@ -118,6 +119,39 @@ func TestCompactOperationCLIChatAgentAndOwnership(t *testing.T) {
 		}
 		if compactor.lastReq.ExcludeTurnID != "turn-active-99" {
 			t.Fatalf("ExcludeTurnID = %q, want turn-active-99", compactor.lastReq.ExcludeTurnID)
+		}
+	})
+
+	t.Run("agent same-owner cross-session compact denied", func(t *testing.T) {
+		req := operationtest.RequestFor(operation.ToolName(OperationCompact), json.RawMessage(`{"session":"sess-owned-2"}`), "agent-compact-cross-session")
+		req.SessionID = "sess-owned"
+		req.TurnID = "turn-active-99"
+		req.PrincipalID = principal.OwnerID
+		out := rig.Execute(t.Context(), req)
+		if out.Class != toolbroker.ResultPolicyDenied && !fault.HasCode(out.Err, operation.ErrorCodePolicyDenied) {
+			t.Fatalf("cross-session agent compact: class=%s err=%v output=%s, want policy_denied", out.Class, out.Err, out.Output)
+		}
+	})
+
+	t.Run("nil db fails closed", func(t *testing.T) {
+		noDBOps := NewOperations(&OperationDeps{Compactor: compactor})
+		noDBRig := operationtest.NewRig(t, &operationtest.Options{
+			DB:       db,
+			Catalogs: []operation.Catalog{Catalog()},
+			Bindings: func(*operationtest.Stubs) []operation.Binding {
+				return noDBOps.Bindings()
+			},
+		})
+		_, err := noDBRig.Registry.Invoke(t.Context(), OperationCompact, &operation.Call{
+			Caller: operation.Caller{
+				Surface:     operation.SurfaceCLI,
+				PrincipalID: principal.OwnerID,
+				Class:       principal.ClassOwner,
+			},
+			Input: json.RawMessage(`{"session":"sess-owned"}`),
+		})
+		if !fault.HasCode(err, operation.ErrorCodePolicyDenied) {
+			t.Fatalf("nil db err = %v, want %s", err, operation.ErrorCodePolicyDenied)
 		}
 	})
 
