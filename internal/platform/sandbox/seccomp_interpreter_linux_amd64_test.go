@@ -152,7 +152,7 @@ func TestInterpreterProfileVerdicts(t *testing.T) {
 		{"mount", nativeCall(unix.SYS_MOUNT), actionKill},
 		{"bpf", nativeCall(unix.SYS_BPF), actionKill},
 		{"setxattr", nativeCall(unix.SYS_SETXATTR), actionKill},
-		{"open", nativeCall(unix.SYS_OPEN), actionKill},
+		{"open", nativeCall(unix.SYS_OPEN), actionErrno(syscall.ENOSYS)},
 		{"prlimit64 on another pid", nativeCall(unix.SYS_PRLIMIT64, 4242), actionKill},
 		{"fcntl F_SETOWN", nativeCall(unix.SYS_FCNTL, 3, unix.F_SETOWN, 4242), actionKill},
 		{"foreign arch", seccompCall{arch: unix.AUDIT_ARCH_I386, nr: unix.SYS_READ}, actionKill},

@@ -239,7 +239,7 @@ func runWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec, comman
 	case <-timeout.C:
 		end = runEnd{terminated: true, timedOut: true}
 	case <-ctx.Done():
-		end = runEnd{terminated: true}
+		end = runEnd{terminated: true, timedOut: errors.Is(ctx.Err(), context.DeadlineExceeded)}
 	case <-diskExceeded:
 		end = runEnd{terminated: true, diskLimited: true}
 	}

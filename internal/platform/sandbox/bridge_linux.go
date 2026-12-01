@@ -5,6 +5,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -247,7 +248,7 @@ func startBridgeWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec
 			_ = cg.kill()
 			waitErr = <-waitDone
 		case <-ctx.Done():
-			end = runEnd{terminated: true}
+			end = runEnd{terminated: true, timedOut: errors.Is(ctx.Err(), context.DeadlineExceeded)}
 			_ = stdinW.Close()
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			_ = cg.kill()

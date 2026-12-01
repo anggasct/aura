@@ -153,7 +153,7 @@ func interpreterProfile() seccompProfile {
 		allowWhen(unix.SYS_SOCKETPAIR, argEquals(0, unix.AF_UNIX)),
 	)
 	rules = append(rules, failAll(syscall.EACCES, unix.SYS_SOCKET, unix.SYS_CONNECT, unix.SYS_BIND)...)
-	rules = append(rules, failAll(syscall.ENOSYS, unix.SYS_IO_URING_SETUP, unix.SYS_PIDFD_OPEN, unix.SYS_PIDFD_SEND_SIGNAL)...)
+	rules = append(rules, failAll(syscall.ENOSYS, unix.SYS_IO_URING_SETUP, unix.SYS_PIDFD_OPEN, unix.SYS_PIDFD_SEND_SIGNAL, unix.SYS_OPEN)...)
 	rules = append(rules, failAll(syscall.EPERM, metadataSyscalls()...)...)
 	return seccompProfile{allow: allow, rules: rules}
 }
