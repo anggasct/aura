@@ -12,7 +12,47 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/command"
+	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 )
+
+const commandCenterSnapshotBuffer = 16
+
+type CommandCenterSubscriber interface {
+	Subscribe(runID string, observer cc.HubObserver) (unsubscribe func())
+}
+
+type terminalCommandCenterObserver struct {
+	sessionID string
+	ch        chan Event
+}
+
+func (o *terminalCommandCenterObserver) OnSnapshot(_ context.Context, snap *cc.CommandCenterSnapshot) {
+	if snap == nil || strings.TrimSpace(snap.SessionID) != o.sessionID {
+		return
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return
+	}
+	ev := Event{
+		Kind:    "commandcenter.snapshot",
+		Payload: raw,
+	}
+	select {
+	case o.ch <- ev:
+	default:
+		select {
+		case <-o.ch:
+		default:
+		}
+		select {
+		case o.ch <- ev:
+		default:
+		}
+	}
+}
+
+func (o *terminalCommandCenterObserver) OnBoardMessage(context.Context, *cc.BoardMessage) {}
 
 var ErrInterrupted = errors.New("terminal: interrupted")
 
@@ -38,6 +78,7 @@ type Console struct {
 	terminalSeen        bool
 	approvals           *ApprovalBridge
 	clarifications      *ClarificationBridge
+	commandCenter       CommandCenterSubscriber
 	lines               <-chan readLineResult
 	discardNextApproval bool
 
@@ -66,6 +107,7 @@ type Deps struct {
 	TTY             *TTYRenderer
 	Approvals       *ApprovalBridge
 	Clarifications  *ClarificationBridge
+	CommandCenter   CommandCenterSubscriber
 	Clock           func() time.Time
 	Interrupts      <-chan struct{}
 }
@@ -114,6 +156,7 @@ func New(deps *Deps) (*Console, error) {
 		tty:            deps.TTY,
 		approvals:      deps.Approvals,
 		clarifications: deps.Clarifications,
+		commandCenter:  deps.CommandCenter,
 		interrupts:     deps.Interrupts,
 		now:            now,
 	}, nil
@@ -322,6 +365,17 @@ func (c *Console) streamTurn(turnCtx context.Context, req *Request, failed, canc
 	if c.clarifications != nil {
 		clarifyReady = c.clarifications.readyCh()
 	}
+	var ccEvents chan Event
+	if c.commandCenter != nil && strings.TrimSpace(req.SessionID) != "" {
+		ccEvents = make(chan Event, commandCenterSnapshotBuffer)
+		unsubCC := c.commandCenter.Subscribe("", &terminalCommandCenterObserver{
+			sessionID: strings.TrimSpace(req.SessionID),
+			ch:        ccEvents,
+		})
+		if unsubCC != nil {
+			defer unsubCC()
+		}
+	}
 	var streamErr error
 	var serving *approvalAsk
 	var answers <-chan readLineResult
@@ -357,7 +411,14 @@ loop:
 		select {
 		case item, ok := <-items:
 			if !ok {
-				break loop
+				for {
+					select {
+					case ev := <-ccEvents:
+						c.tty.Observe(ev)
+					default:
+						break loop
+					}
+				}
 			}
 			if item.err != nil {
 				streamErr = item.err
@@ -369,6 +430,8 @@ loop:
 			if ev.Kind == "turn.completed" || ev.Kind == "turn.failed" || ev.Kind == "turn.cancelled" {
 				c.terminalSeen = true
 			}
+			c.tty.Observe(ev)
+		case ev := <-ccEvents:
 			c.tty.Observe(ev)
 		case <-clarifyReady:
 			ask := c.clarifications.take()

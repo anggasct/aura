@@ -2742,6 +2742,10 @@ func (b *build) buildChatSurface() error {
 		approvals = chat.approvals
 		clarifications = chat.clarifications
 	}
+	var commandCenter terminal.CommandCenterSubscriber
+	if b.commandCenterMod != nil {
+		commandCenter = b.commandCenterMod.Control()
+	}
 	console, err := terminal.New(&terminal.Deps{
 		Runner:          runner,
 		Sessions:        sessions,
@@ -2759,6 +2763,7 @@ func (b *build) buildChatSurface() error {
 		TTY:             tty,
 		Approvals:       approvals,
 		Clarifications:  clarifications,
+		CommandCenter:   commandCenter,
 	})
 	if err != nil {
 		return err
