@@ -16,11 +16,6 @@ import (
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
 
-const (
-	callbackChannelMessage = 4
-	ephemeralMessageFlag   = 1 << 6
-)
-
 func (a *Adapter) SetClarification(store durable.ClarificationStore, resolver durable.ClarificationResolver) {
 	a.clarificationStore = store
 	a.clarificationResolver = resolver
