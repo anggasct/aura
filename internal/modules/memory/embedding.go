@@ -346,7 +346,7 @@ func (s *Service) drainBatchFromQueue(first embedTask, maxBatch int) []embedTask
 }
 
 func (s *Service) processEmbedTasks(ctx context.Context, tasks []embedTask) int {
-	if !s.EmbeddingActive() || len(tasks) == 0 {
+	if ctx.Err() != nil || !s.EmbeddingActive() || len(tasks) == 0 {
 		return 0
 	}
 	screen, err := s.embedScreenSnapshot(ctx)
@@ -516,6 +516,9 @@ func (s *Service) RunEmbeddingBackfill(ctx context.Context, interval time.Durati
 		case <-ctx.Done():
 			return
 		case first := <-s.embedQueue:
+			if ctx.Err() != nil {
+				return
+			}
 			batch := s.drainBatchFromQueue(first, batchSize)
 			s.processEmbedTasks(ctx, batch)
 		case <-ticker.C:

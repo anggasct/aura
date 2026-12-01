@@ -764,14 +764,21 @@ func TestContextProviderDropsConversationalFillersAndAppliesFloorsOnFallback(t *
 		{ChunkID: "kbc_weak", Collection: "support", Label: "a.md", Heading: "Other", Score: -0.6, Content: "compaction overview only"},
 		{ChunkID: "kbc_both", Collection: "support", Label: "b.md", Heading: "Compaction", Score: -0.9, Content: "compaction budget threshold"},
 	}
+	strongSingleHit := []Hit{
+		{ChunkID: "kbc_strong_single", Collection: "support", Label: "c.md", Heading: "Compaction", Score: -2.0, Content: "compaction overview only"},
+	}
 	for _, mode := range []string{ModeLexical, ModeLexicalFallback} {
 		got := filterContextHits(twoTermHits, "compaction budget", mode)
 		if len(got) != 1 || got[0].ChunkID != "kbc_both" {
 			t.Errorf("filterContextHits(%s, 2-term) = %+v, want only kbc_both", mode, got)
 		}
-		weakOnly := filterContextHits(twoTermHits[:1], "compaction budget threshold", mode)
+		weakOnly := filterContextHits(twoTermHits[:1], "compaction budget", mode)
 		if len(weakOnly) != 0 {
-			t.Errorf("filterContextHits(%s, weak single-term on 3-term query) = %+v, want empty", mode, weakOnly)
+			t.Errorf("filterContextHits(%s, weak single-term on 2-term query) = %+v, want empty", mode, weakOnly)
+		}
+		strongOnly := filterContextHits(strongSingleHit, "compaction budget", mode)
+		if len(strongOnly) != 1 || strongOnly[0].ChunkID != "kbc_strong_single" {
+			t.Errorf("filterContextHits(%s, strong single-term on 2-term query) = %+v, want kbc_strong_single", mode, strongOnly)
 		}
 	}
 }

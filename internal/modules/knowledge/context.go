@@ -280,7 +280,7 @@ func (p *ContextProvider) search(ctx context.Context, req *turn.TurnRequest) (kn
 	if err != nil {
 		return knowledgeEvidence{}, err
 	}
-	filtered := filterContextHits(found.Hits, query, found.Mode)
+	filtered := filterContextHitsForCorpus(found.Hits, query, found.Mode, found.ScopeChunks)
 	selected := SelectContext(filtered)
 	rendered := RenderContextForQuery(selected, query)
 	renderedIDs := make(map[string]struct{}, len(rendered.ChunkIDs))
@@ -311,9 +311,16 @@ func (p *ContextProvider) search(ctx context.Context, req *turn.TurnRequest) (kn
 	}, nil
 }
 
-const minSingleTermContextBM25 = 1.5
+const (
+	minSingleTermContextBM25 = 1.5
+	minBM25FloorChunks       = 32
+)
 
 func filterContextHits(hits []Hit, query, mode string) []Hit {
+	return filterContextHitsForCorpus(hits, query, mode, 0)
+}
+
+func filterContextHitsForCorpus(hits []Hit, query, mode string, scopeChunks int) []Hit {
 	if (mode != ModeLexical && mode != ModeLexicalFallback) || len(hits) == 0 {
 		return hits
 	}
@@ -344,7 +351,7 @@ func filterContextHits(hits []Hit, query, mode string) []Hit {
 	if len(strong) > 0 {
 		return strong
 	}
-	if len(terms) == 2 {
+	if len(terms) == 2 && scopeChunks > 0 && scopeChunks < minBM25FloorChunks {
 		return hits
 	}
 	return fallback

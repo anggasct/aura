@@ -613,6 +613,22 @@ func (b *blockingEmbedder) Embed(ctx context.Context, _ embedding.Role, texts []
 	return out, nil
 }
 
+type asyncCountVectorStore struct {
+	VectorStore
+	upserted chan int
+}
+
+func (s *asyncCountVectorStore) UpsertEmbeddings(ctx context.Context, fingerprint string, writes []EmbeddingWrite) error {
+	err := s.VectorStore.UpsertEmbeddings(ctx, fingerprint, writes)
+	if err == nil && s.upserted != nil {
+		select {
+		case s.upserted <- len(writes):
+		default:
+		}
+	}
+	return err
+}
+
 func TestAsyncMemoryEmbedQueueNonBlockingBackpressureCascadeAndTaint(t *testing.T) {
 	db, store := newTestSQLiteStore(t)
 	ctx := t.Context()
@@ -622,15 +638,23 @@ func TestAsyncMemoryEmbedQueueNonBlockingBackpressureCascadeAndTaint(t *testing.
 		started: make(chan struct{}),
 		release: make(chan struct{}),
 	}
+	upserted := make(chan int, 8)
 	service, err := NewService(store, &fakeSecrets{known: map[string]bool{}}, &ServiceOptions{
 		EmbeddingEnabled: true,
 		Embedder:         embedder,
 		Embedding:        &EmbeddingSettings{Fingerprint: "fp-async", Dimensions: 3},
-		Vectors:          store,
+		Vectors:          &asyncCountVectorStore{VectorStore: store, upserted: upserted},
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
+
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		service.RunEmbeddingBackfill(loopCtx, time.Hour)
+	}()
 
 	req := turnRequest("sess-async", "compaction threshold")
 	events := []*Event{
@@ -641,20 +665,26 @@ func TestAsyncMemoryEmbedQueueNonBlockingBackpressureCascadeAndTaint(t *testing.
 	if err != nil || res.Indexed != 2 {
 		t.Fatalf("ProjectTurnBatch = (%+v, %v), want indexed=2", res, err)
 	}
-	embedder.mu.Lock()
-	callsDuringTurn := embedder.calls
-	embedder.mu.Unlock()
-	if callsDuringTurn != 0 {
-		t.Fatalf("ProjectTurnBatch synchronously called Embed %d times, want 0", callsDuringTurn)
+	select {
+	case <-embedder.started:
+	case <-ctx.Done():
+		t.Fatal("RunEmbeddingBackfill never picked up queued batch")
 	}
 
 	close(embedder.release)
-	if drained := service.DrainEmbedQueue(ctx); drained != 2 {
-		t.Fatalf("DrainEmbedQueue = %d, want 2", drained)
+	for embedded := 0; embedded < 2; {
+		select {
+		case n := <-upserted:
+			embedded += n
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for async embeddings; got %d", embedded)
+		}
 	}
 	if got := countMemoryEmbeddings(t, db); got != 2 {
 		t.Fatalf("memory_embedding count = %d, want 2", got)
 	}
+	stopLoop()
+	<-loopDone
 
 	if err := store.DeleteSessionDocuments(ctx, "sess-async"); err != nil {
 		t.Fatalf("DeleteSessionDocuments: %v", err)
@@ -702,17 +732,42 @@ func TestAsyncMemoryEmbedQueueNonBlockingBackpressureCascadeAndTaint(t *testing.
 		t.Fatalf("SearchVectors(tainted) = (%+v, %v), want tainted hit", vecRes.Hits, err)
 	}
 
-	overflowDocs := make([]Document, embedQueueCapacity+5)
+	if err := store.DeleteSessionDocuments(ctx, "sess-async"); err != nil {
+		t.Fatalf("DeleteSessionDocuments(before overflow): %v", err)
+	}
+	overflowTotal := embedQueueCapacity + 5
+	overflowDocs := make([]Document, overflowTotal)
+	now := time.Now().UTC()
 	for i := range overflowDocs {
+		docID := fmt.Sprintf("mem-overflow-%03d", i)
+		content := fmt.Sprintf("overflow document payload %d", i)
+		stored := testMemoryDocument(docID, "sess-async", KindEventText)
+		stored.OwnerID = principal.OwnerID
+		stored.FromSequence, stored.ToSequence = int64(100+i), int64(100+i)
+		stored.Content = content
+		stored.CreatedAt = now.Add(-time.Duration(overflowTotal-i) * time.Second)
+		if _, err := store.UpsertDocument(ctx, stored); err != nil {
+			t.Fatalf("UpsertDocument(overflow %d): %v", i, err)
+		}
 		overflowDocs[i] = Document{
-			ID:      fmt.Sprintf("mem-overflow-%03d", i),
+			ID:      docID,
 			OwnerID: principal.OwnerID,
-			Content: fmt.Sprintf("overflow document payload %d", i),
+			Content: content,
 		}
 	}
 	service.enqueueEmbed(overflowDocs)
 	if drops := service.EmbedQueueDrops(); drops != 5 {
 		t.Fatalf("EmbedQueueDrops = %d, want 5", drops)
+	}
+	if drained := service.DrainEmbedQueue(ctx); drained != embedQueueCapacity {
+		t.Fatalf("DrainEmbedQueue(overflow) = %d, want %d", drained, embedQueueCapacity)
+	}
+	recovered, err := service.BackfillEmbeddingsOnce(ctx, 50)
+	if err != nil || recovered != 5 {
+		t.Fatalf("BackfillEmbeddingsOnce(dropped) = (%d, %v), want (5, nil)", recovered, err)
+	}
+	if got := countMemoryEmbeddings(t, db); got != overflowTotal {
+		t.Fatalf("memory_embedding count after backfill recovery = %d, want %d", got, overflowTotal)
 	}
 }
 
