@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -71,7 +72,7 @@ func execute(t *testing.T, args ...string) (stdout string, err error) {
 	root := NewRootCommand()
 	var out bytes.Buffer
 	root.SetOut(&out)
-	root.SetErr(&out)
+	root.SetErr(io.Discard)
 	root.SetArgs(args)
 	err = root.Execute()
 	return out.String(), err
@@ -80,9 +81,8 @@ func execute(t *testing.T, args ...string) (stdout string, err error) {
 func exitCodeOf(t *testing.T, args ...string) int {
 	t.Helper()
 	root := NewRootCommand()
-	var out bytes.Buffer
-	root.SetOut(&out)
-	root.SetErr(&out)
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
 	root.SetArgs(args)
 	return ExitCode(root, args, root.Execute())
 }
