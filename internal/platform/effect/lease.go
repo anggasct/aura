@@ -100,7 +100,10 @@ func (j *Journal) takeOver(ctx context.Context, id string) (*Intent, error) {
 	if affected == 1 {
 		current.LeaseToken = token
 		current.leaseExpiresAt = expiresAt
-		j.observe(ctx, current, "lease_taken_over")
+		observeCtx := sqlite.WithoutTx(ctx)
+		sqlite.AfterCommit(ctx, j.db, func() {
+			j.observe(observeCtx, current, "lease_taken_over")
+		})
 		return current, nil
 	}
 	if current.State == StateStarted {

@@ -4,11 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
 func TestJournalResolveByOperatorFencesZombieHolder(t *testing.T) {
@@ -187,6 +192,68 @@ func TestJournalResolveByOperatorFencesZombieHolder(t *testing.T) {
 		}
 		if approvals != 0 {
 			t.Fatalf("approvals after rollback = %d, want 0", approvals)
+		}
+	})
+
+	t.Run("suppresses all observations when outer transaction aborts after expired started takeover", func(t *testing.T) {
+		clock := durabletest.NewManualClock(testEpoch)
+		db := sqlitetest.OpenMigrated(t, turnstore.Schema(), Schema())
+		if err := seedSession(t, db); err != nil {
+			t.Fatalf("seed session: %v", err)
+		}
+		var obsMu sync.Mutex
+		var observed []Observation
+		spy := observerFunc(func(_ context.Context, obs Observation) {
+			obsMu.Lock()
+			observed = append(observed, obs)
+			obsMu.Unlock()
+		})
+		j, err := NewJournal(db, Options{
+			Clock:    clock,
+			Logger:   slog.New(slog.DiscardHandler),
+			Turns:    turnstore.NewTurnStore(db),
+			Observer: spy,
+		})
+		if err != nil {
+			t.Fatalf("NewJournal: %v", err)
+		}
+
+		prepared := mustPrepare(t, j, validPrepare(1))
+		started := mustStart(t, j, prepared.ID)
+		lapseLeases(clock)
+
+		obsMu.Lock()
+		observed = nil
+		obsMu.Unlock()
+
+		sentinel := errors.New("outer abort after takeover")
+		err = sqlite.RunInTx(t.Context(), db, func(txCtx context.Context) error {
+			if _, resolveErr := j.ResolveByOperator(txCtx, &OperatorResolutionRequest{
+				IntentID:  started.ID,
+				Succeeded: true,
+				OwnerID:   "owner-1",
+				Reason:    "aborted resolution",
+			}); resolveErr != nil {
+				return resolveErr
+			}
+			return sentinel
+		})
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("outer tx err = %v, want %v", err, sentinel)
+		}
+
+		obsMu.Lock()
+		leaked := append([]Observation(nil), observed...)
+		obsMu.Unlock()
+		if len(leaked) != 0 {
+			t.Fatalf("observations leaked on rollback = %+v, want 0", leaked)
+		}
+		got, err := j.Get(t.Context(), started.ID)
+		if err != nil {
+			t.Fatalf("Get after rollback: %v", err)
+		}
+		if got.State != StateStarted {
+			t.Fatalf("state after rollback = %s, want %s", got.State, StateStarted)
 		}
 	})
 }

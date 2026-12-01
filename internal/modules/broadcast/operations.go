@@ -642,9 +642,10 @@ type unknownProbeTarget struct {
 }
 
 type probeSettlement struct {
-	itemID   string
-	state    string
-	effectID string
+	itemID    string
+	state     string
+	effectID  string
+	performed bool
 }
 
 func (o *Operations) probeUnknownEffect(ctx context.Context, target *unknownProbeTarget) (reconcileOutput, error) {
@@ -676,9 +677,9 @@ func (o *Operations) probeUnknownEffect(ctx context.Context, target *unknownProb
 	}
 	switch resolved.State {
 	case effect.StateSucceeded:
-		return o.settleUnknownProbe(ctx, &probeSettlement{itemID: target.item.ID, state: StateSucceeded, effectID: resolved.ID})
+		return o.settleUnknownProbe(ctx, &probeSettlement{itemID: target.item.ID, state: StateSucceeded, effectID: resolved.ID, performed: true})
 	case effect.StateFailed:
-		return o.settleUnknownProbe(ctx, &probeSettlement{itemID: target.item.ID, state: StateFailed, effectID: resolved.ID})
+		return o.settleUnknownProbe(ctx, &probeSettlement{itemID: target.item.ID, state: StateFailed, effectID: resolved.ID, performed: true})
 	default:
 		return reconcileOutput{
 			ID:       target.item.ID,
@@ -691,6 +692,9 @@ func (o *Operations) probeUnknownEffect(ctx context.Context, target *unknownProb
 
 func (o *Operations) settleUnknownProbe(ctx context.Context, settle *probeSettlement) (reconcileOutput, error) {
 	if err := o.store.SettleFromUnknown(ctx, settle.itemID, settle.state, settle.effectID, o.clock.Now().UTC()); err != nil {
+		if settle.performed {
+			return reconcileOutput{}, moduleFailure(err)
+		}
 		return reconcileOutput{}, reconcileFailure(err)
 	}
 	resultText := "settled failed"

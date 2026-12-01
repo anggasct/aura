@@ -238,8 +238,9 @@ func (j *Journal) ResolveByOperator(ctx context.Context, req *OperatorResolution
 			return fmt.Errorf("effect: reload resolved intent %s: %w", intent.ID, err)
 		}
 		observed := resolved
+		observeCtx := sqlite.WithoutTx(ctx)
 		sqlite.AfterCommit(ctx, j.db, func() {
-			j.observe(ctx, observed, "owner_resolution")
+			j.observe(observeCtx, observed, "owner_resolution")
 		})
 		return nil
 	})
