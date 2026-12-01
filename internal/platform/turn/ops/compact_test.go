@@ -108,6 +108,32 @@ func TestCompactOperationCLIChatAgentAndOwnership(t *testing.T) {
 		}
 	})
 
+	t.Run("chat explicit same-owner different session", func(t *testing.T) {
+		res, err := reg.Invoke(t.Context(), OperationCompact, &operation.Call{
+			Caller: operation.Caller{
+				Surface:     operation.SurfaceChat,
+				PrincipalID: principal.OwnerID,
+				Class:       principal.ClassOwner,
+				SessionID:   "sess-owned",
+				Direct:      true,
+			},
+			Input: json.RawMessage(`{"session":"sess-owned-2","keep_recent_turns":2}`),
+		})
+		if err != nil {
+			t.Fatalf("Invoke chat explicit session: %v", err)
+		}
+		var out CompactReport
+		if err := json.Unmarshal(res.Data, &out); err != nil {
+			t.Fatalf("unmarshal report: %v", err)
+		}
+		if out.SessionID != "sess-owned-2" || !out.Compacted {
+			t.Fatalf("unexpected report: %+v", out)
+		}
+		if compactor.lastReq.SessionID != "sess-owned-2" || compactor.lastReq.KeepRecentTurns != 2 {
+			t.Fatalf("unexpected compactor request: %+v", compactor.lastReq)
+		}
+	})
+
 	t.Run("agent excludes active turn id", func(t *testing.T) {
 		req := operationtest.RequestFor(operation.ToolName(OperationCompact), json.RawMessage(`{}`), "agent-compact-1")
 		req.SessionID = "sess-owned"
