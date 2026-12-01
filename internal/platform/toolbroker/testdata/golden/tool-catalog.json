@@ -5116,6 +5116,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "Run a Python, JavaScript, or Go snippet in an isolated container sandbox and optionally export artifacts from output/. Use code_mode_run to batch read-only Aura tool calls, or exec for workspace shell commands.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/code_execute/v1",
@@ -5231,6 +5232,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "Replace an exact target substring in a workspace file with replacement, optionally scoped by start_line/end_line or replace_all.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/edit_file/v1",
@@ -5299,6 +5301,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "Send an outbound email with recipient, subject, and body via a configured email account.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/email_send/v1",
@@ -5431,6 +5434,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "Find workspace files by optional path, glob pattern, max_depth, and max_results.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/find_files/v1",
@@ -5483,6 +5487,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "Search text or regex patterns across workspace files with optional path, glob include, case_sensitive, and max_matches filters.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/grep_search/v1",
@@ -5544,6 +5549,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "Hand off the current non-owner conversation to the owner when a request requires owner judgment, authority, or intervention.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/handoff_to_owner/v1",
@@ -5717,6 +5723,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "List entries in a workspace directory, optionally recursively.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/list_dir/v1",
@@ -5837,6 +5844,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "Read a file in the workspace with optional start_line, end_line, and max_bytes limits.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/read_file/v1",
@@ -6121,6 +6129,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "Fetch the content of a public HTTP or HTTPS URL.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/web_fetch/v1",
@@ -6164,6 +6173,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "Search the public web for a query and return matching titles, URLs, and snippets.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/web_search/v1",
@@ -6369,6 +6379,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
+      "description": "Create, overwrite, or append to a file in the workspace. Prefer edit_file for targeted changes to existing files.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/write_file/v1",

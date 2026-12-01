@@ -375,6 +375,9 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 			catalog:           catalogSnap,
 			compactionEnabled: x.compactor != nil,
 			checkEventsErr:    sessionService.eventsError,
+			logger:            x.logger,
+			turnID:            req.TurnID,
+			sessionID:         req.SessionID,
 		}
 		if req.WebOnly {
 			extra.knowledgeScope = nil
@@ -578,6 +581,9 @@ type turnContext struct {
 	webOnly           string
 	compactionEnabled bool
 	checkEventsErr    func() error
+	logger            *slog.Logger
+	turnID            string
+	sessionID         string
 }
 
 func (x *ADKExecutor) collectContextBlocks(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
@@ -1116,13 +1122,7 @@ func buildAgent(name string, definition *auraagent.Definition, model adkmodel.LL
 			return nil, check()
 		})
 	}
-	for i := range extra.blocks {
-		if extra.blocks[i].Placement == turn.ContextPlacementEphemeral {
-			if content := strings.TrimSpace(extra.blocks[i].Content); content != "" {
-				beforeModel = append(beforeModel, withUntrustedContextPart(content))
-			}
-		}
-	}
+	beforeModel = append(beforeModel, withUntrustedContextAndTelemetry(extra.blocks, extra.logger, extra.turnID, extra.sessionID))
 	return llmagent.New(llmagent.Config{
 		Name:                 name,
 		Description:          definition.Description,
@@ -1135,15 +1135,6 @@ func buildAgent(name string, definition *auraagent.Definition, model adkmodel.LL
 			gate,
 		},
 	})
-}
-
-// The part is added per model request, never to session events, so served facts are not journaled, projected into memory, or re-read by the extractor.
-func withUntrustedContextPart(block string) llmagent.BeforeModelCallback {
-	return func(_ agent.Context, req *adkmodel.LLMRequest) (*adkmodel.LLMResponse, error) {
-		part := &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{{Text: block}}}
-		req.Contents = append([]*genai.Content{part}, req.Contents...)
-		return nil, nil
-	}
 }
 
 func (x *ADKExecutor) beforeTool(actx agent.Context, t tool.Tool, args map[string]any) (map[string]any, error) {

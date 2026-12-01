@@ -15,6 +15,7 @@ func ToolDefinition() tools.Definition {
 	return tools.Definition{
 		Name:                 ToolName,
 		Version:              tools.Version,
+		Description:          "Fetch the content of a public HTTP or HTTPS URL.",
 		Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/web_fetch/v1","type":"object","properties":{"url":{"type":"string","format":"uri","minLength":1}},"required":["url"],"additionalProperties":false}`),
 		RequiredCapabilities: []string{"public-web"},
 		ExternalSink:         true,
