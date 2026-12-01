@@ -588,6 +588,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		EffectProviders: func() (map[string]effect.Provider, error) {
 			return broadcastEffectProviders(cfg, a.db, a.logger)
 		},
+		Logger: a.logger,
 	})
 	if err != nil {
 		return nil, err

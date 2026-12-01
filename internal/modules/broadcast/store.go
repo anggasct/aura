@@ -25,6 +25,16 @@ func NewSQLiteStore(db *sql.DB) (*SQLiteStore, error) {
 	return &SQLiteStore{db: db}, nil
 }
 
+func (s *SQLiteStore) RunInTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if s == nil || s.db == nil {
+		return fault.New(ErrorCodeInvalidArgument, "broadcast store must not be nil")
+	}
+	if fn == nil {
+		return fault.New(ErrorCodeInvalidArgument, "transaction function must not be nil")
+	}
+	return sqlite.RunInTx(ctx, s.db, fn)
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }
@@ -58,6 +68,15 @@ func validBroadcastState(state string) bool {
 func validSettleState(state string) bool {
 	switch state {
 	case StateSucceeded, StateFailed, StateUnknown, StateCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+func validTerminalSettleState(state string) bool {
+	switch state {
+	case StateSucceeded, StateFailed, StateCancelled:
 		return true
 	default:
 		return false
@@ -762,6 +781,36 @@ func (s *SQLiteStore) Settle(ctx context.Context, id, state, effectID string, no
 			return findErr
 		}
 		return fault.New(ErrorCodeConflict, "broadcast item is already terminal")
+	}
+	return nil
+}
+
+func (s *SQLiteStore) SettleFromUnknown(ctx context.Context, id, state, effectID string, now time.Time) error {
+	if s == nil || s.db == nil {
+		return fault.New(ErrorCodeInvalidArgument, "broadcast store must not be nil")
+	}
+	if id == "" {
+		return fault.New(ErrorCodeInvalidArgument, "broadcast id must not be empty")
+	}
+	if !validTerminalSettleState(state) {
+		return fault.New(ErrorCodeInvalidArgument, "settle state must be terminal")
+	}
+	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE broadcast_item SET state = ?, effect_id = ?, updated_at = ?
+		WHERE id = ? AND state = '`+StateUnknown+`'`,
+		state, nullableText(effectID), sqlite.FormatTime(now.UTC()), id)
+	if err != nil {
+		return fault.Wrap(ErrorCodeUnavailable, "settle unknown broadcast item", sqlite.Classify(err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fault.Wrap(ErrorCodeUnavailable, "settle unknown broadcast item", sqlite.Classify(err))
+	}
+	if affected == 0 {
+		if _, findErr := s.Item(ctx, id); findErr != nil {
+			return findErr
+		}
+		return fault.New(ErrorCodeConflict, "broadcast item is no longer unknown")
 	}
 	return nil
 }

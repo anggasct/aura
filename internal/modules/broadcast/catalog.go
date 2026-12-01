@@ -68,15 +68,28 @@ func Catalog() operation.Catalog {
 			{
 				ID:          operationReconcile,
 				Summary:     "Settle an unknown broadcast or restart a stalled run",
-				Description: "Reconciles a broadcast item in unknown state against its linked effect provider, or restarts a stalled held or scheduled run that is already due.",
+				Description: "Reconciles a broadcast item in unknown state against its linked effect provider or applies an explicit audited operator resolution (mark_sent, resend, abandon), or restarts a stalled held or scheduled run that is already due.",
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitExternal,
 				Needs:       []string{"durable"},
 				Params: []operation.Param{
 					{Name: "id", Kind: operation.KindString, Summary: "broadcast item id", Required: true, Position: 1, MinLength: 1, MaxLength: maxBroadcastIDBytes},
+					{
+						Name:    "action",
+						Kind:    operation.KindEnum,
+						Summary: "resolution action (probe, mark_sent, resend, or abandon)",
+						Default: json.RawMessage(`"` + ReconcileActionProbe + `"`),
+						Enum: []operation.EnumValue{
+							{Value: ReconcileActionProbe},
+							{Value: ReconcileActionMarkSent},
+							{Value: ReconcileActionResend},
+							{Value: ReconcileActionAbandon},
+						},
+					},
+					{Name: "reason", Kind: operation.KindString, Summary: "operator audit reason (required for mark_sent, resend, abandon)", MinLength: 1, MaxLength: maxReconcileReasonBytes},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "id", "result"),
+				Output: fieldsOutput(operation.OutputRecord, "id", "result", "state", "effect_id", "resend_id"),
 			},
 			{
 				ID:              operationStatus,

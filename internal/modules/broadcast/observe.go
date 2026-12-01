@@ -41,3 +41,10 @@ func (r *Runner) observe(ctx context.Context, observation *Observation) {
 	}
 	r.observer(ctx, observation)
 }
+
+func (o *Operations) observe(ctx context.Context, observation *Observation) {
+	if o.observer == nil {
+		return
+	}
+	o.observer(ctx, observation)
+}

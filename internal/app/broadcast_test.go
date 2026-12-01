@@ -267,3 +267,102 @@ func TestDiscordBroadcastSenderReportsAStartedIntentAsAmbiguous(t *testing.T) {
 		})
 	}
 }
+
+func TestBroadcastReconcileCLIOperatorResolution(t *testing.T) {
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "aura.db")
+	sqlitetest.Seed(t, dbPath, Schemas()...)
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	content := "version: 1\nstorage:\n  path: " + dataDir + "\nchannels:\n  telegram:\n    enabled: true\n    accounts:\n      - name: owner\n        bot_token_ref: env://TELEGRAM_BOT_TOKEN\n        allowed_user_ids: [\"1065778107\"]\nbroadcast:\n  destinations:\n    me: telegram:owner\n  owner_destination: me\n"
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	gf := &GlobalFlags{ConfigPath: cfgPath}
+
+	db := openDatabaseFile(t, dbPath)
+	sessions := turnstore.NewSessionService(db)
+	now := time.Now().UTC()
+	if err := sessions.Create(t.Context(), &turn.Session{ID: "broadcast:me", OwnerID: "broadcast", Metadata: json.RawMessage(`{}`), CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatalf("Create session: %v", err)
+	}
+	effects, err := newChannelEffects(db, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("newChannelEffects: %v", err)
+	}
+	prepared, err := effects.Journal().Prepare(t.Context(), &effect.PrepareRequest{
+		SessionID:      "broadcast:me",
+		IdempotencyKey: "bcst:bcst-cli-1:a1",
+		Provider:       "telegram",
+		Operation:      "send_message",
+		Classification: effect.ClassificationEffectful,
+		Request:        json.RawMessage(`{"text":"cli resend test"}`),
+		EventKind:      effect.EventKindChannelRequested,
+	})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	started, err := effects.Journal().Start(t.Context(), prepared.ID)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := effects.Journal().MarkUnknown(t.Context(), started.ID, started.LeaseToken); err != nil {
+		t.Fatalf("MarkUnknown: %v", err)
+	}
+	store, err := broadcast.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	if _, _, err := store.Insert(t.Context(), &broadcast.ItemRecord{
+		ID:               "bcst-cli-1",
+		Producer:         "cron",
+		IdempotencyKey:   "key-cli-1",
+		ContentDigest:    "digest-cli-1",
+		Priority:         broadcast.PriorityWarning,
+		DestinationAlias: "me",
+		ContentJSON:      `{"text":"cli resend test"}`,
+		State:            broadcast.StateUnknown,
+		EffectID:         started.ID,
+		NotBefore:        now,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+		Tainted:          true,
+	}); err != nil {
+		t.Fatalf("Insert broadcast_item: %v", err)
+	}
+
+	if _, err := runBroadcastCommand(t, gf, "reconcile", "bcst-cli-1", "--action", "resend"); err == nil {
+		t.Fatal("resend without --reason succeeded")
+	}
+
+	out, err := runBroadcastCommand(t, gf, "reconcile", "bcst-cli-1", "--action", "resend", "--reason", "verified missing in telegram", "--json")
+	if err != nil {
+		t.Fatalf("reconcile resend: %v\n%s", err, out)
+	}
+	var payload struct {
+		ID       string `json:"id"`
+		Result   string `json:"result"`
+		State    string `json:"state"`
+		EffectID string `json:"effect_id"`
+		ResendID string `json:"resend_id"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("unmarshal json output %q: %v", out, err)
+	}
+	if payload.ID != "bcst-cli-1" || payload.Result != "resent" || payload.State != broadcast.StateCancelled || payload.EffectID != started.ID || payload.ResendID == "" {
+		t.Fatalf("json payload = %+v", payload)
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM effect_approval WHERE intent_id = ? AND action = 'mark_failed'`, started.ID); n != 1 {
+		t.Fatalf("effect_approval rows = %d, want 1", n)
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM durable_run WHERE key = ? AND handler = ?`, payload.ResendID, broadcast.HandlerName); n != 1 {
+		t.Fatalf("durable_run rows for resend = %d, want 1", n)
+	}
+	resent, err := store.Item(t.Context(), payload.ResendID)
+	if err != nil {
+		t.Fatalf("load resent item: %v", err)
+	}
+	if !resent.Tainted || resent.Producer != "broadcast-reconcile" || resent.IdempotencyKey != "resend:bcst-cli-1" {
+		t.Fatalf("resent item = %+v", resent)
+	}
+}
