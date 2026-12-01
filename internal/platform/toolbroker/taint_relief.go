@@ -148,7 +148,7 @@ func (b *Broker) webOnlyRelieved(request *ToolRequest, definition *tools.Definit
 	if !request.WebOnlyRelief || !request.Tainted || relief == nil || !definition.IsExternalSink() {
 		return false
 	}
-	if requestClass(request) != principal.ClassOwner || request.TaintMark.Source == turn.TaintSourceScheduleOrigin {
+	if requestClass(request) != principal.ClassOwner || isRestrictedJobTaint(request.TaintMark.Source) {
 		return false
 	}
 	value, ok := reliefArgument(request.Arguments, relief.Argument)
@@ -193,7 +193,7 @@ func (b *Broker) evaluateLinkRelief(ctx context.Context, request *ToolRequest, d
 	if !ok {
 		return reliefResult{}, nil
 	}
-	isTaintedJob := request.TaintMark.Source == turn.TaintSourceScheduleOrigin
+	isTaintedJob := isRestrictedJobTaint(request.TaintMark.Source)
 	switch request.LinkProvenance {
 	case tools.LinkProvenanceFetched:
 		if len(request.SessionRecord) == 0 {
@@ -584,7 +584,7 @@ func renderBatchCardText(toolName string, limit int, batch *tools.ResultBatch, s
 }
 
 func (b *Broker) evaluateQueryRelief(ctx context.Context, request *ToolRequest, definition *tools.Definition, relief *tools.SinkRelief, query string) reliefResult {
-	if request.TaintMark.Source == turn.TaintSourceScheduleOrigin {
+	if isRestrictedJobTaint(request.TaintMark.Source) {
 		b.recordTaintRelief(ctx, request.ToolName, reliefBoundedQuery, reliefOutcomeTaintedJob)
 		return reliefResult{}
 	}
@@ -612,10 +612,13 @@ func (b *Broker) evaluateQueryRelief(ctx context.Context, request *ToolRequest, 
 	return reliefResult{relieved: true}
 }
 
+func isRestrictedJobTaint(source turn.TaintSource) bool {
+	return source == turn.TaintSourceScheduleOrigin || source == turn.TaintSourceTriggerPayload
+}
+
 func cleanJobRequest(request *ToolRequest) bool {
 	return request.Origin == turn.OriginSchedule &&
-		request.TaintMark.Source != turn.TaintSourceScheduleOrigin &&
-		request.TaintMark.Source != turn.TaintSourceWebOnly
+		!turn.IsRequestTaintSource(request.TaintMark.Source)
 }
 
 func sessionRecordOutput(raw json.RawMessage) (json.RawMessage, error) {

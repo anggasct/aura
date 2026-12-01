@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/trigger"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -27,17 +29,19 @@ const (
 )
 
 type TurnRequest struct {
-	SessionID      string
-	JobID          string
-	PrincipalID    string
-	Origin         string
-	Prompt         string
-	Context        string
-	Timezone       string
-	TaintSource    string
-	IdempotencyKey string
-	WorkflowID     string
-	WorkflowInput  string
+	SessionID        string
+	JobID            string
+	PrincipalID      string
+	Origin           string
+	Prompt           string
+	Context          string
+	Timezone         string
+	TaintSource      string
+	InputTainted     bool
+	InputTaintSource string
+	IdempotencyKey   string
+	WorkflowID       string
+	WorkflowInput    string
 }
 
 type TurnResult struct {
@@ -79,9 +83,10 @@ const defaultRetention = 720 * time.Hour
 const pruneBatchLimit = 100
 
 const (
-	actionNext   = "next"
-	actionNotify = "notify"
-	actionTurn   = "turn/"
+	actionNext    = "next"
+	actionNotify  = "notify"
+	actionTrigger = "trigger"
+	actionTurn    = "turn/"
 )
 
 const (
@@ -99,6 +104,7 @@ type RunnerDeps struct {
 	Logger    *slog.Logger
 	Retention time.Duration
 	Observer  Observer
+	Trigger   trigger.Evaluator
 }
 
 type Runner struct {
@@ -112,6 +118,7 @@ type Runner struct {
 	principal string
 	now       func() time.Time
 	observer  Observer
+	trigger   trigger.Evaluator
 }
 
 func NewRunner(deps *RunnerDeps) (*Runner, error) {
@@ -141,7 +148,7 @@ func NewRunner(deps *RunnerDeps) (*Runner, error) {
 	return &Runner{
 		jobs: deps.Jobs, turns: deps.Turns, notify: deps.Notify, starter: deps.Starter,
 		overlap: overlapPollInterval, retention: retention, logger: logger,
-		principal: principal.OwnerID, observer: deps.Observer,
+		principal: principal.OwnerID, observer: deps.Observer, trigger: deps.Trigger,
 		now: func() time.Time { return time.Now().UTC() },
 	}, nil
 }
@@ -346,16 +353,155 @@ func (r *Runner) recordedElsewhere(ctx context.Context, occurrence *Occurrence, 
 	return stepNext, existing, nil
 }
 
+const triggerErrorPrefix = "trigger_failed:"
+
+func sanitizeTriggerErrorCode(code string) string {
+	if isValidSafeErrorCode(code) {
+		return code
+	}
+	return "unknown"
+}
+
+type triggerActionResult struct {
+	Expired bool            `json:"expired,omitempty"`
+	Outcome trigger.Outcome `json:"outcome"`
+}
+
+func (r *Runner) evaluateTrigger(ctx context.Context, inv durable.Invocation, job *Job, occurrence *Occurrence) (triggerActionResult, error) {
+	raw, err := inv.RunAction(ctx, actionTrigger, func(actionCtx context.Context) ([]byte, error) {
+		if admissionOf(job, &submission{occurrence: occurrence, attempt: 1}, r.now()).expired {
+			return json.Marshal(triggerActionResult{Expired: true})
+		}
+		if r.trigger == nil {
+			return json.Marshal(triggerActionResult{
+				Outcome: trigger.Outcome{Status: trigger.StatusScriptFailed, ErrorCode: "trigger_unconfigured"},
+			})
+		}
+		out := r.trigger.Evaluate(actionCtx, job.TriggerSpec(), &trigger.Input{
+			Source:    "cron",
+			ID:        occurrence.ID,
+			JobID:     job.ID,
+			JobName:   job.Name,
+			Timestamp: occurrence.ScheduledForUTC.UTC(),
+		})
+		if durable.Preempted(actionCtx) {
+			return nil, context.Cause(actionCtx)
+		}
+		return json.Marshal(triggerActionResult{Outcome: out})
+	})
+	if err != nil {
+		return triggerActionResult{}, err
+	}
+	var res triggerActionResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return triggerActionResult{}, Errorf(ErrorCodeInvalidArgument, "journaled trigger outcome is not valid")
+	}
+	return res, nil
+}
+
 func (r *Runner) drive(ctx context.Context, inv durable.Invocation, occurrence *Occurrence) error {
+	job, found, err := r.jobs.Job(ctx, occurrence.JobID)
+	if err != nil {
+		return err
+	}
+	if !found || job.State == JobDeleted {
+		return r.settle(ctx, occurrence, &settlement{state: OccurrenceCancelled})
+	}
+
+	var triggerBlock string
+	var inputTainted bool
+	var inputTaintSource string
+	var triggerResult string
+
+	if job.HasTrigger() {
+		trigRes, err := r.evaluateTrigger(ctx, inv, &job, occurrence)
+		if err != nil {
+			return err
+		}
+		if trigRes.Expired {
+			return r.settle(ctx, occurrence, &settlement{state: OccurrenceExpired})
+		}
+		trigOut := trigRes.Outcome
+		switch trigOut.Status {
+		case trigger.StatusNoop:
+			return r.settle(ctx, occurrence, &settlement{
+				state:         OccurrenceNoop,
+				triggerResult: trigger.StatusNoop,
+			})
+		case trigger.StatusTriggered:
+			triggerResult = trigger.StatusTriggered
+			if job.TriggerMode == trigger.ModeDirectBroadcast {
+				notifyErrCode, err := r.notifyOutcome(ctx, inv, &turnEnd{
+					occurrence: occurrence,
+					outcome: &turnOutcome{
+						Succeeded:   true,
+						Destination: job.OriginDestination,
+						Text:        trigger.FormatBroadcastText(&trigOut),
+						Tainted:     true,
+					},
+				})
+				if err != nil {
+					return err
+				}
+				if notifyErrCode != "" {
+					return r.settle(ctx, occurrence, &settlement{
+						state:         OccurrenceFailed,
+						safeErrorCode: notifyErrCode,
+						notifyFailed:  true,
+						triggerResult: trigger.StatusTriggered,
+					})
+				}
+				return r.settle(ctx, occurrence, &settlement{
+					state:         OccurrenceCompleted,
+					triggerResult: trigger.StatusTriggered,
+				})
+			}
+			triggerBlock = trigger.FormatPromptBlock("cron:"+job.ID, &trigOut)
+			inputTainted = true
+			inputTaintSource = string(turn.TaintSourceTriggerPayload)
+		default:
+			errCode := triggerErrorPrefix + sanitizeTriggerErrorCode(trigOut.ErrorCode)
+			notifyFailed := false
+			if job.TriggerAlertOnFailure {
+				notifyErrCode, err := r.notifyOutcome(ctx, inv, &turnEnd{
+					occurrence: occurrence,
+					outcome: &turnOutcome{
+						Succeeded:   false,
+						Destination: job.OriginDestination,
+						Text:        fmt.Sprintf("Scheduled job %q trigger script failed (%s).", job.Name, errCode),
+						Tainted:     true,
+					},
+				})
+				if err != nil {
+					return err
+				}
+				notifyFailed = notifyErrCode != ""
+			}
+			return r.settle(ctx, occurrence, &settlement{
+				state:         OccurrenceScriptFailed,
+				safeErrorCode: errCode,
+				notifyFailed:  notifyFailed,
+				triggerResult: trigger.StatusScriptFailed,
+			})
+		}
+	}
+
 	outcome := turnOutcome{}
 	for attempt := 1; ; attempt++ {
 		var err error
-		outcome, err = r.submitTurn(ctx, inv, &submission{occurrence: occurrence, attempt: attempt, first: outcome.First})
+		outcome, err = r.submitTurn(ctx, inv, &submission{
+			occurrence:       occurrence,
+			attempt:          attempt,
+			first:            outcome.First,
+			triggerBlock:     triggerBlock,
+			inputTainted:     inputTainted,
+			inputTaintSource: inputTaintSource,
+		})
 		if err != nil {
 			return err
 		}
 		if outcome.Kind != outcomeOverloaded {
-			return r.conclude(ctx, inv, &turnEnd{occurrence: occurrence, outcome: &outcome})
+			return r.conclude(ctx, inv, &turnEnd{occurrence: occurrence, outcome: &outcome, triggerResult: triggerResult})
 		}
 		r.observe(ctx, &Observation{State: OccurrenceFired, Result: ResultRetried})
 		if err := inv.Sleep(r.pause(&outcome)); err != nil {
@@ -394,9 +540,18 @@ func (r *Runner) decideTurn(ctx context.Context, sub *submission) ([]byte, error
 	if window.expired {
 		return json.Marshal(turnOutcome{Kind: outcomeExpired})
 	}
+	prompt := job.Prompt
+	if sub.triggerBlock != "" {
+		if prompt != "" {
+			prompt = prompt + "\n\n" + sub.triggerBlock
+		} else {
+			prompt = sub.triggerBlock
+		}
+	}
 	result, err := r.turns.RunTurn(ctx, &TurnRequest{
 		SessionID: sessionKey(job.ID, sub.occurrence.ScheduledForUTC), JobID: job.ID, PrincipalID: r.principal,
-		Origin: string(turn.OriginSchedule), Prompt: job.Prompt, Context: job.Context, Timezone: job.Timezone, TaintSource: job.TaintSource,
+		Origin: string(turn.OriginSchedule), Prompt: prompt, Context: job.Context, Timezone: job.Timezone, TaintSource: job.TaintSource,
+		InputTainted: sub.inputTainted, InputTaintSource: sub.inputTaintSource,
 		IdempotencyKey: turnKey(job.ID, sub.occurrence.ScheduledForUTC),
 		WorkflowID:     job.WorkflowID, WorkflowInput: job.WorkflowInput,
 	})
@@ -416,8 +571,9 @@ func (r *Runner) decideTurn(ctx context.Context, sub *submission) ([]byte, error
 }
 
 type turnEnd struct {
-	occurrence *Occurrence
-	outcome    *turnOutcome
+	occurrence    *Occurrence
+	outcome       *turnOutcome
+	triggerResult string
 }
 
 const notifyErrorPrefix = "notify_failed:"
@@ -466,9 +622,9 @@ func (r *Runner) conclude(ctx context.Context, inv durable.Invocation, end *turn
 	occurrence, outcome := end.occurrence, end.outcome
 	switch outcome.Kind {
 	case outcomeExpired:
-		return r.settle(ctx, occurrence, &settlement{state: OccurrenceExpired})
+		return r.settle(ctx, occurrence, &settlement{state: OccurrenceExpired, triggerResult: end.triggerResult})
 	case outcomeCancelled:
-		return r.settle(ctx, occurrence, &settlement{state: OccurrenceCancelled})
+		return r.settle(ctx, occurrence, &settlement{state: OccurrenceCancelled, triggerResult: end.triggerResult})
 	}
 	if outcome.TurnID != "" {
 		if err := r.jobs.AttachTurn(ctx, occurrence.ID, outcome.TurnID, r.now()); err != nil {
@@ -487,6 +643,7 @@ func (r *Runner) conclude(ctx context.Context, inv durable.Invocation, end *turn
 			turnID:        outcome.TurnID,
 			safeErrorCode: cmp.Or(outcome.SafeErrorCode, notifyErrCode),
 			notifyFailed:  notifyErrCode != "",
+			triggerResult: end.triggerResult,
 		}
 	case notifyErrCode != "":
 		terminal = settlement{
@@ -494,9 +651,10 @@ func (r *Runner) conclude(ctx context.Context, inv durable.Invocation, end *turn
 			turnID:        outcome.TurnID,
 			safeErrorCode: notifyErrCode,
 			notifyFailed:  true,
+			triggerResult: end.triggerResult,
 		}
 	default:
-		terminal = settlement{state: OccurrenceCompleted, turnID: outcome.TurnID}
+		terminal = settlement{state: OccurrenceCompleted, turnID: outcome.TurnID, triggerResult: end.triggerResult}
 	}
 	return r.settle(ctx, occurrence, &terminal)
 }
@@ -542,12 +700,16 @@ type settlement struct {
 	turnID        string
 	safeErrorCode string
 	notifyFailed  bool
+	triggerResult string
 }
 
 func (r *Runner) settle(ctx context.Context, occurrence *Occurrence, terminal *settlement) error {
 	now := r.now()
 	if err := r.jobs.SettleOccurrence(ctx, occurrence.ID, terminal.state, terminal.turnID, "", terminal.safeErrorCode, now); err != nil {
 		return settledElsewhere(err)
+	}
+	if terminal.triggerResult != "" {
+		r.observe(ctx, &Observation{State: terminal.triggerResult, Result: ResultTrigger})
 	}
 	if terminal.notifyFailed || strings.HasPrefix(terminal.safeErrorCode, notifyErrorPrefix) {
 		r.observe(ctx, &Observation{State: terminal.state, Result: ResultNotifyFailed})

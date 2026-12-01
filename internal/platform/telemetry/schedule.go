@@ -17,6 +17,7 @@ const (
 	MetricScheduleSettleAge           = "schedule.settle.age"
 	MetricScheduleRetriesTotal        = "schedule.retries.total"
 	MetricScheduleNotifyFailuresTotal = "schedule.notify_failures.total"
+	MetricScheduleTriggersTotal       = "schedule.triggers.total"
 )
 
 const (
@@ -38,6 +39,7 @@ type ScheduleRecorder struct {
 	age            metric.Float64Histogram
 	retries        metric.Int64Counter
 	notifyFailures metric.Int64Counter
+	triggers       metric.Int64Counter
 }
 
 func NewScheduleRecorder(mp metric.MeterProvider) (*ScheduleRecorder, error) {
@@ -71,6 +73,10 @@ func NewScheduleRecorder(mp metric.MeterProvider) (*ScheduleRecorder, error) {
 		metric.WithDescription("schedule notification failures")); err != nil {
 		return nil, fmt.Errorf("telemetry: create schedule notify failures counter: %w", err)
 	}
+	if recorder.triggers, err = meter.Int64Counter(MetricScheduleTriggersTotal,
+		metric.WithDescription("schedule trigger pre-check outcomes")); err != nil {
+		return nil, fmt.Errorf("telemetry: create schedule triggers counter: %w", err)
+	}
 	return recorder, nil
 }
 
@@ -93,5 +99,9 @@ func (r *ScheduleRecorder) Record(ctx context.Context, observation *ScheduleObse
 		r.retries.Add(ctx, 1, opt)
 	case "notify_failed":
 		r.notifyFailures.Add(ctx, 1, opt)
+	case "trigger":
+		r.triggers.Add(ctx, 1, metric.WithAttributeSet(attribute.NewSet(
+			attribute.String(AttrScheduleResult, observation.State),
+		)))
 	}
 }

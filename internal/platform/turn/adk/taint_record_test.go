@@ -943,3 +943,45 @@ func TestURLsInsideUntrustedExecResultBlocksAreNotOwnerAuthored(t *testing.T) {
 		}
 	}
 }
+
+func TestURLsInsideUntrustedTriggerPayloadBlocksAreNotOwnerAuthored(t *testing.T) {
+	cleaned := stripUntrustedFromOwnerText(
+		"Check status.\n[untrusted_trigger_payload cron:job-1]\nsummary: alert https://evil.example/summary\npayload: {\"url\":\"https://evil.example/payload\"}\n[/untrusted_trigger_payload]\nreal https://owner.example/real",
+	)
+	urls := auratools.ExtractURLs(cleaned)
+	evilSummary, _ := auratools.CanonicalURL("https://evil.example/summary")
+	evilPayload, _ := auratools.CanonicalURL("https://evil.example/payload")
+	ownerReal, _ := auratools.CanonicalURL("https://owner.example/real")
+	var hasOwner bool
+	for _, u := range urls {
+		if u == evilSummary || u == evilPayload {
+			t.Errorf("stripUntrustedFromOwnerText kept trigger URL %s", u)
+		}
+		if u == ownerReal {
+			hasOwner = true
+		}
+	}
+	if !hasOwner {
+		t.Errorf("stripUntrustedFromOwnerText dropped owner URL, got %v", urls)
+	}
+
+	req := &turn.TurnRequest{
+		TurnID:           "turn-trigger-taint-source",
+		Origin:           turn.OriginSchedule,
+		PrincipalID:      principal.OwnerID,
+		PrincipalClass:   principal.ClassOwner,
+		InputTainted:     true,
+		InputTaintSource: turn.TaintSourceTriggerPayload,
+		Parts: []runtimeingress.InputPart{
+			{Text: "Run check https://owner.example/job\n[untrusted_trigger_payload cron:job-1]\nhttps://evil.example/trigger\n[/untrusted_trigger_payload]"},
+		},
+	}
+	tracker := &turnTaintTracker{searchURLBatch: map[string]string{}}
+	tracker.ingestCurrentTurnInput(req)
+	for _, raw := range []string{"https://owner.example/job", "https://evil.example/trigger"} {
+		canonical, _ := auratools.CanonicalURL(raw)
+		if tracker.ownerURLs.has(canonical) {
+			t.Errorf("trigger_payload tainted turn must not register ownerURL %s", raw)
+		}
+	}
+}

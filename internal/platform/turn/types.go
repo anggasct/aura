@@ -22,6 +22,9 @@ const (
 	OriginChild    Origin = "child"
 	OriginSchedule Origin = "schedule"
 	OriginWorkflow Origin = "workflow"
+
+	TriggerPayloadStart = "[untrusted_trigger_payload"
+	TriggerPayloadEnd   = "[/untrusted_trigger_payload]"
 )
 
 func (o Origin) OnChannel(name string) bool {

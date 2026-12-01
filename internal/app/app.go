@@ -70,6 +70,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/trigger"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
@@ -1929,14 +1930,22 @@ func (b *build) buildSchedule() error {
 		return err
 	}
 	s.scheduledWorkflows = &scheduleWorkflows{}
+	scriptSource := &skillsScriptSource{engine: b.skillsEngine}
+	triggerRunner := trigger.NewSandboxRunner(&trigger.SandboxRunnerConfig{
+		Scripts:     scriptSource,
+		StagingRoot: triggerStagingRoot(cfg),
+		Vault:       resolvedAllSecrets(cfg),
+	})
 	s.scheduleMod, err = schedule.New(&schedule.ModuleDeps{
-		Config:   cfg.Scheduler,
-		DB:       db,
-		Turns:    &engineTurnRunner{engine: b.engine, sessions: b.sessions, taintReader: turnstore.NewTaintReader(db), workflows: s.scheduledWorkflows, webTools: webToolsOfPersona(func() (*auraagent.Registry, error) { return b.registry, nil }), personas: b.registry},
-		Notify:   &cronNotifier{broadcaster: s.broadcastMod.Broadcaster()},
-		Starter:  s.broadcastRuntime,
-		Logger:   logger,
-		Observer: scheduleRecorderObserver(scheduleRecorder),
+		Config:     cfg.Scheduler,
+		DB:         db,
+		Turns:      &engineTurnRunner{engine: b.engine, sessions: b.sessions, taintReader: turnstore.NewTaintReader(db), workflows: s.scheduledWorkflows, webTools: webToolsOfPersona(func() (*auraagent.Registry, error) { return b.registry, nil }), personas: b.registry},
+		Notify:     &cronNotifier{broadcaster: s.broadcastMod.Broadcaster()},
+		Starter:    s.broadcastRuntime,
+		Logger:     logger,
+		Observer:   scheduleRecorderObserver(scheduleRecorder),
+		Trigger:    triggerRunner,
+		TriggerPin: scriptSource,
 
 		WorkflowChecker: func(ctx context.Context, id string) error {
 			return checkScheduledWorkflow(ctx, cfg, db, id)

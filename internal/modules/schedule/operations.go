@@ -7,12 +7,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/trigger"
 )
 
 type OwnerDestination interface {
@@ -23,6 +26,10 @@ type WorkflowChecker func(ctx context.Context, id string) error
 
 type WebToolsOffered func(ctx context.Context) (offered bool, err error)
 
+type TriggerPinResolver interface {
+	ResolveTriggerPin(ctx context.Context, skillID, script string) (sha256Hex string, err error)
+}
+
 type OperationDeps struct {
 	Config          Config
 	Store           *SQLiteStore
@@ -31,18 +38,20 @@ type OperationDeps struct {
 	WorkflowChecker WorkflowChecker
 	WebTools        WebToolsOffered
 	Owner           OwnerDestination
+	TriggerPin      TriggerPinResolver
 	Now             func() time.Time
 }
 
 type Operations struct {
-	config   Config
-	store    *SQLiteStore
-	service  *Service
-	starter  Starter
-	workflow WorkflowChecker
-	webTools WebToolsOffered
-	owner    OwnerDestination
-	now      func() time.Time
+	config     Config
+	store      *SQLiteStore
+	service    *Service
+	starter    Starter
+	workflow   WorkflowChecker
+	webTools   WebToolsOffered
+	owner      OwnerDestination
+	triggerPin TriggerPinResolver
+	now        func() time.Time
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -58,7 +67,7 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	}
 	return &Operations{
 		config: deps.Config, store: deps.Store, service: deps.Service, starter: deps.Starter,
-		workflow: deps.WorkflowChecker, webTools: deps.WebTools, owner: deps.Owner, now: now,
+		workflow: deps.WorkflowChecker, webTools: deps.WebTools, owner: deps.Owner, triggerPin: deps.TriggerPin, now: now,
 	}, nil
 }
 
@@ -87,6 +96,55 @@ type addInput struct {
 	Input       json.RawMessage `json:"input"`
 	Overlap     string          `json:"overlap"`
 	Grace       string          `json:"grace"`
+	Trigger     json.RawMessage `json:"trigger"`
+}
+
+type triggerInput struct {
+	SkillID        string `json:"skill_id"`
+	Script         string `json:"script"`
+	Mode           string `json:"mode"`
+	Timeout        string `json:"timeout"`
+	AlertOnFailure *bool  `json:"alert_on_failure"`
+}
+
+func decodeTriggerInput(raw json.RawMessage) (*triggerInput, int, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, 0, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	var parsed triggerInput
+	if err := dec.Decode(&parsed); err != nil {
+		return nil, 0, usage("trigger must be a JSON object with skill_id, script, and optional mode, timeout, alert_on_failure")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, 0, usage("trigger must be a single JSON object")
+	}
+	if strings.TrimSpace(parsed.SkillID) == "" || len(parsed.SkillID) > 256 {
+		return nil, 0, usage("trigger.skill_id must not be blank")
+	}
+	if err := trigger.ValidateScriptPath(parsed.Script); err != nil {
+		return nil, 0, usage(err.Error())
+	}
+	if parsed.Mode == "" {
+		parsed.Mode = trigger.ModeLLMTurn
+	}
+	if !trigger.ValidMode(parsed.Mode) {
+		return nil, 0, usage("trigger.mode must be llm_turn or direct_broadcast")
+	}
+	timeoutSeconds := 0
+	if strings.TrimSpace(parsed.Timeout) != "" {
+		d, err := time.ParseDuration(parsed.Timeout)
+		if err != nil {
+			return nil, 0, usage("trigger.timeout is not a valid duration")
+		}
+		if d < time.Second || d > trigger.MaxTimeout || d%time.Second != 0 {
+			return nil, 0, usage("trigger.timeout must be whole seconds between 1s and 60s")
+		}
+		timeoutSeconds = int(d / time.Second)
+	}
+	return &parsed, timeoutSeconds, nil
 }
 
 type jobInput struct {
@@ -128,25 +186,62 @@ func (o *Operations) ownerTarget() (alias, route string, err error) {
 	return alias, route, nil
 }
 
-func (o *Operations) spec(call *operation.Call) (*JobSpec, error) {
+func (o *Operations) spec(ctx context.Context, call *operation.Call) (*JobSpec, error) {
 	var in addInput
 	if err := decodeInput(call, &in); err != nil {
 		return nil, err
 	}
-	if (in.Prompt == "") == (in.Workflow == "") {
-		return nil, usage("exactly one of prompt or workflow is required")
+	trig, trigTimeoutSeconds, err := decodeTriggerInput(in.Trigger)
+	if err != nil {
+		return nil, err
 	}
-	if len(in.Input) > 0 && in.Workflow == "" {
-		return nil, usage("input requires workflow")
-	}
-	if in.Prompt != "" && in.Context == "" {
-		return nil, usage("context is required with a prompt: full or web_only")
-	}
-	if in.Workflow != "" && in.Context != "" {
-		return nil, usage("context applies to a prompt, not to a workflow")
+	if trig != nil {
+		if in.Workflow != "" || len(in.Input) > 0 {
+			return nil, usage("trigger is not supported with workflow jobs")
+		}
+		if trig.Mode == trigger.ModeDirectBroadcast {
+			if in.Prompt != "" || in.Context != "" {
+				return nil, usage("direct_broadcast trigger job must not set prompt or context")
+			}
+		} else {
+			if in.Prompt == "" {
+				return nil, usage("prompt is required with an llm_turn trigger")
+			}
+			if in.Context == "" {
+				return nil, usage("context is required with a prompt: full or web_only")
+			}
+		}
+	} else {
+		if (in.Prompt == "") == (in.Workflow == "") {
+			return nil, usage("exactly one of prompt or workflow is required")
+		}
+		if len(in.Input) > 0 && in.Workflow == "" {
+			return nil, usage("input requires workflow")
+		}
+		if in.Prompt != "" && in.Context == "" {
+			return nil, usage("context is required with a prompt: full or web_only")
+		}
+		if in.Workflow != "" && in.Context != "" {
+			return nil, usage("context applies to a prompt, not to a workflow")
+		}
 	}
 	if err := validateWorkflowInput(in.Input); err != nil {
 		return nil, err
+	}
+	var triggerSHA256 string
+	if trig != nil {
+		if o.triggerPin == nil {
+			return nil, operation.NotPerformed(ErrorCodeCapabilityUnavailable,
+				fault.New(ErrorCodeCapabilityUnavailable, "trigger script resolution is not configured"))
+		}
+		digest, err := o.triggerPin.ResolveTriggerPin(ctx, trig.SkillID, trig.Script)
+		if err != nil {
+			return nil, usage(err.Error())
+		}
+		if !trigger.ValidSHA256(digest) {
+			return nil, usage("resolved trigger script digest is not valid")
+		}
+		triggerSHA256 = digest
 	}
 	channel, destination := in.Channel, in.Destination
 	if call.Caller.Surface == operation.SurfaceAgent {
@@ -170,6 +265,14 @@ func (o *Operations) spec(call *operation.Call) (*JobSpec, error) {
 		Prompt: in.Prompt, OriginChannel: channel, OriginDestination: destination,
 		OverlapPolicy: in.Overlap, CatchUpGraceSeconds: graceSeconds, WorkflowID: in.Workflow,
 		WorkflowInput: string(in.Input), Context: in.Context, TaintSource: callerTaintSource(&call.Caller),
+	}
+	if trig != nil {
+		spec.TriggerSkillID = trig.SkillID
+		spec.TriggerScript = trig.Script
+		spec.TriggerScriptSHA256 = triggerSHA256
+		spec.TriggerMode = trig.Mode
+		spec.TriggerTimeoutSeconds = trigTimeoutSeconds
+		spec.TriggerAlertOnFailure = trig.AlertOnFailure
 	}
 	if err := validateJobSpec(spec); err != nil {
 		return nil, invalidSpec(err)
@@ -215,7 +318,7 @@ func (o *Operations) checkRun(ctx context.Context, spec *JobSpec) error {
 }
 
 func (o *Operations) previewAdd(ctx context.Context, call *operation.Call) (operation.Preview, error) {
-	spec, err := o.spec(call)
+	spec, err := o.spec(ctx, call)
 	if err != nil {
 		return operation.Preview{}, err
 	}
@@ -250,17 +353,35 @@ func contextLines(value string) []string {
 	return []string{contextFullLine}
 }
 
+func triggerPreviewLine(skillID, script, digest, mode string, timeoutSeconds int) string {
+	shortDigest := digest
+	if len(shortDigest) > 12 {
+		shortDigest = shortDigest[:12]
+	}
+	timeout := trigger.DefaultTimeout
+	if timeoutSeconds > 0 {
+		timeout = time.Duration(timeoutSeconds) * time.Second
+	}
+	return fmt.Sprintf("Trigger: %s:%s (sha256:%s, mode: %s, timeout: %s)", skillID, script, shortDigest, mode, timeout)
+}
+
 func previewOf(spec *JobSpec, route string) operation.Preview {
 	lines := []string{
 		fmt.Sprintf("Schedule: %s (%s)", spec.CronExpression, spec.Timezone),
 		"Name: " + spec.Name,
 	}
-	if spec.WorkflowID != "" {
+	if spec.hasTrigger() {
+		lines = append(lines, triggerPreviewLine(spec.TriggerSkillID, spec.TriggerScript, spec.TriggerScriptSHA256, spec.TriggerMode, spec.TriggerTimeoutSeconds))
+	}
+	switch {
+	case spec.WorkflowID != "":
 		lines = append(lines, "Starts workflow: "+spec.WorkflowID)
 		if spec.WorkflowInput != "" {
 			lines = append(lines, "Workflow input: "+spec.WorkflowInput)
 		}
-	} else {
+	case spec.TriggerMode == trigger.ModeDirectBroadcast:
+		lines = append(lines, "Mode: direct_broadcast (no LLM turn)")
+	default:
 		lines = append(lines, "Runs prompt: "+spec.Prompt)
 		lines = append(lines, contextLines(spec.Context)...)
 	}
@@ -271,7 +392,11 @@ func previewOf(spec *JobSpec, route string) operation.Preview {
 	if route != "" {
 		lines = append(lines, "Delivers to: "+route)
 	}
-	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	digestInput := strings.Join(lines, "\n")
+	if spec.hasTrigger() {
+		digestInput += fmt.Sprintf("\ntrigger_sha256=%s\ntrigger_alert_on_failure=%t", spec.TriggerScriptSHA256, spec.alertOnFailure())
+	}
+	sum := sha256.Sum256([]byte(digestInput))
 	return operation.Preview{Lines: lines, Digest: hex.EncodeToString(sum[:])}
 }
 
@@ -279,13 +404,17 @@ func (o *Operations) add(ctx context.Context, call *operation.Call) (operation.R
 	if o.starter == nil {
 		return operation.Result{}, fault.New(ErrorCodeInvalidArgument, "schedule starter must not be nil")
 	}
-	spec, err := o.spec(call)
+	spec, err := o.spec(ctx, call)
 	if err != nil {
 		return operation.Result{}, err
 	}
 	if call.PreviewDigest != "" && previewOf(spec, o.routeOf(spec.OriginDestination)).Digest != call.PreviewDigest {
+		detail := "the owner destination changed after the preview"
+		if spec.hasTrigger() {
+			detail = "the owner destination or pinned trigger script changed after the preview"
+		}
 		return operation.Result{}, operation.NotPerformed(operation.ErrorCodePreviewStale,
-			operation.NewError(operation.ErrorCodePreviewStale, "the owner destination changed after the preview"))
+			operation.NewError(operation.ErrorCodePreviewStale, detail))
 	}
 	if err := o.checkRun(ctx, spec); err != nil {
 		return operation.Result{}, err
@@ -407,7 +536,7 @@ func (o *Operations) list(ctx context.Context, _ *operation.Call) (operation.Res
 }
 
 func listedContext(job *Job) string {
-	if job.WorkflowID != "" {
+	if job.WorkflowID != "" || job.TriggerMode == trigger.ModeDirectBroadcast {
 		return contextNone
 	}
 	return job.Context

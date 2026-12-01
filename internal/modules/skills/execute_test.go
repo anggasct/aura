@@ -187,3 +187,94 @@ func TestRunScriptGranted(t *testing.T) {
 		t.Errorf("relative staging err = %v", err)
 	}
 }
+
+func TestResolveAndVerifyScript(t *testing.T) {
+	t.Run("active_with_grant_and_tamper_detection", func(t *testing.T) {
+		root := makeExecRoot(t)
+		registry := &fakeRegistry{}
+		engine := execEngine(t, registry, root)
+		activation := activateOps(t, engine, registry, []string{"shell.execute"})
+
+		content, digest, err := engine.ResolveAndVerifyScript(t.Context(), activation.SkillID, "scripts/run.sh", "")
+		if err != nil {
+			t.Fatalf("ResolveAndVerifyScript: %v", err)
+		}
+		if !strings.Contains(string(content), "echo hi") || len(digest) != 64 {
+			t.Fatalf("got content=%q digest=%q", string(content), digest)
+		}
+		if _, _, err := engine.ResolveAndVerifyScript(t.Context(), activation.SkillID, "scripts/run.sh", digest); err != nil {
+			t.Fatalf("ResolveAndVerifyScript matching pin: %v", err)
+		}
+		if _, _, err := engine.ResolveAndVerifyScript(t.Context(), activation.SkillID, "scripts/run.sh", strings.Repeat("0", 64)); !isCode(err, ErrorCodeSkillDigestChanged) {
+			t.Fatalf("mismatched expectedSHA256 err = %v, want %s", err, ErrorCodeSkillDigestChanged)
+		}
+
+		for _, badPath := range []string{"", "../SKILL.md", "/etc/passwd", "references/guide.md", "scripts/../SKILL.md"} {
+			if _, _, err := engine.ResolveAndVerifyScript(t.Context(), activation.SkillID, badPath, ""); err == nil {
+				t.Errorf("ResolveAndVerifyScript(%q) succeeded, want error", badPath)
+			}
+		}
+
+		writePackageFile(t, filepath.Join(root, "ops"), filepath.Join("scripts", "run.sh"), "#!/bin/sh\necho tampered\n")
+		if _, _, err := engine.ResolveAndVerifyScript(t.Context(), activation.SkillID, "scripts/run.sh", digest); !isCode(err, ErrorCodeSkillDigestChanged) {
+			t.Fatalf("tampered script err = %v, want %s", err, ErrorCodeSkillDigestChanged)
+		}
+	})
+
+	t.Run("quarantined_disabled_and_missing_grant", func(t *testing.T) {
+		root := makeExecRoot(t)
+		registry := &fakeRegistry{}
+		engine := execEngine(t, registry, root)
+
+		var id, digest string
+		for _, rec := range registry.records {
+			id, digest = rec.ID, rec.Digest
+		}
+		if _, _, err := engine.ResolveAndVerifyScript(t.Context(), id, "scripts/run.sh", ""); !isCode(err, ErrorCodeSkillUnavailable) {
+			t.Fatalf("quarantined skill err = %v, want %s", err, ErrorCodeSkillUnavailable)
+		}
+
+		if _, err := engine.Accept(t.Context(), id, digest, nil); err != nil {
+			t.Fatalf("accept without grant: %v", err)
+		}
+		if err := engine.Refresh(t.Context()); err != nil {
+			t.Fatalf("refresh: %v", err)
+		}
+		if _, _, err := engine.ResolveAndVerifyScript(t.Context(), id, "scripts/run.sh", ""); !isCode(err, ErrorCodeSkillUnavailable) {
+			t.Fatalf("missing shell.execute grant err = %v, want %s", err, ErrorCodeSkillUnavailable)
+		}
+
+		root2 := makeExecRoot(t)
+		registry2 := &fakeRegistry{}
+		engine2 := execEngine(t, registry2, root2)
+		activation2 := activateOps(t, engine2, registry2, []string{"shell.execute"})
+		if err := engine2.Disable(t.Context(), activation2.SkillID); err != nil {
+			t.Fatalf("disable: %v", err)
+		}
+		if _, _, err := engine2.ResolveAndVerifyScript(t.Context(), activation2.SkillID, "scripts/run.sh", ""); !isCode(err, ErrorCodeSkillUnavailable) {
+			t.Fatalf("disabled skill err = %v, want %s", err, ErrorCodeSkillUnavailable)
+		}
+	})
+
+	t.Run("symlink_escape_rejected", func(t *testing.T) {
+		root := makeExecRoot(t)
+		registry := &fakeRegistry{}
+		engine := execEngine(t, registry, root)
+		activation := activateOps(t, engine, registry, []string{"shell.execute"})
+
+		outside := filepath.Join(t.TempDir(), "outside.sh")
+		if err := os.WriteFile(outside, []byte("#!/bin/sh\necho hi\n"), 0o600); err != nil {
+			t.Fatalf("write outside: %v", err)
+		}
+		scriptPath := filepath.Join(root, "ops", "scripts", "run.sh")
+		if err := os.Remove(scriptPath); err != nil {
+			t.Fatalf("remove script: %v", err)
+		}
+		if err := os.Symlink(outside, scriptPath); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		if _, _, err := engine.ResolveAndVerifyScript(t.Context(), activation.SkillID, "scripts/run.sh", ""); !isCode(err, ErrorCodeSkillUnavailable) {
+			t.Fatalf("symlink escape err = %v, want %s", err, ErrorCodeSkillUnavailable)
+		}
+	})
+}

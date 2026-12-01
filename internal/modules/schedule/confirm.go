@@ -11,6 +11,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/trigger"
 )
 
 type confirmation struct {
@@ -36,6 +37,9 @@ func (o *Operations) confirmation(ctx context.Context, call *operation.Call) (*c
 	if in.Context != "" && job.WorkflowID != "" {
 		return nil, usage("context applies to a prompt, not to a workflow")
 	}
+	if in.Context != "" && job.TriggerMode == trigger.ModeDirectBroadcast {
+		return nil, usage("context applies to a prompt, not to a direct_broadcast trigger job")
+	}
 	if in.Context == job.Context {
 		in.Context = ""
 	}
@@ -58,12 +62,18 @@ func (c *confirmation) lines(route string) []string {
 		"State: " + job.State,
 		fmt.Sprintf("Schedule: %s (%s)", job.CronExpression, job.Timezone),
 	}
-	if job.WorkflowID != "" {
+	if job.HasTrigger() {
+		lines = append(lines, triggerPreviewLine(job.TriggerSkillID, job.TriggerScript, job.TriggerScriptSHA256, job.TriggerMode, job.TriggerTimeoutSeconds))
+	}
+	switch {
+	case job.WorkflowID != "":
 		lines = append(lines, "Starts workflow: "+job.WorkflowID)
 		if job.WorkflowInput != "" {
 			lines = append(lines, "Workflow input: "+job.WorkflowInput)
 		}
-	} else {
+	case job.TriggerMode == trigger.ModeDirectBroadcast:
+		lines = append(lines, "Mode: direct_broadcast (no LLM turn)")
+	default:
 		lines = append(lines, "Runs prompt: "+job.Prompt)
 		lines = append(lines, contextLines(job.Context)...)
 	}

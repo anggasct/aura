@@ -66,9 +66,12 @@ func permanentFailureOutcome(job *Job, code string) turnOutcome {
 }
 
 type submission struct {
-	occurrence *Occurrence
-	attempt    int
-	first      time.Time
+	occurrence       *Occurrence
+	attempt          int
+	first            time.Time
+	triggerBlock     string
+	inputTainted     bool
+	inputTaintSource string
 }
 
 type admission struct {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/trigger"
 )
 
 const (
@@ -29,6 +30,8 @@ const (
 	OccurrenceExpired        = "expired"
 	OccurrenceSkippedOverlap = "skipped_overlap"
 	OccurrenceCancelled      = "cancelled"
+	OccurrenceNoop           = "noop"
+	OccurrenceScriptFailed   = "script_failed"
 )
 
 const (
@@ -49,39 +52,84 @@ const maxPromptBytes = 1 << 16
 const maxOriginRunes = 256
 
 type Job struct {
-	ID                  string
-	Name                string
-	CronExpression      string
-	Timezone            string
-	Prompt              string
-	OriginChannel       string
-	OriginDestination   string
-	OverlapPolicy       string
-	CatchUpGraceSeconds int64
-	State               string
-	Version             int64
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
-	WorkflowID          string
-	WorkflowInput       string
-	Context             string
-	Tainted             bool
-	TaintSource         string
+	ID                    string
+	Name                  string
+	CronExpression        string
+	Timezone              string
+	Prompt                string
+	OriginChannel         string
+	OriginDestination     string
+	OverlapPolicy         string
+	CatchUpGraceSeconds   int64
+	State                 string
+	Version               int64
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+	WorkflowID            string
+	WorkflowInput         string
+	Context               string
+	Tainted               bool
+	TaintSource           string
+	TriggerSkillID        string
+	TriggerScript         string
+	TriggerScriptSHA256   string
+	TriggerMode           string
+	TriggerTimeoutSeconds int
+	TriggerAlertOnFailure bool
+}
+
+func (j *Job) HasTrigger() bool {
+	return j != nil && j.TriggerSkillID != ""
+}
+
+func (j *Job) TriggerSpec() *trigger.Spec {
+	if !j.HasTrigger() {
+		return nil
+	}
+	mode := j.TriggerMode
+	if mode == "" {
+		mode = trigger.ModeLLMTurn
+	}
+	return &trigger.Spec{
+		SkillID:        j.TriggerSkillID,
+		Script:         j.TriggerScript,
+		ScriptSHA256:   j.TriggerScriptSHA256,
+		Mode:           mode,
+		Timeout:        time.Duration(j.TriggerTimeoutSeconds) * time.Second,
+		AlertOnFailure: j.TriggerAlertOnFailure,
+	}
 }
 
 type JobSpec struct {
-	Name                string
-	CronExpression      string
-	Timezone            string
-	Prompt              string
-	OriginChannel       string
-	OriginDestination   string
-	OverlapPolicy       string
-	CatchUpGraceSeconds int64
-	WorkflowID          string
-	WorkflowInput       string
-	Context             string
-	TaintSource         string
+	Name                  string
+	CronExpression        string
+	Timezone              string
+	Prompt                string
+	OriginChannel         string
+	OriginDestination     string
+	OverlapPolicy         string
+	CatchUpGraceSeconds   int64
+	WorkflowID            string
+	WorkflowInput         string
+	Context               string
+	TaintSource           string
+	TriggerSkillID        string
+	TriggerScript         string
+	TriggerScriptSHA256   string
+	TriggerMode           string
+	TriggerTimeoutSeconds int
+	TriggerAlertOnFailure *bool
+}
+
+func (s *JobSpec) hasTrigger() bool {
+	return s != nil && (s.TriggerSkillID != "" || s.TriggerScript != "" || s.TriggerScriptSHA256 != "" || s.TriggerMode != "")
+}
+
+func (s *JobSpec) alertOnFailure() bool {
+	if s == nil || s.TriggerAlertOnFailure == nil {
+		return true
+	}
+	return *s.TriggerAlertOnFailure
 }
 
 type JobEdit struct {
@@ -182,8 +230,18 @@ func validateJobSpec(spec *JobSpec) error {
 	if _, err := time.LoadLocation(spec.Timezone); err != nil {
 		return Errorf(ErrorCodeTimezoneInvalid, "timezone is not a valid IANA name")
 	}
+	if err := validateJobTriggerSpec(spec); err != nil {
+		return err
+	}
 	switch {
+	case spec.TriggerMode == trigger.ModeDirectBroadcast:
+		if spec.Prompt != "" || spec.WorkflowID != "" || spec.Context != "" {
+			return Errorf(ErrorCodeInvalidArgument, "a direct_broadcast trigger job must not set prompt, context, or workflow")
+		}
 	case spec.WorkflowID != "":
+		if spec.hasTrigger() {
+			return Errorf(ErrorCodeInvalidArgument, "trigger is not supported with workflow jobs")
+		}
 		if spec.Prompt != "" {
 			return Errorf(ErrorCodeInvalidArgument, "a job runs either a prompt or a workflow, not both")
 		}
@@ -235,6 +293,9 @@ func (s *Service) Create(ctx context.Context, spec *JobSpec) (Job, error) {
 		State: JobActive, Version: 1, CreatedAt: now, UpdatedAt: now,
 		WorkflowID: spec.WorkflowID, WorkflowInput: spec.WorkflowInput,
 		Context: contextOf(spec), Tainted: spec.TaintSource != "", TaintSource: spec.TaintSource,
+		TriggerSkillID: spec.TriggerSkillID, TriggerScript: spec.TriggerScript,
+		TriggerScriptSHA256: spec.TriggerScriptSHA256, TriggerMode: spec.TriggerMode,
+		TriggerTimeoutSeconds: spec.TriggerTimeoutSeconds, TriggerAlertOnFailure: spec.alertOnFailure(),
 	}
 	if err := s.jobs.InsertJob(ctx, job); err != nil {
 		return Job{}, err
@@ -242,19 +303,44 @@ func (s *Service) Create(ctx context.Context, spec *JobSpec) (Job, error) {
 	return *job, nil
 }
 
+func validateJobTriggerSpec(spec *JobSpec) error {
+	if !spec.hasTrigger() {
+		if spec.TriggerTimeoutSeconds != 0 {
+			return Errorf(ErrorCodeInvalidArgument, "trigger timeout requires a trigger")
+		}
+		return nil
+	}
+	if strings.TrimSpace(spec.TriggerSkillID) == "" || len(spec.TriggerSkillID) > 256 {
+		return Errorf(ErrorCodeInvalidArgument, "trigger skill_id is not valid")
+	}
+	if err := trigger.ValidateScriptPath(spec.TriggerScript); err != nil {
+		return Errorf(ErrorCodeInvalidArgument, "%s", err.Error())
+	}
+	if !trigger.ValidSHA256(spec.TriggerScriptSHA256) {
+		return Errorf(ErrorCodeInvalidArgument, "trigger script_sha256 must be a 64-character lowercase hex digest")
+	}
+	if !trigger.ValidMode(spec.TriggerMode) {
+		return Errorf(ErrorCodeInvalidArgument, "trigger mode must be llm_turn or direct_broadcast")
+	}
+	if spec.TriggerTimeoutSeconds < 0 || spec.TriggerTimeoutSeconds > int(trigger.MaxTimeout.Seconds()) {
+		return Errorf(ErrorCodeInvalidArgument, "trigger timeout must be between 0 and 60 seconds")
+	}
+	return nil
+}
+
 func validContext(value string) bool {
 	return value == ContextFull || value == ContextWebOnly
 }
 
 func promptContext(job *Job) string {
-	if job.WorkflowID != "" {
+	if job.WorkflowID != "" || job.TriggerMode == trigger.ModeDirectBroadcast {
 		return ""
 	}
 	return job.Context
 }
 
 func contextOf(spec *JobSpec) string {
-	if spec.WorkflowID != "" {
+	if spec.WorkflowID != "" || spec.TriggerMode == trigger.ModeDirectBroadcast {
 		return ContextFull
 	}
 	return spec.Context
