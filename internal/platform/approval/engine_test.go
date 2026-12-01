@@ -764,3 +764,39 @@ func TestEnginePolicyReturnsIsolatedDeepCopy(t *testing.T) {
 		t.Fatal("unregistered rule still present in Policy()")
 	}
 }
+
+func TestEngineWithClockEvaluatesGrantExpiryAgainstInjectedClock(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	engine, err := NewEngine(testPolicy(), func(context.Context, ToolRequest, Constraints) (ToolResult, error) {
+		return ToolResult{Output: json.RawMessage(`{}`)}, nil
+	}, testHostCapabilities, WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	req := testRequest("exec")
+	expiry := now.Add(time.Minute)
+	grant, err := engine.GrantUntil(t.Context(), &req, expiry)
+	if err != nil {
+		t.Fatalf("GrantUntil with injected past clock: %v", err)
+	}
+	if !grant.ExpiresAt.Equal(expiry) {
+		t.Fatalf("grant.ExpiresAt = %v, want %v", grant.ExpiresAt, expiry)
+	}
+	if err := engine.ValidateAndConsume(t.Context(), &req, &grant); err != nil {
+		t.Fatalf("ValidateAndConsume before expiry: %v", err)
+	}
+
+	grantToExpire, err := engine.GrantUntil(t.Context(), &req, expiry)
+	if err != nil {
+		t.Fatalf("GrantUntil second grant: %v", err)
+	}
+	now = expiry
+	if _, err := engine.GrantUntil(t.Context(), &req, expiry); !fault.HasCode(err, ErrorCodeApprovalInvalid) {
+		t.Fatalf("GrantUntil at expiry = %v, want %q", err, ErrorCodeApprovalInvalid)
+	}
+	if err := engine.ValidateAndConsume(t.Context(), &req, &grantToExpire); !fault.HasCode(err, ErrorCodeApprovalInvalid) {
+		t.Fatalf("ValidateAndConsume at expiry = %v, want %q", err, ErrorCodeApprovalInvalid)
+	}
+}
