@@ -239,6 +239,7 @@ type Broker struct {
 	argumentChecks           map[string]ArgumentCheck
 	previewers               map[string]Previewer
 	recoveries               map[string]Recovery
+	durableWaits             map[string]DurableWaitHandler
 	clock                    durable.Clock
 	finalizationTimeout      time.Duration
 	webOnly                  WebOnlyLimits
@@ -279,7 +280,7 @@ func New(options *Options) (*Broker, error) {
 	}
 	engine, err := approval.NewEngine(policy, func(context.Context, approval.ToolRequest, approval.Constraints) (approval.ToolResult, error) {
 		return approval.ToolResult{}, errors.New("toolbroker: direct approval handler is unavailable")
-	}, options.HostCapabilities)
+	}, options.HostCapabilities, approval.WithClock(clock.Now))
 	if err != nil {
 		return nil, err
 	}
@@ -315,6 +316,7 @@ func New(options *Options) (*Broker, error) {
 		argumentChecks:           argumentChecks,
 		previewers:               map[string]Previewer{},
 		recoveries:               map[string]Recovery{},
+		durableWaits:             map[string]DurableWaitHandler{},
 		clock:                    clock,
 		finalizationTimeout:      finalizationTimeout,
 		webOnly:                  options.WebOnly,
@@ -446,12 +448,14 @@ func (b *Broker) RegisterTool(definition *tools.Definition, adapter Adapter, rul
 	oldAdapter, hadOldAdapter := b.adapters[key]
 	oldPreviewer, hadOldPreviewer := b.previewers[key]
 	oldRecovery, hadOldRecovery := b.recoveries[key]
+	oldDurableWait, hadOldDurableWait := b.durableWaits[key]
 	oldScoper, hadOldScoper := b.scopers[defCopy.Name]
 
 	b.definitions[key] = &defCopy
 	b.adapters[key] = adapter
 	delete(b.previewers, key)
 	delete(b.recoveries, key)
+	delete(b.durableWaits, key)
 	delete(b.scopers, defCopy.Name)
 
 	if err := b.engine.RegisterRule(rule); err != nil {
@@ -470,6 +474,9 @@ func (b *Broker) RegisterTool(definition *tools.Definition, adapter Adapter, rul
 		}
 		if hadOldRecovery {
 			b.recoveries[key] = oldRecovery
+		}
+		if hadOldDurableWait {
+			b.durableWaits[key] = oldDurableWait
 		}
 		if hadOldScoper {
 			b.scopers[defCopy.Name] = oldScoper
@@ -490,6 +497,7 @@ func (b *Broker) UnregisterTool(toolName, toolVersion string) {
 	delete(b.argumentChecks, key)
 	delete(b.previewers, key)
 	delete(b.recoveries, key)
+	delete(b.durableWaits, key)
 	delete(b.guards, toolName)
 	delete(b.scopers, toolName)
 	b.engine.UnregisterRule(toolName)
@@ -749,13 +757,13 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	if scoped {
 		entryDeadline = time.Time{}
 	}
-	if err := contextError(ctx, entryDeadline); err != nil {
+	if err := b.contextError(ctx, entryDeadline); err != nil {
 		return ToolResult{}, err
 	}
 	if slot != nil {
 		defer slot.Authorized(true)
 		if err := slot.AwaitAuthorization(ctx); err != nil {
-			return ToolResult{}, contextError(ctx, entryDeadline)
+			return ToolResult{}, b.contextError(ctx, entryDeadline)
 		}
 	}
 	decision, err := b.evaluatePolicy(ctx, slot, toApprovalRequest(&canonical, b.PolicyVersion()))
@@ -949,7 +957,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				}
 			}
 		}
-		call.expiry = absoluteApprovalExpiry(canonical.Deadline)
+		call.expiry = b.absoluteApprovalExpiry(canonical.Deadline)
 		approvalState, err = b.authorize(ctx, slot, call)
 		if err != nil {
 			if fault.HasCode(err, ResultUntrustedInputNoApprover) {
@@ -962,7 +970,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	if slot != nil {
 		slot.Authorized(definition.RunsAlone())
 		if err := slot.AwaitExecution(ctx); err != nil {
-			return ToolResult{}, contextError(ctx, entryDeadline)
+			return ToolResult{}, b.contextError(ctx, entryDeadline)
 		}
 	}
 	if b.readCache != nil {
@@ -991,7 +999,15 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	}
 	cacheHit := false
 	if scoped {
-		result, cacheHit, observedErrorCode, err = b.executeDurable(ctx, slot, execCall)
+		if definition.DurableWait {
+			if handler := b.durableWaitFor(definition); handler != nil {
+				result, observedErrorCode, err = b.executeDurableWait(ctx, slot, execCall, handler, &entryDeadline)
+			} else {
+				result, cacheHit, observedErrorCode, err = b.executeDurable(ctx, slot, execCall)
+			}
+		} else {
+			result, cacheHit, observedErrorCode, err = b.executeDurable(ctx, slot, execCall)
+		}
 	} else {
 		execCall.liveExecuted = true
 		if definition.Effectful {
@@ -1669,10 +1685,10 @@ func (b *Broker) evaluateApprovalScope(ctx context.Context, slot *toolcall.Slot,
 		return ApprovalScope{}, false, nil
 	}
 	lookup := func(ctx context.Context) ([]byte, error) {
-		if err := contextError(ctx, canonical.Deadline); err != nil {
+		if err := b.contextError(ctx, canonical.Deadline); err != nil {
 			return nil, err
 		}
-		callCtx, cancel := withCallDeadline(ctx, canonical.Deadline)
+		callCtx, cancel := b.withCallDeadline(ctx, canonical.Deadline)
 		defer cancel()
 		reqCopy := *canonical
 		reqCopy.Arguments = slices.Clone(canonical.Arguments)
@@ -1720,10 +1736,10 @@ func (b *Broker) standingGrant(ctx context.Context, slot *toolcall.Slot, call *a
 		return false, nil
 	}
 	lookup := func(ctx context.Context) ([]byte, error) {
-		if err := contextError(ctx, request.Deadline); err != nil {
+		if err := b.contextError(ctx, request.Deadline); err != nil {
 			return nil, err
 		}
-		callCtx, cancel := withCallDeadline(ctx, request.Deadline)
+		callCtx, cancel := b.withCallDeadline(ctx, request.Deadline)
 		defer cancel()
 		active, err := b.access.StandingGrant(callCtx, request.PrincipalID, request.AgentID, request.ToolName, call.definition.Server)
 		if err != nil {
@@ -1751,11 +1767,18 @@ func (b *Broker) standingGrant(ctx context.Context, slot *toolcall.Slot, call *a
 	return active, nil
 }
 
-func absoluteApprovalExpiry(deadline time.Time) time.Time {
+func (b *Broker) now() time.Time {
+	if b != nil && b.clock != nil {
+		return b.clock.Now()
+	}
+	return time.Now()
+}
+
+func (b *Broker) absoluteApprovalExpiry(deadline time.Time) time.Time {
 	if !deadline.IsZero() {
 		return deadline
 	}
-	return time.Now().Add(defaultApprovalTTL)
+	return b.now().Add(defaultApprovalTTL)
 }
 
 func (b *Broker) approvalText(definition *tools.Definition, arguments json.RawMessage) (string, error) {
@@ -2088,19 +2111,19 @@ func (b *Broker) classifyExecutionError(ctx context.Context, canonical *ToolRequ
 		return classified(ResultPolicyDenied, err.Error())
 	}
 	var ended *fault.Error[ResultClass]
-	if errors.As(contextError(ctx, canonical.Deadline), &ended) {
+	if errors.As(b.contextError(ctx, canonical.Deadline), &ended) {
 		return classified(ended.Code, ended.Detail)
 	}
 	return classified(ResultExecutionFailed, fmt.Sprintf("tool %q failed: %s", toolKey(canonical), err.Error()))
 }
 
-func contextError(ctx context.Context, deadline time.Time) error {
+func (b *Broker) contextError(ctx context.Context, deadline time.Time) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return errorf(ResultDeadlineExceeded, "tool request ended: %v", err)
 		}
 	}
-	if !deadline.IsZero() && !time.Now().Before(deadline) {
+	if !deadline.IsZero() && !b.now().Before(deadline) {
 		return errorf(ResultDeadlineExceeded, "tool request deadline exceeded")
 	}
 	return nil

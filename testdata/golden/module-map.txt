@@ -76,6 +76,7 @@ internal/platform/
 internal/modules/
   internal/modules/broadcast
   internal/modules/child
+  internal/modules/clarify
   internal/modules/codeexec
   internal/modules/codeexec/interpreter
   internal/modules/codemode

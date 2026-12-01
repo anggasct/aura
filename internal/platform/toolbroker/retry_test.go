@@ -748,3 +748,97 @@ func TestDurableReplayRetryTelemetryAndFailureMetadata(t *testing.T) {
 	}
 	obsMu.Unlock()
 }
+
+func TestBrokerDeadlinesAndApprovalExpiryUseInjectedClock(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	clock := durabletest.NewManualClock(base)
+
+	var promptMu sync.Mutex
+	var expiries []time.Time
+	decider := func(_ context.Context, p *toolbroker.ApprovalPrompt) (bool, error) {
+		promptMu.Lock()
+		expiries = append(expiries, p.ExpiresAt)
+		promptMu.Unlock()
+		return true, nil
+	}
+	broker, _ := newRetryTestBroker(t, clock, nil, decider, nil)
+
+	var calls atomic.Int32
+	def := tools.Definition{
+		Name:             "clock_gated",
+		Version:          "v1",
+		RequiresApproval: true,
+		Schema:           json.RawMessage(`{"type":"object"}`),
+		Validator:        passThroughValidator,
+	}
+	if err := broker.RegisterTool(&def, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		calls.Add(1)
+		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+	}, rulePtr(toolbroker.DefaultRule(&def))); err != nil {
+		t.Fatalf("RegisterTool clock_gated: %v", err)
+	}
+
+	deadline := base.Add(250 * time.Millisecond)
+	res, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:      "clk-1",
+		ToolName:       "clock_gated",
+		ToolVersion:    "v1",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Trust:          approval.TrustOwnerInput,
+		Deadline:       deadline,
+		Arguments:      json.RawMessage(`{}`),
+	})
+	if err != nil || res.Class != toolbroker.ResultOK {
+		t.Fatalf("Execute with past-clock future deadline = (%+v, %v), want ResultOK", res, err)
+	}
+
+	res, err = broker.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:      "clk-2",
+		ToolName:       "clock_gated",
+		ToolVersion:    "v1",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Trust:          approval.TrustOwnerInput,
+		Arguments:      json.RawMessage(`{}`),
+	})
+	if err != nil || res.Class != toolbroker.ResultOK {
+		t.Fatalf("Execute with zero deadline on past clock = (%+v, %v), want ResultOK", res, err)
+	}
+
+	promptMu.Lock()
+	if len(expiries) != 2 {
+		promptMu.Unlock()
+		t.Fatalf("prompt expiries = %v, want 2 entries", expiries)
+	}
+	if !expiries[0].Equal(deadline) {
+		promptMu.Unlock()
+		t.Fatalf("expiries[0] = %v, want %v", expiries[0], deadline)
+	}
+	if !expiries[1].After(base) || expiries[1].Year() != base.Year() {
+		promptMu.Unlock()
+		t.Fatalf("expiries[1] = %v, want default expiry anchored to injected clock %v", expiries[1], base)
+	}
+	promptMu.Unlock()
+
+	clock.Advance(250 * time.Millisecond)
+	if _, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:      "clk-3",
+		ToolName:       "clock_gated",
+		ToolVersion:    "v1",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Trust:          approval.TrustOwnerInput,
+		Deadline:       deadline,
+		Arguments:      json.RawMessage(`{}`),
+	}); !fault.HasCode(err, toolbroker.ResultDeadlineExceeded) {
+		t.Fatalf("Execute at injected-clock deadline = %v, want %q", err, toolbroker.ResultDeadlineExceeded)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want 2", calls.Load())
+	}
+}

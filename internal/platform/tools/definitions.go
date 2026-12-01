@@ -114,6 +114,7 @@ type Definition struct {
 	ReachesNetwork          bool
 	NoStandingGrant         bool
 	Orchestration           bool
+	DurableWait             bool
 	RepliesToRequester      bool
 	ExactDisplay            bool
 	Risk                    Risk

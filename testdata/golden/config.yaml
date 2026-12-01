@@ -202,6 +202,7 @@ children:
   recovery: interrupt
 access:
   approval_timeout: 30m0s
+  clarification_timeout: 15m0s
   standing_grant_ttl: 168h0m0s
   budgets:
     trusted:

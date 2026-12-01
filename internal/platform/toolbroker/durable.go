@@ -10,11 +10,11 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolcall"
 )
 
-func withCallDeadline(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
+func (b *Broker) withCallDeadline(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
 	if deadline.IsZero() {
 		return ctx, func() {}
 	}
-	return context.WithDeadline(ctx, deadline)
+	return context.WithTimeout(ctx, deadline.Sub(b.now()))
 }
 
 func (b *Broker) evaluatePolicy(ctx context.Context, slot *toolcall.Slot, request *approval.ToolRequest) (approval.PolicyDecision, error) {
@@ -23,10 +23,10 @@ func (b *Broker) evaluatePolicy(ctx context.Context, slot *toolcall.Slot, reques
 		return b.engine.Evaluate(ctx, request)
 	}
 	raw, err := scope.Invocation().RunAction(ctx, slot.Action("policy"), b.recordApproval(func(ctx context.Context) ([]byte, error) {
-		if ctx.Err() == nil && !request.Deadline.IsZero() && !time.Now().Before(request.Deadline) {
+		if ctx.Err() == nil && !request.Deadline.IsZero() && !b.now().Before(request.Deadline) {
 			return nil, errorf(ResultDeadlineExceeded, "tool request deadline exceeded")
 		}
-		callCtx, cancel := withCallDeadline(ctx, request.Deadline)
+		callCtx, cancel := b.withCallDeadline(ctx, request.Deadline)
 		defer cancel()
 		decision, err := b.engine.Evaluate(callCtx, request)
 		if err != nil {
@@ -86,10 +86,10 @@ func (b *Broker) validateDurable(ctx context.Context, slot *toolcall.Slot, canon
 		return b.engine.ValidateAndConsume(ctx, toApprovalRequest(canonical, b.PolicyVersion()), grant)
 	}
 	raw, err := scope.Invocation().RunAction(ctx, slot.Action("grant-validation"), b.recordApproval(func(ctx context.Context) ([]byte, error) {
-		if ctx.Err() == nil && !canonical.Deadline.IsZero() && !time.Now().Before(canonical.Deadline) {
+		if ctx.Err() == nil && !canonical.Deadline.IsZero() && !b.now().Before(canonical.Deadline) {
 			return nil, errorf(ResultDeadlineExceeded, "tool request deadline exceeded")
 		}
-		callCtx, cancel := withCallDeadline(ctx, canonical.Deadline)
+		callCtx, cancel := b.withCallDeadline(ctx, canonical.Deadline)
 		defer cancel()
 		if err := b.engine.ValidateAndConsume(callCtx, toApprovalRequest(canonical, b.PolicyVersion()), grant); err != nil {
 			return nil, err

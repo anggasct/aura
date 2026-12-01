@@ -282,10 +282,10 @@ func (b *Broker) previewAction(ctx context.Context, call *operationCall) (Previe
 	if call == nil || call.canonical == nil || call.definition == nil || call.previewer == nil {
 		return Preview{}, nilOperationArguments()
 	}
-	if err := contextError(ctx, call.canonical.Deadline); err != nil {
+	if err := b.contextError(ctx, call.canonical.Deadline); err != nil {
 		return Preview{}, err
 	}
-	callCtx, cancel := withCallDeadline(ctx, call.canonical.Deadline)
+	callCtx, cancel := b.withCallDeadline(ctx, call.canonical.Deadline)
 	defer cancel()
 	preview, err := call.previewer(callCtx, previewRequest(call.canonical))
 	if err != nil {

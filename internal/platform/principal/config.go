@@ -23,11 +23,12 @@ const (
 var ownerFixedKeys = []string{"name", "language", "timezone"}
 
 type Config struct {
-	ApprovalTimeout  configkit.Duration `json:"approval_timeout"`
-	StandingGrantTTL configkit.Duration `json:"standing_grant_ttl"`
-	Budgets          Budgets            `json:"budgets"`
-	Retention        Retention          `json:"retention"`
-	HandoffTimeout   configkit.Duration `json:"handoff_timeout"`
+	ApprovalTimeout      configkit.Duration `json:"approval_timeout"`
+	ClarificationTimeout configkit.Duration `json:"clarification_timeout"`
+	StandingGrantTTL     configkit.Duration `json:"standing_grant_ttl"`
+	Budgets              Budgets            `json:"budgets"`
+	Retention            Retention          `json:"retention"`
+	HandoffTimeout       configkit.Duration `json:"handoff_timeout"`
 }
 
 type Retention struct {
@@ -55,8 +56,9 @@ type Owner struct {
 
 func Default() Config {
 	return Config{
-		ApprovalTimeout:  configkit.Duration(30 * time.Minute),
-		StandingGrantTTL: configkit.Duration(168 * time.Hour),
+		ApprovalTimeout:      configkit.Duration(30 * time.Minute),
+		ClarificationTimeout: configkit.Duration(15 * time.Minute),
+		StandingGrantTTL:     configkit.Duration(168 * time.Hour),
 		Budgets: Budgets{
 			Trusted: Budget{MaxTokensPerDay: 200000, MaxTurnsPerMinute: 6},
 			Public:  Budget{MaxTokensPerDay: 20000, MaxTurnsPerMinute: 3},
@@ -66,10 +68,13 @@ func Default() Config {
 	}
 }
 
-func (c Config) Validate() error {
+func (c *Config) Validate() error {
 	var problems []error
 	if timeout := time.Duration(c.ApprovalTimeout); timeout < MinApprovalTimeout || timeout > MaxApprovalTimeout {
 		problems = append(problems, configkit.Invalid("approval_timeout", "must be between 1m and 24h"))
+	}
+	if timeout := time.Duration(c.ClarificationTimeout); timeout < MinApprovalTimeout || timeout > MaxApprovalTimeout {
+		problems = append(problems, configkit.Invalid("clarification_timeout", "must be between 1m and 24h"))
 	}
 	if ttl := time.Duration(c.StandingGrantTTL); ttl <= 0 || ttl > MaxStandingGrantTTL {
 		problems = append(problems, configkit.Invalid("standing_grant_ttl", "must be positive and at most 720h"))

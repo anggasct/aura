@@ -75,10 +75,10 @@ plugin-google-drive:
 plugins-google: plugin-google-calendar plugin-google-sheets plugin-google-drive
 
 # internal/app aggregates the composition-root integration suites and approaches
-# the 10m default per-package timeout on a loaded runner; keep explicit headroom
-# under the 25m CI job limit instead of failing intermittently.
+# 15m on a loaded runner; keep explicit headroom under the 35m CI job limit
+# instead of failing intermittently.
 test:
-	$(GO) test -race -timeout 15m ./...
+	$(GO) test -race -timeout 25m ./...
 	$(GO) test -race -tags e2e -count=1 ./internal/channels/terminal/...
 
 e2e:
