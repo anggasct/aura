@@ -1,6 +1,8 @@
 package embedding
 
 import (
+	"context"
+	"errors"
 	"fmt"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -21,4 +23,20 @@ const (
 
 func Errorf(code ErrorCode, format string, args ...any) error {
 	return fault.New(code, fmt.Sprintf(format, args...))
+}
+
+func FallbackErrorCode(err error) string {
+	if err == nil {
+		return string(ErrorCodeResponseInvalid)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "deadline_exceeded"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	if code, ok := fault.CodeOf[ErrorCode](err); ok {
+		return string(code)
+	}
+	return string(ErrorCodeRequestFailed)
 }

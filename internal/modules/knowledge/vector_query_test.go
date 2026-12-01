@@ -1,8 +1,10 @@
 package knowledge
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/embedding"
 	"github.com/anggasct/aura/internal/platform/principal"
 )
 
@@ -385,5 +388,64 @@ func TestWithVectorsRejectsIncompleteConfiguration(t *testing.T) {
 	}
 	if _, err := NewRetriever(&fakeIndex{}, &fakeSecrets{}, WithEmbedTimeout(time.Second)); err == nil {
 		t.Error("a timeout without vectors accepted")
+	}
+}
+
+func TestScoreEntriesEnforcesMinCosineFloor(t *testing.T) {
+	entry := &vectorEntry{
+		collection: "support",
+		rowIDs:     []int64{1, 2, 3},
+		digests:    []string{"a", "b", "c"},
+		values: []float32{
+			0.8, 0.6,
+			0.2, float32(math.Sqrt(1 - 0.04)),
+			-0.5, float32(math.Sqrt(1 - 0.25)),
+		},
+	}
+	rows, err := scoreEntries(t.Context(), []*vectorEntry{entry}, []float32{1, 0}, 10, nil, defaultMinVectorCosine)
+	if err != nil {
+		t.Fatalf("scoreEntries: %v", err)
+	}
+	if len(rows) != 1 || rows[0].rowID != 1 {
+		t.Fatalf("rows = %+v, want only rowID=1 above 0.25 floor", rows)
+	}
+}
+
+func TestVectorFallbackEmitsSecretSafeWarning(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	embedder := &countingEmbedder{
+		err: embedding.Errorf(embedding.ErrorCodeStatusRejected, "the embedding provider answered with status 429"),
+	}
+	view := &fakeView{size: 1, hits: []Hit{supportHit("vec", "x")}}
+	lexical := &fakeIndex{chunks: 10, hits: []Hit{supportHit("lex", "compaction")}}
+	retriever, err := NewRetriever(lexical, &fakeSecrets{}, WithVectors(&VectorConfig{
+		Index:    &fakeVectorIndex{view: view},
+		Embedder: embedder,
+		Settings: vectorSettings(false),
+		Logger:   logger,
+	}))
+	if err != nil {
+		t.Fatalf("NewRetriever: %v", err)
+	}
+	secretQuery := "compaction canary-query-token-99"
+	found, err := retriever.Search(t.Context(), &SearchRequest{
+		Scope: []string{"support"},
+		Query: secretQuery,
+		Depth: SearchDepth,
+		Class: principal.ClassOwner,
+	})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if found.Mode != ModeLexicalFallback {
+		t.Fatalf("Mode = %q, want %q", found.Mode, ModeLexicalFallback)
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, "error_code=embedding_status_rejected") || !strings.Contains(logged, "component=knowledge") {
+		t.Fatalf("warn log = %q, want component=knowledge and error_code=embedding_status_rejected", logged)
+	}
+	if strings.Contains(logged, "canary-query-token-99") {
+		t.Fatalf("warn log leaked raw query text: %q", logged)
 	}
 }

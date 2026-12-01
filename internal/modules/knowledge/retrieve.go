@@ -3,6 +3,7 @@ package knowledge
 import (
 	"cmp"
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -59,6 +60,7 @@ type VectorConfig struct {
 	Index    VectorIndex
 	Embedder Embedder
 	Settings *EmbeddingSettings
+	Logger   *slog.Logger
 }
 
 type RetrieverOption func(*Retriever) error
@@ -68,7 +70,11 @@ func WithVectors(cfg *VectorConfig) RetrieverOption {
 		if cfg == nil || cfg.Index == nil || cfg.Embedder == nil || cfg.Settings == nil || !cfg.Settings.valid() {
 			return Errorf(ErrorCodeInvalidArgument, "vector retrieval needs an index, an embedder and valid settings")
 		}
-		r.vectors = &vectorPath{index: cfg.Index, embedder: cfg.Embedder, settings: cfg.Settings, timeout: QueryEmbedTimeout}
+		logger := cfg.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		r.vectors = &vectorPath{index: cfg.Index, embedder: cfg.Embedder, settings: cfg.Settings, timeout: QueryEmbedTimeout, logger: logger}
 		return nil
 	}
 }
@@ -123,16 +129,18 @@ func NewRetriever(index Index, secrets SecretSource, opts ...RetrieverOption) (*
 }
 
 type SearchRequest struct {
-	Scope       []string
-	Query       string
-	LabelPrefix string
-	Depth       int
-	Class       principal.Class
+	Scope                     []string
+	Query                     string
+	LabelPrefix               string
+	Depth                     int
+	Class                     principal.Class
+	DropConversationalFillers bool
 }
 
 type Retrieval struct {
-	Hits []Hit
-	Mode string
+	Hits        []Hit
+	Mode        string
+	ScopeChunks int
 }
 
 func (r *Retriever) Search(ctx context.Context, request *SearchRequest) (Retrieval, error) {
@@ -148,10 +156,16 @@ func (r *Retriever) Search(ctx context.Context, request *SearchRequest) (Retriev
 	}
 	vault := &vaultSnapshot{source: r.secrets}
 	var lexical []Hit
+	var scopeChunks int
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		found, err := r.lexicalHits(groupCtx, collections, request.LabelPrefix, QueryTerms(request.Query))
+		terms := QueryTerms(request.Query)
+		if request.DropConversationalFillers {
+			terms = textsearch.MeaningfulTokens(terms)
+		}
+		found, chunks, err := r.lexicalHits(groupCtx, collections, request.LabelPrefix, terms)
 		lexical = found
+		scopeChunks = chunks
 		return err
 	})
 	semantic, mode := r.vectors.search(groupCtx, collections, request, vault)
@@ -172,7 +186,7 @@ func (r *Retriever) Search(ctx context.Context, request *SearchRequest) (Retriev
 		}
 	}
 	screened, mode = r.rerank.rerank(ctx, request, screened, mode, vault)
-	return Retrieval{Hits: screened[:min(len(screened), request.Depth)], Mode: mode}, nil
+	return Retrieval{Hits: screened[:min(len(screened), request.Depth)], Mode: mode, ScopeChunks: scopeChunks}, nil
 }
 
 type ReadRequest struct {
@@ -265,20 +279,22 @@ func (r *Retriever) ReadSourceRange(ctx context.Context, request *ReadRangeReque
 	return screened, nil
 }
 
-func (r *Retriever) lexicalHits(ctx context.Context, collections []string, labelPrefix string, terms []string) ([]Hit, error) {
+func (r *Retriever) lexicalHits(ctx context.Context, collections []string, labelPrefix string, terms []string) ([]Hit, int, error) {
 	if len(terms) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
-	chosen, err := r.chooseTerms(ctx, collections, terms)
+	chosen, chunks, err := r.chooseTerms(ctx, collections, terms)
 	if err != nil || len(chosen) == 0 {
-		return nil, err
+		return nil, chunks, err
 	}
 	if labelPrefix != "" {
 		if fi, ok := r.index.(FilteredIndex); ok {
-			return fi.SearchFiltered(ctx, collections, labelPrefix, chosen, SearchDepth)
+			hits, err := fi.SearchFiltered(ctx, collections, labelPrefix, chosen, SearchDepth)
+			return hits, chunks, err
 		}
 	}
-	return r.index.Search(ctx, collections, chosen, SearchDepth)
+	hits, err := r.index.Search(ctx, collections, chosen, SearchDepth)
+	return hits, chunks, err
 }
 
 type vaultSnapshot struct {
@@ -336,10 +352,10 @@ type termCount struct {
 	count int
 }
 
-func (r *Retriever) chooseTerms(ctx context.Context, collections, terms []string) ([]string, error) {
+func (r *Retriever) chooseTerms(ctx context.Context, collections, terms []string) (chosen []string, scopeChunks int, err error) {
 	chunks, err := r.index.ScopeChunks(ctx, collections)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	threshold := max(chunks*TermCapPercent/100, MinTermCap)
 	frequencies := make([]int, len(terms))
@@ -353,7 +369,7 @@ func (r *Retriever) chooseTerms(ctx context.Context, collections, terms []string
 		})
 	}
 	if err := group.Wait(); err != nil {
-		return nil, err
+		return nil, chunks, err
 	}
 	counted := make([]termCount, 0, len(terms))
 	for i, term := range terms {
@@ -365,7 +381,7 @@ func (r *Retriever) chooseTerms(ctx context.Context, collections, terms []string
 	slices.SortFunc(counted, func(a, b termCount) int {
 		return cmp.Or(cmp.Compare(a.count, b.count), cmp.Compare(a.term, b.term))
 	})
-	chosen := make([]string, 0, MaxFinalTerms)
+	chosen = make([]string, 0, MaxFinalTerms)
 	sum := 0
 	for _, entry := range counted {
 		if len(chosen) == MaxFinalTerms || (len(chosen) > 0 && sum+entry.count > MaxCountSum) {
@@ -374,7 +390,7 @@ func (r *Retriever) chooseTerms(ctx context.Context, collections, terms []string
 		chosen = append(chosen, entry.term)
 		sum += entry.count
 	}
-	return chosen, nil
+	return chosen, chunks, nil
 }
 
 func (r *Retriever) screen(ctx context.Context, hits []Hit, collections []string, labelPrefix string, snapshot *vaultSnapshot) ([]Hit, error) {

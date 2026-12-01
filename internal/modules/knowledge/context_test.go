@@ -137,7 +137,7 @@ func contextTurnRequest(collections ...string) *turn.TurnRequest {
 func sampleContextHits() []Hit {
 	return []Hit{
 		{ChunkID: "kbc_1", Collection: "support", Label: "faq.md", Heading: "Refunds", Ordinal: 2, Content: contextTestText},
-		{ChunkID: "kbc_2", Collection: "support", Label: "faq.md", Heading: "Refunds", Ordinal: 3, Content: "Contact support for exceptions."},
+		{ChunkID: "kbc_2", Collection: "support", Label: "faq.md", Heading: "Refunds", Ordinal: 3, Content: "Contact support for refund window exceptions."},
 	}
 }
 
@@ -703,5 +703,126 @@ func TestKnowledgeContextFiltersWeakSingleTermLexicalHits(t *testing.T) {
 	highIDFEv := decodeContextRetrieved(t, &highIDFBlocks[0].Events[0])
 	if highIDFEv.Outcome != knowledgeOutcomeOK || !slices.Equal(highIDFEv.ChunkIDs, []string{"kbc_high_idf"}) {
 		t.Fatalf("high IDF payload = %+v, want kbc_high_idf kept", highIDFEv)
+	}
+}
+
+func TestContextProviderDropsConversationalFillersAndAppliesFloorsOnFallback(t *testing.T) {
+	index := &contextTestIndex{
+		hits: []Hit{
+			{
+				ChunkID:    "kbc_compaction",
+				Collection: "support",
+				Label:      "context.md",
+				Heading:    "Compaction",
+				Ordinal:    0,
+				Score:      -0.4,
+				Content:    "Context compaction summarizes older turns automatically.",
+			},
+			{
+				ChunkID:    "kbc_unrelated",
+				Collection: "support",
+				Label:      "chat.md",
+				Heading:    "Notes",
+				Ordinal:    0,
+				Score:      -0.3,
+				Content:    "Emang kemarin hujan deras di selatan.",
+			},
+		},
+	}
+	provider := newTestContextProvider(t, index)
+	req := contextTurnRequest("support")
+	req.Parts = []runtimeingress.InputPart{{Text: "emang ada compaction?"}}
+	blocks, err := provider.TurnContext(t.Context(), req)
+	if err != nil {
+		t.Fatalf("TurnContext: %v", err)
+	}
+	if len(index.queries) != 1 || !slices.Equal(index.queries[0], []string{"compaction"}) {
+		t.Fatalf("automatic KB query terms = %v, want [[compaction]]", index.queries)
+	}
+	ev := decodeContextRetrieved(t, &blocks[0].Events[0])
+	if ev.Outcome != knowledgeOutcomeOK || !slices.Equal(ev.ChunkIDs, []string{"kbc_compaction"}) {
+		t.Fatalf("payload = %+v, want only kbc_compaction", ev)
+	}
+
+	explicitRetriever, err := NewRetriever(index, &fakeSecrets{})
+	if err != nil {
+		t.Fatalf("NewRetriever: %v", err)
+	}
+	if _, err := explicitRetriever.Search(t.Context(), &SearchRequest{
+		Scope: []string{"support"},
+		Query: "emang ada compaction?",
+		Depth: SearchDepth,
+		Class: principal.ClassOwner,
+	}); err != nil {
+		t.Fatalf("explicit Search: %v", err)
+	}
+	if len(index.queries) != 2 || !slices.Equal(index.queries[1], []string{"compaction", "emang"}) {
+		t.Fatalf("explicit KB query terms = %v, want [[compaction] [compaction emang]]", index.queries)
+	}
+
+	twoTermHits := []Hit{
+		{ChunkID: "kbc_weak", Collection: "support", Label: "a.md", Heading: "Other", Score: -0.6, Content: "compaction overview only"},
+		{ChunkID: "kbc_both", Collection: "support", Label: "b.md", Heading: "Compaction", Score: -0.9, Content: "compaction budget threshold"},
+	}
+	strongSingleHit := []Hit{
+		{ChunkID: "kbc_strong_single", Collection: "support", Label: "c.md", Heading: "Compaction", Score: -2.0, Content: "compaction overview only"},
+	}
+	for _, mode := range []string{ModeLexical, ModeLexicalFallback} {
+		got := filterContextHits(twoTermHits, "compaction budget", mode)
+		if len(got) != 1 || got[0].ChunkID != "kbc_both" {
+			t.Errorf("filterContextHits(%s, 2-term) = %+v, want only kbc_both", mode, got)
+		}
+		weakOnly := filterContextHits(twoTermHits[:1], "compaction budget", mode)
+		if len(weakOnly) != 0 {
+			t.Errorf("filterContextHits(%s, weak single-term on 2-term query) = %+v, want empty", mode, weakOnly)
+		}
+		strongOnly := filterContextHits(strongSingleHit, "compaction budget", mode)
+		if len(strongOnly) != 1 || strongOnly[0].ChunkID != "kbc_strong_single" {
+			t.Errorf("filterContextHits(%s, strong single-term on 2-term query) = %+v, want kbc_strong_single", mode, strongOnly)
+		}
+	}
+}
+
+func TestFilterContextHitsForCorpusBoundary(t *testing.T) {
+	weakSingle := Hit{
+		ChunkID:    "kbc_weak_single",
+		Collection: "support",
+		Label:      "a.md",
+		Heading:    "Other",
+		Score:      -0.6,
+		Content:    "compaction overview only",
+	}
+	strongSingle := Hit{
+		ChunkID:    "kbc_strong_single",
+		Collection: "support",
+		Label:      "b.md",
+		Heading:    "Compaction",
+		Score:      -2.0,
+		Content:    "compaction overview only",
+	}
+	twoTermMatch := Hit{
+		ChunkID:    "kbc_both",
+		Collection: "support",
+		Label:      "c.md",
+		Heading:    "Compaction",
+		Score:      -0.4,
+		Content:    "compaction budget threshold",
+	}
+
+	for _, mode := range []string{ModeLexical, ModeLexicalFallback} {
+		gotPreferred := filterContextHitsForCorpus([]Hit{weakSingle, twoTermMatch}, "compaction budget", mode, minBM25FloorChunks-1)
+		if len(gotPreferred) != 1 || gotPreferred[0].ChunkID != "kbc_both" {
+			t.Errorf("scopeChunks=%d (%s) with 2-of-2 + weak 1-of-2 = %+v, want only kbc_both", minBM25FloorChunks-1, mode, gotPreferred)
+		}
+
+		gotSmallCorpus := filterContextHitsForCorpus([]Hit{weakSingle}, "compaction budget", mode, minBM25FloorChunks-1)
+		if len(gotSmallCorpus) != 1 || gotSmallCorpus[0].ChunkID != "kbc_weak_single" {
+			t.Errorf("scopeChunks=%d (%s) weak-only = %+v, want kbc_weak_single kept", minBM25FloorChunks-1, mode, gotSmallCorpus)
+		}
+
+		gotBoundary := filterContextHitsForCorpus([]Hit{weakSingle, strongSingle}, "compaction budget", mode, minBM25FloorChunks)
+		if len(gotBoundary) != 1 || gotBoundary[0].ChunkID != "kbc_strong_single" {
+			t.Errorf("scopeChunks=%d (%s) weak+strong = %+v, want only kbc_strong_single", minBM25FloorChunks, mode, gotBoundary)
+		}
 	}
 }

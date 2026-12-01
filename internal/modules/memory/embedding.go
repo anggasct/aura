@@ -27,10 +27,17 @@ const (
 	maxVectorScanRows        = 10000
 	vectorScanCancelInterval = 256
 	postWriteEmbedTimeout    = 10 * time.Second
+	embedQueueCapacity       = 256
 
 	semanticCosineWeight  = 0.85
 	semanticRecencyWeight = 0.15
 )
+
+type embedTask struct {
+	documentID string
+	ownerID    string
+	content    string
+}
 
 type Embedder interface {
 	Embed(ctx context.Context, role embedding.Role, texts []string) ([][]float32, error)
@@ -208,13 +215,25 @@ func (s *Service) prepareQueryVector(
 	defer cancel()
 	vectors, err := s.embedder.Embed(embedCtx, embedding.RoleQuery, []string{trimmed})
 	if err != nil || len(vectors) != 1 {
+		s.logEmbedFallback(ctx, embedding.FallbackErrorCode(err))
 		return nil, ModeLexicalFallback
 	}
 	unit, ok := embedding.Normalize(vectors[0], s.embedding.Dimensions)
 	if !ok {
+		s.logEmbedFallback(ctx, string(embedding.ErrorCodeVectorInvalid))
 		return nil, ModeLexicalFallback
 	}
 	return unit, ModeHybrid
+}
+
+func (s *Service) logEmbedFallback(ctx context.Context, code string) {
+	if s == nil || s.logger == nil {
+		return
+	}
+	s.logger.WarnContext(ctx, "embedding query failed; falling back to lexical recall",
+		"component", "memory",
+		"error_code", code,
+	)
 }
 
 func (s *Service) searchHybrid(ctx context.Context, query *StoredQuery, queryVec []float32, mode string) ([]StoredHit, string, error) {
@@ -284,30 +303,119 @@ func fuseMemoryHits(lexical, semantic []StoredHit, depth int) []StoredHit {
 	return out
 }
 
-func (s *Service) embedDocumentBestEffort(ctx context.Context, documentID, ownerID, content string) {
-	if !s.EmbeddingActive() || !s.allowsDocumentEmbed(ownerID) || strings.TrimSpace(content) == "" {
+func (s *Service) EmbedQueueDrops() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.embedQueueDrops.Load()
+}
+
+func (s *Service) enqueueEmbed(docs []Document) {
+	if !s.EmbeddingActive() || s.embedQueue == nil || len(docs) == 0 {
 		return
 	}
+	for i := range docs {
+		if !s.allowsDocumentEmbed(docs[i].OwnerID) || strings.TrimSpace(docs[i].Content) == "" {
+			continue
+		}
+		task := embedTask{
+			documentID: docs[i].ID,
+			ownerID:    docs[i].OwnerID,
+			content:    docs[i].Content,
+		}
+		select {
+		case s.embedQueue <- task:
+		default:
+			s.embedQueueDrops.Add(1)
+		}
+	}
+}
+
+func (s *Service) drainBatchFromQueue(first embedTask, maxBatch int) []embedTask {
+	batch := make([]embedTask, 1, maxBatch)
+	batch[0] = first
+	for len(batch) < maxBatch {
+		select {
+		case next := <-s.embedQueue:
+			batch = append(batch, next)
+		default:
+			return batch
+		}
+	}
+	return batch
+}
+
+func (s *Service) processEmbedTasks(ctx context.Context, tasks []embedTask) int {
+	if ctx.Err() != nil || !s.EmbeddingActive() || len(tasks) == 0 {
+		return 0
+	}
 	screen, err := s.embedScreenSnapshot(ctx)
-	if err != nil || s.textBlockedForEmbed(content, screen) {
-		return
+	if err != nil {
+		return 0
+	}
+	eligible := make([]embedTask, 0, len(tasks))
+	texts := make([]string, 0, len(tasks))
+	for i := range tasks {
+		task := tasks[i]
+		if !s.allowsDocumentEmbed(task.ownerID) || strings.TrimSpace(task.content) == "" {
+			continue
+		}
+		if s.textBlockedForEmbed(task.content, screen) {
+			continue
+		}
+		eligible = append(eligible, task)
+		texts = append(texts, task.content)
+	}
+	if len(eligible) == 0 {
+		return 0
 	}
 	embedCtx, cancel := context.WithTimeout(ctx, postWriteEmbedTimeout)
 	defer cancel()
-	vectors, err := s.embedder.Embed(embedCtx, embedding.RoleDocument, []string{content})
-	if err != nil || len(vectors) != 1 {
-		return
+	vectors, err := s.embedder.Embed(embedCtx, embedding.RoleDocument, texts)
+	if err != nil || len(vectors) != len(eligible) {
+		return 0
 	}
-	unit, ok := embedding.Normalize(vectors[0], s.embedding.Dimensions)
-	if !ok {
-		return
+	writes := make([]EmbeddingWrite, 0, len(eligible))
+	writeAt := time.Now().UTC()
+	for i := range eligible {
+		unit, ok := embedding.Normalize(vectors[i], s.embedding.Dimensions)
+		if !ok {
+			continue
+		}
+		writes = append(writes, EmbeddingWrite{
+			DocumentID:    eligible[i].documentID,
+			ContentSHA256: contentSHA256(eligible[i].content),
+			Vector:        unit,
+			CreatedAt:     writeAt,
+		})
 	}
-	_ = s.vectors.UpsertEmbeddings(ctx, s.embedding.Fingerprint, []EmbeddingWrite{{
-		DocumentID:    documentID,
-		ContentSHA256: contentSHA256(content),
-		Vector:        unit,
-		CreatedAt:     time.Now().UTC(),
-	}})
+	if len(writes) == 0 {
+		return 0
+	}
+	if err := s.vectors.UpsertEmbeddings(ctx, s.embedding.Fingerprint, writes); err != nil {
+		return 0
+	}
+	return len(writes)
+}
+
+func (s *Service) DrainEmbedQueue(ctx context.Context) int {
+	if !s.EmbeddingActive() || s.embedQueue == nil {
+		return 0
+	}
+	batchSize := s.embedding.batchSize()
+	total := 0
+	for {
+		if ctx.Err() != nil {
+			return total
+		}
+		select {
+		case first := <-s.embedQueue:
+			batch := s.drainBatchFromQueue(first, batchSize)
+			total += s.processEmbedTasks(ctx, batch)
+		default:
+			return total
+		}
+	}
 }
 
 func (s *Service) BackfillEmbeddingsOnce(ctx context.Context, maxRows int) (int, error) {
@@ -399,6 +507,7 @@ func (s *Service) RunEmbeddingBackfill(ctx context.Context, interval time.Durati
 	if interval <= 0 {
 		interval = defaultBackfillInterval
 	}
+	batchSize := s.embedding.batchSize()
 	_, _ = s.BackfillEmbeddingsOnce(ctx, maxBackfillRowsPerTick)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -406,6 +515,12 @@ func (s *Service) RunEmbeddingBackfill(ctx context.Context, interval time.Durati
 		select {
 		case <-ctx.Done():
 			return
+		case first := <-s.embedQueue:
+			if ctx.Err() != nil {
+				return
+			}
+			batch := s.drainBatchFromQueue(first, batchSize)
+			s.processEmbedTasks(ctx, batch)
 		case <-ticker.C:
 			_, _ = s.BackfillEmbeddingsOnce(ctx, maxBackfillRowsPerTick)
 		}

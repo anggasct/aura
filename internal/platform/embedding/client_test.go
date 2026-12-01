@@ -463,3 +463,252 @@ func TestFingerprintSeparatesAdjacentFields(t *testing.T) {
 		t.Fatal("adjacent fields collide")
 	}
 }
+
+func TestClientProviderMetadataAndOpenAIOmitDimensions(t *testing.T) {
+	var seen recordedRequest
+	server, _ := embeddingServer(t, func(w http.ResponseWriter, r *http.Request) {
+		seen.path = r.URL.Path
+		seen.header = r.Header.Clone()
+		_ = json.NewDecoder(r.Body).Decode(&seen.body)
+		respondJSON(vectorsJSON("[1,2,3]"))(w, r)
+	})
+	cfg := testConfig(server.URL + "/v1")
+	cfg.OmitDimensions = true
+	client, err := New(cfg, "", nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	var provider Provider = client
+	if provider.ModelID() != "test-model" || provider.Dimensions() != 3 {
+		t.Fatalf("metadata = (%q, %d), want (test-model, 3)", provider.ModelID(), provider.Dimensions())
+	}
+	vectors, err := provider.Embed(t.Context(), RoleQuery, []string{"alpha"})
+	if err != nil || len(vectors) != 1 || len(vectors[0]) != 3 {
+		t.Fatalf("Embed = %v, %v", vectors, err)
+	}
+	if _, hasDim := seen.body["dimensions"]; hasDim {
+		t.Fatalf("body unexpectedly included dimensions when OmitDimensions=true: %v", seen.body)
+	}
+}
+
+func TestClientGeminiNativeProtocolAndChunking(t *testing.T) {
+	t.Run("query and document task types with header auth and omit dimensions", func(t *testing.T) {
+		for _, tc := range []struct {
+			name           string
+			baseSuffix     string
+			role           Role
+			omitDimensions bool
+			wantPath       string
+			wantTaskType   string
+		}{
+			{
+				name:         "query without v1beta suffix",
+				baseSuffix:   "",
+				role:         RoleQuery,
+				wantPath:     "/v1beta/models/gemini-embedding-001:batchEmbedContents",
+				wantTaskType: "RETRIEVAL_QUERY",
+			},
+			{
+				name:           "document with v1beta suffix and omit dimensions",
+				baseSuffix:     "/v1beta",
+				role:           RoleDocument,
+				omitDimensions: true,
+				wantPath:       "/v1beta/models/gemini-embedding-001:batchEmbedContents",
+				wantTaskType:   "RETRIEVAL_DOCUMENT",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var gotPath, gotQuery, gotAuth, gotAPIKey string
+				var gotBody geminiBatchEmbedRequest
+				server, _ := embeddingServer(t, func(w http.ResponseWriter, r *http.Request) {
+					gotPath = r.URL.Path
+					gotQuery = r.URL.RawQuery
+					gotAuth = r.Header.Get("Authorization")
+					gotAPIKey = r.Header.Get("x-goog-api-key")
+					_ = json.NewDecoder(r.Body).Decode(&gotBody)
+					respondJSON(`{"embeddings":[{"values":[0.6,0.8,0]}]}`)(w, r)
+				})
+				cfg := &Config{
+					APIStyle:       APIStyleGemini,
+					BaseURL:        server.URL + tc.baseSuffix,
+					Model:          "gemini-embedding-001",
+					Dimensions:     3,
+					OmitDimensions: tc.omitDimensions,
+					RoleStyle:      RoleStyleNone,
+				}
+				client, err := New(cfg, "gemini-secret-key", nil)
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+				vectors, err := client.Embed(t.Context(), tc.role, []string{"hello"})
+				if err != nil || len(vectors) != 1 || len(vectors[0]) != 3 {
+					t.Fatalf("Embed = %v, %v", vectors, err)
+				}
+				if gotPath != tc.wantPath {
+					t.Errorf("path = %q, want %q", gotPath, tc.wantPath)
+				}
+				if gotQuery != "" {
+					t.Errorf("query = %q, want empty (never pass API key in URL)", gotQuery)
+				}
+				if gotAuth != "" {
+					t.Errorf("Authorization = %q, want empty for Gemini", gotAuth)
+				}
+				if gotAPIKey != "gemini-secret-key" {
+					t.Errorf("x-goog-api-key = %q, want gemini-secret-key", gotAPIKey)
+				}
+				if len(gotBody.Requests) != 1 {
+					t.Fatalf("requests = %d, want 1", len(gotBody.Requests))
+				}
+				req := gotBody.Requests[0]
+				if req.Model != "models/gemini-embedding-001" || req.TaskType != tc.wantTaskType {
+					t.Errorf("request = %+v, want model=models/gemini-embedding-001 taskType=%s", req, tc.wantTaskType)
+				}
+				if tc.omitDimensions && req.OutputDimensionality != 0 {
+					t.Errorf("outputDimensionality = %d, want 0 when omitted", req.OutputDimensionality)
+				}
+				if !tc.omitDimensions && req.OutputDimensionality != 3 {
+					t.Errorf("outputDimensionality = %d, want 3", req.OutputDimensionality)
+				}
+			})
+		}
+	})
+
+	t.Run("chunks batches larger than 100", func(t *testing.T) {
+		var batchSizes []int
+		server, calls := embeddingServer(t, func(w http.ResponseWriter, r *http.Request) {
+			var req geminiBatchEmbedRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			batchSizes = append(batchSizes, len(req.Requests))
+			items := make([]geminiEmbeddingValues, len(req.Requests))
+			for i := range items {
+				items[i] = geminiEmbeddingValues{Values: []float64{float64(i + 1), 1, 0}}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(geminiBatchEmbedResponse{Embeddings: items})
+		})
+		cfg := &Config{
+			APIStyle:   APIStyleGemini,
+			BaseURL:    server.URL,
+			Model:      "gemini-embedding-001",
+			Dimensions: 3,
+			RoleStyle:  RoleStyleNone,
+		}
+		client, err := New(cfg, "gemini-key", nil)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		texts := make([]string, 105)
+		for i := range texts {
+			texts[i] = "doc-" + strconv.Itoa(i)
+		}
+		vectors, err := client.Embed(t.Context(), RoleDocument, texts)
+		if err != nil {
+			t.Fatalf("Embed(105): %v", err)
+		}
+		if len(vectors) != 105 {
+			t.Fatalf("len(vectors) = %d, want 105", len(vectors))
+		}
+		if calls.Load() != 2 || len(batchSizes) != 2 || batchSizes[0] != 100 || batchSizes[1] != 5 {
+			t.Fatalf("batchSizes = %v calls = %d, want [100 5]", batchSizes, calls.Load())
+		}
+	})
+
+	t.Run("rejects error status without leaking credential or body", func(t *testing.T) {
+		server, _ := embeddingServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":"quota exceeded for gemini-secret-canary"}`)
+		})
+		cfg := &Config{
+			APIStyle:   APIStyleGemini,
+			BaseURL:    server.URL,
+			Model:      "gemini-embedding-001",
+			Dimensions: 3,
+		}
+		client, err := New(cfg, "gemini-secret-canary", nil)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		_, err = client.Embed(t.Context(), RoleQuery, []string{"hello"})
+		if !fault.HasCode(err, ErrorCodeStatusRejected) || strings.Contains(err.Error(), "gemini-secret-canary") {
+			t.Fatalf("error = %v, want status rejected without leaking secret", err)
+		}
+	})
+}
+
+func TestClientOllamaNativeProtocolOverLoopback(t *testing.T) {
+	var seen recordedRequest
+	server, _ := embeddingServer(t, func(w http.ResponseWriter, r *http.Request) {
+		seen.path = r.URL.Path
+		seen.header = r.Header.Clone()
+		_ = json.NewDecoder(r.Body).Decode(&seen.body)
+		respondJSON(`{"embeddings":[[1,0,0],[0,1,0]]}`)(w, r)
+	})
+	cfg := &Config{
+		APIStyle:        APIStyleOllama,
+		BaseURL:         server.URL,
+		Model:           "bge-m3",
+		Dimensions:      3,
+		DimensionsField: "dimensions",
+		OmitDimensions:  true,
+		RoleStyle:       RoleStyleNone,
+	}
+	client, err := New(cfg, "", nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	vectors, err := client.Embed(t.Context(), RoleDocument, []string{"satu", "dua"})
+	if err != nil || len(vectors) != 2 || vectors[0][0] != 1 || vectors[1][1] != 1 {
+		t.Fatalf("Embed = %v, %v", vectors, err)
+	}
+	if seen.path != "/api/embed" {
+		t.Errorf("path = %q, want /api/embed", seen.path)
+	}
+	if seen.header.Get("Authorization") != "" {
+		t.Errorf("Authorization = %q, want empty without credential", seen.header.Get("Authorization"))
+	}
+	if seen.body["model"] != "bge-m3" || seen.body["truncate"] != true {
+		t.Errorf("body = %v, want model=bge-m3 truncate=true", seen.body)
+	}
+	if _, hasDim := seen.body["dimensions"]; hasDim {
+		t.Errorf("body unexpectedly included dimensions when OmitDimensions=true: %v", seen.body)
+	}
+}
+
+func TestFingerprintPreservesDefaultOpenAIAndDistinguishesAPIStyleAndOmitDimensions(t *testing.T) {
+	emptyStyle := testConfig("https://api.example.com/v1")
+	explicitOpenAI := testConfig("https://api.example.com/v1")
+	explicitOpenAI.APIStyle = APIStyleOpenAI
+
+	fpEmpty, err := Fingerprint(emptyStyle)
+	if err != nil {
+		t.Fatalf("Fingerprint(empty): %v", err)
+	}
+	fpOpenAI, err := Fingerprint(explicitOpenAI)
+	if err != nil {
+		t.Fatalf("Fingerprint(openai): %v", err)
+	}
+	if fpEmpty != fpOpenAI {
+		t.Fatalf("empty api_style (%s) != explicit openai (%s)", fpEmpty, fpOpenAI)
+	}
+
+	geminiCfg := testConfig("https://api.example.com/v1")
+	geminiCfg.APIStyle = APIStyleGemini
+	ollamaCfg := testConfig("https://api.example.com/v1")
+	ollamaCfg.APIStyle = APIStyleOllama
+	omitCfg := testConfig("https://api.example.com/v1")
+	omitCfg.OmitDimensions = true
+
+	fpGemini, _ := Fingerprint(geminiCfg)
+	fpOllama, _ := Fingerprint(ollamaCfg)
+	fpOmit, _ := Fingerprint(omitCfg)
+
+	seen := map[string]string{"openai": fpOpenAI}
+	for name, fp := range map[string]string{"gemini": fpGemini, "ollama": fpOllama, "omit_dimensions": fpOmit} {
+		for otherName, otherFP := range seen {
+			if fp == otherFP {
+				t.Errorf("fingerprint collision between %s and %s: %s", name, otherName, fp)
+			}
+		}
+		seen[name] = fp
+	}
+}

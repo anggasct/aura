@@ -73,7 +73,7 @@ func (s *Service) projectRunOutput(ctx context.Context, ownerID string, req *tur
 		return result, err
 	}
 	if shouldEmbed {
-		s.embedDocumentBestEffort(ctx, embeddedDoc.ID, embeddedDoc.OwnerID, embeddedDoc.Content)
+		s.enqueueEmbed([]Document{embeddedDoc})
 	}
 	return result, nil
 }

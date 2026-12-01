@@ -48,21 +48,32 @@ func TestMeaningfulTokensDropsStopwordsAndFillersWithoutFallback(t *testing.T) {
 	if got, want := MeaningfulTokens(Tokenize("apa itu DNS?")), []string{"DNS"}; !slices.Equal(got, want) {
 		t.Errorf("MeaningfulTokens(apa itu DNS?) = %v, want %v", got, want)
 	}
-	for _, preserved := range []string{"min", "help", "good", "great", "tidak", "bukan", "gak", "nggak", "enggak", "Rivia", "Redis"} {
+	if got, want := MeaningfulTokens(Tokenize("emang ada compaction?")), []string{"compaction"}; !slices.Equal(got, want) {
+		t.Errorf("MeaningfulTokens(emang ada compaction?) = %v, want %v", got, want)
+	}
+	for _, filler := range []string{"emang", "emg", "memang", "cuma", "doang", "kalo", "kayak", "gitu", "lah", "terus", "mungkin", "mau", "pengen", "pake", "buat", "jadi", "sama", "dulu", "skrg", "tau", "liat", "nanya", "bilang", "blm", "sdh", "wkwk", "haha", "hmm", "does", "did", "has", "have", "had", "been", "being", "will", "shall", "might", "must", "may", "also", "too", "very", "quite", "pretty", "basically", "literally", "anyway", "well", "probably", "perhaps", "yo", "sup"} {
+		if got := MeaningfulTokens([]string{filler}); len(got) != 0 {
+			t.Errorf("MeaningfulTokens(%q) = %v, want empty", filler, got)
+		}
+	}
+	for _, preserved := range []string{"min", "max", "help", "good", "great", "get", "set", "run", "check", "log", "bug", "fix", "test", "build", "sync", "deploy", "compaction", "memory", "config", "token", "tidak", "bukan", "gak", "nggak", "enggak", "no", "not", "never", "Rivia", "Redis"} {
 		if got := MeaningfulTokens([]string{preserved}); !slices.Equal(got, []string{preserved}) {
 			t.Errorf("MeaningfulTokens(%q) = %v, want preserved", preserved, got)
+		}
+		if got := FilterStopwords([]string{preserved}); !slices.Equal(got, []string{preserved}) {
+			t.Errorf("FilterStopwords(%q) = %v, want preserved", preserved, got)
 		}
 	}
 }
 
 func TestIsNoiseQueryClassifiesFillerVsRealQueries(t *testing.T) {
-	noise := []string{"ok", "halo", "helo", "thanks", "ok thanks", "ya", "kok lama", "coba lu kasih saran", "   ", "yo"}
+	noise := []string{"ok", "halo", "helo", "thanks", "ok thanks", "ya", "kok lama", "coba lu kasih saran", "emang ada sih?", "wkwk iya deh", "   ", "yo"}
 	for _, q := range noise {
 		if !IsNoiseQuery(q) {
 			t.Errorf("IsNoiseQuery(%q) = false, want true", q)
 		}
 	}
-	realQueries := []string{"refund policy", "PR #426", "AI", "GO", "KB", "DB", "v2.1", "src/main.go", "Q3 revenue"}
+	realQueries := []string{"refund policy", "emang ada compaction?", "PR #426", "AI", "GO", "KB", "DB", "v2.1", "src/main.go", "Q3 revenue"}
 	for _, q := range realQueries {
 		if IsNoiseQuery(q) {
 			t.Errorf("IsNoiseQuery(%q) = true, want false", q)

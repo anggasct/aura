@@ -1592,6 +1592,9 @@
         "embedding": {
           "type": "object",
           "properties": {
+            "api_style": {
+              "type": "string"
+            },
             "base_url": {
               "type": "string"
             },
@@ -1603,6 +1606,9 @@
             },
             "dimensions_field": {
               "type": "string"
+            },
+            "omit_dimensions": {
+              "type": "boolean"
             },
             "credential_ref": {
               "type": "string",

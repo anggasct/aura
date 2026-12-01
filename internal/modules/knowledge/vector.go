@@ -78,6 +78,7 @@ type MemoryIndexConfig struct {
 	Fingerprint string
 	Dimensions  int
 	MaxMemory   int64
+	MinCosine   float32
 	Now         func() time.Time
 }
 
@@ -107,6 +108,7 @@ type MemoryIndex struct {
 	fingerprint string
 	dimensions  int
 	limit       int64
+	minCosine   float32
 	now         func() time.Time
 	queue       chan loadRequest
 
@@ -126,6 +128,10 @@ func NewMemoryIndex(cfg *MemoryIndexConfig) (*MemoryIndex, error) {
 	if cfg.Fingerprint == "" || cfg.Dimensions <= 0 || cfg.MaxMemory <= 0 {
 		return nil, Errorf(ErrorCodeInvalidArgument, "fingerprint, dimensions and a memory limit are required")
 	}
+	minCosine := cfg.MinCosine
+	if minCosine <= 0 {
+		minCosine = defaultMinVectorCosine
+	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
@@ -134,7 +140,7 @@ func NewMemoryIndex(cfg *MemoryIndexConfig) (*MemoryIndex, error) {
 	close(idle)
 	return &MemoryIndex{
 		reader: cfg.Reader, loader: cfg.Loader, fingerprint: cfg.Fingerprint, dimensions: cfg.Dimensions,
-		limit: cfg.MaxMemory, now: now, queue: make(chan loadRequest, loadQueueDepth),
+		limit: cfg.MaxMemory, minCosine: minCosine, now: now, queue: make(chan loadRequest, loadQueueDepth),
 		entries: map[string]*vectorEntry{}, pending: map[string]struct{}{}, rejected: map[string]rejection{}, idle: idle,
 	}, nil
 }

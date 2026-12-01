@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -20,6 +21,17 @@ type vectorPath struct {
 	embedder Embedder
 	settings *EmbeddingSettings
 	timeout  time.Duration
+	logger   *slog.Logger
+}
+
+func (p *vectorPath) logFallback(ctx context.Context, code string) {
+	if p == nil || p.logger == nil {
+		return
+	}
+	p.logger.WarnContext(ctx, "embedding query failed; falling back to lexical recall",
+		"component", "knowledge",
+		"error_code", code,
+	)
 }
 
 func (p *vectorPath) allows(class principal.Class) bool {
@@ -64,10 +76,12 @@ func (p *vectorPath) search(ctx context.Context, collections []string, request *
 	defer cancel()
 	vectors, err := p.embedder.Embed(embedCtx, EmbedRoleQuery, []string{text})
 	if err != nil || len(vectors) != 1 {
+		p.logFallback(ctx, embedding.FallbackErrorCode(err))
 		return nil, ModeLexicalFallback
 	}
 	query, ok := embedding.Normalize(vectors[0], p.settings.Dimensions)
 	if !ok {
+		p.logFallback(ctx, string(embedding.ErrorCodeVectorInvalid))
 		return nil, ModeLexicalFallback
 	}
 	if request.LabelPrefix != "" {

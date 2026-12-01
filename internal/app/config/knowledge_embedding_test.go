@@ -29,7 +29,8 @@ func TestLoad_KnowledgeEmbeddingAppliesDefaults(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	embedding := result.Config.Knowledge.Embedding
-	if embedding.DimensionsField != "dimensions" || embedding.RoleStyle != knowledge.EmbeddingRoleNone ||
+	if embedding.APIStyle != knowledge.EmbeddingAPIStyleOpenAI || embedding.OmitDimensions ||
+		embedding.DimensionsField != "dimensions" || embedding.RoleStyle != knowledge.EmbeddingRoleNone ||
 		embedding.BatchSize != 96 || embedding.MaxMemory != 256<<20 || embedding.PublicQueries || !embedding.CredentialRef.IsZero() {
 		t.Fatalf("defaults = %+v", embedding)
 	}
@@ -194,5 +195,61 @@ func TestLoad_KnowledgeSectionKeepsVersionGateFirst(t *testing.T) {
 	_, err := Load(writeDiscordConfig(t, "version: 2\nknowledge:\n  embedding:\n    bogus: 1\n"))
 	if code, ok := codeOf(err); !ok || code != ErrorCodeVersionUnsupported {
 		t.Fatalf("error = %v, want the version gate", err)
+	}
+}
+
+func TestLoad_KnowledgeEmbeddingAPIStylesAndOmitDimensions(t *testing.T) {
+	geminiFields := `    api_style: gemini
+    base_url: https://generativelanguage.googleapis.com
+    model: gemini-embedding-001
+    dimensions: 768
+    credential_ref: env://GEMINI_API_KEY
+`
+	res, err := Load(writeDiscordConfig(t, embeddingConfig(geminiFields)))
+	if err != nil {
+		t.Fatalf("Load(gemini): %v", err)
+	}
+	if res.Config.Knowledge.Embedding.APIStyle != knowledge.EmbeddingAPIStyleGemini {
+		t.Fatalf("api_style = %q, want gemini", res.Config.Knowledge.Embedding.APIStyle)
+	}
+
+	ollamaFields := `    api_style: ollama
+    base_url: http://127.0.0.1:11434
+    model: bge-m3
+    dimensions: 1024
+    dimensions_field: ""
+    omit_dimensions: true
+`
+	ollamaRes, err := Load(writeDiscordConfig(t, embeddingConfig(ollamaFields)))
+	if err != nil {
+		t.Fatalf("Load(ollama): %v", err)
+	}
+	if ollamaRes.Config.Knowledge.Embedding.APIStyle != knowledge.EmbeddingAPIStyleOllama || !ollamaRes.Config.Knowledge.Embedding.OmitDimensions {
+		t.Fatalf("ollama embedding = %+v", ollamaRes.Config.Knowledge.Embedding)
+	}
+
+	for name, tc := range map[string]struct {
+		fields string
+		detail string
+	}{
+		"invalid api_style": {
+			fields: validEmbeddingFields + "    api_style: bedrock\n",
+			detail: "api_style: config_invalid: must be openai, gemini or ollama",
+		},
+		"gemini with input_type": {
+			fields: geminiFields + "    role_style: input_type\n",
+			detail: "role_style: config_invalid: input_type is only supported with api_style openai",
+		},
+		"ollama with input_type": {
+			fields: ollamaFields + "    role_style: input_type\n",
+			detail: "role_style: config_invalid: input_type is only supported with api_style openai",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(writeDiscordConfig(t, embeddingConfig(tc.fields)))
+			if err == nil || !strings.Contains(problemText(err, tc.detail), tc.detail) {
+				t.Fatalf("error = %v, want detail %q", err, tc.detail)
+			}
+		})
 	}
 }

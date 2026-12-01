@@ -83,8 +83,6 @@ func (s *Service) projectBatch(ctx context.Context, ownerID string, req *turn.Tu
 	if err != nil {
 		return result, err
 	}
-	for i := range toEmbed {
-		s.embedDocumentBestEffort(ctx, toEmbed[i].ID, toEmbed[i].OwnerID, toEmbed[i].Content)
-	}
+	s.enqueueEmbed(toEmbed)
 	return result, nil
 }

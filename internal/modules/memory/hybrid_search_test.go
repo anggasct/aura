@@ -1017,6 +1017,9 @@ func TestMemoryEmbeddingRespectsOptInSecretsPublicQueriesFingerprintAndFallback(
 		if err != nil || res.Indexed != 1 {
 			t.Fatalf("ProjectBatch = (%+v, %v), want indexed=1", res, err)
 		}
+		if drained := service.DrainEmbedQueue(t.Context()); drained != 1 {
+			t.Fatalf("DrainEmbedQueue = %d, want 1", drained)
+		}
 		if !lockFree {
 			t.Fatal("ProjectBatch held projectMu while invoking Embed")
 		}

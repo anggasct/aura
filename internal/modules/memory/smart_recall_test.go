@@ -47,6 +47,9 @@ func TestMemoryRecallFallsBackToOROnNaturalQueries(t *testing.T) {
 	seedScoredDoc(t, store, "mem-id-partial", "liburan singkat akhir pekan", 2, now.Add(-24*time.Hour))
 	seedScoredDoc(t, store, "mem-en-plan", "postgres migration schedule finalized", 3, now.Add(-10*24*time.Hour))
 	seedScoredDoc(t, store, "mem-unrelated", "catatan belanja sayur mingguan", 4, now.Add(-time.Hour))
+	for i := range 20 {
+		seedScoredDoc(t, store, fmt.Sprintf("mem-bg-%02d", i), fmt.Sprintf("catatan harian nomor %d", i), int64(5+i), now.Add(-time.Duration(2+i)*time.Hour))
+	}
 
 	idHits, err := service.Recall(ctx, &RecallRequest{
 		OwnerID:   "owner-1",

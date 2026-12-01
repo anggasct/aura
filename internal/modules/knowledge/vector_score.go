@@ -2,12 +2,15 @@ package knowledge
 
 import (
 	"context"
+	"math"
 	"slices"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/anggasct/aura/internal/platform/embedding"
 )
+
+const defaultMinVectorCosine = float32(0.25)
 
 type scoredRow struct {
 	score float32
@@ -54,8 +57,11 @@ type scoreTask struct {
 	entry, from, to int
 }
 
-func scoreEntries(ctx context.Context, entries []*vectorEntry, query []float32, depth int, allowedRows map[int64]struct{}) ([]scoredRow, error) {
+func scoreEntries(ctx context.Context, entries []*vectorEntry, query []float32, depth int, allowedRows map[int64]struct{}, minCosine float32) ([]scoredRow, error) {
 	dimensions := len(query)
+	if minCosine <= 0 {
+		minCosine = defaultMinVectorCosine
+	}
 	var tasks []scoreTask
 	for i, entry := range entries {
 		rows := len(entry.rowIDs)
@@ -82,7 +88,11 @@ func scoreEntries(ctx context.Context, entries []*vectorEntry, query []float32, 
 						continue
 					}
 				}
-				candidate := scoredRow{score: embedding.Dot(query, entry.values[row*dimensions:(row+1)*dimensions]), rowID: entry.rowIDs[row], entry: task.entry, row: row}
+				score := embedding.Dot(query, entry.values[row*dimensions:(row+1)*dimensions])
+				if score < minCosine || math.IsNaN(float64(score)) || math.IsInf(float64(score), 0) {
+					continue
+				}
+				candidate := scoredRow{score: score, rowID: entry.rowIDs[row], entry: task.entry, row: row}
 				top.offer(&candidate)
 			}
 			results[n] = top
@@ -175,7 +185,7 @@ func (v *memoryView) searchWithAllowed(ctx context.Context, query []float32, dep
 	if len(query) != v.index.dimensions || depth <= 0 || depth > SearchDepth {
 		return nil, Errorf(ErrorCodeInvalidArgument, "vector query needs %d dimensions and a depth between 1 and %d", v.index.dimensions, SearchDepth)
 	}
-	rows, err := scoreEntries(ctx, v.entries, query, depth, allowed)
+	rows, err := scoreEntries(ctx, v.entries, query, depth, allowed, v.index.minCosine)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}

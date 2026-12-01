@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -660,4 +661,83 @@ func (h *recordingLogHandler) warnings() []slog.Record {
 		}
 	}
 	return out
+}
+
+func TestProfileSearchFactVectorsCosineFloorAndFallbackWarning(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	_, db := newTestSQLiteStore(t)
+	handler := &recordingLogHandler{}
+	embedder := &profileTestEmbedder{
+		vectors: map[string][]float32{
+			"query-floor": {1, 0, 0},
+		},
+	}
+	cfg := Default()
+	cfg.EmbeddingEnabled = true
+	mod, err := New(t.Context(), &Deps{
+		Config:    cfg,
+		DB:        db,
+		Scanner:   secret.New(),
+		Embedder:  embedder,
+		Embedding: &EmbeddingSettings{Fingerprint: "fp-floor", Dimensions: 3},
+		Logger:    slog.New(handler),
+	})
+	if err != nil {
+		t.Fatalf("profile.New: %v", err)
+	}
+	store := mod.store
+	highFact := &Fact{
+		ID: "pf-high", OwnerID: principal.OwnerID, Category: "workflow", Key: "editor", Value: "neovim",
+		ValueDigest: ValueDigest("neovim"), Status: StatusActive, Origin: OriginOwner, OwnerVerified: true,
+		Confidence: 1, ConfidencePolicy: ConfidencePolicyV1, CreatedAt: now, UpdatedAt: now,
+	}
+	lowFact := &Fact{
+		ID: "pf-low", OwnerID: principal.OwnerID, Category: "workflow", Key: "shell", Value: "fish",
+		ValueDigest: ValueDigest("fish"), Status: StatusActive, Origin: OriginOwner, OwnerVerified: true,
+		Confidence: 1, ConfidencePolicy: ConfidencePolicyV1, CreatedAt: now, UpdatedAt: now,
+	}
+	for _, fact := range []*Fact{highFact, lowFact} {
+		if err := store.InsertFact(t.Context(), fact); err != nil {
+			t.Fatalf("InsertFact(%s): %v", fact.ID, err)
+		}
+	}
+	if err := store.upsertFactEmbeddings(t.Context(), "fp-floor", []profileVectorWrite{
+		{FactID: highFact.ID, FactKey: highFact.Key, FactValue: highFact.Value, ContentSHA256: factContentSHA256(factEmbedText(highFact.Key, highFact.Value)), Vector: []float32{0.8, 0.6, 0}, CreatedAt: now},
+		{FactID: lowFact.ID, FactKey: lowFact.Key, FactValue: lowFact.Value, ContentSHA256: factContentSHA256(factEmbedText(lowFact.Key, lowFact.Value)), Vector: []float32{0.15, float32(math.Sqrt(1 - 0.15*0.15)), 0}, CreatedAt: now},
+	}); err != nil {
+		t.Fatalf("upsertFactEmbeddings: %v", err)
+	}
+
+	hits, ran, err := store.searchFactVectors(t.Context(), principal.OwnerID, "", "query-floor", 10, now)
+	if err != nil || !ran {
+		t.Fatalf("searchFactVectors = (%+v, ran=%t, err=%v)", hits, ran, err)
+	}
+	if len(hits) != 1 || hits[0].fact.ID != highFact.ID {
+		t.Fatalf("hits = %+v, want only %s above 0.25 floor", hits, highFact.ID)
+	}
+
+	embedder.mu.Lock()
+	embedder.err = embedding.Errorf(embedding.ErrorCodeStatusRejected, "the embedding provider answered with status 429")
+	embedder.mu.Unlock()
+	fallbackHits, fallbackRan, err := store.searchFactVectors(t.Context(), principal.OwnerID, "", "secret-profile-canary-88", 10, now)
+	if err != nil || fallbackRan || len(fallbackHits) != 0 {
+		t.Fatalf("searchFactVectors(error) = (%+v, ran=%t, err=%v), want graceful fallback", fallbackHits, fallbackRan, err)
+	}
+	warnings := handler.warnings()
+	if len(warnings) == 0 {
+		t.Fatal("expected warning log on profile embedding query fallback")
+	}
+	var gotErrorCode string
+	warnings[len(warnings)-1].Attrs(func(attr slog.Attr) bool {
+		if attr.Key == "error_code" {
+			gotErrorCode = attr.Value.String()
+		}
+		if strings.Contains(attr.Value.String(), "secret-profile-canary-88") {
+			t.Errorf("warning attr leaked raw query text: %s=%s", attr.Key, attr.Value.String())
+		}
+		return true
+	})
+	if gotErrorCode != string(embedding.ErrorCodeStatusRejected) {
+		t.Fatalf("warning error_code = %q, want %q", gotErrorCode, embedding.ErrorCodeStatusRejected)
+	}
 }

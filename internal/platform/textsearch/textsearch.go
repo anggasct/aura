@@ -71,11 +71,23 @@ func isConversationalFiller(token string) bool {
 		"yes", "yeah", "yep", "nope", "nah", "sure", "cool", "nice", "just", "really",
 		"maybe", "actually", "give", "tell", "what", "how", "why", "who", "when", "where",
 		"can", "could", "would", "should",
+		"does", "did", "has", "have", "had", "been", "being", "will", "shall", "might",
+		"must", "may", "also", "too", "very", "quite", "pretty", "basically", "literally",
+		"anyway", "well", "probably", "perhaps", "yo", "sup",
 		"helo", "halo", "hai", "oke", "okey", "sip", "siap", "makasih", "terima",
 		"coba", "lu", "lo", "gue", "gw", "kamu", "kau", "kasih", "minta", "tolong",
 		"saran", "kok", "lama", "bantu", "gimana", "bagaimana", "kenapa", "mengapa",
 		"apa", "aja", "saja", "banget", "bgt", "deh", "sih", "yah", "yuk", "iya",
-		"udah", "tuh", "nya", "bro", "gan", "kak", "mas", "mbak":
+		"udah", "tuh", "nya", "bro", "gan", "kak", "mas", "mbak",
+		"emang", "emg", "memang", "mmg", "cuma", "cuman", "doang", "hanya", "kalo", "kalau",
+		"kayak", "kaya", "kyk", "kayaknya", "sepertinya", "gitu", "gini", "begitu", "begini",
+		"lah", "kah", "pun", "lho", "masa", "masak", "terus", "trus", "trs", "habis", "abis",
+		"paling", "malah", "padahal", "lagian", "bener", "beneran", "serius", "kira",
+		"mungkin", "barangkali", "mau", "pengen", "pingin", "ingin", "boleh", "harus", "mesti",
+		"pake", "pakai", "buat", "biar", "supaya", "jadi", "sama", "dulu", "nanti",
+		"sekarang", "skrg", "tahu", "tau", "ngerti", "paham", "lihat", "liat", "tanya", "nanya",
+		"bilang", "ngomong", "ingat", "inget", "belom", "blm", "sdh",
+		"wkwk", "wkwkwk", "haha", "hehe", "hmm", "hm", "oh", "ah":
 		return true
 	default:
 		return false

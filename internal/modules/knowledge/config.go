@@ -22,6 +22,10 @@ const (
 )
 
 const (
+	EmbeddingAPIStyleOpenAI = embedding.APIStyleOpenAI
+	EmbeddingAPIStyleGemini = embedding.APIStyleGemini
+	EmbeddingAPIStyleOllama = embedding.APIStyleOllama
+
 	EmbeddingRoleNone      = embedding.RoleStyleNone
 	EmbeddingRoleInputType = embedding.RoleStyleInputType
 	EmbeddingRolePrefix    = embedding.RoleStylePrefix
@@ -87,10 +91,12 @@ type RerankConfig struct {
 }
 
 type EmbeddingConfig struct {
+	APIStyle        string             `json:"api_style,omitempty"`
 	BaseURL         string             `json:"base_url"`
 	Model           string             `json:"model"`
 	Dimensions      int                `json:"dimensions"`
 	DimensionsField string             `json:"dimensions_field"`
+	OmitDimensions  bool               `json:"omit_dimensions,omitempty"`
 	CredentialRef   secret.Ref         `json:"credential_ref,omitzero"`
 	RoleStyle       string             `json:"role_style"`
 	QueryPrefix     string             `json:"query_prefix,omitempty"`
@@ -106,6 +112,7 @@ func Default() Config {
 
 func (*EmbeddingConfig) Default() any {
 	return EmbeddingConfig{
+		APIStyle:        EmbeddingAPIStyleOpenAI,
 		DimensionsField: DefaultEmbeddingDimensionsField,
 		RoleStyle:       EmbeddingRoleNone,
 		BatchSize:       DefaultEmbeddingBatchSize,
@@ -129,10 +136,12 @@ func (e *EmbeddingConfig) ClientConfig() embedding.Config {
 		return embedding.Config{}
 	}
 	return embedding.Config{
+		APIStyle:        e.APIStyle,
 		BaseURL:         e.BaseURL,
 		Model:           e.Model,
 		Dimensions:      e.Dimensions,
 		DimensionsField: e.DimensionsField,
+		OmitDimensions:  e.OmitDimensions,
 		RoleStyle:       e.RoleStyle,
 		QueryPrefix:     e.QueryPrefix,
 		DocumentPrefix:  e.DocumentPrefix,
@@ -189,6 +198,15 @@ func (c *Config) Validate() error {
 
 func validateEmbedding(cfg *EmbeddingConfig) []error {
 	var problems []error
+	apiStyle := cfg.APIStyle
+	if apiStyle == "" {
+		apiStyle = EmbeddingAPIStyleOpenAI
+	}
+	switch apiStyle {
+	case EmbeddingAPIStyleOpenAI, EmbeddingAPIStyleGemini, EmbeddingAPIStyleOllama:
+	default:
+		problems = append(problems, configkit.Invalid("embedding.api_style", "must be openai, gemini or ollama"))
+	}
 	if _, err := egress.ParseServiceEndpoint(cfg.BaseURL); err != nil {
 		problems = append(problems, configkit.Invalid(embeddingBaseURLField, err.Error()))
 	}
@@ -198,8 +216,10 @@ func validateEmbedding(cfg *EmbeddingConfig) []error {
 	if cfg.Dimensions < 1 || cfg.Dimensions > MaxEmbeddingDimensions {
 		problems = append(problems, configkit.Invalid("embedding.dimensions", fmt.Sprintf("is required and must be between 1 and %d", MaxEmbeddingDimensions)))
 	}
-	problems = append(problems, validateEmbeddingField(cfg.DimensionsField)...)
-	problems = append(problems, validateEmbeddingRole(cfg)...)
+	if !cfg.OmitDimensions || cfg.DimensionsField != "" {
+		problems = append(problems, validateEmbeddingField(cfg.DimensionsField)...)
+	}
+	problems = append(problems, validateEmbeddingRole(cfg, apiStyle)...)
 	if cfg.BatchSize < 1 || cfg.BatchSize > MaxEmbeddingBatchSize {
 		problems = append(problems, configkit.Invalid("embedding.batch_size", fmt.Sprintf("must be between 1 and %d", MaxEmbeddingBatchSize)))
 	}
@@ -271,10 +291,17 @@ func validateEmbeddingField(field string) []error {
 	return nil
 }
 
-func validateEmbeddingRole(cfg *EmbeddingConfig) []error {
+func validateEmbeddingRole(cfg *EmbeddingConfig, apiStyle string) []error {
 	var problems []error
 	switch cfg.RoleStyle {
-	case EmbeddingRoleNone, EmbeddingRoleInputType:
+	case EmbeddingRoleNone:
+		if cfg.QueryPrefix != "" || cfg.DocumentPrefix != "" {
+			problems = append(problems, configkit.Invalid("embedding", "prefixes require role_style prefix"))
+		}
+	case EmbeddingRoleInputType:
+		if apiStyle != EmbeddingAPIStyleOpenAI {
+			problems = append(problems, configkit.Invalid("embedding.role_style", "input_type is only supported with api_style openai"))
+		}
 		if cfg.QueryPrefix != "" || cfg.DocumentPrefix != "" {
 			problems = append(problems, configkit.Invalid("embedding", "prefixes require role_style prefix"))
 		}
