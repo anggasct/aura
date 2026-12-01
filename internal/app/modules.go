@@ -98,6 +98,7 @@ import (
 	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
+	"github.com/anggasct/aura/internal/platform/vision"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
@@ -381,9 +382,19 @@ func (b *build) buildBuiltinTools(context.Context) error {
 	if err := b.registerModule("shellexec", shellMod); err != nil {
 		return err
 	}
+	var visionIngester filesystem.VisionIngester
+	if svc := b.sharedVisionService(); svc != nil {
+		visionIngester = svc
+	}
+	var artifactOpener filesystem.SessionArtifactOpener
+	if b.artifacts != nil {
+		artifactOpener = sessionArtifactOpener{store: b.artifacts}
+	}
 	fsMod, err := filesystem.New(&filesystem.Deps{
 		Workspace:    toolsCfg.Workspace,
 		TaintTracker: b.workspaceTracker,
+		Vision:       visionIngester,
+		Artifacts:    artifactOpener,
 	})
 	if err != nil {
 		return err
@@ -409,6 +420,25 @@ func (b *build) buildBuiltinTools(context.Context) error {
 		return err
 	}
 	return b.registerModule("search", searchMod)
+}
+
+type sessionArtifactOpener struct {
+	store storage.ArtifactStore
+}
+
+func (o sessionArtifactOpener) OpenForSession(ctx context.Context, sessionID, refID string) (io.ReadCloser, string, error) {
+	if o.store == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(refID) == "" {
+		return nil, "", vision.Errorf(vision.ErrorCodeVisionArtifactUnavailable, "artifact is not available in this session")
+	}
+	stream, meta, err := o.store.Open(ctx, refID)
+	if err != nil {
+		return nil, "", vision.Errorf(vision.ErrorCodeVisionArtifactUnavailable, "artifact is not available in this session")
+	}
+	if meta.SessionID != sessionID {
+		_ = stream.Close()
+		return nil, "", vision.Errorf(vision.ErrorCodeVisionArtifactUnavailable, "artifact is not available in this session")
+	}
+	return stream, meta.Filename, nil
 }
 
 func (b *build) buildServerWorkflows(ctx context.Context) error {
@@ -2519,6 +2549,7 @@ type channelBuildContext struct {
 	router       *auraagent.Router
 	db           *sql.DB
 	artifactRoot string
+	visionSvc    *vision.Service
 	owners       *principal.Resolver
 	principalRec *telemetry.PrincipalRecorder
 	accessRec    *telemetry.AccessRecorder
@@ -2538,7 +2569,7 @@ type serverChannelResult struct {
 	accessRecorder *telemetry.AccessRecorder
 }
 
-func buildServerChannels(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger) (serverChannelResult, error) {
+func buildServerChannels(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, visionSvc ...*vision.Service) (serverChannelResult, error) {
 	accessRecorder, err := telemetry.NewAccessRecorder(mp)
 	if err != nil {
 		return serverChannelResult{}, err
@@ -2547,7 +2578,14 @@ func buildServerChannels(cfg *appconfig.Config, router *auraagent.Router, db *sq
 	anyEnabled := cfg != nil && (cfg.Channels.Discord.Enabled || cfg.Channels.Telegram.Enabled || cfg.Channels.Email.Enabled)
 	var bc *channelBuildContext
 	if anyEnabled {
-		bc, err = newChannelBuildContext(cfg, router, db, artifactRoot, mp, accessRecorder, runs, commands, logger)
+		var sharedVision *vision.Service
+		if len(visionSvc) > 0 {
+			sharedVision = visionSvc[0]
+		}
+		if sharedVision == nil {
+			sharedVision = newVisionService(cfg, db, artifactRoot)
+		}
+		bc, err = newChannelBuildContext(cfg, router, db, artifactRoot, sharedVision, mp, accessRecorder, runs, commands, logger)
 		if err != nil {
 			return serverChannelResult{}, err
 		}
@@ -2591,7 +2629,7 @@ func buildServerChannels(cfg *appconfig.Config, router *auraagent.Router, db *sq
 	return result, nil
 }
 
-func newChannelBuildContext(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, accessRecorder *telemetry.AccessRecorder, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger) (*channelBuildContext, error) {
+func newChannelBuildContext(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, visionSvc *vision.Service, mp metric.MeterProvider, accessRecorder *telemetry.AccessRecorder, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger) (*channelBuildContext, error) {
 	if router == nil {
 		return nil, errors.New("persona router must not be nil")
 	}
@@ -2612,6 +2650,7 @@ func newChannelBuildContext(cfg *appconfig.Config, router *auraagent.Router, db 
 		router:       router,
 		db:           db,
 		artifactRoot: artifactRoot,
+		visionSvc:    visionSvc,
 		owners:       owners,
 		principalRec: principalRec,
 		accessRec:    accessRecorder,
@@ -2652,7 +2691,9 @@ func buildDiscordAdapter(cfg *appconfig.Config, account *discord.Account, db *sq
 	full.Sessions = sessions
 	full.SessionResolver = resolver
 	full.SecretVault = appconfig.BuildSecretVault(cfg)
-	full.Vision = newVisionService(cfg, db, artifactRoot)
+	if full.Vision == nil {
+		full.Vision = newVisionService(cfg, db, artifactRoot)
+	}
 	return discord.New(&full)
 }
 
@@ -2684,6 +2725,7 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 			Access:            &settings,
 			Commands:          bc.commands,
 			OwnerLocation:     ownerLoc,
+			Vision:            bc.visionSvc,
 			OnAdmitted: func(ctx context.Context, class principal.Class) {
 				bc.principalRec.Admitted(ctx, string(class), principal.ChannelDiscord)
 			},
@@ -2741,7 +2783,10 @@ func buildTelegramAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channe
 	}
 	vault := appconfig.BuildSecretVault(bc.cfg)
 	ledger := turnstore.NewDedupeStore(bc.db)
-	visionSvc := newVisionService(bc.cfg, bc.db, bc.artifactRoot)
+	visionSvc := bc.visionSvc
+	if visionSvc == nil {
+		visionSvc = newVisionService(bc.cfg, bc.db, bc.artifactRoot)
+	}
 	settings := channelAccessSettings(bc.cfg, bc.db, bc.accessRec, bc.runs)
 	ownerLoc := ownerLocation(bc.cfg)
 	adapters := make(telegram.Adapters, 0, len(bc.cfg.Channels.Telegram.Accounts))
@@ -2818,7 +2863,10 @@ func buildEmailAdapters(bc *channelBuildContext, ownerRoute *approval.OwnerRoute
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	visionSvc := newVisionService(bc.cfg, bc.db, bc.artifactRoot)
+	visionSvc := bc.visionSvc
+	if visionSvc == nil {
+		visionSvc = newVisionService(bc.cfg, bc.db, bc.artifactRoot)
+	}
 	adapters := make(email.Adapters, 0, len(bc.cfg.Channels.Email.Accounts))
 	ports := make([]runtimechannelhost.ChannelPort, 0, len(bc.cfg.Channels.Email.Accounts))
 	for i := range bc.cfg.Channels.Email.Accounts {

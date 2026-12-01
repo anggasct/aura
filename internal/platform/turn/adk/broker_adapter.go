@@ -149,12 +149,14 @@ func (e *BrokerExecutor) Execute(ctx context.Context, request *BuiltinToolReques
 		SessionRecord: slices.Clone(request.SessionRecord), Unattended: request.Unattended, WebOnlyRelief: request.WebOnlyRelief,
 		Origin: request.Origin, ReplyContext: slices.Clone(request.ReplyContext), WakeupDepth: request.WakeupDepth,
 		ContentTaintTracked: request.ContentTaintTracked,
+		VisionSupported:     request.VisionSupported,
 	})
 	if err != nil {
 		return BuiltinToolResult{}, err
 	}
 	return BuiltinToolResult{
 		Output:           result.Output,
+		ImageRefs:        result.ImageRefs,
 		Untrusted:        result.Untrusted,
 		WorkspaceTainted: result.WorkspaceTainted,
 	}, nil

@@ -153,6 +153,22 @@ func (f *FallbackAdapter) Capabilities() (Capabilities, bool) {
 	return routeCapabilities(f.route, f.definitions)
 }
 
+func (f *FallbackAdapter) SupportsVision() bool {
+	if f == nil {
+		return false
+	}
+	return routeSupportsVision(f.route, f.definitions)
+}
+
+func routeSupportsVision(route ModelRoute, definitions map[string]Definition) bool {
+	for _, candidate := range route.Candidates {
+		if def, ok := definitions[candidate]; ok && def.Capabilities.Vision {
+			return true
+		}
+	}
+	return false
+}
+
 func routeCapabilities(route ModelRoute, definitions map[string]Definition) (Capabilities, bool) {
 	if len(route.Candidates) == 0 {
 		return Capabilities{}, false

@@ -262,6 +262,13 @@ func (b *Broker) runJournaledTool(ctx context.Context, call *journaledTool) (enc
 		encoded, encErr := encodeOutcomeFailureWithMeta(classified.Code, classified.Detail, errorCode, call.retryAttempts, call.retryExhausted)
 		return encoded, false, encErr
 	}
+	validatedRefs, refErr := validateResultImageRefs(result.ImageRefs)
+	if refErr != nil {
+		classified := b.classifyExecutionError(ctx, call.canonical, refErr)
+		failure, encErr := encodeOutcomeFailure(classified.Code, classified.Detail)
+		return failure, false, encErr
+	}
+	result.ImageRefs = validatedRefs
 	secrets := b.secretValues()
 	result.Output = redactOutput(result.Output, secrets)
 	result.ErrorCode = sanitizeErrorCode(result.ErrorCode)

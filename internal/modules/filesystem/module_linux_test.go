@@ -27,8 +27,8 @@ func TestModuleRegistersAndExecutesWorkspaceTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if len(mod.Tools()) != 6 {
-		t.Fatalf("Tools() count = %d, want 6", len(mod.Tools()))
+	if len(mod.Tools()) != 7 {
+		t.Fatalf("Tools() count = %d, want 7", len(mod.Tools()))
 	}
 
 	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), effect.Schema(), storage.Schema())

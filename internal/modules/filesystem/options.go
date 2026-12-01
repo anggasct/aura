@@ -1,17 +1,31 @@
 package filesystem
 
 import (
+	"context"
 	"errors"
+	"io"
 	"path/filepath"
 
+	"github.com/anggasct/aura/internal/platform/vision"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
+
+type VisionIngester interface {
+	Ingest(ctx context.Context, req *vision.IngestRequest) (vision.ImagePart, error)
+	MaxEncodedBytes() int64
+}
+
+type SessionArtifactOpener interface {
+	OpenForSession(ctx context.Context, sessionID, refID string) (io.ReadCloser, string, error)
+}
 
 type Options struct {
 	Workspace     string
 	MaxFileBytes  int64
 	MaxDirEntries int
 	TaintTracker  *workspace.Tracker
+	Vision        VisionIngester
+	Artifacts     SessionArtifactOpener
 }
 
 func validateOptions(options *Options) error {

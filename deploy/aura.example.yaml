@@ -149,6 +149,7 @@ context:
     max_source_tokens: 32768
     max_output_tokens: 2048
 
+# Governs both channel image attachments and the built-in inspect_image tool.
 vision:
   enabled: true
   max_encoded_bytes: 20971520

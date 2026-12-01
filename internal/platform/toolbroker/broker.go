@@ -30,6 +30,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolcall"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
+	"github.com/anggasct/aura/internal/platform/vision"
 )
 
 type ToolRequest struct {
@@ -70,23 +71,25 @@ type ToolRequest struct {
 	WakeupDepth         int
 	ContentTaintTracked bool
 	PreviewDigest       string
+	VisionSupported     bool
 
 	AllocateEventSequence bool
 }
 
 type ToolResult struct {
-	ToolName         string          `json:"tool_name"`
-	ToolVersion      string          `json:"tool_version"`
-	Class            ResultClass     `json:"class"`
-	Untrusted        bool            `json:"untrusted"`
-	WorkspaceTainted bool            `json:"workspace_tainted,omitempty"`
-	Output           json.RawMessage `json:"output"`
-	Truncated        bool            `json:"truncated"`
-	ErrorCode        string          `json:"error_code,omitempty"`
-	Diagnostic       string          `json:"diagnostic,omitempty"`
-	Audit            json.RawMessage `json:"-"`
-	TransientStatus  int             `json:"-"`
-	TransientReason  string          `json:"-"`
+	ToolName         string            `json:"tool_name"`
+	ToolVersion      string            `json:"tool_version"`
+	Class            ResultClass       `json:"class"`
+	Untrusted        bool              `json:"untrusted"`
+	WorkspaceTainted bool              `json:"workspace_tainted,omitempty"`
+	Output           json.RawMessage   `json:"output"`
+	ImageRefs        []json.RawMessage `json:"image_refs,omitempty"`
+	Truncated        bool              `json:"truncated"`
+	ErrorCode        string            `json:"error_code,omitempty"`
+	Diagnostic       string            `json:"diagnostic,omitempty"`
+	Audit            json.RawMessage   `json:"-"`
+	TransientStatus  int               `json:"-"`
+	TransientReason  string            `json:"-"`
 }
 
 type Adapter func(context.Context, *ToolRequest, approval.Constraints) (ToolResult, error)
@@ -1116,6 +1119,30 @@ func definitionResultTaints(definition *tools.Definition, output json.RawMessage
 	return definition.Server != "" || definition.Plugin != nil || definition.UntrustedOutput || (definition.OutputTaint != nil && definition.OutputTaint(output))
 }
 
+const maxToolImageRefs = 4
+
+func validateResultImageRefs(refs []json.RawMessage) ([]json.RawMessage, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	if len(refs) > maxToolImageRefs {
+		return nil, errorf(ResultExecutionFailed, "tool result exceeds maximum image references")
+	}
+	validated := make([]json.RawMessage, 0, len(refs))
+	for _, raw := range refs {
+		part, err := vision.UnmarshalPart(raw)
+		if err != nil {
+			return nil, errorf(ResultExecutionFailed, "tool result image reference is invalid")
+		}
+		canonical, err := vision.MarshalPart(&part)
+		if err != nil {
+			return nil, errorf(ResultExecutionFailed, "tool result image reference is invalid")
+		}
+		validated = append(validated, json.RawMessage(canonical))
+	}
+	return validated, nil
+}
+
 func (b *Broker) finalize(ctx context.Context, canonical *ToolRequest, definition *tools.Definition, pending *pendingResult) (ToolResult, error) {
 	if canonical == nil {
 		return ToolResult{}, errorf(ResultInvalidArgument, "tool request must not be nil")
@@ -1124,6 +1151,11 @@ func (b *Broker) finalize(ctx context.Context, canonical *ToolRequest, definitio
 		return ToolResult{}, errorf(ResultInvalidArgument, "pending result must not be nil")
 	}
 	result := pending.result
+	validatedRefs, err := validateResultImageRefs(result.ImageRefs)
+	if err != nil {
+		return ToolResult{}, err
+	}
+	result.ImageRefs = validatedRefs
 	result.ToolName = canonical.ToolName
 	result.ToolVersion = canonical.ToolVersion
 	result.Untrusted = result.Untrusted || result.WorkspaceTainted || definitionResultTaints(definition, result.Output)

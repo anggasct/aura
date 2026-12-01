@@ -79,6 +79,9 @@ func NewAdapters(options Options) (map[string]toolbroker.Adapter, error) {
 		"find_files@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
 			return findFiles(ctx, request, options, constraints)
 		},
+		"inspect_image@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
+			return inspectImage(ctx, request, &options, constraints)
+		},
 	}, nil
 }
 
