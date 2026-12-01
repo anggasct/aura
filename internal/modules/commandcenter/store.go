@@ -217,6 +217,33 @@ func (s *SQLiteStore) ListRuns(ctx context.Context, stateFilter cc.RunState, lim
 	return out, rows.Err()
 }
 
+func (s *SQLiteStore) ListRunsBySession(ctx context.Context, sessionID string, stateFilter cc.RunState, limit int) ([]RunRecord, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	var rows *sql.Rows
+	var err error
+	conn := sqlite.Conn(ctx, s.db)
+	if stateFilter != "" {
+		rows, err = conn.QueryContext(ctx, selectRunColumns+` WHERE session_id = ? AND state = ? ORDER BY updated_at DESC, id DESC LIMIT ?`, sessionID, string(stateFilter), limit)
+	} else {
+		rows, err = conn.QueryContext(ctx, selectRunColumns+` WHERE session_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?`, sessionID, limit)
+	}
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list command runs by session: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var out []RunRecord
+	for rows.Next() {
+		r, err := scanRunRow(rows)
+		if err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan command run: %w", err))
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLiteStore) ListNonTerminalRuns(ctx context.Context) ([]RunRecord, error) {
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
 		selectRunColumns+` WHERE state IN ('running','awaiting_clarification','awaiting_approval','verifying') ORDER BY created_at ASC, id ASC`,
@@ -271,6 +298,72 @@ func (s *SQLiteStore) UpdateWakeupDepthTx(ctx context.Context, runID string, dep
 	)
 	if err != nil {
 		return sqlite.Classify(fmt.Errorf("update command run wakeup depth: %w", err))
+	}
+	return nil
+}
+
+func (s *SQLiteStore) BeginVerificationTx(ctx context.Context, runID string, now time.Time) (bool, error) {
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE command_run
+		 SET state = ?, updated_at = ?
+		 WHERE id = ? AND state IN (?, ?)`,
+		string(cc.RunStateVerifying), sqlite.FormatTime(now.UTC()), runID,
+		string(cc.RunStateRunning), string(cc.RunStateAwaitingClarification),
+	)
+	if err != nil {
+		return false, sqlite.Classify(fmt.Errorf("begin command run verification: %w", err))
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, sqlite.Classify(fmt.Errorf("begin command run verification rows: %w", err))
+	}
+	return n > 0, nil
+}
+
+func (s *SQLiteStore) AbortVerificationTx(ctx context.Context, runID string, now time.Time) error {
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE command_run
+		 SET state = ?, updated_at = ?
+		 WHERE id = ? AND state = ?`,
+		string(cc.RunStateRunning), sqlite.FormatTime(now.UTC()), runID, string(cc.RunStateVerifying),
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("abort command run verification: %w", err))
+	}
+	return nil
+}
+
+func (s *SQLiteStore) UpdateVerificationTx(ctx context.Context, runID string, state cc.VerdictStatus, round int, verdictJSON string, runState cc.RunState, tainted bool, now time.Time) error {
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE command_run
+		 SET verification_state = ?, verification_round = ?, verification_json = ?,
+		     state = CASE WHEN state = ? THEN ? ELSE state END,
+		     tainted = CASE WHEN ? = 1 THEN 1 ELSE tainted END,
+		     taint_source = CASE WHEN ? = 1 AND taint_source = '' THEN 'command_center' ELSE taint_source END,
+		     updated_at = ?
+		 WHERE id = ? AND state NOT IN (?, ?, ?, ?)`,
+		string(state), round, verdictJSON,
+		string(cc.RunStateVerifying), string(runState),
+		boolToInt(tainted), boolToInt(tainted),
+		sqlite.FormatTime(now.UTC()), runID,
+		string(cc.RunStateSucceeded), string(cc.RunStateFailed), string(cc.RunStateCancelled), string(cc.RunStateInterrupted),
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("update command run verification: %w", err))
+	}
+	return nil
+}
+
+func (s *SQLiteStore) UpdateWorkerVerdictTx(ctx context.Context, childID, verdictJSON, state string, tainted bool, tokens, cost int64, now time.Time) error {
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE command_run_worker
+		 SET verdict_json = ?, state = ?, tainted = CASE WHEN ? = 1 THEN 1 ELSE tainted END,
+		     tokens_used = ?, cost_micros = ?, updated_at = ?, completed_at = COALESCE(completed_at, ?)
+		 WHERE child_id = ?`,
+		verdictJSON, state, boolToInt(tainted), tokens, cost, sqlite.FormatTime(now.UTC()), sqlite.FormatTime(now.UTC()), childID,
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("update worker verdict: %w", err))
 	}
 	return nil
 }

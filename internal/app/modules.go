@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base32"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,6 +44,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
+	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/eval"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
@@ -66,6 +68,7 @@ import (
 	policyapproval "github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/command"
+	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
@@ -177,6 +180,7 @@ func (b *build) buildModules(ctx context.Context) error {
 		b.buildLimitation,
 		b.buildServerWorkflows,
 		b.buildServerChildren,
+		b.buildServerCommandCenter,
 		b.buildPersonaEval,
 	}
 	for _, step := range steps {
@@ -364,6 +368,438 @@ func (b *build) buildServerChildren(_ context.Context) error {
 	}
 	b.childMod = childMod
 	return b.registerModule("child", childMod)
+}
+
+func (b *build) buildServerCommandCenter(_ context.Context) error {
+	if !b.onServer() || !operationGroupEnabled(b.cfg, commandcenter.GroupName) {
+		return nil
+	}
+	runtime, err := b.durableRuntime()
+	if err != nil {
+		return err
+	}
+	var launcher commandcenter.WorkerLauncher
+	if b.childMod != nil {
+		svc, err := child.NewService(b.childMod.Registry())
+		if err != nil {
+			return err
+		}
+		durableLauncher, err := child.AdaptRuntime(runtime)
+		if err != nil {
+			return err
+		}
+		starter, err := child.NewStarter(svc, durableLauncher, nil)
+		if err != nil {
+			return err
+		}
+		canceller, err := child.NewDurableCanceller(runtime)
+		if err != nil {
+			return err
+		}
+		launcher = &childCommandCenterLauncher{
+			childMod:    b.childMod,
+			childStore:  b.childMod.Store(),
+			starter:     starter,
+			canceller:   canceller,
+			taintReader: turnstore.NewTaintReader(b.db),
+			cfg:         b.cfg.Children,
+		}
+	}
+	mod, err := commandcenter.New(&commandcenter.ModuleDeps{
+		Config:                 b.cfg.CommandCenter,
+		DB:                     b.db,
+		Launcher:               launcher,
+		Wakeups:                &commandCenterWakeupAdmitter{build: b},
+		ClarificationCanceller: newCommandCenterClarificationCanceller(b.db, runtime),
+		LiveChecker:            newCommandCenterLiveChecker(b.db),
+		Inspector:              commandCenterToolInspector{broker: b.broker},
+		AgentTools:             childAgentToolResolver{registry: b.registry, broker: b.broker},
+		Vault:                  resolvedAllSecrets(b.cfg),
+		Logger:                 b.logger,
+	})
+	if err != nil {
+		return err
+	}
+	b.commandCenterMod = mod
+	return b.registerModule("commandcenter", mod)
+}
+
+type commandCenterLiveChecker struct {
+	db             *sql.DB
+	clarifications *durablesqlite.ClarificationStore
+	approvals      *durablesqlite.ApprovalCardStore
+}
+
+func newCommandCenterLiveChecker(db *sql.DB) commandcenter.LiveTurnChecker {
+	if db == nil {
+		return nil
+	}
+	return &commandCenterLiveChecker{
+		db:             db,
+		clarifications: durablesqlite.NewClarificationStore(db),
+		approvals:      durablesqlite.NewApprovalCardStore(db),
+	}
+}
+
+func (c *commandCenterLiveChecker) IsTurnLive(ctx context.Context, _, turnID string) bool {
+	if c == nil || c.db == nil || strings.TrimSpace(turnID) == "" {
+		return false
+	}
+	running, err := durablesqlite.RunningKeys(ctx, c.db, []string{strings.TrimSpace(turnID)})
+	if err != nil {
+		return false
+	}
+	return running[strings.TrimSpace(turnID)]
+}
+
+func (c *commandCenterLiveChecker) IsWaitActive(ctx context.Context, kind, actionID string) bool {
+	if c == nil || strings.TrimSpace(actionID) == "" {
+		return false
+	}
+	now := time.Now().UTC()
+	id := strings.TrimSpace(actionID)
+	switch strings.TrimSpace(kind) {
+	case "clarification":
+		if c.clarifications == nil {
+			return false
+		}
+		rec, ok, err := c.clarifications.GetByClarificationID(ctx, id)
+		if err != nil || !ok {
+			rec, ok, err = c.clarifications.GetByToken(ctx, id)
+		}
+		if err != nil || !ok || rec == nil {
+			return false
+		}
+		if rec.State != durable.ClarificationStateOpening && rec.State != durable.ClarificationStatePending {
+			return false
+		}
+		return rec.ExpiresAt.IsZero() || rec.ExpiresAt.After(now)
+	case "approval":
+		if c.approvals == nil {
+			return false
+		}
+		card, ok, err := c.approvals.GetCardByApprovalID(ctx, id)
+		if err != nil || !ok {
+			card, ok, err = c.approvals.GetCardByToken(ctx, id)
+		}
+		if err != nil || !ok || card == nil {
+			return false
+		}
+		if card.State != durable.ApprovalCardStateOpening && card.State != durable.ApprovalCardStatePending {
+			return false
+		}
+		return card.ExpiresAt.IsZero() || card.ExpiresAt.After(now)
+	default:
+		return false
+	}
+}
+
+type commandCenterClarificationCanceller struct {
+	store    *durablesqlite.ClarificationStore
+	resolver *durablesqlite.ClarificationResolver
+}
+
+func newCommandCenterClarificationCanceller(db *sql.DB, rt durable.Runtime) commandcenter.ClarificationCanceller {
+	if db == nil {
+		return nil
+	}
+	c := &commandCenterClarificationCanceller{
+		store: durablesqlite.NewClarificationStore(db),
+	}
+	if rt != nil {
+		c.resolver = durablesqlite.NewClarificationResolver(db, rt, nil, nil, nil)
+	}
+	return c
+}
+
+func (c *commandCenterClarificationCanceller) Cancel(ctx context.Context, clarificationID string) error {
+	if c == nil || c.store == nil || strings.TrimSpace(clarificationID) == "" {
+		return nil
+	}
+	id := strings.TrimSpace(clarificationID)
+	rec, ok, err := c.store.GetByClarificationID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		rec, ok, err = c.store.GetByToken(ctx, id)
+		if err != nil || !ok || rec == nil {
+			return err
+		}
+	}
+	if durable.IsTerminalClarificationState(rec.State) {
+		return nil
+	}
+	if c.resolver != nil {
+		_, err = c.resolver.ResolveComplete(ctx, &durable.ResolveClarificationRequest{
+			TokenID:    rec.TokenID,
+			Status:     durable.ClarificationStateCancelled,
+			ResolvedBy: principal.OwnerID,
+		})
+		return err
+	}
+	_, _, err = c.store.TransitionTerminal(ctx, rec.TokenID, durable.ClarificationStateCancelled, principal.OwnerID, time.Now().UTC())
+	return err
+}
+
+type commandCenterToolInspector struct {
+	broker *toolbroker.Broker
+}
+
+func (i commandCenterToolInspector) ReadOnlyCapabilities(names []string) []string {
+	if i.broker == nil {
+		return nil
+	}
+	return commandcenter.FilterReadOnlyDefinitions(i.broker.Definitions(), names)
+}
+
+type commandCenterWakeupAdmitter struct {
+	build *build
+}
+
+func (a *commandCenterWakeupAdmitter) AdmitCommandCenterWakeup(ctx context.Context, req *commandcenter.WakeupRequest) error {
+	if a == nil || a.build == nil || a.build.engine == nil || req == nil {
+		return commandcenter.Errorf(commandcenter.ErrorCodeUnavailable, "command center wakeup admitter is not configured")
+	}
+	ownerID := principal.OwnerID
+	if a.build.sessions != nil && strings.TrimSpace(req.SessionID) != "" {
+		if sess, err := a.build.sessions.Get(ctx, strings.TrimSpace(req.SessionID)); err == nil && strings.TrimSpace(sess.OwnerID) != "" {
+			ownerID = strings.TrimSpace(sess.OwnerID)
+		}
+	}
+	turnReq := &turn.TurnRequest{
+		SessionID:        req.SessionID,
+		PrincipalID:      ownerID,
+		PrincipalClass:   principal.ClassOwner,
+		Origin:           req.Origin,
+		Parts:            []runtimeingress.InputPart{{Text: req.Body}},
+		ReplyContext:     json.RawMessage(req.ReplyContextJSON),
+		IdempotencyKey:   req.IdempotencyKey,
+		AgentID:          req.AgentID,
+		WakeupDepth:      req.WakeupDepth,
+		InputTainted:     req.InputTainted,
+		InputTaintSource: req.InputTaintSource,
+	}
+	_, err := a.build.engine.Admit(ctx, turnReq)
+	return err
+}
+
+const (
+	defaultCommandCenterWorkerTokens = 32000
+	defaultCommandCenterWorkerTools  = 16
+)
+
+type childCommandCenterLauncher struct {
+	childMod    *child.Module
+	childStore  *child.SQLiteStore
+	starter     *child.Starter
+	canceller   child.Canceller
+	taintReader turnstore.TaintReader
+	cfg         *child.Config
+}
+
+func (l *childCommandCenterLauncher) store() *child.SQLiteStore {
+	if l == nil {
+		return nil
+	}
+	if l.childStore != nil {
+		return l.childStore
+	}
+	if l.childMod != nil {
+		return l.childMod.Store()
+	}
+	return nil
+}
+
+func newCommandCenterChildID() (string, error) {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return "ch-" + hex.EncodeToString(raw[:]), nil
+}
+
+func appendUniqueGrant(grants []child.Grant, capName string) []child.Grant {
+	for i := range grants {
+		if grants[i].Capability == capName {
+			return grants
+		}
+	}
+	return append(grants, child.Grant{Capability: capName})
+}
+
+func (l *childCommandCenterLauncher) SpawnWorker(ctx context.Context, req *commandcenter.WorkerSpawnRequest) (commandcenter.WorkerSpawnResult, error) {
+	if l == nil || l.starter == nil || req == nil {
+		return commandcenter.WorkerSpawnResult{}, commandcenter.Errorf(commandcenter.ErrorCodeUnavailable, "child worker launcher is unavailable")
+	}
+	if l.cfg == nil || !l.cfg.Enabled {
+		return commandcenter.WorkerSpawnResult{}, commandcenter.Errorf(commandcenter.ErrorCodeUnavailable, "child workers are disabled")
+	}
+	childID, err := newCommandCenterChildID()
+	if err != nil {
+		return commandcenter.WorkerSpawnResult{}, commandcenter.Wrapf(commandcenter.ErrorCodeUnavailable, err, "generate child worker id")
+	}
+	parentGrants := make([]child.Grant, 0, len(req.ParentCapabilities)+2)
+	for _, capName := range req.ParentCapabilities {
+		parentGrants = appendUniqueGrant(parentGrants, capName)
+	}
+	requestedGrants := make([]child.Grant, 0, len(req.RequestedCapabilities)+2)
+	for _, capName := range req.RequestedCapabilities {
+		requestedGrants = appendUniqueGrant(requestedGrants, capName)
+	}
+	if req.Role == cc.WorkerRoleSpecialist {
+		for _, boardTool := range []string{commandcenter.PostMessageToolName, commandcenter.ReadBoardToolName} {
+			parentGrants = appendUniqueGrant(parentGrants, boardTool)
+			requestedGrants = appendUniqueGrant(requestedGrants, boardTool)
+		}
+	}
+	timeout := req.Timeout
+	if timeout <= 0 {
+		timeout = time.Duration(l.cfg.DefaultTimeout)
+	}
+	if maxTimeout := time.Duration(l.cfg.MaxTimeout); maxTimeout > 0 && timeout > maxTimeout {
+		timeout = maxTimeout
+	}
+	budgetTokens := req.BudgetTokens
+	if budgetTokens <= 0 {
+		budgetTokens = defaultCommandCenterWorkerTokens
+	}
+	budgetTools := req.BudgetTools
+	if budgetTools <= 0 {
+		budgetTools = defaultCommandCenterWorkerTools
+	}
+	parentTurnID := strings.TrimSpace(req.ParentTurnID)
+	parentInvocation := strings.TrimSpace(req.ParentInvocation)
+	if parentInvocation == "" {
+		parentInvocation = cmp.Or(parentTurnID, strings.TrimSpace(req.IdempotencyKey), childID)
+	}
+	if parentTurnID == "" {
+		parentTurnID = parentInvocation
+	}
+	idemKey := strings.TrimSpace(req.IdempotencyKey)
+	if idemKey == "" {
+		idemKey = childID
+	}
+	ownerID := strings.TrimSpace(req.OwnerID)
+	if ownerID == "" {
+		ownerID = principal.OwnerID
+	}
+	spec := &child.Spec{
+		ID:                       childID,
+		ChildSessionID:           "child:" + childID,
+		IdempotencyKey:           idemKey,
+		ParentSessionID:          req.ParentSessionID,
+		ParentTurnID:             parentTurnID,
+		ParentInvocation:         parentInvocation,
+		OwnerID:                  ownerID,
+		ParentGrants:             parentGrants,
+		RequestedGrants:          requestedGrants,
+		Task:                     req.Task,
+		AgentID:                  req.TargetAgentID,
+		Background:               req.Background,
+		SuppressCompletionWakeup: req.SuppressCompletionWakeup,
+		ParentOrigin:             string(req.ParentOrigin),
+		ParentReplyContextJSON:   req.ParentReplyContextJSON,
+		ParentWakeupDepth:        req.ParentWakeupDepth,
+		ParentTainted:            req.ParentTainted,
+		ParentTaintSource:        req.ParentTaintSource,
+		Budget: child.Budget{
+			MaxTokens: budgetTokens,
+			MaxCost:   req.BudgetCostMicros,
+			MaxTools:  budgetTools,
+			Timeout:   timeout,
+		},
+	}
+	spawn, _, err := l.starter.StartChild(ctx, spec, time.Now().UTC())
+	if err != nil {
+		return commandcenter.WorkerSpawnResult{}, err
+	}
+	return commandcenter.WorkerSpawnResult{
+		ChildID:        spawn.ID,
+		ChildSessionID: spawn.SessionID,
+		AgentID:        spawn.AgentID,
+		State:          child.StatusQueued,
+	}, nil
+}
+
+func (l *childCommandCenterLauncher) MessageWorker(ctx context.Context, childID, idempotencyKey, body string, interrupt, tainted bool, taintSource string) error {
+	st := l.store()
+	if l == nil || l.childMod == nil || l.childMod.Messages() == nil || st == nil {
+		return commandcenter.Errorf(commandcenter.ErrorCodeUnavailable, "child message service is unavailable")
+	}
+	run, found, err := st.GetRun(ctx, childID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return commandcenter.Errorf(commandcenter.ErrorCodeWorkerNotBound, "child worker %q not found", childID)
+	}
+	_, err = l.childMod.Messages().Send(ctx, &child.MessageRequest{
+		ChildID:           childID,
+		ParentSessionID:   run.ParentSessionID,
+		IdempotencyKey:    idempotencyKey,
+		Body:              body,
+		Interrupt:         interrupt,
+		Background:        true,
+		ParentTainted:     tainted,
+		ParentTaintSource: taintSource,
+	})
+	return err
+}
+
+func (l *childCommandCenterLauncher) CancelWorker(ctx context.Context, childID string) (string, error) {
+	st := l.store()
+	if st == nil {
+		return "", commandcenter.Errorf(commandcenter.ErrorCodeUnavailable, "child store is unavailable")
+	}
+	run, found, err := st.GetRun(ctx, childID)
+	if err != nil || !found {
+		return "", err
+	}
+	if l.canceller != nil && run.DurableKey != "" {
+		if err := l.canceller.CancelRun(ctx, run.DurableKey); err != nil && !errors.Is(err, durable.ErrUnknownRun) {
+			return "", err
+		}
+	}
+	if err := st.SetState(ctx, childID, child.StatusCancelled, time.Now().UTC()); err != nil {
+		return "", err
+	}
+	return child.StatusCancelled, nil
+}
+
+func (l *childCommandCenterLauncher) GetWorker(ctx context.Context, childID string) (commandcenter.WorkerStateView, bool, error) {
+	st := l.store()
+	if st == nil {
+		return commandcenter.WorkerStateView{}, false, nil
+	}
+	run, found, err := st.GetRun(ctx, childID)
+	if err != nil || !found {
+		return commandcenter.WorkerStateView{}, found, err
+	}
+	tainted := run.ParentTainted
+	if !tainted && l.taintReader != nil && run.ChildSessionID != "" {
+		_, hasTaint, tErr := l.taintReader.SessionTaint(ctx, run.ChildSessionID, "", "")
+		if tErr != nil || hasTaint {
+			tainted = true
+		}
+	}
+	return commandcenter.WorkerStateView{
+		ChildID:        run.ID,
+		ChildSessionID: run.ChildSessionID,
+		State:          run.State,
+		Tainted:        tainted,
+		TokensUsed:     run.TokensUsed,
+		CostMicros:     run.CostMicros,
+		ResultOutput:   run.ResultOutput,
+		CompletedAt:    run.CompletedAt,
+	}, true, nil
+}
+
+func (l *childCommandCenterLauncher) SubscribeSettlements(fn func(childID string)) func() {
+	if l == nil || l.childMod == nil || l.childMod.Bus() == nil {
+		return func() {}
+	}
+	return l.childMod.Bus().SubscribeAll(fn)
 }
 
 type childAgentToolResolver struct {

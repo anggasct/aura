@@ -59,6 +59,8 @@ type SpawnWorkerInput struct {
 	RunID                 string
 	WorkerName            string
 	Role                  cc.WorkerRole
+	SessionID             string
+	ParentInvocation      string
 	IdempotencyKey        string
 	OwnerID               string
 	TargetAgentID         string
@@ -289,6 +291,9 @@ func (m *Manager) SpawnWorker(ctx context.Context, in *SpawnWorkerInput) (Worker
 	if !found {
 		return WorkerRecord{}, Errorf(ErrorCodeRunNotFound, "command run %q not found", in.RunID)
 	}
+	if strings.TrimSpace(in.SessionID) == "" || strings.TrimSpace(in.SessionID) != run.SessionID {
+		return WorkerRecord{}, Errorf(ErrorCodePermissionDenied, "session does not own command run %q", run.ID)
+	}
 	if run.State.IsTerminal() {
 		return WorkerRecord{}, Errorf(ErrorCodeRunTerminal, "command run %q is terminal (%s)", run.ID, run.State)
 	}
@@ -334,6 +339,7 @@ func (m *Manager) SpawnWorker(ctx context.Context, in *SpawnWorkerInput) (Worker
 		IdempotencyKey:           in.IdempotencyKey,
 		ParentSessionID:          run.SessionID,
 		ParentTurnID:             run.ParentTurnID,
+		ParentInvocation:         in.ParentInvocation,
 		OwnerID:                  in.OwnerID,
 		ParentAgentID:            run.ParentAgentID,
 		TargetAgentID:            in.TargetAgentID,
@@ -404,7 +410,7 @@ func (m *Manager) SpawnWorker(ctx context.Context, in *SpawnWorkerInput) (Worker
 	return rec, nil
 }
 
-func (m *Manager) UpdateSteps(ctx context.Context, runID, focus string, steps []cc.RunStep) (*cc.CommandCenterSnapshot, error) {
+func (m *Manager) UpdateSteps(ctx context.Context, runID, sessionID, focus string, steps []cc.RunStep) (*cc.CommandCenterSnapshot, error) {
 	focus = strings.TrimSpace(focus)
 	if len([]rune(focus)) > maxFocusRunes {
 		return nil, Errorf(ErrorCodeInvalidArgument, "focus exceeds %d runes", maxFocusRunes)
@@ -424,6 +430,9 @@ func (m *Manager) UpdateSteps(ctx context.Context, runID, focus string, steps []
 		if !found {
 			return Errorf(ErrorCodeRunNotFound, "command run %q not found", runID)
 		}
+		if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(sessionID) != run.SessionID {
+			return Errorf(ErrorCodePermissionDenied, "session does not own command run %q", runID)
+		}
 		if run.State.IsTerminal() {
 			return Errorf(ErrorCodeRunTerminal, "command run %q is terminal (%s)", runID, run.State)
 		}
@@ -441,58 +450,103 @@ func (m *Manager) UpdateSteps(ctx context.Context, runID, focus string, steps []
 	return m.GetSnapshot(ctx, runID, true)
 }
 
-func (m *Manager) FinishRun(ctx context.Context, runID string, finalState cc.RunState) (*cc.CommandCenterSnapshot, error) {
+type CancelPlan struct {
+	State                  cc.RunState
+	ActiveWorkerIDs        []string
+	PendingClarificationID string
+}
+
+func (m *Manager) FinishRun(ctx context.Context, runID, sessionID string, finalState cc.RunState) (*cc.CommandCenterSnapshot, error) {
+	return m.finishRun(ctx, runID, sessionID, finalState, true)
+}
+
+func (m *Manager) finishRunTx(txCtx context.Context, runID, sessionID string, finalState cc.RunState, checkSession bool) (CancelPlan, error) {
 	if !finalState.IsTerminal() {
-		return nil, Errorf(ErrorCodeInvalidArgument, "final state %q must be terminal", finalState)
+		return CancelPlan{}, Errorf(ErrorCodeInvalidArgument, "final state %q must be terminal", finalState)
 	}
-	var workers []WorkerRecord
+	run, found, err := m.store.GetRun(txCtx, runID)
+	if err != nil {
+		return CancelPlan{}, err
+	}
+	if !found {
+		return CancelPlan{}, Errorf(ErrorCodeRunNotFound, "command run %q not found", runID)
+	}
+	if checkSession && (strings.TrimSpace(sessionID) == "" || strings.TrimSpace(sessionID) != run.SessionID) {
+		return CancelPlan{}, Errorf(ErrorCodePermissionDenied, "session does not own command run %q", runID)
+	}
+	if run.State.IsTerminal() {
+		return CancelPlan{State: run.State}, nil
+	}
 	var pendingClarificationID string
-	err := sqlite.RunInTx(ctx, m.store.db, func(txCtx context.Context) error {
-		run, found, err := m.store.GetRun(txCtx, runID)
-		if err != nil {
-			return err
+	if run.PendingActionJSON != "" {
+		var pa cc.PendingAction
+		if json.Unmarshal([]byte(run.PendingActionJSON), &pa) == nil && pa.Kind == "clarification" {
+			pendingClarificationID = pa.ActionID
 		}
-		if !found {
-			return Errorf(ErrorCodeRunNotFound, "command run %q not found", runID)
+	}
+	workers, err := m.store.ListWorkers(txCtx, runID)
+	if err != nil {
+		return CancelPlan{}, err
+	}
+	activeWorkerIDs := make([]string, 0, len(workers))
+	for i := range workers {
+		if !isTerminalWorkerState(workers[i].State) {
+			activeWorkerIDs = append(activeWorkerIDs, workers[i].ChildID)
 		}
-		if run.State.IsTerminal() {
-			return nil
-		}
-		if run.PendingActionJSON != "" {
-			var pa cc.PendingAction
-			if json.Unmarshal([]byte(run.PendingActionJSON), &pa) == nil && pa.Kind == "clarification" {
-				pendingClarificationID = pa.ActionID
+	}
+	now := m.now().UTC()
+	if err := m.store.UpdateRunState(txCtx, runID, finalState, "", time.Time{}, now); err != nil {
+		return CancelPlan{}, err
+	}
+	if err := m.store.SupersedeRunOutbox(txCtx, runID, now); err != nil {
+		return CancelPlan{}, err
+	}
+	notifyCtx := context.WithoutCancel(txCtx)
+	sqlite.AfterCommit(txCtx, m.store.db, func() {
+		m.notifySnapshot(notifyCtx, runID)
+	})
+	return CancelPlan{
+		State:                  finalState,
+		ActiveWorkerIDs:        activeWorkerIDs,
+		PendingClarificationID: pendingClarificationID,
+	}, nil
+}
+
+func (m *Manager) CleanupCancelledRun(ctx context.Context, plan CancelPlan) {
+	if m.launcher != nil {
+		for _, childID := range plan.ActiveWorkerIDs {
+			if _, err := m.launcher.CancelWorker(ctx, childID); err != nil {
+				m.logger.WarnContext(ctx, "command center cancel worker failed", "component", "commandcenter", "child_id", childID, "error", err)
 			}
 		}
-		workers, err = m.store.ListWorkers(txCtx, runID)
-		if err != nil {
-			return err
+	}
+	if plan.PendingClarificationID != "" && m.clarificationCanceller != nil {
+		if err := m.clarificationCanceller.Cancel(ctx, plan.PendingClarificationID); err != nil {
+			m.logger.WarnContext(ctx, "command center cancel clarification failed", "component", "commandcenter", "clarification_id", plan.PendingClarificationID, "error", err)
 		}
-		now := m.now().UTC()
-		if err := m.store.UpdateRunState(txCtx, runID, finalState, "", time.Time{}, now); err != nil {
-			return err
-		}
-		return m.store.SupersedeRunOutbox(txCtx, runID, now)
+	}
+}
+
+func (m *Manager) CancelRunTx(txCtx context.Context, runID, sessionID string, checkSession bool) (CancelPlan, error) {
+	return m.finishRunTx(txCtx, runID, sessionID, cc.RunStateCancelled, checkSession)
+}
+
+func (m *Manager) finishRun(ctx context.Context, runID, sessionID string, finalState cc.RunState, checkSession bool) (*cc.CommandCenterSnapshot, error) {
+	var plan CancelPlan
+	err := sqlite.RunInTx(ctx, m.store.db, func(txCtx context.Context) error {
+		var txErr error
+		plan, txErr = m.finishRunTx(txCtx, runID, sessionID, finalState, checkSession)
+		return txErr
 	})
 	if err != nil {
 		return nil, err
 	}
-	if m.launcher != nil {
-		for i := range workers {
-			if !isTerminalWorkerState(workers[i].State) {
-				_, _ = m.launcher.CancelWorker(ctx, workers[i].ChildID)
-			}
-		}
-	}
-	if pendingClarificationID != "" && m.clarificationCanceller != nil {
-		_ = m.clarificationCanceller.Cancel(ctx, pendingClarificationID)
-	}
-	m.notifySnapshot(ctx, runID)
+	m.CleanupCancelledRun(ctx, plan)
 	return m.GetSnapshot(ctx, runID, true)
 }
 
 func (m *Manager) CancelRun(ctx context.Context, runID string) (cc.RunState, error) {
-	snap, err := m.FinishRun(ctx, runID, cc.RunStateCancelled)
+	snap, err := m.finishRun(ctx, runID, "", cc.RunStateCancelled, false)
 	if err != nil {
 		return "", err
 	}
@@ -517,6 +571,22 @@ func (m *Manager) SteerRun(ctx context.Context, runID, message, target string) (
 
 func (m *Manager) ListRuns(ctx context.Context, stateFilter cc.RunState, limit int) ([]cc.CommandCenterSnapshot, error) {
 	runs, err := m.store.ListRuns(ctx, stateFilter, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]cc.CommandCenterSnapshot, 0, len(runs))
+	for i := range runs {
+		snap, err := m.buildSnapshot(ctx, &runs[i], false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *snap)
+	}
+	return out, nil
+}
+
+func (m *Manager) ListRunsBySession(ctx context.Context, sessionID string, stateFilter cc.RunState, limit int) ([]cc.CommandCenterSnapshot, error) {
+	runs, err := m.store.ListRunsBySession(ctx, sessionID, stateFilter, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -596,6 +666,29 @@ func (m *Manager) OnClarificationResolved(ctx context.Context, sessionID, clarif
 	}
 	m.notifySnapshot(ctx, run.ID)
 	return nil
+}
+
+func (m *Manager) RunSettlementSync(ctx context.Context) {
+	if m == nil || m.launcher == nil {
+		<-ctx.Done()
+		return
+	}
+	ch := make(chan string, 64)
+	unsub := m.launcher.SubscribeSettlements(func(childID string) {
+		select {
+		case ch <- childID:
+		default:
+		}
+	})
+	defer unsub()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case childID := <-ch:
+			m.SyncWorkerSettlement(ctx, childID)
+		}
+	}
 }
 
 func (m *Manager) StartSettlementSync(ctx context.Context) func() {

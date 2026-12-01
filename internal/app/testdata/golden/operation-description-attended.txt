@@ -6,6 +6,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - aura: Process lifecycle, status, diagnostics, and build metadata: server (host), chat (host), status, doctor, version
 - bindings: Inspect persona channel bindings: explain
 - broadcast: Inspect and send proactive owner notifications: notify, reconcile (owner), status
+- center: Inspect, steer, and cancel Command Center orchestration runs: status, log, cancel?, steer (owner)
 - children: Inspect and manage durable child agent runs: cancel?, list, show
 - config: Inspect and validate the configuration: check, init (host), schema
 - cron: Manage scheduled recurring jobs: add^, confirm (owner), delete?, list, pause?, resume?, run-now?, runs

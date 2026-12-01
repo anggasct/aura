@@ -462,6 +462,142 @@
       "untrusted_output": true
     },
     {
+      "key": "aura_center_cancel@v1",
+      "name": "aura_center_cancel",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Cancel a Command Center run\n\nCancels an active Command Center run and cascade-cancels its active workers and pending clarification.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/center.cancel/v1",
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "command run id"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "run_id"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "center.cancel",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_center_log@v1",
+      "name": "aura_center_log",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Read Command Center coordination log\n\nReads bounded coordination board messages for a Command Center run.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/center.log/v1",
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "command run id"
+          },
+          "since": {
+            "type": "integer",
+            "description": "sequence cursor"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "maximum messages"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "run_id",
+        "since",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "center.log",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_center_status@v1",
+      "name": "aura_center_status",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show Command Center run status\n\nShows one Command Center run snapshot (steps, workers, verification) or lists active/recent runs.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/center.status/v1",
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "command run id"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "run_id"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "center.status",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
       "key": "aura_children_cancel@v1",
       "name": "aura_children_cancel",
       "version": "v1",
@@ -5117,6 +5253,474 @@
       "untrusted_output": false
     },
     {
+      "key": "cc_finish_run@v1",
+      "name": "cc_finish_run",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Close a Command Center run with a terminal state (succeeded, failed, or cancelled) and cascade-cancel any active workers.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/cc_finish_run/v1",
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed",
+              "cancelled"
+            ]
+          }
+        },
+        "required": [
+          "run_id",
+          "state"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": true,
+      "display": null,
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "cc_post_message@v1",
+      "name": "cc_post_message",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Append a message to a Command Center run's shared coordination board and wake @mentioned targets.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/cc_post_message/v1",
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "required": [
+          "run_id",
+          "body"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "cc_read_board@v1",
+      "name": "cc_read_board",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Read bounded coordination board messages since a sequence cursor along with current roster and step summary.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/cc_read_board/v1",
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "since": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "cc_spawn_worker@v1",
+      "name": "cc_spawn_worker",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Spawn a named specialist worker bound to a Command Center run with strictly attenuated capabilities.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/cc_spawn_worker/v1",
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "worker_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24
+          },
+          "agent_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "task": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "budget_tokens": {
+            "type": "integer",
+            "minimum": 1000
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 10
+          }
+        },
+        "required": [
+          "run_id",
+          "worker_name",
+          "task"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": true,
+      "display": [
+        "run_id",
+        "worker_name",
+        "agent_id",
+        "capabilities",
+        "budget_tokens",
+        "timeout_seconds",
+        "task"
+      ],
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "cc_start_run@v1",
+      "name": "cc_start_run",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Start a durable Command Center orchestration run with a title, initial checklist steps, and bounded budget.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/cc_start_run/v1",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "focus": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "steps": {
+            "type": "array",
+            "maxItems": 24,
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "in_progress",
+                    "done",
+                    "skipped",
+                    "failed"
+                  ]
+                },
+                "owner_worker": {
+                  "type": "string",
+                  "maxLength": 32
+                }
+              },
+              "required": [
+                "title",
+                "status"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "max_workers": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12
+          },
+          "max_messages": {
+            "type": "integer",
+            "minimum": 8,
+            "maximum": 512
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 10000000
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 14400
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": true,
+      "display": null,
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "cc_update_steps@v1",
+      "name": "cc_update_steps",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Atomically replace a Command Center run's parallel progress checklist steps and live focus summary.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/cc_update_steps/v1",
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "focus": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 24,
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "in_progress",
+                    "done",
+                    "skipped",
+                    "failed"
+                  ]
+                },
+                "owner_worker": {
+                  "type": "string",
+                  "maxLength": 32
+                }
+              },
+              "required": [
+                "title",
+                "status"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "run_id",
+          "steps"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": true,
+      "display": null,
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "cc_verify_proposal@v1",
+      "name": "cc_verify_proposal",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Dispatch an independent read-only adversarial verifier to audit a proposal and return a structured APPROVED or CHANGES_REQUESTED verdict.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/cc_verify_proposal/v1",
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "proposal_summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "artifact_refs": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "acceptance_criteria": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            }
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 10
+          }
+        },
+        "required": [
+          "run_id",
+          "proposal_summary"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": true,
+      "display": null,
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "code_execute@v1",
       "name": "code_execute",
       "version": "v1",
@@ -6569,6 +7173,54 @@
     },
     {
       "tool_name": "aura_broadcast_status",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_center_cancel",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_center_log",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_center_status",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,
@@ -8071,6 +8723,118 @@
         "allow_network": false,
         "max_output_bytes": 65536,
         "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "cc_finish_run",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 1800000000000
+      }
+    },
+    {
+      "tool_name": "cc_post_message",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 1800000000000
+      }
+    },
+    {
+      "tool_name": "cc_read_board",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 1800000000000
+      }
+    },
+    {
+      "tool_name": "cc_spawn_worker",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 1800000000000
+      }
+    },
+    {
+      "tool_name": "cc_start_run",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 1800000000000
+      }
+    },
+    {
+      "tool_name": "cc_update_steps",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 1800000000000
+      }
+    },
+    {
+      "tool_name": "cc_verify_proposal",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 1800000000000
       }
     },
     {

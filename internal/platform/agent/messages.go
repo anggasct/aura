@@ -93,6 +93,7 @@ const (
 	MessageCommandSummaryFast          = "command_summary_fast"
 	MessageCommandSummaryDeep          = "command_summary_deep"
 	MessageCommandSummaryBroadcast     = "command_summary_broadcast"
+	MessageCommandSummaryCenter        = "command_summary_center"
 	MessageCommandSummaryChildren      = "command_summary_children"
 	MessageCommandSummaryEffects       = "command_summary_effects"
 	MessageCommandSummaryEvals         = "command_summary_evals"
@@ -262,6 +263,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryFast:          "Force the fast model tier for this turn",
 		MessageCommandSummaryDeep:          "Force the deep model tier for this turn",
 		MessageCommandSummaryBroadcast:     "Inspect and send proactive owner notifications",
+		MessageCommandSummaryCenter:        "Inspect, steer, and cancel Command Center runs",
 		MessageCommandSummaryChildren:      "Inspect and manage durable child agent runs",
 		MessageCommandSummaryEffects:       "Inspect and resolve durable external effects",
 		MessageCommandSummaryEvals:         "Manage and run Aura capability evaluation cases",
@@ -377,6 +379,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryFast:          "Gunakan tier model cepat untuk giliran ini",
 		MessageCommandSummaryDeep:          "Gunakan tier model mendalam untuk giliran ini",
 		MessageCommandSummaryBroadcast:     "Periksa dan kirim notifikasi proaktif pemilik",
+		MessageCommandSummaryCenter:        "Periksa, arahkan, dan batalkan run Command Center",
 		MessageCommandSummaryChildren:      "Periksa dan kelola run child agent",
 		MessageCommandSummaryEffects:       "Periksa dan selesaikan efek eksternal",
 		MessageCommandSummaryEvals:         "Kelola dan jalankan evaluasi kapabilitas Aura",

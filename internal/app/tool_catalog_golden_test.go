@@ -18,6 +18,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
+	"github.com/anggasct/aura/internal/modules/commandcenter"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/fetch"
@@ -156,6 +157,7 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 		skills.NewToolProvider(noop),
 		workflowProvider,
 		childProvider,
+		commandcenter.NewToolProvider(nil, nil, nil),
 	}
 	cmProvider, err := codemode.New(&codemode.Deps{
 		Config:  codemode.Default(),
@@ -269,6 +271,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		agentOps.Bindings(),
 		approvalOps.Bindings(),
 		broadcastOps.Bindings(),
+		commandcenter.UnavailableOperations().Bindings(),
 		child.UnavailableOperations().Bindings(),
 		configBindings(nil, ""),
 		effectOps.Bindings(),
@@ -326,8 +329,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 125 {
-		t.Fatalf("registered definitions = %d, want 125", len(definitions))
+	if len(definitions) != 135 {
+		t.Fatalf("registered definitions = %d, want 135", len(definitions))
 	}
 
 	catalog := toolCatalog{}

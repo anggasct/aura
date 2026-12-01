@@ -22,6 +22,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
+	"github.com/anggasct/aura/internal/modules/commandcenter"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/gitsync"
@@ -713,6 +714,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				agentOperations.Bindings(),
 				approvalOperations.Bindings(),
 				broadcastOperations.Bindings(),
+				commandcenter.UnavailableOperations().Bindings(),
 				childOperations.Bindings(),
 				configBindings(nil, ""),
 				effectOperations.Bindings(),
@@ -876,6 +878,9 @@ var registrySampleInput = map[string]string{
 	"aura_bindings_explain":     `{"channel":"discord","account":"office"}`,
 	"aura_broadcast_notify":     `{"message":"status check"}`,
 	"aura_broadcast_status":     `{}`,
+	"aura_center_cancel":        `{"run_id":"cc-1"}`,
+	"aura_center_log":           `{"run_id":"cc-1"}`,
+	"aura_center_status":        `{}`,
 	"aura_children_cancel":      `{"id":"ch-1"}`,
 	"aura_children_list":        `{}`,
 	"aura_children_show":        `{"id":"ch-1"}`,

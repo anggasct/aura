@@ -29,6 +29,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
+	"github.com/anggasct/aura/internal/modules/commandcenter"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/handoff"
@@ -740,27 +741,28 @@ type build struct {
 	logger *slog.Logger
 	group  *server.LifecycleGroup
 
-	db             *sql.DB
-	turns          *turnstore.TurnStore
-	pipeline       *telemetry.Pipeline
-	prices         *usage.PriceRegistry
-	models         *model.Registry
-	runtime        durable.Runtime
-	workflowMod    *workflow.Module
-	childMod       *child.Module
-	shellMod       *shellexec.Module
-	personaEvalMod *personaeval.Module
-	codeExecMod    *codeexec.Module
-	interpreter    *workflow.Interpreter
-	knowledge      *knowledge.Service
-	memory         *memory.Service
-	profile        *profile.Service
-	plugins        *plugin.Service
-	registryClient *auraregistry.Client
-	skillsEngine   *skills.Engine
-	skillsRoot     string
-	quarantined    []workflow.Quarantined
-	artifactRoot   string
+	db               *sql.DB
+	turns            *turnstore.TurnStore
+	pipeline         *telemetry.Pipeline
+	prices           *usage.PriceRegistry
+	models           *model.Registry
+	runtime          durable.Runtime
+	workflowMod      *workflow.Module
+	childMod         *child.Module
+	commandCenterMod *commandcenter.Module
+	shellMod         *shellexec.Module
+	personaEvalMod   *personaeval.Module
+	codeExecMod      *codeexec.Module
+	interpreter      *workflow.Interpreter
+	knowledge        *knowledge.Service
+	memory           *memory.Service
+	profile          *profile.Service
+	plugins          *plugin.Service
+	registryClient   *auraregistry.Client
+	skillsEngine     *skills.Engine
+	skillsRoot       string
+	quarantined      []workflow.Quarantined
+	artifactRoot     string
 
 	registry         *auraagent.Registry
 	sessions         turnstore.SessionService
@@ -1805,6 +1807,7 @@ func (b *build) buildServerSurface(ctx context.Context) error {
 		b.registerExecJobsStage,
 		b.buildDurableHost,
 		b.wireExecWakeup,
+		b.wireCommandCenterParts,
 		b.buildProbe,
 		b.wireWorkflowParts,
 		b.bindErasureRuns,
@@ -2414,6 +2417,55 @@ func (b *build) wireChildParts() error {
 	}
 	b.server.hostedHandlers = append(b.server.hostedHandlers, child.HandlerName)
 	return nil
+}
+
+type commandCenterReconcileStage struct {
+	mgr    *commandcenter.Manager
+	logger *slog.Logger
+}
+
+func (s *commandCenterReconcileStage) Name() string { return "commandcenter_reconcile" }
+
+func (s *commandCenterReconcileStage) Start(ctx context.Context) error {
+	if s == nil || s.mgr == nil {
+		return nil
+	}
+	if err := s.mgr.ReconcileOnStart(ctx); err != nil && ctx.Err() == nil && s.logger != nil {
+		s.logger.WarnContext(ctx, "command center startup reconciliation failed", "component", "commandcenter", "error", err)
+	}
+	return nil
+}
+
+func (s *commandCenterReconcileStage) Stop(context.Context) error { return nil }
+
+func (b *build) wireCommandCenterParts() error {
+	if b.commandCenterMod == nil {
+		return nil
+	}
+	mgr := b.commandCenterMod.Manager()
+	if err := b.group.Add(&commandCenterReconcileStage{mgr: mgr, logger: b.logger}); err != nil {
+		return err
+	}
+	if err := b.group.Add(server.Background("commandcenter_settlement_sync", mgr.RunSettlementSync)); err != nil {
+		return err
+	}
+	if err := b.group.Add(server.Background("commandcenter_outbox", func(ctx context.Context) {
+		_ = mgr.Sweeper().Run(ctx)
+	})); err != nil {
+		return err
+	}
+	return b.group.Add(server.Background("commandcenter_retention", func(ctx context.Context) {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, _ = mgr.PruneExpired(ctx)
+			}
+		}
+	}))
 }
 
 func (b *build) bindErasureRuns() error {
