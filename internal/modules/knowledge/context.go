@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -278,7 +279,8 @@ func (p *ContextProvider) search(ctx context.Context, req *turn.TurnRequest) (kn
 	if err != nil {
 		return knowledgeEvidence{}, err
 	}
-	selected := SelectContext(found.Hits)
+	filtered := filterContextHits(found.Hits, query, found.Mode)
+	selected := SelectContext(filtered)
 	rendered := RenderContextForQuery(selected, query)
 	renderedIDs := make(map[string]struct{}, len(rendered.ChunkIDs))
 	for _, id := range rendered.ChunkIDs {
@@ -306,6 +308,70 @@ func (p *ContextProvider) search(ctx context.Context, req *turn.TurnRequest) (kn
 		Mode:        found.Mode,
 		OnlyTrusted: onlyTrusted,
 	}, nil
+}
+
+const minSingleTermContextBM25 = 1.5
+
+func filterContextHits(hits []Hit, query, mode string) []Hit {
+	if mode != ModeLexical || len(hits) == 0 {
+		return hits
+	}
+	terms := substantiveContextTerms(query)
+	if len(terms) < 3 {
+		return hits
+	}
+	strong := make([]Hit, 0, len(hits))
+	fallback := make([]Hit, 0, len(hits))
+	for i := range hits {
+		if countMatchedContextTerms(terms, hits[i].Heading, hits[i].Content) >= 2 {
+			strong = append(strong, hits[i])
+			continue
+		}
+		if hits[i].Score == 0 || textsearch.BM25Magnitude(hits[i].Score) >= minSingleTermContextBM25 {
+			fallback = append(fallback, hits[i])
+		}
+	}
+	if len(strong) > 0 {
+		return strong
+	}
+	return fallback
+}
+
+func substantiveContextTerms(query string) []string {
+	meaningful := textsearch.MeaningfulTokens(QueryTerms(query))
+	out := make([]string, 0, len(meaningful))
+	for _, term := range meaningful {
+		if utf8.RuneCountInString(term) >= 3 {
+			out = append(out, term)
+		}
+	}
+	return out
+}
+
+func countMatchedContextTerms(terms []string, heading, content string) int {
+	tokens := textsearch.Tokenize(strings.ToLower(heading + " " + content))
+	if len(tokens) == 0 {
+		return 0
+	}
+	tokenSet := make(map[string]struct{}, len(tokens))
+	for _, tok := range tokens {
+		tokenSet[tok] = struct{}{}
+	}
+	matched := 0
+	for _, term := range terms {
+		lower := strings.ToLower(term)
+		if _, ok := tokenSet[lower]; ok {
+			matched++
+			continue
+		}
+		for tok := range tokenSet {
+			if strings.HasPrefix(tok, lower) || (len(tok) >= 4 && strings.HasPrefix(lower, tok)) {
+				matched++
+				break
+			}
+		}
+	}
+	return matched
 }
 
 func retrievedEvent(journal *knowledgeJournal) (turn.Event, error) {

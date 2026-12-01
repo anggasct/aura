@@ -637,3 +637,71 @@ func TestContextProviderAutoModeNoiseGate(t *testing.T) {
 		})
 	}
 }
+
+func TestKnowledgeContextFiltersWeakSingleTermLexicalHits(t *testing.T) {
+	hits := []Hit{
+		{
+			ChunkID:    "kbc_weak",
+			Collection: "support",
+			Label:      "random.md",
+			Heading:    "Notes",
+			Ordinal:    0,
+			Score:      -0.4,
+			Content:    "This unrelated diary note only mentions deployment once.",
+		},
+		{
+			ChunkID:    "kbc_strong",
+			Collection: "support",
+			Label:      "runbook.md",
+			Heading:    "Deployment Rollback",
+			Ordinal:    1,
+			Score:      -3.2,
+			Content:    "Follow the deployment rollback procedure before scaling replicas.",
+		},
+	}
+	index := &contextTestIndex{hits: hits}
+	provider := newTestContextProvider(t, index)
+	req := contextTurnRequest("support")
+	req.Parts = []runtimeingress.InputPart{{Text: "deployment rollback kubernetes"}}
+	blocks, err := provider.TurnContext(t.Context(), req)
+	if err != nil {
+		t.Fatalf("TurnContext: %v", err)
+	}
+	if len(blocks) != 1 {
+		t.Fatalf("blocks = %d, want 1", len(blocks))
+	}
+	ev := decodeContextRetrieved(t, &blocks[0].Events[0])
+	if ev.Outcome != knowledgeOutcomeOK || !slices.Equal(ev.ChunkIDs, []string{"kbc_strong"}) {
+		t.Fatalf("payload = %+v, want only kbc_strong rendered", ev)
+	}
+
+	weakOnlyIndex := &contextTestIndex{hits: hits[:1]}
+	weakProvider := newTestContextProvider(t, weakOnlyIndex)
+	weakBlocks, err := weakProvider.TurnContext(t.Context(), req)
+	if err != nil {
+		t.Fatalf("TurnContext(weak only): %v", err)
+	}
+	weakEv := decodeContextRetrieved(t, &weakBlocks[0].Events[0])
+	if weakEv.Outcome != knowledgeOutcomeEmpty || weakBlocks[0].Content != "" {
+		t.Fatalf("weak only outcome = %q content = %q, want empty", weakEv.Outcome, weakBlocks[0].Content)
+	}
+
+	highIDFHit := Hit{
+		ChunkID:    "kbc_high_idf",
+		Collection: "support",
+		Label:      "infra.md",
+		Heading:    "Cluster",
+		Ordinal:    0,
+		Score:      -2.8,
+		Content:    "Kubernetes pod disruption budgets protect live traffic.",
+	}
+	highIDFProvider := newTestContextProvider(t, &contextTestIndex{hits: []Hit{highIDFHit}})
+	highIDFBlocks, err := highIDFProvider.TurnContext(t.Context(), req)
+	if err != nil {
+		t.Fatalf("TurnContext(high IDF): %v", err)
+	}
+	highIDFEv := decodeContextRetrieved(t, &highIDFBlocks[0].Events[0])
+	if highIDFEv.Outcome != knowledgeOutcomeOK || !slices.Equal(highIDFEv.ChunkIDs, []string{"kbc_high_idf"}) {
+		t.Fatalf("high IDF payload = %+v, want kbc_high_idf kept", highIDFEv)
+	}
+}
