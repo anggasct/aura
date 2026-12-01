@@ -5,6 +5,7 @@ package sandbox
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -167,5 +168,46 @@ time.sleep(60)
 	res := bridge.Stop(t.Context(), 100*time.Millisecond)
 	if !res.Terminated {
 		t.Fatalf("Stop() result = %+v, want Terminated=true", res)
+	}
+}
+
+func TestRunContextDeadlineSetsTimedOut(t *testing.T) {
+	scratch := t.TempDir()
+	cgroups := delegatedBridgeCgroups(t)
+	spec := bridgeTestSpec(scratch, nil, 15*time.Second)
+
+	deadlineCtx, cancelDeadline := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancelDeadline()
+	res, err := runWithCgroups(deadlineCtx, cgroups, spec, "/bin/sleep", "10")
+	if err != nil {
+		t.Fatalf("runWithCgroups deadline: %v", err)
+	}
+	if !res.Terminated || !res.TimedOut {
+		t.Fatalf("deadline result = %+v, want Terminated=true TimedOut=true", res)
+	}
+
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatalf("python3 not found: %v", err)
+	}
+	bridge, err := startBridgeWithCgroups(cancelCtx, cgroups, spec, BridgeOptions{}, py, "-I", "-B", "-c", `
+import time
+print("ready", flush=True)
+time.sleep(60)
+`)
+	if err != nil {
+		t.Fatalf("startBridgeWithCgroups cancel: %v", err)
+	}
+	defer func() { _ = bridge.Stdout().Close() }()
+	reader := bufio.NewReader(bridge.Stdout())
+	if line, err := reader.ReadString('\n'); err != nil || strings.TrimSpace(line) != "ready" {
+		t.Fatalf("read ready = %q, %v", line, err)
+	}
+	cancel()
+	res = bridge.Wait()
+	if !res.Terminated || res.TimedOut {
+		t.Fatalf("cancel result = %+v, want Terminated=true TimedOut=false", res)
 	}
 }

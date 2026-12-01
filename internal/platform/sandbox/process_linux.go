@@ -206,6 +206,7 @@ func (p *linuxProcess) supervise(ctx context.Context, limit time.Duration) {
 		grace = req.grace
 	case <-ctx.Done():
 		terminated = true
+		timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 		grace = defaultProcessStopGrace
 	}
 
