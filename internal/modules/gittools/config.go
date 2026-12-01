@@ -2,6 +2,9 @@ package gittools
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -29,19 +32,23 @@ const (
 	minMaxOutputBytes     = int64(4096)
 	hardMaxOutputBytes    = int64(256 << 10)
 	maxAuthorFieldBytes   = 128
+	maxIdentityPathBytes  = 512
 )
 
+var safeIdentityPathRe = regexp.MustCompile(`^[A-Za-z0-9._/@+-]+$`)
+
 type Config struct {
-	Enabled        bool               `json:"enabled"`
-	AllowPush      bool               `json:"allow_push"`
-	Timeout        configkit.Duration `json:"timeout"`
-	PushTimeout    configkit.Duration `json:"push_timeout"`
-	MaxDiffBytes   int64              `json:"max_diff_bytes"`
-	MaxDiffLines   int                `json:"max_diff_lines"`
-	MaxLogEntries  int                `json:"max_log_entries"`
-	MaxOutputBytes int64              `json:"max_output_bytes"`
-	AuthorName     string             `json:"author_name,omitempty"`
-	AuthorEmail    string             `json:"author_email,omitempty"`
+	Enabled         bool               `json:"enabled"`
+	AllowPush       bool               `json:"allow_push"`
+	Timeout         configkit.Duration `json:"timeout"`
+	PushTimeout     configkit.Duration `json:"push_timeout"`
+	MaxDiffBytes    int64              `json:"max_diff_bytes"`
+	MaxDiffLines    int                `json:"max_diff_lines"`
+	MaxLogEntries   int                `json:"max_log_entries"`
+	MaxOutputBytes  int64              `json:"max_output_bytes"`
+	AuthorName      string             `json:"author_name,omitempty"`
+	AuthorEmail     string             `json:"author_email,omitempty"`
+	SSHIdentityFile string             `json:"ssh_identity_file,omitempty"`
 }
 
 func Default() *Config {
@@ -92,7 +99,56 @@ func (c *Config) Validate() error {
 	if err := validateAuthorField("author_email", c.AuthorEmail); err != nil {
 		problems = append(problems, err)
 	}
+	if c.SSHIdentityFile != "" {
+		if err := validateSSHIdentityPathShape(c.SSHIdentityFile); err != nil {
+			problems = append(problems, configkit.Invalid("ssh_identity_file", err.Error()))
+		} else if c.Enabled {
+			if err := validateSSHIdentityFileOnDisk(c.SSHIdentityFile); err != nil {
+				problems = append(problems, configkit.Invalid("ssh_identity_file", err.Error()))
+			}
+		}
+	}
 	return errors.Join(problems...)
+}
+
+func validateSSHIdentityPathShape(path string) error {
+	if !utf8.ValidString(path) || len(path) > maxIdentityPathBytes {
+		return errors.New("must be valid UTF-8 and at most 512 bytes")
+	}
+	if !filepath.IsAbs(path) {
+		return errors.New("must be an absolute path")
+	}
+	if !safeIdentityPathRe.MatchString(path) {
+		return errors.New("contains disallowed characters")
+	}
+	return nil
+}
+
+func validateSSHIdentityFileOnDisk(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return errors.New("must name an accessible regular file")
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return errors.New("must be a regular file, not a symlink or directory")
+	}
+	if info.Mode().Perm() != 0o600 {
+		return errors.New("must have 0600 permissions")
+	}
+	return nil
+}
+
+func validateSSHIdentityFile(path string) error {
+	if path == "" {
+		return nil
+	}
+	if err := validateSSHIdentityPathShape(path); err != nil {
+		return Errorf(ErrorCodeInvalidArgument, "ssh_identity_file %v", err)
+	}
+	if err := validateSSHIdentityFileOnDisk(path); err != nil {
+		return Errorf(ErrorCodeInvalidArgument, "ssh_identity_file %v", err)
+	}
+	return nil
 }
 
 func validateAuthorField(field, value string) error {

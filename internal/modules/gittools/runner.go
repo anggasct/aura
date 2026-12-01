@@ -24,14 +24,15 @@ type localRunRequest struct {
 }
 
 type pushRunRequest struct {
-	Workspace      string
-	Subdir         string
-	RepoDir        string
-	CeilingDir     string
-	Timeout        time.Duration
-	MaxOutputBytes int64
-	ExtraConfig    []string
-	Args           []string
+	Workspace       string
+	Subdir          string
+	RepoDir         string
+	CeilingDir      string
+	Timeout         time.Duration
+	MaxOutputBytes  int64
+	SSHIdentityFile string
+	ExtraConfig     []string
+	Args            []string
 }
 
 type runOutput struct {
@@ -57,7 +58,11 @@ func newDefaultGitRunner() *defaultGitRunner {
 	return &defaultGitRunner{sandboxRun: sandbox.Run}
 }
 
-func gitHardeningArgs(disableHooks, allowPushProtocols, readOnly bool) []string {
+func gitHardeningArgs(disableHooks, allowPushProtocols, readOnly bool, sshIdentityFile string) []string {
+	sshCmd := "/usr/bin/ssh -F /dev/null -o BatchMode=yes -o ProxyCommand=none -o StrictHostKeyChecking=yes"
+	if allowPushProtocols && sshIdentityFile != "" {
+		sshCmd += " -i " + sshIdentityFile + " -o IdentitiesOnly=yes"
+	}
 	args := []string{
 		"-c", "protocol.allow=never",
 		"-c", "protocol.ext.allow=never",
@@ -76,7 +81,7 @@ func gitHardeningArgs(disableHooks, allowPushProtocols, readOnly bool) []string 
 		"-c", "http.followRedirects=false",
 		"-c", "http.sslVerify=true",
 		"-c", "ssh.variant=ssh",
-		"-c", "core.sshCommand=/usr/bin/ssh -F /dev/null -o BatchMode=yes -o ProxyCommand=none -o StrictHostKeyChecking=yes",
+		"-c", "core.sshCommand=" + sshCmd,
 	}
 	if allowPushProtocols {
 		args = append(args,
@@ -119,7 +124,7 @@ func (r *defaultGitRunner) RunLocal(ctx context.Context, req *localRunRequest) (
 	if req == nil {
 		return runOutput{}, Errorf(ErrorCodeInvalidArgument, "local git request must not be nil")
 	}
-	fullArgs := gitHardeningArgs(req.DisableHooks, false, !req.Writable)
+	fullArgs := gitHardeningArgs(req.DisableHooks, false, !req.Writable, "")
 	fullArgs = append(fullArgs, req.ExtraConfig...)
 	fullArgs = append(fullArgs, req.Args...)
 

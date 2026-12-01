@@ -58,7 +58,7 @@ func (r *recordingGitRunner) RunLocal(ctx context.Context, req *localRunRequest)
 	if localErr != nil {
 		return runOutput{}, localErr
 	}
-	fullArgs := gitHardeningArgs(req.DisableHooks, false, !req.Writable)
+	fullArgs := gitHardeningArgs(req.DisableHooks, false, !req.Writable, "")
 	fullArgs = append(fullArgs, req.ExtraConfig...)
 	fullArgs = append(fullArgs, req.Args...)
 
@@ -672,6 +672,31 @@ func TestGitCommit(t *testing.T) {
 			t.Fatalf("previewCommit(symlink) = %v, want %s", symErr, toolbroker.ResultPolicyDenied)
 		}
 	})
+
+	t.Run("streams files larger than 16 MiB during commit preview", func(t *testing.T) {
+		bigPath := filepath.Join(ws, "large.bin")
+		f, err := os.OpenFile(bigPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(17 << 20); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		preview, err := mod.previewCommit(t.Context(), &toolbroker.ToolRequest{
+			ToolName:  CommitToolName,
+			Arguments: json.RawMessage(`{"message":"add large bin","paths":["large.bin"]}`),
+		})
+		if err != nil {
+			t.Fatalf("previewCommit(17MiB) = %v, want nil", err)
+		}
+		if preview.Empty || preview.Digest == "" {
+			t.Fatalf("unexpected 17MiB preview: %+v", preview)
+		}
+	})
 }
 
 func TestGitPush(t *testing.T) {
@@ -705,6 +730,12 @@ func TestGitPush(t *testing.T) {
 	joinedPreview := strings.Join(preview.Lines, "\n")
 	if !strings.Contains(joinedPreview, "https://github.com/org/repo.git") || !strings.Contains(joinedPreview, "branch: main") {
 		t.Errorf("preview missing remote/branch details: %s", joinedPreview)
+	}
+	if !strings.Contains(joinedPreview, "ahead: unknown (no remote-tracking ref; unverified local branch)") {
+		t.Errorf("preview without remote-tracking ref missing unknown-ahead notice: %s", joinedPreview)
+	}
+	if strings.Contains(joinedPreview, "commit:") {
+		t.Errorf("preview without remote-tracking ref must not emit commit lines: %s", joinedPreview)
 	}
 
 	res, err := mod.handlePush(t.Context(), &toolbroker.ToolRequest{
@@ -953,6 +984,62 @@ func TestDefaultRunnerHardeningAndPush(t *testing.T) {
 	}
 	if pushOut.ExitCode != 0 || !strings.Contains(pushOut.Stdout, "git version") {
 		t.Errorf("unexpected real RunPush output: %+v", pushOut)
+	}
+}
+
+func TestSSHIdentityFileValidationAndPushWiring(t *testing.T) {
+	dir := t.TempDir()
+	goodKey := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(goodKey, []byte("dummy-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badPermKey := filepath.Join(dir, "id_bad_perm")
+	if err := os.WriteFile(badPermKey, []byte("dummy-key"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symlinkKey := filepath.Join(dir, "id_link")
+	if err := os.Symlink(goodKey, symlinkKey); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.SSHIdentityFile = goodKey
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate(0600 key) = %v, want nil", err)
+	}
+
+	pushArgs := gitHardeningArgs(true, true, false, goodKey)
+	wantSSH := "core.sshCommand=/usr/bin/ssh -F /dev/null -o BatchMode=yes -o ProxyCommand=none -o StrictHostKeyChecking=yes -i " + goodKey + " -o IdentitiesOnly=yes"
+	if !slices.Contains(pushArgs, wantSSH) {
+		t.Errorf("push args missing identity sshCommand %q in %v", wantSSH, pushArgs)
+	}
+	localArgs := gitHardeningArgs(true, false, true, goodKey)
+	if slices.Contains(localArgs, wantSSH) {
+		t.Errorf("local args must never attach ssh_identity_file: %v", localArgs)
+	}
+
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{name: "0644 permissions", path: badPermKey},
+		{name: "symlink", path: symlinkKey},
+		{name: "missing file", path: filepath.Join(dir, "does-not-exist")},
+		{name: "relative path", path: "relative/id_ed25519"},
+		{name: "unsafe shell chars", path: "/tmp/id;rm -rf /"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			badCfg := Default()
+			badCfg.Enabled = true
+			badCfg.SSHIdentityFile = tc.path
+			if err := badCfg.Validate(); err == nil {
+				t.Fatalf("Validate(%s) = nil, want error", tc.name)
+			}
+			if err := validateSSHIdentityFile(tc.path); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+				t.Fatalf("validateSSHIdentityFile(%s) = %v, want %s", tc.name, err, ErrorCodeInvalidArgument)
+			}
+		})
 	}
 }
 

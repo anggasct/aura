@@ -71,7 +71,10 @@ func (r *defaultGitRunner) RunPush(ctx context.Context, req *pushRunRequest) (ru
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	fullArgs := gitHardeningArgs(true, true, false)
+	if err := validateSSHIdentityFile(req.SSHIdentityFile); err != nil {
+		return runOutput{}, err
+	}
+	fullArgs := gitHardeningArgs(true, true, false, req.SSHIdentityFile)
 	fullArgs = append(fullArgs, req.ExtraConfig...)
 	fullArgs = append(fullArgs, req.Args...)
 

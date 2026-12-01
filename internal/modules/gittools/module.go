@@ -29,7 +29,6 @@ import (
 const (
 	maxPreviewLines      = 24
 	maxAheadPreviewItems = 10
-	maxPathHashBytes     = int64(16 << 20)
 )
 
 type Deps struct {
@@ -899,15 +898,19 @@ func (m *Module) buildPushPreview(ctx context.Context, repo *resolvedRepo, args 
 	}
 	branchOID := strings.TrimSpace(branchOut.Stdout)
 
-	aheadLines := m.readAheadSummary(ctx, repo, args.Remote, args.Branch, timeout)
+	aheadLines, hasRemoteRef := m.readAheadSummary(ctx, repo, args.Remote, args.Branch, timeout)
 	lines := []string{
 		"remote: " + args.Remote,
 		"remote_url: " + redactText(parsedRemote.RedactedURL, m.vault),
 		"branch: " + args.Branch,
 		"head_oid: " + branchOID,
 	}
-	for _, item := range aheadLines {
-		lines = append(lines, "commit: "+redactText(item, m.vault))
+	if !hasRemoteRef {
+		lines = append(lines, "ahead: unknown (no remote-tracking ref; unverified local branch)")
+	} else {
+		for _, item := range aheadLines {
+			lines = append(lines, "commit: "+redactText(item, m.vault))
+		}
 	}
 	digest := computeSHA256Hex("push", repo.topLevel, args.Remote, parsedRemote.RedactedURL, args.Branch, branchOID)
 	return toolbroker.Preview{
@@ -949,16 +952,20 @@ func (m *Module) handlePush(ctx context.Context, request *toolbroker.ToolRequest
 	}
 	pushArgsList = append(pushArgsList, "--", args.Remote, refspec)
 
+	if err := validateSSHIdentityFile(m.cfg.SSHIdentityFile); err != nil {
+		return toolbroker.ToolResult{}, m.mapError(err)
+	}
 	effectScope := m.taintTracker.BeginEffect(ctx, request.Tainted, request.TaintSource, request.SessionID)
 	out, runErr := m.runner.RunPush(ctx, &pushRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
-		RepoDir:        repo.repoDir,
-		CeilingDir:     repo.ceilingDir,
-		Timeout:        pushTimeout,
-		MaxOutputBytes: m.cfg.MaxOutputBytes,
-		ExtraConfig:    []string{"-c", "remote." + args.Remote + ".proxy="},
-		Args:           pushArgsList,
+		Workspace:       repo.canonicalWorkspace,
+		Subdir:          repo.subdir,
+		RepoDir:         repo.repoDir,
+		CeilingDir:      repo.ceilingDir,
+		Timeout:         pushTimeout,
+		MaxOutputBytes:  m.cfg.MaxOutputBytes,
+		SSHIdentityFile: m.cfg.SSHIdentityFile,
+		ExtraConfig:     []string{"-c", "remote." + args.Remote + ".proxy="},
+		Args:            pushArgsList,
 	})
 	outputTainted := m.taintTracker.EndEffect(context.WithoutCancel(ctx), &effectScope)
 	if runErr != nil {
@@ -1074,8 +1081,22 @@ func (m *Module) readCommitFiles(ctx context.Context, repo *resolvedRepo, timeou
 	return files, nil
 }
 
-func (m *Module) readAheadSummary(ctx context.Context, repo *resolvedRepo, remote, branch string, timeout time.Duration) []string {
-	rangeSpec := "refs/remotes/" + remote + "/" + branch + "..refs/heads/" + branch
+func (m *Module) readAheadSummary(ctx context.Context, repo *resolvedRepo, remote, branch string, timeout time.Duration) ([]string, bool) {
+	remoteRef := "refs/remotes/" + remote + "/" + branch
+	refCheck, err := m.runner.RunLocal(ctx, &localRunRequest{
+		Workspace:      repo.canonicalWorkspace,
+		Subdir:         repo.subdir,
+		Writable:       false,
+		DisableHooks:   true,
+		CeilingDir:     repo.ceilingDir,
+		Timeout:        timeout,
+		MaxOutputBytes: m.cfg.MaxOutputBytes,
+		Args:           []string{"show-ref", "--verify", "--quiet", remoteRef},
+	})
+	if err != nil || refCheck.ExitCode != 0 {
+		return nil, false
+	}
+	rangeSpec := remoteRef + "..refs/heads/" + branch
 	out, err := m.runner.RunLocal(ctx, &localRunRequest{
 		Workspace:      repo.canonicalWorkspace,
 		Subdir:         repo.subdir,
@@ -1087,21 +1108,9 @@ func (m *Module) readAheadSummary(ctx context.Context, repo *resolvedRepo, remot
 		Args:           []string{"log", "-n", strconv.Itoa(maxAheadPreviewItems), "--format=%h %s", rangeSpec},
 	})
 	if err != nil || out.ExitCode != 0 {
-		out, err = m.runner.RunLocal(ctx, &localRunRequest{
-			Workspace:      repo.canonicalWorkspace,
-			Subdir:         repo.subdir,
-			Writable:       false,
-			DisableHooks:   true,
-			CeilingDir:     repo.ceilingDir,
-			Timeout:        timeout,
-			MaxOutputBytes: m.cfg.MaxOutputBytes,
-			Args:           []string{"log", "-n", strconv.Itoa(maxAheadPreviewItems), "--format=%h %s", "refs/heads/" + branch},
-		})
-		if err != nil || out.ExitCode != 0 {
-			return nil
-		}
+		return nil, false
 	}
-	return nonEmptyLines(out.Stdout)
+	return nonEmptyLines(out.Stdout), true
 }
 
 func (m *Module) checkExit(out *runOutput, op string) error {
@@ -1181,12 +1190,8 @@ func hashRepoPath(repo *resolvedRepo, repoRelPath string) (string, error) {
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, maxPathHashBytes+1))
-	if err != nil {
+	if _, err := io.Copy(h, f); err != nil {
 		return "", Errorf(ErrorCodeGitFailed, "commit path could not be hashed for preview digest")
-	}
-	if n > maxPathHashBytes {
-		return "", Errorf(ErrorCodeInvalidArgument, "commit path exceeds maximum preview hash size")
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

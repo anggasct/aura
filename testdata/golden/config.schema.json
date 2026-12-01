@@ -220,6 +220,9 @@
             },
             "author_email": {
               "type": "string"
+            },
+            "ssh_identity_file": {
+              "type": "string"
             }
           },
           "additionalProperties": false
