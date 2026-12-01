@@ -71,6 +71,8 @@ type coreClient struct {
 	logger          *slog.Logger
 	vision          *VisionPolicy
 	visionBlobs     VisionBlobReader
+	visionCapSet    bool
+	visionSupported bool
 	extraHeaders    map[string]string
 	sessionBehavior string
 	providerName    string
@@ -79,14 +81,18 @@ type coreClient struct {
 const auraUserAgent = "aura"
 
 type visionWiring struct {
-	policy *VisionPolicy
-	blobs  VisionBlobReader
-	detail string
+	policy          *VisionPolicy
+	blobs           VisionBlobReader
+	detail          string
+	capSet          bool
+	visionSupported bool
 }
 
 func (c *coreClient) withVision(w visionWiring) *coreClient {
 	c.vision = w.policy
 	c.visionBlobs = w.blobs
+	c.visionCapSet = w.capSet
+	c.visionSupported = w.visionSupported
 	return c
 }
 
@@ -175,6 +181,9 @@ func (c *coreClient) GenerateContent(ctx context.Context, req *adkmodel.LLMReque
 func (c *coreClient) do(ctx context.Context, req *adkmodel.LLMRequest, stream bool) (*http.Response, int, error) {
 	retryCount := 0
 	if req != nil && hasVisionInput(req.Contents) {
+		if c.visionCapSet && !c.visionSupported {
+			return nil, retryCount, newError(ErrorCodeCapabilityUnsupported, c.name, "vision", "model does not support vision input")
+		}
 		req = CloneCanonicalRequest(req)
 		if err := c.resolveVisionImages(ctx, req); err != nil {
 			return nil, retryCount, err

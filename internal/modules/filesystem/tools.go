@@ -9,15 +9,19 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/vision"
 )
 
 const (
-	ReadFileToolName   = "read_file"
-	WriteFileToolName  = "write_file"
-	EditFileToolName   = "edit_file"
-	ListDirToolName    = "list_dir"
-	GrepSearchToolName = "grep_search"
-	FindFilesToolName  = "find_files"
+	ReadFileToolName     = "read_file"
+	WriteFileToolName    = "write_file"
+	EditFileToolName     = "edit_file"
+	ListDirToolName      = "list_dir"
+	GrepSearchToolName   = "grep_search"
+	FindFilesToolName    = "find_files"
+	InspectImageToolName = "inspect_image"
+
+	maxArtifactIDLength = 128
 
 	maxGrepPatternBytes = 512
 	maxGlobPatternBytes = 128
@@ -92,6 +96,15 @@ func ToolDefinitions() []tools.Definition {
 			RequiredCapabilities: []string{"workspace-read"},
 			ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "workspace", DefaultTTL: 15 * time.Second},
 			Validator:            validateFindFiles,
+		},
+		{
+			Name:                 InspectImageToolName,
+			Version:              tools.Version,
+			Description:          "Inspect a local image file in the workspace or a current-session artifact using vision. Validates format and strips metadata before attaching it to the turn.",
+			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/inspect_image/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"artifact_id":{"type":"string","minLength":1,"maxLength":128},"detail":{"type":"string","enum":["auto","low","high"]}},"additionalProperties":false}`),
+			RequiredCapabilities: []string{"workspace-read"},
+			UntrustedOutput:      true,
+			Validator:            validateInspectImage,
 		},
 	}
 }
@@ -357,4 +370,54 @@ func validateOptionalBoundedInteger(value map[string]any, key string, minimum, m
 		return fmt.Errorf("argument %q must be at most %d", key, maximum)
 	}
 	return nil
+}
+
+func validateInspectImage(raw json.RawMessage) (json.RawMessage, error) {
+	value, err := tools.DecodeObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := tools.RejectUnknown(value, "path", "artifact_id", "detail"); err != nil {
+		return nil, err
+	}
+	_, hasPath := value["path"]
+	_, hasArtifact := value["artifact_id"]
+	if hasPath == hasArtifact {
+		return nil, errors.New(`exactly one of "path" or "artifact_id" is required`)
+	}
+	if hasPath {
+		if err := tools.ValidateString(value, "path"); err != nil {
+			return nil, err
+		}
+	}
+	if hasArtifact {
+		if err := tools.ValidateString(value, "artifact_id"); err != nil {
+			return nil, err
+		}
+		artifactID, _ := value["artifact_id"].(string)
+		if !isValidArtifactID(artifactID) {
+			return nil, errors.New(`argument "artifact_id" must match ^[A-Za-z0-9_-]{1,128}$`)
+		}
+	}
+	if rawDetail, ok := value["detail"]; ok {
+		detail, ok := rawDetail.(string)
+		if !ok || !vision.ValidDetail(detail) {
+			return nil, errors.New(`argument "detail" must be one of "auto", "low", or "high"`)
+		}
+	}
+	return json.Marshal(value)
+}
+
+func isValidArtifactID(s string) bool {
+	if s == "" || len(s) > maxArtifactIDLength {
+		return false
+	}
+	for i := range s {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }

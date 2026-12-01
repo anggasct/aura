@@ -16,8 +16,8 @@ import (
 func TestFilesystemToolsMatchBuiltinCatalog(t *testing.T) {
 	definitions := ToolDefinitions()
 	rules := ToolRules()
-	if len(definitions) != 6 {
-		t.Fatalf("ToolDefinitions() count = %d, want 6", len(definitions))
+	if len(definitions) != 7 {
+		t.Fatalf("ToolDefinitions() count = %d, want 7", len(definitions))
 	}
 	if len(rules) != len(definitions) {
 		t.Fatalf("ToolRules() count = %d, want %d", len(rules), len(definitions))
@@ -160,17 +160,18 @@ func TestNewToolProviderRegistersWithBroker(t *testing.T) {
 		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{}`)}, nil
 	}
 	adapters := map[string]toolbroker.Adapter{
-		ReadFileToolName + "@" + tools.Version:   stub,
-		WriteFileToolName + "@" + tools.Version:  stub,
-		EditFileToolName + "@" + tools.Version:   stub,
-		ListDirToolName + "@" + tools.Version:    stub,
-		GrepSearchToolName + "@" + tools.Version: stub,
-		FindFilesToolName + "@" + tools.Version:  stub,
+		ReadFileToolName + "@" + tools.Version:     stub,
+		WriteFileToolName + "@" + tools.Version:    stub,
+		EditFileToolName + "@" + tools.Version:     stub,
+		ListDirToolName + "@" + tools.Version:      stub,
+		GrepSearchToolName + "@" + tools.Version:   stub,
+		FindFilesToolName + "@" + tools.Version:    stub,
+		InspectImageToolName + "@" + tools.Version: stub,
 	}
 	provider := NewToolProvider(adapters)
 	registrations := provider.Tools()
-	if len(registrations) != 6 {
-		t.Fatalf("registrations = %d, want 6", len(registrations))
+	if len(registrations) != 7 {
+		t.Fatalf("registrations = %d, want 7", len(registrations))
 	}
 
 	broker, err := toolbroker.New(&toolbroker.Options{
@@ -183,7 +184,7 @@ func TestNewToolProviderRegistersWithBroker(t *testing.T) {
 		t.Fatalf("RegisterProvider: %v", err)
 	}
 	policy := broker.Policy()
-	for _, name := range []string{ReadFileToolName, WriteFileToolName, EditFileToolName, ListDirToolName, GrepSearchToolName, FindFilesToolName} {
+	for _, name := range []string{ReadFileToolName, WriteFileToolName, EditFileToolName, ListDirToolName, GrepSearchToolName, FindFilesToolName, InspectImageToolName} {
 		if _, ok := policy.Rules[name]; !ok {
 			t.Errorf("policy missing rule for %q", name)
 		}

@@ -338,6 +338,8 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 		runCtx = withTurnToolBudget(runCtx, toolBudget)
 		taintTracker := x.newTurnTaintTracker(runCtx, req)
 		runCtx = withTurnTaintTracker(runCtx, taintTracker)
+		toolImages := newToolImageRegistry()
+		runCtx = withToolImageRegistry(runCtx, toolImages)
 		sessionService, err := NewADKSessionService(x.sessions)
 		if err != nil {
 			yield(turn.Event{}, err)
@@ -382,6 +384,7 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 			logger:            x.logger,
 			turnID:            req.TurnID,
 			sessionID:         req.SessionID,
+			toolImages:        toolImages,
 		}
 		if req.WebOnly {
 			extra.knowledgeScope = nil
@@ -406,6 +409,7 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 			return
 		}
 		capability := x.lookupCapabilities(modelName, resolvedModel)
+		runCtx = withTurnVisionSupported(runCtx, x.lookupVisionSupported(modelName, resolvedModel))
 		if x.compactor != nil {
 			systemText := assembleSystemInstruction(&definition, recallAttached, ownerCtx, &extra)
 			if ephemeral := ephemeralBlocksText(extra.blocks); ephemeral != "" {
@@ -591,6 +595,7 @@ type turnContext struct {
 	turnID            string
 	sessionID         string
 	budgetProvider    func(ctx context.Context, metrics contextLayerMetrics) string
+	toolImages        *toolImageRegistry
 }
 
 func (x *ADKExecutor) collectContextBlocks(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
@@ -756,6 +761,7 @@ func (x *ADKExecutor) executeBuiltinTool(callCtx context.Context, actx agent.Con
 		EventBranch:         actx.Branch(),
 		EventAuthor:         actx.AgentName(),
 		ContentTaintTracked: access.contentTaintTracked,
+		VisionSupported:     access.visionSupported,
 	}
 	taintTracker := turnTaintTrackerFromContext(callCtx)
 	taintTracker.prepareCall(callCtx, slot, request, definition)
@@ -764,6 +770,11 @@ func (x *ADKExecutor) executeBuiltinTool(callCtx context.Context, actx agent.Con
 	taintTracker.observeResult(definition, requestID, raw, res, err)
 	if err != nil {
 		return nil, err
+	}
+	if len(res.ImageRefs) > 0 {
+		if reg := toolImageRegistryFromContext(callCtx); reg != nil {
+			reg.record(requestID, res.ImageRefs)
+		}
 	}
 	var result map[string]any
 	if err := json.Unmarshal(res.Output, &result); err != nil {
@@ -1129,7 +1140,11 @@ func buildAgent(name string, definition *auraagent.Definition, model adkmodel.LL
 			return nil, check()
 		})
 	}
-	beforeModel = append(beforeModel, withUntrustedContextAndBudget(extra.blocks, extra.logger, extra.turnID, extra.sessionID, extra.budgetProvider))
+	beforeModel = append(
+		beforeModel,
+		withUntrustedContextAndBudget(extra.blocks, extra.logger, extra.turnID, extra.sessionID, extra.budgetProvider),
+		withToolImageAttachments(extra.toolImages),
+	)
 	return llmagent.New(llmagent.Config{
 		Name:                 name,
 		Description:          definition.Description,

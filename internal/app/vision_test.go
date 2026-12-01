@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/vision"
@@ -204,5 +205,62 @@ func TestVisionRecorderObserverForwardsBuckets(t *testing.T) {
 	}
 	if !found {
 		t.Error("observer did not forward images/size/pixels bucket labels")
+	}
+}
+
+type sessionAwareArtifactStore struct {
+	blobs map[string][]byte
+	meta  map[string]storage.ArtifactMetadata
+}
+
+func (s *sessionAwareArtifactStore) Put(context.Context, io.Reader, *storage.ArtifactMetadata) (storage.ArtifactRef, error) {
+	return storage.ArtifactRef{}, nil
+}
+
+func (s *sessionAwareArtifactStore) Open(_ context.Context, refID string) (io.ReadCloser, storage.ArtifactMetadata, error) {
+	data, ok := s.blobs[refID]
+	if !ok {
+		return nil, storage.ArtifactMetadata{}, sql.ErrNoRows
+	}
+	return io.NopCloser(bytes.NewReader(data)), s.meta[refID], nil
+}
+
+func (s *sessionAwareArtifactStore) Link(context.Context, *storage.ArtifactLink) error { return nil }
+func (s *sessionAwareArtifactStore) Unlink(context.Context, string) error              { return nil }
+
+func TestSessionArtifactOpenerEnforcesSessionOwnership(t *testing.T) {
+	t.Parallel()
+	opener := sessionArtifactOpener{
+		store: &sessionAwareArtifactStore{
+			blobs: map[string][]byte{"art-1": []byte("pngdata")},
+			meta: map[string]storage.ArtifactMetadata{
+				"art-1": {ID: "art-1", SessionID: "sess-a", Filename: "shot.png"},
+			},
+		},
+	}
+
+	stream, filename, err := opener.OpenForSession(t.Context(), "sess-a", "art-1")
+	if err != nil {
+		t.Fatalf("same-session OpenForSession: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+	got, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if string(got) != "pngdata" || filename != "shot.png" {
+		t.Fatalf("got (%q, %q), want (pngdata, shot.png)", string(got), filename)
+	}
+
+	_, _, crossErr := opener.OpenForSession(t.Context(), "sess-b", "art-1")
+	_, _, missingErr := opener.OpenForSession(t.Context(), "sess-b", "art-missing")
+	if !fault.HasCode(crossErr, vision.ErrorCodeVisionArtifactUnavailable) {
+		t.Fatalf("crossErr = %v, want vision_artifact_unavailable", crossErr)
+	}
+	if !fault.HasCode(missingErr, vision.ErrorCodeVisionArtifactUnavailable) {
+		t.Fatalf("missingErr = %v, want vision_artifact_unavailable", missingErr)
+	}
+	if crossErr.Error() != missingErr.Error() {
+		t.Fatalf("crossErr %q != missingErr %q", crossErr.Error(), missingErr.Error())
 	}
 }

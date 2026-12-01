@@ -363,7 +363,12 @@ func newAdapter(logger *slog.Logger, name string, spec *Definition, providers ma
 		return nil, false, err
 	}
 	vw := firstVisionWiring(wiring)
-	wire := visionWiring{policy: vw.Policy, blobs: vw.Blobs}
+	wire := visionWiring{
+		policy:          vw.Policy,
+		blobs:           vw.Blobs,
+		capSet:          true,
+		visionSupported: spec.Capabilities.Vision,
+	}
 	if wire.policy != nil {
 		wire.detail = wire.policy.DetailFor(resolved.Protocol)
 	}

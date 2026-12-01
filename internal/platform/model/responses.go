@@ -224,6 +224,7 @@ func contentToOpenAIResponsesInput(content *genai.Content, deferred *DeferredToo
 	var text []openAIResponsesContent
 	var items []openAIResponsesInput
 	var companionParts []openAIResponsesContent
+	hasToolOutput := false
 	for _, part := range content.Parts {
 		switch {
 		case part.Text != "":
@@ -315,10 +316,15 @@ func contentToOpenAIResponsesInput(content *genai.Content, deferred *DeferredToo
 				result = string(encoded)
 			}
 			items = append(items, openAIResponsesInput{Type: "function_call_output", CallID: fr.ID, Output: result})
+			hasToolOutput = true
 		}
 	}
 	if len(text) > 0 {
-		items = append([]openAIResponsesInput{{Role: role, Content: text}}, items...)
+		if hasToolOutput {
+			items = append(items, openAIResponsesInput{Role: role, Content: text})
+		} else {
+			items = append([]openAIResponsesInput{{Role: role, Content: text}}, items...)
+		}
 	}
 	if len(companionParts) > 0 {
 		items = append(items, openAIResponsesInput{Role: "user", Content: companionParts})

@@ -98,6 +98,7 @@ import (
 	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
+	"github.com/anggasct/aura/internal/platform/vision"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
@@ -381,9 +382,19 @@ func (b *build) buildBuiltinTools(context.Context) error {
 	if err := b.registerModule("shellexec", shellMod); err != nil {
 		return err
 	}
+	var visionIngester filesystem.VisionIngester
+	if svc := newVisionService(b.cfg, b.db, b.artifactRoot); svc != nil {
+		visionIngester = svc
+	}
+	var artifactOpener filesystem.SessionArtifactOpener
+	if b.artifacts != nil {
+		artifactOpener = sessionArtifactOpener{store: b.artifacts}
+	}
 	fsMod, err := filesystem.New(&filesystem.Deps{
 		Workspace:    toolsCfg.Workspace,
 		TaintTracker: b.workspaceTracker,
+		Vision:       visionIngester,
+		Artifacts:    artifactOpener,
 	})
 	if err != nil {
 		return err
@@ -409,6 +420,25 @@ func (b *build) buildBuiltinTools(context.Context) error {
 		return err
 	}
 	return b.registerModule("search", searchMod)
+}
+
+type sessionArtifactOpener struct {
+	store storage.ArtifactStore
+}
+
+func (o sessionArtifactOpener) OpenForSession(ctx context.Context, sessionID, refID string) (io.ReadCloser, string, error) {
+	if o.store == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(refID) == "" {
+		return nil, "", vision.Errorf(vision.ErrorCodeVisionArtifactUnavailable, "artifact is not available in this session")
+	}
+	stream, meta, err := o.store.Open(ctx, refID)
+	if err != nil {
+		return nil, "", vision.Errorf(vision.ErrorCodeVisionArtifactUnavailable, "artifact is not available in this session")
+	}
+	if meta.SessionID != sessionID {
+		_ = stream.Close()
+		return nil, "", vision.Errorf(vision.ErrorCodeVisionArtifactUnavailable, "artifact is not available in this session")
+	}
+	return stream, meta.Filename, nil
 }
 
 func (b *build) buildServerWorkflows(ctx context.Context) error {

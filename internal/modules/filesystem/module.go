@@ -11,6 +11,8 @@ type Deps struct {
 	MaxFileBytes  int64
 	MaxDirEntries int
 	TaintTracker  *workspace.Tracker
+	Vision        VisionIngester
+	Artifacts     SessionArtifactOpener
 }
 
 type Module struct {
@@ -28,6 +30,8 @@ func New(deps *Deps) (*Module, error) {
 		MaxFileBytes:  deps.MaxFileBytes,
 		MaxDirEntries: deps.MaxDirEntries,
 		TaintTracker:  deps.TaintTracker,
+		Vision:        deps.Vision,
+		Artifacts:     deps.Artifacts,
 	})
 	if err != nil {
 		return nil, err

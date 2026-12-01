@@ -74,10 +74,12 @@ type BuiltinToolRequest struct {
 	WakeupDepth       int
 
 	ContentTaintTracked bool
+	VisionSupported     bool
 }
 
 type BuiltinToolResult struct {
 	Output           json.RawMessage
+	ImageRefs        []json.RawMessage
 	Untrusted        bool
 	WorkspaceTainted bool
 }
@@ -111,6 +113,7 @@ type turnAccess struct {
 	unattended          bool
 	webOnlyRelief       bool
 	contentTaintTracked bool
+	visionSupported     bool
 }
 
 func (x *ADKExecutor) withTurnAccess(ctx context.Context, req *turn.TurnRequest, agentID string) context.Context {
@@ -136,6 +139,12 @@ func (x *ADKExecutor) withTurnAccess(ctx context.Context, req *turn.TurnRequest,
 func turnAccessFromContext(ctx context.Context) turnAccess {
 	access, _ := ctx.Value(turnAccessContextKey{}).(turnAccess)
 	return access
+}
+
+func withTurnVisionSupported(ctx context.Context, supported bool) context.Context {
+	access := turnAccessFromContext(ctx)
+	access.visionSupported = supported
+	return context.WithValue(ctx, turnAccessContextKey{}, access)
 }
 
 func buildBuiltinTools(definitions []BuiltinToolDefinition) ([]tool.Tool, error) {

@@ -165,6 +165,13 @@ func NewService(limits *Limits, opts ...Option) (*Service, error) {
 
 func MaxFrames() int { return 1 }
 
+func (s *Service) MaxEncodedBytes() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.limits.MaxEncodedBytes
+}
+
 func LimitsFromConfig(cfg *Config) Limits {
 	if cfg == nil {
 		return Limits{}

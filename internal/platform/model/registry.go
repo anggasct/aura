@@ -29,6 +29,7 @@ type registryEntry struct {
 	build           func() (adkmodel.LLM, error)
 	capabilities    Capabilities
 	hasCapabilities bool
+	visionSupported bool
 }
 
 type Registry struct {
@@ -109,6 +110,7 @@ func NewRegistry(ctx context.Context, opts *RegistryOptions) (*Registry, error) 
 			},
 			capabilities:    caps,
 			hasCapabilities: caps.ContextTokens > 0,
+			visionSupported: caps.Vision,
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(routeAdapters)) {
@@ -120,6 +122,7 @@ func NewRegistry(ctx context.Context, opts *RegistryOptions) (*Registry, error) 
 			shared:          routeAdapters[name],
 			capabilities:    caps,
 			hasCapabilities: hasCaps,
+			visionSupported: routeSupportsVision(routes[name], models.Definitions),
 		}
 	}
 	return &Registry{entries: entries, circuits: circuits}, nil
@@ -155,6 +158,17 @@ func (r *Registry) Capabilities(name string) (Capabilities, bool) {
 		return Capabilities{}, false
 	}
 	return entry.capabilities, true
+}
+
+func (r *Registry) SupportsVision(name string) bool {
+	if r == nil {
+		return false
+	}
+	entry, ok := r.entries[name]
+	if !ok {
+		return false
+	}
+	return entry.visionSupported
 }
 
 type Set map[string]adkmodel.LLM
