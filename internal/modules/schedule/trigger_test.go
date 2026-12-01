@@ -446,3 +446,115 @@ func TestScheduleCronAddTriggerValidationAndConfirmRejection(t *testing.T) {
 		t.Fatal("expected cron.confirm --context on direct_broadcast job to be rejected")
 	}
 }
+
+func TestScheduleTriggerExpiredOccurrenceSkipsScriptAndReplayStaysDeterministic(t *testing.T) {
+	t.Parallel()
+	store := openScheduleTriggerTestDB(t)
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	fireAt := now
+	job := &Job{
+		ID:                    "job-trigger-expired",
+		Name:                  "expired-direct",
+		CronExpression:        "0 * * * *",
+		Timezone:              "UTC",
+		OriginChannel:         "telegram",
+		OriginDestination:     "default",
+		OverlapPolicy:         OverlapSkip,
+		CatchUpGraceSeconds:   60,
+		State:                 JobActive,
+		Version:               1,
+		CreatedAt:             now,
+		UpdatedAt:             now,
+		Context:               ContextFull,
+		TriggerSkillID:        "ops/alert",
+		TriggerScript:         "scripts/check.sh",
+		TriggerScriptSHA256:   testTriggerDigest,
+		TriggerMode:           trigger.ModeDirectBroadcast,
+		TriggerTimeoutSeconds: 10,
+		TriggerAlertOnFailure: true,
+	}
+	if err := store.InsertJob(t.Context(), job); err != nil {
+		t.Fatalf("InsertJob: %v", err)
+	}
+	occ := &Occurrence{
+		ID:              occurrenceID(job.ID, fireAt),
+		JobID:           job.ID,
+		JobVersion:      job.Version,
+		ScheduledForUTC: fireAt,
+		State:           OccurrenceFired,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := store.RecordFire(t.Context(), occ); err != nil {
+		t.Fatalf("RecordFire: %v", err)
+	}
+
+	eval := &stubTriggerEvaluator{outcome: trigger.Outcome{Status: trigger.StatusTriggered, Summary: "stale alert"}}
+	notify := &captureNotify{}
+	currentTime := fireAt.Add(5 * time.Minute)
+	runner, err := NewRunner(&RunnerDeps{
+		Jobs:    store,
+		Turns:   &captureTurns{},
+		Notify:  notify,
+		Starter: &captureStarter{},
+		Trigger: eval,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	runner.now = func() time.Time { return currentTime }
+	payload, err := json.Marshal(firePayload{JobID: job.ID, Instant: fireAt, Expression: job.CronExpression, Timezone: job.Timezone, Chain: false})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	inv := &replayInvocation{payloadInvocation: payloadInvocation{payload: payload}}
+	if err := runner.Handle(t.Context(), inv); err != nil {
+		t.Fatalf("Handle expired recovery: %v", err)
+	}
+	if eval.calls.Load() != 0 || notify.calls.Load() != 0 {
+		t.Fatalf("expired occurrence ran eval=%d notify=%d, want 0 and 0", eval.calls.Load(), notify.calls.Load())
+	}
+	gotOcc, found, err := store.OccurrenceByFire(t.Context(), job.ID, fireAt)
+	if err != nil || !found || gotOcc.State != OccurrenceExpired {
+		t.Fatalf("occ = (%+v, %v, %v), want state=expired", gotOcc, found, err)
+	}
+
+	fireAt2 := now.Add(time.Hour)
+	occ2 := &Occurrence{
+		ID:              occurrenceID(job.ID, fireAt2),
+		JobID:           job.ID,
+		JobVersion:      job.Version,
+		ScheduledForUTC: fireAt2,
+		State:           OccurrenceFired,
+		CreatedAt:       fireAt2,
+		UpdatedAt:       fireAt2,
+	}
+	if err := store.RecordFire(t.Context(), occ2); err != nil {
+		t.Fatalf("RecordFire 2: %v", err)
+	}
+	payload2, err := json.Marshal(firePayload{JobID: job.ID, Instant: fireAt2, Expression: job.CronExpression, Timezone: job.Timezone, Chain: false})
+	if err != nil {
+		t.Fatalf("marshal payload 2: %v", err)
+	}
+	journaledTrigger, err := json.Marshal(triggerActionResult{
+		Outcome: trigger.Outcome{Status: trigger.StatusTriggered, Summary: "already journaled"},
+	})
+	if err != nil {
+		t.Fatalf("marshal triggerActionResult: %v", err)
+	}
+	inv2 := &replayInvocation{
+		payloadInvocation: payloadInvocation{payload: payload2},
+		actions:           map[string][]byte{actionTrigger: journaledTrigger},
+	}
+	currentTime = fireAt2.Add(5 * time.Minute)
+	if err := runner.Handle(t.Context(), inv2); err != nil {
+		t.Fatalf("Handle replay after grace: %v", err)
+	}
+	if eval.calls.Load() != 0 || notify.calls.Load() != 1 {
+		t.Fatalf("journaled replay eval=%d notify=%d, want 0 and 1", eval.calls.Load(), notify.calls.Load())
+	}
+	gotOcc2, found, err := store.OccurrenceByFire(t.Context(), job.ID, fireAt2)
+	if err != nil || !found || gotOcc2.State != OccurrenceCompleted {
+		t.Fatalf("occ2 = (%+v, %v, %v), want state=completed", gotOcc2, found, err)
+	}
+}

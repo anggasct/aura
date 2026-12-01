@@ -207,3 +207,50 @@ func TestSandboxRunnerFailClosedCases(t *testing.T) {
 		})
 	}
 }
+
+func TestSandboxRunnerCanonicalizesRelativeStagingRoot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	scriptBody := []byte("#!/usr/bin/env python3\nprint('ok')\n")
+	digest := sha256Hex(scriptBody)
+
+	var captured *sandbox.Spec
+	var capturedArgv []string
+	r := NewSandboxRunner(&SandboxRunnerConfig{
+		Scripts:     &stubScriptSource{content: scriptBody, digest: digest},
+		StagingRoot: filepath.Join(".", "relative-data", "trigger-runs"),
+		runCmd: func(_ context.Context, spec *sandbox.Spec, _ string, argv ...string) (sandbox.Result, error) {
+			captured = spec
+			capturedArgv = append([]string(nil), argv...)
+			return sandbox.Result{Stdout: `{"triggered":false}`}, nil
+		},
+	})
+	out := r.Evaluate(t.Context(), &Spec{
+		SkillID:      "ops/check",
+		Script:       "scripts/check.py",
+		ScriptSHA256: digest,
+		Mode:         ModeLLMTurn,
+	}, &Input{Source: "cron", ID: "occ-rel"})
+	if out.Status != StatusNoop {
+		t.Fatalf("out = %+v, want noop", out)
+	}
+	if captured == nil {
+		t.Fatal("sandbox was not invoked")
+	}
+	if !filepath.IsAbs(captured.WorkingDir) {
+		t.Errorf("WorkingDir = %q, want absolute path", captured.WorkingDir)
+	}
+	if len(captured.ReadOnlyPaths) == 0 || !filepath.IsAbs(captured.ReadOnlyPaths[0]) {
+		t.Errorf("ReadOnlyPaths = %v, want absolute roDir", captured.ReadOnlyPaths)
+	}
+	if len(capturedArgv) < 2 || !filepath.IsAbs(capturedArgv[1]) {
+		t.Errorf("argv = %v, want absolute staged script path", capturedArgv)
+	}
+	for _, env := range captured.AllowEnv {
+		if strings.HasPrefix(env, "HOME=") && !filepath.IsAbs(strings.TrimPrefix(env, "HOME=")) {
+			t.Errorf("HOME env = %q, want absolute path", env)
+		}
+		if strings.HasPrefix(env, "TMPDIR=") && !filepath.IsAbs(strings.TrimPrefix(env, "TMPDIR=")) {
+			t.Errorf("TMPDIR env = %q, want absolute path", env)
+		}
+	}
+}

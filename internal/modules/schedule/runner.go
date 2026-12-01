@@ -362,10 +362,20 @@ func sanitizeTriggerErrorCode(code string) string {
 	return "unknown"
 }
 
-func (r *Runner) evaluateTrigger(ctx context.Context, inv durable.Invocation, job *Job, occurrence *Occurrence) (trigger.Outcome, error) {
+type triggerActionResult struct {
+	Expired bool            `json:"expired,omitempty"`
+	Outcome trigger.Outcome `json:"outcome"`
+}
+
+func (r *Runner) evaluateTrigger(ctx context.Context, inv durable.Invocation, job *Job, occurrence *Occurrence) (triggerActionResult, error) {
 	raw, err := inv.RunAction(ctx, actionTrigger, func(actionCtx context.Context) ([]byte, error) {
+		if admissionOf(job, &submission{occurrence: occurrence, attempt: 1}, r.now()).expired {
+			return json.Marshal(triggerActionResult{Expired: true})
+		}
 		if r.trigger == nil {
-			return json.Marshal(trigger.Outcome{Status: trigger.StatusScriptFailed, ErrorCode: "trigger_unconfigured"})
+			return json.Marshal(triggerActionResult{
+				Outcome: trigger.Outcome{Status: trigger.StatusScriptFailed, ErrorCode: "trigger_unconfigured"},
+			})
 		}
 		out := r.trigger.Evaluate(actionCtx, job.TriggerSpec(), &trigger.Input{
 			Source:    "cron",
@@ -377,16 +387,16 @@ func (r *Runner) evaluateTrigger(ctx context.Context, inv durable.Invocation, jo
 		if durable.Preempted(actionCtx) {
 			return nil, context.Cause(actionCtx)
 		}
-		return json.Marshal(out)
+		return json.Marshal(triggerActionResult{Outcome: out})
 	})
 	if err != nil {
-		return trigger.Outcome{}, err
+		return triggerActionResult{}, err
 	}
-	var out trigger.Outcome
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return trigger.Outcome{}, Errorf(ErrorCodeInvalidArgument, "journaled trigger outcome is not valid")
+	var res triggerActionResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return triggerActionResult{}, Errorf(ErrorCodeInvalidArgument, "journaled trigger outcome is not valid")
 	}
-	return out, nil
+	return res, nil
 }
 
 func (r *Runner) drive(ctx context.Context, inv durable.Invocation, occurrence *Occurrence) error {
@@ -404,10 +414,14 @@ func (r *Runner) drive(ctx context.Context, inv durable.Invocation, occurrence *
 	var triggerResult string
 
 	if job.HasTrigger() {
-		trigOut, err := r.evaluateTrigger(ctx, inv, &job, occurrence)
+		trigRes, err := r.evaluateTrigger(ctx, inv, &job, occurrence)
 		if err != nil {
 			return err
 		}
+		if trigRes.Expired {
+			return r.settle(ctx, occurrence, &settlement{state: OccurrenceExpired})
+		}
+		trigOut := trigRes.Outcome
 		switch trigOut.Status {
 		case trigger.StatusNoop:
 			return r.settle(ctx, occurrence, &settlement{

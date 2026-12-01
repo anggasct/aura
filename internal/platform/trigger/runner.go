@@ -58,7 +58,11 @@ func NewSandboxRunner(cfg *SandboxRunnerConfig) *SandboxRunner {
 	if stagingRoot == "" {
 		stagingRoot = filepath.Join(os.TempDir(), "aura-trigger-runs")
 	}
-	stagingRoot = filepath.Clean(stagingRoot)
+	if abs, err := filepath.Abs(stagingRoot); err == nil {
+		stagingRoot = filepath.Clean(abs)
+	} else {
+		stagingRoot = filepath.Clean(stagingRoot)
+	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
@@ -137,10 +141,14 @@ func (r *SandboxRunner) Evaluate(ctx context.Context, spec *Spec, input *Input) 
 		return fail("unsupported_interpreter")
 	}
 
-	if err := os.MkdirAll(r.stagingRoot, 0o700); err != nil {
+	stagingRoot, err := filepath.Abs(r.stagingRoot)
+	if err != nil {
 		return fail("staging_failed")
 	}
-	runDir, err := os.MkdirTemp(r.stagingRoot, "trigger-*")
+	if err := os.MkdirAll(stagingRoot, 0o700); err != nil {
+		return fail("staging_failed")
+	}
+	runDir, err := os.MkdirTemp(stagingRoot, "trigger-*")
 	if err != nil {
 		return fail("staging_failed")
 	}

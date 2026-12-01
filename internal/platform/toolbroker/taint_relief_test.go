@@ -628,3 +628,84 @@ func TestTaintedGrantDeclarationIsRequiredForCards(t *testing.T) {
 		t.Error("RegisterTool accepted TaintedGrant on a non-trust_grant definition")
 	}
 }
+
+func TestTriggerPayloadGetsNoTaintReliefOnSchedule(t *testing.T) {
+	rh := newReliefBroker(t, TaintedLimits{Fetches: 5, Queries: 5}, always, nil)
+	mark := turn.TaintMark{Source: turn.TaintSourceTriggerPayload}
+
+	searchReq := searchRequest("status check", 0)
+	searchReq.Origin = turn.OriginSchedule
+	searchReq.Unattended = true
+	searchReq.TaintMark = mark
+	searchReq.TaintSource = mark.Label()
+	if _, err := rh.execRequest(searchReq); !fault.HasCode(err, ResultUntrustedInputNoApprover) {
+		t.Fatalf("trigger_payload unattended search = %v, want %s", err, ResultUntrustedInputNoApprover)
+	}
+	if rh.calls["web_search"] != 0 || rh.prompts != 0 {
+		t.Fatalf("search calls=%d prompts=%d, want 0", rh.calls["web_search"], rh.prompts)
+	}
+
+	webOnlyReq := searchRequest("web only status", 0)
+	webOnlyReq.Origin = turn.OriginSchedule
+	webOnlyReq.Unattended = true
+	webOnlyReq.WebOnlyRelief = true
+	webOnlyReq.TaintMark = mark
+	webOnlyReq.TaintSource = mark.Label()
+	if _, err := rh.execRequest(webOnlyReq); !fault.HasCode(err, ResultUntrustedInputNoApprover) {
+		t.Fatalf("trigger_payload webOnlyRelieved search = %v, want %s", err, ResultUntrustedInputNoApprover)
+	}
+	if rh.calls["web_search"] != 0 {
+		t.Fatalf("webOnlyRelieved search reached adapter %d times, want 0", rh.calls["web_search"])
+	}
+
+	ownerFetch := fetchRequest("https://owner.example/ok", tools.LinkProvenanceOwnerMessage, 0)
+	ownerFetch.Origin = turn.OriginSchedule
+	ownerFetch.Unattended = true
+	ownerFetch.TaintMark = mark
+	ownerFetch.TaintSource = mark.Label()
+	if _, err := rh.execRequest(ownerFetch); !fault.HasCode(err, ResultUntrustedInputNoApprover) {
+		t.Fatalf("trigger_payload owner_message fetch = %v, want %s", err, ResultUntrustedInputNoApprover)
+	}
+
+	unattendedBatch := fetchRequest("https://example.com/r", tools.LinkProvenanceSearchResult, 0)
+	unattendedBatch.Origin = turn.OriginSchedule
+	unattendedBatch.TaintMark = mark
+	unattendedBatch.TaintSource = mark.Label()
+	unattendedBatch.ResultBatch = &tools.ResultBatch{CallID: "s1", Queries: []string{"q"}, URLs: []string{"https://example.com/r"}}
+	if _, err := rh.execRequest(unattendedBatch); !fault.HasCode(err, ResultUntrustedInputNoApprover) {
+		t.Fatalf("unattended trigger_payload batch fetch = %v, want %s", err, ResultUntrustedInputNoApprover)
+	}
+
+	batchFetch := fetchRequest("https://example.com/r", tools.LinkProvenanceSearchResult, 0)
+	batchFetch.TaintMark = mark
+	batchFetch.TaintSource = mark.Label()
+	batchFetch.ResultBatch = &tools.ResultBatch{CallID: "s1", Queries: []string{"q"}, URLs: []string{"https://example.com/r"}}
+	if _, err := rh.execRequest(batchFetch); err != nil {
+		t.Fatalf("attended trigger_payload batch fetch: %v", err)
+	}
+	if rh.prompts != 1 || strings.Contains(rh.promptsReceived[0].Arguments, "Read up to") {
+		t.Fatalf("trigger_payload got batch card instead of per-call card: %+v", rh.promptsReceived)
+	}
+
+	for _, src := range []turn.TaintSource{
+		turn.TaintSourceOrigin,
+		turn.TaintSourceClientHistory,
+		turn.TaintSourceWorkflowInput,
+		turn.TaintSourceParentChild,
+		turn.TaintSourceExecBackground,
+		turn.TaintSourceCommandCenter,
+		turn.TaintSourceScheduleOrigin,
+		turn.TaintSourceWebOnly,
+		turn.TaintSourceKnowledgeScope,
+		turn.TaintSourceRelayedInput,
+		turn.TaintSourceAttachment,
+		turn.TaintSourceTriggerPayload,
+	} {
+		req := searchRequest("scheduled query", 0)
+		req.Origin = turn.OriginSchedule
+		req.TaintMark = turn.TaintMark{Source: src}
+		if cleanJobRequest(req) {
+			t.Errorf("cleanJobRequest(OriginSchedule, %q) = true, want false", src)
+		}
+	}
+}
