@@ -31,6 +31,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
+	"github.com/anggasct/aura/internal/modules/compaction"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/handoff"
@@ -754,6 +755,7 @@ type build struct {
 	shellMod         *shellexec.Module
 	personaEvalMod   *personaeval.Module
 	codeExecMod      *codeexec.Module
+	compaction       *compaction.Module
 	interpreter      *workflow.Interpreter
 	knowledge        *knowledge.Service
 	memory           *memory.Service
@@ -2123,11 +2125,12 @@ func (b *build) buildOperations() error {
 		Migrations: Migrations(),
 	})
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
-		DB:     b.db,
-		Config: &b.cfg.Replay,
-		Vault:  resolvedAllSecrets(b.cfg),
-		Logger: b.logger,
-		Clock:  b.clock,
+		DB:        b.db,
+		Config:    &b.cfg.Replay,
+		Vault:     resolvedAllSecrets(b.cfg),
+		Compactor: sessionCompactorOrNil(b.compaction),
+		Logger:    b.logger,
+		Clock:     b.clock,
 	})
 	var extraChecks func() []health.RegisteredCheck
 	if b.server != nil {

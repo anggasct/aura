@@ -4000,6 +4000,52 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_sessions_compact@v1",
+      "name": "aura_sessions_compact",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Proactively compact older turns of a session into durable summaries\n\nSummarizes older completed turns of an owned session into durable compaction summaries without modifying original events or the active turn.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/sessions.compact/v1",
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "session id to compact (defaults to active session)"
+          },
+          "keep_recent_turns": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "number of recent complete turns to keep verbatim"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "session",
+        "keep_recent_turns"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "sessions.compact",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_skills_accept@v1",
       "name": "aura_skills_accept",
       "version": "v1",
@@ -8327,6 +8373,22 @@
     },
     {
       "tool_name": "aura_profile_show",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_sessions_compact",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

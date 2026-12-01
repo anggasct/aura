@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -45,9 +46,21 @@ type contextLayerObserver struct {
 	turnID         string
 	sessionID      string
 	recorded       atomic.Bool
+	budgetProvider func(ctx context.Context, metrics contextLayerMetrics) string
+	budgetOnce     sync.Once
+	budgetLine     string
 }
 
 func withUntrustedContextAndTelemetry(blocks []turn.ContextBlock, logger *slog.Logger, turnID, sessionID string) llmagent.BeforeModelCallback {
+	return withUntrustedContextAndBudget(blocks, logger, turnID, sessionID, nil)
+}
+
+func withUntrustedContextAndBudget(
+	blocks []turn.ContextBlock,
+	logger *slog.Logger,
+	turnID, sessionID string,
+	budgetProvider func(ctx context.Context, metrics contextLayerMetrics) string,
+) llmagent.BeforeModelCallback {
 	recallBytes, profileBytes, skillsBytes, knowledgeBytes := measureContextBlocks(blocks)
 	obs := &contextLayerObserver{
 		ephemeral:      collectEphemeralContents(blocks),
@@ -58,6 +71,7 @@ func withUntrustedContextAndTelemetry(blocks []turn.ContextBlock, logger *slog.L
 		logger:         logger,
 		turnID:         turnID,
 		sessionID:      sessionID,
+		budgetProvider: budgetProvider,
 	}
 	return obs.beforeModel
 }
@@ -69,8 +83,44 @@ func (o *contextLayerObserver) beforeModel(actx agent.Context, req *adkmodel.LLM
 	insertIdx := latestUserTurnIndex(req.Contents)
 	historyBytes := measureContentsBytes(req.Contents[:insertIdx])
 	userBytes := measureContentsBytes(req.Contents[insertIdx:])
-	if len(o.ephemeral) > 0 {
-		updated := make([]*genai.Content, 0, len(req.Contents)+len(o.ephemeral))
+
+	var metrics contextLayerMetrics
+	metricsComputed := false
+	computeMetrics := func() contextLayerMetrics {
+		if !metricsComputed {
+			toolsCount, toolsBytes := measureTools(req.Config)
+			metrics = contextLayerMetrics{
+				systemBytes:    measureSystemBytes(req.Config),
+				toolsCount:     toolsCount,
+				toolsBytes:     toolsBytes,
+				historyBytes:   historyBytes,
+				recallBytes:    o.recallBytes,
+				profileBytes:   o.profileBytes,
+				skillsBytes:    o.skillsBytes,
+				knowledgeBytes: o.knowledgeBytes,
+				userBytes:      userBytes,
+			}
+			metricsComputed = true
+		}
+		return metrics
+	}
+
+	if o.budgetProvider != nil {
+		o.budgetOnce.Do(func() {
+			var ctx context.Context
+			if actx != nil {
+				ctx = actx
+			}
+			o.budgetLine = strings.TrimSpace(o.budgetProvider(ctx, computeMetrics()))
+		})
+	}
+
+	extraCount := len(o.ephemeral)
+	if o.budgetLine != "" {
+		extraCount++
+	}
+	if extraCount > 0 {
+		updated := make([]*genai.Content, 0, len(req.Contents)+extraCount)
 		updated = append(updated, req.Contents[:insertIdx]...)
 		for _, block := range o.ephemeral {
 			updated = append(updated, &genai.Content{
@@ -78,23 +128,17 @@ func (o *contextLayerObserver) beforeModel(actx agent.Context, req *adkmodel.LLM
 				Parts: []*genai.Part{{Text: block}},
 			})
 		}
+		if o.budgetLine != "" {
+			updated = append(updated, &genai.Content{
+				Role:  genai.RoleUser,
+				Parts: []*genai.Part{{Text: o.budgetLine}},
+			})
+		}
 		updated = append(updated, req.Contents[insertIdx:]...)
 		req.Contents = updated
 	}
 	if o.recorded.CompareAndSwap(false, true) {
-		toolsCount, toolsBytes := measureTools(req.Config)
-		metrics := contextLayerMetrics{
-			systemBytes:    measureSystemBytes(req.Config),
-			toolsCount:     toolsCount,
-			toolsBytes:     toolsBytes,
-			historyBytes:   historyBytes,
-			recallBytes:    o.recallBytes,
-			profileBytes:   o.profileBytes,
-			skillsBytes:    o.skillsBytes,
-			knowledgeBytes: o.knowledgeBytes,
-			userBytes:      userBytes,
-		}
-		recordContextLayerMetrics(actx, o.logger, o.turnID, o.sessionID, metrics)
+		recordContextLayerMetrics(actx, o.logger, o.turnID, o.sessionID, computeMetrics())
 	}
 	return resp, err
 }

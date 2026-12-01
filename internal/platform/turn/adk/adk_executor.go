@@ -58,28 +58,32 @@ type toolCatalogSnapshot struct {
 }
 
 type ADKExecutor struct {
-	appName           string
-	modelName         string
-	models            ModelSource
-	sessions          SessionPort
-	broker            turn.ToolBroker
-	operations        *OperationPort
-	catalog           atomic.Pointer[toolCatalogSnapshot]
-	catalogMu         sync.Mutex
-	logger            *slog.Logger
-	builtins          BuiltinToolExecutor
-	agents            AgentResolver
-	modelForRoute     func(route string) (string, error)
-	adaptiveWrap      func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel adkmodel.LLM) (adkmodel.LLM, error)
-	ledger            *usage.Ledger
-	modelDefinitionID string
-	ownerContext      string
-	providers         []turn.ContextProvider
-	toolBudget        ToolBudget
-	taintObserver     func(context.Context, turn.TaintSource)
-	compactor         HistoryCompactor
-	capabilities      CapabilityLookup
-	clock             func() time.Time
+	appName                 string
+	modelName               string
+	models                  ModelSource
+	sessions                SessionPort
+	broker                  turn.ToolBroker
+	operations              *OperationPort
+	catalog                 atomic.Pointer[toolCatalogSnapshot]
+	catalogMu               sync.Mutex
+	logger                  *slog.Logger
+	builtins                BuiltinToolExecutor
+	agents                  AgentResolver
+	modelForRoute           func(route string) (string, error)
+	adaptiveWrap            func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel adkmodel.LLM) (adkmodel.LLM, error)
+	ledger                  *usage.Ledger
+	modelDefinitionID       string
+	ownerContext            string
+	providers               []turn.ContextProvider
+	toolBudget              ToolBudget
+	taintObserver           func(context.Context, turn.TaintSource)
+	compactor               HistoryCompactor
+	capabilities            CapabilityLookup
+	budgetReader            BudgetSnapshotReader
+	contextHighWaterRatio   float64
+	contextCompactAvailable bool
+	contextBudgetPolicySet  bool
+	clock                   func() time.Time
 }
 
 type AgentResolver interface {
@@ -401,6 +405,7 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 			yield(turn.Event{}, err)
 			return
 		}
+		capability := x.lookupCapabilities(modelName, resolvedModel)
 		if x.compactor != nil {
 			systemText := assembleSystemInstruction(&definition, recallAttached, ownerCtx, &extra)
 			if ephemeral := ephemeralBlocksText(extra.blocks); ephemeral != "" {
@@ -409,13 +414,14 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 			sessionService.compaction = &sessionCompaction{
 				compactor:        x.compactor,
 				turnID:           req.TurnID,
-				capability:       x.lookupCapabilities(modelName, resolvedModel),
+				capability:       capability,
 				systemText:       systemText,
 				coreTools:        extra.plan.core,
 				operationPlan:    extra.plan,
 				operationBinding: x.binding(),
 			}
 		}
+		extra.budgetProvider = x.newBudgetProvider(capability.ContextTokens, sessionService)
 		adkRunner, err := x.buildRunnerWithModel(runCtx, sessionService, &definition, resolvedModel, recallAttached, ownerCtx, &extra)
 		if err != nil {
 			yield(turn.Event{}, err)
@@ -584,6 +590,7 @@ type turnContext struct {
 	logger            *slog.Logger
 	turnID            string
 	sessionID         string
+	budgetProvider    func(ctx context.Context, metrics contextLayerMetrics) string
 }
 
 func (x *ADKExecutor) collectContextBlocks(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
@@ -1122,7 +1129,7 @@ func buildAgent(name string, definition *auraagent.Definition, model adkmodel.LL
 			return nil, check()
 		})
 	}
-	beforeModel = append(beforeModel, withUntrustedContextAndTelemetry(extra.blocks, extra.logger, extra.turnID, extra.sessionID))
+	beforeModel = append(beforeModel, withUntrustedContextAndBudget(extra.blocks, extra.logger, extra.turnID, extra.sessionID, extra.budgetProvider))
 	return llmagent.New(llmagent.Config{
 		Name:                 name,
 		Description:          definition.Description,

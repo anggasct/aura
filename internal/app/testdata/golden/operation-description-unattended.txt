@@ -27,7 +27,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - plugin: Install, review and approve plugins: approve^, disable?, install?, list, login (host), logout (owner), reload (owner), remove^, review, search
 - principal: Inspect and erase people who talk to your personas: forget (owner), list (owner), show (owner)
 - profile: Inspect and manage the learned owner profile: accept^, delete^, list, reject?, review, set^, show
-- sessions: Fork, replay, and export durable sessions: fork (host), replay (host), transcript (host), export (host)
+- sessions: Fork, replay, compact, and export durable sessions: fork (host), replay (host), transcript (host), export (host), compact?
 - skills: Inspect and review agent skills: accept^, create?, disable?, doctor, install (owner), list, reject?, review, search, show, validate
 - storage: SQLite storage, backup, and reconciliation operations: backup (host), gc (host), reconcile, restore (host), upgrade (host), verify (host)
 - sync: Synchronize reviewed text assets with a Git remote: doctor, run?, status

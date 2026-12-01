@@ -952,6 +952,7 @@ var registrySampleInput = map[string]string{
 	"aura_skills_list":          `{}`,
 	"aura_skills_search":        `{}`,
 	"aura_skills_validate":      `{"path":"sample-skill"}`,
+	"aura_sessions_compact":     `{}`,
 	"aura_storage_reconcile":    `{}`,
 	"aura_sync_doctor":          `{}`,
 	"aura_sync_run":             `{}`,

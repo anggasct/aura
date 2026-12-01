@@ -94,6 +94,7 @@ import (
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
+	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -193,7 +194,16 @@ func (b *build) buildModules(ctx context.Context) error {
 }
 
 func (b *build) buildCompaction(ctx context.Context) error {
-	if b.cfg.Context == nil || !b.cfg.Context.Enabled {
+	if b.ledger != nil {
+		b.execOpts = append(b.execOpts, runtimeadk.WithBudgetSnapshotReader(usageBudgetSnapshotAdapter{ledger: b.ledger}))
+	}
+	highWaterRatio := compaction.Default().HighWaterRatio
+	if b.cfg.Context != nil && b.cfg.Context.HighWaterRatio > 0 && b.cfg.Context.HighWaterRatio < 1 {
+		highWaterRatio = b.cfg.Context.HighWaterRatio
+	}
+	compactEnabled := b.cfg.Context != nil && b.cfg.Context.Enabled
+	b.execOpts = append(b.execOpts, runtimeadk.WithContextBudgetPolicy(highWaterRatio, compactEnabled))
+	if !compactEnabled {
 		return nil
 	}
 	store, err := compaction.NewIndexedEventSummaryStore(turnstore.NewEventKindReader(b.db), b.events)
@@ -206,13 +216,83 @@ func (b *build) buildCompaction(ctx context.Context) error {
 		ModelConfig: b.cfg.Models,
 		ModelRoutes: b.cfg.ModelRoutes,
 		Store:       store,
+		Events:      b.sessions,
 		Logger:      b.logger,
 	})
 	if err != nil {
 		return err
 	}
+	b.compaction = mod
 	b.execOpts = append(b.execOpts, runtimeadk.WithHistoryCompactor(compactionAdapter{mod: mod}))
 	return nil
+}
+
+type usageBudgetSnapshotAdapter struct {
+	ledger *usage.Ledger
+}
+
+func (a usageBudgetSnapshotAdapter) BudgetSnapshot(ctx context.Context) (runtimeadk.BudgetSnapshot, error) {
+	if a.ledger == nil {
+		return runtimeadk.BudgetSnapshot{}, nil
+	}
+	st, err := a.ledger.Status(ctx)
+	if err != nil {
+		return runtimeadk.BudgetSnapshot{}, err
+	}
+	if st == nil {
+		return runtimeadk.BudgetSnapshot{}, nil
+	}
+	return runtimeadk.BudgetSnapshot{
+		DailyCapMicros:         st.DailyCapMicros,
+		DailyRemainingMicros:   st.DayRemainingMicros(),
+		MonthlyCapMicros:       st.MonthlyCapMicros,
+		MonthlyRemainingMicros: st.MonthRemainingMicros(),
+	}, nil
+}
+
+type sessionCompactorAdapter struct {
+	mod *compaction.Module
+}
+
+func sessionCompactorOrNil(mod *compaction.Module) turnops.SessionCompactor {
+	if mod == nil {
+		return nil
+	}
+	return sessionCompactorAdapter{mod: mod}
+}
+
+func (a sessionCompactorAdapter) CompactSession(ctx context.Context, req turnops.CompactRequest) (*turnops.CompactReport, error) {
+	if a.mod == nil {
+		return &turnops.CompactReport{
+			SessionID: req.SessionID,
+			Compacted: false,
+			Reason:    "compaction_disabled",
+		}, nil
+	}
+	res, err := a.mod.CompactSession(ctx, compaction.ProactiveCompactRequest{
+		SessionID:       req.SessionID,
+		ExcludeTurnID:   req.ExcludeTurnID,
+		KeepRecentTurns: req.KeepRecentTurns,
+	})
+	if err != nil {
+		if fault.HasCode(err, compaction.ErrorCodeSessionNotFound) {
+			return nil, fault.New(turnstore.ErrorCodeSessionNotFound, "session not found")
+		}
+		if fault.HasCode(err, compaction.ErrorCodeInvalidArgument) {
+			return nil, fault.Wrap(turnops.ErrorCodeInvalidArgument, "invalid compaction request", err)
+		}
+		return nil, err
+	}
+	return &turnops.CompactReport{
+		SessionID:              res.SessionID,
+		Compacted:              res.Compacted,
+		BeforeTokens:           res.BeforeTokens,
+		AfterTokens:            res.AfterTokens,
+		SummariesWritten:       res.SummariesWritten,
+		CoveredThroughSequence: res.CoveredThroughSequence,
+		Degraded:               res.Degraded,
+		Reason:                 res.Reason,
+	}, nil
 }
 
 type compactionAdapter struct {

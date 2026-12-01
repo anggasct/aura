@@ -22,6 +22,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
+	"github.com/anggasct/aura/internal/modules/compaction"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/gitsync"
@@ -805,11 +806,31 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		DB:         a.db,
 		Migrations: Migrations(),
 	})
+	var compactionMod *compaction.Module
+	if cfg.Context != nil && cfg.Context.Enabled {
+		summaryStore, serr := compaction.NewIndexedEventSummaryStore(turnstore.NewEventKindReader(a.db), turnstore.NewEventStore(a.db))
+		if serr != nil {
+			return nil, serr
+		}
+		compactionMod, err = compaction.New(ctx, &compaction.ModuleDeps{
+			Config:      *cfg.Context,
+			Models:      modelSourceOrNil(a.models),
+			ModelConfig: cfg.Models,
+			ModelRoutes: cfg.ModelRoutes,
+			Store:       summaryStore,
+			Events:      turnstore.NewSessionService(a.db),
+			Logger:      a.logger,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
-		DB:     a.db,
-		Config: &cfg.Replay,
-		Vault:  resolvedAllSecrets(cfg),
-		Logger: a.logger,
+		DB:        a.db,
+		Config:    &cfg.Replay,
+		Vault:     resolvedAllSecrets(cfg),
+		Compactor: sessionCompactorOrNil(compactionMod),
+		Logger:    a.logger,
 	})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
