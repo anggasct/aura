@@ -144,7 +144,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		NewModelCaller(llm, producer, extractMaxOutputTokens),
 		deps.Scanner,
 		"profiling",
-		deps.Config.PromptVersion,
+		CurrentPromptVersion,
 		extractMaxOutputTokens,
 		deps.Config.ExtractionQueueCapacity,
 		logger,

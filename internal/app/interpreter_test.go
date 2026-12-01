@@ -106,7 +106,7 @@ func interpreterConfigText(dataRoot, workspace string) string {
 		"tools:\n  workspace: " + workspace + "\n" +
 		"skills:\n  roots: [" + dataRoot + "/skills]\n" +
 		"context:\n  recent_complete_turns: 5\n" +
-		"profile:\n  prompt_version: v1\n" +
+		"profile: {}\n" +
 		"children:\n  recovery: interrupt\n" +
 		"vision: {}\n"
 }

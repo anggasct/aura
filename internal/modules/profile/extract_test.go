@@ -204,28 +204,31 @@ func TestParseCandidatesUnwrapsMarkdownCodeFence(t *testing.T) {
 }
 
 func TestExtractPrompt(t *testing.T) {
-	first, err := ExtractPrompt("v1", 2048)
+	first, err := ExtractPrompt(CurrentPromptVersion, 2048)
 	if err != nil {
 		t.Fatalf("ExtractPrompt: %v", err)
 	}
-	second, err := ExtractPrompt("v1", 2048)
+	second, err := ExtractPrompt(CurrentPromptVersion, 2048)
 	if err != nil {
 		t.Fatalf("ExtractPrompt: %v", err)
 	}
 	if first != second {
 		t.Errorf("prompt is not deterministic")
 	}
+	if _, err := ExtractPrompt("v1", 2048); err == nil {
+		t.Errorf("expected retired v1 rejection")
+	}
 	if _, err := ExtractPrompt("v9", 2048); err == nil {
 		t.Errorf("expected version rejection")
 	}
-	if _, err := ExtractPrompt("v1", 0); err == nil {
+	if _, err := ExtractPrompt(CurrentPromptVersion, 0); err == nil {
 		t.Errorf("expected bound rejection")
 	}
 }
 
 func TestExtractPromptRequiresCanonicalEnglishAndCrossLanguageDedupe(t *testing.T) {
 	t.Parallel()
-	prompt, err := ExtractPrompt("v1", 2048)
+	prompt, err := ExtractPrompt(CurrentPromptVersion, 2048)
 	if err != nil {
 		t.Fatalf("ExtractPrompt: %v", err)
 	}
@@ -243,10 +246,10 @@ func TestExtractPromptRequiresCanonicalEnglishAndCrossLanguageDedupe(t *testing.
 
 func TestExtractPromptV2AndDefaultVersion(t *testing.T) {
 	t.Parallel()
-	if got := Default().PromptVersion; got != "v2" {
-		t.Fatalf("Default().PromptVersion = %q, want v2", got)
+	if CurrentPromptVersion != "v2" {
+		t.Fatalf("CurrentPromptVersion = %q, want v2", CurrentPromptVersion)
 	}
-	v2, err := ExtractPrompt("v2", 2048)
+	v2, err := ExtractPrompt(CurrentPromptVersion, 2048)
 	if err != nil {
 		t.Fatalf("ExtractPrompt(v2): %v", err)
 	}
@@ -260,13 +263,6 @@ func TestExtractPromptV2AndDefaultVersion(t *testing.T) {
 		if !strings.Contains(v2, want) {
 			t.Errorf("ExtractPrompt(v2) missing %q:\n%s", want, v2)
 		}
-	}
-	v1, err := ExtractPrompt("v1", 2048)
-	if err != nil {
-		t.Fatalf("ExtractPrompt(v1): %v", err)
-	}
-	if !strings.Contains(v1, "person") {
-		t.Errorf("ExtractPrompt(v1) missing person category:\n%s", v1)
 	}
 }
 

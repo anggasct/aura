@@ -35,9 +35,6 @@ func TestLoad_MemoryDefaults(t *testing.T) {
 	if memory.RecallTokenBudget != 2000 {
 		t.Errorf("recall_token_budget = %d, want 2000", memory.RecallTokenBudget)
 	}
-	if memory.SummaryPromptVersion != "memory-summary-v1" {
-		t.Errorf("summary_prompt_version = %q", memory.SummaryPromptVersion)
-	}
 	if memory.SummaryTTL != configkit.Duration(720*time.Hour) {
 		t.Errorf("summary_ttl = %v", memory.SummaryTTL)
 	}
@@ -52,7 +49,6 @@ memory:
   enabled: false
   max_documents: 25
   recall_token_budget: 4000
-  summary_prompt_version: memory-summary-v2
   summary_ttl: 48h
   event_ttl: 0s
 `)
@@ -78,7 +74,7 @@ func TestLoad_MemoryRejectsInvalid(t *testing.T) {
 		{"over hard max documents", "  max_documents: 51\n"},
 		{"zero budget", "  recall_token_budget: 0\n"},
 		{"over hard max budget", "  recall_token_budget: 8001\n"},
-		{"empty prompt version", "  summary_prompt_version: \"\"\n"},
+		{"removed prompt version", "  summary_prompt_version: memory-summary-v1\n"},
 		{"zero ttl", "  summary_ttl: 0s\n"},
 		{"negative event ttl", "  event_ttl: -1h\n"},
 	}

@@ -14,7 +14,7 @@ func TestLoad_CodeInterpreterCapabilityByBuildAndPlatform(t *testing.T) {
 		t.Fatal(err)
 	}
 	contained := capability.Dependencies{capability.DependencyProcessContainment: true}
-	base := "version: 1\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile:\n  prompt_version: v1\nchildren:\n  recovery: interrupt\nvision: {}\ncapabilities:\n  enabled: [code-interpreter]\n"
+	base := "version: 1\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile: {}\nchildren:\n  recovery: interrupt\nvision: {}\ncapabilities:\n  enabled: [code-interpreter]\n"
 	cases := []struct {
 		name          string
 		profile       string

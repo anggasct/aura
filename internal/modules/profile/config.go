@@ -2,7 +2,6 @@ package profile
 
 import (
 	"errors"
-	"strings"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 )
@@ -14,7 +13,6 @@ type Config struct {
 	MaxContextTokens        int     `json:"max_context_tokens"`
 	ExtractionQueueCapacity int     `json:"extraction_queue_capacity"`
 	CandidateMinConfidence  float64 `json:"candidate_min_confidence"`
-	PromptVersion           string  `json:"prompt_version"`
 }
 
 func Default() Config {
@@ -24,7 +22,6 @@ func Default() Config {
 		MaxContextTokens:        1024,
 		ExtractionQueueCapacity: 64,
 		CandidateMinConfidence:  0.70,
-		PromptVersion:           "v2",
 	}
 }
 
@@ -41,9 +38,6 @@ func (c Config) Validate() error {
 	}
 	if c.CandidateMinConfidence < 0 || c.CandidateMinConfidence > 1 {
 		problems = append(problems, configkit.Invalid("candidate_min_confidence", "must be in [0,1]"))
-	}
-	if strings.TrimSpace(c.PromptVersion) == "" {
-		problems = append(problems, configkit.Invalid("prompt_version", "must not be empty"))
 	}
 	return errors.Join(problems...)
 }

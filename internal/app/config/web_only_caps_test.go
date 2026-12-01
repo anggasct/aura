@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const webOnlyBase = "version: 1\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile:\n  prompt_version: v1\nchildren:\n  recovery: interrupt\nvision: {}\n"
+const webOnlyBase = "version: 1\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile: {}\nchildren:\n  recovery: interrupt\nvision: {}\n"
 
 func TestWebOnlyCapsConfig(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {

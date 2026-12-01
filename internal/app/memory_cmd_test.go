@@ -30,8 +30,7 @@ context:
   recent_complete_turns: 5
 memory:
   enabled: true
-profile:
-  prompt_version: v1
+profile: {}
 children:
   recovery: interrupt
 `

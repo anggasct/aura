@@ -453,7 +453,7 @@ func TestContextConfigControlsCompaction(t *testing.T) {
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
 
 	t.Run("disabled config bypasses compaction in Build", func(t *testing.T) {
-		path := writeChatCompositionConfig(t, "context:\n  enabled: false\n  summary:\n    prompt_version: v2\n")
+		path := writeChatCompositionConfig(t, "context:\n  enabled: false\n")
 		result := loadCompositionConfig(t, path)
 		if result.Config.Context == nil || result.Config.Context.Enabled {
 			t.Fatalf("Context = %+v, want disabled", result.Config.Context)
@@ -470,21 +470,10 @@ func TestContextConfigControlsCompaction(t *testing.T) {
 		}
 	})
 
-	t.Run("enabled config with unsupported prompt_version fails load and module build", func(t *testing.T) {
-		path := writeChatCompositionConfig(t, "context:\n  enabled: true\n  summary:\n    prompt_version: v9\n")
+	t.Run("removed prompt_version config key fails load", func(t *testing.T) {
+		path := writeChatCompositionConfig(t, "context:\n  enabled: true\n  summary:\n    prompt_version: v1\n")
 		if _, err := appconfig.Load(path); err == nil {
-			t.Fatal("expected config load failure for unsupported prompt_version when enabled")
-		}
-		cfg := compaction.Default()
-		cfg.Enabled = true
-		cfg.Summary.PromptVersion = "v9"
-		db := sqlitetest.OpenMigrated(t, turnstore.Schema())
-		store, err := compaction.NewIndexedEventSummaryStore(turnstore.NewEventKindReader(db), turnstore.NewEventStore(db))
-		if err != nil {
-			t.Fatalf("NewIndexedEventSummaryStore: %v", err)
-		}
-		if _, err := compaction.New(t.Context(), &compaction.ModuleDeps{Config: cfg, Store: store}); err == nil {
-			t.Fatal("expected compaction.New failure for unsupported prompt_version")
+			t.Fatal("expected config load failure for removed prompt_version key")
 		}
 	})
 
@@ -547,7 +536,6 @@ context:
     task: compression
     max_source_tokens: 4096
     max_output_tokens: 256
-    prompt_version: v1
 `, filepath.Join(root, "data"), srv.URL, srv.URL)
 		path := filepath.Join(root, "aura.yaml")
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {

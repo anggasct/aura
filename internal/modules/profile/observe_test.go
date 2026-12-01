@@ -51,7 +51,7 @@ func TestExtractorObservesResults(t *testing.T) {
 		Text:     `[{"category":"tool","key":"editor","value":"neovim","sources":[1]}]`,
 		Producer: ModelProducer{Provider: "test", Model: "m1"},
 	}}}
-	extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", "v1", 2048, 8, nil, WithObserver(observer.observe))
+	extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", CurrentPromptVersion, 2048, 8, nil, WithObserver(observer.observe))
 	if err != nil {
 		t.Fatalf("NewExtractor: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestExtractorObservesDeadLetter(t *testing.T) {
 	caller := &fakeCaller{errs: []error{
 		errors.New("boom"), errors.New("boom"), errors.New("boom"),
 	}}
-	extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", "v1", 2048, 8, nil, WithObserver(observer.observe))
+	extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", CurrentPromptVersion, 2048, 8, nil, WithObserver(observer.observe))
 	if err != nil {
 		t.Fatalf("NewExtractor: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestExtractorObservesDroppedJob(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 	caller := &fakeCaller{}
-	extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", "v1", 2048, 1, nil, WithObserver(observer.observe))
+	extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", CurrentPromptVersion, 2048, 1, nil, WithObserver(observer.observe))
 	if err != nil {
 		t.Fatalf("NewExtractor: %v", err)
 	}

@@ -73,7 +73,6 @@ func testVisionConfig() *vision.Config {
 		StripMetadata:        true,
 		OrientNormalize:      true,
 		Detail:               "auto",
-		TransformVersion:     "v1",
 		MaxTransformMemory:   configkit.ByteSize(268435456),
 		Providers:            map[string]vision.ProviderLimits{},
 	}
@@ -607,8 +606,9 @@ func TestResolveVisionImagesRederivesOnVersionBump(t *testing.T) {
 	data := pngTestBytes(t, 8, 8)
 	blobs := &fakeBlobReader{blobs: map[string][]byte{"art-1": data}}
 	cfg := testVisionConfig()
-	cfg.TransformVersion = "v2"
-	client := resolveTestClient(NewVisionPolicy(cfg), blobs, "openai_chat_compat")
+	policy := NewVisionPolicy(cfg)
+	policy.transformVersion = "v2"
+	client := resolveTestClient(policy, blobs, "openai_chat_compat")
 	req := visionRequest(visionFilePart("art-1", data, "image/png", 8, 8))
 	if err := client.resolveVisionImages(context.Background(), req); err != nil {
 		t.Fatalf("resolveVisionImages: %v", err)

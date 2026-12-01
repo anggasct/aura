@@ -26,8 +26,7 @@ skills:
   roots: [` + dataRoot + `]
 context:
   recent_complete_turns: 5
-profile:
-  prompt_version: v1
+profile: {}
 children:
   recovery: interrupt
 `
@@ -51,8 +50,7 @@ skills:
   roots: [` + dataRoot + `]
 context:
   recent_complete_turns: 5
-profile:
-  prompt_version: v1
+profile: {}
 children:
   enabled: false
   recovery: interrupt

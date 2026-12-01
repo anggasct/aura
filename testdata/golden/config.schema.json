@@ -1192,9 +1192,6 @@
         "english_stemming": {
           "type": "boolean"
         },
-        "summary_prompt_version": {
-          "type": "string"
-        },
         "summary_ttl": {
           "type": "string",
           "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
@@ -1285,9 +1282,6 @@
             },
             "max_output_tokens": {
               "type": "integer"
-            },
-            "prompt_version": {
-              "type": "string"
             }
           },
           "additionalProperties": false
@@ -1315,9 +1309,6 @@
         },
         "candidate_min_confidence": {
           "type": "number"
-        },
-        "prompt_version": {
-          "type": "string"
         }
       },
       "additionalProperties": false
@@ -1565,9 +1556,6 @@
           "type": "boolean"
         },
         "detail": {
-          "type": "string"
-        },
-        "transform_version": {
           "type": "string"
         },
         "max_transform_memory_bytes": {

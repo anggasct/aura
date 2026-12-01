@@ -201,19 +201,6 @@ func TestRenderSummaryNeutralizesMarkers(t *testing.T) {
 	}
 }
 
-func TestConfigValidateRejectsUnsupportedPromptVersionWhenEnabled(t *testing.T) {
-	cfg := Default()
-	cfg.Enabled = true
-	cfg.Summary.PromptVersion = "v2"
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("expected error for unsupported prompt_version when enabled")
-	}
-	cfg.Enabled = false
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("disabled config with v2 rejected: %v", err)
-	}
-}
-
 func TestModuleDegradesGracefullyWhenSummarizerFails(t *testing.T) {
 	cfg := Default()
 	cfg.RecentCompleteTurns = 1

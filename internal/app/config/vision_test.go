@@ -29,8 +29,8 @@ func TestLoad_VisionDefaults(t *testing.T) {
 	if loaded.MaxRequestBytes != 33554432 || loaded.MaxTransformMemory != 268435456 {
 		t.Errorf("vision byte bounds = %+v", loaded)
 	}
-	if loaded.Detail != "auto" || loaded.TransformVersion != "v1" {
-		t.Errorf("vision detail/version = %+v", loaded)
+	if loaded.Detail != "auto" {
+		t.Errorf("vision detail = %+v", loaded)
 	}
 }
 
@@ -45,7 +45,7 @@ func TestLoad_VisionOptionalForCoreProfile(t *testing.T) {
 }
 
 func TestVisionRequiredForNonCoreProfile(t *testing.T) {
-	base := "version: 1\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile:\n  prompt_version: v1\nchildren:\n  recovery: interrupt\n"
+	base := "version: 1\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile: {}\nchildren:\n  recovery: interrupt\n"
 	_, err := LoadWithOptions(writeTempConfig(t, base), execLinuxOptions(t))
 	if err == nil || !strings.Contains(err.Error(), `vision: config_invalid: section is required for build profile "exec-linux"`) {
 		t.Fatalf("LoadWithOptions error = %v", err)
@@ -87,6 +87,11 @@ func TestLoad_VisionShapeStrict(t *testing.T) {
 	_, err = Load(writeTempConfig(t, "version: 1\nvision:\n  no_such_key: true\n"))
 	wantCode(t, err, unknownKeyCode)
 	if !strings.Contains(err.Error(), unknownKeyText("vision.no_such_key", "line 3, column 3")) {
+		t.Fatalf("error = %v, want unknown key rejection", err)
+	}
+	_, err = Load(writeTempConfig(t, "version: 1\nvision:\n  transform_version: v1\n"))
+	wantCode(t, err, unknownKeyCode)
+	if !strings.Contains(err.Error(), unknownKeyText("vision.transform_version", "line 3, column 3")) {
 		t.Fatalf("error = %v, want unknown key rejection", err)
 	}
 }

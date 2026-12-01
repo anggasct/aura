@@ -178,7 +178,7 @@ func LimitsFromConfig(cfg *Config) Limits {
 		MaxTransformMemory:   int64(cfg.MaxTransformMemory),
 		StripMetadata:        cfg.StripMetadata,
 		OrientNormalize:      cfg.OrientNormalize,
-		TransformVersion:     cfg.TransformVersion,
+		TransformVersion:     CurrentTransformVersion,
 		Now:                  time.Now,
 	}
 }
