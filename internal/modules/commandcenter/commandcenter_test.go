@@ -699,6 +699,7 @@ func TestCoordinatorWorkerPingPongWithoutExplicitDepthTerminatesAtMaxWakeupDepth
 	}
 	worker, err := mgr.SpawnWorker(t.Context(), &SpawnWorkerInput{
 		RunID:          snap.RunID,
+		SessionID:      "sess-ping",
 		WorkerName:     "worker-p",
 		Role:           cc.WorkerRoleSpecialist,
 		IdempotencyKey: "idem-p",

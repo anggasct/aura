@@ -113,29 +113,8 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 		return VerifyProposalResult{}, err
 	}
 
-	nextRound := run.VerificationRound + 1
-	if nextRound > v.mgr.cfg.MaxVerificationRounds {
-		var prev cc.VerificationVerdict
-		_ = json.Unmarshal([]byte(run.VerificationJSON), &prev)
-		prev.Status = cc.VerdictExhausted
-		rawPrev, err := json.Marshal(prev)
-		if err != nil {
-			return VerifyProposalResult{}, Wrapf(ErrorCodeInvalidArgument, err, "marshal exhausted verdict")
-		}
-		_ = sqlite.RunInTx(ctx, v.mgr.store.db, func(txCtx context.Context) error {
-			return v.mgr.store.UpdateVerificationTx(txCtx, run.ID, cc.VerdictExhausted, run.VerificationRound, string(rawPrev), cc.RunStateRunning, run.Tainted, v.mgr.now().UTC())
-		})
-		v.mgr.notifySnapshot(ctx, run.ID)
-		return VerifyProposalResult{Verdict: prev, RunTainted: run.Tainted}, Errorf(ErrorCodeVerificationExhausted, "command run %q exhausted max verification rounds (%d)", run.ID, v.mgr.cfg.MaxVerificationRounds)
-	}
-
-	var readOnlyCaps []string
-	if v.inspector != nil {
-		readOnlyCaps = v.inspector.ReadOnlyCapabilities(in.ParentCapabilities)
-	}
-	workerName := "verifier-r" + strconv.Itoa(nextRound)
-	prompt := buildVerifierPrompt(in.ProposalSummary, in.ArtifactRefs, in.AcceptanceCriteria, nextRound)
-
+	var nextRound int
+	var exhaustedResult *VerifyProposalResult
 	if err := sqlite.RunInTx(ctx, v.mgr.store.db, func(txCtx context.Context) error {
 		latest, ok, gErr := v.mgr.store.GetRun(txCtx, run.ID)
 		if gErr != nil {
@@ -150,6 +129,25 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 		if latest.State == cc.RunStateVerifying {
 			return Errorf(ErrorCodeWorkerConflict, "command run %q is already verifying", run.ID)
 		}
+		if bErr := v.mgr.checkRunBudgets(&latest); bErr != nil {
+			return bErr
+		}
+		run = latest
+		nextRound = latest.VerificationRound + 1
+		if nextRound > v.mgr.cfg.MaxVerificationRounds {
+			var prev cc.VerificationVerdict
+			_ = json.Unmarshal([]byte(latest.VerificationJSON), &prev)
+			prev.Status = cc.VerdictExhausted
+			rawPrev, mErr := json.Marshal(prev)
+			if mErr != nil {
+				return Wrapf(ErrorCodeInvalidArgument, mErr, "marshal exhausted verdict")
+			}
+			if uErr := v.mgr.store.UpdateVerificationTx(txCtx, latest.ID, cc.VerdictExhausted, latest.VerificationRound, string(rawPrev), cc.RunStateRunning, latest.Tainted, v.mgr.now().UTC()); uErr != nil {
+				return uErr
+			}
+			exhaustedResult = &VerifyProposalResult{Verdict: prev, RunTainted: latest.Tainted}
+			return nil
+		}
 		updated, bErr := v.mgr.store.BeginVerificationTx(txCtx, run.ID, v.mgr.now().UTC())
 		if bErr != nil {
 			return bErr
@@ -162,6 +160,16 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 		return VerifyProposalResult{}, err
 	}
 	v.mgr.notifySnapshot(ctx, run.ID)
+	if exhaustedResult != nil {
+		return *exhaustedResult, Errorf(ErrorCodeVerificationExhausted, "command run %q exhausted max verification rounds (%d)", run.ID, v.mgr.cfg.MaxVerificationRounds)
+	}
+
+	var readOnlyCaps []string
+	if v.inspector != nil {
+		readOnlyCaps = v.inspector.ReadOnlyCapabilities(in.ParentCapabilities)
+	}
+	workerName := "verifier-r" + strconv.Itoa(nextRound)
+	prompt := buildVerifierPrompt(in.ProposalSummary, in.ArtifactRefs, in.AcceptanceCriteria, nextRound)
 
 	remaining := run.DeadlineAt.Sub(v.mgr.now().UTC())
 	timeout := in.Timeout
