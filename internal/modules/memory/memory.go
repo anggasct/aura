@@ -245,7 +245,6 @@ type ServiceOptions struct {
 	MaxDocuments         int
 	TokenBudget          int
 	MaxContentBytes      int
-	SummaryPromptVersion string
 	SummaryTTL           time.Duration
 	EventTTL             time.Duration
 	FallbackMaxDocuments int
@@ -278,7 +277,6 @@ type Service struct {
 	maxDocs            int
 	tokens             int
 	maxBytes           int
-	summaryPrompt      string
 	summaryTTL         time.Duration
 	eventTTL           time.Duration
 	fallbackDocs       int
@@ -309,10 +307,6 @@ func NewService(documents DocumentStore, secrets Secrets, config *ServiceOptions
 	maxBytes := config.MaxContentBytes
 	if maxBytes == 0 {
 		maxBytes = maxContentBytes
-	}
-	summaryPrompt := config.SummaryPromptVersion
-	if summaryPrompt == "" {
-		summaryPrompt = defaultSummaryPromptVersion
 	}
 	summaryTTL := config.SummaryTTL
 	if summaryTTL == 0 {
@@ -375,7 +369,6 @@ func NewService(documents DocumentStore, secrets Secrets, config *ServiceOptions
 		maxDocs:           maxDocs,
 		tokens:            tokens,
 		maxBytes:          maxBytes,
-		summaryPrompt:     summaryPrompt,
 		summaryTTL:        summaryTTL,
 		eventTTL:          config.EventTTL,
 		fallbackDocs:      fallbackDocs,
@@ -1202,7 +1195,7 @@ func (s *Service) Summarize(ctx context.Context, ownerID, sessionID, query strin
 		return RecallContext{}, err
 	}
 	summary, err := summarizer.Summarize(ctx, &SummaryPrompt{
-		Version:   s.summaryPrompt,
+		Version:   defaultSummaryPromptVersion,
 		Query:     query,
 		Documents: documents,
 		MaxTokens: maxTokens,
@@ -1236,14 +1229,14 @@ func (s *Service) Summarize(ctx context.Context, ownerID, sessionID, query strin
 	}
 	now := time.Now().UTC()
 	record := &StoredDocument{
-		ID:            documentID(sessionID, KindSummary, from, to, s.summaryPrompt),
+		ID:            documentID(sessionID, KindSummary, from, to, defaultSummaryPromptVersion),
 		OwnerID:       ownerID,
 		SessionID:     sessionID,
 		Kind:          KindSummary,
 		Content:       content,
 		TrustLabel:    string(approval.TrustDerivedUntrusted),
 		Tainted:       boolPtr(summaryTainted),
-		PromptVersion: s.summaryPrompt,
+		PromptVersion: defaultSummaryPromptVersion,
 		ModelProtocol: model.Protocol,
 		ModelName:     model.Name,
 		CreatedAt:     now,
