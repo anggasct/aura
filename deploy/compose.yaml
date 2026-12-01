@@ -1,7 +1,7 @@
 name: aura
 
 x-aura: &aura
-  image: ${AURA_IMAGE:-ghcr.io/anggasct/aura:${AURA_VERSION:?set AURA_VERSION to the release version or AURA_IMAGE to an image reference}}
+  image: ${AURA_IMAGE:?set AURA_IMAGE to a locally built Aura container image reference}
   user: "65532:65532"
   read_only: true
   tmpfs:

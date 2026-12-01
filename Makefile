@@ -21,7 +21,7 @@ PROFILES  := core exec-linux browser-linux native-linux
 # paths, or process vocabulary in shipped code.
 INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|development-plan|delivery queue|delivery os|hermes|kanban
 
-.PHONY: build build-all build-profiles plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugins-google test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot image-check exec-container-check release-check clean
+.PHONY: build build-all build-profiles plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugins-google test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check clean
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/aura
@@ -207,9 +207,6 @@ release-check:
 release-snapshot:
 	$(GO) install github.com/anchore/syft/cmd/syft@$(SYFT_VERSION)
 	$(GO) run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION) release --snapshot --clean --skip=sign
-
-image-check:
-	scripts/check-image.sh $$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' dist/metadata.json | head -1 | xargs -I{} docker images --format '{{.Repository}}:{{.Tag}}' --filter 'reference=ghcr.io/anggasct/aura:{}-*')
 
 exec-container-check:
 	scripts/check-exec-container.sh

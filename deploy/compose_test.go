@@ -84,8 +84,11 @@ func TestAuraContainersAreLockedDown(t *testing.T) {
 		if !slices.Equal(svc.CapDrop, []string{"ALL"}) || !slices.Contains(svc.SecurityOpt, "no-new-privileges:true") {
 			t.Fatalf("%s cap_drop = %v security_opt = %v", name, svc.CapDrop, svc.SecurityOpt)
 		}
-		if !strings.Contains(svc.Image, "ghcr.io/anggasct/aura:${AURA_VERSION") {
-			t.Fatalf("%s image %q must default to the release tag", name, svc.Image)
+		if !strings.HasPrefix(svc.Image, "${AURA_IMAGE:?") || !strings.HasSuffix(svc.Image, "}") {
+			t.Fatalf("%s image %q must require an explicit AURA_IMAGE", name, svc.Image)
+		}
+		if strings.Contains(svc.Image, "ghcr.io") || strings.Contains(svc.Image, "AURA_VERSION") {
+			t.Fatalf("%s image %q must not reference a published release image", name, svc.Image)
 		}
 	}
 	upgrade := service(t, &file, "aura-upgrade")
