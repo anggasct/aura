@@ -219,8 +219,8 @@ func (r *TTYRenderer) applyCommandCenterSnapshot(snap *cc.CommandCenterSnapshot)
 		return
 	}
 	lines := make([]string, 0, maxProgressLines)
-	if focus := strings.TrimSpace(snap.Focus); focus != "" {
-		lines = append(lines, limitText(sanitizeText("focus: "+focus)))
+	if focus := strings.Join(strings.Fields(sanitizeText(snap.Focus)), " "); focus != "" {
+		lines = append(lines, limitText("focus: "+focus))
 	}
 	stepCap := maxProgressLines - len(lines)
 	steps := selectTerminalChecklistSteps(snap.Steps, stepCap)
@@ -242,11 +242,11 @@ func (r *TTYRenderer) applyCommandCenterSnapshot(snap *cc.CommandCenterSnapshot)
 		case cc.StepPending:
 			glyph = "○"
 		}
-		entry := glyph + " " + strings.TrimSpace(step.Title)
-		if owner := strings.TrimSpace(step.OwnerWorker); owner != "" {
+		entry := glyph + " " + strings.Join(strings.Fields(sanitizeText(step.Title)), " ")
+		if owner := strings.Join(strings.Fields(sanitizeText(step.OwnerWorker)), " "); owner != "" {
 			entry += " [" + owner + "]"
 		}
-		lines = append(lines, limitText(sanitizeText(entry)))
+		lines = append(lines, limitText(strings.TrimSpace(entry)))
 	}
 	if len(lines) == 0 {
 		return

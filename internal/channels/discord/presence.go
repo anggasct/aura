@@ -384,9 +384,27 @@ func (a *Adapter) PresenceUpdated(ctx context.Context, req *runtimechannelhost.D
 	if req == nil {
 		return fault.New(ErrorCodeInvalidArgument, "presence request must not be nil")
 	}
-	session, channelID, err := a.ensurePresence(req)
-	if err != nil {
-		return err
+	var session *presenceSession
+	var channelID string
+	if update.Checklist != nil {
+		if req.EffectID == "" {
+			return nil
+		}
+		a.presenceMu.Lock()
+		session = a.presence[req.EffectID]
+		if session != nil {
+			channelID = session.channelID
+		}
+		a.presenceMu.Unlock()
+		if session == nil {
+			return nil
+		}
+	} else {
+		var err error
+		session, channelID, err = a.ensurePresence(req)
+		if err != nil {
+			return err
+		}
 	}
 	now := time.Now()
 	a.presenceMu.Lock()

@@ -6696,6 +6696,8 @@ func clarificationReconcileLoop(reconciler *durablesqlite.ClarificationReconcile
 const maxPresenceBridgeEntries = 2048
 
 type activePresence struct {
+	mu        sync.Mutex
+	ended     bool
 	turnID    string
 	req       *runtimechannelhost.DeliveryRequest
 	port      runtimechannelhost.PresencePort
@@ -6704,13 +6706,13 @@ type activePresence struct {
 
 type commandCenterPresenceBridge struct {
 	mu        sync.RWMutex
-	bySession map[string]activePresence
+	bySession map[string]*activePresence
 	byTurn    map[string]string
 }
 
 func newCommandCenterPresenceBridge() *commandCenterPresenceBridge {
 	return &commandCenterPresenceBridge{
-		bySession: make(map[string]activePresence),
+		bySession: make(map[string]*activePresence),
 		byTurn:    make(map[string]string),
 	}
 }
@@ -6747,9 +6749,11 @@ func (b *commandCenterPresenceBridge) recordStart(req *runtimechannelhost.Delive
 	cp := *req
 	cp.ReplyContext = slices.Clone(req.ReplyContext)
 	now := time.Now().UTC()
+	var retired *activePresence
 	b.mu.Lock()
 	if prev, exists := b.bySession[sessionID]; exists && prev.turnID != turnID {
 		delete(b.byTurn, prev.turnID)
+		retired = prev
 	} else if !exists && len(b.bySession) >= maxPresenceBridgeEntries {
 		var oldestSession string
 		var oldestTime time.Time
@@ -6760,11 +6764,12 @@ func (b *commandCenterPresenceBridge) recordStart(req *runtimechannelhost.Delive
 			}
 		}
 		if oldestSession != "" {
-			delete(b.byTurn, b.bySession[oldestSession].turnID)
+			retired = b.bySession[oldestSession]
+			delete(b.byTurn, retired.turnID)
 			delete(b.bySession, oldestSession)
 		}
 	}
-	b.bySession[sessionID] = activePresence{
+	b.bySession[sessionID] = &activePresence{
 		turnID:    turnID,
 		req:       &cp,
 		port:      port,
@@ -6772,6 +6777,11 @@ func (b *commandCenterPresenceBridge) recordStart(req *runtimechannelhost.Delive
 	}
 	b.byTurn[turnID] = sessionID
 	b.mu.Unlock()
+	if retired != nil {
+		retired.mu.Lock()
+		retired.ended = true
+		retired.mu.Unlock()
+	}
 }
 
 func (b *commandCenterPresenceBridge) recordEnd(turnID string) {
@@ -6782,14 +6792,21 @@ func (b *commandCenterPresenceBridge) recordEnd(turnID string) {
 	if turnID == "" {
 		return
 	}
+	var ended *activePresence
 	b.mu.Lock()
 	if sessionID, ok := b.byTurn[turnID]; ok {
 		delete(b.byTurn, turnID)
 		if cur, exists := b.bySession[sessionID]; exists && cur.turnID == turnID {
+			ended = cur
 			delete(b.bySession, sessionID)
 		}
 	}
 	b.mu.Unlock()
+	if ended != nil {
+		ended.mu.Lock()
+		ended.ended = true
+		ended.mu.Unlock()
+	}
 }
 
 func (b *commandCenterPresenceBridge) OnSnapshot(ctx context.Context, snap *cc.CommandCenterSnapshot) {
@@ -6799,10 +6816,15 @@ func (b *commandCenterPresenceBridge) OnSnapshot(ctx context.Context, snap *cc.C
 	b.mu.RLock()
 	active, ok := b.bySession[snap.SessionID]
 	b.mu.RUnlock()
-	if !ok || active.port == nil || active.req == nil {
+	if !ok || active == nil || active.port == nil || active.req == nil {
 		return
 	}
 	checklist := checklistUpdateFromSnapshot(snap)
+	active.mu.Lock()
+	defer active.mu.Unlock()
+	if active.ended {
+		return
+	}
 	_ = active.port.PresenceUpdated(ctx, active.req, runtimechannelhost.PresenceUpdate{
 		Checklist: checklist,
 	})

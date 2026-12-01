@@ -49,7 +49,7 @@ func buildTestHTTPChat(t *testing.T, path string, db *sql.DB, logger *slog.Logge
 	if err != nil {
 		t.Fatalf("buildAgentRegistry: %v", err)
 	}
-	server, checks, err := buildHTTPChat(cfg, db, idleRuntime{}, registry, nil, nil, nil, logger)
+	server, checks, err := buildHTTPChat(cfg, db, idleRuntime{}, registry, nil, nil, logger)
 	if err != nil {
 		t.Fatalf("buildHTTPChat: %v", err)
 	}
@@ -194,7 +194,7 @@ func newHTTPChatHarnessWithModel(t *testing.T, turnsPerMinute string, llm adkmod
 	if err != nil {
 		t.Fatalf("runtimeengine.New: %v", err)
 	}
-	server, _, err := buildHTTPChat(cfg, db, engine, registry, nil, nil, nil, slog.New(slog.DiscardHandler))
+	server, _, err := buildHTTPChat(cfg, db, engine, registry, nil, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("buildHTTPChat: %v", err)
 	}
@@ -511,7 +511,7 @@ func TestHTTPChatBuildFailsClosedWithoutGates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildAgentRegistry: %v", err)
 	}
-	server, _, err := buildHTTPChat(cfg, nil, idleRuntime{}, registry, nil, nil, nil, slog.New(slog.DiscardHandler))
+	server, _, err := buildHTTPChat(cfg, nil, idleRuntime{}, registry, nil, nil, slog.New(slog.DiscardHandler))
 	if err == nil || server != nil {
 		t.Fatalf("buildHTTPChat without a database = %v, %v; want a refusal", server, err)
 	}

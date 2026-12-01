@@ -69,3 +69,55 @@ func TestTTYRendererCommandCenterSnapshotNoColorAndBounded(t *testing.T) {
 		t.Fatalf("progress lines = %d, want <= %d", len(r.progress), maxProgressLines)
 	}
 }
+
+func TestTTYRendererCommandCenterSnapshotCollapsesNewlinesAndANSI(t *testing.T) {
+	out := &bufferTTYOutput{}
+	r := NewTTYRenderer(TTYOptions{
+		Out:     out,
+		Styling: true,
+	})
+	r.Begin()
+
+	raw, err := json.Marshal(cc.CommandCenterSnapshot{
+		RunID: "cc-2",
+		Title: "Mission",
+		Focus: "Line one\n\x1b[31mLine two\x1b[0m  three",
+		State: cc.RunStateRunning,
+		Steps: []cc.RunStep{
+			{
+				Position:    1,
+				Title:       "Step\nwith \x1b[2Jnewlines",
+				Status:      cc.StepInProgress,
+				OwnerWorker: "spec\n1",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	r.Observe(Event{Kind: "commandcenter.snapshot", Payload: raw})
+	if err := r.paint(t.Context()); err != nil {
+		t.Fatalf("paint: %v", err)
+	}
+
+	if len(r.progress) != 2 {
+		t.Fatalf("len(r.progress) = %d, want 2 (%v)", len(r.progress), r.progress)
+	}
+	for i, line := range r.progress {
+		if strings.ContainsAny(line, "\r\n") {
+			t.Fatalf("progress[%d] contains newline: %q", i, line)
+		}
+		if strings.Contains(line, "\x1b") {
+			t.Fatalf("progress[%d] contains ANSI escape: %q", i, line)
+		}
+	}
+	if r.progress[0] != "focus: Line one Line two three" {
+		t.Fatalf("focus line = %q, want collapsed single line", r.progress[0])
+	}
+	if r.progress[1] != "⏳ Step with newlines [spec 1]" {
+		t.Fatalf("step line = %q, want collapsed single line", r.progress[1])
+	}
+	if gotNewlines := strings.Count(out.buf.String(), "\n"); gotNewlines != r.frameLines {
+		t.Fatalf("emitted newlines = %d, frameLines = %d (must match for ANSI rewind)", gotNewlines, r.frameLines)
+	}
+}

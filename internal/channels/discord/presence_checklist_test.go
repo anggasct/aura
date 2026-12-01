@@ -39,3 +39,20 @@ func TestDiscordRenderSessionUsesChecklistWhenPresent(t *testing.T) {
 		t.Fatalf("rendered checklist leaked secret:\n%s", got)
 	}
 }
+
+func TestDiscordChecklistUpdateIgnoresAbsentSession(t *testing.T) {
+	adapter := &Adapter{presence: make(map[string]*presenceSession)}
+	req := &runtimechannelhost.DeliveryRequest{
+		EffectID:     "ended-turn-1",
+		ReplyContext: []byte(`{"channel_id":"123456789012345678"}`),
+	}
+	err := adapter.PresenceUpdated(t.Context(), req, runtimechannelhost.PresenceUpdate{
+		Checklist: &runtimechannelhost.ChecklistUpdate{Title: "Late Update", State: "running"},
+	})
+	if err != nil {
+		t.Fatalf("PresenceUpdated(absent checklist) = %v, want nil", err)
+	}
+	if len(adapter.presence) != 0 {
+		t.Fatalf("len(adapter.presence) = %d, want 0 (no zombie session)", len(adapter.presence))
+	}
+}

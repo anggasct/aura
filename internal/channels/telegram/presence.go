@@ -265,9 +265,26 @@ func (a *Adapter) postInitialStatus(ctx context.Context, session *presenceSessio
 }
 
 func (a *Adapter) PresenceUpdated(ctx context.Context, req *runtimechannelhost.DeliveryRequest, update runtimechannelhost.PresenceUpdate) error {
-	session, err := a.ensurePresence(req)
-	if err != nil {
-		return err
+	if req == nil {
+		return fault.New(ErrorCodeInvalidArgument, "presence request must not be nil")
+	}
+	var session *presenceSession
+	if update.Checklist != nil {
+		if req.EffectID == "" {
+			return nil
+		}
+		a.presenceMu.Lock()
+		session = a.presence[req.EffectID]
+		a.presenceMu.Unlock()
+		if session == nil {
+			return nil
+		}
+	} else {
+		var err error
+		session, err = a.ensurePresence(req)
+		if err != nil {
+			return err
+		}
 	}
 	now := time.Now()
 	a.presenceMu.Lock()
