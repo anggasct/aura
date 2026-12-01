@@ -3200,7 +3200,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Approve the reviewed version of a plugin\n\nApproves the installed version of a plugin at its exact digest prefix, activating its declared tools, network egress, capabilities, and secret references at the next server start.",
+      "description": "Approve the reviewed version of a plugin\n\nApproves the installed version of a plugin at its exact digest prefix, activating its declared tools, network egress, capabilities, and secret references automatically on a running server.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/plugin.approve/v1",
@@ -3251,7 +3251,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Switch a plugin off\n\nMarks an installed plugin as disabled so it will not start at the next server start.",
+      "description": "Switch a plugin off\n\nMarks an installed plugin as disabled and deactivates it automatically on a running server.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/plugin.disable/v1",
@@ -3368,7 +3368,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Remove an installed plugin, its bundle, and its stored secrets\n\nRemoves an installed plugin's registry rows, bundle directory, and stored authentication secrets. Takes effect at the next server start.",
+      "description": "Remove an installed plugin, its bundle, and its stored secrets\n\nRemoves an installed plugin's registry rows, bundle directory, and stored authentication secrets. Applies automatically on a running server.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/plugin.remove/v1",

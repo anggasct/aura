@@ -15,6 +15,7 @@ const (
 	operationList    = "plugin.list"
 	operationLogin   = "plugin.login"
 	operationLogout  = "plugin.logout"
+	operationReload  = "plugin.reload"
 	operationRemove  = "plugin.remove"
 	operationReview  = "plugin.review"
 	operationSearch  = "plugin.search"
@@ -57,7 +58,7 @@ func Catalog() operation.Catalog {
 			{
 				ID:           operationApprove,
 				Summary:      "Approve the reviewed version of a plugin",
-				Description:  "Approves the installed version of a plugin at its exact digest prefix, activating its declared tools, network egress, capabilities, and secret references at the next server start.",
+				Description:  "Approves the installed version of a plugin at its exact digest prefix, activating its declared tools, network egress, capabilities, and secret references automatically on a running server.",
 				Exposure:     operation.ExposureAgent,
 				Risk:         operation.RiskTrustGrant,
 				Commit:       operation.CommitTransactional,
@@ -73,7 +74,7 @@ func Catalog() operation.Catalog {
 			{
 				ID:          operationDisable,
 				Summary:     "Switch a plugin off",
-				Description: "Marks an installed plugin as disabled so it will not start at the next server start.",
+				Description: "Marks an installed plugin as disabled and deactivates it automatically on a running server.",
 				Exposure:    operation.ExposureAgent,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitTransactional,
@@ -152,7 +153,7 @@ func Catalog() operation.Catalog {
 			{
 				ID:          operationLogout,
 				Summary:     "Delete the stored token of a plugin",
-				Description: "Erases the stored authentication credentials for an installed plugin. Takes effect at the next server start.",
+				Description: "Erases the stored authentication credentials for an installed plugin. Applies automatically on a running server.",
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitExternalIdempotent,
@@ -161,9 +162,19 @@ func Catalog() operation.Catalog {
 				Output:      fieldsOutput(operation.OutputRecord, "id", "status", "notice"),
 			},
 			{
+				ID:          operationReload,
+				Summary:     "Reconcile installed plugins on the running server",
+				Description: "Triggers an immediate plugin reconciliation pass on a running server without restarting.",
+				Exposure:    operation.ExposureOwner,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitExternalIdempotent,
+				Needs:       needs,
+				Output:      fieldsOutput(operation.OutputRecord, "reloaded", "active", "held", "notice"),
+			},
+			{
 				ID:           operationRemove,
 				Summary:      "Remove an installed plugin, its bundle, and its stored secrets",
-				Description:  "Removes an installed plugin's registry rows, bundle directory, and stored authentication secrets. Takes effect at the next server start.",
+				Description:  "Removes an installed plugin's registry rows, bundle directory, and stored authentication secrets. Applies automatically on a running server.",
 				Exposure:     operation.ExposureAgent,
 				Risk:         operation.RiskDestructive,
 				Commit:       operation.CommitExternalIdempotent,

@@ -649,9 +649,10 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	pluginOperations := plugin.UnavailableOperations()
 	if a.plugins != nil {
 		pluginOperations, err = plugin.NewOperations(&plugin.OperationDeps{
-			Service:  a.plugins,
-			Audit:    &pluginAuditAdapter{db: a.db},
-			Registry: registryClient,
+			Service:           a.plugins,
+			Audit:             &pluginAuditAdapter{db: a.db},
+			Registry:          registryClient,
+			HotReloadDisabled: !plugin.EffectiveHotReload(cfg.Plugins).Enabled,
 		})
 		if err != nil {
 			return nil, err

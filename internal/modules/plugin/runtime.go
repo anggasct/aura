@@ -80,6 +80,36 @@ func (s *Service) Plan(ctx context.Context) (*Plan, error) {
 	return plan, nil
 }
 
+func (s *Service) PlanSingle(ctx context.Context, id string) (active *Active, held *Held, found bool, err error) {
+	if ctx == nil {
+		return nil, nil, false, Errorf(ErrInvalidArgument, "a context is required")
+	}
+	record, err := s.registry.Get(ctx, id)
+	if err != nil {
+		if isNotFound(err) {
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, err
+	}
+	if record.State != StateActive {
+		return nil, nil, true, nil
+	}
+	plugins, err := s.openPlugins()
+	if err != nil {
+		return nil, nil, true, err
+	}
+	defer func() { _ = plugins.Close() }()
+	act, actErr := s.activate(ctx, plugins, &record)
+	if actErr == nil {
+		actErr = readiness(ctx, act)
+	}
+	if actErr != nil {
+		h := holdFor(&record, actErr)
+		return nil, &h, true, nil
+	}
+	return act, nil, true, nil
+}
+
 func holdFor(record *Record, err error) Held {
 	code, ok := fault.CodeOf[ErrorCode](err)
 	if !ok || (code != ErrTampered && code != ErrAuthRequired && code != ErrAuthFailed) {

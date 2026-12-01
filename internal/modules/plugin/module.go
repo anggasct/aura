@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
@@ -55,13 +56,21 @@ type ModuleDeps struct {
 
 type Module struct {
 	cfg        *Config
+	hotReload  HotReloadConfig
 	registry   *SQLiteStore
 	service    *Service
 	operations *Operations
 	plan       *Plan
 	installed  int
 	connectors *connector.Manager
+	secretsDir string
 	logger     *slog.Logger
+
+	mu         sync.RWMutex
+	active     map[string]Active
+	held       map[string]Held
+	backends   map[string]string
+	reconciler *PluginReconciler
 }
 
 var _ operation.Provider = (*Module)(nil)
@@ -144,25 +153,51 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	hotReload := EffectiveHotReload(deps.Config)
+	absDataRoot, err := filepath.Abs(deps.DataRoot)
+	if err != nil {
+		return nil, fault.New(ErrStorage, "the data directory cannot be resolved")
+	}
+	mod := &Module{
+		cfg:        deps.Config,
+		hotReload:  hotReload,
+		registry:   store,
+		service:    service,
+		plan:       plan,
+		installed:  len(summaries),
+		secretsDir: filepath.Join(absDataRoot, secretsDirName),
+		logger:     logger,
+		active:     make(map[string]Active, len(plan.Active)),
+		held:       make(map[string]Held, len(plan.Held)),
+		backends:   make(map[string]string, len(plan.Active)),
+	}
+	for i := range plan.Active {
+		a := plan.Active[i]
+		mod.active[a.ID] = a
+		mod.backends[a.ID] = a.Kind
+	}
+	for i := range plan.Held {
+		h := plan.Held[i]
+		mod.held[h.ID] = h
+	}
 	operations, err := NewOperations(&OperationDeps{
-		Service:  service,
-		Audit:    deps.Audit,
-		Registry: deps.Registry,
+		Service:           service,
+		Audit:             deps.Audit,
+		Registry:          deps.Registry,
+		HotReloadDisabled: !hotReload.Enabled,
+		OnMutate: func(mctx context.Context, pluginID string) error {
+			return mod.reconcileMutation(mctx, pluginID)
+		},
+		OnReload: func(rctx context.Context) (ReconcileSummary, error) {
+			return mod.reconcileAllNow(rctx)
+		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	mod := &Module{
-		cfg:        deps.Config,
-		registry:   store,
-		service:    service,
-		operations: operations,
-		plan:       plan,
-		installed:  len(summaries),
-		logger:     logger,
-	}
+	mod.operations = operations
 	connectorConfigs := connectorConfigsFromPlan(plan)
-	if len(connectorConfigs) > 0 && deps.Broker != nil {
+	if (len(connectorConfigs) > 0 || hotReload.Enabled) && deps.Broker != nil {
 		starter := deps.Starter
 		if starter == nil {
 			starter = connector.NewSandboxStarter(sandbox.Start)
@@ -182,23 +217,52 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		if err != nil {
 			return nil, err
 		}
-		_ = manager.Start(ctx)
-		running := 0
-		statuses := manager.Statuses()
-		for i := range statuses {
-			if statuses[i].Code == "" {
-				running++
+		if len(connectorConfigs) > 0 {
+			_ = manager.Start(ctx)
+			running := 0
+			statuses := manager.Statuses()
+			for i := range statuses {
+				if statuses[i].Code == "" {
+					running++
+				}
 			}
+			logger.InfoContext(ctx, "connector plugins started",
+				"component", "plugin_connector",
+				"configured", len(statuses),
+				"running", running,
+				"degraded", len(statuses)-running,
+			)
 		}
-		logger.InfoContext(ctx, "connector plugins started",
-			"component", "plugin_connector",
-			"configured", len(statuses),
-			"running", running,
-			"degraded", len(statuses)-running,
-		)
 		mod.connectors = manager
 	}
 	return mod, nil
+}
+
+func connectorConfigFromActive(active *Active) connector.Config {
+	cfg := connector.Config{
+		ID:              active.ID,
+		Executable:      active.Server.Command,
+		Arguments:       append([]string(nil), active.Server.Args...),
+		WorkingDir:      filepath.Clean(active.Root),
+		StartupTimeout:  time.Duration(active.Server.StartupTimeout),
+		RequestTimeout:  time.Duration(active.Server.RequestTimeout),
+		MaxMessageBytes: int64(active.Server.MaxMessageSize),
+		Capabilities:    append([]string(nil), active.Server.Capabilities...),
+		Egress:          append([]string(nil), active.Egress...),
+		Auth:            active.Auth,
+		AuthHosts:       slices.Clone(active.AuthHosts),
+	}
+	for _, tool := range active.Tools {
+		cfg.Tools = append(cfg.Tools, connector.Tool{
+			Name:            tool.Name,
+			Description:     tool.Description,
+			Effect:          tool.Tier == TierEffect,
+			Display:         slices.Clone(tool.Display),
+			ExactDisplay:    tool.ExactDisplay,
+			NoStandingGrant: tool.NoStandingGrant,
+		})
+	}
+	return cfg
 }
 
 func connectorConfigsFromPlan(plan *Plan) []connector.Config {
@@ -211,30 +275,7 @@ func connectorConfigsFromPlan(plan *Plan) []connector.Config {
 		if active.Kind != BackendConnector {
 			continue
 		}
-		cfg := connector.Config{
-			ID:              active.ID,
-			Executable:      active.Server.Command,
-			Arguments:       append([]string(nil), active.Server.Args...),
-			WorkingDir:      filepath.Clean(active.Root),
-			StartupTimeout:  time.Duration(active.Server.StartupTimeout),
-			RequestTimeout:  time.Duration(active.Server.RequestTimeout),
-			MaxMessageBytes: int64(active.Server.MaxMessageSize),
-			Capabilities:    append([]string(nil), active.Server.Capabilities...),
-			Egress:          append([]string(nil), active.Egress...),
-			Auth:            active.Auth,
-			AuthHosts:       slices.Clone(active.AuthHosts),
-		}
-		for _, tool := range active.Tools {
-			cfg.Tools = append(cfg.Tools, connector.Tool{
-				Name:            tool.Name,
-				Description:     tool.Description,
-				Effect:          tool.Tier == TierEffect,
-				Display:         slices.Clone(tool.Display),
-				ExactDisplay:    tool.ExactDisplay,
-				NoStandingGrant: tool.NoStandingGrant,
-			})
-		}
-		configs = append(configs, cfg)
+		configs = append(configs, connectorConfigFromActive(active))
 	}
 	return configs
 }
@@ -277,20 +318,66 @@ func (m *Module) HasConnectors() bool {
 	return m != nil && m.connectors != nil
 }
 
+func (m *Module) HotReloadEnabled() bool {
+	return m != nil && m.hotReload.Enabled
+}
+
+func (m *Module) HeldSnapshot() []Held {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Held, 0, len(m.held))
+	for _, h := range m.held {
+		out = append(out, h)
+	}
+	slices.SortFunc(out, func(a, b Held) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+func (m *Module) reconcileMutation(ctx context.Context, pluginID string) error {
+	if m == nil || !m.hotReload.Enabled {
+		return errHotReloadDisabled
+	}
+	m.mu.RLock()
+	r := m.reconciler
+	m.mu.RUnlock()
+	if r == nil {
+		return nil
+	}
+	_, err := r.ReconcilePlugin(ctx, pluginID)
+	return err
+}
+
+func (m *Module) reconcileAllNow(ctx context.Context) (ReconcileSummary, error) {
+	if m == nil || !m.hotReload.Enabled {
+		return ReconcileSummary{}, errHotReloadDisabled
+	}
+	m.mu.RLock()
+	r := m.reconciler
+	m.mu.RUnlock()
+	if r == nil {
+		return ReconcileSummary{}, errNoLiveReconciler
+	}
+	return r.ReconcileAll(ctx)
+}
+
 func (m *Module) AuthStatus(ctx context.Context, id string) ErrorCode {
-	if m == nil || m.plan == nil {
+	if m == nil {
 		return ""
 	}
-	for i := range m.plan.Active {
-		if m.plan.Active[i].ID == id {
-			return m.plan.Active[i].AuthStatus(ctx)
-		}
+	m.mu.RLock()
+	active, ok := m.active[id]
+	m.mu.RUnlock()
+	if !ok {
+		return ""
 	}
-	return ""
+	return active.AuthStatus(ctx)
 }
 
 func (m *Module) HealthCheck(mcpStatus func() []RuntimeStatus, checkTimeout time.Duration) (health.RegisteredCheck, bool, error) {
-	if m == nil || (m.cfg == nil && m.installed == 0) {
+	if m == nil || (!m.hotReload.Enabled && (m.cfg == nil || len(m.cfg.Desired) == 0) && m.installed == 0) {
 		return health.RegisteredCheck{}, false, nil
 	}
 	var source func(context.Context) []RuntimeStatus
@@ -328,10 +415,10 @@ func (m *Module) HealthCheck(mcpStatus func() []RuntimeStatus, checkTimeout time
 		}
 	}
 	checker, err := NewChecker(&CheckerOptions{
-		Registry: m.registry,
-		Desired:  m.cfg,
-		Held:     m.plan.Held,
-		Runtime:  source,
+		Registry:   m.registry,
+		Desired:    m.cfg,
+		HeldSource: m.HeldSnapshot,
+		Runtime:    source,
 	})
 	if err != nil {
 		return health.RegisteredCheck{}, false, err

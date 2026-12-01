@@ -138,8 +138,14 @@ func TestPlanPluginsWithoutPluginsIsEmptyAndRegistersNoCheck(t *testing.T) {
 	if len(mcpPluginsFromBackends(plugins.MCPBackends())) != 0 {
 		t.Fatalf("plugins = %+v", plugins.MCPBackends())
 	}
-	if _, ok, err := pluginHealthCheck(plugins, nil, time.Duration(h.cfg.Health.CheckTimeout)); err != nil || ok {
-		t.Fatalf("healthCheck = %v, %v", ok, err)
+	if _, ok, err := pluginHealthCheck(plugins, nil, time.Duration(h.cfg.Health.CheckTimeout)); err != nil || !ok {
+		t.Fatalf("hot-reload-enabled empty healthCheck = %v, %v, want true, nil", ok, err)
+	}
+
+	h.cfg.Plugins = &plugin.Config{HotReload: &plugin.HotReloadConfig{Enabled: false}}
+	disabledPlugins := planPluginModule(t, h)
+	if _, ok, err := pluginHealthCheck(disabledPlugins, nil, time.Duration(h.cfg.Health.CheckTimeout)); err != nil || ok {
+		t.Fatalf("hot-reload-disabled empty healthCheck = %v, %v, want false, nil", ok, err)
 	}
 }
 

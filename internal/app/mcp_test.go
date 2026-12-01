@@ -9,9 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/mcp"
+	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/egress"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -258,5 +261,29 @@ func TestMCPRecorderBridgeCarriesProtocolAndSize(t *testing.T) {
 	}
 	if sizeSum <= 0 {
 		t.Errorf("response size sum = %v, want > 0 for non-empty discovery and call payloads", sizeSum)
+	}
+}
+
+func TestMCPPluginRuntimeAdapterRefusesStdioWorkingDir(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	cfg := &config.Config{}
+	cfg.Storage.Path = filepath.Join(root, "data", "aura.db")
+	adapter := &mcpPluginRuntimeAdapter{
+		cfg: cfg,
+		mod: &mcp.Module{},
+	}
+	active := &plugin.Active{
+		ID:      "stdio-plug",
+		Version: "1.0.0",
+		Kind:    plugin.BackendMCP,
+		Server: plugin.BackendServer{
+			Transport: mcp.TransportStdio,
+			Command:   "/bin/true",
+		},
+	}
+	err := adapter.UpsertPlugin(t.Context(), active, time.Second)
+	if !fault.HasCode(err, configkit.ErrorCodeInvalid) {
+		t.Fatalf("UpsertPlugin(stdio in data parent dir) = %v, want %s", err, configkit.ErrorCodeInvalid)
 	}
 }

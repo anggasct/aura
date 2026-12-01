@@ -808,6 +808,7 @@ type serverBuild struct {
 	commandSkills          *deferredCommandSkills
 	commandOperations      *deferredCommandOperations
 	mcp                    *mcp.Module
+	pluginReconciler       *plugin.PluginReconciler
 	personaRecorder        *telemetry.PersonaRecorder
 	resilienceRecorder     *telemetry.ResilienceRecorder
 	resilienceAlerts       *resilienceAlertBridge
@@ -1603,6 +1604,21 @@ func (b *build) buildServerTools(ctx context.Context) error {
 	if err := b.startMCPServers(ctx, pluginMod); err != nil {
 		return err
 	}
+	if pluginMod.HotReloadEnabled() {
+		reloadRecorder, err := telemetry.NewPluginReloadRecorder(b.meters())
+		if err != nil {
+			return err
+		}
+		var mcpRuntime plugin.MCPPluginRuntime
+		if s.mcp != nil {
+			mcpRuntime = &mcpPluginRuntimeAdapter{cfg: cfg, mod: s.mcp}
+		}
+		reconciler := pluginMod.NewReconciler(mcpRuntime, reloadRecorder)
+		if err := reconciler.SeedApplied(ctx); err != nil {
+			return err
+		}
+		s.pluginReconciler = reconciler
+	}
 	pluginCheck, pluginChecked, err := pluginHealthCheck(pluginMod, s.mcp, time.Duration(cfg.Health.CheckTimeout))
 	if err != nil {
 		return err
@@ -1619,7 +1635,8 @@ func (b *build) buildServerTools(ctx context.Context) error {
 func (b *build) startMCPServers(ctx context.Context, plugins *plugin.Module) error {
 	cfg, logger := b.cfg, b.logger
 	mcpPlugins := mcpPluginsFromBackends(plugins.MCPBackends())
-	if len(configuredMCPServers(cfg)) == 0 && len(mcpPlugins) == 0 {
+	allowEmpty := plugins != nil && plugins.HotReloadEnabled()
+	if !allowEmpty && len(configuredMCPServers(cfg)) == 0 && len(mcpPlugins) == 0 {
 		return nil
 	}
 	if err := checkMCPWorkingDir(cfg, mcpPlugins); err != nil {
@@ -1642,6 +1659,7 @@ func (b *build) startMCPServers(ctx context.Context, plugins *plugin.Module) err
 		TaintTracker: b.workspaceTracker,
 		Circuit:      circuitCfg,
 		OnTransition: b.server.resilienceOnTransition,
+		AllowEmpty:   allowEmpty,
 		Logger:       logger,
 	})
 	if err != nil {
@@ -1698,9 +1716,7 @@ func (b *build) buildTurnRuntime() error {
 	execOpts := append([]runtimeadk.ExecutorOption{runtimeadk.WithToolBudget(toolBudgetFromRuntime(b.cfg.Runtime)), runtimeadk.WithOperations(b.operationPort)}, b.execOpts...)
 	if b.builtin != nil {
 		broker = b.builtin
-		if len(b.builtin.Definitions()) > 0 {
-			execOpts = append(execOpts, runtimeadk.WithBuiltinToolExecutor(b.builtin))
-		}
+		execOpts = append(execOpts, runtimeadk.WithBuiltinToolExecutor(b.builtin))
 	}
 	executor, err := runtimeadk.NewADKExecutor(
 		"aura", b.primaryModel(), b.models, b.sessions, broker, nil, b.logger, execOpts...,
@@ -2249,7 +2265,15 @@ func (b *build) buildDurableHost() error {
 		return err
 	}
 	recovery := runtimeengine.NewRecovery(b.engine, b.logger, runtimeengine.DefaultRecoveryInterval)
-	return b.group.Add(server.Background("turn_recovery_pass", recovery.Run))
+	if err := b.group.Add(server.Background("turn_recovery_pass", recovery.Run)); err != nil {
+		return err
+	}
+	if s.pluginReconciler != nil {
+		if err := b.group.Add(server.Background("plugin_reconciler", s.pluginReconciler.Run)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *build) buildProbe() error {

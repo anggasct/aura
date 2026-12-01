@@ -46,6 +46,22 @@ func TestModuleNewRejectsInvalidDeps(t *testing.T) {
 
 func TestModuleEmptyHealthCheckAndClose(t *testing.T) {
 	db := sqlitetest.OpenMigrated(t, Schema())
+	disabledMod, err := New(t.Context(), &ModuleDeps{
+		DB:       db,
+		DataRoot: t.TempDir(),
+		Config:   &Config{HotReload: &HotReloadConfig{Enabled: false}},
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("New (hot reload disabled): %v", err)
+	}
+	if _, ok, err := disabledMod.HealthCheck(nil, time.Second); err != nil || ok {
+		t.Fatalf("HealthCheck on empty module with hot reload disabled = %v, %v; want false, nil", ok, err)
+	}
+	if err := disabledMod.Close(t.Context()); err != nil {
+		t.Fatalf("Close disabledMod: %v", err)
+	}
+
 	mod, err := New(t.Context(), &ModuleDeps{
 		DB:       db,
 		DataRoot: t.TempDir(),
@@ -54,8 +70,8 @@ func TestModuleEmptyHealthCheckAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, ok, err := mod.HealthCheck(nil, time.Second); err != nil || ok {
-		t.Fatalf("HealthCheck on empty module = %v, %v; want false, nil", ok, err)
+	if _, ok, err := mod.HealthCheck(nil, time.Second); err != nil || !ok {
+		t.Fatalf("HealthCheck on empty module with default hot reload = %v, %v; want true, nil", ok, err)
 	}
 	if len(mod.MCPBackends()) != 0 || len(mod.ConnectorStatuses()) != 0 || mod.HasConnectors() {
 		t.Fatalf("empty module reported active backends")

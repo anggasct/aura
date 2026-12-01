@@ -54,7 +54,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"owner":       {"rekey", "whoami"},
 		"pairing":     {"approve", "clear-pending", "list", "revoke"},
 		"persona":     {"eval", "eval-results", "list"},
-		"plugin":      {"approve", "disable", "install", "list", "login", "logout", "remove", "review", "search"},
+		"plugin":      {"approve", "disable", "install", "list", "login", "logout", "reload", "remove", "review", "search"},
 		"principal":   {"forget", "list", "show"},
 		"profile":     {"accept", "delete", "list", "reject", "review", "set", "show"},
 		"sessions":    {"export", "fork", "replay", "transcript"},

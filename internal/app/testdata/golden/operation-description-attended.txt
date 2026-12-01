@@ -23,7 +23,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - owner: Inspect the owner principal and migrate owner keys: rekey (host), whoami
 - pairing: Approve and manage DM pairing requests: approve (owner), clear-pending (owner), list (owner), revoke (owner)
 - persona: Inspect personas and run persona evaluations: eval?, eval-results, list
-- plugin: Install, review and approve plugins: approve^, disable?, install?, list, login (host), logout (owner), remove^, review, search
+- plugin: Install, review and approve plugins: approve^, disable?, install?, list, login (host), logout (owner), reload (owner), remove^, review, search
 - principal: Inspect and erase people who talk to your personas: forget (owner), list (owner), show (owner)
 - profile: Inspect and manage the learned owner profile: accept^, delete^, list, reject?, review, set^, show
 - sessions: Fork, replay, and export durable sessions: fork (host), replay (host), transcript (host), export (host)
