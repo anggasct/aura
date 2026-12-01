@@ -782,3 +782,47 @@ func TestContextProviderDropsConversationalFillersAndAppliesFloorsOnFallback(t *
 		}
 	}
 }
+
+func TestFilterContextHitsForCorpusBoundary(t *testing.T) {
+	weakSingle := Hit{
+		ChunkID:    "kbc_weak_single",
+		Collection: "support",
+		Label:      "a.md",
+		Heading:    "Other",
+		Score:      -0.6,
+		Content:    "compaction overview only",
+	}
+	strongSingle := Hit{
+		ChunkID:    "kbc_strong_single",
+		Collection: "support",
+		Label:      "b.md",
+		Heading:    "Compaction",
+		Score:      -2.0,
+		Content:    "compaction overview only",
+	}
+	twoTermMatch := Hit{
+		ChunkID:    "kbc_both",
+		Collection: "support",
+		Label:      "c.md",
+		Heading:    "Compaction",
+		Score:      -0.4,
+		Content:    "compaction budget threshold",
+	}
+
+	for _, mode := range []string{ModeLexical, ModeLexicalFallback} {
+		gotPreferred := filterContextHitsForCorpus([]Hit{weakSingle, twoTermMatch}, "compaction budget", mode, minBM25FloorChunks-1)
+		if len(gotPreferred) != 1 || gotPreferred[0].ChunkID != "kbc_both" {
+			t.Errorf("scopeChunks=%d (%s) with 2-of-2 + weak 1-of-2 = %+v, want only kbc_both", minBM25FloorChunks-1, mode, gotPreferred)
+		}
+
+		gotSmallCorpus := filterContextHitsForCorpus([]Hit{weakSingle}, "compaction budget", mode, minBM25FloorChunks-1)
+		if len(gotSmallCorpus) != 1 || gotSmallCorpus[0].ChunkID != "kbc_weak_single" {
+			t.Errorf("scopeChunks=%d (%s) weak-only = %+v, want kbc_weak_single kept", minBM25FloorChunks-1, mode, gotSmallCorpus)
+		}
+
+		gotBoundary := filterContextHitsForCorpus([]Hit{weakSingle, strongSingle}, "compaction budget", mode, minBM25FloorChunks)
+		if len(gotBoundary) != 1 || gotBoundary[0].ChunkID != "kbc_strong_single" {
+			t.Errorf("scopeChunks=%d (%s) weak+strong = %+v, want only kbc_strong_single", minBM25FloorChunks, mode, gotBoundary)
+		}
+	}
+}
