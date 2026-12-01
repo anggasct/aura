@@ -23,7 +23,17 @@ type Engine struct {
 	nonces  map[string]time.Time // nonce -> expiry; consumed on Execute
 }
 
-func NewEngine(policy Policy, handler Handler, hostCapabilities []string) (*Engine, error) {
+type EngineOption func(*Engine)
+
+func WithClock(now func() time.Time) EngineOption {
+	return func(e *Engine) {
+		if now != nil {
+			e.now = now
+		}
+	}
+}
+
+func NewEngine(policy Policy, handler Handler, hostCapabilities []string, opts ...EngineOption) (*Engine, error) {
 	if err := policy.Validate(); err != nil {
 		return nil, fmt.Errorf("approval: invalid policy: %w", err)
 	}
@@ -40,13 +50,19 @@ func NewEngine(policy Policy, handler Handler, hostCapabilities []string) (*Engi
 	for _, name := range hostCapabilities {
 		host[name] = struct{}{}
 	}
-	return &Engine{
+	engine := &Engine{
 		policy:  policyCopy,
 		handler: handler,
 		host:    host,
 		now:     time.Now,
 		nonces:  map[string]time.Time{},
-	}, nil
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(engine)
+		}
+	}
+	return engine, nil
 }
 
 func cloneRule(rule *Rule) Rule {

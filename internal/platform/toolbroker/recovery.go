@@ -46,7 +46,7 @@ func (b *Broker) recoverIntent(ctx context.Context, call *journaledTool, invocat
 		return nil, nilOperationArguments()
 	}
 	request := call.canonical
-	waitCtx, cancel := withCallDeadline(ctx, request.Deadline)
+	waitCtx, cancel := b.withCallDeadline(ctx, request.Deadline)
 	defer cancel()
 	run := &RecoveryRun{Provider: invocation, Settle: invocation.settleFromData}
 	current := intent

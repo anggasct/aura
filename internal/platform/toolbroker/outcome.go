@@ -236,7 +236,7 @@ type journaledTool struct {
 
 func (b *Broker) runJournaledTool(ctx context.Context, call *journaledTool) (encoded []byte, cacheHit bool, err error) {
 	call.liveExecuted = true
-	if err := contextError(ctx, call.canonical.Deadline); err != nil {
+	if err := b.contextError(ctx, call.canonical.Deadline); err != nil {
 		if ctx.Err() != nil {
 			return nil, false, b.interruption(toolKey(call.canonical), ResultDeadlineExceeded, err)
 		}
@@ -245,7 +245,7 @@ func (b *Broker) runJournaledTool(ctx context.Context, call *journaledTool) (enc
 		encoded, encErr := encodeOutcomeFailureWithMeta(classified.Code, classified.Detail, errorCode, call.retryAttempts, call.retryExhausted)
 		return encoded, false, encErr
 	}
-	callCtx, cancel := withCallDeadline(ctx, call.canonical.Deadline)
+	callCtx, cancel := b.withCallDeadline(ctx, call.canonical.Deadline)
 	defer cancel()
 	var result ToolResult
 	if call.effectful {
