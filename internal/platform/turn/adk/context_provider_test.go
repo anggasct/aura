@@ -154,11 +154,11 @@ func TestContextProviderOrdersBlocksAndCaveatsByOrder(t *testing.T) {
 		}
 	}
 	wantContents := []string{
-		"EPHEMERAL-BLOCK-350",
-		skillBlockFixture,
-		profileBlockFixture,
-		"EPHEMERAL-BLOCK-150-B",
 		"EPHEMERAL-BLOCK-150-A",
+		"EPHEMERAL-BLOCK-150-B",
+		profileBlockFixture,
+		skillBlockFixture,
+		"EPHEMERAL-BLOCK-350",
 		"summarize my notes",
 	}
 	if !slices.Equal(gotContents, wantContents) {

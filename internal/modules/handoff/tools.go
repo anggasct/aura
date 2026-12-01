@@ -36,6 +36,7 @@ func ToolDefinition() tools.Definition {
 	return tools.Definition{
 		Name:               ToolName,
 		Version:            tools.Version,
+		Description:        "Hand off the current non-owner conversation to the owner when a request requires owner judgment, authority, or intervention.",
 		Schema:             []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/handoff_to_owner/v1","type":"object","properties":{"reason":{"type":"string","minLength":1,"maxLength":500}},"required":["reason"],"additionalProperties":false}`),
 		OptIn:              true,
 		Orchestration:      true,

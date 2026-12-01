@@ -34,6 +34,7 @@ func ToolDefinitions() []tools.Definition {
 		{
 			Name:                 ReadFileToolName,
 			Version:              tools.Version,
+			Description:          "Read a file in the workspace with optional start_line, end_line, and max_bytes limits.",
 			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/read_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"max_bytes":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
 			ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "workspace", DefaultTTL: 15 * time.Second},
@@ -42,6 +43,7 @@ func ToolDefinitions() []tools.Definition {
 		{
 			Name:                    WriteFileToolName,
 			Version:                 tools.Version,
+			Description:             "Create, overwrite, or append to a file in the workspace. Prefer edit_file for targeted changes to existing files.",
 			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/write_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"overwrite":{"type":"boolean"},"append":{"type":"boolean"}},"required":["path","content"],"additionalProperties":false}`),
 			RequiredCapabilities:    []string{"workspace-write"},
 			Effectful:               true,
@@ -54,6 +56,7 @@ func ToolDefinitions() []tools.Definition {
 		{
 			Name:                    EditFileToolName,
 			Version:                 tools.Version,
+			Description:             "Replace an exact target substring in a workspace file with replacement, optionally scoped by start_line/end_line or replace_all.",
 			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/edit_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"target":{"type":"string","minLength":1},"replacement":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"replace_all":{"type":"boolean"}},"required":["path","target","replacement"],"additionalProperties":false}`),
 			RequiredCapabilities:    []string{"workspace-write"},
 			Effectful:               true,
@@ -66,6 +69,7 @@ func ToolDefinitions() []tools.Definition {
 		{
 			Name:                 ListDirToolName,
 			Version:              tools.Version,
+			Description:          "List entries in a workspace directory, optionally recursively.",
 			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/list_dir/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"recursive":{"type":"boolean"}},"required":["path"],"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
 			ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "workspace", DefaultTTL: 15 * time.Second},
@@ -74,6 +78,7 @@ func ToolDefinitions() []tools.Definition {
 		{
 			Name:                 GrepSearchToolName,
 			Version:              tools.Version,
+			Description:          "Search text or regex patterns across workspace files with optional path, glob include, case_sensitive, and max_matches filters.",
 			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/grep_search/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"pattern":{"type":"string","minLength":1,"maxLength":512},"regex":{"type":"boolean"},"case_sensitive":{"type":"boolean"},"include":{"type":"string","minLength":1,"maxLength":128},"max_matches":{"type":"integer","minimum":1,"maximum":500}},"required":["pattern"],"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
 			ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "workspace", DefaultTTL: 15 * time.Second},
@@ -82,6 +87,7 @@ func ToolDefinitions() []tools.Definition {
 		{
 			Name:                 FindFilesToolName,
 			Version:              tools.Version,
+			Description:          "Find workspace files by optional path, glob pattern, max_depth, and max_results.",
 			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/find_files/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"pattern":{"type":"string","minLength":1,"maxLength":128},"max_depth":{"type":"integer","minimum":0,"maximum":32},"max_results":{"type":"integer","minimum":1,"maximum":500}},"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
 			ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "workspace", DefaultTTL: 15 * time.Second},

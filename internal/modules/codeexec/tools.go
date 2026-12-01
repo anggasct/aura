@@ -33,6 +33,7 @@ func ToolDefinition() tools.Definition {
 	return tools.Definition{
 		Name:                    ToolName,
 		Version:                 tools.Version,
+		Description:             "Run a Python, JavaScript, or Go snippet in an isolated container sandbox and optionally export artifacts from output/. Use code_mode_run to batch read-only Aura tool calls, or exec for workspace shell commands.",
 		Schema:                  codeExecuteSchema(),
 		RequiredCapabilities:    []string{CapabilityName},
 		RequiresApproval:        true,

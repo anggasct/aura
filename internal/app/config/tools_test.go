@@ -40,3 +40,15 @@ func TestToolConfigAppliesDefaultsAndEnvironmentOverrides(t *testing.T) {
 		t.Fatalf("tool defaults were not applied: %+v", result.Config.Tools)
 	}
 }
+
+func TestBuiltinToolDefinitionsAllHaveDescriptions(t *testing.T) {
+	defs := BuiltinToolDefinitions()
+	if len(defs) == 0 {
+		t.Fatal("BuiltinToolDefinitions() returned empty slice")
+	}
+	for i := range defs {
+		if strings.TrimSpace(defs[i].Description) == "" {
+			t.Errorf("builtin tool %q has empty Description", defs[i].Name)
+		}
+	}
+}

@@ -196,6 +196,15 @@ func TestTurnSpanAllowedAttrs(t *testing.T) {
 		AttrSemconvVersion,
 		AttrTurnTainted,
 		AttrTaintSource,
+		AttrTurnSystemBytes,
+		AttrTurnToolsCount,
+		AttrTurnToolsBytes,
+		AttrTurnHistoryBytes,
+		AttrTurnRecallBytes,
+		AttrTurnFactsBytes,
+		AttrTurnSkillsBytes,
+		AttrTurnKnowledgeBytes,
+		AttrTurnUserBytes,
 	}
 	assertAttrSet(t, "turn span", allowed, want)
 }

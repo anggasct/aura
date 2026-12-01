@@ -156,6 +156,15 @@ const (
 	AttrOutcome            = "outcome"
 	AttrTurnTainted        = "aura.turn.tainted"
 	AttrTaintSource        = "aura.taint.source"
+	AttrTurnSystemBytes    = "aura.turn.system_bytes"
+	AttrTurnToolsCount     = "aura.turn.tools_count"
+	AttrTurnToolsBytes     = "aura.turn.tools_bytes"
+	AttrTurnHistoryBytes   = "aura.turn.history_bytes"
+	AttrTurnRecallBytes    = "aura.turn.recall_bytes"
+	AttrTurnFactsBytes     = "aura.turn.facts_bytes"
+	AttrTurnSkillsBytes    = "aura.turn.skills_bytes"
+	AttrTurnKnowledgeBytes = "aura.turn.knowledge_bytes"
+	AttrTurnUserBytes      = "aura.turn.user_bytes"
 	AttrWorkspaceTaintKind = "kind"
 )
 
@@ -168,6 +177,15 @@ var turnSpanAttrs = []string{
 	AttrSemconvVersion,
 	AttrTurnTainted,
 	AttrTaintSource,
+	AttrTurnSystemBytes,
+	AttrTurnToolsCount,
+	AttrTurnToolsBytes,
+	AttrTurnHistoryBytes,
+	AttrTurnRecallBytes,
+	AttrTurnFactsBytes,
+	AttrTurnSkillsBytes,
+	AttrTurnKnowledgeBytes,
+	AttrTurnUserBytes,
 }
 
 var modelSpanAttrs = []string{
