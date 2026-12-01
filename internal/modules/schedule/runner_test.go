@@ -40,6 +40,61 @@ func (s *fakeJobStore) ActiveOccurrence(_ context.Context, jobID string) (Occurr
 	return *best, true, nil
 }
 
+func (s *fakeJobStore) RecordScheduledFire(_ context.Context, req *ScheduledFireRequest) (ScheduledFireResult, error) {
+	if req == nil {
+		return ScheduledFireResult{}, Errorf(ErrorCodeInvalidArgument, "scheduled fire request must not be nil")
+	}
+	if req.Occurrence.ID == "" || req.Occurrence.JobID == "" {
+		return ScheduledFireResult{}, Errorf(ErrorCodeInvalidArgument, "occurrence identity must not be empty")
+	}
+	if req.Occurrence.ScheduledForUTC.IsZero() {
+		return ScheduledFireResult{}, Errorf(ErrorCodeInvalidArgument, "occurrence fire time must not be zero")
+	}
+	if !validOverlapPolicy(req.OverlapPolicy) {
+		return ScheduledFireResult{}, Errorf(ErrorCodeInvalidArgument, "schedule overlap policy is not valid")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := req.Occurrence.JobID + "|" + req.Occurrence.ScheduledForUTC.UTC().Format(time.RFC3339Nano)
+	if id, ok := s.byFire[key]; ok {
+		return ScheduledFireResult{Occurrence: s.occurrences[id], Outcome: ScheduledFireExisting}, nil
+	}
+	var active *Occurrence
+	for id := range s.occurrences {
+		occ := s.occurrences[id]
+		if occ.JobID != req.Occurrence.JobID || occ.State != OccurrenceFired {
+			continue
+		}
+		if active == nil || occ.ScheduledForUTC.After(active.ScheduledForUTC) {
+			next := occ
+			active = &next
+		}
+	}
+	if active != nil {
+		if req.OverlapPolicy == OverlapQueueOne {
+			return ScheduledFireResult{Outcome: ScheduledFireBusy, ActiveOccurrenceID: active.ID}, nil
+		}
+		skipped := req.Occurrence
+		skipped.ScheduledForUTC = req.Occurrence.ScheduledForUTC.UTC()
+		skipped.State = OccurrenceSkippedOverlap
+		s.writes = append(s.writes, "record:"+skipped.State)
+		s.occurrences[skipped.ID] = skipped
+		s.byFire[key] = skipped.ID
+		return ScheduledFireResult{
+			Occurrence:         skipped,
+			Outcome:            ScheduledFireSkippedOverlap,
+			ActiveOccurrenceID: active.ID,
+		}, nil
+	}
+	fired := req.Occurrence
+	fired.ScheduledForUTC = req.Occurrence.ScheduledForUTC.UTC()
+	fired.State = OccurrenceFired
+	s.writes = append(s.writes, "record:"+fired.State)
+	s.occurrences[fired.ID] = fired
+	s.byFire[key] = fired.ID
+	return ScheduledFireResult{Occurrence: fired, Outcome: ScheduledFireRecorded}, nil
+}
+
 func (s *fakeJobStore) AttachTurn(_ context.Context, id, turnID string, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -819,6 +874,24 @@ func TestRecordedRunHandlesAManualOccurrence(t *testing.T) {
 			}
 		})
 	})
+	t.Run("a recorded run starts its successor only after settling", func(t *testing.T) {
+		inBubble(t, nil, func(t *testing.T, f *runFixture) {
+			occurrence, err := f.service.RunNow(t.Context(), f.job.ID, time.Now())
+			if err != nil {
+				t.Fatalf("RunNow(): %v", err)
+			}
+			var successorDuringTurn bool
+			f.turns.setRespond(func(context.Context, int) (TurnResult, error) {
+				successorDuringTurn = len(f.starter.keys()) > 0
+				return TurnResult{TurnID: "turn-manual", Text: "done", Succeeded: true}, nil
+			})
+			f.succeed(t, f.recorded(t, occurrence.ScheduledForUTC))
+			if successorDuringTurn {
+				t.Error("recorded run started successor before settling")
+			}
+			f.expectRow(t, occurrence.ScheduledForUTC, rowExpectation{state: OccurrenceCompleted, turns: 1, next: 1})
+		})
+	})
 	t.Run("a manual occurrence in the second of a scheduled fire", func(t *testing.T) {
 		fire := time.Date(2026, 9, 12, 21, 0, 0, 0, time.UTC)
 		scheduled, manual := turnKey("job-1", fire), turnKey("job-1", fire.Add(5*time.Nanosecond))
@@ -829,13 +902,38 @@ func TestRecordedRunHandlesAManualOccurrence(t *testing.T) {
 }
 
 func TestScheduledFireSkipsWhileAManualOccurrenceIsActive(t *testing.T) {
-	inBubble(t, nil, func(t *testing.T, f *runFixture) {
-		if _, err := f.service.RunNow(t.Context(), f.job.ID, time.Now()); err != nil {
-			t.Fatalf("RunNow(): %v", err)
-		}
-		fire := f.nextFire(t)
-		f.succeed(t, f.scheduled(t, fire))
-		f.expectRow(t, fire, rowExpectation{state: OccurrenceSkippedOverlap, next: 1})
+	t.Run("skip records skipped_overlap", func(t *testing.T) {
+		inBubble(t, nil, func(t *testing.T, f *runFixture) {
+			if _, err := f.service.RunNow(t.Context(), f.job.ID, time.Now()); err != nil {
+				t.Fatalf("RunNow(): %v", err)
+			}
+			fire := f.nextFire(t)
+			f.succeed(t, f.scheduled(t, fire))
+			f.expectRow(t, fire, rowExpectation{state: OccurrenceSkippedOverlap, next: 1})
+		})
+	})
+	t.Run("queue_one waits until manual occurrence settles", func(t *testing.T) {
+		inBubble(t, func(spec *JobSpec) { spec.OverlapPolicy = OverlapQueueOne }, func(t *testing.T, f *runFixture) {
+			manual, err := f.service.RunNow(t.Context(), f.job.ID, time.Now())
+			if err != nil {
+				t.Fatalf("RunNow(): %v", err)
+			}
+			fire := f.nextFire(t)
+			key := f.scheduled(t, fire)
+			time.Sleep(time.Until(fire) + time.Second)
+			synctest.Wait()
+			if state := f.store.stateAt(f.job.ID, fire); state != "" {
+				t.Fatalf("occurrence state while manual active = %q, want empty", state)
+			}
+			if got := f.starter.keys(); len(got) != 0 {
+				t.Fatalf("successor starts while waiting = %v, want none", got)
+			}
+			if err := f.store.SettleOccurrence(t.Context(), manual.ID, OccurrenceCompleted, "turn-m", "", "", time.Now()); err != nil {
+				t.Fatalf("SettleOccurrence(): %v", err)
+			}
+			f.succeed(t, key)
+			f.expectRow(t, fire, rowExpectation{state: OccurrenceCompleted, turns: 1, next: 1})
+		})
 	})
 }
 
@@ -885,7 +983,7 @@ func TestOccurrenceRunFailsOnATurnTransportError(t *testing.T) {
 		if status.State != durable.RunFailed || !strings.Contains(status.Detail, "engine unavailable") {
 			t.Errorf("run = %s (%s), want failed with the transport error", status.State, status.Detail)
 		}
-		f.expectRow(t, fire, rowExpectation{state: OccurrenceFired, turns: 1})
+		f.expectRow(t, fire, rowExpectation{state: OccurrenceFired, turns: 1, next: 1})
 		if notices := f.notify.notices(); len(notices) != 0 {
 			t.Errorf("notifications = %+v, want none", notices)
 		}
@@ -965,7 +1063,7 @@ func TestOccurrenceRunSettlesFailedOnPermanentTurnError(t *testing.T) {
 				if status.State != durable.RunFailed {
 					t.Errorf("run state = %s, want failed", status.State)
 				}
-				f.expectRow(t, fire, rowExpectation{state: OccurrenceFired, turns: 1})
+				f.expectRow(t, fire, rowExpectation{state: OccurrenceFired, turns: 1, next: 1})
 				if notices := f.notify.notices(); len(notices) != 0 {
 					t.Errorf("notifications = %+v, want none", notices)
 				}

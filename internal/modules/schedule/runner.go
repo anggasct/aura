@@ -68,6 +68,7 @@ type Notifier interface {
 type RunStore interface {
 	JobStore
 	ActiveOccurrence(ctx context.Context, jobID string) (Occurrence, bool, error)
+	RecordScheduledFire(ctx context.Context, req *ScheduledFireRequest) (ScheduledFireResult, error)
 	AttachTurn(ctx context.Context, id, turnID string, now time.Time) error
 	SettleOccurrence(ctx context.Context, id, state, turnID, resultEventID, safeErrorCode string, now time.Time) error
 	PruneOccurrences(ctx context.Context, jobID string, before time.Time, limit int) (int, error)
@@ -172,8 +173,19 @@ func (r *Runner) Handle(ctx context.Context, inv durable.Invocation) error {
 		return err
 	}
 	if next == stepDrive {
+		if fire.Chain {
+			if err := r.startSuccessor(ctx, inv, &fire); err != nil {
+				return err
+			}
+			if durable.Preempted(ctx) {
+				return context.Cause(ctx)
+			}
+		}
 		if err := r.drive(ctx, inv, &occurrence); err != nil {
 			return err
+		}
+		if fire.Chain {
+			return nil
 		}
 	}
 	return r.startSuccessor(ctx, inv, &fire)
@@ -208,16 +220,7 @@ func (r *Runner) gate(ctx context.Context, inv durable.Invocation, fire *firePay
 	if r.now().Sub(fire.Instant) > graceOf(&job) {
 		return r.record(ctx, &recording{job: &job, instant: fire.Instant, state: OccurrenceExpired})
 	}
-	verdict, err := r.checkOverlap(ctx, inv, &job)
-	switch {
-	case err != nil:
-		return stepEnd, Occurrence{}, err
-	case verdict == overlapEnd:
-		return stepEnd, Occurrence{}, nil
-	case verdict == overlapSkip:
-		return r.record(ctx, &recording{job: &job, instant: fire.Instant, state: OccurrenceSkippedOverlap})
-	}
-	return r.record(ctx, &recording{job: &job, instant: fire.Instant, state: OccurrenceFired})
+	return r.admitScheduledFire(ctx, inv, &fireAdmission{job: &job, instant: fire.Instant})
 }
 
 func (r *Runner) liveJob(ctx context.Context, jobID string) (Job, bool, error) {
@@ -247,50 +250,60 @@ func graceOf(job *Job) time.Duration {
 	return time.Duration(job.CatchUpGraceSeconds) * time.Second
 }
 
-type overlapVerdict int
-
-const (
-	overlapProceed overlapVerdict = iota
-	overlapSkip
-	overlapEnd
-)
-
-func (r *Runner) checkOverlap(ctx context.Context, inv durable.Invocation, job *Job) (overlapVerdict, error) {
-	if job.OverlapPolicy == OverlapQueueOne {
-		proceed, err := r.awaitActive(ctx, inv, job.ID)
-		if err != nil || !proceed {
-			return overlapEnd, err
-		}
-		return overlapProceed, nil
-	}
-	_, found, err := r.jobs.ActiveOccurrence(ctx, job.ID)
-	if err != nil {
-		return overlapEnd, err
-	}
-	if found {
-		return overlapSkip, nil
-	}
-	return overlapProceed, nil
+type fireAdmission struct {
+	job     *Job
+	instant time.Time
 }
 
-func (r *Runner) awaitActive(ctx context.Context, inv durable.Invocation, jobID string) (bool, error) {
+func (r *Runner) admitScheduledFire(ctx context.Context, inv durable.Invocation, req *fireAdmission) (step, Occurrence, error) {
+	job := *req.job
 	for {
-		if err := ctx.Err(); err != nil {
-			return false, err
+		now := r.now()
+		occurrence := Occurrence{
+			ID: occurrenceID(job.ID, req.instant), JobID: job.ID, JobVersion: job.Version,
+			ScheduledForUTC: req.instant.UTC(), CreatedAt: now, UpdatedAt: now,
 		}
-		_, live, err := r.liveJob(ctx, jobID)
-		if err != nil || !live {
-			return false, err
-		}
-		_, found, err := r.jobs.ActiveOccurrence(ctx, jobID)
+		res, err := r.jobs.RecordScheduledFire(ctx, &ScheduledFireRequest{
+			Occurrence:    occurrence,
+			OverlapPolicy: job.OverlapPolicy,
+		})
 		if err != nil {
-			return false, err
+			return stepEnd, Occurrence{}, err
 		}
-		if !found {
-			return true, nil
-		}
-		if err := inv.Sleep(r.overlap); err != nil {
-			return false, err
+		switch res.Outcome {
+		case ScheduledFireRecorded:
+			return stepDrive, res.Occurrence, nil
+		case ScheduledFireSkippedOverlap:
+			r.logger.InfoContext(
+				ctx,
+				"schedule fire skipped due to overlap",
+				"component", "schedule",
+				"job_id", job.ID,
+				"occurrence_id", res.Occurrence.ID,
+				"active_occurrence_id", res.ActiveOccurrenceID,
+				"scheduled_for", req.instant.UTC().Format(time.RFC3339Nano),
+			)
+			r.settled(ctx, &res.Occurrence, now)
+			return stepNext, res.Occurrence, nil
+		case ScheduledFireExisting:
+			if res.Occurrence.State == OccurrenceFired {
+				return stepDrive, res.Occurrence, nil
+			}
+			return stepNext, res.Occurrence, nil
+		case ScheduledFireBusy:
+			if err := inv.Sleep(r.overlap); err != nil {
+				return stepEnd, Occurrence{}, err
+			}
+			if err := ctx.Err(); err != nil {
+				return stepEnd, Occurrence{}, err
+			}
+			refreshed, live, err := r.liveJob(ctx, job.ID)
+			if err != nil || !live {
+				return stepEnd, Occurrence{}, err
+			}
+			job = refreshed
+		default:
+			return stepEnd, Occurrence{}, Errorf(ErrorCodeUnavailable, "unexpected scheduled fire outcome")
 		}
 	}
 }
@@ -574,6 +587,9 @@ func (r *Runner) startSuccessor(ctx context.Context, inv durable.Invocation, fir
 
 func (r *Runner) successor(ctx context.Context, fire *firePayload) ([]byte, error) {
 	job, live, err := r.liveJob(ctx, fire.JobID)
+	if durable.Preempted(ctx) {
+		return nil, context.Cause(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -583,6 +599,9 @@ func (r *Runner) successor(ctx context.Context, fire *firePayload) ([]byte, erro
 	after := fire.Instant
 	if !fire.Chain {
 		_, active, err := r.jobs.ActiveOccurrence(ctx, job.ID)
+		if durable.Preempted(ctx) {
+			return nil, context.Cause(ctx)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -592,7 +611,13 @@ func (r *Runner) successor(ctx context.Context, fire *firePayload) ([]byte, erro
 		after = r.now()
 	}
 	if err := StartNext(ctx, &NextRequest{Starter: r.starter, Job: &job, After: after}); err != nil {
+		if durable.Preempted(ctx) {
+			return nil, context.Cause(ctx)
+		}
 		return nil, err
+	}
+	if durable.Preempted(ctx) {
+		return nil, context.Cause(ctx)
 	}
 	return []byte(nextStarted), nil
 }

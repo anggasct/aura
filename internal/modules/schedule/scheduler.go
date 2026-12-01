@@ -120,6 +120,26 @@ type Occurrence struct {
 	UpdatedAt       time.Time
 }
 
+type ScheduledFireOutcome int
+
+const (
+	ScheduledFireRecorded ScheduledFireOutcome = iota
+	ScheduledFireSkippedOverlap
+	ScheduledFireBusy
+	ScheduledFireExisting
+)
+
+type ScheduledFireRequest struct {
+	Occurrence    Occurrence
+	OverlapPolicy string
+}
+
+type ScheduledFireResult struct {
+	Occurrence         Occurrence
+	Outcome            ScheduledFireOutcome
+	ActiveOccurrenceID string
+}
+
 type JobStore interface {
 	InsertJob(ctx context.Context, job *Job) error
 	Job(ctx context.Context, id string) (Job, bool, error)

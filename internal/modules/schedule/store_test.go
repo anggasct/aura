@@ -3,7 +3,9 @@ package schedule
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -349,5 +351,169 @@ func TestScheduleStoreJoinsCallersTransaction(t *testing.T) {
 	}
 	if _, found, err := s.Job(ctx, "job-tx"); err != nil || found {
 		t.Fatalf("job survived rolled-back tx: found=%v err=%v", found, err)
+	}
+}
+
+func TestSQLiteStore_RecordScheduledFireConcurrentRace(t *testing.T) {
+	t.Run("validation and idempotency", func(t *testing.T) {
+		s := mustNewSQLiteStore(t)
+		ctx := t.Context()
+		if err := s.InsertJob(ctx, testScheduledJob("job-1")); err != nil {
+			t.Fatalf("InsertJob(): %v", err)
+		}
+		fire := time.Date(2026, 9, 12, 21, 0, 0, 0, time.UTC)
+		badCases := []struct {
+			name string
+			req  *ScheduledFireRequest
+		}{
+			{name: "nil request", req: nil},
+			{name: "empty id", req: &ScheduledFireRequest{Occurrence: Occurrence{JobID: "job-1", ScheduledForUTC: fire}, OverlapPolicy: OverlapSkip}},
+			{name: "empty job id", req: &ScheduledFireRequest{Occurrence: Occurrence{ID: "occ-1", ScheduledForUTC: fire}, OverlapPolicy: OverlapSkip}},
+			{name: "zero fire time", req: &ScheduledFireRequest{Occurrence: Occurrence{ID: "occ-1", JobID: "job-1"}, OverlapPolicy: OverlapSkip}},
+			{name: "invalid policy", req: &ScheduledFireRequest{Occurrence: Occurrence{ID: "occ-1", JobID: "job-1", ScheduledForUTC: fire}, OverlapPolicy: "allow"}},
+		}
+		for _, tc := range badCases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := s.RecordScheduledFire(ctx, tc.req); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+					t.Errorf("RecordScheduledFire(%s) = %v, want invalid_argument", tc.name, err)
+				}
+			})
+		}
+		var nilStore *SQLiteStore
+		if _, err := nilStore.RecordScheduledFire(ctx, &ScheduledFireRequest{
+			Occurrence: Occurrence{ID: "occ-1", JobID: "job-1", ScheduledForUTC: fire}, OverlapPolicy: OverlapSkip,
+		}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+			t.Errorf("nil store err = %v, want invalid_argument", err)
+		}
+
+		req := &ScheduledFireRequest{
+			Occurrence: Occurrence{
+				ID: "occ-idem", JobID: "job-1", JobVersion: 1, ScheduledForUTC: fire,
+				CreatedAt: fire, UpdatedAt: fire,
+			},
+			OverlapPolicy: OverlapSkip,
+		}
+		first, err := s.RecordScheduledFire(ctx, req)
+		if err != nil {
+			t.Fatalf("first RecordScheduledFire(): %v", err)
+		}
+		if first.Outcome != ScheduledFireRecorded || first.Occurrence.State != OccurrenceFired {
+			t.Fatalf("first result = %+v, want recorded fired", first)
+		}
+		second, err := s.RecordScheduledFire(ctx, req)
+		if err != nil {
+			t.Fatalf("second RecordScheduledFire(): %v", err)
+		}
+		if second.Outcome != ScheduledFireExisting || second.Occurrence.ID != "occ-idem" || second.Occurrence.State != OccurrenceFired {
+			t.Fatalf("second result = %+v, want existing occ-idem fired", second)
+		}
+	})
+
+	policies := []struct {
+		name             string
+		policy           string
+		wantOtherOutcome ScheduledFireOutcome
+		wantTotalRows    int
+		wantSkippedInDB  int
+	}{
+		{name: "skip", policy: OverlapSkip, wantOtherOutcome: ScheduledFireSkippedOverlap, wantTotalRows: 12, wantSkippedInDB: 11},
+		{name: "queue_one", policy: OverlapQueueOne, wantOtherOutcome: ScheduledFireBusy, wantTotalRows: 1, wantSkippedInDB: 0},
+	}
+	for _, tc := range policies {
+		t.Run(tc.name, func(t *testing.T) {
+			s := mustNewSQLiteStore(t)
+			ctx := t.Context()
+			job := testScheduledJob("job-race")
+			job.OverlapPolicy = tc.policy
+			if err := s.InsertJob(ctx, job); err != nil {
+				t.Fatalf("InsertJob(): %v", err)
+			}
+
+			const workers = 12
+			type attempt struct {
+				res ScheduledFireResult
+				err error
+			}
+			results := make([]attempt, workers)
+			base := time.Date(2026, 9, 12, 21, 0, 0, 0, time.UTC)
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for i := range workers {
+				wg.Go(func() {
+					<-start
+					instant := base.Add(time.Duration(i) * time.Minute)
+					res, err := s.RecordScheduledFire(ctx, &ScheduledFireRequest{
+						Occurrence: Occurrence{
+							ID:              fmt.Sprintf("occ-race-%02d", i),
+							JobID:           job.ID,
+							JobVersion:      job.Version,
+							ScheduledForUTC: instant,
+							CreatedAt:       instant,
+							UpdatedAt:       instant,
+						},
+						OverlapPolicy: tc.policy,
+					})
+					results[i] = attempt{res: res, err: err}
+				})
+			}
+			close(start)
+			wg.Wait()
+
+			var recordedID string
+			recordedCount, otherCount := 0, 0
+			for i, got := range results {
+				if got.err != nil {
+					t.Fatalf("worker %d err = %v", i, got.err)
+				}
+				switch got.res.Outcome {
+				case ScheduledFireRecorded:
+					recordedCount++
+					recordedID = got.res.Occurrence.ID
+					if got.res.Occurrence.State != OccurrenceFired {
+						t.Errorf("worker %d state = %q, want fired", i, got.res.Occurrence.State)
+					}
+				case tc.wantOtherOutcome:
+					otherCount++
+					if got.res.ActiveOccurrenceID == "" {
+						t.Errorf("worker %d missing active occurrence id", i)
+					}
+					if tc.policy == OverlapSkip && got.res.Occurrence.State != OccurrenceSkippedOverlap {
+						t.Errorf("worker %d state = %q, want skipped_overlap", i, got.res.Occurrence.State)
+					}
+				default:
+					t.Errorf("worker %d unexpected outcome = %v (%+v)", i, got.res.Outcome, got.res)
+				}
+			}
+			if recordedCount != 1 || otherCount != workers-1 {
+				t.Fatalf("outcomes: recorded=%d other=%d, want 1 and %d", recordedCount, otherCount, workers-1)
+			}
+			for i, got := range results {
+				if got.res.Outcome == tc.wantOtherOutcome && got.res.ActiveOccurrenceID != recordedID {
+					t.Errorf("worker %d active_occurrence_id = %q, want %q", i, got.res.ActiveOccurrenceID, recordedID)
+				}
+			}
+
+			rows, err := s.Occurrences(ctx, job.ID, 50)
+			if err != nil {
+				t.Fatalf("Occurrences(): %v", err)
+			}
+			if len(rows) != tc.wantTotalRows {
+				t.Fatalf("DB rows = %d, want %d", len(rows), tc.wantTotalRows)
+			}
+			firedRows, skippedRows := 0, 0
+			for _, row := range rows {
+				switch row.State {
+				case OccurrenceFired:
+					firedRows++
+				case OccurrenceSkippedOverlap:
+					skippedRows++
+				default:
+					t.Errorf("unexpected row state %q", row.State)
+				}
+			}
+			if firedRows != 1 || skippedRows != tc.wantSkippedInDB {
+				t.Errorf("DB states: fired=%d skipped=%d, want 1 and %d", firedRows, skippedRows, tc.wantSkippedInDB)
+			}
+		})
 	}
 }
