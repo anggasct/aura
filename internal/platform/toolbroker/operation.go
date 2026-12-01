@@ -16,9 +16,10 @@ import (
 const operationProvider = "operation"
 
 type Preview struct {
-	Lines  []string `json:"lines"`
-	Digest string   `json:"digest"`
-	Empty  bool     `json:"empty"`
+	Lines            []string `json:"lines"`
+	Digest           string   `json:"digest"`
+	Empty            bool     `json:"empty"`
+	WorkspaceTainted bool     `json:"workspace_tainted,omitempty"`
 }
 
 type Previewer func(ctx context.Context, request *ToolRequest) (Preview, error)
@@ -240,7 +241,15 @@ func (b *Broker) admitOperation(ctx context.Context, slot *toolcall.Slot, call *
 		if err != nil {
 			return operationAdmission{}, errorf(ResultExecutionFailed, "encode preview result: %v", err)
 		}
-		return operationAdmission{result: ToolResult{Class: ResultOK, Output: output}, finished: true}, nil
+		return operationAdmission{
+			result: ToolResult{
+				Class:            ResultOK,
+				Output:           output,
+				Untrusted:        preview.WorkspaceTainted,
+				WorkspaceTainted: preview.WorkspaceTainted,
+			},
+			finished: true,
+		}, nil
 	}
 	call.canonical.PreviewDigest = preview.Digest
 	if err := b.digestRequest(call.canonical); err != nil {

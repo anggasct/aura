@@ -24,10 +24,13 @@ type localRunRequest struct {
 }
 
 type pushRunRequest struct {
+	Workspace      string
+	Subdir         string
 	RepoDir        string
 	CeilingDir     string
 	Timeout        time.Duration
 	MaxOutputBytes int64
+	ExtraConfig    []string
 	Args           []string
 }
 
@@ -54,17 +57,38 @@ func newDefaultGitRunner() *defaultGitRunner {
 	return &defaultGitRunner{sandboxRun: sandbox.Run}
 }
 
-func gitHardeningArgs(disableHooks bool) []string {
+func gitHardeningArgs(disableHooks, allowPushProtocols, readOnly bool) []string {
 	args := []string{
+		"-c", "protocol.allow=never",
 		"-c", "protocol.ext.allow=never",
 		"-c", "protocol.file.allow=never",
 		"-c", "core.fsmonitor=false",
 		"-c", "core.pager=cat",
 		"-c", "diff.external=",
 		"-c", "core.quotePath=false",
+		"-c", "credential.helper=",
+		"-c", "core.askPass=",
+		"-c", "push.gpgSign=false",
+		"-c", "push.recurseSubmodules=no",
+		"-c", "submodule.recurse=false",
+		"-c", "http.proxy=",
+		"-c", "https.proxy=",
+		"-c", "http.followRedirects=false",
+		"-c", "http.sslVerify=true",
+		"-c", "ssh.variant=ssh",
+		"-c", "core.sshCommand=/usr/bin/ssh -F /dev/null -o BatchMode=yes -o ProxyCommand=none -o StrictHostKeyChecking=yes",
+	}
+	if allowPushProtocols {
+		args = append(args,
+			"-c", "protocol.https.allow=always",
+			"-c", "protocol.ssh.allow=always",
+		)
 	}
 	if disableHooks {
 		args = append(args, "-c", "core.hooksPath=/dev/null")
+	}
+	if readOnly {
+		args = append(args, "-c", "core.attributesFile=/dev/null")
 	}
 	return args
 }
@@ -79,6 +103,10 @@ func gitBaseEnv(ceilingDir string) []string {
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_ATTR_NOSYSTEM=1",
+		"GIT_ASKPASS=",
+		"SSH_ASKPASS=",
 		"LC_ALL=C",
 	}
 	if ceilingDir != "" {
@@ -91,12 +119,14 @@ func (r *defaultGitRunner) RunLocal(ctx context.Context, req *localRunRequest) (
 	if req == nil {
 		return runOutput{}, Errorf(ErrorCodeInvalidArgument, "local git request must not be nil")
 	}
-	fullArgs := gitHardeningArgs(req.DisableHooks)
+	fullArgs := gitHardeningArgs(req.DisableHooks, false, !req.Writable)
 	fullArgs = append(fullArgs, req.ExtraConfig...)
 	fullArgs = append(fullArgs, req.Args...)
 
+	profile := sandbox.ProfileReadOnly
 	var rwPaths []string
 	if req.Writable {
+		profile = sandbox.ProfileBase
 		rwPaths = []string{req.Workspace}
 	}
 	maxOut := req.MaxOutputBytes
@@ -111,6 +141,7 @@ func (r *defaultGitRunner) RunLocal(ctx context.Context, req *localRunRequest) (
 	defer cancel()
 
 	spec := &sandbox.Spec{
+		Profile:        profile,
 		WorkingDir:     req.Workspace,
 		Subdir:         req.Subdir,
 		ReadWritePaths: rwPaths,

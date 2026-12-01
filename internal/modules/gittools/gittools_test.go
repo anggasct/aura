@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -57,7 +58,7 @@ func (r *recordingGitRunner) RunLocal(ctx context.Context, req *localRunRequest)
 	if localErr != nil {
 		return runOutput{}, localErr
 	}
-	fullArgs := gitHardeningArgs(req.DisableHooks)
+	fullArgs := gitHardeningArgs(req.DisableHooks, false, !req.Writable)
 	fullArgs = append(fullArgs, req.ExtraConfig...)
 	fullArgs = append(fullArgs, req.Args...)
 
@@ -141,8 +142,6 @@ func newTestModule(t *testing.T, ws string, cfg *Config, runner gitRunner, track
 		cfg = Default()
 		cfg.Enabled = true
 	}
-	var resOpt func() *Module
-	_ = resOpt
 	mod, err := New(&Deps{
 		Workspace:    ws,
 		Config:       cfg,
@@ -226,6 +225,8 @@ func TestArgumentValidation(t *testing.T) {
 		{name: "commit rejects unknown no_verify flag", tool: CommitToolName, args: `{"message":"feat: x","staged_only":true,"no_verify":true}`, ok: false},
 		{name: "commit rejects unknown amend flag", tool: CommitToolName, args: `{"message":"feat: x","staged_only":true,"amend":true}`, ok: false},
 		{name: "commit rejects leading dash path", tool: CommitToolName, args: `{"message":"feat: x","paths":["--all"]}`, ok: false},
+		{name: "commit rejects dot path", tool: CommitToolName, args: `{"message":"feat: x","paths":["."]}`, ok: false},
+		{name: "commit rejects glob path", tool: CommitToolName, args: `{"message":"feat: x","paths":["*.go"]}`, ok: false},
 
 		{name: "push valid", tool: PushToolName, args: `{"remote":"origin","branch":"feat/demo"}`, ok: true},
 		{name: "push rejects force flag", tool: PushToolName, args: `{"remote":"origin","branch":"main","force":true}`, ok: false},
@@ -336,6 +337,51 @@ func TestWorkspaceConfinement(t *testing.T) {
 		}, approval.Constraints{})
 		if err == nil {
 			t.Fatal("expected parent-directory repo above workspace to be rejected")
+		}
+	})
+
+	t.Run("rejects .git/config include and escaping alternates", func(t *testing.T) {
+		parent := t.TempDir()
+		ws := filepath.Join(parent, "ws")
+		outside := filepath.Join(parent, "outside")
+		if err := os.MkdirAll(ws, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(outside, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		initTestRepo(t, ws)
+		cfgPath := filepath.Join(ws, ".git", "config")
+		existing, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, append(existing, []byte("\n[include]\n\tpath = "+filepath.Join(outside, "evil.gitconfig")+"\n")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mod := newTestModule(t, ws, nil, &recordingGitRunner{}, nil, nil, stubResolver{})
+		if _, err := mod.handleStatus(t.Context(), &toolbroker.ToolRequest{
+			ToolName:  StatusToolName,
+			Arguments: json.RawMessage(`{}`),
+		}, approval.Constraints{}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+			t.Fatalf("handleStatus(.git/config include) = %v, want %s", err, toolbroker.ResultPolicyDenied)
+		}
+
+		if err := os.WriteFile(cfgPath, existing, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		altPath := filepath.Join(ws, ".git", "objects", "info", "alternates")
+		if err := os.MkdirAll(filepath.Dir(altPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(altPath, []byte(outside+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mod.handleStatus(t.Context(), &toolbroker.ToolRequest{
+			ToolName:  StatusToolName,
+			Arguments: json.RawMessage(`{}`),
+		}, approval.Constraints{}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+			t.Fatalf("handleStatus(escaping alternates) = %v, want %s", err, toolbroker.ResultPolicyDenied)
 		}
 	})
 }
@@ -512,6 +558,13 @@ func TestGitBranch(t *testing.T) {
 	if checkoutOut.Branch != "main" {
 		t.Errorf("checkout branch = %q, want main", checkoutOut.Branch)
 	}
+
+	if _, err := mod.handleBranch(t.Context(), &toolbroker.ToolRequest{
+		ToolName:  BranchToolName,
+		Arguments: json.RawMessage(`{"action":"checkout","name":"nonexistent-branch"}`),
+	}, approval.Constraints{}); !fault.HasCode(err, toolbroker.ResultInvalidArgument) {
+		t.Fatalf("checkout nonexistent branch = %v, want %s", err, toolbroker.ResultInvalidArgument)
+	}
 }
 
 func TestGitCommit(t *testing.T) {
@@ -588,6 +641,27 @@ func TestGitCommit(t *testing.T) {
 			t.Fatalf("unexpected commit result: %+v", out)
 		}
 	})
+
+	t.Run("rejects empty preview digest and symlink paths", func(t *testing.T) {
+		_, err := mod.handleCommit(t.Context(), &toolbroker.ToolRequest{
+			ToolName:  CommitToolName,
+			Arguments: json.RawMessage(`{"message":"no digest","staged_only":true}`),
+		}, approval.Constraints{})
+		if !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+			t.Fatalf("handleCommit(empty digest) = %v, want %s", err, toolbroker.ResultPolicyDenied)
+		}
+
+		if err := os.Symlink(filepath.Join(ws, "README.md"), filepath.Join(ws, "link.md")); err != nil {
+			t.Fatal(err)
+		}
+		_, symErr := mod.previewCommit(t.Context(), &toolbroker.ToolRequest{
+			ToolName:  CommitToolName,
+			Arguments: json.RawMessage(`{"message":"symlink","paths":["link.md"]}`),
+		})
+		if !fault.HasCode(symErr, toolbroker.ResultPolicyDenied) {
+			t.Fatalf("previewCommit(symlink) = %v, want %s", symErr, toolbroker.ResultPolicyDenied)
+		}
+	})
 }
 
 func TestGitPush(t *testing.T) {
@@ -645,6 +719,52 @@ func TestGitPush(t *testing.T) {
 	if !slices.Contains(runner.pushCalls[0].Args, wantRefspec) {
 		t.Errorf("push args = %v, want explicit refspec %q", runner.pushCalls[0].Args, wantRefspec)
 	}
+	for _, flag := range []string{"--no-recurse-submodules", "--no-signed", "--receive-pack=git-receive-pack"} {
+		if !slices.Contains(runner.pushCalls[0].Args, flag) {
+			t.Errorf("push args missing hardening flag %q: %v", flag, runner.pushCalls[0].Args)
+		}
+	}
+
+	t.Run("rejects empty preview digest on push", func(t *testing.T) {
+		_, err := mod.handlePush(t.Context(), &toolbroker.ToolRequest{
+			ToolName:  PushToolName,
+			Arguments: args,
+		}, approval.Constraints{})
+		if !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+			t.Fatalf("handlePush(empty digest) = %v, want %s", err, toolbroker.ResultPolicyDenied)
+		}
+	})
+
+	t.Run("rejects pushurl SSRF and insteadOf rewrites", func(t *testing.T) {
+		ssrfWS := t.TempDir()
+		initTestRepo(t, ssrfWS)
+		runGit := func(gitArgs ...string) {
+			t.Helper()
+			c := exec.CommandContext(t.Context(), "git", gitArgs...)
+			c.Dir = ssrfWS
+			if out, err := c.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", gitArgs, err, string(out))
+			}
+		}
+		runGit("remote", "add", "origin", "https://github.com/org/repo.git")
+		runGit("config", "remote.origin.pushurl", "http://169.254.169.254/latest/meta-data")
+		ssrfMod := newTestModule(t, ssrfWS, nil, &recordingGitRunner{}, nil, nil, resolver)
+		if _, err := ssrfMod.previewPush(t.Context(), &toolbroker.ToolRequest{
+			ToolName:  PushToolName,
+			Arguments: json.RawMessage(`{"remote":"origin","branch":"main"}`),
+		}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+			t.Fatalf("previewPush(pushurl SSRF) = %v, want %s", err, toolbroker.ResultPolicyDenied)
+		}
+
+		runGit("config", "--unset", "remote.origin.pushurl")
+		runGit("config", "url.http://127.0.0.1/.insteadOf", "https://github.com/")
+		if _, err := ssrfMod.previewPush(t.Context(), &toolbroker.ToolRequest{
+			ToolName:  PushToolName,
+			Arguments: json.RawMessage(`{"remote":"origin","branch":"main"}`),
+		}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+			t.Fatalf("previewPush(insteadOf) = %v, want %s", err, toolbroker.ResultPolicyDenied)
+		}
+	})
 
 	t.Run("allow_push false omits git_push from Tools", func(t *testing.T) {
 		cfg := Default()
@@ -679,6 +799,7 @@ func TestGitPushEgress(t *testing.T) {
 		ok   bool
 	}{
 		{name: "public https", raw: "https://github.com/org/repo.git", ok: true},
+		{name: "public ipv6 https", raw: "https://[2606:2800:220:1:248:1893:25c8:1946]/org/repo.git", ok: true},
 		{name: "public ssh url", raw: "ssh://git@github.com/org/repo.git", ok: true},
 		{name: "public scp ssh", raw: "git@github.com:org/repo.git", ok: true},
 		{name: "file scheme", raw: "file:///tmp/repo.git", ok: false},
@@ -690,8 +811,12 @@ func TestGitPushEgress(t *testing.T) {
 		{name: "rfc1918", raw: "https://internal.local/org/repo.git", ok: false},
 		{name: "link local", raw: "https://linklocal.test/org/repo.git", ok: false},
 		{name: "cloud metadata", raw: "https://metadata.test/org/repo.git", ok: false},
+		{name: "ipv6 cloud metadata", raw: "https://[fd00:ec2::254]/org/repo.git", ok: false},
 		{name: "https embedded password", raw: "https://user:secretpass@github.com/org/repo.git", ok: false},
 		{name: "ssh embedded password", raw: "ssh://git:secretpass@github.com/org/repo.git", ok: false},
+		{name: "ssh leading dash user", raw: "ssh://-oProxyCommand=id@github.com/org/repo.git", ok: false},
+		{name: "scp leading dash host", raw: "git@-oProxyCommand=id:org/repo.git", ok: false},
+		{name: "scp at in host", raw: "git@a@github.com:org/repo.git", ok: false},
 		{name: "query string", raw: "https://github.com/org/repo.git?token=abc", ok: false},
 	}
 	for _, tc := range cases {
@@ -710,9 +835,9 @@ func TestGitPushEgress(t *testing.T) {
 func TestSecretRedaction(t *testing.T) {
 	vault := secret.New()
 	vault.Set("api_key", "super-secret-token-value")
-	input := "fatal: unable to access https://alice:tok123@github.com/org/repo.git and ssh://bob:pw@git.example.com/a and super-secret-token-value and ghp_123456789012345678901234567890123456"
+	input := "fatal: unable to access https://alice@corp:p@ss123@github.com/org/repo.git and ssh://bob:pw@git.example.com/a and super-secret-token-value and ghp_123456789012345678901234567890123456"
 	got := redactText(input, vault)
-	for _, leaked := range []string{"alice:tok123", "bob:pw", "super-secret-token-value", "ghp_123456789012345678901234567890123456"} {
+	for _, leaked := range []string{"alice@corp", "p@ss123", "bob:pw", "super-secret-token-value", "ghp_123456789012345678901234567890123456"} {
 		if strings.Contains(got, leaked) {
 			t.Errorf("redacted text still contains %q: %q", leaked, got)
 		}
@@ -722,6 +847,68 @@ func TestSecretRedaction(t *testing.T) {
 	}
 	if !strings.Contains(got, "ssh://[REDACTED]@git.example.com/a") {
 		t.Errorf("expected redacted ssh URL in %q", got)
+	}
+}
+
+func TestDefaultRunnerHardeningAndPush(t *testing.T) {
+	ws := t.TempDir()
+	initTestRepo(t, ws)
+
+	var capturedSpec *sandbox.Spec
+	var capturedArgs []string
+	runner := &defaultGitRunner{
+		sandboxRun: func(_ context.Context, spec *sandbox.Spec, _ string, args ...string) (sandbox.Result, error) {
+			specCopy := *spec
+			capturedSpec = &specCopy
+			capturedArgs = slices.Clone(args)
+			return sandbox.Result{Stdout: "ok", ExitCode: 0}, nil
+		},
+	}
+	_, err := runner.RunLocal(t.Context(), &localRunRequest{
+		Workspace:    ws,
+		Writable:     false,
+		DisableHooks: true,
+		CeilingDir:   filepath.Dir(ws),
+		Timeout:      5 * time.Second,
+		Args:         []string{"status"},
+	})
+	if err != nil {
+		t.Fatalf("RunLocal: %v", err)
+	}
+	if capturedSpec.Profile != sandbox.ProfileReadOnly || len(capturedSpec.ReadWritePaths) != 0 {
+		t.Errorf("read-only RunLocal spec = profile:%q rw:%v, want read_only + nil", capturedSpec.Profile, capturedSpec.ReadWritePaths)
+	}
+	for _, wantArg := range []string{"protocol.allow=never", "credential.helper=", "core.askPass=", "http.followRedirects=false", "core.hooksPath=/dev/null", "core.attributesFile=/dev/null"} {
+		if !slices.Contains(capturedArgs, wantArg) {
+			t.Errorf("RunLocal missing hardening arg %q in %v", wantArg, capturedArgs)
+		}
+	}
+	for _, wantEnv := range []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1", "GIT_ASKPASS=", "SSH_ASKPASS="} {
+		if !slices.Contains(capturedSpec.AllowEnv, wantEnv) {
+			t.Errorf("RunLocal missing env %q in %v", wantEnv, capturedSpec.AllowEnv)
+		}
+	}
+
+	realRunner := newDefaultGitRunner()
+	pushOut, pushErr := realRunner.RunPush(t.Context(), &pushRunRequest{
+		Workspace:      ws,
+		RepoDir:        ws,
+		CeilingDir:     filepath.Dir(ws),
+		Timeout:        5 * time.Second,
+		MaxOutputBytes: 4096,
+		Args:           []string{"--version"},
+	})
+	if runtime.GOOS != "linux" {
+		if !fault.HasCode(pushErr, ErrorCodeCapabilityUnavailable) {
+			t.Fatalf("non-linux RunPush = %v, want %s", pushErr, ErrorCodeCapabilityUnavailable)
+		}
+		return
+	}
+	if pushErr != nil {
+		t.Fatalf("real RunPush(--version): %v", pushErr)
+	}
+	if pushOut.ExitCode != 0 || !strings.Contains(pushOut.Stdout, "git version") {
+		t.Errorf("unexpected real RunPush output: %+v", pushOut)
 	}
 }
 

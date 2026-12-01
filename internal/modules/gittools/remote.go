@@ -27,7 +27,8 @@ func parseAndValidateRemoteURL(ctx context.Context, raw string, resolver egress.
 		strings.HasPrefix(lower, "http://") ||
 		strings.HasPrefix(trimmed, "/") ||
 		strings.HasPrefix(trimmed, ".") ||
-		strings.HasPrefix(trimmed, "~") {
+		strings.HasPrefix(trimmed, "~") ||
+		strings.HasPrefix(trimmed, "-") {
 		return parsedRemoteURL{}, Errorf(ErrorCodeEgressDenied, "remote URL scheme is not permitted")
 	}
 
@@ -47,8 +48,9 @@ func parseAndValidateRemoteURL(ctx context.Context, raw string, resolver egress.
 	if u.RawQuery != "" || u.Fragment != "" {
 		return parsedRemoteURL{}, Errorf(ErrorCodeEgressDenied, "remote URL must not contain query strings or fragments")
 	}
-	if u.Host == "" || strings.TrimSpace(u.Hostname()) == "" {
-		return parsedRemoteURL{}, Errorf(ErrorCodeEgressDenied, "remote URL has no host")
+	hostname := strings.TrimSpace(u.Hostname())
+	if u.Host == "" || hostname == "" || strings.HasPrefix(hostname, "-") || strings.Contains(hostname, "@") {
+		return parsedRemoteURL{}, Errorf(ErrorCodeEgressDenied, "remote URL has an invalid host")
 	}
 	switch u.Scheme {
 	case "https":
@@ -60,14 +62,23 @@ func parseAndValidateRemoteURL(ctx context.Context, raw string, resolver egress.
 			if _, hasPassword := u.User.Password(); hasPassword {
 				return parsedRemoteURL{}, Errorf(ErrorCodeEgressDenied, "remote SSH URL must not embed a password")
 			}
+			username := u.User.Username()
+			if strings.HasPrefix(username, "-") || strings.Contains(username, "@") {
+				return parsedRemoteURL{}, Errorf(ErrorCodeEgressDenied, "remote SSH URL has an invalid username")
+			}
 		}
 	default:
 		return parsedRemoteURL{}, Errorf(ErrorCodeEgressDenied, "remote URL scheme %q is not permitted", u.Scheme)
 	}
 
-	target := "https://" + u.Hostname()
-	if u.Port() != "" {
+	var target string
+	switch {
+	case u.Port() != "":
 		target = "https://" + u.Host
+	case strings.Contains(hostname, ":"):
+		target = "https://[" + hostname + "]"
+	default:
+		target = "https://" + hostname
 	}
 	if _, err := egress.Validate(ctx, target, resolver); err != nil {
 		return parsedRemoteURL{}, Wrap(ErrorCodeEgressDenied, "remote host is denied by egress policy", err)
@@ -77,7 +88,7 @@ func parseAndValidateRemoteURL(ctx context.Context, raw string, resolver egress.
 	redacted.User = nil
 	return parsedRemoteURL{
 		Scheme:      u.Scheme,
-		Host:        u.Hostname(),
+		Host:        hostname,
 		RedactedURL: redactURLUserinfo(redacted.String()),
 	}, nil
 }
@@ -91,7 +102,10 @@ func normalizeSCPRemote(raw string) (string, bool) {
 	user := raw[:at]
 	host := raw[at+1 : colon]
 	repoPath := raw[colon+1:]
-	if strings.ContainsAny(user, ":/ \t") || strings.ContainsAny(host, "/ \t") || strings.HasPrefix(host, "-") || repoPath == "" {
+	if strings.HasPrefix(user, "-") || strings.ContainsAny(user, ":/@ \t") {
+		return "", false
+	}
+	if strings.HasPrefix(host, "-") || strings.ContainsAny(host, "/@ \t") || repoPath == "" {
 		return "", false
 	}
 	if strings.ContainsAny(repoPath, "?#") {

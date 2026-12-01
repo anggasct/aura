@@ -177,7 +177,7 @@ func TestBuiltinPreviewer(t *testing.T) {
 			Definition: def,
 			Rule:       DefaultRule(&def),
 			Preview: func(_ context.Context, _ *ToolRequest) (Preview, error) {
-				return Preview{Empty: true}, nil
+				return Preview{Empty: true, WorkspaceTainted: true}, nil
 			},
 			Adapter: func(_ context.Context, _ *ToolRequest, _ approval.Constraints) (ToolResult, error) {
 				adapterCalled = true
@@ -207,11 +207,69 @@ func TestBuiltinPreviewer(t *testing.T) {
 		if res.Class != ResultOK {
 			t.Fatalf("Class = %s, want ok", res.Class)
 		}
+		if !res.WorkspaceTainted || !res.Untrusted {
+			t.Errorf("empty preview dropped WorkspaceTainted/Untrusted: %+v", res)
+		}
 		if approverCalled {
 			t.Error("approver was called for an empty preview")
 		}
 		if adapterCalled {
 			t.Error("adapter was called for an empty preview")
+		}
+	})
+
+	t.Run("unattended tainted call refuses without invoking built-in previewer", func(t *testing.T) {
+		executor := newBrokerEffectExecutor(t)
+		previewCalled := false
+		broker := newFixtureBroker(t, &Options{Effects: executor})
+		def := tools.Definition{
+			Name:             "git_push_tainted_probe",
+			Version:          tools.Version,
+			Schema:           schema,
+			RequiresApproval: true,
+			Effectful:        true,
+			StateChanging:    true,
+			ExternalSink:     true,
+			ReachesNetwork:   true,
+			NoStandingGrant:  true,
+			ExactDisplay:     true,
+			Display:          []string{"target"},
+			Validator:        validator,
+		}
+		err := broker.RegisterProvider(stubOperations{{
+			Definition: def,
+			Rule:       DefaultRule(&def),
+			Preview: func(_ context.Context, _ *ToolRequest) (Preview, error) {
+				previewCalled = true
+				return Preview{Lines: []string{"should not run"}, Digest: "d"}, nil
+			},
+			Adapter: unusedAdapter,
+		}})
+		if err != nil {
+			t.Fatalf("RegisterProvider: %v", err)
+		}
+		_, err = broker.Execute(t.Context(), &ToolRequest{
+			ToolName:       "git_push_tainted_probe",
+			ToolVersion:    tools.Version,
+			Arguments:      json.RawMessage(`{"target":"main"}`),
+			SessionID:      "session-1",
+			TurnID:         "turn-3",
+			RequestID:      "req-3",
+			EventSequence:  1,
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			Trust:          approval.TrustOwnerInput,
+			Origin:         turn.OriginSchedule,
+			Unattended:     true,
+			Tainted:        true,
+			TaintSource:    "web_fetch",
+			IdempotencyKey: "idem-3",
+		})
+		if !fault.HasCode(err, ResultUntrustedInputNoApprover) {
+			t.Fatalf("Execute = %v, want %s", err, ResultUntrustedInputNoApprover)
+		}
+		if previewCalled {
+			t.Error("previewer was invoked for an unattended tainted call")
 		}
 	})
 }

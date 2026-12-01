@@ -161,6 +161,44 @@ func validateOptionalRepoPathArg(value map[string]any) error {
 	return err
 }
 
+func validateCommitPathspec(raw, field string) (string, error) {
+	clean, err := validatePathspec(raw, field)
+	if err != nil {
+		return "", err
+	}
+	if clean == "." {
+		return "", fmt.Errorf(`argument %q must name specific files, not "."`, field)
+	}
+	if strings.ContainsAny(raw, "*?[]:") {
+		return "", fmt.Errorf("argument %q must not contain glob or pathspec magic characters", field)
+	}
+	return clean, nil
+}
+
+func validateOptionalCommitPathspecsArg(value map[string]any, key string, maxItems int) (int, error) {
+	raw, ok := value[key]
+	if !ok {
+		return 0, nil
+	}
+	items, ok := raw.([]any)
+	if !ok || len(items) == 0 {
+		return 0, fmt.Errorf("argument %q must be a non-empty string array", key)
+	}
+	if len(items) > maxItems {
+		return 0, fmt.Errorf("argument %q must contain at most %d paths", key, maxItems)
+	}
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return 0, fmt.Errorf("argument %q must contain only strings", key)
+		}
+		if _, err := validateCommitPathspec(s, key); err != nil {
+			return 0, err
+		}
+	}
+	return len(items), nil
+}
+
 func validateOptionalPathspecsArg(value map[string]any, key string, maxItems int) (int, error) {
 	raw, ok := value[key]
 	if !ok {
@@ -367,7 +405,7 @@ func validateGitCommitArgs(raw json.RawMessage) (json.RawMessage, error) {
 	if err := validateCommitMessage(msg); err != nil {
 		return nil, err
 	}
-	pathCount, err := validateOptionalPathspecsArg(value, "paths", maxCommitPaths)
+	pathCount, err := validateOptionalCommitPathspecsArg(value, "paths", maxCommitPaths)
 	if err != nil {
 		return nil, err
 	}

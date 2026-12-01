@@ -6,7 +6,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/secret"
 )
 
-var urlUserinfoPattern = regexp.MustCompile(`(?i)\b(https?|ssh)://[^/\s@]+@`)
+var urlUserinfoPattern = regexp.MustCompile(`(?i)\b(https?|ssh)://[^\s/]+@`)
 
 func redactURLUserinfo(text string) string {
 	return urlUserinfoPattern.ReplaceAllString(text, "$1://[REDACTED]@")

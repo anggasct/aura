@@ -3,6 +3,7 @@ package gittools
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
+
+const maxAlternatesBytes = int64(64 << 10)
 
 type resolvedRepo struct {
 	canonicalWorkspace string
@@ -30,7 +33,7 @@ func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPat
 	}
 	canonicalWS, err := filepath.EvalSymlinks(wsRoot)
 	if err != nil {
-		return resolvedRepo{}, Wrap(ErrorCodeOutsideWorkspace, "workspace path could not be resolved", err)
+		return resolvedRepo{}, Errorf(ErrorCodeOutsideWorkspace, "workspace path could not be resolved")
 	}
 	wsInfo, err := os.Stat(canonicalWS)
 	if err != nil || !wsInfo.IsDir() {
@@ -40,15 +43,15 @@ func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPat
 	opened, err := workspace.OpenDir(canonicalWS, cleanRepo)
 	if err != nil {
 		if fault.HasCode(err, workspace.ErrorCodeUnsupported) {
-			return resolvedRepo{}, Wrap(ErrorCodeCapabilityUnavailable, "workspace git confinement requires Linux", err)
+			return resolvedRepo{}, Errorf(ErrorCodeCapabilityUnavailable, "workspace git confinement requires Linux")
 		}
 		if fault.HasCode(err, workspace.ErrorCodeOutside) {
-			return resolvedRepo{}, Wrap(ErrorCodeOutsideWorkspace, "repo_path is outside the workspace or uses a symlink", err)
+			return resolvedRepo{}, Errorf(ErrorCodeOutsideWorkspace, "repo_path is outside the workspace or uses a symlink")
 		}
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) {
-			return resolvedRepo{}, Wrap(ErrorCodeRepoNotFound, "repo_path does not name an existing workspace directory", err)
+			return resolvedRepo{}, Errorf(ErrorCodeRepoNotFound, "repo_path does not name an existing workspace directory")
 		}
-		return resolvedRepo{}, Wrap(ErrorCodeOutsideWorkspace, "repo_path is not accessible", err)
+		return resolvedRepo{}, Errorf(ErrorCodeOutsideWorkspace, "repo_path is not accessible")
 	}
 	_ = opened.Close()
 
@@ -98,7 +101,7 @@ func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPat
 		}
 		evaluated, evalErr := filepath.EvalSymlinks(trimmed)
 		if evalErr != nil {
-			return "", Wrap(ErrorCodeOutsideWorkspace, "git repository path could not be resolved", evalErr)
+			return "", Errorf(ErrorCodeOutsideWorkspace, "git repository path could not be resolved")
 		}
 		if !isWithinRoot(canonicalWS, evaluated) {
 			return "", Errorf(ErrorCodeOutsideWorkspace, "git repository path escapes the workspace")
@@ -119,6 +122,13 @@ func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPat
 		return resolvedRepo{}, err
 	}
 
+	if err := checkGitConfigIncludes(ctx, runner, canonicalWS, subdir, ceilingDir, timeout, maxOut); err != nil {
+		return resolvedRepo{}, err
+	}
+	if err := checkGitAlternates(canonicalWS, gitCommonDir); err != nil {
+		return resolvedRepo{}, err
+	}
+
 	return resolvedRepo{
 		canonicalWorkspace: canonicalWS,
 		subdir:             subdir,
@@ -130,9 +140,71 @@ func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPat
 	}, nil
 }
 
-func verifyPathsWithinRepo(repo *resolvedRepo, paths []string) error {
+func checkGitConfigIncludes(ctx context.Context, runner gitRunner, canonicalWS, subdir, ceilingDir string, timeout time.Duration, maxOut int64) error {
+	out, err := runner.RunLocal(ctx, &localRunRequest{
+		Workspace:      canonicalWS,
+		Subdir:         subdir,
+		Writable:       false,
+		DisableHooks:   true,
+		CeilingDir:     ceilingDir,
+		Timeout:        timeout,
+		MaxOutputBytes: maxOut,
+		Args:           []string{"config", "--local", "--get-regexp", `^include(\.|If\.)`},
+	})
+	if err != nil {
+		return err
+	}
+	if out.TimedOut {
+		return Errorf(ErrorCodeGitTimedOut, "git config inspection timed out")
+	}
+	if out.ExitCode == 0 && strings.TrimSpace(out.Stdout) != "" {
+		return Errorf(ErrorCodeOutsideWorkspace, "repository git config includes are not permitted")
+	}
+	return nil
+}
+
+func checkGitAlternates(canonicalWS, gitCommonDir string) error {
+	altPath := filepath.Join(gitCommonDir, "objects", "info", "alternates")
+	relAlt, err := filepath.Rel(canonicalWS, altPath)
+	if err != nil || relAlt == ".." || strings.HasPrefix(relAlt, ".."+string(filepath.Separator)) {
+		return Errorf(ErrorCodeOutsideWorkspace, "git alternates path escapes the workspace")
+	}
+	f, err := workspace.OpenRead(canonicalWS, filepath.ToSlash(relAlt))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) {
+			return nil
+		}
+		if fault.HasCode(err, workspace.ErrorCodeUnsupported) {
+			return Errorf(ErrorCodeCapabilityUnavailable, "workspace git confinement requires Linux")
+		}
+		return Errorf(ErrorCodeOutsideWorkspace, "git alternates file is not accessible within the workspace")
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, maxAlternatesBytes+1))
+	if err != nil || int64(len(raw)) > maxAlternatesBytes {
+		return Errorf(ErrorCodeOutsideWorkspace, "git alternates file could not be verified")
+	}
+	objectsDir := filepath.Join(gitCommonDir, "objects")
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		target := trimmed
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(objectsDir, target)
+		}
+		evaluated, evalErr := filepath.EvalSymlinks(target)
+		if evalErr != nil || !isWithinRoot(canonicalWS, evaluated) {
+			return Errorf(ErrorCodeOutsideWorkspace, "git alternates entry escapes the workspace")
+		}
+	}
+	return nil
+}
+
+func verifyCommitPaths(repo *resolvedRepo, paths []string) error {
 	for _, p := range paths {
-		clean, err := validatePathspec(p, "paths")
+		clean, err := validateCommitPathspec(p, "paths")
 		if err != nil {
 			return Errorf(ErrorCodeInvalidArgument, "%v", err)
 		}
@@ -145,20 +217,26 @@ func verifyPathsWithinRepo(repo *resolvedRepo, paths []string) error {
 		dirRoot, err := workspace.OpenDir(repo.canonicalWorkspace, parentRel)
 		if err != nil {
 			if fault.HasCode(err, workspace.ErrorCodeUnsupported) {
-				return Wrap(ErrorCodeCapabilityUnavailable, "workspace path confinement requires Linux", err)
+				return Errorf(ErrorCodeCapabilityUnavailable, "workspace path confinement requires Linux")
 			}
 			if fault.HasCode(err, workspace.ErrorCodeOutside) {
-				return Wrap(ErrorCodeOutsideWorkspace, "path escapes the workspace or traverses a symlink", err)
+				return Errorf(ErrorCodeOutsideWorkspace, "path escapes the workspace or traverses a symlink")
 			}
-			return Wrap(ErrorCodeInvalidArgument, "path parent directory is not accessible", err)
+			return Errorf(ErrorCodeInvalidArgument, "path parent directory is not accessible")
 		}
 		info, lstatErr := dirRoot.Lstat(filepath.Base(candidate))
 		_ = dirRoot.Close()
-		if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
-			target, evalErr := filepath.EvalSymlinks(candidate)
-			if evalErr != nil || !isWithinRoot(repo.canonicalWorkspace, target) || !isWithinRoot(repo.topLevel, target) {
-				return Errorf(ErrorCodeOutsideWorkspace, "symlink path target escapes the repository or workspace")
+		if lstatErr != nil {
+			if errors.Is(lstatErr, os.ErrNotExist) || errors.Is(lstatErr, syscall.ENOENT) {
+				continue
 			}
+			return Errorf(ErrorCodeOutsideWorkspace, "path could not be inspected within the workspace")
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return Errorf(ErrorCodeOutsideWorkspace, "symlink paths are not permitted for git_commit")
+		}
+		if info.IsDir() || !info.Mode().IsRegular() {
+			return Errorf(ErrorCodeInvalidArgument, "git_commit paths must name regular files")
 		}
 	}
 	return nil

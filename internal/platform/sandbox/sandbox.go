@@ -84,6 +84,9 @@ func (s *Spec) validate() error {
 	if err := s.Profile.validate(); err != nil {
 		return err
 	}
+	if s.Profile == ProfileReadOnly && len(s.ReadWritePaths) > 0 {
+		return Errorf(ErrorCodeInvalidArgument, "read_only profile must not set read_write_paths")
+	}
 	return s.Profile.requireLimits(&s.Limits)
 }
 

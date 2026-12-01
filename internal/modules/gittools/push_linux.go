@@ -8,7 +8,13 @@ import (
 	"errors"
 	"os/exec"
 	"syscall"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
+
+const pushWaitDelay = 5 * time.Second
 
 type cappedBuffer struct {
 	buf       bytes.Buffer
@@ -39,6 +45,21 @@ func (r *defaultGitRunner) RunPush(ctx context.Context, req *pushRunRequest) (ru
 	if req == nil {
 		return runOutput{}, Errorf(ErrorCodeInvalidArgument, "push git request must not be nil")
 	}
+	relSubdir := req.Subdir
+	if relSubdir == "" {
+		relSubdir = "."
+	}
+	if req.Workspace != "" {
+		opened, err := workspace.OpenDir(req.Workspace, relSubdir)
+		if err != nil {
+			if fault.HasCode(err, workspace.ErrorCodeUnsupported) {
+				return runOutput{}, Errorf(ErrorCodeCapabilityUnavailable, "workspace git confinement requires Linux")
+			}
+			return runOutput{}, Errorf(ErrorCodeOutsideWorkspace, "repository directory failed workspace confinement check")
+		}
+		_ = opened.Close()
+	}
+
 	timeout := req.Timeout
 	if timeout <= 0 {
 		timeout = defaultPushTimeout
@@ -50,12 +71,14 @@ func (r *defaultGitRunner) RunPush(ctx context.Context, req *pushRunRequest) (ru
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	fullArgs := gitHardeningArgs(true)
+	fullArgs := gitHardeningArgs(true, true, false)
+	fullArgs = append(fullArgs, req.ExtraConfig...)
 	fullArgs = append(fullArgs, req.Args...)
 
 	cmd := exec.CommandContext(runCtx, "git", fullArgs...)
 	cmd.Dir = req.RepoDir
 	cmd.Env = gitBaseEnv(req.CeilingDir)
+	cmd.WaitDelay = pushWaitDelay
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -88,7 +111,7 @@ func (r *defaultGitRunner) RunPush(ctx context.Context, req *pushRunRequest) (ru
 			out.ExitCode = exitErr.ExitCode()
 			return out, nil
 		}
-		return runOutput{}, Wrap(ErrorCodeGitFailed, "failed to run git push", err)
+		return runOutput{}, Errorf(ErrorCodeGitFailed, "failed to run git push")
 	}
 	return out, nil
 }

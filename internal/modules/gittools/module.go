@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -193,7 +194,7 @@ func (m *Module) handleStatus(ctx context.Context, request *toolbroker.ToolReque
 	}
 	var args statusArgs
 	if err := json.Unmarshal(request.Arguments, &args); err != nil {
-		return toolbroker.ToolResult{}, m.mapError(Wrap(ErrorCodeInvalidArgument, "decode arguments", err))
+		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
 	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
@@ -240,7 +241,7 @@ func (m *Module) handleDiff(ctx context.Context, request *toolbroker.ToolRequest
 	}
 	var args diffArgs
 	if err := json.Unmarshal(request.Arguments, &args); err != nil {
-		return toolbroker.ToolResult{}, m.mapError(Wrap(ErrorCodeInvalidArgument, "decode arguments", err))
+		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
 	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
@@ -256,7 +257,7 @@ func (m *Module) handleDiff(ctx context.Context, request *toolbroker.ToolRequest
 		maxLines = *args.MaxLines
 	}
 
-	gitArgs := []string{"diff", "--no-ext-diff", "--no-color"}
+	gitArgs := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
 	if args.Staged {
 		gitArgs = append(gitArgs, "--cached")
 	} else if args.BaseRef != "" {
@@ -311,7 +312,7 @@ func (m *Module) handleLog(ctx context.Context, request *toolbroker.ToolRequest,
 	}
 	var args logArgs
 	if err := json.Unmarshal(request.Arguments, &args); err != nil {
-		return toolbroker.ToolResult{}, m.mapError(Wrap(ErrorCodeInvalidArgument, "decode arguments", err))
+		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
 	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
@@ -373,7 +374,7 @@ func (m *Module) handleBranch(ctx context.Context, request *toolbroker.ToolReque
 	}
 	var args branchArgs
 	if err := json.Unmarshal(request.Arguments, &args); err != nil {
-		return toolbroker.ToolResult{}, m.mapError(Wrap(ErrorCodeInvalidArgument, "decode arguments", err))
+		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
 	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
@@ -381,33 +382,37 @@ func (m *Module) handleBranch(ctx context.Context, request *toolbroker.ToolReque
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
 
-	if args.Action == "create" {
-		existsOut, err := m.runner.RunLocal(ctx, &localRunRequest{
-			Workspace:      repo.canonicalWorkspace,
-			Subdir:         repo.subdir,
-			Writable:       false,
-			DisableHooks:   true,
-			CeilingDir:     repo.ceilingDir,
-			Timeout:        timeout,
-			MaxOutputBytes: m.cfg.MaxOutputBytes,
-			Args:           []string{"show-ref", "--verify", "--quiet", "refs/heads/" + args.Name},
-		})
-		if err != nil {
-			return toolbroker.ToolResult{}, m.mapError(err)
-		}
-		if existsOut.ExitCode == 0 {
-			return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "branch %q already exists", args.Name))
-		}
+	existsOut, err := m.runner.RunLocal(ctx, &localRunRequest{
+		Workspace:      repo.canonicalWorkspace,
+		Subdir:         repo.subdir,
+		Writable:       false,
+		DisableHooks:   true,
+		CeilingDir:     repo.ceilingDir,
+		Timeout:        timeout,
+		MaxOutputBytes: m.cfg.MaxOutputBytes,
+		Args:           []string{"show-ref", "--verify", "--quiet", "refs/heads/" + args.Name},
+	})
+	if err != nil {
+		return toolbroker.ToolResult{}, m.mapError(err)
+	}
+	if existsOut.TimedOut {
+		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeGitTimedOut, "git show-ref timed out"))
 	}
 
 	var gitArgs []string
 	switch args.Action {
 	case "create":
+		if existsOut.ExitCode == 0 {
+			return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "branch %q already exists", args.Name))
+		}
 		gitArgs = []string{"checkout", "-b", args.Name}
 		if args.FromRef != "" {
 			gitArgs = append(gitArgs, args.FromRef)
 		}
 	case "checkout":
+		if existsOut.ExitCode != 0 {
+			return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "local branch %q does not exist", args.Name))
+		}
 		gitArgs = []string{"checkout", args.Name, "--"}
 	default:
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "unsupported branch action %q", args.Action))
@@ -457,7 +462,7 @@ func (m *Module) previewCommit(ctx context.Context, request *toolbroker.ToolRequ
 	}
 	var args commitArgs
 	if err := json.Unmarshal(request.Arguments, &args); err != nil {
-		return toolbroker.Preview{}, m.mapError(Wrap(ErrorCodeInvalidArgument, "decode arguments", err))
+		return toolbroker.Preview{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := time.Duration(m.cfg.Timeout)
 	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
@@ -485,14 +490,15 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 		"repo: " + repoLabel,
 		"message: " + redactText(msgFirstLine, m.vault),
 	}
+	tainted := m.workspaceTainted(ctx)
 
 	if len(args.Paths) > 0 {
-		if err := verifyPathsWithinRepo(repo, args.Paths); err != nil {
+		if err := verifyCommitPaths(repo, args.Paths); err != nil {
 			return toolbroker.Preview{}, err
 		}
 		cleanPaths := make([]string, len(args.Paths))
 		for i, p := range args.Paths {
-			clean, err := validatePathspec(p, "paths")
+			clean, err := validateCommitPathspec(p, "paths")
 			if err != nil {
 				return toolbroker.Preview{}, Errorf(ErrorCodeInvalidArgument, "%v", err)
 			}
@@ -516,6 +522,18 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 		if err := m.checkExit(&statusOut, "git status"); err != nil {
 			return toolbroker.Preview{}, err
 		}
+		if statusOut.Truncated || statusOut.StdoutTruncated {
+			return toolbroker.Preview{}, Errorf(ErrorCodeGitFailed, "git status output truncated during commit preview")
+		}
+
+		diffStatArgs := []string{"diff", "--no-ext-diff", "--no-textconv", "--stat"}
+		if headOID != "" {
+			diffStatArgs = append(diffStatArgs, "HEAD")
+		} else {
+			diffStatArgs = append(diffStatArgs, "--cached")
+		}
+		diffStatArgs = append(diffStatArgs, "--")
+		diffStatArgs = append(diffStatArgs, cleanPaths...)
 		diffStatOut, err := m.runner.RunLocal(ctx, &localRunRequest{
 			Workspace:      repo.canonicalWorkspace,
 			Subdir:         repo.subdir,
@@ -524,7 +542,7 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 			CeilingDir:     repo.ceilingDir,
 			Timeout:        timeout,
 			MaxOutputBytes: m.cfg.MaxOutputBytes,
-			Args:           append([]string{"diff", "--stat", "--"}, cleanPaths...),
+			Args:           diffStatArgs,
 		})
 		if err != nil {
 			return toolbroker.Preview{}, err
@@ -533,7 +551,7 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 			return toolbroker.Preview{}, err
 		}
 		if strings.TrimSpace(statusOut.Stdout) == "" && strings.TrimSpace(diffStatOut.Stdout) == "" {
-			return toolbroker.Preview{Empty: true}, nil
+			return toolbroker.Preview{Empty: true, WorkspaceTainted: tainted}, nil
 		}
 
 		digestParts := []string{"paths", repo.topLevel, headOID, args.Message, strings.TrimSpace(statusOut.Stdout)}
@@ -547,8 +565,9 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 		lines = appendPreviewLines(lines, redactText(statusOut.Stdout, m.vault))
 		lines = appendPreviewLines(lines, redactText(diffStatOut.Stdout, m.vault))
 		return toolbroker.Preview{
-			Lines:  lines,
-			Digest: computeSHA256Hex(digestParts...),
+			Lines:            lines,
+			Digest:           computeSHA256Hex(digestParts...),
+			WorkspaceTainted: tainted,
 		}, nil
 	}
 
@@ -560,7 +579,7 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
-		Args:           []string{"diff", "--cached", "--name-status"},
+		Args:           []string{"diff", "--cached", "--no-ext-diff", "--no-textconv", "--name-status"},
 	})
 	if err != nil {
 		return toolbroker.Preview{}, err
@@ -568,8 +587,11 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 	if err := m.checkExit(&nameStatusOut, "git diff --cached --name-status"); err != nil {
 		return toolbroker.Preview{}, err
 	}
+	if nameStatusOut.Truncated || nameStatusOut.StdoutTruncated {
+		return toolbroker.Preview{}, Errorf(ErrorCodeGitFailed, "staged file list truncated during commit preview")
+	}
 	if strings.TrimSpace(nameStatusOut.Stdout) == "" {
-		return toolbroker.Preview{Empty: true}, nil
+		return toolbroker.Preview{Empty: true, WorkspaceTainted: tainted}, nil
 	}
 	statOut, err := m.runner.RunLocal(ctx, &localRunRequest{
 		Workspace:      repo.canonicalWorkspace,
@@ -579,7 +601,7 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
-		Args:           []string{"diff", "--cached", "--stat"},
+		Args:           []string{"diff", "--cached", "--no-ext-diff", "--no-textconv", "--stat"},
 	})
 	if err != nil {
 		return toolbroker.Preview{}, err
@@ -595,7 +617,7 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
-		Args:           []string{"diff", "--cached", "--raw", "--no-abbrev"},
+		Args:           []string{"diff", "--cached", "--no-ext-diff", "--no-textconv", "--raw", "--no-abbrev"},
 	})
 	if err != nil {
 		return toolbroker.Preview{}, err
@@ -603,11 +625,15 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 	if err := m.checkExit(&rawOut, "git diff --cached --raw"); err != nil {
 		return toolbroker.Preview{}, err
 	}
+	if rawOut.Truncated || rawOut.StdoutTruncated {
+		return toolbroker.Preview{}, Errorf(ErrorCodeGitFailed, "staged diff output truncated during commit preview")
+	}
 	lines = appendPreviewLines(lines, redactText(nameStatusOut.Stdout, m.vault))
 	lines = appendPreviewLines(lines, redactText(statOut.Stdout, m.vault))
 	return toolbroker.Preview{
-		Lines:  lines,
-		Digest: computeSHA256Hex("staged_only", repo.topLevel, headOID, args.Message, strings.TrimSpace(rawOut.Stdout)),
+		Lines:            lines,
+		Digest:           computeSHA256Hex("staged_only", repo.topLevel, headOID, args.Message, strings.TrimSpace(rawOut.Stdout)),
+		WorkspaceTainted: tainted,
 	}, nil
 }
 
@@ -615,9 +641,12 @@ func (m *Module) handleCommit(ctx context.Context, request *toolbroker.ToolReque
 	if request == nil {
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "request must not be nil"))
 	}
+	if strings.TrimSpace(request.PreviewDigest) == "" {
+		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodePreviewDrift, "git_commit requires a preview digest"))
+	}
 	var args commitArgs
 	if err := json.Unmarshal(request.Arguments, &args); err != nil {
-		return toolbroker.ToolResult{}, m.mapError(Wrap(ErrorCodeInvalidArgument, "decode arguments", err))
+		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
 	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
@@ -625,23 +654,21 @@ func (m *Module) handleCommit(ctx context.Context, request *toolbroker.ToolReque
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
 	if len(args.Paths) > 0 {
-		if err := verifyPathsWithinRepo(&repo, args.Paths); err != nil {
+		if err := verifyCommitPaths(&repo, args.Paths); err != nil {
 			return toolbroker.ToolResult{}, m.mapError(err)
 		}
 	}
-	if request.PreviewDigest != "" {
-		current, err := m.buildCommitPreview(ctx, &repo, &args, timeout)
-		if err != nil {
-			return toolbroker.ToolResult{}, m.mapError(err)
-		}
-		if current.Empty || current.Digest != request.PreviewDigest {
-			return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodePreviewDrift, "repository state changed since approval preview"))
-		}
+	current, err := m.buildCommitPreview(ctx, &repo, &args, timeout)
+	if err != nil {
+		return toolbroker.ToolResult{}, m.mapError(err)
+	}
+	if current.Empty || current.Digest != request.PreviewDigest {
+		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodePreviewDrift, "repository state changed since approval preview"))
 	}
 
 	var cleanPaths []string
 	for _, p := range args.Paths {
-		clean, err := validatePathspec(p, "paths")
+		clean, err := validateCommitPathspec(p, "paths")
 		if err != nil {
 			return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "%v", err))
 		}
@@ -746,7 +773,7 @@ func (m *Module) previewPush(ctx context.Context, request *toolbroker.ToolReques
 	}
 	var args pushArgs
 	if err := json.Unmarshal(request.Arguments, &args); err != nil {
-		return toolbroker.Preview{}, m.mapError(Wrap(ErrorCodeInvalidArgument, "decode arguments", err))
+		return toolbroker.Preview{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := time.Duration(m.cfg.Timeout)
 	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
@@ -760,7 +787,51 @@ func (m *Module) previewPush(ctx context.Context, request *toolbroker.ToolReques
 	return preview, nil
 }
 
-func (m *Module) buildPushPreview(ctx context.Context, repo *resolvedRepo, args *pushArgs, timeout time.Duration) (toolbroker.Preview, parsedRemoteURL, string, error) {
+func (m *Module) resolveSinglePushURL(ctx context.Context, repo *resolvedRepo, remote string, timeout time.Duration) (parsedRemoteURL, error) {
+	rewriteOut, err := m.runner.RunLocal(ctx, &localRunRequest{
+		Workspace:      repo.canonicalWorkspace,
+		Subdir:         repo.subdir,
+		Writable:       false,
+		DisableHooks:   true,
+		CeilingDir:     repo.ceilingDir,
+		Timeout:        timeout,
+		MaxOutputBytes: m.cfg.MaxOutputBytes,
+		Args:           []string{"config", "--local", "--get-regexp", `^url\..*\.(insteadOf|pushInsteadOf)$`},
+	})
+	if err != nil {
+		return parsedRemoteURL{}, err
+	}
+	if rewriteOut.TimedOut {
+		return parsedRemoteURL{}, Errorf(ErrorCodeGitTimedOut, "git config inspection timed out")
+	}
+	if rewriteOut.ExitCode == 0 && strings.TrimSpace(rewriteOut.Stdout) != "" {
+		return parsedRemoteURL{}, Errorf(ErrorCodeEgressDenied, "repository url insteadOf/pushInsteadOf rewrites are not permitted")
+	}
+
+	for _, key := range []string{"remote." + remote + ".url", "remote." + remote + ".pushurl"} {
+		allOut, err := m.runner.RunLocal(ctx, &localRunRequest{
+			Workspace:      repo.canonicalWorkspace,
+			Subdir:         repo.subdir,
+			Writable:       false,
+			DisableHooks:   true,
+			CeilingDir:     repo.ceilingDir,
+			Timeout:        timeout,
+			MaxOutputBytes: m.cfg.MaxOutputBytes,
+			Args:           []string{"config", "--get-all", "--", key},
+		})
+		if err != nil {
+			return parsedRemoteURL{}, err
+		}
+		if allOut.TimedOut {
+			return parsedRemoteURL{}, Errorf(ErrorCodeGitTimedOut, "git config inspection timed out")
+		}
+		if allOut.ExitCode == 0 {
+			if len(nonEmptyLines(allOut.Stdout)) > 1 {
+				return parsedRemoteURL{}, Errorf(ErrorCodeEgressDenied, "multi-URL remotes are not permitted")
+			}
+		}
+	}
+
 	remoteOut, err := m.runner.RunLocal(ctx, &localRunRequest{
 		Workspace:      repo.canonicalWorkspace,
 		Subdir:         repo.subdir,
@@ -769,15 +840,23 @@ func (m *Module) buildPushPreview(ctx context.Context, repo *resolvedRepo, args 
 		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
-		Args:           []string{"config", "--get", "--", "remote." + args.Remote + ".url"},
+		Args:           []string{"remote", "get-url", "--push", "--all", "--", remote},
 	})
 	if err != nil {
-		return toolbroker.Preview{}, parsedRemoteURL{}, "", err
+		return parsedRemoteURL{}, err
 	}
-	if err := m.checkExit(&remoteOut, "git config remote url"); err != nil {
-		return toolbroker.Preview{}, parsedRemoteURL{}, "", Errorf(ErrorCodeInvalidArgument, "remote %q is not configured", args.Remote)
+	if err := m.checkExit(&remoteOut, "git remote get-url"); err != nil {
+		return parsedRemoteURL{}, Errorf(ErrorCodeInvalidArgument, "remote %q is not configured", remote)
 	}
-	parsedRemote, err := parseAndValidateRemoteURL(ctx, remoteOut.Stdout, m.resolver)
+	urls := nonEmptyLines(remoteOut.Stdout)
+	if len(urls) != 1 {
+		return parsedRemoteURL{}, Errorf(ErrorCodeEgressDenied, "remote %q must resolve to exactly one push URL", remote)
+	}
+	return parseAndValidateRemoteURL(ctx, urls[0], m.resolver)
+}
+
+func (m *Module) buildPushPreview(ctx context.Context, repo *resolvedRepo, args *pushArgs, timeout time.Duration) (toolbroker.Preview, parsedRemoteURL, string, error) {
+	parsedRemote, err := m.resolveSinglePushURL(ctx, repo, args.Remote, timeout)
 	if err != nil {
 		return toolbroker.Preview{}, parsedRemoteURL{}, "", err
 	}
@@ -812,8 +891,9 @@ func (m *Module) buildPushPreview(ctx context.Context, repo *resolvedRepo, args 
 	}
 	digest := computeSHA256Hex("push", repo.topLevel, args.Remote, parsedRemote.RedactedURL, args.Branch, branchOID)
 	return toolbroker.Preview{
-		Lines:  lines,
-		Digest: digest,
+		Lines:            lines,
+		Digest:           digest,
+		WorkspaceTainted: m.workspaceTainted(ctx),
 	}, parsedRemote, branchOID, nil
 }
 
@@ -821,9 +901,12 @@ func (m *Module) handlePush(ctx context.Context, request *toolbroker.ToolRequest
 	if request == nil {
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "request must not be nil"))
 	}
+	if strings.TrimSpace(request.PreviewDigest) == "" {
+		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodePreviewDrift, "git_push requires a preview digest"))
+	}
 	var args pushArgs
 	if err := json.Unmarshal(request.Arguments, &args); err != nil {
-		return toolbroker.ToolResult{}, m.mapError(Wrap(ErrorCodeInvalidArgument, "decode arguments", err))
+		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	inspectTimeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
 	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, inspectTimeout, m.cfg.MaxOutputBytes)
@@ -834,27 +917,32 @@ func (m *Module) handlePush(ctx context.Context, request *toolbroker.ToolRequest
 	if err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
-	if request.PreviewDigest != "" && current.Digest != request.PreviewDigest {
+	if current.Digest != request.PreviewDigest {
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodePreviewDrift, "remote or branch state changed since approval preview"))
 	}
 
 	pushTimeout := m.effectiveTimeout(time.Duration(m.cfg.PushTimeout), constraints)
 	refspec := "refs/heads/" + args.Branch + ":refs/heads/" + args.Branch
-	pushArgsList := []string{"push"}
+	pushArgsList := []string{"push", "--no-recurse-submodules", "--no-signed", "--receive-pack=git-receive-pack"}
 	if args.SetUpstream {
 		pushArgsList = append(pushArgsList, "--set-upstream")
 	}
 	pushArgsList = append(pushArgsList, "--", args.Remote, refspec)
 
-	out, err := m.runner.RunPush(ctx, &pushRunRequest{
+	effectScope := m.taintTracker.BeginEffect(ctx, request.Tainted, request.TaintSource, request.SessionID)
+	out, runErr := m.runner.RunPush(ctx, &pushRunRequest{
+		Workspace:      repo.canonicalWorkspace,
+		Subdir:         repo.subdir,
 		RepoDir:        repo.repoDir,
 		CeilingDir:     repo.ceilingDir,
 		Timeout:        pushTimeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
+		ExtraConfig:    []string{"-c", "remote." + args.Remote + ".proxy="},
 		Args:           pushArgsList,
 	})
-	if err != nil {
-		return toolbroker.ToolResult{}, m.mapError(err)
+	outputTainted := m.taintTracker.EndEffect(context.WithoutCancel(ctx), &effectScope)
+	if runErr != nil {
+		return toolbroker.ToolResult{}, m.mapError(runErr)
 	}
 	if err := m.checkExit(&out, "git push"); err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
@@ -872,9 +960,10 @@ func (m *Module) handlePush(ctx context.Context, request *toolbroker.ToolRequest
 		return toolbroker.ToolResult{}, fmt.Errorf("encode git_push result: %w", err)
 	}
 	return toolbroker.ToolResult{
-		Class:     toolbroker.ResultOK,
-		Output:    encoded,
-		Untrusted: true,
+		Class:            toolbroker.ResultOK,
+		Output:           encoded,
+		Untrusted:        true,
+		WorkspaceTainted: outputTainted,
 	}, nil
 }
 
@@ -947,7 +1036,7 @@ func (m *Module) readCommitFiles(ctx context.Context, repo *resolvedRepo, timeou
 		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
-		Args:           []string{"show", "--pretty=format:", "--name-only", "HEAD"},
+		Args:           []string{"show", "--no-ext-diff", "--no-textconv", "--pretty=format:", "--name-only", "HEAD"},
 	})
 	if err != nil {
 		return nil, err
@@ -992,14 +1081,7 @@ func (m *Module) readAheadSummary(ctx context.Context, repo *resolvedRepo, remot
 			return nil
 		}
 	}
-	var lines []string
-	for _, line := range strings.Split(out.Stdout, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			lines = append(lines, trimmed)
-		}
-	}
-	return lines
+	return nonEmptyLines(out.Stdout)
 }
 
 func (m *Module) checkExit(out *runOutput, op string) error {
@@ -1036,18 +1118,21 @@ func (m *Module) mapError(err error) error {
 			return toolbroker.Errorf(toolbroker.ResultExecutionFailed, "%s", msg)
 		}
 	}
-	code, ok := fault.CodeOf[ErrorCode](err)
-	if !ok {
-		return toolbroker.Errorf(toolbroker.ResultExecutionFailed, "%s", redactText(err.Error(), m.vault))
+	var coded *fault.Error[ErrorCode]
+	if !errors.As(err, &coded) || coded == nil {
+		return toolbroker.Errorf(toolbroker.ResultExecutionFailed, "git operation failed")
 	}
-	detail := redactText(err.Error(), m.vault)
-	switch code {
+	detail := redactText(coded.Detail, m.vault)
+	if detail == "" {
+		detail = string(coded.Code)
+	}
+	switch coded.Code {
 	case ErrorCodeInvalidArgument, ErrorCodeRepoNotFound:
-		return toolbroker.NotPerformed(string(code), toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%s", detail))
+		return toolbroker.NotPerformed(string(coded.Code), toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%s", detail))
 	case ErrorCodeOutsideWorkspace, ErrorCodeEgressDenied, ErrorCodePreviewDrift:
-		return toolbroker.NotPerformed(string(code), toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s", detail))
+		return toolbroker.NotPerformed(string(coded.Code), toolbroker.Errorf(toolbroker.ResultPolicyDenied, "%s", detail))
 	case ErrorCodeCapabilityUnavailable:
-		return toolbroker.NotPerformed(string(code), toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "%s", detail))
+		return toolbroker.NotPerformed(string(coded.Code), toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "%s", detail))
 	case ErrorCodeGitTimedOut:
 		return toolbroker.Errorf(toolbroker.ResultDeadlineExceeded, "%s", detail)
 	default:
@@ -1063,21 +1148,25 @@ func hashRepoPath(repo *resolvedRepo, repoRelPath string) (string, error) {
 	}
 	f, err := workspace.OpenRead(repo.canonicalWorkspace, filepath.ToSlash(relFromWS))
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
 			return "missing", nil
 		}
 		if fault.HasCode(err, workspace.ErrorCodeOutside) {
-			return "", Wrap(ErrorCodeOutsideWorkspace, "path escapes workspace", err)
+			return "", Errorf(ErrorCodeOutsideWorkspace, "path escapes workspace")
 		}
 		if fault.HasCode(err, workspace.ErrorCodeUnsupported) {
-			return "", Wrap(ErrorCodeCapabilityUnavailable, "workspace access requires Linux", err)
+			return "", Errorf(ErrorCodeCapabilityUnavailable, "workspace access requires Linux")
 		}
-		return "unreadable", nil
+		return "", Errorf(ErrorCodeGitFailed, "commit path could not be read for preview digest")
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(f, maxPathHashBytes)); err != nil {
-		return "unreadable", nil
+	n, err := io.Copy(h, io.LimitReader(f, maxPathHashBytes+1))
+	if err != nil {
+		return "", Errorf(ErrorCodeGitFailed, "commit path could not be hashed for preview digest")
+	}
+	if n > maxPathHashBytes {
+		return "", Errorf(ErrorCodeInvalidArgument, "commit path exceeds maximum preview hash size")
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
@@ -1093,4 +1182,15 @@ func appendPreviewLines(dst []string, text string) []string {
 		}
 	}
 	return dst
+}
+
+func nonEmptyLines(raw string) []string {
+	var out []string
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }

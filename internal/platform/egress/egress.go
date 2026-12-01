@@ -38,6 +38,7 @@ func (systemResolver) LookupIP(ctx context.Context, host string) ([]net.IP, erro
 var cloudMetadataIPs = []net.IP{
 	net.ParseIP("169.254.169.254"),
 	net.ParseIP("169.254.169.253"),
+	net.ParseIP("fd00:ec2::254"),
 }
 
 var specialPurposePrefixes = []netip.Prefix{
