@@ -24,7 +24,7 @@ const (
 )
 
 var (
-	errPolicyDenied = errorSpec{
+	errClarificationPolicyDenied = errorSpec{
 		status: http.StatusForbidden, kind: errorTypePermission, code: "policy_denied",
 		message: "This endpoint requires owner permissions.",
 	}
@@ -71,9 +71,9 @@ func (h *Handler) matchClarificationRoute(path string) (route, bool) {
 	}
 	if path == routeClarifications {
 		return route{
-			method:      http.MethodGet,
+			method:    http.MethodGet,
 			skipSlots: true,
-			serve:       h.serveListClarifications,
+			serve:     h.serveListClarifications,
 		}, true
 	}
 	if !strings.HasPrefix(path, routeClarifications+"/") {
@@ -88,7 +88,7 @@ func (h *Handler) matchClarificationRoute(path string) (route, bool) {
 			return route{}, false
 		}
 		return route{
-			method:      http.MethodPost,
+			method:    http.MethodPost,
 			skipSlots: true,
 			serve: func(w http.ResponseWriter, r *http.Request, caller *Principal) {
 				h.serveAnswerClarification(w, r, caller, tokenID)
@@ -98,7 +98,7 @@ func (h *Handler) matchClarificationRoute(path string) (route, bool) {
 	if !strings.Contains(rest, "/") {
 		tokenID := rest
 		return route{
-			method:      http.MethodGet,
+			method:    http.MethodGet,
 			skipSlots: true,
 			serve: func(w http.ResponseWriter, r *http.Request, caller *Principal) {
 				h.serveGetClarification(w, r, caller, tokenID)
@@ -110,7 +110,7 @@ func (h *Handler) matchClarificationRoute(path string) (route, bool) {
 
 func (h *Handler) serveListClarifications(w http.ResponseWriter, r *http.Request, caller *Principal) {
 	if caller.Class != principal.ClassOwner {
-		writeError(w, &errPolicyDenied)
+		writeError(w, &errClarificationPolicyDenied)
 		return
 	}
 	limit := defaultClarifyLimit
@@ -151,7 +151,7 @@ func (h *Handler) serveListClarifications(w http.ResponseWriter, r *http.Request
 
 func (h *Handler) serveGetClarification(w http.ResponseWriter, r *http.Request, caller *Principal, tokenID string) {
 	if caller.Class != principal.ClassOwner {
-		writeError(w, &errPolicyDenied)
+		writeError(w, &errClarificationPolicyDenied)
 		return
 	}
 	rec, found, err := h.clarificationStore.GetByToken(r.Context(), tokenID)
@@ -173,7 +173,7 @@ func (h *Handler) serveGetClarification(w http.ResponseWriter, r *http.Request, 
 
 func (h *Handler) serveAnswerClarification(w http.ResponseWriter, r *http.Request, caller *Principal, tokenID string) {
 	if caller.Class != principal.ClassOwner {
-		writeError(w, &errPolicyDenied)
+		writeError(w, &errClarificationPolicyDenied)
 		return
 	}
 	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != contentTypeJSON {

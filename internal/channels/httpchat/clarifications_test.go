@@ -2,6 +2,7 @@ package httpchat
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -19,12 +20,12 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 )
 
-type blockingChatHandler struct {
+type clarifyBlockingChatHandler struct {
 	entered chan struct{}
 	release chan struct{}
 }
 
-func (b *blockingChatHandler) ServeChat(w http.ResponseWriter, _ *http.Request, _ *Call) {
+func (b *clarifyBlockingChatHandler) ServeChat(w http.ResponseWriter, _ *http.Request, _ *Call) {
 	close(b.entered)
 	<-b.release
 	w.WriteHeader(http.StatusOK)
@@ -86,7 +87,7 @@ func TestHTTPClarificationsEndpointsAuthValidationAndSlotExemption(t *testing.T)
 	ownerRaw := ownerIssued.Plaintext
 	trustedRaw := trustedIssued.Plaintext
 
-	blocker := &blockingChatHandler{entered: make(chan struct{}), release: make(chan struct{})}
+	blocker := &clarifyBlockingChatHandler{entered: make(chan struct{}), release: make(chan struct{})}
 	handler, err := NewHandler(&Options{
 		Keys:                  keys,
 		Chat:                  blocker,
@@ -164,5 +165,158 @@ func TestHTTPClarificationsEndpointsAuthValidationAndSlotExemption(t *testing.T)
 	handler.ServeHTTP(recMissing, reqMissing)
 	if recMissing.Code != http.StatusNotFound {
 		t.Fatalf("missing token status = %d, want 404", recMissing.Code)
+	}
+
+	reqNonOwnerMissing := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/clarifications/doesnotexist", http.NoBody)
+	reqNonOwnerMissing.Header.Set("Authorization", "Bearer "+trustedRaw)
+	recNonOwnerMissing := httptest.NewRecorder()
+	handler.ServeHTTP(recNonOwnerMissing, reqNonOwnerMissing)
+	if recNonOwnerMissing.Code != http.StatusForbidden {
+		t.Fatalf("non-owner missing token status = %d, want 403 (zero existence leak)", recNonOwnerMissing.Code)
+	}
+
+	reqNonOwnerList := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/clarifications", http.NoBody)
+	reqNonOwnerList.Header.Set("Authorization", "Bearer "+trustedRaw)
+	recNonOwnerList := httptest.NewRecorder()
+	handler.ServeHTTP(recNonOwnerList, reqNonOwnerList)
+	if recNonOwnerList.Code != http.StatusForbidden {
+		t.Fatalf("non-owner list status = %d, want 403", recNonOwnerList.Code)
+	}
+
+	reqNonOwnerAnswer := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/clarifications/doesnotexist/answer", bytes.NewBufferString(`{"status":"cancelled"}`))
+	reqNonOwnerAnswer.Header.Set("Authorization", "Bearer "+trustedRaw)
+	reqNonOwnerAnswer.Header.Set("Content-Type", "application/json")
+	recNonOwnerAnswer := httptest.NewRecorder()
+	handler.ServeHTTP(recNonOwnerAnswer, reqNonOwnerAnswer)
+	if recNonOwnerAnswer.Code != http.StatusForbidden {
+		t.Fatalf("non-owner answer status = %d, want 403 (zero existence leak)", recNonOwnerAnswer.Code)
+	}
+
+	reqBadLimit := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/clarifications?limit=101", http.NoBody)
+	reqBadLimit.Header.Set("Authorization", "Bearer "+ownerRaw)
+	recBadLimit := httptest.NewRecorder()
+	handler.ServeHTTP(recBadLimit, reqBadLimit)
+	if recBadLimit.Code != http.StatusBadRequest {
+		t.Fatalf("limit=101 status = %d, want 400", recBadLimit.Code)
+	}
+}
+
+type recordingClarificationCloser struct {
+	closed []string
+}
+
+func (r *recordingClarificationCloser) ClosePrompt(_ context.Context, rec *durable.PendingClarification) error {
+	r.closed = append(r.closed, rec.TokenID)
+	return nil
+}
+
+func TestHTTPClarificationAnswerClosesCrossChannelPromptAndRejectsExpired(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "http-clarify-cross.db")
+	sqlitetest.Seed(t, path, durablesqlite.Schema())
+	db, err := sqlite.Open(t.Context(), path, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	now := time.Now().UTC()
+	ts := now.Format(time.RFC3339Nano)
+	for _, runKey := range []string{"run-cross-1", "run-expired-1"} {
+		if _, err := db.ExecContext(t.Context(),
+			`INSERT INTO durable_run (key, handler, payload, state, created_at, updated_at) VALUES (?, 'turn', X'7B7D', 'running', ?, ?)`,
+			runKey, ts, ts); err != nil {
+			t.Fatalf("insert durable_run %s: %v", runKey, err)
+		}
+	}
+	clock := durabletest.NewManualClock(now)
+	rt, err := durablesqlite.New(&durablesqlite.Options{DB: db, Clock: clock})
+	if err != nil {
+		t.Fatalf("durablesqlite.New: %v", err)
+	}
+	store := durablesqlite.NewClarificationStore(db)
+	closer := &recordingClarificationCloser{}
+	resolver := durablesqlite.NewClarificationResolver(db, rt, clock, nil, closer)
+
+	qs, err := json.Marshal([]durable.ClarificationQuestion{
+		{ID: "q1", Prompt: "Which env?", Options: []durable.ClarificationOption{{Label: "staging", Recommended: true}, {Label: "prod"}}},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	crossTok := "cdefghijklmnopqrstuvwxyzab"
+	if err := store.Create(t.Context(), &durable.PendingClarification{
+		TokenID:           crossTok,
+		ClarificationID:   "run-cross-1:clrf-0",
+		RunKey:            "run-cross-1",
+		SignalName:        "clrf-0",
+		SessionID:         "sess-cross-1",
+		TurnID:            "run-cross-1",
+		PersonaID:         "default",
+		Channel:           durable.ClarificationChannelTelegram,
+		AccountName:       "main",
+		DeliveryChannel:   "telegram",
+		DeliveryMessageID: "77",
+		QuestionsJSON:     string(qs),
+		State:             durable.ClarificationStatePending,
+		CreatedAt:         now,
+		ExpiresAt:         now.Add(15 * time.Minute),
+	}); err != nil {
+		t.Fatalf("Create cross: %v", err)
+	}
+
+	expiredTok := "defghijklmnopqrstuvwxyzabc"
+	if err := store.Create(t.Context(), &durable.PendingClarification{
+		TokenID:         expiredTok,
+		ClarificationID: "run-expired-1:clrf-0",
+		RunKey:          "run-expired-1",
+		SignalName:      "clrf-0",
+		SessionID:       "sess-expired-1",
+		TurnID:          "run-expired-1",
+		PersonaID:       "default",
+		Channel:         durable.ClarificationChannelHTTP,
+		DeliveryClosed:  true,
+		QuestionsJSON:   string(qs),
+		State:           durable.ClarificationStatePending,
+		CreatedAt:       now.Add(-20 * time.Minute),
+		ExpiresAt:       now.Add(-5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("Create expired: %v", err)
+	}
+
+	keys := &memoryKeys{}
+	ownerRaw := keys.add(t, principal.ClassOwner, "default").Plaintext
+	handler, err := NewHandler(&Options{
+		Keys:                  keys,
+		ClarificationStore:    store,
+		ClarificationResolver: resolver,
+		MaxBodyBytes:          64 * 1024,
+		RequestsPerMinute:     100,
+		MaxConcurrentPerKey:   1,
+		Logger:                slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	reqAns := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/clarifications/"+crossTok+"/answer", bytes.NewBufferString(`{"status":"answered","answers":[{"id":"q1","selected":["staging"]}]}`))
+	reqAns.Header.Set("Authorization", "Bearer "+ownerRaw)
+	reqAns.Header.Set("Content-Type", "application/json")
+	recAns := httptest.NewRecorder()
+	handler.ServeHTTP(recAns, reqAns)
+	if recAns.Code != http.StatusOK {
+		t.Fatalf("cross-channel answer status = %d %s, want 200", recAns.Code, recAns.Body.String())
+	}
+	if len(closer.closed) != 1 || closer.closed[0] != crossTok {
+		t.Fatalf("post-commit ClosePrompt calls = %v, want [%s]", closer.closed, crossTok)
+	}
+
+	reqExp := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/clarifications/"+expiredTok+"/answer", bytes.NewBufferString(`{"status":"answered","answers":[{"id":"q1","selected":["staging"]}]}`))
+	reqExp.Header.Set("Authorization", "Bearer "+ownerRaw)
+	reqExp.Header.Set("Content-Type", "application/json")
+	recExp := httptest.NewRecorder()
+	handler.ServeHTTP(recExp, reqExp)
+	if recExp.Code != http.StatusConflict || !strings.Contains(recExp.Body.String(), "clarification_expired") {
+		t.Fatalf("expired answer = %d %s, want 409 clarification_expired", recExp.Code, recExp.Body.String())
 	}
 }

@@ -376,9 +376,13 @@ loop:
 				continue
 			}
 			serveClarificationPrompt(turnCtx, ask, func(s string) {
-				writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(turnCtx), 5*time.Second)
-				_ = c.tty.DirectWrite(writeCtx, s)
-				cancelWrite()
+				if c.tty != nil {
+					writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(turnCtx), 5*time.Second)
+					_ = c.tty.DirectWrite(writeCtx, s)
+					cancelWrite()
+					return
+				}
+				_, _ = io.WriteString(c.out, s)
 			}, c.lines)
 		case <-approvalReady:
 			ask := c.approvals.take()
