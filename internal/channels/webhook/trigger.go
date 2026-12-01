@@ -3,6 +3,8 @@ package webhook
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -20,10 +22,11 @@ import (
 )
 
 const (
-	triggerProducer        = "webhook.trigger"
-	triggerPriorityInfo    = "info"
-	triggerPriorityWarning = "warning"
-	triggerDefaultDest     = "default"
+	triggerProducer              = "webhook.trigger"
+	triggerPriorityInfo          = "info"
+	triggerPriorityWarning       = "warning"
+	triggerDefaultDest           = "default"
+	defaultMaxConcurrentTriggers = 8
 )
 
 type TriggerNotifyRequest struct {
@@ -40,33 +43,72 @@ type TriggerNotifier interface {
 }
 
 type TriggerHandlerDeps struct {
-	Routes     []platformwebhook.TriggerRoute
-	Evaluator  trigger.Evaluator
-	Sessions   SessionStore
-	Events     platformwebhook.EventLister
-	Executions ExecutionStore
-	Runtime    turn.AgentRuntime
-	Notifier   TriggerNotifier
-	Retention  time.Duration
-	Clock      func() time.Time
-	Logger     *slog.Logger
-	Recorder   *telemetry.WebhookRecorder
+	Routes                  []platformwebhook.TriggerRoute
+	Evaluator               trigger.Evaluator
+	Sessions                SessionStore
+	Events                  platformwebhook.EventLister
+	Executions              ExecutionStore
+	Runtime                 turn.AgentRuntime
+	Notifier                TriggerNotifier
+	DefaultAlertDestination string
+	MaxConcurrent           int
+	Retention               time.Duration
+	Clock                   func() time.Time
+	Logger                  *slog.Logger
+	Recorder                *telemetry.WebhookRecorder
+}
+
+type keyedLocks struct {
+	mu      sync.Mutex
+	entries map[string]chan struct{}
+}
+
+func (l *keyedLocks) acquire(ctx context.Context, key string) error {
+	for {
+		l.mu.Lock()
+		ch, busy := l.entries[key]
+		if !busy {
+			if l.entries == nil {
+				l.entries = make(map[string]chan struct{})
+			}
+			l.entries[key] = make(chan struct{})
+			l.mu.Unlock()
+			return nil
+		}
+		l.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (l *keyedLocks) release(key string) {
+	l.mu.Lock()
+	if ch, ok := l.entries[key]; ok {
+		delete(l.entries, key)
+		close(ch)
+	}
+	l.mu.Unlock()
 }
 
 type TriggerEventHandler struct {
-	mu         sync.Mutex
-	routes     []platformwebhook.TriggerRoute
-	evaluator  trigger.Evaluator
-	sessions   SessionStore
-	executions ExecutionStore
-	backend    turn.AgentRuntime
-	notifier   TriggerNotifier
-	retention  time.Duration
-	clock      func() time.Time
-	logger     *slog.Logger
-	recorder   *telemetry.WebhookRecorder
-	reconciler *platformwebhook.Reconciler
-	drains     sync.WaitGroup
+	locks            keyedLocks
+	sem              chan struct{}
+	routes           []platformwebhook.TriggerRoute
+	evaluator        trigger.Evaluator
+	sessions         SessionStore
+	executions       ExecutionStore
+	backend          turn.AgentRuntime
+	notifier         TriggerNotifier
+	defaultAlertDest string
+	retention        time.Duration
+	clock            func() time.Time
+	logger           *slog.Logger
+	recorder         *telemetry.WebhookRecorder
+	reconciler       *platformwebhook.Reconciler
+	drains           sync.WaitGroup
 }
 
 var _ EventHandler = (*TriggerEventHandler)(nil)
@@ -92,6 +134,10 @@ func NewTriggerEventHandler(deps *TriggerHandlerDeps) (*TriggerEventHandler, err
 	if logger == nil {
 		logger = slog.Default()
 	}
+	maxConcurrent := deps.MaxConcurrent
+	if maxConcurrent <= 0 {
+		maxConcurrent = defaultMaxConcurrentTriggers
+	}
 	reconciler, err := platformwebhook.NewReconciler(&platformwebhook.ReconcilerDeps{
 		Events:     deps.Events,
 		Executions: deps.Executions,
@@ -102,17 +148,19 @@ func NewTriggerEventHandler(deps *TriggerHandlerDeps) (*TriggerEventHandler, err
 		return nil, err
 	}
 	return &TriggerEventHandler{
-		routes:     slices.Clone(deps.Routes),
-		evaluator:  deps.Evaluator,
-		sessions:   deps.Sessions,
-		executions: deps.Executions,
-		backend:    deps.Runtime,
-		notifier:   deps.Notifier,
-		retention:  deps.Retention,
-		clock:      clock,
-		logger:     logger,
-		recorder:   deps.Recorder,
-		reconciler: reconciler,
+		sem:              make(chan struct{}, maxConcurrent),
+		routes:           slices.Clone(deps.Routes),
+		evaluator:        deps.Evaluator,
+		sessions:         deps.Sessions,
+		executions:       deps.Executions,
+		backend:          deps.Runtime,
+		notifier:         deps.Notifier,
+		defaultAlertDest: deps.DefaultAlertDestination,
+		retention:        deps.Retention,
+		clock:            clock,
+		logger:           logger,
+		recorder:         deps.Recorder,
+		reconciler:       reconciler,
 	}, nil
 }
 
@@ -136,6 +184,32 @@ func (h *TriggerEventHandler) matchRoute(keyID, eventType string) (*platformwebh
 	return nil, false
 }
 
+func (h *TriggerEventHandler) acquireEventLocks(ctx context.Context, keyID, eventID, nonce string) (func(), error) {
+	eventKey := "e:" + keyID + "\x00" + eventID
+	nonceKey := "n:" + keyID + "\x00" + nonce
+	if err := h.locks.acquire(ctx, eventKey); err != nil {
+		return nil, err
+	}
+	if err := h.locks.acquire(ctx, nonceKey); err != nil {
+		h.locks.release(eventKey)
+		return nil, err
+	}
+	return func() {
+		h.locks.release(nonceKey)
+		h.locks.release(eventKey)
+	}, nil
+}
+
+func (h *TriggerEventHandler) evaluateBounded(ctx context.Context, spec *trigger.Spec, input *trigger.Input) (trigger.Outcome, error) {
+	select {
+	case h.sem <- struct{}{}:
+	case <-ctx.Done():
+		return trigger.Outcome{}, ctx.Err()
+	}
+	defer func() { <-h.sem }()
+	return h.evaluator.Evaluate(ctx, spec, input), nil
+}
+
 func (h *TriggerEventHandler) Handle(ctx context.Context, event *platformwebhook.AcceptedEvent) (handled bool, ref platformwebhook.ExecutionRef, err error) {
 	if event == nil {
 		return false, platformwebhook.ExecutionRef{}, nil
@@ -145,8 +219,11 @@ func (h *TriggerEventHandler) Handle(ctx context.Context, event *platformwebhook
 		return false, platformwebhook.ExecutionRef{}, nil
 	}
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	release, lockErr := h.acquireEventLocks(ctx, event.KeyID, event.Envelope.EventID, event.Nonce)
+	if lockErr != nil {
+		return true, platformwebhook.ExecutionRef{}, lockErr
+	}
+	defer release()
 
 	if prevRef, replayErr := h.replayIdentical(ctx, event); replayErr != nil || prevRef != (platformwebhook.ExecutionRef{}) {
 		return true, prevRef, replayErr
@@ -180,7 +257,10 @@ func (h *TriggerEventHandler) Handle(ctx context.Context, event *platformwebhook
 		Body:      rawJSONBody(event.Body),
 	}
 
-	outcome := h.evaluator.Evaluate(ctx, spec, input)
+	outcome, evalErr := h.evaluateBounded(ctx, spec, input)
+	if evalErr != nil {
+		return true, platformwebhook.ExecutionRef{}, evalErr
+	}
 	switch outcome.Status {
 	case trigger.StatusNoop:
 		ref, err = h.finishTurnless(ctx, event, executionID, platformwebhook.StateNoop, "", trigger.StatusNoop, now)
@@ -196,10 +276,10 @@ func (h *TriggerEventHandler) Handle(ctx context.Context, event *platformwebhook
 		errCode := "trigger_failed:" + sanitizeTriggerCode(outcome.ErrorCode)
 		ref, err = h.finishTurnless(ctx, event, executionID, platformwebhook.StateScriptFailed, errCode, trigger.StatusScriptFailed, now)
 		if err == nil && ref.ExecutionID == executionID && route.AlertOnFailure && h.notifier != nil {
-			dest := cmp.Or(route.Destination, triggerDefaultDest)
+			dest := cmp.Or(route.Destination, h.defaultAlertDest, triggerDefaultDest)
 			if notifyErr := h.notifier.Notify(ctx, &TriggerNotifyRequest{
 				Producer:         triggerProducer,
-				Key:              "webhook:trigger_failed:" + event.KeyID + ":" + event.Envelope.EventID,
+				Key:              triggerNotifyKey("webhook:trigger_failed:", event.KeyID, event.Envelope.EventID),
 				Priority:         triggerPriorityWarning,
 				DestinationAlias: dest,
 				Text:             fmt.Sprintf("Webhook trigger for key %q failed (%s).", event.KeyID, errCode),
@@ -244,7 +324,7 @@ func (h *TriggerEventHandler) finishDirectBroadcast(ctx context.Context, event *
 	} else {
 		notifyErr := h.notifier.Notify(ctx, &TriggerNotifyRequest{
 			Producer:         triggerProducer,
-			Key:              "webhook:trigger:" + event.KeyID + ":" + event.Envelope.EventID,
+			Key:              triggerNotifyKey("webhook:trigger:", event.KeyID, event.Envelope.EventID),
 			Priority:         triggerPriorityInfo,
 			DestinationAlias: route.Destination,
 			Text:             trigger.FormatBroadcastText(outcome),
@@ -327,7 +407,21 @@ func (h *TriggerEventHandler) replayIdentical(ctx context.Context, event *platfo
 	if previous.BodyDigest != event.BodyDigest {
 		return empty, platformwebhook.Errorf(platformwebhook.ErrorCodeReplayConflict, "identity was already used with different content")
 	}
+	if previous.State == platformwebhook.StateAccepted || previous.State == platformwebhook.StateRunning {
+		if _, reconcileErr := h.reconciler.Reconcile(ctx, &previous); reconcileErr != nil {
+			h.logger.WarnContext(ctx, "webhook trigger replay reconcile failed",
+				"component", "webhook",
+				"key_id", event.KeyID,
+				"error", reconcileErr,
+			)
+		}
+	}
 	return platformwebhook.ExecutionRef{ExecutionID: previous.ID, TurnID: previous.TurnID}, nil
+}
+
+func triggerNotifyKey(prefix, keyID, eventID string) string {
+	sum := sha256.Sum256([]byte(keyID + "\x00" + eventID))
+	return prefix + hex.EncodeToString(sum[:])
 }
 
 func (h *TriggerEventHandler) createSession(ctx context.Context, sessionID, keyID string, now time.Time) error {

@@ -140,6 +140,12 @@ func webhookTriggerProblems(wh *platformwebhook.Config, bc *broadcastpkg.Config)
 			if bc == nil || bc.Destinations[r.Destination] == "" {
 				problems = append(problems, configkit.Invalid(field+".destination", fmt.Sprintf("references unknown broadcast destination %q", r.Destination)))
 			}
+		} else if r.AlertOnFailure {
+			hasOwner := bc != nil && bc.OwnerDestination != "" && bc.Destinations[bc.OwnerDestination] != ""
+			hasDefault := bc != nil && bc.Destinations["default"] != ""
+			if !hasOwner && !hasDefault {
+				problems = append(problems, configkit.Invalid(field+".alert_on_failure", "requires broadcast.owner_destination or broadcast.destinations.default when destination is empty"))
+			}
 		}
 	}
 	return errors.Join(problems...)

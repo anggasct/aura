@@ -3,13 +3,16 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -502,5 +505,382 @@ func TestTriggerDirectBroadcastFailuresConflictReplayAndDispatcherWait(t *testin
 	conflictLLM, err := dispatcher.Dispatch(t.Context(), llmEv)
 	if err != nil || conflictLLM.ExecutionID != llmRef.ExecutionID || conflictLLM.TurnID != llmRef.TurnID {
 		t.Fatalf("conflict replay llm = (%+v, %v), want %+v", conflictLLM, err, llmRef)
+	}
+}
+
+func TestTriggerNotifyKeyBoundedAndDefaultAlertDestination(t *testing.T) {
+	t.Parallel()
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), platformwebhook.Schema())
+	executions, err := platformwebhook.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	sessions := turnstore.NewSessionService(db)
+	turns := turnstore.NewTurnStore(db)
+	rt := &captureWebhookRuntime{}
+	notifier := &captureWebhookNotifier{}
+	eval := &stubWebhookTriggerEval{outcome: trigger.Outcome{Status: trigger.StatusTriggered, Summary: "hi"}}
+	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+
+	longKey := strings.Repeat("k", 128)
+	longEvent1 := strings.Repeat("e", 200)
+	longEvent2 := strings.Repeat("f", 200)
+
+	handler, err := NewTriggerEventHandler(&TriggerHandlerDeps{
+		Routes: []platformwebhook.TriggerRoute{
+			{
+				KeyID:        longKey,
+				EventType:    "direct",
+				SkillID:      "ops/a",
+				Script:       "scripts/a.sh",
+				ScriptSHA256: testWebhookDigest,
+				Mode:         trigger.ModeDirectBroadcast,
+				Destination:  "ops",
+			},
+			{
+				KeyID:          longKey,
+				EventType:      "fail",
+				SkillID:        "ops/a",
+				Script:         "scripts/a.sh",
+				ScriptSHA256:   testWebhookDigest,
+				Mode:           trigger.ModeLLMTurn,
+				AlertOnFailure: true,
+			},
+		},
+		Evaluator:               eval,
+		Sessions:                sessions,
+		Events:                  turns,
+		Executions:              executions,
+		Runtime:                 rt,
+		Notifier:                notifier,
+		DefaultAlertDestination: "owner_dm",
+		Retention:               time.Hour,
+		Clock:                   func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewTriggerEventHandler: %v", err)
+	}
+
+	_, _, err = handler.Handle(t.Context(), &platformwebhook.AcceptedEvent{
+		KeyID: longKey, Nonce: "n-max-1", BodyDigest: "d-max-1",
+		Envelope: platformwebhook.Envelope{EventID: longEvent1, EventType: "direct"},
+	})
+	if err != nil {
+		t.Fatalf("Handle direct: %v", err)
+	}
+
+	eval.set(trigger.Outcome{Status: trigger.StatusScriptFailed, ErrorCode: "timeout"})
+	_, _, err = handler.Handle(t.Context(), &platformwebhook.AcceptedEvent{
+		KeyID: longKey, Nonce: "n-max-2", BodyDigest: "d-max-2",
+		Envelope: platformwebhook.Envelope{EventID: longEvent2, EventType: "fail"},
+	})
+	if err != nil {
+		t.Fatalf("Handle fail: %v", err)
+	}
+
+	notifier.mu.Lock()
+	reqs := append([]TriggerNotifyRequest(nil), notifier.reqs...)
+	notifier.mu.Unlock()
+	if len(reqs) != 2 {
+		t.Fatalf("notify count = %d, want 2", len(reqs))
+	}
+	for i, req := range reqs {
+		if runes := utf8.RuneCountInString(req.Key); runes > 256 {
+			t.Errorf("req[%d].Key rune count = %d > 256 (%q)", i, runes, req.Key)
+		}
+	}
+	if reqs[0].Key != triggerNotifyKey("webhook:trigger:", longKey, longEvent1) {
+		t.Errorf("direct key = %q, want deterministic sha256 key", reqs[0].Key)
+	}
+	if reqs[1].Key != triggerNotifyKey("webhook:trigger_failed:", longKey, longEvent2) {
+		t.Errorf("alert key = %q, want deterministic sha256 key", reqs[1].Key)
+	}
+	if reqs[1].DestinationAlias != "owner_dm" {
+		t.Errorf("alert DestinationAlias = %q, want owner_dm", reqs[1].DestinationAlias)
+	}
+}
+
+type blockingTriggerEval struct {
+	blockEvent string
+	entered    chan struct{}
+	release    chan struct{}
+}
+
+func (b *blockingTriggerEval) Evaluate(ctx context.Context, _ *trigger.Spec, input *trigger.Input) trigger.Outcome {
+	if input != nil && input.EventID == b.blockEvent {
+		close(b.entered)
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+			return trigger.Outcome{Status: trigger.StatusScriptFailed, ErrorCode: "timeout"}
+		}
+	}
+	return trigger.Outcome{Status: trigger.StatusNoop}
+}
+
+func TestTriggerHandlerPerKeyLockParallelAndCancelable(t *testing.T) {
+	t.Parallel()
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), platformwebhook.Schema())
+	executions, err := platformwebhook.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	sessions := turnstore.NewSessionService(db)
+	turns := turnstore.NewTurnStore(db)
+	rt := &captureWebhookRuntime{}
+	eval := &blockingTriggerEval{
+		blockEvent: "ev-slow",
+		entered:    make(chan struct{}),
+		release:    make(chan struct{}),
+	}
+	now := time.Date(2026, 12, 1, 16, 0, 0, 0, time.UTC)
+
+	handler, err := NewTriggerEventHandler(&TriggerHandlerDeps{
+		Routes: []platformwebhook.TriggerRoute{
+			{KeyID: "k1", SkillID: "ops/a", Script: "scripts/a.sh", ScriptSHA256: testWebhookDigest, Mode: trigger.ModeLLMTurn},
+			{KeyID: "k2", SkillID: "ops/b", Script: "scripts/b.sh", ScriptSHA256: testWebhookDigest, Mode: trigger.ModeLLMTurn},
+		},
+		Evaluator:     eval,
+		Sessions:      sessions,
+		Events:        turns,
+		Executions:    executions,
+		Runtime:       rt,
+		MaxConcurrent: 4,
+		Retention:     time.Hour,
+		Clock:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewTriggerEventHandler: %v", err)
+	}
+
+	slowEvent := &platformwebhook.AcceptedEvent{
+		KeyID: "k1", Nonce: "n-slow", BodyDigest: "d-slow",
+		Envelope: platformwebhook.Envelope{EventID: "ev-slow", EventType: "ping"},
+	}
+	slowDone := make(chan error, 1)
+	go func() {
+		_, _, handleErr := handler.Handle(t.Context(), slowEvent)
+		slowDone <- handleErr
+	}()
+
+	<-eval.entered
+
+	fastDone := make(chan error, 1)
+	go func() {
+		_, _, handleErr := handler.Handle(t.Context(), &platformwebhook.AcceptedEvent{
+			KeyID: "k2", Nonce: "n-fast", BodyDigest: "d-fast",
+			Envelope: platformwebhook.Envelope{EventID: "ev-fast", EventType: "ping"},
+		})
+		fastDone <- handleErr
+	}()
+
+	select {
+	case fastErr := <-fastDone:
+		if fastErr != nil {
+			t.Fatalf("unrelated route failed: %v", fastErr)
+		}
+	case <-time.After(2 * time.Second):
+		close(eval.release)
+		t.Fatal("unrelated webhook route was blocked by slow route")
+	}
+
+	cancelCtx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, _, dupErr := handler.Handle(cancelCtx, slowEvent)
+	if !errors.Is(dupErr, context.DeadlineExceeded) {
+		close(eval.release)
+		t.Fatalf("waiting duplicate err = %v, want context.DeadlineExceeded", dupErr)
+	}
+
+	close(eval.release)
+	if slowErr := <-slowDone; slowErr != nil {
+		t.Fatalf("slow route err = %v", slowErr)
+	}
+}
+
+func TestTriggerHandlerReplayReconcilesAcceptedExecution(t *testing.T) {
+	t.Parallel()
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), platformwebhook.Schema())
+	executions, err := platformwebhook.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	sessions := turnstore.NewSessionService(db)
+	turns := turnstore.NewTurnStore(db)
+	rt := &captureWebhookRuntime{}
+	eval := &stubWebhookTriggerEval{outcome: trigger.Outcome{Status: trigger.StatusNoop}}
+	now := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
+
+	if err := sessions.Create(t.Context(), &turn.Session{
+		ID: "sess-reconcile", OwnerID: "webhook:k1", Metadata: json.RawMessage(`{}`), CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("sessions.Create: %v", err)
+	}
+	if err := turns.AppendEvent(t.Context(), &turn.Event{
+		ID: "evt-1", SessionID: "sess-reconcile", TurnID: "turn-reconcile", Sequence: 1, SchemaVersion: 1,
+		Kind: turn.EventKindTurnAccepted, CreatedAt: now, Payload: json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatalf("turns.AppendEvent start: %v", err)
+	}
+	if err := turns.AppendEvent(t.Context(), &turn.Event{
+		ID: "evt-2", SessionID: "sess-reconcile", TurnID: "turn-reconcile", Sequence: 2, SchemaVersion: 1,
+		Kind: turn.EventKindTurnCompleted, CreatedAt: now, Payload: json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatalf("turns.AppendEvent complete: %v", err)
+	}
+	if err := executions.InsertExecution(t.Context(), &platformwebhook.Execution{
+		ID: "whex-reconcile", KeyID: "k1", EventID: "ev-rec", Nonce: "n-rec", BodyDigest: "d-rec",
+		TurnID: "turn-reconcile", SessionID: "sess-reconcile", State: platformwebhook.StateAccepted,
+		CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("InsertExecution: %v", err)
+	}
+
+	handler, err := NewTriggerEventHandler(&TriggerHandlerDeps{
+		Routes: []platformwebhook.TriggerRoute{{
+			KeyID: "k1", SkillID: "ops/a", Script: "scripts/a.sh", ScriptSHA256: testWebhookDigest, Mode: trigger.ModeLLMTurn,
+		}},
+		Evaluator:  eval,
+		Sessions:   sessions,
+		Events:     turns,
+		Executions: executions,
+		Runtime:    rt,
+		Retention:  time.Hour,
+		Clock:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewTriggerEventHandler: %v", err)
+	}
+
+	handled, ref, err := handler.Handle(t.Context(), &platformwebhook.AcceptedEvent{
+		KeyID: "k1", Nonce: "n-rec", BodyDigest: "d-rec",
+		Envelope: platformwebhook.Envelope{EventID: "ev-rec", EventType: "ping"},
+	})
+	if err != nil || !handled || ref.ExecutionID != "whex-reconcile" || ref.TurnID != "turn-reconcile" {
+		t.Fatalf("replay Handle = (%v, %+v, %v), want whex-reconcile/turn-reconcile", handled, ref, err)
+	}
+	row, err := executions.Execution(t.Context(), "whex-reconcile")
+	if err != nil || row.State != platformwebhook.StateCompleted || row.ResultEventID != "evt-2" {
+		t.Fatalf("reconciled row = (%+v, %v), want completed with result_event_id=evt-2", row, err)
+	}
+	if eval.calls.Load() != 0 {
+		t.Fatalf("evaluator calls on replay = %d, want 0", eval.calls.Load())
+	}
+}
+
+type stubTriggerScriptSource struct{}
+
+func (stubTriggerScriptSource) ResolveAndVerify(_ context.Context, _, _, _ string) (content []byte, actualSHA256 string, err error) {
+	return []byte("#!/bin/sh\nprintf '{\"triggered\":false}\\n'\n"), testWebhookDigest, nil
+}
+
+func TestWebhookTriggerHTTPOversizedFailsClosed(t *testing.T) {
+	t.Parallel()
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), platformwebhook.Schema())
+	executions, err := platformwebhook.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	sessions := turnstore.NewSessionService(db)
+	turns := turnstore.NewTurnStore(db)
+	rt := &captureWebhookRuntime{store: turns}
+	sandboxRunner := trigger.NewSandboxRunner(&trigger.SandboxRunnerConfig{
+		Scripts:     stubTriggerScriptSource{},
+		StagingRoot: t.TempDir(),
+	})
+	now := time.Date(2026, 12, 1, 18, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	secretVal := "e2e-webhook-secret-0123456789abcdef"
+
+	ring, err := NewKeyRing([]KeyEntry{{ID: "primary", SecretEnv: "WH_SECRET"}}, func(name string) (string, error) {
+		if name == "WH_SECRET" {
+			return secretVal, nil
+		}
+		return "", errors.New("secret unavailable")
+	})
+	if err != nil {
+		t.Fatalf("NewKeyRing: %v", err)
+	}
+	limiter, err := NewRateLimiter(60, clock)
+	if err != nil {
+		t.Fatalf("NewRateLimiter: %v", err)
+	}
+	trigHandler, err := NewTriggerEventHandler(&TriggerHandlerDeps{
+		Routes: []platformwebhook.TriggerRoute{{
+			KeyID:        "primary",
+			EventType:    "big_ev",
+			SkillID:      "ops/check",
+			Script:       "scripts/check.sh",
+			ScriptSHA256: testWebhookDigest,
+			Mode:         trigger.ModeLLMTurn,
+		}},
+		Evaluator:  sandboxRunner,
+		Sessions:   sessions,
+		Events:     turns,
+		Executions: executions,
+		Runtime:    rt,
+		Retention:  time.Hour,
+		Clock:      clock,
+	})
+	if err != nil {
+		t.Fatalf("NewTriggerEventHandler: %v", err)
+	}
+	dispatcher, err := NewDispatcher(&DispatcherDeps{
+		Sessions:   sessions,
+		Events:     turns,
+		Executions: executions,
+		Runtime:    rt,
+		Retention:  time.Hour,
+		Clock:      clock,
+		Handlers:   []EventHandler{trigHandler},
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+	postHandler, err := NewHandler(Settings{MaxBodySize: 1 << 20, TimestampTolerance: 5 * time.Minute}, ring, limiter, clock, nil, dispatcher)
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	statusStore, err := NewExecutionStatusStore(executions)
+	if err != nil {
+		t.Fatalf("NewExecutionStatusStore: %v", err)
+	}
+	statusHandler, err := NewStatusHandler(ring, limiter, clock, 5*time.Minute, nil, statusStore)
+	if err != nil {
+		t.Fatalf("NewStatusHandler: %v", err)
+	}
+
+	ts := "1796148000"
+	bigBody := []byte(`{"event_id":"ev-big","event_type":"big_ev","subject":"huge","payload":{"blob":"` + strings.Repeat("a", trigger.MaxStdinBytes+32) + `"}}`)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhook/event", strings.NewReader(string(bigBody)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(headerKeyID, "primary")
+	req.Header.Set(headerTimestamp, ts)
+	req.Header.Set(headerNonce, "nonce-big-0123456789")
+	req.Header.Set(headerSignature, Sign(secretVal, EventSigningBytes(ts, "nonce-big-0123456789", bigBody)))
+	rec := httptest.NewRecorder()
+	postHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST big status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var accepted map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	execID, _ := accepted["execution_id"].(string)
+
+	path := platformwebhook.StatusPathPrefix + execID
+	stReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+	stReq.Header.Set(headerKeyID, "primary")
+	stReq.Header.Set(headerTimestamp, ts)
+	stReq.Header.Set(headerNonce, "nonce-st-0123456789")
+	stReq.Header.Set(headerSignature, Sign(secretVal, StatusSigningBytes(ts, "nonce-st-0123456789", path)))
+	stRec := httptest.NewRecorder()
+	statusHandler.ServeHTTP(stRec, stReq)
+	var stBody map[string]any
+	_ = json.Unmarshal(stRec.Body.Bytes(), &stBody)
+	if stRec.Code != http.StatusOK || stBody["status"] != platformwebhook.StateScriptFailed || stBody["error_code"] != "trigger_failed:input_too_large" {
+		t.Fatalf("GET big status = (%d, %v), want 200/script_failed/trigger_failed:input_too_large", stRec.Code, stBody)
+	}
+	if rt.calls.Load() != 0 {
+		t.Fatalf("runtime calls = %d, want 0", rt.calls.Load())
 	}
 }

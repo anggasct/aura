@@ -78,4 +78,32 @@ func TestWebhookTriggerConfigValidation(t *testing.T) {
 			t.Fatal("expected invalid trigger routes to fail validation")
 		}
 	})
+
+	t.Run("alert_on_failure_requires_owner_or_default_destination_when_empty", func(t *testing.T) {
+		t.Parallel()
+		cfg := base()
+		cfg.Webhook.Triggers = []platformwebhook.TriggerRoute{{
+			KeyID:          "k1",
+			EventType:      "ev",
+			SkillID:        "ops/filter",
+			Script:         "scripts/filter.sh",
+			ScriptSHA256:   validDigest,
+			Mode:           trigger.ModeLLMTurn,
+			AlertOnFailure: true,
+		}}
+		if err := webhookTriggerProblems(&cfg.Webhook, &cfg.Broadcast); err == nil {
+			t.Fatal("expected alert_on_failure without owner_destination or default alias to fail")
+		}
+
+		cfg.Broadcast.OwnerDestination = "ops"
+		if err := webhookTriggerProblems(&cfg.Webhook, &cfg.Broadcast); err != nil {
+			t.Fatalf("expected alert_on_failure with owner_destination to pass, got %v", err)
+		}
+
+		cfg.Broadcast.OwnerDestination = ""
+		cfg.Broadcast.Destinations["default"] = "telegram:owner"
+		if err := webhookTriggerProblems(&cfg.Webhook, &cfg.Broadcast); err != nil {
+			t.Fatalf("expected alert_on_failure with default destination to pass, got %v", err)
+		}
+	})
 }

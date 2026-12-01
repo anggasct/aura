@@ -2400,16 +2400,17 @@ func (b *build) addEdgeListeners() error {
 				notifier = &webhookTriggerNotifier{broadcaster: s.broadcastMod.Broadcaster()}
 			}
 			triggerHandler, err := gatewaywebhook.NewTriggerEventHandler(&gatewaywebhook.TriggerHandlerDeps{
-				Routes:     cfg.Webhook.Triggers,
-				Evaluator:  triggerRunner,
-				Sessions:   sessions,
-				Events:     turns,
-				Executions: executions,
-				Runtime:    b.engine,
-				Notifier:   notifier,
-				Retention:  time.Duration(cfg.Webhook.ReplayRetention),
-				Logger:     b.logger,
-				Recorder:   webhookRecorder,
+				Routes:                  cfg.Webhook.Triggers,
+				Evaluator:               triggerRunner,
+				Sessions:                sessions,
+				Events:                  turns,
+				Executions:              executions,
+				Runtime:                 b.engine,
+				Notifier:                notifier,
+				DefaultAlertDestination: cfg.Broadcast.OwnerDestination,
+				Retention:               time.Duration(cfg.Webhook.ReplayRetention),
+				Logger:                  b.logger,
+				Recorder:                webhookRecorder,
 			})
 			if err != nil {
 				return err
