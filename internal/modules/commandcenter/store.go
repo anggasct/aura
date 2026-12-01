@@ -660,8 +660,10 @@ func (s *SQLiteStore) MessageStats(ctx context.Context, runID string) (count, la
 }
 
 func (s *SQLiteStore) ListMessages(ctx context.Context, runID string, sinceSeq int64, limit int) ([]cc.BoardMessage, error) {
-	if limit <= 0 || limit > 100 {
+	if limit <= 0 {
 		limit = 20
+	} else if limit > 100 {
+		limit = 100
 	}
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
 		`SELECT run_id, seq, sender_role, sender_name, mentions_json, body, tainted, taint_source, created_at

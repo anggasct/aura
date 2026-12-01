@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 )
 
 const (
@@ -198,12 +200,86 @@ func (r *TTYRenderer) Observe(ev Event) {
 		r.appendProgress("tool completed: " + ev.Author)
 	case "approval.required":
 		r.appendProgress("approval required but denied")
+	case "commandcenter.snapshot":
+		var snap cc.CommandCenterSnapshot
+		if err := json.Unmarshal(ev.Payload, &snap); err != nil {
+			return
+		}
+		r.applyCommandCenterSnapshot(&snap)
 	case "turn.completed", "turn.failed", "turn.cancelled":
 		r.terminalHit = true
 	default:
 		return
 	}
 	r.dirty = true
+}
+
+func (r *TTYRenderer) applyCommandCenterSnapshot(snap *cc.CommandCenterSnapshot) {
+	if snap == nil {
+		return
+	}
+	lines := make([]string, 0, maxProgressLines)
+	if focus := strings.Join(strings.Fields(sanitizeText(snap.Focus)), " "); focus != "" {
+		lines = append(lines, limitText("focus: "+focus))
+	}
+	stepCap := maxProgressLines - len(lines)
+	steps := selectTerminalChecklistSteps(snap.Steps, stepCap)
+	for i := range steps {
+		if len(lines) >= maxProgressLines {
+			break
+		}
+		step := &steps[i]
+		glyph := "○"
+		switch step.Status {
+		case cc.StepInProgress:
+			glyph = "⏳"
+		case cc.StepDone:
+			glyph = "✓"
+		case cc.StepFailed:
+			glyph = "✗"
+		case cc.StepSkipped:
+			glyph = "⊘"
+		case cc.StepPending:
+			glyph = "○"
+		}
+		entry := glyph + " " + strings.Join(strings.Fields(sanitizeText(step.Title)), " ")
+		if owner := strings.Join(strings.Fields(sanitizeText(step.OwnerWorker)), " "); owner != "" {
+			entry += " [" + owner + "]"
+		}
+		lines = append(lines, limitText(strings.TrimSpace(entry)))
+	}
+	if len(lines) == 0 {
+		return
+	}
+	r.progress = lines
+	r.progressEmitted = 0
+}
+
+func selectTerminalChecklistSteps(steps []cc.RunStep, capLimit int) []cc.RunStep {
+	if capLimit <= 0 || len(steps) <= capLimit {
+		return steps
+	}
+	selected := make([]bool, len(steps))
+	chosen := 0
+	for i := range steps {
+		if steps[i].Status == cc.StepInProgress && chosen < capLimit {
+			selected[i] = true
+			chosen++
+		}
+	}
+	for i := len(steps) - 1; i >= 0 && chosen < capLimit; i-- {
+		if !selected[i] {
+			selected[i] = true
+			chosen++
+		}
+	}
+	out := make([]cc.RunStep, 0, chosen)
+	for i := range steps {
+		if selected[i] {
+			out = append(out, steps[i])
+		}
+	}
+	return out
 }
 
 func (r *TTYRenderer) appendProgress(line string) {

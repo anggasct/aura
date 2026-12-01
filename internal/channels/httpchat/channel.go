@@ -6,6 +6,7 @@ import (
 
 	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/channels/kit/approval"
+	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -16,6 +17,7 @@ type Deps struct {
 	Keys                  KeyStore
 	Sessions              SessionStore
 	Replies               HandoffReplySource
+	CommandCenter         cc.ControlService
 	Personas              Personas
 	Runtime               turn.AgentRuntime
 	Access                access.Settings
@@ -83,6 +85,7 @@ func New(deps *Deps) (*Server, error) {
 		DurableApprovals:      durableApprovals,
 		ClarificationStore:    deps.ClarificationStore,
 		ClarificationResolver: deps.ClarificationResolver,
+		CommandCenter:         deps.CommandCenter,
 		MaxBodyBytes:          deps.Config.MaxBodyBytes,
 		RequestsPerMinute:     deps.Config.RequestsPerMinute,
 		MaxConcurrentPerKey:   deps.Config.MaxConcurrentPerKey,
