@@ -146,12 +146,12 @@ func (f *fakeCCControl) publishMessage(ctx context.Context, msg cc.BoardMessage)
 	}
 }
 
-type blockingChatHandler struct {
+type ccBlockingChatHandler struct {
 	entered chan struct{}
 	release chan struct{}
 }
 
-func (b *blockingChatHandler) ServeChat(w http.ResponseWriter, _ *http.Request, _ *Call) {
+func (b *ccBlockingChatHandler) ServeChat(w http.ResponseWriter, _ *http.Request, _ *Call) {
 	close(b.entered)
 	<-b.release
 	w.WriteHeader(http.StatusOK)
@@ -176,7 +176,7 @@ func TestCommandCenterHTTPAuthSkipSlotsCRUDAndSSE(t *testing.T) {
 		{RunID: "cc-1", Seq: 2, SenderRole: "worker", SenderName: "spec-1", Body: "second"},
 	}
 
-	blocker := &blockingChatHandler{entered: make(chan struct{}), release: make(chan struct{})}
+	blocker := &ccBlockingChatHandler{entered: make(chan struct{}), release: make(chan struct{})}
 	h, err := NewHandler(&Options{
 		Keys:                   keys,
 		Chat:                   blocker,
@@ -338,5 +338,84 @@ func TestCommandCenterHTTPAuthSkipSlotsCRUDAndSSE(t *testing.T) {
 	}
 	if msgEvents != 130 {
 		t.Fatalf("paginated SSE replay board_message count = %d, want 130", msgEvents)
+	}
+}
+
+func TestCommandCenterHTTPValidationAndBodyCaps(t *testing.T) {
+	keys := &memoryKeys{}
+	ownerToken := keys.add(t, principal.ClassOwner, "main").Plaintext
+
+	ctrl := newFakeCCControl()
+	ctrl.runs["cc-1"] = cc.CommandCenterSnapshot{
+		SchemaVersion: cc.SnapshotSchemaVersion,
+		RunID:         "cc-1",
+		SessionID:     "sess-1",
+		Title:         "Mission One",
+		State:         cc.RunStateRunning,
+	}
+
+	h, err := NewHandler(&Options{
+		Keys:                   keys,
+		CommandCenter:          ctrl,
+		CommandCenterKeepalive: 25 * time.Millisecond,
+		MaxBodyBytes:           128,
+		RequestsPerMinute:      120,
+		MaxConcurrentPerKey:    1,
+		Logger:                 slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	send := func(method, path, contentType, body string) int {
+		t.Helper()
+		var rdr io.Reader = http.NoBody
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), method, ts.URL+path, rdr)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+ownerToken)
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do(%s %s): %v", method, path, err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if got := send(http.MethodGet, "/v1/command-center/runs?state=bogus", "", ""); got != http.StatusBadRequest {
+		t.Fatalf("invalid state filter status = %d, want 400", got)
+	}
+	if got := send(http.MethodPost, "/v1/command-center/runs/cc-1/steer", "text/plain", `{"message":"hi"}`); got != http.StatusUnsupportedMediaType {
+		t.Fatalf("steer wrong content-type status = %d, want 415", got)
+	}
+	if got := send(http.MethodPost, "/v1/command-center/runs/cc-1/steer", "application/json", `{"message":"hi","extra":1}`); got != http.StatusBadRequest {
+		t.Fatalf("steer unknown field status = %d, want 400", got)
+	}
+	if got := send(http.MethodPost, "/v1/command-center/runs/cc-1/steer", "application/json", `{"message":"hi"}{}`); got != http.StatusBadRequest {
+		t.Fatalf("steer trailing json status = %d, want 400", got)
+	}
+	if got := send(http.MethodPost, "/v1/command-center/runs/cc-1/steer", "application/json", `{"message":"`+strings.Repeat("a", 200)+`"}`); got != http.StatusRequestEntityTooLarge {
+		t.Fatalf("steer oversized body status = %d, want 413", got)
+	}
+	if got := send(http.MethodPost, "/v1/command-center/runs/cc-1/cancel", "text/plain", `{}`); got != http.StatusUnsupportedMediaType {
+		t.Fatalf("cancel wrong content-type status = %d, want 415", got)
+	}
+	if got := send(http.MethodPost, "/v1/command-center/runs/cc-1/cancel", "application/json", `{"unexpected":true}`); got != http.StatusBadRequest {
+		t.Fatalf("cancel unknown field status = %d, want 400", got)
+	}
+	if got := send(http.MethodPost, "/v1/command-center/runs/cc-1/cancel", "application/json", strings.Repeat(" ", 200)); got != http.StatusRequestEntityTooLarge {
+		t.Fatalf("cancel oversized body status = %d, want 413", got)
+	}
+	if got := send(http.MethodPost, "/v1/command-center/runs/cc-1/cancel", "application/json", `{}`); got != http.StatusOK {
+		t.Fatalf("cancel empty json object status = %d, want 200", got)
 	}
 }

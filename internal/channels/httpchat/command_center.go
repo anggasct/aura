@@ -131,12 +131,32 @@ func (h *Handler) writeCommandCenterError(ctx context.Context, w http.ResponseWr
 	}
 }
 
+func isValidCommandCenterState(state cc.RunState) bool {
+	switch state {
+	case cc.RunStateRunning,
+		cc.RunStateAwaitingClarification,
+		cc.RunStateAwaitingApproval,
+		cc.RunStateVerifying,
+		cc.RunStateSucceeded,
+		cc.RunStateFailed,
+		cc.RunStateCancelled,
+		cc.RunStateInterrupted:
+		return true
+	default:
+		return false
+	}
+}
+
 func (h *Handler) serveCommandCenterListRuns(w http.ResponseWriter, r *http.Request, caller *Principal) {
 	ctx := r.Context()
 	if !h.requireCommandCenterOwner(ctx, w, caller) {
 		return
 	}
 	stateFilter := cc.RunState(strings.TrimSpace(r.URL.Query().Get("state")))
+	if stateFilter != "" && !isValidCommandCenterState(stateFilter) {
+		h.reject(ctx, w, &errInvalidRequest, "invalid_state")
+		return
+	}
 	limit := defaultCommandCenterListLimit
 	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
 		parsed, err := strconv.Atoi(rawLimit)
@@ -228,6 +248,39 @@ func (h *Handler) serveCommandCenterCancel(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	if !h.requireCommandCenterOwner(ctx, w, caller) {
 		return
+	}
+	if r.ContentLength > h.maxBodyBytes {
+		h.reject(ctx, w, &errRequestTooLarge, "body_too_large")
+		return
+	}
+	if r.Body != nil {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.maxBodyBytes))
+		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				h.reject(ctx, w, &errRequestTooLarge, "body_too_large")
+				return
+			}
+			h.reject(ctx, w, &errInvalidRequest, "body_unreadable")
+			return
+		}
+		if len(bytes.TrimSpace(body)) > 0 {
+			if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != contentTypeJSON {
+				h.reject(ctx, w, &errUnsupportedMediaType, "content_type")
+				return
+			}
+			var payload struct{}
+			dec := json.NewDecoder(bytes.NewReader(body))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&payload); err != nil {
+				h.reject(ctx, w, &errBodyNotJSON, "invalid_json")
+				return
+			}
+			if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+				h.reject(ctx, w, &errBodyNotJSON, "trailing_json")
+				return
+			}
+		}
 	}
 	state, err := h.commandCenter.CancelRun(ctx, runID)
 	if err != nil {
@@ -358,6 +411,7 @@ func (h *Handler) serveCommandCenterEvents(w http.ResponseWriter, r *http.Reques
 
 	rc := http.NewResponseController(w)
 	if dErr := rc.SetWriteDeadline(time.Time{}); dErr != nil && !errors.Is(dErr, http.ErrNotSupported) {
+		h.logger.ErrorContext(ctx, "command center sse deadline clear failed", "component", "http", "error", dErr)
 		h.reject(ctx, w, &errInternal, "sse_deadline")
 		return
 	}

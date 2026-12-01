@@ -6693,10 +6693,13 @@ func clarificationReconcileLoop(reconciler *durablesqlite.ClarificationReconcile
 	}
 }
 
+const maxPresenceBridgeEntries = 2048
+
 type activePresence struct {
-	turnID string
-	req    *runtimechannelhost.DeliveryRequest
-	port   runtimechannelhost.PresencePort
+	turnID    string
+	req       *runtimechannelhost.DeliveryRequest
+	port      runtimechannelhost.PresencePort
+	startedAt time.Time
 }
 
 type commandCenterPresenceBridge struct {
@@ -6743,14 +6746,29 @@ func (b *commandCenterPresenceBridge) recordStart(req *runtimechannelhost.Delive
 	}
 	cp := *req
 	cp.ReplyContext = slices.Clone(req.ReplyContext)
+	now := time.Now().UTC()
 	b.mu.Lock()
 	if prev, exists := b.bySession[sessionID]; exists && prev.turnID != turnID {
 		delete(b.byTurn, prev.turnID)
+	} else if !exists && len(b.bySession) >= maxPresenceBridgeEntries {
+		var oldestSession string
+		var oldestTime time.Time
+		for sid, entry := range b.bySession {
+			if oldestSession == "" || entry.startedAt.Before(oldestTime) {
+				oldestSession = sid
+				oldestTime = entry.startedAt
+			}
+		}
+		if oldestSession != "" {
+			delete(b.byTurn, b.bySession[oldestSession].turnID)
+			delete(b.bySession, oldestSession)
+		}
 	}
 	b.bySession[sessionID] = activePresence{
-		turnID: turnID,
-		req:    &cp,
-		port:   port,
+		turnID:    turnID,
+		req:       &cp,
+		port:      port,
+		startedAt: now,
 	}
 	b.byTurn[turnID] = sessionID
 	b.mu.Unlock()
