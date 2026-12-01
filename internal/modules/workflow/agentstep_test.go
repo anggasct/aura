@@ -179,10 +179,6 @@ func (r *recordingInvocation) RunAction(ctx context.Context, key string, fn func
 	return r.Invocation.RunAction(ctx, key, fn)
 }
 
-func (r *recordingInvocation) ConcurrentActions() bool {
-	return durable.ConcurrentActions(r.Invocation)
-}
-
 type agentHarness struct {
 	db       *sql.DB
 	disk     *Store

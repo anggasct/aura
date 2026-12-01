@@ -43,11 +43,6 @@ type Options struct {
 	ClockCheck          time.Duration
 }
 
-type callKey struct {
-	service string
-	handler string
-}
-
 type counters struct {
 	claimed   atomic.Int64
 	replaying atomic.Int64
@@ -83,7 +78,6 @@ type Runtime struct {
 	mu       sync.Mutex
 	handlers map[string]durable.Handler
 	declared map[string]struct{}
-	calls    map[callKey]durable.CallHandler
 	host     *host
 	acquired *host
 }
@@ -115,7 +109,6 @@ func New(opts *Options) (*Runtime, error) {
 		hostID:              rand.Text(),
 		handlers:            map[string]durable.Handler{},
 		declared:            map[string]struct{}{},
-		calls:               map[callKey]durable.CallHandler{},
 	}, nil
 }
 
@@ -178,16 +171,6 @@ func (r *Runtime) DeclareHandlers(names ...string) {
 		}
 		r.declared[name] = struct{}{}
 	}
-}
-
-func (r *Runtime) RegisterCall(service, handler string, fn durable.CallHandler) {
-	if service == "" || handler == "" || fn == nil {
-		r.logger.ErrorContext(context.Background(), "durable call registration ignored", "service", service, "handler", handler)
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls[callKey{service: service, handler: handler}] = fn
 }
 
 func (r *Runtime) knowsHandler(name string) bool {
@@ -438,19 +421,6 @@ func (r *Runtime) Status(ctx context.Context, run durable.RunRef) (durable.RunSt
 	return durable.RunStatus{State: durable.RunState(state), Detail: detail}, nil
 }
 
-func (r *Runtime) Call(ctx context.Context, req durable.CallRequest) ([]byte, error) {
-	if req.Service == "" || req.Key == "" || req.Handler == "" {
-		return nil, invalidArgument("durable call requires a service, a key and a handler")
-	}
-	r.mu.Lock()
-	fn := r.calls[callKey{service: req.Service, handler: req.Handler}]
-	r.mu.Unlock()
-	if fn == nil {
-		return nil, fault.New(ErrorCodeCallNotRegistered, "no durable call registered for "+req.Handler+" on "+req.Service)
-	}
-	return fn(ctx, req.Key, req.Payload)
-}
-
 func (r *Runtime) ResolveApproval(ctx context.Context, req durable.ResolveApprovalRequest) error {
 	if req.ApprovalID == "" {
 		return invalidArgument("durable approval requires an id")
@@ -483,28 +453,6 @@ func (r *Runtime) ResolveApproval(ctx context.Context, req durable.ResolveApprov
 		r.notifySignal(runKey)
 	})
 	return nil
-}
-
-func (r *Runtime) TurnDeadline(ctx context.Context, sessionID string) (time.Time, bool, error) {
-	if sessionID == "" {
-		return time.Time{}, false, invalidArgument("durable turn deadline requires a session id")
-	}
-	var deadline sql.NullString
-	err := dbsqlite.Conn(ctx, r.db).QueryRowContext(ctx, `SELECT deadline FROM durable_session_turn WHERE session_id = ? AND state = 'active'`, sessionID).Scan(&deadline)
-	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, false, nil
-	}
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("durable turn deadline: %w", err)
-	}
-	if !deadline.Valid {
-		return time.Time{}, false, nil
-	}
-	at, err := time.Parse(time.RFC3339Nano, deadline.String)
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("durable turn deadline: parse: %w", err)
-	}
-	return at, true, nil
 }
 
 func sortedNames(handlers map[string]durable.Handler) []string {

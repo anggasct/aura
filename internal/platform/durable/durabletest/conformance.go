@@ -191,16 +191,8 @@ func ExerciseRuntime(t *testing.T, backend durable.Runtime) {
 
 	t.Run("run_action_concurrent_keys", func(t *testing.T) {
 		const actions = 16
-		type outcome struct {
-			declared bool
-			problems []string
-		}
-		outcomes := make(chan outcome, 1)
+		outcomes := make(chan []string, 1)
 		registrar.RegisterHandler("concurrent-actor", func(ctx context.Context, inv durable.Invocation) error {
-			if !durable.ConcurrentActions(inv) {
-				outcomes <- outcome{}
-				return nil
-			}
 			var started sync.WaitGroup
 			started.Add(actions)
 			allStarted := make(chan struct{})
@@ -252,7 +244,7 @@ func ExerciseRuntime(t *testing.T, backend durable.Runtime) {
 			if again := calls.Load(); again != ran || ran != actions {
 				report("action calls = %d then %d, want %d each", ran, again, actions)
 			}
-			outcomes <- outcome{declared: true, problems: problems}
+			outcomes <- problems
 			return nil
 		})
 		ref, err := backend.Start(ctx, durable.StartRequest{Handler: "concurrent-actor", Key: "k-concurrent-actions"})
@@ -260,11 +252,7 @@ func ExerciseRuntime(t *testing.T, backend durable.Runtime) {
 			t.Fatalf("Start: %v", err)
 		}
 		waitForState(ctx, t, backend, ref.Key, durable.RunSucceeded)
-		got := <-outcomes
-		if !got.declared {
-			t.Skip("the runtime does not declare concurrent actions")
-		}
-		for _, problem := range got.problems {
+		for _, problem := range <-outcomes {
 			t.Error(problem)
 		}
 	})

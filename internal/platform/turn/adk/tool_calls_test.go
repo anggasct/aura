@@ -19,7 +19,6 @@ import (
 	"google.golang.org/adk/v2/platform"
 	"google.golang.org/genai"
 
-	"github.com/anggasct/aura/internal/platform/durable"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/toolcall"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -268,25 +267,6 @@ func TestToolCallsOfOneBatchAreBounded(t *testing.T) {
 	})
 }
 
-func TestToolCallsRunInlineWithoutConcurrentActions(t *testing.T) {
-	queries := []string{"a", "b", "c"}
-	model := &toolThenTextModel{queries: queries}
-	probe := &toolProbe{hold: func(context.Context, *BuiltinToolRequest, string) error {
-		time.Sleep(time.Second)
-		return nil
-	}}
-	executor := memoryExecutor(t, model, probe, "session-1")
-	synctest.Test(t, func(t *testing.T) {
-		ctx := durable.WithTurnScope(t.Context(), durable.NewTurnScope(&journalInvocation{}))
-		if err := runTurn(ctx, executor, sessionTurn("session-1")); err != nil {
-			t.Fatalf("Execute: %v", err)
-		}
-		if _, peak, started := probe.snapshot(); peak != 1 || !slices.Equal(started, queries) {
-			t.Errorf("peak = %d, started = %q, want 1 and %q", peak, started, queries)
-		}
-	})
-}
-
 func TestToolCallsOfTwoSessionsDoNotWaitForEachOther(t *testing.T) {
 	model := &answerAfterToolModel{}
 	release := make(chan struct{})
@@ -402,20 +382,6 @@ func TestToolCallRunnerCallsEveryTaskAndRaisesItsPanic(t *testing.T) {
 		}
 		if !cancelled.Load() {
 			t.Error("the batch context was not cancelled by the panic")
-		}
-	})
-	t.Run("a panic, inline", func(t *testing.T) {
-		ctx := durable.WithTurnScope(runnerCtx(t), durable.NewTurnScope(&journalInvocation{}))
-		var second atomic.Bool
-		tasks := []func(context.Context){panicInTask, func(context.Context) { second.Store(true) }}
-
-		raised := runTasksWithin(ctx, t, tasks)
-
-		if !errors.Is(asError(raised), errPanickedTask) {
-			t.Errorf("RunTasks panicked with %T %v, want the original value", raised, raised)
-		}
-		if second.Load() {
-			t.Error("a task ran after the panic")
 		}
 	})
 }

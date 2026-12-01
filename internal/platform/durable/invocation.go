@@ -15,12 +15,3 @@ type Invocation interface {
 	WaitUntil(ctx context.Context, name string, deadline time.Time) (payload []byte, timedOut bool, ok bool)
 	RunAction(ctx context.Context, key string, fn func(ctx context.Context) ([]byte, error)) ([]byte, error)
 }
-
-type concurrentActions interface {
-	ConcurrentActions() bool
-}
-
-func ConcurrentActions(inv Invocation) bool {
-	declared, ok := inv.(concurrentActions)
-	return ok && declared.ConcurrentActions()
-}

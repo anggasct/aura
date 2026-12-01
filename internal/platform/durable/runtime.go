@@ -3,7 +3,6 @@ package durable
 import (
 	"context"
 	"errors"
-	"time"
 )
 
 type RunState string
@@ -47,13 +46,6 @@ type RunStatus struct {
 	Detail string
 }
 
-type CallRequest struct {
-	Service string
-	Key     string
-	Handler string
-	Payload []byte
-}
-
 type ResolveApprovalRequest struct {
 	ApprovalID string
 	Payload    []byte
@@ -81,14 +73,10 @@ type Runtime interface {
 	Signal(ctx context.Context, run RunRef, name string, payload []byte) error
 	Cancel(ctx context.Context, run RunRef) error
 	Status(ctx context.Context, run RunRef) (RunStatus, error)
-	Call(ctx context.Context, req CallRequest) ([]byte, error)
 	ResolveApproval(ctx context.Context, req ResolveApprovalRequest) error
-	TurnDeadline(ctx context.Context, sessionID string) (deadline time.Time, ok bool, err error)
 }
 
 type Handler func(ctx context.Context, inv Invocation) error
-
-type CallHandler func(ctx context.Context, key string, payload []byte) ([]byte, error)
 
 type HandlerRegistrar interface {
 	RegisterHandler(name string, fn Handler)

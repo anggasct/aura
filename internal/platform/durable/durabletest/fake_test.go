@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -280,43 +279,6 @@ func TestSignalWaitCancellationPreservesRacedDelivery(t *testing.T) {
 	}
 }
 
-func TestFakeCallDispatchesByServiceAndHandler(t *testing.T) {
-	fake := NewFake()
-	fake.RegisterCall("SessionTurns", "admit", func(_ context.Context, key string, payload []byte) ([]byte, error) {
-		return []byte(`{"key":` + strconv.Quote(key) + `,"payload":` + string(payload) + `}`), nil
-	})
-	out, err := fake.Call(context.Background(), durable.CallRequest{
-		Service: "SessionTurns",
-		Key:     "session-1",
-		Handler: "admit",
-		Payload: []byte(`{"turn":"turn-1"}`),
-	})
-	if err != nil {
-		t.Fatalf("Call: %v", err)
-	}
-	want := `{"key":"session-1","payload":{"turn":"turn-1"}}`
-	if string(out) != want {
-		t.Fatalf("response = %s, want %s", out, want)
-	}
-}
-
-func TestFakeCallRejectsUnknownAndInvalid(t *testing.T) {
-	fake := NewFake()
-	cases := map[string]durable.CallRequest{
-		"unknown handler": {Service: "SessionTurns", Key: "s", Handler: "nope", Payload: []byte(`{}`)},
-		"missing service": {Key: "s", Handler: "admit"},
-		"missing key":     {Service: "SessionTurns", Handler: "admit"},
-		"missing handler": {Service: "SessionTurns", Key: "s"},
-	}
-	for name, req := range cases {
-		t.Run(name, func(t *testing.T) {
-			if _, err := fake.Call(context.Background(), req); err == nil {
-				t.Fatal("expected an error")
-			}
-		})
-	}
-}
-
 func TestFakeResolveApprovalConsumesOnce(t *testing.T) {
 	fake := NewFake()
 	fake.RegisterHandler("svc", func(ctx context.Context, inv durable.Invocation) error {
@@ -335,20 +297,8 @@ func TestFakeResolveApprovalConsumesOnce(t *testing.T) {
 	if err := fake.ResolveApproval(context.Background(), durable.ResolveApprovalRequest{ApprovalID: addr, Payload: []byte(`{"decision":"approve"}`)}); err == nil {
 		t.Fatal("expected a double-consume error")
 	}
-	if _, _, err := fake.TurnDeadline(context.Background(), "session-1"); err != nil {
-		t.Fatalf("deadline lookup: %v", err)
-	}
-	when := time.Now().Add(time.Hour).Truncate(time.Second)
-	fake.RegisterTurnDeadline("session-1", when)
-	deadline, ok, err := fake.TurnDeadline(context.Background(), "session-1")
-	if err != nil || !ok || !deadline.Equal(when) {
-		t.Fatalf("deadline = %v %v (%v), want %v true", deadline, ok, err, when)
-	}
 	if err := fake.ResolveApproval(context.Background(), durable.ResolveApprovalRequest{}); err == nil {
 		t.Fatal("expected an empty-id error")
-	}
-	if _, _, err := fake.TurnDeadline(context.Background(), ""); err == nil {
-		t.Fatal("expected an empty-session error")
 	}
 }
 
