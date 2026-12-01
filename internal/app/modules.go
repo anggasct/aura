@@ -6107,12 +6107,17 @@ func (a *durableScopedGrantAdapter) RecordScopedGrant(ctx context.Context, req d
 const clarificationReconcileInterval = 30 * time.Second
 
 type clarificationChannelAdapter interface {
-	Name() string
+	ChannelName() string
 	SetClarification(store durable.ClarificationStore, resolver durable.ClarificationResolver)
 	OpenPrompt(ctx context.Context, rec *durable.PendingClarification) (deliveryChannel, deliveryMessageID string, err error)
 	EditPrompt(ctx context.Context, rec *durable.PendingClarification) error
 	ClosePrompt(ctx context.Context, rec *durable.PendingClarification) error
 }
+
+var (
+	_ clarificationChannelAdapter = (*telegram.Adapter)(nil)
+	_ clarificationChannelAdapter = (*discord.Adapter)(nil)
+)
 
 type durableClarificationBridge struct {
 	adapters map[string]clarificationChannelAdapter
@@ -6122,7 +6127,7 @@ func newDurableClarificationBridge(channels []runtimechannelhost.ChannelPort) *d
 	adapters := make(map[string]clarificationChannelAdapter)
 	for _, ch := range channels {
 		if a, ok := ch.(clarificationChannelAdapter); ok {
-			adapters[a.Name()] = a
+			adapters[a.ChannelName()] = a
 		}
 	}
 	return &durableClarificationBridge{adapters: adapters}
@@ -6196,6 +6201,9 @@ func resolveClarificationScope(origin turn.Origin, replyContext json.RawMessage)
 		} else if ref.ChatID > 0 {
 			actor = strconv.FormatInt(ref.ChatID, 10)
 		}
+		if actor == "" {
+			return clarify.ScopeBinding{}, false
+		}
 		return clarify.ScopeBinding{
 			Channel:     durable.ClarificationChannelTelegram,
 			AccountName: account,
@@ -6211,7 +6219,7 @@ func resolveClarificationScope(origin turn.Origin, replyContext json.RawMessage)
 			ThreadID  string `json:"thread_id"`
 			AuthorID  string `json:"author_id"`
 		}
-		if err := json.Unmarshal(replyContext, &ref); err != nil || (ref.ChannelID == "" && ref.ThreadID == "") {
+		if err := json.Unmarshal(replyContext, &ref); err != nil || (ref.ChannelID == "" && ref.ThreadID == "") || ref.AuthorID == "" {
 			return clarify.ScopeBinding{}, false
 		}
 		scopeB := ref.ChannelID

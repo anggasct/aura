@@ -320,3 +320,91 @@ func TestHTTPClarificationAnswerClosesCrossChannelPromptAndRejectsExpired(t *tes
 		t.Fatalf("expired answer = %d %s, want 409 clarification_expired", recExp.Code, recExp.Body.String())
 	}
 }
+
+func TestHTTPClarificationsBodyCapsMediaTypeTrailingJSONAndRateLimit(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "http-clarify-limits.db")
+	sqlitetest.Seed(t, path, durablesqlite.Schema())
+	db, err := sqlite.Open(t.Context(), path, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	now := time.Now().UTC()
+	clock := durabletest.NewManualClock(now)
+	rt, err := durablesqlite.New(&durablesqlite.Options{DB: db, Clock: clock})
+	if err != nil {
+		t.Fatalf("durablesqlite.New: %v", err)
+	}
+	store := durablesqlite.NewClarificationStore(db)
+	resolver := durablesqlite.NewClarificationResolver(db, rt, clock, nil, nil)
+
+	keys := &memoryKeys{}
+	ownerRaw := keys.add(t, principal.ClassOwner, "default").Plaintext
+
+	handler, err := NewHandler(&Options{
+		Keys:                  keys,
+		ClarificationStore:    store,
+		ClarificationResolver: resolver,
+		MaxBodyBytes:          64,
+		RequestsPerMinute:     10,
+		MaxConcurrentPerKey:   1,
+		Logger:                slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	reqMedia := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/clarifications/cdefghijklmnopqrstuvwxyzab/answer", bytes.NewBufferString(`{"status":"cancelled"}`))
+	reqMedia.Header.Set("Authorization", "Bearer "+ownerRaw)
+	reqMedia.Header.Set("Content-Type", "text/plain")
+	recMedia := httptest.NewRecorder()
+	handler.ServeHTTP(recMedia, reqMedia)
+	if recMedia.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("text/plain status = %d, want 415", recMedia.Code)
+	}
+
+	reqBig := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/clarifications/cdefghijklmnopqrstuvwxyzab/answer", bytes.NewBufferString(`{"status":"free_text","free_text":"`+strings.Repeat("a", 200)+`"}`))
+	reqBig.Header.Set("Authorization", "Bearer "+ownerRaw)
+	reqBig.Header.Set("Content-Type", "application/json")
+	recBig := httptest.NewRecorder()
+	handler.ServeHTTP(recBig, reqBig)
+	if recBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body status = %d, want 413", recBig.Code)
+	}
+
+	reqTrailing := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/clarifications/cdefghijklmnopqrstuvwxyzab/answer", bytes.NewBufferString(`{"status":"cancelled"}{"extra":1}`))
+	reqTrailing.Header.Set("Authorization", "Bearer "+ownerRaw)
+	reqTrailing.Header.Set("Content-Type", "application/json")
+	recTrailing := httptest.NewRecorder()
+	handler.ServeHTTP(recTrailing, reqTrailing)
+	if recTrailing.Code != http.StatusBadRequest {
+		t.Fatalf("trailing JSON status = %d, want 400", recTrailing.Code)
+	}
+
+	tightHandler, err := NewHandler(&Options{
+		Keys:                  keys,
+		ClarificationStore:    store,
+		ClarificationResolver: resolver,
+		MaxBodyBytes:          1024,
+		RequestsPerMinute:     1,
+		MaxConcurrentPerKey:   1,
+		Logger:                slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler tight: %v", err)
+	}
+	for i := range 2 {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/clarifications", http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+ownerRaw)
+		rec := httptest.NewRecorder()
+		tightHandler.ServeHTTP(rec, req)
+		if i == 0 && rec.Code != http.StatusOK {
+			t.Fatalf("first request status = %d, want 200", rec.Code)
+		}
+		if i == 1 && rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("second request status = %d, want 429", rec.Code)
+		}
+	}
+}

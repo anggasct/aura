@@ -114,15 +114,15 @@ func renderClarificationQuestion(q *durable.ClarificationQuestion, idx, total in
 	} else {
 		fmt.Fprintf(&b, "\n[Question %d/%d]\n", idx+1, total)
 	}
-	b.WriteString(q.Prompt)
+	b.WriteString(sanitizeText(q.Prompt))
 	b.WriteString("\n")
 	for i, opt := range q.Options {
-		fmt.Fprintf(&b, "  %d. %s", i+1, opt.Label)
+		fmt.Fprintf(&b, "  %d. %s", i+1, sanitizeText(opt.Label))
 		if opt.Recommended {
 			b.WriteString(" (Recommended)")
 		}
 		if opt.Description != "" {
-			fmt.Fprintf(&b, " — %s", opt.Description)
+			fmt.Fprintf(&b, " — %s", sanitizeText(opt.Description))
 		}
 		b.WriteString("\n")
 	}
@@ -149,20 +149,29 @@ func parseClarificationLine(line string, q *durable.ClarificationQuestion) (sele
 		return nil, "", true, false, true
 	}
 	parts := strings.Split(trimmed, ",")
-	if len(parts) > 1 && !q.MultiSelect {
-		return nil, "", false, false, false
-	}
 	nums := make([]int, 0, len(parts))
-	allNumeric := true
+	allNonEmptyNumeric := true
+	hasEmptySegment := false
 	for _, p := range parts {
-		n, err := strconv.Atoi(strings.TrimSpace(p))
+		seg := strings.TrimSpace(p)
+		if seg == "" {
+			hasEmptySegment = true
+			continue
+		}
+		n, err := strconv.Atoi(seg)
 		if err != nil {
-			allNumeric = false
+			allNonEmptyNumeric = false
 			break
 		}
 		nums = append(nums, n)
 	}
-	if allNumeric {
+	if allNonEmptyNumeric && len(nums) > 0 {
+		if hasEmptySegment {
+			return nil, "", false, false, false
+		}
+		if len(nums) > 1 && !q.MultiSelect {
+			return nil, "", false, false, false
+		}
 		chosen := make([]string, 0, len(nums))
 		for _, n := range nums {
 			if n < 1 || n > len(q.Options) {
@@ -172,9 +181,6 @@ func parseClarificationLine(line string, q *durable.ClarificationQuestion) (sele
 			if !slices.Contains(chosen, label) {
 				chosen = append(chosen, label)
 			}
-		}
-		if len(chosen) == 0 {
-			return nil, "", false, false, false
 		}
 		return chosen, "", false, false, true
 	}
@@ -192,55 +198,59 @@ func clampFreeText(s string) string {
 func serveClarificationPrompt(
 	ctx context.Context,
 	ask *clarificationAsk,
-	write func(string),
+	write func(string) error,
 	lines <-chan readLineResult,
-) {
+) error {
+	cancelAsk := func() {
+		ask.answer(&durable.ClarificationResolution{
+			Status:  durable.ClarificationStateCancelled,
+			Answers: []durable.ClarificationAnswer{},
+		})
+	}
 	questions := ask.prompt.Questions
 	answers := make([]durable.ClarificationAnswer, 0, len(questions))
 	for i := range questions {
 		q := &questions[i]
-		write(renderClarificationQuestion(q, i, len(questions)))
+		if err := write(renderClarificationQuestion(q, i, len(questions))); err != nil {
+			cancelAsk()
+			return err
+		}
 		awaitingOther := false
 		for {
 			select {
 			case <-ask.done:
-				return
+				return nil
 			case <-ctx.Done():
-				ask.answer(&durable.ClarificationResolution{
-					Status:  durable.ClarificationStateCancelled,
-					Answers: []durable.ClarificationAnswer{},
-				})
-				return
+				cancelAsk()
+				return nil
 			case res, open := <-lines:
 				if !open {
-					ask.answer(&durable.ClarificationResolution{
-						Status:  durable.ClarificationStateCancelled,
-						Answers: []durable.ClarificationAnswer{},
-					})
-					return
+					cancelAsk()
+					return nil
 				}
 				if res.ack != nil {
 					close(res.ack)
 				}
-				if res.eof || res.err != nil {
-					ask.answer(&durable.ClarificationResolution{
-						Status:  durable.ClarificationStateCancelled,
-						Answers: []durable.ClarificationAnswer{},
-					})
-					return
+				if res.eof {
+					cancelAsk()
+					return nil
+				}
+				if res.err != nil {
+					cancelAsk()
+					return res.err
 				}
 				if awaitingOther {
 					txt := clampFreeText(strings.TrimSpace(res.line))
 					if txt == "" {
-						write("Enter custom answer (or C to cancel): ")
+						if err := write("Enter custom answer (or C to cancel): "); err != nil {
+							cancelAsk()
+							return err
+						}
 						continue
 					}
 					if strings.EqualFold(txt, "c") || strings.EqualFold(txt, "cancel") {
-						ask.answer(&durable.ClarificationResolution{
-							Status:  durable.ClarificationStateCancelled,
-							Answers: []durable.ClarificationAnswer{},
-						})
-						return
+						cancelAsk()
+						return nil
 					}
 					answers = append(answers, durable.ClarificationAnswer{
 						ID:        q.ID,
@@ -252,19 +262,22 @@ func serveClarificationPrompt(
 				}
 				sel, other, wantOther, cancelled, ok := parseClarificationLine(res.line, q)
 				if !ok {
-					write("Invalid selection. Try again: ")
+					if err := write("Invalid selection. Try again: "); err != nil {
+						cancelAsk()
+						return err
+					}
 					continue
 				}
 				if cancelled {
-					ask.answer(&durable.ClarificationResolution{
-						Status:  durable.ClarificationStateCancelled,
-						Answers: []durable.ClarificationAnswer{},
-					})
-					return
+					cancelAsk()
+					return nil
 				}
 				if wantOther {
 					awaitingOther = true
-					write("Enter custom answer: ")
+					if err := write("Enter custom answer: "); err != nil {
+						cancelAsk()
+						return err
+					}
 					continue
 				}
 				if sel == nil {
@@ -285,4 +298,5 @@ func serveClarificationPrompt(
 		Status:  durable.ClarificationStateAnswered,
 		Answers: answers,
 	})
+	return nil
 }

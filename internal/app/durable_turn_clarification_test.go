@@ -44,7 +44,7 @@ type countingClarifyChannel struct {
 	opens atomic.Int32
 }
 
-func (c *countingClarifyChannel) Name() string { return c.name }
+func (c *countingClarifyChannel) ChannelName() string { return c.name }
 func (c *countingClarifyChannel) SetClarification(durable.ClarificationStore, durable.ClarificationResolver) {
 }
 func (c *countingClarifyChannel) OpenPrompt(context.Context, *durable.PendingClarification) (deliveryChannel, deliveryMessageID string, err error) {

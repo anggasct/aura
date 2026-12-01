@@ -375,15 +375,16 @@ loop:
 			if ask == nil {
 				continue
 			}
-			serveClarificationPrompt(turnCtx, ask, func(s string) {
-				if c.tty != nil {
-					writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(turnCtx), 5*time.Second)
-					_ = c.tty.DirectWrite(writeCtx, s)
-					cancelWrite()
-					return
-				}
-				_, _ = io.WriteString(c.out, s)
+			err := serveClarificationPrompt(turnCtx, ask, func(s string) error {
+				writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(turnCtx), 5*time.Second)
+				defer cancelWrite()
+				return c.tty.DirectWrite(writeCtx, s)
 			}, c.lines)
+			if err != nil {
+				c.tty.setErr(err)
+				streamErr = err
+				break loop
+			}
 		case <-approvalReady:
 			ask := c.approvals.take()
 			if ask == nil {

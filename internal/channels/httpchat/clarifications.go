@@ -109,7 +109,7 @@ func (h *Handler) matchClarificationRoute(path string) (route, bool) {
 }
 
 func (h *Handler) serveListClarifications(w http.ResponseWriter, r *http.Request, caller *Principal) {
-	if caller.Class != principal.ClassOwner {
+	if caller == nil || caller.Class != principal.ClassOwner {
 		writeError(w, &errClarificationPolicyDenied)
 		return
 	}
@@ -131,6 +131,7 @@ func (h *Handler) serveListClarifications(w http.ResponseWriter, r *http.Request
 	sessionID := r.URL.Query().Get("session_id")
 	items, err := h.clarificationStore.ListOpen(r.Context(), sessionID, limit)
 	if err != nil {
+		h.logger.ErrorContext(r.Context(), "list clarifications failed", "component", "clarification", "error", err)
 		writeError(w, &errorSpec{
 			status:  http.StatusInternalServerError,
 			kind:    errorTypeServer,
@@ -141,7 +142,18 @@ func (h *Handler) serveListClarifications(w http.ResponseWriter, r *http.Request
 	}
 	out := make([]clarificationSummaryResponse, 0, len(items))
 	for i := range items {
-		out = append(out, toClarificationSummary(&items[i]))
+		summary, err := h.toClarificationSummary(&items[i])
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "decode clarification questions failed", "component", "clarification", "token_id", items[i].TokenID, "error", err)
+			writeError(w, &errorSpec{
+				status:  http.StatusInternalServerError,
+				kind:    errorTypeServer,
+				code:    "internal_error",
+				message: "Could not list clarifications.",
+			})
+			return
+		}
+		out = append(out, summary)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"object": "list",
@@ -150,12 +162,13 @@ func (h *Handler) serveListClarifications(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) serveGetClarification(w http.ResponseWriter, r *http.Request, caller *Principal, tokenID string) {
-	if caller.Class != principal.ClassOwner {
+	if caller == nil || caller.Class != principal.ClassOwner {
 		writeError(w, &errClarificationPolicyDenied)
 		return
 	}
 	rec, found, err := h.clarificationStore.GetByToken(r.Context(), tokenID)
 	if err != nil {
+		h.logger.ErrorContext(r.Context(), "get clarification failed", "component", "clarification", "token_id", tokenID, "error", err)
 		writeError(w, &errorSpec{
 			status:  http.StatusInternalServerError,
 			kind:    errorTypeServer,
@@ -168,11 +181,22 @@ func (h *Handler) serveGetClarification(w http.ResponseWriter, r *http.Request, 
 		writeError(w, &errClarificationNotFound)
 		return
 	}
-	writeJSON(w, http.StatusOK, toClarificationSummary(rec))
+	summary, err := h.toClarificationSummary(rec)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "decode clarification questions failed", "component", "clarification", "token_id", tokenID, "error", err)
+		writeError(w, &errorSpec{
+			status:  http.StatusInternalServerError,
+			kind:    errorTypeServer,
+			code:    "internal_error",
+			message: "Could not read clarification.",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
 }
 
 func (h *Handler) serveAnswerClarification(w http.ResponseWriter, r *http.Request, caller *Principal, tokenID string) {
-	if caller.Class != principal.ClassOwner {
+	if caller == nil || caller.Class != principal.ClassOwner {
 		writeError(w, &errClarificationPolicyDenied)
 		return
 	}
@@ -231,6 +255,7 @@ func (h *Handler) serveAnswerClarification(w http.ResponseWriter, r *http.Reques
 				message: "Clarification answer payload is invalid.",
 			})
 		default:
+			h.logger.ErrorContext(r.Context(), "resolve clarification failed", "component", "clarification", "token_id", tokenID, "error", err)
 			writeError(w, &errorSpec{
 				status:  http.StatusInternalServerError,
 				kind:    errorTypeServer,
@@ -247,9 +272,11 @@ func (h *Handler) serveAnswerClarification(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-func toClarificationSummary(rec *durable.PendingClarification) clarificationSummaryResponse {
+func (h *Handler) toClarificationSummary(rec *durable.PendingClarification) (clarificationSummaryResponse, error) {
 	var qs []durable.ClarificationQuestion
-	_ = json.Unmarshal([]byte(rec.QuestionsJSON), &qs)
+	if err := json.Unmarshal([]byte(rec.QuestionsJSON), &qs); err != nil {
+		return clarificationSummaryResponse{}, err
+	}
 	if qs == nil {
 		qs = []durable.ClarificationQuestion{}
 	}
@@ -268,5 +295,5 @@ func toClarificationSummary(rec *durable.PendingClarification) clarificationSumm
 		AwaitingFreeText: rec.AwaitingFreeText,
 		State:            rec.State,
 		ExpiresAt:        rec.ExpiresAt.UTC().Format(time.RFC3339Nano),
-	}
+	}, nil
 }

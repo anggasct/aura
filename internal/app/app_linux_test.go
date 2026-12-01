@@ -122,6 +122,16 @@ func TestCompositionServerRegistersEveryConfiguredEntry(t *testing.T) {
 		"sqlite", "telemetry", "legacy_taint", "resilience_dispatcher", "effect_started_sweep", "plugin_connector", "mcp", "memory_purge", "profile_extraction", "knowledge_folder_sync", "broadcast_resume", "schedule_resume",
 		"schedule_pass", "turn_recovery", "channels", "approval_card_reconcile", "exec_jobs", "durable_host", "turn_engine", "turn_recovery_pass", "plugin_reconciler", "clarification_reconcile", "exec_completion_outbox", "workflow_proposal_cards", "retention_sweeps", "run_retention", "workflow_completion", "persona_eval_schedules",
 	})
+	var hasAskQuestion bool
+	for _, def := range app.builtin.Definitions() {
+		if def.Name == "ask_question" {
+			hasAskQuestion = true
+			break
+		}
+	}
+	if !hasAskQuestion {
+		t.Fatal("server app.Build did not expose ask_question on the builtin tool catalog")
+	}
 	if err := app.Close(t.Context()); err != nil {
 		t.Fatalf("Close without Run: %v", err)
 	}

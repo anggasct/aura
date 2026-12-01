@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -54,7 +55,7 @@ func TestTerminalClarificationBridgeSingleMultiOtherAndCancel(t *testing.T) {
 		go func() {
 			<-bridge.readyCh()
 			ask := bridge.take()
-			serveClarificationPrompt(t.Context(), ask, func(s string) { out.WriteString(s) }, lines)
+			_ = serveClarificationPrompt(t.Context(), ask, func(s string) error { out.WriteString(s); return nil }, lines)
 		}()
 
 		res, err := bridge.Ask(t.Context(), durable.ClarificationPrompt{Questions: questions, Timeout: 5 * time.Second})
@@ -87,7 +88,7 @@ func TestTerminalClarificationBridgeSingleMultiOtherAndCancel(t *testing.T) {
 		go func() {
 			<-bridge.readyCh()
 			ask := bridge.take()
-			serveClarificationPrompt(t.Context(), ask, func(string) {}, lines)
+			_ = serveClarificationPrompt(t.Context(), ask, func(string) error { return nil }, lines)
 		}()
 
 		res, err := bridge.Ask(t.Context(), durable.ClarificationPrompt{Questions: questions[:1], Timeout: 5 * time.Second})
@@ -110,7 +111,7 @@ func TestTerminalClarificationBridgeSingleMultiOtherAndCancel(t *testing.T) {
 			defer close(served)
 			<-bridge.readyCh()
 			ask := bridge.take()
-			serveClarificationPrompt(t.Context(), ask, func(string) {}, lines)
+			_ = serveClarificationPrompt(t.Context(), ask, func(string) error { return nil }, lines)
 		}()
 
 		res, err := bridge.Ask(t.Context(), durable.ClarificationPrompt{Questions: questions, Timeout: 5 * time.Second})
@@ -143,7 +144,7 @@ func TestTerminalClarificationBridgeSingleMultiOtherAndCancel(t *testing.T) {
 		go func() {
 			<-bridge.readyCh()
 			ask := bridge.take()
-			serveClarificationPrompt(t.Context(), ask, func(string) {}, lines)
+			_ = serveClarificationPrompt(t.Context(), ask, func(string) error { return nil }, lines)
 		}()
 
 		res, err := bridge.Ask(t.Context(), durable.ClarificationPrompt{Questions: questions[:1], Timeout: 5 * time.Second})
@@ -168,7 +169,7 @@ func TestTerminalClarificationBridgeSingleMultiOtherAndCancel(t *testing.T) {
 			defer close(served)
 			<-bridge.readyCh()
 			ask := bridge.take()
-			serveClarificationPrompt(t.Context(), ask, func(string) {}, lines)
+			_ = serveClarificationPrompt(t.Context(), ask, func(string) error { return nil }, lines)
 		}()
 
 		res, err := bridge.Ask(t.Context(), durable.ClarificationPrompt{Questions: questions[:1], Timeout: 25 * time.Millisecond})
@@ -196,4 +197,110 @@ func TestTerminalClarificationBridgeSingleMultiOtherAndCancel(t *testing.T) {
 			t.Fatalf("timed out reading line after timeout")
 		}
 	})
+
+	t.Run("write error propagates and cancels ask cleanly", func(t *testing.T) {
+		t.Parallel()
+		bridge := NewClarificationBridge()
+		lines := make(chan readLineResult)
+		writeBoom := errors.New("tty broken pipe")
+		errCh := make(chan error, 1)
+
+		go func() {
+			<-bridge.readyCh()
+			ask := bridge.take()
+			errCh <- serveClarificationPrompt(t.Context(), ask, func(string) error { return writeBoom }, lines)
+		}()
+
+		res, err := bridge.Ask(t.Context(), durable.ClarificationPrompt{Questions: questions[:1], Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("Ask: %v", err)
+		}
+		if res.Status != durable.ClarificationStateCancelled {
+			t.Fatalf("status on write error = %s, want cancelled", res.Status)
+		}
+		if gotErr := <-errCh; !errors.Is(gotErr, writeBoom) {
+			t.Fatalf("serveClarificationPrompt err = %v, want %v", gotErr, writeBoom)
+		}
+	})
+
+	t.Run("other prompt reprompts on empty whitespace then accepts text", func(t *testing.T) {
+		t.Parallel()
+		bridge := NewClarificationBridge()
+		lines := make(chan readLineResult, 3)
+		lines <- readLineResult{line: "o"}
+		lines <- readLineResult{line: "   "}
+		lines <- readLineResult{line: "custom reply"}
+
+		go func() {
+			<-bridge.readyCh()
+			ask := bridge.take()
+			_ = serveClarificationPrompt(t.Context(), ask, func(string) error { return nil }, lines)
+		}()
+
+		res, err := bridge.Ask(t.Context(), durable.ClarificationPrompt{Questions: questions[:1], Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("Ask: %v", err)
+		}
+		if res.Status != durable.ClarificationStateAnswered || len(res.Answers) != 1 || res.Answers[0].OtherText != "custom reply" {
+			t.Fatalf("res = %+v", res)
+		}
+	})
+}
+
+func TestParseClarificationLineAndRenderSanitization(t *testing.T) {
+	t.Parallel()
+	single := durable.ClarificationQuestion{
+		ID:     "q1",
+		Prompt: "Which\x1b[31m repo?",
+		Options: []durable.ClarificationOption{
+			{Label: "aura\x1b[0m", Description: "main\x07 repo", Recommended: true},
+			{Label: "vault"},
+		},
+	}
+	multi := durable.ClarificationQuestion{
+		ID:          "q2",
+		Prompt:      "Which checks?",
+		MultiSelect: true,
+		Options: []durable.ClarificationOption{
+			{Label: "tests"},
+			{Label: "lint"},
+		},
+	}
+
+	rendered := renderClarificationQuestion(&single, 0, 1)
+	if strings.Contains(rendered, "\x1b") || strings.Contains(rendered, "\x07") {
+		t.Fatalf("rendered question contains unsanitized control sequences: %q", rendered)
+	}
+
+	cases := []struct {
+		name      string
+		q         *durable.ClarificationQuestion
+		line      string
+		wantSel   []string
+		wantOther string
+		wantWantO bool
+		wantCanc  bool
+		wantOK    bool
+	}{
+		{name: "single free text with comma", q: &single, line: "Use aura, not vault", wantOther: "Use aura, not vault", wantOK: true},
+		{name: "single rejects multi numeric", q: &single, line: "1,2", wantOK: false},
+		{name: "multi dedupes duplicate indices", q: &multi, line: "1, 1, 2", wantSel: []string{"tests", "lint"}, wantOK: true},
+		{name: "rejects zero index", q: &single, line: "0", wantOK: false},
+		{name: "rejects out of range index", q: &single, line: "9", wantOK: false},
+		{name: "rejects trailing comma numeric", q: &multi, line: "1,", wantOK: false},
+		{name: "rejects empty middle comma numeric", q: &multi, line: "1, , 2", wantOK: false},
+		{name: "empty whitespace rejected", q: &single, line: "   ", wantOK: false},
+		{name: "other trigger", q: &single, line: "O", wantWantO: true, wantOK: true},
+		{name: "cancel trigger", q: &single, line: "c", wantCanc: true, wantOK: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sel, other, wantO, canc, ok := parseClarificationLine(tc.line, tc.q)
+			if ok != tc.wantOK || canc != tc.wantCanc || wantO != tc.wantWantO || other != tc.wantOther || !slices.Equal(sel, tc.wantSel) {
+				t.Fatalf("parseClarificationLine(%q) = (%v, %q, wantO=%v, canc=%v, ok=%v), want (%v, %q, wantO=%v, canc=%v, ok=%v)",
+					tc.line, sel, other, wantO, canc, ok, tc.wantSel, tc.wantOther, tc.wantWantO, tc.wantCanc, tc.wantOK)
+			}
+		})
+	}
 }

@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
+	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,10 +12,12 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
+	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
 type stubClarifyChannel struct {
@@ -22,7 +26,7 @@ type stubClarifyChannel struct {
 	closed []string
 }
 
-func (s *stubClarifyChannel) Name() string { return s.name }
+func (s *stubClarifyChannel) ChannelName() string { return s.name }
 func (s *stubClarifyChannel) SetClarification(durable.ClarificationStore, durable.ClarificationResolver) {
 }
 func (s *stubClarifyChannel) OpenPrompt(context.Context, *durable.PendingClarification) (deliveryChannel, deliveryMessageID string, err error) {
@@ -121,5 +125,50 @@ func TestResolveClarificationScopeTelegramTopicsAndDiscordThreads(t *testing.T) 
 	dcThread, ok := resolveClarificationScope(turn.Origin("discord:main"), json.RawMessage(`{"guild_id":"g1","channel_id":"c-parent","thread_id":"t-child","author_id":"u1"}`))
 	if !ok || dcThread.ScopeA != "g1" || dcThread.ScopeB != "t-child" {
 		t.Fatalf("discord thread = %+v, %v; want ScopeA=g1 ScopeB=t-child", dcThread, ok)
+	}
+
+	if _, ok := resolveClarificationScope(turn.Origin("telegram:main"), json.RawMessage(`{"chat_id":-100123,"message_thread_id":777}`)); ok {
+		t.Fatal("telegram group without from_id must fail closed")
+	}
+	if _, ok := resolveClarificationScope(turn.Origin("discord:main"), json.RawMessage(`{"guild_id":"g1","channel_id":"c1"}`)); ok {
+		t.Fatal("discord without author_id must fail closed")
+	}
+}
+
+func TestDurableClarificationBridgeDiscoversRealTelegramAndDiscordAdapters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "real-adapters-clarify.db")
+	sqlitetest.Seed(t, path, Schemas()...)
+	db, err := sqlite.Open(t.Context(), path, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	journal, err := effect.NewJournal(db, effect.Options{Logger: slog.New(slog.DiscardHandler), Turns: turnstore.NewTurnStore(db)})
+	if err != nil {
+		t.Fatalf("effect.NewJournal: %v", err)
+	}
+	effects, err := effect.NewExecutor(journal)
+	if err != nil {
+		t.Fatalf("effect.NewExecutor: %v", err)
+	}
+
+	tg := newOptedInTelegramAdapter(t, db, effects, http.DefaultTransport)
+	dc := newOptedInDiscordAdapter(t, db, effects, http.DefaultTransport)
+
+	bridge := newDurableClarificationBridge([]runtimechannelhost.ChannelPort{tg, dc})
+	store := durablesqlite.NewClarificationStore(db)
+	rt, err := durablesqlite.New(&durablesqlite.Options{DB: db})
+	if err != nil {
+		t.Fatalf("durablesqlite.New: %v", err)
+	}
+	resolver := durablesqlite.NewClarificationResolver(db, rt, durable.RealClock(), bridge, bridge)
+	bridge.bind(store, resolver)
+
+	if _, ok := bridge.lookup(&durable.PendingClarification{Channel: durable.ClarificationChannelTelegram, AccountName: "pocket"}); !ok {
+		t.Fatal("bridge failed to discover real *telegram.Adapter by ChannelName()")
+	}
+	if _, ok := bridge.lookup(&durable.PendingClarification{Channel: durable.ClarificationChannelDiscord, AccountName: "home"}); !ok {
+		t.Fatal("bridge failed to discover real *discord.Adapter by ChannelName()")
 	}
 }
