@@ -28,7 +28,7 @@ type OutboxSweeperDeps struct {
 	Logger         *slog.Logger
 	Now            func() time.Time
 	PollInterval   time.Duration
-	OnDepthDropped func(runID string, seq int64)
+	OnDepthDropped func(runID string, seq int64, err error)
 }
 
 type OutboxSweeper struct {
@@ -40,7 +40,7 @@ type OutboxSweeper struct {
 	now            func() time.Time
 	pollInterval   time.Duration
 	nudgeCh        chan struct{}
-	onDepthDropped func(runID string, seq int64)
+	onDepthDropped func(runID string, seq int64, err error)
 }
 
 func NewOutboxSweeper(deps *OutboxSweeperDeps) (*OutboxSweeper, error) {
@@ -132,10 +132,12 @@ func (s *OutboxSweeper) deliverRow(ctx context.Context, row *OutboxRow) {
 	case "coordinator":
 		nextDepth := row.ParentWakeupDepth + 1
 		if nextDepth > s.cfg.MaxWakeupDepth {
+			depthErr := Errorf(ErrorCodeWakeupDepthExceeded, "command run %q wakeup depth %d exceeds max %d", row.RunID, nextDepth, s.cfg.MaxWakeupDepth)
 			s.logger.WarnContext(ctx, "command center wakeup depth exceeded",
-				"component", "commandcenter", "run_id", row.RunID, "session_id", row.SessionID, "seq", row.Seq, "depth", nextDepth)
+				"component", "commandcenter", "run_id", row.RunID, "session_id", row.SessionID, "seq", row.Seq,
+				"depth", nextDepth, "error_code", string(ErrorCodeWakeupDepthExceeded), "error", depthErr)
 			if s.onDepthDropped != nil {
-				s.onDepthDropped(row.RunID, row.Seq)
+				s.onDepthDropped(row.RunID, row.Seq, depthErr)
 			}
 			_ = s.store.MarkOutboxDelivered(ctx, row.RunID, row.Seq, row.TargetKind, row.TargetName, s.now().UTC())
 			return
@@ -165,7 +167,9 @@ func (s *OutboxSweeper) deliverRow(ctx context.Context, row *OutboxRow) {
 				"component", "commandcenter", "run_id", row.RunID, "session_id", row.SessionID, "seq", row.Seq, "error", err)
 			return
 		}
-		_ = s.store.MarkOutboxDelivered(ctx, row.RunID, row.Seq, row.TargetKind, row.TargetName, s.now().UTC())
+		now := s.now().UTC()
+		_ = s.store.UpdateWakeupDepthTx(ctx, row.RunID, nextDepth, now)
+		_ = s.store.MarkOutboxDelivered(ctx, row.RunID, row.Seq, row.TargetKind, row.TargetName, now)
 
 	case "worker":
 		if s.launcher == nil {

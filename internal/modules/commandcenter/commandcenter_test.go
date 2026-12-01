@@ -309,12 +309,17 @@ func TestBoardOutboxTaintAntiLoopAndSettlementSync(t *testing.T) {
 
 	var depthDropped int
 	deepSweeper, err := NewOutboxSweeper(&OutboxSweeperDeps{
-		Config:         cfg,
-		Store:          store,
-		Launcher:       launcher,
-		Wakeups:        wakeups,
-		Now:            func() time.Time { return now },
-		OnDepthDropped: func(string, int64) { depthDropped++ },
+		Config:   cfg,
+		Store:    store,
+		Launcher: launcher,
+		Wakeups:  wakeups,
+		Now:      func() time.Time { return now },
+		OnDepthDropped: func(_ string, _ int64, err error) {
+			if !fault.HasCode(err, ErrorCodeWakeupDepthExceeded) {
+				t.Errorf("OnDepthDropped err = %v, want %q", err, ErrorCodeWakeupDepthExceeded)
+			}
+			depthDropped++
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewOutboxSweeper: %v", err)
@@ -491,12 +496,17 @@ func TestReviewFixInvariants(t *testing.T) {
 		t.Fatalf("NewManager: %v", err)
 	}
 	sweeper, err := NewOutboxSweeper(&OutboxSweeperDeps{
-		Config:         cfg,
-		Store:          store,
-		Launcher:       launcher,
-		Wakeups:        wakeups,
-		Now:            func() time.Time { return now },
-		OnDepthDropped: func(string, int64) { depthDropped++ },
+		Config:   cfg,
+		Store:    store,
+		Launcher: launcher,
+		Wakeups:  wakeups,
+		Now:      func() time.Time { return now },
+		OnDepthDropped: func(_ string, _ int64, err error) {
+			if !fault.HasCode(err, ErrorCodeWakeupDepthExceeded) {
+				t.Errorf("OnDepthDropped err = %v, want %q", err, ErrorCodeWakeupDepthExceeded)
+			}
+			depthDropped++
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewOutboxSweeper: %v", err)
@@ -627,5 +637,103 @@ func TestReviewFixInvariants(t *testing.T) {
 		Body:      "after deadline",
 	}); !fault.HasCode(err, ErrorCodeBudgetExceeded) {
 		t.Fatalf("post after deadline err = %v, want %q", err, ErrorCodeBudgetExceeded)
+	}
+}
+
+func TestCoordinatorWorkerPingPongWithoutExplicitDepthTerminatesAtMaxWakeupDepth(t *testing.T) {
+	db := openCommandCenterTestDB(t)
+	seedTestSession(t.Context(), t, db, "sess-ping")
+	store, err := NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.MaxWakeupDepth = 2
+	now := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+
+	launcher := &fakeLauncher{t: t, db: db}
+	wakeups := &fakeWakeups{}
+	var droppedErr error
+	var droppedCount int
+
+	mgr, err := NewManager(&ManagerDeps{
+		Config:   cfg,
+		Store:    store,
+		Launcher: launcher,
+		Wakeups:  wakeups,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	sweeper, err := NewOutboxSweeper(&OutboxSweeperDeps{
+		Config:   cfg,
+		Store:    store,
+		Launcher: launcher,
+		Wakeups:  wakeups,
+		Now:      func() time.Time { return now },
+		OnDepthDropped: func(_ string, _ int64, err error) {
+			droppedErr = err
+			droppedCount++
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewOutboxSweeper: %v", err)
+	}
+
+	snap, err := mgr.StartRun(t.Context(), &StartRunInput{
+		SessionID:     "sess-ping",
+		ParentTurnID:  "turn-ping",
+		ParentAgentID: "main",
+		Title:         "Ping Pong Run",
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	worker, err := mgr.SpawnWorker(t.Context(), &SpawnWorkerInput{
+		RunID:          snap.RunID,
+		WorkerName:     "worker-p",
+		Role:           cc.WorkerRoleSpecialist,
+		IdempotencyKey: "idem-p",
+		OwnerID:        "owner",
+		Task:           "Ping",
+	})
+	if err != nil {
+		t.Fatalf("SpawnWorker: %v", err)
+	}
+
+	for round := 1; round <= 3; round++ {
+		if _, err := mgr.Board().PostMessage(t.Context(), &PostMessageInput{
+			RunID:         snap.RunID,
+			SessionID:     worker.ChildSessionID,
+			IsChildOrigin: true,
+			Body:          "@coordinator ping",
+		}); err != nil {
+			t.Fatalf("worker ping round %d: %v", round, err)
+		}
+		if err := sweeper.DrainOnce(t.Context()); err != nil {
+			t.Fatalf("DrainOnce(worker round %d): %v", round, err)
+		}
+		if _, err := mgr.Board().PostMessage(t.Context(), &PostMessageInput{
+			RunID:     snap.RunID,
+			SessionID: "sess-ping",
+			Body:      "@worker-p pong",
+		}); err != nil {
+			t.Fatalf("coordinator pong round %d: %v", round, err)
+		}
+		if err := sweeper.DrainOnce(t.Context()); err != nil {
+			t.Fatalf("DrainOnce(coord round %d): %v", round, err)
+		}
+	}
+
+	if droppedCount != 1 {
+		t.Fatalf("droppedCount = %d, want 1", droppedCount)
+	}
+	if !fault.HasCode(droppedErr, ErrorCodeWakeupDepthExceeded) {
+		t.Fatalf("droppedErr = %v, want %q", droppedErr, ErrorCodeWakeupDepthExceeded)
+	}
+	if len(wakeups.requests) != 2 {
+		t.Fatalf("coordinator wakeups = %d, want 2 (depths 1 and 2)", len(wakeups.requests))
 	}
 }

@@ -155,7 +155,7 @@ func (b *BoardService) PostMessage(ctx context.Context, in *PostMessageInput) (c
 			if in.SessionID == "" || in.SessionID != run.SessionID {
 				return Errorf(ErrorCodePermissionDenied, "session does not own command run %q", in.RunID)
 			}
-			if in.WakeupDepth >= 0 {
+			if in.WakeupDepth > 0 {
 				if err := b.store.UpdateWakeupDepthTx(txCtx, in.RunID, in.WakeupDepth, now); err != nil {
 					return err
 				}

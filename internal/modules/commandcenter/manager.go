@@ -602,9 +602,33 @@ func (m *Manager) StartSettlementSync(ctx context.Context) func() {
 	if m.launcher == nil {
 		return func() {}
 	}
-	return m.launcher.SubscribeSettlements(func(childID string) {
-		m.SyncWorkerSettlement(ctx, childID)
+	ch := make(chan string, 64)
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stop:
+				return
+			case childID := <-ch:
+				m.SyncWorkerSettlement(ctx, childID)
+			}
+		}
+	}()
+	unsub := m.launcher.SubscribeSettlements(func(childID string) {
+		select {
+		case ch <- childID:
+		default:
+		}
 	})
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			unsub()
+			close(stop)
+		})
+	}
 }
 
 func (m *Manager) SyncWorkerSettlement(ctx context.Context, childID string) {

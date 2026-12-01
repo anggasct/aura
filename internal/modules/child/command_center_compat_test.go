@@ -2,7 +2,6 @@ package child
 
 import (
 	"slices"
-	"sync"
 	"testing"
 	"time"
 )
@@ -102,21 +101,53 @@ func TestSuppressCompletionWakeupSkipsOutboxAndSettlementBusSubscribeAll(t *test
 	}
 
 	bus := NewSettlementBus()
-	var mu sync.Mutex
-	var seen []string
+	received := make(chan string, 4)
 	unsub := bus.SubscribeAll(func(childID string) {
-		mu.Lock()
-		seen = append(seen, childID)
-		mu.Unlock()
+		received <- childID
 	})
 	bus.Notify("ch-1")
 	bus.Notify("ch-2")
+	var seen []string
+	for range 2 {
+		select {
+		case id := <-received:
+			seen = append(seen, id)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for SubscribeAll notifications, got %v", seen)
+		}
+	}
 	unsub()
 	bus.Notify("ch-3")
 
-	mu.Lock()
-	defer mu.Unlock()
 	if !slices.Equal(seen, []string{"ch-1", "ch-2"}) {
 		t.Fatalf("SubscribeAll seen = %v, want [ch-1 ch-2]", seen)
+	}
+
+	blocked := make(chan struct{})
+	entered := make(chan struct{})
+	unsubBlocked := bus.SubscribeAll(func(string) {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		<-blocked
+	})
+	defer func() {
+		close(blocked)
+		unsubBlocked()
+	}()
+
+	notifyDone := make(chan struct{})
+	go func() {
+		bus.Notify("ch-block-1")
+		<-entered
+		bus.Notify("ch-block-2")
+		close(notifyDone)
+	}()
+	select {
+	case <-notifyDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SettlementBus.Notify blocked on slow SubscribeAll watcher")
 	}
 }
