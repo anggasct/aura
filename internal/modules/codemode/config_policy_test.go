@@ -207,3 +207,17 @@ func TestPhase1EligibilityAndOuterAdmissionGates(t *testing.T) {
 		}
 	}
 }
+
+func TestToolDefinitionDocumentsBatchAndRunLimits(t *testing.T) {
+	desc := ToolDefinition().Description
+	for _, want := range []string{
+		"1-8 calls per batch",
+		"up to 4 run in parallel",
+		"20 total tool calls per run",
+		"code_mode.max_batch_size",
+	} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("ToolDefinition().Description missing %q: %s", want, desc)
+		}
+	}
+}

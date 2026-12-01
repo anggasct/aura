@@ -156,6 +156,7 @@ func scanProfileFact(rows *sql.Rows) (Fact, error) {
 		return Fact{}, sqlite.Classify(fmt.Errorf("scan profile fact: %w", err))
 	}
 	fact.OwnerVerified = verified == 1
+	fact.Confidence = normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence)
 	fact.ConflictsWithID = conflicts.String
 	fact.TaintSource = taintSource.String
 	createdAt, err := sqlite.ParseTime(created)
@@ -184,6 +185,7 @@ func (s *SQLiteStore) InsertFact(ctx context.Context, fact *Fact) error {
 	if err := checkStoredFact(fact); err != nil {
 		return err
 	}
+	confidence := normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence)
 	conn := sqlite.Conn(ctx, s.db)
 	_, err := conn.ExecContext(ctx,
 		`INSERT INTO profile_fact (
@@ -192,7 +194,7 @@ func (s *SQLiteStore) InsertFact(ctx context.Context, fact *Fact) error {
 			expires_at, created_at, updated_at, taint_source
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		fact.ID, fact.OwnerID, fact.Category, fact.Key, fact.Value, fact.ValueDigest,
-		fact.Status, fact.Origin, profileBool(fact.OwnerVerified), fact.Confidence,
+		fact.Status, fact.Origin, profileBool(fact.OwnerVerified), confidence,
 		fact.ConfidencePolicy, nullProfileText(fact.ConflictsWithID),
 		nullProfileTime(fact.ExpiresAt), sqlite.FormatTime(fact.CreatedAt.UTC()), sqlite.FormatTime(fact.UpdatedAt.UTC()),
 		nullProfileText(fact.TaintSource),
@@ -244,6 +246,7 @@ func (s *SQLiteStore) UpdateFact(ctx context.Context, fact *Fact) error {
 	if err := checkStoredFact(fact); err != nil {
 		return err
 	}
+	confidence := normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence)
 	conn := sqlite.Conn(ctx, s.db)
 	result, err := conn.ExecContext(ctx,
 		`UPDATE profile_fact SET
@@ -252,7 +255,7 @@ func (s *SQLiteStore) UpdateFact(ctx context.Context, fact *Fact) error {
 			conflicts_with_id = ?, expires_at = ?, updated_at = ?, taint_source = ?
 		WHERE id = ?`,
 		fact.Value, fact.ValueDigest, fact.Status, fact.Origin,
-		profileBool(fact.OwnerVerified), fact.Confidence, fact.ConfidencePolicy,
+		profileBool(fact.OwnerVerified), confidence, fact.ConfidencePolicy,
 		nullProfileText(fact.ConflictsWithID), nullProfileTime(fact.ExpiresAt),
 		sqlite.FormatTime(fact.UpdatedAt.UTC()), nullProfileText(fact.TaintSource), fact.ID,
 	)
@@ -457,6 +460,7 @@ func scanScoredProfileFact(rows *sql.Rows) (scoredProfileFact, error) {
 		return scoredProfileFact{}, sqlite.Classify(fmt.Errorf("scan profile fact: %w", err))
 	}
 	hit.fact.OwnerVerified = verified == 1
+	hit.fact.Confidence = normalizeVerifiedConfidence(hit.fact.OwnerVerified, hit.fact.Confidence)
 	hit.fact.ConflictsWithID = conflicts.String
 	hit.fact.TaintSource = taintSource.String
 	createdAt, err := sqlite.ParseTime(created)
@@ -655,6 +659,7 @@ func (s *SQLiteStore) InsertCandidate(ctx context.Context, fact *Fact, evidence 
 	err := sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
 		conn := sqlite.Conn(ctx, s.db)
 		stored = *fact
+		stored.Confidence = normalizeVerifiedConfidence(stored.OwnerVerified, stored.Confidence)
 		if minConfidence > 0 {
 			var conflicts sql.NullString
 			if err := conn.QueryRowContext(ctx,
@@ -716,7 +721,9 @@ func (s *SQLiteStore) Reinforce(ctx context.Context, factID string, evidence *Ev
 		).Scan(&count); err != nil {
 			return sqlite.Classify(fmt.Errorf("count profile evidence: %w", err))
 		}
-		if !fact.OwnerVerified {
+		if fact.OwnerVerified {
+			fact.Confidence = 1.0
+		} else {
 			fact.Confidence = ConfidenceV1(count)
 		}
 		if !fact.OwnerVerified && fact.TaintSource == "" && evidence.TaintSource != "" {
@@ -794,7 +801,7 @@ func (s *SQLiteStore) SetState(ctx context.Context, factID, status, conflictsWit
 		}
 		fact.Status = status
 		fact.ConflictsWithID = conflictsWith
-		fact.Confidence = confidence
+		fact.Confidence = normalizeVerifiedConfidence(verified, confidence)
 		fact.OwnerVerified = verified
 		if status == StatusActive && verified {
 			fact.TaintSource = ""
@@ -802,6 +809,32 @@ func (s *SQLiteStore) SetState(ctx context.Context, factID, status, conflictsWit
 		fact.UpdatedAt = at
 		return s.UpdateFact(ctx, &fact)
 	})
+}
+
+func (s *SQLiteStore) RepairVerifiedConfidence(ctx context.Context) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if ctx == nil {
+		return 0, fault.New(ErrorCodeInvalidArgument, "context must not be nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	conn := sqlite.Conn(ctx, s.db)
+	result, err := conn.ExecContext(ctx,
+		`UPDATE profile_fact
+		 SET confidence = 1.0
+		 WHERE owner_verified = 1 AND confidence < 1.0`,
+	)
+	if err != nil {
+		return 0, sqlite.Classify(fmt.Errorf("repair verified profile fact confidence: %w", err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, sqlite.Classify(fmt.Errorf("repair verified profile fact confidence: %w", err))
+	}
+	return affected, nil
 }
 
 func (s *SQLiteStore) Promote(ctx context.Context, factID, origin string, expiresAt *time.Time, at time.Time) error {

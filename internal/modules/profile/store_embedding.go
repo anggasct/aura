@@ -562,6 +562,7 @@ func scanProfileVectorRow(rows *sql.Rows) (fact Fact, digest string, blob []byte
 		return Fact{}, "", nil, sqlite.Classify(fmt.Errorf("scan profile vector row: %w", err))
 	}
 	fact.OwnerVerified = verified == 1
+	fact.Confidence = normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence)
 	fact.ConflictsWithID = conflicts.String
 	fact.TaintSource = taintSource.String
 	createdAt, err := sqlite.ParseTime(created)

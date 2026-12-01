@@ -46,7 +46,7 @@ func AgentsCatalog() operation.Catalog {
 			{
 				ID:          operationAgentsShow,
 				Summary:     "Show one agent definition",
-				Description: "Shows one registered agent definition including its description, instructions, model route, tools, capabilities, plugins, and turn timeout.",
+				Description: "Shows one registered agent definition including its description, instructions, model route, configured tool allowlist, any allowlisted tools currently unavailable due to inactive host capabilities, capabilities, plugins, and turn timeout.",
 				Exposure:    operation.ExposureAgent,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
@@ -61,7 +61,7 @@ func AgentsCatalog() operation.Catalog {
 						Summary:   "agent definition id",
 					},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "id", "description", "instructions", "model_route", "tools", "capabilities", "plugins", "turn_timeout"),
+				Output: fieldsOutput(operation.OutputRecord, "id", "description", "instructions", "model_route", "tools", "unavailable_tools", "capabilities", "plugins", "turn_timeout"),
 			},
 		},
 	}
@@ -77,7 +77,7 @@ func BindingsCatalog() operation.Catalog {
 			{
 				ID:          operationBindingsExplain,
 				Summary:     "Show which persona a channel scope routes to",
-				Description: "Explains which persona a Discord or Telegram message scope routes to, along with the routing score and winning binding.",
+				Description: "Explains which persona a Discord or Telegram message scope routes to, along with the routing score and winning binding. Account may be omitted when exactly one account is configured for the channel.",
 				Exposure:    operation.ExposureAgent,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
@@ -95,10 +95,10 @@ func BindingsCatalog() operation.Catalog {
 					{
 						Name:      "account",
 						Kind:      operation.KindString,
-						Required:  true,
+						Required:  false,
 						MinLength: 1,
 						MaxLength: maxIDBytes,
-						Summary:   "channel account name",
+						Summary:   `configured channel account name from channels.<channel>.accounts (for example "default" or "main"; optional when only one account is configured)`,
 					},
 					{
 						Name:      "guild",

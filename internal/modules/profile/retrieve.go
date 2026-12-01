@@ -96,7 +96,7 @@ func (s *Service) Retrieve(ctx stdcontext.Context, query *RetrieveQuery, now tim
 		used += cost
 		part.Facts = append(part.Facts, ContextFact{
 			ID: hit.ID, Category: hit.Category, Key: hit.Key, Value: hit.Value,
-			Confidence: hit.Confidence, Origin: hit.Origin, Verified: hit.OwnerVerified,
+			Confidence: normalizeVerifiedConfidence(hit.OwnerVerified, hit.Confidence), Origin: hit.Origin, Verified: hit.OwnerVerified,
 		})
 	}
 	observeWith(ctx, s.observer, &Observation{Kind: ObserveContext, Facts: len(part.Facts), Tokens: used, Overridden: overridden})

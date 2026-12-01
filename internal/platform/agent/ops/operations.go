@@ -3,34 +3,56 @@ package agentops
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 type OperationDeps struct {
-	Registry *auraagent.Registry
-	Accounts []auraagent.ChannelAccount
-	Bindings []auraagent.Binding
+	Registry           *auraagent.Registry
+	Accounts           []auraagent.ChannelAccount
+	Bindings           []auraagent.Binding
+	ActiveCapabilities []string
+	ToolDefinitions    []tools.Definition
 }
 
 type Operations struct {
-	registry *auraagent.Registry
-	accounts []auraagent.ChannelAccount
-	bindings []auraagent.Binding
+	registry    *auraagent.Registry
+	accounts    []auraagent.ChannelAccount
+	bindings    []auraagent.Binding
+	hasHostCaps bool
+	activeCaps  map[string]bool
+	toolCaps    map[string][]string
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
 	if deps == nil || deps.Registry == nil {
 		return nil, fault.New(auraagent.ErrorCodeInvalidArgument, "agent operations require a registry")
 	}
-	return &Operations{
+	ops := &Operations{
 		registry: deps.Registry,
 		accounts: deps.Accounts,
 		bindings: deps.Bindings,
-	}, nil
+	}
+	if len(deps.ToolDefinitions) > 0 {
+		ops.hasHostCaps = true
+		ops.activeCaps = make(map[string]bool, len(deps.ActiveCapabilities))
+		for _, capName := range deps.ActiveCapabilities {
+			ops.activeCaps[capName] = true
+		}
+		ops.toolCaps = make(map[string][]string, len(deps.ToolDefinitions))
+		for i := range deps.ToolDefinitions {
+			def := &deps.ToolDefinitions[i]
+			if len(def.RequiredCapabilities) > 0 {
+				ops.toolCaps[def.Name] = slices.Clone(def.RequiredCapabilities)
+			}
+		}
+	}
+	return ops, nil
 }
 
 func (o *Operations) Bindings() []operation.Binding {
@@ -80,6 +102,30 @@ func (o *Operations) agentsList(ctx context.Context, _ *operation.Call) (operati
 	return operation.JSONResult(map[string]any{"rows": rows})
 }
 
+func (o *Operations) unavailableToolsFor(allowed []string) []string {
+	if o == nil || !o.hasHostCaps || len(allowed) == 0 {
+		return nil
+	}
+	var unavailable []string
+	for _, toolName := range allowed {
+		reqCaps := o.toolCaps[toolName]
+		if len(reqCaps) == 0 {
+			continue
+		}
+		var missing []string
+		for _, capName := range reqCaps {
+			if !o.activeCaps[capName] && !slices.Contains(missing, capName) {
+				missing = append(missing, capName)
+			}
+		}
+		if len(missing) > 0 {
+			slices.Sort(missing)
+			unavailable = append(unavailable, fmt.Sprintf("%s (requires %s)", toolName, strings.Join(missing, ", ")))
+		}
+	}
+	return unavailable
+}
+
 func (o *Operations) agentsShow(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	if err := o.requireRegistry(); err != nil {
 		return operation.Result{}, moduleFailure(err)
@@ -101,7 +147,7 @@ func (o *Operations) agentsShow(ctx context.Context, call *operation.Call) (oper
 	if definition.Limits.TurnTimeout > 0 {
 		turnTimeout = definition.Limits.TurnTimeout.String()
 	}
-	return operation.JSONResult(map[string]any{
+	payload := map[string]any{
 		"id":           definition.ID,
 		"description":  definition.Description,
 		"instructions": definition.Instructions,
@@ -110,7 +156,11 @@ func (o *Operations) agentsShow(ctx context.Context, call *operation.Call) (oper
 		"capabilities": definition.Capabilities,
 		"plugins":      definition.Plugins,
 		"turn_timeout": turnTimeout,
-	})
+	}
+	if unavailable := o.unavailableToolsFor(definition.Tools); len(unavailable) > 0 {
+		payload["unavailable_tools"] = unavailable
+	}
+	return operation.JSONResult(payload)
 }
 
 type explainInput struct {
@@ -196,6 +246,23 @@ func bindingLabel(in *explainInput, bindings []auraagent.Binding, index int) str
 	return strings.Join(fields, " ")
 }
 
+func configuredChannelAccounts(accounts []auraagent.ChannelAccount, channel string) []string {
+	seen := make(map[string]struct{}, len(accounts))
+	var names []string
+	for _, account := range accounts {
+		if account.Channel != channel || account.Name == "" {
+			continue
+		}
+		if _, ok := seen[account.Name]; ok {
+			continue
+		}
+		seen[account.Name] = struct{}{}
+		names = append(names, account.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
 func (o *Operations) bindingsExplain(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	if err := o.requireRegistry(); err != nil {
 		return operation.Result{}, moduleFailure(err)
@@ -214,8 +281,22 @@ func (o *Operations) bindingsExplain(ctx context.Context, call *operation.Call) 
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
+	available := configuredChannelAccounts(o.accounts, in.Channel)
+	if in.Account == "" {
+		switch len(available) {
+		case 1:
+			in.Account = available[0]
+		case 0:
+			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, fmt.Sprintf("no accounts are configured under channels.%s.accounts", in.Channel))
+		default:
+			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, fmt.Sprintf("account is required because multiple accounts are configured under channels.%s.accounts (available: %s)", in.Channel, strings.Join(available, ", ")))
+		}
+	}
 	if !router.HasAccount(in.Channel, in.Account) {
-		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, fmt.Sprintf("account %q is not configured under channels.%s.accounts", in.Account, in.Channel))
+		if len(available) == 0 {
+			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, fmt.Sprintf("account %q is not configured under channels.%s.accounts (no accounts configured)", in.Account, in.Channel))
+		}
+		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, fmt.Sprintf("account %q is not configured under channels.%s.accounts (available: %s)", in.Account, in.Channel, strings.Join(available, ", ")))
 	}
 	match, ok := router.Resolve(in.routeScope())
 	if !ok {

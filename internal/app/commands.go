@@ -726,9 +726,11 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(a.db))
 	agentOperations, err := agentops.NewOperations(&agentops.OperationDeps{
-		Registry: agentRegistry,
-		Accounts: channelAccounts(&cfg.Channels),
-		Bindings: cfg.Bindings,
+		Registry:           agentRegistry,
+		Accounts:           channelAccounts(&cfg.Channels),
+		Bindings:           cfg.Bindings,
+		ActiveCapabilities: a.result.CapabilityReport.Active(),
+		ToolDefinitions:    appconfig.BuiltinToolDefinitions(),
 	})
 	if err != nil {
 		return nil, err

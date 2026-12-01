@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strconv"
@@ -357,7 +358,7 @@ func (s *rpcSession) serve(ctx context.Context, stdout io.Reader, stdin io.Write
 					ID:      reqID,
 					Error: &rpcError{
 						Code:    -32602,
-						Message: "batch size out of bounds",
+						Message: fmt.Sprintf("batch size out of bounds: got %d, allowed 1..%d", len(params.Calls), s.cfg.MaxBatchSize),
 						Data:    &rpcErrorData{Code: ErrorCodeInvalidArgument},
 					},
 				}); wErr != nil {

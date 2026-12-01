@@ -31,7 +31,7 @@ func ToolDefinition() tools.Definition {
 	return tools.Definition{
 		Name:                 ToolName,
 		Version:              tools.Version,
-		Description:          "Execute a short Python 3 orchestration script inside the Linux sandbox to batch read-only Aura tool calls via aura.call(tool, args), aura.batch(calls), aura.list_tools(), and aura.output(value) in a single turn. Only permitted read-only tools are allowed; effectful or approval-gated tools fail closed.",
+		Description:          "Execute a short Python 3 orchestration script inside the Linux sandbox to batch read-only Aura tool calls via aura.call(tool, args), aura.batch(calls), aura.list_tools(), and aura.output(value) in a single turn. Default limits: aura.batch accepts 1-8 calls per batch (up to 4 run in parallel; split larger sets across sequential aura.batch calls) and at most 20 total tool calls per run (configurable via code_mode.max_batch_size, max_parallel_calls, and max_tool_calls). Only permitted read-only tools are allowed; effectful or approval-gated tools fail closed.",
 		Schema:               toolSchema,
 		RequiredCapabilities: []string{"exec-linux"},
 		OptIn:                true,

@@ -47,6 +47,7 @@ type Module struct {
 	extractor    *Extractor
 	health       *profileHealth
 	embedding    *EmbeddingSettings
+	logger       *slog.Logger
 	checkTimeout time.Duration
 	maxFacts     int
 	maxTokens    int
@@ -82,6 +83,11 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	if repaired, repairErr := store.RepairVerifiedConfidence(ctx); repairErr != nil {
+		logger.WarnContext(ctx, "profile verified confidence repair failed", "component", "profile", "error", repairErr)
+	} else if repaired > 0 {
+		logger.InfoContext(ctx, "repaired verified profile fact confidence", "component", "profile", "repaired_confidence", repaired)
+	}
 	var actions ActionSink
 	if deps.Sessions != nil && deps.Events != nil {
 		sink, err := NewActionSink(deps.Sessions, deps.Events)
@@ -95,6 +101,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		store:        store,
 		health:       &profileHealth{},
 		embedding:    deps.Embedding,
+		logger:       logger,
 		checkTimeout: deps.CheckTimeout,
 		maxFacts:     deps.Config.MaxContextFacts,
 		maxTokens:    deps.Config.MaxContextTokens,
@@ -193,10 +200,37 @@ func (m *Module) Extractor() *Extractor {
 	return m.extractor
 }
 
+func (m *Module) runStartupHygiene(ctx context.Context) {
+	if m == nil || ctx == nil || ctx.Err() != nil {
+		return
+	}
+	logger := m.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if m.store != nil {
+		repaired, err := m.store.RepairVerifiedConfidence(ctx)
+		if err != nil {
+			logger.WarnContext(ctx, "profile verified confidence repair failed", "component", "profile", "error", err)
+		} else if repaired > 0 {
+			logger.InfoContext(ctx, "repaired verified profile fact confidence", "component", "profile", "repaired_confidence", repaired)
+		}
+	}
+	if m.service != nil {
+		result, err := m.service.DeduplicateActiveFacts(ctx, principal.OwnerID, time.Now().UTC())
+		if err != nil {
+			logger.WarnContext(ctx, "profile duplicate fact reconciliation failed", "component", "profile", "error", err)
+		} else if result.Rejected > 0 {
+			logger.InfoContext(ctx, "reconciled duplicate profile facts", "component", "profile", "deduplicated_facts", result.Rejected)
+		}
+	}
+}
+
 func (m *Module) Run(ctx context.Context) {
 	if m == nil {
 		return
 	}
+	m.runStartupHygiene(ctx)
 	runExtractor := m.extractor != nil
 	runBackfill := m.cfg.EmbeddingEnabled && m.store != nil && m.store.EmbeddingActive()
 	switch {

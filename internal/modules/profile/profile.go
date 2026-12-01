@@ -157,6 +157,13 @@ func ConfidenceV1(evidence int) float64 {
 	return min(0.50+0.10*float64(evidence), 0.95)
 }
 
+func normalizeVerifiedConfidence(verified bool, confidence float64) float64 {
+	if verified {
+		return 1.0
+	}
+	return confidence
+}
+
 func ValueDigest(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
@@ -201,7 +208,8 @@ func (s *Service) ProposeFact(ctx stdcontext.Context, ownerID, category, key, va
 	if err := checkProposal(ownerID, category, key, value); err != nil {
 		return Fact{}, err
 	}
-	if DerivedSensitiveReason(category, key, value, s.scanner) != "" {
+	category = NormalizeDerivedCategory(category, key, value)
+	if DerivedSensitiveReason(category, key, value, s.scanner) != "" || DerivedMetaArtifactReason(category, key, value) != "" {
 		return Fact{}, fault.New(ErrorCodeProfileInvalid, "derived fact is not persistable")
 	}
 	if evidence == nil {
