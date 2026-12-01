@@ -203,6 +203,8 @@ func TestPrivateServiceEndpointParsing(t *testing.T) {
 		"http://169.254.169.254/latest/meta-data",
 		"https://169.254.169.254/search",
 		"http://169.254.169.253/search",
+		"http://[fd00:ec2::254]/latest/meta-data",
+		"https://[fd00:ec2::254]/search",
 		"http://169.254.0.1/search",
 		"http://[fe80::1]:8080/search",
 		"http://0.0.0.0:8080/search",

@@ -361,10 +361,12 @@ func TestWebSearchProvidersValidation(t *testing.T) {
 func TestConfiguredSecretsMultiProvider(t *testing.T) {
 	t.Setenv("AURA_TEST_MULTI_BRAVE", "brave-tok-1")
 	t.Setenv("AURA_TEST_MULTI_TAVILY", "tavily-tok-2")
+	t.Setenv("AURA_TEST_MULTI_BLANK", "   \t\n  ")
 	cfg := Config{
 		Provider:   ProviderDuckDuckGo,
 		MaxResults: 5,
 		Providers: []ProviderConfig{
+			{Provider: ProviderSearXNG, Endpoint: "http://127.0.0.1:8888/search", CredentialRef: secrettest.Ref("env://AURA_TEST_MULTI_BLANK")},
 			{Provider: ProviderBrave, CredentialRef: secrettest.Ref("env://AURA_TEST_MULTI_BRAVE")},
 			{Provider: ProviderTavily, CredentialRef: secrettest.Ref("env://AURA_TEST_MULTI_TAVILY")},
 			{Provider: ProviderDuckDuckGo},

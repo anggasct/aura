@@ -517,9 +517,10 @@ func NewPrivateServiceClient(endpoint ServiceEndpoint, resolver Resolver) (*http
 			}
 			dest, ok := destinationFromContext(ctx)
 			if !ok {
-				dest, err = validatePrivateDestination(ctx, endpoint, resolver)
-				if err != nil {
-					return nil, err
+				var dialErr error
+				dest, dialErr = validatePrivateDestination(ctx, endpoint, resolver)
+				if dialErr != nil {
+					return nil, dialErr
 				}
 			}
 			return dialer.DialContext(ctx, network, net.JoinHostPort(dest.IP.String(), endpoint.Port))

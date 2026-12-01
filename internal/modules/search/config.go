@@ -284,7 +284,7 @@ func (c *Config) ConfiguredSecrets() []string {
 			continue
 		}
 		value, err := entry.CredentialRef.Reference().Resolve()
-		if err != nil || value == "" {
+		if err != nil || strings.TrimSpace(value) == "" {
 			continue
 		}
 		if !slices.Contains(secrets, value) {

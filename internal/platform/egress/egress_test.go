@@ -684,6 +684,7 @@ func TestPrivateServiceClientEnforcesPinningAndSSRFGuards(t *testing.T) {
 			"embedded creds":      {targetURL: "http://user:pw@searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("192.168.1.50")}},
 			"dns to metadata":     {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("169.254.169.254")}},
 			"dns to metadata alt": {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("169.254.169.253")}},
+			"dns to metadata v6":  {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("fd00:ec2::254")}},
 			"dns to link-local":   {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("169.254.0.1")}},
 			"dns to ipv6 ll":      {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("fe80::1")}},
 			"dns to loopback":     {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("127.0.0.1")}},
@@ -718,6 +719,8 @@ func TestPrivateServiceClientEnforcesPinningAndSSRFGuards(t *testing.T) {
 		badEndpoints := []ServiceEndpoint{
 			{Scheme: "ftp", Host: "192.168.1.50", Port: "8080"},
 			{Scheme: "http", Host: "169.254.169.254", Port: "80"},
+			{Scheme: "http", Host: "fd00:ec2::254", Port: "80"},
+			{Scheme: "https", Host: "fd00:ec2::254", Port: "443"},
 			{Scheme: "http", Host: "93.184.216.34", Port: "80"},
 			{Scheme: "https", Host: "127.0.0.1", Port: "8888", Loopback: true},
 			{Scheme: "http", Host: "192.168.1.50", Port: "0"},
