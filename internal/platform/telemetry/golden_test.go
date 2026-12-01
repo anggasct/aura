@@ -88,6 +88,10 @@ func TestMetricNamesPinned(t *testing.T) {
 
 		"MetricScheduleTriggersTotal": MetricScheduleTriggersTotal,
 		"MetricWebhookTriggersTotal":  MetricWebhookTriggersTotal,
+
+		"MetricSearchRequestsTotal":         MetricSearchRequestsTotal,
+		"MetricSearchProviderAttemptsTotal": MetricSearchProviderAttemptsTotal,
+		"MetricSearchProviderDuration":      MetricSearchProviderDuration,
 	}
 	want := map[string]string{
 		"MetricTurnsTotal":            "runtime.turns.total",
@@ -140,6 +144,10 @@ func TestMetricNamesPinned(t *testing.T) {
 
 		"MetricScheduleTriggersTotal": "schedule.triggers.total",
 		"MetricWebhookTriggersTotal":  "webhook.triggers.total",
+
+		"MetricSearchRequestsTotal":         "search.requests.total",
+		"MetricSearchProviderAttemptsTotal": "search.provider.attempts.total",
+		"MetricSearchProviderDuration":      "search.provider.duration",
 	}
 	for name, got := range metrics {
 		if got != want[name] {
@@ -263,6 +271,9 @@ func TestMetricLabelsBounded(t *testing.T) {
 		{MetricMCPResponseSize, []string{AttrMCPServer, AttrMCPProtocol, AttrMCPOutcome}},
 		{MetricPluginReloadEventsTotal, []string{AttrPluginReloadAction, AttrPluginReloadOutcome}},
 		{MetricPluginReloadDrainDuration, []string{AttrPluginReloadAction}},
+		{MetricSearchRequestsTotal, []string{AttrSearchProvider, AttrOutcome, AttrSearchFallbackCount}},
+		{MetricSearchProviderAttemptsTotal, []string{AttrSearchProvider, AttrOutcome}},
+		{MetricSearchProviderDuration, []string{AttrSearchProvider, AttrOutcome}},
 	}
 	for _, tc := range cases {
 		got := AllowedMetricLabels(tc.metric)
@@ -281,19 +292,22 @@ func TestMetricLabelsBounded(t *testing.T) {
 func TestMetricLabelsExcludeHighCardinality(t *testing.T) {
 	highCardinality := []string{AttrSessionID, AttrTurnID}
 	for metric, labels := range map[string][]string{
-		MetricTurnsTotal:                AllowedMetricLabels(MetricTurnsTotal),
-		MetricTurnDuration:              AllowedMetricLabels(MetricTurnDuration),
-		MetricModelDuration:             AllowedMetricLabels(MetricModelDuration),
-		MetricToolCallsTotal:            AllowedMetricLabels(MetricToolCallsTotal),
-		MetricToolCallDuration:          AllowedMetricLabels(MetricToolCallDuration),
-		MetricMemoryRecallsTotal:        AllowedMetricLabels(MetricMemoryRecallsTotal),
-		MetricMemoryRecallDuration:      AllowedMetricLabels(MetricMemoryRecallDuration),
-		MetricMemoryRecallDocuments:     AllowedMetricLabels(MetricMemoryRecallDocuments),
-		MetricMCPCallsTotal:             AllowedMetricLabels(MetricMCPCallsTotal),
-		MetricMCPCallDuration:           AllowedMetricLabels(MetricMCPCallDuration),
-		MetricMCPResponseSize:           AllowedMetricLabels(MetricMCPResponseSize),
-		MetricPluginReloadEventsTotal:   AllowedMetricLabels(MetricPluginReloadEventsTotal),
-		MetricPluginReloadDrainDuration: AllowedMetricLabels(MetricPluginReloadDrainDuration),
+		MetricTurnsTotal:                  AllowedMetricLabels(MetricTurnsTotal),
+		MetricTurnDuration:                AllowedMetricLabels(MetricTurnDuration),
+		MetricModelDuration:               AllowedMetricLabels(MetricModelDuration),
+		MetricToolCallsTotal:              AllowedMetricLabels(MetricToolCallsTotal),
+		MetricToolCallDuration:            AllowedMetricLabels(MetricToolCallDuration),
+		MetricMemoryRecallsTotal:          AllowedMetricLabels(MetricMemoryRecallsTotal),
+		MetricMemoryRecallDuration:        AllowedMetricLabels(MetricMemoryRecallDuration),
+		MetricMemoryRecallDocuments:       AllowedMetricLabels(MetricMemoryRecallDocuments),
+		MetricMCPCallsTotal:               AllowedMetricLabels(MetricMCPCallsTotal),
+		MetricMCPCallDuration:             AllowedMetricLabels(MetricMCPCallDuration),
+		MetricMCPResponseSize:             AllowedMetricLabels(MetricMCPResponseSize),
+		MetricPluginReloadEventsTotal:     AllowedMetricLabels(MetricPluginReloadEventsTotal),
+		MetricPluginReloadDrainDuration:   AllowedMetricLabels(MetricPluginReloadDrainDuration),
+		MetricSearchRequestsTotal:         AllowedMetricLabels(MetricSearchRequestsTotal),
+		MetricSearchProviderAttemptsTotal: AllowedMetricLabels(MetricSearchProviderAttemptsTotal),
+		MetricSearchProviderDuration:      AllowedMetricLabels(MetricSearchProviderDuration),
 	} {
 		for _, label := range labels {
 			for _, hc := range highCardinality {

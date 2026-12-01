@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/anggasct/aura/internal/modules/search"
@@ -115,10 +116,21 @@ func AdditionalConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 	}
 	var secrets []ConfiguredSecret
 	if cfg.Tools != nil {
-		if ref := cfg.Tools.WebSearch.CredentialRef.Reference(); ref.Env != "" || ref.File != "" {
-			entry := referenceSecret("web_search_credential", ref)
-			entry.Optional = cfg.Tools.WebSearch.CredentialRef == search.DefaultCredentialRef(cfg.Tools.WebSearch.Provider)
-			secrets = append(secrets, entry)
+		if len(cfg.Tools.WebSearch.Providers) == 0 {
+			if ref := cfg.Tools.WebSearch.CredentialRef.Reference(); ref.Env != "" || ref.File != "" {
+				entry := referenceSecret("web_search_credential", ref)
+				entry.Optional = cfg.Tools.WebSearch.CredentialRef == search.DefaultCredentialRef(cfg.Tools.WebSearch.Provider)
+				secrets = append(secrets, entry)
+			}
+		} else {
+			for i := range cfg.Tools.WebSearch.Providers {
+				p := &cfg.Tools.WebSearch.Providers[i]
+				if ref := p.CredentialRef.Reference(); ref.Env != "" || ref.File != "" {
+					entry := referenceSecret("web_search_credential_"+strconv.Itoa(i)+"_"+p.Provider, ref)
+					entry.Optional = p.CredentialRef == search.DefaultCredentialRef(p.Provider)
+					secrets = append(secrets, entry)
+				}
+			}
 		}
 	}
 	if ref := cfg.Telemetry.CredentialRef.Reference(); ref.Env != "" || ref.File != "" {

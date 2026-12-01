@@ -378,7 +378,9 @@ func configuredSecretValues(cfg *Config) []string {
 		}
 	}
 	if cfg.Tools != nil {
-		add(resolveSecretRef(cfg.Tools.WebSearch.CredentialRef))
+		for _, entry := range cfg.Tools.WebSearch.EffectiveProviders() {
+			add(resolveSecretRef(entry.CredentialRef))
+		}
 	}
 	for i := range cfg.Channels.Discord.Accounts {
 		add(resolveSecretRef(cfg.Channels.Discord.Accounts[i].BotTokenRef))

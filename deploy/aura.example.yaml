@@ -58,6 +58,22 @@ tools:
   web_search:
     provider: duckduckgo
     max_results: 5
+    # Optional ordered fallback chain (replaces top-level provider when set).
+    # Leave commented for zero-key DuckDuckGo out of the box.
+    # providers:
+    #   - provider: searxng
+    #     endpoint: http://127.0.0.1:8888/search
+    #     timeout: 6s
+    #     # Set allow_private_endpoint: true only for a trusted LAN SearXNG host.
+    #     # allow_private_endpoint: true
+    #   - provider: brave
+    #     credential_ref: env://AURA_BRAVE_API_KEY
+    #     timeout: 8s
+    #   - provider: tavily
+    #     credential_ref: env://AURA_TAVILY_API_KEY
+    #     timeout: 8s
+    #   - provider: duckduckgo
+    #     timeout: 10s
   # Optional native local git tools (opt-in for coding/workspace owners).
   # Disabled by default so chat-only setups have zero git tool-catalog clutter.
   # git:

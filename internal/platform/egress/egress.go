@@ -165,16 +165,28 @@ func ValidateLiteralDestination(raw string) error {
 }
 
 func rejectIP(ip net.IP) error {
+	if err := rejectCommonBlockedIP(ip, false); err != nil {
+		return err
+	}
+	if ipIsPrivate(ip) {
+		return fmt.Errorf("private address %s", ip)
+	}
+	return nil
+}
+
+func rejectPrivateServiceIP(ip net.IP, allowLoopback bool) error {
+	return rejectCommonBlockedIP(ip, allowLoopback)
+}
+
+func rejectCommonBlockedIP(ip net.IP, allowLoopback bool) error {
 	for _, blocked := range cloudMetadataIPs {
 		if ip.Equal(blocked) {
 			return fmt.Errorf("cloud metadata address %s", ip)
 		}
 	}
 	switch {
-	case ip.IsLoopback():
+	case !allowLoopback && ip.IsLoopback():
 		return fmt.Errorf("loopback address %s", ip)
-	case ip.IsPrivate():
-		return fmt.Errorf("private address %s", ip)
 	case ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast():
 		return fmt.Errorf("link-local address %s", ip)
 	case ip.IsUnspecified():
@@ -185,6 +197,13 @@ func rejectIP(ip net.IP) error {
 		return fmt.Errorf("special-purpose address %s", ip)
 	}
 	return nil
+}
+
+func ipIsPrivate(ip net.IP) bool {
+	if ip4 := ip.To4(); ip4 != nil {
+		return ip4.IsPrivate()
+	}
+	return ip.IsPrivate()
 }
 
 type PinnedDialer struct {
@@ -385,4 +404,136 @@ func NewLoopbackClient(authority string) (*http.Client, error) {
 		},
 	}
 	return &http.Client{Transport: transport}, nil
+}
+
+type privateServiceTransport struct {
+	endpoint ServiceEndpoint
+	pinned   string
+	resolver Resolver
+	next     http.RoundTripper
+}
+
+func (t *privateServiceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, Errorf(ErrorCodeEgressDenied, "destination URL is required")
+	}
+	if req.URL.Scheme != t.endpoint.Scheme {
+		return nil, Errorf(ErrorCodeEgressDenied, "scheme %q does not match configured endpoint", req.URL.Scheme)
+	}
+	if req.URL.User != nil {
+		return nil, Errorf(ErrorCodeEgressDenied, "credentials in the destination URL are not allowed")
+	}
+	reqPort, err := servicePort(req.URL)
+	if err != nil {
+		return nil, Errorf(ErrorCodeEgressDenied, "destination port is not valid")
+	}
+	reqAuthority := joinHostPort(strings.ToLower(req.URL.Hostname()), reqPort)
+	if reqAuthority != t.pinned {
+		return nil, Errorf(ErrorCodeEgressDenied, "private service client dials only its configured endpoint")
+	}
+	destination, err := validatePrivateDestination(req.Context(), t.endpoint, t.resolver)
+	if err != nil {
+		return nil, err
+	}
+	return t.next.RoundTrip(req.WithContext(withDestination(req.Context(), destination)))
+}
+
+func (t *privateServiceTransport) CloseIdleConnections() {
+	if closer, ok := t.next.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+func validatePrivateDestination(ctx context.Context, endpoint ServiceEndpoint, resolver Resolver) (Destination, error) {
+	host := strings.ToLower(endpoint.Host)
+	if addr, err := netip.ParseAddr(host); err == nil {
+		ip := net.IP(addr.Unmap().AsSlice())
+		if err := validatePrivateResolvedIP(ip, endpoint); err != nil {
+			return Destination{}, err
+		}
+		return Destination{Host: host, IP: ip}, nil
+	}
+	ips, err := resolver.LookupIP(ctx, host)
+	if err != nil {
+		return Destination{}, Errorf(ErrorCodeEgressDenied, "cannot resolve %q: %v", host, err)
+	}
+	if len(ips) == 0 {
+		return Destination{}, Errorf(ErrorCodeEgressDenied, "no addresses for %q", host)
+	}
+	for _, ip := range ips {
+		if err := validatePrivateResolvedIP(ip, endpoint); err != nil {
+			return Destination{}, err
+		}
+	}
+	return Destination{Host: host, IP: ips[0]}, nil
+}
+
+func validatePrivateResolvedIP(ip net.IP, endpoint ServiceEndpoint) error {
+	if err := rejectPrivateServiceIP(ip, endpoint.Loopback); err != nil {
+		return Errorf(ErrorCodeEgressDenied, "%v", err)
+	}
+	if endpoint.Scheme == "http" && !endpoint.Loopback && !ipIsPrivate(ip) {
+		return Errorf(ErrorCodeEgressDenied, "cleartext http requires a private or loopback address, got %s", ip)
+	}
+	return nil
+}
+
+func NewPrivateServiceClient(endpoint ServiceEndpoint, resolver Resolver) (*http.Client, error) {
+	if endpoint.Scheme != "http" && endpoint.Scheme != "https" {
+		return nil, Errorf(ErrorCodeEgressDenied, "private service scheme must be http or https")
+	}
+	if endpoint.Host == "" || strings.ContainsAny(endpoint.Host, "%\\") {
+		return nil, Errorf(ErrorCodeEgressDenied, "private service host is required")
+	}
+	number, err := strconv.Atoi(endpoint.Port)
+	if err != nil || number < 1 || number > 65535 || strconv.Itoa(number) != endpoint.Port {
+		return nil, Errorf(ErrorCodeEgressDenied, "private service port must be between 1 and 65535")
+	}
+	endpoint.Host = strings.ToLower(endpoint.Host)
+	if endpoint.Loopback {
+		if endpoint.Scheme != "http" || (endpoint.Host != serviceLoopbackIPv4 && endpoint.Host != serviceLoopbackIPv6) {
+			return nil, Errorf(ErrorCodeEgressDenied, "loopback private service must use http on 127.0.0.1 or ::1")
+		}
+	} else {
+		if err := rejectLoopbackLookalike(endpoint.Host); err != nil {
+			return nil, Errorf(ErrorCodeEgressDenied, "%v", err)
+		}
+		if addr, err := netip.ParseAddr(endpoint.Host); err == nil {
+			if err := validatePrivateResolvedIP(net.IP(addr.Unmap().AsSlice()), endpoint); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if resolver == nil {
+		resolver = systemResolver{}
+	}
+	pinned := endpoint.Authority()
+	dialer := &net.Dialer{}
+	inner := &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if !strings.EqualFold(address, pinned) {
+				return nil, Errorf(ErrorCodeEgressDenied, "private service client dials only its configured endpoint")
+			}
+			dest, ok := destinationFromContext(ctx)
+			if !ok {
+				dest, err = validatePrivateDestination(ctx, endpoint, resolver)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(dest.IP.String(), endpoint.Port))
+		},
+	}
+	return &http.Client{
+		Transport: &privateServiceTransport{
+			endpoint: endpoint,
+			pinned:   pinned,
+			resolver: resolver,
+			next:     inner,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, nil
 }

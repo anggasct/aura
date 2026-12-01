@@ -2,6 +2,7 @@ package search
 
 import (
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/egress"
@@ -19,6 +20,9 @@ type Deps struct {
 	Timeout      time.Duration
 	MaxBodyBytes int64
 	Resolver     egress.Resolver
+	Logger       *slog.Logger
+	Telemetry    TelemetryRecorder
+	Now          func() time.Time
 }
 
 type Module struct {
@@ -42,23 +46,38 @@ func New(deps *Deps) (*Module, error) {
 	if maxBodyBytes == 0 {
 		maxBodyBytes = defaultMaxBodyBytes
 	}
-	options := &Options{
-		Provider:      cfg.Provider,
-		CredentialRef: cfg.CredentialRef,
-		Timeout:       timeout,
-		MaxResults:    cfg.MaxResults,
-		MaxBodyBytes:  maxBodyBytes,
-		Resolver:      deps.Resolver,
+	effective := cfg.EffectiveProviders()
+	providerOpts := make([]ProviderOptions, 0, len(effective))
+	for i := range effective {
+		entry := effective[i]
+		item := ProviderOptions{
+			Provider:             entry.Provider,
+			CredentialRef:        entry.CredentialRef,
+			AllowPrivateEndpoint: entry.AllowPrivateEndpoint,
+			Timeout:              time.Duration(entry.Timeout),
+		}
+		if entry.Endpoint != "" {
+			endpoint, err := entry.SearchEndpoint()
+			if err != nil {
+				return nil, fmt.Errorf("web search endpoint: %w", err)
+			}
+			item.Endpoint = endpoint.URL()
+			if endpoint.Loopback {
+				item.LoopbackAuthority = endpoint.Authority()
+			}
+		}
+		providerOpts = append(providerOpts, item)
 	}
-	if cfg.Endpoint != "" {
-		endpoint, err := cfg.SearchEndpoint()
-		if err != nil {
-			return nil, fmt.Errorf("web search endpoint: %w", err)
-		}
-		options.Endpoint = endpoint.URL()
-		if endpoint.Loopback {
-			options.LoopbackAuthority = endpoint.Authority()
-		}
+	options := &Options{
+		Providers:    providerOpts,
+		Circuit:      cfg.Circuit,
+		Timeout:      timeout,
+		MaxResults:   cfg.MaxResults,
+		MaxBodyBytes: maxBodyBytes,
+		Resolver:     deps.Resolver,
+		Logger:       deps.Logger,
+		Telemetry:    deps.Telemetry,
+		Now:          deps.Now,
 	}
 	adapter, err := NewAdapter(options)
 	if err != nil {

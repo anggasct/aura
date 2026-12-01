@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
@@ -31,15 +33,37 @@ const (
 	detailRateLimited   = "search provider rate or usage limit reached"
 )
 
+type TelemetryRecorder interface {
+	RecordSearchRequest(ctx context.Context, provider, outcome, fallbackCount string)
+	RecordSearchAttempt(ctx context.Context, provider, outcome string, duration time.Duration)
+}
+
+type ProviderOptions struct {
+	Provider             string
+	CredentialRef        secret.Ref
+	Endpoint             string
+	LoopbackAuthority    string
+	AllowPrivateEndpoint bool
+	Timeout              time.Duration
+
+	client *http.Client
+}
+
 type Options struct {
-	Provider          string
-	CredentialRef     secret.Ref
-	Endpoint          string
-	LoopbackAuthority string
-	Timeout           time.Duration
-	MaxResults        int
-	MaxBodyBytes      int64
-	Resolver          egress.Resolver
+	Provider             string
+	CredentialRef        secret.Ref
+	Endpoint             string
+	LoopbackAuthority    string
+	AllowPrivateEndpoint bool
+	Providers            []ProviderOptions
+	Circuit              *CircuitConfig
+	Timeout              time.Duration
+	MaxResults           int
+	MaxBodyBytes         int64
+	Resolver             egress.Resolver
+	Logger               *slog.Logger
+	Telemetry            TelemetryRecorder
+	Now                  func() time.Time
 
 	client *http.Client
 }
@@ -72,22 +96,30 @@ type searchResult struct {
 	Snippet string `json:"snippet"`
 }
 
+type providerSlot struct {
+	index          int
+	name           string
+	impl           provider
+	credentialMode credentialMode
+	credentialRef  secret.Ref
+	timeout        time.Duration
+	client         *http.Client
+	breaker        *resilience.Supervisor
+}
+
 type searcher struct {
-	provider   provider
-	credential credentialMode
-	options    *Options
-	client     *http.Client
+	slots        []providerSlot
+	timeout      time.Duration
+	maxResults   int
+	maxBodyBytes int64
+	logger       *slog.Logger
+	telemetry    TelemetryRecorder
+	now          func() time.Time
 }
 
 func NewAdapter(options *Options) (toolbroker.Adapter, error) {
 	if options == nil {
 		return nil, errors.New("search: options must not be nil")
-	}
-	optionsCopy := *options
-	options = &optionsCopy
-	selected, mode, err := selectProvider(options)
-	if err != nil {
-		return nil, err
 	}
 	if options.Timeout <= 0 {
 		return nil, errors.New("search: timeout must be positive")
@@ -98,37 +130,125 @@ func NewAdapter(options *Options) (toolbroker.Adapter, error) {
 	if options.MaxBodyBytes <= 0 {
 		return nil, errors.New("search: body limit must be positive")
 	}
-	client, err := buildClient(options)
-	if err != nil {
-		return nil, err
+
+	entries := options.Providers
+	if len(entries) == 0 {
+		entries = []ProviderOptions{{
+			Provider:             options.Provider,
+			CredentialRef:        options.CredentialRef,
+			Endpoint:             options.Endpoint,
+			LoopbackAuthority:    options.LoopbackAuthority,
+			AllowPrivateEndpoint: options.AllowPrivateEndpoint,
+			client:               options.client,
+		}}
 	}
-	instance := &searcher{provider: selected, credential: mode, options: options, client: client}
+	if len(entries) > MaxProviders {
+		return nil, fmt.Errorf("search: at most %d providers are supported", MaxProviders)
+	}
+
+	circuitCfg := DefaultCircuitConfig()
+	if options.Circuit != nil {
+		if err := options.Circuit.Validate(); err != nil {
+			return nil, fmt.Errorf("search: invalid circuit config: %w", err)
+		}
+		circuitCfg = *options.Circuit
+	}
+	resCfg := resilience.DefaultCircuitConfig()
+	resCfg.FailureThreshold = circuitCfg.FailureThreshold
+	resCfg.OpenDuration = circuitCfg.OpenDuration
+	resCfg.MaxOpenDuration = circuitCfg.MaxOpenDuration
+
+	nowFn := options.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	logger := options.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	slots := make([]providerSlot, 0, len(entries))
+	for i := range entries {
+		entry := entries[i]
+		selected, mode, err := selectProvider(&entry)
+		if err != nil {
+			return nil, err
+		}
+		client, err := buildSlotClient(&entry, options.Resolver)
+		if err != nil {
+			return nil, err
+		}
+		slotTimeout := entry.Timeout
+		if slotTimeout <= 0 {
+			if len(entries) > 1 {
+				slotTimeout = min(DefaultProviderTimeout, options.Timeout)
+			} else {
+				slotTimeout = options.Timeout
+			}
+		}
+		breaker := resilience.NewSupervisor(
+			resilience.DependencySearch,
+			fmt.Sprintf("%d:%s", i, entry.Provider),
+			resCfg,
+			nowFn,
+			nil,
+		)
+		slots = append(slots, providerSlot{
+			index:          i,
+			name:           entry.Provider,
+			impl:           selected,
+			credentialMode: mode,
+			credentialRef:  entry.CredentialRef,
+			timeout:        slotTimeout,
+			client:         client,
+			breaker:        breaker,
+		})
+	}
+
+	instance := &searcher{
+		slots:        slots,
+		timeout:      options.Timeout,
+		maxResults:   options.MaxResults,
+		maxBodyBytes: options.MaxBodyBytes,
+		logger:       logger,
+		telemetry:    options.Telemetry,
+		now:          nowFn,
+	}
 	return instance.run, nil
 }
 
-func selectProvider(options *Options) (provider, credentialMode, error) {
-	switch options.Provider {
+func selectProvider(entry *ProviderOptions) (provider, credentialMode, error) {
+	switch entry.Provider {
 	case ProviderDuckDuckGo:
-		if !options.CredentialRef.IsZero() {
+		if !entry.CredentialRef.IsZero() {
 			return nil, credentialNever, errors.New("search: provider duckduckgo does not take a credential")
 		}
-		return duckDuckGo{}, credentialNever, rejectEndpoint(options)
+		if entry.AllowPrivateEndpoint {
+			return nil, credentialNever, errors.New("search: provider duckduckgo does not accept private endpoints")
+		}
+		return duckDuckGo{}, credentialNever, rejectEndpoint(entry)
 	case ProviderBrave:
-		return brave{}, credentialRequired, rejectEndpoint(options)
+		if entry.AllowPrivateEndpoint {
+			return nil, credentialNever, errors.New("search: provider brave does not accept private endpoints")
+		}
+		return brave{}, credentialRequired, rejectEndpoint(entry)
 	case ProviderTavily:
-		return tavily{}, credentialRequired, rejectEndpoint(options)
+		if entry.AllowPrivateEndpoint {
+			return nil, credentialNever, errors.New("search: provider tavily does not accept private endpoints")
+		}
+		return tavily{}, credentialRequired, rejectEndpoint(entry)
 	case ProviderSearXNG:
-		if options.Endpoint == "" {
+		if entry.Endpoint == "" {
 			return nil, credentialNever, errors.New("search: provider searxng requires an endpoint")
 		}
-		return searXNG{endpoint: options.Endpoint}, credentialOptional, nil
+		return searXNG{endpoint: entry.Endpoint}, credentialOptional, nil
 	}
 	return nil, credentialNever, errors.New("search: unsupported provider")
 }
 
-func rejectEndpoint(options *Options) error {
-	if options.Endpoint != "" || options.LoopbackAuthority != "" {
-		return fmt.Errorf("search: provider %s does not accept an endpoint", options.Provider)
+func rejectEndpoint(entry *ProviderOptions) error {
+	if entry.Endpoint != "" || entry.LoopbackAuthority != "" {
+		return fmt.Errorf("search: provider %s does not accept an endpoint", entry.Provider)
 	}
 	return nil
 }
@@ -138,27 +258,49 @@ func refuseRedirect(_ *http.Request, _ []*http.Request) error {
 }
 
 func buildClient(options *Options) (*http.Client, error) {
+	entry := ProviderOptions{
+		Provider:             options.Provider,
+		CredentialRef:        options.CredentialRef,
+		Endpoint:             options.Endpoint,
+		LoopbackAuthority:    options.LoopbackAuthority,
+		AllowPrivateEndpoint: options.AllowPrivateEndpoint,
+		client:               options.client,
+	}
+	return buildSlotClient(&entry, options.Resolver)
+}
+
+func buildSlotClient(entry *ProviderOptions, resolver egress.Resolver) (*http.Client, error) {
 	var client *http.Client
 	switch {
-	case options.client != nil:
-		copied := *options.client
+	case entry.client != nil:
+		copied := *entry.client
 		client = &copied
-	case options.LoopbackAuthority != "":
-		if err := validateLoopbackEndpoint(options.Endpoint, options.LoopbackAuthority); err != nil {
+	case entry.AllowPrivateEndpoint:
+		parsed, err := egress.ParsePrivateServiceEndpoint(entry.Endpoint)
+		if err != nil {
+			return nil, fmt.Errorf("search: private endpoint: %w", err)
+		}
+		privateClient, err := egress.NewPrivateServiceClient(parsed, resolver)
+		if err != nil {
+			return nil, fmt.Errorf("search: private service client: %w", err)
+		}
+		client = privateClient
+	case entry.LoopbackAuthority != "":
+		if err := validateLoopbackEndpoint(entry.Endpoint, entry.LoopbackAuthority); err != nil {
 			return nil, err
 		}
-		loopback, err := egress.NewLoopbackClient(options.LoopbackAuthority)
+		loopback, err := egress.NewLoopbackClient(entry.LoopbackAuthority)
 		if err != nil {
 			return nil, fmt.Errorf("search: loopback client: %w", err)
 		}
 		client = loopback
 	default:
-		if options.Endpoint != "" {
-			if err := egress.ValidateDestinationShape(options.Endpoint); err != nil {
+		if entry.Endpoint != "" {
+			if err := egress.ValidateDestinationShape(entry.Endpoint); err != nil {
 				return nil, fmt.Errorf("search: endpoint is not a permitted destination: %w", err)
 			}
 		}
-		client = egress.NewAPIClient(options.Resolver)
+		client = egress.NewAPIClient(resolver)
 	}
 	client.CheckRedirect = refuseRedirect
 	return client, nil
@@ -180,78 +322,231 @@ func (s *searcher) run(ctx context.Context, request *toolbroker.ToolRequest, con
 	if err := json.Unmarshal(request.Arguments, &args); err != nil || strings.TrimSpace(args.Query) == "" {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "query must be a non-empty string")
 	}
-	topN := s.options.MaxResults
+	topN := s.maxResults
 	if args.MaxResults > 0 && args.MaxResults < topN {
 		topN = args.MaxResults
 	}
-	credential, err := s.resolveCredential()
-	if err != nil {
-		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "search credential is unavailable")
+
+	overallTimeout := s.timeout
+	if constraints.Timeout > 0 && constraints.Timeout < overallTimeout {
+		overallTimeout = constraints.Timeout
 	}
-	vault := secret.New()
-	vault.Set("provider", credential)
-	timeout := s.options.Timeout
-	if constraints.Timeout > 0 && constraints.Timeout < timeout {
-		timeout = constraints.Timeout
-	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	runCtx, cancel := context.WithTimeout(ctx, overallTimeout)
 	defer cancel()
 	if !request.Deadline.IsZero() {
 		deadlineCtx, deadlineCancel := context.WithDeadline(runCtx, request.Deadline)
 		defer deadlineCancel()
 		runCtx = deadlineCtx
 	}
-	httpRequest, err := s.provider.newRequest(runCtx, args.Query, topN, credential)
-	if err != nil {
-		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "build search request")
+
+	vault := secret.New()
+	fallbackCount := 0
+	circuitOpenCount := 0
+	var lastErr error
+
+	for i := range s.slots {
+		slot := &s.slots[i]
+		if ctx.Err() != nil {
+			s.recordRequest(ctx, "none", contextOutcome(ctx.Err()), fallbackBucket(fallbackCount))
+			return toolbroker.ToolResult{}, transportError(ctx.Err())
+		}
+		if runCtx.Err() != nil {
+			s.recordRequest(ctx, "none", "timeout", fallbackBucket(fallbackCount))
+			if len(s.slots) == 1 {
+				if lastErr != nil {
+					return toolbroker.ToolResult{}, lastErr
+				}
+				return toolbroker.ToolResult{}, context.DeadlineExceeded
+			}
+			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "all configured search providers failed")
+		}
+
+		permit, err := slot.breaker.AllowCall()
+		if err != nil {
+			circuitOpenCount++
+			s.recordAttempt(ctx, slot.name, "circuit_open", 0)
+			s.logger.WarnContext(ctx, "web search provider skipped",
+				"component", "search",
+				"provider", slot.name,
+				"reason", "circuit_open",
+				"slot_index", slot.index,
+			)
+			if len(s.slots) == 1 {
+				lastErr = toolbroker.Errorf(toolbroker.ResultExecutionFailed, "search provider circuit is open")
+			}
+			fallbackCount++
+			continue
+		}
+
+		start := s.now()
+		credential, credErr := slot.resolveCredential()
+		if credErr != nil {
+			elapsed := s.elapsed(start)
+			permit.Complete(resilience.ProbeFailure, "credential_unavailable")
+			s.recordAttempt(ctx, slot.name, "credential_unavailable", elapsed)
+			s.logger.WarnContext(ctx, "web search provider failed",
+				"component", "search",
+				"provider", slot.name,
+				"reason", "credential_unavailable",
+				"slot_index", slot.index,
+				"latency_ms", elapsed.Milliseconds(),
+			)
+			lastErr = toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "search credential is unavailable")
+			fallbackCount++
+			continue
+		}
+		if credential != "" {
+			vault.Set(fmt.Sprintf("provider_%d", slot.index), credential)
+		}
+
+		attemptCtx, attemptCancel := context.WithTimeout(runCtx, slot.timeout)
+		parsed, attemptErr := s.executeSlot(attemptCtx, slot, args.Query, topN, credential)
+		attemptCancel()
+		elapsed := s.elapsed(start)
+
+		if attemptErr == nil {
+			permit.Complete(resilience.ProbeSuccess, "")
+			s.recordAttempt(ctx, slot.name, "ok", elapsed)
+			s.seedVaultWithConfiguredSecrets(vault)
+			results := make([]searchResult, 0, min(topN, len(parsed)))
+			for _, item := range parsed {
+				if len(results) == topN {
+					break
+				}
+				if item.URL == "" {
+					continue
+				}
+				results = append(results, searchResult{
+					Title:   secret.RedactSensitive(vault.Redact(item.Title), nil),
+					URL:     secret.RedactSensitive(vault.Redact(item.URL), nil),
+					Snippet: secret.RedactSensitive(vault.Redact(item.Snippet), nil),
+				})
+			}
+			encoded, err := json.Marshal(result{Results: results})
+			if err != nil {
+				return toolbroker.ToolResult{}, fmt.Errorf("search: encode result: %w", err)
+			}
+			reqOutcome := "ok"
+			if fallbackCount > 0 {
+				reqOutcome = "fallback_ok"
+			}
+			s.recordRequest(ctx, slot.name, reqOutcome, fallbackBucket(fallbackCount))
+			s.logger.InfoContext(ctx, "web search completed",
+				"component", "search",
+				"provider", slot.name,
+				"status", reqOutcome,
+				"fallback_count", fallbackCount,
+				"latency_ms", elapsed.Milliseconds(),
+			)
+			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: encoded}, nil
+		}
+
+		if ctx.Err() != nil {
+			permit.Complete(resilience.ProbeNeutral, "")
+			outcome := contextOutcome(ctx.Err())
+			s.recordAttempt(ctx, slot.name, outcome, elapsed)
+			s.recordRequest(ctx, "none", outcome, fallbackBucket(fallbackCount))
+			return toolbroker.ToolResult{}, transportError(ctx.Err())
+		}
+
+		if isNonFailoverRejection(attemptErr) {
+			permit.Complete(resilience.ProbeNeutral, "")
+			s.recordAttempt(ctx, slot.name, "rejected", elapsed)
+			s.recordRequest(ctx, slot.name, "rejected", fallbackBucket(fallbackCount))
+			return toolbroker.ToolResult{}, attemptErr
+		}
+
+		reason := classifyFailureReason(attemptErr)
+		permit.Complete(resilience.ProbeFailure, reason)
+		s.recordAttempt(ctx, slot.name, reason, elapsed)
+		s.logger.WarnContext(ctx, "web search provider failed",
+			"component", "search",
+			"provider", slot.name,
+			"reason", reason,
+			"slot_index", slot.index,
+			"latency_ms", elapsed.Milliseconds(),
+		)
+		lastErr = attemptErr
+		fallbackCount++
 	}
-	response, err := s.client.Do(httpRequest)
+
+	reqOutcome := "failed"
+	if circuitOpenCount == len(s.slots) {
+		reqOutcome = "circuit_open"
+	}
+	s.recordRequest(ctx, "none", reqOutcome, fallbackBucket(fallbackCount))
+	if len(s.slots) == 1 {
+		return toolbroker.ToolResult{}, lastErr
+	}
+	return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "all configured search providers failed")
+}
+
+func (s *searcher) executeSlot(ctx context.Context, slot *providerSlot, query string, topN int, credential string) ([]searchResult, error) {
+	httpRequest, err := slot.impl.newRequest(ctx, query, topN, credential)
 	if err != nil {
-		return toolbroker.ToolResult{}, transportError(err)
+		return nil, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "build search request")
+	}
+	response, err := slot.client.Do(httpRequest)
+	if err != nil {
+		return nil, transportError(err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if err := statusError(response.StatusCode); err != nil {
-		return toolbroker.ToolResult{}, err
+		return nil, err
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, s.options.MaxBodyBytes+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, s.maxBodyBytes+1))
 	if err != nil {
-		return toolbroker.ToolResult{}, transportError(err)
+		return nil, transportError(err)
 	}
-	if int64(len(body)) > s.options.MaxBodyBytes {
-		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "search provider response exceeds limit")
+	if int64(len(body)) > s.maxBodyBytes {
+		return nil, classifiedFailure("response_too_large", toolbroker.Errorf(toolbroker.ResultExecutionFailed, "search provider response exceeds limit"))
 	}
-	parsed, err := s.provider.parse(body)
-	if err != nil {
-		return toolbroker.ToolResult{}, err
-	}
-	results := make([]searchResult, 0, min(topN, len(parsed)))
-	for _, item := range parsed {
-		if len(results) == topN {
-			break
-		}
-		if item.URL == "" {
-			continue
-		}
-		results = append(results, searchResult{Title: vault.Redact(item.Title), URL: vault.Redact(item.URL), Snippet: vault.Redact(item.Snippet)})
-	}
-	encoded, err := json.Marshal(result{Results: results})
-	if err != nil {
-		return toolbroker.ToolResult{}, fmt.Errorf("search: encode result: %w", err)
-	}
-	return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: encoded}, nil
+	return slot.impl.parse(body)
 }
 
-func (s *searcher) resolveCredential() (string, error) {
-	if s.credential == credentialNever {
+func (s *searcher) seedVaultWithConfiguredSecrets(vault *secret.Vault) {
+	for i := range s.slots {
+		slot := &s.slots[i]
+		if slot.credentialRef.IsZero() {
+			continue
+		}
+		if value, err := slot.credentialRef.Reference().Resolve(); err == nil && strings.TrimSpace(value) != "" {
+			vault.Set(fmt.Sprintf("configured_%d", slot.index), value)
+		}
+	}
+}
+
+func (s *searcher) elapsed(start time.Time) time.Duration {
+	d := s.now().Sub(start)
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+func (s *searcher) recordRequest(ctx context.Context, provider, outcome, fallbackCount string) {
+	if s.telemetry != nil {
+		s.telemetry.RecordSearchRequest(ctx, provider, outcome, fallbackCount)
+	}
+}
+
+func (s *searcher) recordAttempt(ctx context.Context, provider, outcome string, duration time.Duration) {
+	if s.telemetry != nil {
+		s.telemetry.RecordSearchAttempt(ctx, provider, outcome, duration)
+	}
+}
+
+func (slot *providerSlot) resolveCredential() (string, error) {
+	if slot.credentialMode == credentialNever {
 		return "", nil
 	}
-	if s.options.CredentialRef.IsZero() {
-		if s.credential == credentialOptional {
+	if slot.credentialRef.IsZero() {
+		if slot.credentialMode == credentialOptional {
 			return "", nil
 		}
 		return "", errors.New("credential reference is empty")
 	}
-	value, err := s.options.CredentialRef.Reference().Resolve()
+	value, err := slot.credentialRef.Reference().Resolve()
 	if err != nil {
 		return "", err
 	}
@@ -259,6 +554,80 @@ func (s *searcher) resolveCredential() (string, error) {
 		return "", errors.New("credential is empty")
 	}
 	return value, nil
+}
+
+func fallbackBucket(count int) string {
+	switch {
+	case count <= 0:
+		return "0"
+	case count == 1:
+		return "1"
+	case count == 2:
+		return "2"
+	default:
+		return "3+"
+	}
+}
+
+func contextOutcome(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	return "canceled"
+}
+
+func isNonFailoverRejection(err error) bool {
+	var statusErr *httpStatusFault
+	if errors.As(err, &statusErr) {
+		return statusErr.status == http.StatusBadRequest || statusErr.status == http.StatusUnprocessableEntity
+	}
+	return fault.HasCode(err, toolbroker.ResultInvalidArgument)
+}
+
+func classifyFailureReason(err error) string {
+	var classified *classifiedError
+	if errors.As(err, &classified) {
+		return classified.reason
+	}
+	if fault.HasCode(err, egress.ErrorCodeEgressDenied) {
+		return "egress_denied"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	var statusErr *httpStatusFault
+	if errors.As(err, &statusErr) {
+		switch {
+		case statusErr.status == http.StatusTooManyRequests || statusErr.status == 432 || statusErr.status == 433:
+			return "rate_limited"
+		case statusErr.status == http.StatusUnauthorized || statusErr.status == http.StatusForbidden:
+			return "auth_refused"
+		case statusErr.status == http.StatusRequestTimeout || statusErr.status == http.StatusTooEarly:
+			return "timeout"
+		case statusErr.status >= 500:
+			return "upstream_5xx"
+		default:
+			return "http_error"
+		}
+	}
+	return "transport_error"
+}
+
+type classifiedError struct {
+	reason string
+	err    error
+}
+
+func (e *classifiedError) Error() string {
+	return e.err.Error()
+}
+
+func (e *classifiedError) Unwrap() error {
+	return e.err
+}
+
+func classifiedFailure(reason string, err error) error {
+	return &classifiedError{reason: reason, err: err}
 }
 
 func transportError(err error) error {
@@ -317,5 +686,5 @@ func newProviderRequest(ctx context.Context, method, target string, body io.Read
 }
 
 func unreadableResponse() error {
-	return toolbroker.Errorf(toolbroker.ResultExecutionFailed, detailUnreadable)
+	return classifiedFailure("unreadable", toolbroker.Errorf(toolbroker.ResultExecutionFailed, detailUnreadable))
 }

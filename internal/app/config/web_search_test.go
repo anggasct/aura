@@ -1,8 +1,10 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anggasct/aura/internal/modules/search"
 )
@@ -34,7 +36,7 @@ func TestWebSearchDefaultsToDuckDuckGoWithoutCredential(t *testing.T) {
 		t.Fatalf("WebSearch = %+v", got)
 	}
 	defaults := Default()
-	if defaults.Tools.WebSearch != got {
+	if !reflect.DeepEqual(defaults.Tools.WebSearch, got) {
 		t.Fatalf("Default() WebSearch = %+v, loaded %+v", defaults.Tools.WebSearch, got)
 	}
 }
@@ -205,7 +207,60 @@ func TestWebSearchEndpointIsNotWrittenWhenEmpty(t *testing.T) {
 		t.Fatalf("web_search section missing:\n%s", data)
 	}
 	section, _, _ := strings.Cut(rest, "agents:")
-	if strings.Contains(section, "endpoint") || strings.Contains(section, "credential_ref") {
+	if strings.Contains(section, "endpoint") || strings.Contains(section, "credential_ref") || strings.Contains(section, "providers") || strings.Contains(section, "circuit") {
 		t.Fatalf("empty web_search fields were written:\n%s", section)
 	}
+}
+
+func TestWebSearchProvidersChainLoadAndValidation(t *testing.T) {
+	t.Run("derives default credential refs and partial circuit defaults", func(t *testing.T) {
+		section := "" +
+			"    providers:\n" +
+			"      - provider: searxng\n" +
+			"        endpoint: http://192.168.1.50:8080/search\n" +
+			"        allow_private_endpoint: true\n" +
+			"        timeout: 6s\n" +
+			"      - provider: brave\n" +
+			"        timeout: 8s\n" +
+			"      - provider: tavily\n" +
+			"      - provider: duckduckgo\n" +
+			"    circuit:\n" +
+			"      failure_threshold: 2\n"
+		got, err := loadWebSearch(t, section)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if len(got.Providers) != 4 {
+			t.Fatalf("len(Providers) = %d, want 4", len(got.Providers))
+		}
+		if got.Providers[1].CredentialRef.String() != "env://AURA_BRAVE_API_KEY" {
+			t.Fatalf("brave CredentialRef = %q, want default", got.Providers[1].CredentialRef)
+		}
+		if got.Providers[2].CredentialRef.String() != "env://AURA_TAVILY_API_KEY" {
+			t.Fatalf("tavily CredentialRef = %q, want default", got.Providers[2].CredentialRef)
+		}
+		if got.Circuit == nil || got.Circuit.FailureThreshold != 2 || time.Duration(got.Circuit.OpenDuration) != search.DefaultCircuitOpenDuration || time.Duration(got.Circuit.MaxOpenDuration) != search.DefaultCircuitMaxOpen {
+			t.Fatalf("Circuit = %+v", got.Circuit)
+		}
+	})
+
+	t.Run("rejects mixed non-default top-level provider with providers", func(t *testing.T) {
+		section := "" +
+			"    provider: brave\n" +
+			"    providers:\n" +
+			"      - provider: duckduckgo\n"
+		if _, err := loadWebSearch(t, section); err == nil {
+			t.Fatal("expected mixed provider + providers[] to fail")
+		}
+	})
+
+	t.Run("rejects private searxng without allow_private_endpoint", func(t *testing.T) {
+		section := "" +
+			"    providers:\n" +
+			"      - provider: searxng\n" +
+			"        endpoint: http://192.168.1.50:8080/search\n"
+		if _, err := loadWebSearch(t, section); err == nil {
+			t.Fatal("expected private searxng without opt-in to fail")
+		}
+	})
 }

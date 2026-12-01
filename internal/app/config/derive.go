@@ -51,7 +51,19 @@ func deriveModelRoutes(cfg *Config) {
 }
 
 func deriveWebSearchCredential(tools *Tools) {
-	if tools == nil || !tools.WebSearch.CredentialRef.IsZero() {
+	if tools == nil {
+		return
+	}
+	if len(tools.WebSearch.Providers) > 0 {
+		for i := range tools.WebSearch.Providers {
+			entry := &tools.WebSearch.Providers[i]
+			if entry.CredentialRef.IsZero() {
+				entry.CredentialRef = search.DefaultCredentialRef(entry.Provider)
+			}
+		}
+		return
+	}
+	if !tools.WebSearch.CredentialRef.IsZero() {
 		return
 	}
 	tools.WebSearch.CredentialRef = search.DefaultCredentialRef(tools.WebSearch.Provider)

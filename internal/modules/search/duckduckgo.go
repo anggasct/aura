@@ -29,12 +29,12 @@ func (duckDuckGo) parse(body []byte) ([]searchResult, error) {
 		return nil, unreadableResponse()
 	}
 	if findElement(document, func(node *html.Node) bool { return attribute(node, "id") == "challenge-form" }) != nil {
-		return nil, toolbroker.Errorf(toolbroker.ResultExecutionFailed, detailBlocked)
+		return nil, classifiedFailure("blocked", toolbroker.Errorf(toolbroker.ResultExecutionFailed, detailBlocked))
 	}
 	var results []searchResult
 	collectResults(document, &results)
 	if len(results) == 0 {
-		return nil, toolbroker.Errorf(toolbroker.ResultExecutionFailed, detailNoReadable)
+		return nil, classifiedFailure("no_readable", toolbroker.Errorf(toolbroker.ResultExecutionFailed, detailNoReadable))
 	}
 	return results, nil
 }

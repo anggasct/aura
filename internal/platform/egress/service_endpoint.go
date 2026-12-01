@@ -20,6 +20,7 @@ type ServiceEndpoint struct {
 	Port     string
 	Path     string
 	Loopback bool
+	Private  bool
 }
 
 func (e ServiceEndpoint) Authority() string {
@@ -37,54 +38,95 @@ func joinHostPort(host, port string) string {
 	return host + ":" + port
 }
 
-func ParseServiceEndpoint(raw string) (ServiceEndpoint, error) {
+func parseServiceURL(raw string) (*url.URL, ServiceEndpoint, error) {
 	if raw == "" || strings.TrimSpace(raw) != raw {
-		return ServiceEndpoint{}, errors.New("must be set and carry no surrounding whitespace")
+		return nil, ServiceEndpoint{}, errors.New("must be set and carry no surrounding whitespace")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return ServiceEndpoint{}, errors.New("is not a valid URL")
+		return nil, ServiceEndpoint{}, errors.New("is not a valid URL")
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return ServiceEndpoint{}, errors.New("scheme must be http or https")
+		return nil, ServiceEndpoint{}, errors.New("scheme must be http or https")
 	}
 	switch {
 	case u.Opaque != "" || u.Host == "":
-		return ServiceEndpoint{}, errors.New("must have a host")
+		return nil, ServiceEndpoint{}, errors.New("must have a host")
 	case u.User != nil:
-		return ServiceEndpoint{}, errors.New("must not embed credentials")
+		return nil, ServiceEndpoint{}, errors.New("must not embed credentials")
 	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
-		return ServiceEndpoint{}, errors.New("must not carry a query or fragment")
+		return nil, ServiceEndpoint{}, errors.New("must not carry a query or fragment")
 	}
 	host := u.Hostname()
 	if host == "" || strings.ContainsAny(host, "%\\") {
-		return ServiceEndpoint{}, errors.New("host is not valid")
+		return nil, ServiceEndpoint{}, errors.New("host is not valid")
 	}
 	port, err := servicePort(u)
 	if err != nil {
-		return ServiceEndpoint{}, err
+		return nil, ServiceEndpoint{}, err
 	}
 	endpointPath, err := servicePath(u)
 	if err != nil {
+		return nil, ServiceEndpoint{}, err
+	}
+	return u, ServiceEndpoint{Scheme: u.Scheme, Host: host, Port: port, Path: endpointPath}, nil
+}
+
+func ParseServiceEndpoint(raw string) (ServiceEndpoint, error) {
+	u, endpoint, err := parseServiceURL(raw)
+	if err != nil {
 		return ServiceEndpoint{}, err
 	}
-	endpoint := ServiceEndpoint{Scheme: u.Scheme, Host: host, Port: port, Path: endpointPath}
-	if host == serviceLoopbackIPv4 || host == serviceLoopbackIPv6 {
+	if endpoint.Host == serviceLoopbackIPv4 || endpoint.Host == serviceLoopbackIPv6 {
 		endpoint.Loopback = true
 		return endpoint, nil
 	}
-	if err := rejectLoopbackLookalike(host); err != nil {
+	if err := rejectLoopbackLookalike(endpoint.Host); err != nil {
 		return ServiceEndpoint{}, err
 	}
 	if u.Scheme != "https" {
 		return ServiceEndpoint{}, errors.New("must use https unless the host is exactly 127.0.0.1 or ::1")
 	}
-	endpoint.Host = strings.ToLower(host)
-	if _, err := netip.ParseAddr(host); err == nil {
+	endpoint.Host = strings.ToLower(endpoint.Host)
+	if _, err := netip.ParseAddr(endpoint.Host); err == nil {
 		if err := ValidateLiteralDestination(endpoint.URL()); err != nil {
 			return ServiceEndpoint{}, errors.New("address is not a permitted destination")
 		}
 	}
+	return endpoint, nil
+}
+
+func ParsePrivateServiceEndpoint(raw string) (ServiceEndpoint, error) {
+	u, endpoint, err := parseServiceURL(raw)
+	if err != nil {
+		return ServiceEndpoint{}, err
+	}
+	if endpoint.Host == serviceLoopbackIPv4 || endpoint.Host == serviceLoopbackIPv6 {
+		if u.Scheme != "http" {
+			return ServiceEndpoint{}, errors.New("must use http for a loopback host")
+		}
+		endpoint.Loopback = true
+		return endpoint, nil
+	}
+	if err := rejectLoopbackLookalike(endpoint.Host); err != nil {
+		return ServiceEndpoint{}, err
+	}
+	endpoint.Host = strings.ToLower(endpoint.Host)
+	if addr, err := netip.ParseAddr(endpoint.Host); err == nil {
+		ip := addr.Unmap().AsSlice()
+		if err := rejectPrivateServiceIP(ip, false); err != nil {
+			return ServiceEndpoint{}, errors.New("address is not a permitted destination")
+		}
+		if ipIsPrivate(ip) {
+			endpoint.Private = true
+			return endpoint, nil
+		}
+		if u.Scheme != "https" {
+			return ServiceEndpoint{}, errors.New("must use https for a public address")
+		}
+		return endpoint, nil
+	}
+	endpoint.Private = true
 	return endpoint, nil
 }
 
