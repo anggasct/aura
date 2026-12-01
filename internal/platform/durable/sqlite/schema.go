@@ -149,6 +149,60 @@ CREATE INDEX durable_approval_card_unclosed_idx
     WHERE delivery_closed = 0 AND state IN ('resolved', 'expired', 'cancelled') AND delivery_message_id <> '';
 `
 
+const clarificationStepVersion = 50
+
+const clarificationStepSQL = `
+CREATE TABLE pending_clarification (
+    token_id            TEXT PRIMARY KEY,
+    clarification_id    TEXT NOT NULL UNIQUE,
+    run_key             TEXT NOT NULL REFERENCES durable_run(key) ON DELETE CASCADE,
+    signal_name         TEXT NOT NULL,
+    session_id          TEXT NOT NULL,
+    turn_id             TEXT NOT NULL,
+    persona_id          TEXT NOT NULL,
+    channel             TEXT NOT NULL CHECK (channel IN ('telegram','discord','http')),
+    account_name        TEXT NOT NULL DEFAULT '',
+    owner_actor         TEXT NOT NULL DEFAULT '',
+    scope_a             TEXT NOT NULL DEFAULT '',
+    scope_b             TEXT NOT NULL DEFAULT '',
+    delivery_channel    TEXT NOT NULL DEFAULT '',
+    delivery_message_id TEXT NOT NULL DEFAULT '',
+    delivery_closed     INTEGER NOT NULL DEFAULT 0 CHECK (delivery_closed IN (0, 1)),
+    questions_json      TEXT NOT NULL CHECK (json_valid(questions_json) AND length(CAST(questions_json AS BLOB)) <= 16384),
+    draft_answers_json  TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(draft_answers_json) AND length(CAST(draft_answers_json AS BLOB)) <= 32768),
+    current_index       INTEGER NOT NULL DEFAULT 0 CHECK (current_index >= 0 AND current_index < 4),
+    awaiting_free_text  INTEGER NOT NULL DEFAULT 0 CHECK (awaiting_free_text IN (0, 1)),
+    state               TEXT NOT NULL CHECK (state IN ('opening','pending','answered','free_text','cancelled','expired')),
+    resolution_json     TEXT NOT NULL DEFAULT '' CHECK (resolution_json = '' OR json_valid(resolution_json)),
+    resolved_by         TEXT NOT NULL DEFAULT '',
+    created_at          TEXT NOT NULL,
+    expires_at          TEXT NOT NULL,
+    resolved_at         TEXT NOT NULL DEFAULT '',
+    CHECK (
+        (state IN ('answered','free_text') AND resolved_by <> '') OR
+        (state = 'cancelled') OR
+        (state IN ('opening','pending','expired') AND resolved_by = '')
+    ),
+    CHECK ((state IN ('answered','free_text')) = (resolution_json <> '')),
+    CHECK ((state IN ('answered','free_text','cancelled','expired')) = (resolved_at <> ''))
+);
+
+CREATE UNIQUE INDEX pending_clarification_active_session_uidx
+    ON pending_clarification(session_id)
+    WHERE state IN ('opening', 'pending');
+
+CREATE INDEX pending_clarification_run_idx
+    ON pending_clarification(run_key, state);
+
+CREATE INDEX pending_clarification_pending_idx
+    ON pending_clarification(state, expires_at)
+    WHERE state IN ('opening', 'pending');
+
+CREATE INDEX pending_clarification_unclosed_idx
+    ON pending_clarification(delivery_closed)
+    WHERE delivery_closed = 0 AND state IN ('answered','free_text','cancelled','expired') AND delivery_message_id <> '';
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "durable",
@@ -157,6 +211,10 @@ func Schema() dbsqlite.SchemaOwner {
 			{
 				Version: approvalCardStepVersion,
 				SQL:     approvalCardStepSQL,
+			},
+			{
+				Version: clarificationStepVersion,
+				SQL:     clarificationStepSQL,
 			},
 		},
 	}

@@ -789,13 +789,13 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 	}
 	var completedWaits []turn.WaitInterval
 	var startPaused bool
-	if e.approvalCards != nil {
-		if intervals, ivErr := e.approvalCards.CompletedWaitIntervals(ctx, req.TurnID); ivErr == nil {
+	if src := e.waitSource(); src != nil {
+		if intervals, ivErr := src.CompletedWaitIntervals(ctx, req.TurnID); ivErr == nil {
 			for _, iv := range intervals {
 				completedWaits = append(completedWaits, turn.WaitInterval{OpenedAt: iv.OpenedAt, EndedAt: iv.EndedAt})
 			}
 		}
-		if pending, pErr := e.approvalCards.HasPendingForRun(ctx, req.TurnID); pErr == nil {
+		if pending, pErr := src.HasPendingForRun(ctx, req.TurnID); pErr == nil {
 			startPaused = pending
 		}
 	}

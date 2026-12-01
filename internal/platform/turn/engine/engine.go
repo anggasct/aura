@@ -50,6 +50,7 @@ type DurableConfig struct {
 	Sessions      SessionStore
 	Runtime       durable.Runtime
 	ApprovalCards durable.ApprovalCardStore
+	PendingWaits  durable.PendingWaitSource
 	Clock         func() time.Time
 }
 
@@ -68,6 +69,7 @@ type Engine struct {
 	sessionStore   SessionStore
 	durableRuntime durable.Runtime
 	approvalCards  durable.ApprovalCardStore
+	pendingWaits   durable.PendingWaitSource
 	clock          func() time.Time
 	adapters       []runtimechannelhost.ChannelPort
 	delivered      map[string]time.Time
@@ -147,6 +149,7 @@ func New(deps *Deps) (*Engine, error) {
 		engine.sessionStore = d.Durable.Sessions
 		engine.durableRuntime = d.Durable.Runtime
 		engine.approvalCards = d.Durable.ApprovalCards
+		engine.pendingWaits = d.Durable.PendingWaits
 		engine.clock = d.Durable.Clock
 	}
 	if engine.clock == nil {
@@ -925,6 +928,10 @@ func (e *Engine) replay(ctx context.Context, original turnRef, sub *subscriber) 
 	sub.closeEvents()
 }
 
+func (e *Engine) waitSource() durable.PendingWaitSource {
+	return durable.CompositePendingWaitSource(e.pendingWaits, e.approvalCards)
+}
+
 func (e *Engine) Shutdown(ctx context.Context) error {
 	drainCtx := context.WithoutCancel(ctx)
 
@@ -947,9 +954,11 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 		isParked := t.parked
 		e.mu.Unlock()
 		hasPending := isParked
-		if !hasPending && e.approvalCards != nil {
-			if pending, err := e.approvalCards.HasPendingForRun(drainCtx, t.turnID); err == nil && pending {
-				hasPending = true
+		if !hasPending {
+			if src := e.waitSource(); src != nil {
+				if pending, err := src.HasPendingForRun(drainCtx, t.turnID); err == nil && pending {
+					hasPending = true
+				}
 			}
 		}
 		if hasPending {

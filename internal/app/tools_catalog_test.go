@@ -8,6 +8,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/workflow"
@@ -35,7 +36,7 @@ func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
 	builtins := appconfig.BuiltinToolDefinitions()
 	for i := range builtins {
 		name := builtins[i].Name
-		want := strings.HasPrefix(name, "workflow_") || name == handoff.ToolName || name == child.SpawnToolName || name == child.WaitToolName || name == child.MessageToolName || name == codemode.ToolName
+		want := strings.HasPrefix(name, "workflow_") || name == handoff.ToolName || name == clarify.ToolName || name == child.SpawnToolName || name == child.WaitToolName || name == child.MessageToolName || name == codemode.ToolName
 		if builtins[i].Orchestration != want {
 			t.Errorf("%s Orchestration = %t, want %t", name, builtins[i].Orchestration, want)
 		}
@@ -43,10 +44,10 @@ func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
 }
 
 func TestStaticCatalogIgnoresTheCapabilitySet(t *testing.T) {
-	if got, want := len(definitionNames()), 23; got != want {
+	if got, want := len(definitionNames()), 24; got != want {
 		t.Fatalf("definitionNames() = %d names, want %d", got, want)
 	}
-	if got, want := len(catalogDefinitions()), 23; got != want {
+	if got, want := len(catalogDefinitions()), 24; got != want {
 		t.Fatalf("catalogDefinitions() = %d entries, want %d", got, want)
 	}
 }

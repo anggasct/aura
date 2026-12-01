@@ -239,6 +239,7 @@ type Broker struct {
 	argumentChecks           map[string]ArgumentCheck
 	previewers               map[string]Previewer
 	recoveries               map[string]Recovery
+	durableWaits             map[string]DurableWaitHandler
 	clock                    durable.Clock
 	finalizationTimeout      time.Duration
 	webOnly                  WebOnlyLimits
@@ -315,6 +316,7 @@ func New(options *Options) (*Broker, error) {
 		argumentChecks:           argumentChecks,
 		previewers:               map[string]Previewer{},
 		recoveries:               map[string]Recovery{},
+		durableWaits:             map[string]DurableWaitHandler{},
 		clock:                    clock,
 		finalizationTimeout:      finalizationTimeout,
 		webOnly:                  options.WebOnly,
@@ -446,12 +448,14 @@ func (b *Broker) RegisterTool(definition *tools.Definition, adapter Adapter, rul
 	oldAdapter, hadOldAdapter := b.adapters[key]
 	oldPreviewer, hadOldPreviewer := b.previewers[key]
 	oldRecovery, hadOldRecovery := b.recoveries[key]
+	oldDurableWait, hadOldDurableWait := b.durableWaits[key]
 	oldScoper, hadOldScoper := b.scopers[defCopy.Name]
 
 	b.definitions[key] = &defCopy
 	b.adapters[key] = adapter
 	delete(b.previewers, key)
 	delete(b.recoveries, key)
+	delete(b.durableWaits, key)
 	delete(b.scopers, defCopy.Name)
 
 	if err := b.engine.RegisterRule(rule); err != nil {
@@ -470,6 +474,9 @@ func (b *Broker) RegisterTool(definition *tools.Definition, adapter Adapter, rul
 		}
 		if hadOldRecovery {
 			b.recoveries[key] = oldRecovery
+		}
+		if hadOldDurableWait {
+			b.durableWaits[key] = oldDurableWait
 		}
 		if hadOldScoper {
 			b.scopers[defCopy.Name] = oldScoper
@@ -490,6 +497,7 @@ func (b *Broker) UnregisterTool(toolName, toolVersion string) {
 	delete(b.argumentChecks, key)
 	delete(b.previewers, key)
 	delete(b.recoveries, key)
+	delete(b.durableWaits, key)
 	delete(b.guards, toolName)
 	delete(b.scopers, toolName)
 	b.engine.UnregisterRule(toolName)
@@ -991,7 +999,15 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	}
 	cacheHit := false
 	if scoped {
-		result, cacheHit, observedErrorCode, err = b.executeDurable(ctx, slot, execCall)
+		if definition.DurableWait {
+			if handler := b.durableWaitFor(definition); handler != nil {
+				result, observedErrorCode, err = b.executeDurableWait(ctx, slot, execCall, handler, &entryDeadline)
+			} else {
+				result, cacheHit, observedErrorCode, err = b.executeDurable(ctx, slot, execCall)
+			}
+		} else {
+			result, cacheHit, observedErrorCode, err = b.executeDurable(ctx, slot, execCall)
+		}
 	} else {
 		execCall.liveExecuted = true
 		if definition.Effectful {

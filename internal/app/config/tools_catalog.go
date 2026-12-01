@@ -3,6 +3,7 @@ package config
 import (
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/fetch"
@@ -31,6 +32,7 @@ func BuiltinToolDefinitions() []tools.Definition {
 		knowledge.SearchToolDefinition(),
 		knowledge.ReadToolDefinition(),
 		handoff.ToolDefinition(),
+		clarify.ToolDefinition(),
 		email.SendToolDefinition(),
 	)
 	definitions = append(definitions, workflow.ToolDefinitions()...)

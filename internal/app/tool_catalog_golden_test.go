@@ -15,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
@@ -150,6 +151,7 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 		searchMod,
 		knowledge.NewToolProvider(nil),
 		handoff.NewToolProvider(nil),
+		clarify.NewToolProvider(nil),
 		email.NewToolProvider(),
 		skills.NewToolProvider(noop),
 		workflowProvider,
@@ -324,8 +326,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 124 {
-		t.Fatalf("registered definitions = %d, want 124", len(definitions))
+	if len(definitions) != 125 {
+		t.Fatalf("registered definitions = %d, want 125", len(definitions))
 	}
 
 	catalog := toolCatalog{}

@@ -47,6 +47,7 @@ func TestAccessConfigValidate(t *testing.T) {
 		}), ""},
 		{"the zero config reports every rule in order", Config{}, strings.Join([]string{
 			"approval_timeout: config_invalid: must be between 1m and 24h",
+			"clarification_timeout: config_invalid: must be between 1m and 24h",
 			"standing_grant_ttl: config_invalid: must be positive and at most 720h",
 			"handoff_timeout: config_invalid: must be between 1m and 720h",
 			"retention.trusted: config_invalid: must be at least 24h",
