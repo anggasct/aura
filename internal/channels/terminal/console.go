@@ -37,6 +37,7 @@ type Console struct {
 	tty                 *TTYRenderer
 	terminalSeen        bool
 	approvals           *ApprovalBridge
+	clarifications      *ClarificationBridge
 	lines               <-chan readLineResult
 	discardNextApproval bool
 
@@ -64,6 +65,7 @@ type Deps struct {
 	CloseInput      func()
 	TTY             *TTYRenderer
 	Approvals       *ApprovalBridge
+	Clarifications  *ClarificationBridge
 	Clock           func() time.Time
 	Interrupts      <-chan struct{}
 }
@@ -96,23 +98,24 @@ func New(deps *Deps) (*Console, error) {
 		now = time.Now
 	}
 	return &Console{
-		runner:     deps.Runner,
-		sessions:   deps.Sessions,
-		render:     render,
-		in:         deps.In,
-		out:        deps.Out,
-		diag:       deps.Diag,
-		config:     deps.Config,
-		principal:  deps.Principal,
-		sessionID:  deps.SessionID,
-		agentID:    deps.AgentID,
-		skills:     deps.Skills,
-		recorder:   deps.CommandRecorder,
-		closeInput: deps.CloseInput,
-		tty:        deps.TTY,
-		approvals:  deps.Approvals,
-		interrupts: deps.Interrupts,
-		now:        now,
+		runner:         deps.Runner,
+		sessions:       deps.Sessions,
+		render:         render,
+		in:             deps.In,
+		out:            deps.Out,
+		diag:           deps.Diag,
+		config:         deps.Config,
+		principal:      deps.Principal,
+		sessionID:      deps.SessionID,
+		agentID:        deps.AgentID,
+		skills:         deps.Skills,
+		recorder:       deps.CommandRecorder,
+		closeInput:     deps.CloseInput,
+		tty:            deps.TTY,
+		approvals:      deps.Approvals,
+		clarifications: deps.Clarifications,
+		interrupts:     deps.Interrupts,
+		now:            now,
 	}, nil
 }
 
@@ -315,6 +318,10 @@ func (c *Console) streamTurn(turnCtx context.Context, req *Request, failed, canc
 	if c.approvals != nil {
 		approvalReady = c.approvals.readyCh()
 	}
+	var clarifyReady <-chan struct{}
+	if c.clarifications != nil {
+		clarifyReady = c.clarifications.readyCh()
+	}
 	var streamErr error
 	var serving *approvalAsk
 	var answers <-chan readLineResult
@@ -363,6 +370,21 @@ loop:
 				c.terminalSeen = true
 			}
 			c.tty.Observe(ev)
+		case <-clarifyReady:
+			ask := c.clarifications.take()
+			if ask == nil {
+				continue
+			}
+			err := serveClarificationPrompt(turnCtx, ask, func(s string) error {
+				writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(turnCtx), 5*time.Second)
+				defer cancelWrite()
+				return c.tty.DirectWrite(writeCtx, s)
+			}, c.lines)
+			if err != nil {
+				c.tty.setErr(err)
+				streamErr = err
+				break loop
+			}
 		case <-approvalReady:
 			ask := c.approvals.take()
 			if ask == nil {

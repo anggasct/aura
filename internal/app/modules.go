@@ -42,6 +42,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/terminal"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
@@ -2975,7 +2976,7 @@ func (r *httpHandoffReplies) List(ctx context.Context, sessionID string, afterSe
 	return replies, nil
 }
 
-func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime, registry *auraagent.Registry, recorder *telemetry.AccessRecorder, approvals *approval.OwnerRoute, logger *slog.Logger, durableBridges ...*durableApprovalBridge) (*httpchat.Server, []health.RegisteredCheck, error) {
+func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime, registry *auraagent.Registry, recorder *telemetry.AccessRecorder, approvals *approval.OwnerRoute, logger *slog.Logger, opts ...func(*httpchat.Deps)) (*httpchat.Server, []health.RegisteredCheck, error) {
 	settings := &cfg.Channels.HTTP
 	if !settings.Enabled {
 		return nil, nil, nil
@@ -2984,27 +2985,25 @@ func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime,
 	if err != nil {
 		return nil, nil, err
 	}
-	var approvalCards durable.ApprovalCardStore
-	var approvalResolver durable.ApprovalResolver
-	if len(durableBridges) > 0 && durableBridges[0] != nil {
-		approvalCards = durableBridges[0].Store()
-		approvalResolver = durableBridges[0].Resolver()
+	deps := &httpchat.Deps{
+		Config:        settings,
+		Keys:          &apiKeyDirectory{keys: principal.NewAPIKeyStore(db)},
+		Sessions:      &httpSessionStore{sessions: turnstore.NewSessionService(db)},
+		Replies:       &httpHandoffReplies{replies: replyStore},
+		Personas:      registry,
+		Runtime:       backend,
+		Access:        channelAccessSettings(cfg, db, recorder, nil),
+		Approvals:     approvals,
+		AnswerTexts:   runtimeengine.DeliveryTexts,
+		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
+		Logger:        logger,
 	}
-	srv, err := httpchat.New(&httpchat.Deps{
-		Config:           settings,
-		Keys:             &apiKeyDirectory{keys: principal.NewAPIKeyStore(db)},
-		Sessions:         &httpSessionStore{sessions: turnstore.NewSessionService(db)},
-		Replies:          &httpHandoffReplies{replies: replyStore},
-		Personas:         registry,
-		Runtime:          backend,
-		Access:           channelAccessSettings(cfg, db, recorder, nil),
-		Approvals:        approvals,
-		ApprovalCards:    approvalCards,
-		ApprovalResolver: approvalResolver,
-		AnswerTexts:      runtimeengine.DeliveryTexts,
-		ShutdownGrace:    time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
-		Logger:           logger,
-	})
+	for _, opt := range opts {
+		if opt != nil {
+			opt(deps)
+		}
+	}
+	srv, err := httpchat.New(deps)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -6539,4 +6538,157 @@ func (a *durableScopedGrantAdapter) RecordScopedGrant(ctx context.Context, req d
 		ownerID = principal.Namespaced(req.Card.Channel, ownerID)
 	}
 	return a.store.RecordScopedGrant(ctx, req.Card.ToolName, req.Card.ScopedGrantKey, ownerID, now())
+}
+
+const clarificationReconcileInterval = 30 * time.Second
+
+type clarificationChannelAdapter interface {
+	ChannelName() string
+	SetClarification(store durable.ClarificationStore, resolver durable.ClarificationResolver)
+	OpenPrompt(ctx context.Context, rec *durable.PendingClarification) (deliveryChannel, deliveryMessageID string, err error)
+	EditPrompt(ctx context.Context, rec *durable.PendingClarification) error
+	ClosePrompt(ctx context.Context, rec *durable.PendingClarification) error
+}
+
+var (
+	_ clarificationChannelAdapter = (*telegram.Adapter)(nil)
+	_ clarificationChannelAdapter = (*discord.Adapter)(nil)
+)
+
+type durableClarificationBridge struct {
+	adapters map[string]clarificationChannelAdapter
+}
+
+func newDurableClarificationBridge(channels []runtimechannelhost.ChannelPort) *durableClarificationBridge {
+	adapters := make(map[string]clarificationChannelAdapter)
+	for _, ch := range channels {
+		if a, ok := ch.(clarificationChannelAdapter); ok {
+			adapters[a.ChannelName()] = a
+		}
+	}
+	return &durableClarificationBridge{adapters: adapters}
+}
+
+func (b *durableClarificationBridge) bind(store durable.ClarificationStore, resolver durable.ClarificationResolver) {
+	if b == nil {
+		return
+	}
+	for _, a := range b.adapters {
+		a.SetClarification(store, resolver)
+	}
+}
+
+func (b *durableClarificationBridge) lookup(rec *durable.PendingClarification) (clarificationChannelAdapter, bool) {
+	if b == nil || rec == nil {
+		return nil, false
+	}
+	key := rec.Channel + ":" + rec.AccountName
+	a, ok := b.adapters[key]
+	return a, ok
+}
+
+func (b *durableClarificationBridge) OpenPrompt(ctx context.Context, rec *durable.PendingClarification) (deliveryChannel, deliveryMessageID string, err error) {
+	a, ok := b.lookup(rec)
+	if !ok {
+		return "", "", fault.New(clarify.ErrorCodeUnavailable, fmt.Sprintf("clarification channel %s:%s is not loaded", rec.Channel, rec.AccountName))
+	}
+	return a.OpenPrompt(ctx, rec)
+}
+
+func (b *durableClarificationBridge) EditPrompt(ctx context.Context, rec *durable.PendingClarification) error {
+	if rec == nil || rec.DeliveryMessageID == "" {
+		return nil
+	}
+	a, ok := b.lookup(rec)
+	if !ok {
+		return fault.New(clarify.ErrorCodeUnavailable, fmt.Sprintf("clarification channel %s:%s is not loaded", rec.Channel, rec.AccountName))
+	}
+	return a.EditPrompt(ctx, rec)
+}
+
+func (b *durableClarificationBridge) ClosePrompt(ctx context.Context, rec *durable.PendingClarification) error {
+	if rec == nil || rec.DeliveryMessageID == "" {
+		return nil
+	}
+	a, ok := b.lookup(rec)
+	if !ok {
+		return fault.New(clarify.ErrorCodeUnavailable, fmt.Sprintf("clarification channel %s:%s is not loaded", rec.Channel, rec.AccountName))
+	}
+	return a.ClosePrompt(ctx, rec)
+}
+
+func resolveClarificationScope(origin turn.Origin, replyContext json.RawMessage) (clarify.ScopeBinding, bool) {
+	if origin == turn.OriginHTTP {
+		return clarify.ScopeBinding{Channel: durable.ClarificationChannelHTTP}, true
+	}
+	raw := string(origin)
+	if account, ok := strings.CutPrefix(raw, "telegram:"); ok {
+		var ref struct {
+			ChatID   int64 `json:"chat_id"`
+			ThreadID int64 `json:"message_thread_id"`
+			FromID   int64 `json:"from_id"`
+		}
+		if err := json.Unmarshal(replyContext, &ref); err != nil || ref.ChatID == 0 {
+			return clarify.ScopeBinding{}, false
+		}
+		actor := ""
+		if ref.FromID > 0 {
+			actor = strconv.FormatInt(ref.FromID, 10)
+		} else if ref.ChatID > 0 {
+			actor = strconv.FormatInt(ref.ChatID, 10)
+		}
+		if actor == "" {
+			return clarify.ScopeBinding{}, false
+		}
+		return clarify.ScopeBinding{
+			Channel:     durable.ClarificationChannelTelegram,
+			AccountName: account,
+			OwnerActor:  actor,
+			ScopeA:      strconv.FormatInt(ref.ChatID, 10),
+			ScopeB:      strconv.FormatInt(ref.ThreadID, 10),
+		}, true
+	}
+	if account, ok := strings.CutPrefix(raw, "discord:"); ok {
+		var ref struct {
+			GuildID   string `json:"guild_id"`
+			ChannelID string `json:"channel_id"`
+			ThreadID  string `json:"thread_id"`
+			AuthorID  string `json:"author_id"`
+		}
+		if err := json.Unmarshal(replyContext, &ref); err != nil || (ref.ChannelID == "" && ref.ThreadID == "") || ref.AuthorID == "" {
+			return clarify.ScopeBinding{}, false
+		}
+		scopeB := ref.ChannelID
+		if ref.ThreadID != "" {
+			scopeB = ref.ThreadID
+		}
+		return clarify.ScopeBinding{
+			Channel:     durable.ClarificationChannelDiscord,
+			AccountName: account,
+			OwnerActor:  ref.AuthorID,
+			ScopeA:      ref.GuildID,
+			ScopeB:      scopeB,
+		}, true
+	}
+	return clarify.ScopeBinding{}, false
+}
+
+func clarificationReconcileLoop(reconciler *durablesqlite.ClarificationReconciler, interval time.Duration, logger *slog.Logger) func(ctx context.Context) {
+	if interval <= 0 {
+		interval = clarificationReconcileInterval
+	}
+	return func(ctx context.Context) {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			if _, _, err := reconciler.ReconcileOnce(ctx); err != nil && ctx.Err() == nil && logger != nil {
+				logger.WarnContext(ctx, "clarification reconcile pass failed", "component", "clarification_reconcile", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}
 }

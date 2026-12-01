@@ -27,6 +27,7 @@ import (
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
@@ -828,6 +829,9 @@ type serverBuild struct {
 	listeners              *server.Server
 	probe                  *health.ProbeServer
 	httpChat               *httpchat.Server
+	clarificationStore     *durablesqlite.ClarificationStore
+	clarificationResolver  *durablesqlite.ClarificationResolver
+	clarificationBridge    *durableClarificationBridge
 }
 
 type chatPresentation struct {
@@ -843,11 +847,12 @@ func shouldUseTTY(present chatPresentation, inTTY, outTTY bool) bool {
 }
 
 type chatBuild struct {
-	inFile    *os.File
-	outFile   *os.File
-	useTTY    bool
-	approvals *terminal.ApprovalBridge
-	agentID   string
+	inFile         *os.File
+	outFile        *os.File
+	useTTY         bool
+	approvals      *terminal.ApprovalBridge
+	clarifications *terminal.ClarificationBridge
+	agentID        string
 }
 
 func (b *build) phases(ctx context.Context) []func() error {
@@ -1307,6 +1312,15 @@ func (b *build) buildKernel(ctx context.Context) error {
 		if err := b.buildServerTools(ctx); err != nil {
 			return err
 		}
+	} else if b.broker != nil && b.chat != nil {
+		if err := b.broker.RegisterProvider(clarify.NewToolProvider(clarify.NewAdapter(&clarify.AdapterDeps{
+			Bridge:  b.chat.clarifications,
+			Secrets: &strictSecretSource{cfg: b.cfg},
+			Timeout: func(string) time.Duration { return time.Duration(b.cfg.Access.ClarificationTimeout) },
+			Clock:   b.clock,
+		}))); err != nil {
+			return err
+		}
 	}
 	routeModel, err := model.RouteModelName(b.cfg.Models, b.cfg.ModelRoutes, b.primaryModel())
 	if err != nil {
@@ -1688,10 +1702,32 @@ func (b *build) buildServerDurable() error {
 	if err != nil {
 		return err
 	}
+	approvalCards := durablesqlite.NewApprovalCardStore(b.db)
+	clarifications := durablesqlite.NewClarificationStore(b.db)
+	bridge := newDurableClarificationBridge(b.server.channels)
+	resolver := durablesqlite.NewClarificationResolver(b.db, runtime, b.clock, bridge, bridge)
+	bridge.bind(clarifications, resolver)
+	b.server.clarificationStore = clarifications
+	b.server.clarificationResolver = resolver
+	b.server.clarificationBridge = bridge
+	if b.broker != nil {
+		if err := b.broker.RegisterProvider(clarify.NewToolProvider(clarify.NewAdapter(&clarify.AdapterDeps{
+			Store:         clarifications,
+			Opener:        bridge,
+			Closer:        bridge,
+			Secrets:       &strictSecretSource{cfg: b.cfg},
+			Timeout:       func(string) time.Duration { return time.Duration(b.cfg.Access.ClarificationTimeout) },
+			Clock:         b.clock,
+			ScopeResolver: resolveClarificationScope,
+		}))); err != nil {
+			return err
+		}
+	}
 	b.server.durableConfig = &runtimeengine.DurableConfig{
 		Sessions:      sessions,
 		Runtime:       runtime,
-		ApprovalCards: durablesqlite.NewApprovalCardStore(b.db),
+		ApprovalCards: approvalCards,
+		PendingWaits:  durable.CompositePendingWaitSource(approvalCards, clarifications),
 	}
 	if b.server.durableApprovals != nil {
 		standingRecorder := &durableStandingGrantAdapter{
@@ -1712,6 +1748,20 @@ func (b *build) buildTurnRuntime() error {
 	if b.liveEvents == nil {
 		return invalidOptions("the turn runtime requires the live event bus")
 	}
+	var durableConfig *runtimeengine.DurableConfig
+	var countTurn func(context.Context, *turn.TurnRequest)
+	var channels []runtimechannelhost.ChannelPort
+	if b.onServer() {
+		if err := b.buildServerDurable(); err != nil {
+			return err
+		}
+		durableConfig = b.server.durableConfig
+		recorder := b.server.personaRecorder
+		countTurn = func(ctx context.Context, req *turn.TurnRequest) {
+			recorder.Turn(ctx, req.AgentID)
+		}
+		channels = b.server.channels
+	}
 	var broker turn.ToolBroker = terminal.DenyPolicy{}
 	b.operationPort = runtimeadk.NewOperationPort()
 	execOpts := append([]runtimeadk.ExecutorOption{runtimeadk.WithToolBudget(toolBudgetFromRuntime(b.cfg.Runtime)), runtimeadk.WithOperations(b.operationPort)}, b.execOpts...)
@@ -1728,20 +1778,6 @@ func (b *build) buildTurnRuntime() error {
 	b.executor = executor
 	hooks := slices.Clone(b.turnHooks)
 	outcomeHooks := slices.Clone(b.outcomeHooks)
-	var durableConfig *runtimeengine.DurableConfig
-	var countTurn func(context.Context, *turn.TurnRequest)
-	var channels []runtimechannelhost.ChannelPort
-	if b.onServer() {
-		if err := b.buildServerDurable(); err != nil {
-			return err
-		}
-		durableConfig = b.server.durableConfig
-		recorder := b.server.personaRecorder
-		countTurn = func(ctx context.Context, req *turn.TurnRequest) {
-			recorder.Turn(ctx, req.AgentID)
-		}
-		channels = b.server.channels
-	}
 	var onTurnCancel func(context.Context, *turn.TurnRequest)
 	if b.childMod != nil {
 		childMod := b.childMod
@@ -2275,12 +2311,20 @@ func (b *build) buildDurableHost() error {
 			return err
 		}
 	}
-	return nil
+	clarifyReconciler := durablesqlite.NewClarificationReconciler(b.db, b.server.clarificationBridge, b.clock)
+	return b.group.Add(server.Background("clarification_reconcile", clarificationReconcileLoop(clarifyReconciler, clarificationReconcileInterval, b.logger)))
 }
 
 func (b *build) buildProbe() error {
 	cfg, s := b.cfg, b.server
-	httpChat, httpChatChecks, err := buildHTTPChat(cfg, b.db, b.engine, b.registry, s.accessRecorder, s.ownerRoute, b.logger, s.durableApprovals)
+	httpChat, httpChatChecks, err := buildHTTPChat(cfg, b.db, b.engine, b.registry, s.accessRecorder, s.ownerRoute, b.logger, func(deps *httpchat.Deps) {
+		if s.durableApprovals != nil {
+			deps.ApprovalCards = s.durableApprovals.Store()
+			deps.ApprovalResolver = s.durableApprovals.Resolver()
+		}
+		deps.ClarificationStore = s.clarificationStore
+		deps.ClarificationResolver = s.clarificationResolver
+	})
 	if err != nil {
 		return err
 	}
@@ -2597,6 +2641,7 @@ func (b *build) chatToolWiring(ctx context.Context) (toolWiring, error) {
 	chat.agentID = agentID
 	if b.cfg.Tools != nil && chat.useTTY {
 		chat.approvals = terminal.NewApprovalBridge()
+		chat.clarifications = terminal.NewClarificationBridge()
 	}
 	var scopedGrants approval.ScopedGrantRecorder
 	if b.db != nil {
@@ -2652,6 +2697,7 @@ func (b *build) buildChatSurface() error {
 	}
 	var tty *terminal.TTYRenderer
 	var approvals *terminal.ApprovalBridge
+	var clarifications *terminal.ClarificationBridge
 	if chat.useTTY {
 		outFile := chat.outFile
 		outFD := int(outFile.Fd())
@@ -2664,6 +2710,7 @@ func (b *build) buildChatSurface() error {
 			Stdout:  outFile,
 		})
 		approvals = chat.approvals
+		clarifications = chat.clarifications
 	}
 	console, err := terminal.New(&terminal.Deps{
 		Runner:          runner,
@@ -2681,6 +2728,7 @@ func (b *build) buildChatSurface() error {
 		CloseInput:      closeInput,
 		TTY:             tty,
 		Approvals:       approvals,
+		Clarifications:  clarifications,
 	})
 	if err != nil {
 		return err

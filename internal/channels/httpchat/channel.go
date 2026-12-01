@@ -12,19 +12,21 @@ import (
 )
 
 type Deps struct {
-	Config           *Config
-	Keys             KeyStore
-	Sessions         SessionStore
-	Replies          HandoffReplySource
-	Personas         Personas
-	Runtime          turn.AgentRuntime
-	Access           access.Settings
-	Approvals        *approval.OwnerRoute
-	ApprovalCards    durable.ApprovalCardStore
-	ApprovalResolver durable.ApprovalResolver
-	AnswerTexts      func(events []turn.Event) []string
-	ShutdownGrace    time.Duration
-	Logger           *slog.Logger
+	Config                *Config
+	Keys                  KeyStore
+	Sessions              SessionStore
+	Replies               HandoffReplySource
+	Personas              Personas
+	Runtime               turn.AgentRuntime
+	Access                access.Settings
+	Approvals             *approval.OwnerRoute
+	ApprovalCards         durable.ApprovalCardStore
+	ApprovalResolver      durable.ApprovalResolver
+	ClarificationStore    durable.ClarificationStore
+	ClarificationResolver durable.ClarificationResolver
+	AnswerTexts           func(events []turn.Event) []string
+	ShutdownGrace         time.Duration
+	Logger                *slog.Logger
 }
 
 func New(deps *Deps) (*Server, error) {
@@ -75,14 +77,16 @@ func New(deps *Deps) (*Server, error) {
 		durableApprovals = da
 	}
 	handler, err := NewHandler(&Options{
-		Keys:                deps.Keys,
-		Chat:                chat,
-		Replies:             replies,
-		DurableApprovals:    durableApprovals,
-		MaxBodyBytes:        deps.Config.MaxBodyBytes,
-		RequestsPerMinute:   deps.Config.RequestsPerMinute,
-		MaxConcurrentPerKey: deps.Config.MaxConcurrentPerKey,
-		Logger:              deps.Logger,
+		Keys:                  deps.Keys,
+		Chat:                  chat,
+		Replies:               replies,
+		DurableApprovals:      durableApprovals,
+		ClarificationStore:    deps.ClarificationStore,
+		ClarificationResolver: deps.ClarificationResolver,
+		MaxBodyBytes:          deps.Config.MaxBodyBytes,
+		RequestsPerMinute:     deps.Config.RequestsPerMinute,
+		MaxConcurrentPerKey:   deps.Config.MaxConcurrentPerKey,
+		Logger:                deps.Logger,
 	})
 	if err != nil {
 		return nil, err
