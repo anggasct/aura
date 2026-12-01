@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/operation"
 )
 
@@ -76,8 +77,20 @@ func (o *Operations) status(ctx context.Context, call *operation.Call) (operatio
 	if err := o.ready(call, &in); err != nil {
 		return operation.Result{}, err
 	}
+	isAgent := call.Caller.Surface == operation.SurfaceAgent
+	callerSession := strings.TrimSpace(call.Caller.SessionID)
 	runID := strings.TrimSpace(in.RunID)
 	if runID == "" {
+		if isAgent {
+			if callerSession == "" {
+				return operation.Result{}, moduleFailure(Errorf(ErrorCodePermissionDenied, "agent session is required"))
+			}
+			runs, err := o.mgr.ListRunsBySession(ctx, callerSession, "", 20)
+			if err != nil {
+				return operation.Result{}, moduleFailure(err)
+			}
+			return operation.JSONResult(map[string]any{"runs": runs})
+		}
 		runs, err := o.mgr.ListRuns(ctx, "", 20)
 		if err != nil {
 			return operation.Result{}, moduleFailure(err)
@@ -87,6 +100,9 @@ func (o *Operations) status(ctx context.Context, call *operation.Call) (operatio
 	snap, err := o.mgr.GetSnapshot(ctx, runID, true)
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
+	}
+	if isAgent && (callerSession == "" || snap.SessionID != callerSession) {
+		return operation.Result{}, moduleFailure(Errorf(ErrorCodePermissionDenied, "session does not own command run %q", runID))
 	}
 	return operation.JSONResult(map[string]any{
 		"run_id":       snap.RunID,
@@ -109,7 +125,19 @@ func (o *Operations) log(ctx context.Context, call *operation.Call) (operation.R
 	if runID == "" {
 		return operation.Result{}, usage("run_id must not be blank")
 	}
-	msgs, err := o.mgr.ListMessages(ctx, runID, in.Since, in.Limit)
+	if in.Since < 0 {
+		return operation.Result{}, usage("since must be >= 0")
+	}
+	if in.Limit < 0 {
+		return operation.Result{}, usage("limit must be >= 0")
+	}
+	var msgs []cc.BoardMessage
+	var err error
+	if call.Caller.Surface == operation.SurfaceAgent {
+		msgs, err = o.mgr.Board().ReadBoard(ctx, runID, strings.TrimSpace(call.Caller.SessionID), false, false, in.Since, in.Limit)
+	} else {
+		msgs, err = o.mgr.ListMessages(ctx, runID, in.Since, in.Limit)
+	}
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
@@ -136,16 +164,21 @@ func (o *Operations) cancel(ctx context.Context, call *operation.Call) (operatio
 	if runID == "" {
 		return operation.Result{}, usage("run_id must not be blank")
 	}
+	isAgent := call.Caller.Surface == operation.SurfaceAgent
+	callerSession := strings.TrimSpace(call.Caller.SessionID)
+	var plan CancelPlan
 	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
-		state, err := o.mgr.CancelRun(txCtx, runID)
-		if err != nil {
-			return operation.Result{}, err
+		p, txErr := o.mgr.CancelRunTx(txCtx, runID, callerSession, isAgent)
+		if txErr != nil {
+			return operation.Result{}, txErr
 		}
-		return operation.JSONResult(map[string]any{"run_id": runID, "state": state})
+		plan = p
+		return operation.JSONResult(map[string]any{"run_id": runID, "state": p.State})
 	})
 	if err != nil {
 		return result, moduleFailure(err)
 	}
+	o.mgr.CleanupCancelledRun(ctx, plan)
 	return result, nil
 }
 

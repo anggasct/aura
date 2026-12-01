@@ -2422,10 +2422,6 @@ func (b *build) wireChildParts() error {
 type commandCenterReconcileStage struct {
 	mgr    *commandcenter.Manager
 	logger *slog.Logger
-
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	unsub  func()
 }
 
 func (s *commandCenterReconcileStage) Name() string { return "commandcenter_reconcile" }
@@ -2437,33 +2433,10 @@ func (s *commandCenterReconcileStage) Start(ctx context.Context) error {
 	if err := s.mgr.ReconcileOnStart(ctx); err != nil && ctx.Err() == nil && s.logger != nil {
 		s.logger.WarnContext(ctx, "command center startup reconciliation failed", "component", "commandcenter", "error", err)
 	}
-	syncCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	unsub := s.mgr.StartSettlementSync(syncCtx)
-	s.mu.Lock()
-	s.cancel = cancel
-	s.unsub = unsub
-	s.mu.Unlock()
 	return nil
 }
 
-func (s *commandCenterReconcileStage) Stop(context.Context) error {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	unsub := s.unsub
-	cancel := s.cancel
-	s.unsub = nil
-	s.cancel = nil
-	s.mu.Unlock()
-	if unsub != nil {
-		unsub()
-	}
-	if cancel != nil {
-		cancel()
-	}
-	return nil
-}
+func (s *commandCenterReconcileStage) Stop(context.Context) error { return nil }
 
 func (b *build) wireCommandCenterParts() error {
 	if b.commandCenterMod == nil {
@@ -2471,6 +2444,9 @@ func (b *build) wireCommandCenterParts() error {
 	}
 	mgr := b.commandCenterMod.Manager()
 	if err := b.group.Add(&commandCenterReconcileStage{mgr: mgr, logger: b.logger}); err != nil {
+		return err
+	}
+	if err := b.group.Add(server.Background("commandcenter_settlement_sync", mgr.RunSettlementSync)); err != nil {
 		return err
 	}
 	if err := b.group.Add(server.Background("commandcenter_outbox", func(ctx context.Context) {

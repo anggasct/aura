@@ -1,7 +1,9 @@
 package commandcenter
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +31,10 @@ func TestVerifierReadOnlyCeilingFailClosedAndBoundedRounds(t *testing.T) {
 		{Name: "exec", RequiresApproval: true},
 		{Name: "cc_post_message"},
 		{Name: "aura_memory_search", Operation: "memory.search", Risk: tools.RiskRead},
+		{Name: "ask_question", DurableWait: true},
+		{Name: "opt_in_tool", OptIn: true},
+		{Name: "mcp_srv_read"},
+		{Name: "plugin_gh_read"},
 	}
 	if got := FilterReadOnlyDefinitions(defs, nil); len(got) != 0 {
 		t.Fatalf("FilterReadOnlyDefinitions(nil) = %v, want empty (fail closed)", got)
@@ -36,6 +42,7 @@ func TestVerifierReadOnlyCeilingFailClosedAndBoundedRounds(t *testing.T) {
 	allNames := []string{
 		"read_file", "list_dir", "kb_search", "write_file", "edit_file",
 		"web_fetch", "exec", "cc_post_message", "aura_memory_search",
+		"ask_question", "opt_in_tool", "mcp_srv_read", "plugin_gh_read",
 	}
 	filtered := FilterReadOnlyDefinitions(defs, allNames)
 	want := []string{"kb_search", "list_dir", "read_file"}
@@ -44,6 +51,10 @@ func TestVerifierReadOnlyCeilingFailClosedAndBoundedRounds(t *testing.T) {
 	}
 
 	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	oversized := `{"verdict":"APPROVED","summary":"` + strings.Repeat("a", maxVerdictBytes+1) + `","findings":[]}`
+	if overVerdict := ParseVerificationVerdict(oversized, 1, "v-1", now); overVerdict.Status != cc.VerdictChangesRequested {
+		t.Fatalf("oversized verdict = %+v, want fail-closed CHANGES_REQUESTED", overVerdict)
+	}
 	badVerdict := ParseVerificationVerdict("not json", 1, "v-1", now)
 	if badVerdict.Status != cc.VerdictChangesRequested || len(badVerdict.Findings) != 1 || badVerdict.Findings[0].Severity != cc.SeverityP0 {
 		t.Fatalf("malformed verdict = %+v, want fail-closed CHANGES_REQUESTED P0", badVerdict)
@@ -95,25 +106,19 @@ func TestVerifierReadOnlyCeilingFailClosedAndBoundedRounds(t *testing.T) {
 	}
 
 	launcher.views = map[string]WorkerStateView{}
-	go func() {
-		for {
-			launcher.mu.Lock()
-			v, ok := launcher.views["ch-verifier-r1"]
-			if ok && v.State == "running" {
-				v.State = "succeeded"
-				v.ResultOutput = `{"verdict":"APPROVED","summary":"all checks pass","findings":[]}`
-				v.TokensUsed = 120
-				launcher.views["ch-verifier-r1"] = v
-				sub := launcher.sub
-				launcher.mu.Unlock()
-				if sub != nil {
-					sub("ch-verifier-r1")
-				}
-				return
-			}
-			launcher.mu.Unlock()
+	launcher.onSpawn = func(childID string) {
+		launcher.mu.Lock()
+		v := launcher.views[childID]
+		v.State = "succeeded"
+		v.ResultOutput = `{"verdict":"APPROVED","summary":"all checks pass","findings":[]}`
+		v.TokensUsed = 120
+		launcher.views[childID] = v
+		sub := launcher.sub
+		launcher.mu.Unlock()
+		if sub != nil {
+			sub(childID)
 		}
-	}()
+	}
 
 	res, err := verifier.VerifyProposal(t.Context(), &VerifyProposalInput{
 		RunID:              snap.RunID,
@@ -209,5 +214,92 @@ func TestCoordinatorSessionOwnershipAndTerminalVerificationGuard(t *testing.T) {
 	}
 	if after.State != cc.RunStateCancelled {
 		t.Fatalf("cancelled run state = %s after UpdateVerificationTx, want cancelled", after.State)
+	}
+}
+
+func TestVerifierContextCancelRecoversStateAndAdvancesRound(t *testing.T) {
+	db := openCommandCenterTestDB(t)
+	seedTestSession(t.Context(), t, db, "sess-cancel-v")
+	store, err := NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	now := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
+	launcher := &fakeLauncher{t: t, db: db}
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.MaxVerificationRounds = 2
+	mgr, err := NewManager(&ManagerDeps{
+		Config:   cfg,
+		Store:    store,
+		Launcher: launcher,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	verifier := NewVerifierService(mgr, stubToolInspector{defs: []tools.Definition{{Name: "read_file"}}})
+	snap, err := mgr.StartRun(t.Context(), &StartRunInput{
+		SessionID:     "sess-cancel-v",
+		ParentTurnID:  "turn-cv",
+		ParentAgentID: "main",
+		Title:         "Cancel Verify Run",
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	launcher.onSubscribe = func() {
+		cancel()
+	}
+	res1, err := verifier.VerifyProposal(cancelCtx, &VerifyProposalInput{
+		RunID:              snap.RunID,
+		SessionID:          "sess-cancel-v",
+		OwnerID:            "owner",
+		ProposalSummary:    "Proposal round 1",
+		ParentCapabilities: []string{"read_file"},
+		Timeout:            5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("VerifyProposal(cancelled round 1) err = %v, want fail-closed verdict", err)
+	}
+	if res1.Verdict.Status != cc.VerdictChangesRequested || res1.Verdict.Round != 1 {
+		t.Fatalf("round 1 verdict = %+v, want changes_requested round 1", res1.Verdict)
+	}
+	midRun, found, err := store.GetRun(t.Context(), snap.RunID)
+	if err != nil || !found {
+		t.Fatalf("GetRun after cancel = (%v, %v)", found, err)
+	}
+	if midRun.State != cc.RunStateRunning || midRun.VerificationRound != 1 {
+		t.Fatalf("run after cancel = (state=%s, round=%d), want (running, 1)", midRun.State, midRun.VerificationRound)
+	}
+
+	launcher.onSubscribe = nil
+	launcher.onSpawn = func(childID string) {
+		launcher.mu.Lock()
+		v := launcher.views[childID]
+		v.State = "succeeded"
+		v.ResultOutput = `{"verdict":"APPROVED","summary":"round 2 ok","findings":[]}`
+		launcher.views[childID] = v
+		sub := launcher.sub
+		launcher.mu.Unlock()
+		if sub != nil {
+			sub(childID)
+		}
+	}
+	res2, err := verifier.VerifyProposal(t.Context(), &VerifyProposalInput{
+		RunID:              snap.RunID,
+		SessionID:          "sess-cancel-v",
+		OwnerID:            "owner",
+		ProposalSummary:    "Proposal round 2",
+		ParentCapabilities: []string{"read_file"},
+		Timeout:            5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("VerifyProposal(round 2): %v", err)
+	}
+	if res2.Verdict.Status != cc.VerdictApproved || res2.Verdict.Round != 2 {
+		t.Fatalf("round 2 verdict = %+v, want approved round 2", res2.Verdict)
 	}
 }

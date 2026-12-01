@@ -2,9 +2,12 @@ package commandcenter
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -254,6 +257,24 @@ func (p *toolProvider) execStartRun(ctx context.Context, req *toolbroker.ToolReq
 	return marshalToolResult(snap, snap.Tainted)
 }
 
+func intersectCapabilities(a, b []string) []string {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(b))
+	for _, name := range b {
+		allowed[name] = struct{}{}
+	}
+	out := make([]string, 0, min(len(a), len(b)))
+	for _, name := range a {
+		if _, ok := allowed[name]; ok {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 func (p *toolProvider) execSpawnWorker(ctx context.Context, req *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
 	if err := requireCoordinatorRequest(req); err != nil {
 		return toolbroker.ToolResult{}, err
@@ -273,10 +294,19 @@ func (p *toolProvider) execSpawnWorker(ctx context.Context, req *toolbroker.Tool
 	if err := json.Unmarshal(req.Arguments, &args); err != nil {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "decode arguments: %v", err)
 	}
-	var parentCaps []string
-	if p.agentTools != nil {
-		parentCaps, _ = p.agentTools.EffectiveOwnerTools(req.AgentID)
+	if p.agentTools == nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "agent tool resolver is unavailable")
 	}
+	parentCaps, ok := p.agentTools.EffectiveOwnerTools(strings.TrimSpace(req.AgentID))
+	if !ok {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "parent agent %q is not eligible", req.AgentID)
+	}
+	targetAgent := cmp.Or(strings.TrimSpace(args.AgentID), strings.TrimSpace(req.AgentID))
+	targetCaps, ok := p.agentTools.EffectiveOwnerTools(targetAgent)
+	if !ok {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "target agent %q is not eligible", targetAgent)
+	}
+	effectiveParentCaps := intersectCapabilities(parentCaps, targetCaps)
 	parentInvocation := strings.TrimSpace(req.EventInvocation)
 	if parentInvocation == "" {
 		parentInvocation = strings.TrimSpace(req.TurnID)
@@ -296,10 +326,10 @@ func (p *toolProvider) execSpawnWorker(ctx context.Context, req *toolbroker.Tool
 		ParentInvocation:      parentInvocation,
 		IdempotencyKey:        idemKey,
 		OwnerID:               req.PrincipalID,
-		TargetAgentID:         args.AgentID,
+		TargetAgentID:         targetAgent,
 		Task:                  args.Task,
 		RequestedCapabilities: args.Capabilities,
-		ParentCapabilities:    parentCaps,
+		ParentCapabilities:    effectiveParentCaps,
 		BudgetTokens:          args.BudgetTokens,
 		Timeout:               time.Duration(args.TimeoutSeconds) * time.Second,
 		WakeupDepth:           req.WakeupDepth,
@@ -359,9 +389,12 @@ func (p *toolProvider) execVerifyProposal(ctx context.Context, req *toolbroker.T
 	if err := json.Unmarshal(req.Arguments, &args); err != nil {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "decode arguments: %v", err)
 	}
-	var parentCaps []string
-	if p.agentTools != nil {
-		parentCaps, _ = p.agentTools.EffectiveOwnerTools(req.AgentID)
+	if p.agentTools == nil {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "agent tool resolver is unavailable")
+	}
+	parentCaps, ok := p.agentTools.EffectiveOwnerTools(strings.TrimSpace(req.AgentID))
+	if !ok {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "parent agent %q is not eligible", req.AgentID)
 	}
 	parentInvocation := strings.TrimSpace(req.EventInvocation)
 	if parentInvocation == "" {
@@ -370,16 +403,12 @@ func (p *toolProvider) execVerifyProposal(ctx context.Context, req *toolbroker.T
 	if parentInvocation == "" {
 		parentInvocation = strings.TrimSpace(req.RequestID)
 	}
-	idemKey := strings.TrimSpace(req.IdempotencyKey)
-	if idemKey == "" {
-		idemKey = fmt.Sprintf("cc-verify:%s:%s:%s", req.SessionID, parentInvocation, args.RunID)
-	}
 	res, err := p.verifier.VerifyProposal(ctx, &VerifyProposalInput{
 		RunID:              args.RunID,
 		SessionID:          req.SessionID,
 		ParentInvocation:   parentInvocation,
 		OwnerID:            req.PrincipalID,
-		IdempotencyKey:     idemKey,
+		IdempotencyKey:     strings.TrimSpace(req.IdempotencyKey),
 		ProposalSummary:    args.ProposalSummary,
 		ArtifactRefs:       args.ArtifactRefs,
 		AcceptanceCriteria: args.AcceptanceCriteria,
@@ -515,6 +544,43 @@ func validateStrictArgs(raw json.RawMessage, allowed ...string) (map[string]any,
 	return fields, nil
 }
 
+func validateOptionalIntRange(fields map[string]any, key string, minVal, maxVal int64) error {
+	raw, exists := fields[key]
+	if !exists {
+		return nil
+	}
+	n, ok := raw.(float64)
+	if !ok || math.Trunc(n) != n {
+		return Errorf(ErrorCodeInvalidArgument, "%s must be an integer", key)
+	}
+	val := int64(n)
+	if val < minVal || (maxVal > 0 && val > maxVal) {
+		return Errorf(ErrorCodeInvalidArgument, "%s out of bounds", key)
+	}
+	return nil
+}
+
+func validateOptionalStringArray(fields map[string]any, key string, maxItems, maxRunes int) error {
+	raw, exists := fields[key]
+	if !exists {
+		return nil
+	}
+	arr, ok := raw.([]any)
+	if !ok {
+		return Errorf(ErrorCodeInvalidArgument, "%s must be an array", key)
+	}
+	if maxItems > 0 && len(arr) > maxItems {
+		return Errorf(ErrorCodeInvalidArgument, "%s exceeds %d items", key, maxItems)
+	}
+	for _, item := range arr {
+		s, ok := item.(string)
+		if !ok || strings.TrimSpace(s) == "" || len([]rune(s)) > maxRunes {
+			return Errorf(ErrorCodeInvalidArgument, "%s items must be non-empty strings <= %d runes", key, maxRunes)
+		}
+	}
+	return nil
+}
+
 func validateStartRunArgs(raw json.RawMessage) (json.RawMessage, error) {
 	fields, err := validateStrictArgs(raw, "title", "focus", "steps", "max_workers", "max_messages", "max_tokens", "timeout_seconds")
 	if err != nil {
@@ -522,6 +588,24 @@ func validateStartRunArgs(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	if err := tools.ValidateString(fields, "title"); err != nil {
 		return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
+	}
+	if err := validateOptionalIntRange(fields, "max_workers", 1, 12); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalIntRange(fields, "max_messages", 8, 512); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalIntRange(fields, "max_tokens", 1000, 10000000); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalIntRange(fields, "timeout_seconds", 60, 14400); err != nil {
+		return nil, err
+	}
+	if rawSteps, exists := fields["steps"]; exists {
+		steps, ok := rawSteps.([]any)
+		if !ok || len(steps) > 24 {
+			return nil, Errorf(ErrorCodeInvalidArgument, "steps must be an array of at most 24 items")
+		}
 	}
 	return raw, nil
 }
@@ -539,6 +623,15 @@ func validateSpawnWorkerArgs(raw json.RawMessage) (json.RawMessage, error) {
 	if name, ok := fields["worker_name"].(string); !ok || !ValidWorkerName(name) {
 		return nil, Errorf(ErrorCodeInvalidArgument, "invalid worker_name")
 	}
+	if err := validateOptionalStringArray(fields, "capabilities", 64, 64); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalIntRange(fields, "budget_tokens", 1000, 0); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalIntRange(fields, "timeout_seconds", 10, 0); err != nil {
+		return nil, err
+	}
 	return raw, nil
 }
 
@@ -551,8 +644,8 @@ func validateUpdateStepsArgs(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
 	}
 	steps, ok := fields["steps"].([]any)
-	if !ok || len(steps) == 0 {
-		return nil, Errorf(ErrorCodeInvalidArgument, "steps must be a non-empty array")
+	if !ok || len(steps) == 0 || len(steps) > 24 {
+		return nil, Errorf(ErrorCodeInvalidArgument, "steps must be a non-empty array of at most 24 items")
 	}
 	return raw, nil
 }
@@ -566,6 +659,15 @@ func validateVerifyProposalArgs(raw json.RawMessage) (json.RawMessage, error) {
 		if err := tools.ValidateString(fields, k); err != nil {
 			return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
 		}
+	}
+	if err := validateOptionalStringArray(fields, "artifact_refs", maxArtifactRefs, maxArtifactRefRunes); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalStringArray(fields, "acceptance_criteria", maxAcceptanceCriteria, maxAcceptanceCriterionRunes); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalIntRange(fields, "timeout_seconds", 10, 0); err != nil {
+		return nil, err
 	}
 	return raw, nil
 }
@@ -597,6 +699,9 @@ func validatePostMessageArgs(raw json.RawMessage) (json.RawMessage, error) {
 			return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
 		}
 	}
+	if body, _ := fields["body"].(string); len([]rune(body)) > 4096 {
+		return nil, Errorf(ErrorCodeInvalidArgument, "body exceeds 4096 runes")
+	}
 	return raw, nil
 }
 
@@ -607,6 +712,12 @@ func validateReadBoardArgs(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	if err := tools.ValidateString(fields, "run_id"); err != nil {
 		return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
+	}
+	if err := validateOptionalIntRange(fields, "since", 0, 0); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalIntRange(fields, "limit", 1, 100); err != nil {
+		return nil, err
 	}
 	return raw, nil
 }

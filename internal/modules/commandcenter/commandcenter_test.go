@@ -43,11 +43,12 @@ type fakeLauncher struct {
 	cancelled    []string
 	nextChildSeq int
 	sub          func(string)
+	onSpawn      func(childID string)
+	onSubscribe  func()
 }
 
 func (f *fakeLauncher) SpawnWorker(ctx context.Context, req *WorkerSpawnRequest) (WorkerSpawnResult, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.nextChildSeq++
 	f.spawned = append(f.spawned, *req)
 	childID := "ch-" + req.WorkerName
@@ -60,6 +61,11 @@ func (f *fakeLauncher) SpawnWorker(ctx context.Context, req *WorkerSpawnRequest)
 		ChildID:        childID,
 		ChildSessionID: childSess,
 		State:          "running",
+	}
+	onSpawn := f.onSpawn
+	f.mu.Unlock()
+	if onSpawn != nil {
+		onSpawn(childID)
 	}
 	return WorkerSpawnResult{
 		ChildID:        childID,
@@ -97,7 +103,11 @@ func (f *fakeLauncher) GetWorker(_ context.Context, childID string) (WorkerState
 func (f *fakeLauncher) SubscribeSettlements(fn func(childID string)) func() {
 	f.mu.Lock()
 	f.sub = fn
+	onSubscribe := f.onSubscribe
 	f.mu.Unlock()
+	if onSubscribe != nil {
+		onSubscribe()
+	}
 	return func() {}
 }
 

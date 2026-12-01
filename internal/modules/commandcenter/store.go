@@ -217,6 +217,33 @@ func (s *SQLiteStore) ListRuns(ctx context.Context, stateFilter cc.RunState, lim
 	return out, rows.Err()
 }
 
+func (s *SQLiteStore) ListRunsBySession(ctx context.Context, sessionID string, stateFilter cc.RunState, limit int) ([]RunRecord, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	var rows *sql.Rows
+	var err error
+	conn := sqlite.Conn(ctx, s.db)
+	if stateFilter != "" {
+		rows, err = conn.QueryContext(ctx, selectRunColumns+` WHERE session_id = ? AND state = ? ORDER BY updated_at DESC, id DESC LIMIT ?`, sessionID, string(stateFilter), limit)
+	} else {
+		rows, err = conn.QueryContext(ctx, selectRunColumns+` WHERE session_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?`, sessionID, limit)
+	}
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list command runs by session: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var out []RunRecord
+	for rows.Next() {
+		r, err := scanRunRow(rows)
+		if err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan command run: %w", err))
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLiteStore) ListNonTerminalRuns(ctx context.Context) ([]RunRecord, error) {
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
 		selectRunColumns+` WHERE state IN ('running','awaiting_clarification','awaiting_approval','verifying') ORDER BY created_at ASC, id ASC`,

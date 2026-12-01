@@ -616,11 +616,24 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		if err != nil {
 			return nil, err
 		}
+		cliChildStore, err := child.NewSQLiteStore(a.db)
+		if err != nil {
+			return nil, err
+		}
+		var cliChildCanceller child.Canceller
+		if a.runtime != nil {
+			cliChildCanceller, err = child.NewDurableCanceller(a.runtime)
+			if err != nil {
+				return nil, err
+			}
+		}
 		ccMgr, err := commandcenter.NewManager(&commandcenter.ManagerDeps{
-			Config: cfg.CommandCenter,
-			Store:  ccStore,
-			Vault:  resolvedAllSecrets(cfg),
-			Logger: a.logger,
+			Config:                 cfg.CommandCenter,
+			Store:                  ccStore,
+			Launcher:               &childCommandCenterLauncher{childStore: cliChildStore, canceller: cliChildCanceller},
+			ClarificationCanceller: newCommandCenterClarificationCanceller(a.db, a.runtime),
+			Vault:                  resolvedAllSecrets(cfg),
+			Logger:                 a.logger,
 		})
 		if err != nil {
 			return nil, err

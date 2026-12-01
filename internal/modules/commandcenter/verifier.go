@@ -18,12 +18,18 @@ import (
 )
 
 const (
-	maxProposalSummaryRunes = 4000
-	maxVerifierSummaryRunes = 600
-	maxFindingLocationRunes = 160
-	maxFindingIssueRunes    = 400
-	maxFindingsPerVerdict   = 20
-	verifierPollInterval    = 50 * time.Millisecond
+	maxProposalSummaryRunes     = 4000
+	maxVerifierSummaryRunes     = 600
+	maxFindingLocationRunes     = 160
+	maxFindingIssueRunes        = 400
+	maxFindingsPerVerdict       = 20
+	maxVerdictBytes             = 32 * 1024
+	maxArtifactRefs             = 16
+	maxArtifactRefRunes         = 256
+	maxAcceptanceCriteria       = 16
+	maxAcceptanceCriterionRunes = 400
+	verifierPollInterval        = 50 * time.Millisecond
+	verifierPersistTimeout      = 5 * time.Second
 )
 
 type VerifyProposalInput struct {
@@ -76,7 +82,10 @@ func FilterReadOnlyDefinitions(defs []tools.Definition, allowedNames []string) [
 		}
 		if d.Effectful || d.StateChanging || d.IsExternalSink() ||
 			d.ReachesNetwork || d.RequiresApproval || d.Orchestration ||
-			d.Operation != "" || d.Risk != "" || strings.HasPrefix(d.Name, "cc_") {
+			d.DurableWait || d.NoStandingGrant || d.FreshApproval || d.PreviewUntilApply ||
+			d.OptIn || d.OwnerOptIn ||
+			d.Operation != "" || d.Risk != "" || strings.HasPrefix(d.Name, "cc_") ||
+			tools.IsOperationEntry(d.Name) || tools.IsMCPEntry(d.Name) || tools.IsPluginEntry(d.Name) {
 			continue
 		}
 		out = append(out, d.Name)
@@ -94,6 +103,24 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 	}
 	if len([]rune(in.ProposalSummary)) > maxProposalSummaryRunes {
 		return VerifyProposalResult{}, Errorf(ErrorCodeInvalidArgument, "proposal_summary exceeds %d runes", maxProposalSummaryRunes)
+	}
+	if len(in.ArtifactRefs) > maxArtifactRefs {
+		return VerifyProposalResult{}, Errorf(ErrorCodeInvalidArgument, "artifact_refs exceeds %d items", maxArtifactRefs)
+	}
+	for _, ref := range in.ArtifactRefs {
+		trimmed := strings.TrimSpace(ref)
+		if trimmed == "" || len([]rune(trimmed)) > maxArtifactRefRunes {
+			return VerifyProposalResult{}, Errorf(ErrorCodeInvalidArgument, "artifact_refs item must be 1..%d runes", maxArtifactRefRunes)
+		}
+	}
+	if len(in.AcceptanceCriteria) > maxAcceptanceCriteria {
+		return VerifyProposalResult{}, Errorf(ErrorCodeInvalidArgument, "acceptance_criteria exceeds %d items", maxAcceptanceCriteria)
+	}
+	for _, crit := range in.AcceptanceCriteria {
+		trimmed := strings.TrimSpace(crit)
+		if trimmed == "" || len([]rune(trimmed)) > maxAcceptanceCriterionRunes {
+			return VerifyProposalResult{}, Errorf(ErrorCodeInvalidArgument, "acceptance_criteria item must be 1..%d runes", maxAcceptanceCriterionRunes)
+		}
 	}
 
 	run, found, err := v.mgr.store.GetRun(ctx, in.RunID)
@@ -186,11 +213,16 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 		}
 	}
 
+	idemKey := strings.TrimSpace(in.IdempotencyKey)
+	if idemKey == "" {
+		idemKey = fmt.Sprintf("cc-verify:%s:%s:%s:r%d", in.SessionID, in.ParentInvocation, run.ID, nextRound)
+	}
+
 	spawnRes, err := v.mgr.launcher.SpawnWorker(ctx, &WorkerSpawnRequest{
 		RunID:                    run.ID,
 		WorkerName:               workerName,
 		Role:                     cc.WorkerRoleVerifier,
-		IdempotencyKey:           in.IdempotencyKey,
+		IdempotencyKey:           idemKey,
 		ParentSessionID:          run.SessionID,
 		ParentTurnID:             run.ParentTurnID,
 		ParentInvocation:         in.ParentInvocation,
@@ -248,10 +280,18 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 
 	verdictRaw, err := json.Marshal(verdict)
 	if err != nil {
+		abortCtx, abortCancel := context.WithTimeout(context.WithoutCancel(ctx), verifierPersistTimeout)
+		defer abortCancel()
+		_ = sqlite.RunInTx(abortCtx, v.mgr.store.db, func(txCtx context.Context) error {
+			return v.mgr.store.AbortVerificationTx(txCtx, run.ID, v.mgr.now().UTC())
+		})
+		v.mgr.notifySnapshot(abortCtx, run.ID)
 		return VerifyProposalResult{}, Wrapf(ErrorCodeInvalidArgument, err, "marshal verification verdict")
 	}
 	finalTainted := parentTainted || view.Tainted
-	if err := sqlite.RunInTx(ctx, v.mgr.store.db, func(txCtx context.Context) error {
+	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), verifierPersistTimeout)
+	defer persistCancel()
+	if err := sqlite.RunInTx(persistCtx, v.mgr.store.db, func(txCtx context.Context) error {
 		if err := v.mgr.store.UpdateWorkerVerdictTx(txCtx, spawnRes.ChildID, string(verdictRaw), view.State, finalTainted, view.TokensUsed, view.CostMicros, v.mgr.now().UTC()); err != nil {
 			return err
 		}
@@ -260,9 +300,15 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 		}
 		return v.mgr.store.UpdateVerificationTx(txCtx, run.ID, verdict.Status, nextRound, string(verdictRaw), cc.RunStateRunning, finalTainted, v.mgr.now().UTC())
 	}); err != nil {
+		abortCtx, abortCancel := context.WithTimeout(context.WithoutCancel(ctx), verifierPersistTimeout)
+		defer abortCancel()
+		_ = sqlite.RunInTx(abortCtx, v.mgr.store.db, func(txCtx context.Context) error {
+			return v.mgr.store.AbortVerificationTx(txCtx, run.ID, v.mgr.now().UTC())
+		})
+		v.mgr.notifySnapshot(abortCtx, run.ID)
 		return VerifyProposalResult{}, err
 	}
-	v.mgr.notifySnapshot(ctx, run.ID)
+	v.mgr.notifySnapshot(persistCtx, run.ID)
 
 	return VerifyProposalResult{
 		Verdict:     verdict,
@@ -304,7 +350,11 @@ func (v *VerifierService) awaitVerifierView(ctx context.Context, childID string,
 		select {
 		case <-waitCtx.Done():
 			_, _ = v.mgr.launcher.CancelWorker(context.WithoutCancel(ctx), childID)
-			return WorkerStateView{ChildID: childID, State: "deadline_exceeded"}
+			state := "deadline_exceeded"
+			if ctx.Err() != nil {
+				state = "cancelled"
+			}
+			return WorkerStateView{ChildID: childID, State: state}
 		case <-settled:
 		case <-ticker.C:
 		}
@@ -321,6 +371,9 @@ func ParseVerificationVerdict(rawOutput string, round int, verifierID string, co
 	trimmed := strings.TrimSpace(rawOutput)
 	if trimmed == "" {
 		return failClosedVerdict(round, verifierID, completedAt, "verifier did not produce a valid structured verdict")
+	}
+	if len(trimmed) > maxVerdictBytes {
+		return failClosedVerdict(round, verifierID, completedAt, "verifier output exceeded maximum verdict size")
 	}
 	var parsed rawVerdictJSON
 	dec := json.NewDecoder(strings.NewReader(trimmed))

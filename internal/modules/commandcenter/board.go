@@ -191,13 +191,17 @@ func (b *BoardService) PostMessage(ctx context.Context, in *PostMessageInput) (c
 		if len(targets) > 0 && b.nudge != nil {
 			sqlite.AfterCommit(txCtx, b.store.db, b.nudge)
 		}
+		if b.onMessage != nil {
+			msgCopy := created
+			notifyCtx := context.WithoutCancel(ctx)
+			sqlite.AfterCommit(txCtx, b.store.db, func() {
+				b.onMessage(notifyCtx, &msgCopy)
+			})
+		}
 		return nil
 	})
 	if err != nil {
 		return cc.BoardMessage{}, err
-	}
-	if b.onMessage != nil {
-		b.onMessage(ctx, &msg)
 	}
 	return msg, nil
 }
