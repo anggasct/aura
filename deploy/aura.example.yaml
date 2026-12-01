@@ -169,6 +169,9 @@ plugins:
 #   timezone: UTC
 #   identities:
 #     - "discord:123456789012345678"
+# access:
+#   approval_timeout: 30m0s
+#   clarification_timeout: 15m0s
 # agents:
 #   definitions: []
 # bindings: []
