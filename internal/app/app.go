@@ -2102,7 +2102,7 @@ func (b *build) buildOperations() error {
 		agentOperations.Bindings(),
 		approvalOperations.Bindings(),
 		auraBindings(b.cfg, b.result.CapabilityReport, extraChecks),
-		configBindings(b.cfg, b.result.Path),
+		configBindings(b.cfg, b.result.Path, b.result.CapabilityReport),
 		effectOperations.Bindings(),
 		modelOperations.Bindings(),
 		principalOperations.Bindings(),

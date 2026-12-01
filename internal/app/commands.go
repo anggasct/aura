@@ -306,7 +306,7 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 			if gf != nil {
 				configPath = gf.ConfigPath
 			}
-			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{configCatalog()}, configBindings(nil, configPath))
+			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{configCatalog()}, configBindings(nil, configPath, capability.Report{}))
 			if err != nil {
 				return err
 			}
@@ -323,7 +323,21 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 			if err != nil {
 				return err
 			}
-			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{configCatalog()}, configBindings(loaded.Config, loaded.Path))
+			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{configCatalog()}, configBindings(loaded.Config, loaded.Path, loaded.CapabilityReport))
+			if err != nil {
+				return err
+			}
+			return run(cmd.Context(), invoker)
+		case "config.inspect":
+			configPath := ""
+			if gf != nil {
+				configPath = gf.ConfigPath
+			}
+			loaded, err := appconfig.Load(configPath)
+			if err != nil {
+				return err
+			}
+			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{configCatalog()}, configBindings(loaded.Config, loaded.Path, loaded.CapabilityReport))
 			if err != nil {
 				return err
 			}
@@ -818,7 +832,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		broadcastOperations.Bindings(),
 		commandCenterOperations.Bindings(),
 		childOperations.Bindings(),
-		configBindings(cfg, a.result.Path),
+		configBindings(cfg, a.result.Path, a.result.CapabilityReport),
 		effectOperations.Bindings(),
 		capabilityEvalOperations.Bindings(),
 		shellexec.NewOperations(a.db, nil).Bindings(),
@@ -1029,6 +1043,38 @@ func configCatalog() operation.Catalog {
 				},
 			},
 			{
+				ID:          "config.inspect",
+				Summary:     "Inspect a redacted summary of the effective host runtime configuration",
+				Description: "Return a deterministic, secret-free summary of effective runtime settings (models, routing, memory, profile, compaction, modules, channels, plugins, sandbox, embeddings, usage). Never emits secrets, tokens, URLs, headers, or private host paths.",
+				Exposure:    operation.ExposureAgent,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{
+						Name:    "section",
+						Kind:    operation.KindEnum,
+						Enum:    inspectSectionEnumValues(),
+						Default: json.RawMessage(`"all"`),
+						Summary: "configuration section to inspect (all or a specific section)",
+					},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: appconfig.InspectSectionMemory},
+						{Name: appconfig.InspectSectionProfile},
+						{Name: appconfig.InspectSectionCompaction},
+						{Name: appconfig.InspectSectionModels},
+						{Name: appconfig.InspectSectionModules},
+						{Name: appconfig.InspectSectionChannels},
+						{Name: appconfig.InspectSectionPlugins},
+						{Name: appconfig.InspectSectionSandbox},
+						{Name: appconfig.InspectSectionEmbeddings},
+						{Name: appconfig.InspectSectionUsage},
+					},
+				},
+			},
+			{
 				ID:          "config.schema",
 				Summary:     "Print the JSON Schema of the configuration file",
 				Description: "Return the JSON Schema describing the Aura configuration file.",
@@ -1155,7 +1201,16 @@ func evaluateHealthRecord(ctx context.Context, cfg *appconfig.Config, report cap
 	return operation.Result{Data: raw}, nil
 }
 
-func configBindings(cfg *appconfig.Config, configPath string) []operation.Binding {
+func inspectSectionEnumValues() []operation.EnumValue {
+	sections := appconfig.InspectSections()
+	values := make([]operation.EnumValue, 0, len(sections))
+	for _, s := range sections {
+		values = append(values, operation.EnumValue{Value: s})
+	}
+	return values
+}
+
+func configBindings(cfg *appconfig.Config, configPath string, report capability.Report) []operation.Binding {
 	return []operation.Binding{
 		{
 			ID: "config.check",
@@ -1214,6 +1269,35 @@ func configBindings(cfg *appconfig.Config, configPath string) []operation.Bindin
 					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
 				}
 				return operation.JSONResult(res)
+			},
+		},
+		{
+			ID: "config.inspect",
+			Handle: func(_ context.Context, call *operation.Call) (operation.Result, error) {
+				var in struct {
+					Section string `json:"section"`
+				}
+				if err := call.Decode(&in); err != nil {
+					return operation.Result{}, err
+				}
+				target := cfg
+				effectiveReport := report
+				if target == nil {
+					loaded, err := appconfig.Load(configPath)
+					if err != nil {
+						return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+					}
+					target = loaded.Config
+					effectiveReport = loaded.CapabilityReport
+				}
+				snap, err := appconfig.Inspect(target, effectiveReport, in.Section)
+				if err != nil {
+					if fault.HasCode(err, appconfig.ErrorCodeInvalidInspectInput) {
+						return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, err.Error())
+					}
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				return operation.JSONResult(snap)
 			},
 		},
 		{

@@ -8,7 +8,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - broadcast: Inspect and send proactive owner notifications: notify, reconcile (owner), status
 - center: Inspect, steer, and cancel Command Center orchestration runs: status, log, cancel?, steer (owner)
 - children: Inspect and manage durable child agent runs: cancel?, list, show
-- config: Inspect and validate the configuration: check, init (host), schema
+- config: Inspect and validate the configuration: check, init (host), inspect, schema
 - cron: Manage scheduled recurring jobs: add^, confirm (owner), delete?, list, pause?, resume?, run-now?, runs
 - effects: Inspect and resolve durable external effects: approve (host), list, mark (host), prune (owner), reconcile (host), retry (host)
 - evals: Manage and run Aura capability evaluation cases: list, show, results, compare, run?, propose?, activate^, update^, retire^

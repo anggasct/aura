@@ -273,7 +273,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		broadcastOps.Bindings(),
 		commandcenter.UnavailableOperations().Bindings(),
 		child.UnavailableOperations().Bindings(),
-		configBindings(nil, ""),
+		configBindings(nil, "", capability.Report{}),
 		effectOps.Bindings(),
 		capabilityeval.UnavailableOperations().Bindings(),
 		shellexec.UnavailableOperations().Bindings(),
@@ -329,8 +329,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 135 {
-		t.Fatalf("registered definitions = %d, want 135", len(definitions))
+	if len(definitions) != 136 {
+		t.Fatalf("registered definitions = %d, want 136", len(definitions))
 	}
 
 	catalog := toolCatalog{}

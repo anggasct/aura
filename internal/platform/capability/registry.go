@@ -38,7 +38,12 @@ type Status struct {
 }
 
 type Report struct {
+	profile  Profile
 	statuses []Status
+}
+
+func (r Report) Profile() Profile {
+	return r.profile
 }
 
 func (r Report) Statuses() []Status {
@@ -195,5 +200,5 @@ func (r Registry) Resolve(build Build, enabled []string, dependencies Dependenci
 		}
 	}
 
-	return Report{statuses: statuses}, validationErr
+	return Report{profile: build.Profile(), statuses: statuses}, validationErr
 }
