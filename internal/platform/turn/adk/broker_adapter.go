@@ -92,6 +92,7 @@ func (e *BrokerExecutor) Definitions() []BuiltinToolDefinition {
 			RequiredCapabilities: definition.RequiredCapabilities,
 			OptIn:                definition.OptIn,
 			OwnerOptIn:           definition.OwnerOptIn,
+			Orchestration:        definition.Orchestration,
 			Operation:            definition.Operation,
 			Risk:                 definition.Risk,
 			OutputCanTaint:       definition.ResultMayTaint(),

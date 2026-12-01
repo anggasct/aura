@@ -21,47 +21,48 @@ const selectChildRunColumns = `SELECT id, idempotency_key, parent_session_id, pa
 	completed_at, result_provenance,
 	result_child_id, result_session_id, result_context_digest, result_durable_key,
 	result_source_range, result_model, result_prompt_version, result_trust,
-	background, agent_id, parent_origin, parent_reply_context_json,
+	background, suppress_completion_wakeup, agent_id, parent_origin, parent_reply_context_json,
 	parent_wakeup_depth, parent_tainted, parent_taint_source, generation FROM child_run`
 
 type Run struct {
-	ID                     string
-	IdempotencyKey         string
-	ParentSessionID        string
-	ParentTurnID           string
-	ParentInvocation       string
-	ChildSessionID         string
-	DurableKey             string
-	ContextDigest          string
-	GrantsJSON             string
-	BudgetJSON             string
-	State                  string
-	Deadline               time.Time
-	CreatedAt              time.Time
-	UpdatedAt              time.Time
-	ResultStatus           string
-	ResultOutput           string
-	ResultArtifactsJSON    string
-	TokensUsed             int64
-	CostMicros             int64
-	CompletedAt            time.Time
-	ResultProvenance       string
-	ResultChildID          string
-	ResultSessionID        string
-	ResultContextDigest    string
-	ResultDurableKey       string
-	ResultSourceRange      string
-	ResultModel            string
-	ResultPromptVersion    string
-	ResultTrust            string
-	Background             bool
-	AgentID                string
-	ParentOrigin           string
-	ParentReplyContextJSON string
-	ParentWakeupDepth      int
-	ParentTainted          bool
-	ParentTaintSource      string
-	Generation             int
+	ID                       string
+	IdempotencyKey           string
+	ParentSessionID          string
+	ParentTurnID             string
+	ParentInvocation         string
+	ChildSessionID           string
+	DurableKey               string
+	ContextDigest            string
+	GrantsJSON               string
+	BudgetJSON               string
+	State                    string
+	Deadline                 time.Time
+	CreatedAt                time.Time
+	UpdatedAt                time.Time
+	ResultStatus             string
+	ResultOutput             string
+	ResultArtifactsJSON      string
+	TokensUsed               int64
+	CostMicros               int64
+	CompletedAt              time.Time
+	ResultProvenance         string
+	ResultChildID            string
+	ResultSessionID          string
+	ResultContextDigest      string
+	ResultDurableKey         string
+	ResultSourceRange        string
+	ResultModel              string
+	ResultPromptVersion      string
+	ResultTrust              string
+	Background               bool
+	SuppressCompletionWakeup bool
+	AgentID                  string
+	ParentOrigin             string
+	ParentReplyContextJSON   string
+	ParentWakeupDepth        int
+	ParentTainted            bool
+	ParentTaintSource        string
+	Generation               int
 }
 
 type StoredResult struct {
@@ -187,13 +188,13 @@ func (s *SQLiteStore) InsertRun(ctx context.Context, run *Run) error {
 			id, idempotency_key, parent_session_id, parent_turn_id, parent_invocation_id,
 			child_session_id, durable_key, context_digest, grants_json, budget_json,
 			state, deadline, created_at, updated_at,
-			background, agent_id, parent_origin, parent_reply_context_json,
+			background, suppress_completion_wakeup, agent_id, parent_origin, parent_reply_context_json,
 			parent_wakeup_depth, parent_tainted, parent_taint_source, generation
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID, run.IdempotencyKey, run.ParentSessionID, run.ParentTurnID, run.ParentInvocation,
 		run.ChildSessionID, run.DurableKey, run.ContextDigest, run.GrantsJSON, run.BudgetJSON,
 		run.State, sqlite.FormatTime(run.Deadline.UTC()), sqlite.FormatTime(run.CreatedAt.UTC()), sqlite.FormatTime(run.UpdatedAt.UTC()),
-		boolToInt(run.Background), run.AgentID, run.ParentOrigin, run.ParentReplyContextJSON,
+		boolToInt(run.Background), boolToInt(run.SuppressCompletionWakeup), run.AgentID, run.ParentOrigin, run.ParentReplyContextJSON,
 		run.ParentWakeupDepth, boolToInt(run.ParentTainted), nullableText(run.ParentTaintSource), generation,
 	)
 	if err != nil {
@@ -211,7 +212,7 @@ func scanRun(rows *sql.Rows) (Run, error) {
 	var resultStatus, resultOutput, completedAt, resultProvenance sql.NullString
 	var resultChildID, resultSessionID, resultContextDigest, resultDurableKey sql.NullString
 	var resultSourceRange, resultModel, resultPromptVersion, resultTrust sql.NullString
-	var background, parentTainted int
+	var background, suppressWakeup, parentTainted int
 	var parentTaintSource sql.NullString
 	if err := rows.Scan(
 		&run.ID, &run.IdempotencyKey, &run.ParentSessionID, &run.ParentTurnID, &run.ParentInvocation,
@@ -221,7 +222,7 @@ func scanRun(rows *sql.Rows) (Run, error) {
 		&completedAt, &resultProvenance,
 		&resultChildID, &resultSessionID, &resultContextDigest, &resultDurableKey,
 		&resultSourceRange, &resultModel, &resultPromptVersion, &resultTrust,
-		&background, &run.AgentID, &run.ParentOrigin, &run.ParentReplyContextJSON,
+		&background, &suppressWakeup, &run.AgentID, &run.ParentOrigin, &run.ParentReplyContextJSON,
 		&run.ParentWakeupDepth, &parentTainted, &parentTaintSource, &run.Generation,
 	); err != nil {
 		return Run{}, sqlite.Classify(fmt.Errorf("scan child run: %w", err))
@@ -234,6 +235,7 @@ func scanRun(rows *sql.Rows) (Run, error) {
 		*target = parsed
 	}
 	run.Background = background != 0
+	run.SuppressCompletionWakeup = suppressWakeup != 0
 	run.ParentTainted = parentTainted != 0
 	if parentTaintSource.Valid {
 		run.ParentTaintSource = parentTaintSource.String
@@ -673,7 +675,7 @@ func (s *SQLiteStore) SettleWithOutcome(ctx context.Context, id string, generati
 			}
 		}
 
-		if current.Background {
+		if current.Background && !current.SuppressCompletionWakeup {
 			summary := finalState
 			if finalState == StatusSucceeded && result != nil && strings.TrimSpace(result.Output) != "" {
 				summary = truncateRunes(result.Output, 4096)

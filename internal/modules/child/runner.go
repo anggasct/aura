@@ -171,7 +171,7 @@ func (r *StoreRegistry) Spawn(ctx context.Context, spec *Spec, now time.Time) (S
 			DurableKey: DurableChildGenKey(spec.ID, 1), ContextDigest: spec.ContextDigest,
 			GrantsJSON: string(grants), BudgetJSON: string(budget),
 			State: StatusQueued, Deadline: deadline, CreatedAt: now, UpdatedAt: now,
-			Background: spec.Background, AgentID: agentID,
+			Background: spec.Background, SuppressCompletionWakeup: spec.SuppressCompletionWakeup, AgentID: agentID,
 			ParentOrigin: spec.ParentOrigin, ParentReplyContextJSON: spec.ParentReplyContextJSON,
 			ParentWakeupDepth: spec.ParentWakeupDepth,
 			ParentTainted:     spec.ParentTainted, ParentTaintSource: spec.ParentTaintSource,

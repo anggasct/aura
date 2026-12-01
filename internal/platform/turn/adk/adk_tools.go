@@ -31,6 +31,7 @@ type BuiltinToolDefinition struct {
 	RequiredCapabilities []string
 	OptIn                bool
 	OwnerOptIn           bool
+	Orchestration        bool
 	Operation            string
 	Risk                 auratools.Risk
 	OutputCanTaint       bool

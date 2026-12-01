@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
+	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/knowledge"
@@ -47,44 +48,45 @@ type Channels struct {
 }
 
 type Config struct {
-	Version      int                         `json:"version"`
-	Runtime      runtimeengine.Config        `json:"runtime"`
-	Replay       turnops.Config              `json:"replay"`
-	Capabilities capability.Config           `json:"capabilities"`
-	Tools        *Tools                      `json:"tools,omitempty"`
-	Agents       *auraagent.Config           `json:"agents,omitempty"`
-	Workflows    *workflow.Config            `json:"workflows,omitempty"`
-	MCP          *mcp.Config                 `json:"mcp,omitempty"`
-	Plugins      *plugin.Config              `json:"plugins,omitempty"`
-	Registry     *registry.Config            `json:"registry,omitempty"`
-	Server       server.Config               `json:"server"`
-	Logging      logging.Config              `json:"logging"`
-	Models       model.Config                `json:"models"`
-	ModelRoutes  map[string]model.ModelRoute `json:"model_routes,omitempty"`
-	Storage      storage.Config              `json:"storage"`
-	Telemetry    telemetry.Config            `json:"telemetry"`
-	Usage        usage.Config                `json:"usage"`
-	Health       health.Config               `json:"health"`
-	Terminal     terminal.Config             `json:"terminal"`
-	Webhook      platformwebhook.Config      `json:"webhook"`
-	Broadcast    broadcast.Config            `json:"broadcast"`
-	Scheduler    schedule.Config             `json:"scheduler"`
-	Memory       memory.Config               `json:"memory"`
-	Skills       *skills.Config              `json:"skills,omitempty"`
-	Context      *compaction.Config          `json:"context,omitempty"`
-	Profile      *profile.Config             `json:"profile,omitempty"`
-	Owner        *principal.Owner            `json:"owner,omitempty"`
-	Children     *child.Config               `json:"children,omitempty"`
-	Access       *principal.Config           `json:"access,omitempty"`
-	Sync         *gitsync.Config             `json:"sync,omitempty"`
-	Vision       *vision.Config              `json:"vision,omitempty"`
-	Knowledge    *knowledge.Config           `json:"knowledge,omitempty"`
-	Limitations  *limitation.Config          `json:"limitations,omitempty"`
-	Resilience   *resilience.Config          `json:"resilience,omitempty"`
-	Interpreter  codeexec.Config             `json:"interpreter"`
-	CodeMode     *codemode.Config            `json:"code_mode,omitempty"`
-	Channels     Channels                    `json:"channels"`
-	Bindings     auraagent.Bindings          `json:"bindings,omitempty"`
+	Version       int                         `json:"version"`
+	Runtime       runtimeengine.Config        `json:"runtime"`
+	Replay        turnops.Config              `json:"replay"`
+	Capabilities  capability.Config           `json:"capabilities"`
+	Tools         *Tools                      `json:"tools,omitempty"`
+	Agents        *auraagent.Config           `json:"agents,omitempty"`
+	Workflows     *workflow.Config            `json:"workflows,omitempty"`
+	MCP           *mcp.Config                 `json:"mcp,omitempty"`
+	Plugins       *plugin.Config              `json:"plugins,omitempty"`
+	Registry      *registry.Config            `json:"registry,omitempty"`
+	Server        server.Config               `json:"server"`
+	Logging       logging.Config              `json:"logging"`
+	Models        model.Config                `json:"models"`
+	ModelRoutes   map[string]model.ModelRoute `json:"model_routes,omitempty"`
+	Storage       storage.Config              `json:"storage"`
+	Telemetry     telemetry.Config            `json:"telemetry"`
+	Usage         usage.Config                `json:"usage"`
+	Health        health.Config               `json:"health"`
+	Terminal      terminal.Config             `json:"terminal"`
+	Webhook       platformwebhook.Config      `json:"webhook"`
+	Broadcast     broadcast.Config            `json:"broadcast"`
+	Scheduler     schedule.Config             `json:"scheduler"`
+	Memory        memory.Config               `json:"memory"`
+	Skills        *skills.Config              `json:"skills,omitempty"`
+	Context       *compaction.Config          `json:"context,omitempty"`
+	Profile       *profile.Config             `json:"profile,omitempty"`
+	Owner         *principal.Owner            `json:"owner,omitempty"`
+	Children      *child.Config               `json:"children,omitempty"`
+	CommandCenter *commandcenter.Config       `json:"command_center,omitempty"`
+	Access        *principal.Config           `json:"access,omitempty"`
+	Sync          *gitsync.Config             `json:"sync,omitempty"`
+	Vision        *vision.Config              `json:"vision,omitempty"`
+	Knowledge     *knowledge.Config           `json:"knowledge,omitempty"`
+	Limitations   *limitation.Config          `json:"limitations,omitempty"`
+	Resilience    *resilience.Config          `json:"resilience,omitempty"`
+	Interpreter   codeexec.Config             `json:"interpreter"`
+	CodeMode      *codemode.Config            `json:"code_mode,omitempty"`
+	Channels      Channels                    `json:"channels"`
+	Bindings      auraagent.Bindings          `json:"bindings,omitempty"`
 }
 
 func Default() Config {
@@ -120,19 +122,20 @@ func Default() Config {
 			Email:    email.Default(),
 			HTTP:     httpchat.Default(),
 		},
-		Broadcast:   broadcast.Default(),
-		Scheduler:   schedule.Default(),
-		Memory:      memory.Default(),
-		Interpreter: codeexec.Default(),
-		CodeMode:    codemode.Default(),
-		Skills:      &defaultSkills,
-		Sync:        gitsync.Default(),
-		Vision:      &defaultVision,
-		Context:     &defaultContext,
-		Profile:     &defaultProfile,
-		Children:    child.Default(),
-		Access:      &defaultAccess,
-		Limitations: limitation.Default(),
-		Resilience:  &defaultResilience,
+		Broadcast:     broadcast.Default(),
+		Scheduler:     schedule.Default(),
+		Memory:        memory.Default(),
+		Interpreter:   codeexec.Default(),
+		CodeMode:      codemode.Default(),
+		Skills:        &defaultSkills,
+		Sync:          gitsync.Default(),
+		Vision:        &defaultVision,
+		Context:       &defaultContext,
+		Profile:       &defaultProfile,
+		Children:      child.Default(),
+		CommandCenter: commandcenter.Default(),
+		Access:        &defaultAccess,
+		Limitations:   limitation.Default(),
+		Resilience:    &defaultResilience,
 	}
 }

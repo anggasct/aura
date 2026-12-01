@@ -8,7 +8,8 @@ import (
 func isForbiddenChildCapability(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	switch lower {
-	case "spawn_child", "wait_children", "message_child":
+	case "spawn_child", "wait_children", "message_child",
+		"cc_start_run", "cc_spawn_worker", "cc_update_steps", "cc_verify_proposal", "cc_finish_run":
 		return true
 	}
 	return strings.HasPrefix(lower, "workflow_") || strings.HasPrefix(lower, "aura_")

@@ -200,6 +200,19 @@ children:
   default_timeout: 5m0s
   max_timeout: 30m0s
   recovery: interrupt
+command_center:
+  enabled: false
+  max_active_runs_per_session: 1
+  max_active_runs_global: 4
+  max_workers_per_run: 4
+  max_messages_per_run: 64
+  max_steps_per_run: 12
+  max_run_duration: 30m0s
+  max_tokens_per_run: 250000
+  max_cost_micros_per_run: 5000000
+  max_wakeup_depth: 4
+  max_verification_rounds: 2
+  retention_ttl: 336h0m0s
 access:
   approval_timeout: 30m0s
   clarification_timeout: 15m0s

@@ -6,16 +6,66 @@ import (
 	"time"
 )
 
-const waitPollInterval = 100 * time.Millisecond
+const (
+	waitPollInterval          = 100 * time.Millisecond
+	settlementAllWatcherQueue = 64
+)
+
+type allSettlementWatcher struct {
+	ch   chan string
+	stop chan struct{}
+}
 
 type SettlementBus struct {
-	mu      sync.Mutex
-	waiters map[string]map[chan struct{}]struct{}
+	mu          sync.Mutex
+	waiters     map[string]map[chan struct{}]struct{}
+	allWatchers map[int]*allSettlementWatcher
+	nextAllID   int
 }
 
 func NewSettlementBus() *SettlementBus {
 	return &SettlementBus{
-		waiters: make(map[string]map[chan struct{}]struct{}),
+		waiters:     make(map[string]map[chan struct{}]struct{}),
+		allWatchers: make(map[int]*allSettlementWatcher),
+	}
+}
+
+func (b *SettlementBus) SubscribeAll(fn func(childID string)) (unsubscribe func()) {
+	if b == nil || fn == nil {
+		return func() {}
+	}
+	w := &allSettlementWatcher{
+		ch:   make(chan string, settlementAllWatcherQueue),
+		stop: make(chan struct{}),
+	}
+	b.mu.Lock()
+	if b.allWatchers == nil {
+		b.allWatchers = make(map[int]*allSettlementWatcher)
+	}
+	id := b.nextAllID
+	b.nextAllID++
+	b.allWatchers[id] = w
+	b.mu.Unlock()
+
+	go func() {
+		for {
+			select {
+			case <-w.stop:
+				return
+			case childID := <-w.ch:
+				fn(childID)
+			}
+		}
+	}()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.mu.Lock()
+			delete(b.allWatchers, id)
+			b.mu.Unlock()
+			close(w.stop)
+		})
 	}
 }
 
@@ -62,6 +112,12 @@ func (b *SettlementBus) Notify(childID string) {
 	for ch := range set {
 		select {
 		case ch <- struct{}{}:
+		default:
+		}
+	}
+	for _, w := range b.allWatchers {
+		select {
+		case w.ch <- childID:
 		default:
 		}
 	}

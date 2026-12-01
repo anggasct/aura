@@ -640,6 +640,7 @@ func isWholeTurnRequestSource(source turn.TaintSource) bool {
 		turn.TaintSourceWorkflowInput,
 		turn.TaintSourceParentChild,
 		turn.TaintSourceExecBackground,
+		turn.TaintSourceCommandCenter,
 		turn.TaintSourceScheduleOrigin,
 		turn.TaintSourceWebOnly,
 		turn.TaintSourceKnowledgeScope:
@@ -675,6 +676,8 @@ var (
 	untrustedChildClosePattern     = regexp.MustCompile(`(?i)\[/untrusted_child_result\]`)
 	untrustedExecOpenPattern       = regexp.MustCompile(`(?i)\[untrusted_exec_result\b[^\]]*\]`)
 	untrustedExecClosePattern      = regexp.MustCompile(`(?i)\[/untrusted_exec_result\]`)
+	untrustedBoardOpenPattern      = regexp.MustCompile(`(?i)\[untrusted_coordination_message\b[^\]]*\]`)
+	untrustedBoardClosePattern     = regexp.MustCompile(`(?i)\[/untrusted_coordination_message\]`)
 )
 
 func stripUntrustedFromOwnerText(text string) string {
@@ -685,6 +688,7 @@ func stripUntrustedFromOwnerText(text string) string {
 	cleaned = stripTaggedBlocks(cleaned, untrustedSkillOpenPattern, untrustedSkillClosePattern)
 	cleaned = stripTaggedBlocks(cleaned, untrustedChildOpenPattern, untrustedChildClosePattern)
 	cleaned = stripTaggedBlocks(cleaned, untrustedExecOpenPattern, untrustedExecClosePattern)
+	cleaned = stripTaggedBlocks(cleaned, untrustedBoardOpenPattern, untrustedBoardClosePattern)
 	lines := strings.Split(cleaned, "\n")
 	kept := make([]string, 0, len(lines))
 	for _, line := range lines {

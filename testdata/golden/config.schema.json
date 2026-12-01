@@ -1378,6 +1378,50 @@
       },
       "additionalProperties": false
     },
+    "command_center": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "max_active_runs_per_session": {
+          "type": "integer"
+        },
+        "max_active_runs_global": {
+          "type": "integer"
+        },
+        "max_workers_per_run": {
+          "type": "integer"
+        },
+        "max_messages_per_run": {
+          "type": "integer"
+        },
+        "max_steps_per_run": {
+          "type": "integer"
+        },
+        "max_run_duration": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "max_tokens_per_run": {
+          "type": "integer"
+        },
+        "max_cost_micros_per_run": {
+          "type": "integer"
+        },
+        "max_wakeup_depth": {
+          "type": "integer"
+        },
+        "max_verification_rounds": {
+          "type": "integer"
+        },
+        "retention_ttl": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        }
+      },
+      "additionalProperties": false
+    },
     "access": {
       "type": "object",
       "properties": {
