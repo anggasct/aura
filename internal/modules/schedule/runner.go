@@ -256,6 +256,9 @@ type fireAdmission struct {
 }
 
 func (r *Runner) admitScheduledFire(ctx context.Context, inv durable.Invocation, req *fireAdmission) (step, Occurrence, error) {
+	if req == nil || req.job == nil {
+		return stepEnd, Occurrence{}, Errorf(ErrorCodeInvalidArgument, "fire admission requires a job")
+	}
 	job := *req.job
 	for {
 		now := r.now()
@@ -322,9 +325,6 @@ func (r *Runner) record(ctx context.Context, rec *recording) (step, Occurrence, 
 	}
 	if err := r.jobs.RecordFire(ctx, &occurrence); err != nil {
 		return r.recordedElsewhere(ctx, &occurrence, err)
-	}
-	if rec.state == OccurrenceFired {
-		return stepDrive, occurrence, nil
 	}
 	r.settled(ctx, &occurrence, now)
 	return stepNext, occurrence, nil

@@ -354,7 +354,10 @@ func (s *SQLiteStore) RecordScheduledFire(ctx context.Context, req *ScheduledFir
 		return nil
 	})
 	if err != nil {
-		return ScheduledFireResult{}, err
+		if _, ok := fault.CodeOf[ErrorCode](err); ok {
+			return ScheduledFireResult{}, err
+		}
+		return ScheduledFireResult{}, fault.Wrap(ErrorCodeUnavailable, "record scheduled fire", err)
 	}
 	return result, nil
 }

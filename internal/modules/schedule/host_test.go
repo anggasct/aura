@@ -678,7 +678,6 @@ func (h *capturedLogHandler) snapshot() []capturedLogRecord {
 }
 
 type sqliteScheduleHost struct {
-	t       *testing.T
 	db      *sql.DB
 	clock   *durabletest.ManualClock
 	store   *SQLiteStore
@@ -694,7 +693,7 @@ type sqliteScheduleHost struct {
 	obs     []Observation
 }
 
-func newSQLiteScheduleHost(t *testing.T, mutate func(*JobSpec)) *sqliteScheduleHost {
+func newSQLiteScheduleHost(t testing.TB, mutate func(*JobSpec)) *sqliteScheduleHost {
 	t.Helper()
 	spec := defaultRunSpec()
 	if mutate != nil {
@@ -714,7 +713,6 @@ func newSQLiteScheduleHost(t *testing.T, mutate func(*JobSpec)) *sqliteScheduleH
 		t.Fatalf("Create(): %v", err)
 	}
 	h := &sqliteScheduleHost{
-		t:       t,
 		db:      db,
 		clock:   durabletest.NewManualClock(time.Date(2026, 9, 12, 12, 0, 0, 0, time.UTC)),
 		store:   store,
@@ -724,19 +722,19 @@ func newSQLiteScheduleHost(t *testing.T, mutate func(*JobSpec)) *sqliteScheduleH
 		logs:    &capturedLogHandler{},
 		job:     job,
 	}
-	h.startHost()
-	t.Cleanup(h.stopHost)
+	h.startHost(t)
+	t.Cleanup(func() { h.stopHost(t) })
 	return h
 }
 
-func (h *sqliteScheduleHost) startHost() {
-	h.t.Helper()
+func (h *sqliteScheduleHost) startHost(t testing.TB) {
+	t.Helper()
 	rt, err := sqlite.New(&sqlite.Options{
 		DB: h.db, Logger: slog.New(slog.DiscardHandler), Clock: h.clock,
 		PollInterval: hostPoll, HostTTL: hostTTL, StopGrace: hostGrace,
 	})
 	if err != nil {
-		h.t.Fatalf("sqlite.New: %v", err)
+		t.Fatalf("sqlite.New: %v", err)
 	}
 	runner, err := NewRunner(&RunnerDeps{
 		Jobs:    h.store,
@@ -754,18 +752,18 @@ func (h *sqliteScheduleHost) startHost() {
 		},
 	})
 	if err != nil {
-		h.t.Fatalf("NewRunner(): %v", err)
+		t.Fatalf("NewRunner(): %v", err)
 	}
 	runner.now = h.clock.Now
 	rt.RegisterHandler(HandlerName, runner.Handle)
-	ctx, stop := context.WithCancel(context.WithoutCancel(h.t.Context()))
+	ctx, stop := context.WithCancel(context.WithoutCancel(t.Context()))
 	stopped := make(chan error, 1)
 	go func() { stopped <- rt.Run(ctx) }()
 	h.runtime, h.stop, h.stopped = rt, stop, stopped
 }
 
-func (h *sqliteScheduleHost) stopHost() {
-	h.t.Helper()
+func (h *sqliteScheduleHost) stopHost(t testing.TB) {
+	t.Helper()
 	if h.stop == nil {
 		return
 	}
@@ -774,52 +772,54 @@ func (h *sqliteScheduleHost) stopHost() {
 	select {
 	case err := <-h.stopped:
 		if err != nil {
-			h.t.Errorf("stop sqlite durable host: %v", err)
+			t.Errorf("stop sqlite durable host: %v", err)
 		}
 	case <-time.After(hostTimeout):
-		h.t.Error("sqlite durable host did not stop")
+		t.Error("sqlite durable host did not stop")
 	}
 }
 
-func (h *sqliteScheduleHost) startFire(instant time.Time) string {
-	h.t.Helper()
-	if err := StartFire(h.t.Context(), &FireRequest{
+func (h *sqliteScheduleHost) startFire(t testing.TB, instant time.Time) string {
+	t.Helper()
+	if err := StartFire(t.Context(), &FireRequest{
 		Starter: h.runtime, JobID: h.job.ID, Instant: instant, Chain: true,
 		Expression: h.job.CronExpression, Timezone: h.job.Timezone,
 	}); err != nil {
-		h.t.Fatalf("StartFire(): %v", err)
+		t.Fatalf("StartFire(): %v", err)
 	}
 	return fireKey(h.job.ID, instant)
 }
 
-func (h *sqliteScheduleHost) count(query, key string) int {
-	h.t.Helper()
+func (h *sqliteScheduleHost) count(t testing.TB, query, key string) int {
+	t.Helper()
 	var n int
-	if err := h.db.QueryRowContext(h.t.Context(), query, key).Scan(&n); err != nil {
-		h.t.Fatalf("count %s: %v", key, err)
+	if err := h.db.QueryRowContext(t.Context(), query, key).Scan(&n); err != nil {
+		t.Fatalf("count %s: %v", key, err)
 	}
 	return n
 }
 
-func (h *sqliteScheduleHost) timers(key string) int {
-	return h.count(`SELECT COUNT(*) FROM durable_timer WHERE run_key = ?`, key)
+func (h *sqliteScheduleHost) timers(t testing.TB, key string) int {
+	t.Helper()
+	return h.count(t, `SELECT COUNT(*) FROM durable_timer WHERE run_key = ?`, key)
 }
 
-func (h *sqliteScheduleHost) exists(key string) bool {
-	return h.count(runsByKey, key) > 0
+func (h *sqliteScheduleHost) exists(t testing.TB, key string) bool {
+	t.Helper()
+	return h.count(t, runsByKey, key) > 0
 }
 
-func (h *sqliteScheduleHost) state(key string) durable.RunState {
-	h.t.Helper()
-	status, err := h.runtime.Status(h.t.Context(), durable.RunRef{Key: key})
+func (h *sqliteScheduleHost) state(t testing.TB, key string) durable.RunState {
+	t.Helper()
+	status, err := h.runtime.Status(t.Context(), durable.RunRef{Key: key})
 	if err != nil {
-		h.t.Fatalf("status of %s: %v", key, err)
+		t.Fatalf("status of %s: %v", key, err)
 	}
 	return status.State
 }
 
-func (h *sqliteScheduleHost) await(what string, reached func() bool) {
-	h.t.Helper()
+func (h *sqliteScheduleHost) await(t testing.TB, what string, reached func() bool) {
+	t.Helper()
 	deadline := time.NewTimer(hostTimeout)
 	defer deadline.Stop()
 	tick := time.NewTicker(hostTick)
@@ -828,19 +828,19 @@ func (h *sqliteScheduleHost) await(what string, reached func() bool) {
 		select {
 		case <-tick.C:
 		case <-deadline.C:
-			h.t.Fatalf("timed out waiting until %s", what)
+			t.Fatalf("timed out waiting until %s", what)
 		}
 	}
 }
 
-func (h *sqliteScheduleHost) awaitSleeping(key string, timers int) {
-	h.t.Helper()
-	h.await(key+" records its timers", func() bool { return h.timers(key) >= timers })
+func (h *sqliteScheduleHost) awaitSleeping(t testing.TB, key string, timers int) {
+	t.Helper()
+	h.await(t, key+" records its timers", func() bool { return h.timers(t, key) >= timers })
 }
 
-func (h *sqliteScheduleHost) awaitState(key string, state durable.RunState) {
-	h.t.Helper()
-	h.await(key+" reaches "+string(state), func() bool { return h.state(key) == state })
+func (h *sqliteScheduleHost) awaitState(t testing.TB, key string, state durable.RunState) {
+	t.Helper()
+	h.await(t, key+" reaches "+string(state), func() bool { return h.state(t, key) == state })
 }
 
 func (h *sqliteScheduleHost) observed() []Observation {
@@ -849,11 +849,11 @@ func (h *sqliteScheduleHost) observed() []Observation {
 	return slices.Clone(h.obs)
 }
 
-func (h *sqliteScheduleHost) occurrence(instant time.Time) (Occurrence, bool) {
-	h.t.Helper()
-	occ, found, err := h.store.OccurrenceByFire(h.t.Context(), h.job.ID, instant)
+func (h *sqliteScheduleHost) occurrence(t testing.TB, instant time.Time) (Occurrence, bool) {
+	t.Helper()
+	occ, found, err := h.store.OccurrenceByFire(t.Context(), h.job.ID, instant)
 	if err != nil {
-		h.t.Fatalf("OccurrenceByFire(%v): %v", instant, err)
+		t.Fatalf("OccurrenceByFire(%v): %v", instant, err)
 	}
 	return occ, found
 }
@@ -887,21 +887,21 @@ func TestScheduledFireSkipsOverlapDuringLongTurn(t *testing.T) {
 		return TurnResult{TurnID: "turn-t4", Text: secretResult, Succeeded: true}, nil
 	})
 
-	k1 := h.startFire(t1)
+	k1 := h.startFire(t, t1)
 	k2 := fireKey(h.job.ID, t2)
 	k3 := fireKey(h.job.ID, t3)
 	k4 := fireKey(h.job.ID, t4)
 
-	h.awaitSleeping(k1, 1)
+	h.awaitSleeping(t, k1, 1)
 	h.clock.Advance(10 * time.Minute)
 	awaitSignal(t, t1Entered, "T1 enters RunTurn")
-	h.awaitSleeping(k2, 1)
+	h.awaitSleeping(t, k2, 1)
 
 	h.clock.Advance(10 * time.Minute)
-	h.awaitState(k2, durable.RunSucceeded)
-	h.awaitSleeping(k3, 1)
+	h.awaitState(t, k2, durable.RunSucceeded)
+	h.awaitSleeping(t, k3, 1)
 
-	occ2, found2 := h.occurrence(t2)
+	occ2, found2 := h.occurrence(t, t2)
 	if !found2 || occ2.State != OccurrenceSkippedOverlap {
 		t.Fatalf("T2 occurrence = (%+v, %v), want skipped_overlap", occ2, found2)
 	}
@@ -910,10 +910,10 @@ func TestScheduledFireSkipsOverlapDuringLongTurn(t *testing.T) {
 	}
 
 	h.clock.Advance(10 * time.Minute)
-	h.awaitState(k3, durable.RunSucceeded)
-	h.awaitSleeping(k4, 1)
+	h.awaitState(t, k3, durable.RunSucceeded)
+	h.awaitSleeping(t, k4, 1)
 
-	occ3, found3 := h.occurrence(t3)
+	occ3, found3 := h.occurrence(t, t3)
 	if !found3 || occ3.State != OccurrenceSkippedOverlap {
 		t.Fatalf("T3 occurrence = (%+v, %v), want skipped_overlap", occ3, found3)
 	}
@@ -922,15 +922,15 @@ func TestScheduledFireSkipsOverlapDuringLongTurn(t *testing.T) {
 	}
 
 	close(releaseT1)
-	h.awaitState(k1, durable.RunSucceeded)
-	occ1, found1 := h.occurrence(t1)
+	h.awaitState(t, k1, durable.RunSucceeded)
+	occ1, found1 := h.occurrence(t, t1)
 	if !found1 || occ1.State != OccurrenceCompleted {
 		t.Fatalf("T1 occurrence = (%+v, %v), want completed", occ1, found1)
 	}
 
 	h.clock.Advance(10 * time.Minute)
-	h.awaitState(k4, durable.RunSucceeded)
-	occ4, found4 := h.occurrence(t4)
+	h.awaitState(t, k4, durable.RunSucceeded)
+	occ4, found4 := h.occurrence(t, t4)
 	if !found4 || occ4.State != OccurrenceCompleted {
 		t.Fatalf("T4 occurrence = (%+v, %v), want completed", occ4, found4)
 	}
@@ -1008,36 +1008,36 @@ func TestScheduledFireQueueOneWaitsForLongTurn(t *testing.T) {
 			return TurnResult{TurnID: "turn-t2", Text: "done-2", Succeeded: true}, nil
 		})
 
-		k1 := h.startFire(t1)
+		k1 := h.startFire(t, t1)
 		k2 := fireKey(h.job.ID, t2)
 		k3 := fireKey(h.job.ID, t3)
 
-		h.awaitSleeping(k1, 1)
+		h.awaitSleeping(t, k1, 1)
 		h.clock.Advance(time.Hour)
 		awaitSignal(t, t1Entered, "T1 enters RunTurn")
-		h.awaitSleeping(k2, 1)
+		h.awaitSleeping(t, k2, 1)
 
 		h.clock.Advance(time.Hour)
-		h.awaitSleeping(k2, 2)
+		h.awaitSleeping(t, k2, 2)
 
-		if _, found := h.occurrence(t2); found {
+		if _, found := h.occurrence(t, t2); found {
 			t.Fatal("T2 recorded an occurrence row while T1 was still active")
 		}
-		if h.exists(k3) {
+		if h.exists(t, k3) {
 			t.Fatal("T2 started T3 while still waiting in queue_one")
 		}
 
 		h.clock.Advance(20 * time.Minute)
-		h.awaitSleeping(k2, 3)
+		h.awaitSleeping(t, k2, 3)
 
 		close(releaseT1)
-		h.awaitState(k1, durable.RunSucceeded)
+		h.awaitState(t, k1, durable.RunSucceeded)
 
 		h.clock.Advance(overlapPollInterval + time.Second)
-		h.awaitState(k2, durable.RunSucceeded)
-		h.awaitSleeping(k3, 1)
+		h.awaitState(t, k2, durable.RunSucceeded)
+		h.awaitSleeping(t, k3, 1)
 
-		occ2, found2 := h.occurrence(t2)
+		occ2, found2 := h.occurrence(t, t2)
 		if !found2 || occ2.State != OccurrenceCompleted {
 			t.Fatalf("T2 occurrence = (%+v, %v), want completed (not expired)", occ2, found2)
 		}
@@ -1076,34 +1076,34 @@ func TestScheduledFireQueueOneWaitsForLongTurn(t *testing.T) {
 				}
 			})
 
-			k1 := h.startFire(t1)
+			k1 := h.startFire(t, t1)
 			k2 := fireKey(h.job.ID, t2)
 			k3 := fireKey(h.job.ID, t3)
 
-			h.awaitSleeping(k1, 1)
+			h.awaitSleeping(t, k1, 1)
 			h.clock.Advance(10 * time.Minute)
 			awaitSignal(t, t1Entered, "T1 enters RunTurn")
-			h.awaitSleeping(k2, 1)
+			h.awaitSleeping(t, k2, 1)
 
 			h.clock.Advance(10 * time.Minute)
-			h.awaitSleeping(k2, 2)
+			h.awaitSleeping(t, k2, 2)
 
 			if err := h.service.SetState(t.Context(), h.job.ID, targetState); err != nil {
 				t.Fatalf("SetState(%s): %v", targetState, err)
 			}
 
 			h.clock.Advance(overlapPollInterval + time.Second)
-			h.awaitState(k2, durable.RunSucceeded)
+			h.awaitState(t, k2, durable.RunSucceeded)
 
-			if occ, found := h.occurrence(t2); found {
+			if occ, found := h.occurrence(t, t2); found {
 				t.Errorf("T2 recorded occurrence %+v after job became %s, want none", occ, targetState)
 			}
-			if h.exists(k3) {
+			if h.exists(t, k3) {
 				t.Errorf("T3 was started after job became %s, want none", targetState)
 			}
 
 			close(releaseT1)
-			h.awaitState(k1, durable.RunSucceeded)
+			h.awaitState(t, k1, durable.RunSucceeded)
 		})
 	}
 }
@@ -1139,32 +1139,32 @@ func TestScheduledFireSuccessorStopsCleanlyWhenJobPausedDuringTurn(t *testing.T)
 				}
 			})
 
-			k1 := h.startFire(t1)
+			k1 := h.startFire(t, t1)
 			k2 := fireKey(h.job.ID, t2)
 			k3 := fireKey(h.job.ID, t3)
 
-			h.awaitSleeping(k1, 1)
+			h.awaitSleeping(t, k1, 1)
 			h.clock.Advance(10 * time.Minute)
 			awaitSignal(t, t1Entered, "T1 enters RunTurn")
-			h.awaitSleeping(k2, 1)
+			h.awaitSleeping(t, k2, 1)
 
 			if err := h.service.SetState(t.Context(), h.job.ID, targetState); err != nil {
 				t.Fatalf("SetState(%s): %v", targetState, err)
 			}
 
 			h.clock.Advance(10 * time.Minute)
-			h.awaitState(k2, durable.RunSucceeded)
+			h.awaitState(t, k2, durable.RunSucceeded)
 
-			if occ, found := h.occurrence(t2); found {
+			if occ, found := h.occurrence(t, t2); found {
 				t.Errorf("T2 wrote occurrence %+v after job %s, want none", occ, targetState)
 			}
-			if h.exists(k3) {
+			if h.exists(t, k3) {
 				t.Errorf("T2 enqueued T3 after job %s, want none", targetState)
 			}
 
 			close(releaseT1)
-			h.awaitState(k1, durable.RunSucceeded)
-			occ1, found1 := h.occurrence(t1)
+			h.awaitState(t, k1, durable.RunSucceeded)
+			occ1, found1 := h.occurrence(t, t1)
 			if !found1 || occ1.State != OccurrenceCompleted {
 				t.Errorf("T1 occurrence = (%+v, %v), want completed", occ1, found1)
 			}

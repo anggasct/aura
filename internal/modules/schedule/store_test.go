@@ -409,6 +409,28 @@ func TestSQLiteStore_RecordScheduledFireConcurrentRace(t *testing.T) {
 		}
 	})
 
+	t.Run("wraps transaction errors as unavailable", func(t *testing.T) {
+		db := sqlitetest.OpenMigrated(t, turnstore.Schema(), operation.Schema(), Schema())
+		s, err := NewSQLiteStore(db)
+		if err != nil {
+			t.Fatalf("NewSQLiteStore(): %v", err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("db.Close(): %v", err)
+		}
+		fire := time.Date(2026, 9, 12, 21, 0, 0, 0, time.UTC)
+		_, err = s.RecordScheduledFire(t.Context(), &ScheduledFireRequest{
+			Occurrence: Occurrence{
+				ID: "occ-closed", JobID: "job-1", JobVersion: 1, ScheduledForUTC: fire,
+				CreatedAt: fire, UpdatedAt: fire,
+			},
+			OverlapPolicy: OverlapSkip,
+		})
+		if !fault.HasCode(err, ErrorCodeUnavailable) {
+			t.Fatalf("RecordScheduledFire(closed db) err = %v, want %v", err, ErrorCodeUnavailable)
+		}
+	})
+
 	policies := []struct {
 		name             string
 		policy           string
