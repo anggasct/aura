@@ -808,6 +808,26 @@ func (m *Module) resolveSinglePushURL(ctx context.Context, repo *resolvedRepo, r
 		return parsedRemoteURL{}, Errorf(ErrorCodeEgressDenied, "repository url insteadOf/pushInsteadOf rewrites are not permitted")
 	}
 
+	scopedOut, err := m.runner.RunLocal(ctx, &localRunRequest{
+		Workspace:      repo.canonicalWorkspace,
+		Subdir:         repo.subdir,
+		Writable:       false,
+		DisableHooks:   true,
+		CeilingDir:     repo.ceilingDir,
+		Timeout:        timeout,
+		MaxOutputBytes: m.cfg.MaxOutputBytes,
+		Args:           []string{"config", "--local", "--get-regexp", `^(credential(\..+)?\.helper|http\..+\.(proxy|followredirects|sslverify))$`},
+	})
+	if err != nil {
+		return parsedRemoteURL{}, err
+	}
+	if scopedOut.TimedOut {
+		return parsedRemoteURL{}, Errorf(ErrorCodeGitTimedOut, "git config inspection timed out")
+	}
+	if scopedOut.ExitCode == 0 && strings.TrimSpace(scopedOut.Stdout) != "" {
+		return parsedRemoteURL{}, Errorf(ErrorCodeEgressDenied, "repository credential helper or URL-scoped HTTP overrides are not permitted")
+	}
+
 	for _, key := range []string{"remote." + remote + ".url", "remote." + remote + ".pushurl"} {
 		allOut, err := m.runner.RunLocal(ctx, &localRunRequest{
 			Workspace:      repo.canonicalWorkspace,

@@ -149,7 +149,7 @@ func checkGitConfigIncludes(ctx context.Context, runner gitRunner, canonicalWS, 
 		CeilingDir:     ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: maxOut,
-		Args:           []string{"config", "--local", "--get-regexp", `^include(\.|If\.)`},
+		Args:           []string{"config", "--local", "--get-regexp", `^include(if)?\.`},
 	})
 	if err != nil {
 		return err

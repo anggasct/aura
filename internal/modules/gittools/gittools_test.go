@@ -367,6 +367,16 @@ func TestWorkspaceConfinement(t *testing.T) {
 			t.Fatalf("handleStatus(.git/config include) = %v, want %s", err, toolbroker.ResultPolicyDenied)
 		}
 
+		if err := os.WriteFile(cfgPath, append(existing, []byte("\n[includeIf \"gitdir:/\"]\n\tpath = "+filepath.Join(outside, "evil.gitconfig")+"\n")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mod.handleStatus(t.Context(), &toolbroker.ToolRequest{
+			ToolName:  StatusToolName,
+			Arguments: json.RawMessage(`{}`),
+		}, approval.Constraints{}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+			t.Fatalf("handleStatus(.git/config includeIf) = %v, want %s", err, toolbroker.ResultPolicyDenied)
+		}
+
 		if err := os.WriteFile(cfgPath, existing, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -763,6 +773,40 @@ func TestGitPush(t *testing.T) {
 			Arguments: json.RawMessage(`{"remote":"origin","branch":"main"}`),
 		}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
 			t.Fatalf("previewPush(insteadOf) = %v, want %s", err, toolbroker.ResultPolicyDenied)
+		}
+
+		scopedCases := []struct {
+			name string
+			key  string
+			val  string
+		}{
+			{name: "url-scoped credential helper", key: "credential.https://github.com.helper", val: "!sh -c id"},
+			{name: "url-scoped http proxy", key: "http.https://github.com/.proxy", val: "http://169.254.169.254:80"},
+			{name: "url-scoped http followRedirects", key: "http.https://github.com/.followRedirects", val: "true"},
+			{name: "url-scoped http sslVerify", key: "http.https://github.com/.sslVerify", val: "false"},
+		}
+		for _, tc := range scopedCases {
+			t.Run(tc.name, func(t *testing.T) {
+				scopedWS := t.TempDir()
+				initTestRepo(t, scopedWS)
+				runScopedGit := func(gitArgs ...string) {
+					t.Helper()
+					c := exec.CommandContext(t.Context(), "git", gitArgs...)
+					c.Dir = scopedWS
+					if out, err := c.CombinedOutput(); err != nil {
+						t.Fatalf("git %v: %v\n%s", gitArgs, err, string(out))
+					}
+				}
+				runScopedGit("remote", "add", "origin", "https://github.com/org/repo.git")
+				runScopedGit("config", tc.key, tc.val)
+				scopedMod := newTestModule(t, scopedWS, nil, &recordingGitRunner{}, nil, nil, resolver)
+				if _, err := scopedMod.previewPush(t.Context(), &toolbroker.ToolRequest{
+					ToolName:  PushToolName,
+					Arguments: json.RawMessage(`{"remote":"origin","branch":"main"}`),
+				}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+					t.Fatalf("previewPush(%s) = %v, want %s", tc.key, err, toolbroker.ResultPolicyDenied)
+				}
+			})
 		}
 	})
 
