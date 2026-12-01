@@ -29,7 +29,18 @@ const (
 	maxValueChars = 4000
 )
 
-var Categories = []string{"preference", "tool", "language", "timezone", "project", "habit", "person"}
+var Categories = []string{
+	"identity",
+	"communication",
+	"preference",
+	"workflow",
+	"routine",
+	"project",
+	"goal",
+	"skill",
+	"person",
+	"constraint",
+}
 
 type Fact struct {
 	ID               string

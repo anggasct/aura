@@ -40,7 +40,7 @@ func (r *opsRig) cli(t *testing.T, args ...string) string {
 func (r *opsRig) propose(t *testing.T, key, value string) string {
 	t.Helper()
 	fact, err := r.profile.Service.ProposeAgentFact(t.Context(), &profile.AgentProposal{
-		OwnerID: principal.OwnerID, Category: "tool", Key: key, Value: value,
+		OwnerID: principal.OwnerID, Category: "workflow", Key: key, Value: value,
 	}, profiletest.SeededAt)
 	if err != nil {
 		t.Fatalf("propose: %v", err)
@@ -111,7 +111,7 @@ func TestTheAgentCannotWriteWhatTheOwnerCouldNotReadWhole(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newOpsRig(t)
-			input := `{"category":"tool","key":"` + tc.key + `","value":"` + tc.value + `"}`
+			input := `{"category":"workflow","key":"` + tc.key + `","value":"` + tc.value + `"}`
 
 			outcome := rig.tool("profile.set", input)
 
@@ -130,7 +130,7 @@ func TestTheOwnerKeepsTheFullFactLength(t *testing.T) {
 	rig := newOpsRig(t)
 	value := widest("v", 300)
 
-	if _, err := rig.invoke(t, operation.SurfaceCLI, "profile.set", `{"category":"tool","key":"editor","value":"`+value+`"}`); err != nil {
+	if _, err := rig.invoke(t, operation.SurfaceCLI, "profile.set", `{"category":"workflow","key":"editor","value":"`+value+`"}`); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 	if shown := rig.cli(t, "profile", "list"); !strings.Contains(shown, value) {
@@ -183,7 +183,7 @@ func TestAnEmptyDeletePreviewIsNothingToDoOnEverySurface(t *testing.T) {
 }
 
 func TestAProposalAnswersWithTheStoredState(t *testing.T) {
-	const input = `{"category":"language","key":"backend","value":"Go"}`
+	const input = `{"category":"communication","key":"backend","value":"Go"}`
 	t.Run("a new fact is stored on approval", func(t *testing.T) {
 		rig := newOpsRig(t)
 
@@ -236,7 +236,7 @@ func TestAnOwnerSetOfAnAgentValueWinsInEveryPriorState(t *testing.T) {
 				}
 			}
 
-			if _, err := rig.invoke(t, operation.SurfaceCLI, "profile.set", `{"category":"tool","key":"editor","value":"neovim"}`); err != nil {
+			if _, err := rig.invoke(t, operation.SurfaceCLI, "profile.set", `{"category":"workflow","key":"editor","value":"neovim"}`); err != nil {
 				t.Fatalf("owner set after %s: %v", prior, err)
 			}
 
@@ -255,7 +255,7 @@ func TestAnOwnerSetKeepsTheRequestedExpiryOfAPromotedValue(t *testing.T) {
 	rig := newOpsRig(t)
 	id := rig.propose(t, "editor", "neovim")
 
-	if _, err := rig.invoke(t, operation.SurfaceCLI, "profile.set", `{"category":"tool","key":"editor","value":"neovim","expires_at":"2099-01-01T00:00:00Z"}`); err != nil {
+	if _, err := rig.invoke(t, operation.SurfaceCLI, "profile.set", `{"category":"workflow","key":"editor","value":"neovim","expires_at":"2099-01-01T00:00:00Z"}`); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 
@@ -267,10 +267,10 @@ func TestAnOwnerSetKeepsTheRequestedExpiryOfAPromotedValue(t *testing.T) {
 func TestUntrustedProfileValuesAreEscapedOnTheCLI(t *testing.T) {
 	rig := newOpsRig(t)
 	value := "red\u001b[31m \u202egnp.exe\a"
-	if _, err := rig.profile.Service.SetFact(t.Context(), principal.OwnerID, "tool", "editor", value, nil, profiletest.SeededAt); err != nil {
+	if _, err := rig.profile.Service.SetFact(t.Context(), principal.OwnerID, "workflow", "editor", value, nil, profiletest.SeededAt); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	id := profile.FactID(principal.OwnerID, "tool", "editor", profile.ValueDigest(value))
+	id := profile.FactID(principal.OwnerID, "workflow", "editor", profile.ValueDigest(value))
 
 	for _, args := range [][]string{{"profile", "list"}, {"profile", "show", id}, {"profile", "delete", id}} {
 		out := rig.cli(t, args...)

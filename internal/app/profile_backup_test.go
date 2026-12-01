@@ -64,25 +64,25 @@ func TestProfileBackupRestorePreservesLifecycle(t *testing.T) {
 			Provider: "test", Model: "m1", PromptVersion: "v1", ObservedAt: now,
 		}
 	}
-	accepted, err := service.ProposeFact(t.Context(), principal.OwnerID, "language", "backend", "Go", evidence("evt-bk-1", "i write backends in Go"), now)
+	accepted, err := service.ProposeFact(t.Context(), principal.OwnerID, "communication", "backend", "Go", evidence("evt-bk-1", "i write backends in Go"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact go: %v", err)
 	}
 	if _, err := service.AcceptFact(t.Context(), principal.OwnerID, accepted.ID, now); err != nil {
 		t.Fatalf("AcceptFact: %v", err)
 	}
-	rival, err := service.ProposeFact(t.Context(), principal.OwnerID, "language", "backend", "Rust", evidence("evt-bk-2", "also rust sometimes"), now)
+	rival, err := service.ProposeFact(t.Context(), principal.OwnerID, "communication", "backend", "Rust", evidence("evt-bk-2", "also rust sometimes"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact rust: %v", err)
 	}
 	if err := service.RejectFact(t.Context(), principal.OwnerID, rival.ID, now); err != nil {
 		t.Fatalf("RejectFact: %v", err)
 	}
-	tool, err := service.SetFact(t.Context(), principal.OwnerID, "tool", "editor", "neovim", nil, now)
+	tool, err := service.SetFact(t.Context(), principal.OwnerID, "workflow", "editor", "neovim", nil, now)
 	if err != nil {
 		t.Fatalf("SetFact: %v", err)
 	}
-	expiring, err := service.SetFact(t.Context(), principal.OwnerID, "timezone", "home", "WIB", ptrTime(now.Add(time.Minute)), now)
+	expiring, err := service.SetFact(t.Context(), principal.OwnerID, "identity", "home", "WIB", ptrTime(now.Add(time.Minute)), now)
 	if err != nil {
 		t.Fatalf("SetFact expiring: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestProfileBackupRestorePreservesLifecycle(t *testing.T) {
 	if goFact.Confidence != goBefore.Confidence || len(goEvidence) != len(goEvidenceBefore) {
 		t.Errorf("restored go fact = %+v (want confidence %v), evidence = %+v (want %d)", goFact, goBefore.Confidence, goEvidence, len(goEvidenceBefore))
 	}
-	if _, err := service2.ProposeFact(t.Context(), principal.OwnerID, "language", "backend", "Go", evidence("evt-bk-1", "i write backends in Go"), now); err != nil {
+	if _, err := service2.ProposeFact(t.Context(), principal.OwnerID, "communication", "backend", "Go", evidence("evt-bk-1", "i write backends in Go"), now); err != nil {
 		t.Fatalf("re-extraction after restore must stay idempotent: %v", err)
 	}
 	reListed := mustListFacts(t, service2)
@@ -236,7 +236,7 @@ func TestProfileFTSRebuild(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 	for i, value := range []string{"neovim", "zoxide", "fzf"} {
-		if _, err := service.SetFact(t.Context(), principal.OwnerID, "tool", "cli-"+strconv.Itoa(i), value, nil, now); err != nil {
+		if _, err := service.SetFact(t.Context(), principal.OwnerID, "workflow", "cli-"+strconv.Itoa(i), value, nil, now); err != nil {
 			t.Fatalf("SetFact %s: %v", value, err)
 		}
 	}
@@ -331,7 +331,7 @@ children:
 
 func TestProfileModelCallerExtracts(t *testing.T) {
 	t.Parallel()
-	llm := &fakeContextLLM{texts: []string{`[{"category":"tool","key":"editor","value":"neovim","sources":[1]}]`}}
+	llm := &fakeContextLLM{texts: []string{`[{"category":"workflow","key":"editor","value":"neovim","sources":[1]}]`}}
 	caller := profile.NewModelCaller(llm, profile.ModelProducer{Provider: "p", Model: "m"}, 2048)
 	var nilCtx context.Context
 	if _, err := caller.Extract(nilCtx, &profile.ExtractRequest{}); err == nil {

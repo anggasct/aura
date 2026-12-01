@@ -37,7 +37,7 @@ func (r *recordingSink) RecordOwnerAction(_ stdcontext.Context, action *OwnerAct
 func TestOwnerAcceptActivatesAndRecords(t *testing.T) {
 	service, _, actions := recordingService()
 	now := time.Now().UTC()
-	fact, err := service.ProposeFact(t.Context(), "owner-1", "language", "backend", "Go", testEvidence("d1"), now)
+	fact, err := service.ProposeFact(t.Context(), "owner-1", "communication", "backend", "Go", testEvidence("d1"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
@@ -62,11 +62,11 @@ func TestOwnerAcceptActivatesAndRecords(t *testing.T) {
 func TestOwnerAcceptCannotDisplaceVerified(t *testing.T) {
 	service, registry, _ := recordingService()
 	now := time.Now().UTC()
-	owner, err := service.SetFact(t.Context(), "owner-1", "tool", "editor", "neovim", nil, now)
+	owner, err := service.SetFact(t.Context(), "owner-1", "workflow", "editor", "neovim", nil, now)
 	if err != nil {
 		t.Fatalf("SetFact: %v", err)
 	}
-	rival, err := service.ProposeFact(t.Context(), "owner-1", "tool", "editor", "vim", testEvidence("d1"), now)
+	rival, err := service.ProposeFact(t.Context(), "owner-1", "workflow", "editor", "vim", testEvidence("d1"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
@@ -84,11 +84,11 @@ func TestOwnerAcceptCannotDisplaceVerified(t *testing.T) {
 func TestOwnerSetDemotesPriorActive(t *testing.T) {
 	service, registry, actions := recordingService()
 	now := time.Now().UTC()
-	first, err := service.SetFact(t.Context(), "owner-1", "language", "backend", "Go", nil, now)
+	first, err := service.SetFact(t.Context(), "owner-1", "communication", "backend", "Go", nil, now)
 	if err != nil {
 		t.Fatalf("SetFact: %v", err)
 	}
-	second, err := service.SetFact(t.Context(), "owner-1", "language", "backend", "Rust", nil, now)
+	second, err := service.SetFact(t.Context(), "owner-1", "communication", "backend", "Rust", nil, now)
 	if err != nil {
 		t.Fatalf("SetFact: %v", err)
 	}
@@ -100,11 +100,11 @@ func TestOwnerSetDemotesPriorActive(t *testing.T) {
 	if current.Status != StatusActive || !current.OwnerVerified || current.Origin != OriginOwner {
 		t.Errorf("current = %+v", current)
 	}
-	actives, _ := registry.Active(t.Context(), "owner-1", "language", "backend")
+	actives, _ := registry.Active(t.Context(), "owner-1", "communication", "backend")
 	if len(actives) != 1 {
 		t.Errorf("actives = %+v", actives)
 	}
-	again, err := service.SetFact(t.Context(), "owner-1", "language", "backend", "Rust", nil, now.Add(time.Minute))
+	again, err := service.SetFact(t.Context(), "owner-1", "communication", "backend", "Rust", nil, now.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("SetFact idempotent: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestOwnerSetScreensSensitive(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 	_ = service
-	if _, err := scannerService.SetFact(t.Context(), "owner-1", "tool", "db password", "hunter2", nil, now); err == nil {
+	if _, err := scannerService.SetFact(t.Context(), "owner-1", "workflow", "db password", "hunter2", nil, now); err == nil {
 		t.Errorf("expected trait refusal")
 	} else if code, ok := fault.CodeOf[ErrorCode](err); !ok || code != ErrorCodeProfileInvalid {
 		t.Errorf("code = %v, %v (%v)", code, ok, err)
@@ -137,14 +137,14 @@ func TestOwnerSetScreensSensitive(t *testing.T) {
 func TestOwnerRejectBlocksResurrection(t *testing.T) {
 	service, _, _ := recordingService()
 	now := time.Now().UTC()
-	fact, err := service.ProposeFact(t.Context(), "owner-1", "habit", "standup", "async", testEvidence("d1"), now)
+	fact, err := service.ProposeFact(t.Context(), "owner-1", "routine", "standup", "async", testEvidence("d1"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
 	if err := service.RejectFact(t.Context(), "owner-1", fact.ID, now); err != nil {
 		t.Fatalf("RejectFact: %v", err)
 	}
-	if _, err := service.ProposeFact(t.Context(), "owner-1", "habit", "standup", "async", testEvidence("d1"), now); err == nil {
+	if _, err := service.ProposeFact(t.Context(), "owner-1", "routine", "standup", "async", testEvidence("d1"), now); err == nil {
 		t.Errorf("same-evidence resurrection accepted")
 	} else if code, ok := fault.CodeOf[ErrorCode](err); !ok || code != ErrorCodeProfileConflict {
 		t.Errorf("code = %v, %v (%v)", code, ok, err)
@@ -163,15 +163,15 @@ func TestRetrieveBudgetsAndFilters(t *testing.T) {
 	now := time.Now().UTC()
 	for i, value := range []string{"Go", "Rust", "Python", "Zig", "TypeScript"} {
 		key := "backend-" + string(rune('a'+i))
-		if _, err := service.SetFact(t.Context(), "owner-1", "language", key, value, nil, now); err != nil {
+		if _, err := service.SetFact(t.Context(), "owner-1", "communication", key, value, nil, now); err != nil {
 			t.Fatalf("SetFact: %v", err)
 		}
 	}
 	past := now.Add(-time.Hour)
-	if _, err := service.SetFact(t.Context(), "owner-1", "language", "backend-exp", "Java", &past, now); err != nil {
+	if _, err := service.SetFact(t.Context(), "owner-1", "communication", "backend-exp", "Java", &past, now); err != nil {
 		t.Fatalf("SetFact: %v", err)
 	}
-	part, err := service.Retrieve(t.Context(), &RetrieveQuery{OwnerID: "owner-1", Category: "language", MaxFacts: 3, MaxTokens: 10000}, now)
+	part, err := service.Retrieve(t.Context(), &RetrieveQuery{OwnerID: "owner-1", Category: "communication", MaxFacts: 3, MaxTokens: 10000}, now)
 	if err != nil {
 		t.Fatalf("Retrieve: %v", err)
 	}
@@ -179,14 +179,14 @@ func TestRetrieveBudgetsAndFilters(t *testing.T) {
 		t.Errorf("facts = %d, want budget cap 3", len(part.Facts))
 	}
 	for _, fact := range part.Facts {
-		if fact.Category != "language" || fact.ID == "" {
+		if fact.Category != "communication" || fact.ID == "" {
 			t.Errorf("fact = %+v", fact)
 		}
 		if fact.Key == "backend-exp" {
 			t.Errorf("expired fact retrieved")
 		}
 	}
-	tight, err := service.Retrieve(t.Context(), &RetrieveQuery{OwnerID: "owner-1", Category: "language", MaxFacts: 10, MaxTokens: 2}, now)
+	tight, err := service.Retrieve(t.Context(), &RetrieveQuery{OwnerID: "owner-1", Category: "communication", MaxFacts: 10, MaxTokens: 2}, now)
 	if err != nil {
 		t.Fatalf("Retrieve: %v", err)
 	}
@@ -293,21 +293,21 @@ func TestContextPartRenderEmpty(t *testing.T) {
 func TestCheckAcceptDualActive(t *testing.T) {
 	service, registry, _ := recordingService()
 	now := time.Now().UTC()
-	goFact, err := service.ProposeFact(t.Context(), "owner-1", "language", "backend", "Go", testEvidence("d1"), now)
+	goFact, err := service.ProposeFact(t.Context(), "owner-1", "communication", "backend", "Go", testEvidence("d1"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact: %v", err)
 	}
-	if _, err := service.ProposeFact(t.Context(), "owner-1", "language", "backend", "Go", testEvidence("d2"), now); err != nil {
+	if _, err := service.ProposeFact(t.Context(), "owner-1", "communication", "backend", "Go", testEvidence("d2"), now); err != nil {
 		t.Fatalf("ProposeFact reinforce: %v", err)
 	}
-	rustFact, err := service.ProposeFact(t.Context(), "owner-1", "language", "backend", "Rust", testEvidence("d3"), now)
+	rustFact, err := service.ProposeFact(t.Context(), "owner-1", "communication", "backend", "Rust", testEvidence("d3"), now)
 	if err != nil {
 		t.Fatalf("ProposeFact rival: %v", err)
 	}
 	if _, err := service.AcceptFact(t.Context(), "owner-1", rustFact.ID, now); err != nil {
 		t.Fatalf("AcceptFact: %v", err)
 	}
-	actives, err := registry.Active(t.Context(), "owner-1", "language", "backend")
+	actives, err := registry.Active(t.Context(), "owner-1", "communication", "backend")
 	if err != nil {
 		t.Fatalf("Active: %v", err)
 	}
@@ -323,7 +323,7 @@ func TestCheckAcceptDualActive(t *testing.T) {
 func TestDeleteEmitsOwnerAction(t *testing.T) {
 	service, registry, actions := recordingService()
 	now := time.Now().UTC()
-	fact, err := service.SetFact(t.Context(), "owner-1", "tool", "editor", "neovim", nil, now)
+	fact, err := service.SetFact(t.Context(), "owner-1", "workflow", "editor", "neovim", nil, now)
 	if err != nil {
 		t.Fatalf("SetFact: %v", err)
 	}
@@ -354,7 +354,7 @@ func TestDeleteEmitsOwnerAction(t *testing.T) {
 func TestGetFactEnforcesOwner(t *testing.T) {
 	service, _, _ := recordingService()
 	now := time.Now().UTC()
-	fact, err := service.SetFact(t.Context(), "owner-1", "tool", "editor", "neovim", nil, now)
+	fact, err := service.SetFact(t.Context(), "owner-1", "workflow", "editor", "neovim", nil, now)
 	if err != nil {
 		t.Fatalf("SetFact: %v", err)
 	}
@@ -372,7 +372,7 @@ func TestRetrieveUsesCallerClock(t *testing.T) {
 	service, _, _ := recordingService()
 	base := time.Now().UTC().Truncate(time.Second)
 	expiry := base.Add(time.Hour)
-	if _, err := service.SetFact(t.Context(), "owner-1", "language", "backend-exp", "Java", &expiry, base); err != nil {
+	if _, err := service.SetFact(t.Context(), "owner-1", "communication", "backend-exp", "Java", &expiry, base); err != nil {
 		t.Fatalf("SetFact: %v", err)
 	}
 	before, err := service.Retrieve(t.Context(), &RetrieveQuery{OwnerID: "owner-1", MaxFacts: 10, MaxTokens: 10000}, base)
@@ -530,12 +530,12 @@ func TestAcceptAndSetRetireRedundantCandidates(t *testing.T) {
 		for i := range 6 {
 			seedProfileEvent(t, db, fmt.Sprintf("sess-acc-%d", i), fmt.Sprintf("evt-acc-%d", i))
 		}
-		chosen := seedCandidate(t, store, owner, "language", "owner language", "Owner communicates in Indonesian, often using casual slang", "evt-acc-0", now)
-		sameKeyAlt := seedCandidate(t, store, owner, "language", "Owner_Language", "English", "evt-acc-1", now)
-		dup1 := seedCandidate(t, store, owner, "language", "communicates in Indonesian", "Owner writes messages in Indonesian.", "evt-acc-2", now)
-		dup2 := seedCandidate(t, store, owner, "language", "informal Indonesian", "Owner communicates in Indonesian using casual Jakarta slang (lu/gw).", "evt-acc-3", now)
-		unrelatedSameCat := seedCandidate(t, store, owner, "language", "backend", "Go", "evt-acc-4", now)
-		unrelatedOtherCat := seedCandidate(t, store, owner, "tool", "editor", "Neovim", "evt-acc-5", now)
+		chosen := seedCandidate(t, store, owner, "communication", "owner language", "Owner communicates in Indonesian, often using casual slang", "evt-acc-0", now)
+		sameKeyAlt := seedCandidate(t, store, owner, "communication", "Owner_Language", "English", "evt-acc-1", now)
+		dup1 := seedCandidate(t, store, owner, "communication", "communicates in Indonesian", "Owner writes messages in Indonesian.", "evt-acc-2", now)
+		dup2 := seedCandidate(t, store, owner, "communication", "informal Indonesian", "Owner communicates in Indonesian using casual Jakarta slang (lu/gw).", "evt-acc-3", now)
+		unrelatedSameCat := seedCandidate(t, store, owner, "communication", "backend", "Go", "evt-acc-4", now)
+		unrelatedOtherCat := seedCandidate(t, store, owner, "workflow", "editor", "Neovim", "evt-acc-5", now)
 
 		accepted, err := service.AcceptFact(t.Context(), owner, chosen.ID, now.Add(time.Second))
 		if err != nil {
@@ -599,12 +599,12 @@ func TestAcceptAndSetRetireRedundantCandidates(t *testing.T) {
 		for i := range 7 {
 			seedProfileEvent(t, db, fmt.Sprintf("sess-set-%d", i), fmt.Sprintf("evt-set-%d", i))
 		}
-		dup1 := seedCandidate(t, store, owner, "language", "communication language", "Owner communicates in casual Indonesian, using informal slang such as 'gw'.", "evt-set-0", now)
-		dup2 := seedCandidate(t, store, owner, "language", "language preference", "Owner communicates in Indonesian in an informal, casual style", "evt-set-1", now)
-		sameKey := seedCandidate(t, store, owner, "language", "Owner-Language", "English", "evt-set-2", now)
-		unrelated := seedCandidate(t, store, owner, "language", "backend", "Rust", "evt-set-3", now)
+		dup1 := seedCandidate(t, store, owner, "communication", "communication language", "Owner communicates in casual Indonesian, using informal slang such as 'gw'.", "evt-set-0", now)
+		dup2 := seedCandidate(t, store, owner, "communication", "language preference", "Owner communicates in Indonesian in an informal, casual style", "evt-set-1", now)
+		sameKey := seedCandidate(t, store, owner, "communication", "Owner-Language", "English", "evt-set-2", now)
+		unrelated := seedCandidate(t, store, owner, "communication", "backend", "Rust", "evt-set-3", now)
 
-		created, err := service.SetFact(t.Context(), owner, "language", "owner language", "Communicates in Indonesian", nil, now.Add(time.Second))
+		created, err := service.SetFact(t.Context(), owner, "communication", "owner language", "Communicates in Indonesian", nil, now.Add(time.Second))
 		if err != nil {
 			t.Fatalf("SetFact new: %v", err)
 		}
@@ -625,8 +625,8 @@ func TestAcceptAndSetRetireRedundantCandidates(t *testing.T) {
 			t.Errorf("unrelated = %+v, want candidate", gotUnrelated)
 		}
 
-		lateDup := seedCandidate(t, store, owner, "language", "informal Indonesian", "Owner communicates in Indonesian using casual Jakarta slang (lu/gw).", "evt-set-4", now.Add(2*time.Second))
-		reverified, err := service.SetFact(t.Context(), owner, "language", "owner language", "Communicates in Indonesian", nil, now.Add(3*time.Second))
+		lateDup := seedCandidate(t, store, owner, "communication", "informal Indonesian", "Owner communicates in Indonesian using casual Jakarta slang (lu/gw).", "evt-set-4", now.Add(2*time.Second))
+		reverified, err := service.SetFact(t.Context(), owner, "communication", "owner language", "Communicates in Indonesian", nil, now.Add(3*time.Second))
 		if err != nil {
 			t.Fatalf("SetFact re-verify: %v", err)
 		}
@@ -638,9 +638,9 @@ func TestAcceptAndSetRetireRedundantCandidates(t *testing.T) {
 			t.Errorf("late duplicate = %+v, want rejected with conflicts_with_id=%s", gotLateDup, reverified.ID)
 		}
 
-		promotedTarget := seedCandidate(t, store, owner, "tool", "editor", "Neovim", "evt-set-5", now.Add(4*time.Second))
-		toolDup := seedCandidate(t, store, owner, "tool", "preferred_editor", "Owner uses Neovim", "evt-set-6", now.Add(4*time.Second))
-		promoted, err := service.SetFact(t.Context(), owner, "tool", "editor", "Neovim", nil, now.Add(5*time.Second))
+		promotedTarget := seedCandidate(t, store, owner, "workflow", "editor", "Neovim", "evt-set-5", now.Add(4*time.Second))
+		toolDup := seedCandidate(t, store, owner, "workflow", "preferred_editor", "Owner uses Neovim", "evt-set-6", now.Add(4*time.Second))
+		promoted, err := service.SetFact(t.Context(), owner, "workflow", "editor", "Neovim", nil, now.Add(5*time.Second))
 		if err != nil {
 			t.Fatalf("SetFact promote: %v", err)
 		}
@@ -679,11 +679,11 @@ func TestAcceptAndSetRetireRedundantCandidates(t *testing.T) {
 		for i := range 3 {
 			seedProfileEvent(t, db, fmt.Sprintf("sess-norm-slot-%d", i), fmt.Sprintf("evt-norm-slot-%d", i))
 		}
-		verified, err := service.SetFact(t.Context(), owner, "language", "owner language", "Indonesian", nil, now)
+		verified, err := service.SetFact(t.Context(), owner, "communication", "owner language", "Indonesian", nil, now)
 		if err != nil {
 			t.Fatalf("SetFact verified: %v", err)
 		}
-		rival := seedCandidate(t, store, owner, "language", "Owner_Language", "English", "evt-norm-slot-0", now.Add(time.Second))
+		rival := seedCandidate(t, store, owner, "communication", "Owner_Language", "English", "evt-norm-slot-0", now.Add(time.Second))
 		if _, err := service.AcceptFact(t.Context(), owner, rival.ID, now.Add(2*time.Second)); !fault.HasCode(err, ErrorCodeProfileConflict) {
 			t.Fatalf("AcceptFact over verified normalized-key slot = %v, want %s", err, ErrorCodeProfileConflict)
 		}
@@ -692,11 +692,11 @@ func TestAcceptAndSetRetireRedundantCandidates(t *testing.T) {
 			t.Fatalf("verified active displaced: %+v, %v", gotVerified, err)
 		}
 
-		unverified := seedCandidate(t, store, owner, "tool", "preferred editor", "Vim", "evt-norm-slot-1", now)
+		unverified := seedCandidate(t, store, owner, "workflow", "preferred editor", "Vim", "evt-norm-slot-1", now)
 		if err := store.SetState(t.Context(), unverified.ID, StatusActive, "", 0.80, false, now); err != nil {
 			t.Fatalf("SetState unverified active: %v", err)
 		}
-		replacement := seedCandidate(t, store, owner, "tool", "Preferred_Editor", "Neovim", "evt-norm-slot-2", now.Add(time.Second))
+		replacement := seedCandidate(t, store, owner, "workflow", "Preferred_Editor", "Neovim", "evt-norm-slot-2", now.Add(time.Second))
 		accepted, err := service.AcceptFact(t.Context(), owner, replacement.ID, now.Add(2*time.Second))
 		if err != nil {
 			t.Fatalf("AcceptFact over unverified normalized-key slot: %v", err)

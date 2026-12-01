@@ -3615,13 +3615,16 @@
           "category": {
             "type": "string",
             "enum": [
+              "identity",
+              "communication",
               "preference",
-              "tool",
-              "language",
-              "timezone",
+              "workflow",
+              "routine",
               "project",
-              "habit",
-              "person"
+              "goal",
+              "skill",
+              "person",
+              "constraint"
             ],
             "description": "only facts of this category"
           },
@@ -3756,13 +3759,16 @@
           "category": {
             "type": "string",
             "enum": [
+              "identity",
+              "communication",
               "preference",
-              "tool",
-              "language",
-              "timezone",
+              "workflow",
+              "routine",
               "project",
-              "habit",
-              "person"
+              "goal",
+              "skill",
+              "person",
+              "constraint"
             ],
             "description": "fact category"
           },

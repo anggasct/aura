@@ -502,7 +502,7 @@ func TestProfileTrustGrantsOnTaintedAndUnattendedTurns(t *testing.T) {
 	t.Run("first tainted accept raises warning card and clears taint on approval", func(t *testing.T) {
 		rig := newOpsRigAnswering(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 		candidate, err := rig.profile.Service.ProposeAgentFact(t.Context(), &profile.AgentProposal{
-			OwnerID: principal.OwnerID, Category: "tool", Key: "browser", Value: "firefox", TaintSource: sourceLabel,
+			OwnerID: principal.OwnerID, Category: "workflow", Key: "browser", Value: "firefox", TaintSource: sourceLabel,
 		}, profiletest.SeededAt)
 		if err != nil {
 			t.Fatalf("ProposeAgentFact: %v", err)
@@ -544,7 +544,7 @@ func TestProfileTrustGrantsOnTaintedAndUnattendedTurns(t *testing.T) {
 			id    string
 			input string
 		}{
-			{name: "profile.set", id: "profile.set", input: `{"category":"tool","key":"shell","value":"zsh"}`},
+			{name: "profile.set", id: "profile.set", input: `{"category":"workflow","key":"shell","value":"zsh"}`},
 			{name: "profile.accept", id: "profile.accept", input: `{"id":"` + profiletest.CandidateFactID() + `"}`},
 		}
 		for _, tc := range cases {
@@ -578,7 +578,7 @@ func TestProfileTrustGrantsOnTaintedAndUnattendedTurns(t *testing.T) {
 			id    string
 			input string
 		}{
-			{id: "profile.set", input: `{"category":"tool","key":"shell","value":"zsh"}`},
+			{id: "profile.set", input: `{"category":"workflow","key":"shell","value":"zsh"}`},
 			{id: "profile.accept", input: `{"id":"` + profiletest.CandidateFactID() + `"}`},
 		}
 		for _, origin := range origins {
@@ -626,10 +626,10 @@ func TestProfileTrustGrantsOnTaintedAndUnattendedTurns(t *testing.T) {
 		}
 		for _, surface := range []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat} {
 			rig := newOpsRig(t)
-			if _, err := rig.invoke(t, surface, "profile.set", `{"category":"tool","key":"shell","value":"zsh"}`); err != nil {
+			if _, err := rig.invoke(t, surface, "profile.set", `{"category":"workflow","key":"shell","value":"zsh"}`); err != nil {
 				t.Fatalf("%s set: %v", surface, err)
 			}
-			id := profile.FactID(principal.OwnerID, "tool", "shell", profile.ValueDigest("zsh"))
+			id := profile.FactID(principal.OwnerID, "workflow", "shell", profile.ValueDigest("zsh"))
 			fact := rig.fact(t, id)
 			if fact.Origin != profile.OriginOwner || !fact.OwnerVerified || fact.Confidence != 1.0 {
 				t.Errorf("%s set fact = %+v, want owner-origin verified", surface, fact)

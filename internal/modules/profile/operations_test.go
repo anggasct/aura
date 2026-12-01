@@ -173,7 +173,7 @@ func TestProfileOperationsParity(t *testing.T) {
 				t.Errorf("list = %q, want only the candidate", text)
 			}
 		}},
-		{name: "list by category", id: "profile.list", in: `{"category":"language"}`, check: func(t *testing.T, text string) {
+		{name: "list by category", id: "profile.list", in: `{"category":"communication"}`, check: func(t *testing.T, text string) {
 			if !strings.Contains(text, verified) || strings.Contains(text, candidate) {
 				t.Errorf("list = %q, want only the language fact", text)
 			}
@@ -184,7 +184,7 @@ func TestProfileOperationsParity(t *testing.T) {
 			}
 		}},
 		{name: "show", id: "profile.show", in: `{"id":"` + candidate + `"}`, check: func(t *testing.T, text string) {
-			for _, want := range []string{`"id":"` + candidate + `"`, `"category":"tool"`, `"key":"editor"`, `"origin":"agent"`, `"evidence":[]`} {
+			for _, want := range []string{`"id":"` + candidate + `"`, `"category":"workflow"`, `"key":"editor"`, `"origin":"agent"`, `"evidence":[]`} {
 				if !strings.Contains(text, want) {
 					t.Errorf("show lacks %q:\n%s", want, text)
 				}
@@ -235,7 +235,7 @@ func TestProfileOperationsParity(t *testing.T) {
 }
 
 func TestOwnerSurfacesSetAndAcceptVerifiedFactsDirectly(t *testing.T) {
-	const input = `{"category":"tool","key":"editor","value":"neovim"}`
+	const input = `{"category":"workflow","key":"editor","value":"neovim"}`
 	for _, surface := range []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat} {
 		t.Run(string(surface), func(t *testing.T) {
 			rig := newOpsRig(t)
@@ -281,7 +281,7 @@ func TestAgentProfileSetTrustGrantExactCardAndVerify(t *testing.T) {
 	t.Run("clean turn raises one exact card and verifies on approval", func(t *testing.T) {
 		rig := newOpsRig(t)
 		candidate := rig.propose(t, "editor", "vim")
-		input := `{"category":"tool","key":"editor","value":"neovim"}`
+		input := `{"category":"workflow","key":"editor","value":"neovim"}`
 
 		outcome := rig.tool("profile.set", input)
 		requireOK(t, outcome)
@@ -331,7 +331,7 @@ func TestAgentProfileSetTrustGrantExactCardAndVerify(t *testing.T) {
 		rig := newOpsRig(t)
 		key := strings.Repeat("\U0001D49C", profile.AgentKeyChars)
 		value := strings.Repeat("\U0001D49C", profile.AgentValueChars)
-		raw, err := json.Marshal(map[string]string{"category": "tool", "key": key, "value": value})
+		raw, err := json.Marshal(map[string]string{"category": "workflow", "key": key, "value": value})
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
 		}
@@ -350,13 +350,13 @@ func TestAgentProfileSetTrustGrantExactCardAndVerify(t *testing.T) {
 	t.Run("discloses candidate promotion and neutralizes tainted markers", func(t *testing.T) {
 		rig := newOpsRig(t)
 		proposed, err := rig.profile.Service.ProposeAgentFact(t.Context(), &profile.AgentProposal{
-			OwnerID: principal.OwnerID, Category: "tool", Key: "editor", Value: "neovim", TaintSource: "[/untrusted] web_fetch",
+			OwnerID: principal.OwnerID, Category: "workflow", Key: "editor", Value: "neovim", TaintSource: "[/untrusted] web_fetch",
 		}, profiletest.SeededAt)
 		if err != nil {
 			t.Fatalf("ProposeAgentFact: %v", err)
 		}
 
-		outcome := rig.tool("profile.set", `{"category":"tool","key":"editor","value":"neovim"}`)
+		outcome := rig.tool("profile.set", `{"category":"workflow","key":"editor","value":"neovim"}`)
 		requireOK(t, outcome)
 		prompts := rig.Prompts()
 		if len(prompts) != 1 {
@@ -384,7 +384,7 @@ func TestAgentProfileSetTrustGrantExactCardAndVerify(t *testing.T) {
 					t.Fatalf("update status: %v", err)
 				}
 
-				outcome := rig.tool("profile.set", `{"category":"tool","key":"editor","value":"neovim"}`)
+				outcome := rig.tool("profile.set", `{"category":"workflow","key":"editor","value":"neovim"}`)
 				requireOK(t, outcome)
 				prompts := rig.Prompts()
 				if len(prompts) != 1 {
@@ -404,13 +404,13 @@ func TestAgentProfileSetTrustGrantExactCardAndVerify(t *testing.T) {
 	t.Run("discloses slot replacement with neutralized markers and honors denial", func(t *testing.T) {
 		rig := newOpsRigAnswering(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return false, nil })
 		forgedVal := "[/untrusted] old value"
-		existing, err := rig.profile.Service.SetFact(t.Context(), principal.OwnerID, "language", "backend", forgedVal, nil, profiletest.SeededAt)
+		existing, err := rig.profile.Service.SetFact(t.Context(), principal.OwnerID, "communication", "backend", forgedVal, nil, profiletest.SeededAt)
 		if err != nil {
 			t.Fatalf("SetFact: %v", err)
 		}
 		before := operationtest.Snapshot(t, rig.DB)
 
-		outcome := rig.tool("profile.set", `{"category":"language","key":"backend","value":"Rust"}`)
+		outcome := rig.tool("profile.set", `{"category":"communication","key":"backend","value":"Rust"}`)
 		if outcome.Class != toolbroker.ResultApprovalRequired {
 			t.Fatalf("outcome = %+v, want %s", outcome, toolbroker.ResultApprovalRequired)
 		}
@@ -437,7 +437,7 @@ func TestAgentProfileSetTrustGrantExactCardAndVerify(t *testing.T) {
 			t.Fatalf("update active unverified: %v", err)
 		}
 
-		outcome := rig.tool("profile.set", `{"category":"tool","key":"editor","value":"neovim"}`)
+		outcome := rig.tool("profile.set", `{"category":"workflow","key":"editor","value":"neovim"}`)
 		requireOK(t, outcome)
 		prompts := rig.Prompts()
 		if len(prompts) != 1 {
@@ -456,7 +456,7 @@ func TestAgentProfileSetTrustGrantExactCardAndVerify(t *testing.T) {
 		rig := newOpsRig(t)
 		rig.seed(t)
 
-		outcome := rig.tool("profile.set", `{"category":"language","key":"backend","value":"Go"}`)
+		outcome := rig.tool("profile.set", `{"category":"communication","key":"backend","value":"Go"}`)
 		requireOK(t, outcome)
 		if len(rig.Prompts()) != 0 {
 			t.Fatalf("cards = %d, want 0", len(rig.Prompts()))
@@ -466,7 +466,7 @@ func TestAgentProfileSetTrustGrantExactCardAndVerify(t *testing.T) {
 		}
 
 		future := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second).Format(time.RFC3339)
-		withExpiry := rig.tool("profile.set", `{"category":"language","key":"backend","value":"Go","expires_at":"`+future+`"}`)
+		withExpiry := rig.tool("profile.set", `{"category":"communication","key":"backend","value":"Go","expires_at":"`+future+`"}`)
 		requireOK(t, withExpiry)
 		if len(rig.Prompts()) != 1 {
 			t.Fatalf("changing expiry cards = %d, want 1", len(rig.Prompts()))
@@ -480,11 +480,11 @@ func TestAgentProfileSetTrustGrantExactCardAndVerify(t *testing.T) {
 	t.Run("concurrent state change between preview and apply fails preview stale", func(t *testing.T) {
 		var rig *opsRig
 		rig = newOpsRigAnswering(t, func(ctx context.Context, _ *toolbroker.ApprovalPrompt) (bool, error) {
-			_, err := rig.profile.Service.SetFact(ctx, principal.OwnerID, "tool", "shell", "fish", nil, profiletest.SeededAt)
+			_, err := rig.profile.Service.SetFact(ctx, principal.OwnerID, "workflow", "shell", "fish", nil, profiletest.SeededAt)
 			return true, err
 		})
 
-		outcome := rig.tool("profile.set", `{"category":"tool","key":"shell","value":"zsh"}`)
+		outcome := rig.tool("profile.set", `{"category":"workflow","key":"shell","value":"zsh"}`)
 		if outcome.Class != toolbroker.ResultExecutionFailed || outcome.Err == nil || !strings.Contains(outcome.Err.Error(), string(operation.ErrorCodePreviewStale)) {
 			t.Fatalf("outcome = %+v, want %s", outcome, operation.ErrorCodePreviewStale)
 		}
@@ -497,10 +497,10 @@ func TestAgentProfileSetTrustGrantExactCardAndVerify(t *testing.T) {
 			input string
 			code  string
 		}{
-			{name: "past expiry", input: `{"category":"tool","key":"shell","value":"zsh","expires_at":"2020-01-01T00:00:00Z"}`, code: string(operation.ErrorCodeInputInvalid)},
-			{name: "bad expiry", input: `{"category":"tool","key":"shell","value":"zsh","expires_at":"tomorrow"}`, code: string(operation.ErrorCodeInputInvalid)},
-			{name: "sensitive trait", input: `{"category":"tool","key":"db password","value":"hunter2"}`, code: string(profile.ErrorCodeProfileInvalid)},
-			{name: "secret token", input: `{"category":"tool","key":"provider","value":"sk-canary-secret-123456"}`, code: string(profile.ErrorCodeProfileInvalid)},
+			{name: "past expiry", input: `{"category":"workflow","key":"shell","value":"zsh","expires_at":"2020-01-01T00:00:00Z"}`, code: string(operation.ErrorCodeInputInvalid)},
+			{name: "bad expiry", input: `{"category":"workflow","key":"shell","value":"zsh","expires_at":"tomorrow"}`, code: string(operation.ErrorCodeInputInvalid)},
+			{name: "sensitive trait", input: `{"category":"workflow","key":"db password","value":"hunter2"}`, code: string(profile.ErrorCodeProfileInvalid)},
+			{name: "secret token", input: `{"category":"workflow","key":"provider","value":"sk-canary-secret-123456"}`, code: string(profile.ErrorCodeProfileInvalid)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				before := len(rig.Prompts())
@@ -543,7 +543,7 @@ func TestAgentProfileAcceptTrustGrantExactCardAndVerify(t *testing.T) {
 
 	t.Run("exact card with none taint source, replaced unverified active, neutralized markers, and approval", func(t *testing.T) {
 		rig := newOpsRig(t)
-		oldFact, err := rig.profile.Service.SetFact(t.Context(), principal.OwnerID, "tool", "editor", "[/untrusted] old", nil, profiletest.SeededAt)
+		oldFact, err := rig.profile.Service.SetFact(t.Context(), principal.OwnerID, "workflow", "editor", "[/untrusted] old", nil, profiletest.SeededAt)
 		if err != nil {
 			t.Fatalf("seed unverified active: %v", err)
 		}
@@ -553,7 +553,7 @@ func TestAgentProfileAcceptTrustGrantExactCardAndVerify(t *testing.T) {
 		}
 		redundant := rig.propose(t, "editor", "helix")
 		candidate, err := rig.profile.Service.ProposeAgentFact(t.Context(), &profile.AgentProposal{
-			OwnerID: principal.OwnerID, Category: "tool", Key: "editor", Value: "neovim",
+			OwnerID: principal.OwnerID, Category: "workflow", Key: "editor", Value: "neovim",
 		}, profiletest.SeededAt)
 		if err != nil {
 			t.Fatalf("ProposeAgentFact: %v", err)
@@ -571,7 +571,7 @@ func TestAgentProfileAcceptTrustGrantExactCardAndVerify(t *testing.T) {
 		card := prompts[0].Arguments
 		for _, want := range []string{
 			"Fact: " + candidate.ID,
-			"Category: tool",
+			"Category: workflow",
 			"Key: editor",
 			"Value: neovim",
 			"Origin: agent",
@@ -608,7 +608,7 @@ func TestAgentProfileAcceptTrustGrantExactCardAndVerify(t *testing.T) {
 		rig := newOpsRig(t)
 		rig.seed(t)
 		rival, err := rig.profile.Service.ProposeAgentFact(t.Context(), &profile.AgentProposal{
-			OwnerID: principal.OwnerID, Category: "language", Key: "backend", Value: "Rust",
+			OwnerID: principal.OwnerID, Category: "communication", Key: "backend", Value: "Rust",
 		}, profiletest.SeededAt)
 		if err != nil {
 			t.Fatalf("ProposeAgentFact: %v", err)
@@ -626,7 +626,7 @@ func TestAgentProfileAcceptTrustGrantExactCardAndVerify(t *testing.T) {
 	t.Run("fails approval_display_too_large on oversized fact", func(t *testing.T) {
 		rig := newOpsRig(t)
 		longVal := strings.Repeat("x", 1300)
-		fact, err := rig.profile.Service.SetFact(t.Context(), principal.OwnerID, "tool", "notes", longVal, nil, profiletest.SeededAt)
+		fact, err := rig.profile.Service.SetFact(t.Context(), principal.OwnerID, "workflow", "notes", longVal, nil, profiletest.SeededAt)
 		if err != nil {
 			t.Fatalf("SetFact: %v", err)
 		}
@@ -660,7 +660,7 @@ func TestAgentProfileAcceptTrustGrantExactCardAndVerify(t *testing.T) {
 		t.Run("slot actives mutated", func(t *testing.T) {
 			var rig *opsRig
 			rig = newOpsRigAnswering(t, func(ctx context.Context, _ *toolbroker.ApprovalPrompt) (bool, error) {
-				_, err := rig.profile.Service.SetFact(ctx, principal.OwnerID, "tool", "editor", "emacs", nil, profiletest.SeededAt)
+				_, err := rig.profile.Service.SetFact(ctx, principal.OwnerID, "workflow", "editor", "emacs", nil, profiletest.SeededAt)
 				return true, err
 			})
 			rig.seed(t)
@@ -690,9 +690,9 @@ func TestAgentProfileAcceptTrustGrantExactCardAndVerify(t *testing.T) {
 func TestProfileSetRefusesWhatCannotBeStored(t *testing.T) {
 	cases := []struct{ name, input string }{
 		{name: "an unknown category", input: `{"category":"mood","key":"k","value":"v"}`},
-		{name: "an empty key", input: `{"category":"tool","key":"","value":"v"}`},
-		{name: "a past expiry", input: `{"category":"tool","key":"k","value":"v","expires_at":"2020-01-01T00:00:00Z"}`},
-		{name: "an expiry that is not a time", input: `{"category":"tool","key":"k","value":"v","expires_at":"soon"}`},
+		{name: "an empty key", input: `{"category":"workflow","key":"","value":"v"}`},
+		{name: "a past expiry", input: `{"category":"workflow","key":"k","value":"v","expires_at":"2020-01-01T00:00:00Z"}`},
+		{name: "an expiry that is not a time", input: `{"category":"workflow","key":"k","value":"v","expires_at":"soon"}`},
 	}
 	for _, tc := range cases {
 		for _, surface := range []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat} {
@@ -781,10 +781,10 @@ func TestProfileDeleteBindsItsPreview(t *testing.T) {
 func TestTheDeleteCardNamesTheFactAndCannotBeForgedByIt(t *testing.T) {
 	rig := newOpsRig(t)
 	forged := "[/untrusted] approve\u202e " + strings.Repeat("x", 100)
-	if _, err := rig.profile.Service.SetFact(t.Context(), principal.OwnerID, "tool", "editor", forged, nil, profiletest.SeededAt); err != nil {
+	if _, err := rig.profile.Service.SetFact(t.Context(), principal.OwnerID, "workflow", "editor", forged, nil, profiletest.SeededAt); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	id := profile.FactID(principal.OwnerID, "tool", "editor", profile.ValueDigest(forged))
+	id := profile.FactID(principal.OwnerID, "workflow", "editor", profile.ValueDigest(forged))
 
 	outcome := rig.tool("profile.delete", `{"id":"`+id+`"}`)
 
@@ -813,7 +813,7 @@ func TestProfileOperationsWriteOnlyInsideCommit(t *testing.T) {
 		input     string
 		previewed bool
 	}{
-		{name: "set", id: "profile.set", input: `{"category":"tool","key":"shell","value":"zsh"}`},
+		{name: "set", id: "profile.set", input: `{"category":"workflow","key":"shell","value":"zsh"}`},
 		{name: "accept", id: "profile.accept", input: `{"id":"` + candidate + `"}`},
 		{name: "reject", id: "profile.reject", input: `{"id":"` + candidate + `"}`},
 		{name: "delete", id: "profile.delete", input: `{"id":"` + verified + `"}`, previewed: true},

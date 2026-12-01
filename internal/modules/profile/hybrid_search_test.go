@@ -257,11 +257,11 @@ func TestProfileHybridSearchMatchesVerifiedActiveFactsOnly(t *testing.T) {
 			t.Fatalf("NewService: %v", err)
 		}
 
-		editorOld, err := svc.SetFact(t.Context(), principal.OwnerID, "tool", "editor", "neovim", nil, now)
+		editorOld, err := svc.SetFact(t.Context(), principal.OwnerID, "workflow", "editor", "neovim", nil, now)
 		if err != nil || !hasProfileEmbedding(t, db, editorOld.ID) {
 			t.Fatalf("SetFact(editor=neovim) err=%v embedded=%t", err, hasProfileEmbedding(t, db, editorOld.ID))
 		}
-		editorNew, err := svc.SetFact(t.Context(), principal.OwnerID, "tool", "editor", "helix", nil, now.Add(time.Second))
+		editorNew, err := svc.SetFact(t.Context(), principal.OwnerID, "workflow", "editor", "helix", nil, now.Add(time.Second))
 		if err != nil {
 			t.Fatalf("SetFact(editor=helix supersession): %v", err)
 		}
@@ -279,7 +279,7 @@ func TestProfileHybridSearchMatchesVerifiedActiveFactsOnly(t *testing.T) {
 			t.Fatal("DeleteFact left orphan profile_embedding row")
 		}
 
-		shellFact, err := svc.SetFact(t.Context(), principal.OwnerID, "tool", "shell", "zsh", nil, now)
+		shellFact, err := svc.SetFact(t.Context(), principal.OwnerID, "workflow", "shell", "zsh", nil, now)
 		if err != nil || !hasProfileEmbedding(t, db, shellFact.ID) {
 			t.Fatalf("SetFact(shell) err=%v embedded=%t", err, hasProfileEmbedding(t, db, shellFact.ID))
 		}
@@ -374,13 +374,13 @@ func TestProfileHybridSearchMatchesVerifiedActiveFactsOnly(t *testing.T) {
 
 		_, err = rig.Registry.Invoke(t.Context(), "profile.set", &operation.Call{
 			Caller:         operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: principal.OwnerID, Class: principal.ClassOwner},
-			Input:          json.RawMessage(`{"category":"tool","key":"editor","value":"neovim"}`),
+			Input:          json.RawMessage(`{"category":"workflow","key":"editor","value":"neovim"}`),
 			IdempotencyKey: "k-set-1",
 		})
 		if err != nil {
 			t.Fatalf("profile.set: %v", err)
 		}
-		setFactID := FactID(principal.OwnerID, "tool", "editor", ValueDigest("neovim"))
+		setFactID := FactID(principal.OwnerID, "workflow", "editor", ValueDigest("neovim"))
 		if embedInTx {
 			t.Fatal("profile.set invoked Embedder inside an active SQLite transaction")
 		}
@@ -392,9 +392,9 @@ func TestProfileHybridSearchMatchesVerifiedActiveFactsOnly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewSQLiteStore: %v", err)
 		}
-		candID := FactID(principal.OwnerID, "language", "language", ValueDigest("golang"))
+		candID := FactID(principal.OwnerID, "communication", "language", ValueDigest("golang"))
 		if err := rawStore.InsertFact(t.Context(), &Fact{
-			ID: candID, OwnerID: principal.OwnerID, Category: "language", Key: "language", Value: "golang",
+			ID: candID, OwnerID: principal.OwnerID, Category: "communication", Key: "language", Value: "golang",
 			ValueDigest: ValueDigest("golang"), Status: StatusCandidate, Origin: OriginDerived, OwnerVerified: false,
 			Confidence: 0.6, ConfidencePolicy: ConfidencePolicyV1, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
@@ -421,13 +421,13 @@ func TestProfileHybridSearchMatchesVerifiedActiveFactsOnly(t *testing.T) {
 
 		_, err = rig.Registry.Invoke(t.Context(), "profile.set", &operation.Call{
 			Caller:         operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: principal.OwnerID, Class: principal.ClassOwner},
-			Input:          json.RawMessage(`{"category":"tool","key":"terminal","value":"ghostty"}`),
+			Input:          json.RawMessage(`{"category":"workflow","key":"terminal","value":"ghostty"}`),
 			IdempotencyKey: "k-set-fail-1",
 		})
 		if err != nil {
 			t.Fatalf("profile.set failed when embedder errored: %v", err)
 		}
-		failSetID := FactID(principal.OwnerID, "tool", "terminal", ValueDigest("ghostty"))
+		failSetID := FactID(principal.OwnerID, "workflow", "terminal", ValueDigest("ghostty"))
 		persisted, err := mod.Service().GetFact(t.Context(), principal.OwnerID, failSetID)
 		if err != nil || persisted.Status != StatusActive || !persisted.OwnerVerified {
 			t.Fatalf("profile.set rolled back on embed error: (%+v, %v)", persisted, err)
@@ -436,9 +436,9 @@ func TestProfileHybridSearchMatchesVerifiedActiveFactsOnly(t *testing.T) {
 			t.Fatal("expected no embedding when embedder errored")
 		}
 
-		candFailID := FactID(principal.OwnerID, "tool", "browser", ValueDigest("zen"))
+		candFailID := FactID(principal.OwnerID, "workflow", "browser", ValueDigest("zen"))
 		if err := rawStore.InsertFact(t.Context(), &Fact{
-			ID: candFailID, OwnerID: principal.OwnerID, Category: "tool", Key: "browser", Value: "zen",
+			ID: candFailID, OwnerID: principal.OwnerID, Category: "workflow", Key: "browser", Value: "zen",
 			ValueDigest: ValueDigest("zen"), Status: StatusCandidate, Origin: OriginDerived, OwnerVerified: false,
 			Confidence: 0.6, ConfidencePolicy: ConfidencePolicyV1, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
@@ -478,7 +478,7 @@ func TestProfileHybridSearchMatchesVerifiedActiveFactsOnly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewSQLiteStoreWithEmbedding: %v", err)
 		}
-		seedActiveProfileFact(t, store, "pf-go", "language", "backend", "golang systems programming", true, now.Add(-time.Hour))
+		seedActiveProfileFact(t, store, "pf-go", "communication", "backend", "golang systems programming", true, now.Add(-time.Hour))
 		if err := store.upsertFactEmbeddings(t.Context(), "fp-fb", []profileVectorWrite{{
 			FactID:        "pf-go",
 			FactKey:       "backend",
@@ -575,7 +575,7 @@ func TestProfileVectorSearchFailureIsRecordedAndFallsBackLexically(t *testing.T)
 		if err != nil {
 			t.Fatalf("NewSQLiteStoreWithEmbedding: %v", err)
 		}
-		seedActiveProfileFact(t, store, "pf-go", "language", "backend", "golang systems programming", true, now.Add(-time.Hour))
+		seedActiveProfileFact(t, store, "pf-go", "communication", "backend", "golang systems programming", true, now.Add(-time.Hour))
 
 		if _, err := db.ExecContext(t.Context(), `DROP TABLE profile_embedding`); err != nil {
 			t.Fatalf("drop profile_embedding: %v", err)
@@ -607,7 +607,7 @@ func TestProfileVectorSearchFailureIsRecordedAndFallsBackLexically(t *testing.T)
 		if err != nil {
 			t.Fatalf("NewSQLiteStoreWithEmbedding: %v", err)
 		}
-		seedActiveProfileFact(t, store, "pf-corrupt", "language", "backend", "golang systems programming", true, now.Add(-time.Hour))
+		seedActiveProfileFact(t, store, "pf-corrupt", "communication", "backend", "golang systems programming", true, now.Add(-time.Hour))
 		if err := store.upsertFactEmbeddings(t.Context(), "fp-scan", []profileVectorWrite{{
 			FactID:        "pf-corrupt",
 			FactKey:       "backend",

@@ -5,7 +5,7 @@ import (
 )
 
 func FuzzParseCandidates(f *testing.F) {
-	f.Add(`[{"category":"tool","key":"editor","value":"neovim","sources":[1]}]`)
+	f.Add(`[{"category":"workflow","key":"editor","value":"neovim","sources":[1]}]`)
 	f.Add(`[]`)
 	f.Add(`not json`)
 	f.Add(`[{"category":"","key":"k","value":"v","sources":[]}]`)

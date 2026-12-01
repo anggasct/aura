@@ -115,7 +115,9 @@ func isGenericKeyBoilerplate(token string) bool {
 
 func isCategoryGenericToken(token string) bool {
 	switch token {
-	case "preference", "tool", "language", "timezone", "project", "habit", "person":
+	case "identity", "communication", "preference", "workflow", "routine",
+		"project", "goal", "skill", "person", "constraint",
+		"tool", "language", "timezone", "habit":
 		return true
 	default:
 		return false

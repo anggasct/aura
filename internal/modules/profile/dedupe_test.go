@@ -350,7 +350,7 @@ func TestProposeFactConsolidatesNearDuplicateCandidates(t *testing.T) {
 	for i, variant := range variants {
 		eventID := fmt.Sprintf("evt-indo-%d", i+1)
 		seedProfileEvent(t, db, fmt.Sprintf("sess-indo-%d", i+1), eventID)
-		proposed, err := service.ProposeFact(ctx, "owner-1", "language", variant.key, variant.value, &Evidence{
+		proposed, err := service.ProposeFact(ctx, "owner-1", "communication", variant.key, variant.value, &Evidence{
 			SourceEventID: eventID,
 			SourceDigest:  ValueDigest(variant.value),
 			Provider:      "openai",
@@ -375,7 +375,7 @@ func TestProposeFactConsolidatesNearDuplicateCandidates(t *testing.T) {
 		prevConfidence = proposed.Confidence
 	}
 
-	languageFacts, err := service.ListFacts(ctx, "owner-1", "", "language", 50)
+	languageFacts, err := service.ListFacts(ctx, "owner-1", "", "communication", 50)
 	if err != nil {
 		t.Fatalf("ListFacts(language): %v", err)
 	}
@@ -401,10 +401,10 @@ func TestProposeFactConsolidatesNearDuplicateCandidates(t *testing.T) {
 		valB     string
 		conflict bool
 	}{
-		{"language", "backend", "Go", "backend", "Rust", true},
-		{"language", "spoken_alt", "English", "spoken_alt", "Japanese", true},
-		{"timezone", "home", "Asia/Jakarta", "home", "America/New_York", true},
-		{"tool", "editor", "Neovim", "editor", "VS Code", true},
+		{"skill", "backend", "Go", "backend", "Rust", true},
+		{"communication", "spoken_alt", "English", "spoken_alt", "Japanese", true},
+		{"identity", "home", "Asia/Jakarta", "home", "America/New_York", true},
+		{"workflow", "editor", "Neovim", "editor", "VS Code", true},
 		{"project", "primary", "Aura", "secondary", "Saka", false},
 		{"preference", "theme", "light mode", "theme", "dark mode", true},
 	}
@@ -452,13 +452,13 @@ func TestProposeFactConsolidatesNearDuplicateCandidates(t *testing.T) {
 
 	evNorm := "evt-norm-conflict"
 	seedProfileEvent(t, db, "sess-norm-conflict", evNorm)
-	normConflict, err := service.ProposeFact(ctx, "owner-1", "language", "Backend", "Zig", &Evidence{
+	normConflict, err := service.ProposeFact(ctx, "owner-1", "skill", "Backend", "Zig", &Evidence{
 		SourceEventID: evNorm, SourceDigest: ValueDigest(evNorm), Provider: "p", Model: "m", PromptVersion: "v1", ObservedAt: now,
 	}, now)
 	if err != nil {
 		t.Fatalf("ProposeFact normalized-key conflict: %v", err)
 	}
-	goFactID := FactID("owner-1", "language", "backend", ValueDigest("Go"))
+	goFactID := FactID("owner-1", "skill", "backend", ValueDigest("Go"))
 	if normConflict.Status != StatusCandidate || normConflict.ConflictsWithID != goFactID {
 		t.Fatalf("normalized-key conflict = %+v, want candidate conflicting with %s", normConflict, goFactID)
 	}
@@ -477,7 +477,7 @@ func TestProposeFactDoesNotAutoPromoteAgentOrConflictingCandidates(t *testing.T)
 
 	agentFact, err := service.ProposeAgentFact(ctx, &AgentProposal{
 		OwnerID:  "owner-1",
-		Category: "language",
+		Category: "communication",
 		Key:      "owner language",
 		Value:    "Communicates in Indonesian",
 	}, now)
@@ -491,7 +491,7 @@ func TestProposeFactDoesNotAutoPromoteAgentOrConflictingCandidates(t *testing.T)
 	for i := range 3 {
 		evNear := fmt.Sprintf("evt-agent-near-%d", i)
 		seedProfileEvent(t, db, fmt.Sprintf("sess-agent-near-%d", i), evNear)
-		proposed, err := service.ProposeFact(ctx, "owner-1", "language", "communication language", "Owner communicates in casual Indonesian, using informal slang", &Evidence{
+		proposed, err := service.ProposeFact(ctx, "owner-1", "communication", "communication language", "Owner communicates in casual Indonesian, using informal slang", &Evidence{
 			SourceEventID: evNear, SourceDigest: ValueDigest(evNear), Provider: "p", Model: "m", PromptVersion: "v1", ObservedAt: now.Add(time.Duration(i) * time.Second),
 		}, now.Add(time.Duration(i)*time.Second))
 		if err != nil {
@@ -505,7 +505,7 @@ func TestProposeFactDoesNotAutoPromoteAgentOrConflictingCandidates(t *testing.T)
 	for i := range 3 {
 		evExact := fmt.Sprintf("evt-agent-exact-%d", i)
 		seedProfileEvent(t, db, fmt.Sprintf("sess-agent-exact-%d", i), evExact)
-		updated, err := service.ProposeFact(ctx, "owner-1", "language", "owner language", "Communicates in Indonesian", &Evidence{
+		updated, err := service.ProposeFact(ctx, "owner-1", "communication", "owner language", "Communicates in Indonesian", &Evidence{
 			SourceEventID: evExact, SourceDigest: ValueDigest(evExact), Provider: "p", Model: "m", PromptVersion: "v1", ObservedAt: now.Add(time.Duration(i+10) * time.Second),
 		}, now.Add(time.Duration(i+10)*time.Second))
 		if err != nil {
@@ -526,18 +526,18 @@ func TestProposeFactDoesNotAutoPromoteAgentOrConflictingCandidates(t *testing.T)
 	for i := range 2 {
 		evGo := fmt.Sprintf("evt-go-act-%d", i)
 		seedProfileEvent(t, db, fmt.Sprintf("sess-go-act-%d", i), evGo)
-		if _, err := service.ProposeFact(ctx, "owner-1", "language", "backend", "Go", &Evidence{
+		if _, err := service.ProposeFact(ctx, "owner-1", "communication", "backend", "Go", &Evidence{
 			SourceEventID: evGo, SourceDigest: ValueDigest(evGo), Provider: "p", Model: "m", PromptVersion: "v1", ObservedAt: now,
 		}, now); err != nil {
 			t.Fatalf("ProposeFact Go %d: %v", i, err)
 		}
 	}
-	goFactID := FactID("owner-1", "language", "backend", ValueDigest("Go"))
+	goFactID := FactID("owner-1", "communication", "backend", ValueDigest("Go"))
 	var zigFact Fact
 	for i := range 4 {
 		evZig := fmt.Sprintf("evt-zig-conf-%d", i)
 		seedProfileEvent(t, db, fmt.Sprintf("sess-zig-conf-%d", i), evZig)
-		zigFact, err = service.ProposeFact(ctx, "owner-1", "language", "Backend", "Zig", &Evidence{
+		zigFact, err = service.ProposeFact(ctx, "owner-1", "communication", "Backend", "Zig", &Evidence{
 			SourceEventID: evZig, SourceDigest: ValueDigest(evZig), Provider: "p", Model: "m", PromptVersion: "v1", ObservedAt: now.Add(time.Duration(i) * time.Second),
 		}, now.Add(time.Duration(i)*time.Second))
 		if err != nil {
@@ -565,7 +565,7 @@ func TestNearDuplicateReinforcementPreservesOwnerVerifiedConfidence(t *testing.T
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Second)
 
-	verified, err := service.SetFact(ctx, "owner-1", "language", "communication language", "Communicates in Indonesian", nil, now)
+	verified, err := service.SetFact(ctx, "owner-1", "communication", "communication language", "Communicates in Indonesian", nil, now)
 	if err != nil {
 		t.Fatalf("SetFact: %v", err)
 	}
@@ -574,7 +574,7 @@ func TestNearDuplicateReinforcementPreservesOwnerVerifiedConfidence(t *testing.T
 	}
 
 	seedProfileEvent(t, db, "sess-near-verified", "evt-near-verified")
-	reinforced, err := service.ProposeFact(ctx, "owner-1", "language", "owner language", "Owner communicates in casual Indonesian, using informal slang", &Evidence{
+	reinforced, err := service.ProposeFact(ctx, "owner-1", "communication", "owner language", "Owner communicates in casual Indonesian, using informal slang", &Evidence{
 		SourceEventID: "evt-near-verified",
 		SourceDigest:  ValueDigest("Owner communicates in casual Indonesian, using informal slang"),
 		Provider:      "openai",
@@ -657,7 +657,7 @@ func TestProposeFactDeduplicatesParaphrasesAndCrossCategory(t *testing.T) {
 		t.Fatalf("distinct multi-entity fact merged into %s", first.ID)
 	}
 
-	langFact, err := service.ProposeFact(ctx, "owner-1", "language", "owner language", "Indonesian", ev("ev-6", 6), now.Add(5*time.Second))
+	langFact, err := service.ProposeFact(ctx, "owner-1", "communication", "owner language", "Indonesian", ev("ev-6", 6), now.Add(5*time.Second))
 	if err != nil {
 		t.Fatalf("ProposeFact language: %v", err)
 	}

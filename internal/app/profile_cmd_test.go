@@ -67,7 +67,7 @@ func TestProfileCLIListEmpty(t *testing.T) {
 
 func TestProfileCLISetShowAcceptRejectDelete(t *testing.T) {
 	cfg := writeProfileCLIConfig(t)
-	out, err := runProfileCommand(t, cfg, "set", "--category", "language", "--key", "backend", "--value", "Go")
+	out, err := runProfileCommand(t, cfg, "set", "--category", "communication", "--key", "backend", "--value", "Go")
 	if err != nil {
 		t.Fatalf("set: %v (%s)", err, out)
 	}
@@ -79,7 +79,7 @@ func TestProfileCLISetShowAcceptRejectDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("show: %v", err)
 	}
-	for _, want := range []string{"category: language", "key: backend", "value: Go", "origin: owner", "verified: true"} {
+	for _, want := range []string{"category: communication", "key: backend", "value: Go", "origin: owner", "verified: true"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("show missing %q:\n%s", want, out)
 		}
@@ -158,7 +158,7 @@ func seedProfileCandidate(t *testing.T, cfg string) string {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	fact, err := service.ProposeFact(t.Context(), principal.OwnerID, "tool", "editor", "neovim", &profile.Evidence{
+	fact, err := service.ProposeFact(t.Context(), principal.OwnerID, "workflow", "editor", "neovim", &profile.Evidence{
 		SourceEventID: "evt-prof-1", SourceDigest: profile.ValueDigest("i use neovim"),
 		Provider: "p", Model: "m", PromptVersion: "v1", ObservedAt: now,
 	}, now)
@@ -200,7 +200,7 @@ func seedProfileConflictingCandidate(t *testing.T, cfg string) string {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	fact, err := service.ProposeFact(t.Context(), principal.OwnerID, "language", "backend", "Rust", &profile.Evidence{
+	fact, err := service.ProposeFact(t.Context(), principal.OwnerID, "communication", "backend", "Rust", &profile.Evidence{
 		SourceEventID: "evt-conf-1", SourceDigest: profile.ValueDigest("switching to rust"),
 		Provider: "p", Model: "m", PromptVersion: "v1", ObservedAt: now,
 	}, now)
@@ -214,9 +214,9 @@ func TestProfileCLISetUsageErrors(t *testing.T) {
 	cfg := writeProfileCLIConfig(t)
 	for name, args := range map[string][]string{
 		"missing category": {"set", "--key", "k", "--value", "v"},
-		"missing value":    {"set", "--category", "tool", "--key", "k"},
-		"past expiry":      {"set", "--category", "tool", "--key", "k", "--value", "v", "--expires-at", "2020-01-01T00:00:00Z"},
-		"bad expiry":       {"set", "--category", "tool", "--key", "k", "--value", "v", "--expires-at", "soon"},
+		"missing value":    {"set", "--category", "workflow", "--key", "k"},
+		"past expiry":      {"set", "--category", "workflow", "--key", "k", "--value", "v", "--expires-at", "2020-01-01T00:00:00Z"},
+		"bad expiry":       {"set", "--category", "workflow", "--key", "k", "--value", "v", "--expires-at", "soon"},
 		"bad category":     {"set", "--category", "mood", "--key", "k", "--value", "v"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -272,7 +272,7 @@ func TestProfileActionSinkRecordsEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewActionSink: %v", err)
 	}
-	action := &profile.OwnerAction{OwnerID: principal.OwnerID, FactID: "pf-1", Action: "accept", Category: "tool", Key: "editor", At: time.Now().UTC()}
+	action := &profile.OwnerAction{OwnerID: principal.OwnerID, FactID: "pf-1", Action: "accept", Category: "workflow", Key: "editor", At: time.Now().UTC()}
 	if err := sink.RecordOwnerAction(t.Context(), action); err != nil {
 		t.Fatalf("RecordOwnerAction: %v", err)
 	}

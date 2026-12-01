@@ -38,9 +38,9 @@ func TestProfileSearchUsesTwoStageFTSAndRecency(t *testing.T) {
 
 	seedActiveProfileFact(t, s, "pf-exact-old", "preference", "travel", "rencana liburan Jepang Kyoto", true, now.Add(-120*24*time.Hour))
 	seedActiveProfileFact(t, s, "pf-partial-new", "preference", "hobby", "liburan singkat pantai", true, now.Add(-24*time.Hour))
-	seedActiveProfileFact(t, s, "pf-eq-old", "tool", "editor-a", "neovim configuration alpha", true, now.Add(-120*24*time.Hour))
-	seedActiveProfileFact(t, s, "pf-eq-new", "tool", "editor-b", "neovim configuration bravo", true, now.Add(-24*time.Hour))
-	seedActiveProfileFact(t, s, "pf-unverified", "tool", "editor-c", "neovim configuration charlie", false, now.Add(-time.Hour))
+	seedActiveProfileFact(t, s, "pf-eq-old", "workflow", "editor-a", "neovim configuration alpha", true, now.Add(-120*24*time.Hour))
+	seedActiveProfileFact(t, s, "pf-eq-new", "workflow", "editor-b", "neovim configuration bravo", true, now.Add(-24*time.Hour))
+	seedActiveProfileFact(t, s, "pf-unverified", "workflow", "editor-c", "neovim configuration charlie", false, now.Add(-time.Hour))
 
 	natural, err := s.SearchFacts(ctx, "owner-1", "", "eh minggu lalu kita bahas rencana liburan ke Jepang kan?", false, 10, now)
 	if err != nil {
@@ -58,7 +58,7 @@ func TestProfileSearchUsesTwoStageFTSAndRecency(t *testing.T) {
 		t.Fatalf("tiered order = %+v, want Stage 1 pf-exact-old ahead of newer Stage 2 pf-partial-new", tiered)
 	}
 
-	recency, err := s.SearchFacts(ctx, "owner-1", "tool", "neovim configuration", true, 10, now)
+	recency, err := s.SearchFacts(ctx, "owner-1", "workflow", "neovim configuration", true, 10, now)
 	if err != nil {
 		t.Fatalf("SearchFacts(recency): %v", err)
 	}
