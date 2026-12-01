@@ -155,7 +155,6 @@ memory:
   recall_token_budget: 2000
   locale: ""
   english_stemming: false
-  summary_prompt_version: memory-summary-v1
   summary_ttl: 720h0m0s
   event_ttl: 720h0m0s
   range_threshold: 20
@@ -183,7 +182,6 @@ context:
     task: compression
     max_source_tokens: 32768
     max_output_tokens: 2048
-    prompt_version: v1
 profile:
   enabled: true
   embedding_enabled: false
@@ -191,7 +189,6 @@ profile:
   max_context_tokens: 1024
   extraction_queue_capacity: 64
   candidate_min_confidence: 0.7
-  prompt_version: v2
 children:
   enabled: true
   max_depth: 1
@@ -253,7 +250,6 @@ vision:
   strip_metadata: true
   orient_normalize: true
   detail: auto
-  transform_version: v1
   max_transform_memory_bytes: 256MiB
 limitations:
   enabled: true

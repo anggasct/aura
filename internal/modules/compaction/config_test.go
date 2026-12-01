@@ -35,7 +35,6 @@ func TestCompactionConfigValidate(t *testing.T) {
 				Task:            "compression",
 				MaxSourceTokens: 1,
 				MaxOutputTokens: 1,
-				PromptVersion:   "v1",
 			},
 		}
 		if err := cfg.Validate(); err != nil {
@@ -100,10 +99,6 @@ func TestCompactionConfigValidate(t *testing.T) {
 			mutate:   func(c *Config) { c.Summary.MaxOutputTokens = 0 },
 			wantPath: "summary.max_output_tokens",
 		},
-		"empty summary prompt_version": {
-			mutate:   func(c *Config) { c.Summary.PromptVersion = "\t" },
-			wantPath: "summary.prompt_version",
-		},
 	}
 
 	for name, tc := range cases {
@@ -144,7 +139,6 @@ func TestCompactionConfigValidate(t *testing.T) {
 			"summary.task",
 			"summary.max_source_tokens",
 			"summary.max_output_tokens",
-			"summary.prompt_version",
 		} {
 			if !strings.Contains(err.Error(), path) {
 				t.Errorf("joined error missing %q: %v", path, err)

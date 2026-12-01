@@ -92,7 +92,7 @@ func (s *Service) SummarizeClosedRange(ctx context.Context, ownerID, sessionID s
 			}
 			return RecallContext{}, summarized, err
 		}
-		keepID := documentID(sessionID, KindSummary, from, to, s.summaryPrompt)
+		keepID := documentID(sessionID, KindSummary, from, to, defaultSummaryPromptVersion)
 		present, err := s.summaryPresent(ctx, ownerID, sessionID, keepID)
 		if err != nil {
 			return next, summarized, err
@@ -173,7 +173,7 @@ func (s *Service) coveredRange(ctx context.Context, ownerID, sessionID string, m
 	covered := minRaw - 1
 	anchored := false
 	for i := range summaries {
-		if summaries[i].PromptVersion != s.summaryPrompt {
+		if summaries[i].PromptVersion != defaultSummaryPromptVersion {
 			continue
 		}
 		from, err := sequenceFromDB(summaries[i].FromSequence)

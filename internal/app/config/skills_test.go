@@ -15,7 +15,7 @@ func writeSkillsConfig(t *testing.T, content string) string {
 }
 
 func TestLoad_SkillsDefaults(t *testing.T) {
-	path := writeSkillsConfig(t, "version: 1\nvision: {}\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\nprofile:\n  prompt_version: v1\nchildren:\n  recovery: interrupt\ncontext:\n  recent_complete_turns: 5\n")
+	path := writeSkillsConfig(t, "version: 1\nvision: {}\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\nprofile: {}\nchildren:\n  recovery: interrupt\ncontext:\n  recent_complete_turns: 5\n")
 	result, err := LoadWithOptions(path, execLinuxOptions(t))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -50,8 +50,7 @@ skills:
   quarantine_retention: 48h
 context:
   recent_complete_turns: 5
-profile:
-  prompt_version: v1
+profile: {}
 children:
   recovery: interrupt
 `)
@@ -67,7 +66,7 @@ children:
 
 func TestLoad_SkillsEnvOverride(t *testing.T) {
 	t.Setenv("AURA_SKILLS_MAX_INDEXED_SKILLS", "32")
-	path := writeSkillsConfig(t, "version: 1\nvision: {}\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\nprofile:\n  prompt_version: v1\nchildren:\n  recovery: interrupt\ncontext:\n  recent_complete_turns: 5\n")
+	path := writeSkillsConfig(t, "version: 1\nvision: {}\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\nprofile: {}\nchildren:\n  recovery: interrupt\ncontext:\n  recent_complete_turns: 5\n")
 	result, err := LoadWithOptions(path, execLinuxOptions(t))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -104,7 +103,7 @@ func TestLoad_SkillsInvalid(t *testing.T) {
 	}
 }
 
-const validSkillsBase = "version: 1\nvision: {}\ntools:\n  workspace: /srv/aura/workspace\nprofile:\n  prompt_version: v1\nchildren:\n  recovery: interrupt\ncontext:\n  recent_complete_turns: 5\nskills:\n  roots: [/srv/aura/skills]\n"
+const validSkillsBase = "version: 1\nvision: {}\ntools:\n  workspace: /srv/aura/workspace\nprofile: {}\nchildren:\n  recovery: interrupt\ncontext:\n  recent_complete_turns: 5\nskills:\n  roots: [/srv/aura/skills]\n"
 
 func TestLoad_SkillsSessionContextBound(t *testing.T) {
 	result, err := LoadWithOptions(writeSkillsConfig(t, validSkillsBase+"  max_instruction_tokens: 2000\n  max_session_context_tokens: 2000\n"), execLinuxOptions(t))

@@ -217,7 +217,7 @@ func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.Unt
 		observation.ModelName = p.model.Name
 	}
 	if result.Summary != "" {
-		observation.SummaryVersion = p.service.summaryPrompt
+		observation.SummaryVersion = defaultSummaryPromptVersion
 	}
 	for i := range result.Documents {
 		if len(observation.Scores) < maxObservedScores {

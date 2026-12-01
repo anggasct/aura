@@ -77,20 +77,19 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		taintMarks = turnstore.NewTaintReader(deps.DB)
 	}
 	service, err := NewService(store, deps.Secrets, &ServiceOptions{
-		MaxDocuments:         deps.Config.MaxDocuments,
-		TokenBudget:          deps.Config.RecallTokenBudget,
-		SummaryPromptVersion: deps.Config.SummaryPromptVersion,
-		SummaryTTL:           time.Duration(deps.Config.SummaryTTL),
-		EventTTL:             time.Duration(deps.Config.EventTTL),
-		RangeThreshold:       deps.Config.RangeThreshold,
-		RangeLiveWindow:      deps.Config.RangeLiveWindow,
-		TaintMarks:           taintMarks,
-		Observer:             deps.Observer,
-		EmbeddingEnabled:     deps.Config.EmbeddingEnabled,
-		Embedder:             deps.Embedder,
-		Embedding:            deps.Embedding,
-		SecretSource:         deps.SecretSource,
-		Vectors:              store,
+		MaxDocuments:     deps.Config.MaxDocuments,
+		TokenBudget:      deps.Config.RecallTokenBudget,
+		SummaryTTL:       time.Duration(deps.Config.SummaryTTL),
+		EventTTL:         time.Duration(deps.Config.EventTTL),
+		RangeThreshold:   deps.Config.RangeThreshold,
+		RangeLiveWindow:  deps.Config.RangeLiveWindow,
+		TaintMarks:       taintMarks,
+		Observer:         deps.Observer,
+		EmbeddingEnabled: deps.Config.EmbeddingEnabled,
+		Embedder:         deps.Embedder,
+		Embedding:        deps.Embedding,
+		SecretSource:     deps.SecretSource,
+		Vectors:          store,
 	})
 	if err != nil {
 		return nil, err

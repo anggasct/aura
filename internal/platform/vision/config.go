@@ -2,11 +2,12 @@ package vision
 
 import (
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 )
+
+const CurrentTransformVersion = "v1"
 
 type ProviderLimits struct {
 	MaxImages       int    `json:"max_images,omitempty"`
@@ -27,7 +28,6 @@ type Config struct {
 	StripMetadata        bool                      `json:"strip_metadata"`
 	OrientNormalize      bool                      `json:"orient_normalize"`
 	Detail               string                    `json:"detail"`
-	TransformVersion     string                    `json:"transform_version"`
 	MaxTransformMemory   configkit.ByteSize        `json:"max_transform_memory_bytes"`
 	Providers            map[string]ProviderLimits `json:"providers,omitempty"`
 }
@@ -46,7 +46,6 @@ func Default() Config {
 		StripMetadata:        true,
 		OrientNormalize:      true,
 		Detail:               "auto",
-		TransformVersion:     "v1",
 		MaxTransformMemory:   configkit.ByteSize(268435456),
 		Providers:            map[string]ProviderLimits{},
 	}
@@ -83,9 +82,6 @@ func (c *Config) Validate() error {
 	}
 	if !ValidDetail(c.Detail) {
 		problems = append(problems, configkit.Invalid("detail", "must be auto, low, or high"))
-	}
-	if strings.TrimSpace(c.TransformVersion) == "" {
-		problems = append(problems, configkit.Invalid("transform_version", "must not be empty"))
 	}
 	return errors.Join(problems...)
 }

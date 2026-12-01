@@ -51,7 +51,7 @@ func testExtractor(t *testing.T, caller ModelCaller, capacity int) (*Extractor, 
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", "v1", 2048, capacity, nil)
+	extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", CurrentPromptVersion, 2048, capacity, nil)
 	if err != nil {
 		t.Fatalf("NewExtractor: %v", err)
 	}
@@ -341,25 +341,25 @@ func TestNewExtractorRejects(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 	caller := &fakeCaller{}
-	if _, err := NewExtractor(nil, caller, &stubScanner{}, "profiling", "v1", 2048, 64, nil); err == nil {
+	if _, err := NewExtractor(nil, caller, &stubScanner{}, "profiling", CurrentPromptVersion, 2048, 64, nil); err == nil {
 		t.Errorf("expected nil service rejection")
 	}
-	if _, err := NewExtractor(service, nil, &stubScanner{}, "profiling", "v1", 2048, 64, nil); err == nil {
+	if _, err := NewExtractor(service, nil, &stubScanner{}, "profiling", CurrentPromptVersion, 2048, 64, nil); err == nil {
 		t.Errorf("expected nil caller rejection")
 	}
-	if _, err := NewExtractor(service, caller, nil, "profiling", "v1", 2048, 64, nil); err == nil {
+	if _, err := NewExtractor(service, caller, nil, "profiling", CurrentPromptVersion, 2048, 64, nil); err == nil {
 		t.Errorf("expected nil scanner rejection")
 	}
-	if _, err := NewExtractor(service, caller, &stubScanner{}, "", "v1", 2048, 64, nil); err == nil {
+	if _, err := NewExtractor(service, caller, &stubScanner{}, "", CurrentPromptVersion, 2048, 64, nil); err == nil {
 		t.Errorf("expected empty task rejection")
 	}
 	if _, err := NewExtractor(service, caller, &stubScanner{}, "profiling", "v9", 2048, 64, nil); err == nil {
 		t.Errorf("expected prompt rejection")
 	}
-	if _, err := NewExtractor(service, caller, &stubScanner{}, "profiling", "v1", 0, 64, nil); err == nil {
+	if _, err := NewExtractor(service, caller, &stubScanner{}, "profiling", CurrentPromptVersion, 0, 64, nil); err == nil {
 		t.Errorf("expected bound rejection")
 	}
-	if _, err := NewExtractor(service, caller, &stubScanner{}, "profiling", "v1", 2048, 0, nil); err == nil {
+	if _, err := NewExtractor(service, caller, &stubScanner{}, "profiling", CurrentPromptVersion, 2048, 0, nil); err == nil {
 		t.Errorf("expected capacity rejection")
 	}
 }
@@ -500,7 +500,7 @@ func TestExtractorLogsWarnOnParseFailureWithoutLeakingContent(t *testing.T) {
 		caller,
 		&stubScanner{},
 		"profiling",
-		"v1",
+		CurrentPromptVersion,
 		2048,
 		8,
 		slog.New(logHandler),
@@ -612,7 +612,7 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewService: %v", err)
 		}
-		extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", "v1", 2048, 8, slog.New(slog.DiscardHandler), WithObserver(observer.observe))
+		extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", CurrentPromptVersion, 2048, 8, slog.New(slog.DiscardHandler), WithObserver(observer.observe))
 		if err != nil {
 			t.Fatalf("NewExtractor: %v", err)
 		}
@@ -694,7 +694,7 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 			t.Fatalf("NewService: %v", err)
 		}
 		observer := &recordingObserver{}
-		extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", "v1", 2048, 8, slog.New(slog.DiscardHandler), WithObserver(observer.observe))
+		extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", CurrentPromptVersion, 2048, 8, slog.New(slog.DiscardHandler), WithObserver(observer.observe))
 		if err != nil {
 			t.Fatalf("NewExtractor: %v", err)
 		}
@@ -745,7 +745,7 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 			t.Fatalf("NewService: %v", err)
 		}
 		runeObserver := &recordingObserver{}
-		runeExtractor, err := NewExtractor(runeService, runeCaller, &stubScanner{}, "profiling", "v1", 2048, 8, slog.New(slog.DiscardHandler), WithObserver(runeObserver.observe))
+		runeExtractor, err := NewExtractor(runeService, runeCaller, &stubScanner{}, "profiling", CurrentPromptVersion, 2048, 8, slog.New(slog.DiscardHandler), WithObserver(runeObserver.observe))
 		if err != nil {
 			t.Fatalf("NewExtractor: %v", err)
 		}
@@ -814,7 +814,7 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 			Producer: ModelProducer{Provider: "p", Model: "m"},
 		}}}
 		observer := &recordingObserver{}
-		extractor, err := NewExtractor(service, caller, scanner, "profiling", "v1", 2048, 8, slog.New(slog.DiscardHandler), WithObserver(observer.observe))
+		extractor, err := NewExtractor(service, caller, scanner, "profiling", CurrentPromptVersion, 2048, 8, slog.New(slog.DiscardHandler), WithObserver(observer.observe))
 		if err != nil {
 			t.Fatalf("NewExtractor: %v", err)
 		}
@@ -864,7 +864,7 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 			Producer: ModelProducer{Provider: "p", Model: "m"},
 		}}}
 		observer := &recordingObserver{}
-		extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", "v1", 2048, 8, slog.New(slog.DiscardHandler), WithObserver(observer.observe))
+		extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", CurrentPromptVersion, 2048, 8, slog.New(slog.DiscardHandler), WithObserver(observer.observe))
 		if err != nil {
 			t.Fatalf("NewExtractor: %v", err)
 		}
@@ -908,7 +908,7 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 		}
 		caller := NewModelCaller(llm, ModelProducer{Provider: model.ProtocolOpenAIResponses, Model: "gpt-4o-mini"}, 2048)
 		observer := &recordingObserver{}
-		extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", "v1", 2048, 8, slog.New(slog.DiscardHandler), WithObserver(observer.observe))
+		extractor, err := NewExtractor(service, caller, &stubScanner{}, "profiling", CurrentPromptVersion, 2048, 8, slog.New(slog.DiscardHandler), WithObserver(observer.observe))
 		if err != nil {
 			t.Fatalf("NewExtractor: %v", err)
 		}

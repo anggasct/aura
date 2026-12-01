@@ -49,7 +49,6 @@ func TestProfileConfigValidate(t *testing.T) {
 		"queue too high":       {func(c *Config) { c.ExtractionQueueCapacity = 10001 }, "extraction_queue_capacity"},
 		"confidence negative":  {func(c *Config) { c.CandidateMinConfidence = -0.01 }, "candidate_min_confidence"},
 		"confidence above one": {func(c *Config) { c.CandidateMinConfidence = 1.01 }, "candidate_min_confidence"},
-		"empty prompt version": {func(c *Config) { c.PromptVersion = "  " }, "prompt_version"},
 	}
 	for name, tc := range invalid {
 		t.Run("reject/"+name, func(t *testing.T) {
@@ -72,7 +71,6 @@ func TestProfileConfigValidate(t *testing.T) {
 			MaxContextTokens:        0,
 			ExtractionQueueCapacity: 0,
 			CandidateMinConfidence:  2,
-			PromptVersion:           "",
 		}
 		err := cfg.Validate()
 		if err == nil {
@@ -84,7 +82,6 @@ func TestProfileConfigValidate(t *testing.T) {
 			"max_context_tokens",
 			"extraction_queue_capacity",
 			"candidate_min_confidence",
-			"prompt_version",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("joined error missing %q: %v", want, err)

@@ -903,19 +903,18 @@ func (b *build) buildCommandParts(ctx context.Context) error {
 			return err
 		}
 		service, err := memory.NewService(memStore, resolvedAllSecrets(b.cfg), &memory.ServiceOptions{
-			MaxDocuments:         b.cfg.Memory.MaxDocuments,
-			TokenBudget:          b.cfg.Memory.RecallTokenBudget,
-			SummaryPromptVersion: b.cfg.Memory.SummaryPromptVersion,
-			SummaryTTL:           time.Duration(b.cfg.Memory.SummaryTTL),
-			EventTTL:             time.Duration(b.cfg.Memory.EventTTL),
-			RangeThreshold:       b.cfg.Memory.RangeThreshold,
-			RangeLiveWindow:      b.cfg.Memory.RangeLiveWindow,
-			TaintMarks:           turnstore.NewTaintReader(b.db),
-			EmbeddingEnabled:     b.cfg.Memory.EmbeddingEnabled,
-			Embedder:             embedClient,
-			Embedding:            embedSettings,
-			SecretSource:         &strictSecretSource{cfg: b.cfg},
-			Vectors:              memStore,
+			MaxDocuments:     b.cfg.Memory.MaxDocuments,
+			TokenBudget:      b.cfg.Memory.RecallTokenBudget,
+			SummaryTTL:       time.Duration(b.cfg.Memory.SummaryTTL),
+			EventTTL:         time.Duration(b.cfg.Memory.EventTTL),
+			RangeThreshold:   b.cfg.Memory.RangeThreshold,
+			RangeLiveWindow:  b.cfg.Memory.RangeLiveWindow,
+			TaintMarks:       turnstore.NewTaintReader(b.db),
+			EmbeddingEnabled: b.cfg.Memory.EmbeddingEnabled,
+			Embedder:         embedClient,
+			Embedding:        embedSettings,
+			SecretSource:     &strictSecretSource{cfg: b.cfg},
+			Vectors:          memStore,
 		})
 		if err != nil {
 			return err

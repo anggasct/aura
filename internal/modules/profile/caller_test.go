@@ -117,7 +117,7 @@ func TestModelCallerIncludesSourceSequenceInPrompt(t *testing.T) {
 			caller,
 			&stubScanner{},
 			"profiling",
-			"v1",
+			CurrentPromptVersion,
 			2048,
 			8,
 			slog.New(slog.DiscardHandler),

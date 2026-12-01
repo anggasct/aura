@@ -304,7 +304,7 @@ func loadCapabilityConfig(t *testing.T, enabled []string, options appconfig.Load
 		"tools:\n  workspace: " + t.TempDir() + "\n" +
 		"skills:\n  roots: [" + t.TempDir() + "]\n" +
 		"context:\n  recent_complete_turns: 5\n" +
-		"profile:\n  prompt_version: v1\n" +
+		"profile: {}\n" +
 		"children:\n  recovery: interrupt\n" +
 		"vision: {}\n" +
 		"models:\n  definitions:\n    primary:\n" +

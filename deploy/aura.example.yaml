@@ -147,7 +147,6 @@ context:
     task: compression
     max_source_tokens: 32768
     max_output_tokens: 2048
-    prompt_version: v1
 
 vision:
   enabled: true

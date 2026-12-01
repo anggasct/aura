@@ -225,7 +225,7 @@ func NewVisionPolicy(cfg *vision.Config) *VisionPolicy {
 			Detail:          cfg.Detail,
 		},
 		providers:          make(map[string]VisionRequestLimits, len(cfg.Providers)),
-		transformVersion:   cfg.TransformVersion,
+		transformVersion:   vision.CurrentTransformVersion,
 		maxTransformMemory: int64(cfg.MaxTransformMemory),
 	}
 	for protocol, limits := range cfg.Providers {

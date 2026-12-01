@@ -15,7 +15,7 @@ func contextBase() string {
 }
 
 func profileSection() string {
-	return "profile:\n  prompt_version: v1\n"
+	return "profile: {}\n"
 }
 
 func childrenSection() string {
@@ -42,7 +42,7 @@ func TestLoad_ContextDefaults(t *testing.T) {
 		t.Errorf("context = %+v", got)
 	}
 	summary := got.Summary
-	if summary.Task != "compression" || summary.MaxSourceTokens != 32768 || summary.MaxOutputTokens != 2048 || summary.PromptVersion != "v1" {
+	if summary.Task != "compression" || summary.MaxSourceTokens != 32768 || summary.MaxOutputTokens != 2048 {
 		t.Errorf("summary = %+v", summary)
 	}
 }
@@ -58,7 +58,6 @@ func TestLoad_ContextValid(t *testing.T) {
     task: compression
     max_source_tokens: 4096
     max_output_tokens: 512
-    prompt_version: v2
 `)
 	result, err := LoadWithOptions(path, execLinuxOptions(t))
 	if err != nil {
@@ -71,7 +70,7 @@ func TestLoad_ContextValid(t *testing.T) {
 	if got.ConservativeEstimatorRatio != 0.5 || got.HighWaterRatio != 0.75 || got.MaxToolExcerptBytes != 1024 {
 		t.Errorf("context = %+v", got)
 	}
-	if got.Summary.Task != "compression" || got.Summary.PromptVersion != "v2" {
+	if got.Summary.Task != "compression" {
 		t.Errorf("summary = %+v", got.Summary)
 	}
 }
@@ -100,7 +99,7 @@ func TestLoad_ContextInvalid(t *testing.T) {
 		"empty task":                    contextBase() + "  summary:\n    task: \"\"\n",
 		"zero source tokens":            contextBase() + "  summary:\n    max_source_tokens: 0\n",
 		"zero output tokens":            contextBase() + "  summary:\n    max_output_tokens: 0\n",
-		"empty prompt version":          contextBase() + "  summary:\n    prompt_version: \"\"\n",
+		"removed prompt version":        contextBase() + "  summary:\n    prompt_version: v1\n",
 		"enabled as string":             contextBase() + "  enabled: \"yes\"\n",
 		"turns as string":               contextBase() + "  recent_complete_turns: \"5\"\n",
 		"ratio as string":               contextBase() + "  conservative_estimator_ratio: \"0.5\"\n",

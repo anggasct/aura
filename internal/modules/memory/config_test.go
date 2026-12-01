@@ -61,7 +61,6 @@ func TestMemoryConfigValidate(t *testing.T) {
 			{"too many documents", func(c *Config) { c.MaxDocuments = 51 }, "max_documents"},
 			{"zero budget", func(c *Config) { c.RecallTokenBudget = 0 }, "recall_token_budget"},
 			{"too large budget", func(c *Config) { c.RecallTokenBudget = 8001 }, "recall_token_budget"},
-			{"blank prompt version", func(c *Config) { c.SummaryPromptVersion = "   " }, "summary_prompt_version"},
 			{"non-positive ttl", func(c *Config) { c.SummaryTTL = 0 }, "summary_ttl"},
 			{"negative event ttl", func(c *Config) { c.EventTTL = configkit.Duration(-time.Second) }, "event_ttl"},
 			{"english stemming", func(c *Config) { c.EnglishStemming = true }, "english_stemming"},
@@ -81,12 +80,11 @@ func TestMemoryConfigValidate(t *testing.T) {
 
 	t.Run("joins multiple failures", func(t *testing.T) {
 		cfg := Config{
-			MaxDocuments:         0,
-			RecallTokenBudget:    8001,
-			SummaryPromptVersion: "",
-			SummaryTTL:           0,
-			EnglishStemming:      true,
-			Locale:               "en",
+			MaxDocuments:      0,
+			RecallTokenBudget: 8001,
+			SummaryTTL:        0,
+			EnglishStemming:   true,
+			Locale:            "en",
 		}
 		err := cfg.Validate()
 		if err == nil {
@@ -95,7 +93,6 @@ func TestMemoryConfigValidate(t *testing.T) {
 		for _, field := range []string{
 			"max_documents",
 			"recall_token_budget",
-			"summary_prompt_version",
 			"summary_ttl",
 			"english_stemming",
 			"locale",

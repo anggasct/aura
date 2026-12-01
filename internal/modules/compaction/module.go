@@ -92,7 +92,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if err := deps.Config.Validate(); err != nil {
 		return nil, err
 	}
-	prompt, err := PromptText(deps.Config.Summary.PromptVersion, deps.Config.Summary.MaxOutputTokens)
+	prompt, err := PromptText(summaryPromptV1, deps.Config.Summary.MaxOutputTokens)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +133,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 			summarizer,
 			deps.Store,
 			deps.Config.Summary.Task,
-			deps.Config.Summary.PromptVersion,
+			summaryPromptV1,
 			deps.Config.Summary.MaxSourceTokens,
 			deps.Config.Summary.MaxOutputTokens,
 			deps.Counter,
@@ -426,7 +426,7 @@ func (m *Module) resolveChunkEntry(ctx context.Context, sessionID string, chunk 
 	startSeq := chunk[0].Sequence
 	endSeq := chunk[len(chunk)-1].Sequence
 	digest := sourceDigest(chunk)
-	cached, found, err := lookupCachedSummary(ctx, m.store, sessionID, startSeq, endSeq, digest, m.cfg.Summary.PromptVersion, m.promptDigest, m.cfg.Summary.MaxOutputTokens)
+	cached, found, err := lookupCachedSummary(ctx, m.store, sessionID, startSeq, endSeq, digest, summaryPromptV1, m.promptDigest, m.cfg.Summary.MaxOutputTokens)
 	if err == nil && found {
 		rendered := RenderSummary(cached)
 		return resolvedSummaryEntry{

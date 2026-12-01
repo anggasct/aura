@@ -21,7 +21,6 @@ type SummaryConfig struct {
 	Task            string `json:"task"`
 	MaxSourceTokens int    `json:"max_source_tokens"`
 	MaxOutputTokens int    `json:"max_output_tokens"`
-	PromptVersion   string `json:"prompt_version"`
 }
 
 func Default() Config {
@@ -36,7 +35,6 @@ func Default() Config {
 			Task:            "compression",
 			MaxSourceTokens: 32768,
 			MaxOutputTokens: 2048,
-			PromptVersion:   "v1",
 		},
 	}
 }
@@ -72,11 +70,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Summary.MaxOutputTokens <= 0 {
 		problems = append(problems, configkit.Invalid("summary.max_output_tokens", "must be positive"))
-	}
-	if strings.TrimSpace(c.Summary.PromptVersion) == "" {
-		problems = append(problems, configkit.Invalid("summary.prompt_version", "must not be empty"))
-	} else if c.Enabled && c.Summary.PromptVersion != summaryPromptV1 {
-		problems = append(problems, configkit.Invalid("summary.prompt_version", "unsupported prompt version (supported: v1)"))
 	}
 	return errors.Join(problems...)
 }
