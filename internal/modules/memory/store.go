@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -352,6 +353,9 @@ func (s *SQLiteStore) Search(ctx context.Context, query *StoredQuery) ([]StoredH
 		if _, exists := seen[stage2Raw[i].ID]; exists {
 			continue
 		}
+		if !meetsFallbackCoverage(meaningful, stage2Raw[i].Content) {
+			continue
+		}
 		stage2 = append(stage2, stage2Raw[i])
 	}
 	rankMemoryTier(stage2, now)
@@ -360,6 +364,32 @@ func (s *SQLiteStore) Search(ctx context.Context, query *StoredQuery) ([]StoredH
 		stage1 = stage1[:query.Limit]
 	}
 	return stage1, nil
+}
+
+func meetsFallbackCoverage(meaningful []string, content string) bool {
+	if len(meaningful) < 3 {
+		return true
+	}
+	docTokens := recallTokenSet(strings.ToLower(content))
+	if len(docTokens) == 0 {
+		return false
+	}
+	matched := 0
+	seenTerms := make(map[string]struct{}, len(meaningful))
+	for _, term := range meaningful {
+		lower := strings.ToLower(term)
+		if _, dup := seenTerms[lower]; dup {
+			continue
+		}
+		seenTerms[lower] = struct{}{}
+		if _, ok := docTokens[lower]; ok {
+			matched++
+			if matched >= 2 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func scanMemoryHit(rows *sql.Rows) (StoredHit, error) {

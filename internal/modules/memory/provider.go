@@ -52,14 +52,15 @@ type ProviderConfig struct {
 }
 
 type Provider struct {
-	service    *Service
-	scopes     RecallScopes
-	model      *SummaryModel
-	summarizer Summarizer
-	liveWindow LiveWindowLookup
-	logger     *slog.Logger
-	tracer     trace.Tracer
-	now        func() time.Time
+	service       *Service
+	scopes        RecallScopes
+	model         *SummaryModel
+	summarizer    Summarizer
+	liveWindow    LiveWindowLookup
+	sessionDedupe *sessionRecallTracker
+	logger        *slog.Logger
+	tracer        trace.Tracer
+	now           func() time.Time
 }
 
 func NewProvider(service *Service, config *ProviderConfig) (*Provider, error) {
@@ -82,14 +83,15 @@ func NewProvider(service *Service, config *ProviderConfig) (*Provider, error) {
 		logger = slog.Default()
 	}
 	return &Provider{
-		service:    service,
-		scopes:     config.Scopes,
-		model:      config.Model,
-		summarizer: config.Summarizer,
-		liveWindow: config.LiveWindow,
-		logger:     logger,
-		tracer:     tp.Tracer(SpanMemoryRecall),
-		now:        now,
+		service:       service,
+		scopes:        config.Scopes,
+		model:         config.Model,
+		summarizer:    config.Summarizer,
+		liveWindow:    config.LiveWindow,
+		sessionDedupe: newSessionRecallTracker(),
+		logger:        logger,
+		tracer:        tp.Tracer(SpanMemoryRecall),
+		now:           now,
 	}, nil
 }
 
@@ -197,6 +199,7 @@ func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.Unt
 	summaryTainted := result.Tainted
 	screened := p.screen(&result)
 	observation.Screened = screened
+	p.sessionDedupe.filter(req.SessionID, req.TurnID, activeMaxSeq, now, &result)
 	if len(result.Documents) > 0 || result.Summary != "" {
 		rendered, includedDocs, includedSummary := turn.FitUntrustedRecall(result.Evidence(), recallRenderByteBudget(p.service.tokens))
 		if rendered == "" {
@@ -211,6 +214,7 @@ func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.Unt
 			}
 		}
 	}
+	p.sessionDedupe.record(req.SessionID, req.TurnID, activeMaxSeq, now, &result)
 	observation.Summarized = result.Summary != ""
 	if p.model != nil {
 		observation.ModelProtocol = p.model.Protocol
