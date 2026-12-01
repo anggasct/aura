@@ -1,6 +1,7 @@
 package effect
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -43,6 +44,14 @@ type ApprovalRequest struct {
 	Action    ApprovalAction
 	Reason    string
 	ExpiresIn time.Duration
+}
+
+type OperatorResolutionRequest struct {
+	IntentID      string
+	Succeeded     bool
+	SafeErrorCode string
+	OwnerID       string
+	Reason        string
 }
 
 type Approval struct {
@@ -141,6 +150,104 @@ func (j *Journal) MarkWithApproval(ctx context.Context, id string, succeeded boo
 
 func (j *Journal) RetryWithApproval(ctx context.Context, id, token string) (*Intent, error) {
 	return j.consumeApproval(ctx, id, ApprovalActionRetry, "", token)
+}
+
+func (j *Journal) ResolveByOperator(ctx context.Context, req *OperatorResolutionRequest) (*Intent, error) {
+	if req == nil {
+		return nil, codedError(ErrorCodeInvalidArgument, "effect: operator resolution request must not be nil", nil)
+	}
+	if err := validateOperatorResolutionRequest(req); err != nil {
+		return nil, err
+	}
+
+	ownerID := strings.TrimSpace(req.OwnerID)
+	reason := strings.TrimSpace(req.Reason)
+	var resolved *Intent
+	err := sqlite.RunInTx(ctx, j.db, func(ctx context.Context) error {
+		q := sqlite.Conn(ctx, j.db)
+		intent, err := scanIntent(q.QueryRowContext(ctx, selectIntentByIDSQL, req.IntentID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return codedError(ErrorCodeNotFound, fmt.Sprintf("effect: intent %s not found", req.IntentID), nil)
+		}
+		if err != nil {
+			return fmt.Errorf("effect: read intent %s: %w", req.IntentID, err)
+		}
+		if intent.State == StateStarted {
+			taken, takeErr := j.takeOver(ctx, intent.ID)
+			if takeErr != nil {
+				return takeErr
+			}
+			intent, err = j.MarkUnknown(ctx, taken.ID, taken.LeaseToken)
+			if err != nil {
+				return err
+			}
+		}
+		if intent.State != StateUnknown {
+			return codedError(ErrorCodeTransitionInvalid,
+				fmt.Sprintf("effect: intent %s is %s, operator resolution requires unknown", intent.ID, intent.State), nil)
+		}
+
+		now := j.clock.Now().UTC()
+		state := StateFailed
+		action := ApprovalActionMarkFailed
+		safeErrorCode := cmp.Or(strings.TrimSpace(req.SafeErrorCode), "effect_owner_resolved_failed")
+		if req.Succeeded {
+			state = StateSucceeded
+			action = ApprovalActionMarkSucceeded
+			safeErrorCode = ""
+		}
+		res, err := q.ExecContext(ctx, `
+			UPDATE effect_intent
+			SET state = ?, updated_at = ?, finished_at = ?, reconciled_at = ?, safe_error_code = ?
+			WHERE id = ? AND state = ?`,
+			string(state), fmtTime(now), fmtTime(now), fmtTime(now), nullableString(safeErrorCode), intent.ID, string(StateUnknown),
+		)
+		if err != nil {
+			return fmt.Errorf("effect: resolve intent %s: %w", intent.ID, err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("effect: read operator resolution rows affected: %w", err)
+		}
+		if affected != 1 {
+			return codedError(ErrorCodeTransitionInvalid, "effect: intent changed before operator resolution", nil)
+		}
+
+		approvalID, err := randomID()
+		if err != nil {
+			return err
+		}
+		token, err := randomToken()
+		if err != nil {
+			return err
+		}
+		nowText := fmtTime(now)
+		_, err = q.ExecContext(ctx, `
+			INSERT INTO effect_approval (
+			    id, intent_id, action, request_digest, owner_id, reason, token_hash,
+			    issued_at, expires_at, consumed_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			approvalID, intent.ID, string(action), intent.RequestDigest, ownerID, reason,
+			hashToken(token), nowText, nowText, nowText,
+		)
+		if err != nil {
+			return fmt.Errorf("effect: insert operator resolution audit: %w", err)
+		}
+		resolved, err = scanIntent(q.QueryRowContext(ctx, selectIntentByIDSQL, intent.ID))
+		if err != nil {
+			return fmt.Errorf("effect: reload resolved intent %s: %w", intent.ID, err)
+		}
+		observed := resolved
+		observeCtx := sqlite.WithoutTx(ctx)
+		sqlite.AfterCommit(ctx, j.db, func() {
+			j.observe(observeCtx, observed, "owner_resolution")
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resolved, nil
 }
 
 type approvalRecord struct {
@@ -393,6 +500,26 @@ func validateApprovalRequest(req *ApprovalRequest) error {
 	}
 	if len(problems) > 0 {
 		return codedError(ErrorCodeInvalidArgument, "effect: invalid approval request", errors.Join(problems...))
+	}
+	return nil
+}
+
+func validateOperatorResolutionRequest(req *OperatorResolutionRequest) error {
+	var problems []error
+	if req.IntentID == "" {
+		problems = append(problems, errors.New("intent_id must not be empty"))
+	}
+	if strings.TrimSpace(req.OwnerID) == "" {
+		problems = append(problems, errors.New("owner_id must not be empty"))
+	}
+	if strings.TrimSpace(req.Reason) == "" {
+		problems = append(problems, errors.New("reason must not be empty"))
+	}
+	if len([]byte(req.Reason)) > maxApprovalReasonLen {
+		problems = append(problems, fmt.Errorf("reason exceeds %d bytes", maxApprovalReasonLen))
+	}
+	if len(problems) > 0 {
+		return codedError(ErrorCodeInvalidArgument, "effect: invalid operator resolution request", errors.Join(problems...))
 	}
 	return nil
 }

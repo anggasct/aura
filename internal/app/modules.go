@@ -3226,6 +3226,14 @@ func (r *broadcastEffectReconciler) Reconcile(ctx context.Context, id string, pr
 	return r.executor.Reconcile(ctx, id, provider, nil)
 }
 
+func (r *broadcastEffectReconciler) ClaimExpired(ctx context.Context, id string) (bool, error) {
+	return r.executor.Journal().ClaimViaTakeover(ctx, id)
+}
+
+func (r *broadcastEffectReconciler) ResolveByOperator(ctx context.Context, req *effect.OperatorResolutionRequest) (*effect.Intent, error) {
+	return r.executor.Journal().ResolveByOperator(ctx, req)
+}
+
 func broadcastEffectProviders(cfg *appconfig.Config, db *sql.DB, logger *slog.Logger) (map[string]effect.Provider, error) {
 	providers := map[string]effect.Provider{}
 	if cfg == nil {

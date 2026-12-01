@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -21,17 +23,28 @@ import (
 )
 
 const (
-	agentNoticeProducerPrefix = "agent-notice:"
-	cliNoticeProducer         = "cli-notify"
-	sessionLabelIDRunes       = 8
-	maxSessionProducerRunes   = maxProducerRunes - len(agentNoticeProducerPrefix)
-	noticeWindow              = time.Hour
-	maxInFlightNotices        = 256
+	ReconcileActionProbe    = "probe"
+	ReconcileActionMarkSent = "mark_sent"
+	ReconcileActionResend   = "resend"
+	ReconcileActionAbandon  = "abandon"
+
+	agentNoticeProducerPrefix   = "agent-notice:"
+	cliNoticeProducer           = "cli-notify"
+	resendProducer              = "broadcast-reconcile"
+	sessionLabelIDRunes         = 8
+	maxSessionProducerRunes     = maxProducerRunes - len(agentNoticeProducerPrefix)
+	maxReconcileReasonBytes     = 512
+	noticeWindow                = time.Hour
+	maxInFlightNotices          = 256
+	safeErrorOperatorAbandoned  = "broadcast_operator_abandoned"
+	safeErrorOperatorSuperseded = "broadcast_operator_superseded"
 )
 
 type EffectReconciler interface {
 	GetIntent(ctx context.Context, id string) (*effect.Intent, error)
 	Reconcile(ctx context.Context, id string, provider effect.Provider) (*effect.Intent, error)
+	ClaimExpired(ctx context.Context, id string) (bool, error)
+	ResolveByOperator(ctx context.Context, req *effect.OperatorResolutionRequest) (*effect.Intent, error)
 }
 
 type OperationDeps struct {
@@ -42,6 +55,8 @@ type OperationDeps struct {
 	Clock           durable.Clock
 	Effects         func() (EffectReconciler, error)
 	EffectProviders func() (map[string]effect.Provider, error)
+	Logger          *slog.Logger
+	Observer        Observer
 }
 
 type inFlightNotice struct {
@@ -57,6 +72,8 @@ type Operations struct {
 	clock           durable.Clock
 	effects         func() (EffectReconciler, error)
 	effectProviders func() (map[string]effect.Provider, error)
+	logger          *slog.Logger
+	observer        Observer
 
 	noticeMu sync.Mutex
 	inFlight map[string]inFlightNotice
@@ -70,6 +87,10 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	if clock == nil {
 		clock = durable.RealClock()
 	}
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Operations{
 		config:          deps.Config,
 		store:           deps.Store,
@@ -78,6 +99,8 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		clock:           clock,
 		effects:         deps.Effects,
 		effectProviders: deps.EffectProviders,
+		logger:          logger,
+		observer:        deps.Observer,
 		inFlight:        map[string]inFlightNotice{},
 	}, nil
 }
@@ -390,7 +413,111 @@ func (o *Operations) status(ctx context.Context, call *operation.Call) (operatio
 }
 
 type reconcileInput struct {
-	ID string `json:"id"`
+	ID     string `json:"id"`
+	Action string `json:"action"`
+	Reason string `json:"reason"`
+}
+
+type reconcileRequest struct {
+	id     string
+	action string
+	reason string
+}
+
+type reconcileOutput struct {
+	ID       string `json:"id"`
+	Result   string `json:"result"`
+	State    string `json:"state"`
+	EffectID string `json:"effect_id,omitempty"`
+	ResendID string `json:"resend_id,omitempty"`
+}
+
+type operatorReconcileCall struct {
+	item    *FullItem
+	action  string
+	reason  string
+	ownerID string
+}
+
+type operatorActionSpec struct {
+	targetState   string
+	resultText    string
+	succeeded     bool
+	safeErrorCode string
+}
+
+func operatorSpecFor(action string) operatorActionSpec {
+	switch action {
+	case ReconcileActionMarkSent:
+		return operatorActionSpec{
+			targetState: StateSucceeded,
+			resultText:  "marked sent",
+			succeeded:   true,
+		}
+	case ReconcileActionAbandon:
+		return operatorActionSpec{
+			targetState:   StateFailed,
+			resultText:    "abandoned",
+			safeErrorCode: safeErrorOperatorAbandoned,
+		}
+	default:
+		return operatorActionSpec{
+			targetState:   StateCancelled,
+			resultText:    "resent",
+			safeErrorCode: safeErrorOperatorSuperseded,
+		}
+	}
+}
+
+func validateReconcileInput(in *reconcileInput) (reconcileRequest, error) {
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		return reconcileRequest{}, usage("broadcast id must not be blank")
+	}
+	action := cmp.Or(strings.TrimSpace(in.Action), ReconcileActionProbe)
+	reason := strings.TrimSpace(in.Reason)
+	switch action {
+	case ReconcileActionProbe:
+		if in.Reason != "" {
+			return reconcileRequest{}, usage("reason is only allowed with mark_sent, resend, or abandon")
+		}
+	case ReconcileActionMarkSent, ReconcileActionResend, ReconcileActionAbandon:
+		if reason == "" {
+			return reconcileRequest{}, usage(fmt.Sprintf("reason is required for action %q", action))
+		}
+		if len([]byte(reason)) > maxReconcileReasonBytes {
+			return reconcileRequest{}, usage(fmt.Sprintf("reason exceeds %d bytes", maxReconcileReasonBytes))
+		}
+	default:
+		return reconcileRequest{}, usage(fmt.Sprintf("unknown reconcile action %q", action))
+	}
+	return reconcileRequest{id: id, action: action, reason: reason}, nil
+}
+
+func reconcileFailure(err error) error {
+	if code, ok := fault.CodeOf[effect.ErrorCode](err); ok {
+		return operation.NotPerformed(code, operation.RenderedOnce[effect.ErrorCode](err))
+	}
+	if code, ok := fault.CodeOf[ErrorCode](err); ok {
+		return notPerformedModule(code, err)
+	}
+	return notPerformedUnavailable(err, "broadcast reconcile failed")
+}
+
+func (o *Operations) loadEffectReconciler() (EffectReconciler, error) {
+	if o.effects == nil {
+		return nil, notPerformedModule(ErrorCodeInvalidArgument,
+			fault.New(ErrorCodeInvalidArgument, "broadcast effect reconciler is not configured"))
+	}
+	reconciler, err := o.effects()
+	if err != nil {
+		return nil, notPerformedUnavailable(err, "broadcast effect reconciler unavailable")
+	}
+	if reconciler == nil {
+		return nil, notPerformedModule(ErrorCodeInvalidArgument,
+			fault.New(ErrorCodeInvalidArgument, "broadcast effect reconciler must not be nil"))
+	}
+	return reconciler, nil
 }
 
 func (o *Operations) reconcile(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -398,30 +525,44 @@ func (o *Operations) reconcile(ctx context.Context, call *operation.Call) (opera
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
 	}
-	id := strings.TrimSpace(in.ID)
-	if id == "" {
-		return operation.Result{}, usage("broadcast id must not be blank")
+	req, err := validateReconcileInput(&in)
+	if err != nil {
+		return operation.Result{}, err
 	}
-	item, found, err := o.store.Load(ctx, id)
+	item, found, err := o.store.Load(ctx, req.id)
 	if err != nil {
 		return operation.Result{}, notPerformedUnavailable(err, "load broadcast item failed")
 	}
 	if !found {
 		return operation.Result{}, notPerformedModule(ErrorCodeNotFound,
-			fault.New(ErrorCodeNotFound, fmt.Sprintf("broadcast %q not found", id)))
+			fault.New(ErrorCodeNotFound, fmt.Sprintf("broadcast %q not found", req.id)))
 	}
+	if req.action == ReconcileActionProbe {
+		return o.reconcileProbe(ctx, &item)
+	}
+	return o.reconcileByOperator(ctx, &operatorReconcileCall{
+		item:    &item,
+		action:  req.action,
+		reason:  req.reason,
+		ownerID: cmp.Or(strings.TrimSpace(call.Caller.PrincipalID), "owner"),
+	})
+}
+
+func (o *Operations) reconcileProbe(ctx context.Context, item *FullItem) (operation.Result, error) {
 	switch item.State {
 	case StateUnknown:
-		outcome, err := o.reconcileUnknown(ctx, &item)
+		out, err := o.reconcileUnknown(ctx, item)
 		if err != nil {
 			return operation.Result{}, err
 		}
-		return operation.JSONResult(map[string]any{"id": item.ID, "result": outcome})
+		return operation.JSONResult(out)
 	case StateHeld, StateScheduled:
 		if item.NotBefore.UTC().After(o.clock.Now().UTC()) {
-			return operation.JSONResult(map[string]any{
-				"id":     item.ID,
-				"result": fmt.Sprintf("no-op (not due until %s)", item.NotBefore.UTC().Format(time.RFC3339)),
+			return operation.JSONResult(reconcileOutput{
+				ID:       item.ID,
+				Result:   fmt.Sprintf("no-op (not due until %s)", item.NotBefore.UTC().Format(time.RFC3339)),
+				State:    item.State,
+				EffectID: item.EffectID,
 			})
 		}
 		if o.runtime == nil {
@@ -431,62 +572,330 @@ func (o *Operations) reconcile(ctx context.Context, call *operation.Call) (opera
 		if err := ResumeItemRun(ctx, o.runtime, item.ID); err != nil {
 			return operation.Result{}, moduleFailure(err)
 		}
-		return operation.JSONResult(map[string]any{"id": item.ID, "result": "run started"})
+		return operation.JSONResult(reconcileOutput{
+			ID:       item.ID,
+			Result:   "run started",
+			State:    item.State,
+			EffectID: item.EffectID,
+		})
 	default:
-		return operation.JSONResult(map[string]any{
-			"id":     item.ID,
-			"result": fmt.Sprintf("no-op (state %s)", item.State),
+		return operation.JSONResult(reconcileOutput{
+			ID:       item.ID,
+			Result:   fmt.Sprintf("no-op (state %s)", item.State),
+			State:    item.State,
+			EffectID: item.EffectID,
 		})
 	}
 }
 
-func (o *Operations) reconcileUnknown(ctx context.Context, item *FullItem) (string, error) {
+func (o *Operations) reconcileUnknown(ctx context.Context, item *FullItem) (reconcileOutput, error) {
 	if item.EffectID == "" {
-		return "unchanged (no linked effect)", nil
+		return reconcileOutput{ID: item.ID, Result: "unchanged (no linked effect)", State: StateUnknown}, nil
 	}
-	if o.effects == nil || o.effectProviders == nil {
-		return "", notPerformedModule(ErrorCodeInvalidArgument,
-			fault.New(ErrorCodeInvalidArgument, "broadcast effect reconciler is not configured"))
-	}
-	reconciler, err := o.effects()
+	reconciler, err := o.loadEffectReconciler()
 	if err != nil {
-		return "", notPerformedUnavailable(err, "broadcast effect reconciler unavailable")
-	}
-	if reconciler == nil {
-		return "", notPerformedModule(ErrorCodeInvalidArgument,
-			fault.New(ErrorCodeInvalidArgument, "broadcast effect reconciler must not be nil"))
+		return reconcileOutput{}, err
 	}
 	intent, err := reconciler.GetIntent(ctx, item.EffectID)
 	if err != nil {
-		return "", notPerformedUnavailable(err, "load broadcast effect intent failed")
+		return reconcileOutput{}, notPerformedUnavailable(err, "load broadcast effect intent failed")
+	}
+	if intent.State == effect.StateStarted {
+		claimed, claimErr := reconciler.ClaimExpired(ctx, item.EffectID)
+		if claimErr != nil {
+			return reconcileOutput{}, notPerformedUnavailable(claimErr, "claim expired broadcast effect failed")
+		}
+		intent, err = reconciler.GetIntent(ctx, item.EffectID)
+		if err != nil {
+			return reconcileOutput{}, notPerformedUnavailable(err, "load broadcast effect intent failed")
+		}
+		if !claimed && intent.State == effect.StateStarted {
+			return reconcileOutput{
+				ID:       item.ID,
+				Result:   fmt.Sprintf("unchanged (%s)", effect.ErrorCodeInProgress),
+				State:    StateUnknown,
+				EffectID: item.EffectID,
+			}, nil
+		}
+	}
+	switch intent.State {
+	case effect.StateSucceeded:
+		return o.settleUnknownProbe(ctx, &probeSettlement{itemID: item.ID, state: StateSucceeded, effectID: intent.ID})
+	case effect.StateFailed:
+		return o.settleUnknownProbe(ctx, &probeSettlement{itemID: item.ID, state: StateFailed, effectID: intent.ID})
+	case effect.StateUnknown:
+		return o.probeUnknownEffect(ctx, &unknownProbeTarget{item: item, reconciler: reconciler, intent: intent})
+	default:
+		return reconcileOutput{
+			ID:       item.ID,
+			Result:   fmt.Sprintf("unchanged (effect state %s)", intent.State),
+			State:    StateUnknown,
+			EffectID: item.EffectID,
+		}, nil
+	}
+}
+
+type unknownProbeTarget struct {
+	item       *FullItem
+	reconciler EffectReconciler
+	intent     *effect.Intent
+}
+
+type probeSettlement struct {
+	itemID    string
+	state     string
+	effectID  string
+	performed bool
+}
+
+func (o *Operations) probeUnknownEffect(ctx context.Context, target *unknownProbeTarget) (reconcileOutput, error) {
+	if o.effectProviders == nil {
+		return reconcileOutput{}, notPerformedModule(ErrorCodeInvalidArgument,
+			fault.New(ErrorCodeInvalidArgument, "broadcast effect providers are not configured"))
 	}
 	providers, err := o.effectProviders()
 	if err != nil {
-		return "", notPerformedUnavailable(err, "broadcast effect providers unavailable")
+		return reconcileOutput{}, notPerformedUnavailable(err, "broadcast effect providers unavailable")
 	}
-	provider, ok := providers[intent.Provider]
+	provider, ok := providers[target.intent.Provider]
 	if !ok {
-		return fmt.Sprintf("unchanged (provider %q not wired)", intent.Provider), nil
+		return reconcileOutput{
+			ID:       target.item.ID,
+			Result:   fmt.Sprintf("unchanged (provider %q not wired)", target.intent.Provider),
+			State:    StateUnknown,
+			EffectID: target.item.EffectID,
+		}, nil
 	}
-	resolved, err := reconciler.Reconcile(ctx, item.EffectID, provider)
+	resolved, err := target.reconciler.Reconcile(ctx, target.item.EffectID, provider)
 	if err != nil {
-		return fmt.Sprintf("unchanged (%s)", reconcileReason(err)), nil
+		return reconcileOutput{
+			ID:       target.item.ID,
+			Result:   fmt.Sprintf("unchanged (%s)", reconcileReason(err)),
+			State:    StateUnknown,
+			EffectID: target.item.EffectID,
+		}, nil
 	}
-	now := o.clock.Now().UTC()
 	switch resolved.State {
 	case effect.StateSucceeded:
-		if err := o.store.Settle(ctx, item.ID, StateSucceeded, resolved.ID, now); err != nil {
-			return "", moduleFailure(err)
-		}
-		return "settled succeeded", nil
+		return o.settleUnknownProbe(ctx, &probeSettlement{itemID: target.item.ID, state: StateSucceeded, effectID: resolved.ID, performed: true})
 	case effect.StateFailed:
-		if err := o.store.Settle(ctx, item.ID, StateFailed, resolved.ID, now); err != nil {
-			return "", moduleFailure(err)
-		}
-		return "settled failed", nil
+		return o.settleUnknownProbe(ctx, &probeSettlement{itemID: target.item.ID, state: StateFailed, effectID: resolved.ID, performed: true})
 	default:
-		return "unchanged (effect still unknown)", nil
+		return reconcileOutput{
+			ID:       target.item.ID,
+			Result:   "unchanged (effect still unknown)",
+			State:    StateUnknown,
+			EffectID: target.item.EffectID,
+		}, nil
 	}
+}
+
+func (o *Operations) settleUnknownProbe(ctx context.Context, settle *probeSettlement) (reconcileOutput, error) {
+	if err := o.store.SettleFromUnknown(ctx, settle.itemID, settle.state, settle.effectID, o.clock.Now().UTC()); err != nil {
+		if settle.performed {
+			return reconcileOutput{}, moduleFailure(err)
+		}
+		return reconcileOutput{}, reconcileFailure(err)
+	}
+	resultText := "settled failed"
+	if settle.state == StateSucceeded {
+		resultText = "settled succeeded"
+	}
+	return reconcileOutput{
+		ID:       settle.itemID,
+		Result:   resultText,
+		State:    settle.state,
+		EffectID: settle.effectID,
+	}, nil
+}
+
+func (o *Operations) validateResendPreconditions(alias string) error {
+	if o.runtime == nil {
+		return notPerformedModule(ErrorCodeUnavailable,
+			fault.New(ErrorCodeUnavailable, "broadcast durable runtime is not configured"))
+	}
+	if o.broadcaster == nil {
+		return notPerformedModule(ErrorCodeCapabilityUnavailable,
+			fault.New(ErrorCodeCapabilityUnavailable, "broadcaster is not available"))
+	}
+	if _, err := o.broadcaster.Resolve(alias); err != nil {
+		code, ok := fault.CodeOf[ErrorCode](err)
+		if !ok {
+			code = ErrorCodeCapabilityUnavailable
+		}
+		return notPerformedModule(code, err)
+	}
+	return nil
+}
+
+func (o *Operations) reconcileByOperator(ctx context.Context, req *operatorReconcileCall) (operation.Result, error) {
+	if req.item.State != StateUnknown {
+		return operation.Result{}, notPerformedModule(ErrorCodeConflict,
+			fault.New(ErrorCodeConflict, fmt.Sprintf("broadcast %q is in state %s, operator resolution requires unknown", req.item.ID, req.item.State)))
+	}
+	var reconciler EffectReconciler
+	if req.item.EffectID != "" {
+		var err error
+		reconciler, err = o.loadEffectReconciler()
+		if err != nil {
+			return operation.Result{}, err
+		}
+	}
+	if req.action == ReconcileActionResend {
+		if err := o.validateResendPreconditions(req.item.DestinationAlias); err != nil {
+			return operation.Result{}, err
+		}
+	}
+
+	spec := operatorSpecFor(req.action)
+	now := o.clock.Now().UTC()
+	var settled FullItem
+	var resendID string
+	txErr := o.store.RunInTx(ctx, func(txCtx context.Context) error {
+		current, found, err := o.store.Load(txCtx, req.item.ID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fault.New(ErrorCodeNotFound, fmt.Sprintf("broadcast %q not found", req.item.ID))
+		}
+		if current.State != StateUnknown {
+			return fault.New(ErrorCodeConflict, fmt.Sprintf("broadcast %q is in state %s, operator resolution requires unknown", current.ID, current.State))
+		}
+		if current.EffectID != "" {
+			if reconciler == nil {
+				return fault.New(ErrorCodeInvalidArgument, "broadcast effect reconciler is not configured")
+			}
+			if _, err := reconciler.ResolveByOperator(txCtx, &effect.OperatorResolutionRequest{
+				IntentID:      current.EffectID,
+				Succeeded:     spec.succeeded,
+				SafeErrorCode: spec.safeErrorCode,
+				OwnerID:       req.ownerID,
+				Reason:        req.reason,
+			}); err != nil {
+				return err
+			}
+		}
+		if err := o.store.SettleFromUnknown(txCtx, current.ID, spec.targetState, current.EffectID, now); err != nil {
+			return err
+		}
+		if req.action == ReconcileActionResend {
+			createdID, err := o.enqueueResendInTx(txCtx, &current, now)
+			if err != nil {
+				return err
+			}
+			resendID = createdID
+		}
+		settled = current
+		return nil
+	})
+	if txErr != nil {
+		return operation.Result{}, reconcileFailure(txErr)
+	}
+
+	o.recordOperatorResolution(ctx, &operatorResolutionRecord{
+		settled:  &settled,
+		req:      req,
+		spec:     &spec,
+		resendID: resendID,
+		now:      now,
+	})
+	return operation.JSONResult(reconcileOutput{
+		ID:       settled.ID,
+		Result:   spec.resultText,
+		State:    spec.targetState,
+		EffectID: settled.EffectID,
+		ResendID: resendID,
+	})
+}
+
+type operatorResolutionRecord struct {
+	settled  *FullItem
+	req      *operatorReconcileCall
+	spec     *operatorActionSpec
+	resendID string
+	now      time.Time
+}
+
+func (o *Operations) enqueueResendInTx(ctx context.Context, current *FullItem, now time.Time) (string, error) {
+	newID, err := newItemID()
+	if err != nil {
+		return "", fault.Wrap(ErrorCodeUnavailable, "generate resend broadcast id", err)
+	}
+	inserted, replayed, err := o.store.Insert(ctx, &ItemRecord{
+		ID:               newID,
+		Producer:         resendProducer,
+		IdempotencyKey:   "resend:" + current.ID,
+		ContentDigest:    current.ContentDigest,
+		Priority:         current.Priority,
+		DestinationAlias: current.DestinationAlias,
+		ContentJSON:      current.ContentJSON,
+		State:            StateScheduled,
+		NotBefore:        now,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+		Tainted:          current.Tainted,
+	})
+	if err != nil {
+		return "", err
+	}
+	if replayed {
+		return "", fault.New(ErrorCodeConflict, fmt.Sprintf("broadcast %q was already resent", current.ID))
+	}
+	if err := StartItemRun(ctx, o.runtime, inserted.ID); err != nil {
+		return "", err
+	}
+	return inserted.ID, nil
+}
+
+func (o *Operations) recordOperatorResolution(ctx context.Context, rec *operatorResolutionRecord) {
+	age := max(time.Duration(0), rec.now.Sub(rec.settled.CreatedAt))
+	switch rec.req.action {
+	case ReconcileActionMarkSent:
+		o.observe(ctx, &Observation{
+			Priority: rec.settled.Priority,
+			State:    StateSucceeded,
+			Result:   ResultDelivered,
+			Attempts: clampAttempts(rec.settled.AttemptCount),
+			Age:      age,
+		})
+	case ReconcileActionAbandon:
+		o.observe(ctx, &Observation{
+			Priority: rec.settled.Priority,
+			State:    StateFailed,
+			Result:   ResultFailed,
+			Attempts: clampAttempts(rec.settled.AttemptCount),
+			Age:      age,
+		})
+	case ReconcileActionResend:
+		o.observe(ctx, &Observation{
+			Priority: rec.settled.Priority,
+			State:    StateScheduled,
+			Result:   ResultSubmitted,
+		})
+	}
+	attrs := []any{
+		"component", "broadcast",
+		"item_id", rec.settled.ID,
+		"effect_id", rec.settled.EffectID,
+		"action", rec.req.action,
+		"state", rec.spec.targetState,
+		"owner_id", rec.req.ownerID,
+	}
+	if rec.resendID != "" {
+		attrs = append(attrs, "resend_id", rec.resendID)
+	}
+	o.logger.InfoContext(ctx, "broadcast resolved by operator", attrs...)
+}
+
+func clampAttempts(n int64) int {
+	if n <= 0 {
+		return 0
+	}
+	if n > math.MaxInt {
+		return math.MaxInt
+	}
+	return int(n)
 }
 
 func reconcileReason(err error) string {

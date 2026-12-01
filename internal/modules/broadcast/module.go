@@ -134,6 +134,8 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Clock:           deps.Clock,
 		Effects:         deps.Effects,
 		EffectProviders: deps.EffectProviders,
+		Logger:          logger,
+		Observer:        deps.Observer,
 	})
 	if err != nil {
 		return nil, err

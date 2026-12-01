@@ -707,7 +707,10 @@ func (j *Journal) transition(ctx context.Context, id string, spec *transitionSpe
 	if err != nil {
 		return nil, err
 	}
-	j.observe(ctx, intent, string(spec.to))
+	observeCtx := sqlite.WithoutTx(ctx)
+	sqlite.AfterCommit(ctx, j.db, func() {
+		j.observe(observeCtx, intent, string(spec.to))
+	})
 	return intent, nil
 }
 
