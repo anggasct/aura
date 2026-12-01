@@ -6,10 +6,19 @@ import (
 	"time"
 )
 
-const maxTrackedRecallSessions = 512
+const (
+	maxTrackedRecallSessions = 512
+	maxTrackedDocsPerSession = 256
+)
+
+type trackedRecallDoc struct {
+	docID string
+	hash  [32]byte
+}
 
 type sessionRecallState struct {
 	compactedUpTo uint64
+	order         []trackedRecallDoc
 	docIDs        map[string]string
 	hashes        map[[32]byte]string
 	summaryHash   [32]byte
@@ -45,6 +54,7 @@ func (t *sessionRecallTracker) stateLocked(sessionID string, compactedUpTo uint6
 	}
 	if compactedUpTo > state.compactedUpTo {
 		state.compactedUpTo = compactedUpTo
+		state.order = nil
 		clear(state.docIDs)
 		clear(state.hashes)
 		state.summaryHash = [32]byte{}
@@ -70,22 +80,52 @@ func (t *sessionRecallTracker) evictOldestLocked() {
 	}
 }
 
+func (s *sessionRecallState) recordDoc(docID string, hash [32]byte, turnID string) {
+	if docID != "" {
+		s.docIDs[docID] = turnID
+	}
+	s.hashes[hash] = turnID
+	s.order = append(s.order, trackedRecallDoc{docID: docID, hash: hash})
+	for len(s.order) > maxTrackedDocsPerSession {
+		evicted := s.order[0]
+		s.order = s.order[1:]
+		if evicted.docID != "" && !s.orderContainsDocID(evicted.docID) {
+			delete(s.docIDs, evicted.docID)
+		}
+		if !s.orderContainsHash(evicted.hash) {
+			delete(s.hashes, evicted.hash)
+		}
+	}
+}
+
+func (s *sessionRecallState) orderContainsDocID(docID string) bool {
+	for i := range s.order {
+		if s.order[i].docID == docID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *sessionRecallState) orderContainsHash(hash [32]byte) bool {
+	for i := range s.order {
+		if s.order[i].hash == hash {
+			return true
+		}
+	}
+	return false
+}
+
 func recallContentHash(content string) [32]byte {
 	return sha256.Sum256([]byte(normalizeRecallContent(content)))
 }
 
 func servedByEarlierTurn(servedTurn, currentTurn string) bool {
-	if servedTurn == "" {
-		return false
-	}
-	if currentTurn != "" && servedTurn == currentTurn {
-		return false
-	}
-	return true
+	return servedTurn != "" && servedTurn != currentTurn
 }
 
 func (t *sessionRecallTracker) filter(sessionID, turnID string, compactedUpTo uint64, now time.Time, result *RecallContext) {
-	if t == nil || sessionID == "" || result == nil {
+	if t == nil || sessionID == "" || turnID == "" || result == nil {
 		return
 	}
 	t.mu.Lock()
@@ -113,28 +153,21 @@ func (t *sessionRecallTracker) filter(sessionID, turnID string, compactedUpTo ui
 }
 
 func (t *sessionRecallTracker) record(sessionID, turnID string, compactedUpTo uint64, now time.Time, result *RecallContext) {
-	if t == nil || sessionID == "" || result == nil {
+	if t == nil || sessionID == "" || turnID == "" || result == nil {
 		return
 	}
 	if len(result.Documents) == 0 && result.Summary == "" {
 		return
-	}
-	recordTurn := turnID
-	if recordTurn == "" {
-		recordTurn = "_"
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	state := t.stateLocked(sessionID, compactedUpTo, now)
 	for i := range result.Documents {
 		doc := &result.Documents[i]
-		if doc.ID != "" {
-			state.docIDs[doc.ID] = recordTurn
-		}
-		state.hashes[recallContentHash(doc.Content)] = recordTurn
+		state.recordDoc(doc.ID, recallContentHash(doc.Content), turnID)
 	}
 	if result.Summary != "" {
 		state.summaryHash = recallContentHash(result.Summary)
-		state.summaryTurn = recordTurn
+		state.summaryTurn = turnID
 	}
 }

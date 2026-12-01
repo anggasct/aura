@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -129,5 +130,94 @@ func TestMemoryFallbackORRequiresMultiTermCoverageForLongQueries(t *testing.T) {
 	}
 	if len(hits) != 1 || hits[0].ID != "mem-strong-two" {
 		t.Fatalf("hits = %+v, want only mem-strong-two (2-of-3 terms matched, dropping 1-of-3 weak hit)", hits)
+	}
+}
+
+func TestProviderEmptyTurnIDSkipsSessionDedupe(t *testing.T) {
+	service, store := newSQLiteMemoryService(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC)
+
+	seedMemorySession(t, store.db, "sess-prev", principal.OwnerID)
+	seedMemorySession(t, store.db, "sess-active", principal.OwnerID)
+
+	doc := testMemoryDocument("mem-empty-turn", "sess-prev", KindEventText)
+	doc.OwnerID = principal.OwnerID
+	doc.Content = "terraform state locking runbook"
+	doc.CreatedAt = now.Add(-time.Hour)
+	if _, err := store.UpsertDocument(ctx, doc); err != nil {
+		t.Fatalf("UpsertDocument: %v", err)
+	}
+
+	provider, err := NewProvider(service, &ProviderConfig{
+		Scopes: testScopes,
+		Now:    func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewProvider(): %v", err)
+	}
+
+	first, err := provider.RecallTurn(ctx, sessionTurnRequest("sess-active", "", "terraform state"))
+	if err != nil {
+		t.Fatalf("first RecallTurn(empty turnID): %v", err)
+	}
+	if first == nil || len(first.Documents) != 1 {
+		t.Fatalf("first evidence = %+v, want 1 document", first)
+	}
+
+	second, err := provider.RecallTurn(ctx, sessionTurnRequest("sess-active", "", "terraform state"))
+	if err != nil {
+		t.Fatalf("second RecallTurn(empty turnID): %v", err)
+	}
+	if second == nil || len(second.Documents) != 1 {
+		t.Fatalf("second evidence = %+v, want 1 document when turnID is empty", second)
+	}
+}
+
+func TestSessionRecallTrackerBoundsPerSessionEntries(t *testing.T) {
+	tracker := newSessionRecallTracker()
+	now := time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC)
+	total := maxTrackedDocsPerSession + 64
+
+	for i := range total {
+		turnID := fmt.Sprintf("turn-%d", i+1)
+		doc := RecallDocument{
+			ID:      fmt.Sprintf("doc-%d", i),
+			Content: fmt.Sprintf("unique recall document payload %d", i),
+		}
+		tracker.record("sess-long", turnID, 0, now.Add(time.Duration(i)*time.Second), &RecallContext{
+			Documents: []RecallDocument{doc},
+		})
+	}
+
+	tracker.mu.Lock()
+	state := tracker.sessions["sess-long"]
+	orderLen := len(state.order)
+	docIDLen := len(state.docIDs)
+	hashLen := len(state.hashes)
+	tracker.mu.Unlock()
+
+	if orderLen > maxTrackedDocsPerSession || docIDLen > maxTrackedDocsPerSession || hashLen > maxTrackedDocsPerSession {
+		t.Fatalf("bounded state exceeded cap %d: order=%d docIDs=%d hashes=%d", maxTrackedDocsPerSession, orderLen, docIDLen, hashLen)
+	}
+
+	oldest := &RecallContext{
+		Documents: []RecallDocument{{ID: "doc-0", Content: "unique recall document payload 0"}},
+	}
+	tracker.filter("sess-long", "turn-next", 0, now.Add(time.Hour), oldest)
+	if len(oldest.Documents) != 1 {
+		t.Fatalf("evicted oldest doc was still suppressed: %+v", oldest.Documents)
+	}
+
+	newestIdx := total - 1
+	newest := &RecallContext{
+		Documents: []RecallDocument{{
+			ID:      fmt.Sprintf("doc-%d", newestIdx),
+			Content: fmt.Sprintf("unique recall document payload %d", newestIdx),
+		}},
+	}
+	tracker.filter("sess-long", "turn-next", 0, now.Add(time.Hour), newest)
+	if len(newest.Documents) != 0 {
+		t.Fatalf("most recent doc was not suppressed: %+v", newest.Documents)
 	}
 }
