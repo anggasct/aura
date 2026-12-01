@@ -7,7 +7,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/toolcall"
 )
 
@@ -32,21 +31,7 @@ func newToolCallRunner() *toolCallRunner {
 
 func (r *toolCallRunner) run(ctx context.Context, tasks []func(context.Context)) {
 	batch := toolcall.NewBatch(int(r.batches.Add(1)), len(tasks))
-	if scope, scoped := durable.TurnScopeFrom(ctx); scoped && !durable.ConcurrentActions(scope.Invocation()) {
-		runInline(ctx, batch, tasks)
-		return
-	}
 	runConcurrent(ctx, batch, tasks)
-}
-
-func runInline(ctx context.Context, batch *toolcall.Batch, tasks []func(context.Context)) {
-	for i, task := range tasks {
-		slot := batch.Slot(i)
-		func() {
-			defer slot.Close()
-			task(toolcall.With(ctx, slot))
-		}()
-	}
 }
 
 func runConcurrent(ctx context.Context, batch *toolcall.Batch, tasks []func(context.Context)) {

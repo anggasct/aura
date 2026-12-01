@@ -49,10 +49,6 @@ func (p *prefixedInvocation) WaitUntil(ctx context.Context, name string, deadlin
 	return p.Invocation.WaitUntil(ctx, p.signalName(name), deadline)
 }
 
-func (p *prefixedInvocation) ConcurrentActions() bool {
-	return ConcurrentActions(p.Invocation)
-}
-
 func (p *prefixedInvocation) signalName(name string) string {
 	cleanPrefix := sanitizeSignalPart(p.prefix)
 	if cleanPrefix == "" {

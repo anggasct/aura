@@ -279,8 +279,6 @@ func (i *invocation) WaitUntil(ctx context.Context, name string, deadline time.T
 	}
 }
 
-func (i *invocation) ConcurrentActions() bool { return true }
-
 func (i *invocation) RunAction(ctx context.Context, key string, fn func(ctx context.Context) ([]byte, error)) ([]byte, error) {
 	if key == "" {
 		return nil, errors.New("durable run action requires a key")
@@ -313,14 +311,12 @@ func (i *invocation) RunAction(ctx context.Context, key string, fn func(ctx cont
 }
 
 type Fake struct {
-	mu        sync.Mutex
-	handlers  map[string]durable.Handler
-	calls     map[string]durable.CallHandler
-	consumed  map[string]struct{}
-	deadlines map[string]time.Time
-	runs      map[string]*fakeRun
-	clock     durable.Clock
-	logger    func(format string, args ...any)
+	mu       sync.Mutex
+	handlers map[string]durable.Handler
+	consumed map[string]struct{}
+	runs     map[string]*fakeRun
+	clock    durable.Clock
+	logger   func(format string, args ...any)
 }
 
 type fakeRun struct {
@@ -369,34 +365,6 @@ func (f *Fake) RegisterHandler(name string, fn durable.Handler) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.handlers[name] = fn
-}
-
-func (f *Fake) RegisterCall(service, handler string, fn durable.CallHandler) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.calls == nil {
-		f.calls = map[string]durable.CallHandler{}
-	}
-	f.calls[service+"\x00"+handler] = fn
-}
-
-func (f *Fake) Call(ctx context.Context, req durable.CallRequest) ([]byte, error) {
-	if req.Service == "" {
-		return nil, errors.New("durable call requires a service")
-	}
-	if req.Key == "" {
-		return nil, errors.New("durable call requires a key")
-	}
-	if req.Handler == "" {
-		return nil, errors.New("durable call requires a handler")
-	}
-	f.mu.Lock()
-	fn := f.calls[req.Service+"\x00"+req.Handler]
-	f.mu.Unlock()
-	if fn == nil {
-		return nil, fmt.Errorf("durable call: no handler registered for %q on service %q", req.Handler, req.Service)
-	}
-	return fn(ctx, req.Key, req.Payload)
 }
 
 func (f *Fake) log(format string, args ...any) {
@@ -610,23 +578,4 @@ func (f *Fake) ResolveApproval(ctx context.Context, req durable.ResolveApprovalR
 	f.consumed[req.ApprovalID] = struct{}{}
 	f.mu.Unlock()
 	return f.Signal(ctx, durable.RunRef{Key: runKey}, signal, req.Payload)
-}
-
-func (f *Fake) RegisterTurnDeadline(sessionID string, deadline time.Time) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.deadlines == nil {
-		f.deadlines = map[string]time.Time{}
-	}
-	f.deadlines[sessionID] = deadline
-}
-
-func (f *Fake) TurnDeadline(_ context.Context, sessionID string) (time.Time, bool, error) {
-	if sessionID == "" {
-		return time.Time{}, false, errors.New("durable turn deadline requires a session id")
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	deadline, ok := f.deadlines[sessionID]
-	return deadline, ok, nil
 }

@@ -12,7 +12,6 @@ type ErrorCode string
 const (
 	ErrorCodeInvalidArgument             ErrorCode = "invalid_argument"
 	ErrorCodeHandlerNotRegistered        ErrorCode = "handler_not_registered"
-	ErrorCodeCallNotRegistered           ErrorCode = "call_not_registered"
 	ErrorCodeRunTerminal                 ErrorCode = "run_terminal"
 	ErrorCodeApprovalConsumed            ErrorCode = "approval_consumed"
 	ErrorCodeApprovalExpired             ErrorCode = "approval_expired"

@@ -8,16 +8,13 @@ import (
 
 type recordingInvocation struct {
 	Invocation
-	keys       []string
-	concurrent bool
+	keys []string
 }
 
 func (r *recordingInvocation) RunAction(ctx context.Context, key string, fn func(ctx context.Context) ([]byte, error)) ([]byte, error) {
 	r.keys = append(r.keys, key)
 	return fn(ctx)
 }
-
-func (r *recordingInvocation) ConcurrentActions() bool { return r.concurrent }
 
 func TestTurnScopeWithinPrefixesEveryAction(t *testing.T) {
 	const prefix = "run/r1/step/s1/attempt/1/agent/"
@@ -43,15 +40,6 @@ func TestTurnScopeWithinPrefixesEveryAction(t *testing.T) {
 				t.Fatalf("recorded keys = %q, want %q", inner.keys, tc.want)
 			}
 		})
-	}
-}
-
-func TestTurnScopeWithinForwardsTheConcurrentActionsDeclaration(t *testing.T) {
-	for _, concurrent := range []bool{true, false} {
-		scope := NewTurnScopeWithin(&recordingInvocation{concurrent: concurrent}, "p/")
-		if got := ConcurrentActions(scope.Invocation()); got != concurrent {
-			t.Fatalf("ConcurrentActions = %t, want %t", got, concurrent)
-		}
 	}
 }
 
