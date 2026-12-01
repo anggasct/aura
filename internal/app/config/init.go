@@ -439,6 +439,7 @@ memory:
   embedding_enabled: false
   recall_token_budget: 2000
   summary_ttl: 720h0m0s
+  event_ttl: 720h0m0s
 
 profile:
   enabled: true
@@ -483,7 +484,28 @@ plugins:
 # agents:
 #   definitions: []
 # bindings: []
-# knowledge: {}
+# Knowledge & optional semantic embeddings (off by default):
+# ID/EN conversational filler hygiene and FTS5 lexical recall are always on with zero config and zero API calls.
+# Uncomment below to enable opt-in semantic embeddings (shared by knowledge, memory.embedding_enabled, and profile.embedding_enabled).
+# knowledge:
+#   embedding:
+#     api_style: gemini
+#     base_url: https://generativelanguage.googleapis.com
+#     model: gemini-embedding-001
+#     dimensions: 768
+#     credential_ref: env://GEMINI_API_KEY
+# # OpenAI preset:
+# #   api_style: openai
+# #   base_url: https://api.openai.com/v1
+# #   model: text-embedding-3-small
+# #   dimensions: 1536
+# #   credential_ref: env://OPENAI_API_KEY
+# # Local Ollama preset (zero credential required on loopback):
+# #   api_style: ollama
+# #   base_url: http://127.0.0.1:11434
+# #   model: bge-m3
+# #   dimensions: 1024
+# #   omit_dimensions: true
 # mcp:
 #   servers: []
 # logging:

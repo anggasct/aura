@@ -367,10 +367,18 @@ func (s *SQLiteStore) searchFactVectors(ctx stdcontext.Context, ownerID, categor
 	defer cancel()
 	vectors, err := s.embedding.Embedder.Embed(embedCtx, embedding.RoleQuery, []string{query})
 	if err != nil || len(vectors) != 1 {
+		s.logger.WarnContext(ctx, "embedding query failed; falling back to lexical recall",
+			"component", "profile",
+			"error_code", embedding.FallbackErrorCode(err),
+		)
 		return nil, false, nil
 	}
 	queryVec, ok := embedding.Normalize(vectors[0], s.embedding.Settings.Dimensions)
 	if !ok {
+		s.logger.WarnContext(ctx, "embedding query failed; falling back to lexical recall",
+			"component", "profile",
+			"error_code", string(embedding.ErrorCodeVectorInvalid),
+		)
 		return nil, false, nil
 	}
 	sqlQuery := `SELECT f.id, f.owner_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
@@ -423,7 +431,7 @@ func (s *SQLiteStore) searchFactVectors(ctx stdcontext.Context, ownerID, categor
 			continue
 		}
 		dot := float64(embedding.Dot(queryVec, vec))
-		if dot <= 0 || math.IsNaN(dot) || math.IsInf(dot, 0) {
+		if dot < defaultMinVectorCosine || math.IsNaN(dot) || math.IsInf(dot, 0) {
 			continue
 		}
 		cosine := min(dot, 1.0)

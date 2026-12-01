@@ -131,6 +131,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 			Index:    vectors,
 			Embedder: wiring.Embedder,
 			Settings: wiring.Settings,
+			Logger:   logger,
 		}))
 	}
 

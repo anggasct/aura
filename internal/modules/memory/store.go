@@ -20,10 +20,11 @@ import (
 )
 
 const (
-	maxSessionListLimit    = 500
-	maxMemoryListLimit     = 500
-	minSearchCandidateRows = 40
-	maxSearchCandidateRows = 200
+	maxSessionListLimit             = 500
+	maxMemoryListLimit              = 500
+	minSearchCandidateRows          = 40
+	maxSearchCandidateRows          = 200
+	minSingleTermMemoryFallbackBM25 = 1.0
 )
 
 const selectMemoryHitColumns = `
@@ -354,6 +355,9 @@ func (s *SQLiteStore) Search(ctx context.Context, query *StoredQuery) ([]StoredH
 			continue
 		}
 		if !meetsFallbackCoverage(meaningful, stage2Raw[i].Content) {
+			continue
+		}
+		if query.DropAllStopword && len(meaningful) == 2 && stage2Raw[i].Rank != 0 && textsearch.BM25Magnitude(stage2Raw[i].Rank) < minSingleTermMemoryFallbackBM25 {
 			continue
 		}
 		stage2 = append(stage2, stage2Raw[i])

@@ -90,6 +90,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		Embedding:        deps.Embedding,
 		SecretSource:     deps.SecretSource,
 		Vectors:          store,
+		Logger:           deps.Logger,
 	})
 	if err != nil {
 		return nil, err

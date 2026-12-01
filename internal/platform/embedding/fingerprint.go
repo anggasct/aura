@@ -18,11 +18,23 @@ func Fingerprint(cfg *Config) (string, error) {
 		return "", Errorf(ErrorCodeConfigInvalid, "%v", err)
 	}
 	digest := sha256.New()
-	for _, field := range []string{
+	fields := []string{
 		endpoint.Scheme, endpoint.Host, endpoint.Port, endpoint.Path,
 		cfg.Model, strconv.Itoa(cfg.Dimensions), cfg.DimensionsField, cfg.RoleStyle,
 		cfg.QueryPrefix, cfg.DocumentPrefix,
-	} {
+	}
+	apiStyle := cfg.APIStyle
+	if apiStyle == "" {
+		apiStyle = APIStyleOpenAI
+	}
+	if apiStyle != APIStyleOpenAI || cfg.OmitDimensions {
+		omit := "0"
+		if cfg.OmitDimensions {
+			omit = "1"
+		}
+		fields = append(fields, apiStyle, omit)
+	}
+	for _, field := range fields {
 		var length [8]byte
 		binary.BigEndian.PutUint64(length[:], uint64(len(field)))
 		digest.Write(length[:])

@@ -85,6 +85,29 @@ func TestShippedAndExampleConfigsValidateAcrossBuildProfiles(t *testing.T) {
 	if !strings.Contains(text, "env://") || !strings.Contains(text, "file:///") {
 		t.Errorf("aura.example.yaml must document both env:// and file:/// secret placeholders")
 	}
+	if execRes.Config.Memory.EmbeddingEnabled {
+		t.Errorf("aura.example.yaml must keep memory.embedding_enabled false by default")
+	}
+	if execRes.Config.Profile != nil && execRes.Config.Profile.EmbeddingEnabled {
+		t.Errorf("aura.example.yaml must keep profile.embedding_enabled false by default")
+	}
+	if execRes.Config.Knowledge != nil && execRes.Config.Knowledge.Embedding != nil {
+		t.Errorf("aura.example.yaml must keep knowledge.embedding disabled by default")
+	}
+	for _, needle := range []string{
+		"event_ttl:",
+		"api_style: gemini",
+		"gemini-embedding-001",
+		"api_style: openai",
+		"text-embedding-3-small",
+		"api_style: ollama",
+		"bge-m3",
+		"omit_dimensions: true",
+	} {
+		if !strings.Contains(text, needle) {
+			t.Errorf("aura.example.yaml missing expected embedding documentation %q", needle)
+		}
+	}
 
 	uncommented := uncommentExampleSnippets(text)
 	uncommentedPath := filepath.Join(t.TempDir(), "example-uncommented.yaml")
@@ -101,6 +124,12 @@ func TestShippedAndExampleConfigsValidateAcrossBuildProfiles(t *testing.T) {
 	}
 	if err := app.ValidateConfig(uncommentedRes.Config); err != nil {
 		t.Fatalf("ValidateConfig(uncommented aura.example.yaml): %v", err)
+	}
+	if uncommentedRes.Config.Knowledge == nil || uncommentedRes.Config.Knowledge.Embedding == nil {
+		t.Fatalf("uncommented aura.example.yaml did not parse knowledge.embedding")
+	}
+	if uncommentedRes.Config.Knowledge.Embedding.APIStyle != "gemini" {
+		t.Errorf("uncommented knowledge.embedding.api_style = %q, want gemini", uncommentedRes.Config.Knowledge.Embedding.APIStyle)
 	}
 }
 

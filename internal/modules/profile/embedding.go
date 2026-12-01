@@ -25,6 +25,7 @@ const (
 	semanticCosineWeight          = 0.85
 	semanticRecencyWeight         = 0.15
 	semanticDedupeCosineThreshold = 0.88
+	defaultMinVectorCosine        = 0.25
 )
 
 type Embedder interface {

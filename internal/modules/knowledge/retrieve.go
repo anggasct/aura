@@ -3,6 +3,7 @@ package knowledge
 import (
 	"cmp"
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -59,6 +60,7 @@ type VectorConfig struct {
 	Index    VectorIndex
 	Embedder Embedder
 	Settings *EmbeddingSettings
+	Logger   *slog.Logger
 }
 
 type RetrieverOption func(*Retriever) error
@@ -68,7 +70,11 @@ func WithVectors(cfg *VectorConfig) RetrieverOption {
 		if cfg == nil || cfg.Index == nil || cfg.Embedder == nil || cfg.Settings == nil || !cfg.Settings.valid() {
 			return Errorf(ErrorCodeInvalidArgument, "vector retrieval needs an index, an embedder and valid settings")
 		}
-		r.vectors = &vectorPath{index: cfg.Index, embedder: cfg.Embedder, settings: cfg.Settings, timeout: QueryEmbedTimeout}
+		logger := cfg.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		r.vectors = &vectorPath{index: cfg.Index, embedder: cfg.Embedder, settings: cfg.Settings, timeout: QueryEmbedTimeout, logger: logger}
 		return nil
 	}
 }
@@ -123,11 +129,12 @@ func NewRetriever(index Index, secrets SecretSource, opts ...RetrieverOption) (*
 }
 
 type SearchRequest struct {
-	Scope       []string
-	Query       string
-	LabelPrefix string
-	Depth       int
-	Class       principal.Class
+	Scope                     []string
+	Query                     string
+	LabelPrefix               string
+	Depth                     int
+	Class                     principal.Class
+	DropConversationalFillers bool
 }
 
 type Retrieval struct {
@@ -150,7 +157,11 @@ func (r *Retriever) Search(ctx context.Context, request *SearchRequest) (Retriev
 	var lexical []Hit
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		found, err := r.lexicalHits(groupCtx, collections, request.LabelPrefix, QueryTerms(request.Query))
+		terms := QueryTerms(request.Query)
+		if request.DropConversationalFillers {
+			terms = textsearch.MeaningfulTokens(terms)
+		}
+		found, err := r.lexicalHits(groupCtx, collections, request.LabelPrefix, terms)
 		lexical = found
 		return err
 	})

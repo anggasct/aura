@@ -271,10 +271,11 @@ func (p *ContextProvider) search(ctx context.Context, req *turn.TurnRequest) (kn
 		return knowledgeEvidence{}, nil
 	}
 	found, err := p.retriever.Search(ctx, &SearchRequest{
-		Scope: req.Knowledge,
-		Query: query,
-		Depth: SearchDepth,
-		Class: req.PrincipalClass,
+		Scope:                     req.Knowledge,
+		Query:                     query,
+		Depth:                     SearchDepth,
+		Class:                     req.PrincipalClass,
+		DropConversationalFillers: true,
 	})
 	if err != nil {
 		return knowledgeEvidence{}, err
@@ -313,12 +314,21 @@ func (p *ContextProvider) search(ctx context.Context, req *turn.TurnRequest) (kn
 const minSingleTermContextBM25 = 1.5
 
 func filterContextHits(hits []Hit, query, mode string) []Hit {
-	if mode != ModeLexical || len(hits) == 0 {
+	if (mode != ModeLexical && mode != ModeLexicalFallback) || len(hits) == 0 {
 		return hits
 	}
 	terms := substantiveContextTerms(query)
-	if len(terms) < 3 {
+	if len(terms) == 0 {
 		return hits
+	}
+	if len(terms) == 1 {
+		kept := make([]Hit, 0, len(hits))
+		for i := range hits {
+			if hits[i].Score == 0 || textsearch.BM25Magnitude(hits[i].Score) >= minSingleTermContextBM25 || hasExactContextTerm(terms[0], hits[i].Heading, hits[i].Content) {
+				kept = append(kept, hits[i])
+			}
+		}
+		return kept
 	}
 	strong := make([]Hit, 0, len(hits))
 	fallback := make([]Hit, 0, len(hits))
@@ -334,7 +344,20 @@ func filterContextHits(hits []Hit, query, mode string) []Hit {
 	if len(strong) > 0 {
 		return strong
 	}
+	if len(terms) == 2 {
+		return hits
+	}
 	return fallback
+}
+
+func hasExactContextTerm(term, heading, content string) bool {
+	lower := strings.ToLower(term)
+	for _, tok := range textsearch.Tokenize(strings.ToLower(heading + " " + content)) {
+		if tok == lower {
+			return true
+		}
+	}
+	return false
 }
 
 func substantiveContextTerms(query string) []string {

@@ -6,7 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/anggasct/aura/internal/platform/fault"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
@@ -17,6 +17,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/embedding"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/textsearch"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -260,6 +261,7 @@ type ServiceOptions struct {
 	Vectors              VectorStore
 	MaxVectorScanRows    int
 	MinVectorCosine      float64
+	Logger               *slog.Logger
 }
 
 type Service struct {
@@ -268,10 +270,13 @@ type Service struct {
 	secretSource       SecretSource
 	taintMarks         TaintMarksReader
 	observer           Observer
+	logger             *slog.Logger
 	embeddingEnabled   bool
 	embedder           Embedder
 	embedding          *EmbeddingSettings
 	vectors            VectorStore
+	embedQueue         chan embedTask
+	embedQueueDrops    atomic.Int64
 	maxVectorScanRows  int
 	minVectorCosine    float64
 	maxDocs            int
@@ -354,12 +359,17 @@ func NewService(documents DocumentStore, secrets Secrets, config *ServiceOptions
 	if maxScan <= 0 {
 		maxScan = maxVectorScanRows
 	}
-	return &Service{
+	logger := config.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	svc := &Service{
 		documents:         documents,
 		secrets:           secrets,
 		secretSource:      config.SecretSource,
 		taintMarks:        config.TaintMarks,
 		observer:          config.Observer,
+		logger:            logger,
 		embeddingEnabled:  config.EmbeddingEnabled,
 		embedder:          config.Embedder,
 		embedding:         config.Embedding,
@@ -375,7 +385,11 @@ func NewService(documents DocumentStore, secrets Secrets, config *ServiceOptions
 		fallbackTokens:    fallbackTokens,
 		rangeThreshold:    rangeThreshold,
 		rangeLiveWindow:   rangeLiveWindow,
-	}, nil
+	}
+	if svc.EmbeddingActive() {
+		svc.embedQueue = make(chan embedTask, embedQueueCapacity)
+	}
+	return svc, nil
 }
 
 func (s *Service) SecretDropCount() int64 {
@@ -533,7 +547,7 @@ func (s *Service) ProjectEvent(ctx context.Context, ownerID string, event *Event
 		return Document{}, false, err
 	}
 	if inserted {
-		s.embedDocumentBestEffort(ctx, doc.ID, doc.OwnerID, doc.Content)
+		s.enqueueEmbed([]Document{doc})
 	}
 	return doc, indexed, nil
 }
@@ -1121,9 +1135,7 @@ func (s *Service) RebuildSession(ctx context.Context, ownerID, sessionID string,
 			insertedDocs = append(insertedDocs, doc)
 		}
 	}
-	for i := range insertedDocs {
-		s.embedDocumentBestEffort(ctx, insertedDocs[i].ID, insertedDocs[i].OwnerID, insertedDocs[i].Content)
-	}
+	s.enqueueEmbed(insertedDocs)
 	return count, nil
 }
 

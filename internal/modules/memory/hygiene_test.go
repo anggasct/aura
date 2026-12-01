@@ -1,13 +1,18 @@
 package memory
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"log/slog"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/anggasct/aura/internal/platform/embedding"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
@@ -500,5 +505,268 @@ func TestProjectBatchSkipsTrivialChitchatAndKeepsSubstantiveShortAnswers(t *test
 				}
 			}
 		}
+	}
+}
+
+func TestBilingualFillerDropAndTwoTermFallbackBM25Floor(t *testing.T) {
+	db, store := newTestSQLiteStore(t)
+	ctx := t.Context()
+	seedMemorySession(t, db, "sess-1", principal.OwnerID)
+
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	docs := []struct {
+		id      string
+		content string
+	}{
+		{"mem-emang", "emang kemarin jaringan kantor agak lambat"},
+		{"mem-compaction", "compaction runs automatically before high water mark"},
+		{"mem-common-1", "common note about routine check one"},
+		{"mem-common-2", "common note about routine check two"},
+		{"mem-common-3", "common note about routine check three"},
+	}
+	for i, d := range docs {
+		doc := testMemoryDocument(d.id, "sess-1", KindEventText)
+		doc.OwnerID = principal.OwnerID
+		doc.FromSequence, doc.ToSequence = int64(i+1), int64(i+1)
+		doc.Content = d.content
+		doc.CreatedAt = now.Add(-time.Duration(i+1) * time.Minute)
+		if _, err := store.UpsertDocument(ctx, doc); err != nil {
+			t.Fatalf("UpsertDocument(%s): %v", d.id, err)
+		}
+	}
+
+	service, err := NewService(store, &fakeSecrets{known: map[string]bool{}}, &ServiceOptions{})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	provider, err := NewProvider(service, &ProviderConfig{Scopes: testScopes})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	evidence, err := provider.RecallTurn(ctx, turnRequest("sess-2", "emang ada compaction?"))
+	if err != nil {
+		t.Fatalf("RecallTurn: %v", err)
+	}
+	if evidence == nil || len(evidence.Documents) != 1 || evidence.Documents[0].ID != "mem-compaction" {
+		t.Fatalf("RecallTurn(emang ada compaction?) = %+v, want only mem-compaction", evidence)
+	}
+
+	autoHits, err := store.Search(ctx, &StoredQuery{
+		OwnerID:         principal.OwnerID,
+		Terms:           "common nonexistentterm",
+		Mode:            MatchFallbackOR,
+		DropAllStopword: true,
+		Now:             now,
+		Limit:           10,
+	})
+	if err != nil {
+		t.Fatalf("Search(DropAllStopword=true): %v", err)
+	}
+	if len(autoHits) != 0 {
+		t.Fatalf("auto 2-term OR fallback hits = %+v, want 0 below BM25 floor", autoHits)
+	}
+
+	explicitHits, err := store.Search(ctx, &StoredQuery{
+		OwnerID:         principal.OwnerID,
+		Terms:           "common nonexistentterm",
+		Mode:            MatchFallbackOR,
+		DropAllStopword: false,
+		Now:             now,
+		Limit:           10,
+	})
+	if err != nil {
+		t.Fatalf("Search(DropAllStopword=false): %v", err)
+	}
+	if len(explicitHits) == 0 {
+		t.Fatal("explicit 2-term OR search returned 0 hits, want explicit search unconstrained")
+	}
+}
+
+type blockingEmbedder struct {
+	mu      sync.Mutex
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+	calls   int
+}
+
+func (b *blockingEmbedder) Embed(ctx context.Context, _ embedding.Role, texts []string) ([][]float32, error) {
+	b.mu.Lock()
+	b.calls++
+	b.mu.Unlock()
+	b.once.Do(func() {
+		if b.started != nil {
+			close(b.started)
+		}
+	})
+	if b.release != nil {
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	out := make([][]float32, len(texts))
+	for i := range out {
+		out[i] = []float32{1, 0, 0}
+	}
+	return out, nil
+}
+
+func TestAsyncMemoryEmbedQueueNonBlockingBackpressureCascadeAndTaint(t *testing.T) {
+	db, store := newTestSQLiteStore(t)
+	ctx := t.Context()
+	seedMemorySession(t, db, "sess-async", principal.OwnerID)
+
+	embedder := &blockingEmbedder{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	service, err := NewService(store, &fakeSecrets{known: map[string]bool{}}, &ServiceOptions{
+		EmbeddingEnabled: true,
+		Embedder:         embedder,
+		Embedding:        &EmbeddingSettings{Fingerprint: "fp-async", Dimensions: 3},
+		Vectors:          store,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	req := turnRequest("sess-async", "compaction threshold")
+	events := []*Event{
+		batchEvent(t, "sess-async", 1, "user", "adk_event", "compaction threshold set to eighty percent"),
+		batchEvent(t, "sess-async", 2, "user", "adk_event", "database backup runs nightly at midnight"),
+	}
+	res, err := service.ProjectTurnBatch(ctx, req, events)
+	if err != nil || res.Indexed != 2 {
+		t.Fatalf("ProjectTurnBatch = (%+v, %v), want indexed=2", res, err)
+	}
+	embedder.mu.Lock()
+	callsDuringTurn := embedder.calls
+	embedder.mu.Unlock()
+	if callsDuringTurn != 0 {
+		t.Fatalf("ProjectTurnBatch synchronously called Embed %d times, want 0", callsDuringTurn)
+	}
+
+	close(embedder.release)
+	if drained := service.DrainEmbedQueue(ctx); drained != 2 {
+		t.Fatalf("DrainEmbedQueue = %d, want 2", drained)
+	}
+	if got := countMemoryEmbeddings(t, db); got != 2 {
+		t.Fatalf("memory_embedding count = %d, want 2", got)
+	}
+
+	if err := store.DeleteSessionDocuments(ctx, "sess-async"); err != nil {
+		t.Fatalf("DeleteSessionDocuments: %v", err)
+	}
+	if got := countMemoryEmbeddings(t, db); got != 0 {
+		t.Fatalf("memory_embedding count after cascade delete = %d, want 0", got)
+	}
+
+	docDeleted := batchEvent(t, "sess-async", 3, "user", "adk_event", "ephemeral note removed before async drain")
+	if _, err := service.ProjectTurnBatch(ctx, req, []*Event{docDeleted}); err != nil {
+		t.Fatalf("ProjectTurnBatch(deleted): %v", err)
+	}
+	if err := store.DeleteSessionDocuments(ctx, "sess-async"); err != nil {
+		t.Fatalf("DeleteSessionDocuments(before drain): %v", err)
+	}
+	service.DrainEmbedQueue(ctx)
+	if got := countMemoryEmbeddings(t, db); got != 0 {
+		t.Fatalf("late async upsert created orphan embedding: count = %d", got)
+	}
+
+	taintedDoc := testMemoryDocument("mem-tainted-vec", "sess-async", KindEventText)
+	taintedDoc.OwnerID = principal.OwnerID
+	taintedDoc.FromSequence, taintedDoc.ToSequence = 10, 10
+	taintedDoc.Tainted = boolPtr(true)
+	taintedDoc.Content = "tainted semantic document"
+	if _, err := store.UpsertDocument(ctx, taintedDoc); err != nil {
+		t.Fatalf("UpsertDocument(tainted): %v", err)
+	}
+	if err := store.UpsertEmbeddings(ctx, "fp-async", []EmbeddingWrite{{
+		DocumentID:    taintedDoc.ID,
+		ContentSHA256: contentSHA256(taintedDoc.Content),
+		Vector:        []float32{1, 0, 0},
+		CreatedAt:     time.Now().UTC(),
+	}}); err != nil {
+		t.Fatalf("UpsertEmbeddings(tainted): %v", err)
+	}
+	vecRes, err := store.SearchVectors(ctx, &VectorQuery{
+		OwnerID:     principal.OwnerID,
+		Fingerprint: "fp-async",
+		Dimensions:  3,
+		QueryVector: []float32{1, 0, 0},
+		Limit:       5,
+	})
+	if err != nil || len(vecRes.Hits) != 1 || !vecRes.Hits[0].IsTainted() {
+		t.Fatalf("SearchVectors(tainted) = (%+v, %v), want tainted hit", vecRes.Hits, err)
+	}
+
+	overflowDocs := make([]Document, embedQueueCapacity+5)
+	for i := range overflowDocs {
+		overflowDocs[i] = Document{
+			ID:      fmt.Sprintf("mem-overflow-%03d", i),
+			OwnerID: principal.OwnerID,
+			Content: fmt.Sprintf("overflow document payload %d", i),
+		}
+	}
+	service.enqueueEmbed(overflowDocs)
+	if drops := service.EmbedQueueDrops(); drops != 5 {
+		t.Fatalf("EmbedQueueDrops = %d, want 5", drops)
+	}
+}
+
+func TestMemoryQueryFallbackEmitsSecretSafeWarning(t *testing.T) {
+	db, store := newTestSQLiteStore(t)
+	ctx := t.Context()
+	seedMemorySession(t, db, "sess-warn", principal.OwnerID)
+	doc := testMemoryDocument("mem-warn-1", "sess-warn", KindEventText)
+	doc.OwnerID = principal.OwnerID
+	doc.Content = "compaction settings reference"
+	if _, err := store.UpsertDocument(ctx, doc); err != nil {
+		t.Fatalf("UpsertDocument: %v", err)
+	}
+	if err := store.UpsertEmbeddings(ctx, "fp-warn", []EmbeddingWrite{{
+		DocumentID:    doc.ID,
+		ContentSHA256: contentSHA256(doc.Content),
+		Vector:        []float32{1, 0, 0},
+		CreatedAt:     time.Now().UTC(),
+	}}); err != nil {
+		t.Fatalf("UpsertEmbeddings: %v", err)
+	}
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	service, err := NewService(store, &fakeSecrets{known: map[string]bool{}}, &ServiceOptions{
+		EmbeddingEnabled: true,
+		Embedder: &deterministicEmbedder{
+			err: embedding.Errorf(embedding.ErrorCodeStatusRejected, "the embedding provider answered with status 429"),
+		},
+		Embedding: &EmbeddingSettings{Fingerprint: "fp-warn", Dimensions: 3},
+		Vectors:   store,
+		Logger:    logger,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	_, mode, err := service.SearchWithMode(ctx, &SearchRequest{
+		OwnerID:        principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Query:          "compaction canary-secret-query-77",
+		Limit:          5,
+	})
+	if err != nil {
+		t.Fatalf("SearchWithMode: %v", err)
+	}
+	if mode != ModeLexicalFallback {
+		t.Fatalf("mode = %q, want %q", mode, ModeLexicalFallback)
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, "error_code=embedding_status_rejected") || !strings.Contains(logged, "component=memory") {
+		t.Fatalf("warn log = %q, want component=memory and error_code=embedding_status_rejected", logged)
+	}
+	if strings.Contains(logged, "canary-secret-query-77") {
+		t.Fatalf("warn log leaked raw query text: %q", logged)
 	}
 }
