@@ -2,6 +2,7 @@ package commandcenter
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -301,5 +302,100 @@ func TestVerifierContextCancelRecoversStateAndAdvancesRound(t *testing.T) {
 	}
 	if res2.Verdict.Status != cc.VerdictApproved || res2.Verdict.Round != 2 {
 		t.Fatalf("round 2 verdict = %+v, want approved round 2", res2.Verdict)
+	}
+}
+
+func TestCommandCenterToolArgValidators(t *testing.T) {
+	cases := []struct {
+		name      string
+		validator func(json.RawMessage) (json.RawMessage, error)
+		input     string
+		wantErr   bool
+	}{
+		{
+			name:      "start_run valid integers",
+			validator: validateStartRunArgs,
+			input:     `{"title":"Mission","max_workers":2,"max_messages":32,"max_tokens":10000,"timeout_seconds":120}`,
+		},
+		{
+			name:      "start_run float rejected",
+			validator: validateStartRunArgs,
+			input:     `{"title":"Mission","max_workers":2.5}`,
+			wantErr:   true,
+		},
+		{
+			name:      "start_run out of bounds rejected",
+			validator: validateStartRunArgs,
+			input:     `{"title":"Mission","max_workers":99}`,
+			wantErr:   true,
+		},
+		{
+			name:      "spawn_worker valid integers",
+			validator: validateSpawnWorkerArgs,
+			input:     `{"run_id":"cc-1","worker_name":"w-1","task":"do work","budget_tokens":2000,"timeout_seconds":30}`,
+		},
+		{
+			name:      "spawn_worker string budget rejected",
+			validator: validateSpawnWorkerArgs,
+			input:     `{"run_id":"cc-1","worker_name":"w-1","task":"do work","budget_tokens":"2000"}`,
+			wantErr:   true,
+		},
+		{
+			name:      "spawn_worker low budget rejected",
+			validator: validateSpawnWorkerArgs,
+			input:     `{"run_id":"cc-1","worker_name":"w-1","task":"do work","budget_tokens":500}`,
+			wantErr:   true,
+		},
+		{
+			name:      "verify_proposal valid timeout",
+			validator: validateVerifyProposalArgs,
+			input:     `{"run_id":"cc-1","proposal_summary":"plan","timeout_seconds":30}`,
+		},
+		{
+			name:      "verify_proposal low timeout rejected",
+			validator: validateVerifyProposalArgs,
+			input:     `{"run_id":"cc-1","proposal_summary":"plan","timeout_seconds":5}`,
+			wantErr:   true,
+		},
+		{
+			name:      "read_board valid since and limit",
+			validator: validateReadBoardArgs,
+			input:     `{"run_id":"cc-1","since":0,"limit":20}`,
+		},
+		{
+			name:      "read_board negative since rejected",
+			validator: validateReadBoardArgs,
+			input:     `{"run_id":"cc-1","since":-1}`,
+			wantErr:   true,
+		},
+		{
+			name:      "read_board zero limit rejected",
+			validator: validateReadBoardArgs,
+			input:     `{"run_id":"cc-1","limit":0}`,
+			wantErr:   true,
+		},
+		{
+			name:      "read_board float limit rejected",
+			validator: validateReadBoardArgs,
+			input:     `{"run_id":"cc-1","limit":1.5}`,
+			wantErr:   true,
+		},
+		{
+			name:      "read_board oversized limit rejected",
+			validator: validateReadBoardArgs,
+			input:     `{"run_id":"cc-1","limit":200}`,
+			wantErr:   true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.validator(json.RawMessage(tc.input))
+			if tc.wantErr && err == nil {
+				t.Fatalf("validator(%s) = nil, want error", tc.input)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("validator(%s) = %v, want nil", tc.input, err)
+			}
+		})
 	}
 }

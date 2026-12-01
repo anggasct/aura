@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -549,11 +548,14 @@ func validateOptionalIntRange(fields map[string]any, key string, minVal, maxVal 
 	if !exists {
 		return nil
 	}
-	n, ok := raw.(float64)
-	if !ok || math.Trunc(n) != n {
+	num, ok := raw.(json.Number)
+	if !ok {
 		return Errorf(ErrorCodeInvalidArgument, "%s must be an integer", key)
 	}
-	val := int64(n)
+	val, err := num.Int64()
+	if err != nil {
+		return Errorf(ErrorCodeInvalidArgument, "%s must be an integer", key)
+	}
 	if val < minVal || (maxVal > 0 && val > maxVal) {
 		return Errorf(ErrorCodeInvalidArgument, "%s out of bounds", key)
 	}
