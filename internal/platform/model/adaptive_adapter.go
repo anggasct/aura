@@ -114,6 +114,28 @@ func (a *AdaptiveRouteAdapter) Capabilities() (Capabilities, bool) {
 	return routeCapabilities(a.deepRoute, a.definitions)
 }
 
+func (a *AdaptiveRouteAdapter) SupportsVision() bool {
+	if a == nil {
+		return false
+	}
+	return adapterSupportsVision(a.fastAdapter, a.fastRoute, a.definitions) ||
+		adapterSupportsVision(a.deepAdapter, a.deepRoute, a.definitions)
+}
+
+func adapterSupportsVision(adapter adkmodel.LLM, route ModelRoute, definitions map[string]Definition) bool {
+	if adapter != nil {
+		if checker, ok := adapter.(interface{ SupportsVision() bool }); ok {
+			return checker.SupportsVision()
+		}
+		if provider, ok := adapter.(interface{ Capabilities() (Capabilities, bool) }); ok {
+			if caps, found := provider.Capabilities(); found {
+				return caps.Vision
+			}
+		}
+	}
+	return routeSupportsVision(route, definitions)
+}
+
 func (a *AdaptiveRouteAdapter) Decide(ctx context.Context, req *adkmodel.LLMRequest) AdaptiveDecision {
 	if !a.fastSatisfiesCapabilities(req) {
 		return AdaptiveDecision{Tier: TierHintDeep, Route: a.deepRouteName, Reason: AdaptiveReasonCapabilityGate}

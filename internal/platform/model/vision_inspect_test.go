@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -270,8 +271,39 @@ func TestFourProtocolToolResponseWithAttachedImageParity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("openai buildRequest: %v", err)
 		}
-		if !json.Valid(raw) {
-			t.Fatal("invalid openai JSON")
+		var payload struct {
+			Messages []struct {
+				Role       string          `json:"role"`
+				ToolCallID string          `json:"tool_call_id"`
+				Content    json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatalf("unmarshal openai payload: %v", err)
+		}
+		toolIdx, imgIdx := -1, -1
+		for i, msg := range payload.Messages {
+			if msg.Role == "tool" && msg.ToolCallID == "call_img_1" {
+				toolIdx = i
+			}
+			if msg.Role == "user" {
+				var parts []struct {
+					Type     string `json:"type"`
+					ImageURL *struct {
+						URL string `json:"url"`
+					} `json:"image_url"`
+				}
+				if json.Unmarshal(msg.Content, &parts) == nil {
+					for _, p := range parts {
+						if p.Type == "image_url" && p.ImageURL != nil && p.ImageURL.URL != "" {
+							imgIdx = i
+						}
+					}
+				}
+			}
+		}
+		if toolIdx < 0 || imgIdx < 0 || imgIdx <= toolIdx {
+			t.Fatalf("openai_chat expected tool (%d) before user image_url (%d): %s", toolIdx, imgIdx, string(raw))
 		}
 	})
 
@@ -281,8 +313,39 @@ func TestFourProtocolToolResponseWithAttachedImageParity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("anthropic buildRequest: %v", err)
 		}
-		if !json.Valid(raw) {
-			t.Fatal("invalid anthropic JSON")
+		var payload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content []struct {
+					Type      string `json:"type"`
+					ToolUseID string `json:"tool_use_id"`
+					Source    *struct {
+						Type      string `json:"type"`
+						MediaType string `json:"media_type"`
+						Data      string `json:"data"`
+					} `json:"source"`
+				} `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatalf("unmarshal anthropic payload: %v", err)
+		}
+		toolIdx, imgIdx := -1, -1
+		for _, msg := range payload.Messages {
+			if msg.Role != "user" {
+				continue
+			}
+			for i, block := range msg.Content {
+				if block.Type == "tool_result" && block.ToolUseID == "call_img_1" {
+					toolIdx = i
+				}
+				if block.Type == "image" && block.Source != nil && block.Source.Type == "base64" && block.Source.MediaType == "image/png" && block.Source.Data != "" {
+					imgIdx = i
+				}
+			}
+		}
+		if toolIdx < 0 || imgIdx < 0 || imgIdx <= toolIdx {
+			t.Fatalf("anthropic_messages expected tool_result (%d) before image block (%d): %s", toolIdx, imgIdx, string(raw))
 		}
 	})
 
@@ -292,8 +355,113 @@ func TestFourProtocolToolResponseWithAttachedImageParity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("gemini buildRequest: %v", err)
 		}
-		if !json.Valid(raw) {
-			t.Fatal("invalid gemini JSON")
+		var payload struct {
+			Contents []struct {
+				Role  string `json:"role"`
+				Parts []struct {
+					FunctionResponse *struct {
+						Name string `json:"name"`
+					} `json:"functionResponse"`
+					InlineData *struct {
+						MIMEType string `json:"mimeType"`
+						Data     string `json:"data"`
+					} `json:"inlineData"`
+				} `json:"parts"`
+			} `json:"contents"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatalf("unmarshal gemini payload: %v", err)
+		}
+		hasFuncResp, hasInlineImg := false, false
+		for _, c := range payload.Contents {
+			for _, p := range c.Parts {
+				if p.FunctionResponse != nil && p.FunctionResponse.Name == "inspect_image" {
+					hasFuncResp = true
+				}
+				if p.InlineData != nil && p.InlineData.MIMEType == "image/png" && p.InlineData.Data != "" {
+					hasInlineImg = true
+				}
+			}
+		}
+		if !hasFuncResp || !hasInlineImg {
+			t.Fatalf("gemini_native expected functionResponse (%v) and inlineData (%v): %s", hasFuncResp, hasInlineImg, string(raw))
+		}
+	})
+}
+
+type visionCapStubLLM struct {
+	name            string
+	visionSupported bool
+}
+
+func (s *visionCapStubLLM) Name() string         { return s.name }
+func (s *visionCapStubLLM) SupportsVision() bool { return s.visionSupported }
+func (s *visionCapStubLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+	return func(func(*adkmodel.LLMResponse, error) bool) {}
+}
+
+func TestAdaptiveRouteAdapterSupportsVision(t *testing.T) {
+	t.Parallel()
+	defs := map[string]Definition{
+		"fast_text":   {Capabilities: Capabilities{ContextTokens: 8192, Tokenizer: "cl100k_base", Vision: false}},
+		"deep_vision": {Capabilities: Capabilities{ContextTokens: 8192, Tokenizer: "cl100k_base", Vision: true}},
+		"deep_text":   {Capabilities: Capabilities{ContextTokens: 8192, Tokenizer: "cl100k_base", Vision: false}},
+	}
+
+	t.Run("nil adapter returns false", func(t *testing.T) {
+		if (*AdaptiveRouteAdapter)(nil).SupportsVision() {
+			t.Fatal("expected nil AdaptiveRouteAdapter.SupportsVision() == false")
+		}
+	})
+
+	t.Run("deep vision with fast text returns true", func(t *testing.T) {
+		a, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
+			Name:        "adaptive",
+			FastRoute:   ModelRoute{Candidates: []string{"fast_text"}},
+			FastAdapter: &visionCapStubLLM{name: "fast", visionSupported: false},
+			DeepRoute:   ModelRoute{Candidates: []string{"deep_vision"}},
+			DeepAdapter: &visionCapStubLLM{name: "deep", visionSupported: true},
+			Definitions: defs,
+		})
+		if err != nil {
+			t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
+		}
+		if !a.SupportsVision() {
+			t.Fatal("expected SupportsVision == true when deep supports vision")
+		}
+	})
+
+	t.Run("fast vision with deep text returns true", func(t *testing.T) {
+		a, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
+			Name:        "adaptive",
+			FastRoute:   ModelRoute{Candidates: []string{"deep_vision"}},
+			FastAdapter: &visionCapStubLLM{name: "fast", visionSupported: true},
+			DeepRoute:   ModelRoute{Candidates: []string{"deep_text"}},
+			DeepAdapter: &visionCapStubLLM{name: "deep", visionSupported: false},
+			Definitions: defs,
+		})
+		if err != nil {
+			t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
+		}
+		if !a.SupportsVision() {
+			t.Fatal("expected SupportsVision == true when fast supports vision")
+		}
+	})
+
+	t.Run("neither fast nor deep supports vision returns false", func(t *testing.T) {
+		a, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
+			Name:        "adaptive",
+			FastRoute:   ModelRoute{Candidates: []string{"fast_text"}},
+			FastAdapter: &visionCapStubLLM{name: "fast", visionSupported: false},
+			DeepRoute:   ModelRoute{Candidates: []string{"deep_text"}},
+			DeepAdapter: &visionCapStubLLM{name: "deep", visionSupported: false},
+			Definitions: defs,
+		})
+		if err != nil {
+			t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
+		}
+		if a.SupportsVision() {
+			t.Fatal("expected SupportsVision == false when neither fast nor deep supports vision")
 		}
 	})
 }

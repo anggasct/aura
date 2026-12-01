@@ -767,6 +767,7 @@ type build struct {
 	skillsRoot       string
 	quarantined      []workflow.Quarantined
 	artifactRoot     string
+	visionService    *vision.Service
 
 	registry         *auraagent.Registry
 	sessions         turnstore.SessionService
@@ -1209,6 +1210,13 @@ func visionWiringForConfig(cfg *appconfig.Config, db *sql.DB, artifactRoot strin
 	}
 }
 
+func (b *build) sharedVisionService() *vision.Service {
+	if b.visionService == nil {
+		b.visionService = newVisionService(b.cfg, b.db, b.artifactRoot)
+	}
+	return b.visionService
+}
+
 func newVisionService(cfg *appconfig.Config, db *sql.DB, artifactRoot string) *vision.Service {
 	if cfg == nil || cfg.Vision == nil || !cfg.Vision.Enabled {
 		return nil
@@ -1524,7 +1532,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	if err != nil {
 		return toolWiring{}, err
 	}
-	built, err := buildServerChannels(cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger)
+	built, err := buildServerChannels(cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService())
 	if err != nil {
 		return toolWiring{}, err
 	}
