@@ -296,6 +296,72 @@ func (s *SQLiteStore) RecordFire(ctx context.Context, occurrence *Occurrence) er
 	return nil
 }
 
+func (s *SQLiteStore) RecordScheduledFire(ctx context.Context, req *ScheduledFireRequest) (ScheduledFireResult, error) {
+	if s == nil || s.db == nil {
+		return ScheduledFireResult{}, fault.New(ErrorCodeInvalidArgument, "schedule store must not be nil")
+	}
+	if req == nil {
+		return ScheduledFireResult{}, fault.New(ErrorCodeInvalidArgument, "scheduled fire request must not be nil")
+	}
+	if req.Occurrence.ID == "" || req.Occurrence.JobID == "" {
+		return ScheduledFireResult{}, fault.New(ErrorCodeInvalidArgument, "occurrence identity must not be empty")
+	}
+	if req.Occurrence.ScheduledForUTC.IsZero() {
+		return ScheduledFireResult{}, fault.New(ErrorCodeInvalidArgument, "occurrence fire time must not be zero")
+	}
+	if !validOverlapPolicy(req.OverlapPolicy) {
+		return ScheduledFireResult{}, fault.New(ErrorCodeInvalidArgument, "schedule overlap policy is not valid")
+	}
+	var result ScheduledFireResult
+	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		existing, found, err := s.OccurrenceByFire(txCtx, req.Occurrence.JobID, req.Occurrence.ScheduledForUTC)
+		if err != nil {
+			return err
+		}
+		if found {
+			result = ScheduledFireResult{Occurrence: existing, Outcome: ScheduledFireExisting}
+			return nil
+		}
+		active, busy, err := s.ActiveOccurrence(txCtx, req.Occurrence.JobID)
+		if err != nil {
+			return err
+		}
+		if busy {
+			if req.OverlapPolicy == OverlapQueueOne {
+				result = ScheduledFireResult{Outcome: ScheduledFireBusy, ActiveOccurrenceID: active.ID}
+				return nil
+			}
+			skipped := req.Occurrence
+			skipped.ScheduledForUTC = req.Occurrence.ScheduledForUTC.UTC()
+			skipped.State = OccurrenceSkippedOverlap
+			if err := s.RecordFire(txCtx, &skipped); err != nil {
+				return err
+			}
+			result = ScheduledFireResult{
+				Occurrence:         skipped,
+				Outcome:            ScheduledFireSkippedOverlap,
+				ActiveOccurrenceID: active.ID,
+			}
+			return nil
+		}
+		fired := req.Occurrence
+		fired.ScheduledForUTC = req.Occurrence.ScheduledForUTC.UTC()
+		fired.State = OccurrenceFired
+		if err := s.RecordFire(txCtx, &fired); err != nil {
+			return err
+		}
+		result = ScheduledFireResult{Occurrence: fired, Outcome: ScheduledFireRecorded}
+		return nil
+	})
+	if err != nil {
+		if _, ok := fault.CodeOf[ErrorCode](err); ok {
+			return ScheduledFireResult{}, err
+		}
+		return ScheduledFireResult{}, fault.Wrap(ErrorCodeUnavailable, "record scheduled fire", err)
+	}
+	return result, nil
+}
+
 func (s *SQLiteStore) SettleOccurrence(ctx context.Context, id, state, turnID, resultEventID, safeErrorCode string, now time.Time) error {
 	if s == nil || s.db == nil {
 		return fault.New(ErrorCodeInvalidArgument, "schedule store must not be nil")

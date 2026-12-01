@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -299,8 +300,8 @@ func TestOccurrenceRunHandlesItsFireAndStartsTheNext(t *testing.T) {
 			}
 			seen.mu.Lock()
 			defer seen.mu.Unlock()
-			if seen.successorExisted {
-				t.Error("the next fire was started before the turn returned")
+			if !seen.successorExisted {
+				t.Error("the next fire was not started before the turn ran")
 			}
 			if !seen.stateAtNotifySeen || seen.stateAtNotify != OccurrenceFired {
 				t.Errorf("occurrence at the notification = %q, want %q", seen.stateAtNotify, OccurrenceFired)
@@ -377,10 +378,12 @@ func (h *scheduleHost) preemptTheTurn() (string, time.Time) {
 	entered := make(chan struct{})
 	h.turns.setRespond(blocksOnceUntilItsContextEnds(entered))
 	fire := h.clock.Now().Add(time.Hour)
+	nextKey := fireKey(h.job.ID, fire.Add(time.Hour))
 	key := h.startFire(fire)
 	h.awaitSleeping(key, 1)
 	h.clock.Advance(time.Hour)
 	awaitSignal(h.t, entered, "the turn runs")
+	h.awaitSleeping(nextKey, 1)
 	h.stopHost()
 	if state := h.store.stateAt(h.job.ID, fire); state != OccurrenceFired {
 		h.t.Errorf("occurrence after the stop = %q, want fired", state)
@@ -391,8 +394,11 @@ func (h *scheduleHost) preemptTheTurn() (string, time.Time) {
 	if notices := h.notify.notices(); len(notices) != 0 {
 		h.t.Errorf("notifications after the stop = %+v, want none", notices)
 	}
-	if runs := h.runs(HandlerName); runs != 1 {
-		h.t.Errorf("schedule runs after the stop = %d, want 1 (no successor)", runs)
+	if runs := h.runs(HandlerName); runs != 2 {
+		h.t.Errorf("schedule runs after the stop = %d, want 2 (active fire + sleeping successor)", runs)
+	}
+	if timers := h.timers(nextKey); timers != 1 {
+		h.t.Errorf("successor timers after the stop = %d, want 1", timers)
 	}
 	if state := h.state(key); state != durable.RunRunning {
 		h.t.Errorf("durable run after the stop = %s, want running", state)
@@ -404,6 +410,7 @@ func TestOccurrenceRunLeavesAFireItsHostPreemptedUnsettled(t *testing.T) {
 	t.Run("a new host submits the turn again", func(t *testing.T) {
 		h := newScheduleHost(t, hourly)
 		key, fire := h.preemptTheTurn()
+		nextKey := fireKey(h.job.ID, fire.Add(time.Hour))
 
 		h.startHost()
 		h.awaitState(key, durable.RunSucceeded)
@@ -416,6 +423,12 @@ func TestOccurrenceRunLeavesAFireItsHostPreemptedUnsettled(t *testing.T) {
 		}
 		if notices := h.notify.notices(); len(notices) != 1 {
 			t.Errorf("notifications = %d, want 1", len(notices))
+		}
+		if runs := h.runs(HandlerName); runs != 2 {
+			t.Errorf("schedule runs after replay = %d, want 2 (no duplicate successor)", runs)
+		}
+		if timers := h.timers(nextKey); timers != 1 {
+			t.Errorf("successor timers after replay = %d, want 1", timers)
 		}
 	})
 	t.Run("a new host after the grace expires the fire", func(t *testing.T) {
@@ -441,10 +454,12 @@ func TestOccurrenceRunLeavesAFireItsHostPreemptedUnsettled(t *testing.T) {
 			return TurnResult{}, Errorf(ErrorCodeTurnPermanent, "workflow removed")
 		})
 		fire := h.clock.Now().Add(time.Hour)
+		nextKey := fireKey(h.job.ID, fire.Add(time.Hour))
 		key := h.startFire(fire)
 		h.awaitSleeping(key, 1)
 		h.clock.Advance(time.Hour)
 		awaitSignal(t, entered, "the turn runs")
+		h.awaitSleeping(nextKey, 1)
 		h.stopHost()
 
 		if state := h.store.stateAt(h.job.ID, fire); state != OccurrenceFired {
@@ -456,8 +471,8 @@ func TestOccurrenceRunLeavesAFireItsHostPreemptedUnsettled(t *testing.T) {
 		if notices := h.notify.notices(); len(notices) != 0 {
 			t.Errorf("notifications after the stop = %+v, want none", notices)
 		}
-		if runs := h.runs(HandlerName); runs != 1 {
-			t.Errorf("schedule runs after the stop = %d, want 1 (no successor)", runs)
+		if runs := h.runs(HandlerName); runs != 2 {
+			t.Errorf("schedule runs after the stop = %d, want 2 (active fire + sleeping successor)", runs)
 		}
 		if state := h.state(key); state != durable.RunRunning {
 			t.Errorf("durable run after the stop = %s, want running", state)
@@ -624,5 +639,535 @@ func TestStartFireStartsOneRunPerInstant(t *testing.T) {
 	h.startFire(fire.Add(time.Minute))
 	if runs := h.runs(HandlerName); runs != 2 {
 		t.Errorf("runs after a second instant = %d, want 2", runs)
+	}
+}
+
+type capturedLogRecord struct {
+	level   slog.Level
+	message string
+	attrs   map[string]string
+}
+
+type capturedLogHandler struct {
+	mu      sync.Mutex
+	records []capturedLogRecord
+}
+
+func (h *capturedLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *capturedLogHandler) Handle(_ context.Context, record slog.Record) error {
+	attrs := make(map[string]string, record.NumAttrs())
+	record.Attrs(func(attr slog.Attr) bool {
+		attrs[attr.Key] = attr.Value.String()
+		return true
+	})
+	h.mu.Lock()
+	h.records = append(h.records, capturedLogRecord{level: record.Level, message: record.Message, attrs: attrs})
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *capturedLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h *capturedLogHandler) WithGroup(string) slog.Handler { return h }
+
+func (h *capturedLogHandler) snapshot() []capturedLogRecord {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.records)
+}
+
+type sqliteScheduleHost struct {
+	db      *sql.DB
+	clock   *durabletest.ManualClock
+	store   *SQLiteStore
+	service *Service
+	turns   *fakeTurnRunner
+	notify  *fakeNotifier
+	logs    *capturedLogHandler
+	job     Job
+	runtime *sqlite.Runtime
+	stop    context.CancelFunc
+	stopped chan error
+	obsMu   sync.Mutex
+	obs     []Observation
+}
+
+func newSQLiteScheduleHost(t testing.TB, mutate func(*JobSpec)) *sqliteScheduleHost {
+	t.Helper()
+	spec := defaultRunSpec()
+	if mutate != nil {
+		mutate(spec)
+	}
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), sqlite.Schema(), operation.Schema(), Schema())
+	store, err := NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore(): %v", err)
+	}
+	service, err := NewService(store)
+	if err != nil {
+		t.Fatalf("NewService(): %v", err)
+	}
+	job, err := service.Create(t.Context(), spec)
+	if err != nil {
+		t.Fatalf("Create(): %v", err)
+	}
+	h := &sqliteScheduleHost{
+		db:      db,
+		clock:   durabletest.NewManualClock(time.Date(2026, 9, 12, 12, 0, 0, 0, time.UTC)),
+		store:   store,
+		service: service,
+		turns:   &fakeTurnRunner{},
+		notify:  &fakeNotifier{},
+		logs:    &capturedLogHandler{},
+		job:     job,
+	}
+	h.startHost(t)
+	t.Cleanup(func() { h.stopHost(t) })
+	return h
+}
+
+func (h *sqliteScheduleHost) startHost(t testing.TB) {
+	t.Helper()
+	rt, err := sqlite.New(&sqlite.Options{
+		DB: h.db, Logger: slog.New(slog.DiscardHandler), Clock: h.clock,
+		PollInterval: hostPoll, HostTTL: hostTTL, StopGrace: hostGrace,
+	})
+	if err != nil {
+		t.Fatalf("sqlite.New: %v", err)
+	}
+	runner, err := NewRunner(&RunnerDeps{
+		Jobs:    h.store,
+		Turns:   h.turns,
+		Notify:  h.notify,
+		Starter: rt,
+		Logger:  slog.New(h.logs),
+		Observer: func(_ context.Context, observation *Observation) {
+			if observation == nil {
+				return
+			}
+			h.obsMu.Lock()
+			h.obs = append(h.obs, *observation)
+			h.obsMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRunner(): %v", err)
+	}
+	runner.now = h.clock.Now
+	rt.RegisterHandler(HandlerName, runner.Handle)
+	ctx, stop := context.WithCancel(context.WithoutCancel(t.Context()))
+	stopped := make(chan error, 1)
+	go func() { stopped <- rt.Run(ctx) }()
+	h.runtime, h.stop, h.stopped = rt, stop, stopped
+}
+
+func (h *sqliteScheduleHost) stopHost(t testing.TB) {
+	t.Helper()
+	if h.stop == nil {
+		return
+	}
+	h.stop()
+	h.stop = nil
+	select {
+	case err := <-h.stopped:
+		if err != nil {
+			t.Errorf("stop sqlite durable host: %v", err)
+		}
+	case <-time.After(hostTimeout):
+		t.Error("sqlite durable host did not stop")
+	}
+}
+
+func (h *sqliteScheduleHost) startFire(t testing.TB, instant time.Time) string {
+	t.Helper()
+	if err := StartFire(t.Context(), &FireRequest{
+		Starter: h.runtime, JobID: h.job.ID, Instant: instant, Chain: true,
+		Expression: h.job.CronExpression, Timezone: h.job.Timezone,
+	}); err != nil {
+		t.Fatalf("StartFire(): %v", err)
+	}
+	return fireKey(h.job.ID, instant)
+}
+
+func (h *sqliteScheduleHost) count(t testing.TB, query, key string) int {
+	t.Helper()
+	var n int
+	if err := h.db.QueryRowContext(t.Context(), query, key).Scan(&n); err != nil {
+		t.Fatalf("count %s: %v", key, err)
+	}
+	return n
+}
+
+func (h *sqliteScheduleHost) timers(t testing.TB, key string) int {
+	t.Helper()
+	return h.count(t, `SELECT COUNT(*) FROM durable_timer WHERE run_key = ?`, key)
+}
+
+func (h *sqliteScheduleHost) exists(t testing.TB, key string) bool {
+	t.Helper()
+	return h.count(t, runsByKey, key) > 0
+}
+
+func (h *sqliteScheduleHost) state(t testing.TB, key string) durable.RunState {
+	t.Helper()
+	status, err := h.runtime.Status(t.Context(), durable.RunRef{Key: key})
+	if err != nil {
+		t.Fatalf("status of %s: %v", key, err)
+	}
+	return status.State
+}
+
+func (h *sqliteScheduleHost) await(t testing.TB, what string, reached func() bool) {
+	t.Helper()
+	deadline := time.NewTimer(hostTimeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(hostTick)
+	defer tick.Stop()
+	for !reached() {
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting until %s", what)
+		}
+	}
+}
+
+func (h *sqliteScheduleHost) awaitSleeping(t testing.TB, key string, timers int) {
+	t.Helper()
+	h.await(t, key+" records its timers", func() bool { return h.timers(t, key) >= timers })
+}
+
+func (h *sqliteScheduleHost) awaitState(t testing.TB, key string, state durable.RunState) {
+	t.Helper()
+	h.await(t, key+" reaches "+string(state), func() bool { return h.state(t, key) == state })
+}
+
+func (h *sqliteScheduleHost) observed() []Observation {
+	h.obsMu.Lock()
+	defer h.obsMu.Unlock()
+	return slices.Clone(h.obs)
+}
+
+func (h *sqliteScheduleHost) occurrence(t testing.TB, instant time.Time) (Occurrence, bool) {
+	t.Helper()
+	occ, found, err := h.store.OccurrenceByFire(t.Context(), h.job.ID, instant)
+	if err != nil {
+		t.Fatalf("OccurrenceByFire(%v): %v", instant, err)
+	}
+	return occ, found
+}
+
+func TestScheduledFireSkipsOverlapDuringLongTurn(t *testing.T) {
+	const secretPrompt = "summarize private quarterly numbers"
+	const secretResult = "confidential turn output"
+	h := newSQLiteScheduleHost(t, func(spec *JobSpec) {
+		spec.CronExpression = "*/10 * * * *"
+		spec.OverlapPolicy = OverlapSkip
+		spec.Prompt = secretPrompt
+	})
+
+	t1 := h.clock.Now().Add(10 * time.Minute)
+	t2 := t1.Add(10 * time.Minute)
+	t3 := t2.Add(10 * time.Minute)
+	t4 := t3.Add(10 * time.Minute)
+
+	t1Entered := make(chan struct{})
+	releaseT1 := make(chan struct{})
+	h.turns.setRespond(func(ctx context.Context, call int) (TurnResult, error) {
+		if call == 1 {
+			close(t1Entered)
+			select {
+			case <-releaseT1:
+				return TurnResult{TurnID: "turn-t1", Text: secretResult, Succeeded: true}, nil
+			case <-ctx.Done():
+				return TurnResult{}, ctx.Err()
+			}
+		}
+		return TurnResult{TurnID: "turn-t4", Text: secretResult, Succeeded: true}, nil
+	})
+
+	k1 := h.startFire(t, t1)
+	k2 := fireKey(h.job.ID, t2)
+	k3 := fireKey(h.job.ID, t3)
+	k4 := fireKey(h.job.ID, t4)
+
+	h.awaitSleeping(t, k1, 1)
+	h.clock.Advance(10 * time.Minute)
+	awaitSignal(t, t1Entered, "T1 enters RunTurn")
+	h.awaitSleeping(t, k2, 1)
+
+	h.clock.Advance(10 * time.Minute)
+	h.awaitState(t, k2, durable.RunSucceeded)
+	h.awaitSleeping(t, k3, 1)
+
+	occ2, found2 := h.occurrence(t, t2)
+	if !found2 || occ2.State != OccurrenceSkippedOverlap {
+		t.Fatalf("T2 occurrence = (%+v, %v), want skipped_overlap", occ2, found2)
+	}
+	if calls := h.turns.callCount(); calls != 1 {
+		t.Fatalf("turn calls after T2 skip = %d, want 1", calls)
+	}
+
+	h.clock.Advance(10 * time.Minute)
+	h.awaitState(t, k3, durable.RunSucceeded)
+	h.awaitSleeping(t, k4, 1)
+
+	occ3, found3 := h.occurrence(t, t3)
+	if !found3 || occ3.State != OccurrenceSkippedOverlap {
+		t.Fatalf("T3 occurrence = (%+v, %v), want skipped_overlap", occ3, found3)
+	}
+	if calls := h.turns.callCount(); calls != 1 {
+		t.Fatalf("turn calls after T3 skip = %d, want 1", calls)
+	}
+
+	close(releaseT1)
+	h.awaitState(t, k1, durable.RunSucceeded)
+	occ1, found1 := h.occurrence(t, t1)
+	if !found1 || occ1.State != OccurrenceCompleted {
+		t.Fatalf("T1 occurrence = (%+v, %v), want completed", occ1, found1)
+	}
+
+	h.clock.Advance(10 * time.Minute)
+	h.awaitState(t, k4, durable.RunSucceeded)
+	occ4, found4 := h.occurrence(t, t4)
+	if !found4 || occ4.State != OccurrenceCompleted {
+		t.Fatalf("T4 occurrence = (%+v, %v), want completed", occ4, found4)
+	}
+	if calls := h.turns.callCount(); calls != 2 {
+		t.Fatalf("total turn calls = %d, want 2 (T1 and T4)", calls)
+	}
+
+	skippedSettled := 0
+	for _, obs := range h.observed() {
+		if obs.State == OccurrenceSkippedOverlap && obs.Result == ResultSettled {
+			skippedSettled++
+		}
+	}
+	if skippedSettled != 2 {
+		t.Errorf("skipped_overlap settled observations = %d, want 2", skippedSettled)
+	}
+
+	wantActiveID := occurrenceID(h.job.ID, t1)
+	wantSkipped := map[string]string{
+		occurrenceID(h.job.ID, t2): t2.UTC().Format(time.RFC3339Nano),
+		occurrenceID(h.job.ID, t3): t3.UTC().Format(time.RFC3339Nano),
+	}
+	seenSkipped := map[string]bool{}
+	for _, rec := range h.logs.snapshot() {
+		for k, v := range rec.attrs {
+			if strings.Contains(v, secretPrompt) || strings.Contains(v, secretResult) {
+				t.Errorf("log attr %s leaked prompt/result text", k)
+			}
+		}
+		if rec.message != "schedule fire skipped due to overlap" {
+			continue
+		}
+		if rec.level != slog.LevelInfo {
+			t.Errorf("skip log level = %v, want info", rec.level)
+		}
+		if rec.attrs["component"] != "schedule" || rec.attrs["job_id"] != h.job.ID || rec.attrs["active_occurrence_id"] != wantActiveID {
+			t.Errorf("skip log attrs = %+v, want component=schedule job_id=%s active_occurrence_id=%s", rec.attrs, h.job.ID, wantActiveID)
+		}
+		occID := rec.attrs["occurrence_id"]
+		wantTime, ok := wantSkipped[occID]
+		if !ok || rec.attrs["scheduled_for"] != wantTime {
+			t.Errorf("skip log occurrence/time = (%q, %q), want one of %+v", occID, rec.attrs["scheduled_for"], wantSkipped)
+		}
+		seenSkipped[occID] = true
+	}
+	if len(seenSkipped) != 2 {
+		t.Errorf("skip log records seen = %+v, want 2", seenSkipped)
+	}
+}
+
+func TestScheduledFireQueueOneWaitsForLongTurn(t *testing.T) {
+	t.Run("waits and executes with fresh created_at after active turn settles", func(t *testing.T) {
+		h := newSQLiteScheduleHost(t, func(spec *JobSpec) {
+			spec.CronExpression = "0 * * * *"
+			spec.OverlapPolicy = OverlapQueueOne
+			spec.CatchUpGraceSeconds = 900
+		})
+
+		t1 := h.clock.Now().Add(time.Hour)
+		t2 := t1.Add(time.Hour)
+		t3 := t2.Add(time.Hour)
+
+		t1Entered := make(chan struct{})
+		releaseT1 := make(chan struct{})
+		h.turns.setRespond(func(ctx context.Context, call int) (TurnResult, error) {
+			if call == 1 {
+				close(t1Entered)
+				select {
+				case <-releaseT1:
+					return TurnResult{TurnID: "turn-t1", Text: "done-1", Succeeded: true}, nil
+				case <-ctx.Done():
+					return TurnResult{}, ctx.Err()
+				}
+			}
+			return TurnResult{TurnID: "turn-t2", Text: "done-2", Succeeded: true}, nil
+		})
+
+		k1 := h.startFire(t, t1)
+		k2 := fireKey(h.job.ID, t2)
+		k3 := fireKey(h.job.ID, t3)
+
+		h.awaitSleeping(t, k1, 1)
+		h.clock.Advance(time.Hour)
+		awaitSignal(t, t1Entered, "T1 enters RunTurn")
+		h.awaitSleeping(t, k2, 1)
+
+		h.clock.Advance(time.Hour)
+		h.awaitSleeping(t, k2, 2)
+
+		if _, found := h.occurrence(t, t2); found {
+			t.Fatal("T2 recorded an occurrence row while T1 was still active")
+		}
+		if h.exists(t, k3) {
+			t.Fatal("T2 started T3 while still waiting in queue_one")
+		}
+
+		h.clock.Advance(20 * time.Minute)
+		h.awaitSleeping(t, k2, 3)
+
+		close(releaseT1)
+		h.awaitState(t, k1, durable.RunSucceeded)
+
+		h.clock.Advance(overlapPollInterval + time.Second)
+		h.awaitState(t, k2, durable.RunSucceeded)
+		h.awaitSleeping(t, k3, 1)
+
+		occ2, found2 := h.occurrence(t, t2)
+		if !found2 || occ2.State != OccurrenceCompleted {
+			t.Fatalf("T2 occurrence = (%+v, %v), want completed (not expired)", occ2, found2)
+		}
+		if calls := h.turns.callCount(); calls != 2 {
+			t.Errorf("turn calls = %d, want 2", calls)
+		}
+	})
+
+	for _, targetState := range []string{JobPaused, JobDeleted} {
+		t.Run("exits cleanly when job is "+targetState+" during wait", func(t *testing.T) {
+			h := newSQLiteScheduleHost(t, func(spec *JobSpec) {
+				spec.CronExpression = "*/10 * * * *"
+				spec.OverlapPolicy = OverlapQueueOne
+			})
+
+			t1 := h.clock.Now().Add(10 * time.Minute)
+			t2 := t1.Add(10 * time.Minute)
+			t3 := t2.Add(10 * time.Minute)
+
+			t1Entered := make(chan struct{})
+			releaseT1 := make(chan struct{})
+			t.Cleanup(func() {
+				select {
+				case <-releaseT1:
+				default:
+					close(releaseT1)
+				}
+			})
+			h.turns.setRespond(func(ctx context.Context, _ int) (TurnResult, error) {
+				close(t1Entered)
+				select {
+				case <-releaseT1:
+					return TurnResult{TurnID: "turn-t1", Text: "done", Succeeded: true}, nil
+				case <-ctx.Done():
+					return TurnResult{}, ctx.Err()
+				}
+			})
+
+			k1 := h.startFire(t, t1)
+			k2 := fireKey(h.job.ID, t2)
+			k3 := fireKey(h.job.ID, t3)
+
+			h.awaitSleeping(t, k1, 1)
+			h.clock.Advance(10 * time.Minute)
+			awaitSignal(t, t1Entered, "T1 enters RunTurn")
+			h.awaitSleeping(t, k2, 1)
+
+			h.clock.Advance(10 * time.Minute)
+			h.awaitSleeping(t, k2, 2)
+
+			if err := h.service.SetState(t.Context(), h.job.ID, targetState); err != nil {
+				t.Fatalf("SetState(%s): %v", targetState, err)
+			}
+
+			h.clock.Advance(overlapPollInterval + time.Second)
+			h.awaitState(t, k2, durable.RunSucceeded)
+
+			if occ, found := h.occurrence(t, t2); found {
+				t.Errorf("T2 recorded occurrence %+v after job became %s, want none", occ, targetState)
+			}
+			if h.exists(t, k3) {
+				t.Errorf("T3 was started after job became %s, want none", targetState)
+			}
+
+			close(releaseT1)
+			h.awaitState(t, k1, durable.RunSucceeded)
+		})
+	}
+}
+
+func TestScheduledFireSuccessorStopsCleanlyWhenJobPausedDuringTurn(t *testing.T) {
+	for _, targetState := range []string{JobPaused, JobDeleted} {
+		t.Run(targetState, func(t *testing.T) {
+			h := newSQLiteScheduleHost(t, func(spec *JobSpec) {
+				spec.CronExpression = "*/10 * * * *"
+				spec.OverlapPolicy = OverlapSkip
+			})
+
+			t1 := h.clock.Now().Add(10 * time.Minute)
+			t2 := t1.Add(10 * time.Minute)
+			t3 := t2.Add(10 * time.Minute)
+
+			t1Entered := make(chan struct{})
+			releaseT1 := make(chan struct{})
+			t.Cleanup(func() {
+				select {
+				case <-releaseT1:
+				default:
+					close(releaseT1)
+				}
+			})
+			h.turns.setRespond(func(ctx context.Context, _ int) (TurnResult, error) {
+				close(t1Entered)
+				select {
+				case <-releaseT1:
+					return TurnResult{TurnID: "turn-t1", Text: "done", Succeeded: true}, nil
+				case <-ctx.Done():
+					return TurnResult{}, ctx.Err()
+				}
+			})
+
+			k1 := h.startFire(t, t1)
+			k2 := fireKey(h.job.ID, t2)
+			k3 := fireKey(h.job.ID, t3)
+
+			h.awaitSleeping(t, k1, 1)
+			h.clock.Advance(10 * time.Minute)
+			awaitSignal(t, t1Entered, "T1 enters RunTurn")
+			h.awaitSleeping(t, k2, 1)
+
+			if err := h.service.SetState(t.Context(), h.job.ID, targetState); err != nil {
+				t.Fatalf("SetState(%s): %v", targetState, err)
+			}
+
+			h.clock.Advance(10 * time.Minute)
+			h.awaitState(t, k2, durable.RunSucceeded)
+
+			if occ, found := h.occurrence(t, t2); found {
+				t.Errorf("T2 wrote occurrence %+v after job %s, want none", occ, targetState)
+			}
+			if h.exists(t, k3) {
+				t.Errorf("T2 enqueued T3 after job %s, want none", targetState)
+			}
+
+			close(releaseT1)
+			h.awaitState(t, k1, durable.RunSucceeded)
+			occ1, found1 := h.occurrence(t, t1)
+			if !found1 || occ1.State != OccurrenceCompleted {
+				t.Errorf("T1 occurrence = (%+v, %v), want completed", occ1, found1)
+			}
+		})
 	}
 }
