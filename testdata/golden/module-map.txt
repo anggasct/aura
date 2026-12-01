@@ -114,6 +114,7 @@ internal/channels/
   internal/channels/kit/access
   internal/channels/kit/approval
   internal/channels/kit/chatcommand
+  internal/channels/kit/clarify
   internal/channels/kit/media
   internal/channels/kit/status
   internal/channels/telegram

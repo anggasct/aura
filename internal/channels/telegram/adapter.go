@@ -95,25 +95,27 @@ type PersonaRouter interface {
 }
 
 type Deps struct {
-	Config            *Config
-	Account           *Account
-	Cursors           CursorStore
-	Effects           EffectRunner
-	Sessions          SessionEnsurer
-	Logger            *slog.Logger
-	SessionResolver   SessionResolver
-	PersonaRouter     PersonaRouter
-	PrincipalResolver *principal.Resolver
-	Commands          *command.Dispatcher
-	SecretVault       *secret.Vault
-	Media             MediaStore
-	Vision            *vision.Service
-	UpdateLedger      UpdateLedger
-	Access            *access.Settings
-	OwnerLocation     *time.Location
-	Transport         http.RoundTripper
-	OnAdmitted        func(ctx context.Context, class principal.Class)
-	OnDropped         func(ctx context.Context, reason string)
+	Config                *Config
+	Account               *Account
+	Cursors               CursorStore
+	Effects               EffectRunner
+	Sessions              SessionEnsurer
+	Logger                *slog.Logger
+	SessionResolver       SessionResolver
+	PersonaRouter         PersonaRouter
+	PrincipalResolver     *principal.Resolver
+	Commands              *command.Dispatcher
+	SecretVault           *secret.Vault
+	Media                 MediaStore
+	Vision                *vision.Service
+	UpdateLedger          UpdateLedger
+	Access                *access.Settings
+	OwnerLocation         *time.Location
+	Transport             http.RoundTripper
+	OnAdmitted            func(ctx context.Context, class principal.Class)
+	OnDropped             func(ctx context.Context, reason string)
+	ClarificationStore    durable.ClarificationStore
+	ClarificationResolver durable.ClarificationResolver
 }
 
 type Adapters []*Adapter
@@ -174,13 +176,15 @@ type Adapter struct {
 	identity        atomic.Pointer[botIdentity]
 	identityRefresh chan struct{}
 
-	approvals   *approval.Registry
-	stops       *approval.Registry
-	ownerLoc    *time.Location
-	proposalTTL time.Duration
-	targetsMu   sync.Mutex
-	targets     map[string]approvalTarget
-	commands    *command.Dispatcher
+	approvals             *approval.Registry
+	stops                 *approval.Registry
+	clarificationStore    durable.ClarificationStore
+	clarificationResolver durable.ClarificationResolver
+	ownerLoc              *time.Location
+	proposalTTL           time.Duration
+	targetsMu             sync.Mutex
+	targets               map[string]approvalTarget
+	commands              *command.Dispatcher
 
 	secretVault   *secret.Vault
 	presenceMu    sync.Mutex
@@ -242,23 +246,25 @@ func New(deps *Deps) (*Adapter, error) {
 		bot.http.Transport = deps.Transport
 	}
 	adapter := &Adapter{
-		cfg:        deps.Config,
-		account:    deps.Account,
-		tokenRef:   tokenRef,
-		cursors:    deps.Cursors,
-		effects:    deps.Effects,
-		sessions:   deps.Sessions,
-		resolver:   deps.SessionResolver,
-		router:     deps.PersonaRouter,
-		owners:     deps.PrincipalResolver,
-		admitted:   deps.OnAdmitted,
-		dropped:    deps.OnDropped,
-		access:     settings,
-		logger:     logger,
-		bot:        bot,
-		retryBase:  backoffBase,
-		rateCap:    rateLimitCap,
-		deliverSem: make(chan struct{}, maxDeliverInflight),
+		cfg:                   deps.Config,
+		account:               deps.Account,
+		tokenRef:              tokenRef,
+		cursors:               deps.Cursors,
+		effects:               deps.Effects,
+		sessions:              deps.Sessions,
+		resolver:              deps.SessionResolver,
+		router:                deps.PersonaRouter,
+		owners:                deps.PrincipalResolver,
+		admitted:              deps.OnAdmitted,
+		dropped:               deps.OnDropped,
+		clarificationStore:    deps.ClarificationStore,
+		clarificationResolver: deps.ClarificationResolver,
+		access:                settings,
+		logger:                logger,
+		bot:                   bot,
+		retryBase:             backoffBase,
+		rateCap:               rateLimitCap,
+		deliverSem:            make(chan struct{}, maxDeliverInflight),
 
 		webhookRef:   webhookRef,
 		webhookSlots: webhookSlots,
