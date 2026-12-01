@@ -176,15 +176,15 @@ func (r *defaultGitRunner) RunLocal(ctx context.Context, req *localRunRequest) (
 	}, nil
 }
 
-func capStringBytes(value string, limit int64) (string, bool) {
+func capStringBytes(value string, limit int64) string {
 	if limit <= 0 || int64(len(value)) <= limit {
-		return value, false
+		return value
 	}
 	end := int(limit)
 	for end > 0 && !utf8.RuneStart(value[end]) {
 		end--
 	}
-	return value[:end], true
+	return value[:end]
 }
 
 func isWithinRoot(root, candidate string) bool {

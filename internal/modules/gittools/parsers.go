@@ -146,7 +146,7 @@ func capDiffOutput(raw string, maxBytes int64, maxLines int, alreadyTruncated bo
 	truncated := alreadyTruncated
 	content := raw
 	if maxBytes > 0 && int64(len(content)) > maxBytes {
-		content, _ = capStringBytes(content, maxBytes)
+		content = capStringBytes(content, maxBytes)
 		truncated = true
 	}
 	if content == "" {
@@ -162,7 +162,7 @@ func capDiffOutput(raw string, maxBytes int64, maxLines int, alreadyTruncated bo
 		truncated = true
 	}
 	if maxBytes > 0 && int64(len(content)) > maxBytes {
-		content, _ = capStringBytes(content, maxBytes)
+		content = capStringBytes(content, maxBytes)
 		truncated = true
 		lines = strings.Split(content, "\n")
 		if len(lines) > 0 && lines[len(lines)-1] == "" {

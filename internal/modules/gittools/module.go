@@ -1123,7 +1123,7 @@ func (m *Module) checkExit(out *runOutput, op string) error {
 			detail = fmt.Sprintf("%s exited with status %d", op, out.ExitCode)
 		}
 		if len(detail) > 512 {
-			detail, _ = capStringBytes(detail, 512)
+			detail = capStringBytes(detail, 512)
 		}
 		return Errorf(ErrorCodeGitFailed, "%s", detail)
 	}
