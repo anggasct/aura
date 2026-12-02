@@ -79,8 +79,8 @@ func TestBuildChannelAdapters_EnabledBuildsAdapterAndCheck(t *testing.T) {
 	if len(checks) != 2 || checks[0].ID != "discord" || checks[0].Checker == nil || checks[1].ID != "principal" {
 		t.Fatalf("checks = %+v, want discord and principal checks", checks)
 	}
-	if findings := checks[0].Checker.Check(t.Context()); len(findings) != 0 {
-		t.Errorf("fresh adapter findings = %+v, want none", findings)
+	if findings := checks[0].Checker.Check(t.Context()); len(findings) != 1 || findings[0].ID != "discord/owner" || findings[0].Component != "discord" || findings[0].Code != "ok" || findings[0].Status != health.StatusUp {
+		t.Errorf("fresh adapter findings = %+v, want 1 StatusUp ok finding for discord/owner", findings)
 	}
 }
 

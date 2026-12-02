@@ -188,7 +188,10 @@ type Adapter struct {
 	sequence              atomic.Int64
 	hasSeq                atomic.Bool
 	state                 atomic.Int32
-	gap                   atomic.Bool
+	gapMu                 sync.Mutex
+	gapActive             bool
+	sessionHealthy        bool
+	healthySince          time.Time
 }
 
 func (a *Adapter) activeSession(ctx context.Context, conversationKey string) (string, error) {
@@ -371,7 +374,15 @@ func (a *Adapter) rememberPosted(key string, ids []string) {
 	a.posted[key] = ids
 }
 
+func (a *Adapter) gapClearWindow() time.Duration {
+	if a.cfg != nil && a.cfg.GapClearWindow > 0 {
+		return time.Duration(a.cfg.GapClearWindow)
+	}
+	return defaultGapClearWindow
+}
+
 func (a *Adapter) Health(ctx context.Context) runtimechannelhost.ChannelHealth {
+	a.maybeClearGap(ctx)
 	switch adapterState(a.state.Load()) {
 	case stateLive:
 		return runtimechannelhost.ChannelHealth{Status: runtimechannelhost.ChannelHealthy, Detail: "streaming"}
@@ -383,22 +394,75 @@ func (a *Adapter) Health(ctx context.Context) runtimechannelhost.ChannelHealth {
 }
 
 func (a *Adapter) Check(ctx context.Context) []health.Finding {
-	if !a.gap.Load() {
-		return nil
+	a.maybeClearGap(ctx)
+	a.gapMu.Lock()
+	degraded := a.gapActive
+	a.gapMu.Unlock()
+	if degraded {
+		return []health.Finding{{
+			ID:          "discord/" + a.account.Name,
+			Component:   "discord",
+			Code:        "possible_ingress_gap",
+			Status:      health.StatusDegraded,
+			Severity:    health.SeverityWarning,
+			Detail:      "discord gateway for account " + a.account.Name + " resumed without continuity; some events may be missing",
+			Remediation: RemediationReviewGateway,
+		}}
 	}
 	return []health.Finding{{
-		Component:   "discord",
-		Code:        "possible_ingress_gap",
-		Status:      health.StatusDegraded,
-		Severity:    health.SeverityWarning,
-		Detail:      "discord gateway for account " + a.account.Name + " resumed without continuity; some events may be missing",
-		Remediation: RemediationReviewGateway,
+		ID:        "discord/" + a.account.Name,
+		Component: "discord",
+		Code:      "ok",
+		Status:    health.StatusUp,
+		Severity:  health.SeverityInfo,
+		Detail:    "discord gateway continuity healthy for account " + a.account.Name,
 	}}
 }
 
 func (a *Adapter) markGap(ctx context.Context) {
-	if a.gap.CompareAndSwap(false, true) {
-		a.state.Store(int32(stateDegraded))
-		a.logger.WarnContext(ctx, "gateway continuity gap", "component", "discord")
+	a.gapMu.Lock()
+	a.gapActive = true
+	a.sessionHealthy = false
+	a.healthySince = time.Time{}
+	a.state.Store(int32(stateDegraded))
+	a.gapMu.Unlock()
+	a.logger.WarnContext(ctx, "gateway continuity gap", "component", "discord", "account", a.account.Name)
+}
+
+func (a *Adapter) markSessionHealthy() {
+	a.gapMu.Lock()
+	a.sessionHealthy = true
+	if a.gapActive {
+		if a.healthySince.IsZero() {
+			a.healthySince = a.clockNow()
+		}
+	} else {
+		a.state.Store(int32(stateLive))
 	}
+	a.gapMu.Unlock()
+}
+
+func (a *Adapter) markSessionDisconnected() {
+	a.gapMu.Lock()
+	a.sessionHealthy = false
+	a.healthySince = time.Time{}
+	a.gapMu.Unlock()
+}
+
+func (a *Adapter) maybeClearGap(ctx context.Context) {
+	window := a.gapClearWindow()
+	a.gapMu.Lock()
+	if !a.gapActive || !a.sessionHealthy || a.healthySince.IsZero() {
+		a.gapMu.Unlock()
+		return
+	}
+	if a.clockNow().Sub(a.healthySince) < window {
+		a.gapMu.Unlock()
+		return
+	}
+	a.gapActive = false
+	a.healthySince = time.Time{}
+	a.state.Store(int32(stateLive))
+	a.gapMu.Unlock()
+	a.logger.InfoContext(ctx, "gateway continuity gap cleared", "component", "discord", "account", a.account.Name, "clear_window", window.String())
 }
