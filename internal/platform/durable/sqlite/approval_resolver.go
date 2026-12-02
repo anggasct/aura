@@ -96,7 +96,7 @@ func (r *ApprovalResolver) Resolve(ctx context.Context, req *durable.ResolveAppr
 
 		now := r.clock.Now().UTC()
 		if !now.Before(card.ExpiresAt) {
-			if err := r.markCardTerminalTx(txCtx, card.TokenID, durable.ApprovalCardStateExpired, now); err != nil {
+			if err := r.markCardTerminalTx(txCtx, card, req.DeliveryMessageID, durable.ApprovalCardStateExpired, now); err != nil {
 				return err
 			}
 			terminalErr = fault.New(ErrorCodeApprovalExpired, "approval has expired")
@@ -109,7 +109,7 @@ func (r *ApprovalResolver) Resolve(ctx context.Context, req *durable.ResolveAppr
 			`SELECT state, cancel_requested FROM durable_run WHERE key = ?`, card.RunKey).
 			Scan(&runState, &cancelRequested)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && (durable.RunState(runState) != durable.RunRunning || cancelRequested != 0)) {
-			if markErr := r.markCardTerminalTx(txCtx, card.TokenID, durable.ApprovalCardStateCancelled, now); markErr != nil {
+			if markErr := r.markCardTerminalTx(txCtx, card, req.DeliveryMessageID, durable.ApprovalCardStateCancelled, now); markErr != nil {
 				return markErr
 			}
 			terminalErr = fault.New(ErrorCodeRunTerminal, "approval run is no longer active")
@@ -129,7 +129,7 @@ func (r *ApprovalResolver) Resolve(ctx context.Context, req *durable.ResolveAppr
 		if err == nil {
 			switch waitOutcome {
 			case waitTimedOut:
-				if markErr := r.markCardTerminalTx(txCtx, card.TokenID, durable.ApprovalCardStateExpired, now); markErr != nil {
+				if markErr := r.markCardTerminalTx(txCtx, card, req.DeliveryMessageID, durable.ApprovalCardStateExpired, now); markErr != nil {
 					return markErr
 				}
 				terminalErr = fault.New(ErrorCodeApprovalExpired, "approval wait has timed out")
@@ -148,6 +148,10 @@ func (r *ApprovalResolver) Resolve(ctx context.Context, req *durable.ResolveAppr
 		if resolvedBy == "" {
 			resolvedBy = req.Actor
 		}
+		scrubbed := durable.ScrubbedApprovalCardText(
+			card.ToolName, card.ToolVersion, durable.ApprovalCardStateResolved, decision,
+			card.ArgumentsDigest, card.PreviewDigest,
+		)
 		res, err := dbsqlite.Conn(txCtx, r.db).ExecContext(txCtx, `
 			UPDATE durable_approval_card
 			SET state = 'resolved',
@@ -156,10 +160,12 @@ func (r *ApprovalResolver) Resolve(ctx context.Context, req *durable.ResolveAppr
 			    resolved_at = ?,
 			    delivery_message_id = COALESCE(NULLIF(delivery_message_id, ''), ?),
 			    delivery_closed = CASE WHEN COALESCE(NULLIF(delivery_message_id, ''), ?) = '' THEN 1 ELSE 0 END,
+			    card_text = CASE WHEN COALESCE(NULLIF(delivery_message_id, ''), ?) = '' THEN ? ELSE card_text END,
+			    card_entities_json = CASE WHEN COALESCE(NULLIF(delivery_message_id, ''), ?) = '' THEN '' ELSE card_entities_json END,
 			    full_arguments_text = NULL
 			WHERE token_id = ? AND state IN ('opening', 'pending')`,
 			decision, resolvedBy, now.Format(time.RFC3339Nano),
-			req.DeliveryMessageID, req.DeliveryMessageID, card.TokenID)
+			req.DeliveryMessageID, req.DeliveryMessageID, req.DeliveryMessageID, scrubbed, req.DeliveryMessageID, card.TokenID)
 		if err != nil {
 			return fmt.Errorf("update resolved approval card: %w", err)
 		}
@@ -199,6 +205,10 @@ func (r *ApprovalResolver) Resolve(ctx context.Context, req *durable.ResolveAppr
 			resolvedCard.DeliveryMessageID = req.DeliveryMessageID
 		}
 		resolvedCard.DeliveryClosed = resolvedCard.DeliveryMessageID == ""
+		if resolvedCard.DeliveryClosed {
+			resolvedCard.CardText = scrubbed
+			resolvedCard.CardEntitiesJSON = ""
+		}
 
 		result = durable.ResolveApprovalCardResult{
 			Card:       &resolvedCard,
@@ -274,15 +284,26 @@ func (r *ApprovalResolver) recordScopedGrant(txCtx context.Context, card *durabl
 	}) == nil
 }
 
-func (r *ApprovalResolver) markCardTerminalTx(txCtx context.Context, tokenID, state string, now time.Time) error {
+func (r *ApprovalResolver) markCardTerminalTx(txCtx context.Context, card *durable.ApprovalCard, deliveryMessageID, state string, now time.Time) error {
+	if card == nil {
+		return invalidArgument("approval card must not be nil")
+	}
+	scrubbed := durable.ScrubbedApprovalCardText(
+		card.ToolName, card.ToolVersion, state, card.Decision,
+		card.ArgumentsDigest, card.PreviewDigest,
+	)
 	_, err := dbsqlite.Conn(txCtx, r.db).ExecContext(txCtx, `
 		UPDATE durable_approval_card
 		SET state = ?,
 		    resolved_at = ?,
 		    full_arguments_text = NULL,
-		    delivery_closed = CASE WHEN delivery_message_id = '' THEN 1 ELSE delivery_closed END
+		    delivery_message_id = COALESCE(NULLIF(delivery_message_id, ''), ?),
+		    delivery_closed = CASE WHEN COALESCE(NULLIF(delivery_message_id, ''), ?) = '' THEN 1 ELSE delivery_closed END,
+		    card_text = CASE WHEN COALESCE(NULLIF(delivery_message_id, ''), ?) = '' OR delivery_closed = 1 THEN ? ELSE card_text END,
+		    card_entities_json = CASE WHEN COALESCE(NULLIF(delivery_message_id, ''), ?) = '' OR delivery_closed = 1 THEN '' ELSE card_entities_json END
 		WHERE token_id = ? AND state IN ('opening', 'pending')`,
-		state, now.Format(time.RFC3339Nano), tokenID)
+		state, now.Format(time.RFC3339Nano),
+		deliveryMessageID, deliveryMessageID, deliveryMessageID, scrubbed, deliveryMessageID, card.TokenID)
 	if err != nil {
 		return fmt.Errorf("mark approval card %s: %w", state, err)
 	}

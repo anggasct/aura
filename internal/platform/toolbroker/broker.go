@@ -1547,6 +1547,45 @@ func effectPayload(request *ToolRequest) (json.RawMessage, error) {
 	return payload, nil
 }
 
+func isReservedEffectMetadataKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "", "tool_name", "tool_version", "preview_digest", "arguments":
+		return true
+	default:
+		return effect.IsSensitiveRequestKey(key)
+	}
+}
+
+func storedEffectPayload(request *ToolRequest, def *tools.Definition) (json.RawMessage, error) {
+	if request == nil {
+		return nil, errorf(ResultInvalidArgument, "effect request must not be nil")
+	}
+	fields := map[string]any{
+		"tool_name":    request.ToolName,
+		"tool_version": request.ToolVersion,
+	}
+	if request.PreviewDigest != "" {
+		fields["preview_digest"] = request.PreviewDigest
+	}
+	if def != nil && def.EffectMetadata != nil {
+		meta, err := def.EffectMetadata(request.SessionID, request.IdempotencyKey, request.Arguments)
+		if err != nil {
+			return nil, errorf(ResultInvalidArgument, "extract effect metadata: %v", err)
+		}
+		for key, value := range meta {
+			if isReservedEffectMetadataKey(key) {
+				return nil, errorf(ResultInvalidArgument, "effect metadata key %q is not allowed", key)
+			}
+			fields[key] = value
+		}
+	}
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		return nil, errorf(ResultInvalidArgument, "encode stored effect request: %v", err)
+	}
+	return payload, nil
+}
+
 func (b *Broker) settledReplay(ctx context.Context, request *ToolRequest, provider string) (bool, error) {
 	payload, err := effectPayload(request)
 	if err != nil {
@@ -1574,6 +1613,10 @@ func (b *Broker) executeEffect(ctx context.Context, call *journaledTool) (ToolRe
 	if err != nil {
 		return ToolResult{}, err
 	}
+	storedPayload, err := storedEffectPayload(request, call.definition)
+	if err != nil {
+		return ToolResult{}, err
+	}
 	invocation := &effectInvocation{
 		adapter: call.adapter, request: request, constraints: call.constraints, limit: b.outputLimit(call.constraints),
 		withTimeout:         b.withFinalizationTimeout,
@@ -1595,7 +1638,7 @@ func (b *Broker) executeEffect(ctx context.Context, call *journaledTool) (ToolRe
 	intent, err := b.effects.Execute(ctx, &effect.PrepareRequest{
 		SessionID: request.SessionID, TurnID: request.TurnID, ToolCallID: request.RequestID,
 		IdempotencyKey: request.IdempotencyKey, Provider: call.provider, Operation: request.ToolName,
-		Classification: effect.ClassificationEffectful, Request: payload,
+		Classification: effect.ClassificationEffectful, Request: payload, StoredRequest: storedPayload,
 		EventSequence: request.EventSequence, AllocateSequence: request.AllocateEventSequence, EventInvocation: request.EventInvocation,
 		EventBranch: request.EventBranch, EventAuthor: request.EventAuthor,
 	}, invocation)

@@ -50,7 +50,7 @@ func validateRequestValue(value any, path string, reference bool) error {
 	case map[string]any:
 		for key, child := range value {
 			childPath := path + "." + key
-			if isSensitiveRequestKey(key) {
+			if IsSensitiveRequestKey(key) {
 				if err := validateRequestValue(child, childPath, true); err != nil {
 					return err
 				}
@@ -86,7 +86,7 @@ func validateSecretReference(value map[string]any, path string) error {
 	return nil
 }
 
-func isSensitiveRequestKey(key string) bool {
+func IsSensitiveRequestKey(key string) bool {
 	normalized := strings.ToLower(strings.NewReplacer("-", "_", ".", "_").Replace(key))
 	switch normalized {
 	case "api_key", "authorization", "cookie", "credential", "password", "private_key", "secret", "token":

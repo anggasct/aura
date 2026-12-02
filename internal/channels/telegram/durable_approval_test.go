@@ -98,6 +98,39 @@ func TestTelegramDurableApprovalSurvivesRestartAndHandlesDoubleClick(t *testing.
 
 	restarted := newApprovalRig(t, accessOpts{})
 	restarted.adapter.now = clock.Now
+	var editCalls atomic.Int32
+	baseTransport := restarted.adapter.bot.http.Transport
+	restarted.adapter.bot.http = &http.Client{
+		Transport: inProcessTransport{
+			handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/editMessageText") || strings.HasSuffix(r.URL.Path, "/editMessageCaption") {
+					editCalls.Add(1)
+				}
+				resp, err := baseTransport.RoundTrip(r)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				defer func() { _ = resp.Body.Close() }()
+				for k, vals := range resp.Header {
+					for _, v := range vals {
+						w.Header().Add(k, v)
+					}
+				}
+				w.WriteHeader(resp.StatusCode)
+				var buf [4096]byte
+				for {
+					n, rErr := resp.Body.Read(buf[:])
+					if n > 0 {
+						_, _ = w.Write(buf[:n])
+					}
+					if rErr != nil {
+						break
+					}
+				}
+			}),
+		},
+	}
 	resolver := durablesqlite.NewApprovalResolver(db, rt, clock, nil, nil, telegramCloserFunc(restarted.adapter.CloseDurableApprovalCard))
 	restarted.adapter.SetDurableApproval(store, resolver)
 
@@ -127,6 +160,13 @@ func TestTelegramDurableApprovalSurvivesRestartAndHandlesDoubleClick(t *testing.
 	if afterApprove.State != durable.ApprovalCardStateResolved || afterApprove.Decision != durable.ApprovalDecisionApproved || !afterApprove.DeliveryClosed {
 		t.Fatalf("afterApprove = %+v, want resolved/approved/delivery_closed=true", afterApprove)
 	}
+	wantScrubbed := durable.ScrubbedApprovalCardText(afterApprove.ToolName, afterApprove.ToolVersion, durable.ApprovalCardStateResolved, durable.ApprovalDecisionApproved, afterApprove.ArgumentsDigest, afterApprove.PreviewDigest)
+	if afterApprove.CardText != wantScrubbed || afterApprove.CardEntitiesJSON != "" || strings.Contains(afterApprove.CardText, `"command":"ls"`) {
+		t.Fatalf("afterApprove card_text not scrubbed: text=%q entities=%q want=%q", afterApprove.CardText, afterApprove.CardEntitiesJSON, wantScrubbed)
+	}
+	if got := editCalls.Load(); got != 1 {
+		t.Fatalf("edit calls after first approve = %d, want 1", got)
+	}
 
 	restarted.adapter.handleCallback(t.Context(), &callbackQuery{
 		ID:      "cb-double",
@@ -134,6 +174,9 @@ func TestTelegramDurableApprovalSurvivesRestartAndHandlesDoubleClick(t *testing.
 		Message: &message{MessageID: msgID, Chat: chat{ID: ownerUserID, Type: chatTypePrivate}},
 		Data:    approval.DurableCallbackData(tokenID, approval.ActionApprove),
 	})
+	if got := editCalls.Load(); got != 1 {
+		t.Fatalf("edit calls after duplicate click on closed card = %d, want 1", got)
+	}
 }
 
 func TestTelegramDurableFullViewRespectsClockExpiry(t *testing.T) {

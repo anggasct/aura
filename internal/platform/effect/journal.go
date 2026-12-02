@@ -94,6 +94,7 @@ type Intent struct {
 	State           State
 	RequestDigest   string
 	RequestJSON     json.RawMessage
+	RequestRedacted bool
 	ProviderReceipt json.RawMessage
 	SafeErrorCode   string
 	RetryOf         string
@@ -115,6 +116,7 @@ type PrepareRequest struct {
 	Operation      string
 	Classification Classification
 	Request        json.RawMessage
+	StoredRequest  json.RawMessage
 	EventKind      string
 
 	EventID          string
@@ -189,27 +191,27 @@ func NewJournal(db *sql.DB, opts Options, extra ...JournalOption) (*Journal, err
 const insertIntentSQL = `
 INSERT INTO effect_intent (
     id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
-    classification, state, request_digest, request_json, provider_receipt_json,
+    classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
     safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, NULL, NULL, ?)`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, NULL, NULL, ?)`
 
 const insertIntentSQLWithRetry = `
 INSERT INTO effect_intent (
     id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
-    classification, state, request_digest, request_json, provider_receipt_json,
+    classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
     safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL, NULL, ?)`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL, NULL, ?)`
 
 const selectIntentByKeySQL = `
 SELECT id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
-       classification, state, request_digest, request_json, provider_receipt_json,
+       classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
        safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at
 FROM effect_intent
 WHERE provider = ? AND operation = ? AND idempotency_key = ?`
 
 const selectIntentByIDSQL = `
 SELECT id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
-       classification, state, request_digest, request_json, provider_receipt_json,
+       classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
        safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at
 FROM effect_intent
 WHERE id = ?`
@@ -226,6 +228,16 @@ func (j *Journal) Prepare(ctx context.Context, req *PrepareRequest) (*Intent, er
 		return nil, err
 	}
 	digest := digestRequest(normalizedRequest)
+	storedRequest := normalizedRequest
+	requestRedacted := false
+	if len(req.StoredRequest) > 0 {
+		normalizedStored, storeErr := normalizeRequest(req.StoredRequest)
+		if storeErr != nil {
+			return nil, storeErr
+		}
+		storedRequest = normalizedStored
+		requestRedacted = true
+	}
 
 	var intent *Intent
 	var reused bool
@@ -252,7 +264,7 @@ func (j *Journal) Prepare(ctx context.Context, req *PrepareRequest) (*Intent, er
 		}
 		_, execErr := q.ExecContext(ctx, insertIntentSQL,
 			intentID, req.SessionID, req.TurnID, req.ToolCallID, req.IdempotencyKey, req.Provider, req.Operation,
-			string(req.Classification), string(StatePrepared), digest, string(normalizedRequest),
+			string(req.Classification), string(StatePrepared), digest, string(storedRequest), boolToInt(requestRedacted),
 			fmtTime(now), fmtTime(now),
 		)
 		if execErr != nil {
@@ -346,19 +358,20 @@ func (j *Journal) Prepare(ctx context.Context, req *PrepareRequest) (*Intent, er
 			})
 		}
 		intent = &Intent{
-			ID:             intentID,
-			SessionID:      req.SessionID,
-			TurnID:         req.TurnID,
-			ToolCallID:     req.ToolCallID,
-			IdempotencyKey: req.IdempotencyKey,
-			Provider:       req.Provider,
-			Operation:      req.Operation,
-			Classification: req.Classification,
-			State:          StatePrepared,
-			RequestDigest:  digest,
-			RequestJSON:    normalizedRequest,
-			PreparedAt:     now,
-			UpdatedAt:      now,
+			ID:              intentID,
+			SessionID:       req.SessionID,
+			TurnID:          req.TurnID,
+			ToolCallID:      req.ToolCallID,
+			IdempotencyKey:  req.IdempotencyKey,
+			Provider:        req.Provider,
+			Operation:       req.Operation,
+			Classification:  req.Classification,
+			State:           StatePrepared,
+			RequestDigest:   digest,
+			RequestJSON:     storedRequest,
+			RequestRedacted: requestRedacted,
+			PreparedAt:      now,
+			UpdatedAt:       now,
 		}
 		return nil
 	})
@@ -426,6 +439,9 @@ func validatePrepare(req *PrepareRequest) error {
 	}
 	if len(req.Request) == 0 || !json.Valid(req.Request) {
 		problems = append(problems, errors.New("request must be valid JSON"))
+	}
+	if len(req.StoredRequest) > 0 && !json.Valid(req.StoredRequest) {
+		problems = append(problems, errors.New("stored_request must be valid JSON"))
 	}
 	switch req.EventKind {
 	case "", EventKindToolRequested:
@@ -767,7 +783,7 @@ func (j *Journal) ListByState(ctx context.Context, state State, limit int) ([]In
 	}
 	query := `
 	SELECT id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
-	       classification, state, request_digest, request_json, provider_receipt_json,
+	       classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
 	       safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at
 	FROM effect_intent
 	WHERE state = ?
@@ -817,16 +833,18 @@ func scanIntent(s scanner) (*Intent, error) {
 	var i Intent
 	var classification, state string
 	var request, receipt sql.NullString
+	var requestRedacted int
 	var safeErrorCode, retryOf, preparedAt, startedAt, finishedAt, reconciledAt, updatedAt sql.NullString
 	if err := s.Scan(
 		&i.ID, &i.SessionID, &i.TurnID, &i.ToolCallID, &i.IdempotencyKey, &i.Provider, &i.Operation,
-		&classification, &state, &i.RequestDigest, &request, &receipt,
+		&classification, &state, &i.RequestDigest, &request, &requestRedacted, &receipt,
 		&safeErrorCode, &retryOf, &preparedAt, &startedAt, &finishedAt, &reconciledAt, &updatedAt,
 	); err != nil {
 		return nil, err
 	}
 	i.Classification = Classification(classification)
 	i.State = State(state)
+	i.RequestRedacted = requestRedacted != 0
 	if request.Valid {
 		i.RequestJSON = json.RawMessage(request.String)
 	}

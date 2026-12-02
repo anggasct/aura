@@ -15,6 +15,7 @@ import (
 
 const (
 	DefaultTerminalRetention = 30 * 24 * time.Hour
+	DefaultApprovedRetention = 90 * 24 * time.Hour
 	pruneDeleteBatchSize     = 500
 	retentionSecondLayout    = "2006-01-02T15:04:05"
 )
@@ -103,10 +104,17 @@ func WithBroadcastDigestMembers(fn func(ctx context.Context, parentIDs []string)
 	}
 }
 
+func WithReferencedIntentIDs(fn func(ctx context.Context, intentIDs []string) (map[string]bool, error)) DurableOwnerOption {
+	return func(c *durableOwnerCheck) {
+		c.referencedIntentIDs = fn
+	}
+}
+
 type durableOwnerCheck struct {
 	presence               DurableRunPresence
 	workflowRunKeys        func(ctx context.Context, runIDs []string) (map[string]string, error)
 	broadcastDigestMembers func(ctx context.Context, parentIDs []string) (map[string][]string, error)
+	referencedIntentIDs    func(ctx context.Context, intentIDs []string) (map[string]bool, error)
 }
 
 func NewDurableOwnerCheck(presence DurableRunPresence, opts ...DurableOwnerOption) (RetainedOwnerCheck, error) {
@@ -133,6 +141,21 @@ func (c *durableOwnerCheck) RetainedIntentIDs(ctx context.Context, candidates []
 	retained := make(map[string]bool)
 	if len(candidates) == 0 {
 		return retained, nil
+	}
+	if c.referencedIntentIDs != nil {
+		intentIDs := make([]string, len(candidates))
+		for i := range candidates {
+			intentIDs[i] = candidates[i].IntentID
+		}
+		referenced, err := c.referencedIntentIDs(ctx, intentIDs)
+		if err != nil {
+			return nil, err
+		}
+		for id, kept := range referenced {
+			if kept {
+				retained[id] = true
+			}
+		}
 	}
 	runKeySet := make(map[string]struct{})
 	turnIDSet := make(map[string]struct{})
@@ -283,100 +306,67 @@ func ownerDurableKeys(ref *OwnerRef) candidateOwnerKeys {
 
 type RetentionReport struct {
 	Deleted           int
+	DeletedAudits     int
 	PreservedAudits   int
 	PreservedRetained int
+}
+
+type PruneOptions struct {
+	TerminalBefore time.Time
+	ApprovedBefore time.Time
 }
 
 func (j *Journal) Prune(ctx context.Context, before time.Time) (RetentionReport, error) {
 	if before.IsZero() {
 		return RetentionReport{}, codedError(ErrorCodeInvalidArgument, "effect: retention cutoff must not be zero", nil)
 	}
+	approvedBefore := before.Add(-(DefaultApprovedRetention - DefaultTerminalRetention))
+	return j.PruneWithOptions(ctx, PruneOptions{
+		TerminalBefore: before,
+		ApprovedBefore: approvedBefore,
+	})
+}
+
+func (j *Journal) PruneWithOptions(ctx context.Context, opts PruneOptions) (RetentionReport, error) {
+	if opts.TerminalBefore.IsZero() {
+		return RetentionReport{}, codedError(ErrorCodeInvalidArgument, "effect: retention cutoff must not be zero", nil)
+	}
+	approvedBefore := opts.ApprovedBefore
+	if approvedBefore.IsZero() {
+		approvedBefore = opts.TerminalBefore.Add(-(DefaultApprovedRetention - DefaultTerminalRetention))
+	}
+	terminalCutoff := opts.TerminalBefore.UTC().Format(retentionSecondLayout)
+	approvedCutoff := approvedBefore.UTC().Format(retentionSecondLayout)
 	var report RetentionReport
-	cutoff := fmtTime(before.UTC())
 	err := sqlite.RunInTx(ctx, j.db, func(ctx context.Context) error {
 		q := sqlite.Conn(ctx, j.db)
-		var preserved int64
+		deleted, preservedRetained, err := j.pruneUnapprovedTx(ctx, q, terminalCutoff)
+		if err != nil {
+			return err
+		}
+		deletedAudits, err := j.pruneApprovedTx(ctx, q, approvedCutoff)
+		if err != nil {
+			return err
+		}
+		var preservedAudits int64
 		if err := q.QueryRowContext(ctx, `
 			SELECT COUNT(*)
 			FROM effect_intent i
 			WHERE i.state IN (?, ?)
 			  AND i.finished_at IS NOT NULL
-			  AND i.finished_at < ?
+			  AND substr(i.finished_at, 1, 19) < ?
 			  AND EXISTS (SELECT 1 FROM effect_approval a WHERE a.intent_id = i.id)`,
-			string(StateSucceeded), string(StateFailed), cutoff,
-		).Scan(&preserved); err != nil {
+			string(StateSucceeded), string(StateFailed), terminalCutoff,
+		).Scan(&preservedAudits); err != nil {
 			return fmt.Errorf("effect: count retained audits: %w", err)
 		}
-		if j.retainedOwners == nil {
-			result, err := q.ExecContext(ctx, `
-				DELETE FROM effect_intent
-				WHERE state IN (?, ?)
-				  AND finished_at IS NOT NULL
-				  AND finished_at < ?
-				  AND NOT EXISTS (SELECT 1 FROM effect_approval a WHERE a.intent_id = effect_intent.id)`,
-				string(StateSucceeded), string(StateFailed), cutoff,
-			)
-			if err != nil {
-				return fmt.Errorf("effect: prune terminal intents: %w", err)
-			}
-			deleted, err := result.RowsAffected()
-			if err != nil {
-				return fmt.Errorf("effect: read pruned intents: %w", err)
-			}
-			if deleted > math.MaxInt || preserved > math.MaxInt {
-				return errors.New("effect: retention report exceeds host integer range")
-			}
-			report = RetentionReport{Deleted: int(deleted), PreservedAudits: int(preserved)}
-			return nil
-		}
-		candidates, err := listPruneCandidates(ctx, q, cutoff)
-		if err != nil {
-			return err
-		}
-		retained, err := j.retainedOwners.RetainedIntentIDs(ctx, candidates)
-		if err != nil {
-			return fmt.Errorf("effect: check retained owners: %w", err)
-		}
-		deleteIDs := make([]string, 0, len(candidates))
-		var preservedRetained int64
-		for i := range candidates {
-			if retained[candidates[i].IntentID] {
-				preservedRetained++
-				continue
-			}
-			deleteIDs = append(deleteIDs, candidates[i].IntentID)
-		}
-		var deleted int64
-		for start := 0; start < len(deleteIDs); start += pruneDeleteBatchSize {
-			end := min(start+pruneDeleteBatchSize, len(deleteIDs))
-			encoded, err := json.Marshal(deleteIDs[start:end])
-			if err != nil {
-				return fmt.Errorf("effect: encode prune batch: %w", err)
-			}
-			result, err := q.ExecContext(ctx, `
-				DELETE FROM effect_intent
-				WHERE id IN (SELECT value FROM json_each(?))
-				  AND state IN (?, ?)
-				  AND finished_at IS NOT NULL
-				  AND finished_at < ?
-				  AND NOT EXISTS (SELECT 1 FROM effect_approval a WHERE a.intent_id = effect_intent.id)`,
-				string(encoded), string(StateSucceeded), string(StateFailed), cutoff,
-			)
-			if err != nil {
-				return fmt.Errorf("effect: prune terminal intents: %w", err)
-			}
-			n, err := result.RowsAffected()
-			if err != nil {
-				return fmt.Errorf("effect: read pruned intents: %w", err)
-			}
-			deleted += n
-		}
-		if deleted > math.MaxInt || preserved > math.MaxInt || preservedRetained > math.MaxInt {
+		if deleted > math.MaxInt || deletedAudits > math.MaxInt || preservedAudits > math.MaxInt || preservedRetained > math.MaxInt {
 			return errors.New("effect: retention report exceeds host integer range")
 		}
 		report = RetentionReport{
 			Deleted:           int(deleted),
-			PreservedAudits:   int(preserved),
+			DeletedAudits:     int(deletedAudits),
+			PreservedAudits:   int(preservedAudits),
 			PreservedRetained: int(preservedRetained),
 		}
 		return nil
@@ -387,15 +377,134 @@ func (j *Journal) Prune(ctx context.Context, before time.Time) (RetentionReport,
 	return report, nil
 }
 
-func listPruneCandidates(ctx context.Context, q sqlite.Querier, cutoff string) ([]OwnerRef, error) {
+func (j *Journal) pruneUnapprovedTx(ctx context.Context, q sqlite.Querier, terminalCutoff string) (deleted, preservedRetained int64, err error) {
+	if j.retainedOwners == nil {
+		result, execErr := q.ExecContext(ctx, `
+			DELETE FROM effect_intent
+			WHERE state IN (?, ?)
+			  AND finished_at IS NOT NULL
+			  AND substr(finished_at, 1, 19) < ?
+			  AND NOT EXISTS (SELECT 1 FROM effect_approval a WHERE a.intent_id = effect_intent.id)`,
+			string(StateSucceeded), string(StateFailed), terminalCutoff,
+		)
+		if execErr != nil {
+			return 0, 0, fmt.Errorf("effect: prune terminal intents: %w", execErr)
+		}
+		n, rowsErr := result.RowsAffected()
+		if rowsErr != nil {
+			return 0, 0, fmt.Errorf("effect: read pruned intents: %w", rowsErr)
+		}
+		return n, 0, nil
+	}
+	candidates, err := listPruneCandidates(ctx, q, terminalCutoff)
+	if err != nil {
+		return 0, 0, err
+	}
+	retained, err := j.retainedOwners.RetainedIntentIDs(ctx, candidates)
+	if err != nil {
+		return 0, 0, fmt.Errorf("effect: check retained owners: %w", err)
+	}
+	deleteIDs := make([]string, 0, len(candidates))
+	for i := range candidates {
+		if retained[candidates[i].IntentID] {
+			preservedRetained++
+			continue
+		}
+		deleteIDs = append(deleteIDs, candidates[i].IntentID)
+	}
+	for start := 0; start < len(deleteIDs); start += pruneDeleteBatchSize {
+		end := min(start+pruneDeleteBatchSize, len(deleteIDs))
+		encoded, encErr := json.Marshal(deleteIDs[start:end])
+		if encErr != nil {
+			return 0, 0, fmt.Errorf("effect: encode prune batch: %w", encErr)
+		}
+		result, execErr := q.ExecContext(ctx, `
+			DELETE FROM effect_intent
+			WHERE id IN (SELECT value FROM json_each(?))
+			  AND state IN (?, ?)
+			  AND finished_at IS NOT NULL
+			  AND substr(finished_at, 1, 19) < ?
+			  AND NOT EXISTS (SELECT 1 FROM effect_approval a WHERE a.intent_id = effect_intent.id)`,
+			string(encoded), string(StateSucceeded), string(StateFailed), terminalCutoff,
+		)
+		if execErr != nil {
+			return 0, 0, fmt.Errorf("effect: prune terminal intents: %w", execErr)
+		}
+		n, rowsErr := result.RowsAffected()
+		if rowsErr != nil {
+			return 0, 0, fmt.Errorf("effect: read pruned intents: %w", rowsErr)
+		}
+		deleted += n
+	}
+	return deleted, preservedRetained, nil
+}
+
+func (j *Journal) pruneApprovedTx(ctx context.Context, q sqlite.Querier, approvedCutoff string) (int64, error) {
+	candidates, err := listApprovedPruneCandidates(ctx, q, approvedCutoff)
+	if err != nil {
+		return 0, err
+	}
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+	var retained map[string]bool
+	if j.retainedOwners != nil {
+		retained, err = j.retainedOwners.RetainedIntentIDs(ctx, candidates)
+		if err != nil {
+			return 0, fmt.Errorf("effect: check retained approved owners: %w", err)
+		}
+	}
+	deleteIDs := make([]string, 0, len(candidates))
+	for i := range candidates {
+		if retained[candidates[i].IntentID] {
+			continue
+		}
+		deleteIDs = append(deleteIDs, candidates[i].IntentID)
+	}
+	var deletedAudits int64
+	for start := 0; start < len(deleteIDs); start += pruneDeleteBatchSize {
+		end := min(start+pruneDeleteBatchSize, len(deleteIDs))
+		encoded, encErr := json.Marshal(deleteIDs[start:end])
+		if encErr != nil {
+			return 0, fmt.Errorf("effect: encode approved prune batch: %w", encErr)
+		}
+		if _, execErr := q.ExecContext(ctx, `
+			DELETE FROM effect_approval
+			WHERE intent_id IN (SELECT value FROM json_each(?))`,
+			string(encoded),
+		); execErr != nil {
+			return 0, fmt.Errorf("effect: prune expired approvals: %w", execErr)
+		}
+		result, execErr := q.ExecContext(ctx, `
+			DELETE FROM effect_intent
+			WHERE id IN (SELECT value FROM json_each(?))
+			  AND state IN (?, ?)
+			  AND finished_at IS NOT NULL
+			  AND substr(finished_at, 1, 19) < ?
+			  AND NOT EXISTS (SELECT 1 FROM effect_approval a WHERE a.intent_id = effect_intent.id)`,
+			string(encoded), string(StateSucceeded), string(StateFailed), approvedCutoff,
+		)
+		if execErr != nil {
+			return 0, fmt.Errorf("effect: prune expired approved intents: %w", execErr)
+		}
+		n, rowsErr := result.RowsAffected()
+		if rowsErr != nil {
+			return 0, fmt.Errorf("effect: read pruned approved intents: %w", rowsErr)
+		}
+		deletedAudits += n
+	}
+	return deletedAudits, nil
+}
+
+func listPruneCandidates(ctx context.Context, q sqlite.Querier, cutoffSecond string) ([]OwnerRef, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT id, session_id, turn_id, idempotency_key
 		FROM effect_intent
 		WHERE state IN (?, ?)
 		  AND finished_at IS NOT NULL
-		  AND finished_at < ?
+		  AND substr(finished_at, 1, 19) < ?
 		  AND NOT EXISTS (SELECT 1 FROM effect_approval a WHERE a.intent_id = effect_intent.id)`,
-		string(StateSucceeded), string(StateFailed), cutoff,
+		string(StateSucceeded), string(StateFailed), cutoffSecond,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("effect: list prune candidates: %w", err)
@@ -411,6 +520,39 @@ func listPruneCandidates(ctx context.Context, q sqlite.Querier, cutoff string) (
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("effect: read prune candidates: %w", err)
+	}
+	return candidates, nil
+}
+
+func listApprovedPruneCandidates(ctx context.Context, q sqlite.Querier, approvedCutoffSecond string) ([]OwnerRef, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT i.id, i.session_id, i.turn_id, i.idempotency_key
+		FROM effect_intent i
+		WHERE i.state IN (?, ?)
+		  AND i.finished_at IS NOT NULL
+		  AND substr(i.finished_at, 1, 19) < ?
+		  AND EXISTS (SELECT 1 FROM effect_approval a WHERE a.intent_id = i.id)
+		  AND NOT EXISTS (
+			SELECT 1 FROM effect_approval a
+			WHERE a.intent_id = i.id
+			  AND substr(COALESCE(a.consumed_at, a.expires_at), 1, 19) >= ?
+		  )`,
+		string(StateSucceeded), string(StateFailed), approvedCutoffSecond, approvedCutoffSecond,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("effect: list approved prune candidates: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var candidates []OwnerRef
+	for rows.Next() {
+		var ref OwnerRef
+		if err := rows.Scan(&ref.IntentID, &ref.SessionID, &ref.TurnID, &ref.IdempotencyKey); err != nil {
+			return nil, fmt.Errorf("effect: scan approved prune candidate: %w", err)
+		}
+		candidates = append(candidates, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("effect: read approved prune candidates: %w", err)
 	}
 	return candidates, nil
 }

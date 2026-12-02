@@ -53,7 +53,7 @@ type expiredIntentRow struct {
 
 const selectExpiredStartedSQL = `
 SELECT id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
-       classification, state, request_digest, request_json, provider_receipt_json,
+       classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
        safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at,
        COALESCE(lease_expires_at, '')
 FROM effect_intent
@@ -90,11 +90,12 @@ func scanExpiredIntentRow(s scanner) (expiredIntentRow, error) {
 	var row expiredIntentRow
 	var i Intent
 	var turnID, toolCallID, requestJSON, receiptJSON, safeErrorCode, retryOf sql.NullString
+	var requestRedacted int
 	var startedAt, finishedAt, reconciledAt sql.NullString
 	var preparedAt, updatedAt string
 	err := s.Scan(
 		&i.ID, &i.SessionID, &turnID, &toolCallID, &i.IdempotencyKey, &i.Provider, &i.Operation,
-		&i.Classification, &i.State, &i.RequestDigest, &requestJSON, &receiptJSON,
+		&i.Classification, &i.State, &i.RequestDigest, &requestJSON, &requestRedacted, &receiptJSON,
 		&safeErrorCode, &retryOf, &preparedAt, &startedAt, &finishedAt, &reconciledAt, &updatedAt,
 		&row.leaseExpires,
 	)
@@ -103,6 +104,7 @@ func scanExpiredIntentRow(s scanner) (expiredIntentRow, error) {
 	}
 	i.TurnID = turnID.String
 	i.ToolCallID = toolCallID.String
+	i.RequestRedacted = requestRedacted != 0
 	i.SafeErrorCode = safeErrorCode.String
 	i.RetryOf = retryOf.String
 	if requestJSON.Valid {
@@ -357,7 +359,7 @@ func (j *Journal) ValidateResumeEffects(ctx context.Context, sessionID, turnID s
 
 	query := `
 	SELECT id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
-	       classification, state, request_digest, request_json, provider_receipt_json,
+	       classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
 	       safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at
 	FROM effect_intent
 	WHERE session_id = ? AND turn_id = ?

@@ -131,6 +131,7 @@ type Definition struct {
 	Description             string
 	Display                 []string
 	Validator               func(raw json.RawMessage) (json.RawMessage, error)
+	EffectMetadata          func(sessionID, idempotencyKey string, arguments json.RawMessage) (map[string]string, error) `json:"-"`
 }
 
 type TaintedGrant string

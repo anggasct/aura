@@ -328,6 +328,14 @@ func TestHTTPApprovalsExemptFromMaxConcurrentPerKeySlots(t *testing.T) {
 	if resRec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/approvals/{id}/resolve while chat slot full = %d (%s), want 200", resRec.Code, resRec.Body.String())
 	}
+	stored, found, err := rig.store.GetCardByToken(t.Context(), card.TokenID)
+	if err != nil || !found {
+		t.Fatalf("GetCardByToken after HTTP resolve: found=%v err=%v", found, err)
+	}
+	wantScrubbed := durable.ScrubbedApprovalCardText(card.ToolName, card.ToolVersion, durable.ApprovalCardStateResolved, durable.ApprovalDecisionApproved, card.ArgumentsDigest, card.PreviewDigest)
+	if !stored.DeliveryClosed || stored.CardText != wantScrubbed || stored.CardEntitiesJSON != "" || strings.Contains(stored.CardText, `"command":"ls"`) {
+		t.Fatalf("HTTP resolved card not scrubbed: closed=%v text=%q entities=%q want=%q", stored.DeliveryClosed, stored.CardText, stored.CardEntitiesJSON, wantScrubbed)
+	}
 
 	close(chat.release)
 	if code := <-chatDone; code != http.StatusOK {

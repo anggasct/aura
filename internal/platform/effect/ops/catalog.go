@@ -185,7 +185,7 @@ func Catalog() operation.Catalog {
 						Summary:   "delete terminal intents older than this RFC3339Nano time (default: 30d ago)",
 					},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "deleted", "preserved_audits"),
+				Output: fieldsOutput(operation.OutputRecord, "deleted", "deleted_audits", "preserved_audits"),
 			},
 			{
 				ID:             operationReconcile,

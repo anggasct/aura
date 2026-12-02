@@ -58,10 +58,19 @@ CREATE INDEX effect_intent_lease_idx ON effect_intent(state, lease_expires_at) W
 
 const leaseStepVersion = 26
 
+const requestRedactedStepSQL = `
+ALTER TABLE effect_intent ADD COLUMN request_redacted INTEGER NOT NULL DEFAULT 0 CHECK (request_redacted IN (0, 1));
+`
+
+const requestRedactedStepVersion = 56
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
-		Name:  "effect",
-		SQL:   schemaSQL,
-		Steps: []sqlite.Step{{Version: leaseStepVersion, SQL: leaseStepSQL}},
+		Name: "effect",
+		SQL:  schemaSQL,
+		Steps: []sqlite.Step{
+			{Version: leaseStepVersion, SQL: leaseStepSQL},
+			{Version: requestRedactedStepVersion, SQL: requestRedactedStepSQL},
+		},
 	}
 }

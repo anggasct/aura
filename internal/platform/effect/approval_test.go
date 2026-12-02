@@ -127,12 +127,26 @@ func TestJournalResolveByOperatorFencesZombieHolder(t *testing.T) {
 			t.Fatalf("approvals = %d, want 1", approvals)
 		}
 
-		report, err := j.Prune(t.Context(), clock.Now().Add(365*24*60*60*1e9))
+		reportWithinWindow, err := j.Prune(t.Context(), clock.Now().Add(45*24*60*60*1e9))
 		if err != nil {
-			t.Fatalf("Prune: %v", err)
+			t.Fatalf("Prune within audit retention: %v", err)
 		}
-		if report.Deleted != 0 || report.PreservedAudits != 1 {
-			t.Fatalf("prune report = %+v, want Deleted=0 PreservedAudits=1", report)
+		if reportWithinWindow.Deleted != 0 || reportWithinWindow.DeletedAudits != 0 || reportWithinWindow.PreservedAudits != 1 {
+			t.Fatalf("prune within audit window = %+v, want Deleted=0 DeletedAudits=0 PreservedAudits=1", reportWithinWindow)
+		}
+
+		reportExpired, err := j.Prune(t.Context(), clock.Now().Add(365*24*60*60*1e9))
+		if err != nil {
+			t.Fatalf("Prune after audit retention: %v", err)
+		}
+		if reportExpired.Deleted != 0 || reportExpired.DeletedAudits != 1 || reportExpired.PreservedAudits != 0 {
+			t.Fatalf("prune expired audit = %+v, want Deleted=0 DeletedAudits=1 PreservedAudits=0", reportExpired)
+		}
+		if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM effect_approval WHERE intent_id = ?`, started.ID).Scan(&approvals); err != nil {
+			t.Fatalf("count approvals after expiry: %v", err)
+		}
+		if approvals != 0 {
+			t.Fatalf("approvals after expiry = %d, want 0", approvals)
 		}
 	})
 

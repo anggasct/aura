@@ -152,6 +152,14 @@ func TestDiscordDurableApprovalSurvivesRestartAndHandlesFullViewAndDoubleClick(t
 	if afterApprove.State != durable.ApprovalCardStateResolved || afterApprove.Decision != durable.ApprovalDecisionApproved || !afterApprove.DeliveryClosed || afterApprove.FullArgumentsText != nil {
 		t.Fatalf("afterApprove = %+v, want resolved/approved/delivery_closed=true/full_args=nil", afterApprove)
 	}
+	wantScrubbed := durable.ScrubbedApprovalCardText(afterApprove.ToolName, afterApprove.ToolVersion, durable.ApprovalCardStateResolved, durable.ApprovalDecisionApproved, afterApprove.ArgumentsDigest, afterApprove.PreviewDigest)
+	if afterApprove.CardText != wantScrubbed || afterApprove.CardEntitiesJSON != "" || strings.Contains(afterApprove.CardText, "write summary") {
+		t.Fatalf("afterApprove card_text not scrubbed: text=%q entities=%q want=%q", afterApprove.CardText, afterApprove.CardEntitiesJSON, wantScrubbed)
+	}
+	_, _, patchesBeforeDouble := stub.counts()
+	if patchesBeforeDouble != 1 {
+		t.Fatalf("patches after first approve = %d, want 1", patchesBeforeDouble)
+	}
 
 	restarted.resolveComponentClick(t.Context(), &interactionPayload{
 		ID:        "int-double",
@@ -164,7 +172,7 @@ func TestDiscordDurableApprovalSurvivesRestartAndHandlesFullViewAndDoubleClick(t
 		Data:      interactionData{CustomID: approval.DurableCallbackData(tokenID, approval.ActionApprove)},
 	})
 	posts, callbacks, patches := stub.counts()
-	if posts != 1 || callbacks < 4 || patches < 1 {
-		t.Fatalf("stub counts = (posts=%d, callbacks=%d, patches=%d), want posts=1, callbacks>=4, patches>=1", posts, callbacks, patches)
+	if posts != 1 || callbacks < 4 || patches != 1 {
+		t.Fatalf("stub counts = (posts=%d, callbacks=%d, patches=%d), want posts=1, callbacks>=4, patches=1", posts, callbacks, patches)
 	}
 }
