@@ -3,6 +3,7 @@ package email
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -33,6 +34,16 @@ func parseSendArguments(raw json.RawMessage) (sendArguments, bool) {
 	return args, true
 }
 
+func parseStoredInnerKey(raw json.RawMessage) string {
+	var stored struct {
+		InnerIdempotencyKey string `json:"inner_idempotency_key"`
+	}
+	if json.Unmarshal(raw, &stored) != nil {
+		return ""
+	}
+	return strings.TrimSpace(stored.InnerIdempotencyKey)
+}
+
 func (r *SendToolReconciler) Reconcile(ctx context.Context, intent *effect.Intent) (effect.Evidence, error) {
 	if r == nil || intent == nil {
 		return effect.Evidence{}, fault.New(ErrorCodeInvalidArgument, "email send reconciler requires an intent")
@@ -40,21 +51,25 @@ func (r *SendToolReconciler) Reconcile(ctx context.Context, intent *effect.Inten
 	if intent.SessionID == "" || intent.IdempotencyKey == "" || len(intent.RequestJSON) == 0 {
 		return effect.Evidence{Definitive: false}, nil
 	}
-	args, ok := parseSendArguments(intent.RequestJSON)
-	if !ok {
-		return effect.Evidence{Definitive: false}, nil
+	innerKey := parseStoredInnerKey(intent.RequestJSON)
+	if innerKey == "" {
+		args, ok := parseSendArguments(intent.RequestJSON)
+		if !ok {
+			return effect.Evidence{Definitive: false}, nil
+		}
+		body := cleanBody(args.Body)
+		to := normalizeEmailAddress(args.To)
+		if to == "" || body == "" {
+			return effect.Evidence{Definitive: false}, nil
+		}
+		base := freshKeyPrefix + intent.IdempotencyKey
+		op := sendOperation{
+			To:      to,
+			Subject: freshSubject(args.Subject),
+			Body:    body,
+		}
+		innerKey = idempotencyKey(base, intent.SessionID, "|"+op.To+"|"+op.Subject, &op)
 	}
-	body := cleanBody(args.Body)
-	if args.To == "" || body == "" {
-		return effect.Evidence{Definitive: false}, nil
-	}
-	base := freshKeyPrefix + intent.IdempotencyKey
-	op := sendOperation{
-		To:      args.To,
-		Subject: freshSubject(args.Subject),
-		Body:    body,
-	}
-	innerKey := idempotencyKey(base, intent.SessionID, "|"+op.To+"|"+op.Subject, &op)
 	inner, found, err := r.journal.GetByKey(ctx, ProviderName, OpSendMessage, innerKey)
 	if err != nil {
 		return effect.Evidence{}, err

@@ -418,3 +418,203 @@ func TestListOrphanedOpenCardsFractionalSecondBoundary(t *testing.T) {
 		t.Fatalf("orphans at T+500ms = %+v, want [%s]", orphans, card.TokenID)
 	}
 }
+
+func TestApprovalCardScrubbingAcrossTerminalAndClosurePaths(t *testing.T) {
+	base := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+	t.Run("resolve without delivery message scrubs card text and entities immediately", func(t *testing.T) {
+		clock := durabletest.NewManualClock(base)
+		rt, db := newApprovalTestRuntime(t, clock)
+		seedApprovalTestRun(t, db, rt, "turn-http-scrub")
+
+		store := NewApprovalCardStore(db)
+		card := sampleApprovalCard("turn-http-scrub", "hhhhhhhhhhhhhhhhhhhhhhhhhh", "appr-call-1-0", base)
+		card.Channel = durable.ApprovalChannelHTTP
+		card.DeliveryMessageID = ""
+		card.DeliveryClosed = true
+		card.CardText = "Run secret-http-command?"
+		card.CardEntitiesJSON = `[{"type":"code","offset":0,"length":5}]`
+		card.PreviewDigest = strings.Repeat("b", 64)
+		if err := store.CreateCard(t.Context(), card); err != nil {
+			t.Fatalf("CreateCard: %v", err)
+		}
+
+		resolver := NewApprovalResolver(db, rt, clock, nil, nil, nil)
+		res, err := resolver.Resolve(t.Context(), &durable.ResolveApprovalCardRequest{
+			TokenID:    card.TokenID,
+			Action:     durable.ApprovalActionApprove,
+			ResolvedBy: "owner",
+		})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		wantScrubbed := durable.ScrubbedApprovalCardText(card.ToolName, card.ToolVersion, durable.ApprovalCardStateResolved, durable.ApprovalDecisionApproved, card.ArgumentsDigest, card.PreviewDigest)
+		if res.Card.CardText != wantScrubbed || res.Card.CardEntitiesJSON != "" || !res.Card.DeliveryClosed {
+			t.Fatalf("returned card = (text=%q entities=%q closed=%v), want (%q, \"\", true)", res.Card.CardText, res.Card.CardEntitiesJSON, res.Card.DeliveryClosed, wantScrubbed)
+		}
+		stored, found, err := store.GetCardByToken(t.Context(), card.TokenID)
+		if err != nil || !found {
+			t.Fatalf("GetCardByToken: found=%v err=%v", found, err)
+		}
+		if stored.CardText != wantScrubbed || stored.CardEntitiesJSON != "" || strings.Contains(stored.CardText, "secret-http-command") {
+			t.Fatalf("stored card = (text=%q entities=%q)", stored.CardText, stored.CardEntitiesJSON)
+		}
+	})
+
+	t.Run("resolve with channel message keeps card text for CloseCard then scrubs on MarkDeliveryClosed", func(t *testing.T) {
+		clock := durabletest.NewManualClock(base)
+		rt, db := newApprovalTestRuntime(t, clock)
+		seedApprovalTestRun(t, db, rt, "turn-chan-scrub")
+
+		store := NewApprovalCardStore(db)
+		card := sampleApprovalCard("turn-chan-scrub", "iiiiiiiiiiiiiiiiiiiiiiiiii", "appr-call-1-0", base)
+		card.DeliveryMessageID = "msg-chan-1"
+		card.CardText = "Run secret-chan-command?"
+		card.CardEntitiesJSON = `[{"type":"bold","offset":0,"length":3}]`
+		if err := store.CreateCard(t.Context(), card); err != nil {
+			t.Fatalf("CreateCard: %v", err)
+		}
+
+		closer := &fakeCardCloser{db: db}
+		resolver := NewApprovalResolver(db, rt, clock, nil, nil, closer)
+		res, err := resolver.Resolve(t.Context(), &durable.ResolveApprovalCardRequest{
+			TokenID:    card.TokenID,
+			Action:     durable.ApprovalActionApprove,
+			ResolvedBy: "owner",
+		})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if len(closer.closed) != 1 || closer.closed[0].CardText != "Run secret-chan-command?" || closer.closed[0].CardEntitiesJSON != `[{"type":"bold","offset":0,"length":3}]` {
+			t.Fatalf("CloseCard saw %+v, want 1 call with intact card text and entities", closer.closed)
+		}
+		if res.Card.CardText != "Run secret-chan-command?" {
+			t.Fatalf("returned card text = %q, want intact before delivery close", res.Card.CardText)
+		}
+		stored, found, err := store.GetCardByToken(t.Context(), card.TokenID)
+		if err != nil || !found {
+			t.Fatalf("GetCardByToken: found=%v err=%v", found, err)
+		}
+		wantScrubbed := durable.ScrubbedApprovalCardText(card.ToolName, card.ToolVersion, durable.ApprovalCardStateResolved, durable.ApprovalDecisionApproved, card.ArgumentsDigest, card.PreviewDigest)
+		if !stored.DeliveryClosed || stored.CardText != wantScrubbed || stored.CardEntitiesJSON != "" {
+			t.Fatalf("stored after close = (closed=%v text=%q entities=%q), want (true, %q, \"\")", stored.DeliveryClosed, stored.CardText, stored.CardEntitiesJSON, wantScrubbed)
+		}
+	})
+
+	t.Run("TransitionCardTerminal and MarkDeliveryClosed scrub only when terminal and closed", func(t *testing.T) {
+		clock := durabletest.NewManualClock(base)
+		rt, db := newApprovalTestRuntime(t, clock)
+		seedApprovalTestRun(t, db, rt, "turn-trans-1")
+		seedApprovalTestRun(t, db, rt, "turn-trans-2")
+		seedApprovalTestRun(t, db, rt, "turn-trans-3")
+
+		store := NewApprovalCardStore(db)
+		noMsg := sampleApprovalCard("turn-trans-1", "jjjjjjjjjjjjjjjjjjjjjjjjjj", "appr-call-1-0", base)
+		noMsg.DeliveryMessageID = ""
+		noMsg.CardText = "secret-no-msg"
+		noMsg.CardEntitiesJSON = `[{"type":"code"}]`
+		if err := store.CreateCard(t.Context(), noMsg); err != nil {
+			t.Fatalf("CreateCard noMsg: %v", err)
+		}
+		ok, updated, err := store.TransitionCardTerminal(t.Context(), noMsg.TokenID, durable.ApprovalCardStateExpired, base.Add(time.Minute))
+		if err != nil || !ok {
+			t.Fatalf("TransitionCardTerminal noMsg: ok=%v err=%v", ok, err)
+		}
+		wantNoMsg := durable.ScrubbedApprovalCardText(noMsg.ToolName, noMsg.ToolVersion, durable.ApprovalCardStateExpired, "", noMsg.ArgumentsDigest, noMsg.PreviewDigest)
+		if !updated.DeliveryClosed || updated.CardText != wantNoMsg || updated.CardEntitiesJSON != "" {
+			t.Fatalf("noMsg after transition = (closed=%v text=%q entities=%q)", updated.DeliveryClosed, updated.CardText, updated.CardEntitiesJSON)
+		}
+
+		withMsg := sampleApprovalCard("turn-trans-2", "kkkkkkkkkkkkkkkkkkkkkkkkkk", "appr-call-1-0", base)
+		withMsg.DeliveryMessageID = "msg-2"
+		withMsg.CardText = "secret-with-msg"
+		withMsg.CardEntitiesJSON = `[{"type":"code"}]`
+		if err := store.CreateCard(t.Context(), withMsg); err != nil {
+			t.Fatalf("CreateCard withMsg: %v", err)
+		}
+		ok, updated, err = store.TransitionCardTerminal(t.Context(), withMsg.TokenID, durable.ApprovalCardStateCancelled, base.Add(time.Minute))
+		if err != nil || !ok {
+			t.Fatalf("TransitionCardTerminal withMsg: ok=%v err=%v", ok, err)
+		}
+		if updated.DeliveryClosed || updated.CardText != "secret-with-msg" || updated.CardEntitiesJSON != `[{"type":"code"}]` {
+			t.Fatalf("withMsg before close = (closed=%v text=%q entities=%q), want intact", updated.DeliveryClosed, updated.CardText, updated.CardEntitiesJSON)
+		}
+		if err := store.MarkDeliveryClosed(t.Context(), withMsg.TokenID); err != nil {
+			t.Fatalf("MarkDeliveryClosed withMsg: %v", err)
+		}
+		closedCard, _, _ := store.GetCardByToken(t.Context(), withMsg.TokenID)
+		wantWithMsg := durable.ScrubbedApprovalCardText(withMsg.ToolName, withMsg.ToolVersion, durable.ApprovalCardStateCancelled, "", withMsg.ArgumentsDigest, withMsg.PreviewDigest)
+		if !closedCard.DeliveryClosed || closedCard.CardText != wantWithMsg || closedCard.CardEntitiesJSON != "" {
+			t.Fatalf("withMsg after MarkDeliveryClosed = (closed=%v text=%q entities=%q)", closedCard.DeliveryClosed, closedCard.CardText, closedCard.CardEntitiesJSON)
+		}
+
+		openCard := sampleApprovalCard("turn-trans-3", "llllllllllllllllllllllllll", "appr-call-1-0", base)
+		openCard.CardText = "still-pending-text"
+		openCard.CardEntitiesJSON = `[{"type":"code"}]`
+		if err := store.CreateCard(t.Context(), openCard); err != nil {
+			t.Fatalf("CreateCard openCard: %v", err)
+		}
+		if err := store.MarkDeliveryClosed(t.Context(), openCard.TokenID); err != nil {
+			t.Fatalf("MarkDeliveryClosed openCard: %v", err)
+		}
+		reloadedOpen, _, _ := store.GetCardByToken(t.Context(), openCard.TokenID)
+		if !reloadedOpen.DeliveryClosed || reloadedOpen.CardText != "still-pending-text" || reloadedOpen.CardEntitiesJSON != `[{"type":"code"}]` {
+			t.Fatalf("non-terminal MarkDeliveryClosed mutated card text: %+v", reloadedOpen)
+		}
+	})
+
+	t.Run("markCardTerminalTx handles opening race with DeliveryMessageID and scrubs when message id empty", func(t *testing.T) {
+		clock := durabletest.NewManualClock(base)
+		rt, db := newApprovalTestRuntime(t, clock)
+		seedApprovalTestRun(t, db, rt, "turn-open-race")
+		seedApprovalTestRun(t, db, rt, "turn-open-empty")
+
+		store := NewApprovalCardStore(db)
+		openingRace := sampleApprovalCard("turn-open-race", "mmmmmmmmmmmmmmmmmmmmmmmmmm", "appr-call-1-0", base)
+		openingRace.State = durable.ApprovalCardStateOpening
+		openingRace.DeliveryMessageID = ""
+		openingRace.DeliveryClosed = false
+		openingRace.CardText = "secret-opening-race"
+		openingRace.CardEntitiesJSON = `[{"type":"code"}]`
+		if err := store.CreateCard(t.Context(), openingRace); err != nil {
+			t.Fatalf("CreateCard openingRace: %v", err)
+		}
+
+		openingEmpty := sampleApprovalCard("turn-open-empty", "nnnnnnnnnnnnnnnnnnnnnnnnnn", "appr-call-1-0", base)
+		openingEmpty.State = durable.ApprovalCardStateOpening
+		openingEmpty.DeliveryMessageID = ""
+		openingEmpty.DeliveryClosed = false
+		openingEmpty.CardText = "secret-opening-empty"
+		openingEmpty.CardEntitiesJSON = `[{"type":"code"}]`
+		if err := store.CreateCard(t.Context(), openingEmpty); err != nil {
+			t.Fatalf("CreateCard openingEmpty: %v", err)
+		}
+
+		clock.Advance(31 * time.Minute)
+		resolver := NewApprovalResolver(db, rt, clock, nil, nil, nil)
+
+		if _, err := resolver.Resolve(t.Context(), &durable.ResolveApprovalCardRequest{
+			TokenID:           openingRace.TokenID,
+			Action:            durable.ApprovalActionApprove,
+			DeliveryMessageID: "msg-from-click",
+		}); !fault.HasCode(err, ErrorCodeApprovalExpired) {
+			t.Fatalf("Resolve expired openingRace err = %v, want %s", err, ErrorCodeApprovalExpired)
+		}
+		raced, _, _ := store.GetCardByToken(t.Context(), openingRace.TokenID)
+		if raced.State != durable.ApprovalCardStateExpired || raced.DeliveryMessageID != "msg-from-click" || raced.DeliveryClosed || raced.CardText != "secret-opening-race" {
+			t.Fatalf("openingRace after expired Resolve = (state=%q msgID=%q closed=%v text=%q)", raced.State, raced.DeliveryMessageID, raced.DeliveryClosed, raced.CardText)
+		}
+
+		if _, err := resolver.Resolve(t.Context(), &durable.ResolveApprovalCardRequest{
+			TokenID: openingEmpty.TokenID,
+			Action:  durable.ApprovalActionApprove,
+		}); !fault.HasCode(err, ErrorCodeApprovalExpired) {
+			t.Fatalf("Resolve expired openingEmpty err = %v, want %s", err, ErrorCodeApprovalExpired)
+		}
+		emptied, _, _ := store.GetCardByToken(t.Context(), openingEmpty.TokenID)
+		wantEmpty := durable.ScrubbedApprovalCardText(openingEmpty.ToolName, openingEmpty.ToolVersion, durable.ApprovalCardStateExpired, "", openingEmpty.ArgumentsDigest, openingEmpty.PreviewDigest)
+		if emptied.State != durable.ApprovalCardStateExpired || !emptied.DeliveryClosed || emptied.CardText != wantEmpty || emptied.CardEntitiesJSON != "" {
+			t.Fatalf("openingEmpty after expired Resolve = (state=%q closed=%v text=%q entities=%q)", emptied.State, emptied.DeliveryClosed, emptied.CardText, emptied.CardEntitiesJSON)
+		}
+	})
+}

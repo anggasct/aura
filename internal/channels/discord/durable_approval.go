@@ -403,7 +403,7 @@ func (a *Adapter) resolveDurableClick(ctx context.Context, interaction *interact
 		return
 	}
 	a.respondInteractionEphemeral(ctx, interaction, notice, "", nil)
-	if latest, found, getErr := a.durableStore.GetCardByToken(ctx, tokenID); getErr == nil && found {
+	if latest, found, getErr := a.durableStore.GetCardByToken(ctx, tokenID); getErr == nil && found && !latest.DeliveryClosed {
 		if latest.DeliveryChannel == "" {
 			latest.DeliveryChannel = interaction.ChannelID
 		}

@@ -243,6 +243,7 @@ func (o *Operations) prune(ctx context.Context, call *operation.Call) (operation
 		}
 		return operation.JSONResult(map[string]any{
 			"deleted":          report.Deleted,
+			"deleted_audits":   report.DeletedAudits,
 			"preserved_audits": report.PreservedAudits,
 		})
 	})

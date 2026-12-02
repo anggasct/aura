@@ -983,3 +983,46 @@ func (s *SQLiteStore) digestMembersBatch(ctx context.Context, batch []string, ou
 	}
 	return nil
 }
+
+func (s *SQLiteStore) ReferencedEffectIDs(ctx context.Context, intentIDs []string) (map[string]bool, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "broadcast store must not be nil")
+	}
+	referenced := make(map[string]bool)
+	if len(intentIDs) == 0 {
+		return referenced, nil
+	}
+	for start := 0; start < len(intentIDs); start += digestMemberBatchSize {
+		end := min(start+digestMemberBatchSize, len(intentIDs))
+		if err := s.referencedEffectIDsBatch(ctx, intentIDs[start:end], referenced); err != nil {
+			return nil, err
+		}
+	}
+	return referenced, nil
+}
+
+func (s *SQLiteStore) referencedEffectIDsBatch(ctx context.Context, batch []string, out map[string]bool) error {
+	encoded, err := json.Marshal(batch)
+	if err != nil {
+		return fmt.Errorf("broadcast referenced effects: encode batch: %w", err)
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT DISTINCT effect_id FROM broadcast_item WHERE effect_id IS NOT NULL AND effect_id IN (SELECT value FROM json_each(?))`,
+		string(encoded),
+	)
+	if err != nil {
+		return fault.Wrap(ErrorCodeUnavailable, "read broadcast referenced effects", sqlite.Classify(err))
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var effectID string
+		if err := rows.Scan(&effectID); err != nil {
+			return fault.Wrap(ErrorCodeUnavailable, "read broadcast referenced effects", sqlite.Classify(err))
+		}
+		out[effectID] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fault.Wrap(ErrorCodeUnavailable, "read broadcast referenced effects", sqlite.Classify(err))
+	}
+	return nil
+}

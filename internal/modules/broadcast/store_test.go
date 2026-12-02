@@ -970,3 +970,64 @@ func TestSQLiteStoreReleaseWindowAtomicityAndMultiBatch(t *testing.T) {
 		}
 	})
 }
+
+func TestReferencedEffectIDsReturnsReferencedIDsAcrossBatches(t *testing.T) {
+	var nilStore *SQLiteStore
+	if _, err := nilStore.ReferencedEffectIDs(t.Context(), []string{"eff-1"}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("nil store ReferencedEffectIDs err = %v, want invalid_argument", err)
+	}
+
+	db, s := mustNewSQLiteStore(t)
+	ctx := t.Context()
+	if got, err := s.ReferencedEffectIDs(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("empty input = (%v, %v), want empty map", got, err)
+	}
+
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO session (id, owner_id, agent_id, metadata_json, created_at, updated_at) VALUES ('sess-b', 'owner-1', 'main', '{}', ?, ?)`,
+		now, now,
+	); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	for _, effID := range []string{"eff-first", "eff-batched-last"} {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO effect_intent (id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation, classification, state, request_digest, request_json, prepared_at, updated_at)
+			VALUES (?, 'sess-b', 't1', 'tc1', ?, 'discord', 'send_message', 'effectful', 'succeeded', 'dig', '{}', ?, ?)`,
+			effID, "idem-"+effID, now, now,
+		); err != nil {
+			t.Fatalf("seed effect_intent %s: %v", effID, err)
+		}
+	}
+	for _, row := range []struct {
+		id       string
+		effectID any
+	}{
+		{"item-1", "eff-first"},
+		{"item-2", "eff-batched-last"},
+		{"item-3", nil},
+	} {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO broadcast_item (id, producer, idempotency_key, content_digest, priority, destination_alias, content_json, state, not_before, attempt_count, effect_id, created_at, updated_at)
+			VALUES (?, 'cron', ?, 'cd', 'info', 'default', '{}', 'succeeded', ?, 1, ?, ?, ?)`,
+			row.id, "key-"+row.id, now, row.effectID, now, now,
+		); err != nil {
+			t.Fatalf("seed broadcast_item %s: %v", row.id, err)
+		}
+	}
+
+	queryIDs := make([]string, 0, digestMemberBatchSize+5)
+	queryIDs = append(queryIDs, "eff-first")
+	for i := range digestMemberBatchSize + 2 {
+		queryIDs = append(queryIDs, "eff-unreferenced-"+string(rune('a'+(i%26)))+time.Duration(i).String())
+	}
+	queryIDs = append(queryIDs, "eff-batched-last")
+
+	got, err := s.ReferencedEffectIDs(ctx, queryIDs)
+	if err != nil {
+		t.Fatalf("ReferencedEffectIDs: %v", err)
+	}
+	if len(got) != 2 || !got["eff-first"] || !got["eff-batched-last"] {
+		t.Fatalf("ReferencedEffectIDs = %v, want {eff-first:true, eff-batched-last:true}", got)
+	}
+}

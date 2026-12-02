@@ -372,7 +372,7 @@ func (a *Adapter) resolveDurableCallback(ctx context.Context, query *callbackQue
 	default:
 		return false, ""
 	}
-	if latest, found, getErr := a.durableStore.GetCardByToken(ctx, tokenID); getErr == nil && found {
+	if latest, found, getErr := a.durableStore.GetCardByToken(ctx, tokenID); getErr == nil && found && !latest.DeliveryClosed {
 		if latest.DeliveryChannel == "" {
 			latest.DeliveryChannel = strconv.FormatInt(query.Message.Chat.ID, 10)
 		}

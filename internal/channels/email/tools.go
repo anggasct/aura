@@ -39,18 +39,44 @@ type sendArguments struct {
 
 func SendToolDefinition() tools.Definition {
 	return tools.Definition{
-		Name:         SendToolName,
-		Version:      tools.Version,
-		Description:  "Send an outbound email with recipient, subject, and body via a configured email account.",
-		Channel:      principal.ChannelEmail,
-		Schema:       []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/email_send/v1","type":"object","properties":{"account":{"type":"string","minLength":1,"maxLength":64},"to":{"type":"string","minLength":3,"maxLength":254},"subject":{"type":"string","minLength":1,"maxLength":160},"body":{"type":"string","minLength":1,"maxLength":65536}},"required":["to","subject","body"],"additionalProperties":false}`),
-		Effectful:    true,
-		OptIn:        true,
-		ExternalSink: true,
-		ExactDisplay: true,
-		Display:      []string{"to", "account", "subject", "body"},
-		Validator:    validateSendArguments,
+		Name:           SendToolName,
+		Version:        tools.Version,
+		Description:    "Send an outbound email with recipient, subject, and body via a configured email account.",
+		Channel:        principal.ChannelEmail,
+		Schema:         []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/email_send/v1","type":"object","properties":{"account":{"type":"string","minLength":1,"maxLength":64},"to":{"type":"string","minLength":3,"maxLength":254},"subject":{"type":"string","minLength":1,"maxLength":160},"body":{"type":"string","minLength":1,"maxLength":65536}},"required":["to","subject","body"],"additionalProperties":false}`),
+		Effectful:      true,
+		OptIn:          true,
+		ExternalSink:   true,
+		ExactDisplay:   true,
+		Display:        []string{"to", "account", "subject", "body"},
+		Validator:      validateSendArguments,
+		EffectMetadata: sendEffectMetadata,
 	}
+}
+
+func sendEffectMetadata(sessionID, idemKey string, arguments json.RawMessage) (map[string]string, error) {
+	var args sendArguments
+	if err := json.Unmarshal(arguments, &args); err != nil {
+		return nil, err
+	}
+	to := normalizeEmailAddress(args.To)
+	if to == "" {
+		return nil, errors.New("recipient email must not be empty")
+	}
+	meta := map[string]string{
+		"recipient_email": to,
+	}
+	body := cleanBody(args.Body)
+	if sessionID != "" && idemKey != "" && body != "" {
+		base := freshKeyPrefix + idemKey
+		op := sendOperation{
+			To:      to,
+			Subject: freshSubject(args.Subject),
+			Body:    body,
+		}
+		meta["inner_idempotency_key"] = idempotencyKey(base, sessionID, "|"+op.To+"|"+op.Subject, &op)
+	}
+	return meta, nil
 }
 
 type workflowSendSchema struct {

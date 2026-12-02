@@ -2414,25 +2414,65 @@ func sweepRetention(ctx context.Context, cfg *appconfig.Config, db *sql.DB, arti
 	return swept, nil
 }
 
-func runRetentionSweeps(ctx context.Context, cfg *appconfig.Config, db *sql.DB, artifactRoot string, logger *slog.Logger) {
-	sweep := func() {
-		now := time.Now().UTC()
-		swept, err := sweepRetention(ctx, cfg, db, artifactRoot, now)
-		if err != nil {
-			logger.WarnContext(ctx, "retention sweep failed", "component", "access", "error", err)
-			return
-		}
+func runRetentionSweepOnce(ctx context.Context, cfg *appconfig.Config, db *sql.DB, artifactRoot string, logger *slog.Logger, now time.Time) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	now = now.UTC()
+	swept, err := sweepRetention(ctx, cfg, db, artifactRoot, now)
+	if err != nil {
+		logger.WarnContext(ctx, "retention sweep failed", "component", "access", "error", err)
+	} else {
 		logger.InfoContext(ctx, "retention sweep", "component", "access", "trusted", swept[principal.ClassTrusted], "public", swept[principal.ClassPublic])
-		if db != nil && cfg != nil && cfg.Tools != nil {
-			retention := time.Duration(cfg.Tools.Exec.Background.Retention)
-			if retention > 0 {
-				if pruned, err := shellexec.NewJobStore(db, nil).PruneTerminal(ctx, now.Add(-retention)); err != nil {
-					logger.WarnContext(ctx, "exec job retention sweep failed", "component", "shellexec", "error", err)
-				} else if pruned > 0 {
-					logger.InfoContext(ctx, "exec job retention sweep", "component", "shellexec", "pruned", pruned)
-				}
+	}
+	if db != nil && cfg != nil && cfg.Tools != nil {
+		retention := time.Duration(cfg.Tools.Exec.Background.Retention)
+		if retention > 0 {
+			if pruned, err := shellexec.NewJobStore(db, nil).PruneTerminal(ctx, now.Add(-retention)); err != nil {
+				logger.WarnContext(ctx, "exec job retention sweep failed", "component", "shellexec", "error", err)
+			} else if pruned > 0 {
+				logger.InfoContext(ctx, "exec job retention sweep", "component", "shellexec", "pruned", pruned)
 			}
 		}
+	}
+	if db != nil {
+		if err := pruneEffectJournal(ctx, db, logger, now); err != nil {
+			logger.WarnContext(ctx, "effect retention sweep failed", "component", "effect", "error", err)
+		}
+	}
+}
+
+func pruneEffectJournal(ctx context.Context, db *sql.DB, logger *slog.Logger, now time.Time) error {
+	retainedOwners, err := newDurableEffectOwners(db)
+	if err != nil {
+		return err
+	}
+	journal, err := effect.NewJournal(db, effect.Options{
+		Logger: logger,
+		Turns:  turnstore.NewTurnStore(db),
+	}, effect.WithRetainedOwners(retainedOwners))
+	if err != nil {
+		return err
+	}
+	report, err := journal.Prune(ctx, now.Add(-effect.DefaultTerminalRetention))
+	if err != nil {
+		return err
+	}
+	if report.Deleted > 0 || report.DeletedAudits > 0 {
+		logger.InfoContext(ctx, "effect retention sweep",
+			"component", "effect",
+			"deleted", report.Deleted,
+			"deleted_audits", report.DeletedAudits,
+			"preserved_audits", report.PreservedAudits,
+			"preserved_retained", report.PreservedRetained,
+		)
+	}
+	return nil
+}
+
+func runRetentionSweeps(ctx context.Context, cfg *appconfig.Config, db *sql.DB, artifactRoot string, logger *slog.Logger) {
+	sweep := func() {
+		runRetentionSweepOnce(ctx, cfg, db, artifactRoot, logger, time.Now().UTC())
 	}
 	sweep()
 	ticker := time.NewTicker(retentionSweepInterval)
@@ -5101,6 +5141,7 @@ func newDurableEffectOwners(db *sql.DB) (effect.RetainedOwnerCheck, error) {
 		runs,
 		effect.WithWorkflowRunKeys(wfStore.DurableKeysByRunIDs),
 		effect.WithBroadcastDigestMembers(bcstStore.DigestMemberIDsByParents),
+		effect.WithReferencedIntentIDs(bcstStore.ReferencedEffectIDs),
 	)
 }
 

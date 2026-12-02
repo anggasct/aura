@@ -216,14 +216,31 @@ func (s *ApprovalCardStore) TransitionCardTerminal(ctx context.Context, tokenID,
 	var transitioned bool
 	var card *durable.ApprovalCard
 	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		existing, found, getErr := s.GetCardByToken(txCtx, tokenID)
+		if getErr != nil {
+			return getErr
+		}
+		if !found {
+			return nil
+		}
+		if existing.State != durable.ApprovalCardStateOpening && existing.State != durable.ApprovalCardStatePending {
+			card = existing
+			return nil
+		}
+		scrubbed := durable.ScrubbedApprovalCardText(
+			existing.ToolName, existing.ToolVersion, state, existing.Decision,
+			existing.ArgumentsDigest, existing.PreviewDigest,
+		)
 		res, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
 			UPDATE durable_approval_card
 			SET state = ?,
 			    resolved_at = ?,
 			    full_arguments_text = NULL,
-			    delivery_closed = CASE WHEN delivery_message_id = '' THEN 1 ELSE delivery_closed END
+			    delivery_closed = CASE WHEN delivery_message_id = '' THEN 1 ELSE delivery_closed END,
+			    card_text = CASE WHEN delivery_message_id = '' OR delivery_closed = 1 THEN ? ELSE card_text END,
+			    card_entities_json = CASE WHEN delivery_message_id = '' OR delivery_closed = 1 THEN '' ELSE card_entities_json END
 			WHERE token_id = ? AND state IN ('opening', 'pending')`,
-			state, resolvedAt.UTC().Format(time.RFC3339Nano), tokenID)
+			state, resolvedAt.UTC().Format(time.RFC3339Nano), scrubbed, tokenID)
 		if execErr != nil {
 			return fmt.Errorf("transition approval card terminal: %w", execErr)
 		}
@@ -251,12 +268,35 @@ func (s *ApprovalCardStore) MarkDeliveryClosed(ctx context.Context, tokenID stri
 	if s == nil || s.db == nil {
 		return invalidArgument("approval card store requires a database")
 	}
-	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx,
-		`UPDATE durable_approval_card SET delivery_closed = 1 WHERE token_id = ?`, tokenID)
-	if err != nil {
-		return fmt.Errorf("mark approval card delivery closed: %w", err)
-	}
-	return nil
+	return dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		card, found, err := s.GetCardByToken(txCtx, tokenID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return nil
+		}
+		if durable.IsTerminalApprovalCardState(card.State) {
+			scrubbed := durable.ScrubbedApprovalCardText(
+				card.ToolName, card.ToolVersion, card.State, card.Decision,
+				card.ArgumentsDigest, card.PreviewDigest,
+			)
+			if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+				UPDATE durable_approval_card
+				SET delivery_closed = 1,
+				    card_text = ?,
+				    card_entities_json = ''
+				WHERE token_id = ?`, scrubbed, tokenID); execErr != nil {
+				return fmt.Errorf("mark approval card delivery closed: %w", execErr)
+			}
+			return nil
+		}
+		if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx,
+			`UPDATE durable_approval_card SET delivery_closed = 1 WHERE token_id = ?`, tokenID); execErr != nil {
+			return fmt.Errorf("mark approval card delivery closed: %w", execErr)
+		}
+		return nil
+	})
 }
 
 func (s *ApprovalCardStore) HasPendingForRun(ctx context.Context, runKey string) (bool, error) {

@@ -336,6 +336,43 @@ func TestEffectsPruneAndWriteGuard(t *testing.T) {
 		Input:    json.RawMessage(`{}`),
 	})
 
+	audited := f.seedUnknownIntent(t, "prune-audit-1")
+	if _, err := f.journal.ResolveByOperator(t.Context(), &effect.OperatorResolutionRequest{
+		IntentID:  audited.ID,
+		Succeeded: true,
+		OwnerID:   operationtest.OwnerID,
+		Reason:    "old audit",
+	}); err != nil {
+		t.Fatalf("ResolveByOperator: %v", err)
+	}
+	if _, err := f.rig.DB.ExecContext(t.Context(), `
+		UPDATE effect_intent
+		SET finished_at = '2000-01-01T00:00:00Z', updated_at = '2000-01-01T00:00:00Z'
+		WHERE id = ?`, audited.ID); err != nil {
+		t.Fatalf("age audited intent: %v", err)
+	}
+	if _, err := f.rig.DB.ExecContext(t.Context(), `
+		UPDATE effect_approval
+		SET issued_at = '2000-01-01T00:00:00Z', expires_at = '2000-01-01T00:00:00Z', consumed_at = '2000-01-01T00:00:00Z'
+		WHERE intent_id = ?`, audited.ID); err != nil {
+		t.Fatalf("age audited approval: %v", err)
+	}
+	pruneOut, err := f.rig.Registry.Invoke(t.Context(), "effects.prune", cliCall(`{}`, ""))
+	if err != nil {
+		t.Fatalf("effects.prune: %v", err)
+	}
+	var report struct {
+		Deleted         int `json:"deleted"`
+		DeletedAudits   int `json:"deleted_audits"`
+		PreservedAudits int `json:"preserved_audits"`
+	}
+	if err := json.Unmarshal(pruneOut.Data, &report); err != nil {
+		t.Fatalf("decode prune report %s: %v", pruneOut.Data, err)
+	}
+	if report.Deleted != 0 || report.DeletedAudits != 1 || report.PreservedAudits != 0 {
+		t.Fatalf("prune report = %+v, want Deleted=0 DeletedAudits=1 PreservedAudits=0", report)
+	}
+
 	listOut, err := f.rig.Registry.Invoke(t.Context(), "effects.list", cliCall(`{"state":"succeeded"}`, ""))
 	if err != nil {
 		t.Fatalf("list after prune: %v", err)

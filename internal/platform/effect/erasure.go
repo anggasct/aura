@@ -14,7 +14,7 @@ import (
 const (
 	emailEffectMatch = `substr(?1, 1, 6) = 'email:' AND json_valid(request_json) AND (
 		(provider = 'email' AND lower(json_extract(request_json, '$.to')) = substr(?1, 7))
-		OR (provider = 'builtin-tools' AND operation = 'email_send' AND lower(json_extract(request_json, '$.arguments.to')) = substr(?1, 7)))`
+		OR (provider = 'builtin-tools' AND operation = 'email_send' AND lower(COALESCE(json_extract(request_json, '$.recipient_email'), json_extract(request_json, '$.arguments.to'))) = substr(?1, 7)))`
 
 	emailEffectIDs = `SELECT id FROM effect_intent WHERE ` + emailEffectMatch
 )

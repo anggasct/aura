@@ -407,8 +407,8 @@ func createApprovedRetry(ctx context.Context, q sqlite.Querier, turns TurnStore,
 	if err != nil {
 		return nil, err
 	}
-	requestDigest := digestRequest(normalizedRequest)
-	if requestDigest != intent.RequestDigest {
+	requestDigest := intent.RequestDigest
+	if !intent.RequestRedacted && digestRequest(normalizedRequest) != intent.RequestDigest {
 		return nil, codedError(ErrorCodeApprovalInvalid, "effect: stored request does not match approval digest", nil)
 	}
 	newID, err := randomID()
@@ -457,27 +457,28 @@ func createApprovedRetry(ctx context.Context, q sqlite.Querier, turns TurnStore,
 	}
 	_, err = q.ExecContext(ctx, insertIntentSQLWithRetry,
 		newID, intent.SessionID, intent.TurnID, intent.ToolCallID, newKey, intent.Provider, intent.Operation,
-		string(intent.Classification), string(StatePrepared), requestDigest, string(normalizedRequest), intent.ID,
+		string(intent.Classification), string(StatePrepared), requestDigest, string(normalizedRequest), boolToInt(intent.RequestRedacted), intent.ID,
 		fmtTime(now), fmtTime(now),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("effect: insert retry intent: %w", err)
 	}
 	return &Intent{
-		ID:             newID,
-		SessionID:      intent.SessionID,
-		TurnID:         intent.TurnID,
-		ToolCallID:     intent.ToolCallID,
-		IdempotencyKey: newKey,
-		Provider:       intent.Provider,
-		Operation:      intent.Operation,
-		Classification: intent.Classification,
-		State:          StatePrepared,
-		RequestDigest:  requestDigest,
-		RequestJSON:    normalizedRequest,
-		RetryOf:        intent.ID,
-		PreparedAt:     now,
-		UpdatedAt:      now,
+		ID:              newID,
+		SessionID:       intent.SessionID,
+		TurnID:          intent.TurnID,
+		ToolCallID:      intent.ToolCallID,
+		IdempotencyKey:  newKey,
+		Provider:        intent.Provider,
+		Operation:       intent.Operation,
+		Classification:  intent.Classification,
+		State:           StatePrepared,
+		RequestDigest:   requestDigest,
+		RequestJSON:     normalizedRequest,
+		RequestRedacted: intent.RequestRedacted,
+		RetryOf:         intent.ID,
+		PreparedAt:      now,
+		UpdatedAt:       now,
 	}, nil
 }
 
