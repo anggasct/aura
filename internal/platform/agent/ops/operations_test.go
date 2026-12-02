@@ -53,9 +53,7 @@ func TestAgentsListAndShow(t *testing.T) {
 		t.Fatalf("agents.list: %v", err)
 	}
 	var listed struct {
-		Rows []struct {
-			ID string `json:"id"`
-		} `json:"rows"`
+		Rows []map[string]any `json:"rows"`
 	}
 	if err := json.Unmarshal(res.Data, &listed); err != nil {
 		t.Fatalf("decode agents.list: %v", err)
@@ -63,19 +61,31 @@ func TestAgentsListAndShow(t *testing.T) {
 	if len(listed.Rows) < 4 {
 		t.Fatalf("agents.list rows = %d, want at least 4 builtins", len(listed.Rows))
 	}
+	for _, row := range listed.Rows {
+		if _, ok := row["routing_tags"]; !ok {
+			t.Fatalf("agents.list row missing routing_tags: %+v", row)
+		}
+		if _, ok := row["capabilities"]; ok {
+			t.Fatalf("agents.list row unexpectedly contains capabilities: %+v", row)
+		}
+	}
 
 	show, err := rig.Registry.Invoke(t.Context(), "agents.show", &operation.Call{Caller: cliCaller, Input: json.RawMessage(`{"id":"engineer"}`)})
 	if err != nil {
 		t.Fatalf("agents.show: %v", err)
 	}
 	var shown struct {
-		ID string `json:"id"`
+		ID          string   `json:"id"`
+		RoutingTags []string `json:"routing_tags"`
 	}
 	if err := json.Unmarshal(show.Data, &shown); err != nil {
 		t.Fatalf("decode agents.show: %v", err)
 	}
 	if shown.ID != "engineer" {
 		t.Fatalf("agents.show id = %q, want engineer", shown.ID)
+	}
+	if !slices.Contains(shown.RoutingTags, auraagent.RoutingTagRepositoryRead) {
+		t.Fatalf("agents.show routing_tags = %v, want %q", shown.RoutingTags, auraagent.RoutingTagRepositoryRead)
 	}
 
 	_, err = rig.Registry.Invoke(t.Context(), "agents.show", &operation.Call{Caller: cliCaller, Input: json.RawMessage(`{"id":"missing"}`)})
@@ -258,10 +268,13 @@ func TestAgentsShowUnavailableTools(t *testing.T) {
 		if err := json.Unmarshal(res.Data, &raw); err != nil {
 			t.Fatalf("decode raw: %v", err)
 		}
-		for _, key := range []string{"id", "description", "instructions", "model_route", "tools", "unavailable_tools", "capabilities", "plugins", "turn_timeout"} {
+		for _, key := range []string{"id", "description", "instructions", "model_route", "tools", "unavailable_tools", "routing_tags", "plugins", "turn_timeout"} {
 			if _, ok := raw[key]; !ok {
 				t.Errorf("agents.show missing key %q", key)
 			}
+		}
+		if _, ok := raw["capabilities"]; ok {
+			t.Errorf("agents.show unexpectedly contains legacy capabilities key")
 		}
 		var unavailable []string
 		if err := json.Unmarshal(raw["unavailable_tools"], &unavailable); err != nil {

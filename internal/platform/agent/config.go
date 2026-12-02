@@ -75,7 +75,7 @@ type Persona struct {
 	SoulFile        string                  `json:"soul_file"`
 	Soul            string                  `json:"-"`
 	Tools           []string                `json:"tools"`
-	Capabilities    []string                `json:"capabilities"`
+	RoutingTags     []string                `json:"routing_tags"`
 	ModelRoute      string                  `json:"model_route"`
 	AdaptiveRouting *PersonaAdaptiveRouting `json:"adaptive_routing,omitempty"`
 	MemoryScope     string                  `json:"memory_scope,omitempty"`

@@ -29,11 +29,12 @@ const (
 
 	toolRuleMaxOutputBytes = 64 * 1024
 	toolRuleTimeout        = 30 * time.Minute
+	maxListedAllowedTools  = 24
 )
 
 const (
 	startRunSchema       = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_start_run/v1","type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":120},"focus":{"type":"string","maxLength":100},"steps":{"type":"array","maxItems":24,"items":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":80},"status":{"type":"string","enum":["pending","in_progress","done","skipped","failed"]},"owner_worker":{"type":"string","maxLength":32}},"required":["title","status"],"additionalProperties":false}},"max_workers":{"type":"integer","minimum":1,"maximum":12},"max_messages":{"type":"integer","minimum":8,"maximum":512},"max_tokens":{"type":"integer","minimum":1000,"maximum":10000000},"timeout_seconds":{"type":"integer","minimum":60,"maximum":14400}},"required":["title"],"additionalProperties":false}`
-	spawnWorkerSchema    = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_spawn_worker/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"worker_name":{"type":"string","minLength":1,"maxLength":24},"agent_id":{"type":"string","maxLength":64},"task":{"type":"string","minLength":1,"maxLength":4000},"capabilities":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"budget_tokens":{"type":"integer","minimum":1000},"timeout_seconds":{"type":"integer","minimum":10}},"required":["run_id","worker_name","task"],"additionalProperties":false}`
+	spawnWorkerSchema    = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_spawn_worker/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"worker_name":{"type":"string","minLength":1,"maxLength":24},"agent_id":{"type":"string","maxLength":64},"task":{"type":"string","minLength":1,"maxLength":4000},"tools":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"budget_tokens":{"type":"integer","minimum":1000},"timeout_seconds":{"type":"integer","minimum":10}},"required":["run_id","worker_name","task"],"additionalProperties":false}`
 	updateStepsSchema    = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_update_steps/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"focus":{"type":"string","maxLength":100},"steps":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":80},"status":{"type":"string","enum":["pending","in_progress","done","skipped","failed"]},"owner_worker":{"type":"string","maxLength":32}},"required":["title","status"],"additionalProperties":false}}},"required":["run_id","steps"],"additionalProperties":false}`
 	verifyProposalSchema = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_verify_proposal/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"proposal_summary":{"type":"string","minLength":1,"maxLength":4000},"artifact_refs":{"type":"array","maxItems":16,"items":{"type":"string","minLength":1,"maxLength":256}},"acceptance_criteria":{"type":"array","maxItems":16,"items":{"type":"string","minLength":1,"maxLength":400}},"timeout_seconds":{"type":"integer","minimum":10}},"required":["run_id","proposal_summary"],"additionalProperties":false}`
 	finishRunSchema      = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_finish_run/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"state":{"type":"string","enum":["succeeded","failed","cancelled"]}},"required":["run_id","state"],"additionalProperties":false}`
@@ -61,13 +62,13 @@ func ToolDefinitions() []tools.Definition {
 			Name:          SpawnWorkerToolName,
 			Version:       tools.Version,
 			Schema:        json.RawMessage(spawnWorkerSchema),
-			Description:   "Spawn a named specialist worker bound to a Command Center run with strictly attenuated capabilities.",
+			Description:   "Spawn a named specialist worker bound to a Command Center run with strictly attenuated tools.",
 			OptIn:         true,
 			OwnerOptIn:    true,
 			Orchestration: true,
 			ExternalSink:  true,
 			ExactDisplay:  true,
-			Display:       []string{"run_id", "worker_name", "agent_id", "capabilities", "budget_tokens", "timeout_seconds", "task"},
+			Display:       []string{"run_id", "worker_name", "agent_id", "tools", "budget_tokens", "timeout_seconds", "task"},
 			OutputTaint:   outputTaints,
 			Validator:     validateSpawnWorkerArgs,
 		},
@@ -256,22 +257,73 @@ func (p *toolProvider) execStartRun(ctx context.Context, req *toolbroker.ToolReq
 	return marshalToolResult(snap, snap.Tainted)
 }
 
-func intersectCapabilities(a, b []string) []string {
+func isForbiddenWorkerTool(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch lower {
+	case "spawn_child", "wait_children", "message_child",
+		StartRunToolName, SpawnWorkerToolName, UpdateStepsToolName, VerifyProposalToolName, FinishRunToolName:
+		return true
+	}
+	return strings.HasPrefix(lower, "workflow_") || strings.HasPrefix(lower, "aura_")
+}
+
+func intersectAllowedWorkerTools(a, b []string) []string {
 	if len(a) == 0 || len(b) == 0 {
 		return nil
 	}
 	allowed := make(map[string]struct{}, len(b))
 	for _, name := range b {
-		allowed[name] = struct{}{}
-	}
-	out := make([]string, 0, min(len(a), len(b)))
-	for _, name := range a {
-		if _, ok := allowed[name]; ok {
-			out = append(out, name)
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if lower != "" && !isForbiddenWorkerTool(lower) {
+			allowed[lower] = struct{}{}
 		}
 	}
+	out := make([]string, 0, min(len(a), len(b)))
+	seen := make(map[string]struct{}, min(len(a), len(b)))
+	for _, name := range a {
+		trimmed := strings.TrimSpace(name)
+		lower := strings.ToLower(trimmed)
+		if lower == "" || isForbiddenWorkerTool(lower) {
+			continue
+		}
+		if _, ok := allowed[lower]; !ok {
+			continue
+		}
+		if _, dup := seen[lower]; dup {
+			continue
+		}
+		seen[lower] = struct{}{}
+		out = append(out, trimmed)
+	}
 	slices.Sort(out)
-	return slices.Compact(out)
+	return out
+}
+
+func formatAllowedWorkerTools(allowed []string) string {
+	if len(allowed) == 0 {
+		return "allowed tools: none"
+	}
+	if len(allowed) <= maxListedAllowedTools {
+		return "allowed tools: " + strings.Join(allowed, ", ")
+	}
+	return fmt.Sprintf("allowed tools: %s, ... (%d total)", strings.Join(allowed[:maxListedAllowedTools], ", "), len(allowed))
+}
+
+func validateRequestedWorkerTools(requested, allowed []string) error {
+	if len(requested) == 0 {
+		return nil
+	}
+	allowedSet := make(map[string]struct{}, len(allowed))
+	for _, name := range allowed {
+		allowedSet[strings.ToLower(strings.TrimSpace(name))] = struct{}{}
+	}
+	for _, reqTool := range requested {
+		lower := strings.ToLower(strings.TrimSpace(reqTool))
+		if _, ok := allowedSet[lower]; !ok {
+			return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "requested tool %q is not allowed for worker spawn (%s)", reqTool, formatAllowedWorkerTools(allowed))
+		}
+	}
+	return nil
 }
 
 func (p *toolProvider) execSpawnWorker(ctx context.Context, req *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
@@ -286,7 +338,7 @@ func (p *toolProvider) execSpawnWorker(ctx context.Context, req *toolbroker.Tool
 		WorkerName     string   `json:"worker_name"`
 		AgentID        string   `json:"agent_id"`
 		Task           string   `json:"task"`
-		Capabilities   []string `json:"capabilities"`
+		Tools          []string `json:"tools"`
 		BudgetTokens   int64    `json:"budget_tokens"`
 		TimeoutSeconds int      `json:"timeout_seconds"`
 	}
@@ -296,16 +348,19 @@ func (p *toolProvider) execSpawnWorker(ctx context.Context, req *toolbroker.Tool
 	if p.agentTools == nil {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "agent tool resolver is unavailable")
 	}
-	parentCaps, ok := p.agentTools.EffectiveOwnerTools(strings.TrimSpace(req.AgentID))
+	parentTools, ok := p.agentTools.EffectiveOwnerTools(strings.TrimSpace(req.AgentID))
 	if !ok {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "parent agent %q is not eligible", req.AgentID)
 	}
 	targetAgent := cmp.Or(strings.TrimSpace(args.AgentID), strings.TrimSpace(req.AgentID))
-	targetCaps, ok := p.agentTools.EffectiveOwnerTools(targetAgent)
+	targetTools, ok := p.agentTools.EffectiveOwnerTools(targetAgent)
 	if !ok {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "target agent %q is not eligible", targetAgent)
 	}
-	effectiveParentCaps := intersectCapabilities(parentCaps, targetCaps)
+	effectiveParentTools := intersectAllowedWorkerTools(parentTools, targetTools)
+	if err := validateRequestedWorkerTools(args.Tools, effectiveParentTools); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
 	parentInvocation := strings.TrimSpace(req.EventInvocation)
 	if parentInvocation == "" {
 		parentInvocation = strings.TrimSpace(req.TurnID)
@@ -327,8 +382,8 @@ func (p *toolProvider) execSpawnWorker(ctx context.Context, req *toolbroker.Tool
 		OwnerID:               req.PrincipalID,
 		TargetAgentID:         targetAgent,
 		Task:                  args.Task,
-		RequestedCapabilities: args.Capabilities,
-		ParentCapabilities:    effectiveParentCaps,
+		RequestedCapabilities: args.Tools,
+		ParentCapabilities:    effectiveParentTools,
 		BudgetTokens:          args.BudgetTokens,
 		Timeout:               time.Duration(args.TimeoutSeconds) * time.Second,
 		WakeupDepth:           req.WakeupDepth,
@@ -613,7 +668,7 @@ func validateStartRunArgs(raw json.RawMessage) (json.RawMessage, error) {
 }
 
 func validateSpawnWorkerArgs(raw json.RawMessage) (json.RawMessage, error) {
-	fields, err := validateStrictArgs(raw, "run_id", "worker_name", "agent_id", "task", "capabilities", "budget_tokens", "timeout_seconds")
+	fields, err := validateStrictArgs(raw, "run_id", "worker_name", "agent_id", "task", "tools", "budget_tokens", "timeout_seconds")
 	if err != nil {
 		return nil, err
 	}
@@ -625,7 +680,7 @@ func validateSpawnWorkerArgs(raw json.RawMessage) (json.RawMessage, error) {
 	if name, ok := fields["worker_name"].(string); !ok || !ValidWorkerName(name) {
 		return nil, Errorf(ErrorCodeInvalidArgument, "invalid worker_name")
 	}
-	if err := validateOptionalStringArray(fields, "capabilities", 64, 64); err != nil {
+	if err := validateOptionalStringArray(fields, "tools", 64, 64); err != nil {
 		return nil, err
 	}
 	if err := validateOptionalIntRange(fields, "budget_tokens", 1000, 0); err != nil {

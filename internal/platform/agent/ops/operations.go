@@ -94,7 +94,7 @@ func (o *Operations) agentsList(ctx context.Context, _ *operation.Call) (operati
 		definition := &definitions[i]
 		rows = append(rows, map[string]any{
 			"id":           definition.ID,
-			"capabilities": strings.Join(definition.Capabilities, ", "),
+			"routing_tags": strings.Join(definition.RoutingTags, ", "),
 			"tools":        strings.Join(definition.Tools, ", "),
 			"model_route":  routeLabel(definition.ModelRoute),
 		})
@@ -153,7 +153,7 @@ func (o *Operations) agentsShow(ctx context.Context, call *operation.Call) (oper
 		"instructions": definition.Instructions,
 		"model_route":  routeLabel(definition.ModelRoute),
 		"tools":        definition.Tools,
-		"capabilities": definition.Capabilities,
+		"routing_tags": definition.RoutingTags,
 		"plugins":      definition.Plugins,
 		"turn_timeout": turnTimeout,
 	}

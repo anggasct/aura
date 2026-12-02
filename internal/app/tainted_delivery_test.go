@@ -410,7 +410,7 @@ func newBroadcastPreviewRegistry(t *testing.T, withKnowledge, withCapabilitiesAn
 		persona.Knowledge = []string{"notes"}
 	}
 	if withCapabilitiesAndHelper {
-		persona.Capabilities = []string{auraagent.CapabilityWebSearch}
+		persona.RoutingTags = []string{auraagent.RoutingTagWebSearch}
 		cfg.Agents.Definitions = []auraagent.Persona{
 			persona,
 			{

@@ -196,7 +196,7 @@ func TestRegistryBuiltinsResolvePerCapability(t *testing.T) {
 	if len(definitions) != 4 {
 		t.Fatalf("definitions = %d, want the four builtins", len(definitions))
 	}
-	definition, err := registry.Resolve([]string{auraagent.CapabilityRepositoryWrite}, nil)
+	definition, err := registry.Resolve([]string{auraagent.RoutingTagRepositoryWrite}, nil)
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}

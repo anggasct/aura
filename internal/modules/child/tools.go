@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -21,12 +22,13 @@ import (
 )
 
 const (
-	spawnToolDescription   = "Delegate a bounded task to an isolated subagent child session. Supports synchronous execution (background: false, default) or parallel background fan-out (background: true, collect with wait_children). Keep task concise when operating on a tainted conversation where approval applies."
+	spawnToolDescription   = "Delegate a bounded task to an isolated subagent child session. Specify optional tools as allowlisted tool names from the intersection of the parent and target persona tools (not host capability names). Supports synchronous execution (background: false, default) or parallel background fan-out (background: true, collect with wait_children). Keep task concise when operating on a tainted conversation where approval applies."
 	waitToolDescription    = "Wait for one or more spawned child subagents owned by this session to settle and return their results."
 	messageToolDescription = "Send follow-up instructions or a mid-flight revision (interrupt: true) to an existing child subagent owned by this session, continuing on the same child session without widening grants. Keep message concise when operating on a tainted conversation where approval applies."
 
 	childToolRuleMaxOutputBytes = 64 * 1024
 	childToolRuleTimeout        = 30 * time.Minute
+	maxListedAllowedTools       = 24
 )
 
 type TaintReader interface {
@@ -67,7 +69,7 @@ func ToolDefinitions() []tools.Definition {
 			Orchestration: true,
 			ExternalSink:  true,
 			ExactDisplay:  true,
-			Display:       []string{"agent_id", "background", "capabilities", "budget_tokens", "timeout_seconds", "task"},
+			Display:       []string{"agent_id", "background", "tools", "budget_tokens", "timeout_seconds", "task"},
 			OutputTaint:   spawnOutputTaints,
 			Validator:     validateSpawnArgs,
 		},
@@ -259,13 +261,13 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 	if targetAgent == "" {
 		targetAgent = parentAgent
 	}
-	parentGrants, err := p.resolveAllowedGrants(parentAgent, targetAgent, args.Capabilities)
+	parentGrants, err := p.resolveAllowedGrants(parentAgent, targetAgent, args.Tools)
 	if err != nil {
 		return toolbroker.ToolResult{}, mapChildToolError(err)
 	}
-	requestedGrants := make([]Grant, 0, len(args.Capabilities))
-	for _, capName := range args.Capabilities {
-		requestedGrants = append(requestedGrants, Grant{Capability: strings.TrimSpace(capName)})
+	requestedGrants := make([]Grant, 0, len(args.Tools))
+	for _, toolName := range args.Tools {
+		requestedGrants = append(requestedGrants, Grant{Capability: strings.TrimSpace(toolName)})
 	}
 	parentInvocation := strings.TrimSpace(request.TurnID)
 	if parentInvocation == "" {
@@ -557,7 +559,7 @@ func (p *toolProvider) resolveAllowedGrants(parentAgent, targetAgent string, req
 		if len(requested) == 0 {
 			return nil, nil
 		}
-		return nil, Errorf(ErrorCodeChildSpawnDenied, "child capability resolver is not configured")
+		return nil, Errorf(ErrorCodeChildSpawnDenied, "child tool resolver is not configured")
 	}
 	parentTools, ok := p.deps.AgentTools.EffectiveOwnerTools(parentAgent)
 	if !ok {
@@ -597,10 +599,25 @@ func (p *toolProvider) resolveAllowedGrants(parentAgent, targetAgent string, req
 	for _, req := range requested {
 		lower := strings.ToLower(strings.TrimSpace(req))
 		if _, ok := seen[lower]; !ok {
-			return nil, Errorf(ErrorCodeChildSpawnDenied, "requested capability %q is outside parent and target persona grants", req)
+			return nil, Errorf(ErrorCodeChildSpawnDenied, "requested tool %q is not allowed for parent %q and target %q (%s)", req, parentAgent, targetAgent, formatAllowedGrantTools(allowed))
 		}
 	}
 	return allowed, nil
+}
+
+func formatAllowedGrantTools(allowed []Grant) string {
+	if len(allowed) == 0 {
+		return "allowed tools: none"
+	}
+	limit := min(len(allowed), maxListedAllowedTools)
+	names := make([]string, limit)
+	for i := range limit {
+		names[i] = allowed[i].Capability
+	}
+	if len(allowed) <= maxListedAllowedTools {
+		return "allowed tools: " + strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("allowed tools: %s, ... (%d total)", strings.Join(names, ", "), len(allowed))
 }
 
 func (p *toolProvider) logger() *slog.Logger {

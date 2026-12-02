@@ -54,13 +54,13 @@ func TestAgentsListPrintsRegisteredDefinitions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agents list: %v", err)
 	}
-	for _, want := range []string{"main", "engineer", "reviewer", "researcher"} {
+	for _, want := range []string{"ROUTING_TAGS", "main", "engineer", "reviewer", "researcher"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("agents list output lacks %q:\n%s", want, out)
 		}
 	}
 	if !strings.Contains(out, "repository.write") || !strings.Contains(out, "web.search") {
-		t.Errorf("agents list output lacks capabilities:\n%s", out)
+		t.Errorf("agents list output lacks routing tags:\n%s", out)
 	}
 }
 
@@ -70,7 +70,7 @@ func TestAgentsShowPrintsOneDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agents show: %v", err)
 	}
-	for _, want := range []string{"id: engineer", "instructions:", "model_route: primary", "repository.read"} {
+	for _, want := range []string{"id: engineer", "instructions:", "model_route: primary", "routing_tags:", "repository.read"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("agents show output lacks %q:\n%s", want, out)
 		}
@@ -95,7 +95,7 @@ agents:
   definitions:
     - id: engineer
       instructions: "Custom engineer instructions"
-      capabilities: [repository.read]
+      routing_tags: [repository.read]
       model_route: primary
 `
 	gf := &GlobalFlags{ConfigPath: writeAgentsConfig(t, agents)}
@@ -107,7 +107,7 @@ agents:
 		t.Errorf("override did not replace the builtin entry:\n%s", out)
 	}
 	if strings.Contains(out, "shell.execute") {
-		t.Errorf("overridden engineer still declares dropped capabilities:\n%s", out)
+		t.Errorf("overridden engineer still declares dropped routing tags:\n%s", out)
 	}
 }
 
@@ -118,11 +118,12 @@ agents:
     - id: broken
       description: broken
       instructions: x
-      capabilities: [kernel.root]
+      routing_tags: [kernel.root]
 `
 	gf := &GlobalFlags{ConfigPath: writeAgentsConfig(t, agents)}
-	if _, err := runAgentsCommand(t, gf, "list"); err == nil {
-		t.Fatal("agents list accepted an unknown capability")
+	_, err := runAgentsCommand(t, gf, "list")
+	if !fault.HasCode(err, auraagent.ErrorCodeUnknownRoutingTag) {
+		t.Fatalf("agents list unknown routing tag err = %v, want %s", err, auraagent.ErrorCodeUnknownRoutingTag)
 	}
 	if _, err := appconfig.Load(gf.ConfigPath); err != nil {
 		t.Logf("appconfig.Load: %v", err)

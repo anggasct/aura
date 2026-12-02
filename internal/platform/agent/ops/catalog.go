@@ -37,16 +37,16 @@ func AgentsCatalog() operation.Catalog {
 			{
 				ID:          operationAgentsList,
 				Summary:     "List registered agent definitions",
-				Description: "Lists all compiled-in and configured agent definitions with their capabilities, tools, and model route.",
+				Description: "Lists all compiled-in and configured agent definitions with their routing tags, tools, and model route.",
 				Exposure:    operation.ExposureAgent,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
-				Output:      fieldsOutput(operation.OutputTable, "id", "capabilities", "tools", "model_route"),
+				Output:      fieldsOutput(operation.OutputTable, "id", "routing_tags", "tools", "model_route"),
 			},
 			{
 				ID:          operationAgentsShow,
 				Summary:     "Show one agent definition",
-				Description: "Shows one registered agent definition including its description, instructions, model route, configured tool allowlist, any allowlisted tools currently unavailable due to inactive host capabilities, capabilities, plugins, and turn timeout.",
+				Description: "Shows one registered agent definition including its description, instructions, model route, configured tool allowlist, any allowlisted tools currently unavailable due to inactive host capabilities, routing tags, plugins, and turn timeout.",
 				Exposure:    operation.ExposureAgent,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
@@ -61,7 +61,7 @@ func AgentsCatalog() operation.Catalog {
 						Summary:   "agent definition id",
 					},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "id", "description", "instructions", "model_route", "tools", "unavailable_tools", "capabilities", "plugins", "turn_timeout"),
+				Output: fieldsOutput(operation.OutputRecord, "id", "description", "instructions", "model_route", "tools", "unavailable_tools", "routing_tags", "plugins", "turn_timeout"),
 			},
 		},
 	}

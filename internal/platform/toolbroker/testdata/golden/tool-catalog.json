@@ -97,7 +97,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "List registered agent definitions\n\nLists all compiled-in and configured agent definitions with their capabilities, tools, and model route.",
+      "description": "List registered agent definitions\n\nLists all compiled-in and configured agent definitions with their routing tags, tools, and model route.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/agents.list/v1",
@@ -128,7 +128,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Show one agent definition\n\nShows one registered agent definition including its description, instructions, model route, configured tool allowlist, any allowlisted tools currently unavailable due to inactive host capabilities, capabilities, plugins, and turn timeout.",
+      "description": "Show one agent definition\n\nShows one registered agent definition including its description, instructions, model route, configured tool allowlist, any allowlisted tools currently unavailable due to inactive host capabilities, routing tags, plugins, and turn timeout.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/agents.show/v1",
@@ -5533,7 +5533,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Spawn a named specialist worker bound to a Command Center run with strictly attenuated capabilities.",
+      "description": "Spawn a named specialist worker bound to a Command Center run with strictly attenuated tools.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/cc_spawn_worker/v1",
@@ -5558,7 +5558,7 @@
             "minLength": 1,
             "maxLength": 4000
           },
-          "capabilities": {
+          "tools": {
             "type": "array",
             "items": {
               "type": "string",
@@ -5595,7 +5595,7 @@
         "run_id",
         "worker_name",
         "agent_id",
-        "capabilities",
+        "tools",
         "budget_tokens",
         "timeout_seconds",
         "task"
@@ -7112,7 +7112,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Delegate a bounded task to an isolated subagent child session. Supports synchronous execution (background: false, default) or parallel background fan-out (background: true, collect with wait_children). Keep task concise when operating on a tainted conversation where approval applies.",
+      "description": "Delegate a bounded task to an isolated subagent child session. Specify optional tools as allowlisted tool names from the intersection of the parent and target persona tools (not host capability names). Supports synchronous execution (background: false, default) or parallel background fan-out (background: true, collect with wait_children). Keep task concise when operating on a tainted conversation where approval applies.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/spawn_child/v1",
@@ -7133,7 +7133,7 @@
             "minLength": 1,
             "maxLength": 64
           },
-          "capabilities": {
+          "tools": {
             "type": "array",
             "items": {
               "type": "string",
@@ -7205,7 +7205,7 @@
       "display": [
         "agent_id",
         "background",
-        "capabilities",
+        "tools",
         "budget_tokens",
         "timeout_seconds",
         "task"

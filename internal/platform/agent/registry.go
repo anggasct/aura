@@ -83,13 +83,13 @@ func (r *Registry) Resolve(required []string, preferID *string) (Definition, err
 		if !definition.supports(required) {
 			continue
 		}
-		unused := definition.unusedCapabilityCount(required)
+		unused := definition.unusedRoutingTagCount(required)
 		if best < 0 || unused < bestUnused {
 			best, bestUnused = index, unused
 		}
 	}
 	if best < 0 {
-		return Definition{}, codedError(ErrorCodeResolutionFailed, fmt.Sprintf("no agent covers required capabilities [%s]", strings.Join(required, ", ")))
+		return Definition{}, codedError(ErrorCodeResolutionFailed, fmt.Sprintf("no agent covers required routing tags [%s]", strings.Join(required, ", ")))
 	}
 	return r.definitions[best].clone(), nil
 }
@@ -195,7 +195,7 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	if path, detail := operationToolDefect(definition.Audience, &toolLists{listed: definition.Tools, principal: definition.PrincipalTools, public: definition.PublicTools}); path != "" {
 		return nil, codedError(ErrorCodePersonaInvalid, field+"."+path+": "+detail)
 	}
-	definition.Capabilities = append([]string(nil), override.Capabilities...)
+	definition.RoutingTags = append([]string(nil), override.RoutingTags...)
 	definition.Name = cmp.Or(override.Name, definition.Name, definition.ID)
 
 	if !isBuiltin && strings.TrimSpace(definition.Instructions) == "" {
@@ -221,15 +221,15 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	if err := validateToolCeilings(&definition, field, knownTools, catalog, mcpServers); err != nil {
 		return nil, err
 	}
-	seenCapabilities := make([]string, 0, len(definition.Capabilities))
-	for _, capability := range definition.Capabilities {
-		if !knownCapability(capability) {
-			return nil, codedError(ErrorCodeUnknownCapability, field+".capabilities: unknown capability "+fmt.Sprintf("%q", capability))
+	seenRoutingTags := make([]string, 0, len(definition.RoutingTags))
+	for _, tag := range definition.RoutingTags {
+		if !knownRoutingTag(tag) {
+			return nil, codedError(ErrorCodeUnknownRoutingTag, field+".routing_tags: unknown routing tag "+fmt.Sprintf("%q", tag))
 		}
-		if slices.Contains(seenCapabilities, capability) {
-			return nil, codedError(ErrorCodeDefinitionInvalid, field+".capabilities: duplicate capability "+fmt.Sprintf("%q", capability))
+		if slices.Contains(seenRoutingTags, tag) {
+			return nil, codedError(ErrorCodeDefinitionInvalid, field+".routing_tags: duplicate routing tag "+fmt.Sprintf("%q", tag))
 		}
-		seenCapabilities = append(seenCapabilities, capability)
+		seenRoutingTags = append(seenRoutingTags, tag)
 	}
 	if definition.ModelRoute != "" && !slices.Contains(modelRoutes, definition.ModelRoute) {
 		return nil, codedError(ErrorCodeUnknownModelRoute, field+".model_route: unknown model route "+fmt.Sprintf("%q", definition.ModelRoute))

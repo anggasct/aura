@@ -199,7 +199,7 @@ func TestSpawnChildSyncAndParallelWaitChildren(t *testing.T) {
 		ToolName:        child.SpawnToolName,
 		ToolVersion:     tools.Version,
 		Trust:           approval.TrustOwnerInput,
-		Arguments:       json.RawMessage(`{"idempotency_key":"sync-1","task":"analyze alpha","agent_id":"specialist","capabilities":["read_file"]}`),
+		Arguments:       json.RawMessage(`{"idempotency_key":"sync-1","task":"analyze alpha","agent_id":"specialist","tools":["read_file"]}`),
 	})
 	var syncOut struct {
 		ChildID    string `json:"child_id"`
@@ -241,7 +241,7 @@ func TestSpawnChildSyncAndParallelWaitChildren(t *testing.T) {
 		ToolName:        child.SpawnToolName,
 		ToolVersion:     tools.Version,
 		Trust:           approval.TrustOwnerInput,
-		Arguments:       json.RawMessage(`{"idempotency_key":"sync-1","task":"analyze alpha","agent_id":"specialist","capabilities":["read_file"]}`),
+		Arguments:       json.RawMessage(`{"idempotency_key":"sync-1","task":"analyze alpha","agent_id":"specialist","tools":["read_file"]}`),
 	})
 	var replayOut struct {
 		ChildID string `json:"child_id"`
