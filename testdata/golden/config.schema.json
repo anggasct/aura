@@ -348,7 +348,7 @@
                   "type": "string"
                 }
               },
-              "capabilities": {
+              "routing_tags": {
                 "type": "array",
                 "items": {
                   "type": "string"

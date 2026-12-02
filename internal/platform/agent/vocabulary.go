@@ -3,29 +3,29 @@ package agent
 import "slices"
 
 const (
-	CapabilityRepositoryRead    = "repository.read"
-	CapabilityRepositoryWrite   = "repository.write"
-	CapabilityShellExecute      = "shell.execute"
-	CapabilityGitDiff           = "git.diff"
-	CapabilityCodeReview        = "code.review"
-	CapabilityWebSearch         = "web.search"
-	CapabilityWebRead           = "web.read"
-	CapabilityDocumentRead      = "document.read"
-	CapabilityObservabilityRead = "observability.read"
+	RoutingTagRepositoryRead    = "repository.read"
+	RoutingTagRepositoryWrite   = "repository.write"
+	RoutingTagShellExecute      = "shell.execute"
+	RoutingTagGitDiff           = "git.diff"
+	RoutingTagCodeReview        = "code.review"
+	RoutingTagWebSearch         = "web.search"
+	RoutingTagWebRead           = "web.read"
+	RoutingTagDocumentRead      = "document.read"
+	RoutingTagObservabilityRead = "observability.read"
 )
 
-var knownCapabilities = []string{
-	CapabilityRepositoryRead,
-	CapabilityRepositoryWrite,
-	CapabilityShellExecute,
-	CapabilityGitDiff,
-	CapabilityCodeReview,
-	CapabilityWebSearch,
-	CapabilityWebRead,
-	CapabilityDocumentRead,
-	CapabilityObservabilityRead,
+var knownRoutingTags = []string{
+	RoutingTagRepositoryRead,
+	RoutingTagRepositoryWrite,
+	RoutingTagShellExecute,
+	RoutingTagGitDiff,
+	RoutingTagCodeReview,
+	RoutingTagWebSearch,
+	RoutingTagWebRead,
+	RoutingTagDocumentRead,
+	RoutingTagObservabilityRead,
 }
 
-func knownCapability(name string) bool {
-	return slices.Contains(knownCapabilities, name)
+func knownRoutingTag(name string) bool {
+	return slices.Contains(knownRoutingTags, name)
 }

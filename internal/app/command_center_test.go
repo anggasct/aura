@@ -183,10 +183,10 @@ func TestCommandCenterToolsBrokerAndVerifierIntegration(t *testing.T) {
 	}
 
 	spawnArgs, err := json.Marshal(map[string]any{
-		"run_id":       started.RunID,
-		"worker_name":  "spec-1",
-		"task":         "Gather facts",
-		"capabilities": []string{"read_file"},
+		"run_id":      started.RunID,
+		"worker_name": "spec-1",
+		"task":        "Gather facts",
+		"tools":       []string{"read_file"},
 	})
 	if err != nil {
 		t.Fatalf("marshal spawn args: %v", err)
@@ -505,10 +505,10 @@ func TestCommandCenterApprovedVerdictDoesNotBypassApprovalAndReadBoardTaint(t *t
 	}
 
 	spawnArgs := mustMarshalCCJSON(t, map[string]any{
-		"run_id":       started.RunID,
-		"worker_name":  "w-taint",
-		"task":         "Fetch data",
-		"capabilities": []string{"read_file"},
+		"run_id":      started.RunID,
+		"worker_name": "w-taint",
+		"task":        "Fetch data",
+		"tools":       []string{"read_file"},
 	})
 	if _, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
 		RequestID:      "req-spawn",
@@ -701,13 +701,13 @@ func TestCommandCenterSpawnWorkerGrantEscalationAndPersonaIntersection(t *testin
 		t.Fatalf("StartRun: %v", err)
 	}
 
-	execSpawn := func(name, agentID string, caps []string) error {
+	execSpawn := func(name, agentID string, toolNames []string) error {
 		args := mustMarshalCCJSON(t, map[string]any{
-			"run_id":       snap.RunID,
-			"worker_name":  name,
-			"agent_id":     agentID,
-			"task":         "test",
-			"capabilities": caps,
+			"run_id":      snap.RunID,
+			"worker_name": name,
+			"agent_id":    agentID,
+			"task":        "test",
+			"tools":       toolNames,
 		})
 		_, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
 			RequestID:      "req-" + name,
@@ -726,17 +726,44 @@ func TestCommandCenterSpawnWorkerGrantEscalationAndPersonaIntersection(t *testin
 		return err
 	}
 
+	legacyArgs := mustMarshalCCJSON(t, map[string]any{
+		"run_id":       snap.RunID,
+		"worker_name":  "w-legacy",
+		"agent_id":     "readonly",
+		"task":         "test",
+		"capabilities": []string{"read_file"},
+	})
+	if _, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:      "req-w-legacy",
+		TurnID:         "turn-esc",
+		SessionID:      "sess-esc",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        "main",
+		Origin:         turn.OriginTerminal,
+		ToolName:       commandcenter.SpawnWorkerToolName,
+		ToolVersion:    tools.Version,
+		Arguments:      legacyArgs,
+		Trust:          approval.TrustOwnerInput,
+		IdempotencyKey: "idem-w-legacy",
+	}); !fault.HasCode(err, toolbroker.ResultInvalidArgument) {
+		t.Fatalf("legacy capabilities field err = %v, want invalid_argument", err)
+	}
+
 	if err := execSpawn("w-ineligible", "guest-agent", []string{"read_file"}); !fault.HasCode(err, toolbroker.ResultToolTierDenied) {
 		t.Fatalf("ineligible target agent err = %v, want tool_tier_denied", err)
 	}
-	if err := execSpawn("w-intersect", "readonly", []string{"write_file"}); err == nil {
-		t.Fatal("expected write_file outside target persona intersection to fail")
+	if err := execSpawn("w-intersect", "readonly", []string{"write_file"}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) || !strings.Contains(err.Error(), "allowed tools: read_file") {
+		t.Fatalf("write_file outside target persona intersection err = %v, want policy_denied with allowed tools", err)
 	}
-	if err := execSpawn("w-forbid-cc", "main", []string{commandcenter.StartRunToolName}); err == nil {
-		t.Fatal("expected forbidden coordinator cc_start_run capability to fail")
+	if err := execSpawn("w-sandbox-name", "readonly", []string{"workspace-read"}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) || !strings.Contains(err.Error(), "allowed tools: read_file") {
+		t.Fatalf("workspace-read err = %v, want policy_denied with allowed tools", err)
 	}
-	if err := execSpawn("w-forbid-child", "main", []string{child.SpawnToolName}); err == nil {
-		t.Fatal("expected forbidden spawn_child capability to fail")
+	if err := execSpawn("w-forbid-cc", "main", []string{commandcenter.StartRunToolName}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("forbidden coordinator cc_start_run err = %v, want policy_denied", err)
+	}
+	if err := execSpawn("w-forbid-child", "main", []string{child.SpawnToolName}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("forbidden spawn_child err = %v, want policy_denied", err)
 	}
 	if err := execSpawn("w-ok", "readonly", []string{"read_file"}); err != nil {
 		t.Fatalf("valid intersected spawn err = %v", err)
@@ -1139,8 +1166,8 @@ func TestCommandCenterVerifierActiveCapabilitiesAndLimitationObserver(t *testing
 	if err != nil {
 		t.Fatalf("VerifyProposal: %v", err)
 	}
-	if len(res.ReadOnlyCap) != 1 || res.ReadOnlyCap[0] != "read_file" {
-		t.Fatalf("ReadOnlyCap = %v, want [read_file] (git_status lacks active exec-linux)", res.ReadOnlyCap)
+	if len(res.ReadOnlyTools) != 1 || res.ReadOnlyTools[0] != "read_file" {
+		t.Fatalf("ReadOnlyTools = %v, want [read_file] (git_status lacks active exec-linux)", res.ReadOnlyTools)
 	}
 	if res.Verdict.Status != cc.VerdictChangesRequested {
 		t.Fatalf("verdict = %+v, want fail-closed CHANGES_REQUESTED", res.Verdict)

@@ -28,7 +28,7 @@ const (
 	maxWaitChildIDs        = 8
 )
 
-const spawnToolSchema = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/spawn_child/v1","type":"object","properties":{"idempotency_key":{"type":"string","minLength":1,"maxLength":128},"task":{"type":"string","minLength":1,"maxLength":16000},"agent_id":{"type":"string","minLength":1,"maxLength":64},"capabilities":{"type":"array","items":{"type":"string","minLength":1},"maxItems":64},"references":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string","minLength":1},"id":{"type":"string","minLength":1,"maxLength":512}},"required":["kind","id"],"additionalProperties":false},"maxItems":32},"budget_tokens":{"type":"integer","minimum":0,"maximum":500000},"budget_cost":{"type":"integer","minimum":0},"budget_tools":{"type":"integer","minimum":0,"maximum":100},"timeout_seconds":{"type":"integer","minimum":0,"maximum":86400},"background":{"type":"boolean"}},"required":["idempotency_key","task"],"additionalProperties":false}`
+const spawnToolSchema = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/spawn_child/v1","type":"object","properties":{"idempotency_key":{"type":"string","minLength":1,"maxLength":128},"task":{"type":"string","minLength":1,"maxLength":16000},"agent_id":{"type":"string","minLength":1,"maxLength":64},"tools":{"type":"array","items":{"type":"string","minLength":1},"maxItems":64},"references":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string","minLength":1},"id":{"type":"string","minLength":1,"maxLength":512}},"required":["kind","id"],"additionalProperties":false},"maxItems":32},"budget_tokens":{"type":"integer","minimum":0,"maximum":500000},"budget_cost":{"type":"integer","minimum":0},"budget_tools":{"type":"integer","minimum":0,"maximum":100},"timeout_seconds":{"type":"integer","minimum":0,"maximum":86400},"background":{"type":"boolean"}},"required":["idempotency_key","task"],"additionalProperties":false}`
 
 const waitToolSchema = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/wait_children/v1","type":"object","properties":{"child_ids":{"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":8,"uniqueItems":true},"timeout_seconds":{"type":"integer","minimum":1,"maximum":86400}},"required":["child_ids"],"additionalProperties":false}`
 
@@ -48,7 +48,7 @@ type MessageArgs struct {
 type SpawnArgs struct {
 	Task           string      `json:"task"`
 	AgentID        string      `json:"agent_id,omitempty"`
-	Capabilities   []string    `json:"capabilities,omitempty"`
+	Tools          []string    `json:"tools,omitempty"`
 	BudgetTokens   int64       `json:"budget_tokens,omitempty"`
 	BudgetCost     int64       `json:"budget_cost,omitempty"`
 	BudgetTools    int         `json:"budget_tools,omitempty"`
@@ -101,14 +101,14 @@ func ParseSpawnArgs(raw []byte) (SpawnArgs, error) {
 			return SpawnArgs{}, Errorf(ErrorCodeChildInvalid, "spawn_child agent_id is out of range")
 		}
 	}
-	if len(args.Capabilities) > maxGrants {
-		return SpawnArgs{}, Errorf(ErrorCodeChildInvalid, "spawn_child capabilities exceed the maximum")
+	if len(args.Tools) > maxGrants {
+		return SpawnArgs{}, Errorf(ErrorCodeChildInvalid, "spawn_child tools exceed the maximum")
 	}
-	for _, capability := range args.Capabilities {
-		if strings.TrimSpace(capability) == "" {
-			return SpawnArgs{}, Errorf(ErrorCodeChildInvalid, "spawn_child capability must not be empty")
+	for _, toolName := range args.Tools {
+		if strings.TrimSpace(toolName) == "" {
+			return SpawnArgs{}, Errorf(ErrorCodeChildInvalid, "spawn_child tool must not be empty")
 		}
-		if isForbiddenChildCapability(capability) {
+		if isForbiddenChildCapability(toolName) {
 			return SpawnArgs{}, Errorf(ErrorCodeChildSpawnDenied, "child catalogs cannot carry orchestration or operation tools")
 		}
 	}

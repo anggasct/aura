@@ -8,7 +8,7 @@ const (
 	ErrorCodeInvalidArgument   ErrorCode = "invalid_argument"
 	ErrorCodeDefinitionInvalid ErrorCode = "agent_definition_invalid"
 	ErrorCodeDuplicateID       ErrorCode = "agent_duplicate_id"
-	ErrorCodeUnknownCapability ErrorCode = "agent_unknown_capability"
+	ErrorCodeUnknownRoutingTag ErrorCode = "agent_unknown_routing_tag"
 	ErrorCodeUnknownTool       ErrorCode = "agent_unknown_tool"
 	ErrorCodeUnknownModelRoute ErrorCode = "agent_unknown_model_route"
 	ErrorCodeNotFound          ErrorCode = "agent_not_found"

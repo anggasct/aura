@@ -3,10 +3,10 @@ package child
 import "testing"
 
 func FuzzParseSpawnArgs(f *testing.F) {
-	f.Add(`{"task":"summarize","capabilities":["search"],"budget_tokens":100}`)
+	f.Add(`{"task":"summarize","tools":["search"],"budget_tokens":100}`)
 	f.Add(`{}`)
 	f.Add(`not json`)
-	f.Add(`{"task":"","capabilities":["spawn_child"]}`)
+	f.Add(`{"task":"","tools":["spawn_child"]}`)
 	f.Fuzz(func(t *testing.T, text string) {
 		args, err := ParseSpawnArgs([]byte(text))
 		if err != nil {
@@ -15,9 +15,9 @@ func FuzzParseSpawnArgs(f *testing.F) {
 		if args.Task == "" {
 			t.Fatalf("parsed args carry an empty task: %+v", args)
 		}
-		for _, capability := range args.Capabilities {
-			if capability == "" {
-				t.Fatalf("parsed args carry an empty capability: %+v", args)
+		for _, toolName := range args.Tools {
+			if toolName == "" {
+				t.Fatalf("parsed args carry an empty tool: %+v", args)
 			}
 		}
 		if args.BudgetTokens < 0 || args.BudgetCost < 0 || args.BudgetTools < 0 {

@@ -10,9 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/approval"
 	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 type stubToolInspector struct {
@@ -20,7 +24,7 @@ type stubToolInspector struct {
 	activeCaps []string
 }
 
-func (s stubToolInspector) ReadOnlyCapabilities(names []string) []string {
+func (s stubToolInspector) ReadOnlyTools(names []string) []string {
 	return FilterReadOnlyDefinitions(s.defs, names, s.activeCaps)
 }
 
@@ -151,8 +155,15 @@ func TestVerifierReadOnlyCeilingFailClosedAndBoundedRounds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyProposal(round 1): %v", err)
 	}
-	if res.Verdict.Status != cc.VerdictApproved || !slices.Equal(res.ReadOnlyCap, []string{"read_file"}) {
+	if res.Verdict.Status != cc.VerdictApproved || !slices.Equal(res.ReadOnlyTools, []string{"read_file"}) {
 		t.Fatalf("round 1 result = %+v", res)
+	}
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal VerifyProposalResult: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"read_only_tools":["read_file"]`) || strings.Contains(string(encoded), `"read_only_capabilities"`) {
+		t.Fatalf("VerifyProposalResult json = %s, want read_only_tools and no read_only_capabilities", encoded)
 	}
 
 	if _, err := verifier.VerifyProposal(t.Context(), &VerifyProposalInput{
@@ -868,4 +879,103 @@ func TestVerifierBoundedRepairRetryAndObserver(t *testing.T) {
 			t.Fatalf("observer events = %+v, want invalid_format", obs.events)
 		}
 	})
+}
+
+type staticCCAgentTools map[string][]string
+
+func (s staticCCAgentTools) EffectiveOwnerTools(agentID string) ([]string, bool) {
+	list, ok := s[agentID]
+	return list, ok
+}
+
+func TestSpawnWorkerArgsAndAllowedToolDenial(t *testing.T) {
+	if _, err := validateSpawnWorkerArgs(json.RawMessage(`{"run_id":"r1","worker_name":"w1","task":"check","tools":["read_file"]}`)); err != nil {
+		t.Fatalf("validateSpawnWorkerArgs(tools) err = %v", err)
+	}
+	if _, err := validateSpawnWorkerArgs(json.RawMessage(`{"run_id":"r1","worker_name":"w1","task":"check","capabilities":["read_file"]}`)); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("validateSpawnWorkerArgs(capabilities) err = %v, want %s", err, ErrorCodeInvalidArgument)
+	}
+
+	db := openCommandCenterTestDB(t)
+	seedTestSession(t.Context(), t, db, "sess-tools")
+	store, err := NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	mgr, err := NewManager(&ManagerDeps{
+		Config:   Default(),
+		Store:    store,
+		Launcher: &fakeLauncher{t: t, db: db},
+		Now:      func() time.Time { return time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	snap, err := mgr.StartRun(t.Context(), &StartRunInput{
+		SessionID:     "sess-tools",
+		ParentTurnID:  "turn-1",
+		ParentAgentID: "main",
+		Title:         "Tool Vocab",
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+
+	prov := NewToolProvider(mgr, nil, staticCCAgentTools{
+		"main":     {"read_file", "grep_search", "write_file", SpawnWorkerToolName},
+		"reviewer": {"read_file", "grep_search"},
+		"empty":    {SpawnWorkerToolName},
+	})
+	var spawnAdapter toolbroker.Adapter
+	for _, reg := range prov.Tools() {
+		if reg.Definition.Name == SpawnWorkerToolName {
+			spawnAdapter = reg.Adapter
+		}
+	}
+	if spawnAdapter == nil {
+		t.Fatal("cc_spawn_worker adapter not found")
+	}
+
+	call := func(workerName, agentID string, toolsList []string) error {
+		args, mErr := json.Marshal(map[string]any{
+			"run_id":      snap.RunID,
+			"worker_name": workerName,
+			"agent_id":    agentID,
+			"task":        "audit",
+			"tools":       toolsList,
+		})
+		if mErr != nil {
+			t.Fatalf("marshal: %v", mErr)
+		}
+		_, err := spawnAdapter(t.Context(), &toolbroker.ToolRequest{
+			RequestID:      "req-" + workerName,
+			TurnID:         "turn-1",
+			SessionID:      "sess-tools",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			AgentID:        "main",
+			Origin:         turn.OriginTerminal,
+			ToolName:       SpawnWorkerToolName,
+			ToolVersion:    tools.Version,
+			Arguments:      args,
+		}, approval.Constraints{})
+		return err
+	}
+
+	err = call("w-cap-name", "reviewer", []string{"workspace-read"})
+	if !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("workspace-read err = %v, want policy_denied", err)
+	}
+	if !strings.Contains(err.Error(), `"workspace-read"`) || !strings.Contains(err.Error(), "allowed tools: grep_search, read_file") {
+		t.Fatalf("workspace-read err = %q, want requested tool and allowed list", err.Error())
+	}
+
+	err = call("w-empty", "empty", []string{"read_file"})
+	if !fault.HasCode(err, toolbroker.ResultPolicyDenied) || !strings.Contains(err.Error(), "allowed tools: none") {
+		t.Fatalf("empty intersection err = %v, want allowed tools: none", err)
+	}
+
+	if err := call("w-valid", "reviewer", []string{"read_file"}); err != nil {
+		t.Fatalf("valid tools err = %v", err)
+	}
 }

@@ -693,7 +693,7 @@ type commandCenterToolInspector struct {
 	activeCapabilities []string
 }
 
-func (i commandCenterToolInspector) ReadOnlyCapabilities(names []string) []string {
+func (i commandCenterToolInspector) ReadOnlyTools(names []string) []string {
 	if i.broker == nil {
 		return nil
 	}

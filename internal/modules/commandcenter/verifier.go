@@ -64,10 +64,10 @@ type VerifyProposalInput struct {
 }
 
 type VerifyProposalResult struct {
-	Verdict     cc.VerificationVerdict `json:"verdict"`
-	RunTainted  bool                   `json:"tainted"`
-	VerifierID  string                 `json:"verifier_id"`
-	ReadOnlyCap []string               `json:"read_only_capabilities,omitempty"`
+	Verdict       cc.VerificationVerdict `json:"verdict"`
+	RunTainted    bool                   `json:"tainted"`
+	VerifierID    string                 `json:"verifier_id"`
+	ReadOnlyTools []string               `json:"read_only_tools,omitempty"`
 }
 
 type VerifierService struct {
@@ -227,9 +227,9 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 		return *exhaustedResult, Errorf(ErrorCodeVerificationExhausted, "command run %q exhausted max verification rounds (%d)", run.ID, v.mgr.cfg.MaxVerificationRounds)
 	}
 
-	var readOnlyCaps []string
+	var readOnlyTools []string
 	if v.inspector != nil {
-		readOnlyCaps = v.inspector.ReadOnlyCapabilities(in.ParentCapabilities)
+		readOnlyTools = v.inspector.ReadOnlyTools(in.ParentCapabilities)
 	}
 	workerName := "verifier-r" + strconv.Itoa(nextRound)
 	prompt := buildVerifierPrompt(in.ProposalSummary, in.ArtifactRefs, in.AcceptanceCriteria, nextRound)
@@ -275,8 +275,8 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 		ParentTainted:            parentTainted,
 		ParentTaintSource:        parentTaintSource,
 		Task:                     prompt,
-		RequestedCapabilities:    readOnlyCaps,
-		ParentCapabilities:       readOnlyCaps,
+		RequestedCapabilities:    readOnlyTools,
+		ParentCapabilities:       readOnlyTools,
 		Timeout:                  timeout,
 		Background:               false,
 		SuppressCompletionWakeup: true,
@@ -406,10 +406,10 @@ func (v *VerifierService) VerifyProposal(ctx context.Context, in *VerifyProposal
 	}
 
 	return VerifyProposalResult{
-		Verdict:     verdict,
-		RunTainted:  finalTainted,
-		VerifierID:  spawnRes.ChildID,
-		ReadOnlyCap: readOnlyCaps,
+		Verdict:       verdict,
+		RunTainted:    finalTainted,
+		VerifierID:    spawnRes.ChildID,
+		ReadOnlyTools: readOnlyTools,
 	}, nil
 }
 

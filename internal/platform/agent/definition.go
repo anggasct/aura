@@ -20,7 +20,7 @@ type Definition struct {
 	Instructions    string
 	SoulFile        string
 	Tools           []string
-	Capabilities    []string
+	RoutingTags     []string
 	ModelRoute      string
 	AdaptiveRouting *PersonaAdaptiveRouting
 	MemoryScope     string
@@ -286,7 +286,7 @@ func (d *Definition) clone() Definition {
 		Instructions:    d.Instructions,
 		SoulFile:        d.SoulFile,
 		Tools:           append([]string(nil), d.Tools...),
-		Capabilities:    append([]string(nil), d.Capabilities...),
+		RoutingTags:     append([]string(nil), d.RoutingTags...),
 		ModelRoute:      d.ModelRoute,
 		AdaptiveRouting: cloneAdaptiveRouting(d.AdaptiveRouting),
 		MemoryScope:     d.MemoryScope,
@@ -333,16 +333,16 @@ func (b *EvalBehavior) clone() *EvalBehavior {
 
 func (d *Definition) supports(required []string) bool {
 	for _, need := range required {
-		if !slices.Contains(d.Capabilities, need) {
+		if !slices.Contains(d.RoutingTags, need) {
 			return false
 		}
 	}
 	return true
 }
 
-func (d *Definition) unusedCapabilityCount(required []string) int {
+func (d *Definition) unusedRoutingTagCount(required []string) int {
 	unused := 0
-	for _, declared := range d.Capabilities {
+	for _, declared := range d.RoutingTags {
 		if !slices.Contains(required, declared) {
 			unused++
 		}

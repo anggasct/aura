@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,10 +55,20 @@ func TestSpawnAndWaitToolSchemaAndValidation(t *testing.T) {
 	if _, err := ParseSpawnArgs([]byte(`{"idempotency_key":"` + strings.Repeat("a", 129) + `","task":"hi"}`)); !fault.HasCode(err, ErrorCodeChildInvalid) {
 		t.Fatalf("long idempotency_key err = %v, want %s", err, ErrorCodeChildInvalid)
 	}
+	if _, err := ParseSpawnArgs([]byte(`{"idempotency_key":"k1","task":"hi","capabilities":["read_file"]}`)); !fault.HasCode(err, ErrorCodeChildInvalid) {
+		t.Fatalf("legacy capabilities field err = %v, want %s", err, ErrorCodeChildInvalid)
+	}
+	parsedTools, err := ParseSpawnArgs([]byte(`{"idempotency_key":"k1","task":"hi","tools":["read_file"]}`))
+	if err != nil {
+		t.Fatalf("valid tools field err = %v", err)
+	}
+	if !slices.Equal(parsedTools.Tools, []string{"read_file"}) {
+		t.Fatalf("parsedTools.Tools = %v, want [read_file]", parsedTools.Tools)
+	}
 	for _, forbidden := range []string{"spawn_child", "wait_children", "message_child", "workflow_start", "aura_cron_list"} {
-		raw := `{"idempotency_key":"k1","task":"hi","capabilities":["` + forbidden + `"]}`
+		raw := `{"idempotency_key":"k1","task":"hi","tools":["` + forbidden + `"]}`
 		if _, err := ParseSpawnArgs([]byte(raw)); !fault.HasCode(err, ErrorCodeChildSpawnDenied) {
-			t.Fatalf("forbidden capability %q err = %v, want %s", forbidden, err, ErrorCodeChildSpawnDenied)
+			t.Fatalf("forbidden tool %q err = %v, want %s", forbidden, err, ErrorCodeChildSpawnDenied)
 		}
 	}
 	if _, err := ParseWaitArgs([]byte(`{"child_ids":["c1","c1"]}`)); !fault.HasCode(err, ErrorCodeChildInvalid) {
@@ -177,5 +189,61 @@ func TestWaitChildrenLogsWarningWhenMarkOutboxDeliveredFails(t *testing.T) {
 	logged := logBuf.String()
 	if !strings.Contains(logged, "mark child completion outbox delivered") || !strings.Contains(logged, "ch-warn-1") {
 		t.Fatalf("expected warning log for MarkOutboxDelivered failure, got: %s", logged)
+	}
+}
+
+type staticAgentToolResolver map[string][]string
+
+func (r staticAgentToolResolver) EffectiveOwnerTools(agentID string) ([]string, bool) {
+	toolsList, ok := r[agentID]
+	return toolsList, ok
+}
+
+func TestSpawnResolveAllowedGrantsListsAllowedToolsOnDenial(t *testing.T) {
+	prov := &toolProvider{
+		deps: &ToolProviderDeps{
+			AgentTools: staticAgentToolResolver{
+				"main":     {"write_file", "read_file", "grep_search", "spawn_child"},
+				"reviewer": {"grep_search", "read_file", "list_dir"},
+				"empty":    {"spawn_child"},
+			},
+		},
+	}
+
+	grants, err := prov.resolveAllowedGrants("main", "reviewer", []string{"read_file"})
+	if err != nil {
+		t.Fatalf("resolveAllowedGrants(read_file): %v", err)
+	}
+	if len(grants) != 2 || grants[0].Capability != "grep_search" || grants[1].Capability != "read_file" {
+		t.Fatalf("grants = %+v, want [grep_search read_file]", grants)
+	}
+
+	_, err = prov.resolveAllowedGrants("main", "reviewer", []string{"workspace-read"})
+	if !fault.HasCode(err, ErrorCodeChildSpawnDenied) {
+		t.Fatalf("resolveAllowedGrants(workspace-read) err = %v, want %s", err, ErrorCodeChildSpawnDenied)
+	}
+	mapped := mapChildToolError(err)
+	if !fault.HasCode(mapped, toolbroker.ResultPolicyDenied) {
+		t.Fatalf("mapped err = %v, want %s", mapped, toolbroker.ResultPolicyDenied)
+	}
+	if !strings.Contains(mapped.Error(), `"workspace-read"`) || !strings.Contains(mapped.Error(), "allowed tools: grep_search, read_file") {
+		t.Fatalf("mapped err = %q, want requested tool and sorted allowed tools", mapped.Error())
+	}
+
+	_, err = prov.resolveAllowedGrants("main", "empty", []string{"read_file"})
+	if !fault.HasCode(err, ErrorCodeChildSpawnDenied) || !strings.Contains(err.Error(), "allowed tools: none") {
+		t.Fatalf("empty intersection err = %v, want allowed tools: none", err)
+	}
+
+	many := make([]string, 0, maxListedAllowedTools+3)
+	for i := range maxListedAllowedTools + 3 {
+		many = append(many, fmt.Sprintf("tool_%02d", i))
+	}
+	prov.deps.AgentTools = staticAgentToolResolver{
+		"main": many,
+	}
+	_, err = prov.resolveAllowedGrants("main", "main", []string{"workspace-read"})
+	if !fault.HasCode(err, ErrorCodeChildSpawnDenied) || !strings.Contains(err.Error(), "... (27 total)") {
+		t.Fatalf("bounded allowed list err = %v, want truncation marker", err)
 	}
 }

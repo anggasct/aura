@@ -19,7 +19,7 @@ var builtins = []Definition{
 		Description:  "Software engineering agent for inspecting, modifying, and validating source repositories.",
 		Instructions: "You are a software engineering agent. Inspect the repository before changing it, keep edits scoped to the task, and validate your work with the project's own build and test commands before reporting done.",
 		Tools:        []string{"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_files", "exec"},
-		Capabilities: []string{CapabilityRepositoryRead, CapabilityRepositoryWrite, CapabilityShellExecute, CapabilityGitDiff},
+		RoutingTags:  []string{RoutingTagRepositoryRead, RoutingTagRepositoryWrite, RoutingTagShellExecute, RoutingTagGitDiff},
 		ModelRoute:   defaultModelRoute,
 	},
 	{
@@ -27,7 +27,7 @@ var builtins = []Definition{
 		Description:  "Code review agent for reading changes and reporting defects and risks.",
 		Instructions: "You are a code review agent. Read the change under review in full, report concrete defects with file and line references, and rank findings by severity. You do not modify code.",
 		Tools:        []string{"read_file", "list_dir", "grep_search", "find_files"},
-		Capabilities: []string{CapabilityRepositoryRead, CapabilityCodeReview, CapabilityGitDiff},
+		RoutingTags:  []string{RoutingTagRepositoryRead, RoutingTagCodeReview, RoutingTagGitDiff},
 		ModelRoute:   defaultModelRoute,
 	},
 	{
@@ -35,7 +35,7 @@ var builtins = []Definition{
 		Description:  "Research agent for gathering and summarizing sources from the web and local documents.",
 		Instructions: "You are a research agent. Gather sources before concluding, attribute every claim to a source, and distinguish verified facts from inference.",
 		Tools:        []string{"web_fetch", "web_search", "read_file"},
-		Capabilities: []string{CapabilityWebSearch, CapabilityWebRead, CapabilityDocumentRead},
+		RoutingTags:  []string{RoutingTagWebSearch, RoutingTagWebRead, RoutingTagDocumentRead},
 		ModelRoute:   defaultModelRoute,
 	},
 }

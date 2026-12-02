@@ -47,8 +47,8 @@ func TestBuildRegistersBuiltins(t *testing.T) {
 	if !ok {
 		t.Fatal("default agent is not registered")
 	}
-	if len(main.Capabilities) != 0 {
-		t.Errorf("main declares capabilities %v, want none", main.Capabilities)
+	if len(main.RoutingTags) != 0 {
+		t.Errorf("main declares routing tags %v, want none", main.RoutingTags)
 	}
 	if len(main.Tools) != len(validTools) {
 		t.Errorf("main declares %d tools, want the full builtin set", len(main.Tools))
@@ -88,16 +88,16 @@ func TestBuildRejectsInvalidOverrides(t *testing.T) {
 			wantField: ".tools",
 		},
 		{
-			name:      "unknown capability",
-			overrides: []Persona{{ID: "ops", Description: "d", Instructions: "x", Capabilities: []string{"kernel.write"}}},
-			wantCode:  ErrorCodeUnknownCapability,
-			wantField: ".capabilities",
+			name:      "unknown routing tag",
+			overrides: []Persona{{ID: "ops", Description: "d", Instructions: "x", RoutingTags: []string{"kernel.write"}}},
+			wantCode:  ErrorCodeUnknownRoutingTag,
+			wantField: ".routing_tags",
 		},
 		{
-			name:      "duplicate capability",
-			overrides: []Persona{{ID: "ops", Description: "d", Instructions: "x", Capabilities: []string{CapabilityWebSearch, CapabilityWebSearch}}},
+			name:      "duplicate routing tag",
+			overrides: []Persona{{ID: "ops", Description: "d", Instructions: "x", RoutingTags: []string{RoutingTagWebSearch, RoutingTagWebSearch}}},
 			wantCode:  ErrorCodeDefinitionInvalid,
-			wantField: ".capabilities",
+			wantField: ".routing_tags",
 		},
 		{
 			name:      "unknown model route",
@@ -210,22 +210,22 @@ func TestResolveMostSpecificMatchWins(t *testing.T) {
 		},
 		{
 			name:     "repository work selects the engineer",
-			required: []string{CapabilityRepositoryWrite},
+			required: []string{RoutingTagRepositoryWrite},
 			wantID:   "engineer",
 		},
 		{
 			name:     "review work selects the reviewer",
-			required: []string{CapabilityCodeReview},
+			required: []string{RoutingTagCodeReview},
 			wantID:   "reviewer",
 		},
 		{
 			name:     "web work selects the researcher",
-			required: []string{CapabilityWebSearch, CapabilityWebRead},
+			required: []string{RoutingTagWebSearch, RoutingTagWebRead},
 			wantID:   "researcher",
 		},
 		{
 			name:     "engineer covers repository read and shell",
-			required: []string{CapabilityRepositoryRead, CapabilityShellExecute},
+			required: []string{RoutingTagRepositoryRead, RoutingTagShellExecute},
 			wantID:   "engineer",
 		},
 	}
@@ -247,7 +247,7 @@ func TestResolveFailsClosedWithoutEligibleDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	definition, err := registry.Resolve([]string{CapabilityObservabilityRead}, nil)
+	definition, err := registry.Resolve([]string{RoutingTagObservabilityRead}, nil)
 	if err == nil {
 		t.Fatal("Resolve unexpectedly succeeded without an eligible definition")
 	}
@@ -265,7 +265,7 @@ func TestOverrideReplacesBuiltinWithoutDuplicates(t *testing.T) {
 		ID:           "engineer",
 		Description:  "Custom engineer",
 		Instructions: "Custom instructions",
-		Capabilities: []string{CapabilityRepositoryRead},
+		RoutingTags:  []string{RoutingTagRepositoryRead},
 		ModelRoute:   "auxiliary",
 	}
 	registry, err := Build([]Persona{override}, validTools, validToolCatalog, []string{"primary", "auxiliary"}, "en")
@@ -303,7 +303,7 @@ func TestBuiltinOverrideKeepsDefaultInstructionsWhenOmitted(t *testing.T) {
 	if !ok || engineerDefault.Instructions == "" {
 		t.Fatal("engineer builtin lacks default instructions")
 	}
-	override := Persona{ID: "engineer", Description: "Engineer override", Capabilities: []string{CapabilityRepositoryRead}}
+	override := Persona{ID: "engineer", Description: "Engineer override", RoutingTags: []string{RoutingTagRepositoryRead}}
 	registry, err := Build([]Persona{override}, validTools, validToolCatalog, []string{"primary"}, "en")
 	if err != nil {
 		t.Fatalf("Build: %v", err)
@@ -350,13 +350,13 @@ func TestMainOverrideWithoutInstructionsStaysUnset(t *testing.T) {
 }
 
 func TestResolveTiesBreakByRegistryOrder(t *testing.T) {
-	overrideA := Persona{ID: "a-first", Description: "d", Instructions: "x", Capabilities: []string{CapabilityRepositoryRead}}
-	overrideB := Persona{ID: "b-second", Description: "d", Instructions: "x", Capabilities: []string{CapabilityRepositoryRead}}
+	overrideA := Persona{ID: "a-first", Description: "d", Instructions: "x", RoutingTags: []string{RoutingTagRepositoryRead}}
+	overrideB := Persona{ID: "b-second", Description: "d", Instructions: "x", RoutingTags: []string{RoutingTagRepositoryRead}}
 	registry, err := Build([]Persona{overrideA, overrideB}, validTools, validToolCatalog, []string{"primary"}, "en")
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	definition, err := registry.Resolve([]string{CapabilityRepositoryRead}, nil)
+	definition, err := registry.Resolve([]string{RoutingTagRepositoryRead}, nil)
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}

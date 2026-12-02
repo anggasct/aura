@@ -90,7 +90,7 @@ type LiveTurnChecker interface {
 }
 
 type ToolInspector interface {
-	ReadOnlyCapabilities(names []string) []string
+	ReadOnlyTools(names []string) []string
 }
 
 type VerificationFailureEvent struct {

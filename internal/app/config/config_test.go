@@ -562,9 +562,14 @@ func TestLoad_UnknownKeyInsideAgentDefinitionsRejected(t *testing.T) {
 			wantErr: unknownKeyText("agents.definitions[0].typo_key", "line 10, column 7"),
 		},
 		{
-			name:    "misspelled capabilities key",
-			item:    "      capabilitis: [review]",
-			wantErr: unknownKeyText("agents.definitions[0].capabilitis", "line 10, column 7"),
+			name:    "legacy capabilities key rejected",
+			item:    "      capabilities: [code.review]",
+			wantErr: unknownKeyText("agents.definitions[0].capabilities", "line 10, column 7"),
+		},
+		{
+			name:    "misspelled routing_tags key",
+			item:    "      routing_tagz: [code.review]",
+			wantErr: unknownKeyText("agents.definitions[0].routing_tagz", "line 10, column 7"),
 		},
 		{
 			name:    "unknown key inside limits",
@@ -581,7 +586,7 @@ agents:
       description: Reviews changes
       instructions: Review carefully.
       tools: [read_files]
-      capabilities: [review]
+      routing_tags: [code.review]
       model_route: fast
 ` + tt.item + `
 `
@@ -604,7 +609,7 @@ agents:
       description: Reviews changes
       instructions: Review carefully.
       tools: [read_files]
-      capabilities: [review]
+      routing_tags: [code.review]
       model_route: fast
       limits:
         turn_timeout: 30s
@@ -624,8 +629,8 @@ agents:
 	if len(d.Tools) != 1 || d.Tools[0] != "read_files" {
 		t.Errorf("Tools = %v", d.Tools)
 	}
-	if len(d.Capabilities) != 1 || d.Capabilities[0] != "review" {
-		t.Errorf("Capabilities = %v", d.Capabilities)
+	if len(d.RoutingTags) != 1 || d.RoutingTags[0] != "code.review" {
+		t.Errorf("RoutingTags = %v", d.RoutingTags)
 	}
 	if d.ModelRoute != "fast" {
 		t.Errorf("ModelRoute = %q", d.ModelRoute)
