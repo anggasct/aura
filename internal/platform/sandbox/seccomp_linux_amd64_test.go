@@ -220,7 +220,7 @@ func TestSeccompRejectsEveryNamespaceFlagOnClone(t *testing.T) {
 		"CLONE_NEWIPC": unix.CLONE_NEWIPC, "CLONE_NEWUSER": unix.CLONE_NEWUSER, "CLONE_NEWPID": unix.CLONE_NEWPID,
 		"CLONE_NEWNET": unix.CLONE_NEWNET, "CLONE_NEWTIME": unix.CLONE_NEWTIME,
 	}
-	for _, profile := range []Profile{ProfileBase, ProfileConnector} {
+	for _, profile := range []Profile{ProfileBase, ProfileReadOnly, ProfileConnector} {
 		filter := compiledProfile(t, profile, testPid)
 		for name, flag := range flags {
 			t.Run(fmt.Sprintf("%s/%s", profile, name), func(t *testing.T) {
@@ -244,7 +244,7 @@ func TestSeccompPinsTgkillToTheProcessPid(t *testing.T) {
 }
 
 func TestSeccompProfilesAreDisjointAndBounded(t *testing.T) {
-	for _, profile := range []Profile{ProfileBase, ProfileConnector} {
+	for _, profile := range []Profile{ProfileBase, ProfileReadOnly, ProfileConnector} {
 		t.Run(string(profile), func(t *testing.T) {
 			resolved, err := buildProfile(profile, testPid)
 			if err != nil {
@@ -271,7 +271,7 @@ func TestBuildProfileRejectsUnknownProfiles(t *testing.T) {
 }
 
 func TestSeccompAllowlistExcludesNetworkAndDangerousSyscalls(t *testing.T) {
-	for _, profile := range []Profile{ProfileBase, ProfileConnector} {
+	for _, profile := range []Profile{ProfileBase, ProfileReadOnly, ProfileConnector} {
 		resolved, err := buildProfile(profile, testPid)
 		if err != nil {
 			t.Fatalf("buildProfile: %v", err)

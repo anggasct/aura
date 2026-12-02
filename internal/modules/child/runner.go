@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -662,9 +663,10 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 	if output == "" {
 		return partialUsageResult(sessionID, actualModel, tokens, cost, time.Now().UTC(), projection), Errorf(ErrorCodeChildInvalid, "child produced no output")
 	}
-	if len(output) > 8192 {
-		output = output[:8192]
+	if containsPseudoToolMarkup(output, len(projection.grantNames()) > 0) {
+		return partialUsageResult(sessionID, actualModel, tokens, cost, time.Now().UTC(), projection), Errorf(ErrorCodeChildInvalid, "child emitted unexecuted tool-call markup")
 	}
+	output = truncateUTF8Bytes(output, 8192)
 	if steps == 0 {
 		return partialUsageResult(sessionID, actualModel, tokens, cost, time.Now().UTC(), projection), Errorf(ErrorCodeChildInvalid, "child produced no events")
 	}
@@ -1076,6 +1078,113 @@ func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*
 
 func childTokensFor(summary string) int64 {
 	return int64(len(summary)+3)/4 + 1
+}
+
+func truncateUTF8Bytes(text string, limit int) string {
+	if limit <= 0 || len(text) <= limit {
+		return text
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end]
+}
+
+func stripInlineCodeSpans(text string) string {
+	if !strings.ContainsRune(text, '`') {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		if text[i] != '`' {
+			b.WriteByte(text[i])
+			i++
+			continue
+		}
+		runEnd := i
+		for runEnd < len(text) && text[runEnd] == '`' {
+			runEnd++
+		}
+		if runEnd-i > 1 {
+			b.WriteString(text[i:runEnd])
+			i = runEnd
+			continue
+		}
+		closeIdx := -1
+		for j := i + 1; j < len(text) && text[j] != '\n'; j++ {
+			if text[j] != '`' {
+				continue
+			}
+			endTick := j
+			for endTick < len(text) && text[endTick] == '`' {
+				endTick++
+			}
+			if endTick-j == 1 {
+				closeIdx = j
+				break
+			}
+			j = endTick - 1
+		}
+		if closeIdx >= 0 {
+			b.WriteByte(' ')
+			i = closeIdx + 1
+			continue
+		}
+		b.WriteByte('`')
+		i++
+	}
+	return b.String()
+}
+
+func containsPseudoToolMarkup(output string, hasTools bool) bool {
+	lower := strings.ToLower(stripInlineCodeSpans(output))
+	for _, marker := range []string{
+		"<｜dsml｜function_calls",
+		"<｜dsml｜invoke",
+		"<|dsml|function_calls",
+		"<|dsml|invoke",
+		"</｜dsml｜",
+		"</|dsml|",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	if hasTools {
+		return false
+	}
+	for _, tag := range []string{"tool_call", "function_calls", "minimax:tool_call"} {
+		if hasPairedXMLTag(lower, tag) {
+			return true
+		}
+	}
+	return strings.Contains(lower, `<invoke name="`) ||
+		strings.Contains(lower, `<invoke name='`) ||
+		strings.Contains(lower, "<|tool_calls_section_begin|>")
+}
+
+func hasPairedXMLTag(lower, tag string) bool {
+	closeTag := "</" + tag + ">"
+	openPrefix := "<" + tag
+	offset := 0
+	for {
+		idx := strings.Index(lower[offset:], openPrefix)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx + len(openPrefix)
+		if pos < len(lower) {
+			next := lower[pos]
+			if next == '>' || next == ' ' || next == '\t' || next == '\n' || next == '\r' {
+				if strings.Contains(lower[pos:], closeTag) {
+					return true
+				}
+			}
+		}
+		offset = pos
+	}
 }
 
 type allowChildGate struct{}

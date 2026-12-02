@@ -2,12 +2,15 @@ package child
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -228,6 +231,122 @@ func TestSessionRunnerFailsClosedOnMalformedBudgetOrStoreError(t *testing.T) {
 		}
 		if got := turns.calls.Load(); got != 0 {
 			t.Fatalf("TurnRunner calls = %d, want 0", got)
+		}
+	})
+}
+
+type staticTextTurnRunner struct {
+	text string
+}
+
+func (r staticTextTurnRunner) Execute(_ context.Context, _ *turn.TurnRequest) iter.Seq2[turn.Event, error] {
+	type textPart struct {
+		Text string `json:"text"`
+	}
+	type textContent struct {
+		Parts []textPart `json:"parts"`
+	}
+	payload, err := json.Marshal(struct {
+		Content textContent `json:"content"`
+	}{
+		Content: textContent{Parts: []textPart{{Text: r.text}}},
+	})
+	return func(yield func(turn.Event, error) bool) {
+		if err != nil {
+			yield(turn.Event{}, err)
+			return
+		}
+		yield(turn.Event{Payload: payload}, nil)
+	}
+}
+
+func TestContainsPseudoToolMarkupAndUTF8Truncation(t *testing.T) {
+	cases := []struct {
+		name     string
+		output   string
+		hasTools bool
+		want     bool
+	}{
+		{name: "fullwidth DSML invoke with zero tools", output: `Checking files <｜DSML｜invoke name="read_file">`, hasTools: false, want: true},
+		{name: "fullwidth DSML invoke even with tools", output: `Checking files <｜DSML｜invoke name="read_file">`, hasTools: true, want: true},
+		{name: "ascii DSML function_calls with tools", output: `<|DSML|function_calls><|DSML|invoke name="ls">`, hasTools: true, want: true},
+		{name: "closing DSML marker", output: `result </｜DSML｜invoke>`, hasTools: true, want: true},
+		{name: "zero-tool paired tool_call XML", output: `<tool_call>{"name":"read_file"}</tool_call>`, hasTools: false, want: true},
+		{name: "zero-tool paired function_calls XML", output: `<function_calls><invoke name="read_file"/></function_calls>`, hasTools: false, want: true},
+		{name: "zero-tool paired minimax XML", output: `<minimax:tool_call>call</minimax:tool_call>`, hasTools: false, want: true},
+		{name: "zero-tool invoke attribute syntax", output: `<invoke name="read_file">`, hasTools: false, want: true},
+		{name: "zero-tool section begin marker", output: `<|tool_calls_section_begin|>`, hasTools: false, want: true},
+		{name: "inline backtick prose mentioning tool_call does not false positive", output: "Avoid emitting `<tool_call>foo</tool_call>` or `<｜DSML｜invoke name=\"read_file\">` tags in replies.", hasTools: false, want: false},
+		{name: "fenced block containing leaked DSML still rejected", output: "```\n<｜DSML｜invoke name=\"read_file\">\n```", hasTools: false, want: true},
+		{name: "unpaired tool_call mention in prose does not false positive", output: "The <tool_call> tag is XML-like.", hasTools: false, want: false},
+		{name: "normal prose succeeds", output: "Summary of findings: all checks passed.", hasTools: false, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := containsPseudoToolMarkup(tc.output, tc.hasTools); got != tc.want {
+				t.Fatalf("containsPseudoToolMarkup(%q, %v) = %v, want %v", tc.output, tc.hasTools, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("RunSession fails closed on pseudo-tool markup even past 8192 bytes", func(t *testing.T) {
+		store, db := newTestStore(t)
+		ctx := t.Context()
+		run := testChildRun("ch-markup")
+		run.GrantsJSON = `[]`
+		seedChildSessions(t, db, run.ParentSessionID, run.ChildSessionID)
+		if err := store.InsertRun(ctx, run); err != nil {
+			t.Fatalf("InsertRun: %v", err)
+		}
+		leaked := strings.Repeat("a", 8200) + "\n<tool_call>{\"name\":\"read_file\"}</tool_call>"
+		runner, err := NewSessionRunner(&SessionRunnerDeps{
+			Store:    store,
+			Sessions: turnstore.NewSessionService(db),
+			Turns:    staticTextTurnRunner{text: leaked},
+		})
+		if err != nil {
+			t.Fatalf("NewSessionRunner: %v", err)
+		}
+		_, err = runner.RunSession(ctx, &RunRequest{
+			ChildID: run.ID, SessionID: run.ChildSessionID, Generation: 1,
+			Deadline: time.Now().UTC().Add(time.Minute), Task: "summarize",
+		})
+		if !fault.HasCode(err, ErrorCodeChildInvalid) {
+			t.Fatalf("RunSession leaked markup err = %v, want %s", err, ErrorCodeChildInvalid)
+		}
+	})
+
+	t.Run("RunSession truncates long multi-byte UTF-8 safely", func(t *testing.T) {
+		store, db := newTestStore(t)
+		ctx := t.Context()
+		run := testChildRun("ch-utf8")
+		run.GrantsJSON = `[]`
+		run.BudgetJSON = `{"max_tokens":10000}`
+		seedChildSessions(t, db, run.ParentSessionID, run.ChildSessionID)
+		if err := store.InsertRun(ctx, run); err != nil {
+			t.Fatalf("InsertRun: %v", err)
+		}
+		longUTF8 := strings.Repeat("a", 8190) + "日本語テスト"
+		runner, err := NewSessionRunner(&SessionRunnerDeps{
+			Store:    store,
+			Sessions: turnstore.NewSessionService(db),
+			Turns:    staticTextTurnRunner{text: longUTF8},
+		})
+		if err != nil {
+			t.Fatalf("NewSessionRunner: %v", err)
+		}
+		res, err := runner.RunSession(ctx, &RunRequest{
+			ChildID: run.ID, SessionID: run.ChildSessionID, Generation: 1,
+			Deadline: time.Now().UTC().Add(time.Minute), Task: "summarize",
+		})
+		if err != nil {
+			t.Fatalf("RunSession UTF-8: %v", err)
+		}
+		if len(res.Output) > 8192 || !utf8.ValidString(res.Output) {
+			t.Fatalf("truncated output invalid UTF-8 or >8192 bytes: len=%d valid=%v", len(res.Output), utf8.ValidString(res.Output))
+		}
+		if len(res.Output) != 8190 {
+			t.Fatalf("truncated output len = %d, want 8190 (rune boundary before 3-byte char)", len(res.Output))
 		}
 	})
 }

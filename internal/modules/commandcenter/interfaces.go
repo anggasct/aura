@@ -46,6 +46,7 @@ type WorkerStateView struct {
 	ChildID        string
 	ChildSessionID string
 	State          string
+	Generation     int
 	Tainted        bool
 	TokensUsed     int64
 	CostMicros     int64
@@ -90,4 +91,18 @@ type LiveTurnChecker interface {
 
 type ToolInspector interface {
 	ReadOnlyCapabilities(names []string) []string
+}
+
+type VerificationFailureEvent struct {
+	RunID       string
+	SessionID   string
+	AgentID     string
+	Round       int
+	ReasonCode  VerificationFailureReason
+	Tainted     bool
+	TaintSource string
+}
+
+type VerificationObserver interface {
+	ObserveVerificationFailure(ctx context.Context, event *VerificationFailureEvent)
 }

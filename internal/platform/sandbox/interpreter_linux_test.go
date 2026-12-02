@@ -153,21 +153,34 @@ func TestLandlockInterpreterRootsAreNarrow(t *testing.T) {
 }
 
 func TestLandlockDeviceRules(t *testing.T) {
+	nullNoTrunc := uint64(unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_WRITE_FILE)
+	nullWithTrunc := nullNoTrunc | unix.LANDLOCK_ACCESS_FS_TRUNCATE
 	cases := []struct {
 		name    string
 		profile Profile
 		abi     int
 		want    []landlockFileRule
 	}{
-		{"base has none", ProfileBase, 4, nil},
+		{"base without truncate rights", ProfileBase, 2, []landlockFileRule{
+			{path: "/dev/null", access: nullNoTrunc},
+		}},
+		{"base with truncate rights", ProfileBase, 4, []landlockFileRule{
+			{path: "/dev/null", access: nullWithTrunc},
+		}},
+		{"read_only without truncate rights", ProfileReadOnly, 2, []landlockFileRule{
+			{path: "/dev/null", access: nullNoTrunc},
+		}},
+		{"read_only with truncate rights", ProfileReadOnly, 3, []landlockFileRule{
+			{path: "/dev/null", access: nullWithTrunc},
+		}},
 		{"connector has none", ProfileConnector, 4, nil},
 		{"interpreter without truncate rights", ProfileInterpreter, 2, []landlockFileRule{
 			{path: "/dev/urandom", access: unix.LANDLOCK_ACCESS_FS_READ_FILE},
-			{path: "/dev/null", access: unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_WRITE_FILE},
+			{path: "/dev/null", access: nullNoTrunc},
 		}},
 		{"interpreter with truncate rights", ProfileInterpreter, 3, []landlockFileRule{
 			{path: "/dev/urandom", access: unix.LANDLOCK_ACCESS_FS_READ_FILE},
-			{path: "/dev/null", access: unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_WRITE_FILE | unix.LANDLOCK_ACCESS_FS_TRUNCATE},
+			{path: "/dev/null", access: nullWithTrunc},
 		}},
 	}
 	for _, tc := range cases {

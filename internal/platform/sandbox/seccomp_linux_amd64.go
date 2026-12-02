@@ -160,7 +160,7 @@ func interpreterProfile() seccompProfile {
 
 func buildProfile(profile Profile, pid uint32) (seccompProfile, error) {
 	switch profile {
-	case ProfileBase:
+	case ProfileBase, ProfileReadOnly:
 		rules := append(sharedRules(),
 			allowWhen(unix.SYS_CLONE, maskClear(0, seccompNamespaceFlags)),
 			failWith(unix.SYS_PRCTL, syscall.EPERM),

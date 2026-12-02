@@ -53,16 +53,22 @@ type landlockFileRule struct {
 }
 
 func landlockDeviceRules(profile Profile, abiVersion int) []landlockFileRule {
-	if profile != ProfileInterpreter {
-		return nil
-	}
 	null := uint64(unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_WRITE_FILE)
 	if abiVersion >= 3 {
 		null |= unix.LANDLOCK_ACCESS_FS_TRUNCATE
 	}
-	return []landlockFileRule{
-		{path: "/dev/urandom", access: unix.LANDLOCK_ACCESS_FS_READ_FILE},
-		{path: "/dev/null", access: null},
+	switch profile {
+	case ProfileBase, ProfileReadOnly:
+		return []landlockFileRule{
+			{path: "/dev/null", access: null},
+		}
+	case ProfileInterpreter:
+		return []landlockFileRule{
+			{path: "/dev/urandom", access: unix.LANDLOCK_ACCESS_FS_READ_FILE},
+			{path: "/dev/null", access: null},
+		}
+	default:
+		return nil
 	}
 }
 

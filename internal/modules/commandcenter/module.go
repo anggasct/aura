@@ -19,6 +19,7 @@ type ModuleDeps struct {
 	ClarificationCanceller ClarificationCanceller
 	LiveChecker            LiveTurnChecker
 	Inspector              ToolInspector
+	Observer               VerificationObserver
 	AgentTools             AgentToolResolver
 	Vault                  *secret.Vault
 	Logger                 *slog.Logger
@@ -59,7 +60,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	verifier := NewVerifierService(mgr, deps.Inspector)
+	verifier := NewVerifierService(mgr, deps.Inspector, deps.Observer)
 	provider := NewToolProvider(mgr, verifier, deps.AgentTools)
 	return &Module{
 		store:    store,

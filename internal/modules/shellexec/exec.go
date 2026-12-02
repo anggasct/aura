@@ -255,7 +255,7 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	if sandboxResult.Terminated || sandboxResult.ExitCode != 0 || sandboxResult.Signal > 0 {
 		var code ErrorCode
 		var reason string
-		class, code, reason = classifyExecFailure(&sandboxResult, res.SignalName)
+		class, code, reason = classifyExecFailure(&sandboxResult, res.SignalName, args.Shell)
 		res.Reason = reason
 		errorCode = string(code)
 		diagnostic = reason
@@ -479,7 +479,7 @@ func wrapPreExecSandboxError(err error) error {
 	}
 }
 
-func classifyExecFailure(r *sandbox.Result, sigName string) (toolbroker.ResultClass, ErrorCode, string) {
+func classifyExecFailure(r *sandbox.Result, sigName string, shell bool) (toolbroker.ResultClass, ErrorCode, string) {
 	switch {
 	case r.OOMKilled:
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecOOMKilled, "killed by cgroup OOM killer (memory limit exceeded)"
@@ -491,6 +491,8 @@ func classifyExecFailure(r *sandbox.Result, sigName string) (toolbroker.ResultCl
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecPidsLimited, "failed after exceeding process limit (cgroup pids.max)"
 	case r.TimedOut:
 		return toolbroker.ResultDeadlineExceeded, ErrorCodeExecTimedOut, "killed after exceeding execution timeout"
+	case syscall.Signal(r.Signal) == syscall.SIGSYS && shell:
+		return toolbroker.ResultExecutionFailed, ErrorCodeExecSeccompDenied, "killed by sandbox seccomp policy (shell subshells are blocked; pass direct argv command without shell: true)"
 	case syscall.Signal(r.Signal) == syscall.SIGSYS:
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecSeccompDenied, "killed by sandbox seccomp policy (disallowed syscall)"
 	case syscall.Signal(r.Signal) == syscall.SIGXCPU:

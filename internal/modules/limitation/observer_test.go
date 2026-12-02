@@ -176,3 +176,53 @@ func TestObserverSafeDiagnosticsAndPrivacyGates(t *testing.T) {
 		t.Fatalf("secret-bearing diagnostic leaked token: %q", secretEntry.Detail)
 	}
 }
+
+func TestRecordVerifierFailure(t *testing.T) {
+	t.Parallel()
+	store, clock, _ := openLimitationTestDB(t)
+	cfg := limitation.Default()
+	mod, err := limitation.NewModule(&limitation.ModuleDeps{
+		Config: cfg,
+		Store:  store,
+		Now:    clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewModule: %v", err)
+	}
+
+	ctx := t.Context()
+	in := &limitation.VerifierFailureInput{
+		RunID:       "cc-run-1",
+		SessionID:   "sess-ver-1",
+		AgentID:     "main",
+		Round:       2,
+		ReasonCode:  "ambiguous_output",
+		Tainted:     true,
+		TaintSource: "tool_result",
+	}
+	mod.RecordVerifierFailure(ctx, in)
+	mod.RecordVerifierFailure(ctx, in)
+
+	entries, err := store.List(ctx, &limitation.ListFilter{Status: "all", Limit: 10, IncludeTainted: true})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries len = %d, want 1", len(entries))
+	}
+	e := entries[0]
+	if e.Category != limitation.CategoryToolFailure || e.SubjectKey != "cc_verify_proposal:ambiguous_output" || e.OccurrenceCount != 1 {
+		t.Fatalf("unexpected entry: %+v", e)
+	}
+	detail, err := store.Show(ctx, e.ID, 5)
+	if err != nil {
+		t.Fatalf("Show: %v", err)
+	}
+	if len(detail.RecentOccurrences) != 1 {
+		t.Fatalf("occurrences = %d, want 1", len(detail.RecentOccurrences))
+	}
+	occ := detail.RecentOccurrences[0]
+	if occ.IdempotencyKey != "cc-verify-fail:cc-run-1:r2" || !occ.Tainted || occ.TaintSource != "tool_result" || occ.ErrorCode != "ambiguous_output" || occ.ToolName != "cc_verify_proposal" {
+		t.Fatalf("unexpected occurrence: %+v", occ)
+	}
+}
