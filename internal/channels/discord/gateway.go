@@ -21,6 +21,7 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
 
@@ -143,7 +144,7 @@ func (a *Adapter) connectLoop(ctx context.Context) error {
 		}
 		cursor, resume, err := a.loadCursor(ctx)
 		if err != nil {
-			a.logger.WarnContext(ctx, "resume cursor unreadable", "component", "discord", "account", a.account.Name)
+			a.logger.WarnContext(ctx, "resume cursor unreadable", "component", "discord", "account", a.account.Name, "error_code", cursorErrorCode(err), "error", err)
 		}
 		targetURL := a.gatewayURL
 		usingResumeURL := false
@@ -318,9 +319,6 @@ func (a *Adapter) runSession(ctx context.Context, conn *gatewayConn, token strin
 			return err
 		}
 	}
-	if !a.gap.Load() {
-		a.state.Store(int32(stateLive))
-	}
 	a.logger.InfoContext(ctx, "gateway session running", "component", "discord", "account", a.account.Name, "resumed", resume)
 	session, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -335,7 +333,7 @@ func (a *Adapter) runSession(ctx context.Context, conn *gatewayConn, token strin
 		if a.resumes != nil {
 			deleteCtx, deleteCancel := context.WithTimeout(context.WithoutCancel(ctx), cursorFlushTimeout)
 			if delErr := a.resumes.Delete(deleteCtx); delErr != nil {
-				a.logger.WarnContext(ctx, "resume cursor deletion failed", "component", "discord", "account", a.account.Name)
+				a.logger.WarnContext(ctx, "resume cursor deletion failed", "component", "discord", "account", a.account.Name, "error_code", cursorErrorCode(delErr), "error", delErr)
 			}
 			deleteCancel()
 		}
@@ -425,6 +423,7 @@ func (a *Adapter) pump(ctx context.Context, conn *gatewayConn, interval time.Dur
 		cancel()
 		<-done
 	}()
+	defer a.markSessionDisconnected()
 	for {
 		if err := ws.SetReadDeadline(time.Now().Add(readMultiplier * interval)); err != nil {
 			return err
@@ -490,6 +489,7 @@ func (a *Adapter) heartbeatLoop(ctx context.Context, conn *gatewayConn, interval
 			}
 		case <-acked:
 			awaiting = false
+			a.maybeClearGap(ctx)
 		case <-ticker.C:
 			if awaiting {
 				conn.closeResumable()
@@ -554,10 +554,12 @@ func (a *Adapter) handleDispatch(ctx context.Context, envelope *gatewayEnvelope,
 			a.resumeURL.Store("")
 		}
 		a.saveCursor(ctx, ready.SessionID, a.sequence.Load(), a.currentResumeURL())
+		a.markSessionHealthy()
 		return nil
 	case eventResumed:
 		a.logger.InfoContext(ctx, "gateway session resumed", "component", "discord", "account", a.account.Name, "seq", a.sequence.Load())
 		a.enqueueSeqMarker(ctx, queue, envelope.Seq)
+		a.markSessionHealthy()
 		return nil
 	case eventMessageCreate:
 		var msg messagePayload
@@ -923,6 +925,16 @@ func attachArtifacts(envelope *runtimeingress.IngressEnvelope, summaries []media
 	return nil
 }
 
+func cursorErrorCode(err error) string {
+	if code, ok := fault.CodeOf[ErrorCode](err); ok {
+		return string(code)
+	}
+	if code, ok := fault.CodeOf[sqlite.ErrorCode](err); ok {
+		return string(code)
+	}
+	return "unknown"
+}
+
 func (a *Adapter) saveCursor(ctx context.Context, sessionID string, sequence int64, resumeURL string) bool {
 	if a.resumes == nil || sessionID == "" {
 		return false
@@ -935,7 +947,7 @@ func (a *Adapter) saveCursor(ctx context.Context, sessionID string, sequence int
 		UpdatedAt:        time.Now().UTC(),
 	})
 	if err != nil {
-		a.logger.WarnContext(ctx, "resume cursor save failed", "component", "discord", "account", a.account.Name)
+		a.logger.WarnContext(ctx, "resume cursor save failed", "component", "discord", "account", a.account.Name, "error_code", cursorErrorCode(err), "error", err)
 		return false
 	}
 	return true

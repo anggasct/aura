@@ -10,12 +10,15 @@ import (
 	"github.com/anggasct/aura/internal/platform/secret"
 )
 
+const defaultGapClearWindow = 15 * time.Minute
+
 type Config struct {
 	Enabled                  bool               `json:"enabled"`
 	Accounts                 []Account          `json:"accounts"`
 	MinEditInterval          configkit.Duration `json:"min_edit_interval"`
 	MaxAttachmentBytes       int64              `json:"max_attachment_bytes"`
 	ThreadAutoArchiveMinutes int                `json:"thread_auto_archive_minutes"`
+	GapClearWindow           configkit.Duration `json:"gap_clear_window"`
 }
 
 type Account struct {
@@ -38,6 +41,7 @@ func Default() Config {
 		MinEditInterval:          configkit.Duration(2 * time.Second),
 		MaxAttachmentBytes:       20971520,
 		ThreadAutoArchiveMinutes: 1440,
+		GapClearWindow:           configkit.Duration(defaultGapClearWindow),
 	}
 }
 
@@ -84,6 +88,9 @@ func (c *Config) Validate() error {
 	}
 	if c.ThreadAutoArchiveMinutes <= 0 {
 		problems = append(problems, configkit.Invalid("thread_auto_archive_minutes", "must be positive"))
+	}
+	if c.GapClearWindow <= 0 {
+		problems = append(problems, configkit.Invalid("gap_clear_window", "must be positive"))
 	}
 	return errors.Join(problems...)
 }

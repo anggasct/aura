@@ -3,6 +3,7 @@ package discord
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -22,8 +23,28 @@ func TestDiscordConfigValidate(t *testing.T) {
 
 	t.Run("default config is valid", func(t *testing.T) {
 		cfg := Default()
+		if cfg.GapClearWindow != configkit.Duration(15*time.Minute) {
+			t.Fatalf("Default().GapClearWindow = %v, want 15m", cfg.GapClearWindow)
+		}
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("Default().Validate() = %v, want nil", err)
+		}
+	})
+
+	t.Run("positive gap_clear_window durations are accepted", func(t *testing.T) {
+		cases := map[string]time.Duration{
+			"five minutes":    5 * time.Minute,
+			"fifteen minutes": 15 * time.Minute,
+			"one hour":        time.Hour,
+		}
+		for name, d := range cases {
+			t.Run(name, func(t *testing.T) {
+				cfg := Default()
+				cfg.GapClearWindow = configkit.Duration(d)
+				if err := cfg.Validate(); err != nil {
+					t.Fatalf("Validate() with %v = %v, want nil", d, err)
+				}
+			})
 		}
 	})
 
@@ -130,6 +151,14 @@ func TestDiscordConfigValidate(t *testing.T) {
 		"non-positive thread_auto_archive_minutes": {
 			mutate: func(c *Config) { c.ThreadAutoArchiveMinutes = 0 },
 			want:   "thread_auto_archive_minutes",
+		},
+		"zero gap_clear_window": {
+			mutate: func(c *Config) { c.GapClearWindow = 0 },
+			want:   "gap_clear_window",
+		},
+		"negative gap_clear_window": {
+			mutate: func(c *Config) { c.GapClearWindow = configkit.Duration(-time.Minute) },
+			want:   "gap_clear_window",
 		},
 	}
 

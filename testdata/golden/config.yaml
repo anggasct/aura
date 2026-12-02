@@ -319,6 +319,7 @@ channels:
     min_edit_interval: 2s
     max_attachment_bytes: 20971520
     thread_auto_archive_minutes: 1440
+    gap_clear_window: 15m0s
   telegram:
     enabled: false
     accounts: []

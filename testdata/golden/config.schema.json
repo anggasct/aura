@@ -2091,6 +2091,10 @@
             },
             "thread_auto_archive_minutes": {
               "type": "integer"
+            },
+            "gap_clear_window": {
+              "type": "string",
+              "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
             }
           },
           "additionalProperties": false

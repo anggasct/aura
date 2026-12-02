@@ -41,6 +41,9 @@ func TestLoad_DiscordDefaults(t *testing.T) {
 	if discord.ThreadAutoArchiveMinutes != 1440 {
 		t.Errorf("thread_auto_archive_minutes = %d", discord.ThreadAutoArchiveMinutes)
 	}
+	if discord.GapClearWindow != configkit.Duration(15*time.Minute) {
+		t.Errorf("gap_clear_window = %v, want 15m", discord.GapClearWindow)
+	}
 	if len(res.Config.Bindings) != 0 {
 		t.Errorf("bindings = %+v, want none by default", res.Config.Bindings)
 	}
@@ -93,6 +96,7 @@ channels:
 
 func TestLoad_DiscordEnvOverride(t *testing.T) {
 	t.Setenv("AURA_CHANNELS_DISCORD_MIN_EDIT_INTERVAL", "5s")
+	t.Setenv("AURA_CHANNELS_DISCORD_GAP_CLEAR_WINDOW", "10m")
 	path := writeDiscordConfig(t, "version: 1\n")
 	res, err := Load(path)
 	if err != nil {
@@ -100,6 +104,9 @@ func TestLoad_DiscordEnvOverride(t *testing.T) {
 	}
 	if got := res.Config.Channels.Discord.MinEditInterval; got != configkit.Duration(5*time.Second) {
 		t.Errorf("min_edit_interval = %v, want 5s", got)
+	}
+	if got := res.Config.Channels.Discord.GapClearWindow; got != configkit.Duration(10*time.Minute) {
+		t.Errorf("gap_clear_window = %v, want 10m", got)
 	}
 }
 
@@ -221,6 +228,16 @@ channels:
 channels:
   discord:
     thread_auto_archive_minutes: 0
+`,
+		"zero gap clear window": `version: 1
+channels:
+  discord:
+    gap_clear_window: 0s
+`,
+		"negative gap clear window": `version: 1
+channels:
+  discord:
+    gap_clear_window: -5m
 `,
 		"wrong enabled type": `version: 1
 channels:
