@@ -128,7 +128,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Show one agent definition\n\nShows one registered agent definition including its description, instructions, model route, tools, capabilities, plugins, and turn timeout.",
+      "description": "Show one agent definition\n\nShows one registered agent definition including its description, instructions, model route, configured tool allowlist, any allowlisted tools currently unavailable due to inactive host capabilities, capabilities, plugins, and turn timeout.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/agents.show/v1",
@@ -271,7 +271,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Show which persona a channel scope routes to\n\nExplains which persona a Discord or Telegram message scope routes to, along with the routing score and winning binding.",
+      "description": "Show which persona a channel scope routes to\n\nExplains which persona a Discord or Telegram message scope routes to, along with the routing score and winning binding. Account may be omitted when exactly one account is configured for the channel.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/bindings.explain/v1",
@@ -290,7 +290,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "description": "channel account name"
+            "description": "configured channel account name from channels.\u003cchannel\u003e.accounts (for example \"default\" or \"main\"; optional when only one account is configured)"
           },
           "guild": {
             "type": "string",
@@ -323,9 +323,6 @@
             "description": "telegram forum topic id"
           }
         },
-        "required": [
-          "account"
-        ],
         "additionalProperties": false
       },
       "required_capabilities": null,
@@ -5929,7 +5926,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Execute a short Python 3 orchestration script inside the Linux sandbox to batch read-only Aura tool calls via aura.call(tool, args), aura.batch(calls), aura.list_tools(), and aura.output(value) in a single turn. Only permitted read-only tools are allowed; effectful or approval-gated tools fail closed.",
+      "description": "Execute a short Python 3 orchestration script inside the Linux sandbox to batch read-only Aura tool calls via aura.call(tool, args), aura.batch(calls), aura.list_tools(), and aura.output(value) in a single turn. Default limits: aura.batch accepts 1-8 calls per batch (up to 4 run in parallel; split larger sets across sequential aura.batch calls) and at most 20 total tool calls per run (configurable via code_mode.max_batch_size, max_parallel_calls, and max_tool_calls). Only permitted read-only tools are allowed; effectful or approval-gated tools fail closed.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/code_mode_run/v1",

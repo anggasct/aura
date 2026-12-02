@@ -452,6 +452,7 @@ func TestRunnerBatchLimitTruncationProtocolCancelAndFailedTaint(t *testing.T) {
 	t.Run("batch_limit_truncation_and_failed_taint", func(t *testing.T) {
 		script := `
 batch_err = None
+batch_msg = None
 try:
     aura.batch([
         {"tool": "kb_search", "arguments": {}},
@@ -460,13 +461,14 @@ try:
     ])
 except aura.ToolError as e:
     batch_err = e.code
+    batch_msg = str(e)
 big_res = aura.call("kb_search", {"mode": "big"})
 fetch_err = None
 try:
     aura.call("web_fetch", {"url": "https://example.com"})
 except aura.ToolError as e:
     fetch_err = e.code
-aura.output({"batch_err": batch_err, "big_res": big_res, "fetch_err": fetch_err})
+aura.output({"batch_err": batch_err, "batch_msg": batch_msg, "big_res": big_res, "fetch_err": fetch_err})
 `
 		res, err := runner.Run(t.Context(), outerReq, script, 5*time.Second)
 		if err != nil {
@@ -474,6 +476,9 @@ aura.output({"batch_err": batch_err, "big_res": big_res, "fetch_err": fetch_err}
 		}
 		if res.Class != toolbroker.ResultOK {
 			t.Fatalf("Class = %q, Output = %s", res.Class, res.Output)
+		}
+		if !strings.Contains(string(res.Output), "got 3, allowed 1..2") {
+			t.Fatalf("batch out-of-bounds message missing active bound: %s", res.Output)
 		}
 		if !res.Untrusted {
 			t.Fatal("expected res.Untrusted == true after ResultExecutionFailed on untrusted tool")

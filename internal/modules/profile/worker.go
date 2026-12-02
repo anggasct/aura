@@ -240,7 +240,12 @@ func (e *Extractor) handle(ctx stdcontext.Context, job Job, queueAge time.Durati
 	}
 	now := time.Now().UTC()
 	for _, candidate := range candidates {
+		candidate.Category = NormalizeDerivedCategory(candidate.Category, candidate.Key, candidate.Value)
 		if reason := DerivedSensitiveReason(candidate.Category, candidate.Key, candidate.Value, e.scanner); reason != "" {
+			outcome.Screened++
+			continue
+		}
+		if reason := DerivedMetaArtifactReason(candidate.Category, candidate.Key, candidate.Value); reason != "" {
 			outcome.Screened++
 			continue
 		}

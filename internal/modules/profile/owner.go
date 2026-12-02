@@ -424,7 +424,7 @@ func (p *ContextPart) Render() string {
 		if fact.Verified {
 			verified = " verified=owner"
 		}
-		block.WriteString("fact [" + fact.ID + " cat=" + fact.Category + " origin=" + origin + verified + " conf=" + trimConfidence(fact.Confidence) + "]: " + sanitizeContextValue(fact.Key) + " = " + sanitizeContextValue(fact.Value) + "\n")
+		block.WriteString("fact [" + fact.ID + " cat=" + fact.Category + " origin=" + origin + verified + " conf=" + trimConfidence(normalizeVerifiedConfidence(fact.Verified, fact.Confidence)) + "]: " + sanitizeContextValue(fact.Key) + " = " + sanitizeContextValue(fact.Value) + "\n")
 	}
 	block.WriteString(turn.ProfileEvidenceEnd)
 	return block.String()

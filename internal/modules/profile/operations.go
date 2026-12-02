@@ -114,7 +114,7 @@ func rowOf(fact *Fact) factRow {
 	}
 	return factRow{
 		ID: fact.ID, Category: fact.Category, Key: fact.Key, Value: fact.Value, Status: fact.Status,
-		Confidence: fact.Confidence, Origin: fact.Origin, Verified: fact.OwnerVerified,
+		Confidence: normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence), Origin: fact.Origin, Verified: fact.OwnerVerified,
 		TaintSource: fact.TaintSource, ConflictsWith: fact.ConflictsWithID,
 	}
 }
@@ -194,7 +194,7 @@ func reviewRowOf(state string, fact *Fact) reviewRow {
 	}
 	return reviewRow{
 		State: state, ID: fact.ID, Category: fact.Category, Key: fact.Key, Value: fact.Value,
-		Origin: fact.Origin, Confidence: fact.Confidence, ConflictsWith: fact.ConflictsWithID, TaintSource: fact.TaintSource,
+		Origin: fact.Origin, Confidence: normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence), ConflictsWith: fact.ConflictsWithID, TaintSource: fact.TaintSource,
 	}
 }
 
@@ -775,7 +775,7 @@ func ownerDeleteLines(fact *Fact) []string {
 	}
 	return []string{
 		"dry-run: would delete",
-		fmt.Sprintf("%s %s/%s=%s status=%s conf=%.2f origin=%s%s", fact.ID, fact.Category, fact.Key, fact.Value, fact.Status, fact.Confidence, fact.Origin, verifiedMark(fact.OwnerVerified)),
+		fmt.Sprintf("%s %s/%s=%s status=%s conf=%.2f origin=%s%s", fact.ID, fact.Category, fact.Key, fact.Value, fact.Status, normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence), fact.Origin, verifiedMark(fact.OwnerVerified)),
 	}
 }
 
@@ -801,7 +801,7 @@ func batchOwnerDeleteLines(facts []Fact) []string {
 	lines = append(lines, fmt.Sprintf("dry-run: would delete %d profile facts", len(facts)))
 	for i := range facts {
 		fact := &facts[i]
-		lines = append(lines, fmt.Sprintf("%s %s/%s=%s status=%s conf=%.2f origin=%s%s", fact.ID, fact.Category, fact.Key, fact.Value, fact.Status, fact.Confidence, fact.Origin, verifiedMark(fact.OwnerVerified)))
+		lines = append(lines, fmt.Sprintf("%s %s/%s=%s status=%s conf=%.2f origin=%s%s", fact.ID, fact.Category, fact.Key, fact.Value, fact.Status, normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence), fact.Origin, verifiedMark(fact.OwnerVerified)))
 	}
 	return lines
 }

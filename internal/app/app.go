@@ -2100,9 +2100,11 @@ func (b *build) buildOperations() error {
 	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(b.db))
 	agentOperations, err := agentops.NewOperations(&agentops.OperationDeps{
-		Registry: b.registry,
-		Accounts: channelAccounts(&b.cfg.Channels),
-		Bindings: b.cfg.Bindings,
+		Registry:           b.registry,
+		Accounts:           channelAccounts(&b.cfg.Channels),
+		Bindings:           b.cfg.Bindings,
+		ActiveCapabilities: b.result.CapabilityReport.Active(),
+		ToolDefinitions:    appconfig.BuiltinToolDefinitions(),
 	})
 	if err != nil {
 		return err
