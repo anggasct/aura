@@ -99,7 +99,7 @@ func (h *StatusHandler) authenticate(auth RequestAuth, path string) bool {
 
 type statusBody struct {
 	ExecutionID   string  `json:"execution_id"`
-	TurnID        string  `json:"turn_id"`
+	TurnID        string  `json:"turn_id,omitempty"`
 	Status        string  `json:"status"`
 	ResultEventID *string `json:"result_event_id"`
 	ErrorCode     *string `json:"error_code"`

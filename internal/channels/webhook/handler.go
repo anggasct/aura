@@ -178,7 +178,7 @@ func remoteAddr(r *http.Request) string {
 
 type acceptedBody struct {
 	ExecutionID string `json:"execution_id"`
-	TurnID      string `json:"turn_id"`
+	TurnID      string `json:"turn_id,omitempty"`
 	Status      string `json:"status"`
 }
 

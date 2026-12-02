@@ -40,6 +40,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/media"
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/channels/terminal"
+	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/clarify"
@@ -4843,6 +4844,29 @@ func triggerStagingRoot(cfg *appconfig.Config) string {
 		return filepath.Join(cfg.Storage.Path, "trigger-runs")
 	}
 	return filepath.Join(os.TempDir(), "aura-trigger-runs")
+}
+
+type webhookTriggerNotifier struct {
+	broadcaster *broadcast.Broadcaster
+}
+
+func (n *webhookTriggerNotifier) Notify(ctx context.Context, req *gatewaywebhook.TriggerNotifyRequest) error {
+	if req == nil {
+		return errors.New("webhook trigger notify request must not be nil")
+	}
+	if n == nil || n.broadcaster == nil {
+		return errors.New("broadcaster is not wired")
+	}
+	_, _, err := n.broadcaster.Submit(ctx, &broadcast.Notification{
+		Producer:         req.Producer,
+		IdempotencyKey:   req.Key,
+		Priority:         req.Priority,
+		DestinationAlias: req.DestinationAlias,
+		ContentJSON:      notifyContentJSON(req.Text),
+		CreatedAt:        time.Now().UTC(),
+		Tainted:          req.Tainted,
+	})
+	return err
 }
 
 func ensureCronSession(ctx context.Context, sessions turnstore.SessionService, sessionID string) error {

@@ -12,11 +12,13 @@ import (
 )
 
 const (
-	StateAccepted  = "accepted"
-	StateRunning   = "running"
-	StateCompleted = "completed"
-	StateFailed    = "failed"
-	StateCancelled = "cancelled"
+	StateAccepted     = "accepted"
+	StateRunning      = "running"
+	StateCompleted    = "completed"
+	StateFailed       = "failed"
+	StateCancelled    = "cancelled"
+	StateNoop         = "noop"
+	StateScriptFailed = "script_failed"
 )
 
 type Execution struct {
@@ -75,8 +77,11 @@ func (s *SQLiteStore) InsertExecution(ctx context.Context, execution *Execution)
 	if execution == nil {
 		return Errorf(ErrorCodeInvalidArgument, "execution must not be nil")
 	}
-	if execution.ID == "" || execution.KeyID == "" || execution.EventID == "" || execution.Nonce == "" || execution.TurnID == "" || execution.SessionID == "" {
+	if execution.ID == "" || execution.KeyID == "" || execution.EventID == "" || execution.Nonce == "" {
 		return Errorf(ErrorCodeInvalidArgument, "execution identity must not be empty")
+	}
+	if (execution.State == StateAccepted || execution.State == StateRunning) && (execution.TurnID == "" || execution.SessionID == "") {
+		return Errorf(ErrorCodeInvalidArgument, "active webhook execution must carry turn_id and session_id")
 	}
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
 		`INSERT INTO webhook_execution (
@@ -88,7 +93,7 @@ func (s *SQLiteStore) InsertExecution(ctx context.Context, execution *Execution)
 		execution.EventID,
 		execution.Nonce,
 		execution.BodyDigest,
-		execution.TurnID,
+		nullText(execution.TurnID),
 		execution.SessionID,
 		execution.State,
 		nullText(execution.ResultEventID),
@@ -159,9 +164,9 @@ func (s *SQLiteStore) MarkTerminal(ctx context.Context, id, state, resultEventID
 		return false, Errorf(ErrorCodeInvalidArgument, "db must not be nil")
 	}
 	switch state {
-	case StateCompleted, StateFailed, StateCancelled:
+	case StateCompleted, StateFailed, StateCancelled, StateNoop, StateScriptFailed:
 	default:
-		return false, Errorf(ErrorCodeInvalidArgument, "terminal state must be completed, failed, or cancelled")
+		return false, Errorf(ErrorCodeInvalidArgument, "terminal state must be completed, failed, cancelled, noop, or script_failed")
 	}
 	return s.advanceState(ctx,
 		`UPDATE webhook_execution
@@ -210,7 +215,7 @@ func (s *SQLiteStore) DeleteExpiredTerminal(ctx context.Context, now time.Time, 
 	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
 		`DELETE FROM webhook_execution WHERE id IN (
 			SELECT id FROM webhook_execution
-			WHERE state IN ('completed','failed','cancelled')
+			WHERE state IN ('completed','failed','cancelled','noop','script_failed')
 			  AND expires_at <= ?
 			  AND `+normalizedExpiresAtExpr+` <= ?
 			ORDER BY `+normalizedExpiresAtExpr+`, id LIMIT ?
@@ -276,7 +281,7 @@ func (s *SQLiteStore) findExecution(ctx context.Context, query string, args ...a
 
 func scanExecution(row rowScanner) (Execution, error) {
 	var execution Execution
-	var resultEventID, errorCode sql.NullString
+	var turnID, resultEventID, errorCode sql.NullString
 	var createdAtRaw, updatedAtRaw, expiresAtRaw string
 	err := row.Scan(
 		&execution.ID,
@@ -284,7 +289,7 @@ func scanExecution(row rowScanner) (Execution, error) {
 		&execution.EventID,
 		&execution.Nonce,
 		&execution.BodyDigest,
-		&execution.TurnID,
+		&turnID,
 		&execution.SessionID,
 		&execution.State,
 		&resultEventID,
@@ -299,6 +304,9 @@ func scanExecution(row rowScanner) (Execution, error) {
 		return Execution{}, err
 	default:
 		return Execution{}, sqlite.Classify(fmt.Errorf("read webhook execution: %w", err))
+	}
+	if turnID.Valid {
+		execution.TurnID = turnID.String
 	}
 	if resultEventID.Valid {
 		execution.ResultEventID = resultEventID.String
