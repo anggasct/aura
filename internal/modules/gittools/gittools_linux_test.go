@@ -840,3 +840,46 @@ func TestGitTaint(t *testing.T) {
 		t.Fatalf("unattended tainted git_branch = %v, want %s", err, toolbroker.ResultUntrustedInputNoApprover)
 	}
 }
+
+func TestGitStatusRealLinuxSandbox(t *testing.T) {
+	ws := t.TempDir()
+	initTestRepo(t, ws)
+	if err := os.WriteFile(filepath.Join(ws, "README.md"), []byte("hello\nsandbox\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "untracked.txt"), []byte("new\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	primitives, err := sandbox.Negotiate()
+	if err != nil {
+		t.Fatalf("sandbox.Negotiate: %v", err)
+	}
+	mod := newTestModule(t, ws, nil, newDefaultGitRunner(), nil, nil, stubResolver{})
+	res, runErr := mod.handleStatus(t.Context(), &toolbroker.ToolRequest{
+		ToolName:  StatusToolName,
+		Arguments: json.RawMessage(`{}`),
+	}, approval.Constraints{})
+	if sandbox.Require(primitives) != nil {
+		if !fault.HasCode(runErr, toolbroker.ResultCapabilityUnavailable) {
+			t.Fatalf("handleStatus without sandbox primitives = %v, want %s", runErr, toolbroker.ResultCapabilityUnavailable)
+		}
+		return
+	}
+	if runErr != nil {
+		t.Fatalf("handleStatus(real sandbox): %v", runErr)
+	}
+	if res.Class != toolbroker.ResultOK {
+		t.Fatalf("Class = %s, want ok", res.Class)
+	}
+	var out statusResult
+	if err := json.Unmarshal(res.Output, &out); err != nil {
+		t.Fatalf("unmarshal status: %v", err)
+	}
+	if out.Branch != "main" || out.HeadOID == "" {
+		t.Fatalf("unexpected branch/oid: %+v", out)
+	}
+	if !slices.Contains(out.Unstaged, "README.md") || !slices.Contains(out.Untracked, "untracked.txt") {
+		t.Fatalf("unexpected status entries: %+v", out)
+	}
+}

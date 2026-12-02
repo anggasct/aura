@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -726,4 +727,128 @@ func TestBrokerEnforcesConfiguredScriptAndTimeoutLimits(t *testing.T) {
 	if _, err := defaultBroker.Execute(t.Context(), reqFor("req-default-timeout", json.RawMessage(`{"script":"aura.output(1)","timeout_seconds":150}`))); !fault.HasCode(err, toolbroker.ResultInvalidArgument) {
 		t.Fatalf("default broker 150s timeout err = %v, want %s", err, toolbroker.ResultInvalidArgument)
 	}
+}
+
+func TestExecuteBatchIncludesToolNameAcrossOutcomes(t *testing.T) {
+	t.Parallel()
+	broker := &fakeBroker{
+		defs: map[string]tools.Definition{
+			"kb_search": {Name: "kb_search", Version: tools.Version},
+			"read_file": {Name: "read_file", Version: tools.Version},
+			"list_dir":  {Name: "list_dir", Version: tools.Version},
+		},
+		handler: func(_ context.Context, req *toolbroker.ToolRequest) (toolbroker.ToolResult, error) {
+			if req.ToolName == "read_file" {
+				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "missing path")
+			}
+			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+		},
+	}
+
+	t.Run("ok, error, and budget exceeded outcomes carry tool name", func(t *testing.T) {
+		t.Parallel()
+		cfg := Default()
+		cfg.MaxToolCalls = 2
+		cfg.MaxParallelCalls = 1
+		outer := &toolbroker.ToolRequest{
+			RequestID:      "req-batch-tools",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			AgentID:        "main",
+		}
+		resolver := stubToolResolver{allowedTools: map[string]bool{"kb_search": true, "read_file": true, "list_dir": true}}
+		sess := newRPCSession(cfg, broker, resolver, nil, nil, outer, time.Now().Add(time.Minute))
+		outcomes := sess.executeBatch(t.Context(), []toolCallParams{
+			{Tool: "kb_search", Arguments: json.RawMessage(`{}`)},
+			{Tool: "read_file", Arguments: json.RawMessage(`{}`)},
+		})
+		overBudget := sess.executeBatch(t.Context(), []toolCallParams{
+			{Tool: "list_dir", Arguments: json.RawMessage(`{}`)},
+		})
+		outcomes = append(outcomes, overBudget...)
+		if len(outcomes) != 3 {
+			t.Fatalf("outcomes len = %d, want 3", len(outcomes))
+		}
+		wantTools := []string{"kb_search", "read_file", "list_dir"}
+		for i, out := range outcomes {
+			if out.Tool != wantTools[i] {
+				t.Fatalf("outcome[%d].Tool = %q, want %q", i, out.Tool, wantTools[i])
+			}
+			raw, err := json.Marshal(out)
+			if err != nil {
+				t.Fatalf("marshal outcome[%d]: %v", i, err)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatalf("unmarshal outcome[%d]: %v", i, err)
+			}
+			if decoded["tool"] != wantTools[i] {
+				t.Fatalf("json outcome[%d].tool = %v, want %q", i, decoded["tool"], wantTools[i])
+			}
+		}
+		if !outcomes[0].OK || outcomes[1].ErrorCode != ErrorCodeInvalidArgument || outcomes[2].ErrorCode != ErrorCodeBudgetExceeded {
+			t.Fatalf("unexpected outcomes = %+v, want [ok, invalid_argument, budget_exceeded]", outcomes)
+		}
+	})
+
+	t.Run("cancelled batch outcome carries tool name", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			cfg := Default()
+			cfg.MaxParallelCalls = 1
+			blocked := make(chan struct{}, 1)
+			release := make(chan struct{})
+			blockingBroker := &fakeBroker{
+				defs: map[string]tools.Definition{
+					"kb_search": {Name: "kb_search", Version: tools.Version},
+					"list_dir":  {Name: "list_dir", Version: tools.Version},
+				},
+				handler: func(_ context.Context, _ *toolbroker.ToolRequest) (toolbroker.ToolResult, error) {
+					select {
+					case blocked <- struct{}{}:
+					default:
+					}
+					<-release
+					return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{}`)}, nil
+				},
+			}
+			outer := &toolbroker.ToolRequest{
+				RequestID:      "req-batch-cancel",
+				PrincipalID:    principal.OwnerID,
+				PrincipalClass: principal.ClassOwner,
+				AgentID:        "main",
+			}
+			resolver := stubToolResolver{allowedTools: map[string]bool{"kb_search": true, "list_dir": true}}
+			sess := newRPCSession(cfg, blockingBroker, resolver, nil, nil, outer, time.Now().Add(time.Minute))
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan []innerCallOutcome, 1)
+			go func() {
+				done <- sess.executeBatch(ctx, []toolCallParams{
+					{Tool: "kb_search", Arguments: json.RawMessage(`{}`)},
+					{Tool: "list_dir", Arguments: json.RawMessage(`{}`)},
+				})
+			}()
+			<-blocked
+			synctest.Wait()
+			cancel()
+			synctest.Wait()
+			close(release)
+			outcomes := <-done
+			if len(outcomes) != 2 {
+				t.Fatalf("outcomes len = %d, want 2", len(outcomes))
+			}
+			if outcomes[0].Tool != "kb_search" || outcomes[1].Tool != "list_dir" {
+				t.Fatalf("outcomes tools = (%q, %q), want (kb_search, list_dir)", outcomes[0].Tool, outcomes[1].Tool)
+			}
+			var sawCancelled bool
+			for _, out := range outcomes {
+				if out.ErrorCode == ErrorCodeTimeout && out.Error == "batch cancelled" {
+					sawCancelled = true
+				}
+			}
+			if !sawCancelled {
+				t.Fatalf("expected one cancelled batch outcome, got %+v", outcomes)
+			}
+		})
+	})
 }

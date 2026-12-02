@@ -29,6 +29,7 @@ func filterDigest(filter []unix.SockFilter) string {
 func TestBaseAndConnectorFiltersAreUnchanged(t *testing.T) {
 	pinned := map[Profile]string{
 		ProfileBase:      "b798c3929293a9fe94baee35c14394f261b48c79c1f665a1d3f26ee613659d83",
+		ProfileReadOnly:  "b798c3929293a9fe94baee35c14394f261b48c79c1f665a1d3f26ee613659d83",
 		ProfileConnector: "373c3b1b9c0f37dfd964a4fab3db57c5bd5c8658692eff999911b382ad05e387",
 	}
 	for profile, want := range pinned {

@@ -381,3 +381,70 @@ func TestExecPreExecutionFailuresWrapNotPerformed(t *testing.T) {
 		})
 	}
 }
+
+func TestExecSeccompSIGSYSShellClarity(t *testing.T) {
+	t.Parallel()
+	const (
+		shellReason  = "killed by sandbox seccomp policy (shell subshells are blocked; pass direct argv command without shell: true)"
+		directReason = "killed by sandbox seccomp policy (disallowed syscall)"
+	)
+	cases := []struct {
+		name       string
+		args       string
+		shell      bool
+		wantReason string
+	}{
+		{
+			name:       "shell true returns subshell hint",
+			args:       `{"command":["ls | wc -l"],"shell":true}`,
+			shell:      true,
+			wantReason: shellReason,
+		},
+		{
+			name:       "shell false keeps generic seccomp message",
+			args:       `{"command":["ls"],"shell":false}`,
+			shell:      false,
+			wantReason: directReason,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sigRes := sandbox.Result{ExitCode: -1, Signal: int(syscall.SIGSYS)}
+			adapter, err := NewAdapter(&Options{
+				Workspace:      t.TempDir(),
+				Timeout:        time.Second,
+				MaxStdoutBytes: 1024,
+				MaxStderrBytes: 1024,
+				runner: func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error) {
+					return sigRes, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			got, err := adapter(t.Context(), &toolbroker.ToolRequest{
+				ToolName:    "exec",
+				ToolVersion: "v1",
+				Arguments:   json.RawMessage(tc.args),
+			}, approval.Constraints{})
+			if err != nil {
+				t.Fatalf("adapter: %v", err)
+			}
+			if got.Class != toolbroker.ResultExecutionFailed || got.ErrorCode != string(ErrorCodeExecSeccompDenied) || got.Diagnostic != tc.wantReason {
+				t.Fatalf("sync exec = (%s, %q, %q), want (%s, %q, %q)", got.Class, got.ErrorCode, got.Diagnostic, toolbroker.ResultExecutionFailed, ErrorCodeExecSeccompDenied, tc.wantReason)
+			}
+			var decoded result
+			if err := json.Unmarshal(got.Output, &decoded); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if decoded.Reason != tc.wantReason {
+				t.Fatalf("sync decoded reason = %q, want %q", decoded.Reason, tc.wantReason)
+			}
+			state, jobReason, sigName := classifyJobOutcome(&sigRes, jobOutcomeFlags{shell: tc.shell})
+			if state != JobStateFailed || sigName != "SIGSYS" || jobReason != tc.wantReason {
+				t.Fatalf("classifyJobOutcome(shell=%v) = (%q, %q, %q), want (%q, %q, %q)", tc.shell, state, jobReason, sigName, JobStateFailed, tc.wantReason, "SIGSYS")
+			}
+		})
+	}
+}

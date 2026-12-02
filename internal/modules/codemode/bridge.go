@@ -128,6 +128,7 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 	if !ok {
 		s.recordObserverInner(string(ErrorCodeBudgetExceeded))
 		return innerCallOutcome{
+			Tool:      call.Tool,
 			OK:        false,
 			ErrorCode: ErrorCodeBudgetExceeded,
 			Error:     "inner tool call budget exceeded",
@@ -136,13 +137,13 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 	if s.broker == nil {
 		s.recordObserverInner(string(ErrorCodeUnavailable))
 		s.recordTrace(toolTraceEntry{Seq: seq, Tool: call.Tool, OK: false, ErrorCode: ErrorCodeUnavailable})
-		return innerCallOutcome{OK: false, ErrorCode: ErrorCodeUnavailable, Error: "tool broker is unavailable"}, taintDelta{}
+		return innerCallOutcome{Tool: call.Tool, OK: false, ErrorCode: ErrorCodeUnavailable, Error: "tool broker is unavailable"}, taintDelta{}
 	}
 	def, found := s.broker.Definition(call.Tool, tools.Version)
 	if !found {
 		s.recordObserverInner(string(ErrorCodeToolNotFound))
 		s.recordTrace(toolTraceEntry{Seq: seq, Tool: call.Tool, OK: false, ErrorCode: ErrorCodeToolNotFound})
-		return innerCallOutcome{OK: false, ErrorCode: ErrorCodeToolNotFound, Error: "tool not found"}, taintDelta{}
+		return innerCallOutcome{Tool: call.Tool, OK: false, ErrorCode: ErrorCodeToolNotFound, Error: "tool not found"}, taintDelta{}
 	}
 	if err := checkInnerToolEligibility(&def, s.outerReq.AgentID, s.outerReq.PrincipalClass, s.caps, s.resolver); err != nil {
 		code := ErrorCodeToolNotAllowed
@@ -151,12 +152,13 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 		}
 		s.recordObserverInner(string(code))
 		s.recordTrace(toolTraceEntry{Seq: seq, Tool: call.Tool, OK: false, ErrorCode: code})
-		return innerCallOutcome{OK: false, ErrorCode: code, Error: err.Error()}, taintDelta{}
+		return innerCallOutcome{Tool: call.Tool, OK: false, ErrorCode: code, Error: err.Error()}, taintDelta{}
 	}
 	if effectiveTainted && def.RequiresTaintedApproval() {
 		s.recordObserverInner(string(ErrorCodeApprovalRequired))
 		s.recordTrace(toolTraceEntry{Seq: seq, Tool: call.Tool, OK: false, ErrorCode: ErrorCodeApprovalRequired})
 		return innerCallOutcome{
+			Tool:      call.Tool,
 			OK:        false,
 			ErrorCode: ErrorCodeApprovalRequired,
 			Error:     "tainted tool requires approval and cannot run in code_mode_run",
@@ -224,7 +226,7 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 		code := mapInnerBrokerError(err)
 		s.recordObserverInner(string(code))
 		s.recordTrace(toolTraceEntry{Seq: seq, Tool: call.Tool, OK: false, ErrorCode: code, Tainted: delta.tainted})
-		return innerCallOutcome{OK: false, ErrorCode: code, Error: err.Error()}, delta
+		return innerCallOutcome{Tool: call.Tool, OK: false, ErrorCode: code, Error: err.Error()}, delta
 	}
 
 	if res.Class != "" && res.Class != toolbroker.ResultOK {
@@ -235,7 +237,7 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 		}
 		s.recordObserverInner(string(code))
 		s.recordTrace(toolTraceEntry{Seq: seq, Tool: call.Tool, OK: false, ErrorCode: code, Tainted: delta.tainted})
-		return innerCallOutcome{OK: false, ErrorCode: code, Error: msg}, delta
+		return innerCallOutcome{Tool: call.Tool, OK: false, ErrorCode: code, Error: msg}, delta
 	}
 
 	rawOut := string(res.Output)
@@ -251,7 +253,7 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 	}
 	s.recordObserverInner("ok")
 	s.recordTrace(toolTraceEntry{Seq: seq, Tool: call.Tool, OK: true, Tainted: delta.tainted})
-	return innerCallOutcome{OK: true, Output: decoded}, delta
+	return innerCallOutcome{Tool: call.Tool, OK: true, Output: decoded}, delta
 }
 
 func mapInnerResultClass(class toolbroker.ResultClass) ErrorCode {
@@ -396,7 +398,7 @@ func (s *rpcSession) executeBatch(ctx context.Context, calls []toolCallParams) [
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-ctx.Done():
-				outcomes[idx] = innerCallOutcome{OK: false, ErrorCode: ErrorCodeTimeout, Error: "batch cancelled"}
+				outcomes[idx] = innerCallOutcome{Tool: calls[idx].Tool, OK: false, ErrorCode: ErrorCodeTimeout, Error: "batch cancelled"}
 				return
 			}
 			outcomes[idx], deltas[idx] = s.executeInner(ctx, calls[idx], tainted, src, mark)

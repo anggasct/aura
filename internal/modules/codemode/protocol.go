@@ -50,6 +50,7 @@ type runFinishParams struct {
 }
 
 type innerCallOutcome struct {
+	Tool      string    `json:"tool,omitempty"`
 	OK        bool      `json:"ok"`
 	Output    any       `json:"output,omitempty"`
 	ErrorCode ErrorCode `json:"error_code,omitempty"`

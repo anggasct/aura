@@ -542,6 +542,14 @@ func (b *build) buildServerCommandCenter(_ context.Context) error {
 			cfg:         b.cfg.Children,
 		}
 	}
+	var activeCaps []string
+	if b.result != nil {
+		activeCaps = b.result.CapabilityReport.Active()
+	}
+	var observer commandcenter.VerificationObserver
+	if b.limitationMod != nil {
+		observer = commandCenterVerificationObserver{limitation: b.limitationMod}
+	}
 	mod, err := commandcenter.New(&commandcenter.ModuleDeps{
 		Config:                 b.cfg.CommandCenter,
 		DB:                     b.db,
@@ -549,7 +557,8 @@ func (b *build) buildServerCommandCenter(_ context.Context) error {
 		Wakeups:                &commandCenterWakeupAdmitter{build: b},
 		ClarificationCanceller: newCommandCenterClarificationCanceller(b.db, runtime),
 		LiveChecker:            newCommandCenterLiveChecker(b.db),
-		Inspector:              commandCenterToolInspector{broker: b.broker},
+		Inspector:              commandCenterToolInspector{broker: b.broker, activeCapabilities: activeCaps},
+		Observer:               observer,
 		AgentTools:             childAgentToolResolver{registry: b.registry, broker: b.broker},
 		Vault:                  resolvedAllSecrets(b.cfg),
 		Logger:                 b.logger,
@@ -680,14 +689,34 @@ func (c *commandCenterClarificationCanceller) Cancel(ctx context.Context, clarif
 }
 
 type commandCenterToolInspector struct {
-	broker *toolbroker.Broker
+	broker             *toolbroker.Broker
+	activeCapabilities []string
 }
 
 func (i commandCenterToolInspector) ReadOnlyCapabilities(names []string) []string {
 	if i.broker == nil {
 		return nil
 	}
-	return commandcenter.FilterReadOnlyDefinitions(i.broker.Definitions(), names)
+	return commandcenter.FilterReadOnlyDefinitions(i.broker.Definitions(), names, i.activeCapabilities)
+}
+
+type commandCenterVerificationObserver struct {
+	limitation *limitation.Module
+}
+
+func (o commandCenterVerificationObserver) ObserveVerificationFailure(ctx context.Context, event *commandcenter.VerificationFailureEvent) {
+	if o.limitation == nil || event == nil {
+		return
+	}
+	o.limitation.RecordVerifierFailure(ctx, &limitation.VerifierFailureInput{
+		RunID:       event.RunID,
+		SessionID:   event.SessionID,
+		AgentID:     event.AgentID,
+		Round:       event.Round,
+		ReasonCode:  string(event.ReasonCode),
+		Tainted:     event.Tainted,
+		TaintSource: event.TaintSource,
+	})
 }
 
 type commandCenterWakeupAdmitter struct {
@@ -924,6 +953,7 @@ func (l *childCommandCenterLauncher) GetWorker(ctx context.Context, childID stri
 		ChildID:        run.ID,
 		ChildSessionID: run.ChildSessionID,
 		State:          run.State,
+		Generation:     max(run.Generation, 1),
 		Tainted:        tainted,
 		TokensUsed:     run.TokensUsed,
 		CostMicros:     run.CostMicros,
@@ -1194,6 +1224,7 @@ func (b *build) buildLimitation(_ context.Context) error {
 	if err != nil {
 		return err
 	}
+	b.limitationMod = mod
 	if b.onServer() && b.server.resilienceEscalation != nil {
 		b.server.resilienceEscalation.set(mod)
 	}

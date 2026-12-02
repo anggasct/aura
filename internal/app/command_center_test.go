@@ -12,6 +12,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
+	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/platform/approval"
 	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -30,10 +31,11 @@ import (
 )
 
 type fakeAppCCLauncher struct {
-	t       *testing.T
-	db      func(string)
-	views   map[string]commandcenter.WorkerStateView
-	spawned []commandcenter.WorkerSpawnRequest
+	t              *testing.T
+	db             func(string)
+	views          map[string]commandcenter.WorkerStateView
+	spawned        []commandcenter.WorkerSpawnRequest
+	verifierOutput string
 }
 
 func (f *fakeAppCCLauncher) SpawnWorker(_ context.Context, req *commandcenter.WorkerSpawnRequest) (commandcenter.WorkerSpawnResult, error) {
@@ -49,6 +51,9 @@ func (f *fakeAppCCLauncher) SpawnWorker(_ context.Context, req *commandcenter.Wo
 	if req.Role == cc.WorkerRoleVerifier {
 		state = "succeeded"
 		output = `{"verdict":"APPROVED","summary":"all clear","findings":[]}`
+		if f.verifierOutput != "" {
+			output = f.verifierOutput
+		}
 	}
 	f.views[childID] = commandcenter.WorkerStateView{
 		ChildID:        childID,
@@ -144,7 +149,7 @@ func TestCommandCenterToolsBrokerAndVerifierIntegration(t *testing.T) {
 		Config:     cfg,
 		DB:         db,
 		Launcher:   launcher,
-		Inspector:  commandCenterToolInspector{broker: broker},
+		Inspector:  commandCenterToolInspector{broker: broker, activeCapabilities: []string{"workspace-read", "workspace-write"}},
 		AgentTools: staticAgentTools{tools: []string{"read_file", "write_file", "web_fetch"}},
 		Logger:     slog.New(slog.DiscardHandler),
 	})
@@ -466,7 +471,7 @@ func TestCommandCenterApprovedVerdictDoesNotBypassApprovalAndReadBoardTaint(t *t
 		Config:     cfg,
 		DB:         db,
 		Launcher:   launcher,
-		Inspector:  commandCenterToolInspector{broker: broker},
+		Inspector:  commandCenterToolInspector{broker: broker, activeCapabilities: []string{"workspace-read", "workspace-write"}},
 		AgentTools: staticAgentTools{tools: []string{"read_file", "write_file"}},
 		Logger:     slog.New(slog.DiscardHandler),
 	})
@@ -1034,5 +1039,148 @@ func TestCommandCenterReconcileStageAndLiveChecker(t *testing.T) {
 	}
 	if err := group.Stop(t.Context()); err != nil {
 		t.Fatalf("group.Stop: %v", err)
+	}
+}
+
+func TestCommandCenterVerifierActiveCapabilitiesAndLimitationObserver(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), commandcenter.Schema(), limitation.Schema(), child.Schema())
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	nowText := sqlite.FormatTime(now)
+	seedSession := func(id string) {
+		if _, err := db.ExecContext(t.Context(),
+			`INSERT INTO session (id, owner_id, agent_id, created_at, updated_at) VALUES (?, 'owner', 'main', ?, ?)`,
+			id, nowText, nowText,
+		); err != nil {
+			t.Fatalf("seed session %s: %v", id, err)
+		}
+	}
+	seedSession("sess-cc-obs")
+
+	broker, err := toolbroker.New(&toolbroker.Options{
+		HostCapabilities: []string{"workspace-read"},
+	})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+	noop := func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{}`)}, nil
+	}
+	gitReadDef := tools.Definition{
+		Name:                 "git_status",
+		Version:              tools.Version,
+		Description:          "git status",
+		RequiredCapabilities: []string{"exec-linux"},
+	}
+	if err := broker.RegisterProvider(staticCCProvider{
+		regs: []toolbroker.ToolRegistration{
+			{
+				Definition: tools.Definition{Name: "read_file", Version: tools.Version, Description: "read"},
+				Rule:       toolbroker.DefaultRule(&tools.Definition{Name: "read_file", Version: tools.Version}),
+				Adapter:    noop,
+			},
+			{
+				Definition: gitReadDef,
+				Rule:       toolbroker.DefaultRule(&gitReadDef),
+				Adapter:    noop,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("RegisterProvider: %v", err)
+	}
+
+	limStore, err := limitation.NewSQLiteStore(db, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("limitation.NewSQLiteStore: %v", err)
+	}
+	limMod, err := limitation.NewModule(&limitation.ModuleDeps{
+		Store:  limStore,
+		Config: limitation.Default(),
+		Now:    func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("limitation.NewModule: %v", err)
+	}
+
+	launcher := &fakeAppCCLauncher{t: t, db: seedSession, verifierOutput: "malformed plain text"}
+	cfg := commandcenter.Default()
+	cfg.Enabled = true
+	mod, err := commandcenter.New(&commandcenter.ModuleDeps{
+		Config:     cfg,
+		DB:         db,
+		Launcher:   launcher,
+		Inspector:  commandCenterToolInspector{broker: broker, activeCapabilities: []string{"workspace-read"}},
+		Observer:   commandCenterVerificationObserver{limitation: limMod},
+		AgentTools: staticAgentTools{tools: []string{"read_file", "git_status"}},
+		Logger:     slog.New(slog.DiscardHandler),
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("commandcenter.New: %v", err)
+	}
+
+	snap, err := mod.Manager().StartRun(t.Context(), &commandcenter.StartRunInput{
+		SessionID:     "sess-cc-obs",
+		ParentTurnID:  "turn-obs-1",
+		ParentAgentID: "main",
+		Title:         "Observer Wiring",
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+
+	res, err := mod.Verifier().VerifyProposal(t.Context(), &commandcenter.VerifyProposalInput{
+		RunID:              snap.RunID,
+		SessionID:          "sess-cc-obs",
+		OwnerID:            principal.OwnerID,
+		ProposalSummary:    "Check active caps",
+		ParentCapabilities: []string{"read_file", "git_status"},
+		Timeout:            4 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("VerifyProposal: %v", err)
+	}
+	if len(res.ReadOnlyCap) != 1 || res.ReadOnlyCap[0] != "read_file" {
+		t.Fatalf("ReadOnlyCap = %v, want [read_file] (git_status lacks active exec-linux)", res.ReadOnlyCap)
+	}
+	if res.Verdict.Status != cc.VerdictChangesRequested {
+		t.Fatalf("verdict = %+v, want fail-closed CHANGES_REQUESTED", res.Verdict)
+	}
+
+	entries, err := limStore.List(t.Context(), &limitation.ListFilter{Status: "all", Limit: 10, IncludeTainted: true})
+	if err != nil {
+		t.Fatalf("limStore.List: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Category != limitation.CategoryToolFailure || entries[0].SubjectKey != "cc_verify_proposal:invalid_format" {
+		t.Fatalf("limitation entries = %+v, want 1 cc_verify_proposal:invalid_format", entries)
+	}
+
+	childStore, err := child.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("child.NewSQLiteStore: %v", err)
+	}
+	seedSession("child:ch-gen-1")
+	if err := childStore.InsertRun(t.Context(), &child.Run{
+		ID:               "ch-gen-1",
+		IdempotencyKey:   "idem-gen-1",
+		ParentSessionID:  "sess-cc-obs",
+		ParentTurnID:     "turn-obs-1",
+		ParentInvocation: "inv-1",
+		ChildSessionID:   "child:ch-gen-1",
+		DurableKey:       "child/ch-gen-1/g1",
+		ContextDigest:    "digest-1",
+		GrantsJSON:       `[]`,
+		BudgetJSON:       `{}`,
+		State:            child.StatusSucceeded,
+		Generation:       0,
+		Deadline:         now.Add(time.Minute),
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}); err != nil {
+		t.Fatalf("InsertRun: %v", err)
+	}
+	childLauncher := &childCommandCenterLauncher{childStore: childStore}
+	view, found, err := childLauncher.GetWorker(t.Context(), "ch-gen-1")
+	if err != nil || !found || view.Generation != 1 {
+		t.Fatalf("GetWorker = (%+v, %v, %v), want found with Generation=1", view, found, err)
 	}
 }

@@ -36,6 +36,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
+	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -753,6 +754,7 @@ type build struct {
 	workflowMod      *workflow.Module
 	childMod         *child.Module
 	commandCenterMod *commandcenter.Module
+	limitationMod    *limitation.Module
 	shellMod         *shellexec.Module
 	personaEvalMod   *personaeval.Module
 	codeExecMod      *codeexec.Module

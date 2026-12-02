@@ -33,6 +33,15 @@ func seedTestSession(ctx context.Context, t *testing.T, db *sql.DB, id string) {
 	}
 }
 
+type recordedWorkerMessage struct {
+	childID        string
+	idempotencyKey string
+	body           string
+	interrupt      bool
+	tainted        bool
+	taintSource    string
+}
+
 type fakeLauncher struct {
 	mu           sync.Mutex
 	db           *sql.DB
@@ -40,10 +49,12 @@ type fakeLauncher struct {
 	spawned      []WorkerSpawnRequest
 	views        map[string]WorkerStateView
 	messages     []string
+	messageCalls []recordedWorkerMessage
 	cancelled    []string
 	nextChildSeq int
 	sub          func(string)
 	onSpawn      func(childID string)
+	onMessage    func(call recordedWorkerMessage) error
 	onSubscribe  func()
 }
 
@@ -61,6 +72,7 @@ func (f *fakeLauncher) SpawnWorker(ctx context.Context, req *WorkerSpawnRequest)
 		ChildID:        childID,
 		ChildSessionID: childSess,
 		State:          "running",
+		Generation:     1,
 	}
 	onSpawn := f.onSpawn
 	f.mu.Unlock()
@@ -75,10 +87,23 @@ func (f *fakeLauncher) SpawnWorker(ctx context.Context, req *WorkerSpawnRequest)
 	}, nil
 }
 
-func (f *fakeLauncher) MessageWorker(_ context.Context, childID, _, body string, _, _ bool, _ string) error {
+func (f *fakeLauncher) MessageWorker(_ context.Context, childID, idempotencyKey, body string, interrupt, tainted bool, taintSource string) error {
+	call := recordedWorkerMessage{
+		childID:        childID,
+		idempotencyKey: idempotencyKey,
+		body:           body,
+		interrupt:      interrupt,
+		tainted:        tainted,
+		taintSource:    taintSource,
+	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.messages = append(f.messages, childID+":"+body)
+	f.messageCalls = append(f.messageCalls, call)
+	onMessage := f.onMessage
+	f.mu.Unlock()
+	if onMessage != nil {
+		return onMessage(call)
+	}
 	return nil
 }
 

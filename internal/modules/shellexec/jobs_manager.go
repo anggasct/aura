@@ -457,7 +457,11 @@ func (m *JobManager) supervise(procCtx context.Context, aj *activeJob) {
 	suppressWakeup := aj.suppressWakeup || stoppedByUser
 	aj.mu.Unlock()
 
-	state, reason, sigName := classifyJobOutcome(&res, stoppedByUser, shuttingDown)
+	state, reason, sigName := classifyJobOutcome(&res, jobOutcomeFlags{
+		stoppedByUser: stoppedByUser,
+		shuttingDown:  shuttingDown,
+		shell:         aj.job.Shell,
+	})
 	exitCode := res.ExitCode
 	exitPtr := &exitCode
 
@@ -635,14 +639,20 @@ func (m *JobManager) snapshotActive(aj *activeJob) Job {
 	return snap
 }
 
-func classifyJobOutcome(res *sandbox.Result, stoppedByUser, shuttingDown bool) (state, reason, sigName string) {
+type jobOutcomeFlags struct {
+	stoppedByUser bool
+	shuttingDown  bool
+	shell         bool
+}
+
+func classifyJobOutcome(res *sandbox.Result, flags jobOutcomeFlags) (state, reason, sigName string) {
 	if res.Signal > 0 {
 		sigName = signalName(res.Signal)
 	}
 	switch {
-	case stoppedByUser:
+	case flags.stoppedByUser:
 		return JobStateStopped, "stopped by request", sigName
-	case shuttingDown:
+	case flags.shuttingDown:
 		return JobStateInterruptedByRestart, "process terminated when aura server restarted", sigName
 	case res.TimedOut:
 		return JobStateTimedOut, "killed after exceeding background execution timeout", sigName
@@ -651,12 +661,12 @@ func classifyJobOutcome(res *sandbox.Result, stoppedByUser, shuttingDown bool) (
 	case res.PidsLimited:
 		return JobStateFailed, "failed after exceeding process limit", sigName
 	case res.Terminated:
-		_, _, reason := classifyExecFailure(res, sigName)
+		_, _, reason := classifyExecFailure(res, sigName, flags.shell)
 		return JobStateFailed, reason, sigName
 	case res.ExitCode == 0 && res.Signal == 0:
 		return JobStateSucceeded, "", ""
 	default:
-		_, _, reason := classifyExecFailure(res, sigName)
+		_, _, reason := classifyExecFailure(res, sigName, flags.shell)
 		return JobStateFailed, reason, sigName
 	}
 }

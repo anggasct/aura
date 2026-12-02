@@ -3,8 +3,10 @@ package commandcenter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,11 +16,27 @@ import (
 )
 
 type stubToolInspector struct {
-	defs []tools.Definition
+	defs       []tools.Definition
+	activeCaps []string
 }
 
 func (s stubToolInspector) ReadOnlyCapabilities(names []string) []string {
-	return FilterReadOnlyDefinitions(s.defs, names)
+	return FilterReadOnlyDefinitions(s.defs, names, s.activeCaps)
+}
+
+type recordingVerificationObserver struct {
+	mu      sync.Mutex
+	events  []VerificationFailureEvent
+	ctxErrs []error
+}
+
+func (o *recordingVerificationObserver) ObserveVerificationFailure(ctx context.Context, event *VerificationFailureEvent) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.ctxErrs = append(o.ctxErrs, ctx.Err())
+	if event != nil {
+		o.events = append(o.events, *event)
+	}
 }
 
 func TestVerifierReadOnlyCeilingFailClosedAndBoundedRounds(t *testing.T) {
@@ -37,7 +55,7 @@ func TestVerifierReadOnlyCeilingFailClosedAndBoundedRounds(t *testing.T) {
 		{Name: "mcp_srv_read"},
 		{Name: "plugin_gh_read"},
 	}
-	if got := FilterReadOnlyDefinitions(defs, nil); len(got) != 0 {
+	if got := FilterReadOnlyDefinitions(defs, nil, nil); len(got) != 0 {
 		t.Fatalf("FilterReadOnlyDefinitions(nil) = %v, want empty (fail closed)", got)
 	}
 	allNames := []string{
@@ -45,7 +63,7 @@ func TestVerifierReadOnlyCeilingFailClosedAndBoundedRounds(t *testing.T) {
 		"web_fetch", "exec", "cc_post_message", "aura_memory_search",
 		"ask_question", "opt_in_tool", "mcp_srv_read", "plugin_gh_read",
 	}
-	filtered := FilterReadOnlyDefinitions(defs, allNames)
+	filtered := FilterReadOnlyDefinitions(defs, allNames, nil)
 	want := []string{"kb_search", "list_dir", "read_file"}
 	if !slices.Equal(filtered, want) {
 		t.Fatalf("FilterReadOnlyDefinitions = %v, want %v", filtered, want)
@@ -94,7 +112,7 @@ func TestVerifierReadOnlyCeilingFailClosedAndBoundedRounds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
-	verifier := NewVerifierService(mgr, stubToolInspector{defs: defs})
+	verifier := NewVerifierService(mgr, stubToolInspector{defs: defs}, nil)
 
 	snap, err := mgr.StartRun(t.Context(), &StartRunInput{
 		SessionID:     "sess-ver",
@@ -239,7 +257,7 @@ func TestVerifierContextCancelRecoversStateAndAdvancesRound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
-	verifier := NewVerifierService(mgr, stubToolInspector{defs: []tools.Definition{{Name: "read_file"}}})
+	verifier := NewVerifierService(mgr, stubToolInspector{defs: []tools.Definition{{Name: "read_file"}}}, nil)
 	snap, err := mgr.StartRun(t.Context(), &StartRunInput{
 		SessionID:     "sess-cancel-v",
 		ParentTurnID:  "turn-cv",
@@ -398,4 +416,456 @@ func TestCommandCenterToolArgValidators(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFilterReadOnlyDefinitionsActiveCapabilities(t *testing.T) {
+	defs := []tools.Definition{
+		{Name: "read_file"},
+		{Name: "git_status", RequiredCapabilities: []string{"exec-linux"}},
+		{Name: "git_diff", RequiredCapabilities: []string{"exec-linux", "workspace-read"}},
+		{Name: "write_file", Effectful: true, RequiredCapabilities: []string{"workspace-write"}},
+	}
+	allowed := []string{"read_file", "git_status", "git_diff", "write_file"}
+
+	cases := []struct {
+		name   string
+		active []string
+		want   []string
+	}{
+		{name: "nil active caps fails closed for gated tools", active: nil, want: []string{"read_file"}},
+		{name: "empty active caps fails closed for gated tools", active: []string{}, want: []string{"read_file"}},
+		{name: "partial active caps admits only satisfied tools", active: []string{"exec-linux"}, want: []string{"git_status", "read_file"}},
+		{name: "all active caps admits all read-only tools", active: []string{"exec-linux", "workspace-read", "workspace-write"}, want: []string{"git_diff", "git_status", "read_file"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := FilterReadOnlyDefinitions(defs, allowed, tc.active)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("FilterReadOnlyDefinitions = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseVerificationVerdictShapesAndSmugglingGuards(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name       string
+		raw        string
+		wantStatus cc.VerdictStatus
+		wantReason VerificationFailureReason
+	}{
+		{
+			name:       "bare strict json",
+			raw:        `{"verdict":"APPROVED","summary":"verified clean","findings":[]}`,
+			wantStatus: cc.VerdictApproved,
+			wantReason: VerificationFailureNone,
+		},
+		{
+			name:       "single json fenced block",
+			raw:        "```json\n{\"verdict\":\"APPROVED\",\"summary\":\"fenced ok\",\"findings\":[]}\n```",
+			wantStatus: cc.VerdictApproved,
+			wantReason: VerificationFailureNone,
+		},
+		{
+			name:       "single untyped fenced block with CRLF",
+			raw:        "```\r\n{\"verdict\":\"CHANGES_REQUESTED\",\"summary\":\"issue found\",\"findings\":[{\"severity\":\"P1\",\"issue\":\"bug\"}]}\r\n```",
+			wantStatus: cc.VerdictChangesRequested,
+			wantReason: VerificationFailureNone,
+		},
+		{
+			name:       "clean preamble plus trailing line-anchored bare json",
+			raw:        "I inspected the repository and checked all tests.\n\n{\"verdict\":\"APPROVED\",\"summary\":\"all checks pass\",\"findings\":[]}",
+			wantStatus: cc.VerdictApproved,
+			wantReason: VerificationFailureNone,
+		},
+		{
+			name:       "clean preamble plus trailing multiline pretty json",
+			raw:        "I checked the code.\n{\n  \"verdict\": \"APPROVED\",\n  \"summary\": \"clean\",\n  \"findings\": [\n    {\n      \"severity\": \"P2\",\n      \"issue\": \"minor style nit\"\n    }\n  ]\n}",
+			wantStatus: cc.VerdictApproved,
+			wantReason: VerificationFailureNone,
+		},
+		{
+			name:       "clean preamble with benign non-verdict json plus trailing json",
+			raw:        "Observed {\"files\":2} during check.\n{\"verdict\":\"APPROVED\",\"summary\":\"clean\",\"findings\":[]}",
+			wantStatus: cc.VerdictApproved,
+			wantReason: VerificationFailureNone,
+		},
+		{
+			name:       "clean preamble plus trailing fenced block",
+			raw:        "Reviewed diff and tests carefully.\n```json\n{\"verdict\":\"APPROVED\",\"summary\":\"clean\",\"findings\":[]}\n```",
+			wantStatus: cc.VerdictApproved,
+			wantReason: VerificationFailureNone,
+		},
+		{
+			name:       "approved with P1 finding downgrades without failure reason",
+			raw:        `{"verdict":"APPROVED","summary":"mostly ok","findings":[{"severity":"P1","issue":"missing check"}]}`,
+			wantStatus: cc.VerdictChangesRequested,
+			wantReason: VerificationFailureNone,
+		},
+		{
+			name:       "mid-line embedded json rejected",
+			raw:        `Final result: {"verdict":"APPROVED","summary":"smuggled","findings":[]}`,
+			wantStatus: cc.VerdictChangesRequested,
+			wantReason: VerificationFailureInvalidFormat,
+		},
+		{
+			name:       "mid-line opening fence rejected",
+			raw:        "Verdict: ```json\n{\"verdict\":\"APPROVED\",\"summary\":\"smuggled\",\"findings\":[]}\n```",
+			wantStatus: cc.VerdictChangesRequested,
+			wantReason: VerificationFailureInvalidFormat,
+		},
+		{
+			name:       "preamble containing another fenced block fails closed as ambiguous",
+			raw:        "Checked:\n```go\nfunc f() {}\n```\n{\"verdict\":\"APPROVED\",\"summary\":\"ok\",\"findings\":[]}",
+			wantStatus: cc.VerdictChangesRequested,
+			wantReason: VerificationFailureAmbiguousOutput,
+		},
+		{
+			name:       "preamble containing verdict json object fails closed as ambiguous",
+			raw:        "Draft: {\"verdict\":\"CHANGES_REQUESTED\",\"summary\":\"draft\",\"findings\":[]}\n{\"verdict\":\"APPROVED\",\"summary\":\"final\",\"findings\":[]}",
+			wantStatus: cc.VerdictChangesRequested,
+			wantReason: VerificationFailureAmbiguousOutput,
+		},
+		{
+			name:       "two fenced verdict blocks fail closed as ambiguous",
+			raw:        "```json\n{\"verdict\":\"APPROVED\",\"summary\":\"first\",\"findings\":[]}\n```\n```json\n{\"verdict\":\"CHANGES_REQUESTED\",\"summary\":\"second\",\"findings\":[]}\n```",
+			wantStatus: cc.VerdictChangesRequested,
+			wantReason: VerificationFailureAmbiguousOutput,
+		},
+		{
+			name:       "trailing garbage after bare json",
+			raw:        `{"verdict":"APPROVED","summary":"ok","findings":[]} trailing`,
+			wantStatus: cc.VerdictChangesRequested,
+			wantReason: VerificationFailureTrailingData,
+		},
+		{
+			name:       "trailing garbage after fenced block",
+			raw:        "```json\n{\"verdict\":\"APPROVED\",\"summary\":\"ok\",\"findings\":[]}\n```\nextra text",
+			wantStatus: cc.VerdictChangesRequested,
+			wantReason: VerificationFailureTrailingData,
+		},
+		{
+			name:       "unknown field fails schema validation",
+			raw:        `{"verdict":"APPROVED","summary":"ok","findings":[],"extra":true}`,
+			wantStatus: cc.VerdictChangesRequested,
+			wantReason: VerificationFailureInvalidSchema,
+		},
+		{
+			name:       "oversized raw output fails closed",
+			raw:        `{"verdict":"APPROVED","summary":"` + strings.Repeat("x", maxVerdictBytes+1) + `","findings":[]}`,
+			wantStatus: cc.VerdictChangesRequested,
+			wantReason: VerificationFailureOversized,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			verdict, reason := parseVerificationVerdict(tc.raw, 1, "ver-1", now)
+			if verdict.Status != tc.wantStatus || reason != tc.wantReason {
+				t.Fatalf("parseVerificationVerdict = (status=%s, reason=%q), want (status=%s, reason=%q)", verdict.Status, reason, tc.wantStatus, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestVerifierBoundedRepairRetryAndObserver(t *testing.T) {
+	setup := func(t *testing.T, now time.Time) (*SQLiteStore, *Manager, *fakeLauncher, *recordingVerificationObserver, *VerifierService, string) {
+		t.Helper()
+		db := openCommandCenterTestDB(t)
+		seedTestSession(t.Context(), t, db, "sess-repair")
+		store, err := NewSQLiteStore(db)
+		if err != nil {
+			t.Fatalf("NewSQLiteStore: %v", err)
+		}
+		launcher := &fakeLauncher{db: db, t: t}
+		cfg := Default()
+		cfg.Enabled = true
+		cfg.MaxVerificationRounds = 3
+		mgr, err := NewManager(&ManagerDeps{
+			Config:   cfg,
+			Store:    store,
+			Launcher: launcher,
+			Now:      func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		obs := &recordingVerificationObserver{}
+		verifier := NewVerifierService(mgr, stubToolInspector{defs: []tools.Definition{{Name: "read_file"}}}, obs)
+		snap, err := mgr.StartRun(t.Context(), &StartRunInput{
+			SessionID:     "sess-repair",
+			ParentTurnID:  "turn-r",
+			ParentAgentID: "main",
+			Title:         "Repair Run",
+		})
+		if err != nil {
+			t.Fatalf("StartRun: %v", err)
+		}
+		return store, mgr, launcher, obs, verifier, snap.RunID
+	}
+
+	t.Run("repairs gen1 malformed output on gen2 and preserves taint and usage", func(t *testing.T) {
+		now := time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC)
+		store, _, launcher, obs, verifier, runID := setup(t, now)
+		launcher.onSpawn = func(childID string) {
+			launcher.mu.Lock()
+			v := launcher.views[childID]
+			v.State = "succeeded"
+			v.Generation = 1
+			v.Tainted = true
+			v.TokensUsed = 300
+			v.CostMicros = 1200
+			v.ResultOutput = "Not valid JSON at all"
+			launcher.views[childID] = v
+			sub := launcher.sub
+			launcher.mu.Unlock()
+			if sub != nil {
+				sub(childID)
+			}
+		}
+		launcher.onMessage = func(call recordedWorkerMessage) error {
+			launcher.mu.Lock()
+			launcher.onSubscribe = func() {
+				launcher.mu.Lock()
+				v := launcher.views[call.childID]
+				v.State = "succeeded"
+				v.Generation = 2
+				v.Tainted = false
+				v.TokensUsed = 450
+				v.CostMicros = 1900
+				v.ResultOutput = `{"verdict":"APPROVED","summary":"repaired clean","findings":[]}`
+				launcher.views[call.childID] = v
+				sub := launcher.sub
+				launcher.onSubscribe = nil
+				launcher.mu.Unlock()
+				if sub != nil {
+					sub(call.childID)
+				}
+			}
+			launcher.mu.Unlock()
+			return nil
+		}
+
+		res, err := verifier.VerifyProposal(t.Context(), &VerifyProposalInput{
+			RunID:              runID,
+			SessionID:          "sess-repair",
+			OwnerID:            "owner",
+			ProposalSummary:    "Fix handler",
+			ParentCapabilities: []string{"read_file"},
+			Timeout:            30 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("VerifyProposal: %v", err)
+		}
+		if res.Verdict.Status != cc.VerdictApproved || !res.RunTainted {
+			t.Fatalf("result = %+v, want APPROVED + tainted", res)
+		}
+		launcher.mu.Lock()
+		calls := slices.Clone(launcher.messageCalls)
+		launcher.mu.Unlock()
+		if len(calls) != 1 {
+			t.Fatalf("MessageWorker calls = %d, want 1", len(calls))
+		}
+		if !calls[0].tainted || len([]rune(calls[0].idempotencyKey)) > 128 || !strings.HasPrefix(calls[0].idempotencyKey, "cc-verify-repair:") {
+			t.Fatalf("unexpected repair message call: %+v", calls[0])
+		}
+		if len(obs.events) != 0 {
+			t.Fatalf("observer events on repaired success = %+v, want none", obs.events)
+		}
+		workers, err := store.ListWorkers(t.Context(), runID)
+		if err != nil || len(workers) != 1 {
+			t.Fatalf("ListWorkers = (%+v, %v)", workers, err)
+		}
+		if workers[0].TokensUsed != 450 || workers[0].CostMicros != 1900 || !workers[0].Tainted {
+			t.Fatalf("persisted worker = %+v, want tokens=450 cost=1900 tainted=true", workers[0])
+		}
+	})
+
+	t.Run("retries at most once and notifies observer when gen2 stays invalid", func(t *testing.T) {
+		now := time.Date(2026, 12, 2, 11, 5, 0, 0, time.UTC)
+		_, _, launcher, obs, verifier, runID := setup(t, now)
+		launcher.onSpawn = func(childID string) {
+			launcher.mu.Lock()
+			v := launcher.views[childID]
+			v.State = "succeeded"
+			v.Generation = 1
+			v.ResultOutput = "plain prose"
+			launcher.views[childID] = v
+			launcher.mu.Unlock()
+		}
+		launcher.onMessage = func(call recordedWorkerMessage) error {
+			launcher.mu.Lock()
+			v := launcher.views[call.childID]
+			v.State = "succeeded"
+			v.Generation = 2
+			v.ResultOutput = `{"verdict":"APPROVED","summary":"ok","findings":[]} trailing`
+			launcher.views[call.childID] = v
+			launcher.mu.Unlock()
+			return nil
+		}
+
+		res, err := verifier.VerifyProposal(t.Context(), &VerifyProposalInput{
+			RunID:              runID,
+			SessionID:          "sess-repair",
+			OwnerID:            "owner",
+			ProposalSummary:    "Fix handler",
+			ParentCapabilities: []string{"read_file"},
+			Timeout:            30 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("VerifyProposal: %v", err)
+		}
+		if res.Verdict.Status != cc.VerdictChangesRequested {
+			t.Fatalf("verdict = %+v, want fail-closed CHANGES_REQUESTED", res.Verdict)
+		}
+		launcher.mu.Lock()
+		msgCount := len(launcher.messageCalls)
+		launcher.mu.Unlock()
+		if msgCount != 1 {
+			t.Fatalf("MessageWorker calls = %d, want 1", msgCount)
+		}
+		if len(obs.events) != 1 || obs.events[0].ReasonCode != VerificationFailureTrailingData || obs.events[0].RunID != runID || obs.events[0].Round != 1 {
+			t.Fatalf("observer events = %+v, want 1 trailing_data event", obs.events)
+		}
+	})
+
+	t.Run("message error falls back cleanly preserving gen1 taint and usage", func(t *testing.T) {
+		now := time.Date(2026, 12, 2, 11, 10, 0, 0, time.UTC)
+		store, _, launcher, obs, verifier, runID := setup(t, now)
+		launcher.onSpawn = func(childID string) {
+			launcher.mu.Lock()
+			v := launcher.views[childID]
+			v.State = "succeeded"
+			v.Generation = 1
+			v.Tainted = true
+			v.TokensUsed = 777
+			v.CostMicros = 3333
+			v.ResultOutput = "bad output"
+			launcher.views[childID] = v
+			launcher.mu.Unlock()
+		}
+		launcher.onMessage = func(recordedWorkerMessage) error {
+			return errors.New("child message rejected")
+		}
+
+		res, err := verifier.VerifyProposal(t.Context(), &VerifyProposalInput{
+			RunID:              runID,
+			SessionID:          "sess-repair",
+			OwnerID:            "owner",
+			ProposalSummary:    "Fix handler",
+			ParentCapabilities: []string{"read_file"},
+			Timeout:            30 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("VerifyProposal should fall back cleanly, got err = %v", err)
+		}
+		if res.Verdict.Status != cc.VerdictChangesRequested || !res.RunTainted {
+			t.Fatalf("result = %+v, want fail-closed tainted", res)
+		}
+		workers, err := store.ListWorkers(t.Context(), runID)
+		if err != nil || len(workers) != 1 || workers[0].TokensUsed != 777 || workers[0].CostMicros != 3333 || !workers[0].Tainted {
+			t.Fatalf("persisted worker = %+v, err=%v, want preserved gen1 usage/taint", workers, err)
+		}
+		if len(obs.events) != 1 || obs.events[0].ReasonCode != VerificationFailureInvalidFormat || !obs.events[0].Tainted {
+			t.Fatalf("observer events = %+v, want 1 tainted invalid_format event", obs.events)
+		}
+	})
+
+	t.Run("gen2 timeout merges gen1 taint and usage monotonically", func(t *testing.T) {
+		now := time.Date(2026, 12, 2, 11, 15, 0, 0, time.UTC)
+		store, _, launcher, obs, verifier, runID := setup(t, now)
+		launcher.onSpawn = func(childID string) {
+			launcher.mu.Lock()
+			v := launcher.views[childID]
+			v.State = "succeeded"
+			v.Generation = 1
+			v.Tainted = true
+			v.TokensUsed = 510
+			v.CostMicros = 2500
+			v.ResultOutput = "not json"
+			launcher.views[childID] = v
+			launcher.mu.Unlock()
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		launcher.onMessage = func(call recordedWorkerMessage) error {
+			launcher.mu.Lock()
+			v := launcher.views[call.childID]
+			v.State = "running"
+			v.Generation = 2
+			v.Tainted = false
+			v.TokensUsed = 620
+			v.CostMicros = 2100
+			launcher.views[call.childID] = v
+			launcher.mu.Unlock()
+			cancel()
+			return nil
+		}
+
+		res, err := verifier.VerifyProposal(ctx, &VerifyProposalInput{
+			RunID:              runID,
+			SessionID:          "sess-repair",
+			OwnerID:            "owner",
+			ProposalSummary:    "Fix handler",
+			ParentCapabilities: []string{"read_file"},
+			Timeout:            30 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("VerifyProposal: %v", err)
+		}
+		if res.Verdict.Status != cc.VerdictChangesRequested || !res.RunTainted {
+			t.Fatalf("result = %+v, want fail-closed tainted", res)
+		}
+		workers, err := store.ListWorkers(t.Context(), runID)
+		if err != nil || len(workers) != 1 {
+			t.Fatalf("ListWorkers = (%+v, %v)", workers, err)
+		}
+		if workers[0].TokensUsed != 620 || workers[0].CostMicros != 2500 || !workers[0].Tainted {
+			t.Fatalf("worker = %+v, want monotonic tokens=620 cost=2500 tainted=true", workers[0])
+		}
+		if len(obs.events) != 1 || obs.events[0].ReasonCode != VerificationFailureWorkerCancelled {
+			t.Fatalf("observer events = %+v, want worker_cancelled", obs.events)
+		}
+		if obs.ctxErrs[0] != nil {
+			t.Fatalf("observer received cancelled ctx: %v", obs.ctxErrs[0])
+		}
+	})
+
+	t.Run("insufficient remaining budget skips repair retry", func(t *testing.T) {
+		now := time.Date(2026, 12, 2, 11, 20, 0, 0, time.UTC)
+		_, _, launcher, obs, verifier, runID := setup(t, now)
+		launcher.onSpawn = func(childID string) {
+			launcher.mu.Lock()
+			v := launcher.views[childID]
+			v.State = "succeeded"
+			v.Generation = 1
+			v.ResultOutput = "bad"
+			launcher.views[childID] = v
+			launcher.mu.Unlock()
+		}
+
+		res, err := verifier.VerifyProposal(t.Context(), &VerifyProposalInput{
+			RunID:              runID,
+			SessionID:          "sess-repair",
+			OwnerID:            "owner",
+			ProposalSummary:    "Fix handler",
+			ParentCapabilities: []string{"read_file"},
+			Timeout:            4 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("VerifyProposal: %v", err)
+		}
+		if res.Verdict.Status != cc.VerdictChangesRequested {
+			t.Fatalf("verdict = %+v, want fail-closed", res.Verdict)
+		}
+		launcher.mu.Lock()
+		msgCount := len(launcher.messageCalls)
+		launcher.mu.Unlock()
+		if msgCount != 0 {
+			t.Fatalf("MessageWorker calls = %d, want 0 when <5s remaining", msgCount)
+		}
+		if len(obs.events) != 1 || obs.events[0].ReasonCode != VerificationFailureInvalidFormat {
+			t.Fatalf("observer events = %+v, want invalid_format", obs.events)
+		}
+	})
 }

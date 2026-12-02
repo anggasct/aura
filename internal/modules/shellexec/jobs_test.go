@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -673,4 +674,55 @@ func TestJobManagerElapsedDurationUsesRawClockAndClampsBackwardJump(t *testing.T
 		runtime.Gosched()
 	}
 	t.Fatal("job did not settle before deadline")
+}
+
+func TestBackgroundExecJobSeccompSIGSYSShellClarity(t *testing.T) {
+	const (
+		shellReason  = "killed by sandbox seccomp policy (shell subshells are blocked; pass direct argv command without shell: true)"
+		directReason = "killed by sandbox seccomp policy (disallowed syscall)"
+	)
+	for _, tc := range []struct {
+		name       string
+		shell      bool
+		wantReason string
+	}{
+		{name: "shell true", shell: true, wantReason: shellReason},
+		{name: "shell false", shell: false, wantReason: directReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := operationtest.OpenDatabase(t, workspace.Schema(), shellexec.Schema())
+			seedExecSession(t, turnstore.NewSessionService(db), "sess-sigsys")
+			store := shellexec.NewJobStore(db, nil)
+			cfg := shellexec.DefaultBackgroundConfig()
+			cfg.Enabled = true
+			mgr := shellexec.NewJobManager(&shellexec.JobManagerDeps{
+				Store:     store,
+				Config:    cfg,
+				Workspace: t.TempDir(),
+				StartProcess: func(_ context.Context, _ *sandbox.Spec, _ sandbox.ProcessOptions, _ string, _ ...string) (shellexec.JobProcess, error) {
+					proc := newFakeJobProcess()
+					proc.finish(sandbox.Result{ExitCode: -1, Signal: int(syscall.SIGSYS)})
+					return proc, nil
+				},
+			})
+			defer func() { _ = mgr.Shutdown(t.Context()) }()
+			res, err := mgr.Launch(t.Context(), &shellexec.LaunchJobRequest{
+				SessionID:   "sess-sigsys",
+				TurnID:      "turn-sigsys",
+				AgentID:     "main",
+				OwnerID:     principal.OwnerID,
+				Origin:      string(turn.OriginTerminal),
+				Command:     []string{"echo", "hi"},
+				Shell:       tc.shell,
+				Timeout:     10 * time.Second,
+				WaitSeconds: 5,
+			})
+			if err != nil {
+				t.Fatalf("Launch: %v", err)
+			}
+			if !res.FinishedInline || res.Job.State != shellexec.JobStateFailed || res.Job.SignalName != "SIGSYS" || res.Job.Reason != tc.wantReason {
+				t.Fatalf("job = %+v, want failed SIGSYS reason %q", res.Job, tc.wantReason)
+			}
+		})
+	}
 }
