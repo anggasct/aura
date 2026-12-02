@@ -52,6 +52,7 @@ import (
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
+	"github.com/anggasct/aura/internal/modules/gittools"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
@@ -401,6 +402,22 @@ func (b *build) buildBuiltinTools(context.Context) error {
 	}
 	if err := b.registerModule("filesystem", fsMod); err != nil {
 		return err
+	}
+	if toolsCfg.Git != nil && toolsCfg.Git.Enabled {
+		gitMod, err := gittools.New(&gittools.Deps{
+			Workspace:    toolsCfg.Workspace,
+			Config:       toolsCfg.Git,
+			TaintTracker: b.workspaceTracker,
+			Vault:        resolvedAllSecrets(b.cfg),
+			Resolver:     nil,
+			Logger:       b.logger,
+		})
+		if err != nil {
+			return err
+		}
+		if err := b.registerModule("gittools", gitMod); err != nil {
+			return err
+		}
 	}
 	fetchMod, err := fetch.New(&fetch.Deps{
 		Config: &toolsCfg.Fetch,

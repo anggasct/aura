@@ -9,6 +9,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
+	"github.com/anggasct/aura/internal/modules/gittools"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/search"
@@ -27,6 +28,7 @@ func BuiltinToolDefinitions() []tools.Definition {
 		codemode.ToolDefinition(),
 	)
 	definitions = append(definitions, filesystem.ToolDefinitions()...)
+	definitions = append(definitions, gittools.ToolDefinitions()...)
 	definitions = append(definitions,
 		fetch.ToolDefinition(),
 		search.ToolDefinition(),

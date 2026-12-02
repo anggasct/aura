@@ -90,6 +90,7 @@ internal/modules/
   internal/modules/fetch
   internal/modules/filesystem
   internal/modules/gitsync
+  internal/modules/gittools
   internal/modules/handoff
   internal/modules/knowledge
   internal/modules/knowledge/knowledgetest

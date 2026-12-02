@@ -6,13 +6,14 @@ type Profile string
 
 const (
 	ProfileBase        Profile = ""
+	ProfileReadOnly    Profile = "read_only"
 	ProfileConnector   Profile = "connector"
 	ProfileInterpreter Profile = "interpreter"
 )
 
 func (p Profile) validate() error {
 	switch p {
-	case ProfileBase, ProfileConnector, ProfileInterpreter:
+	case ProfileBase, ProfileReadOnly, ProfileConnector, ProfileInterpreter:
 		return nil
 	default:
 		return Errorf(ErrorCodeInvalidArgument, "unknown sandbox profile")
@@ -20,7 +21,7 @@ func (p Profile) validate() error {
 }
 
 func (p Profile) workingDirReadOnly() bool {
-	return p == ProfileConnector
+	return p == ProfileConnector || p == ProfileReadOnly
 }
 
 func (p Profile) scratchDir() bool {

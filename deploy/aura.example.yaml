@@ -58,6 +58,18 @@ tools:
   web_search:
     provider: duckduckgo
     max_results: 5
+  # Optional native local git tools (opt-in for coding/workspace owners).
+  # Disabled by default so chat-only setups have zero git tool-catalog clutter.
+  # git:
+  #   enabled: false
+  #   allow_push: true
+  #   timeout: 30s
+  #   push_timeout: 60s
+  #   max_diff_bytes: 65536
+  #   max_diff_lines: 1000
+  #   max_log_entries: 50
+  #   max_output_bytes: 65536
+  #   ssh_identity_file: /etc/aura/secrets/git-push-id
 
 workflows:
   definitions_dir: /etc/aura/workflows

@@ -186,6 +186,47 @@
           },
           "additionalProperties": false
         },
+        "git": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "allow_push": {
+              "type": "boolean"
+            },
+            "timeout": {
+              "type": "string",
+              "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+            },
+            "push_timeout": {
+              "type": "string",
+              "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+            },
+            "max_diff_bytes": {
+              "type": "integer"
+            },
+            "max_diff_lines": {
+              "type": "integer"
+            },
+            "max_log_entries": {
+              "type": "integer"
+            },
+            "max_output_bytes": {
+              "type": "integer"
+            },
+            "author_name": {
+              "type": "string"
+            },
+            "author_email": {
+              "type": "string"
+            },
+            "ssh_identity_file": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
         "read_cache": {
           "type": "object",
           "properties": {

@@ -287,6 +287,13 @@ linters:
         text: G204
         path: internal/modules/mcp/client\.go
 
+      # git_push launches the fixed "git" binary with validated argv arguments
+      # after workspace containment, egress validation, and owner approval.
+      - linters:
+          - gosec
+        text: G204
+        path: internal/modules/gittools/push_linux\.go
+
       # Token and trust store paths are operator-configured, cleaned, and
       # confined to a 0700 parent; the directory fsync after rename is the
       # documented durability step, not an arbitrary open.
