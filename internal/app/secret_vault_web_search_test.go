@@ -47,3 +47,38 @@ func TestWebSearchCredentialIsOptionalOnlyAtTheSelectedProvidersDefaultReference
 		})
 	}
 }
+
+func TestAdditionalConfiguredSecretsRegistersMultiProviderWebSearchCredentials(t *testing.T) {
+	t.Parallel()
+	cfg := &appconfig.Config{
+		Tools: &appconfig.Tools{
+			WebSearch: search.Config{
+				Provider: search.ProviderDuckDuckGo,
+				Providers: []search.ProviderConfig{
+					{Provider: search.ProviderSearXNG, Endpoint: "http://127.0.0.1:8888/search", CredentialRef: secrettest.Ref("env://MY_SEARX_TOKEN")},
+					{Provider: search.ProviderBrave, CredentialRef: search.DefaultCredentialRef(search.ProviderBrave)},
+					{Provider: search.ProviderTavily, CredentialRef: secrettest.Ref("env://CUSTOM_TAVILY_KEY")},
+					{Provider: search.ProviderDuckDuckGo},
+				},
+			},
+		},
+	}
+	got := map[string]bool{}
+	for _, entry := range appconfig.AdditionalConfiguredSecrets(cfg) {
+		got[entry.Name] = entry.Optional
+	}
+	want := map[string]bool{
+		"web_search_credential_0_searxng": false,
+		"web_search_credential_1_brave":   true,
+		"web_search_credential_2_tavily":  false,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("AdditionalConfiguredSecrets = %v, want %v", got, want)
+	}
+	for name, wantOpt := range want {
+		opt, ok := got[name]
+		if !ok || opt != wantOpt {
+			t.Fatalf("secret %q: present=%v optional=%v, want present=true optional=%v", name, ok, opt, wantOpt)
+		}
+	}
+}

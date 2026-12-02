@@ -126,3 +126,101 @@ func TestParseServiceEndpointRejectsInvalidInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestPrivateServiceEndpointParsing(t *testing.T) {
+	accepted := map[string]struct {
+		raw      string
+		want     ServiceEndpoint
+		wantAuth string
+	}{
+		"loopback ipv4 http": {
+			raw:      "http://127.0.0.1:8888/search",
+			want:     ServiceEndpoint{Scheme: "http", Host: "127.0.0.1", Port: "8888", Path: "/search", Loopback: true},
+			wantAuth: "127.0.0.1:8888",
+		},
+		"loopback ipv6 http": {
+			raw:      "http://[::1]:8888/search",
+			want:     ServiceEndpoint{Scheme: "http", Host: "::1", Port: "8888", Path: "/search", Loopback: true},
+			wantAuth: "[::1]:8888",
+		},
+		"rfc1918 192.168 http": {
+			raw:      "http://192.168.1.50:8080/search",
+			want:     ServiceEndpoint{Scheme: "http", Host: "192.168.1.50", Port: "8080", Path: "/search", Private: true},
+			wantAuth: "192.168.1.50:8080",
+		},
+		"rfc1918 10.x https": {
+			raw:      "https://10.0.0.5/search",
+			want:     ServiceEndpoint{Scheme: "https", Host: "10.0.0.5", Port: "443", Path: "/search", Private: true},
+			wantAuth: "10.0.0.5:443",
+		},
+		"rfc1918 172.16 http": {
+			raw:      "http://172.16.0.10:8080/search",
+			want:     ServiceEndpoint{Scheme: "http", Host: "172.16.0.10", Port: "8080", Path: "/search", Private: true},
+			wantAuth: "172.16.0.10:8080",
+		},
+		"ipv6 ula http": {
+			raw:      "http://[fd00::10]:8080/search",
+			want:     ServiceEndpoint{Scheme: "http", Host: "fd00::10", Port: "8080", Path: "/search", Private: true},
+			wantAuth: "[fd00::10]:8080",
+		},
+		"lan hostname http": {
+			raw:      "http://searx.home.arpa:8080/search",
+			want:     ServiceEndpoint{Scheme: "http", Host: "searx.home.arpa", Port: "8080", Path: "/search", Private: true},
+			wantAuth: "searx.home.arpa:8080",
+		},
+		"lan hostname https": {
+			raw:      "https://SEARX.LAN/search",
+			want:     ServiceEndpoint{Scheme: "https", Host: "searx.lan", Port: "443", Path: "/search", Private: true},
+			wantAuth: "searx.lan:443",
+		},
+		"public literal https": {
+			raw:      "https://93.184.216.34/search",
+			want:     ServiceEndpoint{Scheme: "https", Host: "93.184.216.34", Port: "443", Path: "/search", Private: false},
+			wantAuth: "93.184.216.34:443",
+		},
+	}
+	for name, tc := range accepted {
+		t.Run("accepts_"+name, func(t *testing.T) {
+			got, err := ParsePrivateServiceEndpoint(tc.raw)
+			if err != nil {
+				t.Fatalf("ParsePrivateServiceEndpoint(%q): %v", tc.raw, err)
+			}
+			if got != tc.want {
+				t.Fatalf("endpoint = %+v, want %+v", got, tc.want)
+			}
+			if got.Authority() != tc.wantAuth {
+				t.Errorf("Authority() = %q, want %q", got.Authority(), tc.wantAuth)
+			}
+		})
+	}
+
+	rejected := []string{
+		"https://127.0.0.1:8888/search",
+		"https://[::1]:8888/search",
+		"http://localhost:8888/search",
+		"http://127.0.0.2:8888/search",
+		"http://127.1:8888/search",
+		"http://169.254.169.254/latest/meta-data",
+		"https://169.254.169.254/search",
+		"http://169.254.169.253/search",
+		"http://[fd00:ec2::254]/latest/meta-data",
+		"https://[fd00:ec2::254]/search",
+		"http://169.254.0.1/search",
+		"http://[fe80::1]:8080/search",
+		"http://0.0.0.0:8080/search",
+		"http://[::]:8080/search",
+		"http://224.0.0.1:8080/search",
+		"http://100.64.0.1:8080/search",
+		"http://93.184.216.34/search",
+		"http://user:pw@192.168.1.50:8080/search",
+		"http://192.168.1.50:8080/search?q=test",
+		"http://192.168.1.50:8080/search#frag",
+	}
+	for _, raw := range rejected {
+		t.Run("rejects_"+raw, func(t *testing.T) {
+			if _, err := ParsePrivateServiceEndpoint(raw); err == nil {
+				t.Fatalf("ParsePrivateServiceEndpoint(%q) succeeded, want error", raw)
+			}
+		})
+	}
+}

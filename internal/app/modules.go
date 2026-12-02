@@ -429,10 +429,17 @@ func (b *build) buildBuiltinTools(context.Context) error {
 	if err := b.registerModule("fetch", fetchMod); err != nil {
 		return err
 	}
+	searchRecorder, err := telemetry.NewSearchRecorder(b.meters())
+	if err != nil {
+		return err
+	}
 	searchMod, err := search.New(&search.Deps{
 		Config:       &toolsCfg.WebSearch,
 		Timeout:      time.Duration(toolsCfg.Fetch.Timeout),
 		MaxBodyBytes: toolsCfg.Fetch.MaxDecodedBytes,
+		Logger:       b.logger,
+		Telemetry:    searchRecorder,
+		Now:          b.clock.Now,
 	})
 	if err != nil {
 		return err

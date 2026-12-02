@@ -83,6 +83,59 @@ func TestStarterTemplatesValidateUnderCoreAndExecLinuxProfiles(t *testing.T) {
 	}
 }
 
+func TestDeployExampleValidatesUnderCoreAndExecLinuxProfiles(t *testing.T) {
+	t.Setenv("AURA_CONFIG", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("AURA_BRAVE_API_KEY", "")
+	t.Setenv("AURA_TAVILY_API_KEY", "")
+
+	registry, err := capability.BuiltinRegistry()
+	if err != nil {
+		t.Fatalf("BuiltinRegistry: %v", err)
+	}
+	coreBuild, err := capability.ParseBuild(string(capability.ProfileCore), "", "linux")
+	if err != nil {
+		t.Fatalf("ParseBuild(core): %v", err)
+	}
+	execBuild, err := capability.ParseBuild(string(capability.ProfileExecLinux), "exec-linux", "linux")
+	if err != nil {
+		t.Fatalf("ParseBuild(exec-linux): %v", err)
+	}
+
+	examplePath := filepath.Join("..", "..", "..", "deploy", "aura.example.yaml")
+	data, err := os.ReadFile(examplePath)
+	if err != nil {
+		t.Fatalf("read deploy/aura.example.yaml: %v", err)
+	}
+	if secret.ContainsCredentialPattern(string(data)) {
+		t.Fatal("deploy/aura.example.yaml contains a credential pattern")
+	}
+
+	if _, err := LoadWithOptions(examplePath, LoadOptions{Build: coreBuild, Registry: registry}); err != nil {
+		t.Fatalf("LoadWithOptions(aura.example.yaml, core): %v", err)
+	}
+	if _, err := LoadWithOptions(examplePath, LoadOptions{
+		Build:        execBuild,
+		Registry:     registry,
+		Dependencies: capability.Dependencies{capability.DependencyProcessContainment: true},
+	}); err != nil {
+		t.Fatalf("LoadWithOptions(aura.example.yaml, exec-linux): %v", err)
+	}
+
+	uncommented := uncommentYAMLConfigSnippets(string(data))
+	out := filepath.Join(t.TempDir(), "aura.example.uncommented.yaml")
+	if err := os.WriteFile(out, []byte(uncommented), 0o600); err != nil {
+		t.Fatalf("write uncommented example: %v", err)
+	}
+	if _, err := LoadWithOptions(out, LoadOptions{
+		Build:        execBuild,
+		Registry:     registry,
+		Dependencies: capability.Dependencies{capability.DependencyProcessContainment: true},
+	}); err != nil {
+		t.Fatalf("LoadWithOptions(uncommented aura.example.yaml, exec-linux): %v", err)
+	}
+}
+
 func uncommentYAMLConfigSnippets(raw string) string {
 	lines := strings.Split(raw, "\n")
 	out := make([]string, 0, len(lines))

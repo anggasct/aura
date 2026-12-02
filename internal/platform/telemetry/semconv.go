@@ -62,6 +62,10 @@ const (
 
 	MetricPluginReloadEventsTotal   = "plugin.reload.events.total"
 	MetricPluginReloadDrainDuration = "plugin.reload.drain.duration"
+
+	MetricSearchRequestsTotal         = "search.requests.total"
+	MetricSearchProviderAttemptsTotal = "search.provider.attempts.total"
+	MetricSearchProviderDuration      = "search.provider.duration"
 )
 
 const (
@@ -70,6 +74,9 @@ const (
 
 	AttrPluginReloadAction  = "action"
 	AttrPluginReloadOutcome = "outcome"
+
+	AttrSearchProvider      = "search.provider"
+	AttrSearchFallbackCount = "search.fallback_count"
 
 	AttrSessionID       = "session.id"
 	AttrTurnID          = "turn.id"
@@ -260,6 +267,9 @@ var metricLabelAttrs = map[string][]string{
 	MetricModelAdaptiveDecisionsTotal:      {AttrModelAdaptiveTier, AttrModelAdaptiveReason, AttrModelAdaptiveEscalated},
 	MetricPluginReloadEventsTotal:          {AttrPluginReloadAction, AttrPluginReloadOutcome},
 	MetricPluginReloadDrainDuration:        {AttrPluginReloadAction},
+	MetricSearchRequestsTotal:              {AttrSearchProvider, AttrOutcome, AttrSearchFallbackCount},
+	MetricSearchProviderAttemptsTotal:      {AttrSearchProvider, AttrOutcome},
+	MetricSearchProviderDuration:           {AttrSearchProvider, AttrOutcome},
 }
 
 func AllowedSpanAttrs(spanName string) []string {

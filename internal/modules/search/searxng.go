@@ -48,7 +48,7 @@ func (searXNG) parse(body []byte) ([]searchResult, error) {
 		return nil, unreadableResponse()
 	}
 	if len(decoded.Results) == 0 && len(decoded.UnresponsiveEngines) > 0 {
-		return nil, toolbroker.Errorf(toolbroker.ResultExecutionFailed, detailEnginesFailed)
+		return nil, classifiedFailure("engines_failed", toolbroker.Errorf(toolbroker.ResultExecutionFailed, detailEnginesFailed))
 	}
 	results := make([]searchResult, 0, len(decoded.Results))
 	for _, item := range decoded.Results {

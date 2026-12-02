@@ -601,3 +601,134 @@ func TestAllowedHostsClientSingleResolutionAndCrossOriginRedirect(t *testing.T) 
 		t.Fatalf("unapproved redirect = %v, want egress_denied", err)
 	}
 }
+
+func TestPrivateServiceClientEnforcesPinningAndSSRFGuards(t *testing.T) {
+	t.Run("allows private hostname over http with pinned ip and no proxy or redirect", func(t *testing.T) {
+		ep, err := ParsePrivateServiceEndpoint("http://searx.home.arpa:8080/search")
+		if err != nil {
+			t.Fatalf("ParsePrivateServiceEndpoint: %v", err)
+		}
+		resolver := &countingResolver{
+			ips: map[string][]net.IP{
+				"searx.home.arpa": {net.ParseIP("192.168.1.50")},
+			},
+		}
+		client, err := NewPrivateServiceClient(ep, resolver)
+		if err != nil {
+			t.Fatalf("NewPrivateServiceClient: %v", err)
+		}
+		tr, ok := client.Transport.(*privateServiceTransport)
+		if !ok {
+			t.Fatalf("transport = %T, want *privateServiceTransport", client.Transport)
+		}
+		inner, ok := tr.next.(*http.Transport)
+		if !ok || inner.Proxy != nil {
+			t.Fatalf("inner transport proxy must be nil")
+		}
+		var capturedDest Destination
+		var capturedOK bool
+		tr.next = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			capturedDest, capturedOK = destinationFromContext(req.Context())
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       http.NoBody,
+				Request:    req,
+			}, nil
+		})
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://searx.home.arpa:8080/search?q=go", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		_ = resp.Body.Close()
+		if !capturedOK || !capturedDest.IP.Equal(net.ParseIP("192.168.1.50")) {
+			t.Fatalf("pinned destination = %+v (ok=%v), want 192.168.1.50", capturedDest, capturedOK)
+		}
+		if resolver.lookups["searx.home.arpa"] != 1 {
+			t.Fatalf("lookups = %d, want 1", resolver.lookups["searx.home.arpa"])
+		}
+
+		tr.next = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": {"http://192.168.1.50:8080/other"}},
+				Body:       http.NoBody,
+				Request:    req,
+			}, nil
+		})
+		redirResp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("redirect Do: %v", err)
+		}
+		_ = redirResp.Body.Close()
+		if redirResp.StatusCode != http.StatusFound {
+			t.Fatalf("redirect status = %d, want 302 (not followed)", redirResp.StatusCode)
+		}
+	})
+
+	t.Run("rejects wrong host port scheme credentials and dns rebinding", func(t *testing.T) {
+		ep, err := ParsePrivateServiceEndpoint("http://searx.home.arpa:8080/search")
+		if err != nil {
+			t.Fatalf("ParsePrivateServiceEndpoint: %v", err)
+		}
+		deniedCases := map[string]struct {
+			targetURL string
+			ips       []net.IP
+		}{
+			"wrong host":          {targetURL: "http://other.home.arpa:8080/search", ips: []net.IP{net.ParseIP("192.168.1.50")}},
+			"wrong port":          {targetURL: "http://searx.home.arpa:9090/search", ips: []net.IP{net.ParseIP("192.168.1.50")}},
+			"wrong scheme":        {targetURL: "https://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("192.168.1.50")}},
+			"embedded creds":      {targetURL: "http://user:pw@searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("192.168.1.50")}},
+			"dns to metadata":     {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("169.254.169.254")}},
+			"dns to metadata alt": {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("169.254.169.253")}},
+			"dns to metadata v6":  {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("fd00:ec2::254")}},
+			"dns to link-local":   {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("169.254.0.1")}},
+			"dns to ipv6 ll":      {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("fe80::1")}},
+			"dns to loopback":     {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("127.0.0.1")}},
+			"dns to public http":  {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("93.184.216.34")}},
+			"dns mixed public":    {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("192.168.1.50"), net.ParseIP("93.184.216.34")}},
+			"dns to unspecified":  {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("0.0.0.0")}},
+			"dns to multicast":    {targetURL: "http://searx.home.arpa:8080/search", ips: []net.IP{net.ParseIP("224.0.0.1")}},
+		}
+		for name, tc := range deniedCases {
+			t.Run(name, func(t *testing.T) {
+				resolver := &countingResolver{ips: map[string][]net.IP{"searx.home.arpa": tc.ips}}
+				client, err := NewPrivateServiceClient(ep, resolver)
+				if err != nil {
+					t.Fatalf("NewPrivateServiceClient: %v", err)
+				}
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.targetURL, http.NoBody)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, err := client.Do(req)
+				if resp != nil {
+					_ = resp.Body.Close()
+				}
+				if !fault.HasCode(err, ErrorCodeEgressDenied) {
+					t.Fatalf("Do(%q) = %v, want egress_denied", tc.targetURL, err)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects invalid endpoints at client construction", func(t *testing.T) {
+		badEndpoints := []ServiceEndpoint{
+			{Scheme: "ftp", Host: "192.168.1.50", Port: "8080"},
+			{Scheme: "http", Host: "169.254.169.254", Port: "80"},
+			{Scheme: "http", Host: "fd00:ec2::254", Port: "80"},
+			{Scheme: "https", Host: "fd00:ec2::254", Port: "443"},
+			{Scheme: "http", Host: "93.184.216.34", Port: "80"},
+			{Scheme: "https", Host: "127.0.0.1", Port: "8888", Loopback: true},
+			{Scheme: "http", Host: "192.168.1.50", Port: "0"},
+		}
+		for _, ep := range badEndpoints {
+			if _, err := NewPrivateServiceClient(ep, nil); !fault.HasCode(err, ErrorCodeEgressDenied) {
+				t.Fatalf("NewPrivateServiceClient(%+v) = %v, want egress_denied", ep, err)
+			}
+		}
+	})
+}
