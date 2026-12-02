@@ -361,7 +361,7 @@ func TestPluginRemoveResumesAfterEachStep(t *testing.T) {
 		if err != nil || len(intents) != 1 {
 			t.Fatalf("started intents = %+v, %v, want 1", intents, err)
 		}
-		call := callFromIntent(t, &intents[0])
+		call := callFromIntent(t, &intents[0], string(req.Arguments))
 		f.clock.Advance(61 * time.Second)
 		resumed, err := resumeRemoveIntent(t.Context(), f, &intents[0], call)
 		if err != nil {
@@ -422,7 +422,7 @@ func TestPluginRemoveResumesAfterEachStep(t *testing.T) {
 		if err != nil || len(intents) != 1 {
 			t.Fatalf("started intents = %+v, %v, want 1", intents, err)
 		}
-		call := callFromIntent(t, &intents[0])
+		call := callFromIntent(t, &intents[0], string(req.Arguments))
 		f.clock.Advance(61 * time.Second)
 		resumed, err := resumeRemoveIntent(t.Context(), f, &intents[0], call)
 		if err != nil {
@@ -549,7 +549,7 @@ func TestPluginRemoveResumeAfterReinstallIsStale(t *testing.T) {
 	if err != nil || len(intents) != 1 {
 		t.Fatalf("started intents = %+v, %v, want 1", intents, err)
 	}
-	call := callFromIntent(t, &intents[0])
+	call := callFromIntent(t, &intents[0], string(req.Arguments))
 	if _, err := resumeRemoveIntent(t.Context(), f, &intents[0], call); err == nil {
 		t.Fatal("resume after reinstall unexpectedly succeeded")
 	}
@@ -565,11 +565,10 @@ func TestPluginRemoveResumeAfterReinstallIsStale(t *testing.T) {
 	}
 }
 
-func callFromIntent(t *testing.T, intent *effect.Intent) *operation.Call {
+func callFromIntent(t *testing.T, intent *effect.Intent, arguments string) *operation.Call {
 	t.Helper()
 	var payload struct {
-		Arguments     json.RawMessage `json:"arguments"`
-		PreviewDigest string          `json:"preview_digest"`
+		PreviewDigest string `json:"preview_digest"`
 	}
 	if err := json.Unmarshal(intent.RequestJSON, &payload); err != nil {
 		t.Fatalf("decode intent request: %v", err)
@@ -577,7 +576,7 @@ func callFromIntent(t *testing.T, intent *effect.Intent) *operation.Call {
 	if payload.PreviewDigest == "" {
 		t.Fatalf("intent request missing preview_digest: %s", intent.RequestJSON)
 	}
-	call := cliPluginCall(string(payload.Arguments), intent.IdempotencyKey)
+	call := cliPluginCall(arguments, intent.IdempotencyKey)
 	call.PreviewDigest = payload.PreviewDigest
 	return call
 }
