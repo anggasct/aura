@@ -92,6 +92,9 @@ func (s *fakeDocumentStore) Search(_ context.Context, query *StoredQuery) ([]Sto
 		if query.MaxToSequence > 0 && record.ToSequence > query.MaxToSequence {
 			continue
 		}
+		if query.ExcludeTainted && record.IsTainted() {
+			continue
+		}
 		if len(query.AgentIDs) > 0 && !slices.Contains(query.AgentIDs, record.AgentID) {
 			continue
 		}

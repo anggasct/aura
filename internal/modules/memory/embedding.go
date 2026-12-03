@@ -101,6 +101,7 @@ type VectorQuery struct {
 	SessionID        string
 	ExcludeSessionID string
 	MaxToSequence    int64
+	ExcludeTainted   bool
 	After            time.Time
 	Before           time.Time
 	Now              time.Time
@@ -182,6 +183,7 @@ func (s *Service) prepareQueryVector(
 	agentIDs []string,
 	sessionID, excludeSessionID string,
 	after, before, now time.Time,
+	excludeTainted bool,
 	query string,
 ) (vec []float32, mode string) {
 	if !s.EmbeddingActive() {
@@ -199,6 +201,7 @@ func (s *Service) prepareQueryVector(
 		AgentIDs:         agentIDs,
 		SessionID:        sessionID,
 		ExcludeSessionID: excludeSessionID,
+		ExcludeTainted:   excludeTainted,
 		After:            after,
 		Before:           before,
 		Now:              now,
@@ -254,6 +257,7 @@ func (s *Service) searchHybrid(ctx context.Context, query *StoredQuery, queryVec
 		SessionID:        query.SessionID,
 		ExcludeSessionID: query.ExcludeSessionID,
 		MaxToSequence:    query.MaxToSequence,
+		ExcludeTainted:   query.ExcludeTainted,
 		After:            query.After,
 		Before:           query.Before,
 		Now:              query.Now,
