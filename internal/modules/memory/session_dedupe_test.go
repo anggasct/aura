@@ -221,3 +221,103 @@ func TestSessionRecallTrackerBoundsPerSessionEntries(t *testing.T) {
 		t.Fatalf("most recent doc was not suppressed: %+v", newest.Documents)
 	}
 }
+
+type countingRecallSummarizer struct {
+	calls atomic.Int32
+}
+
+func (c *countingRecallSummarizer) Summarize(_ context.Context, prompt *SummaryPrompt) (string, error) {
+	c.calls.Add(1)
+	if prompt == nil || len(prompt.Documents) == 0 {
+		return "", nil
+	}
+	return "summary:" + prompt.Documents[0].ID, nil
+}
+
+func TestProviderPreSummaryCrossTurnDedupe(t *testing.T) {
+	_, store := newSQLiteMemoryService(t)
+	service, err := NewService(store, nil, &ServiceOptions{MaxDocuments: 1, TokenBudget: 500})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ctx := t.Context()
+	now := time.Date(2026, 12, 2, 6, 0, 0, 0, time.UTC)
+
+	seedMemorySession(t, store.db, "sess-prev-a", principal.OwnerID)
+	seedMemorySession(t, store.db, "sess-prev-b", principal.OwnerID)
+	seedMemorySession(t, store.db, "sess-active", principal.OwnerID)
+
+	docA := testMemoryDocument("mem-a", "sess-prev-a", KindEventText)
+	docA.OwnerID = principal.OwnerID
+	docA.Content = "billing pipeline runs nightly reconciliation against invoice ledger"
+	docA.CreatedAt = now.Add(-2 * time.Hour)
+	if _, err := store.UpsertDocument(ctx, docA); err != nil {
+		t.Fatalf("UpsertDocument(docA): %v", err)
+	}
+
+	docB := testMemoryDocument("mem-b", "sess-prev-b", KindEventText)
+	docB.OwnerID = principal.OwnerID
+	docB.Content = "billing pipeline exports weekly settlement journal for finance review"
+	docB.CreatedAt = now.Add(-time.Hour)
+	if _, err := store.UpsertDocument(ctx, docB); err != nil {
+		t.Fatalf("UpsertDocument(docB): %v", err)
+	}
+
+	summarizer := &countingRecallSummarizer{}
+	provider, err := NewProvider(service, &ProviderConfig{
+		Scopes:     testScopes,
+		Model:      &SummaryModel{Protocol: "openai", Name: "gpt-4o-mini", ContextTokens: 8192, StructuredOutput: true},
+		Summarizer: summarizer,
+		LiveWindow: &mutableLiveWindow{},
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+
+	first, err := provider.RecallTurn(ctx, sessionTurnRequest("sess-active", "turn-1", "billing pipeline"))
+	if err != nil {
+		t.Fatalf("turn-1: %v", err)
+	}
+	if first == nil || len(first.Documents) != 1 {
+		t.Fatalf("turn-1 = %+v, want 1 doc", first)
+	}
+	firstID := first.Documents[0].ID
+	if got := summarizer.calls.Load(); got != 1 {
+		t.Fatalf("summarizer calls after turn-1 = %d, want 1", got)
+	}
+
+	second, err := provider.RecallTurn(ctx, sessionTurnRequest("sess-active", "turn-2", "billing pipeline"))
+	if err != nil {
+		t.Fatalf("turn-2: %v", err)
+	}
+	if second == nil || len(second.Documents) != 1 {
+		t.Fatalf("turn-2 = %+v, want 1 unseen doc filling budget", second)
+	}
+	if second.Documents[0].ID == firstID {
+		t.Fatalf("turn-2 returned already-served doc %q", firstID)
+	}
+	if got := summarizer.calls.Load(); got != 2 {
+		t.Fatalf("summarizer calls after turn-2 = %d, want 2", got)
+	}
+
+	retry, err := provider.RecallTurn(ctx, sessionTurnRequest("sess-active", "turn-2", "billing pipeline"))
+	if err != nil {
+		t.Fatalf("turn-2 retry: %v", err)
+	}
+	if retry == nil || len(retry.Documents) != 1 || retry.Documents[0].ID != second.Documents[0].ID {
+		t.Fatalf("turn-2 retry = %+v, want same doc %q", retry, second.Documents[0].ID)
+	}
+	callsBeforeTurn3 := summarizer.calls.Load()
+
+	third, err := provider.RecallTurn(ctx, sessionTurnRequest("sess-active", "turn-3", "billing pipeline"))
+	if err != nil {
+		t.Fatalf("turn-3: %v", err)
+	}
+	if third != nil {
+		t.Fatalf("turn-3 = %+v, want nil when all docs already served", third)
+	}
+	if got := summarizer.calls.Load(); got != callsBeforeTurn3 {
+		t.Fatalf("turn-3 invoked summarizer (%d -> %d), want 0 extra calls", callsBeforeTurn3, got)
+	}
+}

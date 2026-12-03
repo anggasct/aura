@@ -17,6 +17,7 @@ const (
 	operationFolderRemove = "kb.folder.remove"
 	operationFolderSync   = "kb.folder.sync"
 	operationList         = "kb.list"
+	operationRebuild      = "kb.rebuild"
 	operationRefresh      = "kb.refresh"
 	operationRemove       = "kb.remove"
 	operationShow         = "kb.show"
@@ -98,6 +99,14 @@ func Catalog() operation.Catalog {
 			{
 				ID: operationCheck, Summary: "Verify the knowledge index against its content", Exposure: operation.ExposureAgent,
 				Risk: operation.RiskRead, Commit: operation.CommitNone, Needs: needs,
+				Output: operation.Output{Kind: operation.OutputRecord, Fields: []operation.OutputField{
+					{Name: "collections"}, {Name: "sources"}, {Name: "chunks"}, {Name: "indexed_chunks"}, {Name: "status"},
+				}},
+			},
+			{
+				ID: operationRebuild, Summary: "Rebuild the knowledge full-text index from stored chunks", Exposure: operation.ExposureOwner,
+				Risk: operation.RiskChange, Commit: operation.CommitTransactional, Needs: needs,
+				Description: "Rebuilds the knowledge FTS5 index from stored chunks, reconciles chunk scopes, and verifies index integrity. Only the owner runs it, on the CLI or in an owner chat.",
 				Output: operation.Output{Kind: operation.OutputRecord, Fields: []operation.OutputField{
 					{Name: "collections"}, {Name: "sources"}, {Name: "chunks"}, {Name: "indexed_chunks"}, {Name: "status"},
 				}},

@@ -124,6 +124,43 @@ func servedByEarlierTurn(servedTurn, currentTurn string) bool {
 	return servedTurn != "" && servedTurn != currentTurn
 }
 
+func (t *sessionRecallTracker) skipFunc(sessionID, turnID string, compactedUpTo uint64) func(*RecallDocument) bool {
+	if t == nil || sessionID == "" || turnID == "" {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state, ok := t.sessions[sessionID]
+	if !ok || compactedUpTo > state.compactedUpTo || (len(state.docIDs) == 0 && len(state.hashes) == 0) {
+		return nil
+	}
+	seenIDs := make(map[string]struct{}, len(state.docIDs))
+	for id, servedTurn := range state.docIDs {
+		if servedByEarlierTurn(servedTurn, turnID) {
+			seenIDs[id] = struct{}{}
+		}
+	}
+	seenHashes := make(map[[32]byte]struct{}, len(state.hashes))
+	for h, servedTurn := range state.hashes {
+		if servedByEarlierTurn(servedTurn, turnID) {
+			seenHashes[h] = struct{}{}
+		}
+	}
+	if len(seenIDs) == 0 && len(seenHashes) == 0 {
+		return nil
+	}
+	return func(doc *RecallDocument) bool {
+		if doc == nil {
+			return false
+		}
+		if _, ok := seenIDs[doc.ID]; ok {
+			return true
+		}
+		_, ok := seenHashes[recallContentHash(doc.Content)]
+		return ok
+	}
+}
+
 func (t *sessionRecallTracker) filter(sessionID, turnID string, compactedUpTo uint64, now time.Time, result *RecallContext) {
 	if t == nil || sessionID == "" || turnID == "" || result == nil {
 		return

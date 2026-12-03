@@ -10,6 +10,7 @@ import (
 	"io"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -143,7 +144,11 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 	if !found {
 		s.recordObserverInner(string(ErrorCodeToolNotFound))
 		s.recordTrace(toolTraceEntry{Seq: seq, Tool: call.Tool, OK: false, ErrorCode: ErrorCodeToolNotFound})
-		return innerCallOutcome{Tool: call.Tool, OK: false, ErrorCode: ErrorCodeToolNotFound, Error: "tool not found"}, taintDelta{}
+		msg := "tool not found in broker catalog (call aura.list_tools() to list permitted read-only tools; host-only and inactive tools are excluded)"
+		if strings.Contains(call.Tool, ".") {
+			msg = "tool not found: code_mode_run uses broker tool names from aura.list_tools() (e.g. aura_<group>_<op>), not dotted operation ids; host-only and mutating tools are excluded"
+		}
+		return innerCallOutcome{Tool: call.Tool, OK: false, ErrorCode: ErrorCodeToolNotFound, Error: msg}, taintDelta{}
 	}
 	if err := checkInnerToolEligibility(&def, s.outerReq.AgentID, s.outerReq.PrincipalClass, s.caps, s.resolver); err != nil {
 		code := ErrorCodeToolNotAllowed

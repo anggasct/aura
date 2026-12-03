@@ -852,3 +852,32 @@ func TestExecuteBatchIncludesToolNameAcrossOutcomes(t *testing.T) {
 		})
 	})
 }
+
+func TestCodeModeToolNotFoundDiagnostics(t *testing.T) {
+	t.Parallel()
+	cfg := Default()
+	broker := &fakeBroker{defs: map[string]tools.Definition{}}
+	outer := &toolbroker.ToolRequest{
+		RequestID:      "req-not-found",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        "main",
+	}
+	sess := newRPCSession(cfg, broker, stubToolResolver{}, nil, nil, outer, time.Now().Add(time.Minute))
+
+	dotted, _ := sess.executeInner(t.Context(), toolCallParams{Tool: "storage.verify", Arguments: json.RawMessage(`{}`)}, false, "", turn.TaintMark{})
+	if dotted.OK || dotted.ErrorCode != ErrorCodeToolNotFound {
+		t.Fatalf("dotted outcome = %+v, want tool_not_found", dotted)
+	}
+	if !strings.Contains(dotted.Error, "aura.list_tools()") || !strings.Contains(dotted.Error, "dotted operation ids") {
+		t.Fatalf("dotted error = %q, want aura.list_tools() and dotted operation ids hint", dotted.Error)
+	}
+
+	missing, _ := sess.executeInner(t.Context(), toolCallParams{Tool: "aura_storage_verify", Arguments: json.RawMessage(`{}`)}, false, "", turn.TaintMark{})
+	if missing.OK || missing.ErrorCode != ErrorCodeToolNotFound {
+		t.Fatalf("missing outcome = %+v, want tool_not_found", missing)
+	}
+	if !strings.Contains(missing.Error, "aura.list_tools()") || !strings.Contains(missing.Error, "host-only") {
+		t.Fatalf("missing error = %q, want aura.list_tools() and host-only hint", missing.Error)
+	}
+}

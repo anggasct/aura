@@ -172,6 +172,7 @@ type RecallRequest struct {
 	Now                      time.Time
 	ExcludeActiveWindow      bool
 	ActiveSessionMaxSequence uint64
+	SkipDocument             func(doc *RecallDocument) bool
 }
 
 type SearchRequest struct {
@@ -762,7 +763,7 @@ func (s *Service) recallWithMode(ctx context.Context, req *RecallRequest) ([]Rec
 		return nil, mode, err
 	}
 	primary = s.orderPrimary(ctx, req.SessionID, primary)
-	deduper := newRecallDeduper(maxDocs)
+	deduper := newRecallDeduper(maxDocs, req.SkipDocument)
 	documents, _ := selectUniqueRecallDocuments(primary, deduper, maxDocs, tokens)
 	if len(documents) < maxDocs && s.fallbackDocs > 0 && s.fallbackDocs <= hardMaxDocuments && s.fallbackTokens > 0 && s.fallbackTokens <= hardMaxTokenBudget {
 		extra, fallbackMode := s.recallFallback(ctx, req, maxDocs, documents, deduper, queryVec, mode)
@@ -779,7 +780,7 @@ func (s *Service) recallExcludingLiveWindow(
 	req *RecallRequest,
 	maxDocs, tokens, fetchLimit int,
 ) ([]RecallDocument, string, error) {
-	deduper := newRecallDeduper(maxDocs)
+	deduper := newRecallDeduper(maxDocs, req.SkipDocument)
 	if req.ActiveSessionMaxSequence == 0 {
 		queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, "", req.SessionID, time.Time{}, req.Before, req.Now, req.Query)
 		return s.recallCrossSession(ctx, req, maxDocs, tokens, fetchLimit, deduper, queryVec, mode)

@@ -13,7 +13,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
-func newUsageOpsRig(t *testing.T) (*operationtest.Rig, *usage.Ledger) {
+func newUsageOpsRigWithConfig(t *testing.T, cfg usage.Config) (*operationtest.Rig, *usage.Ledger) {
 	t.Helper()
 	db := operationtest.OpenDatabase(t, usage.Schema())
 	prices := usage.NewPriceRegistry()
@@ -28,7 +28,6 @@ func newUsageOpsRig(t *testing.T) (*operationtest.Rig, *usage.Ledger) {
 	}); err != nil {
 		t.Fatalf("prices.Put: %v", err)
 	}
-	cfg := usage.Default()
 	ledger, err := usage.NewTurnLedger(cfg, nil, db, prices, nil)
 	if err != nil {
 		t.Fatalf("usage.NewTurnLedger: %v", err)
@@ -46,6 +45,11 @@ func newUsageOpsRig(t *testing.T) (*operationtest.Rig, *usage.Ledger) {
 		Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
 	})
 	return rig, ledger
+}
+
+func newUsageOpsRig(t *testing.T) (*operationtest.Rig, *usage.Ledger) {
+	t.Helper()
+	return newUsageOpsRigWithConfig(t, usage.Default())
 }
 
 func TestUsageOperations(t *testing.T) {
@@ -94,6 +98,82 @@ func TestUsageReconcileWritesOnlyInsideCommit(t *testing.T) {
 		ID:       "usage.reconcile",
 		Input:    json.RawMessage(`{}`),
 	})
+}
+
+func TestUsageStatusUncappedRemainingIsNull(t *testing.T) {
+	cfg := usage.Default()
+	cfg.DailyBudgetMicros = 0
+	cfg.MonthlyBudgetMicros = 0
+	rig, ledger := newUsageOpsRigWithConfig(t, cfg)
+	resv, err := ledger.Reserve(t.Context(), &usage.ReserveRequest{
+		InvocationID:             "inv-uncapped-1",
+		Attempt:                  1,
+		ModelDefinitionID:        "primary",
+		AgentID:                  "main",
+		KnownInputTokens:         10,
+		RequestedMaxOutputTokens: 20,
+	})
+	if err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	if _, err := ledger.Settle(t.Context(), &usage.SettleRequest{
+		ReservationID: resv.ID,
+		Usage:         usage.Usage{InputTokens: 10, OutputTokens: 5},
+	}); err != nil {
+		t.Fatalf("Settle: %v", err)
+	}
+
+	st, err := ledger.Status(t.Context())
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if st.DayUsedMicros() <= 0 {
+		t.Fatalf("DayUsedMicros = %d, want > 0", st.DayUsedMicros())
+	}
+	if st.DayRemainingMicros() != nil || st.MonthRemainingMicros() != nil {
+		t.Fatalf("uncapped remaining = (%v, %v), want (nil, nil)", st.DayRemainingMicros(), st.MonthRemainingMicros())
+	}
+
+	cliCaller := operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: principal.OwnerID, Class: principal.ClassOwner}
+	res, err := rig.Registry.Invoke(t.Context(), "usage.status", &operation.Call{Caller: cliCaller, Input: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatalf("usage.status: %v", err)
+	}
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(res.Data, &decoded); err != nil {
+		t.Fatalf("unmarshal usage.status: %v", err)
+	}
+	if string(decoded["day_remaining_micros"]) != "null" {
+		t.Fatalf("day_remaining_micros = %s, want null", decoded["day_remaining_micros"])
+	}
+	if string(decoded["month_remaining_micros"]) != "null" {
+		t.Fatalf("month_remaining_micros = %s, want null", decoded["month_remaining_micros"])
+	}
+}
+
+func TestUsageStatusCappedRemainingExact(t *testing.T) {
+	capped := &usage.Status{
+		DailyCapMicros:     1000,
+		MonthlyCapMicros:   5000,
+		DaySettledMicros:   250,
+		MonthSettledMicros: 5200,
+	}
+	dayRem := capped.DayRemainingMicros()
+	monthRem := capped.MonthRemainingMicros()
+	if dayRem == nil || *dayRem != 750 {
+		t.Fatalf("DayRemainingMicros = %v, want 750", dayRem)
+	}
+	if monthRem == nil || *monthRem != -200 {
+		t.Fatalf("MonthRemainingMicros = %v, want -200", monthRem)
+	}
+	exhausted := &usage.Status{
+		DailyCapMicros:   100,
+		DaySettledMicros: 100,
+	}
+	exRem := exhausted.DayRemainingMicros()
+	if exRem == nil || *exRem != 0 {
+		t.Fatalf("exhausted DayRemainingMicros = %v, want 0", exRem)
+	}
 }
 
 func mustJSON(t *testing.T, v any) string {

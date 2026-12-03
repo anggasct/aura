@@ -22,9 +22,21 @@ func (s *Status) DayUsedMicros() int64 { return s.DayReservedMicros + s.DaySettl
 
 func (s *Status) MonthUsedMicros() int64 { return s.MonthReservedMicros + s.MonthSettledMicros }
 
-func (s *Status) DayRemainingMicros() int64 { return s.DailyCapMicros - s.DayUsedMicros() }
+func (s *Status) DayRemainingMicros() *int64 {
+	if s == nil || s.DailyCapMicros <= 0 {
+		return nil
+	}
+	rem := s.DailyCapMicros - s.DayUsedMicros()
+	return &rem
+}
 
-func (s *Status) MonthRemainingMicros() int64 { return s.MonthlyCapMicros - s.MonthUsedMicros() }
+func (s *Status) MonthRemainingMicros() *int64 {
+	if s == nil || s.MonthlyCapMicros <= 0 {
+		return nil
+	}
+	rem := s.MonthlyCapMicros - s.MonthUsedMicros()
+	return &rem
+}
 
 func (l *Ledger) Status(ctx context.Context) (*Status, error) {
 	now := l.now()

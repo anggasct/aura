@@ -50,9 +50,10 @@ type recallDeduper struct {
 	exact     map[string]struct{}
 	summaries []coveredSummaryRange
 	entries   []dedupeEntry
+	skip      func(doc *RecallDocument) bool
 }
 
-func newRecallDeduper(capacity int) *recallDeduper {
+func newRecallDeduper(capacity int, skip func(doc *RecallDocument) bool) *recallDeduper {
 	if capacity < 0 {
 		capacity = 0
 	}
@@ -60,6 +61,7 @@ func newRecallDeduper(capacity int) *recallDeduper {
 		seenIDs: make(map[string]struct{}, capacity),
 		exact:   make(map[string]struct{}, capacity),
 		entries: make([]dedupeEntry, 0, capacity),
+		skip:    skip,
 	}
 }
 
@@ -163,6 +165,9 @@ func (d *recallDeduper) isNearDuplicate(normalized string, tokens map[string]str
 }
 
 func (d *recallDeduper) prepare(doc *RecallDocument) (preparedCandidate, bool) {
+	if d.skip != nil && d.skip(doc) {
+		return preparedCandidate{}, false
+	}
 	if _, exists := d.seenIDs[doc.ID]; exists {
 		return preparedCandidate{}, false
 	}

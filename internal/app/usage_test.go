@@ -86,6 +86,37 @@ func TestUsageStatus(t *testing.T) {
 	}
 }
 
+func TestUsageStatusUncapped(t *testing.T) {
+	dataRoot := t.TempDir()
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	content := "version: 1\nstorage:\n  path: " + dataRoot +
+		"\nusage:\n  currency: USD\n  daily_budget_micros: 0\n  monthly_budget_micros: 0\n  reservation_ttl: 1h\n"
+	if err := os.WriteFile(cfg, []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	seedUsage(t, dataRoot)
+
+	out, err := execute(t, "usage", "status", "--config", cfg)
+	if err != nil {
+		t.Fatalf("usage status: %v", err)
+	}
+	for _, want := range []string{"daily_cap_micros: 0", "day_remaining_micros: -", "monthly_cap_micros: 0", "month_remaining_micros: -"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("uncapped status output missing %q:\n%s", want, out)
+		}
+	}
+
+	jsonOut, err := execute(t, "usage", "status", "--json", "--config", cfg)
+	if err != nil {
+		t.Fatalf("usage status --json: %v", err)
+	}
+	for _, want := range []string{`"day_remaining_micros": null`, `"month_remaining_micros": null`} {
+		if !strings.Contains(jsonOut, want) {
+			t.Errorf("uncapped json output missing %q:\n%s", want, jsonOut)
+		}
+	}
+}
+
 func TestUsageStatusByPersona(t *testing.T) {
 	dataRoot := t.TempDir()
 	cfg := writeUsageConfig(t, dataRoot)
