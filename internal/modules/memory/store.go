@@ -244,6 +244,9 @@ func (s *SQLiteStore) searchFTS(ctx context.Context, query *StoredQuery, match s
 		sqlQuery += ` AND d.source_to_sequence <= ?`
 		args = append(args, query.MaxToSequence)
 	}
+	if query.ExcludeTainted {
+		sqlQuery += ` AND d.tainted = 0`
+	}
 	if !query.After.IsZero() {
 		sqlQuery += ` AND d.created_at >= ?`
 		args = append(args, sqlite.FormatTime(query.After.UTC().Add(-time.Second)))

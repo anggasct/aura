@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/textsearch"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
@@ -145,6 +146,33 @@ func (p *Provider) RecallTurn(ctx context.Context, req *turn.TurnRequest) (*turn
 	return evidence, nil
 }
 
+func (p *Provider) sessionAlreadyTainted(ctx context.Context, req *turn.TurnRequest) bool {
+	if req == nil {
+		return false
+	}
+	if req.PrincipalClass != "" && req.PrincipalClass != principal.ClassOwner {
+		return true
+	}
+	if req.PrincipalID != "" && principal.ClassForPrincipal(req.PrincipalID) != principal.ClassOwner {
+		return true
+	}
+	if _, tainted := req.AdmissionTaint(); tainted {
+		return true
+	}
+	if p == nil || p.service == nil || p.service.taintMarks == nil || req.SessionID == "" {
+		return false
+	}
+	marks, err := p.service.taintMarks.SessionMarks(ctx, []string{req.SessionID})
+	if err != nil {
+		if p.logger != nil {
+			p.logger.DebugContext(ctx, "memory session taint lookup failed", "component", "memory", "session_id", req.SessionID, "error", err)
+		}
+		return false
+	}
+	_, marked := marks[req.SessionID]
+	return marked
+}
+
 func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.UntrustedRecall, *Observation, error) {
 	observation := &Observation{}
 	if req == nil {
@@ -177,6 +205,7 @@ func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.Unt
 		}
 	}
 	now := p.now().UTC()
+	excludeTainted := !p.sessionAlreadyTainted(ctx, req)
 	result, err := p.service.RecallWithSummary(ctx, &RecallRequest{
 		OwnerID:                  req.PrincipalID,
 		PrincipalClass:           req.PrincipalClass,
@@ -187,6 +216,7 @@ func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.Unt
 		Now:                      now,
 		ExcludeActiveWindow:      excludeActiveWindow,
 		ActiveSessionMaxSequence: activeMaxSeq,
+		ExcludeTainted:           excludeTainted,
 		SkipDocument:             p.sessionDedupe.skipFunc(req.SessionID, req.TurnID, activeMaxSeq),
 	}, p.model, p.summarizer)
 	if err != nil {

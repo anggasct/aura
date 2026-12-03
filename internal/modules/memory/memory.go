@@ -145,6 +145,7 @@ type StoredQuery struct {
 	SessionID        string
 	ExcludeSessionID string
 	MaxToSequence    int64
+	ExcludeTainted   bool
 	Terms            string
 	Mode             MatchMode
 	DropAllStopword  bool
@@ -172,7 +173,24 @@ type RecallRequest struct {
 	Now                      time.Time
 	ExcludeActiveWindow      bool
 	ActiveSessionMaxSequence uint64
+	ExcludeTainted           bool
 	SkipDocument             func(doc *RecallDocument) bool
+}
+
+func recallSkipPredicate(req *RecallRequest) func(*RecallDocument) bool {
+	if req == nil || !req.ExcludeTainted {
+		if req == nil {
+			return nil
+		}
+		return req.SkipDocument
+	}
+	base := req.SkipDocument
+	return func(doc *RecallDocument) bool {
+		if doc != nil && doc.Tainted {
+			return true
+		}
+		return base != nil && base(doc)
+	}
 }
 
 type SearchRequest struct {
@@ -743,11 +761,12 @@ func (s *Service) recallWithMode(ctx context.Context, req *RecallRequest) ([]Rec
 	if req.ExcludeActiveWindow {
 		return s.recallExcludingLiveWindow(ctx, req, maxDocs, tokens, fetchLimit)
 	}
-	queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, "", "", time.Time{}, req.Before, req.Now, req.Query)
+	queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, "", "", time.Time{}, req.Before, req.Now, req.ExcludeTainted, req.Query)
 	hits, mode, err := s.searchHybrid(ctx, &StoredQuery{
 		OwnerID:         req.OwnerID,
 		AgentIDs:        req.AgentIDs,
 		SessionID:       req.SessionID,
+		ExcludeTainted:  req.ExcludeTainted,
 		Terms:           req.Query,
 		Mode:            MatchFallbackOR,
 		DropAllStopword: true,
@@ -763,7 +782,7 @@ func (s *Service) recallWithMode(ctx context.Context, req *RecallRequest) ([]Rec
 		return nil, mode, err
 	}
 	primary = s.orderPrimary(ctx, req.SessionID, primary)
-	deduper := newRecallDeduper(maxDocs, req.SkipDocument)
+	deduper := newRecallDeduper(maxDocs, recallSkipPredicate(req))
 	documents, _ := selectUniqueRecallDocuments(primary, deduper, maxDocs, tokens)
 	if len(documents) < maxDocs && s.fallbackDocs > 0 && s.fallbackDocs <= hardMaxDocuments && s.fallbackTokens > 0 && s.fallbackTokens <= hardMaxTokenBudget {
 		extra, fallbackMode := s.recallFallback(ctx, req, maxDocs, documents, deduper, queryVec, mode)
@@ -780,21 +799,22 @@ func (s *Service) recallExcludingLiveWindow(
 	req *RecallRequest,
 	maxDocs, tokens, fetchLimit int,
 ) ([]RecallDocument, string, error) {
-	deduper := newRecallDeduper(maxDocs, req.SkipDocument)
+	deduper := newRecallDeduper(maxDocs, recallSkipPredicate(req))
 	if req.ActiveSessionMaxSequence == 0 {
-		queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, "", req.SessionID, time.Time{}, req.Before, req.Now, req.Query)
+		queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, "", req.SessionID, time.Time{}, req.Before, req.Now, req.ExcludeTainted, req.Query)
 		return s.recallCrossSession(ctx, req, maxDocs, tokens, fetchLimit, deduper, queryVec, mode)
 	}
 	maxSeqDB, err := sequenceToDB(req.ActiveSessionMaxSequence)
 	if err != nil {
 		return nil, ModeLexical, err
 	}
-	queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, "", "", time.Time{}, req.Before, req.Now, req.Query)
+	queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, "", "", time.Time{}, req.Before, req.Now, req.ExcludeTainted, req.Query)
 	hits, mode, err := s.searchHybrid(ctx, &StoredQuery{
 		OwnerID:         req.OwnerID,
 		AgentIDs:        req.AgentIDs,
 		SessionID:       req.SessionID,
 		MaxToSequence:   maxSeqDB,
+		ExcludeTainted:  req.ExcludeTainted,
 		Terms:           req.Query,
 		Mode:            MatchFallbackOR,
 		DropAllStopword: true,
@@ -842,6 +862,7 @@ func (s *Service) recallCrossSession(
 		OwnerID:          req.OwnerID,
 		AgentIDs:         req.AgentIDs,
 		ExcludeSessionID: req.SessionID,
+		ExcludeTainted:   req.ExcludeTainted,
 		Terms:            req.Query,
 		Mode:             MatchFallbackOR,
 		DropAllStopword:  true,
@@ -1006,7 +1027,7 @@ func (s *Service) SearchWithMode(ctx context.Context, req *SearchRequest) ([]Sto
 		fetchLimit = min(limit*2, maxSearchLimit*2)
 	}
 	sessionID := strings.TrimSpace(req.SessionID)
-	queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, sessionID, "", req.After, req.Before, req.Now, req.Query)
+	queryVec, mode := s.prepareQueryVector(ctx, req.OwnerID, req.PrincipalClass, req.AgentIDs, sessionID, "", req.After, req.Before, req.Now, false, req.Query)
 	hits, mode, err := s.searchHybrid(ctx, &StoredQuery{
 		OwnerID:   req.OwnerID,
 		AgentIDs:  req.AgentIDs,
@@ -1061,6 +1082,7 @@ func (s *Service) recallFallback(
 		OwnerID:          req.OwnerID,
 		AgentIDs:         req.AgentIDs,
 		ExcludeSessionID: req.SessionID,
+		ExcludeTainted:   req.ExcludeTainted,
 		Terms:            req.Query,
 		Mode:             MatchFallbackOR,
 		DropAllStopword:  true,
