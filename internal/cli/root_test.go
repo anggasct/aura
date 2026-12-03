@@ -47,7 +47,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"grants":      {"list", "revoke"},
 		"handoff":     {"list", "release", "reply"},
 		"interpreter": {"install", "list", "remove"},
-		"kb":          {"add", "check", "embed", "folder", "list", "refresh", "remove", "show", "trust", "unembed", "untrust"},
+		"kb":          {"add", "check", "embed", "folder", "list", "rebuild", "refresh", "remove", "show", "trust", "unembed", "untrust"},
 		"limitations": {"add", "list", "promote-eval", "show", "summary", "triage"},
 		"mcp":         {"list", "trust"},
 		"memory":      {"forget", "inspect", "purge", "search"},

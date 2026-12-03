@@ -352,6 +352,7 @@ func TestKnowledgeOperationsWriteOnlyInsideCommit(t *testing.T) {
 		{name: "list", id: "kb.list", input: `{}`, seed: true},
 		{name: "show", id: "kb.show", input: byCollection, seed: true},
 		{name: "check", id: "kb.check", input: `{}`, seed: true},
+		{name: "rebuild", id: "kb.rebuild", input: `{}`, seed: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -380,6 +381,7 @@ func TestKnowledgeWritesRollBackWhenTheOwnerActionCannotBeRecorded(t *testing.T)
 		{name: "add", id: "kb.add", input: `{"collection":"support","url":"` + knowledgetest.PageURL + `"}`},
 		{name: "remove", id: "kb.remove", input: `{"collection":"support","source":"` + knowledgetest.PageURL + `"}`, seed: true},
 		{name: "untrust", id: "kb.untrust", input: `{"collection":"support"}`, seed: true, trust: true},
+		{name: "rebuild", id: "kb.rebuild", input: `{}`, seed: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -389,6 +391,15 @@ func TestKnowledgeWritesRollBackWhenTheOwnerActionCannotBeRecorded(t *testing.T)
 			}
 			if tc.trust {
 				rig.trustCollection(t, knowledgetest.Collection)
+			}
+			var corruptedRowID int64
+			if tc.id == "kb.rebuild" {
+				if err := rig.DB.QueryRowContext(t.Context(), `SELECT rowid FROM kb_chunk LIMIT 1`).Scan(&corruptedRowID); err != nil {
+					t.Fatalf("read chunk for rebuild rollback test: %v", err)
+				}
+				if _, err := rig.DB.ExecContext(t.Context(), `UPDATE kb_chunk SET scope = 'bad-scope' WHERE rowid = ?`, corruptedRowID); err != nil {
+					t.Fatalf("corrupt scope for rebuild rollback test: %v", err)
+				}
 			}
 			before := len(rig.sources(t))
 			rig.kb.Ledger.FailWith(errors.New("event store unavailable"))
@@ -400,6 +411,15 @@ func TestKnowledgeWritesRollBackWhenTheOwnerActionCannotBeRecorded(t *testing.T)
 			}
 			if after := len(rig.sources(t)); after != before {
 				t.Errorf("sources went from %d to %d, want the write rolled back", before, after)
+			}
+			if tc.id == "kb.rebuild" {
+				var gotScope string
+				if err := rig.DB.QueryRowContext(t.Context(), `SELECT scope FROM kb_chunk WHERE rowid = ?`, corruptedRowID).Scan(&gotScope); err != nil {
+					t.Fatalf("read scope after rolled-back rebuild: %v", err)
+				}
+				if gotScope != "bad-scope" {
+					t.Errorf("chunk scope after rolled-back rebuild = %q, want bad-scope preserved", gotScope)
+				}
 			}
 			if tc.trust {
 				detail, showErr := rig.kb.Service.Show(t.Context(), knowledgetest.Collection)
@@ -523,4 +543,112 @@ func withoutPostCommitFacts(live json.RawMessage) json.RawMessage {
 		return live
 	}
 	return kept
+}
+
+func TestKnowledgeRebuildRepairsCorruptFTSAndMismatchedScope(t *testing.T) {
+	rig := newOpsRig(t)
+	seedSource(t, rig)
+
+	if _, err := rig.invoke(t, operation.SurfaceAgent, "kb.rebuild", `{}`); err == nil {
+		t.Fatal("kb.rebuild succeeded on agent surface, want ExposureOwner denial")
+	}
+
+	var rowid int64
+	var content, heading string
+	if err := rig.DB.QueryRowContext(t.Context(), `SELECT rowid, content, COALESCE(heading, '') FROM kb_chunk LIMIT 1`).Scan(&rowid, &content, &heading); err != nil {
+		t.Fatalf("read chunk: %v", err)
+	}
+	if _, err := rig.DB.ExecContext(t.Context(), `UPDATE kb_chunk SET scope = 'bad-scope' WHERE rowid = ?`, rowid); err != nil {
+		t.Fatalf("corrupt chunk scope: %v", err)
+	}
+	if _, err := rig.DB.ExecContext(t.Context(),
+		`INSERT INTO kb_chunk_fts(kb_chunk_fts, rowid, content, heading, scope) VALUES ('delete', ?, ?, ?, 'bad-scope')`,
+		rowid, content, heading,
+	); err != nil {
+		t.Fatalf("desync fts row: %v", err)
+	}
+
+	_, checkErr := rig.invoke(t, operation.SurfaceCLI, "kb.check", `{}`)
+	if !fault.HasCode(checkErr, knowledge.ErrorCodeIndexDamaged) {
+		t.Fatalf("kb.check after corruption = %v, want %s", checkErr, knowledge.ErrorCodeIndexDamaged)
+	}
+	for _, want := range []string{"collections=1", "sources=1", "chunks=", "indexed_chunks="} {
+		if !strings.Contains(checkErr.Error(), want) {
+			t.Fatalf("kb.check error = %q, want %q", checkErr.Error(), want)
+		}
+	}
+
+	rebuilt, err := rig.invoke(t, operation.SurfaceChat, "kb.rebuild", `{}`)
+	if err != nil {
+		t.Fatalf("kb.rebuild: %v", err)
+	}
+	var report struct {
+		Collections   int    `json:"collections"`
+		Sources       int    `json:"sources"`
+		Chunks        int    `json:"chunks"`
+		IndexedChunks int    `json:"indexed_chunks"`
+		Status        string `json:"status"`
+	}
+	if err := json.Unmarshal(rebuilt.Data, &report); err != nil {
+		t.Fatalf("decode kb.rebuild: %v", err)
+	}
+	if report.Status != "ok" || report.Collections != 1 || report.Sources != 1 || report.Chunks == 0 || report.IndexedChunks != report.Chunks {
+		t.Fatalf("kb.rebuild report = %+v, want status=ok with matching chunk counts", report)
+	}
+
+	var sawRebuildAction bool
+	for _, a := range rig.kb.Ledger.Actions() {
+		if a.Action == knowledge.ActionRebuild && a.Outcome == "rebuilt" && a.Chunks == report.IndexedChunks {
+			sawRebuildAction = true
+		}
+	}
+	if !sawRebuildAction {
+		t.Fatalf("owner actions = %+v, want ActionRebuild", rig.kb.Ledger.Actions())
+	}
+
+	if _, err := rig.invoke(t, operation.SurfaceCLI, "kb.check", `{}`); err != nil {
+		t.Fatalf("kb.check after rebuild: %v", err)
+	}
+
+	var fixedScope string
+	if err := rig.DB.QueryRowContext(t.Context(), `SELECT scope FROM kb_chunk WHERE rowid = ?`, rowid).Scan(&fixedScope); err != nil {
+		t.Fatalf("read fixed scope: %v", err)
+	}
+	if fixedScope != knowledge.ScopeToken(knowledgetest.Collection) {
+		t.Fatalf("rebuilt scope = %q, want %q", fixedScope, knowledge.ScopeToken(knowledgetest.Collection))
+	}
+
+	var ftsHits int
+	if err := rig.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM kb_chunk_fts WHERE kb_chunk_fts MATCH ?`, fixedScope).Scan(&ftsHits); err != nil {
+		t.Fatalf("search rebuilt fts index: %v", err)
+	}
+	if ftsHits != report.IndexedChunks {
+		t.Fatalf("rebuilt fts scope hits = %d, want %d", ftsHits, report.IndexedChunks)
+	}
+
+	var secureDelete int
+	if err := rig.DB.QueryRowContext(t.Context(), `SELECT v FROM kb_chunk_fts_config WHERE k = 'secure-delete'`).Scan(&secureDelete); err != nil || secureDelete != 1 {
+		t.Fatalf("secure-delete after rebuild = (%d, %v), want (1, nil)", secureDelete, err)
+	}
+}
+
+func TestKnowledgeRebuildOnEmptyStore(t *testing.T) {
+	rig := newOpsRig(t)
+	rebuilt, err := rig.invoke(t, operation.SurfaceCLI, "kb.rebuild", `{}`)
+	if err != nil {
+		t.Fatalf("kb.rebuild on empty store: %v", err)
+	}
+	var report struct {
+		Collections   int    `json:"collections"`
+		Sources       int    `json:"sources"`
+		Chunks        int    `json:"chunks"`
+		IndexedChunks int    `json:"indexed_chunks"`
+		Status        string `json:"status"`
+	}
+	if err := json.Unmarshal(rebuilt.Data, &report); err != nil {
+		t.Fatalf("decode kb.rebuild: %v", err)
+	}
+	if report.Status != "ok" || report.Collections != 0 || report.Sources != 0 || report.Chunks != 0 || report.IndexedChunks != 0 {
+		t.Fatalf("empty kb.rebuild report = %+v, want all zeros with status=ok", report)
+	}
 }

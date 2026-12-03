@@ -334,7 +334,7 @@ func TestSelectUniqueRecallDocumentsSymmetricDedupeAndTruncation(t *testing.T) {
 	forward, _ := selectUniqueRecallDocuments([]RecallDocument{
 		{ID: "d1", SessionID: "s1", FromSequence: 1, ToSequence: 1, Content: shortBody},
 		{ID: "d2", SessionID: "s2", FromSequence: 1, ToSequence: 1, Content: longerBody},
-	}, newRecallDeduper(5), 5, 2000)
+	}, newRecallDeduper(5, nil), 5, 2000)
 	if len(forward) != 1 {
 		t.Fatalf("shorter-then-longer count = %d, want 1", len(forward))
 	}
@@ -342,7 +342,7 @@ func TestSelectUniqueRecallDocumentsSymmetricDedupeAndTruncation(t *testing.T) {
 	reverse, _ := selectUniqueRecallDocuments([]RecallDocument{
 		{ID: "d1", SessionID: "s1", FromSequence: 1, ToSequence: 1, Content: longerBody},
 		{ID: "d2", SessionID: "s2", FromSequence: 1, ToSequence: 1, Content: shortBody},
-	}, newRecallDeduper(5), 5, 2000)
+	}, newRecallDeduper(5, nil), 5, 2000)
 	if len(reverse) != 1 {
 		t.Fatalf("longer-then-shorter count = %d, want 1", len(reverse))
 	}
@@ -350,7 +350,7 @@ func TestSelectUniqueRecallDocumentsSymmetricDedupeAndTruncation(t *testing.T) {
 	overlap, _ := selectUniqueRecallDocuments([]RecallDocument{
 		{ID: "d1", SessionID: "s1", FromSequence: 1, ToSequence: 1, Content: "redis cache cluster timeout"},
 		{ID: "d2", SessionID: "s2", FromSequence: 1, ToSequence: 1, Content: "redis cache cluster timeout today"},
-	}, newRecallDeduper(5), 5, 2000)
+	}, newRecallDeduper(5, nil), 5, 2000)
 	if len(overlap) != 1 {
 		t.Fatalf("short overlap count = %d, want 1", len(overlap))
 	}
@@ -358,7 +358,7 @@ func TestSelectUniqueRecallDocumentsSymmetricDedupeAndTruncation(t *testing.T) {
 	huge := strings.Repeat("word ", 300)
 	truncated, _ := selectUniqueRecallDocuments([]RecallDocument{
 		{ID: "d1", SessionID: "s1", FromSequence: 1, ToSequence: 1, Content: huge},
-	}, newRecallDeduper(5), 5, 2000)
+	}, newRecallDeduper(5, nil), 5, 2000)
 	if len(truncated) != 1 {
 		t.Fatalf("len(truncated) = %d, want 1", len(truncated))
 	}

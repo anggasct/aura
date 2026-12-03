@@ -68,6 +68,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationList, Handle: o.list},
 		{ID: operationShow, Handle: o.show},
 		{ID: operationCheck, Handle: o.check},
+		{ID: operationRebuild, Handle: o.rebuild},
 		{ID: operationAdd, Handle: o.add, Preview: o.previewAdd},
 		{ID: operationRefresh, Handle: o.refresh},
 		{ID: operationRemove, Handle: o.remove, Preview: o.previewRemove},
@@ -207,7 +208,8 @@ func (o *Operations) check(ctx context.Context, call *operation.Call) (operation
 	if err != nil {
 		if fault.HasCode(err, ErrorCodeIndexDamaged) {
 			return operation.Result{}, moduleFailure(fault.New(ErrorCodeIndexDamaged,
-				fmt.Sprintf("knowledge index check found %d problem(s): %s", len(report.Problems), strings.Join(report.Problems, "; "))))
+				fmt.Sprintf("knowledge index check found %d problem(s) (collections=%d, sources=%d, chunks=%d, indexed_chunks=%d): %s",
+					len(report.Problems), report.Collections, report.Sources, report.Chunks, report.IndexedChunks, strings.Join(report.Problems, "; "))))
 		}
 		return operation.Result{}, moduleFailure(err)
 	}
@@ -215,6 +217,27 @@ func (o *Operations) check(ctx context.Context, call *operation.Call) (operation
 		"collections": report.Collections, "sources": report.Sources, "chunks": report.Chunks,
 		"indexed_chunks": report.IndexedChunks, "status": "ok",
 	})
+}
+
+func (o *Operations) rebuild(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in collectionInput
+	if err := o.ready(call, &in); err != nil {
+		return operation.Result{}, err
+	}
+	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
+		report, err := o.service.Rebuild(ctx)
+		if err != nil {
+			return operation.Result{}, err
+		}
+		return operation.JSONResult(map[string]any{
+			"collections": report.Collections, "sources": report.Sources, "chunks": report.Chunks,
+			"indexed_chunks": report.IndexedChunks, "status": "ok",
+		})
+	})
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	return committed, nil
 }
 
 func (o *Operations) add(ctx context.Context, call *operation.Call) (operation.Result, error) {

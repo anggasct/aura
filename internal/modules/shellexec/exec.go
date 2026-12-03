@@ -479,6 +479,10 @@ func wrapPreExecSandboxError(err error) error {
 	}
 }
 
+func isSeccompExit(r *sandbox.Result) bool {
+	return syscall.Signal(r.Signal) == syscall.SIGSYS || (r.Signal == 0 && r.ExitCode == 128+int(syscall.SIGSYS))
+}
+
 func classifyExecFailure(r *sandbox.Result, sigName string, shell bool) (toolbroker.ResultClass, ErrorCode, string) {
 	switch {
 	case r.OOMKilled:
@@ -491,10 +495,12 @@ func classifyExecFailure(r *sandbox.Result, sigName string, shell bool) (toolbro
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecPidsLimited, "failed after exceeding process limit (cgroup pids.max)"
 	case r.TimedOut:
 		return toolbroker.ResultDeadlineExceeded, ErrorCodeExecTimedOut, "killed after exceeding execution timeout"
-	case syscall.Signal(r.Signal) == syscall.SIGSYS && shell:
+	case isSeccompExit(r) && shell:
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecSeccompDenied, "killed by sandbox seccomp policy (shell subshells are blocked; pass direct argv command without shell: true)"
 	case syscall.Signal(r.Signal) == syscall.SIGSYS:
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecSeccompDenied, "killed by sandbox seccomp policy (disallowed syscall)"
+	case isSeccompExit(r):
+		return toolbroker.ResultExecutionFailed, ErrorCodeExecSeccompDenied, fmt.Sprintf("killed by sandbox seccomp policy (child process killed by SIGSYS / exit %d; pass direct argv command without subshells)", r.ExitCode)
 	case syscall.Signal(r.Signal) == syscall.SIGXCPU:
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecCPULimited, "killed after exceeding CPU time limit"
 	case syscall.Signal(r.Signal) == syscall.SIGKILL && r.Terminated:

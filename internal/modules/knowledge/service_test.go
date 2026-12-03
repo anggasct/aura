@@ -72,6 +72,8 @@ func (s *fakeStore) TruncateWAL(context.Context) (bool, error) { return !s.walSt
 
 func (s *fakeStore) Check(context.Context) (IndexReport, error) { return s.report, nil }
 
+func (s *fakeStore) RebuildIndex(context.Context) (IndexReport, error) { return s.report, nil }
+
 func (s *fakeStore) TouchSourceValidators(_ context.Context, _, _, _, _ string) (WriteResult, error) {
 	return WriteResult{Status: StatusUnchanged, SourceID: "kbs_1", Chunks: 2, ChunksKept: 2}, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"syscall"
@@ -444,6 +445,72 @@ func TestExecSeccompSIGSYSShellClarity(t *testing.T) {
 			state, jobReason, sigName := classifyJobOutcome(&sigRes, jobOutcomeFlags{shell: tc.shell})
 			if state != JobStateFailed || sigName != "SIGSYS" || jobReason != tc.wantReason {
 				t.Fatalf("classifyJobOutcome(shell=%v) = (%q, %q, %q), want (%q, %q, %q)", tc.shell, state, jobReason, sigName, JobStateFailed, tc.wantReason, "SIGSYS")
+			}
+		})
+	}
+}
+
+func TestExecSeccompExit159Clarity(t *testing.T) {
+	t.Parallel()
+	const shellReason = "killed by sandbox seccomp policy (shell subshells are blocked; pass direct argv command without shell: true)"
+	sigsysExit := 128 + int(syscall.SIGSYS)
+	directReason := fmt.Sprintf("killed by sandbox seccomp policy (child process killed by SIGSYS / exit %d; pass direct argv command without subshells)", sigsysExit)
+	cases := []struct {
+		name       string
+		args       string
+		shell      bool
+		wantReason string
+	}{
+		{
+			name:       "shell true exit 159 returns subshell hint",
+			args:       `{"command":["bash -lc echo"],"shell":true}`,
+			shell:      true,
+			wantReason: shellReason,
+		},
+		{
+			name:       "shell false exit 159 returns child sigsys hint",
+			args:       `{"command":["bash","-lc","echo"],"shell":false}`,
+			shell:      false,
+			wantReason: directReason,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exitRes := sandbox.Result{ExitCode: 128 + int(syscall.SIGSYS), Signal: 0, Stderr: "Bad system call\n"}
+			adapter, err := NewAdapter(&Options{
+				Workspace:      t.TempDir(),
+				Timeout:        time.Second,
+				MaxStdoutBytes: 1024,
+				MaxStderrBytes: 1024,
+				runner: func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error) {
+					return exitRes, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			got, err := adapter(t.Context(), &toolbroker.ToolRequest{
+				ToolName:    "exec",
+				ToolVersion: "v1",
+				Arguments:   json.RawMessage(tc.args),
+			}, approval.Constraints{})
+			if err != nil {
+				t.Fatalf("adapter: %v", err)
+			}
+			if got.Class != toolbroker.ResultExecutionFailed || got.ErrorCode != string(ErrorCodeExecSeccompDenied) || got.Diagnostic != tc.wantReason {
+				t.Fatalf("sync exec = (%s, %q, %q), want (%s, %q, %q)", got.Class, got.ErrorCode, got.Diagnostic, toolbroker.ResultExecutionFailed, ErrorCodeExecSeccompDenied, tc.wantReason)
+			}
+			var decoded result
+			if err := json.Unmarshal(got.Output, &decoded); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if decoded.Reason != tc.wantReason {
+				t.Fatalf("sync decoded reason = %q, want %q", decoded.Reason, tc.wantReason)
+			}
+			state, jobReason, sigName := classifyJobOutcome(&exitRes, jobOutcomeFlags{shell: tc.shell})
+			if state != JobStateFailed || sigName != "" || jobReason != tc.wantReason {
+				t.Fatalf("classifyJobOutcome(shell=%v) = (%q, %q, %q), want (%q, %q, %q)", tc.shell, state, jobReason, sigName, JobStateFailed, tc.wantReason, "")
 			}
 		})
 	}

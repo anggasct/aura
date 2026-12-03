@@ -32,6 +32,7 @@ const (
 	ActionEmbedOff = "embed_off"
 	ActionTrust    = "trust"
 	ActionUntrust  = "untrust"
+	ActionRebuild  = "rebuild"
 
 	TrustUntrusted = "untrusted"
 	TrustTrusted   = "trusted"
@@ -165,6 +166,7 @@ type Store interface {
 	UntrustCollection(ctx context.Context, collection string) (UntrustOutcome, error)
 	TruncateWAL(ctx context.Context) (bool, error)
 	Check(ctx context.Context) (IndexReport, error)
+	RebuildIndex(ctx context.Context) (IndexReport, error)
 
 	AddFolder(ctx context.Context, write *FolderWrite) (FolderRecord, error)
 	ListFolders(ctx context.Context, collection string) ([]FolderRecord, error)
@@ -581,6 +583,22 @@ func (s *Service) Check(ctx context.Context) (IndexReport, error) {
 	}
 	if len(report.Problems) > 0 {
 		return report, Errorf(ErrorCodeIndexDamaged, "knowledge index check found %d problem(s)", len(report.Problems))
+	}
+	return report, nil
+}
+
+func (s *Service) Rebuild(ctx context.Context) (IndexReport, error) {
+	report, err := s.store.RebuildIndex(ctx)
+	if err != nil {
+		return IndexReport{}, err
+	}
+	if err := s.actions.RecordOwnerAction(ctx, &OwnerAction{
+		Action:  ActionRebuild,
+		Outcome: "rebuilt",
+		Chunks:  report.IndexedChunks,
+		At:      s.now().UTC(),
+	}); err != nil {
+		return IndexReport{}, fmt.Errorf("record owner action: %w", err)
 	}
 	return report, nil
 }

@@ -246,12 +246,17 @@ func (a usageBudgetSnapshotAdapter) BudgetSnapshot(ctx context.Context) (runtime
 	if st == nil {
 		return runtimeadk.BudgetSnapshot{}, nil
 	}
-	return runtimeadk.BudgetSnapshot{
-		DailyCapMicros:         st.DailyCapMicros,
-		DailyRemainingMicros:   st.DayRemainingMicros(),
-		MonthlyCapMicros:       st.MonthlyCapMicros,
-		MonthlyRemainingMicros: st.MonthRemainingMicros(),
-	}, nil
+	snap := runtimeadk.BudgetSnapshot{
+		DailyCapMicros:   st.DailyCapMicros,
+		MonthlyCapMicros: st.MonthlyCapMicros,
+	}
+	if rem := st.DayRemainingMicros(); rem != nil {
+		snap.DailyRemainingMicros = *rem
+	}
+	if rem := st.MonthRemainingMicros(); rem != nil {
+		snap.MonthlyRemainingMicros = *rem
+	}
+	return snap, nil
 }
 
 type sessionCompactorAdapter struct {

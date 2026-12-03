@@ -187,6 +187,7 @@ func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.Unt
 		Now:                      now,
 		ExcludeActiveWindow:      excludeActiveWindow,
 		ActiveSessionMaxSequence: activeMaxSeq,
+		SkipDocument:             p.sessionDedupe.skipFunc(req.SessionID, req.TurnID, activeMaxSeq),
 	}, p.model, p.summarizer)
 	if err != nil {
 		observation.Outcome = string(ErrorCodeUnavailable)

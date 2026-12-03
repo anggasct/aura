@@ -737,3 +737,79 @@ func (s *SQLiteStore) indexDamaged(ctx context.Context) (bool, error) {
 	}
 	return false, sqlite.Classify(fmt.Errorf("check knowledge index: %w", err))
 }
+
+func (s *SQLiteStore) RebuildIndex(ctx context.Context) (IndexReport, error) {
+	if s == nil || s.db == nil {
+		return IndexReport{}, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	var report IndexReport
+	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := sqlite.Conn(txCtx, s.db)
+		if _, err := conn.ExecContext(txCtx, `INSERT INTO kb_chunk_fts(kb_chunk_fts) VALUES ('rebuild')`); err != nil {
+			return sqlite.Classify(fmt.Errorf("rebuild knowledge index: %w", err))
+		}
+		if err := s.reconcileChunkScopes(txCtx); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(txCtx, `INSERT INTO kb_chunk_fts(kb_chunk_fts, rank) VALUES ('secure-delete', 1)`); err != nil {
+			return sqlite.Classify(fmt.Errorf("configure knowledge index secure-delete: %w", err))
+		}
+		checked, err := s.Check(txCtx)
+		if err != nil {
+			return err
+		}
+		if len(checked.Problems) > 0 {
+			return Errorf(ErrorCodeIndexDamaged, "knowledge index rebuild left %d problem(s): %s", len(checked.Problems), strings.Join(checked.Problems, "; "))
+		}
+		report = checked
+		return nil
+	})
+	if err != nil {
+		return IndexReport{}, err
+	}
+	return report, nil
+}
+
+func (s *SQLiteStore) mismatchedCollections(ctx context.Context) ([]string, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `SELECT DISTINCT s.collection, c.scope FROM kb_chunk c JOIN kb_source s ON s.id = c.source_id`)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list knowledge scopes for rebuild: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var mismatched []string
+	seen := map[string]struct{}{}
+	for rows.Next() {
+		var collection, scope string
+		if err := rows.Scan(&collection, &scope); err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan knowledge scope for rebuild: %w", err))
+		}
+		if scope != ScopeToken(collection) {
+			if _, ok := seen[collection]; !ok {
+				seen[collection] = struct{}{}
+				mismatched = append(mismatched, collection)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("iterate knowledge scopes for rebuild: %w", err))
+	}
+	return mismatched, nil
+}
+
+func (s *SQLiteStore) reconcileChunkScopes(ctx context.Context) error {
+	mismatched, err := s.mismatchedCollections(ctx)
+	if err != nil {
+		return err
+	}
+	conn := sqlite.Conn(ctx, s.db)
+	for _, collection := range mismatched {
+		wantScope := ScopeToken(collection)
+		if _, err := conn.ExecContext(ctx,
+			`UPDATE kb_chunk SET scope = ? WHERE source_id IN (SELECT id FROM kb_source WHERE collection = ?) AND scope != ?`,
+			wantScope, collection, wantScope,
+		); err != nil {
+			return sqlite.Classify(fmt.Errorf("reconcile knowledge chunk scope: %w", err))
+		}
+	}
+	return nil
+}
