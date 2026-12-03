@@ -14,6 +14,8 @@ import (
 type localRunRequest struct {
 	Workspace      string
 	Subdir         string
+	RepoDir        string
+	Unconfined     bool
 	Writable       bool
 	DisableHooks   bool
 	CeilingDir     string
@@ -27,6 +29,7 @@ type pushRunRequest struct {
 	Workspace       string
 	Subdir          string
 	RepoDir         string
+	Unconfined      bool
 	CeilingDir      string
 	Timeout         time.Duration
 	MaxOutputBytes  int64
@@ -51,11 +54,15 @@ type gitRunner interface {
 }
 
 type defaultGitRunner struct {
-	sandboxRun func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error)
+	sandboxRun    func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error)
+	unconfinedRun func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error)
 }
 
 func newDefaultGitRunner() *defaultGitRunner {
-	return &defaultGitRunner{sandboxRun: sandbox.Run}
+	return &defaultGitRunner{
+		sandboxRun:    sandbox.Run,
+		unconfinedRun: sandbox.RunUnconfined,
+	}
 }
 
 func gitHardeningArgs(disableHooks, allowPushProtocols, readOnly bool, sshIdentityFile string) []string {
@@ -145,21 +152,42 @@ func (r *defaultGitRunner) RunLocal(ctx context.Context, req *localRunRequest) (
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	spec := &sandbox.Spec{
-		Profile:        profile,
-		WorkingDir:     req.Workspace,
-		Subdir:         req.Subdir,
-		ReadWritePaths: rwPaths,
-		AllowEnv:       gitBaseEnv(req.CeilingDir),
-		AllowNetwork:   false,
-		Limits: sandbox.Limits{
-			Timeout:        timeout,
-			MaxOutputBytes: maxOut,
-		},
-	}
-	runner := r.sandboxRun
-	if runner == nil {
-		runner = sandbox.Run
+	var spec *sandbox.Spec
+	var runner func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error)
+	if req.Unconfined {
+		workDir := req.RepoDir
+		if workDir == "" {
+			workDir = req.Workspace
+		}
+		spec = &sandbox.Spec{
+			WorkingDir: workDir,
+			AllowEnv:   gitBaseEnv(req.CeilingDir),
+			Limits: sandbox.Limits{
+				Timeout:        timeout,
+				MaxOutputBytes: maxOut,
+			},
+		}
+		runner = r.unconfinedRun
+		if runner == nil {
+			runner = sandbox.RunUnconfined
+		}
+	} else {
+		spec = &sandbox.Spec{
+			Profile:        profile,
+			WorkingDir:     req.Workspace,
+			Subdir:         req.Subdir,
+			ReadWritePaths: rwPaths,
+			AllowEnv:       gitBaseEnv(req.CeilingDir),
+			AllowNetwork:   false,
+			Limits: sandbox.Limits{
+				Timeout:        timeout,
+				MaxOutputBytes: maxOut,
+			},
+		}
+		runner = r.sandboxRun
+		if runner == nil {
+			runner = sandbox.Run
+		}
 	}
 	res, err := runner(runCtx, spec, "git", fullArgs...)
 	if err != nil {

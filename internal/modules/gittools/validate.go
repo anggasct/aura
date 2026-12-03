@@ -26,18 +26,28 @@ var (
 	ancestrySuffixRe     = regexp.MustCompile(`^([~^])(\d*)$`)
 )
 
+func validateRepoPathSyntax(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if !utf8.ValidString(raw) || containsControlOrNUL(raw) {
+		return errors.New(`argument "repo_path" contains invalid characters`)
+	}
+	if strings.HasPrefix(raw, "-") || strings.HasPrefix(raw, ":") {
+		return errors.New(`argument "repo_path" must not start with "-" or ":"`)
+	}
+	if strings.Contains(raw, `\`) {
+		return errors.New(`argument "repo_path" must use forward slashes`)
+	}
+	return nil
+}
+
 func validateRepoPath(raw string) (string, error) {
 	if raw == "" {
 		return ".", nil
 	}
-	if !utf8.ValidString(raw) || containsControlOrNUL(raw) {
-		return "", errors.New(`argument "repo_path" contains invalid characters`)
-	}
-	if strings.HasPrefix(raw, "-") || strings.HasPrefix(raw, ":") {
-		return "", errors.New(`argument "repo_path" must not start with "-" or ":"`)
-	}
-	if strings.Contains(raw, `\`) {
-		return "", errors.New(`argument "repo_path" must use forward slashes`)
+	if err := validateRepoPathSyntax(raw); err != nil {
+		return "", err
 	}
 	if err := workspace.ValidateRelative(raw); err != nil {
 		return "", errors.New(`argument "repo_path" must be a relative path within the workspace`)
@@ -157,8 +167,7 @@ func validateOptionalRepoPathArg(value map[string]any) error {
 	if !ok || s == "" {
 		return errors.New(`argument "repo_path" must be a non-empty string`)
 	}
-	_, err := validateRepoPath(s)
-	return err
+	return validateRepoPathSyntax(s)
 }
 
 func validateCommitPathspec(raw, field string) (string, error) {

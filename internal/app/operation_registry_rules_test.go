@@ -56,6 +56,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
 	"github.com/anggasct/aura/internal/platform/registry"
+	"github.com/anggasct/aura/internal/platform/security"
+	securityops "github.com/anggasct/aura/internal/platform/security/ops"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
@@ -173,7 +175,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), profile.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), profile.Schema(), security.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -706,6 +708,11 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("durableops.NewOperations: %v", err)
 			}
+			secPolicy, err := security.NewPolicy(security.Default(), security.NewStore(db, clock.Now), clock.Now)
+			if err != nil {
+				t.Fatalf("security.NewPolicy: %v", err)
+			}
+			securityOperations := securityops.NewOperations(secPolicy)
 			workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 			storageOperations := storageops.NewOperations(&storageops.OperationDeps{DB: db})
 			turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db, Clock: clock})
@@ -732,6 +739,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				pluginOperations.Bindings(),
 				principalOperations.Bindings(),
 				profileOperations.Bindings(),
+				securityOperations.Bindings(),
 				turnOperations.Bindings(),
 				skillsOperations.Bindings(),
 				storageOperations.Bindings(),

@@ -56,6 +56,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
 	"github.com/anggasct/aura/internal/platform/sandbox"
+	"github.com/anggasct/aura/internal/platform/security"
+	securityops "github.com/anggasct/aura/internal/platform/security/ops"
 	"github.com/anggasct/aura/internal/platform/storage"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -200,6 +202,7 @@ func operationCatalogs() []operation.Catalog {
 		plugin.Catalog(),
 		principalops.PrincipalCatalog(),
 		profile.Catalog(),
+		securityops.Catalog(),
 		turnops.Catalog(),
 		skills.Catalog(),
 		storageops.Catalog(),
@@ -846,6 +849,11 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			return nil, err
 		}
 	}
+	securityPolicy, err := security.NewPolicy(cfg.Security, security.NewStore(a.db, nil), nil)
+	if err != nil {
+		return nil, err
+	}
+	securityOperations := securityops.NewOperations(securityPolicy)
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
 		DB:        a.db,
 		Config:    &cfg.Replay,
@@ -876,6 +884,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		pluginOperations.Bindings(),
 		principalOperations.Bindings(),
 		profileOperations.Bindings(),
+		securityOperations.Bindings(),
 		turnOperations.Bindings(),
 		skillsOperations.Bindings(),
 		storageOperations.Bindings(),

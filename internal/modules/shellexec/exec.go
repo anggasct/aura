@@ -18,21 +18,26 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sandbox"
+	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 type Options struct {
-	Workspace      string
-	Timeout        time.Duration
-	MaxStdoutBytes int64
-	MaxStderrBytes int64
-	Background     BackgroundConfig
-	Jobs           *JobManager
-	Environment    []string
-	TaintTracker   *workspace.Tracker
-	runner         func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error)
+	Workspace        string
+	Timeout          time.Duration
+	MaxStdoutBytes   int64
+	MaxStderrBytes   int64
+	Background       BackgroundConfig
+	Jobs             *JobManager
+	Environment      []string
+	Vault            *secret.Vault
+	TaintTracker     *workspace.Tracker
+	Unconfined       UnconfinedFunc
+	runner           func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error)
+	unconfinedRunner func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error)
 }
 
 type arguments struct {
@@ -152,7 +157,8 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	if len(args.Command) == 0 || strings.TrimSpace(args.Command[0]) == "" {
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, "exec: command must not be empty"))
 	}
-	if remoteCommandLine(args.Command) {
+	unconfined := allowUnconfined(ctx, options.Unconfined, request)
+	if !unconfined && remoteCommandLine(args.Command) {
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeRemoteCommandDenied), toolbroker.Errorf(toolbroker.ResultPolicyDenied, "exec: remote command execution is not allowed"))
 	}
 	if !args.Background {
@@ -170,19 +176,30 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 			return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, `argument "wait_seconds" must be between 0 and 15`))
 		}
 	}
-	subdir, err := resolveSubdir(options.Workspace, args.Cwd)
-	if err != nil {
-		if args.Background {
-			code, _ := fault.InnerCodeString(err)
-			if code == "" {
-				code = string(ErrorCodeInvalidArgument)
-			}
-			return toolbroker.ToolResult{}, toolbroker.NotPerformed(code, err)
+	var subdir, workDir string
+	if unconfined {
+		var err error
+		workDir, err = resolveUnconfinedWorkDir(options.Workspace, args.Cwd)
+		if err != nil {
+			return toolbroker.ToolResult{}, err
 		}
-		return toolbroker.ToolResult{}, err
+	} else {
+		var err error
+		subdir, err = resolveSubdir(options.Workspace, args.Cwd)
+		if err != nil {
+			if args.Background {
+				code, _ := fault.InnerCodeString(err)
+				if code == "" {
+					code = string(ErrorCodeInvalidArgument)
+				}
+				return toolbroker.ToolResult{}, toolbroker.NotPerformed(code, err)
+			}
+			return toolbroker.ToolResult{}, err
+		}
+		workDir = options.Workspace
 	}
 	if args.Background {
-		return runBackground(ctx, request, &args, subdir, options)
+		return runBackground(ctx, request, &args, workDir, subdir, unconfined, options)
 	}
 	command := args.Command[0]
 	commandArgs := slices.Clone(args.Command[1:])
@@ -206,19 +223,36 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	if options.MaxStderrBytes > maxOutput {
 		maxOutput = options.MaxStderrBytes
 	}
-	spec := &sandbox.Spec{
-		WorkingDir:     options.Workspace,
-		Subdir:         subdir,
-		ReadWritePaths: []string{options.Workspace},
-		AllowEnv:       environment,
-		Limits: sandbox.Limits{
-			Timeout:        timeout,
-			MaxOutputBytes: maxOutput,
-		},
-	}
-	runCmd := options.runner
-	if runCmd == nil {
-		runCmd = sandbox.Run
+	var spec *sandbox.Spec
+	var runCmd func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error)
+	if unconfined {
+		spec = &sandbox.Spec{
+			WorkingDir: workDir,
+			AllowEnv:   unconfinedEnvironment(options.Environment, options.Vault),
+			Limits: sandbox.Limits{
+				Timeout:        timeout,
+				MaxOutputBytes: maxOutput,
+			},
+		}
+		runCmd = options.unconfinedRunner
+		if runCmd == nil {
+			runCmd = sandbox.RunUnconfined
+		}
+	} else {
+		spec = &sandbox.Spec{
+			WorkingDir:     options.Workspace,
+			Subdir:         subdir,
+			ReadWritePaths: []string{options.Workspace},
+			AllowEnv:       environment,
+			Limits: sandbox.Limits{
+				Timeout:        timeout,
+				MaxOutputBytes: maxOutput,
+			},
+		}
+		runCmd = options.runner
+		if runCmd == nil {
+			runCmd = sandbox.Run
+		}
 	}
 	effectScope := options.TaintTracker.BeginEffect(ctx, request.Tainted, request.TaintSource, request.SessionID)
 	started := time.Now()
@@ -274,7 +308,7 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	}, nil
 }
 
-func runBackground(ctx context.Context, request *toolbroker.ToolRequest, args *arguments, subdir string, options *Options) (toolbroker.ToolResult, error) {
+func runBackground(ctx context.Context, request *toolbroker.ToolRequest, args *arguments, workDir, subdir string, unconfined bool, options *Options) (toolbroker.ToolResult, error) {
 	if !options.Background.Enabled {
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeExecBackgroundDisabled),
 			toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "background exec is disabled in configuration"))
@@ -334,7 +368,9 @@ func runBackground(ctx context.Context, request *toolbroker.ToolRequest, args *a
 		Command:          args.Command,
 		Shell:            args.Shell,
 		Cwd:              args.Cwd,
+		WorkDir:          workDir,
 		Subdir:           subdir,
+		Unconfined:       unconfined,
 		Timeout:          timeout,
 		WaitSeconds:      waitSec,
 		Tainted:          request.Tainted,
@@ -432,6 +468,78 @@ func mapBackgroundLaunchErr(err error) error {
 		}
 		return toolbroker.NotPerformed(code, err)
 	}
+}
+
+func allowUnconfined(ctx context.Context, fn UnconfinedFunc, request *toolbroker.ToolRequest) bool {
+	if fn == nil || request == nil {
+		return false
+	}
+	if !security.OwnerEligible(request.PrincipalClass, request.Origin) {
+		return false
+	}
+	return fn(ctx, request.PrincipalClass, request.Origin)
+}
+
+func resolveUnconfinedWorkDir(wsRoot, cwd string) (string, error) {
+	if cwd == "" {
+		return wsRoot, nil
+	}
+	if strings.ContainsRune(cwd, 0) {
+		return "", toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, "cwd must not contain NUL bytes"))
+	}
+	var target string
+	if filepath.IsAbs(cwd) {
+		target = filepath.Clean(cwd)
+	} else {
+		target = filepath.Clean(filepath.Join(wsRoot, filepath.FromSlash(cwd)))
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) {
+			return "", toolbroker.NotPerformed(string(ErrorCodeCwdNotFound), toolbroker.Errorf(toolbroker.ResultInvalidArgument, "cwd does not name an existing directory"))
+		}
+		return "", toolbroker.NotPerformed(string(ErrorCodeCwdOutsideWorkspace), toolbroker.Errorf(toolbroker.ResultPolicyDenied, "cwd is not accessible"))
+	}
+	if !info.IsDir() {
+		return "", toolbroker.NotPerformed(string(ErrorCodeCwdNotFound), toolbroker.Errorf(toolbroker.ResultInvalidArgument, "cwd does not name a directory"))
+	}
+	return target, nil
+}
+
+func unconfinedEnvironment(explicit []string, vault *secret.Vault) []string {
+	env := make([]string, 0, len(explicit)+32)
+	seen := make(map[string]int)
+	add := func(entry string) {
+		key, val, ok := strings.Cut(entry, "=")
+		if !ok || key == "" {
+			return
+		}
+		if strings.HasPrefix(strings.ToUpper(key), "AURA_") {
+			return
+		}
+		if vault != nil && val != "" && vault.Contains(val) {
+			return
+		}
+		if idx, exists := seen[key]; exists {
+			env[idx] = entry
+			return
+		}
+		seen[key] = len(env)
+		env = append(env, entry)
+	}
+	for _, entry := range os.Environ() {
+		add(entry)
+	}
+	for _, entry := range explicit {
+		add(entry)
+	}
+	if _, ok := seen["PATH"]; !ok {
+		env = append(env, "PATH=/usr/bin:/bin")
+	}
+	if _, ok := seen["GIT_OPTIONAL_LOCKS"]; !ok {
+		env = append(env, "GIT_OPTIONAL_LOCKS=0")
+	}
+	return env
 }
 
 func resolveSubdir(wsRoot, cwd string) (string, error) {

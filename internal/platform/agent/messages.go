@@ -124,6 +124,7 @@ const (
 	MessageCommandSummarySessions      = "command_summary_sessions"
 	MessageCommandSummaryStorage       = "command_summary_storage"
 	MessageCommandSummaryExec          = "command_summary_exec"
+	MessageCommandSummarySecurity      = "command_summary_security"
 	MessageApprovalSummary             = "approval_summary"
 	MessageApprovalActionExec          = "approval_action_exec"
 	MessageApprovalActionCodeExecute   = "approval_action_code_execute"
@@ -294,6 +295,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummarySessions:      "Fork, replay, and export durable sessions",
 		MessageCommandSummaryStorage:       "Inspect and reconcile local storage",
 		MessageCommandSummaryExec:          "Manage auto-approved exec command prefixes",
+		MessageCommandSummarySecurity:      "Manage owner approval and sandbox modes",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "run a command",
 		MessageApprovalActionCodeExecute:   "run code",
@@ -410,6 +412,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummarySessions:      "Cabangkan, putar ulang, dan ekspor sesi",
 		MessageCommandSummaryStorage:       "Periksa dan rekonsiliasi penyimpanan lokal",
 		MessageCommandSummaryExec:          "Kelola awalan perintah exec yang disetujui otomatis",
+		MessageCommandSummarySecurity:      "Kelola mode persetujuan dan sandbox pemilik",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "menjalankan perintah",
 		MessageApprovalActionCodeExecute:   "menjalankan kode",

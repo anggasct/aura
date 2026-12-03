@@ -27,6 +27,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/storage"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -66,6 +67,7 @@ func Schemas() []sqlite.SchemaOwner {
 		shellexec.Schema(),
 		capabilityeval.Schema(),
 		commandcenter.Schema(),
+		security.Schema(),
 	}
 }
 

@@ -49,7 +49,7 @@ func (r *defaultGitRunner) RunPush(ctx context.Context, req *pushRunRequest) (ru
 	if relSubdir == "" {
 		relSubdir = "."
 	}
-	if req.Workspace != "" {
+	if !req.Unconfined && req.Workspace != "" {
 		opened, err := workspace.OpenDir(req.Workspace, relSubdir)
 		if err != nil {
 			if fault.HasCode(err, workspace.ErrorCodeUnsupported) {

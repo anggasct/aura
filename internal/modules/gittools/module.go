@@ -20,11 +20,16 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
+
+type UnconfinedFunc func(ctx context.Context, class principal.Class, origin turn.Origin) bool
 
 const (
 	maxPreviewLines      = 24
@@ -38,6 +43,7 @@ type Deps struct {
 	Vault        *secret.Vault
 	Resolver     egress.Resolver
 	Logger       *slog.Logger
+	Unconfined   UnconfinedFunc
 	runner       gitRunner
 }
 
@@ -48,6 +54,7 @@ type Module struct {
 	vault        *secret.Vault
 	resolver     egress.Resolver
 	logger       *slog.Logger
+	unconfined   UnconfinedFunc
 	runner       gitRunner
 }
 
@@ -83,8 +90,28 @@ func New(deps *Deps) (*Module, error) {
 		vault:        deps.Vault,
 		resolver:     deps.Resolver,
 		logger:       logger,
+		unconfined:   deps.Unconfined,
 		runner:       runner,
 	}, nil
+}
+
+func (m *Module) allowUnconfined(ctx context.Context, request *toolbroker.ToolRequest) bool {
+	if m == nil || m.unconfined == nil || request == nil {
+		return false
+	}
+	if !security.OwnerEligible(request.PrincipalClass, request.Origin) {
+		return false
+	}
+	return m.unconfined(ctx, request.PrincipalClass, request.Origin)
+}
+
+func (m *Module) runLocal(ctx context.Context, repo *resolvedRepo, req *localRunRequest) (runOutput, error) {
+	req.Workspace = repo.canonicalWorkspace
+	req.Subdir = repo.subdir
+	req.RepoDir = repo.repoDir
+	req.Unconfined = repo.unconfined
+	req.CeilingDir = repo.ceilingDir
+	return m.runner.RunLocal(ctx, req)
 }
 
 func (m *Module) Tools() []toolbroker.ToolRegistration {
@@ -196,7 +223,7 @@ func (m *Module) handleStatus(ctx context.Context, request *toolbroker.ToolReque
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
-	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
+	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
 	if err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
@@ -204,12 +231,9 @@ func (m *Module) handleStatus(ctx context.Context, request *toolbroker.ToolReque
 	if args.IncludeUntracked != nil && !*args.IncludeUntracked {
 		untrackedFlag = "--untracked-files=no"
 	}
-	out, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	out, err := m.runLocal(ctx, &repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"status", "--porcelain=v2", "--branch", untrackedFlag},
@@ -243,7 +267,7 @@ func (m *Module) handleDiff(ctx context.Context, request *toolbroker.ToolRequest
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
-	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
+	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
 	if err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
@@ -274,12 +298,9 @@ func (m *Module) handleDiff(ctx context.Context, request *toolbroker.ToolRequest
 		gitArgs = append(gitArgs, clean)
 	}
 
-	out, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	out, err := m.runLocal(ctx, &repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: maxBytes + 1024,
 		Args:           gitArgs,
@@ -314,7 +335,7 @@ func (m *Module) handleLog(ctx context.Context, request *toolbroker.ToolRequest,
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
-	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
+	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
 	if err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
@@ -334,12 +355,9 @@ func (m *Module) handleLog(ctx context.Context, request *toolbroker.ToolRequest,
 		}
 		gitArgs = append(gitArgs, clean)
 	}
-	out, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	out, err := m.runLocal(ctx, &repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           gitArgs,
@@ -376,17 +394,14 @@ func (m *Module) handleBranch(ctx context.Context, request *toolbroker.ToolReque
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
-	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
+	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
 	if err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
 
-	existsOut, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	existsOut, err := m.runLocal(ctx, &repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"show-ref", "--verify", "--quiet", "refs/heads/" + args.Name},
@@ -418,12 +433,9 @@ func (m *Module) handleBranch(ctx context.Context, request *toolbroker.ToolReque
 	}
 
 	effectScope := m.taintTracker.BeginEffect(ctx, request.Tainted, request.TaintSource, request.SessionID)
-	out, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	out, err := m.runLocal(ctx, &repo, &localRunRequest{
 		Writable:       true,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           gitArgs,
@@ -464,7 +476,7 @@ func (m *Module) previewCommit(ctx context.Context, request *toolbroker.ToolRequ
 		return toolbroker.Preview{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := time.Duration(m.cfg.Timeout)
-	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
+	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
 	if err != nil {
 		return toolbroker.Preview{}, m.mapError(err)
 	}
@@ -505,12 +517,9 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 		}
 		slices.Sort(cleanPaths)
 
-		statusOut, err := m.runner.RunLocal(ctx, &localRunRequest{
-			Workspace:      repo.canonicalWorkspace,
-			Subdir:         repo.subdir,
+		statusOut, err := m.runLocal(ctx, repo, &localRunRequest{
 			Writable:       false,
 			DisableHooks:   true,
-			CeilingDir:     repo.ceilingDir,
 			Timeout:        timeout,
 			MaxOutputBytes: m.cfg.MaxOutputBytes,
 			Args:           append([]string{"status", "--porcelain", "--"}, cleanPaths...),
@@ -533,12 +542,9 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 		}
 		diffStatArgs = append(diffStatArgs, "--")
 		diffStatArgs = append(diffStatArgs, cleanPaths...)
-		diffStatOut, err := m.runner.RunLocal(ctx, &localRunRequest{
-			Workspace:      repo.canonicalWorkspace,
-			Subdir:         repo.subdir,
+		diffStatOut, err := m.runLocal(ctx, repo, &localRunRequest{
 			Writable:       false,
 			DisableHooks:   true,
-			CeilingDir:     repo.ceilingDir,
 			Timeout:        timeout,
 			MaxOutputBytes: m.cfg.MaxOutputBytes,
 			Args:           diffStatArgs,
@@ -570,12 +576,9 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 		}, nil
 	}
 
-	nameStatusOut, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	nameStatusOut, err := m.runLocal(ctx, repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"diff", "--cached", "--no-ext-diff", "--no-textconv", "--name-status"},
@@ -592,12 +595,9 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 	if strings.TrimSpace(nameStatusOut.Stdout) == "" {
 		return toolbroker.Preview{Empty: true, WorkspaceTainted: tainted}, nil
 	}
-	statOut, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	statOut, err := m.runLocal(ctx, repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"diff", "--cached", "--no-ext-diff", "--no-textconv", "--stat"},
@@ -608,12 +608,9 @@ func (m *Module) buildCommitPreview(ctx context.Context, repo *resolvedRepo, arg
 	if err := m.checkExit(&statOut, "git diff --cached --stat"); err != nil {
 		return toolbroker.Preview{}, err
 	}
-	rawOut, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	rawOut, err := m.runLocal(ctx, repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"diff", "--cached", "--no-ext-diff", "--no-textconv", "--raw", "--no-abbrev"},
@@ -648,7 +645,7 @@ func (m *Module) handleCommit(ctx context.Context, request *toolbroker.ToolReque
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
-	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
+	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
 	if err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
@@ -686,12 +683,9 @@ func (m *Module) handleCommit(ctx context.Context, request *toolbroker.ToolReque
 	var commitOut runOutput
 	var runErr error
 	if len(cleanPaths) > 0 {
-		addOut, addErr := m.runner.RunLocal(ctx, &localRunRequest{
-			Workspace:      repo.canonicalWorkspace,
-			Subdir:         repo.subdir,
+		addOut, addErr := m.runLocal(ctx, &repo, &localRunRequest{
 			Writable:       true,
 			DisableHooks:   true,
-			CeilingDir:     repo.ceilingDir,
 			Timeout:        timeout,
 			MaxOutputBytes: m.cfg.MaxOutputBytes,
 			Args:           append([]string{"add", "--"}, cleanPaths...),
@@ -708,12 +702,9 @@ func (m *Module) handleCommit(ctx context.Context, request *toolbroker.ToolReque
 			commitArgsList = append(commitArgsList, "--")
 			commitArgsList = append(commitArgsList, cleanPaths...)
 		}
-		commitOut, runErr = m.runner.RunLocal(ctx, &localRunRequest{
-			Workspace:      repo.canonicalWorkspace,
-			Subdir:         repo.subdir,
+		commitOut, runErr = m.runLocal(ctx, &repo, &localRunRequest{
 			Writable:       true,
 			DisableHooks:   false,
-			CeilingDir:     repo.ceilingDir,
 			Timeout:        timeout,
 			MaxOutputBytes: m.cfg.MaxOutputBytes,
 			ExtraConfig:    extraConfig,
@@ -775,7 +766,7 @@ func (m *Module) previewPush(ctx context.Context, request *toolbroker.ToolReques
 		return toolbroker.Preview{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := time.Duration(m.cfg.Timeout)
-	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes)
+	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
 	if err != nil {
 		return toolbroker.Preview{}, m.mapError(err)
 	}
@@ -787,12 +778,9 @@ func (m *Module) previewPush(ctx context.Context, request *toolbroker.ToolReques
 }
 
 func (m *Module) resolveSinglePushURL(ctx context.Context, repo *resolvedRepo, remote string, timeout time.Duration) (parsedRemoteURL, error) {
-	rewriteOut, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	rewriteOut, err := m.runLocal(ctx, repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"config", "--local", "--get-regexp", `^url\..*\.(insteadOf|pushInsteadOf)$`},
@@ -807,12 +795,9 @@ func (m *Module) resolveSinglePushURL(ctx context.Context, repo *resolvedRepo, r
 		return parsedRemoteURL{}, Errorf(ErrorCodeEgressDenied, "repository url insteadOf/pushInsteadOf rewrites are not permitted")
 	}
 
-	scopedOut, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	scopedOut, err := m.runLocal(ctx, repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"config", "--local", "--get-regexp", `^(credential(\..+)?\.helper|http\..+\.(proxy|followredirects|sslverify))$`},
@@ -828,12 +813,9 @@ func (m *Module) resolveSinglePushURL(ctx context.Context, repo *resolvedRepo, r
 	}
 
 	for _, key := range []string{"remote." + remote + ".url", "remote." + remote + ".pushurl"} {
-		allOut, err := m.runner.RunLocal(ctx, &localRunRequest{
-			Workspace:      repo.canonicalWorkspace,
-			Subdir:         repo.subdir,
+		allOut, err := m.runLocal(ctx, repo, &localRunRequest{
 			Writable:       false,
 			DisableHooks:   true,
-			CeilingDir:     repo.ceilingDir,
 			Timeout:        timeout,
 			MaxOutputBytes: m.cfg.MaxOutputBytes,
 			Args:           []string{"config", "--get-all", "--", key},
@@ -851,12 +833,9 @@ func (m *Module) resolveSinglePushURL(ctx context.Context, repo *resolvedRepo, r
 		}
 	}
 
-	remoteOut, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	remoteOut, err := m.runLocal(ctx, repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"remote", "get-url", "--push", "--all", "--", remote},
@@ -880,12 +859,9 @@ func (m *Module) buildPushPreview(ctx context.Context, repo *resolvedRepo, args 
 		return toolbroker.Preview{}, parsedRemoteURL{}, "", err
 	}
 
-	branchOut, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	branchOut, err := m.runLocal(ctx, repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"rev-parse", "--verify", "refs/heads/" + args.Branch},
@@ -932,7 +908,7 @@ func (m *Module) handlePush(ctx context.Context, request *toolbroker.ToolRequest
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	inspectTimeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
-	repo, err := resolveWorkspaceRepo(ctx, m.runner, m.workspace, args.RepoPath, inspectTimeout, m.cfg.MaxOutputBytes)
+	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, inspectTimeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
 	if err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
@@ -960,6 +936,7 @@ func (m *Module) handlePush(ctx context.Context, request *toolbroker.ToolRequest
 		Workspace:       repo.canonicalWorkspace,
 		Subdir:          repo.subdir,
 		RepoDir:         repo.repoDir,
+		Unconfined:      repo.unconfined,
 		CeilingDir:      repo.ceilingDir,
 		Timeout:         pushTimeout,
 		MaxOutputBytes:  m.cfg.MaxOutputBytes,
@@ -995,12 +972,9 @@ func (m *Module) handlePush(ctx context.Context, request *toolbroker.ToolRequest
 }
 
 func (m *Module) readHeadOID(ctx context.Context, repo *resolvedRepo, timeout time.Duration) (string, error) {
-	out, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	out, err := m.runLocal(ctx, repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"rev-parse", "HEAD"},
@@ -1015,12 +989,9 @@ func (m *Module) readHeadOID(ctx context.Context, repo *resolvedRepo, timeout ti
 }
 
 func (m *Module) readHeadOIDOptional(ctx context.Context, repo *resolvedRepo, timeout time.Duration) (string, error) {
-	out, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	out, err := m.runLocal(ctx, repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"rev-parse", "--verify", "HEAD"},
@@ -1035,12 +1006,9 @@ func (m *Module) readHeadOIDOptional(ctx context.Context, repo *resolvedRepo, ti
 }
 
 func (m *Module) readCurrentBranch(ctx context.Context, repo *resolvedRepo, timeout time.Duration) (string, error) {
-	out, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	out, err := m.runLocal(ctx, repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"symbolic-ref", "--short", "HEAD"},
@@ -1055,12 +1023,9 @@ func (m *Module) readCurrentBranch(ctx context.Context, repo *resolvedRepo, time
 }
 
 func (m *Module) readCommitFiles(ctx context.Context, repo *resolvedRepo, timeout time.Duration) ([]string, error) {
-	out, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	out, err := m.runLocal(ctx, repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"show", "--no-ext-diff", "--no-textconv", "--pretty=format:", "--name-only", "HEAD"},
@@ -1083,12 +1048,9 @@ func (m *Module) readCommitFiles(ctx context.Context, repo *resolvedRepo, timeou
 
 func (m *Module) readAheadSummary(ctx context.Context, repo *resolvedRepo, remote, branch string, timeout time.Duration) ([]string, bool) {
 	remoteRef := "refs/remotes/" + remote + "/" + branch
-	refCheck, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	refCheck, err := m.runLocal(ctx, repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"show-ref", "--verify", "--quiet", remoteRef},
@@ -1097,12 +1059,9 @@ func (m *Module) readAheadSummary(ctx context.Context, repo *resolvedRepo, remot
 		return nil, false
 	}
 	rangeSpec := remoteRef + "..refs/heads/" + branch
-	out, err := m.runner.RunLocal(ctx, &localRunRequest{
-		Workspace:      repo.canonicalWorkspace,
-		Subdir:         repo.subdir,
+	out, err := m.runLocal(ctx, repo, &localRunRequest{
 		Writable:       false,
 		DisableHooks:   true,
-		CeilingDir:     repo.ceilingDir,
 		Timeout:        timeout,
 		MaxOutputBytes: m.cfg.MaxOutputBytes,
 		Args:           []string{"log", "-n", strconv.Itoa(maxAheadPreviewItems), "--format=%h %s", rangeSpec},

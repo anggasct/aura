@@ -87,7 +87,7 @@ type findState struct {
 	matchedStats []workspace.DirEntryStat
 }
 
-func grepSearch(ctx context.Context, request *toolbroker.ToolRequest, options Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
+func grepSearch(ctx context.Context, request *toolbroker.ToolRequest, options *Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
 	var args grepArguments
 	if err := decodeArguments(request, &args); err != nil {
 		return toolbroker.ToolResult{}, err
@@ -96,8 +96,11 @@ func grepSearch(ctx context.Context, request *toolbroker.ToolRequest, options Op
 	if targetPath == "" {
 		targetPath = "."
 	}
-	if err := validateRelativePath(targetPath); err != nil {
-		return toolbroker.ToolResult{}, err
+	unconfined := allowUnconfined(ctx, options.Unconfined, request)
+	if !unconfined {
+		if err := validateRelativePath(targetPath); err != nil {
+			return toolbroker.ToolResult{}, err
+		}
 	}
 	caseSensitive := true
 	if args.CaseSensitive != nil {
@@ -115,6 +118,19 @@ func grepSearch(ctx context.Context, request *toolbroker.ToolRequest, options Op
 	maxMatches := args.MaxMatches
 	if maxMatches <= 0 {
 		maxMatches = defaultGrepMatches
+	}
+	if unconfined {
+		cleanTarget := filepath.ToSlash(filepath.Clean(targetPath))
+		skipGit := cleanTarget != ".git" && !strings.HasPrefix(cleanTarget, ".git/") && !strings.HasSuffix(cleanTarget, "/.git")
+		state := &grepState{
+			re:         re,
+			include:    args.Include,
+			maxMatches: maxMatches,
+			perFileCap: min(options.MaxFileBytes, int64(searchPerFileCap)),
+			skipGit:    skipGit,
+			result:     grepResult{Matches: make([]grepMatch, 0)},
+		}
+		return grepSearchUnconfined(ctx, &args, options, state)
 	}
 	searchCtx, cancel := context.WithTimeout(ctx, searchTimeout)
 	defer cancel()
@@ -419,7 +435,7 @@ func hashRemainingBounded(ctx context.Context, file *os.File, hasher io.Writer, 
 	}
 }
 
-func findFiles(ctx context.Context, request *toolbroker.ToolRequest, options Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
+func findFiles(ctx context.Context, request *toolbroker.ToolRequest, options *Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
 	var args findArguments
 	if err := decodeArguments(request, &args); err != nil {
 		return toolbroker.ToolResult{}, err
@@ -428,8 +444,11 @@ func findFiles(ctx context.Context, request *toolbroker.ToolRequest, options Opt
 	if targetPath == "" {
 		targetPath = "."
 	}
-	if err := validateRelativePath(targetPath); err != nil {
-		return toolbroker.ToolResult{}, err
+	unconfined := allowUnconfined(ctx, options.Unconfined, request)
+	if !unconfined {
+		if err := validateRelativePath(targetPath); err != nil {
+			return toolbroker.ToolResult{}, err
+		}
 	}
 	pattern := args.Pattern
 	if pattern == "" {
@@ -445,6 +464,18 @@ func findFiles(ctx context.Context, request *toolbroker.ToolRequest, options Opt
 	maxResults := args.MaxResults
 	if maxResults <= 0 {
 		maxResults = defaultFindResults
+	}
+	if unconfined {
+		cleanTarget := filepath.ToSlash(filepath.Clean(targetPath))
+		skipGit := cleanTarget != ".git" && !strings.HasPrefix(cleanTarget, ".git/") && !strings.HasSuffix(cleanTarget, "/.git")
+		state := &findState{
+			pattern:    pattern,
+			maxDepth:   maxDepth,
+			maxResults: maxResults,
+			skipGit:    skipGit,
+			result:     findResult{Files: make([]directoryEntry, 0)},
+		}
+		return findFilesUnconfined(ctx, &args, options, state)
 	}
 	searchCtx, cancel := context.WithTimeout(ctx, searchTimeout)
 	defer cancel()

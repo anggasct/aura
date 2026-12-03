@@ -68,25 +68,28 @@ func (l *Limits) validate() error {
 }
 
 type Options struct {
-	Store     *interpreter.Store
-	Verified  *interpreter.VerifiedSet
-	Artifacts ArtifactSink
-	Observer  Observer
-	RunRoot   string
-	Limits    Limits
+	Store      *interpreter.Store
+	Verified   *interpreter.VerifiedSet
+	Artifacts  ArtifactSink
+	Observer   Observer
+	RunRoot    string
+	Limits     Limits
+	Unconfined UnconfinedFunc
 }
 
 type sandboxRunner func(ctx context.Context, spec *sandbox.Spec, command string, args ...string) (sandbox.Result, error)
 
 type Runner struct {
-	store     *interpreter.Store
-	verified  *interpreter.VerifiedSet
-	artifacts ArtifactSink
-	observer  Observer
-	runRoot   string
-	limits    Limits
-	sandbox   sandboxRunner
-	slots     chan struct{}
+	store             *interpreter.Store
+	verified          *interpreter.VerifiedSet
+	artifacts         ArtifactSink
+	observer          Observer
+	runRoot           string
+	limits            Limits
+	unconfined        UnconfinedFunc
+	sandbox           sandboxRunner
+	unconfinedSandbox sandboxRunner
+	slots             chan struct{}
 }
 
 func NewRunner(options *Options) (*Runner, error) {
@@ -101,7 +104,7 @@ func NewRunner(options *Options) (*Runner, error) {
 	}
 	return &Runner{
 		store: options.Store, verified: options.Verified, artifacts: options.Artifacts, observer: options.Observer, runRoot: options.RunRoot, limits: options.Limits,
-		sandbox: sandbox.Run, slots: make(chan struct{}, maxConcurrentRuns),
+		unconfined: options.Unconfined, sandbox: sandbox.Run, unconfinedSandbox: sandbox.RunUnconfined, slots: make(chan struct{}, maxConcurrentRuns),
 	}, nil
 }
 
@@ -113,6 +116,7 @@ type Request struct {
 	RequestID   string
 	OutputFiles []string
 	Timeout     time.Duration
+	Unconfined  bool
 }
 
 type Outcome struct {
@@ -133,15 +137,16 @@ type Outcome struct {
 }
 
 type plan struct {
-	bundle   interpreter.Bundle
-	language language
-	source   string
-	stdin    string
-	outputs  []string
-	origin   provenance
-	limits   sandbox.Limits
-	cpu      time.Duration
-	build    time.Duration
+	bundle     interpreter.Bundle
+	language   language
+	source     string
+	stdin      string
+	outputs    []string
+	origin     provenance
+	limits     sandbox.Limits
+	cpu        time.Duration
+	build      time.Duration
+	unconfined bool
 }
 
 func (r *Runner) Execute(ctx context.Context, request *Request) (Outcome, error) {
@@ -172,7 +177,7 @@ func (r *Runner) Execute(ctx context.Context, request *Request) (Outcome, error)
 	}
 	outcome, err := r.run(ctx, &plan{
 		bundle: bundle, language: language, source: request.Source, stdin: request.Stdin, cpu: timeout,
-		outputs: request.OutputFiles, origin: origin, build: r.limits.BuildTimeout,
+		outputs: request.OutputFiles, origin: origin, build: r.limits.BuildTimeout, unconfined: request.Unconfined,
 		limits: sandbox.Limits{
 			MemoryBytes: r.limits.MaxMemoryBytes, CPUTime: timeout, MaxOutputBytes: max(r.limits.MaxStdoutBytes, r.limits.MaxStderrBytes),
 			MaxOpenFiles: openFilesLimit, MaxProcesses: r.limits.MaxProcesses, FileBytes: r.limits.MaxFileBytes,
@@ -227,7 +232,11 @@ func (r *Runner) run(ctx context.Context, p *plan) (Outcome, error) {
 		Limits:        p.limits,
 	}
 	runStarted := time.Now()
-	result, err := r.sandbox(ctx, spec, argv[0], argv[1:]...)
+	execFn := r.sandbox
+	if p.unconfined && r.unconfinedSandbox != nil {
+		execFn = r.unconfinedSandbox
+	}
+	result, err := execFn(ctx, spec, argv[0], argv[1:]...)
 	runUsage := Usage{Duration: time.Since(runStarted), CPUTime: result.CPUTime}
 	if err != nil {
 		return Outcome{}, wrapSandbox(err)
@@ -275,7 +284,11 @@ func (r *Runner) build(ctx context.Context, p *plan, dir *runDir, program string
 		},
 	}
 	started := time.Now()
-	result, err := r.sandbox(ctx, spec, argv[0], argv[1:]...)
+	execFn := r.sandbox
+	if p.unconfined && r.unconfinedSandbox != nil {
+		execFn = r.unconfinedSandbox
+	}
+	result, err := execFn(ctx, spec, argv[0], argv[1:]...)
 	usage := Usage{Duration: time.Since(started), CPUTime: result.CPUTime}
 	if err != nil {
 		return Outcome{}, false, wrapSandbox(err)

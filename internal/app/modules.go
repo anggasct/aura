@@ -372,6 +372,10 @@ func (b *build) buildBuiltinTools(context.Context) error {
 		return nil
 	}
 	toolsCfg := b.cfg.Tools
+	var unconfinedFunc func(context.Context, principal.Class, turn.Origin) bool
+	if b.securityPolicy != nil {
+		unconfinedFunc = b.securityPolicy.UnconfinedFor
+	}
 	shellMod, err := shellexec.New(&shellexec.Deps{
 		Workspace:        toolsCfg.Workspace,
 		Config:           toolsCfg.Exec,
@@ -381,6 +385,7 @@ func (b *build) buildBuiltinTools(context.Context) error {
 		Logger:           b.logger,
 		EnableBackground: b.onServer(),
 		Now:              b.clock.Now,
+		Unconfined:       unconfinedFunc,
 	})
 	if err != nil {
 		return err
@@ -402,6 +407,7 @@ func (b *build) buildBuiltinTools(context.Context) error {
 		TaintTracker: b.workspaceTracker,
 		Vision:       visionIngester,
 		Artifacts:    artifactOpener,
+		Unconfined:   unconfinedFunc,
 	})
 	if err != nil {
 		return err
@@ -417,6 +423,7 @@ func (b *build) buildBuiltinTools(context.Context) error {
 			Vault:        resolvedAllSecrets(b.cfg),
 			Resolver:     nil,
 			Logger:       b.logger,
+			Unconfined:   unconfinedFunc,
 		})
 		if err != nil {
 			return err
@@ -1676,6 +1683,10 @@ func (b *build) buildInterpreter(ctx context.Context) error {
 		}
 		observer = codeObserver(recorder)
 	}
+	var unconfinedFunc func(context.Context, principal.Class, turn.Origin) bool
+	if b.securityPolicy != nil {
+		unconfinedFunc = b.securityPolicy.UnconfinedFor
+	}
 	mod, err := codeexec.New(ctx, &codeexec.ModuleDeps{
 		Config:       &cfg.Interpreter,
 		DataRoot:     dataRoot,
@@ -1683,6 +1694,7 @@ func (b *build) buildInterpreter(ctx context.Context) error {
 		Observer:     observer,
 		CheckTimeout: time.Duration(cfg.Health.CheckTimeout),
 		Logger:       logger,
+		Unconfined:   unconfinedFunc,
 	})
 	if err != nil {
 		return err

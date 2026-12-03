@@ -12,11 +12,15 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 const RunsDirName = "interpreter-runs"
+
+type UnconfinedFunc func(ctx context.Context, class principal.Class, origin turn.Origin) bool
 
 type ModuleDeps struct {
 	Config       *Config
@@ -27,6 +31,7 @@ type ModuleDeps struct {
 	Prober       interpreter.Prober
 	CheckTimeout time.Duration
 	Logger       *slog.Logger
+	Unconfined   UnconfinedFunc
 }
 
 type Module struct {
@@ -67,12 +72,13 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		return nil, err
 	}
 	runner, err := NewRunner(&Options{
-		Store:     store,
-		Verified:  verified,
-		Artifacts: storageArtifactSink{store: deps.Artifacts},
-		Observer:  deps.Observer,
-		RunRoot:   filepath.Join(absDataRoot, RunsDirName),
-		Limits:    deps.Config.Limits(),
+		Store:      store,
+		Verified:   verified,
+		Artifacts:  storageArtifactSink{store: deps.Artifacts},
+		Observer:   deps.Observer,
+		RunRoot:    filepath.Join(absDataRoot, RunsDirName),
+		Limits:     deps.Config.Limits(),
+		Unconfined: deps.Unconfined,
 	})
 	if err != nil {
 		return nil, err

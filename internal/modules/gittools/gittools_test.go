@@ -71,8 +71,9 @@ func TestArgumentValidation(t *testing.T) {
 		{name: "status valid default", tool: StatusToolName, args: `{}`, ok: true},
 		{name: "status rejects unknown arg", tool: StatusToolName, args: `{"extra":true}`, ok: false},
 		{name: "status rejects leading dash repo_path", tool: StatusToolName, args: `{"repo_path":"--exec"}`, ok: false},
-		{name: "status rejects traversal repo_path", tool: StatusToolName, args: `{"repo_path":"../outside"}`, ok: false},
-		{name: "status rejects absolute repo_path", tool: StatusToolName, args: `{"repo_path":"/etc"}`, ok: false},
+		{name: "status accepts traversal repo_path syntax for runtime confinement check", tool: StatusToolName, args: `{"repo_path":"../outside"}`, ok: true},
+		{name: "status accepts absolute repo_path syntax for runtime confinement check", tool: StatusToolName, args: `{"repo_path":"/etc"}`, ok: true},
+		{name: "status rejects backslash repo_path", tool: StatusToolName, args: `{"repo_path":"a\\b"}`, ok: false},
 		{name: "status rejects NUL byte", tool: StatusToolName, args: "{\"repo_path\":\"a\\u0000b\"}", ok: false},
 
 		{name: "diff valid staged", tool: DiffToolName, args: `{"staged":true,"paths":["README.md"]}`, ok: true},

@@ -13,6 +13,7 @@ type Deps struct {
 	TaintTracker  *workspace.Tracker
 	Vision        VisionIngester
 	Artifacts     SessionArtifactOpener
+	Unconfined    UnconfinedFunc
 }
 
 type Module struct {
@@ -25,13 +26,14 @@ func New(deps *Deps) (*Module, error) {
 	if deps == nil {
 		return nil, fault.New(ErrorCodeInvalidArgument, "filesystem module dependencies must not be nil")
 	}
-	adapters, err := NewAdapters(Options{
+	adapters, err := NewAdapters(&Options{
 		Workspace:     deps.Workspace,
 		MaxFileBytes:  deps.MaxFileBytes,
 		MaxDirEntries: deps.MaxDirEntries,
 		TaintTracker:  deps.TaintTracker,
 		Vision:        deps.Vision,
 		Artifacts:     deps.Artifacts,
+		Unconfined:    deps.Unconfined,
 	})
 	if err != nil {
 		return nil, err

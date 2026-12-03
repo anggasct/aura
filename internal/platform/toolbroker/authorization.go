@@ -24,6 +24,7 @@ type authorization struct {
 	expiry     time.Time
 	standing   bool
 	scopedAuto bool
+	bypass     bool
 
 	previewLines []string
 
@@ -49,7 +50,7 @@ func (b *Broker) authorize(ctx context.Context, slot *toolcall.Slot, call *autho
 	if !ok {
 		return b.decideAuthorization(ctx, call)
 	}
-	if b.durableApprovals != nil && call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto {
+	if b.durableApprovals != nil && call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass {
 		return b.authorizeDurable(ctx, scope, slot, call)
 	}
 	raw, err := scope.Invocation().RunAction(ctx, slot.Action("authorization"), func(ctx context.Context) ([]byte, error) {
@@ -147,7 +148,7 @@ func (b *Broker) decideAuthorizationWith(turnCtx, callCtx context.Context, call 
 		return ApprovalRejected, err
 	}
 	key := toolKey(call.canonical)
-	if call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto {
+	if call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass {
 		if call.forOperation() && !b.sessionReachable(call.canonical) {
 			return ApprovalMissing, operationNoApprover(call.canonical, call.definition)
 		}
@@ -190,6 +191,9 @@ func unattendedRefusal(request *ToolRequest, definition *tools.Definition) error
 }
 
 func (b *Broker) approvalAnswer(ctx context.Context, call *authorization) (string, error) {
+	if call.bypass {
+		return ApprovalBypass, nil
+	}
 	if call.scopedAuto {
 		return ApprovalAuto, nil
 	}
@@ -294,7 +298,7 @@ func (r *authorizationRecord) consistent() bool {
 		return false
 	}
 	switch r.State {
-	case ApprovalAuto, ApprovalStanding, ApprovalApproved:
+	case ApprovalAuto, ApprovalStanding, ApprovalApproved, ApprovalBypass:
 		return true
 	case ApprovalRejected, ApprovalMissing:
 		return refused

@@ -47,6 +47,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
+	"github.com/anggasct/aura/internal/platform/security"
+	securityops "github.com/anggasct/aura/internal/platform/security/ops"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -275,6 +277,11 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("durableops.NewOperations: %v", err)
 	}
+	secPolicy, err := security.NewPolicy(security.Default(), security.NewStore(db, nil), nil)
+	if err != nil {
+		t.Fatalf("security.NewPolicy: %v", err)
+	}
+	securityOperations := securityops.NewOperations(secPolicy)
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 	storageOperations := storageops.NewOperations(nil)
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db})
@@ -301,6 +308,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		plugin.UnavailableOperations().Bindings(),
 		principalOps.Bindings(),
 		profile.UnavailableOperations().Bindings(),
+		securityOperations.Bindings(),
 		turnOperations.Bindings(),
 		skills.UnavailableOperations().Bindings(),
 		storageOperations.Bindings(),

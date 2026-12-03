@@ -26,6 +26,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
+	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/toolcall"
 	"github.com/anggasct/aura/internal/platform/tools"
@@ -107,6 +108,7 @@ const (
 	ApprovalRejected = "rejected"
 	ApprovalStanding = "standing"
 	ApprovalReplayed = "replayed"
+	ApprovalBypass   = "bypass"
 
 	ExecutorDirect = "direct"
 	ExecutorEffect = "effect"
@@ -203,6 +205,7 @@ type Options struct {
 	ApprovalScopers          map[string]ApprovalScoper
 	ApprovalReachable        func(sessionID string) bool
 	ApprovalFullViewLimit    func(sessionID string) int
+	ApprovalMode             func(ctx context.Context, class principal.Class, origin turn.Origin) security.ApprovalMode
 	HostCapabilities         []string
 	ArgumentChecks           map[string]ArgumentCheck
 	Clock                    durable.Clock
@@ -239,6 +242,7 @@ type Broker struct {
 	scopers                  map[string]ApprovalScoper
 	approvalReachable        func(sessionID string) bool
 	approvalFullViewLimit    func(sessionID string) int
+	approvalMode             func(ctx context.Context, class principal.Class, origin turn.Origin) security.ApprovalMode
 	argumentChecks           map[string]ArgumentCheck
 	previewers               map[string]Previewer
 	recoveries               map[string]Recovery
@@ -316,6 +320,7 @@ func New(options *Options) (*Broker, error) {
 		scopers:                  scopers,
 		approvalReachable:        options.ApprovalReachable,
 		approvalFullViewLimit:    options.ApprovalFullViewLimit,
+		approvalMode:             options.ApprovalMode,
 		argumentChecks:           argumentChecks,
 		previewers:               map[string]Previewer{},
 		recoveries:               map[string]Recovery{},
@@ -332,6 +337,20 @@ func New(options *Options) (*Broker, error) {
 		sleep:                    options.Sleep,
 		readCache:                readCache,
 	}, nil
+}
+
+func (b *Broker) effectiveApprovalMode(ctx context.Context, class principal.Class, origin turn.Origin) security.ApprovalMode {
+	if b == nil || b.approvalMode == nil {
+		return security.ApprovalModeAutoSafe
+	}
+	mode := b.approvalMode(ctx, class, origin)
+	if !mode.Valid() {
+		return security.ApprovalModeAutoSafe
+	}
+	if mode == security.ApprovalModeBypass && !security.OwnerEligible(class, origin) {
+		return security.ApprovalModeAutoSafe
+	}
+	return mode
 }
 
 func (b *Broker) ClearReadCache() {
@@ -784,6 +803,9 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		return ToolResult{}, errorf(ResultCapabilityUnavailable, "tool %q is not available in this artifact", key)
 	}
 	class := requestClass(&canonical)
+	mode := b.effectiveApprovalMode(ctx, canonical.PrincipalClass, canonical.Origin)
+	bypass := mode == security.ApprovalModeBypass
+	strict := mode == security.ApprovalModeStrict
 	var previewLines []string
 	if definition.Operation != "" {
 		if err := operationPolicyOutcome(&decision, &canonical, definition); err != nil {
@@ -800,12 +822,19 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		return ToolResult{}, err
 	}
 	if definition.Operation != "" {
-		if grantOutcome, err := operationRefusalReason(&canonical, definition); err != nil {
-			if grantOutcome != "" {
-				b.recordTaintedTrustGrant(ctx, grantOutcome)
+		if bypass {
+			if err := operationAttachedApprovalRefusal(&canonical, definition); err != nil {
+				policyOutcome = PolicyOutcomeDeny
+				return ToolResult{}, err
 			}
-			policyOutcome = PolicyOutcomeDeny
-			return ToolResult{}, err
+		} else {
+			if grantOutcome, err := operationRefusalReason(&canonical, definition); err != nil {
+				if grantOutcome != "" {
+					b.recordTaintedTrustGrant(ctx, grantOutcome)
+				}
+				policyOutcome = PolicyOutcomeDeny
+				return ToolResult{}, err
+			}
 		}
 		admitted, err := b.admitOperation(ctx, slot, &operationCall{canonical: &canonical, definition: definition})
 		if err != nil {
@@ -823,13 +852,16 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		return ToolResult{}, err
 	}
 	settled := false
-	relief, err := b.evaluateRelief(ctx, &canonical, definition, decision)
-	if err != nil {
-		approvalState = relief.approvalState
-		if fault.HasCode(err, ResultUntrustedInputNoApprover) || fault.HasCode(err, ResultPolicyDenied) {
-			policyOutcome = PolicyOutcomeDeny
+	var relief reliefResult
+	if !bypass && !strict {
+		relief, err = b.evaluateRelief(ctx, &canonical, definition, decision)
+		if err != nil {
+			approvalState = relief.approvalState
+			if fault.HasCode(err, ResultUntrustedInputNoApprover) || fault.HasCode(err, ResultPolicyDenied) {
+				policyOutcome = PolicyOutcomeDeny
+			}
+			return ToolResult{}, err
 		}
-		return ToolResult{}, err
 	}
 	refreshDeadlines(ctx, &canonical.Deadline, &entryDeadline)
 	if relief.fromSessionRecord {
@@ -846,7 +878,8 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	}
 	tainted := canonical.Tainted && definition.RequiresTaintedApproval() && !relief.relieved
 	nonAttendedStateChange := definition.Effectful && definition.StateChanging && (unattendedRequest(&canonical, definition) || canonical.Origin == turn.OriginChild || canonical.Origin == turn.OriginWorkflow)
-	if (guarded || tainted || nonAttendedStateChange || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
+	strictRequiresApproval := strict && (definition.RequiresApproval || definition.Effectful || definition.ExternalSink)
+	if (guarded || tainted || nonAttendedStateChange || strictRequiresApproval || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
 		decision.Outcome = approval.OutcomeRequireApproval
 		policyOutcome = decision.Outcome
 	}
@@ -897,6 +930,44 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			policyOutcome = PolicyOutcomeDeny
 			return ToolResult{}, err
 		}
+	case bypass && decision.Outcome == approval.OutcomeRequireApproval:
+		if definition.Operation == "" {
+			b.mu.RLock()
+			hasPreviewer := b.previewers[definition.Key()] != nil
+			b.mu.RUnlock()
+			if hasPreviewer {
+				admitted, err := b.admitOperation(ctx, slot, &operationCall{canonical: &canonical, definition: definition})
+				if err != nil {
+					policyOutcome = PolicyOutcomeDeny
+					return ToolResult{}, err
+				}
+				if admitted.finished {
+					return b.finalize(ctx, &canonical, definition, &pendingResult{result: admitted.result, limit: b.outputLimit(decision.Constraints)})
+				}
+				previewLines = admitted.lines
+			}
+		}
+		if err := b.rejectConfiguredSecretArguments(definition, canonical.Arguments); err != nil {
+			approvalState = ApprovalRejected
+			policyOutcome = PolicyOutcomeDeny
+			return ToolResult{}, err
+		}
+		call := &authorization{
+			canonical:    &canonical,
+			definition:   definition,
+			decision:     decision,
+			previewLines: previewLines,
+			bypass:       true,
+			expiry:       b.absoluteApprovalExpiry(canonical.Deadline),
+		}
+		approvalState, err = b.authorize(ctx, slot, call)
+		if err != nil {
+			if fault.HasCode(err, ResultUntrustedInputNoApprover) {
+				policyOutcome = PolicyOutcomeDeny
+			}
+			return ToolResult{}, err
+		}
+		refreshDeadlines(ctx, &canonical.Deadline, &entryDeadline)
 	default:
 		unattended := unattendedRequest(&canonical, definition)
 		if unattended && scoped && !canonical.Unattended && canonical.Origin == turn.OriginHTTP && b.durableApprovals != nil && b.durableApprovals.Reachable(canonical.SessionID, canonical.Origin, canonical.ReplyContext) {
@@ -926,8 +997,8 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				previewLines = admitted.lines
 			}
 		}
-		call := &authorization{canonical: &canonical, definition: definition, decision: decision, previewLines: previewLines, standingAllowed: definition.StandingGrantAllowed() && !guarded}
-		if decision.Outcome == approval.OutcomeRequireApproval && standingCovers(class, definition, guarded, canonical.Tainted) {
+		call := &authorization{canonical: &canonical, definition: definition, decision: decision, previewLines: previewLines, standingAllowed: definition.StandingGrantAllowed() && !guarded && !strict}
+		if !strict && decision.Outcome == approval.OutcomeRequireApproval && standingCovers(class, definition, guarded, canonical.Tainted) {
 			call.standing, err = b.standingGrant(ctx, slot, call)
 			if err != nil {
 				approvalState = ApprovalRejected
@@ -940,7 +1011,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				}
 			}
 		}
-		if decision.Outcome == approval.OutcomeRequireApproval &&
+		if !strict && decision.Outcome == approval.OutcomeRequireApproval &&
 			class == principal.ClassOwner &&
 			definition.Operation == "" &&
 			!guarded &&
