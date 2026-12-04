@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,6 +35,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/security"
 )
 
 const (
@@ -114,7 +116,14 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 	if err := loadPersonaSouls(cfg, resolved); err != nil {
 		return LoadResult{}, positionProblems(doc, err)
 	}
-	report, resolveErr := options.Registry.Resolve(options.Build, cfg.Capabilities.Enabled, options.Dependencies)
+	deps := options.Dependencies
+	if cfg.Security.SandboxMode == security.SandboxModeNone {
+		cloned := make(capability.Dependencies, len(options.Dependencies)+1)
+		maps.Copy(cloned, options.Dependencies)
+		cloned[capability.DependencyProcessContainment] = true
+		deps = cloned
+	}
+	report, resolveErr := options.Registry.Resolve(options.Build, cfg.Capabilities.Enabled, deps)
 	if resolveErr != nil && !capability.IsHealthState(resolveErr) {
 		return LoadResult{}, resolveErr
 	}
@@ -131,6 +140,7 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile) error {
 	return errors.Join(
 		configkit.Under("capabilities", cfg.Capabilities.Validate()),
+		configkit.Under("security", cfg.Security.Validate()),
 		configkit.Under("models", cfg.Models.Validate()),
 		configkit.Under("model_routes", model.ValidateRoutes(cfg.ModelRoutes)),
 		configkit.Under("tools", cfg.Tools.Validate()),

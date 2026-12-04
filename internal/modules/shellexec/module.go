@@ -8,10 +8,14 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
+
+type UnconfinedFunc func(ctx context.Context, class principal.Class, origin turn.Origin) bool
 
 type Deps struct {
 	Workspace        string
@@ -23,6 +27,7 @@ type Deps struct {
 	Logger           *slog.Logger
 	EnableBackground bool
 	Now              func() time.Time
+	Unconfined       UnconfinedFunc
 }
 
 type Module struct {
@@ -85,7 +90,9 @@ func New(deps *Deps) (*Module, error) {
 		Background:     deps.Config.Background,
 		Jobs:           jobs,
 		Environment:    deps.Environment,
+		Vault:          deps.Vault,
 		TaintTracker:   deps.TaintTracker,
+		Unconfined:     deps.Unconfined,
 	})
 	if err != nil {
 		return nil, err

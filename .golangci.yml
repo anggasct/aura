@@ -231,6 +231,13 @@ linters:
         text: G304
         path: internal/platform/health/process_unix.go
 
+      # Explicit owner-only sandbox_mode=none intentionally permits host file
+      # access outside tools.workspace; confined mode stays in filesystem_linux.go.
+      - linters:
+          - gosec
+        text: G304
+        path: internal/modules/filesystem/unconfined_linux\.go
+
       # Directories are hardened to 0700 exactly as the filesystem convention
       # requires; G302's 0600 ceiling is a file rule and cannot express the
       # execute bit a directory needs.
@@ -262,11 +269,12 @@ linters:
         path: internal/platform/sandbox/(seccomp_linux_amd64|landlock_linux|rlimit_linux)\.go
 
       # Launching a caller-supplied command is this package's entire purpose;
-      # the command is constrained by the containment spec, not by gosec.
+      # the command is constrained by the containment spec (or explicit owner
+      # unconfined mode), not by gosec.
       - linters:
           - gosec
         text: G204
-        path: internal/platform/sandbox/run_linux.go
+        path: internal/platform/sandbox/(run_linux|unconfined_unix)\.go
 
       # Launching the operator's own \$EDITOR is the multiline gesture's
       # purpose; the value is as trusted as the command the operator typed.

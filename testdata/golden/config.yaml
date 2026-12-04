@@ -14,6 +14,9 @@ replay:
   max_transcript_bytes: 8MiB
 capabilities:
   enabled: []
+security:
+  approval_mode: auto_safe
+  sandbox_mode: enforce
 tools:
   workspace: /srv/aura/workspace
   max_inline_result_bytes: 65536

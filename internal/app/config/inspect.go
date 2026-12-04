@@ -208,6 +208,8 @@ type InspectMCPServer struct {
 
 type InspectSandbox struct {
 	BuildProfile            string   `json:"build_profile"`
+	ConfiguredApprovalMode  string   `json:"configured_approval_mode"`
+	ConfiguredSandboxMode   string   `json:"configured_sandbox_mode"`
 	CompiledCapabilities    []string `json:"compiled_capabilities"`
 	EnabledCapabilities     []string `json:"enabled_capabilities"`
 	ActiveCapabilities      []string `json:"active_capabilities"`
@@ -568,6 +570,8 @@ func projectInspectSandbox(cfg *Config, report capability.Report) *InspectSandbo
 
 	return &InspectSandbox{
 		BuildProfile:            buildProfile,
+		ConfiguredApprovalMode:  string(cfg.Security.ApprovalMode),
+		ConfiguredSandboxMode:   string(cfg.Security.SandboxMode),
 		CompiledCapabilities:    compiled,
 		EnabledCapabilities:     enabled,
 		ActiveCapabilities:      active,

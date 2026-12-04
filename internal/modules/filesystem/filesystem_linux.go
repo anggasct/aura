@@ -56,39 +56,46 @@ var (
 	sysFsync = unix.Fsync
 )
 
-func NewAdapters(options Options) (map[string]toolbroker.Adapter, error) {
-	if err := validateOptions(&options); err != nil {
+func NewAdapters(options *Options) (map[string]toolbroker.Adapter, error) {
+	if options == nil {
+		return nil, errors.New("filesystem: options must not be nil")
+	}
+	opts := *options
+	if err := validateOptions(&opts); err != nil {
 		return nil, err
 	}
 	return map[string]toolbroker.Adapter{
 		"read_file@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return readFile(ctx, request, options, constraints)
+			return readFile(ctx, request, &opts, constraints)
 		},
 		"write_file@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return writeFile(ctx, request, options, constraints)
+			return writeFile(ctx, request, &opts, constraints)
 		},
 		"edit_file@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return editFile(ctx, request, options, constraints)
+			return editFile(ctx, request, &opts, constraints)
 		},
 		"list_dir@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return listDir(ctx, request, options, constraints)
+			return listDir(ctx, request, &opts, constraints)
 		},
 		"grep_search@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return grepSearch(ctx, request, options, constraints)
+			return grepSearch(ctx, request, &opts, constraints)
 		},
 		"find_files@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return findFiles(ctx, request, options, constraints)
+			return findFiles(ctx, request, &opts, constraints)
 		},
 		"inspect_image@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return inspectImage(ctx, request, &options, constraints)
+			return inspectImage(ctx, request, &opts, constraints)
 		},
 	}, nil
 }
 
-func readFile(ctx context.Context, request *toolbroker.ToolRequest, options Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
+func readFile(ctx context.Context, request *toolbroker.ToolRequest, options *Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
 	var args fileArguments
 	if err := decodeArguments(request, &args); err != nil {
 		return toolbroker.ToolResult{}, err
+	}
+	if allowUnconfined(ctx, options.Unconfined, request) {
+		return readFileUnconfined(ctx, &args, options)
 	}
 	if err := validateRelativePath(args.Path); err != nil {
 		return toolbroker.ToolResult{}, err
@@ -305,10 +312,13 @@ func preModifyTaintState(ctx context.Context, tracker *workspace.Tracker, turnTa
 	return has, false
 }
 
-func writeFile(ctx context.Context, request *toolbroker.ToolRequest, options Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
+func writeFile(ctx context.Context, request *toolbroker.ToolRequest, options *Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
 	var args fileArguments
 	if err := decodeArguments(request, &args); err != nil {
 		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
+	}
+	if allowUnconfined(ctx, options.Unconfined, request) {
+		return writeFileUnconfined(ctx, request, &args, options)
 	}
 	if err := validateRelativePath(args.Path); err != nil {
 		return toolbroker.ToolResult{}, notPerformed(ErrorCodePathOutsideWorkspace, err)
@@ -444,10 +454,13 @@ func writeFile(ctx context.Context, request *toolbroker.ToolRequest, options Opt
 	return encodeResult(fileResult{Content: "", Truncated: false})
 }
 
-func editFile(ctx context.Context, request *toolbroker.ToolRequest, options Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
+func editFile(ctx context.Context, request *toolbroker.ToolRequest, options *Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
 	var args editArguments
 	if err := decodeArguments(request, &args); err != nil {
 		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
+	}
+	if allowUnconfined(ctx, options.Unconfined, request) {
+		return editFileUnconfined(ctx, request, &args, options)
 	}
 	if err := validateRelativePath(args.Path); err != nil {
 		return toolbroker.ToolResult{}, notPerformed(ErrorCodePathOutsideWorkspace, err)
@@ -770,10 +783,13 @@ func finishNewFile(parent int, name string, fd int, content []byte) error {
 	return nil
 }
 
-func listDir(ctx context.Context, request *toolbroker.ToolRequest, options Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
+func listDir(ctx context.Context, request *toolbroker.ToolRequest, options *Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
 	var args dirArguments
 	if err := decodeArguments(request, &args); err != nil {
 		return toolbroker.ToolResult{}, err
+	}
+	if allowUnconfined(ctx, options.Unconfined, request) {
+		return listDirUnconfined(ctx, &args, options)
 	}
 	if err := validateRelativePath(args.Path); err != nil {
 		return toolbroker.ToolResult{}, err

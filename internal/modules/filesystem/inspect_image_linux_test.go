@@ -239,7 +239,7 @@ func TestInspectImageFailClosedPreconditions(t *testing.T) {
 	svc := newTestVisionService(t, store, 1<<20)
 
 	t.Run("vision disabled", func(t *testing.T) {
-		adapters, err := NewAdapters(Options{Workspace: dir, Vision: nil})
+		adapters, err := NewAdapters(&Options{Workspace: dir, Vision: nil})
 		if err != nil {
 			t.Fatalf("NewAdapters: %v", err)
 		}
@@ -254,7 +254,7 @@ func TestInspectImageFailClosedPreconditions(t *testing.T) {
 	})
 
 	t.Run("model capability unsupported before touching disk", func(t *testing.T) {
-		adapters, err := NewAdapters(Options{Workspace: dir, Vision: svc})
+		adapters, err := NewAdapters(&Options{Workspace: dir, Vision: svc})
 		if err != nil {
 			t.Fatalf("NewAdapters: %v", err)
 		}
@@ -269,7 +269,7 @@ func TestInspectImageFailClosedPreconditions(t *testing.T) {
 	})
 
 	t.Run("missing session id", func(t *testing.T) {
-		adapters, err := NewAdapters(Options{Workspace: dir, Vision: svc})
+		adapters, err := NewAdapters(&Options{Workspace: dir, Vision: svc})
 		if err != nil {
 			t.Fatalf("NewAdapters: %v", err)
 		}
@@ -301,7 +301,7 @@ func TestInspectImageWorkspaceConfinement(t *testing.T) {
 
 	store := newMemoryVisionStore()
 	svc := newTestVisionService(t, store, 1<<20)
-	adapters, err := NewAdapters(Options{Workspace: dir, Vision: svc, Artifacts: store})
+	adapters, err := NewAdapters(&Options{Workspace: dir, Vision: svc, Artifacts: store})
 	if err != nil {
 		t.Fatalf("NewAdapters: %v", err)
 	}
@@ -361,7 +361,7 @@ func TestInspectImageDecoderSecurityAndEXIFStripping(t *testing.T) {
 
 	store := newMemoryVisionStore()
 	svc := newTestVisionService(t, store, 2048)
-	adapters, err := NewAdapters(Options{Workspace: dir, Vision: svc, Artifacts: store})
+	adapters, err := NewAdapters(&Options{Workspace: dir, Vision: svc, Artifacts: store})
 	if err != nil {
 		t.Fatalf("NewAdapters: %v", err)
 	}
@@ -455,7 +455,7 @@ func TestInspectImageSessionArtifactAndWorkspaceTaint(t *testing.T) {
 	}
 
 	svc := newTestVisionService(t, store, 1<<20)
-	adapters, err := NewAdapters(Options{
+	adapters, err := NewAdapters(&Options{
 		Workspace:    dir,
 		Vision:       svc,
 		Artifacts:    store,
@@ -509,7 +509,7 @@ func TestInspectImageSessionArtifactAndWorkspaceTaint(t *testing.T) {
 	})
 
 	t.Run("nil artifact opener fails closed", func(t *testing.T) {
-		noArtAdapters, err := NewAdapters(Options{Workspace: dir, Vision: svc})
+		noArtAdapters, err := NewAdapters(&Options{Workspace: dir, Vision: svc})
 		if err != nil {
 			t.Fatalf("NewAdapters: %v", err)
 		}

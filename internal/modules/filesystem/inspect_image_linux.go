@@ -53,7 +53,8 @@ func inspectImage(ctx context.Context, request *toolbroker.ToolRequest, options 
 	if (args.Path != "") == (args.ArtifactID != "") {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, `exactly one of "path" or "artifact_id" is required`)
 	}
-	if args.Path != "" {
+	unconfined := allowUnconfined(ctx, options.Unconfined, request)
+	if args.Path != "" && !unconfined {
 		if err := validateRelativePath(args.Path); err != nil {
 			return toolbroker.ToolResult{}, err
 		}
@@ -77,6 +78,9 @@ func inspectImage(ctx context.Context, request *toolbroker.ToolRequest, options 
 	}
 	turnID := cmp.Or(strings.TrimSpace(request.TurnID), strings.TrimSpace(request.RequestID), "turn")
 	if args.Path != "" {
+		if unconfined {
+			return inspectImageUnconfined(ctx, options, &args, sessionID, turnID, detail)
+		}
 		return inspectWorkspaceImage(ctx, options, &args, sessionID, turnID, detail)
 	}
 	return inspectArtifactImage(ctx, options, &args, sessionID, turnID, detail)

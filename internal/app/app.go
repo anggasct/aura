@@ -65,6 +65,8 @@ import (
 	auraregistry "github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
+	"github.com/anggasct/aura/internal/platform/security"
+	securityops "github.com/anggasct/aura/internal/platform/security/ops"
 	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/storage"
@@ -620,13 +622,14 @@ type toolWiring struct {
 }
 
 type toolExecutorInput struct {
-	result       *appconfig.LoadResult
-	db           *sql.DB
-	artifactRoot string
-	logger       *slog.Logger
-	wiring       *toolWiring
-	events       *turn.EventBus
-	clock        durable.Clock
+	result         *appconfig.LoadResult
+	db             *sql.DB
+	artifactRoot   string
+	logger         *slog.Logger
+	wiring         *toolWiring
+	events         *turn.EventBus
+	clock          durable.Clock
+	securityPolicy *security.Policy
 }
 
 func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.BrokerExecutor, storage.ArtifactStore, error) {
@@ -668,7 +671,7 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 	if in.result.Config.Resilience != nil {
 		retryCfg = toolbroker.RetryConfigFromResilience(in.result.Config.Resilience.ToolRetry)
 	}
-	broker, err := toolbroker.New(&toolbroker.Options{
+	brokerOpts := &toolbroker.Options{
 		Secrets:               configuredToolSecrets(in.result.Config.Tools),
 		MaxInlineResultBytes:  in.result.Config.Tools.MaxInlineResultBytes,
 		Artifacts:             artifacts,
@@ -695,7 +698,11 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 		ObserveTaintedTrustGrant: wiring.observeTaintedTrustGrant,
 		ReadCache:                in.result.Config.Tools.ReadCache,
 		ObserveReadCache:         wiring.observeReadCache,
-	})
+	}
+	if in.securityPolicy != nil {
+		brokerOpts.ApprovalMode = in.securityPolicy.ApprovalModeFor
+	}
+	broker, err := toolbroker.New(brokerOpts)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -776,6 +783,7 @@ type build struct {
 	events           turnstore.EventStore
 	taintRecorder    *telemetry.TaintRecorder
 	workspaceTracker *workspace.Tracker
+	securityPolicy   *security.Policy
 	wiring           toolWiring
 	liveEvents       *turn.EventBus
 	broker           *toolbroker.Broker
@@ -1287,6 +1295,11 @@ func (b *build) buildKernel(ctx context.Context) error {
 		return err
 	}
 	b.taintRecorder = taintRecorder
+	secPolicy, err := security.NewPolicy(b.cfg.Security, security.NewStore(b.db, b.clock.Now), b.clock.Now)
+	if err != nil {
+		return err
+	}
+	b.securityPolicy = secPolicy
 	if b.cfg.Tools != nil {
 		b.workspaceTracker = workspace.NewTracker(
 			b.cfg.Tools.Workspace,
@@ -1313,7 +1326,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 	if b.onServer() || b.cfg.Tools != nil {
 		broker, builtin, artifacts, err := newToolBroker(&toolExecutorInput{
 			result: b.result, db: b.db, artifactRoot: b.artifactRoot, logger: b.logger, wiring: &b.wiring,
-			events: b.liveEvents, clock: b.clock,
+			events: b.liveEvents, clock: b.clock, securityPolicy: b.securityPolicy,
 		})
 		if err != nil {
 			return err
@@ -2171,6 +2184,7 @@ func (b *build) buildOperations() error {
 		effectOperations.Bindings(),
 		modelOperations.Bindings(),
 		principalOperations.Bindings(),
+		securityops.NewOperations(b.securityPolicy).Bindings(),
 		turnOperations.Bindings(),
 		storageOperations.Bindings(),
 		syncOperations.Bindings(),

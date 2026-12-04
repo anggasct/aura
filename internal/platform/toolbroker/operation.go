@@ -97,6 +97,20 @@ func operationRefusal(request *ToolRequest, definition *tools.Definition) error 
 	return err
 }
 
+func operationAttachedApprovalRefusal(request *ToolRequest, definition *tools.Definition) error {
+	if request == nil || definition == nil {
+		return nilOperationArguments()
+	}
+	if request.Approval != nil {
+		key := toolKey(request)
+		if definition.FreshApproval {
+			return errorf(ResultFreshApprovalRequired, "tool %q needs a new answer from the owner for each call", key)
+		}
+		return errorf(ResultToolTierDenied, "tool %q does not accept an attached approval", key)
+	}
+	return nil
+}
+
 func operationRefusalReason(request *ToolRequest, definition *tools.Definition) (string, error) {
 	if request == nil || definition == nil {
 		return "", nilOperationArguments()

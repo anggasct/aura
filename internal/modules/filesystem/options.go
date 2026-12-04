@@ -6,9 +6,13 @@ import (
 	"io"
 	"path/filepath"
 
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/vision"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
+
+type UnconfinedFunc func(ctx context.Context, class principal.Class, origin turn.Origin) bool
 
 type VisionIngester interface {
 	Ingest(ctx context.Context, req *vision.IngestRequest) (vision.ImagePart, error)
@@ -26,6 +30,7 @@ type Options struct {
 	TaintTracker  *workspace.Tracker
 	Vision        VisionIngester
 	Artifacts     SessionArtifactOpener
+	Unconfined    UnconfinedFunc
 }
 
 func validateOptions(options *Options) error {

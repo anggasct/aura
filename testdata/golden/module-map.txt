@@ -45,6 +45,8 @@ internal/platform/
   internal/platform/sandbox
   internal/platform/secret
   internal/platform/secret/secrettest
+  internal/platform/security
+  internal/platform/security/ops (package securityops)
   internal/platform/server
   internal/platform/sqlite
   internal/platform/sqlite/sqlitetest

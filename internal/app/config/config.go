@@ -30,6 +30,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/resilience"
+	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/telemetry"
@@ -52,6 +53,7 @@ type Config struct {
 	Runtime       runtimeengine.Config        `json:"runtime"`
 	Replay        turnops.Config              `json:"replay"`
 	Capabilities  capability.Config           `json:"capabilities"`
+	Security      security.Config             `json:"security"`
 	Tools         *Tools                      `json:"tools,omitempty"`
 	Agents        *auraagent.Config           `json:"agents,omitempty"`
 	Workflows     *workflow.Config            `json:"workflows,omitempty"`
@@ -103,6 +105,7 @@ func Default() Config {
 		Runtime:      runtimeengine.Default(),
 		Replay:       turnops.DefaultConfig(),
 		Capabilities: capability.Default(),
+		Security:     security.Default(),
 		Agents:       &defaultAgents,
 		Workflows:    &defaultWorkflows,
 		Tools:        DefaultTools(),

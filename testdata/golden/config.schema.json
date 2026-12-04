@@ -66,6 +66,18 @@
       },
       "additionalProperties": false
     },
+    "security": {
+      "type": "object",
+      "properties": {
+        "approval_mode": {
+          "type": "string"
+        },
+        "sandbox_mode": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "tools": {
       "type": "object",
       "properties": {

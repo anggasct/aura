@@ -1,0 +1,108 @@
+package securityops
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/operation/operationtest"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/security"
+	"github.com/anggasct/aura/internal/platform/turn"
+)
+
+func TestCatalogIsOwnerOnlyAndGeneratesNoAgentTools(t *testing.T) {
+	cat := Catalog()
+	if err := operation.ValidateCatalogs([]operation.Catalog{cat}); err != nil {
+		t.Fatalf("ValidateCatalogs: %v", err)
+	}
+	if len(cat.Descriptors) != 4 {
+		t.Fatalf("len(Descriptors) = %d, want 4", len(cat.Descriptors))
+	}
+	for i := range cat.Descriptors {
+		d := &cat.Descriptors[i]
+		if d.Exposure != operation.ExposureOwner {
+			t.Errorf("%s exposure = %q, want owner", d.ID, d.Exposure)
+		}
+		if d.GeneratesTool() {
+			t.Errorf("%s must never generate an agent tool", d.ID)
+		}
+	}
+}
+
+func TestOperationsRoundTripPersistsAndUpdatesPolicy(t *testing.T) {
+	db := operationtest.OpenDatabase(t, security.Schema())
+	fixedNow := time.Date(2026, 12, 3, 18, 30, 0, 0, time.UTC)
+	policy, err := security.NewPolicy(security.Default(), security.NewStore(db, func() time.Time { return fixedNow }), func() time.Time { return fixedNow })
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	ops := NewOperations(policy)
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
+	})
+	reg := rig.Registry
+
+	caller := operation.Caller{
+		Surface:     operation.SurfaceChat,
+		PrincipalID: principal.OwnerID,
+		Class:       principal.ClassOwner,
+		Direct:      true,
+	}
+
+	decodeStatus := func(raw json.RawMessage) security.Status {
+		t.Helper()
+		var st security.Status
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatalf("unmarshal status %s: %v", string(raw), err)
+		}
+		return st
+	}
+
+	res, err := reg.Invoke(t.Context(), operationSecurityStatus, &operation.Call{Caller: caller, Input: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatalf("security.status: %v", err)
+	}
+	if st := decodeStatus(res.Data); st.ApprovalMode != security.ApprovalModeAutoSafe || st.SandboxMode != security.SandboxModeEnforce {
+		t.Fatalf("initial status = %+v", st)
+	}
+
+	res, err = reg.Invoke(t.Context(), operationSecurityApproval, &operation.Call{
+		Caller: caller,
+		Input:  json.RawMessage(`{"mode":"bypass"}`),
+	})
+	if err != nil {
+		t.Fatalf("security.approval: %v", err)
+	}
+	if st := decodeStatus(res.Data); st.ApprovalMode != security.ApprovalModeBypass || st.ApprovalSource != security.SourceOverride {
+		t.Fatalf("after approval bypass = %+v", st)
+	}
+	if got := policy.ApprovalModeFor(t.Context(), principal.ClassOwner, turn.OriginTerminal); got != security.ApprovalModeBypass {
+		t.Fatalf("policy.ApprovalModeFor = %q, want bypass", got)
+	}
+
+	res, err = reg.Invoke(t.Context(), operationSecuritySandbox, &operation.Call{
+		Caller: caller,
+		Input:  json.RawMessage(`{"mode":"none"}`),
+	})
+	if err != nil {
+		t.Fatalf("security.sandbox: %v", err)
+	}
+	if st := decodeStatus(res.Data); st.SandboxMode != security.SandboxModeNone || st.SandboxSource != security.SourceOverride {
+		t.Fatalf("after sandbox none = %+v", st)
+	}
+	if !policy.UnconfinedFor(t.Context(), principal.ClassOwner, turn.OriginTerminal) {
+		t.Fatal("expected policy.UnconfinedFor = true after security.sandbox none")
+	}
+
+	res, err = reg.Invoke(t.Context(), operationSecurityReset, &operation.Call{Caller: caller, Input: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatalf("security.reset: %v", err)
+	}
+	if st := decodeStatus(res.Data); st.ApprovalMode != security.ApprovalModeAutoSafe || st.SandboxMode != security.SandboxModeEnforce || st.ApprovalSource != security.SourceConfig {
+		t.Fatalf("after reset = %+v", st)
+	}
+}

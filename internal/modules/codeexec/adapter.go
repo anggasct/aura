@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sandbox"
+	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
 
@@ -79,8 +80,9 @@ func (r *Runner) adapt(ctx context.Context, request *toolbroker.ToolRequest, con
 		runCtx, cancel = context.WithDeadline(ctx, request.Deadline)
 		defer cancel()
 	}
+	unconfined := r.unconfined != nil && security.OwnerEligible(request.PrincipalClass, request.Origin) && r.unconfined(ctx, request.PrincipalClass, request.Origin)
 	outcome, err := r.Execute(runCtx, &Request{Runtime: args.Runtime, Source: args.Source, Stdin: args.Stdin,
-		SessionID: request.SessionID, RequestID: request.RequestID, OutputFiles: args.OutputFiles, Timeout: constraints.Timeout})
+		SessionID: request.SessionID, RequestID: request.RequestID, OutputFiles: args.OutputFiles, Timeout: constraints.Timeout, Unconfined: unconfined})
 	if err != nil {
 		return toolbroker.ToolResult{}, notPerformed(runCtx, err)
 	}

@@ -24,6 +24,80 @@ type resolvedRepo struct {
 	gitDir             string
 	gitCommonDir       string
 	ceilingDir         string
+	unconfined         bool
+}
+
+func resolveRepo(ctx context.Context, runner gitRunner, wsRoot, repoPath string, timeout time.Duration, maxOut int64, unconfined bool) (resolvedRepo, error) {
+	if !unconfined {
+		return resolveWorkspaceRepo(ctx, runner, wsRoot, repoPath, timeout, maxOut)
+	}
+	if err := validateRepoPathSyntax(repoPath); err != nil {
+		return resolvedRepo{}, Errorf(ErrorCodeInvalidArgument, "%v", err)
+	}
+	var candidate string
+	switch {
+	case repoPath == "":
+		candidate = wsRoot
+	case filepath.IsAbs(repoPath):
+		candidate = filepath.Clean(repoPath)
+	default:
+		candidate = filepath.Clean(filepath.Join(wsRoot, filepath.FromSlash(repoPath)))
+	}
+	info, err := os.Stat(candidate)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) {
+			return resolvedRepo{}, Errorf(ErrorCodeRepoNotFound, "repo_path does not name an existing directory")
+		}
+		return resolvedRepo{}, Errorf(ErrorCodeOutsideWorkspace, "repo_path is not accessible")
+	}
+	if !info.IsDir() {
+		return resolvedRepo{}, Errorf(ErrorCodeRepoNotFound, "repo_path does not name a directory")
+	}
+	resolvedRepoDir, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		resolvedRepoDir = candidate
+	}
+	out, err := runner.RunLocal(ctx, &localRunRequest{
+		Workspace:      resolvedRepoDir,
+		RepoDir:        resolvedRepoDir,
+		Unconfined:     true,
+		Writable:       false,
+		DisableHooks:   true,
+		Timeout:        timeout,
+		MaxOutputBytes: maxOut,
+		Args:           []string{"rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"},
+	})
+	if err != nil {
+		return resolvedRepo{}, err
+	}
+	if out.TimedOut {
+		return resolvedRepo{}, Errorf(ErrorCodeGitTimedOut, "git repository inspection timed out")
+	}
+	if out.ExitCode != 0 {
+		return resolvedRepo{}, Errorf(ErrorCodeRepoNotFound, "repo_path is not inside a git repository")
+	}
+	lines := strings.Split(strings.TrimSpace(out.Stdout), "\n")
+	if len(lines) < 3 {
+		return resolvedRepo{}, Errorf(ErrorCodeRepoNotFound, "git rev-parse returned incomplete repository paths")
+	}
+	resolveAbs := func(raw string) string {
+		trimmed := strings.TrimSpace(raw)
+		if !filepath.IsAbs(trimmed) {
+			trimmed = filepath.Join(resolvedRepoDir, trimmed)
+		}
+		if evaluated, evalErr := filepath.EvalSymlinks(trimmed); evalErr == nil {
+			return evaluated
+		}
+		return filepath.Clean(trimmed)
+	}
+	return resolvedRepo{
+		canonicalWorkspace: resolvedRepoDir,
+		repoDir:            resolvedRepoDir,
+		topLevel:           resolveAbs(lines[0]),
+		gitDir:             resolveAbs(lines[1]),
+		gitCommonDir:       resolveAbs(lines[2]),
+		unconfined:         true,
+	}, nil
 }
 
 func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPath string, timeout time.Duration, maxOut int64) (resolvedRepo, error) {
@@ -209,6 +283,25 @@ func verifyCommitPaths(repo *resolvedRepo, paths []string) error {
 			return Errorf(ErrorCodeInvalidArgument, "%v", err)
 		}
 		candidate := filepath.Join(repo.repoDir, filepath.FromSlash(clean))
+		if repo.unconfined {
+			if !isWithinRoot(repo.topLevel, candidate) {
+				return Errorf(ErrorCodeOutsideWorkspace, "path escapes the repository")
+			}
+			info, lstatErr := os.Lstat(candidate)
+			if lstatErr != nil {
+				if errors.Is(lstatErr, os.ErrNotExist) || errors.Is(lstatErr, syscall.ENOENT) {
+					continue
+				}
+				return Errorf(ErrorCodeOutsideWorkspace, "path could not be inspected")
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return Errorf(ErrorCodeOutsideWorkspace, "symlink paths are not permitted for git_commit")
+			}
+			if info.IsDir() || !info.Mode().IsRegular() {
+				return Errorf(ErrorCodeInvalidArgument, "git_commit paths must name regular files")
+			}
+			continue
+		}
 		relFromWS, err := filepath.Rel(repo.canonicalWorkspace, candidate)
 		if err != nil || relFromWS == ".." || strings.HasPrefix(relFromWS, ".."+string(filepath.Separator)) {
 			return Errorf(ErrorCodeOutsideWorkspace, "path escapes the workspace")

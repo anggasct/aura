@@ -60,7 +60,7 @@ func TestWriteAndEditPreMutationFailuresSettleStateFailed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("toolbroker.New: %v", err)
 	}
-	adapters, err := NewAdapters(Options{Workspace: ws, MaxFileBytes: 64, MaxDirEntries: 32})
+	adapters, err := NewAdapters(&Options{Workspace: ws, MaxFileBytes: 64, MaxDirEntries: 32})
 	if err != nil {
 		t.Fatalf("NewAdapters: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestWriteFileEnsureParentDirPostMutationNotMarkedNotPerformed(t *testing.T)
 	if err := os.WriteFile(filepath.Join(ws, "blocker"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	adapters, err := NewAdapters(Options{Workspace: ws, MaxFileBytes: 1024, MaxDirEntries: 10})
+	adapters, err := NewAdapters(&Options{Workspace: ws, MaxFileBytes: 1024, MaxDirEntries: 10})
 	if err != nil {
 		t.Fatalf("NewAdapters: %v", err)
 	}

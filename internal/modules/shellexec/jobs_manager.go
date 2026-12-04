@@ -28,16 +28,17 @@ type JobProcess interface {
 type ProcessStarter func(ctx context.Context, spec *sandbox.Spec, opts sandbox.ProcessOptions, command string, args ...string) (JobProcess, error)
 
 type JobManagerDeps struct {
-	Store            *JobStore
-	Config           BackgroundConfig
-	Workspace        string
-	Environment      []string
-	Vault            *secret.Vault
-	TaintTracker     *workspace.Tracker
-	Logger           *slog.Logger
-	Now              func() time.Time
-	StartProcess     ProcessStarter
-	OnOutboxEnqueued func()
+	Store                  *JobStore
+	Config                 BackgroundConfig
+	Workspace              string
+	Environment            []string
+	Vault                  *secret.Vault
+	TaintTracker           *workspace.Tracker
+	Logger                 *slog.Logger
+	Now                    func() time.Time
+	StartProcess           ProcessStarter
+	StartUnconfinedProcess ProcessStarter
+	OnOutboxEnqueued       func()
 }
 
 type activeJob struct {
@@ -62,16 +63,17 @@ type activeJob struct {
 }
 
 type JobManager struct {
-	store            *JobStore
-	cfg              BackgroundConfig
-	workspace        string
-	environment      []string
-	vault            *secret.Vault
-	tracker          *workspace.Tracker
-	logger           *slog.Logger
-	now              func() time.Time
-	startProc        ProcessStarter
-	onOutboxEnqueued func()
+	store               *JobStore
+	cfg                 BackgroundConfig
+	workspace           string
+	environment         []string
+	vault               *secret.Vault
+	tracker             *workspace.Tracker
+	logger              *slog.Logger
+	now                 func() time.Time
+	startProc           ProcessStarter
+	startUnconfinedProc ProcessStarter
+	onOutboxEnqueued    func()
 
 	mu           sync.Mutex
 	shuttingDown bool
@@ -100,19 +102,26 @@ func NewJobManager(deps *JobManagerDeps) *JobManager {
 			return sandbox.StartProcess(ctx, spec, opts, command, args...)
 		}
 	}
+	unconfinedStarter := deps.StartUnconfinedProcess
+	if unconfinedStarter == nil {
+		unconfinedStarter = func(ctx context.Context, spec *sandbox.Spec, opts sandbox.ProcessOptions, command string, args ...string) (JobProcess, error) {
+			return sandbox.StartProcessUnconfined(ctx, spec, opts, command, args...)
+		}
+	}
 	return &JobManager{
-		store:            deps.Store,
-		cfg:              cfg,
-		workspace:        deps.Workspace,
-		environment:      normalizeEnvironment(deps.Environment),
-		vault:            deps.Vault,
-		tracker:          deps.TaintTracker,
-		logger:           logger,
-		now:              now,
-		startProc:        starter,
-		onOutboxEnqueued: deps.OnOutboxEnqueued,
-		active:           make(map[string]*activeJob),
-		sessionCount:     make(map[string]int),
+		store:               deps.Store,
+		cfg:                 cfg,
+		workspace:           deps.Workspace,
+		environment:         normalizeEnvironment(deps.Environment),
+		vault:               deps.Vault,
+		tracker:             deps.TaintTracker,
+		logger:              logger,
+		now:                 now,
+		startProc:           starter,
+		startUnconfinedProc: unconfinedStarter,
+		onOutboxEnqueued:    deps.OnOutboxEnqueued,
+		active:              make(map[string]*activeJob),
+		sessionCount:        make(map[string]int),
 	}
 }
 
@@ -134,7 +143,9 @@ type LaunchJobRequest struct {
 	Command          []string
 	Shell            bool
 	Cwd              string
+	WorkDir          string
 	Subdir           string
+	Unconfined       bool
 	Timeout          time.Duration
 	WaitSeconds      int
 	Tainted          bool
@@ -246,23 +257,40 @@ func (m *JobManager) Launch(ctx context.Context, req *LaunchJobRequest) (*Launch
 	stdoutRB := newTailRingBuffer(outCap)
 	stderrRB := newTailRingBuffer(outCap)
 
-	spec := &sandbox.Spec{
-		WorkingDir:     m.workspace,
-		Subdir:         req.Subdir,
-		ReadWritePaths: []string{m.workspace},
-		AllowEnv:       slices.Clone(m.environment),
-		Limits: sandbox.Limits{
-			Timeout:         req.Timeout,
-			MemoryBytes:     m.cfg.MemoryBytes,
-			MaxProcesses:    m.cfg.MaxProcesses,
-			NoProcessRlimit: true,
-			MaxOpenFiles:    m.cfg.MaxOpenFiles,
-			FileBytes:       m.cfg.FileBytes,
-		},
+	var spec *sandbox.Spec
+	starter := m.startProc
+	if req.Unconfined {
+		workDir := req.WorkDir
+		if workDir == "" {
+			workDir = m.workspace
+		}
+		spec = &sandbox.Spec{
+			WorkingDir: workDir,
+			AllowEnv:   unconfinedEnvironment(m.environment, m.vault),
+			Limits: sandbox.Limits{
+				Timeout: req.Timeout,
+			},
+		}
+		starter = m.startUnconfinedProc
+	} else {
+		spec = &sandbox.Spec{
+			WorkingDir:     m.workspace,
+			Subdir:         req.Subdir,
+			ReadWritePaths: []string{m.workspace},
+			AllowEnv:       slices.Clone(m.environment),
+			Limits: sandbox.Limits{
+				Timeout:         req.Timeout,
+				MemoryBytes:     m.cfg.MemoryBytes,
+				MaxProcesses:    m.cfg.MaxProcesses,
+				NoProcessRlimit: true,
+				MaxOpenFiles:    m.cfg.MaxOpenFiles,
+				FileBytes:       m.cfg.FileBytes,
+			},
+		}
 	}
 
 	procCtx, procCancel := context.WithCancel(context.WithoutCancel(ctx))
-	proc, err := m.startProc(procCtx, spec, sandbox.ProcessOptions{
+	proc, err := starter(procCtx, spec, sandbox.ProcessOptions{
 		Stdout: stdoutRB,
 		Stderr: stderrRB,
 	}, cmdName, cmdArgs...)
