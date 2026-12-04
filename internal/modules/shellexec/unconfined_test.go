@@ -5,6 +5,7 @@ package shellexec
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -67,7 +68,11 @@ func TestExecUnconfinedAllowsOutsideWorkspaceSubshellAndStripsSecrets(t *testing
 	if err := json.Unmarshal(res.Output, &out); err != nil {
 		t.Fatalf("unmarshal result: %v", err)
 	}
-	want := outside + "|visible-ok||"
+	wantDir := outside
+	if resolved, err := filepath.EvalSymlinks(outside); err == nil {
+		wantDir = resolved
+	}
+	want := wantDir + "|visible-ok||"
 	if out.Stdout != want {
 		t.Fatalf("stdout = %q, want %q", out.Stdout, want)
 	}

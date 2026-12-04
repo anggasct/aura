@@ -193,6 +193,9 @@ CREATE TABLE scheduled_job (id TEXT PRIMARY KEY, name TEXT NOT NULL, cron_expres
 table scheduled_occurrence on scheduled_occurrence
 CREATE TABLE scheduled_occurrence (id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES scheduled_job(id) ON DELETE CASCADE, job_version INTEGER NOT NULL, scheduled_for_utc TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('fired','completed','failed','expired','skipped_overlap','cancelled','noop','script_failed')), turn_id TEXT UNIQUE, result_event_id TEXT REFERENCES runtime_event(id) ON DELETE SET NULL, safe_error_code TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (job_id, scheduled_for_utc))
 
+table security_mode_override on security_mode_override
+CREATE TABLE security_mode_override (id INTEGER PRIMARY KEY CHECK (id = 1), approval_mode TEXT CHECK (approval_mode IS NULL OR approval_mode IN ('strict', 'auto_safe', 'bypass')), sandbox_mode TEXT CHECK (sandbox_mode IS NULL OR sandbox_mode IN ('enforce', 'none')), updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, CHECK (length(trim(updated_at)) > 0), CHECK (length(trim(updated_by)) > 0))
+
 table session on session
 CREATE TABLE session (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT 'main')
 
