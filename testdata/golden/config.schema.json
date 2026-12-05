@@ -78,6 +78,25 @@
       },
       "additionalProperties": false
     },
+    "plan": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "max_steps": {
+          "type": "integer"
+        },
+        "approval_ttl": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "max_step_title_bytes": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
     "tools": {
       "type": "object",
       "properties": {

@@ -12,13 +12,13 @@ var builtins = []Definition{
 	{
 		ID:    DefaultID,
 		Name:  DefaultName,
-		Tools: []string{"read_file", "write_file", "edit_file", "delete_file", "move_file", "list_dir", "grep_search", "find_files", "exec", "web_fetch", "web_search", tools.OperationSearchToolName},
+		Tools: []string{"read_file", "write_file", "edit_file", "delete_file", "move_file", "list_dir", "grep_search", "find_files", "exec", "web_fetch", "web_search", "todo_update", "plan_submit", "plan_step", tools.OperationSearchToolName},
 	},
 	{
 		ID:           "engineer",
 		Description:  "Software engineering agent for inspecting, modifying, and validating source repositories.",
 		Instructions: "You are a software engineering agent. Inspect the repository before changing it, keep edits scoped to the task, and validate your work with the project's own build and test commands before reporting done.",
-		Tools:        []string{"read_file", "write_file", "edit_file", "delete_file", "move_file", "list_dir", "grep_search", "find_files", "exec"},
+		Tools:        []string{"read_file", "write_file", "edit_file", "delete_file", "move_file", "list_dir", "grep_search", "find_files", "exec", "todo_update", "plan_submit", "plan_step"},
 		RoutingTags:  []string{RoutingTagRepositoryRead, RoutingTagRepositoryWrite, RoutingTagShellExecute, RoutingTagGitDiff},
 		ModelRoute:   defaultModelRoute,
 	},

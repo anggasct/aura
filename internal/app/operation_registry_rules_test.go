@@ -33,6 +33,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/memory/memorytest"
+	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
 	"github.com/anggasct/aura/internal/modules/profile"
@@ -713,6 +714,10 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				t.Fatalf("security.NewPolicy: %v", err)
 			}
 			securityOperations := securityops.NewOperations(secPolicy)
+			planMod, err := plan.New(&plan.ServiceOptions{Config: plan.Default(), Store: turnstore.NewTurnStore(db), Now: clock.Now})
+			if err != nil {
+				t.Fatalf("plan.New: %v", err)
+			}
 			workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 			storageOperations := storageops.NewOperations(&storageops.OperationDeps{DB: db})
 			turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db, Clock: clock})
@@ -736,6 +741,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				memoryOperations.Bindings(),
 				modelOperations.Bindings(),
 				personaOperations.Bindings(),
+				planMod.Bindings(),
 				pluginOperations.Bindings(),
 				principalOperations.Bindings(),
 				profileOperations.Bindings(),

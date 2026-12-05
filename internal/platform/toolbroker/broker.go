@@ -206,6 +206,7 @@ type Options struct {
 	ApprovalReachable        func(sessionID string) bool
 	ApprovalFullViewLimit    func(sessionID string) int
 	ApprovalMode             func(ctx context.Context, class principal.Class, origin turn.Origin) security.ApprovalMode
+	PlanningReadOnly         func(ctx context.Context, sessionID string) bool
 	HostCapabilities         []string
 	ArgumentChecks           map[string]ArgumentCheck
 	Clock                    durable.Clock
@@ -243,6 +244,7 @@ type Broker struct {
 	approvalReachable        func(sessionID string) bool
 	approvalFullViewLimit    func(sessionID string) int
 	approvalMode             func(ctx context.Context, class principal.Class, origin turn.Origin) security.ApprovalMode
+	planningReadOnly         func(ctx context.Context, sessionID string) bool
 	argumentChecks           map[string]ArgumentCheck
 	previewers               map[string]Previewer
 	recoveries               map[string]Recovery
@@ -321,6 +323,7 @@ func New(options *Options) (*Broker, error) {
 		approvalReachable:        options.ApprovalReachable,
 		approvalFullViewLimit:    options.ApprovalFullViewLimit,
 		approvalMode:             options.ApprovalMode,
+		planningReadOnly:         options.PlanningReadOnly,
 		argumentChecks:           argumentChecks,
 		previewers:               map[string]Previewer{},
 		recoveries:               map[string]Recovery{},
@@ -337,6 +340,13 @@ func New(options *Options) (*Broker, error) {
 		sleep:                    options.Sleep,
 		readCache:                readCache,
 	}, nil
+}
+
+func isMutatingTool(def *tools.Definition) bool {
+	if def == nil {
+		return false
+	}
+	return def.Effectful || def.StateChanging || def.IsExternalSink() || def.ReachesNetwork || def.RequiresApproval
 }
 
 func (b *Broker) effectiveApprovalMode(ctx context.Context, class principal.Class, origin turn.Origin) security.ApprovalMode {
@@ -820,6 +830,10 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	if err := b.enforceToolTier(&canonical, class, definition); err != nil {
 		policyOutcome = PolicyOutcomeDeny
 		return ToolResult{}, err
+	}
+	if b.planningReadOnly != nil && canonical.SessionID != "" && isMutatingTool(definition) && b.planningReadOnly(ctx, canonical.SessionID) {
+		policyOutcome = PolicyOutcomeDeny
+		return ToolResult{}, errorf(ResultPolicyDenied, "session is in plan mode (read-only); submit the plan for owner approval before executing mutating tool %q", canonical.ToolName)
 	}
 	if definition.Operation != "" {
 		if bypass {

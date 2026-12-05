@@ -13,8 +13,8 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	wantTop := []string{
 		"agents", "apikey", "approvals", "bindings", "broadcast", "center", "chat", "children", "config", "cron", "doctor",
 		"effects", "evals", "exec", "grants", "handoff", "interpreter", "kb", "limitations", "mcp", "memory",
-		"models", "owner", "pairing", "persona", "plugin", "principal", "profile",
-		"security", "server", "sessions", "skills", "status", "storage", "sync", "usage", "version", "workflow", "workspace",
+		"models", "owner", "pairing", "persona", "plan", "plugin", "principal", "profile",
+		"security", "server", "sessions", "skills", "status", "storage", "sync", "todo", "usage", "version", "workflow", "workspace",
 	}
 
 	gotByName := map[string]*cobra.Command{}
@@ -55,6 +55,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"owner":       {"rekey", "whoami"},
 		"pairing":     {"approve", "clear-pending", "list", "revoke"},
 		"persona":     {"eval", "eval-results", "list"},
+		"plan":        {"approve", "cancel", "execute", "reject", "show", "start"},
 		"plugin":      {"approve", "disable", "install", "list", "login", "logout", "reload", "remove", "review", "search"},
 		"principal":   {"forget", "list", "show"},
 		"profile":     {"accept", "delete", "list", "reject", "review", "set", "show"},
@@ -63,6 +64,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"skills":      {"accept", "create", "disable", "doctor", "install", "list", "reject", "review", "search", "show", "validate"},
 		"storage":     {"backup", "gc", "reconcile", "restore", "upgrade", "verify"},
 		"sync":        {"doctor", "run", "status"},
+		"todo":        {"clear", "show"},
 		"usage":       {"entries", "prices", "reconcile", "status"},
 		"workflow":    {"approve", "cancel", "definitions", "inspect", "proposal", "proposals", "runs", "save-routine", "signal", "start", "validate"},
 		"workspace":   {"untaint"},

@@ -31,6 +31,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
+	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
@@ -199,6 +200,7 @@ func operationCatalogs() []operation.Catalog {
 		principalops.OwnerCatalog(),
 		principalops.PairingCatalog(),
 		personaeval.Catalog(),
+		plan.PlanCatalog(),
 		plugin.Catalog(),
 		principalops.PrincipalCatalog(),
 		profile.Catalog(),
@@ -207,6 +209,7 @@ func operationCatalogs() []operation.Catalog {
 		skills.Catalog(),
 		storageops.Catalog(),
 		gitsync.Catalog(),
+		plan.TodoCatalog(),
 		usage.Catalog(),
 		workflow.Catalog(),
 		workspaceops.Catalog(),
@@ -223,6 +226,8 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Limitations == nil || cfg.Limitations.Enabled
 	case memory.GroupName:
 		return cfg.Memory.Enabled
+	case plan.PlanGroupName, plan.TodoGroupName:
+		return cfg.Plan.Enabled
 	case profile.GroupName:
 		return cfg.Profile != nil && cfg.Profile.Enabled
 	case turnops.GroupName:
@@ -231,6 +236,25 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Skills != nil && cfg.Skills.Enabled
 	}
 	return true
+}
+
+func planCapabilityDigestFunc(report capability.Report) func() string {
+	active := slices.Clone(report.Active())
+	slices.Sort(active)
+	digest := string(report.Profile()) + ":" + strings.Join(active, ",")
+	return func() string { return digest }
+}
+
+func planPolicyVersionFunc(policy *security.Policy) func(ctx context.Context) string {
+	return func(ctx context.Context) string {
+		if policy == nil {
+			return "builtin-tools-v1"
+		}
+		if st, err := policy.Status(ctx); err == nil {
+			return "builtin-tools-v1:" + string(st.ApprovalMode) + ":" + string(st.SandboxMode)
+		}
+		return "builtin-tools-v1:unavailable"
+	}
 }
 
 func enabledOperationCatalogs(cfg *appconfig.Config) []operation.Catalog {
@@ -854,6 +878,15 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		return nil, err
 	}
 	securityOperations := securityops.NewOperations(securityPolicy)
+	planMod, err := plan.New(&plan.ServiceOptions{
+		Config:           cfg.Plan,
+		Store:            turnstore.NewTurnStore(a.db),
+		PolicyVersion:    planPolicyVersionFunc(securityPolicy),
+		CapabilityDigest: planCapabilityDigestFunc(a.result.CapabilityReport),
+	})
+	if err != nil {
+		return nil, err
+	}
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
 		DB:        a.db,
 		Config:    &cfg.Replay,
@@ -881,6 +914,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		memoryOperations.Bindings(),
 		modelOperations.Bindings(),
 		personaOperations.Bindings(),
+		planMod.Bindings(),
 		pluginOperations.Bindings(),
 		principalOperations.Bindings(),
 		profileOperations.Bindings(),

@@ -12,6 +12,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/gittools"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
+	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/search"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
@@ -41,5 +42,6 @@ func BuiltinToolDefinitions() []tools.Definition {
 	definitions = append(definitions, workflow.ToolDefinitions()...)
 	definitions = append(definitions, child.ToolDefinitions()...)
 	definitions = append(definitions, commandcenter.ToolDefinitions()...)
+	definitions = append(definitions, plan.ToolDefinitions()...)
 	return definitions
 }
