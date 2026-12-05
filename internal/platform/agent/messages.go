@@ -125,6 +125,8 @@ const (
 	MessageCommandSummaryStorage       = "command_summary_storage"
 	MessageCommandSummaryExec          = "command_summary_exec"
 	MessageCommandSummarySecurity      = "command_summary_security"
+	MessageCommandSummaryPlan          = "command_summary_plan"
+	MessageCommandSummaryTodo          = "command_summary_todo"
 	MessageApprovalSummary             = "approval_summary"
 	MessageApprovalActionExec          = "approval_action_exec"
 	MessageApprovalActionCodeExecute   = "approval_action_code_execute"
@@ -296,6 +298,8 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryStorage:       "Inspect and reconcile local storage",
 		MessageCommandSummaryExec:          "Manage auto-approved exec command prefixes",
 		MessageCommandSummarySecurity:      "Manage owner approval and sandbox modes",
+		MessageCommandSummaryPlan:          "Plan-then-approve-then-execute mode",
+		MessageCommandSummaryTodo:          "Inspect or clear the session todo checklist",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "run a command",
 		MessageApprovalActionCodeExecute:   "run code",
@@ -413,6 +417,8 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryStorage:       "Periksa dan rekonsiliasi penyimpanan lokal",
 		MessageCommandSummaryExec:          "Kelola awalan perintah exec yang disetujui otomatis",
 		MessageCommandSummarySecurity:      "Kelola mode persetujuan dan sandbox pemilik",
+		MessageCommandSummaryPlan:          "Mode rencana, persetujuan, lalu eksekusi bertahap",
+		MessageCommandSummaryTodo:          "Lihat atau bersihkan daftar todo sesi aktif",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "menjalankan perintah",
 		MessageApprovalActionCodeExecute:   "menjalankan kode",

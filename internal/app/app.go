@@ -39,6 +39,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
+	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
@@ -630,6 +631,7 @@ type toolExecutorInput struct {
 	events         *turn.EventBus
 	clock          durable.Clock
 	securityPolicy *security.Policy
+	planReadOnly   func(ctx context.Context, sessionID string) bool
 }
 
 func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.BrokerExecutor, storage.ArtifactStore, error) {
@@ -701,6 +703,9 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 	}
 	if in.securityPolicy != nil {
 		brokerOpts.ApprovalMode = in.securityPolicy.ApprovalModeFor
+	}
+	if in.planReadOnly != nil {
+		brokerOpts.PlanningReadOnly = in.planReadOnly
 	}
 	broker, err := toolbroker.New(brokerOpts)
 	if err != nil {
@@ -784,6 +789,7 @@ type build struct {
 	taintRecorder    *telemetry.TaintRecorder
 	workspaceTracker *workspace.Tracker
 	securityPolicy   *security.Policy
+	planMod          *plan.Module
 	wiring           toolWiring
 	liveEvents       *turn.EventBus
 	broker           *toolbroker.Broker
@@ -1300,6 +1306,19 @@ func (b *build) buildKernel(ctx context.Context) error {
 		return err
 	}
 	b.securityPolicy = secPolicy
+	if operationGroupEnabled(b.cfg, plan.PlanGroupName) {
+		planMod, planErr := plan.New(&plan.ServiceOptions{
+			Config:           b.cfg.Plan,
+			Store:            turnstore.NewTurnStore(b.db),
+			PolicyVersion:    planPolicyVersionFunc(b.securityPolicy),
+			CapabilityDigest: planCapabilityDigestFunc(b.result.CapabilityReport),
+			Now:              b.clock.Now,
+		})
+		if planErr != nil {
+			return planErr
+		}
+		b.planMod = planMod
+	}
 	if b.cfg.Tools != nil {
 		b.workspaceTracker = workspace.NewTracker(
 			b.cfg.Tools.Workspace,
@@ -1324,9 +1343,14 @@ func (b *build) buildKernel(ctx context.Context) error {
 		return err
 	}
 	if b.onServer() || b.cfg.Tools != nil {
+		var planReadOnly func(ctx context.Context, sessionID string) bool
+		if b.planMod != nil {
+			planReadOnly = b.planMod.IsReadOnlyPlanning
+		}
 		broker, builtin, artifacts, err := newToolBroker(&toolExecutorInput{
 			result: b.result, db: b.db, artifactRoot: b.artifactRoot, logger: b.logger, wiring: &b.wiring,
 			events: b.liveEvents, clock: b.clock, securityPolicy: b.securityPolicy,
+			planReadOnly: planReadOnly,
 		})
 		if err != nil {
 			return err
@@ -1334,6 +1358,11 @@ func (b *build) buildKernel(ctx context.Context) error {
 		b.broker = broker
 		b.builtin = builtin
 		b.artifacts = artifacts
+	}
+	if b.planMod != nil {
+		if err := b.registerModule("plan", b.planMod); err != nil {
+			return err
+		}
 	}
 	if b.onServer() {
 		if err := b.buildServerTools(ctx); err != nil {

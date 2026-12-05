@@ -30,6 +30,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
+	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
@@ -164,6 +165,7 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 		workflowProvider,
 		childProvider,
 		commandcenter.NewToolProvider(nil, nil, nil),
+		plan.NewToolProvider(nil),
 	}
 	gitCfg := gittools.Default()
 	gitCfg.Enabled = true
@@ -284,6 +286,10 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		t.Fatalf("security.NewPolicy: %v", err)
 	}
 	securityOperations := securityops.NewOperations(secPolicy)
+	planMod, err := plan.New(&plan.ServiceOptions{Config: plan.Default()})
+	if err != nil {
+		t.Fatalf("plan.New: %v", err)
+	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 	storageOperations := storageops.NewOperations(nil)
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db})
@@ -307,6 +313,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		memory.UnavailableOperations().Bindings(),
 		modelOps.Bindings(),
 		personaOps.Bindings(),
+		planMod.Bindings(),
 		plugin.UnavailableOperations().Bindings(),
 		principalOps.Bindings(),
 		profile.UnavailableOperations().Bindings(),
@@ -351,8 +358,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 146 {
-		t.Fatalf("registered definitions = %d, want 146", len(definitions))
+	if len(definitions) != 149 {
+		t.Fatalf("registered definitions = %d, want 149", len(definitions))
 	}
 
 	catalog := toolCatalog{}

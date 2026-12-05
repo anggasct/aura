@@ -100,6 +100,7 @@ internal/modules/
   internal/modules/mcp
   internal/modules/memory
   internal/modules/memory/memorytest
+  internal/modules/plan
   internal/modules/plugin
   internal/modules/plugin/auth
   internal/modules/plugin/auth/authtest

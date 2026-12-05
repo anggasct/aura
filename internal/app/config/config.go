@@ -17,6 +17,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
+	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
@@ -54,6 +55,7 @@ type Config struct {
 	Replay        turnops.Config              `json:"replay"`
 	Capabilities  capability.Config           `json:"capabilities"`
 	Security      security.Config             `json:"security"`
+	Plan          plan.Config                 `json:"plan"`
 	Tools         *Tools                      `json:"tools,omitempty"`
 	Agents        *auraagent.Config           `json:"agents,omitempty"`
 	Workflows     *workflow.Config            `json:"workflows,omitempty"`
@@ -106,6 +108,7 @@ func Default() Config {
 		Replay:       turnops.DefaultConfig(),
 		Capabilities: capability.Default(),
 		Security:     security.Default(),
+		Plan:         plan.Default(),
 		Agents:       &defaultAgents,
 		Workflows:    &defaultWorkflows,
 		Tools:        DefaultTools(),

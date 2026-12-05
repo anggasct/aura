@@ -17,6 +17,11 @@ capabilities:
 security:
   approval_mode: auto_safe
   sandbox_mode: enforce
+plan:
+  enabled: true
+  max_steps: 32
+  approval_ttl: 10m0s
+  max_step_title_bytes: 256
 tools:
   workspace: /srv/aura/workspace
   max_inline_result_bytes: 65536
