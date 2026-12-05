@@ -50,7 +50,7 @@ func TestBudgetedSettlesAgainstActualModelDefinitionID(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Put(fast_def): %v", err)
 	}
-	ledger, err := NewLedger(db, LedgerOptions{Prices: prices, Currency: "USD"})
+	ledger, err := NewLedger(db, &LedgerOptions{Prices: prices, Currency: "USD"})
 	if err != nil {
 		t.Fatalf("NewLedger: %v", err)
 	}

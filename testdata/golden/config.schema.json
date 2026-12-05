@@ -1108,6 +1108,12 @@
         "monthly_budget_micros": {
           "type": "integer"
         },
+        "proactive_daily_budget_micros": {
+          "type": "integer"
+        },
+        "proactive_monthly_budget_micros": {
+          "type": "integer"
+        },
         "reservation_ttl": {
           "type": "string",
           "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
@@ -1330,6 +1336,54 @@
           "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
         },
         "occurrence_retention": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "proactive": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "check_interval": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "destination_alias": {
+          "type": "string"
+        },
+        "morning_brief_time": {
+          "type": "string"
+        },
+        "evening_brief_time": {
+          "type": "string"
+        },
+        "brief_topics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "enabled_sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_failure_alert_threshold": {
+          "type": "integer"
+        },
+        "log_retention": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "pass_interval": {
           "type": "string",
           "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
         }

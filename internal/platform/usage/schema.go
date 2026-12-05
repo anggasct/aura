@@ -44,6 +44,30 @@ CREATE INDEX usage_reservation_agent_window_idx ON usage_reservation(agent_id, w
 CREATE INDEX usage_reservation_principal_idx ON usage_reservation(principal_id, window_day);
 `
 
+const poolSchemaStepVersion = 58
+
+const poolSchemaStep58SQL = `
+ALTER TABLE usage_reservation
+    ADD COLUMN budget_pool TEXT NOT NULL DEFAULT 'chat'
+    CHECK (budget_pool IN ('chat', 'proactive'));
+
+CREATE INDEX usage_reservation_pool_window_idx
+    ON usage_reservation(budget_pool, window_day, window_month, state);
+
+CREATE TABLE usage_pool_cap (
+    pool TEXT PRIMARY KEY CHECK (pool IN ('proactive')),
+    daily_cap_micros INTEGER NOT NULL CHECK (daily_cap_micros >= 0),
+    monthly_cap_micros INTEGER NOT NULL CHECK (monthly_cap_micros >= 0),
+    updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0)
+);
+`
+
 func Schema() sqlite.SchemaOwner {
-	return sqlite.StaticSchema{Name: "usage", SQL: schemaSQL}
+	return sqlite.StaticSchema{
+		Name: "usage",
+		SQL:  schemaSQL,
+		Steps: []sqlite.Step{
+			{Version: poolSchemaStepVersion, SQL: poolSchemaStep58SQL},
+		},
+	}
 }

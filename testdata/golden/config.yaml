@@ -111,6 +111,8 @@ usage:
   currency: USD
   daily_budget_micros: 10000000
   monthly_budget_micros: 200000000
+  proactive_daily_budget_micros: 1000000
+  proactive_monthly_budget_micros: 20000000
   reservation_ttl: 1h0m0s
 health:
   listen: 127.0.0.1:8281
@@ -156,6 +158,21 @@ scheduler:
   default_timezone: UTC
   default_catch_up_grace: 15m0s
   occurrence_retention: 720h0m0s
+proactive:
+  enabled: false
+  check_interval: 30m0s
+  timezone: UTC
+  destination_alias: ""
+  morning_brief_time: ""
+  evening_brief_time: ""
+  enabled_sources:
+    - approvals
+    - workflows
+    - schedule
+    - email
+  source_failure_alert_threshold: 3
+  log_retention: 720h0m0s
+  pass_interval: 1m0s
 memory:
   enabled: true
   embedding_enabled: false

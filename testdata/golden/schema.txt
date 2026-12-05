@@ -172,6 +172,24 @@ CREATE TABLE plugin_version (plugin_id TEXT NOT NULL REFERENCES plugin(id) ON DE
 table principal_grant on principal_grant
 CREATE TABLE principal_grant (principal_id TEXT NOT NULL, account TEXT NOT NULL, class TEXT NOT NULL CHECK (class IN ('trusted')), granted_at TEXT NOT NULL, granted_by TEXT NOT NULL, revoked_at TEXT, PRIMARY KEY (principal_id, account))
 
+table proactive_check_log on proactive_check_log
+CREATE TABLE proactive_check_log (id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('periodic', 'morning_brief', 'evening_brief', 'trigger_eval', 'manual')), started_at TEXT NOT NULL, finished_at TEXT NOT NULL, outcome TEXT NOT NULL CHECK (outcome IN ('silent', 'notified', 'budget_paused', 'failed')), sources_json TEXT NOT NULL, findings_count INTEGER NOT NULL DEFAULT 0 CHECK (findings_count >= 0), notified_count INTEGER NOT NULL DEFAULT 0 CHECK (notified_count >= 0), reason TEXT NOT NULL, broadcast_id TEXT NOT NULL DEFAULT '')
+
+table proactive_finding on proactive_finding
+CREATE TABLE proactive_finding (fingerprint TEXT PRIMARY KEY, source TEXT NOT NULL, external_id TEXT NOT NULL, category TEXT NOT NULL, priority TEXT NOT NULL CHECK (priority IN ('info', 'warning', 'urgent')), title TEXT NOT NULL, summary TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('reported', 'suppressed', 'resolved')), first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, reported_at TEXT NOT NULL DEFAULT '')
+
+table proactive_source_health on proactive_source_health
+CREATE TABLE proactive_source_health (source TEXT PRIMARY KEY, consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0), last_error_code TEXT NOT NULL DEFAULT '', last_success_at TEXT NOT NULL DEFAULT '', last_failure_at TEXT NOT NULL DEFAULT '', alerted_at TEXT NOT NULL DEFAULT '')
+
+table proactive_state on proactive_state
+CREATE TABLE proactive_state (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)), interval_seconds INTEGER NOT NULL DEFAULT 1800 CHECK (interval_seconds >= 60 AND interval_seconds <= 86400), timezone TEXT NOT NULL DEFAULT 'UTC' CHECK (length(trim(timezone)) > 0), destination_alias TEXT NOT NULL DEFAULT '', morning_brief_time TEXT NOT NULL DEFAULT '', evening_brief_time TEXT NOT NULL DEFAULT '', brief_topics_json TEXT NOT NULL DEFAULT '[]', enabled_sources_json TEXT NOT NULL DEFAULT '["approvals","workflows","schedule","email"]', urgent_rules_json TEXT NOT NULL DEFAULT '[]', last_check_at TEXT NOT NULL DEFAULT '', last_morning_brief_day TEXT NOT NULL DEFAULT '', last_evening_brief_day TEXT NOT NULL DEFAULT '', budget_paused_window TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
+
+table proactive_suppression on proactive_suppression
+CREATE TABLE proactive_suppression (id TEXT PRIMARY KEY, source TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', pattern TEXT NOT NULL CHECK (length(trim(pattern)) > 0), match_type TEXT NOT NULL DEFAULT 'contains' CHECK (match_type IN ('fingerprint', 'contains', 'exact')), reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0))
+
+table proactive_trigger on proactive_trigger
+CREATE TABLE proactive_trigger (id TEXT PRIMARY KEY, name TEXT NOT NULL CHECK (length(trim(name)) > 0), kind TEXT NOT NULL CHECK (kind IN ('conditional', 'one_off', 'recurring')), state TEXT NOT NULL CHECK (state IN ('active', 'paused', 'fired', 'expired', 'deleted')), source TEXT NOT NULL CHECK (length(trim(source)) > 0), condition_json TEXT NOT NULL, priority TEXT NOT NULL DEFAULT 'info' CHECK (priority IN ('info', 'warning', 'urgent')), schedule_expr TEXT NOT NULL DEFAULT '', fire_at TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL DEFAULT '', cooldown_seconds INTEGER NOT NULL DEFAULT 0 CHECK (cooldown_seconds >= 0), last_evaluated_at TEXT NOT NULL DEFAULT '', last_fired_at TEXT NOT NULL DEFAULT '', fire_count INTEGER NOT NULL DEFAULT 0 CHECK (fire_count >= 0), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
+
 table profile_embedding on profile_embedding
 CREATE TABLE profile_embedding (fact_id TEXT PRIMARY KEY REFERENCES profile_fact(id) ON DELETE CASCADE, fingerprint TEXT NOT NULL, content_sha256 TEXT NOT NULL, vector BLOB NOT NULL, created_at TEXT NOT NULL)
 
@@ -217,8 +235,11 @@ CREATE TABLE telegram_cursor (source TEXT PRIMARY KEY, next_update_id INTEGER NO
 table usage_entry on usage_entry
 CREATE TABLE usage_entry (id TEXT PRIMARY KEY, reservation_id TEXT NOT NULL UNIQUE REFERENCES usage_reservation(id) ON DELETE RESTRICT, provider_usage_id TEXT, input_tokens INTEGER NOT NULL CHECK (input_tokens >= 0), output_tokens INTEGER NOT NULL CHECK (output_tokens >= 0), usage_json TEXT NOT NULL, cost_micros INTEGER NOT NULL CHECK (cost_micros >= 0), accounting TEXT NOT NULL CHECK (accounting IN ('reported','estimated','reconciled')), price_version TEXT NOT NULL, recorded_at TEXT NOT NULL)
 
+table usage_pool_cap on usage_pool_cap
+CREATE TABLE usage_pool_cap (pool TEXT PRIMARY KEY CHECK (pool IN ('proactive')), daily_cap_micros INTEGER NOT NULL CHECK (daily_cap_micros >= 0), monthly_cap_micros INTEGER NOT NULL CHECK (monthly_cap_micros >= 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
+
 table usage_reservation on usage_reservation
-CREATE TABLE usage_reservation (id TEXT PRIMARY KEY, invocation_id TEXT NOT NULL, attempt INTEGER NOT NULL, model_definition_id TEXT NOT NULL, window_day TEXT NOT NULL, window_month TEXT NOT NULL, reserved_cost_micros INTEGER NOT NULL CHECK (reserved_cost_micros >= 0), state TEXT NOT NULL CHECK (state IN ('active','settled','expired','reconciled')), expires_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, agent_id TEXT, principal_id TEXT, principal_class TEXT, reserved_tokens INTEGER NOT NULL DEFAULT 0 CHECK (reserved_tokens >= 0), UNIQUE(invocation_id, attempt))
+CREATE TABLE usage_reservation (id TEXT PRIMARY KEY, invocation_id TEXT NOT NULL, attempt INTEGER NOT NULL, model_definition_id TEXT NOT NULL, window_day TEXT NOT NULL, window_month TEXT NOT NULL, reserved_cost_micros INTEGER NOT NULL CHECK (reserved_cost_micros >= 0), state TEXT NOT NULL CHECK (state IN ('active','settled','expired','reconciled')), expires_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, agent_id TEXT, principal_id TEXT, principal_class TEXT, reserved_tokens INTEGER NOT NULL DEFAULT 0 CHECK (reserved_tokens >= 0), budget_pool TEXT NOT NULL DEFAULT 'chat' CHECK (budget_pool IN ('chat', 'proactive')), UNIQUE(invocation_id, attempt))
 
 table webhook_execution on webhook_execution
 CREATE TABLE webhook_execution (id TEXT PRIMARY KEY, key_id TEXT NOT NULL, event_id TEXT NOT NULL, nonce TEXT NOT NULL, body_digest TEXT NOT NULL, turn_id TEXT UNIQUE, state TEXT NOT NULL CHECK (state IN ('accepted','running','completed','failed','cancelled','noop','script_failed')), result_event_id TEXT REFERENCES runtime_event(id) ON DELETE SET NULL, error_code TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, expires_at TEXT NOT NULL, session_id TEXT NOT NULL DEFAULT '', UNIQUE (key_id, nonce), UNIQUE (key_id, event_id))
@@ -421,6 +442,15 @@ CREATE INDEX pending_clarification_unclosed_idx ON pending_clarification(deliver
 index persona_eval_result_lookup_idx on persona_eval_result
 CREATE INDEX persona_eval_result_lookup_idx ON persona_eval_result(agent_id, fingerprint, layer, created_at)
 
+index proactive_check_log_started_idx on proactive_check_log
+CREATE INDEX proactive_check_log_started_idx ON proactive_check_log(started_at DESC, id DESC)
+
+index proactive_finding_seen_idx on proactive_finding
+CREATE INDEX proactive_finding_seen_idx ON proactive_finding(last_seen_at)
+
+index proactive_trigger_state_idx on proactive_trigger
+CREATE INDEX proactive_trigger_state_idx ON proactive_trigger(state, source)
+
 index profile_embedding_fp_idx on profile_embedding
 CREATE INDEX profile_embedding_fp_idx ON profile_embedding(fingerprint)
 
@@ -450,6 +480,9 @@ CREATE INDEX standing_grant_lookup_idx ON standing_grant(principal_id, agent_id,
 
 index usage_reservation_agent_window_idx on usage_reservation
 CREATE INDEX usage_reservation_agent_window_idx ON usage_reservation(agent_id, window_month, window_day)
+
+index usage_reservation_pool_window_idx on usage_reservation
+CREATE INDEX usage_reservation_pool_window_idx ON usage_reservation(budget_pool, window_day, window_month, state)
 
 index usage_reservation_principal_idx on usage_reservation
 CREATE INDEX usage_reservation_principal_idx ON usage_reservation(principal_id, window_day)

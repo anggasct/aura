@@ -386,6 +386,10 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 			sessionID:         req.SessionID,
 			toolImages:        toolImages,
 		}
+		if req.Origin == turn.OriginProactive {
+			extra.knowledgeScope = nil
+			extra.restriction = &turn.ToolRestriction{}
+		}
 		if req.WebOnly {
 			extra.knowledgeScope = nil
 			extra.restriction = turn.WebOnlyRestriction()
@@ -626,10 +630,15 @@ func (x *ADKExecutor) agentName(definition *auraagent.Definition) string {
 func (x *ADKExecutor) buildRunnerWithModel(ctx context.Context, sessionService session.Service, definition *auraagent.Definition, model adkmodel.LLM, recallAttached bool, ownerContext string, extra *turnContext) (*runner.Runner, error) {
 	if x.ledger != nil {
 		access := turnAccessFromContext(ctx)
+		budgetPool := usage.PoolChat
+		if access.origin == turn.OriginProactive {
+			budgetPool = usage.PoolProactive
+		}
 		wrapped, werr := usage.NewBudgeted(model, x.ledger, x.modelDefinitionID, usage.Attribution{
 			AgentID:        definition.ID,
 			PrincipalID:    access.principalID,
 			PrincipalClass: string(access.class),
+			BudgetPool:     budgetPool,
 		}, x.logger)
 		if werr != nil {
 			return nil, fmt.Errorf("wrap model with budget: %w", werr)

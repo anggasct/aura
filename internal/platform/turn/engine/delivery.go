@@ -18,7 +18,7 @@ func hasChannelDestination(req *turn.TurnRequest) bool {
 		return false
 	}
 	switch req.Origin {
-	case turn.OriginTerminal, turn.OriginInternal, turn.OriginWebhook, turn.OriginHTTP, turn.OriginChild, turn.OriginSchedule, turn.OriginWorkflow:
+	case turn.OriginTerminal, turn.OriginInternal, turn.OriginWebhook, turn.OriginHTTP, turn.OriginChild, turn.OriginSchedule, turn.OriginWorkflow, turn.OriginProactive:
 		return false
 	}
 	return len(req.ReplyContext) > 0

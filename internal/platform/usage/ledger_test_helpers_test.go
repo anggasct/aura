@@ -27,7 +27,7 @@ func newTestLedgerWithDB(t *testing.T, dailyCap, monthlyCap int64) (*Ledger, *sq
 	if err := reg.Put(auxiliary); err != nil {
 		t.Fatal(err)
 	}
-	l, err := NewLedger(db, LedgerOptions{
+	l, err := NewLedger(db, &LedgerOptions{
 		Prices:           reg,
 		Currency:         "USD",
 		DailyCapMicros:   dailyCap,

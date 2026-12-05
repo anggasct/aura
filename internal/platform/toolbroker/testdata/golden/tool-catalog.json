@@ -3728,6 +3728,765 @@
       "untrusted_output": true
     },
     {
+      "key": "aura_proactive_budget@v1",
+      "name": "aura_proactive_budget",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Set daily and monthly proactive budget caps in USD micros",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/proactive.budget/v1",
+        "type": "object",
+        "properties": {
+          "daily_micros": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "daily proactive cap in USD micros (1000000 = $1)"
+          },
+          "monthly_micros": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "monthly proactive cap in USD micros"
+          }
+        },
+        "required": [
+          "daily_micros",
+          "monthly_micros"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "daily_micros",
+        "monthly_micros"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "proactive.budget",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_proactive_configure@v1",
+      "name": "aura_proactive_configure",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Enable, disable, or configure proactive checks and briefs",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/proactive.configure/v1",
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "enable or disable proactive checks"
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 86400,
+            "description": "check interval in seconds (60..86400)"
+          },
+          "timezone": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "IANA timezone for briefs and triggers"
+          },
+          "destination": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "broadcast destination alias"
+          },
+          "morning_brief": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "morning brief HH:MM or empty to disable"
+          },
+          "evening_brief": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "evening brief HH:MM or empty to disable"
+          },
+          "brief_topics": {
+            "type": "array",
+            "description": "Brief topics",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "sources": {
+            "type": "array",
+            "description": "Enabled sources",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "urgent_rules": {
+            "type": "array",
+            "description": "Owner urgent rules that elevate matching findings to urgent priority.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "category": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "contains": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                }
+              },
+              "required": [
+                "contains"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "enabled",
+        "interval_seconds",
+        "timezone",
+        "destination",
+        "morning_brief",
+        "evening_brief",
+        "brief_topics",
+        "sources",
+        "urgent_rules"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "proactive.configure",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_proactive_run@v1",
+      "name": "aura_proactive_run",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Run a proactive check or brief immediately",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/proactive.run/v1",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "periodic",
+              "morning_brief",
+              "evening_brief"
+            ],
+            "description": "run kind",
+            "default": "periodic"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "kind"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "proactive.run",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_proactive_runs@v1",
+      "name": "aura_proactive_runs",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List proactive check and brief audit history",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/proactive.runs/v1",
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "maximum rows",
+            "default": 50
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "proactive.runs",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_proactive_status@v1",
+      "name": "aura_proactive_status",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show proactive status, schedule, sources, and budget",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/proactive.status/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "proactive.status",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_proactive_suppress@v1",
+      "name": "aura_proactive_suppress",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Add, list, or delete suppression rules for repeated findings",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/proactive.suppress/v1",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "list",
+              "delete"
+            ],
+            "description": "suppress action",
+            "default": "add"
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "suppression rule id for delete"
+          },
+          "pattern": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "pattern or fingerprint to suppress"
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional source scope"
+          },
+          "category": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional category scope"
+          },
+          "match_type": {
+            "type": "string",
+            "enum": [
+              "contains",
+              "exact",
+              "fingerprint"
+            ],
+            "description": "match mode",
+            "default": "contains"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "optional reason"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "action",
+        "id",
+        "pattern",
+        "source",
+        "category",
+        "match_type",
+        "reason"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "proactive.suppress",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_proactive_trigger_add@v1",
+      "name": "aura_proactive_trigger_add",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Create a conditional, one-off, or recurring trigger",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/proactive.trigger-add/v1",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "trigger name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "conditional",
+              "one_off",
+              "recurring"
+            ],
+            "description": "trigger kind",
+            "default": "conditional"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "any",
+              "approvals",
+              "workflows",
+              "schedule",
+              "email",
+              "web",
+              "mcp"
+            ],
+            "description": "target source",
+            "default": "any"
+          },
+          "condition": {
+            "type": "object",
+            "description": "Structured trigger condition evaluated deterministically first with optional read-only model judgment.",
+            "properties": {
+              "match": {
+                "type": "string",
+                "enum": [
+                  "all",
+                  "any"
+                ]
+              },
+              "predicates": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "eq",
+                        "neq",
+                        "contains",
+                        "regex",
+                        "lt",
+                        "lte",
+                        "gt",
+                        "gte",
+                        "exists"
+                      ]
+                    },
+                    "value": {
+                      "type": "string",
+                      "maxLength": 512
+                    }
+                  },
+                  "required": [
+                    "field",
+                    "op"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "url": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "mcp_server": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "mcp_tool": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "mcp_args": {
+                "type": "object"
+              },
+              "judge_prompt": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "message": {
+                "type": "string",
+                "maxLength": 1024
+              }
+            },
+            "additionalProperties": false
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "urgent"
+            ],
+            "description": "alert priority",
+            "default": "info"
+          },
+          "schedule_expr": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "recurring interval (e.g. 1h) or daily@HH:MM"
+          },
+          "fire_at": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "RFC3339 fire time for one_off trigger"
+          },
+          "expires_at": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional RFC3339 expiry time"
+          },
+          "cooldown_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "minimum seconds between fires"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "name",
+        "kind",
+        "source",
+        "condition",
+        "priority",
+        "schedule_expr",
+        "fire_at",
+        "expires_at",
+        "cooldown_seconds"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "proactive.trigger-add",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_proactive_trigger_list@v1",
+      "name": "aura_proactive_trigger_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List proactive triggers",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/proactive.trigger-list/v1",
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "paused",
+              "fired",
+              "expired"
+            ],
+            "description": "optional state filter"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "maximum rows",
+            "default": 50
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "state",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "proactive.trigger-list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_proactive_trigger_update@v1",
+      "name": "aura_proactive_trigger_update",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Pause, resume, edit, or delete a proactive trigger",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/proactive.trigger-update/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "trigger id"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "edit",
+              "pause",
+              "resume",
+              "delete"
+            ],
+            "description": "state transition action",
+            "default": "edit"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "updated trigger name"
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "urgent"
+            ],
+            "description": "updated priority"
+          },
+          "condition": {
+            "type": "object",
+            "description": "Structured trigger condition evaluated deterministically first with optional read-only model judgment.",
+            "properties": {
+              "match": {
+                "type": "string",
+                "enum": [
+                  "all",
+                  "any"
+                ]
+              },
+              "predicates": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "eq",
+                        "neq",
+                        "contains",
+                        "regex",
+                        "lt",
+                        "lte",
+                        "gt",
+                        "gte",
+                        "exists"
+                      ]
+                    },
+                    "value": {
+                      "type": "string",
+                      "maxLength": 512
+                    }
+                  },
+                  "required": [
+                    "field",
+                    "op"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "url": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "mcp_server": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "mcp_tool": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "mcp_args": {
+                "type": "object"
+              },
+              "judge_prompt": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "message": {
+                "type": "string",
+                "maxLength": 1024
+              }
+            },
+            "additionalProperties": false
+          },
+          "schedule_expr": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "updated recurring schedule"
+          },
+          "expires_at": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "updated RFC3339 expiry or empty"
+          },
+          "cooldown_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "updated cooldown seconds"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id",
+        "action",
+        "name",
+        "priority",
+        "condition",
+        "schedule_expr",
+        "expires_at",
+        "cooldown_seconds"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "proactive.trigger-update",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_profile_accept@v1",
       "name": "aura_profile_accept",
       "version": "v1",
@@ -9160,6 +9919,150 @@
     },
     {
       "tool_name": "aura_plugin_search",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_proactive_budget",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_proactive_configure",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_proactive_run",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_proactive_runs",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_proactive_status",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_proactive_suppress",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_proactive_trigger_add",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_proactive_trigger_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_proactive_trigger_update",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/turn"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 const finalMessageAction = "final-message"
@@ -47,7 +48,12 @@ func (e *Engine) endOf(ctxErr, execErr error) turnEnd {
 	case execErr != nil:
 		code, ok := fault.CodeOf[turn.ErrorCode](execErr)
 		if !ok {
-			code = turn.ErrorCodeRuntimeInternal
+			switch {
+			case fault.HasCode(execErr, usage.ErrorCodePoolBudgetExceeded), fault.HasCode(execErr, usage.ErrorCodeBudgetExceeded):
+				code = turn.ErrorCodeBudgetExhausted
+			default:
+				code = turn.ErrorCodeRuntimeInternal
+			}
 		}
 		return turnEnd{code: code, detail: "turn execution failed: " + execErr.Error()}
 	default:

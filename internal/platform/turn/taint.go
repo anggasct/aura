@@ -43,6 +43,7 @@ const (
 	TaintSourceToolResult     TaintSource = "tool_result"
 	TaintSourceLegacy         TaintSource = "legacy"
 	TaintSourceTriggerPayload TaintSource = "trigger_payload"
+	TaintSourceProactive      TaintSource = "proactive"
 )
 
 const MaxTaintDetailBytes = 120
@@ -113,6 +114,8 @@ func (m TaintMark) label() string {
 		return "content this conversation held before taint tracking"
 	case TaintSourceTriggerPayload:
 		return "a trigger pre-check script payload"
+	case TaintSourceProactive:
+		return "a proactive background check"
 	default:
 		return "content from outside your control"
 	}
@@ -166,7 +169,8 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceWorkspace,
 		TaintSourceToolResult,
 		TaintSourceLegacy,
-		TaintSourceTriggerPayload:
+		TaintSourceTriggerPayload,
+		TaintSourceProactive:
 		return true
 	default:
 		return false
@@ -186,7 +190,8 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceKnowledgeScope,
 		TaintSourceRelayedInput,
 		TaintSourceAttachment,
-		TaintSourceTriggerPayload:
+		TaintSourceTriggerPayload,
+		TaintSourceProactive:
 		return true
 	default:
 		return false
@@ -238,6 +243,8 @@ func (r *TurnRequest) AdmissionTaint() (TaintMark, bool) {
 	switch {
 	case r == nil:
 		return TaintMark{Source: TaintSourceOrigin}, true
+	case r.Origin == OriginProactive:
+		return TaintMark{Source: TaintSourceProactive}, true
 	case !authoredInputOrigin(r.Origin):
 		return TaintMark{Source: TaintSourceOrigin, Detail: boundedDetail(string(r.Origin))}, true
 	case r.UntrustedContext != nil:

@@ -15,16 +15,19 @@ import (
 type Origin string
 
 const (
-	OriginTerminal Origin = "terminal"
-	OriginInternal Origin = "internal"
-	OriginWebhook  Origin = "webhook"
-	OriginHTTP     Origin = "http"
-	OriginChild    Origin = "child"
-	OriginSchedule Origin = "schedule"
-	OriginWorkflow Origin = "workflow"
+	OriginTerminal  Origin = "terminal"
+	OriginInternal  Origin = "internal"
+	OriginWebhook   Origin = "webhook"
+	OriginHTTP      Origin = "http"
+	OriginChild     Origin = "child"
+	OriginSchedule  Origin = "schedule"
+	OriginWorkflow  Origin = "workflow"
+	OriginProactive Origin = "proactive"
 
 	TriggerPayloadStart = "[untrusted_trigger_payload"
 	TriggerPayloadEnd   = "[/untrusted_trigger_payload]"
+	ProactiveDataStart  = "[untrusted_proactive_data"
+	ProactiveDataEnd    = "[/untrusted_proactive_data]"
 )
 
 func (o Origin) OnChannel(name string) bool {
@@ -32,7 +35,7 @@ func (o Origin) OnChannel(name string) bool {
 }
 
 func (o Origin) Unattended() bool {
-	return o == OriginSchedule || o == OriginHTTP
+	return o == OriginSchedule || o == OriginHTTP || o == OriginProactive
 }
 
 type Budget struct {

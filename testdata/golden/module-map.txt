@@ -107,6 +107,7 @@ internal/modules/
   internal/modules/plugin/auth/authtest
   internal/modules/plugin/connector
   internal/modules/plugin/wire
+  internal/modules/proactive
   internal/modules/profile
   internal/modules/profile/profiletest
   internal/modules/schedule

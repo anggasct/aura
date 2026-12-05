@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
 type Status struct {
@@ -57,12 +59,74 @@ func (l *Ledger) Status(ctx context.Context) (*Status, error) {
 		return nil, err
 	}
 
-	if err := l.db.QueryRowContext(ctx, `
+	if err := sqlite.Conn(ctx, l.db).QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM usage_reservation WHERE state = ?`, stateActive).
 		Scan(&st.ActiveReservations); err != nil {
 		return nil, fmt.Errorf("usage: count active reservations: %w", err)
 	}
 	return st, nil
+}
+
+func (l *Ledger) PoolStatus(ctx context.Context, pool string) (*Status, error) {
+	if l == nil {
+		return nil, codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
+	}
+	normalized, err := normalizePool(pool)
+	if err != nil {
+		return nil, err
+	}
+	now := l.now()
+	day, month := windowKeys(now)
+	conn := sqlite.Conn(ctx, l.db)
+	dailyCap, monthlyCap, err := l.poolCaps(ctx, conn, normalized)
+	if err != nil {
+		return nil, err
+	}
+	st := &Status{
+		Day:              day,
+		Month:            month,
+		DailyCapMicros:   dailyCap,
+		MonthlyCapMicros: monthlyCap,
+	}
+	if err := l.windowBreakdown(ctx, `r.budget_pool = ? AND r.window_day = ? AND r.window_month = ?`,
+		[]any{normalized, day, month}, &st.DayReservedMicros, &st.DaySettledMicros); err != nil {
+		return nil, err
+	}
+	if err := l.windowBreakdown(ctx, `r.budget_pool = ? AND r.window_month = ?`,
+		[]any{normalized, month}, &st.MonthReservedMicros, &st.MonthSettledMicros); err != nil {
+		return nil, err
+	}
+	if err := conn.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM usage_reservation WHERE budget_pool = ? AND state = ?`, normalized, stateActive).
+		Scan(&st.ActiveReservations); err != nil {
+		return nil, fmt.Errorf("usage: count active pool reservations: %w", err)
+	}
+	return st, nil
+}
+
+func (l *Ledger) SetPoolCap(ctx context.Context, pool string, dailyMicros, monthlyMicros int64) error {
+	if l == nil {
+		return codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
+	}
+	if pool != PoolProactive {
+		return codedError(ErrorCodeInvalidArgument, fmt.Sprintf("usage: pool %q does not support custom caps", pool), nil)
+	}
+	if dailyMicros < 0 || monthlyMicros < 0 {
+		return codedError(ErrorCodeInvalidArgument, "usage: pool budget caps must not be negative", nil)
+	}
+	now := fmtTime(l.now())
+	_, err := sqlite.Conn(ctx, l.db).ExecContext(ctx, `
+		INSERT INTO usage_pool_cap (pool, daily_cap_micros, monthly_cap_micros, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(pool) DO UPDATE SET
+			daily_cap_micros = excluded.daily_cap_micros,
+			monthly_cap_micros = excluded.monthly_cap_micros,
+			updated_at = excluded.updated_at`,
+		pool, dailyMicros, monthlyMicros, now)
+	if err != nil {
+		return fmt.Errorf("usage: save pool cap: %w", err)
+	}
+	return nil
 }
 
 func (l *Ledger) windowBreakdown(ctx context.Context, where string, args []any, reserved, settled *int64) error {
@@ -74,7 +138,7 @@ func (l *Ledger) windowBreakdown(ctx context.Context, where string, args []any, 
 		LEFT JOIN usage_entry e ON e.reservation_id = r.id
 		WHERE ` + where + ` AND r.state IN (?, ?, ?)`
 	full := append(append([]any{stateActive, stateExpired}, args...), stateActive, stateExpired, stateSettled)
-	if err := l.db.QueryRowContext(ctx, query, full...).Scan(reserved, settled); err != nil {
+	if err := sqlite.Conn(ctx, l.db).QueryRowContext(ctx, query, full...).Scan(reserved, settled); err != nil {
 		return fmt.Errorf("usage: read window breakdown: %w", err)
 	}
 	return nil

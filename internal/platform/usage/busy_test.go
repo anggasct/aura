@@ -35,7 +35,7 @@ func TestReserveRetriesWhileWriteLockHeld(t *testing.T) {
 	if err := reg.Put(testPrice("primary")); err != nil {
 		t.Fatal(err)
 	}
-	l, err := NewLedger(db, LedgerOptions{
+	l, err := NewLedger(db, &LedgerOptions{
 		Prices:           reg,
 		Currency:         "USD",
 		DailyCapMicros:   1000000,

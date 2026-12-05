@@ -27,7 +27,7 @@ func newBudgetTestLedger(t *testing.T, db *sql.DB, dailyCapMicros int64) *usage.
 	}); err != nil {
 		t.Fatalf("register price: %v", err)
 	}
-	ledger, err := usage.NewLedger(db, usage.LedgerOptions{
+	ledger, err := usage.NewLedger(db, &usage.LedgerOptions{
 		Prices:           reg,
 		Currency:         "USD",
 		DailyCapMicros:   dailyCapMicros,
@@ -139,7 +139,7 @@ func TestADKExecutorBudgetAttributesAndCapsPrincipal(t *testing.T) {
 	modelName, models := fakeModelSet(model)
 	db, sessions, _ := newSessionTestDB(t)
 	reg := usage.NewPriceRegistry()
-	ledger, err := usage.NewLedger(db, usage.LedgerOptions{Prices: reg, PrincipalCaps: map[string]int64{"trusted": 1_000_000, "public": 1}})
+	ledger, err := usage.NewLedger(db, &usage.LedgerOptions{Prices: reg, PrincipalCaps: map[string]int64{"trusted": 1_000_000, "public": 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

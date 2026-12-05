@@ -43,14 +43,18 @@ func PrincipalTokenCaps(access *principal.Config) map[string]int64 {
 }
 
 func NewTurnLedger(cfg Config, access *principal.Config, db *sql.DB, prices *PriceRegistry, logger *slog.Logger) (*Ledger, error) {
-	return NewLedger(db, LedgerOptions{
+	return NewLedger(db, &LedgerOptions{
 		Prices:           prices,
 		Currency:         cfg.Currency,
 		DailyCapMicros:   cfg.DailyBudgetMicros,
 		MonthlyCapMicros: cfg.MonthlyBudgetMicros,
-		ReservationTTL:   time.Duration(cfg.ReservationTTL),
-		PrincipalCaps:    PrincipalTokenCaps(access),
-		Logger:           logger,
+		Pools: &PoolCaps{
+			ProactiveDailyMicros:   cfg.ProactiveDailyBudgetMicros,
+			ProactiveMonthlyMicros: cfg.ProactiveMonthlyBudgetMicros,
+		},
+		ReservationTTL: time.Duration(cfg.ReservationTTL),
+		PrincipalCaps:  PrincipalTokenCaps(access),
+		Logger:         logger,
 	})
 }
 

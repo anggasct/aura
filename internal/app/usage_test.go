@@ -49,7 +49,7 @@ func seedUsage(t *testing.T, dataRoot string) {
 	if err := reg.Put(price); err != nil {
 		t.Fatal(err)
 	}
-	ledger, err := usage.NewLedger(db, usage.LedgerOptions{
+	ledger, err := usage.NewLedger(db, &usage.LedgerOptions{
 		Prices: reg, Currency: "USD", DailyCapMicros: 1000000, MonthlyCapMicros: 10000000, ReservationTTL: time.Hour,
 	})
 	if err != nil {

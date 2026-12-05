@@ -27,6 +27,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - plan: Plan-then-approve-then-execute mode: start (owner), show (owner), approve (owner), reject (owner), execute (owner), cancel (owner)
 - plugin: Install, review and approve plugins: approve^, disable?, install?, list, login (host), logout (owner), reload (owner), remove^, review, search
 - principal: Inspect and erase people who talk to your personas: forget (owner), list (owner), show (owner)
+- proactive: Manage proactive checks, briefs, triggers, and budget: status, configure?, budget?, trigger-add?, trigger-list, trigger-update?, suppress?, runs, run?
 - profile: Inspect and manage the learned owner profile: accept^, delete^, list, reject?, review, set^, show
 - security: Manage owner approval and sandbox modes: status (owner), approval (owner), sandbox (owner), reset (owner)
 - sessions: Fork, replay, compact, and export durable sessions: fork (host), replay (host), transcript (host), export (host), compact?
@@ -40,3 +41,4 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 # Running on its own
 - limitations: failed tools, missing capabilities, and turn errors are recorded automatically in the limitation journal (limitations group).
 - memory: past conversations are recalled into your context when they match (memory group).
+- proactive: periodic checks, briefs, and triggers run on a separate budget when enabled (proactive group).

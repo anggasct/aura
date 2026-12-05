@@ -325,7 +325,7 @@ func TestExpireStaleAndReconcile(t *testing.T) {
 	db := l.db
 	reg := l.prices
 	now := time.Date(2026, 7, 15, 14, 0, 0, 0, time.UTC) // +2h
-	l2, err := NewLedger(db, LedgerOptions{
+	l2, err := NewLedger(db, &LedgerOptions{
 		Prices:           reg,
 		Currency:         "USD",
 		DailyCapMicros:   1000000,
@@ -510,7 +510,7 @@ func TestRestartPreservesCapState(t *testing.T) {
 	r2 := reserve(t, l, "inv-2", 0, 100, 200)
 	_ = r2
 
-	l2, err := NewLedger(l.db, LedgerOptions{
+	l2, err := NewLedger(l.db, &LedgerOptions{
 		Prices:           l.prices,
 		Currency:         "USD",
 		DailyCapMicros:   1000000,
