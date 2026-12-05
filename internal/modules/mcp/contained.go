@@ -54,6 +54,11 @@ type sessionTransport struct {
 }
 
 func (c *Client) closeContainedLocked(ctx context.Context) {
+	if c.unconfinedCancel != nil {
+		cancel := c.unconfinedCancel
+		c.unconfinedCancel = nil
+		cancel()
+	}
 	if c.containedSession == nil {
 		return
 	}
@@ -69,9 +74,13 @@ func (c *Client) containedTransport(ctx context.Context) (sdk.Transport, error) 
 	if c.sessionStarter == nil {
 		return nil, Errorf(ErrServerUnavailable, "server %q has no session containment configured", c.cfg.Name)
 	}
-	workingDir, err := os.Getwd()
-	if err != nil {
-		return nil, Errorf(ErrServerUnavailable, "working directory is not available")
+	workingDir := c.cfg.WorkingDir
+	if workingDir == "" {
+		var err error
+		workingDir, err = os.Getwd()
+		if err != nil {
+			return nil, Errorf(ErrServerUnavailable, "working directory is not available")
+		}
 	}
 	environment := make(map[string]string, len(c.cfg.Environment))
 	for key, value := range c.cfg.Environment {

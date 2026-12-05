@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
@@ -35,6 +36,8 @@ type ServerConfig struct {
 	Transport        string                    `json:"transport"`
 	Command          string                    `json:"command,omitempty"`
 	Args             []string                  `json:"args,omitempty"`
+	WorkingDir       string                    `json:"working_dir,omitempty"`
+	Unconfined       bool                      `json:"unconfined,omitempty"`
 	Environment      map[string]string         `json:"environment,omitempty"`
 	Capabilities     []string                  `json:"capabilities,omitempty"`
 	StartupTimeout   configkit.Duration        `json:"startup_timeout,omitempty"`
@@ -158,6 +161,11 @@ func ValidateServer(s *ServerConfig, field string) error {
 		} else if !filepath.IsAbs(s.Command) {
 			problems = append(problems, configkit.Invalid(field+".command", "must be an absolute path"))
 		}
+		if s.WorkingDir != "" {
+			if strings.ContainsRune(s.WorkingDir, '\x00') || !filepath.IsAbs(s.WorkingDir) || filepath.Clean(s.WorkingDir) != s.WorkingDir {
+				problems = append(problems, configkit.Invalid(field+".working_dir", "must be a clean absolute path"))
+			}
+		}
 		if s.URL != "" {
 			problems = append(problems, configkit.Invalid(field+".url", "is not allowed for stdio transport"))
 		}
@@ -176,6 +184,12 @@ func ValidateServer(s *ServerConfig, field string) error {
 		if s.Command != "" || len(s.Args) > 0 {
 			problems = append(problems, configkit.Invalid(field+".command", "and args are not allowed for streamable_http transport"))
 		}
+		if s.WorkingDir != "" {
+			problems = append(problems, configkit.Invalid(field+".working_dir", "is only allowed for stdio transport"))
+		}
+		if s.Unconfined {
+			problems = append(problems, configkit.Invalid(field+".unconfined", "is only allowed for stdio transport"))
+		}
 		if s.ConnectTimeout != nil && *s.ConnectTimeout <= 0 {
 			problems = append(problems, configkit.Invalid(field+".connect_timeout", "must be positive"))
 		}
@@ -187,6 +201,12 @@ func ValidateServer(s *ServerConfig, field string) error {
 			problems = append(problems, configkit.Invalid(field+".url", "is required for legacy_sse transport"))
 		} else if err := egress.ValidateBaseURL(s.URL); err != nil {
 			problems = append(problems, configkit.Invalid(field+".url", "is invalid: "+err.Error()))
+		}
+		if s.WorkingDir != "" {
+			problems = append(problems, configkit.Invalid(field+".working_dir", "is only allowed for stdio transport"))
+		}
+		if s.Unconfined {
+			problems = append(problems, configkit.Invalid(field+".unconfined", "is only allowed for stdio transport"))
 		}
 		if s.ConnectTimeout != nil && *s.ConnectTimeout <= 0 {
 			problems = append(problems, configkit.Invalid(field+".connect_timeout", "must be positive"))

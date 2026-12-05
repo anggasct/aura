@@ -6,9 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +40,7 @@ type Client struct {
 	observer         Observer
 	sessionStarter   SessionStarter
 	containedSession ContainedSession
+	unconfinedCancel context.CancelFunc
 	streamCancel     context.CancelFunc
 	protocolVersion  string
 	restarts         []time.Time
@@ -172,12 +178,18 @@ func (c *Client) connectLocked(ctx context.Context, customTransport sdk.Transpor
 	if transport == nil {
 		switch c.cfg.Transport {
 		case TransportStdio:
-			contained, err := c.containedTransport(ctx)
+			var stdio sdk.Transport
+			var err error
+			if c.cfg.Unconfined {
+				stdio, err = c.unconfinedTransport(ctx)
+			} else {
+				stdio, err = c.containedTransport(ctx)
+			}
 			if err != nil {
 				c.observeFailure(ctx, start, c.protocolVersion, "", err)
 				return err
 			}
-			transport = contained
+			transport = stdio
 		case TransportStreamableHTTP:
 			streamable, err := c.streamableTransport(ctx)
 			if err != nil {
@@ -283,6 +295,83 @@ func (c *Client) connectLocked(ctx context.Context, customTransport sdk.Transpor
 
 func maxMessageBytes(cfg *ServerConfig) int64 {
 	return int64(cfg.MaxMessageSize)
+}
+
+var safeUnconfinedEnvKeys = []string{
+	"HOME",
+	"USER",
+	"LOGNAME",
+	"PATH",
+	"LANG",
+	"LC_ALL",
+	"LC_CTYPE",
+	"TERM",
+	"TMPDIR",
+	"SHELL",
+	"XDG_CONFIG_HOME",
+	"XDG_DATA_HOME",
+	"XDG_CACHE_HOME",
+	"XDG_STATE_HOME",
+	"XDG_RUNTIME_DIR",
+}
+
+func buildUnconfinedEnv(extra map[string]string) []string {
+	merged := make(map[string]string, len(safeUnconfinedEnvKeys)+len(extra))
+	for _, key := range safeUnconfinedEnvKeys {
+		if val, ok := os.LookupEnv(key); ok {
+			merged[key] = val
+		}
+	}
+	for key, val := range extra {
+		if key == "" || strings.ContainsAny(key, "=\x00") || strings.ContainsRune(val, '\x00') {
+			continue
+		}
+		merged[key] = val
+	}
+	keys := slices.Sorted(maps.Keys(merged))
+	out := make([]string, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, key+"="+merged[key])
+	}
+	return out
+}
+
+func (c *Client) unconfinedTransport(ctx context.Context) (sdk.Transport, error) {
+	if ctx == nil {
+		return nil, Errorf(ErrConfigInvalid, "context must not be nil")
+	}
+	if !filepath.IsAbs(c.cfg.Command) {
+		return nil, Errorf(ErrConfigInvalid, "server %q command must be an absolute path", c.cfg.Name)
+	}
+	resolved, err := filepath.EvalSymlinks(c.cfg.Command)
+	if err != nil || !filepath.IsAbs(resolved) {
+		return nil, Errorf(ErrServerUnavailable, "server %q executable could not be resolved", c.cfg.Name)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return nil, Errorf(ErrServerUnavailable, "server %q executable is not runnable", c.cfg.Name)
+	}
+	workingDir := c.cfg.WorkingDir
+	if workingDir == "" {
+		workingDir, err = os.Getwd()
+		if err != nil {
+			return nil, Errorf(ErrServerUnavailable, "working directory is not available")
+		}
+	}
+	dirInfo, err := os.Stat(workingDir)
+	if err != nil || !dirInfo.IsDir() {
+		return nil, Errorf(ErrServerUnavailable, "server %q working directory is unavailable", c.cfg.Name)
+	}
+	c.closeContainedLocked(ctx)
+	procCtx, procCancel := context.WithCancel(context.WithoutCancel(ctx))
+	cmd := exec.CommandContext(procCtx, resolved, c.cfg.Args...)
+	cmd.Dir = workingDir
+	cmd.Env = buildUnconfinedEnv(c.cfg.Environment)
+	c.unconfinedCancel = procCancel
+	return &sdk.CommandTransport{
+		Command:           cmd,
+		TerminateDuration: 2 * time.Second,
+	}, nil
 }
 
 func (c *Client) streamRetries() int {
