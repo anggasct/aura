@@ -21,9 +21,11 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 type pipeTransport struct {
@@ -941,15 +943,160 @@ func TestLSPConfigProfilesAndSandboxSpec(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected go profile")
 	}
-	spec := buildSandboxSpec(&goProf, "/usr/local/bin/gopls", "/workspace", &cfg)
-	if spec.Profile != sandbox.ProfileReadOnly || spec.AllowNetwork {
+	scratch := "/tmp/aura-lsp-scratch"
+	spec := buildSandboxSpec(&goProf, "/usr/local/bin/gopls", "/workspace", scratch, &cfg)
+	if spec.Profile != sandbox.ProfileBase || spec.AllowNetwork {
 		t.Fatalf("unexpected sandbox profile/network: %+v", spec)
+	}
+	if spec.WorkingDir != scratch {
+		t.Fatalf("sandbox WorkingDir = %q, want scratch dir %q", spec.WorkingDir, scratch)
+	}
+	if !slices.Contains(spec.ReadOnlyPaths, "/workspace") {
+		t.Fatalf("workspace root must be mounted read-only: %v", spec.ReadOnlyPaths)
 	}
 	if slices.Contains(spec.ReadOnlyPaths, "/lib64") || slices.Contains(spec.ReadOnlyPaths, "/etc") {
 		t.Fatalf("sandbox ReadOnlyPaths must not hardcode /lib64 or /etc: %v", spec.ReadOnlyPaths)
 	}
-	if spec.Limits.MemoryBytes <= 0 || spec.Limits.MaxOpenFiles <= 0 || spec.Limits.MaxProcesses <= 0 || !spec.Limits.NoProcessRlimit || spec.Limits.Timeout <= 0 {
+	if !slices.Contains(spec.AllowEnv, "GOPROXY=off") || !slices.Contains(spec.AllowEnv, "HOME="+scratch) {
+		t.Fatalf("sandbox AllowEnv missing GOPROXY=off or scratch HOME: %v", spec.AllowEnv)
+	}
+	if spec.Limits.MemoryBytes < (1<<30) || spec.Limits.MaxOpenFiles < 512 || spec.Limits.MaxProcesses < 64 || !spec.Limits.NoProcessRlimit || spec.Limits.Timeout <= 0 {
 		t.Fatalf("unexpected sandbox limits: %+v", spec.Limits)
+	}
+}
+
+func TestLSPAbsoluteWorkspaceAndUnconfinedMode(t *testing.T) {
+	wsReal, _ := setupLSPWorkspace(t)
+	outsideDir := t.TempDir()
+	outsideReal, err := filepath.EvalSymlinks(outsideDir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(outside): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideReal, "main.go"), []byte("package outside\n\nfunc run() {}\n"), 0o600); err != nil {
+		t.Fatalf("write outside main.go: %v", err)
+	}
+
+	var confinedStarts, unconfinedStarts atomic.Int32
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.RequestTimeout = configkit.Duration(2 * time.Second)
+
+	allowUnconfined := false
+	mgr, err := NewManager(t.Context(), &ManagerOptions{
+		Config:            cfg,
+		Workspace:         wsReal,
+		Starter:           startFakeLSPServer(wsReal, fakeLSPBehavior{}, &confinedStarts),
+		UnconfinedStarter: startFakeLSPServer(outsideReal, fakeLSPBehavior{}, &unconfinedStarts),
+		Resolver:          func(_ *Profile) (string, error) { return "/usr/bin/gopls", nil },
+		Unconfined: func(_ context.Context, _ principal.Class, _ turn.Origin) bool {
+			return allowUnconfined
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+
+	if _, err := mgr.Query(t.Context(), &QueryRequest{
+		OwnerID:   "owner-1",
+		SessionID: "s1",
+		Operation: OpDefinition,
+		Workspace: wsReal,
+		File:      filepath.Join(wsReal, "main.go"),
+		Line:      1,
+		Column:    1,
+	}); err != nil {
+		t.Fatalf("absolute workspace equal to configured root should succeed: %v", err)
+	}
+	if confinedStarts.Load() != 1 || unconfinedStarts.Load() != 0 {
+		t.Fatalf("expected confined starter=1 unconfined=0, got %d/%d", confinedStarts.Load(), unconfinedStarts.Load())
+	}
+
+	if _, err := mgr.Query(t.Context(), &QueryRequest{
+		OwnerID:   "owner-1",
+		SessionID: "s1",
+		Operation: OpDefinition,
+		Workspace: outsideReal,
+		File:      "main.go",
+		Line:      1,
+		Column:    1,
+	}); !fault.HasCode(err, ErrorCodePolicyDenied) {
+		t.Fatalf("outside absolute workspace in confined mode err = %v, want policy_denied", err)
+	}
+
+	allowUnconfined = true
+	if _, err := mgr.Query(t.Context(), &QueryRequest{
+		OwnerID:        "member-1",
+		SessionID:      "s1",
+		PrincipalClass: principal.ClassTrusted,
+		Origin:         turn.OriginTerminal,
+		Operation:      OpDefinition,
+		Workspace:      outsideReal,
+		File:           "main.go",
+		Line:           1,
+		Column:         1,
+	}); !fault.HasCode(err, ErrorCodePolicyDenied) {
+		t.Fatalf("non-owner principal must remain confined, err = %v", err)
+	}
+	if _, err := mgr.Query(t.Context(), &QueryRequest{
+		OwnerID:        "owner-1",
+		SessionID:      "s1",
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginWebhook,
+		Operation:      OpDefinition,
+		Workspace:      outsideReal,
+		File:           "main.go",
+		Line:           1,
+		Column:         1,
+	}); !fault.HasCode(err, ErrorCodePolicyDenied) {
+		t.Fatalf("webhook origin must remain confined, err = %v", err)
+	}
+	if _, confErr := mgr.Query(t.Context(), &QueryRequest{
+		OwnerID:        "owner-1",
+		SessionID:      "s1",
+		PrincipalClass: principal.ClassTrusted,
+		Origin:         turn.OriginTerminal,
+		Operation:      OpDefinition,
+		Workspace:      "/etc/.." + wsReal,
+		File:           "main.go",
+		Line:           1,
+		Column:         1,
+	}); !fault.HasCode(confErr, ErrorCodePolicyDenied) {
+		t.Fatalf("absolute path with .. traversal in confined mode must fail with policy_denied, got %v", confErr)
+	}
+	if _, err := mgr.Query(t.Context(), &QueryRequest{
+		OwnerID:        "owner-1",
+		SessionID:      "s1",
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Operation:      OpDefinition,
+		Workspace:      outsideReal,
+		File:           "main.go",
+		Line:           1,
+		Column:         1,
+	}); err != nil {
+		t.Fatalf("outside absolute workspace in owner unconfined mode should succeed: %v", err)
+	}
+	if unconfinedStarts.Load() != 1 {
+		t.Fatalf("expected unconfined starter=1, got %d", unconfinedStarts.Load())
+	}
+
+	home, _ := os.UserHomeDir()
+	tsProf, _ := LookupProfileExact("typescript")
+	tsSpec := buildSandboxSpec(&tsProf, "/usr/local/bin/typescript-language-server", "/workspace", "/tmp/scratch", &cfg)
+	if home != "" && slices.Contains(tsSpec.ReadOnlyPaths, filepath.Join(home, ".local")) {
+		t.Fatalf("typescript sandbox must never mount ~/.local: %v", tsSpec.ReadOnlyPaths)
+	}
+	rustProf, _ := LookupProfileExact("rust")
+	rustSpec := buildSandboxSpec(&rustProf, "/usr/local/bin/rust-analyzer", "/workspace", "/tmp/scratch", &cfg)
+	if home != "" && slices.Contains(rustSpec.ReadOnlyPaths, filepath.Join(home, ".cargo")) {
+		t.Fatalf("rust sandbox must never mount entire ~/.cargo: %v", rustSpec.ReadOnlyPaths)
+	}
+
+	t.Setenv("AURA_SECRET_CANARY", "top-secret-value")
+	env := buildUnconfinedLSPEnv("/home/ubuntu/go/bin/gopls")
+	if strings.Contains(strings.Join(env, "\n"), "AURA_SECRET_CANARY") {
+		t.Fatalf("unconfined LSP env leaked AURA secret: %v", env)
 	}
 }
 

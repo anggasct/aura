@@ -435,10 +435,11 @@ func (b *build) buildBuiltinTools(ctx context.Context) error {
 	}
 	if b.cfg.LSP.Enabled {
 		lspMod, err := lsptools.New(ctx, &lsptools.ManagerOptions{
-			Config:    b.cfg.LSP,
-			Workspace: toolsCfg.Workspace,
-			Vault:     resolvedAllSecrets(b.cfg),
-			Now:       b.clock.Now,
+			Config:     b.cfg.LSP,
+			Workspace:  toolsCfg.Workspace,
+			Vault:      resolvedAllSecrets(b.cfg),
+			Now:        b.clock.Now,
+			Unconfined: unconfinedFunc,
 		})
 		if err != nil {
 			return err

@@ -63,6 +63,8 @@ func (p *toolProvider) execute(ctx context.Context, req *toolbroker.ToolRequest,
 	}
 	q.OwnerID = req.PrincipalID
 	q.SessionID = req.SessionID
+	q.PrincipalClass = req.PrincipalClass
+	q.Origin = req.Origin
 	res, err := p.manager.Query(ctx, &q)
 	if err != nil {
 		return toolbroker.ToolResult{}, mapLSPError(err)
