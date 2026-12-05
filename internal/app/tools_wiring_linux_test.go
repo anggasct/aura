@@ -153,12 +153,12 @@ func TestExecutorOffersOnlyToolsWhoseCapabilityIsActive(t *testing.T) {
 	}{
 		{name: "no capability enabled", enabled: nil, gated: nil},
 		{name: "workspace read", enabled: []string{"workspace-read"}, gated: []string{"find_files", "grep_search", "inspect_image", "list_dir", "read_file"}},
-		{name: "workspace write", enabled: []string{"workspace-write"}, gated: []string{"edit_file", "write_file"}},
+		{name: "workspace write", enabled: []string{"workspace-write"}, gated: []string{"delete_file", "edit_file", "move_file", "write_file"}},
 		{name: "exec", enabled: []string{"exec-linux"}, gated: []string{"code_mode_run", "exec", "skill_run_script"}},
 		{name: "public web", enabled: []string{"public-web"}, gated: []string{"web_fetch"}},
 		{name: "provider search", enabled: []string{"provider-search"}, gated: []string{"web_search"}},
 		{name: "code interpreter", enabled: []string{"code-interpreter"}, gated: []string{"code_execute"}},
-		{name: "everything", enabled: []string{"exec-linux", "workspace-read", "workspace-write", "public-web", "provider-search", "code-interpreter"}, gated: []string{"code_execute", "code_mode_run", "edit_file", "exec", "find_files", "grep_search", "inspect_image", "list_dir", "read_file", "skill_run_script", "web_fetch", "web_search", "write_file"}},
+		{name: "everything", enabled: []string{"exec-linux", "workspace-read", "workspace-write", "public-web", "provider-search", "code-interpreter"}, gated: []string{"code_execute", "code_mode_run", "delete_file", "edit_file", "exec", "find_files", "grep_search", "inspect_image", "list_dir", "move_file", "read_file", "skill_run_script", "web_fetch", "web_search", "write_file"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -322,10 +322,10 @@ func TestBuiltinToolExecutorComposesBrokerAdapters(t *testing.T) {
 	}
 	registerFullCatalogProviders(t, executor.Broker())
 	definitions := executor.Definitions()
-	if len(definitions) != 29 {
-		t.Fatalf("builtin definitions = %d, want 29", len(definitions))
+	if len(definitions) != 31 {
+		t.Fatalf("builtin definitions = %d, want 31", len(definitions))
 	}
-	wantDefinitions := []string{"ask_question@v1", "cc_finish_run@v1", "cc_post_message@v1", "cc_read_board@v1", "cc_spawn_worker@v1", "cc_start_run@v1", "cc_update_steps@v1", "cc_verify_proposal@v1", "code_execute@v1", "code_mode_run@v1", "edit_file@v1", "email_send@v1", "exec@v1", "find_files@v1", "grep_search@v1", "handoff_to_owner@v1", "inspect_image@v1", "kb_read@v1", "kb_search@v1", "list_dir@v1", "read_file@v1", "skill_run_script@v1", "web_fetch@v1", "web_search@v1", "workflow_cancel@v1", "workflow_list@v1", "workflow_start@v1", "workflow_status@v1", "write_file@v1"}
+	wantDefinitions := []string{"ask_question@v1", "cc_finish_run@v1", "cc_post_message@v1", "cc_read_board@v1", "cc_spawn_worker@v1", "cc_start_run@v1", "cc_update_steps@v1", "cc_verify_proposal@v1", "code_execute@v1", "code_mode_run@v1", "delete_file@v1", "edit_file@v1", "email_send@v1", "exec@v1", "find_files@v1", "grep_search@v1", "handoff_to_owner@v1", "inspect_image@v1", "kb_read@v1", "kb_search@v1", "list_dir@v1", "move_file@v1", "read_file@v1", "skill_run_script@v1", "web_fetch@v1", "web_search@v1", "workflow_cancel@v1", "workflow_list@v1", "workflow_start@v1", "workflow_status@v1", "write_file@v1"}
 	for i, definition := range definitions {
 		if key := definition.Name + "@" + definition.Version; key != wantDefinitions[i] {
 			t.Errorf("definition[%d] = %q, want %q", i, key, wantDefinitions[i])
@@ -588,7 +588,7 @@ func TestWiringRegistersEveryBuiltinAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newTestToolExecutor: %v", err)
 	}
-	want := []string{"edit_file", "email_send", "exec", "find_files", "grep_search", "inspect_image", "list_dir", "read_file", "web_fetch", "web_search", "write_file"}
+	want := []string{"delete_file", "edit_file", "email_send", "exec", "find_files", "grep_search", "inspect_image", "list_dir", "move_file", "read_file", "web_fetch", "web_search", "write_file"}
 	if got := offered(executor); !slices.Equal(got, want) {
 		t.Fatalf("registered core tools = %v, want %v", got, want)
 	}

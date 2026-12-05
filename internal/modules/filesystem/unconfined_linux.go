@@ -147,6 +147,383 @@ func readFileUnconfined(ctx context.Context, args *fileArguments, options *Optio
 	return res, nil
 }
 
+func validateUnconfinedMutatePath(raw, resolved, workspaceRoot string) error {
+	if strings.HasSuffix(raw, "/") || strings.HasSuffix(raw, string(filepath.Separator)) {
+		return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "file path must not end with a directory separator")
+	}
+	rawBase := filepath.Base(raw)
+	if rawBase == "" || rawBase == "." || rawBase == ".." || rawBase == "/" {
+		return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "file path must name a concrete entry")
+	}
+	resolvedBase := filepath.Base(resolved)
+	if resolvedBase == "" || resolvedBase == "." || resolvedBase == ".." || resolvedBase == "/" {
+		return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "file path must name a concrete entry")
+	}
+	if cleanWS := filepath.Clean(workspaceRoot); cleanWS != "" && filepath.Clean(resolved) == cleanWS {
+		return toolbroker.Errorf(toolbroker.ResultPolicyDenied, "cannot delete or move workspace root")
+	}
+	return nil
+}
+
+func deleteFileUnconfined(ctx context.Context, args *deleteArguments, options *Options) (toolbroker.ToolResult, error) {
+	if err := ctx.Err(); err != nil {
+		return toolbroker.ToolResult{}, notPerformed("deadline_exceeded", err)
+	}
+	target, err := resolveUnconfinedPath(options.Workspace, args.Path)
+	if err != nil {
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
+	}
+	if err := validateUnconfinedMutatePath(args.Path, target, options.Workspace); err != nil {
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
+	}
+	name := safeDisplayName(args.Path)
+	parentDir := filepath.Dir(target)
+	base := filepath.Base(target)
+	parentFD, err := unix.Open(parentDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		code, classified := classifyPathFailure("delete", name, err)
+		return toolbroker.ToolResult{}, notPerformed(code, classified)
+	}
+	defer func() { _ = unix.Close(parentFD) }()
+
+	var st unix.Stat_t
+	if err := unix.Fstatat(parentFD, base, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return toolbroker.ToolResult{}, notPerformed(ErrorCodeFileNotFound, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "file %q does not exist", name))
+		}
+		code, classified := classifyPathFailure("delete", name, err)
+		return toolbroker.ToolResult{}, notPerformed(code, classified)
+	}
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+	case unix.S_IFDIR:
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeIsDirectory, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "path %q is a directory; delete_file only deletes regular files", name))
+	case unix.S_IFLNK:
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeSymlinkRefused, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "path %q is a symlink; delete_file refuses symlinks", name))
+	default:
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeNotRegularFile, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "path %q is not a regular file", name))
+	}
+	if err := ctx.Err(); err != nil {
+		return toolbroker.ToolResult{}, notPerformed("deadline_exceeded", err)
+	}
+	if err := unix.Unlinkat(parentFD, base, 0); err != nil {
+		code, classified := classifyPathFailure("delete", name, err)
+		return toolbroker.ToolResult{}, notPerformed(code, classified)
+	}
+	if err := sysFsync(parentFD); err != nil {
+		return toolbroker.ToolResult{}, fmt.Errorf("filesystem: sync directory: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	return encodeResult(deleteResult{
+		Path:    args.Path,
+		Deleted: true,
+	})
+}
+
+func moveFileUnconfined(ctx context.Context, request *toolbroker.ToolRequest, args *moveArguments, options *Options) (toolbroker.ToolResult, error) {
+	if err := ctx.Err(); err != nil {
+		return toolbroker.ToolResult{}, notPerformed("deadline_exceeded", err)
+	}
+	srcPath, err := resolveUnconfinedPath(options.Workspace, args.Source)
+	if err != nil {
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
+	}
+	dstPath, err := resolveUnconfinedPath(options.Workspace, args.Destination)
+	if err != nil {
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
+	}
+	if err := validateUnconfinedMutatePath(args.Source, srcPath, options.Workspace); err != nil {
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
+	}
+	if err := validateUnconfinedMutatePath(args.Destination, dstPath, options.Workspace); err != nil {
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
+	}
+	if srcPath == dstPath {
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "source and destination paths must differ"))
+	}
+	if strings.HasPrefix(dstPath, srcPath+string(filepath.Separator)) {
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "cannot move a directory inside itself"))
+	}
+	srcName := safeDisplayName(args.Source)
+	dstName := safeDisplayName(args.Destination)
+
+	srcParentFD, err := unix.Open(filepath.Dir(srcPath), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		code, classified := classifyPathFailure("move", srcName, err)
+		return toolbroker.ToolResult{}, notPerformed(code, classified)
+	}
+	defer func() { _ = unix.Close(srcParentFD) }()
+
+	srcBase := filepath.Base(srcPath)
+	var srcSt unix.Stat_t
+	if err := unix.Fstatat(srcParentFD, srcBase, &srcSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return toolbroker.ToolResult{}, notPerformed(ErrorCodeFileNotFound, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "source %q does not exist", srcName))
+		}
+		code, classified := classifyPathFailure("move", srcName, err)
+		return toolbroker.ToolResult{}, notPerformed(code, classified)
+	}
+	var srcKind string
+	switch srcSt.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+		srcKind = "file"
+	case unix.S_IFDIR:
+		srcKind = "directory"
+	case unix.S_IFLNK:
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeSymlinkRefused, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "source %q is a symlink; move_file refuses symlinks", srcName))
+	default:
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodeNotRegularFile, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "source %q is not a regular file or directory", srcName))
+	}
+
+	sourceTainted := false
+	dirTaintedFiles := map[string]bool(nil)
+	if options.TaintTracker != nil {
+		if srcRel, ok := relInsideWorkspace(options.Workspace, srcPath); ok {
+			needHash, failClosed := preModifyTaintState(ctx, options.TaintTracker, request.Tainted)
+			switch srcKind {
+			case "file":
+				if failClosed {
+					sourceTainted = true
+				} else if needHash {
+					sourceTainted = checkUnconfinedFileTaintAt(ctx, srcParentFD, srcBase, srcRel, &srcSt, options)
+				}
+			case "directory":
+				if failClosed {
+					sourceTainted = true
+				} else if needHash {
+					dirTaintedFiles = collectUnconfinedDirTaintedFiles(ctx, srcPath, srcRel, options)
+				}
+			}
+		}
+	}
+
+	dstDir := filepath.Dir(dstPath)
+	createdAny := false
+	if _, statErr := os.Stat(dstDir); errors.Is(statErr, os.ErrNotExist) {
+		if mkErr := os.MkdirAll(dstDir, 0o700); mkErr != nil {
+			var errno syscall.Errno
+			if errors.As(mkErr, &errno) {
+				code, classified := classifyPathFailure("move", dstName, errno)
+				return toolbroker.ToolResult{}, notPerformed(code, classified)
+			}
+			return toolbroker.ToolResult{}, notPerformed(ErrorCodePermissionDenied, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "cannot prepare destination directory for %q", dstName))
+		}
+		createdAny = true
+	}
+
+	maybeNotPerformed := func(code ErrorCode, err error) error {
+		if !createdAny {
+			return notPerformed(code, err)
+		}
+		return err
+	}
+
+	dstParentFD, err := unix.Open(dstDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		code, classified := classifyPathFailure("move", dstName, err)
+		return toolbroker.ToolResult{}, maybeNotPerformed(code, classified)
+	}
+	defer func() { _ = unix.Close(dstParentFD) }()
+
+	dstBase := filepath.Base(dstPath)
+	existed := false
+	var dstSt unix.Stat_t
+	if statErr := unix.Fstatat(dstParentFD, dstBase, &dstSt, unix.AT_SYMLINK_NOFOLLOW); statErr == nil {
+		existed = true
+		if !args.Overwrite {
+			return toolbroker.ToolResult{}, maybeNotPerformed(ErrorCodeFileExists, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "destination %q already exists; pass overwrite: true to replace it", dstName))
+		}
+		switch dstSt.Mode & unix.S_IFMT {
+		case unix.S_IFREG:
+			if srcKind != "file" {
+				return toolbroker.ToolResult{}, maybeNotPerformed(ErrorCodeNotRegularFile, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "cannot overwrite file %q with directory %q", dstName, srcName))
+			}
+		case unix.S_IFDIR:
+			if srcKind != "directory" {
+				return toolbroker.ToolResult{}, maybeNotPerformed(ErrorCodeIsDirectory, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "cannot overwrite directory %q with file %q", dstName, srcName))
+			}
+		case unix.S_IFLNK:
+			return toolbroker.ToolResult{}, maybeNotPerformed(ErrorCodeSymlinkRefused, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "destination %q is a symlink; move_file refuses symlinks", dstName))
+		default:
+			return toolbroker.ToolResult{}, maybeNotPerformed(ErrorCodeNotRegularFile, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "destination %q is not a regular file or directory", dstName))
+		}
+	} else if !errors.Is(statErr, unix.ENOENT) {
+		code, classified := classifyPathFailure("move", dstName, statErr)
+		return toolbroker.ToolResult{}, maybeNotPerformed(code, classified)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return toolbroker.ToolResult{}, maybeNotPerformed("deadline_exceeded", err)
+	}
+
+	var renameFlags uint
+	if !args.Overwrite {
+		renameFlags = unix.RENAME_NOREPLACE
+	}
+	if err := unix.Renameat2(srcParentFD, srcBase, dstParentFD, dstBase, renameFlags); err != nil {
+		if errors.Is(err, unix.EXDEV) {
+			return toolbroker.ToolResult{}, maybeNotPerformed(ErrorCode("cross_device"), toolbroker.Errorf(toolbroker.ResultExecutionFailed, "cannot move %q across filesystems", srcName))
+		}
+		if errors.Is(err, unix.ENOTEMPTY) || (errors.Is(err, unix.EEXIST) && args.Overwrite && srcKind == "directory") {
+			return toolbroker.ToolResult{}, maybeNotPerformed(ErrorCodeIsDirectory, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "destination directory %q is not empty", dstName))
+		}
+		if errors.Is(err, unix.EEXIST) {
+			return toolbroker.ToolResult{}, maybeNotPerformed(ErrorCodeFileExists, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "destination %q already exists; pass overwrite: true to replace it", dstName))
+		}
+		code, classified := classifyPathFailure("move", dstName, err)
+		return toolbroker.ToolResult{}, maybeNotPerformed(code, classified)
+	}
+	if err := sysFsync(dstParentFD); err != nil {
+		return toolbroker.ToolResult{}, fmt.Errorf("filesystem: sync destination directory: %w", err)
+	}
+	if err := sysFsync(srcParentFD); err != nil {
+		return toolbroker.ToolResult{}, fmt.Errorf("filesystem: sync source directory: %w", err)
+	}
+
+	if options.TaintTracker != nil {
+		if dstRel, ok := relInsideWorkspace(options.Workspace, dstPath); ok {
+			taintCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postWriteTaintTimeout)
+			defer cancel()
+			if srcKind == "file" {
+				if err := options.TaintTracker.OnModifyFile(taintCtx, dstRel, request.Tainted, sourceTainted, request.TaintSource, request.SessionID); err != nil {
+					return toolbroker.ToolResult{}, fmt.Errorf("filesystem: record workspace taint: %w", err)
+				}
+			} else if srcKind == "directory" && (request.Tainted || sourceTainted || len(dirTaintedFiles) > 0) {
+				if err := propagateUnconfinedDirTaint(taintCtx, dstPath, dstRel, request, sourceTainted, dirTaintedFiles, options); err != nil {
+					return toolbroker.ToolResult{}, fmt.Errorf("filesystem: record workspace taint: %w", err)
+				}
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	return encodeResult(moveResult{
+		Source:      args.Source,
+		Destination: args.Destination,
+		Kind:        srcKind,
+		Overwritten: existed,
+	})
+}
+
+func checkUnconfinedFileTaintAt(ctx context.Context, parentFD int, base, relPath string, st *unix.Stat_t, options *Options) bool {
+	if st.Size > options.MaxFileBytes {
+		return true
+	}
+	fd, err := unix.Openat(parentFD, base, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return true
+	}
+	file := os.NewFile(uintptr(fd), base)
+	if file == nil {
+		_ = unix.Close(fd)
+		return true
+	}
+	defer func() { _ = file.Close() }()
+	var openedSt unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &openedSt); err != nil || openedSt.Mode&unix.S_IFMT != unix.S_IFREG {
+		return true
+	}
+	hasher := sha256.New()
+	if _, err := readBoundedWithHash(ctx, file, hasher, options.MaxFileBytes); err != nil {
+		return true
+	}
+	dev, ino := statDevIno(&openedSt)
+	matched, checkErr := options.TaintTracker.CheckReadFile(ctx, relPath, hex.EncodeToString(hasher.Sum(nil)), dev, ino)
+	return checkErr != nil || matched
+}
+
+func collectUnconfinedDirTaintedFiles(ctx context.Context, srcDir, srcRel string, options *Options) map[string]bool {
+	tainted := make(map[string]bool)
+	var walk func(fsDir, relDir string, seen *int)
+	walk = func(fsDir, relDir string, seen *int) {
+		if *seen >= searchMaxFiles || ctx.Err() != nil {
+			return
+		}
+		entries, ok := readDirBestEffort(fsDir)
+		if !ok {
+			return
+		}
+		parentFD, err := unix.Open(fsDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return
+		}
+		defer func() { _ = unix.Close(parentFD) }()
+		for _, entry := range entries {
+			if *seen >= searchMaxFiles {
+				return
+			}
+			*seen++
+			if entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			name := entry.Name()
+			childFS := filepath.Join(fsDir, name)
+			childRel := relDir + "/" + name
+			if entry.IsDir() {
+				walk(childFS, childRel, seen)
+				continue
+			}
+			if !entry.Type().IsRegular() {
+				continue
+			}
+			var st unix.Stat_t
+			if statErr := unix.Fstatat(parentFD, name, &st, unix.AT_SYMLINK_NOFOLLOW); statErr != nil || checkUnconfinedFileTaintAt(ctx, parentFD, name, childRel, &st, options) {
+				subRel := strings.TrimPrefix(childRel, srcRel+"/")
+				tainted[subRel] = true
+			}
+		}
+	}
+	seen := 0
+	walk(srcDir, srcRel, &seen)
+	return tainted
+}
+
+func propagateUnconfinedDirTaint(ctx context.Context, dstDir, dstRel string, request *toolbroker.ToolRequest, forceAll bool, taintedSub map[string]bool, options *Options) error {
+	var walk func(fsDir, relDir string, seen *int) error
+	walk = func(fsDir, relDir string, seen *int) error {
+		if *seen >= searchMaxFiles {
+			return nil
+		}
+		entries, ok := readDirBestEffort(fsDir)
+		if !ok {
+			return nil
+		}
+		for _, entry := range entries {
+			if *seen >= searchMaxFiles {
+				return nil
+			}
+			*seen++
+			if entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			name := entry.Name()
+			childFS := filepath.Join(fsDir, name)
+			childRel := relDir + "/" + name
+			if entry.IsDir() {
+				if err := walk(childFS, childRel, seen); err != nil {
+					return err
+				}
+				continue
+			}
+			if !entry.Type().IsRegular() {
+				continue
+			}
+			subRel := strings.TrimPrefix(childRel, dstRel+"/")
+			if request.Tainted || forceAll || taintedSub[subRel] {
+				if err := options.TaintTracker.OnModifyFile(ctx, childRel, request.Tainted, forceAll || taintedSub[subRel], request.TaintSource, request.SessionID); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	seen := 0
+	return walk(dstDir, dstRel, &seen)
+}
+
 func writeFileUnconfined(ctx context.Context, request *toolbroker.ToolRequest, args *fileArguments, options *Options) (toolbroker.ToolResult, error) {
 	if err := rejectTrailingSlashOrEmptyBase(args.Path); err != nil {
 		return toolbroker.ToolResult{}, notPerformed(ErrorCodeIsDirectory, err)
@@ -487,7 +864,12 @@ func grepSearchUnconfined(ctx context.Context, args *grepArguments, options *Opt
 	var walkErr error
 	switch {
 	case info.IsDir():
-		walkErr = grepWalkUnconfinedDir(searchCtx, fsTarget, targetPath, state)
+		var ig *gitignoreStack
+		igRoot := fsTarget
+		if state.respectGitignore {
+			ig, igRoot = loadUnconfinedAncestorGitignores(fsTarget)
+		}
+		walkErr = grepWalkUnconfinedDir(searchCtx, fsTarget, targetPath, igRoot, ig, state)
 	case info.Mode().IsRegular():
 		walkErr = grepScanUnconfinedFile(searchCtx, fsTarget, targetPath, state)
 	default:
@@ -528,7 +910,7 @@ func readFileBestEffort(path string, limit int64) ([]byte, bool) {
 	return data, true
 }
 
-func grepWalkUnconfinedDir(ctx context.Context, fsDir, displayDir string, state *grepState) error {
+func grepWalkUnconfinedDir(ctx context.Context, fsDir, displayDir, igRoot string, ig *gitignoreStack, state *grepState) error {
 	if state.stopWalk {
 		return nil
 	}
@@ -538,6 +920,9 @@ func grepWalkUnconfinedDir(ctx context.Context, fsDir, displayDir string, state 
 	dirEntries, ok := readDirBestEffort(fsDir)
 	if !ok {
 		return nil
+	}
+	if state.respectGitignore {
+		ig = pushUnconfinedGitignore(igRoot, fsDir, ig)
 	}
 	slices.SortFunc(dirEntries, func(a, b os.DirEntry) int {
 		return strings.Compare(a.Name(), b.Name())
@@ -568,8 +953,13 @@ func grepWalkUnconfinedDir(ctx context.Context, fsDir, displayDir string, state 
 		if displayDir != "." && displayDir != "" {
 			childDisplay = filepath.ToSlash(filepath.Join(displayDir, name))
 		}
+		if state.respectGitignore && ig != nil {
+			if igRel, relErr := filepath.Rel(igRoot, childFS); relErr == nil && ig.isIgnored(filepath.ToSlash(igRel), entry.IsDir()) {
+				continue
+			}
+		}
 		if entry.IsDir() {
-			if err := grepWalkUnconfinedDir(ctx, childFS, childDisplay, state); err != nil {
+			if err := grepWalkUnconfinedDir(ctx, childFS, childDisplay, igRoot, ig, state); err != nil {
 				return err
 			}
 			continue
@@ -667,7 +1057,12 @@ func findFilesUnconfined(ctx context.Context, args *findArguments, options *Opti
 	searchCtx, cancel := context.WithTimeout(ctx, searchTimeout)
 	defer cancel()
 
-	if err := findWalkUnconfinedDir(searchCtx, fsTarget, targetPath, 0, state); err != nil {
+	var ig *gitignoreStack
+	igRoot := fsTarget
+	if state.respectGitignore {
+		ig, igRoot = loadUnconfinedAncestorGitignores(fsTarget)
+	}
+	if err := findWalkUnconfinedDir(searchCtx, fsTarget, targetPath, igRoot, 0, ig, state); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && searchCtx.Err() != nil && ctx.Err() == nil {
 			state.result.Truncated = true
 			state.result.TruncatedReason = "search_timeout"
@@ -678,7 +1073,7 @@ func findFilesUnconfined(ctx context.Context, args *findArguments, options *Opti
 	return encodeResult(state.result)
 }
 
-func findWalkUnconfinedDir(ctx context.Context, fsDir, displayDir string, depth int, state *findState) error {
+func findWalkUnconfinedDir(ctx context.Context, fsDir, displayDir, igRoot string, depth int, ig *gitignoreStack, state *findState) error {
 	if state.result.Truncated {
 		return nil
 	}
@@ -698,6 +1093,9 @@ func findWalkUnconfinedDir(ctx context.Context, fsDir, displayDir string, depth 
 		if !ok {
 			return nil
 		}
+	}
+	if state.respectGitignore {
+		ig = pushUnconfinedGitignore(igRoot, fsDir, ig)
 	}
 	slices.SortFunc(entries, func(a, b os.DirEntry) int {
 		return strings.Compare(a.Name(), b.Name())
@@ -727,6 +1125,11 @@ func findWalkUnconfinedDir(ctx context.Context, fsDir, displayDir string, depth 
 		if displayDir != "." && displayDir != "" {
 			childDisplay = filepath.ToSlash(filepath.Join(displayDir, name))
 		}
+		if state.respectGitignore && ig != nil {
+			if igRel, relErr := filepath.Rel(igRoot, childFS); relErr == nil && ig.isIgnored(filepath.ToSlash(igRel), entry.IsDir()) {
+				continue
+			}
+		}
 		matched, err := matchInclude(state.pattern, childDisplay, name)
 		if err == nil && matched {
 			if len(state.result.Files) >= state.maxResults {
@@ -749,12 +1152,79 @@ func findWalkUnconfinedDir(ctx context.Context, fsDir, displayDir string, depth 
 			})
 		}
 		if entry.IsDir() && depth < state.maxDepth {
-			if err := findWalkUnconfinedDir(ctx, childFS, childDisplay, depth+1, state); err != nil {
+			if err := findWalkUnconfinedDir(ctx, childFS, childDisplay, igRoot, depth+1, ig, state); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func loadUnconfinedAncestorGitignores(startDir string) (stack *gitignoreStack, igRoot string) {
+	stack = newGitignoreStack()
+	repoRoot := findGitRepoRoot(startDir)
+	if repoRoot == "" || repoRoot == startDir {
+		return stack, startDir
+	}
+	rel, err := filepath.Rel(repoRoot, startDir)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return stack, startDir
+	}
+	stack = pushUnconfinedGitignore(repoRoot, repoRoot, stack)
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	cur := repoRoot
+	for i := range len(parts) - 1 {
+		if parts[i] == "" || parts[i] == "." {
+			continue
+		}
+		cur = filepath.Join(cur, parts[i])
+		stack = pushUnconfinedGitignore(repoRoot, cur, stack)
+	}
+	return stack, repoRoot
+}
+
+func findGitRepoRoot(startDir string) string {
+	cur := filepath.Clean(startDir)
+	for range 64 {
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return ""
+		}
+		cur = parent
+	}
+	return ""
+}
+
+func pushUnconfinedGitignore(igRoot, fsDir string, stack *gitignoreStack) *gitignoreStack {
+	if stack == nil {
+		stack = newGitignoreStack()
+	}
+	fd, err := unix.Open(filepath.Join(fsDir, ".gitignore"), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return stack
+	}
+	file := os.NewFile(uintptr(fd), ".gitignore")
+	if file == nil {
+		_ = unix.Close(fd)
+		return stack
+	}
+	defer func() { _ = file.Close() }()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return stack
+	}
+	data, err := io.ReadAll(io.LimitReader(file, gitignoreMaxBytes))
+	if err != nil {
+		return stack
+	}
+	scopeRel, err := filepath.Rel(igRoot, fsDir)
+	if err != nil {
+		scopeRel = "."
+	}
+	return stack.push(filepath.ToSlash(scopeRel), data)
 }
 
 func inspectImageUnconfined(ctx context.Context, options *Options, args *inspectImageArguments, sessionID, turnID, detail string) (toolbroker.ToolResult, error) {

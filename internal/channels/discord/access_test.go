@@ -17,7 +17,7 @@ import (
 	auratools "github.com/anggasct/aura/internal/platform/tools"
 )
 
-var accessTestTools = []string{"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_files", "exec", "web_fetch", "web_search"}
+var accessTestTools = []string{"read_file", "write_file", "edit_file", "delete_file", "move_file", "list_dir", "grep_search", "find_files", "exec", "web_fetch", "web_search"}
 
 var accessTestToolCatalog = []auratools.Definition{
 	{Name: "read_file", Version: auratools.Version},

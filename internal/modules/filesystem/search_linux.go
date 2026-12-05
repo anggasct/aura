@@ -38,36 +38,39 @@ const (
 )
 
 type grepArguments struct {
-	Path          string `json:"path"`
-	Pattern       string `json:"pattern"`
-	Regex         bool   `json:"regex"`
-	CaseSensitive *bool  `json:"case_sensitive"`
-	Include       string `json:"include"`
-	MaxMatches    int    `json:"max_matches"`
+	Path             string `json:"path"`
+	Pattern          string `json:"pattern"`
+	Regex            bool   `json:"regex"`
+	CaseSensitive    *bool  `json:"case_sensitive"`
+	Include          string `json:"include"`
+	MaxMatches       int    `json:"max_matches"`
+	RespectGitignore *bool  `json:"respect_gitignore"`
 }
 
 type findArguments struct {
-	Path       string `json:"path"`
-	Pattern    string `json:"pattern"`
-	MaxDepth   *int   `json:"max_depth"`
-	MaxResults int    `json:"max_results"`
+	Path             string `json:"path"`
+	Pattern          string `json:"pattern"`
+	MaxDepth         *int   `json:"max_depth"`
+	MaxResults       int    `json:"max_results"`
+	RespectGitignore *bool  `json:"respect_gitignore"`
 }
 
 type grepState struct {
-	re            *regexp.Regexp
-	include       string
-	maxMatches    int
-	perFileCap    int64
-	skipGit       bool
-	stopWalk      bool
-	entriesSeen   int
-	filesVisited  int
-	bytesScanned  int64
-	result        grepResult
-	visitedStats  []workspace.DirEntryStat
-	matchedFiles  []matchedFileDigest
-	trackTaint    bool
-	taintDetected bool
+	re               *regexp.Regexp
+	include          string
+	maxMatches       int
+	perFileCap       int64
+	skipGit          bool
+	respectGitignore bool
+	stopWalk         bool
+	entriesSeen      int
+	filesVisited     int
+	bytesScanned     int64
+	result           grepResult
+	visitedStats     []workspace.DirEntryStat
+	matchedFiles     []matchedFileDigest
+	trackTaint       bool
+	taintDetected    bool
 }
 
 type matchedFileDigest struct {
@@ -78,13 +81,14 @@ type matchedFileDigest struct {
 }
 
 type findState struct {
-	pattern      string
-	maxDepth     int
-	maxResults   int
-	skipGit      bool
-	entriesSeen  int
-	result       findResult
-	matchedStats []workspace.DirEntryStat
+	pattern          string
+	maxDepth         int
+	maxResults       int
+	skipGit          bool
+	respectGitignore bool
+	entriesSeen      int
+	result           findResult
+	matchedStats     []workspace.DirEntryStat
 }
 
 func grepSearch(ctx context.Context, request *toolbroker.ToolRequest, options *Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
@@ -119,16 +123,21 @@ func grepSearch(ctx context.Context, request *toolbroker.ToolRequest, options *O
 	if maxMatches <= 0 {
 		maxMatches = defaultGrepMatches
 	}
+	respectGitignore := true
+	if args.RespectGitignore != nil {
+		respectGitignore = *args.RespectGitignore
+	}
 	if unconfined {
 		cleanTarget := filepath.ToSlash(filepath.Clean(targetPath))
 		skipGit := cleanTarget != ".git" && !strings.HasPrefix(cleanTarget, ".git/") && !strings.HasSuffix(cleanTarget, "/.git")
 		state := &grepState{
-			re:         re,
-			include:    args.Include,
-			maxMatches: maxMatches,
-			perFileCap: min(options.MaxFileBytes, int64(searchPerFileCap)),
-			skipGit:    skipGit,
-			result:     grepResult{Matches: make([]grepMatch, 0)},
+			re:               re,
+			include:          args.Include,
+			maxMatches:       maxMatches,
+			perFileCap:       min(options.MaxFileBytes, int64(searchPerFileCap)),
+			skipGit:          skipGit,
+			respectGitignore: respectGitignore,
+			result:           grepResult{Matches: make([]grepMatch, 0)},
 		}
 		return grepSearchUnconfined(ctx, &args, options, state)
 	}
@@ -155,14 +164,15 @@ func grepSearch(ctx context.Context, request *toolbroker.ToolRequest, options *O
 	cleanTarget := filepath.ToSlash(filepath.Clean(targetPath))
 	skipGit := cleanTarget != ".git" && !strings.HasPrefix(cleanTarget, ".git/")
 	state := &grepState{
-		re:            re,
-		include:       args.Include,
-		maxMatches:    maxMatches,
-		perFileCap:    min(options.MaxFileBytes, int64(searchPerFileCap)),
-		skipGit:       skipGit,
-		result:        grepResult{Matches: make([]grepMatch, 0)},
-		trackTaint:    trackTaint,
-		taintDetected: taintDetected,
+		re:               re,
+		include:          args.Include,
+		maxMatches:       maxMatches,
+		perFileCap:       min(options.MaxFileBytes, int64(searchPerFileCap)),
+		skipGit:          skipGit,
+		respectGitignore: respectGitignore,
+		result:           grepResult{Matches: make([]grepMatch, 0)},
+		trackTaint:       trackTaint,
+		taintDetected:    taintDetected,
 	}
 
 	if err := grepStart(searchCtx, root, cleanTarget, state); err != nil {
@@ -208,7 +218,11 @@ func grepStart(ctx context.Context, root int, relPath string, state *grepState) 
 	fd, err := workspace.OpenBeneath(root, relPath, uint64(unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC), 0)
 	if err == nil {
 		_ = unix.Close(fd)
-		return grepWalkDir(ctx, root, relPath, state)
+		var ig *gitignoreStack
+		if state.respectGitignore {
+			ig = loadConfinedAncestorGitignores(root, relPath)
+		}
+		return grepWalkDir(ctx, root, relPath, ig, state)
 	}
 	if errors.Is(err, unix.ENOTDIR) {
 		return grepScanFile(ctx, root, relPath, state)
@@ -216,7 +230,7 @@ func grepStart(ctx context.Context, root int, relPath string, state *grepState) 
 	return pathError("search", relPath, err)
 }
 
-func grepWalkDir(ctx context.Context, root int, relDir string, state *grepState) error {
+func grepWalkDir(ctx context.Context, root int, relDir string, ig *gitignoreStack, state *grepState) error {
 	if state.stopWalk {
 		return nil
 	}
@@ -237,6 +251,9 @@ func grepWalkDir(ctx context.Context, root int, relDir string, state *grepState)
 		}
 		return pathError("search", relDir, err)
 	}
+	if state.respectGitignore {
+		ig = pushConfinedGitignore(root, relDir, ig)
+	}
 	for _, entry := range entries {
 		if state.stopWalk {
 			return nil
@@ -256,8 +273,11 @@ func grepWalkDir(ctx context.Context, root int, relDir string, state *grepState)
 		if relDir != "." {
 			childRel = relDir + "/" + name
 		}
+		if state.respectGitignore && ig.isIgnored(childRel, entry.IsDir()) {
+			continue
+		}
 		if entry.IsDir() {
-			if err := grepWalkDir(ctx, root, childRel, state); err != nil {
+			if err := grepWalkDir(ctx, root, childRel, ig, state); err != nil {
 				return err
 			}
 			continue
@@ -465,15 +485,20 @@ func findFiles(ctx context.Context, request *toolbroker.ToolRequest, options *Op
 	if maxResults <= 0 {
 		maxResults = defaultFindResults
 	}
+	respectGitignore := true
+	if args.RespectGitignore != nil {
+		respectGitignore = *args.RespectGitignore
+	}
 	if unconfined {
 		cleanTarget := filepath.ToSlash(filepath.Clean(targetPath))
 		skipGit := cleanTarget != ".git" && !strings.HasPrefix(cleanTarget, ".git/") && !strings.HasSuffix(cleanTarget, "/.git")
 		state := &findState{
-			pattern:    pattern,
-			maxDepth:   maxDepth,
-			maxResults: maxResults,
-			skipGit:    skipGit,
-			result:     findResult{Files: make([]directoryEntry, 0)},
+			pattern:          pattern,
+			maxDepth:         maxDepth,
+			maxResults:       maxResults,
+			skipGit:          skipGit,
+			respectGitignore: respectGitignore,
+			result:           findResult{Files: make([]directoryEntry, 0)},
 		}
 		return findFilesUnconfined(ctx, &args, options, state)
 	}
@@ -489,13 +514,18 @@ func findFiles(ctx context.Context, request *toolbroker.ToolRequest, options *Op
 	cleanTarget := filepath.ToSlash(filepath.Clean(targetPath))
 	skipGit := cleanTarget != ".git" && !strings.HasPrefix(cleanTarget, ".git/")
 	state := &findState{
-		pattern:    pattern,
-		maxDepth:   maxDepth,
-		maxResults: maxResults,
-		skipGit:    skipGit,
-		result:     findResult{Files: make([]directoryEntry, 0)},
+		pattern:          pattern,
+		maxDepth:         maxDepth,
+		maxResults:       maxResults,
+		skipGit:          skipGit,
+		respectGitignore: respectGitignore,
+		result:           findResult{Files: make([]directoryEntry, 0)},
 	}
-	if err := findWalkDir(searchCtx, root, cleanTarget, 0, state); err != nil {
+	var ig *gitignoreStack
+	if respectGitignore {
+		ig = loadConfinedAncestorGitignores(root, cleanTarget)
+	}
+	if err := findWalkDir(searchCtx, root, cleanTarget, 0, ig, state); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && searchCtx.Err() != nil && ctx.Err() == nil {
 			state.result.Truncated = true
 			state.result.TruncatedReason = "search_timeout"
@@ -518,7 +548,7 @@ func findFiles(ctx context.Context, request *toolbroker.ToolRequest, options *Op
 	return res, nil
 }
 
-func findWalkDir(ctx context.Context, root int, relDir string, depth int, state *findState) error {
+func findWalkDir(ctx context.Context, root int, relDir string, depth int, ig *gitignoreStack, state *findState) error {
 	if state.result.Truncated {
 		return nil
 	}
@@ -537,6 +567,9 @@ func findWalkDir(ctx context.Context, root int, relDir string, depth int, state 
 			return err
 		}
 		return pathError("find", relDir, err)
+	}
+	if state.respectGitignore {
+		ig = pushConfinedGitignore(root, relDir, ig)
 	}
 	for _, entry := range entries {
 		if state.result.Truncated {
@@ -561,6 +594,9 @@ func findWalkDir(ctx context.Context, root int, relDir string, depth int, state 
 		childRel := name
 		if relDir != "." {
 			childRel = relDir + "/" + name
+		}
+		if state.respectGitignore && ig.isIgnored(childRel, entry.IsDir()) {
+			continue
 		}
 		matched, err := matchInclude(state.pattern, childRel, name)
 		if err == nil && matched {
@@ -587,7 +623,7 @@ func findWalkDir(ctx context.Context, root int, relDir string, depth int, state 
 			state.matchedStats = append(state.matchedStats, st)
 		}
 		if entry.IsDir() && depth < state.maxDepth {
-			if err := findWalkDir(ctx, root, childRel, depth+1, state); err != nil {
+			if err := findWalkDir(ctx, root, childRel, depth+1, ig, state); err != nil {
 				return err
 			}
 		}
@@ -597,6 +633,55 @@ func findWalkDir(ctx context.Context, root int, relDir string, depth int, state 
 		state.result.TruncatedReason = "max_search_files"
 	}
 	return nil
+}
+
+func loadConfinedAncestorGitignores(root int, relTarget string) *gitignoreStack {
+	stack := newGitignoreStack()
+	clean := normalizeSlashPath(relTarget)
+	if clean == "" || clean == "." {
+		return stack
+	}
+	stack = pushConfinedGitignore(root, ".", stack)
+	parts := strings.Split(clean, "/")
+	cur := ""
+	for i := range len(parts) - 1 {
+		if cur == "" {
+			cur = parts[i]
+		} else {
+			cur = cur + "/" + parts[i]
+		}
+		stack = pushConfinedGitignore(root, cur, stack)
+	}
+	return stack
+}
+
+func pushConfinedGitignore(root int, relDir string, stack *gitignoreStack) *gitignoreStack {
+	if stack == nil {
+		stack = newGitignoreStack()
+	}
+	giRel := ".gitignore"
+	if relDir != "" && relDir != "." {
+		giRel = relDir + "/.gitignore"
+	}
+	fd, err := workspace.OpenBeneath(root, giRel, uint64(unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK), 0)
+	if err != nil {
+		return stack
+	}
+	file := os.NewFile(uintptr(fd), ".gitignore")
+	if file == nil {
+		_ = unix.Close(fd)
+		return stack
+	}
+	defer func() { _ = file.Close() }()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return stack
+	}
+	data, err := io.ReadAll(io.LimitReader(file, gitignoreMaxBytes))
+	if err != nil {
+		return stack
+	}
+	return stack.push(relDir, data)
 }
 
 func readSortedDirEntries(ctx context.Context, root int, relDir string, remaining int) (entries []os.FileInfo, truncated bool, err error) {
@@ -675,31 +760,4 @@ func matchGlob(pattern, target string) (bool, error) {
 	}
 	targetSegs := strings.Split(strings.TrimPrefix(target, "./"), "/")
 	return matchGlobSegments(patSegs, targetSegs), nil
-}
-
-func matchGlobSegments(pat, tgt []string) bool {
-	n, m := len(pat), len(tgt)
-	prev := make([]bool, m+1)
-	curr := make([]bool, m+1)
-	prev[0] = true
-	for i := 1; i <= n; i++ {
-		clear(curr)
-		if pat[i-1] == "**" {
-			curr[0] = prev[0]
-			for j := 1; j <= m; j++ {
-				curr[j] = prev[j] || curr[j-1]
-			}
-		} else {
-			for j := 1; j <= m; j++ {
-				if prev[j-1] {
-					ok, err := path.Match(pat[i-1], tgt[j-1])
-					if err == nil && ok {
-						curr[j] = true
-					}
-				}
-			}
-		}
-		prev, curr = curr, prev
-	}
-	return prev[m]
 }

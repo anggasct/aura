@@ -16,6 +16,18 @@ type editResult struct {
 	BytesWritten int    `json:"bytes_written"`
 }
 
+type deleteResult struct {
+	Path    string `json:"path"`
+	Deleted bool   `json:"deleted"`
+}
+
+type moveResult struct {
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	Kind        string `json:"kind"`
+	Overwritten bool   `json:"overwritten"`
+}
+
 type directoryEntry struct {
 	Path string `json:"path"`
 	Kind string `json:"kind"`
