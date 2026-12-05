@@ -57,6 +57,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
+	"github.com/anggasct/aura/internal/modules/lsptools"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -367,7 +368,7 @@ func (a compactionAdapter) Compact(ctx context.Context, req *runtimeadk.Compacti
 	}, nil
 }
 
-func (b *build) buildBuiltinTools(context.Context) error {
+func (b *build) buildBuiltinTools(ctx context.Context) error {
 	if b.broker == nil || b.cfg.Tools == nil {
 		return nil
 	}
@@ -429,6 +430,21 @@ func (b *build) buildBuiltinTools(context.Context) error {
 			return err
 		}
 		if err := b.registerModule("gittools", gitMod); err != nil {
+			return err
+		}
+	}
+	if b.cfg.LSP.Enabled {
+		lspMod, err := lsptools.New(ctx, &lsptools.ManagerOptions{
+			Config:    b.cfg.LSP,
+			Workspace: toolsCfg.Workspace,
+			Vault:     resolvedAllSecrets(b.cfg),
+			Now:       b.clock.Now,
+		})
+		if err != nil {
+			return err
+		}
+		if err := b.registerModule("lsptools", lspMod); err != nil {
+			_ = lspMod.Close()
 			return err
 		}
 	}

@@ -28,6 +28,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
+	"github.com/anggasct/aura/internal/modules/lsptools"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plan"
@@ -166,6 +167,7 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 		childProvider,
 		commandcenter.NewToolProvider(nil, nil, nil),
 		plan.NewToolProvider(nil),
+		lsptools.NewToolProvider(nil),
 	}
 	gitCfg := gittools.Default()
 	gitCfg.Enabled = true
@@ -358,8 +360,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 149 {
-		t.Fatalf("registered definitions = %d, want 149", len(definitions))
+	if len(definitions) != 150 {
+		t.Fatalf("registered definitions = %d, want 150", len(definitions))
 	}
 
 	catalog := toolCatalog{}

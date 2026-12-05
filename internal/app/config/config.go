@@ -15,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
+	"github.com/anggasct/aura/internal/modules/lsptools"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plan"
@@ -88,6 +89,7 @@ type Config struct {
 	Limitations   *limitation.Config          `json:"limitations,omitempty"`
 	Resilience    *resilience.Config          `json:"resilience,omitempty"`
 	Interpreter   codeexec.Config             `json:"interpreter"`
+	LSP           lsptools.Config             `json:"lsp"`
 	CodeMode      *codemode.Config            `json:"code_mode,omitempty"`
 	Channels      Channels                    `json:"channels"`
 	Bindings      auraagent.Bindings          `json:"bindings,omitempty"`
@@ -132,6 +134,7 @@ func Default() Config {
 		Scheduler:     schedule.Default(),
 		Memory:        memory.Default(),
 		Interpreter:   codeexec.Default(),
+		LSP:           lsptools.Default(),
 		CodeMode:      codemode.Default(),
 		Skills:        &defaultSkills,
 		Sync:          gitsync.Default(),

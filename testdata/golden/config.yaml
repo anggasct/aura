@@ -306,6 +306,18 @@ interpreter:
   max_memory_bytes: 512MiB
   max_processes: 64
   max_run_dir_bytes: 256MiB
+lsp:
+  enabled: false
+  profiles:
+    go: {}
+    python: {}
+    rust: {}
+    typescript: {}
+  startup_timeout: 10s
+  request_timeout: 10s
+  idle_timeout: 5m0s
+  max_message_bytes: 1048576
+  max_results: 100
 code_mode:
   enabled: true
   default_timeout: 30s
