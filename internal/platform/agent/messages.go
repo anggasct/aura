@@ -127,6 +127,7 @@ const (
 	MessageCommandSummarySecurity      = "command_summary_security"
 	MessageCommandSummaryPlan          = "command_summary_plan"
 	MessageCommandSummaryTodo          = "command_summary_todo"
+	MessageCommandSummaryProactive     = "command_summary_proactive"
 	MessageApprovalSummary             = "approval_summary"
 	MessageApprovalActionExec          = "approval_action_exec"
 	MessageApprovalActionCodeExecute   = "approval_action_code_execute"
@@ -300,6 +301,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummarySecurity:      "Manage owner approval and sandbox modes",
 		MessageCommandSummaryPlan:          "Plan-then-approve-then-execute mode",
 		MessageCommandSummaryTodo:          "Inspect or clear the session todo checklist",
+		MessageCommandSummaryProactive:     "Manage proactive checks, briefs, triggers, and budget",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "run a command",
 		MessageApprovalActionCodeExecute:   "run code",
@@ -419,6 +421,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummarySecurity:      "Kelola mode persetujuan dan sandbox pemilik",
 		MessageCommandSummaryPlan:          "Mode rencana, persetujuan, lalu eksekusi bertahap",
 		MessageCommandSummaryTodo:          "Lihat atau bersihkan daftar todo sesi aktif",
+		MessageCommandSummaryProactive:     "Kelola pemeriksaan proaktif, ringkasan, pemicu, dan anggaran",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "menjalankan perintah",
 		MessageApprovalActionCodeExecute:   "menjalankan kode",
