@@ -17,7 +17,10 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/security"
+	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
@@ -32,20 +35,22 @@ const (
 	maxSymbolNameRunes = 256
 	maxSymbolDepth     = 32
 	maxPooledServers   = 8
-	diagnosticsWaitCap = 1500 * time.Millisecond
+	diagnosticsWaitCap = 10 * time.Second
 )
 
 type QueryRequest struct {
-	OwnerID    string `json:"-"`
-	SessionID  string `json:"-"`
-	Operation  string `json:"operation"`
-	Profile    string `json:"profile,omitempty"`
-	Workspace  string `json:"workspace"`
-	File       string `json:"file"`
-	Line       int    `json:"line"`
-	Column     int    `json:"column"`
-	Symbol     string `json:"symbol"`
-	MaxResults int    `json:"max_results"`
+	OwnerID        string          `json:"-"`
+	SessionID      string          `json:"-"`
+	PrincipalClass principal.Class `json:"-"`
+	Origin         turn.Origin     `json:"-"`
+	Operation      string          `json:"operation"`
+	Profile        string          `json:"profile,omitempty"`
+	Workspace      string          `json:"workspace"`
+	File           string          `json:"file"`
+	Line           int             `json:"line"`
+	Column         int             `json:"column"`
+	Symbol         string          `json:"symbol"`
+	MaxResults     int             `json:"max_results"`
 }
 
 type Position struct {
@@ -130,9 +135,10 @@ type lspSymbolInformation struct {
 }
 
 type poolKey struct {
-	ownerID   string
-	workspace string
-	profile   string
+	ownerID    string
+	workspace  string
+	profile    string
+	unconfined bool
 }
 
 type pooledServer struct {
@@ -145,21 +151,25 @@ type pooledServer struct {
 }
 
 type ManagerOptions struct {
-	Config    Config
-	Workspace string
-	Vault     *secret.Vault
-	Starter   StartTransportFunc
-	Resolver  func(p *Profile) (string, error)
-	Now       func() time.Time
+	Config            Config
+	Workspace         string
+	Vault             *secret.Vault
+	Starter           StartTransportFunc
+	UnconfinedStarter StartTransportFunc
+	Resolver          func(p *Profile) (string, error)
+	Now               func() time.Time
+	Unconfined        func(context.Context, principal.Class, turn.Origin) bool
 }
 
 type Manager struct {
-	cfg       Config
-	workspace string
-	vault     *secret.Vault
-	starter   StartTransportFunc
-	resolver  func(p *Profile) (string, error)
-	now       func() time.Time
+	cfg               Config
+	workspace         string
+	vault             *secret.Vault
+	starter           StartTransportFunc
+	unconfinedStarter StartTransportFunc
+	resolver          func(p *Profile) (string, error)
+	now               func() time.Time
+	unconfined        func(context.Context, principal.Class, turn.Origin) bool
 
 	mu       sync.Mutex
 	pool     map[poolKey]*pooledServer
@@ -188,6 +198,14 @@ func NewManager(ctx context.Context, opts *ManagerOptions) (*Manager, error) {
 	if starter == nil {
 		starter = defaultSandboxStarter
 	}
+	unconfinedStarter := opts.UnconfinedStarter
+	if unconfinedStarter == nil {
+		if opts.Starter != nil {
+			unconfinedStarter = opts.Starter
+		} else {
+			unconfinedStarter = defaultUnconfinedStarter
+		}
+	}
 	resolver := opts.Resolver
 	if resolver == nil {
 		resolver = resolveProfileExecutable
@@ -197,16 +215,18 @@ func NewManager(ctx context.Context, opts *ManagerOptions) (*Manager, error) {
 		nowFn = time.Now
 	}
 	m := &Manager{
-		cfg:       cfg,
-		workspace: filepath.Clean(opts.Workspace),
-		vault:     opts.Vault,
-		starter:   starter,
-		resolver:  resolver,
-		now:       nowFn,
-		pool:      make(map[poolKey]*pooledServer),
-		starting:  make(map[poolKey]chan struct{}),
-		stopCh:    make(chan struct{}),
-		reapEnd:   make(chan struct{}),
+		cfg:               cfg,
+		workspace:         filepath.Clean(opts.Workspace),
+		vault:             opts.Vault,
+		starter:           starter,
+		unconfinedStarter: unconfinedStarter,
+		resolver:          resolver,
+		now:               nowFn,
+		unconfined:        opts.Unconfined,
+		pool:              make(map[poolKey]*pooledServer),
+		starting:          make(map[poolKey]chan struct{}),
+		stopCh:            make(chan struct{}),
+		reapEnd:           make(chan struct{}),
 	}
 	go m.reapIdleLoop(context.WithoutCancel(ctx))
 	return m, nil
@@ -298,7 +318,9 @@ func (m *Manager) Query(ctx context.Context, req *QueryRequest) (QueryResult, er
 	if strings.TrimSpace(req.SessionID) == "" {
 		return QueryResult{}, errLSP(ErrorCodeInvalidArgument, "LSP request requires an active session")
 	}
-	wsRoot, err := m.resolveConfinedWorkspaceRoot(req.Workspace)
+	isUnconfined := security.OwnerEligible(req.PrincipalClass, req.Origin) &&
+		m.unconfined != nil && m.unconfined(ctx, req.PrincipalClass, req.Origin)
+	wsRoot, err := m.resolveWorkspaceRoot(req.Workspace, isUnconfined)
 	if err != nil {
 		return QueryResult{}, err
 	}
@@ -339,9 +361,10 @@ func (m *Manager) Query(ctx context.Context, req *QueryRequest) (QueryResult, er
 	}
 
 	key := poolKey{
-		ownerID:   req.OwnerID,
-		workspace: wsRoot,
-		profile:   profile.Name,
+		ownerID:    req.OwnerID,
+		workspace:  wsRoot,
+		profile:    profile.Name,
+		unconfined: isUnconfined,
 	}
 	srv, err := m.getOrStartServer(ctx, key, &profile, wsRoot)
 	if err != nil {
@@ -481,7 +504,11 @@ func (m *Manager) startPooledServer(ctx context.Context, key poolKey, profile *P
 	}
 
 	procCtx, procCancel := context.WithCancel(context.WithoutCancel(ctx))
-	transport, err := m.starter(procCtx, profile, executable, wsRoot, &m.cfg)
+	starterFn := m.starter
+	if key.unconfined && m.unconfinedStarter != nil {
+		starterFn = m.unconfinedStarter
+	}
+	transport, err := starterFn(procCtx, profile, executable, wsRoot, &m.cfg)
 	if err != nil {
 		procCancel()
 		return nil, err
@@ -528,18 +555,22 @@ func (m *Manager) startPooledServer(ctx context.Context, key poolKey, profile *P
 		return nil, wrapLSP(ErrorCodeServerUnavailable, "LSP initialized notification failed", err)
 	}
 
-	var evicted *pooledServer
+	var evicted, replaced *pooledServer
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		closeServer(ctx, srv)
 		return nil, errLSP(ErrorCodeServerUnavailable, "LSP manager is closed")
 	}
-	if existing, ok := m.pool[key]; ok && existing.client.Alive() {
-		existing.lastUsed = m.now()
-		m.mu.Unlock()
-		closeServer(ctx, srv)
-		return existing, nil
+	if existing, ok := m.pool[key]; ok {
+		if existing.client.Alive() {
+			existing.lastUsed = m.now()
+			m.mu.Unlock()
+			closeServer(ctx, srv)
+			return existing, nil
+		}
+		replaced = existing
+		delete(m.pool, key)
 	}
 	if len(m.pool) >= maxPooledServers {
 		evicted = m.evictLRULocked()
@@ -547,6 +578,9 @@ func (m *Manager) startPooledServer(ctx context.Context, key poolKey, profile *P
 	m.pool[key] = srv
 	m.mu.Unlock()
 
+	if replaced != nil {
+		closeServer(ctx, replaced)
+	}
 	if evicted != nil {
 		closeServer(ctx, evicted)
 	}
@@ -820,7 +854,22 @@ func isSymbolInformationArray(raw json.RawMessage) bool {
 	return probes[0].Location != nil && probes[0].Location.URI != ""
 }
 
-func (m *Manager) resolveConfinedWorkspaceRoot(reqWS string) (string, error) {
+func (m *Manager) resolveWorkspaceRoot(reqWS string, unconfined bool) (string, error) {
+	sub := strings.TrimSpace(reqWS)
+	if strings.ContainsRune(sub, '\x00') {
+		return "", errLSP(ErrorCodePolicyDenied, "workspace path contains invalid characters")
+	}
+	if unconfined && filepath.IsAbs(sub) {
+		candReal, err := filepath.EvalSymlinks(filepath.Clean(sub))
+		if err != nil {
+			return "", errLSP(ErrorCodePolicyDenied, "workspace root does not exist or cannot be resolved")
+		}
+		info, err := os.Stat(candReal)
+		if err != nil || !info.IsDir() {
+			return "", errLSP(ErrorCodePolicyDenied, "workspace root must be a directory")
+		}
+		return candReal, nil
+	}
 	if m.workspace == "" {
 		return "", errLSP(ErrorCodeCapabilityUnavailable, "workspace root is not configured")
 	}
@@ -832,21 +881,30 @@ func (m *Manager) resolveConfinedWorkspaceRoot(reqWS string) (string, error) {
 	if err != nil || !baseInfo.IsDir() {
 		return "", errLSP(ErrorCodeCapabilityUnavailable, "configured workspace root must be a directory")
 	}
-	sub := strings.TrimSpace(reqWS)
 	if sub == "" || sub == "." {
 		return baseReal, nil
 	}
-	if err := workspace.ValidateRelative(sub); err != nil {
-		return "", errLSP(ErrorCodePolicyDenied, "workspace path escapes configured workspace")
+	var candidate string
+	if filepath.IsAbs(sub) {
+		if hasParentTraversalSegment(sub) {
+			return "", errLSP(ErrorCodePolicyDenied, "workspace path must not contain parent traversal segments")
+		}
+		candidate = filepath.Clean(sub)
+	} else {
+		if err := workspace.ValidateRelative(sub); err != nil {
+			return "", errLSP(ErrorCodePolicyDenied, "workspace path escapes configured workspace")
+		}
+		candidate = filepath.Join(baseReal, filepath.FromSlash(sub))
 	}
-	candidate := filepath.Join(baseReal, filepath.FromSlash(sub))
 	candReal, err := filepath.EvalSymlinks(candidate)
 	if err != nil {
 		return "", errLSP(ErrorCodePolicyDenied, "workspace root does not exist or cannot be resolved")
 	}
-	rel, err := filepath.Rel(baseReal, candReal)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", errLSP(ErrorCodePolicyDenied, "workspace root escapes configured workspace via symlink")
+	if !unconfined {
+		rel, err := filepath.Rel(baseReal, candReal)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", errLSP(ErrorCodePolicyDenied, "workspace root escapes configured workspace")
+		}
 	}
 	info, err := os.Stat(candReal)
 	if err != nil || !info.IsDir() {
@@ -856,10 +914,24 @@ func (m *Manager) resolveConfinedWorkspaceRoot(reqWS string) (string, error) {
 }
 
 func (m *Manager) readConfinedSourceFile(wsRoot, reqFile string) (relSlash, absPath, content, digest string, err error) {
-	if err := workspace.ValidateRelative(reqFile); err != nil {
+	if strings.ContainsRune(reqFile, '\x00') {
 		return "", "", "", "", errLSP(ErrorCodePolicyDenied, "file path escapes workspace")
 	}
-	cleanRel := filepath.ToSlash(filepath.Clean(reqFile))
+	target := reqFile
+	if filepath.IsAbs(target) {
+		if hasParentTraversalSegment(target) {
+			return "", "", "", "", errLSP(ErrorCodePolicyDenied, "file path must not contain parent traversal segments")
+		}
+		rel, relErr := filepath.Rel(wsRoot, filepath.Clean(target))
+		if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", "", "", "", errLSP(ErrorCodePolicyDenied, "file path escapes workspace")
+		}
+		target = filepath.ToSlash(rel)
+	}
+	if err := workspace.ValidateRelative(target); err != nil {
+		return "", "", "", "", errLSP(ErrorCodePolicyDenied, "file path escapes workspace")
+	}
+	cleanRel := filepath.ToSlash(filepath.Clean(target))
 	if cleanRel == "." || cleanRel == "" {
 		return "", "", "", "", errLSP(ErrorCodeInvalidArgument, "file path must name a file")
 	}
@@ -952,6 +1024,10 @@ func uriToRelativeWorkspacePath(rawURI, wsRoot string) (string, error) {
 		return "", errLSP(ErrorCodeResultInvalid, "LSP server returned symlink escaping workspace")
 	}
 	return filepath.ToSlash(realRel), nil
+}
+
+func hasParentTraversalSegment(p string) bool {
+	return slices.Contains(strings.Split(filepath.ToSlash(p), "/"), "..")
 }
 
 func hasControlByte(s string) bool {

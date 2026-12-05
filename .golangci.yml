@@ -295,6 +295,13 @@ linters:
         text: G204
         path: internal/modules/mcp/client\.go
 
+      # Launching reviewed language-server profile executables in explicit
+      # owner unconfined mode is the LSP transport's purpose.
+      - linters:
+          - gosec
+        text: G204
+        path: internal/modules/lsptools/transport\.go
+
       # git_push launches the fixed "git" binary with validated argv arguments
       # after workspace containment, egress validation, and owner approval.
       - linters:
