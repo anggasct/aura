@@ -133,6 +133,12 @@ func (o *Operations) previewApprove(ctx context.Context, call *operation.Call) (
 		lines = append(lines, "url: "+server.URL)
 	} else {
 		lines = append(lines, "command: "+serverTarget(server))
+		if server.WorkingDir != "" {
+			lines = append(lines, "working_dir: "+server.WorkingDir)
+		}
+		if server.Unconfined {
+			lines = append(lines, "unconfined: true")
+		}
 	}
 	lines = append(lines,
 		"state: "+string(review.State),

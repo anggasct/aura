@@ -4413,10 +4413,36 @@ func checkMCPWorkingDir(cfg *appconfig.Config, plugins []mcp.PluginServer) error
 	if err != nil {
 		return err
 	}
-	if !appconfig.ContainsPath(workingDir, dataRoot) {
-		return nil
+	servers := configuredMCPServers(cfg)
+	needsDefaultCWD := false
+	for i := range servers {
+		if servers[i].Transport != mcp.TransportStdio {
+			continue
+		}
+		if servers[i].WorkingDir != "" {
+			if appconfig.ContainsPath(servers[i].WorkingDir, dataRoot) {
+				return configkit.Invalid("mcp", fmt.Sprintf("stdio server %q working_dir %s holds the data directory %s; choose another directory", servers[i].Name, servers[i].WorkingDir, dataRoot))
+			}
+			continue
+		}
+		needsDefaultCWD = true
 	}
-	return configkit.Invalid("mcp", fmt.Sprintf("a stdio server gets the working directory %s read-write, which holds the data directory %s; start the daemon from another directory", workingDir, dataRoot))
+	for i := range plugins {
+		if plugins[i].Server.Transport != mcp.TransportStdio {
+			continue
+		}
+		if plugins[i].Server.WorkingDir != "" {
+			if appconfig.ContainsPath(plugins[i].Server.WorkingDir, dataRoot) {
+				return configkit.Invalid("mcp", fmt.Sprintf("stdio plugin %q working_dir %s holds the data directory %s; choose another directory", plugins[i].ID, plugins[i].Server.WorkingDir, dataRoot))
+			}
+			continue
+		}
+		needsDefaultCWD = true
+	}
+	if needsDefaultCWD && appconfig.ContainsPath(workingDir, dataRoot) {
+		return configkit.Invalid("mcp", fmt.Sprintf("a stdio server gets the working directory %s read-write, which holds the data directory %s; start the daemon from another directory", workingDir, dataRoot))
+	}
+	return nil
 }
 
 func runsStdioServer(cfg *appconfig.Config, plugins []mcp.PluginServer) bool {

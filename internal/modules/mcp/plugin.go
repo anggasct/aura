@@ -101,6 +101,9 @@ func validatePluginServers(plugins []PluginServer, cfg *Config) error {
 		if server.Transport == TransportLegacySSE {
 			return Errorf(ErrConfigInvalid, "plugin %q uses an unsupported transport", plugin.ID)
 		}
+		if server.Unconfined {
+			return Errorf(ErrConfigInvalid, "plugin %q may not run unconfined", plugin.ID)
+		}
 		names := make(map[string]bool, len(plugin.Tools))
 		for _, tool := range plugin.Tools {
 			if tool.Name == "" || names[tool.Name] || tools.ValidateDisplayNames(tool.Display) != nil {

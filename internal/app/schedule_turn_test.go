@@ -125,22 +125,34 @@ func TestMCPWorkingDirMayNotHoldTheConfirmKey(t *testing.T) {
 	if err := os.MkdirAll(other, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	linkToWork := filepath.Join(other, "work-link")
+	if err := os.Symlink(filepath.Join(root, "work"), linkToWork); err != nil {
+		t.Fatal(err)
+	}
 	stdio := []mcp.ServerConfig{{Name: "notes", Transport: mcp.TransportStdio, Command: "notes-server"}}
+	stdioExplicitData := []mcp.ServerConfig{{Name: "notes", Transport: mcp.TransportStdio, Command: "notes-server", WorkingDir: filepath.Join(root, "work")}}
+	stdioExplicitLink := []mcp.ServerConfig{{Name: "notes", Transport: mcp.TransportStdio, Command: "notes-server", WorkingDir: linkToWork}}
+	stdioExplicitSafe := []mcp.ServerConfig{{Name: "notes", Transport: mcp.TransportStdio, Command: "notes-server", WorkingDir: other}}
 	remote := []mcp.ServerConfig{{Name: "docs", Transport: mcp.TransportStreamableHTTP, URL: "https://docs.example.com/mcp"}}
 	pluginStdio := []mcp.PluginServer{{ID: "notes", Server: mcp.ServerConfig{Name: "notes", Transport: mcp.TransportStdio, Command: "x"}}}
+	pluginHTTP := []mcp.PluginServer{{ID: "gmail", Server: mcp.ServerConfig{Name: "gmail", Transport: mcp.TransportStreamableHTTP, URL: "https://mail.example.com/mcp"}}}
 	cases := map[string]struct {
 		cwd     string
 		servers []mcp.ServerConfig
 		plugins []mcp.PluginServer
 		refused bool
 	}{
-		"a stdio server in the data directory":     {cwd: data, servers: stdio, refused: true},
-		"a stdio server above the data directory":  {cwd: filepath.Join(root, "work"), servers: stdio, refused: true},
-		"a plugin stdio backend above the data":    {cwd: root, plugins: pluginStdio, refused: true},
-		"a stdio server in another directory":      {cwd: other, servers: stdio},
-		"a stdio server in a directory under data": {cwd: filepath.Join(data, "sub"), servers: stdio},
-		"a remote server above the data directory": {cwd: root, servers: remote},
-		"no server above the data directory":       {cwd: root},
+		"a stdio server in the data directory":                      {cwd: data, servers: stdio, refused: true},
+		"a stdio server above the data directory":                   {cwd: filepath.Join(root, "work"), servers: stdio, refused: true},
+		"a plugin stdio backend above the data":                     {cwd: root, plugins: pluginStdio, refused: true},
+		"a stdio server in another directory":                       {cwd: other, servers: stdio},
+		"a stdio server in a directory under data":                  {cwd: filepath.Join(data, "sub"), servers: stdio},
+		"a remote server above the data directory":                  {cwd: root, servers: remote},
+		"no server above the data directory":                        {cwd: root},
+		"a stdio server explicit working_dir above data":            {cwd: other, servers: stdioExplicitData, refused: true},
+		"a stdio server symlinked working_dir above data":           {cwd: other, servers: stdioExplicitLink, refused: true},
+		"a stdio server safe explicit working_dir from root cwd":    {cwd: root, servers: stdioExplicitSafe},
+		"a stdio server safe explicit working_dir with http plugin": {cwd: root, servers: stdioExplicitSafe, plugins: pluginHTTP},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

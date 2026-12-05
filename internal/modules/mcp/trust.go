@@ -22,6 +22,8 @@ type ServerTrustContent struct {
 	Transport        string            `json:"transport"`
 	Command          string            `json:"command,omitempty"`
 	Args             []string          `json:"args,omitempty"`
+	WorkingDir       string            `json:"working_dir,omitempty"`
+	Unconfined       bool              `json:"unconfined,omitempty"`
 	Environment      map[string]string `json:"environment,omitempty"`
 	URL              string            `json:"url,omitempty"`
 	StartupTimeout   int64             `json:"startup_timeout"`
@@ -116,6 +118,8 @@ func ComputeTrustDigest(serverCfg *ServerConfig, tools []DiscoveredTool) (string
 		Transport:        serverCfg.Transport,
 		Command:          serverCfg.Command,
 		Args:             slices.Clone(serverCfg.Args),
+		WorkingDir:       serverCfg.WorkingDir,
+		Unconfined:       serverCfg.Unconfined,
 		Environment:      copyStringMap(serverCfg.Environment),
 		URL:              serverCfg.URL,
 		StartupTimeout:   int64(serverCfg.StartupTimeout),
