@@ -153,12 +153,12 @@ func TestExecutorOffersOnlyToolsWhoseCapabilityIsActive(t *testing.T) {
 	}{
 		{name: "no capability enabled", enabled: nil, gated: nil},
 		{name: "workspace read", enabled: []string{"workspace-read"}, gated: []string{"find_files", "grep_search", "inspect_image", "list_dir", "read_file"}},
-		{name: "workspace write", enabled: []string{"workspace-write"}, gated: []string{"edit_file", "write_file"}},
+		{name: "workspace write", enabled: []string{"workspace-write"}, gated: []string{"delete_file", "edit_file", "move_file", "write_file"}},
 		{name: "exec", enabled: []string{"exec-linux"}, gated: []string{"code_mode_run", "exec", "skill_run_script"}},
 		{name: "public web", enabled: []string{"public-web"}, gated: []string{"web_fetch"}},
 		{name: "provider search", enabled: []string{"provider-search"}, gated: []string{"web_search"}},
 		{name: "code interpreter", enabled: []string{"code-interpreter"}, gated: []string{"code_execute"}},
-		{name: "everything", enabled: []string{"exec-linux", "workspace-read", "workspace-write", "public-web", "provider-search", "code-interpreter"}, gated: []string{"code_execute", "code_mode_run", "edit_file", "exec", "find_files", "grep_search", "inspect_image", "list_dir", "read_file", "skill_run_script", "web_fetch", "web_search", "write_file"}},
+		{name: "everything", enabled: []string{"exec-linux", "workspace-read", "workspace-write", "public-web", "provider-search", "code-interpreter"}, gated: []string{"code_execute", "code_mode_run", "delete_file", "edit_file", "exec", "find_files", "grep_search", "inspect_image", "list_dir", "move_file", "read_file", "skill_run_script", "web_fetch", "web_search", "write_file"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -588,7 +588,7 @@ func TestWiringRegistersEveryBuiltinAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newTestToolExecutor: %v", err)
 	}
-	want := []string{"edit_file", "email_send", "exec", "find_files", "grep_search", "inspect_image", "list_dir", "read_file", "web_fetch", "web_search", "write_file"}
+	want := []string{"delete_file", "edit_file", "email_send", "exec", "find_files", "grep_search", "inspect_image", "list_dir", "move_file", "read_file", "web_fetch", "web_search", "write_file"}
 	if got := offered(executor); !slices.Equal(got, want) {
 		t.Fatalf("registered core tools = %v, want %v", got, want)
 	}

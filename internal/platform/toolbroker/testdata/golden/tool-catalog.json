@@ -5968,6 +5968,50 @@
       "untrusted_output": false
     },
     {
+      "key": "delete_file@v1",
+      "name": "delete_file",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Delete a single regular file in the workspace. Refuses directories and symlinks.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/delete_file/v1",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": [
+        "workspace-write"
+      ],
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": false,
+      "owner_opt_in": false,
+      "external_sink": false,
+      "state_changing": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "path"
+      ],
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "edit_file@v1",
       "name": "edit_file",
       "version": "v1",
@@ -6175,7 +6219,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Find workspace files by optional path, glob pattern, max_depth, and max_results.",
+      "description": "Find workspace files by optional path, glob pattern, max_depth, max_results, and respect_gitignore (default true).",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/find_files/v1",
@@ -6199,6 +6243,9 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 500
+          },
+          "respect_gitignore": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -6580,7 +6627,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Search text or regex patterns across workspace files with optional path, glob include, case_sensitive, and max_matches filters.",
+      "description": "Search text or regex patterns across workspace files with optional path, glob include, case_sensitive, respect_gitignore (default true), and max_matches filters.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/grep_search/v1",
@@ -6610,6 +6657,9 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 500
+          },
+          "respect_gitignore": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -6974,6 +7024,60 @@
         "background",
         "additional_tokens",
         "message"
+      ],
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "move_file@v1",
+      "name": "move_file",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Move or rename a file or directory within the workspace. Refuses overwriting an existing destination unless overwrite is true.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/move_file/v1",
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "destination": {
+            "type": "string",
+            "minLength": 1
+          },
+          "overwrite": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source",
+          "destination"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": [
+        "workspace-write"
+      ],
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": false,
+      "owner_opt_in": false,
+      "external_sink": false,
+      "state_changing": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "source",
+        "destination",
+        "overwrite"
       ],
       "has_validator": false,
       "risk": "",
@@ -9440,6 +9544,24 @@
       }
     },
     {
+      "tool_name": "delete_file",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": [
+        "workspace-write"
+      ],
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "edit_file",
       "tool_version": "v1",
       "requires_approval": false,
@@ -9739,6 +9861,24 @@
         "allow_network": false,
         "max_output_bytes": 65536,
         "timeout": 1800000000000
+      }
+    },
+    {
+      "tool_name": "move_file",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": [
+        "workspace-write"
+      ],
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
       }
     },
     {
