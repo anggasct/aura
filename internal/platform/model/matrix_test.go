@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -26,20 +27,30 @@ func mockProviderServer(t *testing.T, protocol string, handler http.HandlerFunc)
 }
 
 func standardProviderHandler(t *testing.T, protocol string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch protocol {
-		case ProtocolAnthropicMessages:
-			writeFixture(t, w, fixtureBytes(t, "anthropic_message.json"))
-		case ProtocolOpenAIChatCompat:
-			writeFixture(t, w, fixtureBytes(t, "openai_completion.json"))
-		case ProtocolOpenAIResponses:
-			writeFixture(t, w, fixtureBytes(t, "openai_responses.json"))
-		case ProtocolGeminiNative:
-			writeFixture(t, w, fixtureBytes(t, "gemini_response.json"))
-		default:
+	t.Helper()
+	var sse []byte
+	switch protocol {
+	case ProtocolAnthropicMessages:
+		sse = fixtureBytes(t, "anthropic_stream.txt")
+	case ProtocolOpenAIChatCompat:
+		sse = fixtureBytes(t, "openai_stream.txt")
+	case ProtocolOpenAIResponses:
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, fixtureBytes(t, "openai_responses.json")); err != nil {
+			t.Fatalf("compact openai_responses.json: %v", err)
+		}
+		sse = append([]byte(`data: {"type":"response.completed","response":`), compact.Bytes()...)
+		sse = append(sse, []byte("}\n\n")...)
+	case ProtocolGeminiNative:
+		sse = fixtureBytes(t, "gemini_stream.txt")
+	default:
+		return func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "unsupported protocol", http.StatusBadRequest)
 		}
+	}
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write(sse)
 	}
 }
 
@@ -78,9 +89,10 @@ func TestCompatibilityMatrixAllProtocols(t *testing.T) {
 			})
 			defer s1.Close()
 
+			s2Handler := standardProviderHandler(t, p2.protocol)
 			s2 := mockProviderServer(t, p2.protocol, func(w http.ResponseWriter, r *http.Request) {
 				p2Calls.Add(1)
-				standardProviderHandler(t, p2.protocol)(w, r)
+				s2Handler(w, r)
 			})
 			defer s2.Close()
 
@@ -151,9 +163,10 @@ func TestObservableBoundaryStreaming(t *testing.T) {
 	})
 	defer s1.Close()
 
+	s2Handler := standardProviderHandler(t, ProtocolAnthropicMessages)
 	s2 := mockProviderServer(t, ProtocolAnthropicMessages, func(w http.ResponseWriter, r *http.Request) {
 		c2Calls.Add(1)
-		standardProviderHandler(t, ProtocolAnthropicMessages)(w, r)
+		s2Handler(w, r)
 	})
 	defer s2.Close()
 
@@ -244,9 +257,10 @@ func TestNonFallbackClassesProvePolicyAndAuthNoBypass(t *testing.T) {
 			})
 			defer s1.Close()
 
+			s2Handler := standardProviderHandler(t, ProtocolAnthropicMessages)
 			s2 := mockProviderServer(t, ProtocolAnthropicMessages, func(w http.ResponseWriter, r *http.Request) {
 				c2Calls.Add(1)
-				standardProviderHandler(t, ProtocolAnthropicMessages)(w, r)
+				s2Handler(w, r)
 			})
 			defer s2.Close()
 
@@ -412,8 +426,10 @@ func TestTelemetryAndExhaustionPrivacyRedaction(t *testing.T) {
 }
 
 func TestHighConcurrencyRaceSafety(t *testing.T) {
-	s := mockProviderServer(t, ProtocolOpenAIChatCompat, func(w http.ResponseWriter, r *http.Request) {
-		writeFixture(t, w, fixtureBytes(t, "openai_completion.json"))
+	sse := fixtureBytes(t, "openai_stream.txt")
+	s := mockProviderServer(t, ProtocolOpenAIChatCompat, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write(sse)
 	})
 	defer s.Close()
 

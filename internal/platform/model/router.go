@@ -374,13 +374,13 @@ func newAdapter(logger *slog.Logger, name string, spec *Definition, providers ma
 	}
 	switch resolved.Protocol {
 	case ProtocolAnthropicMessages:
-		return newAnthropicAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withDeferredTools(spec.Capabilities.DeferredTools), true, nil
+		return newAnthropicAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withDeferredTools(spec.Capabilities.DeferredTools), true, nil
 	case ProtocolOpenAIChatCompat:
-		return newOpenAIAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved), true, nil
+		return newOpenAIAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming), true, nil
 	case ProtocolOpenAIResponses:
-		return newOpenAIResponsesAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withDeferredTools(spec.Capabilities.DeferredTools), true, nil
+		return newOpenAIResponsesAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withDeferredTools(spec.Capabilities.DeferredTools), true, nil
 	case ProtocolGeminiNative:
-		return newGeminiAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved), true, nil
+		return newGeminiAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming), true, nil
 	}
 	return nil, false, newError(ErrorCodeProtocolInvalid, name, "", fmt.Sprintf("unsupported protocol %q", resolved.Protocol))
 }

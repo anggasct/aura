@@ -120,6 +120,11 @@ func (a *AnthropicAdapter) withProvider(resolved ResolvedDefinition) *AnthropicA
 	return a
 }
 
+func (a *AnthropicAdapter) withStreaming(supported bool) *AnthropicAdapter {
+	a.core.withStreaming(supported)
+	return a
+}
+
 func (a *AnthropicAdapter) WithDeferredTools(enabled bool) *AnthropicAdapter {
 	return a.withDeferredTools(enabled)
 }
