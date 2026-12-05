@@ -12,6 +12,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/gittools"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
+	"github.com/anggasct/aura/internal/modules/lsptools"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/search"
 	"github.com/anggasct/aura/internal/modules/shellexec"
@@ -27,6 +28,7 @@ func BuiltinToolDefinitions() []tools.Definition {
 		codeexec.ToolDefinition(),
 		skills.ToolDefinition(),
 		codemode.ToolDefinition(),
+		lsptools.ToolDefinition(),
 	)
 	definitions = append(definitions, filesystem.ToolDefinitions()...)
 	definitions = append(definitions, gittools.ToolDefinitions()...)

@@ -142,6 +142,7 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		configkit.Under("capabilities", cfg.Capabilities.Validate()),
 		configkit.Under("security", cfg.Security.Validate()),
 		configkit.Under("plan", cfg.Plan.Validate()),
+		configkit.Under("lsp", cfg.LSP.Validate()),
 		configkit.Under("models", cfg.Models.Validate()),
 		configkit.Under("model_routes", model.ValidateRoutes(cfg.ModelRoutes)),
 		configkit.Under("tools", cfg.Tools.Validate()),

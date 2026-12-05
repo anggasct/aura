@@ -97,6 +97,7 @@ internal/modules/
   internal/modules/knowledge
   internal/modules/knowledge/knowledgetest
   internal/modules/limitation
+  internal/modules/lsptools
   internal/modules/mcp
   internal/modules/memory
   internal/modules/memory/memorytest
