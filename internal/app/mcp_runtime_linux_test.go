@@ -837,7 +837,7 @@ func TestConfigsWithoutMCPServersAreUnchanged(t *testing.T) {
 			if len(configuredMCPServers(&harness.cfg)) > 0 {
 				t.Fatal("a config without enabled servers reports mcp servers")
 			}
-			wantTools := []string{"edit_file", "email_send", "exec", "find_files", "grep_search", "inspect_image", "list_dir", "read_file", "web_fetch", "web_search", "write_file"}
+			wantTools := []string{"delete_file", "edit_file", "email_send", "exec", "find_files", "grep_search", "inspect_image", "list_dir", "move_file", "read_file", "web_fetch", "web_search", "write_file"}
 			if got := harness.toolNames(); !slices.Equal(got, wantTools) {
 				t.Fatalf("broker tools = %v, want %v", got, wantTools)
 			}
