@@ -1390,6 +1390,38 @@
       },
       "additionalProperties": false
     },
+    "goals": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "check_interval": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "approval_reminder_after": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "deadline_risk_ratio": {
+          "type": "number"
+        },
+        "max_active_goals": {
+          "type": "integer"
+        },
+        "default_goal_budget_micros": {
+          "type": "integer"
+        },
+        "max_goal_budget_micros": {
+          "type": "integer"
+        },
+        "destination_alias": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "memory": {
       "type": "object",
       "properties": {

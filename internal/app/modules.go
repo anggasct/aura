@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,6 +55,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
 	"github.com/anggasct/aura/internal/modules/gittools"
+	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
@@ -191,6 +193,7 @@ func (b *build) buildModules(ctx context.Context) error {
 		b.buildServerChildren,
 		b.buildServerCommandCenter,
 		b.buildPersonaEval,
+		b.buildGoalsContext,
 	}
 	for _, step := range steps {
 		if err := step(ctx); err != nil {
@@ -7869,4 +7872,787 @@ func (w *proactiveMCPWatcher) ReadTool(ctx context.Context, serverName, tool str
 		return "", err
 	}
 	return string(res.Output), nil
+}
+
+func (b *build) buildGoalsContext(_ context.Context) error {
+	if !operationGroupEnabled(b.cfg, goals.GroupName) {
+		return nil
+	}
+	store, err := goals.NewSQLiteStore(b.db)
+	if err != nil {
+		return err
+	}
+	var budget goals.BudgetPort
+	if b.ledger != nil {
+		budget = b.ledger
+	}
+	svc, err := goals.NewService(&goals.ServiceDeps{
+		Config: b.cfg.Goals,
+		Store:  store,
+		Budget: budget,
+		Now:    b.clock.Now,
+		Logger: b.logger,
+	})
+	if err != nil {
+		return err
+	}
+	b.execOpts = append(b.execOpts, runtimeadk.WithContextProvider(goals.NewContextProvider(svc)))
+	return nil
+}
+
+type goalsModuleWiring struct {
+	cfg           *appconfig.Config
+	db            *sql.DB
+	workflowPort  goals.WorkflowPort
+	proactiveSvc  *proactive.Service
+	broadcaster   *broadcast.Broadcaster
+	ledger        *usage.Ledger
+	broker        *toolbroker.Broker
+	fallbackTools []tools.Definition
+	models        runtimeadk.ModelSource
+	healthChecks  func() []health.RegisteredCheck
+	channels      func() []runtimechannelhost.ChannelPort
+	circuits      func() *model.CircuitManager
+	now           func() time.Time
+	logger        *slog.Logger
+}
+
+func goalFallbackToolDefinitions(ctx context.Context, cfg *appconfig.Config, db *sql.DB, broker *toolbroker.Broker) []tools.Definition {
+	defs := slices.Clone(appconfig.BuiltinToolDefinitions())
+	if _, pluginDefs, err := stepToolCatalogWithPlugins(ctx, &workflowToolsSource{cfg: cfg, db: db, broker: broker}); err == nil && len(pluginDefs) > 0 {
+		defs = append(defs, pluginDefs...)
+	}
+	return defs
+}
+
+func buildGoalsModule(ctx context.Context, w *goalsModuleWiring) (*goals.Module, error) {
+	if w == nil || w.cfg == nil || w.db == nil {
+		return nil, errors.New("goals wiring requires config and database")
+	}
+	var triggerPort goals.TriggerPort
+	if w.proactiveSvc != nil {
+		triggerPort = &proactiveGoalTriggersAdapter{svc: w.proactiveSvc}
+	}
+	var budgetPort goals.BudgetPort
+	if w.ledger != nil {
+		budgetPort = w.ledger
+	}
+	fallbackDefs := w.fallbackTools
+	if len(fallbackDefs) == 0 {
+		fallbackDefs = goalFallbackToolDefinitions(ctx, w.cfg, w.db, w.broker)
+	}
+	var riskInspector goals.ToolRiskInspector
+	if w.broker != nil || len(fallbackDefs) > 0 {
+		riskInspector = &brokerToolRiskInspector{broker: w.broker, fallback: fallbackDefs}
+	}
+	var notifier goals.Notifier
+	if w.broadcaster != nil {
+		notifier = &broadcastGoalNotifier{
+			broadcaster: w.broadcaster,
+			broadcast:   &w.cfg.Broadcast,
+			defaultDest: strings.TrimSpace(w.cfg.Goals.DestinationAlias),
+		}
+	}
+	var planner goals.Planner
+	if w.models != nil {
+		mp, err := goals.NewModelPlanner(&goals.ModelPlannerDeps{
+			ResolveModel: buildGoalModelResolver(w.cfg, w.models),
+			Ledger:       w.ledger,
+			Logger:       w.logger,
+		})
+		if err != nil {
+			return nil, err
+		}
+		planner = mp
+	}
+	depsHealth := &appDependencyHealthAdapter{
+		cfg:      w.cfg,
+		db:       w.db,
+		checks:   w.healthChecks,
+		channels: w.channels,
+		circuits: w.circuits,
+	}
+	return goals.New(&goals.ModuleDeps{
+		Config:       w.cfg.Goals,
+		DB:           w.db,
+		Workflows:    w.workflowPort,
+		Triggers:     triggerPort,
+		Budget:       budgetPort,
+		Risk:         riskInspector,
+		Dependencies: depsHealth,
+		Notifier:     notifier,
+		Planner:      planner,
+		Now:          w.now,
+		Logger:       w.logger,
+	})
+}
+
+func resolveGoalModelTarget(cfg *appconfig.Config, route string) (lookupName, defID string) {
+	name := cmp.Or(strings.TrimSpace(route), "primary")
+	if cfg == nil {
+		return name, name
+	}
+	if _, isRoute := cfg.ModelRoutes[name]; isRoute {
+		if resolvedID, _, err := model.RouteModelDefinition(cfg.Models, cfg.ModelRoutes, name); err == nil && resolvedID != "" {
+			return name, resolvedID
+		}
+		return name, name
+	}
+	if resolvedID, modelName, err := model.RouteModelDefinition(cfg.Models, cfg.ModelRoutes, name); err == nil && modelName != "" {
+		return modelName, cmp.Or(resolvedID, name)
+	}
+	return name, name
+}
+
+func buildGoalModelResolver(cfg *appconfig.Config, source runtimeadk.ModelSource) goals.ModelResolver {
+	return func(ctx context.Context, agentID string) (adkmodel.LLM, string, error) {
+		if source == nil {
+			return nil, "", errors.New("model source is unavailable")
+		}
+		route := "primary"
+		if cfg != nil && cfg.Agents != nil {
+			for i := range cfg.Agents.Definitions {
+				if cfg.Agents.Definitions[i].ID == agentID && strings.TrimSpace(cfg.Agents.Definitions[i].ModelRoute) != "" {
+					route = strings.TrimSpace(cfg.Agents.Definitions[i].ModelRoute)
+					break
+				}
+			}
+		}
+		lookupName, defID := resolveGoalModelTarget(cfg, route)
+		llm, err := source.LLM(ctx, lookupName)
+		if err != nil && route != "primary" {
+			lookupName, defID = resolveGoalModelTarget(cfg, "primary")
+			llm, err = source.LLM(ctx, lookupName)
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		return llm, defID, nil
+	}
+}
+
+type lateGoalWorkflowPort struct {
+	cfg         *appconfig.Config
+	db          *sql.DB
+	store       *workflow.Store
+	broker      *toolbroker.Broker
+	fallback    []tools.Definition
+	interpreter atomic.Pointer[workflow.Interpreter]
+}
+
+func (p *lateGoalWorkflowPort) set(interp *workflow.Interpreter) {
+	if p != nil && interp != nil {
+		p.interpreter.Store(interp)
+	}
+}
+
+func (p *lateGoalWorkflowPort) ValidateGoalWorkflow(ctx context.Context, agentID string, rawSpec json.RawMessage, constraints *turn.ToolRestriction) (goals.WorkflowValidation, error) {
+	var spec workflow.Spec
+	if err := json.Unmarshal(rawSpec, &spec); err != nil {
+		return goals.WorkflowValidation{}, fmt.Errorf("parse workflow spec: %w", err)
+	}
+	normalized := workflow.NormalizeProposal(&spec, "goal_preview")
+	if interp := p.interpreter.Load(); interp != nil {
+		if _, err := interp.CompileProposal(normalized, cmp.Or(strings.TrimSpace(agentID), "main")); err != nil {
+			return goals.WorkflowValidation{}, err
+		}
+	} else {
+		deps, derr := workflowValidationDepsWithPlugins(ctx, &workflowToolsSource{cfg: p.cfg, db: p.db, broker: p.broker})
+		if derr != nil {
+			return goals.WorkflowValidation{}, derr
+		}
+		if err := workflow.Validate(normalized, deps); err != nil {
+			return goals.WorkflowValidation{}, err
+		}
+	}
+	var riskInspector goals.ToolRiskInspector
+	if p.broker != nil || len(p.fallback) > 0 {
+		riskInspector = &brokerToolRiskInspector{broker: p.broker, fallback: p.fallback}
+	}
+	val := goals.WorkflowValidation{
+		StepCount: len(normalized.Steps),
+	}
+	for i := range normalized.Steps {
+		step := &normalized.Steps[i]
+		if step.Executor.Kind == workflow.KindAgent {
+			for _, t := range step.Executor.Tools {
+				trimmed := strings.TrimSpace(t)
+				if trimmed == "" {
+					continue
+				}
+				val.UsedTools = append(val.UsedTools, trimmed)
+				if riskInspector != nil {
+					if info, ok := riskInspector.InspectToolRisk(trimmed); ok && info.ExternalSink {
+						val.HasExternalSink = true
+						if (info.RequiresRecipients && (constraints == nil || len(constraints.AllowedRecipients) == 0)) ||
+							(!info.RequiresRecipients && (constraints == nil || len(constraints.AllowedDomains) == 0)) {
+							val.UnrestrictedSinks = append(val.UnrestrictedSinks, trimmed)
+						}
+					}
+				}
+			}
+		}
+		if step.Executor.Kind == workflow.KindTool && step.Executor.ToolID != nil {
+			toolName := strings.TrimSpace(*step.Executor.ToolID)
+			if toolName != "" {
+				val.UsedTools = append(val.UsedTools, toolName)
+				stepIsSink := false
+				if riskInspector != nil {
+					if info, ok := riskInspector.InspectToolRisk(toolName); ok && info.ExternalSink {
+						stepIsSink = true
+						val.HasExternalSink = true
+					}
+				}
+				recs, doms, dynamicTarget := extractStaticToolTargets(step.Executor.ToolArgs)
+				val.UsedRecipients = append(val.UsedRecipients, recs...)
+				val.UsedDomains = append(val.UsedDomains, doms...)
+				if dynamicTarget && stepIsSink {
+					val.UnrestrictedSinks = append(val.UnrestrictedSinks, toolName)
+				}
+				if constraints != nil && !dynamicTarget {
+					if err := turn.CheckToolRestrictionArgs(toolName, step.Executor.ToolArgs, constraints, false); err != nil {
+						return goals.WorkflowValidation{}, err
+					}
+				}
+			}
+		}
+	}
+	slices.Sort(val.UsedTools)
+	val.UsedTools = slices.Compact(val.UsedTools)
+	slices.Sort(val.UsedRecipients)
+	val.UsedRecipients = slices.Compact(val.UsedRecipients)
+	slices.Sort(val.UsedDomains)
+	val.UsedDomains = slices.Compact(val.UsedDomains)
+	slices.Sort(val.UnrestrictedSinks)
+	val.UnrestrictedSinks = slices.Compact(val.UnrestrictedSinks)
+	return val, nil
+}
+
+func extractStaticToolTargets(raw json.RawMessage) (recipients, domains []string, dynamic bool) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil, false
+	}
+	if bytes.Contains(raw, []byte("{{")) {
+		dynamic = true
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, nil, dynamic
+	}
+	extractStrings := func(v any) []string {
+		switch typed := v.(type) {
+		case string:
+			if strings.TrimSpace(typed) != "" {
+				return []string{strings.TrimSpace(typed)}
+			}
+		case []any:
+			var out []string
+			for _, elem := range typed {
+				if s, ok := elem.(string); ok && strings.TrimSpace(s) != "" {
+					out = append(out, strings.TrimSpace(s))
+				}
+			}
+			return out
+		}
+		return nil
+	}
+	for _, key := range []string{"to", "cc", "bcc", "recipient", "recipients", "email"} {
+		for _, item := range extractStrings(payload[key]) {
+			if !strings.Contains(item, "{{") {
+				recipients = append(recipients, item)
+			}
+		}
+	}
+	for _, key := range []string{"url", "urls", "uri", "endpoint"} {
+		for _, item := range extractStrings(payload[key]) {
+			if strings.Contains(item, "{{") {
+				continue
+			}
+			if parsed, err := url.Parse(item); err == nil && parsed.Hostname() != "" {
+				domains = append(domains, strings.ToLower(parsed.Hostname()))
+			}
+		}
+	}
+	return recipients, domains, dynamic
+}
+
+func (p *lateGoalWorkflowPort) LaunchGoalWorkflow(ctx context.Context, req *goals.GoalWorkflowLaunch) (runID, defID string, err error) {
+	interp := p.interpreter.Load()
+	if interp == nil {
+		return "", "", errors.New("workflow interpreter is not ready")
+	}
+	var spec workflow.Spec
+	if err := json.Unmarshal(req.SpecJSON, &spec); err != nil {
+		return "", "", fmt.Errorf("parse workflow spec: %w", err)
+	}
+	var reply workflow.ReplyTarget
+	if req.Reply.Channel != "" || req.Reply.ChannelID != "" {
+		reply = workflow.ReplyTarget{
+			Channel:   req.Reply.Channel,
+			Account:   req.Reply.Account,
+			ChannelID: req.Reply.ChannelID,
+			ThreadID:  req.Reply.ThreadID,
+		}
+	}
+	summary, err := interp.StartGoalRun(ctx, &workflow.GoalRunStart{
+		GoalID:          req.GoalID,
+		PlanRevision:    req.PlanRevision,
+		SlotName:        req.SlotName,
+		DurableKey:      req.DurableKey,
+		Spec:            &spec,
+		AgentID:         req.AgentID,
+		SessionID:       req.SessionID,
+		Reply:           reply,
+		Tainted:         req.Tainted,
+		ToolConstraints: req.ToolConstraints,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return summary.ID, summary.DefinitionID, nil
+}
+
+func (p *lateGoalWorkflowPort) GetWorkflowRun(ctx context.Context, runID string) (goals.WorkflowRunInfo, error) {
+	if p.store == nil {
+		return goals.WorkflowRunInfo{}, errors.New("workflow store is not wired")
+	}
+	run, err := p.store.Run(ctx, runID)
+	if err != nil {
+		return goals.WorkflowRunInfo{}, err
+	}
+	return goals.WorkflowRunInfo{
+		RunID:     run.ID,
+		Status:    run.Status,
+		ErrorCode: run.ErrorCode,
+		Summary:   run.Goal,
+		Tainted:   run.Origin.Tainted,
+	}, nil
+}
+
+func (p *lateGoalWorkflowPort) CancelWorkflowRun(ctx context.Context, runID string) error {
+	interp := p.interpreter.Load()
+	if interp == nil {
+		return errors.New("workflow interpreter is not ready")
+	}
+	if err := interp.Cancel(ctx, runID); err != nil && !errors.Is(err, durable.ErrUnknownRun) {
+		return err
+	}
+	return nil
+}
+
+type proactiveGoalTriggersAdapter struct {
+	svc *proactive.Service
+}
+
+func (a *proactiveGoalTriggersAdapter) ArmGoalTrigger(ctx context.Context, goalID string, spec *goals.WatcherSpec) (string, error) {
+	if a.svc == nil || spec == nil {
+		return "", errors.New("proactive trigger service is not wired")
+	}
+	var cond proactive.Condition
+	if len(bytes.TrimSpace(spec.ConditionJSON)) > 0 {
+		if err := json.Unmarshal(spec.ConditionJSON, &cond); err != nil {
+			return "", fmt.Errorf("decode watcher condition: %w", err)
+		}
+	}
+	created, err := a.svc.AddTrigger(ctx, &proactive.AddTriggerInput{
+		Name:            cmp.Or(strings.TrimSpace(spec.Name), strings.TrimSpace(spec.Key)),
+		Kind:            cmp.Or(strings.TrimSpace(spec.Kind), proactive.TriggerKindConditional),
+		Source:          strings.TrimSpace(spec.Source),
+		Condition:       cond,
+		Priority:        cmp.Or(strings.TrimSpace(spec.Priority), proactive.PriorityInfo),
+		ScheduleExpr:    strings.TrimSpace(spec.ScheduleExpr),
+		FireAt:          strings.TrimSpace(spec.FireAt),
+		ExpiresAt:       strings.TrimSpace(spec.ExpiresAt),
+		CooldownSeconds: spec.CooldownSeconds,
+		ConsumerRef:     goals.ScopeKeyForGoal(goalID),
+		DeliveryMode:    proactive.TriggerDeliveryHandoff,
+	})
+	if err != nil {
+		return "", err
+	}
+	return created.ID, nil
+}
+
+func (a *proactiveGoalTriggersAdapter) EvaluateGoalTriggers(ctx context.Context, now time.Time) (int, error) {
+	if a.svc == nil {
+		return 0, nil
+	}
+	return a.svc.EvaluateConsumerTriggers(ctx, "goal:", now)
+}
+
+func (a *proactiveGoalTriggersAdapter) PauseGoalTriggers(ctx context.Context, goalID string) error {
+	if a.svc == nil {
+		return nil
+	}
+	return a.svc.PauseTriggersByConsumer(ctx, goals.ScopeKeyForGoal(goalID))
+}
+
+func (a *proactiveGoalTriggersAdapter) ResumeGoalTriggers(ctx context.Context, goalID string) error {
+	if a.svc == nil {
+		return nil
+	}
+	return a.svc.ResumeTriggersByConsumer(ctx, goals.ScopeKeyForGoal(goalID))
+}
+
+func (a *proactiveGoalTriggersAdapter) DeleteGoalTriggers(ctx context.Context, goalID string) error {
+	if a.svc == nil {
+		return nil
+	}
+	return a.svc.DeleteTriggersByConsumer(ctx, goals.ScopeKeyForGoal(goalID))
+}
+
+func (a *proactiveGoalTriggersAdapter) ListPendingGoalHandoffs(ctx context.Context, limit int) ([]goals.TriggerHandoffEvent, error) {
+	if a.svc == nil {
+		return nil, nil
+	}
+	rows, err := a.svc.ListPendingHandoffs(ctx, "goal:", limit)
+	if err != nil {
+		return nil, err
+	}
+	triggerStates := make(map[string]string)
+	if len(rows) > 0 {
+		if trs, terr := a.svc.ListTriggers(ctx, "", 500); terr == nil {
+			for i := range trs {
+				triggerStates[trs[i].ID] = trs[i].State
+			}
+		}
+	}
+	out := make([]goals.TriggerHandoffEvent, 0, len(rows))
+	for i := range rows {
+		out = append(out, goals.TriggerHandoffEvent{
+			ID:           rows[i].ID,
+			TriggerID:    rows[i].TriggerID,
+			ConsumerRef:  rows[i].ConsumerRef,
+			FireCount:    rows[i].FireCount,
+			FiredAt:      rows[i].FiredAt,
+			Untrusted:    rows[i].Untrusted,
+			TriggerState: triggerStates[rows[i].TriggerID],
+			Payload:      rows[i].Payload,
+		})
+	}
+	return out, nil
+}
+
+func (a *proactiveGoalTriggersAdapter) AckGoalHandoff(ctx context.Context, id string, ackedAt time.Time) error {
+	if a.svc == nil {
+		return nil
+	}
+	return a.svc.AckHandoff(ctx, id, ackedAt)
+}
+
+type brokerToolRiskInspector struct {
+	broker   *toolbroker.Broker
+	fallback []tools.Definition
+}
+
+func (i *brokerToolRiskInspector) InspectToolRisk(toolName string) (goals.ToolRiskInfo, bool) {
+	if i == nil || (i.broker == nil && len(i.fallback) == 0) {
+		return goals.ToolRiskInfo{}, false
+	}
+	trimmed := strings.TrimSpace(toolName)
+	if trimmed == "" {
+		return goals.ToolRiskInfo{}, false
+	}
+	var def tools.Definition
+	found := false
+	if i.broker != nil {
+		defs := i.broker.Definitions()
+		for idx := range defs {
+			if defs[idx].Name == trimmed {
+				def = defs[idx]
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		for idx := range i.fallback {
+			if i.fallback[idx].Name == trimmed {
+				def = i.fallback[idx]
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return goals.ToolRiskInfo{Exists: false}, false
+	}
+	lower := strings.ToLower(def.Name)
+	recipientBearing := lower == "email_send" ||
+		strings.HasPrefix(lower, "email_") ||
+		strings.HasPrefix(lower, "gmail_") ||
+		strings.HasPrefix(lower, "plugin_gmail_") ||
+		strings.HasPrefix(lower, "broadcast_") ||
+		strings.Contains(lower, "_email_") ||
+		strings.HasSuffix(lower, "_email")
+
+	info := goals.ToolRiskInfo{
+		Exists:             true,
+		ExternalSink:       def.ExternalSink || def.Effectful || recipientBearing || lower == "web_search",
+		RequiresRecipients: recipientBearing,
+	}
+	switch {
+	case tools.IsOperationEntry(def.Name):
+		info.BannedFromEnvelope = true
+		info.BanReason = "operation tools are banned from autonomous goal envelopes"
+	case strings.HasPrefix(lower, "purchase_"):
+		info.BannedFromEnvelope = true
+		info.BanReason = "purchase tools are banned from autonomous goal envelopes"
+	case def.Risk == tools.RiskDestructive:
+		info.BannedFromEnvelope = true
+		info.BanReason = "destructive tools are banned from autonomous goal envelopes"
+	case def.Risk == tools.RiskTrustGrant:
+		info.BannedFromEnvelope = true
+		info.BanReason = "trust-grant tools are banned from autonomous goal envelopes"
+	case def.Effectful && def.Risk == "" && !recipientBearing:
+		info.BannedFromEnvelope = true
+		info.BanReason = "unclassified effectful tools are banned from autonomous goal envelopes"
+	}
+	return info, true
+}
+
+type appDependencyHealthAdapter struct {
+	cfg      *appconfig.Config
+	db       *sql.DB
+	checks   func() []health.RegisteredCheck
+	channels func() []runtimechannelhost.ChannelPort
+	circuits func() *model.CircuitManager
+}
+
+func channelPortKind(ch runtimechannelhost.ChannelPort) string {
+	switch ch.(type) {
+	case *discord.Adapter:
+		return "discord"
+	case *telegram.Adapter:
+		return "telegram"
+	case *email.Adapter:
+		return "email"
+	default:
+		return ""
+	}
+}
+
+func (a *appDependencyHealthAdapter) CheckDependency(ctx context.Context, key string) (goals.DependencyStatus, error) {
+	norm, err := goals.ValidateDependencyKey(key)
+	if err != nil {
+		return goals.DependencyStatus{Key: key, Healthy: false, Reason: err.Error()}, err
+	}
+	prefix, rest, hasColon := strings.Cut(norm, ":")
+	if a.cfg != nil {
+		switch norm {
+		case "channel:discord":
+			if !a.cfg.Channels.Discord.Enabled {
+				return goals.DependencyStatus{Key: norm, Healthy: false, Reason: "discord channel is disabled"}, nil
+			}
+		case "channel:telegram":
+			if !a.cfg.Channels.Telegram.Enabled {
+				return goals.DependencyStatus{Key: norm, Healthy: false, Reason: "telegram channel is disabled"}, nil
+			}
+		case "channel:email":
+			if !a.cfg.Channels.Email.Enabled {
+				return goals.DependencyStatus{Key: norm, Healthy: false, Reason: "email channel is disabled"}, nil
+			}
+		default:
+			if hasColon && prefix == "provider" {
+				if _, ok := a.cfg.Models.Definitions[rest]; !ok {
+					return goals.DependencyStatus{Key: norm, Healthy: false, Reason: fmt.Sprintf("provider %q is not configured", rest)}, nil
+				}
+			}
+			if hasColon && prefix == "mcp" {
+				found := false
+				servers := configuredMCPServers(a.cfg)
+				for idx := range servers {
+					if servers[idx].Name == rest {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return goals.DependencyStatus{Key: norm, Healthy: false, Reason: fmt.Sprintf("mcp server %q is not configured", rest)}, nil
+				}
+			}
+		}
+	}
+	if hasColon && prefix == "plugin" && a.db != nil {
+		pStore, serr := plugin.NewSQLiteStore(a.db)
+		if serr != nil {
+			return goals.DependencyStatus{Key: norm, Healthy: false, Reason: serr.Error()}, serr
+		}
+		records, lerr := pStore.List(ctx)
+		if lerr != nil {
+			return goals.DependencyStatus{Key: norm, Healthy: false, Reason: lerr.Error()}, lerr
+		}
+		var matched *plugin.Record
+		for i := range records {
+			if records[i].ID == rest {
+				matched = &records[i]
+				break
+			}
+		}
+		if matched == nil {
+			return goals.DependencyStatus{Key: norm, Healthy: false, Reason: fmt.Sprintf("plugin %q is not installed", rest)}, nil
+		}
+		if matched.State != plugin.StateActive {
+			return goals.DependencyStatus{Key: norm, Healthy: false, Reason: fmt.Sprintf("plugin %q is %s", rest, matched.State)}, nil
+		}
+	}
+	if prefix == "provider" && a.circuits != nil {
+		if cm := a.circuits(); cm != nil {
+			statuses := cm.Inspect()
+			for i := range statuses {
+				st := &statuses[i]
+				if hasColon && st.DefinitionID != rest {
+					continue
+				}
+				if st.AuthFailed {
+					return goals.DependencyStatus{Key: norm, Healthy: false, Reason: fmt.Sprintf("provider %q authentication failed", st.DefinitionID)}, nil
+				}
+				if st.State == model.CircuitStateOpen {
+					return goals.DependencyStatus{Key: norm, Healthy: false, Reason: fmt.Sprintf("provider %q circuit is open", st.DefinitionID)}, nil
+				}
+			}
+		}
+	}
+	if prefix == "channel" && a.channels != nil {
+		for _, ch := range a.channels() {
+			if channelPortKind(ch) != rest {
+				continue
+			}
+			h := ch.Health(ctx)
+			if h.Status == runtimechannelhost.ChannelDown || h.Status == runtimechannelhost.ChannelDegraded {
+				return goals.DependencyStatus{
+					Key:     norm,
+					Healthy: false,
+					Reason:  cmp.Or(strings.TrimSpace(h.Detail), string(h.Status)),
+				}, nil
+			}
+		}
+	}
+	if a.checks != nil {
+		targetCheckPrefix := prefix
+		switch prefix {
+		case "channel":
+			targetCheckPrefix = rest
+		case "plugin":
+			targetCheckPrefix = "plugin"
+		}
+		for _, chk := range a.checks() {
+			if chk.Checker == nil {
+				continue
+			}
+			idLower := strings.ToLower(chk.ID)
+			if idLower != targetCheckPrefix && !strings.HasPrefix(idLower, targetCheckPrefix) {
+				continue
+			}
+			findings := chk.Checker.Check(ctx)
+			for i := range findings {
+				f := &findings[i]
+				if f.Status != health.StatusDown && f.Status != health.StatusDegraded {
+					continue
+				}
+				if hasColon && prefix != "channel" {
+					needle := strings.ToLower(rest)
+					haystack := strings.ToLower(f.Scope + " " + f.Component + " " + f.Detail + " " + f.ID)
+					if !strings.Contains(haystack, needle) {
+						continue
+					}
+				}
+				return goals.DependencyStatus{
+					Key:     norm,
+					Healthy: false,
+					Reason:  cmp.Or(strings.TrimSpace(f.Detail), string(f.Status)),
+				}, nil
+			}
+		}
+	}
+	return goals.DependencyStatus{Key: norm, Healthy: true}, nil
+}
+
+type broadcastGoalNotifier struct {
+	broadcaster *broadcast.Broadcaster
+	broadcast   *broadcast.Config
+	defaultDest string
+}
+
+func (n *broadcastGoalNotifier) Notify(ctx context.Context, req *goals.NotifyRequest) (string, error) {
+	if req == nil {
+		return "", errors.New("goal notify request must not be nil")
+	}
+	if n.broadcaster == nil {
+		return "", errors.New("broadcaster is not wired")
+	}
+	dest := strings.TrimSpace(req.DestinationAlias)
+	if dest == "" {
+		dest = n.defaultDest
+	}
+	if dest == "" && n.broadcast != nil {
+		if ownerDest := strings.TrimSpace(n.broadcast.OwnerDestination); ownerDest != "" {
+			dest = ownerDest
+		} else if len(n.broadcast.Destinations) > 0 {
+			dest = slices.Sorted(maps.Keys(n.broadcast.Destinations))[0]
+		}
+	}
+	if dest == "" {
+		return "", errors.New("no broadcast destination configured for goals")
+	}
+	text := strings.TrimSpace(req.Body)
+	if strings.TrimSpace(req.Title) != "" {
+		text = strings.TrimSpace(req.Title) + "\n\n" + text
+	}
+	item, _, err := n.broadcaster.Submit(ctx, &broadcast.Notification{
+		Producer:         "goals",
+		IdempotencyKey:   req.IdempotencyKey,
+		Priority:         cmp.Or(strings.TrimSpace(req.Priority), "info"),
+		DestinationAlias: dest,
+		ContentJSON:      notifyContentJSON(text),
+		CreatedAt:        time.Now().UTC(),
+		Tainted:          req.Tainted,
+	})
+	if err != nil {
+		return "", err
+	}
+	return item.ID, nil
+}
+
+type goalsProactiveSource struct {
+	service *goals.Service
+}
+
+func (s *goalsProactiveSource) Name() string { return proactive.SourceGoals }
+
+func (s *goalsProactiveSource) Observe(ctx context.Context, since time.Time) ([]proactive.Observation, error) {
+	if s == nil || s.service == nil {
+		return nil, nil
+	}
+	items, err := goals.BriefObservations(ctx, s.service, since)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]proactive.Observation, 0, len(items))
+	for i := range items {
+		out = append(out, proactive.Observation{
+			Source:     proactive.SourceGoals,
+			ExternalID: items[i].ExternalID,
+			Category:   items[i].Category,
+			StateKey:   items[i].StateKey,
+			Priority:   items[i].Priority,
+			Title:      items[i].Title,
+			Summary:    items[i].Summary,
+			Attributes: items[i].Attributes,
+			OccurredAt: items[i].OccurredAt,
+			Untrusted:  items[i].Untrusted,
+		})
+	}
+	return out, nil
+}
+
+type goalsWorkflowCompletionAdapter struct {
+	reconciler *goals.Reconciler
+}
+
+func (a *goalsWorkflowCompletionAdapter) OnWorkflowCompleted(ctx context.Context, run *workflow.RunSummary, summaryText, errorCode string, tainted bool) error {
+	if a == nil || a.reconciler == nil || run == nil {
+		return nil
+	}
+	return a.reconciler.OnWorkflowCompleted(ctx, run.ID, run.Status, summaryText, errorCode, tainted)
 }

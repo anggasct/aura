@@ -13,6 +13,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/gitsync"
+	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/lsptools"
@@ -77,6 +78,7 @@ type Config struct {
 	Broadcast     broadcast.Config            `json:"broadcast"`
 	Scheduler     schedule.Config             `json:"scheduler"`
 	Proactive     proactive.Config            `json:"proactive"`
+	Goals         goals.Config                `json:"goals"`
 	Memory        memory.Config               `json:"memory"`
 	Skills        *skills.Config              `json:"skills,omitempty"`
 	Context       *compaction.Config          `json:"context,omitempty"`
@@ -135,6 +137,7 @@ func Default() Config {
 		Broadcast:     broadcast.Default(),
 		Scheduler:     schedule.Default(),
 		Proactive:     proactive.Default(),
+		Goals:         goals.Default(),
 		Memory:        memory.Default(),
 		Interpreter:   codeexec.Default(),
 		LSP:           lsptools.Default(),

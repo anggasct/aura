@@ -11,6 +11,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/channels/telegram"
 	broadcastpkg "github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -35,6 +36,7 @@ func validateReferences(cfg *Config, doc *document) error {
 		errors.Join(bindingAccountProblems(cfg.Bindings, &cfg.Channels)...),
 		broadcastDestinationProblems(&cfg.Broadcast, &cfg.Channels, cfg.Owner),
 		proactiveDestinationProblem(&cfg.Proactive, &cfg.Broadcast),
+		goalsDestinationProblem(&cfg.Goals, &cfg.Broadcast),
 		configkit.Under("agents", auraagent.ValidateKnowledgeTools(cfg.Agents, BuiltinToolDefinitions())),
 		embeddingReferenceProblems(cfg),
 		limitationEvalRouteProblem(cfg, doc),
@@ -358,6 +360,23 @@ func proactiveDestinationProblem(cfg *proactive.Config, bc *broadcastpkg.Config)
 	}
 	if _, ok := bc.Destinations[alias]; !ok {
 		return configkit.Invalid("proactive.destination_alias", "references unknown broadcast destination")
+	}
+	return nil
+}
+
+func goalsDestinationProblem(cfg *goals.Config, bc *broadcastpkg.Config) error {
+	if cfg == nil {
+		return nil
+	}
+	alias := strings.TrimSpace(cfg.DestinationAlias)
+	if alias == "" {
+		return nil
+	}
+	if bc == nil {
+		return configkit.Invalid("goals.destination_alias", "references unknown broadcast destination")
+	}
+	if _, ok := bc.Destinations[alias]; !ok {
+		return configkit.Invalid("goals.destination_alias", "references unknown broadcast destination")
 	}
 	return nil
 }

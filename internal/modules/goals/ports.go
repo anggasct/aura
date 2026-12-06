@@ -50,13 +50,14 @@ type WorkflowPort interface {
 }
 
 type TriggerHandoffEvent struct {
-	ID          string
-	TriggerID   string
-	ConsumerRef string
-	FireCount   int64
-	FiredAt     time.Time
-	Untrusted   bool
-	Payload     json.RawMessage
+	ID           string
+	TriggerID    string
+	ConsumerRef  string
+	FireCount    int64
+	FiredAt      time.Time
+	Untrusted    bool
+	TriggerState string
+	Payload      json.RawMessage
 }
 
 type TriggerPort interface {
@@ -124,6 +125,36 @@ type CheckOutcome struct {
 
 type CheckRunner interface {
 	RunCheck(ctx context.Context, goalID string, deterministicOnly bool) (*CheckOutcome, error)
+}
+
+const (
+	PlanActionNoop     = "noop"
+	PlanActionComplete = "complete"
+	PlanActionReplan   = "replan"
+	PlanActionFail     = "fail"
+)
+
+type PlanNextRequest struct {
+	Goal           *Goal
+	ActiveEnvelope *Envelope
+	LatestPlan     *Plan
+	Runs           []GoalRun
+	Triggers       []GoalTrigger
+	RecentEvents   []GoalEvent
+	TriggerEvent   *TriggerHandoffEvent
+	Reason         string
+	Tainted        bool
+}
+
+type PlanDecision struct {
+	Action  string         `json:"action"`
+	Summary string         `json:"summary,omitempty"`
+	Reason  string         `json:"reason,omitempty"`
+	Plan    *PlanGoalInput `json:"plan,omitempty"`
+}
+
+type Planner interface {
+	PlanNext(ctx context.Context, req *PlanNextRequest) (*PlanDecision, error)
 }
 
 var depSegmentPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)

@@ -26,6 +26,7 @@ import (
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/gitsync"
+	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
@@ -189,6 +190,7 @@ func operationCatalogs() []operation.Catalog {
 		effectops.Catalog(),
 		capabilityeval.Catalog(),
 		shellexec.Catalog(),
+		goals.Catalog(),
 		principalops.GrantsCatalog(),
 		handoff.Catalog(),
 		codeexec.Catalog(),
@@ -224,6 +226,8 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Children != nil && cfg.Children.Enabled
 	case commandcenter.GroupName:
 		return cfg.CommandCenter != nil && cfg.CommandCenter.Enabled
+	case goals.GroupName:
+		return cfg.Goals.Enabled
 	case limitation.GroupName, capabilityeval.GroupName:
 		return cfg.Limitations == nil || cfg.Limitations.Enabled
 	case memory.GroupName:
@@ -411,6 +415,14 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 			if detOnly, flagErr := cmd.Flags().GetBool("deterministic-only"); flagErr != nil || !detOnly {
 				input.parts = append(input.parts, PartModels)
 			}
+		}
+		if descriptor.ID == "goals.check" && !slices.Contains(input.parts, PartModels) {
+			if detOnly, flagErr := cmd.Flags().GetBool("deterministic-only"); flagErr != nil || !detOnly {
+				input.parts = append(input.parts, PartModels)
+			}
+		}
+		if strings.HasPrefix(descriptor.ID, goals.GroupName+".") && !operationGroupEnabled(result.Config, goals.GroupName) {
+			return errors.New("goals are not enabled")
 		}
 		if strings.HasPrefix(descriptor.ID, child.GroupName+".") && !operationGroupEnabled(result.Config, child.GroupName) {
 			return errors.New("subagent runner is not enabled")
@@ -948,6 +960,40 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	goalFallbackDefs := goalFallbackToolDefinitions(ctx, cfg, a.db, lookup)
+	goalWorkflows := &lateGoalWorkflowPort{
+		cfg:      cfg,
+		db:       a.db,
+		store:    workflowStore,
+		broker:   lookup,
+		fallback: goalFallbackDefs,
+	}
+	if a.interpreter != nil {
+		goalWorkflows.set(a.interpreter)
+	}
+	var goalCircuits func() *model.CircuitManager
+	if a.models != nil {
+		goalCircuits = a.models.Circuits
+	}
+	goalsMod, err := buildGoalsModule(ctx, &goalsModuleWiring{
+		cfg:           cfg,
+		db:            a.db,
+		workflowPort:  goalWorkflows,
+		proactiveSvc:  proactiveMod.Service(),
+		broadcaster:   broadcaster,
+		ledger:        usageLedger,
+		broker:        lookup,
+		fallbackTools: goalFallbackDefs,
+		models:        modelSourceOrNil(a.models),
+		circuits:      goalCircuits,
+		logger:        a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if operationGroupEnabled(cfg, goals.GroupName) {
+		proactiveMod.RegisterSource(&goalsProactiveSource{service: goalsMod.Service()})
+	}
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
 		DB:        a.db,
 		Config:    &cfg.Replay,
@@ -966,6 +1012,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		effectOperations.Bindings(),
 		capabilityEvalOperations.Bindings(),
 		shellexec.NewOperations(a.db, nil).Bindings(),
+		goalsMod.Bindings(),
 		handoffOperations.Bindings(),
 		interpreterOperations.Bindings(),
 		operations.Bindings(),

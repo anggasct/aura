@@ -19,6 +19,7 @@ type ModuleDeps struct {
 	Risk         ToolRiskInspector
 	Dependencies DependencyHealthPort
 	Notifier     Notifier
+	Planner      Planner
 	Checker      CheckRunner
 	Now          func() time.Time
 	Logger       *slog.Logger
@@ -27,6 +28,7 @@ type ModuleDeps struct {
 type Module struct {
 	store      *SQLiteStore
 	service    *Service
+	reconciler *Reconciler
 	operations *Operations
 	context    *ContextProvider
 }
@@ -61,6 +63,18 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	reconciler, err := NewReconciler(&ReconcilerDeps{
+		Service: service,
+		Planner: deps.Planner,
+		Now:     deps.Now,
+		Logger:  deps.Logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if deps.Checker == nil {
+		service.BindCheckRunner(reconciler)
+	}
 	ops, err := NewOperations(service)
 	if err != nil {
 		return nil, err
@@ -68,9 +82,24 @@ func New(deps *ModuleDeps) (*Module, error) {
 	return &Module{
 		store:      store,
 		service:    service,
+		reconciler: reconciler,
 		operations: ops,
 		context:    NewContextProvider(service),
 	}, nil
+}
+
+func (m *Module) Reconciler() *Reconciler {
+	if m == nil {
+		return nil
+	}
+	return m.reconciler
+}
+
+func (m *Module) Run(ctx context.Context) {
+	if m == nil || m.reconciler == nil {
+		return
+	}
+	m.reconciler.Run(ctx)
 }
 
 func (m *Module) Store() *SQLiteStore {
