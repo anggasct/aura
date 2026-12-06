@@ -173,6 +173,7 @@ func composeOutcomeHooks(hooks []turn.OutcomeHook) func(ctx context.Context, req
 type moduleParts struct {
 	skillRenderer runtimeengine.SkillRenderer
 	skills        command.Skills
+	memoryMod     *memory.Module
 }
 
 func (b *build) buildModules(ctx context.Context) error {
@@ -1422,6 +1423,7 @@ func (b *build) buildMemory(ctx context.Context) error {
 	if err := b.registerModule("memory", mod); err != nil {
 		return err
 	}
+	b.modules.memoryMod = mod
 	if !b.onServer() {
 		return nil
 	}
@@ -1490,6 +1492,69 @@ func (w *compactionLiveWindow) CompactedUpTo(ctx context.Context, sessionID stri
 	return maxEnd, true, nil
 }
 
+type memoryStoreEpisodeAdapter struct {
+	store *memory.SQLiteStore
+}
+
+func (a memoryStoreEpisodeAdapter) ListEpisodeScopes(ctx context.Context, ownerID string) ([]string, error) {
+	if a.store == nil {
+		return []string{}, nil
+	}
+	return a.store.ListEpisodeScopes(ctx, ownerID)
+}
+
+func (a memoryStoreEpisodeAdapter) ListEpisodesSince(ctx context.Context, ownerID, agentID string, afterCreatedAt time.Time, afterID string, limit int) ([]profile.Episode, error) {
+	if a.store == nil {
+		return []profile.Episode{}, nil
+	}
+	eps, err := a.store.ListEpisodesSince(ctx, ownerID, agentID, afterCreatedAt, afterID, limit, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	return convertMemoryEpisodes(eps), nil
+}
+
+func convertMemoryEpisodes(eps []memory.Episode) []profile.Episode {
+	out := make([]profile.Episode, 0, len(eps))
+	for i := range eps {
+		out = append(out, profile.Episode{
+			ID:           eps[i].ID,
+			OwnerID:      eps[i].OwnerID,
+			AgentID:      eps[i].AgentID,
+			SessionID:    eps[i].SessionID,
+			Kind:         eps[i].Kind,
+			FromSequence: eps[i].FromSequence,
+			ToSequence:   eps[i].ToSequence,
+			Content:      eps[i].Content,
+			Tainted:      eps[i].Tainted,
+			CreatedAt:    eps[i].CreatedAt,
+		})
+	}
+	return out
+}
+
+type memoryEpisodeAdapter struct {
+	mod *memory.Module
+}
+
+func (a memoryEpisodeAdapter) ListEpisodeScopes(ctx context.Context, ownerID string) ([]string, error) {
+	if a.mod == nil {
+		return []string{}, nil
+	}
+	return a.mod.ListEpisodeScopes(ctx, ownerID)
+}
+
+func (a memoryEpisodeAdapter) ListEpisodesSince(ctx context.Context, ownerID, agentID string, afterCreatedAt time.Time, afterID string, limit int) ([]profile.Episode, error) {
+	if a.mod == nil {
+		return []profile.Episode{}, nil
+	}
+	eps, err := a.mod.ListEpisodesSince(ctx, ownerID, agentID, afterCreatedAt, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return convertMemoryEpisodes(eps), nil
+}
+
 func (b *build) buildProfile(ctx context.Context) error {
 	cfg := b.cfg
 	if !operationGroupEnabled(cfg, profile.GroupName) {
@@ -1499,6 +1564,10 @@ func (b *build) buildProfile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var episodes profile.EpisodeReader
+	if b.modules.memoryMod != nil {
+		episodes = memoryEpisodeAdapter{mod: b.modules.memoryMod}
+	}
 	mod, err := profile.New(ctx, &profile.Deps{
 		Config:       *cfg.Profile,
 		DB:           b.db,
@@ -1506,6 +1575,8 @@ func (b *build) buildProfile(ctx context.Context) error {
 		Events:       turnstore.NewEventStore(b.db),
 		TaintReader:  turnstore.NewTaintReader(b.db),
 		Scopes:       b.registry,
+		Episodes:     episodes,
+		UsageLedger:  b.ledger,
 		Models:       b.models,
 		ModelConfig:  cfg.Models,
 		ModelRoutes:  cfg.ModelRoutes,
@@ -1524,7 +1595,10 @@ func (b *build) buildProfile(ctx context.Context) error {
 	if err := b.registerModule("profile", mod); err != nil {
 		return err
 	}
-	return b.group.Add(server.Background("profile_extraction", mod.Run))
+	if err := b.group.Add(server.Background("profile_extraction", mod.Run)); err != nil {
+		return err
+	}
+	return b.group.Add(server.Background("profile_consolidator", mod.RunConsolidator))
 }
 
 func buildRegistryClient(cfg *appconfig.Config) (*auraregistry.Client, error) {

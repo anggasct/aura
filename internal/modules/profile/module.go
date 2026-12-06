@@ -16,26 +16,31 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	platformusage "github.com/anggasct/aura/internal/platform/usage"
 )
 
 type Deps struct {
-	Config       Config
-	DB           *sql.DB
-	Sessions     SessionStore
-	Events       EventStore
-	TaintReader  SessionTaintAtReader
-	Scopes       RecallScopes
-	Models       ModelSource
-	ModelConfig  model.Config
-	ModelRoutes  model.Routes
-	Scanner      SecretScanner
-	SecretSource SecretSource
-	Embedder     Embedder
-	Embedding    *EmbeddingSettings
-	Owner        *principal.Owner
-	Meters       metric.MeterProvider
-	CheckTimeout time.Duration
-	Logger       *slog.Logger
+	Config              Config
+	DB                  *sql.DB
+	Sessions            SessionStore
+	Events              EventStore
+	TaintReader         SessionTaintAtReader
+	Scopes              RecallScopes
+	Episodes            EpisodeReader
+	Budget              ProactiveBudget
+	UsageLedger         *platformusage.Ledger
+	ConsolidationCaller ConsolidationCaller
+	Models              ModelSource
+	ModelConfig         model.Config
+	ModelRoutes         model.Routes
+	Scanner             SecretScanner
+	SecretSource        SecretSource
+	Embedder            Embedder
+	Embedding           *EmbeddingSettings
+	Owner               *principal.Owner
+	Meters              metric.MeterProvider
+	CheckTimeout        time.Duration
+	Logger              *slog.Logger
 }
 
 var _ operation.Provider = (*Module)(nil)
@@ -47,6 +52,7 @@ type Module struct {
 	scopes       RecallScopes
 	operations   *Operations
 	extractor    *Extractor
+	consolidator *Consolidator
 	health       *profileHealth
 	embedding    *EmbeddingSettings
 	logger       *slog.Logger
@@ -133,13 +139,40 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	mod.operations, err = NewOperations(&OperationDeps{Service: mod.service, Scopes: deps.Scopes})
-	if err != nil {
-		return nil, err
-	}
 	llm, producer, err := resolveProfilingLLM(ctx, deps.ModelConfig, deps.ModelRoutes, deps.Models)
 	if err != nil {
 		logger.WarnContext(ctx, "profile extraction unavailable", "component", "profile", "error", err)
+	}
+	budget := deps.Budget
+	if budget == nil && deps.UsageLedger != nil {
+		budget = deps.UsageLedger
+	}
+	consCaller := deps.ConsolidationCaller
+	if consCaller == nil && llm != nil {
+		wrapped, ok, wrapErr := wrapConsolidationCaller(llm, producer, deps.ModelConfig, deps.UsageLedger, logger)
+		if wrapErr != nil {
+			return nil, wrapErr
+		}
+		if ok {
+			consCaller = wrapped
+		}
+	}
+	mod.consolidator, err = NewConsolidator(&ConsolidatorDeps{
+		Config:   deps.Config,
+		Store:    store,
+		Service:  mod.service,
+		Episodes: deps.Episodes,
+		Budget:   budget,
+		Caller:   consCaller,
+		Scanner:  deps.Scanner,
+		Logger:   logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	mod.operations, err = NewOperations(&OperationDeps{Service: mod.service, Scopes: deps.Scopes, Consolidator: mod.consolidator})
+	if err != nil {
+		return nil, err
 	}
 	if llm == nil {
 		mod.health.unavailable.Store(true)
@@ -203,6 +236,20 @@ func (m *Module) Extractor() *Extractor {
 	return m.extractor
 }
 
+func (m *Module) Consolidator() *Consolidator {
+	if m == nil {
+		return nil
+	}
+	return m.consolidator
+}
+
+func (m *Module) RunConsolidator(ctx context.Context) {
+	if m == nil || m.consolidator == nil {
+		return
+	}
+	m.consolidator.Run(ctx)
+}
+
 func (m *Module) runStartupHygiene(ctx context.Context) {
 	if m == nil || ctx == nil || ctx.Err() != nil {
 		return
@@ -254,6 +301,52 @@ func (m *Module) Run(ctx context.Context) {
 	case runBackfill:
 		m.store.RunEmbeddingBackfill(ctx, defaultBackfillInterval)
 	}
+}
+
+func ResolveConsolidationCaller(
+	ctx context.Context,
+	modelCfg model.Config,
+	routes model.Routes,
+	models ModelSource,
+	ledger *platformusage.Ledger,
+	logger *slog.Logger,
+) (ConsolidationCaller, bool, error) {
+	if models == nil {
+		return nil, false, nil
+	}
+	llm, producer, err := resolveProfilingLLM(ctx, modelCfg, routes, models)
+	if err != nil {
+		return nil, false, err
+	}
+	if llm == nil {
+		return nil, false, nil
+	}
+	return wrapConsolidationCaller(llm, producer, modelCfg, ledger, logger)
+}
+
+func wrapConsolidationCaller(
+	llm adkmodel.LLM,
+	producer ModelProducer,
+	modelCfg model.Config,
+	ledger *platformusage.Ledger,
+	logger *slog.Logger,
+) (ConsolidationCaller, bool, error) {
+	if llm == nil {
+		return nil, false, nil
+	}
+	consLLM := llm
+	if ledger != nil {
+		budgeted, err := platformusage.NewBudgeted(llm, ledger, ProfilingRole(modelCfg), platformusage.Attribution{
+			BudgetPool:     platformusage.PoolProactive,
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: string(principal.ClassOwner),
+		}, logger)
+		if err != nil {
+			return nil, false, err
+		}
+		consLLM = budgeted
+	}
+	return NewModelConsolidationCaller(consLLM, producer), true, nil
 }
 
 func recorderObserver(recorder *telemetry.ProfileRecorder) Observer {

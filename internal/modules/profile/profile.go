@@ -620,6 +620,33 @@ func (s *Service) ExpireFacts(ctx stdcontext.Context, now time.Time) ([]Fact, er
 	if err != nil {
 		return nil, err
 	}
+	s.observeExpired(ctx, expired, now)
+	return expired, nil
+}
+
+func (s *Service) ExpireScopedFacts(ctx stdcontext.Context, ownerID string, agents []string, now time.Time) ([]Fact, error) {
+	if ctx == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "context must not be nil")
+	}
+	if now.IsZero() {
+		return nil, fault.New(ErrorCodeInvalidArgument, "timestamp must not be zero")
+	}
+	if len(agents) == 0 {
+		return []Fact{}, nil
+	}
+	sqlStore, ok := s.registry.(*SQLiteStore)
+	if !ok {
+		return s.ExpireFacts(ctx, now)
+	}
+	expired, err := sqlStore.ExpireScoped(ctx, ownerID, agents, now)
+	if err != nil {
+		return nil, err
+	}
+	s.observeExpired(ctx, expired, now)
+	return expired, nil
+}
+
+func (s *Service) observeExpired(ctx stdcontext.Context, expired []Fact, now time.Time) {
 	for i := range expired {
 		lag := time.Duration(0)
 		if expired[i].ValidUntil != nil {
@@ -630,7 +657,6 @@ func (s *Service) ExpireFacts(ctx stdcontext.Context, now time.Time) ([]Fact, er
 		}
 		observeWith(ctx, s.observer, &Observation{Kind: ObserveExpiry, Lag: lag})
 	}
-	return expired, nil
 }
 
 func (s *Service) GetFact(ctx stdcontext.Context, ownerID, factID string) (Fact, error) {

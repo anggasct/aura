@@ -214,6 +214,11 @@ profile:
   max_context_tokens: 1024
   extraction_queue_capacity: 64
   candidate_min_confidence: 0.7
+  consolidation_enabled: false
+  consolidation_interval: 1h0m0s
+  consolidation_batch_size: 20
+  fade_after: 720h0m0s
+  fade_max_confidence: 0.75
 children:
   enabled: true
   max_depth: 1

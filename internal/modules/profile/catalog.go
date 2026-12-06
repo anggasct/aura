@@ -9,17 +9,18 @@ import (
 const (
 	GroupName = "profile"
 
-	operationAccept   = "profile.accept"
-	operationDate     = "profile.date"
-	operationEntities = "profile.entities"
-	operationForget   = "profile.forget"
-	operationList     = "profile.list"
-	operationQuery    = "profile.query"
-	operationReject   = "profile.reject"
-	operationReview   = "profile.review"
-	operationSet      = "profile.set"
-	operationShow     = "profile.show"
-	operationTimeline = "profile.timeline"
+	operationAccept      = "profile.accept"
+	operationConsolidate = "profile.consolidate"
+	operationDate        = "profile.date"
+	operationEntities    = "profile.entities"
+	operationForget      = "profile.forget"
+	operationList        = "profile.list"
+	operationQuery       = "profile.query"
+	operationReject      = "profile.reject"
+	operationReview      = "profile.review"
+	operationSet         = "profile.set"
+	operationShow        = "profile.show"
+	operationTimeline    = "profile.timeline"
 
 	maxFactIDBytes       = 128
 	maxBatchFactIDs      = 32
@@ -126,6 +127,16 @@ func Catalog() operation.Catalog {
 					{Name: "supersede", Kind: operation.KindBoolean, Summary: "supersede an existing verified fact in the same slot"},
 				},
 				Output: fieldsOutput(operation.OutputRecord, "accepted", "category", "key", "value", "origin"),
+			},
+			{
+				ID: operationConsolidate, Summary: "Run a temporal profile consolidation pass", Exposure: operation.ExposureOwner,
+				Risk: operation.RiskChange, Commit: operation.CommitExternalIdempotent, ReachesNetwork: true, Needs: needs,
+				Description: "Runs one temporal memory consolidation pass (expiry, duplicate merge, stale fading, tombstone sweep, and optional proactive-budgeted episode distillation and semantic supersession).",
+				Params: []operation.Param{
+					{Name: "agent", Kind: operation.KindString, Summary: "only consolidate this persona agent id", MinLength: 1, MaxLength: maxAgentIDBytes},
+					{Name: "deterministic_only", Kind: operation.KindBoolean, Summary: "skip the proactive LLM pass and run deterministic consolidation only", Default: json.RawMessage(`false`)},
+				},
+				Output: fieldsOutput(operation.OutputRecord, "outcome", "merged", "superseded", "distilled", "faded", "tombstone_blocked"),
 			},
 			{
 				ID: operationDate, Summary: "Set or clear validity dates on a profile fact", Exposure: operation.ExposureAgent,
