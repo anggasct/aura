@@ -9,7 +9,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
-const MaxDescriptionBytes = 6144
+const MaxDescriptionBytes = 8192
 
 const (
 	headingOperate  = "# What you can operate"
