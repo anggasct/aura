@@ -41,6 +41,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
+	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/shellexec"
@@ -845,6 +846,7 @@ type serverBuild struct {
 	hostedHandlers         []string
 	broadcastMod           *broadcast.Module
 	scheduleMod            *schedule.Module
+	proactiveMod           *proactive.Module
 	scheduledWorkflows     *scheduleWorkflows
 	erasureRuns            *erasureRuns
 	listeners              *server.Server
@@ -2038,6 +2040,31 @@ func (b *build) buildSchedule() error {
 		return err
 	}
 	if err := b.group.Add(server.Background("schedule_pass", scheduleMod.RunPass)); err != nil {
+		return err
+	}
+	workflowStore, wfStoreErr := workflow.NewStore(db, b.turns)
+	if wfStoreErr != nil {
+		return wfStoreErr
+	}
+	s.proactiveMod, err = buildProactiveModule(&proactiveModuleWiring{
+		cfg:           cfg,
+		db:            db,
+		broadcaster:   s.broadcastMod.Broadcaster(),
+		ledger:        b.ledger,
+		engine:        b.engine,
+		sessions:      b.sessions,
+		broker:        b.broker,
+		workflowStore: workflowStore,
+		scheduleStore: s.scheduleMod.Store(),
+		logger:        logger,
+	})
+	if err != nil {
+		return err
+	}
+	if err := b.registerModule("proactive", s.proactiveMod); err != nil {
+		return err
+	}
+	if err := b.group.Add(server.Background("proactive_pass", s.proactiveMod.Run)); err != nil {
 		return err
 	}
 	recovery := runtimeengine.NewRecovery(b.engine, logger, runtimeengine.DefaultRecoveryInterval)

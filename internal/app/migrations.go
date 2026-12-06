@@ -17,6 +17,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plugin"
+	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/shellexec"
@@ -68,6 +69,7 @@ func Schemas() []sqlite.SchemaOwner {
 		capabilityeval.Schema(),
 		commandcenter.Schema(),
 		security.Schema(),
+		proactive.Schema(),
 	}
 }
 

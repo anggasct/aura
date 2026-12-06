@@ -683,7 +683,7 @@ func TestChildTurnEnforcesToolRestrictionAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("auraagent.Build: %v", err)
 	}
-	ledger, err := usage.NewLedger(db, usage.LedgerOptions{})
+	ledger, err := usage.NewLedger(db, &usage.LedgerOptions{})
 	if err != nil {
 		t.Fatalf("usage.NewLedger: %v", err)
 	}
@@ -996,7 +996,7 @@ func TestChildTaintPropagationAndLegacySafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("auraagent.Build: %v", err)
 	}
-	ledger, err := usage.NewLedger(db, usage.LedgerOptions{})
+	ledger, err := usage.NewLedger(db, &usage.LedgerOptions{})
 	if err != nil {
 		t.Fatalf("usage.NewLedger: %v", err)
 	}
@@ -1394,7 +1394,7 @@ func TestChildSpecialistPersonaPricedByResolvedModelDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RouteModelName: %v", err)
 	}
-	ledger, err := usage.NewLedger(db, usage.LedgerOptions{})
+	ledger, err := usage.NewLedger(db, &usage.LedgerOptions{})
 	if err != nil {
 		t.Fatalf("usage.NewLedger: %v", err)
 	}

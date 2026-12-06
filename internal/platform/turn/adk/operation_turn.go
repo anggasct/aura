@@ -110,7 +110,7 @@ func (x *ADKExecutor) WithholdableTools() []string {
 }
 
 func (x *ADKExecutor) ownerTurn(definition *auraagent.Definition, class principal.Class, origin turn.Origin) bool {
-	return class == principal.ClassOwner && definition.Audience == auraagent.AudienceOwner && origin != "" && origin != turn.OriginChild && origin != turn.OriginWorkflow
+	return class == principal.ClassOwner && definition.Audience == auraagent.AudienceOwner && origin != "" && origin != turn.OriginChild && origin != turn.OriginWorkflow && origin != turn.OriginProactive
 }
 
 type planInput struct {

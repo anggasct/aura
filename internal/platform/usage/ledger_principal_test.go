@@ -14,7 +14,7 @@ import (
 func newPrincipalLedger(t *testing.T, now *time.Time) *Ledger {
 	t.Helper()
 	base, _ := newTestLedgerWithDB(t, 0, 0)
-	l, err := NewLedger(base.db, LedgerOptions{
+	l, err := NewLedger(base.db, &LedgerOptions{
 		Prices:         base.prices,
 		Currency:       "USD",
 		ReservationTTL: time.Hour,

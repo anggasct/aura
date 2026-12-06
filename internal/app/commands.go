@@ -33,6 +33,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
+	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/shellexec"
@@ -203,6 +204,7 @@ func operationCatalogs() []operation.Catalog {
 		plan.PlanCatalog(),
 		plugin.Catalog(),
 		principalops.PrincipalCatalog(),
+		proactive.Catalog(),
 		profile.Catalog(),
 		securityops.Catalog(),
 		turnops.Catalog(),
@@ -887,6 +889,22 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	proactiveScheduleStore, err := schedule.NewSQLiteStore(a.db)
+	if err != nil {
+		return nil, err
+	}
+	proactiveMod, err := buildProactiveModule(&proactiveModuleWiring{
+		cfg:           cfg,
+		db:            a.db,
+		broadcaster:   broadcaster,
+		ledger:        usageLedger,
+		workflowStore: workflowStore,
+		scheduleStore: proactiveScheduleStore,
+		logger:        a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
 		DB:        a.db,
 		Config:    &cfg.Replay,
@@ -917,6 +935,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		planMod.Bindings(),
 		pluginOperations.Bindings(),
 		principalOperations.Bindings(),
+		proactiveMod.Bindings(),
 		profileOperations.Bindings(),
 		securityOperations.Bindings(),
 		turnOperations.Bindings(),

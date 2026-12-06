@@ -36,6 +36,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
+	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/profile/profiletest"
 	"github.com/anggasct/aura/internal/modules/schedule"
@@ -148,6 +149,7 @@ type registryRig struct {
 	workflowProposalID string
 	workflowRunID      string
 	limitationID       string
+	proactiveTriggerID string
 }
 
 const rulesPluginManifest = `api_version: aura.plugin/v1
@@ -176,7 +178,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), profile.Schema(), security.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -696,6 +698,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	shellExecOperations := shellexec.NewOperationsWithJobs(db, execJobStore, execJobMgr, clock.Now)
 	access := &ceilingAccess{}
 	handlers := &handlerCounts{}
+	var proactiveTriggerID string
 	rig := operationtest.NewRig(t, &operationtest.Options{
 		DB:       db,
 		Clock:    clock,
@@ -718,6 +721,29 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("plan.New: %v", err)
 			}
+			proactiveMod, err := proactive.New(&proactive.ModuleDeps{
+				Config:           proactive.Default(),
+				DB:               db,
+				Notifier:         &proactiveNotifier{broadcaster: broadcaster},
+				OwnerDestination: &proactiveOwnerDest{cfg: &broadcastCfg},
+				Budget:           usageLedger,
+				Now:              clock.Now,
+			})
+			if err != nil {
+				t.Fatalf("proactive.New: %v", err)
+			}
+			seededTrigger, err := proactiveMod.Service().AddTrigger(t.Context(), &proactive.AddTriggerInput{
+				Name:   "Sample Trigger",
+				Kind:   proactive.TriggerKindConditional,
+				Source: proactive.SourceApprovals,
+				Condition: proactive.Condition{
+					Predicates: []proactive.Predicate{{Field: "title", Op: "contains", Value: "approval"}},
+				},
+			})
+			if err != nil {
+				t.Fatalf("seed proactive trigger: %v", err)
+			}
+			proactiveTriggerID = seededTrigger.ID
 			workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 			storageOperations := storageops.NewOperations(&storageops.OperationDeps{DB: db})
 			turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db, Clock: clock})
@@ -744,6 +770,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				planMod.Bindings(),
 				pluginOperations.Bindings(),
 				principalOperations.Bindings(),
+				proactiveMod.Bindings(),
 				profileOperations.Bindings(),
 				securityOperations.Bindings(),
 				turnOperations.Bindings(),
@@ -834,7 +861,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		AnswerCards: answer,
 
 		WithDiscovery: true,
-		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors()),
+		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors(), proactive.Behaviors()),
 	})
 	registrations := rig.Registry.Tools()
 	for i := range registrations {
@@ -857,6 +884,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		workflowProposalID: seededProp.ProposalID,
 		workflowRunID:      seededRunID,
 		limitationID:       seededLim.ID,
+		proactiveTriggerID: proactiveTriggerID,
 	}
 }
 
@@ -884,104 +912,112 @@ func (r *registryRig) requireNothingHappened(t *testing.T, before string) {
 }
 
 var registrySampleInput = map[string]string{
-	"aura_agents_list":          `{}`,
-	"aura_agents_show":          `{"id":"main"}`,
-	"aura_aura_doctor":          `{}`,
-	"aura_aura_status":          `{}`,
-	"aura_aura_version":         `{}`,
-	"aura_bindings_explain":     `{"channel":"discord","account":"office"}`,
-	"aura_broadcast_notify":     `{"message":"status check"}`,
-	"aura_broadcast_status":     `{}`,
-	"aura_center_cancel":        `{"run_id":"cc-1"}`,
-	"aura_center_log":           `{"run_id":"cc-1"}`,
-	"aura_center_status":        `{}`,
-	"aura_children_cancel":      `{"id":"ch-1"}`,
-	"aura_children_list":        `{}`,
-	"aura_children_show":        `{"id":"ch-1"}`,
-	"aura_config_check":         `{}`,
-	"aura_config_inspect":       `{}`,
-	"aura_config_schema":        `{}`,
-	"aura_cron_add":             `{"name":"nightly","schedule":"0 21 * * *","timezone":"UTC","prompt":"summarize","context":"full"}`,
-	"aura_cron_delete":          `{"id":"job-1"}`,
-	"aura_cron_list":            `{}`,
-	"aura_cron_pause":           `{"id":"job-1"}`,
-	"aura_cron_resume":          `{"id":"job-1"}`,
-	"aura_cron_run_now":         `{"id":"job-1"}`,
-	"aura_cron_runs":            `{"id":"job-1"}`,
-	"aura_effects_list":         `{}`,
-	"aura_evals_activate":       `{"id":"seeded-proposed-eval"}`,
-	"aura_evals_compare":        `{"baseline":"cer_rules_base","candidate":"cer_rules_cand"}`,
-	"aura_evals_list":           `{}`,
-	"aura_evals_propose":        `{"slug":"rules-propose-case","title":"Rules proposed case","capability_group":"kb","kind":"deterministic","spec":{"check":"operation_available","operation_id":"kb.list"}}`,
-	"aura_evals_results":        `{}`,
-	"aura_evals_retire":         `{"id":"seeded-active-eval","reason":"Superseded"}`,
-	"aura_evals_run":            `{"mode":"deterministic"}`,
-	"aura_evals_show":           `{"id":"seeded-active-eval"}`,
-	"aura_evals_update":         `{"id":"seeded-active-eval","spec":{"check":"operation_available","operation_id":"kb.show"},"reason":"Refine check"}`,
-	"aura_exec_jobs_list":       `{}`,
-	"aura_exec_jobs_status":     `{"id":"ej_rules_1"}`,
-	"aura_exec_jobs_stop":       `{"id":"ej_rules_1"}`,
-	"aura_handoff_list":         `{}`,
-	"aura_interpreter_list":     `{}`,
-	"aura_kb_add":               `{"collection":"support","source":"https://docs.example.test/refunds"}`,
-	"aura_kb_check":             `{}`,
-	"aura_kb_embed":             `{"collection":"support"}`,
-	"aura_kb_folder_sync":       `{"collection":"support"}`,
-	"aura_kb_list":              `{}`,
-	"aura_kb_refresh":           `{"collection":"support"}`,
-	"aura_kb_remove":            `{"collection":"support","source":"https://docs.example.test/refunds"}`,
-	"aura_kb_show":              `{"collection":"support"}`,
-	"aura_kb_unembed":           `{"collection":"support"}`,
-	"aura_limitations_list":     `{}`,
-	"aura_limitations_report":   `{"capability_group":"general","category":"missing_capability","topic":"pdf-table","summary":"Cannot parse complex PDF tables"}`,
-	"aura_limitations_summary":  `{}`,
-	"aura_mcp_list":             `{}`,
-	"aura_mcp_trust_approve":    `{"server":"docs"}`,
-	"aura_mcp_trust_revoke":     `{"server":"docs"}`,
-	"aura_memory_forget":        `{"id":"mem-a1"}`,
-	"aura_memory_inspect":       `{}`,
-	"aura_memory_purge":         `{}`,
-	"aura_memory_search":        `{"query":"alpha"}`,
-	"aura_models_circuit_reset": `{"definition_id":"primary"}`,
-	"aura_models_circuits":      `{}`,
-	"aura_models_routes":        `{}`,
-	"aura_owner_whoami":         `{}`,
-	"aura_persona_eval":         `{"id":"main"}`,
-	"aura_persona_eval_results": `{"id":"main"}`,
-	"aura_persona_list":         `{}`,
-	"aura_plugin_disable":       `{"id":"weather"}`,
-	"aura_plugin_install":       `{"path":"./weather-bundle"}`,
-	"aura_plugin_list":          `{}`,
-	"aura_plugin_remove":        `{"id":"weather"}`,
-	"aura_plugin_review":        `{"id":"weather"}`,
-	"aura_plugin_search":        `{}`,
-	"aura_profile_accept":       `{"id":"` + profileSampleCandidateID + `"}`,
-	"aura_profile_delete":       `{"id":"` + profileSampleFactID + `"}`,
-	"aura_profile_list":         `{}`,
-	"aura_profile_reject":       `{"id":"` + profileSampleFactID + `"}`,
-	"aura_profile_review":       `{}`,
-	"aura_profile_set":          `{"category":"workflow","key":"shell","value":"zsh"}`,
-	"aura_profile_show":         `{"id":"` + profileSampleFactID + `"}`,
-	"aura_skills_create":        `{"name":"fresh-draft","description":"Draft from test."}`,
-	"aura_skills_doctor":        `{}`,
-	"aura_skills_list":          `{}`,
-	"aura_skills_search":        `{}`,
-	"aura_skills_validate":      `{"path":"sample-skill"}`,
-	"aura_sessions_compact":     `{}`,
-	"aura_storage_reconcile":    `{}`,
-	"aura_sync_doctor":          `{}`,
-	"aura_sync_run":             `{}`,
-	"aura_sync_status":          `{}`,
-	"aura_usage_entries":        `{}`,
-	"aura_usage_prices":         `{}`,
-	"aura_usage_reconcile":      `{}`,
-	"aura_usage_status":         `{}`,
-	"aura_workflow_proposals":   `{}`,
-	"aura_workflow_propose":     `{"spec":{"goal":"Summarize news","steps":[{"id":"approve","executor":{"kind":"approval"}}]}}`,
-	"aura_workflow_runs":        `{}`,
-	"aura_workflow_validate":    `{"file":"sample-workflow.yaml"}`,
-	"workflow_list":             `{}`,
-	"workflow_start":            `{"id":"demo"}`,
+	"aura_agents_list":            `{}`,
+	"aura_agents_show":            `{"id":"main"}`,
+	"aura_aura_doctor":            `{}`,
+	"aura_aura_status":            `{}`,
+	"aura_aura_version":           `{}`,
+	"aura_bindings_explain":       `{"channel":"discord","account":"office"}`,
+	"aura_broadcast_notify":       `{"message":"status check"}`,
+	"aura_broadcast_status":       `{}`,
+	"aura_center_cancel":          `{"run_id":"cc-1"}`,
+	"aura_center_log":             `{"run_id":"cc-1"}`,
+	"aura_center_status":          `{}`,
+	"aura_children_cancel":        `{"id":"ch-1"}`,
+	"aura_children_list":          `{}`,
+	"aura_children_show":          `{"id":"ch-1"}`,
+	"aura_config_check":           `{}`,
+	"aura_config_inspect":         `{}`,
+	"aura_config_schema":          `{}`,
+	"aura_cron_add":               `{"name":"nightly","schedule":"0 21 * * *","timezone":"UTC","prompt":"summarize","context":"full"}`,
+	"aura_cron_delete":            `{"id":"job-1"}`,
+	"aura_cron_list":              `{}`,
+	"aura_cron_pause":             `{"id":"job-1"}`,
+	"aura_cron_resume":            `{"id":"job-1"}`,
+	"aura_cron_run_now":           `{"id":"job-1"}`,
+	"aura_cron_runs":              `{"id":"job-1"}`,
+	"aura_effects_list":           `{}`,
+	"aura_evals_activate":         `{"id":"seeded-proposed-eval"}`,
+	"aura_evals_compare":          `{"baseline":"cer_rules_base","candidate":"cer_rules_cand"}`,
+	"aura_evals_list":             `{}`,
+	"aura_evals_propose":          `{"slug":"rules-propose-case","title":"Rules proposed case","capability_group":"kb","kind":"deterministic","spec":{"check":"operation_available","operation_id":"kb.list"}}`,
+	"aura_evals_results":          `{}`,
+	"aura_evals_retire":           `{"id":"seeded-active-eval","reason":"Superseded"}`,
+	"aura_evals_run":              `{"mode":"deterministic"}`,
+	"aura_evals_show":             `{"id":"seeded-active-eval"}`,
+	"aura_evals_update":           `{"id":"seeded-active-eval","spec":{"check":"operation_available","operation_id":"kb.show"},"reason":"Refine check"}`,
+	"aura_exec_jobs_list":         `{}`,
+	"aura_exec_jobs_status":       `{"id":"ej_rules_1"}`,
+	"aura_exec_jobs_stop":         `{"id":"ej_rules_1"}`,
+	"aura_handoff_list":           `{}`,
+	"aura_interpreter_list":       `{}`,
+	"aura_kb_add":                 `{"collection":"support","source":"https://docs.example.test/refunds"}`,
+	"aura_kb_check":               `{}`,
+	"aura_kb_embed":               `{"collection":"support"}`,
+	"aura_kb_folder_sync":         `{"collection":"support"}`,
+	"aura_kb_list":                `{}`,
+	"aura_kb_refresh":             `{"collection":"support"}`,
+	"aura_kb_remove":              `{"collection":"support","source":"https://docs.example.test/refunds"}`,
+	"aura_kb_show":                `{"collection":"support"}`,
+	"aura_kb_unembed":             `{"collection":"support"}`,
+	"aura_limitations_list":       `{}`,
+	"aura_limitations_report":     `{"capability_group":"general","category":"missing_capability","topic":"pdf-table","summary":"Cannot parse complex PDF tables"}`,
+	"aura_limitations_summary":    `{}`,
+	"aura_mcp_list":               `{}`,
+	"aura_mcp_trust_approve":      `{"server":"docs"}`,
+	"aura_mcp_trust_revoke":       `{"server":"docs"}`,
+	"aura_memory_forget":          `{"id":"mem-a1"}`,
+	"aura_memory_inspect":         `{}`,
+	"aura_memory_purge":           `{}`,
+	"aura_memory_search":          `{"query":"alpha"}`,
+	"aura_models_circuit_reset":   `{"definition_id":"primary"}`,
+	"aura_models_circuits":        `{}`,
+	"aura_models_routes":          `{}`,
+	"aura_owner_whoami":           `{}`,
+	"aura_persona_eval":           `{"id":"main"}`,
+	"aura_persona_eval_results":   `{"id":"main"}`,
+	"aura_persona_list":           `{}`,
+	"aura_plugin_disable":         `{"id":"weather"}`,
+	"aura_plugin_install":         `{"path":"./weather-bundle"}`,
+	"aura_plugin_list":            `{}`,
+	"aura_plugin_remove":          `{"id":"weather"}`,
+	"aura_plugin_review":          `{"id":"weather"}`,
+	"aura_plugin_search":          `{}`,
+	"aura_profile_accept":         `{"id":"` + profileSampleCandidateID + `"}`,
+	"aura_profile_delete":         `{"id":"` + profileSampleFactID + `"}`,
+	"aura_profile_list":           `{}`,
+	"aura_profile_reject":         `{"id":"` + profileSampleFactID + `"}`,
+	"aura_proactive_budget":       `{"daily_micros":1000000,"monthly_micros":20000000}`,
+	"aura_proactive_configure":    `{"enabled":true,"interval_seconds":1800}`,
+	"aura_proactive_run":          `{"kind":"periodic"}`,
+	"aura_proactive_runs":         `{}`,
+	"aura_proactive_status":       `{}`,
+	"aura_proactive_suppress":     `{"action":"list"}`,
+	"aura_proactive_trigger_add":  `{"name":"Watch Approvals","kind":"conditional","source":"approvals","condition":{"predicates":[{"field":"title","op":"contains","value":"pending"}]}}`,
+	"aura_proactive_trigger_list": `{}`,
+	"aura_profile_review":         `{}`,
+	"aura_profile_set":            `{"category":"workflow","key":"shell","value":"zsh"}`,
+	"aura_profile_show":           `{"id":"` + profileSampleFactID + `"}`,
+	"aura_skills_create":          `{"name":"fresh-draft","description":"Draft from test."}`,
+	"aura_skills_doctor":          `{}`,
+	"aura_skills_list":            `{}`,
+	"aura_skills_search":          `{}`,
+	"aura_skills_validate":        `{"path":"sample-skill"}`,
+	"aura_sessions_compact":       `{}`,
+	"aura_storage_reconcile":      `{}`,
+	"aura_sync_doctor":            `{}`,
+	"aura_sync_run":               `{}`,
+	"aura_sync_status":            `{}`,
+	"aura_usage_entries":          `{}`,
+	"aura_usage_prices":           `{}`,
+	"aura_usage_reconcile":        `{}`,
+	"aura_usage_status":           `{}`,
+	"aura_workflow_proposals":     `{}`,
+	"aura_workflow_propose":       `{"spec":{"goal":"Summarize news","steps":[{"id":"approve","executor":{"kind":"approval"}}]}}`,
+	"aura_workflow_runs":          `{}`,
+	"aura_workflow_validate":      `{"file":"sample-workflow.yaml"}`,
+	"workflow_list":               `{}`,
+	"workflow_start":              `{"id":"demo"}`,
 }
 
 var (
@@ -1033,6 +1069,11 @@ func (r *registryRig) sampleInput(t *testing.T, name string) json.RawMessage {
 		return marshalSampleInput(t, struct {
 			RunID string `json:"run_id"`
 		}{RunID: r.workflowRunID})
+	case "aura_proactive_trigger_update":
+		return marshalSampleInput(t, struct {
+			ID     string `json:"id"`
+			Action string `json:"action"`
+		}{ID: r.proactiveTriggerID, Action: "pause"})
 	}
 	input, ok := registrySampleInput[name]
 	if !ok {

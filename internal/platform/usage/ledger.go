@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"time"
 
@@ -16,6 +17,9 @@ import (
 )
 
 const (
+	PoolChat      = "chat"
+	PoolProactive = "proactive"
+
 	stateActive     = "active"
 	stateSettled    = "settled"
 	stateExpired    = "expired"
@@ -27,15 +31,22 @@ const (
 )
 
 type Ledger struct {
-	db             *sql.DB
-	prices         *PriceRegistry
-	currency       string
-	dailyCap       int64
-	monthlyCap     int64
-	reservationTTL time.Duration
-	principalCaps  map[string]int64
-	now            func() time.Time
-	logger         *slog.Logger
+	db                *sql.DB
+	prices            *PriceRegistry
+	currency          string
+	dailyCap          int64
+	monthlyCap        int64
+	proactiveDailyCap int64
+	proactiveMonthCap int64
+	reservationTTL    time.Duration
+	principalCaps     map[string]int64
+	now               func() time.Time
+	logger            *slog.Logger
+}
+
+type PoolCaps struct {
+	ProactiveDailyMicros   int64
+	ProactiveMonthlyMicros int64
 }
 
 type LedgerOptions struct {
@@ -43,15 +54,27 @@ type LedgerOptions struct {
 	Currency         string
 	DailyCapMicros   int64
 	MonthlyCapMicros int64
+	Pools            *PoolCaps
 	ReservationTTL   time.Duration
 	PrincipalCaps    map[string]int64
 	Now              func() time.Time
 	Logger           *slog.Logger
 }
 
-func NewLedger(db *sql.DB, opts LedgerOptions) (*Ledger, error) {
+func NewLedger(db *sql.DB, opts *LedgerOptions) (*Ledger, error) {
 	if db == nil {
 		return nil, codedError(ErrorCodeInvalidArgument, "usage: database handle must not be nil", nil)
+	}
+	if opts == nil {
+		opts = &LedgerOptions{}
+	}
+	var proactiveDaily, proactiveMonth int64
+	if opts.Pools != nil {
+		if opts.Pools.ProactiveDailyMicros < 0 || opts.Pools.ProactiveMonthlyMicros < 0 {
+			return nil, codedError(ErrorCodeInvalidArgument, "usage: proactive budget caps must not be negative", nil)
+		}
+		proactiveDaily = opts.Pools.ProactiveDailyMicros
+		proactiveMonth = opts.Pools.ProactiveMonthlyMicros
 	}
 	if opts.Prices == nil {
 		opts.Prices = NewPriceRegistry()
@@ -69,15 +92,17 @@ func NewLedger(db *sql.DB, opts LedgerOptions) (*Ledger, error) {
 		opts.Logger = slog.Default()
 	}
 	return &Ledger{
-		db:             db,
-		prices:         opts.Prices,
-		currency:       opts.Currency,
-		dailyCap:       opts.DailyCapMicros,
-		monthlyCap:     opts.MonthlyCapMicros,
-		reservationTTL: opts.ReservationTTL,
-		principalCaps:  opts.PrincipalCaps,
-		now:            opts.Now,
-		logger:         opts.Logger,
+		db:                db,
+		prices:            opts.Prices,
+		currency:          opts.Currency,
+		dailyCap:          opts.DailyCapMicros,
+		monthlyCap:        opts.MonthlyCapMicros,
+		proactiveDailyCap: proactiveDaily,
+		proactiveMonthCap: proactiveMonth,
+		reservationTTL:    opts.ReservationTTL,
+		principalCaps:     opts.PrincipalCaps,
+		now:               opts.Now,
+		logger:            opts.Logger,
 	}, nil
 }
 
@@ -88,6 +113,7 @@ type ReserveRequest struct {
 	AgentID                  string
 	PrincipalID              string
 	PrincipalClass           string
+	BudgetPool               string
 	KnownInputTokens         int64
 	RequestedMaxOutputTokens int64
 }
@@ -98,6 +124,7 @@ type Reservation struct {
 	Attempt            int
 	ModelDefinitionID  string
 	AgentID            string
+	BudgetPool         string
 	WindowDay          string
 	WindowMonth        string
 	ReservedCostMicros int64
@@ -123,13 +150,23 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		return existing, nil
 	}
 
+	pool, err := normalizePool(req.BudgetPool)
+	if err != nil {
+		return nil, err
+	}
+
 	now := l.now()
+	poolDailyCap, poolMonthlyCap, err := l.poolCaps(ctx, tx, pool)
+	if err != nil {
+		return nil, err
+	}
+	poolCapsActive := poolDailyCap > 0 || poolMonthlyCap > 0
 	price, err := l.prices.At(req.ModelDefinitionID, l.currency, now)
 	if err != nil {
 		return nil, err
 	}
 	if price == nil {
-		if l.capsEnabled() {
+		if l.capsEnabled() || poolCapsActive {
 			return nil, codedError(ErrorCodePriceNotFound,
 				fmt.Sprintf("usage: no price for model definition %q in currency %q", req.ModelDefinitionID, l.currency), nil)
 		}
@@ -149,6 +186,21 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		if used+reservedTokens > limit {
 			return nil, codedError(ErrorCodeBudgetExceeded,
 				fmt.Sprintf("usage: principal daily tokens %d exceed cap %d", used+reservedTokens, limit), nil)
+		}
+	}
+
+	if poolCapsActive {
+		poolDayUsed, poolMonthUsed, err := l.poolWindowUsed(ctx, tx, pool, day, month, reserved)
+		if err != nil {
+			return nil, err
+		}
+		if poolDailyCap > 0 && poolDayUsed > poolDailyCap {
+			return nil, codedError(ErrorCodePoolBudgetExceeded,
+				fmt.Sprintf("usage: %s daily budget %d exceeds cap %d", pool, poolDayUsed, poolDailyCap), nil)
+		}
+		if poolMonthlyCap > 0 && poolMonthUsed > poolMonthlyCap {
+			return nil, codedError(ErrorCodePoolBudgetExceeded,
+				fmt.Sprintf("usage: %s monthly budget %d exceeds cap %d", pool, poolMonthUsed, poolMonthlyCap), nil)
 		}
 	}
 
@@ -175,10 +227,10 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 	attempt := req.Attempt
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO usage_reservation
-			(id, invocation_id, attempt, model_definition_id, agent_id, principal_id, principal_class, window_day, window_month,
+			(id, invocation_id, attempt, model_definition_id, agent_id, principal_id, principal_class, budget_pool, window_day, window_month,
 			 reserved_cost_micros, reserved_tokens, state, expires_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, invocationID, attempt, req.ModelDefinitionID, nullableAgent(req.AgentID), nullable(req.PrincipalID), nullable(req.PrincipalClass), day, month,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, invocationID, attempt, req.ModelDefinitionID, nullableAgent(req.AgentID), nullable(req.PrincipalID), nullable(req.PrincipalClass), pool, day, month,
 		reserved, reservedTokens, stateActive, fmtTime(expiresAt), fmtTime(now), fmtTime(now),
 	)
 	if err != nil {
@@ -216,6 +268,7 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		Attempt:            attempt,
 		ModelDefinitionID:  req.ModelDefinitionID,
 		AgentID:            req.AgentID,
+		BudgetPool:         pool,
 		WindowDay:          day,
 		WindowMonth:        month,
 		ReservedCostMicros: reserved,
@@ -267,10 +320,10 @@ func (l *Ledger) reservationByKey(ctx context.Context, q queryer, invocationID s
 		createdAt string
 	)
 	err = q.QueryRowContext(ctx, `
-		SELECT id, invocation_id, attempt, model_definition_id, COALESCE(agent_id, ''), window_day, window_month,
+		SELECT id, invocation_id, attempt, model_definition_id, COALESCE(agent_id, ''), budget_pool, window_day, window_month,
 			reserved_cost_micros, state, expires_at, created_at
 		FROM usage_reservation WHERE invocation_id = ? AND attempt = ?`, invocationID, attempt).
-		Scan(&row.ID, &row.InvocationID, &row.Attempt, &row.ModelDefinitionID, &row.AgentID, &row.WindowDay, &row.WindowMonth,
+		Scan(&row.ID, &row.InvocationID, &row.Attempt, &row.ModelDefinitionID, &row.AgentID, &row.BudgetPool, &row.WindowDay, &row.WindowMonth,
 			&row.ReservedCostMicros, &row.State, &expiresAt, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -299,6 +352,9 @@ func validateReserveRequest(req *ReserveRequest) error {
 	}
 	if req.KnownInputTokens < 0 || req.RequestedMaxOutputTokens < 0 {
 		return codedError(ErrorCodeInvalidArgument, "usage: token counts must not be negative", nil)
+	}
+	if _, err := normalizePool(req.BudgetPool); err != nil {
+		return err
 	}
 	return nil
 }
@@ -537,20 +593,97 @@ func (l *Ledger) principalTokens(ctx context.Context, q queryer, principalID, da
 	return used, nil
 }
 
+func normalizePool(pool string) (string, error) {
+	switch pool {
+	case "", PoolChat:
+		return PoolChat, nil
+	case PoolProactive:
+		return PoolProactive, nil
+	default:
+		return "", codedError(ErrorCodeInvalidArgument, fmt.Sprintf("usage: unknown budget pool %q", pool), nil)
+	}
+}
+
 func (l *Ledger) capsEnabled() bool {
 	return l.dailyCap > 0 || l.monthlyCap > 0
 }
 
+func (l *Ledger) capsEnabledForPool(ctx context.Context, pool string) bool {
+	if l.capsEnabled() {
+		return true
+	}
+	normalized, err := normalizePool(pool)
+	if err != nil || normalized != PoolProactive {
+		return false
+	}
+	dailyCap, monthlyCap, err := l.poolCaps(ctx, sqlite.Conn(ctx, l.db), normalized)
+	if err != nil {
+		return l.proactiveDailyCap > 0 || l.proactiveMonthCap > 0
+	}
+	return dailyCap > 0 || monthlyCap > 0
+}
+
+func (l *Ledger) poolCaps(ctx context.Context, q queryer, pool string) (dailyCap, monthlyCap int64, err error) {
+	if pool != PoolProactive {
+		return 0, 0, nil
+	}
+	err = q.QueryRowContext(ctx, `
+		SELECT daily_cap_micros, monthly_cap_micros FROM usage_pool_cap WHERE pool = ?`, pool).
+		Scan(&dailyCap, &monthlyCap)
+	if errors.Is(err, sql.ErrNoRows) {
+		return l.proactiveDailyCap, l.proactiveMonthCap, nil
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("usage: read pool cap: %w", err)
+	}
+	return dailyCap, monthlyCap, nil
+}
+
+func addMicrosChecked(base, delta int64) (int64, error) {
+	if base < 0 || delta < 0 || math.MaxInt64-base < delta {
+		return 0, codedError(ErrorCodeInvalidArgument, "usage: budget calculation overflow", nil)
+	}
+	return base + delta, nil
+}
+
+func (l *Ledger) poolWindowUsed(ctx context.Context, q queryer, pool, day, month string, pending int64) (dayUsed, monthUsed int64, err error) {
+	dayBase, err := l.windowSum(ctx, q, `r.budget_pool = ? AND r.window_day = ? AND r.window_month = ?`, pool, day, month)
+	if err != nil {
+		return 0, 0, err
+	}
+	monthBase, err := l.windowSum(ctx, q, `r.budget_pool = ? AND r.window_month = ?`, pool, month)
+	if err != nil {
+		return 0, 0, err
+	}
+	dayUsed, err = addMicrosChecked(dayBase, pending)
+	if err != nil {
+		return 0, 0, err
+	}
+	monthUsed, err = addMicrosChecked(monthBase, pending)
+	if err != nil {
+		return 0, 0, err
+	}
+	return dayUsed, monthUsed, nil
+}
+
 func (l *Ledger) windowUsed(ctx context.Context, q queryer, day, month string, pending int64) (dayUsed, monthUsed int64, err error) {
-	dayUsed, err = l.windowSum(ctx, q, `r.window_day = ? AND r.window_month = ?`, day, month)
+	dayBase, err := l.windowSum(ctx, q, `r.window_day = ? AND r.window_month = ?`, day, month)
 	if err != nil {
 		return 0, 0, err
 	}
-	monthUsed, err = l.windowSum(ctx, q, `r.window_month = ?`, month)
+	monthBase, err := l.windowSum(ctx, q, `r.window_month = ?`, month)
 	if err != nil {
 		return 0, 0, err
 	}
-	return dayUsed + pending, monthUsed + pending, nil
+	dayUsed, err = addMicrosChecked(dayBase, pending)
+	if err != nil {
+		return 0, 0, err
+	}
+	monthUsed, err = addMicrosChecked(monthBase, pending)
+	if err != nil {
+		return 0, 0, err
+	}
+	return dayUsed, monthUsed, nil
 }
 
 func (l *Ledger) windowSum(ctx context.Context, q queryer, where string, args ...any) (int64, error) {

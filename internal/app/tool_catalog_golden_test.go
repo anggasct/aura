@@ -292,6 +292,14 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("plan.New: %v", err)
 	}
+	proactiveCfg := appconfig.Default()
+	proactiveMod, err := buildProactiveModule(&proactiveModuleWiring{
+		cfg: &proactiveCfg,
+		db:  db,
+	})
+	if err != nil {
+		t.Fatalf("buildProactiveModule: %v", err)
+	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 	storageOperations := storageops.NewOperations(nil)
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db})
@@ -318,6 +326,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		planMod.Bindings(),
 		plugin.UnavailableOperations().Bindings(),
 		principalOps.Bindings(),
+		proactiveMod.Bindings(),
 		profile.UnavailableOperations().Bindings(),
 		securityOperations.Bindings(),
 		turnOperations.Bindings(),
@@ -360,8 +369,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 150 {
-		t.Fatalf("registered definitions = %d, want 150", len(definitions))
+	if len(definitions) != 159 {
+		t.Fatalf("registered definitions = %d, want 159", len(definitions))
 	}
 
 	catalog := toolCatalog{}

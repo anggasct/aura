@@ -170,7 +170,7 @@ func (d *Discovery) search(ctx context.Context, request *toolbroker.ToolRequest,
 		return toolbroker.ToolResult{}, nilArgument("tool request")
 	}
 	scope, scoped := searchScopeFrom(ctx)
-	ownerTurn := request.PrincipalClass == principal.ClassOwner && request.Origin != "" && request.Origin != turn.OriginChild && request.Origin != turn.OriginWorkflow
+	ownerTurn := request.PrincipalClass == principal.ClassOwner && request.Origin != "" && request.Origin != turn.OriginChild && request.Origin != turn.OriginWorkflow && request.Origin != turn.OriginProactive
 	if !scoped || !ownerTurn {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "tool %q is available only on a turn the owner started", tools.OperationSearchToolName)
 	}

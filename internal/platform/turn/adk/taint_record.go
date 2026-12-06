@@ -644,7 +644,8 @@ func isWholeTurnRequestSource(source turn.TaintSource) bool {
 		turn.TaintSourceScheduleOrigin,
 		turn.TaintSourceWebOnly,
 		turn.TaintSourceKnowledgeScope,
-		turn.TaintSourceTriggerPayload:
+		turn.TaintSourceTriggerPayload,
+		turn.TaintSourceProactive:
 		return true
 	default:
 		return false
@@ -681,6 +682,8 @@ var (
 	untrustedBoardClosePattern     = regexp.MustCompile(`(?i)\[/untrusted_coordination_message\]`)
 	untrustedTriggerOpenPattern    = regexp.MustCompile(`(?i)\[untrusted_trigger_payload\b[^\]]*\]`)
 	untrustedTriggerClosePattern   = regexp.MustCompile(`(?i)\[/untrusted_trigger_payload\]`)
+	untrustedProactiveOpenPattern  = regexp.MustCompile(`(?i)\[untrusted_proactive_data\b[^\]]*\]`)
+	untrustedProactiveClosePattern = regexp.MustCompile(`(?i)\[/untrusted_proactive_data\]`)
 )
 
 func stripUntrustedFromOwnerText(text string) string {
@@ -693,6 +696,7 @@ func stripUntrustedFromOwnerText(text string) string {
 	cleaned = stripTaggedBlocks(cleaned, untrustedExecOpenPattern, untrustedExecClosePattern)
 	cleaned = stripTaggedBlocks(cleaned, untrustedBoardOpenPattern, untrustedBoardClosePattern)
 	cleaned = stripTaggedBlocks(cleaned, untrustedTriggerOpenPattern, untrustedTriggerClosePattern)
+	cleaned = stripTaggedBlocks(cleaned, untrustedProactiveOpenPattern, untrustedProactiveClosePattern)
 	lines := strings.Split(cleaned, "\n")
 	kept := make([]string, 0, len(lines))
 	for _, line := range lines {

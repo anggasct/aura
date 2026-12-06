@@ -86,7 +86,7 @@ func operationOwnerOnly(request *ToolRequest, class principal.Class, definition 
 	if _, known := tools.FlagsFor(definition.Risk, definition.FreshApproval); !known {
 		return errorf(ResultPolicyDenied, "tool %q has no known risk", toolKey(request))
 	}
-	if class != principal.ClassOwner || request.Origin == "" || request.Origin == turn.OriginChild || request.Origin == turn.OriginWorkflow {
+	if class != principal.ClassOwner || request.Origin == "" || request.Origin == turn.OriginChild || request.Origin == turn.OriginWorkflow || request.Origin == turn.OriginProactive {
 		return errorf(ResultToolTierDenied, "tool %q is available only on a turn the owner started", toolKey(request))
 	}
 	return nil

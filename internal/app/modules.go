@@ -62,6 +62,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
+	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/search"
@@ -2605,7 +2606,7 @@ func channelAccessSettings(cfg *appconfig.Config, db *sql.DB, recorder *telemetr
 		settings.StandingGrantTTL = time.Duration(cfg.Access.StandingGrantTTL)
 	}
 	if db != nil && cfg.Access != nil {
-		if ledger, err := usage.NewLedger(db, usage.LedgerOptions{}); err == nil {
+		if ledger, err := usage.NewLedger(db, &usage.LedgerOptions{}); err == nil {
 			if gate := usage.NewPrincipalBudgetGate(cfg.Access, ledger, onBudget); gate != nil {
 				settings.Budgets = gate
 			}
@@ -7283,4 +7284,492 @@ func (c *bridgedPresenceChannel) PresenceUpdated(ctx context.Context, req *runti
 func (c *bridgedPresenceChannel) PresenceEnded(ctx context.Context, turnID string, end runtimechannelhost.PresenceEnd) error {
 	c.bridge.recordEnd(turnID)
 	return c.presence.PresenceEnded(ctx, turnID, end)
+}
+
+type proactiveModuleWiring struct {
+	cfg           *appconfig.Config
+	db            *sql.DB
+	broadcaster   *broadcast.Broadcaster
+	ledger        *usage.Ledger
+	engine        *runtimeengine.Engine
+	sessions      turnstore.SessionService
+	broker        *toolbroker.Broker
+	workflowStore *workflow.Store
+	scheduleStore *schedule.SQLiteStore
+	logger        *slog.Logger
+}
+
+func buildProactiveModule(w *proactiveModuleWiring) (*proactive.Module, error) {
+	if w == nil || w.cfg == nil || w.db == nil {
+		return nil, errors.New("proactive wiring requires config and database")
+	}
+	sources := []proactive.Source{
+		&approvalsProactiveSource{store: durablesqlite.NewApprovalCardStore(w.db)},
+		&emailProactiveSource{db: w.db},
+	}
+	if w.workflowStore != nil {
+		sources = append(sources, &workflowsProactiveSource{store: w.workflowStore})
+	}
+	if w.scheduleStore != nil {
+		sources = append(sources, &scheduleProactiveSource{store: w.scheduleStore})
+	}
+	var budget proactive.BudgetLedger
+	if w.ledger != nil {
+		budget = w.ledger
+	}
+	var judgment proactive.JudgmentRunner
+	if w.engine != nil {
+		judgment = &proactiveJudgmentRunner{
+			engine:   w.engine,
+			sessions: w.sessions,
+		}
+	}
+	var webWatcher proactive.WebWatcher
+	var mcpWatcher proactive.MCPWatcher
+	if w.broker != nil {
+		agentID := defaultProactiveAgentID(w.cfg)
+		webWatcher = &proactiveWebWatcher{broker: w.broker, agentID: agentID}
+		mcpWatcher = &proactiveMCPWatcher{broker: w.broker, agentID: agentID}
+	}
+	return proactive.New(&proactive.ModuleDeps{
+		Config:           w.cfg.Proactive,
+		DB:               w.db,
+		Notifier:         &proactiveNotifier{broadcaster: w.broadcaster},
+		OwnerDestination: &proactiveOwnerDest{cfg: &w.cfg.Broadcast},
+		Budget:           budget,
+		Judgment:         judgment,
+		Web:              webWatcher,
+		MCP:              mcpWatcher,
+		Sources:          sources,
+		Logger:           w.logger,
+	})
+}
+
+type proactiveNotifier struct {
+	broadcaster *broadcast.Broadcaster
+}
+
+func (n *proactiveNotifier) Notify(ctx context.Context, req *proactive.NotifyRequest) (string, error) {
+	if req == nil {
+		return "", errors.New("proactive notify request must not be nil")
+	}
+	if n.broadcaster == nil {
+		return "", errors.New("broadcaster is not wired")
+	}
+	text := req.Body
+	if strings.TrimSpace(req.Title) != "" {
+		text = strings.TrimSpace(req.Title) + "\n\n" + strings.TrimSpace(req.Body)
+	}
+	item, _, err := n.broadcaster.Submit(ctx, &broadcast.Notification{
+		Producer:         "proactive",
+		IdempotencyKey:   req.IdempotencyKey,
+		Priority:         req.Priority,
+		DestinationAlias: req.DestinationAlias,
+		ContentJSON:      notifyContentJSON(text),
+		CreatedAt:        time.Now().UTC(),
+		Tainted:          req.Tainted,
+	})
+	if err != nil {
+		return "", err
+	}
+	return item.ID, nil
+}
+
+type proactiveOwnerDest struct {
+	cfg *broadcast.Config
+}
+
+func (d *proactiveOwnerDest) DefaultDestination(_ context.Context) (string, error) {
+	if d.cfg == nil {
+		return "", nil
+	}
+	if alias := strings.TrimSpace(d.cfg.OwnerDestination); alias != "" {
+		return alias, nil
+	}
+	if len(d.cfg.Destinations) == 0 {
+		return "", nil
+	}
+	keys := slices.Sorted(maps.Keys(d.cfg.Destinations))
+	return keys[0], nil
+}
+
+type proactiveJudgmentRunner struct {
+	engine   *runtimeengine.Engine
+	sessions turnstore.SessionService
+}
+
+func (r *proactiveJudgmentRunner) RunReadOnly(ctx context.Context, req *proactive.JudgmentRequest) (string, error) {
+	if r.engine == nil || req == nil {
+		return "", errors.New("proactive judgment runner is not wired")
+	}
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate proactive session id: %w", err)
+	}
+	sessionID := "proactive:" + req.Kind + ":" + hex.EncodeToString(buf)
+	if r.sessions != nil {
+		if err := ensureCronSession(ctx, r.sessions, sessionID); err != nil {
+			return "", err
+		}
+	}
+	prompt := strings.TrimSpace(req.Prompt)
+	if strings.TrimSpace(req.Data) != "" {
+		prompt += "\n\n" + req.Data
+	}
+	turnReq := &turn.TurnRequest{
+		SessionID:        sessionID,
+		PrincipalID:      principal.OwnerID,
+		PrincipalClass:   principal.ClassOwner,
+		Origin:           turn.OriginProactive,
+		Parts:            []runtimeingress.InputPart{{Text: prompt}},
+		IdempotencyKey:   sessionID,
+		InputTainted:     true,
+		InputTaintSource: turn.TaintSourceProactive,
+		ToolRestriction:  &turn.ToolRestriction{},
+	}
+	var stream []terminal.Event
+	var failedCode string
+	var cancelled bool
+	var completed bool
+	for event, err := range r.engine.Run(ctx, turnReq) {
+		if err != nil {
+			if fault.HasCode(err, usage.ErrorCodePoolBudgetExceeded) || fault.HasCode(err, usage.ErrorCodeBudgetExceeded) || fault.HasCode(err, turn.ErrorCodeBudgetExhausted) {
+				return "", fault.Wrap(proactive.ErrorCodeBudgetExhausted, "proactive budget exhausted", err)
+			}
+			return "", err
+		}
+		switch event.Kind {
+		case turn.EventKindTurnFailed:
+			failedCode = extractTurnFailedCode(event.Payload)
+		case turn.EventKindTurnCancelled:
+			cancelled = true
+		case turn.EventKindTurnCompleted:
+			completed = true
+		}
+		stream = append(stream, terminal.Event{Kind: event.Kind, Author: event.Author, TurnID: event.TurnID, Payload: event.Payload})
+	}
+	if cancelled {
+		return "", context.Canceled
+	}
+	if failedCode != "" {
+		if failedCode == string(turn.ErrorCodeBudgetExhausted) {
+			return "", fault.New(proactive.ErrorCodeBudgetExhausted, "proactive budget exhausted")
+		}
+		return "", fault.New(proactive.ErrorCodeSourceFailed, "proactive turn failed: "+failedCode)
+	}
+	text, _, terminalReached := terminal.PlainRenderer{}.RenderTurn(stream)
+	if !terminalReached || !completed {
+		return "", errors.New("proactive turn ended before completion")
+	}
+	return strings.TrimSpace(text), nil
+}
+
+func extractTurnFailedCode(payload json.RawMessage) string {
+	var body struct {
+		Code      string `json:"code"`
+		ErrorCode string `json:"error_code"`
+	}
+	if err := json.Unmarshal(payload, &body); err != nil {
+		return "turn_failed"
+	}
+	return cmp.Or(strings.TrimSpace(body.Code), strings.TrimSpace(body.ErrorCode), "turn_failed")
+}
+
+func defaultProactiveAgentID(cfg *appconfig.Config) string {
+	if cfg != nil && cfg.Agents != nil {
+		for i := range cfg.Agents.Definitions {
+			if cfg.Agents.Definitions[i].ID == auraagent.DefaultID {
+				return auraagent.DefaultID
+			}
+		}
+		if len(cfg.Agents.Definitions) > 0 && strings.TrimSpace(cfg.Agents.Definitions[0].ID) != "" {
+			return strings.TrimSpace(cfg.Agents.Definitions[0].ID)
+		}
+	}
+	return auraagent.DefaultID
+}
+
+func randomProactiveRequestID(prefix string) (string, error) {
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate proactive request id: %w", err)
+	}
+	return prefix + "-" + hex.EncodeToString(buf), nil
+}
+
+type approvalsProactiveSource struct {
+	store *durablesqlite.ApprovalCardStore
+}
+
+func (s *approvalsProactiveSource) Name() string { return proactive.SourceApprovals }
+
+func (s *approvalsProactiveSource) Observe(ctx context.Context, _ time.Time) ([]proactive.Observation, error) {
+	if s.store == nil {
+		return nil, nil
+	}
+	cards, err := s.store.ListOpenCards(ctx, "", 50)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]proactive.Observation, 0, len(cards))
+	for i := range cards {
+		c := &cards[i]
+		out = append(out, proactive.Observation{
+			Source:     proactive.SourceApprovals,
+			ExternalID: c.TokenID,
+			Category:   "approval",
+			StateKey:   c.State,
+			Priority:   proactive.PriorityWarning,
+			Title:      "Pending approval: " + cmp.Or(c.ToolName, c.TokenID),
+			Summary:    fmt.Sprintf("Approval %s in session %s is waiting for owner decision.", c.TokenID, c.SessionID),
+			Attributes: map[string]any{
+				"token_id":   c.TokenID,
+				"tool":       c.ToolName,
+				"session_id": c.SessionID,
+				"state":      c.State,
+			},
+			OccurredAt: c.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+type workflowsProactiveSource struct {
+	store *workflow.Store
+}
+
+func (s *workflowsProactiveSource) Name() string { return proactive.SourceWorkflows }
+
+func (s *workflowsProactiveSource) Observe(ctx context.Context, since time.Time) ([]proactive.Observation, error) {
+	if s.store == nil {
+		return nil, nil
+	}
+	runs, err := s.store.Runs(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	var out []proactive.Observation
+	for i := range runs {
+		r := runs[i]
+		if r == nil {
+			continue
+		}
+		if r.UpdatedAt.Before(since) && r.Status != workflow.RunFailed && r.Status != workflow.RunSuspended {
+			continue
+		}
+		prio := proactive.PriorityInfo
+		if r.Status == workflow.RunFailed || r.Status == workflow.RunSuspended {
+			prio = proactive.PriorityWarning
+		}
+		out = append(out, proactive.Observation{
+			Source:     proactive.SourceWorkflows,
+			ExternalID: r.ID,
+			Category:   "workflow",
+			StateKey:   r.Status,
+			Priority:   prio,
+			Title:      fmt.Sprintf("Workflow %s is %s", r.DefinitionID, r.Status),
+			Summary:    fmt.Sprintf("Run %s (%s) status: %s.", r.ID, r.DefinitionID, r.Status),
+			Attributes: map[string]any{
+				"run_id":      r.ID,
+				"workflow_id": r.DefinitionID,
+				"status":      r.Status,
+			},
+			OccurredAt: r.UpdatedAt,
+		})
+		if len(out) >= 50 {
+			break
+		}
+	}
+	return out, nil
+}
+
+type scheduleProactiveSource struct {
+	store *schedule.SQLiteStore
+}
+
+func (s *scheduleProactiveSource) Name() string { return proactive.SourceSchedule }
+
+func (s *scheduleProactiveSource) Observe(ctx context.Context, since time.Time) ([]proactive.Observation, error) {
+	if s.store == nil {
+		return nil, nil
+	}
+	jobs, err := s.store.ListJobs(ctx, 100)
+	if err != nil {
+		return nil, err
+	}
+	var out []proactive.Observation
+	for i := range jobs {
+		job := &jobs[i]
+		runs, err := s.store.Occurrences(ctx, job.ID, 5)
+		if err != nil {
+			return nil, err
+		}
+		for j := range runs {
+			occ := &runs[j]
+			if occ.ScheduledForUTC.Before(since) {
+				continue
+			}
+			if occ.State != schedule.OccurrenceFailed && occ.State != schedule.OccurrenceScriptFailed {
+				continue
+			}
+			out = append(out, proactive.Observation{
+				Source:     proactive.SourceSchedule,
+				ExternalID: occ.ID,
+				Category:   "schedule",
+				StateKey:   occ.State + ":" + occ.SafeErrorCode,
+				Priority:   proactive.PriorityWarning,
+				Title:      fmt.Sprintf("Scheduled job %q failed", job.Name),
+				Summary:    fmt.Sprintf("Occurrence %s ended in %s (%s).", occ.ID, occ.State, cmp.Or(occ.SafeErrorCode, "error")),
+				Attributes: map[string]any{
+					"job_id":        job.ID,
+					"job_name":      job.Name,
+					"occurrence_id": occ.ID,
+					"state":         occ.State,
+					"error":         occ.SafeErrorCode,
+				},
+				OccurredAt: occ.ScheduledForUTC,
+			})
+		}
+	}
+	return out, nil
+}
+
+type emailProactiveSource struct {
+	db *sql.DB
+}
+
+func (s *emailProactiveSource) Name() string { return proactive.SourceEmail }
+
+func (s *emailProactiveSource) Observe(ctx context.Context, since time.Time) ([]proactive.Observation, error) {
+	if s.db == nil {
+		return nil, nil
+	}
+	turns, err := turnstore.RecentAcceptedByOriginPrefix(ctx, s.db, principal.ChannelEmail+":", since, 50)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]proactive.Observation, 0, len(turns))
+	for i := range turns {
+		t := &turns[i]
+		out = append(out, proactive.Observation{
+			Source:     proactive.SourceEmail,
+			ExternalID: t.TurnID,
+			Category:   "email",
+			StateKey:   t.TurnID,
+			Priority:   proactive.PriorityInfo,
+			Title:      "New inbound email on " + t.Origin,
+			Summary:    fmt.Sprintf("Inbound email turn %s from %s in session %s.", t.TurnID, cmp.Or(t.Principal, "sender"), t.SessionID),
+			Attributes: map[string]any{
+				"origin":     t.Origin,
+				"principal":  t.Principal,
+				"session_id": t.SessionID,
+				"turn_id":    t.TurnID,
+			},
+			OccurredAt: t.CreatedAt,
+			Untrusted:  true,
+		})
+	}
+	return out, nil
+}
+
+type proactiveWebWatcher struct {
+	broker  *toolbroker.Broker
+	agentID string
+}
+
+func (w *proactiveWebWatcher) FetchText(ctx context.Context, rawURL string) (string, error) {
+	if w.broker == nil {
+		return "", errors.New("tool broker is not wired")
+	}
+	reqID, err := randomProactiveRequestID("proactive-web")
+	if err != nil {
+		return "", err
+	}
+	args, err := json.Marshal(map[string]string{"url": rawURL})
+	if err != nil {
+		return "", err
+	}
+	res, err := w.broker.Execute(ctx, &toolbroker.ToolRequest{
+		RequestID:      reqID,
+		SessionID:      "proactive:web",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        cmp.Or(w.agentID, "main"),
+		Origin:         turn.OriginProactive,
+		Unattended:     true,
+		ToolName:       "web_fetch",
+		Arguments:      args,
+		Tainted:        true,
+		TaintSource:    string(turn.TaintSourceProactive),
+		TaintMark:      turn.TaintMark{Source: turn.TaintSourceProactive},
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(res.Output), nil
+}
+
+type proactiveMCPWatcher struct {
+	broker  *toolbroker.Broker
+	agentID string
+}
+
+func (w *proactiveMCPWatcher) ReadTool(ctx context.Context, serverName, tool string, args map[string]any) (string, error) {
+	if w.broker == nil {
+		return "", errors.New("tool broker is not wired")
+	}
+	serverName = strings.TrimSpace(serverName)
+	tool = strings.TrimSpace(tool)
+	if serverName == "" || tool == "" {
+		return "", fault.New(proactive.ErrorCodeInvalidArgument, "mcp watch requires non-empty server and tool")
+	}
+	defs := w.broker.Definitions()
+	var matched *tools.Definition
+	prefixed := "mcp_" + serverName + "_" + tool
+	for i := range defs {
+		d := &defs[i]
+		if d.Server != serverName {
+			continue
+		}
+		if d.Name == tool || d.Name == prefixed {
+			matched = d
+			break
+		}
+	}
+	if matched == nil {
+		return "", fault.New(proactive.ErrorCodeSourceFailed, "mcp watch tool not found")
+	}
+	if matched.Risk != tools.RiskRead || matched.Effectful || matched.StateChanging || matched.ExternalSink {
+		return "", fault.New(proactive.ErrorCodeSourceFailed, "mcp watch only permits read-only non-effectful tools")
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	rawArgs, err := json.Marshal(args)
+	if err != nil {
+		return "", err
+	}
+	reqID, err := randomProactiveRequestID("proactive-mcp")
+	if err != nil {
+		return "", err
+	}
+	res, err := w.broker.Execute(ctx, &toolbroker.ToolRequest{
+		RequestID:      reqID,
+		SessionID:      "proactive:mcp",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        cmp.Or(w.agentID, "main"),
+		Origin:         turn.OriginProactive,
+		Unattended:     true,
+		ToolName:       matched.Name,
+		ToolVersion:    matched.Version,
+		Arguments:      rawArgs,
+		Tainted:        true,
+		TaintSource:    string(turn.TaintSourceProactive),
+		TaintMark:      turn.TaintMark{Source: turn.TaintSourceProactive},
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(res.Output), nil
 }

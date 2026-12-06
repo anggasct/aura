@@ -20,6 +20,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
+	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/skills"
@@ -75,6 +76,7 @@ type Config struct {
 	Webhook       platformwebhook.Config      `json:"webhook"`
 	Broadcast     broadcast.Config            `json:"broadcast"`
 	Scheduler     schedule.Config             `json:"scheduler"`
+	Proactive     proactive.Config            `json:"proactive"`
 	Memory        memory.Config               `json:"memory"`
 	Skills        *skills.Config              `json:"skills,omitempty"`
 	Context       *compaction.Config          `json:"context,omitempty"`
@@ -132,6 +134,7 @@ func Default() Config {
 		},
 		Broadcast:     broadcast.Default(),
 		Scheduler:     schedule.Default(),
+		Proactive:     proactive.Default(),
 		Memory:        memory.Default(),
 		Interpreter:   codeexec.Default(),
 		LSP:           lsptools.Default(),

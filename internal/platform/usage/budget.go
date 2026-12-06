@@ -19,6 +19,7 @@ type Attribution struct {
 	AgentID        string
 	PrincipalID    string
 	PrincipalClass string
+	BudgetPool     string
 }
 
 type Budgeted struct {
@@ -57,7 +58,7 @@ func (b *Budgeted) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest
 			yield(nil, err)
 			return
 		}
-		inputTokens, err := estimateInputTokens(req, b.ledger.capsEnabled())
+		inputTokens, err := estimateInputTokens(req, b.ledger.capsEnabledForPool(ctx, b.attribution.BudgetPool))
 		if err != nil {
 			yield(nil, err)
 			return
@@ -69,6 +70,7 @@ func (b *Budgeted) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest
 			AgentID:                  b.attribution.AgentID,
 			PrincipalID:              b.attribution.PrincipalID,
 			PrincipalClass:           b.attribution.PrincipalClass,
+			BudgetPool:               b.attribution.BudgetPool,
 			KnownInputTokens:         inputTokens,
 			RequestedMaxOutputTokens: requestedMaxOutput(req),
 		})
