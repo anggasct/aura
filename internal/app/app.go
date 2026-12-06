@@ -34,6 +34,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/compaction"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/gitsync"
+	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
@@ -847,6 +848,8 @@ type serverBuild struct {
 	broadcastMod           *broadcast.Module
 	scheduleMod            *schedule.Module
 	proactiveMod           *proactive.Module
+	goalsMod               *goals.Module
+	goalWorkflows          *lateGoalWorkflowPort
 	scheduledWorkflows     *scheduleWorkflows
 	erasureRuns            *erasureRuns
 	listeners              *server.Server
@@ -2072,6 +2075,42 @@ func (b *build) buildSchedule() error {
 	if err := b.group.Add(server.Background("proactive_pass", s.proactiveMod.Run)); err != nil {
 		return err
 	}
+	goalFallbackDefs := goalFallbackToolDefinitions(context.Background(), cfg, db, b.broker)
+	s.goalWorkflows = &lateGoalWorkflowPort{
+		cfg:      cfg,
+		db:       db,
+		store:    workflowStore,
+		broker:   b.broker,
+		fallback: goalFallbackDefs,
+	}
+	s.goalsMod, err = buildGoalsModule(context.Background(), &goalsModuleWiring{
+		cfg:           cfg,
+		db:            db,
+		workflowPort:  s.goalWorkflows,
+		proactiveSvc:  s.proactiveMod.Service(),
+		broadcaster:   s.broadcastMod.Broadcaster(),
+		ledger:        b.ledger,
+		broker:        b.broker,
+		fallbackTools: goalFallbackDefs,
+		models:        modelSourceOrNil(b.models),
+		healthChecks:  func() []health.RegisteredCheck { return s.checks },
+		channels:      func() []runtimechannelhost.ChannelPort { return s.channels },
+		circuits:      func() *model.CircuitManager { return b.models.Circuits() },
+		now:           b.clock.Now,
+		logger:        logger,
+	})
+	if err != nil {
+		return err
+	}
+	if operationGroupEnabled(cfg, goals.GroupName) {
+		s.proactiveMod.RegisterSource(&goalsProactiveSource{service: s.goalsMod.Service()})
+		if err := b.registerModule("goals", s.goalsMod); err != nil {
+			return err
+		}
+		if err := b.group.Add(server.Background("goals_pass", s.goalsMod.Run)); err != nil {
+			return err
+		}
+	}
 	recovery := runtimeengine.NewRecovery(b.engine, logger, runtimeengine.DefaultRecoveryInterval)
 	if err := b.group.Add(&lifecycleStage{name: "turn_recovery", start: recovery.Start}); err != nil {
 		return err
@@ -2569,6 +2608,14 @@ func (b *build) wireWorkflowParts() error {
 		return err
 	}
 	s.scheduledWorkflows.set(b.interpreter)
+	if s.goalWorkflows != nil {
+		s.goalWorkflows.set(b.interpreter)
+	}
+	if s.goalsMod != nil && s.goalsMod.Reconciler() != nil {
+		if err := b.workflowMod.BindCompletionObserver(&goalsWorkflowCompletionAdapter{reconciler: s.goalsMod.Reconciler()}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
