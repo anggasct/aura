@@ -1528,6 +1528,23 @@
         },
         "candidate_min_confidence": {
           "type": "number"
+        },
+        "consolidation_enabled": {
+          "type": "boolean"
+        },
+        "consolidation_interval": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "consolidation_batch_size": {
+          "type": "integer"
+        },
+        "fade_after": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "fade_max_confidence": {
+          "type": "number"
         }
       },
       "additionalProperties": false

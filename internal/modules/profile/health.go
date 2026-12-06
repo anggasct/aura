@@ -10,14 +10,16 @@ import (
 )
 
 const (
-	ComponentProfileEmbedding = "profile_embedding"
+	ComponentProfileEmbedding     = "profile_embedding"
+	ComponentProfileConsolidation = "profile_consolidation"
 
 	extractMaxOutputTokens = 1024
 	failingThreshold       = 3
 
-	remediationRouteProfiling  = "set models.routing.profiling to a configured route (for example primary) or define models.definitions.auxiliary, then restart"
-	remediationReviewProfiling = "check the profiling model route and provider health; extraction resumes on the next completed job"
-	remediationProfileEmbed    = "check knowledge.embedding configuration and credentials; background backfill re-embeds verified active profile facts automatically"
+	remediationRouteProfiling       = "set models.routing.profiling to a configured route (for example primary) or define models.definitions.auxiliary, then restart"
+	remediationReviewProfiling      = "check the profiling model route and provider health; extraction resumes on the next completed job"
+	remediationProfileEmbed         = "check knowledge.embedding configuration and credentials; background backfill re-embeds verified active profile facts automatically"
+	remediationProfileConsolidation = "check proactive budget limits or profiling model health; deterministic consolidation continues automatically"
 )
 
 type profileHealth struct {
@@ -145,5 +147,56 @@ func (m *Module) HealthChecks() []health.RegisteredCheck {
 			Remediation: remediationProfileEmbed,
 		})
 	}
+	if m.cfg.ConsolidationEnabled && m.consolidator != nil {
+		checks = append(checks, health.RegisteredCheck{
+			ID:          ComponentProfileConsolidation,
+			Checker:     &profileConsolidationHealth{consolidator: m.consolidator},
+			Timeout:     m.checkTimeout,
+			Remediation: remediationProfileConsolidation,
+		})
+	}
 	return checks
+}
+
+type profileConsolidationHealth struct {
+	consolidator *Consolidator
+}
+
+func (h *profileConsolidationHealth) Check(context.Context) []health.Finding {
+	now := time.Now().UTC()
+	if h == nil || h.consolidator == nil {
+		return nil
+	}
+	st := h.consolidator.Health()
+	switch st.LastOutcome {
+	case ConsolidationOutcomeBudgetPaused:
+		return []health.Finding{{
+			Component:   ComponentProfileConsolidation,
+			Code:        "profile_consolidation_budget_paused",
+			Status:      health.StatusDegraded,
+			Severity:    health.SeverityWarning,
+			Detail:      "temporal memory LLM consolidation is paused because the proactive budget pool is exhausted",
+			Remediation: remediationProfileConsolidation,
+			CheckedAt:   now,
+		}}
+	case ConsolidationOutcomeFailed:
+		return []health.Finding{{
+			Component:   ComponentProfileConsolidation,
+			Code:        "profile_consolidation_failed",
+			Status:      health.StatusDegraded,
+			Severity:    health.SeverityWarning,
+			Detail:      "the latest temporal memory consolidation pass failed",
+			Remediation: remediationProfileConsolidation,
+			CheckedAt:   now,
+		}}
+	default:
+		return []health.Finding{{
+			Component:   ComponentProfileConsolidation,
+			Code:        "ok",
+			Status:      health.StatusUp,
+			Detail:      "temporal memory consolidation is healthy",
+			Remediation: health.RemediationNone,
+			CheckedAt:   now,
+		}}
+	}
 }

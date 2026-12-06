@@ -9,7 +9,8 @@ import (
 )
 
 func TestProfileConfigValidate(t *testing.T) {
-	if err := Default().Validate(); err != nil {
+	def := Default()
+	if err := def.Validate(); err != nil {
 		t.Fatalf("Default().Validate() = %v, want nil", err)
 	}
 

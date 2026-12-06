@@ -407,6 +407,11 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 		if descriptor.ID == turnops.OperationCompact && result.Config.Context != nil && result.Config.Context.Enabled && !slices.Contains(input.parts, PartModels) {
 			input.parts = append(input.parts, PartModels)
 		}
+		if descriptor.ID == "profile.consolidate" && !slices.Contains(input.parts, PartModels) {
+			if detOnly, flagErr := cmd.Flags().GetBool("deterministic-only"); flagErr != nil || !detOnly {
+				input.parts = append(input.parts, PartModels)
+			}
+		}
 		if strings.HasPrefix(descriptor.ID, child.GroupName+".") && !operationGroupEnabled(result.Config, child.GroupName) {
 			return errors.New("subagent runner is not enabled")
 		}
@@ -532,13 +537,54 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			return nil, err
 		}
 	}
+	priceReg, err := openPriceRegistry(ctx, a.logger, cfg, a.result.Path)
+	if err != nil {
+		return nil, err
+	}
+	usageLedger, err := usage.NewTurnLedger(cfg.Usage, cfg.Access, a.db, priceReg, a.logger)
+	if err != nil {
+		return nil, err
+	}
 	profileOperations := profile.UnavailableOperations()
 	if a.profile != nil {
 		var scopes profile.RecallScopes
 		if reg, regErr := buildAgentRegistry(cfg); regErr == nil {
 			scopes = reg
 		}
-		profileOperations, err = profile.NewOperations(&profile.OperationDeps{Service: a.profile, Scopes: scopes})
+		var consolidator *profile.Consolidator
+		if pStore, storeErr := profile.NewSQLiteStore(a.db); storeErr == nil {
+			var episodes profile.EpisodeReader
+			if mStore, mErr := memory.NewSQLiteStore(a.db, turnstore.NewSessionService(a.db)); mErr == nil {
+				episodes = memoryStoreEpisodeAdapter{store: mStore}
+			}
+			profCfg := profile.Default()
+			if cfg.Profile != nil {
+				profCfg = *cfg.Profile
+			}
+			var consCaller profile.ConsolidationCaller
+			if a.models != nil {
+				resolved, ok, resolveErr := profile.ResolveConsolidationCaller(ctx, cfg.Models, cfg.ModelRoutes, a.models, usageLedger, a.logger)
+				if resolveErr != nil {
+					a.logger.WarnContext(ctx, "profile consolidation model unavailable", "component", "profile", "error", resolveErr)
+				} else if ok {
+					consCaller = resolved
+				}
+			}
+			consolidator, err = profile.NewConsolidator(&profile.ConsolidatorDeps{
+				Config:   profCfg,
+				Store:    pStore,
+				Service:  a.profile,
+				Episodes: episodes,
+				Budget:   usageLedger,
+				Caller:   consCaller,
+				Scanner:  secretVault,
+				Logger:   a.logger,
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
+		profileOperations, err = profile.NewOperations(&profile.OperationDeps{Service: a.profile, Scopes: scopes, Consolidator: consolidator})
 		if err != nil {
 			return nil, err
 		}
@@ -773,14 +819,6 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		Routes: cfg.ModelRoutes,
 		DB:     a.db,
 	})
-	if err != nil {
-		return nil, err
-	}
-	priceReg, err := openPriceRegistry(ctx, a.logger, cfg, a.result.Path)
-	if err != nil {
-		return nil, err
-	}
-	usageLedger, err := usage.NewTurnLedger(cfg.Usage, cfg.Access, a.db, priceReg, a.logger)
 	if err != nil {
 		return nil, err
 	}

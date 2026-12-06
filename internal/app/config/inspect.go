@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -84,6 +85,11 @@ type InspectProfile struct {
 	MaxContextTokens        int     `json:"max_context_tokens"`
 	ExtractionQueueCapacity int     `json:"extraction_queue_capacity"`
 	CandidateMinConfidence  float64 `json:"candidate_min_confidence"`
+	ConsolidationEnabled    bool    `json:"consolidation_enabled"`
+	ConsolidationInterval   string  `json:"consolidation_interval,omitempty"`
+	ConsolidationBatchSize  int     `json:"consolidation_batch_size,omitempty"`
+	FadeAfter               string  `json:"fade_after,omitempty"`
+	FadeMaxConfidence       float64 `json:"fade_max_confidence"`
 }
 
 type InspectCompaction struct {
@@ -304,6 +310,11 @@ func projectInspectProfile(cfg *Config) *InspectProfile {
 		MaxContextTokens:        cfg.Profile.MaxContextTokens,
 		ExtractionQueueCapacity: cfg.Profile.ExtractionQueueCapacity,
 		CandidateMinConfidence:  cfg.Profile.CandidateMinConfidence,
+		ConsolidationEnabled:    cfg.Profile.ConsolidationEnabled,
+		ConsolidationInterval:   time.Duration(cfg.Profile.ConsolidationInterval).String(),
+		ConsolidationBatchSize:  cfg.Profile.ConsolidationBatchSize,
+		FadeAfter:               time.Duration(cfg.Profile.FadeAfter).String(),
+		FadeMaxConfidence:       cfg.Profile.FadeMaxConfidence,
 	}
 }
 

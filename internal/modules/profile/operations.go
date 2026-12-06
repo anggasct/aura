@@ -22,15 +22,17 @@ import (
 const forgetPreviewLineCap = 20
 
 type OperationDeps struct {
-	Service *Service
-	Scopes  RecallScopes
-	Now     func() time.Time
+	Service      *Service
+	Scopes       RecallScopes
+	Consolidator *Consolidator
+	Now          func() time.Time
 }
 
 type Operations struct {
-	service *Service
-	scopes  RecallScopes
-	now     func() time.Time
+	service      *Service
+	scopes       RecallScopes
+	consolidator *Consolidator
+	now          func() time.Time
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -41,7 +43,21 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Operations{service: deps.Service, scopes: deps.Scopes, now: now}, nil
+	consolidator := deps.Consolidator
+	if consolidator == nil && deps.Service.store != nil {
+		var err error
+		consolidator, err = NewConsolidator(&ConsolidatorDeps{
+			Config:  Default(),
+			Store:   deps.Service.store,
+			Service: deps.Service,
+			Scanner: deps.Service.scanner,
+			Now:     now,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &Operations{service: deps.Service, scopes: deps.Scopes, consolidator: consolidator, now: now}, nil
 }
 
 func UnavailableOperations() *Operations {
@@ -51,6 +67,7 @@ func UnavailableOperations() *Operations {
 func (o *Operations) Bindings() []operation.Binding {
 	return []operation.Binding{
 		{ID: operationAccept, Handle: o.accept, Preview: o.previewAccept},
+		{ID: operationConsolidate, Handle: o.consolidate},
 		{ID: operationDate, Handle: o.date, Preview: o.previewDate},
 		{ID: operationEntities, Handle: o.entities},
 		{ID: operationForget, Handle: o.forget, Preview: o.previewForget},
@@ -1467,4 +1484,45 @@ func (o *Operations) forget(ctx context.Context, call *operation.Call) (operatio
 		return textResult(fmt.Sprintf("forgotten %d fact(s), %d entity(ies); %d tombstone(s) recorded", res.ForgottenFacts, res.ForgottenEntities, res.TombstonesWritten))
 	})
 	return result, moduleFailure(err)
+}
+
+type consolidateInput struct {
+	Agent             string `json:"agent"`
+	DeterministicOnly bool   `json:"deterministic_only"`
+}
+
+func (o *Operations) consolidate(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in consolidateInput
+	if err := o.ready(call, &in); err != nil {
+		return operation.Result{}, err
+	}
+	if o.consolidator == nil {
+		return operation.Result{}, moduleFailure(fault.New(ErrorCodeInvalidArgument, "profile consolidation is not available"))
+	}
+	var agents []string
+	if trimmed := strings.TrimSpace(in.Agent); trimmed != "" {
+		if o.scopes != nil {
+			if _, ok := o.scopes.RecallScope(trimmed); !ok {
+				return operation.Result{}, fault.New(operation.ErrorCodeInputInvalid, fmt.Sprintf("unknown agent %q", trimmed))
+			}
+		}
+		agents = []string{trimmed}
+	}
+	report, err := o.consolidator.RunOnce(ctx, ConsolidateOptions{
+		OwnerID:           principal.OwnerID,
+		Agents:            agents,
+		DeterministicOnly: in.DeterministicOnly,
+		ForceLLM:          !in.DeterministicOnly,
+	}, o.now().UTC())
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	return operation.JSONResult(map[string]any{
+		"outcome":           report.Outcome,
+		"merged":            report.Merged,
+		"superseded":        report.Superseded,
+		"distilled":         report.Distilled,
+		"faded":             report.Faded,
+		"tombstone_blocked": report.TombstoneBlocked,
+	})
 }
