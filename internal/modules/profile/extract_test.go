@@ -247,18 +247,18 @@ func TestExtractPromptRequiresCanonicalEnglishAndCrossLanguageDedupe(t *testing.
 	}
 }
 
-func TestExtractPromptV3AndDefaultVersion(t *testing.T) {
+func TestExtractPromptV4AndDefaultVersion(t *testing.T) {
 	t.Parallel()
-	if CurrentPromptVersion != "v3" {
-		t.Fatalf("CurrentPromptVersion = %q, want v3", CurrentPromptVersion)
+	if CurrentPromptVersion != "v4" {
+		t.Fatalf("CurrentPromptVersion = %q, want v4", CurrentPromptVersion)
 	}
-	v3, err := ExtractPrompt(CurrentPromptVersion, 2048)
+	v4, err := ExtractPrompt(CurrentPromptVersion, 2048)
 	if err != nil {
-		t.Fatalf("ExtractPrompt(v3): %v", err)
+		t.Fatalf("ExtractPrompt(v4): %v", err)
 	}
 	for _, cat := range Categories {
-		if !strings.Contains(v3, cat) {
-			t.Errorf("ExtractPrompt(v3) missing category %q:\n%s", cat, v3)
+		if !strings.Contains(v4, cat) {
+			t.Errorf("ExtractPrompt(v4) missing category %q:\n%s", cat, v4)
 		}
 	}
 	for _, want := range []string{
@@ -268,9 +268,12 @@ func TestExtractPromptV3AndDefaultVersion(t *testing.T) {
 		"private third-party traits",
 		"ephemeral states",
 		"internal Aura runtime tool",
+		"valid_from",
+		"valid_until",
+		"entities",
 	} {
-		if !strings.Contains(v3, want) {
-			t.Errorf("ExtractPrompt(v3) missing %q:\n%s", want, v3)
+		if !strings.Contains(v4, want) {
+			t.Errorf("ExtractPrompt(v4) missing %q:\n%s", want, v4)
 		}
 	}
 }

@@ -801,7 +801,14 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				return nil
 			}
 			resetProfileCandidate := func(ctx context.Context) error {
-				_, err := db.ExecContext(ctx, `UPDATE profile_fact SET status = ?, owner_verified = 0, taint_source = NULL, conflicts_with_id = NULL WHERE id = ?`, profile.StatusCandidate, profileSampleCandidateID)
+				_, err := db.ExecContext(ctx, `UPDATE profile_fact SET status = ?, owner_verified = 0, taint_source = NULL, conflicts_with_id = NULL, superseded_by_id = NULL, valid_from = NULL, valid_until = NULL, faded_at = NULL WHERE id = ?`, profile.StatusCandidate, profileSampleCandidateID)
+				return err
+			}
+			resetProfileActive := func(ctx context.Context) error {
+				if _, err := db.ExecContext(ctx, `UPDATE profile_fact SET status = ?, owner_verified = 1, taint_source = NULL, conflicts_with_id = NULL, superseded_by_id = NULL, valid_from = NULL, valid_until = NULL, faded_at = NULL WHERE id = ?`, profile.StatusActive, profileSampleFactID); err != nil {
+					return err
+				}
+				_, err := db.ExecContext(ctx, `DELETE FROM profile_forget_tombstone`)
 				return err
 			}
 			resetProfileSetTarget := func(ctx context.Context) error {
@@ -825,8 +832,9 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				"memory.forget":  seedMemory,
 				"memory.purge":   seedMemory,
 				"profile.accept": resetProfileCandidate,
-				"profile.delete": seedProfile,
-				"profile.reject": seedProfile,
+				"profile.date":   resetProfileActive,
+				"profile.forget": resetProfileActive,
+				"profile.reject": resetProfileActive,
 				"profile.set":    resetProfileSetTarget,
 				"skills.accept":  resetQuarantinedSkill,
 				"skills.reject":  resetQuarantinedSkill,
@@ -984,8 +992,11 @@ var registrySampleInput = map[string]string{
 	"aura_plugin_review":          `{"id":"weather"}`,
 	"aura_plugin_search":          `{}`,
 	"aura_profile_accept":         `{"id":"` + profileSampleCandidateID + `"}`,
-	"aura_profile_delete":         `{"id":"` + profileSampleFactID + `"}`,
+	"aura_profile_date":           `{"id":"` + profileSampleFactID + `","valid_from":"2026-01-01T00:00:00Z"}`,
+	"aura_profile_entities":       `{}`,
+	"aura_profile_forget":         `{"id":"` + profileSampleFactID + `"}`,
 	"aura_profile_list":           `{}`,
+	"aura_profile_query":          `{}`,
 	"aura_profile_reject":         `{"id":"` + profileSampleFactID + `"}`,
 	"aura_proactive_budget":       `{"daily_micros":1000000,"monthly_micros":20000000}`,
 	"aura_proactive_configure":    `{"enabled":true,"interval_seconds":1800}`,
@@ -995,9 +1006,9 @@ var registrySampleInput = map[string]string{
 	"aura_proactive_suppress":     `{"action":"list"}`,
 	"aura_proactive_trigger_add":  `{"name":"Watch Approvals","kind":"conditional","source":"approvals","condition":{"predicates":[{"field":"title","op":"contains","value":"pending"}]}}`,
 	"aura_proactive_trigger_list": `{}`,
-	"aura_profile_review":         `{}`,
 	"aura_profile_set":            `{"category":"workflow","key":"shell","value":"zsh"}`,
 	"aura_profile_show":           `{"id":"` + profileSampleFactID + `"}`,
+	"aura_profile_timeline":       `{"category":"communication","key":"backend"}`,
 	"aura_skills_create":          `{"name":"fresh-draft","description":"Draft from test."}`,
 	"aura_skills_doctor":          `{}`,
 	"aura_skills_list":            `{}`,

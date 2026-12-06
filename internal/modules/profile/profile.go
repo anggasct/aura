@@ -13,11 +13,12 @@ import (
 )
 
 const (
-	StatusCandidate = "candidate"
-	StatusActive    = "active"
-	StatusRejected  = "rejected"
-	StatusExpired   = "expired"
-	StatusDeleted   = "deleted"
+	StatusCandidate  = "candidate"
+	StatusActive     = "active"
+	StatusSuperseded = "superseded"
+	StatusRejected   = "rejected"
+	StatusExpired    = "expired"
+	StatusDeleted    = "deleted"
 
 	OriginDerived = "derived"
 	OriginOwner   = "owner"
@@ -45,6 +46,7 @@ var Categories = []string{
 type Fact struct {
 	ID               string
 	OwnerID          string
+	AgentID          string
 	Category         string
 	Key              string
 	Value            string
@@ -56,13 +58,39 @@ type Fact struct {
 	Confidence       float64
 	ConfidencePolicy string
 	ConflictsWithID  string
-	ExpiresAt        *time.Time
+	SupersededByID   string
+	ValidFrom        *time.Time
+	ValidUntil       *time.Time
+	FadedAt          *time.Time
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	Entities         []EntityLink
+}
+
+func (f *Fact) NormalizedAgentID() string {
+	if f == nil {
+		return DefaultAgentID
+	}
+	return normalizeAgentID(f.AgentID)
+}
+
+func (f *Fact) ValidAt(at time.Time) bool {
+	if f == nil {
+		return false
+	}
+	if f.ValidFrom != nil && f.ValidFrom.After(at) {
+		return false
+	}
+	if f.ValidUntil != nil && !f.ValidUntil.After(at) {
+		return false
+	}
+	return true
 }
 
 type Evidence struct {
+	ID            string
 	SourceEventID string
+	SourceDocID   string
 	SourceDigest  string
 	Provider      string
 	Model         string
@@ -96,6 +124,7 @@ type ServiceOptions struct {
 
 type Service struct {
 	registry      Registry
+	store         *SQLiteStore
 	embedder      factEmbedder
 	semantic      semanticFactMatcher
 	minConfidence float64
@@ -115,6 +144,10 @@ func NewService(registry Registry, options ServiceOptions) (*Service, error) {
 	if scanner == nil {
 		scanner = rejectAllScanner{}
 	}
+	var store *SQLiteStore
+	if sq, ok := registry.(*SQLiteStore); ok {
+		store = sq
+	}
 	var embedder factEmbedder
 	if fe, ok := registry.(factEmbedder); ok {
 		embedder = fe
@@ -123,7 +156,7 @@ func NewService(registry Registry, options ServiceOptions) (*Service, error) {
 	if sm, ok := registry.(semanticFactMatcher); ok {
 		semantic = sm
 	}
-	return &Service{registry: registry, embedder: embedder, semantic: semantic, minConfidence: options.MinConfidence, scanner: scanner, actions: options.Actions, observer: options.Observer}, nil
+	return &Service{registry: registry, store: store, embedder: embedder, semantic: semantic, minConfidence: options.MinConfidence, scanner: scanner, actions: options.Actions, observer: options.Observer}, nil
 }
 
 func (s *Service) EmbedFactBestEffort(ctx stdcontext.Context, fact *Fact) {
@@ -199,13 +232,36 @@ func checkProposal(ownerID, category, key, value string) error {
 }
 
 func (s *Service) ProposeFact(ctx stdcontext.Context, ownerID, category, key, value string, evidence *Evidence, now time.Time) (Fact, error) {
+	return s.ProposeTemporalFact(ctx, &TemporalProposal{
+		OwnerID:  ownerID,
+		AgentID:  DefaultAgentID,
+		Category: category,
+		Key:      key,
+		Value:    value,
+		Evidence: evidence,
+	}, now)
+}
+
+func (s *Service) ProposeTemporalFact(ctx stdcontext.Context, input *TemporalProposal, now time.Time) (Fact, error) {
 	if ctx == nil {
 		return Fact{}, fault.New(ErrorCodeInvalidArgument, "context must not be nil")
 	}
 	if err := ctx.Err(); err != nil {
 		return Fact{}, err
 	}
+	if input == nil {
+		return Fact{}, fault.New(ErrorCodeInvalidArgument, "proposal must not be nil")
+	}
+	ownerID := input.OwnerID
+	agentID := normalizeAgentID(input.AgentID)
+	category := input.Category
+	key := input.Key
+	value := input.Value
+	evidence := input.Evidence
 	if err := checkProposal(ownerID, category, key, value); err != nil {
+		return Fact{}, err
+	}
+	if err := validateValidityInterval(input.ValidFrom, input.ValidUntil); err != nil {
 		return Fact{}, err
 	}
 	category = NormalizeDerivedCategory(category, key, value)
@@ -218,73 +274,259 @@ func (s *Service) ProposeFact(ctx stdcontext.Context, ownerID, category, key, va
 	if now.IsZero() {
 		return Fact{}, fault.New(ErrorCodeInvalidArgument, "timestamp must not be zero")
 	}
+	validEntities, err := s.validateEntities(implicitEntityInputs(category, key, input.Entities))
+	if err != nil {
+		return Fact{}, err
+	}
+	entityNames := make([]string, 0, len(validEntities))
+	for i := range validEntities {
+		entityNames = append(entityNames, validEntities[i].Name)
+	}
 	digest := ValueDigest(value)
-	id := FactID(ownerID, category, key, digest)
-	existing, found, err := s.registry.Get(ctx, id)
-	if err != nil {
-		return Fact{}, err
+	observedAt := evidence.ObservedAt
+	if observedAt.IsZero() {
+		observedAt = now
 	}
-	if found {
-		return s.repropose(ctx, &existing, evidence, now)
-	}
-	categoryActives, err := s.registry.List(ctx, ownerID, StatusActive, category, dedupeScanLimit)
-	if err != nil {
-		return Fact{}, err
-	}
-	categoryCandidates, err := s.registry.List(ctx, ownerID, StatusCandidate, category, dedupeScanLimit)
-	if err != nil {
-		return Fact{}, err
-	}
-	if match, ok := selectNearDuplicateFact(categoryActives, categoryCandidates, key, value, now); ok {
-		return s.registry.Reinforce(ctx, match.ID, evidence, s.minConfidence)
-	}
-	allActives, err := s.registry.List(ctx, ownerID, StatusActive, "", dedupeScanLimit)
-	if err != nil {
-		return Fact{}, err
-	}
-	allCandidates, err := s.registry.List(ctx, ownerID, StatusCandidate, "", dedupeScanLimit)
-	if err != nil {
-		return Fact{}, err
-	}
-	if match, ok := selectCrossCategoryNearDuplicateFact(allActives, allCandidates, category, key, value, now); ok {
-		return s.registry.Reinforce(ctx, match.ID, evidence, s.minConfidence)
-	}
-	if s.semantic != nil {
+	var semanticMatch *Fact
+	if s.semantic != nil && s.store != nil && !sqlite.InTx(ctx, s.store.db) {
+		if match, _, ok, semErr := s.store.FindSemanticDuplicateScoped(ctx, ownerID, agentID, category, key, value, semanticDedupeCosineThreshold, now); semErr == nil && ok {
+			semanticMatch = &match
+		}
+	} else if s.semantic != nil && s.store == nil {
 		if match, _, ok, semErr := s.semantic.FindSemanticDuplicate(ctx, ownerID, category, key, value, semanticDedupeCosineThreshold, now); semErr == nil && ok {
-			return s.registry.Reinforce(ctx, match.ID, evidence, s.minConfidence)
+			semanticMatch = &match
 		}
 	}
-	actives, err := s.registry.Active(ctx, ownerID, category, key)
-	if err != nil {
-		return Fact{}, err
-	}
-	fact := Fact{
-		ID: id, OwnerID: ownerID, Category: category, Key: key, Value: value,
-		ValueDigest: digest, Status: StatusCandidate, Origin: OriginDerived,
-		TaintSource: evidence.TaintSource,
-		Confidence:  ConfidenceV1(1), ConfidencePolicy: ConfidencePolicyV1,
-		CreatedAt: now, UpdatedAt: now,
-	}
-	for i := range actives {
-		if actives[i].ValueDigest != digest {
-			fact.ConflictsWithID = actives[i].ID
+
+	var result Fact
+	apply := func(txCtx stdcontext.Context) error {
+		if s.store != nil {
+			blocked, err := s.store.IsTombstoned(txCtx, ownerID, agentID, category, key, value, digest, entityNames, observedAt)
+			if err != nil {
+				return err
+			}
+			if blocked {
+				return fault.New(ErrorCodeProfileConflict, "fact is suppressed by forget tombstone")
+			}
+			live, found, err := s.store.FindLiveByTuple(txCtx, ownerID, agentID, category, key, digest)
+			if err != nil {
+				return err
+			}
+			if found {
+				reinforced, err := s.registry.Reinforce(txCtx, live.ID, evidence, s.minConfidence)
+				if err != nil {
+					return err
+				}
+				if _, err := s.store.LinkFactEntities(txCtx, reinforced.ID, ownerID, agentID, validEntities, evidence.TaintSource, now); err != nil {
+					return err
+				}
+				result = reinforced
+				return nil
+			}
+			latest, latestFound, err := s.store.FindLatestByTuple(txCtx, ownerID, agentID, category, key, digest)
+			if err != nil {
+				return err
+			}
+			if latestFound && (latest.Status == StatusRejected || latest.Status == StatusDeleted) {
+				known, err := s.registry.Evidence(txCtx, latest.ID)
+				if err != nil {
+					return err
+				}
+				for i := range known {
+					if known[i].SourceDigest == evidence.SourceDigest {
+						return fault.New(ErrorCodeProfileConflict, "decided value cannot be resurrected from the same source")
+					}
+				}
+				if latest.Status == StatusRejected {
+					if err := s.registry.ReviveCandidate(txCtx, latest.ID, now); err != nil {
+						return err
+					}
+					reinforced, err := s.registry.Reinforce(txCtx, latest.ID, evidence, s.minConfidence)
+					if err != nil {
+						return err
+					}
+					if _, err := s.store.LinkFactEntities(txCtx, reinforced.ID, ownerID, agentID, validEntities, evidence.TaintSource, now); err != nil {
+						return err
+					}
+					result = reinforced
+					return nil
+				}
+			}
+		} else {
+			id := ScopedFactID(ownerID, agentID, category, key, digest)
+			existing, found, err := s.registry.Get(txCtx, id)
+			if err != nil {
+				return err
+			}
+			if found {
+				reinforced, err := s.repropose(txCtx, &existing, evidence, now)
+				if err != nil {
+					return err
+				}
+				result = reinforced
+				return nil
+			}
 		}
-	}
-	if fact.ConflictsWithID == "" {
-		normKey := normalizeFactKey(key)
-		if normKey != "" {
+
+		var categoryActives, categoryCandidates, allActives, allCandidates []Fact
+		if s.store != nil {
+			scope := []string{agentID}
+			var err error
+			if categoryActives, err = s.store.ListFactsScoped(txCtx, ownerID, scope, StatusActive, category, dedupeScanLimit); err != nil {
+				return err
+			}
+			if categoryCandidates, err = s.store.ListFactsScoped(txCtx, ownerID, scope, StatusCandidate, category, dedupeScanLimit); err != nil {
+				return err
+			}
+			if allActives, err = s.store.ListFactsScoped(txCtx, ownerID, scope, StatusActive, "", dedupeScanLimit); err != nil {
+				return err
+			}
+			if allCandidates, err = s.store.ListFactsScoped(txCtx, ownerID, scope, StatusCandidate, "", dedupeScanLimit); err != nil {
+				return err
+			}
+		} else {
+			var err error
+			if categoryActives, err = s.registry.List(txCtx, ownerID, StatusActive, category, dedupeScanLimit); err != nil {
+				return err
+			}
+			if categoryCandidates, err = s.registry.List(txCtx, ownerID, StatusCandidate, category, dedupeScanLimit); err != nil {
+				return err
+			}
+			if allActives, err = s.registry.List(txCtx, ownerID, StatusActive, "", dedupeScanLimit); err != nil {
+				return err
+			}
+			if allCandidates, err = s.registry.List(txCtx, ownerID, StatusCandidate, "", dedupeScanLimit); err != nil {
+				return err
+			}
+		}
+
+		if match, ok := selectNearDuplicateFact(categoryActives, categoryCandidates, key, value, now); ok {
+			reinforced, err := s.registry.Reinforce(txCtx, match.ID, evidence, s.minConfidence)
+			if err != nil {
+				return err
+			}
+			if s.store != nil {
+				if _, err := s.store.LinkFactEntities(txCtx, reinforced.ID, ownerID, agentID, validEntities, evidence.TaintSource, now); err != nil {
+					return err
+				}
+			}
+			result = reinforced
+			return nil
+		}
+		if match, ok := selectCrossCategoryNearDuplicateFact(allActives, allCandidates, category, key, value, now); ok {
+			reinforced, err := s.registry.Reinforce(txCtx, match.ID, evidence, s.minConfidence)
+			if err != nil {
+				return err
+			}
+			if s.store != nil {
+				if _, err := s.store.LinkFactEntities(txCtx, reinforced.ID, ownerID, agentID, validEntities, evidence.TaintSource, now); err != nil {
+					return err
+				}
+			}
+			result = reinforced
+			return nil
+		}
+		if semanticMatch != nil {
+			reinforced, err := s.registry.Reinforce(txCtx, semanticMatch.ID, evidence, s.minConfidence)
+			if err != nil {
+				return err
+			}
+			if s.store != nil {
+				if _, err := s.store.LinkFactEntities(txCtx, reinforced.ID, ownerID, agentID, validEntities, evidence.TaintSource, now); err != nil {
+					return err
+				}
+			}
+			result = reinforced
+			return nil
+		}
+
+		var factID string
+		if s.store != nil {
+			var err error
+			factID, err = s.store.AllocateFactID(txCtx, ownerID, agentID, category, key, digest)
+			if err != nil {
+				return err
+			}
+		} else {
+			factID = ScopedFactID(ownerID, agentID, category, key, digest)
+		}
+		initialStatus := StatusCandidate
+		if isHistoricalInterval(input.ValidUntil, now) {
+			initialStatus = StatusExpired
+		}
+		fact := Fact{
+			ID: factID, OwnerID: ownerID, AgentID: agentID, Category: category, Key: key, Value: value,
+			ValueDigest: digest, Status: initialStatus, Origin: OriginDerived,
+			TaintSource: evidence.TaintSource,
+			Confidence:  ConfidenceV1(1), ConfidencePolicy: ConfidencePolicyV1,
+			ValidFrom: input.ValidFrom, ValidUntil: input.ValidUntil,
+			CreatedAt: now, UpdatedAt: now,
+		}
+		if initialStatus == StatusCandidate {
+			normKey := normalizeFactKey(key)
 			for _, active := range collectPrioritizedFacts(categoryActives, nil) {
-				if active.ExpiresAt != nil && !active.ExpiresAt.After(now) {
+				if !active.ValidAt(now) {
 					continue
 				}
-				if normalizeFactKey(active.Key) == normKey && active.ValueDigest != digest {
+				if (active.Key == key || (normKey != "" && normalizeFactKey(active.Key) == normKey)) && active.ValueDigest != digest {
 					fact.ConflictsWithID = active.ID
 					break
 				}
 			}
 		}
+		minConf := s.minConfidence
+		if initialStatus != StatusCandidate {
+			minConf = 0
+		}
+		created, err := s.registry.InsertCandidate(txCtx, &fact, evidence, minConf)
+		if err != nil {
+			return err
+		}
+		if s.store != nil && len(validEntities) > 0 {
+			links, err := s.store.LinkFactEntities(txCtx, created.ID, ownerID, agentID, validEntities, evidence.TaintSource, now)
+			if err != nil {
+				return err
+			}
+			created.Entities = links
+		}
+		result = created
+		return nil
 	}
-	return s.registry.InsertCandidate(ctx, &fact, evidence, s.minConfidence)
+
+	if s.store != nil {
+		if err := sqlite.RunInTx(ctx, s.store.db, apply); err != nil {
+			return Fact{}, err
+		}
+		return result, nil
+	}
+	if err := apply(ctx); err != nil {
+		return Fact{}, err
+	}
+	return result, nil
+}
+
+func (s *Service) validateEntities(inputs []EntityLinkInput) ([]EntityLinkInput, error) {
+	if len(inputs) == 0 {
+		return nil, nil
+	}
+	if len(inputs) > maxEntitiesPerFact {
+		return nil, fault.New(ErrorCodeProfileInvalid, "too many entities linked to one fact")
+	}
+	validated := make([]EntityLinkInput, 0, len(inputs))
+	seen := make(map[string]bool, len(inputs))
+	for i := range inputs {
+		cleaned, err := validateEntityLinkInput(&inputs[i], s.scanner)
+		if err != nil {
+			return nil, err
+		}
+		dedupeKey := cleaned.Kind + "\x00" + normalizeEntityKey(cleaned.Name) + "\x00" + cleaned.Role
+		if seen[dedupeKey] {
+			continue
+		}
+		seen[dedupeKey] = true
+		validated = append(validated, cleaned)
+	}
+	return validated, nil
 }
 
 func (s *Service) repropose(ctx stdcontext.Context, existing *Fact, evidence *Evidence, now time.Time) (Fact, error) {
@@ -324,6 +566,10 @@ func (s *Service) ReinforceFact(ctx stdcontext.Context, factID string, evidence 
 }
 
 func (s *Service) DeleteFact(ctx stdcontext.Context, ownerID, factID string, now time.Time) error {
+	return s.DeleteFactScoped(ctx, ownerID, nil, nil, factID, now)
+}
+
+func (s *Service) DeleteFactScoped(ctx stdcontext.Context, ownerID string, allowedAgents, tombstoneAgents []string, factID string, now time.Time) error {
 	if err := s.ownerArgs(ctx, ownerID, factID, now); err != nil {
 		return err
 	}
@@ -331,14 +577,34 @@ func (s *Service) DeleteFact(ctx stdcontext.Context, ownerID, factID string, now
 	if err != nil {
 		return err
 	}
-	if !found || fact.OwnerID != ownerID {
+	if !found || fact.OwnerID != ownerID || !agentInScope(fact.NormalizedAgentID(), allowedAgents) {
 		return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
 	}
 	if fact.Status == StatusDeleted {
 		return nil
 	}
-	if err := s.registry.SetState(ctx, factID, StatusDeleted, fact.ConflictsWithID, fact.Confidence, fact.OwnerVerified, now); err != nil {
-		return err
+	if s.store != nil {
+		scope := buildTombstoneAgentScope(fact.NormalizedAgentID(), tombstoneAgents)
+		tombstones := make([]ForgetTombstone, 0, len(scope))
+		for _, agent := range scope {
+			tombstones = append(tombstones, ForgetTombstone{
+				OwnerID:        ownerID,
+				AgentID:        agent,
+				ScopeKind:      TombstoneScopeFact,
+				Category:       fact.Category,
+				FactKey:        fact.Key,
+				ValueDigest:    fact.ValueDigest,
+				SourceCutoffAt: now.UTC(),
+				CreatedAt:      now.UTC(),
+			})
+		}
+		if _, err := s.store.SoftDeleteFacts(ctx, []string{factID}, nil, tombstones, now); err != nil {
+			return err
+		}
+	} else {
+		if err := s.registry.SetState(ctx, factID, StatusDeleted, fact.ConflictsWithID, fact.Confidence, fact.OwnerVerified, now); err != nil {
+			return err
+		}
 	}
 	return s.recordAction(ctx, ownerID, factID, "delete", &fact, now)
 }
@@ -356,8 +622,8 @@ func (s *Service) ExpireFacts(ctx stdcontext.Context, now time.Time) ([]Fact, er
 	}
 	for i := range expired {
 		lag := time.Duration(0)
-		if expired[i].ExpiresAt != nil {
-			lag = now.Sub(*expired[i].ExpiresAt)
+		if expired[i].ValidUntil != nil {
+			lag = now.Sub(*expired[i].ValidUntil)
 			if lag < 0 {
 				lag = 0
 			}

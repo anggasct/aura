@@ -1505,6 +1505,7 @@ func (b *build) buildProfile(ctx context.Context) error {
 		Sessions:     turnstore.NewSessionService(b.db),
 		Events:       turnstore.NewEventStore(b.db),
 		TaintReader:  turnstore.NewTaintReader(b.db),
+		Scopes:       b.registry,
 		Models:       b.models,
 		ModelConfig:  cfg.Models,
 		ModelRoutes:  cfg.ModelRoutes,

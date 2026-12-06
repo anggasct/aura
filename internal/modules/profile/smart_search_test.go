@@ -88,7 +88,7 @@ func TestProfileSearchExactSubsecondExpiryAndNoStarvation(t *testing.T) {
 			OwnerVerified:    true,
 			Confidence:       0.99,
 			ConfidencePolicy: ConfidencePolicyV1,
-			ExpiresAt:        &exp,
+			ValidUntil:       &exp,
 			CreatedAt:        now.Add(-time.Hour),
 			UpdatedAt:        now.Add(-time.Hour),
 		}
@@ -108,7 +108,7 @@ func TestProfileSearchExactSubsecondExpiryAndNoStarvation(t *testing.T) {
 		OwnerVerified:    true,
 		Confidence:       0.80,
 		ConfidencePolicy: ConfidencePolicyV1,
-		ExpiresAt:        &validSubsecondExpiry,
+		ValidUntil:       &validSubsecondExpiry,
 		CreatedAt:        now.Add(-time.Minute),
 		UpdatedAt:        now.Add(-time.Minute),
 	}

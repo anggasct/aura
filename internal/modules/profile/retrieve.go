@@ -15,13 +15,14 @@ type SearchHit struct {
 }
 
 type RetrieveQuery struct {
-	OwnerID      string
-	Category     string
-	Query        string
-	MaxFacts     int
-	MaxTokens    int
-	VerifiedOnly bool
-	StatedKeys   []string
+	OwnerID       string
+	AllowedAgents []string
+	Category      string
+	Query         string
+	MaxFacts      int
+	MaxTokens     int
+	VerifiedOnly  bool
+	StatedKeys    []string
 }
 
 func NormalizeKey(key string) string {
@@ -56,9 +57,22 @@ func (s *Service) Retrieve(ctx stdcontext.Context, query *RetrieveQuery, now tim
 	if now.IsZero() {
 		return nil, fault.New(ErrorCodeInvalidArgument, "timestamp must not be zero")
 	}
-	hits, err := s.registry.Search(ctx, query.OwnerID, query.Category, strings.TrimSpace(query.Query), query.VerifiedOnly, query.MaxFacts*4, now)
-	if err != nil {
-		return nil, err
+	var hits []SearchHit
+	if s.store != nil {
+		rows, err := s.store.SearchFactsScoped(ctx, query.OwnerID, query.AllowedAgents, query.Category, strings.TrimSpace(query.Query), query.VerifiedOnly, query.MaxFacts*4, now)
+		if err != nil {
+			return nil, err
+		}
+		hits = make([]SearchHit, 0, len(rows))
+		for i := range rows {
+			hits = append(hits, SearchHit{Fact: rows[i]})
+		}
+	} else {
+		var err error
+		hits, err = s.registry.Search(ctx, query.OwnerID, query.Category, strings.TrimSpace(query.Query), query.VerifiedOnly, query.MaxFacts*4, now)
+		if err != nil {
+			return nil, err
+		}
 	}
 	stated := make(map[string]bool, len(query.StatedKeys))
 	for _, key := range query.StatedKeys {
@@ -66,17 +80,32 @@ func (s *Service) Retrieve(ctx stdcontext.Context, query *RetrieveQuery, now tim
 			stated[normalized] = true
 		}
 	}
+	var predecessors map[string]RecentPredecessor
+	if s.store != nil && len(hits) > 0 {
+		ids := make([]string, 0, len(hits))
+		for i := range hits {
+			ids = append(ids, hits[i].ID)
+		}
+		var predErr error
+		predecessors, predErr = s.store.FindRecentVerifiedPredecessors(ctx, query.OwnerID, ids, now.UTC().Add(-recentChangeWindow))
+		if predErr != nil {
+			return nil, predErr
+		}
+	}
 	part := &ContextPart{OwnerID: query.OwnerID}
 	used, overridden := 0, 0
 	for i := range hits {
 		hit := &hits[i]
-		if hit.Status != StatusActive || hit.OwnerID != query.OwnerID {
+		if hit.Status != StatusActive || hit.OwnerID != query.OwnerID || hit.FadedAt != nil {
+			continue
+		}
+		if !agentInScope(hit.NormalizedAgentID(), query.AllowedAgents) {
 			continue
 		}
 		if query.VerifiedOnly && !hit.OwnerVerified {
 			continue
 		}
-		if hit.ExpiresAt != nil && !hit.ExpiresAt.After(now) {
+		if !hit.ValidAt(now) {
 			continue
 		}
 		if s.scanner.Contains(hit.Key) || s.scanner.Contains(hit.Value) {
@@ -89,14 +118,25 @@ func (s *Service) Retrieve(ctx stdcontext.Context, query *RetrieveQuery, now tim
 		if len(part.Facts) >= query.MaxFacts {
 			break
 		}
-		cost := estimateTokens(hit.Key + " " + hit.Value)
+		recentChange := ""
+		if pred, ok := predecessors[hit.ID]; ok && !s.scanner.Contains(pred.Value) {
+			recentChange = "(changed from " + pred.Value + " on " + pred.ClosedAt.UTC().Format("2006-01-02") + ")"
+		}
+		cost := estimateTokens(hit.Key + " " + hit.Value + " " + recentChange)
 		if used+cost > query.MaxTokens {
-			continue
+			if recentChange != "" {
+				recentChange = ""
+				cost = estimateTokens(hit.Key + " " + hit.Value)
+			}
+			if used+cost > query.MaxTokens {
+				continue
+			}
 		}
 		used += cost
 		part.Facts = append(part.Facts, ContextFact{
 			ID: hit.ID, Category: hit.Category, Key: hit.Key, Value: hit.Value,
 			Confidence: normalizeVerifiedConfidence(hit.OwnerVerified, hit.Confidence), Origin: hit.Origin, Verified: hit.OwnerVerified,
+			RecentChange: recentChange,
 		})
 	}
 	observeWith(ctx, s.observer, &Observation{Kind: ObserveContext, Facts: len(part.Facts), Tokens: used, Overridden: overridden})

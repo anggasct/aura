@@ -93,7 +93,7 @@ func TestOwnerSetDemotesPriorActive(t *testing.T) {
 		t.Fatalf("SetFact: %v", err)
 	}
 	old, _, _ := registry.Get(t.Context(), first.ID)
-	if old.Status != StatusRejected || old.ConflictsWithID != second.ID {
+	if old.Status != StatusSuperseded || old.ConflictsWithID != second.ID {
 		t.Errorf("prior active = %+v", old)
 	}
 	current, _, _ := registry.Get(t.Context(), second.ID)
@@ -315,8 +315,8 @@ func TestCheckAcceptDualActive(t *testing.T) {
 		t.Fatalf("actives = %+v, want single %s", actives, rustFact.ID)
 	}
 	prior, _, _ := registry.Get(t.Context(), goFact.ID)
-	if prior.Status != StatusRejected || prior.ConflictsWithID != rustFact.ID {
-		t.Errorf("prior = %+v, want rejected with conflict %s", prior, rustFact.ID)
+	if prior.Status != StatusSuperseded || prior.ConflictsWithID != rustFact.ID {
+		t.Errorf("prior = %+v, want superseded with %s", prior, rustFact.ID)
 	}
 }
 
@@ -705,8 +705,8 @@ func TestAcceptAndSetRetireRedundantCandidates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetFact old unverified: %v", err)
 		}
-		if gotOld.Status != StatusRejected || gotOld.ConflictsWithID != accepted.ID {
-			t.Fatalf("old unverified active = %+v, want rejected with conflicts_with_id=%s", gotOld, accepted.ID)
+		if gotOld.Status != StatusSuperseded || gotOld.SupersededByID != accepted.ID {
+			t.Fatalf("old unverified active = %+v, want superseded with superseded_by_id=%s", gotOld, accepted.ID)
 		}
 	})
 }

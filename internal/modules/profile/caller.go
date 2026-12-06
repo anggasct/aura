@@ -48,11 +48,21 @@ func formatExistingFactLine(fact *ExistingFact) string {
 	if fact == nil {
 		return ""
 	}
-	return fmt.Sprintf("- category=%s status=%s key=%s value=%s\n",
+	var suffix strings.Builder
+	if fact.ValidFrom != "" {
+		suffix.WriteString(" valid_from=")
+		suffix.WriteString(sanitizeExistingFactField(fact.ValidFrom))
+	}
+	if fact.ValidUntil != "" {
+		suffix.WriteString(" valid_until=")
+		suffix.WriteString(sanitizeExistingFactField(fact.ValidUntil))
+	}
+	return fmt.Sprintf("- category=%s status=%s key=%s value=%s%s\n",
 		sanitizeExistingFactField(fact.Category),
 		sanitizeExistingFactField(fact.Status),
 		sanitizeExistingFactField(fact.Key),
 		sanitizeExistingFactField(fact.Value),
+		suffix.String(),
 	)
 }
 
@@ -122,6 +132,9 @@ func (c *llmCaller) Extract(ctx context.Context, req *ExtractRequest) (*ExtractR
 	}
 	var message strings.Builder
 	message.WriteString(req.Prompt)
+	if !req.ReferenceDate.IsZero() {
+		fmt.Fprintf(&message, "\n---\n[reference_date=%s]", req.ReferenceDate.UTC().Format("2006-01-02"))
+	}
 	if len(req.ExistingFacts) > 0 {
 		message.WriteString(existingFactsBlockHeader)
 		for i := range req.ExistingFacts {

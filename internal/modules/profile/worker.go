@@ -29,15 +29,18 @@ type ExtractSource struct {
 }
 
 type ExistingFact struct {
-	Category string
-	Key      string
-	Value    string
-	Status   string
+	Category   string
+	Key        string
+	Value      string
+	Status     string
+	ValidFrom  string
+	ValidUntil string
 }
 
 type ExtractRequest struct {
 	Task            string
 	Prompt          string
+	ReferenceDate   time.Time
 	ExistingFacts   []ExistingFact
 	Sources         []ExtractSource
 	MaxOutputTokens int
@@ -60,6 +63,7 @@ type JobEvent struct {
 
 type Job struct {
 	OwnerID   string
+	AgentID   string
 	SessionID string
 	Events    []JobEvent
 }
@@ -217,8 +221,10 @@ func (e *Extractor) Run(ctx stdcontext.Context) {
 func (e *Extractor) handle(ctx stdcontext.Context, job Job, queueAge time.Duration) {
 	outcome := JobOutcome{}
 	sources, bySequence := boundSources(job.Events)
-	existingFacts := e.loadExistingFacts(ctx, job.OwnerID, time.Now().UTC())
-	result, attempts, err := e.callWithRetry(ctx, sources, existingFacts)
+	now := time.Now().UTC()
+	agentID := normalizeAgentID(job.AgentID)
+	existingFacts := e.loadExistingFacts(ctx, job.OwnerID, agentID, now)
+	result, attempts, err := e.callWithRetry(ctx, now, sources, existingFacts)
 	outcome.Attempt = attempts
 	if err != nil {
 		outcome.Failed = true
@@ -238,7 +244,7 @@ func (e *Extractor) handle(ctx stdcontext.Context, job Job, queueAge time.Durati
 		e.finish(ctx, outcome, ResultParseFailed, queueAge)
 		return
 	}
-	now := time.Now().UTC()
+	now = time.Now().UTC()
 	for _, candidate := range candidates {
 		candidate.Category = NormalizeDerivedCategory(candidate.Category, candidate.Key, candidate.Value)
 		if reason := DerivedSensitiveReason(candidate.Category, candidate.Key, candidate.Value, e.scanner); reason != "" {
@@ -260,16 +266,26 @@ func (e *Extractor) handle(ctx stdcontext.Context, job Job, queueAge time.Durati
 				continue
 			}
 			taintSource := e.taintSourceAt(ctx, job.SessionID, event.Sequence, job.OwnerID)
-			_, err := e.service.ProposeFact(ctx, job.OwnerID, candidate.Category, candidate.Key, candidate.Value, &Evidence{
-				SourceEventID: event.ID,
-				SourceDigest:  ValueDigest(event.Text),
-				Provider:      result.Producer.Provider,
-				Model:         result.Producer.Model,
-				ModelVersion:  result.Producer.ModelVersion,
-				PromptVersion: e.promptVersion,
-				PromptDigest:  e.promptDigest,
-				TaintSource:   taintSource,
-				ObservedAt:    now,
+			_, err := e.service.ProposeTemporalFact(ctx, &TemporalProposal{
+				OwnerID:    job.OwnerID,
+				AgentID:    agentID,
+				Category:   candidate.Category,
+				Key:        candidate.Key,
+				Value:      candidate.Value,
+				ValidFrom:  candidate.ValidFrom,
+				ValidUntil: candidate.ValidUntil,
+				Entities:   candidate.Entities,
+				Evidence: &Evidence{
+					SourceEventID: event.ID,
+					SourceDigest:  ValueDigest(event.Text),
+					Provider:      result.Producer.Provider,
+					Model:         result.Producer.Model,
+					ModelVersion:  result.Producer.ModelVersion,
+					PromptVersion: e.promptVersion,
+					PromptDigest:  e.promptDigest,
+					TaintSource:   taintSource,
+					ObservedAt:    now,
+				},
 			}, now)
 			if err != nil {
 				if fault.HasCode(err, ErrorCodeProfileConflict) {
@@ -302,13 +318,14 @@ func (e *Extractor) taintSourceAt(ctx stdcontext.Context, sessionID string, sequ
 	return mark.Label()
 }
 
-func (e *Extractor) loadExistingFacts(ctx stdcontext.Context, ownerID string, now time.Time) []ExistingFact {
-	actives, err := e.service.ListFacts(ctx, ownerID, StatusActive, "", existingContextListLimit)
+func (e *Extractor) loadExistingFacts(ctx stdcontext.Context, ownerID, agentID string, now time.Time) []ExistingFact {
+	scope := []string{normalizeAgentID(agentID)}
+	actives, err := e.service.ListFactsScoped(ctx, ownerID, scope, StatusActive, "", existingContextListLimit)
 	if err != nil {
 		e.logger.WarnContext(ctx, "profile existing active fact load failed", "component", "profile", "error", err)
 		actives = nil
 	}
-	candidates, err := e.service.ListFacts(ctx, ownerID, StatusCandidate, "", existingContextListLimit)
+	candidates, err := e.service.ListFactsScoped(ctx, ownerID, scope, StatusCandidate, "", existingContextListLimit)
 	if err != nil {
 		e.logger.WarnContext(ctx, "profile existing candidate fact load failed", "component", "profile", "error", err)
 		candidates = nil
@@ -327,7 +344,7 @@ func boundExistingFacts(actives, candidates []Fact, scanner SecretScanner, now t
 		if len(out) >= maxExistingContextFacts {
 			break
 		}
-		if fact.ExpiresAt != nil && !fact.ExpiresAt.After(now) {
+		if !fact.ValidAt(now) {
 			continue
 		}
 		if SensitiveReason(fact.Category, fact.Key, fact.Value, scanner) != "" {
@@ -338,6 +355,12 @@ func boundExistingFacts(actives, candidates []Fact, scanner SecretScanner, now t
 			Key:      fact.Key,
 			Value:    fact.Value,
 			Status:   fact.Status,
+		}
+		if fact.ValidFrom != nil {
+			item.ValidFrom = fact.ValidFrom.UTC().Format("2006-01-02")
+		}
+		if fact.ValidUntil != nil {
+			item.ValidUntil = fact.ValidUntil.UTC().Format("2006-01-02")
 		}
 		cost := existingFactRunes(&item)
 		if usedRunes+cost > maxExistingContextRunes {
@@ -359,7 +382,7 @@ func existingFactRunes(fact *ExistingFact) int {
 	return utf8.RuneCountInString(formatExistingFactLine(fact))
 }
 
-func (e *Extractor) callWithRetry(ctx stdcontext.Context, sources []ExtractSource, existingFacts []ExistingFact) (*ExtractResult, int, error) {
+func (e *Extractor) callWithRetry(ctx stdcontext.Context, refDate time.Time, sources []ExtractSource, existingFacts []ExistingFact) (*ExtractResult, int, error) {
 	var err error
 	var result *ExtractResult
 	attempts := 0
@@ -368,6 +391,7 @@ func (e *Extractor) callWithRetry(ctx stdcontext.Context, sources []ExtractSourc
 		result, err = e.caller.Extract(ctx, &ExtractRequest{
 			Task:            e.task,
 			Prompt:          e.prompt,
+			ReferenceDate:   refDate,
 			ExistingFacts:   existingFacts,
 			Sources:         sources,
 			MaxOutputTokens: e.maxOutputTokens,

@@ -14,12 +14,21 @@ func (m *Module) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]turn
 	if m == nil || m.service == nil || req == nil || req.PrincipalClass != principal.ClassOwner {
 		return nil, nil
 	}
+	var allowedAgents []string
+	if m.scopes != nil {
+		agents, ok := m.scopes.RecallScope(normalizeAgentID(req.AgentID))
+		if !ok || len(agents) == 0 {
+			return nil, nil
+		}
+		allowedAgents = agents
+	}
 	part, err := m.service.Retrieve(ctx, &RetrieveQuery{
-		OwnerID:      principal.OwnerID,
-		MaxFacts:     m.maxFacts,
-		MaxTokens:    m.maxTokens,
-		VerifiedOnly: true,
-		StatedKeys:   m.stated,
+		OwnerID:       principal.OwnerID,
+		AllowedAgents: allowedAgents,
+		MaxFacts:      m.maxFacts,
+		MaxTokens:     m.maxTokens,
+		VerifiedOnly:  true,
+		StatedKeys:    m.stated,
 	}, time.Now().UTC())
 	if err != nil {
 		return nil, err

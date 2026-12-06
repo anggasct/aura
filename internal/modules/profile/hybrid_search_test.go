@@ -172,7 +172,7 @@ func TestProfileHybridSearchMatchesVerifiedActiveFactsOnly(t *testing.T) {
 				{
 					ID: "pf-expired", OwnerID: principal.OwnerID, Category: "preference",
 					Key: "expired_key", Value: "terbang ke Kyoto", ValueDigest: ValueDigest("terbang ke Kyoto"),
-					Status: StatusActive, Origin: OriginOwner, OwnerVerified: true, ExpiresAt: &past,
+					Status: StatusActive, Origin: OriginOwner, OwnerVerified: true, ValidUntil: &past,
 					Confidence: 1.0, ConfidencePolicy: ConfidencePolicyV1, CreatedAt: testNow.Add(-3 * time.Hour), UpdatedAt: testNow.Add(-3 * time.Hour),
 				},
 			}
@@ -623,7 +623,7 @@ func TestProfileVectorSearchFailureIsRecordedAndFallsBackLexically(t *testing.T)
 			t.Fatalf("corrupt profile_fact timestamp: %v", err)
 		}
 
-		hits, ran, err := store.searchFactVectors(t.Context(), "owner-1", "", "golang systems", 5, now)
+		hits, ran, err := store.searchFactVectors(t.Context(), "owner-1", nil, "", "golang systems", 5, now)
 		if err == nil {
 			t.Fatalf("searchFactVectors = (%+v, ran=%t, nil), want a scan error", hits, ran)
 		}
@@ -708,7 +708,7 @@ func TestProfileSearchFactVectorsCosineFloorAndFallbackWarning(t *testing.T) {
 		t.Fatalf("upsertFactEmbeddings: %v", err)
 	}
 
-	hits, ran, err := store.searchFactVectors(t.Context(), principal.OwnerID, "", "query-floor", 10, now)
+	hits, ran, err := store.searchFactVectors(t.Context(), principal.OwnerID, nil, "", "query-floor", 10, now)
 	if err != nil || !ran {
 		t.Fatalf("searchFactVectors = (%+v, ran=%t, err=%v)", hits, ran, err)
 	}
@@ -719,7 +719,7 @@ func TestProfileSearchFactVectorsCosineFloorAndFallbackWarning(t *testing.T) {
 	embedder.mu.Lock()
 	embedder.err = embedding.Errorf(embedding.ErrorCodeStatusRejected, "the embedding provider answered with status 429")
 	embedder.mu.Unlock()
-	fallbackHits, fallbackRan, err := store.searchFactVectors(t.Context(), principal.OwnerID, "", "secret-profile-canary-88", 10, now)
+	fallbackHits, fallbackRan, err := store.searchFactVectors(t.Context(), principal.OwnerID, nil, "", "secret-profile-canary-88", 10, now)
 	if err != nil || fallbackRan || len(fallbackHits) != 0 {
 		t.Fatalf("searchFactVectors(error) = (%+v, ran=%t, err=%v), want graceful fallback", fallbackHits, fallbackRan, err)
 	}

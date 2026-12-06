@@ -42,11 +42,17 @@ func TestVerifiedProfileReadsDoNotTaint(t *testing.T) {
 
 	listDesc, _ := registry.Descriptor("profile.list")
 	showDesc, _ := registry.Descriptor("profile.show")
+	queryDesc, _ := registry.Descriptor("profile.query")
+	timelineDesc, _ := registry.Descriptor("profile.timeline")
+	entitiesDesc, _ := registry.Descriptor("profile.entities")
 	reviewDesc, _ := registry.Descriptor("profile.review")
 	acceptDesc, _ := registry.Descriptor("profile.accept")
 
 	if !acceptDesc.UntrustedOutput {
 		t.Fatal("profile.accept must have UntrustedOutput=true")
+	}
+	if reviewDesc.Exposure != operation.ExposureOwner || reviewDesc.GeneratesTool() {
+		t.Fatalf("profile.review exposure=%s generatesTool=%v, want owner/false", reviewDesc.Exposure, reviewDesc.GeneratesTool())
 	}
 
 	caller := operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: principal.OwnerID}
@@ -66,12 +72,28 @@ func TestVerifiedProfileReadsDoNotTaint(t *testing.T) {
 		t.Fatalf("profile.show of verified fact tainted: %s", showClean.Data)
 	}
 
-	reviewEmpty, err := registry.Invoke(ctx, "profile.review", &operation.Call{Caller: caller, Input: json.RawMessage(`{}`)})
+	queryClean, err := registry.Invoke(ctx, "profile.query", &operation.Call{Caller: caller, Input: json.RawMessage(`{}`)})
 	if err != nil {
-		t.Fatalf("profile.review empty: %v", err)
+		t.Fatalf("profile.query clean: %v", err)
 	}
-	if reviewDesc.ResultTaint(reviewEmpty.Data) {
-		t.Fatalf("profile.review with no candidates tainted: %s", reviewEmpty.Data)
+	if queryDesc.ResultTaint(queryClean.Data) {
+		t.Fatalf("profile.query of only verified facts tainted: %s", queryClean.Data)
+	}
+
+	timelineClean, err := registry.Invoke(ctx, "profile.timeline", &operation.Call{Caller: caller, Input: json.RawMessage(`{"category":"preference","key":"editor"}`)})
+	if err != nil {
+		t.Fatalf("profile.timeline clean: %v", err)
+	}
+	if timelineDesc.ResultTaint(timelineClean.Data) {
+		t.Fatalf("profile.timeline of only verified facts tainted: %s", timelineClean.Data)
+	}
+
+	entitiesClean, err := registry.Invoke(ctx, "profile.entities", &operation.Call{Caller: caller, Input: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatalf("profile.entities clean: %v", err)
+	}
+	if entitiesDesc.ResultTaint(entitiesClean.Data) {
+		t.Fatalf("profile.entities empty tainted: %s", entitiesClean.Data)
 	}
 
 	if err := turnstore.NewSessionService(db).Create(ctx, &turn.Session{ID: "sess-prof", OwnerID: principal.OwnerID, CreatedAt: now, UpdatedAt: now}); err != nil {
@@ -110,15 +132,10 @@ func TestVerifiedProfileReadsDoNotTaint(t *testing.T) {
 		t.Fatalf("profile.show of candidate did not taint: %s", showDirty.Data)
 	}
 
-	reviewNonEmpty, err := registry.Invoke(ctx, "profile.review", &operation.Call{Caller: caller, Input: json.RawMessage(`{}`)})
-	if err != nil {
-		t.Fatalf("profile.review non-empty: %v", err)
-	}
-	if !reviewDesc.ResultTaint(reviewNonEmpty.Data) {
-		t.Fatalf("profile.review with candidates did not taint: %s", reviewNonEmpty.Data)
-	}
-
 	if !listDesc.ResultTaint(json.RawMessage(`{bad`)) {
 		t.Error("profile.list unparsable output did not fail closed")
+	}
+	if !entitiesDesc.ResultTaint(json.RawMessage(`{bad`)) {
+		t.Error("profile.entities unparsable output did not fail closed")
 	}
 }

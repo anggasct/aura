@@ -494,7 +494,7 @@ func collectPrioritizedFacts(actives, candidates []Fact) []*Fact {
 func selectNearDuplicateFact(actives, candidates []Fact, key, value string, now time.Time) (Fact, bool) {
 	prioritized := collectPrioritizedFacts(actives, candidates)
 	for _, existing := range prioritized {
-		if existing.ExpiresAt != nil && !existing.ExpiresAt.After(now) {
+		if !existing.ValidAt(now) {
 			continue
 		}
 		if existing.Status == StatusCandidate && existing.Origin == OriginAgent {
@@ -513,7 +513,7 @@ func selectCrossCategoryNearDuplicateFact(actives, candidates []Fact, skipCatego
 		if existing.Category == skipCategory {
 			continue
 		}
-		if existing.ExpiresAt != nil && !existing.ExpiresAt.After(now) {
+		if !existing.ValidAt(now) {
 			continue
 		}
 		if existing.Status == StatusCandidate && existing.Origin == OriginAgent {

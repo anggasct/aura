@@ -59,7 +59,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"plugin":      {"approve", "disable", "install", "list", "login", "logout", "reload", "remove", "review", "search"},
 		"principal":   {"forget", "list", "show"},
 		"proactive":   {"budget", "configure", "run", "runs", "status", "suppress", "trigger-add", "trigger-list", "trigger-update"},
-		"profile":     {"accept", "delete", "list", "reject", "review", "set", "show"},
+		"profile":     {"accept", "date", "entities", "forget", "list", "query", "reject", "review", "set", "show", "timeline"},
 		"security":    {"approval", "reset", "sandbox", "status"},
 		"sessions":    {"compact", "export", "fork", "replay", "transcript"},
 		"skills":      {"accept", "create", "disable", "doctor", "install", "list", "reject", "review", "search", "show", "validate"},

@@ -790,8 +790,8 @@ func TestExtractorIncludesBoundedExistingFacts(t *testing.T) {
 		past := now.Add(-time.Hour)
 		future := now.Add(time.Hour)
 		seed := []Fact{
-			{ID: "pf-clean", OwnerID: "owner-1", Category: "communication", Key: "backend", Value: "Go", Status: StatusActive, OwnerVerified: true, Confidence: 1.0, ExpiresAt: &future},
-			{ID: "pf-expired", OwnerID: "owner-1", Category: "identity", Key: "trip", Value: "Asia/Tokyo", Status: StatusActive, OwnerVerified: true, Confidence: 1.0, ExpiresAt: &past},
+			{ID: "pf-clean", OwnerID: "owner-1", Category: "communication", Key: "backend", Value: "Go", Status: StatusActive, OwnerVerified: true, Confidence: 1.0, ValidUntil: &future},
+			{ID: "pf-expired", OwnerID: "owner-1", Category: "identity", Key: "trip", Value: "Asia/Tokyo", Status: StatusActive, OwnerVerified: true, Confidence: 1.0, ValidUntil: &past},
 			{ID: "pf-secret", OwnerID: "owner-1", Category: "preference", Key: "api", Value: "uses sk-live-secret-999", Status: StatusActive, OwnerVerified: true, Confidence: 1.0},
 			{ID: "pf-sensitive", OwnerID: "owner-1", Category: "routine", Key: "doctor", Value: "clinic every friday", Status: StatusCandidate, Confidence: 0.9},
 		}

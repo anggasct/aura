@@ -86,7 +86,7 @@ func TestProfileBackupRestorePreservesLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetFact expiring: %v", err)
 	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE profile_fact SET expires_at = ? WHERE id = ?`, now.Add(-time.Hour).Format(time.RFC3339Nano), expiring.ID); err != nil {
+	if _, err := db.ExecContext(t.Context(), `UPDATE profile_fact SET valid_until = ? WHERE id = ?`, now.Add(-time.Hour).Format(time.RFC3339Nano), expiring.ID); err != nil {
 		t.Fatalf("backdate expiry: %v", err)
 	}
 	if _, err := service.ExpireFacts(t.Context(), now); err != nil {
