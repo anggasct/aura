@@ -188,7 +188,10 @@ table proactive_suppression on proactive_suppression
 CREATE TABLE proactive_suppression (id TEXT PRIMARY KEY, source TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', pattern TEXT NOT NULL CHECK (length(trim(pattern)) > 0), match_type TEXT NOT NULL DEFAULT 'contains' CHECK (match_type IN ('fingerprint', 'contains', 'exact')), reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0))
 
 table proactive_trigger on proactive_trigger
-CREATE TABLE proactive_trigger (id TEXT PRIMARY KEY, name TEXT NOT NULL CHECK (length(trim(name)) > 0), kind TEXT NOT NULL CHECK (kind IN ('conditional', 'one_off', 'recurring')), state TEXT NOT NULL CHECK (state IN ('active', 'paused', 'fired', 'expired', 'deleted')), source TEXT NOT NULL CHECK (length(trim(source)) > 0), condition_json TEXT NOT NULL, priority TEXT NOT NULL DEFAULT 'info' CHECK (priority IN ('info', 'warning', 'urgent')), schedule_expr TEXT NOT NULL DEFAULT '', fire_at TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL DEFAULT '', cooldown_seconds INTEGER NOT NULL DEFAULT 0 CHECK (cooldown_seconds >= 0), last_evaluated_at TEXT NOT NULL DEFAULT '', last_fired_at TEXT NOT NULL DEFAULT '', fire_count INTEGER NOT NULL DEFAULT 0 CHECK (fire_count >= 0), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
+CREATE TABLE proactive_trigger (id TEXT PRIMARY KEY, name TEXT NOT NULL CHECK (length(trim(name)) > 0), kind TEXT NOT NULL CHECK (kind IN ('conditional', 'one_off', 'recurring')), state TEXT NOT NULL CHECK (state IN ('active', 'paused', 'fired', 'expired', 'deleted')), source TEXT NOT NULL CHECK (length(trim(source)) > 0), condition_json TEXT NOT NULL, priority TEXT NOT NULL DEFAULT 'info' CHECK (priority IN ('info', 'warning', 'urgent')), schedule_expr TEXT NOT NULL DEFAULT '', fire_at TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL DEFAULT '', cooldown_seconds INTEGER NOT NULL DEFAULT 0 CHECK (cooldown_seconds >= 0), last_evaluated_at TEXT NOT NULL DEFAULT '', last_fired_at TEXT NOT NULL DEFAULT '', fire_count INTEGER NOT NULL DEFAULT 0 CHECK (fire_count >= 0), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0), consumer_ref TEXT NOT NULL DEFAULT '', delivery_mode TEXT NOT NULL DEFAULT 'notify' CHECK (delivery_mode IN ('notify', 'handoff')), last_state_key TEXT NOT NULL DEFAULT '')
+
+table proactive_trigger_handoff on proactive_trigger_handoff
+CREATE TABLE proactive_trigger_handoff (id TEXT PRIMARY KEY, trigger_id TEXT NOT NULL REFERENCES proactive_trigger(id) ON DELETE CASCADE, consumer_ref TEXT NOT NULL CHECK (length(trim(consumer_ref)) > 0), fire_count INTEGER NOT NULL CHECK (fire_count > 0), fired_at TEXT NOT NULL CHECK (length(trim(fired_at)) > 0), untrusted INTEGER NOT NULL DEFAULT 0 CHECK (untrusted IN (0, 1)), payload_json TEXT NOT NULL CHECK (json_valid(payload_json)), acked_at TEXT NOT NULL DEFAULT '', UNIQUE(trigger_id, fire_count))
 
 table profile_consolidation_cursor on profile_consolidation_cursor
 CREATE TABLE profile_consolidation_cursor (owner_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT 'main' CHECK (length(trim(agent_id)) > 0), last_doc_created_at TEXT NOT NULL DEFAULT '', last_doc_id TEXT NOT NULL DEFAULT '', last_run_at TEXT NOT NULL, last_outcome TEXT NOT NULL CHECK (last_outcome IN ('ok','budget_paused','failed','noop')), merged_count INTEGER NOT NULL DEFAULT 0 CHECK (merged_count >= 0), superseded_count INTEGER NOT NULL DEFAULT 0 CHECK (superseded_count >= 0), distilled_count INTEGER NOT NULL DEFAULT 0 CHECK (distilled_count >= 0), faded_count INTEGER NOT NULL DEFAULT 0 CHECK (faded_count >= 0), PRIMARY KEY (owner_id, agent_id))
@@ -254,13 +257,16 @@ table usage_pool_cap on usage_pool_cap
 CREATE TABLE usage_pool_cap (pool TEXT PRIMARY KEY CHECK (pool IN ('proactive')), daily_cap_micros INTEGER NOT NULL CHECK (daily_cap_micros >= 0), monthly_cap_micros INTEGER NOT NULL CHECK (monthly_cap_micros >= 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
 
 table usage_reservation on usage_reservation
-CREATE TABLE usage_reservation (id TEXT PRIMARY KEY, invocation_id TEXT NOT NULL, attempt INTEGER NOT NULL, model_definition_id TEXT NOT NULL, window_day TEXT NOT NULL, window_month TEXT NOT NULL, reserved_cost_micros INTEGER NOT NULL CHECK (reserved_cost_micros >= 0), state TEXT NOT NULL CHECK (state IN ('active','settled','expired','reconciled')), expires_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, agent_id TEXT, principal_id TEXT, principal_class TEXT, reserved_tokens INTEGER NOT NULL DEFAULT 0 CHECK (reserved_tokens >= 0), budget_pool TEXT NOT NULL DEFAULT 'chat' CHECK (budget_pool IN ('chat', 'proactive')), UNIQUE(invocation_id, attempt))
+CREATE TABLE usage_reservation (id TEXT PRIMARY KEY, invocation_id TEXT NOT NULL, attempt INTEGER NOT NULL, model_definition_id TEXT NOT NULL, window_day TEXT NOT NULL, window_month TEXT NOT NULL, reserved_cost_micros INTEGER NOT NULL CHECK (reserved_cost_micros >= 0), state TEXT NOT NULL CHECK (state IN ('active','settled','expired','reconciled')), expires_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, agent_id TEXT, principal_id TEXT, principal_class TEXT, reserved_tokens INTEGER NOT NULL DEFAULT 0 CHECK (reserved_tokens >= 0), budget_pool TEXT NOT NULL DEFAULT 'chat' CHECK (budget_pool IN ('chat', 'proactive')), scope_key TEXT NOT NULL DEFAULT '', UNIQUE(invocation_id, attempt))
+
+table usage_scope_cap on usage_scope_cap
+CREATE TABLE usage_scope_cap (scope_key TEXT PRIMARY KEY CHECK (length(trim(scope_key)) > 0), cap_micros INTEGER NOT NULL CHECK (cap_micros > 0), enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
 
 table webhook_execution on webhook_execution
 CREATE TABLE webhook_execution (id TEXT PRIMARY KEY, key_id TEXT NOT NULL, event_id TEXT NOT NULL, nonce TEXT NOT NULL, body_digest TEXT NOT NULL, turn_id TEXT UNIQUE, state TEXT NOT NULL CHECK (state IN ('accepted','running','completed','failed','cancelled','noop','script_failed')), result_event_id TEXT REFERENCES runtime_event(id) ON DELETE SET NULL, error_code TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, expires_at TEXT NOT NULL, session_id TEXT NOT NULL DEFAULT '', UNIQUE (key_id, nonce), UNIQUE (key_id, event_id))
 
 table workflow_approval on workflow_approval
-CREATE TABLE workflow_approval (definition_id TEXT NOT NULL, definition_version INTEGER NOT NULL, spec_sha256 TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('installed','proposal','routine')), agent_id TEXT, approver_id TEXT NOT NULL, proposal_id TEXT REFERENCES workflow_proposal(id), source_definition_id TEXT, source_definition_version INTEGER, tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0,1)), approved_at TEXT NOT NULL, persona_pins TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(persona_pins)), PRIMARY KEY (definition_id, definition_version), FOREIGN KEY (definition_id, definition_version) REFERENCES workflow_definition(id, version) ON DELETE RESTRICT, CHECK ((kind = 'proposal') = (proposal_id IS NOT NULL)), CHECK ((kind = 'routine') = (source_definition_id IS NOT NULL AND source_definition_version IS NOT NULL)))
+CREATE TABLE workflow_approval (definition_id TEXT NOT NULL, definition_version INTEGER NOT NULL, spec_sha256 TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('installed','proposal','routine','goal')), agent_id TEXT, approver_id TEXT NOT NULL, proposal_id TEXT REFERENCES workflow_proposal(id), source_definition_id TEXT, source_definition_version INTEGER, goal_id TEXT, tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0,1)), persona_pins TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(persona_pins)), approved_at TEXT NOT NULL, PRIMARY KEY (definition_id, definition_version), FOREIGN KEY (definition_id, definition_version) REFERENCES workflow_definition(id, version) ON DELETE RESTRICT, CHECK ((kind = 'proposal') = (proposal_id IS NOT NULL)), CHECK ((kind = 'routine') = (source_definition_id IS NOT NULL AND source_definition_version IS NOT NULL)), CHECK ((kind = 'goal') = (goal_id IS NOT NULL AND length(trim(goal_id)) > 0)))
 
 table workflow_correlation on workflow_correlation
 CREATE TABLE workflow_correlation (source TEXT NOT NULL, event_type TEXT NOT NULL, external_id TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES workflow_run(id) ON DELETE CASCADE, signal_name TEXT NOT NULL, dedupe_key TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (source, event_type, external_id, dedupe_key))
@@ -272,7 +278,7 @@ table workflow_proposal on workflow_proposal
 CREATE TABLE workflow_proposal (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, agent_id TEXT NOT NULL, principal_id TEXT NOT NULL, spec_json TEXT NOT NULL CHECK (json_valid(spec_json)), spec_sha256 TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('proposed','approved','rejected','expired')), decided_at TEXT, run_id TEXT, created_at TEXT NOT NULL, tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0,1)), plan_text TEXT NOT NULL DEFAULT '', reply_channel TEXT CHECK (reply_channel IS NULL OR reply_channel IN ('discord','telegram')), reply_account TEXT, reply_channel_id TEXT, reply_thread_id TEXT CHECK ((reply_channel IS NULL) = (reply_account IS NULL) AND (reply_channel IS NULL) = (reply_channel_id IS NULL) AND (reply_thread_id IS NULL OR reply_channel IS NOT NULL)))
 
 table workflow_run on workflow_run
-CREATE TABLE workflow_run (id TEXT PRIMARY KEY, definition_id TEXT NOT NULL, definition_version INTEGER NOT NULL, durable_key TEXT UNIQUE, goal TEXT NOT NULL, input_json TEXT NOT NULL CHECK (json_valid(input_json)), status TEXT NOT NULL CHECK (status IN ('queued','running','suspended','succeeded','failed','cancelled')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, principal_id TEXT, principal_class TEXT CHECK (principal_class IS NULL OR principal_class IN ('owner','trusted','public')), agent_id TEXT, origin_session_id TEXT, reply_account TEXT, reply_channel_id TEXT, completion_notified_at TEXT, completion_attempts INTEGER NOT NULL DEFAULT 0, tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0,1)), parent_run_id TEXT REFERENCES workflow_run(id), reply_channel TEXT CHECK (reply_channel IS NULL OR (reply_channel IN ('discord','telegram') AND reply_account IS NOT NULL AND reply_channel_id IS NOT NULL)), reply_thread_id TEXT CHECK (reply_thread_id IS NULL OR reply_channel IS NOT NULL), FOREIGN KEY (definition_id, definition_version) REFERENCES workflow_definition(id, version) ON DELETE RESTRICT)
+CREATE TABLE workflow_run (id TEXT PRIMARY KEY, definition_id TEXT NOT NULL, definition_version INTEGER NOT NULL, durable_key TEXT UNIQUE, goal TEXT NOT NULL, input_json TEXT NOT NULL CHECK (json_valid(input_json)), status TEXT NOT NULL CHECK (status IN ('queued','running','suspended','succeeded','failed','cancelled')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, principal_id TEXT, principal_class TEXT CHECK (principal_class IS NULL OR principal_class IN ('owner','trusted','public')), agent_id TEXT, origin_session_id TEXT, reply_account TEXT, reply_channel_id TEXT, completion_notified_at TEXT, completion_attempts INTEGER NOT NULL DEFAULT 0, tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0,1)), parent_run_id TEXT REFERENCES workflow_run(id), reply_channel TEXT CHECK (reply_channel IS NULL OR (reply_channel IN ('discord','telegram') AND reply_account IS NOT NULL AND reply_channel_id IS NOT NULL)), reply_thread_id TEXT CHECK (reply_thread_id IS NULL OR reply_channel IS NOT NULL), budget_pool TEXT NOT NULL DEFAULT 'chat' CHECK (budget_pool IN ('chat', 'proactive')), budget_scope_key TEXT NOT NULL DEFAULT '', goal_id TEXT NOT NULL DEFAULT '', tool_constraints_json TEXT NOT NULL DEFAULT '' CHECK (tool_constraints_json = '' OR json_valid(tool_constraints_json)), error_code TEXT NOT NULL DEFAULT '', FOREIGN KEY (definition_id, definition_version) REFERENCES workflow_definition(id, version) ON DELETE RESTRICT)
 
 table workflow_step_run on workflow_step_run
 CREATE TABLE workflow_step_run (run_id TEXT NOT NULL REFERENCES workflow_run(id) ON DELETE CASCADE, step_id TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending','ready','running','succeeded','failed','skipped')), attempt INTEGER NOT NULL CHECK (attempt >= 0), started_at TEXT, ended_at TEXT, output_json TEXT CHECK (output_json IS NULL OR (json_valid(output_json) AND length(output_json) <= 65536)), output_artifact_digest TEXT, error_code TEXT, updated_at TEXT NOT NULL, tainted INTEGER NOT NULL DEFAULT 1 CHECK (tainted IN (0,1)), private INTEGER NOT NULL DEFAULT 1 CHECK (private IN (0,1)), PRIMARY KEY (run_id, step_id))
@@ -463,6 +469,12 @@ CREATE INDEX proactive_check_log_started_idx ON proactive_check_log(started_at D
 index proactive_finding_seen_idx on proactive_finding
 CREATE INDEX proactive_finding_seen_idx ON proactive_finding(last_seen_at)
 
+index proactive_trigger_consumer_idx on proactive_trigger
+CREATE INDEX proactive_trigger_consumer_idx ON proactive_trigger(consumer_ref, state)
+
+index proactive_trigger_handoff_pending_idx on proactive_trigger_handoff
+CREATE INDEX proactive_trigger_handoff_pending_idx ON proactive_trigger_handoff(consumer_ref, fired_at ASC, id ASC) WHERE acked_at = ''
+
 index proactive_trigger_state_idx on proactive_trigger
 CREATE INDEX proactive_trigger_state_idx ON proactive_trigger(state, source)
 
@@ -532,6 +544,9 @@ CREATE INDEX usage_reservation_pool_window_idx ON usage_reservation(budget_pool,
 index usage_reservation_principal_idx on usage_reservation
 CREATE INDEX usage_reservation_principal_idx ON usage_reservation(principal_id, window_day)
 
+index usage_reservation_scope_state_idx on usage_reservation
+CREATE INDEX usage_reservation_scope_state_idx ON usage_reservation(scope_key, state)
+
 index usage_window_idx on usage_reservation
 CREATE INDEX usage_window_idx ON usage_reservation(window_day, window_month, state)
 
@@ -549,6 +564,12 @@ CREATE INDEX workflow_proposal_status_idx ON workflow_proposal(status, created_a
 
 index workflow_run_completion_idx on workflow_run
 CREATE INDEX workflow_run_completion_idx ON workflow_run(status, updated_at) WHERE origin_session_id IS NOT NULL AND completion_notified_at IS NULL AND parent_run_id IS NULL
+
+index workflow_run_goal_completion_idx on workflow_run
+CREATE INDEX workflow_run_goal_completion_idx ON workflow_run(status, updated_at) WHERE length(goal_id) > 0 AND completion_notified_at IS NULL AND parent_run_id IS NULL
+
+index workflow_run_goal_idx on workflow_run
+CREATE INDEX workflow_run_goal_idx ON workflow_run(goal_id, status, updated_at)
 
 index workflow_run_principal_idx on workflow_run
 CREATE INDEX workflow_run_principal_idx ON workflow_run(principal_id, created_at)

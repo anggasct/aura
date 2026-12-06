@@ -15,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 func acceptToolCall(string, json.RawMessage) error { return nil }
@@ -109,7 +110,7 @@ func TestOwnerStartsAnyLoadedWorkflowAndReadsItsSteps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Origin != (workflow.RunOrigin{PrincipalID: principal.OwnerID, PrincipalClass: string(principal.ClassOwner), AgentID: "lobby", SessionID: owner.SessionID}) {
+	if run.Origin != (workflow.RunOrigin{PrincipalID: principal.OwnerID, PrincipalClass: string(principal.ClassOwner), AgentID: "lobby", SessionID: owner.SessionID, BudgetPool: usage.PoolChat}) {
 		t.Fatalf("origin = %+v", run.Origin)
 	}
 	input, err := runs.RunInputFor(t.Context(), started.RunID)

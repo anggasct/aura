@@ -106,7 +106,7 @@ func (i *Interpreter) driveInline(ctx context.Context, inv durable.Invocation, r
 	return i.store.runStatus(context.WithoutCancel(ctx), runID)
 }
 
-func childUpdate(childID, status string, err error) *stepUpdate {
+func childUpdate(childID, status, childErrorCode string, err error) *stepUpdate {
 	output := json.RawMessage(`{"run_id":` + strconv.Quote(childID) + `,"status":` + strconv.Quote(status) + `}`)
 	if err == nil && status == RunSucceeded {
 		return &stepUpdate{Status: StepSucceeded, Output: output, EndedAt: nowPtr()}
@@ -115,7 +115,22 @@ func childUpdate(childID, status string, err error) *stepUpdate {
 	if err != nil {
 		detail += ": " + err.Error()
 	}
-	return &stepUpdate{Status: StepFailed, Output: output, ErrorCode: string(ErrorCodeChildFailed), Detail: detail, EndedAt: nowPtr()}
+	errCode := string(ErrorCodeChildFailed)
+	if ErrorCode(childErrorCode) == ErrorCodePoolBudgetExhausted || ErrorCode(childErrorCode) == ErrorCodeScopeBudgetExhausted {
+		errCode = childErrorCode
+	}
+	return &stepUpdate{Status: StepFailed, Output: output, ErrorCode: errCode, Detail: detail, EndedAt: nowPtr()}
+}
+
+func (e *stepExecution) childErrorCode(ctx context.Context, childID, status string) string {
+	if status != RunFailed {
+		return ""
+	}
+	child, err := e.interpreter.store.Run(context.WithoutCancel(ctx), childID)
+	if err != nil {
+		return ""
+	}
+	return child.ErrorCode
 }
 
 func (e *stepExecution) runWorkflowStep(ctx context.Context, step *StepSpec, attempt int) *stepUpdate {
@@ -132,7 +147,7 @@ func (e *stepExecution) runWorkflowStep(ctx context.Context, step *StepSpec, att
 		return &stepUpdate{Status: StepFailed, ErrorCode: string(ErrorCodeChildFailed), Detail: err.Error(), EndedAt: nowPtr()}
 	}
 	status, err := e.interpreter.driveInline(ctx, e.invocation, child.ID, e.budget)
-	return childUpdate(child.ID, status, err)
+	return childUpdate(child.ID, status, e.childErrorCode(ctx, child.ID, status), err)
 }
 
 func (e *stepExecution) runWorkflowStepSerial(ctx context.Context, step *StepSpec, attempt int) (*stepUpdate, bool) {
@@ -165,7 +180,7 @@ func (e *stepExecution) runWorkflowStepSerial(ctx context.Context, step *StepSpe
 	if ctx.Err() != nil {
 		return nil, true
 	}
-	update := childUpdate(string(raw), status, driveErr)
+	update := childUpdate(string(raw), status, e.childErrorCode(ctx, string(raw), status), driveErr)
 	update.Attempt = attempt + 1
 	return update, false
 }

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 type Kind string
@@ -148,12 +149,16 @@ type ArtifactRef struct {
 }
 
 type RunOrigin struct {
-	PrincipalID    string
-	PrincipalClass string
-	AgentID        string
-	SessionID      string
-	Reply          ReplyTarget
-	Tainted        bool
+	PrincipalID     string
+	PrincipalClass  string
+	AgentID         string
+	SessionID       string
+	Reply           ReplyTarget
+	Tainted         bool
+	BudgetPool      string
+	BudgetScopeKey  string
+	GoalID          string
+	ToolConstraints *turn.ToolRestriction
 }
 
 type ReplyTarget struct {
@@ -200,6 +205,7 @@ type RunSummary struct {
 	DurableKey        string
 	Goal              string
 	Status            string
+	ErrorCode         string
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }

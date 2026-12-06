@@ -274,6 +274,31 @@ func agentJournalPrefix(call *AgentStepCall) string {
 	return "run/" + call.RunID + "/step/" + call.StepID + "/attempt/" + strconv.Itoa(call.Attempt) + "/agent/"
 }
 
+func mergeAgentToolRestriction(stepTools []string, constraints *turn.ToolRestriction) *turn.ToolRestriction {
+	allowed := append([]string{}, stepTools...)
+	if constraints == nil {
+		return &turn.ToolRestriction{Allowed: allowed}
+	}
+	if len(constraints.Allowed) > 0 {
+		filtered := make([]string, 0, len(allowed))
+		for _, name := range allowed {
+			if slices.Contains(constraints.Allowed, name) {
+				filtered = append(filtered, name)
+			}
+		}
+		allowed = filtered
+	} else {
+		allowed = nil
+	}
+	return &turn.ToolRestriction{
+		Allowed:           allowed,
+		AllowedRecipients: slices.Clone(constraints.AllowedRecipients),
+		AllowedDomains:    slices.Clone(constraints.AllowedDomains),
+		DenyDestructive:   constraints.DenyDestructive,
+		DenyTrustGrant:    constraints.DenyTrustGrant,
+	}
+}
+
 func agentTurnRequest(ctx context.Context, attempt *agentAttempt, text string) *turn.TurnRequest {
 	call := attempt.call
 	deadline, _ := ctx.Deadline()
@@ -287,10 +312,12 @@ func agentTurnRequest(ctx context.Context, attempt *agentAttempt, text string) *
 		Parts:           []runtimeingress.InputPart{{Text: text}},
 		Deadline:        deadline,
 		Budget:          turn.Budget{MaxTokens: attempt.maxTokens},
+		BudgetPool:      call.Origin.BudgetPool,
+		BudgetScopeKey:  call.Origin.BudgetScopeKey,
 		AgentID:         attempt.persona,
 		Persona:         attempt.pin,
 		InputTainted:    attempt.tainted,
-		ToolRestriction: &turn.ToolRestriction{Allowed: append([]string{}, call.Executor.Tools...)},
+		ToolRestriction: mergeAgentToolRestriction(call.Executor.Tools, call.Origin.ToolConstraints),
 	}
 }
 
@@ -335,6 +362,10 @@ func mapAgentTurnError(ctx context.Context, err error) error {
 	switch {
 	case fault.HasCode(err, turn.ErrorCodeToolBudgetExhausted):
 		return codedError(ErrorCodeToolBudgetExhausted, err.Error())
+	case fault.HasCode(err, usage.ErrorCodeScopeBudgetExceeded), fault.HasCode(err, turn.ErrorCodeScopeBudgetExhausted):
+		return codedError(ErrorCodeScopeBudgetExhausted, "the goal budget cap is exhausted")
+	case fault.HasCode(err, usage.ErrorCodePoolBudgetExceeded):
+		return codedError(ErrorCodePoolBudgetExhausted, "the proactive budget pool is exhausted")
 	case fault.HasCode(err, turn.ErrorCodeBudgetExhausted), fault.HasCode(err, usage.ErrorCodeBudgetExceeded), errors.Is(err, usage.ErrBudgetExceeded):
 		return codedError(ErrorCodeBudgetExhausted, "the agent step exceeded its token budget")
 	case fault.HasCode(err, turn.ErrorCodePersonaMismatch):

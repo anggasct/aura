@@ -7,10 +7,11 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 func ownerOrigin() *RunOrigin {
-	return &RunOrigin{PrincipalID: "local-owner", PrincipalClass: "owner", AgentID: "main"}
+	return &RunOrigin{PrincipalID: "local-owner", PrincipalClass: "owner", AgentID: "main", BudgetPool: usage.PoolChat}
 }
 
 func TestRunsRecordWhoStartedThemFromWhere(t *testing.T) {
@@ -24,7 +25,7 @@ func TestRunsRecordWhoStartedThemFromWhere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	origin := RunOrigin{PrincipalID: "discord:111", PrincipalClass: "public", AgentID: "lobby", SessionID: "lobby/discord:111/dm", Tainted: true}
+	origin := RunOrigin{PrincipalID: "discord:111", PrincipalClass: "public", AgentID: "lobby", SessionID: "lobby/discord:111/dm", Tainted: true, BudgetPool: usage.PoolChat}
 	tool, err := disk.newRun(t.Context(), spec, &RunInput{Objective: "Saturday"}, &origin)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +48,7 @@ func TestCompletionOutboxClaimsOnceAndRetriesWithinTheCap(t *testing.T) {
 	if err := disk.SaveDefinition(t.Context(), spec); err != nil {
 		t.Fatal(err)
 	}
-	origin := RunOrigin{PrincipalID: "discord:111", PrincipalClass: "public", AgentID: "lobby", SessionID: "lobby/discord:111/dm", Reply: ReplyTarget{Channel: "discord", Account: "front", ChannelID: "333"}}
+	origin := RunOrigin{PrincipalID: "discord:111", PrincipalClass: "public", AgentID: "lobby", SessionID: "lobby/discord:111/dm", Reply: ReplyTarget{Channel: "discord", Account: "front", ChannelID: "333"}, BudgetPool: usage.PoolChat}
 	tool, err := disk.newRun(t.Context(), spec, &RunInput{}, &origin)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +109,7 @@ var originDrivers = []struct {
 }
 
 func toolStartedOrigin() *RunOrigin {
-	return &RunOrigin{PrincipalID: "discord:111", PrincipalClass: "public", AgentID: "lobby", SessionID: "lobby/discord:111/dm", Reply: ReplyTarget{Channel: "discord", Account: "front", ChannelID: "333"}, Tainted: true}
+	return &RunOrigin{PrincipalID: "discord:111", PrincipalClass: "public", AgentID: "lobby", SessionID: "lobby/discord:111/dm", Reply: ReplyTarget{Channel: "discord", Account: "front", ChannelID: "333"}, Tainted: true, BudgetPool: usage.PoolChat}
 }
 
 func countRuns(t *testing.T, disk *Store) int {

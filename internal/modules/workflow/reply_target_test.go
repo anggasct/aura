@@ -40,8 +40,8 @@ func TestStoreRunsOnTheBaselinePlusItsSteps(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(versions) != 4 || versions[1] != replyTargetStepVersion || versions[2] != personaPinsStepVersion || versions[3] != stepLabelsStepVersion {
-		t.Fatalf("workflow ledger versions = %v, want its baseline then %d, %d and %d", versions, replyTargetStepVersion, personaPinsStepVersion, stepLabelsStepVersion)
+	if len(versions) != 5 || versions[1] != replyTargetStepVersion || versions[2] != personaPinsStepVersion || versions[3] != stepLabelsStepVersion || versions[4] != goalWorkflowStepVersion {
+		t.Fatalf("workflow ledger versions = %v, want its baseline then %d, %d, %d and %d", versions, replyTargetStepVersion, personaPinsStepVersion, stepLabelsStepVersion, goalWorkflowStepVersion)
 	}
 
 	store, spec := replyTargetFixture(t)

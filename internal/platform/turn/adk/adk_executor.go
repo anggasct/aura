@@ -55,6 +55,7 @@ type toolCatalogSnapshot struct {
 	channelTools    map[string]string
 	externalServers map[string]string
 	pluginTools     map[string]string
+	risks           map[string]auratools.Risk
 }
 
 type ADKExecutor struct {
@@ -70,6 +71,7 @@ type ADKExecutor struct {
 	builtins                BuiltinToolExecutor
 	agents                  AgentResolver
 	modelForRoute           func(route string) (string, error)
+	modelDefForRoute        func(route string) (string, error)
 	adaptiveWrap            func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel adkmodel.LLM) (adkmodel.LLM, error)
 	ledger                  *usage.Ledger
 	modelDefinitionID       string
@@ -137,6 +139,13 @@ func WithAgentResolver(resolver AgentResolver, modelForRoute func(route string) 
 		}
 		e.agents = resolver
 		e.modelForRoute = modelForRoute
+		return nil
+	}
+}
+
+func WithModelDefinitionResolver(modelDefForRoute func(route string) (string, error)) ExecutorOption {
+	return func(e *ADKExecutor) error {
+		e.modelDefForRoute = modelDefForRoute
 		return nil
 	}
 }
@@ -209,8 +218,12 @@ func buildToolCatalogSnapshot(executor BuiltinToolExecutor) (*toolCatalogSnapsho
 		channelTools:    make(map[string]string),
 		externalServers: make(map[string]string),
 		pluginTools:     make(map[string]string),
+		risks:           make(map[string]auratools.Risk),
 	}
 	for i := range definitions {
+		if definitions[i].Risk != "" {
+			snap.risks[definitions[i].Name] = definitions[i].Risk
+		}
 		if definitions[i].OptIn {
 			snap.optIn[definitions[i].Name] = true
 		}
@@ -392,13 +405,28 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 		}
 		if req.WebOnly {
 			extra.knowledgeScope = nil
-			extra.restriction = turn.WebOnlyRestriction()
+			webOnly := turn.WebOnlyRestriction()
+			if extra.restriction != nil {
+				filtered := make([]string, 0, len(webOnly.Allowed))
+				for _, name := range webOnly.Allowed {
+					if len(extra.restriction.Allowed) == 0 || slices.Contains(extra.restriction.Allowed, name) {
+						filtered = append(filtered, name)
+					}
+				}
+				webOnly.Allowed = filtered
+				webOnly.AllowedRecipients = slices.Clone(extra.restriction.AllowedRecipients)
+				webOnly.AllowedDomains = slices.Clone(extra.restriction.AllowedDomains)
+				webOnly.DenyDestructive = extra.restriction.DenyDestructive
+				webOnly.DenyTrustGrant = extra.restriction.DenyTrustGrant
+			}
+			extra.restriction = webOnly
 			extra.webOnly = webOnlyInstruction(x.now(), req.Timezone)
 			if len(x.webOnlyTools(catalogSnap, &definition, req.PrincipalClass, extra.restriction)) == 0 {
 				yield(turn.Event{}, codedError(turn.ErrorCodeWebOnlyUnavailable, "the persona offers neither web_search nor web_fetch to a web-only run", nil))
 				return
 			}
 		}
+		runCtx = withTurnRestriction(runCtx, extra.restriction)
 		extra.plan = x.planOperations(runCtx, &planInput{definition: &definition, req: req, extra: &extra})
 		runCtx = withOperationPlan(runCtx, extra.plan)
 		runCtx = auramodel.WithAdaptiveHints(runCtx, auramodel.AdaptiveHints{
@@ -412,6 +440,14 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 			yield(turn.Event{}, err)
 			return
 		}
+		budgetPool := resolveTurnBudgetPool(req.BudgetPool, req.Origin)
+		runCtx = usage.WithAttribution(runCtx, &usage.Attribution{
+			AgentID:        definition.ID,
+			PrincipalID:    req.PrincipalID,
+			PrincipalClass: string(req.PrincipalClass),
+			BudgetPool:     budgetPool,
+			ScopeKey:       req.BudgetScopeKey,
+		})
 		capability := x.lookupCapabilities(modelName, resolvedModel)
 		runCtx = withTurnVisionSupported(runCtx, x.lookupVisionSupported(modelName, resolvedModel))
 		if x.compactor != nil {
@@ -430,7 +466,18 @@ func (x *ADKExecutor) Execute(ctx context.Context, req *turn.TurnRequest) iter.S
 			}
 		}
 		extra.budgetProvider = x.newBudgetProvider(capability.ContextTokens, sessionService)
-		adkRunner, err := x.buildRunnerWithModel(runCtx, sessionService, &definition, resolvedModel, recallAttached, ownerCtx, &extra)
+		resolvedDefID := cmp.Or(x.modelDefinitionID, modelName)
+		if definition.ModelRoute != "" && x.modelDefForRoute != nil {
+			routedDefID, derr := x.modelDefForRoute(definition.ModelRoute)
+			if derr != nil {
+				yield(turn.Event{}, fmt.Errorf("resolve model definition for route %q: %w", definition.ModelRoute, derr))
+				return
+			}
+			if routedDefID != "" {
+				resolvedDefID = routedDefID
+			}
+		}
+		adkRunner, err := x.buildRunnerWithModel(runCtx, sessionService, &definition, resolvedDefID, resolvedModel, recallAttached, ownerCtx, &extra)
 		if err != nil {
 			yield(turn.Event{}, err)
 			return
@@ -627,18 +674,27 @@ func (x *ADKExecutor) agentName(definition *auraagent.Definition) string {
 	return cmp.Or(definition.Name, x.appName)
 }
 
-func (x *ADKExecutor) buildRunnerWithModel(ctx context.Context, sessionService session.Service, definition *auraagent.Definition, model adkmodel.LLM, recallAttached bool, ownerContext string, extra *turnContext) (*runner.Runner, error) {
+func resolveTurnBudgetPool(requested string, origin turn.Origin) string {
+	if requested != "" {
+		return requested
+	}
+	if origin == turn.OriginProactive {
+		return usage.PoolProactive
+	}
+	return usage.PoolChat
+}
+
+func (x *ADKExecutor) buildRunnerWithModel(ctx context.Context, sessionService session.Service, definition *auraagent.Definition, modelDefID string, model adkmodel.LLM, recallAttached bool, ownerContext string, extra *turnContext) (*runner.Runner, error) {
 	if x.ledger != nil {
 		access := turnAccessFromContext(ctx)
-		budgetPool := usage.PoolChat
-		if access.origin == turn.OriginProactive {
-			budgetPool = usage.PoolProactive
-		}
-		wrapped, werr := usage.NewBudgeted(model, x.ledger, x.modelDefinitionID, usage.Attribution{
+		budgetPool := resolveTurnBudgetPool(access.budgetPool, access.origin)
+		resolvedID := cmp.Or(modelDefID, x.modelDefinitionID)
+		wrapped, werr := usage.NewBudgeted(model, x.ledger, resolvedID, &usage.Attribution{
 			AgentID:        definition.ID,
 			PrincipalID:    access.principalID,
 			PrincipalClass: string(access.class),
 			BudgetPool:     budgetPool,
+			ScopeKey:       access.budgetScopeKey,
 		}, x.logger)
 		if werr != nil {
 			return nil, fmt.Errorf("wrap model with budget: %w", werr)
@@ -680,6 +736,30 @@ func (x *ADKExecutor) toolGate(callCtx context.Context, actx agent.Context, tool
 	raw, err := canonicalToolArguments(args)
 	if err != nil {
 		return codedError(turn.ErrorCodeRuntimeInternal, "failed to marshal tool arguments", err)
+	}
+	access := turnAccessFromContext(callCtx)
+	if access.restriction != nil {
+		if !slices.Contains(access.restriction.Allowed, toolName) {
+			return codedError(turn.ErrorCodePolicyDenied, fmt.Sprintf("tool %q is outside execution restriction", toolName), nil)
+		}
+		snap := x.snapshotOrCurrent(nil)
+		risk := snap.risks[toolName]
+		if access.restriction.DenyDestructive && risk == auratools.RiskDestructive {
+			return codedError(turn.ErrorCodePolicyDenied, fmt.Sprintf("destructive tool %q is denied by execution restriction", toolName), nil)
+		}
+		if access.restriction.DenyTrustGrant && risk == auratools.RiskTrustGrant {
+			return codedError(turn.ErrorCodePolicyDenied, fmt.Sprintf("trust-grant tool %q is denied by execution restriction", toolName), nil)
+		}
+		tainted := false
+		if tracker := turnTaintTrackerFromContext(callCtx); tracker != nil {
+			_, tainted = tracker.currentState()
+		}
+		if err := turn.CheckToolRestrictionArgs(toolName, raw, access.restriction, tainted); err != nil {
+			return codedError(turn.ErrorCodePolicyDenied, err.Error(), nil)
+		}
+		if len(access.restriction.AllowedDomains) > 0 {
+			callCtx = turn.WithAllowedDomains(callCtx, access.restriction.AllowedDomains)
+		}
 	}
 	decision, err := x.broker.Evaluate(callCtx, &approval.ToolRequest{
 		RequestID:   actx.InvocationID(),
@@ -775,6 +855,24 @@ func (x *ADKExecutor) executeBuiltinTool(callCtx context.Context, actx agent.Con
 	taintTracker := turnTaintTrackerFromContext(callCtx)
 	taintTracker.prepareCall(callCtx, slot, request, definition)
 	slot.TaintRecorded()
+	if access.restriction != nil {
+		if !slices.Contains(access.restriction.Allowed, definition.Name) {
+			return nil, codedError(turn.ErrorCodePolicyDenied, fmt.Sprintf("tool %q is outside execution restriction", definition.Name), nil)
+		}
+		if access.restriction.DenyDestructive && definition.Risk == auratools.RiskDestructive {
+			return nil, codedError(turn.ErrorCodePolicyDenied, fmt.Sprintf("destructive tool %q is denied by execution restriction", definition.Name), nil)
+		}
+		if access.restriction.DenyTrustGrant && definition.Risk == auratools.RiskTrustGrant {
+			return nil, codedError(turn.ErrorCodePolicyDenied, fmt.Sprintf("trust-grant tool %q is denied by execution restriction", definition.Name), nil)
+		}
+		if err := turn.CheckToolRestrictionArgs(definition.Name, raw, access.restriction, request.Tainted); err != nil {
+			return nil, codedError(turn.ErrorCodePolicyDenied, err.Error(), nil)
+		}
+		callCtx = turn.WithToolRestriction(callCtx, access.restriction)
+		if len(access.restriction.AllowedDomains) > 0 {
+			callCtx = turn.WithAllowedDomains(callCtx, access.restriction.AllowedDomains)
+		}
+	}
 	res, err := builtins.Execute(callCtx, request)
 	taintTracker.observeResult(definition, requestID, raw, res, err)
 	if err != nil {
@@ -1024,8 +1122,17 @@ func (x *ADKExecutor) toolsFor(definition *auraagent.Definition, class principal
 	listed := len(allowed) > 0
 	filtered := make([]tool.Tool, 0, len(snap.tools))
 	for _, t := range snap.tools {
-		if extra != nil && extra.restriction != nil && !slices.Contains(extra.restriction.Allowed, t.Name()) {
-			continue
+		if extra != nil && extra.restriction != nil {
+			if !slices.Contains(extra.restriction.Allowed, t.Name()) {
+				continue
+			}
+			risk := snap.risks[t.Name()]
+			if extra.restriction.DenyDestructive && risk == auratools.RiskDestructive {
+				continue
+			}
+			if extra.restriction.DenyTrustGrant && risk == auratools.RiskTrustGrant {
+				continue
+			}
 		}
 		if plugin, owned := snap.pluginTools[t.Name()]; owned {
 			if exposesPluginTool(definition, class, t.Name(), plugin) {

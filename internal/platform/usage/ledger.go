@@ -114,6 +114,7 @@ type ReserveRequest struct {
 	PrincipalID              string
 	PrincipalClass           string
 	BudgetPool               string
+	ScopeKey                 string
 	KnownInputTokens         int64
 	RequestedMaxOutputTokens int64
 }
@@ -125,6 +126,7 @@ type Reservation struct {
 	ModelDefinitionID  string
 	AgentID            string
 	BudgetPool         string
+	ScopeKey           string
 	WindowDay          string
 	WindowMonth        string
 	ReservedCostMicros int64
@@ -155,6 +157,17 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		return nil, err
 	}
 
+	scopeKey := strings.TrimSpace(req.ScopeKey)
+	scopeCapMicros, scopeCapFound, scopeEnabled, err := l.scopeCap(ctx, tx, scopeKey)
+	if err != nil {
+		return nil, err
+	}
+	if scopeCapFound && !scopeEnabled {
+		return nil, codedError(ErrorCodeScopeBudgetExceeded,
+			fmt.Sprintf("usage: scope %q budget is disabled", scopeKey), nil)
+	}
+	scopeCapsActive := scopeCapFound && scopeEnabled && scopeCapMicros > 0
+
 	now := l.now()
 	poolDailyCap, poolMonthlyCap, err := l.poolCaps(ctx, tx, pool)
 	if err != nil {
@@ -166,7 +179,7 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		return nil, err
 	}
 	if price == nil {
-		if l.capsEnabled() || poolCapsActive {
+		if l.capsEnabled() || poolCapsActive || scopeCapsActive {
 			return nil, codedError(ErrorCodePriceNotFound,
 				fmt.Sprintf("usage: no price for model definition %q in currency %q", req.ModelDefinitionID, l.currency), nil)
 		}
@@ -204,6 +217,21 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		}
 	}
 
+	if scopeCapsActive {
+		scopeBase, err := l.windowSum(ctx, tx, `r.scope_key = ?`, scopeKey)
+		if err != nil {
+			return nil, err
+		}
+		scopeUsed, err := addMicrosChecked(scopeBase, reserved)
+		if err != nil {
+			return nil, err
+		}
+		if scopeUsed > scopeCapMicros {
+			return nil, codedError(ErrorCodeScopeBudgetExceeded,
+				fmt.Sprintf("usage: scope %q budget %d exceeds cap %d", scopeKey, scopeUsed, scopeCapMicros), nil)
+		}
+	}
+
 	if l.capsEnabled() {
 		dayUsed, monthUsed, err := l.windowUsed(ctx, tx, day, month, reserved)
 		if err != nil {
@@ -227,10 +255,10 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 	attempt := req.Attempt
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO usage_reservation
-			(id, invocation_id, attempt, model_definition_id, agent_id, principal_id, principal_class, budget_pool, window_day, window_month,
+			(id, invocation_id, attempt, model_definition_id, agent_id, principal_id, principal_class, budget_pool, scope_key, window_day, window_month,
 			 reserved_cost_micros, reserved_tokens, state, expires_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, invocationID, attempt, req.ModelDefinitionID, nullableAgent(req.AgentID), nullable(req.PrincipalID), nullable(req.PrincipalClass), pool, day, month,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, invocationID, attempt, req.ModelDefinitionID, nullableAgent(req.AgentID), nullable(req.PrincipalID), nullable(req.PrincipalClass), pool, scopeKey, day, month,
 		reserved, reservedTokens, stateActive, fmtTime(expiresAt), fmtTime(now), fmtTime(now),
 	)
 	if err != nil {
@@ -269,6 +297,7 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		ModelDefinitionID:  req.ModelDefinitionID,
 		AgentID:            req.AgentID,
 		BudgetPool:         pool,
+		ScopeKey:           scopeKey,
 		WindowDay:          day,
 		WindowMonth:        month,
 		ReservedCostMicros: reserved,
@@ -320,10 +349,10 @@ func (l *Ledger) reservationByKey(ctx context.Context, q queryer, invocationID s
 		createdAt string
 	)
 	err = q.QueryRowContext(ctx, `
-		SELECT id, invocation_id, attempt, model_definition_id, COALESCE(agent_id, ''), budget_pool, window_day, window_month,
+		SELECT id, invocation_id, attempt, model_definition_id, COALESCE(agent_id, ''), budget_pool, scope_key, window_day, window_month,
 			reserved_cost_micros, state, expires_at, created_at
 		FROM usage_reservation WHERE invocation_id = ? AND attempt = ?`, invocationID, attempt).
-		Scan(&row.ID, &row.InvocationID, &row.Attempt, &row.ModelDefinitionID, &row.AgentID, &row.BudgetPool, &row.WindowDay, &row.WindowMonth,
+		Scan(&row.ID, &row.InvocationID, &row.Attempt, &row.ModelDefinitionID, &row.AgentID, &row.BudgetPool, &row.ScopeKey, &row.WindowDay, &row.WindowMonth,
 			&row.ReservedCostMicros, &row.State, &expiresAt, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -621,6 +650,38 @@ func (l *Ledger) capsEnabledForPool(ctx context.Context, pool string) bool {
 		return l.proactiveDailyCap > 0 || l.proactiveMonthCap > 0
 	}
 	return dailyCap > 0 || monthlyCap > 0
+}
+
+func (l *Ledger) capsEnabledForScope(ctx context.Context, pool, scopeKey string) bool {
+	if l.capsEnabledForPool(ctx, pool) {
+		return true
+	}
+	trimmed := strings.TrimSpace(scopeKey)
+	if trimmed == "" {
+		return false
+	}
+	_, found, _, err := l.scopeCap(ctx, sqlite.Conn(ctx, l.db), trimmed)
+	if err != nil {
+		return true
+	}
+	return found
+}
+
+func (l *Ledger) scopeCap(ctx context.Context, q queryer, scopeKey string) (capMicros int64, found, enabled bool, err error) {
+	if scopeKey == "" {
+		return 0, false, false, nil
+	}
+	var enabledInt int
+	err = q.QueryRowContext(ctx, `
+		SELECT cap_micros, enabled FROM usage_scope_cap WHERE scope_key = ?`, scopeKey).
+		Scan(&capMicros, &enabledInt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, false, nil
+	}
+	if err != nil {
+		return 0, false, false, fmt.Errorf("usage: read scope cap: %w", err)
+	}
+	return capMicros, true, enabledInt == 1, nil
 }
 
 func (l *Ledger) poolCaps(ctx context.Context, q queryer, pool string) (dailyCap, monthlyCap int64, err error) {

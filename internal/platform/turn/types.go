@@ -73,10 +73,16 @@ type TurnRequest struct {
 	JobID                string
 	WebOnly              bool
 	Timezone             string
+	BudgetPool           string
+	BudgetScopeKey       string
 }
 
 type ToolRestriction struct {
-	Allowed []string `json:"allowed"`
+	Allowed           []string `json:"allowed"`
+	AllowedRecipients []string `json:"allowed_recipients,omitempty"`
+	AllowedDomains    []string `json:"allowed_domains,omitempty"`
+	DenyDestructive   bool     `json:"deny_destructive,omitempty"`
+	DenyTrustGrant    bool     `json:"deny_trust_grant,omitempty"`
 }
 
 type SkillPin = runtimeingress.SkillPin

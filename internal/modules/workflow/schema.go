@@ -144,6 +144,77 @@ ALTER TABLE workflow_step_run ADD COLUMN private INTEGER NOT NULL DEFAULT 1 CHEC
 
 const stepLabelsStepVersion = 25
 
+const goalWorkflowStepSQL = `
+PRAGMA defer_foreign_keys = ON;
+
+CREATE TABLE workflow_approval_v62 (
+    definition_id TEXT NOT NULL,
+    definition_version INTEGER NOT NULL,
+    spec_sha256 TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('installed','proposal','routine','goal')),
+    agent_id TEXT,
+    approver_id TEXT NOT NULL,
+    proposal_id TEXT REFERENCES workflow_proposal(id),
+    source_definition_id TEXT,
+    source_definition_version INTEGER,
+    goal_id TEXT,
+    tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0,1)),
+    persona_pins TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(persona_pins)),
+    approved_at TEXT NOT NULL,
+    PRIMARY KEY (definition_id, definition_version),
+    FOREIGN KEY (definition_id, definition_version) REFERENCES workflow_definition(id, version) ON DELETE RESTRICT,
+    CHECK ((kind = 'proposal') = (proposal_id IS NOT NULL)),
+    CHECK ((kind = 'routine') = (source_definition_id IS NOT NULL AND source_definition_version IS NOT NULL)),
+    CHECK ((kind = 'goal') = (goal_id IS NOT NULL AND length(trim(goal_id)) > 0))
+);
+
+INSERT INTO workflow_approval_v62 (
+    definition_id, definition_version, spec_sha256, kind, agent_id, approver_id,
+    proposal_id, source_definition_id, source_definition_version, goal_id,
+    tainted, persona_pins, approved_at
+)
+SELECT
+    definition_id, definition_version, spec_sha256, kind, agent_id, approver_id,
+    proposal_id, source_definition_id, source_definition_version, NULL,
+    tainted, persona_pins, approved_at
+FROM workflow_approval;
+
+DROP TABLE workflow_approval;
+ALTER TABLE workflow_approval_v62 RENAME TO workflow_approval;
+
+CREATE TRIGGER workflow_approval_persona_pins_immutable
+BEFORE UPDATE OF persona_pins ON workflow_approval
+BEGIN
+    SELECT RAISE(ABORT, 'workflow_approval.persona_pins is immutable');
+END;
+
+ALTER TABLE workflow_run
+    ADD COLUMN budget_pool TEXT NOT NULL DEFAULT 'chat'
+    CHECK (budget_pool IN ('chat', 'proactive'));
+
+ALTER TABLE workflow_run
+    ADD COLUMN budget_scope_key TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE workflow_run
+    ADD COLUMN goal_id TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE workflow_run
+    ADD COLUMN tool_constraints_json TEXT NOT NULL DEFAULT ''
+    CHECK (tool_constraints_json = '' OR json_valid(tool_constraints_json));
+
+ALTER TABLE workflow_run
+    ADD COLUMN error_code TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX workflow_run_goal_idx
+    ON workflow_run(goal_id, status, updated_at);
+
+CREATE INDEX workflow_run_goal_completion_idx
+    ON workflow_run(status, updated_at)
+    WHERE length(goal_id) > 0 AND completion_notified_at IS NULL AND parent_run_id IS NULL;
+`
+
+const goalWorkflowStepVersion = 62
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "workflow",
@@ -152,6 +223,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: replyTargetStepVersion, SQL: replyTargetStepSQL},
 			{Version: personaPinsStepVersion, SQL: personaPinsStepSQL},
 			{Version: stepLabelsStepVersion, SQL: stepLabelsStepSQL},
+			{Version: goalWorkflowStepVersion, SQL: goalWorkflowStepSQL},
 		},
 	}
 }

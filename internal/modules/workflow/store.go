@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -18,6 +19,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 const (
@@ -191,6 +193,38 @@ type runCreate struct {
 	ClaimProposalID string
 }
 
+func cloneToolRestriction(r *turn.ToolRestriction) *turn.ToolRestriction {
+	if r == nil {
+		return nil
+	}
+	return &turn.ToolRestriction{
+		Allowed:           slices.Clone(r.Allowed),
+		AllowedRecipients: slices.Clone(r.AllowedRecipients),
+		AllowedDomains:    slices.Clone(r.AllowedDomains),
+		DenyDestructive:   r.DenyDestructive,
+		DenyTrustGrant:    r.DenyTrustGrant,
+	}
+}
+
+func encodeToolConstraints(r *turn.ToolRestriction) (string, error) {
+	if r == nil {
+		return "", nil
+	}
+	encoded, err := json.Marshal(r)
+	if err != nil {
+		return "", codedError(ErrorCodeInvalidArgument, "encode tool constraints: "+err.Error())
+	}
+	return string(encoded), nil
+}
+
+func decodeToolConstraints(raw string) (*turn.ToolRestriction, error) {
+	var out turn.ToolRestriction
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, codedError(ErrorCodeSpecInvalid, "decode tool constraints: "+err.Error())
+	}
+	return &out, nil
+}
+
 func (s *Store) createRun(ctx context.Context, create *runCreate) (*RunSummary, error) {
 	spec, origin := create.Spec, create.Origin
 	if !origin.Complete() {
@@ -199,13 +233,24 @@ func (s *Store) createRun(ctx context.Context, create *runCreate) (*RunSummary, 
 	if err := origin.Reply.Validate(); err != nil {
 		return nil, err
 	}
+	budgetPool := cmp.Or(origin.BudgetPool, usage.PoolChat)
+	if budgetPool != usage.PoolChat && budgetPool != usage.PoolProactive {
+		return nil, codedError(ErrorCodeInvalidArgument, "budget pool must be chat or proactive")
+	}
+	constraintsJSON, err := encodeToolConstraints(origin.ToolConstraints)
+	if err != nil {
+		return nil, err
+	}
 	encodedInput, err := json.Marshal(create.Input)
 	if err != nil {
 		return nil, codedError(ErrorCodeSpecInvalid, "encode run input: "+err.Error())
 	}
 	now := time.Now().UTC()
+	copiedOrigin := *origin
+	copiedOrigin.BudgetPool = budgetPool
+	copiedOrigin.ToolConstraints = cloneToolRestriction(origin.ToolConstraints)
 	summary := &RunSummary{
-		Origin:            *origin,
+		Origin:            copiedOrigin,
 		ID:                s.newRunID(),
 		DefinitionID:      spec.ID,
 		DefinitionVersion: spec.Version,
@@ -228,13 +273,14 @@ func (s *Store) createRun(ctx context.Context, create *runCreate) (*RunSummary, 
 			return sqlite.Classify(fmt.Errorf("create run session: %w", err))
 		}
 		if _, err := q.ExecContext(ctx,
-			`INSERT INTO workflow_run (id, definition_id, definition_version, durable_key, goal, input_json, status, created_at, updated_at, principal_id, principal_class, agent_id, origin_session_id, reply_channel, reply_account, reply_channel_id, reply_thread_id, tainted, parent_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO workflow_run (id, definition_id, definition_version, durable_key, goal, input_json, status, created_at, updated_at, principal_id, principal_class, agent_id, origin_session_id, reply_channel, reply_account, reply_channel_id, reply_thread_id, tainted, parent_run_id, budget_pool, budget_scope_key, goal_id, tool_constraints_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			summary.ID, summary.DefinitionID, summary.DefinitionVersion, summary.DurableKey, summary.Goal,
 			string(encodedInput), summary.Status,
 			summary.CreatedAt.Format(time.RFC3339Nano), summary.UpdatedAt.Format(time.RFC3339Nano),
 			nullable(summary.Origin.PrincipalID), nullable(summary.Origin.PrincipalClass), nullable(summary.Origin.AgentID), nullable(summary.Origin.SessionID),
 			nullable(summary.Origin.Reply.Channel), nullable(summary.Origin.Reply.Account), nullable(summary.Origin.Reply.ChannelID), nullable(summary.Origin.Reply.ThreadID),
 			summary.Origin.Tainted, nullable(summary.ParentRunID),
+			summary.Origin.BudgetPool, summary.Origin.BudgetScopeKey, summary.Origin.GoalID, constraintsJSON,
 		); err != nil {
 			return sqlite.Classify(fmt.Errorf("insert run: %w", err))
 		}
@@ -343,18 +389,26 @@ func claimProposalRun(ctx context.Context, q sqlite.Querier, proposalID, runID s
 
 func (s *Store) Run(ctx context.Context, runID string) (*RunSummary, error) {
 	var summary RunSummary
-	var createdAt, updatedAt string
+	var createdAt, updatedAt, constraintsRaw string
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
 		`SELECT id, definition_id, definition_version, COALESCE(durable_key, ''), goal, status, created_at, updated_at,
 			`+runOriginColumns+` FROM workflow_run WHERE id = ?`,
 		runID,
 	).Scan(&summary.ID, &summary.DefinitionID, &summary.DefinitionVersion, &summary.DurableKey, &summary.Goal, &summary.Status, &createdAt, &updatedAt,
-		&summary.Origin.PrincipalID, &summary.Origin.PrincipalClass, &summary.Origin.AgentID, &summary.Origin.SessionID, &summary.Origin.Reply.Channel, &summary.Origin.Reply.Account, &summary.Origin.Reply.ChannelID, &summary.Origin.Reply.ThreadID, &summary.Origin.Tainted, &summary.ParentRunID)
+		&summary.Origin.PrincipalID, &summary.Origin.PrincipalClass, &summary.Origin.AgentID, &summary.Origin.SessionID, &summary.Origin.Reply.Channel, &summary.Origin.Reply.Account, &summary.Origin.Reply.ChannelID, &summary.Origin.Reply.ThreadID, &summary.Origin.Tainted, &summary.ParentRunID,
+		&summary.Origin.BudgetPool, &summary.Origin.BudgetScopeKey, &summary.Origin.GoalID, &constraintsRaw, &summary.ErrorCode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, codedError(ErrorCodeRunNotFound, "run "+runID+" is not registered")
 	}
 	if err != nil {
 		return nil, sqlite.Classify(fmt.Errorf("read run: %w", err))
+	}
+	if strings.TrimSpace(constraintsRaw) != "" {
+		constraints, err := decodeToolConstraints(constraintsRaw)
+		if err != nil {
+			return nil, err
+		}
+		summary.Origin.ToolConstraints = constraints
 	}
 	summary.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
 	summary.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)
@@ -426,6 +480,31 @@ func (s *Store) Steps(ctx context.Context, runID string) ([]*StepRun, error) {
 		return nil, sqlite.Classify(fmt.Errorf("iterate steps: %w", err))
 	}
 	return steps, nil
+}
+
+func (s *Store) SetRunFailure(ctx context.Context, runID, errorCode string) error {
+	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE workflow_run SET status = ?, error_code = ?, updated_at = ? WHERE id = ? AND status NOT IN (?, ?, ?)`,
+		RunFailed, errorCode, time.Now().UTC().Format(time.RFC3339Nano), runID, RunSucceeded, RunFailed, RunCancelled,
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("update run failure: %w", err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("read run failure update: %w", err))
+	}
+	if affected == 0 {
+		var existing string
+		err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `SELECT status FROM workflow_run WHERE id = ?`, runID).Scan(&existing)
+		if errors.Is(err, sql.ErrNoRows) {
+			return codedError(ErrorCodeRunNotFound, "run "+runID+" is not registered")
+		}
+		if err != nil {
+			return sqlite.Classify(fmt.Errorf("check run status: %w", err))
+		}
+	}
+	return nil
 }
 
 func (s *Store) SetRunStatus(ctx context.Context, runID, status string) error {
@@ -557,13 +636,14 @@ func nullable(value string) any {
 }
 
 const runOriginColumns = `COALESCE(principal_id, ''), COALESCE(principal_class, ''), COALESCE(agent_id, ''), COALESCE(origin_session_id, ''),
-	COALESCE(reply_channel, ''), COALESCE(reply_account, ''), COALESCE(reply_channel_id, ''), COALESCE(reply_thread_id, ''), tainted, COALESCE(parent_run_id, '')`
+	COALESCE(reply_channel, ''), COALESCE(reply_account, ''), COALESCE(reply_channel_id, ''), COALESCE(reply_thread_id, ''), tainted, COALESCE(parent_run_id, ''),
+	budget_pool, budget_scope_key, goal_id, tool_constraints_json, error_code`
 
 const MaxCompletionAttempts = 5
 
 func (s *Store) PendingCompletions(ctx context.Context, limit int) ([]*RunSummary, error) {
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `SELECT id, definition_id, definition_version, COALESCE(durable_key, ''), goal, status, created_at, updated_at, `+runOriginColumns+`
-		FROM workflow_run WHERE origin_session_id IS NOT NULL AND completion_notified_at IS NULL AND parent_run_id IS NULL AND status IN (?, ?, ?)
+		FROM workflow_run WHERE (origin_session_id IS NOT NULL OR length(goal_id) > 0) AND completion_notified_at IS NULL AND parent_run_id IS NULL AND status IN (?, ?, ?)
 		ORDER BY updated_at, id LIMIT ?`, RunSucceeded, RunFailed, RunCancelled, limit)
 	if err != nil {
 		return nil, sqlite.Classify(fmt.Errorf("list pending completions: %w", err))
@@ -572,10 +652,18 @@ func (s *Store) PendingCompletions(ctx context.Context, limit int) ([]*RunSummar
 	var runs []*RunSummary
 	for rows.Next() {
 		var summary RunSummary
-		var createdAt, updatedAt string
+		var createdAt, updatedAt, constraintsRaw string
 		if err := rows.Scan(&summary.ID, &summary.DefinitionID, &summary.DefinitionVersion, &summary.DurableKey, &summary.Goal, &summary.Status, &createdAt, &updatedAt,
-			&summary.Origin.PrincipalID, &summary.Origin.PrincipalClass, &summary.Origin.AgentID, &summary.Origin.SessionID, &summary.Origin.Reply.Channel, &summary.Origin.Reply.Account, &summary.Origin.Reply.ChannelID, &summary.Origin.Reply.ThreadID, &summary.Origin.Tainted, &summary.ParentRunID); err != nil {
+			&summary.Origin.PrincipalID, &summary.Origin.PrincipalClass, &summary.Origin.AgentID, &summary.Origin.SessionID, &summary.Origin.Reply.Channel, &summary.Origin.Reply.Account, &summary.Origin.Reply.ChannelID, &summary.Origin.Reply.ThreadID, &summary.Origin.Tainted, &summary.ParentRunID,
+			&summary.Origin.BudgetPool, &summary.Origin.BudgetScopeKey, &summary.Origin.GoalID, &constraintsRaw, &summary.ErrorCode); err != nil {
 			return nil, sqlite.Classify(fmt.Errorf("scan pending completion: %w", err))
+		}
+		if strings.TrimSpace(constraintsRaw) != "" {
+			constraints, err := decodeToolConstraints(constraintsRaw)
+			if err != nil {
+				return nil, err
+			}
+			summary.Origin.ToolConstraints = constraints
 		}
 		summary.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
 		summary.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)

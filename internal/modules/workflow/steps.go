@@ -23,6 +23,7 @@ func (e *stepExecution) run(ctx context.Context) error {
 	e.statuses = map[string]string{}
 	e.labels = newLabelLedger()
 	e.failedStep = ""
+	e.failedCode = ""
 	done := make(map[string]chan struct{}, len(e.graph.Order))
 	for _, stepID := range e.graph.Order {
 		done[stepID] = make(chan struct{})
@@ -44,11 +45,13 @@ func (e *stepExecution) run(ctx context.Context) error {
 		}
 		return err
 	}
-	terminal := RunSucceeded
 	if e.failedStep != "" {
-		terminal = RunFailed
+		if err := e.interpreter.store.SetRunFailure(persistCtx, e.runID, e.failedCode); err != nil {
+			return err
+		}
+		return nil
 	}
-	if err := e.interpreter.store.SetRunStatus(persistCtx, e.runID, terminal); err != nil {
+	if err := e.interpreter.store.SetRunStatus(persistCtx, e.runID, RunSucceeded); err != nil {
 		return err
 	}
 	return nil
@@ -487,7 +490,10 @@ func (e *stepExecution) terminal(ctx context.Context, stepID string, update *ste
 
 func (e *stepExecution) failRun(ctx context.Context, stepID string, err error) {
 	e.mu.Lock()
-	e.failedStep = stepID
+	if e.failedStep == "" {
+		e.failedStep = stepID
+		e.failedCode = string(failureCode(err))
+	}
 	e.statuses[stepID] = StepFailed
 	e.mu.Unlock()
 	if e.interpreter.options.Logger != nil {
@@ -654,7 +660,8 @@ func finalFailure(code string) bool {
 	switch ErrorCode(code) {
 	case ErrorCodeApprovalRejected, ErrorCodeApprovalMissing, ErrorCodeApprovalSpent, ErrorCodePlanUnshowable,
 		ErrorCodeCapabilityExceeded, ErrorCodePersonaMissing, ErrorCodeSessionInvalid, ErrorCodeExecutorInvalid,
-		ErrorCodeNotPermitted, ErrorCodeBudgetExhausted, ErrorCodeToolUnavailable:
+		ErrorCodeNotPermitted, ErrorCodeBudgetExhausted, ErrorCodePoolBudgetExhausted, ErrorCodeScopeBudgetExhausted,
+		ErrorCodeToolUnavailable:
 		return true
 	default:
 		return false

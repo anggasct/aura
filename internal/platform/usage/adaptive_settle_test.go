@@ -65,7 +65,7 @@ func TestBudgetedSettlesAgainstActualModelDefinitionID(t *testing.T) {
 			CustomMetadata: map[string]any{"model_definition_id": "fast_def"},
 		},
 	}
-	wrapped, err := NewBudgeted(inner, ledger, "primary", Attribution{AgentID: "main", PrincipalID: "owner", PrincipalClass: "owner"}, slog.New(slog.DiscardHandler))
+	wrapped, err := NewBudgeted(inner, ledger, "primary", &Attribution{AgentID: "main", PrincipalID: "owner", PrincipalClass: "owner"}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewBudgeted: %v", err)
 	}

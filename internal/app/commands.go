@@ -909,6 +909,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			Models:      modelSourceOrNil(a.models),
 			ModelConfig: cfg.Models,
 			ModelRoutes: cfg.ModelRoutes,
+			UsageLedger: usageLedger,
 			Store:       summaryStore,
 			Events:      turnstore.NewSessionService(a.db),
 			Logger:      a.logger,

@@ -32,6 +32,32 @@ func (n *CompletionNotifier) completionText(ctx context.Context, message string,
 	return message + "\n\n" + result
 }
 
+func (n *CompletionNotifier) completionOutcome(ctx context.Context, run *RunSummary) (string, bool) {
+	spec, err := n.runs.Definition(ctx, run.DefinitionID, run.DefinitionVersion)
+	if err != nil {
+		return "", false
+	}
+	steps, err := n.runs.Steps(ctx, run.ID)
+	if err != nil {
+		return "", false
+	}
+	tainted := false
+	for _, s := range steps {
+		if s.Status == StepSucceeded && s.Tainted {
+			tainted = true
+			break
+		}
+	}
+	if run.Status != RunSucceeded {
+		return "", tainted
+	}
+	step, text := lastProducingStep(spec, steps)
+	if step == nil {
+		return "", tainted
+	}
+	return boundResult(text, run.ID), tainted || step.Tainted
+}
+
 func (n *CompletionNotifier) completionResult(ctx context.Context, run *RunSummary) (string, error) {
 	spec, err := n.runs.Definition(ctx, run.DefinitionID, run.DefinitionVersion)
 	if err != nil {

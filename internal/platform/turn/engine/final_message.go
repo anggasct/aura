@@ -49,6 +49,8 @@ func (e *Engine) endOf(ctxErr, execErr error) turnEnd {
 		code, ok := fault.CodeOf[turn.ErrorCode](execErr)
 		if !ok {
 			switch {
+			case fault.HasCode(execErr, usage.ErrorCodeScopeBudgetExceeded):
+				code = turn.ErrorCodeScopeBudgetExhausted
 			case fault.HasCode(execErr, usage.ErrorCodePoolBudgetExceeded), fault.HasCode(execErr, usage.ErrorCodeBudgetExceeded):
 				code = turn.ErrorCodeBudgetExhausted
 			default:

@@ -114,6 +114,9 @@ type turnAccess struct {
 	webOnlyRelief       bool
 	contentTaintTracked bool
 	visionSupported     bool
+	budgetPool          string
+	budgetScopeKey      string
+	restriction         *turn.ToolRestriction
 }
 
 func (x *ADKExecutor) withTurnAccess(ctx context.Context, req *turn.TurnRequest, agentID string) context.Context {
@@ -132,6 +135,9 @@ func (x *ADKExecutor) withTurnAccess(ctx context.Context, req *turn.TurnRequest,
 		unattended:          x.turnKind(req.Origin) == operation.TurnUnattended,
 		webOnlyRelief:       req.WebOnly && req.JobTaint == "",
 		contentTaintTracked: true,
+		budgetPool:          req.BudgetPool,
+		budgetScopeKey:      req.BudgetScopeKey,
+		restriction:         req.ToolRestriction,
 	}
 	return context.WithValue(ctx, turnAccessContextKey{}, access)
 }
@@ -144,6 +150,12 @@ func turnAccessFromContext(ctx context.Context) turnAccess {
 func withTurnVisionSupported(ctx context.Context, supported bool) context.Context {
 	access := turnAccessFromContext(ctx)
 	access.visionSupported = supported
+	return context.WithValue(ctx, turnAccessContextKey{}, access)
+}
+
+func withTurnRestriction(ctx context.Context, restriction *turn.ToolRestriction) context.Context {
+	access := turnAccessFromContext(ctx)
+	access.restriction = restriction
 	return context.WithValue(ctx, turnAccessContextKey{}, access)
 }
 

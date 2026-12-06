@@ -118,7 +118,7 @@ func workflowTrustLabel(kind ApprovalKind) (approval.TrustLabel, error) {
 	switch kind {
 	case ApprovalInstalled:
 		return approval.TrustTrustedConfiguration, nil
-	case ApprovalProposal, ApprovalRoutine:
+	case ApprovalProposal, ApprovalRoutine, ApprovalGoal:
 		return approval.TrustDerivedUntrusted, nil
 	default:
 		return "", codedError(ErrorCodeApprovalMissing, "workflow approval has no known kind")
@@ -200,6 +200,12 @@ func (r *ToolStepRunner) attaches(ctx context.Context, call *StepCall, request *
 	if !request.Tainted {
 		return true, nil
 	}
+	if call.Approval.Kind == ApprovalGoal {
+		if call.Origin.GoalID != "" && call.Approval.GoalID == call.Origin.GoalID && call.Origin.ToolConstraints != nil {
+			return true, nil
+		}
+		return false, nil
+	}
 	if call.Approval.Kind == ApprovalProposal && call.Approval.Tainted {
 		return true, r.ownsProposalRun(ctx, call)
 	}
@@ -237,6 +243,20 @@ func (r *ToolStepRunner) prepare(ctx context.Context, call *StepCall, toolID str
 	}
 	if definition.Operation != "" {
 		return nil, codedError(ErrorCodeCapabilityExceeded, "tool "+toolID+" is an operation tool and cannot run as a workflow step")
+	}
+	if call.Origin.ToolConstraints != nil {
+		if !slices.Contains(call.Origin.ToolConstraints.Allowed, toolID) {
+			return nil, codedError(ErrorCodeCapabilityExceeded, "tool "+toolID+" is outside the goal envelope")
+		}
+		if call.Origin.ToolConstraints.DenyDestructive && definition.Risk == tools.RiskDestructive {
+			return nil, codedError(ErrorCodeCapabilityExceeded, "destructive tool "+toolID+" is denied by the goal envelope")
+		}
+		if call.Origin.ToolConstraints.DenyTrustGrant && definition.Risk == tools.RiskTrustGrant {
+			return nil, codedError(ErrorCodeCapabilityExceeded, "trust-grant tool "+toolID+" is denied by the goal envelope")
+		}
+		if err := turn.CheckToolRestrictionArgs(toolID, args, call.Origin.ToolConstraints, call.Origin.Tainted || call.Approval.Tainted); err != nil {
+			return nil, codedError(ErrorCodeCapabilityExceeded, err.Error())
+		}
 	}
 	if definition.Channel == principal.ChannelEmail {
 		if err := checkEmailStepAccess(call.StepID, args, call.Origin.AgentID, principal.ParseClass(call.Origin.PrincipalClass), r.emailAccount); err != nil {
@@ -305,6 +325,9 @@ func (r *ToolStepRunner) Invoke(ctx context.Context, toolID string, args json.Ra
 	request, err := r.prepare(ctx, &call, toolID, args)
 	if err != nil {
 		return ToolStepResult{}, r.refused(ctx, &call, toolID, err)
+	}
+	if call.Origin.ToolConstraints != nil && len(call.Origin.ToolConstraints.AllowedDomains) > 0 {
+		ctx = turn.WithAllowedDomains(ctx, call.Origin.ToolConstraints.AllowedDomains)
 	}
 	result, err := r.execute(ctx, request)
 	if err != nil {

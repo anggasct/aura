@@ -80,14 +80,36 @@ func (x *ADKExecutor) builtinsFor(name string) BuiltinToolExecutor {
 
 func (x *ADKExecutor) listedOperationTools(definition *auraagent.Definition, class principal.Class, origin turn.Origin, extra *turnContext, allowed []string) []tool.Tool {
 	binding := x.binding()
-	if binding == nil || extra.restriction != nil || !x.ownerTurn(definition, class, origin) {
+	if binding == nil || !x.ownerTurn(definition, class, origin) {
 		return nil
+	}
+	var riskByName map[string]auratools.Risk
+	if extra != nil && extra.restriction != nil && (extra.restriction.DenyDestructive || extra.restriction.DenyTrustGrant) && binding.executor != nil {
+		defs := binding.executor.Definitions()
+		riskByName = make(map[string]auratools.Risk, len(defs))
+		for i := range defs {
+			riskByName[defs[i].Name] = defs[i].Risk
+		}
 	}
 	var listed []tool.Tool
 	for _, name := range binding.order {
-		if slices.Contains(allowed, name) {
-			listed = append(listed, binding.tools[name])
+		if !slices.Contains(allowed, name) {
+			continue
 		}
+		if extra != nil && extra.restriction != nil {
+			if !slices.Contains(extra.restriction.Allowed, name) {
+				continue
+			}
+			if risk, ok := riskByName[name]; ok {
+				if extra.restriction.DenyDestructive && risk == auratools.RiskDestructive {
+					continue
+				}
+				if extra.restriction.DenyTrustGrant && risk == auratools.RiskTrustGrant {
+					continue
+				}
+			}
+		}
+		listed = append(listed, binding.tools[name])
 	}
 	return listed
 }

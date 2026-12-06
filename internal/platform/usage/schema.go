@@ -62,12 +62,30 @@ CREATE TABLE usage_pool_cap (
 );
 `
 
+const scopeSchemaStepVersion = 61
+
+const scopeSchemaStep61SQL = `
+ALTER TABLE usage_reservation
+    ADD COLUMN scope_key TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX usage_reservation_scope_state_idx
+    ON usage_reservation(scope_key, state);
+
+CREATE TABLE usage_scope_cap (
+    scope_key TEXT PRIMARY KEY CHECK (length(trim(scope_key)) > 0),
+    cap_micros INTEGER NOT NULL CHECK (cap_micros > 0),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0)
+);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "usage",
 		SQL:  schemaSQL,
 		Steps: []sqlite.Step{
 			{Version: poolSchemaStepVersion, SQL: poolSchemaStep58SQL},
+			{Version: scopeSchemaStepVersion, SQL: scopeSchemaStep61SQL},
 		},
 	}
 }

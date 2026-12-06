@@ -20,6 +20,54 @@ type Attribution struct {
 	PrincipalID    string
 	PrincipalClass string
 	BudgetPool     string
+	ScopeKey       string
+}
+
+type attributionContextKey struct{}
+
+func WithAttribution(ctx context.Context, attr *Attribution) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if attr == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, attributionContextKey{}, *attr)
+}
+
+func AttributionFromContext(ctx context.Context) (Attribution, bool) {
+	if ctx == nil {
+		return Attribution{}, false
+	}
+	attr, ok := ctx.Value(attributionContextKey{}).(Attribution)
+	return attr, ok
+}
+
+func mergeAttribution(ctx context.Context, base *Attribution) Attribution {
+	var out Attribution
+	if base != nil {
+		out = *base
+	}
+	override, ok := AttributionFromContext(ctx)
+	if !ok {
+		return out
+	}
+	if override.AgentID != "" {
+		out.AgentID = override.AgentID
+	}
+	if override.PrincipalID != "" {
+		out.PrincipalID = override.PrincipalID
+	}
+	if override.PrincipalClass != "" {
+		out.PrincipalClass = override.PrincipalClass
+	}
+	if override.BudgetPool != "" {
+		out.BudgetPool = override.BudgetPool
+	}
+	if override.ScopeKey != "" {
+		out.ScopeKey = override.ScopeKey
+	}
+	return out
 }
 
 type Budgeted struct {
@@ -31,7 +79,7 @@ type Budgeted struct {
 	attempts          atomic.Int64
 }
 
-func NewBudgeted(inner adkmodel.LLM, ledger *Ledger, modelDefinitionID string, attribution Attribution, logger *slog.Logger) (adkmodel.LLM, error) {
+func NewBudgeted(inner adkmodel.LLM, ledger *Ledger, modelDefinitionID string, attribution *Attribution, logger *slog.Logger) (adkmodel.LLM, error) {
 	if inner == nil {
 		return nil, codedError(ErrorCodeInvalidArgument, "usage: inner model must not be nil", nil)
 	}
@@ -44,7 +92,11 @@ func NewBudgeted(inner adkmodel.LLM, ledger *Ledger, modelDefinitionID string, a
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Budgeted{inner: inner, ledger: ledger, modelDefinitionID: modelDefinitionID, attribution: attribution, logger: logger}, nil
+	var attr Attribution
+	if attribution != nil {
+		attr = *attribution
+	}
+	return &Budgeted{inner: inner, ledger: ledger, modelDefinitionID: modelDefinitionID, attribution: attr, logger: logger}, nil
 }
 
 func (b *Budgeted) Name() string {
@@ -58,7 +110,8 @@ func (b *Budgeted) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest
 			yield(nil, err)
 			return
 		}
-		inputTokens, err := estimateInputTokens(req, b.ledger.capsEnabledForPool(ctx, b.attribution.BudgetPool))
+		attr := mergeAttribution(ctx, &b.attribution)
+		inputTokens, err := estimateInputTokens(req, b.ledger.capsEnabledForScope(ctx, attr.BudgetPool, attr.ScopeKey))
 		if err != nil {
 			yield(nil, err)
 			return
@@ -67,10 +120,11 @@ func (b *Budgeted) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest
 			InvocationID:             invocationID,
 			Attempt:                  attempt,
 			ModelDefinitionID:        b.modelDefinitionID,
-			AgentID:                  b.attribution.AgentID,
-			PrincipalID:              b.attribution.PrincipalID,
-			PrincipalClass:           b.attribution.PrincipalClass,
-			BudgetPool:               b.attribution.BudgetPool,
+			AgentID:                  attr.AgentID,
+			PrincipalID:              attr.PrincipalID,
+			PrincipalClass:           attr.PrincipalClass,
+			BudgetPool:               attr.BudgetPool,
+			ScopeKey:                 attr.ScopeKey,
 			KnownInputTokens:         inputTokens,
 			RequestedMaxOutputTokens: requestedMaxOutput(req),
 		})

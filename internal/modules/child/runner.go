@@ -601,6 +601,14 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 	defaultDefID, defaultModel := r.resolveModelFor(projection)
 	actualModel := defaultModel
 	turnReq := childTurnRequest(sessionID, strings.TrimSpace(req.ChildID), generation, task, deadline, projection)
+	if attr, ok := aurausage.AttributionFromContext(ctx); ok {
+		if turnReq.BudgetPool == "" {
+			turnReq.BudgetPool = attr.BudgetPool
+		}
+		if turnReq.BudgetScopeKey == "" {
+			turnReq.BudgetScopeKey = attr.ScopeKey
+		}
+	}
 	var texts []string
 	var tokens int64
 	var cost int64
@@ -638,7 +646,12 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 			at := time.Now().UTC()
 			recordEventUsage(&ev, at)
 			partial := partialUsageResult(sessionID, actualModel, tokens, cost, at, projection)
-			if fault.HasCode(err, turn.ErrorCodeBudgetExhausted) || fault.HasCode(err, aurausage.ErrorCodeBudgetExceeded) || errors.Is(err, aurausage.ErrBudgetExceeded) {
+			if fault.HasCode(err, turn.ErrorCodeBudgetExhausted) ||
+				fault.HasCode(err, turn.ErrorCodeScopeBudgetExhausted) ||
+				fault.HasCode(err, aurausage.ErrorCodeBudgetExceeded) ||
+				fault.HasCode(err, aurausage.ErrorCodePoolBudgetExceeded) ||
+				fault.HasCode(err, aurausage.ErrorCodeScopeBudgetExceeded) ||
+				errors.Is(err, aurausage.ErrBudgetExceeded) {
 				return partial, fault.Wrap(ErrorCodeBudgetExceeded, "child budget is exceeded", err)
 			}
 			return partial, err
@@ -890,6 +903,12 @@ type childProjection struct {
 	maxTools          int
 	tokensUsed        int64
 	costMicros        int64
+	budgetPool        string
+	budgetScopeKey    string
+	allowedRecipients []string
+	allowedDomains    []string
+	denyDestructive   bool
+	denyTrustGrant    bool
 	parentTainted     bool
 	parentTaintSource string
 }
@@ -909,19 +928,27 @@ func childTurnRequest(sessionID, childID string, generation int, task string, de
 		remainingTokens = max(projection.maxTokens-projection.tokensUsed, 0)
 	}
 	return &turn.TurnRequest{
-		TurnID:          turnID,
-		SessionID:       sessionID,
-		PrincipalID:     projection.ownerID,
-		PrincipalClass:  principal.ClassForPrincipal(projection.ownerID),
-		Origin:          turn.OriginChild,
-		Parts:           []runtimeingress.InputPart{{Text: task}},
-		IdempotencyKey:  turnID,
-		Deadline:        deadline,
-		Budget:          turn.Budget{MaxTokens: remainingTokens, MaxTools: projection.maxTools},
-		AgentID:         projection.agentID,
-		Knowledge:       slices.Clone(projection.knowledge),
-		InputTainted:    projection.parentTainted,
-		ToolRestriction: &turn.ToolRestriction{Allowed: projection.grantNames()},
+		TurnID:         turnID,
+		SessionID:      sessionID,
+		PrincipalID:    projection.ownerID,
+		PrincipalClass: principal.ClassForPrincipal(projection.ownerID),
+		Origin:         turn.OriginChild,
+		Parts:          []runtimeingress.InputPart{{Text: task}},
+		IdempotencyKey: turnID,
+		Deadline:       deadline,
+		Budget:         turn.Budget{MaxTokens: remainingTokens, MaxTools: projection.maxTools},
+		BudgetPool:     projection.budgetPool,
+		BudgetScopeKey: projection.budgetScopeKey,
+		AgentID:        projection.agentID,
+		Knowledge:      slices.Clone(projection.knowledge),
+		InputTainted:   projection.parentTainted,
+		ToolRestriction: &turn.ToolRestriction{
+			Allowed:           projection.grantNames(),
+			AllowedRecipients: slices.Clone(projection.allowedRecipients),
+			AllowedDomains:    slices.Clone(projection.allowedDomains),
+			DenyDestructive:   projection.denyDestructive,
+			DenyTrustGrant:    projection.denyTrustGrant,
+		},
 	}
 }
 
@@ -1066,6 +1093,12 @@ func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*
 		projection.maxTokens = budget.MaxTokens
 		projection.maxCost = budget.MaxCost
 		projection.maxTools = budget.MaxTools
+		projection.budgetPool = budget.BudgetPool
+		projection.budgetScopeKey = budget.BudgetScopeKey
+		projection.allowedRecipients = slices.Clone(budget.AllowedRecipients)
+		projection.allowedDomains = slices.Clone(budget.AllowedDomains)
+		projection.denyDestructive = budget.DenyDestructive
+		projection.denyTrustGrant = budget.DenyTrustGrant
 	}
 	if r.personas != nil && hasKnowledgeGrant(projection.grants) {
 		class := principal.ClassForPrincipal(projection.ownerID)

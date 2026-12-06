@@ -19,6 +19,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
+	aurausage "github.com/anggasct/aura/internal/platform/usage"
 )
 
 const (
@@ -292,6 +293,17 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 
 	now := p.deps.Now().UTC()
 	replyCtxJSON := normalizeReplyContextJSON(request.ReplyContext)
+	budget := Budget{MaxTokens: budgetTokens, MaxCost: args.BudgetCost, MaxTools: budgetTools, Timeout: timeout}
+	if attr, ok := aurausage.AttributionFromContext(ctx); ok {
+		budget.BudgetPool = attr.BudgetPool
+		budget.BudgetScopeKey = attr.ScopeKey
+	}
+	if restriction := turn.ToolRestrictionFrom(ctx); restriction != nil {
+		budget.AllowedRecipients = slices.Clone(restriction.AllowedRecipients)
+		budget.AllowedDomains = slices.Clone(restriction.AllowedDomains)
+		budget.DenyDestructive = restriction.DenyDestructive
+		budget.DenyTrustGrant = restriction.DenyTrustGrant
+	}
 	spec := &Spec{
 		ID:                     childID,
 		IdempotencyKey:         strings.TrimSpace(args.IdempotencyKey),
@@ -306,7 +318,7 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 		References:             args.References,
 		RequestedGrants:        requestedGrants,
 		AgentID:                targetAgent,
-		Budget:                 Budget{MaxTokens: budgetTokens, MaxCost: args.BudgetCost, MaxTools: budgetTools, Timeout: timeout},
+		Budget:                 budget,
 		Background:             args.Background,
 		ParentOrigin:           string(request.Origin),
 		ParentReplyContextJSON: replyCtxJSON,

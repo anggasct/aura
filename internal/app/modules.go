@@ -222,6 +222,7 @@ func (b *build) buildCompaction(ctx context.Context) error {
 		Models:      b.models,
 		ModelConfig: b.cfg.Models,
 		ModelRoutes: b.cfg.ModelRoutes,
+		UsageLedger: b.ledger,
 		Store:       store,
 		Events:      b.sessions,
 		Logger:      b.logger,
@@ -5709,15 +5710,16 @@ func effectiveToolBudget(budget runtimeadk.ToolBudget) runtimeadk.ToolBudget {
 }
 
 type agentStepExecutorInput struct {
-	models     runtimeadk.ModelSource
-	modelName  string
-	sessions   runtimeadk.SessionPort
-	builtin    runtimeadk.BuiltinToolExecutor
-	ledger     *usage.Ledger
-	registry   *auraagent.Registry
-	routeModel func(route string) (string, error)
-	toolBudget runtimeadk.ToolBudget
-	logger     *slog.Logger
+	models        runtimeadk.ModelSource
+	modelName     string
+	sessions      runtimeadk.SessionPort
+	builtin       runtimeadk.BuiltinToolExecutor
+	ledger        *usage.Ledger
+	registry      *auraagent.Registry
+	routeModel    func(route string) (string, error)
+	routeModelDef func(route string) (string, error)
+	toolBudget    runtimeadk.ToolBudget
+	logger        *slog.Logger
 }
 
 func newAgentStepExecutor(in *agentStepExecutorInput) (*runtimeadk.ADKExecutor, error) {
@@ -5725,6 +5727,9 @@ func newAgentStepExecutor(in *agentStepExecutorInput) (*runtimeadk.ADKExecutor, 
 		runtimeadk.WithToolBudget(effectiveToolBudget(in.toolBudget)),
 		runtimeadk.WithBudgetLedger(in.ledger, "primary"),
 		runtimeadk.WithAgentResolver(in.registry, in.routeModel),
+	}
+	if in.routeModelDef != nil {
+		opts = append(opts, runtimeadk.WithModelDefinitionResolver(in.routeModelDef))
 	}
 	readOnly, err := newReadOnlyAgentStepTools(in.builtin)
 	if err != nil {
@@ -5736,10 +5741,15 @@ func newAgentStepExecutor(in *agentStepExecutorInput) (*runtimeadk.ADKExecutor, 
 	return runtimeadk.NewADKExecutor("aura", in.modelName, in.models, in.sessions, terminal.DenyPolicy{}, nil, in.logger, opts...)
 }
 
+func (b *build) routeModelDefinition(route string) (string, error) {
+	defID, _, err := model.RouteModelDefinition(b.cfg.Models, b.cfg.ModelRoutes, route)
+	return defID, err
+}
+
 func (b *build) newAgentStepExecutor() (*runtimeadk.ADKExecutor, error) {
 	return newAgentStepExecutor(&agentStepExecutorInput{
 		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
-		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel,
+		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
 		toolBudget: toolBudgetFromRuntime(b.cfg.Runtime), logger: b.logger,
 	})
 }
@@ -5752,6 +5762,7 @@ type childExecutorInput struct {
 	ledger        *usage.Ledger
 	registry      *auraagent.Registry
 	routeModel    func(route string) (string, error)
+	routeModelDef func(route string) (string, error)
 	toolBudget    runtimeadk.ToolBudget
 	taintObserver func(context.Context, turn.TaintSource)
 	logger        *slog.Logger
@@ -5762,6 +5773,9 @@ func newChildExecutor(in *childExecutorInput) (*runtimeadk.ADKExecutor, error) {
 		runtimeadk.WithToolBudget(effectiveToolBudget(in.toolBudget)),
 		runtimeadk.WithBudgetLedger(in.ledger, "primary"),
 		runtimeadk.WithAgentResolver(in.registry, in.routeModel),
+	}
+	if in.routeModelDef != nil {
+		opts = append(opts, runtimeadk.WithModelDefinitionResolver(in.routeModelDef))
 	}
 	if in.taintObserver != nil {
 		opts = append(opts, runtimeadk.WithTaintObserver(in.taintObserver))
@@ -5781,7 +5795,7 @@ func (b *build) newChildExecutor() (*runtimeadk.ADKExecutor, error) {
 	}
 	return newChildExecutor(&childExecutorInput{
 		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
-		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel,
+		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
 		toolBudget: toolBudgetFromRuntime(b.cfg.Runtime), taintObserver: taintObserver, logger: b.logger,
 	})
 }
@@ -7496,6 +7510,8 @@ func (r *proactiveJudgmentRunner) RunReadOnly(ctx context.Context, req *proactiv
 		PrincipalID:      principal.OwnerID,
 		PrincipalClass:   principal.ClassOwner,
 		Origin:           turn.OriginProactive,
+		BudgetPool:       usage.PoolProactive,
+		BudgetScopeKey:   req.BudgetScopeKey,
 		Parts:            []runtimeingress.InputPart{{Text: prompt}},
 		IdempotencyKey:   sessionID,
 		InputTainted:     true,
@@ -7508,6 +7524,9 @@ func (r *proactiveJudgmentRunner) RunReadOnly(ctx context.Context, req *proactiv
 	var completed bool
 	for event, err := range r.engine.Run(ctx, turnReq) {
 		if err != nil {
+			if fault.HasCode(err, usage.ErrorCodeScopeBudgetExceeded) {
+				return "", err
+			}
 			if fault.HasCode(err, usage.ErrorCodePoolBudgetExceeded) || fault.HasCode(err, usage.ErrorCodeBudgetExceeded) || fault.HasCode(err, turn.ErrorCodeBudgetExhausted) {
 				return "", fault.Wrap(proactive.ErrorCodeBudgetExhausted, "proactive budget exhausted", err)
 			}
@@ -7527,6 +7546,9 @@ func (r *proactiveJudgmentRunner) RunReadOnly(ctx context.Context, req *proactiv
 		return "", context.Canceled
 	}
 	if failedCode != "" {
+		if failedCode == string(turn.ErrorCodeScopeBudgetExhausted) {
+			return "", fault.New(usage.ErrorCodeScopeBudgetExceeded, "goal scope budget exhausted")
+		}
 		if failedCode == string(turn.ErrorCodeBudgetExhausted) {
 			return "", fault.New(proactive.ErrorCodeBudgetExhausted, "proactive budget exhausted")
 		}
