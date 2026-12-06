@@ -762,16 +762,19 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("goals.New: %v", err)
 			}
-			seededGoal, err := goalsMod.Service().CreateGoal(t.Context(), &goals.Caller{
-				PrincipalID:    principal.OwnerID,
-				PrincipalClass: principal.ClassOwner,
-				AgentID:        "main",
-				SessionID:      operationtest.SessionID,
-			}, &goals.CreateGoalInput{
-				Title:  "Sample Goal",
-				Intent: "Track sample milestone and keep owner informed.",
-			})
-			if err != nil {
+			seededGoal := &goals.Goal{
+				ID:              "goal_rules_sample",
+				OwnerID:         principal.OwnerID,
+				AgentID:         "main",
+				Title:           "Sample Goal",
+				Intent:          "Track sample milestone and keep owner informed.",
+				Status:          goals.StatusDraft,
+				BudgetMicros:    goalsCfg.DefaultGoalBudgetMicros,
+				OriginSessionID: operationtest.SessionID,
+				CreatedAt:       clock.Now(),
+				UpdatedAt:       clock.Now(),
+			}
+			if err := goalsMod.Store().CreateGoal(t.Context(), seededGoal); err != nil {
 				t.Fatalf("seed goal: %v", err)
 			}
 			seededPlan, err := goalsMod.Service().PlanGoal(t.Context(), &goals.Caller{
