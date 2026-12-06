@@ -59,8 +59,17 @@ func TestChatWireFailsOverThroughRoute(t *testing.T) {
 	backupHits := 0
 	backupSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		backupHits++
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"backup-model","content":[{"type":"text","text":"recovered via backup"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":4}}`))
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(
+			"event: message_start\n" +
+				`data: {"type":"message_start","message":{"id":"msg_1","model":"backup-model","usage":{"input_tokens":3,"output_tokens":0}}}` + "\n\n" +
+				"event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"recovered via backup"}}` + "\n\n" +
+				"event: message_delta\n" +
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}` + "\n\n" +
+				"event: message_stop\n" +
+				`data: {"type":"message_stop"}` + "\n\n",
+		))
 	}))
 	defer backupSrv.Close()
 
@@ -169,8 +178,17 @@ func TestChatWireCostBudget(t *testing.T) {
 			serverHits := 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				serverHits++
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"priced-model","content":[{"type":"text","text":"budget verified"}],"stop_reason":"end_turn","usage":{"input_tokens":` + strconv.FormatInt(tc.inputTokens, 10) + `,"output_tokens":` + strconv.FormatInt(tc.outputTokens, 10) + `}}`))
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(
+					"event: message_start\n" +
+						`data: {"type":"message_start","message":{"id":"msg_1","model":"priced-model","usage":{"input_tokens":` + strconv.FormatInt(tc.inputTokens, 10) + `,"output_tokens":0}}}` + "\n\n" +
+						"event: content_block_delta\n" +
+						`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"budget verified"}}` + "\n\n" +
+						"event: message_delta\n" +
+						`data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":` + strconv.FormatInt(tc.outputTokens, 10) + `}}` + "\n\n" +
+						"event: message_stop\n" +
+						`data: {"type":"message_stop"}` + "\n\n",
+				))
 			}))
 			defer srv.Close()
 

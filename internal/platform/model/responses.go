@@ -97,6 +97,11 @@ func (a *OpenAIResponsesAdapter) withProvider(resolved ResolvedDefinition) *Open
 	return a
 }
 
+func (a *OpenAIResponsesAdapter) withStreaming(supported bool) *OpenAIResponsesAdapter {
+	a.core.withStreaming(supported)
+	return a
+}
+
 func (a *OpenAIResponsesAdapter) WithDeferredTools(enabled bool) *OpenAIResponsesAdapter {
 	return a.withDeferredTools(enabled)
 }

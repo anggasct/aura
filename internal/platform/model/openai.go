@@ -44,13 +44,16 @@ func (openaiCodec) setAuthHeaders(req *http.Request, apiKey string) {
 
 func (openaiCodec) decodeStreamEvent(_ context.Context, data []byte) ([]streamOp, bool, error) {
 	if strings.TrimSpace(string(data)) == "[DONE]" {
-		return nil, true, nil
+		return []streamOp{{kind: opDone}}, true, nil
 	}
 	var chunk openaiStreamChunk
 	if err := json.Unmarshal(data, &chunk); err != nil {
 		return nil, false, fmt.Errorf("model: failed to parse openai stream chunk: %w", err)
 	}
 	var ops []streamOp
+	if chunk.Model != "" {
+		ops = append(ops, streamOp{kind: opModel, model: chunk.Model})
+	}
 	if chunk.Usage != nil {
 		ops = append(ops, streamOp{kind: opUsage, usageIn: chunk.Usage.PromptTokens, usageOut: chunk.Usage.CompletionTokens})
 	}
@@ -107,6 +110,11 @@ func (a *OpenAIAdapter) Name() string { return a.core.name }
 
 func (a *OpenAIAdapter) withProvider(resolved ResolvedDefinition) *OpenAIAdapter {
 	a.core.withProvider(resolved)
+	return a
+}
+
+func (a *OpenAIAdapter) withStreaming(supported bool) *OpenAIAdapter {
+	a.core.withStreaming(supported)
 	return a
 }
 
@@ -195,6 +203,7 @@ type openaiUsage struct {
 }
 
 type openaiStreamChunk struct {
+	Model   string               `json:"model,omitempty"`
 	Choices []openaiStreamChoice `json:"choices"`
 	Usage   *openaiUsage         `json:"usage,omitempty"`
 }

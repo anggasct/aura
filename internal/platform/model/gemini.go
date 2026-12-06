@@ -123,6 +123,11 @@ func (a *GeminiAdapter) withProvider(resolved ResolvedDefinition) *GeminiAdapter
 	return a
 }
 
+func (a *GeminiAdapter) withStreaming(supported bool) *GeminiAdapter {
+	a.core.withStreaming(supported)
+	return a
+}
+
 func (a *GeminiAdapter) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
 	return a.core.GenerateContent(ctx, req, stream)
 }

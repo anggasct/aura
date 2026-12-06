@@ -59,23 +59,24 @@ type streamOp struct {
 }
 
 type coreClient struct {
-	name            string
-	baseURL         string
-	apiKey          string
-	httpClient      *http.Client
-	streamClient    *http.Client
-	timeout         time.Duration
-	retry           RetryConfig
-	idleTimeout     time.Duration
-	codec           providerCodec
-	logger          *slog.Logger
-	vision          *VisionPolicy
-	visionBlobs     VisionBlobReader
-	visionCapSet    bool
-	visionSupported bool
-	extraHeaders    map[string]string
-	sessionBehavior string
-	providerName    string
+	name               string
+	baseURL            string
+	apiKey             string
+	httpClient         *http.Client
+	streamClient       *http.Client
+	timeout            time.Duration
+	retry              RetryConfig
+	idleTimeout        time.Duration
+	codec              providerCodec
+	logger             *slog.Logger
+	vision             *VisionPolicy
+	visionBlobs        VisionBlobReader
+	visionCapSet       bool
+	visionSupported    bool
+	streamingSupported bool
+	extraHeaders       map[string]string
+	sessionBehavior    string
+	providerName       string
 }
 
 const auraUserAgent = "aura"
@@ -96,10 +97,23 @@ func (c *coreClient) withVision(w visionWiring) *coreClient {
 	return c
 }
 
+func (c *coreClient) withStreaming(supported bool) {
+	c.streamingSupported = supported
+}
+
 func (c *coreClient) withProvider(resolved ResolvedDefinition) {
 	c.extraHeaders = resolved.Headers
 	c.sessionBehavior = resolved.SessionBehavior
 	c.providerName = resolved.ProviderName
+}
+
+func newStreamTransport(headerTimeout time.Duration) *http.Transport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		cloned := base.Clone()
+		cloned.ResponseHeaderTimeout = headerTimeout
+		return cloned
+	}
+	return &http.Transport{ResponseHeaderTimeout: headerTimeout}
 }
 
 func newCoreClient(logger *slog.Logger, name, baseURL, apiKey string, timeout, idleTimeout time.Duration, codec providerCodec) *coreClient {
@@ -118,7 +132,7 @@ func newCoreClient(logger *slog.Logger, name, baseURL, apiKey string, timeout, i
 		baseURL:      strings.TrimRight(baseURL, "/"),
 		apiKey:       apiKey,
 		httpClient:   &http.Client{Timeout: timeout, CheckRedirect: checkRedirect},
-		streamClient: &http.Client{CheckRedirect: checkRedirect},
+		streamClient: &http.Client{Transport: newStreamTransport(max(timeout, idleTimeout)), CheckRedirect: checkRedirect},
 		timeout:      timeout,
 		retry:        defaultRetryConfig(),
 		idleTimeout:  idleTimeout,
@@ -129,8 +143,9 @@ func newCoreClient(logger *slog.Logger, name, baseURL, apiKey string, timeout, i
 
 func (c *coreClient) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
 	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+		wireStream := stream || c.streamingSupported
 		telemetry := newModelTelemetry(c.logger, c.codec.protocol(), c.name, c.providerName)
-		resp, retries, err := c.do(ctx, req, stream)
+		resp, retries, err := c.do(ctx, req, wireStream)
 		telemetry.retries = retries
 		if err != nil {
 			telemetry.finish(ctx, nil, err)
@@ -144,14 +159,14 @@ func (c *coreClient) GenerateContent(ctx context.Context, req *adkmodel.LLMReque
 			yield(nil, cErr)
 			return
 		}
-		if cErr := validateContentType(resp.Header.Get("Content-Type"), stream, c.codec.protocol()); cErr != nil {
+		if cErr := validateContentType(resp.Header.Get("Content-Type"), wireStream, c.codec.protocol()); cErr != nil {
 			telemetry.finish(ctx, nil, cErr)
 			yield(nil, cErr)
 			return
 		}
 
-		if stream {
-			c.stream(ctx, resp.Body, telemetry, yield)
+		if wireStream {
+			c.stream(ctx, resp.Body, telemetry, stream, yield)
 			return
 		}
 		payload, err := readCapped(resp.Body)
@@ -238,7 +253,7 @@ func (c *coreClient) do(ctx context.Context, req *adkmodel.LLMRequest, stream bo
 	return resp, retryCount, err
 }
 
-func (c *coreClient) stream(ctx context.Context, body io.ReadCloser, telemetry *modelTelemetry, yield func(*adkmodel.LLMResponse, error) bool) {
+func (c *coreClient) stream(ctx context.Context, body io.ReadCloser, telemetry *modelTelemetry, emitPartials bool, yield func(*adkmodel.LLMResponse, error) bool) {
 	acc := &streamAccumulator{}
 	completed := false
 	terminalSeen := false
@@ -258,15 +273,19 @@ func (c *coreClient) stream(ctx context.Context, body io.ReadCloser, telemetry *
 			op := &ops[i]
 			switch op.kind {
 			case opModel:
-				acc.model = op.model
+				if op.model != "" {
+					acc.model = op.model
+				}
 			case opText:
 				acc.appendText(op.text)
-				partial := &adkmodel.LLMResponse{
-					Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: op.text}}},
-					Partial: true,
-				}
-				if !yield(partial, nil) {
-					return errStopYield
+				if emitPartials {
+					partial := &adkmodel.LLMResponse{
+						Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: op.text}}},
+						Partial: true,
+					}
+					if !yield(partial, nil) {
+						return errStopYield
+					}
 				}
 			case opToolStart:
 				acc.startToolAt(op.idx, op.toolID, op.toolName)
@@ -318,10 +337,13 @@ func (c *coreClient) stream(ctx context.Context, body io.ReadCloser, telemetry *
 		yield(nil, err)
 		return
 	}
-	telemetry.finishIfNeeded(ctx)
 	if !completed && !errors.Is(err, errStopYield) {
-		yield(nil, codedError(ErrorCodeStreamInvalid, ErrStreamTruncated, c.codec.protocol()+": stream ended before the terminal event"))
+		truncErr := codedError(ErrorCodeStreamInvalid, ErrStreamTruncated, c.codec.protocol()+": stream ended before the terminal event")
+		telemetry.finish(ctx, nil, truncErr)
+		yield(nil, truncErr)
+		return
 	}
+	telemetry.finishIfNeeded(ctx)
 }
 
 func readCapped(body io.Reader) ([]byte, error) {
