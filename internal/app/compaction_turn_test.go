@@ -486,12 +486,20 @@ func TestContextConfigControlsCompaction(t *testing.T) {
 			mu.Lock()
 			receivedBodies = append(receivedBodies, string(raw))
 			mu.Unlock()
-			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Type", "text/event-stream")
 			if strings.Contains(string(raw), "Summarize the source session events") {
-				_, _ = w.Write([]byte(`{"id":"cmpl-sum","choices":[{"message":{"role":"assistant","content":"{\"goals\":[\"summarized via app build\"],\"decisions\":[],\"constraints\":[],\"open_work\":[],\"facts\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":10,"total_tokens":20}}`))
+				_, _ = w.Write([]byte(
+					`data: {"id":"cmpl-sum","choices":[{"index":0,"delta":{"role":"assistant","content":"{\"goals\":[\"summarized via app build\"],\"decisions\":[],\"constraints\":[],\"open_work\":[],\"facts\":[]}"},"finish_reason":null}]}` + "\n\n" +
+						`data: {"id":"cmpl-sum","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":10,"total_tokens":20}}` + "\n\n" +
+						"data: [DONE]\n\n",
+				))
 				return
 			}
-			_, _ = w.Write([]byte(`{"id":"cmpl-1","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`))
+			_, _ = w.Write([]byte(
+				`data: {"id":"cmpl-1","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}` + "\n\n" +
+					`data: {"id":"cmpl-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}` + "\n\n" +
+					"data: [DONE]\n\n",
+			))
 		}))
 		t.Cleanup(srv.Close)
 

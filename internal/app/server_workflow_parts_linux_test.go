@@ -435,7 +435,8 @@ func TestServerADKExecutorOffersWorkflowToolsToEnabledPersona(t *testing.T) {
 			return
 		}
 		var req struct {
-			Tools []struct {
+			Stream bool `json:"stream"`
+			Tools  []struct {
 				Function struct {
 					Name string `json:"name"`
 				} `json:"function"`
@@ -453,6 +454,11 @@ func TestServerADKExecutorOffersWorkflowToolsToEnabledPersona(t *testing.T) {
 		mu.Lock()
 		offered = names
 		mu.Unlock()
+		if req.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, stubChatStream)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, stubChatReply)
 	}))
