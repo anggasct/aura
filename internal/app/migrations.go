@@ -11,6 +11,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
+	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
@@ -70,6 +71,7 @@ func Schemas() []sqlite.SchemaOwner {
 		commandcenter.Schema(),
 		security.Schema(),
 		proactive.Schema(),
+		goals.Schema(),
 	}
 }
 
