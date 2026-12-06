@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -23,24 +24,31 @@ type ReplyDeliverer interface {
 	DeliverReply(ctx context.Context, target *ReplyTarget, text string) error
 }
 
+type CompletionObserver interface {
+	OnWorkflowCompleted(ctx context.Context, run *RunSummary, summaryText string, errorCode string, tainted bool) error
+}
+
 type CompletionNotifierDeps struct {
 	Runs     *Store
 	Registry *auraagent.Registry
 	Appender SessionTextAppender
 	Deliver  ReplyDeliverer
+	Observer CompletionObserver
 	Logger   *slog.Logger
 	Now      func() time.Time
 	Batch    int
 }
 
 type CompletionNotifier struct {
-	runs     *Store
-	registry *auraagent.Registry
-	appender SessionTextAppender
-	deliver  ReplyDeliverer
-	logger   *slog.Logger
-	now      func() time.Time
-	batch    int
+	runs       *Store
+	registry   *auraagent.Registry
+	appender   SessionTextAppender
+	deliver    ReplyDeliverer
+	observerMu sync.RWMutex
+	observer   CompletionObserver
+	logger     *slog.Logger
+	now        func() time.Time
+	batch      int
 }
 
 func NewCompletionNotifier(deps *CompletionNotifierDeps) (*CompletionNotifier, error) {
@@ -64,10 +72,26 @@ func NewCompletionNotifier(deps *CompletionNotifierDeps) (*CompletionNotifier, e
 		registry: deps.Registry,
 		appender: deps.Appender,
 		deliver:  deps.Deliver,
+		observer: deps.Observer,
 		logger:   logger,
 		now:      now,
 		batch:    batch,
 	}, nil
+}
+
+func (n *CompletionNotifier) BindObserver(observer CompletionObserver) {
+	if n == nil {
+		return
+	}
+	n.observerMu.Lock()
+	n.observer = observer
+	n.observerMu.Unlock()
+}
+
+func (n *CompletionNotifier) currentObserver() CompletionObserver {
+	n.observerMu.RLock()
+	defer n.observerMu.RUnlock()
+	return n.observer
 }
 
 func (n *CompletionNotifier) Run(ctx context.Context, interval time.Duration) {
@@ -107,7 +131,7 @@ func (n *CompletionNotifier) notify(ctx context.Context, run *RunSummary) {
 	}
 	definition, _ := n.registry.Lookup(run.Origin.AgentID)
 	attempts, err := n.runs.CompletionAttempts(ctx, run.ID)
-	if err == nil && attempts == 0 {
+	if run.Origin.SessionID != "" && err == nil && attempts == 0 {
 		author := definition.Name
 		if author == "" {
 			author = defaultCompletionAuthor
@@ -116,6 +140,20 @@ func (n *CompletionNotifier) notify(ctx context.Context, run *RunSummary) {
 			fmt.Sprintf("workflow %s (run %s) %s", run.DefinitionID, run.ID, run.Status), n.now().UTC()); err != nil {
 			n.logger.WarnContext(ctx, "workflow completion event failed", "component", "workflow", "run_id", run.ID, "error", err)
 		}
+	}
+	if run.Origin.GoalID != "" {
+		observer := n.currentObserver()
+		if observer == nil {
+			n.logger.WarnContext(ctx, "workflow completion observer is not bound for goal run", "component", "workflow", "run_id", run.ID, "goal_id", run.Origin.GoalID)
+			return
+		}
+		summaryText, stepTainted := n.completionOutcome(ctx, run)
+		if err := observer.OnWorkflowCompleted(ctx, run, summaryText, run.ErrorCode, run.Origin.Tainted || stepTainted); err != nil {
+			exhausted, releaseErr := n.runs.ReleaseCompletion(ctx, run.ID)
+			n.logger.WarnContext(ctx, "workflow goal completion observer failed", "component", "workflow", "run_id", run.ID, "goal_id", run.Origin.GoalID, "error", err,
+				"gave_up", exhausted, "release_error", releaseErr)
+		}
+		return
 	}
 	if run.Origin.Reply.IsZero() {
 		return

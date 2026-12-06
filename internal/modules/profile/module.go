@@ -336,7 +336,7 @@ func wrapConsolidationCaller(
 	}
 	consLLM := llm
 	if ledger != nil {
-		budgeted, err := platformusage.NewBudgeted(llm, ledger, ProfilingRole(modelCfg), platformusage.Attribution{
+		budgeted, err := platformusage.NewBudgeted(llm, ledger, ProfilingRole(modelCfg), &platformusage.Attribution{
 			BudgetPool:     platformusage.PoolProactive,
 			PrincipalID:    principal.OwnerID,
 			PrincipalClass: string(principal.ClassOwner),

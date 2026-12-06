@@ -20,6 +20,11 @@ func ResolveProducer(models model.Config, routes model.Routes) (Producer, error)
 }
 
 func ResolveProducerForTask(task string, models model.Config, routes model.Routes) (Producer, string, error) {
+	producer, targetName, _, err := ResolveProducerAndDefinitionForTask(task, models, routes)
+	return producer, targetName, err
+}
+
+func ResolveProducerAndDefinitionForTask(task string, models model.Config, routes model.Routes) (producer Producer, targetName, definitionID string, err error) {
 	task = strings.TrimSpace(task)
 	if task == "" {
 		task = "compression"
@@ -35,32 +40,33 @@ func ResolveProducerForTask(task string, models model.Config, routes model.Route
 		}
 	}
 	var definition model.Definition
-	var targetName string
 	if route, ok := routes[role]; ok {
 		if len(route.Candidates) == 0 {
-			return Producer{}, "", fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("compression route %q names no candidate", role))
+			return Producer{}, "", "", fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("compression route %q names no candidate", role))
 		}
 		candidate := route.Candidates[0]
 		def, exists := models.Definitions[candidate]
 		if !exists {
-			return Producer{}, "", fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("compression candidate %q is not defined", candidate))
+			return Producer{}, "", "", fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("compression candidate %q is not defined", candidate))
 		}
 		definition = def
 		targetName = role
+		definitionID = candidate
 	} else if def, exists := models.Definitions[role]; exists {
 		definition = def
 		targetName = def.Model
+		definitionID = role
 	} else {
-		return Producer{}, "", fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("compression route %q is not configured", role))
+		return Producer{}, "", "", fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("compression route %q is not configured", role))
 	}
 	resolved, err := models.ResolveDefinition(&definition)
 	if err != nil {
-		return Producer{}, "", fault.Wrap(ErrorCodeInvalidArgument, fmt.Sprintf("compression candidate %q cannot be resolved", role), err)
+		return Producer{}, "", "", fault.Wrap(ErrorCodeInvalidArgument, fmt.Sprintf("compression candidate %q cannot be resolved", role), err)
 	}
 	if strings.TrimSpace(resolved.Protocol) == "" || strings.TrimSpace(definition.Model) == "" {
-		return Producer{}, "", fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("compression candidate %q carries no identity", role))
+		return Producer{}, "", "", fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("compression candidate %q carries no identity", role))
 	}
-	return Producer{Provider: resolved.Protocol, Model: definition.Model}, targetName, nil
+	return Producer{Provider: resolved.Protocol, Model: definition.Model}, targetName, definitionID, nil
 }
 
 type LLMSummarizer struct {

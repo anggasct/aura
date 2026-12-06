@@ -170,6 +170,7 @@ proactive:
     - workflows
     - schedule
     - email
+    - goals
   source_failure_alert_threshold: 3
   log_retention: 720h0m0s
   pass_interval: 1m0s

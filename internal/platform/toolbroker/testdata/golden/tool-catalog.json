@@ -4130,7 +4130,8 @@
               "schedule",
               "email",
               "web",
-              "mcp"
+              "mcp",
+              "goals"
             ],
             "description": "target source",
             "default": "any"

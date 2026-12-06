@@ -213,6 +213,16 @@ func (m *Module) BindAgentTurns(turns StepTurns, events StepEvents) error {
 	return m.interpreter.bindAgentSteps(runner)
 }
 
+func (m *Module) BindCompletionObserver(observer CompletionObserver) error {
+	if m == nil {
+		return codedError(ErrorCodeInvalidArgument, "workflow module is not built")
+	}
+	if m.completion != nil {
+		m.completion.BindObserver(observer)
+	}
+	return nil
+}
+
 func (m *Module) Tools() []toolbroker.ToolRegistration {
 	if m == nil || m.toolProvider == nil {
 		return nil

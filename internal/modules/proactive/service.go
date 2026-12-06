@@ -51,6 +51,7 @@ type Service struct {
 	judgment  JudgmentRunner
 	web       WebWatcher
 	mcp       MCPWatcher
+	sourcesMu sync.RWMutex
 	sources   map[string]Source
 	now       func() time.Time
 	logger    *slog.Logger
@@ -97,6 +98,25 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 	}, nil
 }
 
+func (s *Service) RegisterSource(src Source) {
+	if s == nil || src == nil || strings.TrimSpace(src.Name()) == "" {
+		return
+	}
+	s.sourcesMu.Lock()
+	s.sources[src.Name()] = src
+	s.sourcesMu.Unlock()
+}
+
+func (s *Service) snapshotSources() map[string]Source {
+	s.sourcesMu.RLock()
+	defer s.sourcesMu.RUnlock()
+	copied := make(map[string]Source, len(s.sources))
+	for k, v := range s.sources {
+		copied[k] = v
+	}
+	return copied
+}
+
 type StatusSnapshot struct {
 	State          *State        `json:"state"`
 	Budget         *usage.Status `json:"budget,omitempty"`
@@ -134,8 +154,9 @@ func (s *Service) Status(ctx context.Context) (*StatusSnapshot, error) {
 	if len(logs) > 0 {
 		recent = &logs[0]
 	}
-	registered := make([]string, 0, len(s.sources))
-	for name := range s.sources {
+	sourcesSnap := s.snapshotSources()
+	registered := make([]string, 0, len(sourcesSnap))
+	for name := range sourcesSnap {
 		registered = append(registered, name)
 	}
 	slices.Sort(registered)
@@ -287,6 +308,8 @@ type AddTriggerInput struct {
 	FireAt          string    `json:"fire_at"`
 	ExpiresAt       string    `json:"expires_at"`
 	CooldownSeconds int64     `json:"cooldown_seconds"`
+	ConsumerRef     string    `json:"consumer_ref,omitempty"`
+	DeliveryMode    string    `json:"delivery_mode,omitempty"`
 }
 
 func (s *Service) AddTrigger(ctx context.Context, in *AddTriggerInput) (*Trigger, error) {
@@ -320,6 +343,17 @@ func (s *Service) AddTrigger(ctx context.Context, in *AddTriggerInput) (*Trigger
 	}
 	if in.CooldownSeconds < 0 {
 		return nil, errorf(ErrorCodeInvalidArgument, "cooldown_seconds must not be negative")
+	}
+	consumerRef := strings.TrimSpace(in.ConsumerRef)
+	deliveryMode := strings.TrimSpace(in.DeliveryMode)
+	if deliveryMode == "" {
+		deliveryMode = TriggerDeliveryNotify
+	}
+	if deliveryMode != TriggerDeliveryNotify && deliveryMode != TriggerDeliveryHandoff {
+		return nil, errorf(ErrorCodeInvalidArgument, "delivery_mode must be notify or handoff")
+	}
+	if deliveryMode == TriggerDeliveryHandoff && consumerRef == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "handoff trigger requires consumer_ref")
 	}
 	if err := validateCondition(source, kind, &in.Condition); err != nil {
 		return nil, err
@@ -369,6 +403,8 @@ func (s *Service) AddTrigger(ctx context.Context, in *AddTriggerInput) (*Trigger
 		FireAt:          fireAt,
 		ExpiresAt:       expiresAt,
 		CooldownSeconds: in.CooldownSeconds,
+		ConsumerRef:     consumerRef,
+		DeliveryMode:    deliveryMode,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
@@ -396,6 +432,9 @@ func (s *Service) UpdateTrigger(ctx context.Context, in *UpdateTriggerInput) (*T
 	tr, err := s.store.GetTrigger(ctx, strings.TrimSpace(in.ID))
 	if err != nil {
 		return nil, err
+	}
+	if tr.ConsumerRef != "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "trigger is managed by its owning consumer")
 	}
 	switch strings.TrimSpace(in.Action) {
 	case "", "edit":
@@ -517,6 +556,90 @@ func (s *Service) DeleteSuppression(ctx context.Context, id string) error {
 
 func (s *Service) ListCheckLogs(ctx context.Context, limit int) ([]CheckLog, error) {
 	return s.store.ListCheckLogs(ctx, limit)
+}
+
+func (s *Service) ListPendingHandoffs(ctx context.Context, consumerPrefix string, limit int) ([]TriggerHandoff, error) {
+	return s.store.ListPendingHandoffs(ctx, consumerPrefix, limit)
+}
+
+func (s *Service) AckHandoff(ctx context.Context, id string, ackedAt time.Time) error {
+	if ackedAt.IsZero() {
+		ackedAt = s.now()
+	}
+	return s.store.AckHandoff(ctx, id, ackedAt)
+}
+
+func (s *Service) PauseTriggersByConsumer(ctx context.Context, consumerRef string) error {
+	return s.store.PauseTriggersByConsumer(ctx, consumerRef, s.now())
+}
+
+func (s *Service) ResumeTriggersByConsumer(ctx context.Context, consumerRef string) error {
+	return s.store.ResumeTriggersByConsumer(ctx, consumerRef, s.now())
+}
+
+func (s *Service) DeleteTriggersByConsumer(ctx context.Context, consumerRef string) error {
+	return s.store.DeleteTriggersByConsumer(ctx, consumerRef, s.now())
+}
+
+func (s *Service) EvaluateConsumerTriggers(ctx context.Context, consumerPrefix string, now time.Time) (int, error) {
+	if strings.TrimSpace(consumerPrefix) == "" {
+		return 0, errorf(ErrorCodeInvalidArgument, "consumer prefix is required")
+	}
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+
+	if now.IsZero() {
+		now = s.now()
+	}
+	if _, err := s.store.ExpireDueTriggers(ctx, now); err != nil {
+		return 0, err
+	}
+	triggers, err := s.store.ListActiveTriggersByConsumerPrefix(ctx, consumerPrefix)
+	if err != nil {
+		return 0, err
+	}
+	if len(triggers) == 0 {
+		return 0, nil
+	}
+	st, err := s.store.LoadState(ctx, &s.cfg)
+	if err != nil {
+		return 0, err
+	}
+	needAll := false
+	needed := make(map[string]struct{})
+	for i := range triggers {
+		switch triggers[i].Source {
+		case SourceWeb, SourceMCP:
+		case SourceAny:
+			needAll = true
+		default:
+			needed[triggers[i].Source] = struct{}{}
+		}
+	}
+	var sourceNames []string
+	if needAll {
+		sourceNames = slices.Clone(st.EnabledSources)
+	} else {
+		for name := range needed {
+			sourceNames = append(sourceNames, name)
+		}
+	}
+	since := now.Add(-time.Duration(st.IntervalSeconds) * time.Second)
+	if !st.LastCheckAt.IsZero() && st.LastCheckAt.After(since) {
+		since = st.LastCheckAt
+	}
+	var obs []Observation
+	if len(sourceNames) > 0 {
+		obs, _, _, err = s.collectSources(ctx, sourceNames, since, now)
+		if err != nil {
+			return 0, err
+		}
+	}
+	_, _, handoffs, err := s.evaluateTriggersWithHandoffs(ctx, st, triggers, obs, now)
+	if err != nil {
+		return 0, err
+	}
+	return handoffs, nil
 }
 
 func (s *Service) Tick(ctx context.Context) error {
@@ -848,9 +971,10 @@ func (s *Service) runBriefLocked(ctx context.Context, st *State, kind string) (*
 }
 
 func (s *Service) collectSources(ctx context.Context, enabled []string, since, now time.Time) (all []Observation, inspected []string, alerts []Observation, err error) {
+	sourcesSnap := s.snapshotSources()
 	names := make([]string, 0, len(enabled))
 	for _, name := range enabled {
-		if _, ok := s.sources[name]; ok {
+		if _, ok := sourcesSnap[name]; ok {
 			names = append(names, name)
 		}
 	}
@@ -868,7 +992,7 @@ func (s *Service) collectSources(ctx context.Context, enabled []string, since, n
 	group, gctx := errgroup.WithContext(ctx)
 	group.SetLimit(maxSourceConcurrency)
 	for i, name := range names {
-		src := s.sources[name]
+		src := sourcesSnap[name]
 		group.Go(func() error {
 			items, observeErr := src.Observe(gctx, since)
 			results[i] = result{name: name, obs: items, err: observeErr}
@@ -918,6 +1042,11 @@ func (s *Service) collectSources(ctx context.Context, enabled []string, since, n
 }
 
 func (s *Service) evaluateTriggers(ctx context.Context, st *State, triggers []Trigger, obs []Observation, now time.Time) (budgetPaused bool, findings []Observation, err error) {
+	budgetPaused, findings, _, err = s.evaluateTriggersWithHandoffs(ctx, st, triggers, obs, now)
+	return budgetPaused, findings, err
+}
+
+func (s *Service) evaluateTriggersWithHandoffs(ctx context.Context, st *State, triggers []Trigger, obs []Observation, now time.Time) (budgetPaused bool, findings []Observation, handoffs int, err error) {
 	loc, locErr := time.LoadLocation(st.Timezone)
 	if locErr != nil {
 		loc = time.UTC
@@ -927,8 +1056,8 @@ func (s *Service) evaluateTriggers(ctx context.Context, st *State, triggers []Tr
 		if !tr.ExpiresAt.IsZero() && !now.Before(tr.ExpiresAt) {
 			tr.State = TriggerStateExpired
 			tr.UpdatedAt = now
-			if err := s.store.UpdateTrigger(ctx, tr); err != nil {
-				return budgetPaused, nil, err
+			if _, err := s.store.AdvanceTriggerEvaluationCAS(ctx, tr, nil); err != nil {
+				return budgetPaused, nil, handoffs, err
 			}
 			continue
 		}
@@ -946,51 +1075,111 @@ func (s *Service) evaluateTriggers(ctx context.Context, st *State, triggers []Tr
 			continue
 		}
 		tr.LastEvaluatedAt = now
-		if matched {
+		tr.UpdatedAt = now
+
+		if !matched {
+			if _, err := s.store.AdvanceTriggerEvaluationCAS(ctx, tr, nil); err != nil {
+				return budgetPaused, nil, handoffs, err
+			}
+			continue
+		}
+
+		title := "Trigger: " + tr.Name
+		summary := tr.Condition.Message
+		untrusted := false
+		stateKey := fmt.Sprintf("fire:%d", tr.FireCount+1)
+		if matchedObs != nil {
+			if summary == "" {
+				summary = matchedObs.Title
+				if matchedObs.Summary != "" {
+					summary += " — " + matchedObs.Summary
+				}
+			}
+			untrusted = matchedObs.Untrusted
+			stateKey = findingFingerprint(matchedObs)
+		}
+		if summary == "" {
+			summary = "Condition matched for trigger " + tr.Name
+		}
+
+		if tr.DeliveryMode == TriggerDeliveryHandoff {
+			if tr.Kind == TriggerKindConditional && stateKey != "" && stateKey == tr.LastStateKey {
+				if _, err := s.store.AdvanceTriggerEvaluationCAS(ctx, tr, nil); err != nil {
+					return budgetPaused, nil, handoffs, err
+				}
+				continue
+			}
 			tr.LastFiredAt = now
 			tr.FireCount++
+			tr.LastStateKey = stateKey
 			if tr.Kind == TriggerKindOneOff {
 				tr.State = TriggerStateFired
 			}
-			title := "Trigger: " + tr.Name
-			summary := tr.Condition.Message
-			untrusted := false
-			extID := "trigger:" + tr.ID
-			stateKey := fmt.Sprintf("fire:%d", tr.FireCount)
-			if tr.Kind == TriggerKindRecurring || (tr.Kind == TriggerKindOneOff && matchedObs == nil) {
-				extID = fmt.Sprintf("trigger:%s:%d", tr.ID, tr.FireCount)
-			}
-			if matchedObs != nil {
-				if summary == "" {
-					summary = matchedObs.Title
-					if matchedObs.Summary != "" {
-						summary += " — " + matchedObs.Summary
-					}
-				}
-				untrusted = matchedObs.Untrusted
-				stateKey = findingFingerprint(matchedObs)
-			}
-			if summary == "" {
-				summary = "Condition matched for trigger " + tr.Name
-			}
-			findings = append(findings, Observation{
-				Source:     tr.Source,
-				ExternalID: extID,
-				Category:   "trigger",
-				StateKey:   stateKey,
-				Priority:   normalizePriority(tr.Priority),
-				Title:      title,
-				Summary:    summary,
-				OccurredAt: now,
-				Untrusted:  untrusted,
+			payload, merr := json.Marshal(map[string]any{
+				"trigger_id":   tr.ID,
+				"trigger_name": tr.Name,
+				"source":       tr.Source,
+				"state_key":    stateKey,
+				"priority":     normalizePriority(tr.Priority),
+				"title":        title,
+				"summary":      summary,
+				"observation":  matchedObs,
 			})
+			if merr != nil {
+				return budgetPaused, nil, handoffs, fmt.Errorf("proactive: encode handoff payload: %w", merr)
+			}
+			hid, idErr := newID("hnd")
+			if idErr != nil {
+				return budgetPaused, nil, handoffs, idErr
+			}
+			advanced, err := s.store.AdvanceTriggerEvaluationCAS(ctx, tr, &TriggerHandoff{
+				ID:          hid,
+				TriggerID:   tr.ID,
+				ConsumerRef: tr.ConsumerRef,
+				FireCount:   tr.FireCount,
+				FiredAt:     now,
+				Untrusted:   untrusted,
+				Payload:     payload,
+			})
+			if err != nil {
+				return budgetPaused, nil, handoffs, err
+			}
+			if advanced {
+				handoffs++
+			}
+			continue
 		}
-		tr.UpdatedAt = now
-		if err := s.store.UpdateTrigger(ctx, tr); err != nil {
-			return budgetPaused, nil, err
+
+		tr.LastFiredAt = now
+		tr.FireCount++
+		tr.LastStateKey = stateKey
+		if tr.Kind == TriggerKindOneOff {
+			tr.State = TriggerStateFired
 		}
+		extID := "trigger:" + tr.ID
+		if tr.Kind == TriggerKindRecurring || (tr.Kind == TriggerKindOneOff && matchedObs == nil) {
+			extID = fmt.Sprintf("trigger:%s:%d", tr.ID, tr.FireCount)
+		}
+		advanced, err := s.store.AdvanceTriggerEvaluationCAS(ctx, tr, nil)
+		if err != nil {
+			return budgetPaused, nil, handoffs, err
+		}
+		if !advanced {
+			continue
+		}
+		findings = append(findings, Observation{
+			Source:     tr.Source,
+			ExternalID: extID,
+			Category:   "trigger",
+			StateKey:   stateKey,
+			Priority:   normalizePriority(tr.Priority),
+			Title:      title,
+			Summary:    summary,
+			OccurredAt: now,
+			Untrusted:  untrusted,
+		})
 	}
-	return budgetPaused, findings, nil
+	return budgetPaused, findings, handoffs, nil
 }
 
 func (s *Service) evaluateSingleTrigger(ctx context.Context, st *State, tr *Trigger, obs []Observation, now time.Time, loc *time.Location) (matched bool, matchedObs *Observation, budgetPaused bool, err error) {
@@ -1112,11 +1301,15 @@ func (s *Service) runTriggerJudgment(ctx context.Context, st *State, tr *Trigger
 		tr.Condition.JudgePrompt,
 	)
 	raw, err := s.judgment.RunReadOnly(ctx, &JudgmentRequest{
-		Kind:   CheckKindTriggerEval,
-		Prompt: prompt,
-		Data:   wrapUntrustedData(string(obsBytes)),
+		Kind:           CheckKindTriggerEval,
+		Prompt:         prompt,
+		Data:           wrapUntrustedData(string(obsBytes)),
+		BudgetScopeKey: tr.ConsumerRef,
 	})
 	if err != nil {
+		if fault.HasCode(err, usage.ErrorCodeScopeBudgetExceeded) {
+			return false, false, err
+		}
 		if isBudgetExhausted(err) {
 			windowKey := s.resolveBudgetWindowKey(ctx, now)
 			if nerr := s.notifyBudgetPausedOnce(ctx, st, windowKey, now); nerr != nil {

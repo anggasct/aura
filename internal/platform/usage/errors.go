@@ -16,6 +16,7 @@ const (
 	ErrorCodeReservationConflict ErrorCode = "usage_reservation_conflict"
 	ErrorCodeBudgetExceeded      ErrorCode = "usage_budget_exceeded"
 	ErrorCodePoolBudgetExceeded  ErrorCode = "usage_pool_budget_exceeded"
+	ErrorCodeScopeBudgetExceeded ErrorCode = "usage_scope_budget_exceeded"
 	ErrorCodeReservationNotFound ErrorCode = "usage_reservation_not_found"
 	ErrorCodeUsageMismatch       ErrorCode = "usage_mismatch"
 )

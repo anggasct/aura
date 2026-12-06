@@ -42,10 +42,16 @@ type Grant struct {
 }
 
 type Budget struct {
-	MaxTokens int64         `json:"max_tokens"`
-	MaxCost   int64         `json:"max_cost"`
-	MaxTools  int           `json:"max_tools"`
-	Timeout   time.Duration `json:"timeout_ns"`
+	MaxTokens         int64         `json:"max_tokens"`
+	MaxCost           int64         `json:"max_cost"`
+	MaxTools          int           `json:"max_tools"`
+	Timeout           time.Duration `json:"timeout_ns"`
+	BudgetPool        string        `json:"budget_pool,omitempty"`
+	BudgetScopeKey    string        `json:"budget_scope_key,omitempty"`
+	AllowedRecipients []string      `json:"allowed_recipients,omitempty"`
+	AllowedDomains    []string      `json:"allowed_domains,omitempty"`
+	DenyDestructive   bool          `json:"deny_destructive,omitempty"`
+	DenyTrustGrant    bool          `json:"deny_trust_grant,omitempty"`
 }
 
 type Spec struct {

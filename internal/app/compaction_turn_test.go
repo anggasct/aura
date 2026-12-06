@@ -531,6 +531,8 @@ models:
         tools: true
         context_tokens: 8000
         tokenizer: estimated
+        micros_per_input_token: 1
+        micros_per_output_token: 1
   routing:
     compression: auxiliary
 context:

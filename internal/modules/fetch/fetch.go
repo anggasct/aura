@@ -14,6 +14,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 type Options struct {
@@ -58,6 +59,11 @@ func NewAdapter(options Options) (toolbroker.Adapter, error) {
 		if len(via) >= options.MaxRedirects {
 			return egress.Errorf(egress.ErrorCodeEgressDenied, "redirect limit exceeded")
 		}
+		if allowed := turn.AllowedDomainsFrom(request.Context()); len(allowed) > 0 {
+			if !turn.DomainAllowed(request.URL.Hostname(), allowed) {
+				return egress.Errorf(egress.ErrorCodeEgressDenied, "redirect host is outside allowed domains")
+			}
+		}
 		if originalRedirect != nil {
 			return originalRedirect(request, via)
 		}
@@ -79,6 +85,11 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	parsed, err := url.Parse(args.URL)
 	if err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "public HTTP(S) URL is required")
+	}
+	if allowed := turn.AllowedDomainsFrom(ctx); len(allowed) > 0 {
+		if !turn.DomainAllowed(parsed.Hostname(), allowed) {
+			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "host %q is outside allowed domains", parsed.Hostname())
+		}
 	}
 	parsed.Fragment, parsed.RawFragment = "", ""
 	timeout := options.Timeout

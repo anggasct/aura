@@ -70,6 +70,8 @@ func turnDescriptorFromRequest(req *turn.TurnRequest) runtimesessions.Descriptor
 		JobID:                req.JobID,
 		WebOnly:              req.WebOnly,
 		Timezone:             req.Timezone,
+		BudgetPool:           req.BudgetPool,
+		BudgetScopeKey:       req.BudgetScopeKey,
 	}
 }
 
@@ -77,7 +79,13 @@ func cloneToolRestriction(restriction *turn.ToolRestriction) *turn.ToolRestricti
 	if restriction == nil {
 		return nil
 	}
-	return &turn.ToolRestriction{Allowed: slices.Clone(restriction.Allowed)}
+	return &turn.ToolRestriction{
+		Allowed:           slices.Clone(restriction.Allowed),
+		AllowedRecipients: slices.Clone(restriction.AllowedRecipients),
+		AllowedDomains:    slices.Clone(restriction.AllowedDomains),
+		DenyDestructive:   restriction.DenyDestructive,
+		DenyTrustGrant:    restriction.DenyTrustGrant,
+	}
 }
 
 func turnRequestFromDescriptor(desc *runtimesessions.Descriptor) *turn.TurnRequest {
@@ -123,6 +131,8 @@ func turnRequestFromDescriptor(desc *runtimesessions.Descriptor) *turn.TurnReque
 		JobID:                desc.JobID,
 		WebOnly:              desc.WebOnly,
 		Timezone:             desc.Timezone,
+		BudgetPool:           desc.BudgetPool,
+		BudgetScopeKey:       desc.BudgetScopeKey,
 	}
 }
 

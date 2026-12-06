@@ -40,7 +40,7 @@ func (a *Adapter) Execute(ctx context.Context, req *toolbroker.ToolRequest, cons
 	if req == nil {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "tool request must not be nil")
 	}
-	if req.PrincipalClass != principal.ClassOwner || req.Origin == "" || req.Origin == turn.OriginChild || req.Origin == turn.OriginWorkflow {
+	if req.PrincipalClass != principal.ClassOwner || req.Origin == "" || req.Origin == turn.OriginChild || req.Origin == turn.OriginWorkflow || req.Origin == turn.OriginProactive {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "code_mode_run is restricted to direct owner turns")
 	}
 	if inCodeMode(ctx) {

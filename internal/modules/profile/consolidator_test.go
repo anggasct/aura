@@ -283,7 +283,7 @@ func TestConsolidatorProactiveBudgetIsolation(t *testing.T) {
 	}
 
 	rawLLM := &fakeConsolidationLLM{response: `[{"category":"preference","key":"music","value":"Ambient","episode_id":"ep-1"}]`}
-	budgetedLLM, err := usage.NewBudgeted(rawLLM, ledger, "primary", usage.Attribution{
+	budgetedLLM, err := usage.NewBudgeted(rawLLM, ledger, "primary", &usage.Attribution{
 		BudgetPool:     usage.PoolProactive,
 		PrincipalID:    principal.OwnerID,
 		PrincipalClass: string(principal.ClassOwner),

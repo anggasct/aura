@@ -1385,6 +1385,10 @@ func (b *build) buildKernel(ctx context.Context) error {
 		return err
 	}
 	b.routeModel = routeModel
+	routeModelDef := func(route string) (string, error) {
+		defID, _, rerr := model.RouteModelDefinition(b.cfg.Models, b.cfg.ModelRoutes, route)
+		return defID, rerr
+	}
 	ledger, err := usage.NewTurnLedger(b.cfg.Usage, b.cfg.Access, b.db, b.prices, b.logger)
 	if err != nil {
 		return err
@@ -1400,6 +1404,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 	b.execOpts = append(b.execOpts,
 		runtimeadk.WithBudgetLedger(ledger, "primary"),
 		runtimeadk.WithAgentResolver(registry, routeModel),
+		runtimeadk.WithModelDefinitionResolver(routeModelDef),
 		runtimeadk.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger, adaptiveObserver)),
 		runtimeadk.WithTaintObserver(func(ctx context.Context, source turn.TaintSource) {
 			b.taintRecorder.RecordMark(ctx, string(source))

@@ -95,11 +95,52 @@ CREATE TABLE proactive_check_log (
 CREATE INDEX proactive_check_log_started_idx ON proactive_check_log(started_at DESC, id DESC);
 `
 
+const goalsHandoffStepVersion = 63
+
+const schemaStep63SQL = `
+ALTER TABLE proactive_trigger
+    ADD COLUMN consumer_ref TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE proactive_trigger
+    ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'notify'
+    CHECK (delivery_mode IN ('notify', 'handoff'));
+
+ALTER TABLE proactive_trigger
+    ADD COLUMN last_state_key TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX proactive_trigger_consumer_idx
+    ON proactive_trigger(consumer_ref, state);
+
+CREATE TABLE proactive_trigger_handoff (
+    id TEXT PRIMARY KEY,
+    trigger_id TEXT NOT NULL REFERENCES proactive_trigger(id) ON DELETE CASCADE,
+    consumer_ref TEXT NOT NULL CHECK (length(trim(consumer_ref)) > 0),
+    fire_count INTEGER NOT NULL CHECK (fire_count > 0),
+    fired_at TEXT NOT NULL CHECK (length(trim(fired_at)) > 0),
+    untrusted INTEGER NOT NULL DEFAULT 0 CHECK (untrusted IN (0, 1)),
+    payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+    acked_at TEXT NOT NULL DEFAULT '',
+    UNIQUE(trigger_id, fire_count)
+);
+
+CREATE INDEX proactive_trigger_handoff_pending_idx
+    ON proactive_trigger_handoff(consumer_ref, fired_at ASC, id ASC)
+    WHERE acked_at = '';
+
+UPDATE proactive_state
+SET enabled_sources_json = json_insert(enabled_sources_json, '$[#]', 'goals')
+WHERE id = 1
+  AND NOT EXISTS (
+      SELECT 1 FROM json_each(proactive_state.enabled_sources_json) WHERE value = 'goals'
+  );
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "proactive",
 		Steps: []sqlite.Step{
 			{Version: schemaStepVersion, SQL: schemaStep59SQL},
+			{Version: goalsHandoffStepVersion, SQL: schemaStep63SQL},
 		},
 	}
 }

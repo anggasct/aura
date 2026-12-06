@@ -149,7 +149,7 @@ func TestBudgetedStopsCallingTheModelOnceThePrincipalIsExhausted(t *testing.T) {
 	now := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
 	l := newPrincipalLedger(t, &now)
 	inner := &fakeLLM{name: "fake", usage: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 50, CandidatesTokenCount: 100}}
-	b, err := NewBudgeted(inner, l, "primary", Attribution{AgentID: "kantor", PrincipalID: "discord:1", PrincipalClass: "public"}, nil)
+	b, err := NewBudgeted(inner, l, "primary", &Attribution{AgentID: "kantor", PrincipalID: "discord:1", PrincipalClass: "public"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

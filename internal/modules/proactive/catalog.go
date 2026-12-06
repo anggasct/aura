@@ -136,7 +136,7 @@ func Catalog() operation.Catalog {
 				Params: []operation.Param{
 					{Name: "name", Kind: operation.KindString, Summary: "trigger name", Required: true, Position: 1, MinLength: 1, MaxLength: 128},
 					{Name: "kind", Kind: operation.KindEnum, Summary: "trigger kind", Default: json.RawMessage(`"conditional"`), Enum: []operation.EnumValue{{Value: TriggerKindConditional}, {Value: TriggerKindOneOff}, {Value: TriggerKindRecurring}}},
-					{Name: "source", Kind: operation.KindEnum, Summary: "target source", Default: json.RawMessage(`"any"`), Enum: []operation.EnumValue{{Value: SourceAny}, {Value: SourceApprovals}, {Value: SourceWorkflows}, {Value: SourceSchedule}, {Value: SourceEmail}, {Value: SourceWeb}, {Value: SourceMCP}}},
+					{Name: "source", Kind: operation.KindEnum, Summary: "target source", Default: json.RawMessage(`"any"`), Enum: []operation.EnumValue{{Value: SourceAny}, {Value: SourceApprovals}, {Value: SourceWorkflows}, {Value: SourceSchedule}, {Value: SourceEmail}, {Value: SourceWeb}, {Value: SourceMCP}, {Value: SourceGoals}}},
 					{Name: "condition", Kind: operation.KindJSON, Summary: "trigger condition JSON", Schema: conditionParamSchema()},
 					{Name: "priority", Kind: operation.KindEnum, Summary: "alert priority", Default: json.RawMessage(`"info"`), Enum: []operation.EnumValue{{Value: PriorityInfo}, {Value: PriorityWarning}, {Value: PriorityUrgent}}},
 					{Name: "schedule_expr", Kind: operation.KindString, Summary: "recurring interval (e.g. 1h) or daily@HH:MM", MaxLength: 64},

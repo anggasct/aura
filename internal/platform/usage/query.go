@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/sqlite"
@@ -127,6 +128,109 @@ func (l *Ledger) SetPoolCap(ctx context.Context, pool string, dailyMicros, month
 		return fmt.Errorf("usage: save pool cap: %w", err)
 	}
 	return nil
+}
+
+type ScopeStatus struct {
+	ScopeKey           string
+	CapMicros          int64
+	ReservedMicros     int64
+	SettledMicros      int64
+	Enabled            bool
+	HasCap             bool
+	ActiveReservations int
+}
+
+func (s *ScopeStatus) UsedMicros() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.ReservedMicros + s.SettledMicros
+}
+
+func (s *ScopeStatus) RemainingMicros() *int64 {
+	if s == nil || !s.HasCap {
+		return nil
+	}
+	if !s.Enabled {
+		var zero int64
+		return &zero
+	}
+	rem := max(s.CapMicros-s.UsedMicros(), int64(0))
+	return &rem
+}
+
+func (l *Ledger) SetScopeCap(ctx context.Context, scopeKey string, capMicros int64) error {
+	if l == nil {
+		return codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
+	}
+	trimmed := strings.TrimSpace(scopeKey)
+	if trimmed == "" {
+		return codedError(ErrorCodeInvalidArgument, "usage: scope key must not be empty", nil)
+	}
+	if capMicros <= 0 {
+		return codedError(ErrorCodeInvalidArgument, "usage: scope cap must be positive", nil)
+	}
+	now := fmtTime(l.now())
+	_, err := sqlite.Conn(ctx, l.db).ExecContext(ctx, `
+		INSERT INTO usage_scope_cap (scope_key, cap_micros, enabled, updated_at)
+		VALUES (?, ?, 1, ?)
+		ON CONFLICT(scope_key) DO UPDATE SET
+			cap_micros = excluded.cap_micros,
+			enabled = 1,
+			updated_at = excluded.updated_at`,
+		trimmed, capMicros, now)
+	if err != nil {
+		return fmt.Errorf("usage: save scope cap: %w", err)
+	}
+	return nil
+}
+
+func (l *Ledger) DisableScopeCap(ctx context.Context, scopeKey string) error {
+	if l == nil {
+		return codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
+	}
+	trimmed := strings.TrimSpace(scopeKey)
+	if trimmed == "" {
+		return codedError(ErrorCodeInvalidArgument, "usage: scope key must not be empty", nil)
+	}
+	now := fmtTime(l.now())
+	_, err := sqlite.Conn(ctx, l.db).ExecContext(ctx, `
+		UPDATE usage_scope_cap SET enabled = 0, updated_at = ? WHERE scope_key = ?`,
+		now, trimmed)
+	if err != nil {
+		return fmt.Errorf("usage: disable scope cap: %w", err)
+	}
+	return nil
+}
+
+func (l *Ledger) ScopeStatus(ctx context.Context, scopeKey string) (*ScopeStatus, error) {
+	if l == nil {
+		return nil, codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
+	}
+	trimmed := strings.TrimSpace(scopeKey)
+	if trimmed == "" {
+		return nil, codedError(ErrorCodeInvalidArgument, "usage: scope key must not be empty", nil)
+	}
+	conn := sqlite.Conn(ctx, l.db)
+	capMicros, found, enabled, err := l.scopeCap(ctx, conn, trimmed)
+	if err != nil {
+		return nil, err
+	}
+	st := &ScopeStatus{
+		ScopeKey:  trimmed,
+		CapMicros: capMicros,
+		Enabled:   enabled,
+		HasCap:    found,
+	}
+	if err := l.windowBreakdown(ctx, `r.scope_key = ?`, []any{trimmed}, &st.ReservedMicros, &st.SettledMicros); err != nil {
+		return nil, err
+	}
+	if err := conn.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM usage_reservation WHERE scope_key = ? AND state = ?`, trimmed, stateActive).
+		Scan(&st.ActiveReservations); err != nil {
+		return nil, fmt.Errorf("usage: count active scope reservations: %w", err)
+	}
+	return st, nil
 }
 
 func (l *Ledger) windowBreakdown(ctx context.Context, where string, args []any, reserved, settled *int64) error {

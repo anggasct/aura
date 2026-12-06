@@ -67,6 +67,8 @@ type Descriptor struct {
 	JobID                string                   `json:"job_id,omitempty"`
 	WebOnly              bool                     `json:"web_only,omitempty"`
 	Timezone             string                   `json:"timezone,omitempty"`
+	BudgetPool           string                   `json:"budget_pool,omitempty"`
+	BudgetScopeKey       string                   `json:"budget_scope_key,omitempty"`
 }
 
 type QueuedTurn struct {

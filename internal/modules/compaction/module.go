@@ -14,6 +14,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/turn"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 const (
@@ -30,6 +31,7 @@ type ModuleDeps struct {
 	Models      ModelSource
 	ModelConfig model.Config
 	ModelRoutes model.Routes
+	UsageLedger *usage.Ledger
 	Store       SummaryStore
 	Events      EventLister
 	Summarizer  Summarizer
@@ -113,7 +115,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	}
 	summarizer := deps.Summarizer
 	if summarizer == nil && deps.Models != nil {
-		producer, target, perr := ResolveProducerForTask(deps.Config.Summary.Task, deps.ModelConfig, deps.ModelRoutes)
+		producer, target, defID, perr := ResolveProducerAndDefinitionForTask(deps.Config.Summary.Task, deps.ModelConfig, deps.ModelRoutes)
 		if perr != nil {
 			logger.DebugContext(ctx, "context summarizer route unavailable", "component", "context", "task", deps.Config.Summary.Task, "error", perr)
 		} else {
@@ -121,6 +123,15 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 			if lerr != nil {
 				logger.DebugContext(ctx, "context summarizer model unavailable", "component", "context", "task", deps.Config.Summary.Task, "error", lerr)
 			} else {
+				if deps.UsageLedger != nil {
+					budgeted, berr := usage.NewBudgeted(llm, deps.UsageLedger, cmp.Or(defID, producer.Model), &usage.Attribution{
+						BudgetPool: usage.PoolChat,
+					}, logger)
+					if berr != nil {
+						return nil, berr
+					}
+					llm = budgeted
+				}
 				built, serr := NewLLMSummarizer(llm, producer, deps.Config.Summary.MaxOutputTokens)
 				if serr != nil {
 					return nil, serr

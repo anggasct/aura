@@ -95,6 +95,13 @@ func (m *Module) Service() *Service {
 	return m.service
 }
 
+func (m *Module) RegisterSource(src Source) {
+	if m == nil || m.service == nil {
+		return
+	}
+	m.service.RegisterSource(src)
+}
+
 func (m *Module) Bindings() []operation.Binding {
 	if m == nil || m.operations == nil {
 		return nil

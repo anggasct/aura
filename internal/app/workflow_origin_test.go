@@ -14,6 +14,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/turn/store"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 func TestApprovedProposalRunKeepsTheProposalTaint(t *testing.T) {
@@ -69,7 +70,7 @@ func TestCLIAndScheduledStartsRunAsTheOwnerDefaultPersona(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := workflow.RunOrigin{PrincipalID: principal.OwnerID, PrincipalClass: "owner", AgentID: auraagent.DefaultID}
+		want := workflow.RunOrigin{PrincipalID: principal.OwnerID, PrincipalClass: "owner", AgentID: auraagent.DefaultID, BudgetPool: usage.PoolChat}
 		if run.Origin != want || !run.Origin.Complete() {
 			t.Fatalf("CLI run origin = %+v, want %+v", run.Origin, want)
 		}
@@ -103,7 +104,7 @@ func TestCLIAndScheduledStartsRunAsTheOwnerDefaultPersona(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := workflow.RunOrigin{PrincipalID: tc.principal, PrincipalClass: tc.class, AgentID: auraagent.DefaultID}
+			want := workflow.RunOrigin{PrincipalID: tc.principal, PrincipalClass: tc.class, AgentID: auraagent.DefaultID, BudgetPool: usage.PoolChat}
 			if run.Origin != want || !run.Origin.Complete() {
 				t.Fatalf("scheduled run origin = %+v, want %+v", run.Origin, want)
 			}

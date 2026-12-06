@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -16,6 +17,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/turn"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 func sha256Hex(content []byte) string {
@@ -362,6 +365,160 @@ func (i *Interpreter) StartConfigured(ctx context.Context, start *ConfiguredStar
 	})
 }
 
+type GoalRunStart struct {
+	GoalID          string
+	PlanRevision    int
+	SlotName        string
+	DurableKey      string
+	Spec            *Spec
+	Input           *RunInput
+	AgentID         string
+	SessionID       string
+	Reply           ReplyTarget
+	Tainted         bool
+	ToolConstraints *turn.ToolRestriction
+}
+
+func goalDefinitionID(goalID string, planRev int, slotName string) string {
+	sanitize := func(raw string) string {
+		var b strings.Builder
+		for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+			switch {
+			case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-':
+				b.WriteRune(r)
+			default:
+				b.WriteByte('_')
+			}
+		}
+		return b.String()
+	}
+	candidate := fmt.Sprintf("goal_%s_r%d_%s", sanitize(goalID), planRev, sanitize(slotName))
+	if ValidID(candidate) {
+		return candidate
+	}
+	hash := sha256Hex([]byte(goalID + "\x00" + strconv.Itoa(planRev) + "\x00" + slotName))[:12]
+	prefix := candidate
+	if len(prefix) > 51 {
+		prefix = prefix[:51]
+	}
+	return prefix + "_" + hash
+}
+
+func (i *Interpreter) StartGoalRun(ctx context.Context, start *GoalRunStart) (*RunSummary, error) {
+	if start == nil || strings.TrimSpace(start.GoalID) == "" || start.PlanRevision <= 0 || strings.TrimSpace(start.SlotName) == "" || strings.TrimSpace(start.DurableKey) == "" || start.Spec == nil || strings.TrimSpace(start.AgentID) == "" {
+		return nil, codedError(ErrorCodeInvalidArgument, "goal run start requires goal id, positive plan revision, slot name, durable key, spec, and agent id")
+	}
+	if strings.HasPrefix(start.DurableKey, ScheduledKeyPrefix) {
+		return nil, codedError(ErrorCodeInvalidArgument, "the durable key prefix "+ScheduledKeyPrefix+" is reserved for scheduled runs")
+	}
+	if strings.HasPrefix(start.DurableKey, ChildKeyPrefix) {
+		return nil, codedError(ErrorCodeInvalidArgument, "the durable key prefix "+ChildKeyPrefix+" is reserved for child runs")
+	}
+	existing, found, err := i.store.RunByDurableKey(ctx, start.DurableKey)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		if existing.Origin.GoalID != start.GoalID {
+			return nil, codedError(ErrorCodeApprovalConflict, "durable key "+start.DurableKey+" belongs to another goal")
+		}
+		return existing, nil
+	}
+	defID := goalDefinitionID(start.GoalID, start.PlanRevision, start.SlotName)
+	normalized := NormalizeProposal(start.Spec, defID)
+	graph, err := i.CompileProposal(normalized, start.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	deps := i.ValidationDeps()
+	pins, err := pinAgentSteps(normalized, deps.Agents)
+	if err != nil {
+		return nil, err
+	}
+	input := start.Input
+	if input == nil {
+		input = &RunInput{}
+	}
+	runOrigin := &RunOrigin{
+		PrincipalID:     principal.OwnerID,
+		PrincipalClass:  string(principal.ClassOwner),
+		AgentID:         start.AgentID,
+		SessionID:       start.SessionID,
+		Reply:           start.Reply,
+		Tainted:         start.Tainted,
+		BudgetPool:      usage.PoolProactive,
+		BudgetScopeKey:  "goal:" + start.GoalID,
+		GoalID:          start.GoalID,
+		ToolConstraints: cloneToolRestriction(start.ToolConstraints),
+	}
+	approval := &Approval{
+		Kind:        ApprovalGoal,
+		GoalID:      start.GoalID,
+		AgentID:     start.AgentID,
+		ApproverID:  principal.OwnerID,
+		Tainted:     start.Tainted,
+		PersonaPins: pins,
+	}
+	if err := i.admitRun(ctx, normalized, runOrigin); err != nil {
+		return nil, err
+	}
+	var summary *RunSummary
+	txErr := sqlite.RunInTx(ctx, i.store.db, func(txCtx context.Context) error {
+		existing, found, err := i.store.RunByDurableKey(txCtx, start.DurableKey)
+		if err != nil {
+			return err
+		}
+		if found {
+			if existing.Origin.GoalID != start.GoalID {
+				return codedError(ErrorCodeApprovalConflict, "durable key "+start.DurableKey+" belongs to another goal")
+			}
+			summary = existing
+			return nil
+		}
+		if err := i.store.saveDefinition(txCtx, normalized, approval); err != nil {
+			return err
+		}
+		savedSpec, savedGraph := normalized, graph
+		sqlite.AfterCommit(txCtx, i.store.db, func() {
+			i.specs.put(savedSpec, savedGraph)
+		})
+		created, err := i.store.createRun(txCtx, &runCreate{
+			Spec:       normalized,
+			Input:      input,
+			Origin:     runOrigin,
+			DurableKey: start.DurableKey,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := i.durable.Start(txCtx, durable.StartRequest{
+			Handler: i.options.HandlerName,
+			Key:     created.DurableKey,
+			Payload: mustEncode(tickPayload{RunID: created.ID, DefinitionID: normalized.ID, Version: normalized.Version}),
+		}); err != nil {
+			return fmt.Errorf("start durable goal run: %w", err)
+		}
+		summary = created
+		return nil
+	})
+	if txErr != nil {
+		if isConstraintUnique(txErr) && !sqlite.InTx(ctx, i.store.db) {
+			existing, found, err := i.store.RunByDurableKey(ctx, start.DurableKey)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				if existing.Origin.GoalID != start.GoalID {
+					return nil, codedError(ErrorCodeApprovalConflict, "durable key "+start.DurableKey+" belongs to another goal")
+				}
+				return existing, nil
+			}
+		}
+		return nil, txErr
+	}
+	return summary, nil
+}
+
 type startRequest struct {
 	definitionID    string
 	input           *RunInput
@@ -559,6 +716,7 @@ type stepExecution struct {
 	statuses         map[string]string
 	labels           *labelLedger
 	failedStep       string
+	failedCode       string
 	budget           *runBudget
 	mu               sync.Mutex
 	statusMu         sync.Mutex

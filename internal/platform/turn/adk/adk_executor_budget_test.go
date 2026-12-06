@@ -183,3 +183,60 @@ func TestADKExecutorBudgetAttributesAndCapsPrincipal(t *testing.T) {
 		t.Fatalf("model calls = %d, want %d (no call for an exhausted principal)", model.callCount, calls)
 	}
 }
+
+func TestADKExecutorRoutedModelUsesDefinitionIDUnderScopeCap(t *testing.T) {
+	model := &fakeADKModel{answer: "routed ok", tokens: 5}
+	modelName, models := fakeModelSet(model)
+	db, sessions, _ := newSessionTestDB(t)
+	reg := usage.NewPriceRegistry()
+	if err := reg.Put(&usage.Price{
+		ModelDefinitionID:    "fast",
+		Currency:             "USD",
+		MicrosPerInputToken:  1,
+		MicrosPerOutputToken: 1,
+		MaxReservationRate:   100,
+		EffectiveFrom:        time.Unix(0, 0).UTC(),
+	}); err != nil {
+		t.Fatalf("register fast price: %v", err)
+	}
+	ledger, err := usage.NewLedger(db, &usage.LedgerOptions{
+		Prices:           reg,
+		Currency:         "USD",
+		DailyCapMicros:   1_000_000_000,
+		MonthlyCapMicros: 1_000_000_000,
+	})
+	if err != nil {
+		t.Fatalf("new ledger: %v", err)
+	}
+	if err := ledger.SetScopeCap(context.Background(), "goal:g-routed", 1_000_000); err != nil {
+		t.Fatalf("SetScopeCap: %v", err)
+	}
+	resolver := &stubResolver{definition: auraagent.Definition{ID: "worker", Instructions: "Work.", ModelRoute: "fast-route"}}
+	executor, err := NewADKExecutor("aura", modelName, models, sessions, &fakeBroker{}, nil, nil,
+		WithBudgetLedger(ledger, "primary"),
+		WithAgentResolver(resolver, func(string) (string, error) { return modelName, nil }),
+		WithModelDefinitionResolver(func(string) (string, error) { return "fast", nil }),
+	)
+	if err != nil {
+		t.Fatalf("NewADKExecutor: %v", err)
+	}
+	mustCreateSession(t, db, "session-routed")
+	req := &turn.TurnRequest{
+		TurnID: "turn-routed", SessionID: "session-routed", PrincipalID: "local-owner",
+		PrincipalClass: principal.ClassOwner, Origin: turn.OriginWorkflow,
+		BudgetPool: usage.PoolProactive, BudgetScopeKey: "goal:g-routed",
+		Parts: []runtimeingress.InputPart{{Text: "hello"}},
+	}
+	for _, err := range executor.Execute(context.Background(), req) {
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+	}
+	entries, err := ledger.Entries(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].ModelDefinitionID != "fast" {
+		t.Fatalf("entries = %+v, want single entry billed to model definition fast", entries)
+	}
+}

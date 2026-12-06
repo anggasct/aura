@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -260,6 +261,23 @@ func (s *SQLiteStore) UpdateBudgetPausedWindow(ctx context.Context, fallback *Co
 	return nil
 }
 
+const triggerSelectCols = `id, name, kind, state, source, condition_json, priority,
+	schedule_expr, fire_at, expires_at, cooldown_seconds,
+	last_evaluated_at, last_fired_at, fire_count,
+	consumer_ref, delivery_mode, last_state_key,
+	created_at, updated_at`
+
+func prefixUpperBound(prefix string) (string, bool) {
+	b := []byte(prefix)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 0xff {
+			b[i]++
+			return string(b[:i+1]), true
+		}
+	}
+	return "", false
+}
+
 func (s *SQLiteStore) CreateTrigger(ctx context.Context, tr *Trigger) error {
 	if tr == nil {
 		return errorf(ErrorCodeInvalidArgument, "trigger must not be nil")
@@ -268,15 +286,22 @@ func (s *SQLiteStore) CreateTrigger(ctx context.Context, tr *Trigger) error {
 	if err != nil {
 		return fmt.Errorf("proactive: encode trigger condition: %w", err)
 	}
+	deliveryMode := tr.DeliveryMode
+	if deliveryMode == "" {
+		deliveryMode = TriggerDeliveryNotify
+	}
 	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT INTO proactive_trigger (
 			id, name, kind, state, source, condition_json, priority,
 			schedule_expr, fire_at, expires_at, cooldown_seconds,
-			last_evaluated_at, last_fired_at, fire_count, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			last_evaluated_at, last_fired_at, fire_count,
+			consumer_ref, delivery_mode, last_state_key,
+			created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		tr.ID, tr.Name, tr.Kind, tr.State, tr.Source, string(condBytes), normalizePriority(tr.Priority),
 		tr.ScheduleExpr, formatOptionalTime(tr.FireAt), formatOptionalTime(tr.ExpiresAt), tr.CooldownSeconds,
 		formatOptionalTime(tr.LastEvaluatedAt), formatOptionalTime(tr.LastFiredAt), tr.FireCount,
+		tr.ConsumerRef, deliveryMode, tr.LastStateKey,
 		formatTime(tr.CreatedAt), formatTime(tr.UpdatedAt),
 	)
 	if err != nil {
@@ -287,9 +312,7 @@ func (s *SQLiteStore) CreateTrigger(ctx context.Context, tr *Trigger) error {
 
 func (s *SQLiteStore) GetTrigger(ctx context.Context, id string) (*Trigger, error) {
 	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT id, name, kind, state, source, condition_json, priority,
-			schedule_expr, fire_at, expires_at, cooldown_seconds,
-			last_evaluated_at, last_fired_at, fire_count, created_at, updated_at
+		SELECT `+triggerSelectCols+`
 		FROM proactive_trigger WHERE id = ?`, id)
 	tr, err := scanTrigger(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -308,11 +331,7 @@ func (s *SQLiteStore) ListTriggers(ctx context.Context, stateFilter string, limi
 	if limit == 0 {
 		limit = 200
 	}
-	query := `
-		SELECT id, name, kind, state, source, condition_json, priority,
-			schedule_expr, fire_at, expires_at, cooldown_seconds,
-			last_evaluated_at, last_fired_at, fire_count, created_at, updated_at
-		FROM proactive_trigger`
+	query := `SELECT ` + triggerSelectCols + ` FROM proactive_trigger`
 	var args []any
 	if stateFilter != "" {
 		query += ` WHERE state = ?`
@@ -342,6 +361,50 @@ func (s *SQLiteStore) ListTriggers(ctx context.Context, stateFilter string, limi
 	return out, nil
 }
 
+func (s *SQLiteStore) ListActiveTriggersByConsumerPrefix(ctx context.Context, consumerPrefix string) ([]Trigger, error) {
+	if strings.TrimSpace(consumerPrefix) == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "consumer prefix is required")
+	}
+	upper, hasUpper := prefixUpperBound(consumerPrefix)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if hasUpper {
+		rows, err = sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+			SELECT `+triggerSelectCols+`
+			FROM proactive_trigger
+			WHERE consumer_ref >= ? AND consumer_ref < ? AND state = ?
+			ORDER BY created_at ASC, id ASC`,
+			consumerPrefix, upper, TriggerStateActive,
+		)
+	} else {
+		rows, err = sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+			SELECT `+triggerSelectCols+`
+			FROM proactive_trigger
+			WHERE consumer_ref >= ? AND state = ?
+			ORDER BY created_at ASC, id ASC`,
+			consumerPrefix, TriggerStateActive,
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("proactive: list consumer triggers: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Trigger
+	for rows.Next() {
+		tr, err := scanTrigger(rows)
+		if err != nil {
+			return nil, fmt.Errorf("proactive: scan consumer trigger: %w", err)
+		}
+		out = append(out, *tr)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("proactive: iterate consumer triggers: %w", err)
+	}
+	return out, nil
+}
+
 func (s *SQLiteStore) UpdateTrigger(ctx context.Context, tr *Trigger) error {
 	if tr == nil {
 		return errorf(ErrorCodeInvalidArgument, "trigger must not be nil")
@@ -350,15 +413,22 @@ func (s *SQLiteStore) UpdateTrigger(ctx context.Context, tr *Trigger) error {
 	if err != nil {
 		return fmt.Errorf("proactive: encode trigger condition: %w", err)
 	}
+	deliveryMode := tr.DeliveryMode
+	if deliveryMode == "" {
+		deliveryMode = TriggerDeliveryNotify
+	}
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		UPDATE proactive_trigger SET
 			name = ?, kind = ?, state = ?, source = ?, condition_json = ?, priority = ?,
 			schedule_expr = ?, fire_at = ?, expires_at = ?, cooldown_seconds = ?,
-			last_evaluated_at = ?, last_fired_at = ?, fire_count = ?, updated_at = ?
+			last_evaluated_at = ?, last_fired_at = ?, fire_count = ?,
+			consumer_ref = ?, delivery_mode = ?, last_state_key = ?,
+			updated_at = ?
 		WHERE id = ?`,
 		tr.Name, tr.Kind, tr.State, tr.Source, string(condBytes), normalizePriority(tr.Priority),
 		tr.ScheduleExpr, formatOptionalTime(tr.FireAt), formatOptionalTime(tr.ExpiresAt), tr.CooldownSeconds,
 		formatOptionalTime(tr.LastEvaluatedAt), formatOptionalTime(tr.LastFiredAt), tr.FireCount,
+		tr.ConsumerRef, deliveryMode, tr.LastStateKey,
 		formatTime(tr.UpdatedAt), tr.ID,
 	)
 	if err != nil {
@@ -370,6 +440,175 @@ func (s *SQLiteStore) UpdateTrigger(ctx context.Context, tr *Trigger) error {
 	}
 	if affected == 0 {
 		return errorf(ErrorCodeNotFound, "proactive trigger not found")
+	}
+	return nil
+}
+
+func (s *SQLiteStore) AdvanceTriggerEvaluationCAS(ctx context.Context, tr *Trigger, handoff *TriggerHandoff) (bool, error) {
+	if tr == nil {
+		return false, errorf(ErrorCodeInvalidArgument, "trigger must not be nil")
+	}
+	advanced := false
+	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		q := sqlite.Conn(txCtx, s.db)
+		res, err := q.ExecContext(txCtx, `
+			UPDATE proactive_trigger
+			SET state = ?, last_evaluated_at = ?, last_fired_at = ?, fire_count = ?, last_state_key = ?, updated_at = ?
+			WHERE id = ? AND state = ?`,
+			tr.State, formatOptionalTime(tr.LastEvaluatedAt), formatOptionalTime(tr.LastFiredAt),
+			tr.FireCount, tr.LastStateKey, formatTime(tr.UpdatedAt),
+			tr.ID, TriggerStateActive,
+		)
+		if err != nil {
+			return classifyWriteErr("advance trigger evaluation", err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("proactive: advance trigger rows affected: %w", err)
+		}
+		if affected == 0 {
+			return nil
+		}
+		if handoff != nil {
+			untrusted := 0
+			if handoff.Untrusted {
+				untrusted = 1
+			}
+			if _, err := q.ExecContext(txCtx, `
+				INSERT OR IGNORE INTO proactive_trigger_handoff (
+					id, trigger_id, consumer_ref, fire_count, fired_at, untrusted, payload_json, acked_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, '')`,
+				handoff.ID, handoff.TriggerID, handoff.ConsumerRef, handoff.FireCount,
+				formatTime(handoff.FiredAt), untrusted, string(handoff.Payload),
+			); err != nil {
+				return classifyWriteErr("insert trigger handoff", err)
+			}
+		}
+		advanced = true
+		return nil
+	})
+	return advanced, err
+}
+
+func (s *SQLiteStore) ListPendingHandoffs(ctx context.Context, consumerPrefix string, limit int) ([]TriggerHandoff, error) {
+	if strings.TrimSpace(consumerPrefix) == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "consumer prefix is required")
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	upper, hasUpper := prefixUpperBound(consumerPrefix)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if hasUpper {
+		rows, err = sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+			SELECT id, trigger_id, consumer_ref, fire_count, fired_at, untrusted, payload_json, acked_at
+			FROM proactive_trigger_handoff
+			WHERE consumer_ref >= ? AND consumer_ref < ? AND acked_at = ''
+			ORDER BY fired_at ASC, id ASC
+			LIMIT ?`,
+			consumerPrefix, upper, limit,
+		)
+	} else {
+		rows, err = sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+			SELECT id, trigger_id, consumer_ref, fire_count, fired_at, untrusted, payload_json, acked_at
+			FROM proactive_trigger_handoff
+			WHERE consumer_ref >= ? AND acked_at = ''
+			ORDER BY fired_at ASC, id ASC
+			LIMIT ?`,
+			consumerPrefix, limit,
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("proactive: list pending handoffs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []TriggerHandoff
+	for rows.Next() {
+		var (
+			h          TriggerHandoff
+			firedAtRaw string
+			ackedAtRaw string
+			untrusted  int
+			payloadRaw string
+		)
+		if err := rows.Scan(&h.ID, &h.TriggerID, &h.ConsumerRef, &h.FireCount, &firedAtRaw, &untrusted, &payloadRaw, &ackedAtRaw); err != nil {
+			return nil, fmt.Errorf("proactive: scan handoff: %w", err)
+		}
+		h.Untrusted = untrusted != 0
+		h.Payload = json.RawMessage(payloadRaw)
+		if h.FiredAt, err = parseRequiredTime(firedAtRaw); err != nil {
+			return nil, fmt.Errorf("proactive: parse handoff fired_at: %w", err)
+		}
+		if h.AckedAt, err = parseOptionalTime(ackedAtRaw); err != nil {
+			return nil, fmt.Errorf("proactive: parse handoff acked_at: %w", err)
+		}
+		out = append(out, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("proactive: iterate handoffs: %w", err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) AckHandoff(ctx context.Context, id string, ackedAt time.Time) error {
+	if strings.TrimSpace(id) == "" {
+		return errorf(ErrorCodeInvalidArgument, "handoff id is required")
+	}
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE proactive_trigger_handoff
+		SET acked_at = ?
+		WHERE id = ? AND acked_at = ''`,
+		formatTime(ackedAt), strings.TrimSpace(id),
+	); err != nil {
+		return classifyWriteErr("ack handoff", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) PauseTriggersByConsumer(ctx context.Context, consumerRef string, now time.Time) error {
+	if strings.TrimSpace(consumerRef) == "" {
+		return errorf(ErrorCodeInvalidArgument, "consumer ref is required")
+	}
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE proactive_trigger
+		SET state = ?, updated_at = ?
+		WHERE consumer_ref = ? AND state = ?`,
+		TriggerStatePaused, formatTime(now), consumerRef, TriggerStateActive,
+	); err != nil {
+		return classifyWriteErr("pause consumer triggers", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) ResumeTriggersByConsumer(ctx context.Context, consumerRef string, now time.Time) error {
+	if strings.TrimSpace(consumerRef) == "" {
+		return errorf(ErrorCodeInvalidArgument, "consumer ref is required")
+	}
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE proactive_trigger
+		SET state = ?, updated_at = ?
+		WHERE consumer_ref = ? AND state = ?`,
+		TriggerStateActive, formatTime(now), consumerRef, TriggerStatePaused,
+	); err != nil {
+		return classifyWriteErr("resume consumer triggers", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) DeleteTriggersByConsumer(ctx context.Context, consumerRef string, now time.Time) error {
+	if strings.TrimSpace(consumerRef) == "" {
+		return errorf(ErrorCodeInvalidArgument, "consumer ref is required")
+	}
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE proactive_trigger
+		SET state = ?, updated_at = ?
+		WHERE consumer_ref = ? AND state <> ?`,
+		TriggerStateDeleted, formatTime(now), consumerRef, TriggerStateDeleted,
+	); err != nil {
+		return classifyWriteErr("delete consumer triggers", err)
 	}
 	return nil
 }
@@ -691,7 +930,9 @@ func scanTrigger(scanner rowScanner) (*Trigger, error) {
 	if err := scanner.Scan(
 		&tr.ID, &tr.Name, &tr.Kind, &tr.State, &tr.Source, &condRaw, &tr.Priority,
 		&tr.ScheduleExpr, &fireAtRaw, &expiresAtRaw, &tr.CooldownSeconds,
-		&lastEvalRaw, &lastFiredRaw, &tr.FireCount, &createdAtRaw, &updatedAtRaw,
+		&lastEvalRaw, &lastFiredRaw, &tr.FireCount,
+		&tr.ConsumerRef, &tr.DeliveryMode, &tr.LastStateKey,
+		&createdAtRaw, &updatedAtRaw,
 	); err != nil {
 		return nil, err
 	}

@@ -140,15 +140,18 @@ func (i *Interpreter) driveSerial(ctx context.Context, inv durable.Invocation, r
 		settled = true
 		return "", err
 	}
-	terminal := RunSucceeded
 	if execution.failedStep != "" {
-		terminal = RunFailed
+		if err := i.store.SetRunFailure(persistCtx, runID, execution.failedCode); err != nil {
+			return "", err
+		}
+		settled = true
+		return RunFailed, nil
 	}
-	if err := i.store.SetRunStatus(persistCtx, runID, terminal); err != nil {
+	if err := i.store.SetRunStatus(persistCtx, runID, RunSucceeded); err != nil {
 		return "", err
 	}
 	settled = true
-	return terminal, nil
+	return RunSucceeded, nil
 }
 
 func (e *stepExecution) driveStep(ctx context.Context, step *StepSpec) {

@@ -2,6 +2,7 @@ package proactive
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/usage"
@@ -14,7 +15,11 @@ const (
 	SourceEmail     = "email"
 	SourceWeb       = "web"
 	SourceMCP       = "mcp"
+	SourceGoals     = "goals"
 	SourceAny       = "any"
+
+	TriggerDeliveryNotify  = "notify"
+	TriggerDeliveryHandoff = "handoff"
 
 	PriorityInfo    = "info"
 	PriorityWarning = "warning"
@@ -91,9 +96,10 @@ type BudgetLedger interface {
 }
 
 type JudgmentRequest struct {
-	Kind   string
-	Prompt string
-	Data   string
+	Kind           string
+	Prompt         string
+	Data           string
+	BudgetScopeKey string
 }
 
 type JudgmentRunner interface {
@@ -163,8 +169,22 @@ type Trigger struct {
 	LastEvaluatedAt time.Time `json:"last_evaluated_at,omitempty"`
 	LastFiredAt     time.Time `json:"last_fired_at,omitempty"`
 	FireCount       int64     `json:"fire_count"`
+	ConsumerRef     string    `json:"consumer_ref,omitempty"`
+	DeliveryMode    string    `json:"delivery_mode,omitempty"`
+	LastStateKey    string    `json:"last_state_key,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+type TriggerHandoff struct {
+	ID          string          `json:"id"`
+	TriggerID   string          `json:"trigger_id"`
+	ConsumerRef string          `json:"consumer_ref"`
+	FireCount   int64           `json:"fire_count"`
+	FiredAt     time.Time       `json:"fired_at"`
+	Untrusted   bool            `json:"untrusted"`
+	Payload     json.RawMessage `json:"payload"`
+	AckedAt     time.Time       `json:"acked_at,omitempty"`
 }
 
 type Finding struct {
