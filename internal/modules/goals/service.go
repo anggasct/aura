@@ -401,18 +401,21 @@ func (s *Service) GetGoal(ctx context.Context, caller *Caller, id string) (*Goal
 }
 
 type PlanGoalInput struct {
-	GoalID            string
-	Summary           string
-	Steps             []PlanStep
-	Workflows         []WorkflowSpecRef
-	Watchers          []WatcherSpec
-	AllowedTools      []string
-	AllowedRecipients []string
-	AllowedDomains    []string
-	MaxBudgetUSD      *float64
-	MaxRuns           int
-	MaxStepsPerRun    int
-	TaintedSource     bool
+	GoalID             string
+	Summary            string
+	Steps              []PlanStep
+	Workflows          []WorkflowSpecRef
+	Watchers           []WatcherSpec
+	AllowedTools       []string
+	AllowedRecipients  []string
+	AllowedDomains     []string
+	MaxBudgetUSD       *float64
+	MaxRuns            int
+	MaxStepsPerRun     int
+	TaintedSource      bool
+	RequireCAS         bool
+	ExpectStatus       string
+	ExpectPlanRevision int
 }
 
 type PlanGoalResult struct {
@@ -547,6 +550,9 @@ func (s *Service) PlanGoal(ctx context.Context, caller *Caller, in *PlanGoalInpu
 		}
 		if !curGoal.DeadlineAt.IsZero() && !now.Before(curGoal.DeadlineAt) {
 			return errorf(ErrorCodeGoalConflict, "cannot plan goal %q past its deadline", curGoal.ID)
+		}
+		if in.RequireCAS && (curGoal.Status != in.ExpectStatus || curGoal.ActivePlanRevision != in.ExpectPlanRevision) {
+			return errorf(ErrorCodeGoalConflict, "goal %q changed concurrently during planning", curGoal.ID)
 		}
 		expectStatus := curGoal.Status
 		expectPlanRev := curGoal.ActivePlanRevision
@@ -1327,6 +1333,20 @@ func (s *Service) ResumeGoal(ctx context.Context, caller *Caller, id string) (*G
 					return errorf(ErrorCodeGoalConflict, "goal %q scope budget is still exhausted; raise budget and approve a new plan first", goal.ID)
 				}
 			}
+			if goal.Status == StatusPausedBudget {
+				poolSt, perr := s.budget.PoolStatus(txCtx, usage.PoolProactive)
+				if perr != nil {
+					return wrapError(ErrorCodeStorageFailed, "verify proactive pool budget before resume", perr)
+				}
+				if poolSt != nil {
+					if rem := poolSt.DayRemainingMicros(); rem != nil && *rem <= 0 {
+						return errorf(ErrorCodeGoalConflict, "proactive daily budget pool is still exhausted")
+					}
+					if rem := poolSt.MonthRemainingMicros(); rem != nil && *rem <= 0 {
+						return errorf(ErrorCodeGoalConflict, "proactive monthly budget pool is still exhausted")
+					}
+				}
+			}
 		}
 		runs, err := s.store.ListGoalRuns(txCtx, goal.ID)
 		if err != nil {
@@ -1738,7 +1758,7 @@ func boundPreviewLines(lines []string, limit int) []string {
 		if total+cost > limit {
 			rem := limit - total - 4
 			if rem > 16 {
-				out = append(out, truncateRunes(line, rem))
+				out = append(out, truncateBytes(line, rem))
 			}
 			break
 		}
@@ -1746,4 +1766,21 @@ func boundPreviewLines(lines []string, limit int) []string {
 		total += cost
 	}
 	return out
+}
+
+func truncateBytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := 0
+	for idx := range s {
+		if idx > maxBytes-3 {
+			break
+		}
+		cut = idx
+	}
+	if cut == 0 {
+		return ""
+	}
+	return s[:cut] + "…"
 }

@@ -26,6 +26,7 @@ import (
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/gitsync"
+	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/knowledge/knowledgetest"
@@ -150,6 +151,8 @@ type registryRig struct {
 	workflowRunID      string
 	limitationID       string
 	proactiveTriggerID string
+	goalID             string
+	goalPlanDigest     string
 }
 
 const rulesPluginManifest = `api_version: aura.plugin/v1
@@ -178,7 +181,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -699,6 +702,8 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	access := &ceilingAccess{}
 	handlers := &handlerCounts{}
 	var proactiveTriggerID string
+	var seededGoalID string
+	var seededGoalPlanDigest string
 	rig := operationtest.NewRig(t, &operationtest.Options{
 		DB:       db,
 		Clock:    clock,
@@ -744,6 +749,55 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				t.Fatalf("seed proactive trigger: %v", err)
 			}
 			proactiveTriggerID = seededTrigger.ID
+			goalsCfg := goals.Default()
+			goalsCfg.Enabled = true
+			goalsMod, err := goals.New(&goals.ModuleDeps{
+				Config:   goalsCfg,
+				DB:       db,
+				Triggers: &proactiveGoalTriggersAdapter{svc: proactiveMod.Service()},
+				Budget:   usageLedger,
+				Notifier: &broadcastGoalNotifier{broadcaster: broadcaster, broadcast: &broadcastCfg},
+				Now:      clock.Now,
+			})
+			if err != nil {
+				t.Fatalf("goals.New: %v", err)
+			}
+			seededGoal := &goals.Goal{
+				ID:              "goal_rules_sample",
+				OwnerID:         principal.OwnerID,
+				AgentID:         "main",
+				Title:           "Sample Goal",
+				Intent:          "Track sample milestone and keep owner informed.",
+				Status:          goals.StatusDraft,
+				BudgetMicros:    goalsCfg.DefaultGoalBudgetMicros,
+				OriginSessionID: operationtest.SessionID,
+				CreatedAt:       clock.Now(),
+				UpdatedAt:       clock.Now(),
+			}
+			if err := goalsMod.Store().CreateGoal(t.Context(), seededGoal); err != nil {
+				t.Fatalf("seed goal: %v", err)
+			}
+			seededPlan, err := goalsMod.Service().PlanGoal(t.Context(), &goals.Caller{
+				PrincipalID:    principal.OwnerID,
+				PrincipalClass: principal.ClassOwner,
+				AgentID:        "main",
+				SessionID:      operationtest.SessionID,
+			}, &goals.PlanGoalInput{
+				GoalID:  seededGoal.ID,
+				Summary: "Initial sample watcher plan",
+				Watchers: []goals.WatcherSpec{{
+					Key:           "sample_watch",
+					Name:          "Sample Watch",
+					Kind:          "conditional",
+					Source:        "approvals",
+					ConditionJSON: json.RawMessage(`{"predicates":[{"field":"title","op":"contains","value":"sample"}]}`),
+				}},
+			})
+			if err != nil {
+				t.Fatalf("seed goal plan: %v", err)
+			}
+			seededGoalID = seededGoal.ID
+			seededGoalPlanDigest = seededPlan.Plan.PlanDigest
 			workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 			storageOperations := storageops.NewOperations(&storageops.OperationDeps{DB: db})
 			turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db, Clock: clock})
@@ -758,6 +812,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				effectOperations.Bindings(),
 				capEvalOperations.Bindings(),
 				shellExecOperations.Bindings(),
+				goalsMod.Bindings(),
 				handoffOperations.Bindings(),
 				interpreterOperations.Bindings(),
 				operations.Bindings(),
@@ -815,6 +870,17 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				_, err := db.ExecContext(ctx, `DELETE FROM profile_fact WHERE owner_id = ? AND category = 'workflow' AND fact_key = 'shell'`, principal.OwnerID)
 				return err
 			}
+			resetGoalPending := func(ctx context.Context) error {
+				if _, err := db.ExecContext(ctx, `UPDATE goal SET status = ?, active_envelope_id = '', active_plan_revision = 0, pause_reason = '', completed_at = '' WHERE id = ?`, goals.StatusPendingApproval, seededGoalID); err != nil {
+					return err
+				}
+				_, err := db.ExecContext(ctx, `UPDATE goal_plan SET status = ? WHERE goal_id = ? AND revision = 1`, goals.PlanPendingApproval, seededGoalID)
+				return err
+			}
+			resetGoalPaused := func(ctx context.Context) error {
+				_, err := db.ExecContext(ctx, `UPDATE goal SET status = ?, pause_reason = 'paused', completed_at = '' WHERE id = ?`, goals.StatusPaused, seededGoalID)
+				return err
+			}
 			resetProposedEval := func(ctx context.Context) error {
 				_, err := db.ExecContext(ctx, `UPDATE capability_eval_case SET status = 'proposed', activated_at = NULL WHERE id = ?`, proposedEval.ID)
 				return err
@@ -841,6 +907,10 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				"skills.disable": resetActiveSkill,
 				"plugin.approve": seedPlugin,
 				"plugin.remove":  seedPlugin,
+				"goals.approve":  resetGoalPending,
+				"goals.cancel":   resetGoalPending,
+				"goals.pause":    resetGoalPending,
+				"goals.resume":   resetGoalPaused,
 			}
 			for i := range bindings {
 				id, handle, preview := bindings[i].ID, bindings[i].Handle, bindings[i].Preview
@@ -869,7 +939,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		AnswerCards: answer,
 
 		WithDiscovery: true,
-		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors(), proactive.Behaviors()),
+		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors(), proactive.Behaviors(), goals.Behaviors()),
 	})
 	registrations := rig.Registry.Tools()
 	for i := range registrations {
@@ -893,6 +963,8 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		workflowRunID:      seededRunID,
 		limitationID:       seededLim.ID,
 		proactiveTriggerID: proactiveTriggerID,
+		goalID:             seededGoalID,
+		goalPlanDigest:     seededGoalPlanDigest,
 	}
 }
 
@@ -957,6 +1029,8 @@ var registrySampleInput = map[string]string{
 	"aura_exec_jobs_list":         `{}`,
 	"aura_exec_jobs_status":       `{"id":"ej_rules_1"}`,
 	"aura_exec_jobs_stop":         `{"id":"ej_rules_1"}`,
+	"aura_goals_create":           `{"title":"Rules test goal","intent":"Verify goal creation under broker rules.","budget_usd":"2.50"}`,
+	"aura_goals_list":             `{}`,
 	"aura_handoff_list":           `{}`,
 	"aura_interpreter_list":       `{}`,
 	"aura_kb_add":                 `{"collection":"support","source":"https://docs.example.test/refunds"}`,
@@ -1052,6 +1126,42 @@ func (r *registryRig) sampleInput(t *testing.T, name string) json.RawMessage {
 		return marshalSampleInput(t, struct {
 			ID string `json:"id"`
 		}{ID: r.limitationID})
+	case "aura_goals_show", "aura_goals_resume":
+		return marshalSampleInput(t, struct {
+			ID string `json:"id"`
+		}{ID: r.goalID})
+	case "aura_goals_edit":
+		return marshalSampleInput(t, struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		}{ID: r.goalID, Title: "Sample Goal Updated"})
+	case "aura_goals_plan":
+		return marshalSampleInput(t, struct {
+			ID       string              `json:"id"`
+			Summary  string              `json:"summary"`
+			Watchers []goals.WatcherSpec `json:"watchers"`
+		}{
+			ID:      r.goalID,
+			Summary: "Updated watcher plan",
+			Watchers: []goals.WatcherSpec{{
+				Key:           "rules_watch",
+				Name:          "Rules Watch",
+				Kind:          "conditional",
+				Source:        "approvals",
+				ConditionJSON: json.RawMessage(`{"predicates":[{"field":"title","op":"contains","value":"rules"}]}`),
+			}},
+		})
+	case "aura_goals_approve":
+		return marshalSampleInput(t, struct {
+			ID       string `json:"id"`
+			Revision int    `json:"revision"`
+			Digest   string `json:"digest"`
+		}{ID: r.goalID, Revision: 1, Digest: r.goalPlanDigest})
+	case "aura_goals_pause", "aura_goals_cancel":
+		return marshalSampleInput(t, struct {
+			ID     string `json:"id"`
+			Reason string `json:"reason"`
+		}{ID: r.goalID, Reason: "rules check"})
 	case "aura_plugin_approve":
 		return marshalSampleInput(t, struct {
 			ID     string `json:"id"`

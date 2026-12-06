@@ -424,13 +424,83 @@ func (s *SQLiteStore) UpdateGoalStatusCAS(ctx context.Context, id, expectStatus 
 		id, expectStatus, expectRev,
 	)
 	if err != nil {
-		return false, sqlite.Classify(fmt.Errorf("goals: update goal status cas: %w", err))
+		return false, storageErr("update goal status cas", err)
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("goals: cas rows affected: %w", err)
+		return false, storageErr("cas rows affected", err)
 	}
 	return affected == 1, nil
+}
+
+func (s *SQLiteStore) MarkDeadlineRiskAlertedCAS(ctx context.Context, id string, now time.Time) (bool, error) {
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE goal
+		SET deadline_risk_alerted_at = ?, updated_at = ?
+		WHERE id = ? AND deadline_risk_alerted_at = '' AND status NOT IN (?, ?, ?, ?)`,
+		formatTime(now), formatTime(now),
+		id, StatusCompleted, StatusExpired, StatusCancelled, StatusFailed,
+	)
+	if err != nil {
+		return false, storageErr("mark deadline risk alerted", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, storageErr("mark deadline risk rows", err)
+	}
+	return n == 1, nil
+}
+
+func (s *SQLiteStore) UpdateConflictAlertDigestCAS(ctx context.Context, id, expectDigest, nextDigest string, now time.Time) (bool, error) {
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE goal
+		SET conflict_alerted_digest = ?, updated_at = ?
+		WHERE id = ? AND conflict_alerted_digest = ? AND status NOT IN (?, ?, ?, ?)`,
+		nextDigest, formatTime(now),
+		id, expectDigest, StatusCompleted, StatusExpired, StatusCancelled, StatusFailed,
+	)
+	if err != nil {
+		return false, storageErr("update conflict alert digest", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, storageErr("update conflict alert digest rows", err)
+	}
+	return n == 1, nil
+}
+
+func (s *SQLiteStore) ListRecentTerminalGoals(ctx context.Context, ownerID string, since time.Time, limit int) ([]Goal, error) {
+	if limit < 0 {
+		return nil, errorf(ErrorCodeInvalidArgument, "limit must not be negative")
+	}
+	if limit == 0 {
+		limit = 20
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT `+goalSelectCols+`
+		FROM goal
+		WHERE owner_id = ?
+			AND status IN (?, ?, ?, ?)
+			AND completed_at >= ?
+		ORDER BY completed_at DESC, id DESC LIMIT ?`,
+		ownerID, StatusCompleted, StatusExpired, StatusCancelled, StatusFailed, formatTime(since), limit,
+	)
+	if err != nil {
+		return nil, storageErr("list recent terminal goals", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Goal
+	for rows.Next() {
+		g, err := scanGoal(rows)
+		if err != nil {
+			return nil, storageErr("scan recent terminal goal", err)
+		}
+		out = append(out, *g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, storageErr("iterate recent terminal goals", err)
+	}
+	return out, nil
 }
 
 func (s *SQLiteStore) MarkGoalTainted(ctx context.Context, id string, now time.Time) error {
@@ -961,7 +1031,65 @@ func (s *SQLiteStore) UpdateGoalRunStatus(ctx context.Context, runID, status, er
 		status, errorCode, summary, summary, boolToInt(tainted), formatTime(now), runID,
 	)
 	if err != nil {
-		return sqlite.Classify(fmt.Errorf("goals: update goal run status: %w", err))
+		return storageErr("update goal run status", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) ListOpenRunsForTerminalGoals(ctx context.Context) ([]GoalRun, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT r.id, r.goal_id, r.plan_revision, r.slot_name, r.durable_key,
+			r.workflow_run_id, r.workflow_def_id, r.status, r.error_code, r.result_summary, r.tainted,
+			r.created_at, r.updated_at
+		FROM goal_run r
+		JOIN goal g ON g.id = r.goal_id
+		WHERE g.status IN (?, ?, ?, ?)
+			AND r.status IN (?, ?)`,
+		StatusCompleted, StatusExpired, StatusCancelled, StatusFailed,
+		RunPending, RunRunning,
+	)
+	if err != nil {
+		return nil, storageErr("list orphaned terminal goal runs", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []GoalRun
+	for rows.Next() {
+		var (
+			r          GoalRun
+			taintedInt int
+			createdRaw string
+			updatedRaw string
+		)
+		if err := rows.Scan(
+			&r.ID, &r.GoalID, &r.PlanRevision, &r.SlotName, &r.DurableKey,
+			&r.WorkflowRunID, &r.WorkflowDefID, &r.Status, &r.ErrorCode, &r.ResultSummary, &taintedInt,
+			&createdRaw, &updatedRaw,
+		); err != nil {
+			return nil, storageErr("scan orphaned terminal goal run", err)
+		}
+		r.Tainted = taintedInt != 0
+		if r.CreatedAt, err = parseRequiredTime(createdRaw); err != nil {
+			return nil, storageErr("parse orphaned run created_at", err)
+		}
+		if r.UpdatedAt, err = parseRequiredTime(updatedRaw); err != nil {
+			return nil, storageErr("parse orphaned run updated_at", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, storageErr("iterate orphaned terminal goal runs", err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) UpdateGoalTriggerStateByProactiveID(ctx context.Context, proactiveTriggerID, nextState string, now time.Time) error {
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE goal_trigger SET state = ?, updated_at = ?
+		WHERE proactive_trigger_id = ? AND state = ?`,
+		nextState, formatTime(now), proactiveTriggerID, TriggerActive,
+	)
+	if err != nil {
+		return storageErr("update goal trigger state by proactive id", err)
 	}
 	return nil
 }

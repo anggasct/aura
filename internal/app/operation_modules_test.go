@@ -8,6 +8,7 @@ import (
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
+	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/memory/memorytest"
 	"github.com/anggasct/aura/internal/modules/profile"
@@ -41,28 +42,31 @@ func TestAServerOffersAModuleGroupOnlyWhenTheModuleIsEnabled(t *testing.T) {
 	cases := []struct {
 		name          string
 		memory        bool
+		goals         bool
 		profile       *profile.Config
 		children      *child.Config
 		commandCenter *commandcenter.Config
 		skills        *skills.Config
 		absent        []string
 	}{
-		{name: "neither module", children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{memory.GroupName, profile.GroupName}},
-		{name: "memory only", memory: true, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{profile.GroupName}},
-		{name: "profile only", profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{memory.GroupName}},
-		{name: "a profile section that is switched off", profile: &profile.Config{}, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{memory.GroupName, profile.GroupName}},
-		{name: "children switched off", memory: true, profile: &enabledProfile, children: disabledChildren, commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{child.GroupName}},
-		{name: "children absent", memory: true, profile: &enabledProfile, children: nil, commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{child.GroupName}},
-		{name: "command center switched off", memory: true, profile: &enabledProfile, children: child.Default(), commandCenter: disabledCommandCenter, skills: &enabledSkills, absent: []string{commandcenter.GroupName}},
-		{name: "command center absent", memory: true, profile: &enabledProfile, children: child.Default(), commandCenter: nil, skills: &enabledSkills, absent: []string{commandcenter.GroupName}},
-		{name: "skills switched off", memory: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, skills: &disabledSkills, absent: []string{skills.GroupName}},
-		{name: "skills absent", memory: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, skills: nil, absent: []string{skills.GroupName}},
-		{name: "all modules", memory: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills},
+		{name: "neither module", goals: true, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{memory.GroupName, profile.GroupName}},
+		{name: "memory only", memory: true, goals: true, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{profile.GroupName}},
+		{name: "profile only", goals: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{memory.GroupName}},
+		{name: "a profile section that is switched off", goals: true, profile: &profile.Config{}, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{memory.GroupName, profile.GroupName}},
+		{name: "goals switched off", memory: true, goals: false, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{goals.GroupName}},
+		{name: "children switched off", memory: true, goals: true, profile: &enabledProfile, children: disabledChildren, commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{child.GroupName}},
+		{name: "children absent", memory: true, goals: true, profile: &enabledProfile, children: nil, commandCenter: enabledCommandCenter, skills: &enabledSkills, absent: []string{child.GroupName}},
+		{name: "command center switched off", memory: true, goals: true, profile: &enabledProfile, children: child.Default(), commandCenter: disabledCommandCenter, skills: &enabledSkills, absent: []string{commandcenter.GroupName}},
+		{name: "command center absent", memory: true, goals: true, profile: &enabledProfile, children: child.Default(), commandCenter: nil, skills: &enabledSkills, absent: []string{commandcenter.GroupName}},
+		{name: "skills switched off", memory: true, goals: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, skills: &disabledSkills, absent: []string{skills.GroupName}},
+		{name: "skills absent", memory: true, goals: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, skills: nil, absent: []string{skills.GroupName}},
+		{name: "all modules", memory: true, goals: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, skills: &enabledSkills},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := appconfig.Default()
 			cfg.Memory.Enabled = tc.memory
+			cfg.Goals.Enabled = tc.goals
 			cfg.Profile = tc.profile
 			cfg.Children = tc.children
 			cfg.CommandCenter = tc.commandCenter
