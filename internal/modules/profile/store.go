@@ -43,11 +43,12 @@ func validProfileCategory(category string) bool {
 }
 
 var profileStatuses = map[string]bool{
-	StatusCandidate: true,
-	StatusActive:    true,
-	StatusRejected:  true,
-	StatusExpired:   true,
-	StatusDeleted:   true,
+	StatusCandidate:  true,
+	StatusActive:     true,
+	StatusSuperseded: true,
+	StatusRejected:   true,
+	StatusExpired:    true,
+	StatusDeleted:    true,
 }
 
 func validProfileOrigin(origin string) bool {
@@ -81,6 +82,15 @@ func checkStoredFact(fact *Fact) error {
 	}
 	if strings.TrimSpace(fact.ConfidencePolicy) == "" {
 		return fault.New(ErrorCodeProfileInvalid, "profile confidence policy must not be empty")
+	}
+	if fact.ValidFrom != nil && fact.ValidUntil != nil {
+		if fact.Status == StatusSuperseded {
+			if fact.ValidFrom.After(*fact.ValidUntil) {
+				return fault.New(ErrorCodeProfileInvalid, "valid_from must not be after valid_until")
+			}
+		} else if !fact.ValidFrom.Before(*fact.ValidUntil) {
+			return fault.New(ErrorCodeProfileInvalid, "valid_from must be before valid_until")
+		}
 	}
 	if fact.CreatedAt.IsZero() || fact.UpdatedAt.IsZero() {
 		return fault.New(ErrorCodeInvalidArgument, "profile fact timestamps must not be zero")
@@ -137,27 +147,40 @@ func tokenizeProfileQuery(raw string) ([]string, error) {
 }
 
 const selectProfileFactColumns = `
-	id, owner_id, category, fact_key, fact_value, value_digest, status, origin,
+	id, owner_id, agent_id, category, fact_key, fact_value, value_digest, status, origin,
 	owner_verified, confidence, confidence_policy_version, conflicts_with_id,
-	expires_at, created_at, updated_at, taint_source`
+	superseded_by_id, valid_from, valid_until, faded_at, created_at, updated_at, taint_source`
+
+func assignOptionalProfileTime(raw sql.NullString, dst **time.Time) error {
+	if !raw.Valid || strings.TrimSpace(raw.String) == "" {
+		*dst = nil
+		return nil
+	}
+	parsed, err := sqlite.ParseTime(raw.String)
+	if err != nil {
+		return err
+	}
+	*dst = &parsed
+	return nil
+}
 
 func scanProfileFact(rows *sql.Rows) (Fact, error) {
 	var fact Fact
 	var verified int64
-	var conflicts sql.NullString
-	var expires sql.NullString
-	var taintSource sql.NullString
+	var conflicts, supersededBy, validFrom, validUntil, fadedAt, taintSource sql.NullString
 	var created, updated string
 	if err := rows.Scan(
-		&fact.ID, &fact.OwnerID, &fact.Category, &fact.Key, &fact.Value, &fact.ValueDigest,
+		&fact.ID, &fact.OwnerID, &fact.AgentID, &fact.Category, &fact.Key, &fact.Value, &fact.ValueDigest,
 		&fact.Status, &fact.Origin, &verified, &fact.Confidence, &fact.ConfidencePolicy,
-		&conflicts, &expires, &created, &updated, &taintSource,
+		&conflicts, &supersededBy, &validFrom, &validUntil, &fadedAt, &created, &updated, &taintSource,
 	); err != nil {
 		return Fact{}, sqlite.Classify(fmt.Errorf("scan profile fact: %w", err))
 	}
+	fact.AgentID = normalizeAgentID(fact.AgentID)
 	fact.OwnerVerified = verified == 1
 	fact.Confidence = normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence)
 	fact.ConflictsWithID = conflicts.String
+	fact.SupersededByID = supersededBy.String
 	fact.TaintSource = taintSource.String
 	createdAt, err := sqlite.ParseTime(created)
 	if err != nil {
@@ -168,12 +191,14 @@ func scanProfileFact(rows *sql.Rows) (Fact, error) {
 		return Fact{}, fmt.Errorf("parse profile fact timestamps: %w", err)
 	}
 	fact.CreatedAt, fact.UpdatedAt = createdAt, updatedAt
-	if expires.Valid {
-		expiresAt, err := sqlite.ParseTime(expires.String)
-		if err != nil {
-			return Fact{}, fmt.Errorf("parse profile fact expiry: %w", err)
-		}
-		fact.ExpiresAt = &expiresAt
+	if err := assignOptionalProfileTime(validFrom, &fact.ValidFrom); err != nil {
+		return Fact{}, fmt.Errorf("parse profile fact valid_from: %w", err)
+	}
+	if err := assignOptionalProfileTime(validUntil, &fact.ValidUntil); err != nil {
+		return Fact{}, fmt.Errorf("parse profile fact valid_until: %w", err)
+	}
+	if err := assignOptionalProfileTime(fadedAt, &fact.FadedAt); err != nil {
+		return Fact{}, fmt.Errorf("parse profile fact faded_at: %w", err)
 	}
 	return fact, nil
 }
@@ -189,14 +214,15 @@ func (s *SQLiteStore) InsertFact(ctx context.Context, fact *Fact) error {
 	conn := sqlite.Conn(ctx, s.db)
 	_, err := conn.ExecContext(ctx,
 		`INSERT INTO profile_fact (
-			id, owner_id, category, fact_key, fact_value, value_digest, status, origin,
+			id, owner_id, agent_id, category, fact_key, fact_value, value_digest, status, origin,
 			owner_verified, confidence, confidence_policy_version, conflicts_with_id,
-			expires_at, created_at, updated_at, taint_source
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		fact.ID, fact.OwnerID, fact.Category, fact.Key, fact.Value, fact.ValueDigest,
+			superseded_by_id, valid_from, valid_until, faded_at, created_at, updated_at, taint_source
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		fact.ID, fact.OwnerID, normalizeAgentID(fact.AgentID), fact.Category, fact.Key, fact.Value, fact.ValueDigest,
 		fact.Status, fact.Origin, profileBool(fact.OwnerVerified), confidence,
 		fact.ConfidencePolicy, nullProfileText(fact.ConflictsWithID),
-		nullProfileTime(fact.ExpiresAt), sqlite.FormatTime(fact.CreatedAt.UTC()), sqlite.FormatTime(fact.UpdatedAt.UTC()),
+		nullProfileText(fact.SupersededByID), nullProfileTime(fact.ValidFrom), nullProfileTime(fact.ValidUntil),
+		nullProfileTime(fact.FadedAt), sqlite.FormatTime(fact.CreatedAt.UTC()), sqlite.FormatTime(fact.UpdatedAt.UTC()),
 		nullProfileText(fact.TaintSource),
 	)
 	if err != nil {
@@ -252,12 +278,15 @@ func (s *SQLiteStore) UpdateFact(ctx context.Context, fact *Fact) error {
 		`UPDATE profile_fact SET
 			fact_value = ?, value_digest = ?, status = ?, origin = ?,
 			owner_verified = ?, confidence = ?, confidence_policy_version = ?,
-			conflicts_with_id = ?, expires_at = ?, updated_at = ?, taint_source = ?
+			conflicts_with_id = ?, superseded_by_id = ?, valid_from = ?, valid_until = ?,
+			faded_at = ?, updated_at = ?, taint_source = ?
 		WHERE id = ?`,
 		fact.Value, fact.ValueDigest, fact.Status, fact.Origin,
 		profileBool(fact.OwnerVerified), confidence, fact.ConfidencePolicy,
-		nullProfileText(fact.ConflictsWithID), nullProfileTime(fact.ExpiresAt),
-		sqlite.FormatTime(fact.UpdatedAt.UTC()), nullProfileText(fact.TaintSource), fact.ID,
+		nullProfileText(fact.ConflictsWithID), nullProfileText(fact.SupersededByID),
+		nullProfileTime(fact.ValidFrom), nullProfileTime(fact.ValidUntil),
+		nullProfileTime(fact.FadedAt), sqlite.FormatTime(fact.UpdatedAt.UTC()),
+		nullProfileText(fact.TaintSource), fact.ID,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -282,25 +311,34 @@ func (s *SQLiteStore) AddEvidence(ctx context.Context, factID string, evidence *
 	if evidence == nil {
 		return false, fault.New(ErrorCodeInvalidArgument, "evidence must not be nil")
 	}
-	if strings.TrimSpace(factID) == "" || strings.TrimSpace(evidence.SourceEventID) == "" || strings.TrimSpace(evidence.SourceDigest) == "" {
+	hasEvent := strings.TrimSpace(evidence.SourceEventID) != ""
+	hasDoc := strings.TrimSpace(evidence.SourceDocID) != ""
+	if strings.TrimSpace(factID) == "" || (!hasEvent && !hasDoc) || strings.TrimSpace(evidence.SourceDigest) == "" {
 		return false, fault.New(ErrorCodeInvalidArgument, "profile evidence identity must not be empty")
 	}
 	if evidence.ObservedAt.IsZero() {
 		return false, fault.New(ErrorCodeInvalidArgument, "profile evidence timestamp must not be zero")
 	}
+	evID := s.FindDerivedEvidenceID(ctx, evidence, factID)
 	conn := sqlite.Conn(ctx, s.db)
+	conflictClause := `ON CONFLICT(fact_id, source_event_id, source_digest) WHERE source_event_id IS NOT NULL DO NOTHING`
+	if !hasEvent {
+		conflictClause = `ON CONFLICT(fact_id, source_doc_id, source_digest) WHERE source_doc_id IS NOT NULL DO NOTHING`
+	}
 	result, err := conn.ExecContext(ctx,
 		`INSERT INTO profile_evidence (
-			fact_id, source_event_id, source_digest, extractor_provider, extractor_model,
+			id, fact_id, source_event_id, source_doc_id, source_digest, extractor_provider, extractor_model,
 			extractor_model_version, prompt_version, prompt_digest, observed_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(fact_id, source_event_id, source_digest) DO NOTHING`,
-		factID, evidence.SourceEventID, evidence.SourceDigest,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) `+conflictClause,
+		evID, factID, nullProfileText(evidence.SourceEventID), nullProfileText(evidence.SourceDocID), evidence.SourceDigest,
 		nullProfileText(evidence.Provider), nullProfileText(evidence.Model),
 		nullProfileText(evidence.ModelVersion), nullProfileText(evidence.PromptVersion),
 		nullProfileText(evidence.PromptDigest), sqlite.FormatTime(evidence.ObservedAt.UTC()),
 	)
 	if err != nil {
+		if isUniqueConstraint(err) {
+			return false, nil
+		}
 		if isForeignKeyConstraint(err) {
 			return false, fault.New(ErrorCodeProfileInvalid, "profile evidence references unknown rows")
 		}
@@ -322,9 +360,9 @@ func (s *SQLiteStore) ListEvidence(ctx context.Context, factID string) ([]Eviden
 	}
 	conn := sqlite.Conn(ctx, s.db)
 	rows, err := conn.QueryContext(ctx,
-		`SELECT source_event_id, source_digest, extractor_provider, extractor_model,
+		`SELECT id, source_event_id, source_doc_id, source_digest, extractor_provider, extractor_model,
 			extractor_model_version, prompt_version, prompt_digest, observed_at
-		FROM profile_evidence WHERE fact_id = ? ORDER BY observed_at ASC, source_event_id ASC, source_digest ASC`,
+		FROM profile_evidence WHERE fact_id = ? ORDER BY observed_at ASC, id ASC`,
 		factID,
 	)
 	if err != nil {
@@ -334,14 +372,15 @@ func (s *SQLiteStore) ListEvidence(ctx context.Context, factID string) ([]Eviden
 	var out []Evidence
 	for rows.Next() {
 		var evidence Evidence
-		var provider, model, modelVersion, promptVersion, promptDigest sql.NullString
+		var sourceEvent, sourceDoc, provider, model, modelVersion, promptVersion, promptDigest sql.NullString
 		var observed string
 		if err := rows.Scan(
-			&evidence.SourceEventID, &evidence.SourceDigest,
+			&evidence.ID, &sourceEvent, &sourceDoc, &evidence.SourceDigest,
 			&provider, &model, &modelVersion, &promptVersion, &promptDigest, &observed,
 		); err != nil {
 			return nil, sqlite.Classify(fmt.Errorf("scan profile evidence: %w", err))
 		}
+		evidence.SourceEventID, evidence.SourceDocID = sourceEvent.String, sourceDoc.String
 		evidence.Provider, evidence.Model = provider.String, model.String
 		evidence.ModelVersion, evidence.PromptVersion = modelVersion.String, promptVersion.String
 		evidence.PromptDigest = promptDigest.String
@@ -448,20 +487,20 @@ type scoredProfileFact struct {
 func scanScoredProfileFact(rows *sql.Rows) (scoredProfileFact, error) {
 	var hit scoredProfileFact
 	var verified int64
-	var conflicts sql.NullString
-	var expires sql.NullString
-	var taintSource sql.NullString
+	var conflicts, supersededBy, validFrom, validUntil, fadedAt, taintSource sql.NullString
 	var created, updated string
 	if err := rows.Scan(
-		&hit.fact.ID, &hit.fact.OwnerID, &hit.fact.Category, &hit.fact.Key, &hit.fact.Value, &hit.fact.ValueDigest,
+		&hit.fact.ID, &hit.fact.OwnerID, &hit.fact.AgentID, &hit.fact.Category, &hit.fact.Key, &hit.fact.Value, &hit.fact.ValueDigest,
 		&hit.fact.Status, &hit.fact.Origin, &verified, &hit.fact.Confidence, &hit.fact.ConfidencePolicy,
-		&conflicts, &expires, &created, &updated, &taintSource, &hit.rank,
+		&conflicts, &supersededBy, &validFrom, &validUntil, &fadedAt, &created, &updated, &taintSource, &hit.rank,
 	); err != nil {
 		return scoredProfileFact{}, sqlite.Classify(fmt.Errorf("scan profile fact: %w", err))
 	}
+	hit.fact.AgentID = normalizeAgentID(hit.fact.AgentID)
 	hit.fact.OwnerVerified = verified == 1
 	hit.fact.Confidence = normalizeVerifiedConfidence(hit.fact.OwnerVerified, hit.fact.Confidence)
 	hit.fact.ConflictsWithID = conflicts.String
+	hit.fact.SupersededByID = supersededBy.String
 	hit.fact.TaintSource = taintSource.String
 	createdAt, err := sqlite.ParseTime(created)
 	if err != nil {
@@ -472,12 +511,14 @@ func scanScoredProfileFact(rows *sql.Rows) (scoredProfileFact, error) {
 		return scoredProfileFact{}, fmt.Errorf("parse profile fact timestamps: %w", err)
 	}
 	hit.fact.CreatedAt, hit.fact.UpdatedAt = createdAt, updatedAt
-	if expires.Valid {
-		expiresAt, err := sqlite.ParseTime(expires.String)
-		if err != nil {
-			return scoredProfileFact{}, fmt.Errorf("parse profile fact expiry: %w", err)
-		}
-		hit.fact.ExpiresAt = &expiresAt
+	if err := assignOptionalProfileTime(validFrom, &hit.fact.ValidFrom); err != nil {
+		return scoredProfileFact{}, fmt.Errorf("parse profile fact valid_from: %w", err)
+	}
+	if err := assignOptionalProfileTime(validUntil, &hit.fact.ValidUntil); err != nil {
+		return scoredProfileFact{}, fmt.Errorf("parse profile fact valid_until: %w", err)
+	}
+	if err := assignOptionalProfileTime(fadedAt, &hit.fact.FadedAt); err != nil {
+		return scoredProfileFact{}, fmt.Errorf("parse profile fact faded_at: %w", err)
 	}
 	return hit, nil
 }
@@ -505,15 +546,21 @@ func rankProfileTier(hits []scoredProfileFact, now time.Time) {
 	})
 }
 
-func (s *SQLiteStore) searchFactTier(ctx context.Context, ownerID, category, match string, verifiedOnly bool, want int, now time.Time) ([]scoredProfileFact, error) {
-	sqlQuery := `SELECT f.id, f.owner_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
+func (s *SQLiteStore) searchFactTier(ctx context.Context, ownerID string, allowedAgents []string, category, match string, verifiedOnly bool, want int, now time.Time) ([]scoredProfileFact, error) {
+	sqlQuery := `SELECT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
 		f.owner_verified, f.confidence, f.confidence_policy_version, f.conflicts_with_id,
-		f.expires_at, f.created_at, f.updated_at, f.taint_source, bm25(profile_fact_fts) FROM profile_fact_fts
+		f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source, bm25(profile_fact_fts) FROM profile_fact_fts
 		JOIN profile_fact f ON f.rowid = profile_fact_fts.rowid
-		WHERE profile_fact_fts MATCH ? AND f.owner_id = ? AND f.status = 'active'
-		AND (f.expires_at IS NULL OR f.expires_at > ?)`
+		WHERE profile_fact_fts MATCH ? AND f.owner_id = ? AND f.status = 'active' AND f.faded_at IS NULL
+		AND (f.valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?))
+		AND (f.valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?))`
 	nowUTC := now.UTC()
-	args := []any{match, ownerID, sqlite.FormatTime(nowUTC.Add(-time.Second))}
+	formattedNow := sqlite.FormatTime(nowUTC)
+	args := []any{match, ownerID, formattedNow, formattedNow}
+	if clause, agentArgs := agentInClause("f.agent_id", normalizeAgentFilter(allowedAgents)); clause != "" {
+		sqlQuery += ` AND ` + clause
+		args = append(args, agentArgs...)
+	}
 	if verifiedOnly {
 		sqlQuery += ` AND f.owner_verified = 1`
 	}
@@ -533,7 +580,7 @@ func (s *SQLiteStore) searchFactTier(ctx context.Context, ownerID, category, mat
 		if err != nil {
 			return nil, err
 		}
-		if hit.fact.ExpiresAt != nil && !hit.fact.ExpiresAt.After(nowUTC) {
+		if !hit.fact.ValidAt(nowUTC) {
 			continue
 		}
 		out = append(out, hit)
@@ -548,6 +595,10 @@ func (s *SQLiteStore) searchFactTier(ctx context.Context, ownerID, category, mat
 }
 
 func (s *SQLiteStore) SearchFacts(ctx context.Context, ownerID, category, query string, verifiedOnly bool, limit int, now time.Time) ([]Fact, error) {
+	return s.SearchFactsScoped(ctx, ownerID, nil, category, query, verifiedOnly, limit, now)
+}
+
+func (s *SQLiteStore) SearchFactsScoped(ctx context.Context, ownerID string, allowedAgents []string, category, query string, verifiedOnly bool, limit int, now time.Time) ([]Fact, error) {
 	if s == nil || s.db == nil {
 		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
 	}
@@ -564,11 +615,18 @@ func (s *SQLiteStore) SearchFacts(ctx context.Context, ownerID, category, query 
 		return nil, fault.New(ErrorCodeProfileInvalid, "profile fact category is not valid")
 	}
 	nowUTC := now.UTC()
+	formattedNow := sqlite.FormatTime(nowUTC)
+	agents := normalizeAgentFilter(allowedAgents)
 	match := strings.TrimSpace(query)
 	if match == "" {
-		sqlQuery := `SELECT ` + selectProfileFactColumns + ` FROM profile_fact WHERE owner_id = ? AND status = 'active'
-			AND (expires_at IS NULL OR expires_at > ?)`
-		args := []any{ownerID, sqlite.FormatTime(nowUTC.Add(-time.Second))}
+		sqlQuery := `SELECT ` + selectProfileFactColumns + ` FROM profile_fact WHERE owner_id = ? AND status = 'active' AND faded_at IS NULL
+			AND (valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?))
+			AND (valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?))`
+		args := []any{ownerID, formattedNow, formattedNow}
+		if clause, agentArgs := agentInClause("agent_id", agents); clause != "" {
+			sqlQuery += ` AND ` + clause
+			args = append(args, agentArgs...)
+		}
 		if verifiedOnly {
 			sqlQuery += ` AND owner_verified = 1`
 		}
@@ -588,7 +646,7 @@ func (s *SQLiteStore) SearchFacts(ctx context.Context, ownerID, category, query 
 			if err != nil {
 				return nil, err
 			}
-			if fact.ExpiresAt != nil && !fact.ExpiresAt.After(nowUTC) {
+			if !fact.ValidAt(nowUTC) {
 				continue
 			}
 			out = append(out, fact)
@@ -607,7 +665,7 @@ func (s *SQLiteStore) SearchFacts(ctx context.Context, ownerID, category, query 
 	}
 	meaningful := textsearch.FilterStopwords(rawTokens)
 	candidateLimit := max(limit, min(max(limit*4, minProfileSearchCandidates), maxProfileSearchCandidates))
-	stage1, err := s.searchFactTier(ctx, ownerID, category, textsearch.FTSAndQuery(meaningful), verifiedOnly, candidateLimit, nowUTC)
+	stage1, err := s.searchFactTier(ctx, ownerID, agents, category, textsearch.FTSAndQuery(meaningful), verifiedOnly, candidateLimit, nowUTC)
 	if err != nil {
 		return nil, err
 	}
@@ -615,7 +673,7 @@ func (s *SQLiteStore) SearchFacts(ctx context.Context, ownerID, category, query 
 	combined := stage1
 	needStage2 := len(meaningful) >= 2 && (len(stage1) < limit || (s.EmbeddingActive() && len(stage1) < candidateLimit))
 	if needStage2 {
-		stage2Raw, err := s.searchFactTier(ctx, ownerID, category, textsearch.FTSOrQuery(meaningful), verifiedOnly, candidateLimit, nowUTC)
+		stage2Raw, err := s.searchFactTier(ctx, ownerID, agents, category, textsearch.FTSOrQuery(meaningful), verifiedOnly, candidateLimit, nowUTC)
 		if err != nil {
 			return nil, err
 		}
@@ -633,7 +691,7 @@ func (s *SQLiteStore) SearchFacts(ctx context.Context, ownerID, category, query 
 		rankProfileTier(stage2, nowUTC)
 		combined = append(combined, stage2...)
 	}
-	if semantic, ran, err := s.searchFactVectors(ctx, ownerID, category, match, candidateLimit, nowUTC); err != nil {
+	if semantic, ran, err := s.searchFactVectors(ctx, ownerID, agents, category, match, candidateLimit, nowUTC); err != nil {
 		s.logger.WarnContext(ctx, "profile vector search failed", "component", "profile_embedding", "error", err)
 	} else if ran {
 		combined = fuseProfileFacts(combined, semantic, candidateLimit)
@@ -659,21 +717,22 @@ func (s *SQLiteStore) InsertCandidate(ctx context.Context, fact *Fact, evidence 
 	err := sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
 		conn := sqlite.Conn(ctx, s.db)
 		stored = *fact
+		stored.AgentID = normalizeAgentID(stored.AgentID)
 		stored.Confidence = normalizeVerifiedConfidence(stored.OwnerVerified, stored.Confidence)
 		if minConfidence > 0 {
 			var conflicts sql.NullString
 			if err := conn.QueryRowContext(ctx,
 				`SELECT id FROM profile_fact
-				 WHERE owner_id = ? AND category = ? AND fact_key = ? AND status = 'active' AND value_digest != ? AND id != ?
+				 WHERE owner_id = ? AND agent_id = ? AND category = ? AND fact_key = ? AND status = 'active' AND value_digest != ? AND id != ?
 				 ORDER BY id ASC LIMIT 1`,
-				fact.OwnerID, fact.Category, fact.Key, fact.ValueDigest, fact.ID,
+				stored.OwnerID, stored.AgentID, stored.Category, stored.Key, stored.ValueDigest, stored.ID,
 			).Scan(&conflicts); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return sqlite.Classify(fmt.Errorf("read conflicting active fact: %w", err))
 			} else if conflicts.Valid {
 				stored.ConflictsWithID = conflicts.String
 			}
 		}
-		if stored.ConflictsWithID == "" && stored.Confidence >= minConfidence && minConfidence > 0 {
+		if stored.ConflictsWithID == "" && stored.Confidence >= minConfidence && minConfidence > 0 && stored.Status == StatusCandidate {
 			stored.Status = StatusActive
 		}
 		if err := s.InsertFact(ctx, &stored); err != nil {
@@ -729,6 +788,7 @@ func (s *SQLiteStore) Reinforce(ctx context.Context, factID string, evidence *Ev
 		if !fact.OwnerVerified && fact.TaintSource == "" && evidence.TaintSource != "" {
 			fact.TaintSource = evidence.TaintSource
 		}
+		fact.FadedAt = nil
 		if fact.Status == StatusCandidate && fact.Origin != OriginAgent && fact.ConflictsWithID == "" && fact.Confidence >= minConfidence {
 			conflictID, err := s.findConflictingActiveID(ctx, &fact)
 			if err != nil {
@@ -760,9 +820,9 @@ func (s *SQLiteStore) findConflictingActiveID(ctx context.Context, fact *Fact) (
 	var conflicts sql.NullString
 	if err := conn.QueryRowContext(ctx,
 		`SELECT id FROM profile_fact
-		 WHERE owner_id = ? AND category = ? AND fact_key = ? AND status = 'active' AND value_digest != ? AND id != ?
+		 WHERE owner_id = ? AND agent_id = ? AND category = ? AND fact_key = ? AND status = 'active' AND value_digest != ? AND id != ?
 		 ORDER BY id ASC LIMIT 1`,
-		fact.OwnerID, fact.Category, fact.Key, fact.ValueDigest, fact.ID,
+		fact.OwnerID, normalizeAgentID(fact.AgentID), fact.Category, fact.Key, fact.ValueDigest, fact.ID,
 	).Scan(&conflicts); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", sqlite.Classify(fmt.Errorf("read conflicting active fact: %w", err))
 	} else if conflicts.Valid {
@@ -772,7 +832,7 @@ func (s *SQLiteStore) findConflictingActiveID(ctx context.Context, fact *Fact) (
 	if normKey == "" {
 		return "", nil
 	}
-	actives, err := s.ListFacts(ctx, fact.OwnerID, StatusActive, fact.Category, dedupeScanLimit)
+	actives, err := s.ListFactsScoped(ctx, fact.OwnerID, []string{normalizeAgentID(fact.AgentID)}, StatusActive, fact.Category, dedupeScanLimit)
 	if err != nil {
 		return "", err
 	}
@@ -801,14 +861,68 @@ func (s *SQLiteStore) SetState(ctx context.Context, factID, status, conflictsWit
 		}
 		fact.Status = status
 		fact.ConflictsWithID = conflictsWith
+		fact.SupersededByID = ""
 		fact.Confidence = normalizeVerifiedConfidence(verified, confidence)
 		fact.OwnerVerified = verified
-		if status == StatusActive && verified {
+		if verified && (status == StatusActive || status == StatusExpired) {
 			fact.TaintSource = ""
+			fact.FadedAt = nil
 		}
 		fact.UpdatedAt = at
 		return s.UpdateFact(ctx, &fact)
 	})
+}
+
+func (s *SQLiteStore) ListFactsScoped(ctx context.Context, ownerID string, allowedAgents []string, status, category string, limit int) ([]Fact, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if strings.TrimSpace(ownerID) == "" {
+		return nil, fault.New(ErrorCodeInvalidArgument, "owner must not be empty")
+	}
+	if limit <= 0 || limit > 10000 {
+		return nil, fault.New(ErrorCodeInvalidArgument, "fact list limit is out of range")
+	}
+	sqlQuery := `SELECT ` + selectProfileFactColumns + ` FROM profile_fact WHERE owner_id = ?`
+	args := []any{ownerID}
+	if clause, agentArgs := agentInClause("agent_id", normalizeAgentFilter(allowedAgents)); clause != "" {
+		sqlQuery += ` AND ` + clause
+		args = append(args, agentArgs...)
+	}
+	if status != "" {
+		if !profileStatuses[status] {
+			return nil, fault.New(ErrorCodeProfileInvalid, "profile fact status is not valid")
+		}
+		sqlQuery += ` AND status = ?`
+		args = append(args, status)
+	}
+	if category != "" {
+		if !validProfileCategory(category) {
+			return nil, fault.New(ErrorCodeProfileInvalid, "profile fact category is not valid")
+		}
+		sqlQuery += ` AND category = ?`
+		args = append(args, category)
+	}
+	sqlQuery += ` ORDER BY category ASC, fact_key ASC, id ASC LIMIT ?`
+	args = append(args, limit)
+	conn := sqlite.Conn(ctx, s.db)
+	rows, err := conn.QueryContext(ctx, sqlQuery, args...)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list profile facts: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Fact
+	for rows.Next() {
+		fact, err := scanProfileFact(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, fact)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list profile facts: %w", err))
+	}
+	return out, nil
 }
 
 func (s *SQLiteStore) RepairVerifiedConfidence(ctx context.Context) (int64, error) {
@@ -837,7 +951,11 @@ func (s *SQLiteStore) RepairVerifiedConfidence(ctx context.Context) (int64, erro
 	return affected, nil
 }
 
-func (s *SQLiteStore) Promote(ctx context.Context, factID, origin string, expiresAt *time.Time, at time.Time) error {
+func (s *SQLiteStore) Promote(ctx context.Context, factID, origin string, validUntil *time.Time, at time.Time) error {
+	return s.PromoteTemporal(ctx, factID, origin, nil, false, validUntil, true, at)
+}
+
+func (s *SQLiteStore) PromoteTemporal(ctx context.Context, factID, origin string, validFrom *time.Time, setValidFrom bool, validUntil *time.Time, setValidUntil bool, at time.Time) error {
 	if s == nil || s.db == nil {
 		return fault.New(ErrorCodeInvalidArgument, "database must not be nil")
 	}
@@ -852,13 +970,26 @@ func (s *SQLiteStore) Promote(ctx context.Context, factID, origin string, expire
 		if !found {
 			return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
 		}
+		if setValidFrom {
+			fact.ValidFrom = validFrom
+		}
+		if setValidUntil {
+			fact.ValidUntil = validUntil
+		}
+		if err := validateValidityInterval(fact.ValidFrom, fact.ValidUntil); err != nil {
+			return err
+		}
 		fact.Status = StatusActive
+		if isHistoricalInterval(fact.ValidUntil, at) {
+			fact.Status = StatusExpired
+		}
 		fact.ConflictsWithID = ""
+		fact.SupersededByID = ""
 		fact.Confidence = 1.0
 		fact.OwnerVerified = true
 		fact.TaintSource = ""
+		fact.FadedAt = nil
 		fact.Origin = origin
-		fact.ExpiresAt = expiresAt
 		fact.UpdatedAt = at
 		return s.UpdateFact(ctx, &fact)
 	})
@@ -906,21 +1037,27 @@ func (s *SQLiteStore) Expire(ctx context.Context, now time.Time) ([]Fact, error)
 			return err
 		}
 		expired = make([]Fact, 0, len(ids))
+		updateIDs := make([]string, 0, len(ids))
 		for _, id := range ids {
 			stored, ok, err := s.GetFact(ctx, id)
 			if err != nil {
 				return err
 			}
-			if !ok {
+			if !ok || stored.ValidUntil == nil || stored.ValidUntil.After(now) {
 				continue
 			}
 			expired = append(expired, stored)
+			updateIDs = append(updateIDs, stored.ID)
+		}
+		if len(updateIDs) == 0 {
+			return nil
 		}
 		formatted := sqlite.FormatTime(now.UTC())
+		clause, idArgs := agentInClause("id", updateIDs)
+		args := append([]any{formatted}, idArgs...)
 		if _, err := conn.ExecContext(ctx,
-			`UPDATE profile_fact SET status = 'expired', updated_at = ?
-			 WHERE status IN ('candidate','active') AND expires_at IS NOT NULL AND expires_at <= ?`,
-			formatted, formatted,
+			`UPDATE profile_fact SET status = 'expired', updated_at = ? WHERE `+clause,
+			args...,
 		); err != nil {
 			return sqlite.Classify(fmt.Errorf("expire profile facts: %w", err))
 		}
@@ -940,7 +1077,8 @@ func (s *SQLiteStore) expireCandidateIDs(ctx context.Context, now time.Time) ([]
 	conn := sqlite.Conn(ctx, s.db)
 	rows, err := conn.QueryContext(ctx,
 		`SELECT id FROM profile_fact
-		 WHERE status IN ('candidate','active') AND expires_at IS NOT NULL AND expires_at <= ?
+		 WHERE status IN ('candidate','active') AND valid_until IS NOT NULL
+		 AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?)
 		 ORDER BY id`, sqlite.FormatTime(now.UTC()),
 	)
 	if err != nil {
@@ -1008,6 +1146,9 @@ func (s *SQLiteStore) RebuildFTS(ctx context.Context) error {
 	conn := sqlite.Conn(ctx, s.db)
 	if _, err := conn.ExecContext(ctx, `INSERT INTO profile_fact_fts(profile_fact_fts) VALUES ('rebuild')`); err != nil {
 		return sqlite.Classify(fmt.Errorf("rebuild profile index: %w", err))
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO profile_entity_fts(profile_entity_fts) VALUES ('rebuild')`); err != nil {
+		return sqlite.Classify(fmt.Errorf("rebuild profile entity index: %w", err))
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"hash"
 	"slices"
@@ -18,13 +19,17 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
+const forgetPreviewLineCap = 20
+
 type OperationDeps struct {
 	Service *Service
+	Scopes  RecallScopes
 	Now     func() time.Time
 }
 
 type Operations struct {
 	service *Service
+	scopes  RecallScopes
 	now     func() time.Time
 }
 
@@ -36,7 +41,7 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Operations{service: deps.Service, now: now}, nil
+	return &Operations{service: deps.Service, scopes: deps.Scopes, now: now}, nil
 }
 
 func UnavailableOperations() *Operations {
@@ -46,12 +51,16 @@ func UnavailableOperations() *Operations {
 func (o *Operations) Bindings() []operation.Binding {
 	return []operation.Binding{
 		{ID: operationAccept, Handle: o.accept, Preview: o.previewAccept},
-		{ID: operationDelete, Handle: o.delete, Preview: o.previewDelete},
+		{ID: operationDate, Handle: o.date, Preview: o.previewDate},
+		{ID: operationEntities, Handle: o.entities},
+		{ID: operationForget, Handle: o.forget, Preview: o.previewForget},
 		{ID: operationList, Handle: o.list},
+		{ID: operationQuery, Handle: o.query},
 		{ID: operationReject, Handle: o.reject, Preview: o.previewReject},
 		{ID: operationReview, Handle: o.review},
 		{ID: operationSet, Handle: o.set, Preview: o.previewSet},
 		{ID: operationShow, Handle: o.show},
+		{ID: operationTimeline, Handle: o.timeline},
 	}
 }
 
@@ -71,7 +80,52 @@ func (o *Operations) ready(call *operation.Call, into any) error {
 	if o.service == nil {
 		return fault.New(ErrorCodeInvalidArgument, "the profile service is not available in this command")
 	}
+	if call == nil {
+		return fault.New(ErrorCodeInvalidArgument, "call must not be nil")
+	}
 	return call.Decode(into)
+}
+
+func (o *Operations) readableScope(call *operation.Call, requestedAgent string) ([]string, error) {
+	reqAgent := strings.TrimSpace(requestedAgent)
+	if call.Caller.Surface != operation.SurfaceAgent {
+		if reqAgent != "" {
+			return []string{reqAgent}, nil
+		}
+		return nil, nil
+	}
+	callerAgent := normalizeAgentID(call.Caller.AgentID)
+	var allowed []string
+	if o.scopes != nil {
+		scope, known := o.scopes.RecallScope(callerAgent)
+		if !known || len(scope) == 0 {
+			return nil, fault.New(ErrorCodeProfileInvalid, "the calling persona is not registered")
+		}
+		allowed = scope
+	} else {
+		allowed = []string{callerAgent}
+	}
+	if reqAgent != "" {
+		if !agentInScope(reqAgent, allowed) {
+			return nil, fault.New(ErrorCodeProfileInvalid, "requested persona is outside the calling persona scope")
+		}
+		return []string{reqAgent}, nil
+	}
+	return allowed, nil
+}
+
+func (o *Operations) writeAgent(call *operation.Call) (string, error) {
+	if call.Caller.Surface != operation.SurfaceAgent {
+		return DefaultAgentID, nil
+	}
+	callerAgent := normalizeAgentID(call.Caller.AgentID)
+	if o.scopes != nil {
+		scope, known := o.scopes.RecallScope(callerAgent)
+		if !known || len(scope) == 0 {
+			return "", fault.New(ErrorCodeProfileInvalid, "the calling persona is not registered")
+		}
+	}
+	return callerAgent, nil
 }
 
 func textResult(lines ...string) (operation.Result, error) {
@@ -85,43 +139,80 @@ func verifiedMark(verified bool) string {
 	return ""
 }
 
+func parseRFC3339Param(field, raw string, dst **time.Time) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		*dst = nil
+		return nil
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, trimmed)
+	if err != nil {
+		return usage(field + " must be RFC3339")
+	}
+	u := parsed.UTC()
+	*dst = &u
+	return nil
+}
+
 func factDigest(fact *Fact) string {
 	if fact == nil {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(strings.Join([]string{
-		fact.ID, fact.Category, fact.Key, fact.Status, fact.ValueDigest, fact.Origin, strconv.FormatBool(fact.OwnerVerified), fact.TaintSource,
+		fact.ID, fact.NormalizedAgentID(), fact.Category, fact.Key, fact.Status, fact.ValueDigest,
+		fact.Origin, strconv.FormatBool(fact.OwnerVerified), fact.TaintSource,
+		formatExpiryUTC(fact.ValidFrom), formatExpiryUTC(fact.ValidUntil), fact.SupersededByID, formatExpiryUTC(fact.FadedAt),
 	}, "|")))
 	return hex.EncodeToString(sum[:])
 }
 
 type factRow struct {
 	ID            string  `json:"id"`
+	Agent         string  `json:"agent"`
 	Category      string  `json:"category"`
 	Key           string  `json:"key"`
 	Value         string  `json:"value"`
 	Status        string  `json:"status"`
+	ValidFrom     string  `json:"valid_from,omitempty"`
+	ValidUntil    string  `json:"valid_until,omitempty"`
+	SupersededBy  string  `json:"superseded_by,omitempty"`
 	Confidence    float64 `json:"confidence"`
 	Origin        string  `json:"origin"`
 	Verified      bool    `json:"verified"`
+	Faded         bool    `json:"faded"`
 	TaintSource   string  `json:"taint_source,omitempty"`
 	ConflictsWith string  `json:"conflicts_with,omitempty"`
+	CreatedAt     string  `json:"created_at,omitempty"`
 }
 
 func rowOf(fact *Fact) factRow {
 	if fact == nil {
 		return factRow{}
 	}
-	return factRow{
-		ID: fact.ID, Category: fact.Category, Key: fact.Key, Value: fact.Value, Status: fact.Status,
-		Confidence: normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence), Origin: fact.Origin, Verified: fact.OwnerVerified,
-		TaintSource: fact.TaintSource, ConflictsWith: fact.ConflictsWithID,
+	row := factRow{
+		ID: fact.ID, Agent: fact.NormalizedAgentID(), Category: fact.Category, Key: fact.Key, Value: fact.Value, Status: fact.Status,
+		SupersededBy: fact.SupersededByID,
+		Confidence:   normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence), Origin: fact.Origin, Verified: fact.OwnerVerified,
+		Faded: fact.FadedAt != nil, TaintSource: fact.TaintSource, ConflictsWith: fact.ConflictsWithID,
+		CreatedAt: fact.CreatedAt.UTC().Format(time.RFC3339),
 	}
+	if fact.ValidFrom != nil {
+		row.ValidFrom = fact.ValidFrom.UTC().Format(time.RFC3339)
+	}
+	if fact.ValidUntil != nil {
+		row.ValidUntil = fact.ValidUntil.UTC().Format(time.RFC3339)
+	}
+	return row
 }
 
 type listInput struct {
-	Category string `json:"category"`
-	Status   string `json:"status"`
+	Category       string `json:"category"`
+	Status         string `json:"status"`
+	Agent          string `json:"agent"`
+	Entity         string `json:"entity"`
+	AsOf           string `json:"as_of"`
+	IncludeHistory bool   `json:"include_history"`
+	IncludeFaded   bool   `json:"include_faded"`
 }
 
 func (o *Operations) list(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -129,7 +220,30 @@ func (o *Operations) list(ctx context.Context, call *operation.Call) (operation.
 	if err := o.ready(call, &in); err != nil {
 		return operation.Result{}, err
 	}
-	facts, err := o.service.ListFacts(ctx, principal.OwnerID, in.Status, in.Category, reviewedFactsCap)
+	scope, err := o.readableScope(call, in.Agent)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	var asOf *time.Time
+	if err := parseRFC3339Param("as_of", in.AsOf, &asOf); err != nil {
+		return operation.Result{}, err
+	}
+	var facts []Fact
+	if asOf != nil || strings.TrimSpace(in.Entity) != "" || in.IncludeHistory || in.IncludeFaded {
+		facts, err = o.service.QueryFacts(ctx, &TemporalQuery{
+			OwnerID:        principal.OwnerID,
+			AllowedAgents:  scope,
+			Category:       in.Category,
+			Status:         in.Status,
+			Entity:         in.Entity,
+			AsOf:           asOf,
+			IncludeHistory: in.IncludeHistory || in.Status != "",
+			IncludeFaded:   in.IncludeFaded || in.Status != "",
+			Limit:          reviewedFactsCap,
+		}, o.now().UTC())
+	} else {
+		facts, err = o.service.ListFactsScoped(ctx, principal.OwnerID, scope, in.Status, in.Category, reviewedFactsCap)
+	}
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
@@ -140,15 +254,165 @@ func (o *Operations) list(ctx context.Context, call *operation.Call) (operation.
 	return operation.JSONResult(map[string]any{"rows": rows})
 }
 
+type queryInput struct {
+	Query          string `json:"query"`
+	Entity         string `json:"entity"`
+	Category       string `json:"category"`
+	AsOf           string `json:"as_of"`
+	IncludeHistory bool   `json:"include_history"`
+	IncludeFaded   bool   `json:"include_faded"`
+	Limit          int    `json:"limit"`
+}
+
+func (o *Operations) query(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in queryInput
+	if err := o.ready(call, &in); err != nil {
+		return operation.Result{}, err
+	}
+	scope, err := o.readableScope(call, "")
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	var asOf *time.Time
+	if err := parseRFC3339Param("as_of", in.AsOf, &asOf); err != nil {
+		return operation.Result{}, err
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	facts, err := o.service.QueryFacts(ctx, &TemporalQuery{
+		OwnerID:        principal.OwnerID,
+		AllowedAgents:  scope,
+		Category:       in.Category,
+		Query:          in.Query,
+		Entity:         in.Entity,
+		AsOf:           asOf,
+		IncludeHistory: in.IncludeHistory,
+		IncludeFaded:   in.IncludeFaded,
+		Limit:          limit,
+	}, o.now().UTC())
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	rows := make([]factRow, 0, len(facts))
+	for i := range facts {
+		rows = append(rows, rowOf(&facts[i]))
+	}
+	return operation.JSONResult(map[string]any{"rows": rows})
+}
+
+type timelineInput struct {
+	Category string `json:"category"`
+	Key      string `json:"key"`
+	Entity   string `json:"entity"`
+	Limit    int    `json:"limit"`
+}
+
+func (o *Operations) timeline(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in timelineInput
+	if err := o.ready(call, &in); err != nil {
+		return operation.Result{}, err
+	}
+	hasSlot := strings.TrimSpace(in.Category) != "" && strings.TrimSpace(in.Key) != ""
+	hasEntity := strings.TrimSpace(in.Entity) != ""
+	if !hasSlot && !hasEntity {
+		return operation.Result{}, usage("provide either category and key, or entity")
+	}
+	scope, err := o.readableScope(call, "")
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	facts, err := o.service.Timeline(ctx, &TimelineQuery{
+		OwnerID:       principal.OwnerID,
+		AllowedAgents: scope,
+		Category:      in.Category,
+		Key:           in.Key,
+		Entity:        in.Entity,
+		Limit:         limit,
+	})
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	rows := make([]factRow, 0, len(facts))
+	for i := range facts {
+		rows = append(rows, rowOf(&facts[i]))
+	}
+	return operation.JSONResult(map[string]any{"rows": rows})
+}
+
+type entitiesInput struct {
+	Kind  string `json:"kind"`
+	Query string `json:"query"`
+	Limit int    `json:"limit"`
+}
+
+type entityRow struct {
+	ID                  string   `json:"id"`
+	Agent               string   `json:"agent"`
+	Kind                string   `json:"kind"`
+	Name                string   `json:"name"`
+	Aliases             []string `json:"aliases"`
+	Summary             string   `json:"summary,omitempty"`
+	FactCount           int      `json:"fact_count"`
+	UnverifiedFactCount int      `json:"unverified_fact_count"`
+	TaintSource         string   `json:"taint_source,omitempty"`
+}
+
+func (o *Operations) entities(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in entitiesInput
+	if err := o.ready(call, &in); err != nil {
+		return operation.Result{}, err
+	}
+	scope, err := o.readableScope(call, "")
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	list, err := o.service.ListEntities(ctx, principal.OwnerID, scope, in.Kind, in.Query, limit)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	rows := make([]entityRow, 0, len(list))
+	for i := range list {
+		item := &list[i]
+		aliases := item.Aliases
+		if aliases == nil {
+			aliases = []string{}
+		}
+		rows = append(rows, entityRow{
+			ID:                  item.ID,
+			Agent:               item.AgentID,
+			Kind:                item.Kind,
+			Name:                item.CanonicalName,
+			Aliases:             aliases,
+			Summary:             item.Summary,
+			FactCount:           item.FactCount,
+			UnverifiedFactCount: item.UnverifiedFactCount,
+			TaintSource:         item.TaintSource,
+		})
+	}
+	return operation.JSONResult(map[string]any{"rows": rows})
+}
+
 type factInput struct {
-	ID string `json:"id"`
+	ID        string `json:"id"`
+	Supersede bool   `json:"supersede"`
 }
 
 type shownFact struct {
 	factRow
-	Created   string   `json:"created"`
-	ExpiresAt string   `json:"expires_at,omitempty"`
-	Evidence  []string `json:"evidence"`
+	Created  string   `json:"created"`
+	FadedAt  string   `json:"faded_at,omitempty"`
+	Entities []string `json:"entities"`
+	Evidence []string `json:"evidence"`
 }
 
 func (o *Operations) show(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -156,7 +420,11 @@ func (o *Operations) show(ctx context.Context, call *operation.Call) (operation.
 	if err := o.ready(call, &in); err != nil {
 		return operation.Result{}, err
 	}
-	fact, err := o.service.GetFact(ctx, principal.OwnerID, in.ID)
+	scope, err := o.readableScope(call, "")
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	fact, err := o.service.GetFactScoped(ctx, principal.OwnerID, scope, in.ID)
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
@@ -164,14 +432,28 @@ func (o *Operations) show(ctx context.Context, call *operation.Call) (operation.
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
-	shown := shownFact{factRow: rowOf(&fact), Created: fact.CreatedAt.Format(time.RFC3339), Evidence: make([]string, 0, len(evidence))}
-	if fact.ExpiresAt != nil {
-		shown.ExpiresAt = fact.ExpiresAt.Format(time.RFC3339)
+	shown := shownFact{
+		factRow:  rowOf(&fact),
+		Created:  fact.CreatedAt.UTC().Format(time.RFC3339),
+		Entities: make([]string, 0, len(fact.Entities)),
+		Evidence: make([]string, 0, len(evidence)),
+	}
+	if fact.FadedAt != nil {
+		shown.FadedAt = fact.FadedAt.UTC().Format(time.RFC3339)
+	}
+	for i := range fact.Entities {
+		e := &fact.Entities[i]
+		shown.Entities = append(shown.Entities, fmt.Sprintf("%s:%s (%s)", e.Kind, e.CanonicalName, e.Role))
 	}
 	for i := range evidence {
 		item := &evidence[i]
-		shown.Evidence = append(shown.Evidence, fmt.Sprintf("event=%s model=%s/%s prompt=%s",
-			item.SourceEventID, item.Provider, item.Model, item.PromptVersion))
+		if item.SourceEventID != "" {
+			shown.Evidence = append(shown.Evidence, fmt.Sprintf("event=%s model=%s/%s prompt=%s",
+				item.SourceEventID, item.Provider, item.Model, item.PromptVersion))
+		} else {
+			shown.Evidence = append(shown.Evidence, fmt.Sprintf("doc=%s model=%s/%s prompt=%s",
+				item.SourceDocID, item.Provider, item.Model, item.PromptVersion))
+		}
 	}
 	return operation.JSONResult(shown)
 }
@@ -198,16 +480,24 @@ func reviewRowOf(state string, fact *Fact) reviewRow {
 	}
 }
 
+type reviewInput struct {
+	Agent string `json:"agent"`
+}
+
 func (o *Operations) review(ctx context.Context, call *operation.Call) (operation.Result, error) {
-	var in struct{}
+	var in reviewInput
 	if err := o.ready(call, &in); err != nil {
 		return operation.Result{}, err
 	}
-	candidates, err := o.service.ListFacts(ctx, principal.OwnerID, StatusCandidate, "", reviewedFactsCap)
+	scope, err := o.readableScope(call, in.Agent)
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
-	actives, err := o.service.ListFacts(ctx, principal.OwnerID, StatusActive, "", reviewedFactsCap)
+	candidates, err := o.service.ListFactsScoped(ctx, principal.OwnerID, scope, StatusCandidate, "", reviewedFactsCap)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	actives, err := o.service.ListFactsScoped(ctx, principal.OwnerID, scope, StatusActive, "", reviewedFactsCap)
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
@@ -263,13 +553,22 @@ func taintDisplay(source string) string {
 	return turn.NeutralizeUntrustedMarkers(source)
 }
 
-func acceptDigest(fact *Fact, actives []Fact) string {
+func acceptDigest(fact *Fact, actives []Fact, entities []EntityLink, supersede bool) string {
 	if fact == nil {
 		return ""
 	}
 	h := sha256.New()
 	writeDigestPart(h, factDigest(fact))
-	writeDigestPart(h, formatExpiryUTC(fact.ExpiresAt))
+	writeDigestPart(h, formatExpiryUTC(fact.ValidFrom))
+	writeDigestPart(h, formatExpiryUTC(fact.ValidUntil))
+	writeDigestPart(h, strconv.FormatBool(supersede))
+	writeDigestPart(h, strconv.Itoa(len(entities)))
+	for i := range entities {
+		writeDigestPart(h, entities[i].EntityID)
+		writeDigestPart(h, entities[i].Kind)
+		writeDigestPart(h, entities[i].CanonicalName)
+		writeDigestPart(h, entities[i].Role)
+	}
 	ordered := sortedSlotActives(actives)
 	writeDigestPart(h, strconv.Itoa(len(ordered)))
 	for i := range ordered {
@@ -280,7 +579,18 @@ func acceptDigest(fact *Fact, actives []Fact) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func acceptPreviewLines(fact *Fact, actives []Fact) []string {
+func formatEntityLinkSummary(entities []EntityLink) string {
+	if len(entities) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(entities))
+	for i := range entities {
+		parts = append(parts, entities[i].Kind+":"+turn.NeutralizeUntrustedMarkers(entities[i].CanonicalName))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func acceptPreviewLines(fact *Fact, actives []Fact, entities []EntityLink, supersede, historical bool) []string {
 	if fact == nil {
 		return nil
 	}
@@ -290,15 +600,21 @@ func acceptPreviewLines(fact *Fact, actives []Fact) []string {
 		"Key: " + turn.NeutralizeUntrustedMarkers(fact.Key),
 		"Value: " + turn.NeutralizeUntrustedMarkers(fact.Value),
 		"Origin: " + fact.Origin,
+		"Valid from: " + cmp.Or(formatExpiryUTC(fact.ValidFrom), "none"),
+		"Valid until: " + cmp.Or(formatExpiryUTC(fact.ValidUntil), "none"),
+		"Entities: " + formatEntityLinkSummary(entities),
+		"Supersede: " + strconv.FormatBool(supersede),
 		"Taint source: " + taintDisplay(fact.TaintSource),
 	}
-	ordered := sortedSlotActives(actives)
-	for i := range ordered {
-		active := &ordered[i]
-		if active.ID == fact.ID {
-			continue
+	if !historical {
+		ordered := sortedSlotActives(actives)
+		for i := range ordered {
+			active := &ordered[i]
+			if active.ID == fact.ID {
+				continue
+			}
+			lines = append(lines, "Supersedes active fact "+active.ID+": "+turn.NeutralizeUntrustedMarkers(active.Key)+" = "+turn.NeutralizeUntrustedMarkers(active.Value))
 		}
-		lines = append(lines, "Replaces active fact "+active.ID+": "+turn.NeutralizeUntrustedMarkers(active.Key)+" = "+turn.NeutralizeUntrustedMarkers(active.Value))
 	}
 	lines = append(lines, "Accepting marks this fact owner-verified for every owner turn and clears its taint source.")
 	return lines
@@ -309,34 +625,41 @@ func (o *Operations) previewAccept(ctx context.Context, call *operation.Call) (o
 	if err := o.ready(call, &in); err != nil {
 		return operation.Preview{}, err
 	}
-	fact, err := o.service.GetFact(ctx, principal.OwnerID, in.ID)
+	scope, err := o.readableScope(call, "")
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
-	if fact.Status == StatusDeleted {
-		return operation.Preview{}, moduleFailure(fault.New(ErrorCodeProfileConflict, "deleted facts cannot be accepted"))
-	}
-	actives, err := o.service.matchingSlotActives(ctx, principal.OwnerID, fact.Category, fact.Key)
+	fact, err := o.service.GetFactScoped(ctx, principal.OwnerID, scope, in.ID)
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
-	for i := range actives {
-		if actives[i].ID != fact.ID && actives[i].OwnerVerified {
-			return operation.Preview{}, moduleFailure(fault.New(ErrorCodeProfileConflict, "an owner-verified fact already holds this slot"))
+	if fact.Status == StatusDeleted || fact.Status == StatusSuperseded {
+		return operation.Preview{}, moduleFailure(fault.New(ErrorCodeProfileConflict, "deleted or superseded facts cannot be accepted"))
+	}
+	actives, err := o.service.matchingSlotActivesScoped(ctx, principal.OwnerID, fact.NormalizedAgentID(), fact.Category, fact.Key)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	historical := isHistoricalInterval(fact.ValidUntil, o.now().UTC())
+	if !historical {
+		for i := range actives {
+			if actives[i].ID != fact.ID && actives[i].OwnerVerified && !in.Supersede {
+				return operation.Preview{}, moduleFailure(fault.New(ErrorCodeProfileConflict, "an owner-verified fact already holds this slot"))
+			}
 		}
 	}
-	digest := acceptDigest(&fact, actives)
+	digest := acceptDigest(&fact, actives, fact.Entities, in.Supersede)
 	switch call.Caller.Surface {
 	case operation.SurfaceAgent:
 		if fact.Status == StatusActive && fact.OwnerVerified && fact.TaintSource == "" && !hasOtherSlotActive(fact.ID, actives) {
 			return operation.Preview{Lines: []string{"fact is already owner-verified"}, Digest: digest, Empty: true}, nil
 		}
-		return operation.Preview{Lines: acceptPreviewLines(&fact, actives), Digest: digest}, nil
+		return operation.Preview{Lines: acceptPreviewLines(&fact, actives, fact.Entities, in.Supersede, historical), Digest: digest}, nil
 	case operation.SurfaceCLI, operation.SurfaceChat:
 		if fact.TaintSource == "" {
 			return operation.Preview{Digest: digest, Direct: true}, nil
 		}
-		return operation.Preview{Lines: acceptPreviewLines(&fact, actives), Digest: digest}, nil
+		return operation.Preview{Lines: acceptPreviewLines(&fact, actives, fact.Entities, in.Supersede, historical), Digest: digest}, nil
 	default:
 		return operation.Preview{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot accept a fact")
 	}
@@ -350,18 +673,22 @@ func (o *Operations) accept(ctx context.Context, call *operation.Call) (operatio
 	if call.Caller.Surface != operation.SurfaceAgent && call.Caller.Surface != operation.SurfaceCLI && call.Caller.Surface != operation.SurfaceChat {
 		return operation.Result{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot accept a fact")
 	}
+	scope, err := o.readableScope(call, "")
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
 	var committedFact Fact
 	var didCommit bool
 	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
-		current, err := o.service.GetFact(txCtx, principal.OwnerID, in.ID)
+		current, err := o.service.GetFactScoped(txCtx, principal.OwnerID, scope, in.ID)
 		if err != nil {
 			return operation.Result{}, err
 		}
-		actives, err := o.service.matchingSlotActives(txCtx, principal.OwnerID, current.Category, current.Key)
+		actives, err := o.service.matchingSlotActivesScoped(txCtx, principal.OwnerID, current.NormalizedAgentID(), current.Category, current.Key)
 		if err != nil {
 			return operation.Result{}, err
 		}
-		currentDigest := acceptDigest(&current, actives)
+		currentDigest := acceptDigest(&current, actives, current.Entities, in.Supersede)
 		switch call.Caller.Surface {
 		case operation.SurfaceAgent:
 			if call.PreviewDigest == "" {
@@ -380,7 +707,7 @@ func (o *Operations) accept(ctx context.Context, call *operation.Call) (operatio
 				}
 			}
 		}
-		fact, err := o.service.AcceptFact(txCtx, principal.OwnerID, in.ID, o.now().UTC())
+		fact, err := o.service.AcceptFactWithOptions(txCtx, principal.OwnerID, scope, in.ID, in.Supersede, o.now().UTC())
 		if err != nil {
 			return operation.Result{}, err
 		}
@@ -388,6 +715,156 @@ func (o *Operations) accept(ctx context.Context, call *operation.Call) (operatio
 		o.service.AfterCommit(txCtx, func() { didCommit = true })
 		return operation.JSONResult(map[string]any{
 			"accepted": fact.ID, "category": fact.Category, "key": fact.Key, "value": fact.Value, "origin": fact.Origin,
+		})
+	})
+	if err != nil {
+		return result, moduleFailure(err)
+	}
+	if didCommit {
+		o.service.EmbedFactBestEffort(ctx, &committedFact)
+	}
+	return result, nil
+}
+
+type dateInput struct {
+	ID              string `json:"id"`
+	ValidFrom       string `json:"valid_from"`
+	ValidUntil      string `json:"valid_until"`
+	ClearValidFrom  bool   `json:"clear_valid_from"`
+	ClearValidUntil bool   `json:"clear_valid_until"`
+	Supersede       bool   `json:"supersede"`
+}
+
+func (o *Operations) parseDateInput(call *operation.Call) (*DateFactInput, error) {
+	var in dateInput
+	if err := o.ready(call, &in); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.ID) == "" {
+		return nil, usage("id must not be empty")
+	}
+	if in.ValidFrom != "" && in.ClearValidFrom {
+		return nil, usage("valid_from and clear_valid_from are mutually exclusive")
+	}
+	if in.ValidUntil != "" && in.ClearValidUntil {
+		return nil, usage("valid_until and clear_valid_until are mutually exclusive")
+	}
+	if in.ValidFrom == "" && in.ValidUntil == "" && !in.ClearValidFrom && !in.ClearValidUntil {
+		return nil, usage("provide valid_from, valid_until, clear_valid_from, or clear_valid_until")
+	}
+	var validFrom, validUntil *time.Time
+	if err := parseRFC3339Param("valid_from", in.ValidFrom, &validFrom); err != nil {
+		return nil, err
+	}
+	if err := parseRFC3339Param("valid_until", in.ValidUntil, &validUntil); err != nil {
+		return nil, err
+	}
+	if validFrom != nil && validUntil != nil && !validFrom.Before(*validUntil) {
+		return nil, usage("valid_from must be before valid_until")
+	}
+	scope, err := o.readableScope(call, "")
+	if err != nil {
+		return nil, moduleFailure(err)
+	}
+	return &DateFactInput{
+		OwnerID:         principal.OwnerID,
+		AllowedAgents:   scope,
+		FactID:          in.ID,
+		ValidFrom:       validFrom,
+		ValidUntil:      validUntil,
+		ClearValidFrom:  in.ClearValidFrom,
+		ClearValidUntil: in.ClearValidUntil,
+		Supersede:       in.Supersede,
+	}, nil
+}
+
+func datePreviewDigest(fact *Fact, in *DateFactInput) string {
+	h := sha256.New()
+	writeDigestPart(h, factDigest(fact))
+	writeDigestPart(h, formatExpiryUTC(in.ValidFrom))
+	writeDigestPart(h, formatExpiryUTC(in.ValidUntil))
+	writeDigestPart(h, strconv.FormatBool(in.ClearValidFrom))
+	writeDigestPart(h, strconv.FormatBool(in.ClearValidUntil))
+	writeDigestPart(h, strconv.FormatBool(in.Supersede))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (o *Operations) previewDate(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	in, err := o.parseDateInput(call)
+	if err != nil {
+		return operation.Preview{}, err
+	}
+	fact, err := o.service.GetFactScoped(ctx, in.OwnerID, in.AllowedAgents, in.FactID)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	if fact.Status != StatusActive && fact.Status != StatusExpired && fact.Status != StatusSuperseded {
+		return operation.Preview{}, moduleFailure(fault.New(ErrorCodeProfileConflict, "only active, expired, or superseded facts can be dated"))
+	}
+	nextFrom := fact.ValidFrom
+	if in.ClearValidFrom {
+		nextFrom = nil
+	} else if in.ValidFrom != nil {
+		nextFrom = in.ValidFrom
+	}
+	nextUntil := fact.ValidUntil
+	if in.ClearValidUntil {
+		nextUntil = nil
+	} else if in.ValidUntil != nil {
+		nextUntil = in.ValidUntil
+	}
+	if nextFrom != nil && nextUntil != nil && !nextFrom.Before(*nextUntil) {
+		return operation.Preview{}, usage("valid_from must be before valid_until")
+	}
+	digest := datePreviewDigest(&fact, in)
+	switch call.Caller.Surface {
+	case operation.SurfaceCLI, operation.SurfaceChat:
+		return operation.Preview{Digest: digest, Direct: true}, nil
+	case operation.SurfaceAgent:
+		lines := []string{
+			fmt.Sprintf("Update validity of %s (%s/%s = %s)", fact.ID, fact.Category, turn.NeutralizeUntrustedMarkers(fact.Key), turn.NeutralizeUntrustedMarkers(fact.Value)),
+			"Valid from: " + cmp.Or(formatExpiryUTC(nextFrom), "none"),
+			"Valid until: " + cmp.Or(formatExpiryUTC(nextUntil), "none"),
+			"Approving updates validity dates and marks this fact owner-verified.",
+		}
+		return operation.Preview{Lines: lines, Digest: digest}, nil
+	default:
+		return operation.Preview{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot date a fact")
+	}
+}
+
+func (o *Operations) date(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	in, err := o.parseDateInput(call)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	var committedFact Fact
+	var didCommit bool
+	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		if call.Caller.Surface == operation.SurfaceAgent {
+			if call.PreviewDigest == "" {
+				return operation.Result{}, staleSet("no preview binds this call")
+			}
+			current, err := o.service.GetFactScoped(txCtx, in.OwnerID, in.AllowedAgents, in.FactID)
+			if err != nil {
+				return operation.Result{}, err
+			}
+			if datePreviewDigest(&current, in) != call.PreviewDigest {
+				return operation.Result{}, staleSet("the fact changed after the preview")
+			}
+		}
+		updated, err := o.service.DateFact(txCtx, in, o.now().UTC())
+		if err != nil {
+			return operation.Result{}, err
+		}
+		committedFact = updated
+		o.service.AfterCommit(txCtx, func() { didCommit = true })
+		return operation.JSONResult(map[string]any{
+			"id":          updated.ID,
+			"status":      updated.Status,
+			"valid_from":  formatExpiryUTC(updated.ValidFrom),
+			"valid_until": formatExpiryUTC(updated.ValidUntil),
+			"verified":    updated.OwnerVerified,
 		})
 	})
 	if err != nil {
@@ -440,10 +917,10 @@ func resolveFactTargets(in factTargetsInput) ([]string, error) {
 	return out, nil
 }
 
-func (o *Operations) loadTargetFacts(ctx context.Context, ids []string) ([]Fact, error) {
+func (o *Operations) loadTargetFacts(ctx context.Context, scope, ids []string) ([]Fact, error) {
 	facts := make([]Fact, 0, len(ids))
 	for _, id := range ids {
-		fact, err := o.service.GetFact(ctx, principal.OwnerID, id)
+		fact, err := o.service.GetFactScoped(ctx, principal.OwnerID, scope, id)
 		if err != nil {
 			return nil, err
 		}
@@ -496,7 +973,11 @@ func (o *Operations) previewReject(ctx context.Context, call *operation.Call) (o
 	if err != nil {
 		return operation.Preview{}, err
 	}
-	facts, err := o.loadTargetFacts(ctx, ids)
+	scope, err := o.readableScope(call, "")
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	facts, err := o.loadTargetFacts(ctx, scope, ids)
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
@@ -530,18 +1011,22 @@ func (o *Operations) reject(ctx context.Context, call *operation.Call) (operatio
 	if err != nil {
 		return operation.Result{}, err
 	}
+	scope, err := o.readableScope(call, "")
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
 	sortedIDs := slices.Clone(ids)
 	slices.Sort(sortedIDs)
 	var apply func(ctx context.Context) (operation.Result, error)
 	switch call.Caller.Surface {
 	case operation.SurfaceCLI, operation.SurfaceChat:
 		apply = func(txCtx context.Context) (operation.Result, error) {
-			if _, err := o.loadTargetFacts(txCtx, sortedIDs); err != nil {
+			if _, err := o.loadTargetFacts(txCtx, scope, sortedIDs); err != nil {
 				return operation.Result{}, err
 			}
 			now := o.now().UTC()
 			for _, id := range sortedIDs {
-				if err := o.service.RejectFact(txCtx, principal.OwnerID, id, now); err != nil {
+				if err := o.service.RejectFactScoped(txCtx, principal.OwnerID, scope, id, now); err != nil {
 					return operation.Result{}, err
 				}
 			}
@@ -555,7 +1040,7 @@ func (o *Operations) reject(ctx context.Context, call *operation.Call) (operatio
 			if call.PreviewDigest == "" {
 				return operation.Result{}, staleSet("no preview binds this call")
 			}
-			facts, err := o.loadTargetFacts(txCtx, sortedIDs)
+			facts, err := o.loadTargetFacts(txCtx, scope, sortedIDs)
 			if err != nil {
 				return operation.Result{}, err
 			}
@@ -564,7 +1049,7 @@ func (o *Operations) reject(ctx context.Context, call *operation.Call) (operatio
 			}
 			now := o.now().UTC()
 			for _, id := range sortedIDs {
-				if err := o.service.RejectFact(txCtx, principal.OwnerID, id, now); err != nil {
+				if err := o.service.RejectFactScoped(txCtx, principal.OwnerID, scope, id, now); err != nil {
 					return operation.Result{}, err
 				}
 			}
@@ -581,28 +1066,22 @@ func (o *Operations) reject(ctx context.Context, call *operation.Call) (operatio
 }
 
 type setInput struct {
-	Category  string `json:"category"`
-	Key       string `json:"key"`
-	Value     string `json:"value"`
-	ExpiresAt string `json:"expires_at"`
-}
-
-func (o *Operations) futureTime(text string) (time.Time, error) {
-	parsed, err := time.Parse(time.RFC3339, text)
-	if err != nil {
-		return time.Time{}, usage("expires_at must be RFC3339")
-	}
-	if !parsed.After(o.now().UTC()) {
-		return time.Time{}, usage("expires_at must be in the future")
-	}
-	return parsed, nil
+	Category   string          `json:"category"`
+	Key        string          `json:"key"`
+	Value      string          `json:"value"`
+	ValidFrom  string          `json:"valid_from"`
+	ValidUntil string          `json:"valid_until"`
+	Entities   json.RawMessage `json:"entities"`
 }
 
 type setRequest struct {
-	category string
-	key      string
-	value    string
-	expires  *time.Time
+	agentID    string
+	category   string
+	key        string
+	value      string
+	validFrom  *time.Time
+	validUntil *time.Time
+	entities   []EntityLinkInput
 }
 
 func (o *Operations) parseSetRequest(call *operation.Call) (*setRequest, error) {
@@ -610,31 +1089,59 @@ func (o *Operations) parseSetRequest(call *operation.Call) (*setRequest, error) 
 	if err := o.ready(call, &in); err != nil {
 		return nil, err
 	}
-	request := &setRequest{category: in.Category, key: in.Key, value: in.Value}
-	if in.ExpiresAt != "" {
-		expires, err := o.futureTime(in.ExpiresAt)
-		if err != nil {
-			return nil, err
-		}
-		request.expires = &expires
+	agentID, err := o.writeAgent(call)
+	if err != nil {
+		return nil, moduleFailure(err)
 	}
-	return request, nil
+	var validFrom, validUntil *time.Time
+	if err := parseRFC3339Param("valid_from", in.ValidFrom, &validFrom); err != nil {
+		return nil, err
+	}
+	if err := parseRFC3339Param("valid_until", in.ValidUntil, &validUntil); err != nil {
+		return nil, err
+	}
+	if validFrom != nil && validUntil != nil && !validFrom.Before(*validUntil) {
+		return nil, usage("valid_from must be before valid_until")
+	}
+	var entities []EntityLinkInput
+	if len(in.Entities) > 0 && string(in.Entities) != "null" {
+		if err := json.Unmarshal(in.Entities, &entities); err != nil {
+			return nil, usage("entities must be a JSON array of entity objects")
+		}
+		if _, err := o.service.validateEntities(entities); err != nil {
+			return nil, moduleFailure(err)
+		}
+	}
+	return &setRequest{
+		agentID:    agentID,
+		category:   in.Category,
+		key:        in.Key,
+		value:      in.Value,
+		validFrom:  validFrom,
+		validUntil: validUntil,
+		entities:   entities,
+	}, nil
 }
 
-func setPreviewDigest(category, key, valueDigest, expiresUTC string, target *Fact, actives []Fact) string {
+func setPreviewDigest(req *setRequest, valueDigest string, target *Fact, actives []Fact) string {
 	h := sha256.New()
-	writeDigestPart(h, category)
-	writeDigestPart(h, key)
+	writeDigestPart(h, req.agentID)
+	writeDigestPart(h, req.category)
+	writeDigestPart(h, req.key)
 	writeDigestPart(h, valueDigest)
-	writeDigestPart(h, expiresUTC)
+	writeDigestPart(h, formatExpiryUTC(req.validFrom))
+	writeDigestPart(h, formatExpiryUTC(req.validUntil))
+	writeDigestPart(h, strconv.Itoa(len(req.entities)))
+	for i := range req.entities {
+		writeDigestPart(h, req.entities[i].Kind)
+		writeDigestPart(h, req.entities[i].Name)
+		writeDigestPart(h, req.entities[i].Role)
+		writeDigestPart(h, req.entities[i].Summary)
+		writeDigestPart(h, strings.Join(req.entities[i].Aliases, ","))
+	}
 	if target != nil {
 		writeDigestPart(h, "present")
-		writeDigestPart(h, target.ID)
-		writeDigestPart(h, target.Status)
-		writeDigestPart(h, target.Origin)
-		writeDigestPart(h, strconv.FormatBool(target.OwnerVerified))
-		writeDigestPart(h, formatExpiryUTC(target.ExpiresAt))
-		writeDigestPart(h, target.TaintSource)
+		writeDigestPart(h, factDigest(target))
 	} else {
 		writeDigestPart(h, "absent")
 	}
@@ -648,7 +1155,7 @@ func setPreviewDigest(category, key, valueDigest, expiresUTC string, target *Fac
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func setPreviewLines(target *Fact, targetID string, actives []Fact) []string {
+func setPreviewLines(req *setRequest, target *Fact, targetID string, actives []Fact, historical bool) []string {
 	var lines []string
 	if target != nil {
 		switch target.Status {
@@ -666,7 +1173,10 @@ func setPreviewLines(target *Fact, targetID string, actives []Fact) []string {
 		if active.ID == targetID {
 			continue
 		}
-		lines = append(lines, "Replaces active fact "+active.ID+": "+turn.NeutralizeUntrustedMarkers(active.Key)+" = "+turn.NeutralizeUntrustedMarkers(active.Value))
+		if historical && !shouldHistoricalFactSupersede(active, req.validFrom, req.validUntil) {
+			continue
+		}
+		lines = append(lines, "Supersedes active fact "+active.ID+": "+turn.NeutralizeUntrustedMarkers(active.Key)+" = "+turn.NeutralizeUntrustedMarkers(active.Value))
 	}
 	lines = append(lines, "Approving stores this fact as owner-verified for every owner turn.")
 	return lines
@@ -682,21 +1192,26 @@ func (o *Operations) previewSet(ctx context.Context, call *operation.Call) (oper
 			return operation.Preview{}, moduleFailure(err)
 		}
 	}
-	target, found, actives, err := o.service.InspectSetPreview(ctx, principal.OwnerID, request.category, request.key, request.value)
+	target, found, actives, err := o.service.InspectTemporalSetPreview(ctx, principal.OwnerID, request.agentID, request.category, request.key, request.value)
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
 	valueDigest := ValueDigest(request.value)
-	digest := setPreviewDigest(request.category, request.key, valueDigest, formatExpiryUTC(request.expires), target, actives)
+	digest := setPreviewDigest(request, valueDigest, target, actives)
 	switch call.Caller.Surface {
 	case operation.SurfaceCLI, operation.SurfaceChat:
 		return operation.Preview{Digest: digest, Direct: true}, nil
 	case operation.SurfaceAgent:
-		targetID := FactID(principal.OwnerID, request.category, request.key, valueDigest)
-		if found && target.Status == StatusActive && target.OwnerVerified && target.TaintSource == "" && equalExpiryUTC(target.ExpiresAt, request.expires) && !hasOtherSlotActive(targetID, actives) {
+		targetID := ""
+		if target != nil {
+			targetID = target.ID
+		}
+		historical := isHistoricalInterval(request.validUntil, o.now().UTC())
+		if found && !historical && len(request.entities) == 0 && target.Status == StatusActive && target.OwnerVerified && target.TaintSource == "" &&
+			equalTimePtrUTC(target.ValidFrom, request.validFrom) && equalTimePtrUTC(target.ValidUntil, request.validUntil) && !hasOtherSlotActive(targetID, actives) {
 			return operation.Preview{Lines: []string{"fact is already owner-verified"}, Digest: digest, Empty: true}, nil
 		}
-		return operation.Preview{Lines: setPreviewLines(target, targetID, actives), Digest: digest}, nil
+		return operation.Preview{Lines: setPreviewLines(request, target, targetID, actives, historical), Digest: digest}, nil
 	default:
 		return operation.Preview{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot set a fact")
 	}
@@ -713,7 +1228,17 @@ func (o *Operations) set(ctx context.Context, call *operation.Call) (operation.R
 	switch call.Caller.Surface {
 	case operation.SurfaceCLI, operation.SurfaceChat:
 		apply = func(txCtx context.Context) (operation.Result, error) {
-			fact, err := o.service.SetFact(txCtx, principal.OwnerID, request.category, request.key, request.value, request.expires, o.now().UTC())
+			fact, err := o.service.SetTemporalFact(txCtx, &SetFactInput{
+				OwnerID:    principal.OwnerID,
+				AgentID:    request.agentID,
+				Category:   request.category,
+				Key:        request.key,
+				Value:      request.value,
+				Origin:     OriginOwner,
+				ValidFrom:  request.validFrom,
+				ValidUntil: request.validUntil,
+				Entities:   request.entities,
+			}, o.now().UTC())
 			if err != nil {
 				return operation.Result{}, err
 			}
@@ -729,15 +1254,25 @@ func (o *Operations) set(ctx context.Context, call *operation.Call) (operation.R
 			if err := checkAgentText(request.key, request.value); err != nil {
 				return operation.Result{}, err
 			}
-			target, _, actives, err := o.service.InspectSetPreview(txCtx, principal.OwnerID, request.category, request.key, request.value)
+			target, _, actives, err := o.service.InspectTemporalSetPreview(txCtx, principal.OwnerID, request.agentID, request.category, request.key, request.value)
 			if err != nil {
 				return operation.Result{}, err
 			}
-			currentDigest := setPreviewDigest(request.category, request.key, ValueDigest(request.value), formatExpiryUTC(request.expires), target, actives)
+			currentDigest := setPreviewDigest(request, ValueDigest(request.value), target, actives)
 			if currentDigest != call.PreviewDigest {
 				return operation.Result{}, staleSet("the profile state changed after the preview")
 			}
-			fact, err := o.service.SetApprovedAgentFact(txCtx, principal.OwnerID, request.category, request.key, request.value, request.expires, o.now().UTC())
+			fact, err := o.service.SetApprovedTemporalAgentFact(txCtx, &SetFactInput{
+				OwnerID:    principal.OwnerID,
+				AgentID:    request.agentID,
+				Category:   request.category,
+				Key:        request.key,
+				Value:      request.value,
+				Origin:     OriginAgent,
+				ValidFrom:  request.validFrom,
+				ValidUntil: request.validUntil,
+				Entities:   request.entities,
+			}, o.now().UTC())
 			if err != nil {
 				return operation.Result{}, err
 			}
@@ -758,117 +1293,178 @@ func (o *Operations) set(ctx context.Context, call *operation.Call) (operation.R
 	return result, nil
 }
 
-func cardLines(fact *Fact) []string {
-	if fact == nil {
-		return nil
-	}
-	return []string{
-		"would delete 1 profile fact",
-		fmt.Sprintf("%s %s/%s = %s origin=%s%s", fact.ID, fact.Category, turn.QuoteUntrustedName(fact.Key), turn.QuoteUntrustedName(fact.Value), fact.Origin, verifiedMark(fact.OwnerVerified)),
-		"this cannot be undone",
-	}
+type forgetInput struct {
+	ID       string   `json:"id"`
+	IDs      []string `json:"ids"`
+	Entity   string   `json:"entity"`
+	Topic    string   `json:"topic"`
+	Category string   `json:"category"`
+	Key      string   `json:"key"`
 }
 
-func ownerDeleteLines(fact *Fact) []string {
-	if fact == nil {
-		return nil
-	}
-	return []string{
-		"dry-run: would delete",
-		fmt.Sprintf("%s %s/%s=%s status=%s conf=%.2f origin=%s%s", fact.ID, fact.Category, fact.Key, fact.Value, fact.Status, normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence), fact.Origin, verifiedMark(fact.OwnerVerified)),
-	}
-}
-
-func batchCardLines(facts []Fact) []string {
-	if len(facts) == 1 {
-		return cardLines(&facts[0])
-	}
-	lines := make([]string, 0, len(facts)+2)
-	lines = append(lines, fmt.Sprintf("would delete %d profile facts", len(facts)))
-	for i := range facts {
-		fact := &facts[i]
-		lines = append(lines, fmt.Sprintf("%s %s/%s = %s origin=%s%s", fact.ID, fact.Category, turn.QuoteUntrustedName(fact.Key), turn.QuoteUntrustedName(fact.Value), fact.Origin, verifiedMark(fact.OwnerVerified)))
-	}
-	lines = append(lines, "this cannot be undone")
-	return lines
-}
-
-func batchOwnerDeleteLines(facts []Fact) []string {
-	if len(facts) == 1 {
-		return ownerDeleteLines(&facts[0])
-	}
-	lines := make([]string, 0, len(facts)+1)
-	lines = append(lines, fmt.Sprintf("dry-run: would delete %d profile facts", len(facts)))
-	for i := range facts {
-		fact := &facts[i]
-		lines = append(lines, fmt.Sprintf("%s %s/%s=%s status=%s conf=%.2f origin=%s%s", fact.ID, fact.Category, fact.Key, fact.Value, fact.Status, normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence), fact.Origin, verifiedMark(fact.OwnerVerified)))
-	}
-	return lines
-}
-
-func (o *Operations) previewDelete(ctx context.Context, call *operation.Call) (operation.Preview, error) {
-	var in factTargetsInput
+func (o *Operations) parseForgetRequest(call *operation.Call) (*ForgetRequest, error) {
+	var in forgetInput
 	if err := o.ready(call, &in); err != nil {
-		return operation.Preview{}, err
+		return nil, err
 	}
-	ids, err := resolveFactTargets(in)
+	hasID := strings.TrimSpace(in.ID) != ""
+	hasIDs := in.IDs != nil
+	hasEntity := strings.TrimSpace(in.Entity) != ""
+	hasTopic := strings.TrimSpace(in.Topic) != ""
+	hasCategory := strings.TrimSpace(in.Category) != ""
+	modes := 0
+	for _, set := range []bool{hasID, hasIDs, hasEntity, hasTopic, hasCategory} {
+		if set {
+			modes++
+		}
+	}
+	if modes != 1 {
+		return nil, usage("provide exactly one of id, ids, entity, topic, or category")
+	}
+	if strings.TrimSpace(in.Key) != "" && !hasCategory {
+		return nil, usage("key requires category")
+	}
+	var factIDs []string
+	if hasIDs {
+		resolved, err := resolveFactTargets(factTargetsInput{IDs: in.IDs})
+		if err != nil {
+			return nil, err
+		}
+		factIDs = resolved
+	}
+	scope, err := o.readableScope(call, "")
+	if err != nil {
+		return nil, moduleFailure(err)
+	}
+	tombstoneScope := scope
+	if len(tombstoneScope) == 0 && o.scopes != nil {
+		if shared, ok := o.scopes.RecallScope(DefaultAgentID); ok && len(shared) > 0 {
+			tombstoneScope = shared
+		}
+	}
+	return &ForgetRequest{
+		OwnerID:        principal.OwnerID,
+		AllowedAgents:  scope,
+		TombstoneScope: tombstoneScope,
+		FactID:         strings.TrimSpace(in.ID),
+		FactIDs:        factIDs,
+		Entity:         strings.TrimSpace(in.Entity),
+		Topic:          strings.TrimSpace(in.Topic),
+		Category:       strings.TrimSpace(in.Category),
+		Key:            strings.TrimSpace(in.Key),
+	}, nil
+}
+
+func forgetPreviewDigest(req *ForgetRequest, preview *ForgetPreview) string {
+	h := sha256.New()
+	writeDigestPart(h, req.FactID)
+	writeDigestPart(h, strconv.Itoa(len(req.FactIDs)))
+	for _, id := range req.FactIDs {
+		writeDigestPart(h, id)
+	}
+	writeDigestPart(h, req.Entity)
+	writeDigestPart(h, req.Topic)
+	writeDigestPart(h, req.Category)
+	writeDigestPart(h, req.Key)
+	writeDigestPart(h, batchFactDigest(preview.Facts))
+	writeDigestPart(h, strconv.Itoa(len(preview.Entities)))
+	for i := range preview.Entities {
+		writeDigestPart(h, preview.Entities[i].ID)
+		writeDigestPart(h, preview.Entities[i].Kind)
+		writeDigestPart(h, preview.Entities[i].CanonicalName)
+		writeDigestPart(h, preview.Entities[i].CanonicalKey)
+		writeDigestPart(h, preview.Entities[i].TaintSource)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func forgetPreviewLines(req *ForgetRequest, preview *ForgetPreview, surface operation.Surface) []string {
+	ordered := sortedFactsByID(preview.Facts)
+	explicitIDs := req.FactID != "" || len(req.FactIDs) > 0
+	if explicitIDs && len(preview.Entities) == 0 {
+		if surface == operation.SurfaceCLI || surface == operation.SurfaceChat {
+			lines := make([]string, 0, len(ordered)+1)
+			if len(ordered) == 1 {
+				lines = append(lines, "dry-run: would forget")
+			} else {
+				lines = append(lines, fmt.Sprintf("dry-run: would forget %d profile facts", len(ordered)))
+			}
+			for i := range ordered {
+				fact := &ordered[i]
+				lines = append(lines, fmt.Sprintf("%s %s/%s=%s status=%s conf=%.2f origin=%s%s", fact.ID, fact.Category, fact.Key, fact.Value, fact.Status, normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence), fact.Origin, verifiedMark(fact.OwnerVerified)))
+			}
+			return lines
+		}
+		lines := make([]string, 0, len(ordered)+2)
+		if len(ordered) == 1 {
+			lines = append(lines, "would forget 1 profile fact")
+		} else {
+			lines = append(lines, fmt.Sprintf("would forget %d profile facts", len(ordered)))
+		}
+		for i := range ordered {
+			fact := &ordered[i]
+			lines = append(lines, fmt.Sprintf("%s %s/%s = %s origin=%s%s", fact.ID, fact.Category, turn.QuoteUntrustedName(fact.Key), turn.QuoteUntrustedName(fact.Value), fact.Origin, verifiedMark(fact.OwnerVerified)))
+		}
+		lines = append(lines, "this cannot be undone")
+		return lines
+	}
+	lines := make([]string, 0, min(len(ordered), forgetPreviewLineCap)+len(preview.Entities)+3)
+	lines = append(lines, fmt.Sprintf("would forget %d profile fact(s) and %d entity(ies)", len(ordered), len(preview.Entities)))
+	for i := range preview.Entities {
+		e := &preview.Entities[i]
+		lines = append(lines, fmt.Sprintf("entity %s %s:%s", e.ID, e.Kind, turn.QuoteUntrustedName(e.CanonicalName)))
+	}
+	limit := min(len(ordered), forgetPreviewLineCap)
+	for i := range limit {
+		fact := &ordered[i]
+		lines = append(lines, fmt.Sprintf("%s %s/%s = %s status=%s origin=%s%s",
+			fact.ID, fact.Category, turn.QuoteUntrustedName(fact.Key), turn.QuoteUntrustedName(fact.Value),
+			fact.Status, fact.Origin, verifiedMark(fact.OwnerVerified)))
+	}
+	if len(ordered) > limit {
+		lines = append(lines, fmt.Sprintf("and %d more", len(ordered)-limit))
+	}
+	lines = append(lines, "tombstones will block re-learning from older sources; this cannot be undone")
+	return lines
+}
+
+func (o *Operations) previewForget(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	req, err := o.parseForgetRequest(call)
 	if err != nil {
 		return operation.Preview{}, err
 	}
-	facts, err := o.loadTargetFacts(ctx, ids)
+	preview, err := o.service.PreviewForget(ctx, req)
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
-	digest := batchFactDigest(facts)
-	ordered := sortedFactsByID(facts)
-	actionable := make([]Fact, 0, len(ordered))
-	for i := range ordered {
-		if ordered[i].Status != StatusDeleted {
-			actionable = append(actionable, ordered[i])
-		}
+	digest := forgetPreviewDigest(req, &preview)
+	if len(preview.Facts) == 0 && len(preview.Entities) == 0 {
+		return operation.Preview{Lines: []string{"nothing to forget"}, Digest: digest, Empty: true}, nil
 	}
-	if len(actionable) == 0 {
-		return operation.Preview{Lines: []string{"nothing to delete"}, Digest: digest, Empty: true}, nil
-	}
-	lines := batchCardLines(actionable)
-	if surface := call.Caller.Surface; surface == operation.SurfaceCLI || surface == operation.SurfaceChat {
-		lines = batchOwnerDeleteLines(actionable)
-	}
-	return operation.Preview{Lines: lines, Digest: digest}, nil
+	return operation.Preview{Lines: forgetPreviewLines(req, &preview, call.Caller.Surface), Digest: digest}, nil
 }
 
-func (o *Operations) delete(ctx context.Context, call *operation.Call) (operation.Result, error) {
-	var in factTargetsInput
-	if err := o.ready(call, &in); err != nil {
-		return operation.Result{}, err
-	}
-	ids, err := resolveFactTargets(in)
+func (o *Operations) forget(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	req, err := o.parseForgetRequest(call)
 	if err != nil {
 		return operation.Result{}, err
 	}
 	if call.PreviewDigest == "" {
 		return operation.Result{}, staleSet("no preview binds this call")
 	}
-	sortedIDs := slices.Clone(ids)
-	slices.Sort(sortedIDs)
-	result, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
-		facts, err := o.loadTargetFacts(ctx, sortedIDs)
+	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		preview, err := o.service.PreviewForget(txCtx, req)
 		if err != nil {
 			return operation.Result{}, err
 		}
-		if batchFactDigest(facts) != call.PreviewDigest {
-			return operation.Result{}, staleSet("the fact changed after the preview")
+		if forgetPreviewDigest(req, &preview) != call.PreviewDigest {
+			return operation.Result{}, staleSet("the profile state changed after the preview")
 		}
-		now := o.now().UTC()
-		for _, id := range sortedIDs {
-			if err := o.service.DeleteFact(ctx, principal.OwnerID, id, now); err != nil {
-				return operation.Result{}, err
-			}
+		res, err := o.service.Forget(txCtx, req, o.now().UTC())
+		if err != nil {
+			return operation.Result{}, err
 		}
-		if len(sortedIDs) == 1 {
-			return textResult("deleted: " + sortedIDs[0])
-		}
-		return textResult(fmt.Sprintf("deleted %d facts: %s", len(sortedIDs), strings.Join(sortedIDs, ", ")))
+		return textResult(fmt.Sprintf("forgotten %d fact(s), %d entity(ies); %d tombstone(s) recorded", res.ForgottenFacts, res.ForgottenEntities, res.TombstonesWritten))
 	})
 	return result, moduleFailure(err)
 }

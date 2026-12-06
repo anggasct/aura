@@ -63,9 +63,9 @@ func TestMemoryAndProfileChatCommandsOnlyInDirectChatsForTheOwner(t *testing.T) 
 			if len(accepted) != 5 || accepted[0] != "accepted: "+candidate || accepted[3] != "value: neovim" || rig.factState(t, candidate) != "active:agent:1" {
 				t.Fatalf("accept replied %q with the fact %q, want it verified", accepted, rig.factState(t, candidate))
 			}
-			shown := rig.say(t, owner, "/profile delete "+candidate)
-			if len(shown) < 2 || shown[0] != "dry-run: would delete" {
-				t.Fatalf("delete replied %q, want a dry-run", shown)
+			shown := rig.say(t, owner, "/profile forget "+candidate)
+			if len(shown) < 2 || shown[0] != "dry-run: would forget" {
+				t.Fatalf("forget replied %q, want a dry-run", shown)
 			}
 			if state := rig.factState(t, candidate); state != "active:agent:1" {
 				t.Errorf("the dry-run changed the fact to %q", state)

@@ -217,7 +217,7 @@ func TestProfileStore_SearchUsesCallerClock(t *testing.T) {
 	futureFact := testStoredFact("pf-future")
 	futureFact.Status = StatusActive
 	futureFact.Value = "wall-future-value"
-	futureFact.ExpiresAt = &expiry
+	futureFact.ValidUntil = &expiry
 	if err := s.InsertFact(ctx, futureFact); err != nil {
 		t.Fatalf("InsertFact future: %v", err)
 	}
@@ -226,7 +226,7 @@ func TestProfileStore_SearchUsesCallerClock(t *testing.T) {
 	pastFact.Status = StatusActive
 	pastFact.Value = "wall-past-value"
 	pastFact.Key = "backend-past"
-	pastFact.ExpiresAt = &pastExpiry
+	pastFact.ValidUntil = &pastExpiry
 	if err := s.InsertFact(ctx, pastFact); err != nil {
 		t.Fatalf("InsertFact past: %v", err)
 	}

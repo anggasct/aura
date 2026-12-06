@@ -24,6 +24,7 @@ type Deps struct {
 	Sessions     SessionStore
 	Events       EventStore
 	TaintReader  SessionTaintAtReader
+	Scopes       RecallScopes
 	Models       ModelSource
 	ModelConfig  model.Config
 	ModelRoutes  model.Routes
@@ -43,6 +44,7 @@ type Module struct {
 	cfg          Config
 	store        *SQLiteStore
 	service      *Service
+	scopes       RecallScopes
 	operations   *Operations
 	extractor    *Extractor
 	health       *profileHealth
@@ -99,6 +101,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	mod := &Module{
 		cfg:          deps.Config,
 		store:        store,
+		scopes:       deps.Scopes,
 		health:       &profileHealth{},
 		embedding:    deps.Embedding,
 		logger:       logger,
@@ -130,7 +133,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	mod.operations, err = NewOperations(&OperationDeps{Service: mod.service})
+	mod.operations, err = NewOperations(&OperationDeps{Service: mod.service, Scopes: deps.Scopes})
 	if err != nil {
 		return nil, err
 	}

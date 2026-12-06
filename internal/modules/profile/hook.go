@@ -22,7 +22,7 @@ func (m *Module) AfterTurn(ctx context.Context, req *turn.TurnRequest, events []
 	if req.PrincipalClass != principal.ClassOwner || !directOwnerOrigin(req.Origin) {
 		return nil
 	}
-	job, ok := profileJob(req.SessionID, events)
+	job, ok := profileJob(req.SessionID, req.AgentID, events)
 	if !ok {
 		return nil
 	}
@@ -40,8 +40,8 @@ func directOwnerOrigin(origin turn.Origin) bool {
 	return origin == turn.OriginTerminal || channel == principal.ChannelDiscord || channel == principal.ChannelTelegram || channel == principal.ChannelEmail
 }
 
-func profileJob(sessionID string, events []turn.Event) (Job, bool) {
-	job := Job{OwnerID: principal.OwnerID, SessionID: sessionID}
+func profileJob(sessionID, agentID string, events []turn.Event) (Job, bool) {
+	job := Job{OwnerID: principal.OwnerID, AgentID: normalizeAgentID(agentID), SessionID: sessionID}
 	for i := range events {
 		event := &events[i]
 		if event.Kind != userEventKind || event.Author != userAuthor || event.Sequence == 0 {

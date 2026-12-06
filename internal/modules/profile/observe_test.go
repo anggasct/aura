@@ -150,7 +150,7 @@ func TestExpireObservesLag(t *testing.T) {
 	}
 	stored, _, _ := registry.Get(t.Context(), fact.ID)
 	stored.Status = StatusActive
-	stored.ExpiresAt = &past
+	stored.ValidUntil = &past
 	registry.mu.Lock()
 	registry.facts[fact.ID] = &stored
 	registry.mu.Unlock()

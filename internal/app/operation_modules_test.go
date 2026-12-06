@@ -135,7 +135,7 @@ func TestADisabledProfileLeavesNoToolAndNoDescriptionLine(t *testing.T) {
 			if got := strings.Contains(description, "- profile: "); got != tc.profile {
 				t.Errorf("the description lists the profile group = %t, want %t:\n%s", got, tc.profile, description)
 			}
-			if want := map[bool]int{false: 0, true: 7}[tc.profile]; profileTools != want {
+			if want := map[bool]int{false: 0, true: 10}[tc.profile]; profileTools != want {
 				t.Errorf("profile tools = %d, want %d", profileTools, want)
 			}
 		})

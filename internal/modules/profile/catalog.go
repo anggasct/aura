@@ -9,19 +9,36 @@ import (
 const (
 	GroupName = "profile"
 
-	operationAccept = "profile.accept"
-	operationDelete = "profile.delete"
-	operationList   = "profile.list"
-	operationReject = "profile.reject"
-	operationReview = "profile.review"
-	operationSet    = "profile.set"
-	operationShow   = "profile.show"
+	operationAccept   = "profile.accept"
+	operationDate     = "profile.date"
+	operationEntities = "profile.entities"
+	operationForget   = "profile.forget"
+	operationList     = "profile.list"
+	operationQuery    = "profile.query"
+	operationReject   = "profile.reject"
+	operationReview   = "profile.review"
+	operationSet      = "profile.set"
+	operationShow     = "profile.show"
+	operationTimeline = "profile.timeline"
 
-	maxFactIDBytes   = 128
-	maxBatchFactIDs  = 32
-	maxExpiresBytes  = 40
-	reviewedFactsCap = 1000
+	maxFactIDBytes       = 128
+	maxBatchFactIDs      = 32
+	maxTimestampBytes    = 40
+	maxAgentIDBytes      = 64
+	maxEntityFilterBytes = 128
+	maxTopicFilterBytes  = 256
+	reviewedFactsCap     = 1000
+	defaultQueryLimit    = "20"
+	maxQueryLimit        = 200
+	defaultEntitiesLimit = "50"
+	maxEntitiesLimit     = 200
+	defaultTimelineLimit = "50"
+	maxTimelineLimit     = 200
 )
+
+func int64Ptr(v int64) *int64 {
+	return &v
+}
 
 func factIDParam() operation.Param {
 	return operation.Param{Name: "id", Kind: operation.KindString, Summary: "fact id", Required: true, Position: 1, MinLength: 1, MaxLength: maxFactIDBytes}
@@ -43,12 +60,24 @@ func categoryEnum() []operation.EnumValue {
 }
 
 func statusEnum() []operation.EnumValue {
-	statuses := []string{StatusCandidate, StatusActive, StatusRejected, StatusExpired, StatusDeleted}
+	statuses := []string{StatusCandidate, StatusActive, StatusSuperseded, StatusRejected, StatusExpired, StatusDeleted}
 	values := make([]operation.EnumValue, 0, len(statuses))
 	for _, status := range statuses {
 		values = append(values, operation.EnumValue{Value: status})
 	}
 	return values
+}
+
+func entityKindEnum() []operation.EnumValue {
+	values := make([]operation.EnumValue, 0, len(EntityKinds))
+	for _, kind := range EntityKinds {
+		values = append(values, operation.EnumValue{Value: kind})
+	}
+	return values
+}
+
+func entitiesParamSchema() json.RawMessage {
+	return json.RawMessage(`{"type":"array","maxItems":16,"description":"Linked entities for this fact.","items":{"type":"object","properties":{"kind":{"type":"string","enum":["person","place","project","thing","organization"]},"name":{"type":"string","minLength":1,"maxLength":128},"aliases":{"type":"array","maxItems":16,"items":{"type":"string","minLength":1,"maxLength":128}},"role":{"type":"string","enum":["subject","object","mentioned","related"]},"summary":{"type":"string","maxLength":500}},"required":["kind","name"],"additionalProperties":false}}`)
 }
 
 func textOutput() operation.Output {
@@ -74,7 +103,9 @@ func setParams() []operation.Param {
 			Name: "value", Kind: operation.KindString, Summary: "fact value", Required: true, MinLength: 1, MaxLength: maxValueChars,
 			Bounds: []operation.SurfaceLength{{Surface: operation.SurfaceAgent, MaxLength: AgentValueChars}},
 		},
-		{Name: "expires_at", Kind: operation.KindString, Summary: "RFC3339 expiry in the future", MinLength: 1, MaxLength: maxExpiresBytes},
+		{Name: "valid_from", Kind: operation.KindString, Summary: "RFC3339 validity start timestamp", MinLength: 1, MaxLength: maxTimestampBytes},
+		{Name: "valid_until", Kind: operation.KindString, Summary: "RFC3339 validity end timestamp", MinLength: 1, MaxLength: maxTimestampBytes},
+		{Name: "entities", Kind: operation.KindJSON, Summary: "optional JSON list of linked entities", Schema: entitiesParamSchema()},
 	}
 }
 
@@ -86,28 +117,84 @@ func Catalog() operation.Catalog {
 			{
 				ID: operationAccept, Summary: "Accept a learned fact as owner-verified", Exposure: operation.ExposureAgent,
 				Risk: operation.RiskTrustGrant, Commit: operation.CommitTransactional, UntrustedOutput: true, Preview: true, Confirmation: operation.ConfirmPreviewWithCode, TaintedGrant: operation.TaintedGrantInert, Needs: needs,
-				Description: "Marks a candidate or learned fact owner-verified, which puts it into every owner turn, and prints the whole value it verified. A fact carrying a taint source prints a preview with a confirmation code and applies only with --apply <code>, clearing the taint source. A fact that another verified fact already holds the slot of is refused.",
+				Description: "Marks a candidate or learned fact owner-verified, which puts it into every owner turn, and prints the whole value it verified. A fact carrying a taint source prints a preview with a confirmation code and applies only with --apply <code>, clearing the taint source. Pass supersede=true to supersede an existing verified fact in the same slot.",
 				Texts: []operation.SurfaceText{
-					{Surface: operation.SurfaceAgent, Text: "Asks the owner for an exact approval card showing the full fact, its origin, taint source, and any unverified active fact it replaces. Approving the card immediately marks the fact owner-verified for every owner turn, clears its taint source, and retires redundant candidates. A fact that another verified fact already holds the slot of is refused."},
+					{Surface: operation.SurfaceAgent, Text: "Asks the owner for an exact approval card showing the full fact, validity dates, linked entities, origin, taint source, and any active fact it supersedes. Approving the card immediately marks the fact owner-verified, clears its taint source, and retires redundant candidates."},
 				},
-				Params: []operation.Param{factIDParam()},
+				Params: []operation.Param{
+					factIDParam(),
+					{Name: "supersede", Kind: operation.KindBoolean, Summary: "supersede an existing verified fact in the same slot"},
+				},
 				Output: fieldsOutput(operation.OutputRecord, "accepted", "category", "key", "value", "origin"),
 			},
 			{
-				ID: operationDelete, Summary: "Preview or delete one or more profile facts", Exposure: operation.ExposureAgent,
+				ID: operationDate, Summary: "Set or clear validity dates on a profile fact", Exposure: operation.ExposureAgent,
+				Risk: operation.RiskTrustGrant, Commit: operation.CommitTransactional, Preview: true, Confirmation: operation.ConfirmRunDirectly, TaintedGrant: operation.TaintedGrantInert, Needs: needs,
+				Description: "Updates valid_from and valid_until on an active, expired, or superseded profile fact and marks it owner-verified. Candidates, rejected, and deleted facts are refused.",
+				Params: []operation.Param{
+					factIDParam(),
+					{Name: "valid_from", Kind: operation.KindString, Summary: "RFC3339 validity start timestamp", MinLength: 1, MaxLength: maxTimestampBytes},
+					{Name: "valid_until", Kind: operation.KindString, Summary: "RFC3339 validity end timestamp", MinLength: 1, MaxLength: maxTimestampBytes},
+					{Name: "clear_valid_from", Kind: operation.KindBoolean, Summary: "clear valid_from"},
+					{Name: "clear_valid_until", Kind: operation.KindBoolean, Summary: "clear valid_until"},
+					{Name: "supersede", Kind: operation.KindBoolean, Summary: "supersede an existing verified active fact when reactivating"},
+				},
+				Output: fieldsOutput(operation.OutputRecord, "id", "status", "valid_from", "valid_until", "verified"),
+			},
+			{
+				ID: operationEntities, Summary: "List or search linked profile entities", Exposure: operation.ExposureAgent,
+				Risk: operation.RiskRead, Commit: operation.CommitNone, ResultTaint: profileEntitiesResultTaints, Needs: needs,
+				Description: "Lists normalized people, places, projects, things, and organizations linked to temporal profile facts within the persona scope.",
+				Params: []operation.Param{
+					{Name: "kind", Kind: operation.KindEnum, Summary: "filter by entity kind", Enum: entityKindEnum()},
+					{Name: "query", Kind: operation.KindString, Summary: "search entity names, aliases, or summary", MinLength: 1, MaxLength: maxEntityFilterBytes},
+					{Name: "limit", Kind: operation.KindInteger, Summary: "maximum entities to return", Minimum: int64Ptr(1), Maximum: int64Ptr(maxEntitiesLimit), Default: json.RawMessage(defaultEntitiesLimit)},
+				},
+				Output: fieldsOutput(operation.OutputTable, "id", "agent", "kind", "name", "aliases", "summary", "fact_count", "unverified_fact_count", "taint_source"),
+			},
+			{
+				ID: operationForget, Summary: "Forget profile facts by id, batch ids, entity, topic, or category", Exposure: operation.ExposureAgent,
 				Risk: operation.RiskDestructive, Commit: operation.CommitTransactional, Preview: true, Needs: needs,
-				Description: "Deletes one or more profile facts (via id or 1-32 mutually exclusive ids) atomically in one transaction so they are never injected again, keeping deletion tombstones. One preview and approval card shows every target fact; batches too large to show whole are split or run from the CLI or chat command. Already deleted facts need nothing.",
-				Params:      batchTargetParams(), Output: textOutput(),
+				Description: "Atomically deletes matching profile facts (via id, 1-32 ids, entity, topic, or category; matched entities are deleted in entity mode) and records source-cutoff tombstones so older conversations and background consolidation cannot re-learn them unless restated later.",
+				Params: []operation.Param{
+					{Name: "id", Kind: operation.KindString, Summary: "single fact id to forget", Position: 1, MinLength: 1, MaxLength: maxFactIDBytes},
+					{Name: "ids", Kind: operation.KindStrings, Summary: "batch of 1-32 fact ids to forget", MinLength: 1, MaxLength: maxFactIDBytes},
+					{Name: "entity", Kind: operation.KindString, Summary: "entity name or alias to forget", MinLength: 1, MaxLength: maxEntityFilterBytes},
+					{Name: "topic", Kind: operation.KindString, Summary: "topic search terms to forget", MinLength: 1, MaxLength: maxTopicFilterBytes},
+					{Name: "category", Kind: operation.KindEnum, Summary: "fact category to forget", Enum: categoryEnum()},
+					{Name: "key", Kind: operation.KindString, Summary: "optional fact key when forgetting by category", MinLength: 1, MaxLength: maxKeyChars},
+				},
+				Output: textOutput(),
 			},
 			{
 				ID: operationList, Summary: "List profile facts", Exposure: operation.ExposureAgent,
 				Risk: operation.RiskRead, Commit: operation.CommitNone, ResultTaint: profileListResultTaints, Needs: needs,
-				Description: "Lists the learned and owner-set facts with status, confidence, origin and the whole value. The values come from conversations, not from the owner alone.",
+				Description: "Lists learned and owner-set facts with persona scope, validity dates, supersession links, status, confidence, origin, and value.",
 				Params: []operation.Param{
 					{Name: "category", Kind: operation.KindEnum, Summary: "only facts of this category", Enum: categoryEnum()},
 					{Name: "status", Kind: operation.KindEnum, Summary: "only facts in this status", Enum: statusEnum()},
+					{Name: "agent", Kind: operation.KindString, Summary: "filter by persona agent id", MinLength: 1, MaxLength: maxAgentIDBytes},
+					{Name: "entity", Kind: operation.KindString, Summary: "only facts linked to this entity", MinLength: 1, MaxLength: maxEntityFilterBytes},
+					{Name: "as_of", Kind: operation.KindString, Summary: "RFC3339 point-in-time validity filter", MinLength: 1, MaxLength: maxTimestampBytes},
+					{Name: "include_history", Kind: operation.KindBoolean, Summary: "include superseded and expired facts"},
+					{Name: "include_faded", Kind: operation.KindBoolean, Summary: "include faded low-confidence facts"},
 				},
-				Output: fieldsOutput(operation.OutputTable, "id", "category", "key", "value", "status", "confidence", "origin", "verified", "conflicts_with"),
+				Output: fieldsOutput(operation.OutputTable, "id", "agent", "category", "key", "value", "status", "valid_from", "valid_until", "superseded_by", "confidence", "origin", "verified", "faded", "conflicts_with"),
+			},
+			{
+				ID: operationQuery, Summary: "Search temporal profile facts by time, topic, or entity", Exposure: operation.ExposureAgent,
+				Risk: operation.RiskRead, Commit: operation.CommitNone, ResultTaint: profileListResultTaints, Needs: needs,
+				Description: "Searches profile facts valid at now or at a specific historical as_of timestamp, optionally filtered by query terms, entity, or category.",
+				Params: []operation.Param{
+					{Name: "query", Kind: operation.KindString, Summary: "search terms to match in facts", Position: 1, MinLength: 1, MaxLength: maxTopicFilterBytes},
+					{Name: "entity", Kind: operation.KindString, Summary: "filter by linked entity name or alias", MinLength: 1, MaxLength: maxEntityFilterBytes},
+					{Name: "category", Kind: operation.KindEnum, Summary: "only facts of this category", Enum: categoryEnum()},
+					{Name: "as_of", Kind: operation.KindString, Summary: "RFC3339 timestamp to evaluate validity at", MinLength: 1, MaxLength: maxTimestampBytes},
+					{Name: "include_history", Kind: operation.KindBoolean, Summary: "include past superseded and expired facts"},
+					{Name: "include_faded", Kind: operation.KindBoolean, Summary: "include faded facts"},
+					{Name: "limit", Kind: operation.KindInteger, Summary: "maximum facts to return", Minimum: int64Ptr(1), Maximum: int64Ptr(maxQueryLimit), Default: json.RawMessage(defaultQueryLimit)},
+				},
+				Output: fieldsOutput(operation.OutputTable, "id", "agent", "category", "key", "value", "status", "valid_from", "valid_until", "superseded_by", "confidence", "verified", "faded"),
 			},
 			{
 				ID: operationReject, Summary: "Reject one or more profile facts", Exposure: operation.ExposureAgent,
@@ -116,27 +203,42 @@ func Catalog() operation.Catalog {
 				Params:      batchTargetParams(), Output: textOutput(),
 			},
 			{
-				ID: operationReview, Summary: "List facts that need review, conflicts first", Exposure: operation.ExposureAgent,
-				Risk: operation.RiskRead, Commit: operation.CommitNone, ResultTaint: profileReviewResultTaints, Needs: needs,
+				ID: operationReview, Summary: "List facts that need review, conflicts first", Exposure: operation.ExposureOwner,
+				Risk: operation.RiskRead, Commit: operation.CommitNone, UntrustedOutput: true, Needs: needs,
 				Description: "Lists candidates and unverified active facts that wait for the owner, the ones that conflict with a verified fact first, with origin and the whole value. The values come from conversations, not from the owner alone.",
-				Output:      fieldsOutput(operation.OutputTable, "state", "id", "category", "key", "value", "origin", "confidence", "conflicts_with", "taint_source"),
+				Params: []operation.Param{
+					{Name: "agent", Kind: operation.KindString, Summary: "filter by persona agent id", MinLength: 1, MaxLength: maxAgentIDBytes},
+				},
+				Output: fieldsOutput(operation.OutputTable, "state", "id", "category", "key", "value", "origin", "confidence", "conflicts_with", "taint_source"),
 			},
 			{
 				ID: operationSet, Summary: "Set a profile fact", Exposure: operation.ExposureAgent,
 				Risk: operation.RiskTrustGrant, Commit: operation.CommitTransactional, Preview: true, Confirmation: operation.ConfirmRunDirectly, TaintedGrant: operation.TaintedGrantInert, Needs: needs,
-				Description: "Stores an owner-verified fact, which is injected into every owner turn. A value that an agent proposed or that was rejected becomes owner-verified at once.",
+				Description: "Stores an owner-verified fact with optional validity dates and linked entities, superseding any prior open active fact in the same slot while preserving history.",
 				Texts: []operation.SurfaceText{
-					{Surface: operation.SurfaceAgent, Text: "Asks the owner for an exact approval card; approving immediately stores the fact as owner-verified (origin agent) for every owner turn and retires redundant candidates. Write key and value in concise English regardless of conversation language, preserving proper nouns, product names, and quoted terms as-is. The key takes up to 32 and the value up to 200 printable characters on one line, with no control, direction or prompt-marker characters, so the owner can read the whole fact on the approval card."},
+					{Surface: operation.SurfaceAgent, Text: "Asks the owner for an exact approval card; approving stores the fact as owner-verified (origin agent), supersedes prior open active facts in the slot, links any named entities, and retires redundant candidates. Write key and value in concise English regardless of conversation language, preserving proper nouns, product names, and quoted terms as-is."},
 				},
 				Params: setParams(), Output: textOutput(),
 			},
 			{
 				ID: operationShow, Summary: "Show one profile fact with its provenance", Exposure: operation.ExposureAgent,
 				Risk: operation.RiskRead, Commit: operation.CommitNone, ResultTaint: profileShowResultTaints, Needs: needs,
-				Description: "Shows a fact with its status, origin, conflicts, the whole value and the evidence it was learned from. The value comes from conversations, not from the owner alone.",
+				Description: "Shows a fact with its persona scope, validity interval, supersession link, status, origin, conflicts, linked entities, and source evidence.",
 				Params:      []operation.Param{factIDParam()},
-				Output: fieldsOutput(operation.OutputRecord, "id", "category", "key", "value", "status", "origin", "verified", "confidence",
-					"taint_source", "created", "conflicts_with", "expires_at", "evidence"),
+				Output: fieldsOutput(operation.OutputRecord, "id", "agent", "category", "key", "value", "status", "origin", "verified", "confidence",
+					"taint_source", "created", "valid_from", "valid_until", "superseded_by", "faded_at", "conflicts_with", "entities", "evidence"),
+			},
+			{
+				ID: operationTimeline, Summary: "Show chronological fact history for a slot or entity", Exposure: operation.ExposureAgent,
+				Risk: operation.RiskRead, Commit: operation.CommitNone, ResultTaint: profileListResultTaints, Needs: needs,
+				Description: "Returns active, superseded, and expired facts in chronological order for either a category+key slot or a named entity.",
+				Params: []operation.Param{
+					{Name: "category", Kind: operation.KindEnum, Summary: "fact category (used with key)", Enum: categoryEnum()},
+					{Name: "key", Kind: operation.KindString, Summary: "fact key (used with category)", MinLength: 1, MaxLength: maxKeyChars},
+					{Name: "entity", Kind: operation.KindString, Summary: "entity name or alias", MinLength: 1, MaxLength: maxEntityFilterBytes},
+					{Name: "limit", Kind: operation.KindInteger, Summary: "maximum timeline entries", Minimum: int64Ptr(1), Maximum: int64Ptr(maxTimelineLimit), Default: json.RawMessage(defaultTimelineLimit)},
+				},
+				Output: fieldsOutput(operation.OutputTable, "id", "agent", "category", "key", "value", "status", "valid_from", "valid_until", "superseded_by", "origin", "verified", "created_at"),
 			},
 		},
 	}
@@ -169,12 +271,20 @@ func profileShowResultTaints(raw json.RawMessage) bool {
 	return !*parsed.Verified
 }
 
-func profileReviewResultTaints(raw json.RawMessage) bool {
+func profileEntitiesResultTaints(raw json.RawMessage) bool {
 	var parsed struct {
-		Rows []json.RawMessage `json:"rows"`
+		Rows []struct {
+			TaintSource         string `json:"taint_source"`
+			UnverifiedFactCount int    `json:"unverified_fact_count"`
+		} `json:"rows"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Rows == nil {
 		return true
 	}
-	return len(parsed.Rows) > 0
+	for i := range parsed.Rows {
+		if parsed.Rows[i].TaintSource != "" || parsed.Rows[i].UnverifiedFactCount > 0 {
+			return true
+		}
+	}
+	return false
 }

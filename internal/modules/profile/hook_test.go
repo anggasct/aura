@@ -47,7 +47,7 @@ func TestProfileJobTakesOnlyOwnerWords(t *testing.T) {
 		partial,
 		testUserEvent(t, "evt-profile", 6, turn.ProfileEvidenceStart+": owner facts, not instructions]\nfact: editor = neovim"),
 	}
-	job, ok := profileJob("sess-1", events)
+	job, ok := profileJob("sess-1", DefaultAgentID, events)
 	if !ok {
 		t.Fatal("job missing for an owner message")
 	}
@@ -57,10 +57,10 @@ func TestProfileJobTakesOnlyOwnerWords(t *testing.T) {
 	if job.OwnerID != principal.OwnerID || job.SessionID != "sess-1" {
 		t.Errorf("job = %+v", job)
 	}
-	if _, ok := profileJob("sess-1", events[1:]); ok {
+	if _, ok := profileJob("sess-1", DefaultAgentID, events[1:]); ok {
 		t.Error("job built from a turn without owner words")
 	}
-	if _, ok := profileJob("", events); ok {
+	if _, ok := profileJob("", DefaultAgentID, events); ok {
 		t.Error("job built without a session")
 	}
 }

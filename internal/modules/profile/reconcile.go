@@ -77,6 +77,9 @@ func isRedundantFact(fact, winner *Fact) bool {
 	if fact == nil || winner == nil {
 		return false
 	}
+	if fact.NormalizedAgentID() != winner.NormalizedAgentID() {
+		return false
+	}
 	if fact.Category == winner.Category {
 		normKey := normalizeFactKey(fact.Key)
 		winnerNormKey := normalizeFactKey(winner.Key)
@@ -122,14 +125,14 @@ func (s *Service) DeduplicateActiveFacts(ctx stdcontext.Context, ownerID string,
 		facts := make([]*Fact, 0, len(actives)+len(candidates))
 		for i := range actives {
 			fact := &actives[i]
-			if fact.ExpiresAt != nil && !fact.ExpiresAt.After(now) {
+			if !fact.ValidAt(now) {
 				continue
 			}
 			facts = append(facts, fact)
 		}
 		for i := range candidates {
 			fact := &candidates[i]
-			if fact.ExpiresAt != nil && !fact.ExpiresAt.After(now) {
+			if !fact.ValidAt(now) {
 				continue
 			}
 			facts = append(facts, fact)

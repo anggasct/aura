@@ -113,16 +113,36 @@ func TestProfileCLISetShowAcceptRejectDelete(t *testing.T) {
 	if err != nil || strings.TrimSpace(out) != "rejected: "+rival {
 		t.Errorf("reject = %q, %v", out, err)
 	}
-	out, err = runProfileCommand(t, cfg, "delete", id)
-	if err != nil || !strings.Contains(out, "dry-run: would delete") || !strings.Contains(out, id) {
-		t.Errorf("delete without --apply = %q, %v, want a preview", out, err)
+	out, err = runProfileCommand(t, cfg, "date", id, "--valid-from", "2026-01-01T00:00:00Z")
+	if err != nil || !strings.Contains(out, "2026-01-01T00:00:00Z") {
+		t.Errorf("date = %q, %v", out, err)
+	}
+	out, err = runProfileCommand(t, cfg, "query", "Go")
+	if err != nil || !strings.Contains(out, id) {
+		t.Errorf("positional query = %q, %v", out, err)
+	}
+	out, err = runProfileCommand(t, cfg, "timeline", "--category", "communication", "--key", "backend")
+	if err != nil || !strings.Contains(out, id) {
+		t.Errorf("timeline = %q, %v", out, err)
+	}
+	out, err = runProfileCommand(t, cfg, "entities")
+	if err != nil {
+		t.Errorf("entities = %q, %v", out, err)
+	}
+	out, err = runProfileCommand(t, cfg, "review", "--agent", "main")
+	if err != nil {
+		t.Errorf("review --agent = %q, %v", out, err)
+	}
+	out, err = runProfileCommand(t, cfg, "forget", id)
+	if err != nil || !strings.Contains(out, "dry-run: would forget") || !strings.Contains(out, id) {
+		t.Errorf("forget without --apply = %q, %v, want a preview", out, err)
 	}
 	if shown, err := runProfileCommand(t, cfg, "show", id); err != nil || !strings.Contains(shown, "status: active") {
 		t.Errorf("the preview changed the fact: %q, %v", shown, err)
 	}
-	out, err = runProfileCommand(t, cfg, "delete", id, "--apply")
-	if err != nil || strings.TrimSpace(out) != "deleted: "+id {
-		t.Errorf("delete = %q, %v", out, err)
+	out, err = runProfileCommand(t, cfg, "forget", id, "--apply")
+	if err != nil || !strings.Contains(out, "forgotten 1 fact(s)") {
+		t.Errorf("forget = %q, %v", out, err)
 	}
 }
 
@@ -213,11 +233,13 @@ func seedProfileConflictingCandidate(t *testing.T, cfg string) string {
 func TestProfileCLISetUsageErrors(t *testing.T) {
 	cfg := writeProfileCLIConfig(t)
 	for name, args := range map[string][]string{
-		"missing category": {"set", "--key", "k", "--value", "v"},
-		"missing value":    {"set", "--category", "workflow", "--key", "k"},
-		"past expiry":      {"set", "--category", "workflow", "--key", "k", "--value", "v", "--expires-at", "2020-01-01T00:00:00Z"},
-		"bad expiry":       {"set", "--category", "workflow", "--key", "k", "--value", "v", "--expires-at", "soon"},
-		"bad category":     {"set", "--category", "mood", "--key", "k", "--value", "v"},
+		"missing category":   {"set", "--key", "k", "--value", "v"},
+		"missing value":      {"set", "--category", "workflow", "--key", "k"},
+		"inverted validity":  {"set", "--category", "workflow", "--key", "k", "--value", "v", "--valid-from", "2026-06-01T00:00:00Z", "--valid-until", "2026-05-01T00:00:00Z"},
+		"bad valid_until":    {"set", "--category", "workflow", "--key", "k", "--value", "v", "--valid-until", "soon"},
+		"bad valid_from":     {"set", "--category", "workflow", "--key", "k", "--value", "v", "--valid-from", "yesterday"},
+		"bad category":       {"set", "--category", "mood", "--key", "k", "--value", "v"},
+		"bad date arguments": {"date", "pf-1", "--valid-from", "2026-01-01T00:00:00Z", "--clear-valid-from"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := runProfileCommand(t, cfg, args...)

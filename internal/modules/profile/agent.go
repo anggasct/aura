@@ -19,11 +19,14 @@ const (
 
 type AgentProposal struct {
 	OwnerID     string
+	AgentID     string
 	Category    string
 	Key         string
 	Value       string
 	TaintSource string
-	ExpiresAt   *time.Time
+	ValidFrom   *time.Time
+	ValidUntil  *time.Time
+	Entities    []EntityLinkInput
 }
 
 func (s *Service) ProposeAgentFact(ctx stdcontext.Context, proposal *AgentProposal, now time.Time) (Fact, error) {
@@ -42,38 +45,83 @@ func (s *Service) ProposeAgentFact(ctx stdcontext.Context, proposal *AgentPropos
 	if err := checkAgentText(proposal.Key, proposal.Value); err != nil {
 		return Fact{}, err
 	}
+	if err := validateValidityInterval(proposal.ValidFrom, proposal.ValidUntil); err != nil {
+		return Fact{}, err
+	}
 	if reason := SensitiveReason(proposal.Category, proposal.Key, proposal.Value, s.scanner); reason != "" {
 		return Fact{}, fault.New(ErrorCodeProfileInvalid, "fact is not persistable")
 	}
 	if now.IsZero() {
 		return Fact{}, fault.New(ErrorCodeInvalidArgument, "timestamp must not be zero")
 	}
+	validEntities, err := s.validateEntities(implicitEntityInputs(proposal.Category, proposal.Key, proposal.Entities))
+	if err != nil {
+		return Fact{}, err
+	}
+	agentID := normalizeAgentID(proposal.AgentID)
 	digest := ValueDigest(proposal.Value)
-	id := FactID(proposal.OwnerID, proposal.Category, proposal.Key, digest)
-	existing, found, err := s.registry.Get(ctx, id)
+	if s.store != nil {
+		live, found, err := s.store.FindLiveByTuple(ctx, proposal.OwnerID, agentID, proposal.Category, proposal.Key, digest)
+		if err != nil {
+			return Fact{}, err
+		}
+		if found {
+			return keptForReview(&live)
+		}
+		latest, latestFound, err := s.store.FindLatestByTuple(ctx, proposal.OwnerID, agentID, proposal.Category, proposal.Key, digest)
+		if err != nil {
+			return Fact{}, err
+		}
+		if latestFound && (latest.Status == StatusRejected || latest.Status == StatusDeleted) {
+			return keptForReview(&latest)
+		}
+	} else {
+		id := ScopedFactID(proposal.OwnerID, agentID, proposal.Category, proposal.Key, digest)
+		existing, found, err := s.registry.Get(ctx, id)
+		if err != nil {
+			return Fact{}, err
+		}
+		if found {
+			return keptForReview(&existing)
+		}
+	}
+	actives, err := s.matchingSlotActivesScoped(ctx, proposal.OwnerID, agentID, proposal.Category, proposal.Key)
 	if err != nil {
 		return Fact{}, err
 	}
-	if found {
-		return keptForReview(&existing)
-	}
-	actives, err := s.registry.Active(ctx, proposal.OwnerID, proposal.Category, proposal.Key)
-	if err != nil {
-		return Fact{}, err
+	var id string
+	if s.store != nil {
+		id, err = s.store.AllocateFactID(ctx, proposal.OwnerID, agentID, proposal.Category, proposal.Key, digest)
+		if err != nil {
+			return Fact{}, err
+		}
+	} else {
+		id = ScopedFactID(proposal.OwnerID, agentID, proposal.Category, proposal.Key, digest)
 	}
 	fact := Fact{
-		ID: id, OwnerID: proposal.OwnerID, Category: proposal.Category, Key: proposal.Key, Value: proposal.Value,
+		ID: id, OwnerID: proposal.OwnerID, AgentID: agentID, Category: proposal.Category, Key: proposal.Key, Value: proposal.Value,
 		ValueDigest: digest, Status: StatusCandidate, Origin: OriginAgent, OwnerVerified: false,
 		TaintSource: proposal.TaintSource,
 		Confidence:  ConfidenceV1(0), ConfidencePolicy: ConfidencePolicyV1,
-		ExpiresAt: proposal.ExpiresAt, CreatedAt: now, UpdatedAt: now,
+		ValidFrom: proposal.ValidFrom, ValidUntil: proposal.ValidUntil, CreatedAt: now, UpdatedAt: now,
 	}
 	for i := range actives {
 		if actives[i].ValueDigest != digest {
 			fact.ConflictsWithID = actives[i].ID
 		}
 	}
-	return s.registry.InsertCandidate(ctx, &fact, nil, 0)
+	created, err := s.registry.InsertCandidate(ctx, &fact, nil, 0)
+	if err != nil {
+		return Fact{}, err
+	}
+	if s.store != nil && len(validEntities) > 0 {
+		links, err := s.store.LinkFactEntities(ctx, created.ID, proposal.OwnerID, agentID, validEntities, proposal.TaintSource, now)
+		if err != nil {
+			return Fact{}, err
+		}
+		created.Entities = links
+	}
+	return created, nil
 }
 
 func keptForReview(existing *Fact) (Fact, error) {

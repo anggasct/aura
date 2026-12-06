@@ -135,7 +135,7 @@ func (f *fakeRegistry) Promote(ctx stdcontext.Context, factID, origin string, ex
 	stored.OwnerVerified = true
 	stored.TaintSource = ""
 	stored.Origin = origin
-	stored.ExpiresAt = expiresAt
+	stored.ValidUntil = expiresAt
 	stored.UpdatedAt = at
 	return nil
 }
@@ -188,7 +188,7 @@ func (f *fakeRegistry) Expire(_ stdcontext.Context, now time.Time) ([]Fact, erro
 	defer f.mu.Unlock()
 	expired := []Fact{}
 	for _, stored := range f.facts {
-		if stored.ExpiresAt == nil || stored.ExpiresAt.After(now) {
+		if stored.ValidUntil == nil || stored.ValidUntil.After(now) {
 			continue
 		}
 		if stored.Status != StatusCandidate && stored.Status != StatusActive {
@@ -356,7 +356,7 @@ func TestExpireFacts(t *testing.T) {
 		t.Fatalf("SetState: %v", err)
 	}
 	stored, _, _ := registry.Get(t.Context(), fact.ID)
-	stored.ExpiresAt = &past
+	stored.ValidUntil = &past
 	registry.mu.Lock()
 	registry.facts[fact.ID] = &stored
 	registry.mu.Unlock()

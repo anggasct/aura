@@ -4492,7 +4492,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Accept a learned fact as owner-verified\n\nAsks the owner for an exact approval card showing the full fact, its origin, taint source, and any unverified active fact it replaces. Approving the card immediately marks the fact owner-verified for every owner turn, clears its taint source, and retires redundant candidates. A fact that another verified fact already holds the slot of is refused.",
+      "description": "Accept a learned fact as owner-verified\n\nAsks the owner for an exact approval card showing the full fact, validity dates, linked entities, origin, taint source, and any active fact it supersedes. Approving the card immediately marks the fact owner-verified, clears its taint source, and retires redundant candidates.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/profile.accept/v1",
@@ -4503,6 +4503,10 @@
             "minLength": 1,
             "maxLength": 128,
             "description": "fact id"
+          },
+          "supersede": {
+            "type": "boolean",
+            "description": "supersede an existing verified fact in the same slot"
           }
         },
         "required": [
@@ -4520,7 +4524,8 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
-        "id"
+        "id",
+        "supersede"
       ],
       "has_validator": false,
       "risk": "trust_grant",
@@ -4530,22 +4535,154 @@
       "untrusted_output": true
     },
     {
-      "key": "aura_profile_delete@v1",
-      "name": "aura_profile_delete",
+      "key": "aura_profile_date@v1",
+      "name": "aura_profile_date",
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Preview or delete one or more profile facts\n\nDeletes one or more profile facts (via id or 1-32 mutually exclusive ids) atomically in one transaction so they are never injected again, keeping deletion tombstones. One preview and approval card shows every target fact; batches too large to show whole are split or run from the CLI or chat command. Already deleted facts need nothing.",
+      "description": "Set or clear validity dates on a profile fact\n\nUpdates valid_from and valid_until on an active, expired, or superseded profile fact and marks it owner-verified. Candidates, rejected, and deleted facts are refused.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$id": "aura://operations/profile.delete/v1",
+        "$id": "aura://operations/profile.date/v1",
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "description": "single fact id"
+            "description": "fact id"
+          },
+          "valid_from": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "description": "RFC3339 validity start timestamp"
+          },
+          "valid_until": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "description": "RFC3339 validity end timestamp"
+          },
+          "clear_valid_from": {
+            "type": "boolean",
+            "description": "clear valid_from"
+          },
+          "clear_valid_until": {
+            "type": "boolean",
+            "description": "clear valid_until"
+          },
+          "supersede": {
+            "type": "boolean",
+            "description": "supersede an existing verified active fact when reactivating"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id",
+        "valid_from",
+        "valid_until",
+        "clear_valid_from",
+        "clear_valid_until",
+        "supersede"
+      ],
+      "has_validator": false,
+      "risk": "trust_grant",
+      "operation": "profile.date",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_profile_entities@v1",
+      "name": "aura_profile_entities",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List or search linked profile entities\n\nLists normalized people, places, projects, things, and organizations linked to temporal profile facts within the persona scope.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/profile.entities/v1",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "person",
+              "place",
+              "project",
+              "thing",
+              "organization"
+            ],
+            "description": "filter by entity kind"
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "search entity names, aliases, or summary"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "maximum entities to return",
+            "default": 50
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "kind",
+        "query",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "profile.entities",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_profile_forget@v1",
+      "name": "aura_profile_forget",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Forget profile facts by id, batch ids, entity, topic, or category\n\nAtomically deletes matching profile facts (via id, 1-32 ids, entity, topic, or category; matched entities are deleted in entity mode) and records source-cutoff tombstones so older conversations and background consolidation cannot re-learn them unless restated later.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/profile.forget/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "single fact id to forget"
           },
           "ids": {
             "type": "array",
@@ -4555,7 +4692,41 @@
               "maxLength": 128
             },
             "maxItems": 32,
-            "description": "batch of 1-32 fact ids (mutually exclusive with id)"
+            "description": "batch of 1-32 fact ids to forget"
+          },
+          "entity": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "entity name or alias to forget"
+          },
+          "topic": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "topic search terms to forget"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "identity",
+              "communication",
+              "preference",
+              "workflow",
+              "routine",
+              "project",
+              "goal",
+              "skill",
+              "person",
+              "constraint"
+            ],
+            "description": "fact category to forget"
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "optional fact key when forgetting by category"
           }
         },
         "additionalProperties": false
@@ -4571,11 +4742,15 @@
       "orchestration": false,
       "display": [
         "id",
-        "ids"
+        "ids",
+        "entity",
+        "topic",
+        "category",
+        "key"
       ],
       "has_validator": false,
       "risk": "destructive",
-      "operation": "profile.delete",
+      "operation": "profile.forget",
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": false
@@ -4586,7 +4761,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "List profile facts\n\nLists the learned and owner-set facts with status, confidence, origin and the whole value. The values come from conversations, not from the owner alone.",
+      "description": "List profile facts\n\nLists learned and owner-set facts with persona scope, validity dates, supersession links, status, confidence, origin, and value.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/profile.list/v1",
@@ -4613,11 +4788,38 @@
             "enum": [
               "candidate",
               "active",
+              "superseded",
               "rejected",
               "expired",
               "deleted"
             ],
             "description": "only facts in this status"
+          },
+          "agent": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "filter by persona agent id"
+          },
+          "entity": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "only facts linked to this entity"
+          },
+          "as_of": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "description": "RFC3339 point-in-time validity filter"
+          },
+          "include_history": {
+            "type": "boolean",
+            "description": "include superseded and expired facts"
+          },
+          "include_faded": {
+            "type": "boolean",
+            "description": "include faded low-confidence facts"
           }
         },
         "additionalProperties": false
@@ -4633,11 +4835,105 @@
       "orchestration": false,
       "display": [
         "category",
-        "status"
+        "status",
+        "agent",
+        "entity",
+        "as_of",
+        "include_history",
+        "include_faded"
       ],
       "has_validator": false,
       "risk": "read",
       "operation": "profile.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_profile_query@v1",
+      "name": "aura_profile_query",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Search temporal profile facts by time, topic, or entity\n\nSearches profile facts valid at now or at a specific historical as_of timestamp, optionally filtered by query terms, entity, or category.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/profile.query/v1",
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "search terms to match in facts"
+          },
+          "entity": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "filter by linked entity name or alias"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "identity",
+              "communication",
+              "preference",
+              "workflow",
+              "routine",
+              "project",
+              "goal",
+              "skill",
+              "person",
+              "constraint"
+            ],
+            "description": "only facts of this category"
+          },
+          "as_of": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "description": "RFC3339 timestamp to evaluate validity at"
+          },
+          "include_history": {
+            "type": "boolean",
+            "description": "include past superseded and expired facts"
+          },
+          "include_faded": {
+            "type": "boolean",
+            "description": "include faded facts"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "maximum facts to return",
+            "default": 20
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "query",
+        "entity",
+        "category",
+        "as_of",
+        "include_history",
+        "include_faded",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "profile.query",
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": false
@@ -4694,43 +4990,12 @@
       "untrusted_output": false
     },
     {
-      "key": "aura_profile_review@v1",
-      "name": "aura_profile_review",
-      "version": "v1",
-      "server": "",
-      "plugin": false,
-      "description": "List facts that need review, conflicts first\n\nLists candidates and unverified active facts that wait for the owner, the ones that conflict with a verified fact first, with origin and the whole value. The values come from conversations, not from the owner alone.",
-      "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$id": "aura://operations/profile.review/v1",
-        "type": "object",
-        "properties": {},
-        "additionalProperties": false
-      },
-      "required_capabilities": null,
-      "requires_approval": false,
-      "effectful": false,
-      "opt_in": true,
-      "owner_opt_in": true,
-      "external_sink": false,
-      "no_standing_grant": false,
-      "exact_display": false,
-      "orchestration": false,
-      "display": null,
-      "has_validator": false,
-      "risk": "read",
-      "operation": "profile.review",
-      "fresh_approval": false,
-      "owner_notice": false,
-      "untrusted_output": false
-    },
-    {
       "key": "aura_profile_set@v1",
       "name": "aura_profile_set",
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Set a profile fact\n\nAsks the owner for an exact approval card; approving immediately stores the fact as owner-verified (origin agent) for every owner turn and retires redundant candidates. Write key and value in concise English regardless of conversation language, preserving proper nouns, product names, and quoted terms as-is. The key takes up to 32 and the value up to 200 printable characters on one line, with no control, direction or prompt-marker characters, so the owner can read the whole fact on the approval card.",
+      "description": "Set a profile fact\n\nAsks the owner for an exact approval card; approving stores the fact as owner-verified (origin agent), supersedes prior open active facts in the slot, links any named entities, and retires redundant candidates. Write key and value in concise English regardless of conversation language, preserving proper nouns, product names, and quoted terms as-is.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/profile.set/v1",
@@ -4764,11 +5029,69 @@
             "maxLength": 200,
             "description": "fact value"
           },
-          "expires_at": {
+          "valid_from": {
             "type": "string",
             "minLength": 1,
             "maxLength": 40,
-            "description": "RFC3339 expiry in the future"
+            "description": "RFC3339 validity start timestamp"
+          },
+          "valid_until": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "description": "RFC3339 validity end timestamp"
+          },
+          "entities": {
+            "type": "array",
+            "maxItems": 16,
+            "description": "Linked entities for this fact.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "person",
+                    "place",
+                    "project",
+                    "thing",
+                    "organization"
+                  ]
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "aliases": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "subject",
+                    "object",
+                    "mentioned",
+                    "related"
+                  ]
+                },
+                "summary": {
+                  "type": "string",
+                  "maxLength": 500
+                }
+              },
+              "required": [
+                "kind",
+                "name"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -4791,7 +5114,9 @@
         "category",
         "key",
         "value",
-        "expires_at"
+        "valid_from",
+        "valid_until",
+        "entities"
       ],
       "has_validator": false,
       "risk": "trust_grant",
@@ -4806,7 +5131,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Show one profile fact with its provenance\n\nShows a fact with its status, origin, conflicts, the whole value and the evidence it was learned from. The value comes from conversations, not from the owner alone.",
+      "description": "Show one profile fact with its provenance\n\nShows a fact with its persona scope, validity interval, supersession link, status, origin, conflicts, linked entities, and source evidence.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/profile.show/v1",
@@ -4839,6 +5164,78 @@
       "has_validator": false,
       "risk": "read",
       "operation": "profile.show",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_profile_timeline@v1",
+      "name": "aura_profile_timeline",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show chronological fact history for a slot or entity\n\nReturns active, superseded, and expired facts in chronological order for either a category+key slot or a named entity.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/profile.timeline/v1",
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "identity",
+              "communication",
+              "preference",
+              "workflow",
+              "routine",
+              "project",
+              "goal",
+              "skill",
+              "person",
+              "constraint"
+            ],
+            "description": "fact category (used with key)"
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "fact key (used with category)"
+          },
+          "entity": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "entity name or alias"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "maximum timeline entries",
+            "default": 50
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "category",
+        "key",
+        "entity",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "profile.timeline",
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": false
@@ -10094,7 +10491,39 @@
       }
     },
     {
-      "tool_name": "aura_profile_delete",
+      "tool_name": "aura_profile_date",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_profile_entities",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_profile_forget",
       "tool_version": "v1",
       "requires_approval": true,
       "required_capabilities": null,
@@ -10126,7 +10555,7 @@
       }
     },
     {
-      "tool_name": "aura_profile_reject",
+      "tool_name": "aura_profile_query",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,
@@ -10142,7 +10571,7 @@
       }
     },
     {
-      "tool_name": "aura_profile_review",
+      "tool_name": "aura_profile_reject",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,
@@ -10175,6 +10604,22 @@
     },
     {
       "tool_name": "aura_profile_show",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_profile_timeline",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

@@ -369,8 +369,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 159 {
-		t.Fatalf("registered definitions = %d, want 159", len(definitions))
+	if len(definitions) != 162 {
+		t.Fatalf("registered definitions = %d, want 162", len(definitions))
 	}
 
 	catalog := toolCatalog{}

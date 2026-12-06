@@ -64,7 +64,7 @@ func TestAnAgentFactAtTheLongestSizeIsShownWholeByReviewShowAndTheCard(t *testin
 
 			review := rig.cli(t, "profile", "review")
 			show := rig.cli(t, "profile", "show", id)
-			outcome := rig.tool("profile.delete", `{"id":"`+id+`"}`)
+			outcome := rig.tool("profile.forget", `{"id":"`+id+`"}`)
 
 			requireOK(t, outcome)
 			wantText := tools.EscapeDisplayText(value)
@@ -155,27 +155,27 @@ func TestTheAgentSchemaCarriesTheAgentBounds(t *testing.T) {
 	t.Fatal("the profile.set tool is not registered")
 }
 
-func TestAnEmptyDeletePreviewIsNothingToDoOnEverySurface(t *testing.T) {
+func TestAnEmptyForgetPreviewIsNothingToDoOnEverySurface(t *testing.T) {
 	rig := newOpsRig(t)
 	rig.seed(t)
 	id := profiletest.VerifiedFactID()
 	input := `{"id":"` + id + `"}`
-	if _, err := rig.apply(t, operation.SurfaceCLI, "profile.delete", input); err != nil {
-		t.Fatalf("first delete: %v", err)
+	if _, err := rig.apply(t, operation.SurfaceCLI, "profile.forget", input); err != nil {
+		t.Fatalf("first forget: %v", err)
 	}
 	for _, surface := range []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat} {
-		preview, err := rig.Registry.Preview(t.Context(), "profile.delete", rig.call(surface, "profile.delete", input))
+		preview, err := rig.Registry.Preview(t.Context(), "profile.forget", rig.call(surface, "profile.forget", input))
 		if err != nil {
 			t.Fatalf("%s preview: %v", surface, err)
 		}
-		if !preview.Empty || len(preview.Lines) != 1 || preview.Lines[0] != "nothing to delete" {
-			t.Errorf("%s preview = %+v, want nothing to delete", surface, preview)
+		if !preview.Empty || len(preview.Lines) != 1 || preview.Lines[0] != "nothing to forget" {
+			t.Errorf("%s preview = %+v, want nothing to forget", surface, preview)
 		}
 	}
-	if out := rig.cli(t, "profile", "delete", id, "--apply"); strings.TrimSpace(out) != "nothing to delete" {
+	if out := rig.cli(t, "profile", "forget", id, "--apply"); strings.TrimSpace(out) != "nothing to forget" {
 		t.Errorf("the CLI printed %q for an already deleted fact", out)
 	}
-	outcome := rig.tool("profile.delete", input)
+	outcome := rig.tool("profile.forget", input)
 	requireOK(t, outcome)
 	if len(rig.Prompts()) != 0 {
 		t.Error("a card was raised for a fact that is already deleted")
@@ -231,18 +231,25 @@ func TestAnOwnerSetOfAnAgentValueWinsInEveryPriorState(t *testing.T) {
 					t.Fatalf("expire: %v", err)
 				}
 			case profile.StatusDeleted:
-				if _, err := rig.apply(t, operation.SurfaceCLI, "profile.delete", `{"id":"`+id+`"}`); err != nil {
-					t.Fatalf("delete: %v", err)
+				if _, err := rig.apply(t, operation.SurfaceCLI, "profile.forget", `{"id":"`+id+`"}`); err != nil {
+					t.Fatalf("forget: %v", err)
 				}
 			}
 
-			if _, err := rig.invoke(t, operation.SurfaceCLI, "profile.set", `{"category":"workflow","key":"editor","value":"neovim"}`); err != nil {
+			res, err := rig.invoke(t, operation.SurfaceCLI, "profile.set", `{"category":"workflow","key":"editor","value":"neovim"}`)
+			if err != nil {
 				t.Fatalf("owner set after %s: %v", prior, err)
 			}
-
-			fact := rig.fact(t, id)
+			activeID := strings.TrimPrefix(resultText(t, string(res.Data)), "set: ")
+			fact := rig.fact(t, activeID)
 			if !fact.OwnerVerified || fact.Status != profile.StatusActive || fact.ConflictsWithID != "" || fact.Confidence != 1.0 || fact.Origin != profile.OriginOwner {
 				t.Errorf("fact = %+v, want an owner-origin, owner-verified active fact with no conflict", fact)
+			}
+			if prior == profile.StatusCandidate && activeID != id {
+				t.Errorf("candidate promotion allocated new id %s instead of promoting %s", activeID, id)
+			}
+			if prior != profile.StatusCandidate && activeID == id {
+				t.Errorf("owner set after %s overwrote prior row %s instead of preserving history", prior, id)
 			}
 			if !strings.Contains(rig.ownerContext(t), "neovim") {
 				t.Error("the owner value is missing from the owner context")
@@ -255,12 +262,12 @@ func TestAnOwnerSetKeepsTheRequestedExpiryOfAPromotedValue(t *testing.T) {
 	rig := newOpsRig(t)
 	id := rig.propose(t, "editor", "neovim")
 
-	if _, err := rig.invoke(t, operation.SurfaceCLI, "profile.set", `{"category":"workflow","key":"editor","value":"neovim","expires_at":"2099-01-01T00:00:00Z"}`); err != nil {
+	if _, err := rig.invoke(t, operation.SurfaceCLI, "profile.set", `{"category":"workflow","key":"editor","value":"neovim","valid_until":"2099-01-01T00:00:00Z"}`); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 
-	if fact := rig.fact(t, id); fact.ExpiresAt == nil || fact.ExpiresAt.Year() != 2099 {
-		t.Errorf("expiry = %v, want 2099", fact.ExpiresAt)
+	if fact := rig.fact(t, id); fact.ValidUntil == nil || fact.ValidUntil.Year() != 2099 {
+		t.Errorf("valid_until = %v, want 2099", fact.ValidUntil)
 	}
 }
 
@@ -272,7 +279,7 @@ func TestUntrustedProfileValuesAreEscapedOnTheCLI(t *testing.T) {
 	}
 	id := profile.FactID(principal.OwnerID, "workflow", "editor", profile.ValueDigest(value))
 
-	for _, args := range [][]string{{"profile", "list"}, {"profile", "show", id}, {"profile", "delete", id}} {
+	for _, args := range [][]string{{"profile", "list"}, {"profile", "show", id}, {"profile", "forget", id}} {
 		out := rig.cli(t, args...)
 		for _, raw := range []string{"\u001b", "\u202e", "\a"} {
 			if strings.Contains(out, raw) {

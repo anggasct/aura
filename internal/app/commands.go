@@ -534,7 +534,11 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	}
 	profileOperations := profile.UnavailableOperations()
 	if a.profile != nil {
-		profileOperations, err = profile.NewOperations(&profile.OperationDeps{Service: a.profile})
+		var scopes profile.RecallScopes
+		if reg, regErr := buildAgentRegistry(cfg); regErr == nil {
+			scopes = reg
+		}
+		profileOperations, err = profile.NewOperations(&profile.OperationDeps{Service: a.profile, Scopes: scopes})
 		if err != nil {
 			return nil, err
 		}

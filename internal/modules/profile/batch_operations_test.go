@@ -60,7 +60,7 @@ func TestBatchDeleteAndRejectValidation(t *testing.T) {
 		{"blank id in ids", fmt.Sprintf(`{"ids":[%q,"   "]}`, ids[0])},
 		{"more than 32 ids", string(tooManyJSON)},
 	}
-	for _, opID := range []string{"profile.delete", "profile.reject"} {
+	for _, opID := range []string{"profile.forget", "profile.reject"} {
 		for _, tc := range cases {
 			t.Run(opID+"/"+tc.name, func(t *testing.T) {
 				if _, err := rig.invoke(t, operation.SurfaceCLI, opID, tc.input); !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
@@ -71,7 +71,7 @@ func TestBatchDeleteAndRejectValidation(t *testing.T) {
 		t.Run(opID+"/partial missing fails atomically without mutating valid fact", func(t *testing.T) {
 			raw := fmt.Sprintf(`{"ids":[%q,"pf-nonexistent"]}`, ids[0])
 			var err error
-			if opID == "profile.delete" {
+			if opID == "profile.forget" {
 				_, err = rig.apply(t, operation.SurfaceCLI, opID, raw)
 			} else {
 				_, err = rig.invoke(t, operation.SurfaceCLI, opID, raw)
@@ -103,9 +103,9 @@ func TestBatchDeleteAndRejectSingleApprovalCardAndAtomicCommit(t *testing.T) {
 			t.Fatalf("marshal: %v", err)
 		}
 
-		outcome := rig.tool("profile.delete", string(input))
+		outcome := rig.tool("profile.forget", string(input))
 		if outcome.Err != nil {
-			t.Fatalf("profile.delete batch: %v", outcome.Err)
+			t.Fatalf("profile.forget batch: %v", outcome.Err)
 		}
 		if len(prompts) != 1 {
 			t.Fatalf("approval cards = %d, want 1", len(prompts))
@@ -120,9 +120,9 @@ func TestBatchDeleteAndRejectSingleApprovalCardAndAtomicCommit(t *testing.T) {
 			}
 		}
 
-		second := rig.tool("profile.delete", string(input))
+		second := rig.tool("profile.forget", string(input))
 		if second.Err != nil {
-			t.Fatalf("second profile.delete batch: %v", second.Err)
+			t.Fatalf("second profile.forget batch: %v", second.Err)
 		}
 		if len(prompts) != 1 {
 			t.Fatalf("second empty batch raised %d cards, want 0 additional", len(prompts)-1)
@@ -171,7 +171,7 @@ func TestBatchDeleteAndRejectSingleApprovalCardAndAtomicCommit(t *testing.T) {
 
 func TestBatchDeleteAndRejectStaleDigestRefusesAtomically(t *testing.T) {
 	t.Parallel()
-	for _, opID := range []string{"profile.delete", "profile.reject"} {
+	for _, opID := range []string{"profile.forget", "profile.reject"} {
 		t.Run(opID, func(t *testing.T) {
 			t.Parallel()
 			var rig *opsRig
@@ -257,7 +257,7 @@ func TestBatchDeleteAndRejectApprovalDisplayOverflow(t *testing.T) {
 		opID       string
 		wantStatus string
 	}{
-		{opID: "profile.delete", wantStatus: profile.StatusDeleted},
+		{opID: "profile.forget", wantStatus: profile.StatusDeleted},
 		{opID: "profile.reject", wantStatus: profile.StatusRejected},
 	}
 

@@ -78,8 +78,11 @@ INSERT INTO profile_fact (
 			t.Fatalf("seed %s: %v", fact.ID, err)
 		}
 	}
-	if added, err := store.AddEvidence(ctx, "pf-learned", &profile.Evidence{SourceEventID: "evt-1", SourceDigest: "digest-1", Provider: "p", Model: "m", PromptVersion: "v1", ObservedAt: now}); err != nil || !added {
-		t.Fatalf("seed the evidence: %v, %v", added, err)
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO profile_evidence (
+	fact_id, source_event_id, source_digest, extractor_provider, extractor_model, prompt_version, observed_at
+) VALUES ('pf-learned', 'evt-1', 'digest-1', 'p', 'm', 'v1', ?)`, now.UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("seed the evidence: %v", err)
 	}
 
 	if err := sqlite.Migrate(ctx, db, history); err != nil {
@@ -184,10 +187,11 @@ INSERT INTO profile_fact (
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
-	if added, err := store.AddEvidence(ctx, "pf-lower", &profile.Evidence{
-		SourceEventID: "evt-p1", SourceDigest: "digest-p1", Provider: "p", Model: "m", PromptVersion: "v1", ObservedAt: now,
-	}); err != nil || !added {
-		t.Fatalf("seed evidence: %v, %v", added, err)
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO profile_evidence (
+	fact_id, source_event_id, source_digest, extractor_provider, extractor_model, prompt_version, observed_at
+) VALUES ('pf-lower', 'evt-p1', 'digest-p1', 'p', 'm', 'v1', ?)`, stamp); err != nil {
+		t.Fatalf("seed evidence: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `
 INSERT INTO profile_embedding (fact_id, fingerprint, content_sha256, vector, created_at)
@@ -230,8 +234,8 @@ VALUES ('pf-higher', 'fp-1', 'sha-1', X'0000803F', ?)`, stamp); err != nil {
 	if err := colRows.Err(); err != nil {
 		t.Fatalf("table_info err: %v", err)
 	}
-	if len(cols) != 16 || cols[15] != "taint_source" {
-		t.Fatalf("profile_fact columns = %v, want 16 columns with taint_source last", cols)
+	if len(cols) != 20 || cols[19] != "taint_source" {
+		t.Fatalf("profile_fact columns = %v, want 20 columns with taint_source last", cols)
 	}
 
 	lower, found, err := store.GetFact(ctx, "pf-lower")
@@ -333,10 +337,11 @@ INSERT INTO profile_fact (
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
-	if added, err := store.AddEvidence(ctx, "pf-tool", &profile.Evidence{
-		SourceEventID: "evt-t1", SourceDigest: "digest-t1", Provider: "p", Model: "m", PromptVersion: "v2", ObservedAt: now,
-	}); err != nil || !added {
-		t.Fatalf("seed evidence: %v, %v", added, err)
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO profile_evidence (
+	fact_id, source_event_id, source_digest, extractor_provider, extractor_model, prompt_version, observed_at
+) VALUES ('pf-tool', 'evt-t1', 'digest-t1', 'p', 'm', 'v2', ?)`, stamp); err != nil {
+		t.Fatalf("seed evidence: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `
 INSERT INTO profile_embedding (fact_id, fingerprint, content_sha256, vector, created_at)

@@ -21,7 +21,7 @@ import (
 const upsertProfileEmbeddingSQL = `INSERT INTO profile_embedding (fact_id, fingerprint, content_sha256, vector, created_at)
 	SELECT f.id, ?, ?, ?, ?
 	FROM profile_fact f
-	WHERE f.id = ? AND f.status = 'active' AND f.owner_verified = 1 AND f.fact_key = ? AND f.fact_value = ?
+	WHERE f.id = ? AND f.status = 'active' AND f.owner_verified = 1 AND f.faded_at IS NULL AND f.fact_key = ? AND f.fact_value = ?
 	ON CONFLICT(fact_id) DO UPDATE SET
 		fingerprint = excluded.fingerprint,
 		content_sha256 = excluded.content_sha256,
@@ -140,7 +140,7 @@ func (s *SQLiteStore) upsertFactEmbeddings(ctx stdcontext.Context, fingerprint s
 }
 
 func (s *SQLiteStore) EmbedFactBestEffort(ctx stdcontext.Context, fact *Fact) {
-	if !s.EmbeddingActive() || fact == nil || fact.Status != StatusActive || !fact.OwnerVerified || sqlite.InTx(ctx, s.db) {
+	if !s.EmbeddingActive() || fact == nil || fact.Status != StatusActive || !fact.OwnerVerified || fact.FadedAt != nil || sqlite.InTx(ctx, s.db) {
 		return
 	}
 	screen, err := s.embedScreenSnapshot(ctx)
@@ -169,13 +169,14 @@ func (s *SQLiteStore) EmbedFactBestEffort(ctx stdcontext.Context, fact *Fact) {
 }
 
 func (s *SQLiteStore) pendingFactsForEmbedding(ctx stdcontext.Context, fingerprint, afterUpdatedAt, afterID string, now time.Time, limit int) ([]pendingProfileFact, error) {
+	formattedNow := sqlite.FormatTime(now.UTC())
 	sqlQuery := `SELECT f.id, f.category, f.fact_key, f.fact_value, f.updated_at
 		FROM profile_fact f
 		LEFT JOIN profile_embedding e ON e.fact_id = f.id AND e.fingerprint = ?
-		WHERE f.status = 'active' AND f.owner_verified = 1
-		AND (f.expires_at IS NULL OR f.expires_at > ?)
+		WHERE f.status = 'active' AND f.owner_verified = 1 AND f.faded_at IS NULL
+		AND (f.valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?))
 		AND e.fact_id IS NULL`
-	args := []any{fingerprint, sqlite.FormatTime(now.UTC().Add(-time.Second))}
+	args := []any{fingerprint, formattedNow}
 	if afterUpdatedAt != "" {
 		sqlQuery += ` AND (f.updated_at < ? OR (f.updated_at = ? AND f.id > ?))`
 		args = append(args, afterUpdatedAt, afterUpdatedAt, afterID)
@@ -302,13 +303,18 @@ func (s *SQLiteStore) RunEmbeddingBackfill(ctx stdcontext.Context, interval time
 	}
 }
 
-func (s *SQLiteStore) hasFactEmbeddings(ctx stdcontext.Context, ownerID, category, fingerprint string, nowUTC time.Time) (bool, error) {
+func (s *SQLiteStore) hasFactEmbeddings(ctx stdcontext.Context, ownerID string, allowedAgents []string, category, fingerprint string, nowUTC time.Time) (bool, error) {
+	formattedNow := sqlite.FormatTime(nowUTC)
 	sqlQuery := `SELECT EXISTS (
 		SELECT 1 FROM profile_embedding e
 		JOIN profile_fact f ON f.id = e.fact_id
-		WHERE e.fingerprint = ? AND f.owner_id = ? AND f.status = 'active' AND f.owner_verified = 1
-		AND (f.expires_at IS NULL OR f.expires_at > ?)`
-	args := []any{fingerprint, ownerID, sqlite.FormatTime(nowUTC.Add(-time.Second))}
+		WHERE e.fingerprint = ? AND f.owner_id = ? AND f.status = 'active' AND f.owner_verified = 1 AND f.faded_at IS NULL
+		AND (f.valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?))`
+	args := []any{fingerprint, ownerID, formattedNow}
+	if clause, agentArgs := agentInClause("f.agent_id", normalizeAgentFilter(allowedAgents)); clause != "" {
+		sqlQuery += ` AND ` + clause
+		args = append(args, agentArgs...)
+	}
 	if category != "" {
 		sqlQuery += ` AND f.category = ?`
 		args = append(args, category)
@@ -348,11 +354,12 @@ func offerProfileHit(top *[]scoredProfileFact, limit int, candidate *scoredProfi
 	*top = items
 }
 
-func (s *SQLiteStore) searchFactVectors(ctx stdcontext.Context, ownerID, category, query string, candidateLimit int, nowUTC time.Time) ([]scoredProfileFact, bool, error) {
+func (s *SQLiteStore) searchFactVectors(ctx stdcontext.Context, ownerID string, allowedAgents []string, category, query string, candidateLimit int, nowUTC time.Time) ([]scoredProfileFact, bool, error) {
 	if !s.EmbeddingActive() || len(query) > MaxEmbedQueryBytes || strings.TrimSpace(query) == "" {
 		return nil, false, nil
 	}
-	has, err := s.hasFactEmbeddings(ctx, ownerID, category, s.embedding.Settings.Fingerprint, nowUTC)
+	agents := normalizeAgentFilter(allowedAgents)
+	has, err := s.hasFactEmbeddings(ctx, ownerID, agents, category, s.embedding.Settings.Fingerprint, nowUTC)
 	if err != nil {
 		return nil, false, err
 	}
@@ -381,14 +388,20 @@ func (s *SQLiteStore) searchFactVectors(ctx stdcontext.Context, ownerID, categor
 		)
 		return nil, false, nil
 	}
-	sqlQuery := `SELECT f.id, f.owner_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
+	formattedNow := sqlite.FormatTime(nowUTC)
+	sqlQuery := `SELECT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
 		f.owner_verified, f.confidence, f.confidence_policy_version, f.conflicts_with_id,
-		f.expires_at, f.created_at, f.updated_at, f.taint_source, e.content_sha256, e.vector
+		f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source, e.content_sha256, e.vector
 		FROM profile_embedding e
 		JOIN profile_fact f ON f.id = e.fact_id
-		WHERE e.fingerprint = ? AND f.owner_id = ? AND f.status = 'active' AND f.owner_verified = 1
-		AND (f.expires_at IS NULL OR f.expires_at > ?)`
-	args := []any{s.embedding.Settings.Fingerprint, ownerID, sqlite.FormatTime(nowUTC.Add(-time.Second))}
+		WHERE e.fingerprint = ? AND f.owner_id = ? AND f.status = 'active' AND f.owner_verified = 1 AND f.faded_at IS NULL
+		AND (f.valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?))
+		AND (f.valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?))`
+	args := []any{s.embedding.Settings.Fingerprint, ownerID, formattedNow, formattedNow}
+	if clause, agentArgs := agentInClause("f.agent_id", agents); clause != "" {
+		sqlQuery += ` AND ` + clause
+		args = append(args, agentArgs...)
+	}
 	if category != "" {
 		sqlQuery += ` AND f.category = ?`
 		args = append(args, category)
@@ -420,7 +433,7 @@ func (s *SQLiteStore) searchFactVectors(ctx stdcontext.Context, ownerID, categor
 		if err != nil {
 			return nil, false, err
 		}
-		if fact.ExpiresAt != nil && !fact.ExpiresAt.After(nowUTC) {
+		if !fact.ValidAt(nowUTC) {
 			continue
 		}
 		if factContentSHA256(factEmbedText(fact.Key, fact.Value)) != digest {
@@ -449,6 +462,10 @@ func (s *SQLiteStore) searchFactVectors(ctx stdcontext.Context, ownerID, categor
 }
 
 func (s *SQLiteStore) FindSemanticDuplicate(ctx stdcontext.Context, ownerID, category, key, value string, minCosine float64, now time.Time) (match Fact, bestScore float64, matched bool, err error) {
+	return s.FindSemanticDuplicateScoped(ctx, ownerID, DefaultAgentID, category, key, value, minCosine, now)
+}
+
+func (s *SQLiteStore) FindSemanticDuplicateScoped(ctx stdcontext.Context, ownerID, agentID, category, key, value string, minCosine float64, now time.Time) (match Fact, bestScore float64, matched bool, err error) {
 	if !s.EmbeddingActive() || sqlite.InTx(ctx, s.db) || minCosine <= 0 {
 		return Fact{}, 0, false, nil
 	}
@@ -457,7 +474,8 @@ func (s *SQLiteStore) FindSemanticDuplicate(ctx stdcontext.Context, ownerID, cat
 		return Fact{}, 0, false, nil
 	}
 	nowUTC := now.UTC()
-	has, err := s.hasFactEmbeddings(ctx, ownerID, "", s.embedding.Settings.Fingerprint, nowUTC)
+	agent := normalizeAgentID(agentID)
+	has, err := s.hasFactEmbeddings(ctx, ownerID, []string{agent}, "", s.embedding.Settings.Fingerprint, nowUTC)
 	if err != nil {
 		return Fact{}, 0, false, err
 	}
@@ -479,15 +497,17 @@ func (s *SQLiteStore) FindSemanticDuplicate(ctx stdcontext.Context, ownerID, cat
 	if !ok {
 		return Fact{}, 0, false, nil
 	}
-	sqlQuery := `SELECT f.id, f.owner_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
+	formattedNow := sqlite.FormatTime(nowUTC)
+	sqlQuery := `SELECT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
 		f.owner_verified, f.confidence, f.confidence_policy_version, f.conflicts_with_id,
-		f.expires_at, f.created_at, f.updated_at, f.taint_source, e.content_sha256, e.vector
+		f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source, e.content_sha256, e.vector
 		FROM profile_embedding e
 		JOIN profile_fact f ON f.id = e.fact_id
-		WHERE e.fingerprint = ? AND f.owner_id = ? AND f.status = 'active' AND f.owner_verified = 1
-		AND (f.expires_at IS NULL OR f.expires_at > ?)
+		WHERE e.fingerprint = ? AND f.owner_id = ? AND f.agent_id = ? AND f.status = 'active' AND f.owner_verified = 1 AND f.faded_at IS NULL
+		AND (f.valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?))
+		AND (f.valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?))
 		ORDER BY f.updated_at DESC, f.id ASC`
-	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, sqlQuery, s.embedding.Settings.Fingerprint, ownerID, sqlite.FormatTime(nowUTC.Add(-time.Second)))
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, sqlQuery, s.embedding.Settings.Fingerprint, ownerID, agent, formattedNow, formattedNow)
 	if err != nil {
 		return Fact{}, 0, false, sqlite.Classify(fmt.Errorf("search profile semantic duplicates: %w", err))
 	}
@@ -515,7 +535,7 @@ func (s *SQLiteStore) FindSemanticDuplicate(ctx stdcontext.Context, ownerID, cat
 		if err != nil {
 			return Fact{}, 0, false, err
 		}
-		if fact.ExpiresAt != nil && !fact.ExpiresAt.After(nowUTC) {
+		if !fact.ValidAt(nowUTC) {
 			continue
 		}
 		if factContentSHA256(factEmbedText(fact.Key, fact.Value)) != digest {
@@ -550,20 +570,20 @@ func (s *SQLiteStore) FindSemanticDuplicate(ctx stdcontext.Context, ownerID, cat
 
 func scanProfileVectorRow(rows *sql.Rows) (fact Fact, digest string, blob []byte, err error) {
 	var verified int64
-	var conflicts sql.NullString
-	var expires sql.NullString
-	var taintSource sql.NullString
+	var conflicts, supersededBy, validFrom, validUntil, fadedAt, taintSource sql.NullString
 	var created, updated string
 	if err := rows.Scan(
-		&fact.ID, &fact.OwnerID, &fact.Category, &fact.Key, &fact.Value, &fact.ValueDigest,
+		&fact.ID, &fact.OwnerID, &fact.AgentID, &fact.Category, &fact.Key, &fact.Value, &fact.ValueDigest,
 		&fact.Status, &fact.Origin, &verified, &fact.Confidence, &fact.ConfidencePolicy,
-		&conflicts, &expires, &created, &updated, &taintSource, &digest, &blob,
+		&conflicts, &supersededBy, &validFrom, &validUntil, &fadedAt, &created, &updated, &taintSource, &digest, &blob,
 	); err != nil {
 		return Fact{}, "", nil, sqlite.Classify(fmt.Errorf("scan profile vector row: %w", err))
 	}
+	fact.AgentID = normalizeAgentID(fact.AgentID)
 	fact.OwnerVerified = verified == 1
 	fact.Confidence = normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence)
 	fact.ConflictsWithID = conflicts.String
+	fact.SupersededByID = supersededBy.String
 	fact.TaintSource = taintSource.String
 	createdAt, err := sqlite.ParseTime(created)
 	if err != nil {
@@ -574,12 +594,14 @@ func scanProfileVectorRow(rows *sql.Rows) (fact Fact, digest string, blob []byte
 		return Fact{}, "", nil, fmt.Errorf("parse profile fact timestamps: %w", err)
 	}
 	fact.CreatedAt, fact.UpdatedAt = createdAt, updatedAt
-	if expires.Valid {
-		expiresAt, err := sqlite.ParseTime(expires.String)
-		if err != nil {
-			return Fact{}, "", nil, fmt.Errorf("parse profile fact expiry: %w", err)
-		}
-		fact.ExpiresAt = &expiresAt
+	if err := assignOptionalProfileTime(validFrom, &fact.ValidFrom); err != nil {
+		return Fact{}, "", nil, fmt.Errorf("parse profile fact valid_from: %w", err)
+	}
+	if err := assignOptionalProfileTime(validUntil, &fact.ValidUntil); err != nil {
+		return Fact{}, "", nil, fmt.Errorf("parse profile fact valid_until: %w", err)
+	}
+	if err := assignOptionalProfileTime(fadedAt, &fact.FadedAt); err != nil {
+		return Fact{}, "", nil, fmt.Errorf("parse profile fact faded_at: %w", err)
 	}
 	return fact, digest, blob, nil
 }
@@ -618,15 +640,16 @@ func (s *SQLiteStore) EmbeddingCoverage(ctx stdcontext.Context, fingerprint stri
 		now = time.Now().UTC()
 	}
 	var cov EmbeddingCoverage
+	formattedNow := sqlite.FormatTime(now.UTC())
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
 		`SELECT count(f.id),
 		 coalesce(sum(CASE WHEN e.fingerprint = ? THEN 1 ELSE 0 END), 0),
 		 coalesce(sum(CASE WHEN e.fact_id IS NOT NULL AND e.fingerprint != ? THEN 1 ELSE 0 END), 0)
 		 FROM profile_fact f
 		 LEFT JOIN profile_embedding e ON e.fact_id = f.id
-		 WHERE f.status = 'active' AND f.owner_verified = 1
-		 AND (f.expires_at IS NULL OR f.expires_at > ?)`,
-		fingerprint, fingerprint, sqlite.FormatTime(now.UTC().Add(-time.Second)),
+		 WHERE f.status = 'active' AND f.owner_verified = 1 AND f.faded_at IS NULL
+		 AND (f.valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?))`,
+		fingerprint, fingerprint, formattedNow,
 	).Scan(&cov.Total, &cov.Embedded, &cov.Stale)
 	if err != nil {
 		return EmbeddingCoverage{}, sqlite.Classify(fmt.Errorf("count profile embedding coverage: %w", err))
