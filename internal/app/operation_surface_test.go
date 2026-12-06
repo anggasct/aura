@@ -55,6 +55,35 @@ func TestOperationDescriptionOfTheRealRegistryFitsTheBound(t *testing.T) {
 			}
 		}
 	}
+	withholdable := []string{
+		"aura_operation_search", "broadcast_notify", "code_execute", "edit_file",
+		"exec", "exec_job_status", "exec_job_stop", "exec_jobs_list",
+		"grep_files", "list_directory", "lsp_definition", "lsp_diagnostics",
+		"lsp_document_symbols", "lsp_hover", "lsp_references", "lsp_workspace_symbols",
+		"memory_search", "plan_approve", "plan_cancel", "plan_execute",
+		"plan_reject", "plan_show", "plan_start", "read_file",
+		"search_files", "spawn_child", "todo_clear", "todo_show",
+		"todo_write", "web_fetch", "web_search", "workflow_cancel",
+		"workflow_propose", "workflow_save_routine", "workflow_start", "workflow_status",
+		"write_file",
+	}
+	for _, kind := range []operation.TurnKind{operation.TurnAttended, operation.TurnUnattended} {
+		for _, tracked := range []bool{false, true} {
+			for _, search := range []bool{true, false} {
+				desc, err := rig.Discovery.Describe(&operation.DescriptionInput{
+					Turn:     operation.Turn{Origin: turn.OriginTerminal, Kind: kind, ContentTaintTracked: tracked},
+					Search:   search,
+					Withheld: withholdable,
+				})
+				if err != nil {
+					t.Fatalf("Describe(%s, tracked=%t, search=%t, with full withholdable): %v", kind, tracked, search, err)
+				}
+				if len(desc) > operation.MaxDescriptionBytes {
+					t.Errorf("%s tracked=%t search=%t with withholdable: %d bytes, over %d", kind, tracked, search, len(desc), operation.MaxDescriptionBytes)
+				}
+			}
+		}
+	}
 }
 
 func describedGroups() []string {
