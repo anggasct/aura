@@ -34,6 +34,7 @@ type ManagerOptions struct {
 	Broker            *toolbroker.Broker
 	Starter           Starter
 	HTTPClient        *http.Client
+	BrowserOpener     BrowserOpener
 	Validator         SchemaValidator
 	CapabilityChecker func([]string) error
 	Logger            *slog.Logger
@@ -65,16 +66,17 @@ type entry struct {
 }
 
 type Manager struct {
-	broker       *toolbroker.Broker
-	starter      Starter
-	client       *http.Client
-	validator    SchemaValidator
-	capability   func([]string) error
-	logger       *slog.Logger
-	taintTracker *workspace.Tracker
-	circuit      *resilience.CircuitConfig
-	now          func() time.Time
-	onTransition func(resilience.TransitionEvent)
+	broker        *toolbroker.Broker
+	starter       Starter
+	client        *http.Client
+	browserOpener BrowserOpener
+	validator     SchemaValidator
+	capability    func([]string) error
+	logger        *slog.Logger
+	taintTracker  *workspace.Tracker
+	circuit       *resilience.CircuitConfig
+	now           func() time.Time
+	onTransition  func(resilience.TransitionEvent)
 
 	mu       sync.Mutex
 	entries  []*entry
@@ -91,7 +93,7 @@ func NewManager(opts *ManagerOptions) (*Manager, error) {
 		logger = slog.Default()
 	}
 	manager := &Manager{
-		broker: opts.Broker, starter: opts.Starter, client: opts.HTTPClient, validator: opts.Validator,
+		broker: opts.Broker, starter: opts.Starter, client: opts.HTTPClient, browserOpener: opts.BrowserOpener, validator: opts.Validator,
 		capability: opts.CapabilityChecker, logger: logger, taintTracker: opts.TaintTracker,
 		pluginMu: make(map[string]*sync.Mutex),
 		circuit:  opts.Circuit, now: opts.Now, onTransition: opts.OnTransition,
@@ -115,6 +117,9 @@ func validateConfig(cfg *Config) error {
 	if cfg.StartupTimeout <= 0 || cfg.RequestTimeout <= 0 || cfg.MaxMessageBytes <= 0 {
 		return errors.New("timeouts and the message bound must be positive")
 	}
+	if cfg.Kind == BackendKindBrowser && len(cfg.Egress) == 0 {
+		return errors.New("browser backend requires at least one approved egress host")
+	}
 	names := make(map[string]bool, len(cfg.Tools))
 	for i := range cfg.Tools {
 		if !toolNamePattern.MatchString(cfg.Tools[i].Name) || names[cfg.Tools[i].Name] || tools.ValidateDisplayNames(cfg.Tools[i].Display) != nil {
@@ -130,6 +135,7 @@ func cloneConfig(cfg *Config) Config {
 	clone.Arguments = slices.Clone(cfg.Arguments)
 	clone.Capabilities = slices.Clone(cfg.Capabilities)
 	clone.Egress = slices.Clone(cfg.Egress)
+	clone.AuthHosts = slices.Clone(cfg.AuthHosts)
 	clone.Tools = slices.Clone(cfg.Tools)
 	for i := range clone.Tools {
 		clone.Tools[i].Display = slices.Clone(clone.Tools[i].Display)
@@ -181,7 +187,7 @@ func (m *Manager) bringUp(ctx context.Context, e *entry) *callFailure {
 			return wrapFailure(ErrBackendUnavailable, err, "a required capability is unavailable")
 		}
 	}
-	runner := newHostWithResilience(&e.cfg, m.starter, m.client, m.logger, m.circuit, m.now, m.onTransition)
+	runner := newHostWithOptions(&e.cfg, m.starter, m.client, m.browserOpener, m.logger, m.circuit, m.now, m.onTransition)
 	described, fail := runner.describe(ctx)
 	if fail != nil {
 		_ = runner.close(ctx)

@@ -53,6 +53,7 @@ type Tool struct {
 
 type Config struct {
 	ID              string
+	Kind            string
 	Executable      string
 	Arguments       []string
 	WorkingDir      string
@@ -88,27 +89,28 @@ type callState struct {
 }
 
 type host struct {
-	cfg          Config
-	starter      Starter
-	client       *http.Client
-	logger       *slog.Logger
-	allowed      map[string]bool
-	credited     map[string]bool
-	gate         chan struct{}
-	sessionMu    sync.Mutex
-	session      Session
-	described    []describedTool
-	agreed       []string
-	supervisor   *resilience.Supervisor
-	closed       bool
-	draining     atomic.Bool
-	drainCh      chan struct{}
-	activeMu     sync.Mutex
-	activeCancel context.CancelFunc
-	inFlight     sync.WaitGroup
-	alive        atomic.Bool
-	calls        atomic.Uint64
-	starts       atomic.Uint64
+	cfg           Config
+	starter       Starter
+	client        *http.Client
+	browserOpener BrowserOpener
+	logger        *slog.Logger
+	allowed       map[string]bool
+	credited      map[string]bool
+	gate          chan struct{}
+	sessionMu     sync.Mutex
+	session       Session
+	described     []describedTool
+	agreed        []string
+	supervisor    *resilience.Supervisor
+	closed        bool
+	draining      atomic.Bool
+	drainCh       chan struct{}
+	activeMu      sync.Mutex
+	activeCancel  context.CancelFunc
+	inFlight      sync.WaitGroup
+	alive         atomic.Bool
+	calls         atomic.Uint64
+	starts        atomic.Uint64
 }
 
 func defaultConnectorCircuitConfig() resilience.CircuitConfig {
@@ -118,10 +120,14 @@ func defaultConnectorCircuitConfig() resilience.CircuitConfig {
 }
 
 func newHost(cfg *Config, starter Starter, client *http.Client, logger *slog.Logger) *host {
-	return newHostWithResilience(cfg, starter, client, logger, nil, nil, nil)
+	return newHostWithOptions(cfg, starter, client, nil, logger, nil, nil, nil)
 }
 
-func newHostWithResilience(cfg *Config, starter Starter, client *http.Client, logger *slog.Logger, circuit *resilience.CircuitConfig, now func() time.Time, onTransition func(resilience.TransitionEvent)) *host {
+func newHostWithResilience(cfg *Config, starter Starter, client *http.Client, logger *slog.Logger, circuit *resilience.CircuitConfig, now func() time.Time) *host {
+	return newHostWithOptions(cfg, starter, client, nil, logger, circuit, now, nil)
+}
+
+func newHostWithOptions(cfg *Config, starter Starter, client *http.Client, browserOpener BrowserOpener, logger *slog.Logger, circuit *resilience.CircuitConfig, now func() time.Time, onTransition func(resilience.TransitionEvent)) *host {
 	clone := *client
 	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	circuitCfg := defaultConnectorCircuitConfig()
@@ -129,15 +135,16 @@ func newHostWithResilience(cfg *Config, starter Starter, client *http.Client, lo
 		circuitCfg = *circuit
 	}
 	return &host{
-		cfg:        *cfg,
-		starter:    starter,
-		client:     &clone,
-		logger:     logger,
-		allowed:    egressSet(cfg.Egress),
-		credited:   egressSet(cfg.AuthHosts),
-		gate:       make(chan struct{}, 1),
-		drainCh:    make(chan struct{}),
-		supervisor: resilience.NewSupervisor(resilience.DependencyPlugin, cfg.ID, circuitCfg, now, onTransition),
+		cfg:           *cfg,
+		starter:       starter,
+		client:        &clone,
+		browserOpener: browserOpener,
+		logger:        logger,
+		allowed:       egressSet(cfg.Egress),
+		credited:      egressSet(cfg.AuthHosts),
+		gate:          make(chan struct{}, 1),
+		drainCh:       make(chan struct{}),
+		supervisor:    resilience.NewSupervisor(resilience.DependencyPlugin, cfg.ID, circuitCfg, now, onTransition),
 	}
 }
 
@@ -279,17 +286,24 @@ func (h *host) startSessionLocked(ctx, callCtx context.Context) (Session, *callF
 	h.session = session
 	h.alive.Store(true)
 	h.sessionMu.Unlock()
-	raw, fail := h.exchange(ctx, callCtx, session, &describeMessage{V: Version, Type: typeDescribe, HostCapabilities: slices.Clone(hostCapabilities)})
+	raw, fail := h.exchange(ctx, callCtx, session, &describeMessage{V: Version, Type: typeDescribe, HostCapabilities: hostCapabilitiesFor(h.cfg.Kind)})
 	var described *description
 	if fail == nil {
 		described, fail = decodeTools(raw)
+	}
+	if fail == nil {
+		agreed := agreedCapabilitiesFor(h.cfg.Kind, described.capabilities)
+		if h.cfg.Kind == BackendKindBrowser && !slices.Contains(agreed, CapabilityBrowserV1) {
+			fail = failf(ErrRPCInvalid, "browser plugin must declare "+CapabilityBrowserV1+" capability")
+		} else {
+			h.agreed = agreed
+		}
 	}
 	if fail != nil {
 		h.drop(ctx)
 		return nil, fail
 	}
 	h.described = described.tools
-	h.agreed = agreedCapabilities(described.capabilities)
 	return session, nil
 }
 
@@ -463,6 +477,8 @@ func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *cal
 		return nil, failf(ErrToolDrift, "the connector no longer describes this tool as approved")
 	}
 	state := &callState{id: fmt.Sprintf("%s-%d", h.cfg.ID, h.calls.Add(1))}
+	var browserRT browserCallRuntime
+	defer browserRT.close(ctx)
 	arguments := request.arguments
 	if len(arguments) == 0 {
 		arguments = json.RawMessage(`{}`)
@@ -489,21 +505,41 @@ func (h *host) invoke(ctx context.Context, request *call) (json.RawMessage, *cal
 			}
 			permit.Complete(resilience.ProbeSuccess, "")
 			return parsed.result, nil
-		case parsed.http == nil:
+		case parsed.http != nil:
+			if h.cfg.Kind == BackendKindBrowser {
+				return nil, h.abort(ctx, state, failf(ErrRPCInvalid, "browser plugin cannot send http requests"))
+			}
+			state.steps++
+			if state.steps > maxHTTPSteps {
+				return nil, h.abort(ctx, state, failf(ErrRPCLimit, "the connector exceeded the request step bound"))
+			}
+			result, fail := h.perform(callCtx, ctx, request.tool, state, parsed.http)
+			if fail != nil {
+				if isConnectorHealthFailure(ctx, fail) {
+					permit.Complete(resilience.ProbeFailure, string(fail.code))
+				}
+				return nil, h.abort(ctx, state, fail)
+			}
+			message = result
+		case parsed.browser != nil:
+			if h.cfg.Kind != BackendKindBrowser {
+				return nil, h.abort(ctx, state, failf(ErrRPCInvalid, "connector plugin cannot send browser requests"))
+			}
+			state.steps++
+			if state.steps > maxHTTPSteps {
+				return nil, h.abort(ctx, state, failf(ErrRPCLimit, "the browser plugin exceeded the request step bound"))
+			}
+			result, fail := h.performBrowser(callCtx, ctx, request.tool, state, &browserRT, parsed.browser)
+			if fail != nil {
+				if isConnectorHealthFailure(ctx, fail) {
+					permit.Complete(resilience.ProbeFailure, string(fail.code))
+				}
+				return nil, h.abort(ctx, state, fail)
+			}
+			message = result
+		default:
 			return nil, h.finish(state, &callFailure{code: ErrConnector, reported: parsed.code})
 		}
-		state.steps++
-		if state.steps > maxHTTPSteps {
-			return nil, h.abort(ctx, state, failf(ErrRPCLimit, "the connector exceeded the request step bound"))
-		}
-		result, fail := h.perform(callCtx, ctx, request.tool, state, parsed.http)
-		if fail != nil {
-			if isConnectorHealthFailure(ctx, fail) {
-				permit.Complete(resilience.ProbeFailure, string(fail.code))
-			}
-			return nil, h.abort(ctx, state, fail)
-		}
-		message = result
 	}
 }
 

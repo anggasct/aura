@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -45,25 +46,29 @@ const (
 type DialFunc func(ctx context.Context, network, host string, port int) (net.Conn, error)
 
 type Policy struct {
-	AllowedPorts     []int
-	AllowedHosts     []string
-	MaxTunnels       int
-	HandshakeTimeout time.Duration
-	DialTimeout      time.Duration
-	Resolver         egress.Resolver
-	Dial             DialFunc
-	OnEgress         func(outcome string)
+	AllowedPorts         []int
+	AllowedHosts         []string
+	AllowedHostPorts     []string
+	RequireHostAllowlist bool
+	MaxTunnels           int
+	HandshakeTimeout     time.Duration
+	DialTimeout          time.Duration
+	Resolver             egress.Resolver
+	Dial                 DialFunc
+	OnEgress             func(outcome string)
 }
 
 type Server struct {
-	allowedPorts     []int
-	allowedHosts     map[string]struct{}
-	maxTunnels       int
-	handshakeTimeout time.Duration
-	dialTimeout      time.Duration
-	resolver         egress.Resolver
-	dial             DialFunc
-	onEgress         func(outcome string)
+	allowedPorts         []int
+	allowedHosts         map[string]struct{}
+	allowedHostPorts     map[string]map[int]struct{}
+	requireHostAllowlist bool
+	maxTunnels           int
+	handshakeTimeout     time.Duration
+	dialTimeout          time.Duration
+	resolver             egress.Resolver
+	dial                 DialFunc
+	onEgress             func(outcome string)
 }
 
 func NewServer(policy *Policy) (*Server, error) {
@@ -90,6 +95,32 @@ func NewServer(policy *Policy) (*Server, error) {
 			allowedHosts[norm] = struct{}{}
 		}
 	}
+	var allowedHostPorts map[string]map[int]struct{}
+	if len(policy.AllowedHostPorts) > 0 {
+		allowedHostPorts = make(map[string]map[int]struct{}, len(policy.AllowedHostPorts))
+		for _, raw := range policy.AllowedHostPorts {
+			hostPart, portPart, hasPort := strings.Cut(raw, ":")
+			norm, ok := normalizeDomain(hostPart)
+			if !ok {
+				return nil, Errorf(ErrorCodeInvalidArgument, "invalid allowed host:port %q", raw)
+			}
+			port := 443
+			if hasPort {
+				p, err := strconv.Atoi(portPart)
+				if err != nil || p < 1 || p > 65535 || strconv.Itoa(p) != portPart {
+					return nil, Errorf(ErrorCodeInvalidArgument, "invalid allowed port in %q", raw)
+				}
+				port = p
+			}
+			if allowedHostPorts[norm] == nil {
+				allowedHostPorts[norm] = make(map[int]struct{})
+			}
+			allowedHostPorts[norm][port] = struct{}{}
+		}
+	}
+	if policy.RequireHostAllowlist && len(allowedHostPorts) == 0 && len(allowedHosts) == 0 {
+		return nil, Errorf(ErrorCodeInvalidArgument, "proxy policy requires a non-empty host allowlist")
+	}
 	maxTunnels := policy.MaxTunnels
 	if maxTunnels <= 0 {
 		maxTunnels = defaultMaxTunnels
@@ -103,14 +134,16 @@ func NewServer(policy *Policy) (*Server, error) {
 		dialTimeout = defaultDialTimeout
 	}
 	return &Server{
-		allowedPorts:     ports,
-		allowedHosts:     allowedHosts,
-		maxTunnels:       maxTunnels,
-		handshakeTimeout: handshakeTimeout,
-		dialTimeout:      dialTimeout,
-		resolver:         policy.Resolver,
-		dial:             policy.Dial,
-		onEgress:         policy.OnEgress,
+		allowedPorts:         ports,
+		allowedHosts:         allowedHosts,
+		allowedHostPorts:     allowedHostPorts,
+		requireHostAllowlist: policy.RequireHostAllowlist,
+		maxTunnels:           maxTunnels,
+		handshakeTimeout:     handshakeTimeout,
+		dialTimeout:          dialTimeout,
+		resolver:             policy.Resolver,
+		dial:                 policy.Dial,
+		onEgress:             policy.OnEgress,
 	}, nil
 }
 
@@ -285,11 +318,26 @@ func readConnectRequest(conn net.Conn) (host string, port int, isLiteralIP bool,
 }
 
 func (s *Server) allowTarget(host string, port int, isLiteralIP bool) bool {
+	if len(s.allowedHostPorts) > 0 {
+		if isLiteralIP {
+			return false
+		}
+		norm, ok := normalizeDomain(host)
+		if !ok {
+			return false
+		}
+		ports, hostOK := s.allowedHostPorts[norm]
+		if !hostOK {
+			return false
+		}
+		_, portOK := ports[port]
+		return portOK
+	}
 	if !slices.Contains(s.allowedPorts, port) {
 		return false
 	}
 	if len(s.allowedHosts) == 0 {
-		return true
+		return !s.requireHostAllowlist
 	}
 	if isLiteralIP {
 		return false

@@ -273,7 +273,7 @@ func Inspect(root *os.Root) (*Inspection, error) {
 }
 
 func requireConnectorExecutable(manifest *Manifest, found *tree) error {
-	if manifest.Backend.Kind != BackendConnector {
+	if manifest.Backend.Kind != BackendConnector && manifest.Backend.Kind != BackendBrowser {
 		return nil
 	}
 	command := path.Clean(manifest.Backend.Command)

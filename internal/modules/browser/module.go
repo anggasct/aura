@@ -102,6 +102,13 @@ func (m *Module) Operations() *Operations {
 	return m.ops
 }
 
+func (m *Module) Config() Config {
+	if m == nil {
+		return Default()
+	}
+	return m.cfg
+}
+
 func (m *Module) VerifyRun(ctx context.Context) error {
 	if m == nil || !m.capabilityActive {
 		<-ctx.Done()

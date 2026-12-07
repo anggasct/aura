@@ -780,6 +780,7 @@ type build struct {
 	shellMod         *shellexec.Module
 	personaEvalMod   *personaeval.Module
 	codeExecMod      *codeexec.Module
+	browserMod       *browser.Module
 	compaction       *compaction.Module
 	interpreter      *workflow.Interpreter
 	knowledge        *knowledge.Service
@@ -1372,6 +1373,9 @@ func (b *build) buildKernel(ctx context.Context) error {
 		b.builtin = builtin
 		b.artifacts = artifacts
 	}
+	if err := b.buildBrowser(ctx); err != nil {
+		return err
+	}
 	if b.planMod != nil {
 		if err := b.registerModule("plan", b.planMod); err != nil {
 			return err
@@ -1671,7 +1675,7 @@ func (b *build) buildServerTools(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	pluginMod, err := buildPluginModule(ctx, cfg, db, b.broker, b.result.CapabilityReport, b.workspaceTracker, regClient, s.resilienceOnTransition, b.logger)
+	pluginMod, err := buildPluginModule(ctx, cfg, db, b.broker, b.result.CapabilityReport, b.workspaceTracker, regClient, newBrowserOpenerAdapter(b.browserMod), s.resilienceOnTransition, b.logger)
 	if err != nil {
 		return err
 	}

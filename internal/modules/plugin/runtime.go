@@ -272,6 +272,22 @@ func (s *Service) ActiveSecretValues(ctx context.Context) []string {
 				values = append(values, val)
 			}
 		}
+		if verified.manifest.Auth.Kind == AuthBrowserSession {
+			spec := verified.manifest.AuthSpec(verified.current.Auth)
+			if strategy, stratErr := s.auth.Strategy(&spec); stratErr == nil {
+				if provider, ok := strategy.(auth.BrowserCookieProvider); ok {
+					for _, val := range provider.SecretValues(ctx) {
+						if val == "" {
+							continue
+						}
+						if _, dup := seen[val]; !dup {
+							seen[val] = struct{}{}
+							values = append(values, val)
+						}
+					}
+				}
+			}
+		}
 	}
 	return values
 }
@@ -322,6 +338,25 @@ func requiredPending(manifest *Manifest, granted map[GrantKey]string) string {
 	}
 	if manifest.Auth.Kind == AuthOAuth2 && !egressGranted(manifest.Auth.TokenURL, granted) {
 		return "egress for the token url"
+	}
+	if manifest.Backend.Kind == BackendBrowser {
+		hasEgress := false
+		for _, host := range manifest.Egress {
+			if granted[GrantKey{SurfaceEgress, host}] == ValueFingerprint(SurfaceEgress, host) {
+				hasEgress = true
+				break
+			}
+		}
+		if !hasEgress {
+			return "egress for the browser backend"
+		}
+		if manifest.Auth.Kind == AuthBrowserSession {
+			for _, host := range manifest.Auth.Hosts {
+				if !egressGranted("https://"+host, granted) {
+					return "egress for auth host " + host
+				}
+			}
+		}
 	}
 	return ""
 }

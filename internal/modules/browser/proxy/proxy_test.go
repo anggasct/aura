@@ -257,3 +257,72 @@ func TestProxyDNSRebindingPinsFirstValidatedResolution(t *testing.T) {
 	}
 	_ = dialErr.Load()
 }
+
+func TestProxyAllowedHostPortsEnforcesExactHostAndPortPairs(t *testing.T) {
+	t.Parallel()
+	echoLn, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen echo: %v", err)
+	}
+	defer func() { _ = echoLn.Close() }()
+	go func() {
+		for {
+			c, acceptErr := echoLn.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+
+	addr, stop := startTestProxy(t, &Policy{
+		AllowedPorts:     []int{80, 443},
+		AllowedHostPorts: []string{"app.example.com", "custom.example.com:8443"},
+		Dial: func(ctx context.Context, network, _ string, _ int) (net.Conn, error) {
+			return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, network, echoLn.Addr().String())
+		},
+	})
+	defer stop()
+
+	cases := []struct {
+		name    string
+		host    string
+		port    uint16
+		wantRep byte
+	}{
+		{"bare host defaults to 443", "app.example.com", 443, socksRepSucceeded},
+		{"bare host rejects plaintext 80", "app.example.com", 80, socksRepNotAllowed},
+		{"explicit non-standard port allowed", "custom.example.com", 8443, socksRepSucceeded},
+		{"explicit host rejects undeclared 443", "custom.example.com", 443, socksRepNotAllowed},
+		{"unlisted host rejected", "other.example.com", 443, socksRepNotAllowed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, rep := socksHandshakeAndRequest(t, addr, socksCmdConnect, socksAddrDomain, domainBytes(tc.host), tc.port)
+			_ = conn.Close()
+			if rep != tc.wantRep {
+				t.Fatalf("reply = %#x, want %#x", rep, tc.wantRep)
+			}
+		})
+	}
+}
+
+func TestProxyRequireHostAllowlistRejectsEmptyAllowlist(t *testing.T) {
+	t.Parallel()
+	if _, err := NewServer(&Policy{
+		AllowedPorts:         []int{443},
+		RequireHostAllowlist: true,
+	}); err == nil {
+		t.Fatal("expected NewServer to fail closed when RequireHostAllowlist is true with empty allowlists")
+	}
+	srv := &Server{
+		allowedPorts:         []int{443},
+		requireHostAllowlist: true,
+	}
+	if srv.allowTarget("example.com", 443, false) {
+		t.Fatal("expected allowTarget to fail closed when requireHostAllowlist is true with empty allowlists")
+	}
+}

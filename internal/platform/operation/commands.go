@@ -22,7 +22,7 @@ const (
 	rootGroup           = "aura"
 	flagJSON            = "json"
 	flagApply           = "apply"
-	maxSecretInputBytes = 64 << 10
+	maxSecretInputBytes = 256 << 10
 )
 
 type Invoker interface {

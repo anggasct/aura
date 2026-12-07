@@ -109,7 +109,6 @@ func TestParseManifestRejects(t *testing.T) {
 			return replaceOnce(t, text, "kind: none", "kind: static_secret\n  secret: token")
 		}, ErrManifestInvalid},
 		{"backend script", func(t *testing.T) string { return replaceOnce(t, baseManifest, "kind: mcp", "kind: script") }, ErrBackendUnsupported},
-		{"backend browser", func(t *testing.T) string { return replaceOnce(t, baseManifest, "kind: mcp", "kind: browser") }, ErrBackendUnsupported},
 		{"backend unknown kind", func(t *testing.T) string { return replaceOnce(t, baseManifest, "kind: mcp", "kind: wasm") }, ErrBackendUnsupported},
 		{"backend script with its own fields", func(t *testing.T) string {
 			return replaceOnce(t, baseManifest, "  kind: mcp\n  transport: stdio\n  command: ./server\n  args: [--quiet]\n", "  kind: script\n  rpc: v1\n")

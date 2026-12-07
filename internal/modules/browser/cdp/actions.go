@@ -48,7 +48,8 @@ type DownloadProgressEvent struct {
 type Cookie struct {
 	Name     string  `json:"name"`
 	Value    string  `json:"value"`
-	Domain   string  `json:"domain"`
+	URL      string  `json:"url,omitempty"`
+	Domain   string  `json:"domain,omitempty"`
 	Path     string  `json:"path,omitempty"`
 	Secure   bool    `json:"secure,omitempty"`
 	HTTPOnly bool    `json:"httpOnly,omitempty"`

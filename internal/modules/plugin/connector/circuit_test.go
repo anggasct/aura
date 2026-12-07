@@ -41,7 +41,7 @@ func TestConnectorCircuitFastFailAndToolFailureClassification(t *testing.T) {
 		Auth:            &bearerAuth{},
 		Tools:           []Tool{{Name: "read", Effect: false}, {Name: "write", Effect: true}},
 	}
-	h := newHostWithResilience(cfg, starter, &http.Client{}, slog.New(slog.DiscardHandler), &circuitCfg, func() time.Time { return now }, nil)
+	h := newHostWithResilience(cfg, starter, &http.Client{}, slog.New(slog.DiscardHandler), &circuitCfg, func() time.Time { return now })
 
 	if _, fail := h.invoke(t.Context(), &call{tool: &cfg.Tools[0], arguments: json.RawMessage(`{}`)}); fail == nil || fail.code != ErrBackendUnavailable {
 		t.Fatalf("call 1 fail = %+v, want ErrBackendUnavailable", fail)
@@ -126,7 +126,7 @@ func TestConnectorCircuitFastFailAndToolFailureClassification(t *testing.T) {
 	qCfg.CrashWindow = configkit.Duration(5 * time.Minute)
 	qCfg.QuarantineCooldown = configkit.Duration(time.Minute)
 	qNow := time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)
-	qHost := newHostWithResilience(cfg, starter, &http.Client{}, slog.New(slog.DiscardHandler), &qCfg, func() time.Time { return qNow }, nil)
+	qHost := newHostWithResilience(cfg, starter, &http.Client{}, slog.New(slog.DiscardHandler), &qCfg, func() time.Time { return qNow })
 	qHost.supervisor.RecordRestartAttempt("oom1")
 	qNow = qNow.Add(time.Second)
 	qHost.supervisor.RecordRestartAttempt("oom2")
@@ -159,7 +159,7 @@ func TestConnectorRestartBackoffWaitsWithoutHoldingGate(t *testing.T) {
 
 		cfg := testConfig(nil, &bearerAuth{})
 		cfg.RequestTimeout = 10 * time.Second
-		h := newHostWithResilience(&cfg, starter, &http.Client{}, slog.New(slog.DiscardHandler), &circuitCfg, time.Now, nil)
+		h := newHostWithResilience(&cfg, starter, &http.Client{}, slog.New(slog.DiscardHandler), &circuitCfg, time.Now)
 
 		started := time.Now()
 		if _, fail := h.invoke(t.Context(), &call{tool: readTool(h), arguments: json.RawMessage(`{"q":"hello"}`)}); fail == nil || fail.code != ErrBackendUnavailable {
@@ -212,7 +212,7 @@ func TestConnectorRestartBackoffWaitsWithoutHoldingGate(t *testing.T) {
 
 		cfg := testConfig(nil, &bearerAuth{})
 		cfg.RequestTimeout = 10 * time.Second
-		h := newHostWithResilience(&cfg, starter, &http.Client{}, slog.New(slog.DiscardHandler), &circuitCfg, time.Now, nil)
+		h := newHostWithResilience(&cfg, starter, &http.Client{}, slog.New(slog.DiscardHandler), &circuitCfg, time.Now)
 
 		if _, fail := h.invoke(t.Context(), &call{tool: readTool(h), arguments: json.RawMessage(`{"q":"hello"}`)}); fail == nil || fail.code != ErrBackendUnavailable {
 			t.Fatalf("call 1 fail = %+v, want ErrBackendUnavailable", fail)

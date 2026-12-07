@@ -45,6 +45,7 @@ type ModuleDeps struct {
 	Validator           connector.SchemaValidator
 	AuthHTTPClient      *http.Client
 	ConnectorHTTPClient *http.Client
+	BrowserOpener       connector.BrowserOpener
 	Starter             connector.Starter
 	TaintTracker        *workspace.Tracker
 	Audit               AuditRecorder
@@ -207,8 +208,9 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 			Broker:            deps.Broker,
 			Starter:           starter,
 			HTTPClient:        connectorClient,
+			BrowserOpener:     deps.BrowserOpener,
 			Validator:         deps.Validator,
-			CapabilityChecker: deps.Capabilities.Require,
+			CapabilityChecker: requireActiveCapabilities(deps.Capabilities),
 			TaintTracker:      deps.TaintTracker,
 			Circuit:           deps.Circuit,
 			OnTransition:      deps.OnTransition,
@@ -238,16 +240,37 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	return mod, nil
 }
 
+func requireActiveCapabilities(report capability.Report) func([]string) error {
+	return func(names []string) error {
+		if err := report.Require(names); err != nil {
+			return err
+		}
+		for _, name := range names {
+			status, ok := report.Status(name)
+			if !ok || !status.Enabled || !status.Available {
+				return fault.New(capability.ErrorCodeCapabilityUnavailable, name+": capability is not enabled or available")
+			}
+		}
+		return nil
+	}
+}
+
 func connectorConfigFromActive(active *Active) connector.Config {
+	caps := append([]string(nil), active.Server.Capabilities...)
+	if active.Kind == BackendBrowser && !slices.Contains(caps, browserCapabilityName) {
+		caps = append(caps, browserCapabilityName)
+		slices.Sort(caps)
+	}
 	cfg := connector.Config{
 		ID:              active.ID,
+		Kind:            active.Kind,
 		Executable:      active.Server.Command,
 		Arguments:       append([]string(nil), active.Server.Args...),
 		WorkingDir:      filepath.Clean(active.Root),
 		StartupTimeout:  time.Duration(active.Server.StartupTimeout),
 		RequestTimeout:  time.Duration(active.Server.RequestTimeout),
 		MaxMessageBytes: int64(active.Server.MaxMessageSize),
-		Capabilities:    append([]string(nil), active.Server.Capabilities...),
+		Capabilities:    caps,
 		Egress:          append([]string(nil), active.Egress...),
 		Auth:            active.Auth,
 		AuthHosts:       slices.Clone(active.AuthHosts),
@@ -272,7 +295,7 @@ func connectorConfigsFromPlan(plan *Plan) []connector.Config {
 	configs := make([]connector.Config, 0, len(plan.Active))
 	for i := range plan.Active {
 		active := &plan.Active[i]
-		if active.Kind != BackendConnector {
+		if active.Kind != BackendConnector && active.Kind != BackendBrowser {
 			continue
 		}
 		configs = append(configs, connectorConfigFromActive(active))
