@@ -33,6 +33,28 @@ type fixtureTree struct {
 	current string
 	writes  []recordedWrite
 	failOn  string
+	hasCPU  bool
+	hasKill bool
+}
+
+func (f *fixtureTree) Mkdir(name string, perm fs.FileMode) error {
+	if err := f.mountedTree.Mkdir(name, perm); err != nil {
+		return err
+	}
+	controlFiles := []string{"cgroup.procs", "memory.max", "memory.swap.max", "memory.oom.group", "pids.max"}
+	if f.hasCPU {
+		controlFiles = append(controlFiles, "cpu.max")
+	}
+	if f.hasKill {
+		controlFiles = append(controlFiles, "cgroup.kill")
+	}
+	for _, file := range controlFiles {
+		full := filepath.Join(f.mount, filepath.FromSlash(path.Join(name, file)))
+		if err := os.WriteFile(full, nil, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (f *fixtureTree) WriteFile(name string, data []byte, perm fs.FileMode) error {
@@ -84,6 +106,49 @@ func newFixture(t *testing.T, self string, files map[string]string) (*cgroupHost
 	tree := &fixtureTree{mountedTree: mountedTree{mount: mount}, current: self}
 	host := &cgroupHost{tree: tree, self: func() (string, error) { return tree.current, nil }, pid: fixturePID}
 	return host, tree
+}
+
+func TestCgroupBrowserCPUMaxAndKillFallback(t *testing.T) {
+	t.Parallel()
+	t.Run("cpu.max optional when absent on kernfs", func(t *testing.T) {
+		t.Parallel()
+		host, _ := newFixture(t, fixtureOwn, map[string]string{
+			fixtureOwn + "/cgroup.subtree_control": "memory pids\n",
+		})
+		cg, err := host.newCgroup(&Limits{MemoryBytes: 512 << 20, MaxProcesses: 64, CPUQuotaPercent: 200})
+		if err != nil {
+			t.Fatalf("newCgroup without cpu.max: %v", err)
+		}
+		if err := cg.kill(); err != nil {
+			t.Fatalf("kill fallback with empty procs: %v", err)
+		}
+		if err := cg.destroy(); err != nil {
+			t.Fatalf("destroy: %v", err)
+		}
+	})
+	t.Run("cpu.max written when delegated and cgroup.kill used when present", func(t *testing.T) {
+		t.Parallel()
+		host, tree := newFixture(t, fixtureOwn, map[string]string{
+			fixtureOwn + "/cgroup.subtree_control": "memory pids cpu\n",
+		})
+		tree.hasCPU = true
+		tree.hasKill = true
+		cg, err := host.newCgroup(&Limits{MemoryBytes: 512 << 20, MaxProcesses: 64, CPUQuotaPercent: 200})
+		if err != nil {
+			t.Fatalf("newCgroup with cpu.max: %v", err)
+		}
+		data, err := tree.ReadFile(path.Join(cg.name, "cpu.max"))
+		if err != nil || string(data) != "200000 100000" {
+			t.Fatalf("cpu.max = (%q, %v), want \"200000 100000\"", string(data), err)
+		}
+		if err := cg.kill(); err != nil {
+			t.Fatalf("cg.kill: %v", err)
+		}
+		killData, err := tree.ReadFile(path.Join(cg.name, "cgroup.kill"))
+		if err != nil || string(killData) != "1" {
+			t.Fatalf("cgroup.kill = (%q, %v), want \"1\"", string(killData), err)
+		}
+	})
 }
 
 func undelegatedUnit(procs string) map[string]string {

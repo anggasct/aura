@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,32 +20,48 @@ import (
 
 func negotiate() (Primitives, error) {
 	cgroupV2, cgroupDetail := cgroupV2Available()
+	userns, usernsDetail := usernsProbe()
 	return Primitives{
-		UserNamespace: usernsAvailable(),
-		PidNamespace:  pidNamespaceAvailable(os.DirFS(procRoot)),
-		Seccomp:       seccompAvailable(),
-		CgroupV2:      cgroupV2,
-		Landlock:      landlockAvailable(),
-		ProcessGroups: true,
-		CgroupDetail:  cgroupDetail,
+		UserNamespace:       userns,
+		PidNamespace:        pidNamespaceAvailable(os.DirFS(procRoot)),
+		Seccomp:             seccompAvailable(),
+		CgroupV2:            cgroupV2,
+		Landlock:            landlockAvailable(),
+		ProcessGroups:       true,
+		CgroupDetail:        cgroupDetail,
+		UserNamespaceDetail: usernsDetail,
 	}, nil
 }
 
+const (
+	usernsAppArmorHint = "unprivileged user namespaces restricted; install deploy/apparmor/aura-browser-launcher on Ubuntu 23.10+"
+)
+
 func usernsAvailable() bool {
+	ok, _ := usernsProbe()
+	return ok
+}
+
+func usernsProbe() (available bool, detail string) {
 	data, err := os.ReadFile("/proc/sys/user/max_user_namespaces")
 	if err != nil {
-		return false
+		return false, "user namespace limit unreadable"
 	}
 	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
 	if err != nil || n <= 0 {
-		return false
+		return false, "user namespaces disabled by max_user_namespaces"
 	}
 	if gate, err := os.ReadFile("/proc/sys/kernel/unprivileged_userns_clone"); err == nil {
 		if strings.TrimSpace(string(gate)) == "0" {
-			return false
+			return false, "unprivileged user namespaces disabled by kernel sysctl"
 		}
 	}
-	return usernsSyscallPermitted()
+	return usernsFunctionalProbe()
+}
+
+func usernsSyscallPermitted() bool {
+	ok, _ := usernsFunctionalProbe()
+	return ok
 }
 
 const procRoot = "/proc"
@@ -63,14 +78,51 @@ func pidNamespaceAvailable(proc fs.FS) bool {
 	return err == nil && n > 0
 }
 
-func usernsSyscallPermitted() bool {
-	result := make(chan error, 1)
-	go func() {
-		runtime.LockOSThread()
-		result <- unix.Unshare(unix.CLONE_NEWUSER)
-	}()
-	err := <-result
-	return !errors.Is(err, unix.EPERM) && !errors.Is(err, unix.ENOSPC)
+func resolveTrueBinary() string {
+	for _, candidate := range []string{"/bin/true", "/usr/bin/true"} {
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func usernsFunctionalProbe() (available bool, detail string) {
+	bin := resolveTrueBinary()
+	if bin == "" {
+		return false, "functional user namespace probe binary unavailable"
+	}
+	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return false, "functional user namespace probe failed"
+	}
+	defer func() { _ = devNull.Close() }()
+	fd := devNull.Fd()
+	pid, err := syscall.ForkExec(bin, []string{bin}, &syscall.ProcAttr{
+		Files: []uintptr{fd, fd, fd},
+		Sys: &syscall.SysProcAttr{
+			Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNET,
+			UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+			GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
+		},
+	})
+	if err != nil {
+		if errors.Is(err, unix.EPERM) || errors.Is(err, syscall.EPERM) {
+			return false, usernsAppArmorHint
+		}
+		return false, "functional user namespace probe failed"
+	}
+	var status syscall.WaitStatus
+	for {
+		_, waitErr := syscall.Wait4(pid, &status, 0, nil)
+		if errors.Is(waitErr, syscall.EINTR) {
+			continue
+		}
+		if waitErr != nil || !status.Exited() || status.ExitStatus() != 0 {
+			return false, "functional user namespace probe failed"
+		}
+		return true, ""
+	}
 }
 
 func cgroupV2Available() (available bool, detail string) {

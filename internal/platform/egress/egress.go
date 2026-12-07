@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 )
@@ -174,11 +175,135 @@ func rejectIP(ip net.IP) error {
 	return nil
 }
 
+func ValidateIP(ip net.IP) error {
+	if len(ip) == 0 {
+		return Errorf(ErrorCodeEgressDenied, "empty IP address")
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return Errorf(ErrorCodeEgressDenied, "invalid IP address")
+	}
+	canonical := net.IP(addr.Unmap().AsSlice())
+	if err := rejectIP(canonical); err != nil {
+		return Errorf(ErrorCodeEgressDenied, "%v", err)
+	}
+	return nil
+}
+
+func ResolveAndValidateHost(ctx context.Context, host string, resolver Resolver) ([]net.IP, error) {
+	if resolver == nil {
+		resolver = systemResolver{}
+	}
+	trimmed := strings.TrimSpace(host)
+	if trimmed == "" || trimmed != host {
+		return nil, Errorf(ErrorCodeEgressDenied, "invalid empty or whitespace host")
+	}
+	if strings.ContainsAny(trimmed, "[]%") {
+		return nil, Errorf(ErrorCodeEgressDenied, "invalid host %q", host)
+	}
+	if addr, err := netip.ParseAddr(trimmed); err == nil {
+		if addr.Zone() != "" {
+			return nil, Errorf(ErrorCodeEgressDenied, "IPv6 zone identifier is not allowed")
+		}
+		canonical := net.IP(addr.Unmap().AsSlice())
+		if err := ValidateIP(canonical); err != nil {
+			return nil, err
+		}
+		return []net.IP{canonical}, nil
+	}
+	lookupHost := strings.TrimSuffix(trimmed, ".")
+	if lookupHost == "" {
+		return nil, Errorf(ErrorCodeEgressDenied, "invalid host %q", host)
+	}
+	ips, err := resolver.LookupIP(ctx, lookupHost)
+	if err != nil {
+		return nil, Errorf(ErrorCodeEgressDenied, "cannot resolve %q: %v", lookupHost, err)
+	}
+	if len(ips) == 0 {
+		return nil, Errorf(ErrorCodeEgressDenied, "no addresses for %q", lookupHost)
+	}
+	validated := make([]net.IP, 0, len(ips))
+	for _, rawIP := range ips {
+		addr, ok := netip.AddrFromSlice(rawIP)
+		if !ok {
+			return nil, Errorf(ErrorCodeEgressDenied, "%q resolved to an invalid address", lookupHost)
+		}
+		canonical := net.IP(addr.Unmap().AsSlice())
+		if err := ValidateIP(canonical); err != nil {
+			return nil, Errorf(ErrorCodeEgressDenied, "%q resolves to a rejected address: %v", lookupHost, err)
+		}
+		validated = append(validated, canonical)
+	}
+	return validated, nil
+}
+
+const (
+	defaultPinnedDialBudget = 10 * time.Second
+	minPerIPDialTimeout     = 2 * time.Second
+)
+
+func DialPinned(ctx context.Context, network, host string, port int, resolver Resolver, totalBudget time.Duration) (net.Conn, net.IP, error) {
+	if port < 1 || port > 65535 {
+		return nil, nil, Errorf(ErrorCodeEgressDenied, "invalid port %d", port)
+	}
+	if totalBudget <= 0 {
+		totalBudget = defaultPinnedDialBudget
+	}
+	budgetCtx, cancel := context.WithTimeout(ctx, totalBudget)
+	defer cancel()
+	ips, err := ResolveAndValidateHost(budgetCtx, host, resolver)
+	if err != nil {
+		return nil, nil, err
+	}
+	deadline, hasDeadline := budgetCtx.Deadline()
+	portStr := strconv.Itoa(port)
+	var lastErr error
+	for i, ip := range ips {
+		if err := budgetCtx.Err(); err != nil {
+			if lastErr != nil {
+				return nil, nil, lastErr
+			}
+			return nil, nil, err
+		}
+		attemptCtx := budgetCtx
+		var attemptCancel context.CancelFunc
+		if hasDeadline {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				if lastErr != nil {
+					return nil, nil, lastErr
+				}
+				return nil, nil, context.DeadlineExceeded
+			}
+			left := len(ips) - i
+			perAttempt := remaining
+			if left > 1 {
+				share := max(remaining/time.Duration(left), minPerIPDialTimeout)
+				perAttempt = min(remaining, share)
+			}
+			attemptCtx, attemptCancel = context.WithTimeout(budgetCtx, perAttempt)
+		}
+		dialer := &net.Dialer{}
+		conn, dialErr := dialer.DialContext(attemptCtx, network, net.JoinHostPort(ip.String(), portStr))
+		if attemptCancel != nil {
+			attemptCancel()
+		}
+		if dialErr == nil {
+			return conn, ip, nil
+		}
+		lastErr = dialErr
+	}
+	return nil, nil, lastErr
+}
+
 func rejectPrivateServiceIP(ip net.IP, allowLoopback bool) error {
 	return rejectCommonBlockedIP(ip, allowLoopback)
 }
 
 func rejectCommonBlockedIP(ip net.IP, allowLoopback bool) error {
+	if addr, ok := netip.AddrFromSlice(ip); ok {
+		ip = net.IP(addr.Unmap().AsSlice())
+	}
 	for _, blocked := range cloudMetadataIPs {
 		if ip.Equal(blocked) {
 			return fmt.Errorf("cloud metadata address %s", ip)

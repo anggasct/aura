@@ -13,6 +13,7 @@ func Report(tb testing.TB, enabled ...string) capability.Report {
 	dependencies := capability.Dependencies{
 		capability.DependencyProcessContainment: true,
 		capability.DependencyInterpreterRuntime: true,
+		capability.DependencyBrowserRuntime:     true,
 	}
 	report, err := registry.Resolve(build(tb, names), enabled, dependencies)
 	if err != nil {
@@ -52,7 +53,7 @@ func registered(tb testing.TB) (registry capability.Registry, names []string) {
 
 func build(tb testing.TB, compiled []string) capability.Build {
 	tb.Helper()
-	built, err := capability.NewBuild(string(capability.ProfileExecLinux), compiled, "linux")
+	built, err := capability.NewBuild(string(capability.ProfileNativeLinux), compiled, "linux")
 	if err != nil {
 		tb.Fatalf("capability build: %v", err)
 	}

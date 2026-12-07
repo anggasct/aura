@@ -9,11 +9,18 @@ const (
 	ProfileReadOnly    Profile = "read_only"
 	ProfileConnector   Profile = "connector"
 	ProfileInterpreter Profile = "interpreter"
+	ProfileBrowser     Profile = "browser"
+
+	browserMinMemoryBytes     = 256 << 20
+	browserMinProcesses       = 32
+	browserMinOpenFiles       = 256
+	browserMinRunDirBytes     = 64 << 20
+	browserMaxCPUQuotaPercent = 1600
 )
 
 func (p Profile) validate() error {
 	switch p {
-	case ProfileBase, ProfileReadOnly, ProfileConnector, ProfileInterpreter:
+	case ProfileBase, ProfileReadOnly, ProfileConnector, ProfileInterpreter, ProfileBrowser:
 		return nil
 	default:
 		return Errorf(ErrorCodeInvalidArgument, "unknown sandbox profile")
@@ -29,9 +36,17 @@ func (p Profile) scratchDir() bool {
 }
 
 func (p Profile) requireLimits(limits *Limits) error {
-	if p != ProfileInterpreter {
+	switch p {
+	case ProfileInterpreter:
+		return requireInterpreterLimits(limits)
+	case ProfileBrowser:
+		return requireBrowserLimits(limits)
+	default:
 		return nil
 	}
+}
+
+func requireInterpreterLimits(limits *Limits) error {
 	switch {
 	case limits.MemoryBytes <= 0:
 		return Errorf(ErrorCodeInvalidArgument, "interpreter profile requires a memory limit")
@@ -47,6 +62,25 @@ func (p Profile) requireLimits(limits *Limits) error {
 		return Errorf(ErrorCodeInvalidArgument, "interpreter profile requires an output limit")
 	case limits.RunDirBytes <= 0:
 		return Errorf(ErrorCodeInvalidArgument, "interpreter profile requires a run directory limit")
+	default:
+		return nil
+	}
+}
+
+func requireBrowserLimits(limits *Limits) error {
+	switch {
+	case limits.MemoryBytes < browserMinMemoryBytes:
+		return Errorf(ErrorCodeInvalidArgument, "browser profile requires a memory limit of at least 256MiB")
+	case limits.MaxProcesses < browserMinProcesses:
+		return Errorf(ErrorCodeInvalidArgument, "browser profile requires a process limit of at least 32")
+	case limits.FileBytes <= 0:
+		return Errorf(ErrorCodeInvalidArgument, "browser profile requires a file size limit")
+	case limits.MaxOpenFiles < browserMinOpenFiles:
+		return Errorf(ErrorCodeInvalidArgument, "browser profile requires an open file limit of at least 256")
+	case limits.RunDirBytes < browserMinRunDirBytes:
+		return Errorf(ErrorCodeInvalidArgument, "browser profile requires a run directory limit of at least 64MiB")
+	case limits.CPUQuotaPercent < 0 || limits.CPUQuotaPercent > browserMaxCPUQuotaPercent:
+		return Errorf(ErrorCodeInvalidArgument, "browser profile cpu_quota_percent must be between 0 and 1600")
 	default:
 		return nil
 	}

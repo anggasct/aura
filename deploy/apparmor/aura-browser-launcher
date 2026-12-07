@@ -1,0 +1,12 @@
+# AppArmor profile for Aura on Ubuntu 23.10+ (kernel.apparmor_restrict_unprivileged_userns=1).
+# Install as root:
+#   sudo install -m 0644 deploy/apparmor/aura-browser-launcher /etc/apparmor.d/aura-browser-launcher
+#   sudo apparmor_parser -r /etc/apparmor.d/aura-browser-launcher
+# Adjust the binary path below if aura is installed outside /usr/local/bin or /home/*/.local/bin.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile aura-browser-launcher /{usr/local/bin,home/*/.local/bin}/aura flags=(unconfined) {
+  userns,
+}

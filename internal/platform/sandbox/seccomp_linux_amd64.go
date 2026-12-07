@@ -23,28 +23,48 @@ const (
 	seccompOffsetArgs     = 16
 	seccompArgStride      = 8
 	seccompMaxJump        = math.MaxUint8
+	seccompAllowChunkMax  = seccompMaxJump - 1
 	seccompNamespaceFlags = unix.CLONE_NEWNS | unix.CLONE_NEWCGROUP | unix.CLONE_NEWUTS | unix.CLONE_NEWIPC |
 		unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWNET | unix.CLONE_NEWTIME
 	seccompRenameAllowedFlags = unix.RENAME_NOREPLACE | unix.RENAME_EXCHANGE
+	browserSocketTypeMask     = ^uint32(unix.SOCK_NONBLOCK | unix.SOCK_CLOEXEC)
+	browserCloneAllowedFlags  = unix.CLONE_VM | unix.CLONE_FS | unix.CLONE_FILES | unix.CLONE_SIGHAND |
+		unix.CLONE_VFORK | unix.CLONE_THREAD | unix.CLONE_SYSVSEM | unix.CLONE_SETTLS |
+		unix.CLONE_PARENT_SETTID | unix.CLONE_CHILD_CLEARTID | unix.CLONE_CHILD_SETTID |
+		unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWNET | unix.CLONE_NEWNS |
+		uint32(unix.SIGCHLD)
+	browserUnshareAllowedFlags uint32 = unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWNET | unix.CLONE_NEWNS | unix.CLONE_FS | unix.CLONE_FILES
 )
 
 type seccompCheckKind int
 
 const (
 	checkArgEquals seccompCheckKind = iota
+	checkArgEquals64
+	checkArgIn64
 	checkArgNotIn
 	checkMaskClear
 	checkMaskSet
+	checkArgMaskedEquals64
 )
 
 type seccompCheck struct {
 	kind   seccompCheckKind
 	arg    int
+	mask   uint32
 	values []uint32
 }
 
 func argEquals(arg int, value uint32) seccompCheck {
 	return seccompCheck{kind: checkArgEquals, arg: arg, values: []uint32{value}}
+}
+
+func arg0Equals64(value uint32) seccompCheck {
+	return seccompCheck{kind: checkArgEquals64, arg: 0, values: []uint32{value}}
+}
+
+func argIn64(arg int, values ...uint32) seccompCheck {
+	return seccompCheck{kind: checkArgIn64, arg: arg, values: values}
 }
 
 func argNotIn(arg int, values ...uint32) seccompCheck {
@@ -59,14 +79,37 @@ func maskSet(arg int, mask uint32) seccompCheck {
 	return seccompCheck{kind: checkMaskSet, arg: arg, values: []uint32{mask}}
 }
 
-type seccompRule struct {
-	nr     int
-	errno  uint32
+func argMaskedIn64(arg int, mask uint32, values ...uint32) seccompCheck {
+	return seccompCheck{kind: checkArgMaskedEquals64, arg: arg, mask: mask, values: values}
+}
+
+type seccompBranch struct {
 	checks []seccompCheck
+	action uint32
+}
+
+func matchAllow(checks ...seccompCheck) seccompBranch {
+	return seccompBranch{checks: checks, action: unix.SECCOMP_RET_ALLOW}
+}
+
+func matchErrno(errno syscall.Errno, checks ...seccompCheck) seccompBranch {
+	return seccompBranch{checks: checks, action: unix.SECCOMP_RET_ERRNO | (uint32(errno) & unix.SECCOMP_RET_DATA)}
+}
+
+type seccompRule struct {
+	nr             int
+	errno          uint32
+	checks         []seccompCheck
+	branches       []seccompBranch
+	fallbackAction uint32
 }
 
 func allowWhen(nr int, checks ...seccompCheck) seccompRule {
 	return seccompRule{nr: nr, checks: checks}
+}
+
+func allowAnyOf(nr int, fallbackAction uint32, branches ...seccompBranch) seccompRule {
+	return seccompRule{nr: nr, branches: branches, fallbackAction: fallbackAction}
 }
 
 func failWith(nr int, errno syscall.Errno) seccompRule {
@@ -136,6 +179,28 @@ func interpreterAdditions() []int {
 	}
 }
 
+func browserAdditions() []int {
+	return []int{
+		unix.SYS_ACCEPT, unix.SYS_ACCEPT4, unix.SYS_BIND, unix.SYS_CONNECT, unix.SYS_LISTEN,
+		unix.SYS_GETSOCKNAME, unix.SYS_GETPEERNAME, unix.SYS_GETSOCKOPT, unix.SYS_SETSOCKOPT, unix.SYS_SHUTDOWN,
+		unix.SYS_SENDTO, unix.SYS_RECVFROM, unix.SYS_SENDMSG, unix.SYS_RECVMSG,
+		unix.SYS_EPOLL_PWAIT, unix.SYS_EVENTFD2, unix.SYS_SIGNALFD4,
+		unix.SYS_TIMERFD_CREATE, unix.SYS_TIMERFD_SETTIME, unix.SYS_TIMERFD_GETTIME,
+		unix.SYS_CAPGET, unix.SYS_CAPSET, unix.SYS_CHROOT, unix.SYS_SECCOMP, unix.SYS_MEMFD_CREATE,
+		unix.SYS_TGKILL, unix.SYS_KILL, unix.SYS_FSYNC, unix.SYS_FDATASYNC,
+		unix.SYS_FALLOCATE, unix.SYS_FLOCK, unix.SYS_WAITID,
+		unix.SYS_PREADV2, unix.SYS_PWRITEV2,
+		unix.SYS_INOTIFY_INIT1, unix.SYS_INOTIFY_ADD_WATCH, unix.SYS_INOTIFY_RM_WATCH,
+		unix.SYS_SCHED_GETSCHEDULER, unix.SYS_SCHED_GETPARAM, unix.SYS_SCHED_SETSCHEDULER,
+		unix.SYS_SCHED_GET_PRIORITY_MIN, unix.SYS_SCHED_GET_PRIORITY_MAX,
+		unix.SYS_GETPRIORITY, unix.SYS_SETPRIORITY,
+		unix.SYS_SETPGID, unix.SYS_GETPGID, unix.SYS_SETSID, unix.SYS_GETSID,
+		unix.SYS_SYMLINK, unix.SYS_SYMLINKAT, unix.SYS_LINK, unix.SYS_LINKAT,
+		unix.SYS_SHMGET, unix.SYS_SHMAT, unix.SYS_SHMDT, unix.SYS_SHMCTL,
+		unix.SYS_SENDFILE, unix.SYS_COPY_FILE_RANGE, unix.SYS_RESTART_SYSCALL,
+	}
+}
+
 func failAll(errno syscall.Errno, calls ...int) []seccompRule {
 	rules := make([]seccompRule, 0, len(calls))
 	for _, nr := range calls {
@@ -155,6 +220,43 @@ func interpreterProfile() seccompProfile {
 	rules = append(rules, failAll(syscall.EACCES, unix.SYS_SOCKET, unix.SYS_CONNECT, unix.SYS_BIND)...)
 	rules = append(rules, failAll(syscall.ENOSYS, unix.SYS_IO_URING_SETUP, unix.SYS_PIDFD_OPEN, unix.SYS_PIDFD_SEND_SIGNAL, unix.SYS_OPEN)...)
 	rules = append(rules, failAll(syscall.EPERM, metadataSyscalls()...)...)
+	return seccompProfile{allow: allow, rules: rules}
+}
+
+func browserProfile() seccompProfile {
+	allow := append(baseSyscalls(), browserAdditions()...)
+	rules := append(sharedRules(),
+		allowAnyOf(unix.SYS_SOCKET, unix.SECCOMP_RET_KILL_PROCESS,
+			matchAllow(
+				arg0Equals64(unix.AF_INET),
+				argMaskedIn64(1, browserSocketTypeMask, unix.SOCK_STREAM),
+			),
+			matchAllow(
+				arg0Equals64(unix.AF_UNIX),
+				argMaskedIn64(1, browserSocketTypeMask, unix.SOCK_STREAM, unix.SOCK_DGRAM, unix.SOCK_SEQPACKET),
+			),
+			matchErrno(syscall.EAFNOSUPPORT, arg0Equals64(unix.AF_INET6)),
+			matchErrno(syscall.EACCES, arg0Equals64(unix.AF_NETLINK)),
+		),
+		allowWhen(unix.SYS_SOCKETPAIR,
+			arg0Equals64(unix.AF_UNIX),
+			argMaskedIn64(1, browserSocketTypeMask, unix.SOCK_STREAM, unix.SOCK_DGRAM, unix.SOCK_SEQPACKET),
+		),
+		allowWhen(unix.SYS_CLONE, maskClear(0, ^browserCloneAllowedFlags)),
+		allowWhen(unix.SYS_UNSHARE, maskClear(0, ^browserUnshareAllowedFlags)),
+		allowAnyOf(unix.SYS_PRCTL, unix.SECCOMP_RET_ERRNO|uint32(syscall.EPERM),
+			matchAllow(argIn64(0,
+				unix.PR_SET_NAME, unix.PR_GET_NAME,
+				unix.PR_SET_NO_NEW_PRIVS, unix.PR_GET_NO_NEW_PRIVS,
+				unix.PR_SET_SECCOMP, unix.PR_GET_SECCOMP,
+				unix.PR_SET_DUMPABLE, unix.PR_GET_DUMPABLE,
+				unix.PR_SET_PDEATHSIG, unix.PR_CAPBSET_READ,
+				unix.PR_SET_TIMERSLACK, unix.PR_SET_VMA,
+			)),
+		),
+		failWith(unix.SYS_LANDLOCK_CREATE_RULESET, syscall.ENOSYS),
+		failWith(unix.SYS_IO_URING_SETUP, syscall.ENOSYS),
+	)
 	return seccompProfile{allow: allow, rules: rules}
 }
 
@@ -178,6 +280,8 @@ func buildProfile(profile Profile, pid uint32) (seccompProfile, error) {
 		return seccompProfile{allow: allow, rules: rules}, nil
 	case ProfileInterpreter:
 		return interpreterProfile(), nil
+	case ProfileBrowser:
+		return browserProfile(), nil
 	default:
 		return seccompProfile{}, Errorf(ErrorCodeInvalidArgument, "unknown sandbox profile")
 	}
@@ -198,10 +302,7 @@ func buildSeccompFilter(profile *seccompProfile) ([]unix.SockFilter, error) {
 		}
 		seen[nr] = struct{}{}
 	}
-	if len(profile.allow) > seccompMaxJump {
-		return nil, Errorf(ErrorCodeSandboxInitFailed, "seccomp allowlist exceeds the jump range")
-	}
-	filter := make([]unix.SockFilter, 0, len(profile.allow)+8*len(profile.rules)+8)
+	filter := make([]unix.SockFilter, 0, len(profile.allow)+16*len(profile.rules)+16)
 	filter = append(filter,
 		bpfStmt(unix.BPF_LD|unix.BPF_W|unix.BPF_ABS, seccompOffsetArch),
 		bpfJump(unix.BPF_JMP|unix.BPF_JEQ|unix.BPF_K, unix.AUDIT_ARCH_X86_64, 1, 0),
@@ -215,17 +316,31 @@ func buildSeccompFilter(profile *seccompProfile) ([]unix.SockFilter, error) {
 		}
 		filter = append(filter, block...)
 	}
-	for i, nr := range profile.allow {
-		filter = append(filter, bpfJump(unix.BPF_JMP|unix.BPF_JEQ|unix.BPF_K, uint32(nr), uint8(len(profile.allow)-i), 0))
+	if len(profile.allow) == 0 {
+		filter = append(filter, bpfStmt(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_KILL_PROCESS))
+		return filter, nil
 	}
-	filter = append(filter,
-		bpfStmt(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_KILL_PROCESS),
-		bpfStmt(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_ALLOW),
-	)
+	for start := 0; start < len(profile.allow); start += seccompAllowChunkMax {
+		end := min(start+seccompAllowChunkMax, len(profile.allow))
+		chunk := profile.allow[start:end]
+		isLast := end == len(profile.allow)
+		for i, nr := range chunk {
+			filter = append(filter, bpfJump(unix.BPF_JMP|unix.BPF_JEQ|unix.BPF_K, uint32(nr), uint8(len(chunk)-i), 0))
+		}
+		if isLast {
+			filter = append(filter, bpfStmt(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_KILL_PROCESS))
+		} else {
+			filter = append(filter, bpfStmt(unix.BPF_JMP|unix.BPF_JA, 1))
+		}
+		filter = append(filter, bpfStmt(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_ALLOW))
+	}
 	return filter, nil
 }
 
 func ruleBlock(rule *seccompRule) ([]unix.SockFilter, error) {
+	if len(rule.branches) > 0 {
+		return multiBranchBlock(rule)
+	}
 	if rule.errno != 0 {
 		return errnoBlock(rule), nil
 	}
@@ -239,64 +354,128 @@ func errnoBlock(rule *seccompRule) []unix.SockFilter {
 	}
 }
 
-func checkedBlock(rule *seccompRule) ([]unix.SockFilter, error) {
-	size := 2
-	for _, check := range rule.checks {
-		size += check.length()
+func multiBranchBlock(rule *seccompRule) ([]unix.SockFilter, error) {
+	totalBody := 1
+	branchLengths := make([]int, len(rule.branches))
+	for i, branch := range rule.branches {
+		blen := 1
+		for _, check := range branch.checks {
+			blen += check.length()
+		}
+		if blen > seccompMaxJump {
+			return nil, Errorf(ErrorCodeSandboxInitFailed, "seccomp branch exceeds the jump range")
+		}
+		branchLengths[i] = blen
+		totalBody += blen
 	}
-	if size > seccompMaxJump {
+	if totalBody > seccompMaxJump {
 		return nil, Errorf(ErrorCodeSandboxInitFailed, "seccomp rule exceeds the jump range")
 	}
-	killAt := size - 1
-	block := make([]unix.SockFilter, 0, size+1)
-	block = append(block, bpfJump(unix.BPF_JMP|unix.BPF_JEQ|unix.BPF_K, uint32(rule.nr), 0, uint8(size)))
-	for _, check := range rule.checks {
-		block = append(block, check.instructions(len(block)-1, killAt)...)
+	fallback := rule.fallbackAction
+	if fallback == 0 {
+		fallback = unix.SECCOMP_RET_KILL_PROCESS
 	}
-	block = append(block,
-		bpfStmt(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_ALLOW),
-		bpfStmt(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_KILL_PROCESS),
-	)
+	block := make([]unix.SockFilter, 0, totalBody+1)
+	block = append(block, bpfJump(unix.BPF_JMP|unix.BPF_JEQ|unix.BPF_K, uint32(rule.nr), 0, uint8(totalBody)))
+	offset := 0
+	for i, branch := range rule.branches {
+		failAt := offset + branchLengths[i]
+		for _, check := range branch.checks {
+			block = append(block, check.instructions(len(block)-1, failAt)...)
+		}
+		block = append(block, bpfStmt(unix.BPF_RET|unix.BPF_K, branch.action))
+		offset = failAt
+	}
+	block = append(block, bpfStmt(unix.BPF_RET|unix.BPF_K, fallback))
 	return block, nil
+}
+
+func checkedBlock(rule *seccompRule) ([]unix.SockFilter, error) {
+	return multiBranchBlock(&seccompRule{
+		nr:             rule.nr,
+		branches:       []seccompBranch{matchAllow(rule.checks...)},
+		fallbackAction: unix.SECCOMP_RET_KILL_PROCESS,
+	})
 }
 
 func (c seccompCheck) length() int {
 	switch c.kind {
 	case checkArgNotIn:
 		return 1 + len(c.values)
-	case checkMaskClear:
+	case checkArgEquals64, checkMaskClear:
 		return 4
+	case checkArgIn64:
+		return 3 + len(c.values)
+	case checkArgMaskedEquals64:
+		return 4 + len(c.values)
 	default:
 		return 2
 	}
 }
 
-func (c seccompCheck) instructions(base, killAt int) []unix.SockFilter {
-	toKill := func(position int) uint8 { return uint8(killAt - (base + position) - 1) }
-	load := bpfStmt(unix.BPF_LD|unix.BPF_W|unix.BPF_ABS, uint32(seccompOffsetArgs+seccompArgStride*c.arg))
+func (c seccompCheck) instructions(base, failAt int) []unix.SockFilter {
+	toFail := func(position int) uint8 { return uint8(failAt - (base + position) - 1) }
+	loadLo := bpfStmt(unix.BPF_LD|unix.BPF_W|unix.BPF_ABS, uint32(seccompOffsetArgs+seccompArgStride*c.arg))
+	loadHi := bpfStmt(unix.BPF_LD|unix.BPF_W|unix.BPF_ABS, uint32(seccompOffsetArgs+seccompArgStride*c.arg+4))
 	jeq := uint16(unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K)
 	jset := uint16(unix.BPF_JMP | unix.BPF_JSET | unix.BPF_K)
 	switch c.kind {
 	case checkArgEquals:
-		return []unix.SockFilter{load, bpfJump(jeq, c.values[0], 0, toKill(1))}
-	case checkArgNotIn:
-		out := []unix.SockFilter{load}
+		return []unix.SockFilter{loadLo, bpfJump(jeq, c.values[0], 0, toFail(1))}
+	case checkArgEquals64:
+		return []unix.SockFilter{
+			loadHi,
+			bpfJump(jeq, 0, 0, toFail(1)),
+			loadLo,
+			bpfJump(jeq, c.values[0], 0, toFail(3)),
+		}
+	case checkArgIn64:
+		out := make([]unix.SockFilter, 0, 3+len(c.values))
+		out = append(out, loadHi, bpfJump(jeq, 0, 0, toFail(1)), loadLo)
 		for i, value := range c.values {
-			out = append(out, bpfJump(jeq, value, toKill(1+i), 0))
+			remaining := len(c.values) - 1 - i
+			if remaining > 0 {
+				out = append(out, bpfJump(jeq, value, uint8(remaining), 0))
+			} else {
+				out = append(out, bpfJump(jeq, value, 0, toFail(3+i)))
+			}
+		}
+		return out
+	case checkArgNotIn:
+		out := make([]unix.SockFilter, 0, 1+len(c.values))
+		out = append(out, loadLo)
+		for i, value := range c.values {
+			out = append(out, bpfJump(jeq, value, toFail(1+i), 0))
 		}
 		return out
 	case checkMaskClear:
-		loadHi := bpfStmt(unix.BPF_LD|unix.BPF_W|unix.BPF_ABS, uint32(seccompOffsetArgs+seccompArgStride*c.arg+4))
 		return []unix.SockFilter{
 			loadHi,
-			bpfJump(jeq, 0, 0, toKill(1)),
-			load,
-			bpfJump(jset, c.values[0], toKill(3), 0),
+			bpfJump(jeq, 0, 0, toFail(1)),
+			loadLo,
+			bpfJump(jset, c.values[0], toFail(3), 0),
 		}
 	case checkMaskSet:
-		return []unix.SockFilter{load, bpfJump(jset, c.values[0], 0, toKill(1))}
+		return []unix.SockFilter{loadLo, bpfJump(jset, c.values[0], 0, toFail(1))}
+	case checkArgMaskedEquals64:
+		out := make([]unix.SockFilter, 0, 4+len(c.values))
+		out = append(out,
+			loadHi,
+			bpfJump(jeq, 0, 0, toFail(1)),
+			loadLo,
+			bpfStmt(unix.BPF_ALU|unix.BPF_AND|unix.BPF_K, c.mask),
+		)
+		for i, value := range c.values {
+			remaining := len(c.values) - 1 - i
+			if remaining > 0 {
+				out = append(out, bpfJump(jeq, value, uint8(remaining), 0))
+			} else {
+				out = append(out, bpfJump(jeq, value, 0, toFail(4+i)))
+			}
+		}
+		return out
 	default:
-		return []unix.SockFilter{load, bpfStmt(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_KILL_PROCESS)}
+		return []unix.SockFilter{loadLo, bpfStmt(unix.BPF_RET|unix.BPF_K, unix.SECCOMP_RET_KILL_PROCESS)}
 	}
 }
 

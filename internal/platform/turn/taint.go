@@ -124,18 +124,27 @@ func (m TaintMark) label() string {
 	}
 }
 
+func toolResultHasHostAttribution(toolName string) bool {
+	switch toolName {
+	case "web_fetch", "browser_navigate", "browser_screenshot", "browser_click", "browser_fill":
+		return true
+	default:
+		return false
+	}
+}
+
 func toolResultLabel(detail string) string {
 	toolName, host, hasHost := strings.Cut(strings.TrimSpace(detail), " ")
 	if toolName == "" {
 		return "a tool result"
 	}
 	shownTool := tools.EscapeDisplayText(toolName)
-	if toolName == "web_fetch" && hasHost {
+	if toolResultHasHostAttribution(toolName) && hasHost {
 		host = strings.TrimSpace(host)
 		if ascii, err := idna.Lookup.ToASCII(host); err == nil && ascii != "" {
-			return "a web_fetch result from " + tools.EscapeDisplayText(strings.ToLower(ascii))
+			return "a " + shownTool + " result from " + tools.EscapeDisplayText(strings.ToLower(ascii))
 		}
-		return "a web_fetch result"
+		return "a " + shownTool + " result"
 	}
 	return "a " + shownTool + " result"
 }
