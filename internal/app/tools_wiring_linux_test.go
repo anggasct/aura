@@ -143,7 +143,7 @@ func offered(executor *runtimeadk.BrokerExecutor) []string {
 }
 
 var ungatedTools = []string{
-	"ask_question", "cc_finish_run", "cc_post_message", "cc_read_board", "cc_spawn_worker", "cc_start_run", "cc_update_steps", "cc_verify_proposal",
+	"ask_coordinator", "ask_question", "cc_finish_run", "cc_post_message", "cc_read_board", "cc_spawn_worker", "cc_start_run", "cc_update_steps", "cc_verify_proposal",
 	"email_send", "handoff_to_owner", "kb_read", "kb_search", "workflow_cancel", "workflow_list", "workflow_start", "workflow_status",
 }
 
