@@ -521,5 +521,6 @@ func approvalPromptFromToolBroker(p *toolbroker.ApprovalPrompt) *ApprovalPrompt 
 		StandingGrantAllowed: p.StandingGrantAllowed,
 		ScopedGrantKey:       p.ScopedGrantKey,
 		ScopedGrantLabel:     p.ScopedGrantLabel,
+		Delegation:           p.Delegation.Clone(),
 	}
 }

@@ -199,6 +199,18 @@ func (r staticAgentToolResolver) EffectiveOwnerTools(agentID string) ([]string, 
 	return toolsList, ok
 }
 
+func (r staticAgentToolResolver) EffectiveDelegatedTools(parentAgentID, targetAgentID string) ([]string, bool) {
+	parentTools, ok := r[parentAgentID]
+	if !ok {
+		return nil, false
+	}
+	targetTools, ok := r[targetAgentID]
+	if !ok {
+		return nil, false
+	}
+	return intersectSorted(parentTools, targetTools), true
+}
+
 func TestSpawnResolveAllowedGrantsListsAllowedToolsOnDenial(t *testing.T) {
 	prov := &toolProvider{
 		deps: &ToolProviderDeps{

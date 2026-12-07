@@ -818,6 +818,11 @@ func (x *ADKExecutor) executeBuiltinTool(callCtx context.Context, actx agent.Con
 	if deadline.IsZero() {
 		deadline, _ = callCtx.Deadline()
 	}
+	if deadline.IsZero() {
+		if ctrl := turn.DeadlineControllerFrom(callCtx); ctrl != nil {
+			deadline = ctrl.ExplicitDeadline()
+		}
+	}
 	access := turnAccessFromContext(callCtx)
 	if toolName == auratools.OperationSearchToolName {
 		scoped, err := x.withSearchScope(callCtx, actx.SessionID(), &access)
@@ -837,6 +842,8 @@ func (x *ADKExecutor) executeBuiltinTool(callCtx context.Context, actx agent.Con
 		Origin:              access.origin,
 		ReplyContext:        slices.Clone(access.replyContext),
 		WakeupDepth:         access.wakeupDepth,
+		TurnBudget:          access.turnBudget,
+		Delegation:          access.delegation.Clone(),
 		Unattended:          access.unattended && x.generatesOperation(definition.Name),
 		WebOnlyRelief:       access.webOnlyRelief,
 		ToolName:            definition.Name,

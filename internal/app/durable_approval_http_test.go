@@ -46,15 +46,15 @@ func TestDurableApprovalBridgeHTTPOnlyReachabilityAndSecretScreening(t *testing.
 
 	store := durablesqlite.NewApprovalCardStore(db)
 	bridge := newDurableApprovalBridge(store, nil, nil, nil, nil, clock, slog.New(slog.DiscardHandler))
-	if bridge.Reachable("sess-1", turn.Origin(principal.ChannelHTTP), nil) {
+	if bridge.Reachable("sess-1", turn.Origin(principal.ChannelHTTP), nil, nil) {
 		t.Fatal("Reachable = true when HTTP disabled and no messenger adapters, want false")
 	}
 
 	bridge.httpEnabled = true
-	if !bridge.Reachable("sess-1", turn.Origin(principal.ChannelHTTP), nil) {
+	if !bridge.Reachable("sess-1", turn.Origin(principal.ChannelHTTP), nil, nil) {
 		t.Fatal("Reachable = false when HTTP enabled, want true")
 	}
-	if got := bridge.FullViewLimit("sess-1", turn.Origin(principal.ChannelHTTP), nil); got != tools.ApprovalFullViewLimit {
+	if got := bridge.FullViewLimit("sess-1", turn.Origin(principal.ChannelHTTP), nil, nil); got != tools.ApprovalFullViewLimit {
 		t.Fatalf("FullViewLimit = %d, want %d", got, tools.ApprovalFullViewLimit)
 	}
 

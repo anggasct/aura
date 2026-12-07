@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	kitapproval "github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 type ApprovalCard struct {
@@ -33,6 +35,7 @@ type ApprovalCard struct {
 	ExpiresAt        time.Time
 	ScopedGrantKey   string
 	ScopedGrantLabel string
+	Delegation       *turn.DelegationContext
 	recordAlways     func(context.Context) error
 }
 
@@ -164,6 +167,24 @@ func renderApprovalCard(card *ApprovalCard, width int) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "approval required: %s@%s\n", sanitizeText(card.ToolName), sanitizeText(card.ToolVersion))
+	if card.Delegation != nil {
+		specName := cmp.Or(strings.TrimSpace(card.Delegation.SpecialistName), strings.TrimSpace(card.Delegation.SpecialistAgentID))
+		specID := strings.TrimSpace(card.Delegation.SpecialistAgentID)
+		if specName != "" {
+			if specID != "" && specID != specName {
+				fmt.Fprintf(&b, "  specialist: %s (%s)\n", sanitizeText(specName), sanitizeText(specID))
+			} else {
+				fmt.Fprintf(&b, "  specialist: %s\n", sanitizeText(specName))
+			}
+		}
+		if summary := strings.TrimSpace(card.Delegation.TaskSummary); summary != "" {
+			if childID := strings.TrimSpace(card.Delegation.ChildID); childID != "" {
+				fmt.Fprintf(&b, "  delegated task (%s): %s\n", sanitizeText(childID), sanitizeText(summary))
+			} else {
+				fmt.Fprintf(&b, "  delegated task: %s\n", sanitizeText(summary))
+			}
+		}
+	}
 	switch card.ReasonCode {
 	case approval.ReasonUntrustedTrustGrant:
 		b.WriteString(approval.UntrustedTrustGrantNotice + "\n")

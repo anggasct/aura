@@ -386,6 +386,7 @@ func (b *Broker) resolveBatchGrantDurable(ctx context.Context, scope *durable.Tu
 				StandingGrantAllowed: false,
 				ScopedGrantKey:       "",
 				ScopedGrantLabel:     "",
+				Delegation:           request.Delegation.Clone(),
 			}, nil
 		},
 	})
@@ -485,6 +486,7 @@ func (b *Broker) askBatchCard(ctx context.Context, request *ToolRequest, decisio
 		TaintSource:          taintSourceOf(request),
 		ExpiresAt:            b.absoluteApprovalExpiry(request.Deadline),
 		StandingGrantAllowed: false,
+		Delegation:           request.Delegation.Clone(),
 	}
 	accepted, err := b.decider(ctx, prompt)
 	if err != nil {

@@ -23,27 +23,28 @@ const (
 type TaintSource string
 
 const (
-	TaintSourceOrigin         TaintSource = "origin"
-	TaintSourceClientHistory  TaintSource = "client_history"
-	TaintSourceWorkflowInput  TaintSource = "workflow_input"
-	TaintSourceParentChild    TaintSource = "parent_child"
-	TaintSourceExecBackground TaintSource = "exec_background"
-	TaintSourceCommandCenter  TaintSource = "command_center"
-	TaintSourceScheduleOrigin TaintSource = "schedule_origin"
-	TaintSourceWebOnly        TaintSource = "web_only"
-	TaintSourceKnowledgeScope TaintSource = "knowledge_scope"
-	TaintSourceRelayedInput   TaintSource = "relayed_input"
-	TaintSourceAttachment     TaintSource = "attachment"
-	TaintSourceOtherPrincipal TaintSource = "other_principal"
-	TaintSourceSession        TaintSource = "session"
-	TaintSourceKnowledge      TaintSource = "knowledge"
-	TaintSourceRecall         TaintSource = "recall"
-	TaintSourceSkill          TaintSource = "skill"
-	TaintSourceWorkspace      TaintSource = "workspace"
-	TaintSourceToolResult     TaintSource = "tool_result"
-	TaintSourceLegacy         TaintSource = "legacy"
-	TaintSourceTriggerPayload TaintSource = "trigger_payload"
-	TaintSourceProactive      TaintSource = "proactive"
+	TaintSourceOrigin             TaintSource = "origin"
+	TaintSourceClientHistory      TaintSource = "client_history"
+	TaintSourceWorkflowInput      TaintSource = "workflow_input"
+	TaintSourceParentChild        TaintSource = "parent_child"
+	TaintSourceExecBackground     TaintSource = "exec_background"
+	TaintSourceCommandCenter      TaintSource = "command_center"
+	TaintSourceScheduleOrigin     TaintSource = "schedule_origin"
+	TaintSourceWebOnly            TaintSource = "web_only"
+	TaintSourceKnowledgeScope     TaintSource = "knowledge_scope"
+	TaintSourceRelayedInput       TaintSource = "relayed_input"
+	TaintSourceAttachment         TaintSource = "attachment"
+	TaintSourceOtherPrincipal     TaintSource = "other_principal"
+	TaintSourceSession            TaintSource = "session"
+	TaintSourceKnowledge          TaintSource = "knowledge"
+	TaintSourceRecall             TaintSource = "recall"
+	TaintSourceSkill              TaintSource = "skill"
+	TaintSourceWorkspace          TaintSource = "workspace"
+	TaintSourceToolResult         TaintSource = "tool_result"
+	TaintSourceLegacy             TaintSource = "legacy"
+	TaintSourceTriggerPayload     TaintSource = "trigger_payload"
+	TaintSourceProactive          TaintSource = "proactive"
+	TaintSourceStaffClarification TaintSource = "staff_clarification"
 )
 
 const MaxTaintDetailBytes = 120
@@ -116,6 +117,8 @@ func (m TaintMark) label() string {
 		return "a trigger pre-check script payload"
 	case TaintSourceProactive:
 		return "a proactive background check"
+	case TaintSourceStaffClarification:
+		return "a specialist clarification question"
 	default:
 		return "content from outside your control"
 	}
@@ -170,7 +173,8 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceToolResult,
 		TaintSourceLegacy,
 		TaintSourceTriggerPayload,
-		TaintSourceProactive:
+		TaintSourceProactive,
+		TaintSourceStaffClarification:
 		return true
 	default:
 		return false
@@ -191,7 +195,8 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceRelayedInput,
 		TaintSourceAttachment,
 		TaintSourceTriggerPayload,
-		TaintSourceProactive:
+		TaintSourceProactive,
+		TaintSourceStaffClarification:
 		return true
 	default:
 		return false

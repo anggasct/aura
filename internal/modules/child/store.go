@@ -22,7 +22,7 @@ const selectChildRunColumns = `SELECT id, idempotency_key, parent_session_id, pa
 	result_child_id, result_session_id, result_context_digest, result_durable_key,
 	result_source_range, result_model, result_prompt_version, result_trust,
 	background, suppress_completion_wakeup, agent_id, parent_origin, parent_reply_context_json,
-	parent_wakeup_depth, parent_tainted, parent_taint_source, generation FROM child_run`
+	parent_wakeup_depth, parent_tainted, parent_taint_source, generation, task_summary, parent_agent_id FROM child_run`
 
 type Run struct {
 	ID                       string
@@ -63,6 +63,8 @@ type Run struct {
 	ParentTainted            bool
 	ParentTaintSource        string
 	Generation               int
+	TaskSummary              string
+	ParentAgentID            string
 }
 
 type StoredResult struct {
@@ -189,13 +191,14 @@ func (s *SQLiteStore) InsertRun(ctx context.Context, run *Run) error {
 			child_session_id, durable_key, context_digest, grants_json, budget_json,
 			state, deadline, created_at, updated_at,
 			background, suppress_completion_wakeup, agent_id, parent_origin, parent_reply_context_json,
-			parent_wakeup_depth, parent_tainted, parent_taint_source, generation
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			parent_wakeup_depth, parent_tainted, parent_taint_source, generation, task_summary, parent_agent_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID, run.IdempotencyKey, run.ParentSessionID, run.ParentTurnID, run.ParentInvocation,
 		run.ChildSessionID, run.DurableKey, run.ContextDigest, run.GrantsJSON, run.BudgetJSON,
 		run.State, sqlite.FormatTime(run.Deadline.UTC()), sqlite.FormatTime(run.CreatedAt.UTC()), sqlite.FormatTime(run.UpdatedAt.UTC()),
 		boolToInt(run.Background), boolToInt(run.SuppressCompletionWakeup), run.AgentID, run.ParentOrigin, run.ParentReplyContextJSON,
 		run.ParentWakeupDepth, boolToInt(run.ParentTainted), nullableText(run.ParentTaintSource), generation,
+		run.TaskSummary, run.ParentAgentID,
 	)
 	if err != nil {
 		if isConstraintUnique(err) {
@@ -224,6 +227,7 @@ func scanRun(rows *sql.Rows) (Run, error) {
 		&resultSourceRange, &resultModel, &resultPromptVersion, &resultTrust,
 		&background, &suppressWakeup, &run.AgentID, &run.ParentOrigin, &run.ParentReplyContextJSON,
 		&run.ParentWakeupDepth, &parentTainted, &parentTaintSource, &run.Generation,
+		&run.TaskSummary, &run.ParentAgentID,
 	); err != nil {
 		return Run{}, sqlite.Classify(fmt.Errorf("scan child run: %w", err))
 	}
@@ -921,6 +925,135 @@ func (s *SQLiteStore) ActiveForParent(ctx context.Context, parentSessionID strin
 		return nil, sqlite.Classify(fmt.Errorf("list active child runs: %w", err))
 	}
 	return runs, nil
+}
+
+type CancelTarget struct {
+	ChildID    string
+	DurableKey string
+	State      string
+}
+
+func (s *SQLiteStore) ActiveForParentTurn(ctx context.Context, parentSessionID, parentTurnID string) ([]Run, error) {
+	if s == nil || s.db == nil {
+		return nil, errNilArgument("db")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		selectChildRunColumns+` WHERE parent_session_id = ? AND parent_turn_id = ? AND state IN ('queued','running') ORDER BY created_at, id`,
+		parentSessionID, parentTurnID,
+	)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list active child runs for turn: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	runs := []Run{}
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list active child runs for turn: %w", err))
+	}
+	return runs, nil
+}
+
+func (s *SQLiteStore) ListByParentSession(ctx context.Context, parentSessionID, state string, limit int) ([]Run, error) {
+	if s == nil || s.db == nil {
+		return nil, errNilArgument("db")
+	}
+	if limit <= 0 {
+		return nil, Errorf(ErrorCodeInvalidArgument, "child list limit must be positive")
+	}
+	query := selectChildRunColumns + ` WHERE 1 = 1`
+	args := []any{}
+	if strings.TrimSpace(parentSessionID) != "" {
+		query += ` AND parent_session_id = ?`
+		args = append(args, strings.TrimSpace(parentSessionID))
+	}
+	if state != "" {
+		if !ValidState(state) {
+			return nil, Errorf(ErrorCodeInvalidArgument, "child run state is not valid")
+		}
+		query += ` AND state = ?`
+		args = append(args, state)
+	}
+	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list child runs by parent: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	runs := []Run{}
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list child runs by parent: %w", err))
+	}
+	return runs, nil
+}
+
+func (s *SQLiteStore) PrepareCancelOne(ctx context.Context, parentSessionID, childID string, now time.Time) (CancelTarget, error) {
+	if s == nil || s.db == nil {
+		return CancelTarget{}, errNilArgument("db")
+	}
+	run, found, err := s.GetRun(ctx, strings.TrimSpace(childID))
+	if err != nil {
+		return CancelTarget{}, err
+	}
+	if !found {
+		return CancelTarget{}, Errorf(ErrorCodeChildNotFound, "child is not found")
+	}
+	if strings.TrimSpace(parentSessionID) != "" && run.ParentSessionID != strings.TrimSpace(parentSessionID) {
+		return CancelTarget{}, Errorf(ErrorCodeChildForbidden, "child does not belong to this session")
+	}
+	if isTerminalState(run.State) {
+		return CancelTarget{ChildID: run.ID, DurableKey: run.DurableKey, State: run.State}, nil
+	}
+	targetState := StatusCancelled
+	if !run.Deadline.IsZero() && !now.UTC().Before(run.Deadline.UTC()) {
+		targetState = StatusDeadline
+	}
+	if err := s.SetState(ctx, run.ID, targetState, now); err != nil {
+		return CancelTarget{}, err
+	}
+	return CancelTarget{ChildID: run.ID, DurableKey: run.DurableKey, State: targetState}, nil
+}
+
+func (s *SQLiteStore) PrepareCancelByParent(ctx context.Context, parentSessionID, parentTurnID string, now time.Time) ([]CancelTarget, error) {
+	if s == nil || s.db == nil {
+		return nil, errNilArgument("db")
+	}
+	var runs []Run
+	var err error
+	if strings.TrimSpace(parentTurnID) != "" {
+		runs, err = s.ActiveForParentTurn(ctx, strings.TrimSpace(parentSessionID), strings.TrimSpace(parentTurnID))
+	} else {
+		runs, err = s.ActiveForParent(ctx, strings.TrimSpace(parentSessionID))
+	}
+	if err != nil {
+		return nil, err
+	}
+	targets := make([]CancelTarget, 0, len(runs))
+	for i := range runs {
+		run := &runs[i]
+		targetState := StatusCancelled
+		if !run.Deadline.IsZero() && !now.UTC().Before(run.Deadline.UTC()) {
+			targetState = StatusDeadline
+		}
+		if err := s.SetState(ctx, run.ID, targetState, now); err != nil {
+			return nil, err
+		}
+		targets = append(targets, CancelTarget{ChildID: run.ID, DurableKey: run.DurableKey, State: targetState})
+	}
+	return targets, nil
 }
 
 func (s *SQLiteStore) List(ctx context.Context, state string, limit int) ([]Run, error) {

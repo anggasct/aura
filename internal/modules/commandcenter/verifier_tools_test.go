@@ -888,6 +888,18 @@ func (s staticCCAgentTools) EffectiveOwnerTools(agentID string) ([]string, bool)
 	return list, ok
 }
 
+func (s staticCCAgentTools) EffectiveDelegatedTools(parentAgentID, targetAgentID string) ([]string, bool) {
+	p, ok := s[parentAgentID]
+	if !ok {
+		return nil, false
+	}
+	t, ok := s[targetAgentID]
+	if !ok {
+		return nil, false
+	}
+	return intersectAllowedWorkerTools(p, t), true
+}
+
 func TestSpawnWorkerArgsAndAllowedToolDenial(t *testing.T) {
 	if _, err := validateSpawnWorkerArgs(json.RawMessage(`{"run_id":"r1","worker_name":"w1","task":"check","tools":["read_file"]}`)); err != nil {
 		t.Fatalf("validateSpawnWorkerArgs(tools) err = %v", err)

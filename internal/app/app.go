@@ -1849,8 +1849,9 @@ func (b *build) buildTurnRuntime() error {
 	hooks := slices.Clone(b.turnHooks)
 	outcomeHooks := slices.Clone(b.outcomeHooks)
 	var onTurnCancel func(context.Context, *turn.TurnRequest)
-	if b.childMod != nil {
+	if b.childMod != nil || b.commandCenterMod != nil {
 		childMod := b.childMod
+		ccMod := b.commandCenterMod
 		logger := b.logger
 		onTurnCancel = func(ctx context.Context, req *turn.TurnRequest) {
 			if req == nil || strings.TrimSpace(req.SessionID) == "" {
@@ -1858,8 +1859,21 @@ func (b *build) buildTurnRuntime() error {
 			}
 			cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			if _, err := childMod.CancelTree(cancelCtx, req.SessionID, time.Now().UTC(), true); err != nil && logger != nil {
-				logger.WarnContext(cancelCtx, "cancel child tree on parent turn cancel", "component", "child", "session_id", req.SessionID, "error", err)
+			now := time.Now().UTC()
+			if childMod != nil {
+				if strings.TrimSpace(req.TurnID) != "" {
+					if _, err := childMod.CancelByParentTurn(cancelCtx, req.SessionID, req.TurnID, now); err != nil && logger != nil {
+						logger.WarnContext(cancelCtx, "cancel turn child delegations on parent turn cancel", "component", "child", "session_id", req.SessionID, "turn_id", req.TurnID, "error", err)
+					}
+				}
+				if _, err := childMod.CancelTree(cancelCtx, req.SessionID, now, true); err != nil && logger != nil {
+					logger.WarnContext(cancelCtx, "cancel child tree on parent turn cancel", "component", "child", "session_id", req.SessionID, "error", err)
+				}
+			}
+			if ccMod != nil && strings.TrimSpace(req.TurnID) != "" {
+				if _, err := ccMod.Manager().CancelRunsByParentTurn(cancelCtx, req.SessionID, req.TurnID); err != nil && logger != nil {
+					logger.WarnContext(cancelCtx, "cancel command center runs on parent turn cancel", "component", "commandcenter", "session_id", req.SessionID, "turn_id", req.TurnID, "error", err)
+				}
 			}
 		}
 	}

@@ -531,6 +531,75 @@ func (m *Manager) CancelRunTx(txCtx context.Context, runID, sessionID string, ch
 	return m.finishRunTx(txCtx, runID, sessionID, cc.RunStateCancelled, checkSession)
 }
 
+func (m *Manager) CancelWorkerTx(txCtx context.Context, runID, workerName, sessionID string, checkSession bool) (CancelPlan, error) {
+	run, found, err := m.store.GetRun(txCtx, runID)
+	if err != nil {
+		return CancelPlan{}, err
+	}
+	if !found {
+		return CancelPlan{}, Errorf(ErrorCodeRunNotFound, "command run %q not found", runID)
+	}
+	if checkSession && (strings.TrimSpace(sessionID) == "" || run.SessionID != strings.TrimSpace(sessionID)) {
+		return CancelPlan{}, Errorf(ErrorCodePermissionDenied, "session does not own command run %q", runID)
+	}
+	w, found, err := m.store.GetWorkerByName(txCtx, runID, strings.TrimSpace(workerName))
+	if err != nil {
+		return CancelPlan{}, err
+	}
+	if !found {
+		return CancelPlan{}, Errorf(ErrorCodeWorkerNotBound, "worker %q not found in run %q", workerName, runID)
+	}
+	if isTerminalWorkerState(w.State) {
+		return CancelPlan{State: run.State}, nil
+	}
+	now := m.now().UTC()
+	if err := m.store.MarkWorkerCancelledTx(txCtx, runID, w.ChildID, now); err != nil {
+		return CancelPlan{}, err
+	}
+	return CancelPlan{
+		State:           run.State,
+		ActiveWorkerIDs: []string{w.ChildID},
+	}, nil
+}
+
+func (m *Manager) CancelWorker(ctx context.Context, runID, workerName string) (*cc.CommandCenterSnapshot, error) {
+	var plan CancelPlan
+	err := sqlite.RunInTx(ctx, m.store.db, func(txCtx context.Context) error {
+		var txErr error
+		plan, txErr = m.CancelWorkerTx(txCtx, runID, workerName, "", false)
+		return txErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	m.CleanupCancelledRun(ctx, plan)
+	m.notifySnapshot(ctx, runID)
+	return m.GetSnapshot(ctx, runID, true)
+}
+
+func (m *Manager) CancelRunsByParentTurn(ctx context.Context, sessionID, turnID string) (int, error) {
+	if m == nil || m.store == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(turnID) == "" {
+		return 0, nil
+	}
+	drainCtx := ctx
+	if ctx.Err() != nil {
+		drainCtx = context.WithoutCancel(ctx)
+	}
+	runs, err := m.store.ListActiveRunsByParentTurn(drainCtx, strings.TrimSpace(sessionID), strings.TrimSpace(turnID))
+	if err != nil {
+		return 0, err
+	}
+	cancelled := 0
+	for i := range runs {
+		if _, err := m.finishRun(drainCtx, runs[i].ID, "", cc.RunStateCancelled, false); err != nil {
+			m.logger.WarnContext(drainCtx, "command center cancel run on parent turn cancel failed", "component", "commandcenter", "run_id", runs[i].ID, "error", err)
+			continue
+		}
+		cancelled++
+	}
+	return cancelled, nil
+}
+
 func (m *Manager) finishRun(ctx context.Context, runID, sessionID string, finalState cc.RunState, checkSession bool) (*cc.CommandCenterSnapshot, error) {
 	var plan CancelPlan
 	err := sqlite.RunInTx(ctx, m.store.db, func(txCtx context.Context) error {

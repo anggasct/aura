@@ -47,6 +47,35 @@ func (p RegistryPersonas) Knowledge(agentID string, class principal.Class) []str
 	return definition.KnowledgeFor(class)
 }
 
+func (p RegistryPersonas) Name(agentID string) string {
+	if p.Registry == nil {
+		return agentID
+	}
+	definition, ok := p.Registry.Lookup(agentID)
+	if !ok {
+		return agentID
+	}
+	if definition.Name != "" {
+		return definition.Name
+	}
+	return definition.ID
+}
+
+func (p RegistryPersonas) ExplicitlyDelegatesTo(parentAgentID, targetAgentID string) bool {
+	if p.Registry == nil {
+		return false
+	}
+	parent, ok := p.Registry.Lookup(parentAgentID)
+	if !ok || parent.Audience != AudienceOwner || !parent.HasExplicitDelegation() {
+		return false
+	}
+	target, ok := p.Registry.Lookup(targetAgentID)
+	if !ok || target.Audience != AudienceOwner {
+		return false
+	}
+	return parent.MayDelegateTo(target.ID)
+}
+
 func (p RegistryPersonas) KnowledgeContextMode(agentID string) string {
 	if p.Registry != nil {
 		if definition, ok := p.Registry.Lookup(agentID); ok && definition.KnowledgeContextMode != "" {

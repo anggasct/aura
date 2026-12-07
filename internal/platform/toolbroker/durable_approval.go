@@ -42,8 +42,8 @@ type DurableApprovalOpenResult struct {
 }
 
 type DurableApprovalBridge interface {
-	Reachable(sessionID string, origin turn.Origin, replyContext json.RawMessage) bool
-	FullViewLimit(sessionID string, origin turn.Origin, replyContext json.RawMessage) int
+	Reachable(sessionID string, origin turn.Origin, replyContext json.RawMessage, delegation *turn.DelegationContext) bool
+	FullViewLimit(sessionID string, origin turn.Origin, replyContext json.RawMessage, delegation *turn.DelegationContext) int
 	ApprovalTimeout(agentID string) time.Duration
 	OpenCard(ctx context.Context, req *DurableApprovalOpenRequest) (DurableApprovalOpenResult, error)
 	ExpireCard(ctx context.Context, tokenID string, now time.Time) error
@@ -105,7 +105,11 @@ func sha256HexString(s string) string {
 func (b *Broker) screenApprovalText(toolName string, prompt *ApprovalPrompt) error {
 	secrets := b.secretValues()
 	forms := secretForms(secrets)
-	for _, text := range []string{prompt.Arguments, prompt.FullArguments} {
+	fields := []string{prompt.Arguments, prompt.FullArguments}
+	if prompt.Delegation != nil {
+		fields = append(fields, prompt.Delegation.TaskSummary, prompt.Delegation.SpecialistName)
+	}
+	for _, text := range fields {
 		if text == "" {
 			continue
 		}

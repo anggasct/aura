@@ -464,7 +464,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Cancel a Command Center run\n\nCancels an active Command Center run and cascade-cancels its active workers and pending clarification.",
+      "description": "Cancel a Command Center run or worker\n\nCancels an active Command Center run and cascade-cancels its workers and pending clarification, or stops one named worker without halting the rest of the run.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/center.cancel/v1",
@@ -475,6 +475,12 @@
             "minLength": 1,
             "maxLength": 64,
             "description": "command run id"
+          },
+          "worker": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24,
+            "description": "optional worker name to stop without cancelling the run"
           }
         },
         "required": [
@@ -492,7 +498,8 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
-        "run_id"
+        "run_id",
+        "worker"
       ],
       "has_validator": false,
       "risk": "change",

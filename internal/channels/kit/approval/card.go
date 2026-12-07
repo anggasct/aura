@@ -155,12 +155,30 @@ func RenderCard(prompt *Prompt, opts CardOptions) RenderedCard {
 		action = clean(def.FormatMessage(auraagent.MessageApprovalActionGeneric, auraagent.ToolPlaceholder, tool))
 	}
 
-	lines := make([]string, 0, 5)
+	lines := make([]string, 0, 7)
 	lines = append(lines, clean(def.FormatMessage(
 		auraagent.MessageApprovalSummary,
 		auraagent.PersonaPlaceholder, escape(personaName),
 		auraagent.ActionPlaceholder, action,
 	)))
+	if prompt.Delegation != nil {
+		specName := cmp.Or(strings.TrimSpace(prompt.Delegation.SpecialistName), strings.TrimSpace(prompt.Delegation.SpecialistAgentID))
+		specID := strings.TrimSpace(prompt.Delegation.SpecialistAgentID)
+		if specName != "" {
+			if specID != "" && specID != specName {
+				lines = append(lines, clean("Specialist: "+escape(specName)+" ("+escape(specID)+")"))
+			} else {
+				lines = append(lines, clean("Specialist: "+escape(specName)))
+			}
+		}
+		if summary := strings.TrimSpace(prompt.Delegation.TaskSummary); summary != "" {
+			label := "Delegated task"
+			if childID := strings.TrimSpace(prompt.Delegation.ChildID); childID != "" {
+				label += " (" + escape(childID) + ")"
+			}
+			lines = append(lines, clean(label+": "+escape(summary)))
+		}
+	}
 	if prompt.PrincipalID != "" && prompt.PrincipalID != principal.OwnerID {
 		lines = append(lines, clean(def.FormatMessage(
 			auraagent.MessageApprovalRequestedBy,

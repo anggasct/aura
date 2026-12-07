@@ -72,6 +72,8 @@ type BuiltinToolRequest struct {
 	Origin            turn.Origin
 	ReplyContext      json.RawMessage
 	WakeupDepth       int
+	TurnBudget        turn.Budget
+	Delegation        *turn.DelegationContext
 
 	ContentTaintTracked bool
 	VisionSupported     bool
@@ -116,6 +118,8 @@ type turnAccess struct {
 	visionSupported     bool
 	budgetPool          string
 	budgetScopeKey      string
+	turnBudget          turn.Budget
+	delegation          *turn.DelegationContext
 	restriction         *turn.ToolRestriction
 }
 
@@ -137,6 +141,8 @@ func (x *ADKExecutor) withTurnAccess(ctx context.Context, req *turn.TurnRequest,
 		contentTaintTracked: true,
 		budgetPool:          req.BudgetPool,
 		budgetScopeKey:      req.BudgetScopeKey,
+		turnBudget:          req.Budget,
+		delegation:          req.Delegation.Clone(),
 		restriction:         req.ToolRestriction,
 	}
 	return context.WithValue(ctx, turnAccessContextKey{}, access)

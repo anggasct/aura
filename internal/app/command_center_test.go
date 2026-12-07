@@ -96,6 +96,10 @@ func (s staticAgentTools) EffectiveOwnerTools(string) ([]string, bool) {
 	return s.tools, true
 }
 
+func (s staticAgentTools) EffectiveDelegatedTools(string, string) ([]string, bool) {
+	return s.tools, true
+}
+
 func TestCommandCenterToolsBrokerAndVerifierIntegration(t *testing.T) {
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	seedSession := func(id string) {
@@ -414,6 +418,28 @@ type mapAgentTools struct {
 func (m mapAgentTools) EffectiveOwnerTools(agentID string) ([]string, bool) {
 	caps, ok := m.byAgent[agentID]
 	return caps, ok
+}
+
+func (m mapAgentTools) EffectiveDelegatedTools(parentAgentID, targetAgentID string) ([]string, bool) {
+	p, ok := m.byAgent[parentAgentID]
+	if !ok {
+		return nil, false
+	}
+	t, ok := m.byAgent[targetAgentID]
+	if !ok {
+		return nil, false
+	}
+	tSet := make(map[string]struct{}, len(t))
+	for _, item := range t {
+		tSet[item] = struct{}{}
+	}
+	var out []string
+	for _, item := range p {
+		if _, ok := tSet[item]; ok {
+			out = append(out, item)
+		}
+	}
+	return out, true
 }
 
 func mustMarshalCCJSON(t *testing.T, v any) json.RawMessage {

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/anggasct/aura/internal/platform/secret"
 )
 
 const (
@@ -29,6 +31,7 @@ const (
 	maxGrantChars     = 128
 	maxReferences     = 32
 	maxReferenceChars = 512
+	maxTaskSummaryLen = 120
 )
 
 type Reference struct {
@@ -78,6 +81,8 @@ type Spec struct {
 	ParentWakeupDepth        int
 	ParentTainted            bool
 	ParentTaintSource        string
+	ParentAgentID            string
+	TaskSummary              string
 	ContextDigest            string
 }
 
@@ -281,4 +286,25 @@ func ValidState(state string) bool {
 	default:
 		return false
 	}
+}
+
+func SummarizeTask(task string, vault *secret.Vault) string {
+	fields := strings.Fields(strings.TrimSpace(task))
+	if len(fields) == 0 {
+		return ""
+	}
+	collapsed := strings.Join(fields, " ")
+	var screen secret.Screen
+	if vault != nil {
+		collapsed = vault.Redact(collapsed)
+		screen = vault
+	}
+	if _, matched := secret.MatchSensitive(collapsed, screen); matched {
+		return "[REDACTED]"
+	}
+	if utf8.RuneCountInString(collapsed) <= maxTaskSummaryLen {
+		return collapsed
+	}
+	runes := []rune(collapsed)
+	return string(runes[:maxTaskSummaryLen-3]) + "..."
 }

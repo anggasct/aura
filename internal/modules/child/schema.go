@@ -43,6 +43,12 @@ CREATE INDEX child_parent_state_idx ON child_run(parent_session_id, state, creat
 
 const childMultiStepVersion = 41
 const childSuppressWakeupVersion = 51
+const childAttributionVersion = 65
+
+const childAttributionSQL = `
+ALTER TABLE child_run ADD COLUMN task_summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE child_run ADD COLUMN parent_agent_id TEXT NOT NULL DEFAULT '';
+`
 
 const childSuppressWakeupSQL = `
 ALTER TABLE child_run ADD COLUMN suppress_completion_wakeup INTEGER NOT NULL DEFAULT 0 CHECK (suppress_completion_wakeup IN (0,1));
@@ -104,6 +110,7 @@ func Schema() sqlite.SchemaOwner {
 		Steps: []sqlite.Step{
 			{Version: childMultiStepVersion, SQL: childMultiStepSQL},
 			{Version: childSuppressWakeupVersion, SQL: childSuppressWakeupSQL},
+			{Version: childAttributionVersion, SQL: childAttributionSQL},
 		},
 	}
 }

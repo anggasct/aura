@@ -70,6 +70,16 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 		BudgetPool:           "proactive",
 		BudgetScopeKey:       "goal:g-1",
 		KnowledgeContextMode: turn.KnowledgeContextModeOnDemand,
+		Delegation: &turn.DelegationContext{
+			ChildID:           "ch_1",
+			ParentSessionID:   "sess-parent",
+			ParentAgentID:     "main",
+			SpecialistAgentID: "researcher",
+			SpecialistName:    "Researcher",
+			TaskSummary:       "Investigate release notes",
+			ParentOrigin:      turn.OriginHTTP,
+			ParentReplyCtx:    json.RawMessage(`{"channel":"7001"}`),
+		},
 	}
 }
 

@@ -8,31 +8,34 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	aurausage "github.com/anggasct/aura/internal/platform/usage"
 )
 
 type ModuleDeps struct {
-	DB           *sql.DB
-	Config       *Config
-	Sessions     SessionStore
-	Events       EventStore
-	Turns        TurnRunner
-	Runtime      durable.Runtime
-	Launcher     Launcher
-	Signaler     Signaler
-	Bus          *SettlementBus
-	TaintReader  TaintReader
-	AgentTools   AgentToolResolver
-	WakeupAdmit  ParentTurnAdmitter
-	Logger       *slog.Logger
-	Prices       *aurausage.PriceRegistry
-	Currency     string
-	Personas     PersonaKnowledge
-	Now          func() time.Time
-	ModelName    string
-	ResolveModel func(agentID string) (definitionID, modelName string)
+	DB              *sql.DB
+	Config          *Config
+	Sessions        SessionStore
+	Events          EventStore
+	Turns           TurnRunner
+	Runtime         durable.Runtime
+	Launcher        Launcher
+	Signaler        Signaler
+	Bus             *SettlementBus
+	TaintReader     TaintReader
+	AgentTools      AgentToolResolver
+	ExtraChildTools []string
+	Vault           *secret.Vault
+	WakeupAdmit     ParentTurnAdmitter
+	Logger          *slog.Logger
+	Prices          *aurausage.PriceRegistry
+	Currency        string
+	Personas        PersonaKnowledge
+	Now             func() time.Time
+	ModelName       string
+	ResolveModel    func(agentID string) (definitionID, modelName string)
 }
 
 type Module struct {
@@ -44,6 +47,7 @@ type Module struct {
 	tools      toolbroker.ToolProvider
 	messages   *MessageService
 	cancel     *CancelService
+	canceller  Canceller
 	outbox     *OutboxSweeper
 	bus        *SettlementBus
 	cfg        *Config
@@ -171,16 +175,18 @@ func New(deps *ModuleDeps) (*Module, error) {
 	var toolProv toolbroker.ToolProvider
 	if launcher != nil && cfg.Enabled {
 		toolProv, err = NewToolProvider(&ToolProviderDeps{
-			Store:       store,
-			Registry:    registry,
-			Launcher:    launcher,
-			Messages:    messages,
-			Config:      cfg,
-			Bus:         bus,
-			TaintReader: taintReader,
-			AgentTools:  deps.AgentTools,
-			Logger:      deps.Logger,
-			Now:         deps.Now,
+			Store:           store,
+			Registry:        registry,
+			Launcher:        launcher,
+			Messages:        messages,
+			Config:          cfg,
+			Bus:             bus,
+			TaintReader:     taintReader,
+			AgentTools:      deps.AgentTools,
+			ExtraChildTools: deps.ExtraChildTools,
+			Vault:           deps.Vault,
+			Logger:          deps.Logger,
+			Now:             deps.Now,
 		})
 		if err != nil {
 			return nil, err
@@ -195,6 +201,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		tools:      toolProv,
 		messages:   messages,
 		cancel:     cancelSvc,
+		canceller:  canceller,
 		outbox:     outbox,
 		bus:        bus,
 		cfg:        cfg,
@@ -245,6 +252,41 @@ func (m *Module) CancelTree(ctx context.Context, parentSessionID string, now tim
 		return map[string]string{}, nil
 	}
 	return m.cancel.CancelTree(ctx, parentSessionID, now, leaveBackground)
+}
+
+func (m *Module) CancelByParentTurn(ctx context.Context, parentSessionID, parentTurnID string, now time.Time) ([]CancelTarget, error) {
+	if m == nil || m.store == nil {
+		return nil, nil
+	}
+	drainCtx := ctx
+	if ctx.Err() != nil {
+		drainCtx = context.WithoutCancel(ctx)
+	}
+	var targets []CancelTarget
+	err := m.store.RunInTx(drainCtx, func(txCtx context.Context) error {
+		var txErr error
+		targets, txErr = m.store.PrepareCancelByParent(txCtx, parentSessionID, parentTurnID, now)
+		return txErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i := range targets {
+		if m.canceller != nil && targets[i].DurableKey != "" {
+			_ = m.canceller.CancelRun(drainCtx, targets[i].DurableKey)
+		}
+		if m.bus != nil {
+			m.bus.Notify(targets[i].ChildID)
+		}
+	}
+	return targets, nil
+}
+
+func (m *Module) CancelDurable(ctx context.Context, durableKey string) error {
+	if m == nil || m.canceller == nil || durableKey == "" {
+		return nil
+	}
+	return m.canceller.CancelRun(ctx, durableKey)
 }
 
 func (m *Module) Tools() []toolbroker.ToolRegistration {

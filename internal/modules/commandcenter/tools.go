@@ -44,6 +44,7 @@ const (
 
 type AgentToolResolver interface {
 	EffectiveOwnerTools(agentID string) (toolNames []string, ok bool)
+	EffectiveDelegatedTools(parentAgentID, targetAgentID string) (toolNames []string, allowed bool)
 }
 
 func ToolDefinitions() []tools.Definition {
@@ -267,6 +268,28 @@ func isForbiddenWorkerTool(name string) bool {
 	return strings.HasPrefix(lower, "workflow_") || strings.HasPrefix(lower, "aura_")
 }
 
+func filterAllowedWorkerTools(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(names))
+	seen := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		trimmed := strings.TrimSpace(name)
+		lower := strings.ToLower(trimmed)
+		if lower == "" || isForbiddenWorkerTool(lower) {
+			continue
+		}
+		if _, dup := seen[lower]; dup {
+			continue
+		}
+		seen[lower] = struct{}{}
+		out = append(out, trimmed)
+	}
+	slices.Sort(out)
+	return out
+}
+
 func intersectAllowedWorkerTools(a, b []string) []string {
 	if len(a) == 0 || len(b) == 0 {
 		return nil
@@ -348,16 +371,13 @@ func (p *toolProvider) execSpawnWorker(ctx context.Context, req *toolbroker.Tool
 	if p.agentTools == nil {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "agent tool resolver is unavailable")
 	}
-	parentTools, ok := p.agentTools.EffectiveOwnerTools(strings.TrimSpace(req.AgentID))
-	if !ok {
-		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "parent agent %q is not eligible", req.AgentID)
+	parentAgent := strings.TrimSpace(req.AgentID)
+	targetAgent := cmp.Or(strings.TrimSpace(args.AgentID), parentAgent)
+	delegatedTools, allowed := p.agentTools.EffectiveDelegatedTools(parentAgent, targetAgent)
+	if !allowed {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "delegation from parent %q to target %q is not permitted", parentAgent, targetAgent)
 	}
-	targetAgent := cmp.Or(strings.TrimSpace(args.AgentID), strings.TrimSpace(req.AgentID))
-	targetTools, ok := p.agentTools.EffectiveOwnerTools(targetAgent)
-	if !ok {
-		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "target agent %q is not eligible", targetAgent)
-	}
-	effectiveParentTools := intersectAllowedWorkerTools(parentTools, targetTools)
+	effectiveParentTools := filterAllowedWorkerTools(delegatedTools)
 	if err := validateRequestedWorkerTools(args.Tools, effectiveParentTools); err != nil {
 		return toolbroker.ToolResult{}, err
 	}

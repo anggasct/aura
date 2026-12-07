@@ -55,7 +55,8 @@ type logOpInput struct {
 }
 
 type cancelOpInput struct {
-	RunID string `json:"run_id"`
+	RunID  string `json:"run_id"`
+	Worker string `json:"worker"`
 }
 
 type steerOpInput struct {
@@ -164,21 +165,33 @@ func (o *Operations) cancel(ctx context.Context, call *operation.Call) (operatio
 	if runID == "" {
 		return operation.Result{}, usage("run_id must not be blank")
 	}
+	worker := strings.TrimSpace(in.Worker)
 	isAgent := call.Caller.Surface == operation.SurfaceAgent
 	callerSession := strings.TrimSpace(call.Caller.SessionID)
 	var plan CancelPlan
 	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		if worker != "" {
+			p, txErr := o.mgr.CancelWorkerTx(txCtx, runID, worker, callerSession, isAgent)
+			if txErr != nil {
+				return operation.Result{}, txErr
+			}
+			plan = p
+			return operation.JSONResult(map[string]any{"run_id": runID, "state": p.State, "worker": worker})
+		}
 		p, txErr := o.mgr.CancelRunTx(txCtx, runID, callerSession, isAgent)
 		if txErr != nil {
 			return operation.Result{}, txErr
 		}
 		plan = p
-		return operation.JSONResult(map[string]any{"run_id": runID, "state": p.State})
+		return operation.JSONResult(map[string]any{"run_id": runID, "state": p.State, "worker": ""})
 	})
 	if err != nil {
 		return result, moduleFailure(err)
 	}
 	o.mgr.CleanupCancelledRun(ctx, plan)
+	if worker != "" {
+		o.mgr.notifySnapshot(ctx, runID)
+	}
 	return result, nil
 }
 

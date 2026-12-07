@@ -37,6 +37,11 @@ type PersonaKnowledge interface {
 	Knowledge(agentID string, class principal.Class) []string
 }
 
+type personaDelegationInfo interface {
+	Name(agentID string) string
+	ExplicitlyDelegatesTo(parentAgentID, targetAgentID string) bool
+}
+
 type TurnRunner interface {
 	Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2[turn.Event, error]
 }
@@ -164,6 +169,11 @@ func (r *StoreRegistry) Spawn(ctx context.Context, spec *Spec, now time.Time) (S
 				return createErr
 			}
 		}
+		parentAgentID := cmp.Or(strings.TrimSpace(spec.ParentAgentID), parent.AgentID)
+		taskSummary := strings.TrimSpace(spec.TaskSummary)
+		if taskSummary == "" {
+			taskSummary = SummarizeTask(spec.Task, nil)
+		}
 		deadline := now.Add(spec.Budget.Timeout)
 		run := &Run{
 			ID: spec.ID, IdempotencyKey: spec.IdempotencyKey,
@@ -176,7 +186,7 @@ func (r *StoreRegistry) Spawn(ctx context.Context, spec *Spec, now time.Time) (S
 			ParentOrigin: spec.ParentOrigin, ParentReplyContextJSON: spec.ParentReplyContextJSON,
 			ParentWakeupDepth: spec.ParentWakeupDepth,
 			ParentTainted:     spec.ParentTainted, ParentTaintSource: spec.ParentTaintSource,
-			Generation: 1,
+			Generation: 1, TaskSummary: taskSummary, ParentAgentID: parentAgentID,
 		}
 		if err := r.store.InsertRun(opCtx, run); err != nil {
 			if fault.HasCode(err, ErrorCodeChildConflict) {
@@ -887,30 +897,35 @@ func childUsageFromRaw(usageJSON json.RawMessage) (int64, aurausage.Usage) {
 }
 
 type childProjection struct {
-	childID           string
-	digest            string
-	durableKey        string
-	sourceRange       string
-	ownerID           string
-	parentAgentID     string
-	agentID           string
-	generation        int
-	grants            []Grant
-	knowledge         []string
-	hasBudget         bool
-	maxTokens         int64
-	maxCost           int64
-	maxTools          int
-	tokensUsed        int64
-	costMicros        int64
-	budgetPool        string
-	budgetScopeKey    string
-	allowedRecipients []string
-	allowedDomains    []string
-	denyDestructive   bool
-	denyTrustGrant    bool
-	parentTainted     bool
-	parentTaintSource string
+	childID                string
+	digest                 string
+	durableKey             string
+	sourceRange            string
+	ownerID                string
+	parentSessionID        string
+	parentAgentID          string
+	agentID                string
+	specialistName         string
+	taskSummary            string
+	parentOrigin           string
+	parentReplyContextJSON string
+	generation             int
+	grants                 []Grant
+	knowledge              []string
+	hasBudget              bool
+	maxTokens              int64
+	maxCost                int64
+	maxTools               int
+	tokensUsed             int64
+	costMicros             int64
+	budgetPool             string
+	budgetScopeKey         string
+	allowedRecipients      []string
+	allowedDomains         []string
+	denyDestructive        bool
+	denyTrustGrant         bool
+	parentTainted          bool
+	parentTaintSource      string
 }
 
 func childTurnRequest(sessionID, childID string, generation int, task string, deadline time.Time, projection *childProjection) *turn.TurnRequest {
@@ -927,6 +942,23 @@ func childTurnRequest(sessionID, childID string, generation int, task string, de
 	if projection.maxTokens > 0 {
 		remainingTokens = max(projection.maxTokens-projection.tokensUsed, 0)
 	}
+	var replyCtx json.RawMessage
+	if trimmed := strings.TrimSpace(projection.parentReplyContextJSON); trimmed != "" && json.Valid([]byte(trimmed)) {
+		replyCtx = json.RawMessage(trimmed)
+	}
+	var delegation *turn.DelegationContext
+	if strings.TrimSpace(projection.childID) != "" {
+		delegation = &turn.DelegationContext{
+			ChildID:           projection.childID,
+			ParentSessionID:   projection.parentSessionID,
+			ParentAgentID:     projection.parentAgentID,
+			SpecialistAgentID: projection.agentID,
+			SpecialistName:    cmp.Or(projection.specialistName, projection.agentID),
+			TaskSummary:       projection.taskSummary,
+			ParentOrigin:      turn.Origin(projection.parentOrigin),
+			ParentReplyCtx:    replyCtx,
+		}
+	}
 	return &turn.TurnRequest{
 		TurnID:         turnID,
 		SessionID:      sessionID,
@@ -934,6 +966,7 @@ func childTurnRequest(sessionID, childID string, generation int, task string, de
 		PrincipalClass: principal.ClassForPrincipal(projection.ownerID),
 		Origin:         turn.OriginChild,
 		Parts:          []runtimeingress.InputPart{{Text: task}},
+		ReplyContext:   replyCtx,
 		IdempotencyKey: turnID,
 		Deadline:       deadline,
 		Budget:         turn.Budget{MaxTokens: remainingTokens, MaxTools: projection.maxTools},
@@ -942,6 +975,7 @@ func childTurnRequest(sessionID, childID string, generation int, task string, de
 		AgentID:        projection.agentID,
 		Knowledge:      slices.Clone(projection.knowledge),
 		InputTainted:   projection.parentTainted,
+		Delegation:     delegation,
 		ToolRestriction: &turn.ToolRestriction{
 			Allowed:           projection.grantNames(),
 			AllowedRecipients: slices.Clone(projection.allowedRecipients),
@@ -1043,6 +1077,11 @@ func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*
 		return projection, nil
 	}
 	projection.childID = run.ID
+	projection.parentSessionID = run.ParentSessionID
+	projection.parentAgentID = strings.TrimSpace(run.ParentAgentID)
+	projection.taskSummary = run.TaskSummary
+	projection.parentOrigin = run.ParentOrigin
+	projection.parentReplyContextJSON = run.ParentReplyContextJSON
 	projection.digest = run.ContextDigest
 	projection.durableKey = run.DurableKey
 	projection.sourceRange = run.ParentInvocation
@@ -1053,13 +1092,16 @@ func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*
 	projection.parentTaintSource = run.ParentTaintSource
 	if parent, parentErr := r.parentSession(ctx, run.ParentSessionID); parentErr == nil {
 		projection.ownerID = parent.OwnerID
-		projection.parentAgentID = parent.AgentID
+		projection.parentAgentID = cmp.Or(projection.parentAgentID, parent.AgentID)
 		projection.agentID = cmp.Or(strings.TrimSpace(run.AgentID), parent.AgentID)
 	} else {
 		if !errors.Is(parentErr, sql.ErrNoRows) {
 			return nil, parentErr
 		}
 		projection.agentID = strings.TrimSpace(run.AgentID)
+	}
+	if info, ok := r.personas.(personaDelegationInfo); ok {
+		projection.specialistName = info.Name(projection.agentID)
 	}
 	if strings.TrimSpace(run.GrantsJSON) != "" {
 		if !json.Valid([]byte(run.GrantsJSON)) {
@@ -1102,9 +1144,14 @@ func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*
 	}
 	if r.personas != nil && hasKnowledgeGrant(projection.grants) {
 		class := principal.ClassForPrincipal(projection.ownerID)
-		parentKB := r.personas.Knowledge(projection.parentAgentID, class)
 		targetKB := r.personas.Knowledge(projection.agentID, class)
-		projection.knowledge = intersectSorted(parentKB, targetKB)
+		if info, ok := r.personas.(personaDelegationInfo); ok && class == principal.ClassOwner && info.ExplicitlyDelegatesTo(projection.parentAgentID, projection.agentID) {
+			projection.knowledge = slices.Clone(targetKB)
+			slices.Sort(projection.knowledge)
+		} else {
+			parentKB := r.personas.Knowledge(projection.parentAgentID, class)
+			projection.knowledge = intersectSorted(parentKB, targetKB)
+		}
 	}
 	return projection, nil
 }

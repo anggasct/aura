@@ -56,16 +56,17 @@ func Catalog() operation.Catalog {
 			},
 			{
 				ID:          operationCancel,
-				Summary:     "Cancel a Command Center run",
-				Description: "Cancels an active Command Center run and cascade-cancels its active workers and pending clarification.",
+				Summary:     "Cancel a Command Center run or worker",
+				Description: "Cancels an active Command Center run and cascade-cancels its workers and pending clarification, or stops one named worker without halting the rest of the run.",
 				Exposure:    operation.ExposureAgent,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitTransactional,
 				Needs:       []string{"durable"},
 				Params: []operation.Param{
 					{Name: "run_id", Kind: operation.KindString, Summary: "command run id", Required: true, Position: 1, MinLength: 1, MaxLength: maxRunIDBytes},
+					{Name: "worker", Kind: operation.KindString, Summary: "optional worker name to stop without cancelling the run", MinLength: 1, MaxLength: 24},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "run_id", "state"),
+				Output: fieldsOutput(operation.OutputRecord, "run_id", "state", "worker"),
 			},
 			{
 				ID:          operationSteer,

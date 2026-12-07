@@ -41,11 +41,11 @@ type testDurableBridge struct {
 	openedSignal chan DurableApprovalOpenResult
 }
 
-func (b *testDurableBridge) Reachable(string, turn.Origin, json.RawMessage) bool {
+func (b *testDurableBridge) Reachable(string, turn.Origin, json.RawMessage, *turn.DelegationContext) bool {
 	return b.reachable
 }
 
-func (b *testDurableBridge) FullViewLimit(string, turn.Origin, json.RawMessage) int {
+func (b *testDurableBridge) FullViewLimit(string, turn.Origin, json.RawMessage, *turn.DelegationContext) int {
 	return tools.ApprovalFullViewLimit
 }
 
