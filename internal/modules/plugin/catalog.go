@@ -23,7 +23,7 @@ const (
 	maxPluginIDBytes    = 64
 	maxPluginRefBytes   = 113
 	maxSearchQueryBytes = 128
-	maxPluginCodeBytes  = 64 << 10
+	maxPluginCodeBytes  = 256 << 10
 )
 
 func int64Ptr(v int64) *int64 {
@@ -136,8 +136,8 @@ func Catalog() operation.Catalog {
 			},
 			{
 				ID:          operationLogin,
-				Summary:     "Authorize an active oauth2 plugin and store its token",
-				Description: "Runs the oauth2 authorization flow for an active plugin on this host and stores its token. Pass --paste to read the redirected URL from stdin or --code-file to read it from a file.",
+				Summary:     "Authorize an active oauth2 or browser_session plugin and store its credentials",
+				Description: "Runs the interactive authorization flow for an active oauth2 or browser_session plugin on this host. Pass --paste to read callback URL or cookie JSON from stdin, or --code-file to read it from a file.",
 				Exposure:    operation.ExposureHost,
 				Risk:        operation.RiskTrustGrant,
 				Commit:      operation.CommitNone,
@@ -145,8 +145,8 @@ func Catalog() operation.Catalog {
 				Needs:       needs,
 				Params: []operation.Param{
 					pluginIDParam(),
-					{Name: "paste", Kind: operation.KindBoolean, Summary: "read the redirected url from standard input instead of listening on the redirect address"},
-					{Name: "code", Kind: operation.KindString, Secret: true, MaxLength: maxPluginCodeBytes, Summary: "redirected authorization callback url"},
+					{Name: "paste", Kind: operation.KindBoolean, Summary: "read the callback url or cookie json snapshot from standard input"},
+					{Name: "code", Kind: operation.KindString, Secret: true, MaxLength: maxPluginCodeBytes, Summary: "redirected authorization callback url or browser session cookie json"},
 				},
 				Output: fieldsOutput(operation.OutputRecord, "id", "status", "notice"),
 			},
@@ -228,6 +228,7 @@ func Catalog() operation.Catalog {
 							{Value: "all"},
 							{Value: "connector"},
 							{Value: "mcp"},
+							{Value: "browser"},
 						},
 					},
 					{

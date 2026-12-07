@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -37,18 +38,23 @@ const (
 
 	BackendMCP       = "mcp"
 	BackendConnector = "connector"
+	BackendBrowser   = "browser"
 
 	TransportStdio          = "stdio"
 	TransportStreamableHTTP = "streamable_http"
 
-	AuthNone         = auth.KindNone
-	AuthStaticSecret = auth.KindStaticSecret
-	AuthOAuth2       = auth.KindOAuth2
+	AuthNone           = auth.KindNone
+	AuthStaticSecret   = auth.KindStaticSecret
+	AuthOAuth2         = auth.KindOAuth2
+	AuthBrowserSession = auth.KindBrowserSession
 
-	defaultStartupTimeout = 10 * time.Second
-	defaultRequestTimeout = 30 * time.Second
-	defaultConnectTimeout = 10 * time.Second
-	defaultMaxMessageSize = 1024 * 1024
+	browserCapabilityName = "browser-linux"
+
+	defaultStartupTimeout        = 10 * time.Second
+	defaultRequestTimeout        = 30 * time.Second
+	defaultBrowserRequestTimeout = 90 * time.Second
+	defaultConnectTimeout        = 10 * time.Second
+	defaultMaxMessageSize        = 1024 * 1024
 
 	maxNameRunes        = 64
 	maxDescriptionBytes = 1024
@@ -116,6 +122,7 @@ type Auth struct {
 	AuthorizeParams    map[string]string `yaml:"authorize_params" json:"authorize_params,omitempty"`
 	AccessOnly         bool              `yaml:"access_only" json:"access_only,omitempty"`
 	Issuer             string            `yaml:"issuer" json:"issuer,omitempty"`
+	LoginURL           string            `yaml:"login_url" json:"login_url,omitempty"`
 }
 
 func (a *Auth) oauth2FieldsSet() bool {
@@ -161,7 +168,7 @@ func ParseManifest(data []byte) (*Manifest, error) {
 	if err := yamlv3.Unmarshal(data, &probe); err != nil {
 		return nil, Errorf(ErrManifestInvalid, "the manifest is not valid yaml")
 	}
-	if kind, isString := probe.Backend.Kind.(string); isString && kind != "" && kind != BackendMCP && kind != BackendConnector {
+	if kind, isString := probe.Backend.Kind.(string); isString && kind != "" && kind != BackendMCP && kind != BackendConnector && kind != BackendBrowser {
 		return nil, Errorf(ErrBackendUnsupported, "backend kind %q is not supported", boundedText(kind))
 	}
 	decoder := yamlv3.NewDecoder(bytes.NewReader(data))
@@ -333,7 +340,23 @@ func validEgressEntry(entry string) bool {
 	return err == nil && number >= 1 && number <= 65535 && strconv.Itoa(number) == port
 }
 
+func validBrowserHost(host string) bool {
+	if !hostPattern.MatchString(host) || strings.Contains(host, "..") {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	if host == "localhost" || !strings.Contains(host, ".") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return false
+	}
+	return true
+}
+
 func (m *Manifest) validateEgress(found *problems) {
+	if m.Backend.Kind == BackendBrowser && len(m.Egress) == 0 {
+		found.add("egress must list at least one host for a browser backend")
+	}
 	if len(m.Egress) > maxEgress {
 		found.add("egress lists more than %d entries", maxEgress)
 	}
@@ -342,6 +365,13 @@ func (m *Manifest) validateEgress(found *problems) {
 		if !validEgressEntry(entry) {
 			found.add("egress entries must be a lowercase host or host:port without wildcards")
 			continue
+		}
+		if m.Backend.Kind == BackendBrowser {
+			host, _, _ := strings.Cut(entry, ":")
+			if !validBrowserHost(host) {
+				found.add("browser egress entries must be public domain hostnames, not ip literals or local names")
+				continue
+			}
 		}
 		if seen[entry] {
 			found.add("egress lists an entry twice")
@@ -378,8 +408,8 @@ func (m *Manifest) validateSecretsAndAuth(found *problems) {
 	}
 	switch m.Auth.Kind {
 	case AuthNone:
-		if len(m.Secrets) > 0 || m.Auth.Secret != "" || m.Auth.Header != "" || m.Auth.oauth2FieldsSet() {
-			found.add("auth.kind none takes no secret, header or oauth2 field")
+		if len(m.Secrets) > 0 || m.Auth.Secret != "" || m.Auth.Header != "" || m.Auth.oauth2FieldsSet() || m.Auth.LoginURL != "" {
+			found.add("auth.kind none takes no secret, header, login_url or oauth2 field")
 		}
 	case AuthStaticSecret:
 		if len(m.Secrets) != 1 || m.Auth.Secret != m.Secrets[0].Name {
@@ -388,18 +418,44 @@ func (m *Manifest) validateSecretsAndAuth(found *problems) {
 		if m.Auth.Header != "" && !headerPattern.MatchString(m.Auth.Header) {
 			found.add("auth.header must be a header name")
 		}
-		if m.Auth.oauth2FieldsSet() {
-			found.add("auth.kind static_secret takes no oauth2 field")
+		if m.Auth.oauth2FieldsSet() || m.Auth.LoginURL != "" {
+			found.add("auth.kind static_secret takes no login_url or oauth2 field")
 		}
 		if !m.backendCarriesAuth() {
 			found.add("auth.kind static_secret needs the streamable_http transport or the connector backend")
 		}
 	case AuthOAuth2:
+		if m.Auth.LoginURL != "" {
+			found.add("auth.kind oauth2 takes no login_url field")
+		}
 		m.validateOAuth2(found)
+	case AuthBrowserSession:
+		m.validateBrowserSessionAuth(found)
 	default:
-		found.add("auth.kind must be %s, %s or %s", AuthNone, AuthStaticSecret, AuthOAuth2)
+		found.add("auth.kind must be %s, %s, %s or %s", AuthNone, AuthStaticSecret, AuthOAuth2, AuthBrowserSession)
 	}
 	m.validateAuthHosts(found)
+}
+
+func (m *Manifest) validateBrowserSessionAuth(found *problems) {
+	if m.Backend.Kind != BackendBrowser {
+		found.add("auth.kind browser_session applies only to the browser backend")
+	}
+	if len(m.Secrets) > 0 || m.Auth.Secret != "" || m.Auth.Header != "" || m.Auth.oauth2FieldsSet() {
+		found.add("auth.kind browser_session takes no secret, header or oauth2 field")
+	}
+	if m.Auth.LoginURL != "" {
+		parsed, err := url.Parse(m.Auth.LoginURL)
+		switch {
+		case len(m.Auth.LoginURL) > maxURLBytes || err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "":
+			found.add("auth.login_url must be an https url without credentials or fragment")
+		default:
+			loginHost := strings.ToLower(parsed.Hostname())
+			if !slices.Contains(m.Auth.Hosts, loginHost) {
+				found.add("auth.login_url host must be listed in auth.hosts")
+			}
+		}
+	}
 }
 
 func normalizedEgressEntry(entry string) string {
@@ -412,11 +468,12 @@ func normalizedEgressEntry(entry string) string {
 
 func (m *Manifest) validateAuthHosts(found *problems) {
 	hosts := m.Auth.Hosts
-	carriesCredentials := m.Backend.Kind == BackendConnector && (m.Auth.Kind == AuthStaticSecret || m.Auth.Kind == AuthOAuth2)
+	connectorAuth := m.Backend.Kind == BackendConnector && (m.Auth.Kind == AuthStaticSecret || m.Auth.Kind == AuthOAuth2)
+	browserAuth := m.Backend.Kind == BackendBrowser && m.Auth.Kind == AuthBrowserSession
 	switch {
-	case !carriesCredentials:
+	case !connectorAuth && !browserAuth:
 		if len(hosts) > 0 {
-			found.add("auth.hosts applies only to a connector backend with static_secret or oauth2 auth")
+			found.add("auth.hosts applies only to a connector backend with static_secret or oauth2 auth, or a browser backend with browser_session auth")
 		}
 		return
 	case len(hosts) == 0:
@@ -432,7 +489,12 @@ func (m *Manifest) validateAuthHosts(found *problems) {
 	}
 	seen := map[string]bool{}
 	for _, host := range hosts {
-		if !validEgressEntry(host) {
+		if browserAuth {
+			if strings.Contains(host, ":") || !validBrowserHost(host) {
+				found.add("auth.hosts entries for browser_session must be lowercase bare domain hostnames without port or wildcards")
+				continue
+			}
+		} else if !validEgressEntry(host) {
 			found.add("auth.hosts entries must be a lowercase host or host:port without wildcards")
 			continue
 		}
@@ -561,8 +623,8 @@ func (m *Manifest) backendCarriesAuth() bool {
 
 func (m *Manifest) validateBackend(found *problems) {
 	backend := &m.Backend
-	if backend.Kind != BackendMCP && backend.Kind != BackendConnector {
-		found.add("backend.kind must be %s or %s", BackendMCP, BackendConnector)
+	if backend.Kind != BackendMCP && backend.Kind != BackendConnector && backend.Kind != BackendBrowser {
+		found.add("backend.kind must be %s, %s or %s", BackendMCP, BackendConnector, BackendBrowser)
 		return
 	}
 	var local problems
@@ -575,7 +637,7 @@ func (m *Manifest) validateBackend(found *problems) {
 			break
 		}
 	}
-	if backend.Kind == BackendConnector {
+	if backend.Kind == BackendConnector || backend.Kind == BackendBrowser {
 		m.validateConnectorTransport(&local)
 	} else {
 		m.validateMCPTransport(&local)
@@ -661,8 +723,11 @@ func (m *Manifest) ServerConfig(bundleRoot string) BackendServer {
 	if backend.Command != "" {
 		server.Command = filepath.Join(bundleRoot, filepath.Clean(backend.Command))
 	}
-	if backend.Kind == BackendConnector {
+	if backend.Kind == BackendConnector || backend.Kind == BackendBrowser {
 		server.Transport = TransportStdio
+	}
+	if backend.Kind == BackendBrowser && server.RequestTimeout == 0 {
+		server.RequestTimeout = configkit.Duration(defaultBrowserRequestTimeout)
 	}
 	capabilities := slices.Clone(m.Capabilities)
 	slices.Sort(capabilities)
@@ -771,6 +836,9 @@ func (m *Manifest) AuthSpec(fingerprint string) auth.Spec {
 		spec.AuthorizeParams = maps.Clone(m.Auth.AuthorizeParams)
 		spec.AccessOnly = m.Auth.AccessOnly
 		spec.Issuer = m.Auth.Issuer
+	case AuthBrowserSession:
+		spec.Hosts = sortedScopes(m.Auth.Hosts)
+		spec.LoginURL = m.Auth.LoginURL
 	}
 	return spec
 }

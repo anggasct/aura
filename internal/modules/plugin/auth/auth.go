@@ -13,14 +13,35 @@ import (
 )
 
 const (
-	KindNone         = "none"
-	KindStaticSecret = "static_secret"
-	KindOAuth2       = "oauth2"
+	KindNone           = "none"
+	KindStaticSecret   = "static_secret"
+	KindOAuth2         = "oauth2"
+	KindBrowserSession = "browser_session"
 
 	DefaultHeader = "Authorization"
 
 	LoginTimeout = 5 * time.Minute
+
+	BrowserSessionFileName = "browser-session.json"
+	MinBrowserSecretLen    = 8
 )
+
+type BrowserCookie struct {
+	Name     string  `json:"name"`
+	Value    string  `json:"value"`
+	Domain   string  `json:"domain"`
+	Path     string  `json:"path,omitempty"`
+	Secure   bool    `json:"secure"`
+	HTTPOnly bool    `json:"http_only,omitempty"`
+	SameSite string  `json:"same_site,omitempty"`
+	Expires  float64 `json:"expires,omitempty"`
+}
+
+type BrowserCookieProvider interface {
+	Strategy
+	Cookies(ctx context.Context) ([]BrowserCookie, error)
+	SecretValues(ctx context.Context) []string
+}
 
 type Strategy interface {
 	Ready(ctx context.Context) error
@@ -62,6 +83,8 @@ type Spec struct {
 	AuthorizeParams map[string]string
 	AccessOnly      bool
 	Issuer          string
+	Hosts           []string
+	LoginURL        string
 }
 
 var authorizeParamValues = map[string][]string{
@@ -120,9 +143,10 @@ func NewRegistry(opts *Options) (*Registry, error) {
 		now:       now,
 		listen:    listen,
 		factories: map[string]factory{
-			KindNone:         newNone,
-			KindStaticSecret: newStaticSecret,
-			KindOAuth2:       newOAuth2,
+			KindNone:           newNone,
+			KindStaticSecret:   newStaticSecret,
+			KindOAuth2:         newOAuth2,
+			KindBrowserSession: newBrowserSession,
 		},
 	}, nil
 }

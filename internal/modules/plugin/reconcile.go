@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anggasct/aura/internal/modules/plugin/auth"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 )
 
@@ -315,7 +316,7 @@ func (r *PluginReconciler) reconcileOne(ctx context.Context, id string, exists b
 
 func (r *PluginReconciler) startRuntime(ctx context.Context, active *Active, grace time.Duration) error {
 	switch active.Kind {
-	case BackendConnector:
+	case BackendConnector, BackendBrowser:
 		if r.mod.connectors == nil {
 			return Errorf(ErrStorage, "connector manager is not configured")
 		}
@@ -333,7 +334,7 @@ func (r *PluginReconciler) startRuntime(ctx context.Context, active *Active, gra
 
 func (r *PluginReconciler) stopRuntime(ctx context.Context, id, kind string, grace time.Duration) error {
 	switch kind {
-	case BackendConnector:
+	case BackendConnector, BackendBrowser:
 		if r.mod.connectors == nil {
 			return nil
 		}
@@ -393,13 +394,16 @@ func hashGrants(grants []GrantRecord) string {
 
 func tokenStat(secretsDir, id string) string {
 	if secretsDir == "" {
-		return "absent"
+		return "absent|absent"
 	}
-	info, err := os.Stat(filepath.Join(secretsDir, id, "token.json"))
-	if err != nil {
-		return "absent"
+	statOne := func(name string) string {
+		info, err := os.Stat(filepath.Join(secretsDir, id, name))
+		if err != nil {
+			return "absent"
+		}
+		return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
 	}
-	return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
+	return statOne("token.json") + "|" + statOne(auth.BrowserSessionFileName)
 }
 
 func (r *PluginReconciler) currentSummary(reloaded []string) ReconcileSummary {

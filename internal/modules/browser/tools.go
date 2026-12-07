@@ -322,7 +322,7 @@ func (m *Module) handleScreenshot(ctx context.Context, req *toolbroker.ToolReque
 		}
 		return m.failedResult(ctx, ToolNameScreenshot, tr, started), nil
 	}
-	width, height, err := validatePNGBytes(rawPNG)
+	width, height, err := ValidatePNGBytes(rawPNG)
 	if err != nil {
 		return m.failedResult(ctx, ToolNameScreenshot, err, started), nil
 	}
@@ -569,7 +569,7 @@ func codeString(err error) string {
 	return string(ErrorCodeProcessFailed)
 }
 
-func validatePNGBytes(raw []byte) (width, height int, err error) {
+func ValidatePNGBytes(raw []byte) (width, height int, err error) {
 	cfg, err := png.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
 		return 0, 0, Errorf(ErrorCodeProcessFailed, "invalid screenshot PNG header")

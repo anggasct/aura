@@ -267,6 +267,12 @@ func authSummary(spec *Auth) string {
 		return fmt.Sprintf("oauth2 (authorize %s, token %s, scopes %s, redirect %s, client id secret %s, client secret secret %s%s%s)",
 			spec.AuthorizeURL, spec.TokenURL, strings.Join(sortedStrings(spec.Scopes), " "), spec.RedirectURI,
 			spec.ClientIDSecret, dashIfEmpty(spec.ClientSecretSecret), oauthExtrasSummary(spec), authHostsSummary(spec.Hosts))
+	case AuthBrowserSession:
+		loginPart := ""
+		if spec.LoginURL != "" {
+			loginPart = ", login url " + spec.LoginURL
+		}
+		return fmt.Sprintf("browser_session (hosts %s%s)", strings.Join(sortedStrings(spec.Hosts), ", "), loginPart)
 	default:
 		return fmt.Sprintf("%s (secret %s%s)", spec.Kind, spec.Secret, authHostsSummary(spec.Hosts))
 	}
@@ -462,7 +468,7 @@ func (o *Operations) install(ctx context.Context, call *operation.Call) (operati
 		shortDigest = shortDigest[:MinDigestPrefix]
 	}
 	next := fmt.Sprintf("review with: aura plugin review %s; approve with: aura plugin approve %s --digest %s", result.ID, result.ID, shortDigest)
-	if result.AuthKind == auth.KindOAuth2 {
+	if result.AuthKind == auth.KindOAuth2 || result.AuthKind == auth.KindBrowserSession {
 		next += "; then authorize with: aura plugin login " + result.ID
 	}
 	if result.Unchanged {
@@ -784,28 +790,32 @@ func (o *Operations) login(ctx context.Context, call *operation.Call) (operation
 		return operation.Result{}, moduleFailure(err)
 	}
 	var in struct {
-		ID    string `json:"id"`
-		Paste bool   `json:"paste"`
-		Code  string `json:"code"`
+		ID    string  `json:"id"`
+		Paste bool    `json:"paste"`
+		Code  *string `json:"code"`
 	}
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
 	}
 	opts := &auth.LoginOptions{Paste: in.Paste}
-	if in.Code != "" {
+	if in.Code != nil {
 		opts.Paste = true
-		opts.Input = strings.NewReader(in.Code + "\n")
+		opts.Input = strings.NewReader(*in.Code)
 	} else if call.Terminal != nil {
 		opts.Input = call.Terminal.In
 	}
 	if call.Terminal != nil && call.Terminal.Out != nil {
 		out := call.Terminal.Out
-		opts.Prompt = func(authorizeURL string) {
-			if opts.Paste {
-				_, _ = fmt.Fprintf(out, "Open this URL, approve access, then paste the URL your browser is redirected to:\n%s\n", authorizeURL)
+		opts.Prompt = func(target string) {
+			if review, reviewErr := o.service.Review(ctx, in.ID); reviewErr == nil && review.Auth.Kind == AuthBrowserSession {
+				_, _ = fmt.Fprintf(out, "Sign in at %s, then paste the JSON cookie snapshot and end input (Ctrl-D):\n", target)
 				return
 			}
-			_, _ = fmt.Fprintf(out, "Open this URL to approve access; this command waits up to %s for the callback:\n%s\n", auth.LoginTimeout, authorizeURL)
+			if opts.Paste {
+				_, _ = fmt.Fprintf(out, "Open this URL, approve access, then paste the URL your browser is redirected to:\n%s\n", target)
+				return
+			}
+			_, _ = fmt.Fprintf(out, "Open this URL to approve access; this command waits up to %s for the callback:\n%s\n", auth.LoginTimeout, target)
 		}
 	}
 	if err := o.service.Login(ctx, in.ID, opts); err != nil {

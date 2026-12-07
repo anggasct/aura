@@ -4524,7 +4524,8 @@
             "enum": [
               "all",
               "connector",
-              "mcp"
+              "mcp",
+              "browser"
             ],
             "description": "filter by backend kind",
             "default": "all"

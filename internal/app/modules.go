@@ -44,6 +44,7 @@ import (
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
+	"github.com/anggasct/aura/internal/modules/browser/cdp"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/clarify"
@@ -66,6 +67,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
+	"github.com/anggasct/aura/internal/modules/plugin/connector"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
@@ -190,7 +192,6 @@ func (b *build) buildModules(ctx context.Context) error {
 		b.buildSkills,
 		b.buildKnowledge,
 		b.buildInterpreter,
-		b.buildBrowser,
 		b.buildCodeMode,
 		b.buildLimitation,
 		b.buildServerWorkflows,
@@ -2398,9 +2399,175 @@ func (b *build) buildBrowser(_ context.Context) error {
 	if err := b.registerModule("browser", mod); err != nil {
 		return err
 	}
+	b.browserMod = mod
 	return b.group.Add(server.Background("browser_verification", func(runCtx context.Context) {
 		_ = mod.VerifyRun(runCtx)
 	}))
+}
+
+type browserOpenerAdapter struct {
+	mod *browser.Module
+}
+
+func newBrowserOpenerAdapter(mod *browser.Module) connector.BrowserOpener {
+	if mod == nil {
+		return nil
+	}
+	return &browserOpenerAdapter{mod: mod}
+}
+
+func (a *browserOpenerAdapter) OpenSession(ctx context.Context, spec *connector.BrowserSessionSpec) (connector.BrowserSession, error) {
+	if a == nil || a.mod == nil {
+		return nil, &connector.BrowserUnavailableError{Detail: "browser automation runtime is unavailable"}
+	}
+	if spec == nil {
+		return nil, &connector.BrowserPrecheckError{Code: string(browser.ErrorCodeInvalidArgument), Detail: "browser session spec must not be nil"}
+	}
+	cookies := make([]cdp.Cookie, 0, len(spec.Cookies))
+	for i := range spec.Cookies {
+		c := spec.Cookies[i]
+		cookiePath := c.Path
+		if cookiePath == "" {
+			cookiePath = "/"
+		}
+		cookies = append(cookies, cdp.Cookie{
+			Name:     c.Name,
+			Value:    c.Value,
+			URL:      "https://" + c.Domain + cookiePath,
+			Path:     cookiePath,
+			Secure:   c.Secure,
+			HTTPOnly: c.HTTPOnly,
+			SameSite: c.SameSite,
+			Expires:  c.Expires,
+		})
+	}
+	iso, err := a.mod.OpenIsolatedContext(ctx, &browser.IsolatedSessionSpec{
+		AllowedHostPorts: slices.Clone(spec.AllowedHostPorts),
+		Cookies:          cookies,
+	})
+	if err != nil {
+		if fault.HasCode(err, browser.ErrorCodeCapabilityUnavailable) {
+			return nil, &connector.BrowserUnavailableError{Detail: err.Error()}
+		}
+		return nil, err
+	}
+	return &browserSessionAdapter{
+		iso: iso,
+		cfg: a.mod.Config(),
+	}, nil
+}
+
+type browserSessionAdapter struct {
+	iso *browser.IsolatedContext
+	cfg browser.Config
+}
+
+func (s *browserSessionAdapter) Navigate(ctx context.Context, params connector.BrowserNavigateParams) (connector.BrowserSnapshot, error) {
+	stepCtx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.PageTimeout))
+	defer cancel()
+	if _, err := s.iso.Client.Navigate(stepCtx, s.iso.SessionID, params.URL, params.WaitUntil); err != nil {
+		return connector.BrowserSnapshot{}, translatePluginBrowserErr(err)
+	}
+	domLimit := min(int64(s.cfg.MaxDOMBytes), int64(48<<10))
+	snap, err := s.iso.Client.ExtractDOM(stepCtx, s.iso.SessionID, domLimit)
+	if err != nil {
+		return connector.BrowserSnapshot{}, translatePluginBrowserErr(err)
+	}
+	return connector.BrowserSnapshot{
+		URL:       snap.URL,
+		Title:     snap.Title,
+		Text:      snap.Text,
+		Truncated: snap.Truncated,
+	}, nil
+}
+
+func (s *browserSessionAdapter) Screenshot(ctx context.Context, params connector.BrowserScreenshotParams) ([]byte, error) {
+	stepCtx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.ActionTimeout))
+	defer cancel()
+	capBytes := int64(s.cfg.MaxScreenshotBytes)
+	if params.MaxBytes > 0 && params.MaxBytes < capBytes {
+		capBytes = params.MaxBytes
+	}
+	raw, err := s.iso.Client.CaptureScreenshot(stepCtx, s.iso.SessionID, params.Selector, params.FullPage, capBytes)
+	if err != nil {
+		return nil, translatePluginBrowserErr(err)
+	}
+	if _, _, err := browser.ValidatePNGBytes(raw); err != nil {
+		return nil, translatePluginBrowserErr(err)
+	}
+	return raw, nil
+}
+
+func (s *browserSessionAdapter) Click(ctx context.Context, params connector.BrowserClickParams) (connector.BrowserSnapshot, error) {
+	stepCtx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.ActionTimeout))
+	defer cancel()
+	if err := s.iso.Client.AtomicClick(stepCtx, s.iso.SessionID, params.Selector, params.ExpectedURL); err != nil {
+		return connector.BrowserSnapshot{}, translatePluginBrowserErr(err)
+	}
+	domLimit := min(int64(s.cfg.MaxDOMBytes), int64(48<<10))
+	snap, err := s.iso.Client.ExtractDOM(stepCtx, s.iso.SessionID, domLimit)
+	if err != nil {
+		return connector.BrowserSnapshot{}, translatePluginBrowserErr(err)
+	}
+	return connector.BrowserSnapshot{
+		URL:       snap.URL,
+		Title:     snap.Title,
+		Text:      snap.Text,
+		Truncated: snap.Truncated,
+	}, nil
+}
+
+func (s *browserSessionAdapter) Fill(ctx context.Context, params connector.BrowserFillParams) (connector.BrowserSnapshot, error) {
+	stepCtx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.ActionTimeout))
+	defer cancel()
+	if err := s.iso.Client.AtomicFill(stepCtx, s.iso.SessionID, params.Selector, params.ExpectedURL, params.Value); err != nil {
+		return connector.BrowserSnapshot{}, translatePluginBrowserErr(err)
+	}
+	domLimit := min(int64(s.cfg.MaxDOMBytes), int64(48<<10))
+	snap, err := s.iso.Client.ExtractDOM(stepCtx, s.iso.SessionID, domLimit)
+	if err != nil {
+		return connector.BrowserSnapshot{}, translatePluginBrowserErr(err)
+	}
+	return connector.BrowserSnapshot{
+		URL:       snap.URL,
+		Title:     snap.Title,
+		Text:      snap.Text,
+		Truncated: snap.Truncated,
+	}, nil
+}
+
+func (s *browserSessionAdapter) Close(_ context.Context) error {
+	if s == nil || s.iso == nil || s.iso.Close == nil {
+		return nil
+	}
+	return s.iso.Close()
+}
+
+func translatePluginBrowserErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if pe, ok := cdp.IsPrecheckError(err); ok {
+		return &connector.BrowserPrecheckError{Code: string(pe.Code), Detail: pe.Detail}
+	}
+	if fault.HasCode(err, browser.ErrorCodeResourceExhausted) {
+		return &connector.BrowserPrecheckError{Code: "response_too_large", Detail: err.Error()}
+	}
+	if code, ok := fault.CodeOf[cdp.ErrorCode](err); ok {
+		switch code {
+		case cdp.ErrorCodeResourceExhausted:
+			return &connector.BrowserPrecheckError{Code: "response_too_large", Detail: err.Error()}
+		case cdp.ErrorCodeNotFound, cdp.ErrorCodeSelectorAmbiguous, cdp.ErrorCodeURLMismatch, cdp.ErrorCodeInvalidArgument, cdp.ErrorCodePolicyDenied:
+			return &connector.BrowserPrecheckError{Code: string(code), Detail: err.Error()}
+		case cdp.ErrorCodeTimeout:
+			return fmt.Errorf("%w: %s", context.DeadlineExceeded, err.Error())
+		case cdp.ErrorCodeProcessFailed:
+		}
+	}
+	if fault.HasCode(err, browser.ErrorCodeCapabilityUnavailable) {
+		return &connector.BrowserUnavailableError{Detail: err.Error()}
+	}
+	return err
 }
 
 func browserSecretScreener(vault *secret.Vault) browser.SecretScreener {
@@ -3714,7 +3881,7 @@ func buildEmailAdapters(bc *channelBuildContext, ownerRoute *approval.OwnerRoute
 	ports := make([]runtimechannelhost.ChannelPort, 0, len(bc.cfg.Channels.Email.Accounts))
 	for i := range bc.cfg.Channels.Email.Accounts {
 		account := &bc.cfg.Channels.Email.Accounts[i]
-		connector, err := email.NewIMAPConnector(account)
+		imapConnector, err := email.NewIMAPConnector(account)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -3730,7 +3897,7 @@ func buildEmailAdapters(bc *channelBuildContext, ownerRoute *approval.OwnerRoute
 		adapter, err := email.New(&email.Deps{
 			Config:            &bc.cfg.Channels.Email,
 			Account:           account,
-			Connector:         connector,
+			Connector:         imapConnector,
 			Mailer:            mailer,
 			Cursors:           cursors,
 			Effects:           executor,
@@ -5098,7 +5265,7 @@ func openPluginService(cfg *appconfig.Config, db *sql.DB, redactor auth.Redactor
 	return plugin.OpenService(db, dataRoot, redactor, nil)
 }
 
-func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, broker *toolbroker.Broker, capabilities capability.Report, tracker *workspace.Tracker, regClient *auraregistry.Client, onTransition func(resilience.TransitionEvent), logger *slog.Logger) (*plugin.Module, error) {
+func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, broker *toolbroker.Broker, capabilities capability.Report, tracker *workspace.Tracker, regClient *auraregistry.Client, browserOpener connector.BrowserOpener, onTransition func(resilience.TransitionEvent), logger *slog.Logger) (*plugin.Module, error) {
 	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
 	if err != nil {
 		return nil, err
@@ -5109,18 +5276,19 @@ func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, b
 		circuitCfg = &c
 	}
 	return plugin.New(ctx, &plugin.ModuleDeps{
-		Config:       cfg.Plugins,
-		DB:           db,
-		DataRoot:     dataRoot,
-		Broker:       broker,
-		Capabilities: capabilities,
-		Validator:    mcp.MakeValidator,
-		TaintTracker: tracker,
-		Audit:        &pluginAuditAdapter{db: db},
-		Circuit:      circuitCfg,
-		Registry:     regClient,
-		OnTransition: onTransition,
-		Logger:       logger,
+		Config:        cfg.Plugins,
+		DB:            db,
+		DataRoot:      dataRoot,
+		Broker:        broker,
+		Capabilities:  capabilities,
+		BrowserOpener: browserOpener,
+		Validator:     mcp.MakeValidator,
+		TaintTracker:  tracker,
+		Audit:         &pluginAuditAdapter{db: db},
+		Circuit:       circuitCfg,
+		Registry:      regClient,
+		OnTransition:  onTransition,
+		Logger:        logger,
 	})
 }
 

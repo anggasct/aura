@@ -19,12 +19,14 @@ import (
 )
 
 type LaunchRequest struct {
-	Executable   string
-	BundleDir    string
-	TempDir      string
-	AllowedPorts []int
-	AllowedHosts []string
-	Limits       sandbox.Limits
+	Executable           string
+	BundleDir            string
+	TempDir              string
+	AllowedPorts         []int
+	AllowedHosts         []string
+	AllowedHostPorts     []string
+	RequireHostAllowlist bool
+	Limits               sandbox.Limits
 }
 
 type LaunchedBrowser struct {
@@ -38,8 +40,9 @@ type Launcher interface {
 }
 
 type IsolatedSessionSpec struct {
-	AllowedHosts []string
-	Cookies      []cdp.Cookie
+	AllowedHosts     []string
+	AllowedHostPorts []string
+	Cookies          []cdp.Cookie
 }
 
 type IsolatedContext struct {
@@ -478,6 +481,9 @@ func (m *sessionManager) openIsolatedContext(ctx context.Context, spec *Isolated
 	if spec == nil {
 		return nil, Errorf(ErrorCodeInvalidArgument, "isolated session spec must not be nil")
 	}
+	if len(spec.AllowedHostPorts) == 0 && len(spec.AllowedHosts) == 0 {
+		return nil, Errorf(ErrorCodeInvalidArgument, "isolated session requires at least one allowed host")
+	}
 	callCtx, release, err := m.acquireSlot(ctx, "__isolated__")
 	if err != nil {
 		return nil, err
@@ -497,12 +503,14 @@ func (m *sessionManager) openIsolatedContext(ctx context.Context, spec *Isolated
 		return nil, err
 	}
 	launched, err := m.launcher.Launch(callCtx, &LaunchRequest{
-		Executable:   verified.Executable,
-		BundleDir:    verified.BundleDir,
-		TempDir:      tempDir,
-		AllowedPorts: slices.Clone(m.cfg.AllowedPorts),
-		AllowedHosts: slices.Clone(spec.AllowedHosts),
-		Limits:       m.cfg.SandboxLimits(0),
+		Executable:           verified.Executable,
+		BundleDir:            verified.BundleDir,
+		TempDir:              tempDir,
+		AllowedPorts:         slices.Clone(m.cfg.AllowedPorts),
+		AllowedHosts:         slices.Clone(spec.AllowedHosts),
+		AllowedHostPorts:     slices.Clone(spec.AllowedHostPorts),
+		RequireHostAllowlist: true,
+		Limits:               m.cfg.SandboxLimits(0),
 	})
 	if err != nil {
 		_ = os.RemoveAll(tempDir)
@@ -528,6 +536,9 @@ func (m *sessionManager) openIsolatedContext(ctx context.Context, spec *Isolated
 		return cleanupOnErr(err)
 	}
 	if err := launched.Client.EnablePage(callCtx, cdpSessionID); err != nil {
+		return cleanupOnErr(err)
+	}
+	if err := launched.Client.SetDownloadBehavior(callCtx, contextID, "deny", ""); err != nil {
 		return cleanupOnErr(err)
 	}
 	if len(spec.Cookies) > 0 {
@@ -638,9 +649,11 @@ func (l *sandboxLauncher) Launch(ctx context.Context, req *LaunchRequest) (*Laun
 	}
 
 	proxySrv, err := proxy.NewServer(&proxy.Policy{
-		AllowedPorts: req.AllowedPorts,
-		AllowedHosts: req.AllowedHosts,
-		Resolver:     l.resolver,
+		AllowedPorts:         req.AllowedPorts,
+		AllowedHosts:         req.AllowedHosts,
+		AllowedHostPorts:     req.AllowedHostPorts,
+		RequireHostAllowlist: req.RequireHostAllowlist,
+		Resolver:             l.resolver,
 		OnEgress: func(outcome string) {
 			l.telemetry.recordEgress(context.WithoutCancel(ctx), outcome)
 		},

@@ -14,13 +14,15 @@ import (
 const (
 	Version = "aura.connector/v1"
 
-	typeDescribe   = "describe"
-	typeInvoke     = "invoke"
-	typeHTTPResult = "http_result"
-	typeTools      = "tools"
-	typeHTTP       = "http"
-	typeResult     = "result"
-	typeError      = "error"
+	typeDescribe      = "describe"
+	typeInvoke        = "invoke"
+	typeHTTPResult    = "http_result"
+	typeBrowserResult = "browser_result"
+	typeTools         = "tools"
+	typeHTTP          = "http"
+	typeBrowser       = "browser"
+	typeResult        = "result"
+	typeError         = "error"
 
 	maxBodyBytes       = 1 << 20
 	maxHTTPSteps       = 16
@@ -66,6 +68,31 @@ type httpResultMessage struct {
 	Headers map[string]string `json:"headers,omitempty"`
 	BodyB64 string            `json:"body_b64,omitempty"`
 	Error   string            `json:"error,omitempty"`
+}
+
+type browserMessage struct {
+	V           string  `json:"v"`
+	Type        string  `json:"type"`
+	Call        string  `json:"call"`
+	Action      string  `json:"action"`
+	URL         string  `json:"url,omitempty"`
+	WaitUntil   string  `json:"wait_until,omitempty"`
+	Selector    string  `json:"selector,omitempty"`
+	ExpectedURL string  `json:"expected_url,omitempty"`
+	Value       *string `json:"value,omitempty"`
+	FullPage    bool    `json:"full_page,omitempty"`
+}
+
+type browserResultMessage struct {
+	V             string `json:"v"`
+	Type          string `json:"type"`
+	Call          string `json:"call"`
+	URL           string `json:"url,omitempty"`
+	Title         string `json:"title,omitempty"`
+	Text          string `json:"text,omitempty"`
+	Truncated     bool   `json:"truncated,omitempty"`
+	ScreenshotB64 string `json:"screenshot_b64,omitempty"`
+	Error         string `json:"error,omitempty"`
 }
 
 type envelope struct {
@@ -185,10 +212,18 @@ func checkCapabilities(names []string) *callFailure {
 	return nil
 }
 
-func agreedCapabilities(offered []string) []string {
+func hostCapabilitiesFor(kind string) []string {
+	if kind == BackendKindBrowser {
+		return []string{CapabilityBrowserV1}
+	}
+	return slices.Clone(hostCapabilities)
+}
+
+func agreedCapabilitiesFor(kind string, offered []string) []string {
+	allowed := hostCapabilitiesFor(kind)
 	agreed := make([]string, 0, len(offered))
 	for _, name := range offered {
-		if slices.Contains(hostCapabilities, name) {
+		if slices.Contains(allowed, name) {
 			agreed = append(agreed, name)
 		}
 	}
@@ -201,9 +236,10 @@ func validSchemaObject(schema json.RawMessage) bool {
 }
 
 type reply struct {
-	http   *httpMessage
-	result json.RawMessage
-	code   string
+	http    *httpMessage
+	browser *browserMessage
+	result  json.RawMessage
+	code    string
 }
 
 func decodeReply(raw []byte, call string, maxOutput int64) (*reply, *callFailure) {
@@ -218,6 +254,12 @@ func decodeReply(raw []byte, call string, maxOutput int64) (*reply, *callFailure
 			return nil, invalid()
 		}
 		return &reply{http: &message}, nil
+	case typeBrowser:
+		var message browserMessage
+		if decodeStrict(raw, &message) != nil || message.Call != call {
+			return nil, invalid()
+		}
+		return &reply{browser: &message}, nil
 	case typeResult:
 		var message resultMessage
 		if decodeStrict(raw, &message) != nil || message.Call != call || len(bytes.TrimSpace(message.Output)) == 0 || !json.Valid(message.Output) {
