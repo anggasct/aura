@@ -79,6 +79,10 @@ internal/platform/
 
 internal/modules/
   internal/modules/broadcast
+  internal/modules/browser
+  internal/modules/browser/cdp
+  internal/modules/browser/dist
+  internal/modules/browser/proxy
   internal/modules/child
   internal/modules/clarify
   internal/modules/codeexec
