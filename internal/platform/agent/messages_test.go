@@ -252,8 +252,8 @@ func TestCommandSummaryValidation(t *testing.T) {
 				t.Errorf("%s.%s has unexpected placeholders", lang, key)
 			}
 		}
-		if summaryCount != 46 {
-			t.Errorf("bundle %q command_summary_* count = %d, want 46", lang, summaryCount)
+		if summaryCount != 47 {
+			t.Errorf("bundle %q command_summary_* count = %d, want 47", lang, summaryCount)
 		}
 	}
 

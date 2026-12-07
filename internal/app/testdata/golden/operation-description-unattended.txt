@@ -33,6 +33,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - security: Manage owner approval and sandbox modes: status (owner), approval (owner), sandbox (owner), reset (owner)
 - sessions: Fork, replay, compact, and export durable sessions: fork (host), replay (host), transcript (host), export (host), compact?
 - skills: Inspect and review agent skills: accept^, create?, disable?, doctor, install (owner), list, reject?, review, search, show, validate
+- staff: Delegate tasks to specialist personas and manage clarifications: specialists, delegate?, list, cancel?, answer
 - storage: SQLite storage, backup, and reconciliation operations: backup (host), gc (host), reconcile, restore (host), upgrade (host), verify (host)
 - sync: Synchronize reviewed text assets with a Git remote: doctor, run?, status
 - todo: Inspect or clear the session todo checklist: show (owner), clear (owner)

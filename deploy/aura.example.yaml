@@ -259,3 +259,11 @@ plugins:
 #   max_wakeup_depth: 4
 #   max_verification_rounds: 2
 #   retention_ttl: 336h0m0s
+# staff:
+#   # Pair with coordinator agents.definitions[].delegates_to (e.g. ["researcher", "engineer"]).
+#   enabled: false
+#   max_fan_out: 4
+#   clarification_timeout: 10m0s
+#   max_clarifications_per_child: 3
+#   retention_ttl: 336h0m0s
+#   include_roster_in_context: true

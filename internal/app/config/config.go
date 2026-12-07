@@ -25,6 +25,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/capability"
@@ -86,6 +87,7 @@ type Config struct {
 	Owner         *principal.Owner            `json:"owner,omitempty"`
 	Children      *child.Config               `json:"children,omitempty"`
 	CommandCenter *commandcenter.Config       `json:"command_center,omitempty"`
+	Staff         *staff.Config               `json:"staff,omitempty"`
 	Access        *principal.Config           `json:"access,omitempty"`
 	Sync          *gitsync.Config             `json:"sync,omitempty"`
 	Vision        *vision.Config              `json:"vision,omitempty"`
@@ -149,6 +151,7 @@ func Default() Config {
 		Profile:       &defaultProfile,
 		Children:      child.Default(),
 		CommandCenter: commandcenter.Default(),
+		Staff:         staff.Default(),
 		Access:        &defaultAccess,
 		Limitations:   limitation.Default(),
 		Resilience:    &defaultResilience,

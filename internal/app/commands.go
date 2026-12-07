@@ -39,6 +39,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
@@ -211,6 +212,7 @@ func operationCatalogs() []operation.Catalog {
 		securityops.Catalog(),
 		turnops.Catalog(),
 		skills.Catalog(),
+		staff.Catalog(),
 		storageops.Catalog(),
 		gitsync.Catalog(),
 		plan.TodoCatalog(),
@@ -240,6 +242,8 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Replay.Enabled
 	case skills.GroupName:
 		return cfg.Skills != nil && cfg.Skills.Enabled
+	case staff.GroupName:
+		return cfg.Staff != nil && cfg.Staff.Enabled && cfg.Children != nil && cfg.Children.Enabled
 	}
 	return true
 }
@@ -722,6 +726,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	}
 	childOperations := child.UnavailableOperations()
 	commandCenterOperations := commandcenter.UnavailableOperations()
+	staffOperations := staff.UnavailableOperations()
 	if operationGroupEnabled(cfg, commandcenter.GroupName) {
 		ccStore, err := commandcenter.NewSQLiteStore(a.db)
 		if err != nil {
@@ -774,6 +779,49 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		})
 		if err != nil {
 			return nil, err
+		}
+		if operationGroupEnabled(cfg, staff.GroupName) {
+			staffStore, err := staff.NewSQLiteStore(a.db)
+			if err != nil {
+				return nil, err
+			}
+			staffCatalog := staffSpecialistCatalog{
+				registry:     agentRegistry,
+				toolResolver: childAgentToolResolver{registry: agentRegistry},
+			}
+			var staffSignals staff.SignalSender
+			if a.runtime != nil {
+				staffSignals = staffSignalSender{runtime: a.runtime}
+			}
+			staffBackend := &staffDelegationBackend{
+				childStore:  childStore,
+				canceller:   childRuns,
+				taintReader: turnstore.NewTaintReader(a.db),
+				vault:       resolvedAllSecrets(cfg),
+				cfg:         cfg.Children,
+			}
+			clarSvc, err := staff.NewClarificationService(&staff.ClarificationServiceDeps{
+				Store:   staffStore,
+				Backend: staffBackend,
+				Signals: staffSignals,
+				Secrets: staticVaultSecretSource{vault: resolvedAllSecrets(cfg)},
+				Config:  cfg.Staff,
+			})
+			if err != nil {
+				return nil, err
+			}
+			staffSvc, err := staff.NewService(&staff.ServiceDeps{
+				Config:      cfg.Staff,
+				Catalog:     staffCatalog,
+				Backend:     staffBackend,
+				Store:       staffStore,
+				TaintReader: turnstore.NewTaintReader(a.db),
+				Secrets:     staticVaultSecretSource{vault: resolvedAllSecrets(cfg)},
+			})
+			if err != nil {
+				return nil, err
+			}
+			staffOperations = staff.NewOperations(staffSvc, clarSvc)
 		}
 	}
 	mcpRegistry, err := mcp.NewSQLiteTrustRegistry(a.db)
@@ -1030,6 +1078,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		securityOperations.Bindings(),
 		turnOperations.Bindings(),
 		skillsOperations.Bindings(),
+		staffOperations.Bindings(),
 		storageOperations.Bindings(),
 		syncOperations.Bindings(),
 		usageOperations.Bindings(),

@@ -24,6 +24,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/capability"
@@ -152,6 +153,7 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		validateProfile(cfg.Profile),
 		validateChildren(cfg.Children),
 		validateCommandCenter(cfg.CommandCenter),
+		validateStaff(cfg.Staff),
 		validateLimitations(cfg.Limitations),
 		validateResilience(cfg.Resilience),
 		validateAccess(cfg.Access),
@@ -519,6 +521,13 @@ func validateChildren(section *child.Config) error {
 }
 
 func validateCommandCenter(section *commandcenter.Config) error {
+	if section == nil {
+		return nil
+	}
+	return section.Validate()
+}
+
+func validateStaff(section *staff.Config) error {
 	if section == nil {
 		return nil
 	}

@@ -43,6 +43,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
@@ -807,6 +808,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				approvalOperations.Bindings(),
 				broadcastOperations.Bindings(),
 				commandcenter.UnavailableOperations().Bindings(),
+				staff.UnavailableOperations().Bindings(),
 				childOperations.Bindings(),
 				configBindings(nil, "", capability.Report{}),
 				effectOperations.Bindings(),
@@ -1088,6 +1090,11 @@ var registrySampleInput = map[string]string{
 	"aura_skills_list":            `{}`,
 	"aura_skills_search":          `{}`,
 	"aura_skills_validate":        `{"path":"sample-skill"}`,
+	"aura_staff_answer":           `{"token_id":"sc_sample","answer":"Proceed with option A"}`,
+	"aura_staff_cancel":           `{"child_id":"ch-sample"}`,
+	"aura_staff_delegate":         `{"task":"Summarize findings","background":true}`,
+	"aura_staff_list":             `{}`,
+	"aura_staff_specialists":      `{}`,
 	"aura_sessions_compact":       `{}`,
 	"aura_storage_reconcile":      `{}`,
 	"aura_sync_doctor":            `{}`,

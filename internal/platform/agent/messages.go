@@ -95,6 +95,7 @@ const (
 	MessageCommandSummaryBroadcast     = "command_summary_broadcast"
 	MessageCommandSummaryCenter        = "command_summary_center"
 	MessageCommandSummaryChildren      = "command_summary_children"
+	MessageCommandSummaryStaff         = "command_summary_staff"
 	MessageCommandSummaryEffects       = "command_summary_effects"
 	MessageCommandSummaryEvals         = "command_summary_evals"
 	MessageCommandSummaryHandoff       = "command_summary_handoff"
@@ -270,6 +271,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryBroadcast:     "Inspect and send proactive owner notifications",
 		MessageCommandSummaryCenter:        "Inspect, steer, and cancel Command Center runs",
 		MessageCommandSummaryChildren:      "Inspect and manage durable child agent runs",
+		MessageCommandSummaryStaff:         "Delegate tasks to specialist personas and manage clarifications",
 		MessageCommandSummaryEffects:       "Inspect and resolve durable external effects",
 		MessageCommandSummaryEvals:         "Manage and run Aura capability evaluation cases",
 		MessageCommandSummaryHandoff:       "Inspect, reply to, and release handed-off sessions",
@@ -391,6 +393,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryBroadcast:     "Periksa dan kirim notifikasi proaktif pemilik",
 		MessageCommandSummaryCenter:        "Periksa, arahkan, dan batalkan run Command Center",
 		MessageCommandSummaryChildren:      "Periksa dan kelola run child agent",
+		MessageCommandSummaryStaff:         "Delegasikan tugas ke persona spesialis dan kelola klarifikasi",
 		MessageCommandSummaryEffects:       "Periksa dan selesaikan efek eksternal",
 		MessageCommandSummaryEvals:         "Kelola dan jalankan evaluasi kapabilitas Aura",
 		MessageCommandSummaryHandoff:       "Periksa, balas, dan lepaskan percakapan handoff",
