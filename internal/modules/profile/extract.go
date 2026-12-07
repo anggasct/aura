@@ -285,17 +285,21 @@ func NormalizeDerivedCategory(category, key, _ string) string {
 }
 
 var internalToolIdentifiers = map[string]bool{
-	"code_mode_run":    true,
-	"kb_search":        true,
-	"kb_read":          true,
-	"skill_run_script": true,
-	"code_execute":     true,
-	"handoff_to_owner": true,
-	"spawn_child":      true,
-	"wait_children":    true,
-	"ask_question":     true,
-	"web_search":       true,
-	"web_fetch":        true,
+	"code_mode_run":      true,
+	"kb_search":          true,
+	"kb_read":            true,
+	"skill_run_script":   true,
+	"code_execute":       true,
+	"handoff_to_owner":   true,
+	"spawn_child":        true,
+	"wait_children":      true,
+	"ask_question":       true,
+	"web_search":         true,
+	"web_fetch":          true,
+	"browser_navigate":   true,
+	"browser_screenshot": true,
+	"browser_click":      true,
+	"browser_fill":       true,
 }
 
 var derivedMetaArtifactPhrases = [][]string{

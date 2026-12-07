@@ -503,6 +503,72 @@
       "untrusted_output": true
     },
     {
+      "key": "aura_browser_close@v1",
+      "name": "aura_browser_close",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Close the active ephemeral browser session\n\nCancels and terminates the matching active browser session lease and deletes its private temporary state.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/browser.close/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": [
+        "browser-linux"
+      ],
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "change",
+      "operation": "browser.close",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_browser_status@v1",
+      "name": "aura_browser_status",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show browser runtime verification and session status\n\nReports capability availability, pinned runtime install and verification state, pin staleness, and active browser session status.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/browser.status/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": [
+        "browser-linux"
+      ],
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "browser.status",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_center_cancel@v1",
       "name": "aura_center_cancel",
       "version": "v1",
@@ -7631,6 +7697,206 @@
       "untrusted_output": false
     },
     {
+      "key": "browser_click@v1",
+      "name": "browser_click",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Click a unique element on the active browser page after exact owner approval.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "selector",
+          "expected_url"
+        ],
+        "properties": {
+          "selector": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "expected_url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        }
+      },
+      "required_capabilities": [
+        "browser-linux"
+      ],
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": false,
+      "owner_opt_in": false,
+      "external_sink": true,
+      "state_changing": true,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "selector",
+        "expected_url"
+      ],
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "browser_fill@v1",
+      "name": "browser_fill",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Fill an editable input on the active browser page after exact owner approval.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "selector",
+          "expected_url",
+          "value"
+        ],
+        "properties": {
+          "selector": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "expected_url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 16384
+          }
+        }
+      },
+      "required_capabilities": [
+        "browser-linux"
+      ],
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": false,
+      "owner_opt_in": false,
+      "external_sink": true,
+      "state_changing": true,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "selector",
+        "expected_url",
+        "value"
+      ],
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "browser_navigate@v1",
+      "name": "browser_navigate",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Navigate an isolated headless browser to an HTTP/HTTPS URL and extract bounded DOM text.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "wait_until": {
+            "type": "string",
+            "enum": [
+              "load",
+              "network_idle"
+            ]
+          },
+          "fresh_context": {
+            "type": "boolean"
+          }
+        }
+      },
+      "required_capabilities": [
+        "browser-linux"
+      ],
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": false,
+      "owner_opt_in": false,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "browser_screenshot@v1",
+      "name": "browser_screenshot",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Capture a PNG screenshot of the active browser page or a unique CSS selector and store it as an artifact.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "selector": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "full_page": {
+            "type": "boolean"
+          }
+        }
+      },
+      "required_capabilities": [
+        "browser-linux"
+      ],
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": false,
+      "owner_opt_in": false,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
       "key": "cc_finish_run@v1",
       "name": "cc_finish_run",
       "version": "v1",
@@ -10380,6 +10646,42 @@
       }
     },
     {
+      "tool_name": "aura_browser_close",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": [
+        "browser-linux"
+      ],
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_browser_status",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": [
+        "browser-linux"
+      ],
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "aura_center_cancel",
       "tool_version": "v1",
       "requires_approval": false,
@@ -12363,6 +12665,78 @@
         "allow_network": false,
         "max_output_bytes": 65536,
         "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "browser_click",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": [
+        "browser-linux"
+      ],
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 45000000000
+      }
+    },
+    {
+      "tool_name": "browser_fill",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": [
+        "browser-linux"
+      ],
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 45000000000
+      }
+    },
+    {
+      "tool_name": "browser_navigate",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": [
+        "browser-linux"
+      ],
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 45000000000
+      }
+    },
+    {
+      "tool_name": "browser_screenshot",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": [
+        "browser-linux"
+      ],
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 45000000000
       }
     },
     {

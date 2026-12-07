@@ -84,6 +84,8 @@ var toolActionMessageKeys = map[string]string{
 	"plugin_github_merge":     auraagent.MessageApprovalActionGitHubMerge,
 	"plugin_github_comment":   auraagent.MessageApprovalActionGitHubComment,
 	"email_send":              auraagent.MessageApprovalActionEmailSend,
+	"browser_click":           auraagent.MessageApprovalActionBrowserClick,
+	"browser_fill":            auraagent.MessageApprovalActionBrowserFill,
 }
 
 type CardOptions struct {

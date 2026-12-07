@@ -2155,6 +2155,69 @@
       },
       "additionalProperties": false
     },
+    "browser": {
+      "type": "object",
+      "properties": {
+        "page_timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "action_timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "session_idle_timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "queue_capacity": {
+          "type": "integer"
+        },
+        "max_dom_bytes": {
+          "type": "string",
+          "pattern": "^\\s*\\+?[0-9]+\\s*(KiB|MiB|GiB|TiB|KB|MB|GB|TB)?\\s*$"
+        },
+        "max_screenshot_bytes": {
+          "type": "string",
+          "pattern": "^\\s*\\+?[0-9]+\\s*(KiB|MiB|GiB|TiB|KB|MB|GB|TB)?\\s*$"
+        },
+        "max_download_bytes": {
+          "type": "string",
+          "pattern": "^\\s*\\+?[0-9]+\\s*(KiB|MiB|GiB|TiB|KB|MB|GB|TB)?\\s*$"
+        },
+        "max_memory_bytes": {
+          "type": "string",
+          "pattern": "^\\s*\\+?[0-9]+\\s*(KiB|MiB|GiB|TiB|KB|MB|GB|TB)?\\s*$"
+        },
+        "max_processes": {
+          "type": "integer"
+        },
+        "max_run_dir_bytes": {
+          "type": "string",
+          "pattern": "^\\s*\\+?[0-9]+\\s*(KiB|MiB|GiB|TiB|KB|MB|GB|TB)?\\s*$"
+        },
+        "cpu_quota_percent": {
+          "type": "integer"
+        },
+        "max_pin_age": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "allowed_ports": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "allowed_download_mime_types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "lsp": {
       "type": "object",
       "properties": {

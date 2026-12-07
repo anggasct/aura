@@ -91,6 +91,7 @@ type ToolResult struct {
 	ErrorCode        string            `json:"error_code,omitempty"`
 	Diagnostic       string            `json:"diagnostic,omitempty"`
 	Audit            json.RawMessage   `json:"-"`
+	SourceURL        string            `json:"-"`
 	TransientStatus  int               `json:"-"`
 	TransientReason  string            `json:"-"`
 }
@@ -1278,6 +1279,9 @@ func (b *Broker) finalize(ctx context.Context, canonical *ToolRequest, definitio
 		}
 		maxOutputBytes = min(maxOutputBytes, recordLimit)
 	}
+	if result.SourceURL == "" {
+		result.SourceURL = extractOutputURL(result.Output)
+	}
 	if int64(len(result.Output)) > maxOutputBytes {
 		bounded, err := b.boundOutput(ctx, canonical, result.Output, maxOutputBytes)
 		if err != nil {
@@ -1287,6 +1291,19 @@ func (b *Broker) finalize(ctx context.Context, canonical *ToolRequest, definitio
 		result.Truncated = true
 	}
 	return result, nil
+}
+
+func extractOutputURL(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var fields struct {
+		URL string `json:"url"`
+	}
+	if json.Unmarshal(raw, &fields) != nil {
+		return ""
+	}
+	return strings.TrimSpace(fields.URL)
 }
 
 type boundedOutput struct {

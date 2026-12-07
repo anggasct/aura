@@ -161,5 +161,6 @@ func (e *BrokerExecutor) Execute(ctx context.Context, request *BuiltinToolReques
 		ImageRefs:        result.ImageRefs,
 		Untrusted:        result.Untrusted,
 		WorkspaceTainted: result.WorkspaceTainted,
+		SourceURL:        result.SourceURL,
 	}, nil
 }

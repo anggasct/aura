@@ -14,6 +14,8 @@ import (
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/modules/browser"
+	"github.com/anggasct/aura/internal/modules/browser/dist"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
@@ -190,6 +192,18 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 		t.Fatalf("codemode.New: %v", err)
 	}
 	providers = append(providers, cmProvider)
+	browserStore, err := dist.NewStore(dist.StoreOptions{DataRoot: t.TempDir()})
+	if err != nil {
+		t.Fatalf("dist.NewStore: %v", err)
+	}
+	browserMod, err := browser.New(&browser.Deps{
+		Config: browser.Default(),
+		Store:  browserStore,
+	})
+	if err != nil {
+		t.Fatalf("browser.New: %v", err)
+	}
+	providers = append(providers, browserMod)
 	for i, provider := range providers {
 		if err := broker.RegisterProvider(provider); err != nil {
 			t.Fatalf("RegisterProvider[%d]: %v", i, err)
@@ -317,6 +331,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		agentOps.Bindings(),
 		approvalOps.Bindings(),
 		broadcastOps.Bindings(),
+		browser.UnavailableOperations(nil).Bindings(),
 		commandcenter.UnavailableOperations().Bindings(),
 		child.UnavailableOperations().Bindings(),
 		configBindings(nil, "", capability.Report{}),
@@ -380,8 +395,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 177 {
-		t.Fatalf("registered definitions = %d, want 177", len(definitions))
+	if len(definitions) != 183 {
+		t.Fatalf("registered definitions = %d, want 183", len(definitions))
 	}
 
 	catalog := toolCatalog{}

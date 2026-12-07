@@ -345,6 +345,26 @@ interpreter:
   max_memory_bytes: 512MiB
   max_processes: 64
   max_run_dir_bytes: 256MiB
+browser:
+  page_timeout: 30s
+  action_timeout: 10s
+  session_idle_timeout: 5m0s
+  queue_capacity: 4
+  max_dom_bytes: 48KiB
+  max_screenshot_bytes: 16MiB
+  max_download_bytes: 16MiB
+  max_memory_bytes: 768MiB
+  max_processes: 256
+  max_run_dir_bytes: 256MiB
+  cpu_quota_percent: 200
+  max_pin_age: 1080h0m0s
+  allowed_ports:
+    - 80
+    - 443
+  allowed_download_mime_types:
+    - application/pdf
+    - image/png
+    - image/jpeg
 lsp:
   enabled: false
   profiles:

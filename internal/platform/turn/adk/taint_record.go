@@ -961,7 +961,7 @@ func (t *turnTaintTracker) observeResult(definition *BuiltinToolDefinition, call
 	} else {
 		mark = turn.TaintMark{
 			Source: turn.TaintSourceToolResult,
-			Detail: resultTaintDetail(definition.Name, args),
+			Detail: resultTaintDetail(definition.Name, args, res.SourceURL, res.Output),
 		}
 	}
 	if !t.currentTainted {
@@ -983,19 +983,46 @@ func (t *turnTaintTracker) observeResult(definition *BuiltinToolDefinition, call
 	}
 }
 
-func resultTaintDetail(toolName string, args json.RawMessage) string {
-	if toolName != webFetchToolName {
+func resultTaintDetail(toolName string, args json.RawMessage, sourceURL string, output json.RawMessage) string {
+	switch toolName {
+	case webFetchToolName:
+		if host := extractURLHost(args, "url"); host != "" {
+			return toolName + " " + host
+		}
+		return toolName
+	case "browser_navigate", "browser_screenshot", "browser_click", "browser_fill":
+		if host := parseURLHost(sourceURL); host != "" {
+			return toolName + " " + host
+		}
+		if host := extractURLHost(output, "url"); host != "" {
+			return toolName + " " + host
+		}
+		if host := extractURLHost(args, "url"); host != "" {
+			return toolName + " " + host
+		}
+		if host := extractURLHost(args, "expected_url"); host != "" {
+			return toolName + " " + host
+		}
+		return toolName
+	default:
 		return toolName
 	}
-	rawURL, ok := extractStringArg(args, "url")
+}
+
+func extractURLHost(raw json.RawMessage, field string) string {
+	rawURL, ok := extractStringArg(raw, field)
 	if !ok {
-		return toolName
+		return ""
 	}
+	return parseURLHost(rawURL)
+}
+
+func parseURLHost(rawURL string) string {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || parsed.Hostname() == "" {
-		return toolName
+	if err != nil {
+		return ""
 	}
-	return toolName + " " + parsed.Hostname()
+	return parsed.Hostname()
 }
 
 func extractStringArg(args json.RawMessage, name string) (string, bool) {

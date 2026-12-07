@@ -43,6 +43,8 @@ import (
 	"github.com/anggasct/aura/internal/channels/terminal"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
 	"github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/modules/browser"
+	"github.com/anggasct/aura/internal/modules/browser/dist"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
@@ -188,6 +190,7 @@ func (b *build) buildModules(ctx context.Context) error {
 		b.buildSkills,
 		b.buildKnowledge,
 		b.buildInterpreter,
+		b.buildBrowser,
 		b.buildCodeMode,
 		b.buildLimitation,
 		b.buildServerWorkflows,
@@ -2356,6 +2359,81 @@ func (b *build) buildInterpreter(ctx context.Context) error {
 	}
 	b.codeExecMod = mod
 	return b.group.Add(server.Background("interpreter_verification", mod.VerifyRun))
+}
+
+func (b *build) buildBrowser(_ context.Context) error {
+	cfg, logger := b.cfg, b.logger
+	if b.broker == nil || !browserEnabled(b.result.CapabilityReport) {
+		return nil
+	}
+	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
+	if err != nil {
+		return err
+	}
+	store, err := dist.NewStore(dist.StoreOptions{
+		DataRoot: dataRoot,
+		Now:      b.clock.Now,
+	})
+	if err != nil {
+		return err
+	}
+	var meter metric.Meter
+	if b.onServer() && b.meters() != nil {
+		meter = b.meters().Meter("aura/browser")
+	}
+	vault := resolvedAllSecrets(cfg)
+	mod, err := browser.New(&browser.Deps{
+		Config:           cfg.Browser,
+		Store:            store,
+		Artifacts:        b.artifacts,
+		CapabilityActive: true,
+		SecretScreen:     browserSecretScreener(vault),
+		Meter:            meter,
+		Logger:           logger,
+		Now:              b.clock.Now,
+	})
+	if err != nil {
+		return err
+	}
+	if err := b.registerModule("browser", mod); err != nil {
+		return err
+	}
+	return b.group.Add(server.Background("browser_verification", func(runCtx context.Context) {
+		_ = mod.VerifyRun(runCtx)
+	}))
+}
+
+func browserSecretScreener(vault *secret.Vault) browser.SecretScreener {
+	return func(raw string) bool {
+		if _, matched := secret.MatchSensitive(raw, vault); matched {
+			return true
+		}
+		if decoded, err := url.QueryUnescape(raw); err == nil && decoded != raw {
+			if _, matched := secret.MatchSensitive(decoded, vault); matched {
+				return true
+			}
+		}
+		if decoded, err := url.PathUnescape(raw); err == nil && decoded != raw {
+			if _, matched := secret.MatchSensitive(decoded, vault); matched {
+				return true
+			}
+		}
+		if parsed, err := url.Parse(raw); err == nil {
+			if parsed.Fragment != "" {
+				if _, matched := secret.MatchSensitive(parsed.Fragment, vault); matched {
+					return true
+				}
+			}
+			for _, values := range parsed.Query() {
+				for _, val := range values {
+					if _, matched := secret.MatchSensitive(val, vault); matched {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
 }
 
 func (b *build) buildCodeMode(_ context.Context) error {
@@ -4752,6 +4830,34 @@ func interpreterStatusChecks(cfg *appconfig.Config, report capability.Report) ([
 		return nil, err
 	}
 	return codeexec.HealthChecks(dataRoot, nil, codeexec.DefaultVerifyTimeout)
+}
+
+func browserEnabled(report capability.Report) bool {
+	status, ok := report.Status(browser.CapabilityName)
+	return ok && status.Enabled && status.Available
+}
+
+func browserStatusChecks(cfg *appconfig.Config, report capability.Report) ([]health.RegisteredCheck, error) {
+	if !browserEnabled(report) {
+		return nil, nil
+	}
+	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
+	if err != nil {
+		return nil, err
+	}
+	store, err := dist.NewStore(dist.StoreOptions{DataRoot: dataRoot})
+	if err != nil {
+		return nil, err
+	}
+	mod, err := browser.New(&browser.Deps{
+		Config:           cfg.Browser,
+		Store:            store,
+		CapabilityActive: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return mod.HealthChecks(), nil
 }
 
 func newKnowledgeService(cfg *appconfig.Config, db *sql.DB, resolver egress.Resolver) (*knowledge.Service, error) {
