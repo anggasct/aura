@@ -49,6 +49,7 @@ func Decider(channels []Channel) toolbroker.ApprovalDecider {
 				StandingGrantAllowed: prompt.StandingGrantAllowed,
 				ScopedGrantKey:       prompt.ScopedGrantKey,
 				ScopedGrantLabel:     prompt.ScopedGrantLabel,
+				Delegation:           prompt.Delegation.Clone(),
 			})
 		}
 		return false, nil

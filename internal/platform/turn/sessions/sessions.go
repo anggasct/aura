@@ -69,6 +69,7 @@ type Descriptor struct {
 	Timezone             string                   `json:"timezone,omitempty"`
 	BudgetPool           string                   `json:"budget_pool,omitempty"`
 	BudgetScopeKey       string                   `json:"budget_scope_key,omitempty"`
+	Delegation           *turn.DelegationContext  `json:"delegation,omitempty"`
 }
 
 type QueuedTurn struct {

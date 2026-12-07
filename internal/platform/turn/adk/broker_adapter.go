@@ -148,6 +148,8 @@ func (e *BrokerExecutor) Execute(ctx context.Context, request *BuiltinToolReques
 		FetchCount: request.FetchCount, QueryCount: request.QueryCount, TrustGrantOrdinal: request.TrustGrantOrdinal,
 		SessionRecord: slices.Clone(request.SessionRecord), Unattended: request.Unattended, WebOnlyRelief: request.WebOnlyRelief,
 		Origin: request.Origin, ReplyContext: slices.Clone(request.ReplyContext), WakeupDepth: request.WakeupDepth,
+		TurnBudget:          request.TurnBudget,
+		Delegation:          request.Delegation.Clone(),
 		ContentTaintTracked: request.ContentTaintTracked,
 		VisionSupported:     request.VisionSupported,
 	})

@@ -528,6 +528,7 @@ func (b *build) buildServerChildren(_ context.Context) error {
 		Runtime:      runtime,
 		TaintReader:  turnstore.NewTaintReader(b.db),
 		AgentTools:   childAgentToolResolver{registry: b.registry, broker: b.broker},
+		Vault:        resolvedAllSecrets(b.cfg),
 		Logger:       b.logger,
 		Prices:       b.prices,
 		Currency:     b.cfg.Usage.Currency,
@@ -574,6 +575,7 @@ func (b *build) buildServerCommandCenter(_ context.Context) error {
 			starter:     starter,
 			canceller:   canceller,
 			taintReader: turnstore.NewTaintReader(b.db),
+			vault:       resolvedAllSecrets(b.cfg),
 			cfg:         b.cfg.Children,
 		}
 	}
@@ -791,12 +793,14 @@ const (
 )
 
 type childCommandCenterLauncher struct {
-	childMod    *child.Module
-	childStore  *child.SQLiteStore
-	starter     *child.Starter
-	canceller   child.Canceller
-	taintReader turnstore.TaintReader
-	cfg         *child.Config
+	childMod        *child.Module
+	childStore      *child.SQLiteStore
+	starter         *child.Starter
+	canceller       child.Canceller
+	taintReader     turnstore.TaintReader
+	vault           *secret.Vault
+	extraChildTools []string
+	cfg             *child.Config
 }
 
 func (l *childCommandCenterLauncher) store() *child.SQLiteStore {
@@ -853,6 +857,12 @@ func (l *childCommandCenterLauncher) SpawnWorker(ctx context.Context, req *comma
 			parentGrants = appendUniqueGrant(parentGrants, boardTool)
 			requestedGrants = appendUniqueGrant(requestedGrants, boardTool)
 		}
+		for _, extraTool := range l.extraChildTools {
+			if trimmed := strings.TrimSpace(extraTool); trimmed != "" {
+				parentGrants = appendUniqueGrant(parentGrants, trimmed)
+				requestedGrants = appendUniqueGrant(requestedGrants, trimmed)
+			}
+		}
 	}
 	timeout := req.Timeout
 	if timeout <= 0 {
@@ -904,6 +914,8 @@ func (l *childCommandCenterLauncher) SpawnWorker(ctx context.Context, req *comma
 		ParentWakeupDepth:        req.ParentWakeupDepth,
 		ParentTainted:            req.ParentTainted,
 		ParentTaintSource:        req.ParentTaintSource,
+		ParentAgentID:            req.ParentAgentID,
+		TaskSummary:              child.SummarizeTask(req.Task, l.vault),
 		Budget: child.Budget{
 			MaxTokens: budgetTokens,
 			MaxCost:   req.BudgetCostMicros,
@@ -1059,6 +1071,55 @@ func (r childAgentToolResolver) EffectiveOwnerTools(agentID string) ([]string, b
 			out = append(out, d.Name)
 		}
 	}
+	return out, true
+}
+
+func (r childAgentToolResolver) EffectiveDelegatedTools(parentAgentID, targetAgentID string) ([]string, bool) {
+	if r.registry == nil || r.broker == nil {
+		return nil, false
+	}
+	parentID := cmp.Or(strings.TrimSpace(parentAgentID), auraagent.DefaultID)
+	targetID := cmp.Or(strings.TrimSpace(targetAgentID), parentID)
+	parentDef, ok := r.registry.Lookup(parentID)
+	if !ok || parentDef.Audience != auraagent.AudienceOwner {
+		return nil, false
+	}
+	targetDef, ok := r.registry.Lookup(targetID)
+	if !ok || targetDef.Audience != auraagent.AudienceOwner {
+		return nil, false
+	}
+	if parentDef.HasExplicitDelegation() {
+		if targetDef.ID != parentDef.ID && !parentDef.MayDelegateTo(targetDef.ID) {
+			return nil, false
+		}
+		return r.EffectiveOwnerTools(targetDef.ID)
+	}
+	parentTools, ok := r.EffectiveOwnerTools(parentDef.ID)
+	if !ok {
+		return nil, false
+	}
+	targetTools, ok := r.EffectiveOwnerTools(targetDef.ID)
+	if !ok {
+		return nil, false
+	}
+	targetSet := make(map[string]struct{}, len(targetTools))
+	for _, name := range targetTools {
+		targetSet[strings.ToLower(strings.TrimSpace(name))] = struct{}{}
+	}
+	out := make([]string, 0, min(len(parentTools), len(targetTools)))
+	seen := make(map[string]struct{}, min(len(parentTools), len(targetTools)))
+	for _, name := range parentTools {
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if _, ok := targetSet[lower]; !ok {
+			continue
+		}
+		if _, dup := seen[lower]; dup {
+			continue
+		}
+		seen[lower] = struct{}{}
+		out = append(out, name)
+	}
+	slices.Sort(out)
 	return out, true
 }
 
@@ -6603,41 +6664,56 @@ func (b *durableApprovalBridge) BindResolver(resolver durable.ApprovalResolver) 
 	}
 }
 
-func (b *durableApprovalBridge) Reachable(_ string, origin turn.Origin, replyContext json.RawMessage) bool {
+func effectiveApprovalRoute(origin turn.Origin, replyContext json.RawMessage, delegation *turn.DelegationContext) (turn.Origin, json.RawMessage) {
+	if origin == turn.OriginChild && delegation != nil && delegation.ParentOrigin != "" {
+		if len(delegation.ParentReplyCtx) > 0 {
+			return delegation.ParentOrigin, delegation.ParentReplyCtx
+		}
+		return delegation.ParentOrigin, replyContext
+	}
+	return origin, replyContext
+}
+
+func (b *durableApprovalBridge) Reachable(_ string, origin turn.Origin, replyContext json.RawMessage, delegation *turn.DelegationContext) bool {
 	if b == nil {
 		return false
 	}
-	if a := b.pickDiscord(origin, replyContext, principal.ClassOwner); a != nil {
+	effOrigin, effReply := effectiveApprovalRoute(origin, replyContext, delegation)
+	if b.httpEnabled && effOrigin == turn.Origin(principal.ChannelHTTP) {
 		return true
 	}
-	if a := b.pickTelegram(origin, replyContext, principal.ClassOwner); a != nil {
+	if a := b.pickDiscord(effOrigin, effReply, principal.ClassOwner); a != nil {
 		return true
 	}
-	return b.httpEnabled && origin == turn.Origin(principal.ChannelHTTP)
+	if a := b.pickTelegram(effOrigin, effReply, principal.ClassOwner); a != nil {
+		return true
+	}
+	return b.httpEnabled && effOrigin == turn.Origin(principal.ChannelHTTP)
 }
 
-func (b *durableApprovalBridge) FullViewLimit(_ string, origin turn.Origin, replyContext json.RawMessage) int {
+func (b *durableApprovalBridge) FullViewLimit(_ string, origin turn.Origin, replyContext json.RawMessage, delegation *turn.DelegationContext) int {
 	if b == nil {
 		return 0
 	}
-	if strings.HasPrefix(string(origin), "discord:") {
-		if a := b.pickDiscord(origin, replyContext, principal.ClassOwner); a != nil {
-			return a.OwnerFullViewLimit()
-		}
-	}
-	if strings.HasPrefix(string(origin), "telegram:") {
-		if a := b.pickTelegram(origin, replyContext, principal.ClassOwner); a != nil {
-			return a.OwnerFullViewLimit()
-		}
-	}
-	if a := b.pickDiscord(origin, replyContext, principal.ClassOwner); a != nil {
-		return a.OwnerFullViewLimit()
-	}
-	if a := b.pickTelegram(origin, replyContext, principal.ClassOwner); a != nil {
-		return a.OwnerFullViewLimit()
-	}
-	if b.httpEnabled && origin == turn.Origin(principal.ChannelHTTP) {
+	effOrigin, effReply := effectiveApprovalRoute(origin, replyContext, delegation)
+	if b.httpEnabled && effOrigin == turn.Origin(principal.ChannelHTTP) {
 		return tools.ApprovalFullViewLimit
+	}
+	if strings.HasPrefix(string(effOrigin), "discord:") {
+		if a := b.pickDiscord(effOrigin, effReply, principal.ClassOwner); a != nil {
+			return a.OwnerFullViewLimit()
+		}
+	}
+	if strings.HasPrefix(string(effOrigin), "telegram:") {
+		if a := b.pickTelegram(effOrigin, effReply, principal.ClassOwner); a != nil {
+			return a.OwnerFullViewLimit()
+		}
+	}
+	if a := b.pickDiscord(effOrigin, effReply, principal.ClassOwner); a != nil {
+		return a.OwnerFullViewLimit()
+	}
+	if a := b.pickTelegram(effOrigin, effReply, principal.ClassOwner); a != nil {
+		return a.OwnerFullViewLimit()
 	}
 	return 0
 }
@@ -6674,27 +6750,38 @@ func (b *durableApprovalBridge) OpenCard(ctx context.Context, req *toolbroker.Du
 		return toolbroker.DurableApprovalOpenResult{}, err
 	}
 
+	var delegation *turn.DelegationContext
+	if req.Prompt != nil {
+		delegation = req.Prompt.Delegation
+	}
+	effOrigin, effReply := effectiveApprovalRoute(req.Origin, req.ReplyContext, delegation)
+	routedReq := *req
+	routedReq.Origin = effOrigin
+	routedReq.ReplyContext = effReply
+
 	var card *durable.ApprovalCard
 	switch {
-	case strings.HasPrefix(string(req.Origin), "discord:"):
-		if a := b.pickDiscord(req.Origin, req.ReplyContext, req.RequesterClass); a != nil {
-			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
-		} else if a := b.pickTelegram(req.Origin, req.ReplyContext, req.RequesterClass); a != nil {
-			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
+	case b.httpEnabled && effOrigin == turn.Origin(principal.ChannelHTTP):
+		card, err = b.openHTTPApprovalCard(ctx, &routedReq, req.Origin, tokenID)
+	case strings.HasPrefix(string(effOrigin), "discord:"):
+		if a := b.pickDiscord(effOrigin, effReply, req.RequesterClass); a != nil {
+			card, err = a.OpenDurableApprovalCard(ctx, &routedReq, tokenID)
+		} else if a := b.pickTelegram(effOrigin, effReply, req.RequesterClass); a != nil {
+			card, err = a.OpenDurableApprovalCard(ctx, &routedReq, tokenID)
 		}
-	case strings.HasPrefix(string(req.Origin), "telegram:"):
-		if a := b.pickTelegram(req.Origin, req.ReplyContext, req.RequesterClass); a != nil {
-			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
-		} else if a := b.pickDiscord(req.Origin, req.ReplyContext, req.RequesterClass); a != nil {
-			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
+	case strings.HasPrefix(string(effOrigin), "telegram:"):
+		if a := b.pickTelegram(effOrigin, effReply, req.RequesterClass); a != nil {
+			card, err = a.OpenDurableApprovalCard(ctx, &routedReq, tokenID)
+		} else if a := b.pickDiscord(effOrigin, effReply, req.RequesterClass); a != nil {
+			card, err = a.OpenDurableApprovalCard(ctx, &routedReq, tokenID)
 		}
 	default:
-		if a := b.pickDiscord(req.Origin, req.ReplyContext, req.RequesterClass); a != nil {
-			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
-		} else if a := b.pickTelegram(req.Origin, req.ReplyContext, req.RequesterClass); a != nil {
-			card, err = a.OpenDurableApprovalCard(ctx, req, tokenID)
-		} else if b.httpEnabled && req.Origin == turn.Origin(principal.ChannelHTTP) {
-			card, err = b.openHTTPApprovalCard(ctx, req, tokenID)
+		if a := b.pickDiscord(effOrigin, effReply, req.RequesterClass); a != nil {
+			card, err = a.OpenDurableApprovalCard(ctx, &routedReq, tokenID)
+		} else if a := b.pickTelegram(effOrigin, effReply, req.RequesterClass); a != nil {
+			card, err = a.OpenDurableApprovalCard(ctx, &routedReq, tokenID)
+		} else if b.httpEnabled && effOrigin == turn.Origin(principal.ChannelHTTP) {
+			card, err = b.openHTTPApprovalCard(ctx, &routedReq, req.Origin, tokenID)
 		}
 	}
 	if err != nil {
@@ -6712,7 +6799,7 @@ func (b *durableApprovalBridge) OpenCard(ctx context.Context, req *toolbroker.Du
 	}, nil
 }
 
-func (b *durableApprovalBridge) openHTTPApprovalCard(ctx context.Context, req *toolbroker.DurableApprovalOpenRequest, tokenID string) (*durable.ApprovalCard, error) {
+func (b *durableApprovalBridge) openHTTPApprovalCard(ctx context.Context, req *toolbroker.DurableApprovalOpenRequest, sourceOrigin turn.Origin, tokenID string) (*durable.ApprovalCard, error) {
 	if req == nil || req.Prompt == nil {
 		return nil, fault.New(toolbroker.ResultPolicyDenied, "durable approval prompt is required")
 	}
@@ -6735,8 +6822,33 @@ func (b *durableApprovalBridge) openHTTPApprovalCard(ctx context.Context, req *t
 	if cardText == "" {
 		cardText = p.ToolName
 	}
+	if p.Delegation != nil {
+		var prefix []string
+		specName := cmp.Or(strings.TrimSpace(p.Delegation.SpecialistName), strings.TrimSpace(p.Delegation.SpecialistAgentID))
+		specID := strings.TrimSpace(p.Delegation.SpecialistAgentID)
+		if specName != "" {
+			if specID != "" && specID != specName {
+				prefix = append(prefix, "Specialist: "+tools.EscapeDisplayText(specName)+" ("+tools.EscapeDisplayText(specID)+")")
+			} else {
+				prefix = append(prefix, "Specialist: "+tools.EscapeDisplayText(specName))
+			}
+		}
+		if summary := strings.TrimSpace(p.Delegation.TaskSummary); summary != "" {
+			label := "Delegated task"
+			if childID := strings.TrimSpace(p.Delegation.ChildID); childID != "" {
+				label += " (" + tools.EscapeDisplayText(childID) + ")"
+			}
+			prefix = append(prefix, label+": "+tools.EscapeDisplayText(summary))
+		}
+		if len(prefix) > 0 {
+			cardText = strings.Join(prefix, "\n") + "\n" + cardText
+		}
+		if _, matched := secret.MatchSensitive(cardText, b.vault); matched {
+			return nil, fault.New(toolbroker.ResultPolicyDenied, "approval card contains a sensitive secret")
+		}
+	}
 	var standingTTL time.Duration
-	if p.StandingGrantAllowed && b.access != nil {
+	if p.StandingGrantAllowed && sourceOrigin != turn.OriginChild && b.access != nil {
 		standingTTL = time.Duration(b.access.StandingGrantTTL)
 	}
 	card := &durable.ApprovalCard{
@@ -6761,7 +6873,7 @@ func (b *durableApprovalBridge) openHTTPApprovalCard(ctx context.Context, req *t
 		FullArgumentsText: fullArgs,
 		ReasonCode:        p.ReasonCode,
 		TaintSource:       p.TaintSource,
-		StandingAllowed:   p.StandingGrantAllowed && p.ScopedGrantKey == "" && standingTTL > 0,
+		StandingAllowed:   p.StandingGrantAllowed && sourceOrigin != turn.OriginChild && p.ScopedGrantKey == "" && standingTTL > 0,
 		StandingTTL:       standingTTL,
 		ScopedGrantKey:    p.ScopedGrantKey,
 		ScopedGrantLabel:  p.ScopedGrantLabel,

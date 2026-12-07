@@ -70,6 +70,8 @@ type ToolRequest struct {
 	Origin              turn.Origin
 	ReplyContext        json.RawMessage
 	WakeupDepth         int
+	TurnBudget          turn.Budget
+	Delegation          *turn.DelegationContext
 	ContentTaintTracked bool
 	PreviewDigest       string
 	VisionSupported     bool
@@ -170,6 +172,7 @@ type ApprovalPrompt struct {
 	StandingGrantAllowed bool
 	ScopedGrantKey       string
 	ScopedGrantLabel     string
+	Delegation           *turn.DelegationContext
 }
 
 type ApprovalDecider func(ctx context.Context, prompt *ApprovalPrompt) (bool, error)
@@ -984,7 +987,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		refreshDeadlines(ctx, &canonical.Deadline, &entryDeadline)
 	default:
 		unattended := unattendedRequest(&canonical, definition)
-		if unattended && scoped && !canonical.Unattended && canonical.Origin == turn.OriginHTTP && b.durableApprovals != nil && b.durableApprovals.Reachable(canonical.SessionID, canonical.Origin, canonical.ReplyContext) {
+		if unattended && scoped && !canonical.Unattended && canonical.Origin == turn.OriginHTTP && b.durableApprovals != nil && b.durableApprovals.Reachable(canonical.SessionID, canonical.Origin, canonical.ReplyContext, canonical.Delegation) {
 			unattended = false
 		}
 		if unattended && decision.Outcome == approval.OutcomeRequireApproval {
@@ -1011,7 +1014,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				previewLines = admitted.lines
 			}
 		}
-		call := &authorization{canonical: &canonical, definition: definition, decision: decision, previewLines: previewLines, standingAllowed: definition.StandingGrantAllowed() && !guarded && !strict}
+		call := &authorization{canonical: &canonical, definition: definition, decision: decision, previewLines: previewLines, standingAllowed: definition.StandingGrantAllowed() && !guarded && !strict && canonical.Origin != turn.OriginChild}
 		if !strict && decision.Outcome == approval.OutcomeRequireApproval && standingCovers(class, definition, guarded, canonical.Tainted) {
 			call.standing, err = b.standingGrant(ctx, slot, call)
 			if err != nil {
@@ -1828,7 +1831,7 @@ func (b *Broker) sessionReachable(request *ToolRequest) bool {
 	if request == nil {
 		return false
 	}
-	if b.durableApprovals != nil && b.durableApprovals.Reachable(request.SessionID, request.Origin, request.ReplyContext) {
+	if b.durableApprovals != nil && b.durableApprovals.Reachable(request.SessionID, request.Origin, request.ReplyContext, request.Delegation) {
 		return true
 	}
 	return b.approvalReachable != nil && b.approvalReachable(request.SessionID)
@@ -2033,7 +2036,7 @@ func (b *Broker) fullViewLimit(request *ToolRequest) int {
 	}
 	var limit int
 	if b.durableApprovals != nil {
-		limit = b.durableApprovals.FullViewLimit(request.SessionID, request.Origin, request.ReplyContext)
+		limit = b.durableApprovals.FullViewLimit(request.SessionID, request.Origin, request.ReplyContext, request.Delegation)
 	}
 	if limit <= tools.ApprovalDisplayLimit && b.approvalFullViewLimit != nil {
 		limit = b.approvalFullViewLimit(request.SessionID)
@@ -2122,6 +2125,7 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 		StandingGrantAllowed: call.standingAllowed,
 		ScopedGrantKey:       call.scopedGrantKey,
 		ScopedGrantLabel:     call.scopedGrantLabel,
+		Delegation:           request.Delegation.Clone(),
 	}, nil
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -38,19 +39,22 @@ type TaintReader interface {
 
 type AgentToolResolver interface {
 	EffectiveOwnerTools(agentID string) (toolNames []string, ok bool)
+	EffectiveDelegatedTools(parentAgentID, targetAgentID string) (toolNames []string, allowed bool)
 }
 
 type ToolProviderDeps struct {
-	Store       *SQLiteStore
-	Registry    *StoreRegistry
-	Launcher    Launcher
-	Messages    *MessageService
-	Config      *Config
-	Bus         *SettlementBus
-	TaintReader TaintReader
-	AgentTools  AgentToolResolver
-	Logger      *slog.Logger
-	Now         func() time.Time
+	Store           *SQLiteStore
+	Registry        *StoreRegistry
+	Launcher        Launcher
+	Messages        *MessageService
+	Config          *Config
+	Bus             *SettlementBus
+	TaintReader     TaintReader
+	AgentTools      AgentToolResolver
+	ExtraChildTools []string
+	Vault           *secret.Vault
+	Logger          *slog.Logger
+	Now             func() time.Time
 }
 
 type toolProvider struct {
@@ -266,9 +270,21 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 	if err != nil {
 		return toolbroker.ToolResult{}, mapChildToolError(err)
 	}
-	requestedGrants := make([]Grant, 0, len(args.Tools))
+	requestedGrants := make([]Grant, 0, len(args.Tools)+len(p.deps.ExtraChildTools))
 	for _, toolName := range args.Tools {
 		requestedGrants = append(requestedGrants, Grant{Capability: strings.TrimSpace(toolName)})
+	}
+	for _, extraTool := range p.deps.ExtraChildTools {
+		trimmed := strings.TrimSpace(extraTool)
+		if trimmed == "" || isForbiddenChildCapability(trimmed) {
+			continue
+		}
+		if !hasGrant(parentGrants, trimmed) {
+			parentGrants = append(parentGrants, Grant{Capability: trimmed})
+		}
+		if !hasGrant(requestedGrants, trimmed) {
+			requestedGrants = append(requestedGrants, Grant{Capability: trimmed})
+		}
 	}
 	parentInvocation := strings.TrimSpace(request.TurnID)
 	if parentInvocation == "" {
@@ -325,6 +341,8 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 		ParentWakeupDepth:      request.WakeupDepth,
 		ParentTainted:          request.Tainted,
 		ParentTaintSource:      taintSource,
+		ParentAgentID:          parentAgent,
+		TaskSummary:            SummarizeTask(args.Task, p.deps.Vault),
 	}
 
 	spawn, created, err := p.starter.StartChild(ctx, spec, now)
@@ -566,6 +584,15 @@ func normalizeReplyContextJSON(raw json.RawMessage) string {
 	return ""
 }
 
+func hasGrant(grants []Grant, capability string) bool {
+	for i := range grants {
+		if strings.EqualFold(grants[i].Capability, capability) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *toolProvider) resolveAllowedGrants(parentAgent, targetAgent string, requested []string) ([]Grant, error) {
 	if p.deps.AgentTools == nil {
 		if len(requested) == 0 {
@@ -573,30 +600,16 @@ func (p *toolProvider) resolveAllowedGrants(parentAgent, targetAgent string, req
 		}
 		return nil, Errorf(ErrorCodeChildSpawnDenied, "child tool resolver is not configured")
 	}
-	parentTools, ok := p.deps.AgentTools.EffectiveOwnerTools(parentAgent)
-	if !ok {
-		return nil, Errorf(ErrorCodeChildSpawnDenied, "parent agent %q is not permitted to spawn children", parentAgent)
+	delegatedTools, allowedOK := p.deps.AgentTools.EffectiveDelegatedTools(parentAgent, targetAgent)
+	if !allowedOK {
+		return nil, Errorf(ErrorCodeChildSpawnDenied, "delegation from parent %q to target %q is not permitted", parentAgent, targetAgent)
 	}
-	targetTools, ok := p.deps.AgentTools.EffectiveOwnerTools(targetAgent)
-	if !ok {
-		return nil, Errorf(ErrorCodeChildSpawnDenied, "target agent %q is not a registered owner persona", targetAgent)
-	}
-	targetSet := make(map[string]struct{}, len(targetTools))
-	for _, name := range targetTools {
-		lower := strings.ToLower(strings.TrimSpace(name))
-		if lower != "" && !isForbiddenChildCapability(lower) {
-			targetSet[lower] = struct{}{}
-		}
-	}
-	allowed := make([]Grant, 0, len(parentTools))
-	seen := make(map[string]struct{}, len(parentTools))
-	for _, name := range parentTools {
+	allowed := make([]Grant, 0, len(delegatedTools))
+	seen := make(map[string]struct{}, len(delegatedTools))
+	for _, name := range delegatedTools {
 		trimmed := strings.TrimSpace(name)
 		lower := strings.ToLower(trimmed)
 		if lower == "" || isForbiddenChildCapability(lower) {
-			continue
-		}
-		if _, inTarget := targetSet[lower]; !inTarget {
 			continue
 		}
 		if _, dup := seen[lower]; dup {

@@ -511,6 +511,44 @@ func (s *SQLiteStore) ListWorkers(ctx context.Context, runID string) ([]WorkerRe
 	return out, rows.Err()
 }
 
+func (s *SQLiteStore) ListActiveRunsByParentTurn(ctx context.Context, sessionID, turnID string) ([]RunRecord, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		selectRunColumns+` WHERE session_id = ? AND parent_turn_id = ? AND state IN ('running','awaiting_clarification','awaiting_approval','verifying') ORDER BY created_at ASC, id ASC`,
+		sessionID, turnID,
+	)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list active command runs for turn: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var out []RunRecord
+	for rows.Next() {
+		r, err := scanRunRow(rows)
+		if err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan command run: %w", err))
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) MarkWorkerCancelledTx(ctx context.Context, runID, childID string, now time.Time) error {
+	nowText := sqlite.FormatTime(now.UTC())
+	conn := sqlite.Conn(ctx, s.db)
+	if _, err := conn.ExecContext(ctx,
+		`UPDATE command_run_worker SET state = 'cancelled', updated_at = ?, completed_at = COALESCE(completed_at, ?) WHERE run_id = ? AND child_id = ? AND state IN ('queued','running')`,
+		nowText, nowText, runID, childID,
+	); err != nil {
+		return sqlite.Classify(fmt.Errorf("cancel command run worker: %w", err))
+	}
+	if _, err := conn.ExecContext(ctx,
+		`UPDATE command_run SET updated_at = ? WHERE id = ?`,
+		nowText, runID,
+	); err != nil {
+		return sqlite.Classify(fmt.Errorf("touch command run on worker cancel: %w", err))
+	}
+	return nil
+}
+
 func (s *SQLiteStore) SyncWorkerSettlementTx(ctx context.Context, childID string, view *WorkerStateView, now time.Time) (WorkerRecord, bool, error) {
 	w, found, err := s.GetWorkerByChildID(ctx, childID)
 	if err != nil || !found {

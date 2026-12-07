@@ -16,6 +16,7 @@ import (
 	policy "github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 const (
@@ -65,6 +66,7 @@ type Prompt struct {
 	StandingGrantAllowed bool
 	ScopedGrantKey       string
 	ScopedGrantLabel     string
+	Delegation           *turn.DelegationContext
 }
 
 type Requester struct {

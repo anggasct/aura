@@ -509,6 +509,12 @@
               },
               "knowledge_context_mode": {
                 "type": "string"
+              },
+              "delegates_to": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             },
             "additionalProperties": false

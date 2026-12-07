@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/principal"
 )
@@ -180,6 +181,12 @@ type Caller struct {
 	Tainted             bool
 	TaintSource         string
 	ContentTaintTracked bool
+	ReplyContext        json.RawMessage
+	WakeupDepth         int
+	Deadline            time.Time
+	BudgetMaxTokens     int64
+	BudgetMaxCost       float64
+	BudgetMaxTools      int
 }
 
 type Call struct {

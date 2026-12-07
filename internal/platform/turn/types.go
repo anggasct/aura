@@ -28,6 +28,8 @@ const (
 	TriggerPayloadEnd   = "[/untrusted_trigger_payload]"
 	ProactiveDataStart  = "[untrusted_proactive_data"
 	ProactiveDataEnd    = "[/untrusted_proactive_data]"
+	StaffQuestionStart  = "[untrusted_specialist_question]"
+	StaffQuestionEnd    = "[/untrusted_specialist_question]"
 )
 
 func (o Origin) OnChannel(name string) bool {
@@ -42,6 +44,28 @@ type Budget struct {
 	MaxTokens int64
 	MaxCost   float64
 	MaxTools  int
+}
+
+type DelegationContext struct {
+	ChildID           string          `json:"child_id"`
+	ParentSessionID   string          `json:"parent_session_id"`
+	ParentAgentID     string          `json:"parent_agent_id,omitempty"`
+	SpecialistAgentID string          `json:"specialist_agent_id"`
+	SpecialistName    string          `json:"specialist_name,omitempty"`
+	TaskSummary       string          `json:"task_summary,omitempty"`
+	ParentOrigin      Origin          `json:"parent_origin,omitempty"`
+	ParentReplyCtx    json.RawMessage `json:"parent_reply_context,omitempty"`
+}
+
+func (d *DelegationContext) Clone() *DelegationContext {
+	if d == nil {
+		return nil
+	}
+	copied := *d
+	if len(d.ParentReplyCtx) > 0 {
+		copied.ParentReplyCtx = append(json.RawMessage(nil), d.ParentReplyCtx...)
+	}
+	return &copied
 }
 
 type TurnRequest struct {
@@ -75,6 +99,7 @@ type TurnRequest struct {
 	Timezone             string
 	BudgetPool           string
 	BudgetScopeKey       string
+	Delegation           *DelegationContext
 }
 
 type ToolRestriction struct {

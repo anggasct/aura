@@ -95,6 +95,7 @@ type Persona struct {
 	PrincipalKnowledge   []string `json:"principal_knowledge,omitempty"`
 	PublicKnowledge      []string `json:"public_knowledge,omitempty"`
 	KnowledgeContextMode string   `json:"knowledge_context_mode,omitempty"`
+	DelegatesTo          []string `json:"delegates_to,omitempty"`
 }
 
 type PersonaAdaptiveRouting struct {

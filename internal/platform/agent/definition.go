@@ -41,6 +41,7 @@ type Definition struct {
 	PrincipalKnowledge   []string
 	PublicKnowledge      []string
 	KnowledgeContextMode string
+	DelegatesTo          []string
 
 	bundle map[string]string
 }
@@ -218,6 +219,11 @@ func (d *Definition) Fingerprint() Fingerprint {
 		slices.Sort(plugins)
 		toolsText += "\nplugins=" + strings.Join(plugins, "\n")
 	}
+	if len(d.DelegatesTo) > 0 {
+		delegates := slices.Clone(d.DelegatesTo)
+		slices.Sort(delegates)
+		toolsText += "\ndelegates_to=" + strings.Join(delegates, "\n")
+	}
 	return Fingerprint{
 		AgentID:     d.ID,
 		SoulSHA256:  sha256Hex(d.Instructions),
@@ -266,6 +272,9 @@ func (d *Definition) EvalDigest() string {
 	if d.KnowledgeContextMode != "" {
 		canonical += "\nknowledge_context_mode=" + d.KnowledgeContextMode
 	}
+	if len(d.DelegatesTo) > 0 {
+		canonical += "\ndelegates_to=" + sorted(d.DelegatesTo)
+	}
 	return sha256Hex(canonical)
 }
 
@@ -307,8 +316,29 @@ func (d *Definition) clone() Definition {
 		PrincipalKnowledge:   slices.Clone(d.PrincipalKnowledge),
 		PublicKnowledge:      slices.Clone(d.PublicKnowledge),
 		KnowledgeContextMode: d.KnowledgeContextMode,
+		DelegatesTo:          slices.Clone(d.DelegatesTo),
 		bundle:               d.bundle,
 	}
+}
+
+func (d *Definition) HasExplicitDelegation() bool {
+	return d != nil && len(d.DelegatesTo) > 0
+}
+
+func (d *Definition) MayDelegateTo(targetID string) bool {
+	if d == nil || len(d.DelegatesTo) == 0 {
+		return false
+	}
+	trimmed := strings.TrimSpace(targetID)
+	if trimmed == "" || trimmed == d.ID {
+		return false
+	}
+	for _, entry := range d.DelegatesTo {
+		if entry == "*" || entry == trimmed {
+			return true
+		}
+	}
+	return false
 }
 
 func cloneAdaptiveRouting(r *PersonaAdaptiveRouting) *PersonaAdaptiveRouting {

@@ -94,6 +94,69 @@ func (r *Registry) Resolve(required []string, preferID *string) (Definition, err
 	return r.definitions[best].clone(), nil
 }
 
+func (r *Registry) SpecialistsFor(coordinatorID string) []Definition {
+	if r == nil {
+		return nil
+	}
+	coordID := cmp.Or(strings.TrimSpace(coordinatorID), DefaultID)
+	coord, ok := r.Lookup(coordID)
+	if !ok || coord.Audience != AudienceOwner {
+		return nil
+	}
+	explicit := coord.HasExplicitDelegation()
+	out := make([]Definition, 0, len(r.definitions))
+	for i := range r.definitions {
+		def := &r.definitions[i]
+		if def.ID == coord.ID || def.Audience != AudienceOwner {
+			continue
+		}
+		if explicit && !coord.MayDelegateTo(def.ID) {
+			continue
+		}
+		out = append(out, def.clone())
+	}
+	slices.SortFunc(out, func(a, b Definition) int {
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+func (r *Registry) ResolveSpecialist(coordinatorID string, required []string, preferID *string) (Definition, error) {
+	if r == nil {
+		return Definition{}, codedError(ErrorCodeResolutionFailed, "agent registry is nil")
+	}
+	coordID := cmp.Or(strings.TrimSpace(coordinatorID), DefaultID)
+	specialists := r.SpecialistsFor(coordID)
+	if preferID != nil && strings.TrimSpace(*preferID) != "" {
+		target := strings.TrimSpace(*preferID)
+		for i := range specialists {
+			if specialists[i].ID == target {
+				return specialists[i].clone(), nil
+			}
+		}
+		if _, exists := r.Lookup(target); !exists {
+			return Definition{}, codedError(ErrorCodeNotFound, fmt.Sprintf("agent %q is not registered", target))
+		}
+		return Definition{}, codedError(ErrorCodePersonaInvalid, fmt.Sprintf("agent %q is not an eligible specialist for %q", target, coordID))
+	}
+	best := -1
+	bestUnused := 0
+	for index := range specialists {
+		definition := &specialists[index]
+		if !definition.supports(required) {
+			continue
+		}
+		unused := definition.unusedRoutingTagCount(required)
+		if best < 0 || unused < bestUnused || (unused == bestUnused && definition.ID < specialists[best].ID) {
+			best, bestUnused = index, unused
+		}
+	}
+	if best < 0 {
+		return Definition{}, codedError(ErrorCodeResolutionFailed, fmt.Sprintf("no eligible specialist covers required routing tags [%s]", strings.Join(required, ", ")))
+	}
+	return specialists[best].clone(), nil
+}
+
 func Build(overrides []Persona, knownTools []string, catalog []tools.Definition, modelRoutes []string, deploymentLanguage string) (*Registry, error) {
 	return BuildWithMCP(overrides, knownTools, catalog, nil, modelRoutes, deploymentLanguage)
 }
@@ -125,7 +188,40 @@ func BuildWithMCP(overrides []Persona, knownTools []string, catalog []tools.Defi
 		definition.bundle = bundle
 		registry.upsert(definition)
 	}
+	if err := validateDelegationReferences(registry, overrides); err != nil {
+		return nil, err
+	}
 	return registry, nil
+}
+
+func validateDelegationReferences(registry *Registry, overrides []Persona) error {
+	for index := range overrides {
+		override := &overrides[index]
+		if len(override.DelegatesTo) == 0 {
+			continue
+		}
+		field := fmt.Sprintf("agents.definitions[%d].delegates_to", index)
+		def, ok := registry.Lookup(override.ID)
+		if !ok {
+			continue
+		}
+		if def.Audience != AudienceOwner {
+			return codedError(ErrorCodePersonaInvalid, field+": only owner-audience personas may declare delegates_to")
+		}
+		for _, targetID := range def.DelegatesTo {
+			if targetID == "*" {
+				continue
+			}
+			target, exists := registry.Lookup(targetID)
+			if !exists {
+				return codedError(ErrorCodeDefinitionInvalid, fmt.Sprintf("%s: unknown specialist persona %q", field, targetID))
+			}
+			if target.Audience != AudienceOwner {
+				return codedError(ErrorCodePersonaInvalid, fmt.Sprintf("%s: specialist persona %q must have audience %q", field, targetID, AudienceOwner))
+			}
+		}
+	}
+	return nil
 }
 
 func buildOverride(override *Persona, index int, knownTools []string, catalog []tools.Definition, mcpServers, modelRoutes []string) (*Definition, error) {
@@ -158,6 +254,7 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		PrincipalKnowledge:   slices.Clone(override.PrincipalKnowledge),
 		PublicKnowledge:      slices.Clone(override.PublicKnowledge),
 		KnowledgeContextMode: override.KnowledgeContextMode,
+		DelegatesTo:          slices.Clone(override.DelegatesTo),
 	}
 	if behavior := override.Evals.Behavior; behavior != nil {
 		definition.EvalBehavior = &EvalBehavior{
@@ -240,7 +337,41 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	if definition.Limits.TurnTimeout < 0 {
 		return nil, codedError(ErrorCodeDefinitionInvalid, field+".limits.turn_timeout must not be negative")
 	}
+	if err := validateDelegatesTo(&definition, field); err != nil {
+		return nil, err
+	}
 	return &definition, nil
+}
+
+func validateDelegatesTo(definition *Definition, field string) error {
+	if len(definition.DelegatesTo) == 0 {
+		return nil
+	}
+	path := field + ".delegates_to"
+	seen := make(map[string]struct{}, len(definition.DelegatesTo))
+	for _, entry := range definition.DelegatesTo {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" || trimmed != entry {
+			return codedError(ErrorCodeDefinitionInvalid, path+": entry must not be empty or have surrounding whitespace")
+		}
+		if entry == "*" {
+			if len(definition.DelegatesTo) > 1 {
+				return codedError(ErrorCodeDefinitionInvalid, path+": wildcard \"*\" cannot be combined with explicit persona ids")
+			}
+			continue
+		}
+		if !validID.MatchString(entry) {
+			return codedError(ErrorCodeDefinitionInvalid, fmt.Sprintf("%s: invalid persona id %q", path, entry))
+		}
+		if entry == definition.ID {
+			return codedError(ErrorCodeDefinitionInvalid, fmt.Sprintf("%s: persona %q cannot delegate to itself", path, definition.ID))
+		}
+		if _, dup := seen[entry]; dup {
+			return codedError(ErrorCodeDefinitionInvalid, fmt.Sprintf("%s: duplicate persona id %q", path, entry))
+		}
+		seen[entry] = struct{}{}
+	}
+	return nil
 }
 
 func inheritedTools(builtin []string, audience string) []string {
