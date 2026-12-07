@@ -1,0 +1,132 @@
+package staff
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/turn"
+)
+
+type SpecialistInfo struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	RoutingTags []string `json:"routing_tags"`
+	MemoryScope string   `json:"memory_scope"`
+	Tools       []string `json:"tools"`
+}
+
+type SpecialistCatalog interface {
+	SpecialistsFor(coordinatorID string) []SpecialistInfo
+	ResolveSpecialist(coordinatorID string, requiredTags []string, preferID *string) (SpecialistInfo, error)
+	Lookup(agentID string) (SpecialistInfo, bool)
+	EffectiveDelegatedTools(parentAgentID, targetAgentID string) ([]string, bool)
+}
+
+type SpawnDelegationRequest struct {
+	IdempotencyKey           string
+	ParentSessionID          string
+	ParentTurnID             string
+	ParentInvocation         string
+	OwnerID                  string
+	ParentAgentID            string
+	TargetAgentID            string
+	Task                     string
+	TaskSummary              string
+	RequestedTools           []string
+	AllowedTools             []string
+	BudgetTokens             int64
+	BudgetCostMicros         int64
+	BudgetTools              int
+	Timeout                  time.Duration
+	Background               bool
+	SuppressCompletionWakeup bool
+	ParentOrigin             turn.Origin
+	ParentReplyContextJSON   string
+	ParentWakeupDepth        int
+	ParentTainted            bool
+	ParentTaintSource        string
+}
+
+type SpawnedDelegation struct {
+	ChildID        string
+	ChildSessionID string
+	AgentID        string
+	DurableKey     string
+	State          string
+	Deadline       time.Time
+}
+
+type DelegationRecord struct {
+	ChildID                string
+	ChildSessionID         string
+	ParentSessionID        string
+	ParentTurnID           string
+	ParentAgentID          string
+	AgentID                string
+	TaskSummary            string
+	DurableKey             string
+	State                  string
+	Status                 string
+	Output                 string
+	TokensUsed             int64
+	CostMicros             int64
+	Tainted                bool
+	ParentOrigin           string
+	ParentReplyContextJSON string
+	ParentWakeupDepth      int
+	Deadline               time.Time
+	CreatedAt              time.Time
+	CompletedAt            time.Time
+}
+
+type DelegationFilter struct {
+	ParentSessionID string
+	State           string
+	Limit           int
+}
+
+type CancelTarget struct {
+	ChildID    string
+	DurableKey string
+	State      string
+}
+
+type DelegationBackend interface {
+	Spawn(ctx context.Context, req *SpawnDelegationRequest) (SpawnedDelegation, error)
+	Get(ctx context.Context, childID string) (DelegationRecord, bool, error)
+	GetByChildSession(ctx context.Context, childSessionID string) (DelegationRecord, bool, error)
+	List(ctx context.Context, filter *DelegationFilter) ([]DelegationRecord, error)
+	SubscribeSettlement(fn func(childID string)) (unsubscribe func())
+	PrepareCancelOne(ctx context.Context, parentSessionID, childID string, now time.Time) (CancelTarget, error)
+	PrepareCancelAll(ctx context.Context, parentSessionID, parentTurnID string, now time.Time) ([]CancelTarget, error)
+	CancelDurable(ctx context.Context, durableKey string) error
+}
+
+type SignalSender interface {
+	Signal(ctx context.Context, runKey, signalName string, payload []byte) error
+}
+
+type ClarificationWakeup struct {
+	TokenID          string
+	ChildID          string
+	SpecialistID     string
+	SpecialistName   string
+	ParentSessionID  string
+	ParentAgentID    string
+	ParentOrigin     turn.Origin
+	ParentReplyCtx   json.RawMessage
+	WakeupDepth      int
+	Body             string
+	InputTainted     bool
+	InputTaintSource turn.TaintSource
+}
+
+type WakeupAdmitter interface {
+	AdmitClarificationWakeup(ctx context.Context, req *ClarificationWakeup) error
+}
+
+type TaintReader interface {
+	SessionTaint(ctx context.Context, sessionID, excludeTurnID, principalID string) (turn.TaintMark, bool, error)
+}
