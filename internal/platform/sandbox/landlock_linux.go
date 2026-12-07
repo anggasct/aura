@@ -47,6 +47,22 @@ func interpreterRuntimeRoots() []string {
 	return []string{"/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/lib64"}
 }
 
+func browserRuntimeRoots() []string {
+	return []string{
+		"/usr/lib",
+		"/lib",
+		"/lib64",
+		"/usr/lib64",
+		"/usr/share/fonts",
+		"/usr/share/ca-certificates",
+		"/etc/ssl",
+		"/etc/fonts",
+		"/etc/nsswitch.conf",
+		"/etc/ld.so.cache",
+		"/etc/localtime",
+	}
+}
+
 type landlockFileRule struct {
 	path   string
 	access uint64
@@ -67,19 +83,35 @@ func landlockDeviceRules(profile Profile, abiVersion int) []landlockFileRule {
 			{path: "/dev/urandom", access: unix.LANDLOCK_ACCESS_FS_READ_FILE},
 			{path: "/dev/null", access: null},
 		}
+	case ProfileBrowser:
+		procAccess := uint64(unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_READ_DIR | unix.LANDLOCK_ACCESS_FS_WRITE_FILE)
+		return []landlockFileRule{
+			{path: "/dev/urandom", access: unix.LANDLOCK_ACCESS_FS_READ_FILE},
+			{path: "/dev/null", access: null},
+			{path: "/proc", access: procAccess},
+		}
 	default:
 		return nil
 	}
 }
 
 func landlockRuntimeRoots(profile Profile) []string {
-	candidates := baseRuntimeRoots()
-	if profile == ProfileInterpreter {
+	var candidates []string
+	switch profile {
+	case ProfileInterpreter:
 		candidates = interpreterRuntimeRoots()
+	case ProfileBrowser:
+		candidates = browserRuntimeRoots()
+	default:
+		candidates = baseRuntimeRoots()
 	}
 	var roots []string
 	for _, c := range candidates {
-		if info, err := os.Stat(c); err == nil && info.IsDir() {
+		info, err := os.Stat(c)
+		if err != nil {
+			continue
+		}
+		if profile == ProfileBrowser || info.IsDir() {
 			roots = append(roots, c)
 		}
 	}

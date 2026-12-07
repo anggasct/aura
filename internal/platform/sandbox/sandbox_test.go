@@ -6,8 +6,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -106,16 +104,6 @@ func TestNegotiateReportsPrimitives(t *testing.T) {
 }
 
 func usernsExpected() bool {
-	data, err := os.ReadFile("/proc/sys/user/max_user_namespaces")
-	if err != nil {
-		return false
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || n <= 0 {
-		return false
-	}
-	if gate, err := os.ReadFile("/proc/sys/kernel/unprivileged_userns_clone"); err == nil && strings.TrimSpace(string(gate)) == "0" {
-		return false
-	}
-	return true
+	ok, _ := usernsProbe()
+	return ok
 }

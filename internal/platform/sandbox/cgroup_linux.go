@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -68,8 +69,15 @@ func (m mountedTree) ReadFile(name string) ([]byte, error) {
 	return data, err
 }
 
-func (m mountedTree) WriteFile(name string, data []byte, perm fs.FileMode) error {
-	return m.within(func(root *os.Root) error { return root.WriteFile(name, data, perm) })
+func (m mountedTree) WriteFile(name string, data []byte, _ fs.FileMode) error {
+	return m.within(func(root *os.Root) error {
+		f, err := root.OpenFile(name, os.O_WRONLY|os.O_TRUNC, 0)
+		if err != nil {
+			return err
+		}
+		_, writeErr := f.Write(data)
+		return errors.Join(writeErr, f.Close())
+	})
 }
 
 func (m mountedTree) Mkdir(name string, perm fs.FileMode) error {
@@ -287,6 +295,12 @@ func (c cgroup) apply(limits *Limits) error {
 	if limits.MaxProcesses > 0 {
 		problems = append(problems, c.writeFile("pids.max", strconv.FormatInt(limits.MaxProcesses, 10)))
 	}
+	if limits.CPUQuotaPercent > 0 {
+		quota := strconv.Itoa(limits.CPUQuotaPercent*1000) + " 100000"
+		if err := c.writeFile("cpu.max", quota); err != nil && !errors.Is(err, os.ErrNotExist) {
+			problems = append(problems, err)
+		}
+	}
 	if err := pathlessCause(problems...); err != nil {
 		return Errorf(ErrorCodeSandboxInitFailed, "write cgroup limits: %v", err)
 	}
@@ -337,10 +351,36 @@ func (c cgroup) attach(pid int) error {
 
 func (c cgroup) kill() error {
 	err := c.writeFile("cgroup.kill", "1")
-	if errors.Is(err, os.ErrNotExist) {
+	if err == nil {
 		return nil
 	}
+	if errors.Is(err, os.ErrNotExist) {
+		return c.killProcsFallback()
+	}
 	return err
+}
+
+func (c cgroup) killProcsFallback() error {
+	for range 5 {
+		data, err := c.host.tree.ReadFile(path.Join(c.name, "cgroup.procs"))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		fields := strings.Fields(string(data))
+		if len(fields) == 0 {
+			return nil
+		}
+		for _, field := range fields {
+			pid, convErr := strconv.Atoi(field)
+			if convErr == nil && pid > 0 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	}
+	return nil
 }
 
 func (c cgroup) destroy() error {

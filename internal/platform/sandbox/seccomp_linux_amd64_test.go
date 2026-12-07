@@ -46,6 +46,10 @@ func evaluateFilter(t *testing.T, filter []unix.SockFilter, call seccompCall) ui
 		switch ins.Code {
 		case unix.BPF_LD | unix.BPF_W | unix.BPF_ABS:
 			acc = binary.NativeEndian.Uint32(data[ins.K:])
+		case unix.BPF_ALU | unix.BPF_AND | unix.BPF_K:
+			acc &= ins.K
+		case unix.BPF_JMP | unix.BPF_JA:
+			pc += int(ins.K)
 		case unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K:
 			if acc == ins.K {
 				pc += int(ins.Jt)

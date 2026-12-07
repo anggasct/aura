@@ -3,6 +3,7 @@ package capability
 const (
 	DependencyProcessContainment = "process-containment"
 	DependencyInterpreterRuntime = "interpreter-runtime"
+	DependencyBrowserRuntime     = "browser-runtime"
 )
 
 func BuiltinRegistry() (Registry, error) {
@@ -18,6 +19,12 @@ func BuiltinRegistry() (Registry, error) {
 			Effectful:  true,
 			Profiles:   []Profile{ProfileExecLinux, ProfileNativeLinux},
 			Dependency: DependencyInterpreterRuntime,
+		},
+		Definition{
+			Name:       "browser-linux",
+			Effectful:  true,
+			Profiles:   []Profile{ProfileBrowserLinux, ProfileNativeLinux},
+			Dependency: DependencyBrowserRuntime,
 		},
 		Definition{
 			Name:     "workspace-read",

@@ -50,6 +50,7 @@ type Limits struct {
 
 	NoProcessRlimit bool  `json:"no_process_rlimit"`
 	RunDirBytes     int64 `json:"run_dir_bytes"`
+	CPUQuotaPercent int   `json:"cpu_quota_percent,omitempty"`
 }
 
 type Spec struct {
@@ -126,13 +127,14 @@ func Run(ctx context.Context, spec *Spec, command string, args ...string) (Resul
 }
 
 type Primitives struct {
-	UserNamespace bool
-	PidNamespace  bool
-	Seccomp       bool
-	CgroupV2      bool
-	Landlock      bool
-	ProcessGroups bool
-	CgroupDetail  string
+	UserNamespace       bool
+	PidNamespace        bool
+	Seccomp             bool
+	CgroupV2            bool
+	Landlock            bool
+	ProcessGroups       bool
+	CgroupDetail        string
+	UserNamespaceDetail string
 }
 
 func Negotiate() (Primitives, error) {
