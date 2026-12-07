@@ -161,6 +161,7 @@ type InspectModules struct {
 	WorkflowsEnabled                  bool   `json:"workflows_enabled"`
 	ChildrenEnabled                   bool   `json:"children_enabled"`
 	CommandCenterEnabled              bool   `json:"command_center_enabled"`
+	StaffEnabled                      bool   `json:"staff_enabled"`
 	CodeModeEnabled                   bool   `json:"code_mode_enabled"`
 	InterpreterEnabled                bool   `json:"interpreter_enabled"`
 	SkillsEnabled                     bool   `json:"skills_enabled"`
@@ -468,6 +469,7 @@ func projectInspectModules(cfg *Config, report capability.Report) *InspectModule
 		WorkflowsEnabled:                  cfg.Workflows != nil,
 		ChildrenEnabled:                   cfg.Children != nil && cfg.Children.Enabled,
 		CommandCenterEnabled:              cfg.CommandCenter != nil && cfg.CommandCenter.Enabled,
+		StaffEnabled:                      cfg.Staff != nil && cfg.Staff.Enabled,
 		CodeModeEnabled:                   cfg.CodeMode != nil && cfg.CodeMode.Enabled,
 		InterpreterEnabled:                hasInterpreter && interpreterStatus.Enabled && interpreterStatus.Available,
 		SkillsEnabled:                     cfg.Skills != nil && cfg.Skills.Enabled,

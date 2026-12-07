@@ -38,6 +38,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/search"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
@@ -166,6 +167,7 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 		workflowProvider,
 		childProvider,
 		commandcenter.NewToolProvider(nil, nil, nil),
+		staff.NewToolProvider(nil),
 		plan.NewToolProvider(nil),
 		lsptools.NewToolProvider(nil),
 	}
@@ -339,6 +341,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		securityOperations.Bindings(),
 		turnOperations.Bindings(),
 		skills.UnavailableOperations().Bindings(),
+		staff.UnavailableOperations().Bindings(),
 		storageOperations.Bindings(),
 		gitsync.NewOperations(nil).Bindings(),
 		usageOps.Bindings(),
@@ -377,8 +380,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 171 {
-		t.Fatalf("registered definitions = %d, want 171", len(definitions))
+	if len(definitions) != 177 {
+		t.Fatalf("registered definitions = %d, want 177", len(definitions))
 	}
 
 	catalog := toolCatalog{}

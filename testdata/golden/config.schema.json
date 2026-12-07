@@ -1687,6 +1687,32 @@
       },
       "additionalProperties": false
     },
+    "staff": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "max_fan_out": {
+          "type": "integer"
+        },
+        "clarification_timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "max_clarifications_per_child": {
+          "type": "integer"
+        },
+        "retention_ttl": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "include_roster_in_context": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
     "access": {
       "type": "object",
       "properties": {

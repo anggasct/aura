@@ -70,6 +70,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/search"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	policyapproval "github.com/anggasct/aura/internal/platform/approval"
@@ -192,6 +193,7 @@ func (b *build) buildModules(ctx context.Context) error {
 		b.buildServerWorkflows,
 		b.buildServerChildren,
 		b.buildServerCommandCenter,
+		b.buildServerStaff,
 		b.buildPersonaEval,
 		b.buildGoalsContext,
 	}
@@ -520,21 +522,26 @@ func (b *build) buildServerChildren(_ context.Context) error {
 	if b.registry != nil {
 		personas = auraagent.RegistryPersonas{Registry: b.registry}
 	}
+	var extraChildTools []string
+	if operationGroupEnabled(b.cfg, staff.GroupName) {
+		extraChildTools = []string{staff.AskCoordinatorToolName}
+	}
 	childMod, err := child.New(&child.ModuleDeps{
-		DB:           b.db,
-		Config:       b.cfg.Children,
-		Sessions:     b.sessions,
-		Events:       b.events,
-		Runtime:      runtime,
-		TaintReader:  turnstore.NewTaintReader(b.db),
-		AgentTools:   childAgentToolResolver{registry: b.registry, broker: b.broker},
-		Vault:        resolvedAllSecrets(b.cfg),
-		Logger:       b.logger,
-		Prices:       b.prices,
-		Currency:     b.cfg.Usage.Currency,
-		Personas:     personas,
-		ModelName:    b.primaryModel(),
-		ResolveModel: childModelResolver(b.registry, b.cfg),
+		DB:              b.db,
+		Config:          b.cfg.Children,
+		Sessions:        b.sessions,
+		Events:          b.events,
+		Runtime:         runtime,
+		TaintReader:     turnstore.NewTaintReader(b.db),
+		AgentTools:      childAgentToolResolver{registry: b.registry, broker: b.broker},
+		ExtraChildTools: extraChildTools,
+		Vault:           resolvedAllSecrets(b.cfg),
+		Logger:          b.logger,
+		Prices:          b.prices,
+		Currency:        b.cfg.Usage.Currency,
+		Personas:        personas,
+		ModelName:       b.primaryModel(),
+		ResolveModel:    childModelResolver(b.registry, b.cfg),
 	})
 	if err != nil {
 		return err
@@ -569,14 +576,19 @@ func (b *build) buildServerCommandCenter(_ context.Context) error {
 		if err != nil {
 			return err
 		}
+		var extraChildTools []string
+		if operationGroupEnabled(b.cfg, staff.GroupName) {
+			extraChildTools = []string{staff.AskCoordinatorToolName}
+		}
 		launcher = &childCommandCenterLauncher{
-			childMod:    b.childMod,
-			childStore:  b.childMod.Store(),
-			starter:     starter,
-			canceller:   canceller,
-			taintReader: turnstore.NewTaintReader(b.db),
-			vault:       resolvedAllSecrets(b.cfg),
-			cfg:         b.cfg.Children,
+			childMod:        b.childMod,
+			childStore:      b.childMod.Store(),
+			starter:         starter,
+			canceller:       canceller,
+			taintReader:     turnstore.NewTaintReader(b.db),
+			vault:           resolvedAllSecrets(b.cfg),
+			extraChildTools: extraChildTools,
+			cfg:             b.cfg.Children,
 		}
 	}
 	var activeCaps []string
@@ -605,6 +617,488 @@ func (b *build) buildServerCommandCenter(_ context.Context) error {
 	}
 	b.commandCenterMod = mod
 	return b.registerModule("commandcenter", mod)
+}
+
+func (b *build) buildServerStaff(_ context.Context) error {
+	if !b.onServer() || !operationGroupEnabled(b.cfg, staff.GroupName) || b.childMod == nil {
+		return nil
+	}
+	runtime, err := b.durableRuntime()
+	if err != nil {
+		return err
+	}
+	svc, err := child.NewService(b.childMod.Registry())
+	if err != nil {
+		return err
+	}
+	durableLauncher, err := child.AdaptRuntime(runtime)
+	if err != nil {
+		return err
+	}
+	starter, err := child.NewStarter(svc, durableLauncher, nil)
+	if err != nil {
+		return err
+	}
+	canceller, err := child.NewDurableCanceller(runtime)
+	if err != nil {
+		return err
+	}
+	vault := resolvedAllSecrets(b.cfg)
+	backend := &staffDelegationBackend{
+		childMod:        b.childMod,
+		childStore:      b.childMod.Store(),
+		starter:         starter,
+		canceller:       canceller,
+		taintReader:     turnstore.NewTaintReader(b.db),
+		vault:           vault,
+		extraChildTools: []string{staff.AskCoordinatorToolName},
+		cfg:             b.cfg.Children,
+	}
+	catalog := staffSpecialistCatalog{
+		registry:     b.registry,
+		toolResolver: childAgentToolResolver{registry: b.registry, broker: b.broker},
+	}
+	mod, err := staff.New(&staff.ModuleDeps{
+		DB:          b.db,
+		Config:      b.cfg.Staff,
+		Catalog:     catalog,
+		Backend:     backend,
+		Signals:     staffSignalSender{runtime: runtime},
+		Admitter:    &staffWakeupAdmitter{build: b},
+		TaintReader: turnstore.NewTaintReader(b.db),
+		Secrets:     staticVaultSecretSource{vault: vault},
+		Logger:      b.logger,
+	})
+	if err != nil {
+		return err
+	}
+	b.staffMod = mod
+	if cp := mod.ContextProvider(); cp != nil {
+		b.execOpts = append(b.execOpts, runtimeadk.WithContextProvider(cp))
+	}
+	return b.registerModule("staff", mod)
+}
+
+type emptySecretScreen struct{}
+
+func (emptySecretScreen) Contains(string) bool { return false }
+
+type staticVaultSecretSource struct {
+	vault *secret.Vault
+}
+
+func (s staticVaultSecretSource) Snapshot(context.Context) (secret.Screen, error) {
+	if s.vault == nil {
+		return emptySecretScreen{}, nil
+	}
+	return s.vault, nil
+}
+
+type staffSignalSender struct {
+	runtime durable.Runtime
+}
+
+func (s staffSignalSender) Signal(ctx context.Context, runKey, signalName string, payload []byte) error {
+	if s.runtime == nil {
+		return staff.Errorf(staff.ErrorCodeUnavailable, "durable runtime is unavailable")
+	}
+	return s.runtime.Signal(ctx, durable.RunRef{Key: strings.TrimSpace(runKey)}, strings.TrimSpace(signalName), payload)
+}
+
+type staffSpecialistCatalog struct {
+	registry     *auraagent.Registry
+	toolResolver childAgentToolResolver
+}
+
+func (c staffSpecialistCatalog) toInfo(def *auraagent.Definition) staff.SpecialistInfo {
+	if def == nil {
+		return staff.SpecialistInfo{}
+	}
+	var toolNames []string
+	if c.registry != nil {
+		if eff, ok := c.toolResolver.EffectiveOwnerTools(def.ID); ok {
+			toolNames = eff
+		}
+	}
+	if toolNames == nil {
+		for _, name := range def.Tools {
+			if tools.IsOperationEntry(name) {
+				continue
+			}
+			toolNames = append(toolNames, name)
+		}
+	}
+	return staff.SpecialistInfo{
+		ID:          def.ID,
+		Name:        def.Name,
+		Description: def.Description,
+		RoutingTags: slices.Clone(def.RoutingTags),
+		MemoryScope: def.MemoryScope,
+		Tools:       toolNames,
+	}
+}
+
+func (c staffSpecialistCatalog) SpecialistsFor(coordinatorID string) []staff.SpecialistInfo {
+	if c.registry == nil {
+		return nil
+	}
+	defs := c.registry.SpecialistsFor(coordinatorID)
+	out := make([]staff.SpecialistInfo, 0, len(defs))
+	for i := range defs {
+		out = append(out, c.toInfo(&defs[i]))
+	}
+	return out
+}
+
+func (c staffSpecialistCatalog) ResolveSpecialist(coordinatorID string, requiredTags []string, preferID *string) (staff.SpecialistInfo, error) {
+	if c.registry == nil {
+		return staff.SpecialistInfo{}, staff.Errorf(staff.ErrorCodeUnavailable, "agent registry is unavailable")
+	}
+	def, err := c.registry.ResolveSpecialist(coordinatorID, requiredTags, preferID)
+	if err != nil {
+		return staff.SpecialistInfo{}, err
+	}
+	return c.toInfo(&def), nil
+}
+
+func (c staffSpecialistCatalog) Lookup(agentID string) (staff.SpecialistInfo, bool) {
+	if c.registry == nil {
+		return staff.SpecialistInfo{}, false
+	}
+	def, ok := c.registry.Lookup(agentID)
+	if !ok {
+		return staff.SpecialistInfo{}, false
+	}
+	return c.toInfo(&def), true
+}
+
+func (c staffSpecialistCatalog) EffectiveDelegatedTools(parentAgentID, targetAgentID string) ([]string, bool) {
+	return c.toolResolver.EffectiveDelegatedTools(parentAgentID, targetAgentID)
+}
+
+type staffWakeupAdmitter struct {
+	build *build
+}
+
+func (a *staffWakeupAdmitter) AdmitClarificationWakeup(ctx context.Context, req *staff.ClarificationWakeup) error {
+	if a == nil || a.build == nil || a.build.engine == nil || req == nil {
+		return staff.Errorf(staff.ErrorCodeUnavailable, "staff wakeup admitter is not configured")
+	}
+	ownerID := principal.OwnerID
+	if a.build.sessions != nil && strings.TrimSpace(req.ParentSessionID) != "" {
+		if sess, err := a.build.sessions.Get(ctx, strings.TrimSpace(req.ParentSessionID)); err == nil && strings.TrimSpace(sess.OwnerID) != "" {
+			ownerID = strings.TrimSpace(sess.OwnerID)
+		}
+	}
+	turnReq := &turn.TurnRequest{
+		SessionID:        req.ParentSessionID,
+		PrincipalID:      ownerID,
+		PrincipalClass:   principal.ClassOwner,
+		Origin:           req.ParentOrigin,
+		Parts:            []runtimeingress.InputPart{{Text: req.Body}},
+		ReplyContext:     req.ParentReplyCtx,
+		IdempotencyKey:   "staff-clarify:" + req.TokenID,
+		AgentID:          req.ParentAgentID,
+		WakeupDepth:      req.WakeupDepth,
+		InputTainted:     req.InputTainted,
+		InputTaintSource: req.InputTaintSource,
+	}
+	_, err := a.build.engine.Admit(ctx, turnReq)
+	return err
+}
+
+type staffDelegationBackend struct {
+	childMod        *child.Module
+	childStore      *child.SQLiteStore
+	starter         *child.Starter
+	canceller       child.Canceller
+	taintReader     turnstore.TaintReader
+	vault           *secret.Vault
+	extraChildTools []string
+	cfg             *child.Config
+}
+
+func (b *staffDelegationBackend) store() *child.SQLiteStore {
+	if b == nil {
+		return nil
+	}
+	if b.childStore != nil {
+		return b.childStore
+	}
+	if b.childMod != nil {
+		return b.childMod.Store()
+	}
+	return nil
+}
+
+func (b *staffDelegationBackend) toDelegationRecord(ctx context.Context, run *child.Run) staff.DelegationRecord {
+	if run == nil {
+		return staff.DelegationRecord{}
+	}
+	tainted := run.ParentTainted
+	if !tainted && b != nil && b.taintReader != nil && run.ChildSessionID != "" {
+		_, hasTaint, tErr := b.taintReader.SessionTaint(ctx, run.ChildSessionID, "", "")
+		if tErr != nil || hasTaint {
+			tainted = true
+		}
+	}
+	return staff.DelegationRecord{
+		ChildID:                run.ID,
+		ChildSessionID:         run.ChildSessionID,
+		ParentSessionID:        run.ParentSessionID,
+		ParentTurnID:           run.ParentTurnID,
+		ParentAgentID:          run.ParentAgentID,
+		AgentID:                run.AgentID,
+		TaskSummary:            run.TaskSummary,
+		DurableKey:             run.DurableKey,
+		State:                  run.State,
+		Status:                 run.ResultStatus,
+		Output:                 run.ResultOutput,
+		TokensUsed:             run.TokensUsed,
+		CostMicros:             run.CostMicros,
+		Tainted:                tainted,
+		ParentOrigin:           run.ParentOrigin,
+		ParentReplyContextJSON: run.ParentReplyContextJSON,
+		ParentWakeupDepth:      run.ParentWakeupDepth,
+		Deadline:               run.Deadline,
+		CreatedAt:              run.CreatedAt,
+		CompletedAt:            run.CompletedAt,
+	}
+}
+
+func mapChildErrorToStaff(err error) error {
+	if err == nil {
+		return nil
+	}
+	code, ok := fault.CodeOf[child.ErrorCode](err)
+	if !ok {
+		return err
+	}
+	switch code {
+	case child.ErrorCodeChildNotFound:
+		return staff.Wrapf(staff.ErrorCodeNotFound, err, "%s", err.Error())
+	case child.ErrorCodeChildForbidden:
+		return staff.Wrapf(staff.ErrorCodePermissionDenied, err, "%s", err.Error())
+	case child.ErrorCodeChildSpawnDenied, child.ErrorCodeChildDepthExceeded:
+		return staff.Wrapf(staff.ErrorCodeSpecialistDenied, err, "%s", err.Error())
+	case child.ErrorCodeBudgetExceeded:
+		return staff.Wrapf(staff.ErrorCodeBudgetExceeded, err, "%s", err.Error())
+	case child.ErrorCodeChildConflict:
+		return staff.Wrapf(staff.ErrorCodeConflict, err, "%s", err.Error())
+	case child.ErrorCodeInvalidArgument, child.ErrorCodeChildInvalid:
+		return staff.Wrapf(staff.ErrorCodeInvalidArgument, err, "%s", err.Error())
+	default:
+		return staff.Wrapf(staff.ErrorCodeUnavailable, err, "%s", err.Error())
+	}
+}
+
+func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDelegationRequest) (staff.SpawnedDelegation, error) {
+	if b == nil || b.starter == nil || req == nil {
+		return staff.SpawnedDelegation{}, staff.Errorf(staff.ErrorCodeUnavailable, "staff delegation backend is unavailable")
+	}
+	if b.cfg == nil || !b.cfg.Enabled {
+		return staff.SpawnedDelegation{}, staff.Errorf(staff.ErrorCodeUnavailable, "child runs are disabled")
+	}
+	childID, err := newCommandCenterChildID()
+	if err != nil {
+		return staff.SpawnedDelegation{}, staff.Wrapf(staff.ErrorCodeUnavailable, err, "generate delegation child id")
+	}
+	parentGrants := make([]child.Grant, 0, len(req.AllowedTools)+len(b.extraChildTools))
+	for _, toolName := range req.AllowedTools {
+		parentGrants = appendUniqueGrant(parentGrants, toolName)
+	}
+	requestedList := req.RequestedTools
+	if len(requestedList) == 0 {
+		requestedList = req.AllowedTools
+	}
+	requestedGrants := make([]child.Grant, 0, len(requestedList)+len(b.extraChildTools))
+	for _, toolName := range requestedList {
+		requestedGrants = appendUniqueGrant(requestedGrants, toolName)
+	}
+	for _, extraTool := range b.extraChildTools {
+		if trimmed := strings.TrimSpace(extraTool); trimmed != "" {
+			parentGrants = appendUniqueGrant(parentGrants, trimmed)
+			requestedGrants = appendUniqueGrant(requestedGrants, trimmed)
+		}
+	}
+	timeout := req.Timeout
+	if timeout <= 0 {
+		timeout = time.Duration(b.cfg.DefaultTimeout)
+	}
+	if maxTimeout := time.Duration(b.cfg.MaxTimeout); maxTimeout > 0 && timeout > maxTimeout {
+		timeout = maxTimeout
+	}
+	budgetTokens := req.BudgetTokens
+	if budgetTokens <= 0 {
+		budgetTokens = defaultCommandCenterWorkerTokens
+	}
+	budgetTools := req.BudgetTools
+	if budgetTools <= 0 {
+		budgetTools = defaultCommandCenterWorkerTools
+	}
+	parentTurnID := strings.TrimSpace(req.ParentTurnID)
+	parentInvocation := strings.TrimSpace(req.ParentInvocation)
+	if parentInvocation == "" {
+		parentInvocation = cmp.Or(parentTurnID, strings.TrimSpace(req.IdempotencyKey), childID)
+	}
+	if parentTurnID == "" {
+		parentTurnID = parentInvocation
+	}
+	idemKey := strings.TrimSpace(req.IdempotencyKey)
+	if idemKey == "" {
+		idemKey = childID
+	}
+	ownerID := strings.TrimSpace(req.OwnerID)
+	if ownerID == "" {
+		ownerID = principal.OwnerID
+	}
+	taskSummary := strings.TrimSpace(req.TaskSummary)
+	if taskSummary == "" {
+		taskSummary = child.SummarizeTask(req.Task, b.vault)
+	}
+	spec := &child.Spec{
+		ID:                       childID,
+		ChildSessionID:           "child:" + childID,
+		IdempotencyKey:           idemKey,
+		ParentSessionID:          req.ParentSessionID,
+		ParentTurnID:             parentTurnID,
+		ParentInvocation:         parentInvocation,
+		OwnerID:                  ownerID,
+		ParentGrants:             parentGrants,
+		RequestedGrants:          requestedGrants,
+		Task:                     req.Task,
+		AgentID:                  req.TargetAgentID,
+		Background:               req.Background,
+		SuppressCompletionWakeup: req.SuppressCompletionWakeup,
+		ParentOrigin:             string(req.ParentOrigin),
+		ParentReplyContextJSON:   req.ParentReplyContextJSON,
+		ParentWakeupDepth:        req.ParentWakeupDepth,
+		ParentTainted:            req.ParentTainted,
+		ParentTaintSource:        req.ParentTaintSource,
+		ParentAgentID:            req.ParentAgentID,
+		TaskSummary:              taskSummary,
+		Budget: child.Budget{
+			MaxTokens: budgetTokens,
+			MaxCost:   req.BudgetCostMicros,
+			MaxTools:  budgetTools,
+			Timeout:   timeout,
+		},
+	}
+	spawn, _, err := b.starter.StartChild(ctx, spec, time.Now().UTC())
+	if err != nil {
+		return staff.SpawnedDelegation{}, mapChildErrorToStaff(err)
+	}
+	return staff.SpawnedDelegation{
+		ChildID:        spawn.ID,
+		ChildSessionID: spawn.SessionID,
+		AgentID:        spawn.AgentID,
+		DurableKey:     spawn.DurableKey,
+		State:          child.StatusQueued,
+		Deadline:       spawn.Deadline,
+	}, nil
+}
+
+func (b *staffDelegationBackend) Get(ctx context.Context, childID string) (staff.DelegationRecord, bool, error) {
+	store := b.store()
+	if store == nil {
+		return staff.DelegationRecord{}, false, staff.Errorf(staff.ErrorCodeUnavailable, "child store is unavailable")
+	}
+	run, found, err := store.GetRun(ctx, childID)
+	if err != nil || !found {
+		return staff.DelegationRecord{}, found, mapChildErrorToStaff(err)
+	}
+	return b.toDelegationRecord(ctx, &run), true, nil
+}
+
+func (b *staffDelegationBackend) GetByChildSession(ctx context.Context, childSessionID string) (staff.DelegationRecord, bool, error) {
+	store := b.store()
+	if store == nil {
+		return staff.DelegationRecord{}, false, staff.Errorf(staff.ErrorCodeUnavailable, "child store is unavailable")
+	}
+	run, found, err := store.GetByChildSession(ctx, childSessionID)
+	if err != nil || !found {
+		return staff.DelegationRecord{}, found, mapChildErrorToStaff(err)
+	}
+	return b.toDelegationRecord(ctx, &run), true, nil
+}
+
+func (b *staffDelegationBackend) List(ctx context.Context, filter *staff.DelegationFilter) ([]staff.DelegationRecord, error) {
+	store := b.store()
+	if store == nil {
+		return nil, staff.Errorf(staff.ErrorCodeUnavailable, "child store is unavailable")
+	}
+	var parentSession, state string
+	limit := 100
+	if filter != nil {
+		parentSession = strings.TrimSpace(filter.ParentSessionID)
+		state = strings.TrimSpace(filter.State)
+		if filter.Limit > 0 {
+			limit = filter.Limit
+		}
+	}
+	var runs []child.Run
+	var err error
+	if parentSession != "" {
+		runs, err = store.ListByParentSession(ctx, parentSession, state, limit)
+	} else {
+		runs, err = store.List(ctx, state, limit)
+	}
+	if err != nil {
+		return nil, mapChildErrorToStaff(err)
+	}
+	out := make([]staff.DelegationRecord, 0, len(runs))
+	for i := range runs {
+		out = append(out, b.toDelegationRecord(ctx, &runs[i]))
+	}
+	return out, nil
+}
+
+func (b *staffDelegationBackend) SubscribeSettlement(fn func(childID string)) func() {
+	if b == nil || b.childMod == nil || b.childMod.Bus() == nil {
+		return func() {}
+	}
+	return b.childMod.Bus().SubscribeAll(fn)
+}
+
+func (b *staffDelegationBackend) PrepareCancelOne(ctx context.Context, parentSessionID, childID string, now time.Time) (staff.CancelTarget, error) {
+	store := b.store()
+	if store == nil {
+		return staff.CancelTarget{}, staff.Errorf(staff.ErrorCodeUnavailable, "child store is unavailable")
+	}
+	target, err := store.PrepareCancelOne(ctx, parentSessionID, childID, now)
+	if err != nil {
+		return staff.CancelTarget{}, mapChildErrorToStaff(err)
+	}
+	return staff.CancelTarget{ChildID: target.ChildID, DurableKey: target.DurableKey, State: target.State}, nil
+}
+
+func (b *staffDelegationBackend) PrepareCancelAll(ctx context.Context, parentSessionID, parentTurnID string, now time.Time) ([]staff.CancelTarget, error) {
+	store := b.store()
+	if store == nil {
+		return nil, staff.Errorf(staff.ErrorCodeUnavailable, "child store is unavailable")
+	}
+	targets, err := store.PrepareCancelByParent(ctx, parentSessionID, parentTurnID, now)
+	if err != nil {
+		return nil, mapChildErrorToStaff(err)
+	}
+	out := make([]staff.CancelTarget, 0, len(targets))
+	for i := range targets {
+		out = append(out, staff.CancelTarget{ChildID: targets[i].ChildID, DurableKey: targets[i].DurableKey, State: targets[i].State})
+	}
+	return out, nil
+}
+
+func (b *staffDelegationBackend) CancelDurable(ctx context.Context, durableKey string) error {
+	if b == nil || strings.TrimSpace(durableKey) == "" {
+		return nil
+	}
+	if b.childMod != nil {
+		return mapChildErrorToStaff(b.childMod.CancelDurable(ctx, durableKey))
+	}
+	if b.canceller != nil {
+		return mapChildErrorToStaff(b.canceller.CancelRun(ctx, durableKey))
+	}
+	return nil
 }
 
 type commandCenterLiveChecker struct {

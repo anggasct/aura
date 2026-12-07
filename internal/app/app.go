@@ -47,6 +47,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
@@ -768,6 +769,7 @@ type build struct {
 	workflowMod      *workflow.Module
 	childMod         *child.Module
 	commandCenterMod *commandcenter.Module
+	staffMod         *staff.Module
 	limitationMod    *limitation.Module
 	shellMod         *shellexec.Module
 	personaEvalMod   *personaeval.Module
@@ -1849,9 +1851,10 @@ func (b *build) buildTurnRuntime() error {
 	hooks := slices.Clone(b.turnHooks)
 	outcomeHooks := slices.Clone(b.outcomeHooks)
 	var onTurnCancel func(context.Context, *turn.TurnRequest)
-	if b.childMod != nil || b.commandCenterMod != nil {
+	if b.childMod != nil || b.commandCenterMod != nil || b.staffMod != nil {
 		childMod := b.childMod
 		ccMod := b.commandCenterMod
+		staffMod := b.staffMod
 		logger := b.logger
 		onTurnCancel = func(ctx context.Context, req *turn.TurnRequest) {
 			if req == nil || strings.TrimSpace(req.SessionID) == "" {
@@ -1873,6 +1876,11 @@ func (b *build) buildTurnRuntime() error {
 			if ccMod != nil && strings.TrimSpace(req.TurnID) != "" {
 				if _, err := ccMod.Manager().CancelRunsByParentTurn(cancelCtx, req.SessionID, req.TurnID); err != nil && logger != nil {
 					logger.WarnContext(cancelCtx, "cancel command center runs on parent turn cancel", "component", "commandcenter", "session_id", req.SessionID, "turn_id", req.TurnID, "error", err)
+				}
+			}
+			if staffMod != nil && strings.TrimSpace(req.TurnID) != "" {
+				if err := staffMod.CancelClarificationsByParentTurn(cancelCtx, req.SessionID, req.TurnID); err != nil && logger != nil {
+					logger.WarnContext(cancelCtx, "cancel staff clarifications on parent turn cancel", "component", "staff", "session_id", req.SessionID, "turn_id", req.TurnID, "error", err)
 				}
 			}
 		}
@@ -1928,6 +1936,7 @@ func (b *build) buildServerSurface(ctx context.Context) error {
 		b.buildDurableHost,
 		b.wireExecWakeup,
 		b.wireCommandCenterParts,
+		b.wireStaffParts,
 		b.buildProbe,
 		b.wireWorkflowParts,
 		b.bindErasureRuns,
@@ -2733,6 +2742,38 @@ func (b *build) wireCommandCenterParts() error {
 				return
 			case <-ticker.C:
 				_, _ = mgr.PruneExpired(ctx)
+			}
+		}
+	}))
+}
+
+func (b *build) wireStaffParts() error {
+	if b.staffMod == nil {
+		return nil
+	}
+	if run := b.staffMod.WakeupRunner(); run != nil {
+		if err := b.group.Add(server.Background("staff_clarification_wakeup", func(ctx context.Context) {
+			_ = run(ctx)
+		})); err != nil {
+			return err
+		}
+	}
+	if run := b.staffMod.ReconcileRunner(); run != nil {
+		if err := b.group.Add(server.Background("staff_reconcile", func(ctx context.Context) {
+			_ = run(ctx)
+		})); err != nil {
+			return err
+		}
+	}
+	return b.group.Add(server.Background("staff_retention", func(ctx context.Context) {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = b.staffMod.RetentionSweep(ctx)
 			}
 		}
 	}))

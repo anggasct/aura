@@ -262,6 +262,9 @@ CREATE TABLE session_handoff (session_id TEXT PRIMARY KEY REFERENCES session(id)
 table skill_package on skill_package
 CREATE TABLE skill_package (id TEXT PRIMARY KEY, canonical_name TEXT NOT NULL, origin_json TEXT NOT NULL, content_digest TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('quarantined','active','disabled','rejected','conflict')), validation_json TEXT NOT NULL, requested_capabilities_json TEXT NOT NULL DEFAULT '[]', granted_capabilities_json TEXT NOT NULL DEFAULT '[]', reviewed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, accepted_taint_source TEXT, UNIQUE (canonical_name, origin_json, content_digest))
 
+table staff_clarification on staff_clarification
+CREATE TABLE staff_clarification (token_id TEXT PRIMARY KEY CHECK (length(trim(token_id)) > 0), clarification_id TEXT NOT NULL UNIQUE CHECK (length(trim(clarification_id)) > 0), run_key TEXT NOT NULL CHECK (length(trim(run_key)) > 0), signal_name TEXT NOT NULL CHECK (length(trim(signal_name)) > 0), child_id TEXT NOT NULL REFERENCES child_run(id) ON DELETE CASCADE, child_session_id TEXT NOT NULL CHECK (length(trim(child_session_id)) > 0), specialist_agent_id TEXT NOT NULL CHECK (length(trim(specialist_agent_id)) > 0), parent_session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, parent_turn_id TEXT NOT NULL DEFAULT '', parent_agent_id TEXT NOT NULL CHECK (length(trim(parent_agent_id)) > 0), parent_origin TEXT NOT NULL DEFAULT '', parent_reply_context_json TEXT NOT NULL DEFAULT '', parent_wakeup_depth INTEGER NOT NULL DEFAULT 0 CHECK (parent_wakeup_depth >= 0), question TEXT NOT NULL CHECK (length(trim(question)) > 0), context_summary TEXT NOT NULL DEFAULT '', tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0, 1)), state TEXT NOT NULL CHECK (state IN ('pending', 'answered', 'expired', 'cancelled')), answer TEXT, answered_by TEXT, wakeup_attempts INTEGER NOT NULL DEFAULT 0 CHECK (wakeup_attempts >= 0), wakeup_claimed_at TEXT, wakeup_delivered_at TEXT, created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0), resolved_at TEXT, CHECK ((state = 'answered' AND answer IS NOT NULL AND length(trim(answer)) > 0 AND answered_by IS NOT NULL AND resolved_at IS NOT NULL) OR (state IN ('expired', 'cancelled') AND answer IS NULL AND answered_by IS NULL AND resolved_at IS NOT NULL) OR (state = 'pending' AND answer IS NULL AND answered_by IS NULL AND resolved_at IS NULL)))
+
 table standing_grant on standing_grant
 CREATE TABLE standing_grant (id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, agent_id TEXT NOT NULL, tool_name TEXT NOT NULL, granted_at TEXT NOT NULL, expires_at TEXT NOT NULL, granted_by TEXT NOT NULL, revoked_at TEXT)
 
@@ -567,6 +570,21 @@ CREATE INDEX session_handoff_open_idx ON session_handoff(released_at, opened_at)
 
 index skill_state_name_idx on skill_package
 CREATE INDEX skill_state_name_idx ON skill_package(state, canonical_name, id)
+
+index staff_clarification_expires_idx on staff_clarification
+CREATE INDEX staff_clarification_expires_idx ON staff_clarification(state, expires_at)
+
+index staff_clarification_parent_state_idx on staff_clarification
+CREATE INDEX staff_clarification_parent_state_idx ON staff_clarification(parent_session_id, state, created_at, token_id)
+
+index staff_clarification_parent_turn_idx on staff_clarification
+CREATE INDEX staff_clarification_parent_turn_idx ON staff_clarification(parent_session_id, parent_turn_id, state)
+
+index staff_clarification_pending_child_uidx on staff_clarification
+CREATE UNIQUE INDEX staff_clarification_pending_child_uidx ON staff_clarification(child_id) WHERE state = 'pending'
+
+index staff_clarification_wakeup_idx on staff_clarification
+CREATE INDEX staff_clarification_wakeup_idx ON staff_clarification(state, wakeup_delivered_at, wakeup_attempts, created_at)
 
 index standing_grant_lookup_idx on standing_grant
 CREATE INDEX standing_grant_lookup_idx ON standing_grant(principal_id, agent_id, tool_name, expires_at)

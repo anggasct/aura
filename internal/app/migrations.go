@@ -23,6 +23,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
@@ -72,6 +73,7 @@ func Schemas() []sqlite.SchemaOwner {
 		security.Schema(),
 		proactive.Schema(),
 		goals.Schema(),
+		staff.Schema(),
 	}
 }
 
