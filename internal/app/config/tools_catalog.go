@@ -2,6 +2,7 @@ package config
 
 import (
 	"github.com/anggasct/aura/internal/channels/email"
+	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
@@ -47,5 +48,6 @@ func BuiltinToolDefinitions() []tools.Definition {
 	definitions = append(definitions, commandcenter.ToolDefinitions()...)
 	definitions = append(definitions, staff.ToolDefinitions()...)
 	definitions = append(definitions, plan.ToolDefinitions()...)
+	definitions = append(definitions, browser.ToolDefinitions()...)
 	return definitions
 }

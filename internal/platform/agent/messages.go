@@ -93,6 +93,7 @@ const (
 	MessageCommandSummaryFast          = "command_summary_fast"
 	MessageCommandSummaryDeep          = "command_summary_deep"
 	MessageCommandSummaryBroadcast     = "command_summary_broadcast"
+	MessageCommandSummaryBrowser       = "command_summary_browser"
 	MessageCommandSummaryCenter        = "command_summary_center"
 	MessageCommandSummaryChildren      = "command_summary_children"
 	MessageCommandSummaryStaff         = "command_summary_staff"
@@ -139,6 +140,8 @@ const (
 	MessageApprovalActionGitHubMerge   = "approval_action_github_merge"
 	MessageApprovalActionGitHubComment = "approval_action_github_comment"
 	MessageApprovalActionEmailSend     = "approval_action_email_send"
+	MessageApprovalActionBrowserClick  = "approval_action_browser_click"
+	MessageApprovalActionBrowserFill   = "approval_action_browser_fill"
 	MessageApprovalActionGeneric       = "approval_action_generic"
 	MessageApprovalRequestedBy         = "approval_requested_by"
 	MessageApprovalWorkflowRun         = "approval_workflow_run"
@@ -178,6 +181,8 @@ var bundleOnlyMessages = map[string]bool{
 	MessageApprovalActionGitHubMerge:   true,
 	MessageApprovalActionGitHubComment: true,
 	MessageApprovalActionEmailSend:     true,
+	MessageApprovalActionBrowserClick:  true,
+	MessageApprovalActionBrowserFill:   true,
 	MessageApprovalActionGeneric:       true,
 	MessageApprovalUntrustedInput:      true,
 }
@@ -269,6 +274,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryFast:          "Force the fast model tier for this turn",
 		MessageCommandSummaryDeep:          "Force the deep model tier for this turn",
 		MessageCommandSummaryBroadcast:     "Inspect and send proactive owner notifications",
+		MessageCommandSummaryBrowser:       "Manage pinned headless browser runtime and active session",
 		MessageCommandSummaryCenter:        "Inspect, steer, and cancel Command Center runs",
 		MessageCommandSummaryChildren:      "Inspect and manage durable child agent runs",
 		MessageCommandSummaryStaff:         "Delegate tasks to specialist personas and manage clarifications",
@@ -315,6 +321,8 @@ var messageBundles = map[string]map[string]string{
 		MessageApprovalActionGitHubMerge:   "merge a pull request",
 		MessageApprovalActionGitHubComment: "post a comment on GitHub",
 		MessageApprovalActionEmailSend:     "send an email",
+		MessageApprovalActionBrowserClick:  "click a web page element",
+		MessageApprovalActionBrowserFill:   "fill a web page field",
 		MessageApprovalActionGeneric:       "use " + ToolPlaceholder,
 		MessageApprovalRequestedBy:         "Asked by " + RequesterPlaceholder,
 		MessageApprovalWorkflowRun:         "Workflow run " + RunPlaceholder,
@@ -391,6 +399,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryFast:          "Gunakan tier model cepat untuk giliran ini",
 		MessageCommandSummaryDeep:          "Gunakan tier model mendalam untuk giliran ini",
 		MessageCommandSummaryBroadcast:     "Periksa dan kirim notifikasi proaktif pemilik",
+		MessageCommandSummaryBrowser:       "Kelola runtime browser headless dan sesi aktif",
 		MessageCommandSummaryCenter:        "Periksa, arahkan, dan batalkan run Command Center",
 		MessageCommandSummaryChildren:      "Periksa dan kelola run child agent",
 		MessageCommandSummaryStaff:         "Delegasikan tugas ke persona spesialis dan kelola klarifikasi",
@@ -437,6 +446,8 @@ var messageBundles = map[string]map[string]string{
 		MessageApprovalActionGitHubMerge:   "menggabungkan pull request",
 		MessageApprovalActionGitHubComment: "mengirim komentar di GitHub",
 		MessageApprovalActionEmailSend:     "mengirim email",
+		MessageApprovalActionBrowserClick:  "mengklik elemen halaman web",
+		MessageApprovalActionBrowserFill:   "mengisi kolom halaman web",
 		MessageApprovalActionGeneric:       "memakai " + ToolPlaceholder,
 		MessageApprovalRequestedBy:         "Diminta oleh " + RequesterPlaceholder,
 		MessageApprovalWorkflowRun:         "Workflow run " + RunPlaceholder,

@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-viper/mapstructure/v2"
 
+	"github.com/anggasct/aura/internal/modules/browser/dist"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/codemode"
@@ -69,7 +70,11 @@ func Load(path string) (LoadResult, error) {
 	if err != nil {
 		return LoadResult{}, fmt.Errorf("config: %w", err)
 	}
-	return LoadWithOptions(path, LoadOptions{Build: build, Registry: registry, Dependencies: interpreter.HostDependencies(sandbox.CapabilityDependencies())})
+	return LoadWithOptions(path, LoadOptions{
+		Build:        build,
+		Registry:     registry,
+		Dependencies: dist.HostDependencies(interpreter.HostDependencies(sandbox.CapabilityDependencies())),
+	})
 }
 
 func LoadWithOptions(path string, options LoadOptions) (LoadResult, error) {
@@ -161,6 +166,7 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		validateVision(cfg.Vision),
 		validateKnowledge(cfg.Knowledge),
 		configkit.Under("interpreter", cfg.Interpreter.Validate()),
+		configkit.Under("browser", cfg.Browser.Validate()),
 		validateCodeMode(cfg.CodeMode),
 		configkit.Under("runtime", cfg.Runtime.Validate()),
 		configkit.Under("replay", cfg.Replay.Validate(cfg.Storage.ArtifactQuota)),

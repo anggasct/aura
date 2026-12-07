@@ -649,6 +649,8 @@ func inferCapabilityGroup(operationID, toolName string) string {
 		return "github"
 	case strings.HasPrefix(toolName, "web_"):
 		return "web"
+	case strings.HasPrefix(toolName, "browser_"):
+		return "browser"
 	case toolName == "code_execute":
 		return "codeexec"
 	case toolName == "exec":

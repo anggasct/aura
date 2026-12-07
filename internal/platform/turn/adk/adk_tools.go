@@ -84,6 +84,7 @@ type BuiltinToolResult struct {
 	ImageRefs        []json.RawMessage
 	Untrusted        bool
 	WorkspaceTainted bool
+	SourceURL        string
 }
 
 type BuiltinToolExecutor interface {

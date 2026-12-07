@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/platform/capability"
@@ -164,6 +165,7 @@ type InspectModules struct {
 	StaffEnabled                      bool   `json:"staff_enabled"`
 	CodeModeEnabled                   bool   `json:"code_mode_enabled"`
 	InterpreterEnabled                bool   `json:"interpreter_enabled"`
+	BrowserEnabled                    bool   `json:"browser_enabled"`
 	SkillsEnabled                     bool   `json:"skills_enabled"`
 	KnowledgeContextMode              string `json:"knowledge_context_mode"`
 	KnowledgeCollectionsCount         int    `json:"knowledge_collections_count"`
@@ -459,6 +461,7 @@ func isInspectLoopbackHost(host string) bool {
 
 func projectInspectModules(cfg *Config, report capability.Report) *InspectModules {
 	interpreterStatus, hasInterpreter := report.Status(codeexec.CapabilityName)
+	browserStatus, hasBrowser := report.Status(browser.CapabilityName)
 	knowledgeCollections := 0
 	if cfg.Knowledge != nil && cfg.Knowledge.Rerank != nil {
 		knowledgeCollections = len(cfg.Knowledge.Rerank.Collections)
@@ -472,6 +475,7 @@ func projectInspectModules(cfg *Config, report capability.Report) *InspectModule
 		StaffEnabled:                      cfg.Staff != nil && cfg.Staff.Enabled,
 		CodeModeEnabled:                   cfg.CodeMode != nil && cfg.CodeMode.Enabled,
 		InterpreterEnabled:                hasInterpreter && interpreterStatus.Enabled && interpreterStatus.Available,
+		BrowserEnabled:                    hasBrowser && browserStatus.Enabled && browserStatus.Available,
 		SkillsEnabled:                     cfg.Skills != nil && cfg.Skills.Enabled,
 		KnowledgeContextMode:              cfg.Knowledge.EffectiveContextMode(),
 		KnowledgeCollectionsCount:         knowledgeCollections,

@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/modules/browser"
+	"github.com/anggasct/aura/internal/modules/browser/dist"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
@@ -545,6 +547,19 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		t.Fatalf("interpreter.NewStore: %v", err)
 	}
 	interpreterOperations := codeexec.NewOperations(&codeexec.OperationDeps{Store: interpStore})
+	browserStore, err := dist.NewStore(dist.StoreOptions{DataRoot: t.TempDir()})
+	if err != nil {
+		t.Fatalf("dist.NewStore: %v", err)
+	}
+	browserMod, err := browser.New(&browser.Deps{
+		Config: browser.Default(),
+		Store:  browserStore,
+	})
+	if err != nil {
+		t.Fatalf("browser.New: %v", err)
+	}
+	t.Cleanup(func() { _ = browserMod.Close() })
+	browserOperations := browserMod.Operations()
 	evalStore, err := personaeval.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("personaeval.NewSQLiteStore: %v", err)
@@ -807,6 +822,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				agentOperations.Bindings(),
 				approvalOperations.Bindings(),
 				broadcastOperations.Bindings(),
+				browserOperations.Bindings(),
 				commandcenter.UnavailableOperations().Bindings(),
 				staff.UnavailableOperations().Bindings(),
 				childOperations.Bindings(),
@@ -1002,6 +1018,8 @@ var registrySampleInput = map[string]string{
 	"aura_bindings_explain":       `{"channel":"discord","account":"office"}`,
 	"aura_broadcast_notify":       `{"message":"status check"}`,
 	"aura_broadcast_status":       `{}`,
+	"aura_browser_close":          `{}`,
+	"aura_browser_status":         `{}`,
 	"aura_center_cancel":          `{"run_id":"cc-1"}`,
 	"aura_center_log":             `{"run_id":"cc-1"}`,
 	"aura_center_status":          `{}`,

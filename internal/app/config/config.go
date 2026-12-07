@@ -7,6 +7,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	"github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
@@ -95,6 +96,7 @@ type Config struct {
 	Limitations   *limitation.Config          `json:"limitations,omitempty"`
 	Resilience    *resilience.Config          `json:"resilience,omitempty"`
 	Interpreter   codeexec.Config             `json:"interpreter"`
+	Browser       browser.Config              `json:"browser"`
 	LSP           lsptools.Config             `json:"lsp"`
 	CodeMode      *codemode.Config            `json:"code_mode,omitempty"`
 	Channels      Channels                    `json:"channels"`
@@ -142,6 +144,7 @@ func Default() Config {
 		Goals:         goals.Default(),
 		Memory:        memory.Default(),
 		Interpreter:   codeexec.Default(),
+		Browser:       browser.Default(),
 		LSP:           lsptools.Default(),
 		CodeMode:      codemode.Default(),
 		Skills:        &defaultSkills,

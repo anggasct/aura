@@ -58,6 +58,7 @@ func isRecipientBearingTool(name string) bool {
 func isDomainBearingTool(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	return lower == "web_fetch" ||
+		lower == "browser_navigate" ||
 		strings.HasPrefix(lower, "http_") ||
 		strings.HasPrefix(lower, "fetch_") ||
 		strings.HasPrefix(lower, "plugin_web_") ||

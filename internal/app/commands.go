@@ -18,6 +18,8 @@ import (
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	"github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/modules/browser"
+	"github.com/anggasct/aura/internal/modules/browser/dist"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
@@ -185,6 +187,7 @@ func operationCatalogs() []operation.Catalog {
 		auraCatalog(),
 		agentops.BindingsCatalog(),
 		broadcast.Catalog(),
+		browser.Catalog(),
 		commandcenter.Catalog(),
 		child.Catalog(),
 		configCatalog(),
@@ -899,6 +902,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		DataRoot: dataRoot,
 	})
 	interpreterOperations := buildCLIInterpreterOperations(a.result.CapabilityReport, dataRoot, a.logger)
+	browserOperations := buildCLIBrowserOperations(cfg, a.result.CapabilityReport, dataRoot, a.logger)
 	evalStore, err := personaeval.NewSQLiteStore(a.db)
 	if err != nil {
 		return nil, err
@@ -1063,6 +1067,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		goalsMod.Bindings(),
 		handoffOperations.Bindings(),
 		interpreterOperations.Bindings(),
+		browserOperations.Bindings(),
 		operations.Bindings(),
 		knowledgeOperations.Bindings(),
 		limitationOperations.Bindings(),
@@ -1119,6 +1124,48 @@ func requireInterpreterCapability(report capability.Report, platformSupported bo
 		return fault.New(capability.ErrorCodeCapabilityUnavailable, codeexec.CapabilityName+": runtimes need linux/amd64")
 	}
 	return nil
+}
+
+func buildCLIBrowserOperations(cfg *appconfig.Config, report capability.Report, dataRoot string, logger *slog.Logger) *browser.Operations {
+	if err := requireBrowserCapability(report, dist.HostSupported()); err != nil {
+		return browser.UnavailableOperations(err)
+	}
+	store, err := dist.NewStore(dist.StoreOptions{DataRoot: dataRoot})
+	if err != nil {
+		return browser.UnavailableOperations(err)
+	}
+	mod, err := browser.New(&browser.Deps{
+		Config:           cfg.Browser,
+		Store:            store,
+		CapabilityActive: browserEnabled(report),
+		Logger:           logger,
+	})
+	if err != nil {
+		return browser.UnavailableOperations(err)
+	}
+	return mod.Operations()
+}
+
+func requireBrowserCapability(report capability.Report, platformSupported bool) error {
+	status, ok := report.Status(browser.CapabilityName)
+	if !ok || !status.Compiled {
+		return fault.New(capability.ErrorCodeCapabilityUnavailable, browser.CapabilityName+": capability is absent from this artifact")
+	}
+	if !platformSupported {
+		return fault.New(capability.ErrorCodeCapabilityUnavailable, browser.CapabilityName+": runtimes need linux/amd64")
+	}
+	return nil
+}
+
+func browserUnavailableReason(report capability.Report, platformSupported bool) error {
+	if err := requireBrowserCapability(report, platformSupported); err != nil {
+		return err
+	}
+	status, ok := report.Status(browser.CapabilityName)
+	if ok && strings.TrimSpace(status.UnavailableReason) != "" {
+		return fault.New(capability.ErrorCodeCapabilityUnavailable, browser.CapabilityName+": "+status.UnavailableReason)
+	}
+	return fault.New(capability.ErrorCodeCapabilityUnavailable, browser.CapabilityName+": capability is not enabled or available")
 }
 
 func auraCatalog() operation.Catalog {

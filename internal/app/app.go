@@ -26,6 +26,8 @@ import (
 	"github.com/anggasct/aura/internal/channels/terminal"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
 	"github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/modules/browser"
+	"github.com/anggasct/aura/internal/modules/browser/dist"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
@@ -386,11 +388,15 @@ func runDoctorCommand(cmd *cobra.Command, gf *GlobalFlags, flags DoctorCommandFl
 	if err != nil {
 		return clikit.NewExitCodeError(health.ExitCommand, err)
 	}
+	browserChecks, err := browserStatusChecks(loaded.Config, loaded.CapabilityReport)
+	if err != nil {
+		return clikit.NewExitCodeError(health.ExitCommand, err)
+	}
 	knowledgeChecks, err := knowledgeStatusChecks(loaded.Config)
 	if err != nil {
 		return clikit.NewExitCodeError(health.ExitCommand, err)
 	}
-	interpreterChecks = append(interpreterChecks, knowledgeChecks...)
+	interpreterChecks = slices.Concat(interpreterChecks, browserChecks, knowledgeChecks)
 	registry, err := buildHealthRegistry(loaded.Config, mapCapabilityStatuses(loaded.CapabilityReport), localSandboxSupport(negotiate), defaultProcessProbe, interpreterChecks...)
 	if err != nil {
 		return clikit.NewExitCodeError(health.ExitCommand, err)
@@ -2320,6 +2326,9 @@ func (b *build) buildOperations() error {
 	if !interpreterEnabled(b.result.CapabilityReport) {
 		bindings = slices.Concat(bindings, codeexec.UnavailableOperations(requireInterpreterCapability(b.result.CapabilityReport, interpreter.HostSupported())).Bindings())
 	}
+	if !browserEnabled(b.result.CapabilityReport) {
+		bindings = slices.Concat(bindings, browser.UnavailableOperations(browserUnavailableReason(b.result.CapabilityReport, dist.HostSupported())).Bindings())
+	}
 	if b.server.mcp == nil {
 		mcpRegistry, err := mcp.NewSQLiteTrustRegistry(b.db)
 		if err != nil {
@@ -3161,12 +3170,16 @@ func runStatus(cmd *cobra.Command, cfg *appconfig.Config, report capability.Repo
 	if err != nil {
 		return clikit.NewExitCodeError(health.ExitCommand, err)
 	}
+	browserChecks, err := browserStatusChecks(cfg, report)
+	if err != nil {
+		return clikit.NewExitCodeError(health.ExitCommand, err)
+	}
 	knowledgeChecks, err := knowledgeStatusChecks(cfg)
 	if err != nil {
 		return clikit.NewExitCodeError(health.ExitCommand, err)
 	}
-	interpreterChecks = append(interpreterChecks, knowledgeChecks...)
-	capabilities := reconcileDaemonCapabilities(mapCapabilityStatuses(report), daemon, interpreter.HostSupported())
+	interpreterChecks = slices.Concat(interpreterChecks, browserChecks, knowledgeChecks)
+	capabilities := reconcileDaemonCapabilities(mapCapabilityStatuses(report), daemon, interpreter.HostSupported(), dist.HostSupported())
 	registry, err := buildHealthRegistry(cfg, capabilities, statusSandboxSupport(daemon, negotiate), processProbe, interpreterChecks...)
 	if err != nil {
 		return clikit.NewExitCodeError(health.ExitCommand, err)
@@ -3195,7 +3208,7 @@ func daemonSandboxLine(findings []health.Finding, live health.ProbeBody) (text s
 	return "sandbox: unavailable\nreason: reported by running daemon", false
 }
 
-func reconcileDaemonCapabilities(statuses []health.CapabilityStatus, daemon health.DaemonSandbox, interpreterHostSupported bool) []health.CapabilityStatus {
+func reconcileDaemonCapabilities(statuses []health.CapabilityStatus, daemon health.DaemonSandbox, interpreterHostSupported, browserHostSupported bool) []health.CapabilityStatus {
 	if daemon != health.DaemonSandboxUp {
 		return statuses
 	}
@@ -3207,7 +3220,8 @@ func reconcileDaemonCapabilities(statuses []health.CapabilityStatus, daemon heal
 			continue
 		}
 		if s.MissingDependency == capability.DependencyProcessContainment ||
-			(s.MissingDependency == capability.DependencyInterpreterRuntime && interpreterHostSupported) {
+			(s.MissingDependency == capability.DependencyInterpreterRuntime && interpreterHostSupported) ||
+			(s.MissingDependency == capability.DependencyBrowserRuntime && browserHostSupported) {
 			s.Available = true
 			s.MissingDependency = ""
 			s.UnavailableReason = ""
