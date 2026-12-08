@@ -21,7 +21,7 @@ PROFILES  := core exec-linux browser-linux native-linux
 # paths, or process vocabulary in shipped code.
 INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|development-plan|delivery queue|delivery os|hermes|kanban
 
-.PHONY: build build-all build-profiles plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks plugins-google test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check clean
+.PHONY: build build-all build-profiles plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks plugins-google plugin-caldav plugin-carddav plugins-dav test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check clean
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/aura
@@ -85,6 +85,20 @@ plugin-google-tasks:
 	cp plugins/google-tasks/plugin.yaml dist/plugins/google-tasks/plugin.yaml
 
 plugins-google: plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks
+
+plugin-caldav:
+	rm -rf dist/plugins/caldav
+	mkdir -p dist/plugins/caldav/bin
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/caldav/bin/aura-connector-caldav ./cmd/aura-connector-caldav
+	cp plugins/caldav/plugin.yaml dist/plugins/caldav/plugin.yaml
+
+plugin-carddav:
+	rm -rf dist/plugins/carddav
+	mkdir -p dist/plugins/carddav/bin
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/carddav/bin/aura-connector-carddav ./cmd/aura-connector-carddav
+	cp plugins/carddav/plugin.yaml dist/plugins/carddav/plugin.yaml
+
+plugins-dav: plugin-caldav plugin-carddav
 
 # internal/app aggregates the composition-root integration suites and approaches
 # 15m on a loaded runner; keep explicit headroom under the 35m CI job limit
