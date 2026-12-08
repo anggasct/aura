@@ -21,7 +21,10 @@ const (
 	maxETagBytes             = 256
 )
 
-var validSendUpdates = []string{"none", "all", "externalOnly"}
+var (
+	validSendUpdates    = []string{"none", "all", "externalOnly"}
+	validResponseStatus = []string{"accepted", "declined", "tentative"}
+)
 
 func validateSendUpdates(raw string) (string, error) {
 	if raw == "" {
@@ -368,5 +371,107 @@ func (s *Service) deleteEvent(ctx context.Context, call *wire.Call, do wire.Do) 
 		EventID:     args.EventID,
 		Deleted:     true,
 		SendUpdates: sendUpdates,
+	})
+}
+
+func (s *Service) respondEvent(ctx context.Context, call *wire.Call, do wire.Do) (json.RawMessage, error) {
+	var args struct {
+		CalendarID     string `json:"calendar_id"`
+		EventID        string `json:"event_id"`
+		ResponseStatus string `json:"response_status"`
+		SendUpdates    string `json:"send_updates"`
+		ExpectedETag   string `json:"expected_etag"`
+	}
+	if err := googleapi.DecodeArguments(call.Arguments, &args); err != nil {
+		return nil, err
+	}
+	calID, err := resolveCalendarID(args.CalendarID)
+	if err != nil {
+		return nil, err
+	}
+	if err := googleapi.ValidateEventID(args.EventID); err != nil {
+		return nil, err
+	}
+	if !slices.Contains(validResponseStatus, args.ResponseStatus) {
+		return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
+	}
+	sendUpdates, err := validateSendUpdates(args.SendUpdates)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePrintableETag(args.ExpectedETag); err != nil {
+		return nil, err
+	}
+
+	baseEventURL := apiBase + "/calendars/" + url.PathEscape(calID) + "/events/" + url.PathEscape(args.EventID)
+	var current struct {
+		ETag             string           `json:"etag"`
+		AttendeesOmitted bool             `json:"attendeesOmitted"`
+		Attendees        []map[string]any `json:"attendees"`
+	}
+	if _, err := googleapi.DoJSON(ctx, do, &googleapi.JSONRequest{
+		Call:   call,
+		Method: http.MethodGet,
+		URL:    baseEventURL,
+	}, &current); err != nil {
+		return nil, err
+	}
+	if args.ExpectedETag != "" && current.ETag != args.ExpectedETag {
+		return nil, googleapi.Fail(googleapi.CodeETagMismatch)
+	}
+	if current.AttendeesOmitted {
+		return nil, googleapi.Fail(googleapi.CodeConflict)
+	}
+	selfIdx := -1
+	for i, attendee := range current.Attendees {
+		if isSelf, ok := attendee["self"].(bool); ok && isSelf {
+			selfIdx = i
+			break
+		}
+	}
+	if selfIdx < 0 {
+		return nil, googleapi.Fail(googleapi.CodeNotFound)
+	}
+	current.Attendees[selfIdx]["responseStatus"] = args.ResponseStatus
+
+	var extraHeaders map[string]string
+	if current.ETag != "" {
+		extraHeaders = map[string]string{"If-Match": current.ETag}
+	}
+	var updated apiEvent
+	if _, err := googleapi.DoJSON(ctx, do, &googleapi.JSONRequest{
+		Call:    call,
+		Method:  http.MethodPatch,
+		URL:     baseEventURL + "?sendUpdates=" + url.QueryEscape(sendUpdates),
+		Body:    map[string]any{"attendees": current.Attendees},
+		Headers: extraHeaders,
+	}, &updated); err != nil {
+		return nil, err
+	}
+	start, end, _, allDay := extractEventTimes(&updated)
+	return googleapi.MarshalOutput(struct {
+		CalendarID         string `json:"calendar_id"`
+		ID                 string `json:"id"`
+		ETag               string `json:"etag,omitempty"`
+		Status             string `json:"status,omitempty"`
+		Summary            string `json:"summary"`
+		Start              string `json:"start"`
+		End                string `json:"end"`
+		AllDay             bool   `json:"all_day"`
+		SelfResponseStatus string `json:"self_response_status"`
+		SendUpdates        string `json:"send_updates"`
+		HTMLLink           string `json:"html_link,omitempty"`
+	}{
+		CalendarID:         calID,
+		ID:                 sanitizeField(updated.ID, 256),
+		ETag:               sanitizeField(updated.ETag, 256),
+		Status:             sanitizeField(updated.Status, 64),
+		Summary:            sanitizeField(updated.Summary, maxWriteSummaryRunes),
+		Start:              start,
+		End:                end,
+		AllDay:             allDay,
+		SelfResponseStatus: extractSelfResponseStatus(updated.Attendees),
+		SendUpdates:        sendUpdates,
+		HTMLLink:           sanitizeField(updated.HTMLLink, 512),
 	})
 }

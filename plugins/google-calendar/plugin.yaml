@@ -1,6 +1,6 @@
 api_version: aura.plugin/v1
 id: google-calendar
-version: 0.1.0
+version: 0.2.0
 name: Google Calendar
 description: List calendars and events, compute free/busy availability, and create, update, or delete Google Calendar events. Every write or invite requires explicit per-call owner approval on an exact card.
 capabilities: []
@@ -33,6 +33,12 @@ tools:
     description: Permanently delete or cancel a Google Calendar event by ID. Defaults to send_updates=none. The owner approves every call on an exact card.
     tier: effect
     display: [calendar_id, event_id, send_updates]
+    exact_display: true
+    no_standing_grant: true
+  - name: respond_event
+    description: Respond to a Google Calendar invitation (accepted, declined, or tentative) for the authenticated owner's attendee entry while preserving all other attendees verbatim. Confirm recurring instance ID vs master ID before responding. Defaults to send_updates=none. The owner approves every call on an exact card.
+    tier: effect
+    display: [calendar_id, event_id, response_status, send_updates, expected_etag]
     exact_display: true
     no_standing_grant: true
 egress:

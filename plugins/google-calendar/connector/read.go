@@ -40,6 +40,7 @@ type apiAttendee struct {
 	DisplayName    string `json:"displayName"`
 	ResponseStatus string `json:"responseStatus"`
 	Optional       bool   `json:"optional"`
+	Self           bool   `json:"self,omitempty"`
 }
 
 type apiConferenceData struct {
@@ -52,6 +53,7 @@ type apiConferenceData struct {
 type apiEvent struct {
 	ID               string             `json:"id"`
 	ETag             string             `json:"etag"`
+	Updated          string             `json:"updated,omitempty"`
 	Status           string             `json:"status"`
 	Transparency     string             `json:"transparency"`
 	Summary          string             `json:"summary"`
@@ -61,11 +63,21 @@ type apiEvent struct {
 	End              apiEventDateTime   `json:"end"`
 	Organizer        *apiPerson         `json:"organizer"`
 	Attendees        []apiAttendee      `json:"attendees"`
+	AttendeesOmitted bool               `json:"attendeesOmitted,omitempty"`
 	Recurrence       []string           `json:"recurrence"`
 	RecurringEventID string             `json:"recurringEventId"`
 	HangoutLink      string             `json:"hangoutLink"`
 	ConferenceData   *apiConferenceData `json:"conferenceData"`
 	HTMLLink         string             `json:"htmlLink"`
+}
+
+func extractSelfResponseStatus(attendees []apiAttendee) string {
+	for i := range attendees {
+		if attendees[i].Self {
+			return sanitizeField(attendees[i].ResponseStatus, 64)
+		}
+	}
+	return ""
 }
 
 func resolveCalendarID(raw string) (string, error) {
@@ -291,10 +303,12 @@ func (s *Service) listEvents(ctx context.Context, call *wire.Call, do wire.Do) (
 		Description          string `json:"description,omitempty"`
 		DescriptionTruncated bool   `json:"description_truncated,omitempty"`
 		AttendeesCount       int    `json:"attendees_count"`
+		SelfResponseStatus   string `json:"self_response_status,omitempty"`
 		OrganizerEmail       string `json:"organizer_email,omitempty"`
 		RecurringEventID     string `json:"recurring_event_id,omitempty"`
 		HTMLLink             string `json:"html_link,omitempty"`
 		ETag                 string `json:"etag,omitempty"`
+		Updated              string `json:"updated,omitempty"`
 	}
 	events := make([]eventSummary, 0, len(apiResp.Items))
 	for i := range apiResp.Items {
@@ -316,10 +330,12 @@ func (s *Service) listEvents(ctx context.Context, call *wire.Call, do wire.Do) (
 			Description:          desc,
 			DescriptionTruncated: descTrunc,
 			AttendeesCount:       len(ev.Attendees),
+			SelfResponseStatus:   extractSelfResponseStatus(ev.Attendees),
 			OrganizerEmail:       organizerEmail,
 			RecurringEventID:     sanitizeField(ev.RecurringEventID, 256),
 			HTMLLink:             sanitizeField(ev.HTMLLink, 512),
 			ETag:                 sanitizeField(ev.ETag, 256),
+			Updated:              sanitizeField(ev.Updated, 64),
 		})
 	}
 	return googleapi.MarshalOutput(struct {
@@ -379,6 +395,7 @@ func (s *Service) getEvent(ctx context.Context, call *wire.Call, do wire.Do) (js
 			DisplayName: sanitizeField(ev.Organizer.DisplayName, 256),
 		}
 	}
+	selfResponse := extractSelfResponseStatus(ev.Attendees)
 	attendeesTrunc := len(ev.Attendees) > maxEventAttendees
 	limit := min(len(ev.Attendees), maxEventAttendees)
 	attendees := make([]attendeeOut, 0, limit)
@@ -400,6 +417,7 @@ func (s *Service) getEvent(ctx context.Context, call *wire.Call, do wire.Do) (js
 		CalendarID           string        `json:"calendar_id"`
 		ID                   string        `json:"id"`
 		ETag                 string        `json:"etag,omitempty"`
+		Updated              string        `json:"updated,omitempty"`
 		Status               string        `json:"status,omitempty"`
 		Transparency         string        `json:"transparency,omitempty"`
 		Summary              string        `json:"summary"`
@@ -413,6 +431,7 @@ func (s *Service) getEvent(ctx context.Context, call *wire.Call, do wire.Do) (js
 		Organizer            *personOut    `json:"organizer,omitempty"`
 		Attendees            []attendeeOut `json:"attendees"`
 		AttendeesTruncated   bool          `json:"attendees_truncated,omitempty"`
+		SelfResponseStatus   string        `json:"self_response_status,omitempty"`
 		Recurrence           []string      `json:"recurrence,omitempty"`
 		RecurringEventID     string        `json:"recurring_event_id,omitempty"`
 		ConferenceURI        string        `json:"conference_uri,omitempty"`
@@ -421,6 +440,7 @@ func (s *Service) getEvent(ctx context.Context, call *wire.Call, do wire.Do) (js
 		CalendarID:           calID,
 		ID:                   sanitizeField(ev.ID, 256),
 		ETag:                 sanitizeField(ev.ETag, 256),
+		Updated:              sanitizeField(ev.Updated, 64),
 		Status:               sanitizeField(ev.Status, 64),
 		Transparency:         sanitizeField(ev.Transparency, 32),
 		Summary:              sanitizeField(ev.Summary, maxSummaryRunes),
@@ -434,6 +454,7 @@ func (s *Service) getEvent(ctx context.Context, call *wire.Call, do wire.Do) (js
 		Organizer:            organizer,
 		Attendees:            attendees,
 		AttendeesTruncated:   attendeesTrunc,
+		SelfResponseStatus:   selfResponse,
 		Recurrence:           recurrence,
 		RecurringEventID:     sanitizeField(ev.RecurringEventID, 256),
 		ConferenceURI:        extractConferenceURI(&ev),

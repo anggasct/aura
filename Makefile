@@ -21,7 +21,7 @@ PROFILES  := core exec-linux browser-linux native-linux
 # paths, or process vocabulary in shipped code.
 INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|development-plan|delivery queue|delivery os|hermes|kanban
 
-.PHONY: build build-all build-profiles plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugins-google test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check clean
+.PHONY: build build-all build-profiles plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks plugins-google test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check clean
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/aura
@@ -72,7 +72,19 @@ plugin-google-drive:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/google-drive/bin/aura-connector-google-drive ./cmd/aura-connector-google-drive
 	cp plugins/google-drive/plugin.yaml dist/plugins/google-drive/plugin.yaml
 
-plugins-google: plugin-google-calendar plugin-google-sheets plugin-google-drive
+plugin-google-contacts:
+	rm -rf dist/plugins/google-contacts
+	mkdir -p dist/plugins/google-contacts/bin
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/google-contacts/bin/aura-connector-google-contacts ./cmd/aura-connector-google-contacts
+	cp plugins/google-contacts/plugin.yaml dist/plugins/google-contacts/plugin.yaml
+
+plugin-google-tasks:
+	rm -rf dist/plugins/google-tasks
+	mkdir -p dist/plugins/google-tasks/bin
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/google-tasks/bin/aura-connector-google-tasks ./cmd/aura-connector-google-tasks
+	cp plugins/google-tasks/plugin.yaml dist/plugins/google-tasks/plugin.yaml
+
+plugins-google: plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks
 
 # internal/app aggregates the composition-root integration suites and approaches
 # 15m on a loaded runner; keep explicit headroom under the 35m CI job limit

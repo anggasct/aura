@@ -98,6 +98,36 @@ builds:
       - -trimpath
     ldflags:
       - -s -w
+  - id: plugin-google-contacts
+    main: ./cmd/aura-connector-google-contacts
+    binary: bin/aura-connector-google-contacts
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+  - id: plugin-google-tasks
+    main: ./cmd/aura-connector-google-tasks
+    binary: bin/aura-connector-google-tasks
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
 
 archives:
   - id: aura
@@ -142,6 +172,22 @@ archives:
     name_template: "aura-plugin-google-drive_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - src: plugins/google-drive/plugin.yaml
+        dst: plugin.yaml
+        strip_parent: true
+  - id: plugin-google-contacts
+    ids: [plugin-google-contacts]
+    formats: [tar.gz]
+    name_template: "aura-plugin-google-contacts_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: plugins/google-contacts/plugin.yaml
+        dst: plugin.yaml
+        strip_parent: true
+  - id: plugin-google-tasks
+    ids: [plugin-google-tasks]
+    formats: [tar.gz]
+    name_template: "aura-plugin-google-tasks_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: plugins/google-tasks/plugin.yaml
         dst: plugin.yaml
         strip_parent: true
 

@@ -97,6 +97,9 @@ func authCode(err error) (ErrorCode, bool) {
 	if !ok {
 		return "", false
 	}
+	if code == auth.ErrInvalid {
+		return ErrAuthFailed, true
+	}
 	if known := ErrorCode(code); slices.Contains([]ErrorCode{ErrAuthRequired, ErrAuthFailed, ErrAuthUnavailable}, known) {
 		return known, true
 	}

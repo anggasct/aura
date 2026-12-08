@@ -21,12 +21,14 @@ const (
 	httpErrorRequestFailed    = "request_failed"
 	httpErrorResponseTooLarge = "response_too_large"
 	userAgent                 = "aura-connector"
+	methodPropfind            = "PROPFIND"
+	methodReport              = "REPORT"
 )
 
 var (
-	safeMethods    = []string{http.MethodGet, http.MethodHead}
-	allowedMethods = []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
-	refusedStatus  = []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity, http.StatusTooManyRequests}
+	safeMethods    = []string{http.MethodGet, http.MethodHead, methodPropfind, methodReport}
+	allowedMethods = []string{http.MethodGet, http.MethodHead, methodPropfind, methodReport, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+	refusedStatus  = []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusPreconditionFailed, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity, http.StatusTooManyRequests}
 	returnedHeader = []string{"Content-Type", "Retry-After", "ETag"}
 	droppedHeaders = []string{
 		"Authorization", "Cookie", "Host", "Connection", "Keep-Alive", "Te", "Trailer",
@@ -91,6 +93,17 @@ func (h *host) perform(callCtx, ctx context.Context, tool *Tool, state *callStat
 	headers, fail := requestHeaders(message.Headers)
 	if fail != nil {
 		return nil, fail
+	}
+	switch message.Method {
+	case methodPropfind:
+		depth := headers.Get("Depth")
+		if depth != "0" && depth != "1" {
+			return nil, invalid()
+		}
+	case methodReport:
+		if depth := headers.Get("Depth"); depth != "" && depth != "0" && depth != "1" {
+			return nil, invalid()
+		}
 	}
 	target, err := url.Parse(message.URL)
 	if err != nil {
