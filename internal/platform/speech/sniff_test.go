@@ -101,10 +101,14 @@ func buildValidMP3WithID3() []byte {
 }
 
 func buildValidWebM() []byte {
-	buf := make([]byte, 32)
-	copy(buf[:4], []byte{0x1a, 0x45, 0xdf, 0xa3})
-	copy(buf[8:12], "webm")
-	return buf
+	var out bytes.Buffer
+	out.Write([]byte{0x1a, 0x45, 0xdf, 0xa3})
+	out.WriteByte(0x87)
+	out.Write([]byte{0x42, 0x82, 0x84})
+	out.WriteString("webm")
+	out.Write([]byte{0x18, 0x53, 0x80, 0x67})
+	out.Write([]byte{0x01, 0x00, 0x00, 0x00})
+	return out.Bytes()
 }
 
 func TestSniffAudioValidFormats(t *testing.T) {
@@ -145,6 +149,9 @@ func TestSniffAudioRejectsHostileAndChainedPayloads(t *testing.T) {
 		return b.Bytes()
 	}()
 	badWAV := buildValidWAV(16000, 8, 16, 64)
+	spoofByteRateWAV := buildValidWAV(16000, 1, 16, 32000)
+	binary.LittleEndian.PutUint32(spoofByteRateWAV[28:32], 0xFFFFFFFF)
+	noMoovMP4 := []byte{0, 0, 0, 12, 'f', 't', 'y', 'p', 'M', '4', 'A', ' '}
 	fakeID3 := append([]byte{'I', 'D', '3', 3, 0, 0, 0, 0, 0, 0}, []byte("<html>not audio</html>")...)
 
 	badCases := []struct {
@@ -158,6 +165,8 @@ func TestSniffAudioRejectsHostileAndChainedPayloads(t *testing.T) {
 		{"chained ogg", chained},
 		{"theora ogg", nonAudioOgg},
 		{"8-channel wav", badWAV},
+		{"spoofed wav byterate", spoofByteRateWAV},
+		{"mp4 without moov", noMoovMP4},
 		{"fake id3 html", fakeID3},
 		{"bad ebml", []byte{0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02, 0x03, 0x04, 'm', 'k', 'v', 'x', 0, 0, 0, 0}},
 	}

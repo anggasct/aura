@@ -495,7 +495,20 @@ func (l *Ledger) Settle(ctx context.Context, req *SettleRequest) (*Settlement, e
 	}
 	usageJSON := req.UsageJSON
 	if len(usageJSON) == 0 {
-		usageJSON = json.RawMessage("{}")
+		if req.Usage.AudioSeconds > 0 || req.Usage.TTSCharacters > 0 {
+			if encoded, mErr := json.Marshal(struct {
+				AudioSeconds  int64 `json:"audio_seconds,omitempty"`
+				TTSCharacters int64 `json:"tts_characters,omitempty"`
+			}{
+				AudioSeconds:  req.Usage.AudioSeconds,
+				TTSCharacters: req.Usage.TTSCharacters,
+			}); mErr == nil {
+				usageJSON = encoded
+			}
+		}
+		if len(usageJSON) == 0 {
+			usageJSON = json.RawMessage("{}")
+		}
 	}
 	providerUsageID := req.ProviderUsageID
 	_, err = tx.ExecContext(ctx, `
@@ -559,6 +572,20 @@ func (l *Ledger) Settle(ctx context.Context, req *SettleRequest) (*Settlement, e
 	}, nil
 }
 
+func (l *Ledger) Release(ctx context.Context, reservationID string) error {
+	if strings.TrimSpace(reservationID) == "" {
+		return nil
+	}
+	now := l.now().UTC()
+	_, err := l.db.ExecContext(ctx,
+		`UPDATE usage_reservation SET state = ?, updated_at = ? WHERE id = ? AND state = ?`,
+		stateReconciled, fmtTime(now), reservationID, stateActive)
+	if err != nil {
+		return fmt.Errorf("usage: release reservation: %w", err)
+	}
+	return nil
+}
+
 func (l *Ledger) ExpireStale(ctx context.Context) (int, error) {
 	res, err := sqlite.Conn(ctx, l.db).ExecContext(ctx, `
 		UPDATE usage_reservation SET state = ?, updated_at = ?
@@ -617,7 +644,17 @@ func (l *Ledger) PrincipalTokensToday(ctx context.Context, principalID string) (
 func (l *Ledger) principalTokens(ctx context.Context, q queryer, principalID, day string) (int64, error) {
 	var used int64
 	err := q.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(CASE WHEN e.id IS NOT NULL THEN e.input_tokens + e.output_tokens ELSE r.reserved_tokens END), 0)
+		SELECT COALESCE(SUM(
+			CASE
+				WHEN e.id IS NOT NULL THEN
+					CASE
+						WHEN e.input_tokens + e.output_tokens > 0 THEN e.input_tokens + e.output_tokens
+						ELSE COALESCE(CAST(json_extract(e.usage_json, '$.audio_seconds') AS INTEGER), 0) * 100
+							+ (COALESCE(CAST(json_extract(e.usage_json, '$.tts_characters') AS INTEGER), 0) + 3) / 4
+					END
+				ELSE r.reserved_tokens
+			END
+		), 0)
 		FROM usage_reservation r
 		LEFT JOIN usage_entry e ON e.reservation_id = r.id
 		WHERE r.principal_id = ? AND r.window_day = ? AND r.state IN (?, ?, ?)`,

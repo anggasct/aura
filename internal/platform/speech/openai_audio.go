@@ -90,9 +90,9 @@ func (a *openAIAudioAdapter) Transcribe(ctx context.Context, src *AudioSource, o
 		_ = pr.Close()
 		return nil, errorf(ErrorCodeProviderUnavailable, "build stt request")
 	}
+	defer func() { _ = pr.Close() }()
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	if err := applyProviderAuth(req, &a.cfg); err != nil {
-		_ = pr.Close()
 		return nil, err
 	}
 

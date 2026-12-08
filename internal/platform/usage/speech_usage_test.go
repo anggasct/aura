@@ -123,4 +123,57 @@ func TestSpeechUsageReserveSettlePaidAndFree(t *testing.T) {
 	if !fault.HasCode(err, ErrorCodeBudgetExceeded) {
 		t.Fatalf("principal cap reserve err = %v, want %s", err, ErrorCodeBudgetExceeded)
 	}
+
+	resTrust1, err := ledger.Reserve(ctx, &ReserveRequest{
+		InvocationID:          "speech:turn-4:stt:1",
+		Attempt:               0,
+		ModelDefinitionID:     "speech:local:kokoro",
+		PrincipalID:           "trusted-user-2",
+		PrincipalClass:        "trusted",
+		EstimatedAudioSeconds: 4,
+	})
+	if err != nil {
+		t.Fatalf("Reserve trusted under cap: %v", err)
+	}
+	if _, err := ledger.Settle(ctx, &SettleRequest{
+		ReservationID: resTrust1.ID,
+		Usage:         Usage{AudioSeconds: 4},
+	}); err != nil {
+		t.Fatalf("Settle trusted speech: %v", err)
+	}
+	if _, err := ledger.Reserve(ctx, &ReserveRequest{
+		InvocationID:          "speech:turn-5:stt:1",
+		Attempt:               0,
+		ModelDefinitionID:     "speech:local:kokoro",
+		PrincipalID:           "trusted-user-2",
+		PrincipalClass:        "trusted",
+		EstimatedAudioSeconds: 2,
+	}); !fault.HasCode(err, ErrorCodeBudgetExceeded) {
+		t.Fatalf("settled speech units must persist toward principal daily cap, got err = %v", err)
+	}
+
+	resCancel, err := ledger.Reserve(ctx, &ReserveRequest{
+		InvocationID:          "speech:turn-6:stt:1",
+		Attempt:               0,
+		ModelDefinitionID:     "speech:groq:whisper-large-v3-turbo",
+		PrincipalID:           "owner",
+		PrincipalClass:        "owner",
+		EstimatedAudioSeconds: 30,
+	})
+	if err != nil {
+		t.Fatalf("Reserve before release: %v", err)
+	}
+	if err := ledger.Release(ctx, resCancel.ID); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	if _, err := ledger.Reserve(ctx, &ReserveRequest{
+		InvocationID:          "speech:turn-7:stt:1",
+		Attempt:               0,
+		ModelDefinitionID:     "speech:groq:whisper-large-v3-turbo",
+		PrincipalID:           "owner",
+		PrincipalClass:        "owner",
+		EstimatedAudioSeconds: 30,
+	}); err != nil {
+		t.Fatalf("released reservation should free budget for next call, got err = %v", err)
+	}
 }

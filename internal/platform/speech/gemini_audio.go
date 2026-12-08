@@ -150,15 +150,19 @@ func (a *geminiAudioAdapter) Transcribe(ctx context.Context, src *AudioSource, o
 	}
 
 	var structured struct {
-		Text     string `json:"text"`
-		Language string `json:"language"`
+		Text     *string `json:"text"`
+		Language *string `json:"language"`
 	}
 	textOut := rawText
 	langOut := strings.TrimSpace(opts.Language)
-	if err := json.Unmarshal([]byte(rawText), &structured); err == nil && (structured.Text != "" || structured.Language != "") {
-		textOut = structured.Text
-		if strings.TrimSpace(structured.Language) != "" {
-			langOut = strings.TrimSpace(structured.Language)
+	if err := json.Unmarshal([]byte(rawText), &structured); err == nil && (structured.Text != nil || structured.Language != nil) {
+		if structured.Text != nil {
+			textOut = *structured.Text
+		} else {
+			textOut = ""
+		}
+		if structured.Language != nil && strings.TrimSpace(*structured.Language) != "" {
+			langOut = strings.TrimSpace(*structured.Language)
 		}
 	}
 	cleaned, truncated := SanitizeTranscript(textOut)

@@ -50,7 +50,7 @@ func SniffAudio(rs io.ReadSeeker, size int64) (AudioProbe, error) {
 	case bytes.Equal(head[:4], []byte("OggS")):
 		return probeOgg(rs, head, size)
 	case bytes.Equal(head[:4], []byte("RIFF")) && bytes.Equal(head[8:12], []byte("WAVE")):
-		return probeWAV(head, size)
+		return probeWAV(rs, head, size)
 	case bytes.Equal(head[:4], []byte("fLaC")):
 		return probeFLAC(head)
 	case len(head) >= 12 && bytes.Equal(head[4:8], []byte("ftyp")):
@@ -170,10 +170,13 @@ func scanOggStructure(rs io.ReadSeeker, size int64) (bosCount int, lastGranule i
 		}
 		pages++
 	}
+	if offset+27 <= size && pages >= maxOggPages {
+		return 0, 0, errorf(ErrorCodeUnsupportedMedia, "ogg stream exceeds maximum page limit")
+	}
 	return bosCount, lastGranule, nil
 }
 
-func probeWAV(head []byte, size int64) (AudioProbe, error) {
+func probeWAV(rs io.ReadSeeker, head []byte, size int64) (AudioProbe, error) {
 	if len(head) < 44 {
 		return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "truncated wav header")
 	}
@@ -182,41 +185,58 @@ func probeWAV(head []byte, size int64) (AudioProbe, error) {
 		return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "invalid wav riff size")
 	}
 	var (
-		hasFmt     bool
-		hasData    bool
-		channels   int
-		sampleRate int
-		byteRate   uint32
-		dataSize   uint32
+		hasFmt        bool
+		hasData       bool
+		channels      int
+		sampleRate    int
+		bitsPerSample uint16
+		expectedRate  uint32
+		dataSize      uint32
 	)
-	off := 12
-	for off+8 <= len(head) {
-		chunkID := string(head[off : off+4])
-		chunkSize := binary.LittleEndian.Uint32(head[off+4 : off+8])
+	const maxWAVChunks = 256
+	var off int64 = 12
+	var chunkHdr [8]byte
+	var fmtBuf [16]byte
+	for chunks := 0; off+8 <= size && chunks < maxWAVChunks; chunks++ {
+		if _, err := rs.Seek(off, io.SeekStart); err != nil {
+			return AudioProbe{}, wrapf(ErrorCodeInvalidAudio, err, "seek wav chunk")
+		}
+		if _, err := io.ReadFull(rs, chunkHdr[:]); err != nil {
+			break
+		}
+		chunkID := string(chunkHdr[:4])
+		chunkSize := binary.LittleEndian.Uint32(chunkHdr[4:8])
 		dataOff := off + 8
 		switch chunkID {
 		case "fmt ":
-			if chunkSize < 16 || dataOff+16 > len(head) {
+			if chunkSize < 16 || dataOff+16 > size {
 				return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "truncated wav fmt chunk")
 			}
-			audioFormat := binary.LittleEndian.Uint16(head[dataOff : dataOff+2])
+			if _, err := io.ReadFull(rs, fmtBuf[:]); err != nil {
+				return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "read wav fmt chunk")
+			}
+			audioFormat := binary.LittleEndian.Uint16(fmtBuf[0:2])
 			if audioFormat != 1 && audioFormat != 3 {
 				return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "unsupported wav audio format %d", audioFormat)
 			}
-			channels = int(binary.LittleEndian.Uint16(head[dataOff+2 : dataOff+4]))
-			sampleRate = int(binary.LittleEndian.Uint32(head[dataOff+4 : dataOff+8]))
-			byteRate = binary.LittleEndian.Uint32(head[dataOff+8 : dataOff+12])
-			bitsPerSample := binary.LittleEndian.Uint16(head[dataOff+14 : dataOff+16])
+			channels = int(binary.LittleEndian.Uint16(fmtBuf[2:4]))
+			sampleRate = int(binary.LittleEndian.Uint32(fmtBuf[4:8]))
+			byteRate := binary.LittleEndian.Uint32(fmtBuf[8:12])
+			bitsPerSample = binary.LittleEndian.Uint16(fmtBuf[14:16])
 			if channels < 1 || channels > maxChannels || sampleRate < minSampleRate || sampleRate > maxSampleRate || byteRate == 0 {
 				return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "unsupported wav stream parameters")
 			}
 			if bitsPerSample != 8 && bitsPerSample != 16 && bitsPerSample != 24 && bitsPerSample != 32 {
 				return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "unsupported wav bit depth %d", bitsPerSample)
 			}
+			expectedRate = uint32(sampleRate) * uint32(channels) * uint32(bitsPerSample/8)
+			if byteRate != expectedRate {
+				return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "wav byte rate does not match pcm parameters")
+			}
 			hasFmt = true
 		case "data":
 			dataSize = chunkSize
-			if int64(dataOff)+int64(dataSize) > size+16 {
+			if dataOff+int64(dataSize) > size+16 {
 				return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "wav data chunk exceeds file size")
 			}
 			hasData = true
@@ -228,15 +248,15 @@ func probeWAV(head []byte, size int64) (AudioProbe, error) {
 		if step%2 == 1 {
 			step++
 		}
-		if step < 0 || int64(dataOff)+step > int64(len(head)) {
+		if step < 0 || step > size-dataOff {
 			break
 		}
-		off = dataOff + int(step)
+		off = dataOff + step
 	}
-	if !hasFmt || !hasData {
+	if !hasFmt || !hasData || expectedRate == 0 {
 		return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "wav missing fmt or data chunk")
 	}
-	durationMS := int64(dataSize) * 1000 / int64(byteRate)
+	durationMS := int64(dataSize) * 1000 / int64(expectedRate)
 	return AudioProbe{
 		MIMEType:   "audio/wav",
 		Codec:      "pcm",
@@ -285,9 +305,12 @@ func probeMP4(rs io.ReadSeeker, head []byte, size int64) (AudioProbe, error) {
 	default:
 		return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "unsupported mp4 brand %q", brand)
 	}
-	durationMS, err := scanMP4Duration(rs, 0, size, 0)
+	durationMS, foundMvhd, err := scanMP4Duration(rs, 0, size, 0)
 	if err != nil {
 		return AudioProbe{}, err
+	}
+	if !foundMvhd {
+		return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "mp4 missing moov/mvhd header")
 	}
 	return AudioProbe{
 		MIMEType:   "audio/mp4",
@@ -296,56 +319,56 @@ func probeMP4(rs io.ReadSeeker, head []byte, size int64) (AudioProbe, error) {
 	}, nil
 }
 
-func scanMP4Duration(rs io.ReadSeeker, start, end int64, depth int) (int64, error) {
+func scanMP4Duration(rs io.ReadSeeker, start, end int64, depth int) (durationMS int64, foundMvhd bool, err error) {
 	if depth > maxMP4Depth {
-		return 0, nil
+		return 0, false, nil
 	}
 	var hdr [16]byte
 	offset := start
 	for boxes := 0; offset+8 <= end && boxes < maxMP4Boxes; boxes++ {
 		if _, err := rs.Seek(offset, io.SeekStart); err != nil {
-			return 0, wrapf(ErrorCodeInvalidAudio, err, "seek mp4 box")
+			return 0, false, wrapf(ErrorCodeInvalidAudio, err, "seek mp4 box")
 		}
 		if _, err := io.ReadFull(rs, hdr[:8]); err != nil {
-			return 0, errorf(ErrorCodeUnsupportedMedia, "truncated mp4 box header")
+			return 0, false, errorf(ErrorCodeUnsupportedMedia, "truncated mp4 box header")
 		}
 		boxSize := int64(binary.BigEndian.Uint32(hdr[:4]))
 		boxType := string(hdr[4:8])
 		hdrLen := int64(8)
 		switch boxSize {
 		case 1:
-			if offset+16 > end {
-				return 0, errorf(ErrorCodeUnsupportedMedia, "truncated extended mp4 box")
+			if end-offset < 16 {
+				return 0, false, errorf(ErrorCodeUnsupportedMedia, "truncated extended mp4 box")
 			}
 			if _, err := io.ReadFull(rs, hdr[8:16]); err != nil {
-				return 0, errorf(ErrorCodeUnsupportedMedia, "read extended mp4 box")
+				return 0, false, errorf(ErrorCodeUnsupportedMedia, "read extended mp4 box")
 			}
 			extSize := binary.BigEndian.Uint64(hdr[8:16])
 			if extSize > math.MaxInt64 {
-				return 0, errorf(ErrorCodeUnsupportedMedia, "mp4 box size overflow")
+				return 0, false, errorf(ErrorCodeUnsupportedMedia, "mp4 box size overflow")
 			}
 			boxSize = int64(extSize)
 			hdrLen = 16
 		case 0:
 			boxSize = end - offset
 		}
-		if boxSize < hdrLen || offset+boxSize > end {
-			return 0, errorf(ErrorCodeUnsupportedMedia, "invalid mp4 box bounds")
+		if boxSize < hdrLen || boxSize > end-offset {
+			return 0, false, errorf(ErrorCodeUnsupportedMedia, "invalid mp4 box bounds")
 		}
 		switch boxType {
 		case "moov":
-			dur, err := scanMP4Duration(rs, offset+hdrLen, offset+boxSize, depth+1)
-			if err != nil || dur > 0 {
-				return dur, err
+			dur, found, err := scanMP4Duration(rs, offset+hdrLen, offset+boxSize, depth+1)
+			if err != nil || found {
+				return dur, found, err
 			}
 		case "mvhd":
 			bodyLen := min(boxSize-hdrLen, int64(32))
 			if bodyLen < 20 {
-				return 0, errorf(ErrorCodeUnsupportedMedia, "truncated mvhd box")
+				return 0, false, errorf(ErrorCodeUnsupportedMedia, "truncated mvhd box")
 			}
 			buf := make([]byte, bodyLen)
 			if _, err := io.ReadFull(rs, buf); err != nil {
-				return 0, errorf(ErrorCodeUnsupportedMedia, "read mvhd box")
+				return 0, false, errorf(ErrorCodeUnsupportedMedia, "read mvhd box")
 			}
 			version := buf[0]
 			switch version {
@@ -353,33 +376,99 @@ func scanMP4Duration(rs io.ReadSeeker, start, end int64, depth int) (int64, erro
 				timescale := binary.BigEndian.Uint32(buf[12:16])
 				duration := binary.BigEndian.Uint32(buf[16:20])
 				if timescale > 0 {
-					return int64(duration) * 1000 / int64(timescale), nil
+					return int64(duration) * 1000 / int64(timescale), true, nil
 				}
 			case 1:
 				if len(buf) < 32 {
-					return 0, errorf(ErrorCodeUnsupportedMedia, "truncated mvhd v1 box")
+					return 0, false, errorf(ErrorCodeUnsupportedMedia, "truncated mvhd v1 box")
 				}
 				timescale := binary.BigEndian.Uint32(buf[20:24])
 				duration := binary.BigEndian.Uint64(buf[24:32])
 				if timescale > 0 && duration < (1<<50) {
-					return int64(duration) * 1000 / int64(timescale), nil
+					return int64(duration) * 1000 / int64(timescale), true, nil
 				}
 			}
 		}
 		offset += boxSize
 	}
-	return 0, nil
+	return 0, false, nil
 }
 
 func probeWebM(head []byte) (AudioProbe, error) {
-	limit := min(len(head), 64)
-	if !bytes.Contains(bytes.ToLower(head[:limit]), []byte("webm")) {
-		return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "ebml container is not webm")
+	if len(head) < 12 || !bytes.Equal(head[:4], []byte{0x1a, 0x45, 0xdf, 0xa3}) {
+		return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "invalid ebml header")
+	}
+	hdrSize, hdrBytes, ok := readEBMLVint(head[4:])
+	if !ok || hdrSize <= 0 || hdrSize > 1024 {
+		return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "invalid ebml header size")
+	}
+	hdrEnd := 4 + hdrBytes + hdrSize
+	if hdrEnd > len(head) {
+		return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "truncated ebml header")
+	}
+	ebmlBody := head[4+hdrBytes : hdrEnd]
+	docType, found := findEBMLDocType(ebmlBody)
+	if !found || !strings.EqualFold(docType, "webm") {
+		return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "ebml doctype is not webm")
+	}
+	if hdrEnd+4 > len(head) || !bytes.Equal(head[hdrEnd:hdrEnd+4], []byte{0x18, 0x53, 0x80, 0x67}) {
+		return AudioProbe{}, errorf(ErrorCodeUnsupportedMedia, "webm missing segment element")
 	}
 	return AudioProbe{
 		MIMEType: "audio/webm",
 		Codec:    "opus",
 	}, nil
+}
+
+func readEBMLVint(b []byte) (val, width int, ok bool) {
+	if len(b) == 0 || b[0] == 0 {
+		return 0, 0, false
+	}
+	mask := byte(0x80)
+	width = 1
+	for width <= 8 && b[0]&mask == 0 {
+		mask >>= 1
+		width++
+	}
+	if width > 8 || width > len(b) {
+		return 0, 0, false
+	}
+	raw := uint64(b[0] & (mask - 1))
+	for i := 1; i < width; i++ {
+		raw = (raw << 8) | uint64(b[i])
+	}
+	if raw > 1024 {
+		return 0, 0, false
+	}
+	return int(raw), width, true
+}
+
+func findEBMLDocType(body []byte) (string, bool) {
+	for i := 0; i < len(body); {
+		if i+2 <= len(body) && body[i] == 0x42 && body[i+1] == 0x82 {
+			size, w, ok := readEBMLVint(body[i+2:])
+			if !ok || size > 64 {
+				return "", false
+			}
+			start := i + 2 + w
+			end := start + size
+			if end > len(body) {
+				return "", false
+			}
+			return string(body[start:end]), true
+		}
+		_, idW, ok := readEBMLVint(body[i:])
+		if !ok {
+			return "", false
+		}
+		i += idW
+		elSize, szW, ok := readEBMLVint(body[i:])
+		if !ok || elSize > len(body)-i-szW {
+			return "", false
+		}
+		i += szW + elSize
+	}
+	return "", false
 }
 
 var (

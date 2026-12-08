@@ -130,8 +130,8 @@ func NewService(opts *ServiceOptions) (*Service, error) {
 	}, nil
 }
 
-func PriceModelID(providerID, model string) string {
-	return "speech:" + providerID + ":" + model
+func PriceModelID(providerID, capability, model string) string {
+	return "speech:" + providerID + ":" + capability + ":" + model
 }
 
 func RegisterPrices(cfg *Config, reg *usage.PriceRegistry, effectiveFrom time.Time) error {
@@ -150,7 +150,7 @@ func RegisterPrices(cfg *Config, reg *usage.PriceRegistry, effectiveFrom time.Ti
 		p := cfg.Providers[id]
 		if m := strings.TrimSpace(p.STTModel); m != "" {
 			if err := reg.Put(&usage.Price{
-				ModelDefinitionID:    PriceModelID(id, m),
+				ModelDefinitionID:    PriceModelID(id, "stt", m),
 				Capability:           "stt",
 				Currency:             "USD",
 				MicrosPerAudioSecond: p.PriceMicrosPerAudioSecond,
@@ -163,7 +163,7 @@ func RegisterPrices(cfg *Config, reg *usage.PriceRegistry, effectiveFrom time.Ti
 		}
 		if m := strings.TrimSpace(p.TTSModel); m != "" {
 			if err := reg.Put(&usage.Price{
-				ModelDefinitionID:  PriceModelID(id, m),
+				ModelDefinitionID:  PriceModelID(id, "tts", m),
 				Capability:         "tts",
 				Currency:           "USD",
 				MicrosPerTTSChar:   p.PriceMicrosPerTTSChar,
@@ -261,14 +261,7 @@ func (s *Service) Transcribe(ctx context.Context, src *AudioSource, opts *Transc
 	}
 
 	estSeconds := estimateAudioSeconds(src.DurationMS, src.SizeBytes)
-	var reservation *usage.Reservation
-	if s.ledger != nil {
-		reservation, err = s.reserveBudget(ctx, &effOpts.Budget, "stt", PriceModelID(candidates[0].id, candidates[0].cfg.STTModel), estSeconds, 0)
-		if err != nil {
-			s.telemetry.recordRequest(ctx, "stt", candidates[0].id, "budget_denied", 0)
-			return nil, err
-		}
-	}
+	invID := speechInvocationID(&effOpts.Budget, "stt")
 
 	srcCopy := *src
 	var (
@@ -302,19 +295,37 @@ func (s *Service) Transcribe(ctx context.Context, src *AudioSource, opts *Transc
 			lastErr = errorf(ErrorCodeProviderUnavailable, "speech provider circuit is open")
 			continue
 		}
+		modelPriceID := PriceModelID(entry.id, "stt", entry.cfg.STTModel)
+		var reservation *usage.Reservation
+		if s.ledger != nil {
+			reservation, err = s.reserveBudget(ctx, &effOpts.Budget, invID, idx, modelPriceID, estSeconds, 0)
+			if err != nil {
+				permit.Complete(resilience.ProbeNeutral, "budget_denied")
+				s.telemetry.recordRequest(ctx, "stt", entry.id, "budget_denied", 0)
+				lastErr = err
+				if fault.HasCode(err, ErrorCodeBudgetExceeded) && idx+1 < len(candidates) {
+					continue
+				}
+				return nil, err
+			}
+		}
 		attemptSrc := srcCopy
 		if rewindReader != nil {
 			if _, seekErr := rewindReader.Seek(0, io.SeekStart); seekErr != nil {
+				s.releaseBudget(ctx, reservation)
 				permit.Complete(resilience.ProbeNeutral, "rewind_failed")
 				return nil, wrapf(ErrorCodeInvalidAudio, seekErr, "rewind audio stream")
 			}
 			attemptSrc.Reader = rewindReader
 		}
 
+		callCtx, cancelCall := context.WithTimeout(ctx, entry.cfg.effectiveTimeout())
 		started := s.now()
-		res, callErr := entry.adapter.Transcribe(ctx, &attemptSrc, &effOpts)
+		res, callErr := entry.adapter.Transcribe(callCtx, &attemptSrc, &effOpts)
+		cancelCall()
 		elapsed := s.now().Sub(started)
 		if callErr != nil {
+			s.releaseBudget(ctx, reservation)
 			code, _ := fault.CodeOf[ErrorCode](callErr)
 			if isTransientCode(code) {
 				permit.Complete(resilience.ProbeFailure, string(code))
@@ -329,6 +340,7 @@ func (s *Service) Transcribe(ctx context.Context, src *AudioSource, opts *Transc
 
 		permit.Complete(resilience.ProbeSuccess, "ok")
 		if res.DurationMS > maxDurMS && maxDurMS > 0 {
+			s.releaseBudget(ctx, reservation)
 			s.telemetry.recordRequest(ctx, "stt", entry.id, "invalid_media", elapsed)
 			return nil, errorf(ErrorCodeDurationExceeded, "transcribed audio duration exceeds maximum")
 		}
@@ -336,7 +348,7 @@ func (s *Service) Transcribe(ctx context.Context, src *AudioSource, opts *Transc
 		if res.DurationMS <= 0 {
 			billedSec = estSeconds
 		}
-		costMicros := s.settleBudget(ctx, reservation, PriceModelID(entry.id, entry.cfg.STTModel), usage.Usage{AudioSeconds: billedSec}, speechUsageMeta{
+		costMicros := s.settleBudget(ctx, reservation, modelPriceID, usage.Usage{AudioSeconds: billedSec}, speechUsageMeta{
 			Op:           "stt",
 			ProviderID:   entry.id,
 			DurationMS:   res.DurationMS,
@@ -395,14 +407,7 @@ func (s *Service) Synthesize(ctx context.Context, text string, opts *SynthesizeO
 		return nil, err
 	}
 
-	var reservation *usage.Reservation
-	if s.ledger != nil {
-		reservation, err = s.reserveBudget(ctx, &effOpts.Budget, "tts", PriceModelID(candidates[0].id, candidates[0].cfg.TTSModel), 0, chars)
-		if err != nil {
-			s.telemetry.recordRequest(ctx, "tts", candidates[0].id, "budget_denied", 0)
-			return nil, err
-		}
-	}
+	invID := speechInvocationID(&effOpts.Budget, "tts")
 
 	var lastErr error
 	for idx, entry := range candidates {
@@ -414,10 +419,25 @@ func (s *Service) Synthesize(ctx context.Context, text string, opts *SynthesizeO
 			lastErr = errorf(ErrorCodeProviderUnavailable, "speech provider circuit is open")
 			continue
 		}
+		modelPriceID := PriceModelID(entry.id, "tts", entry.cfg.TTSModel)
+		var reservation *usage.Reservation
+		if s.ledger != nil {
+			reservation, err = s.reserveBudget(ctx, &effOpts.Budget, invID, idx, modelPriceID, 0, chars)
+			if err != nil {
+				permit.Complete(resilience.ProbeNeutral, "budget_denied")
+				s.telemetry.recordRequest(ctx, "tts", entry.id, "budget_denied", 0)
+				lastErr = err
+				if fault.HasCode(err, ErrorCodeBudgetExceeded) && idx+1 < len(candidates) {
+					continue
+				}
+				return nil, err
+			}
+		}
 		started := s.now()
 		stream, callErr := entry.adapter.Synthesize(ctx, trimmed, &effOpts)
 		elapsed := s.now().Sub(started)
 		if callErr != nil {
+			s.releaseBudget(ctx, reservation)
 			code, _ := fault.CodeOf[ErrorCode](callErr)
 			if isTransientCode(code) {
 				permit.Complete(resilience.ProbeFailure, string(code))
@@ -431,10 +451,10 @@ func (s *Service) Synthesize(ctx context.Context, text string, opts *SynthesizeO
 		}
 
 		permit.Complete(resilience.ProbeSuccess, "ok")
-		costMicros := s.settleBudget(ctx, reservation, PriceModelID(entry.id, entry.cfg.TTSModel), usage.Usage{TTSCharacters: chars}, speechUsageMeta{
-			Op:         "tts",
-			ProviderID: entry.id,
-			TTSChars:   chars,
+		costMicros := s.settleBudget(ctx, reservation, modelPriceID, usage.Usage{TTSCharacters: chars}, speechUsageMeta{
+			Op:            "tts",
+			ProviderID:    entry.id,
+			TTSCharacters: chars,
 		})
 		stream.Usage = SpeechUsage{TTSCharacters: chars, CostMicros: costMicros}
 		s.telemetry.recordRequest(ctx, "tts", entry.id, "ok", elapsed)
@@ -449,27 +469,32 @@ func (s *Service) Synthesize(ctx context.Context, text string, opts *SynthesizeO
 }
 
 type speechUsageMeta struct {
-	Op           string `json:"op"`
-	ProviderID   string `json:"provider_id"`
-	DurationMS   int64  `json:"duration_ms,omitempty"`
-	AudioSeconds int64  `json:"audio_seconds,omitempty"`
-	TTSChars     int64  `json:"tts_chars,omitempty"`
+	Op            string `json:"op"`
+	ProviderID    string `json:"provider_id"`
+	DurationMS    int64  `json:"duration_ms,omitempty"`
+	AudioSeconds  int64  `json:"audio_seconds,omitempty"`
+	TTSCharacters int64  `json:"tts_characters,omitempty"`
 }
 
-func (s *Service) reserveBudget(ctx context.Context, budget *BudgetContext, op, modelDefID string, estAudioSec, estTTSChars int64) (*usage.Reservation, error) {
+func speechInvocationID(budget *BudgetContext, op string) string {
+	var base string
+	if budget != nil {
+		base = strings.TrimSpace(budget.InvocationBaseID)
+	}
+	if base == "" {
+		return "speech:" + op + ":" + randomSuffix()
+	}
+	return "speech:" + base + ":" + op + ":" + randomSuffix()
+}
+
+func (s *Service) reserveBudget(ctx context.Context, budget *BudgetContext, invID string, attempt int, modelDefID string, estAudioSec, estTTSChars int64) (*usage.Reservation, error) {
 	var b BudgetContext
 	if budget != nil {
 		b = *budget
 	}
-	invID := strings.TrimSpace(b.InvocationBaseID)
-	if invID == "" {
-		invID = "speech:" + op + ":" + randomSuffix()
-	} else {
-		invID = "speech:" + invID + ":" + op + ":" + randomSuffix()
-	}
 	res, err := s.ledger.Reserve(ctx, &usage.ReserveRequest{
 		InvocationID:          invID,
-		Attempt:               0,
+		Attempt:               attempt,
 		ModelDefinitionID:     modelDefID,
 		AgentID:               b.AgentID,
 		PrincipalID:           cmp.Or(b.PrincipalID, "owner"),
@@ -488,6 +513,13 @@ func (s *Service) reserveBudget(ctx context.Context, budget *BudgetContext, op, 
 		return nil, wrapf(ErrorCodeProviderUnavailable, err, "speech budget reservation failed")
 	}
 	return res, nil
+}
+
+func (s *Service) releaseBudget(ctx context.Context, res *usage.Reservation) {
+	if s.ledger == nil || res == nil {
+		return
+	}
+	_ = s.ledger.Release(context.WithoutCancel(ctx), res.ID)
 }
 
 func (s *Service) settleBudget(ctx context.Context, res *usage.Reservation, actualModelDefID string, u usage.Usage, meta speechUsageMeta) int64 {

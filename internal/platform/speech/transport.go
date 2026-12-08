@@ -29,9 +29,7 @@ func buildProviderHTTPClient(cfg *ProviderConfig, override *http.Client) (*http.
 	baseURL := strings.TrimRight(endpoint.URL(), "/")
 	if override != nil {
 		clone := *override
-		if clone.Timeout == 0 {
-			clone.Timeout = cfg.effectiveTimeout()
-		}
+		clone.Timeout = 0
 		return &clone, baseURL, nil
 	}
 
@@ -54,7 +52,12 @@ func buildProviderHTTPClient(cfg *ProviderConfig, override *http.Client) (*http.
 	} else {
 		client = egress.NewAPIClient(nil)
 	}
-	client.Timeout = cfg.effectiveTimeout()
+	client.Timeout = 0
+	if tr, ok := client.Transport.(*http.Transport); ok && tr != nil {
+		cloned := tr.Clone()
+		cloned.ResponseHeaderTimeout = cfg.effectiveTimeout()
+		client.Transport = cloned
+	}
 	return client, baseURL, nil
 }
 
@@ -98,12 +101,16 @@ func mapHTTPStatusError(status int) error {
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return errorf(ErrorCodeAuthFailed, "speech provider authentication failed (status %d)", status)
+	case status == http.StatusRequestTimeout:
+		return errorf(ErrorCodeTimeout, "speech provider request timed out (status 408)")
 	case status == http.StatusTooManyRequests:
 		return errorf(ErrorCodeRateLimited, "speech provider rate limited")
 	case status == http.StatusRequestEntityTooLarge:
 		return errorf(ErrorCodeAudioTooLarge, "speech provider rejected payload size")
 	case status == http.StatusUnsupportedMediaType:
 		return errorf(ErrorCodeUnsupportedMedia, "speech provider rejected media type")
+	case status >= 300 && status < 400:
+		return errorf(ErrorCodeInvalidArgument, "speech provider redirect refused (status %d)", status)
 	case status >= 400 && status < 500:
 		return errorf(ErrorCodeInvalidAudio, "speech provider rejected request (status %d)", status)
 	case status >= 500:
