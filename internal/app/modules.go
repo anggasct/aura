@@ -8302,6 +8302,11 @@ func buildProactiveModule(w *proactiveModuleWiring) (*proactive.Module, error) {
 		agentID := defaultProactiveAgentID(w.cfg)
 		webWatcher = &proactiveWebWatcher{broker: w.broker, agentID: agentID}
 		mcpWatcher = &proactiveMCPWatcher{broker: w.broker, agentID: agentID}
+		sources = append(sources, &personalConnectorsSource{
+			broker:  w.broker,
+			agentID: agentID,
+			logger:  w.logger,
+		})
 	}
 	return proactive.New(&proactive.ModuleDeps{
 		Config:           w.cfg.Proactive,
@@ -9535,4 +9540,613 @@ func (a *goalsWorkflowCompletionAdapter) OnWorkflowCompleted(ctx context.Context
 		return nil
 	}
 	return a.reconciler.OnWorkflowCompleted(ctx, run.ID, run.Status, summaryText, errorCode, tainted)
+}
+
+const (
+	personalSourceMaxObservations    = 32
+	personalSourcePerCallTimeout     = 15 * time.Second
+	personalSourceLookahead          = 24 * time.Hour
+	personalSourceUpcomingWarnWindow = 2 * time.Hour
+	personalSourceMaxCalDAVCalendars = 3
+	personalSourceMaxListItems       = 20
+	personalSourceMaxTitleRunes      = 160
+	personalSourceMaxSummaryRunes    = 320
+)
+
+type personalConnectorsSource struct {
+	broker  *toolbroker.Broker
+	agentID string
+	logger  *slog.Logger
+	now     func() time.Time
+}
+
+func (s *personalConnectorsSource) Name() string { return proactive.SourcePersonal }
+
+func (s *personalConnectorsSource) currentTime() time.Time {
+	if s != nil && s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *personalConnectorsSource) Observe(ctx context.Context, _ time.Time) ([]proactive.Observation, error) {
+	if s == nil || s.broker == nil {
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	defs := indexBrokerDefinitions(s.broker.Definitions())
+	now := s.currentTime()
+	out := make([]proactive.Observation, 0, personalSourceMaxObservations)
+	seen := make(map[string]struct{}, personalSourceMaxObservations)
+
+	if def, ok := lookupPersonalReadTool(defs, "google-calendar", "list_events"); ok {
+		obs, err := s.observeGoogleCalendar(ctx, def, now)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			s.logPartialFailure(ctx, "google-calendar", "list_events", err)
+		} else {
+			out = appendPersonalObservations(out, seen, obs)
+		}
+	}
+
+	if len(out) < personalSourceMaxObservations {
+		if def, ok := lookupPersonalReadTool(defs, "google-tasks", "list_tasks"); ok {
+			obs, err := s.observeGoogleTasks(ctx, def, now)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				s.logPartialFailure(ctx, "google-tasks", "list_tasks", err)
+			} else {
+				out = appendPersonalObservations(out, seen, obs)
+			}
+		}
+	}
+
+	if len(out) < personalSourceMaxObservations {
+		if calDef, ok := lookupPersonalReadTool(defs, "caldav", "list_calendars"); ok {
+			eventsDef, hasEvents := lookupPersonalReadTool(defs, "caldav", "list_events")
+			tasksDef, hasTasks := lookupPersonalReadTool(defs, "caldav", "list_tasks")
+			if hasEvents || hasTasks {
+				obs, err := s.observeCalDAV(ctx, calDef, eventsDef, tasksDef, now)
+				if err != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					s.logPartialFailure(ctx, "caldav", "list_calendars", err)
+				} else {
+					out = appendPersonalObservations(out, seen, obs)
+				}
+			}
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func indexBrokerDefinitions(defs []tools.Definition) map[string]*tools.Definition {
+	byName := make(map[string]*tools.Definition, len(defs))
+	for i := range defs {
+		byName[defs[i].Name] = &defs[i]
+	}
+	return byName
+}
+
+func lookupPersonalReadTool(defs map[string]*tools.Definition, pluginID, toolName string) (*tools.Definition, bool) {
+	wireName := tools.PluginToolWireName(pluginID, toolName)
+	def, ok := defs[wireName]
+	if !ok || def == nil {
+		return nil, false
+	}
+	if def.Plugin == nil || def.Plugin.ID != pluginID {
+		return nil, false
+	}
+	if (def.Risk != "" && def.Risk != tools.RiskRead) || def.Effectful || def.StateChanging || def.RequiresApproval {
+		return nil, false
+	}
+	return def, true
+}
+
+func (s *personalConnectorsSource) callReadTool(ctx context.Context, def *tools.Definition, args any) (json.RawMessage, error) {
+	rawArgs, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+	reqID, err := randomProactiveRequestID("proactive-personal")
+	if err != nil {
+		return nil, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, personalSourcePerCallTimeout)
+	defer cancel()
+
+	res, err := s.broker.Execute(callCtx, &toolbroker.ToolRequest{
+		RequestID:      reqID,
+		TurnID:         "proactive-personal",
+		SessionID:      "proactive-personal",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        cmp.Or(s.agentID, "main"),
+		ToolName:       def.Name,
+		ToolVersion:    cmp.Or(def.Version, tools.Version),
+		Arguments:      rawArgs,
+		Capabilities:   slices.Clone(def.RequiredCapabilities),
+		Trust:          policyapproval.TrustTrustedConfiguration,
+		Deadline:       s.currentTime().Add(personalSourcePerCallTimeout),
+		Origin:         turn.OriginProactive,
+		Unattended:     true,
+		Tainted:        false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if res.Class != "" && res.Class != toolbroker.ResultOK {
+		return nil, fault.New(cmp.Or(res.ErrorCode, string(res.Class)), "personal connector read failed")
+	}
+	return res.Output, nil
+}
+
+func (s *personalConnectorsSource) logPartialFailure(ctx context.Context, pluginID, toolName string, err error) {
+	if s == nil || s.logger == nil {
+		return
+	}
+	code, _ := fault.CodeString(err)
+	code = cmp.Or(code, string(proactive.ErrorCodeSourceFailed))
+	s.logger.WarnContext(ctx, "proactive personal connector observation failed",
+		"plugin_id", pluginID,
+		"tool", toolName,
+		"error_code", code,
+	)
+}
+
+type personalGCalListResponse struct {
+	Events []personalGCalEvent `json:"events"`
+}
+
+type personalGCalEvent struct {
+	ID                 string `json:"id"`
+	ETag               string `json:"etag"`
+	Updated            string `json:"updated"`
+	Summary            string `json:"summary"`
+	Start              string `json:"start"`
+	End                string `json:"end"`
+	AllDay             bool   `json:"all_day"`
+	Status             string `json:"status"`
+	Location           string `json:"location"`
+	SelfResponseStatus string `json:"self_response_status"`
+}
+
+func (s *personalConnectorsSource) observeGoogleCalendar(ctx context.Context, def *tools.Definition, now time.Time) ([]proactive.Observation, error) {
+	raw, err := s.callReadTool(ctx, def, map[string]any{
+		"calendar_id": "primary",
+		"time_min":    now.Format(time.RFC3339),
+		"time_max":    now.Add(personalSourceLookahead).Format(time.RFC3339),
+		"max_results": personalSourceMaxListItems,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var resp personalGCalListResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fault.New(proactive.ErrorCodeSourceFailed, "invalid google-calendar payload")
+	}
+	out := make([]proactive.Observation, 0, len(resp.Events))
+	for i := range resp.Events {
+		ev := &resp.Events[i]
+		if strings.EqualFold(strings.TrimSpace(ev.Status), "cancelled") || strings.TrimSpace(ev.ID) == "" {
+			continue
+		}
+		title := cmp.Or(strings.TrimSpace(ev.Summary), "(untitled event)")
+		startAt, hasStart := parsePersonalTimestamp(ev.Start)
+		occurred := now
+		if hasStart {
+			occurred = startAt
+		}
+		if strings.EqualFold(strings.TrimSpace(ev.SelfResponseStatus), "needsAction") {
+			out = append(out, proactive.Observation{
+				Source:     proactive.SourcePersonal,
+				ExternalID: "gcal:invite:" + ev.ID,
+				Category:   "calendar_invitation",
+				StateKey:   ev.ETag + "|" + ev.Updated,
+				Priority:   proactive.PriorityInfo,
+				Title:      "Calendar invitation: " + title,
+				Summary:    buildCalendarSummary(ev.Start, ev.Location),
+				Attributes: map[string]any{
+					"connector": "google-calendar",
+					"event_id":  ev.ID,
+					"start":     ev.Start,
+				},
+				OccurredAt: occurred,
+				Untrusted:  true,
+			})
+		}
+		if strings.EqualFold(strings.TrimSpace(ev.SelfResponseStatus), "declined") {
+			continue
+		}
+		priority := proactive.PriorityInfo
+		if hasStart && !startAt.Before(now) && startAt.Sub(now) <= personalSourceUpcomingWarnWindow {
+			priority = proactive.PriorityWarning
+		}
+		out = append(out, proactive.Observation{
+			Source:     proactive.SourcePersonal,
+			ExternalID: "gcal:event:" + ev.ID,
+			Category:   "calendar_event_upcoming",
+			StateKey:   ev.Start + "|" + ev.ETag,
+			Priority:   priority,
+			Title:      "Upcoming event: " + title,
+			Summary:    buildCalendarSummary(ev.Start, ev.Location),
+			Attributes: map[string]any{
+				"connector": "google-calendar",
+				"event_id":  ev.ID,
+				"start":     ev.Start,
+			},
+			OccurredAt: occurred,
+			Untrusted:  true,
+		})
+	}
+	return out, nil
+}
+
+type personalGTasksListResponse struct {
+	Tasks []personalGTask `json:"tasks"`
+}
+
+type personalGTask struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Notes   string `json:"notes"`
+	Status  string `json:"status"`
+	Due     string `json:"due"`
+	Updated string `json:"updated"`
+}
+
+func (s *personalConnectorsSource) observeGoogleTasks(ctx context.Context, def *tools.Definition, now time.Time) ([]proactive.Observation, error) {
+	raw, err := s.callReadTool(ctx, def, map[string]any{
+		"task_list_id":   "@default",
+		"show_completed": false,
+		"max_results":    personalSourceMaxListItems,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var resp personalGTasksListResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fault.New(proactive.ErrorCodeSourceFailed, "invalid google-tasks payload")
+	}
+	out := make([]proactive.Observation, 0, len(resp.Tasks))
+	horizon := now.Add(personalSourceLookahead)
+	for i := range resp.Tasks {
+		task := &resp.Tasks[i]
+		if strings.TrimSpace(task.ID) == "" || strings.EqualFold(strings.TrimSpace(task.Status), "completed") {
+			continue
+		}
+		dueAt, ok := parsePersonalTimestamp(task.Due)
+		if !ok || dueAt.After(horizon) {
+			continue
+		}
+		priority := proactive.PriorityInfo
+		label := "Task due: "
+		if dueAt.Before(now) {
+			priority = proactive.PriorityWarning
+			label = "Overdue task: "
+		}
+		title := cmp.Or(strings.TrimSpace(task.Title), "(untitled task)")
+		out = append(out, proactive.Observation{
+			Source:     proactive.SourcePersonal,
+			ExternalID: "gtasks:" + task.ID,
+			Category:   "task_due",
+			StateKey:   task.Status + "|" + task.Due + "|" + task.Updated,
+			Priority:   priority,
+			Title:      label + title,
+			Summary:    buildTaskSummary(task.Due, task.Notes),
+			Attributes: map[string]any{
+				"connector": "google-tasks",
+				"task_id":   task.ID,
+				"due":       task.Due,
+			},
+			OccurredAt: dueAt,
+			Untrusted:  true,
+		})
+	}
+	return out, nil
+}
+
+type personalCalDAVCalendarsResponse struct {
+	Calendars []personalCalDAVCalendar `json:"calendars"`
+}
+
+type personalCalDAVCalendar struct {
+	Href                string   `json:"href"`
+	DisplayName         string   `json:"display_name"`
+	SupportedComponents []string `json:"supported_components"`
+}
+
+type personalCalDAVEventsResponse struct {
+	Events []personalCalDAVEvent `json:"events"`
+}
+
+type personalCalDAVEvent struct {
+	Href     string `json:"href"`
+	UID      string `json:"uid"`
+	ETag     string `json:"etag"`
+	Summary  string `json:"summary"`
+	Start    string `json:"start"`
+	End      string `json:"end"`
+	AllDay   bool   `json:"all_day"`
+	Status   string `json:"status"`
+	Location string `json:"location"`
+}
+
+type personalCalDAVTasksResponse struct {
+	Tasks []personalCalDAVTask `json:"tasks"`
+}
+
+type personalCalDAVTask struct {
+	Href        string `json:"href"`
+	UID         string `json:"uid"`
+	ETag        string `json:"etag"`
+	Summary     string `json:"summary"`
+	Description string `json:"description"`
+	Status      string `json:"status"`
+	Due         string `json:"due"`
+}
+
+func (s *personalConnectorsSource) observeCalDAV(
+	ctx context.Context,
+	calDef *tools.Definition,
+	eventsDef *tools.Definition,
+	tasksDef *tools.Definition,
+	now time.Time,
+) ([]proactive.Observation, error) {
+	rawCals, err := s.callReadTool(ctx, calDef, map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var calsResp personalCalDAVCalendarsResponse
+	if err := json.Unmarshal(rawCals, &calsResp); err != nil {
+		return nil, fault.New(proactive.ErrorCodeSourceFailed, "invalid caldav calendars payload")
+	}
+
+	var eventCals []personalCalDAVCalendar
+	var taskCals []personalCalDAVCalendar
+	for i := range calsResp.Calendars {
+		cal := calsResp.Calendars[i]
+		if strings.TrimSpace(cal.Href) == "" {
+			continue
+		}
+		if eventsDef != nil && len(eventCals) < personalSourceMaxCalDAVCalendars && calDAVSupportsComponent(cal.SupportedComponents, "VEVENT") {
+			eventCals = append(eventCals, cal)
+		}
+		if tasksDef != nil && len(taskCals) < personalSourceMaxCalDAVCalendars && calDAVSupportsComponent(cal.SupportedComponents, "VTODO") {
+			taskCals = append(taskCals, cal)
+		}
+	}
+
+	out := make([]proactive.Observation, 0, personalSourceMaxObservations)
+	horizon := now.Add(personalSourceLookahead)
+	for i := range eventCals {
+		raw, err := s.callReadTool(ctx, eventsDef, map[string]any{
+			"calendar_href": eventCals[i].Href,
+			"time_min":      now.Format(time.RFC3339),
+			"time_max":      horizon.Format(time.RFC3339),
+			"max_results":   personalSourceMaxListItems,
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			s.logPartialFailure(ctx, "caldav", "list_events", err)
+			continue
+		}
+		var resp personalCalDAVEventsResponse
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			s.logPartialFailure(ctx, "caldav", "list_events", fault.New(proactive.ErrorCodeSourceFailed, "invalid caldav events payload"))
+			continue
+		}
+		for j := range resp.Events {
+			ev := &resp.Events[j]
+			uid := cmp.Or(strings.TrimSpace(ev.UID), strings.TrimSpace(ev.Href))
+			if uid == "" || strings.EqualFold(strings.TrimSpace(ev.Status), "CANCELLED") {
+				continue
+			}
+			startAt, hasStart := parsePersonalTimestamp(ev.Start)
+			occurred := now
+			if hasStart {
+				occurred = startAt
+			}
+			priority := proactive.PriorityInfo
+			if hasStart && !startAt.Before(now) && startAt.Sub(now) <= personalSourceUpcomingWarnWindow {
+				priority = proactive.PriorityWarning
+			}
+			title := cmp.Or(strings.TrimSpace(ev.Summary), "(untitled event)")
+			out = append(out, proactive.Observation{
+				Source:     proactive.SourcePersonal,
+				ExternalID: "caldav:event:" + uid + ":" + ev.Start,
+				Category:   "calendar_event_upcoming",
+				StateKey:   ev.Start + "|" + ev.ETag,
+				Priority:   priority,
+				Title:      "Upcoming event: " + title,
+				Summary:    buildCalendarSummary(ev.Start, ev.Location),
+				Attributes: map[string]any{
+					"connector": "caldav",
+					"uid":       uid,
+					"start":     ev.Start,
+				},
+				OccurredAt: occurred,
+				Untrusted:  true,
+			})
+		}
+	}
+
+	for i := range taskCals {
+		raw, err := s.callReadTool(ctx, tasksDef, map[string]any{
+			"calendar_href":     taskCals[i].Href,
+			"include_completed": false,
+			"max_results":       personalSourceMaxListItems,
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			s.logPartialFailure(ctx, "caldav", "list_tasks", err)
+			continue
+		}
+		var resp personalCalDAVTasksResponse
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			s.logPartialFailure(ctx, "caldav", "list_tasks", fault.New(proactive.ErrorCodeSourceFailed, "invalid caldav tasks payload"))
+			continue
+		}
+		for j := range resp.Tasks {
+			task := &resp.Tasks[j]
+			uid := cmp.Or(strings.TrimSpace(task.UID), strings.TrimSpace(task.Href))
+			if uid == "" {
+				continue
+			}
+			status := strings.ToUpper(strings.TrimSpace(task.Status))
+			if status == "COMPLETED" || status == "CANCELLED" {
+				continue
+			}
+			dueAt, ok := parsePersonalTimestamp(task.Due)
+			if !ok || dueAt.After(horizon) {
+				continue
+			}
+			priority := proactive.PriorityInfo
+			label := "Task due: "
+			if dueAt.Before(now) {
+				priority = proactive.PriorityWarning
+				label = "Overdue task: "
+			}
+			title := cmp.Or(strings.TrimSpace(task.Summary), "(untitled task)")
+			out = append(out, proactive.Observation{
+				Source:     proactive.SourcePersonal,
+				ExternalID: "caldav:task:" + uid,
+				Category:   "task_due",
+				StateKey:   task.Status + "|" + task.Due + "|" + task.ETag,
+				Priority:   priority,
+				Title:      label + title,
+				Summary:    buildTaskSummary(task.Due, task.Description),
+				Attributes: map[string]any{
+					"connector": "caldav",
+					"uid":       uid,
+					"due":       task.Due,
+				},
+				OccurredAt: dueAt,
+				Untrusted:  true,
+			})
+		}
+	}
+
+	return out, nil
+}
+
+func calDAVSupportsComponent(supported []string, want string) bool {
+	if len(supported) == 0 {
+		return true
+	}
+	for _, comp := range supported {
+		if strings.EqualFold(strings.TrimSpace(comp), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func appendPersonalObservations(out []proactive.Observation, seen map[string]struct{}, items []proactive.Observation) []proactive.Observation {
+	for i := range items {
+		if len(out) >= personalSourceMaxObservations {
+			return out
+		}
+		item := items[i]
+		if item.ExternalID == "" {
+			continue
+		}
+		if _, dup := seen[item.ExternalID]; dup {
+			continue
+		}
+		seen[item.ExternalID] = struct{}{}
+		item.Source = proactive.SourcePersonal
+		item.Untrusted = true
+		item.Title = sanitizeProactiveText(item.Title, personalSourceMaxTitleRunes)
+		item.Summary = sanitizeProactiveText(item.Summary, personalSourceMaxSummaryRunes)
+		out = append(out, item)
+	}
+	return out
+}
+
+func sanitizeProactiveText(raw string, maxRunes int) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	lastSpace := false
+	for _, r := range raw {
+		switch {
+		case r == '\r' || r == '\n' || r == '\t' || r == ' ':
+			if !lastSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+		case r < 0x20 || r == 0x7f:
+			continue
+		default:
+			b.WriteRune(r)
+			lastSpace = false
+		}
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if maxRunes <= 0 {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes])
+	}
+	return cleaned
+}
+
+func parsePersonalTimestamp(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05", "2006-01-02"} {
+		if parsed, err := time.Parse(layout, trimmed); err == nil {
+			return parsed.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func buildCalendarSummary(start, location string) string {
+	start = strings.TrimSpace(start)
+	location = strings.TrimSpace(location)
+	switch {
+	case start != "" && location != "":
+		return "Starts " + start + " at " + location
+	case start != "":
+		return "Starts " + start
+	case location != "":
+		return "Location: " + location
+	default:
+		return "Scheduled calendar event"
+	}
+}
+
+func buildTaskSummary(due, notes string) string {
+	due = strings.TrimSpace(due)
+	notes = strings.TrimSpace(notes)
+	switch {
+	case due != "" && notes != "":
+		return "Due " + due + " — " + notes
+	case due != "":
+		return "Due " + due
+	case notes != "":
+		return notes
+	default:
+		return "Due personal task"
+	}
 }
