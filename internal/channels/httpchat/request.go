@@ -2,6 +2,7 @@ package httpchat
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,8 +18,9 @@ const (
 	roleUser      = "user"
 	roleAssistant = "assistant"
 
-	contentPartText = "text"
-	partSeparator   = "\n"
+	contentPartText       = "text"
+	contentPartInputAudio = "input_audio"
+	partSeparator         = "\n"
 
 	historyQuery = "client-supplied prior transcript, unverified"
 )
@@ -41,14 +43,27 @@ type wireMessage struct {
 	Content json.RawMessage `json:"content"`
 }
 
+type wireInputAudio struct {
+	Data   string `json:"data"`
+	Format string `json:"format"`
+}
+
 type wirePart struct {
-	Type string  `json:"type"`
-	Text *string `json:"text"`
+	Type       string          `json:"type"`
+	Text       *string         `json:"text"`
+	InputAudio *wireInputAudio `json:"input_audio"`
+}
+
+type audioPart struct {
+	data     []byte
+	format   string
+	mimeType string
 }
 
 type message struct {
-	role string
-	text string
+	role       string
+	text       string
+	audioParts []audioPart
 }
 
 type chatRequest struct {
@@ -66,7 +81,7 @@ func (r *chatRequest) preceding() []message {
 	return r.messages[:len(r.messages)-1]
 }
 
-func parseRequest(body []byte) (*chatRequest, *errorSpec) {
+func parseRequestWithOptions(body []byte, allowAudio bool) (*chatRequest, *errorSpec) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	var wire wireRequest
 	if err := decoder.Decode(&wire); err != nil {
@@ -86,62 +101,121 @@ func parseRequest(body []byte) (*chatRequest, *errorSpec) {
 		parsed.stream = true
 		parsed.includeUsage = wire.StreamOptions != nil && wire.StreamOptions.IncludeUsage != nil && *wire.StreamOptions.IncludeUsage
 	}
+	lastIndex := len(wire.Messages) - 1
 	for i := range wire.Messages {
-		entry, spec := parseMessage(&wire.Messages[i])
+		entry, spec := parseMessage(&wire.Messages[i], allowAudio, i == lastIndex)
 		if spec != nil {
 			return nil, spec
 		}
 		parsed.messages = append(parsed.messages, entry)
 	}
-	if last := parsed.final(); last.role != roleUser || strings.TrimSpace(last.text) == "" {
+	if last := parsed.final(); last.role != roleUser || (strings.TrimSpace(last.text) == "" && len(last.audioParts) == 0) {
 		return nil, &errLastMessageNotUser
 	}
 	return parsed, nil
 }
 
-func parseMessage(wire *wireMessage) (message, *errorSpec) {
+func parseMessage(wire *wireMessage, allowAudio, isFinal bool) (message, *errorSpec) {
 	switch wire.Role {
 	case roleSystem, roleUser, roleAssistant:
 	default:
 		return message{}, &errMessageShape
 	}
-	text, spec := parseContent(wire.Content)
+	text, audios, spec := parseContent(wire.Content, allowAudio, isFinal && wire.Role == roleUser)
 	if spec != nil {
 		return message{}, spec
 	}
-	return message{role: wire.Role, text: text}, nil
+	return message{role: wire.Role, text: text, audioParts: audios}, nil
 }
 
-func parseContent(raw json.RawMessage) (string, *errorSpec) {
+func parseContent(raw json.RawMessage, allowAudio, allowAudioHere bool) (string, []audioPart, *errorSpec) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return "", &errMessageShape
+		return "", nil, &errMessageShape
 	}
 	switch trimmed[0] {
 	case '"':
 		var text string
 		if err := json.Unmarshal(trimmed, &text); err != nil {
-			return "", &errMessageShape
+			return "", nil, &errMessageShape
 		}
-		return text, nil
+		return text, nil, nil
 	case '[':
 		var parts []wirePart
 		if err := json.Unmarshal(trimmed, &parts); err != nil {
-			return "", &errMessageShape
+			return "", nil, &errMessageShape
 		}
 		texts := make([]string, 0, len(parts))
+		var audios []audioPart
 		for i := range parts {
-			if parts[i].Type != contentPartText {
-				return "", &errUnsupportedContent
+			switch parts[i].Type {
+			case contentPartText:
+				if parts[i].Text == nil {
+					return "", nil, &errMessageShape
+				}
+				texts = append(texts, *parts[i].Text)
+			case contentPartInputAudio:
+				if !allowAudio {
+					return "", nil, &errUnsupportedContent
+				}
+				if !allowAudioHere {
+					return "", nil, &errAudioHistoryNotAllowed
+				}
+				audio, spec := parseInputAudio(parts[i].InputAudio)
+				if spec != nil {
+					return "", nil, spec
+				}
+				audios = append(audios, audio)
+			default:
+				return "", nil, &errUnsupportedContent
 			}
-			if parts[i].Text == nil {
-				return "", &errMessageShape
-			}
-			texts = append(texts, *parts[i].Text)
 		}
-		return strings.Join(texts, partSeparator), nil
+		return strings.Join(texts, partSeparator), audios, nil
 	default:
-		return "", &errMessageShape
+		return "", nil, &errMessageShape
+	}
+}
+
+func parseInputAudio(wire *wireInputAudio) (audioPart, *errorSpec) {
+	if wire == nil {
+		return audioPart{}, &errInvalidAudio
+	}
+	format := strings.ToLower(strings.TrimSpace(wire.Format))
+	mimeType := httpAudioMIME(format)
+	if mimeType == "" {
+		return audioPart{}, &errInvalidAudio
+	}
+	rawData := strings.TrimSpace(wire.Data)
+	if rawData == "" {
+		return audioPart{}, &errInvalidAudio
+	}
+	decoded, err := base64.StdEncoding.DecodeString(rawData)
+	if err != nil || len(decoded) == 0 {
+		return audioPart{}, &errInvalidAudio
+	}
+	return audioPart{
+		data:     decoded,
+		format:   format,
+		mimeType: mimeType,
+	}, nil
+}
+
+func httpAudioMIME(format string) string {
+	switch format {
+	case "ogg", "oga", "opus":
+		return "audio/ogg"
+	case "mp3":
+		return "audio/mpeg"
+	case "wav":
+		return "audio/wav"
+	case "m4a", "mp4":
+		return "audio/mp4"
+	case "flac":
+		return "audio/flac"
+	case "webm":
+		return "audio/webm"
+	default:
+		return ""
 	}
 }
 

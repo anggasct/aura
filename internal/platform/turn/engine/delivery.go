@@ -178,6 +178,17 @@ func (e *Engine) planDelivery(req *turn.TurnRequest, final *finalMessage) (plann
 		return plannedDelivery{}, codedError(turn.ErrorCodeDeliverySkipped, "turn has no channel destination", nil)
 	}
 	parts := deliveryParts(final.Parts)
+	if final.Audio != nil {
+		audioCopy := *final.Audio
+		if strings.TrimSpace(audioCopy.FallbackText) == "" && len(final.Parts) > 0 {
+			audioCopy.FallbackText = strings.Join(final.Parts, "\n")
+		}
+		if len(parts) > 0 {
+			parts[0].Audio = &audioCopy
+		} else {
+			parts = []runtimechannelhost.OutputPart{{Text: audioCopy.FallbackText, Audio: &audioCopy}}
+		}
+	}
 	if len(parts) == 0 {
 		return plannedDelivery{}, codedError(turn.ErrorCodeDeliverySkipped, "turn has no final message to send", nil)
 	}

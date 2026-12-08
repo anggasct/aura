@@ -16,8 +16,9 @@ import (
 type PartSource = runtimeingress.PartSource
 
 const (
-	PartSourceRelayed    = runtimeingress.PartSourceRelayed
-	PartSourceAttachment = runtimeingress.PartSourceAttachment
+	PartSourceRelayed         = runtimeingress.PartSourceRelayed
+	PartSourceAttachment      = runtimeingress.PartSourceAttachment
+	PartSourceVoiceTranscript = runtimeingress.PartSourceVoiceTranscript
 )
 
 type TaintSource string
@@ -34,6 +35,7 @@ const (
 	TaintSourceKnowledgeScope     TaintSource = "knowledge_scope"
 	TaintSourceRelayedInput       TaintSource = "relayed_input"
 	TaintSourceAttachment         TaintSource = "attachment"
+	TaintSourceVoiceTranscript    TaintSource = "voice_transcript"
 	TaintSourceOtherPrincipal     TaintSource = "other_principal"
 	TaintSourceSession            TaintSource = "session"
 	TaintSourceKnowledge          TaintSource = "knowledge"
@@ -90,6 +92,8 @@ func (m TaintMark) label() string {
 		return "a forwarded or quoted message"
 	case TaintSourceAttachment:
 		return "an attachment"
+	case TaintSourceVoiceTranscript:
+		return "a voice transcript"
 	case TaintSourceOtherPrincipal:
 		return "a message from someone else in this conversation"
 	case TaintSourceSession:
@@ -173,6 +177,7 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceKnowledgeScope,
 		TaintSourceRelayedInput,
 		TaintSourceAttachment,
+		TaintSourceVoiceTranscript,
 		TaintSourceOtherPrincipal,
 		TaintSourceSession,
 		TaintSourceKnowledge,
@@ -203,6 +208,7 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceKnowledgeScope,
 		TaintSourceRelayedInput,
 		TaintSourceAttachment,
+		TaintSourceVoiceTranscript,
 		TaintSourceTriggerPayload,
 		TaintSourceProactive,
 		TaintSourceStaffClarification:
@@ -281,6 +287,11 @@ func (r *TurnRequest) AdmissionTaint() (TaintMark, bool) {
 	for i := range r.Parts {
 		if r.Parts[i].Source == PartSourceRelayed {
 			return TaintMark{Source: TaintSourceRelayedInput, Detail: boundedDetail(r.Parts[i].Detail)}, true
+		}
+	}
+	for i := range r.Parts {
+		if r.Parts[i].Source == PartSourceVoiceTranscript || len(r.Parts[i].Audio) > 0 {
+			return TaintMark{Source: TaintSourceVoiceTranscript, Detail: boundedDetail(r.Parts[i].Detail)}, true
 		}
 	}
 	for i := range r.Parts {

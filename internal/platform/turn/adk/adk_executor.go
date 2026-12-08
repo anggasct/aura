@@ -1008,6 +1008,11 @@ func contentFromParts(req *turn.TurnRequest, extraParts ...string) (*genai.Conte
 			parts = append(parts, imageParts...)
 			continue
 		}
+		if len(p.Audio) > 0 || p.Source == turn.PartSourceVoiceTranscript {
+			text := turn.RenderUntrustedVoiceTranscript(p.Source, p.Audio, p.Text)
+			parts = append(parts, &genai.Part{Text: text})
+			continue
+		}
 		if strings.TrimSpace(p.Text) == "" {
 			continue
 		}

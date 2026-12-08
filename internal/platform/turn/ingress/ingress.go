@@ -31,13 +31,15 @@ func ParseTierHint(raw string) (TierHint, bool) {
 type PartSource string
 
 const (
-	PartSourceRelayed    PartSource = "relayed"
-	PartSourceAttachment PartSource = "attachment"
+	PartSourceRelayed         PartSource = "relayed"
+	PartSourceAttachment      PartSource = "attachment"
+	PartSourceVoiceTranscript PartSource = "voice_transcript"
 )
 
 type InputPart struct {
 	Text   string
 	Image  json.RawMessage `json:"image,omitempty"`
+	Audio  json.RawMessage `json:"audio,omitempty"`
 	Source PartSource      `json:"source,omitempty"`
 	Detail string          `json:"detail,omitempty"`
 }

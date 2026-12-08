@@ -11,6 +11,7 @@ import (
 
 	"github.com/anggasct/aura/internal/channels/kit/media"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/storage"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/vision"
@@ -61,6 +62,7 @@ type attachment struct {
 	declared  int64
 	mediaType string
 	filename  string
+	duration  int
 }
 
 func (m *message) hasMedia() bool {
@@ -125,6 +127,7 @@ func newAttachment(kind string, file *mediaFile, mediaType string) attachment {
 		declared:  file.FileSize,
 		mediaType: mediaType,
 		filename:  media.SanitizeFilename(name),
+		duration:  file.Duration,
 	}
 }
 
@@ -147,6 +150,20 @@ func (a *Adapter) visionService() *vision.Service {
 		return nil
 	}
 	return a.images
+}
+
+func (a *Adapter) voiceNotesEnabled() bool {
+	return a != nil && a.speech != nil && a.speech.VoiceNotes && a.speech.Intake != nil && a.speech.STT != nil
+}
+
+func isAudioAttachment(item *attachment) bool {
+	if item == nil {
+		return false
+	}
+	if item.kind == kindVoice || item.kind == kindAudio || strings.HasPrefix(item.mediaType, "audio/") {
+		return true
+	}
+	return item.kind == kindDocument && item.mediaType == "application/octet-stream" && strings.HasSuffix(strings.ToLower(item.filename), ".oga")
 }
 
 func (a *Adapter) stageMedia(ctx context.Context, msg *message, envelope *runtimeingress.IngressEnvelope) (bool, error) {
@@ -175,6 +192,9 @@ func (a *Adapter) intakeMedia(ctx context.Context, msg *message, envelope *runti
 	item, ok := msg.attachment(limit)
 	if !ok || item.fileID == "" || item.declared > limit {
 		return fault.New(ErrorCodeAttachmentRejected, "attachment is not eligible")
+	}
+	if a.voiceNotesEnabled() && isAudioAttachment(&item) {
+		return a.intakeVoiceMedia(ctx, msg, &item, envelope, limit)
 	}
 	intake, ok := media.NewIntake(item.filename, item.mediaType)
 	if !ok {
@@ -301,6 +321,141 @@ func (a *Adapter) storeAttachment(ctx context.Context, item *attachment, content
 		return media.ArtifactSummary{}, nil, fault.Wrap(ErrorCodeAttachmentRejected, "artifact storage failed", err)
 	}
 	return media.ArtifactSummary{RefID: receipt.RefID, Digest: receipt.Digest, SizeBytes: receipt.SizeBytes, Filename: item.filename}, nil, nil
+}
+
+const voiceTranscriptUnavailable = "[voice note attached; transcription unavailable]"
+
+func (a *Adapter) intakeVoiceMedia(ctx context.Context, msg *message, item *attachment, envelope *runtimeingress.IngressEnvelope, limit int64) error {
+	declaredMIME := item.mediaType
+	if declaredMIME == "application/octet-stream" && strings.HasSuffix(strings.ToLower(item.filename), ".oga") {
+		declaredMIME = "audio/ogg"
+	}
+	intake, ok := media.NewIntake(item.filename, declaredMIME)
+	if !ok {
+		return fault.New(ErrorCodeAttachmentRejected, "attachment is not eligible")
+	}
+	token, ok := a.botToken()
+	if !ok {
+		return errTokenUnavailable
+	}
+	call, cancel := context.WithTimeout(ctx, a.mediaTimeout)
+	defer cancel()
+	info, err := a.bot.getFile(call, token, item.fileID)
+	if err != nil {
+		return err
+	}
+	if info.FileSize > limit {
+		return fault.New(ErrorCodeAttachmentRejected, "attachment exceeds the size bound")
+	}
+	file, err := a.bot.download(call, token, info.FilePath, limit, intake)
+	if err != nil {
+		return err
+	}
+	defer media.Discard(file)
+
+	verified, err := a.speech.Intake.Ingest(call, &speech.IngestRequest{
+		Reader:             file,
+		SessionID:          envelope.ConversationID,
+		FileName:           item.filename,
+		DeclaredMIME:       declaredMIME,
+		DeclaredDurationMS: int64(item.duration) * 1000,
+		AllowGenericMIME:   true,
+		Persist:            true,
+	})
+	if err != nil {
+		return fault.Wrap(ErrorCodeAttachmentRejected, "voice attachment failed content verification", err)
+	}
+	if verified.ArtifactID == "" && a.artifacts != nil {
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return fault.Wrap(ErrorCodeAttachmentRejected, "voice attachment could not be rewound", err)
+		}
+		origin := strconv.FormatInt(msg.Chat.ID, 10) + ":" + strconv.FormatInt(msg.MessageID, 10)
+		extra, marshalErr := json.Marshal(map[string]string{"message_id": origin, "kind": item.kind})
+		if marshalErr != nil {
+			return fault.New(ErrorCodeProtocolInvalid, "artifact metadata is not serializable")
+		}
+		receipt, err := a.artifacts.Put(call, file, &media.Meta{
+			SessionID: envelope.ConversationID,
+			Filename:  verified.FileName,
+			MediaType: verified.MIMEType,
+			Extra:     extra,
+		})
+		if err != nil {
+			return fault.Wrap(ErrorCodeAttachmentRejected, "artifact storage failed", err)
+		}
+		verified.ArtifactID = receipt.RefID
+	}
+	summary := media.ArtifactSummary{
+		RefID:     verified.ArtifactID,
+		Digest:    verified.SourceDigest,
+		SizeBytes: verified.SizeBytes,
+		Filename:  verified.FileName,
+	}
+	if err := attachArtifacts(envelope, []media.ArtifactSummary{summary}); err != nil {
+		return err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return fault.Wrap(ErrorCodeAttachmentRejected, "voice attachment could not be rewound", err)
+	}
+	transcript, transcribeErr := a.speech.STT.Transcribe(call, &speech.AudioSource{
+		Reader:       file,
+		ArtifactID:   verified.ArtifactID,
+		SourceDigest: verified.SourceDigest,
+		MIMEType:     verified.MIMEType,
+		FileName:     verified.FileName,
+		SizeBytes:    verified.SizeBytes,
+		DurationMS:   verified.DurationMS,
+	}, &speech.TranscribeOptions{
+		Language: a.speech.DefaultLanguage,
+		Budget: speech.BudgetContext{
+			InvocationBaseID: envelope.ExternalID,
+			AgentID:          envelope.AgentID,
+			PrincipalID:      envelope.PrincipalID,
+			PrincipalClass:   envelope.PrincipalClass,
+		},
+	})
+	audioRef := speech.AudioRef{
+		Kind:         speech.PartKindAudioRef,
+		ArtifactID:   verified.ArtifactID,
+		SourceDigest: verified.SourceDigest,
+		MIMEType:     verified.MIMEType,
+		DurationMS:   verified.DurationMS,
+		Trust:        "derived_untrusted",
+	}
+	transcriptText := voiceTranscriptUnavailable
+	if transcribeErr != nil {
+		a.logger.WarnContext(ctx, "telegram voice transcription failed", "component", "telegram", "account", a.account.Name, "error", transcribeErr)
+	} else if transcript != nil {
+		transcriptText = transcript.Text
+		audioRef.ProviderID = transcript.ProviderID
+		audioRef.Model = transcript.Model
+		audioRef.Language = transcript.Language
+		if transcript.DurationMS > 0 {
+			audioRef.DurationMS = transcript.DurationMS
+		}
+	}
+	audioRefJSON, err := json.Marshal(audioRef)
+	if err != nil {
+		return fault.New(ErrorCodeProtocolInvalid, "audio reference is not serializable")
+	}
+	source := runtimeingress.PartSourceVoiceTranscript
+	detail := "voice"
+	if msg.relayed() {
+		source = runtimeingress.PartSourceRelayed
+		detail = msg.relayedDetail()
+	}
+	part := runtimeingress.InputPart{
+		Text:   transcriptText,
+		Audio:  audioRefJSON,
+		Source: source,
+		Detail: detail,
+	}
+	if len(envelope.Parts) > 0 && strings.TrimSpace(envelope.Parts[0].Text) == "" {
+		envelope.Parts[0] = part
+	} else {
+		envelope.Parts = append(envelope.Parts, part)
+	}
+	return nil
 }
 
 func attachArtifacts(envelope *runtimeingress.IngressEnvelope, summaries []media.ArtifactSummary) error {

@@ -19,6 +19,8 @@ import (
 const (
 	ProviderName         = "telegram"
 	OpSendMessage        = "send_message"
+	opSendVoice          = "send_voice"
+	opSendAudio          = "send_audio"
 	opEditMessage        = "edit_message"
 	opDeleteMessage      = "delete_message"
 	messageLimit         = 4096
@@ -26,6 +28,18 @@ const (
 	defaultDeleteTimeout = typingTimeout
 	sendMaxAttempts      = 3
 )
+
+type AudioOperation struct {
+	ChatID     int64  `json:"chat_id"`
+	ThreadID   int64  `json:"message_thread_id,omitempty"`
+	ArtifactID string `json:"artifact_id"`
+	FileName   string `json:"file_name"`
+	MIMEType   string `json:"mime_type"`
+	Duration   int    `json:"duration,omitempty"`
+	Caption    string `json:"caption,omitempty"`
+	ReplyTo    int64  `json:"reply_to_message_id,omitempty"`
+	AsVoice    bool   `json:"as_voice,omitempty"`
+}
 
 type SendOperation struct {
 	ChatID      int64           `json:"chat_id"`
@@ -79,12 +93,16 @@ func (a *Adapter) deliver(ctx context.Context, req *runtimechannelhost.DeliveryR
 		return runtimechannelhost.ProviderReceipt{}, fault.New(ErrorCodeInvalidArgument, "delivery request is missing channel or conversation")
 	}
 	var texts []string
+	var audio *runtimechannelhost.AudioAttachment
 	for _, part := range req.Parts {
 		if strings.TrimSpace(part.Text) != "" {
 			texts = append(texts, part.Text)
 		}
+		if audio == nil && part.Audio != nil {
+			audio = part.Audio
+		}
 	}
-	if len(texts) == 0 {
+	if len(texts) == 0 && audio == nil {
 		return runtimechannelhost.ProviderReceipt{}, fault.New(ErrorCodeInvalidArgument, "delivery request carries no text")
 	}
 	var target replyReference
@@ -103,21 +121,111 @@ func (a *Adapter) deliver(ctx context.Context, req *runtimechannelhost.DeliveryR
 	defer func() { <-a.deliverSem }()
 	var receipt runtimechannelhost.ProviderReceipt
 	quote := a.shouldQuote(&target)
-	for index, chunk := range splitMessage(strings.Join(texts, "\n")) {
-		operation := SendOperation{ChatID: target.ChatID, ThreadID: target.ThreadID, Text: chunk, HTML: renderHTML(chunk), Previews: previews}
-		if index == 0 && quote {
-			operation.ReplyTo = target.MessageID
+	joined := strings.Join(texts, "\n")
+	if audio != nil {
+		if joined == "" {
+			joined = audio.FallbackText
 		}
-		messageID, err := a.executeSend(ctx, req, index, &operation)
+		audioReceipt, remainingText, sentAudio, err := a.deliverAudio(ctx, req, &target, audio, joined, quote)
 		if err != nil {
 			return runtimechannelhost.ProviderReceipt{}, err
 		}
-		receipt = runtimechannelhost.ProviderReceipt{ProviderID: ProviderName, ExternalID: strconv.FormatInt(messageID, 10), At: time.Now().UTC()}
+		if sentAudio {
+			receipt = audioReceipt
+			joined = remainingText
+			quote = false
+		}
+	}
+	if strings.TrimSpace(joined) != "" {
+		for index, chunk := range splitMessage(joined) {
+			operation := SendOperation{ChatID: target.ChatID, ThreadID: target.ThreadID, Text: chunk, HTML: renderHTML(chunk), Previews: previews}
+			if index == 0 && quote {
+				operation.ReplyTo = target.MessageID
+			}
+			messageID, err := a.executeSend(ctx, req, index, &operation)
+			if err != nil {
+				return runtimechannelhost.ProviderReceipt{}, err
+			}
+			receipt = runtimechannelhost.ProviderReceipt{ProviderID: ProviderName, ExternalID: strconv.FormatInt(messageID, 10), At: time.Now().UTC()}
+		}
 	}
 	if req.EffectID != "" {
 		a.deleteStatus(ctx, req)
 	}
 	return receipt, nil
+}
+
+func (a *Adapter) audioFallbackToText() bool {
+	return a == nil || a.speech == nil || a.speech.FallbackToText
+}
+
+func (a *Adapter) deliverAudio(ctx context.Context, req *runtimechannelhost.DeliveryRequest, target *replyReference, audio *runtimechannelhost.AudioAttachment, text string, quote bool) (receipt runtimechannelhost.ProviderReceipt, remaining string, sent bool, err error) {
+	if token, ok := a.botToken(); ok {
+		call, cancel := context.WithTimeout(ctx, typingTimeout)
+		_ = a.bot.sendChatAction(call, token, destination{chatID: target.ChatID, threadID: target.ThreadID}, "record_voice")
+		cancel()
+	}
+	caption := ""
+	overflow := text
+	if strings.TrimSpace(text) != "" && len([]rune(text)) <= captionLimit {
+		caption = text
+		overflow = ""
+	}
+	asVoice := audio.AsVoiceNote && audio.MIMEType == "audio/ogg"
+	op := &AudioOperation{
+		ChatID:     target.ChatID,
+		ThreadID:   target.ThreadID,
+		ArtifactID: audio.ArtifactID,
+		FileName:   audio.FileName,
+		MIMEType:   audio.MIMEType,
+		Duration:   int((audio.DurationMS + 500) / 1000),
+		Caption:    caption,
+		AsVoice:    asVoice,
+	}
+	if quote {
+		op.ReplyTo = target.MessageID
+	}
+	messageID, err := a.executeAudio(ctx, req, op)
+	if err != nil {
+		if a.audioFallbackToText() && strings.TrimSpace(text) != "" && ctx.Err() == nil {
+			a.logger.WarnContext(ctx, "telegram audio delivery failed; falling back to text", "component", "telegram", "account", a.account.Name, "error", err)
+			return runtimechannelhost.ProviderReceipt{}, text, false, nil
+		}
+		return runtimechannelhost.ProviderReceipt{}, "", false, err
+	}
+	return runtimechannelhost.ProviderReceipt{ProviderID: ProviderName, ExternalID: strconv.FormatInt(messageID, 10), At: time.Now().UTC()}, overflow, true, nil
+}
+
+func (a *Adapter) executeAudio(ctx context.Context, req *runtimechannelhost.DeliveryRequest, operation *AudioOperation) (int64, error) {
+	request, err := json.Marshal(operation)
+	if err != nil {
+		return 0, fault.New(ErrorCodeProtocolInvalid, "audio send request is not serializable")
+	}
+	opName := opSendAudio
+	if operation.AsVoice {
+		opName = opSendVoice
+	}
+	intent, err := a.effects.Execute(ctx, &effect.PrepareRequest{
+		SessionID:      req.ConversationID,
+		IdempotencyKey: effectKey(keyBase(req), operation.ChatID, "a0", "audio", operation.ArtifactID),
+		Provider:       ProviderName,
+		Operation:      opName,
+		Classification: effect.ClassificationEffectful,
+		Request:        request,
+		EventKind:      effect.EventKindChannelRequested,
+	}, a)
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		if intent != nil {
+			if _, stateErr := receiptMessageID(intent); stateErr != nil {
+				return 0, stateErr
+			}
+		}
+		return 0, err
+	}
+	return receiptMessageID(intent)
 }
 
 func (a *Adapter) shouldQuote(target *replyReference) bool {
@@ -240,6 +348,10 @@ func (a *Adapter) Invoke(ctx context.Context, invocation *effect.Invocation) (ef
 	switch invocation.Operation {
 	case OpSendMessage:
 		return a.invokeSend(ctx, invocation.Request)
+	case opSendVoice:
+		return a.invokeAudio(ctx, invocation.Request, true)
+	case opSendAudio:
+		return a.invokeAudio(ctx, invocation.Request, false)
 	case opEditMessage:
 		return a.invokeEdit(ctx, invocation.Request)
 	case opDeleteMessage:
@@ -247,6 +359,42 @@ func (a *Adapter) Invoke(ctx context.Context, invocation *effect.Invocation) (ef
 	default:
 		return effect.Outcome{}, fault.New(ErrorCodeInvalidArgument, "unsupported effect operation")
 	}
+}
+
+func (a *Adapter) invokeAudio(ctx context.Context, raw json.RawMessage, asVoice bool) (effect.Outcome, error) {
+	var operation AudioOperation
+	if err := json.Unmarshal(raw, &operation); err != nil {
+		return effect.Outcome{}, fault.New(ErrorCodeInvalidArgument, "audio send request is not decodable")
+	}
+	if operation.ChatID == 0 || strings.TrimSpace(operation.ArtifactID) == "" {
+		return effect.Outcome{}, fault.New(ErrorCodeInvalidArgument, "audio send request is missing chat or artifact")
+	}
+	if a.speech == nil || a.speech.Artifacts == nil {
+		return effect.Outcome{}, fault.New(ErrorCodeDeliveryFailed, "artifact store is not configured for audio delivery")
+	}
+	return a.dispatch(ctx, operation.ChatID, true, func(call context.Context, token string) (int64, error) {
+		reader, _, err := a.speech.Artifacts.Open(call, operation.ArtifactID)
+		if err != nil {
+			return 0, fault.Wrap(ErrorCodeDeliveryFailed, "audio artifact is not readable", err)
+		}
+		defer func() { _ = reader.Close() }()
+		req := &sendAudioMediaRequest{
+			ChatID:          operation.ChatID,
+			MessageThreadID: operation.ThreadID,
+			Caption:         operation.Caption,
+			Duration:        operation.Duration,
+			ReplyTo:         operation.ReplyTo,
+			FileName:        operation.FileName,
+			Audio:           reader,
+		}
+		var sent sentMessage
+		if asVoice {
+			sent, err = a.bot.sendVoice(call, token, req)
+		} else {
+			sent, err = a.bot.sendAudio(call, token, req)
+		}
+		return sent.MessageID, err
+	})
 }
 
 func (a *Adapter) invokeSend(ctx context.Context, raw json.RawMessage) (effect.Outcome, error) {

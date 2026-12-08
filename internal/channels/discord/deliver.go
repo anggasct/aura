@@ -128,16 +128,27 @@ func (a *Adapter) deliver(ctx context.Context, req *runtimechannelhost.DeliveryR
 	}
 	defer func() { <-a.deliverSem }()
 	var texts []string
+	var audio *runtimechannelhost.AudioAttachment
 	for _, part := range req.Parts {
 		if strings.TrimSpace(part.Text) != "" {
 			texts = append(texts, part.Text)
 		}
+		if audio == nil && part.Audio != nil {
+			audio = part.Audio
+		}
 	}
-	if len(texts) == 0 {
+	if len(texts) == 0 && audio == nil {
 		return runtimechannelhost.ProviderReceipt{}, fault.New(ErrorCodeInvalidArgument, "delivery request carries no text")
 	}
-	text := neutralizeMentions(strings.Join(texts, "\n"))
-	chunks := splitMessage(text)
+	joined := strings.Join(texts, "\n")
+	if joined == "" && audio != nil {
+		joined = audio.FallbackText
+	}
+	text := neutralizeMentions(joined)
+	var chunks []string
+	if strings.TrimSpace(text) != "" {
+		chunks = splitMessage(text)
+	}
 	dest, err := parseDeliveryContext(req.ReplyContext, req.Channel)
 	if err != nil {
 		return runtimechannelhost.ProviderReceipt{}, err
@@ -149,6 +160,18 @@ func (a *Adapter) deliver(ctx context.Context, req *runtimechannelhost.DeliveryR
 		a.clearPresenceStop(ctx, req.EffectID)
 	}
 	call := deliveryCall{req: req, previews: previews}
+	if audio != nil {
+		if tracked {
+			a.deleteStatus(ctx, req)
+		}
+		receipt, okAudio, audioErr := a.deliverAudio(ctx, call, key, tracked, &dest, req.ReplyContext, audio, chunks)
+		if audioErr != nil {
+			return runtimechannelhost.ProviderReceipt{}, audioErr
+		}
+		if okAudio {
+			return receipt, nil
+		}
+	}
 	posted, ok := a.postedMessages(key)
 	if tracked && ok {
 		return a.deliverEdit(ctx, call, key, dest.target, posted, chunks)
@@ -316,6 +339,81 @@ func (a *Adapter) deleteStatus(ctx context.Context, req *runtimechannelhost.Deli
 	if intent == nil || intent.State != effect.StateSucceeded {
 		a.logger.WarnContext(ctx, "status delete failed", "component", "discord")
 	}
+}
+
+func (a *Adapter) audioFallbackToText() bool {
+	return a == nil || a.speech == nil || a.speech.FallbackToText
+}
+
+func (a *Adapter) deliverAudio(ctx context.Context, call deliveryCall, key string, tracked bool, dest *deliveryDestination, replyContext []byte, audio *runtimechannelhost.AudioAttachment, chunks []string) (runtimechannelhost.ProviderReceipt, bool, error) {
+	firstText := ""
+	rest := chunks
+	if len(chunks) > 0 {
+		firstText = chunks[0]
+		rest = chunks[1:]
+	}
+	var replyTo *string
+	if a.shouldQuote(dest) {
+		msgID := dest.messageID
+		replyTo = &msgID
+	}
+	id, err := a.executeAudioPost(ctx, call, dest.target, replyTo, firstText, audio)
+	if err != nil {
+		if a.audioFallbackToText() && len(chunks) > 0 && ctx.Err() == nil {
+			a.logger.WarnContext(ctx, "discord audio delivery failed; falling back to text", "component", "discord", "error", err)
+			return runtimechannelhost.ProviderReceipt{}, false, nil
+		}
+		return runtimechannelhost.ProviderReceipt{}, false, err
+	}
+	ids := []string{id}
+	if len(rest) > 0 {
+		texts, uploads, splitErr := splitUploads(rest, a.cfg.MaxAttachmentBytes)
+		if splitErr != nil {
+			return runtimechannelhost.ProviderReceipt{}, false, splitErr
+		}
+		extraIDs, postErr := a.postChunks(ctx, call, dest.target, replyContext, texts, uploads)
+		if postErr != nil {
+			return runtimechannelhost.ProviderReceipt{}, false, postErr
+		}
+		ids = append(ids, extraIDs...)
+	}
+	receipt := lastReceipt(ids)
+	if tracked {
+		a.rememberPosted(key, ids)
+		a.gate.record(key, receipt)
+	}
+	return receipt, true, nil
+}
+
+func (a *Adapter) executeAudioPost(ctx context.Context, call deliveryCall, channelID string, replyTo *string, text string, audio *runtimechannelhost.AudioAttachment) (string, error) {
+	operation := SendOperation{
+		ChannelID:    channelID,
+		Text:         text,
+		FileName:     audio.FileName,
+		ArtifactID:   audio.ArtifactID,
+		FileMIMEType: audio.MIMEType,
+		Previews:     call.previews,
+	}
+	if replyTo != nil {
+		operation.ReplyTo = *replyTo
+	}
+	request, err := marshalOperation(operation)
+	if err != nil {
+		return "", err
+	}
+	intent, err := a.effects.Execute(ctx, &effect.PrepareRequest{
+		SessionID:      call.req.ConversationID,
+		IdempotencyKey: idempotencyKey(keyBase(call.req), channelID, "a0", audio.ArtifactID),
+		Provider:       ProviderName,
+		Operation:      OpSendMessage,
+		Classification: effect.ClassificationEffectful,
+		Request:        request,
+		EventKind:      effect.EventKindChannelRequested,
+	}, a)
+	if err != nil {
+		return "", deliveryError(ctx, intent, err)
+	}
+	return receiptMessageID(intent)
 }
 
 func (a *Adapter) executePost(ctx context.Context, call deliveryCall, channelID string, replyTo *string, index int, text string, upload *uploadChunk) (string, error) {

@@ -41,13 +41,15 @@ type EffectRunner interface {
 }
 
 type SendOperation struct {
-	ChannelID  string             `json:"channel_id"`
-	Text       string             `json:"text"`
-	ReplyTo    string             `json:"reply_to_message_id,omitempty"`
-	FileName   string             `json:"file_name,omitempty"`
-	FileBody   []byte             `json:"file_body,omitempty"`
-	Components []componentPayload `json:"components,omitempty"`
-	Previews   bool               `json:"previews,omitempty"`
+	ChannelID    string             `json:"channel_id"`
+	Text         string             `json:"text"`
+	ReplyTo      string             `json:"reply_to_message_id,omitempty"`
+	FileName     string             `json:"file_name,omitempty"`
+	FileBody     []byte             `json:"file_body,omitempty"`
+	ArtifactID   string             `json:"artifact_id,omitempty"`
+	FileMIMEType string             `json:"file_mime_type,omitempty"`
+	Components   []componentPayload `json:"components,omitempty"`
+	Previews     bool               `json:"previews,omitempty"`
 }
 
 type editOperation struct {
@@ -149,7 +151,7 @@ func (a *Adapter) invokeSend(ctx context.Context, invocation *effect.Invocation)
 	if err := json.Unmarshal(invocation.Request, &operation); err != nil {
 		return effect.Outcome{}, fault.New(ErrorCodeInvalidArgument, "send request is not decodable")
 	}
-	if operation.ChannelID == "" || operation.Text == "" {
+	if operation.ChannelID == "" || (operation.Text == "" && operation.ArtifactID == "" && len(operation.FileBody) == 0) {
 		return effect.Outcome{}, fault.New(ErrorCodeInvalidArgument, "send request is missing channel or text")
 	}
 	token, err := a.tokenRef.Resolve()
@@ -301,12 +303,19 @@ func (a *Adapter) invokeCreateThread(ctx context.Context, invocation *effect.Inv
 }
 
 func (a *Adapter) postMessage(ctx context.Context, token string, operation *SendOperation) (string, effect.Outcome, error) {
-	body, contentType, err := sendBody(operation, a.account.LinkPreviews && operation.Previews)
-	if err != nil {
-		return "", effect.Outcome{}, err
-	}
 	endpoint := a.restBase + "/channels/" + operation.ChannelID + "/messages"
-	response, outcome, err := a.requestWithRetry(ctx, http.MethodPost, endpoint, token, body, contentType)
+	var response []byte
+	var outcome effect.Outcome
+	var err error
+	if operation.ArtifactID != "" {
+		response, outcome, err = a.postArtifactMessage(ctx, endpoint, token, operation)
+	} else {
+		body, contentType, bodyErr := sendBody(operation, a.account.LinkPreviews && operation.Previews)
+		if bodyErr != nil {
+			return "", effect.Outcome{}, bodyErr
+		}
+		response, outcome, err = a.requestWithRetry(ctx, http.MethodPost, endpoint, token, body, contentType)
+	}
 	if err != nil || !outcome.Succeeded {
 		return "", outcome, err
 	}
@@ -318,6 +327,97 @@ func (a *Adapter) postMessage(ctx context.Context, token string, operation *Send
 		return "", effect.Outcome{Ambiguous: true}, nil
 	}
 	return message.ID, outcome, nil
+}
+
+func (a *Adapter) postArtifactMessage(ctx context.Context, endpoint, token string, operation *SendOperation) ([]byte, effect.Outcome, error) {
+	if a.speech == nil || a.speech.Artifacts == nil {
+		return nil, effect.Outcome{}, fault.New(ErrorCodeDeliveryFailed, "artifact store is not configured for audio delivery")
+	}
+	limited := 0
+	for range sendMaxAttempts {
+		reader, _, err := a.speech.Artifacts.Open(ctx, operation.ArtifactID)
+		if err != nil {
+			return nil, effect.Outcome{}, fault.Wrap(ErrorCodeDeliveryFailed, "audio artifact is not readable", err)
+		}
+		pr, pw := io.Pipe()
+		writer := multipart.NewWriter(pw)
+		contentType := writer.FormDataContentType()
+		go func() {
+			defer func() { _ = reader.Close() }()
+			if writeErr := writeArtifactMultipart(writer, operation, a.account.LinkPreviews && operation.Previews, reader); writeErr != nil {
+				_ = pw.CloseWithError(writeErr)
+				return
+			}
+			_ = pw.CloseWithError(writer.Close())
+		}()
+		status, response, retryAfter, callErr := a.restCallReaderWithTimeout(ctx, sendTimeout, http.MethodPost, endpoint, token, pr, contentType)
+		_ = pr.Close()
+		if callErr != nil {
+			if ctx.Err() != nil {
+				return nil, effect.Outcome{}, ctx.Err()
+			}
+			if isDialError(callErr) {
+				continue
+			}
+			return nil, effect.Outcome{Ambiguous: true}, nil
+		}
+		switch {
+		case status >= 200 && status < 300:
+			return response, effect.Outcome{Succeeded: true}, nil
+		case status == http.StatusTooManyRequests:
+			limited++
+			if limited >= sendMaxAttempts {
+				return nil, effect.Outcome{Ambiguous: true}, nil
+			}
+			delay := retryAfter
+			if delay <= 0 || delay > a.rateCap {
+				delay = a.rateCap
+			}
+			if !sleepContext(ctx, delay) {
+				return nil, effect.Outcome{}, ctx.Err()
+			}
+		case status == http.StatusUnauthorized || status == http.StatusForbidden:
+			return nil, effect.Outcome{Succeeded: false, SafeErrorCode: "discord_unauthorized"}, nil
+		case status == http.StatusNotFound:
+			return nil, effect.Outcome{Succeeded: false, SafeErrorCode: "discord_not_found"}, nil
+		case status >= 400 && status < 500:
+			return nil, effect.Outcome{Succeeded: false, SafeErrorCode: "discord_rejected"}, nil
+		default:
+			return nil, effect.Outcome{Ambiguous: true}, nil
+		}
+	}
+	return nil, effect.Outcome{Ambiguous: true}, nil
+}
+
+func writeArtifactMultipart(writer *multipart.Writer, operation *SendOperation, linkPreviews bool, content io.Reader) error {
+	message := map[string]any{
+		"content":          operation.Text,
+		"allowed_mentions": map[string]any{"parse": []string{}},
+	}
+	suppressEmbedsUnlessOptedIn(message, linkPreviews)
+	if operation.ReplyTo != "" {
+		message["message_reference"] = map[string]any{"message_id": operation.ReplyTo}
+	}
+	if len(operation.Components) > 0 {
+		message["components"] = operation.Components
+	}
+	payload, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
+	if err := writer.WriteField("payload_json", string(payload)); err != nil {
+		return err
+	}
+	fileName := operation.FileName
+	if strings.TrimSpace(fileName) == "" {
+		fileName = "reply.ogg"
+	}
+	part, err := writer.CreateFormFile("files[0]", fileName)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(part, content)
+	return err
 }
 
 func (a *Adapter) patchMessage(ctx context.Context, token string, operation *editOperation) (effect.Outcome, error) {
@@ -433,11 +533,18 @@ func (a *Adapter) restCall(ctx context.Context, method, endpoint, token string, 
 }
 
 func (a *Adapter) restCallWithTimeout(ctx context.Context, timeout time.Duration, method, endpoint, token string, body []byte, contentType string) (status int, response []byte, retryAfter time.Duration, err error) {
-	call, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	var reader io.Reader = http.NoBody
 	if len(body) > 0 {
 		reader = bytes.NewReader(body)
+	}
+	return a.restCallReaderWithTimeout(ctx, timeout, method, endpoint, token, reader, contentType)
+}
+
+func (a *Adapter) restCallReaderWithTimeout(ctx context.Context, timeout time.Duration, method, endpoint, token string, reader io.Reader, contentType string) (status int, response []byte, retryAfter time.Duration, err error) {
+	call, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if reader == nil {
+		reader = http.NoBody
 	}
 	req, err := http.NewRequestWithContext(call, method, endpoint, reader)
 	if err != nil {

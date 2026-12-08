@@ -9,11 +9,15 @@ import (
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
 
-const MaxImageEnvelopeBytes = 1 << 20
+const (
+	MaxImageEnvelopeBytes = 1 << 20
+	MaxAudioEnvelopeBytes = 4096
+)
 
 type Part struct {
 	Text   string          `json:"text"`
 	Image  json.RawMessage `json:"image,omitempty"`
+	Audio  json.RawMessage `json:"audio,omitempty"`
 	Source string          `json:"source,omitempty"`
 	Detail string          `json:"detail,omitempty"`
 }
@@ -110,14 +114,21 @@ func (p *Part) Validate() error {
 	if p == nil {
 		return invalidArgument("turn part must not be nil")
 	}
-	if len(p.Image) == 0 {
-		return nil
+	if len(p.Image) > 0 {
+		if len(p.Image) > MaxImageEnvelopeBytes {
+			return invalidArgument("image reference exceeds the size bound")
+		}
+		if !json.Valid(p.Image) {
+			return invalidArgument("image reference is not valid json")
+		}
 	}
-	if len(p.Image) > MaxImageEnvelopeBytes {
-		return invalidArgument("image reference exceeds the size bound")
-	}
-	if !json.Valid(p.Image) {
-		return invalidArgument("image reference is not valid json")
+	if len(p.Audio) > 0 {
+		if len(p.Audio) > MaxAudioEnvelopeBytes {
+			return invalidArgument("audio reference exceeds the size bound")
+		}
+		if !json.Valid(p.Audio) {
+			return invalidArgument("audio reference is not valid json")
+		}
 	}
 	return nil
 }

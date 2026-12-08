@@ -23,6 +23,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/speech"
+	"github.com/anggasct/aura/internal/platform/storage"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/vision"
@@ -76,6 +78,15 @@ type threadRoute struct {
 	persona string
 }
 
+type SpeechDeps struct {
+	Intake          *speech.Intake
+	STT             speech.SpeechToTextPort
+	Artifacts       storage.ArtifactStore
+	VoiceNotes      bool
+	DefaultLanguage string
+	FallbackToText  bool
+}
+
 type Deps struct {
 	Config                *Config
 	Account               *Account
@@ -90,6 +101,8 @@ type Deps struct {
 	Commands              *command.Dispatcher
 	SecretVault           *secret.Vault
 	Vision                *vision.Service
+	Speech                *SpeechDeps
+	MediaClient           *http.Client
 	Access                *access.Settings
 	OwnerLocation         *time.Location
 	Transport             http.RoundTripper
@@ -150,6 +163,8 @@ type Adapter struct {
 	admitted              func(ctx context.Context, class principal.Class)
 	dropped               func(ctx context.Context, reason string)
 	images                atomic.Pointer[vision.Service]
+	speech                *SpeechDeps
+	mediaHTTP             *http.Client
 	gate                  *editGate
 	postedMu              sync.Mutex
 	posted                map[string][]string
@@ -286,6 +301,8 @@ func New(deps *Deps) (*Adapter, error) {
 		gatewayURL:            gatewayURL,
 		restBase:              discordRestBase,
 		httpClient:            &http.Client{Timeout: mediaTimeout, Transport: deps.Transport},
+		speech:                deps.Speech,
+		mediaHTTP:             deps.MediaClient,
 		gate:                  newEditGate(time.Duration(deps.Config.MinEditInterval)),
 		posted:                map[string][]string{},
 		holds:                 map[string]time.Time{},

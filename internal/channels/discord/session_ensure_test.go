@@ -18,6 +18,7 @@ func newAdmitAdapter(t *testing.T, sink *memorySink, sessions SessionEnsurer) *A
 	}
 	adapter.selfID = "999"
 	adapter.sink = sink
+	adapter.mediaHTTP = &http.Client{Timeout: mediaDownloadTimeout}
 	return adapter
 }
 

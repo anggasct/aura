@@ -87,7 +87,11 @@ func (c *botClient) call(ctx context.Context, token, method string, payload, res
 }
 
 func (c *botClient) doRequest(ctx context.Context, token, method, contentType string, body []byte, result any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+token+"/"+method, bytes.NewReader(body))
+	return c.doRequestReader(ctx, token, method, contentType, bytes.NewReader(body), result)
+}
+
+func (c *botClient) doRequestReader(ctx context.Context, token, method, contentType string, body io.Reader, result any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+token+"/"+method, body)
 	if err != nil {
 		return fault.New(ErrorCodeConnectionFailed, fmt.Sprintf("bot api %s request is not constructible", method))
 	}
@@ -224,6 +228,7 @@ type mediaFile struct {
 	FileName string `json:"file_name,omitempty"`
 	Width    int    `json:"width,omitempty"`
 	Height   int    `json:"height,omitempty"`
+	Duration int    `json:"duration,omitempty"`
 }
 
 type messageEntity struct {
@@ -341,6 +346,16 @@ type sendDocumentRequest struct {
 	FileBody        []byte
 }
 
+type sendAudioMediaRequest struct {
+	ChatID          int64
+	MessageThreadID int64
+	Caption         string
+	Duration        int
+	ReplyTo         int64
+	FileName        string
+	Audio           io.Reader
+}
+
 type editMessageCaptionRequest struct {
 	ChatID          int64           `json:"chat_id"`
 	MessageID       int64           `json:"message_id"`
@@ -450,6 +465,74 @@ func (c *botClient) sendDocument(ctx context.Context, token string, req *sendDoc
 	var sent sentMessage
 	err = c.doRequest(ctx, token, "sendDocument", writer.FormDataContentType(), upload.Bytes(), &sent)
 	return sent, err
+}
+
+func (c *botClient) sendVoice(ctx context.Context, token string, req *sendAudioMediaRequest) (sentMessage, error) {
+	return c.sendAudioMedia(ctx, token, "sendVoice", "voice", req)
+}
+
+func (c *botClient) sendAudio(ctx context.Context, token string, req *sendAudioMediaRequest) (sentMessage, error) {
+	return c.sendAudioMedia(ctx, token, "sendAudio", "audio", req)
+}
+
+func (c *botClient) sendAudioMedia(ctx context.Context, token, method, field string, req *sendAudioMediaRequest) (sentMessage, error) {
+	if req == nil || req.Audio == nil {
+		return sentMessage{}, fault.New(ErrorCodeInvalidArgument, "bot api "+method+" audio stream must not be nil")
+	}
+	pr, pw := io.Pipe()
+	writer := multipart.NewWriter(pw)
+	contentType := writer.FormDataContentType()
+	go func() {
+		if err := writeAudioMediaMultipart(writer, field, req); err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		_ = pw.CloseWithError(writer.Close())
+	}()
+	var sent sentMessage
+	err := c.doRequestReader(ctx, token, method, contentType, pr, &sent)
+	_ = pr.Close()
+	return sent, err
+}
+
+func writeAudioMediaMultipart(writer *multipart.Writer, field string, req *sendAudioMediaRequest) error {
+	if err := writer.WriteField("chat_id", strconv.FormatInt(req.ChatID, 10)); err != nil {
+		return err
+	}
+	if req.MessageThreadID != 0 {
+		if err := writer.WriteField("message_thread_id", strconv.FormatInt(req.MessageThreadID, 10)); err != nil {
+			return err
+		}
+	}
+	if req.Duration > 0 {
+		if err := writer.WriteField("duration", strconv.Itoa(req.Duration)); err != nil {
+			return err
+		}
+	}
+	if req.Caption != "" {
+		if err := writer.WriteField("caption", req.Caption); err != nil {
+			return err
+		}
+	}
+	if req.ReplyTo != 0 {
+		raw, err := json.Marshal(replyParameters{MessageID: req.ReplyTo, AllowSendingWithoutReply: true})
+		if err != nil {
+			return err
+		}
+		if err := writer.WriteField("reply_parameters", string(raw)); err != nil {
+			return err
+		}
+	}
+	fileName := req.FileName
+	if strings.TrimSpace(fileName) == "" {
+		fileName = field + ".ogg"
+	}
+	part, err := writer.CreateFormFile(field, fileName)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(part, req.Audio)
+	return err
 }
 
 func (c *botClient) editMessageCaption(ctx context.Context, token string, req *editMessageCaptionRequest) error {
