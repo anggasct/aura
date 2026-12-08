@@ -80,7 +80,7 @@ func (s *SQLiteStore) Get(ctx context.Context, scope string) (Preference, bool, 
 	}
 	var pref Preference
 	var updatedRaw string
-	err := s.db.QueryRowContext(ctx,
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
 		`SELECT scope, reply_mode, tts_voice, stt_language, updated_at FROM voice_preference WHERE scope = ?`,
 		scope,
 	).Scan(&pref.Scope, &pref.ReplyMode, &pref.TTSVoice, &pref.STTLanguage, &updatedRaw)
@@ -120,7 +120,7 @@ func (s *SQLiteStore) Upsert(ctx context.Context, pref *Preference) (Preference,
 		return Preference{}, errorf(ErrorCodeInvalidArgument, "stt_language exceeds %d bytes", maxLangBytes)
 	}
 	updatedAt := s.now().UTC()
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
 		`INSERT INTO voice_preference (scope, reply_mode, tts_voice, stt_language, updated_at)
 		 VALUES (?, ?, ?, ?, ?)
 		 ON CONFLICT(scope) DO UPDATE SET
@@ -145,7 +145,7 @@ func (s *SQLiteStore) List(ctx context.Context) ([]Preference, error) {
 	if s == nil || s.db == nil {
 		return nil, errorf(ErrorCodeStorage, "voice store is not initialized")
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
 		`SELECT scope, reply_mode, tts_voice, stt_language, updated_at FROM voice_preference ORDER BY scope ASC`,
 	)
 	if err != nil {
@@ -174,7 +174,7 @@ func (s *SQLiteStore) DeleteSessionScope(ctx context.Context, sessionID string) 
 	if s == nil || s.db == nil || strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM voice_preference WHERE scope = ?`, ScopeSessionPrefix+strings.TrimSpace(sessionID))
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `DELETE FROM voice_preference WHERE scope = ?`, ScopeSessionPrefix+strings.TrimSpace(sessionID))
 	if err != nil {
 		return wrapf(ErrorCodeStorage, err, "delete session voice preference")
 	}

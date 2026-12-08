@@ -131,6 +131,7 @@ const (
 	MessageCommandSummaryTodo          = "command_summary_todo"
 	MessageCommandSummaryProactive     = "command_summary_proactive"
 	MessageCommandSummaryGoals         = "command_summary_goals"
+	MessageCommandSummaryVoice         = "command_summary_voice"
 	MessageApprovalSummary             = "approval_summary"
 	MessageApprovalActionExec          = "approval_action_exec"
 	MessageApprovalActionCodeExecute   = "approval_action_code_execute"
@@ -312,6 +313,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryTodo:          "Inspect or clear the session todo checklist",
 		MessageCommandSummaryProactive:     "Manage proactive checks, briefs, triggers, and budget",
 		MessageCommandSummaryGoals:         "Manage lasting owner goals, plans, approval envelopes, and execution status",
+		MessageCommandSummaryVoice:         "Inspect voice configuration, transcribe audio, synthesize speech, and manage spoken reply preferences",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "run a command",
 		MessageApprovalActionCodeExecute:   "run code",
@@ -437,6 +439,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryTodo:          "Lihat atau bersihkan daftar todo sesi aktif",
 		MessageCommandSummaryProactive:     "Kelola pemeriksaan proaktif, ringkasan, pemicu, dan anggaran",
 		MessageCommandSummaryGoals:         "Kelola tujuan jangka panjang, rencana, amplop persetujuan, dan status eksekusi",
+		MessageCommandSummaryVoice:         "Lihat konfigurasi suara, transkripsi audio, sintesis ucapan, dan atur preferensi balasan suara",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "menjalankan perintah",
 		MessageApprovalActionCodeExecute:   "menjalankan kode",
