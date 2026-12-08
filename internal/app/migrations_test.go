@@ -497,7 +497,7 @@ func TestSchemaOwnersRegisteredAndForeignKeysValid(t *testing.T) {
 	owners := Schemas()
 	wantOwners := []string{
 		"turn", "durable", "effect", "usage", "principal", "model", "storage", "webhook", "knowledge", "memory", "profile",
-		"schedule", "broadcast", "workflow", "handoff", "skills", "plugin", "child", "persona_eval", "channel_resume", "telegram", "email", "operation", "workspace", "mcp", "limitation", "shellexec", "capability_eval", "commandcenter", "security", "proactive", "goals", "staff",
+		"schedule", "broadcast", "workflow", "handoff", "skills", "plugin", "child", "persona_eval", "channel_resume", "telegram", "email", "operation", "workspace", "mcp", "limitation", "shellexec", "capability_eval", "commandcenter", "security", "proactive", "goals", "staff", "voice",
 	}
 	gotOwners := make([]string, 0, len(owners))
 	for _, owner := range owners {
@@ -544,8 +544,8 @@ func TestSchemaOwnersRegisteredAndForeignKeysValid(t *testing.T) {
 			}
 		}
 	}
-	if len(tableOwners) != 103 {
-		t.Fatalf("owned tables = %d, want 103", len(tableOwners))
+	if len(tableOwners) != 104 {
+		t.Fatalf("owned tables = %d, want 104", len(tableOwners))
 	}
 	finalTables := listSchemaObjectsByType(t, db, "table")
 	for _, tbl := range finalTables {

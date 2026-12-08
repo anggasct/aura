@@ -46,6 +46,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
+	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
@@ -64,6 +65,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/security"
 	securityops "github.com/anggasct/aura/internal/platform/security/ops"
+	"github.com/anggasct/aura/internal/platform/speech"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
@@ -184,7 +186,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -318,6 +320,9 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	}
 	if err := os.WriteFile(filepath.Join(workspaceDir, "sample-workflow.yaml"), []byte(validWorkflowYAML), 0o600); err != nil {
 		t.Fatalf("write ws workflow yaml: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workspaceDir, "sample-audio.ogg"), minimalVoiceOggFixture(), 0o600); err != nil {
+		t.Fatalf("write ws audio sample: %v", err)
 	}
 
 	skillsRoot := t.TempDir()
@@ -817,6 +822,22 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 			storageOperations := storageops.NewOperations(&storageops.OperationDeps{DB: db})
 			turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db, Clock: clock})
+			voiceIntake, err := speech.NewIntake(&speech.IntakeOptions{TempDir: t.TempDir()})
+			if err != nil {
+				t.Fatalf("speech.NewIntake: %v", err)
+			}
+			voiceMod, err := voice.New(&voice.ModuleDeps{
+				Config:  speech.Default(),
+				DB:      db,
+				Intake:  voiceIntake,
+				STT:     &rulesStubSpeech{},
+				TTS:     &rulesStubSpeech{audio: minimalVoiceOggFixture()},
+				TempDir: t.TempDir(),
+				Now:     clock.Now,
+			})
+			if err != nil {
+				t.Fatalf("voice.New: %v", err)
+			}
 			bindings := slices.Concat(
 				auraBindings(nil, capability.Report{}, nil),
 				agentOperations.Bindings(),
@@ -851,6 +872,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				storageOperations.Bindings(),
 				syncOperations.Bindings(),
 				usageOperations.Bindings(),
+				voiceMod.Bindings(),
 				workflowOperations.Bindings(),
 				workspaceOperations.Bindings(),
 			)
@@ -957,7 +979,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		AnswerCards: answer,
 
 		WithDiscovery: true,
-		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors(), proactive.Behaviors(), goals.Behaviors()),
+		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors(), proactive.Behaviors(), goals.Behaviors(), voice.Behaviors()),
 	})
 	registrations := rig.Registry.Tools()
 	for i := range registrations {
@@ -1122,6 +1144,10 @@ var registrySampleInput = map[string]string{
 	"aura_usage_prices":           `{}`,
 	"aura_usage_reconcile":        `{}`,
 	"aura_usage_status":           `{}`,
+	"aura_voice_configure":        `{"scope":"global","reply_mode":"inbound_voice","tts_voice":"alloy","stt_language":"en"}`,
+	"aura_voice_speak":            `{"text":"Hello from Aura"}`,
+	"aura_voice_status":           `{}`,
+	"aura_voice_transcribe":       `{"source":"sample-audio.ogg"}`,
 	"aura_workflow_proposals":     `{}`,
 	"aura_workflow_propose":       `{"spec":{"goal":"Summarize news","steps":[{"id":"approve","executor":{"kind":"approval"}}]}}`,
 	"aura_workflow_runs":          `{}`,

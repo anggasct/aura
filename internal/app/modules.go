@@ -75,6 +75,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
+	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	policyapproval "github.com/anggasct/aura/internal/platform/approval"
@@ -96,6 +97,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/server"
+	"github.com/anggasct/aura/internal/platform/speech"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -3381,10 +3384,123 @@ func runRetentionSweepOnce(ctx context.Context, cfg *appconfig.Config, db *sql.D
 		}
 	}
 	if db != nil {
+		if err := pruneExpiredAudioArtifacts(ctx, cfg, db, artifactRoot, logger, now); err != nil {
+			logger.WarnContext(ctx, "audio artifact retention sweep failed", "component", "voice", "error", err)
+		}
 		if err := pruneEffectJournal(ctx, db, logger, now); err != nil {
 			logger.WarnContext(ctx, "effect retention sweep failed", "component", "effect", "error", err)
 		}
 	}
+}
+
+func listExpiredAudioArtifactIDs(ctx context.Context, db *sql.DB, cutoff time.Time) ([]string, error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT ar.id
+		 FROM artifact_ref ar
+		 JOIN blob b ON b.digest = ar.blob_digest
+		 WHERE b.media_type LIKE 'audio/%'
+		   AND ar.created_at < ?`,
+		sqlite.FormatTime(cutoff),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var expired []string
+	for rows.Next() {
+		var id string
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			return nil, scanErr
+		}
+		expired = append(expired, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return expired, nil
+}
+
+func pruneExpiredAudioArtifacts(ctx context.Context, cfg *appconfig.Config, db *sql.DB, artifactRoot string, logger *slog.Logger, now time.Time) error {
+	if cfg == nil || db == nil {
+		return nil
+	}
+	retention := time.Duration(cfg.Speech.VoiceNotes.Retention)
+	if retention <= 0 {
+		return nil
+	}
+	expired, err := listExpiredAudioArtifactIDs(ctx, db, now.UTC().Add(-retention))
+	if err != nil {
+		return err
+	}
+	if len(expired) == 0 {
+		return nil
+	}
+	store := storage.NewArtifactStore(db, artifactRoot, int64(cfg.Storage.ArtifactQuota))
+	unlinked := 0
+	for _, id := range expired {
+		if unlinkErr := store.Unlink(ctx, id); unlinkErr != nil {
+			return unlinkErr
+		}
+		unlinked++
+	}
+	if artifactRoot != "" {
+		if _, err := storage.Collect(ctx, db, artifactRoot, now.UTC()); err != nil {
+			return err
+		}
+	}
+	if logger != nil && unlinked > 0 {
+		logger.InfoContext(ctx, "audio artifact retention sweep", "component", "voice", "unlinked", unlinked)
+	}
+	return nil
+}
+
+func buildSpeechAndVoice(cfg *appconfig.Config, db *sql.DB, artifactRoot string, ledger *usage.Ledger, mp metric.MeterProvider, logger *slog.Logger) (*voice.Module, *speech.Intake, *speech.Service, error) {
+	if cfg == nil {
+		defaultCfg := appconfig.Default()
+		cfg = &defaultCfg
+	}
+	var artifacts storage.ArtifactStore
+	if db != nil && strings.TrimSpace(artifactRoot) != "" {
+		artifacts = storage.NewArtifactStore(db, artifactRoot, int64(cfg.Storage.ArtifactQuota))
+	}
+	tmpDir := ""
+	if strings.TrimSpace(artifactRoot) != "" {
+		tmpDir = filepath.Join(filepath.Dir(artifactRoot), "tmp")
+	}
+	intake, err := speech.NewIntake(&speech.IntakeOptions{
+		Config:    cfg.Speech.VoiceNotes,
+		Artifacts: artifacts,
+		TempDir:   tmpDir,
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var meter metric.Meter
+	if mp != nil {
+		meter = mp.Meter("github.com/anggasct/aura/internal/platform/speech")
+	}
+	speechSvc, err := speech.NewService(&speech.ServiceOptions{
+		Config: cfg.Speech,
+		Ledger: ledger,
+		Meter:  meter,
+		Logger: logger,
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	mod, err := voice.New(&voice.ModuleDeps{
+		Config:  cfg.Speech,
+		DB:      db,
+		Intake:  intake,
+		STT:     speechSvc,
+		TTS:     speechSvc,
+		TempDir: tmpDir,
+		Logger:  logger,
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return mod, intake, speechSvc, nil
 }
 
 func pruneEffectJournal(ctx context.Context, db *sql.DB, logger *slog.Logger, now time.Time) error {
@@ -3555,18 +3671,20 @@ func newEmailHandoffNotifier(adapters []approvalAdapter) email.HandoffNotifier {
 }
 
 type channelBuildContext struct {
-	cfg          *appconfig.Config
-	router       *auraagent.Router
-	db           *sql.DB
-	artifactRoot string
-	visionSvc    *vision.Service
-	owners       *principal.Resolver
-	principalRec *telemetry.PrincipalRecorder
-	accessRec    *telemetry.AccessRecorder
-	ingressRec   *telemetry.IngressRecorder
-	runs         *erasureRuns
-	commands     *command.Dispatcher
-	logger       *slog.Logger
+	cfg           *appconfig.Config
+	router        *auraagent.Router
+	db            *sql.DB
+	artifactRoot  string
+	visionSvc     *vision.Service
+	speechIntake  *speech.Intake
+	speechService *speech.Service
+	owners        *principal.Resolver
+	principalRec  *telemetry.PrincipalRecorder
+	accessRec     *telemetry.AccessRecorder
+	ingressRec    *telemetry.IngressRecorder
+	runs          *erasureRuns
+	commands      *command.Dispatcher
+	logger        *slog.Logger
 }
 
 type serverChannelResult struct {
@@ -3580,6 +3698,14 @@ type serverChannelResult struct {
 }
 
 func buildServerChannels(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, visionSvc ...*vision.Service) (serverChannelResult, error) {
+	var sharedVision *vision.Service
+	if len(visionSvc) > 0 {
+		sharedVision = visionSvc[0]
+	}
+	return buildServerChannelsWithSpeech(cfg, router, db, artifactRoot, mp, runs, commands, logger, sharedVision, nil, nil)
+}
+
+func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, sharedVision *vision.Service, speechIntake *speech.Intake, speechService *speech.Service) (serverChannelResult, error) {
 	accessRecorder, err := telemetry.NewAccessRecorder(mp)
 	if err != nil {
 		return serverChannelResult{}, err
@@ -3588,10 +3714,6 @@ func buildServerChannels(cfg *appconfig.Config, router *auraagent.Router, db *sq
 	anyEnabled := cfg != nil && (cfg.Channels.Discord.Enabled || cfg.Channels.Telegram.Enabled || cfg.Channels.Email.Enabled)
 	var bc *channelBuildContext
 	if anyEnabled {
-		var sharedVision *vision.Service
-		if len(visionSvc) > 0 {
-			sharedVision = visionSvc[0]
-		}
 		if sharedVision == nil {
 			sharedVision = newVisionService(cfg, db, artifactRoot)
 		}
@@ -3599,6 +3721,8 @@ func buildServerChannels(cfg *appconfig.Config, router *auraagent.Router, db *sq
 		if err != nil {
 			return serverChannelResult{}, err
 		}
+		bc.speechIntake = speechIntake
+		bc.speechService = speechService
 		discordPorts, discordChecks, discordApprovers, err := buildDiscordAdapters(bc)
 		if err != nil {
 			return serverChannelResult{}, err
@@ -3728,6 +3852,17 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 	approvers := make([]approvalAdapter, 0, len(bc.cfg.Channels.Discord.Accounts))
 	for i := range bc.cfg.Channels.Discord.Accounts {
 		settings := channelAccessSettings(bc.cfg, bc.db, bc.accessRec, bc.runs)
+		var discordSpeech *discord.SpeechDeps
+		if bc.speechIntake != nil && bc.speechService != nil {
+			discordSpeech = &discord.SpeechDeps{
+				Intake:          bc.speechIntake,
+				STT:             bc.speechService,
+				Artifacts:       storage.NewArtifactStore(bc.db, bc.artifactRoot, int64(bc.cfg.Storage.ArtifactQuota)),
+				VoiceNotes:      bc.cfg.Speech.VoiceNotes.Enabled,
+				DefaultLanguage: bc.cfg.Speech.VoiceNotes.DefaultLanguage,
+				FallbackToText:  bc.cfg.Speech.TTS.FallbackToText,
+			}
+		}
 		adapter, err := buildDiscordAdapter(bc.cfg, &bc.cfg.Channels.Discord.Accounts[i], bc.db, bc.artifactRoot, &discord.Deps{
 			Logger:            bc.logger,
 			PrincipalResolver: bc.owners,
@@ -3736,6 +3871,7 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 			Commands:          bc.commands,
 			OwnerLocation:     ownerLoc,
 			Vision:            bc.visionSvc,
+			Speech:            discordSpeech,
 			OnAdmitted: func(ctx context.Context, class principal.Class) {
 				bc.principalRec.Admitted(ctx, string(class), principal.ChannelDiscord)
 			},
@@ -3787,9 +3923,21 @@ func buildTelegramAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channe
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	mediaStore, err := media.NewArtifactStore(storage.NewArtifactStore(bc.db, bc.artifactRoot, int64(bc.cfg.Storage.ArtifactQuota)))
+	artifactStore := storage.NewArtifactStore(bc.db, bc.artifactRoot, int64(bc.cfg.Storage.ArtifactQuota))
+	mediaStore, err := media.NewArtifactStore(artifactStore)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	var telegramSpeech *telegram.SpeechDeps
+	if bc.speechIntake != nil && bc.speechService != nil {
+		telegramSpeech = &telegram.SpeechDeps{
+			Intake:          bc.speechIntake,
+			STT:             bc.speechService,
+			Artifacts:       artifactStore,
+			VoiceNotes:      bc.cfg.Speech.VoiceNotes.Enabled,
+			DefaultLanguage: bc.cfg.Speech.VoiceNotes.DefaultLanguage,
+			FallbackToText:  bc.cfg.Speech.TTS.FallbackToText,
+		}
 	}
 	vault := appconfig.BuildSecretVault(bc.cfg)
 	ledger := turnstore.NewDedupeStore(bc.db)
@@ -3817,6 +3965,7 @@ func buildTelegramAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channe
 			SecretVault:       vault,
 			Media:             mediaStore,
 			Vision:            visionSvc,
+			Speech:            telegramSpeech,
 			UpdateLedger:      ledger,
 			Access:            &settings,
 			OwnerLocation:     ownerLoc,

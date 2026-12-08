@@ -39,6 +39,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - sync: Synchronize reviewed text assets with a Git remote: doctor, run?, status
 - todo: Inspect or clear the session todo checklist: show (owner), clear (owner)
 - usage: Inspect model spend, entries, prices, and reconcile reservations: status, entries, prices, reconcile?
+- voice: Inspect voice configuration, transcribe audio, synthesize speech, and manage spoken reply preferences: status, configure?, transcribe?, speak?
 - workflow: Validate and run declarative workflows: approve (owner), cancel, definitions, inspect, proposal approve (owner), proposal reject (owner), proposal show, proposals, propose?, runs, save-routine?, signal (owner), start, validate
 - workspace: Inspect and clear workspace taint records: untaint (host)
 # Running on its own
@@ -46,3 +47,4 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - limitations: failed tools, missing capabilities, and turn errors are recorded automatically in the limitation journal (limitations group).
 - memory: past conversations are recalled into your context when they match (memory group).
 - proactive: periodic checks, briefs, and triggers run on a separate budget when enabled (proactive group).
+- voice: voice notes transcribe into untrusted input and optional spoken replies respect voice preferences (voice group).

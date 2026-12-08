@@ -326,6 +326,10 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 	storageOperations := storageops.NewOperations(nil)
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db})
+	voiceMod, _, _, err := buildSpeechAndVoice(&proactiveCfg, db, t.TempDir(), nil, nil, nil)
+	if err != nil {
+		t.Fatalf("buildSpeechAndVoice: %v", err)
+	}
 	bindings := slices.Concat(
 		auraBindings(nil, capability.Report{}, nil),
 		agentOps.Bindings(),
@@ -360,6 +364,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		storageOperations.Bindings(),
 		gitsync.NewOperations(nil).Bindings(),
 		usageOps.Bindings(),
+		voiceMod.Bindings(),
 		workflow.UnavailableOperations().Bindings(),
 		workspaceOperations.Bindings(),
 	)
@@ -395,8 +400,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 183 {
-		t.Fatalf("registered definitions = %d, want 183", len(definitions))
+	if len(definitions) != 187 {
+		t.Fatalf("registered definitions = %d, want 187", len(definitions))
 	}
 
 	catalog := toolCatalog{}

@@ -42,6 +42,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
+	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
@@ -220,6 +221,7 @@ func operationCatalogs() []operation.Catalog {
 		gitsync.Catalog(),
 		plan.TodoCatalog(),
 		usage.Catalog(),
+		voice.Catalog(),
 		workflow.Catalog(),
 		workspaceops.Catalog(),
 	}
@@ -1053,6 +1055,10 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		Compactor: sessionCompactorOrNil(compactionMod),
 		Logger:    a.logger,
 	})
+	voiceMod, _, _, err := buildSpeechAndVoice(cfg, a.db, artifactRoot, usageLedger, nil, a.logger)
+	if err != nil {
+		return nil, err
+	}
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
 		approvalOperations.Bindings(),
@@ -1087,6 +1093,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		storageOperations.Bindings(),
 		syncOperations.Bindings(),
 		usageOperations.Bindings(),
+		voiceMod.Bindings(),
 		workflowOperations.Bindings(),
 		workspaceOperations.Bindings(),
 	)

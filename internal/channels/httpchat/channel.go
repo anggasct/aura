@@ -26,6 +26,7 @@ type Deps struct {
 	ApprovalResolver      durable.ApprovalResolver
 	ClarificationStore    durable.ClarificationStore
 	ClarificationResolver durable.ClarificationResolver
+	Speech                *SpeechDeps
 	AnswerTexts           func(events []turn.Event) []string
 	ShutdownGrace         time.Duration
 	Logger                *slog.Logger
@@ -46,6 +47,7 @@ func New(deps *Deps) (*Server, error) {
 		Evals:              deps.Access.Evals,
 		Handoffs:           deps.Access.Handoffs,
 		Approvals:          deps.Approvals,
+		Speech:             deps.Speech,
 		Denied:             deps.Access.Denied,
 		AnswerTexts:        deps.AnswerTexts,
 		MaxHistoryMessages: deps.Config.MaxHistoryMessages,
