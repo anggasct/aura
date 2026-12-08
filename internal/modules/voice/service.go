@@ -276,7 +276,7 @@ func (s *Service) TranscribeFile(ctx context.Context, req *TranscribeFileRequest
 		Persist:          strings.TrimSpace(req.SessionID) != "",
 	})
 	if err != nil {
-		return TranscribeResult{}, err
+		return TranscribeResult{}, translateSpeechError(err, ErrorCodeTranscriptionFailed)
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return TranscribeResult{}, wrapf(ErrorCodeTranscriptionFailed, err, "rewind spooled audio")
@@ -302,7 +302,7 @@ func (s *Service) TranscribeFile(ctx context.Context, req *TranscribeFileRequest
 		Budget:     req.Budget,
 	})
 	if err != nil {
-		return TranscribeResult{}, err
+		return TranscribeResult{}, translateSpeechError(err, ErrorCodeTranscriptionFailed)
 	}
 	durationMS := verified.DurationMS
 	if transcript.DurationMS > 0 {
@@ -354,7 +354,7 @@ func (s *Service) Speak(ctx context.Context, req *SpeakRequest) (SpeakResult, er
 		Budget:     req.Budget,
 	})
 	if err != nil {
-		return SpeakResult{}, err
+		return SpeakResult{}, translateSpeechError(err, ErrorCodeSynthesisFailed)
 	}
 	defer func() { _ = stream.Body.Close() }()
 	verified, err := s.intake.Ingest(ctx, &speech.IngestRequest{

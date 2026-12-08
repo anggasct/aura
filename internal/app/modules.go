@@ -3090,6 +3090,7 @@ func erasureParticipants(db *sql.DB) ([]principal.Eraser, error) {
 		memoryEraser,
 		sessionApprovals,
 		workspace.NewTaintEraser(db, turns),
+		voice.NewSessionEraser(db, turns),
 		turnstore.NewSessionEraser(db, false),
 		runSessionApprovals,
 		turnstore.NewSessionEraser(db, true),
@@ -3480,10 +3481,11 @@ func buildSpeechAndVoice(cfg *appconfig.Config, db *sql.DB, artifactRoot string,
 		meter = mp.Meter("github.com/anggasct/aura/internal/platform/speech")
 	}
 	speechSvc, err := speech.NewService(&speech.ServiceOptions{
-		Config: cfg.Speech,
-		Ledger: ledger,
-		Meter:  meter,
-		Logger: logger,
+		Config:  cfg.Speech,
+		Ledger:  ledger,
+		Meter:   meter,
+		TempDir: tmpDir,
+		Logger:  logger,
 	})
 	if err != nil {
 		return nil, nil, nil, err

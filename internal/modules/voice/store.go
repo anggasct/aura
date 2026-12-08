@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
@@ -166,4 +168,56 @@ func (s *SQLiteStore) List(ctx context.Context) ([]Preference, error) {
 		return nil, wrapf(ErrorCodeStorage, err, "iterate voice preferences")
 	}
 	return out, nil
+}
+
+func (s *SQLiteStore) DeleteSessionScope(ctx context.Context, sessionID string) error {
+	if s == nil || s.db == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM voice_preference WHERE scope = ?`, ScopeSessionPrefix+strings.TrimSpace(sessionID))
+	if err != nil {
+		return wrapf(ErrorCodeStorage, err, "delete session voice preference")
+	}
+	return nil
+}
+
+type SessionLister interface {
+	SessionIDs(ctx context.Context, principalID string, runs bool) ([]string, error)
+}
+
+type SessionEraser struct {
+	db       *sql.DB
+	sessions SessionLister
+}
+
+func NewSessionEraser(db *sql.DB, sessions SessionLister) *SessionEraser {
+	return &SessionEraser{db: db, sessions: sessions}
+}
+
+func (e *SessionEraser) ErasePrincipal(ctx context.Context, state *principal.ErasureState) error {
+	if e == nil || e.db == nil || e.sessions == nil || state == nil {
+		return nil
+	}
+	scope := state.Scope()
+	if !scope.Apply {
+		return nil
+	}
+	normal, err := e.sessions.SessionIDs(ctx, scope.PrincipalID, false)
+	if err != nil {
+		return fmt.Errorf("voice: list principal sessions: %w", err)
+	}
+	runs, err := e.sessions.SessionIDs(ctx, scope.PrincipalID, true)
+	if err != nil {
+		return fmt.Errorf("voice: list principal run sessions: %w", err)
+	}
+	store, err := NewSQLiteStore(e.db, nil)
+	if err != nil {
+		return err
+	}
+	for _, id := range append(normal, runs...) {
+		if err := store.DeleteSessionScope(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

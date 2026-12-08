@@ -2531,6 +2531,7 @@ func (b *build) buildProbe() error {
 			deps.Speech = &httpchat.SpeechDeps{
 				Intake:          b.speechIntake,
 				STT:             b.speechService,
+				Artifacts:       b.artifacts,
 				VoiceNotes:      cfg.Speech.VoiceNotes.Enabled,
 				DefaultLanguage: cfg.Speech.VoiceNotes.DefaultLanguage,
 			}
