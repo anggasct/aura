@@ -23,6 +23,7 @@ type RuntimeStatus struct {
 	Running          bool
 	Drift            []string
 	Auth             ErrorCode
+	AuthKind         string
 	Backend          ErrorCode
 	CircuitState     resilience.CircuitState
 	Quarantined      bool
@@ -105,6 +106,10 @@ func NewChecker(opts *CheckerOptions) (*Checker, error) {
 	}, nil
 }
 
+func isNonInteractiveAuthKind(kind string) bool {
+	return kind == AuthBasic || kind == AuthStaticSecret
+}
+
 func remediationFor(code ErrorCode) string {
 	if code == ErrAuthRequired || code == ErrAuthFailed {
 		return RemediationLogin
@@ -150,8 +155,15 @@ func (c *Checker) Check(ctx context.Context) []health.Finding {
 		for i := range statuses {
 			status := &statuses[i]
 			if status.Auth != "" {
-				findings = append(findings, c.finding(status.Auth, status.ID, health.StatusDegraded,
-					"plugin "+status.ID+" has no usable authorization; run aura plugin login and restart", at))
+				if isNonInteractiveAuthKind(status.AuthKind) {
+					finding := c.finding(status.Auth, status.ID, health.StatusDegraded,
+						"plugin "+status.ID+" has unavailable or invalid configured credentials; check secrets and reload", at)
+					finding.Remediation = RemediationReview
+					findings = append(findings, finding)
+				} else {
+					findings = append(findings, c.finding(status.Auth, status.ID, health.StatusDegraded,
+						"plugin "+status.ID+" has no usable authorization; run aura plugin login and restart", at))
+				}
 			}
 			if status.Backend != "" {
 				findings = append(findings, c.finding(status.Backend, status.ID, health.StatusDegraded,

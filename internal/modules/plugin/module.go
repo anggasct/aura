@@ -399,6 +399,19 @@ func (m *Module) AuthStatus(ctx context.Context, id string) ErrorCode {
 	return active.AuthStatus(ctx)
 }
 
+func (m *Module) authKind(id string) string {
+	if m == nil {
+		return ""
+	}
+	m.mu.RLock()
+	active, ok := m.active[id]
+	m.mu.RUnlock()
+	if !ok {
+		return ""
+	}
+	return active.AuthKind
+}
+
 func (m *Module) HealthCheck(mcpStatus func() []RuntimeStatus, checkTimeout time.Duration) (health.RegisteredCheck, bool, error) {
 	if m == nil || (!m.hotReload.Enabled && (m.cfg == nil || len(m.cfg.Desired) == 0) && m.installed == 0) {
 		return health.RegisteredCheck{}, false, nil
@@ -414,6 +427,9 @@ func (m *Module) HealthCheck(mcpStatus func() []RuntimeStatus, checkTimeout time
 					if status.Auth == "" {
 						status.Auth = m.AuthStatus(ctx, status.ID)
 					}
+					if status.AuthKind == "" {
+						status.AuthKind = m.authKind(status.ID)
+					}
 					out = append(out, status)
 				}
 			}
@@ -426,6 +442,7 @@ func (m *Module) HealthCheck(mcpStatus func() []RuntimeStatus, checkTimeout time
 						Running:          status.Code == "",
 						Drift:            status.Drift,
 						Auth:             m.AuthStatus(ctx, status.ID),
+						AuthKind:         m.authKind(status.ID),
 						Backend:          ErrorCode(status.Code),
 						CircuitState:     status.CircuitState,
 						Quarantined:      status.Quarantined,

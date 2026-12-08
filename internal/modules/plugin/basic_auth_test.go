@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -185,5 +186,34 @@ backend:
 	}
 	if len(plan.Held) != 1 || plan.Held[0].Code != ErrAuthFailed || strings.Contains(plan.Held[0].Detail, "aura plugin login") {
 		t.Fatalf("invalid basic credential held = %+v, want %s without login guidance", plan.Held, ErrAuthFailed)
+	}
+}
+
+func TestHealthCheckerSuppressesLoginForNonInteractiveAuth(t *testing.T) {
+	env := newTestEnv(t)
+	checker := newCheckerForTest(t, env, &CheckerOptions{
+		Runtime: func(context.Context) []RuntimeStatus {
+			return []RuntimeStatus{
+				{ID: "caldav", Auth: ErrAuthFailed, AuthKind: AuthBasic},
+				{ID: "static", Auth: ErrAuthRequired, AuthKind: AuthStaticSecret},
+				{ID: "gcal", Auth: ErrAuthRequired, AuthKind: AuthOAuth2},
+			}
+		},
+	})
+	findings := checker.Check(t.Context())
+	if len(findings) != 3 {
+		t.Fatalf("findings len = %d, want 3", len(findings))
+	}
+	for _, f := range findings {
+		switch f.Scope {
+		case "caldav", "static":
+			if f.Remediation != RemediationReview || strings.Contains(f.Detail, "aura plugin login") {
+				t.Fatalf("non-interactive auth finding = %+v, want %s without login prompt", f, RemediationReview)
+			}
+		case "gcal":
+			if f.Remediation != RemediationLogin || !strings.Contains(f.Detail, "aura plugin login") {
+				t.Fatalf("oauth finding = %+v, want %s with login prompt", f, RemediationLogin)
+			}
+		}
 	}
 }
