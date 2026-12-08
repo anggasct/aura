@@ -191,6 +191,7 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		configkit.Under("proactive", cfg.Proactive.Validate()),
 		configkit.Under("goals", cfg.Goals.Validate()),
 		configkit.Under("memory", cfg.Memory.Validate()),
+		configkit.Under("speech", cfg.Speech.Validate()),
 		configkit.Under("owner", principal.ValidateOwner(cfg.Owner)),
 		validateAgents(cfg.Agents),
 		configkit.Under("bindings", auraagent.ValidateBindings(cfg.Bindings)),
@@ -418,6 +419,9 @@ func configuredSecretValues(cfg *Config) []string {
 	}
 	if cfg.Sync != nil {
 		add(resolveSecretRef(cfg.Sync.TransportSecretRef))
+	}
+	for id := range cfg.Speech.Providers {
+		add(resolveSecretRef(cfg.Speech.Providers[id].CredentialRef))
 	}
 	if cfg.MCP != nil {
 		for i := range cfg.MCP.Servers {

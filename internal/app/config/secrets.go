@@ -107,6 +107,23 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 			}
 		}
 	}
+	if len(cfg.Speech.Providers) > 0 {
+		ids := make([]string, 0, len(cfg.Speech.Providers))
+		for id := range cfg.Speech.Providers {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			provider := cfg.Speech.Providers[id]
+			if ref := provider.CredentialRef.Reference(); ref.Env != "" || ref.File != "" {
+				entry := referenceSecret("speech_provider_"+id, ref)
+				activeSTT := cfg.Speech.VoiceNotes.Enabled && (id == cfg.Speech.STTProvider || slices.Contains(cfg.Speech.STTFallback, id))
+				activeTTS := cfg.Speech.TTS.Enabled && (id == cfg.Speech.TTSProvider || slices.Contains(cfg.Speech.TTSFallback, id))
+				entry.Optional = !activeSTT && !activeTTS
+				secrets = append(secrets, entry)
+			}
+		}
+	}
 	return secrets
 }
 

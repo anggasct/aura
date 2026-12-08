@@ -117,6 +117,8 @@ type ReserveRequest struct {
 	ScopeKey                 string
 	KnownInputTokens         int64
 	RequestedMaxOutputTokens int64
+	EstimatedAudioSeconds    int64
+	EstimatedTTSChars        int64
 }
 
 type Reservation struct {
@@ -186,8 +188,11 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		price = &Price{Currency: l.currency, MaxReservationRate: 100}
 	}
 
-	reserved := price.ReserveCostMicros(req.KnownInputTokens, req.RequestedMaxOutputTokens)
+	reserved := price.ReserveRequestCostMicros(req)
 	reservedTokens := req.KnownInputTokens + req.RequestedMaxOutputTokens
+	if req.EstimatedAudioSeconds > 0 || req.EstimatedTTSChars > 0 {
+		reservedTokens += req.EstimatedAudioSeconds*100 + (req.EstimatedTTSChars+3)/4
+	}
 	day, month := windowKeys(now)
 	expiresAt := now.Add(l.reservationTTL)
 
@@ -379,7 +384,7 @@ func validateReserveRequest(req *ReserveRequest) error {
 	if req.ModelDefinitionID == "" {
 		return codedError(ErrorCodeInvalidArgument, "usage: model_definition_id must not be empty", nil)
 	}
-	if req.KnownInputTokens < 0 || req.RequestedMaxOutputTokens < 0 {
+	if req.KnownInputTokens < 0 || req.RequestedMaxOutputTokens < 0 || req.EstimatedAudioSeconds < 0 || req.EstimatedTTSChars < 0 {
 		return codedError(ErrorCodeInvalidArgument, "usage: token counts must not be negative", nil)
 	}
 	if _, err := normalizePool(req.BudgetPool); err != nil {
@@ -477,7 +482,8 @@ func (l *Ledger) Settle(ctx context.Context, req *SettleRequest) (*Settlement, e
 		cost = reserved
 	} else {
 		cost = price.CostMicros(req.Usage)
-		if cost <= 0 {
+		hasSpeechUnits := req.Usage.AudioSeconds > 0 || req.Usage.TTSCharacters > 0
+		if cost <= 0 && !hasSpeechUnits {
 			accounting = accountingEstimated
 			cost = reserved
 		}
