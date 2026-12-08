@@ -8,12 +8,22 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/plugin/wire"
 	"github.com/anggasct/aura/internal/platform/tools"
+	caldavconn "github.com/anggasct/aura/plugins/caldav/connector"
+	carddavconn "github.com/anggasct/aura/plugins/carddav/connector"
 	gcontacts "github.com/anggasct/aura/plugins/google-contacts/connector"
 	gtasks "github.com/anggasct/aura/plugins/google-tasks/connector"
 )
 
 func TestGoogleWave2ConnectorManifestsAndExactDisplaySchemas(t *testing.T) {
 	t.Parallel()
+	calSvc, err := caldavconn.New("https://dav.example.com/")
+	if err != nil {
+		t.Fatalf("caldav.New: %v", err)
+	}
+	cardSvc, err := carddavconn.New("https://dav.example.com/")
+	if err != nil {
+		t.Fatalf("carddav.New: %v", err)
+	}
 	cases := []struct {
 		name         string
 		manifestPath string
@@ -31,6 +41,18 @@ func TestGoogleWave2ConnectorManifestsAndExactDisplaySchemas(t *testing.T) {
 			manifestPath: "../../plugins/google-tasks/plugin.yaml",
 			wantID:       "google-tasks",
 			liveTools:    gtasks.New().Tools(),
+		},
+		{
+			name:         "caldav",
+			manifestPath: "../../plugins/caldav/plugin.yaml",
+			wantID:       "caldav",
+			liveTools:    calSvc.Tools(),
+		},
+		{
+			name:         "carddav",
+			manifestPath: "../../plugins/carddav/plugin.yaml",
+			wantID:       "carddav",
+			liveTools:    cardSvc.Tools(),
 		},
 	}
 	for _, tc := range cases {

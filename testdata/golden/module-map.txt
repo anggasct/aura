@@ -1,5 +1,7 @@
 cmd/
   cmd/aura
+  cmd/aura-connector-caldav
+  cmd/aura-connector-carddav
   cmd/aura-connector-github
   cmd/aura-connector-gmail
   cmd/aura-connector-google-calendar
@@ -139,6 +141,8 @@ internal/channels/
   internal/channels/webhook
 
 plugins/
+  plugins/caldav/connector
+  plugins/carddav/connector
   plugins/github/connector
   plugins/gmail/connector
   plugins/google-calendar/connector
@@ -146,4 +150,5 @@ plugins/
   plugins/google-drive/connector
   plugins/google-sheets/connector
   plugins/google-tasks/connector
+  plugins/internal/davapi
   plugins/internal/googleapi

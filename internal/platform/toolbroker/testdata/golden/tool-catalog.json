@@ -4965,7 +4965,8 @@
               "email",
               "web",
               "mcp",
-              "goals"
+              "goals",
+              "personal"
             ],
             "description": "target source",
             "default": "any"

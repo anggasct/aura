@@ -128,6 +128,36 @@ builds:
       - -trimpath
     ldflags:
       - -s -w
+  - id: plugin-caldav
+    main: ./cmd/aura-connector-caldav
+    binary: bin/aura-connector-caldav
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+  - id: plugin-carddav
+    main: ./cmd/aura-connector-carddav
+    binary: bin/aura-connector-carddav
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
 
 archives:
   - id: aura
@@ -188,6 +218,22 @@ archives:
     name_template: "aura-plugin-google-tasks_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - src: plugins/google-tasks/plugin.yaml
+        dst: plugin.yaml
+        strip_parent: true
+  - id: plugin-caldav
+    ids: [plugin-caldav]
+    formats: [tar.gz]
+    name_template: "aura-plugin-caldav_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: plugins/caldav/plugin.yaml
+        dst: plugin.yaml
+        strip_parent: true
+  - id: plugin-carddav
+    ids: [plugin-carddav]
+    formats: [tar.gz]
+    name_template: "aura-plugin-carddav_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: plugins/carddav/plugin.yaml
         dst: plugin.yaml
         strip_parent: true
 
