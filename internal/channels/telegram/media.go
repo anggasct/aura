@@ -397,7 +397,9 @@ func (a *Adapter) intakeVoiceMedia(ctx context.Context, msg *message, item *atta
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return fault.Wrap(ErrorCodeAttachmentRejected, "voice attachment could not be rewound", err)
 	}
-	transcript, transcribeErr := a.speech.STT.Transcribe(call, &speech.AudioSource{
+	sttCtx, cancelSTT := context.WithTimeout(ctx, a.mediaTimeout)
+	defer cancelSTT()
+	transcript, transcribeErr := a.speech.STT.Transcribe(sttCtx, &speech.AudioSource{
 		Reader:       file,
 		ArtifactID:   verified.ArtifactID,
 		SourceDigest: verified.SourceDigest,

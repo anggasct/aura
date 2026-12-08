@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -187,7 +188,7 @@ func (a *Adapter) deliverAudio(ctx context.Context, req *runtimechannelhost.Deli
 	}
 	messageID, err := a.executeAudio(ctx, req, op)
 	if err != nil {
-		if a.audioFallbackToText() && strings.TrimSpace(text) != "" && ctx.Err() == nil {
+		if a.audioFallbackToText() && !errors.Is(err, runtimechannelhost.ErrDeliveryAmbiguous) && strings.TrimSpace(text) != "" && ctx.Err() == nil {
 			a.logger.WarnContext(ctx, "telegram audio delivery failed; falling back to text", "component", "telegram", "account", a.account.Name, "error", err)
 			return runtimechannelhost.ProviderReceipt{}, text, false, nil
 		}

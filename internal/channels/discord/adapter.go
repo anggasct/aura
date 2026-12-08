@@ -19,6 +19,7 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -165,6 +166,7 @@ type Adapter struct {
 	images                atomic.Pointer[vision.Service]
 	speech                *SpeechDeps
 	mediaHTTP             *http.Client
+	defaultMediaHTTP      *http.Client
 	gate                  *editGate
 	postedMu              sync.Mutex
 	posted                map[string][]string
@@ -303,6 +305,7 @@ func New(deps *Deps) (*Adapter, error) {
 		httpClient:            &http.Client{Timeout: mediaTimeout, Transport: deps.Transport},
 		speech:                deps.Speech,
 		mediaHTTP:             deps.MediaClient,
+		defaultMediaHTTP:      egress.NewAPIClient(nil),
 		gate:                  newEditGate(time.Duration(deps.Config.MinEditInterval)),
 		posted:                map[string][]string{},
 		holds:                 map[string]time.Time{},

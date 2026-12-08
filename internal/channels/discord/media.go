@@ -63,9 +63,10 @@ func (a *Adapter) mediaClient() *http.Client {
 	if a != nil && a.mediaHTTP != nil {
 		return a.mediaHTTP
 	}
-	client := egress.NewAPIClient(nil)
-	client.Timeout = mediaDownloadTimeout
-	return client
+	if a != nil && a.defaultMediaHTTP != nil {
+		return a.defaultMediaHTTP
+	}
+	return egress.NewAPIClient(nil)
 }
 
 func (a *Adapter) voiceNotesEnabled() bool {

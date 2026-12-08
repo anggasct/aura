@@ -20,6 +20,7 @@ import (
 	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/speech"
+	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/turn/store"
@@ -56,6 +57,7 @@ type Personas interface {
 type SpeechDeps struct {
 	Intake          *speech.Intake
 	STT             speech.SpeechToTextPort
+	Artifacts       storage.ArtifactStore
 	VoiceNotes      bool
 	DefaultLanguage string
 }
@@ -225,6 +227,16 @@ func (c *Chat) buildTurnParts(ctx context.Context, caller *Principal, sessionID 
 	if strings.TrimSpace(final.text) != "" || len(final.audioParts) == 0 {
 		parts = append(parts, runtimeingress.InputPart{Text: final.text})
 	}
+	var createdArtifacts []string
+	cleanupArtifacts := func() {
+		if c.speech == nil || c.speech.Artifacts == nil {
+			return
+		}
+		cleanCtx := context.WithoutCancel(ctx)
+		for _, id := range createdArtifacts {
+			_ = c.speech.Artifacts.Unlink(cleanCtx, id)
+		}
+	}
 	for idx := range final.audioParts {
 		ap := &final.audioParts[idx]
 		verified, err := c.speech.Intake.Ingest(ctx, &speech.IngestRequest{
@@ -235,8 +247,12 @@ func (c *Chat) buildTurnParts(ctx context.Context, caller *Principal, sessionID 
 			Persist:      true,
 		})
 		if err != nil {
+			cleanupArtifacts()
 			c.logger.WarnContext(ctx, "http audio intake rejected", "component", "http", "error", err)
 			return nil, &errInvalidAudio
+		}
+		if verified.ArtifactID != "" {
+			createdArtifacts = append(createdArtifacts, verified.ArtifactID)
 		}
 		transcript, transcribeErr := c.speech.STT.Transcribe(ctx, &speech.AudioSource{
 			Reader:       bytes.NewReader(ap.data),
@@ -256,6 +272,7 @@ func (c *Chat) buildTurnParts(ctx context.Context, caller *Principal, sessionID 
 			},
 		})
 		if fault.HasCode(transcribeErr, speech.ErrorCodeBudgetExceeded) {
+			cleanupArtifacts()
 			return nil, &errBudgetExhausted
 		}
 		audioRef := speech.AudioRef{
@@ -280,6 +297,7 @@ func (c *Chat) buildTurnParts(ctx context.Context, caller *Principal, sessionID 
 		}
 		rawRef, err := json.Marshal(audioRef)
 		if err != nil {
+			cleanupArtifacts()
 			return nil, &errInternal
 		}
 		parts = append(parts, runtimeingress.InputPart{

@@ -2,6 +2,7 @@ package discord
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -359,7 +360,7 @@ func (a *Adapter) deliverAudio(ctx context.Context, call deliveryCall, key strin
 	}
 	id, err := a.executeAudioPost(ctx, call, dest.target, replyTo, firstText, audio)
 	if err != nil {
-		if a.audioFallbackToText() && len(chunks) > 0 && ctx.Err() == nil {
+		if a.audioFallbackToText() && !errors.Is(err, runtimechannelhost.ErrDeliveryAmbiguous) && len(chunks) > 0 && ctx.Err() == nil {
 			a.logger.WarnContext(ctx, "discord audio delivery failed; falling back to text", "component", "discord", "error", err)
 			return runtimechannelhost.ProviderReceipt{}, false, nil
 		}
