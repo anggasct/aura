@@ -11,8 +11,19 @@ import (
 
 var ErrDeliveryAmbiguous = errors.New("channel delivery outcome is unknown")
 
+type AudioAttachment struct {
+	ArtifactID   string `json:"artifact_id"`
+	MIMEType     string `json:"mime_type"`
+	FileName     string `json:"file_name,omitempty"`
+	DurationMS   int64  `json:"duration_ms,omitempty"`
+	Voice        string `json:"voice,omitempty"`
+	AsVoiceNote  bool   `json:"as_voice_note,omitempty"`
+	FallbackText string `json:"fallback_text,omitempty"`
+}
+
 type OutputPart struct {
-	Text string
+	Text  string           `json:"text,omitempty"`
+	Audio *AudioAttachment `json:"audio,omitempty"`
 }
 
 type DeliveryRequest struct {

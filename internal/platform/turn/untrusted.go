@@ -22,6 +22,54 @@ func RenderUntrustedInput(source PartSource, text string) string {
 	return "[untrusted_input " + string(source) + "]\n" + NeutralizeUntrustedMarkers(text) + "\n[/untrusted_input]"
 }
 
+func RenderUntrustedVoiceTranscript(source PartSource, audioMeta json.RawMessage, text string) string {
+	if source == "" {
+		source = PartSourceVoiceTranscript
+	}
+	var meta struct {
+		ArtifactID string `json:"artifact_id"`
+		DurationMS int64  `json:"duration_ms"`
+		Language   string `json:"language"`
+	}
+	if len(audioMeta) > 0 {
+		_ = json.Unmarshal(audioMeta, &meta)
+	}
+	var header strings.Builder
+	header.WriteString("[untrusted_input ")
+	header.WriteString(sanitizeHeaderToken(string(source)))
+	if id := sanitizeHeaderToken(meta.ArtifactID); id != "" {
+		header.WriteString(" artifact_id=")
+		header.WriteString(id)
+	}
+	if meta.DurationMS > 0 {
+		header.WriteString(" duration_ms=")
+		header.WriteString(strconv.FormatInt(meta.DurationMS, 10))
+	}
+	if lang := sanitizeHeaderToken(meta.Language); lang != "" {
+		header.WriteString(" language=")
+		header.WriteString(lang)
+	}
+	header.WriteByte(']')
+	body := NeutralizeUntrustedMarkers(text)
+	if strings.TrimSpace(body) == "" {
+		body = "[voice note attached; empty transcript]"
+	}
+	return header.String() + "\n" + body + "\n[/untrusted_input]"
+}
+
+func sanitizeHeaderToken(raw string) string {
+	cleaned := NeutralizeUntrustedMarkers(strings.TrimSpace(raw))
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for _, r := range cleaned {
+		if r <= 0x20 || r == 0x7f || r == '[' || r == ']' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func QuoteUntrusted(text string) string {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)

@@ -624,7 +624,7 @@ func (t *turnTaintTracker) ingestCurrentTurnInput(req *turn.TurnRequest) {
 	}
 	for i := range req.Parts {
 		part := &req.Parts[i]
-		if part.Source != "" || len(part.Image) > 0 || part.Text == "" {
+		if part.Source != "" || len(part.Image) > 0 || len(part.Audio) > 0 || part.Text == "" {
 			continue
 		}
 		for _, u := range auratools.ExtractURLs(stripUntrustedFromOwnerText(part.Text)) {

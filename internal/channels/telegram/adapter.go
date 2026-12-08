@@ -20,6 +20,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/speech"
+	"github.com/anggasct/aura/internal/platform/storage"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/vision"
@@ -94,6 +96,15 @@ type PersonaRouter interface {
 	ServesPersona(channel, account, persona string) bool
 }
 
+type SpeechDeps struct {
+	Intake          *speech.Intake
+	STT             speech.SpeechToTextPort
+	Artifacts       storage.ArtifactStore
+	VoiceNotes      bool
+	DefaultLanguage string
+	FallbackToText  bool
+}
+
 type Deps struct {
 	Config                *Config
 	Account               *Account
@@ -108,6 +119,7 @@ type Deps struct {
 	SecretVault           *secret.Vault
 	Media                 MediaStore
 	Vision                *vision.Service
+	Speech                *SpeechDeps
 	UpdateLedger          UpdateLedger
 	Access                *access.Settings
 	OwnerLocation         *time.Location
@@ -170,6 +182,7 @@ type Adapter struct {
 	durableResolver durable.ApprovalResolver
 	now             func() time.Time
 	images          *vision.Service
+	speech          *SpeechDeps
 	ledger          UpdateLedger
 	mediaTimeout    time.Duration
 
@@ -271,6 +284,7 @@ func New(deps *Deps) (*Adapter, error) {
 
 		artifacts:    deps.Media,
 		images:       deps.Vision,
+		speech:       deps.Speech,
 		ledger:       deps.UpdateLedger,
 		mediaTimeout: defaultMediaTimeout,
 

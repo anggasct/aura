@@ -1,11 +1,13 @@
 package httpchat
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +19,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/speech"
+	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/turn/store"
@@ -50,6 +54,14 @@ type Personas interface {
 	Lookup(id string) (agent.Definition, bool)
 }
 
+type SpeechDeps struct {
+	Intake          *speech.Intake
+	STT             speech.SpeechToTextPort
+	Artifacts       storage.ArtifactStore
+	VoiceNotes      bool
+	DefaultLanguage string
+}
+
 type ChatOptions struct {
 	Runtime            turn.AgentRuntime
 	Sessions           SessionStore
@@ -58,6 +70,7 @@ type ChatOptions struct {
 	Evals              access.EvalGate
 	Handoffs           access.HandoffGate
 	Approvals          *approval.OwnerRoute
+	Speech             *SpeechDeps
 	Denied             func(ctx context.Context, reason string)
 	AnswerTexts        func(events []turn.Event) []string
 	MaxHistoryMessages int
@@ -74,6 +87,7 @@ type Chat struct {
 	evals       access.EvalGate
 	handoffs    access.HandoffGate
 	approvals   *approval.OwnerRoute
+	speech      *SpeechDeps
 	denied      func(ctx context.Context, reason string)
 	answerTexts func(events []turn.Event) []string
 	maxMessages int
@@ -117,6 +131,7 @@ func NewChat(opts *ChatOptions) (*Chat, error) {
 		evals:       opts.Evals,
 		handoffs:    opts.Handoffs,
 		approvals:   opts.Approvals,
+		speech:      opts.Speech,
 		denied:      opts.Denied,
 		answerTexts: opts.AnswerTexts,
 		maxMessages: opts.MaxHistoryMessages,
@@ -126,10 +141,14 @@ func NewChat(opts *ChatOptions) (*Chat, error) {
 	}, nil
 }
 
+func (c *Chat) voiceNotesEnabled() bool {
+	return c != nil && c.speech != nil && c.speech.VoiceNotes && c.speech.Intake != nil && c.speech.STT != nil
+}
+
 func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 	ctx := r.Context()
 	caller := &call.Principal
-	request, spec := parseRequest(call.Body)
+	request, spec := parseRequestWithOptions(call.Body, c.voiceNotesEnabled())
 	if spec != nil {
 		c.reject(ctx, w, spec, "invalid_request")
 		return
@@ -174,12 +193,17 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 		return
 	}
 	w.Header().Set(SessionHeader, sessionID)
+	parts, spec := c.buildTurnParts(ctx, caller, sessionID, request.final())
+	if spec != nil {
+		c.reject(ctx, w, spec, "invalid_audio")
+		return
+	}
 	turnRequest := &turn.TurnRequest{
 		SessionID:      sessionID,
 		PrincipalID:    caller.ID,
 		PrincipalClass: caller.Class,
 		Origin:         turn.OriginHTTP,
-		Parts:          []runtimeingress.InputPart{{Text: request.final().text}},
+		Parts:          parts,
 		AgentID:        caller.PersonaID,
 		TierHint:       tierHint,
 	}
@@ -194,6 +218,96 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 		return
 	}
 	c.complete(ctx, w, caller, turnRequest)
+}
+
+const voiceTranscriptUnavailable = "[voice note attached; transcription unavailable]"
+
+func (c *Chat) buildTurnParts(ctx context.Context, caller *Principal, sessionID string, final *message) ([]runtimeingress.InputPart, *errorSpec) {
+	var parts []runtimeingress.InputPart
+	if strings.TrimSpace(final.text) != "" || len(final.audioParts) == 0 {
+		parts = append(parts, runtimeingress.InputPart{Text: final.text})
+	}
+	var createdArtifacts []string
+	cleanupArtifacts := func() {
+		if c.speech == nil || c.speech.Artifacts == nil {
+			return
+		}
+		cleanCtx := context.WithoutCancel(ctx)
+		for _, id := range createdArtifacts {
+			_ = c.speech.Artifacts.Unlink(cleanCtx, id)
+		}
+	}
+	for idx := range final.audioParts {
+		ap := &final.audioParts[idx]
+		verified, err := c.speech.Intake.Ingest(ctx, &speech.IngestRequest{
+			Reader:       bytes.NewReader(ap.data),
+			SessionID:    sessionID,
+			FileName:     "input." + ap.format,
+			DeclaredMIME: ap.mimeType,
+			Persist:      true,
+		})
+		if err != nil {
+			cleanupArtifacts()
+			c.logger.WarnContext(ctx, "http audio intake rejected", "component", "http", "error", err)
+			return nil, &errInvalidAudio
+		}
+		if verified.ArtifactID != "" {
+			createdArtifacts = append(createdArtifacts, verified.ArtifactID)
+		}
+		transcript, transcribeErr := c.speech.STT.Transcribe(ctx, &speech.AudioSource{
+			Reader:       bytes.NewReader(ap.data),
+			ArtifactID:   verified.ArtifactID,
+			SourceDigest: verified.SourceDigest,
+			MIMEType:     verified.MIMEType,
+			FileName:     verified.FileName,
+			SizeBytes:    verified.SizeBytes,
+			DurationMS:   verified.DurationMS,
+		}, &speech.TranscribeOptions{
+			Language: c.speech.DefaultLanguage,
+			Budget: speech.BudgetContext{
+				InvocationBaseID: sessionID + ":audio:" + strconv.Itoa(idx),
+				AgentID:          caller.PersonaID,
+				PrincipalID:      caller.ID,
+				PrincipalClass:   string(caller.Class),
+			},
+		})
+		if fault.HasCode(transcribeErr, speech.ErrorCodeBudgetExceeded) {
+			cleanupArtifacts()
+			return nil, &errBudgetExhausted
+		}
+		audioRef := speech.AudioRef{
+			Kind:         speech.PartKindAudioRef,
+			ArtifactID:   verified.ArtifactID,
+			SourceDigest: verified.SourceDigest,
+			MIMEType:     verified.MIMEType,
+			DurationMS:   verified.DurationMS,
+			Trust:        "derived_untrusted",
+		}
+		transcriptText := voiceTranscriptUnavailable
+		if transcribeErr != nil {
+			c.logger.WarnContext(ctx, "http audio transcription failed", "component", "http", "error", transcribeErr)
+		} else if transcript != nil {
+			transcriptText = transcript.Text
+			audioRef.ProviderID = transcript.ProviderID
+			audioRef.Model = transcript.Model
+			audioRef.Language = transcript.Language
+			if transcript.DurationMS > 0 {
+				audioRef.DurationMS = transcript.DurationMS
+			}
+		}
+		rawRef, err := json.Marshal(audioRef)
+		if err != nil {
+			cleanupArtifacts()
+			return nil, &errInternal
+		}
+		parts = append(parts, runtimeingress.InputPart{
+			Text:   transcriptText,
+			Audio:  rawRef,
+			Source: runtimeingress.PartSourceVoiceTranscript,
+			Detail: "voice",
+		})
+	}
+	return parts, nil
 }
 
 func (c *Chat) admitPersona(ctx context.Context, caller *Principal) *errorSpec {

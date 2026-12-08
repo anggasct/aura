@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/turn"
+	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
@@ -26,11 +27,64 @@ const (
 )
 
 type finalMessage struct {
-	Kind    finalKind      `json:"kind"`
-	Code    turn.ErrorCode `json:"code,omitempty"`
-	Detail  string         `json:"detail,omitempty"`
-	Parts   []string       `json:"parts"`
-	Tainted bool           `json:"tainted,omitempty"`
+	Kind    finalKind                           `json:"kind"`
+	Code    turn.ErrorCode                      `json:"code,omitempty"`
+	Detail  string                              `json:"detail,omitempty"`
+	Parts   []string                            `json:"parts"`
+	Audio   *runtimechannelhost.AudioAttachment `json:"audio,omitempty"`
+	Tainted bool                                `json:"tainted,omitempty"`
+}
+
+type speechReplyRecord struct {
+	Audio  *runtimechannelhost.AudioAttachment `json:"audio,omitempty"`
+	Failed bool                                `json:"failed,omitempty"`
+	Detail string                              `json:"detail,omitempty"`
+}
+
+func hasInboundVoice(req *turn.TurnRequest) bool {
+	if req == nil {
+		return false
+	}
+	for i := range req.Parts {
+		if len(req.Parts[i].Audio) > 0 || req.Parts[i].Source == turn.PartSourceVoiceTranscript {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) shouldSynthesizeSpeech(req *turn.TurnRequest, final *finalMessage) bool {
+	return e.deps.SpeechReplySynthesizer != nil &&
+		req != nil &&
+		final != nil &&
+		final.Kind == finalAnswer &&
+		hasChannelDestination(req) &&
+		len(final.Parts) > 0
+}
+
+func (e *Engine) runSpeechReply(ctx context.Context, req *turn.TurnRequest, final *finalMessage) speechReplyRecord {
+	if !e.shouldSynthesizeSpeech(req, final) {
+		return speechReplyRecord{}
+	}
+	text := strings.Join(final.Parts, "\n\n")
+	if strings.TrimSpace(text) == "" {
+		return speechReplyRecord{}
+	}
+	audio, err := e.deps.SpeechReplySynthesizer.MaybeSynthesizeReply(ctx, &SpeechReplyRequest{
+		SessionID:      req.SessionID,
+		Channel:        string(req.Origin),
+		AgentID:        e.agentID(req),
+		PrincipalID:    req.PrincipalID,
+		PrincipalClass: string(req.PrincipalClass),
+		TurnID:         req.TurnID,
+		InboundVoice:   hasInboundVoice(req),
+		Text:           text,
+	})
+	if err != nil {
+		e.logger.ErrorContext(ctx, "turn speech reply synthesis failed", "error", err, "turn_id", req.TurnID)
+		return speechReplyRecord{Failed: true, Detail: err.Error()}
+	}
+	return speechReplyRecord{Audio: audio}
 }
 
 type turnEnd struct {

@@ -21,23 +21,39 @@ import (
 )
 
 type Deps struct {
-	Events              EventStore
-	Dedupe              DedupeStore
-	Executor            TurnExecutor
-	TaintReader         turnstore.TaintReader
-	Logger              *slog.Logger
-	Config              Config
-	DefaultAgentID      string
-	Personas            turn.Personas
-	RepliesToRequester  func(toolName string) bool
-	Skills              SkillRenderer
-	Durable             *DurableConfig
-	PostTurnHook        func(ctx context.Context, req *turn.TurnRequest, events []turn.Event) error
-	PostTurnOutcomeHook func(ctx context.Context, req *turn.TurnRequest, outcome turn.Outcome, events []turn.Event) error
-	OnTurnCancel        func(ctx context.Context, req *turn.TurnRequest)
-	CountTurn           func(ctx context.Context, req *turn.TurnRequest)
-	LiveEvents          LiveEventSource
-	Channels            []runtimechannelhost.ChannelPort
+	Events                 EventStore
+	Dedupe                 DedupeStore
+	Executor               TurnExecutor
+	TaintReader            turnstore.TaintReader
+	Logger                 *slog.Logger
+	Config                 Config
+	DefaultAgentID         string
+	Personas               turn.Personas
+	RepliesToRequester     func(toolName string) bool
+	Skills                 SkillRenderer
+	Durable                *DurableConfig
+	PostTurnHook           func(ctx context.Context, req *turn.TurnRequest, events []turn.Event) error
+	PostTurnOutcomeHook    func(ctx context.Context, req *turn.TurnRequest, outcome turn.Outcome, events []turn.Event) error
+	OnTurnCancel           func(ctx context.Context, req *turn.TurnRequest)
+	CountTurn              func(ctx context.Context, req *turn.TurnRequest)
+	LiveEvents             LiveEventSource
+	Channels               []runtimechannelhost.ChannelPort
+	SpeechReplySynthesizer SpeechReplySynthesizer
+}
+
+type SpeechReplyRequest struct {
+	SessionID      string
+	Channel        string
+	AgentID        string
+	PrincipalID    string
+	PrincipalClass string
+	TurnID         string
+	InboundVoice   bool
+	Text           string
+}
+
+type SpeechReplySynthesizer interface {
+	MaybeSynthesizeReply(ctx context.Context, req *SpeechReplyRequest) (*runtimechannelhost.AudioAttachment, error)
 }
 
 type LiveEventSource interface {
@@ -751,7 +767,14 @@ func (e *Engine) runTurn(ctx context.Context, t *turnState) {
 	} else {
 		deliveryCtx := context.WithoutCancel(ctx)
 		final := e.planFinalMessage(deliveryCtx, &t.req, executed, end)
-		deliveryErr := e.deliverFinalMessage(deliveryCtx, &t.req, &final)
+		speechRec := e.runSpeechReply(deliveryCtx, &t.req, &final)
+		var deliveryErr error
+		if speechRec.Failed {
+			deliveryErr = codedError(turn.ErrorCodeDeliveryFailed, speechRec.Detail, nil)
+		} else {
+			final.Audio = speechRec.Audio
+			deliveryErr = e.deliverFinalMessage(deliveryCtx, &t.req, &final)
+		}
 		terminalKind, terminalPayload = e.inMemoryTerminal(deliveryCtx, &t.req, &final, deliveryErr)
 	}
 	outcome := turn.Outcome{TerminalKind: terminalKind, ErrorCode: end.code}

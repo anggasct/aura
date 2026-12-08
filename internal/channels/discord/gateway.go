@@ -841,7 +841,7 @@ func (a *Adapter) acceptEnvelope(ctx context.Context, msg *messagePayload, envel
 
 func (a *Adapter) inputParts(msg *messagePayload) []runtimeingress.InputPart {
 	var parts []runtimeingress.InputPart
-	if text := a.modelText(msg); text != "" || !msg.isForward() {
+	if text := a.modelText(msg); text != "" || (!msg.isForward() && !msg.isVoiceMessage()) {
 		parts = append(parts, runtimeingress.InputPart{Text: text})
 	}
 	if msg.isForward() {
@@ -859,7 +859,7 @@ func (a *Adapter) inputParts(msg *messagePayload) []runtimeingress.InputPart {
 }
 
 func (a *Adapter) intakeAttachments(ctx context.Context, msg *messagePayload, attachments []attachmentPayload, envelope *runtimeingress.IngressEnvelope) bool {
-	summaries, images, err := a.storeAttachments(ctx, attachments, envelope.ConversationID, envelope.PrincipalID, envelope.AgentID, msg.ID)
+	summaries, images, audios, err := a.storeAttachments(ctx, attachments, envelope.ConversationID, envelope.PrincipalID, envelope.PrincipalClass, envelope.AgentID, msg.ID)
 	if err != nil {
 		a.logger.WarnContext(ctx, "attachment intake failed", "component", "discord")
 		return false
@@ -884,6 +884,21 @@ func (a *Adapter) intakeAttachments(ctx context.Context, msg *messagePayload, at
 				Image:  images[index],
 				Source: runtimeingress.PartSourceAttachment,
 				Detail: "image",
+			})
+			emitted = true
+		}
+		if index < len(audios) && len(audios[index].AudioRef) > 0 {
+			source := runtimeingress.PartSourceVoiceTranscript
+			voiceDetail := "voice"
+			if msg.isForward() && index >= len(msg.Attachments) {
+				source = runtimeingress.PartSourceRelayed
+				voiceDetail = "discord forward"
+			}
+			envelope.Parts = append(envelope.Parts, runtimeingress.InputPart{
+				Text:   audios[index].TranscriptText,
+				Audio:  audios[index].AudioRef,
+				Source: source,
+				Detail: voiceDetail,
 			})
 			emitted = true
 		}

@@ -35,6 +35,7 @@ func turnDescriptorFromRequest(req *turn.TurnRequest) runtimesessions.Descriptor
 		parts = append(parts, runtimesessions.Part{
 			Text:   part.Text,
 			Image:  part.Image,
+			Audio:  part.Audio,
 			Source: string(part.Source),
 			Detail: part.Detail,
 		})
@@ -95,6 +96,7 @@ func turnRequestFromDescriptor(desc *runtimesessions.Descriptor) *turn.TurnReque
 		parts = append(parts, runtimeingress.InputPart{
 			Text:   part.Text,
 			Image:  part.Image,
+			Audio:  part.Audio,
 			Source: runtimeingress.PartSource(part.Source),
 			Detail: part.Detail,
 		})
@@ -906,9 +908,19 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 	if err != nil {
 		return err
 	}
-	record, err := e.journalDelivery(context.WithoutCancel(ctx), scope, req, &final)
+	speechRec, err := e.journalSpeechReply(context.WithoutCancel(ctx), scope, req, &final)
 	if err != nil {
 		return err
+	}
+	var record deliveryRecord
+	if speechRec.Failed {
+		record = deliveryRecord{Outcome: deliveryFailed, Code: turn.ErrorCodeDeliveryFailed, Detail: speechRec.Detail}
+	} else {
+		final.Audio = speechRec.Audio
+		record, err = e.journalDelivery(context.WithoutCancel(ctx), scope, req, &final)
+		if err != nil {
+			return err
+		}
 	}
 	terminalKind, terminalPayload := final.terminal(e.agentID(req), record)
 	if err := e.journalPostTurn(context.WithoutCancel(ctx), scope, ended, turn.Outcome{TerminalKind: terminalKind, ErrorCode: end.code}); err != nil {
@@ -921,6 +933,8 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 	}
 	return e.releaseAndAdvance(context.WithoutCancel(ctx), scope, req)
 }
+
+const speechReplyAction = "speech_reply"
 
 const deliveryAction = "delivery"
 
@@ -954,6 +968,23 @@ func (e *Engine) journalPostTurn(ctx context.Context, scope *durable.TurnScope, 
 		e.deps.CountTurn(context.WithoutCancel(ctx), done.req)
 	}
 	return nil
+}
+
+func (e *Engine) journalSpeechReply(ctx context.Context, scope *durable.TurnScope, req *turn.TurnRequest, final *finalMessage) (speechReplyRecord, error) {
+	if !e.shouldSynthesizeSpeech(req, final) {
+		return speechReplyRecord{}, nil
+	}
+	raw, err := scope.Invocation().RunAction(ctx, speechReplyAction, func(actionCtx context.Context) ([]byte, error) {
+		return json.Marshal(e.runSpeechReply(actionCtx, req, final))
+	})
+	if err != nil {
+		return speechReplyRecord{}, codedError(turn.ErrorCodeStorageUnavailable, "failed to journal the speech reply", err)
+	}
+	var record speechReplyRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return speechReplyRecord{}, codedError(turn.ErrorCodeStorageUnavailable, "failed to decode the speech reply", err)
+	}
+	return record, nil
 }
 
 func (e *Engine) journalDelivery(ctx context.Context, scope *durable.TurnScope, req *turn.TurnRequest, final *finalMessage) (deliveryRecord, error) {

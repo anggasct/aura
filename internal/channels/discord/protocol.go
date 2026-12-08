@@ -61,7 +61,10 @@ type memberPayload struct {
 	Nick string `json:"nick,omitempty"`
 }
 
-const referenceTypeForward = 1
+const (
+	referenceTypeForward    = 1
+	messageFlagVoiceMessage = 1 << 13
+)
 
 type messageReferencePayload struct {
 	Type      int    `json:"type,omitempty"`
@@ -91,10 +94,15 @@ type messagePayload struct {
 	MessageReference *messageReferencePayload `json:"message_reference,omitempty"`
 	MessageSnapshots []messageSnapshotPayload `json:"message_snapshots,omitempty"`
 	ChannelType      *int                     `json:"channel_type,omitempty"`
+	Flags            int                      `json:"flags,omitempty"`
 }
 
 func (m *messagePayload) isForward() bool {
 	return m != nil && m.MessageReference != nil && m.MessageReference.Type == referenceTypeForward
+}
+
+func (m *messagePayload) isVoiceMessage() bool {
+	return m != nil && m.Flags&messageFlagVoiceMessage != 0 && len(m.Attachments) > 0
 }
 
 func (m *messagePayload) hasForwardContent() bool {

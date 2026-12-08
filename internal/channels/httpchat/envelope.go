@@ -83,6 +83,14 @@ var (
 		status: http.StatusBadRequest, kind: errorTypeInvalidRequest, code: "unsupported_content",
 		message: "Only text content parts are supported.", param: paramMessages,
 	}
+	errAudioHistoryNotAllowed = errorSpec{
+		status: http.StatusBadRequest, kind: errorTypeInvalidRequest, code: "unsupported_content",
+		message: "Audio input parts are only supported in the final user message.", param: paramMessages,
+	}
+	errInvalidAudio = errorSpec{
+		status: http.StatusBadRequest, kind: errorTypeInvalidRequest, code: "invalid_audio",
+		message: "The input_audio part is invalid or exceeds audio bounds.", param: paramMessages,
+	}
 	errChoiceCount = errorSpec{
 		status: http.StatusBadRequest, kind: errorTypeInvalidRequest, code: "invalid_request",
 		message: "Only n=1 is supported.", param: paramN,

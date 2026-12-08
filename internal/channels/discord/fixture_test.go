@@ -312,6 +312,7 @@ func startTestAdapter(t *testing.T, gateway *fakeGateway, sink *memorySink, resu
 	adapter.invalidDelay = 5 * time.Millisecond
 	adapter.rateCap = 50 * time.Millisecond
 	adapter.restBase = gateway.self.URL
+	adapter.mediaHTTP = &http.Client{Timeout: mediaDownloadTimeout}
 	adapter.dial = func(ctx context.Context, url string) (*websocket.Conn, error) {
 		type dialResult struct {
 			ws  *websocket.Conn

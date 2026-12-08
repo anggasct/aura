@@ -37,6 +37,7 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 		Parts: []runtimeingress.InputPart{{
 			Text:   "hello",
 			Image:  json.RawMessage(`{"mime":"image/png","data":"aGk="}`),
+			Audio:  json.RawMessage(`{"kind":"audio_ref.v1","artifact_id":"art_1","source_digest":"sha256:abc","mime_type":"audio/ogg","duration_ms":1200,"trust":"derived_untrusted"}`),
 			Source: runtimeingress.PartSourceRelayed,
 			Detail: "telegram forward",
 		}},

@@ -232,6 +232,7 @@ type chatFixtureOptions struct {
 	audience    string
 	backend     turn.AgentRuntime
 	approvals   *approval.OwnerRoute
+	speech      *SpeechDeps
 	answers     func(events []turn.Event) []string
 }
 
@@ -271,6 +272,7 @@ func newChatFixture(t *testing.T, opts chatFixtureOptions) *chatFixture {
 		Evals:     fixture.evals,
 		Handoffs:  fixture.handoffs,
 		Approvals: opts.approvals,
+		Speech:    opts.speech,
 		Denied: func(_ context.Context, reason string) {
 			gates.mu.Lock()
 			defer gates.mu.Unlock()
