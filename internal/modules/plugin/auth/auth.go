@@ -15,6 +15,7 @@ import (
 const (
 	KindNone           = "none"
 	KindStaticSecret   = "static_secret"
+	KindBasic          = "basic"
 	KindOAuth2         = "oauth2"
 	KindBrowserSession = "browser_session"
 
@@ -69,22 +70,24 @@ type Redactor interface {
 }
 
 type Spec struct {
-	PluginID        string
-	Kind            string
-	Fingerprint     string
-	Header          string
-	SecretRef       string
-	AuthorizeURL    string
-	TokenURL        string
-	RedirectURI     string
-	Scopes          []string
-	ClientIDRef     string
-	ClientSecretRef string
-	AuthorizeParams map[string]string
-	AccessOnly      bool
-	Issuer          string
-	Hosts           []string
-	LoginURL        string
+	PluginID          string
+	Kind              string
+	Fingerprint       string
+	Header            string
+	SecretRef         string
+	UsernameSecretRef string
+	PasswordSecretRef string
+	AuthorizeURL      string
+	TokenURL          string
+	RedirectURI       string
+	Scopes            []string
+	ClientIDRef       string
+	ClientSecretRef   string
+	AuthorizeParams   map[string]string
+	AccessOnly        bool
+	Issuer            string
+	Hosts             []string
+	LoginURL          string
 }
 
 var authorizeParamValues = map[string][]string{
@@ -145,6 +148,7 @@ func NewRegistry(opts *Options) (*Registry, error) {
 		factories: map[string]factory{
 			KindNone:           newNone,
 			KindStaticSecret:   newStaticSecret,
+			KindBasic:          newBasic,
 			KindOAuth2:         newOAuth2,
 			KindBrowserSession: newBrowserSession,
 		},

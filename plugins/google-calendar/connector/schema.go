@@ -137,4 +137,20 @@ var toolDefinitions = []wire.Tool{
 			}
 		}`),
 	},
+	{
+		Name:        "respond_event",
+		Description: "Respond to a Google Calendar invitation (accepted, declined, or tentative) for the authenticated owner's attendee entry while preserving all other attendees verbatim. Confirm recurring instance ID vs master ID before responding. Defaults to send_updates=none. The owner approves every call on an exact card.",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["event_id", "response_status"],
+			"properties": {
+				"calendar_id": {"type": "string", "minLength": 1, "maxLength": 256},
+				"event_id": {"type": "string", "minLength": 1, "maxLength": 256},
+				"response_status": {"type": "string", "enum": ["accepted", "declined", "tentative"]},
+				"send_updates": {"type": "string", "enum": ["none", "all", "externalOnly"]},
+				"expected_etag": {"type": "string", "minLength": 1, "maxLength": 256}
+			}
+		}`),
+	},
 }

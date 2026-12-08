@@ -267,6 +267,8 @@ func authSummary(spec *Auth) string {
 		return fmt.Sprintf("oauth2 (authorize %s, token %s, scopes %s, redirect %s, client id secret %s, client secret secret %s%s%s)",
 			spec.AuthorizeURL, spec.TokenURL, strings.Join(sortedStrings(spec.Scopes), " "), spec.RedirectURI,
 			spec.ClientIDSecret, dashIfEmpty(spec.ClientSecretSecret), oauthExtrasSummary(spec), authHostsSummary(spec.Hosts))
+	case AuthBasic:
+		return fmt.Sprintf("basic (username %s, password %s%s)", spec.UsernameSecret, spec.PasswordSecret, authHostsSummary(spec.Hosts))
 	case AuthBrowserSession:
 		loginPart := ""
 		if spec.LoginURL != "" {

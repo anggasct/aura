@@ -22,14 +22,15 @@ type ApprovedTool struct {
 }
 
 type Active struct {
-	ID      string
-	Version string
-	Kind    string
-	Root    string
-	Server  BackendServer
-	Auth    auth.Strategy
-	Tools   []ApprovedTool
-	Egress  []string
+	ID       string
+	Version  string
+	Kind     string
+	AuthKind string
+	Root     string
+	Server   BackendServer
+	Auth     auth.Strategy
+	Tools    []ApprovedTool
+	Egress   []string
 
 	AuthHosts []string
 }
@@ -124,15 +125,22 @@ func (a *Active) AuthStatus(ctx context.Context) ErrorCode {
 }
 
 func readiness(ctx context.Context, active *Active) error {
-	return authError(active.Auth.Ready(ctx))
+	return authError(active.AuthKind, active.Auth.Ready(ctx))
 }
 
-func authError(err error) error {
+func authError(authKind string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if fault.HasCode(err, auth.ErrFailed) {
+	nonInteractive := authKind == AuthBasic || authKind == AuthStaticSecret
+	if fault.HasCode(err, auth.ErrFailed) || fault.HasCode(err, auth.ErrInvalid) {
+		if nonInteractive {
+			return Errorf(ErrAuthFailed, "the configured plugin credential is invalid; check the referenced secrets and reload")
+		}
 		return Errorf(ErrAuthFailed, "the authorization was rejected; run aura plugin login and restart")
+	}
+	if nonInteractive {
+		return Errorf(ErrAuthRequired, "the configured plugin credential is unavailable; set the referenced secrets and reload")
 	}
 	return Errorf(ErrAuthRequired, "the plugin has no usable authorization; run aura plugin login and restart")
 }
@@ -257,19 +265,40 @@ func (s *Service) ActiveSecretValues(ctx context.Context) []string {
 		if err != nil {
 			continue
 		}
-		for j := range verified.manifest.Secrets {
-			sec := &verified.manifest.Secrets[j]
-			if verified.granted[GrantKey{SurfaceSecret, sec.Name}] != SecretFingerprint(sec) {
-				continue
+		if verified.manifest.Auth.Kind == AuthBasic {
+			userRef := verified.manifest.secretRef(verified.manifest.Auth.UsernameSecret)
+			passRef := verified.manifest.secretRef(verified.manifest.Auth.PasswordSecret)
+			userGranted := verified.granted[GrantKey{SurfaceSecret, verified.manifest.Auth.UsernameSecret}] == SecretFingerprint(&Secret{Name: verified.manifest.Auth.UsernameSecret, Ref: userRef})
+			passGranted := verified.granted[GrantKey{SurfaceSecret, verified.manifest.Auth.PasswordSecret}] == SecretFingerprint(&Secret{Name: verified.manifest.Auth.PasswordSecret, Ref: passRef})
+			if userGranted && passGranted {
+				rawUser, uErr := s.auth.ResolveSecret(ctx, userRef)
+				rawPass, pErr := s.auth.ResolveSecret(ctx, passRef)
+				if uErr == nil && pErr == nil {
+					if _, secretVals, bErr := auth.BasicSecretValues(rawUser, rawPass); bErr == nil {
+						for _, val := range secretVals {
+							if _, dup := seen[val]; !dup {
+								seen[val] = struct{}{}
+								values = append(values, val)
+							}
+						}
+					}
+				}
 			}
-			val, err := s.auth.ResolveSecret(ctx, sec.Ref)
-			val = strings.TrimSpace(val)
-			if err != nil || val == "" {
-				continue
-			}
-			if _, ok := seen[val]; !ok {
-				seen[val] = struct{}{}
-				values = append(values, val)
+		} else {
+			for j := range verified.manifest.Secrets {
+				sec := &verified.manifest.Secrets[j]
+				if verified.granted[GrantKey{SurfaceSecret, sec.Name}] != SecretFingerprint(sec) {
+					continue
+				}
+				val, err := s.auth.ResolveSecret(ctx, sec.Ref)
+				val = strings.TrimSpace(val)
+				if err != nil || val == "" {
+					continue
+				}
+				if _, ok := seen[val]; !ok {
+					seen[val] = struct{}{}
+					values = append(values, val)
+				}
 			}
 		}
 		if verified.manifest.Auth.Kind == AuthBrowserSession {
@@ -304,12 +333,13 @@ func (s *Service) activate(ctx context.Context, plugins *os.Root, record *Record
 	}
 	root := filepath.Join(s.dir, record.ID, record.Version)
 	active := &Active{
-		ID:      record.ID,
-		Version: record.Version,
-		Kind:    verified.manifest.Backend.Kind,
-		Root:    root,
-		Server:  verified.manifest.ServerConfig(root),
-		Auth:    strategy,
+		ID:       record.ID,
+		Version:  record.Version,
+		Kind:     verified.manifest.Backend.Kind,
+		AuthKind: verified.manifest.Auth.Kind,
+		Root:     root,
+		Server:   verified.manifest.ServerConfig(root),
+		Auth:     strategy,
 	}
 	for _, host := range sortedCopy(verified.manifest.Egress) {
 		if verified.granted[GrantKey{SurfaceEgress, host}] == ValueFingerprint(SurfaceEgress, host) {

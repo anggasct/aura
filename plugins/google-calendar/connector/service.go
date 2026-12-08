@@ -40,6 +40,8 @@ func (s *Service) Invoke(ctx context.Context, call *wire.Call, do wire.Do) (json
 		return s.updateEvent(ctx, call, do)
 	case "delete_event":
 		return s.deleteEvent(ctx, call, do)
+	case "respond_event":
+		return s.respondEvent(ctx, call, do)
 	default:
 		return nil, googleapi.Fail(googleapi.CodeUnknownTool)
 	}

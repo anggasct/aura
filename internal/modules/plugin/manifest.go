@@ -45,6 +45,7 @@ const (
 
 	AuthNone           = auth.KindNone
 	AuthStaticSecret   = auth.KindStaticSecret
+	AuthBasic          = auth.KindBasic
 	AuthOAuth2         = auth.KindOAuth2
 	AuthBrowserSession = auth.KindBrowserSession
 
@@ -112,6 +113,8 @@ type Auth struct {
 	Kind               string            `yaml:"kind" json:"kind"`
 	Secret             string            `yaml:"secret" json:"secret"`
 	Header             string            `yaml:"header" json:"header"`
+	UsernameSecret     string            `yaml:"username_secret" json:"username_secret,omitempty"`
+	PasswordSecret     string            `yaml:"password_secret" json:"password_secret,omitempty"`
 	AuthorizeURL       string            `yaml:"authorize_url" json:"authorize_url,omitempty"`
 	TokenURL           string            `yaml:"token_url" json:"token_url,omitempty"`
 	Scopes             []string          `yaml:"scopes" json:"scopes,omitempty"`
@@ -127,6 +130,10 @@ type Auth struct {
 
 func (a *Auth) oauth2FieldsSet() bool {
 	return a.AuthorizeURL != "" || a.TokenURL != "" || len(a.Scopes) > 0 || a.RedirectURI != "" || a.ClientIDSecret != "" || a.ClientSecretSecret != "" || len(a.AuthorizeParams) > 0 || a.AccessOnly || a.Issuer != ""
+}
+
+func (a *Auth) basicFieldsSet() bool {
+	return a.UsernameSecret != "" || a.PasswordSecret != ""
 }
 
 type Backend struct {
@@ -408,8 +415,8 @@ func (m *Manifest) validateSecretsAndAuth(found *problems) {
 	}
 	switch m.Auth.Kind {
 	case AuthNone:
-		if len(m.Secrets) > 0 || m.Auth.Secret != "" || m.Auth.Header != "" || m.Auth.oauth2FieldsSet() || m.Auth.LoginURL != "" {
-			found.add("auth.kind none takes no secret, header, login_url or oauth2 field")
+		if len(m.Secrets) > 0 || m.Auth.Secret != "" || m.Auth.Header != "" || m.Auth.oauth2FieldsSet() || m.Auth.basicFieldsSet() || m.Auth.LoginURL != "" {
+			found.add("auth.kind none takes no secret, header, basic, login_url or oauth2 field")
 		}
 	case AuthStaticSecret:
 		if len(m.Secrets) != 1 || m.Auth.Secret != m.Secrets[0].Name {
@@ -418,31 +425,55 @@ func (m *Manifest) validateSecretsAndAuth(found *problems) {
 		if m.Auth.Header != "" && !headerPattern.MatchString(m.Auth.Header) {
 			found.add("auth.header must be a header name")
 		}
-		if m.Auth.oauth2FieldsSet() || m.Auth.LoginURL != "" {
-			found.add("auth.kind static_secret takes no login_url or oauth2 field")
+		if m.Auth.oauth2FieldsSet() || m.Auth.basicFieldsSet() || m.Auth.LoginURL != "" {
+			found.add("auth.kind static_secret takes no basic, login_url or oauth2 field")
 		}
 		if !m.backendCarriesAuth() {
 			found.add("auth.kind static_secret needs the streamable_http transport or the connector backend")
 		}
+	case AuthBasic:
+		m.validateBasicAuth(found)
 	case AuthOAuth2:
-		if m.Auth.LoginURL != "" {
-			found.add("auth.kind oauth2 takes no login_url field")
+		if m.Auth.LoginURL != "" || m.Auth.basicFieldsSet() {
+			found.add("auth.kind oauth2 takes no basic or login_url field")
 		}
 		m.validateOAuth2(found)
 	case AuthBrowserSession:
 		m.validateBrowserSessionAuth(found)
 	default:
-		found.add("auth.kind must be %s, %s, %s or %s", AuthNone, AuthStaticSecret, AuthOAuth2, AuthBrowserSession)
+		found.add("auth.kind must be %s, %s, %s, %s or %s", AuthNone, AuthStaticSecret, AuthBasic, AuthOAuth2, AuthBrowserSession)
 	}
 	m.validateAuthHosts(found)
+}
+
+func (m *Manifest) validateBasicAuth(found *problems) {
+	if !m.backendCarriesAuth() {
+		found.add("auth.kind basic needs the streamable_http transport or the connector backend")
+	}
+	if m.Auth.Secret != "" || m.Auth.Header != "" || m.Auth.oauth2FieldsSet() || m.Auth.LoginURL != "" {
+		found.add("auth.kind basic takes no secret, header, login_url or oauth2 field")
+	}
+	if m.Auth.UsernameSecret == "" || m.Auth.PasswordSecret == "" || m.Auth.UsernameSecret == m.Auth.PasswordSecret {
+		found.add("auth.kind basic requires two distinct secrets named by username_secret and password_secret")
+		return
+	}
+	if len(m.Secrets) != 2 {
+		found.add("auth.kind basic requires exactly two declared secrets")
+		return
+	}
+	hasUser := m.secretRef(m.Auth.UsernameSecret) != ""
+	hasPass := m.secretRef(m.Auth.PasswordSecret) != ""
+	if !hasUser || !hasPass {
+		found.add("auth.username_secret and auth.password_secret must name the declared secrets")
+	}
 }
 
 func (m *Manifest) validateBrowserSessionAuth(found *problems) {
 	if m.Backend.Kind != BackendBrowser {
 		found.add("auth.kind browser_session applies only to the browser backend")
 	}
-	if len(m.Secrets) > 0 || m.Auth.Secret != "" || m.Auth.Header != "" || m.Auth.oauth2FieldsSet() {
-		found.add("auth.kind browser_session takes no secret, header or oauth2 field")
+	if len(m.Secrets) > 0 || m.Auth.Secret != "" || m.Auth.Header != "" || m.Auth.oauth2FieldsSet() || m.Auth.basicFieldsSet() {
+		found.add("auth.kind browser_session takes no secret, header, basic or oauth2 field")
 	}
 	if m.Auth.LoginURL != "" {
 		parsed, err := url.Parse(m.Auth.LoginURL)
@@ -468,12 +499,12 @@ func normalizedEgressEntry(entry string) string {
 
 func (m *Manifest) validateAuthHosts(found *problems) {
 	hosts := m.Auth.Hosts
-	connectorAuth := m.Backend.Kind == BackendConnector && (m.Auth.Kind == AuthStaticSecret || m.Auth.Kind == AuthOAuth2)
+	connectorAuth := m.Backend.Kind == BackendConnector && (m.Auth.Kind == AuthStaticSecret || m.Auth.Kind == AuthBasic || m.Auth.Kind == AuthOAuth2)
 	browserAuth := m.Backend.Kind == BackendBrowser && m.Auth.Kind == AuthBrowserSession
 	switch {
 	case !connectorAuth && !browserAuth:
 		if len(hosts) > 0 {
-			found.add("auth.hosts applies only to a connector backend with static_secret or oauth2 auth, or a browser backend with browser_session auth")
+			found.add("auth.hosts applies only to a connector backend with static_secret, basic or oauth2 auth, or a browser backend with browser_session auth")
 		}
 		return
 	case len(hosts) == 0:
@@ -826,6 +857,9 @@ func (m *Manifest) AuthSpec(fingerprint string) auth.Spec {
 	case AuthStaticSecret:
 		spec.Header = m.Auth.Header
 		spec.SecretRef = m.secretRef(m.Auth.Secret)
+	case AuthBasic:
+		spec.UsernameSecretRef = m.secretRef(m.Auth.UsernameSecret)
+		spec.PasswordSecretRef = m.secretRef(m.Auth.PasswordSecret)
 	case AuthOAuth2:
 		spec.AuthorizeURL = m.Auth.AuthorizeURL
 		spec.TokenURL = m.Auth.TokenURL
