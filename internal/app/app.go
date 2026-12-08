@@ -2333,7 +2333,7 @@ func (b *build) buildOperations() error {
 		b.bindings,
 		agentOperations.Bindings(),
 		approvalOperations.Bindings(),
-		auraBindings(b.cfg, b.result.CapabilityReport, extraChecks),
+		auraBindings(b.cfg, b.db, b.result.CapabilityReport, extraChecks),
 		configBindings(b.cfg, b.result.Path, b.result.CapabilityReport),
 		effectOperations.Bindings(),
 		modelOperations.Bindings(),
@@ -2542,7 +2542,7 @@ func (b *build) buildProbe() error {
 	}
 	s.httpChat = httpChat
 	s.checks = append(s.checks, httpChatChecks...)
-	probeServer, err := buildProbeServer(cfg, mapCapabilityStatuses(b.result.CapabilityReport), b.events, b.sessions, s.checks...)
+	probeServer, err := buildProbeServer(cfg, b.db, mapCapabilityStatuses(b.result.CapabilityReport), b.events, b.sessions, s.checks...)
 	if err != nil {
 		return err
 	}
@@ -3151,11 +3151,11 @@ func durableHostHealthCheck(runtime any, checkTimeout time.Duration) (health.Reg
 	}, true
 }
 
-func buildProbeServer(cfg *appconfig.Config, capabilities []health.CapabilityStatus, events turnstore.EventStore, sessions turnstore.SessionService, extra ...health.RegisteredCheck) (*health.ProbeServer, error) {
+func buildProbeServer(cfg *appconfig.Config, db *sql.DB, capabilities []health.CapabilityStatus, events turnstore.EventStore, sessions turnstore.SessionService, extra ...health.RegisteredCheck) (*health.ProbeServer, error) {
 	if cfg == nil {
 		return nil, errors.New("probe listener requires configuration")
 	}
-	registry, err := buildHealthRegistry(cfg, capabilities, sandboxSupport(sandbox.Negotiate), defaultProcessProbe, extra...)
+	registry, err := buildHealthRegistryWithDB(cfg, db, capabilities, sandboxSupport(sandbox.Negotiate), defaultProcessProbe, extra...)
 	if err != nil {
 		return nil, err
 	}
@@ -3265,16 +3265,26 @@ func reconcileDaemonCapabilities(statuses []health.CapabilityStatus, daemon heal
 }
 
 func buildHealthRegistry(cfg *appconfig.Config, capabilities []health.CapabilityStatus, sandboxCheck func() (supported bool, detail string), processProbe func() (health.ProcessStatus, bool), extra ...health.RegisteredCheck) (*health.Registry, error) {
+	return buildHealthRegistryWithDB(cfg, nil, capabilities, sandboxCheck, processProbe, extra...)
+}
+
+func buildHealthRegistryWithDB(cfg *appconfig.Config, db *sql.DB, capabilities []health.CapabilityStatus, sandboxCheck func() (supported bool, detail string), processProbe func() (health.ProcessStatus, bool), extra ...health.RegisteredCheck) (*health.Registry, error) {
 	dbPath, artifactRoot, backupDir, err := storage.ResolvePaths(&cfg.Storage)
 	if err != nil {
 		return nil, err
 	}
 	checkTimeout := time.Duration(cfg.Health.CheckTimeout)
+	versionCheck := func(ctx context.Context) (applied, latest int, err error) {
+		if db != nil {
+			return sqlite.SchemaVersions(ctx, db, Migrations())
+		}
+		return schemaVersionsReadOnly(ctx, dbPath)
+	}
 	checks := make([]health.RegisteredCheck, 0, 9+len(extra))
 	checks = append(checks,
 		health.RegisteredCheck{
 			ID:          "migration",
-			Checker:     health.MigrationChecker{Versions: func(ctx context.Context) (applied, latest int, err error) { return schemaVersionsReadOnly(ctx, dbPath) }},
+			Checker:     health.MigrationChecker{Versions: versionCheck},
 			Timeout:     checkTimeout,
 			Remediation: health.RemediationRunMigrations,
 		},

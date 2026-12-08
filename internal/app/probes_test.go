@@ -40,7 +40,7 @@ func TestProbeListenerServesLivezAndReadyz(t *testing.T) {
 		"primary": {Protocol: "anthropic", Model: "claude-sonnet-4"},
 	}
 	cfg.Health.Listen = "127.0.0.1:0"
-	listener, err := buildProbeServer(&cfg, nil, turnstore.NewEventStore(db), turnstore.NewSessionService(db))
+	listener, err := buildProbeServer(&cfg, db, nil, turnstore.NewEventStore(db), turnstore.NewSessionService(db))
 	if err != nil {
 		t.Fatalf("buildProbeServer: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestProbeListenerServesLivezAndReadyz(t *testing.T) {
 }
 
 func TestProbeListenerRejectsNilConfig(t *testing.T) {
-	if _, err := buildProbeServer(nil, nil, nil, nil); err == nil {
+	if _, err := buildProbeServer(nil, nil, nil, nil, nil); err == nil {
 		t.Fatal("nil config must be rejected")
 	}
 }
@@ -318,4 +318,80 @@ func TestProbeServerReadyzReflectsDurableHostLeaseLossAndRecovery(t *testing.T) 
 		t.Fatalf("drop trigger: %v", err)
 	}
 	waitReadyzState(t, addr, http.StatusOK, health.ProbeCodeReady)
+}
+
+func TestProbeServerReusesLiveDBWithoutTempCopy(t *testing.T) {
+	dataRoot := t.TempDir()
+	dbPath := filepath.Join(dataRoot, "aura.db")
+	sqlitetest.Seed(t, dbPath, Schemas()...)
+	db, err := sqlite.Open(t.Context(), dbPath, sqlite.Options{MaxOpenConnections: 4})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.ExecContext(t.Context(), `INSERT OR REPLACE INTO durable_host (owner, expires_at, created_at) VALUES ('probe-test', 9999999999999, '2026-12-08T00:00:00Z')`); err != nil {
+		t.Fatalf("seed wal write: %v", err)
+	}
+	if err := mkdirBackup(t, dataRoot); err != nil {
+		t.Fatalf("seed backup: %v", err)
+	}
+
+	probeTmp := t.TempDir()
+	t.Setenv("TMPDIR", probeTmp)
+
+	cfg := appconfig.Default()
+	cfg.Storage.Path = dataRoot
+	cfg.Health.Listen = "127.0.0.1:0"
+	cfg.Models.Definitions = map[string]model.Definition{
+		"primary": {Protocol: "anthropic", Model: "claude-sonnet-4"},
+	}
+
+	listener, err := buildProbeServer(&cfg, db, nil, turnstore.NewEventStore(db), turnstore.NewSessionService(db))
+	if err != nil {
+		t.Fatalf("buildProbeServer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- listener.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if runErr := <-done; runErr != nil {
+			t.Errorf("probe server stopped with error: %v", runErr)
+		}
+	})
+	addr := awaitBoundAddr(t, listener)
+	waitForProbe(t, addr, "/livez")
+
+	resp, err := probeGet(t.Context(), addr, "/findings")
+	if err != nil {
+		t.Fatalf("GET /findings: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /findings status = %d, want 200", resp.StatusCode)
+	}
+	var payload health.FindingsBody
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode findings: %v", err)
+	}
+	var migrationOK bool
+	for _, f := range payload.Findings {
+		if f.Component == "migration" && f.Status == health.StatusUp && f.Code == "ok" {
+			migrationOK = true
+		}
+	}
+	if !migrationOK {
+		t.Fatalf("migration finding not ok: %+v", payload.Findings)
+	}
+	entries, err := os.ReadDir(probeTmp)
+	if err != nil {
+		t.Fatalf("readdir probeTmp: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("probe server created temp files in TMPDIR: %v", entries)
+	}
+	var integrity string
+	if err := db.QueryRowContext(t.Context(), `PRAGMA integrity_check`).Scan(&integrity); err != nil || integrity != "ok" {
+		t.Fatalf("integrity_check = %q, %v; want ok", integrity, err)
+	}
 }

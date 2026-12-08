@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 )
@@ -18,12 +19,26 @@ func CheckCompatibility(ctx context.Context, path string) error {
 	if path == "" || path == ":memory:" {
 		return nil
 	}
-	walSize, empty, err := validateRegularPath(path)
+	if err := ctx.Err(); err != nil {
+		return unavailable("check sqlite database compatibility", err)
+	}
+	registerConnectionPolicy()
+	walSize, shmSize, empty, err := validateRegularPath(path)
 	if err != nil {
 		return err
 	}
 	if empty {
 		return nil
+	}
+	if shmSize > 0 {
+		err := checkCompatibilityLiveReadOnly(ctx, path)
+		if err == nil || fault.HasCode(err, ErrorCodeSchemaIncompatible) || ctx.Err() != nil {
+			return err
+		}
+		if walSize > 0 {
+			return checkCompatibilityFromTempCopy(ctx, path)
+		}
+		return err
 	}
 	if walSize > 0 {
 		return checkCompatibilityFromTempCopy(ctx, path)
@@ -36,6 +51,32 @@ func CheckCompatibility(ctx context.Context, path string) error {
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
 	return checkDBCompatibility(ctx, db)
+}
+
+func checkCompatibilityLiveReadOnly(ctx context.Context, path string) error {
+	query := url.Values{
+		"mode":                {"ro"},
+		busyTimeoutQueryParam: {strconv.Itoa(defaultBusyTimeoutMS)},
+	}
+	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String()
+	db, err := sql.Open(sqlDriverName, dsn)
+	if err != nil {
+		return unavailable("open sqlite database for compatibility check", err)
+	}
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	if err := db.PingContext(ctx); err != nil {
+		return classifyOrUnavailable("open sqlite database for compatibility check", err)
+	}
+	return checkDBCompatibility(ctx, db)
+}
+
+func classifyOrUnavailable(detail string, err error) error {
+	classified := Classify(fmt.Errorf("%s: %w", detail, err))
+	if _, ok := fault.CodeOf[ErrorCode](classified); ok {
+		return classified
+	}
+	return unavailable(detail, err)
 }
 
 func OpenAndMigrate(ctx context.Context, path string, opts Options, history []Migration) (*sql.DB, error) {
@@ -55,40 +96,41 @@ func OpenAndMigrate(ctx context.Context, path string, opts Options, history []Mi
 	return db, nil
 }
 
-func validateRegularPath(path string) (walSize int64, empty bool, err error) {
+func validateRegularPath(path string) (walSize, shmSize int64, empty bool, err error) {
 	dirInfo, err := os.Lstat(filepath.Dir(path))
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, true, nil
+		return 0, 0, true, nil
 	}
 	if err != nil {
-		return 0, false, unavailable("inspect storage directory", err)
+		return 0, 0, false, unavailable("inspect storage directory", err)
 	}
 	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
-		return 0, false, unavailable("storage path is not a directory", errors.New("unsafe storage directory"))
+		return 0, 0, false, unavailable("storage path is not a directory", errors.New("unsafe storage directory"))
 	}
 
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, true, nil
+		return 0, 0, true, nil
 	}
 	if err != nil {
-		return 0, false, unavailable("inspect database", err)
+		return 0, 0, false, unavailable("inspect database", err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return 0, false, unavailable("database is not a regular file", errors.New("unsafe storage file"))
+		return 0, 0, false, unavailable("database is not a regular file", errors.New("unsafe storage file"))
 	}
 
 	walSize, err = inspectRegularSidecar(path + "-wal")
 	if err != nil {
-		return 0, false, err
+		return 0, 0, false, err
 	}
-	if _, err := inspectRegularSidecar(path + "-shm"); err != nil {
-		return 0, false, err
+	shmSize, err = inspectRegularSidecar(path + "-shm")
+	if err != nil {
+		return 0, 0, false, err
 	}
 	if info.Size() == 0 && walSize == 0 {
-		return 0, true, nil
+		return 0, shmSize, true, nil
 	}
-	return walSize, false, nil
+	return walSize, shmSize, false, nil
 }
 
 func inspectRegularSidecar(path string) (int64, error) {
@@ -113,10 +155,10 @@ func checkCompatibilityFromTempCopy(ctx context.Context, path string) error {
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	tmpDB := filepath.Join(tmpDir, "aura.db")
-	if err := copyFileToTemp(path, tmpDB); err != nil {
+	if err := copyFileToTemp(ctx, path, tmpDB); err != nil {
 		return unavailable("copy database for compatibility check", err)
 	}
-	if err := copyFileToTemp(path+"-wal", tmpDB+"-wal"); err != nil {
+	if err := copyFileToTemp(ctx, path+"-wal", tmpDB+"-wal"); err != nil {
 		return unavailable("copy database sidecar for compatibility check", err)
 	}
 
@@ -130,7 +172,10 @@ func checkCompatibilityFromTempCopy(ctx context.Context, path string) error {
 	return checkDBCompatibility(ctx, db)
 }
 
-func copyFileToTemp(src, dst string) error {
+func copyFileToTemp(ctx context.Context, src, dst string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -141,9 +186,26 @@ func copyFileToTemp(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
+	buf := make([]byte, 32*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = out.Close()
+			return err
+		}
+		n, readErr := in.Read(buf)
+		if n > 0 {
+			if _, writeErr := out.Write(buf[:n]); writeErr != nil {
+				_ = out.Close()
+				return writeErr
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			_ = out.Close()
+			return readErr
+		}
 	}
 	return out.Close()
 }
@@ -153,7 +215,7 @@ func checkDBCompatibility(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migration'`,
 	).Scan(&migrationTableCount); err != nil {
-		return Classify(fmt.Errorf("inspect schema_migration table: %w", err))
+		return classifyOrUnavailable("inspect schema_migration table", err)
 	}
 	if migrationTableCount > 0 {
 		hasOwner, err := schemaMigrationHasOwnerColumn(ctx, db)
@@ -170,7 +232,7 @@ func checkDBCompatibility(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'`,
 	).Scan(&userTableCount); err != nil {
-		return Classify(fmt.Errorf("inspect database tables: %w", err))
+		return classifyOrUnavailable("inspect database tables", err)
 	}
 	if userTableCount == 0 {
 		return nil

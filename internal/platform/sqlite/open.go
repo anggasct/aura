@@ -45,10 +45,14 @@ type Options struct {
 	MaxOpenConnections int
 }
 
-func Open(ctx context.Context, path string, opts Options) (*sql.DB, error) {
+func registerConnectionPolicy() {
 	registerConnectionPolicyOnce.Do(func() {
 		sqlitedriver.RegisterConnectionHook(verifyConnectionPolicy)
 	})
+}
+
+func Open(ctx context.Context, path string, opts Options) (*sql.DB, error) {
+	registerConnectionPolicy()
 	if path != "" && path != ":memory:" {
 		if err := ensureOwnerOnly(path); err != nil {
 			return nil, err
@@ -147,10 +151,15 @@ func withConnectionOptions(path string, opts Options) string {
 }
 
 func openReadOnly(ctx context.Context, path string) (*sql.DB, error) {
+	registerConnectionPolicy()
 	if err := validateReadOnlyPath(path); err != nil {
 		return nil, err
 	}
-	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}).String()
+	query := url.Values{
+		"mode":                {"ro"},
+		busyTimeoutQueryParam: {strconv.Itoa(defaultBusyTimeoutMS)},
+	}
+	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String()
 	db, err := sql.Open(sqlDriverName, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite database read-only: %w", err)
@@ -235,6 +244,15 @@ func verifyConnectionPolicy(conn sqlitedriver.ExecQuerierContext, dsn string) er
 		}
 		if inMemory && p.name == "journal_mode" {
 			continue
+		}
+		if p.name == "journal_mode" {
+			cur, err := queryPragma(ctx, conn, p.name)
+			if err != nil {
+				return fmt.Errorf("query pragma %s: %w", p.name, err)
+			}
+			if strings.EqualFold(cur, p.want) {
+				continue
+			}
 		}
 		if err := execPragma(ctx, conn, p.set); err != nil {
 			return fmt.Errorf("apply pragma %s: %w", p.name, err)

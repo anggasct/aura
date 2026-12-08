@@ -172,7 +172,7 @@ func TestScopeReaderBoundedBoundaryAndUnknownCollections(t *testing.T) {
 		{Persona: "shared-ok", Class: "public", Collections: []string{"c4"}},
 	}
 	findings := ScopeChecker{
-		Scopes: scopeReader(scopes, dbPath, limit),
+		Scopes: scopeReader(scopes, dbPath, nil, limit),
 		Limit:  limit,
 	}.Check(t.Context())
 
@@ -191,5 +191,36 @@ func TestScopeReaderBoundedBoundaryAndUnknownCollections(t *testing.T) {
 	}
 	if f, ok := byID["knowledge/knowledge_collection_unknown/over-with-unknown/owner"]; !ok || !strings.Contains(f.Detail, "missing") {
 		t.Errorf("over-with-unknown unknown finding = %+v (found=%v)", f, ok)
+	}
+}
+
+func TestHealthChecksWithDBReusesLiveDBWithoutReopeningPath(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "knowledge.db")
+	migrations, err := sqlite.History(Schema())
+	if err != nil {
+		t.Fatalf("sqlite.History: %v", err)
+	}
+	sqlitetest.SeedMigrations(t, dbPath, migrations)
+	db, err := sqlite.Open(t.Context(), dbPath, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	seedChunksForCollection(t, db, "docs", "s1", 3)
+
+	unopenablePath := filepath.Join(t.TempDir(), "does-not-exist", "aura.db")
+	scopes := []PersonaScope{{Persona: "main", Class: "owner", Collections: []string{"docs"}}}
+	checks := HealthChecksWithDB(nil, scopes, unopenablePath, db, time.Second)
+	if len(checks) != 2 {
+		t.Fatalf("len(checks) = %d, want 2", len(checks))
+	}
+	for _, chk := range checks {
+		findings := chk.Checker.Check(t.Context())
+		if len(findings) != 1 || findings[0].Status != health.StatusUp {
+			t.Fatalf("check %s findings = %+v, want single up finding via live DB", chk.ID, findings)
+		}
+	}
+	if err := db.PingContext(t.Context()); err != nil {
+		t.Fatalf("live db was closed or broken by health checks: %v", err)
 	}
 }
