@@ -74,7 +74,7 @@ func registerFakePersonalPluginTool(
 }
 
 func TestPersonalConnectorsProactiveSourceE2E(t *testing.T) {
-	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	now := time.Date(2025, 12, 8, 10, 0, 0, 0, time.UTC)
 	broker, err := toolbroker.New(&toolbroker.Options{
 		HostCapabilities: capabilitytest.Host(t),
 	})
@@ -92,10 +92,10 @@ func TestPersonalConnectorsProactiveSourceE2E(t *testing.T) {
 					{
 						"id":"ev-invite",
 						"etag":"\"e1\"",
-						"updated":"2026-12-08T09:00:00Z",
+						"updated":"2025-12-08T09:00:00Z",
 						"summary":"Board Sync\r\n\tImportant",
-						"start":"2026-12-08T11:00:00Z",
-						"end":"2026-12-08T11:30:00Z",
+						"start":"2025-12-08T11:00:00Z",
+						"end":"2025-12-08T11:30:00Z",
 						"status":"confirmed",
 						"location":"Room 1",
 						"self_response_status":"needsAction"
@@ -103,10 +103,10 @@ func TestPersonalConnectorsProactiveSourceE2E(t *testing.T) {
 					{
 						"id":"ev-later",
 						"etag":"\"e2\"",
-						"updated":"2026-12-08T09:00:00Z",
+						"updated":"2025-12-08T09:00:00Z",
 						"summary":"Evening Dinner",
-						"start":"2026-12-08T19:00:00Z",
-						"end":"2026-12-08T20:00:00Z",
+						"start":"2025-12-08T19:00:00Z",
+						"end":"2025-12-08T20:00:00Z",
 						"status":"confirmed",
 						"self_response_status":"accepted"
 					},
@@ -114,7 +114,7 @@ func TestPersonalConnectorsProactiveSourceE2E(t *testing.T) {
 						"id":"ev-declined",
 						"etag":"\"e3\"",
 						"summary":"Declined Meeting",
-						"start":"2026-12-08T10:30:00Z",
+						"start":"2025-12-08T10:30:00Z",
 						"status":"confirmed",
 						"self_response_status":"declined"
 					},
@@ -122,7 +122,7 @@ func TestPersonalConnectorsProactiveSourceE2E(t *testing.T) {
 						"id":"ev-cancelled",
 						"etag":"\"e4\"",
 						"summary":"Cancelled Meeting",
-						"start":"2026-12-08T10:30:00Z",
+						"start":"2025-12-08T10:30:00Z",
 						"status":"cancelled"
 					}
 				]
@@ -141,21 +141,21 @@ func TestPersonalConnectorsProactiveSourceE2E(t *testing.T) {
 						"title":"Pay invoice",
 						"notes":"Before late fee",
 						"status":"needsAction",
-						"due":"2026-12-08T08:00:00Z",
-						"updated":"2026-12-08T07:00:00Z"
+						"due":"2025-12-08T08:00:00Z",
+						"updated":"2025-12-08T07:00:00Z"
 					},
 					{
 						"id":"t-soon",
 						"title":"Send report",
 						"status":"needsAction",
-						"due":"2026-12-08T18:00:00Z",
-						"updated":"2026-12-08T09:00:00Z"
+						"due":"2025-12-08T18:00:00Z",
+						"updated":"2025-12-08T09:00:00Z"
 					},
 					{
 						"id":"t-future",
 						"title":"Next month task",
 						"status":"needsAction",
-						"due":"2027-01-10T00:00:00Z"
+						"due":"2026-01-10T00:00:00Z"
 					}
 				]
 			}`), nil
@@ -168,7 +168,8 @@ func TestPersonalConnectorsProactiveSourceE2E(t *testing.T) {
 			seenReqs = append(seenReqs, req)
 			return json.RawMessage(`{
 				"calendars":[
-					{"href":"/dav/work/","display_name":"Work","supported_components":["VEVENT","VTODO"]}
+					{"href":"/dav/events-only/","display_name":"Events","components":["VEVENT"]},
+					{"href":"/dav/tasks-only/","display_name":"Tasks","components":["VTODO"]}
 				]
 			}`), nil
 		},
@@ -177,15 +178,18 @@ func TestPersonalConnectorsProactiveSourceE2E(t *testing.T) {
 		`{"type":"object","properties":{"calendar_href":{"type":"string"},"time_min":{"type":"string"},"time_max":{"type":"string"},"max_results":{"type":"integer"}}}`,
 		func(_ context.Context, req *toolbroker.ToolRequest) (json.RawMessage, error) {
 			seenReqs = append(seenReqs, req)
+			if !strings.Contains(string(req.Arguments), `"/dav/events-only/"`) {
+				t.Errorf("caldav list_events queried wrong calendar: %s", string(req.Arguments))
+			}
 			return json.RawMessage(`{
 				"events":[
 					{
-						"href":"/dav/work/ev-dav-1.ics",
+						"href":"/dav/events-only/ev-dav-1.ics",
 						"uid":"dav-ev-1",
 						"etag":"\"d1\"",
 						"summary":"Dentist",
-						"start":"2026-12-08T11:30:00Z",
-						"end":"2026-12-08T12:00:00Z",
+						"start":"2025-12-08T11:30:00Z",
+						"end":"2025-12-08T12:00:00Z",
 						"status":"CONFIRMED"
 					}
 				]
@@ -196,15 +200,18 @@ func TestPersonalConnectorsProactiveSourceE2E(t *testing.T) {
 		`{"type":"object","properties":{"calendar_href":{"type":"string"},"include_completed":{"type":"boolean"},"max_results":{"type":"integer"}}}`,
 		func(_ context.Context, req *toolbroker.ToolRequest) (json.RawMessage, error) {
 			seenReqs = append(seenReqs, req)
+			if !strings.Contains(string(req.Arguments), `"/dav/tasks-only/"`) {
+				t.Errorf("caldav list_tasks queried wrong calendar: %s", string(req.Arguments))
+			}
 			return json.RawMessage(`{
 				"tasks":[
 					{
-						"href":"/dav/work/t-dav-1.ics",
+						"href":"/dav/tasks-only/t-dav-1.ics",
 						"uid":"dav-task-1",
 						"etag":"\"dt1\"",
 						"summary":"Renew passport",
 						"status":"NEEDS-ACTION",
-						"due":"2026-12-08T16:00:00Z"
+						"due":"2025-12-08T16:00:00Z"
 					}
 				]
 			}`), nil
@@ -275,8 +282,8 @@ func TestPersonalConnectorsProactiveSourceE2E(t *testing.T) {
 	if byID["gtasks:t-soon"].Priority != proactive.PriorityInfo {
 		t.Fatalf("due-soon task priority = %q, want info", byID["gtasks:t-soon"].Priority)
 	}
-	if byID["caldav:event:dav-ev-1:2026-12-08T11:30:00Z"].Priority != proactive.PriorityWarning {
-		t.Fatalf("caldav upcoming event = %+v", byID["caldav:event:dav-ev-1:2026-12-08T11:30:00Z"])
+	if byID["caldav:event:dav-ev-1:2025-12-08T11:30:00Z"].Priority != proactive.PriorityWarning {
+		t.Fatalf("caldav upcoming event = %+v", byID["caldav:event:dav-ev-1:2025-12-08T11:30:00Z"])
 	}
 	if byID["caldav:task:dav-task-1"].Category != "task_due" {
 		t.Fatalf("caldav task obs = %+v", byID["caldav:task:dav-task-1"])
@@ -330,7 +337,7 @@ func TestPersonalConnectorsProactiveSourceE2E(t *testing.T) {
 }
 
 func TestPersonalConnectorsProactiveSourcePartialFailureAndBound(t *testing.T) {
-	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	now := time.Date(2025, 12, 8, 10, 0, 0, 0, time.UTC)
 	broker, err := toolbroker.New(&toolbroker.Options{
 		HostCapabilities: capabilitytest.Host(t),
 	})
@@ -347,7 +354,7 @@ func TestPersonalConnectorsProactiveSourcePartialFailureAndBound(t *testing.T) {
 					"id":      fmt.Sprintf("ev-%d", i),
 					"etag":    fmt.Sprintf(`"e-%d"`, i),
 					"summary": fmt.Sprintf("Event %d", i),
-					"start":   "2026-12-08T15:00:00Z",
+					"start":   "2025-12-08T15:00:00Z",
 					"status":  "confirmed",
 				})
 			}
@@ -391,7 +398,7 @@ func TestPersonalConnectorsProactiveSourcePartialFailureAndBound(t *testing.T) {
 	registerFakePersonalPluginTool(t, partialBroker, "google-tasks", "list_tasks",
 		`{"type":"object","properties":{"task_list_id":{"type":"string"},"show_completed":{"type":"boolean"},"max_results":{"type":"integer"}}}`,
 		func(_ context.Context, _ *toolbroker.ToolRequest) (json.RawMessage, error) {
-			return json.RawMessage(`{"tasks":[{"id":"t-ok","title":"Still returned","status":"needsAction","due":"2026-12-08T12:00:00Z"}]}`), nil
+			return json.RawMessage(`{"tasks":[{"id":"t-ok","title":"Still returned","status":"needsAction","due":"2025-12-08T12:00:00Z"}]}`), nil
 		},
 	)
 	partialSrc := &personalConnectorsSource{

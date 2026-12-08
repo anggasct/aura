@@ -9665,6 +9665,7 @@ func (s *personalConnectorsSource) callReadTool(ctx context.Context, def *tools.
 	}
 	callCtx, cancel := context.WithTimeout(ctx, personalSourcePerCallTimeout)
 	defer cancel()
+	deadline, _ := callCtx.Deadline()
 
 	res, err := s.broker.Execute(callCtx, &toolbroker.ToolRequest{
 		RequestID:      reqID,
@@ -9678,7 +9679,7 @@ func (s *personalConnectorsSource) callReadTool(ctx context.Context, def *tools.
 		Arguments:      rawArgs,
 		Capabilities:   slices.Clone(def.RequiredCapabilities),
 		Trust:          policyapproval.TrustTrustedConfiguration,
-		Deadline:       s.currentTime().Add(personalSourcePerCallTimeout),
+		Deadline:       deadline,
 		Origin:         turn.OriginProactive,
 		Unattended:     true,
 		Tainted:        false,
@@ -9862,9 +9863,9 @@ type personalCalDAVCalendarsResponse struct {
 }
 
 type personalCalDAVCalendar struct {
-	Href                string   `json:"href"`
-	DisplayName         string   `json:"display_name"`
-	SupportedComponents []string `json:"supported_components"`
+	Href        string   `json:"href"`
+	DisplayName string   `json:"display_name"`
+	Components  []string `json:"components"`
 }
 
 type personalCalDAVEventsResponse struct {
@@ -9920,10 +9921,10 @@ func (s *personalConnectorsSource) observeCalDAV(
 		if strings.TrimSpace(cal.Href) == "" {
 			continue
 		}
-		if eventsDef != nil && len(eventCals) < personalSourceMaxCalDAVCalendars && calDAVSupportsComponent(cal.SupportedComponents, "VEVENT") {
+		if eventsDef != nil && len(eventCals) < personalSourceMaxCalDAVCalendars && calDAVSupportsComponent(cal.Components, "VEVENT") {
 			eventCals = append(eventCals, cal)
 		}
-		if tasksDef != nil && len(taskCals) < personalSourceMaxCalDAVCalendars && calDAVSupportsComponent(cal.SupportedComponents, "VTODO") {
+		if tasksDef != nil && len(taskCals) < personalSourceMaxCalDAVCalendars && calDAVSupportsComponent(cal.Components, "VTODO") {
 			taskCals = append(taskCals, cal)
 		}
 	}
