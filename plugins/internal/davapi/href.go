@@ -26,10 +26,10 @@ func ParseBaseURL(raw string) (*url.URL, error) {
 		return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
 	}
 	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
 		return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
 	}
-	if strings.Contains(strings.ToLower(parsed.RawPath), "%2e") || strings.Contains(parsed.Path, "..") {
+	if hasDotSegment(parsed.EscapedPath()) || hasDotSegment(parsed.Path) {
 		return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
 	}
 	if parsed.Path == "" {
@@ -65,15 +65,22 @@ func hasDotSegment(raw string) bool {
 }
 
 func ResolveHref(baseURL *url.URL, rawHref string) (*url.URL, error) {
+	return ResolveRelativeHref(baseURL, baseURL, rawHref)
+}
+
+func ResolveRelativeHref(baseURL, requestURL *url.URL, rawHref string) (*url.URL, error) {
 	if baseURL == nil || googleapi.HasControlChars(rawHref, false) {
 		return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
+	}
+	if requestURL == nil {
+		requestURL = baseURL
 	}
 	trimmed := strings.TrimSpace(rawHref)
 	if trimmed == "" || len(trimmed) > maxHrefBytes {
 		return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
 	}
 	ref, err := url.Parse(trimmed)
-	if err != nil || ref.User != nil || ref.RawQuery != "" || ref.Fragment != "" {
+	if err != nil || ref.User != nil || ref.RawQuery != "" || ref.ForceQuery || ref.Fragment != "" {
 		return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
 	}
 	if ref.Scheme != "" && !strings.EqualFold(ref.Scheme, "https") {
@@ -82,8 +89,8 @@ func ResolveHref(baseURL *url.URL, rawHref string) (*url.URL, error) {
 	if hasDotSegment(ref.EscapedPath()) || hasDotSegment(ref.Path) {
 		return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
 	}
-	resolved := baseURL.ResolveReference(ref)
-	if !strings.EqualFold(resolved.Scheme, "https") || resolved.User != nil || resolved.RawQuery != "" || resolved.Fragment != "" {
+	resolved := requestURL.ResolveReference(ref)
+	if !strings.EqualFold(resolved.Scheme, "https") || resolved.User != nil || resolved.RawQuery != "" || resolved.ForceQuery || resolved.Fragment != "" {
 		return nil, googleapi.Fail(googleapi.CodeEgressDenied)
 	}
 	if effectiveHostPort(resolved) != effectiveHostPort(baseURL) {
@@ -167,9 +174,12 @@ func ChildResourceURL(collection *url.URL, uid, ext string) (string, error) {
 		return "", err
 	}
 	clone := *collection
+	escapedBase := strings.TrimSuffix(collection.EscapedPath(), "/")
 	if !strings.HasSuffix(clone.Path, "/") {
 		clone.Path += "/"
 	}
-	clone.Path += url.PathEscape(uid + ext)
+	child := uid + ext
+	clone.Path += child
+	clone.RawPath = escapedBase + "/" + url.PathEscape(child)
 	return clone.String(), nil
 }

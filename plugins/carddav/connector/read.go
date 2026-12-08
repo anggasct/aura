@@ -107,11 +107,13 @@ func (s *Service) listAddressBooks(ctx context.Context, call *wire.Call, do wire
 			principalHref = items0[i].CurrentUserPrincipalHref
 		}
 	}
+	homeReqURL := s.baseURL
 	if bookHomeHref == "" && principalHref != "" {
 		principalURL, rErr := davapi.ResolveHref(s.baseURL, principalHref)
 		if rErr != nil {
 			return nil, rErr
 		}
+		homeReqURL = principalURL
 		respP, pErr := davapi.DoXML(ctx, do, call, davapi.MethodPropfind, principalURL.String(), "0", []byte(propfindDiscBody))
 		if pErr != nil {
 			return nil, pErr
@@ -128,7 +130,7 @@ func (s *Service) listAddressBooks(ctx context.Context, call *wire.Call, do wire
 		}
 	}
 	if bookHomeHref != "" {
-		resolved, rErr := davapi.ResolveHref(s.baseURL, bookHomeHref)
+		resolved, rErr := davapi.ResolveRelativeHref(s.baseURL, homeReqURL, bookHomeHref)
 		if rErr != nil {
 			return nil, rErr
 		}
@@ -153,12 +155,12 @@ func (s *Service) listAddressBooks(ctx context.Context, call *wire.Call, do wire
 		if !items1[i].IsAddressBook || items1[i].Href == "" {
 			continue
 		}
-		resolved, rErr := davapi.ResolveHref(s.baseURL, items1[i].Href)
+		resolved, rErr := davapi.ResolveRelativeHref(s.baseURL, homeURL, items1[i].Href)
 		if rErr != nil {
 			return nil, rErr
 		}
 		books = append(books, bookOut{
-			Href:        resolved.Path,
+			Href:        resolved.EscapedPath(),
 			DisplayName: sanitizeField(items1[i].DisplayName, 256),
 			ETag:        sanitizeField(items1[i].ETag, 256),
 		})
@@ -189,7 +191,7 @@ func (s *Service) queryContacts(ctx context.Context, call *wire.Call, do wire.Do
 		if items[i].AddressData == "" || items[i].Href == "" {
 			continue
 		}
-		resURL, rErr := davapi.ResolveHref(s.baseURL, items[i].Href)
+		resURL, rErr := davapi.ResolveRelativeHref(s.baseURL, bookURL, items[i].Href)
 		if rErr != nil {
 			return nil, rErr
 		}
@@ -197,13 +199,13 @@ func (s *Service) queryContacts(ctx context.Context, call *wire.Call, do wire.Do
 		if parseErr != nil {
 			continue
 		}
-		contacts = append(contacts, formatContact(resURL.Path, items[i].ETag, &c, maxSummaryNotes))
+		contacts = append(contacts, formatContact(resURL.EscapedPath(), items[i].ETag, &c, maxSummaryNotes))
 	}
 	return googleapi.MarshalOutput(struct {
 		AddressBookHref string       `json:"addressbook_href"`
 		Contacts        []contactOut `json:"contacts"`
 	}{
-		AddressBookHref: bookURL.Path,
+		AddressBookHref: bookURL.EscapedPath(),
 		Contacts:        contacts,
 	})
 }
@@ -283,5 +285,5 @@ func (s *Service) getContact(ctx context.Context, call *wire.Call, do wire.Do) (
 	if err != nil {
 		return nil, err
 	}
-	return googleapi.MarshalOutput(formatContact(resURL.Path, resp.Headers["ETag"], &c, maxDetailNotes))
+	return googleapi.MarshalOutput(formatContact(resURL.EscapedPath(), resp.Headers["ETag"], &c, maxDetailNotes))
 }

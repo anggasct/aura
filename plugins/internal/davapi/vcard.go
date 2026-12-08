@@ -199,7 +199,8 @@ func PatchContact(raw string, p *ContactPatch) (string, error) {
 		if p.FamilyName != nil {
 			family = *p.FamilyName
 		}
-		updates["N"] = []string{"N:" + EscapeICalText(family) + ";" + EscapeICalText(given) + ";;;"}
+		rest := extractNRest(lines)
+		updates["N"] = []string{"N:" + EscapeICalText(family) + ";" + EscapeICalText(given) + ";" + EscapeICalText(rest[0]) + ";" + EscapeICalText(rest[1]) + ";" + EscapeICalText(rest[2])}
 	}
 	if p.Emails != nil {
 		if len(*p.Emails) == 0 {
@@ -306,4 +307,36 @@ func PatchContact(raw string, p *ContactPatch) (string, error) {
 		return "", googleapi.Fail(googleapi.CodeInvalidUpstreamResponse)
 	}
 	return renderICalLines(out), nil
+}
+
+func extractNRest(lines []string) [3]string {
+	var rest [3]string
+	inCard := false
+	for _, line := range lines {
+		name, _, val, ok := splitContentLine(line)
+		if !ok {
+			continue
+		}
+		if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+			name = name[dot+1:]
+		}
+		if name == "BEGIN" && strings.EqualFold(strings.TrimSpace(val), "VCARD") {
+			inCard = true
+			continue
+		}
+		if name == "END" && strings.EqualFold(strings.TrimSpace(val), "VCARD") {
+			break
+		}
+		if !inCard || name != "N" {
+			continue
+		}
+		parts := splitEscapedSemi(val)
+		for i := range 3 {
+			if i+2 < len(parts) {
+				rest[i] = parts[i+2]
+			}
+		}
+		break
+	}
+	return rest
 }

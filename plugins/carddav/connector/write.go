@@ -136,7 +136,7 @@ func (s *Service) createContact(ctx context.Context, call *wire.Call, do wire.Do
 	parsedTarget, _ := davapi.ResolveHref(s.baseURL, targetURL)
 	hrefPath := ""
 	if parsedTarget != nil {
-		hrefPath = parsedTarget.Path
+		hrefPath = parsedTarget.EscapedPath()
 	}
 	c, _ := davapi.ParseContact(vcf)
 	return googleapi.MarshalOutput(formatContact(hrefPath, resp.Headers["ETag"], &c, maxDetailNotes))
@@ -243,7 +243,7 @@ func (s *Service) updateContact(ctx context.Context, call *wire.Call, do wire.Do
 		return nil, err
 	}
 	c, _ := davapi.ParseContact(patched)
-	return googleapi.MarshalOutput(formatContact(resURL.Path, putResp.Headers["ETag"], &c, maxDetailNotes))
+	return googleapi.MarshalOutput(formatContact(resURL.EscapedPath(), putResp.Headers["ETag"], &c, maxDetailNotes))
 }
 
 func (s *Service) deleteContact(ctx context.Context, call *wire.Call, do wire.Do) (json.RawMessage, error) {
@@ -272,5 +272,5 @@ func (s *Service) deleteContact(ctx context.Context, call *wire.Call, do wire.Do
 	return googleapi.MarshalOutput(struct {
 		Href    string `json:"href"`
 		Deleted bool   `json:"deleted"`
-	}{Href: resURL.Path, Deleted: true})
+	}{Href: resURL.EscapedPath(), Deleted: true})
 }

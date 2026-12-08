@@ -104,7 +104,7 @@ func (s *Service) createEvent(ctx context.Context, call *wire.Call, do wire.Do) 
 	parsedTarget, _ := davapi.ResolveHref(s.baseURL, targetURL)
 	hrefPath := ""
 	if parsedTarget != nil {
-		hrefPath = parsedTarget.Path
+		hrefPath = parsedTarget.EscapedPath()
 	}
 	return googleapi.MarshalOutput(struct {
 		Href    string `json:"href"`
@@ -149,6 +149,14 @@ func (s *Service) updateEvent(ctx context.Context, call *wire.Call, do wire.Do) 
 	}
 	if args.Summary == nil && args.Start == nil && args.End == nil && args.AllDay == nil && args.Location == nil && args.Description == nil {
 		return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
+	}
+	if args.AllDay != nil && args.Start == nil && args.End == nil {
+		return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
+	}
+	if args.Start != nil && args.End != nil && args.AllDay != nil {
+		if err := validateEventWindow(*args.Start, *args.End, *args.AllDay); err != nil {
+			return nil, err
+		}
 	}
 	if args.Summary != nil && (strings.TrimSpace(*args.Summary) == "" || utf8.RuneCountInString(*args.Summary) > maxSummaryRunes || googleapi.HasControlChars(*args.Summary, false)) {
 		return nil, googleapi.Fail(googleapi.CodeInvalidArguments)
@@ -196,7 +204,7 @@ func (s *Service) updateEvent(ctx context.Context, call *wire.Call, do wire.Do) 
 		End     string `json:"end"`
 		AllDay  bool   `json:"all_day"`
 	}{
-		Href:    resURL.Path,
+		Href:    resURL.EscapedPath(),
 		UID:     sanitizeField(ev.UID, 128),
 		ETag:    sanitizeField(putResp.Headers["ETag"], 256),
 		Summary: sanitizeField(ev.Summary, maxSummaryRunes),
@@ -232,7 +240,7 @@ func (s *Service) deleteEvent(ctx context.Context, call *wire.Call, do wire.Do) 
 	return googleapi.MarshalOutput(struct {
 		Href    string `json:"href"`
 		Deleted bool   `json:"deleted"`
-	}{Href: resURL.Path, Deleted: true})
+	}{Href: resURL.EscapedPath(), Deleted: true})
 }
 
 func (s *Service) createTask(ctx context.Context, call *wire.Call, do wire.Do) (json.RawMessage, error) {
@@ -288,7 +296,7 @@ func (s *Service) createTask(ctx context.Context, call *wire.Call, do wire.Do) (
 	parsedTarget, _ := davapi.ResolveHref(s.baseURL, targetURL)
 	hrefPath := ""
 	if parsedTarget != nil {
-		hrefPath = parsedTarget.Path
+		hrefPath = parsedTarget.EscapedPath()
 	}
 	return googleapi.MarshalOutput(struct {
 		Href     string `json:"href"`
@@ -386,7 +394,7 @@ func (s *Service) updateTask(ctx context.Context, call *wire.Call, do wire.Do) (
 		Due      string `json:"due,omitempty"`
 		Priority int    `json:"priority,omitempty"`
 	}{
-		Href:     resURL.Path,
+		Href:     resURL.EscapedPath(),
 		UID:      sanitizeField(tk.UID, 128),
 		ETag:     sanitizeField(putResp.Headers["ETag"], 256),
 		Summary:  sanitizeField(tk.Summary, maxSummaryRunes),
@@ -445,7 +453,7 @@ func (s *Service) completeTask(ctx context.Context, call *wire.Call, do wire.Do)
 		Status    string `json:"status"`
 		Completed string `json:"completed,omitempty"`
 	}{
-		Href:      resURL.Path,
+		Href:      resURL.EscapedPath(),
 		UID:       sanitizeField(tk.UID, 128),
 		ETag:      sanitizeField(putResp.Headers["ETag"], 256),
 		Summary:   sanitizeField(tk.Summary, maxSummaryRunes),
@@ -480,5 +488,5 @@ func (s *Service) deleteTask(ctx context.Context, call *wire.Call, do wire.Do) (
 	return googleapi.MarshalOutput(struct {
 		Href    string `json:"href"`
 		Deleted bool   `json:"deleted"`
-	}{Href: resURL.Path, Deleted: true})
+	}{Href: resURL.EscapedPath(), Deleted: true})
 }

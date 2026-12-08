@@ -66,11 +66,13 @@ func (s *Service) listCalendars(ctx context.Context, call *wire.Call, do wire.Do
 			principalHref = items0[i].CurrentUserPrincipalHref
 		}
 	}
+	homeReqURL := s.baseURL
 	if calHomeHref == "" && principalHref != "" {
 		principalURL, rErr := davapi.ResolveHref(s.baseURL, principalHref)
 		if rErr != nil {
 			return nil, rErr
 		}
+		homeReqURL = principalURL
 		respP, pErr := davapi.DoXML(ctx, do, call, davapi.MethodPropfind, principalURL.String(), "0", []byte(propfindDiscoveryBody))
 		if pErr != nil {
 			return nil, pErr
@@ -87,7 +89,7 @@ func (s *Service) listCalendars(ctx context.Context, call *wire.Call, do wire.Do
 		}
 	}
 	if calHomeHref != "" {
-		resolved, rErr := davapi.ResolveHref(s.baseURL, calHomeHref)
+		resolved, rErr := davapi.ResolveRelativeHref(s.baseURL, homeReqURL, calHomeHref)
 		if rErr != nil {
 			return nil, rErr
 		}
@@ -113,12 +115,12 @@ func (s *Service) listCalendars(ctx context.Context, call *wire.Call, do wire.Do
 		if !items1[i].IsCalendar || items1[i].Href == "" {
 			continue
 		}
-		resolved, rErr := davapi.ResolveHref(s.baseURL, items1[i].Href)
+		resolved, rErr := davapi.ResolveRelativeHref(s.baseURL, homeURL, items1[i].Href)
 		if rErr != nil {
 			return nil, rErr
 		}
 		cals = append(cals, calOut{
-			Href:        resolved.Path,
+			Href:        resolved.EscapedPath(),
 			DisplayName: sanitizeField(items1[i].DisplayName, 256),
 			Components:  items1[i].Components,
 			ETag:        sanitizeField(items1[i].ETag, 256),
@@ -211,35 +213,41 @@ func (s *Service) listEvents(ctx context.Context, call *wire.Call, do wire.Do) (
 		if items[i].CalendarData == "" || items[i].Href == "" {
 			continue
 		}
-		resURL, rErr := davapi.ResolveHref(s.baseURL, items[i].Href)
+		resURL, rErr := davapi.ResolveRelativeHref(s.baseURL, calURL, items[i].Href)
 		if rErr != nil {
 			return nil, rErr
 		}
-		ev, parseErr := davapi.ParseEvent(items[i].CalendarData)
+		parsedEvents, parseErr := davapi.ParseEvents(items[i].CalendarData)
 		if parseErr != nil {
 			continue
 		}
-		desc, trunc := googleapi.TruncateRunes(googleapi.SanitizeText(ev.Description), maxListDescRunes)
-		events = append(events, eventOut{
-			Href:                 resURL.Path,
-			UID:                  sanitizeField(ev.UID, 128),
-			ETag:                 sanitizeField(items[i].ETag, 256),
-			Summary:              sanitizeField(ev.Summary, maxSummaryRunes),
-			Start:                sanitizeField(ev.Start, 64),
-			End:                  sanitizeField(ev.End, 64),
-			AllDay:               ev.AllDay,
-			Location:             sanitizeField(ev.Location, maxLocationRunes),
-			Status:               sanitizeField(ev.Status, 64),
-			SelfResponseStatus:   sanitizeField(ev.SelfResponseStatus, 64),
-			Description:          desc,
-			DescriptionTruncated: trunc,
-		})
+		for j := range parsedEvents {
+			if len(events) >= limit {
+				break
+			}
+			ev := &parsedEvents[j]
+			desc, trunc := googleapi.TruncateRunes(googleapi.SanitizeText(ev.Description), maxListDescRunes)
+			events = append(events, eventOut{
+				Href:                 resURL.EscapedPath(),
+				UID:                  sanitizeField(ev.UID, 128),
+				ETag:                 sanitizeField(items[i].ETag, 256),
+				Summary:              sanitizeField(ev.Summary, maxSummaryRunes),
+				Start:                sanitizeField(ev.Start, 64),
+				End:                  sanitizeField(ev.End, 64),
+				AllDay:               ev.AllDay,
+				Location:             sanitizeField(ev.Location, maxLocationRunes),
+				Status:               sanitizeField(ev.Status, 64),
+				SelfResponseStatus:   sanitizeField(ev.SelfResponseStatus, 64),
+				Description:          desc,
+				DescriptionTruncated: trunc,
+			})
+		}
 	}
 	return googleapi.MarshalOutput(struct {
 		CalendarHref string     `json:"calendar_href"`
 		Events       []eventOut `json:"events"`
 	}{
-		CalendarHref: calURL.Path,
+		CalendarHref: calURL.EscapedPath(),
 		Events:       events,
 	})
 }
@@ -278,7 +286,7 @@ func (s *Service) getEvent(ctx context.Context, call *wire.Call, do wire.Do) (js
 		Description          string `json:"description,omitempty"`
 		DescriptionTruncated bool   `json:"description_truncated,omitempty"`
 	}{
-		Href:                 resURL.Path,
+		Href:                 resURL.EscapedPath(),
 		UID:                  sanitizeField(ev.UID, 128),
 		ETag:                 sanitizeField(resp.Headers["ETag"], 256),
 		Summary:              sanitizeField(ev.Summary, maxSummaryRunes),
@@ -342,7 +350,7 @@ func (s *Service) listTasks(ctx context.Context, call *wire.Call, do wire.Do) (j
 		if items[i].CalendarData == "" || items[i].Href == "" {
 			continue
 		}
-		resURL, rErr := davapi.ResolveHref(s.baseURL, items[i].Href)
+		resURL, rErr := davapi.ResolveRelativeHref(s.baseURL, calURL, items[i].Href)
 		if rErr != nil {
 			return nil, rErr
 		}
@@ -355,7 +363,7 @@ func (s *Service) listTasks(ctx context.Context, call *wire.Call, do wire.Do) (j
 		}
 		desc, trunc := googleapi.TruncateRunes(googleapi.SanitizeText(tk.Description), maxListDescRunes)
 		tasks = append(tasks, taskOut{
-			Href:                 resURL.Path,
+			Href:                 resURL.EscapedPath(),
 			UID:                  sanitizeField(tk.UID, 128),
 			ETag:                 sanitizeField(items[i].ETag, 256),
 			Summary:              sanitizeField(tk.Summary, maxSummaryRunes),
@@ -371,7 +379,7 @@ func (s *Service) listTasks(ctx context.Context, call *wire.Call, do wire.Do) (j
 		CalendarHref string    `json:"calendar_href"`
 		Tasks        []taskOut `json:"tasks"`
 	}{
-		CalendarHref: calURL.Path,
+		CalendarHref: calURL.EscapedPath(),
 		Tasks:        tasks,
 	})
 }
@@ -408,7 +416,7 @@ func (s *Service) getTask(ctx context.Context, call *wire.Call, do wire.Do) (jso
 		Description          string `json:"description,omitempty"`
 		DescriptionTruncated bool   `json:"description_truncated,omitempty"`
 	}{
-		Href:                 resURL.Path,
+		Href:                 resURL.EscapedPath(),
 		UID:                  sanitizeField(tk.UID, 128),
 		ETag:                 sanitizeField(resp.Headers["ETag"], 256),
 		Summary:              sanitizeField(tk.Summary, maxSummaryRunes),

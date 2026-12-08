@@ -304,15 +304,44 @@ func parseICalDuration(raw string) (time.Duration, bool) {
 }
 
 func ParseEvent(raw string) (Event, error) {
+	events, err := ParseEvents(raw)
+	if err != nil {
+		return Event{}, err
+	}
+	return events[0], nil
+}
+
+func ParseEvents(raw string) ([]Event, error) {
 	lines := UnfoldLines(raw)
 	var (
+		events      []Event
 		ev          Event
-		found       bool
 		inEvent     bool
 		nestedDepth int
 		startTime   time.Time
 		durationRaw string
 	)
+	finalizeEvent := func() {
+		if ev.End == "" && durationRaw != "" && !startTime.IsZero() {
+			if dur, ok := parseICalDuration(durationRaw); ok {
+				endTime := startTime.Add(dur)
+				switch {
+				case ev.AllDay:
+					ev.End = endTime.Format("2006-01-02")
+				case strings.HasSuffix(ev.Start, "Z") || (len(ev.Start) >= 10 && strings.ContainsAny(ev.Start[10:], "+-")):
+					ev.End = endTime.Format(time.RFC3339)
+				default:
+					ev.End = endTime.Format("2006-01-02T15:04:05")
+				}
+			}
+		}
+		events = append(events, ev)
+		ev = Event{}
+		startTime = time.Time{}
+		durationRaw = ""
+		inEvent = false
+		nestedDepth = 0
+	}
 	for _, line := range lines {
 		name, params, val, ok := splitContentLine(line)
 		if !ok {
@@ -322,7 +351,6 @@ func ParseEvent(raw string) (Event, error) {
 			upper := strings.ToUpper(strings.TrimSpace(val))
 			if !inEvent && upper == "VEVENT" {
 				inEvent = true
-				found = true
 				continue
 			}
 			if inEvent {
@@ -337,7 +365,7 @@ func ParseEvent(raw string) (Event, error) {
 				continue
 			}
 			if inEvent && upper == "VEVENT" {
-				break
+				finalizeEvent()
 			}
 			continue
 		}
@@ -371,23 +399,10 @@ func ParseEvent(raw string) (Event, error) {
 			}
 		}
 	}
-	if !found {
-		return Event{}, googleapi.Fail(googleapi.CodeInvalidUpstreamResponse)
+	if len(events) == 0 {
+		return nil, googleapi.Fail(googleapi.CodeInvalidUpstreamResponse)
 	}
-	if ev.End == "" && durationRaw != "" && !startTime.IsZero() {
-		if dur, ok := parseICalDuration(durationRaw); ok {
-			endTime := startTime.Add(dur)
-			switch {
-			case ev.AllDay:
-				ev.End = endTime.Format("2006-01-02")
-			case strings.HasSuffix(ev.Start, "Z") || (len(ev.Start) >= 10 && strings.ContainsAny(ev.Start[10:], "+-")):
-				ev.End = endTime.Format(time.RFC3339)
-			default:
-				ev.End = endTime.Format("2006-01-02T15:04:05")
-			}
-		}
-	}
-	return ev, nil
+	return events, nil
 }
 
 func ParseTask(raw string) (Task, error) {
@@ -454,19 +469,19 @@ func ParseTask(raw string) (Task, error) {
 	return task, nil
 }
 
-func formatICalDateProp(propName, raw string, allDay bool) (string, error) {
+func formatICalDateProp(propName, raw string, allDay bool) (string, time.Time, error) {
 	if allDay {
 		d, err := googleapi.ValidateDateYYYYMMDD(raw)
 		if err != nil {
-			return "", err
+			return "", time.Time{}, err
 		}
-		return propName + ";VALUE=DATE:" + d.Format("20060102"), nil
+		return propName + ";VALUE=DATE:" + d.Format("20060102"), d, nil
 	}
 	t, err := googleapi.ValidateRFC3339(raw)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
-	return propName + ":" + t.UTC().Format("20060102T150405Z"), nil
+	return propName + ":" + t.UTC().Format("20060102T150405Z"), t.UTC(), nil
 }
 
 func formatDueProp(raw string) (string, error) {
@@ -497,13 +512,16 @@ func BuildEvent(w *EventWrite) (string, error) {
 	if w == nil || ValidateUID(w.UID) != nil {
 		return "", googleapi.Fail(googleapi.CodeInvalidArguments)
 	}
-	dtStart, err := formatICalDateProp("DTSTART", w.Start, w.AllDay)
+	dtStart, startTime, err := formatICalDateProp("DTSTART", w.Start, w.AllDay)
 	if err != nil {
 		return "", err
 	}
-	dtEnd, err := formatICalDateProp("DTEND", w.End, w.AllDay)
+	dtEnd, endTime, err := formatICalDateProp("DTEND", w.End, w.AllDay)
 	if err != nil {
 		return "", err
+	}
+	if !endTime.After(startTime) {
+		return "", googleapi.Fail(googleapi.CodeInvalidArguments)
 	}
 	now := w.Now
 	if now.IsZero() {
@@ -711,6 +729,9 @@ func PatchEvent(raw string, p *EventPatch) (string, error) {
 			updates["LOCATION"] = "LOCATION:" + EscapeICalText(*p.Location)
 		}
 	}
+	if p.AllDay != nil && p.Start == nil && p.End == nil {
+		return "", googleapi.Fail(googleapi.CodeInvalidArguments)
+	}
 	allDay := existing.AllDay
 	if p.AllDay != nil {
 		allDay = *p.AllDay
@@ -724,13 +745,16 @@ func PatchEvent(raw string, p *EventPatch) (string, error) {
 		if p.End != nil {
 			endVal = *p.End
 		}
-		dtStart, err := formatICalDateProp("DTSTART", startVal, allDay)
+		dtStart, startTime, err := formatICalDateProp("DTSTART", startVal, allDay)
 		if err != nil {
 			return "", err
 		}
-		dtEnd, err := formatICalDateProp("DTEND", endVal, allDay)
+		dtEnd, endTime, err := formatICalDateProp("DTEND", endVal, allDay)
 		if err != nil {
 			return "", err
+		}
+		if !endTime.After(startTime) {
+			return "", googleapi.Fail(googleapi.CodeInvalidArguments)
 		}
 		updates["DTSTART"] = dtStart
 		updates["DTEND"] = dtEnd
@@ -767,8 +791,12 @@ func PatchTask(raw string, p *TaskPatch) (string, error) {
 		}
 	}
 	if p.Status != nil {
-		updates["STATUS"] = "STATUS:" + *p.Status
-		if *p.Status == "NEEDS-ACTION" {
+		status := strings.TrimSpace(*p.Status)
+		if status == "" || googleapi.HasControlChars(status, false) {
+			return "", googleapi.Fail(googleapi.CodeInvalidArguments)
+		}
+		updates["STATUS"] = "STATUS:" + status
+		if status == "NEEDS-ACTION" {
 			removals["COMPLETED"] = true
 		}
 	}

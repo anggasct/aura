@@ -202,3 +202,77 @@ func TestVCardPatchPreservesVersionAndUnmodeledProperties(t *testing.T) {
 		t.Fatalf("reparsed = %+v", reparsed)
 	}
 }
+
+func TestReviewFixesEdgeCases(t *testing.T) {
+	multiVEvent := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"BEGIN:VEVENT",
+		"UID:rec-1",
+		"SUMMARY:Standup",
+		"DTSTART:20261208T090000Z",
+		"DTEND:20261208T091500Z",
+		"END:VEVENT",
+		"BEGIN:VEVENT",
+		"UID:rec-1",
+		"SUMMARY:Standup",
+		"DTSTART:20261209T090000Z",
+		"DTEND:20261209T091500Z",
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	}, "\r\n")
+	events, err := ParseEvents(multiVEvent)
+	if err != nil || len(events) != 2 || events[0].Start != "2026-12-08T09:00:00Z" || events[1].Start != "2026-12-09T09:00:00Z" {
+		t.Fatalf("ParseEvents = (%+v, %v), want 2 expanded instances", events, err)
+	}
+
+	allDayTrue := true
+	if _, err := PatchEvent(multiVEvent, &EventPatch{AllDay: &allDayTrue}); err == nil {
+		t.Fatal("PatchEvent with AllDay-only unexpectedly succeeded")
+	}
+	badEnd := "2026-12-08T08:00:00Z"
+	if _, err := PatchEvent(multiVEvent, &EventPatch{End: &badEnd}); err == nil {
+		t.Fatal("PatchEvent with end <= start unexpectedly succeeded")
+	}
+
+	badStatus := "COMPLETED\r\nSUMMARY:Injected"
+	taskICS := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:t1\r\nSUMMARY:Ok\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+	if _, err := PatchTask(taskICS, &TaskPatch{Status: &badStatus}); err == nil {
+		t.Fatal("PatchTask with CRLF status unexpectedly succeeded")
+	}
+
+	richCard := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c2\r\nFN:Dr. Jane Marie Doe Jr.\r\nN:Doe;Jane;Marie;Dr.;Jr.\r\nEND:VCARD\r\n"
+	newGiven := "Janet"
+	patchedCard, err := PatchContact(richCard, &ContactPatch{GivenName: &newGiven})
+	if err != nil || !strings.Contains(patchedCard, "N:Doe;Janet;Marie;Dr.;Jr.") {
+		t.Fatalf("PatchContact did not preserve N components: (%q, %v)", patchedCard, err)
+	}
+
+	if _, err := ParseBaseURL("https://dav.example.com/dav/?"); err == nil {
+		t.Fatal("ParseBaseURL with ForceQuery '?' unexpectedly succeeded")
+	}
+	base, err := ParseBaseURL("https://dav.example.com/dav")
+	if err != nil {
+		t.Fatalf("ParseBaseURL: %v", err)
+	}
+	if _, err := ResolveHref(base, "/dav/work/?"); err == nil {
+		t.Fatal("ResolveHref with ForceQuery '?' unexpectedly succeeded")
+	}
+	reqURL, err := ResolveHref(base, "/dav/work/cal/")
+	if err != nil {
+		t.Fatalf("ResolveHref reqURL: %v", err)
+	}
+	relResolved, err := ResolveRelativeHref(base, reqURL, "ev-1.ics")
+	if err != nil || relResolved.EscapedPath() != "/dav/work/cal/ev-1.ics" {
+		t.Fatalf("ResolveRelativeHref = (%v, %v), want /dav/work/cal/ev-1.ics", relResolved, err)
+	}
+	encodedCol, err := ResolveHref(base, "/dav/team%2B1/")
+	if err != nil {
+		t.Fatalf("ResolveHref encodedCol: %v", err)
+	}
+	childURL, err := ChildResourceURL(encodedCol, "ev-99", ".ics")
+	if err != nil || childURL != "https://dav.example.com/dav/team%2B1/ev-99.ics" {
+		t.Fatalf("ChildResourceURL = (%q, %v), want preserved %%2B", childURL, err)
+	}
+}

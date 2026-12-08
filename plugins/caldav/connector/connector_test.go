@@ -173,4 +173,67 @@ END:VCALENDAR</C:calendar-data>
 			t.Fatalf("complete_task = (%s, %v) putBody=%q", out, err, putBody)
 		}
 	})
+
+	t.Run("list_events returns all expanded recurring instances and update_event rejects all_day-only", func(t *testing.T) {
+		t.Parallel()
+		do := func(_ context.Context, _ *wire.Request) (*wire.Response, error) {
+			return &wire.Response{
+				Status: http.StatusMultiStatus,
+				Body: []byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:response>
+    <D:href>recurring%231.ics</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:getetag>"rec-1"</D:getetag>
+        <C:calendar-data>BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:rec-1
+SUMMARY:Daily Sync
+DTSTART:20261208T090000Z
+DTEND:20261208T093000Z
+END:VEVENT
+BEGIN:VEVENT
+UID:rec-1
+SUMMARY:Daily Sync
+DTSTART:20261209T090000Z
+DTEND:20261209T093000Z
+END:VEVENT
+END:VCALENDAR</C:calendar-data>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`),
+			}, nil
+		}
+		out, err := svc.Invoke(t.Context(), &wire.Call{
+			Tool:      "list_events",
+			Arguments: json.RawMessage(`{"calendar_href":"/dav/cal/","time_min":"2026-12-08T00:00:00Z","time_max":"2026-12-10T00:00:00Z"}`),
+		}, do)
+		if err != nil {
+			t.Fatalf("list_events expanded: %v", err)
+		}
+		var parsed struct {
+			Events []struct {
+				Href  string `json:"href"`
+				Start string `json:"start"`
+			} `json:"events"`
+		}
+		if err := json.Unmarshal(out, &parsed); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if len(parsed.Events) != 2 || parsed.Events[0].Href != "/dav/cal/recurring%231.ics" || parsed.Events[1].Start != "2026-12-09T09:00:00Z" {
+			t.Fatalf("expanded events = %+v, want 2 instances with escaped relative href", parsed.Events)
+		}
+
+		_, err = svc.Invoke(t.Context(), &wire.Call{
+			Tool:      "update_event",
+			Arguments: json.RawMessage(`{"event_href":"/dav/cal/ev1.ics","expected_etag":"\"e1\"","all_day":true}`),
+		}, do)
+		if err == nil || err.Error() != googleapi.CodeInvalidArguments {
+			t.Fatalf("all_day-only update err = %v, want %s", err, googleapi.CodeInvalidArguments)
+		}
+	})
 }
