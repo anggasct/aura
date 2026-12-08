@@ -7251,6 +7251,223 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_voice_configure@v1",
+      "name": "aura_voice_configure",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Update spoken reply mode, TTS voice, or STT language preference\n\nStores spoken reply preferences for global, telegram, or discord scope. Cannot modify speech provider URLs, egress policy, or credentials.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/voice.configure/v1",
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "global",
+              "channel:telegram",
+              "channel:discord"
+            ],
+            "description": "preference scope",
+            "default": "global"
+          },
+          "reply_mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "inbound_voice",
+              "always"
+            ],
+            "description": "when Aura synthesizes spoken replies"
+          },
+          "tts_voice": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "preferred TTS voice name or id"
+          },
+          "stt_language": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "optional BCP-47 language hint for speech transcription"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "scope",
+        "reply_mode",
+        "tts_voice",
+        "stt_language"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "voice.configure",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_voice_speak@v1",
+      "name": "aura_voice_speak",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Synthesize spoken audio from text\n\nSynthesizes spoken audio from bounded text through the configured text-to-speech provider, verifies the resulting audio container, and stores it as a session artifact when invoked in a session.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/voice.speak/v1",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "text to synthesize into speech"
+          },
+          "voice": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional TTS voice override"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "ogg_opus",
+              "mp3",
+              "wav"
+            ],
+            "description": "output audio format"
+          },
+          "provider": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional speech provider id override"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "text",
+        "voice",
+        "format",
+        "provider"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "voice.speak",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_voice_status@v1",
+      "name": "aura_voice_status",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show voice note, TTS, provider, and preference status\n\nReports whether voice notes and TTS replies are enabled, which speech provider IDs are configured, effective reply preferences, and live voice capability status without disclosing any credentials.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/voice.status/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "voice.status",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_voice_transcribe@v1",
+      "name": "aura_voice_transcribe",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Transcribe a local, workspace, or session artifact audio file\n\nVerifies an audio file's container magic bytes and bounds, transcribes it through the configured speech-to-text provider, and returns the untrusted transcript with provenance metadata.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/voice.transcribe/v1",
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "local file, workspace file, or artifact:\u003cid\u003e audio source"
+          },
+          "language": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "optional BCP-47 language hint"
+          },
+          "provider": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional speech provider id override"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "source",
+        "language",
+        "provider"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "voice.transcribe",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
       "key": "aura_workflow_proposal_show@v1",
       "name": "aura_workflow_proposal_show",
       "version": "v1",
@@ -12559,6 +12776,70 @@
     },
     {
       "tool_name": "aura_usage_status",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_voice_configure",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_voice_speak",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_voice_status",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_voice_transcribe",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

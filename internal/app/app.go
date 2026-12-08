@@ -50,6 +50,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
+	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
@@ -74,6 +75,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/security"
 	securityops "github.com/anggasct/aura/internal/platform/security/ops"
 	"github.com/anggasct/aura/internal/platform/server"
+	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/storage"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
@@ -611,6 +613,9 @@ func openPriceRegistry(ctx context.Context, logger *slog.Logger, cfg *appconfig.
 				}
 			}
 		}
+		if err := speech.RegisterPrices(&cfg.Speech, reg, time.Unix(0, 0)); err != nil {
+			return nil, err
+		}
 	}
 	if err := usage.LoadPrices(ctx, logger, configPath, "", reg); err != nil {
 		return nil, err
@@ -793,6 +798,9 @@ type build struct {
 	quarantined      []workflow.Quarantined
 	artifactRoot     string
 	visionService    *vision.Service
+	speechIntake     *speech.Intake
+	speechService    *speech.Service
+	voiceMod         *voice.Module
 
 	registry         *auraagent.Registry
 	sessions         turnstore.SessionService
@@ -1347,6 +1355,18 @@ func (b *build) buildKernel(ctx context.Context) error {
 	if err := b.registerLegacyTaint(); err != nil {
 		return err
 	}
+	ledger, err := usage.NewTurnLedger(b.cfg.Usage, b.cfg.Access, b.db, b.prices, b.logger)
+	if err != nil {
+		return err
+	}
+	b.ledger = ledger
+	voiceMod, speechIntake, speechService, err := buildSpeechAndVoice(b.cfg, b.db, b.artifactRoot, b.ledger, b.meters(), b.logger)
+	if err != nil {
+		return err
+	}
+	b.voiceMod = voiceMod
+	b.speechIntake = speechIntake
+	b.speechService = speechService
 	if b.onServer() {
 		auraagent.LogPersonas(ctx, b.logger, registry)
 		b.wiring, err = b.serverToolWiring(ctx)
@@ -1381,6 +1401,11 @@ func (b *build) buildKernel(ctx context.Context) error {
 			return err
 		}
 	}
+	if b.voiceMod != nil {
+		if err := b.registerModule("voice", b.voiceMod); err != nil {
+			return err
+		}
+	}
 	if b.onServer() {
 		if err := b.buildServerTools(ctx); err != nil {
 			return err
@@ -1404,11 +1429,6 @@ func (b *build) buildKernel(ctx context.Context) error {
 		defID, _, rerr := model.RouteModelDefinition(b.cfg.Models, b.cfg.ModelRoutes, route)
 		return defID, rerr
 	}
-	ledger, err := usage.NewTurnLedger(b.cfg.Usage, b.cfg.Access, b.db, b.prices, b.logger)
-	if err != nil {
-		return err
-	}
-	b.ledger = ledger
 	adaptiveRecorder, err := telemetry.NewAdaptiveRecorder(b.meters())
 	if err != nil {
 		return err
@@ -1417,7 +1437,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 		adaptiveRecorder.RecordDecision(ctx, string(d.Tier), d.Reason, d.Escalated)
 	}
 	b.execOpts = append(b.execOpts,
-		runtimeadk.WithBudgetLedger(ledger, "primary"),
+		runtimeadk.WithBudgetLedger(b.ledger, "primary"),
 		runtimeadk.WithAgentResolver(registry, routeModel),
 		runtimeadk.WithModelDefinitionResolver(routeModelDef),
 		runtimeadk.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger, adaptiveObserver)),
@@ -1599,7 +1619,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	if err != nil {
 		return toolWiring{}, err
 	}
-	built, err := buildServerChannels(cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService())
+	built, err := buildServerChannelsWithSpeech(cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService(), b.speechIntake, b.speechService)
 	if err != nil {
 		return toolWiring{}, err
 	}
@@ -1907,15 +1927,16 @@ func (b *build) buildTurnRuntime() error {
 			Registry:                    b.registry,
 			DefaultKnowledgeContextMode: b.cfg.Knowledge.EffectiveContextMode(),
 		},
-		RepliesToRequester:  b.repliesToRequester,
-		Skills:              b.modules.skillRenderer,
-		Durable:             durableConfig,
-		PostTurnHook:        composeTurnHooks(hooks),
-		PostTurnOutcomeHook: composeOutcomeHooks(outcomeHooks),
-		OnTurnCancel:        onTurnCancel,
-		CountTurn:           countTurn,
-		LiveEvents:          b.liveEvents,
-		Channels:            channels,
+		RepliesToRequester:     b.repliesToRequester,
+		Skills:                 b.modules.skillRenderer,
+		Durable:                durableConfig,
+		PostTurnHook:           composeTurnHooks(hooks),
+		PostTurnOutcomeHook:    composeOutcomeHooks(outcomeHooks),
+		OnTurnCancel:           onTurnCancel,
+		CountTurn:              countTurn,
+		LiveEvents:             b.liveEvents,
+		Channels:               channels,
+		SpeechReplySynthesizer: b.voiceMod.SpeechReplySynthesizer(),
 	})
 	if err != nil {
 		return err
@@ -2505,6 +2526,15 @@ func (b *build) buildProbe() error {
 		deps.ClarificationResolver = s.clarificationResolver
 		if b.commandCenterMod != nil {
 			deps.CommandCenter = b.commandCenterMod.Control()
+		}
+		if b.speechIntake != nil && b.speechService != nil {
+			deps.Speech = &httpchat.SpeechDeps{
+				Intake:          b.speechIntake,
+				STT:             b.speechService,
+				Artifacts:       b.artifacts,
+				VoiceNotes:      cfg.Speech.VoiceNotes.Enabled,
+				DefaultLanguage: cfg.Speech.VoiceNotes.DefaultLanguage,
+			}
 		}
 	})
 	if err != nil {
