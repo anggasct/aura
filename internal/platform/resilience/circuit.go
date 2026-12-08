@@ -37,6 +37,7 @@ const (
 	DependencyMCP    DependencyKind = "mcp"
 	DependencyPlugin DependencyKind = "plugin"
 	DependencySearch DependencyKind = "search"
+	DependencySpeech DependencyKind = "speech"
 )
 
 type Snapshot struct {

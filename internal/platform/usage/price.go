@@ -15,6 +15,8 @@ type Price struct {
 	MicrosPerOutputToken    int64
 	MicrosPerCacheToken     int64
 	MicrosPerReasoningToken int64
+	MicrosPerAudioSecond    int64
+	MicrosPerTTSChar        int64
 	EffectiveFrom           time.Time
 	EffectiveTo             time.Time
 	Source                  string
@@ -28,6 +30,8 @@ func (p *Price) valid() bool {
 		p.MicrosPerOutputToken >= 0 &&
 		p.MicrosPerCacheToken >= 0 &&
 		p.MicrosPerReasoningToken >= 0 &&
+		p.MicrosPerAudioSecond >= 0 &&
+		p.MicrosPerTTSChar >= 0 &&
 		p.MaxReservationRate >= 100
 }
 
@@ -52,12 +56,36 @@ func (p *Price) ReserveCostMicros(inputTokens, requestedMaxOutputTokens int64) i
 	return reserved
 }
 
+func (p *Price) ReserveRequestCostMicros(req *ReserveRequest) int64 {
+	if req == nil {
+		return 1
+	}
+	if req.EstimatedAudioSeconds == 0 && req.EstimatedTTSChars == 0 {
+		return p.ReserveCostMicros(req.KnownInputTokens, req.RequestedMaxOutputTokens)
+	}
+	in := mulChecked(req.KnownInputTokens, p.MicrosPerInputToken)
+	out := mulChecked(req.RequestedMaxOutputTokens, p.MicrosPerOutputToken)
+	audio := mulChecked(req.EstimatedAudioSeconds, p.MicrosPerAudioSecond)
+	tts := mulChecked(req.EstimatedTTSChars, p.MicrosPerTTSChar)
+	estimate := in + out + audio + tts
+	if estimate == 0 && req.KnownInputTokens == 0 && req.RequestedMaxOutputTokens == 0 {
+		return 0
+	}
+	reserved := estimate * p.MaxReservationRate / 100
+	if reserved < 1 {
+		return 1
+	}
+	return reserved
+}
+
 func (p *Price) CostMicros(usage Usage) int64 {
 	input := mulChecked(usage.InputTokens, p.MicrosPerInputToken)
 	output := mulChecked(usage.OutputTokens, p.MicrosPerOutputToken)
 	cache := mulChecked(usage.CacheTokens, p.MicrosPerCacheToken)
 	reasoning := mulChecked(usage.ReasoningTokens, p.MicrosPerReasoningToken)
-	return input + output + cache + reasoning
+	audio := mulChecked(usage.AudioSeconds, p.MicrosPerAudioSecond)
+	tts := mulChecked(usage.TTSCharacters, p.MicrosPerTTSChar)
+	return input + output + cache + reasoning + audio + tts
 }
 
 type Usage struct {
@@ -65,10 +93,12 @@ type Usage struct {
 	OutputTokens    int64
 	CacheTokens     int64
 	ReasoningTokens int64
+	AudioSeconds    int64
+	TTSCharacters   int64
 }
 
 func (u Usage) valid() bool {
-	return u.InputTokens >= 0 && u.OutputTokens >= 0 && u.CacheTokens >= 0 && u.ReasoningTokens >= 0
+	return u.InputTokens >= 0 && u.OutputTokens >= 0 && u.CacheTokens >= 0 && u.ReasoningTokens >= 0 && u.AudioSeconds >= 0 && u.TTSCharacters >= 0
 }
 
 type PriceRegistry struct {

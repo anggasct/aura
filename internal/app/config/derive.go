@@ -4,6 +4,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/search"
 	"github.com/anggasct/aura/internal/platform/model"
+	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/vision"
 )
 
@@ -28,6 +29,9 @@ func deriveEmptyCollections(cfg *Config) {
 	}
 	if cfg.Vision != nil && cfg.Vision.Providers == nil {
 		cfg.Vision.Providers = map[string]vision.ProviderLimits{}
+	}
+	if cfg.Speech.Providers == nil {
+		cfg.Speech.Providers = map[string]speech.ProviderConfig{}
 	}
 }
 

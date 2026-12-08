@@ -52,6 +52,7 @@ internal/platform/
   internal/platform/security
   internal/platform/security/ops (package securityops)
   internal/platform/server
+  internal/platform/speech
   internal/platform/sqlite
   internal/platform/sqlite/sqlitetest
   internal/platform/storage

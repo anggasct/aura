@@ -38,6 +38,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/server"
+	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
@@ -92,6 +93,7 @@ type Config struct {
 	Access        *principal.Config           `json:"access,omitempty"`
 	Sync          *gitsync.Config             `json:"sync,omitempty"`
 	Vision        *vision.Config              `json:"vision,omitempty"`
+	Speech        speech.Config               `json:"speech"`
 	Knowledge     *knowledge.Config           `json:"knowledge,omitempty"`
 	Limitations   *limitation.Config          `json:"limitations,omitempty"`
 	Resilience    *resilience.Config          `json:"resilience,omitempty"`
@@ -150,6 +152,7 @@ func Default() Config {
 		Skills:        &defaultSkills,
 		Sync:          gitsync.Default(),
 		Vision:        &defaultVision,
+		Speech:        speech.Default(),
 		Context:       &defaultContext,
 		Profile:       &defaultProfile,
 		Children:      child.Default(),

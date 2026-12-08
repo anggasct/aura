@@ -299,6 +299,32 @@ vision:
   orient_normalize: true
   detail: auto
   max_transform_memory_bytes: 256MiB
+speech:
+  stt_provider: ""
+  tts_provider: ""
+  providers: {}
+  voice_notes:
+    enabled: false
+    max_encoded_bytes: 20MiB
+    max_duration: 10m0s
+    max_concurrency: 4
+    intake_timeout: 1m0s
+    retention: 720h0m0s
+  tts:
+    enabled: false
+    reply_mode: "off"
+    voice: alloy
+    format: ogg_opus
+    speed: 1
+    max_input_chars: 2000
+    fallback_to_text: true
+  discord_live:
+    enabled: false
+    jitter_buffer: 200ms
+    silence_timeout: 30s
+    utterance_silence: 1.2s
+    max_session_duration: 1h0m0s
+    max_reconnect_time: 2m0s
 limitations:
   enabled: true
   agent_reports_per_hour: 20
