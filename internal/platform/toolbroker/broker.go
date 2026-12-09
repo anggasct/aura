@@ -167,6 +167,8 @@ type ApprovalPrompt struct {
 	MaxOutputBytes   int64
 	PolicyVersion    string
 	ReasonCode       string
+	RiskClass        string
+	FreshApproval    bool
 	TaintSource      string
 	ExpiresAt        time.Time
 
@@ -2136,6 +2138,8 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 		MaxOutputBytes:   decision.Constraints.MaxOutputBytes,
 		PolicyVersion:    decision.PolicyVersion,
 		ReasonCode:       decision.ReasonCode,
+		RiskClass:        string(call.definition.Risk),
+		FreshApproval:    call.definition.FreshApproval,
 		TaintSource:      taintSourceOf(request),
 		ExpiresAt:        call.expiry,
 

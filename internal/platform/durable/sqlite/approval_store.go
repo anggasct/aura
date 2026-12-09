@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -20,7 +21,7 @@ func NewApprovalCardStore(db *sql.DB) *ApprovalCardStore {
 }
 
 const approvalCardColumns = `
-	token_id, approval_id, run_key, signal_name, session_id, turn_id,
+	token_id, approval_id, kind, risk_class, fresh_approval, run_key, signal_name, session_id, turn_id,
 	tool_name, tool_version, arguments_digest, preview_digest,
 	requester_principal, requester_class, persona_id,
 	channel, account_name, owner_actor, scope_a, scope_b,
@@ -28,16 +29,17 @@ const approvalCardColumns = `
 	delivery_closed, is_document, card_text, card_entities_json,
 	full_arguments_text, reason_code, taint_source,
 	standing_allowed, standing_ttl_ns, scoped_grant_key, scoped_grant_label,
-	state, decision, resolved_by, created_at, expires_at, resolved_at`
+	state, decision, resolved_by, resolved_surface, resolved_device_label,
+	created_at, expires_at, resolved_at`
 
 func scanApprovalCard(scanner interface{ Scan(dest ...any) error }) (*durable.ApprovalCard, error) {
 	var c durable.ApprovalCard
-	var deliveryClosed, isDocument, standingAllowed int
+	var freshApproval, deliveryClosed, isDocument, standingAllowed int
 	var standingTTLNS int64
-	var fullArgs sql.NullString
+	var runKey, fullArgs sql.NullString
 	var createdAt, expiresAt, resolvedAt string
 	err := scanner.Scan(
-		&c.TokenID, &c.ApprovalID, &c.RunKey, &c.SignalName, &c.SessionID, &c.TurnID,
+		&c.TokenID, &c.ApprovalID, &c.Kind, &c.RiskClass, &freshApproval, &runKey, &c.SignalName, &c.SessionID, &c.TurnID,
 		&c.ToolName, &c.ToolVersion, &c.ArgumentsDigest, &c.PreviewDigest,
 		&c.Requester, &c.RequesterClass, &c.PersonaID,
 		&c.Channel, &c.AccountName, &c.OwnerActor, &c.ScopeA, &c.ScopeB,
@@ -45,11 +47,16 @@ func scanApprovalCard(scanner interface{ Scan(dest ...any) error }) (*durable.Ap
 		&deliveryClosed, &isDocument, &c.CardText, &c.CardEntitiesJSON,
 		&fullArgs, &c.ReasonCode, &c.TaintSource,
 		&standingAllowed, &standingTTLNS, &c.ScopedGrantKey, &c.ScopedGrantLabel,
-		&c.State, &c.Decision, &c.ResolvedBy, &createdAt, &expiresAt, &resolvedAt,
+		&c.State, &c.Decision, &c.ResolvedBy, &c.ResolvedSurface, &c.ResolvedDeviceLabel,
+		&createdAt, &expiresAt, &resolvedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
+	if runKey.Valid {
+		c.RunKey = runKey.String
+	}
+	c.FreshApproval = freshApproval != 0
 	c.DeliveryClosed = deliveryClosed != 0
 	c.IsDocument = isDocument != 0
 	c.StandingAllowed = standingAllowed != 0
@@ -118,8 +125,26 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 	if s == nil || s.db == nil {
 		return invalidArgument("approval card store requires a database")
 	}
-	if card == nil || card.TokenID == "" || card.ApprovalID == "" || card.RunKey == "" || card.SignalName == "" {
-		return invalidArgument("approval card requires token_id, approval_id, run_key, and signal_name")
+	if card == nil || card.TokenID == "" || card.ApprovalID == "" {
+		return invalidArgument("approval card requires token_id and approval_id")
+	}
+	kind := card.EffectiveKind()
+	switch kind {
+	case durable.ApprovalKindTurn:
+		if card.RunKey == "" || card.SignalName == "" {
+			return invalidArgument("turn approval card requires run_key and signal_name")
+		}
+	case durable.ApprovalKindPairing, durable.ApprovalKindDeviceGrant:
+		if card.RunKey != "" {
+			return invalidArgument("out-of-turn approval card must not set run_key")
+		}
+	default:
+		return invalidArgument("invalid approval card kind")
+	}
+	switch card.RiskClass {
+	case "", durable.ApprovalRiskRead, durable.ApprovalRiskChange, durable.ApprovalRiskTrustGrant, durable.ApprovalRiskDestructive:
+	default:
+		return invalidArgument("invalid approval card risk_class")
 	}
 	if len(card.ArgumentsDigest) != 64 {
 		return invalidArgument("approval card arguments_digest must be 64 hex chars")
@@ -129,6 +154,10 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 	}
 	if card.StandingAllowed && card.ScopedGrantKey != "" {
 		return invalidArgument("approval card standing_allowed and scoped_grant_key are mutually exclusive")
+	}
+	var runKey sql.NullString
+	if card.RunKey != "" {
+		runKey = sql.NullString{String: card.RunKey, Valid: true}
 	}
 	var fullArgs sql.NullString
 	if card.FullArgumentsText != nil {
@@ -147,7 +176,7 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 	}
 	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT INTO durable_approval_card (
-			token_id, approval_id, run_key, signal_name, session_id, turn_id,
+			token_id, approval_id, kind, risk_class, fresh_approval, run_key, signal_name, session_id, turn_id,
 			tool_name, tool_version, arguments_digest, preview_digest,
 			requester_principal, requester_class, persona_id,
 			channel, account_name, owner_actor, scope_a, scope_b,
@@ -155,9 +184,10 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 			delivery_closed, is_document, card_text, card_entities_json,
 			full_arguments_text, reason_code, taint_source,
 			standing_allowed, standing_ttl_ns, scoped_grant_key, scoped_grant_label,
-			state, decision, resolved_by, created_at, expires_at, resolved_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		card.TokenID, card.ApprovalID, card.RunKey, card.SignalName, card.SessionID, card.TurnID,
+			state, decision, resolved_by, resolved_surface, resolved_device_label,
+			created_at, expires_at, resolved_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		card.TokenID, card.ApprovalID, kind, card.RiskClass, boolToInt(card.FreshApproval), runKey, card.SignalName, card.SessionID, card.TurnID,
 		card.ToolName, card.ToolVersion, card.ArgumentsDigest, card.PreviewDigest,
 		card.Requester, card.RequesterClass, card.PersonaID,
 		card.Channel, card.AccountName, card.OwnerActor, card.ScopeA, card.ScopeB,
@@ -165,7 +195,7 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 		boolToInt(card.DeliveryClosed), boolToInt(card.IsDocument), card.CardText, card.CardEntitiesJSON,
 		fullArgs, card.ReasonCode, card.TaintSource,
 		boolToInt(card.StandingAllowed), int64(card.StandingTTL), card.ScopedGrantKey, card.ScopedGrantLabel,
-		state, card.Decision, card.ResolvedBy,
+		state, card.Decision, card.ResolvedBy, card.ResolvedSurface, card.ResolvedDeviceLabel,
 		card.CreatedAt.UTC().Format(time.RFC3339Nano),
 		card.ExpiresAt.UTC().Format(time.RFC3339Nano),
 		resolvedAt,
@@ -180,14 +210,22 @@ func (s *ApprovalCardStore) MarkCardPending(ctx context.Context, tokenID, delive
 	if s == nil || s.db == nil {
 		return invalidArgument("approval card store requires a database")
 	}
-	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+	hasUnclosed, err := s.HasUnclosedDeliveries(ctx, tokenID)
+	if err != nil {
+		return err
+	}
+	closedVal := 0
+	if deliveryMessageID == "" && !hasUnclosed {
+		closedVal = 1
+	}
+	_, err = dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		UPDATE durable_approval_card
 		SET state = 'pending',
 		    delivery_channel = ?,
 		    delivery_message_id = ?,
-		    delivery_closed = CASE WHEN ? = '' THEN 1 ELSE 0 END
+		    delivery_closed = ?
 		WHERE token_id = ? AND state = 'opening'`,
-		deliveryChannel, deliveryMessageID, deliveryMessageID, tokenID)
+		deliveryChannel, deliveryMessageID, closedVal, tokenID)
 	if err != nil {
 		return fmt.Errorf("mark approval card pending: %w", err)
 	}
@@ -227,20 +265,38 @@ func (s *ApprovalCardStore) TransitionCardTerminal(ctx context.Context, tokenID,
 			card = existing
 			return nil
 		}
+		hasUnclosed, unclosedErr := s.HasUnclosedDeliveries(txCtx, tokenID)
+		if unclosedErr != nil {
+			return unclosedErr
+		}
 		scrubbed := durable.ScrubbedApprovalCardText(
 			existing.ToolName, existing.ToolVersion, state, existing.Decision,
 			existing.ArgumentsDigest, existing.PreviewDigest,
 		)
-		res, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
-			UPDATE durable_approval_card
-			SET state = ?,
-			    resolved_at = ?,
-			    full_arguments_text = NULL,
-			    delivery_closed = CASE WHEN delivery_message_id = '' THEN 1 ELSE delivery_closed END,
-			    card_text = CASE WHEN delivery_message_id = '' OR delivery_closed = 1 THEN ? ELSE card_text END,
-			    card_entities_json = CASE WHEN delivery_message_id = '' OR delivery_closed = 1 THEN '' ELSE card_entities_json END
-			WHERE token_id = ? AND state IN ('opening', 'pending')`,
-			state, resolvedAt.UTC().Format(time.RFC3339Nano), scrubbed, tokenID)
+		canCloseNow := existing.DeliveryMessageID == "" && !hasUnclosed
+		var execErr error
+		var res sql.Result
+		if canCloseNow {
+			res, execErr = dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+				UPDATE durable_approval_card
+				SET state = ?,
+				    resolved_at = ?,
+				    full_arguments_text = NULL,
+				    delivery_closed = 1,
+				    card_text = ?,
+				    card_entities_json = ''
+				WHERE token_id = ? AND state IN ('opening', 'pending')`,
+				state, resolvedAt.UTC().Format(time.RFC3339Nano), scrubbed, tokenID)
+		} else {
+			res, execErr = dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+				UPDATE durable_approval_card
+				SET state = ?,
+				    resolved_at = ?,
+				    full_arguments_text = NULL,
+				    delivery_closed = 0
+				WHERE token_id = ? AND state IN ('opening', 'pending')`,
+				state, resolvedAt.UTC().Format(time.RFC3339Nano), tokenID)
+		}
 		if execErr != nil {
 			return fmt.Errorf("transition approval card terminal: %w", execErr)
 		}
@@ -276,6 +332,15 @@ func (s *ApprovalCardStore) MarkDeliveryClosed(ctx context.Context, tokenID stri
 		if !found {
 			return nil
 		}
+		closedAt := time.Now().UTC().Format(time.RFC3339Nano)
+		if _, err := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE durable_approval_delivery
+			SET closed = 1,
+			    closed_at = CASE WHEN closed_at = '' THEN ? ELSE closed_at END
+			WHERE token_id = ? AND closed = 0`,
+			closedAt, tokenID); err != nil {
+			return fmt.Errorf("mark approval delivery rows closed: %w", err)
+		}
 		if durable.IsTerminalApprovalCardState(card.State) {
 			scrubbed := durable.ScrubbedApprovalCardText(
 				card.ToolName, card.ToolVersion, card.State, card.Decision,
@@ -297,6 +362,153 @@ func (s *ApprovalCardStore) MarkDeliveryClosed(ctx context.Context, tokenID stri
 		}
 		return nil
 	})
+}
+
+func (s *ApprovalCardStore) UpsertDelivery(ctx context.Context, delivery *durable.ApprovalDelivery) error {
+	if s == nil || s.db == nil {
+		return invalidArgument("approval card store requires a database")
+	}
+	if delivery == nil || strings.TrimSpace(delivery.ID) == "" || strings.TrimSpace(delivery.TokenID) == "" {
+		return invalidArgument("approval delivery requires id and token_id")
+	}
+	createdAt := delivery.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	closedAt := ""
+	if !delivery.ClosedAt.IsZero() {
+		closedAt = delivery.ClosedAt.UTC().Format(time.RFC3339Nano)
+	}
+	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		INSERT INTO durable_approval_delivery (
+			id, token_id, surface, account_name, owner_actor, scope_a, scope_b,
+			message_id, closed, created_at, closed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(token_id, surface, account_name, scope_a, scope_b) DO UPDATE SET
+			owner_actor = excluded.owner_actor,
+			message_id = CASE WHEN excluded.message_id <> '' THEN excluded.message_id ELSE durable_approval_delivery.message_id END,
+			closed = excluded.closed,
+			closed_at = CASE WHEN excluded.closed = 1 AND excluded.closed_at <> '' THEN excluded.closed_at ELSE durable_approval_delivery.closed_at END`,
+		delivery.ID, delivery.TokenID, delivery.Surface, delivery.AccountName, delivery.OwnerActor,
+		delivery.ScopeA, delivery.ScopeB, delivery.MessageID, boolToInt(delivery.Closed),
+		createdAt.UTC().Format(time.RFC3339Nano), closedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert approval delivery: %w", err)
+	}
+	return nil
+}
+
+func (s *ApprovalCardStore) ListDeliveries(ctx context.Context, tokenID string) ([]durable.ApprovalDelivery, error) {
+	return s.queryDeliveries(ctx, `
+		SELECT id, token_id, surface, account_name, owner_actor, scope_a, scope_b, message_id, closed, created_at, closed_at
+		FROM durable_approval_delivery
+		WHERE token_id = ?
+		ORDER BY created_at ASC, id ASC`, tokenID)
+}
+
+func (s *ApprovalCardStore) ListUnclosedDeliveries(ctx context.Context, tokenID string) ([]durable.ApprovalDelivery, error) {
+	return s.queryDeliveries(ctx, `
+		SELECT id, token_id, surface, account_name, owner_actor, scope_a, scope_b, message_id, closed, created_at, closed_at
+		FROM durable_approval_delivery
+		WHERE token_id = ? AND closed = 0
+		ORDER BY created_at ASC, id ASC`, tokenID)
+}
+
+func (s *ApprovalCardStore) MarkDeliveryRowClosed(ctx context.Context, deliveryID string, closedAt time.Time) error {
+	if s == nil || s.db == nil {
+		return invalidArgument("approval card store requires a database")
+	}
+	if closedAt.IsZero() {
+		closedAt = time.Now().UTC()
+	}
+	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE durable_approval_delivery
+		SET closed = 1,
+		    closed_at = CASE WHEN closed_at = '' THEN ? ELSE closed_at END
+		WHERE id = ?`,
+		closedAt.UTC().Format(time.RFC3339Nano), deliveryID)
+	if err != nil {
+		return fmt.Errorf("mark approval delivery row closed: %w", err)
+	}
+	return nil
+}
+
+func (s *ApprovalCardStore) HasUnclosedDeliveries(ctx context.Context, tokenID string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, nil
+	}
+	var exists bool
+	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM durable_approval_delivery WHERE token_id = ? AND closed = 0)`,
+		tokenID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check unclosed approval deliveries: %w", err)
+	}
+	return exists, nil
+}
+
+func (s *ApprovalCardStore) hasAuthorizedDelivery(ctx context.Context, tokenID, surface, accountName, actor, scopeA, scopeB string) (bool, error) {
+	var exists bool
+	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM durable_approval_delivery
+			WHERE token_id = ?
+			  AND surface = ?
+			  AND account_name = ?
+			  AND owner_actor = ?
+			  AND scope_a = ?
+			  AND scope_b = ?
+		)`,
+		tokenID, surface, accountName, actor, scopeA, scopeB).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check approval delivery auth: %w", err)
+	}
+	return exists, nil
+}
+
+func (s *ApprovalCardStore) queryDeliveries(ctx context.Context, query string, args ...any) ([]durable.ApprovalDelivery, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArgument("approval card store requires a database")
+	}
+	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query approval deliveries: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []durable.ApprovalDelivery
+	for rows.Next() {
+		var d durable.ApprovalDelivery
+		var closed int
+		var createdAt, closedAt string
+		if err := rows.Scan(
+			&d.ID, &d.TokenID, &d.Surface, &d.AccountName, &d.OwnerActor,
+			&d.ScopeA, &d.ScopeB, &d.MessageID, &closed, &createdAt, &closedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan approval delivery: %w", err)
+		}
+		d.Closed = closed != 0
+		if createdAt != "" {
+			parsed, pErr := time.Parse(time.RFC3339Nano, createdAt)
+			if pErr != nil {
+				return nil, fmt.Errorf("parse delivery created_at: %w", pErr)
+			}
+			d.CreatedAt = parsed.UTC()
+		}
+		if closedAt != "" {
+			parsed, pErr := time.Parse(time.RFC3339Nano, closedAt)
+			if pErr != nil {
+				return nil, fmt.Errorf("parse delivery closed_at: %w", pErr)
+			}
+			d.ClosedAt = parsed.UTC()
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate approval deliveries: %w", err)
+	}
+	return out, nil
 }
 
 func (s *ApprovalCardStore) HasPendingForRun(ctx context.Context, runKey string) (bool, error) {
@@ -377,9 +589,14 @@ func (s *ApprovalCardStore) ListUnclosedTerminalCards(ctx context.Context, limit
 	}
 	query := `SELECT ` + approvalCardColumns + `
 		FROM durable_approval_card
-		WHERE delivery_closed = 0
-		  AND state IN ('resolved', 'expired', 'cancelled')
-		  AND delivery_message_id <> ''
+		WHERE state IN ('resolved', 'expired', 'cancelled')
+		  AND (
+		      (delivery_closed = 0 AND delivery_message_id <> '')
+		      OR EXISTS (
+		          SELECT 1 FROM durable_approval_delivery d
+		          WHERE d.token_id = durable_approval_card.token_id AND d.closed = 0
+		      )
+		  )
 		ORDER BY resolved_at ASC
 		LIMIT ?`
 	return s.queryCards(ctx, query, limit)
@@ -393,8 +610,9 @@ func (s *ApprovalCardStore) ListOrphanedOpenCards(ctx context.Context, now time.
 		limit = 100
 	}
 	nowUTC := now.UTC()
+	cutoff := nowUTC.Add(time.Second).Format(time.RFC3339Nano)
 	query := `SELECT
-		c.token_id, c.approval_id, c.run_key, c.signal_name, c.session_id, c.turn_id,
+		c.token_id, c.approval_id, c.kind, c.risk_class, c.fresh_approval, c.run_key, c.signal_name, c.session_id, c.turn_id,
 		c.tool_name, c.tool_version, c.arguments_digest, c.preview_digest,
 		c.requester_principal, c.requester_class, c.persona_id,
 		c.channel, c.account_name, c.owner_actor, c.scope_a, c.scope_b,
@@ -402,20 +620,24 @@ func (s *ApprovalCardStore) ListOrphanedOpenCards(ctx context.Context, now time.
 		c.delivery_closed, c.is_document, c.card_text, c.card_entities_json,
 		c.full_arguments_text, c.reason_code, c.taint_source,
 		c.standing_allowed, c.standing_ttl_ns, c.scoped_grant_key, c.scoped_grant_label,
-		c.state, c.decision, c.resolved_by, c.created_at, c.expires_at, c.resolved_at,
+		c.state, c.decision, c.resolved_by, c.resolved_surface, c.resolved_device_label,
+		c.created_at, c.expires_at, c.resolved_at,
 		COALESCE(r.state, ''), COALESCE(r.cancel_requested, 0), COALESCE(w.outcome, '')
 		FROM durable_approval_card c
 		LEFT JOIN durable_run r ON r.key = c.run_key
 		LEFT JOIN durable_wait w ON w.run_key = c.run_key AND w.name = c.signal_name AND w.seq = 0
 		WHERE c.state IN ('opening', 'pending')
 		  AND (
-		      r.key IS NULL
-		      OR r.state <> 'running'
-		      OR r.cancel_requested = 1
-		      OR (c.expires_at <= ? AND (w.outcome = 'timeout' OR w.outcome IS NULL))
+		      (c.kind = 'turn' AND (
+		          r.key IS NULL
+		          OR r.state <> 'running'
+		          OR r.cancel_requested = 1
+		          OR (c.expires_at <= ? AND (w.outcome = 'timeout' OR w.outcome IS NULL))
+		      ))
+		      OR (c.kind <> 'turn' AND c.expires_at <= ?)
 		  )
 		ORDER BY c.created_at ASC`
-	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, query, nowUTC.Add(time.Second).Format(time.RFC3339Nano))
+	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, query, cutoff, cutoff)
 	if err != nil {
 		return nil, fmt.Errorf("query orphaned approval cards: %w", err)
 	}
@@ -423,12 +645,12 @@ func (s *ApprovalCardStore) ListOrphanedOpenCards(ctx context.Context, now time.
 	var out []durable.ApprovalCard
 	for rows.Next() {
 		var c durable.ApprovalCard
-		var deliveryClosed, isDocument, standingAllowed, cancelRequested int
+		var freshApproval, deliveryClosed, isDocument, standingAllowed, cancelRequested int
 		var standingTTLNS int64
-		var fullArgs sql.NullString
+		var runKey, fullArgs sql.NullString
 		var createdAt, expiresAt, resolvedAt, runState, waitOutcome string
 		if err := rows.Scan(
-			&c.TokenID, &c.ApprovalID, &c.RunKey, &c.SignalName, &c.SessionID, &c.TurnID,
+			&c.TokenID, &c.ApprovalID, &c.Kind, &c.RiskClass, &freshApproval, &runKey, &c.SignalName, &c.SessionID, &c.TurnID,
 			&c.ToolName, &c.ToolVersion, &c.ArgumentsDigest, &c.PreviewDigest,
 			&c.Requester, &c.RequesterClass, &c.PersonaID,
 			&c.Channel, &c.AccountName, &c.OwnerActor, &c.ScopeA, &c.ScopeB,
@@ -436,11 +658,16 @@ func (s *ApprovalCardStore) ListOrphanedOpenCards(ctx context.Context, now time.
 			&deliveryClosed, &isDocument, &c.CardText, &c.CardEntitiesJSON,
 			&fullArgs, &c.ReasonCode, &c.TaintSource,
 			&standingAllowed, &standingTTLNS, &c.ScopedGrantKey, &c.ScopedGrantLabel,
-			&c.State, &c.Decision, &c.ResolvedBy, &createdAt, &expiresAt, &resolvedAt,
+			&c.State, &c.Decision, &c.ResolvedBy, &c.ResolvedSurface, &c.ResolvedDeviceLabel,
+			&createdAt, &expiresAt, &resolvedAt,
 			&runState, &cancelRequested, &waitOutcome,
 		); err != nil {
 			return nil, fmt.Errorf("scan orphaned approval card: %w", err)
 		}
+		if runKey.Valid {
+			c.RunKey = runKey.String
+		}
+		c.FreshApproval = freshApproval != 0
 		c.DeliveryClosed = deliveryClosed != 0
 		c.IsDocument = isDocument != 0
 		c.StandingAllowed = standingAllowed != 0
@@ -470,9 +697,13 @@ func (s *ApprovalCardStore) ListOrphanedOpenCards(ctx context.Context, now time.
 			}
 			c.ResolvedAt = parsed.UTC()
 		}
-		runInactive := durable.RunState(runState) != durable.RunRunning || cancelRequested != 0
-		expired := !nowUTC.Before(c.ExpiresAt) && (waitOutcome == waitTimedOut || waitOutcome == "")
-		if !runInactive && !expired {
+		if c.EffectiveKind() == durable.ApprovalKindTurn {
+			runInactive := durable.RunState(runState) != durable.RunRunning || cancelRequested != 0
+			expired := !nowUTC.Before(c.ExpiresAt) && (waitOutcome == waitTimedOut || waitOutcome == "")
+			if !runInactive && !expired {
+				continue
+			}
+		} else if nowUTC.Before(c.ExpiresAt) {
 			continue
 		}
 		out = append(out, c)

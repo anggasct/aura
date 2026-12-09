@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -25,7 +26,8 @@ const clarificationColumns = `
 	channel, account_name, owner_actor, scope_a, scope_b,
 	delivery_channel, delivery_message_id, delivery_closed,
 	questions_json, draft_answers_json, current_index, awaiting_free_text,
-	state, resolution_json, resolved_by, created_at, expires_at, resolved_at`
+	state, resolution_json, resolved_by, resolved_surface, resolved_device_label,
+	created_at, expires_at, resolved_at`
 
 func scanClarification(scanner interface{ Scan(dest ...any) error }) (*durable.PendingClarification, error) {
 	var c durable.PendingClarification
@@ -36,7 +38,8 @@ func scanClarification(scanner interface{ Scan(dest ...any) error }) (*durable.P
 		&c.Channel, &c.AccountName, &c.OwnerActor, &c.ScopeA, &c.ScopeB,
 		&c.DeliveryChannel, &c.DeliveryMessageID, &deliveryClosed,
 		&c.QuestionsJSON, &c.DraftAnswersJSON, &c.CurrentIndex, &awaitingFreeText,
-		&c.State, &c.ResolutionJSON, &c.ResolvedBy, &createdAt, &expiresAt, &resolvedAt,
+		&c.State, &c.ResolutionJSON, &c.ResolvedBy, &c.ResolvedSurface, &c.ResolvedDeviceLabel,
+		&createdAt, &expiresAt, &resolvedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -146,13 +149,14 @@ func (s *ClarificationStore) Create(ctx context.Context, rec *durable.PendingCla
 			channel, account_name, owner_actor, scope_a, scope_b,
 			delivery_channel, delivery_message_id, delivery_closed,
 			questions_json, draft_answers_json, current_index, awaiting_free_text,
-			state, resolution_json, resolved_by, created_at, expires_at, resolved_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			state, resolution_json, resolved_by, resolved_surface, resolved_device_label,
+			created_at, expires_at, resolved_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.TokenID, rec.ClarificationID, rec.RunKey, rec.SignalName, rec.SessionID, rec.TurnID, rec.PersonaID,
 		rec.Channel, rec.AccountName, rec.OwnerActor, rec.ScopeA, rec.ScopeB,
 		rec.DeliveryChannel, rec.DeliveryMessageID, boolToInt(rec.DeliveryClosed),
 		rec.QuestionsJSON, draftJSON, rec.CurrentIndex, boolToInt(rec.AwaitingFreeText),
-		state, rec.ResolutionJSON, rec.ResolvedBy,
+		state, rec.ResolutionJSON, rec.ResolvedBy, rec.ResolvedSurface, rec.ResolvedDeviceLabel,
 		rec.CreatedAt.UTC().Format(time.RFC3339Nano),
 		rec.ExpiresAt.UTC().Format(time.RFC3339Nano),
 		resolvedAt,
@@ -173,14 +177,22 @@ func (s *ClarificationStore) MarkPending(ctx context.Context, tokenID, deliveryC
 	if s == nil || s.db == nil {
 		return invalidArgument("clarification store requires a database")
 	}
-	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+	hasUnclosed, err := s.HasUnclosedDeliveries(ctx, tokenID)
+	if err != nil {
+		return err
+	}
+	closedVal := 0
+	if deliveryMessageID == "" && !hasUnclosed {
+		closedVal = 1
+	}
+	_, err = dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		UPDATE pending_clarification
 		SET state = 'pending',
 		    delivery_channel = ?,
 		    delivery_message_id = ?,
-		    delivery_closed = CASE WHEN ? = '' THEN 1 ELSE 0 END
+		    delivery_closed = ?
 		WHERE token_id = ? AND state = 'opening'`,
-		deliveryChannel, deliveryMessageID, deliveryMessageID, tokenID)
+		deliveryChannel, deliveryMessageID, closedVal, tokenID)
 	if err != nil {
 		return fmt.Errorf("mark clarification pending: %w", err)
 	}
@@ -212,15 +224,33 @@ func (s *ClarificationStore) TransitionTerminal(ctx context.Context, tokenID, st
 	var transitioned bool
 	var rec *durable.PendingClarification
 	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
-		res, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
-			UPDATE pending_clarification
-			SET state = ?,
-			    resolved_by = ?,
-			    resolved_at = ?,
-			    awaiting_free_text = 0,
-			    delivery_closed = CASE WHEN delivery_message_id = '' THEN 1 ELSE delivery_closed END
-			WHERE token_id = ? AND state IN ('opening', 'pending')`,
-			state, resolvedBy, resolvedAt.UTC().Format(time.RFC3339Nano), tokenID)
+		hasUnclosed, unclosedErr := s.HasUnclosedDeliveries(txCtx, tokenID)
+		if unclosedErr != nil {
+			return unclosedErr
+		}
+		var res sql.Result
+		var execErr error
+		if hasUnclosed {
+			res, execErr = dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+				UPDATE pending_clarification
+				SET state = ?,
+				    resolved_by = ?,
+				    resolved_at = ?,
+				    awaiting_free_text = 0,
+				    delivery_closed = 0
+				WHERE token_id = ? AND state IN ('opening', 'pending')`,
+				state, resolvedBy, resolvedAt.UTC().Format(time.RFC3339Nano), tokenID)
+		} else {
+			res, execErr = dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+				UPDATE pending_clarification
+				SET state = ?,
+				    resolved_by = ?,
+				    resolved_at = ?,
+				    awaiting_free_text = 0,
+				    delivery_closed = CASE WHEN delivery_message_id = '' THEN 1 ELSE delivery_closed END
+				WHERE token_id = ? AND state IN ('opening', 'pending')`,
+				state, resolvedBy, resolvedAt.UTC().Format(time.RFC3339Nano), tokenID)
+		}
 		if execErr != nil {
 			return fmt.Errorf("transition clarification terminal: %w", execErr)
 		}
@@ -248,12 +278,169 @@ func (s *ClarificationStore) MarkDeliveryClosed(ctx context.Context, tokenID str
 	if s == nil || s.db == nil {
 		return invalidArgument("clarification store requires a database")
 	}
-	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx,
-		`UPDATE pending_clarification SET delivery_closed = 1 WHERE token_id = ?`, tokenID)
+	return dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		closedAt := time.Now().UTC().Format(time.RFC3339Nano)
+		if _, err := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE pending_clarification_delivery
+			SET closed = 1,
+			    closed_at = CASE WHEN closed_at = '' THEN ? ELSE closed_at END
+			WHERE token_id = ? AND closed = 0`,
+			closedAt, tokenID); err != nil {
+			return fmt.Errorf("mark clarification delivery rows closed: %w", err)
+		}
+		if _, err := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx,
+			`UPDATE pending_clarification SET delivery_closed = 1 WHERE token_id = ?`, tokenID); err != nil {
+			return fmt.Errorf("mark clarification delivery closed: %w", err)
+		}
+		return nil
+	})
+}
+
+func (s *ClarificationStore) UpsertDelivery(ctx context.Context, delivery *durable.ClarificationDelivery) error {
+	if s == nil || s.db == nil {
+		return invalidArgument("clarification store requires a database")
+	}
+	if delivery == nil || strings.TrimSpace(delivery.ID) == "" || strings.TrimSpace(delivery.TokenID) == "" {
+		return invalidArgument("clarification delivery requires id and token_id")
+	}
+	createdAt := delivery.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	closedAt := ""
+	if !delivery.ClosedAt.IsZero() {
+		closedAt = delivery.ClosedAt.UTC().Format(time.RFC3339Nano)
+	}
+	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		INSERT INTO pending_clarification_delivery (
+			id, token_id, surface, account_name, owner_actor, scope_a, scope_b,
+			message_id, closed, created_at, closed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(token_id, surface, account_name, scope_a, scope_b) DO UPDATE SET
+			owner_actor = excluded.owner_actor,
+			message_id = CASE WHEN excluded.message_id <> '' THEN excluded.message_id ELSE pending_clarification_delivery.message_id END,
+			closed = excluded.closed,
+			closed_at = CASE WHEN excluded.closed = 1 AND excluded.closed_at <> '' THEN excluded.closed_at ELSE pending_clarification_delivery.closed_at END`,
+		delivery.ID, delivery.TokenID, delivery.Surface, delivery.AccountName, delivery.OwnerActor,
+		delivery.ScopeA, delivery.ScopeB, delivery.MessageID, boolToInt(delivery.Closed),
+		createdAt.UTC().Format(time.RFC3339Nano), closedAt,
+	)
 	if err != nil {
-		return fmt.Errorf("mark clarification delivery closed: %w", err)
+		return fmt.Errorf("upsert clarification delivery: %w", err)
 	}
 	return nil
+}
+
+func (s *ClarificationStore) ListDeliveries(ctx context.Context, tokenID string) ([]durable.ClarificationDelivery, error) {
+	return s.queryDeliveries(ctx, `
+		SELECT id, token_id, surface, account_name, owner_actor, scope_a, scope_b, message_id, closed, created_at, closed_at
+		FROM pending_clarification_delivery
+		WHERE token_id = ?
+		ORDER BY created_at ASC, id ASC`, tokenID)
+}
+
+func (s *ClarificationStore) ListUnclosedDeliveries(ctx context.Context, tokenID string) ([]durable.ClarificationDelivery, error) {
+	return s.queryDeliveries(ctx, `
+		SELECT id, token_id, surface, account_name, owner_actor, scope_a, scope_b, message_id, closed, created_at, closed_at
+		FROM pending_clarification_delivery
+		WHERE token_id = ? AND closed = 0
+		ORDER BY created_at ASC, id ASC`, tokenID)
+}
+
+func (s *ClarificationStore) MarkDeliveryRowClosed(ctx context.Context, deliveryID string, closedAt time.Time) error {
+	if s == nil || s.db == nil {
+		return invalidArgument("clarification store requires a database")
+	}
+	if closedAt.IsZero() {
+		closedAt = time.Now().UTC()
+	}
+	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE pending_clarification_delivery
+		SET closed = 1,
+		    closed_at = CASE WHEN closed_at = '' THEN ? ELSE closed_at END
+		WHERE id = ?`,
+		closedAt.UTC().Format(time.RFC3339Nano), deliveryID)
+	if err != nil {
+		return fmt.Errorf("mark clarification delivery row closed: %w", err)
+	}
+	return nil
+}
+
+func (s *ClarificationStore) HasUnclosedDeliveries(ctx context.Context, tokenID string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, nil
+	}
+	var exists bool
+	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM pending_clarification_delivery WHERE token_id = ? AND closed = 0)`,
+		tokenID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check unclosed clarification deliveries: %w", err)
+	}
+	return exists, nil
+}
+
+func (s *ClarificationStore) hasAuthorizedDelivery(ctx context.Context, tokenID, surface, accountName, actor, scopeA, scopeB string) (bool, error) {
+	var exists bool
+	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM pending_clarification_delivery
+			WHERE token_id = ?
+			  AND surface = ?
+			  AND account_name = ?
+			  AND owner_actor = ?
+			  AND scope_a = ?
+			  AND scope_b = ?
+		)`,
+		tokenID, surface, accountName, actor, scopeA, scopeB).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check clarification delivery auth: %w", err)
+	}
+	return exists, nil
+}
+
+func (s *ClarificationStore) queryDeliveries(ctx context.Context, query string, args ...any) ([]durable.ClarificationDelivery, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArgument("clarification store requires a database")
+	}
+	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query clarification deliveries: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []durable.ClarificationDelivery
+	for rows.Next() {
+		var d durable.ClarificationDelivery
+		var closed int
+		var createdAt, closedAt string
+		if err := rows.Scan(
+			&d.ID, &d.TokenID, &d.Surface, &d.AccountName, &d.OwnerActor,
+			&d.ScopeA, &d.ScopeB, &d.MessageID, &closed, &createdAt, &closedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan clarification delivery: %w", err)
+		}
+		d.Closed = closed != 0
+		if createdAt != "" {
+			parsed, pErr := time.Parse(time.RFC3339Nano, createdAt)
+			if pErr != nil {
+				return nil, fmt.Errorf("parse delivery created_at: %w", pErr)
+			}
+			d.CreatedAt = parsed.UTC()
+		}
+		if closedAt != "" {
+			parsed, pErr := time.Parse(time.RFC3339Nano, closedAt)
+			if pErr != nil {
+				return nil, fmt.Errorf("parse delivery closed_at: %w", pErr)
+			}
+			d.ClosedAt = parsed.UTC()
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate clarification deliveries: %w", err)
+	}
+	return out, nil
 }
 
 func (s *ClarificationStore) HasPendingForRun(ctx context.Context, runKey string) (bool, error) {
@@ -332,9 +519,14 @@ func (s *ClarificationStore) ListUnclosedTerminal(ctx context.Context, limit int
 	}
 	query := `SELECT ` + clarificationColumns + `
 		FROM pending_clarification
-		WHERE delivery_closed = 0
-		  AND state IN ('answered', 'free_text', 'cancelled', 'expired')
-		  AND delivery_message_id <> ''
+		WHERE state IN ('answered', 'free_text', 'cancelled', 'expired')
+		  AND (
+		      (delivery_closed = 0 AND delivery_message_id <> '')
+		      OR EXISTS (
+		          SELECT 1 FROM pending_clarification_delivery d
+		          WHERE d.token_id = pending_clarification.token_id AND d.closed = 0
+		      )
+		  )
 		ORDER BY resolved_at ASC
 		LIMIT ?`
 	return s.queryRows(ctx, query, limit)
@@ -353,7 +545,8 @@ func (s *ClarificationStore) ListOrphanedOpen(ctx context.Context, now time.Time
 		c.channel, c.account_name, c.owner_actor, c.scope_a, c.scope_b,
 		c.delivery_channel, c.delivery_message_id, c.delivery_closed,
 		c.questions_json, c.draft_answers_json, c.current_index, c.awaiting_free_text,
-		c.state, c.resolution_json, c.resolved_by, c.created_at, c.expires_at, c.resolved_at,
+		c.state, c.resolution_json, c.resolved_by, c.resolved_surface, c.resolved_device_label,
+		c.created_at, c.expires_at, c.resolved_at,
 		COALESCE(r.state, ''), COALESCE(r.cancel_requested, 0), COALESCE(w.outcome, '')
 		FROM pending_clarification c
 		LEFT JOIN durable_run r ON r.key = c.run_key
@@ -381,7 +574,8 @@ func (s *ClarificationStore) ListOrphanedOpen(ctx context.Context, now time.Time
 			&c.Channel, &c.AccountName, &c.OwnerActor, &c.ScopeA, &c.ScopeB,
 			&c.DeliveryChannel, &c.DeliveryMessageID, &deliveryClosed,
 			&c.QuestionsJSON, &c.DraftAnswersJSON, &c.CurrentIndex, &awaitingFreeText,
-			&c.State, &c.ResolutionJSON, &c.ResolvedBy, &createdAt, &expiresAt, &resolvedAt,
+			&c.State, &c.ResolutionJSON, &c.ResolvedBy, &c.ResolvedSurface, &c.ResolvedDeviceLabel,
+			&createdAt, &expiresAt, &resolvedAt,
 			&runState, &cancelRequested, &waitOutcome,
 		); err != nil {
 			return nil, fmt.Errorf("scan orphaned clarification: %w", err)

@@ -119,16 +119,21 @@ const (
 	CardOutcomeUndecided     CardOutcome = "undecided"
 )
 
-const maxButtonLabelRunes = 80
+const (
+	maxButtonLabelRunes    = 80
+	maxOutcomeSurfaceRunes = 80
+)
 
 type OutcomeLineInput struct {
-	Persona          *auraagent.Definition
-	Outcome          CardOutcome
-	StandingTTL      time.Duration
-	ScopedGrantLabel string
-	At               time.Time
-	Location         *time.Location
-	Clean            func(string) string
+	Persona             *auraagent.Definition
+	Outcome             CardOutcome
+	StandingTTL         time.Duration
+	ScopedGrantLabel    string
+	At                  time.Time
+	Location            *time.Location
+	ResolvedSurface     string
+	ResolvedDeviceLabel string
+	Clean               func(string) string
 }
 
 func RenderCard(prompt *Prompt, opts CardOptions) RenderedCard {
@@ -263,23 +268,20 @@ func RenderScopedButtons(persona *auraagent.Definition, standingTTL time.Duratio
 	case scopedGrantLabel != "":
 		label := tools.EscapeDisplayText(scopedGrantLabel)
 		formatted := def.FormatMessage(auraagent.MessageButtonAlwaysAllow, auraagent.ScopePlaceholder, label)
-		buttons.Standing = capButtonRunes(formatted, maxButtonLabelRunes)
+		buttons.Standing = capButtonRunes(formatted)
 	case standingTTL > 0:
 		duration := tools.EscapeDisplayText(FormatDuration(&def, standingTTL))
-		buttons.Standing = capButtonRunes(def.FormatMessage(auraagent.MessageButtonAllowFor, auraagent.DurationPlaceholder, duration), maxButtonLabelRunes)
+		buttons.Standing = capButtonRunes(def.FormatMessage(auraagent.MessageButtonAllowFor, auraagent.DurationPlaceholder, duration))
 	}
 	return buttons
 }
 
-func capButtonRunes(text string, limit int) string {
-	if limit <= 0 || utf8.RuneCountInString(text) <= limit {
+func capButtonRunes(text string) string {
+	if utf8.RuneCountInString(text) <= maxButtonLabelRunes {
 		return text
 	}
 	runes := []rune(text)
-	if limit == 1 {
-		return "…"
-	}
-	return string(runes[:limit-1]) + "…"
+	return string(runes[:maxButtonLabelRunes-1]) + "…"
 }
 
 func FormatCardTime(at time.Time, loc *time.Location) string {
@@ -296,6 +298,30 @@ func FormatCardDateTime(at time.Time, loc *time.Location) string {
 	return at.In(loc).Format("2006-01-02 15:04")
 }
 
+func outcomeSurfaceLabel(surface, deviceLabel string) string {
+	normSurface := strings.ToLower(strings.TrimSpace(surface))
+	if label := strings.TrimSpace(deviceLabel); label != "" {
+		if normSurface == "app" {
+			return capButtonRunes("App (" + label + ")")
+		}
+		return capButtonRunes(label)
+	}
+	switch normSurface {
+	case "":
+		return ""
+	case "discord":
+		return "Discord"
+	case "telegram":
+		return "Telegram"
+	case "http":
+		return "HTTP"
+	case "app":
+		return "App"
+	default:
+		return capButtonRunes(strings.TrimSpace(surface))
+	}
+}
+
 func RenderOutcomeLine(in *OutcomeLineInput) string {
 	if in == nil {
 		return ""
@@ -309,30 +335,46 @@ func RenderOutcomeLine(in *OutcomeLineInput) string {
 		clean = func(text string) string { return text }
 	}
 	timeText := tools.EscapeDisplayText(FormatCardTime(in.At, in.Location))
+	var base string
+	decided := false
 	switch in.Outcome {
 	case CardOutcomeAllowedScoped:
 		scope := tools.EscapeDisplayText(in.ScopedGrantLabel)
-		return clean(def.FormatMessage(
+		base = clean(def.FormatMessage(
 			auraagent.MessageCardAllowedScoped,
 			auraagent.ScopePlaceholder, scope,
 			auraagent.TimePlaceholder, timeText,
 		))
+		decided = true
 	case CardOutcomeAllowedFor:
 		duration := tools.EscapeDisplayText(FormatDuration(&def, in.StandingTTL))
-		return clean(def.FormatMessage(
+		base = clean(def.FormatMessage(
 			auraagent.MessageCardAllowedFor,
 			auraagent.DurationPlaceholder, duration,
 			auraagent.TimePlaceholder, timeText,
 		))
+		decided = true
 	case CardOutcomeApproved:
-		return clean(def.FormatMessage(auraagent.MessageCardApproved, auraagent.TimePlaceholder, timeText))
+		base = clean(def.FormatMessage(auraagent.MessageCardApproved, auraagent.TimePlaceholder, timeText))
+		decided = true
 	case CardOutcomeRejected:
-		return clean(def.FormatMessage(auraagent.MessageCardRejected, auraagent.TimePlaceholder, timeText))
+		base = clean(def.FormatMessage(auraagent.MessageCardRejected, auraagent.TimePlaceholder, timeText))
+		decided = true
 	case CardOutcomeExpired:
-		return clean(def.FormatMessage(auraagent.MessageCardExpired, auraagent.TimePlaceholder, timeText))
+		base = clean(def.FormatMessage(auraagent.MessageCardExpired, auraagent.TimePlaceholder, timeText))
 	default:
-		return clean(def.FormatMessage(auraagent.MessageCardCancelled, auraagent.TimePlaceholder, timeText))
+		base = clean(def.FormatMessage(auraagent.MessageCardCancelled, auraagent.TimePlaceholder, timeText))
 	}
+	if decided {
+		if label := outcomeSurfaceLabel(in.ResolvedSurface, in.ResolvedDeviceLabel); label != "" {
+			suffix := clean(def.FormatMessage(
+				auraagent.MessageCardViaSurface,
+				auraagent.SurfacePlaceholder, tools.EscapeDisplayText(label),
+			))
+			return base + " · " + suffix
+		}
+	}
+	return base
 }
 
 func CardOutcomeOf(outcome Outcome, timedOut bool, err error) CardOutcome {
@@ -356,6 +398,9 @@ func LongestOutcomeLine(in *OutcomeLineInput, includeStanding bool, measure func
 	}
 	sample := *in
 	sample.At = time.Date(2000, 1, 1, 23, 59, 0, 0, time.UTC)
+	if sample.ResolvedSurface == "" && sample.ResolvedDeviceLabel == "" {
+		sample.ResolvedDeviceLabel = strings.Repeat("W", maxOutcomeSurfaceRunes)
+	}
 	outcomes := []CardOutcome{
 		CardOutcomeApproved,
 		CardOutcomeRejected,

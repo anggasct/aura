@@ -95,7 +95,7 @@ func TestTemporalMemoryMigrationStep60UpgradePreservesData(t *testing.T) {
 	for _, s := range allSteps {
 		if s.Version < 60 {
 			pre60 = append(pre60, s)
-		} else {
+		} else if s.Version == 60 {
 			step60 = append(step60, s)
 		}
 	}
@@ -112,7 +112,19 @@ func TestTemporalMemoryMigrationStep60UpgradePreservesData(t *testing.T) {
 	}
 
 	now := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
-	seedEventForTemporal(t, db, "sess-mig", "evt-mig-1", now)
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO session (id, owner_id, agent_id, metadata_json, created_at, updated_at) VALUES ('sess-mig', ?, '', '{}', ?, ?)`,
+		principal.OwnerID, stamp, stamp); err != nil {
+		t.Fatalf("seed legacy session: %v", err)
+	}
+	if _, err := turnstore.NewEventStore(db).AppendSequenced(ctx, "sess-mig", &turn.Event{
+		ID: "evt-mig-1", SessionID: "sess-mig", TurnID: "turn-evt-mig-1", Author: principal.OwnerID,
+		Kind: turn.EventKindTurnAccepted, SchemaVersion: 1,
+		Payload: json.RawMessage(`{"origin":"terminal","principal":"local-owner"}`), CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed legacy event: %v", err)
+	}
 
 	if _, err := db.ExecContext(ctx, `INSERT INTO profile_fact (
 		id, owner_id, category, fact_key, fact_value, value_digest, status, origin,

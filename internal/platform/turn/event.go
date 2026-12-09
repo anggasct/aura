@@ -9,6 +9,7 @@ type Session struct {
 	ID        string
 	OwnerID   string
 	AgentID   string
+	Origin    string
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	Metadata  json.RawMessage

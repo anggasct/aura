@@ -37,6 +37,7 @@ const (
 	DateTimePlaceholder  = "{date_time}"
 	IDPlaceholder        = "{id}"
 	NumberPlaceholder    = "{n}"
+	SurfacePlaceholder   = "{surface}"
 )
 
 const (
@@ -162,6 +163,7 @@ const (
 	MessageCardExpired                 = "card_expired"
 	MessageCardCancelled               = "card_cancelled"
 	MessageCardUndecided               = "card_undecided"
+	MessageCardViaSurface              = "card_via_surface"
 	MessageProposalSummary             = "proposal_summary"
 	MessageProposalTooLong             = "proposal_too_long"
 )
@@ -216,6 +218,7 @@ var messagePlaceholders = map[string][]string{
 	MessageCardExpired:                {TimePlaceholder},
 	MessageCardCancelled:              {TimePlaceholder},
 	MessageCardUndecided:              {DateTimePlaceholder},
+	MessageCardViaSurface:             {SurfacePlaceholder},
 	MessageProposalSummary:            {PersonaPlaceholder, IDPlaceholder},
 	MessageProposalTooLong:            {IDPlaceholder, CommandPlaceholder},
 }
@@ -344,6 +347,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCardExpired:                 "⌛ Expired · " + TimePlaceholder,
 		MessageCardCancelled:               "⏹ Cancelled · " + TimePlaceholder,
 		MessageCardUndecided:               "⚠️ Could not be decided · " + DateTimePlaceholder,
+		MessageCardViaSurface:              "via " + SurfacePlaceholder,
 		MessageProposalSummary:             PersonaPlaceholder + " proposes a workflow (" + IDPlaceholder + "):",
 		MessageProposalTooLong:             "Workflow proposal " + IDPlaceholder + " is too long for a card. Review it with " + CommandPlaceholder + " and approve it there.",
 	},
@@ -470,6 +474,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCardExpired:                 "⌛ Kedaluwarsa · " + TimePlaceholder,
 		MessageCardCancelled:               "⏹ Dibatalkan · " + TimePlaceholder,
 		MessageCardUndecided:               "⚠️ Tidak bisa diputuskan · " + DateTimePlaceholder,
+		MessageCardViaSurface:              "melalui " + SurfacePlaceholder,
 		MessageProposalSummary:             PersonaPlaceholder + " mengusulkan workflow (" + IDPlaceholder + "):",
 		MessageProposalTooLong:             "Usulan workflow " + IDPlaceholder + " terlalu panjang untuk kartu. Periksa dengan " + CommandPlaceholder + " lalu setujui di sana.",
 	},
