@@ -1,0 +1,1374 @@
+package appdevice
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/base32"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/egress"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
+	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
+)
+
+const (
+	defaultMaxDevices         = 16
+	defaultPairingCodeTTL     = 5 * time.Minute
+	defaultPairingRequestTTL  = 10 * time.Minute
+	defaultDeviceIdleExpiry   = 30 * 24 * time.Hour
+	defaultTokenRotationGrace = 5 * time.Minute
+	defaultGrantRequestTTL    = 10 * time.Minute
+
+	pairingMaxFailedAttempts = 5
+	pairingLockoutDuration   = 10 * time.Minute
+	lastSeenThrottleWindow   = 5 * time.Minute
+)
+
+var tokenBase32 = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+type StoreOptions struct {
+	DB                 *sql.DB
+	Identity           *ServerIdentity
+	ApprovalCards      durable.ApprovalCardStore
+	Clock              func() time.Time
+	MaxDevices         int
+	PairingCodeTTL     time.Duration
+	PairingRequestTTL  time.Duration
+	DeviceIdleExpiry   time.Duration
+	TokenRotationGrace time.Duration
+	OnDeviceRevoked    func(deviceID string)
+}
+
+type Store struct {
+	db                 *sql.DB
+	identity           *ServerIdentity
+	approvalCards      durable.ApprovalCardStore
+	clock              func() time.Time
+	maxDevices         int
+	pairingCodeTTL     time.Duration
+	pairingRequestTTL  time.Duration
+	deviceIdleExpiry   time.Duration
+	tokenRotationGrace time.Duration
+	onDeviceRevoked    func(deviceID string)
+}
+
+func NewStore(opts *StoreOptions) *Store {
+	if opts == nil {
+		return &Store{
+			clock:              func() time.Time { return time.Now().UTC() },
+			maxDevices:         defaultMaxDevices,
+			pairingCodeTTL:     defaultPairingCodeTTL,
+			pairingRequestTTL:  defaultPairingRequestTTL,
+			deviceIdleExpiry:   defaultDeviceIdleExpiry,
+			tokenRotationGrace: defaultTokenRotationGrace,
+		}
+	}
+	clock := opts.Clock
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
+	}
+	maxDev := opts.MaxDevices
+	if maxDev <= 0 {
+		maxDev = defaultMaxDevices
+	}
+	codeTTL := opts.PairingCodeTTL
+	if codeTTL <= 0 {
+		codeTTL = defaultPairingCodeTTL
+	}
+	reqTTL := opts.PairingRequestTTL
+	if reqTTL <= 0 {
+		reqTTL = defaultPairingRequestTTL
+	}
+	idleExp := opts.DeviceIdleExpiry
+	if idleExp <= 0 {
+		idleExp = defaultDeviceIdleExpiry
+	}
+	rotGrace := opts.TokenRotationGrace
+	if rotGrace <= 0 {
+		rotGrace = defaultTokenRotationGrace
+	}
+	return &Store{
+		db:                 opts.DB,
+		identity:           opts.Identity,
+		approvalCards:      opts.ApprovalCards,
+		clock:              clock,
+		maxDevices:         maxDev,
+		pairingCodeTTL:     codeTTL,
+		pairingRequestTTL:  reqTTL,
+		deviceIdleExpiry:   idleExp,
+		tokenRotationGrace: rotGrace,
+		onDeviceRevoked:    opts.OnDeviceRevoked,
+	}
+}
+
+func (s *Store) nowUTC() time.Time {
+	if s == nil || s.clock == nil {
+		return time.Now().UTC()
+	}
+	return s.clock().UTC()
+}
+
+func randomBase32Lower(length int) (string, error) {
+	byteLen := (length*5+7)/8 + 2
+	raw := make([]byte, byteLen)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("generate random token: %w", err)
+	}
+	encoded := strings.ToLower(tokenBase32.EncodeToString(raw))
+	return encoded[:length], nil
+}
+
+func sha256Hex(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func constantTimeHexEqual(a, b string) bool {
+	if len(a) != len(b) || a == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func (s *Store) CreatePairingCode(ctx context.Context, ownerID, createdBy string) (setupCode string, rec *PairingCode, err error) {
+	if s == nil || s.db == nil {
+		return "", nil, invalidArg("app device store requires a database")
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	createdBy = strings.TrimSpace(createdBy)
+	if ownerID == "" || createdBy == "" {
+		return "", nil, invalidArg("owner_id and created_by are required")
+	}
+	id, err := randomBase32Lower(8)
+	if err != nil {
+		return "", nil, err
+	}
+	secret, err := randomBase32Lower(16)
+	if err != nil {
+		return "", nil, err
+	}
+	now := s.nowUTC()
+	expiresAt := now.Add(s.pairingCodeTTL)
+	if _, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		INSERT INTO app_pairing_code (id, secret_sha256, owner_id, created_by, failed_attempts, locked_until, consumed_at, expires_at, created_at)
+		VALUES (?, ?, ?, ?, 0, '', '', ?, ?)`,
+		id, sha256Hex(secret), ownerID, createdBy,
+		formatUTCNano(expiresAt), formatUTCNano(now),
+	); err != nil {
+		return "", nil, fmt.Errorf("create pairing code: %w", err)
+	}
+	return id + "-" + secret, &PairingCode{
+		ID:        id,
+		OwnerID:   ownerID,
+		CreatedBy: createdBy,
+		ExpiresAt: expiresAt,
+		CreatedAt: now,
+	}, nil
+}
+
+type RedeemPairingRequest struct {
+	SetupCode             string
+	DeviceName            string
+	Platform              string
+	PublicKeyAlg          string
+	PublicKeyB64          string
+	RequestedCapabilities []string
+}
+
+type RedeemPairingResult struct {
+	Request      *PairingRequest
+	PollToken    string
+	ApprovalCard *durable.ApprovalCard
+}
+
+type pairingDigestPayload struct {
+	DeviceName            string   `json:"device_name"`
+	Platform              string   `json:"platform"`
+	PublicKeyAlg          string   `json:"public_key_alg"`
+	PublicKeyB64          string   `json:"public_key_b64"`
+	RequestID             string   `json:"request_id"`
+	RequestedCapabilities []string `json:"requested_capabilities"`
+}
+
+func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest) (*RedeemPairingResult, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArg("app device store requires a database")
+	}
+	if req == nil {
+		return nil, invalidArg("redeem pairing request is required")
+	}
+	codeID, codeSecret, ok := strings.Cut(strings.ToLower(strings.TrimSpace(req.SetupCode)), "-")
+	if !ok || len(codeID) != 8 || len(codeSecret) != 16 {
+		return nil, fault.New(ErrorCodePairingInvalid, "invalid setup code")
+	}
+	deviceName, err := ValidateDeviceName(req.DeviceName)
+	if err != nil {
+		return nil, err
+	}
+	platform, err := ValidatePlatform(req.Platform)
+	if err != nil {
+		return nil, err
+	}
+	keyAlg := strings.ToLower(strings.TrimSpace(req.PublicKeyAlg))
+	normalizedPub, err := NormalizeDevicePublicKey(keyAlg, req.PublicKeyB64)
+	if err != nil {
+		return nil, err
+	}
+	caps, err := NormalizeCapabilities(req.RequestedCapabilities)
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.nowUTC()
+	var ownerID string
+	var verifyErr error
+	txErr := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		var secretHash, lockedUntilRaw, consumedAtRaw, expiresAtRaw string
+		err := conn.QueryRowContext(txCtx, `
+			SELECT secret_sha256, owner_id, locked_until, consumed_at, expires_at
+			FROM app_pairing_code
+			WHERE id = ?`, codeID).Scan(&secretHash, &ownerID, &lockedUntilRaw, &consumedAtRaw, &expiresAtRaw)
+		if errors.Is(err, sql.ErrNoRows) {
+			verifyErr = fault.New(ErrorCodePairingInvalid, "invalid setup code")
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read pairing code: %w", err)
+		}
+		if consumedAtRaw != "" {
+			verifyErr = fault.New(ErrorCodePairingInvalid, "setup code was already used")
+			return nil
+		}
+		codeExp, parseErr := time.Parse(time.RFC3339Nano, expiresAtRaw)
+		if parseErr != nil || !now.Before(codeExp) {
+			return fault.New(ErrorCodePairingExpired, "setup code has expired")
+		}
+		if lockedUntilRaw != "" {
+			lockedUntil, lockParseErr := time.Parse(time.RFC3339Nano, lockedUntilRaw)
+			if lockParseErr == nil && now.Before(lockedUntil) {
+				return fault.New(ErrorCodePairingLocked, "setup code is temporarily locked")
+			}
+		}
+		if !constantTimeHexEqual(secretHash, sha256Hex(codeSecret)) {
+			lockUntil := formatUTCNano(now.Add(pairingLockoutDuration))
+			var updatedFails int
+			if scanErr := conn.QueryRowContext(txCtx, `
+				UPDATE app_pairing_code
+				SET failed_attempts = failed_attempts + 1,
+				    locked_until = CASE WHEN failed_attempts + 1 >= ? THEN ? ELSE locked_until END
+				WHERE id = ? AND consumed_at = ''
+				RETURNING failed_attempts`, pairingMaxFailedAttempts, lockUntil, codeID).Scan(&updatedFails); scanErr != nil {
+				return fault.New(ErrorCodePairingInvalid, "invalid setup code")
+			}
+			if updatedFails >= pairingMaxFailedAttempts {
+				verifyErr = fault.New(ErrorCodePairingLocked, "too many invalid setup code attempts")
+				return nil
+			}
+			verifyErr = fault.New(ErrorCodePairingInvalid, "invalid setup code")
+			return nil
+		}
+		return nil
+	})
+	if txErr != nil {
+		return nil, txErr
+	}
+	if verifyErr != nil {
+		return nil, verifyErr
+	}
+
+	reqTok, err := randomBase32Lower(20)
+	if err != nil {
+		return nil, err
+	}
+	requestID := "pair_" + reqTok
+	pollSecret, err := randomBase32Lower(40)
+	if err != nil {
+		return nil, err
+	}
+	pollToken := "poll_" + pollSecret
+	approvalTok, err := randomBase32Lower(24)
+	if err != nil {
+		return nil, err
+	}
+	approvalTokenID := "aprpair_" + approvalTok
+	capsJSON, err := json.Marshal(caps)
+	if err != nil {
+		return nil, fmt.Errorf("encode capabilities: %w", err)
+	}
+	digestRaw, err := json.Marshal(pairingDigestPayload{
+		DeviceName:            deviceName,
+		Platform:              platform,
+		PublicKeyAlg:          keyAlg,
+		PublicKeyB64:          normalizedPub,
+		RequestID:             requestID,
+		RequestedCapabilities: caps,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode pairing digest payload: %w", err)
+	}
+	argsDigest := sha256Hex(string(digestRaw))
+	fullArgs := string(digestRaw)
+	reqExpires := now.Add(s.pairingRequestTTL)
+
+	card := &durable.ApprovalCard{
+		TokenID:           approvalTokenID,
+		ApprovalID:        "pairing:" + requestID,
+		Kind:              durable.ApprovalKindPairing,
+		RiskClass:         durable.ApprovalRiskTrustGrant,
+		FreshApproval:     true,
+		SignalName:        "pairing:" + requestID,
+		SessionID:         "system/pairing/" + requestID,
+		TurnID:            requestID,
+		ToolName:          "devices.pair",
+		ToolVersion:       "v1",
+		ArgumentsDigest:   argsDigest,
+		Requester:         ownerID,
+		RequesterClass:    string(principal.ClassOwner),
+		PersonaID:         "main",
+		Channel:           durable.ApprovalChannelApp,
+		CardText:          fmt.Sprintf("Approve app device pairing for %s (%s)\nCapabilities: %s", deviceName, platform, strings.Join(caps, ", ")),
+		FullArgumentsText: &fullArgs,
+		State:             durable.ApprovalCardStatePending,
+		CreatedAt:         now,
+		ExpiresAt:         reqExpires,
+	}
+
+	err = dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		nowStr := formatUTCNano(now)
+		res, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE app_pairing_code
+			SET consumed_at = ?
+			WHERE id = ?
+			  AND consumed_at = ''
+			  AND (locked_until = '' OR locked_until <= ?)
+			  AND expires_at > ?`,
+			nowStr, codeID, nowStr, nowStr,
+		)
+		if execErr != nil {
+			return fmt.Errorf("consume pairing code: %w", execErr)
+		}
+		affected, rowsErr := res.RowsAffected()
+		if rowsErr != nil {
+			return fmt.Errorf("pairing code rows affected: %w", rowsErr)
+		}
+		if affected != 1 {
+			return fault.New(ErrorCodePairingInvalid, "setup code is no longer valid")
+		}
+		if _, execErr = dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			INSERT INTO app_pairing_request (
+				id, pairing_code_id, poll_token_sha256, device_name, platform,
+				public_key_alg, public_key_b64, requested_capabilities_json,
+				approval_token_id, state, device_id, issued_credential_enc,
+				expires_at, created_at, decided_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?, '')`,
+			requestID, codeID, sha256Hex(pollToken), deviceName, platform,
+			keyAlg, normalizedPub, string(capsJSON),
+			approvalTokenID, formatUTCNano(reqExpires), nowStr,
+		); execErr != nil {
+			return fmt.Errorf("insert pairing request: %w", execErr)
+		}
+		if s.approvalCards != nil {
+			if cardErr := s.approvalCards.CreateCard(txCtx, card); cardErr != nil {
+				return cardErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &RedeemPairingResult{
+		Request: &PairingRequest{
+			ID:                    requestID,
+			PairingCodeID:         codeID,
+			DeviceName:            deviceName,
+			Platform:              platform,
+			PublicKeyAlg:          keyAlg,
+			PublicKeyB64:          normalizedPub,
+			RequestedCapabilities: caps,
+			ApprovalTokenID:       approvalTokenID,
+			State:                 PairingStatePending,
+			ExpiresAt:             reqExpires,
+			CreatedAt:             now,
+		},
+		PollToken:    pollToken,
+		ApprovalCard: card,
+	}, nil
+}
+
+type PairingStatusResult struct {
+	RequestID  string `json:"request_id"`
+	State      string `json:"state"`
+	DeviceID   string `json:"device_id,omitempty"`
+	Credential string `json:"credential,omitempty"`
+}
+
+func (s *Store) ClaimPairingStatus(ctx context.Context, requestID, pollToken string) (*PairingStatusResult, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArg("app device store requires a database")
+	}
+	if strings.TrimSpace(requestID) == "" || strings.TrimSpace(pollToken) == "" {
+		return nil, fault.New(ErrorCodeDeviceUnauthorized, "poll token is required")
+	}
+	now := s.nowUTC()
+	var out *PairingStatusResult
+	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		var pollHash, state, deviceID, encCred, expiresRaw string
+		err := dbsqlite.Conn(txCtx, s.db).QueryRowContext(txCtx, `
+			SELECT poll_token_sha256, state, device_id, issued_credential_enc, expires_at
+			FROM app_pairing_request
+			WHERE id = ?`, requestID).Scan(&pollHash, &state, &deviceID, &encCred, &expiresRaw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fault.New(ErrorCodeNotFound, "pairing request not found")
+		}
+		if err != nil {
+			return fmt.Errorf("read pairing request: %w", err)
+		}
+		if !constantTimeHexEqual(pollHash, sha256Hex(pollToken)) {
+			return fault.New(ErrorCodeDeviceUnauthorized, "invalid poll token")
+		}
+		expiresAt, parseErr := time.Parse(time.RFC3339Nano, expiresRaw)
+		if parseErr != nil {
+			return fmt.Errorf("parse pairing request expires_at: %w", parseErr)
+		}
+		switch state {
+		case PairingStatePending:
+			if !now.Before(expiresAt) {
+				_, _ = dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+					UPDATE app_pairing_request
+					SET state = 'expired', issued_credential_enc = '', decided_at = CASE WHEN decided_at = '' THEN ? ELSE decided_at END
+					WHERE id = ? AND state = 'pending'`,
+					formatUTCNano(now), requestID)
+				out = &PairingStatusResult{RequestID: requestID, State: PairingStateExpired}
+				return nil
+			}
+			out = &PairingStatusResult{RequestID: requestID, State: PairingStatePending}
+			return nil
+		case PairingStateRejected, PairingStateExpired:
+			out = &PairingStatusResult{RequestID: requestID, State: state}
+			return nil
+		case PairingStateClaimed:
+			return fault.New(ErrorCodePairingClaimed, "pairing credential was already claimed")
+		case PairingStateApproved:
+			if !now.Before(expiresAt) {
+				_, _ = dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+					UPDATE app_pairing_request
+					SET state = 'expired', device_id = '', issued_credential_enc = '', decided_at = CASE WHEN decided_at = '' THEN ? ELSE decided_at END
+					WHERE id = ? AND state = 'approved'`,
+					formatUTCNano(now), requestID)
+				out = &PairingStatusResult{RequestID: requestID, State: PairingStateExpired}
+				return nil
+			}
+			if s.identity == nil {
+				return invalidArg("server identity is required to decrypt pairing credential")
+			}
+			plainCred, decErr := s.identity.DecryptPairingCredential(requestID, deviceID, encCred)
+			if decErr != nil {
+				return fmt.Errorf("decrypt issued credential: %w", decErr)
+			}
+			res, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+				UPDATE app_pairing_request
+				SET state = 'claimed', issued_credential_enc = ''
+				WHERE id = ? AND state = 'approved' AND expires_at > ?`,
+				requestID, formatUTCNano(now))
+			if execErr != nil {
+				return fmt.Errorf("claim pairing request: %w", execErr)
+			}
+			affected, rowsErr := res.RowsAffected()
+			if rowsErr != nil {
+				return fmt.Errorf("claim pairing request rows affected: %w", rowsErr)
+			}
+			if affected != 1 {
+				return fault.New(ErrorCodePairingClaimed, "pairing credential was already claimed")
+			}
+			out = &PairingStatusResult{
+				RequestID:  requestID,
+				State:      PairingStateApproved,
+				DeviceID:   deviceID,
+				Credential: plainCred,
+			}
+			return nil
+		default:
+			return fault.New(ErrorCodeInvalidArgument, "unknown pairing request state")
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+type grantDigestPayload struct {
+	DeviceID              string   `json:"device_id"`
+	GrantRequestID        string   `json:"grant_request_id"`
+	RequestedCapabilities []string `json:"requested_capabilities"`
+}
+
+func (s *Store) CreateGrantRequest(ctx context.Context, deviceID string, requestedCaps []string, requestedBy string) (*GrantRequest, *durable.ApprovalCard, error) {
+	if s == nil || s.db == nil {
+		return nil, nil, invalidArg("app device store requires a database")
+	}
+	deviceID = strings.ToLower(strings.TrimSpace(deviceID))
+	requestedBy = strings.TrimSpace(requestedBy)
+	if deviceID == "" || requestedBy == "" {
+		return nil, nil, invalidArg("device_id and requested_by are required")
+	}
+	caps, err := NormalizeCapabilities(requestedCaps)
+	if err != nil {
+		return nil, nil, err
+	}
+	dev, found, err := s.GetDevice(ctx, deviceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !found {
+		return nil, nil, fault.New(ErrorCodeNotFound, "device not found")
+	}
+	if !dev.Active() {
+		return nil, nil, fault.New(ErrorCodeDeviceRevoked, "cannot grant capabilities to a revoked device")
+	}
+
+	grantTok, err := randomBase32Lower(20)
+	if err != nil {
+		return nil, nil, err
+	}
+	grantID := "grnt_" + grantTok
+	approvalTok, err := randomBase32Lower(24)
+	if err != nil {
+		return nil, nil, err
+	}
+	approvalTokenID := "aprgrant_" + approvalTok
+	capsJSON, err := json.Marshal(caps)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode grant capabilities: %w", err)
+	}
+	digestRaw, err := json.Marshal(grantDigestPayload{
+		DeviceID:              dev.ID,
+		GrantRequestID:        grantID,
+		RequestedCapabilities: caps,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode grant digest payload: %w", err)
+	}
+	argsDigest := sha256Hex(string(digestRaw))
+	fullArgs := string(digestRaw)
+	now := s.nowUTC()
+	expiresAt := now.Add(defaultGrantRequestTTL)
+
+	card := &durable.ApprovalCard{
+		TokenID:           approvalTokenID,
+		ApprovalID:        "device_grant:" + grantID,
+		Kind:              durable.ApprovalKindDeviceGrant,
+		RiskClass:         durable.ApprovalRiskTrustGrant,
+		FreshApproval:     true,
+		SignalName:        "device_grant:" + grantID,
+		SessionID:         "system/grant/" + grantID,
+		TurnID:            grantID,
+		ToolName:          "devices.grant",
+		ToolVersion:       "v1",
+		ArgumentsDigest:   argsDigest,
+		Requester:         dev.OwnerID,
+		RequesterClass:    string(principal.ClassOwner),
+		PersonaID:         "main",
+		Channel:           durable.ApprovalChannelApp,
+		CardText:          fmt.Sprintf("Grant capabilities [%s] to device %s (%s)", strings.Join(caps, ", "), dev.Name, dev.ID),
+		FullArgumentsText: &fullArgs,
+		State:             durable.ApprovalCardStatePending,
+		CreatedAt:         now,
+		ExpiresAt:         expiresAt,
+	}
+
+	err = dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			INSERT INTO app_grant_request (
+				id, device_id, requested_capabilities_json, approval_token_id, state, requested_by, expires_at, created_at, decided_at
+			) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, '')`,
+			grantID, dev.ID, string(capsJSON), approvalTokenID, requestedBy,
+			formatUTCNano(expiresAt), formatUTCNano(now),
+		); execErr != nil {
+			return fmt.Errorf("insert grant request: %w", execErr)
+		}
+		if s.approvalCards != nil {
+			if cardErr := s.approvalCards.CreateCard(txCtx, card); cardErr != nil {
+				return cardErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return &GrantRequest{
+		ID:                    grantID,
+		DeviceID:              dev.ID,
+		RequestedCapabilities: caps,
+		ApprovalTokenID:       approvalTokenID,
+		State:                 GrantStatePending,
+		RequestedBy:           requestedBy,
+		ExpiresAt:             expiresAt,
+		CreatedAt:             now,
+	}, card, nil
+}
+
+func (s *Store) OnResolved(ctx context.Context, card *durable.ApprovalCard, decision string) error {
+	if s == nil || s.db == nil || card == nil {
+		return nil
+	}
+	now := s.nowUTC()
+	nowStr := formatUTCNano(now)
+	conn := dbsqlite.Conn(ctx, s.db)
+
+	switch card.EffectiveKind() {
+	case durable.ApprovalKindPairing:
+		var reqID, codeID, devName, platform, keyAlg, keyB64, capsJSON, state string
+		err := conn.QueryRowContext(ctx, `
+			SELECT id, pairing_code_id, device_name, platform, public_key_alg, public_key_b64, requested_capabilities_json, state
+			FROM app_pairing_request
+			WHERE approval_token_id = ?`, card.TokenID).Scan(&reqID, &codeID, &devName, &platform, &keyAlg, &keyB64, &capsJSON, &state)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("load pairing request for settlement: %w", err)
+		}
+		if state != PairingStatePending {
+			return nil
+		}
+		if !durable.IsApprovedDecision(decision) {
+			if _, err := conn.ExecContext(ctx, `
+				UPDATE app_pairing_request
+				SET state = 'rejected', decided_at = ?
+				WHERE id = ? AND state = 'pending'`, nowStr, reqID); err != nil {
+				return fmt.Errorf("reject pairing request: %w", err)
+			}
+			return nil
+		}
+		var ownerID string
+		if err := conn.QueryRowContext(ctx, `SELECT owner_id FROM app_pairing_code WHERE id = ?`, codeID).Scan(&ownerID); err != nil {
+			return fmt.Errorf("load pairing code owner: %w", err)
+		}
+		var activeCount int
+		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_device WHERE owner_id = ? AND revoked_at = ''`, ownerID).Scan(&activeCount); err != nil {
+			return fmt.Errorf("count active devices: %w", err)
+		}
+		if activeCount >= s.maxDevices {
+			return fault.New(ErrorCodeDeviceLimitReached, fmt.Sprintf("active device limit (%d) reached", s.maxDevices))
+		}
+		if s.identity == nil {
+			return invalidArg("server identity is required to issue device credential")
+		}
+		deviceID, err := randomBase32Lower(12)
+		if err != nil {
+			return err
+		}
+		secret, err := randomBase32Lower(52)
+		if err != nil {
+			return err
+		}
+		fullCred := DeviceCredentialPrefix + deviceID + "_" + secret
+		encCred, err := s.identity.EncryptPairingCredential(reqID, deviceID, fullCred)
+		if err != nil {
+			return err
+		}
+		idleExp := formatUTCNano(now.Add(s.deviceIdleExpiry))
+		if _, err := conn.ExecContext(ctx, `
+			INSERT INTO app_device (
+				id, owner_id, principal_id, principal_class, name, platform,
+				public_key_alg, public_key_b64, capabilities_json,
+				secret_sha256, prev_secret_sha256, prev_secret_expires_at, last_rotate_key,
+				credential_version, push_provider, push_target, push_environment,
+				paired_at, last_seen_at, idle_expires_at, revoked_at
+			) VALUES (?, ?, ?, 'owner', ?, ?, ?, ?, ?, ?, '', '', '', 1, '', '', '', ?, ?, ?, '')`,
+			deviceID, ownerID, ownerID, devName, platform,
+			keyAlg, keyB64, capsJSON, sha256Hex(secret),
+			nowStr, nowStr, idleExp,
+		); err != nil {
+			return fmt.Errorf("insert paired device: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, `
+			UPDATE app_pairing_request
+			SET state = 'approved', device_id = ?, issued_credential_enc = ?, decided_at = ?
+			WHERE id = ? AND state = 'pending'`,
+			deviceID, encCred, nowStr, reqID); err != nil {
+			return fmt.Errorf("approve pairing request: %w", err)
+		}
+		return nil
+
+	case durable.ApprovalKindDeviceGrant:
+		var grantID, deviceID, reqCapsJSON, state string
+		err := conn.QueryRowContext(ctx, `
+			SELECT id, device_id, requested_capabilities_json, state
+			FROM app_grant_request
+			WHERE approval_token_id = ?`, card.TokenID).Scan(&grantID, &deviceID, &reqCapsJSON, &state)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("load grant request for settlement: %w", err)
+		}
+		if state != GrantStatePending {
+			return nil
+		}
+		if !durable.IsApprovedDecision(decision) {
+			if _, err := conn.ExecContext(ctx, `
+				UPDATE app_grant_request
+				SET state = 'rejected', decided_at = ?
+				WHERE id = ? AND state = 'pending'`, nowStr, grantID); err != nil {
+				return fmt.Errorf("reject grant request: %w", err)
+			}
+			return nil
+		}
+		var existingCapsJSON, revokedAt string
+		if err := conn.QueryRowContext(ctx, `SELECT capabilities_json, revoked_at FROM app_device WHERE id = ?`, deviceID).Scan(&existingCapsJSON, &revokedAt); err != nil {
+			return fmt.Errorf("load device for grant settlement: %w", err)
+		}
+		if revokedAt != "" {
+			return fault.New(ErrorCodeDeviceRevoked, "device was revoked before grant completed")
+		}
+		var existingCaps, addCaps []string
+		if err := json.Unmarshal([]byte(existingCapsJSON), &existingCaps); err != nil {
+			return fmt.Errorf("decode existing capabilities: %w", err)
+		}
+		if err := json.Unmarshal([]byte(reqCapsJSON), &addCaps); err != nil {
+			return fmt.Errorf("decode requested capabilities: %w", err)
+		}
+		merged, err := NormalizeCapabilities(append(existingCaps, addCaps...))
+		if err != nil {
+			return err
+		}
+		mergedJSON, err := json.Marshal(merged)
+		if err != nil {
+			return fmt.Errorf("encode merged capabilities: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE app_device SET capabilities_json = ? WHERE id = ? AND revoked_at = ''`, string(mergedJSON), deviceID); err != nil {
+			return fmt.Errorf("update device capabilities: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE app_grant_request SET state = 'approved', decided_at = ? WHERE id = ? AND state = 'pending'`, nowStr, grantID); err != nil {
+			return fmt.Errorf("approve grant request: %w", err)
+		}
+		return nil
+
+	default:
+		return nil
+	}
+}
+
+func (s *Store) OnTerminal(ctx context.Context, card *durable.ApprovalCard, _ string) error {
+	if s == nil || s.db == nil || card == nil {
+		return nil
+	}
+	nowStr := formatUTCNano(s.nowUTC())
+	conn := dbsqlite.Conn(ctx, s.db)
+	switch card.EffectiveKind() {
+	case durable.ApprovalKindPairing:
+		_, err := conn.ExecContext(ctx, `
+			UPDATE app_pairing_request
+			SET state = 'expired', device_id = '', issued_credential_enc = '', decided_at = CASE WHEN decided_at = '' THEN ? ELSE decided_at END
+			WHERE approval_token_id = ? AND state = 'pending'`, nowStr, card.TokenID)
+		return err
+	case durable.ApprovalKindDeviceGrant:
+		_, err := conn.ExecContext(ctx, `
+			UPDATE app_grant_request
+			SET state = 'expired', decided_at = CASE WHEN decided_at = '' THEN ? ELSE decided_at END
+			WHERE approval_token_id = ? AND state = 'pending'`, nowStr, card.TokenID)
+		return err
+	default:
+		return nil
+	}
+}
+
+func ParseDeviceCredential(raw string) (deviceID, secret string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	body, hasPref := strings.CutPrefix(trimmed, DeviceCredentialPrefix)
+	if !hasPref {
+		return "", "", false
+	}
+	id, sec, found := strings.Cut(body, "_")
+	if !found || len(id) != 12 || len(sec) < 32 || id != strings.ToLower(id) {
+		return "", "", false
+	}
+	return id, sec, true
+}
+
+func (s *Store) AuthenticateDevice(ctx context.Context, bearerToken string) (*Device, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArg("app device store requires a database")
+	}
+	deviceID, secret, ok := ParseDeviceCredential(bearerToken)
+	if !ok {
+		return nil, fault.New(ErrorCodeDeviceUnauthorized, "invalid device credential")
+	}
+	dev, found, err := s.GetDevice(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fault.New(ErrorCodeDeviceUnauthorized, "invalid device credential")
+	}
+	if dev.PrincipalClass != string(principal.ClassOwner) {
+		return nil, fault.New(ErrorCodeDeviceUnauthorized, "non-owner device is not permitted")
+	}
+	if !dev.Active() {
+		return nil, fault.New(ErrorCodeDeviceRevoked, "device has been revoked")
+	}
+	now := s.nowUTC()
+	if !now.Before(dev.IdleExpiresAt) {
+		return nil, fault.New(ErrorCodeDeviceIdleExpired, "device session has expired due to inactivity")
+	}
+	candHash := sha256Hex(secret)
+	matchedCurrent := constantTimeHexEqual(dev.secretSHA256, candHash)
+	matchedPrev := !matchedCurrent && dev.prevSecretSHA256 != "" && now.Before(dev.prevSecretExpiresAt) && constantTimeHexEqual(dev.prevSecretSHA256, candHash)
+	if !matchedCurrent && !matchedPrev {
+		return nil, fault.New(ErrorCodeDeviceUnauthorized, "invalid device credential")
+	}
+
+	if now.Sub(dev.LastSeenAt) >= lastSeenThrottleWindow {
+		nextIdle := now.Add(s.deviceIdleExpiry)
+		_, _ = dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+			UPDATE app_device
+			SET last_seen_at = ?, idle_expires_at = ?
+			WHERE id = ? AND revoked_at = ''`,
+			formatUTCNano(now), formatUTCNano(nextIdle), dev.ID)
+		dev.LastSeenAt = now
+		dev.IdleExpiresAt = nextIdle
+	}
+	return dev, nil
+}
+
+func (s *Store) CheckAndTouchDevice(ctx context.Context, deviceID string) (*Device, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArg("app device store requires a database")
+	}
+	dev, found, err := s.GetDevice(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fault.New(ErrorCodeDeviceUnauthorized, "unknown device")
+	}
+	if !dev.Active() {
+		return nil, fault.New(ErrorCodeDeviceRevoked, "device has been revoked")
+	}
+	now := s.nowUTC()
+	if !now.Before(dev.IdleExpiresAt) {
+		return nil, fault.New(ErrorCodeDeviceIdleExpired, "device session has expired due to inactivity")
+	}
+	if now.Sub(dev.LastSeenAt) >= lastSeenThrottleWindow {
+		nextIdle := now.Add(s.deviceIdleExpiry)
+		_, _ = dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+			UPDATE app_device
+			SET last_seen_at = ?, idle_expires_at = ?
+			WHERE id = ? AND revoked_at = ''`,
+			formatUTCNano(now), formatUTCNano(nextIdle), dev.ID)
+		dev.LastSeenAt = now
+		dev.IdleExpiresAt = nextIdle
+	}
+	return dev, nil
+}
+
+type RotateResult struct {
+	DeviceID           string    `json:"device_id"`
+	Credential         string    `json:"credential"`
+	CredentialVersion  int       `json:"credential_version"`
+	PreviousValidUntil time.Time `json:"previous_valid_until"`
+}
+
+func (s *Store) RotateDeviceCredential(ctx context.Context, deviceID, idempotencyKey string) (*RotateResult, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArg("app device store requires a database")
+	}
+	deviceID = strings.ToLower(strings.TrimSpace(deviceID))
+	idempotencyKey = strings.TrimSpace(idempotencyKey)
+	if len(idempotencyKey) > 128 {
+		return nil, invalidArg("idempotency key exceeds 128 characters")
+	}
+	newSecret, err := randomBase32Lower(52)
+	if err != nil {
+		return nil, err
+	}
+	now := s.nowUTC()
+	var out *RotateResult
+	err = dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		dev, found, getErr := s.getDeviceTx(txCtx, deviceID)
+		if getErr != nil {
+			return getErr
+		}
+		if !found {
+			return fault.New(ErrorCodeNotFound, "device not found")
+		}
+		if !dev.Active() {
+			return fault.New(ErrorCodeDeviceRevoked, "device has been revoked")
+		}
+		if !now.Before(dev.IdleExpiresAt) {
+			return fault.New(ErrorCodeDeviceIdleExpired, "device session has expired due to inactivity")
+		}
+		newHash := sha256Hex(newSecret)
+		nextIdle := now.Add(s.deviceIdleExpiry)
+		if idempotencyKey != "" && dev.lastRotateKey == idempotencyKey && dev.prevSecretSHA256 != "" && now.Before(dev.prevSecretExpiresAt) {
+			if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+				UPDATE app_device
+				SET secret_sha256 = ?, last_seen_at = ?, idle_expires_at = ?
+				WHERE id = ? AND revoked_at = ''`,
+				newHash, formatUTCNano(now), formatUTCNano(nextIdle), dev.ID); execErr != nil {
+				return fmt.Errorf("idempotent rotate device credential: %w", execErr)
+			}
+			out = &RotateResult{
+				DeviceID:           dev.ID,
+				Credential:         DeviceCredentialPrefix + dev.ID + "_" + newSecret,
+				CredentialVersion:  dev.CredentialVersion,
+				PreviousValidUntil: dev.prevSecretExpiresAt,
+			}
+			return nil
+		}
+		graceUntil := now.Add(s.tokenRotationGrace)
+		nextVersion := dev.CredentialVersion + 1
+		if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE app_device
+			SET prev_secret_sha256 = secret_sha256,
+			    prev_secret_expires_at = ?,
+			    secret_sha256 = ?,
+			    last_rotate_key = ?,
+			    credential_version = ?,
+			    last_seen_at = ?,
+			    idle_expires_at = ?
+			WHERE id = ? AND revoked_at = ''`,
+			formatUTCNano(graceUntil), newHash, idempotencyKey, nextVersion,
+			formatUTCNano(now), formatUTCNano(nextIdle), dev.ID); execErr != nil {
+			return fmt.Errorf("rotate device credential: %w", execErr)
+		}
+		out = &RotateResult{
+			DeviceID:           dev.ID,
+			Credential:         DeviceCredentialPrefix + dev.ID + "_" + newSecret,
+			CredentialVersion:  nextVersion,
+			PreviousValidUntil: graceUntil,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) RevokeDevice(ctx context.Context, deviceID string) (*Device, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArg("app device store requires a database")
+	}
+	deviceID = strings.ToLower(strings.TrimSpace(deviceID))
+	now := s.nowUTC()
+	nowStr := formatUTCNano(now)
+	var updated *Device
+	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		dev, found, getErr := s.getDeviceTx(txCtx, deviceID)
+		if getErr != nil {
+			return getErr
+		}
+		if !found {
+			return fault.New(ErrorCodeNotFound, "device not found")
+		}
+		if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE app_device
+			SET revoked_at = CASE WHEN revoked_at = '' THEN ? ELSE revoked_at END,
+			    push_provider = '',
+			    push_target = '',
+			    push_environment = ''
+			WHERE id = ?`, nowStr, dev.ID); execErr != nil {
+			return fmt.Errorf("revoke device: %w", execErr)
+		}
+		if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE app_push_delivery
+			SET state = 'superseded', updated_at = ?
+			WHERE device_id = ? AND state IN ('pending', 'held')`, nowStr, dev.ID); execErr != nil {
+			return fmt.Errorf("supersede revoked device pushes: %w", execErr)
+		}
+		loaded, _, loadErr := s.getDeviceTx(txCtx, dev.ID)
+		if loadErr != nil {
+			return loadErr
+		}
+		updated = loaded
+		if s.onDeviceRevoked != nil {
+			revokedID := dev.ID
+			cb := s.onDeviceRevoked
+			dbsqlite.AfterCommit(txCtx, s.db, func() {
+				cb(revokedID)
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+func (s *Store) RenameDevice(ctx context.Context, deviceID, newName string) (*Device, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArg("app device store requires a database")
+	}
+	deviceID = strings.ToLower(strings.TrimSpace(deviceID))
+	cleaned, err := ValidateDeviceName(newName)
+	if err != nil {
+		return nil, err
+	}
+	res, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE app_device SET name = ? WHERE id = ?`, cleaned, deviceID)
+	if err != nil {
+		return nil, fmt.Errorf("rename device: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("rename device rows affected: %w", err)
+	}
+	if affected == 0 {
+		return nil, fault.New(ErrorCodeNotFound, "device not found")
+	}
+	dev, _, err := s.GetDevice(ctx, deviceID)
+	return dev, err
+}
+
+func (s *Store) UpdateDevicePush(ctx context.Context, deviceID, provider, target, env string, resolver egress.Resolver) (*Device, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArg("app device store requires a database")
+	}
+	deviceID = strings.ToLower(strings.TrimSpace(deviceID))
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	target = strings.TrimSpace(target)
+	env = strings.ToLower(strings.TrimSpace(env))
+
+	switch provider {
+	case PushProviderAPNs:
+		if target == "" || len(target) > 512 {
+			return nil, fault.New(ErrorCodePushInvalid, "apns device token is invalid")
+		}
+		if env == "" {
+			env = PushEnvProduction
+		}
+		if env != PushEnvProduction && env != PushEnvSandbox {
+			return nil, fault.New(ErrorCodePushInvalid, "apns push_environment must be production or sandbox")
+		}
+	case PushProviderFCM:
+		if target == "" || len(target) > 4096 {
+			return nil, fault.New(ErrorCodePushInvalid, "fcm registration token is invalid")
+		}
+		env = ""
+	case PushProviderUnifiedPush:
+		if target == "" || len(target) > 2048 {
+			return nil, fault.New(ErrorCodePushInvalid, "unifiedpush endpoint is required")
+		}
+		if _, err := egress.Validate(ctx, target, resolver); err != nil {
+			return nil, fault.Wrap(ErrorCodePushInvalid, "unifiedpush endpoint rejected by egress policy", err)
+		}
+		env = ""
+	default:
+		return nil, fault.New(ErrorCodePushInvalid, "unsupported push provider")
+	}
+
+	res, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE app_device
+		SET push_provider = ?, push_target = ?, push_environment = ?
+		WHERE id = ? AND revoked_at = ''`,
+		provider, target, env, deviceID)
+	if err != nil {
+		return nil, fmt.Errorf("update device push: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("update device push rows affected: %w", err)
+	}
+	if affected == 0 {
+		return nil, fault.New(ErrorCodeNotFound, "active device not found")
+	}
+	dev, _, err := s.GetDevice(ctx, deviceID)
+	return dev, err
+}
+
+func (s *Store) ClearDevicePush(ctx context.Context, deviceID string) error {
+	if s == nil || s.db == nil {
+		return invalidArg("app device store requires a database")
+	}
+	deviceID = strings.ToLower(strings.TrimSpace(deviceID))
+	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE app_device
+		SET push_provider = '', push_target = '', push_environment = ''
+		WHERE id = ?`, deviceID)
+	if err != nil {
+		return fmt.Errorf("clear device push: %w", err)
+	}
+	return nil
+}
+
+const deviceColumns = `
+	id, owner_id, principal_id, principal_class, name, platform,
+	public_key_alg, public_key_b64, capabilities_json,
+	secret_sha256, prev_secret_sha256, prev_secret_expires_at, last_rotate_key,
+	credential_version, push_provider, push_target, push_environment,
+	paired_at, last_seen_at, idle_expires_at, revoked_at`
+
+func scanDevice(scanner interface{ Scan(dest ...any) error }) (*Device, error) {
+	var d Device
+	var capsJSON, prevExpRaw, pairedRaw, lastSeenRaw, idleExpRaw, revokedRaw string
+	if err := scanner.Scan(
+		&d.ID, &d.OwnerID, &d.PrincipalID, &d.PrincipalClass, &d.Name, &d.Platform,
+		&d.PublicKeyAlg, &d.PublicKeyB64, &capsJSON,
+		&d.secretSHA256, &d.prevSecretSHA256, &prevExpRaw, &d.lastRotateKey,
+		&d.CredentialVersion, &d.PushProvider, &d.PushTarget, &d.PushEnvironment,
+		&pairedRaw, &lastSeenRaw, &idleExpRaw, &revokedRaw,
+	); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(capsJSON), &d.Capabilities); err != nil {
+		return nil, fmt.Errorf("decode device capabilities: %w", err)
+	}
+	slices.Sort(d.Capabilities)
+	var err error
+	if d.PairedAt, err = time.Parse(time.RFC3339Nano, pairedRaw); err != nil {
+		return nil, fmt.Errorf("parse paired_at: %w", err)
+	}
+	if d.LastSeenAt, err = time.Parse(time.RFC3339Nano, lastSeenRaw); err != nil {
+		return nil, fmt.Errorf("parse last_seen_at: %w", err)
+	}
+	if d.IdleExpiresAt, err = time.Parse(time.RFC3339Nano, idleExpRaw); err != nil {
+		return nil, fmt.Errorf("parse idle_expires_at: %w", err)
+	}
+	if prevExpRaw != "" {
+		if d.prevSecretExpiresAt, err = time.Parse(time.RFC3339Nano, prevExpRaw); err != nil {
+			return nil, fmt.Errorf("parse prev_secret_expires_at: %w", err)
+		}
+	}
+	if revokedRaw != "" {
+		if d.RevokedAt, err = time.Parse(time.RFC3339Nano, revokedRaw); err != nil {
+			return nil, fmt.Errorf("parse revoked_at: %w", err)
+		}
+	}
+	return &d, nil
+}
+
+func (s *Store) getDeviceTx(ctx context.Context, deviceID string) (*Device, bool, error) {
+	row := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT `+deviceColumns+` FROM app_device WHERE id = ?`, deviceID)
+	dev, err := scanDevice(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read app device: %w", err)
+	}
+	return dev, true, nil
+}
+
+func (s *Store) GetDevice(ctx context.Context, deviceID string) (*Device, bool, error) {
+	if s == nil || s.db == nil {
+		return nil, false, invalidArg("app device store requires a database")
+	}
+	return s.getDeviceTx(ctx, strings.ToLower(strings.TrimSpace(deviceID)))
+}
+
+func (s *Store) ListDevices(ctx context.Context, ownerID string) ([]Device, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArg("app device store requires a database")
+	}
+	query := `SELECT ` + deviceColumns + ` FROM app_device`
+	var args []any
+	if strings.TrimSpace(ownerID) != "" {
+		query += ` WHERE owner_id = ?`
+		args = append(args, strings.TrimSpace(ownerID))
+	}
+	query += ` ORDER BY paired_at DESC, id ASC`
+	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list app devices: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Device
+	for rows.Next() {
+		dev, scanErr := scanDevice(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan app device: %w", scanErr)
+		}
+		out = append(out, *dev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate app devices: %w", err)
+	}
+	return out, nil
+}
+
+func (s *Store) GetPairingRequestByCodeID(ctx context.Context, codeID string) (*PairingRequest, bool, error) {
+	if s == nil || s.db == nil {
+		return nil, false, invalidArg("app device store requires a database")
+	}
+	var pr PairingRequest
+	var capsJSON, expRaw, createdRaw, decidedRaw string
+	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT id, pairing_code_id, device_name, platform, public_key_alg, public_key_b64,
+		       requested_capabilities_json, approval_token_id, state, device_id,
+		       expires_at, created_at, decided_at
+		FROM app_pairing_request
+		WHERE pairing_code_id = ?`, codeID).Scan(
+		&pr.ID, &pr.PairingCodeID, &pr.DeviceName, &pr.Platform, &pr.PublicKeyAlg, &pr.PublicKeyB64,
+		&capsJSON, &pr.ApprovalTokenID, &pr.State, &pr.DeviceID, &expRaw, &createdRaw, &decidedRaw,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read pairing request by code: %w", err)
+	}
+	if err := json.Unmarshal([]byte(capsJSON), &pr.RequestedCapabilities); err != nil {
+		return nil, false, fmt.Errorf("decode pairing capabilities: %w", err)
+	}
+	if pr.ExpiresAt, err = time.Parse(time.RFC3339Nano, expRaw); err != nil {
+		return nil, false, err
+	}
+	if pr.CreatedAt, err = time.Parse(time.RFC3339Nano, createdRaw); err != nil {
+		return nil, false, err
+	}
+	if decidedRaw != "" {
+		if pr.DecidedAt, err = time.Parse(time.RFC3339Nano, decidedRaw); err != nil {
+			return nil, false, err
+		}
+	}
+	return &pr, true, nil
+}
+
+func (s *Store) GetAttachmentUpload(ctx context.Context, sessionID, uploadKey string) (*AttachmentUpload, bool, error) {
+	if s == nil || s.db == nil {
+		return nil, false, invalidArg("app device store requires a database")
+	}
+	var rec AttachmentUpload
+	var companionsJSON, partJSON, createdRaw string
+	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT session_id, upload_key, sha256, kind, primary_artifact_id, companion_artifact_ids_json, part_json, created_at
+		FROM app_attachment_upload
+		WHERE session_id = ? AND upload_key = ?`, sessionID, uploadKey).Scan(
+		&rec.SessionID, &rec.UploadKey, &rec.SHA256, &rec.Kind,
+		&rec.PrimaryArtifactID, &companionsJSON, &partJSON, &createdRaw,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read attachment upload: %w", err)
+	}
+	if err := json.Unmarshal([]byte(companionsJSON), &rec.CompanionArtifactID); err != nil {
+		return nil, false, fmt.Errorf("decode companion artifact ids: %w", err)
+	}
+	rec.PartJSON = json.RawMessage(partJSON)
+	if rec.CreatedAt, err = time.Parse(time.RFC3339Nano, createdRaw); err != nil {
+		return nil, false, err
+	}
+	return &rec, true, nil
+}
+
+func (s *Store) SaveAttachmentUpload(ctx context.Context, rec *AttachmentUpload) error {
+	if s == nil || s.db == nil {
+		return invalidArg("app device store requires a database")
+	}
+	if rec == nil || rec.SessionID == "" || rec.UploadKey == "" || len(rec.SHA256) != 64 || rec.PrimaryArtifactID == "" {
+		return invalidArg("attachment upload record is incomplete")
+	}
+	companions := rec.CompanionArtifactID
+	if companions == nil {
+		companions = []string{}
+	}
+	compJSON, err := json.Marshal(companions)
+	if err != nil {
+		return fmt.Errorf("encode companion artifact ids: %w", err)
+	}
+	partJSON := string(rec.PartJSON)
+	if partJSON == "" {
+		partJSON = "{}"
+	}
+	createdAt := rec.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = s.nowUTC()
+	}
+	_, err = dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		INSERT INTO app_attachment_upload (
+			session_id, upload_key, sha256, kind, primary_artifact_id, companion_artifact_ids_json, part_json, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.SessionID, rec.UploadKey, rec.SHA256, rec.Kind, rec.PrimaryArtifactID,
+		string(compJSON), partJSON, formatUTCNano(createdAt),
+	)
+	if err != nil {
+		classified := dbsqlite.Classify(err)
+		if fault.HasCode(classified, dbsqlite.ErrorCodeConstraintUnique) {
+			existing, found, getErr := s.GetAttachmentUpload(ctx, rec.SessionID, rec.UploadKey)
+			if getErr == nil && found {
+				if existing.SHA256 != rec.SHA256 {
+					return fault.New(ErrorCodeUploadKeyConflict, "upload_key already bound to different content")
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("save attachment upload: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ScrubExpired(ctx context.Context) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	nowStr := formatUTCNano(s.nowUTC())
+	var total int64
+	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		res, err := conn.ExecContext(txCtx, `
+			UPDATE app_pairing_request
+			SET state = 'expired',
+			    device_id = '',
+			    issued_credential_enc = '',
+			    decided_at = CASE WHEN decided_at = '' THEN ? ELSE decided_at END
+			WHERE state IN ('pending', 'approved') AND expires_at <= ?`, nowStr, nowStr)
+		if err != nil {
+			return fmt.Errorf("scrub expired pairing requests: %w", err)
+		}
+		n, _ := res.RowsAffected()
+		total += n
+
+		res, err = conn.ExecContext(txCtx, `
+			UPDATE app_grant_request
+			SET state = 'expired',
+			    decided_at = CASE WHEN decided_at = '' THEN ? ELSE decided_at END
+			WHERE state = 'pending' AND expires_at <= ?`, nowStr, nowStr)
+		if err != nil {
+			return fmt.Errorf("scrub expired grant requests: %w", err)
+		}
+		n, _ = res.RowsAffected()
+		total += n
+
+		res, err = conn.ExecContext(txCtx, `DELETE FROM app_approval_challenge WHERE expires_at <= ?`, nowStr)
+		if err != nil {
+			return fmt.Errorf("purge expired approval challenges: %w", err)
+		}
+		n, _ = res.RowsAffected()
+		total += n
+
+		res, err = conn.ExecContext(txCtx, `
+			DELETE FROM app_pairing_code
+			WHERE expires_at <= ?
+			  AND NOT EXISTS (SELECT 1 FROM app_pairing_request r WHERE r.pairing_code_id = app_pairing_code.id AND r.state = 'pending')`, nowStr)
+		if err != nil {
+			return fmt.Errorf("purge expired pairing codes: %w", err)
+		}
+		n, _ = res.RowsAffected()
+		total += n
+		return nil
+	})
+	return total, err
+}

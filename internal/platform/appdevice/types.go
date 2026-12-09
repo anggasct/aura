@@ -1,0 +1,256 @@
+package appdevice
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	ProtocolVersion = 1
+	utcNanoLayout   = "2006-01-02T15:04:05.000000000Z"
+
+	CapabilityChat          = "chat"
+	CapabilityApprovals     = "approvals"
+	CapabilityNotifications = "notifications"
+	CapabilityVoice         = "voice"
+	CapabilityCanvas        = "canvas"
+	CapabilityNodes         = "nodes"
+
+	PlatformIOS     = "ios"
+	PlatformAndroid = "android"
+	PlatformMacOS   = "macos"
+	PlatformLinux   = "linux"
+	PlatformWindows = "windows"
+	PlatformWeb     = "web"
+
+	KeyAlgEd25519   = "ed25519"
+	KeyAlgECDSAP256 = "ecdsa_p256"
+
+	SigFormatEd25519 = "ed25519"
+	SigFormatASN1DER = "asn1_der"
+	SigFormatP1363   = "p1363"
+
+	PairingStatePending  = "pending"
+	PairingStateApproved = "approved"
+	PairingStateRejected = "rejected"
+	PairingStateExpired  = "expired"
+	PairingStateClaimed  = "claimed"
+
+	GrantStatePending  = "pending"
+	GrantStateApproved = "approved"
+	GrantStateRejected = "rejected"
+	GrantStateExpired  = "expired"
+
+	PushProviderAPNs        = "apns"
+	PushProviderFCM         = "fcm"
+	PushProviderUnifiedPush = "unifiedpush"
+
+	PushEnvProduction = "production"
+	PushEnvSandbox    = "sandbox"
+
+	PushPriorityNormal        = "normal"
+	PushPriorityTimeSensitive = "time_sensitive"
+	PushPriorityUrgent        = "urgent"
+
+	PushEventApproval       = "approval"
+	PushEventClarification  = "clarification"
+	PushEventTurnCompleted  = "turn_completed"
+	PushEventProactiveAlert = "proactive_alert"
+	PushEventIncomingCall   = "incoming_call"
+
+	PushStatePending      = "pending"
+	PushStateHeld         = "held"
+	PushStateDelivered    = "delivered"
+	PushStateFailed       = "failed"
+	PushStateSuperseded   = "superseded"
+	PushStateFallbackSent = "fallback_sent"
+
+	AttachmentKindImage = "image"
+	AttachmentKindAudio = "audio"
+	AttachmentKindFile  = "file"
+
+	MaxDeviceNameRunes     = 80
+	DeviceCredentialPrefix = "aura_dev_"
+)
+
+var validCapabilities = map[string]bool{
+	CapabilityChat:          true,
+	CapabilityApprovals:     true,
+	CapabilityNotifications: true,
+	CapabilityVoice:         true,
+	CapabilityCanvas:        true,
+	CapabilityNodes:         true,
+}
+
+var validPlatforms = map[string]bool{
+	PlatformIOS:     true,
+	PlatformAndroid: true,
+	PlatformMacOS:   true,
+	PlatformLinux:   true,
+	PlatformWindows: true,
+	PlatformWeb:     true,
+}
+
+func formatUTCNano(t time.Time) string {
+	return t.UTC().Format(utcNanoLayout)
+}
+
+func NormalizeCapabilities(caps []string) ([]string, error) {
+	if len(caps) == 0 {
+		return nil, invalidArg("at least one capability is required")
+	}
+	seen := make(map[string]bool, len(caps))
+	out := make([]string, 0, len(caps))
+	for _, raw := range caps {
+		c := strings.ToLower(strings.TrimSpace(raw))
+		if !validCapabilities[c] {
+			return nil, invalidArg("unsupported capability: " + raw)
+		}
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func ValidateDeviceName(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || utf8.RuneCountInString(trimmed) > MaxDeviceNameRunes {
+		return "", invalidArg("device name must be between 1 and 80 characters")
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return "", invalidArg("device name must not contain null bytes")
+	}
+	return trimmed, nil
+}
+
+func ValidatePlatform(raw string) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	if !validPlatforms[p] {
+		return "", invalidArg("unsupported device platform: " + raw)
+	}
+	return p, nil
+}
+
+type Device struct {
+	ID                  string    `json:"id"`
+	OwnerID             string    `json:"owner_id"`
+	PrincipalID         string    `json:"principal_id"`
+	PrincipalClass      string    `json:"principal_class"`
+	Name                string    `json:"name"`
+	Platform            string    `json:"platform"`
+	PublicKeyAlg        string    `json:"public_key_alg"`
+	PublicKeyB64        string    `json:"public_key_b64"`
+	Capabilities        []string  `json:"capabilities"`
+	CredentialVersion   int       `json:"credential_version"`
+	PushProvider        string    `json:"push_provider,omitempty"`
+	PushTarget          string    `json:"-"`
+	PushEnvironment     string    `json:"push_environment,omitempty"`
+	PairedAt            time.Time `json:"paired_at"`
+	LastSeenAt          time.Time `json:"last_seen_at"`
+	IdleExpiresAt       time.Time `json:"idle_expires_at"`
+	RevokedAt           time.Time `json:"revoked_at,omitempty"`
+	secretSHA256        string
+	prevSecretSHA256    string
+	prevSecretExpiresAt time.Time
+	lastRotateKey       string
+}
+
+func (d *Device) HasCapability(capName string) bool {
+	if d == nil {
+		return false
+	}
+	return slices.Contains(d.Capabilities, capName)
+}
+
+func (d *Device) Active() bool {
+	return d != nil && d.RevokedAt.IsZero()
+}
+
+type PairingCode struct {
+	ID             string    `json:"id"`
+	OwnerID        string    `json:"owner_id"`
+	CreatedBy      string    `json:"created_by"`
+	FailedAttempts int       `json:"failed_attempts"`
+	LockedUntil    time.Time `json:"locked_until,omitempty"`
+	ConsumedAt     time.Time `json:"consumed_at,omitempty"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+type PairingRequest struct {
+	ID                    string    `json:"id"`
+	PairingCodeID         string    `json:"pairing_code_id"`
+	DeviceName            string    `json:"device_name"`
+	Platform              string    `json:"platform"`
+	PublicKeyAlg          string    `json:"public_key_alg"`
+	PublicKeyB64          string    `json:"public_key_b64"`
+	RequestedCapabilities []string  `json:"requested_capabilities"`
+	ApprovalTokenID       string    `json:"approval_token_id,omitempty"`
+	State                 string    `json:"state"`
+	DeviceID              string    `json:"device_id,omitempty"`
+	ExpiresAt             time.Time `json:"expires_at"`
+	CreatedAt             time.Time `json:"created_at"`
+	DecidedAt             time.Time `json:"decided_at,omitempty"`
+}
+
+type GrantRequest struct {
+	ID                    string    `json:"id"`
+	DeviceID              string    `json:"device_id"`
+	RequestedCapabilities []string  `json:"requested_capabilities"`
+	ApprovalTokenID       string    `json:"approval_token_id,omitempty"`
+	State                 string    `json:"state"`
+	RequestedBy           string    `json:"requested_by"`
+	ExpiresAt             time.Time `json:"expires_at"`
+	CreatedAt             time.Time `json:"created_at"`
+	DecidedAt             time.Time `json:"decided_at,omitempty"`
+}
+
+type ApprovalChallenge struct {
+	Nonce           string    `json:"nonce"`
+	TokenID         string    `json:"token_id"`
+	DeviceID        string    `json:"device_id"`
+	ArgumentsDigest string    `json:"arguments_digest"`
+	PreviewDigest   string    `json:"preview_digest,omitempty"`
+	ExpiresAt       time.Time `json:"expires_at"`
+}
+
+type PushDelivery struct {
+	ID            string    `json:"id"`
+	DeviceID      string    `json:"device_id"`
+	EventType     string    `json:"event_type"`
+	RefID         string    `json:"ref_id"`
+	Priority      string    `json:"priority"`
+	CollapseKey   string    `json:"collapse_key,omitempty"`
+	State         string    `json:"state"`
+	Attempts      int       `json:"attempts"`
+	NotBefore     time.Time `json:"not_before,omitempty"`
+	LastErrorCode string    `json:"last_error_code,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+type AttachmentUpload struct {
+	SessionID           string          `json:"session_id"`
+	UploadKey           string          `json:"upload_key"`
+	SHA256              string          `json:"sha256"`
+	Kind                string          `json:"kind"`
+	PrimaryArtifactID   string          `json:"primary_artifact_id"`
+	CompanionArtifactID []string        `json:"companion_artifact_ids,omitempty"`
+	PartJSON            json.RawMessage `json:"part"`
+	CreatedAt           time.Time       `json:"created_at"`
+}
+
+type IdentityProof struct {
+	ProtocolVersion  int    `json:"protocol_version"`
+	Fingerprint      string `json:"fingerprint"`
+	PublicKeyEd25519 string `json:"public_key_ed25519"`
+	PublicBaseURL    string `json:"public_base_url"`
+	Nonce            string `json:"nonce"`
+	Signature        string `json:"signature"`
+}
