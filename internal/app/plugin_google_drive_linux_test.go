@@ -25,7 +25,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/tools"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	gdriveconnector "github.com/anggasct/aura/plugins/google-drive/connector"
 )
 
@@ -267,12 +267,12 @@ func TestGoogleDriveConnectorEndToEndWithHostBrokerAndApprovalCards(t *testing.T
 	_ = manager.Start(t.Context())
 	t.Cleanup(func() { _ = manager.Close(context.WithoutCancel(t.Context())) })
 
-	invoke := func(tool, id string, args any) (runtimeadk.BuiltinToolResult, error) {
+	invoke := func(tool, id string, args any) (harness.BuiltinToolResult, error) {
 		raw, err := json.Marshal(args)
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
 		}
-		return h.executor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+		return h.executor.Execute(t.Context(), &harness.BuiltinToolRequest{
 			RequestID:       id,
 			TurnID:          "turn-" + id,
 			SessionID:       "session-1",

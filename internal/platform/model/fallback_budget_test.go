@@ -2,11 +2,9 @@ package model
 
 import (
 	"context"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/usage"
@@ -47,11 +45,11 @@ func TestFallbackCostBudgetExceeded(t *testing.T) {
 
 	expensive := &mockCandidateLLM{
 		name: "expensive",
-		responses: []*adkmodel.LLMResponse{
+		responses: []*llm.LLMResponse{
 			{
-				Content:      &genai.Content{Parts: []*genai.Part{{Text: "costly answer"}}},
+				Content:      &llm.Content{Parts: []*llm.Part{{Text: "costly answer"}}},
 				TurnComplete: true,
-				UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+				UsageMetadata: &llm.UsageMetadata{
 					PromptTokenCount:     2,
 					CandidatesTokenCount: 4,
 				},
@@ -61,8 +59,8 @@ func TestFallbackCostBudgetExceeded(t *testing.T) {
 
 	fallback := NewFallbackAdapter("primary-route", route, defs, nil, MapAdapterResolver{"expensive": expensive}).WithPrices(prices)
 
-	req := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}},
+	req := &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}},
 	}
 	var gotErr error
 	for _, err := range fallback.GenerateContent(context.Background(), req, false) {
@@ -79,11 +77,11 @@ func TestFallbackCostBudgetExceeded(t *testing.T) {
 
 	cheap := &mockCandidateLLM{
 		name: "expensive",
-		responses: []*adkmodel.LLMResponse{
+		responses: []*llm.LLMResponse{
 			{
-				Content:      &genai.Content{Parts: []*genai.Part{{Text: "cheap answer"}}},
+				Content:      &llm.Content{Parts: []*llm.Part{{Text: "cheap answer"}}},
 				TurnComplete: true,
-				UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+				UsageMetadata: &llm.UsageMetadata{
 					PromptTokenCount:     1,
 					CandidatesTokenCount: 1,
 				},

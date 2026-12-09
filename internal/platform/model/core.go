@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"iter"
 	"log/slog"
@@ -14,9 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 var errStopYield = errors.New("model: stream iterator stopped")
@@ -25,9 +23,9 @@ const maxResponseBytes = 64 << 20
 
 type providerCodec interface {
 	protocol() string
-	endpoint(baseURL string, req *adkmodel.LLMRequest, stream bool) string
-	buildRequest(ctx context.Context, req *adkmodel.LLMRequest, stream bool) ([]byte, error)
-	decodeResponse(ctx context.Context, body []byte) (*adkmodel.LLMResponse, error)
+	endpoint(baseURL string, req *llm.LLMRequest, stream bool) string
+	buildRequest(ctx context.Context, req *llm.LLMRequest, stream bool) ([]byte, error)
+	decodeResponse(ctx context.Context, body []byte) (*llm.LLMResponse, error)
 	decodeStreamEvent(ctx context.Context, data []byte) ([]streamOp, bool, error)
 	setAuthHeaders(req *http.Request, apiKey string)
 }
@@ -54,8 +52,8 @@ type streamOp struct {
 	toolArgs string
 	usageIn  int32
 	usageOut int32
-	finish   genai.FinishReason
-	final    *adkmodel.LLMResponse
+	finish   llm.FinishReason
+	final    *llm.LLMResponse
 }
 
 type coreClient struct {
@@ -141,8 +139,8 @@ func newCoreClient(logger *slog.Logger, name, baseURL, apiKey string, timeout, i
 	}
 }
 
-func (c *coreClient) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (c *coreClient) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		wireStream := stream || c.streamingSupported
 		telemetry := newModelTelemetry(c.logger, c.codec.protocol(), c.name, c.providerName)
 		resp, retries, err := c.do(ctx, req, wireStream)
@@ -193,7 +191,7 @@ func (c *coreClient) GenerateContent(ctx context.Context, req *adkmodel.LLMReque
 	}
 }
 
-func (c *coreClient) do(ctx context.Context, req *adkmodel.LLMRequest, stream bool) (*http.Response, int, error) {
+func (c *coreClient) do(ctx context.Context, req *llm.LLMRequest, stream bool) (*http.Response, int, error) {
 	retryCount := 0
 	if req != nil && hasVisionInput(req.Contents) {
 		if c.visionCapSet && !c.visionSupported {
@@ -253,11 +251,11 @@ func (c *coreClient) do(ctx context.Context, req *adkmodel.LLMRequest, stream bo
 	return resp, retryCount, err
 }
 
-func (c *coreClient) stream(ctx context.Context, body io.ReadCloser, telemetry *modelTelemetry, emitPartials bool, yield func(*adkmodel.LLMResponse, error) bool) {
+func (c *coreClient) stream(ctx context.Context, body io.ReadCloser, telemetry *modelTelemetry, emitPartials bool, yield func(*llm.LLMResponse, error) bool) {
 	acc := &streamAccumulator{}
 	completed := false
 	terminalSeen := false
-	var terminalResponse *adkmodel.LLMResponse
+	var terminalResponse *llm.LLMResponse
 	budget := BudgetFromContext(ctx)
 	err := scanSSE(ctx, body, c.idleTimeout, func(data []byte) error {
 		if budget != nil {
@@ -279,8 +277,8 @@ func (c *coreClient) stream(ctx context.Context, body io.ReadCloser, telemetry *
 			case opText:
 				acc.appendText(op.text)
 				if emitPartials {
-					partial := &adkmodel.LLMResponse{
-						Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: op.text}}},
+					partial := &llm.LLMResponse{
+						Content: &llm.Content{Role: "model", Parts: []*llm.Part{{Text: op.text}}},
 						Partial: true,
 					}
 					if !yield(partial, nil) {
@@ -396,7 +394,7 @@ type streamAccumulator struct {
 	toolsByIndex map[int]*toolCallAccum
 	inputTokens  int32
 	outputTokens int32
-	finishReason genai.FinishReason
+	finishReason llm.FinishReason
 }
 
 func (a *streamAccumulator) appendText(s string) {
@@ -444,13 +442,13 @@ func (a *streamAccumulator) setUsage(input, output int32) {
 	}
 }
 
-func (a *streamAccumulator) final() (*adkmodel.LLMResponse, error) {
-	content := &genai.Content{Role: "model"}
+func (a *streamAccumulator) final() (*llm.LLMResponse, error) {
+	content := &llm.Content{Role: "model"}
 	for _, part := range a.parts {
 		switch part.kind {
 		case partText:
 			if part.text.Len() > 0 {
-				content.Parts = append(content.Parts, &genai.Part{Text: part.text.String()})
+				content.Parts = append(content.Parts, &llm.Part{Text: part.text.String()})
 			}
 		case partTool:
 			args := json.RawMessage(part.tool.args.String())
@@ -465,10 +463,10 @@ func (a *streamAccumulator) final() (*adkmodel.LLMResponse, error) {
 			if err != nil {
 				return nil, err
 			}
-			content.Parts = append(content.Parts, &genai.Part{FunctionCall: fc})
+			content.Parts = append(content.Parts, &llm.Part{FunctionCall: fc})
 		}
 	}
-	return &adkmodel.LLMResponse{
+	return &llm.LLMResponse{
 		Content:       content,
 		ModelVersion:  a.model,
 		TurnComplete:  true,
@@ -477,8 +475,8 @@ func (a *streamAccumulator) final() (*adkmodel.LLMResponse, error) {
 	}, nil
 }
 
-func usageMetadata(input, output int32) *genai.GenerateContentResponseUsageMetadata {
-	return &genai.GenerateContentResponseUsageMetadata{
+func usageMetadata(input, output int32) *llm.UsageMetadata {
+	return &llm.UsageMetadata{
 		PromptTokenCount:     input,
 		CandidatesTokenCount: output,
 		TotalTokenCount:      input + output,

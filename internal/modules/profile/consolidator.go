@@ -5,15 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -833,11 +831,11 @@ func (c *Consolidator) updateCursorSummary(ctx context.Context, ownerID, agentID
 }
 
 type ModelConsolidationCaller struct {
-	llm      adkmodel.LLM
+	llm      aurallm.LLM
 	producer ModelProducer
 }
 
-func NewModelConsolidationCaller(llm adkmodel.LLM, producer ModelProducer) *ModelConsolidationCaller {
+func NewModelConsolidationCaller(llm aurallm.LLM, producer ModelProducer) *ModelConsolidationCaller {
 	if llm == nil {
 		return nil
 	}
@@ -955,18 +953,18 @@ func (m *ModelConsolidationCaller) ClassifyContradictions(ctx context.Context, p
 	return out, nil
 }
 
-func invokeConsolidationLLM(ctx context.Context, llm adkmodel.LLM, instruction, input string) (string, error) {
-	req := &adkmodel.LLMRequest{
-		Config: &genai.GenerateContentConfig{
-			SystemInstruction: genai.NewContentFromText(instruction, genai.RoleUser),
+func invokeConsolidationLLM(ctx context.Context, model aurallm.LLM, instruction, input string) (string, error) {
+	req := &aurallm.LLMRequest{
+		Config: &aurallm.GenerateContentConfig{
+			SystemInstruction: aurallm.NewContentFromText(instruction, aurallm.RoleUser),
 			MaxOutputTokens:   consolidationMaxOutputTokens,
 			ResponseMIMEType:  "application/json",
 		},
-		Contents: []*genai.Content{genai.NewContentFromText(input, genai.RoleUser)},
+		Contents: []*aurallm.Content{aurallm.NewContentFromText(input, aurallm.RoleUser)},
 	}
 	var out strings.Builder
 	oversized := false
-	for resp, err := range llm.GenerateContent(ctx, req, false) {
+	for resp, err := range model.GenerateContent(ctx, req, false) {
 		if err != nil {
 			return "", fmt.Errorf("consolidation model call: %w", err)
 		}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,8 +13,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
 )
 
 func compactFixture(t *testing.T, name string) []byte {
@@ -566,7 +565,7 @@ func TestNonStreamingCapableModelUsesJSON(t *testing.T) {
 				t.Fatalf("router.For: %v", err)
 			}
 
-			resps, err := collect(adapter.GenerateContent(t.Context(), &adkmodel.LLMRequest{
+			resps, err := collect(adapter.GenerateContent(t.Context(), &llm.LLMRequest{
 				Model:    tc.modelName,
 				Contents: sampleRequest("json only").Contents,
 			}, false))

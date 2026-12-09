@@ -2,13 +2,11 @@ package memory
 
 import (
 	"context"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"sync"
 	"testing"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/model"
 )
@@ -21,10 +19,10 @@ func (*stubSummaryLLM) Name() string {
 	return "stub-summary-llm"
 }
 
-func (s *stubSummaryLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{
-			Content:      &genai.Content{Parts: []*genai.Part{{Text: s.text}}},
+func (s *stubSummaryLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		yield(&llm.LLMResponse{
+			Content:      &llm.Content{Parts: []*llm.Part{{Text: s.text}}},
 			TurnComplete: true,
 		}, nil)
 	}
@@ -32,12 +30,12 @@ func (s *stubSummaryLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMReque
 
 type stubModelSource struct {
 	mu    sync.Mutex
-	llm   adkmodel.LLM
+	llm   llm.LLM
 	calls int
 	names []string
 }
 
-func (s *stubModelSource) LLM(_ context.Context, name string) (adkmodel.LLM, error) {
+func (s *stubModelSource) LLM(_ context.Context, name string) (llm.LLM, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++

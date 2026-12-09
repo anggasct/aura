@@ -7,19 +7,16 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/adk/v2/session"
-	"google.golang.org/genai"
-
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/tools"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
@@ -48,10 +45,10 @@ func (s *ledgerSummarizer) Summarize(_ context.Context, _ *compaction.SummarizeR
 
 type ledgerCompactor struct {
 	ledger *turnLedger
-	inner  runtimeadk.HistoryCompactor
+	inner  harness.HistoryCompactor
 }
 
-func (c *ledgerCompactor) Compact(ctx context.Context, req *runtimeadk.CompactionRequest) (*runtimeadk.CompactionResult, error) {
+func (c *ledgerCompactor) Compact(ctx context.Context, req *harness.CompactionRequest) (*harness.CompactionResult, error) {
 	if _, err := c.ledger.record(compactionCallsLedger, fmt.Sprintf("life-%d", c.ledger.life)); err != nil {
 		return nil, err
 	}
@@ -62,7 +59,7 @@ func seedCompactionDurableSession(t *testing.T, db *sql.DB) {
 	t.Helper()
 	eventStore := turnstore.NewEventStore(db)
 	base := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	appendADK := func(turnID string, ev *session.Event) {
+	appendADK := func(turnID string, ev *llm.Event) {
 		re, err := turnstore.RuntimeEventFromADK(suiteSession, turnID, ev)
 		if err != nil {
 			t.Fatalf("RuntimeEventFromADK: %v", err)
@@ -71,29 +68,29 @@ func seedCompactionDurableSession(t *testing.T, db *sql.DB) {
 			t.Fatalf("AppendSequenced: %v", err)
 		}
 	}
-	appendADK("hist-1", &session.Event{
+	appendADK("hist-1", &llm.Event{
 		ID: "dh-1-u", Timestamp: base, InvocationID: "inv-dh-1", Author: "user",
-		LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("old search "+strings.Repeat("alpha ", 250), genai.RoleUser)},
+		LLMResponse: llm.LLMResponse{Content: llm.NewContentFromText("old search "+strings.Repeat("alpha ", 250), llm.RoleUser)},
 	})
-	appendADK("hist-1", &session.Event{
+	appendADK("hist-1", &llm.Event{
 		ID: "dh-1-call", Timestamp: base.Add(time.Second), InvocationID: "inv-dh-1", Author: "main",
-		LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{
-			FunctionCall: &genai.FunctionCall{ID: "call_durable_search_1", Name: tools.OperationSearchToolName, Args: map[string]any{"group": operationtest.Group}},
+		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{
+			FunctionCall: &llm.FunctionCall{ID: "call_durable_search_1", Name: tools.OperationSearchToolName, Args: map[string]any{"group": operationtest.Group}},
 		}}}},
 	})
-	appendADK("hist-1", &session.Event{
+	appendADK("hist-1", &llm.Event{
 		ID: "dh-1-resp", Timestamp: base.Add(2 * time.Second), InvocationID: "inv-dh-1", Author: "main",
-		LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{{
-			FunctionResponse: &genai.FunctionResponse{
+		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: llm.RoleUser, Parts: []*llm.Part{{
+			FunctionResponse: &llm.FunctionResponse{
 				ID:       "call_durable_search_1",
 				Name:     tools.OperationSearchToolName,
 				Response: map[string]any{"loaded": []any{operationtest.ToolOf(operationtest.Change)}},
 			},
 		}}}},
 	})
-	appendADK("hist-1", &session.Event{
+	appendADK("hist-1", &llm.Event{
 		ID: "dh-1-a", Timestamp: base.Add(3 * time.Second), InvocationID: "inv-dh-1", Author: "main",
-		LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("found "+strings.Repeat("beta ", 250), genai.RoleModel)},
+		LLMResponse: llm.LLMResponse{Content: llm.NewContentFromText("found "+strings.Repeat("beta ", 250), llm.RoleModel)},
 	})
 	seedSessionTextTurns(t, db, suiteSession, []struct{ turnID, user, assistant string }{
 		{turnID: "hist-2", user: "HIST-2 " + strings.Repeat("gamma ", 250), assistant: "HIST-2-REP " + strings.Repeat("delta ", 250)},

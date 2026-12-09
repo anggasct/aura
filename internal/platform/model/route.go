@@ -2,12 +2,11 @@ package model
 
 import (
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"maps"
 	"slices"
 	"strings"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
 )
 
 type CapabilityPredicate struct {
@@ -62,7 +61,7 @@ func PredicateForTask(task string) CapabilityPredicate {
 	}
 }
 
-func PredicateForRequest(req *adkmodel.LLMRequest) CapabilityPredicate {
+func PredicateForRequest(req *llm.LLMRequest) CapabilityPredicate {
 	if req == nil {
 		return CapabilityPredicate{}
 	}

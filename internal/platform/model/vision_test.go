@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"image"
 	"image/color"
 	"image/png"
@@ -17,9 +18,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -101,9 +99,9 @@ func visionEnvelopeJSON(refID string, data []byte, mime string, width, height in
 	return string(raw)
 }
 
-func visionFilePart(refID string, data []byte, mime string, width, height int) *genai.Part {
-	return &genai.Part{
-		FileData: &genai.FileData{
+func visionFilePart(refID string, data []byte, mime string, width, height int) *llm.Part {
+	return &llm.Part{
+		FileData: &llm.FileData{
 			FileURI:  "artifact://" + refID,
 			MIMEType: mime,
 		},
@@ -111,10 +109,10 @@ func visionFilePart(refID string, data []byte, mime string, width, height int) *
 	}
 }
 
-func visionRequest(parts ...*genai.Part) *adkmodel.LLMRequest {
-	return &adkmodel.LLMRequest{
+func visionRequest(parts ...*llm.Part) *llm.LLMRequest {
+	return &llm.LLMRequest{
 		Model:    "test-model",
-		Contents: []*genai.Content{{Role: "user", Parts: parts}},
+		Contents: []*llm.Content{{Role: "user", Parts: parts}},
 	}
 }
 
@@ -187,7 +185,7 @@ func TestPredicateForRequestDetectsFileDataImage(t *testing.T) {
 	if !PredicateVisionImages(req) {
 		t.Fatal("PredicateVisionImages must detect the file reference")
 	}
-	plain := visionRequest(&genai.Part{Text: "hello"})
+	plain := visionRequest(&llm.Part{Text: "hello"})
 	if PredicateVisionImages(plain) {
 		t.Fatal("text-only request must not flag vision input")
 	}
@@ -195,12 +193,12 @@ func TestPredicateForRequestDetectsFileDataImage(t *testing.T) {
 
 func TestCollectVisionImagesRejects(t *testing.T) {
 	data := []byte("fake-png-bytes")
-	cases := map[string]*genai.Part{
-		"missing envelope": {FileData: &genai.FileData{FileURI: "artifact://art-1", MIMEType: "image/png"}},
-		"foreign uri":      {FileData: &genai.FileData{FileURI: "https://example.com/x.png", MIMEType: "image/png"}},
-		"bad ref id":       {FileData: &genai.FileData{FileURI: "artifact://../escape", MIMEType: "image/png"}, PartMetadata: map[string]any{"image_ref": visionEnvelopeJSON("art-1", data, "image/png", 8, 8)}},
-		"mime mismatch":    {FileData: &genai.FileData{FileURI: "artifact://art-1", MIMEType: "image/jpeg"}, PartMetadata: map[string]any{"image_ref": visionEnvelopeJSON("art-1", data, "image/png", 8, 8)}},
-		"bad kind":         {FileData: &genai.FileData{FileURI: "artifact://art-1", MIMEType: "image/png"}, PartMetadata: map[string]any{"image_ref": `{"kind":"other.v9","artifact_id":"art-1","derived_digest":"sha256:aa","mime":"image/png","width":8,"height":8,"encoded_bytes":3,"transform_version":"v1"}`}},
+	cases := map[string]*llm.Part{
+		"missing envelope": {FileData: &llm.FileData{FileURI: "artifact://art-1", MIMEType: "image/png"}},
+		"foreign uri":      {FileData: &llm.FileData{FileURI: "https://example.com/x.png", MIMEType: "image/png"}},
+		"bad ref id":       {FileData: &llm.FileData{FileURI: "artifact://../escape", MIMEType: "image/png"}, PartMetadata: map[string]any{"image_ref": visionEnvelopeJSON("art-1", data, "image/png", 8, 8)}},
+		"mime mismatch":    {FileData: &llm.FileData{FileURI: "artifact://art-1", MIMEType: "image/jpeg"}, PartMetadata: map[string]any{"image_ref": visionEnvelopeJSON("art-1", data, "image/png", 8, 8)}},
+		"bad kind":         {FileData: &llm.FileData{FileURI: "artifact://art-1", MIMEType: "image/png"}, PartMetadata: map[string]any{"image_ref": `{"kind":"other.v9","artifact_id":"art-1","derived_digest":"sha256:aa","mime":"image/png","width":8,"height":8,"encoded_bytes":3,"transform_version":"v1"}`}},
 	}
 	for name, part := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -231,7 +229,7 @@ func TestResolveVisionImagesReplacesWithInlineData(t *testing.T) {
 	data := []byte("resolved-image-bytes")
 	blobs := &fakeBlobReader{blobs: map[string][]byte{"art-1": data}}
 	client := resolveTestClient(NewVisionPolicy(testVisionConfig()), blobs, "openai_chat_compat")
-	req := visionRequest(&genai.Part{Text: "look"}, visionFilePart("art-1", data, "image/png", 8, 8), &genai.Part{Text: "now"})
+	req := visionRequest(&llm.Part{Text: "look"}, visionFilePart("art-1", data, "image/png", 8, 8), &llm.Part{Text: "now"})
 	if err := client.resolveVisionImages(context.Background(), req); err != nil {
 		t.Fatalf("resolveVisionImages: %v", err)
 	}
@@ -259,7 +257,7 @@ func TestResolveVisionImagesFailsClosed(t *testing.T) {
 	policy := NewVisionPolicy(testVisionConfig())
 	cases := map[string]struct {
 		blobs   *fakeBlobReader
-		part    *genai.Part
+		part    *llm.Part
 		policy  *VisionPolicy
 		want    ErrorCode
 		network bool
@@ -328,9 +326,9 @@ func decodeDataURI(t *testing.T, uri string) (mime string, payload []byte) {
 func TestAdapterImageEquivalenceAcrossProtocols(t *testing.T) {
 	data := []byte("equivalent-image-bytes-for-all-protocols")
 	req := visionRequest(
-		&genai.Part{Text: "before"},
-		&genai.Part{InlineData: &genai.Blob{MIMEType: "image/png", Data: data}},
-		&genai.Part{Text: "after"},
+		&llm.Part{Text: "before"},
+		&llm.Part{InlineData: &llm.Blob{MIMEType: "image/png", Data: data}},
+		&llm.Part{Text: "after"},
 	)
 	bodies := map[string][]byte{}
 	var err error
@@ -457,13 +455,13 @@ func TestFallbackRoutesAroundVisionlessCandidate(t *testing.T) {
 	plainMock := &mockCandidateLLM{name: "plain"}
 	sightMock := &mockCandidateLLM{
 		name:      "sight",
-		responses: []*adkmodel.LLMResponse{{Content: &genai.Content{Parts: []*genai.Part{{Text: "seen"}}}}},
+		responses: []*llm.LLMResponse{{Content: &llm.Content{Parts: []*llm.Part{{Text: "seen"}}}}},
 	}
 	resolver := MapAdapterResolver{"plain": plainMock, "sight": sightMock}
 	fallback := NewFallbackAdapter("vision-route", route, defs, nil, resolver).WithVisionPolicy(NewVisionPolicy(testVisionConfig()))
 	data := []byte("sight-bytes")
 	req := visionRequest(visionFilePart("art-1", data, "image/png", 4, 4))
-	var gotResp *adkmodel.LLMResponse
+	var gotResp *llm.LLMResponse
 	for resp, err := range fallback.GenerateContent(context.Background(), req, false) {
 		if err != nil {
 			t.Fatalf("GenerateContent: %v", err)
@@ -492,7 +490,7 @@ func TestFallbackVisionEndToEnd(t *testing.T) {
 	defs := map[string]Definition{"sight": visionCapableDefinitions()["sight"]}
 	route := ModelRoute{Candidates: []string{"sight"}, MaxProviderAttempts: 1, RetryDelayBudget: configkit.Duration(time.Second)}
 	fallback := NewFallbackAdapter("vision-route", route, defs, nil, MapAdapterResolver{"sight": sight}).WithVisionPolicy(policy)
-	req := visionRequest(&genai.Part{Text: "describe"}, visionFilePart("art-1", data, "image/png", 4, 4))
+	req := visionRequest(&llm.Part{Text: "describe"}, visionFilePart("art-1", data, "image/png", 4, 4))
 	for _, err := range fallback.GenerateContent(context.Background(), req, false) {
 		if err != nil {
 			t.Fatalf("GenerateContent: %v", err)
@@ -627,10 +625,10 @@ func TestResolveVisionImagesRederivesOnVersionBump(t *testing.T) {
 }
 
 func TestOpenAIAssistantImageIsTypedError(t *testing.T) {
-	content := &genai.Content{
+	content := &llm.Content{
 		Role: "model",
-		Parts: []*genai.Part{
-			{InlineData: &genai.Blob{MIMEType: "image/png", Data: []byte("bytes")}},
+		Parts: []*llm.Part{
+			{InlineData: &llm.Blob{MIMEType: "image/png", Data: []byte("bytes")}},
 		},
 	}
 	if _, err := contentToOpenAIMessages(content, "auto"); err == nil {

@@ -5,11 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"strconv"
 	"strings"
-
-	adkmodel "google.golang.org/adk/v2/model"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -23,7 +22,7 @@ const (
 )
 
 type ModelSource interface {
-	LLM(ctx context.Context, name string) (adkmodel.LLM, error)
+	LLM(ctx context.Context, name string) (aurallm.LLM, error)
 }
 
 type ModuleDeps struct {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"io/fs"
 	"iter"
@@ -22,9 +23,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -42,8 +40,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker/toolbrokertest"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -234,8 +232,8 @@ type scriptedModel struct {
 
 func (m *scriptedModel) Name() string { return scriptedModelName }
 
-func (m *scriptedModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (m *scriptedModel) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		position, err := m.ledger.record(modelCalls, modelRequestText(req))
 		if err != nil {
 			yield(nil, err)
@@ -245,29 +243,29 @@ func (m *scriptedModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequ
 			yield(nil, err)
 			return
 		}
-		part := &genai.Part{Text: scriptedAnswerText}
+		part := &llm.Part{Text: scriptedAnswerText}
 		if position < len(m.steps) && m.steps[position] != textStep {
 			args, scripted := m.args[m.steps[position]]
 			if !scripted {
 				args = map[string]any{"query": "x"}
 			}
-			part = &genai.Part{FunctionCall: &genai.FunctionCall{
+			part = &llm.Part{FunctionCall: &llm.FunctionCall{
 				ID:   fmt.Sprintf("call-%d", position+1),
 				Name: m.steps[position],
 				Args: args,
 			}}
 		}
-		yield(&adkmodel.LLMResponse{
-			Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{part}},
+		yield(&llm.LLMResponse{
+			Content:      &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{part}},
 			TurnComplete: true,
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+			UsageMetadata: &llm.UsageMetadata{
 				PromptTokenCount: 1, CandidatesTokenCount: 1, TotalTokenCount: 2,
 			},
 		}, nil)
 	}
 }
 
-func modelDeclaration(req *adkmodel.LLMRequest) string {
+func modelDeclaration(req *llm.LLMRequest) string {
 	var seen strings.Builder
 	if req == nil || req.Config == nil {
 		return ""
@@ -285,7 +283,7 @@ func modelDeclaration(req *adkmodel.LLMRequest) string {
 	return seen.String()
 }
 
-func modelRequestText(req *adkmodel.LLMRequest) string {
+func modelRequestText(req *llm.LLMRequest) string {
 	var seen strings.Builder
 	if req == nil {
 		return ""
@@ -309,10 +307,10 @@ type ledgerTools struct {
 	broker *toolbroker.Broker
 	ledger *turnLedger
 	gated  string
-	defs   []runtimeadk.BuiltinToolDefinition
+	defs   []harness.BuiltinToolDefinition
 }
 
-func (l *ledgerTools) Definitions() []runtimeadk.BuiltinToolDefinition {
+func (l *ledgerTools) Definitions() []harness.BuiltinToolDefinition {
 	return l.defs
 }
 
@@ -325,10 +323,10 @@ func (l *ledgerTools) Evaluate(ctx context.Context, request *approval.ToolReques
 	})
 }
 
-func (l *ledgerTools) Execute(ctx context.Context, request *runtimeadk.BuiltinToolRequest) (runtimeadk.BuiltinToolResult, error) {
+func (l *ledgerTools) Execute(ctx context.Context, request *harness.BuiltinToolRequest) (harness.BuiltinToolResult, error) {
 	if request.ToolName == l.gated {
 		if err := l.ledger.gate(ctx, request.ToolName); err != nil {
-			return runtimeadk.BuiltinToolResult{}, err
+			return harness.BuiltinToolResult{}, err
 		}
 	}
 	result, err := l.broker.Execute(ctx, &toolbroker.ToolRequest{
@@ -355,9 +353,9 @@ func (l *ledgerTools) Execute(ctx context.Context, request *runtimeadk.BuiltinTo
 		EventAuthor:           request.EventAuthor,
 	})
 	if err != nil {
-		return runtimeadk.BuiltinToolResult{}, err
+		return harness.BuiltinToolResult{}, err
 	}
-	return runtimeadk.BuiltinToolResult{Output: result.Output, Untrusted: result.Untrusted, WorkspaceTainted: result.WorkspaceTainted}, nil
+	return harness.BuiltinToolResult{Output: result.Output, Untrusted: result.Untrusted, WorkspaceTainted: result.WorkspaceTainted}, nil
 }
 
 type turnLife struct {
@@ -399,7 +397,7 @@ func serveRuntime(t *testing.T, rt *durablesqlite.Runtime) {
 type ledgerTurn struct {
 	scenario turnScenario
 	ledger   *turnLedger
-	options  []runtimeadk.ExecutorOption
+	options  []harness.ExecutorOption
 }
 
 type succeededGate struct {
@@ -433,7 +431,7 @@ func (s *turnScenario) hasEffectfulTool() bool {
 	return slices.ContainsFunc(s.tools, func(stub stubTool) bool { return stub.effectful })
 }
 
-func newLedgerExecutor(t *testing.T, db *sql.DB, parts *ledgerTurn) *runtimeadk.ADKExecutor {
+func newLedgerExecutor(t *testing.T, db *sql.DB, parts *ledgerTurn) *harness.Executor {
 	t.Helper()
 	options := &toolbroker.Options{HostCapabilities: capabilitytest.Host(t), ApprovalDecider: parts.ledger.decider(parts.scenario.approvingLife)}
 	if parts.scenario.hasEffectfulTool() || len(parts.scenario.operations) > 0 {
@@ -446,25 +444,25 @@ func newLedgerExecutor(t *testing.T, db *sql.DB, parts *ledgerTurn) *runtimeadk.
 	tools := &ledgerTools{broker: broker, ledger: parts.ledger, gated: parts.scenario.gated}
 	for _, stub := range parts.scenario.tools {
 		toolbrokertest.Register(t, broker, toolbrokertest.Stub{Name: stub.name, RequiresApproval: stub.approval, Effectful: stub.effectful, Run: parts.ledger.adapter(stub)})
-		tools.defs = append(tools.defs, runtimeadk.BuiltinToolDefinition{Name: stub.name, Version: stubToolVersion, Schema: json.RawMessage(`{"type":"object"}`)})
+		tools.defs = append(tools.defs, harness.BuiltinToolDefinition{Name: stub.name, Version: stubToolVersion, Schema: json.RawMessage(`{"type":"object"}`)})
 	}
 	var discovery *operation.Discovery
-	port := runtimeadk.NewOperationPort()
+	port := harness.NewOperationPort()
 	if len(parts.scenario.operations) > 0 {
-		var defs []runtimeadk.BuiltinToolDefinition
+		var defs []harness.BuiltinToolDefinition
 		defs, discovery = (&operationWiring{db: db, broker: broker, effects: options.Effects}).register(t, parts)
 		tools.defs = append(tools.defs, defs...)
 	}
-	opts := append([]runtimeadk.ExecutorOption{runtimeadk.WithBuiltinToolExecutor(tools)}, parts.options...)
+	opts := append([]harness.ExecutorOption{harness.WithBuiltinToolExecutor(tools)}, parts.options...)
 	if discovery != nil {
 		extraTools := make([]string, 0, len(parts.scenario.tools))
 		for _, stub := range parts.scenario.tools {
 			extraTools = append(extraTools, stub.name)
 		}
-		opts = append(opts, runtimeadk.WithAgentResolver(ownerSearchPersona{extraTools: extraTools}, nil), runtimeadk.WithOperations(port))
+		opts = append(opts, harness.WithAgentResolver(ownerSearchPersona{extraTools: extraTools}, nil), harness.WithOperations(port))
 	}
 	model := &scriptedModel{ledger: parts.ledger, steps: parts.scenario.steps, args: parts.scenario.arguments}
-	executor, err := runtimeadk.NewADKExecutor("aura", model.Name(), auramodel.Set{model.Name(): model}, turnstore.NewSessionService(db), tools, nil, slog.New(slog.DiscardHandler), opts...)
+	executor, err := harness.NewExecutor("aura", model.Name(), auramodel.Set{model.Name(): model}, turnstore.NewSessionService(db), tools, nil, slog.New(slog.DiscardHandler), opts...)
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)
 	}
@@ -507,18 +505,18 @@ func openLife(t *testing.T, plan lifePlan) *turnLife {
 	if scenario.wiring != nil {
 		wiring = scenario.wiring(t, db, ledger)
 	}
-	var opts []runtimeadk.ExecutorOption
+	var opts []harness.ExecutorOption
 	if wiring.skillContext != nil {
-		opts = append(opts, runtimeadk.WithContextProvider(wiring.skillContext))
+		opts = append(opts, harness.WithContextProvider(wiring.skillContext))
 	}
 	if wiring.knowledge != nil {
-		opts = append(opts, runtimeadk.WithContextProvider(wiring.knowledge))
+		opts = append(opts, harness.WithContextProvider(wiring.knowledge))
 	}
 	if wiring.compactor != nil {
-		opts = append(opts, runtimeadk.WithHistoryCompactor(wiring.compactor))
+		opts = append(opts, harness.WithHistoryCompactor(wiring.compactor))
 	}
 	if wiring.capabilities != nil {
-		opts = append(opts, runtimeadk.WithCapabilityLookup(wiring.capabilities))
+		opts = append(opts, harness.WithCapabilityLookup(wiring.capabilities))
 	}
 	executor := newLedgerExecutor(t, db, &ledgerTurn{scenario: scenario, ledger: ledger, options: opts})
 	events := turnstore.NewEventStore(db)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"iter"
 	"log/slog"
@@ -16,8 +17,6 @@ import (
 	"testing"
 	"time"
 
-	adkmodel "google.golang.org/adk/v2/model"
-
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/httpchat"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
@@ -27,8 +26,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/health"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	"github.com/anggasct/aura/internal/platform/turn/store"
 )
 
@@ -164,7 +163,7 @@ func newHTTPChatHarness(t *testing.T, turnsPerMinute string) *httpChatHarness {
 	return h
 }
 
-func newHTTPChatHarnessWithModel(t *testing.T, turnsPerMinute string, llm adkmodel.LLM) *httpChatHarness {
+func newHTTPChatHarnessWithModel(t *testing.T, turnsPerMinute string, llm aurallm.LLM) *httpChatHarness {
 	t.Helper()
 	path := writeHTTPChatRuntimeConfig(t, turnsPerMinute)
 	cfg := mustLoadConfig(t, path)
@@ -176,9 +175,9 @@ func newHTTPChatHarnessWithModel(t *testing.T, turnsPerMinute string, llm adkmod
 	passEvals(t, db, registry, "lobby", "staff")
 	name := "http-chat-model"
 	events := turnstore.NewEventStore(db)
-	executor, err := runtimeadk.NewADKExecutor("aura", name, auramodel.Set{name: llm}, turnstore.NewSessionService(db), personaEvalDenyAll{}, nil, nil,
-		runtimeadk.WithBuiltinToolExecutor(catalogExecutor{}),
-		runtimeadk.WithAgentResolver(registry, nil),
+	executor, err := harness.NewExecutor("aura", name, auramodel.Set{name: llm}, turnstore.NewSessionService(db), personaEvalDenyAll{}, nil, nil,
+		harness.WithBuiltinToolExecutor(catalogExecutor{}),
+		harness.WithAgentResolver(registry, nil),
 	)
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)
@@ -297,7 +296,7 @@ func (h *httpChatHarness) expectError(reply httpChatReply, status int, kind, cod
 	}
 }
 
-func (h *httpChatHarness) lastModelRequest() *adkmodel.LLMRequest {
+func (h *httpChatHarness) lastModelRequest() *aurallm.LLMRequest {
 	h.t.Helper()
 	h.model.mu.Lock()
 	defer h.model.mu.Unlock()
@@ -313,7 +312,7 @@ func (h *httpChatHarness) modelRequests() int {
 	return len(h.model.requests)
 }
 
-func declaredTools(req *adkmodel.LLMRequest) []string {
+func declaredTools(req *aurallm.LLMRequest) []string {
 	var names []string
 	if req.Config != nil {
 		for _, declared := range req.Config.Tools {
@@ -326,7 +325,7 @@ func declaredTools(req *adkmodel.LLMRequest) []string {
 	return names
 }
 
-func instructionText(req *adkmodel.LLMRequest) string {
+func instructionText(req *aurallm.LLMRequest) string {
 	var text strings.Builder
 	if req.Config != nil && req.Config.SystemInstruction != nil {
 		for _, part := range req.Config.SystemInstruction.Parts {
@@ -336,7 +335,7 @@ func instructionText(req *adkmodel.LLMRequest) string {
 	return text.String()
 }
 
-func contentText(req *adkmodel.LLMRequest) string {
+func contentText(req *aurallm.LLMRequest) string {
 	var text strings.Builder
 	for _, content := range req.Contents {
 		for _, part := range content.Parts {

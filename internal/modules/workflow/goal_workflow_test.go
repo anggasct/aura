@@ -4,12 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"slices"
 	"testing"
 	"time"
-
-	"google.golang.org/genai"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -80,7 +79,7 @@ func (g *goalTestTurns) Execute(_ context.Context, req *turn.TurnRequest) iter.S
 			yield(turn.Event{}, g.err)
 			return
 		}
-		yieldEvent(yield, genai.RoleModel, "main", 42, genai.NewPartFromText("done"))
+		yieldEvent(yield, llm.RoleModel, "main", 42, llm.NewPartFromText("done"))
 	}
 }
 

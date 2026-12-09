@@ -4,22 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 type tokenStreamModel struct {
 	mu      sync.Mutex
 	streams []bool
 	chunks  []string
-	finish  genai.FinishReason
+	finish  llm.FinishReason
 	failure error
 }
 
@@ -31,7 +29,7 @@ func (m *tokenStreamModel) streamFlags() []bool {
 	return slices.Clone(m.streams)
 }
 
-func hasToolResult(req *adkmodel.LLMRequest) bool {
+func hasToolResult(req *llm.LLMRequest) bool {
 	for _, content := range req.Contents {
 		for _, part := range content.Parts {
 			if part.FunctionResponse != nil {
@@ -42,28 +40,28 @@ func hasToolResult(req *adkmodel.LLMRequest) bool {
 	return false
 }
 
-func (m *tokenStreamModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (m *tokenStreamModel) GenerateContent(_ context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	m.mu.Lock()
 	m.streams = append(m.streams, stream)
 	m.mu.Unlock()
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		if !hasToolResult(req) {
-			yield(&adkmodel.LLMResponse{
-				Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{
-					FunctionCall: &genai.FunctionCall{ID: "call-1", Name: "web_search", Args: map[string]any{"query": "x"}},
+			yield(&llm.LLMResponse{
+				Content: &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{
+					FunctionCall: &llm.FunctionCall{ID: "call-1", Name: "web_search", Args: map[string]any{"query": "x"}},
 				}}},
 				TurnComplete:  true,
-				FinishReason:  genai.FinishReasonStop,
-				UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 4, CandidatesTokenCount: 1, TotalTokenCount: 5},
+				FinishReason:  llm.FinishReasonStop,
+				UsageMetadata: &llm.UsageMetadata{PromptTokenCount: 4, CandidatesTokenCount: 1, TotalTokenCount: 5},
 			}, nil)
 			return
 		}
 		if stream {
 			for _, chunk := range m.chunks {
-				partial := &adkmodel.LLMResponse{
-					Content:       &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: chunk}}},
+				partial := &llm.LLMResponse{
+					Content:       &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: chunk}}},
 					Partial:       true,
-					UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 10, CandidatesTokenCount: 5, TotalTokenCount: 15},
+					UsageMetadata: &llm.UsageMetadata{PromptTokenCount: 10, CandidatesTokenCount: 5, TotalTokenCount: 15},
 				}
 				if !yield(partial, nil) {
 					return
@@ -74,11 +72,11 @@ func (m *tokenStreamModel) GenerateContent(_ context.Context, req *adkmodel.LLMR
 			yield(nil, m.failure)
 			return
 		}
-		yield(&adkmodel.LLMResponse{
-			Content:       &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: strings.Join(m.chunks, "")}}},
+		yield(&llm.LLMResponse{
+			Content:       &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: strings.Join(m.chunks, "")}}},
 			TurnComplete:  true,
 			FinishReason:  m.finish,
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 10, CandidatesTokenCount: 5, TotalTokenCount: 15},
+			UsageMetadata: &llm.UsageMetadata{PromptTokenCount: 10, CandidatesTokenCount: 5, TotalTokenCount: 15},
 		}, nil)
 	}
 }
@@ -179,7 +177,7 @@ func streamRequestBody(prompt string) string {
 
 func TestHTTPChatStreamsTokenChunksThroughTheRealRuntime(t *testing.T) {
 	t.Parallel()
-	model := &tokenStreamModel{chunks: []string{"The ", "answer ", "is 42"}, finish: genai.FinishReasonStop}
+	model := &tokenStreamModel{chunks: []string{"The ", "answer ", "is 42"}, finish: llm.FinishReasonStop}
 	h := newHTTPChatHarnessWithModel(t, "50", model)
 	key, _ := h.key("lobby", "public")
 
@@ -226,7 +224,7 @@ func TestHTTPChatStreamsTokenChunksThroughTheRealRuntime(t *testing.T) {
 
 func TestHTTPChatReportsTruncationInBothModes(t *testing.T) {
 	t.Parallel()
-	model := &tokenStreamModel{chunks: []string{"cut ", "off"}, finish: genai.FinishReasonMaxTokens}
+	model := &tokenStreamModel{chunks: []string{"cut ", "off"}, finish: llm.FinishReasonMaxTokens}
 	h := newHTTPChatHarnessWithModel(t, "50", model)
 	key, _ := h.key("lobby", "public")
 

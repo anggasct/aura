@@ -6,12 +6,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"os"
 	"strings"
 	"testing"
-
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/workflow"
@@ -367,7 +366,7 @@ func TestDurableWorkflowAgentStepResumesAfterAKilledProcess(t *testing.T) {
 				results++
 			case part.Text == agentStepFinalText:
 				answers++
-			case decoded.Content.Role == genai.RoleUser:
+			case decoded.Content.Role == llm.RoleUser:
 				inputs++
 			}
 		}

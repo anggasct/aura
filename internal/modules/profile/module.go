@@ -3,12 +3,12 @@ package profile
 import (
 	"context"
 	"database/sql"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
-	adkmodel "google.golang.org/adk/v2/model"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -200,7 +200,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	return mod, nil
 }
 
-func resolveProfilingLLM(ctx context.Context, models model.Config, routes model.Routes, source ModelSource) (adkmodel.LLM, ModelProducer, error) {
+func resolveProfilingLLM(ctx context.Context, models model.Config, routes model.Routes, source ModelSource) (aurallm.LLM, ModelProducer, error) {
 	if source == nil {
 		return nil, ModelProducer{}, nil
 	}
@@ -325,7 +325,7 @@ func ResolveConsolidationCaller(
 }
 
 func wrapConsolidationCaller(
-	llm adkmodel.LLM,
+	llm aurallm.LLM,
 	producer ModelProducer,
 	modelCfg model.Config,
 	ledger *platformusage.Ledger,

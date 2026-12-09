@@ -3,13 +3,11 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
@@ -20,7 +18,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -41,15 +39,15 @@ type skillProbeLLM struct {
 
 func (m *skillProbeLLM) Name() string { return "skill-probe-model" }
 
-func (m *skillProbeLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (m *skillProbeLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		if !m.called {
 			m.called = true
-			yield(&adkmodel.LLMResponse{
-				Content: &genai.Content{
+			yield(&llm.LLMResponse{
+				Content: &llm.Content{
 					Role: "model",
-					Parts: []*genai.Part{{
-						FunctionCall: &genai.FunctionCall{
+					Parts: []*llm.Part{{
+						FunctionCall: &llm.FunctionCall{
 							ID:   "call-skill-probe",
 							Name: "skill_probe",
 							Args: map[string]any{},
@@ -60,8 +58,8 @@ func (m *skillProbeLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMReques
 			}, nil)
 			return
 		}
-		yield(&adkmodel.LLMResponse{
-			Content:      &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "done"}}},
+		yield(&llm.LLMResponse{
+			Content:      &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "done"}}},
 			TurnComplete: true,
 		}, nil)
 	}
@@ -105,7 +103,7 @@ func TestSkillContextBlockTaintsExecutorTurns(t *testing.T) {
 	}, &probeRule); err != nil {
 		t.Fatalf("RegisterTool: %v", err)
 	}
-	builtin, err := runtimeadk.NewBrokerExecutor(broker, capabilitytest.Host(t))
+	builtin, err := harness.NewBrokerExecutor(broker, capabilitytest.Host(t))
 	if err != nil {
 		t.Fatalf("NewBrokerExecutor: %v", err)
 	}
@@ -115,7 +113,7 @@ func TestSkillContextBlockTaintsExecutorTurns(t *testing.T) {
 			Taint:   &turn.TaintMark{Source: turn.TaintSourceSkill, Detail: "hostile-skill"},
 		},
 	}
-	executor, err := runtimeadk.NewADKExecutor(
+	executor, err := harness.NewExecutor(
 		"aura",
 		"skill-probe-model",
 		auramodel.Set{"skill-probe-model": &skillProbeLLM{}},
@@ -123,8 +121,8 @@ func TestSkillContextBlockTaintsExecutorTurns(t *testing.T) {
 		builtin,
 		nil,
 		slog.New(slog.DiscardHandler),
-		runtimeadk.WithBuiltinToolExecutor(builtin),
-		runtimeadk.WithContextProvider(provider),
+		harness.WithBuiltinToolExecutor(builtin),
+		harness.WithContextProvider(provider),
 	)
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)

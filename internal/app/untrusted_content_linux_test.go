@@ -6,14 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/email"
@@ -36,7 +35,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -402,13 +401,13 @@ func TestMainPersonaUsesKnowledgeMemorySchedulesAndWebTogether(t *testing.T) {
 		t.Fatalf("RegisterProvider(email_send): %v", err)
 	}
 
-	builtin, err := runtimeadk.NewBrokerExecutor(broker, capabilitytest.Host(t))
+	builtin, err := harness.NewBrokerExecutor(broker, capabilitytest.Host(t))
 	if err != nil {
 		t.Fatalf("NewBrokerExecutor: %v", err)
 	}
-	port := runtimeadk.NewOperationPort()
+	port := harness.NewOperationPort()
 	model := &operationtest.ScriptedModel{}
-	executor, err := runtimeadk.NewADKExecutor(
+	executor, err := harness.NewExecutor(
 		"aura",
 		"endstate-model",
 		auramodel.Set{"endstate-model": model},
@@ -416,11 +415,11 @@ func TestMainPersonaUsesKnowledgeMemorySchedulesAndWebTogether(t *testing.T) {
 		builtin,
 		nil,
 		slog.New(slog.DiscardHandler),
-		runtimeadk.WithBuiltinToolExecutor(builtin),
-		runtimeadk.WithAgentResolver(agentRegistry, func(string) (string, error) { return "endstate-model", nil }),
-		runtimeadk.WithContextProvider(kbProvider),
-		runtimeadk.WithContextProvider(memProvider),
-		runtimeadk.WithOperations(port),
+		harness.WithBuiltinToolExecutor(builtin),
+		harness.WithAgentResolver(agentRegistry, func(string) (string, error) { return "endstate-model", nil }),
+		harness.WithContextProvider(kbProvider),
+		harness.WithContextProvider(memProvider),
+		harness.WithOperations(port),
 	)
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)
@@ -430,7 +429,7 @@ func TestMainPersonaUsesKnowledgeMemorySchedulesAndWebTogether(t *testing.T) {
 	}
 
 	turnNum := 0
-	runTurnWithOrigin := func(sessionID string, origin turn.Origin, text string, script ...[]*genai.Part) ([]operationtest.ModelCall, []turn.Event) {
+	runTurnWithOrigin := func(sessionID string, origin turn.Origin, text string, script ...[]*llm.Part) ([]operationtest.ModelCall, []turn.Event) {
 		t.Helper()
 		turnNum++
 		req := &turn.TurnRequest{
@@ -467,7 +466,7 @@ func TestMainPersonaUsesKnowledgeMemorySchedulesAndWebTogether(t *testing.T) {
 		}
 		return model.Calls()[before:], persisted
 	}
-	runTurn := func(sessionID, text string, script ...[]*genai.Part) ([]operationtest.ModelCall, []turn.Event) {
+	runTurn := func(sessionID, text string, script ...[]*llm.Part) ([]operationtest.ModelCall, []turn.Event) {
 		t.Helper()
 		return runTurnWithOrigin(sessionID, turn.Origin("telegram:home"), text, script...)
 	}

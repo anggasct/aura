@@ -13,7 +13,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
-	"github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 )
 
 type captureHandler struct {
@@ -37,9 +37,9 @@ func newTestLogger(h slog.Handler) *slog.Logger {
 	return slog.New(h)
 }
 
-func applyOption(t *testing.T, opt runtimeadk.ExecutorOption) string {
+func applyOption(t *testing.T, opt harness.ExecutorOption) string {
 	t.Helper()
-	e := &runtimeadk.ADKExecutor{}
+	e := &harness.Executor{}
 	if err := opt(e); err != nil {
 		t.Fatalf("apply option: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestOwnerContextOptionPopulatedOwner(t *testing.T) {
 	opt := ownerContextOption(context.Background(), owner, logger)
 	got := applyOption(t, opt)
 
-	block := runtimeadk.RenderOwnerContext(&runtimeadk.OwnerContext{
+	block := harness.RenderOwnerContext(&harness.OwnerContext{
 		Name:        owner.Name,
 		Language:    owner.Language,
 		Timezone:    owner.Timezone,
@@ -102,7 +102,7 @@ func TestOwnerContextOptionPopulatedOwner(t *testing.T) {
 	if len(h.records) != 1 {
 		t.Fatalf("expected 1 log record, got %d", len(h.records))
 	}
-	digest := runtimeadk.OwnerContextDigest(block)
+	digest := harness.OwnerContextDigest(block)
 	found := false
 	h.records[0].Attrs(func(a slog.Attr) bool {
 		if a.Key == "digest" && a.Value.String() == digest {
@@ -167,7 +167,7 @@ func TestOwnerLanguageMustBeABCP47Tag(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load(%q): %v", tc.tag, err)
 			}
-			block := runtimeadk.RenderOwnerContext(&runtimeadk.OwnerContext{
+			block := harness.RenderOwnerContext(&harness.OwnerContext{
 				Language: res.Config.Owner.Language,
 			})
 			if !strings.Contains(block, tc.wantLine) {

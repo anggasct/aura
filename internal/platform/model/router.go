@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -11,8 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/egress"
@@ -53,19 +52,19 @@ const (
 )
 
 type Router struct {
-	primary     adkmodel.LLM
-	auxiliary   adkmodel.LLM
+	primary     llm.LLM
+	auxiliary   llm.LLM
 	routing     map[string]string
-	routes      map[string]adkmodel.LLM
+	routes      map[string]llm.LLM
 	circuits    *CircuitManager
 	definitions map[string]Definition
 	components  struct {
-		adapters map[string]adkmodel.LLM
-		routes   map[string]adkmodel.LLM
+		adapters map[string]llm.LLM
+		routes   map[string]llm.LLM
 	}
 }
 
-func NewRouter(primary, auxiliary adkmodel.LLM, routing map[string]string) (*Router, error) {
+func NewRouter(primary, auxiliary llm.LLM, routing map[string]string) (*Router, error) {
 	r := &Router{primary: primary, auxiliary: auxiliary, routing: map[string]string{}}
 	for task, role := range defaultTaskRouting {
 		r.routing[task] = role
@@ -98,7 +97,7 @@ func firstVisionWiring(wiring []VisionWiring) VisionWiring {
 	return wiring[0]
 }
 
-func BuildComponents(logger *slog.Logger, models Config, routes map[string]ModelRoute, checkpoint CircuitCheckpointStore, prices *usage.PriceRegistry, wiring ...VisionWiring) (adapters map[string]adkmodel.LLM, circuits *CircuitManager, err error) {
+func BuildComponents(logger *slog.Logger, models Config, routes map[string]ModelRoute, checkpoint CircuitCheckpointStore, prices *usage.PriceRegistry, wiring ...VisionWiring) (adapters map[string]llm.LLM, circuits *CircuitManager, err error) {
 	if err := validateRoutingCapabilities(models); err != nil {
 		return nil, nil, err
 	}
@@ -112,7 +111,7 @@ func BuildComponents(logger *slog.Logger, models Config, routes map[string]Model
 	}
 
 	vw := firstVisionWiring(wiring)
-	adapters = make(map[string]adkmodel.LLM, len(models.Definitions))
+	adapters = make(map[string]llm.LLM, len(models.Definitions))
 	for name := range models.Definitions {
 		spec := models.Definitions[name]
 		adapter, configured, err := newAdapter(logger, name, &spec, models.Providers, timeout, idleTimeout, vw)
@@ -162,7 +161,7 @@ func BuildRouterWithRoutes(logger *slog.Logger, models Config, routes map[string
 		return nil, err
 	}
 
-	routeAdapters := make(map[string]adkmodel.LLM, len(routes))
+	routeAdapters := make(map[string]llm.LLM, len(routes))
 	for name, route := range routes {
 		fb := NewFallbackAdapter(name, route, models.Definitions, circuits, MapAdapterResolver(adapters)).WithLogger(logger).WithVisionPolicy(vw.Policy).WithProviders(models.Providers)
 		routeAdapters[name] = fb
@@ -202,7 +201,7 @@ func BuildRouterWithRoutes(logger *slog.Logger, models Config, routes map[string
 	return r, nil
 }
 
-func BuildRouterComponents(r *Router) (adapters, routes map[string]adkmodel.LLM) {
+func BuildRouterComponents(r *Router) (adapters, routes map[string]llm.LLM) {
 	if r == nil {
 		return nil, nil
 	}
@@ -258,14 +257,14 @@ func modelHasCapability(capabilities Capabilities, name string) bool {
 	}
 }
 
-func retryConfigForRequest(base RetryConfig, req *adkmodel.LLMRequest) RetryConfig {
+func retryConfigForRequest(base RetryConfig, req *llm.LLMRequest) RetryConfig {
 	if requestHasToolResult(req) {
 		base.MaxRetries = 0
 	}
 	return base
 }
 
-func requestHasToolResult(req *adkmodel.LLMRequest) bool {
+func requestHasToolResult(req *llm.LLMRequest) bool {
 	if req == nil {
 		return false
 	}
@@ -282,7 +281,7 @@ func requestHasToolResult(req *adkmodel.LLMRequest) bool {
 	return false
 }
 
-func (r *Router) For(task string) (adkmodel.LLM, error) {
+func (r *Router) For(task string) (llm.LLM, error) {
 	role, ok := r.routing[task]
 	if !ok {
 		if task == "" || task == "turn" {
@@ -310,7 +309,7 @@ func (r *Router) For(task string) (adkmodel.LLM, error) {
 	}
 }
 
-func (r *Router) ForRoute(route string) (adkmodel.LLM, error) {
+func (r *Router) ForRoute(route string) (llm.LLM, error) {
 	if r.routes != nil {
 		if adapter, exists := r.routes[route]; exists && adapter != nil {
 			return adapter, nil
@@ -336,7 +335,7 @@ func (r *Router) Circuits() *CircuitManager {
 func (r *Router) Definitions() map[string]Definition {
 	return r.definitions
 }
-func newAdapter(logger *slog.Logger, name string, spec *Definition, providers map[string]ProviderPreset, timeout, idleTimeout time.Duration, wiring ...VisionWiring) (adapter adkmodel.LLM, configured bool, err error) {
+func newAdapter(logger *slog.Logger, name string, spec *Definition, providers map[string]ProviderPreset, timeout, idleTimeout time.Duration, wiring ...VisionWiring) (adapter llm.LLM, configured bool, err error) {
 	if spec == nil {
 		return nil, false, newError(ErrorCodeProtocolInvalid, name, "", "model: definition is missing")
 	}

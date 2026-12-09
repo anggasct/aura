@@ -3,11 +3,9 @@ package profile
 import (
 	"context"
 	"fmt"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"regexp"
 	"strings"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -67,7 +65,7 @@ func formatExistingFactLine(fact *ExistingFact) string {
 }
 
 type ModelSource interface {
-	LLM(ctx context.Context, name string) (adkmodel.LLM, error)
+	LLM(ctx context.Context, name string) (aurallm.LLM, error)
 }
 
 func ProfilingRole(models model.Config) string {
@@ -101,12 +99,12 @@ func ResolveProducer(models model.Config, routes model.Routes) (ModelProducer, e
 }
 
 type llmCaller struct {
-	llm      adkmodel.LLM
+	llm      aurallm.LLM
 	producer ModelProducer
 	bound    int
 }
 
-func NewModelCaller(llm adkmodel.LLM, producer ModelProducer, maxOutputTokens int) ModelCaller {
+func NewModelCaller(llm aurallm.LLM, producer ModelProducer, maxOutputTokens int) ModelCaller {
 	return &llmCaller{
 		llm:      llm,
 		producer: producer,
@@ -148,9 +146,9 @@ func (c *llmCaller) Extract(ctx context.Context, req *ExtractRequest) (*ExtractR
 	}
 	var collected strings.Builder
 	oversized := false
-	for response, err := range c.llm.GenerateContent(ctx, &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: message.String()}}}},
-		Config:   &genai.GenerateContentConfig{MaxOutputTokens: int32(req.MaxOutputTokens)},
+	for response, err := range c.llm.GenerateContent(ctx, &aurallm.LLMRequest{
+		Contents: []*aurallm.Content{{Role: "user", Parts: []*aurallm.Part{{Text: message.String()}}}},
+		Config:   &aurallm.GenerateContentConfig{MaxOutputTokens: int32(req.MaxOutputTokens)},
 	}, false) {
 		if err != nil {
 			return nil, err

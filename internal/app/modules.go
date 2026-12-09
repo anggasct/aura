@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"iter"
 	"log/slog"
@@ -28,9 +29,6 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/adk/v2/session"
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	appchannel "github.com/anggasct/aura/internal/channels/app"
@@ -108,9 +106,9 @@ import (
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/trigger"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -218,14 +216,14 @@ func (b *build) buildModules(ctx context.Context) error {
 
 func (b *build) buildCompaction(ctx context.Context) error {
 	if b.ledger != nil {
-		b.execOpts = append(b.execOpts, runtimeadk.WithBudgetSnapshotReader(usageBudgetSnapshotAdapter{ledger: b.ledger}))
+		b.execOpts = append(b.execOpts, harness.WithBudgetSnapshotReader(usageBudgetSnapshotAdapter{ledger: b.ledger}))
 	}
 	highWaterRatio := compaction.Default().HighWaterRatio
 	if b.cfg.Context != nil && b.cfg.Context.HighWaterRatio > 0 && b.cfg.Context.HighWaterRatio < 1 {
 		highWaterRatio = b.cfg.Context.HighWaterRatio
 	}
 	compactEnabled := b.cfg.Context != nil && b.cfg.Context.Enabled
-	b.execOpts = append(b.execOpts, runtimeadk.WithContextBudgetPolicy(highWaterRatio, compactEnabled))
+	b.execOpts = append(b.execOpts, harness.WithContextBudgetPolicy(highWaterRatio, compactEnabled))
 	if !compactEnabled {
 		return nil
 	}
@@ -247,7 +245,7 @@ func (b *build) buildCompaction(ctx context.Context) error {
 		return err
 	}
 	b.compaction = mod
-	b.execOpts = append(b.execOpts, runtimeadk.WithHistoryCompactor(compactionAdapter{mod: mod}))
+	b.execOpts = append(b.execOpts, harness.WithHistoryCompactor(compactionAdapter{mod: mod}))
 	return nil
 }
 
@@ -255,18 +253,18 @@ type usageBudgetSnapshotAdapter struct {
 	ledger *usage.Ledger
 }
 
-func (a usageBudgetSnapshotAdapter) BudgetSnapshot(ctx context.Context) (runtimeadk.BudgetSnapshot, error) {
+func (a usageBudgetSnapshotAdapter) BudgetSnapshot(ctx context.Context) (harness.BudgetSnapshot, error) {
 	if a.ledger == nil {
-		return runtimeadk.BudgetSnapshot{}, nil
+		return harness.BudgetSnapshot{}, nil
 	}
 	st, err := a.ledger.Status(ctx)
 	if err != nil {
-		return runtimeadk.BudgetSnapshot{}, err
+		return harness.BudgetSnapshot{}, err
 	}
 	if st == nil {
-		return runtimeadk.BudgetSnapshot{}, nil
+		return harness.BudgetSnapshot{}, nil
 	}
-	snap := runtimeadk.BudgetSnapshot{
+	snap := harness.BudgetSnapshot{
 		DailyCapMicros:   st.DailyCapMicros,
 		MonthlyCapMicros: st.MonthlyCapMicros,
 	}
@@ -328,7 +326,7 @@ type compactionAdapter struct {
 	mod *compaction.Module
 }
 
-func (a compactionAdapter) Compact(ctx context.Context, req *runtimeadk.CompactionRequest) (*runtimeadk.CompactionResult, error) {
+func (a compactionAdapter) Compact(ctx context.Context, req *harness.CompactionRequest) (*harness.CompactionResult, error) {
 	if a.mod == nil || req == nil {
 		return nil, fault.New(turn.ErrorCodeInvalidArgument, "compaction request and module must not be nil")
 	}
@@ -353,15 +351,15 @@ func (a compactionAdapter) Compact(ctx context.Context, req *runtimeadk.Compacti
 		}
 		return nil, err
 	}
-	items := make([]runtimeadk.CompactionItem, 0, len(out.Items))
+	items := make([]harness.CompactionItem, 0, len(out.Items))
 	for i := range out.Items {
 		src := &out.Items[i]
-		var projections []runtimeadk.CompactionToolProjection
+		var projections []harness.CompactionToolProjection
 		if len(src.Projections) > 0 {
-			projections = make([]runtimeadk.CompactionToolProjection, 0, len(src.Projections))
+			projections = make([]harness.CompactionToolProjection, 0, len(src.Projections))
 			for j := range src.Projections {
 				p := &src.Projections[j]
-				projections = append(projections, runtimeadk.CompactionToolProjection{
+				projections = append(projections, harness.CompactionToolProjection{
 					PartIndex:   p.PartIndex,
 					Digest:      p.Projection.Digest,
 					Bytes:       p.Projection.Bytes,
@@ -371,7 +369,7 @@ func (a compactionAdapter) Compact(ctx context.Context, req *runtimeadk.Compacti
 				})
 			}
 		}
-		items = append(items, runtimeadk.CompactionItem{
+		items = append(items, harness.CompactionItem{
 			Kind:        src.Kind,
 			Sequence:    src.Sequence,
 			Projections: projections,
@@ -379,7 +377,7 @@ func (a compactionAdapter) Compact(ctx context.Context, req *runtimeadk.Compacti
 			SummaryText: src.SummaryText,
 		})
 	}
-	return &runtimeadk.CompactionResult{
+	return &harness.CompactionResult{
 		Items:      items,
 		Compacted:  out.Compacted,
 		UsedTokens: out.UsedTokens,
@@ -685,7 +683,7 @@ func (b *build) buildServerStaff(_ context.Context) error {
 	}
 	b.staffMod = mod
 	if cp := mod.ContextProvider(); cp != nil {
-		b.execOpts = append(b.execOpts, runtimeadk.WithContextProvider(cp))
+		b.execOpts = append(b.execOpts, harness.WithContextProvider(cp))
 	}
 	return b.registerModule("staff", mod)
 }
@@ -1705,7 +1703,7 @@ func (b *build) registerModule(name string, mod any) error {
 		}
 	}
 	if cp, ok := mod.(turn.ContextProvider); ok {
-		b.execOpts = append(b.execOpts, runtimeadk.WithContextProvider(cp))
+		b.execOpts = append(b.execOpts, harness.WithContextProvider(cp))
 	}
 	if th, ok := mod.(turn.TurnHook); ok {
 		b.turnHooks = append(b.turnHooks, th)
@@ -1882,11 +1880,11 @@ func adaptiveModelResolver(
 	routeModel func(route string) (string, error),
 	logger *slog.Logger,
 	observer func(ctx context.Context, decision model.AdaptiveDecision),
-) func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel adkmodel.LLM) (adkmodel.LLM, error) {
+) func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel aurallm.LLM) (aurallm.LLM, error) {
 	if cfg == nil || registry == nil || routeModel == nil {
 		return nil
 	}
-	return func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel adkmodel.LLM) (adkmodel.LLM, error) {
+	return func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel aurallm.LLM) (aurallm.LLM, error) {
 		var policy model.AdaptiveConfig
 		if cfg.Models.Adaptive != nil {
 			policy = *cfg.Models.Adaptive
@@ -5433,9 +5431,9 @@ func handoffOperationDeps(cfg *appconfig.Config, db *sql.DB, store handoff.Store
 	}
 }
 
-func sessionEventWithText(id, author, text string, at time.Time) *session.Event {
-	event := &session.Event{ID: id, InvocationID: id, Author: author, Timestamp: at}
-	event.Content = genai.NewContentFromText(text, genai.RoleModel)
+func sessionEventWithText(id, author, text string, at time.Time) *aurallm.Event {
+	event := &aurallm.Event{ID: id, InvocationID: id, Author: author, Timestamp: at}
+	event.Content = aurallm.NewContentFromText(text, aurallm.RoleModel)
 	return event
 }
 
@@ -6556,11 +6554,11 @@ func definitionNames() []string {
 	return names
 }
 
-func catalogDefinitions() []runtimeadk.BuiltinToolDefinition {
+func catalogDefinitions() []harness.BuiltinToolDefinition {
 	builtins := appconfig.BuiltinToolDefinitions()
-	out := make([]runtimeadk.BuiltinToolDefinition, 0, len(builtins))
+	out := make([]harness.BuiltinToolDefinition, 0, len(builtins))
 	for i := range builtins {
-		out = append(out, runtimeadk.BuiltinToolDefinition{
+		out = append(out, harness.BuiltinToolDefinition{
 			Name:                 builtins[i].Name,
 			Version:              builtins[i].Version,
 			Channel:              builtins[i].Channel,
@@ -6973,19 +6971,19 @@ func workflowProposalOfferers(ports []runtimechannelhost.ChannelPort) []workflow
 var agentStepToolNames = []string{filesystem.ReadFileToolName, filesystem.ListDirToolName, search.ToolName, fetch.ToolName}
 
 type readOnlyAgentStepTools struct {
-	inner runtimeadk.BuiltinToolExecutor
+	inner harness.BuiltinToolExecutor
 }
 
-func newReadOnlyAgentStepTools(inner runtimeadk.BuiltinToolExecutor) (*readOnlyAgentStepTools, error) {
+func newReadOnlyAgentStepTools(inner harness.BuiltinToolExecutor) (*readOnlyAgentStepTools, error) {
 	if inner == nil {
 		return nil, invalidOptions("the agent step tools need the surface tool executor")
 	}
 	return &readOnlyAgentStepTools{inner: inner}, nil
 }
 
-func (r *readOnlyAgentStepTools) Definitions() []runtimeadk.BuiltinToolDefinition {
+func (r *readOnlyAgentStepTools) Definitions() []harness.BuiltinToolDefinition {
 	registered := r.inner.Definitions()
-	offered := make([]runtimeadk.BuiltinToolDefinition, 0, len(agentStepToolNames))
+	offered := make([]harness.BuiltinToolDefinition, 0, len(agentStepToolNames))
 	for i := range registered {
 		if slices.Contains(agentStepToolNames, registered[i].Name) {
 			offered = append(offered, registered[i])
@@ -6994,63 +6992,63 @@ func (r *readOnlyAgentStepTools) Definitions() []runtimeadk.BuiltinToolDefinitio
 	return offered
 }
 
-func (r *readOnlyAgentStepTools) Execute(ctx context.Context, request *runtimeadk.BuiltinToolRequest) (runtimeadk.BuiltinToolResult, error) {
+func (r *readOnlyAgentStepTools) Execute(ctx context.Context, request *harness.BuiltinToolRequest) (harness.BuiltinToolResult, error) {
 	if request == nil {
-		return runtimeadk.BuiltinToolResult{}, invalidOptions("builtin tool request must not be nil")
+		return harness.BuiltinToolResult{}, invalidOptions("builtin tool request must not be nil")
 	}
 	if !slices.Contains(agentStepToolNames, request.ToolName) {
-		return runtimeadk.BuiltinToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "tool %q is not available to workflow agent steps", request.ToolName)
+		return harness.BuiltinToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "tool %q is not available to workflow agent steps", request.ToolName)
 	}
 	forwarded := *request
 	forwarded.Unattended = true
 	return r.inner.Execute(ctx, &forwarded)
 }
 
-func toolBudgetFromRuntime(cfg runtimeengine.Config) runtimeadk.ToolBudget {
-	return runtimeadk.ToolBudget{
+func toolBudgetFromRuntime(cfg runtimeengine.Config) harness.ToolBudget {
+	return harness.ToolBudget{
 		AnswerReserve:            time.Duration(cfg.AnswerReserve),
 		MaxConsecutiveToolErrors: cfg.MaxConsecutiveToolErrors,
 		MaxToolErrorsPerTurn:     cfg.MaxToolErrorsPerTurn,
 	}
 }
 
-func effectiveToolBudget(budget runtimeadk.ToolBudget) runtimeadk.ToolBudget {
-	if budget == (runtimeadk.ToolBudget{}) {
+func effectiveToolBudget(budget harness.ToolBudget) harness.ToolBudget {
+	if budget == (harness.ToolBudget{}) {
 		return toolBudgetFromRuntime(runtimeengine.Default())
 	}
 	return budget
 }
 
 type agentStepExecutorInput struct {
-	models        runtimeadk.ModelSource
+	models        harness.ModelSource
 	modelName     string
-	sessions      runtimeadk.SessionPort
-	builtin       runtimeadk.BuiltinToolExecutor
+	sessions      harness.SessionPort
+	builtin       harness.BuiltinToolExecutor
 	ledger        *usage.Ledger
 	registry      *auraagent.Registry
 	routeModel    func(route string) (string, error)
 	routeModelDef func(route string) (string, error)
-	toolBudget    runtimeadk.ToolBudget
+	toolBudget    harness.ToolBudget
 	logger        *slog.Logger
 }
 
-func newAgentStepExecutor(in *agentStepExecutorInput) (*runtimeadk.ADKExecutor, error) {
-	opts := []runtimeadk.ExecutorOption{
-		runtimeadk.WithToolBudget(effectiveToolBudget(in.toolBudget)),
-		runtimeadk.WithBudgetLedger(in.ledger, "primary"),
-		runtimeadk.WithAgentResolver(in.registry, in.routeModel),
+func newAgentStepExecutor(in *agentStepExecutorInput) (*harness.Executor, error) {
+	opts := []harness.ExecutorOption{
+		harness.WithToolBudget(effectiveToolBudget(in.toolBudget)),
+		harness.WithBudgetLedger(in.ledger, "primary"),
+		harness.WithAgentResolver(in.registry, in.routeModel),
 	}
 	if in.routeModelDef != nil {
-		opts = append(opts, runtimeadk.WithModelDefinitionResolver(in.routeModelDef))
+		opts = append(opts, harness.WithModelDefinitionResolver(in.routeModelDef))
 	}
 	readOnly, err := newReadOnlyAgentStepTools(in.builtin)
 	if err != nil {
 		return nil, err
 	}
 	if len(readOnly.Definitions()) > 0 {
-		opts = append(opts, runtimeadk.WithBuiltinToolExecutor(readOnly))
+		opts = append(opts, harness.WithBuiltinToolExecutor(readOnly))
 	}
-	return runtimeadk.NewADKExecutor("aura", in.modelName, in.models, in.sessions, terminal.DenyPolicy{}, nil, in.logger, opts...)
+	return harness.NewExecutor("aura", in.modelName, in.models, in.sessions, terminal.DenyPolicy{}, nil, in.logger, opts...)
 }
 
 func (b *build) routeModelDefinition(route string) (string, error) {
@@ -7058,7 +7056,7 @@ func (b *build) routeModelDefinition(route string) (string, error) {
 	return defID, err
 }
 
-func (b *build) newAgentStepExecutor() (*runtimeadk.ADKExecutor, error) {
+func (b *build) newAgentStepExecutor() (*harness.Executor, error) {
 	return newAgentStepExecutor(&agentStepExecutorInput{
 		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
 		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
@@ -7067,38 +7065,38 @@ func (b *build) newAgentStepExecutor() (*runtimeadk.ADKExecutor, error) {
 }
 
 type childExecutorInput struct {
-	models        runtimeadk.ModelSource
+	models        harness.ModelSource
 	modelName     string
-	sessions      runtimeadk.SessionPort
-	builtin       runtimeadk.BuiltinToolExecutor
+	sessions      harness.SessionPort
+	builtin       harness.BuiltinToolExecutor
 	ledger        *usage.Ledger
 	registry      *auraagent.Registry
 	routeModel    func(route string) (string, error)
 	routeModelDef func(route string) (string, error)
-	toolBudget    runtimeadk.ToolBudget
+	toolBudget    harness.ToolBudget
 	taintObserver func(context.Context, turn.TaintSource)
 	logger        *slog.Logger
 }
 
-func newChildExecutor(in *childExecutorInput) (*runtimeadk.ADKExecutor, error) {
-	opts := []runtimeadk.ExecutorOption{
-		runtimeadk.WithToolBudget(effectiveToolBudget(in.toolBudget)),
-		runtimeadk.WithBudgetLedger(in.ledger, "primary"),
-		runtimeadk.WithAgentResolver(in.registry, in.routeModel),
+func newChildExecutor(in *childExecutorInput) (*harness.Executor, error) {
+	opts := []harness.ExecutorOption{
+		harness.WithToolBudget(effectiveToolBudget(in.toolBudget)),
+		harness.WithBudgetLedger(in.ledger, "primary"),
+		harness.WithAgentResolver(in.registry, in.routeModel),
 	}
 	if in.routeModelDef != nil {
-		opts = append(opts, runtimeadk.WithModelDefinitionResolver(in.routeModelDef))
+		opts = append(opts, harness.WithModelDefinitionResolver(in.routeModelDef))
 	}
 	if in.taintObserver != nil {
-		opts = append(opts, runtimeadk.WithTaintObserver(in.taintObserver))
+		opts = append(opts, harness.WithTaintObserver(in.taintObserver))
 	}
 	if in.builtin != nil && len(in.builtin.Definitions()) > 0 {
-		opts = append(opts, runtimeadk.WithBuiltinToolExecutor(in.builtin))
+		opts = append(opts, harness.WithBuiltinToolExecutor(in.builtin))
 	}
-	return runtimeadk.NewADKExecutor("aura", in.modelName, in.models, in.sessions, terminal.DenyPolicy{}, nil, in.logger, opts...)
+	return harness.NewExecutor("aura", in.modelName, in.models, in.sessions, terminal.DenyPolicy{}, nil, in.logger, opts...)
 }
 
-func (b *build) newChildExecutor() (*runtimeadk.ADKExecutor, error) {
+func (b *build) newChildExecutor() (*harness.Executor, error) {
 	var taintObserver func(context.Context, turn.TaintSource)
 	if b.taintRecorder != nil {
 		taintObserver = func(ctx context.Context, source turn.TaintSource) {
@@ -7148,11 +7146,11 @@ func (d *workflowCompletionDeliverer) DeliverReply(ctx context.Context, target *
 type behaviorModels struct {
 	defaultModel string
 	route        func(string) (string, error)
-	models       runtimeadk.ModelSource
-	toolBudget   runtimeadk.ToolBudget
+	models       harness.ModelSource
+	toolBudget   harness.ToolBudget
 }
 
-func routedBehaviorModels(cfg *appconfig.Config, models runtimeadk.ModelSource) (behaviorModels, error) {
+func routedBehaviorModels(cfg *appconfig.Config, models harness.ModelSource) (behaviorModels, error) {
 	defaultModel := cfg.Models.Definitions["primary"].Model
 	route, err := model.RouteModelName(cfg.Models, cfg.ModelRoutes, defaultModel)
 	if err != nil {
@@ -7161,15 +7159,15 @@ func routedBehaviorModels(cfg *appconfig.Config, models runtimeadk.ModelSource) 
 	return behaviorModels{defaultModel: defaultModel, route: route, models: models, toolBudget: toolBudgetFromRuntime(cfg.Runtime)}, nil
 }
 
-func (m behaviorModels) newExecutor(sessions runtimeadk.SessionPort, definition *auraagent.Definition) (*runtimeadk.ADKExecutor, error) {
-	return runtimeadk.NewADKExecutor("aura", m.defaultModel, m.models, sessions, personaEvalDenyAll{}, nil, nil,
-		runtimeadk.WithToolBudget(effectiveToolBudget(m.toolBudget)),
-		runtimeadk.WithBuiltinToolExecutor(catalogExecutor{}),
-		runtimeadk.WithAgentResolver(&staticResolver{definition: *definition}, m.route),
-		runtimeadk.WithOwnerContext(personaeval.MarkerOwnerContext),
-		runtimeadk.WithContextProvider(profileMarkerProvider{text: personaeval.MarkerProfile}),
-		runtimeadk.WithContextProvider(markerProvider{text: personaeval.MarkerSkill}),
-		runtimeadk.WithContextProvider(recallMarkerProvider{text: personaeval.MarkerRecall}),
+func (m behaviorModels) newExecutor(sessions harness.SessionPort, definition *auraagent.Definition) (*harness.Executor, error) {
+	return harness.NewExecutor("aura", m.defaultModel, m.models, sessions, personaEvalDenyAll{}, nil, nil,
+		harness.WithToolBudget(effectiveToolBudget(m.toolBudget)),
+		harness.WithBuiltinToolExecutor(catalogExecutor{}),
+		harness.WithAgentResolver(&staticResolver{definition: *definition}, m.route),
+		harness.WithOwnerContext(personaeval.MarkerOwnerContext),
+		harness.WithContextProvider(profileMarkerProvider{text: personaeval.MarkerProfile}),
+		harness.WithContextProvider(markerProvider{text: personaeval.MarkerSkill}),
+		harness.WithContextProvider(recallMarkerProvider{text: personaeval.MarkerRecall}),
 	)
 }
 
@@ -7226,15 +7224,15 @@ func (m behaviorModels) judge(route string) personaeval.Judge {
 		if err != nil {
 			return "", err
 		}
-		llm, err := m.models.LLM(ctx, name)
+		judgeModel, err := m.models.LLM(ctx, name)
 		if err != nil {
 			return "", fmt.Errorf("resolve judge model %q: %w", name, err)
 		}
 		var temperature float32
 		var collected strings.Builder
-		for response, err := range llm.GenerateContent(ctx, &adkmodel.LLMRequest{
-			Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: prompt}}}},
-			Config:   &genai.GenerateContentConfig{Temperature: &temperature, MaxOutputTokens: judgeMaxOutputTokens},
+		for response, err := range judgeModel.GenerateContent(ctx, &aurallm.LLMRequest{
+			Contents: []*aurallm.Content{{Role: aurallm.RoleUser, Parts: []*aurallm.Part{{Text: prompt}}}},
+			Config:   &aurallm.GenerateContentConfig{Temperature: &temperature, MaxOutputTokens: judgeMaxOutputTokens},
 		}, false) {
 			if err != nil {
 				return "", err
@@ -7258,18 +7256,18 @@ func (m behaviorModels) judge(route string) personaeval.Judge {
 
 type personaEvalModel struct {
 	mu       sync.Mutex
-	requests []*adkmodel.LLMRequest
+	requests []*aurallm.LLMRequest
 }
 
 func (m *personaEvalModel) Name() string { return "persona-eval" }
 
-func (m *personaEvalModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (m *personaEvalModel) GenerateContent(_ context.Context, req *aurallm.LLMRequest, _ bool) iter.Seq2[*aurallm.LLMResponse, error] {
 	m.mu.Lock()
 	m.requests = append(m.requests, req)
 	m.mu.Unlock()
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{
-			Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "ok"}}},
+	return func(yield func(*aurallm.LLMResponse, error) bool) {
+		yield(&aurallm.LLMResponse{
+			Content:      &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{Text: "ok"}}},
 			TurnComplete: true,
 		}, nil)
 	}
@@ -7342,12 +7340,12 @@ func (recallMarkerProvider) Required(*turn.TurnRequest) bool { return false }
 
 type catalogExecutor struct{}
 
-func (catalogExecutor) Definitions() []runtimeadk.BuiltinToolDefinition {
+func (catalogExecutor) Definitions() []harness.BuiltinToolDefinition {
 	return catalogDefinitions()
 }
 
-func (catalogExecutor) Execute(context.Context, *runtimeadk.BuiltinToolRequest) (runtimeadk.BuiltinToolResult, error) {
-	return runtimeadk.BuiltinToolResult{}, errors.New("persona eval does not execute tools")
+func (catalogExecutor) Execute(context.Context, *harness.BuiltinToolRequest) (harness.BuiltinToolResult, error) {
+	return harness.BuiltinToolResult{}, errors.New("persona eval does not execute tools")
 }
 
 type personaEvalDenyAll struct{}
@@ -7357,7 +7355,7 @@ func (personaEvalDenyAll) Evaluate(context.Context, *policyapproval.ToolRequest)
 }
 
 type personaCapturer struct {
-	budget runtimeadk.ToolBudget
+	budget harness.ToolBudget
 }
 
 func newPersonaCapturer(cfg *appconfig.Config) personaCapturer {
@@ -7371,7 +7369,7 @@ func (c personaCapturer) capture(ctx context.Context, definition *auraagent.Defi
 	return capturePersonaTurnWithBudget(ctx, definition, class, c.budget)
 }
 
-func (c personaCapturer) newExecutor(sessions runtimeadk.SessionPort, evalModel adkmodel.LLM, definition *auraagent.Definition) (*runtimeadk.ADKExecutor, error) {
+func (c personaCapturer) newExecutor(sessions harness.SessionPort, evalModel aurallm.LLM, definition *auraagent.Definition) (*harness.Executor, error) {
 	return newCaptureExecutor(sessions, evalModel, definition, c.budget)
 }
 
@@ -7379,7 +7377,7 @@ func capturePersonaTurn(ctx context.Context, definition *auraagent.Definition, c
 	return newPersonaCapturer(nil).capture(ctx, definition, class)
 }
 
-func capturePersonaTurnWithBudget(ctx context.Context, definition *auraagent.Definition, class principal.Class, budget runtimeadk.ToolBudget) (personaeval.Capture, error) {
+func capturePersonaTurnWithBudget(ctx context.Context, definition *auraagent.Definition, class principal.Class, budget harness.ToolBudget) (personaeval.Capture, error) {
 	principalID := "discord:eval"
 	if class == principal.ClassOwner {
 		principalID = principal.OwnerID
@@ -7389,22 +7387,22 @@ func capturePersonaTurnWithBudget(ctx context.Context, definition *auraagent.Def
 	})
 }
 
-func newCaptureExecutor(sessions runtimeadk.SessionPort, evalModel adkmodel.LLM, definition *auraagent.Definition, budget runtimeadk.ToolBudget) (*runtimeadk.ADKExecutor, error) {
+func newCaptureExecutor(sessions harness.SessionPort, evalModel aurallm.LLM, definition *auraagent.Definition, budget harness.ToolBudget) (*harness.Executor, error) {
 	name := evalModel.Name()
 	evaluated := *definition
 	evaluated.ModelRoute = ""
-	return runtimeadk.NewADKExecutor("aura", name, model.Set{name: evalModel}, sessions, personaEvalDenyAll{}, nil, nil,
-		runtimeadk.WithToolBudget(effectiveToolBudget(budget)),
-		runtimeadk.WithBuiltinToolExecutor(catalogExecutor{}),
-		runtimeadk.WithAgentResolver(&staticResolver{definition: evaluated}, nil),
-		runtimeadk.WithOwnerContext(personaeval.MarkerOwnerContext),
-		runtimeadk.WithContextProvider(profileMarkerProvider{text: personaeval.MarkerProfile}),
-		runtimeadk.WithContextProvider(markerProvider{text: personaeval.MarkerSkill}),
-		runtimeadk.WithContextProvider(recallMarkerProvider{text: personaeval.MarkerRecall}),
+	return harness.NewExecutor("aura", name, model.Set{name: evalModel}, sessions, personaEvalDenyAll{}, nil, nil,
+		harness.WithToolBudget(effectiveToolBudget(budget)),
+		harness.WithBuiltinToolExecutor(catalogExecutor{}),
+		harness.WithAgentResolver(&staticResolver{definition: evaluated}, nil),
+		harness.WithOwnerContext(personaeval.MarkerOwnerContext),
+		harness.WithContextProvider(profileMarkerProvider{text: personaeval.MarkerProfile}),
+		harness.WithContextProvider(markerProvider{text: personaeval.MarkerSkill}),
+		harness.WithContextProvider(recallMarkerProvider{text: personaeval.MarkerRecall}),
 	)
 }
 
-func captureWith(ctx context.Context, db *sql.DB, definition *auraagent.Definition, class principal.Class, principalID string, budget runtimeadk.ToolBudget) (personaeval.Capture, error) {
+func captureWith(ctx context.Context, db *sql.DB, definition *auraagent.Definition, class principal.Class, principalID string, budget harness.ToolBudget) (personaeval.Capture, error) {
 	sessions := turnstore.NewSessionService(db)
 	evalModel := &personaEvalModel{}
 	executor, err := newCaptureExecutor(sessions, evalModel, definition, budget)
@@ -7428,7 +7426,7 @@ func captureWith(ctx context.Context, db *sql.DB, definition *auraagent.Definiti
 	return summarizeRequest(evalModel.requests[0]), nil
 }
 
-func summarizeRequest(req *adkmodel.LLMRequest) personaeval.Capture {
+func summarizeRequest(req *aurallm.LLMRequest) personaeval.Capture {
 	var names []string
 	var text strings.Builder
 	if req.Config != nil {
@@ -7456,7 +7454,7 @@ func summarizeRequest(req *adkmodel.LLMRequest) personaeval.Capture {
 	}
 	return personaeval.Capture{Tools: names, Text: text.String()}
 }
-func modelSourceOrNil(r *model.Registry) runtimeadk.ModelSource {
+func modelSourceOrNil(r *model.Registry) harness.ModelSource {
 	if r == nil {
 		return nil
 	}
@@ -7482,7 +7480,7 @@ func newCapabilityEvalRunner(
 	cfg *appconfig.Config,
 	store *capabilityeval.SQLiteStore,
 	agentRegistry *auraagent.Registry,
-	models runtimeadk.ModelSource,
+	models harness.ModelSource,
 	prices *usage.PriceRegistry,
 	recorder capabilityeval.MetricsRecorder,
 	logger *slog.Logger,
@@ -7594,7 +7592,7 @@ func capabilityOperationChecker(cfg *appconfig.Config, resolveAgent func(string)
 	}
 }
 
-func runDeterministicTrace(ctx context.Context, definition *auraagent.Definition, scriptedTurns []string, budget runtimeadk.ToolBudget) (eval.Trace, error) {
+func runDeterministicTrace(ctx context.Context, definition *auraagent.Definition, scriptedTurns []string, budget harness.ToolBudget) (eval.Trace, error) {
 	return personaeval.WithEvalDB(ctx, principal.OwnerID, func(db *sql.DB) (eval.Trace, error) {
 		sessions := turnstore.NewSessionService(db)
 		eventsStore := turnstore.NewEventStore(db)
@@ -7712,16 +7710,16 @@ func judgeMetered(bm behaviorModels, cfg *appconfig.Config, prices *usage.PriceR
 		if err := requireModelPrice(prices, modelDefID, currency, now); err != nil {
 			return "", 0, err
 		}
-		llm, err := bm.models.LLM(ctx, name)
+		judgeModel, err := bm.models.LLM(ctx, name)
 		if err != nil {
 			return "", 0, fmt.Errorf("resolve judge model %q: %w", name, err)
 		}
 		var temperature float32
 		var collected strings.Builder
 		var totalCost int64
-		for response, err := range llm.GenerateContent(ctx, &adkmodel.LLMRequest{
-			Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: prompt}}}},
-			Config:   &genai.GenerateContentConfig{Temperature: &temperature, MaxOutputTokens: judgeMaxOutputTokens},
+		for response, err := range judgeModel.GenerateContent(ctx, &aurallm.LLMRequest{
+			Contents: []*aurallm.Content{{Role: aurallm.RoleUser, Parts: []*aurallm.Part{{Text: prompt}}}},
+			Config:   &aurallm.GenerateContentConfig{Temperature: &temperature, MaxOutputTokens: judgeMaxOutputTokens},
 		}, false) {
 			if err != nil {
 				return "", totalCost, err
@@ -7808,14 +7806,14 @@ func priceEventUsage(prices *usage.PriceRegistry, modelDefID, currency string, r
 	if len(raw) == 0 {
 		return 0, nil
 	}
-	var meta genai.GenerateContentResponseUsageMetadata
+	var meta aurallm.UsageMetadata
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		return 0, fmt.Errorf("parse provider usage: %w", err)
 	}
 	return priceMetadata(prices, modelDefID, currency, &meta, at)
 }
 
-func priceMetadata(prices *usage.PriceRegistry, modelDefID, currency string, meta *genai.GenerateContentResponseUsageMetadata, at time.Time) (int64, error) {
+func priceMetadata(prices *usage.PriceRegistry, modelDefID, currency string, meta *aurallm.UsageMetadata, at time.Time) (int64, error) {
 	if err := requireModelPrice(prices, modelDefID, currency, at); err != nil {
 		return 0, err
 	}
@@ -9700,7 +9698,7 @@ func (b *build) buildGoalsContext(_ context.Context) error {
 	if err != nil {
 		return err
 	}
-	b.execOpts = append(b.execOpts, runtimeadk.WithContextProvider(goals.NewContextProvider(svc)))
+	b.execOpts = append(b.execOpts, harness.WithContextProvider(goals.NewContextProvider(svc)))
 	return nil
 }
 
@@ -9713,7 +9711,7 @@ type goalsModuleWiring struct {
 	ledger        *usage.Ledger
 	broker        *toolbroker.Broker
 	fallbackTools []tools.Definition
-	models        runtimeadk.ModelSource
+	models        harness.ModelSource
 	healthChecks  func() []health.RegisteredCheck
 	channels      func() []runtimechannelhost.ChannelPort
 	circuits      func() *model.CircuitManager
@@ -9808,8 +9806,8 @@ func resolveGoalModelTarget(cfg *appconfig.Config, route string) (lookupName, de
 	return name, name
 }
 
-func buildGoalModelResolver(cfg *appconfig.Config, source runtimeadk.ModelSource) goals.ModelResolver {
-	return func(ctx context.Context, agentID string) (adkmodel.LLM, string, error) {
+func buildGoalModelResolver(cfg *appconfig.Config, source harness.ModelSource) goals.ModelResolver {
+	return func(ctx context.Context, agentID string) (aurallm.LLM, string, error) {
 		if source == nil {
 			return nil, "", errors.New("model source is unavailable")
 		}

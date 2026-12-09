@@ -1,11 +1,9 @@
 package model
 
 import (
+	"github.com/anggasct/aura/internal/platform/llm"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 )
@@ -251,17 +249,17 @@ func TestPredicateForRequest(t *testing.T) {
 		t.Errorf("PredicateForRequest(nil) = %+v, want empty", pred)
 	}
 
-	reqTools := &adkmodel.LLMRequest{
+	reqTools := &llm.LLMRequest{
 		Tools: map[string]any{"lookup": struct{}{}},
 	}
 	if !PredicateForRequest(reqTools).Tools {
 		t.Errorf("PredicateForRequest with tools should require Tools")
 	}
 
-	reqFuncCall := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{
-			Parts: []*genai.Part{{
-				FunctionCall: &genai.FunctionCall{Name: "lookup"},
+	reqFuncCall := &llm.LLMRequest{
+		Contents: []*llm.Content{{
+			Parts: []*llm.Part{{
+				FunctionCall: &llm.FunctionCall{Name: "lookup"},
 			}},
 		}},
 	}
@@ -269,10 +267,10 @@ func TestPredicateForRequest(t *testing.T) {
 		t.Errorf("PredicateForRequest with FunctionCall should require Tools")
 	}
 
-	reqVision := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{
-			Parts: []*genai.Part{{
-				InlineData: &genai.Blob{MIMEType: "image/png", Data: []byte("fake")},
+	reqVision := &llm.LLMRequest{
+		Contents: []*llm.Content{{
+			Parts: []*llm.Part{{
+				InlineData: &llm.Blob{MIMEType: "image/png", Data: []byte("fake")},
 			}},
 		}},
 	}
@@ -280,10 +278,10 @@ func TestPredicateForRequest(t *testing.T) {
 		t.Errorf("PredicateForRequest with image should require Vision")
 	}
 
-	reqAudio := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{
-			Parts: []*genai.Part{{
-				InlineData: &genai.Blob{MIMEType: "audio/wav", Data: []byte("fake")},
+	reqAudio := &llm.LLMRequest{
+		Contents: []*llm.Content{{
+			Parts: []*llm.Part{{
+				InlineData: &llm.Blob{MIMEType: "audio/wav", Data: []byte("fake")},
 			}},
 		}},
 	}
@@ -291,17 +289,17 @@ func TestPredicateForRequest(t *testing.T) {
 		t.Errorf("PredicateForRequest with audio should require Audio")
 	}
 
-	reqSchema := &adkmodel.LLMRequest{
-		Config: &genai.GenerateContentConfig{
-			ResponseSchema: &genai.Schema{Type: genai.TypeObject},
+	reqSchema := &llm.LLMRequest{
+		Config: &llm.GenerateContentConfig{
+			ResponseSchema: &llm.Schema{Type: llm.TypeObject},
 		},
 	}
 	if !PredicateForRequest(reqSchema).StructuredOutput {
 		t.Errorf("PredicateForRequest with schema should require StructuredOutput")
 	}
 
-	reqJSON := &adkmodel.LLMRequest{
-		Config: &genai.GenerateContentConfig{
+	reqJSON := &llm.LLMRequest{
+		Config: &llm.GenerateContentConfig{
 			ResponseMIMEType: "application/json",
 		},
 	}

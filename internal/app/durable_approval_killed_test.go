@@ -29,8 +29,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/toolbroker/toolbrokertest"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -96,7 +96,7 @@ func openDurableApprovalLife(t *testing.T, plan durableApprovalLifePlan) (*sql.D
 	builtin := &ledgerTools{
 		broker: broker,
 		ledger: ledger,
-		defs: []runtimeadk.BuiltinToolDefinition{{
+		defs: []harness.BuiltinToolDefinition{{
 			Name:    "durable-tool",
 			Version: stubToolVersion,
 			Schema:  schema,
@@ -106,7 +106,7 @@ func openDurableApprovalLife(t *testing.T, plan durableApprovalLifePlan) (*sql.D
 		ledger: ledger,
 		steps:  []string{"durable-tool", textStep},
 	}
-	executor, err := runtimeadk.NewADKExecutor(
+	executor, err := harness.NewExecutor(
 		"aura",
 		model.Name(),
 		auramodel.Set{model.Name(): model},
@@ -114,7 +114,7 @@ func openDurableApprovalLife(t *testing.T, plan durableApprovalLifePlan) (*sql.D
 		builtin,
 		nil,
 		logger,
-		runtimeadk.WithBuiltinToolExecutor(builtin),
+		harness.WithBuiltinToolExecutor(builtin),
 	)
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)

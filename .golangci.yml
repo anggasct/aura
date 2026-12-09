@@ -13,7 +13,6 @@ linters:
     - errorlint
     - exhaustive
     - fatcontext
-    - forbidigo
     - gocritic
     - gosec
     - iface
@@ -43,64 +42,70 @@ linters:
     depguard:
       # The rules below freeze the internal/platform/turn package graph after its
       # decomposition into root contracts + ingress, channelhost, checkpoint,
-      # engine, and adk subpackages. Every deny states the architectural
-      # reason it protects; adding an allowed edge requires a deliberate
-      # config change, not an incidental import.
+      # engine, and harness subpackages, and enforce zero ADK/genai dependencies.
       rules:
-        # The ADK executor adapter is an implementation detail wired only by
-        # the app composition root; everything else depends on the runtime
-        # boundary (AgentRuntime, TurnRequest, ToolBroker) instead. adk's
-        # own files are exempt because they are the package itself.
-        adk-wired-only-by-app:
+        no-google-adk-or-genai:
+          files:
+            - "$all"
+          deny:
+            - pkg: google.golang.org/adk
+              desc: Aura uses its own native turn harness and canonical internal/platform/llm contract instead of ADK-Go
+            - pkg: google.golang.org/genai
+              desc: Aura uses its own canonical internal/platform/llm contract and raw HTTP provider adapters instead of google.golang.org/genai
+        # The native turn harness is wired only by the app composition root;
+        # everything else depends on the runtime boundary (AgentRuntime, TurnRequest,
+        # ToolBroker) instead. harness's own files are exempt because they are the
+        # package itself.
+        harness-wired-only-by-app:
           files:
             - "**/internal/**"
             - "**/plugins/**"
             - "!**/internal/app/**"
-            - "!**/internal/platform/turn/adk/**"
+            - "!**/internal/platform/turn/harness/**"
           deny:
-            - pkg: github.com/anggasct/aura/internal/platform/turn/adk
-              desc: only the app composition root may wire the ADK executor; depend on the runtime boundary types instead
+            - pkg: github.com/anggasct/aura/internal/platform/turn/harness
+              desc: only the app composition root may wire the turn harness; depend on the runtime boundary types instead
         # The root package is the shared contract layer. It deliberately references the ingress and
         # checkpoint contract packages — TurnRequest carries ingress InputParts and the checkpoint
         # payload is shared with the engine — but must never depend on an implementation package:
-        # engine, adk, or channelhost. The dependency direction for those is reversed.
+        # engine, harness, or channelhost. The dependency direction for those is reversed.
         runtime-root-stays-contract-only:
           files:
             - "**/internal/platform/turn/*.go"
           deny:
             - pkg: github.com/anggasct/aura/internal/platform/turn/engine
               desc: the root contract package must not depend on the turn engine; the dependency direction is engine importing root
-            - pkg: github.com/anggasct/aura/internal/platform/turn/adk
-              desc: the root contract package must not depend on the ADK adapter; the dependency direction is adk importing root
+            - pkg: github.com/anggasct/aura/internal/platform/turn/harness
+              desc: the root contract package must not depend on the turn harness; the dependency direction is harness importing root
             - pkg: github.com/anggasct/aura/internal/platform/turn/channelhost
               desc: channel contracts are consumed by the engine host and channel adapters, not by the shared root package
         # The engine's deliberate import set is the root contracts plus
         # ingress, channelhost, and checkpoint: the Host binds channel
         # adapters to the engine (channelhost->engine stays forbidden), and
         # checkpoint resume validation is typed by the checkpoint contracts.
-        # adk is the one denied sibling — the engine consumes executors
+        # harness is the one denied sibling — the engine consumes executors
         # through the TurnExecutor port and must never reach into a concrete
-        # adapter, or the port loses its meaning.
-        engine-never-imports-adk:
+        # implementation, or the port loses its meaning.
+        engine-never-imports-harness:
           files:
             - "**/internal/platform/turn/engine/**"
           deny:
-            - pkg: github.com/anggasct/aura/internal/platform/turn/adk
-              desc: the engine consumes executors through the TurnExecutor port and must not depend on the ADK adapter
-        # The ADK adapter touches the runtime only through the root contract
+            - pkg: github.com/anggasct/aura/internal/platform/turn/harness
+              desc: the engine consumes executors through the TurnExecutor port and must not depend on the turn harness
+        # The turn harness touches the runtime only through the root contract
         # package and the engine ports. Test files are exempt: they build
         # TurnRequests whose Parts field is typed by the ingress package.
-        adk-via-root-and-engine-only:
+        harness-via-root-and-engine-only:
           files:
-            - "**/internal/platform/turn/adk/**"
+            - "**/internal/platform/turn/harness/**"
             - "!$test"
           deny:
             - pkg: github.com/anggasct/aura/internal/platform/turn/ingress
-              desc: the ADK adapter maps normalized TurnRequests, not channel ingress envelopes
+              desc: the turn harness maps normalized TurnRequests, not channel ingress envelopes
             - pkg: github.com/anggasct/aura/internal/platform/turn/channelhost
               desc: outbound channel delivery belongs to the engine host and channel adapters, not the executor
             - pkg: github.com/anggasct/aura/internal/platform/turn/checkpoint
-              desc: checkpoint resume flows through the engine, not the executor adapter
+              desc: checkpoint resume flows through the engine, not the turn harness
         # Ingress is the innermost contract: it must stay importable by every
         # runtime package, so it may depend on no internal package at all.
         # Deny paths are prefix matches, so the internal root covers the
@@ -144,12 +149,7 @@ linters:
       # Error-code switches branch on the codes a caller handles and fall
       # through otherwise; a default arm is the intended exhaustive form.
       default-signifies-exhaustive: true
-    forbidigo:
-      analyze-types: true
-      forbid:
-        - pattern: '^model\.(Register|NewLLM)$'
-          pkg: '^google\.golang\.org/adk/v2/model$'
-          msg: models come from a model.Registry or a model.Set, never from ADK's package-global registry
+    # (forbidigo removed: google.golang.org/adk/v2 is banned repo-wide by depguard)
     gocritic:
       enabled-tags:
         - diagnostic

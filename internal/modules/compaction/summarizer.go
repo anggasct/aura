@@ -3,10 +3,8 @@ package compaction
 import (
 	"context"
 	"fmt"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"strings"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -70,12 +68,12 @@ func ResolveProducerAndDefinitionForTask(task string, models model.Config, route
 }
 
 type LLMSummarizer struct {
-	llm      adkmodel.LLM
+	llm      aurallm.LLM
 	producer Producer
 	bound    int
 }
 
-func NewLLMSummarizer(llm adkmodel.LLM, producer Producer, maxOutputTokens int) (*LLMSummarizer, error) {
+func NewLLMSummarizer(llm aurallm.LLM, producer Producer, maxOutputTokens int) (*LLMSummarizer, error) {
 	if llm == nil {
 		return nil, fault.New(ErrorCodeInvalidArgument, "summarizer model must not be nil")
 	}
@@ -107,9 +105,9 @@ func (s *LLMSummarizer) Summarize(ctx context.Context, req *SummarizeRequest) (*
 	message := req.Prompt + "\n\n" + strings.Join(req.Sources, "\n---\n")
 	var collected strings.Builder
 	oversized := false
-	for response, err := range s.llm.GenerateContent(ctx, &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: message}}}},
-		Config:   &genai.GenerateContentConfig{MaxOutputTokens: int32(req.MaxOutputTokens)},
+	for response, err := range s.llm.GenerateContent(ctx, &aurallm.LLMRequest{
+		Contents: []*aurallm.Content{{Role: "user", Parts: []*aurallm.Part{{Text: message}}}},
+		Config:   &aurallm.GenerateContentConfig{MaxOutputTokens: int32(req.MaxOutputTokens)},
 	}, false) {
 		if err != nil {
 			return nil, err

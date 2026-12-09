@@ -29,7 +29,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	turnharness "github.com/anggasct/aura/internal/platform/turn/harness"
 	"github.com/anggasct/aura/internal/platform/turn/store"
 )
 
@@ -196,7 +196,7 @@ func (s *fixtureStarter) openSessions() int {
 type mcpHarness struct {
 	cfg      appconfig.Config
 	db       *sql.DB
-	executor *runtimeadk.BrokerExecutor
+	executor *turnharness.BrokerExecutor
 	report   capability.Report
 	prompts  []string
 	shown    []string
@@ -333,7 +333,7 @@ func (h *mcpHarness) callTool(ctx context.Context, name, id string, class princi
 }
 
 func (h *mcpHarness) callToolAs(ctx context.Context, name, id string, class principal.Class, agentID string) error {
-	_, err := h.executor.Execute(ctx, &runtimeadk.BuiltinToolRequest{
+	_, err := h.executor.Execute(ctx, &turnharness.BuiltinToolRequest{
 		RequestID: id, TurnID: "turn-" + id, SessionID: "session-1", PrincipalID: "owner-1", PrincipalClass: class, AgentID: agentID,
 		ToolName: name, ToolVersion: "v1", Arguments: json.RawMessage(`{}`),
 		Capabilities: []string{"public-web"}, Trust: string(approval.TrustDerivedUntrusted),

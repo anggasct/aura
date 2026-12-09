@@ -2,12 +2,9 @@ package turnstore
 
 import (
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/adk/v2/session"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
@@ -51,9 +48,9 @@ func TestLegacySessionsAreMarkedOnce(t *testing.T) {
 		}
 	}
 
-	userMsg, err := RuntimeEventFromADK("legacy-clean", "turn-1", &session.Event{
+	userMsg, err := RuntimeEventFromADK("legacy-clean", "turn-1", &llm.Event{
 		ID: "ev-clean-1", Author: "user", Timestamp: now,
-		LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}},
+		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}},
 	})
 	if err != nil {
 		t.Fatalf("RuntimeEventFromADK clean: %v", err)
@@ -61,11 +58,11 @@ func TestLegacySessionsAreMarkedOnce(t *testing.T) {
 	if _, err := events.AppendSequenced(ctx, "legacy-clean", &userMsg); err != nil {
 		t.Fatalf("append clean: %v", err)
 	}
-	cleanResp, err := RuntimeEventFromADK("legacy-clean", "turn-1", &session.Event{
+	cleanResp, err := RuntimeEventFromADK("legacy-clean", "turn-1", &llm.Event{
 		ID: "ev-clean-tool", Author: "aura", Timestamp: now,
-		LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{
+		LLMResponse: llm.LLMResponse{Content: &llm.Content{
 			Role: "user",
-			Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{
+			Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{
 				ID:       "call-clean",
 				Name:     "clean_tool",
 				Response: map[string]any{"ok": true},
@@ -79,11 +76,11 @@ func TestLegacySessionsAreMarkedOnce(t *testing.T) {
 		t.Fatalf("append clean tool: %v", err)
 	}
 
-	fetchResp, err := RuntimeEventFromADK("legacy-fetched", "turn-1", &session.Event{
+	fetchResp, err := RuntimeEventFromADK("legacy-fetched", "turn-1", &llm.Event{
 		ID: "ev-fetch-1", Author: "aura", Timestamp: now,
-		LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{
+		LLMResponse: llm.LLMResponse{Content: &llm.Content{
 			Role: "user",
-			Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{
+			Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{
 				ID:       "call-1",
 				Name:     "web_fetch",
 				Response: map[string]any{"body": "external page"},

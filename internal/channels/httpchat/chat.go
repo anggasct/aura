@@ -5,13 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
-
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/channels/kit/approval"
@@ -585,10 +584,10 @@ func finishReason(events []turn.Event) string {
 		if err := json.Unmarshal(events[i].Payload, &decoded); err != nil || decoded.Partial {
 			continue
 		}
-		if decoded.Content == nil || decoded.Content.Role != genai.RoleModel {
+		if decoded.Content == nil || decoded.Content.Role != llm.RoleModel {
 			continue
 		}
-		if decoded.FinishReason == string(genai.FinishReasonMaxTokens) {
+		if decoded.FinishReason == string(llm.FinishReasonMaxTokens) {
 			return finishLength
 		}
 		return finishStop

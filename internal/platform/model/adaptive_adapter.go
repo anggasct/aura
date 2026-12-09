@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"maps"
@@ -11,9 +12,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
-
 	"github.com/anggasct/aura/internal/platform/fault"
 )
 
@@ -21,10 +19,10 @@ type AdaptiveRouteOptions struct {
 	Name          string
 	FastRouteName string
 	FastRoute     ModelRoute
-	FastAdapter   adkmodel.LLM
+	FastAdapter   llm.LLM
 	DeepRouteName string
 	DeepRoute     ModelRoute
-	DeepAdapter   adkmodel.LLM
+	DeepAdapter   llm.LLM
 	Definitions   map[string]Definition
 	Providers     map[string]ProviderPreset
 	Circuits      *CircuitManager
@@ -37,10 +35,10 @@ type AdaptiveRouteAdapter struct {
 	name             string
 	fastRouteName    string
 	fastRoute        ModelRoute
-	fastAdapter      adkmodel.LLM
+	fastAdapter      llm.LLM
 	deepRouteName    string
 	deepRoute        ModelRoute
-	deepAdapter      adkmodel.LLM
+	deepAdapter      llm.LLM
 	definitions      map[string]Definition
 	providers        map[string]ProviderPreset
 	circuits         *CircuitManager
@@ -122,7 +120,7 @@ func (a *AdaptiveRouteAdapter) SupportsVision() bool {
 		adapterSupportsVision(a.deepAdapter, a.deepRoute, a.definitions)
 }
 
-func adapterSupportsVision(adapter adkmodel.LLM, route ModelRoute, definitions map[string]Definition) bool {
+func adapterSupportsVision(adapter llm.LLM, route ModelRoute, definitions map[string]Definition) bool {
 	if adapter != nil {
 		if checker, ok := adapter.(interface{ SupportsVision() bool }); ok {
 			return checker.SupportsVision()
@@ -136,7 +134,7 @@ func adapterSupportsVision(adapter adkmodel.LLM, route ModelRoute, definitions m
 	return routeSupportsVision(route, definitions)
 }
 
-func (a *AdaptiveRouteAdapter) Decide(ctx context.Context, req *adkmodel.LLMRequest) AdaptiveDecision {
+func (a *AdaptiveRouteAdapter) Decide(ctx context.Context, req *llm.LLMRequest) AdaptiveDecision {
 	if !a.fastSatisfiesCapabilities(req) {
 		return AdaptiveDecision{Tier: TierHintDeep, Route: a.deepRouteName, Reason: AdaptiveReasonCapabilityGate}
 	}
@@ -174,8 +172,8 @@ func (a *AdaptiveRouteAdapter) Decide(ctx context.Context, req *adkmodel.LLMRequ
 	return AdaptiveDecision{Tier: TierHintFast, Route: a.fastRouteName, Reason: AdaptiveReasonSimpleTurn}
 }
 
-func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		reqCtx, budget, err := a.ensureSharedBudget(ctx)
 		if err != nil {
 			yield(nil, err)
@@ -189,7 +187,7 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *adkmode
 		}
 
 		emittedPartial := false
-		var finalResp *adkmodel.LLMResponse
+		var finalResp *llm.LLMResponse
 		var fastErr error
 		for resp, err := range a.fastAdapter.GenerateContent(reqCtx, req, stream) {
 			if err != nil {
@@ -228,7 +226,11 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *adkmode
 
 		a.emitDecision(reqCtx, decision)
 		if fastErr != nil {
-			yield(nil, fastErr)
+			var errResp *llm.LLMResponse
+			if finalResp != nil {
+				errResp = stampAdaptiveResponse(finalResp, decision, a.fastRoute)
+			}
+			yield(errResp, fastErr)
 			return
 		}
 		if finalResp != nil {
@@ -266,12 +268,12 @@ func (a *AdaptiveRouteAdapter) ensureSharedBudget(ctx context.Context) (context.
 
 func (a *AdaptiveRouteAdapter) streamFrom(
 	ctx context.Context,
-	adapter adkmodel.LLM,
-	req *adkmodel.LLMRequest,
+	adapter llm.LLM,
+	req *llm.LLMRequest,
 	stream bool,
 	decision AdaptiveDecision,
 	route ModelRoute,
-	yield func(*adkmodel.LLMResponse, error) bool,
+	yield func(*llm.LLMResponse, error) bool,
 ) {
 	for resp, err := range adapter.GenerateContent(ctx, req, stream) {
 		if err != nil {
@@ -302,7 +304,7 @@ func (a *AdaptiveRouteAdapter) emitDecision(ctx context.Context, decision Adapti
 	}
 }
 
-func (a *AdaptiveRouteAdapter) fastSatisfiesCapabilities(req *adkmodel.LLMRequest) bool {
+func (a *AdaptiveRouteAdapter) fastSatisfiesCapabilities(req *llm.LLMRequest) bool {
 	if len(a.fastRoute.Candidates) == 0 {
 		return true
 	}
@@ -349,7 +351,7 @@ func (a *AdaptiveRouteAdapter) circuitKeyFor(candidate string, def *Definition) 
 	return FormatCircuitKey(candidate, baseURL)
 }
 
-func estimateRequestTokens(req *adkmodel.LLMRequest) int {
+func estimateRequestTokens(req *llm.LLMRequest) int {
 	if req == nil {
 		return 0
 	}
@@ -378,7 +380,7 @@ func estimateRequestTokens(req *adkmodel.LLMRequest) int {
 	return (totalBytes / 4) + 256
 }
 
-func inspectToolHistory(contents []*genai.Content, forceDeepTools map[string]bool) (toolRounds int, hasComplexTool bool) {
+func inspectToolHistory(contents []*llm.Content, forceDeepTools map[string]bool) (toolRounds int, hasComplexTool bool) {
 	for _, content := range contents {
 		if content == nil {
 			continue
@@ -402,10 +404,10 @@ func inspectToolHistory(contents []*genai.Content, forceDeepTools map[string]boo
 	return toolRounds, hasComplexTool
 }
 
-func isComplexLatestUserPrompt(contents []*genai.Content, maxRunes int) bool {
+func isComplexLatestUserPrompt(contents []*llm.Content, maxRunes int) bool {
 	for i := len(contents) - 1; i >= 0; i-- {
 		c := contents[i]
-		if c == nil || (c.Role != "" && c.Role != string(genai.RoleUser)) {
+		if c == nil || (c.Role != "" && c.Role != llm.RoleUser) {
 			continue
 		}
 		var b strings.Builder
@@ -439,7 +441,7 @@ func isEscalatableFastError(err error) bool {
 	return true
 }
 
-func isMalformedOrEmptyResponse(resp *adkmodel.LLMResponse) bool {
+func isMalformedOrEmptyResponse(resp *llm.LLMResponse) bool {
 	if resp == nil {
 		return true
 	}
@@ -465,7 +467,7 @@ func isMalformedOrEmptyResponse(resp *adkmodel.LLMResponse) bool {
 	return !hasUseful
 }
 
-func stampAdaptiveResponse(resp *adkmodel.LLMResponse, decision AdaptiveDecision, route ModelRoute) *adkmodel.LLMResponse {
+func stampAdaptiveResponse(resp *llm.LLMResponse, decision AdaptiveDecision, route ModelRoute) *llm.LLMResponse {
 	if resp == nil {
 		return nil
 	}

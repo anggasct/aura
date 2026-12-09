@@ -10,10 +10,7 @@ import (
 	"testing"
 	"time"
 
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/adk/v2/session"
-	"google.golang.org/genai"
-
+	"github.com/anggasct/aura/internal/platform/llm"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -36,13 +33,13 @@ func (r turnStoreLegacyEventReader) ListSessionEventsFrom(ctx context.Context, s
 	return out, nil
 }
 
-func appendADKEvent(t *testing.T, events turnstore.EventStore, sessID, turnID, id string, content *genai.Content) {
+func appendADKEvent(t *testing.T, events turnstore.EventStore, sessID, turnID, id string, content *llm.Content) {
 	t.Helper()
-	ev, err := turnstore.RuntimeEventFromADK(sessID, turnID, &session.Event{
+	ev, err := turnstore.RuntimeEventFromADK(sessID, turnID, &llm.Event{
 		ID:          id,
 		Author:      "aura",
 		Timestamp:   time.Now().UTC(),
-		LLMResponse: adkmodel.LLMResponse{Content: content},
+		LLMResponse: llm.LLMResponse{Content: content},
 	})
 	if err != nil {
 		t.Fatalf("RuntimeEventFromADK %s: %v", id, err)
@@ -70,57 +67,57 @@ func TestLegacyWorkspaceWritesAreRecorded(t *testing.T) {
 		t.Fatalf("Create session: %v", err)
 	}
 
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-1", &genai.Content{
+	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-1", &llm.Content{
 		Role: "user",
-		Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{
+		Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{
 			ID:       "c1",
 			Name:     "web_fetch",
 			Response: map[string]any{"body": "from web"},
 		}}},
 	})
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-2", &genai.Content{
+	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-2", &llm.Content{
 		Role: "model",
-		Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
+		Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{
 			ID:   "c2",
 			Name: "write_file",
 			Args: map[string]any{"path": "report.txt", "content": "external summary"},
 		}}},
 	})
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-3", &genai.Content{
+	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-3", &llm.Content{
 		Role: "user",
-		Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{
+		Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{
 			ID:       "c2",
 			Name:     "write_file",
 			Response: map[string]any{"path": "report.txt", "bytes": 16},
 		}}},
 	})
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-4", &genai.Content{
+	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-4", &llm.Content{
 		Role: "model",
-		Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
+		Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{
 			ID:   "c3",
 			Name: "write_file",
 			Args: map[string]any{"path": "denied.txt", "content": "bad"},
 		}}},
 	})
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-5", &genai.Content{
+	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-5", &llm.Content{
 		Role: "user",
-		Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{
+		Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{
 			ID:       "c3",
 			Name:     "write_file",
 			Response: map[string]any{"error": map[string]any{"code": "policy_denied"}},
 		}}},
 	})
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-6", &genai.Content{
+	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-6", &llm.Content{
 		Role: "model",
-		Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
+		Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{
 			ID:   "c4",
 			Name: "exec",
 			Args: map[string]any{"command": []any{"/bin/sh", "-c", "touch x"}},
 		}}},
 	})
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-7", &genai.Content{
+	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-7", &llm.Content{
 		Role: "user",
-		Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{
+		Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{
 			ID:       "c4",
 			Name:     "exec",
 			Response: map[string]any{"error": map[string]any{"code": "approval_denied"}},

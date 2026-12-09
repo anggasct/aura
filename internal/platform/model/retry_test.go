@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"net"
 	"net/http"
@@ -14,7 +15,6 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
-	"google.golang.org/genai"
 )
 
 func testHTTPResponse(status int, retryAfter string) *http.Response {
@@ -171,9 +171,9 @@ func TestOpenAI_RetryTransientThenSuccess(t *testing.T) {
 
 func TestRetryConfigForRequestDisablesReplayAfterToolResult(t *testing.T) {
 	req := sampleRequest("continue")
-	req.Contents = append(req.Contents, &genai.Content{
+	req.Contents = append(req.Contents, &llm.Content{
 		Role:  "user",
-		Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "call-1", Name: "write_file", Response: map[string]any{"ok": true}}}},
+		Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{ID: "call-1", Name: "write_file", Response: map[string]any{"ok": true}}}},
 	})
 	cfg := retryConfigForRequest(defaultRetryConfig(), req)
 	if cfg.MaxRetries != 0 {

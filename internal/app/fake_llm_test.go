@@ -2,11 +2,9 @@ package app
 
 import (
 	"context"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"sync"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 type fakeContextLLM struct {
@@ -17,8 +15,8 @@ type fakeContextLLM struct {
 
 func (f *fakeContextLLM) Name() string { return "fake-compression" }
 
-func (f *fakeContextLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (f *fakeContextLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		if f.err != nil {
 			yield(nil, f.err)
 			return
@@ -27,7 +25,7 @@ func (f *fakeContextLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMReque
 		texts := f.texts
 		f.mu.Unlock()
 		for _, text := range texts {
-			if !yield(&adkmodel.LLMResponse{Content: &genai.Content{Parts: []*genai.Part{{Text: text}}}, TurnComplete: true}, nil) {
+			if !yield(&llm.LLMResponse{Content: &llm.Content{Parts: []*llm.Part{{Text: text}}}, TurnComplete: true}, nil) {
 				return
 			}
 		}

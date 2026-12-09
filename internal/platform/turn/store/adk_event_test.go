@@ -2,22 +2,20 @@ package turnstore
 
 import (
 	"context"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"reflect"
 	"testing"
 	"time"
-
-	"google.golang.org/adk/v2/session"
-	"google.golang.org/genai"
 )
 
 func TestADKEventRoundTripPreservesRequiredFields(t *testing.T) {
-	original := &session.Event{
+	original := &llm.Event{
 		ID:           "event-1",
 		Timestamp:    time.Now().UTC().Truncate(time.Millisecond),
 		InvocationID: "invocation-1",
 		Branch:       "agent_1.agent_2",
 		Author:       "model",
-		Actions: session.EventActions{
+		Actions: llm.EventActions{
 			StateDelta:      map[string]any{"k": "v"},
 			ArtifactDelta:   map[string]int64{"file.txt": 1},
 			TransferToAgent: "sub-agent",
@@ -25,9 +23,9 @@ func TestADKEventRoundTripPreservesRequiredFields(t *testing.T) {
 		},
 		LongRunningToolIDs: []string{"tool-call-1", "tool-call-2"},
 	}
-	original.Content = genai.NewContentFromText("final answer", genai.RoleModel)
-	original.FinishReason = genai.FinishReasonMaxTokens
-	original.UsageMetadata = &genai.GenerateContentResponseUsageMetadata{
+	original.Content = llm.NewContentFromText("final answer", llm.RoleModel)
+	original.FinishReason = llm.FinishReasonMaxTokens
+	original.UsageMetadata = &llm.UsageMetadata{
 		PromptTokenCount:     10,
 		CandidatesTokenCount: 20,
 		TotalTokenCount:      30,
@@ -76,24 +74,24 @@ func TestReplayTurnReturnsTerminalEvent(t *testing.T) {
 	mustCreateSession(t, db, "session-1")
 	events := NewEventStore(db)
 
-	thinking := &session.Event{
+	thinking := &llm.Event{
 		ID:           "event-thinking",
 		Timestamp:    time.Now().UTC(),
 		InvocationID: "invocation-1",
 		Author:       "model",
 	}
-	thinking.Content = genai.NewContentFromText("thinking...", genai.RoleModel)
+	thinking.Content = llm.NewContentFromText("thinking...", llm.RoleModel)
 	thinking.Partial = true
 
-	final := &session.Event{
+	final := &llm.Event{
 		ID:           "event-final",
 		Timestamp:    time.Now().UTC(),
 		InvocationID: "invocation-1",
 		Author:       "model",
 	}
-	final.Content = genai.NewContentFromText("final answer", genai.RoleModel)
+	final.Content = llm.NewContentFromText("final answer", llm.RoleModel)
 
-	for i, ev := range []*session.Event{thinking, final} {
+	for i, ev := range []*llm.Event{thinking, final} {
 		re, err := RuntimeEventFromADK("session-1", "turn-1", ev)
 		if err != nil {
 			t.Fatalf("RuntimeEventFromADK: %v", err)
@@ -122,8 +120,8 @@ func TestReplayTurnNotYetFinal(t *testing.T) {
 	mustCreateSession(t, db, "session-1")
 	events := NewEventStore(db)
 
-	thinking := &session.Event{ID: "event-thinking", Timestamp: time.Now().UTC(), InvocationID: "invocation-1", Author: "model"}
-	thinking.Content = genai.NewContentFromText("still thinking", genai.RoleModel)
+	thinking := &llm.Event{ID: "event-thinking", Timestamp: time.Now().UTC(), InvocationID: "invocation-1", Author: "model"}
+	thinking.Content = llm.NewContentFromText("still thinking", llm.RoleModel)
 	thinking.Partial = true
 
 	re, err := RuntimeEventFromADK("session-1", "turn-1", thinking)

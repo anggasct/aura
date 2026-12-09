@@ -22,7 +22,3 @@ func invocationFrom(ctx context.Context) (invocationID string, attempt int, ok b
 	}
 	return "", 0, false
 }
-
-type invocationCarrier interface {
-	InvocationID() string
-}

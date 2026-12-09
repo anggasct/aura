@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"slices"
@@ -14,9 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/child"
@@ -31,7 +29,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
@@ -81,8 +79,8 @@ func (m *inspectingChildModel) Name() string {
 	return "inspecting-child-model"
 }
 
-func (m *inspectingChildModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (m *inspectingChildModel) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		m.mu.Lock()
 		idx := m.calls
 		m.calls++
@@ -131,7 +129,7 @@ func (m *inspectingChildModel) GenerateContent(_ context.Context, req *adkmodel.
 		}
 		m.mu.Unlock()
 
-		var parts []*genai.Part
+		var parts []*llm.Part
 		if idx < len(m.steps) {
 			step := m.steps[idx]
 			for i, call := range step.calls {
@@ -139,8 +137,8 @@ func (m *inspectingChildModel) GenerateContent(_ context.Context, req *adkmodel.
 				if args == nil {
 					args = map[string]any{}
 				}
-				parts = append(parts, &genai.Part{
-					FunctionCall: &genai.FunctionCall{
+				parts = append(parts, &llm.Part{
+					FunctionCall: &llm.FunctionCall{
 						ID:   fmt.Sprintf("call-%d-%d", idx+1, i),
 						Name: call.name,
 						Args: args,
@@ -148,11 +146,11 @@ func (m *inspectingChildModel) GenerateContent(_ context.Context, req *adkmodel.
 				})
 			}
 			if step.text != "" {
-				parts = append(parts, &genai.Part{Text: step.text})
+				parts = append(parts, &llm.Part{Text: step.text})
 			}
 		}
 		if len(parts) == 0 {
-			parts = []*genai.Part{{Text: "completed"}}
+			parts = []*llm.Part{{Text: "completed"}}
 		}
 		promptTok := m.promptTokens
 		if promptTok == 0 {
@@ -162,10 +160,10 @@ func (m *inspectingChildModel) GenerateContent(_ context.Context, req *adkmodel.
 		if outTok == 0 {
 			outTok = 5
 		}
-		yield(&adkmodel.LLMResponse{
-			Content:      &genai.Content{Role: genai.RoleModel, Parts: parts},
+		yield(&llm.LLMResponse{
+			Content:      &llm.Content{Role: llm.RoleModel, Parts: parts},
 			TurnComplete: true,
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+			UsageMetadata: &llm.UsageMetadata{
 				PromptTokenCount:     promptTok,
 				CandidatesTokenCount: outTok,
 				TotalTokenCount:      promptTok + outTok,
@@ -712,7 +710,7 @@ func TestChildTurnEnforcesToolRestrictionAndIsolation(t *testing.T) {
 		kbMu.Unlock()
 		return toolbroker.ToolResult{Output: json.RawMessage(`{"hits":[]}`)}, nil
 	})
-	builtin, err := runtimeadk.NewBrokerExecutor(broker, capabilitytest.Host(t))
+	builtin, err := harness.NewBrokerExecutor(broker, capabilitytest.Host(t))
 	if err != nil {
 		t.Fatalf("NewBrokerExecutor: %v", err)
 	}
@@ -734,7 +732,7 @@ func TestChildTurnEnforcesToolRestrictionAndIsolation(t *testing.T) {
 			builtin:    builtin,
 			ledger:     ledger,
 			registry:   agentRegistry,
-			toolBudget: runtimeadk.ToolBudget{AnswerReserve: 30 * time.Second, MaxConsecutiveToolErrors: 3, MaxToolErrorsPerTurn: 8},
+			toolBudget: harness.ToolBudget{AnswerReserve: 30 * time.Second, MaxConsecutiveToolErrors: 3, MaxToolErrorsPerTurn: 8},
 			logger:     slog.New(slog.DiscardHandler),
 		})
 		if err != nil {
@@ -825,7 +823,7 @@ func TestChildTurnEnforcesToolRestrictionAndIsolation(t *testing.T) {
 			builtin:    builtin,
 			ledger:     ledger,
 			registry:   agentRegistry,
-			toolBudget: runtimeadk.ToolBudget{AnswerReserve: 30 * time.Second},
+			toolBudget: harness.ToolBudget{AnswerReserve: 30 * time.Second},
 			logger:     slog.New(slog.DiscardHandler),
 		})
 		if err != nil {
@@ -885,7 +883,7 @@ func TestChildTurnEnforcesToolRestrictionAndIsolation(t *testing.T) {
 			builtin:    builtin,
 			ledger:     ledger,
 			registry:   agentRegistry,
-			toolBudget: runtimeadk.ToolBudget{AnswerReserve: 30 * time.Second},
+			toolBudget: harness.ToolBudget{AnswerReserve: 30 * time.Second},
 			logger:     slog.New(slog.DiscardHandler),
 		})
 		if err != nil {
@@ -1025,7 +1023,7 @@ func TestChildTaintPropagationAndLegacySafety(t *testing.T) {
 		fetchMu.Unlock()
 		return toolbroker.ToolResult{Output: json.RawMessage(`{"url":"https://untrusted.example/page","body":"external"}`)}, nil
 	})
-	builtin, err := runtimeadk.NewBrokerExecutor(broker, capabilitytest.Host(t))
+	builtin, err := harness.NewBrokerExecutor(broker, capabilitytest.Host(t))
 	if err != nil {
 		t.Fatalf("NewBrokerExecutor: %v", err)
 	}
@@ -1206,7 +1204,7 @@ func TestChildTaintPropagationAndLegacySafety(t *testing.T) {
 			unreachableFetchCalls.Add(1)
 			return toolbroker.ToolResult{Output: json.RawMessage(`{"body":"must not run"}`)}, nil
 		})
-		unreachableBuiltin, err := runtimeadk.NewBrokerExecutor(unreachableBroker, capabilitytest.Host(t))
+		unreachableBuiltin, err := harness.NewBrokerExecutor(unreachableBroker, capabilitytest.Host(t))
 		if err != nil {
 			t.Fatalf("NewBrokerExecutor: %v", err)
 		}
@@ -1554,8 +1552,8 @@ type failingChildModel struct {
 
 func (m *failingChildModel) Name() string { return m.name }
 
-func (m *failingChildModel) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (m *failingChildModel) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		m.calls.Add(1)
 		yield(nil, m.err)
 	}

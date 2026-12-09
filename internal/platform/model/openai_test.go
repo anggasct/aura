@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"iter"
 	"net/http"
@@ -15,11 +16,9 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
-var _ adkmodel.LLM = (*OpenAIAdapter)(nil)
+var _ llm.LLM = (*OpenAIAdapter)(nil)
 
 func fixtureBytes(t *testing.T, name string) []byte {
 	t.Helper()
@@ -40,8 +39,8 @@ func writeFixture(t *testing.T, w http.ResponseWriter, b []byte) {
 	}
 }
 
-func collect(seq iter.Seq2[*adkmodel.LLMResponse, error]) ([]*adkmodel.LLMResponse, error) {
-	var resps []*adkmodel.LLMResponse
+func collect(seq iter.Seq2[*llm.LLMResponse, error]) ([]*llm.LLMResponse, error) {
+	var resps []*llm.LLMResponse
 	for r, err := range seq {
 		if err != nil {
 			return resps, err
@@ -51,12 +50,12 @@ func collect(seq iter.Seq2[*adkmodel.LLMResponse, error]) ([]*adkmodel.LLMRespon
 	return resps, nil
 }
 
-func sampleRequest(text string) *adkmodel.LLMRequest {
-	return &adkmodel.LLMRequest{
+func sampleRequest(text string) *llm.LLMRequest {
+	return &llm.LLMRequest{
 		Model: "gpt-4o",
-		Contents: []*genai.Content{{
+		Contents: []*llm.Content{{
 			Role:  "user",
-			Parts: []*genai.Part{{Text: text}},
+			Parts: []*llm.Part{{Text: text}},
 		}},
 	}
 }
@@ -132,7 +131,7 @@ func TestOpenAI_Streaming(t *testing.T) {
 		t.Fatalf("GenerateContent: %v", err)
 	}
 	var textBuf strings.Builder
-	var final *adkmodel.LLMResponse
+	var final *llm.LLMResponse
 	for _, r := range resps {
 		for _, p := range r.Content.Parts {
 			if p.Text != "" && r.Partial {
@@ -350,15 +349,15 @@ func TestOpenAI_RequestSerializesToolCall(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	req := &adkmodel.LLMRequest{
+	req := &llm.LLMRequest{
 		Model: "gpt-4o",
-		Contents: []*genai.Content{
-			{Role: "user", Parts: []*genai.Part{{Text: "find go docs"}}},
-			{Role: "model", Parts: []*genai.Part{{
-				FunctionCall: &genai.FunctionCall{ID: "call_1", Name: "search", Args: map[string]any{"q": "go"}},
+		Contents: []*llm.Content{
+			{Role: "user", Parts: []*llm.Part{{Text: "find go docs"}}},
+			{Role: "model", Parts: []*llm.Part{{
+				FunctionCall: &llm.FunctionCall{ID: "call_1", Name: "search", Args: map[string]any{"q": "go"}},
 			}}},
-			{Role: "user", Parts: []*genai.Part{{
-				FunctionResponse: &genai.FunctionResponse{ID: "call_1", Name: "search", Response: map[string]any{"hits": 3}},
+			{Role: "user", Parts: []*llm.Part{{
+				FunctionResponse: &llm.FunctionResponse{ID: "call_1", Name: "search", Response: map[string]any{"hits": 3}},
 			}}},
 		},
 	}
@@ -432,11 +431,11 @@ func TestResponses_EmptyOutputTyped(t *testing.T) {
 
 func TestRequestBuild_MarshalErrorsPropagated(t *testing.T) {
 	bad := map[string]any{"unserializable": make(chan int)}
-	req := &adkmodel.LLMRequest{
+	req := &llm.LLMRequest{
 		Model: "gpt-4o",
-		Contents: []*genai.Content{{
+		Contents: []*llm.Content{{
 			Role:  "user",
-			Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "t1", Name: "tool", Response: bad}}},
+			Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{ID: "t1", Name: "tool", Response: bad}}},
 		}},
 	}
 	for _, build := range []struct {
@@ -453,7 +452,7 @@ func TestRequestBuild_MarshalErrorsPropagated(t *testing.T) {
 			}
 		})
 	}
-	if _, err := toCanonicalToolCall(&genai.FunctionCall{ID: "c1", Name: "f", Args: bad}); err == nil {
+	if _, err := toCanonicalToolCall(&llm.FunctionCall{ID: "c1", Name: "f", Args: bad}); err == nil {
 		t.Fatal("expected marshal error from toCanonicalToolCall, got nil")
 	}
 }

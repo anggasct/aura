@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"image"
 	"image/gif"
 	"image/jpeg"
@@ -17,8 +18,6 @@ import (
 	"strings"
 
 	"golang.org/x/image/webp"
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/vision"
@@ -112,7 +111,7 @@ func parseVisionEnvelope(raw string) (visionEnvelope, error) {
 	return env, nil
 }
 
-func collectVisionImages(contents []*genai.Content) ([]VisionImage, error) {
+func collectVisionImages(contents []*llm.Content) ([]VisionImage, error) {
 	var images []VisionImage
 	for _, content := range contents {
 		if content == nil {
@@ -141,7 +140,7 @@ func collectVisionImages(contents []*genai.Content) ([]VisionImage, error) {
 	return images, nil
 }
 
-func visionImageFromFileData(part *genai.Part) (VisionImage, error) {
+func visionImageFromFileData(part *llm.Part) (VisionImage, error) {
 	uri := part.FileData.FileURI
 	if !strings.HasPrefix(uri, visionArtifactScheme) {
 		return VisionImage{}, newError(ErrorCodeProtocolInvalid, "", "", "file content reference is not supported")
@@ -175,7 +174,7 @@ func visionImageFromFileData(part *genai.Part) (VisionImage, error) {
 	}, nil
 }
 
-func hasVisionInput(contents []*genai.Content) bool {
+func hasVisionInput(contents []*llm.Content) bool {
 	for _, content := range contents {
 		if content == nil {
 			continue
@@ -402,7 +401,7 @@ func visionWireSizeOK(total, images, maxRequestBytes int64) error {
 	return nil
 }
 
-func (c *coreClient) resolveVisionImages(ctx context.Context, req *adkmodel.LLMRequest) error {
+func (c *coreClient) resolveVisionImages(ctx context.Context, req *llm.LLMRequest) error {
 	if ctx == nil {
 		return newError(ErrorCodeProtocolInvalid, "", "", "image resolution context is missing")
 	}
@@ -579,7 +578,7 @@ func rederiveVisionBytes(ctx context.Context, data []byte, mime string, limits V
 	return encoded, dstW, dstH, "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
-func applyResolvedImages(req *adkmodel.LLMRequest, images []VisionImage) {
+func applyResolvedImages(req *llm.LLMRequest, images []VisionImage) {
 	next := 0
 	for _, content := range req.Contents {
 		if content == nil {
@@ -592,7 +591,7 @@ func applyResolvedImages(req *adkmodel.LLMRequest, images []VisionImage) {
 			switch {
 			case part.FileData != nil && strings.HasPrefix(part.FileData.FileURI, visionArtifactScheme):
 				if next < len(images) && len(images[next].Data) > 0 {
-					part.InlineData = &genai.Blob{MIMEType: images[next].MIME, Data: images[next].Data}
+					part.InlineData = &llm.Blob{MIMEType: images[next].MIME, Data: images[next].Data}
 					part.FileData = nil
 				}
 				next++
@@ -616,7 +615,7 @@ func normalizeVisionDetail(detail string) string {
 	}
 }
 
-func PredicateVisionImages(req *adkmodel.LLMRequest) bool {
+func PredicateVisionImages(req *llm.LLMRequest) bool {
 	if req == nil {
 		return false
 	}

@@ -3,12 +3,10 @@ package operationtest
 import (
 	"context"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"slices"
 	"sync"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 type ModelCall struct {
@@ -19,14 +17,14 @@ type ModelCall struct {
 
 type ScriptedModel struct {
 	mu     sync.Mutex
-	script [][]*genai.Part
+	script [][]*llm.Part
 	calls  []ModelCall
 	next   int
 }
 
 func (m *ScriptedModel) Name() string { return "operation-model" }
 
-func (m *ScriptedModel) Play(script ...[]*genai.Part) {
+func (m *ScriptedModel) Play(script ...[]*llm.Part) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.script, m.next = script, 0
@@ -38,12 +36,12 @@ func (m *ScriptedModel) Calls() []ModelCall {
 	return slices.Clone(m.calls)
 }
 
-func CallOf(name string, args map[string]any) []*genai.Part {
-	return []*genai.Part{{FunctionCall: &genai.FunctionCall{Name: name, Args: args}}}
+func CallOf(name string, args map[string]any) []*llm.Part {
+	return []*llm.Part{{FunctionCall: &llm.FunctionCall{Name: name, Args: args}}}
 }
 
-func (m *ScriptedModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (m *ScriptedModel) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		var seen ModelCall
 		if req.Config != nil {
 			for _, declared := range req.Config.Tools {
@@ -69,16 +67,16 @@ func (m *ScriptedModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequ
 		}
 		m.mu.Lock()
 		m.calls = append(m.calls, seen)
-		parts := []*genai.Part{{Text: "done"}}
+		parts := []*llm.Part{{Text: "done"}}
 		if m.next < len(m.script) {
 			parts = m.script[m.next]
 		}
 		m.next++
 		m.mu.Unlock()
-		yield(&adkmodel.LLMResponse{
-			Content:       &genai.Content{Role: genai.RoleModel, Parts: parts},
+		yield(&llm.LLMResponse{
+			Content:       &llm.Content{Role: llm.RoleModel, Parts: parts},
 			TurnComplete:  true,
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 1, CandidatesTokenCount: 1, TotalTokenCount: 2},
+			UsageMetadata: &llm.UsageMetadata{PromptTokenCount: 1, CandidatesTokenCount: 1, TotalTokenCount: 2},
 		}, nil)
 	}
 }

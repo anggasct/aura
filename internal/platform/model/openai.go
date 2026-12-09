@@ -6,14 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/egress"
 )
@@ -26,15 +24,15 @@ type openaiCodec struct {
 
 func (c openaiCodec) protocol() string { return "openai_chat_compat" }
 
-func (openaiCodec) endpoint(baseURL string, req *adkmodel.LLMRequest, stream bool) string {
+func (openaiCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool) string {
 	return baseURL + "/v1/chat/completions"
 }
 
-func (c openaiCodec) buildRequest(_ context.Context, req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
+func (c openaiCodec) buildRequest(_ context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
 	return buildOpenAIRequest(req, stream, normalizeVisionDetail(c.detail))
 }
 
-func (openaiCodec) decodeResponse(_ context.Context, body []byte) (*adkmodel.LLMResponse, error) {
+func (openaiCodec) decodeResponse(_ context.Context, body []byte) (*llm.LLMResponse, error) {
 	return parseOpenAIResponse(body)
 }
 
@@ -118,7 +116,7 @@ func (a *OpenAIAdapter) withStreaming(supported bool) *OpenAIAdapter {
 	return a
 }
 
-func (a *OpenAIAdapter) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (a *OpenAIAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	return a.core.GenerateContent(ctx, req, stream)
 }
 
@@ -226,7 +224,7 @@ type openaiStreamToolCall struct {
 	Function openaiToolFunc `json:"function"`
 }
 
-func buildOpenAIRequest(req *adkmodel.LLMRequest, stream bool, detail ...string) ([]byte, error) {
+func buildOpenAIRequest(req *llm.LLMRequest, stream bool, detail ...string) ([]byte, error) {
 	imageDetail := "auto"
 	if len(detail) > 0 {
 		imageDetail = normalizeVisionDetail(detail[0])
@@ -276,7 +274,7 @@ func buildOpenAIRequest(req *adkmodel.LLMRequest, stream bool, detail ...string)
 	return json.Marshal(body)
 }
 
-func contentToOpenAIMessages(c *genai.Content, detail string) ([]openaiRequestMessage, error) {
+func contentToOpenAIMessages(c *llm.Content, detail string) ([]openaiRequestMessage, error) {
 	if c == nil {
 		return nil, nil
 	}
@@ -289,6 +287,9 @@ func contentToOpenAIMessages(c *genai.Content, detail string) ([]openaiRequestMe
 	var toolCalls []openaiToolCall
 	var toolResults []openaiRequestMessage
 	for _, p := range c.Parts {
+		if p == nil {
+			continue
+		}
 		switch {
 		case p.Text != "":
 			texts = append(texts, p.Text)
@@ -349,7 +350,7 @@ func hasImageSegment(segments []openaiContentPart) bool {
 	return false
 }
 
-func functionResponseToToolMessage(fr *genai.FunctionResponse) (openaiRequestMessage, error) {
+func functionResponseToToolMessage(fr *llm.FunctionResponse) (openaiRequestMessage, error) {
 	resp := []byte("{}")
 	if len(fr.Response) > 0 {
 		b, err := json.Marshal(fr.Response)
@@ -361,7 +362,7 @@ func functionResponseToToolMessage(fr *genai.FunctionResponse) (openaiRequestMes
 	return openaiRequestMessage{Role: "tool", ToolCallID: fr.ID, Content: string(resp)}, nil
 }
 
-func parseOpenAIResponse(body []byte) (*adkmodel.LLMResponse, error) {
+func parseOpenAIResponse(body []byte) (*llm.LLMResponse, error) {
 	var resp openaiResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("model: failed to parse openai response: %w", err)
@@ -370,9 +371,9 @@ func parseOpenAIResponse(body []byte) (*adkmodel.LLMResponse, error) {
 		return nil, codedError(ErrorCodeProtocolInvalid, nil, "model: openai response had no choices")
 	}
 	msg := resp.Choices[0].Message
-	c := &genai.Content{Role: "model"}
+	c := &llm.Content{Role: "model"}
 	if msg.Content != "" {
-		c.Parts = append(c.Parts, &genai.Part{Text: msg.Content})
+		c.Parts = append(c.Parts, &llm.Part{Text: msg.Content})
 	}
 	for _, tc := range msg.ToolCalls {
 		ct, err := fromOpenAIToolCall(tc)
@@ -383,9 +384,9 @@ func parseOpenAIResponse(body []byte) (*adkmodel.LLMResponse, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.Parts = append(c.Parts, &genai.Part{FunctionCall: fc})
+		c.Parts = append(c.Parts, &llm.Part{FunctionCall: fc})
 	}
-	return &adkmodel.LLMResponse{
+	return &llm.LLMResponse{
 		Content:       c,
 		UsageMetadata: openaiUsageToMetadata(resp.Usage),
 		ModelVersion:  resp.Model,
@@ -394,18 +395,18 @@ func parseOpenAIResponse(body []byte) (*adkmodel.LLMResponse, error) {
 	}, nil
 }
 
-func openaiUsageToMetadata(u *openaiUsage) *genai.GenerateContentResponseUsageMetadata {
+func openaiUsageToMetadata(u *openaiUsage) *llm.UsageMetadata {
 	if u == nil {
 		return nil
 	}
-	return &genai.GenerateContentResponseUsageMetadata{
+	return &llm.UsageMetadata{
 		PromptTokenCount:     u.PromptTokens,
 		CandidatesTokenCount: u.CompletionTokens,
 		TotalTokenCount:      u.TotalTokens,
 	}
 }
 
-func toCanonicalToolCall(fc *genai.FunctionCall) (ToolCall, error) {
+func toCanonicalToolCall(fc *llm.FunctionCall) (ToolCall, error) {
 	args := json.RawMessage("{}")
 	if len(fc.Args) > 0 {
 		b, err := json.Marshal(fc.Args)
@@ -417,14 +418,14 @@ func toCanonicalToolCall(fc *genai.FunctionCall) (ToolCall, error) {
 	return ToolCall{ID: fc.ID, Name: fc.Name, Arguments: args}, nil
 }
 
-func canonicalToFunctionCall(tc ToolCall) (*genai.FunctionCall, error) {
+func canonicalToFunctionCall(tc ToolCall) (*llm.FunctionCall, error) {
 	args := map[string]any{}
 	if len(bytes.TrimSpace(tc.Arguments)) > 0 {
 		if err := json.Unmarshal(tc.Arguments, &args); err != nil || args == nil {
 			return nil, fmt.Errorf("model: invalid tool call %q: %w", tc.Name, ErrInvalidToolCall)
 		}
 	}
-	return &genai.FunctionCall{ID: tc.ID, Name: tc.Name, Args: args}, nil
+	return &llm.FunctionCall{ID: tc.ID, Name: tc.Name, Args: args}, nil
 }
 
 func canonicalToOpenAIToolCall(tc ToolCall) openaiToolCall {
@@ -442,7 +443,7 @@ func fromOpenAIToolCall(tc openaiToolCall) (ToolCall, error) {
 	return ToolCall{ID: tc.ID, Name: tc.Function.Name, Arguments: raw}, nil
 }
 
-func toolParams(fd *genai.FunctionDeclaration) (json.RawMessage, error) {
+func toolParams(fd *llm.FunctionDeclaration) (json.RawMessage, error) {
 	if fd.ParametersJsonSchema != nil {
 		return json.Marshal(fd.ParametersJsonSchema)
 	}
@@ -452,7 +453,7 @@ func toolParams(fd *genai.FunctionDeclaration) (json.RawMessage, error) {
 	return nil, nil
 }
 
-func contentText(c *genai.Content) string {
+func contentText(c *llm.Content) string {
 	if c == nil {
 		return ""
 	}

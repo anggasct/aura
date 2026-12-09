@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -11,8 +12,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -27,30 +26,30 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker/toolbrokertest"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 type recordingBuiltins struct {
-	definitions []runtimeadk.BuiltinToolDefinition
-	forwarded   []runtimeadk.BuiltinToolRequest
+	definitions []harness.BuiltinToolDefinition
+	forwarded   []harness.BuiltinToolRequest
 }
 
-func (r *recordingBuiltins) Definitions() []runtimeadk.BuiltinToolDefinition {
+func (r *recordingBuiltins) Definitions() []harness.BuiltinToolDefinition {
 	return r.definitions
 }
 
-func (r *recordingBuiltins) Execute(_ context.Context, request *runtimeadk.BuiltinToolRequest) (runtimeadk.BuiltinToolResult, error) {
+func (r *recordingBuiltins) Execute(_ context.Context, request *harness.BuiltinToolRequest) (harness.BuiltinToolResult, error) {
 	r.forwarded = append(r.forwarded, *request)
-	return runtimeadk.BuiltinToolResult{Output: json.RawMessage(`{}`)}, nil
+	return harness.BuiltinToolResult{Output: json.RawMessage(`{}`)}, nil
 }
 
-func definitionsNamed(names ...string) []runtimeadk.BuiltinToolDefinition {
-	definitions := make([]runtimeadk.BuiltinToolDefinition, 0, len(names))
+func definitionsNamed(names ...string) []harness.BuiltinToolDefinition {
+	definitions := make([]harness.BuiltinToolDefinition, 0, len(names))
 	for _, name := range names {
-		definitions = append(definitions, runtimeadk.BuiltinToolDefinition{Name: name, Version: "v1"})
+		definitions = append(definitions, harness.BuiltinToolDefinition{Name: name, Version: "v1"})
 	}
 	return definitions
 }
@@ -104,7 +103,7 @@ func TestAgentStepBuiltinsExposeOnlyReadOnlyTools(t *testing.T) {
 			if err != nil {
 				t.Fatalf("newReadOnlyAgentStepTools: %v", err)
 			}
-			_, err = wrapper.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{ToolName: name, ToolVersion: "v1"})
+			_, err = wrapper.Execute(t.Context(), &harness.BuiltinToolRequest{ToolName: name, ToolVersion: "v1"})
 			if !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
 				t.Errorf("Execute(%s) = %v, want %s", name, err, toolbroker.ResultPolicyDenied)
 			}
@@ -121,7 +120,7 @@ func TestAgentStepBuiltinsExposeOnlyReadOnlyTools(t *testing.T) {
 			if err != nil {
 				t.Fatalf("newReadOnlyAgentStepTools: %v", err)
 			}
-			request := &runtimeadk.BuiltinToolRequest{ToolName: name, ToolVersion: "v1", Unattended: false}
+			request := &harness.BuiltinToolRequest{ToolName: name, ToolVersion: "v1", Unattended: false}
 			if _, err := wrapper.Execute(t.Context(), request); err != nil {
 				t.Fatalf("Execute(%s): %v", name, err)
 			}
@@ -206,7 +205,7 @@ func newStepExecutorRig(t *testing.T, stubs map[string]bool, steps []agentScript
 			return toolbroker.ToolResult{Output: json.RawMessage(`{"ok":true}`)}, nil
 		})
 	}
-	builtin, err := runtimeadk.NewBrokerExecutor(broker, capabilitytest.Host(t))
+	builtin, err := harness.NewBrokerExecutor(broker, capabilitytest.Host(t))
 	if err != nil {
 		t.Fatalf("NewBrokerExecutor: %v", err)
 	}
@@ -260,7 +259,7 @@ func TestAgentStepExecutorRefusesACallThatNeedsApprovalWithoutAsking(t *testing.
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newStepExecutorRig(t, map[string]bool{"web_search": true, "write_file": false}, []agentScriptStep{
-				{call: &genai.FunctionCall{Name: "web_search", Args: map[string]any{"query": "x"}}},
+				{call: &llm.FunctionCall{Name: "web_search", Args: map[string]any{"query": "x"}}},
 				{text: "answered without the tool"},
 			})
 			rig.run(t, tc.tainted, []string{"web_search"})

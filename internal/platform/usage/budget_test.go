@@ -4,18 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"sync"
 	"testing"
 
 	"github.com/anggasct/aura/internal/platform/fault"
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 type fakeLLM struct {
 	name  string
-	usage *genai.GenerateContentResponseUsageMetadata
+	usage *llm.UsageMetadata
 	err   error
 	calls int
 	mu    sync.Mutex
@@ -23,16 +22,16 @@ type fakeLLM struct {
 
 func (f *fakeLLM) Name() string { return f.name }
 
-func (f *fakeLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (f *fakeLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
 	f.mu.Lock()
 	f.calls++
 	f.mu.Unlock()
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		if f.err != nil {
 			yield(nil, f.err)
 			return
 		}
-		yield(&adkmodel.LLMResponse{UsageMetadata: f.usage, TurnComplete: true}, nil)
+		yield(&llm.LLMResponse{UsageMetadata: f.usage, TurnComplete: true}, nil)
 	}
 }
 
@@ -47,7 +46,7 @@ func budgetedLedger(t *testing.T, dailyCap int64) (*Ledger, *fakeLLM) {
 	l := newTestLedger(t, dailyCap, 10000000)
 	inner := &fakeLLM{
 		name: "fake",
-		usage: &genai.GenerateContentResponseUsageMetadata{
+		usage: &llm.UsageMetadata{
 			PromptTokenCount:     50,
 			CandidatesTokenCount: 100,
 		},
@@ -61,10 +60,10 @@ func TestBudgetedReservesAndSettles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello world"}}}},
+	req := &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello world"}}}},
 	}
-	var got *adkmodel.LLMResponse
+	var got *llm.LLMResponse
 	for resp, err := range b.GenerateContent(context.Background(), req, false) {
 		if err != nil {
 			t.Fatalf("GenerateContent: %v", err)
@@ -101,7 +100,7 @@ func TestBudgetedBlocksOnBudgetExhaustion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}}}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}}}
 	var sawErr error
 	for _, err := range b.GenerateContent(context.Background(), req, false) {
 		if err != nil {
@@ -123,7 +122,7 @@ func TestBudgetedSettlesEstimatedOnError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}}}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}}}
 	var sawErr error
 	for _, err := range b.GenerateContent(context.Background(), req, false) {
 		if err != nil {
@@ -154,7 +153,7 @@ func TestBudgetedNilLedgerPassthrough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != adkmodel.LLM(inner) {
+	if got != llm.LLM(inner) {
 		t.Errorf("nil ledger must return inner unchanged")
 	}
 }
@@ -172,7 +171,7 @@ func TestBudgetedConcurrentDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}}}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}}}
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 20)
@@ -206,20 +205,20 @@ func TestBudgetedConcurrentDispatch(t *testing.T) {
 
 type dbClosingLLM struct {
 	db    *sql.DB
-	usage *genai.GenerateContentResponseUsageMetadata
+	usage *llm.UsageMetadata
 	fail  error
 }
 
 func (f *dbClosingLLM) Name() string { return "saboteur" }
 
-func (f *dbClosingLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (f *dbClosingLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		_ = f.db.Close()
 		if f.fail != nil {
 			yield(nil, f.fail)
 			return
 		}
-		yield(&adkmodel.LLMResponse{UsageMetadata: f.usage, TurnComplete: true}, nil)
+		yield(&llm.LLMResponse{UsageMetadata: f.usage, TurnComplete: true}, nil)
 	}
 }
 
@@ -227,7 +226,7 @@ func TestBudgetedPropagatesSettlementFailure(t *testing.T) {
 	l, db := newTestLedgerWithDB(t, 1000000, 10000000)
 	inner := &dbClosingLLM{
 		db: db,
-		usage: &genai.GenerateContentResponseUsageMetadata{
+		usage: &llm.UsageMetadata{
 			PromptTokenCount:     10,
 			CandidatesTokenCount: 20,
 		},
@@ -236,7 +235,7 @@ func TestBudgetedPropagatesSettlementFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}}}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}}}
 
 	var sawErr error
 	for _, err := range b.GenerateContent(context.Background(), req, false) {
@@ -257,7 +256,7 @@ func TestBudgetedJoinsProviderAndSettlementErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}}}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}}}
 
 	var sawErr error
 	for _, err := range b.GenerateContent(context.Background(), req, false) {
@@ -279,9 +278,9 @@ type errAfterResponseLLM struct {
 
 func (f *errAfterResponseLLM) Name() string { return "err-after-response" }
 
-func (f *errAfterResponseLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+func (f *errAfterResponseLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		yield(&llm.LLMResponse{UsageMetadata: &llm.UsageMetadata{
 			PromptTokenCount:     10,
 			CandidatesTokenCount: 20,
 		}, TurnComplete: true}, nil)
@@ -297,10 +296,10 @@ func TestBudgetedErrorPathYieldsFinalResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}}}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}}}
 
 	var sawErr error
-	var errResp *adkmodel.LLMResponse
+	var errResp *llm.LLMResponse
 	for resp, err := range b.GenerateContent(context.Background(), req, false) {
 		if err != nil {
 			sawErr = err
@@ -322,9 +321,9 @@ type streamStopsLLM struct{}
 
 func (f *streamStopsLLM) Name() string { return "stream-stops" }
 
-func (f *streamStopsLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+func (f *streamStopsLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		yield(&llm.LLMResponse{UsageMetadata: &llm.UsageMetadata{
 			PromptTokenCount:     10,
 			CandidatesTokenCount: 20,
 		}, TurnComplete: false}, nil)
@@ -335,9 +334,9 @@ type noCompleteLLM struct{}
 
 func (f *noCompleteLLM) Name() string { return "no-complete" }
 
-func (f *noCompleteLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+func (f *noCompleteLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		yield(&llm.LLMResponse{UsageMetadata: &llm.UsageMetadata{
 			PromptTokenCount:     10,
 			CandidatesTokenCount: 20,
 		}, TurnComplete: false}, nil)
@@ -350,7 +349,7 @@ func TestBudgetedConsumerStopSettlesConservative(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}}}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}}}
 	for resp := range b.GenerateContent(context.Background(), req, false) {
 		_ = resp
 		break
@@ -377,7 +376,7 @@ func TestBudgetedCleanExhaustionWithoutCompleteSettlesConservative(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}}}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}}}
 	for range b.GenerateContent(context.Background(), req, false) {
 	}
 
@@ -398,7 +397,7 @@ func TestBudgetedCleanExhaustionWithoutCompleteSettlesConservative(t *testing.T)
 
 func TestBudgetedSettlesCacheAndReasoningTokens(t *testing.T) {
 	l, inner := budgetedLedger(t, 1000000)
-	inner.usage = &genai.GenerateContentResponseUsageMetadata{
+	inner.usage = &llm.UsageMetadata{
 		PromptTokenCount:        50,
 		CandidatesTokenCount:    100,
 		CachedContentTokenCount: 30,
@@ -408,7 +407,7 @@ func TestBudgetedSettlesCacheAndReasoningTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}}}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}}}
 	for range b.GenerateContent(context.Background(), req, false) {
 	}
 
@@ -436,7 +435,7 @@ func TestBudgetedCancelledContextBlocksDispatch(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}}}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}}}
 
 	var sawErr error
 	for _, err := range b.GenerateContent(ctx, req, false) {
@@ -458,7 +457,7 @@ func TestBudgetedIdempotentReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}}}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}}}
 	ctx := WithInvocation(context.Background(), "inv-replay", 0)
 
 	for range 2 {
@@ -486,16 +485,16 @@ func TestBudgetedIdempotentReplay(t *testing.T) {
 }
 
 func TestEstimateInputTokensAccountsAllParts(t *testing.T) {
-	textOnly, err := estimateInputTokens(&adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}},
+	textOnly, err := estimateInputTokens(&llm.LLMRequest{
+		Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}},
 	}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	withInline, err := estimateInputTokens(&adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{
+	withInline, err := estimateInputTokens(&llm.LLMRequest{
+		Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{
 			{Text: "hello"},
-			{InlineData: &genai.Blob{Data: make([]byte, 4000), MIMEType: "image/png"}},
+			{InlineData: &llm.Blob{Data: make([]byte, 4000), MIMEType: "image/png"}},
 		}}},
 	}, true)
 	if err != nil {
@@ -510,9 +509,9 @@ func TestEstimateInputTokensAccountsAllParts(t *testing.T) {
 }
 
 func TestEstimateInputTokensRejectsFileDataUnderCap(t *testing.T) {
-	req := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{
-			{FileData: &genai.FileData{FileURI: "gs://bucket/big.mp4", MIMEType: "video/mp4"}},
+	req := &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{
+			{FileData: &llm.FileData{FileURI: "gs://bucket/big.mp4", MIMEType: "video/mp4"}},
 		}}},
 	}
 	if _, err := estimateInputTokens(req, true); err == nil {
@@ -529,8 +528,8 @@ func TestBudgetedRejectsFileDataUnderCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{
-		{FileData: &genai.FileData{FileURI: "gs://bucket/media.png", MIMEType: "image/png"}},
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{
+		{FileData: &llm.FileData{FileURI: "gs://bucket/media.png", MIMEType: "image/png"}},
 	}}}}
 	var sawErr error
 	for _, err := range b.GenerateContent(context.Background(), req, false) {
@@ -551,7 +550,7 @@ func TestBudgetedRejectsFileDataUnderCap(t *testing.T) {
 
 func TestBudgetedAttributesSpendToPersona(t *testing.T) {
 	l, inner := budgetedLedger(t, 1000000)
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}}}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}}}
 	for _, agentID := range []string{"kuma", "kuma", "main", ""} {
 		b, err := NewBudgeted(inner, l, "primary", &Attribution{AgentID: agentID}, nil)
 		if err != nil {
@@ -592,14 +591,14 @@ type partialThenFinalLLM struct {
 
 func (f *partialThenFinalLLM) Name() string { return "partial-then-final" }
 
-func (f *partialThenFinalLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (f *partialThenFinalLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		if stream {
 			for range f.partials {
-				partial := &adkmodel.LLMResponse{
-					Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "x"}}},
+				partial := &llm.LLMResponse{
+					Content: &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: "x"}}},
 					Partial: true,
-					UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+					UsageMetadata: &llm.UsageMetadata{
 						PromptTokenCount:     50,
 						CandidatesTokenCount: 100,
 					},
@@ -609,9 +608,9 @@ func (f *partialThenFinalLLM) GenerateContent(_ context.Context, _ *adkmodel.LLM
 				}
 			}
 		}
-		yield(&adkmodel.LLMResponse{
-			Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "x"}}},
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+		yield(&llm.LLMResponse{
+			Content: &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: "x"}}},
+			UsageMetadata: &llm.UsageMetadata{
 				PromptTokenCount:     50,
 				CandidatesTokenCount: 100,
 			},
@@ -635,8 +634,8 @@ func TestBudgetedSettlesStreamedResponseOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := &adkmodel.LLMRequest{
-				Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello world"}}}},
+			req := &llm.LLMRequest{
+				Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello world"}}}},
 			}
 
 			for _, err := range b.GenerateContent(context.Background(), req, tc.stream) {

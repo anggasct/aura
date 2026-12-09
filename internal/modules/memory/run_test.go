@@ -1,12 +1,9 @@
 package memory
 
 import (
+	"github.com/anggasct/aura/internal/platform/llm"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/adk/v2/session"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -21,11 +18,11 @@ const (
 	promptOfTurn = "summarize this week's releases"
 )
 
-func runEvent(t *testing.T, sequence uint64, author string, content *genai.Content) turn.Event {
+func runEvent(t *testing.T, sequence uint64, author string, content *llm.Content) turn.Event {
 	t.Helper()
-	event, err := turnstore.RuntimeEventFromADK(runSession, "turn-1", &session.Event{
+	event, err := turnstore.RuntimeEventFromADK(runSession, "turn-1", &llm.Event{
 		ID: "run-event", Author: author, Timestamp: time.Date(2026, 9, 12, 21, 0, int(sequence), 0, time.UTC),
-		LLMResponse: adkmodel.LLMResponse{Content: content},
+		LLMResponse: llm.LLMResponse{Content: content},
 	})
 	if err != nil {
 		t.Fatalf("RuntimeEventFromADK: %v", err)
@@ -38,10 +35,10 @@ func runEvent(t *testing.T, sequence uint64, author string, content *genai.Conte
 func toolRun(t *testing.T) []turn.Event {
 	t.Helper()
 	return []turn.Event{
-		runEvent(t, 1, "user", &genai.Content{Role: "user", Parts: []*genai.Part{{Text: promptOfTurn}}}),
-		runEvent(t, 2, "aura", &genai.Content{Role: "model", Parts: []*genai.Part{{Text: statusLine}, {FunctionCall: &genai.FunctionCall{ID: "c1", Name: "web_fetch", Args: map[string]any{"url": "https://example.com"}}}}}),
-		runEvent(t, 3, "aura", &genai.Content{Role: "user", Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "web_fetch", Response: map[string]any{"output": pageContent}}}}}),
-		runEvent(t, 4, "aura", &genai.Content{Role: "model", Parts: []*genai.Part{{Text: finalAnswer}}}),
+		runEvent(t, 1, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: promptOfTurn}}}),
+		runEvent(t, 2, "aura", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: statusLine}, {FunctionCall: &llm.FunctionCall{ID: "c1", Name: "web_fetch", Args: map[string]any{"url": "https://example.com"}}}}}),
+		runEvent(t, 3, "aura", &llm.Content{Role: "user", Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{ID: "c1", Name: "web_fetch", Response: map[string]any{"output": pageContent}}}}}),
+		runEvent(t, 4, "aura", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: finalAnswer}}}),
 	}
 }
 
@@ -89,8 +86,8 @@ func TestRunSessionsProjectOnlyTheFinalOutput(t *testing.T) {
 		store := newFakeDocumentStore()
 		service := testServiceWithStore(store)
 		events := []turn.Event{
-			runEvent(t, 5, "aura", &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "Part one."}}}),
-			runEvent(t, 6, "aura", &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "Part two."}}}),
+			runEvent(t, 5, "aura", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "Part one."}}}),
+			runEvent(t, 6, "aura", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "Part two."}}}),
 		}
 		if err := NewTurnHook(service, nil, nil, nil).AfterTurn(t.Context(), scheduledRequest(), events); err != nil {
 			t.Fatalf("AfterTurn: %v", err)

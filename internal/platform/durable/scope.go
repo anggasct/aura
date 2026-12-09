@@ -81,6 +81,10 @@ func (s *TurnScope) Invocation() Invocation {
 	return s.inv
 }
 
+func (s *TurnScope) Prefix() string {
+	return s.prefix
+}
+
 func (s *TurnScope) NextModelCall() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

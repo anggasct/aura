@@ -3,15 +3,13 @@ package goals_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/platform/configkit"
@@ -132,8 +130,8 @@ type fakePlannerLLM struct {
 
 func (l *fakePlannerLLM) Name() string { return l.name }
 
-func (l *fakePlannerLLM) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (l *fakePlannerLLM) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		if req != nil {
 			for _, c := range req.Contents {
 				for _, p := range c.Parts {
@@ -141,12 +139,12 @@ func (l *fakePlannerLLM) GenerateContent(_ context.Context, req *adkmodel.LLMReq
 				}
 			}
 		}
-		yield(&adkmodel.LLMResponse{
-			Content: &genai.Content{
+		yield(&llm.LLMResponse{
+			Content: &llm.Content{
 				Role:  "model",
-				Parts: []*genai.Part{{Text: l.response}},
+				Parts: []*llm.Part{{Text: l.response}},
 			},
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+			UsageMetadata: &llm.UsageMetadata{
 				PromptTokenCount:     l.inTokens,
 				CandidatesTokenCount: l.outTokens,
 				TotalTokenCount:      l.inTokens + l.outTokens,
@@ -439,7 +437,7 @@ func TestModelPlannerBillingFramingCapAndMonotonicTaint(t *testing.T) {
 		response:  `{"action":"replan","summary":"Email ops about drop","plan":{"summary":"Send email alert","workflows":[{"slot_name":"notify","spec":{"goal":"email ops"}}],"allowed_tools":["web_fetch","email_send"],"allowed_recipients":["ops@example.com"],"allowed_domains":["vendor.example.com"],"max_runs":5,"max_steps_per_run":5}}`,
 	}
 	mp, err := goals.NewModelPlanner(&goals.ModelPlannerDeps{
-		ResolveModel: func(context.Context, string) (adkmodel.LLM, string, error) {
+		ResolveModel: func(context.Context, string) (llm.LLM, string, error) {
 			return fakeLLM, "primary", nil
 		},
 		Ledger: ledger,
@@ -566,7 +564,7 @@ func TestModelPlannerBillingFramingCapAndMonotonicTaint(t *testing.T) {
 
 	oversizedLLM := &fakePlannerLLM{name: "gpt-test", response: strings.Repeat("a", 70*1024)}
 	cappedPlanner, err := goals.NewModelPlanner(&goals.ModelPlannerDeps{
-		ResolveModel: func(context.Context, string) (adkmodel.LLM, string, error) {
+		ResolveModel: func(context.Context, string) (llm.LLM, string, error) {
 			return oversizedLLM, "primary", nil
 		},
 	})
@@ -932,7 +930,7 @@ func TestReconcilerRound2RegressionFixes(t *testing.T) {
 		response: "Here is my decision for {goal}:\n```json\n{\"action\":\"noop\",\"summary\":\"all good\"}\n```\nDone.",
 	}
 	mp, err := goals.NewModelPlanner(&goals.ModelPlannerDeps{
-		ResolveModel: func(context.Context, string) (adkmodel.LLM, string, error) {
+		ResolveModel: func(context.Context, string) (llm.LLM, string, error) {
 			return proseLLM, "primary", nil
 		},
 	})

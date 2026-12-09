@@ -7,10 +7,8 @@ import (
 	"iter"
 	"log/slog"
 	"strings"
-	"sync/atomic"
 
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
+	"github.com/anggasct/aura/internal/platform/llm"
 )
 
 const defaultMaxOutputBound = 4096
@@ -71,15 +69,14 @@ func mergeAttribution(ctx context.Context, base *Attribution) Attribution {
 }
 
 type Budgeted struct {
-	inner             adkmodel.LLM
+	inner             llm.LLM
 	ledger            *Ledger
 	modelDefinitionID string
 	attribution       Attribution
 	logger            *slog.Logger
-	attempts          atomic.Int64
 }
 
-func NewBudgeted(inner adkmodel.LLM, ledger *Ledger, modelDefinitionID string, attribution *Attribution, logger *slog.Logger) (adkmodel.LLM, error) {
+func NewBudgeted(inner llm.LLM, ledger *Ledger, modelDefinitionID string, attribution *Attribution, logger *slog.Logger) (llm.LLM, error) {
 	if inner == nil {
 		return nil, codedError(ErrorCodeInvalidArgument, "usage: inner model must not be nil", nil)
 	}
@@ -103,8 +100,8 @@ func (b *Budgeted) Name() string {
 	return b.inner.Name()
 }
 
-func (b *Budgeted) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (b *Budgeted) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		invocationID, attempt, err := b.resolveInvocation(ctx)
 		if err != nil {
 			yield(nil, err)
@@ -133,7 +130,7 @@ func (b *Budgeted) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest
 			return
 		}
 
-		var final *adkmodel.LLMResponse
+		var final *llm.LLMResponse
 		for resp, err := range b.inner.GenerateContent(ctx, req, stream) {
 			if err != nil {
 				last := resp
@@ -168,7 +165,7 @@ func (b *Budgeted) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest
 	}
 }
 
-func settleForResponse(reservationID string, resp *adkmodel.LLMResponse) *SettleRequest {
+func settleForResponse(reservationID string, resp *llm.LLMResponse) *SettleRequest {
 	if resp == nil {
 		return &SettleRequest{ReservationID: reservationID}
 	}
@@ -201,11 +198,6 @@ func (b *Budgeted) resolveInvocation(ctx context.Context) (invocationID string, 
 	if id, attempt, ok := invocationFrom(ctx); ok {
 		return id, attempt, nil
 	}
-	if carrier, ok := ctx.(invocationCarrier); ok {
-		if id := carrier.InvocationID(); id != "" {
-			return id, int(b.attempts.Add(1)), nil
-		}
-	}
 	id, err := randomID()
 	if err != nil {
 		return "", 0, err
@@ -213,7 +205,7 @@ func (b *Budgeted) resolveInvocation(ctx context.Context) (invocationID string, 
 	return id, 0, nil
 }
 
-func estimateInputTokens(req *adkmodel.LLMRequest, strict bool) (int64, error) {
+func estimateInputTokens(req *llm.LLMRequest, strict bool) (int64, error) {
 	if req == nil {
 		return 0, nil
 	}
@@ -233,7 +225,7 @@ func estimateInputTokens(req *adkmodel.LLMRequest, strict bool) (int64, error) {
 	return int64((chars + 3) / 4), nil
 }
 
-func partSize(part *genai.Part, strict bool) (int, error) {
+func partSize(part *llm.Part, strict bool) (int, error) {
 	if part == nil {
 		return 0, nil
 	}
@@ -246,18 +238,6 @@ func partSize(part *genai.Part, strict bool) (int, error) {
 	}
 	if part.InlineData != nil {
 		size += len(part.InlineData.Data)
-	}
-	if part.ExecutableCode != nil {
-		size += len(part.ExecutableCode.Code)
-	}
-	if part.CodeExecutionResult != nil {
-		size += len(part.CodeExecutionResult.Output)
-	}
-	if part.ToolCall != nil {
-		size += jsonSize(part.ToolCall)
-	}
-	if part.ToolResponse != nil {
-		size += jsonSize(part.ToolResponse)
 	}
 	size += len(part.ThoughtSignature)
 	if part.PartMetadata != nil {
@@ -279,7 +259,7 @@ func jsonSize(v any) int {
 	return 0
 }
 
-func requestedMaxOutput(req *adkmodel.LLMRequest) int64 {
+func requestedMaxOutput(req *llm.LLMRequest) int64 {
 	if req != nil && req.Config != nil && req.Config.MaxOutputTokens > 0 {
 		return int64(req.Config.MaxOutputTokens)
 	}

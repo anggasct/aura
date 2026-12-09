@@ -10,7 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -76,7 +76,7 @@ func TestBuildRelaysAnEffectfulToolRequestToTheTurnSubscriber(t *testing.T) {
 	}()
 	model.awaitFirstCall(t)
 
-	if _, err := b.builtin.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	if _, err := b.builtin.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID: "call-write", TurnID: liveEventsTurn, SessionID: liveEventsSession, PrincipalID: liveEventsPrincipal,
 		PrincipalClass: principal.ClassTrusted, AgentID: "desk", ToolName: "write_file", ToolVersion: "v1",
 		Arguments: json.RawMessage(`{"path":"out.txt","content":"hello"}`), Capabilities: []string{"workspace-write"},

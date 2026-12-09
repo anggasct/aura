@@ -2,25 +2,23 @@ package usage
 
 import (
 	"context"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"testing"
 	"time"
 
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
-
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 )
 
 type fixedMetadataModel struct {
-	resp *adkmodel.LLMResponse
+	resp *llm.LLMResponse
 }
 
 func (m *fixedMetadataModel) Name() string { return "adaptive" }
 
-func (m *fixedMetadataModel) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (m *fixedMetadataModel) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		yield(m.resp, nil)
 	}
 }
@@ -55,10 +53,10 @@ func TestBudgetedSettlesAgainstActualModelDefinitionID(t *testing.T) {
 		t.Fatalf("NewLedger: %v", err)
 	}
 	inner := &fixedMetadataModel{
-		resp: &adkmodel.LLMResponse{
-			Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "ok"}}},
+		resp: &llm.LLMResponse{
+			Content:      &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: "ok"}}},
 			TurnComplete: true,
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+			UsageMetadata: &llm.UsageMetadata{
 				PromptTokenCount:     100,
 				CandidatesTokenCount: 50,
 			},
@@ -69,8 +67,8 @@ func TestBudgetedSettlesAgainstActualModelDefinitionID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewBudgeted: %v", err)
 	}
-	for _, err := range wrapped.GenerateContent(t.Context(), &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: "hi"}}}},
+	for _, err := range wrapped.GenerateContent(t.Context(), &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "hi"}}}},
 	}, false) {
 		if err != nil {
 			t.Fatalf("GenerateContent: %v", err)

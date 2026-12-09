@@ -3,22 +3,20 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 type finishCase struct {
 	name       string
 	stream     bool
 	body       string
-	build      func(url string) adkmodel.LLM
-	wantFinish genai.FinishReason
+	build      func(url string) llm.LLM
+	wantFinish llm.FinishReason
 	wantText   string
 	wantTokens int32
 }
@@ -31,18 +29,18 @@ func sseBody(events ...string) string {
 	return b.String()
 }
 
-func finishAdapters() map[string]func(url string) adkmodel.LLM {
-	return map[string]func(url string) adkmodel.LLM{
-		"anthropic": func(url string) adkmodel.LLM {
+func finishAdapters() map[string]func(url string) llm.LLM {
+	return map[string]func(url string) llm.LLM{
+		"anthropic": func(url string) llm.LLM {
 			return newAnthropicAdapter(nil, "claude", url, "key", 0, 0)
 		},
-		"openai": func(url string) adkmodel.LLM {
+		"openai": func(url string) llm.LLM {
 			return newOpenAIAdapter(nil, "gpt", url, "key", 0, 0)
 		},
-		"responses": func(url string) adkmodel.LLM {
+		"responses": func(url string) llm.LLM {
 			return newOpenAIResponsesAdapter(nil, "gpt", url, "key", 0, 0)
 		},
-		"gemini": func(url string) adkmodel.LLM {
+		"gemini": func(url string) llm.LLM {
 			return newGeminiAdapter(nil, "gemini", url, "key", 0, 0)
 		},
 	}
@@ -55,7 +53,7 @@ func TestAdaptersReportFinishReason(t *testing.T) {
 			name:       "anthropic non-stream max tokens",
 			build:      adapters["anthropic"],
 			body:       `{"model":"m","content":[{"type":"text","text":"cut"}],"stop_reason":"max_tokens","usage":{"input_tokens":2,"output_tokens":3}}`,
-			wantFinish: genai.FinishReasonMaxTokens,
+			wantFinish: llm.FinishReasonMaxTokens,
 			wantText:   "cut",
 			wantTokens: 5,
 		},
@@ -63,7 +61,7 @@ func TestAdaptersReportFinishReason(t *testing.T) {
 			name:       "anthropic non-stream end turn",
 			build:      adapters["anthropic"],
 			body:       `{"model":"m","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":3}}`,
-			wantFinish: genai.FinishReasonStop,
+			wantFinish: llm.FinishReasonStop,
 			wantText:   "done",
 			wantTokens: 5,
 		},
@@ -78,7 +76,7 @@ func TestAdaptersReportFinishReason(t *testing.T) {
 				`{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":3}}`,
 				`{"type":"message_stop"}`,
 			),
-			wantFinish: genai.FinishReasonMaxTokens,
+			wantFinish: llm.FinishReasonMaxTokens,
 			wantText:   "cut",
 			wantTokens: 5,
 		},
@@ -86,7 +84,7 @@ func TestAdaptersReportFinishReason(t *testing.T) {
 			name:       "openai non-stream length",
 			build:      adapters["openai"],
 			body:       `{"model":"m","choices":[{"message":{"role":"assistant","content":"cut"},"finish_reason":"length"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`,
-			wantFinish: genai.FinishReasonMaxTokens,
+			wantFinish: llm.FinishReasonMaxTokens,
 			wantText:   "cut",
 			wantTokens: 5,
 		},
@@ -94,7 +92,7 @@ func TestAdaptersReportFinishReason(t *testing.T) {
 			name:       "openai non-stream stop",
 			build:      adapters["openai"],
 			body:       `{"model":"m","choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`,
-			wantFinish: genai.FinishReasonStop,
+			wantFinish: llm.FinishReasonStop,
 			wantText:   "done",
 			wantTokens: 5,
 		},
@@ -109,7 +107,7 @@ func TestAdaptersReportFinishReason(t *testing.T) {
 				`{"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`,
 				`[DONE]`,
 			),
-			wantFinish: genai.FinishReasonMaxTokens,
+			wantFinish: llm.FinishReasonMaxTokens,
 			wantText:   "cut",
 			wantTokens: 5,
 		},
@@ -117,7 +115,7 @@ func TestAdaptersReportFinishReason(t *testing.T) {
 			name:       "responses non-stream incomplete",
 			build:      adapters["responses"],
 			body:       `{"model":"m","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","content":[{"type":"output_text","text":"cut"}]}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}`,
-			wantFinish: genai.FinishReasonMaxTokens,
+			wantFinish: llm.FinishReasonMaxTokens,
 			wantText:   "cut",
 			wantTokens: 5,
 		},
@@ -130,7 +128,7 @@ func TestAdaptersReportFinishReason(t *testing.T) {
 				`{"type":"response.output_text.delta","delta":"t"}`,
 				`{"type":"response.incomplete","response":{"model":"m","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","content":[{"type":"output_text","text":"cut"}]}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}`,
 			),
-			wantFinish: genai.FinishReasonMaxTokens,
+			wantFinish: llm.FinishReasonMaxTokens,
 			wantText:   "cut",
 			wantTokens: 5,
 		},
@@ -141,7 +139,7 @@ func TestAdaptersReportFinishReason(t *testing.T) {
 			body: sseBody(
 				`{"type":"response.completed","response":{"model":"m","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}`,
 			),
-			wantFinish: genai.FinishReasonStop,
+			wantFinish: llm.FinishReasonStop,
 			wantText:   "done",
 			wantTokens: 5,
 		},
@@ -149,7 +147,7 @@ func TestAdaptersReportFinishReason(t *testing.T) {
 			name:       "gemini non-stream max tokens",
 			build:      adapters["gemini"],
 			body:       `{"candidates":[{"content":{"parts":[{"text":"cut"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":3,"totalTokenCount":5}}`,
-			wantFinish: genai.FinishReasonMaxTokens,
+			wantFinish: llm.FinishReasonMaxTokens,
 			wantText:   "cut",
 			wantTokens: 5,
 		},
@@ -161,7 +159,7 @@ func TestAdaptersReportFinishReason(t *testing.T) {
 				`{"candidates":[{"content":{"parts":[{"text":"cu"}]}}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":1,"totalTokenCount":3}}`,
 				`{"candidates":[{"content":{"parts":[{"text":"t"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":3,"totalTokenCount":5}}`,
 			),
-			wantFinish: genai.FinishReasonMaxTokens,
+			wantFinish: llm.FinishReasonMaxTokens,
 			wantText:   "cut",
 			wantTokens: 5,
 		},

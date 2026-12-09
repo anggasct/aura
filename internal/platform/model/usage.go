@@ -1,10 +1,9 @@
 package model
 
 import (
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"sync"
-
-	adkmodel "google.golang.org/adk/v2/model"
 )
 
 type UsageAccumulator struct {
@@ -24,7 +23,7 @@ func (a *UsageAccumulator) Add(u Usage) {
 	a.output += u.OutputTokens
 }
 
-func (a *UsageAccumulator) AddResponse(r *adkmodel.LLMResponse) {
+func (a *UsageAccumulator) AddResponse(r *llm.LLMResponse) {
 	a.Add(UsageFromResponse(r))
 }
 
@@ -40,8 +39,8 @@ func (a *UsageAccumulator) Reset() {
 	a.input, a.output = 0, 0
 }
 
-func (a *UsageAccumulator) Track(seq iter.Seq2[*adkmodel.LLMResponse, error]) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (a *UsageAccumulator) Track(seq iter.Seq2[*llm.LLMResponse, error]) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		for response, err := range seq {
 			if response != nil {
 				a.AddResponse(response)
@@ -53,7 +52,7 @@ func (a *UsageAccumulator) Track(seq iter.Seq2[*adkmodel.LLMResponse, error]) it
 	}
 }
 
-func UsageFromResponse(r *adkmodel.LLMResponse) Usage {
+func UsageFromResponse(r *llm.LLMResponse) Usage {
 	if r == nil || r.UsageMetadata == nil {
 		return Usage{}
 	}

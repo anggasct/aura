@@ -20,7 +20,7 @@ func TestPackageStaysOnPorts(t *testing.T) {
 	}
 	denied := []string{
 		"github.com/anggasct/aura/internal/platform/model",
-		"github.com/anggasct/aura/internal/platform/turn/adk",
+		"github.com/anggasct/aura/internal/platform/turn/harness",
 		"github.com/anggasct/aura/internal/platform/turn/engine",
 	}
 	set := token.NewFileSet()

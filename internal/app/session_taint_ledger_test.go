@@ -4,12 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
-
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/knowledge/knowledgetest"
@@ -23,12 +22,12 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
-func runTaintSurfaceTurn(t *testing.T, executor *runtimeadk.ADKExecutor, events turnstore.EventStore, model *operationtest.ScriptedModel, req *turn.TurnRequest, script ...[]*genai.Part) []operationtest.ModelCall {
+func runTaintSurfaceTurn(t *testing.T, executor *harness.Executor, events turnstore.EventStore, model *operationtest.ScriptedModel, req *turn.TurnRequest, script ...[]*llm.Part) []operationtest.ModelCall {
 	t.Helper()
 	before := len(model.Calls())
 	model.Play(script...)
@@ -49,7 +48,7 @@ func runTaintSurfaceTurn(t *testing.T, executor *runtimeadk.ADKExecutor, events 
 	return model.Calls()[before:]
 }
 
-func seedCronJobForTaintTest(t *testing.T, rig *registryRig, model *operationtest.ScriptedModel, executor *runtimeadk.ADKExecutor, events turnstore.EventStore) string {
+func seedCronJobForTaintTest(t *testing.T, rig *registryRig, model *operationtest.ScriptedModel, executor *harness.Executor, events turnstore.EventStore) string {
 	t.Helper()
 	req := &turn.TurnRequest{
 		TurnID: "turn-seed-job", SessionID: operationtest.SessionID, PrincipalID: operationtest.OwnerID,
@@ -84,13 +83,13 @@ func TestExecutorTracksContentTaint(t *testing.T) {
 		t.Fatalf("RegisterTool: %v", err)
 	}
 	model := &operationtest.ScriptedModel{}
-	builtin, err := runtimeadk.NewBrokerExecutor(rig.Broker, capabilitytest.Host(t))
+	builtin, err := harness.NewBrokerExecutor(rig.Broker, capabilitytest.Host(t))
 	if err != nil {
 		t.Fatalf("NewBrokerExecutor: %v", err)
 	}
-	executor, err := runtimeadk.NewADKExecutor(
+	executor, err := harness.NewExecutor(
 		"aura", "operation-model", auramodel.Set{"operation-model": model}, turnstore.NewSessionService(rig.DB), builtin, nil, slog.New(slog.DiscardHandler),
-		runtimeadk.WithBuiltinToolExecutor(builtin),
+		harness.WithBuiltinToolExecutor(builtin),
 	)
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)
@@ -242,17 +241,17 @@ func TestTaintedConversationCannotSaveARoutine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agent registry: %v", err)
 	}
-	builtin, err := runtimeadk.NewBrokerExecutor(rig.Broker, capabilitytest.Host(t))
+	builtin, err := harness.NewBrokerExecutor(rig.Broker, capabilitytest.Host(t))
 	if err != nil {
 		t.Fatalf("NewBrokerExecutor: %v", err)
 	}
-	port := runtimeadk.NewOperationPort()
+	port := harness.NewOperationPort()
 	model := &operationtest.ScriptedModel{}
-	executor, err := runtimeadk.NewADKExecutor(
+	executor, err := harness.NewExecutor(
 		"aura", "operation-model", auramodel.Set{"operation-model": model}, turnstore.NewSessionService(rig.DB), builtin, nil, slog.New(slog.DiscardHandler),
-		runtimeadk.WithAgentResolver(registry, func(string) (string, error) { return "operation-model", nil }),
-		runtimeadk.WithBuiltinToolExecutor(builtin),
-		runtimeadk.WithOperations(port),
+		harness.WithAgentResolver(registry, func(string) (string, error) { return "operation-model", nil }),
+		harness.WithBuiltinToolExecutor(builtin),
+		harness.WithOperations(port),
 	)
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)

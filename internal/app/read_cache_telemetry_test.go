@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"slices"
@@ -13,8 +14,6 @@ import (
 
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -205,16 +204,16 @@ type stubTelemetryLLM struct {
 
 func (s *stubTelemetryLLM) Name() string { return s.name }
 
-func (s *stubTelemetryLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (s *stubTelemetryLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		if s.fail {
 			yield(nil, errors.New("upstream unavailable"))
 			return
 		}
-		yield(&adkmodel.LLMResponse{
-			Content: &genai.Content{
+		yield(&llm.LLMResponse{
+			Content: &llm.Content{
 				Role:  "model",
-				Parts: []*genai.Part{genai.NewPartFromText("ok")},
+				Parts: []*llm.Part{llm.NewPartFromText("ok")},
 			},
 		}, nil)
 	}
@@ -278,8 +277,8 @@ func TestAdaptiveRoutingProductionTelemetryWiring(t *testing.T) {
 		t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
 	}
 
-	req := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{genai.NewPartFromText("hi")}}},
+	req := &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{llm.NewPartFromText("hi")}}},
 	}
 	run := func(ctx context.Context) {
 		for _, genErr := range adapter.GenerateContent(ctx, req, false) {

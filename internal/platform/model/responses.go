@@ -5,14 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/egress"
 )
@@ -26,15 +24,15 @@ type openAIResponsesCodec struct {
 
 func (c openAIResponsesCodec) protocol() string { return "openai_responses" }
 
-func (openAIResponsesCodec) endpoint(baseURL string, req *adkmodel.LLMRequest, stream bool) string {
+func (openAIResponsesCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool) string {
 	return baseURL + "/v1/responses"
 }
 
-func (c openAIResponsesCodec) buildRequest(ctx context.Context, req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
+func (c openAIResponsesCodec) buildRequest(ctx context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
 	return buildOpenAIResponsesRequest(ctx, req, stream, c.deferredTools)
 }
 
-func (c openAIResponsesCodec) decodeResponse(ctx context.Context, body []byte) (*adkmodel.LLMResponse, error) {
+func (c openAIResponsesCodec) decodeResponse(ctx context.Context, body []byte) (*llm.LLMResponse, error) {
 	return parseOpenAIResponsesResponse(ctx, body, c.deferredTools)
 }
 
@@ -114,7 +112,7 @@ func (a *OpenAIResponsesAdapter) withDeferredTools(enabled bool) *OpenAIResponse
 	return a
 }
 
-func (a *OpenAIResponsesAdapter) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (a *OpenAIResponsesAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	return a.core.GenerateContent(ctx, req, stream)
 }
 
@@ -158,7 +156,7 @@ type openAIResponsesTool struct {
 	DeferLoading bool            `json:"defer_loading,omitempty"`
 }
 
-func buildOpenAIResponsesRequest(ctx context.Context, req *adkmodel.LLMRequest, stream, deferredEnabled bool) ([]byte, error) {
+func buildOpenAIResponsesRequest(ctx context.Context, req *llm.LLMRequest, stream, deferredEnabled bool) ([]byte, error) {
 	deferred, catalog := activeDeferredTools(ctx, req, deferredEnabled)
 	body := openAIResponsesRequest{Model: req.Model, Stream: stream}
 	if req.Config != nil {
@@ -218,7 +216,7 @@ func buildOpenAIResponsesRequest(ctx context.Context, req *adkmodel.LLMRequest, 
 	return json.Marshal(body)
 }
 
-func contentToOpenAIResponsesInput(content *genai.Content, deferred *DeferredTools, catalog map[string]*genai.FunctionDeclaration) ([]openAIResponsesInput, error) {
+func contentToOpenAIResponsesInput(content *llm.Content, deferred *DeferredTools, catalog map[string]*llm.FunctionDeclaration) ([]openAIResponsesInput, error) {
 	if content == nil {
 		return nil, nil
 	}
@@ -231,6 +229,9 @@ func contentToOpenAIResponsesInput(content *genai.Content, deferred *DeferredToo
 	var companionParts []openAIResponsesContent
 	hasToolOutput := false
 	for _, part := range content.Parts {
+		if part == nil {
+			continue
+		}
 		switch {
 		case part.Text != "":
 			contentType := "input_text"
@@ -370,7 +371,7 @@ type responsesStreamEvent struct {
 	Response *openAIResponsesResponse `json:"response,omitempty"`
 }
 
-func parseOpenAIResponsesResponse(ctx context.Context, body []byte, deferredEnabled bool) (*adkmodel.LLMResponse, error) {
+func parseOpenAIResponsesResponse(ctx context.Context, body []byte, deferredEnabled bool) (*llm.LLMResponse, error) {
 	var response openAIResponsesResponse
 	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, fmt.Errorf("model: failed to parse openai responses response: %w", err)
@@ -394,15 +395,15 @@ func decodeOpenAIArguments(raw json.RawMessage) json.RawMessage {
 	return trimmed
 }
 
-func parseOpenAIResponsesValue(ctx context.Context, response openAIResponsesResponse, deferredEnabled bool) (*adkmodel.LLMResponse, error) {
+func parseOpenAIResponsesValue(ctx context.Context, response openAIResponsesResponse, deferredEnabled bool) (*llm.LLMResponse, error) {
 	deferred := DeferredToolsFromContext(ctx)
-	content := &genai.Content{Role: "model"}
+	content := &llm.Content{Role: "model"}
 	for _, item := range response.Output {
 		switch item.Type {
 		case "message":
 			for _, part := range item.Content {
 				if part.Text != "" {
-					content.Parts = append(content.Parts, &genai.Part{Text: part.Text})
+					content.Parts = append(content.Parts, &llm.Part{Text: part.Text})
 				}
 			}
 		case "function_call":
@@ -411,7 +412,7 @@ func parseOpenAIResponsesValue(ctx context.Context, response openAIResponsesResp
 			if err != nil {
 				return nil, err
 			}
-			content.Parts = append(content.Parts, &genai.Part{FunctionCall: fc})
+			content.Parts = append(content.Parts, &llm.Part{FunctionCall: fc})
 		case "tool_search_call":
 			if !deferredEnabled || deferred == nil || deferred.SearchToolName == "" {
 				continue
@@ -421,15 +422,15 @@ func parseOpenAIResponsesValue(ctx context.Context, response openAIResponsesResp
 			if err != nil {
 				return nil, err
 			}
-			content.Parts = append(content.Parts, &genai.Part{FunctionCall: fc})
+			content.Parts = append(content.Parts, &llm.Part{FunctionCall: fc})
 		}
 	}
 	if len(content.Parts) == 0 {
 		return nil, codedError(ErrorCodeProtocolInvalid, nil, "model: openai responses output was empty")
 	}
-	var usage *genai.GenerateContentResponseUsageMetadata
+	var usage *llm.UsageMetadata
 	if response.Usage != nil {
-		usage = &genai.GenerateContentResponseUsageMetadata{
+		usage = &llm.UsageMetadata{
 			PromptTokenCount:     response.Usage.InputTokens,
 			CandidatesTokenCount: response.Usage.OutputTokens,
 			TotalTokenCount:      response.Usage.TotalTokens,
@@ -439,7 +440,7 @@ func parseOpenAIResponsesValue(ctx context.Context, response openAIResponsesResp
 	if response.IncompleteDetails != nil {
 		incompleteReason = response.IncompleteDetails.Reason
 	}
-	return &adkmodel.LLMResponse{
+	return &llm.LLMResponse{
 		Content:       content,
 		ModelVersion:  response.Model,
 		UsageMetadata: usage,

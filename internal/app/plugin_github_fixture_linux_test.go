@@ -23,7 +23,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 )
 
 const (
@@ -296,7 +296,7 @@ type githubCallReq struct {
 	args  any
 }
 
-func (f *githubPluginFixture) invoke(t *testing.T, req *githubCallReq) (runtimeadk.BuiltinToolResult, error) {
+func (f *githubPluginFixture) invoke(t *testing.T, req *githubCallReq) (harness.BuiltinToolResult, error) {
 	t.Helper()
 	raw, err := json.Marshal(req.args)
 	if err != nil {
@@ -306,7 +306,7 @@ func (f *githubPluginFixture) invoke(t *testing.T, req *githubCallReq) (runtimea
 	if class == "" {
 		class = principal.ClassOwner
 	}
-	return f.h.executor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	return f.h.executor.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID:       req.id,
 		TurnID:          "turn-" + req.id,
 		SessionID:       "session-1",

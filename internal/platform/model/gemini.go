@@ -5,15 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/egress"
 )
@@ -26,7 +24,7 @@ type geminiCodec struct {
 
 func (c geminiCodec) protocol() string { return "gemini_native" }
 
-func (geminiCodec) endpoint(baseURL string, req *adkmodel.LLMRequest, stream bool) string {
+func (geminiCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool) string {
 	action := "generateContent"
 	query := ""
 	if stream {
@@ -36,11 +34,11 @@ func (geminiCodec) endpoint(baseURL string, req *adkmodel.LLMRequest, stream boo
 	return baseURL + "/v1beta/models/" + url.PathEscape(req.Model) + ":" + action + query
 }
 
-func (geminiCodec) buildRequest(_ context.Context, req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
+func (geminiCodec) buildRequest(_ context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
 	return buildGeminiRequest(req)
 }
 
-func (geminiCodec) decodeResponse(_ context.Context, body []byte) (*adkmodel.LLMResponse, error) {
+func (geminiCodec) decodeResponse(_ context.Context, body []byte) (*llm.LLMResponse, error) {
 	return parseGeminiResponse(body)
 }
 
@@ -78,14 +76,14 @@ func (geminiCodec) decodeStreamEvent(_ context.Context, data []byte) ([]streamOp
 	return ops, response.TurnComplete, nil
 }
 
-func usageIn(response *adkmodel.LLMResponse) int32 {
+func usageIn(response *llm.LLMResponse) int32 {
 	if response.UsageMetadata == nil {
 		return 0
 	}
 	return response.UsageMetadata.PromptTokenCount
 }
 
-func usageOut(response *adkmodel.LLMResponse) int32 {
+func usageOut(response *llm.LLMResponse) int32 {
 	if response.UsageMetadata == nil {
 		return 0
 	}
@@ -128,7 +126,7 @@ func (a *GeminiAdapter) withStreaming(supported bool) *GeminiAdapter {
 	return a
 }
 
-func (a *GeminiAdapter) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (a *GeminiAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	return a.core.GenerateContent(ctx, req, stream)
 }
 
@@ -183,7 +181,7 @@ type geminiFunctionDeclaration struct {
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
 
-func buildGeminiRequest(req *adkmodel.LLMRequest) ([]byte, error) {
+func buildGeminiRequest(req *llm.LLMRequest) ([]byte, error) {
 	body := geminiRequest{}
 	if req.Config != nil {
 		body.GenerationConfig = geminiGenerationConfig{
@@ -231,7 +229,7 @@ func buildGeminiRequest(req *adkmodel.LLMRequest) ([]byte, error) {
 	return json.Marshal(body)
 }
 
-func contentToGeminiContent(content *genai.Content) (geminiContent, error) {
+func contentToGeminiContent(content *llm.Content) (geminiContent, error) {
 	if content == nil {
 		return geminiContent{}, nil
 	}
@@ -241,6 +239,9 @@ func contentToGeminiContent(content *genai.Content) (geminiContent, error) {
 	}
 	converted := geminiContent{Role: role}
 	for _, part := range content.Parts {
+		if part == nil {
+			continue
+		}
 		switch {
 		case part.Text != "":
 			converted.Parts = append(converted.Parts, geminiPart{Text: part.Text})
@@ -280,7 +281,7 @@ type geminiUsageMetadata struct {
 	TotalTokenCount      int32 `json:"totalTokenCount"`
 }
 
-func parseGeminiResponse(body []byte) (*adkmodel.LLMResponse, error) {
+func parseGeminiResponse(body []byte) (*llm.LLMResponse, error) {
 	var response geminiResponse
 	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, fmt.Errorf("model: failed to parse gemini response: %w", err)
@@ -288,28 +289,28 @@ func parseGeminiResponse(body []byte) (*adkmodel.LLMResponse, error) {
 	if len(response.Candidates) == 0 {
 		return nil, codedError(ErrorCodeProtocolInvalid, nil, "model: gemini response had no candidates")
 	}
-	content := &genai.Content{Role: "model"}
+	content := &llm.Content{Role: "model"}
 	for _, part := range response.Candidates[0].Content.Parts {
 		if part.Text != "" {
-			content.Parts = append(content.Parts, &genai.Part{Text: part.Text})
+			content.Parts = append(content.Parts, &llm.Part{Text: part.Text})
 		}
 		if part.FunctionCall != nil {
-			content.Parts = append(content.Parts, &genai.Part{FunctionCall: &genai.FunctionCall{Name: part.FunctionCall.Name, Args: part.FunctionCall.Args}})
+			content.Parts = append(content.Parts, &llm.Part{FunctionCall: &llm.FunctionCall{Name: part.FunctionCall.Name, Args: part.FunctionCall.Args}})
 		}
 	}
 	if len(content.Parts) == 0 {
 		return nil, codedError(ErrorCodeProtocolInvalid, nil, "model: gemini response had no content")
 	}
-	var usage *genai.GenerateContentResponseUsageMetadata
+	var usage *llm.UsageMetadata
 	if response.UsageMetadata != nil {
-		usage = &genai.GenerateContentResponseUsageMetadata{
+		usage = &llm.UsageMetadata{
 			PromptTokenCount:     response.UsageMetadata.PromptTokenCount,
 			CandidatesTokenCount: response.UsageMetadata.CandidatesTokenCount,
 			TotalTokenCount:      response.UsageMetadata.TotalTokenCount,
 		}
 	}
 	complete := response.Candidates[0].FinishReason != "" && response.Candidates[0].FinishReason != "FINISH_REASON_UNSPECIFIED"
-	return &adkmodel.LLMResponse{
+	return &llm.LLMResponse{
 		Content:       content,
 		ModelVersion:  response.ModelVersion,
 		UsageMetadata: usage,

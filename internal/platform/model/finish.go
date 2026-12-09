@@ -1,49 +1,49 @@
 package model
 
-import "google.golang.org/genai"
+import "github.com/anggasct/aura/internal/platform/llm"
 
-func anthropicFinishReason(reason string) genai.FinishReason {
+func anthropicFinishReason(reason string) llm.FinishReason {
 	switch reason {
 	case "":
 		return ""
 	case "max_tokens":
-		return genai.FinishReasonMaxTokens
+		return llm.FinishReasonMaxTokens
 	case "refusal":
-		return genai.FinishReasonSafety
+		return llm.FinishReasonSafety
 	default:
-		return genai.FinishReasonStop
+		return llm.FinishReasonStop
 	}
 }
 
-func openaiFinishReason(reason string) genai.FinishReason {
+func openaiFinishReason(reason string) llm.FinishReason {
 	switch reason {
 	case "", "null":
 		return ""
 	case "length":
-		return genai.FinishReasonMaxTokens
+		return llm.FinishReasonMaxTokens
 	case "content_filter":
-		return genai.FinishReasonSafety
+		return llm.FinishReasonSafety
 	default:
-		return genai.FinishReasonStop
+		return llm.FinishReasonStop
 	}
 }
 
-func responsesFinishReason(status, incompleteReason string) genai.FinishReason {
+func responsesFinishReason(status, incompleteReason string) llm.FinishReason {
 	switch {
 	case status == "incomplete" && incompleteReason == "max_output_tokens":
-		return genai.FinishReasonMaxTokens
+		return llm.FinishReasonMaxTokens
 	case status == "incomplete" && incompleteReason == "content_filter":
-		return genai.FinishReasonSafety
+		return llm.FinishReasonSafety
 	case status == "completed":
-		return genai.FinishReasonStop
+		return llm.FinishReasonStop
 	default:
 		return ""
 	}
 }
 
-func geminiFinishReason(reason string) genai.FinishReason {
-	if reason == "" || reason == string(genai.FinishReasonUnspecified) {
+func geminiFinishReason(reason string) llm.FinishReason {
+	if reason == "" || reason == string(llm.FinishReasonUnspecified) {
 		return ""
 	}
-	return genai.FinishReason(reason)
+	return llm.FinishReason(reason)
 }

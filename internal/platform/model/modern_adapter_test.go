@@ -3,15 +3,13 @@ package model
 import (
 	"bytes"
 	"context"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 )
@@ -90,7 +88,7 @@ func TestGeminiStreamFixture(t *testing.T) {
 		t.Fatalf("GenerateContent: %v", err)
 	}
 	var partials []string
-	var final *adkmodel.LLMResponse
+	var final *llm.LLMResponse
 	for _, r := range responses {
 		if r.Partial {
 			partials = append(partials, r.Content.Parts[0].Text)
@@ -107,8 +105,8 @@ func TestGeminiStreamFixture(t *testing.T) {
 	if got := final.Content.Parts[0].Text; got != "Hello world" {
 		t.Errorf("final text = %q, want %q", got, "Hello world")
 	}
-	if final.FinishReason != genai.FinishReasonStop {
-		t.Errorf("final finish reason = %q, want %q", final.FinishReason, genai.FinishReasonStop)
+	if final.FinishReason != llm.FinishReasonStop {
+		t.Errorf("final finish reason = %q, want %q", final.FinishReason, llm.FinishReasonStop)
 	}
 	if final.UsageMetadata == nil || final.UsageMetadata.TotalTokenCount != 8 {
 		t.Errorf("final usage = %+v", final.UsageMetadata)

@@ -4,14 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -183,8 +181,8 @@ type fakeLLM struct {
 
 func (f *fakeLLM) Name() string { return "fake-compression" }
 
-func (f *fakeLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (f *fakeLLM) GenerateContent(_ context.Context, _ *aurallm.LLMRequest, _ bool) iter.Seq2[*aurallm.LLMResponse, error] {
+	return func(yield func(*aurallm.LLMResponse, error) bool) {
 		if f.err != nil {
 			yield(nil, f.err)
 			return
@@ -193,7 +191,7 @@ func (f *fakeLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ b
 		texts := f.texts
 		f.mu.Unlock()
 		for _, text := range texts {
-			if !yield(&adkmodel.LLMResponse{Content: &genai.Content{Parts: []*genai.Part{{Text: text}}}, TurnComplete: true}, nil) {
+			if !yield(&aurallm.LLMResponse{Content: &aurallm.Content{Parts: []*aurallm.Part{{Text: text}}}, TurnComplete: true}, nil) {
 				return
 			}
 		}

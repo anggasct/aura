@@ -6,14 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/egress"
 )
@@ -28,15 +26,15 @@ type anthropicCodec struct {
 
 func (c anthropicCodec) protocol() string { return "anthropic_messages" }
 
-func (anthropicCodec) endpoint(baseURL string, req *adkmodel.LLMRequest, stream bool) string {
+func (anthropicCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool) string {
 	return baseURL + "/v1/messages"
 }
 
-func (c anthropicCodec) buildRequest(ctx context.Context, req *adkmodel.LLMRequest, stream bool) ([]byte, error) {
+func (c anthropicCodec) buildRequest(ctx context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
 	return buildAnthropicRequest(ctx, req, stream, c.deferredTools)
 }
 
-func (anthropicCodec) decodeResponse(_ context.Context, body []byte) (*adkmodel.LLMResponse, error) {
+func (anthropicCodec) decodeResponse(_ context.Context, body []byte) (*llm.LLMResponse, error) {
 	return parseAnthropicResponse(body)
 }
 
@@ -137,7 +135,7 @@ func (a *AnthropicAdapter) withDeferredTools(enabled bool) *AnthropicAdapter {
 	return a
 }
 
-func (a *AnthropicAdapter) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (a *AnthropicAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	return a.core.GenerateContent(ctx, req, stream)
 }
 
@@ -218,7 +216,7 @@ type anthropicStreamMsg struct {
 	Usage anthropicUsage `json:"usage"`
 }
 
-func buildAnthropicRequest(ctx context.Context, req *adkmodel.LLMRequest, stream, deferredEnabled bool) ([]byte, error) {
+func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, deferredEnabled bool) ([]byte, error) {
 	deferred, catalog := activeDeferredTools(ctx, req, deferredEnabled)
 	body := anthropicRequest{Model: req.Model, Stream: stream, MaxTokens: 1024}
 	if req.Config != nil {
@@ -292,7 +290,7 @@ func buildAnthropicRequest(ctx context.Context, req *adkmodel.LLMRequest, stream
 	return json.Marshal(body)
 }
 
-func contentToAnthropicMessages(c *genai.Content, deferred *DeferredTools, catalog map[string]*genai.FunctionDeclaration) ([]anthropicMessage, error) {
+func contentToAnthropicMessages(c *llm.Content, deferred *DeferredTools, catalog map[string]*llm.FunctionDeclaration) ([]anthropicMessage, error) {
 	if c == nil {
 		return nil, nil
 	}
@@ -302,6 +300,9 @@ func contentToAnthropicMessages(c *genai.Content, deferred *DeferredTools, catal
 	}
 	var blocks []anthropicContentBlock
 	for _, p := range c.Parts {
+		if p == nil {
+			continue
+		}
 		switch {
 		case p.Text != "":
 			blocks = append(blocks, anthropicContentBlock{Type: "text", Text: p.Text})
@@ -376,7 +377,7 @@ func contentToAnthropicMessages(c *genai.Content, deferred *DeferredTools, catal
 	return []anthropicMessage{{Role: role, Content: blocks}}, nil
 }
 
-func parseAnthropicResponse(body []byte) (*adkmodel.LLMResponse, error) {
+func parseAnthropicResponse(body []byte) (*llm.LLMResponse, error) {
 	var resp anthropicResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("model: failed to parse anthropic response: %w", err)
@@ -385,7 +386,7 @@ func parseAnthropicResponse(body []byte) (*adkmodel.LLMResponse, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &adkmodel.LLMResponse{
+	return &llm.LLMResponse{
 		Content:       c,
 		ModelVersion:  resp.Model,
 		TurnComplete:  true,
@@ -394,13 +395,13 @@ func parseAnthropicResponse(body []byte) (*adkmodel.LLMResponse, error) {
 	}, nil
 }
 
-func anthropicContentToGenai(blocks []anthropicContentBlock) (*genai.Content, error) {
-	c := &genai.Content{Role: "model"}
+func anthropicContentToGenai(blocks []anthropicContentBlock) (*llm.Content, error) {
+	c := &llm.Content{Role: "model"}
 	for i := range blocks {
 		b := &blocks[i]
 		switch b.Type {
 		case "text":
-			c.Parts = append(c.Parts, &genai.Part{Text: b.Text})
+			c.Parts = append(c.Parts, &llm.Part{Text: b.Text})
 		case "tool_use":
 			input := b.Input
 			if len(bytes.TrimSpace(input)) == 0 {
@@ -411,17 +412,17 @@ func anthropicContentToGenai(blocks []anthropicContentBlock) (*genai.Content, er
 			if err != nil {
 				return nil, err
 			}
-			c.Parts = append(c.Parts, &genai.Part{FunctionCall: fc})
+			c.Parts = append(c.Parts, &llm.Part{FunctionCall: fc})
 		}
 	}
 	return c, nil
 }
 
-func anthropicUsageToMetadata(u *anthropicUsage) *genai.GenerateContentResponseUsageMetadata {
+func anthropicUsageToMetadata(u *anthropicUsage) *llm.UsageMetadata {
 	if u == nil {
 		return nil
 	}
-	return &genai.GenerateContentResponseUsageMetadata{
+	return &llm.UsageMetadata{
 		PromptTokenCount:     u.InputTokens,
 		CandidatesTokenCount: u.OutputTokens,
 		TotalTokenCount:      u.InputTokens + u.OutputTokens,

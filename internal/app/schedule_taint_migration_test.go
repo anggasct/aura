@@ -2,14 +2,11 @@ package app
 
 import (
 	"database/sql"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/adk/v2/session"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -47,9 +44,9 @@ func seedReceipt(t *testing.T, db *sql.DB, key, operationID, surface, result str
 
 func seedFunctionResponse(t *testing.T, db *sql.DB, sequence int, name string, response map[string]any) {
 	t.Helper()
-	event := &session.Event{
+	event := &llm.Event{
 		ID: "event-" + name + "-" + string(rune('a'+sequence)), Author: "user", Timestamp: time.Date(2026, 9, 12, 12, 0, 0, 0, time.UTC),
-		LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{Role: "user", Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "call", Name: name, Response: response}}}}},
+		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: "user", Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{ID: "call", Name: name, Response: response}}}}},
 	}
 	runtimeEvent, err := turnstore.RuntimeEventFromADK(legacyJobSession, "turn-1", event)
 	if err != nil {

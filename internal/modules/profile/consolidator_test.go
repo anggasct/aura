@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"strings"
 	"sync"
@@ -11,9 +12,6 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/platform/configkit"
@@ -84,17 +82,17 @@ type fakeConsolidationLLM struct {
 
 func (f *fakeConsolidationLLM) Name() string { return "fake-consolidation" }
 
-func (f *fakeConsolidationLLM) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (f *fakeConsolidationLLM) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		f.calls.Add(1)
 		if req != nil && len(req.Contents) > 0 && len(req.Contents[0].Parts) > 0 {
 			f.mu.Lock()
 			f.lastText = req.Contents[0].Parts[0].Text
 			f.mu.Unlock()
 		}
-		yield(&adkmodel.LLMResponse{
-			Content: genai.NewContentFromText(f.response, genai.RoleModel),
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+		yield(&llm.LLMResponse{
+			Content: llm.NewContentFromText(f.response, llm.RoleModel),
+			UsageMetadata: &llm.UsageMetadata{
 				PromptTokenCount:     100,
 				CandidatesTokenCount: 50,
 				TotalTokenCount:      150,

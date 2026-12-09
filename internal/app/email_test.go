@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"iter"
 	"log/slog"
@@ -15,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	adkmodel "google.golang.org/adk/v2/model"
-
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/channels/kit/access"
@@ -27,9 +26,9 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret/secrettest"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	"github.com/anggasct/aura/internal/platform/turn/store"
 )
 
@@ -92,14 +91,14 @@ agents:
 
 type countingModel struct {
 	mu       sync.Mutex
-	requests []*adkmodel.LLMRequest
+	requests []*llm.LLMRequest
 	turns    chan struct{}
 	inner    personaEvalModel
 }
 
 func (m *countingModel) Name() string { return "email-test" }
 
-func (m *countingModel) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (m *countingModel) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	m.mu.Lock()
 	m.requests = append(m.requests, req)
 	m.mu.Unlock()
@@ -237,9 +236,9 @@ func TestEmailTurnsRunThroughTheRealRuntime(t *testing.T) {
 	model := &countingModel{turns: make(chan struct{}, 16)}
 	name := "email-model"
 	events := turnstore.NewEventStore(db)
-	executor, err := runtimeadk.NewADKExecutor("aura", name, auramodel.Set{name: model}, turnstore.NewSessionService(db), personaEvalDenyAll{}, nil, nil,
-		runtimeadk.WithBuiltinToolExecutor(catalogExecutor{}),
-		runtimeadk.WithAgentResolver(registry, nil),
+	executor, err := harness.NewExecutor("aura", name, auramodel.Set{name: model}, turnstore.NewSessionService(db), personaEvalDenyAll{}, nil, nil,
+		harness.WithBuiltinToolExecutor(catalogExecutor{}),
+		harness.WithAgentResolver(registry, nil),
 	)
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)
@@ -326,7 +325,7 @@ func TestEmailTurnsRunThroughTheRealRuntime(t *testing.T) {
 	awaitSignal(t, model.turns, "second turn never reached the model")
 
 	model.mu.Lock()
-	requests := append([]*adkmodel.LLMRequest(nil), model.requests...)
+	requests := append([]*llm.LLMRequest(nil), model.requests...)
 	model.mu.Unlock()
 	if len(requests) != 2 {
 		t.Fatalf("model requests = %d, want 2 (a repeated Message-ID must not run a second turn)", len(requests))

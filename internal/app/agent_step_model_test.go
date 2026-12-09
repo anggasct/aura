@@ -4,20 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"slices"
 	"strings"
 	"sync"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 const agentScriptModelName = "agent-script-model"
 
 type agentScriptStep struct {
 	text string
-	call *genai.FunctionCall
+	call *llm.FunctionCall
 }
 
 type agentModelRequest struct {
@@ -33,32 +31,32 @@ type agentScriptModel struct {
 
 func (m *agentScriptModel) Name() string { return agentScriptModelName }
 
-func (m *agentScriptModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (m *agentScriptModel) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		position, err := m.arrive(describeAgentModelRequest(req))
 		if err != nil {
 			yield(nil, err)
 			return
 		}
-		part := &genai.Part{Text: "done"}
+		part := &llm.Part{Text: "done"}
 		if position < len(m.steps) {
 			step := m.steps[position]
-			part = &genai.Part{Text: step.text}
+			part = &llm.Part{Text: step.text}
 			if step.call != nil {
 				call := *step.call
 				call.ID = fmt.Sprintf("call-%d", position+1)
-				part = &genai.Part{FunctionCall: &call}
+				part = &llm.Part{FunctionCall: &call}
 			}
 		}
-		yield(&adkmodel.LLMResponse{
-			Content:       &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{part}},
+		yield(&llm.LLMResponse{
+			Content:       &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{part}},
 			TurnComplete:  true,
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 1, CandidatesTokenCount: 1, TotalTokenCount: 2},
+			UsageMetadata: &llm.UsageMetadata{PromptTokenCount: 1, CandidatesTokenCount: 1, TotalTokenCount: 2},
 		}, nil)
 	}
 }
 
-func describeAgentModelRequest(req *adkmodel.LLMRequest) *agentModelRequest {
+func describeAgentModelRequest(req *llm.LLMRequest) *agentModelRequest {
 	described := &agentModelRequest{Tools: []string{}, Results: []string{}}
 	if req == nil {
 		return described
