@@ -29,6 +29,7 @@ func validateReferences(cfg *Config, doc *document) error {
 		adaptiveRoutingReferenceProblems(&cfg.Models, cfg.ModelRoutes, cfg.Agents),
 		validateRouting(cfg.Models, doc),
 		webhookListenProblem(&cfg.Webhook, cfg.Health.Listen),
+		appListenProblem(cfg),
 		webhookTriggerProblems(&cfg.Webhook, &cfg.Broadcast),
 		errors.Join(telegramDiscordTokenProblems(&cfg.Channels.Telegram, &cfg.Channels.Discord)...),
 		telegramOwnerProblem(&cfg.Channels.Telegram, cfg.Owner),
@@ -246,6 +247,24 @@ func webhookListenProblem(webhook *platformwebhook.Config, healthListen string) 
 		return configkit.Invalid("webhook.listen_address", "must differ from health.listen")
 	}
 	return nil
+}
+
+func appListenProblem(cfg *Config) error {
+	if cfg == nil || !cfg.Channels.App.Enabled {
+		return nil
+	}
+	addr := strings.TrimSpace(cfg.Channels.App.ListenAddress)
+	var problems []error
+	if addr == strings.TrimSpace(cfg.Health.Listen) {
+		problems = append(problems, configkit.Invalid("channels.app.listen_address", "must differ from health.listen"))
+	}
+	if cfg.Webhook.Enabled && addr == strings.TrimSpace(cfg.Webhook.Listen) {
+		problems = append(problems, configkit.Invalid("channels.app.listen_address", "must differ from webhook.listen_address"))
+	}
+	if cfg.Channels.HTTP.Enabled && addr == strings.TrimSpace(cfg.Channels.HTTP.ListenAddress) {
+		problems = append(problems, configkit.Invalid("channels.app.listen_address", "must differ from channels.http.listen_address"))
+	}
+	return errors.Join(problems...)
 }
 
 func telegramDiscordTokenProblems(tg *telegram.Config, discordCfg *discord.Config) []error {

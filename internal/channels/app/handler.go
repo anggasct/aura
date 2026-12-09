@@ -1,0 +1,1126 @@
+package appchannel
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/durable"
+	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
+	"github.com/anggasct/aura/internal/platform/egress"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/speech"
+	"github.com/anggasct/aura/internal/platform/turn"
+	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+)
+
+const (
+	maxJSONBodyBytes          = 1 << 20
+	defaultSessionEventsLimit = 100
+	maxSessionEventsLimit     = 500
+	publicRatePerMin          = 30
+	globalPairRatePerMin      = 60
+)
+
+type SessionStore interface {
+	Create(ctx context.Context, sess *turn.Session) error
+	Get(ctx context.Context, sessionID string) (turn.Session, error)
+	ListEvents(ctx context.Context, sessionID string, afterSequence uint64, limit int) ([]turn.Event, error)
+	ListOwnerSessions(ctx context.Context, filter turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error)
+	LatestSessionSequence(ctx context.Context, sessionID string) (uint64, error)
+	ForkSession(ctx context.Context, req *turnstore.ForkRequest) (*turnstore.ForkResult, error)
+}
+
+type TurnSubmitter interface {
+	Submit(ctx context.Context, req *turn.TurnRequest) (turnID string, err error)
+	Cancel(ctx context.Context, sessionID string) (bool, error)
+}
+
+type PersonaLookup interface {
+	HasAgent(agentID string) bool
+	DefaultAgentID() string
+}
+
+type StreamFrameHandler func(ctx context.Context, dev *appdevice.Device, frame *turn.HubFrame) error
+
+type HandlerOptions struct {
+	Config                *Config
+	Identity              *appdevice.ServerIdentity
+	Store                 *appdevice.Store
+	Sessions              SessionStore
+	Turns                 TurnSubmitter
+	Personas              PersonaLookup
+	Hub                   *turn.SessionHub
+	ApprovalCards         durable.ApprovalCardStore
+	ApprovalResolver      durable.ApprovalResolver
+	ClarificationStore    durable.ClarificationStore
+	ClarificationResolver durable.ClarificationResolver
+	Attachments           *AttachmentDeps
+	RealtimeSpeech        speech.RealtimeSpeechPort
+	EgressResolver        egress.Resolver
+	OnPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
+	CanvasHandler         StreamFrameHandler
+	NodeHandler           StreamFrameHandler
+	Clock                 func() time.Time
+	Logger                *slog.Logger
+}
+
+type Handler struct {
+	cfg                   *Config
+	identity              *appdevice.ServerIdentity
+	store                 *appdevice.Store
+	sessions              SessionStore
+	turns                 TurnSubmitter
+	personas              PersonaLookup
+	hub                   *turn.SessionHub
+	approvalCards         durable.ApprovalCardStore
+	approvalResolver      durable.ApprovalResolver
+	clarificationStore    durable.ClarificationStore
+	clarificationResolver durable.ClarificationResolver
+	attachments           *AttachmentDeps
+	realtimeSpeech        speech.RealtimeSpeechPort
+	egressResolver        egress.Resolver
+	onPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
+	canvasHandler         StreamFrameHandler
+	nodeHandler           StreamFrameHandler
+	clock                 func() time.Time
+	logger                *slog.Logger
+
+	publicLimiter     *fixedWindowLimiter
+	globalPairLimiter *fixedWindowLimiter
+	deviceLimiter     *fixedWindowLimiter
+	wsMgr             *wsManager
+	uploadLocks       *uploadKeyLocker
+}
+
+func NewHandler(opts *HandlerOptions) (*Handler, error) {
+	if opts == nil || opts.Config == nil {
+		return nil, invalidArg("app channel handler requires config")
+	}
+	clock := opts.Clock
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	rpm := opts.Config.RequestsPerMinute
+	if rpm <= 0 {
+		rpm = DefaultRequestsPerMinute
+	}
+	maxWS := opts.Config.MaxWSPerDevice
+	if maxWS <= 0 {
+		maxWS = DefaultMaxWSPerDevice
+	}
+	return &Handler{
+		cfg:                   opts.Config,
+		identity:              opts.Identity,
+		store:                 opts.Store,
+		sessions:              opts.Sessions,
+		turns:                 opts.Turns,
+		personas:              opts.Personas,
+		hub:                   opts.Hub,
+		approvalCards:         opts.ApprovalCards,
+		approvalResolver:      opts.ApprovalResolver,
+		clarificationStore:    opts.ClarificationStore,
+		clarificationResolver: opts.ClarificationResolver,
+		attachments:           opts.Attachments,
+		realtimeSpeech:        opts.RealtimeSpeech,
+		egressResolver:        opts.EgressResolver,
+		onPairingOpened:       opts.OnPairingOpened,
+		canvasHandler:         opts.CanvasHandler,
+		nodeHandler:           opts.NodeHandler,
+		clock:                 clock,
+		logger:                logger,
+		publicLimiter:         newFixedWindowLimiter(publicRatePerMin, time.Minute, clock),
+		globalPairLimiter:     newFixedWindowLimiter(globalPairRatePerMin, time.Minute, clock),
+		deviceLimiter:         newFixedWindowLimiter(rpm, time.Minute, clock),
+		wsMgr:                 newWSManager(maxWS),
+		uploadLocks:           newUploadKeyLocker(),
+	}, nil
+}
+
+func (h *Handler) CloseDeviceConnections(deviceID string) {
+	if h == nil || h.wsMgr == nil {
+		return
+	}
+	h.wsMgr.closeDevice(deviceID)
+}
+
+func (h *Handler) ActiveWSCount() int {
+	if h == nil || h.wsMgr == nil {
+		return 0
+	}
+	return h.wsMgr.count()
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.URL.Query().Has("token") || r.URL.Query().Has("access_token") {
+		writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "query parameter token authentication is forbidden")
+		return
+	}
+
+	path := r.URL.Path
+	switch {
+	case path == "/v1/app/identity" && r.Method == http.MethodGet:
+		h.handleIdentity(w, r)
+		return
+	case path == "/v1/app/pair/redeem" && r.Method == http.MethodPost:
+		h.handlePairRedeem(w, r)
+		return
+	case strings.HasPrefix(path, "/v1/app/pair/status/") && r.Method == http.MethodGet:
+		requestID := strings.TrimPrefix(path, "/v1/app/pair/status/")
+		h.handlePairStatus(w, r, requestID)
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	dev, ok := h.authenticateDevice(w, r)
+	if !ok {
+		return
+	}
+	if !h.deviceLimiter.Allow(dev.ID) {
+		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "device rate limit exceeded")
+		return
+	}
+
+	switch {
+	case path == "/v1/app/realtime" && r.Method == http.MethodGet:
+		h.handleRealtimeWS(w, r, dev)
+		return
+	case path == "/v1/app/auth/rotate" && r.Method == http.MethodPost:
+		h.handleRotate(w, r, dev)
+		return
+	case path == "/v1/app/device/push" && r.Method == http.MethodPut:
+		if !requireCap(w, dev, appdevice.CapabilityNotifications) {
+			return
+		}
+		h.handleSetPush(w, r, dev)
+		return
+	case path == "/v1/app/device/push" && r.Method == http.MethodDelete:
+		if !requireCap(w, dev, appdevice.CapabilityNotifications) {
+			return
+		}
+		h.handleDeletePush(w, r, dev)
+		return
+	case path == "/v1/app/sessions" && r.Method == http.MethodGet:
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleListSessions(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/sessions/"):
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.routeSessions(w, r, dev, strings.TrimPrefix(path, "/v1/app/sessions/"))
+		return
+	case path == "/v1/app/attachments" && r.Method == http.MethodPost:
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleAttachmentUpload(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/attachments/") && r.Method == http.MethodGet:
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		artID := strings.TrimPrefix(path, "/v1/app/attachments/")
+		if artID == "" || strings.Contains(artID, "/") {
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "attachment not found")
+			return
+		}
+		h.handleAttachmentDownload(w, r, dev, artID)
+		return
+	case path == "/v1/app/approvals" && r.Method == http.MethodGet:
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		h.handleListApprovals(w, r)
+		return
+	case strings.HasPrefix(path, "/v1/app/approvals/"):
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		h.routeApprovals(w, r, dev, strings.TrimPrefix(path, "/v1/app/approvals/"))
+		return
+	case path == "/v1/app/clarifications" && r.Method == http.MethodGet:
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		h.handleListClarifications(w, r)
+		return
+	case strings.HasPrefix(path, "/v1/app/clarifications/"):
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		h.routeClarifications(w, r, dev, strings.TrimPrefix(path, "/v1/app/clarifications/"))
+		return
+	default:
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "endpoint not found")
+	}
+}
+
+func requireCap(w http.ResponseWriter, dev *appdevice.Device, capName string) bool {
+	if dev.HasCapability(capName) {
+		return true
+	}
+	writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "device lacks required capability: "+capName)
+	return false
+}
+
+func extractBearer(r *http.Request) (string, bool) {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) < 7 || !strings.EqualFold(auth[:7], "Bearer ") {
+		return "", false
+	}
+	token := strings.TrimSpace(auth[7:])
+	return token, token != ""
+}
+
+func (h *Handler) authenticateDevice(w http.ResponseWriter, r *http.Request) (*appdevice.Device, bool) {
+	if h.store == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "device store is unavailable")
+		return nil, false
+	}
+	token, ok := extractBearer(r)
+	if !ok {
+		writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "bearer authorization is required")
+		return nil, false
+	}
+	dev, err := h.store.AuthenticateDevice(r.Context(), token)
+	if err != nil {
+		writeFaultError(w, err)
+		return nil, false
+	}
+	return dev, true
+}
+
+func (h *Handler) handleIdentity(w http.ResponseWriter, r *http.Request) {
+	if !h.publicLimiter.Allow("id:" + remoteAddrIP(r.RemoteAddr)) {
+		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "rate limit exceeded")
+		return
+	}
+	if h.identity == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "server identity is unavailable")
+		return
+	}
+	nonce := r.URL.Query().Get("nonce")
+	proof, err := h.identity.SignIdentityChallenge(nonce, h.cfg.PublicBaseURL)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, proof)
+}
+
+func (h *Handler) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
+	ip := remoteAddrIP(r.RemoteAddr)
+	if !h.publicLimiter.Allow("pair:"+ip) || !h.globalPairLimiter.Allow("global") {
+		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "pairing rate limit exceeded")
+		return
+	}
+	if h.store == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "device store is unavailable")
+		return
+	}
+	var body struct {
+		SetupCode             string   `json:"setup_code"`
+		DeviceName            string   `json:"device_name"`
+		Platform              string   `json:"platform"`
+		PublicKeyAlg          string   `json:"public_key_alg"`
+		PublicKeyB64          string   `json:"public_key_b64"`
+		RequestedCapabilities []string `json:"requested_capabilities"`
+	}
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	res, err := h.store.RedeemPairingCode(r.Context(), &appdevice.RedeemPairingRequest{
+		SetupCode:             body.SetupCode,
+		DeviceName:            body.DeviceName,
+		Platform:              body.Platform,
+		PublicKeyAlg:          body.PublicKeyAlg,
+		PublicKeyB64:          body.PublicKeyB64,
+		RequestedCapabilities: body.RequestedCapabilities,
+	})
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if h.onPairingOpened != nil && res.ApprovalCard != nil {
+		h.onPairingOpened(r.Context(), res.ApprovalCard)
+	}
+	writeJSON(w, http.StatusAccepted, struct {
+		RequestID string    `json:"request_id"`
+		PollToken string    `json:"poll_token"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}{
+		RequestID: res.Request.ID,
+		PollToken: res.PollToken,
+		ExpiresAt: res.Request.ExpiresAt,
+	})
+}
+
+func (h *Handler) handlePairStatus(w http.ResponseWriter, r *http.Request, requestID string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.publicLimiter.Allow("pairstatus:" + remoteAddrIP(r.RemoteAddr)) {
+		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "rate limit exceeded")
+		return
+	}
+	if h.store == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "device store is unavailable")
+		return
+	}
+	pollToken, ok := extractBearer(r)
+	if !ok {
+		writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "poll token bearer authorization is required")
+		return
+	}
+	status, err := h.store.ClaimPairingStatus(r.Context(), requestID, pollToken)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (h *Handler) handleRotate(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+	res, err := h.store.RotateDeviceCredential(r.Context(), dev.ID, r.Header.Get("Idempotency-Key"))
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleSetPush(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+	var body struct {
+		PushProvider    string `json:"push_provider"`
+		PushTarget      string `json:"push_target"`
+		PushEnvironment string `json:"push_environment"`
+	}
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	updated, err := h.store.UpdateDevicePush(r.Context(), dev.ID, body.PushProvider, body.PushTarget, body.PushEnvironment, h.egressResolver)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		DeviceID        string `json:"device_id"`
+		PushProvider    string `json:"push_provider"`
+		PushEnvironment string `json:"push_environment,omitempty"`
+	}{
+		DeviceID:        updated.ID,
+		PushProvider:    updated.PushProvider,
+		PushEnvironment: updated.PushEnvironment,
+	})
+}
+
+func (h *Handler) handleDeletePush(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+	if err := h.store.ClearDevicePush(r.Context(), dev.ID); err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+	if h.sessions == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
+		return
+	}
+	q := r.URL.Query()
+	limit := 0
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 100 {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "limit must be between 1 and 100")
+			return
+		}
+		limit = parsed
+	}
+	page, err := h.sessions.ListOwnerSessions(r.Context(), turnstore.ListSessionsFilter{
+		OwnerID: dev.OwnerID,
+		AgentID: q.Get("agent_id"),
+		Origin:  q.Get("origin"),
+		Cursor:  q.Get("cursor"),
+		Limit:   limit,
+	})
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (h *Handler) routeSessions(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tail string) {
+	switch {
+	case strings.HasSuffix(tail, "/events") && r.Method == http.MethodGet:
+		sessionID := strings.TrimSuffix(tail, "/events")
+		h.handleListSessionEvents(w, r, dev, sessionID)
+	case strings.HasSuffix(tail, "/continue") && r.Method == http.MethodPost:
+		sessionID := strings.TrimSuffix(tail, "/continue")
+		h.handleContinueSession(w, r, dev, sessionID)
+	case strings.HasSuffix(tail, "/messages") && r.Method == http.MethodPost:
+		sessionID := strings.TrimSuffix(tail, "/messages")
+		h.handleSendMessage(w, r, dev, sessionID)
+	case strings.HasSuffix(tail, "/cancel") && r.Method == http.MethodPost:
+		sessionID := strings.TrimSuffix(tail, "/cancel")
+		h.handleCancelSession(w, r, dev, sessionID)
+	default:
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "session endpoint not found")
+	}
+}
+
+func (h *Handler) handleListSessionEvents(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
+	if h.sessions == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
+		return
+	}
+	sess, err := h.sessions.Get(r.Context(), sessionID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if sess.OwnerID != dev.OwnerID {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "session access denied")
+		return
+	}
+	q := r.URL.Query()
+	var afterSeq uint64
+	if raw := strings.TrimSpace(q.Get("after_seq")); raw != "" {
+		parsed, pErr := strconv.ParseUint(raw, 10, 64)
+		if pErr != nil {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "after_seq must be an unsigned integer")
+			return
+		}
+		afterSeq = parsed
+	}
+	limit := defaultSessionEventsLimit
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		parsed, pErr := strconv.Atoi(raw)
+		if pErr != nil || parsed < 1 || parsed > maxSessionEventsLimit {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "limit must be between 1 and 500")
+			return
+		}
+		limit = parsed
+	}
+	events, err := h.sessions.ListEvents(r.Context(), sessionID, afterSeq, limit)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if events == nil {
+		events = []turn.Event{}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		SessionID string       `json:"session_id"`
+		Events    []turn.Event `json:"events"`
+	}{
+		SessionID: sessionID,
+		Events:    events,
+	})
+}
+
+func (h *Handler) handleContinueSession(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
+	if h.sessions == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
+		return
+	}
+	sess, err := h.sessions.Get(r.Context(), sessionID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if sess.OwnerID != dev.OwnerID {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "session access denied")
+		return
+	}
+	latestSeq, err := h.sessions.LatestSessionSequence(r.Context(), sessionID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if latestSeq == 0 {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "cannot continue an empty session")
+		return
+	}
+	res, err := h.sessions.ForkSession(r.Context(), &turnstore.ForkRequest{
+		SourceSessionID: sessionID,
+		SourceSequence:  latestSeq,
+		CallerOwnerID:   dev.OwnerID,
+		IdempotencyKey:  strings.TrimSpace(r.Header.Get("Idempotency-Key")),
+		ChildOrigin:     string(turn.OriginApp),
+		Now:             h.clock().UTC(),
+	})
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, struct {
+		SessionID       string    `json:"session_id"`
+		ForkID          string    `json:"fork_id"`
+		SourceSessionID string    `json:"source_session_id"`
+		SourceSequence  uint64    `json:"source_sequence"`
+		Tainted         bool      `json:"tainted"`
+		CreatedAt       time.Time `json:"created_at"`
+	}{
+		SessionID:       res.ChildSessionID,
+		ForkID:          res.ForkID,
+		SourceSessionID: res.SourceSessionID,
+		SourceSequence:  res.SourceSequence,
+		Tainted:         res.Tainted,
+		CreatedAt:       res.CreatedAt,
+	})
+}
+
+type sendMessagePayload struct {
+	Text          string   `json:"text"`
+	AttachmentIDs []string `json:"attachment_ids,omitempty"`
+	TierHint      string   `json:"tier_hint,omitempty"`
+}
+
+func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, sessionID, idempotencyKey string, body *sendMessagePayload) (turnID, resolvedSessionID string, err error) {
+	if h.turns == nil {
+		return "", "", fault.New(ErrorCodeUnavailable, "turn runtime is unavailable")
+	}
+	if body == nil {
+		return "", "", invalidArg("message body is required")
+	}
+	tierHint, validTier := runtimeingress.ParseTierHint(body.TierHint)
+	if !validTier {
+		return "", "", invalidArg("invalid tier_hint")
+	}
+	sess, err := h.ensureOwnerAppSession(ctx, sessionID, dev.OwnerID)
+	if err != nil {
+		return "", "", err
+	}
+
+	parts := make([]runtimeingress.InputPart, 0, 1+len(body.AttachmentIDs))
+	if trimmed := strings.TrimSpace(body.Text); trimmed != "" {
+		parts = append(parts, runtimeingress.InputPart{Text: trimmed})
+	}
+	for _, attID := range body.AttachmentIDs {
+		attID = strings.TrimSpace(attID)
+		if attID == "" {
+			continue
+		}
+		if h.attachments == nil || h.attachments.Store == nil {
+			return "", "", fault.New(ErrorCodeUnavailable, "attachment store is unavailable")
+		}
+		rec, found, getErr := h.attachments.Store.GetAttachmentUploadByArtifactID(ctx, sess.ID, attID)
+		if getErr != nil {
+			return "", "", getErr
+		}
+		if !found {
+			return "", "", fault.New(ErrorCodeNotFound, "attachment not found in session: "+attID)
+		}
+		part, unmarshalErr := decodeInputPart(rec.PartJSON)
+		if unmarshalErr != nil {
+			return "", "", fmt.Errorf("decode attachment part: %w", unmarshalErr)
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return "", "", invalidArg("text or attachment_ids is required")
+	}
+
+	var randBuf [12]byte
+	if _, err := rand.Read(randBuf[:]); err != nil {
+		return "", "", err
+	}
+	reqTurnID := "appturn_" + strings.ToLower(idBase32.EncodeToString(randBuf[:]))
+	submittedID, err := h.turns.Submit(ctx, &turn.TurnRequest{
+		TurnID:         reqTurnID,
+		SessionID:      sess.ID,
+		PrincipalID:    dev.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginApp,
+		Parts:          parts,
+		IdempotencyKey: strings.TrimSpace(idempotencyKey),
+		AgentID:        sess.AgentID,
+		TierHint:       tierHint,
+		StreamPartial:  true,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return submittedID, sess.ID, nil
+}
+
+func (h *Handler) handleSendMessage(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
+	var body sendMessagePayload
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	turnID, resolvedSess, err := h.submitAppMessage(r.Context(), dev, sessionID, r.Header.Get("Idempotency-Key"), &body)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, struct {
+		TurnID    string `json:"turn_id"`
+		SessionID string `json:"session_id"`
+		State     string `json:"state"`
+	}{
+		TurnID:    turnID,
+		SessionID: resolvedSess,
+		State:     "accepted",
+	})
+}
+
+func (h *Handler) handleCancelSession(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
+	if h.sessions == nil || h.turns == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "turn runtime is unavailable")
+		return
+	}
+	sess, err := h.sessions.Get(r.Context(), sessionID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if sess.OwnerID != dev.OwnerID {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "session access denied")
+		return
+	}
+	cancelled, err := h.turns.Cancel(r.Context(), sessionID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		SessionID string `json:"session_id"`
+		Cancelled bool   `json:"cancelled"`
+	}{
+		SessionID: sessionID,
+		Cancelled: cancelled,
+	})
+}
+
+type approvalCardView struct {
+	TokenID             string    `json:"token_id"`
+	ApprovalID          string    `json:"approval_id"`
+	Kind                string    `json:"kind"`
+	RiskClass           string    `json:"risk_class"`
+	FreshApproval       bool      `json:"fresh_approval"`
+	UnlockRequired      bool      `json:"unlock_required"`
+	SessionID           string    `json:"session_id"`
+	TurnID              string    `json:"turn_id"`
+	ToolName            string    `json:"tool_name"`
+	ToolVersion         string    `json:"tool_version"`
+	ArgumentsDigest     string    `json:"arguments_digest"`
+	PreviewDigest       string    `json:"preview_digest,omitempty"`
+	CardText            string    `json:"card_text"`
+	FullArguments       string    `json:"full_arguments,omitempty"`
+	ReasonCode          string    `json:"reason_code,omitempty"`
+	TaintSource         string    `json:"taint_source,omitempty"`
+	StandingAllowed     bool      `json:"standing_allowed"`
+	ScopedGrantLabel    string    `json:"scoped_grant_label,omitempty"`
+	State               string    `json:"state"`
+	Decision            string    `json:"decision,omitempty"`
+	ResolvedSurface     string    `json:"resolved_surface,omitempty"`
+	ResolvedDeviceLabel string    `json:"resolved_device_label,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+	ExpiresAt           time.Time `json:"expires_at"`
+}
+
+func toApprovalView(c *durable.ApprovalCard, includeFullArgs bool) approvalCardView {
+	v := approvalCardView{
+		TokenID:             c.TokenID,
+		ApprovalID:          c.ApprovalID,
+		Kind:                c.EffectiveKind(),
+		RiskClass:           c.RiskClass,
+		FreshApproval:       c.FreshApproval,
+		UnlockRequired:      c.RequiresAppUnlock(),
+		SessionID:           c.SessionID,
+		TurnID:              c.TurnID,
+		ToolName:            c.ToolName,
+		ToolVersion:         c.ToolVersion,
+		ArgumentsDigest:     c.ArgumentsDigest,
+		PreviewDigest:       c.PreviewDigest,
+		CardText:            c.CardText,
+		ReasonCode:          c.ReasonCode,
+		TaintSource:         c.TaintSource,
+		StandingAllowed:     c.StandingAllowed,
+		ScopedGrantLabel:    c.ScopedGrantLabel,
+		State:               c.State,
+		Decision:            c.Decision,
+		ResolvedSurface:     c.ResolvedSurface,
+		ResolvedDeviceLabel: c.ResolvedDeviceLabel,
+		CreatedAt:           c.CreatedAt,
+		ExpiresAt:           c.ExpiresAt,
+	}
+	if includeFullArgs && c.FullArgumentsText != nil && (c.State == durable.ApprovalCardStateOpening || c.State == durable.ApprovalCardStatePending) {
+		v.FullArguments = *c.FullArgumentsText
+	}
+	return v
+}
+
+func (h *Handler) handleListApprovals(w http.ResponseWriter, r *http.Request) {
+	if h.approvalCards == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "approvals are unavailable")
+		return
+	}
+	cards, err := h.approvalCards.ListOpenCards(r.Context(), "", 100)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	out := make([]approvalCardView, 0, len(cards))
+	for i := range cards {
+		out = append(out, toApprovalView(&cards[i], false))
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Approvals []approvalCardView `json:"approvals"`
+	}{Approvals: out})
+}
+
+func (h *Handler) routeApprovals(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tail string) {
+	switch {
+	case strings.HasSuffix(tail, "/challenge") && r.Method == http.MethodPost:
+		tokenID := strings.TrimSuffix(tail, "/challenge")
+		h.handleApprovalChallenge(w, r, dev, tokenID)
+	case strings.HasSuffix(tail, "/resolve") && r.Method == http.MethodPost:
+		tokenID := strings.TrimSuffix(tail, "/resolve")
+		h.handleApprovalResolve(w, r, dev, tokenID)
+	case !strings.Contains(tail, "/") && r.Method == http.MethodGet:
+		h.handleGetApproval(w, r, tail)
+	default:
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "approval endpoint not found")
+	}
+}
+
+func (h *Handler) handleGetApproval(w http.ResponseWriter, r *http.Request, tokenID string) {
+	if h.approvalCards == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "approvals are unavailable")
+		return
+	}
+	card, found, err := h.approvalCards.GetCardByToken(r.Context(), tokenID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if !found {
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "approval card not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, toApprovalView(card, true))
+}
+
+func (h *Handler) handleApprovalChallenge(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tokenID string) {
+	if h.approvalCards == nil || h.store == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "approvals are unavailable")
+		return
+	}
+	card, found, err := h.approvalCards.GetCardByToken(r.Context(), tokenID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if !found {
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "approval card not found")
+		return
+	}
+	if card.State != durable.ApprovalCardStateOpening && card.State != durable.ApprovalCardStatePending {
+		writeAppError(w, http.StatusConflict, ErrorCode(durablesqlite.ErrorCodeApprovalConsumed), "approval card is no longer open")
+		return
+	}
+	chal, err := h.store.IssueApprovalChallenge(r.Context(), card.TokenID, dev.ID, card.ArgumentsDigest, card.PreviewDigest)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, chal)
+}
+
+type resolveApprovalPayload struct {
+	Action          string                       `json:"action"`
+	ArgumentsDigest string                       `json:"arguments_digest"`
+	PreviewDigest   string                       `json:"preview_digest,omitempty"`
+	UnlockProof     *durable.ApprovalUnlockProof `json:"unlock_proof,omitempty"`
+}
+
+func (h *Handler) resolveApprovalAction(ctx context.Context, dev *appdevice.Device, tokenID string, body *resolveApprovalPayload) (durable.ResolveApprovalCardResult, error) {
+	if h.approvalResolver == nil {
+		return durable.ResolveApprovalCardResult{}, fault.New(ErrorCodeUnavailable, "approval resolver is unavailable")
+	}
+	if body == nil {
+		return durable.ResolveApprovalCardResult{}, invalidArg("resolve payload is required")
+	}
+	return h.approvalResolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
+		TokenID:         tokenID,
+		Action:          strings.TrimSpace(body.Action),
+		Channel:         durable.ApprovalChannelApp,
+		Actor:           dev.OwnerID,
+		ResolvedBy:      dev.OwnerID,
+		DeviceID:        dev.ID,
+		DeviceLabel:     dev.Name,
+		ArgumentsDigest: strings.TrimSpace(body.ArgumentsDigest),
+		PreviewDigest:   strings.TrimSpace(body.PreviewDigest),
+		UnlockProof:     body.UnlockProof,
+		CheckDigest:     true,
+	})
+}
+
+func (h *Handler) handleApprovalResolve(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tokenID string) {
+	var body resolveApprovalPayload
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	res, err := h.resolveApprovalAction(r.Context(), dev, tokenID, &body)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		TokenID    string    `json:"token_id"`
+		Decision   string    `json:"decision"`
+		ResolvedAt time.Time `json:"resolved_at"`
+		Degraded   bool      `json:"degraded,omitempty"`
+	}{
+		TokenID:    tokenID,
+		Decision:   res.Decision,
+		ResolvedAt: res.ResolvedAt,
+		Degraded:   res.Degraded,
+	})
+}
+
+type clarificationView struct {
+	TokenID             string          `json:"token_id"`
+	ClarificationID     string          `json:"clarification_id"`
+	SessionID           string          `json:"session_id"`
+	TurnID              string          `json:"turn_id"`
+	Questions           json.RawMessage `json:"questions"`
+	DraftAnswers        json.RawMessage `json:"draft_answers"`
+	CurrentIndex        int             `json:"current_index"`
+	AwaitingFreeText    bool            `json:"awaiting_free_text"`
+	State               string          `json:"state"`
+	ResolvedSurface     string          `json:"resolved_surface,omitempty"`
+	ResolvedDeviceLabel string          `json:"resolved_device_label,omitempty"`
+	CreatedAt           time.Time       `json:"created_at"`
+	ExpiresAt           time.Time       `json:"expires_at"`
+}
+
+func toClarificationView(rec *durable.PendingClarification) clarificationView {
+	q := json.RawMessage(rec.QuestionsJSON)
+	if len(q) == 0 {
+		q = json.RawMessage(`[]`)
+	}
+	d := json.RawMessage(rec.DraftAnswersJSON)
+	if len(d) == 0 {
+		d = json.RawMessage(`{}`)
+	}
+	return clarificationView{
+		TokenID:             rec.TokenID,
+		ClarificationID:     rec.ClarificationID,
+		SessionID:           rec.SessionID,
+		TurnID:              rec.TurnID,
+		Questions:           q,
+		DraftAnswers:        d,
+		CurrentIndex:        rec.CurrentIndex,
+		AwaitingFreeText:    rec.AwaitingFreeText,
+		State:               rec.State,
+		ResolvedSurface:     rec.ResolvedSurface,
+		ResolvedDeviceLabel: rec.ResolvedDeviceLabel,
+		CreatedAt:           rec.CreatedAt,
+		ExpiresAt:           rec.ExpiresAt,
+	}
+}
+
+func (h *Handler) handleListClarifications(w http.ResponseWriter, r *http.Request) {
+	if h.clarificationStore == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "clarifications are unavailable")
+		return
+	}
+	recs, err := h.clarificationStore.ListOpen(r.Context(), "", 100)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	out := make([]clarificationView, 0, len(recs))
+	for i := range recs {
+		out = append(out, toClarificationView(&recs[i]))
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Clarifications []clarificationView `json:"clarifications"`
+	}{Clarifications: out})
+}
+
+func (h *Handler) routeClarifications(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tail string) {
+	switch {
+	case strings.HasSuffix(tail, "/answer") && r.Method == http.MethodPost:
+		tokenID := strings.TrimSuffix(tail, "/answer")
+		h.handleAnswerClarification(w, r, dev, tokenID)
+	case !strings.Contains(tail, "/") && r.Method == http.MethodGet:
+		h.handleGetClarification(w, r, tail)
+	default:
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "clarification endpoint not found")
+	}
+}
+
+func (h *Handler) handleGetClarification(w http.ResponseWriter, r *http.Request, tokenID string) {
+	if h.clarificationStore == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "clarifications are unavailable")
+		return
+	}
+	rec, found, err := h.clarificationStore.GetByToken(r.Context(), tokenID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if !found {
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "clarification not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, toClarificationView(rec))
+}
+
+type answerClarificationPayload struct {
+	Op            string                        `json:"op,omitempty"`
+	QuestionIndex int                           `json:"question_index,omitempty"`
+	OptionIndex   int                           `json:"option_index,omitempty"`
+	Status        string                        `json:"status,omitempty"`
+	Answers       []durable.ClarificationAnswer `json:"answers,omitempty"`
+	FreeText      string                        `json:"free_text,omitempty"`
+}
+
+func (h *Handler) answerClarificationAction(ctx context.Context, dev *appdevice.Device, tokenID string, body *answerClarificationPayload) (durable.ClarificationActionResult, error) {
+	if h.clarificationResolver == nil {
+		return durable.ClarificationActionResult{}, fault.New(ErrorCodeUnavailable, "clarification resolver is unavailable")
+	}
+	if body == nil {
+		return durable.ClarificationActionResult{}, invalidArg("clarification answer payload is required")
+	}
+	if body.Op != "" {
+		return h.clarificationResolver.HandleCallback(ctx, &durable.HandleClarificationCallbackRequest{
+			TokenID:       tokenID,
+			Op:            body.Op,
+			QuestionIndex: body.QuestionIndex,
+			OptionIndex:   body.OptionIndex,
+			Channel:       durable.ClarificationChannelApp,
+			Actor:         dev.OwnerID,
+			ResolvedBy:    dev.OwnerID,
+			DeviceLabel:   dev.Name,
+		})
+	}
+	return h.clarificationResolver.ResolveComplete(ctx, &durable.ResolveClarificationRequest{
+		TokenID:     tokenID,
+		Status:      body.Status,
+		Answers:     body.Answers,
+		FreeText:    body.FreeText,
+		ResolvedBy:  dev.OwnerID,
+		Surface:     durable.ClarificationChannelApp,
+		DeviceLabel: dev.Name,
+	})
+}
+
+func (h *Handler) handleAnswerClarification(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tokenID string) {
+	var body answerClarificationPayload
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	res, err := h.answerClarificationAction(r.Context(), dev, tokenID, &body)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Clarification clarificationView `json:"clarification"`
+		Terminal      bool              `json:"terminal"`
+	}{
+		Clarification: toClarificationView(res.Record),
+		Terminal:      res.Terminal,
+	})
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	defer func() { _ = r.Body.Close() }()
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxJSONBodyBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "invalid json request body")
+		return false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "unexpected trailing data in json body")
+		return false
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+func writeAppError(w http.ResponseWriter, status int, code ErrorCode, msg string) {
+	writeJSON(w, status, struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}{
+		Error: struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}{
+			Code:    string(code),
+			Message: msg,
+		},
+	})
+}
+
+func writeFaultError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	code := ErrorCodeUnavailable
+	msg := "internal error"
+
+	if rawCode, ok := fault.CodeString(err); ok {
+		code = ErrorCode(rawCode)
+		msg = err.Error()
+		switch rawCode {
+		case string(ErrorCodeInvalidArgument), string(appdevice.ErrorCodePushInvalid):
+			status = http.StatusBadRequest
+		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired):
+			status = http.StatusUnauthorized
+		case string(ErrorCodeForbidden), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied):
+			status = http.StatusForbidden
+		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound):
+			status = http.StatusNotFound
+		case string(appdevice.ErrorCodePairingClaimed), string(appdevice.ErrorCodePairingExpired), string(durablesqlite.ErrorCodeApprovalExpired), string(durablesqlite.ErrorCodeClarificationExpired):
+			status = http.StatusGone
+		case string(appdevice.ErrorCodePairingInvalid):
+			status = http.StatusBadRequest
+		case string(appdevice.ErrorCodePairingLocked), string(ErrorCodeRateLimited):
+			status = http.StatusTooManyRequests
+		case string(ErrorCodeConflict), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal):
+			status = http.StatusConflict
+		case string(ErrorCodePayloadTooLarge):
+			status = http.StatusRequestEntityTooLarge
+		default:
+			status = http.StatusBadRequest
+		}
+	}
+	writeAppError(w, status, code, msg)
+}

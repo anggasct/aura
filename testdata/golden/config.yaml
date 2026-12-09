@@ -452,3 +452,32 @@ channels:
     max_history_messages: 20
     max_history_bytes: 32768
     keepalive_interval: 15s
+  app:
+    enabled: false
+    listen_address: 127.0.0.1:8285
+    public_base_url: ""
+    tls_cert_file: ""
+    tls_key_file: ""
+    pairing_code_ttl: 5m0s
+    pairing_request_ttl: 10m0s
+    device_idle_expiry: 720h0m0s
+    token_rotation_grace: 5m0s
+    max_devices: 16
+    max_ws_per_device: 2
+    max_upload_bytes: 26214400
+    requests_per_minute: 120
+    keepalive_interval: 15s
+    push:
+      apns:
+        enabled: false
+        key_id: ""
+        team_id: ""
+        bundle_id: ""
+        private_key_ref: ""
+        sandbox: false
+      fcm:
+        enabled: false
+        project_id: ""
+        service_account_ref: ""
+      unifiedpush:
+        enabled: false

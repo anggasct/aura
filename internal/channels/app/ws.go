@@ -1,0 +1,598 @@
+package appchannel
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/speech"
+	"github.com/anggasct/aura/internal/platform/turn"
+	"github.com/coder/websocket"
+)
+
+const (
+	WSCloseDeviceRevoked  websocket.StatusCode = 4001
+	WSCloseTooManySockets websocket.StatusCode = 4008
+
+	AudioTagIn  byte = 0x10
+	AudioTagOut byte = 0x11
+
+	AudioFlagGap            byte = 1 << 0
+	AudioFlagEndOfUtterance byte = 1 << 1
+
+	AudioCodecPCM16_16KMono uint16 = 1
+	AudioCodecOpus_48KMono  uint16 = 2
+
+	audioHeaderBytes     = 8
+	maxAudioPayloadBytes = 64 * 1024
+	wsReadLimitBytes     = 128 * 1024
+)
+
+type wsClient struct {
+	deviceID string
+	conn     *websocket.Conn
+	writeMu  sync.Mutex
+}
+
+func (c *wsClient) writeJSON(ctx context.Context, frame *turn.HubFrame) error {
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.conn.Write(ctx, websocket.MessageText, raw)
+}
+
+func (c *wsClient) writeBinary(ctx context.Context, payload []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.conn.Write(ctx, websocket.MessageBinary, payload)
+}
+
+type wsManager struct {
+	maxPerDevice int
+	mu           sync.Mutex
+	byDevice     map[string]map[*wsClient]struct{}
+}
+
+func newWSManager(maxPerDevice int) *wsManager {
+	if maxPerDevice <= 0 {
+		maxPerDevice = DefaultMaxWSPerDevice
+	}
+	return &wsManager{
+		maxPerDevice: maxPerDevice,
+		byDevice:     map[string]map[*wsClient]struct{}{},
+	}
+}
+
+func (m *wsManager) register(client *wsClient) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	set := m.byDevice[client.deviceID]
+	if len(set) >= m.maxPerDevice {
+		return false
+	}
+	if set == nil {
+		set = map[*wsClient]struct{}{}
+		m.byDevice[client.deviceID] = set
+	}
+	set[client] = struct{}{}
+	return true
+}
+
+func (m *wsManager) unregister(client *wsClient) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if set := m.byDevice[client.deviceID]; set != nil {
+		delete(set, client)
+		if len(set) == 0 {
+			delete(m.byDevice, client.deviceID)
+		}
+	}
+}
+
+func (m *wsManager) closeDevice(deviceID string) {
+	m.mu.Lock()
+	set := m.byDevice[deviceID]
+	clients := make([]*wsClient, 0, len(set))
+	for c := range set {
+		clients = append(clients, c)
+	}
+	delete(m.byDevice, deviceID)
+	m.mu.Unlock()
+
+	for _, c := range clients {
+		_ = c.conn.Close(WSCloseDeviceRevoked, "device_revoked")
+	}
+}
+
+func (m *wsManager) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	total := 0
+	for _, set := range m.byDevice {
+		total += len(set)
+	}
+	return total
+}
+
+func allowedOutboundStream(dev *appdevice.Device, stream string) bool {
+	switch stream {
+	case turn.HubStreamSystem:
+		return true
+	case turn.HubStreamChat:
+		return dev.HasCapability(appdevice.CapabilityChat)
+	case turn.HubStreamApproval:
+		return dev.HasCapability(appdevice.CapabilityApprovals)
+	case turn.HubStreamAudio:
+		return dev.HasCapability(appdevice.CapabilityVoice)
+	case turn.HubStreamCanvas:
+		return dev.HasCapability(appdevice.CapabilityCanvas)
+	case turn.HubStreamNode:
+		return dev.HasCapability(appdevice.CapabilityNodes)
+	default:
+		return false
+	}
+}
+
+func EncodeBinaryAudioFrame(tag, flags byte, seq uint32, codecID uint16, payload []byte) []byte {
+	out := make([]byte, audioHeaderBytes+len(payload))
+	out[0] = tag
+	out[1] = flags
+	binary.BigEndian.PutUint32(out[2:6], seq)
+	binary.BigEndian.PutUint16(out[6:8], codecID)
+	copy(out[audioHeaderBytes:], payload)
+	return out
+}
+
+type wsAudioState struct {
+	mu     sync.Mutex
+	stream speech.SpeechStream
+}
+
+func (a *wsAudioState) close() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stream != nil {
+		_ = a.stream.Close()
+		a.stream = nil
+	}
+}
+
+func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true,
+	})
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(wsReadLimitBytes)
+
+	client := &wsClient{deviceID: dev.ID, conn: conn}
+	if !h.wsMgr.register(client) {
+		_ = conn.Close(WSCloseTooManySockets, "max_ws_per_device_exceeded")
+		return
+	}
+	defer func() {
+		h.wsMgr.unregister(client)
+		_ = conn.Close(websocket.StatusNormalClosure, "closed")
+	}()
+
+	hubEpoch := strings.TrimSpace(r.Header.Get("X-Aura-Hub-Epoch"))
+	if hubEpoch == "" {
+		hubEpoch = strings.TrimSpace(r.URL.Query().Get("hub_epoch"))
+	}
+	lastSeqStr := strings.TrimSpace(r.Header.Get("X-Aura-Last-WS-Seq"))
+	if lastSeqStr == "" {
+		lastSeqStr = strings.TrimSpace(r.URL.Query().Get("last_ws_seq"))
+	}
+	var lastWSSeq uint64
+	if lastSeqStr != "" {
+		parsed, pErr := strconv.ParseUint(lastSeqStr, 10, 64)
+		if pErr == nil {
+			lastWSSeq = parsed
+		}
+	}
+
+	wsCtx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	var sub *turn.HubSubscription
+	if h.hub != nil {
+		sub = h.hub.Subscribe(wsCtx, dev.OwnerID, hubEpoch, lastWSSeq)
+		defer sub.Close()
+	}
+
+	var wg sync.WaitGroup
+	if sub != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-wsCtx.Done():
+					return
+				case frame, ok := <-sub.Frames():
+					if !ok {
+						return
+					}
+					if !allowedOutboundStream(dev, frame.Stream) {
+						continue
+					}
+					if err := client.writeJSON(wsCtx, &frame); err != nil {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	keepalive := time.Duration(h.cfg.KeepaliveInterval)
+	if keepalive <= 0 {
+		keepalive = DefaultKeepaliveInterval
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(keepalive)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-wsCtx.Done():
+				return
+			case <-ticker.C:
+				if h.store != nil {
+					if _, devErr := h.store.CheckAndTouchDevice(wsCtx, dev.ID); devErr != nil {
+						_ = conn.Close(WSCloseDeviceRevoked, "device_session_ended")
+						cancel()
+						return
+					}
+				}
+				pingCtx, pingCancel := context.WithTimeout(wsCtx, 5*time.Second)
+				err := conn.Ping(pingCtx)
+				pingCancel()
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	audioState := &wsAudioState{}
+	defer audioState.close()
+
+	for {
+		msgType, data, readErr := conn.Read(wsCtx)
+		if readErr != nil {
+			break
+		}
+		switch msgType {
+		case websocket.MessageText:
+			h.handleInboundWSJSON(wsCtx, client, dev, data)
+		case websocket.MessageBinary:
+			h.handleInboundWSAudio(wsCtx, client, dev, data, audioState, &wg)
+		}
+	}
+
+	cancel()
+	wg.Wait()
+}
+
+func wsErrorCode(err error, fallback string) string {
+	if code, ok := fault.CodeString(err); ok && code != "" {
+		return code
+	}
+	return fallback
+}
+
+func (h *Handler) writeWSError(ctx context.Context, client *wsClient, stream, code, detail string) {
+	raw, err := json.Marshal(struct {
+		Code    string `json:"code"`
+		Message string `json:"message,omitempty"`
+	}{Code: code, Message: detail})
+	if err != nil {
+		raw = []byte(`{"code":"internal_error"}`)
+	}
+	epoch := ""
+	if h.hub != nil {
+		epoch = h.hub.Epoch()
+	}
+	_ = client.writeJSON(ctx, &turn.HubFrame{
+		HubEpoch: epoch,
+		Stream:   stream,
+		Type:     "error",
+		Payload:  raw,
+	})
+}
+
+func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev *appdevice.Device, data []byte) {
+	var frame turn.HubFrame
+	if err := json.Unmarshal(data, &frame); err != nil {
+		h.writeWSError(ctx, client, turn.HubStreamSystem, string(ErrorCodeInvalidArgument), "invalid json frame")
+		return
+	}
+	switch frame.Stream {
+	case turn.HubStreamSystem:
+		if frame.Type == "ping" {
+			epoch := ""
+			if h.hub != nil {
+				epoch = h.hub.Epoch()
+			}
+			_ = client.writeJSON(ctx, &turn.HubFrame{
+				HubEpoch: epoch,
+				Stream:   turn.HubStreamSystem,
+				Type:     "pong",
+				Payload:  frame.Payload,
+			})
+		}
+	case turn.HubStreamChat:
+		if !dev.HasCapability(appdevice.CapabilityChat) {
+			h.writeWSError(ctx, client, turn.HubStreamChat, "capability_denied", "missing chat capability")
+			return
+		}
+		switch frame.Type {
+		case "message.send":
+			var body struct {
+				SessionID      string   `json:"session_id"`
+				Text           string   `json:"text"`
+				AttachmentIDs  []string `json:"attachment_ids,omitempty"`
+				TierHint       string   `json:"tier_hint,omitempty"`
+				IdempotencyKey string   `json:"idempotency_key,omitempty"`
+			}
+			if err := json.Unmarshal(frame.Payload, &body); err != nil {
+				h.writeWSError(ctx, client, turn.HubStreamChat, string(ErrorCodeInvalidArgument), "invalid message.send payload")
+				return
+			}
+			sessID := body.SessionID
+			if sessID == "" {
+				sessID = frame.SessionID
+			}
+			turnID, resolvedSess, err := h.submitAppMessage(ctx, dev, sessID, body.IdempotencyKey, &sendMessagePayload{
+				Text:          body.Text,
+				AttachmentIDs: body.AttachmentIDs,
+				TierHint:      body.TierHint,
+			})
+			if err != nil {
+				h.writeWSError(ctx, client, turn.HubStreamChat, wsErrorCode(err, "message_rejected"), err.Error())
+				return
+			}
+			ackRaw, err := json.Marshal(struct {
+				TurnID    string `json:"turn_id"`
+				SessionID string `json:"session_id"`
+			}{TurnID: turnID, SessionID: resolvedSess})
+			if err != nil {
+				ackRaw = []byte(`{}`)
+			}
+			epoch := ""
+			if h.hub != nil {
+				epoch = h.hub.Epoch()
+			}
+			_ = client.writeJSON(ctx, &turn.HubFrame{
+				HubEpoch:  epoch,
+				Stream:    turn.HubStreamChat,
+				Type:      "message.accepted",
+				SessionID: resolvedSess,
+				TurnID:    turnID,
+				Payload:   ackRaw,
+			})
+		case "turn.cancel":
+			if h.turns == nil {
+				h.writeWSError(ctx, client, turn.HubStreamChat, string(ErrorCodeUnavailable), "turn runtime unavailable")
+				return
+			}
+			sessID := frame.SessionID
+			if sessID == "" {
+				var body struct {
+					SessionID string `json:"session_id"`
+				}
+				_ = json.Unmarshal(frame.Payload, &body)
+				sessID = body.SessionID
+			}
+			if sessID != "" {
+				if h.sessions != nil {
+					sess, sErr := h.sessions.Get(ctx, sessID)
+					if sErr != nil {
+						h.writeWSError(ctx, client, turn.HubStreamChat, wsErrorCode(sErr, string(ErrorCodeNotFound)), sErr.Error())
+						return
+					}
+					if sess.OwnerID != dev.OwnerID {
+						h.writeWSError(ctx, client, turn.HubStreamChat, string(ErrorCodeForbidden), "session access denied")
+						return
+					}
+				}
+				_, _ = h.turns.Cancel(ctx, sessID)
+			}
+		}
+	case turn.HubStreamApproval:
+		if !dev.HasCapability(appdevice.CapabilityApprovals) {
+			h.writeWSError(ctx, client, turn.HubStreamApproval, "capability_denied", "missing approvals capability")
+			return
+		}
+		switch frame.Type {
+		case "approval.resolve":
+			var body struct {
+				TokenID string `json:"token_id"`
+				resolveApprovalPayload
+			}
+			if err := json.Unmarshal(frame.Payload, &body); err != nil || body.TokenID == "" {
+				h.writeWSError(ctx, client, turn.HubStreamApproval, string(ErrorCodeInvalidArgument), "invalid approval.resolve payload")
+				return
+			}
+			if _, err := h.resolveApprovalAction(ctx, dev, body.TokenID, &body.resolveApprovalPayload); err != nil {
+				h.writeWSError(ctx, client, turn.HubStreamApproval, wsErrorCode(err, "approval_resolve_failed"), err.Error())
+			}
+		case "clarification.answer":
+			var body struct {
+				TokenID string `json:"token_id"`
+				answerClarificationPayload
+			}
+			if err := json.Unmarshal(frame.Payload, &body); err != nil || body.TokenID == "" {
+				h.writeWSError(ctx, client, turn.HubStreamApproval, string(ErrorCodeInvalidArgument), "invalid clarification.answer payload")
+				return
+			}
+			if _, err := h.answerClarificationAction(ctx, dev, body.TokenID, &body.answerClarificationPayload); err != nil {
+				h.writeWSError(ctx, client, turn.HubStreamApproval, wsErrorCode(err, "clarification_answer_failed"), err.Error())
+			}
+		}
+	case turn.HubStreamCanvas:
+		if !dev.HasCapability(appdevice.CapabilityCanvas) {
+			h.writeWSError(ctx, client, turn.HubStreamCanvas, "capability_denied", "missing canvas capability")
+			return
+		}
+		if h.canvasHandler != nil {
+			if err := h.canvasHandler(ctx, dev, &frame); err != nil {
+				h.writeWSError(ctx, client, turn.HubStreamCanvas, "canvas_error", err.Error())
+			}
+		}
+	case turn.HubStreamNode:
+		if !dev.HasCapability(appdevice.CapabilityNodes) {
+			h.writeWSError(ctx, client, turn.HubStreamNode, "capability_denied", "missing nodes capability")
+			return
+		}
+		if h.nodeHandler != nil {
+			if err := h.nodeHandler(ctx, dev, &frame); err != nil {
+				h.writeWSError(ctx, client, turn.HubStreamNode, "node_error", err.Error())
+			}
+		}
+	default:
+		h.writeWSError(ctx, client, turn.HubStreamSystem, string(ErrorCodeInvalidArgument), "unsupported stream")
+	}
+}
+
+func (h *Handler) handleInboundWSAudio(
+	ctx context.Context,
+	client *wsClient,
+	dev *appdevice.Device,
+	data []byte,
+	audioState *wsAudioState,
+	wg *sync.WaitGroup,
+) {
+	if !dev.HasCapability(appdevice.CapabilityVoice) {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, "capability_denied", "missing voice capability")
+		return
+	}
+	if len(data) < audioHeaderBytes || len(data)-audioHeaderBytes > maxAudioPayloadBytes {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, "invalid_audio_frame", "audio frame header or payload size is invalid")
+		return
+	}
+	tag := data[0]
+	flags := data[1]
+	seq := binary.BigEndian.Uint32(data[2:6])
+	codecID := binary.BigEndian.Uint16(data[6:8])
+	payload := data[audioHeaderBytes:]
+
+	if tag != AudioTagIn {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, "invalid_audio_frame", "unexpected inbound audio tag")
+		return
+	}
+	if codecID == AudioCodecOpus_48KMono {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, "unsupported_audio_codec", "opus_48k_mono is not enabled yet")
+		return
+	}
+	if codecID != AudioCodecPCM16_16KMono {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, "unsupported_audio_codec", "unsupported audio codec_id")
+		return
+	}
+	if h.realtimeSpeech == nil {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, string(ErrorCodeUnavailable), "realtime speech is not configured")
+		return
+	}
+
+	audioState.mu.Lock()
+	stream := audioState.stream
+	if stream == nil {
+		opened, err := h.realtimeSpeech.OpenStream(ctx, speech.StreamOptions{
+			SampleRate: 16000,
+			Channels:   1,
+			Budget: speech.BudgetContext{
+				PrincipalID:    dev.OwnerID,
+				PrincipalClass: dev.PrincipalClass,
+			},
+		})
+		if err != nil {
+			audioState.mu.Unlock()
+			h.writeWSError(ctx, client, turn.HubStreamAudio, "audio_stream_failed", err.Error())
+			return
+		}
+		stream = opened
+		audioState.stream = opened
+		wg.Add(2)
+		go func(st speech.SpeechStream) {
+			defer wg.Done()
+			for {
+				tr, rErr := st.RecvTranscript(ctx)
+				if rErr != nil || tr == nil {
+					return
+				}
+				raw, mErr := json.Marshal(tr)
+				if mErr != nil {
+					continue
+				}
+				epoch := ""
+				if h.hub != nil {
+					epoch = h.hub.Epoch()
+				}
+				if wErr := client.writeJSON(ctx, &turn.HubFrame{
+					HubEpoch: epoch,
+					Stream:   turn.HubStreamAudio,
+					Type:     "transcript",
+					Payload:  raw,
+				}); wErr != nil {
+					return
+				}
+			}
+		}(opened)
+		go func(st speech.SpeechStream) {
+			defer wg.Done()
+			for {
+				fr, rErr := st.RecvAudio(ctx)
+				if rErr != nil {
+					return
+				}
+				var outFlags byte
+				if fr.Gap {
+					outFlags |= AudioFlagGap
+				}
+				encoded := EncodeBinaryAudioFrame(AudioTagOut, outFlags, fr.Seq, AudioCodecPCM16_16KMono, fr.PCM16)
+				if wErr := client.writeBinary(ctx, encoded); wErr != nil {
+					return
+				}
+			}
+		}(opened)
+	}
+	audioState.mu.Unlock()
+
+	pcmCopy := append([]byte(nil), payload...)
+	if err := stream.SendAudio(ctx, speech.AudioFrame{
+		PCM16:      pcmCopy,
+		SampleRate: 16000,
+		Channels:   1,
+		Timestamp:  h.clock().UTC(),
+		Seq:        seq,
+		Gap:        flags&AudioFlagGap != 0,
+	}); err != nil {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, "audio_send_failed", err.Error())
+		return
+	}
+	if flags&AudioFlagEndOfUtterance != 0 {
+		audioState.mu.Lock()
+		if audioState.stream == stream {
+			_ = stream.Close()
+			audioState.stream = nil
+		}
+		audioState.mu.Unlock()
+	}
+}

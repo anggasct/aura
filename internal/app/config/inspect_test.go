@@ -90,6 +90,10 @@ func buildCanaryFullConfig(t *testing.T) (*Config, capability.Report, []string) 
 		"/canary/private/skills/root",
 		"canary_broadcast_dest_alias",
 		"telegram:main:canary_chat_999",
+		"canary-app.private.example",
+		"CANARY_APNS_KEY_REF",
+		"canary-fcm-project",
+		"CANARY_FCM_SA_REF",
 	}
 
 	cfg.Storage.Path = "/canary/private/storage/root"
@@ -254,6 +258,17 @@ func buildCanaryFullConfig(t *testing.T) (*Config, capability.Report, []string) 
 	}
 	cfg.Channels.HTTP.Enabled = true
 	cfg.Channels.HTTP.ListenAddress = "127.0.0.1:18888"
+	cfg.Channels.App.Enabled = true
+	cfg.Channels.App.ListenAddress = "127.0.0.1:18890"
+	cfg.Channels.App.PublicBaseURL = "https://canary-app.private.example"
+	cfg.Channels.App.Push.APNs.Enabled = true
+	cfg.Channels.App.Push.APNs.TeamID = "TEAM123456"
+	cfg.Channels.App.Push.APNs.KeyID = "KEY1234567"
+	cfg.Channels.App.Push.APNs.BundleID = "com.example.aura"
+	cfg.Channels.App.Push.APNs.PrivateKeyRef = mustSecretRef(t, "env://CANARY_APNS_KEY_REF")
+	cfg.Channels.App.Push.FCM.Enabled = true
+	cfg.Channels.App.Push.FCM.ProjectID = "canary-fcm-project"
+	cfg.Channels.App.Push.FCM.ServiceAccountRef = mustSecretRef(t, "env://CANARY_FCM_SA_REF")
 
 	cfg.Webhook = platformwebhook.Config{
 		Enabled: true,
@@ -401,7 +416,7 @@ func TestInspectFullConfigAllSections(t *testing.T) {
 		t.Errorf("modules knowledge = mode:%q count:%d, want on_demand / 2", snap.Modules.KnowledgeContextMode, snap.Modules.KnowledgeCollectionsCount)
 	}
 
-	if snap.Channels == nil || !snap.Channels.Discord.Enabled || snap.Channels.Discord.AccountsCount != 1 || !snap.Channels.Telegram.Enabled || snap.Channels.Telegram.AccountsCount != 1 || !snap.Channels.Email.Enabled || snap.Channels.Email.AccountsCount != 1 || !snap.Channels.HTTP.Enabled {
+	if snap.Channels == nil || !snap.Channels.Discord.Enabled || snap.Channels.Discord.AccountsCount != 1 || !snap.Channels.Telegram.Enabled || snap.Channels.Telegram.AccountsCount != 1 || !snap.Channels.Email.Enabled || snap.Channels.Email.AccountsCount != 1 || !snap.Channels.HTTP.Enabled || !snap.Channels.App.Enabled {
 		t.Fatalf("unexpected channels snapshot: %+v", snap.Channels)
 	}
 
