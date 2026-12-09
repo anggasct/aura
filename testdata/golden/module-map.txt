@@ -20,6 +20,7 @@ internal/cli/
 internal/platform/
   internal/platform/agent
   internal/platform/agent/ops (package agentops)
+  internal/platform/appdevice
   internal/platform/approval
   internal/platform/capability
   internal/platform/capability/capabilitytest

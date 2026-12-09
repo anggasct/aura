@@ -26,6 +26,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
+	"github.com/anggasct/aura/internal/platform/appdevice"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -76,6 +77,7 @@ func Schemas() []sqlite.SchemaOwner {
 		goals.Schema(),
 		staff.Schema(),
 		voice.Schema(),
+		appdevice.Schema(),
 	}
 }
 

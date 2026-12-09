@@ -1,0 +1,145 @@
+package appdevice
+
+import dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
+
+const schemaStepVersion = 71
+
+const schemaStepSQL = `
+CREATE TABLE app_pairing_code (
+    id TEXT PRIMARY KEY CHECK (length(id) = 8 AND id = lower(id)),
+    secret_sha256 TEXT NOT NULL CHECK (length(secret_sha256) = 64),
+    owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+    created_by TEXT NOT NULL CHECK (length(trim(created_by)) > 0),
+    failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
+    locked_until TEXT NOT NULL DEFAULT '',
+    consumed_at TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0),
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0)
+);
+
+CREATE INDEX app_pairing_code_expires_idx ON app_pairing_code(expires_at);
+
+CREATE TABLE app_device (
+    id TEXT PRIMARY KEY CHECK (length(id) = 12 AND id = lower(id) AND instr(id, '_') = 0),
+    owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+    principal_id TEXT NOT NULL CHECK (length(trim(principal_id)) > 0),
+    principal_class TEXT NOT NULL CHECK (principal_class IN ('owner', 'trusted', 'public')),
+    name TEXT NOT NULL CHECK (length(trim(name)) > 0 AND length(name) <= 80),
+    platform TEXT NOT NULL CHECK (platform IN ('ios', 'android', 'macos', 'linux', 'windows', 'web')),
+    public_key_alg TEXT NOT NULL CHECK (public_key_alg IN ('ed25519', 'ecdsa_p256')),
+    public_key_b64 TEXT NOT NULL CHECK (length(trim(public_key_b64)) > 0),
+    capabilities_json TEXT NOT NULL CHECK (json_valid(capabilities_json)),
+    secret_sha256 TEXT NOT NULL CHECK (length(secret_sha256) = 64),
+    prev_secret_sha256 TEXT NOT NULL DEFAULT '' CHECK (prev_secret_sha256 = '' OR length(prev_secret_sha256) = 64),
+    prev_secret_expires_at TEXT NOT NULL DEFAULT '',
+    last_rotate_key TEXT NOT NULL DEFAULT '',
+    credential_version INTEGER NOT NULL DEFAULT 1 CHECK (credential_version >= 1),
+    push_provider TEXT NOT NULL DEFAULT '' CHECK (push_provider IN ('', 'apns', 'fcm', 'unifiedpush')),
+    push_target TEXT NOT NULL DEFAULT '',
+    push_environment TEXT NOT NULL DEFAULT '' CHECK (
+        (push_provider = 'apns' AND push_environment IN ('production', 'sandbox')) OR
+        (push_provider <> 'apns' AND push_environment = '')
+    ),
+    paired_at TEXT NOT NULL CHECK (length(trim(paired_at)) > 0),
+    last_seen_at TEXT NOT NULL CHECK (length(trim(last_seen_at)) > 0),
+    idle_expires_at TEXT NOT NULL CHECK (length(trim(idle_expires_at)) > 0),
+    revoked_at TEXT NOT NULL DEFAULT '',
+    CHECK ((push_provider = '') = (push_target = ''))
+);
+
+CREATE INDEX app_device_owner_active_idx ON app_device(owner_id, revoked_at);
+
+CREATE TABLE app_pairing_request (
+    id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0),
+    pairing_code_id TEXT NOT NULL UNIQUE REFERENCES app_pairing_code(id) ON DELETE CASCADE,
+    poll_token_sha256 TEXT NOT NULL UNIQUE CHECK (length(poll_token_sha256) = 64),
+    device_name TEXT NOT NULL CHECK (length(trim(device_name)) > 0 AND length(device_name) <= 80),
+    platform TEXT NOT NULL CHECK (platform IN ('ios', 'android', 'macos', 'linux', 'windows', 'web')),
+    public_key_alg TEXT NOT NULL CHECK (public_key_alg IN ('ed25519', 'ecdsa_p256')),
+    public_key_b64 TEXT NOT NULL CHECK (length(trim(public_key_b64)) > 0),
+    requested_capabilities_json TEXT NOT NULL CHECK (json_valid(requested_capabilities_json)),
+    approval_token_id TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'rejected', 'expired', 'claimed')),
+    device_id TEXT NOT NULL DEFAULT '',
+    issued_credential_enc TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0),
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    decided_at TEXT NOT NULL DEFAULT '',
+    CHECK ((state = 'approved') = (issued_credential_enc <> '')),
+    CHECK ((state IN ('approved', 'claimed')) = (device_id <> ''))
+);
+
+CREATE INDEX app_pairing_request_state_idx ON app_pairing_request(state, expires_at);
+
+CREATE TABLE app_grant_request (
+    id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0),
+    device_id TEXT NOT NULL REFERENCES app_device(id) ON DELETE CASCADE,
+    requested_capabilities_json TEXT NOT NULL CHECK (json_valid(requested_capabilities_json)),
+    approval_token_id TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'rejected', 'expired')),
+    requested_by TEXT NOT NULL CHECK (length(trim(requested_by)) > 0),
+    expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0),
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    decided_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX app_grant_request_state_idx ON app_grant_request(state, expires_at);
+
+CREATE TABLE app_approval_challenge (
+    nonce TEXT PRIMARY KEY CHECK (length(nonce) >= 32),
+    token_id TEXT NOT NULL REFERENCES durable_approval_card(token_id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL REFERENCES app_device(id) ON DELETE CASCADE,
+    arguments_digest TEXT NOT NULL CHECK (length(arguments_digest) = 64),
+    preview_digest TEXT NOT NULL DEFAULT '' CHECK (preview_digest = '' OR length(preview_digest) = 64),
+    expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0),
+    consumed_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX app_approval_challenge_expires_idx ON app_approval_challenge(expires_at);
+
+CREATE TABLE app_push_delivery (
+    id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0),
+    device_id TEXT NOT NULL REFERENCES app_device(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL CHECK (event_type IN ('approval', 'clarification', 'turn_completed', 'proactive_alert', 'incoming_call')),
+    ref_id TEXT NOT NULL CHECK (length(trim(ref_id)) > 0),
+    priority TEXT NOT NULL CHECK (priority IN ('normal', 'time_sensitive', 'urgent')),
+    collapse_key TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN ('pending', 'held', 'delivered', 'failed', 'superseded', 'fallback_sent')),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    not_before TEXT NOT NULL DEFAULT '',
+    last_error_code TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0)
+);
+
+CREATE INDEX app_push_delivery_pending_idx ON app_push_delivery(state, not_before);
+
+CREATE INDEX app_push_delivery_collapse_idx
+    ON app_push_delivery(device_id, collapse_key, state)
+    WHERE collapse_key <> '';
+
+CREATE TABLE app_attachment_upload (
+    session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+    upload_key TEXT NOT NULL CHECK (length(trim(upload_key)) > 0 AND length(upload_key) <= 128),
+    sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+    kind TEXT NOT NULL CHECK (kind IN ('image', 'audio', 'file')),
+    primary_artifact_id TEXT NOT NULL CHECK (length(trim(primary_artifact_id)) > 0),
+    companion_artifact_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(companion_artifact_ids_json)),
+    part_json TEXT NOT NULL CHECK (json_valid(part_json)),
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    PRIMARY KEY (session_id, upload_key)
+);
+`
+
+func Schema() dbsqlite.SchemaOwner {
+	return dbsqlite.StaticSchema{
+		Name: "appdevice",
+		SQL:  "",
+		Steps: []dbsqlite.Step{
+			{
+				Version: schemaStepVersion,
+				SQL:     schemaStepSQL,
+			},
+		},
+	}
+}
