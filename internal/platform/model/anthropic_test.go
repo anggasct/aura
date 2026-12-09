@@ -4,18 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
-var _ adkmodel.LLM = (*AnthropicAdapter)(nil)
+var _ llm.LLM = (*AnthropicAdapter)(nil)
 
 func mustAnthropicAdapter(t *testing.T, name, baseURL, apiKey string, timeout time.Duration) *AnthropicAdapter {
 	t.Helper()
@@ -90,7 +88,7 @@ func TestAnthropic_Streaming(t *testing.T) {
 
 	var partialCount int
 	var partialText string
-	var final *adkmodel.LLMResponse
+	var final *llm.LLMResponse
 	var partialBuf strings.Builder
 	for _, r := range resps {
 		if r.Partial {
@@ -169,19 +167,19 @@ func TestAnthropic_RequestBuild(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	req := &adkmodel.LLMRequest{
+	req := &llm.LLMRequest{
 		Model: "claude-sonnet-4-20250514",
-		Config: &genai.GenerateContentConfig{
-			SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: "you are helpful"}}},
+		Config: &llm.GenerateContentConfig{
+			SystemInstruction: &llm.Content{Parts: []*llm.Part{{Text: "you are helpful"}}},
 			MaxOutputTokens:   512,
 		},
-		Contents: []*genai.Content{
-			{Role: "user", Parts: []*genai.Part{{Text: "find go docs"}}},
-			{Role: "model", Parts: []*genai.Part{{
-				FunctionCall: &genai.FunctionCall{ID: "toolu_call_1", Name: "search", Args: map[string]any{"q": "go"}},
+		Contents: []*llm.Content{
+			{Role: "user", Parts: []*llm.Part{{Text: "find go docs"}}},
+			{Role: "model", Parts: []*llm.Part{{
+				FunctionCall: &llm.FunctionCall{ID: "toolu_call_1", Name: "search", Args: map[string]any{"q": "go"}},
 			}}},
-			{Role: "user", Parts: []*genai.Part{{
-				FunctionResponse: &genai.FunctionResponse{ID: "toolu_call_1", Name: "search", Response: map[string]any{"hits": 3}},
+			{Role: "user", Parts: []*llm.Part{{
+				FunctionResponse: &llm.FunctionResponse{ID: "toolu_call_1", Name: "search", Response: map[string]any{"hits": 3}},
 			}}},
 		},
 	}

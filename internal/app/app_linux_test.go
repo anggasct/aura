@@ -20,7 +20,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 )
 
 const compositionPersonaYAML = `agents:
@@ -140,7 +140,7 @@ func TestCompositionServerRegistersEveryConfiguredEntry(t *testing.T) {
 func requirePersonaCeiling(t *testing.T, app *App) {
 	t.Helper()
 	call := func(tool string) error {
-		_, err := app.builtin.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+		_, err := app.builtin.Execute(t.Context(), &harness.BuiltinToolRequest{
 			RequestID: "call-" + tool, TurnID: "turn-1", SessionID: "sess-ceiling", PrincipalID: "friend",
 			PrincipalClass: principal.ClassTrusted, AgentID: "desk", ToolName: tool, ToolVersion: "v1",
 			Arguments: json.RawMessage(`{"path":"."}`), Capabilities: []string{"workspace-read"}, Trust: "derived_untrusted",
@@ -260,7 +260,7 @@ func TestCompositionServerWithKnowledgeDiscoversModuleContracts(t *testing.T) {
 		t.Fatalf("registerModule execOpts = %d, want 1 (ContextProvider)", len(probeBuild.execOpts))
 	}
 
-	output, err := app.builtin.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	output, err := app.builtin.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID: "call-kb", TurnID: "turn-1", SessionID: "sess-kb", PrincipalID: principal.OwnerID,
 		PrincipalClass: principal.ClassOwner, AgentID: "lobby", ToolName: "kb_search", ToolVersion: "v1",
 		Arguments: json.RawMessage(`{"query":"refunds"}`), Trust: "derived_untrusted",

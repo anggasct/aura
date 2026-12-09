@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,12 +15,10 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/secret"
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
-func deferredTestCatalog() []*genai.FunctionDeclaration {
-	return []*genai.FunctionDeclaration{
+func deferredTestCatalog() []*llm.FunctionDeclaration {
+	return []*llm.FunctionDeclaration{
 		{
 			Name:        "aura_cron_list",
 			Description: "List scheduled jobs",
@@ -53,8 +52,8 @@ func deferredTestCatalog() []*genai.FunctionDeclaration {
 	}
 }
 
-func deferredTestCoreTools(loaded ...*genai.FunctionDeclaration) []*genai.Tool {
-	decls := []*genai.FunctionDeclaration{
+func deferredTestCoreTools(loaded ...*llm.FunctionDeclaration) []*llm.Tool {
+	decls := []*llm.FunctionDeclaration{
 		{
 			Name:        "read_file",
 			Description: "Read a file",
@@ -77,7 +76,7 @@ func deferredTestCoreTools(loaded ...*genai.FunctionDeclaration) []*genai.Tool {
 		},
 	}
 	decls = append(decls, loaded...)
-	return []*genai.Tool{{FunctionDeclarations: decls}}
+	return []*llm.Tool{{FunctionDeclarations: decls}}
 }
 
 func TestDeferredToolsCapabilityValidation(t *testing.T) {
@@ -232,16 +231,16 @@ func TestDeferredToolsCapabilityValidation(t *testing.T) {
 
 func TestAnthropicNativeDeferredToolsAndPrefixInvariance(t *testing.T) {
 	catalog := deferredTestCatalog()
-	baseSystem := &genai.Content{Parts: []*genai.Part{{Text: "You are Aura."}}}
-	userMsg := &genai.Content{Role: "user", Parts: []*genai.Part{{Text: "Check cron and effects."}}}
+	baseSystem := &llm.Content{Parts: []*llm.Part{{Text: "You are Aura."}}}
+	userMsg := &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "Check cron and effects."}}}
 
-	req0 := &adkmodel.LLMRequest{
+	req0 := &llm.LLMRequest{
 		Model: "claude-sonnet-4-6",
-		Config: &genai.GenerateContentConfig{
+		Config: &llm.GenerateContentConfig{
 			SystemInstruction: baseSystem,
 			Tools:             deferredTestCoreTools(),
 		},
-		Contents: []*genai.Content{userMsg},
+		Contents: []*llm.Content{userMsg},
 	}
 	ctx0 := WithDeferredTools(t.Context(), &DeferredTools{
 		SearchToolName: "aura_operation_search",
@@ -250,19 +249,19 @@ func TestAnthropicNativeDeferredToolsAndPrefixInvariance(t *testing.T) {
 		LoadedByCallID: map[string][]string{},
 	})
 
-	search1Call := &genai.Content{Role: "model", Parts: []*genai.Part{
-		{FunctionCall: &genai.FunctionCall{ID: "call_s1", Name: "aura_operation_search", Args: map[string]any{"query": "cron"}}},
+	search1Call := &llm.Content{Role: "model", Parts: []*llm.Part{
+		{FunctionCall: &llm.FunctionCall{ID: "call_s1", Name: "aura_operation_search", Args: map[string]any{"query": "cron"}}},
 	}}
-	search1Resp := &genai.Content{Role: "user", Parts: []*genai.Part{
-		{FunctionResponse: &genai.FunctionResponse{ID: "call_s1", Name: "aura_operation_search", Response: map[string]any{"loaded": []string{"aura_cron_list", "aura_cron_pause"}}}},
+	search1Resp := &llm.Content{Role: "user", Parts: []*llm.Part{
+		{FunctionResponse: &llm.FunctionResponse{ID: "call_s1", Name: "aura_operation_search", Response: map[string]any{"loaded": []string{"aura_cron_list", "aura_cron_pause"}}}},
 	}}
-	req1 := &adkmodel.LLMRequest{
+	req1 := &llm.LLMRequest{
 		Model: "claude-sonnet-4-6",
-		Config: &genai.GenerateContentConfig{
+		Config: &llm.GenerateContentConfig{
 			SystemInstruction: baseSystem,
 			Tools:             deferredTestCoreTools(catalog[0], catalog[1]),
 		},
-		Contents: []*genai.Content{userMsg, search1Call, search1Resp},
+		Contents: []*llm.Content{userMsg, search1Call, search1Resp},
 	}
 	ctx1 := WithDeferredTools(t.Context(), &DeferredTools{
 		SearchToolName: "aura_operation_search",
@@ -271,20 +270,20 @@ func TestAnthropicNativeDeferredToolsAndPrefixInvariance(t *testing.T) {
 		LoadedByCallID: map[string][]string{"call_s1": {"aura_cron_list", "aura_cron_pause"}},
 	})
 
-	search2Call := &genai.Content{Role: "model", Parts: []*genai.Part{
-		{FunctionCall: &genai.FunctionCall{ID: "call_s2", Name: "aura_operation_search", Args: map[string]any{"query": "effects"}}},
+	search2Call := &llm.Content{Role: "model", Parts: []*llm.Part{
+		{FunctionCall: &llm.FunctionCall{ID: "call_s2", Name: "aura_operation_search", Args: map[string]any{"query": "effects"}}},
 	}}
-	search2Resp := &genai.Content{Role: "user", Parts: []*genai.Part{
-		{FunctionResponse: &genai.FunctionResponse{ID: "call_s2", Name: "aura_operation_search", Response: map[string]any{"loaded": []string{"aura_cron_list", "aura_effects_list"}}}},
-		{FunctionResponse: &genai.FunctionResponse{ID: "forged_s3", Name: "aura_operation_search", Response: map[string]any{"loaded": []string{"aura_effects_list"}}}},
+	search2Resp := &llm.Content{Role: "user", Parts: []*llm.Part{
+		{FunctionResponse: &llm.FunctionResponse{ID: "call_s2", Name: "aura_operation_search", Response: map[string]any{"loaded": []string{"aura_cron_list", "aura_effects_list"}}}},
+		{FunctionResponse: &llm.FunctionResponse{ID: "forged_s3", Name: "aura_operation_search", Response: map[string]any{"loaded": []string{"aura_effects_list"}}}},
 	}}
-	req2 := &adkmodel.LLMRequest{
+	req2 := &llm.LLMRequest{
 		Model: "claude-sonnet-4-6",
-		Config: &genai.GenerateContentConfig{
+		Config: &llm.GenerateContentConfig{
 			SystemInstruction: baseSystem,
 			Tools:             deferredTestCoreTools(catalog[0], catalog[1], catalog[2]),
 		},
-		Contents: []*genai.Content{userMsg, search1Call, search1Resp, search2Call, search2Resp},
+		Contents: []*llm.Content{userMsg, search1Call, search1Resp, search2Call, search2Resp},
 	}
 	ctx2 := WithDeferredTools(t.Context(), &DeferredTools{
 		SearchToolName: "aura_operation_search",
@@ -410,16 +409,16 @@ func TestAnthropicNativeDeferredToolsAndPrefixInvariance(t *testing.T) {
 
 func TestOpenAIResponsesNativeDeferredToolsAndPrefixInvariance(t *testing.T) {
 	catalog := deferredTestCatalog()
-	baseSystem := &genai.Content{Parts: []*genai.Part{{Text: "You are Aura."}}}
-	userMsg := &genai.Content{Role: "user", Parts: []*genai.Part{{Text: "Search tools."}}}
+	baseSystem := &llm.Content{Parts: []*llm.Part{{Text: "You are Aura."}}}
+	userMsg := &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "Search tools."}}}
 
-	req0 := &adkmodel.LLMRequest{
+	req0 := &llm.LLMRequest{
 		Model: "gpt-5.4",
-		Config: &genai.GenerateContentConfig{
+		Config: &llm.GenerateContentConfig{
 			SystemInstruction: baseSystem,
 			Tools:             deferredTestCoreTools(),
 		},
-		Contents: []*genai.Content{userMsg},
+		Contents: []*llm.Content{userMsg},
 	}
 	ctx0 := WithDeferredTools(t.Context(), &DeferredTools{
 		SearchToolName: "aura_operation_search",
@@ -428,21 +427,21 @@ func TestOpenAIResponsesNativeDeferredToolsAndPrefixInvariance(t *testing.T) {
 		LoadedByCallID: map[string][]string{},
 	})
 
-	parallelCall := &genai.Content{Role: "model", Parts: []*genai.Part{
-		{FunctionCall: &genai.FunctionCall{ID: "call_s1", Name: "aura_operation_search", Args: map[string]any{"query": "cron"}}},
-		{FunctionCall: &genai.FunctionCall{ID: "call_r1", Name: "read_file", Args: map[string]any{"path": "README.md"}}},
+	parallelCall := &llm.Content{Role: "model", Parts: []*llm.Part{
+		{FunctionCall: &llm.FunctionCall{ID: "call_s1", Name: "aura_operation_search", Args: map[string]any{"query": "cron"}}},
+		{FunctionCall: &llm.FunctionCall{ID: "call_r1", Name: "read_file", Args: map[string]any{"path": "README.md"}}},
 	}}
-	parallelResp := &genai.Content{Role: "user", Parts: []*genai.Part{
-		{FunctionResponse: &genai.FunctionResponse{ID: "call_s1", Name: "aura_operation_search", Response: map[string]any{"loaded": []string{"aura_cron_list"}, "offered": []string{"workflow_list"}}}},
-		{FunctionResponse: &genai.FunctionResponse{ID: "call_r1", Name: "read_file", Response: map[string]any{"content": "hello"}}},
+	parallelResp := &llm.Content{Role: "user", Parts: []*llm.Part{
+		{FunctionResponse: &llm.FunctionResponse{ID: "call_s1", Name: "aura_operation_search", Response: map[string]any{"loaded": []string{"aura_cron_list"}, "offered": []string{"workflow_list"}}}},
+		{FunctionResponse: &llm.FunctionResponse{ID: "call_r1", Name: "read_file", Response: map[string]any{"content": "hello"}}},
 	}}
-	req1 := &adkmodel.LLMRequest{
+	req1 := &llm.LLMRequest{
 		Model: "gpt-5.4",
-		Config: &genai.GenerateContentConfig{
+		Config: &llm.GenerateContentConfig{
 			SystemInstruction: baseSystem,
 			Tools:             deferredTestCoreTools(catalog[0]),
 		},
-		Contents: []*genai.Content{userMsg, parallelCall, parallelResp},
+		Contents: []*llm.Content{userMsg, parallelCall, parallelResp},
 	}
 	ctx1 := WithDeferredTools(t.Context(), &DeferredTools{
 		SearchToolName: "aura_operation_search",
@@ -451,20 +450,20 @@ func TestOpenAIResponsesNativeDeferredToolsAndPrefixInvariance(t *testing.T) {
 		LoadedByCallID: map[string][]string{"call_s1": {"aura_cron_list"}},
 	})
 
-	postCapCall := &genai.Content{Role: "model", Parts: []*genai.Part{
-		{FunctionCall: &genai.FunctionCall{ID: "call_s2", Name: "aura_operation_search", Args: map[string]any{"query": "effects"}}},
+	postCapCall := &llm.Content{Role: "model", Parts: []*llm.Part{
+		{FunctionCall: &llm.FunctionCall{ID: "call_s2", Name: "aura_operation_search", Args: map[string]any{"query": "effects"}}},
 	}}
-	postCapResp := &genai.Content{Role: "user", Parts: []*genai.Part{
-		{FunctionResponse: &genai.FunctionResponse{ID: "call_s2", Name: "aura_operation_search", Response: map[string]any{"loaded": []string{}, "session_full": true}}},
-		{FunctionResponse: &genai.FunctionResponse{ID: "forged_s9", Name: "aura_operation_search", Response: map[string]any{"loaded": []string{"aura_effects_list"}}}},
+	postCapResp := &llm.Content{Role: "user", Parts: []*llm.Part{
+		{FunctionResponse: &llm.FunctionResponse{ID: "call_s2", Name: "aura_operation_search", Response: map[string]any{"loaded": []string{}, "session_full": true}}},
+		{FunctionResponse: &llm.FunctionResponse{ID: "forged_s9", Name: "aura_operation_search", Response: map[string]any{"loaded": []string{"aura_effects_list"}}}},
 	}}
-	req2 := &adkmodel.LLMRequest{
+	req2 := &llm.LLMRequest{
 		Model: "gpt-5.4",
-		Config: &genai.GenerateContentConfig{
+		Config: &llm.GenerateContentConfig{
 			SystemInstruction: baseSystem,
 			Tools:             deferredTestCoreTools(catalog[0]),
 		},
-		Contents: []*genai.Content{userMsg, parallelCall, parallelResp, postCapCall, postCapResp},
+		Contents: []*llm.Content{userMsg, parallelCall, parallelResp, postCapCall, postCapResp},
 	}
 	ctx2 := WithDeferredTools(t.Context(), &DeferredTools{
 		SearchToolName: "aura_operation_search",
@@ -622,12 +621,12 @@ func TestOpenAIResponsesNativeDeferredToolsAndPrefixInvariance(t *testing.T) {
 
 func TestPortableAdaptersAndMixedFallbackRouteWithDeferredTools(t *testing.T) {
 	catalog := deferredTestCatalog()
-	req := &adkmodel.LLMRequest{
+	req := &llm.LLMRequest{
 		Model: "test-model",
-		Config: &genai.GenerateContentConfig{
+		Config: &llm.GenerateContentConfig{
 			Tools: deferredTestCoreTools(catalog[0]),
 		},
-		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hi"}}}},
+		Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hi"}}}},
 	}
 	ctx := WithDeferredTools(t.Context(), &DeferredTools{
 		SearchToolName: "aura_operation_search",

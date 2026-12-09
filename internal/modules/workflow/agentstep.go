@@ -7,14 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -441,13 +440,13 @@ func (t *turnTally) observe(event *turn.Event) (partial bool, err error) {
 			answer.WriteString(part.Text)
 		}
 	}
-	if decoded.Content.Role == genai.RoleModel && !called {
+	if decoded.Content.Role == llm.RoleModel && !called {
 		t.finalText, t.answered = answer.String(), true
 	}
 	return false, nil
 }
 
-func (t *turnTally) observeToolResult(response *genai.FunctionResponse) {
+func (t *turnTally) observeToolResult(response *llm.FunctionResponse) {
 	failure, failed := response.Response["error"].(string)
 	if !failed {
 		t.webResult = t.webResult || isWebTool(response.Name)

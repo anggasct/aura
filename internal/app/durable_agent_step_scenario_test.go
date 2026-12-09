@@ -5,11 +5,10 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"testing"
 	"time"
-
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/workflow"
@@ -20,7 +19,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/toolbroker/toolbrokertest"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
@@ -34,7 +33,7 @@ const (
 )
 
 var agentStepScript = []agentScriptStep{
-	{call: &genai.FunctionCall{Name: agentStepReadTool, Args: map[string]any{"path": "first.txt"}}},
+	{call: &llm.FunctionCall{Name: agentStepReadTool, Args: map[string]any{"path": "first.txt"}}},
 	{text: agentStepFinalText},
 }
 
@@ -102,7 +101,7 @@ func hostAgentStep(t *testing.T, life *runLife) {
 	}
 	broker := toolbrokertest.NewBroker(t, &toolbroker.Options{HostCapabilities: capabilitytest.Host(t)})
 	registerStubBuiltin(t, broker, agentStepReadTool, false, life.ledger.adapter(stubTool{name: agentStepReadTool}))
-	builtin, err := runtimeadk.NewBrokerExecutor(broker, capabilitytest.Host(t))
+	builtin, err := harness.NewBrokerExecutor(broker, capabilitytest.Host(t))
 	if err != nil {
 		t.Fatalf("NewBrokerExecutor: %v", err)
 	}

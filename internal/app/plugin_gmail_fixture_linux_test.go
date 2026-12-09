@@ -24,7 +24,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin/connector"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/principal"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 )
 
 const (
@@ -292,7 +292,7 @@ func (f *gmailFixture) call(t *testing.T, tool, id string, class principal.Class
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	res, err := f.h.executor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	res, err := f.h.executor.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID: id, TurnID: "turn-" + id, SessionID: "session-1", PrincipalID: "owner-1", PrincipalClass: class,
 		ToolName: "plugin_gmail_" + tool, ToolVersion: "v1", Arguments: raw,
 		Trust: string(approval.TrustDerivedUntrusted), IdempotencyKey: "key-" + id,

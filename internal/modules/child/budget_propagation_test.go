@@ -3,12 +3,11 @@ package child
 import (
 	"context"
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"slices"
 	"testing"
 	"time"
-
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
@@ -27,9 +26,9 @@ func (c *captureChildTurnExecutor) Execute(_ context.Context, req *turn.TurnRequ
 	return func(yield func(turn.Event, error) bool) {
 		c.seen = append(c.seen, req)
 		payload, err := json.Marshal(map[string]any{
-			"content": &genai.Content{
-				Role:  genai.RoleModel,
-				Parts: []*genai.Part{genai.NewPartFromText("child complete")},
+			"content": &llm.Content{
+				Role:  llm.RoleModel,
+				Parts: []*llm.Part{llm.NewPartFromText("child complete")},
 			},
 		})
 		if err != nil {

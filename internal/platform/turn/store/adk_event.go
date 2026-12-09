@@ -5,11 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"strings"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/adk/v2/session"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -20,14 +17,14 @@ const EventKindADK = "adk_event"
 const adkEventSchemaVersion uint16 = 1
 
 type adkEventPayload struct {
-	Content            *genai.Content       `json:"content,omitempty"`
-	Actions            session.EventActions `json:"actions"`
-	LongRunningToolIDs []string             `json:"longRunningToolIds,omitempty"`
-	Partial            bool                 `json:"partial,omitempty"`
-	FinishReason       genai.FinishReason   `json:"finishReason,omitempty"`
+	Content            *llm.Content     `json:"content,omitempty"`
+	Actions            llm.EventActions `json:"actions"`
+	LongRunningToolIDs []string         `json:"longRunningToolIds,omitempty"`
+	Partial            bool             `json:"partial,omitempty"`
+	FinishReason       llm.FinishReason `json:"finishReason,omitempty"`
 }
 
-func EventModelMetadata(ev *session.Event) (definitionID, modelVersion string) {
+func EventModelMetadata(ev *llm.Event) (definitionID, modelVersion string) {
 	if ev == nil {
 		return "", ""
 	}
@@ -40,7 +37,7 @@ func EventModelMetadata(ev *session.Event) (definitionID, modelVersion string) {
 	return definitionID, modelVersion
 }
 
-func RuntimeEventFromADK(sessionID, turnID string, ev *session.Event) (turn.Event, error) {
+func RuntimeEventFromADK(sessionID, turnID string, ev *llm.Event) (turn.Event, error) {
 	if ev == nil {
 		return turn.Event{}, errNilArgument("event")
 	}
@@ -81,7 +78,7 @@ func RuntimeEventFromADK(sessionID, turnID string, ev *session.Event) (turn.Even
 	}, nil
 }
 
-func RuntimeEventToADK(e *turn.Event) (*session.Event, error) {
+func RuntimeEventToADK(e *turn.Event) (*llm.Event, error) {
 	if e == nil {
 		return nil, errNilArgument("event")
 	}
@@ -94,16 +91,16 @@ func RuntimeEventToADK(e *turn.Event) (*session.Event, error) {
 		return nil, fmt.Errorf("unmarshal adk event %s payload: %w", e.ID, err)
 	}
 
-	var usage *genai.GenerateContentResponseUsageMetadata
+	var usage *llm.UsageMetadata
 	if len(e.ProviderUsage) > 0 {
-		usage = &genai.GenerateContentResponseUsageMetadata{}
+		usage = &llm.UsageMetadata{}
 		if err := json.Unmarshal(e.ProviderUsage, usage); err != nil {
 			return nil, fmt.Errorf("unmarshal adk event %s usage: %w", e.ID, err)
 		}
 	}
 
-	return &session.Event{
-		LLMResponse: adkmodel.LLMResponse{
+	return &llm.Event{
+		LLMResponse: llm.LLMResponse{
 			Content:       payload.Content,
 			UsageMetadata: usage,
 			Partial:       payload.Partial,
@@ -119,7 +116,7 @@ func RuntimeEventToADK(e *turn.Event) (*session.Event, error) {
 	}, nil
 }
 
-func ReplayTurn(ctx context.Context, db *sql.DB, sessionID, turnID string) (event *session.Event, found bool, err error) {
+func ReplayTurn(ctx context.Context, db *sql.DB, sessionID, turnID string) (event *llm.Event, found bool, err error) {
 	rows, err := sqlite.Conn(ctx, db).QueryContext(ctx,
 		`SELECT `+selectRuntimeEventColumns+`
 		 FROM runtime_event
@@ -132,7 +129,7 @@ func ReplayTurn(ctx context.Context, db *sql.DB, sessionID, turnID string) (even
 	}
 	defer func() { _ = rows.Close() }()
 
-	var terminal *session.Event
+	var terminal *llm.Event
 	for rows.Next() {
 		e, err := scanRuntimeEvent(rows)
 		if err != nil {

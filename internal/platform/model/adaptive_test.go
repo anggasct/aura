@@ -3,18 +3,16 @@ package model
 import (
 	"context"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"strings"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 type scriptAdapter struct {
 	name      string
-	responses []*adkmodel.LLMResponse
+	responses []*llm.LLMResponse
 	err       error
 	calls     int
 	sawBudget *InvocationBudget
@@ -22,8 +20,8 @@ type scriptAdapter struct {
 
 func (s *scriptAdapter) Name() string { return s.name }
 
-func (s *scriptAdapter) GenerateContent(ctx context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (s *scriptAdapter) GenerateContent(ctx context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		s.calls++
 		s.sawBudget = BudgetFromContext(ctx)
 		if s.sawBudget != nil {
@@ -70,9 +68,9 @@ func adaptiveTestDefs() map[string]Definition {
 	}
 }
 
-func textResponse(text, defID string) *adkmodel.LLMResponse {
-	return &adkmodel.LLMResponse{
-		Content:        &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: text}}},
+func textResponse(text, defID string) *llm.LLMResponse {
+	return &llm.LLMResponse{
+		Content:        &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: text}}},
 		TurnComplete:   true,
 		CustomMetadata: map[string]any{"model_definition_id": defID},
 	}
@@ -115,8 +113,8 @@ func TestAdaptiveConfigValidate(t *testing.T) {
 
 func TestAdaptiveRouteAdapterDeterministicDecisionsAndCapabilities(t *testing.T) {
 	defs := adaptiveTestDefs()
-	fast := &scriptAdapter{name: "fast", responses: []*adkmodel.LLMResponse{textResponse("fast ok", "fast_def")}}
-	deep := &scriptAdapter{name: "deep", responses: []*adkmodel.LLMResponse{textResponse("deep ok", "deep_def")}}
+	fast := &scriptAdapter{name: "fast", responses: []*llm.LLMResponse{textResponse("fast ok", "fast_def")}}
+	deep := &scriptAdapter{name: "deep", responses: []*llm.LLMResponse{textResponse("deep ok", "deep_def")}}
 
 	circuits := NewCircuitManager(nil, nil)
 	circuits.Register("fast_def", "https://fast.example", "d1", CircuitPolicy{FailureThreshold: 1, OpenDuration: time.Minute})
@@ -142,17 +140,17 @@ func TestAdaptiveRouteAdapterDeterministicDecisionsAndCapabilities(t *testing.T)
 		t.Fatalf("Capabilities() = (%+v, %v), want deep ContextTokens=128000", caps, ok)
 	}
 
-	simpleReq := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: "hello there"}}}},
+	simpleReq := &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "hello there"}}}},
 	}
 	if d := adapter.Decide(t.Context(), simpleReq); d.Tier != TierHintFast || d.Reason != AdaptiveReasonSimpleTurn {
 		t.Errorf("simple turn decision = %+v, want fast/simple_turn", d)
 	}
 
-	visionReq := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{
+	visionReq := &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: llm.RoleUser, Parts: []*llm.Part{
 			{Text: "describe"},
-			{InlineData: &genai.Blob{MIMEType: "image/png", Data: []byte{1, 2, 3}}},
+			{InlineData: &llm.Blob{MIMEType: "image/png", Data: []byte{1, 2, 3}}},
 		}}},
 	}
 	fastHintCtx := WithAdaptiveHints(t.Context(), AdaptiveHints{TierHint: TierHintFast})
@@ -175,35 +173,35 @@ func TestAdaptiveRouteAdapterDeterministicDecisionsAndCapabilities(t *testing.T)
 		t.Errorf("skill active decision = %+v, want deep/skill_active", d)
 	}
 
-	toolIterReq := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{
-			{Role: genai.RoleUser, Parts: []*genai.Part{{Text: "hi"}}},
-			{Role: genai.RoleUser, Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{Name: "read_file"}}}},
-			{Role: genai.RoleUser, Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{Name: "list_dir"}}}},
+	toolIterReq := &llm.LLMRequest{
+		Contents: []*llm.Content{
+			{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "hi"}}},
+			{Role: llm.RoleUser, Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{Name: "read_file"}}}},
+			{Role: llm.RoleUser, Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{Name: "list_dir"}}}},
 		},
 	}
 	if d := adapter.Decide(t.Context(), toolIterReq); d.Tier != TierHintDeep || d.Reason != AdaptiveReasonToolIterationEscalate {
 		t.Errorf("tool iter decision = %+v, want deep/tool_iteration_escalate", d)
 	}
 
-	complexToolReq := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{
-			{Role: genai.RoleModel, Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{Name: "exec"}}}},
+	complexToolReq := &llm.LLMRequest{
+		Contents: []*llm.Content{
+			{Role: llm.RoleModel, Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{Name: "exec"}}}},
 		},
 	}
 	if d := adapter.Decide(t.Context(), complexToolReq); d.Tier != TierHintDeep || d.Reason != AdaptiveReasonComplexToolActive {
 		t.Errorf("complex tool decision = %+v, want deep/complex_tool_active", d)
 	}
 
-	codeFenceReq := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: "fix:\n```go\nfunc f(){}\n```"}}}},
+	codeFenceReq := &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "fix:\n```go\nfunc f(){}\n```"}}}},
 	}
 	if d := adapter.Decide(t.Context(), codeFenceReq); d.Tier != TierHintDeep || d.Reason != AdaptiveReasonPromptComplexity {
 		t.Errorf("code fence decision = %+v, want deep/prompt_complexity", d)
 	}
 
-	longPromptReq := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: strings.Repeat("a", 321)}}}},
+	longPromptReq := &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: llm.RoleUser, Parts: []*llm.Part{{Text: strings.Repeat("a", 321)}}}},
 	}
 	if d := adapter.Decide(t.Context(), longPromptReq); d.Tier != TierHintDeep || d.Reason != AdaptiveReasonPromptComplexity {
 		t.Errorf("long prompt decision = %+v, want deep/prompt_complexity", d)
@@ -217,13 +215,13 @@ func TestAdaptiveRouteAdapterDeterministicDecisionsAndCapabilities(t *testing.T)
 
 func TestAdaptiveRouteAdapterSharedBudgetAndPreStreamEscalation(t *testing.T) {
 	defs := adaptiveTestDefs()
-	simpleReq := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: "hello"}}}},
+	simpleReq := &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "hello"}}}},
 	}
 
 	t.Run("escalates pre-stream on fast failure using ONE shared budget", func(t *testing.T) {
 		fast := &scriptAdapter{name: "fast", err: errors.New("upstream 503")}
-		deep := &scriptAdapter{name: "deep", responses: []*adkmodel.LLMResponse{textResponse("recovered", "deep_def")}}
+		deep := &scriptAdapter{name: "deep", responses: []*llm.LLMResponse{textResponse("recovered", "deep_def")}}
 		adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
 			Name:          "deep",
 			FastRouteName: "fast",
@@ -238,7 +236,7 @@ func TestAdaptiveRouteAdapterSharedBudgetAndPreStreamEscalation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
 		}
-		var got *adkmodel.LLMResponse
+		var got *llm.LLMResponse
 		for resp, err := range adapter.GenerateContent(t.Context(), simpleReq, true) {
 			if err != nil {
 				t.Fatalf("GenerateContent: %v", err)
@@ -259,12 +257,12 @@ func TestAdaptiveRouteAdapterSharedBudgetAndPreStreamEscalation(t *testing.T) {
 	t.Run("never escalates after emitting partial chunk", func(t *testing.T) {
 		fast := &scriptAdapter{
 			name: "fast",
-			responses: []*adkmodel.LLMResponse{
-				{Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "hel"}}}, Partial: true},
+			responses: []*llm.LLMResponse{
+				{Content: &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: "hel"}}}, Partial: true},
 			},
 			err: errors.New("mid-stream disconnect"),
 		}
-		deep := &scriptAdapter{name: "deep", responses: []*adkmodel.LLMResponse{textResponse("should not run", "deep_def")}}
+		deep := &scriptAdapter{name: "deep", responses: []*llm.LLMResponse{textResponse("should not run", "deep_def")}}
 		adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
 			Name:          "deep",
 			FastRouteName: "fast",
@@ -298,14 +296,14 @@ func TestAdaptiveRouteAdapterSharedBudgetAndPreStreamEscalation(t *testing.T) {
 	t.Run("stamps single-candidate model_definition_id when unset and preserves existing", func(t *testing.T) {
 		fastUnstamped := &scriptAdapter{
 			name: "fast",
-			responses: []*adkmodel.LLMResponse{{
-				Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "fast"}}},
+			responses: []*llm.LLMResponse{{
+				Content:      &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: "fast"}}},
 				TurnComplete: true,
 			}},
 		}
 		deepStamped := &scriptAdapter{
 			name:      "deep",
-			responses: []*adkmodel.LLMResponse{textResponse("deep", "fallback_candidate_2")},
+			responses: []*llm.LLMResponse{textResponse("deep", "fallback_candidate_2")},
 		}
 		adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
 			Name:          "deep",
@@ -321,7 +319,7 @@ func TestAdaptiveRouteAdapterSharedBudgetAndPreStreamEscalation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
 		}
-		var gotFast *adkmodel.LLMResponse
+		var gotFast *llm.LLMResponse
 		for resp, err := range adapter.GenerateContent(t.Context(), simpleReq, false) {
 			if err != nil {
 				t.Fatalf("fast GenerateContent: %v", err)
@@ -333,7 +331,7 @@ func TestAdaptiveRouteAdapterSharedBudgetAndPreStreamEscalation(t *testing.T) {
 		}
 
 		deepCtx := WithAdaptiveHints(t.Context(), AdaptiveHints{TierHint: TierHintDeep})
-		var gotDeep *adkmodel.LLMResponse
+		var gotDeep *llm.LLMResponse
 		for resp, err := range adapter.GenerateContent(deepCtx, simpleReq, false) {
 			if err != nil {
 				t.Fatalf("deep GenerateContent: %v", err)
@@ -348,12 +346,12 @@ func TestAdaptiveRouteAdapterSharedBudgetAndPreStreamEscalation(t *testing.T) {
 	t.Run("escalates pre-stream on empty or malformed fast response", func(t *testing.T) {
 		fastEmpty := &scriptAdapter{
 			name: "fast",
-			responses: []*adkmodel.LLMResponse{{
-				Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "   "}}},
+			responses: []*llm.LLMResponse{{
+				Content:      &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: "   "}}},
 				TurnComplete: true,
 			}},
 		}
-		deep := &scriptAdapter{name: "deep", responses: []*adkmodel.LLMResponse{textResponse("deep answer", "deep_def")}}
+		deep := &scriptAdapter{name: "deep", responses: []*llm.LLMResponse{textResponse("deep answer", "deep_def")}}
 		adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
 			Name:          "deep",
 			FastRouteName: "fast",
@@ -368,7 +366,7 @@ func TestAdaptiveRouteAdapterSharedBudgetAndPreStreamEscalation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
 		}
-		var got *adkmodel.LLMResponse
+		var got *llm.LLMResponse
 		for resp, err := range adapter.GenerateContent(t.Context(), simpleReq, false) {
 			if err != nil {
 				t.Fatalf("GenerateContent: %v", err)
@@ -383,7 +381,7 @@ func TestAdaptiveRouteAdapterSharedBudgetAndPreStreamEscalation(t *testing.T) {
 	t.Run("respects EscalateOnFastFailure false", func(t *testing.T) {
 		disableEscalate := false
 		fast := &scriptAdapter{name: "fast", err: errors.New("fast failed")}
-		deep := &scriptAdapter{name: "deep", responses: []*adkmodel.LLMResponse{textResponse("should not run", "deep_def")}}
+		deep := &scriptAdapter{name: "deep", responses: []*llm.LLMResponse{textResponse("should not run", "deep_def")}}
 		adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
 			Name:          "deep",
 			FastRouteName: "fast",

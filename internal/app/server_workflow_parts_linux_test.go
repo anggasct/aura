@@ -27,8 +27,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -83,9 +83,9 @@ func createTestSession(t *testing.T, db *sql.DB, id, owner string) {
 	}
 }
 
-func executeWorkflowTool(t *testing.T, executor *runtimeadk.BrokerExecutor, tool string, caller *workflow.Caller, arguments string) json.RawMessage {
+func executeWorkflowTool(t *testing.T, executor *harness.BrokerExecutor, tool string, caller *workflow.Caller, arguments string) json.RawMessage {
 	t.Helper()
-	output, err := executor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	output, err := executor.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID: "call-" + tool, TurnID: "turn-" + tool, SessionID: caller.SessionID, PrincipalID: caller.PrincipalID,
 		PrincipalClass: caller.PrincipalClass, AgentID: caller.AgentID, ToolName: tool, ToolVersion: "v1",
 		Arguments: json.RawMessage(arguments), Trust: string(approval.TrustOwnerInput),
@@ -406,7 +406,7 @@ func TestServerWorkflowPartsNeedTheirDependencies(t *testing.T) {
 	for name, strip := range map[string]func(b *build){
 		"no interpreter":   func(b *build) { b.interpreter = nil },
 		"no surface tools": func(b *build) { b.builtin = nil },
-		"no tool broker":   func(b *build) { b.builtin = &runtimeadk.BrokerExecutor{} },
+		"no tool broker":   func(b *build) { b.builtin = &harness.BrokerExecutor{} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := buildServerPhases(t, "")

@@ -38,6 +38,7 @@ internal/platform/
   internal/platform/embedding
   internal/platform/fault
   internal/platform/health
+  internal/platform/llm
   internal/platform/logging
   internal/platform/model
   internal/platform/operation
@@ -67,10 +68,10 @@ internal/platform/
   internal/platform/tools/displaytest
   internal/platform/trigger
   internal/platform/turn
-  internal/platform/turn/adk (package runtimeadk)
   internal/platform/turn/channelhost (package runtimechannelhost)
   internal/platform/turn/checkpoint (package runtimecheckpoint)
   internal/platform/turn/engine (package runtimeengine)
+  internal/platform/turn/harness
   internal/platform/turn/ingress (package runtimeingress)
   internal/platform/turn/ops (package turnops)
   internal/platform/turn/sessions (package runtimesessions)

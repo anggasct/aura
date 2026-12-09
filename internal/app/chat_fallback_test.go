@@ -2,15 +2,13 @@ package app
 
 import (
 	"context"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -100,10 +98,10 @@ func TestChatWireFailsOverThroughRoute(t *testing.T) {
 		t.Fatalf("resolve %q through the model registry: %v", modelName, err)
 	}
 
-	req := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{
+	req := &llm.LLMRequest{
+		Contents: []*llm.Content{{
 			Role:  "user",
-			Parts: []*genai.Part{{Text: "hello"}},
+			Parts: []*llm.Part{{Text: "hello"}},
 		}},
 	}
 	var gotText strings.Builder
@@ -243,10 +241,10 @@ func TestChatWireCostBudget(t *testing.T) {
 				t.Fatalf("resolve %q through the model registry: %v", modelName, err)
 			}
 
-			req := &adkmodel.LLMRequest{
-				Contents: []*genai.Content{{
+			req := &llm.LLMRequest{
+				Contents: []*llm.Content{{
 					Role:  "user",
-					Parts: []*genai.Part{{Text: "hello"}},
+					Parts: []*llm.Part{{Text: "hello"}},
 				}},
 			}
 

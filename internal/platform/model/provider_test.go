@@ -2,14 +2,13 @@ package model
 
 import (
 	"bytes"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
-
-	adkmodel "google.golang.org/adk/v2/model"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/secret/secrettest"
@@ -37,7 +36,7 @@ func providerCaptureServer(t *testing.T, mu *sync.Mutex, captured *[]capturedReq
 	}))
 }
 
-func mustProviderAdapter(t *testing.T, name string, spec *Definition, logger *slog.Logger, providers map[string]ProviderPreset) adkmodel.LLM {
+func mustProviderAdapter(t *testing.T, name string, spec *Definition, logger *slog.Logger, providers map[string]ProviderPreset) llm.LLM {
 	t.Helper()
 	t.Setenv("AURA_PROVIDER_TEST_KEY", "test-key")
 	spec.APIKeyRef = secrettest.Ref("env://AURA_PROVIDER_TEST_KEY")

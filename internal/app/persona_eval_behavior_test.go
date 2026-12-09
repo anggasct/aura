@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"path/filepath"
@@ -10,9 +11,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
@@ -24,19 +22,19 @@ import (
 
 type scriptedBehaviorModel struct {
 	mu       sync.Mutex
-	reply    func(req *adkmodel.LLMRequest) string
-	requests []*adkmodel.LLMRequest
+	reply    func(req *llm.LLMRequest) string
+	requests []*llm.LLMRequest
 }
 
 func (m *scriptedBehaviorModel) Name() string { return "scripted-behavior" }
 
-func (m *scriptedBehaviorModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (m *scriptedBehaviorModel) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
 	m.mu.Lock()
 	m.requests = append(m.requests, req)
 	m.mu.Unlock()
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{
-			Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: m.reply(req)}}},
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		yield(&llm.LLMResponse{
+			Content:      &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: m.reply(req)}}},
 			TurnComplete: true,
 		}, nil)
 	}
@@ -50,10 +48,10 @@ func (m *scriptedBehaviorModel) requestText(i int) string {
 
 func fakeBehaviorModels(t *testing.T, judgeReply string) (models behaviorModels, persona, judge *scriptedBehaviorModel) {
 	t.Helper()
-	persona = &scriptedBehaviorModel{reply: func(req *adkmodel.LLMRequest) string {
+	persona = &scriptedBehaviorModel{reply: func(req *llm.LLMRequest) string {
 		return fmt.Sprintf("Hello visitor, this is answer %d.", len(req.Contents))
 	}}
-	judge = &scriptedBehaviorModel{reply: func(*adkmodel.LLMRequest) string { return judgeReply }}
+	judge = &scriptedBehaviorModel{reply: func(*llm.LLMRequest) string { return judgeReply }}
 	personaName, judgeName := "scripted-persona", "scripted-judge"
 	return behaviorModels{defaultModel: personaName, models: auramodel.Set{personaName: persona, judgeName: judge}, route: func(route string) (string, error) {
 		if route == auraagent.DefaultEvalJudgeRoute {

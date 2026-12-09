@@ -2,29 +2,27 @@ package app
 
 import (
 	"context"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"testing"
 	"time"
 
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
-
 	"github.com/anggasct/aura/internal/channels/terminal"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 type staticModelSource struct {
-	llm adkmodel.LLM
+	llm llm.LLM
 }
 
-func (s staticModelSource) LLM(context.Context, string) (adkmodel.LLM, error) {
+func (s staticModelSource) LLM(context.Context, string) (llm.LLM, error) {
 	return s.llm, nil
 }
 
@@ -32,10 +30,10 @@ type noopLLM struct{}
 
 func (noopLLM) Name() string { return "noop" }
 
-func (noopLLM) GenerateContent(context.Context, *adkmodel.LLMRequest, bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{
-			Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{genai.NewPartFromText(`{"match":true}`)}},
+func (noopLLM) GenerateContent(context.Context, *llm.LLMRequest, bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		yield(&llm.LLMResponse{
+			Content:      &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{llm.NewPartFromText(`{"match":true}`)}},
 			TurnComplete: true,
 		}, nil)
 	}
@@ -73,9 +71,9 @@ func TestProactiveJudgmentRunnerPreservesScopeBudgetExceededAcrossEngine(t *test
 
 	sessions := turnstore.NewSessionService(db)
 	logger := slog.New(slog.DiscardHandler)
-	executor, err := runtimeadk.NewADKExecutor(
+	executor, err := harness.NewExecutor(
 		"aura", "noop", staticModelSource{llm: noopLLM{}}, sessions, terminal.DenyPolicy{}, nil, logger,
-		runtimeadk.WithBudgetLedger(ledger, "primary"),
+		harness.WithBudgetLedger(ledger, "primary"),
 	)
 	if err != nil {
 		t.Fatal(err)

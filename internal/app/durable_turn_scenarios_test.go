@@ -19,8 +19,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 )
 
 const (
@@ -54,8 +54,8 @@ type lifeWiring struct {
 	renderer     runtimeengine.SkillRenderer
 	skillContext turn.ContextProvider
 	knowledge    turn.ContextProvider
-	compactor    runtimeadk.HistoryCompactor
-	capabilities runtimeadk.CapabilityLookup
+	compactor    harness.HistoryCompactor
+	capabilities harness.CapabilityLookup
 }
 
 type ledgerOperation struct {

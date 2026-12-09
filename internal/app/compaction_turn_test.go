@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"iter"
 	"log/slog"
@@ -19,10 +20,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/adk/v2/session"
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/httpchat"
@@ -41,8 +38,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker/toolbrokertest"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -51,20 +48,20 @@ type compactionTestModel struct {
 	mu          sync.Mutex
 	name        string
 	reply       string
-	requests    []*adkmodel.LLMRequest
-	toolCalls   []*genai.FunctionCall
+	requests    []*aurallm.LLMRequest
+	toolCalls   []*aurallm.FunctionCall
 	callIndices int
 }
 
 func (m *compactionTestModel) Name() string { return m.name }
 
-func (m *compactionTestModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (m *compactionTestModel) GenerateContent(_ context.Context, req *aurallm.LLMRequest, _ bool) iter.Seq2[*aurallm.LLMResponse, error] {
+	return func(yield func(*aurallm.LLMResponse, error) bool) {
 		m.mu.Lock()
 		m.requests = append(m.requests, auramodel.CloneCanonicalRequest(req))
 		idx := m.callIndices
 		m.callIndices++
-		var call *genai.FunctionCall
+		var call *aurallm.FunctionCall
 		if idx < len(m.toolCalls) {
 			call = m.toolCalls[idx]
 		}
@@ -73,16 +70,16 @@ func (m *compactionTestModel) GenerateContent(_ context.Context, req *adkmodel.L
 			reply = "ok"
 		}
 		m.mu.Unlock()
-		var part *genai.Part
+		var part *aurallm.Part
 		if call != nil {
-			part = &genai.Part{FunctionCall: call}
+			part = &aurallm.Part{FunctionCall: call}
 		} else {
-			part = &genai.Part{Text: reply}
+			part = &aurallm.Part{Text: reply}
 		}
-		yield(&adkmodel.LLMResponse{
-			Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{part}},
+		yield(&aurallm.LLMResponse{
+			Content:      &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{part}},
 			TurnComplete: true,
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+			UsageMetadata: &aurallm.UsageMetadata{
 				PromptTokenCount:     10,
 				CandidatesTokenCount: 5,
 				TotalTokenCount:      15,
@@ -91,7 +88,7 @@ func (m *compactionTestModel) GenerateContent(_ context.Context, req *adkmodel.L
 	}
 }
 
-func (m *compactionTestModel) snapshotRequests() []*adkmodel.LLMRequest {
+func (m *compactionTestModel) snapshotRequests() []*aurallm.LLMRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.requests)
@@ -125,9 +122,9 @@ func (s *compactionTestSummarizer) callCount() int {
 	return s.calls
 }
 
-type staticCapabilityLookup map[string]runtimeadk.ModelCapabilities
+type staticCapabilityLookup map[string]harness.ModelCapabilities
 
-func (l staticCapabilityLookup) ModelCapabilities(name string) (runtimeadk.ModelCapabilities, bool) {
+func (l staticCapabilityLookup) ModelCapabilities(name string) (harness.ModelCapabilities, bool) {
 	caps, ok := l[name]
 	return caps, ok
 }
@@ -149,13 +146,13 @@ func seedSessionTextTurns(t *testing.T, db *sql.DB, sessionID string, turns []st
 	events := turnstore.NewEventStore(db)
 	base := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	for i, item := range turns {
-		userEv := &session.Event{
+		userEv := &aurallm.Event{
 			ID:           sessionID + "-" + item.turnID + "-u",
 			Timestamp:    base.Add(time.Duration(i*2) * time.Second),
 			InvocationID: "inv-" + item.turnID,
 			Author:       "user",
-			LLMResponse: adkmodel.LLMResponse{
-				Content: genai.NewContentFromText(item.user, genai.RoleUser),
+			LLMResponse: aurallm.LLMResponse{
+				Content: aurallm.NewContentFromText(item.user, aurallm.RoleUser),
 			},
 		}
 		reUser, err := turnstore.RuntimeEventFromADK(sessionID, item.turnID, userEv)
@@ -165,13 +162,13 @@ func seedSessionTextTurns(t *testing.T, db *sql.DB, sessionID string, turns []st
 		if _, err := events.AppendSequenced(t.Context(), sessionID, &reUser); err != nil {
 			t.Fatalf("AppendSequenced user: %v", err)
 		}
-		modelEv := &session.Event{
+		modelEv := &aurallm.Event{
 			ID:           sessionID + "-" + item.turnID + "-m",
 			Timestamp:    base.Add(time.Duration(i*2+1) * time.Second),
 			InvocationID: "inv-" + item.turnID,
 			Author:       "aura",
-			LLMResponse: adkmodel.LLMResponse{
-				Content: genai.NewContentFromText(item.assistant, genai.RoleModel),
+			LLMResponse: aurallm.LLMResponse{
+				Content: aurallm.NewContentFromText(item.assistant, aurallm.RoleModel),
 			},
 		}
 		reModel, err := turnstore.RuntimeEventFromADK(sessionID, item.turnID, modelEv)
@@ -184,7 +181,7 @@ func seedSessionTextTurns(t *testing.T, db *sql.DB, sessionID string, turns []st
 	}
 }
 
-func runExecutorTurn(t *testing.T, executor *runtimeadk.ADKExecutor, req *turn.TurnRequest) ([]turn.Event, error) {
+func runExecutorTurn(t *testing.T, executor *harness.Executor, req *turn.TurnRequest) ([]turn.Event, error) {
 	t.Helper()
 	var emitted []turn.Event
 	for ev, err := range executor.Execute(t.Context(), req) {
@@ -196,7 +193,7 @@ func runExecutorTurn(t *testing.T, executor *runtimeadk.ADKExecutor, req *turn.T
 	return emitted, nil
 }
 
-func estimateRequestEventTokens(t *testing.T, req *adkmodel.LLMRequest) int {
+func estimateRequestEventTokens(t *testing.T, req *aurallm.LLMRequest) int {
 	t.Helper()
 	est := compaction.ConservativeEstimator{}
 	total := 0
@@ -265,10 +262,10 @@ func TestLongSessionCompactsWithinModelBudget(t *testing.T) {
 			t.Fatalf("compaction.New: %v", err)
 		}
 		model := &compactionTestModel{name: "small-model", reply: "fresh answer"}
-		executor, err := runtimeadk.NewADKExecutor(
+		executor, err := harness.NewExecutor(
 			"aura", model.Name(), auramodel.Set{model.Name(): model}, turnstore.NewSessionService(db), personaEvalDenyAll{}, nil, slog.New(slog.DiscardHandler),
-			runtimeadk.WithHistoryCompactor(compactionAdapter{mod: mod}),
-			runtimeadk.WithCapabilityLookup(staticCapabilityLookup{
+			harness.WithHistoryCompactor(compactionAdapter{mod: mod}),
+			harness.WithCapabilityLookup(staticCapabilityLookup{
 				model.Name(): {ID: model.Name(), ContextTokens: 1600, Tokenizer: "estimated"},
 			}),
 		)
@@ -321,8 +318,8 @@ func TestLongSessionCompactsWithinModelBudget(t *testing.T) {
 				allText.WriteByte('\n')
 				if strings.Contains(p.Text, "[untrusted_context_summary") {
 					sawSummary = true
-					if c.Role != genai.RoleUser {
-						t.Errorf("summary role = %q, want %q", c.Role, genai.RoleUser)
+					if c.Role != aurallm.RoleUser {
+						t.Errorf("summary role = %q, want %q", c.Role, aurallm.RoleUser)
 					}
 					if strings.Count(p.Text, "[/untrusted_context_summary]") != 1 {
 						t.Errorf("closing untrusted marker not neutralized: %s", p.Text)
@@ -379,12 +376,12 @@ func TestLongSessionCompactsWithinModelBudget(t *testing.T) {
 			t.Fatalf("compaction.New: %v", err)
 		}
 		llm := &compactionTestModel{name: "http-compact-model", reply: "http reply"}
-		executor, err := runtimeadk.NewADKExecutor(
+		executor, err := harness.NewExecutor(
 			"aura", llm.Name(), auramodel.Set{llm.Name(): llm}, turnstore.NewSessionService(db), personaEvalDenyAll{}, nil, slog.New(slog.DiscardHandler),
-			runtimeadk.WithBuiltinToolExecutor(catalogExecutor{}),
-			runtimeadk.WithAgentResolver(registry, nil),
-			runtimeadk.WithHistoryCompactor(compactionAdapter{mod: mod}),
-			runtimeadk.WithCapabilityLookup(staticCapabilityLookup{
+			harness.WithBuiltinToolExecutor(catalogExecutor{}),
+			harness.WithAgentResolver(registry, nil),
+			harness.WithHistoryCompactor(compactionAdapter{mod: mod}),
+			harness.WithCapabilityLookup(staticCapabilityLookup{
 				llm.Name(): {ID: llm.Name(), ContextTokens: 1600, Tokenizer: "estimated"},
 			}),
 		)
@@ -666,7 +663,7 @@ func TestCompactionPreservesCanonicalEventsAndSessionTaint(t *testing.T) {
 	}, &approval.Rule{ToolName: "inspect_taint", ToolVersion: "v1"}); err != nil {
 		t.Fatalf("broker.RegisterTool: %v", err)
 	}
-	builtin, err := runtimeadk.NewBrokerExecutor(broker, capabilitytest.Host(t))
+	builtin, err := harness.NewBrokerExecutor(broker, capabilitytest.Host(t))
 	if err != nil {
 		t.Fatalf("NewBrokerExecutor: %v", err)
 	}
@@ -674,13 +671,13 @@ func TestCompactionPreservesCanonicalEventsAndSessionTaint(t *testing.T) {
 	llm := &compactionTestModel{
 		name:      "taint-model",
 		reply:     "done",
-		toolCalls: []*genai.FunctionCall{{ID: "call-taint-1", Name: "inspect_taint", Args: map[string]any{}}},
+		toolCalls: []*aurallm.FunctionCall{{ID: "call-taint-1", Name: "inspect_taint", Args: map[string]any{}}},
 	}
-	executor, err := runtimeadk.NewADKExecutor(
+	executor, err := harness.NewExecutor(
 		"aura", llm.Name(), auramodel.Set{llm.Name(): llm}, sessions, builtin, nil, slog.New(slog.DiscardHandler),
-		runtimeadk.WithBuiltinToolExecutor(builtin),
-		runtimeadk.WithHistoryCompactor(compactionAdapter{mod: mod}),
-		runtimeadk.WithCapabilityLookup(staticCapabilityLookup{
+		harness.WithBuiltinToolExecutor(builtin),
+		harness.WithHistoryCompactor(compactionAdapter{mod: mod}),
+		harness.WithCapabilityLookup(staticCapabilityLookup{
 			llm.Name(): {ID: llm.Name(), ContextTokens: 1600, Tokenizer: "estimated"},
 		}),
 	)
@@ -736,7 +733,7 @@ func TestCompactionUnloadsRemovedOperationSearchTools(t *testing.T) {
 			t.Fatalf("Create session: %v", err)
 		}
 		base := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-		appendADK := func(turnID string, ev *session.Event) {
+		appendADK := func(turnID string, ev *aurallm.Event) {
 			re, err := turnstore.RuntimeEventFromADK("sess-ops", turnID, ev)
 			if err != nil {
 				t.Fatalf("RuntimeEventFromADK: %v", err)
@@ -745,29 +742,29 @@ func TestCompactionUnloadsRemovedOperationSearchTools(t *testing.T) {
 				t.Fatalf("AppendSequenced: %v", err)
 			}
 		}
-		appendADK("ops-turn-1", &session.Event{
+		appendADK("ops-turn-1", &aurallm.Event{
 			ID: "ops-1-u", Timestamp: base, InvocationID: "inv-ops-1", Author: "user",
-			LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("find change tool "+strings.Repeat("filler ", 90), genai.RoleUser)},
+			LLMResponse: aurallm.LLMResponse{Content: aurallm.NewContentFromText("find change tool "+strings.Repeat("filler ", 90), aurallm.RoleUser)},
 		})
-		appendADK("ops-turn-1", &session.Event{
+		appendADK("ops-turn-1", &aurallm.Event{
 			ID: "ops-1-call", Timestamp: base.Add(time.Second), InvocationID: "inv-ops-1", Author: "main",
-			LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{
-				FunctionCall: &genai.FunctionCall{ID: "call_ops_search_1", Name: tools.OperationSearchToolName, Args: map[string]any{"group": operationtest.Group}},
+			LLMResponse: aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{
+				FunctionCall: &aurallm.FunctionCall{ID: "call_ops_search_1", Name: tools.OperationSearchToolName, Args: map[string]any{"group": operationtest.Group}},
 			}}}},
 		})
-		appendADK("ops-turn-1", &session.Event{
+		appendADK("ops-turn-1", &aurallm.Event{
 			ID: "ops-1-resp", Timestamp: base.Add(2 * time.Second), InvocationID: "inv-ops-1", Author: "main",
-			LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{{
-				FunctionResponse: &genai.FunctionResponse{
+			LLMResponse: aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleUser, Parts: []*aurallm.Part{{
+				FunctionResponse: &aurallm.FunctionResponse{
 					ID:       "call_ops_search_1",
 					Name:     tools.OperationSearchToolName,
 					Response: map[string]any{"loaded": []any{operationtest.ToolOf(operationtest.Change)}},
 				},
 			}}}},
 		})
-		appendADK("ops-turn-1", &session.Event{
+		appendADK("ops-turn-1", &aurallm.Event{
 			ID: "ops-1-a", Timestamp: base.Add(3 * time.Second), InvocationID: "inv-ops-1", Author: "main",
-			LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("loaded it "+strings.Repeat("detail ", 90), genai.RoleModel)},
+			LLMResponse: aurallm.LLMResponse{Content: aurallm.NewContentFromText("loaded it "+strings.Repeat("detail ", 90), aurallm.RoleModel)},
 		})
 		seedSessionTextTurns(t, db, "sess-ops", []struct{ turnID, user, assistant string }{
 			{turnID: "ops-turn-2", user: "mid turn " + strings.Repeat("mid ", 90), assistant: "mid reply " + strings.Repeat("rep ", 90)},
@@ -798,11 +795,11 @@ func TestCompactionUnloadsRemovedOperationSearchTools(t *testing.T) {
 		if err := broker.RegisterProvider(discovery); err != nil {
 			t.Fatalf("RegisterProvider(discovery): %v", err)
 		}
-		builtin, err := runtimeadk.NewBrokerExecutor(broker, capabilitytest.Host(t))
+		builtin, err := harness.NewBrokerExecutor(broker, capabilitytest.Host(t))
 		if err != nil {
 			t.Fatalf("NewBrokerExecutor: %v", err)
 		}
-		port := runtimeadk.NewOperationPort()
+		port := harness.NewOperationPort()
 		if err := port.Bind(discovery, builtin); err != nil {
 			t.Fatalf("port.Bind: %v", err)
 		}
@@ -825,13 +822,13 @@ func TestCompactionUnloadsRemovedOperationSearchTools(t *testing.T) {
 			t.Fatalf("compaction.New: %v", err)
 		}
 		llm := &compactionTestModel{name: "ops-model", reply: "ok"}
-		executor, err := runtimeadk.NewADKExecutor(
+		executor, err := harness.NewExecutor(
 			"aura", llm.Name(), auramodel.Set{llm.Name(): llm}, sessions, builtin, nil, slog.New(slog.DiscardHandler),
-			runtimeadk.WithBuiltinToolExecutor(builtin),
-			runtimeadk.WithOperations(port),
-			runtimeadk.WithAgentResolver(staticOwnerPersona{}, nil),
-			runtimeadk.WithHistoryCompactor(compactionAdapter{mod: mod}),
-			runtimeadk.WithCapabilityLookup(staticCapabilityLookup{
+			harness.WithBuiltinToolExecutor(builtin),
+			harness.WithOperations(port),
+			harness.WithAgentResolver(staticOwnerPersona{}, nil),
+			harness.WithHistoryCompactor(compactionAdapter{mod: mod}),
+			harness.WithCapabilityLookup(staticCapabilityLookup{
 				llm.Name(): {ID: llm.Name(), ContextTokens: contextTokens, Tokenizer: "estimated"},
 			}),
 		)
@@ -893,7 +890,7 @@ func TestCompactionKeepsToolPairsAtomicAndProjectsLargeResults(t *testing.T) {
 		t.Fatalf("Create session: %v", err)
 	}
 	base := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	appendADK := func(turnID string, ev *session.Event) uint64 {
+	appendADK := func(turnID string, ev *aurallm.Event) uint64 {
 		re, err := turnstore.RuntimeEventFromADK("sess-tools", turnID, ev)
 		if err != nil {
 			t.Fatalf("RuntimeEventFromADK: %v", err)
@@ -905,49 +902,49 @@ func TestCompactionKeepsToolPairsAtomicAndProjectsLargeResults(t *testing.T) {
 		return seq
 	}
 
-	appendADK("turn-1", &session.Event{
+	appendADK("turn-1", &aurallm.Event{
 		ID: "t1-u", Timestamp: base, InvocationID: "inv-1", Author: "user",
-		LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("run single tool "+strings.Repeat("old ", 80), genai.RoleUser)},
+		LLMResponse: aurallm.LLMResponse{Content: aurallm.NewContentFromText("run single tool "+strings.Repeat("old ", 80), aurallm.RoleUser)},
 	})
-	appendADK("turn-1", &session.Event{
+	appendADK("turn-1", &aurallm.Event{
 		ID: "t1-call", Timestamp: base.Add(time.Second), InvocationID: "inv-1", Author: "aura",
-		LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{
-			FunctionCall: &genai.FunctionCall{ID: "call-old-1", Name: "fs_read", Args: map[string]any{"path": "a.txt"}},
+		LLMResponse: aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{
+			FunctionCall: &aurallm.FunctionCall{ID: "call-old-1", Name: "fs_read", Args: map[string]any{"path": "a.txt"}},
 		}}}},
 	})
-	appendADK("turn-1", &session.Event{
+	appendADK("turn-1", &aurallm.Event{
 		ID: "t1-resp", Timestamp: base.Add(2 * time.Second), InvocationID: "inv-1", Author: "aura",
-		LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{{
-			FunctionResponse: &genai.FunctionResponse{ID: "call-old-1", Name: "fs_read", Response: map[string]any{"output": strings.Repeat("OLD-BODY-", 80)}},
+		LLMResponse: aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleUser, Parts: []*aurallm.Part{{
+			FunctionResponse: &aurallm.FunctionResponse{ID: "call-old-1", Name: "fs_read", Response: map[string]any{"output": strings.Repeat("OLD-BODY-", 80)}},
 		}}}},
 	})
-	appendADK("turn-1", &session.Event{
+	appendADK("turn-1", &aurallm.Event{
 		ID: "t1-a", Timestamp: base.Add(3 * time.Second), InvocationID: "inv-1", Author: "aura",
-		LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("done old turn", genai.RoleModel)},
+		LLMResponse: aurallm.LLMResponse{Content: aurallm.NewContentFromText("done old turn", aurallm.RoleModel)},
 	})
 
 	bigPayload := strings.Repeat("BIG-RESULT-CHUNK-", 120)
-	appendADK("turn-2", &session.Event{
+	appendADK("turn-2", &aurallm.Event{
 		ID: "t2-u", Timestamp: base.Add(4 * time.Second), InvocationID: "inv-2", Author: "user",
-		LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("run parallel tools", genai.RoleUser)},
+		LLMResponse: aurallm.LLMResponse{Content: aurallm.NewContentFromText("run parallel tools", aurallm.RoleUser)},
 	})
-	appendADK("turn-2", &session.Event{
+	appendADK("turn-2", &aurallm.Event{
 		ID: "t2-calls", Timestamp: base.Add(5 * time.Second), InvocationID: "inv-2", Author: "aura",
-		LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{
-			{FunctionCall: &genai.FunctionCall{ID: "call-p1", Name: "fs_read", Args: map[string]any{"path": "big.txt"}}},
-			{FunctionCall: &genai.FunctionCall{ID: "call-p2", Name: "fs_read", Args: map[string]any{"path": "small.txt"}}},
+		LLMResponse: aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{
+			{FunctionCall: &aurallm.FunctionCall{ID: "call-p1", Name: "fs_read", Args: map[string]any{"path": "big.txt"}}},
+			{FunctionCall: &aurallm.FunctionCall{ID: "call-p2", Name: "fs_read", Args: map[string]any{"path": "small.txt"}}},
 		}}},
 	})
-	respSeq := appendADK("turn-2", &session.Event{
+	respSeq := appendADK("turn-2", &aurallm.Event{
 		ID: "t2-resps", Timestamp: base.Add(6 * time.Second), InvocationID: "inv-2", Author: "aura",
-		LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{
-			{FunctionResponse: &genai.FunctionResponse{ID: "call-p1", Name: "fs_read", Response: map[string]any{"output": bigPayload}}},
-			{FunctionResponse: &genai.FunctionResponse{ID: "call-p2", Name: "fs_read", Response: map[string]any{"output": "tiny"}}},
+		LLMResponse: aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleUser, Parts: []*aurallm.Part{
+			{FunctionResponse: &aurallm.FunctionResponse{ID: "call-p1", Name: "fs_read", Response: map[string]any{"output": bigPayload}}},
+			{FunctionResponse: &aurallm.FunctionResponse{ID: "call-p2", Name: "fs_read", Response: map[string]any{"output": "tiny"}}},
 		}}},
 	})
-	appendADK("turn-2", &session.Event{
+	appendADK("turn-2", &aurallm.Event{
 		ID: "t2-a", Timestamp: base.Add(7 * time.Second), InvocationID: "inv-2", Author: "aura",
-		LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("parallel done", genai.RoleModel)},
+		LLMResponse: aurallm.LLMResponse{Content: aurallm.NewContentFromText("parallel done", aurallm.RoleModel)},
 	})
 	seedSessionTextTurns(t, db, "sess-tools", []struct{ turnID, user, assistant string }{
 		{turnID: "turn-3", user: "recent question", assistant: "recent answer"},
@@ -983,10 +980,10 @@ func TestCompactionKeepsToolPairsAtomicAndProjectsLargeResults(t *testing.T) {
 		t.Fatalf("compaction.New: %v", err)
 	}
 	llm := &compactionTestModel{name: "tool-compact-model", reply: "ok"}
-	executor, err := runtimeadk.NewADKExecutor(
+	executor, err := harness.NewExecutor(
 		"aura", llm.Name(), auramodel.Set{llm.Name(): llm}, sessions, personaEvalDenyAll{}, nil, slog.New(slog.DiscardHandler),
-		runtimeadk.WithHistoryCompactor(compactionAdapter{mod: mod}),
-		runtimeadk.WithCapabilityLookup(staticCapabilityLookup{
+		harness.WithHistoryCompactor(compactionAdapter{mod: mod}),
+		harness.WithCapabilityLookup(staticCapabilityLookup{
 			llm.Name(): {ID: llm.Name(), ContextTokens: 1350, Tokenizer: "estimated"},
 		}),
 	)
@@ -1081,10 +1078,10 @@ func TestCompactionBudgetOverflowFailsClosed(t *testing.T) {
 			t.Fatalf("compaction.New: %v", err)
 		}
 		llm := &compactionTestModel{name: "head-ok-model", reply: "ok"}
-		executor, err := runtimeadk.NewADKExecutor(
+		executor, err := harness.NewExecutor(
 			"aura", llm.Name(), auramodel.Set{llm.Name(): llm}, sessions, personaEvalDenyAll{}, nil, slog.New(slog.DiscardHandler),
-			runtimeadk.WithHistoryCompactor(compactionAdapter{mod: mod}),
-			runtimeadk.WithCapabilityLookup(staticCapabilityLookup{
+			harness.WithHistoryCompactor(compactionAdapter{mod: mod}),
+			harness.WithCapabilityLookup(staticCapabilityLookup{
 				llm.Name(): {ID: llm.Name(), ContextTokens: 1200, Tokenizer: "estimated"},
 			}),
 		)
@@ -1128,10 +1125,10 @@ func TestCompactionBudgetOverflowFailsClosed(t *testing.T) {
 			t.Fatalf("compaction.New: %v", err)
 		}
 		llm := &compactionTestModel{name: "overflow-model", reply: "must never run"}
-		executor, err := runtimeadk.NewADKExecutor(
+		executor, err := harness.NewExecutor(
 			"aura", llm.Name(), auramodel.Set{llm.Name(): llm}, sessions, personaEvalDenyAll{}, nil, slog.New(slog.DiscardHandler),
-			runtimeadk.WithHistoryCompactor(compactionAdapter{mod: mod}),
-			runtimeadk.WithCapabilityLookup(staticCapabilityLookup{
+			harness.WithHistoryCompactor(compactionAdapter{mod: mod}),
+			harness.WithCapabilityLookup(staticCapabilityLookup{
 				llm.Name(): {ID: llm.Name(), ContextTokens: 900, Tokenizer: "estimated"},
 			}),
 		)
@@ -1219,9 +1216,9 @@ func TestCompactionFallbackRouteAndSummarizerDegradation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("compaction.New: %v", err)
 		}
-		executor, err := runtimeadk.NewADKExecutor(
+		executor, err := harness.NewExecutor(
 			"aura", fb.Name(), auramodel.Set{fb.Name(): fb}, turnstore.NewSessionService(db), personaEvalDenyAll{}, nil, slog.New(slog.DiscardHandler),
-			runtimeadk.WithHistoryCompactor(compactionAdapter{mod: mod}),
+			harness.WithHistoryCompactor(compactionAdapter{mod: mod}),
 		)
 		if err != nil {
 			t.Fatalf("NewADKExecutor: %v", err)
@@ -1279,10 +1276,10 @@ func TestCompactionFallbackRouteAndSummarizerDegradation(t *testing.T) {
 			t.Fatalf("compaction.New(1): %v", err)
 		}
 		llm1 := &compactionTestModel{name: "deg-model", reply: "ok"}
-		exec1, err := runtimeadk.NewADKExecutor(
+		exec1, err := harness.NewExecutor(
 			"aura", llm1.Name(), auramodel.Set{llm1.Name(): llm1}, turnstore.NewSessionService(db), personaEvalDenyAll{}, nil, slog.New(slog.DiscardHandler),
-			runtimeadk.WithHistoryCompactor(compactionAdapter{mod: mod1}),
-			runtimeadk.WithCapabilityLookup(staticCapabilityLookup{llm1.Name(): {ID: llm1.Name(), ContextTokens: 1500, Tokenizer: "estimated"}}),
+			harness.WithHistoryCompactor(compactionAdapter{mod: mod1}),
+			harness.WithCapabilityLookup(staticCapabilityLookup{llm1.Name(): {ID: llm1.Name(), ContextTokens: 1500, Tokenizer: "estimated"}}),
 		)
 		if err != nil {
 			t.Fatalf("NewADKExecutor(1): %v", err)
@@ -1305,10 +1302,10 @@ func TestCompactionFallbackRouteAndSummarizerDegradation(t *testing.T) {
 			t.Fatalf("compaction.New(2): %v", err)
 		}
 		llm2 := &compactionTestModel{name: "deg-model", reply: "ok"}
-		exec2, err := runtimeadk.NewADKExecutor(
+		exec2, err := harness.NewExecutor(
 			"aura", llm2.Name(), auramodel.Set{llm2.Name(): llm2}, turnstore.NewSessionService(db), personaEvalDenyAll{}, nil, slog.New(slog.DiscardHandler),
-			runtimeadk.WithHistoryCompactor(compactionAdapter{mod: mod2}),
-			runtimeadk.WithCapabilityLookup(staticCapabilityLookup{llm2.Name(): {ID: llm2.Name(), ContextTokens: 1500, Tokenizer: "estimated"}}),
+			harness.WithHistoryCompactor(compactionAdapter{mod: mod2}),
+			harness.WithCapabilityLookup(staticCapabilityLookup{llm2.Name(): {ID: llm2.Name(), ContextTokens: 1500, Tokenizer: "estimated"}}),
 		)
 		if err != nil {
 			t.Fatalf("NewADKExecutor(2): %v", err)
@@ -1334,10 +1331,10 @@ func TestCompactionFallbackRouteAndSummarizerDegradation(t *testing.T) {
 
 		seedSessionTextTurns(t, db, "sess-degrade-miss", history)
 		llm3 := &compactionTestModel{name: "deg-model", reply: "ok"}
-		exec3, err := runtimeadk.NewADKExecutor(
+		exec3, err := harness.NewExecutor(
 			"aura", llm3.Name(), auramodel.Set{llm3.Name(): llm3}, turnstore.NewSessionService(db), personaEvalDenyAll{}, nil, slog.New(slog.DiscardHandler),
-			runtimeadk.WithHistoryCompactor(compactionAdapter{mod: mod2}),
-			runtimeadk.WithCapabilityLookup(staticCapabilityLookup{llm3.Name(): {ID: llm3.Name(), ContextTokens: 1500, Tokenizer: "estimated"}}),
+			harness.WithHistoryCompactor(compactionAdapter{mod: mod2}),
+			harness.WithCapabilityLookup(staticCapabilityLookup{llm3.Name(): {ID: llm3.Name(), ContextTokens: 1500, Tokenizer: "estimated"}}),
 		)
 		if err != nil {
 			t.Fatalf("NewADKExecutor(3): %v", err)
@@ -1367,8 +1364,8 @@ type failingAdapterLLM struct {
 
 func (f *failingAdapterLLM) Name() string { return f.name }
 
-func (f *failingAdapterLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (f *failingAdapterLLM) GenerateContent(_ context.Context, _ *aurallm.LLMRequest, _ bool) iter.Seq2[*aurallm.LLMResponse, error] {
+	return func(yield func(*aurallm.LLMResponse, error) bool) {
 		yield(nil, f.err)
 	}
 }

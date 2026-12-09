@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"sync"
@@ -18,12 +19,9 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 type stubChildBroker struct{}
@@ -39,12 +37,12 @@ type fakeChildModel struct {
 
 func (f *fakeChildModel) Name() string { return "fake-child-model" }
 
-func (f *fakeChildModel) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{
-			Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: f.answer}}},
+func (f *fakeChildModel) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		yield(&llm.LLMResponse{
+			Content:      &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: f.answer}}},
 			TurnComplete: true,
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+			UsageMetadata: &llm.UsageMetadata{
 				PromptTokenCount:     f.tokens,
 				CandidatesTokenCount: f.tokens,
 				TotalTokenCount:      f.tokens * 2,
@@ -53,11 +51,11 @@ func (f *fakeChildModel) GenerateContent(_ context.Context, _ *adkmodel.LLMReque
 	}
 }
 
-func newTestChildExec(t *testing.T, db *sql.DB, answer string) (exec *runtimeadk.ADKExecutor, modelName string) {
+func newTestChildExec(t *testing.T, db *sql.DB, answer string) (exec *harness.Executor, modelName string) {
 	t.Helper()
 	model := &fakeChildModel{answer: answer, tokens: 5}
 	name := "fake-child-model"
-	exec, err := runtimeadk.NewADKExecutor(
+	exec, err := harness.NewExecutor(
 		"aura-test", name, auramodel.Set{name: model},
 		turnstore.NewSessionService(db),
 		stubChildBroker{}, nil, slog.New(slog.DiscardHandler),
@@ -86,7 +84,7 @@ func newTestChildRegistry(t *testing.T, db *sql.DB) *child.StoreRegistry {
 	return reg
 }
 
-func newTestChildModule(t *testing.T, db *sql.DB, signaler child.Signaler, exec *runtimeadk.ADKExecutor, prices *usage.PriceRegistry, modelName string) *child.Module {
+func newTestChildModule(t *testing.T, db *sql.DB, signaler child.Signaler, exec *harness.Executor, prices *usage.PriceRegistry, modelName string) *child.Module {
 	t.Helper()
 	var turns child.TurnRunner
 	if exec != nil {

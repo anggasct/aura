@@ -2,14 +2,12 @@ package model
 
 import (
 	"context"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
+	"github.com/anggasct/aura/internal/platform/llm"
 )
 
 type DeferredTools struct {
 	SearchToolName string
-	Catalog        []*genai.FunctionDeclaration
+	Catalog        []*llm.FunctionDeclaration
 	SearchCallIDs  map[string]struct{}
 	LoadedByCallID map[string][]string
 }
@@ -28,7 +26,7 @@ func DeferredToolsFromContext(ctx context.Context) *DeferredTools {
 	return dt
 }
 
-func activeDeferredTools(ctx context.Context, req *adkmodel.LLMRequest, enabled bool) (deferred *DeferredTools, catalog map[string]*genai.FunctionDeclaration) {
+func activeDeferredTools(ctx context.Context, req *llm.LLMRequest, enabled bool) (deferred *DeferredTools, catalog map[string]*llm.FunctionDeclaration) {
 	if !enabled {
 		return nil, nil
 	}
@@ -36,7 +34,7 @@ func activeDeferredTools(ctx context.Context, req *adkmodel.LLMRequest, enabled 
 	if dt == nil || dt.SearchToolName == "" || len(dt.Catalog) == 0 || !hasDeclaredTool(req, dt.SearchToolName) {
 		return nil, nil
 	}
-	catalog = make(map[string]*genai.FunctionDeclaration, len(dt.Catalog))
+	catalog = make(map[string]*llm.FunctionDeclaration, len(dt.Catalog))
 	for _, fd := range dt.Catalog {
 		if fd != nil && fd.Name != "" {
 			catalog[fd.Name] = fd
@@ -48,7 +46,7 @@ func activeDeferredTools(ctx context.Context, req *adkmodel.LLMRequest, enabled 
 	return dt, catalog
 }
 
-func hasDeclaredTool(req *adkmodel.LLMRequest, name string) bool {
+func hasDeclaredTool(req *llm.LLMRequest, name string) bool {
 	if req == nil || req.Config == nil || name == "" {
 		return false
 	}

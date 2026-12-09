@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
-
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -23,7 +22,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -193,22 +192,22 @@ func TestOperationDescriptionMarkersMatchTheBrokerForTheRealRegistry(t *testing.
 	}
 }
 
-func operationSurfaceExecutor(t *testing.T, rig *registryRig, model *operationtest.ScriptedModel) *runtimeadk.ADKExecutor {
+func operationSurfaceExecutor(t *testing.T, rig *registryRig, model *operationtest.ScriptedModel) *harness.Executor {
 	t.Helper()
 	registry, err := auraagent.Build(nil, personaToolNames(), appconfig.BuiltinToolDefinitions(), []string{"primary"}, "en")
 	if err != nil {
 		t.Fatalf("agent registry: %v", err)
 	}
-	builtin, err := runtimeadk.NewBrokerExecutor(rig.Broker, capabilitytest.Host(t))
+	builtin, err := harness.NewBrokerExecutor(rig.Broker, capabilitytest.Host(t))
 	if err != nil {
 		t.Fatalf("NewBrokerExecutor: %v", err)
 	}
-	port := runtimeadk.NewOperationPort()
-	executor, err := runtimeadk.NewADKExecutor(
+	port := harness.NewOperationPort()
+	executor, err := harness.NewExecutor(
 		"aura", "operation-model", auramodel.Set{"operation-model": model}, turnstore.NewSessionService(rig.DB), builtin, nil, slog.New(slog.DiscardHandler),
-		runtimeadk.WithAgentResolver(registry, func(string) (string, error) { return "operation-model", nil }),
-		runtimeadk.WithBuiltinToolExecutor(builtin),
-		runtimeadk.WithOperations(port),
+		harness.WithAgentResolver(registry, func(string) (string, error) { return "operation-model", nil }),
+		harness.WithBuiltinToolExecutor(builtin),
+		harness.WithOperations(port),
 	)
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)
@@ -222,13 +221,13 @@ func operationSurfaceExecutor(t *testing.T, rig *registryRig, model *operationte
 type surfaceSession struct {
 	t        *testing.T
 	rig      *registryRig
-	executor *runtimeadk.ADKExecutor
+	executor *harness.Executor
 	model    *operationtest.ScriptedModel
 	events   turnstore.EventStore
 	turns    int
 }
 
-func (s *surfaceSession) turn(origin turn.Origin, mutate func(*turn.TurnRequest), script ...[]*genai.Part) []operationtest.ModelCall {
+func (s *surfaceSession) turn(origin turn.Origin, mutate func(*turn.TurnRequest), script ...[]*llm.Part) []operationtest.ModelCall {
 	s.t.Helper()
 	before := len(s.model.Calls())
 	s.model.Play(script...)

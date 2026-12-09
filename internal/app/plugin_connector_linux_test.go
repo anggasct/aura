@@ -32,7 +32,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 )
 
 const connectorNoAuthManifest = `api_version: aura.plugin/v1
@@ -359,7 +359,7 @@ func (f *connectorFixture) callContext(ctx context.Context, t *testing.T, tool, 
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	res, err := f.h.executor.Execute(ctx, &runtimeadk.BuiltinToolRequest{
+	res, err := f.h.executor.Execute(ctx, &harness.BuiltinToolRequest{
 		RequestID: id, TurnID: "turn-" + id, SessionID: "session-1", PrincipalID: "owner-1", PrincipalClass: class,
 		ToolName: "plugin_mailer_" + tool, ToolVersion: "v1", Arguments: raw,
 		Trust: string(approval.TrustDerivedUntrusted), IdempotencyKey: "key-" + id,

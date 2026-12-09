@@ -3,25 +3,24 @@ package model
 import (
 	"context"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"maps"
 	"strings"
 	"time"
 
-	adkmodel "google.golang.org/adk/v2/model"
-
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 type AdapterResolver interface {
-	GetAdapter(name string) (adkmodel.LLM, error)
+	GetAdapter(name string) (llm.LLM, error)
 }
 
-type MapAdapterResolver map[string]adkmodel.LLM
+type MapAdapterResolver map[string]llm.LLM
 
-func (m MapAdapterResolver) GetAdapter(name string) (adkmodel.LLM, error) {
+func (m MapAdapterResolver) GetAdapter(name string) (llm.LLM, error) {
 	a, ok := m[name]
 	if !ok || a == nil {
 		return nil, newError(ErrorCodeNotFound, name, "", fmt.Sprintf("adapter %q not found", name))
@@ -113,7 +112,7 @@ func (f *FallbackAdapter) costMicrosFor(definitionID string, u usage.Usage) int6
 	return 0
 }
 
-func (f *FallbackAdapter) recordCost(ctx context.Context, budget *InvocationBudget, definitionID string, resp *adkmodel.LLMResponse) error {
+func (f *FallbackAdapter) recordCost(ctx context.Context, budget *InvocationBudget, definitionID string, resp *llm.LLMResponse) error {
 	if budget == nil || resp == nil || resp.UsageMetadata == nil {
 		return nil
 	}
@@ -127,7 +126,7 @@ func (f *FallbackAdapter) recordCost(ctx context.Context, budget *InvocationBudg
 	return budget.RecordCostMicros(ctx, cost)
 }
 
-func stampCandidateResponse(resp *adkmodel.LLMResponse, candidate, modelName string) *adkmodel.LLMResponse {
+func stampCandidateResponse(resp *llm.LLMResponse, candidate, modelName string) *llm.LLMResponse {
 	if resp == nil {
 		return nil
 	}
@@ -202,8 +201,8 @@ func routeCapabilities(route ModelRoute, definitions map[string]Definition) (Cap
 	return merged, true
 }
 
-func (f *FallbackAdapter) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (f *FallbackAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		reqCtx := ctx
 		budget := BudgetFromContext(ctx)
 		if budget == nil {
@@ -335,7 +334,7 @@ func (f *FallbackAdapter) GenerateContent(ctx context.Context, req *adkmodel.LLM
 			}
 
 			if !stream {
-				var response *adkmodel.LLMResponse
+				var response *llm.LLMResponse
 				var attemptErr error
 				for resp, err := range adapter.GenerateContent(reqCtx, clonedReq, false) {
 					if err != nil {
@@ -384,7 +383,7 @@ func (f *FallbackAdapter) GenerateContent(ctx context.Context, req *adkmodel.LLM
 			boundaryCrossed := false
 			var streamErr error
 			aborted := false
-			var streamFinal *adkmodel.LLMResponse
+			var streamFinal *llm.LLMResponse
 
 			for resp, err := range adapter.GenerateContent(reqCtx, clonedReq, true) {
 				if err != nil {

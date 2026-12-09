@@ -9,7 +9,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/search"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 )
 
 func registerCoreTools(broker *toolbroker.Broker, in *toolExecutorInput, emailAdapters ...*email.Adapter) error {
@@ -56,7 +56,7 @@ func registerCoreTools(broker *toolbroker.Broker, in *toolExecutorInput, emailAd
 	return broker.RegisterProvider(email.NewToolProvider(emailAdapters...))
 }
 
-func newTestToolExecutor(in *toolExecutorInput, emailAdapters ...*email.Adapter) (*runtimeadk.BrokerExecutor, error) {
+func newTestToolExecutor(in *toolExecutorInput, emailAdapters ...*email.Adapter) (*harness.BrokerExecutor, error) {
 	broker, executor, _, err := newToolBroker(in)
 	if err != nil {
 		return nil, err

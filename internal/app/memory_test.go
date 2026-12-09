@@ -4,15 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/compaction"
@@ -23,7 +21,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -111,10 +109,10 @@ type countingSummaryLLM struct {
 
 func (f *countingSummaryLLM) Name() string { return "counting-summary" }
 
-func (f *countingSummaryLLM) GenerateContent(context.Context, *adkmodel.LLMRequest, bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (f *countingSummaryLLM) GenerateContent(context.Context, *aurallm.LLMRequest, bool) iter.Seq2[*aurallm.LLMResponse, error] {
+	return func(yield func(*aurallm.LLMResponse, error) bool) {
 		f.calls++
-		yield(&adkmodel.LLMResponse{Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: f.answer}}}}, nil)
+		yield(&aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{Text: f.answer}}}}, nil)
 	}
 }
 
@@ -349,15 +347,15 @@ func testRecallScopes(t *testing.T, cfg *appconfig.Config) memory.RecallScopes {
 }
 
 type capturingRecallLLM struct {
-	requests []*adkmodel.LLMRequest
+	requests []*aurallm.LLMRequest
 }
 
 func (f *capturingRecallLLM) Name() string { return "capturing-recall" }
 
-func (f *capturingRecallLLM) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (f *capturingRecallLLM) GenerateContent(_ context.Context, req *aurallm.LLMRequest, _ bool) iter.Seq2[*aurallm.LLMResponse, error] {
 	f.requests = append(f.requests, req)
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "ok"}}}}, nil)
+	return func(yield func(*aurallm.LLMResponse, error) bool) {
+		yield(&aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{Text: "ok"}}}}, nil)
 	}
 }
 
@@ -440,10 +438,10 @@ func TestBuildMemoryWiresCompactionLiveWindow(t *testing.T) {
 	}
 
 	llm := &capturingRecallLLM{}
-	execOpts := append([]runtimeadk.ExecutorOption{
-		runtimeadk.WithAgentResolver(registry, func(string) (string, error) { return "primary", nil }),
+	execOpts := append([]harness.ExecutorOption{
+		harness.WithAgentResolver(registry, func(string) (string, error) { return "primary", nil }),
 	}, b.execOpts...)
-	executor, err := runtimeadk.NewADKExecutor(
+	executor, err := harness.NewExecutor(
 		"aura",
 		"primary",
 		auramodel.Set{"primary": llm},

@@ -7,12 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"log/slog"
 	"strings"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -26,7 +24,7 @@ const (
 	maxPlannerEvents       = 8
 )
 
-type ModelResolver func(ctx context.Context, agentID string) (llm adkmodel.LLM, modelDefinitionID string, err error)
+type ModelResolver func(ctx context.Context, agentID string) (llm llm.LLM, modelDefinitionID string, err error)
 
 type ModelPlannerDeps struct {
 	ResolveModel ModelResolver
@@ -69,16 +67,16 @@ func (p *ModelPlanner) PlanNext(ctx context.Context, req *PlanNextRequest) (*Pla
 	if req == nil || req.Goal == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "plan next request requires a goal")
 	}
-	llm, modelDefID, err := p.resolve(ctx, req.Goal.AgentID)
+	resolvedModel, modelDefID, err := p.resolve(ctx, req.Goal.AgentID)
 	if err != nil {
 		return nil, err
 	}
-	if llm == nil {
+	if resolvedModel == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "goals model resolver returned nil model")
 	}
-	activeLLM := llm
+	activeLLM := resolvedModel
 	if p.ledger != nil {
-		budgeted, berr := usage.NewBudgeted(llm, p.ledger, cmp.Or(strings.TrimSpace(modelDefID), llm.Name()), &usage.Attribution{
+		budgeted, berr := usage.NewBudgeted(resolvedModel, p.ledger, cmp.Or(strings.TrimSpace(modelDefID), resolvedModel.Name()), &usage.Attribution{
 			AgentID:        req.Goal.AgentID,
 			PrincipalID:    principal.OwnerID,
 			PrincipalClass: string(principal.ClassOwner),
@@ -94,9 +92,9 @@ func (p *ModelPlanner) PlanNext(ctx context.Context, req *PlanNextRequest) (*Pla
 	prompt := buildPlannerPrompt(req)
 	var collected strings.Builder
 	oversized := false
-	for resp, gerr := range activeLLM.GenerateContent(ctx, &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: prompt}}}},
-		Config: &genai.GenerateContentConfig{
+	for resp, gerr := range activeLLM.GenerateContent(ctx, &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: prompt}}}},
+		Config: &llm.GenerateContentConfig{
 			MaxOutputTokens: maxPlannerOutputTokens,
 		},
 	}, false) {

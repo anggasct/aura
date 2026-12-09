@@ -2,13 +2,12 @@ package usage
 
 import (
 	"context"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 func newPrincipalLedger(t *testing.T, now *time.Time) *Ledger {
@@ -148,14 +147,14 @@ func TestConcurrentPrincipalReserveAtomic(t *testing.T) {
 func TestBudgetedStopsCallingTheModelOnceThePrincipalIsExhausted(t *testing.T) {
 	now := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
 	l := newPrincipalLedger(t, &now)
-	inner := &fakeLLM{name: "fake", usage: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 50, CandidatesTokenCount: 100}}
+	inner := &fakeLLM{name: "fake", usage: &llm.UsageMetadata{PromptTokenCount: 50, CandidatesTokenCount: 100}}
 	b, err := NewBudgeted(inner, l, "primary", &Attribution{AgentID: "kantor", PrincipalID: "discord:1", PrincipalClass: "public"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hi"}}}},
-		Config:   &genai.GenerateContentConfig{MaxOutputTokens: 100},
+	req := &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hi"}}}},
+		Config:   &llm.GenerateContentConfig{MaxOutputTokens: 100},
 	}
 	var lastErr error
 	for range 3 {

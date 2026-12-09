@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"os"
@@ -22,16 +23,10 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
-	"github.com/anggasct/aura/internal/platform/turn/adk"
 	"github.com/anggasct/aura/internal/platform/turn/engine"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	"github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/turn/store"
-
-	"google.golang.org/adk/v2/agent"
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/adk/v2/tool"
-	"google.golang.org/adk/v2/tool/functiontool"
-	"google.golang.org/genai"
 )
 
 const skillBodyMarker = "REVIEW-PR-RULES-5d1e"
@@ -54,7 +49,7 @@ func engineLimits(active, pending int) runtimeengine.Config {
 
 func (m *skillCapturingModel) Name() string { return "skill-capturing-model" }
 
-func (m *skillCapturingModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (m *skillCapturingModel) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
 	var captured skillRequest
 	for _, content := range req.Contents {
 		for _, part := range content.Parts {
@@ -74,9 +69,9 @@ func (m *skillCapturingModel) GenerateContent(_ context.Context, req *adkmodel.L
 	m.mu.Lock()
 	m.requests = append(m.requests, captured)
 	m.mu.Unlock()
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{
-			Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "ok"}}},
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		yield(&llm.LLMResponse{
+			Content:      &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: "ok"}}},
 			TurnComplete: true,
 		}, nil)
 	}
@@ -143,16 +138,20 @@ func newSkillHarness(t *testing.T, bodies map[string]string, cfg *skills.Config)
 		}
 	}
 	name := "skill-capturing-model"
-	sampleTool, err := functiontool.New[map[string]any, map[string]any](
-		functiontool.Config{Name: "sample_tool", Description: "sample"},
-		func(agent.Context, map[string]any) (map[string]any, error) { return map[string]any{}, nil },
+	sampleTool, err := harness.NewFunctionTool(
+		"sample_tool",
+		"sample",
+		nil,
+		func(context.Context, *harness.CallMeta, map[string]any) (map[string]any, error) {
+			return map[string]any{}, nil
+		},
 	)
 	if err != nil {
 		t.Fatalf("tool: %v", err)
 	}
 	sessions, events := turnstore.NewSessionService(db), turnstore.NewEventStore(db)
-	executor, err := runtimeadk.NewADKExecutor("aura", name, auramodel.Set{name: h.model}, sessions, terminal.DenyPolicy{}, []tool.Tool{sampleTool}, slog.New(slog.DiscardHandler),
-		runtimeadk.WithContextProvider(mod))
+	executor, err := harness.NewExecutor("aura", name, auramodel.Set{name: h.model}, sessions, terminal.DenyPolicy{}, []harness.Tool{sampleTool}, slog.New(slog.DiscardHandler),
+		harness.WithContextProvider(mod))
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)
 	}

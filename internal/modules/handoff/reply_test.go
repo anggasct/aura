@@ -3,11 +3,9 @@ package handoff
 import (
 	"database/sql"
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"testing"
 	"time"
-
-	"google.golang.org/adk/v2/session"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
@@ -32,8 +30,8 @@ func mustCreateSession(t *testing.T, db *sql.DB, id string) {
 
 func appendTextEvent(t *testing.T, db *sql.DB, sessionID, id, text string, at time.Time) {
 	t.Helper()
-	event := &session.Event{ID: id, InvocationID: id, Author: "lobby", Timestamp: at}
-	event.Content = genai.NewContentFromText(text, genai.RoleModel)
+	event := &llm.Event{ID: id, InvocationID: id, Author: "lobby", Timestamp: at}
+	event.Content = llm.NewContentFromText(text, llm.RoleModel)
 	stored, err := turnstore.RuntimeEventFromADK(sessionID, id, event)
 	if err != nil {
 		t.Fatalf("turnstore.RuntimeEventFromADK(%s): %v", id, err)

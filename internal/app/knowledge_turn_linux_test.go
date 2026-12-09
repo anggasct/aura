@@ -15,12 +15,12 @@ import (
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 )
 
 type kbSearchRig struct {
 	*knowledgeTurnRig
-	builtin  *runtimeadk.BrokerExecutor
+	builtin  *harness.BrokerExecutor
 	personas auraagent.RegistryPersonas
 }
 
@@ -54,7 +54,7 @@ func newKBSearchRig(t *testing.T) *kbSearchRig {
 
 func (r *kbSearchRig) call(t *testing.T, agent string, class principal.Class, arguments string) (kbSearchResult, error) {
 	t.Helper()
-	output, err := r.builtin.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	output, err := r.builtin.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID: "call-" + string(class), TurnID: "turn-1", SessionID: "sess_kb", PrincipalID: principal.OwnerID,
 		PrincipalClass: class, AgentID: agent, ToolName: "kb_search", ToolVersion: "v1",
 		Arguments: json.RawMessage(arguments), Trust: "derived_untrusted", Deadline: time.Now().Add(time.Minute),

@@ -4,12 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"path/filepath"
 	"testing"
 	"time"
-
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/workflow"
@@ -25,7 +24,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/toolbroker/toolbrokertest"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
@@ -61,13 +60,13 @@ func TestWorkflowAgentStepFailsOnExhaustion(t *testing.T) {
 	registerStubBuiltin(t, broker, "read_file", false, func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
 		return toolbroker.ToolResult{}, errors.New("file not readable")
 	})
-	builtin, err := runtimeadk.NewBrokerExecutor(broker, capabilitytest.Host(t))
+	builtin, err := harness.NewBrokerExecutor(broker, capabilitytest.Host(t))
 	if err != nil {
 		t.Fatalf("NewBrokerExecutor: %v", err)
 	}
 
 	modelLog := &agentModelLog{}
-	readCall := &genai.FunctionCall{Name: "read_file", Args: map[string]any{"path": "a.txt"}}
+	readCall := &llm.FunctionCall{Name: "read_file", Args: map[string]any{"path": "a.txt"}}
 	script := &agentScriptModel{
 		arrive: modelLog.arrive,
 		steps: []agentScriptStep{
@@ -207,7 +206,7 @@ func TestAllWiringSitesPassToolBudget(t *testing.T) {
 	cfg.Runtime.MaxConsecutiveToolErrors = 2
 	cfg.Runtime.MaxToolErrorsPerTurn = 5
 	cfg.Models.Definitions["primary"] = auramodel.Definition{Model: "primary-model"}
-	want := runtimeadk.ToolBudget{
+	want := harness.ToolBudget{
 		AnswerReserve:            12 * time.Second,
 		MaxConsecutiveToolErrors: 2,
 		MaxToolErrorsPerTurn:     5,
@@ -232,7 +231,7 @@ func TestAllWiringSitesPassToolBudget(t *testing.T) {
 	registerStubBuiltin(t, broker, "read_file", false, func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
 		return toolbroker.ToolResult{Output: json.RawMessage(`{"ok":true}`)}, nil
 	})
-	builtin, err := runtimeadk.NewBrokerExecutor(broker, capabilitytest.Host(t))
+	builtin, err := harness.NewBrokerExecutor(broker, capabilitytest.Host(t))
 	if err != nil {
 		t.Fatalf("NewBrokerExecutor: %v", err)
 	}

@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
 
 	"github.com/anggasct/aura/internal/platform/usage"
 )
@@ -25,8 +24,8 @@ type RegistryOptions struct {
 }
 
 type registryEntry struct {
-	shared          adkmodel.LLM
-	build           func() (adkmodel.LLM, error)
+	shared          aurallm.LLM
+	build           func() (aurallm.LLM, error)
 	capabilities    Capabilities
 	hasCapabilities bool
 	visionSupported bool
@@ -73,7 +72,7 @@ func NewRegistry(ctx context.Context, opts *RegistryOptions) (*Registry, error) 
 		}
 	}
 
-	routeAdapters := make(map[string]adkmodel.LLM, len(routes))
+	routeAdapters := make(map[string]aurallm.LLM, len(routes))
 	for name, route := range routes {
 		fb := NewFallbackAdapter(name, route, models.Definitions, circuits, MapAdapterResolver(adapters)).WithLogger(logger).WithPrices(prices).WithVisionPolicy(vw.Policy).WithProviders(models.Providers)
 		routeAdapters[name] = fb
@@ -104,7 +103,7 @@ func NewRegistry(ctx context.Context, opts *RegistryOptions) (*Registry, error) 
 		definitionID := role
 		caps := spec.Capabilities
 		entries[spec.Model] = registryEntry{
-			build: func() (adkmodel.LLM, error) {
+			build: func() (aurallm.LLM, error) {
 				adapter, _, err := newAdapter(logger, definitionID, &spec, models.Providers, timeout, idleTimeout, vw)
 				return adapter, err
 			},
@@ -135,7 +134,7 @@ func (r *Registry) Circuits() *CircuitManager {
 	return r.circuits
 }
 
-func (r *Registry) LLM(_ context.Context, name string) (adkmodel.LLM, error) {
+func (r *Registry) LLM(_ context.Context, name string) (aurallm.LLM, error) {
 	if r == nil {
 		return nil, newError(ErrorCodeNotFound, name, "", fmt.Sprintf("model %q is not registered", name))
 	}
@@ -171,9 +170,9 @@ func (r *Registry) SupportsVision(name string) bool {
 	return entry.visionSupported
 }
 
-type Set map[string]adkmodel.LLM
+type Set map[string]aurallm.LLM
 
-func (s Set) LLM(_ context.Context, name string) (adkmodel.LLM, error) {
+func (s Set) LLM(_ context.Context, name string) (aurallm.LLM, error) {
 	llm, ok := s[name]
 	if !ok {
 		return nil, newError(ErrorCodeNotFound, name, "", fmt.Sprintf("model %q is not registered", name))

@@ -1,12 +1,10 @@
 package model
 
 import (
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"sync"
 	"testing"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 func TestUsageAccumulator_ConcurrentAdd(t *testing.T) {
@@ -31,7 +29,7 @@ func TestUsageAccumulator_ConcurrentAdd(t *testing.T) {
 func TestUsageAccumulator_ZeroForMissingFields(t *testing.T) {
 	acc := NewUsageAccumulator()
 	acc.AddResponse(nil)
-	acc.AddResponse(&adkmodel.LLMResponse{})
+	acc.AddResponse(&llm.LLMResponse{})
 	if u := acc.Usage(); u.InputTokens != 0 || u.OutputTokens != 0 {
 		t.Errorf("usage = %+v, want zero", u)
 	}
@@ -42,8 +40,8 @@ func TestUsageAccumulator_ZeroForMissingFields(t *testing.T) {
 
 func TestUsageAccumulator_AddResponseAndReset(t *testing.T) {
 	acc := NewUsageAccumulator()
-	acc.AddResponse(&adkmodel.LLMResponse{
-		UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+	acc.AddResponse(&llm.LLMResponse{
+		UsageMetadata: &llm.UsageMetadata{
 			PromptTokenCount:     10,
 			CandidatesTokenCount: 5,
 		},
@@ -59,11 +57,11 @@ func TestUsageAccumulator_AddResponseAndReset(t *testing.T) {
 }
 
 func TestUsageAccumulator_Track(t *testing.T) {
-	seq := iter.Seq2[*adkmodel.LLMResponse, error](func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+	seq := iter.Seq2[*llm.LLMResponse, error](func(yield func(*llm.LLMResponse, error) bool) {
+		yield(&llm.LLMResponse{UsageMetadata: &llm.UsageMetadata{
 			PromptTokenCount: 10, CandidatesTokenCount: 2,
 		}}, nil)
-		yield(&adkmodel.LLMResponse{UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+		yield(&llm.LLMResponse{UsageMetadata: &llm.UsageMetadata{
 			PromptTokenCount: 3, CandidatesTokenCount: 4,
 		}}, nil)
 	})

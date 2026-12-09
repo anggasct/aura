@@ -3,14 +3,12 @@ package profile
 import (
 	"context"
 	"fmt"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"strings"
 	"sync"
 	"testing"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -26,7 +24,7 @@ func (*capturingExtractLLM) Name() string {
 	return "capturing-extract-llm"
 }
 
-func (c *capturingExtractLLM) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (c *capturingExtractLLM) GenerateContent(_ context.Context, req *aurallm.LLMRequest, _ bool) iter.Seq2[*aurallm.LLMResponse, error] {
 	var prompt strings.Builder
 	if req != nil {
 		for _, content := range req.Contents {
@@ -49,9 +47,9 @@ func (c *capturingExtractLLM) GenerateContent(_ context.Context, req *adkmodel.L
 	if replyFn != nil {
 		responseText = replyFn(captured)
 	}
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{
-			Content:      &genai.Content{Parts: []*genai.Part{{Text: responseText}}},
+	return func(yield func(*aurallm.LLMResponse, error) bool) {
+		yield(&aurallm.LLMResponse{
+			Content:      &aurallm.Content{Parts: []*aurallm.Part{{Text: responseText}}},
 			TurnComplete: true,
 		}, nil)
 	}

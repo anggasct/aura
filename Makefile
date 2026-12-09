@@ -144,9 +144,9 @@ refs-check:
 	fi
 
 model-registry-check:
-	@found="$$(git grep -nE 'adkmodel\.(Register|NewLLM)' -- '*.go' || true)"; \
+	@found="$$(git grep -nE 'google\.golang\.org/(adk|genai)' -- '*.go' || true)"; \
 	if [ -n "$$found" ]; then \
-		echo "ADK global model registry used in source:"; \
+		echo "Forbidden ADK/genai import found in source:"; \
 		echo "$$found"; \
 		exit 1; \
 	fi

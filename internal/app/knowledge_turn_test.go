@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"slices"
@@ -18,14 +19,11 @@ import (
 	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/turn/store"
 	platformwebhook "github.com/anggasct/aura/internal/platform/webhook"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 type knowledgeCapture struct {
@@ -40,7 +38,7 @@ type knowledgeCapturingModel struct {
 
 func (m *knowledgeCapturingModel) Name() string { return "knowledge-capturing-model" }
 
-func (m *knowledgeCapturingModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (m *knowledgeCapturingModel) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
 	var captured knowledgeCapture
 	for _, content := range req.Contents {
 		for _, part := range content.Parts {
@@ -57,9 +55,9 @@ func (m *knowledgeCapturingModel) GenerateContent(_ context.Context, req *adkmod
 	m.mu.Lock()
 	m.requests = append(m.requests, captured)
 	m.mu.Unlock()
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{
-			Content:      &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "ok"}}},
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		yield(&llm.LLMResponse{
+			Content:      &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: "ok"}}},
 			TurnComplete: true,
 		}, nil)
 	}
@@ -156,8 +154,8 @@ agents:
 	}
 	name := "knowledge-capturing-model"
 	sessions, events := turnstore.NewSessionService(db), turnstore.NewEventStore(db)
-	executor, err := runtimeadk.NewADKExecutor("aura", name, auramodel.Set{name: rig.model}, sessions, terminal.DenyPolicy{}, nil, slog.New(slog.DiscardHandler),
-		runtimeadk.WithContextProvider(mod))
+	executor, err := harness.NewExecutor("aura", name, auramodel.Set{name: rig.model}, sessions, terminal.DenyPolicy{}, nil, slog.New(slog.DiscardHandler),
+		harness.WithContextProvider(mod))
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)
 	}

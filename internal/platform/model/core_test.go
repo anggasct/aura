@@ -4,14 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 )
@@ -36,7 +35,7 @@ func TestAnthropicStreamAcceptsCRLF(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateContent: %v", err)
 	}
-	var final *adkmodel.LLMResponse
+	var final *llm.LLMResponse
 	for _, r := range resps {
 		if r.TurnComplete {
 			final = r

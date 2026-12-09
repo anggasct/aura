@@ -24,7 +24,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	"github.com/anggasct/aura/internal/platform/turn/store"
 )
 
@@ -71,7 +71,7 @@ type surfaceInput struct {
 
 type surfaceRig struct {
 	runner       *workflow.ToolStepRunner
-	executor     *runtimeadk.BrokerExecutor
+	executor     *harness.BrokerExecutor
 	db           *sql.DB
 	workspace    string
 	registry     *auraagent.Registry

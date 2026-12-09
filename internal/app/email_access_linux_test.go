@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"iter"
 	"log/slog"
@@ -18,9 +19,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/email"
@@ -34,9 +32,9 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	"github.com/anggasct/aura/internal/platform/turn/store"
 )
 
@@ -106,24 +104,24 @@ agents:
 
 type markerModel struct {
 	mu        sync.Mutex
-	requests  []*adkmodel.LLMRequest
+	requests  []*llm.LLMRequest
 	responses []string
 	calls     int
 }
 
 func (m *markerModel) Name() string { return "email-access" }
 
-func (m *markerModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (m *markerModel) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
 	m.mu.Lock()
 	m.requests = append(m.requests, req)
 	m.mu.Unlock()
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		usage := &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 4, CandidatesTokenCount: 1, TotalTokenCount: 5}
-		reply := func(part *genai.Part) *adkmodel.LLMResponse {
-			return &adkmodel.LLMResponse{Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{part}}, TurnComplete: true, FinishReason: genai.FinishReasonStop, UsageMetadata: usage}
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		usage := &llm.UsageMetadata{PromptTokenCount: 4, CandidatesTokenCount: 1, TotalTokenCount: 5}
+		reply := func(part *llm.Part) *llm.LLMResponse {
+			return &llm.LLMResponse{Content: &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{part}}, TurnComplete: true, FinishReason: llm.FinishReasonStop, UsageMetadata: usage}
 		}
 		if len(req.Contents) == 0 {
-			yield(reply(&genai.Part{Text: "ok"}), nil)
+			yield(reply(&llm.Part{Text: "ok"}), nil)
 			return
 		}
 		last := req.Contents[len(req.Contents)-1]
@@ -134,7 +132,7 @@ func (m *markerModel) GenerateContent(_ context.Context, req *adkmodel.LLMReques
 				m.mu.Lock()
 				m.responses = append(m.responses, string(encoded))
 				m.mu.Unlock()
-				yield(reply(&genai.Part{Text: "done"}), nil)
+				yield(reply(&llm.Part{Text: "done"}), nil)
 				return
 			}
 			text.WriteString(part.Text)
@@ -154,10 +152,10 @@ func (m *markerModel) GenerateContent(_ context.Context, req *adkmodel.LLMReques
 			m.calls++
 			id := fmt.Sprintf("call-%d", m.calls)
 			m.mu.Unlock()
-			yield(reply(&genai.Part{FunctionCall: &genai.FunctionCall{ID: id, Name: name, Args: args}}), nil)
+			yield(reply(&llm.Part{FunctionCall: &llm.FunctionCall{ID: id, Name: name, Args: args}}), nil)
 			return
 		}
-		yield(reply(&genai.Part{Text: "ok"}), nil)
+		yield(reply(&llm.Part{Text: "ok"}), nil)
 	}
 }
 
@@ -173,7 +171,7 @@ func (m *markerModel) toolResponses() []string {
 	return slices.Clone(m.responses)
 }
 
-func (m *markerModel) firstRequest() *adkmodel.LLMRequest {
+func (m *markerModel) firstRequest() *llm.LLMRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.requests) == 0 {
@@ -295,9 +293,9 @@ func newEmailAccessHarness(t *testing.T, options emailAccessOptions) *emailAcces
 		t.Fatalf("RegisterProvider(handoff): %v", err)
 	}
 	events := turnstore.NewEventStore(db)
-	executor, err := runtimeadk.NewADKExecutor("aura", name, auramodel.Set{name: h.model}, turnstore.NewSessionService(db), builtin, nil, nil,
-		runtimeadk.WithBuiltinToolExecutor(builtin),
-		runtimeadk.WithAgentResolver(registry, nil),
+	executor, err := harness.NewExecutor("aura", name, auramodel.Set{name: h.model}, turnstore.NewSessionService(db), builtin, nil, nil,
+		harness.WithBuiltinToolExecutor(builtin),
+		harness.WithAgentResolver(registry, nil),
 	)
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)

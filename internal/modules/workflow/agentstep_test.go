@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"slices"
@@ -14,8 +15,6 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
@@ -60,21 +59,21 @@ func (s *scriptedTurns) snapshot() (requests []*turn.TurnRequest, models, toolRu
 	return slices.Clone(s.requests), s.models, s.toolRuns
 }
 
-func adkEvent(role, author string, tokens int32, parts ...*genai.Part) (turn.Event, error) {
-	payload, err := json.Marshal(map[string]any{"content": &genai.Content{Role: role, Parts: parts}})
+func adkEvent(role, author string, tokens int32, parts ...*llm.Part) (turn.Event, error) {
+	payload, err := json.Marshal(map[string]any{"content": &llm.Content{Role: role, Parts: parts}})
 	if err != nil {
 		return turn.Event{}, err
 	}
 	event := turn.Event{Kind: turnstore.EventKindADK, SchemaVersion: 1, Author: author, Payload: payload}
 	if tokens > 0 {
-		if event.ProviderUsage, err = json.Marshal(&genai.GenerateContentResponseUsageMetadata{TotalTokenCount: tokens}); err != nil {
+		if event.ProviderUsage, err = json.Marshal(&llm.UsageMetadata{TotalTokenCount: tokens}); err != nil {
 			return turn.Event{}, err
 		}
 	}
 	return event, nil
 }
 
-func yieldEvent(yield func(turn.Event, error) bool, role, author string, tokens int32, parts ...*genai.Part) bool {
+func yieldEvent(yield func(turn.Event, error) bool, role, author string, tokens int32, parts ...*llm.Part) bool {
 	event, err := adkEvent(role, author, tokens, parts...)
 	if err != nil {
 		yield(turn.Event{}, err)
@@ -102,7 +101,7 @@ func (s *scriptedTurns) Execute(ctx context.Context, req *turn.TurnRequest) iter
 				return
 			}
 		}
-		if !yieldEvent(yield, "user", "user", 0, &genai.Part{Text: req.Parts[0].Text}) {
+		if !yieldEvent(yield, "user", "user", 0, &llm.Part{Text: req.Parts[0].Text}) {
 			return
 		}
 		for index, reply := range replies {
@@ -128,14 +127,14 @@ func (s *scriptedTurns) Execute(ctx context.Context, req *turn.TurnRequest) iter
 				yield(turn.Event{}, err)
 				return
 			}
-			parts := []*genai.Part{}
+			parts := []*llm.Part{}
 			if reply.text != "" {
-				parts = append(parts, &genai.Part{Text: reply.text})
+				parts = append(parts, &llm.Part{Text: reply.text})
 			}
 			for _, name := range reply.calls {
-				parts = append(parts, &genai.Part{FunctionCall: &genai.FunctionCall{Name: name}})
+				parts = append(parts, &llm.Part{FunctionCall: &llm.FunctionCall{Name: name}})
 			}
-			if !yieldEvent(yield, genai.RoleModel, "agent", reply.tokens, parts...) {
+			if !yieldEvent(yield, llm.RoleModel, "agent", reply.tokens, parts...) {
 				return
 			}
 			for position, name := range reply.calls {
@@ -151,7 +150,7 @@ func (s *scriptedTurns) Execute(ctx context.Context, req *turn.TurnRequest) iter
 				if result == nil {
 					result = map[string]any{"ok": true}
 				}
-				response := &genai.Part{FunctionResponse: &genai.FunctionResponse{Name: name, Response: result}}
+				response := &llm.Part{FunctionResponse: &llm.FunctionResponse{Name: name, Response: result}}
 				if !yieldEvent(yield, "user", "agent", 0, response) {
 					return
 				}

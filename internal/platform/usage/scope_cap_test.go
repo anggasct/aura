@@ -3,14 +3,12 @@ package usage_test
 import (
 	"context"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
@@ -23,12 +21,12 @@ type scopeFakeLLM struct {
 
 func (f *scopeFakeLLM) Name() string { return "scope-fake" }
 
-func (f *scopeFakeLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+func (f *scopeFakeLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		f.calls.Add(1)
-		yield(&adkmodel.LLMResponse{
-			Content: genai.NewContentFromText("ok", genai.RoleModel),
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+		yield(&llm.LLMResponse{
+			Content: llm.NewContentFromText("ok", llm.RoleModel),
+			UsageMetadata: &llm.UsageMetadata{
 				PromptTokenCount:     10,
 				CandidatesTokenCount: 10,
 				TotalTokenCount:      20,
@@ -212,9 +210,9 @@ func TestBudgetedContextAttributionOverrideAndStrictScopeEstimation(t *testing.T
 		BudgetPool: usage.PoolProactive,
 		ScopeKey:   "goal:ctx1",
 	})
-	req := &adkmodel.LLMRequest{
-		Config:   &genai.GenerateContentConfig{MaxOutputTokens: 10},
-		Contents: []*genai.Content{genai.NewContentFromText("hello world", genai.RoleUser)},
+	req := &llm.LLMRequest{
+		Config:   &llm.GenerateContentConfig{MaxOutputTokens: 10},
+		Contents: []*llm.Content{llm.NewContentFromText("hello world", llm.RoleUser)},
 	}
 	for _, genErr := range budgeted.GenerateContent(scopedCtx, req, false) {
 		if genErr != nil {
@@ -233,11 +231,11 @@ func TestBudgetedContextAttributionOverrideAndStrictScopeEstimation(t *testing.T
 		t.Fatalf("PoolProactive not charged via context attribution: %+v (%v)", proSt, err)
 	}
 
-	uncountableReq := &adkmodel.LLMRequest{
-		Config: &genai.GenerateContentConfig{MaxOutputTokens: 10},
-		Contents: []*genai.Content{{
-			Role:  genai.RoleUser,
-			Parts: []*genai.Part{{FileData: &genai.FileData{FileURI: "gs://bucket/blob", MIMEType: "application/pdf"}}},
+	uncountableReq := &llm.LLMRequest{
+		Config: &llm.GenerateContentConfig{MaxOutputTokens: 10},
+		Contents: []*llm.Content{{
+			Role:  llm.RoleUser,
+			Parts: []*llm.Part{{FileData: &llm.FileData{FileURI: "gs://bucket/blob", MIMEType: "application/pdf"}}},
 		}},
 	}
 	var gotErr error

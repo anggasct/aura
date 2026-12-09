@@ -7,13 +7,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
@@ -118,7 +117,7 @@ func TestWorkflowAgentStepRunsOnTheServer(t *testing.T) {
 			name:  "a workspace step reads a file and answers",
 			tools: "[read_file]",
 			steps: []agentScriptStep{
-				{call: &genai.FunctionCall{Name: "read_file", Args: map[string]any{"path": "first.txt"}}},
+				{call: &llm.FunctionCall{Name: "read_file", Args: map[string]any{"path": "first.txt"}}},
 				{text: "the note says: the first note"},
 			},
 			wantOffered: []string{"read_file"},
@@ -178,7 +177,7 @@ func TestTaintedAgentStepWebCallIsRefusedAndTheStepContinues(t *testing.T) {
 	server := newAgentStepServer(t,
 		map[string]string{"web-agent": agentStepDefinition("web-agent", "researcher", "[web_fetch]")},
 		[]agentScriptStep{
-			{call: &genai.FunctionCall{Name: "web_fetch", Args: map[string]any{"url": "https://example.com/"}}},
+			{call: &llm.FunctionCall{Name: "web_fetch", Args: map[string]any{"url": "https://example.com/"}}},
 			{text: "the page could not be fetched"},
 		},
 		"public-web",
@@ -212,7 +211,7 @@ func TestWorkflowStartFromCLIWithAgentStepRunsOnTheServer(t *testing.T) {
 	server := newAgentStepServer(t,
 		map[string]string{"note-agent": agentStepDefinition("note-agent", "reviewer", "[read_file]")},
 		[]agentScriptStep{
-			{call: &genai.FunctionCall{Name: "read_file", Args: map[string]any{"path": "first.txt"}}},
+			{call: &llm.FunctionCall{Name: "read_file", Args: map[string]any{"path": "first.txt"}}},
 			{text: "the note says: the first note"},
 		},
 	)

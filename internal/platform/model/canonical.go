@@ -1,20 +1,21 @@
 package model
 
 import (
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
+	"slices"
+
+	"github.com/anggasct/aura/internal/platform/llm"
 )
 
-func CloneCanonicalRequest(req *adkmodel.LLMRequest) *adkmodel.LLMRequest {
+func CloneCanonicalRequest(req *llm.LLMRequest) *llm.LLMRequest {
 	if req == nil {
 		return nil
 	}
-	clone := &adkmodel.LLMRequest{
+	clone := &llm.LLMRequest{
 		Model: req.Model,
 	}
 
 	if len(req.Contents) > 0 {
-		clone.Contents = make([]*genai.Content, 0, len(req.Contents))
+		clone.Contents = make([]*llm.Content, 0, len(req.Contents))
 		for _, c := range req.Contents {
 			if c == nil {
 				continue
@@ -37,15 +38,15 @@ func CloneCanonicalRequest(req *adkmodel.LLMRequest) *adkmodel.LLMRequest {
 	return clone
 }
 
-func cloneContent(c *genai.Content) *genai.Content {
+func cloneContent(c *llm.Content) *llm.Content {
 	if c == nil {
 		return nil
 	}
-	res := &genai.Content{
+	res := &llm.Content{
 		Role: c.Role,
 	}
 	if len(c.Parts) > 0 {
-		res.Parts = make([]*genai.Part, 0, len(c.Parts))
+		res.Parts = make([]*llm.Part, 0, len(c.Parts))
 		for _, p := range c.Parts {
 			if p == nil {
 				continue
@@ -56,15 +57,17 @@ func cloneContent(c *genai.Content) *genai.Content {
 	return res
 }
 
-func clonePart(p *genai.Part) *genai.Part {
+func clonePart(p *llm.Part) *llm.Part {
 	if p == nil {
 		return nil
 	}
-	cloned := &genai.Part{
-		Text: p.Text,
+	cloned := &llm.Part{
+		Text:             p.Text,
+		Thought:          p.Thought,
+		ThoughtSignature: slices.Clone(p.ThoughtSignature),
 	}
 	if p.InlineData != nil {
-		blob := &genai.Blob{
+		blob := &llm.Blob{
 			MIMEType: p.InlineData.MIMEType,
 		}
 		if len(p.InlineData.Data) > 0 {
@@ -74,7 +77,7 @@ func clonePart(p *genai.Part) *genai.Part {
 		cloned.InlineData = blob
 	}
 	if p.FunctionCall != nil {
-		fc := &genai.FunctionCall{
+		fc := &llm.FunctionCall{
 			ID:   p.FunctionCall.ID,
 			Name: p.FunctionCall.Name,
 		}
@@ -87,7 +90,7 @@ func clonePart(p *genai.Part) *genai.Part {
 		cloned.FunctionCall = fc
 	}
 	if p.FunctionResponse != nil {
-		fr := &genai.FunctionResponse{
+		fr := &llm.FunctionResponse{
 			ID:   p.FunctionResponse.ID,
 			Name: p.FunctionResponse.Name,
 		}
@@ -100,7 +103,7 @@ func clonePart(p *genai.Part) *genai.Part {
 		cloned.FunctionResponse = fr
 	}
 	if p.FileData != nil {
-		cloned.FileData = &genai.FileData{
+		cloned.FileData = &llm.FileData{
 			FileURI:  p.FileData.FileURI,
 			MIMEType: p.FileData.MIMEType,
 		}
@@ -114,11 +117,11 @@ func clonePart(p *genai.Part) *genai.Part {
 	return cloned
 }
 
-func cloneConfig(cfg *genai.GenerateContentConfig) *genai.GenerateContentConfig {
+func cloneConfig(cfg *llm.GenerateContentConfig) *llm.GenerateContentConfig {
 	if cfg == nil {
 		return nil
 	}
-	cloned := &genai.GenerateContentConfig{
+	cloned := &llm.GenerateContentConfig{
 		Temperature:        cfg.Temperature,
 		TopP:               cfg.TopP,
 		TopK:               cfg.TopK,
@@ -142,7 +145,7 @@ func cloneConfig(cfg *genai.GenerateContentConfig) *genai.GenerateContentConfig 
 		copy(cloned.StopSequences, cfg.StopSequences)
 	}
 	if len(cfg.Tools) > 0 {
-		cloned.Tools = make([]*genai.Tool, len(cfg.Tools))
+		cloned.Tools = make([]*llm.Tool, len(cfg.Tools))
 		copy(cloned.Tools, cfg.Tools)
 	}
 	if len(cfg.Labels) > 0 {
@@ -150,6 +153,18 @@ func cloneConfig(cfg *genai.GenerateContentConfig) *genai.GenerateContentConfig 
 		for k, v := range cfg.Labels {
 			cloned.Labels[k] = v
 		}
+	}
+	if cfg.ThinkingConfig != nil {
+		tc := *cfg.ThinkingConfig
+		if cfg.ThinkingConfig.ThinkingBudget != nil {
+			budget := *cfg.ThinkingConfig.ThinkingBudget
+			tc.ThinkingBudget = &budget
+		}
+		cloned.ThinkingConfig = &tc
+	}
+	if cfg.SpeechConfig != nil {
+		sc := *cfg.SpeechConfig
+		cloned.SpeechConfig = &sc
 	}
 	return cloned
 }

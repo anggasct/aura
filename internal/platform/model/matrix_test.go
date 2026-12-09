@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,9 +14,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -200,7 +198,7 @@ func TestObservableBoundaryStreaming(t *testing.T) {
 		t.Fatalf("router.For: %v", err)
 	}
 
-	var observed []*adkmodel.LLMResponse
+	var observed []*llm.LLMResponse
 	var streamErr error
 
 	for resp, err := range adapter.GenerateContent(t.Context(), sampleRequest("stream boundary test"), true) {
@@ -393,9 +391,9 @@ func TestTelemetryAndExhaustionPrivacyRedaction(t *testing.T) {
 		t.Fatalf("ForRoute: %v", err)
 	}
 
-	req := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{
-			{Role: "user", Parts: []*genai.Part{{Text: promptCanary}}},
+	req := &llm.LLMRequest{
+		Contents: []*llm.Content{
+			{Role: "user", Parts: []*llm.Part{{Text: promptCanary}}},
 		},
 	}
 

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"image"
 	"image/color"
 	"image/png"
@@ -18,8 +19,6 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/vision"
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 func TestRegistrySupportsVisionAndCoreClientDefenseInDepth(t *testing.T) {
@@ -136,13 +135,13 @@ func TestRegistrySupportsVisionAndCoreClientDefenseInDepth(t *testing.T) {
 		t.Fatal("expected nil registry SupportsVision == false")
 	}
 
-	imgReq := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{
-			Role: genai.RoleUser,
-			Parts: []*genai.Part{
+	imgReq := &llm.LLMRequest{
+		Contents: []*llm.Content{{
+			Role: llm.RoleUser,
+			Parts: []*llm.Part{
 				{Text: "describe"},
 				{
-					FileData:     &genai.FileData{FileURI: "artifact://art-mixed-1", MIMEType: "image/png"},
+					FileData:     &llm.FileData{FileURI: "artifact://art-mixed-1", MIMEType: "image/png"},
 					PartMetadata: map[string]any{vision.PartMetadataKey: string(env)},
 				},
 			},
@@ -170,7 +169,7 @@ func TestRegistrySupportsVisionAndCoreClientDefenseInDepth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reg.LLM(mixed-route): %v", err)
 	}
-	var mixedResp *adkmodel.LLMResponse
+	var mixedResp *llm.LLMResponse
 	for resp, iterErr := range mixedLLM.GenerateContent(t.Context(), imgReq, false) {
 		if iterErr != nil {
 			t.Fatalf("mixed-route GenerateContent: %v", iterErr)
@@ -191,17 +190,17 @@ func TestRegistrySupportsVisionAndCoreClientDefenseInDepth(t *testing.T) {
 func TestFourProtocolToolResponseWithAttachedImageParity(t *testing.T) {
 	t.Parallel()
 	pngData := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
-	req := &adkmodel.LLMRequest{
+	req := &llm.LLMRequest{
 		Model: "test-model",
-		Contents: []*genai.Content{
+		Contents: []*llm.Content{
 			{
-				Role:  genai.RoleUser,
-				Parts: []*genai.Part{{Text: "inspect the screenshot"}},
+				Role:  llm.RoleUser,
+				Parts: []*llm.Part{{Text: "inspect the screenshot"}},
 			},
 			{
-				Role: genai.RoleModel,
-				Parts: []*genai.Part{{
-					FunctionCall: &genai.FunctionCall{
+				Role: llm.RoleModel,
+				Parts: []*llm.Part{{
+					FunctionCall: &llm.FunctionCall{
 						ID:   "call_img_1",
 						Name: "inspect_image",
 						Args: map[string]any{"path": "shot.png"},
@@ -209,17 +208,17 @@ func TestFourProtocolToolResponseWithAttachedImageParity(t *testing.T) {
 				}},
 			},
 			{
-				Role: genai.RoleUser,
-				Parts: []*genai.Part{
+				Role: llm.RoleUser,
+				Parts: []*llm.Part{
 					{
-						FunctionResponse: &genai.FunctionResponse{
+						FunctionResponse: &llm.FunctionResponse{
 							ID:       "call_img_1",
 							Name:     "inspect_image",
 							Response: map[string]any{"attached": true, "source": "workspace"},
 						},
 					},
 					{
-						InlineData: &genai.Blob{MIMEType: "image/png", Data: pngData},
+						InlineData: &llm.Blob{MIMEType: "image/png", Data: pngData},
 					},
 				},
 			},
@@ -396,8 +395,8 @@ type visionCapStubLLM struct {
 
 func (s *visionCapStubLLM) Name() string         { return s.name }
 func (s *visionCapStubLLM) SupportsVision() bool { return s.visionSupported }
-func (s *visionCapStubLLM) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(func(*adkmodel.LLMResponse, error) bool) {}
+func (s *visionCapStubLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(func(*llm.LLMResponse, error) bool) {}
 }
 
 func TestAdaptiveRouteAdapterSupportsVision(t *testing.T) {

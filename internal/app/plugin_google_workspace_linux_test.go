@@ -27,7 +27,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	gcalconnector "github.com/anggasct/aura/plugins/google-calendar/connector"
 	gdriveconnector "github.com/anggasct/aura/plugins/google-drive/connector"
 	gsheetsconnector "github.com/anggasct/aura/plugins/google-sheets/connector"
@@ -235,12 +235,12 @@ func TestGoogleWorkspacePlugins(t *testing.T) {
 		t.Fatalf("registered google workspace tools = %d, want %d", registered, expectedTools)
 	}
 
-	invoke := func(fullTool, id string, args any) (runtimeadk.BuiltinToolResult, error) {
+	invoke := func(fullTool, id string, args any) (harness.BuiltinToolResult, error) {
 		raw, marshalErr := json.Marshal(args)
 		if marshalErr != nil {
 			t.Fatalf("marshal: %v", marshalErr)
 		}
-		return h.executor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+		return h.executor.Execute(t.Context(), &harness.BuiltinToolRequest{
 			RequestID:       id,
 			TurnID:          "turn-" + id,
 			SessionID:       "session-1",

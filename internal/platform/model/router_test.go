@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"net/http"
 	"net/http/httptest"
@@ -10,8 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -33,8 +32,8 @@ func configuredDefinition(protocol, name, baseURL string) Definition {
 
 func (s *stubLLM) Name() string { return s.name }
 
-func (s *stubLLM) GenerateContent(context.Context, *adkmodel.LLMRequest, bool) iter.Seq2[*adkmodel.LLMResponse, error] {
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {}
+func (s *stubLLM) GenerateContent(context.Context, *llm.LLMRequest, bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {}
 }
 
 func TestRouter_ForDefaults(t *testing.T) {

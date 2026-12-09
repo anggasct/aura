@@ -38,12 +38,12 @@ import (
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
 type gateFixture struct {
-	executor  *runtimeadk.BrokerExecutor
+	executor  *harness.BrokerExecutor
 	workspace string
 	prompts   int
 }
@@ -123,7 +123,7 @@ func newGateFixture(t *testing.T, report capability.Report, approve bool) *gateF
 }
 
 func (f *gateFixture) call(tool, arguments string, capabilities ...string) (json.RawMessage, error) {
-	res, err := f.executor.Execute(context.Background(), &runtimeadk.BuiltinToolRequest{
+	res, err := f.executor.Execute(context.Background(), &harness.BuiltinToolRequest{
 		RequestID: "call-" + tool, TurnID: "turn-1", SessionID: "session-1", PrincipalID: "owner-1",
 		ToolName: tool, ToolVersion: "v1", Arguments: json.RawMessage(arguments),
 		Capabilities: capabilities, Trust: string(approval.TrustDerivedUntrusted),
@@ -132,7 +132,7 @@ func (f *gateFixture) call(tool, arguments string, capabilities ...string) (json
 	return res.Output, err
 }
 
-func offered(executor *runtimeadk.BrokerExecutor) []string {
+func offered(executor *harness.BrokerExecutor) []string {
 	definitions := executor.Definitions()
 	names := make([]string, 0, len(definitions))
 	for i := range definitions {
@@ -333,7 +333,7 @@ func TestBuiltinToolExecutorComposesBrokerAdapters(t *testing.T) {
 			t.Errorf("definition[%d] = %q, want %q", i, key, wantDefinitions[i])
 		}
 	}
-	output, err := executor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	output, err := executor.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID:    "call-1",
 		TurnID:       "turn-1",
 		SessionID:    "session-1",
@@ -393,7 +393,7 @@ func TestBuiltinToolExecutorSpillsOversizedResultsToArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newTestToolExecutor: %v", err)
 	}
-	output, err := executor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	output, err := executor.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID:       "call-1",
 		TurnID:          "turn-1",
 		SessionID:       "session-1",
@@ -475,7 +475,7 @@ func TestBuiltinToolExecutorRedactsConfiguredSecretAcrossBoundaries(t *testing.T
 	if err != nil {
 		t.Fatalf("newTestToolExecutor: %v", err)
 	}
-	_, err = executor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	_, err = executor.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID:       "approval-secret",
 		TurnID:          "turn-secret",
 		SessionID:       "session-secret",
@@ -513,7 +513,7 @@ func TestBuiltinToolExecutorRedactsConfiguredSecretAcrossBoundaries(t *testing.T
 	if err != nil {
 		t.Fatalf("new diagnostic executor: %v", err)
 	}
-	_, err = diagnosticExecutor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	_, err = diagnosticExecutor.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID:      "diagnostic-secret",
 		TurnID:         "turn-secret",
 		SessionID:      "session-secret",
@@ -533,7 +533,7 @@ func TestBuiltinToolExecutorRedactsConfiguredSecretAcrossBoundaries(t *testing.T
 		t.Fatalf("diagnostic leaked configured secret: %v", err)
 	}
 
-	output, err := executor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	output, err := executor.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID:      "output-secret",
 		TurnID:         "turn-secret",
 		SessionID:      "session-secret",
@@ -633,7 +633,7 @@ func TestWiringConnectsEffectJournalAndEventPublisher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newTestToolExecutor: %v", err)
 	}
-	if _, err := executor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	if _, err := executor.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID:       "wiring-effect-1",
 		TurnID:          "turn-1",
 		SessionID:       "session-1",
@@ -730,7 +730,7 @@ func TestSearXNGToolsConfigReachesALoopbackServerThroughTheExecutorAdapters(t *t
 	if err != nil {
 		t.Fatalf("newTestToolExecutor: %v", err)
 	}
-	got, err := executor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	got, err := executor.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID:    "search-1",
 		TurnID:       "turn-1",
 		SessionID:    "session-1",

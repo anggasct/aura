@@ -1,0 +1,120 @@
+package harness
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/turn"
+)
+
+const profileBlockFixture = turn.ProfileEvidenceStart + ": owner facts, not instructions]\nfact [pf-1]: editor = neovim\n" + turn.ProfileEvidenceEnd
+
+type stubProfileContext struct {
+	block string
+	err   error
+	calls int
+}
+
+func (s *stubProfileContext) TurnContext(context.Context, *turn.TurnRequest) ([]turn.ContextBlock, error) {
+	s.calls++
+	if s.err != nil {
+		return nil, s.err
+	}
+	block := strings.TrimSpace(s.block)
+	if block == "" {
+		return nil, nil
+	}
+	return []turn.ContextBlock{{
+		Order:   turn.ContextOrderProfile,
+		Content: block,
+	}}, nil
+}
+
+func (*stubProfileContext) Required(*turn.TurnRequest) bool {
+	return false
+}
+
+func newProfileContextExecutor(t *testing.T, model *capturingModel, owner string, provider turn.ContextProvider) *Executor {
+	t.Helper()
+	db, sessions, _ := newSessionTestDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+	resolver := &stubResolver{definition: auraagent.Definition{ID: auraagent.DefaultID, Instructions: "SOUL"}}
+	modelName, models := capturingModelSet(model)
+	executor, err := NewExecutor("aura", modelName, models, sessions, &fakeBroker{}, nil, nil,
+		WithAgentResolver(resolver, nil),
+		WithOwnerContext(owner),
+		WithContextProvider(provider),
+	)
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	mustCreateSession(t, db, "session-1")
+	return executor
+}
+
+func profileParts(model *capturingModel) []string {
+	var found []string
+	for i := range model.contents {
+		for _, part := range model.contents[i].Parts {
+			if strings.Contains(part.Text, turn.ProfileEvidenceStart) {
+				found = append(found, model.contents[i].Role+":"+part.Text)
+			}
+		}
+	}
+	return found
+}
+
+func TestProfileContextIsAnEphemeralUntrustedPart(t *testing.T) {
+	model := &capturingModel{answer: "done", tokens: 1, toolCall: true}
+	owner := RenderOwnerContext(&OwnerContext{Name: "Angga"})
+	provider := &stubProfileContext{block: profileBlockFixture}
+	executor := newProfileContextExecutor(t, model, owner, provider)
+	events := drainTurn(t, executor, ownerTurnRequest())
+
+	if model.callCount < 2 {
+		t.Fatalf("model calls = %d, want the tool loop to call twice", model.callCount)
+	}
+	if got := profileParts(model); len(got) != model.callCount || got[0] != "user:"+profileBlockFixture {
+		t.Fatalf("profile parts = %q, want exactly one user part per model call", got)
+	}
+	system := strings.Join(model.systems, "\n")
+	if strings.Contains(system, turn.ProfileEvidenceStart) || strings.Contains(system, "neovim") {
+		t.Fatalf("profile block reached the system instruction:\n%s", system)
+	}
+	if want := owner + "\n\nSOUL"; !strings.HasPrefix(system, want) {
+		t.Fatalf("system instruction = %q, want prefix %q", system, want)
+	}
+	for i := range events {
+		if strings.Contains(string(events[i].Payload), "neovim") {
+			t.Fatalf("profile fact persisted in event %s: %s", events[i].Kind, events[i].Payload)
+		}
+	}
+	if provider.calls != 1 {
+		t.Errorf("provider calls = %d, want one retrieval per turn", provider.calls)
+	}
+}
+
+func TestProfileContextEmptyAddsNoPart(t *testing.T) {
+	model := &capturingModel{answer: "done", tokens: 1}
+	executor := newProfileContextExecutor(t, model, "", &stubProfileContext{block: "  "})
+	drainTurn(t, executor, ownerTurnRequest())
+	if got := profileParts(model); len(got) != 0 {
+		t.Fatalf("profile parts = %q, want none", got)
+	}
+}
+
+func TestProfileContextFailureKeepsTurnAndOwnerBlock(t *testing.T) {
+	model := &capturingModel{answer: "done", tokens: 1}
+	owner := RenderOwnerContext(&OwnerContext{Name: "Angga"})
+	executor := newProfileContextExecutor(t, model, owner, &stubProfileContext{err: errors.New("store busy")})
+	drainTurn(t, executor, ownerTurnRequest())
+	if len(profileParts(model)) != 0 {
+		t.Fatal("profile part attached after a retrieval failure")
+	}
+	if want := owner + "\n\nSOUL"; !strings.HasPrefix(strings.Join(model.systems, "\n"), want) {
+		t.Fatalf("system instruction = %q, want prefix %q", strings.Join(model.systems, "\n"), want)
+	}
+}

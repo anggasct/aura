@@ -3,11 +3,11 @@ package model
 import (
 	"context"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
-	adkmodel "google.golang.org/adk/v2/model"
 )
 
 type taskContextKey struct{}
@@ -49,7 +49,7 @@ func newModelTelemetry(logger *slog.Logger, protocol, model, provider string) *m
 	return &modelTelemetry{logger: logger, protocol: protocol, model: model, provider: provider, started: time.Now()}
 }
 
-func (t *modelTelemetry) finish(ctx context.Context, response *adkmodel.LLMResponse, err error) {
+func (t *modelTelemetry) finish(ctx context.Context, response *llm.LLMResponse, err error) {
 	if t.logged {
 		return
 	}

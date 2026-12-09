@@ -3,11 +3,9 @@ package memory
 import (
 	"context"
 	"fmt"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"strings"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -19,7 +17,7 @@ const (
 )
 
 type ModelSource interface {
-	LLM(ctx context.Context, name string) (adkmodel.LLM, error)
+	LLM(ctx context.Context, name string) (aurallm.LLM, error)
 }
 
 func BuildSummary(ctx context.Context, modelConfig *model.Config, modelRoutes map[string]model.ModelRoute, models ModelSource, logger *slog.Logger, observer Observer) (*SummaryModel, Summarizer) {
@@ -85,7 +83,7 @@ func observeUnavailableSummary(ctx context.Context, observer Observer) {
 }
 
 type llmSummarizer struct {
-	llm   adkmodel.LLM
+	llm   aurallm.LLM
 	bound int
 }
 
@@ -114,9 +112,9 @@ func (s *llmSummarizer) Summarize(ctx context.Context, prompt *SummaryPrompt) (s
 			prompt.Documents[i].Trust, prompt.Documents[i].Content)
 	}
 	var collected strings.Builder
-	for response, err := range s.llm.GenerateContent(ctx, &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: request.String()}}}},
-		Config:   &genai.GenerateContentConfig{MaxOutputTokens: int32(maxTokens)},
+	for response, err := range s.llm.GenerateContent(ctx, &aurallm.LLMRequest{
+		Contents: []*aurallm.Content{{Role: "user", Parts: []*aurallm.Part{{Text: request.String()}}}},
+		Config:   &aurallm.GenerateContentConfig{MaxOutputTokens: int32(maxTokens)},
 	}, false) {
 		if err != nil {
 			return "", err

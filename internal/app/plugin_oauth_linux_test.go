@@ -24,7 +24,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/principal"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -283,7 +283,7 @@ func (f *e2eFixture) search(t *testing.T, id, message string) (json.RawMessage, 
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	res, err := f.h.executor.Execute(t.Context(), &runtimeadk.BuiltinToolRequest{
+	res, err := f.h.executor.Execute(t.Context(), &harness.BuiltinToolRequest{
 		RequestID: id, TurnID: "turn-" + id, SessionID: "session-1", PrincipalID: "owner-1", PrincipalClass: principal.ClassOwner,
 		ToolName: "plugin_mailer_search", ToolVersion: "v1", Arguments: args,
 		Trust: string(approval.TrustDerivedUntrusted), IdempotencyKey: "key-" + id,

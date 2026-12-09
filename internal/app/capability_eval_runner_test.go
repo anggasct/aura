@@ -4,12 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
@@ -31,17 +29,17 @@ type meteredTestModel struct {
 
 func (m *meteredTestModel) Name() string { return m.name }
 
-func (m *meteredTestModel) GenerateContent(_ context.Context, _ *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (m *meteredTestModel) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
 	m.calls++
 	if m.failOnCall > 0 && m.calls >= m.failOnCall {
-		return func(yield func(*adkmodel.LLMResponse, error) bool) {
+		return func(yield func(*llm.LLMResponse, error) bool) {
 			yield(nil, errors.New("simulated turn failure"))
 		}
 	}
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
-		yield(&adkmodel.LLMResponse{
-			Content: genai.NewContentFromText(m.reply, genai.RoleModel),
-			UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		yield(&llm.LLMResponse{
+			Content: llm.NewContentFromText(m.reply, llm.RoleModel),
+			UsageMetadata: &llm.UsageMetadata{
 				PromptTokenCount:     m.inTok,
 				CandidatesTokenCount: m.outTk,
 			},

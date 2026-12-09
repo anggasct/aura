@@ -2,12 +2,10 @@ package model
 
 import (
 	"encoding/json"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"slices"
 	"strings"
 	"testing"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 )
 
 const (
@@ -25,18 +23,18 @@ type sentResult struct {
 	Output string
 }
 
-func twoCallsReversedRequest() *adkmodel.LLMRequest {
-	return &adkmodel.LLMRequest{
+func twoCallsReversedRequest() *llm.LLMRequest {
+	return &llm.LLMRequest{
 		Model: "model-x",
-		Contents: []*genai.Content{
-			{Role: genai.RoleUser, Parts: []*genai.Part{{Text: "look both up"}}},
-			{Role: genai.RoleModel, Parts: []*genai.Part{
-				{FunctionCall: &genai.FunctionCall{ID: callIDA, Name: "search", Args: map[string]any{"q": "a"}}},
-				{FunctionCall: &genai.FunctionCall{ID: callIDB, Name: "search", Args: map[string]any{"q": "b"}}},
+		Contents: []*llm.Content{
+			{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "look both up"}}},
+			{Role: llm.RoleModel, Parts: []*llm.Part{
+				{FunctionCall: &llm.FunctionCall{ID: callIDA, Name: "search", Args: map[string]any{"q": "a"}}},
+				{FunctionCall: &llm.FunctionCall{ID: callIDB, Name: "search", Args: map[string]any{"q": "b"}}},
 			}},
-			{Role: genai.RoleUser, Parts: []*genai.Part{
-				{FunctionResponse: &genai.FunctionResponse{ID: callIDB, Name: "search", Response: map[string]any{"hit": "b"}}},
-				{FunctionResponse: &genai.FunctionResponse{ID: callIDA, Name: "search", Response: map[string]any{"hit": "a"}}},
+			{Role: llm.RoleUser, Parts: []*llm.Part{
+				{FunctionResponse: &llm.FunctionResponse{ID: callIDB, Name: "search", Response: map[string]any{"hit": "b"}}},
+				{FunctionResponse: &llm.FunctionResponse{ID: callIDA, Name: "search", Response: map[string]any{"hit": "a"}}},
 			}},
 		},
 	}

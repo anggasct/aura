@@ -87,9 +87,9 @@ import (
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/trigger"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
@@ -210,7 +210,7 @@ const (
 type App struct {
 	surface      Surface
 	group        *server.LifecycleGroup
-	builtin      *runtimeadk.BrokerExecutor
+	builtin      *harness.BrokerExecutor
 	serve        func(ctx context.Context) error
 	logger       *slog.Logger
 	db           *sql.DB
@@ -651,7 +651,7 @@ type toolExecutorInput struct {
 	planReadOnly   func(ctx context.Context, sessionID string) bool
 }
 
-func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.BrokerExecutor, storage.ArtifactStore, error) {
+func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerExecutor, storage.ArtifactStore, error) {
 	if in == nil || in.result == nil || in.result.Config == nil || in.wiring == nil {
 		return nil, nil, nil, invalidOptions("tool executor input must carry a config result and wiring")
 	}
@@ -731,7 +731,7 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *runtimeadk.Broke
 	for _, value := range emailAccountSecrets(in.result.Config) {
 		broker.RegisterSecret(value)
 	}
-	executor, err := runtimeadk.NewBrokerExecutor(broker, host)
+	executor, err := harness.NewBrokerExecutor(broker, host)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -819,19 +819,19 @@ type build struct {
 	bindings         []operation.Binding
 	behaviors        []operation.Behavior
 	artifacts        storage.ArtifactStore
-	builtin          *runtimeadk.BrokerExecutor
+	builtin          *harness.BrokerExecutor
 	routeModel       func(route string) (string, error)
 	ledger           *usage.Ledger
 
-	execOpts      []runtimeadk.ExecutorOption
+	execOpts      []harness.ExecutorOption
 	turnHooks     []turn.TurnHook
 	outcomeHooks  []turn.OutcomeHook
 	toolObservers []toolbroker.ToolObserver
 	modules       moduleParts
 
-	executor *runtimeadk.ADKExecutor
+	executor *harness.Executor
 
-	operationPort  *runtimeadk.OperationPort
+	operationPort  *harness.OperationPort
 	engine         *runtimeengine.Engine
 	presenceBridge *commandCenterPresenceBridge
 
@@ -1287,25 +1287,25 @@ func newVisionService(cfg *appconfig.Config, db *sql.DB, artifactRoot string) *v
 
 const ownerContextWarnBytes = 4096
 
-func ownerContextOption(ctx context.Context, owner *principal.Owner, logger *slog.Logger) runtimeadk.ExecutorOption {
+func ownerContextOption(ctx context.Context, owner *principal.Owner, logger *slog.Logger) harness.ExecutorOption {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	if owner == nil {
-		return runtimeadk.WithOwnerContext("")
+		return harness.WithOwnerContext("")
 	}
-	block := runtimeadk.RenderOwnerContext(&runtimeadk.OwnerContext{
+	block := harness.RenderOwnerContext(&harness.OwnerContext{
 		Name:        owner.Name,
 		Language:    owner.Language,
 		Timezone:    owner.Timezone,
 		Preferences: owner.Preferences,
 	})
 	if block == "" {
-		return runtimeadk.WithOwnerContext("")
+		return harness.WithOwnerContext("")
 	}
 	logger.InfoContext(ctx, "owner context attached",
 		"component", "owner",
-		"digest", runtimeadk.OwnerContextDigest(block),
+		"digest", harness.OwnerContextDigest(block),
 		"bytes", len(block),
 	)
 	if len(block) > ownerContextWarnBytes {
@@ -1315,7 +1315,7 @@ func ownerContextOption(ctx context.Context, owner *principal.Owner, logger *slo
 			"limit", ownerContextWarnBytes,
 		)
 	}
-	return runtimeadk.WithOwnerContext(block)
+	return harness.WithOwnerContext(block)
 }
 
 func (b *build) buildKernel(ctx context.Context) error {
@@ -1446,11 +1446,11 @@ func (b *build) buildKernel(ctx context.Context) error {
 		adaptiveRecorder.RecordDecision(ctx, string(d.Tier), d.Reason, d.Escalated)
 	}
 	b.execOpts = append(b.execOpts,
-		runtimeadk.WithBudgetLedger(b.ledger, "primary"),
-		runtimeadk.WithAgentResolver(registry, routeModel),
-		runtimeadk.WithModelDefinitionResolver(routeModelDef),
-		runtimeadk.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger, adaptiveObserver)),
-		runtimeadk.WithTaintObserver(func(ctx context.Context, source turn.TaintSource) {
+		harness.WithBudgetLedger(b.ledger, "primary"),
+		harness.WithAgentResolver(registry, routeModel),
+		harness.WithModelDefinitionResolver(routeModelDef),
+		harness.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger, adaptiveObserver)),
+		harness.WithTaintObserver(func(ctx context.Context, source turn.TaintSource) {
 			b.taintRecorder.RecordMark(ctx, string(source))
 		}),
 		ownerContextOption(ctx, b.cfg.Owner, b.logger))
@@ -1938,13 +1938,13 @@ func (b *build) buildTurnRuntime() error {
 		}
 	}
 	var broker turn.ToolBroker = terminal.DenyPolicy{}
-	b.operationPort = runtimeadk.NewOperationPort()
-	execOpts := append([]runtimeadk.ExecutorOption{runtimeadk.WithToolBudget(toolBudgetFromRuntime(b.cfg.Runtime)), runtimeadk.WithOperations(b.operationPort)}, b.execOpts...)
+	b.operationPort = harness.NewOperationPort()
+	execOpts := append([]harness.ExecutorOption{harness.WithToolBudget(toolBudgetFromRuntime(b.cfg.Runtime)), harness.WithOperations(b.operationPort)}, b.execOpts...)
 	if b.builtin != nil {
 		broker = b.builtin
-		execOpts = append(execOpts, runtimeadk.WithBuiltinToolExecutor(b.builtin))
+		execOpts = append(execOpts, harness.WithBuiltinToolExecutor(b.builtin))
 	}
-	executor, err := runtimeadk.NewADKExecutor(
+	executor, err := harness.NewExecutor(
 		"aura", b.primaryModel(), b.models, b.sessions, broker, nil, b.logger, execOpts...,
 	)
 	if err != nil {

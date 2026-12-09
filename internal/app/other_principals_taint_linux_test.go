@@ -19,8 +19,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/turn"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -119,9 +119,9 @@ func newPrincipalMatrixRig(t *testing.T, searchEndpoint string, withKnowledge bo
 	}
 	events := turnstore.NewEventStore(db)
 	name := "principal-matrix"
-	executor, err := runtimeadk.NewADKExecutor("aura", name, auramodel.Set{name: rig.model}, turnstore.NewSessionService(db), builtin, nil, nil,
-		runtimeadk.WithBuiltinToolExecutor(builtin),
-		runtimeadk.WithAgentResolver(registry, nil),
+	executor, err := harness.NewExecutor("aura", name, auramodel.Set{name: rig.model}, turnstore.NewSessionService(db), builtin, nil, nil,
+		harness.WithBuiltinToolExecutor(builtin),
+		harness.WithAgentResolver(registry, nil),
 	)
 	if err != nil {
 		t.Fatalf("NewADKExecutor: %v", err)

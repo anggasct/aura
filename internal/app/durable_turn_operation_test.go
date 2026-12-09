@@ -15,7 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
-	runtimeadk "github.com/anggasct/aura/internal/platform/turn/adk"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 )
 
 const (
@@ -31,7 +31,7 @@ type operationWiring struct {
 	effects *effect.Executor
 }
 
-func (w *operationWiring) register(t *testing.T, parts *ledgerTurn) (defs []runtimeadk.BuiltinToolDefinition, discovery *operation.Discovery) {
+func (w *operationWiring) register(t *testing.T, parts *ledgerTurn) (defs []harness.BuiltinToolDefinition, discovery *operation.Discovery) {
 	t.Helper()
 	db, broker, effects := w.db, w.broker, w.effects
 	ledger := parts.ledger
@@ -75,7 +75,7 @@ func (w *operationWiring) register(t *testing.T, parts *ledgerTurn) (defs []runt
 	registrations := registry.Tools()
 	for i := range registrations {
 		definition := &registrations[i].Definition
-		defs = append(defs, runtimeadk.BuiltinToolDefinition{
+		defs = append(defs, harness.BuiltinToolDefinition{
 			Name: definition.Name, Version: definition.Version, Schema: definition.Schema,
 			OptIn: parts.scenario.discovery && definition.OptIn, OwnerOptIn: parts.scenario.discovery && definition.OwnerOptIn,
 			Operation: operationOf(parts.scenario.discovery, definition),
@@ -94,7 +94,7 @@ func (w *operationWiring) register(t *testing.T, parts *ledgerTurn) (defs []runt
 	search := discovery.Tools()
 	for i := range search {
 		definition := &search[i].Definition
-		defs = append(defs, runtimeadk.BuiltinToolDefinition{
+		defs = append(defs, harness.BuiltinToolDefinition{
 			Name: definition.Name, Version: definition.Version, Description: definition.Description, Schema: definition.Schema,
 			OptIn: definition.OptIn, OwnerOptIn: definition.OwnerOptIn,
 		})

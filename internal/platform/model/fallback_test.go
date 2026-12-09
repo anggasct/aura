@@ -3,31 +3,29 @@ package model
 import (
 	"context"
 	"errors"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"strings"
 	"testing"
 	"time"
-
-	adkmodel "google.golang.org/adk/v2/model"
-	"google.golang.org/genai"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 )
 
 type mockCandidateLLM struct {
 	name             string
-	responses        []*adkmodel.LLMResponse
-	streamResponses  []*adkmodel.LLMResponse
+	responses        []*llm.LLMResponse
+	streamResponses  []*llm.LLMResponse
 	generateErr      error
 	errAfterChunk    int
-	recordedRequests []*adkmodel.LLMRequest
+	recordedRequests []*llm.LLMRequest
 }
 
 func (m *mockCandidateLLM) Name() string { return m.name }
 
-func (m *mockCandidateLLM) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+func (m *mockCandidateLLM) GenerateContent(_ context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	m.recordedRequests = append(m.recordedRequests, req)
-	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+	return func(yield func(*llm.LLMResponse, error) bool) {
 		if !stream {
 			if m.generateErr != nil {
 				yield(nil, m.generateErr)
@@ -79,8 +77,8 @@ func TestFallback_TransientAndRateLimitAdvances(t *testing.T) {
 	}
 	backupMock := &mockCandidateLLM{
 		name: "backup",
-		responses: []*adkmodel.LLMResponse{
-			{Content: &genai.Content{Parts: []*genai.Part{{Text: "success from backup"}}}},
+		responses: []*llm.LLMResponse{
+			{Content: &llm.Content{Parts: []*llm.Part{{Text: "success from backup"}}}},
 		},
 	}
 
@@ -92,14 +90,14 @@ func TestFallback_TransientAndRateLimitAdvances(t *testing.T) {
 	fallback := NewFallbackAdapter("primary-route", route, defs, nil, resolver)
 
 	ctx := context.Background()
-	req := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{
+	req := &llm.LLMRequest{
+		Contents: []*llm.Content{{
 			Role:  "user",
-			Parts: []*genai.Part{{Text: "hello"}},
+			Parts: []*llm.Part{{Text: "hello"}},
 		}},
 	}
 
-	var gotResp *adkmodel.LLMResponse
+	var gotResp *llm.LLMResponse
 	var gotErr error
 	for resp, err := range fallback.GenerateContent(ctx, req, false) {
 		if err != nil {
@@ -149,7 +147,7 @@ func TestFallback_PolicyRejectionDoesNotFallback(t *testing.T) {
 	fallback := NewFallbackAdapter("primary-route", route, defs, nil, resolver)
 
 	ctx := context.Background()
-	req := &adkmodel.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "prompt"}}}}}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "prompt"}}}}}
 
 	var gotErr error
 	for _, err := range fallback.GenerateContent(ctx, req, false) {
@@ -183,7 +181,7 @@ func TestFallback_AuthFailureDoesNotFallback(t *testing.T) {
 	fallback := NewFallbackAdapter("route", route, defs, nil, resolver)
 
 	var gotErr error
-	for _, err := range fallback.GenerateContent(context.Background(), &adkmodel.LLMRequest{}, false) {
+	for _, err := range fallback.GenerateContent(context.Background(), &llm.LLMRequest{}, false) {
 		if err != nil {
 			gotErr = err
 			break
@@ -205,9 +203,9 @@ func TestFallback_ObservableBoundaryStreamPreventsRestart(t *testing.T) {
 
 	primaryMock := &mockCandidateLLM{
 		name: "primary",
-		streamResponses: []*adkmodel.LLMResponse{
-			{Content: &genai.Content{Parts: []*genai.Part{{Text: "partial response"}}}},
-			{Content: &genai.Content{Parts: []*genai.Part{{Text: "more text"}}}},
+		streamResponses: []*llm.LLMResponse{
+			{Content: &llm.Content{Parts: []*llm.Part{{Text: "partial response"}}}},
+			{Content: &llm.Content{Parts: []*llm.Part{{Text: "more text"}}}},
 		},
 		errAfterChunk: 1,
 		generateErr:   errors.New("connection reset by peer"),
@@ -217,9 +215,9 @@ func TestFallback_ObservableBoundaryStreamPreventsRestart(t *testing.T) {
 	resolver := MapAdapterResolver{"primary": primaryMock, "backup": backupMock}
 	fallback := NewFallbackAdapter("route", route, defs, nil, resolver)
 
-	var chunks []*adkmodel.LLMResponse
+	var chunks []*llm.LLMResponse
 	var gotErr error
-	for resp, err := range fallback.GenerateContent(context.Background(), &adkmodel.LLMRequest{}, true) {
+	for resp, err := range fallback.GenerateContent(context.Background(), &llm.LLMRequest{}, true) {
 		if err != nil {
 			gotErr = err
 			break
@@ -252,17 +250,17 @@ func TestFallback_StreamErrorBeforeOutputFallsBack(t *testing.T) {
 	}
 	backupMock := &mockCandidateLLM{
 		name: "backup",
-		streamResponses: []*adkmodel.LLMResponse{
-			{Content: &genai.Content{Parts: []*genai.Part{{Text: "streamed from backup"}}}},
+		streamResponses: []*llm.LLMResponse{
+			{Content: &llm.Content{Parts: []*llm.Part{{Text: "streamed from backup"}}}},
 		},
 	}
 
 	resolver := MapAdapterResolver{"primary": primaryMock, "backup": backupMock}
 	fallback := NewFallbackAdapter("route", route, defs, nil, resolver)
 
-	var chunks []*adkmodel.LLMResponse
+	var chunks []*llm.LLMResponse
 	var gotErr error
-	for resp, err := range fallback.GenerateContent(context.Background(), &adkmodel.LLMRequest{}, true) {
+	for resp, err := range fallback.GenerateContent(context.Background(), &llm.LLMRequest{}, true) {
 		if err != nil {
 			gotErr = err
 			break
@@ -295,7 +293,7 @@ func TestFallback_AllCandidatesExhaustedReturnsNormalizedError(t *testing.T) {
 	fallback := NewFallbackAdapter("exhaustion-route", route, defs, nil, resolver)
 
 	var gotErr error
-	for _, err := range fallback.GenerateContent(context.Background(), &adkmodel.LLMRequest{}, false) {
+	for _, err := range fallback.GenerateContent(context.Background(), &llm.LLMRequest{}, false) {
 		if err != nil {
 			gotErr = err
 			break
@@ -318,19 +316,19 @@ func TestFallback_CanonicalRequestIsolation(t *testing.T) {
 
 	primaryMock := &mockCandidateLLM{
 		name: "primary",
-		responses: []*adkmodel.LLMResponse{
-			{Content: &genai.Content{Parts: []*genai.Part{{Text: "ok"}}}},
+		responses: []*llm.LLMResponse{
+			{Content: &llm.Content{Parts: []*llm.Part{{Text: "ok"}}}},
 		},
 	}
 	resolver := MapAdapterResolver{"primary": primaryMock}
 	fallback := NewFallbackAdapter("test-route", route, defs, nil, resolver)
 
-	origReq := &adkmodel.LLMRequest{
-		Contents: []*genai.Content{{
+	origReq := &llm.LLMRequest{
+		Contents: []*llm.Content{{
 			Role: "user",
-			Parts: []*genai.Part{{
+			Parts: []*llm.Part{{
 				Text: "user query",
-				FunctionCall: &genai.FunctionCall{
+				FunctionCall: &llm.FunctionCall{
 					ID:   "call_1",
 					Name: "search",
 					Args: map[string]any{"query": "aura"},
