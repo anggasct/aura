@@ -337,7 +337,7 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 			if asJSON, _ := cmd.Flags().GetBool("json"); !asJSON {
 				return writeVersionText(cmd)
 			}
-			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{auraCatalog()}, auraBindings(nil, capability.Report{}, nil))
+			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{auraCatalog()}, auraBindings(nil, nil, capability.Report{}, nil))
 			if err != nil {
 				return err
 			}
@@ -1062,7 +1062,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
 		approvalOperations.Bindings(),
-		auraBindings(cfg, a.result.CapabilityReport, nil),
+		auraBindings(cfg, a.db, a.result.CapabilityReport, nil),
 		broadcastOperations.Bindings(),
 		commandCenterOperations.Bindings(),
 		childOperations.Bindings(),
@@ -1390,7 +1390,7 @@ func writeVersionText(cmd *cobra.Command) error {
 	return err
 }
 
-func auraBindings(cfg *appconfig.Config, report capability.Report, extra func() []health.RegisteredCheck) []operation.Binding {
+func auraBindings(cfg *appconfig.Config, db *sql.DB, report capability.Report, extra func() []health.RegisteredCheck) []operation.Binding {
 	hostOnly := func(_ context.Context, _ *operation.Call) (operation.Result, error) {
 		return operation.Result{}, operation.NewError(operation.ErrorCodeNotExposed, "operation is only available from the host CLI")
 	}
@@ -1406,7 +1406,7 @@ func auraBindings(cfg *appconfig.Config, report capability.Report, extra func() 
 		{
 			ID: "aura.status",
 			Handle: func(ctx context.Context, _ *operation.Call) (operation.Result, error) {
-				return evaluateHealthRecord(ctx, cfg, report, resolveExtra(), "")
+				return evaluateHealthRecord(ctx, cfg, db, report, resolveExtra(), "")
 			},
 		},
 		{
@@ -1420,7 +1420,7 @@ func auraBindings(cfg *appconfig.Config, report capability.Report, extra func() 
 						return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "invalid doctor input")
 					}
 				}
-				return evaluateHealthRecord(ctx, cfg, report, resolveExtra(), in.Check)
+				return evaluateHealthRecord(ctx, cfg, db, report, resolveExtra(), in.Check)
 			},
 		},
 		{
@@ -1448,7 +1448,7 @@ func auraBindings(cfg *appconfig.Config, report capability.Report, extra func() 
 	}
 }
 
-func evaluateHealthRecord(ctx context.Context, cfg *appconfig.Config, report capability.Report, extra []health.RegisteredCheck, checkID string) (operation.Result, error) {
+func evaluateHealthRecord(ctx context.Context, cfg *appconfig.Config, db *sql.DB, report capability.Report, extra []health.RegisteredCheck, checkID string) (operation.Result, error) {
 	if cfg == nil {
 		raw, err := json.Marshal(map[string]any{"status": string(health.StatusUp), "findings": []health.Finding{}})
 		if err != nil {
@@ -1456,7 +1456,7 @@ func evaluateHealthRecord(ctx context.Context, cfg *appconfig.Config, report cap
 		}
 		return operation.Result{Data: raw}, nil
 	}
-	registry, err := buildHealthRegistry(cfg, mapCapabilityStatuses(report), localSandboxSupport(sandbox.Negotiate), defaultProcessProbe, extra...)
+	registry, err := buildHealthRegistryWithDB(cfg, db, mapCapabilityStatuses(report), localSandboxSupport(sandbox.Negotiate), defaultProcessProbe, extra...)
 	if err != nil {
 		return operation.Result{}, err
 	}

@@ -331,7 +331,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		t.Fatalf("buildSpeechAndVoice: %v", err)
 	}
 	bindings := slices.Concat(
-		auraBindings(nil, capability.Report{}, nil),
+		auraBindings(nil, nil, capability.Report{}, nil),
 		agentOps.Bindings(),
 		approvalOps.Bindings(),
 		broadcastOps.Bindings(),

@@ -1,13 +1,16 @@
 package sqlite
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -341,5 +344,86 @@ INSERT INTO schema_migration (version, checksum, applied_at) VALUES (1, 'abc', '
 	}
 	if _, _, err := SchemaVersions(ctx, db, sessionTableHistory); !fault.HasCode(err, ErrorCodeSchemaIncompatible) {
 		t.Fatalf("SchemaVersions(in-memory pre-squash) = %v, want %s", err, ErrorCodeSchemaIncompatible)
+	}
+}
+
+func TestCheckCompatibilityLiveWALWithSHMSkipsTempCopyAndPreservesLocks(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "live.db")
+	db, err := OpenAndMigrate(ctx, dbPath, Options{MaxOpenConnections: 4}, sessionTableHistory)
+	if err != nil {
+		t.Fatalf("OpenAndMigrate: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO session (id) VALUES ('seed')`); err != nil {
+		t.Fatalf("insert seed: %v", err)
+	}
+	if _, err := os.Lstat(dbPath + "-shm"); err != nil {
+		t.Fatalf("expected live -shm sidecar: %v", err)
+	}
+
+	probeTmp := t.TempDir()
+	t.Setenv("TMPDIR", probeTmp)
+
+	stop := make(chan struct{})
+	errCh := make(chan error, 8)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, werr := db.ExecContext(ctx, `INSERT OR REPLACE INTO session (id) VALUES (?)`, fmt.Sprintf("w-%d", i%32)); werr != nil {
+				errCh <- werr
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		defer close(stop)
+		for range 25 {
+			if cerr := CheckCompatibility(ctx, dbPath); cerr != nil {
+				errCh <- cerr
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	close(errCh)
+	for runErr := range errCh {
+		t.Fatalf("concurrent live compatibility check failed: %v", runErr)
+	}
+	if entries := dirEntries(t, probeTmp); len(entries) != 0 {
+		t.Fatalf("CheckCompatibility created temp copy on live WAL DB: %v", entries)
+	}
+	var integrity string
+	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil || integrity != "ok" {
+		t.Fatalf("integrity_check = %q, %v; want ok", integrity, err)
+	}
+}
+
+func TestCheckCompatibilityColdWALTempCopyHonorsCanceledContext(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "wal-cold.db")
+	createPreSquashWALDBWithoutSHM(t, dbPath)
+
+	probeTmp := t.TempDir()
+	t.Setenv("TMPDIR", probeTmp)
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := CheckCompatibility(canceledCtx, dbPath)
+	if !fault.HasCode(err, ErrorCodeUnavailable) {
+		t.Fatalf("CheckCompatibility(canceled) = %v, want %s", err, ErrorCodeUnavailable)
+	}
+	if entries := dirEntries(t, probeTmp); len(entries) != 0 {
+		t.Fatalf("canceled CheckCompatibility left temp files: %v", entries)
 	}
 }

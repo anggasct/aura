@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"slices"
@@ -251,11 +252,15 @@ func (c RerankChecker) Check(ctx context.Context) []health.Finding {
 }
 
 func HealthChecks(cfg *Config, scopes []PersonaScope, dbPath string, timeout time.Duration) []health.RegisteredCheck {
+	return HealthChecksWithDB(cfg, scopes, dbPath, nil, timeout)
+}
+
+func HealthChecksWithDB(cfg *Config, scopes []PersonaScope, dbPath string, db *sql.DB, timeout time.Duration) []health.RegisteredCheck {
 	var checks []health.RegisteredCheck
 	if len(scopes) > 0 {
 		checks = append(checks, health.RegisteredCheck{
 			ID:          ComponentKnowledge,
-			Checker:     ScopeChecker{Scopes: scopeReader(scopes, dbPath, ScopeChunkLimit), Limit: ScopeChunkLimit},
+			Checker:     ScopeChecker{Scopes: scopeReader(scopes, dbPath, db, ScopeChunkLimit), Limit: ScopeChunkLimit},
 			Timeout:     timeout,
 			Remediation: RemediationReview,
 		})
@@ -263,7 +268,7 @@ func HealthChecks(cfg *Config, scopes []PersonaScope, dbPath string, timeout tim
 	if len(scopes) > 0 || (cfg != nil && cfg.Embedding != nil) {
 		checks = append(checks, health.RegisteredCheck{
 			ID:          ComponentKnowledgeEmbedding,
-			Checker:     EmbeddingChecker{State: embeddingHealthReader(cfg, dbPath)},
+			Checker:     EmbeddingChecker{State: embeddingHealthReader(cfg, dbPath, db)},
 			Timeout:     timeout,
 			Remediation: RemediationEmbed,
 		})
@@ -300,7 +305,7 @@ func rerankHealthReader(cfg *Config) func(ctx context.Context) (RerankHealthStat
 	}
 }
 
-func scopeReader(configured []PersonaScope, dbPath string, limit int) func(ctx context.Context) ([]ScopeStatus, bool, error) {
+func scopeReader(configured []PersonaScope, dbPath string, liveDB *sql.DB, limit int) func(ctx context.Context) ([]ScopeStatus, bool, error) {
 	if limit <= 0 {
 		limit = ScopeChunkLimit
 	}
@@ -313,14 +318,18 @@ func scopeReader(configured []PersonaScope, dbPath string, limit int) func(ctx c
 		}
 	}
 	return func(ctx context.Context) ([]ScopeStatus, bool, error) {
-		if _, err := os.Stat(dbPath); err != nil {
-			return nil, false, err
+		db := liveDB
+		if db == nil {
+			if _, err := os.Stat(dbPath); err != nil {
+				return nil, false, err
+			}
+			opened, err := sqlite.OpenReadOnly(ctx, dbPath)
+			if err != nil {
+				return nil, false, err
+			}
+			defer func() { _ = opened.Close() }()
+			db = opened
 		}
-		db, err := sqlite.OpenReadOnly(ctx, dbPath)
-		if err != nil {
-			return nil, false, err
-		}
-		defer func() { _ = db.Close() }()
 		present, err := IndexPresent(ctx, db)
 		if err != nil || !present {
 			return nil, present, err
@@ -363,7 +372,7 @@ func scopeReader(configured []PersonaScope, dbPath string, limit int) func(ctx c
 	}
 }
 
-func embeddingHealthReader(cfg *Config, dbPath string) func(ctx context.Context) (EmbeddingHealthState, error) {
+func embeddingHealthReader(cfg *Config, dbPath string, liveDB *sql.DB) func(ctx context.Context) (EmbeddingHealthState, error) {
 	return func(ctx context.Context) (EmbeddingHealthState, error) {
 		var state EmbeddingHealthState
 		fingerprint := ""
@@ -381,14 +390,18 @@ func embeddingHealthReader(cfg *Config, dbPath string) func(ctx context.Context)
 			state.MaxMemory = int64(embeddingConfig.MaxMemory)
 			dimensions = embeddingConfig.Dimensions
 		}
-		if _, err := os.Stat(dbPath); err != nil {
-			return EmbeddingHealthState{}, err
+		db := liveDB
+		if db == nil {
+			if _, err := os.Stat(dbPath); err != nil {
+				return EmbeddingHealthState{}, err
+			}
+			opened, err := sqlite.OpenReadOnly(ctx, dbPath)
+			if err != nil {
+				return EmbeddingHealthState{}, err
+			}
+			defer func() { _ = opened.Close() }()
+			db = opened
 		}
-		db, err := sqlite.OpenReadOnly(ctx, dbPath)
-		if err != nil {
-			return EmbeddingHealthState{}, err
-		}
-		defer func() { _ = db.Close() }()
 		present, err := EmbeddingPresent(ctx, db)
 		if err != nil || !present {
 			return state, err

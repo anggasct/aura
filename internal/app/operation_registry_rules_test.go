@@ -839,7 +839,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				t.Fatalf("voice.New: %v", err)
 			}
 			bindings := slices.Concat(
-				auraBindings(nil, capability.Report{}, nil),
+				auraBindings(nil, nil, capability.Report{}, nil),
 				agentOperations.Bindings(),
 				approvalOperations.Bindings(),
 				broadcastOperations.Bindings(),

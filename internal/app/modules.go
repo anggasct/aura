@@ -2288,7 +2288,7 @@ func (b *build) buildKnowledge(ctx context.Context) error {
 	scopes := personaKnowledgeScopes(b.cfg.Agents)
 	if len(scopes) == 0 {
 		if b.cfg.Knowledge != nil && (b.cfg.Knowledge.Embedding != nil || b.cfg.Knowledge.Rerank != nil) {
-			checks, err := knowledgeStatusChecks(b.cfg)
+			checks, err := knowledgeStatusChecksWithDB(b.cfg, b.db)
 			if err != nil {
 				return err
 			}
@@ -2305,6 +2305,7 @@ func (b *build) buildKnowledge(ctx context.Context) error {
 	mod, err := knowledge.New(ctx, &knowledge.ModuleDeps{
 		Config:       b.cfg.Knowledge,
 		DBPath:       dbPath,
+		DB:           b.db,
 		Scopes:       scopes,
 		Secrets:      &knowledgeSecrets{cfg: b.cfg},
 		CheckTimeout: time.Duration(b.cfg.Health.CheckTimeout),
@@ -5378,6 +5379,10 @@ func personaKnowledgeScopes(agents *auraagent.Config) []knowledge.PersonaScope {
 }
 
 func knowledgeStatusChecks(cfg *appconfig.Config) ([]health.RegisteredCheck, error) {
+	return knowledgeStatusChecksWithDB(cfg, nil)
+}
+
+func knowledgeStatusChecksWithDB(cfg *appconfig.Config, db *sql.DB) ([]health.RegisteredCheck, error) {
 	if cfg == nil {
 		return nil, nil
 	}
@@ -5385,7 +5390,7 @@ func knowledgeStatusChecks(cfg *appconfig.Config) ([]health.RegisteredCheck, err
 	if err != nil {
 		return nil, err
 	}
-	return knowledge.HealthChecks(cfg.Knowledge, personaKnowledgeScopes(cfg.Agents), dbPath, time.Duration(cfg.Health.CheckTimeout)), nil
+	return knowledge.HealthChecksWithDB(cfg.Knowledge, personaKnowledgeScopes(cfg.Agents), dbPath, db, time.Duration(cfg.Health.CheckTimeout)), nil
 }
 
 type discardRedactor struct{}

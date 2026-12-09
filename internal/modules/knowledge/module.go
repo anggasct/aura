@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -25,6 +26,7 @@ const (
 type ModuleDeps struct {
 	Config       *Config
 	DBPath       string
+	DB           *sql.DB
 	Scopes       []PersonaScope
 	Secrets      SecretSource
 	Resolver     egress.Resolver
@@ -36,6 +38,7 @@ type Module struct {
 	cfg          *Config
 	scopes       []PersonaScope
 	dbPath       string
+	db           *sql.DB
 	checkTimeout time.Duration
 
 	pool      *sql.DB
@@ -76,6 +79,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		cfg:          deps.Config,
 		scopes:       scopes,
 		dbPath:       deps.DBPath,
+		db:           deps.DB,
 		checkTimeout: deps.CheckTimeout,
 	}
 	if len(scopes) == 0 {
@@ -192,7 +196,7 @@ func (m *Module) HealthChecks() []health.RegisteredCheck {
 	if m == nil {
 		return nil
 	}
-	return HealthChecks(m.cfg, m.scopes, m.dbPath, m.checkTimeout)
+	return HealthChecksWithDB(m.cfg, m.scopes, m.dbPath, cmp.Or(m.pool, m.db), m.checkTimeout)
 }
 
 func (m *Module) VectorLoader() func(context.Context) {

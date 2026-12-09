@@ -68,7 +68,7 @@ func TestShutdownFlipsDrainingBeforeSocketCloses(t *testing.T) {
 	cfg := appconfig.Default()
 	cfg.Storage.Path = dataRoot
 	cfg.Health.Listen = "127.0.0.1:0"
-	listener, err := buildProbeServer(&cfg, nil, turnstore.NewEventStore(db), turnstore.NewSessionService(db))
+	listener, err := buildProbeServer(&cfg, db, nil, turnstore.NewEventStore(db), turnstore.NewSessionService(db))
 	if err != nil {
 		t.Fatalf("buildProbeServer: %v", err)
 	}

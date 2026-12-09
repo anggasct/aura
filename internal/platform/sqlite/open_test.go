@@ -238,3 +238,63 @@ func TestOpenReadOnlyRejectsUnsafeSidecarWithoutMutation(t *testing.T) {
 		t.Fatalf("OpenReadOnly mutated sidecar mode: %o", info.Mode().Perm())
 	}
 }
+
+func TestOpenMultiConnectionPoolPreservesPolicyAndReadOnlyBusyTimeout(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "pooled.db")
+	db, err := Open(ctx, path, Options{BusyTimeout: 50 * time.Millisecond, MaxOpenConnections: 4})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.ExecContext(ctx, `CREATE TABLE kv (k TEXT PRIMARY KEY, v INTEGER NOT NULL)`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO kv (k, v) VALUES ('held', 1)`); err != nil {
+		t.Fatalf("tx insert: %v", err)
+	}
+
+	conns := make([]*sql.Conn, 3)
+	for i := range conns {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatalf("db.Conn(%d) while write tx active: %v", i, err)
+		}
+		conns[i] = conn
+	}
+	for i, conn := range conns {
+		var mode string
+		if err := conn.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+			t.Fatalf("conn %d journal_mode = %q, %v; want wal", i, mode, err)
+		}
+		var fk, syncMode, busy int
+		if err := conn.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
+			t.Fatalf("conn %d foreign_keys = %d, %v; want 1", i, fk, err)
+		}
+		if err := conn.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode); err != nil || syncMode != 1 {
+			t.Fatalf("conn %d synchronous = %d, %v; want 1", i, syncMode, err)
+		}
+		if err := conn.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busy); err != nil || busy != 50 {
+			t.Fatalf("conn %d busy_timeout = %d, %v; want 50", i, busy, err)
+		}
+		_ = conn.Close()
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("tx commit: %v", err)
+	}
+
+	ro, err := OpenReadOnly(ctx, path)
+	if err != nil {
+		t.Fatalf("OpenReadOnly: %v", err)
+	}
+	t.Cleanup(func() { _ = ro.Close() })
+	if got := pragmaValue(t, ro, "busy_timeout"); got != "5000" {
+		t.Fatalf("OpenReadOnly busy_timeout = %q, want 5000", got)
+	}
+}
