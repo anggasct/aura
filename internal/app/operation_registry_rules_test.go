@@ -25,6 +25,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
+	"github.com/anggasct/aura/internal/modules/devices"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/gitsync"
@@ -50,6 +51,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
+	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
@@ -186,7 +188,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, broadcast.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -838,6 +840,11 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("voice.New: %v", err)
 			}
+			devicesStore := appdevice.NewStore(&appdevice.StoreOptions{DB: db, Clock: clock.Now})
+			devicesMod, err := devices.New(&devices.ModuleDeps{Store: devicesStore, Clock: clock.Now})
+			if err != nil {
+				t.Fatalf("devices.New: %v", err)
+			}
 			bindings := slices.Concat(
 				auraBindings(nil, nil, capability.Report{}, nil),
 				agentOperations.Bindings(),
@@ -848,6 +855,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				staff.UnavailableOperations().Bindings(),
 				childOperations.Bindings(),
 				configBindings(nil, "", capability.Report{}),
+				devicesMod.Bindings(),
 				effectOperations.Bindings(),
 				capEvalOperations.Bindings(),
 				shellExecOperations.Bindings(),

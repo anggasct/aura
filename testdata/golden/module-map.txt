@@ -96,6 +96,7 @@ internal/modules/
   internal/modules/codemode
   internal/modules/commandcenter
   internal/modules/compaction
+  internal/modules/devices
   internal/modules/eval
   internal/modules/eval/capability
   internal/modules/eval/persona (package personaeval)
