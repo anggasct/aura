@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
+	"github.com/anggasct/aura/internal/modules/devices"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/gitsync"
@@ -46,6 +49,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
+	"github.com/anggasct/aura/internal/platform/appdevice"
 	policyapproval "github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/clikit"
@@ -192,6 +196,7 @@ func operationCatalogs() []operation.Catalog {
 		commandcenter.Catalog(),
 		child.Catalog(),
 		configCatalog(),
+		devices.Catalog(),
 		effectops.Catalog(),
 		capabilityeval.Catalog(),
 		shellexec.Catalog(),
@@ -648,10 +653,56 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		store: shellexec.NewAllowStore(a.db),
 		now:   durable.RealClock().Now,
 	}
-	approvalResolver := durablesqlite.NewApprovalResolver(a.db, durableRT, durable.RealClock(), approvalStanding, approvalScoped, nil)
+	approvalCardsStore := durablesqlite.NewApprovalCardStore(a.db)
+	cliDataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
+	if err != nil {
+		return nil, err
+	}
+	var appIdentity *appdevice.ServerIdentity
+	if cfg.Channels.App.Enabled {
+		appIdentity, err = appdevice.LoadOrCreateIdentity(cliDataRoot)
+		if err != nil {
+			return nil, err
+		}
+	} else if _, statErr := os.Stat(filepath.Join(cliDataRoot, appdevice.IdentityFileName)); statErr == nil {
+		appIdentity, err = appdevice.LoadOrCreateIdentity(cliDataRoot)
+		if err != nil {
+			return nil, err
+		}
+	}
+	appStore := appdevice.NewStore(&appdevice.StoreOptions{
+		DB:                 a.db,
+		Identity:           appIdentity,
+		ApprovalCards:      approvalCardsStore,
+		MaxDevices:         cfg.Channels.App.MaxDevices,
+		PairingCodeTTL:     time.Duration(cfg.Channels.App.PairingCodeTTL),
+		PairingRequestTTL:  time.Duration(cfg.Channels.App.PairingRequestTTL),
+		DeviceIdleExpiry:   time.Duration(cfg.Channels.App.DeviceIdleExpiry),
+		TokenRotationGrace: time.Duration(cfg.Channels.App.TokenRotationGrace),
+	})
+	approvalResolver := durablesqlite.NewApprovalResolverWithOptions(&durablesqlite.ApprovalResolverOptions{
+		DB:             a.db,
+		Runtime:        durableRT,
+		Clock:          durable.RealClock(),
+		StandingGrants: approvalStanding,
+		ScopedGrants:   approvalScoped,
+		UnlockVerifier: appStore,
+		SettlementHook: appStore,
+	})
 	approvalOperations, err := durableops.NewOperations(&durableops.OperationDeps{
-		Store:    durablesqlite.NewApprovalCardStore(a.db),
+		Store:    approvalCardsStore,
 		Resolver: approvalResolver,
+	})
+	if err != nil {
+		return nil, err
+	}
+	devicesMod, err := devices.New(&devices.ModuleDeps{
+		Store:            appStore,
+		Identity:         appIdentity,
+		DataRoot:         cliDataRoot,
+		ApprovalCards:    approvalCardsStore,
+		ApprovalResolver: approvalResolver,
+		Status:           buildAppDevicesStatus(&cfg.Channels.App),
 	})
 	if err != nil {
 		return nil, err
@@ -1067,6 +1118,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		commandCenterOperations.Bindings(),
 		childOperations.Bindings(),
 		configBindings(cfg, a.result.Path, a.result.CapabilityReport),
+		devicesMod.Bindings(),
 		effectOperations.Bindings(),
 		capabilityEvalOperations.Bindings(),
 		shellexec.NewOperations(a.db, nil).Bindings(),

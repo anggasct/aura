@@ -11,6 +11,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - children: Inspect and manage durable child agent runs: cancel?, list, show
 - config: Inspect and validate the configuration: check, init (host), inspect, schema
 - cron: Manage scheduled recurring jobs: add^, confirm (owner), delete?, list, pause?, resume?, run-now?, runs
+- devices: Pair, inspect, rename, grant capabilities, and revoke first-party app devices: status (owner), list (owner), pair (owner), revoke (owner), rename (owner), grant (owner)
 - effects: Inspect and resolve durable external effects: approve (host), list, mark (host), prune (owner), reconcile (host), retry (host)
 - evals: Manage and run Aura capability evaluation cases: list, show, results, compare, run?, propose?, activate^, update^, retire^
 - exec: Manage exec allowlist and background jobs: allow-list (owner), allow-add (owner), allow-revoke (owner), jobs-list, jobs-status, jobs-stop?

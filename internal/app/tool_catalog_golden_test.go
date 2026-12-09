@@ -21,6 +21,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
+	"github.com/anggasct/aura/internal/modules/devices"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/fetch"
@@ -44,6 +45,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
+	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
@@ -330,6 +332,11 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("buildSpeechAndVoice: %v", err)
 	}
+	devicesStore := appdevice.NewStore(&appdevice.StoreOptions{DB: db})
+	devicesMod, err := devices.New(&devices.ModuleDeps{Store: devicesStore})
+	if err != nil {
+		t.Fatalf("devices.New: %v", err)
+	}
 	bindings := slices.Concat(
 		auraBindings(nil, nil, capability.Report{}, nil),
 		agentOps.Bindings(),
@@ -339,6 +346,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		commandcenter.UnavailableOperations().Bindings(),
 		child.UnavailableOperations().Bindings(),
 		configBindings(nil, "", capability.Report{}),
+		devicesMod.Bindings(),
 		effectOps.Bindings(),
 		capabilityeval.UnavailableOperations().Bindings(),
 		shellexec.UnavailableOperations().Bindings(),

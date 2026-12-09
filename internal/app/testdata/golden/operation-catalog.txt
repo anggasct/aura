@@ -38,6 +38,12 @@ cron.pause exposure=agent risk=change commit=transactional fresh=false notice=fa
 cron.resume exposure=agent risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_cron_resume
 cron.run-now exposure=agent risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_cron_run_now
 cron.runs exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_cron_runs
+devices.grant exposure=owner risk=trust_grant commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+devices.list exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+devices.pair exposure=owner risk=trust_grant commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+devices.rename exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+devices.revoke exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+devices.status exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 effects.approve exposure=host risk=trust_grant commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=out:token caps=- tool=-
 effects.list exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_effects_list
 effects.mark exposure=host risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=in:approval_token caps=- tool=-

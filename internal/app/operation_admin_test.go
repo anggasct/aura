@@ -78,6 +78,7 @@ func TestAdministrationOperationsParity(t *testing.T) {
 	t.Run("owner-only groups are not offered as model tools", func(t *testing.T) {
 		for _, opID := range []string{
 			"apikey.create", "apikey.list", "apikey.revoke",
+			"devices.status", "devices.list", "devices.pair", "devices.revoke", "devices.rename", "devices.grant",
 			"grants.list", "grants.revoke",
 			"owner.rekey",
 			"pairing.list", "pairing.approve", "pairing.revoke", "pairing.clear-pending",
@@ -114,6 +115,8 @@ func TestAdministrationChatCommandsOnlyInDirectChatsForTheOwner(t *testing.T) {
 	chatRig := newChatRigE2E(t)
 	ownerCommands := []string{
 		"/apikey list",
+		"/devices status",
+		"/devices list",
 		"/grants list",
 		"/pairing list",
 		"/principal list",

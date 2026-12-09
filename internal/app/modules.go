@@ -33,6 +33,7 @@ import (
 	"google.golang.org/genai"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
+	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/channels/discord"
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/channels/httpchat"
@@ -52,6 +53,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
+	"github.com/anggasct/aura/internal/modules/devices"
 	"github.com/anggasct/aura/internal/modules/eval"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
@@ -78,6 +80,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/appdevice"
 	policyapproval "github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/command"
@@ -113,6 +116,7 @@ import (
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/vision"
+	"github.com/anggasct/aura/internal/platform/wallclock"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
@@ -4308,6 +4312,326 @@ func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime,
 	return srv, checks, nil
 }
 
+type appSessionStoreAdapter struct {
+	db *sql.DB
+	ss turnstore.SessionService
+	ts *turnstore.TurnStore
+}
+
+func (a *appSessionStoreAdapter) Create(ctx context.Context, sess *turn.Session) error {
+	return a.ss.Create(ctx, sess)
+}
+
+func (a *appSessionStoreAdapter) Get(ctx context.Context, sessionID string) (turn.Session, error) {
+	return a.ss.Get(ctx, sessionID)
+}
+
+func (a *appSessionStoreAdapter) ListEvents(ctx context.Context, sessionID string, afterSequence uint64, limit int) ([]turn.Event, error) {
+	return a.ss.ListEvents(ctx, sessionID, afterSequence, limit)
+}
+
+func (a *appSessionStoreAdapter) ListOwnerSessions(ctx context.Context, filter turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error) {
+	return a.ts.ListOwnerSessions(ctx, filter)
+}
+
+func (a *appSessionStoreAdapter) LatestSessionSequence(ctx context.Context, sessionID string) (uint64, error) {
+	return a.ts.LatestSessionSequence(ctx, sessionID)
+}
+
+func (a *appSessionStoreAdapter) ForkSession(ctx context.Context, req *turnstore.ForkRequest) (*turnstore.ForkResult, error) {
+	return turnstore.ForkSession(ctx, a.db, req)
+}
+
+type appPersonaLookup struct {
+	registry *auraagent.Registry
+}
+
+func (p *appPersonaLookup) HasAgent(agentID string) bool {
+	if p == nil || p.registry == nil {
+		return agentID == auraagent.DefaultID
+	}
+	_, ok := p.registry.Lookup(agentID)
+	return ok
+}
+
+func (p *appPersonaLookup) DefaultAgentID() string {
+	return auraagent.DefaultID
+}
+
+type appTurnSubmitter struct {
+	engine *runtimeengine.Engine
+	hub    *turn.SessionHub
+	logger *slog.Logger
+}
+
+func (s *appTurnSubmitter) Submit(ctx context.Context, req *turn.TurnRequest) (string, error) {
+	if s == nil || s.engine == nil || req == nil {
+		return "", fault.New(ErrorCodeInvalidArgument, "app turn submitter is not configured")
+	}
+	type admitOutcome struct {
+		turnID string
+		err    error
+	}
+	acceptedCh := make(chan admitOutcome, 1)
+	runCtx, cancelRun := context.WithCancel(context.WithoutCancel(ctx))
+	go func() {
+		defer cancelRun()
+		signalled := false
+		for ev, err := range s.engine.Run(runCtx, req) {
+			if err != nil {
+				if !signalled {
+					acceptedCh <- admitOutcome{err: err}
+				}
+				if s.hub != nil {
+					raw, mErr := json.Marshal(struct {
+						Error string `json:"error"`
+					}{Error: err.Error()})
+					if mErr == nil {
+						s.hub.Publish(req.PrincipalID, &turn.HubFrame{
+							Stream:    turn.HubStreamChat,
+							Type:      turn.EventKindTurnFailed,
+							SessionID: req.SessionID,
+							TurnID:    req.TurnID,
+							Payload:   raw,
+						})
+					}
+				}
+				return
+			}
+			if !signalled {
+				acceptedCh <- admitOutcome{turnID: cmp.Or(ev.TurnID, req.TurnID)}
+				signalled = true
+			}
+			if s.hub != nil && ev.Kind == turn.EventKindModelDelta {
+				s.hub.Publish(req.PrincipalID, &turn.HubFrame{
+					Stream:     turn.HubStreamChat,
+					Type:       ev.Kind,
+					SessionID:  ev.SessionID,
+					SessionSeq: ev.Sequence,
+					TurnID:     ev.TurnID,
+					Payload:    ev.Payload,
+				})
+			}
+		}
+		if !signalled {
+			acceptedCh <- admitOutcome{turnID: req.TurnID}
+		}
+	}()
+	select {
+	case out := <-acceptedCh:
+		if out.err != nil {
+			return "", out.err
+		}
+		return out.turnID, nil
+	case <-ctx.Done():
+		cancelRun()
+		return "", ctx.Err()
+	}
+}
+
+func (s *appTurnSubmitter) Cancel(ctx context.Context, sessionID string) (bool, error) {
+	if s == nil || s.engine == nil {
+		return false, fault.New(ErrorCodeInvalidArgument, "app turn submitter is not configured")
+	}
+	_, cancelled, err := s.engine.CancelActive(ctx, sessionID)
+	return cancelled, err
+}
+
+type broadcastQuietHoursPolicy struct {
+	enabled  bool
+	location *time.Location
+	startMin int
+	endMin   int
+}
+
+func newBroadcastQuietHoursPolicy(cfg *broadcast.Config) appdevice.QuietHoursPolicy {
+	if cfg == nil || !cfg.QuietHours.Enabled {
+		return &broadcastQuietHoursPolicy{}
+	}
+	loc, err := time.LoadLocation(cfg.Timezone)
+	if err != nil || loc == nil {
+		loc = time.UTC
+	}
+	startMin, err1 := broadcast.ParseHourMinute(cfg.QuietHours.Start)
+	endMin, err2 := broadcast.ParseHourMinute(cfg.QuietHours.End)
+	if err1 != nil || err2 != nil || startMin == endMin {
+		return &broadcastQuietHoursPolicy{}
+	}
+	return &broadcastQuietHoursPolicy{
+		enabled:  true,
+		location: loc,
+		startMin: startMin,
+		endMin:   endMin,
+	}
+}
+
+func (p *broadcastQuietHoursPolicy) InQuietHours(now time.Time) (bool, time.Time) {
+	if p == nil || !p.enabled || p.location == nil {
+		return false, time.Time{}
+	}
+	wall := now.In(p.location)
+	wallMin := wall.Hour()*60 + wall.Minute()
+	var inWindow bool
+	if p.startMin < p.endMin {
+		inWindow = wallMin >= p.startMin && wallMin < p.endMin
+	} else {
+		inWindow = wallMin >= p.startMin || wallMin < p.endMin
+	}
+	if !inWindow {
+		return false, time.Time{}
+	}
+	endHour, endMinute := p.endMin/60, p.endMin%60
+	release := wallclock.ResolveLocalInstant(p.location, wall.Year(), wall.Month(), wall.Day(), endHour, endMinute)
+	if !release.After(now) {
+		next := wall.AddDate(0, 0, 1)
+		release = wallclock.ResolveLocalInstant(p.location, next.Year(), next.Month(), next.Day(), endHour, endMinute)
+	}
+	return true, release.UTC()
+}
+
+type broadcastFallbackNotifier struct {
+	broadcaster      *broadcast.Broadcaster
+	ownerDestination string
+}
+
+func (f *broadcastFallbackNotifier) NotifyOwnerFallback(ctx context.Context, eventType, refID, priority string) error {
+	if f == nil || f.broadcaster == nil {
+		return nil
+	}
+	dest := strings.TrimSpace(f.ownerDestination)
+	if dest == "" {
+		dest = "default"
+	}
+	mappedPriority := broadcast.PriorityInfo
+	switch priority {
+	case appdevice.PushPriorityUrgent:
+		mappedPriority = broadcast.PriorityUrgent
+	case appdevice.PushPriorityTimeSensitive:
+		mappedPriority = broadcast.PriorityWarning
+	}
+	contentRaw, err := json.Marshal(struct {
+		Text string `json:"text"`
+	}{
+		Text: fmt.Sprintf("Aura notification (%s): ref %s (open Aura to view details)", eventType, refID),
+	})
+	if err != nil {
+		return err
+	}
+	_, _, err = f.broadcaster.Submit(ctx, &broadcast.Notification{
+		Producer:         "app_push_fallback",
+		IdempotencyKey:   "app-fallback:" + eventType + ":" + refID,
+		Priority:         mappedPriority,
+		DestinationAlias: dest,
+		ContentJSON:      string(contentRaw),
+		CreatedAt:        time.Now().UTC(),
+	})
+	return err
+}
+
+func buildAppPushSender(cfg *appchannel.Config) appdevice.PushSender {
+	if cfg == nil {
+		return nil
+	}
+	router := &appdevice.RouterPushSender{}
+	if cfg.Push.APNs.Enabled {
+		ref := cfg.Push.APNs.PrivateKeyRef.Reference()
+		router.APNs = appdevice.NewAPNsSender(&appdevice.APNsSenderOptions{
+			KeyID:          cfg.Push.APNs.KeyID,
+			TeamID:         cfg.Push.APNs.TeamID,
+			BundleID:       cfg.Push.APNs.BundleID,
+			PrivateKeyPEM:  ref.Resolve,
+			DefaultSandbox: cfg.Push.APNs.Sandbox,
+		})
+	}
+	if cfg.Push.FCM.Enabled {
+		ref := cfg.Push.FCM.ServiceAccountRef.Reference()
+		router.FCM = appdevice.NewFCMSender(&appdevice.FCMSenderOptions{
+			ProjectID:          cfg.Push.FCM.ProjectID,
+			ServiceAccountJSON: ref.Resolve,
+		})
+	}
+	if cfg.Push.UnifiedPush.Enabled {
+		router.UnifiedPush = appdevice.NewUnifiedPushSender(&appdevice.UnifiedPushSenderOptions{})
+	}
+	return router
+}
+
+func buildAppDevicesStatus(cfg *appchannel.Config) devices.StatusInfo {
+	if cfg == nil {
+		return devices.StatusInfo{}
+	}
+	return devices.StatusInfo{
+		Enabled:            cfg.Enabled,
+		ListenAddress:      cfg.ListenAddress,
+		PublicBaseURL:      cfg.PublicBaseURL,
+		APNsEnabled:        cfg.Push.APNs.Enabled,
+		FCMEnabled:         cfg.Push.FCM.Enabled,
+		UnifiedPushEnabled: cfg.Push.UnifiedPush.Enabled,
+	}
+}
+
+func buildAppChannel(
+	cfg *appconfig.Config,
+	db *sql.DB,
+	identity *appdevice.ServerIdentity,
+	store *appdevice.Store,
+	engine *runtimeengine.Engine,
+	registry *auraagent.Registry,
+	hub *turn.SessionHub,
+	approvalCards durable.ApprovalCardStore,
+	approvalResolver durable.ApprovalResolver,
+	clarificationStore durable.ClarificationStore,
+	clarificationResolver durable.ClarificationResolver,
+	artifacts storage.ArtifactStore,
+	visionSvc *vision.Service,
+	speechIn *speech.Intake,
+	stt speech.SpeechToTextPort,
+	onPairingOpened func(context.Context, *durable.ApprovalCard),
+	logger *slog.Logger,
+) (*appchannel.Server, []health.RegisteredCheck, error) {
+	settings := &cfg.Channels.App
+	if !settings.Enabled {
+		return nil, nil, nil
+	}
+	srv, err := appchannel.New(&appchannel.Deps{
+		Handler: appchannel.HandlerOptions{
+			Config:                settings,
+			Identity:              identity,
+			Store:                 store,
+			Sessions:              &appSessionStoreAdapter{db: db, ss: turnstore.NewSessionService(db), ts: turnstore.NewTurnStore(db)},
+			Turns:                 &appTurnSubmitter{engine: engine, hub: hub, logger: logger},
+			Personas:              &appPersonaLookup{registry: registry},
+			Hub:                   hub,
+			ApprovalCards:         approvalCards,
+			ApprovalResolver:      approvalResolver,
+			ClarificationStore:    clarificationStore,
+			ClarificationResolver: clarificationResolver,
+			Attachments: &appchannel.AttachmentDeps{
+				Store:     store,
+				Artifacts: artifacts,
+				Vision:    visionSvc,
+				SpeechIn:  speechIn,
+				STT:       stt,
+				MaxBytes:  settings.MaxUploadBytes,
+			},
+			OnPairingOpened: onPairingOpened,
+			Logger:          logger,
+		},
+		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
+		Logger:        logger,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	checks := srv.HealthChecks()
+	for i := range checks {
+		if checks[i].Timeout == 0 {
+			checks[i].Timeout = time.Duration(cfg.Health.CheckTimeout)
+		}
+	}
+	return srv, checks, nil
+}
+
 type discordBroadcastSender struct {
 	adapter  *discord.Adapter
 	effects  *effect.Executor
@@ -7525,6 +7849,9 @@ type durableApprovalBridge struct {
 	resolver    durable.ApprovalResolver
 	vault       secret.Screen
 	httpEnabled bool
+	appEnabled  bool
+	hub         *turn.SessionHub
+	push        *appdevice.PushDispatcher
 }
 
 func newDurableApprovalBridge(
@@ -7603,6 +7930,9 @@ func (b *durableApprovalBridge) Reachable(_ string, origin turn.Origin, replyCon
 		return false
 	}
 	effOrigin, effReply := effectiveApprovalRoute(origin, replyContext, delegation)
+	if b.appEnabled && (effOrigin == turn.OriginApp || effOrigin.OnChannel(string(turn.OriginApp))) {
+		return true
+	}
 	if b.httpEnabled && effOrigin == turn.Origin(principal.ChannelHTTP) {
 		return true
 	}
@@ -7612,7 +7942,7 @@ func (b *durableApprovalBridge) Reachable(_ string, origin turn.Origin, replyCon
 	if a := b.pickTelegram(effOrigin, effReply, principal.ClassOwner); a != nil {
 		return true
 	}
-	return b.httpEnabled && effOrigin == turn.Origin(principal.ChannelHTTP)
+	return b.appEnabled
 }
 
 func (b *durableApprovalBridge) FullViewLimit(_ string, origin turn.Origin, replyContext json.RawMessage, delegation *turn.DelegationContext) int {
@@ -7620,6 +7950,9 @@ func (b *durableApprovalBridge) FullViewLimit(_ string, origin turn.Origin, repl
 		return 0
 	}
 	effOrigin, effReply := effectiveApprovalRoute(origin, replyContext, delegation)
+	if b.appEnabled && (effOrigin == turn.OriginApp || effOrigin.OnChannel(string(turn.OriginApp))) {
+		return tools.ApprovalFullViewLimit
+	}
 	if b.httpEnabled && effOrigin == turn.Origin(principal.ChannelHTTP) {
 		return tools.ApprovalFullViewLimit
 	}
@@ -7638,6 +7971,9 @@ func (b *durableApprovalBridge) FullViewLimit(_ string, origin turn.Origin, repl
 	}
 	if a := b.pickTelegram(effOrigin, effReply, principal.ClassOwner); a != nil {
 		return a.OwnerFullViewLimit()
+	}
+	if b.appEnabled {
+		return tools.ApprovalFullViewLimit
 	}
 	return 0
 }
@@ -7685,6 +8021,8 @@ func (b *durableApprovalBridge) OpenCard(ctx context.Context, req *toolbroker.Du
 
 	var card *durable.ApprovalCard
 	switch {
+	case b.appEnabled && (effOrigin == turn.OriginApp || effOrigin.OnChannel(string(turn.OriginApp))):
+		card, err = b.openAppApprovalCard(ctx, &routedReq, req.Origin, tokenID)
 	case b.httpEnabled && effOrigin == turn.Origin(principal.ChannelHTTP):
 		card, err = b.openHTTPApprovalCard(ctx, &routedReq, req.Origin, tokenID)
 	case strings.HasPrefix(string(effOrigin), "discord:"):
@@ -7692,18 +8030,24 @@ func (b *durableApprovalBridge) OpenCard(ctx context.Context, req *toolbroker.Du
 			card, err = a.OpenDurableApprovalCard(ctx, &routedReq, tokenID)
 		} else if a := b.pickTelegram(effOrigin, effReply, req.RequesterClass); a != nil {
 			card, err = a.OpenDurableApprovalCard(ctx, &routedReq, tokenID)
+		} else if b.appEnabled {
+			card, err = b.openAppApprovalCard(ctx, &routedReq, req.Origin, tokenID)
 		}
 	case strings.HasPrefix(string(effOrigin), "telegram:"):
 		if a := b.pickTelegram(effOrigin, effReply, req.RequesterClass); a != nil {
 			card, err = a.OpenDurableApprovalCard(ctx, &routedReq, tokenID)
 		} else if a := b.pickDiscord(effOrigin, effReply, req.RequesterClass); a != nil {
 			card, err = a.OpenDurableApprovalCard(ctx, &routedReq, tokenID)
+		} else if b.appEnabled {
+			card, err = b.openAppApprovalCard(ctx, &routedReq, req.Origin, tokenID)
 		}
 	default:
 		if a := b.pickDiscord(effOrigin, effReply, req.RequesterClass); a != nil {
 			card, err = a.OpenDurableApprovalCard(ctx, &routedReq, tokenID)
 		} else if a := b.pickTelegram(effOrigin, effReply, req.RequesterClass); a != nil {
 			card, err = a.OpenDurableApprovalCard(ctx, &routedReq, tokenID)
+		} else if b.appEnabled {
+			card, err = b.openAppApprovalCard(ctx, &routedReq, req.Origin, tokenID)
 		} else if b.httpEnabled && effOrigin == turn.Origin(principal.ChannelHTTP) {
 			card, err = b.openHTTPApprovalCard(ctx, &routedReq, req.Origin, tokenID)
 		}
@@ -7714,6 +8058,7 @@ func (b *durableApprovalBridge) OpenCard(ctx context.Context, req *toolbroker.Du
 	if card == nil {
 		return toolbroker.DurableApprovalOpenResult{}, fault.New(toolbroker.ResultUntrustedInputNoApprover, "no durable approval channel is available")
 	}
+	b.recordAndFanoutOpenedCard(ctx, card)
 	return toolbroker.DurableApprovalOpenResult{
 		TokenID:    card.TokenID,
 		ApprovalID: card.ApprovalID,
@@ -7723,7 +8068,98 @@ func (b *durableApprovalBridge) OpenCard(ctx context.Context, req *toolbroker.Du
 	}, nil
 }
 
+func (b *durableApprovalBridge) NotifyExternalCardOpened(ctx context.Context, card *durable.ApprovalCard) {
+	if b == nil || card == nil {
+		return
+	}
+	b.recordAndFanoutOpenedCard(ctx, card)
+}
+
+func (b *durableApprovalBridge) recordAndFanoutOpenedCard(ctx context.Context, card *durable.ApprovalCard) {
+	if b == nil || b.store == nil || card == nil {
+		return
+	}
+	now := b.clock.Now().UTC()
+	if card.DeliveryMessageID != "" {
+		_ = b.store.UpsertDelivery(ctx, &durable.ApprovalDelivery{
+			ID:          "primary:" + card.TokenID,
+			TokenID:     card.TokenID,
+			Surface:     card.Channel,
+			AccountName: card.AccountName,
+			OwnerActor:  card.OwnerActor,
+			ScopeA:      card.ScopeA,
+			ScopeB:      card.ScopeB,
+			MessageID:   card.DeliveryMessageID,
+			CreatedAt:   now,
+		})
+	}
+	if b.appEnabled {
+		_ = b.store.UpsertDelivery(ctx, &durable.ApprovalDelivery{
+			ID:         "app:" + card.TokenID,
+			TokenID:    card.TokenID,
+			Surface:    durable.ApprovalChannelApp,
+			OwnerActor: principal.OwnerID,
+			CreatedAt:  now,
+		})
+	}
+	for _, a := range b.discord {
+		if card.Channel == durable.ApprovalChannelDiscord && card.AccountName == a.AccountName() {
+			continue
+		}
+		if del, sErr := a.OpenSiblingApprovalCard(ctx, card); sErr == nil && del != nil {
+			_ = b.store.UpsertDelivery(ctx, del)
+		}
+	}
+	for _, a := range b.telegram {
+		if card.Channel == durable.ApprovalChannelTelegram && card.AccountName == a.AccountName() {
+			continue
+		}
+		if del, sErr := a.OpenSiblingApprovalCard(ctx, card); sErr == nil && del != nil {
+			_ = b.store.UpsertDelivery(ctx, del)
+		}
+	}
+	if b.hub != nil {
+		raw, err := json.Marshal(struct {
+			TokenID         string `json:"token_id"`
+			ApprovalID      string `json:"approval_id"`
+			Kind            string `json:"kind"`
+			ToolName        string `json:"tool_name"`
+			ArgumentsDigest string `json:"arguments_digest"`
+			UnlockRequired  bool   `json:"unlock_required"`
+			ExpiresAt       string `json:"expires_at"`
+		}{
+			TokenID:         card.TokenID,
+			ApprovalID:      card.ApprovalID,
+			Kind:            card.EffectiveKind(),
+			ToolName:        card.ToolName,
+			ArgumentsDigest: card.ArgumentsDigest,
+			UnlockRequired:  card.RequiresAppUnlock(),
+			ExpiresAt:       card.ExpiresAt.UTC().Format(time.RFC3339Nano),
+		})
+		if err == nil {
+			b.hub.Publish(principal.OwnerID, &turn.HubFrame{
+				Stream:    turn.HubStreamApproval,
+				Type:      "approval.opened",
+				SessionID: card.SessionID,
+				TurnID:    card.TurnID,
+				Payload:   raw,
+			})
+		}
+	}
+	if b.push != nil {
+		_ = b.push.EnqueueForOwner(ctx, principal.OwnerID, appdevice.PushEventApproval, card.TokenID, appdevice.PushPriorityUrgent, "approval:"+card.TokenID)
+	}
+}
+
+func (b *durableApprovalBridge) openAppApprovalCard(ctx context.Context, req *toolbroker.DurableApprovalOpenRequest, sourceOrigin turn.Origin, tokenID string) (*durable.ApprovalCard, error) {
+	return b.openDirectApprovalCard(ctx, req, sourceOrigin, tokenID, durable.ApprovalChannelApp, "", false)
+}
+
 func (b *durableApprovalBridge) openHTTPApprovalCard(ctx context.Context, req *toolbroker.DurableApprovalOpenRequest, sourceOrigin turn.Origin, tokenID string) (*durable.ApprovalCard, error) {
+	return b.openDirectApprovalCard(ctx, req, sourceOrigin, tokenID, durable.ApprovalChannelHTTP, principal.ChannelHTTP, true)
+}
+
+func (b *durableApprovalBridge) openDirectApprovalCard(ctx context.Context, req *toolbroker.DurableApprovalOpenRequest, sourceOrigin turn.Origin, tokenID, channel, accountName string, deliveryClosed bool) (*durable.ApprovalCard, error) {
 	if req == nil || req.Prompt == nil {
 		return nil, fault.New(toolbroker.ResultPolicyDenied, "durable approval prompt is required")
 	}
@@ -7789,13 +8225,15 @@ func (b *durableApprovalBridge) openHTTPApprovalCard(ctx context.Context, req *t
 		Requester:         p.PrincipalID,
 		RequesterClass:    string(req.RequesterClass),
 		PersonaID:         req.AgentID,
-		Channel:           durable.ApprovalChannelHTTP,
-		AccountName:       principal.ChannelHTTP,
+		Channel:           channel,
+		AccountName:       accountName,
 		OwnerActor:        principal.OwnerID,
-		DeliveryClosed:    true,
+		DeliveryClosed:    deliveryClosed,
 		CardText:          cardText,
 		FullArgumentsText: fullArgs,
 		ReasonCode:        p.ReasonCode,
+		RiskClass:         p.RiskClass,
+		FreshApproval:     p.FreshApproval,
 		TaintSource:       p.TaintSource,
 		StandingAllowed:   p.StandingGrantAllowed && sourceOrigin != turn.OriginChild && p.ScopedGrantKey == "" && standingTTL > 0,
 		StandingTTL:       standingTTL,
@@ -7826,7 +8264,7 @@ func (b *durableApprovalBridge) ExpireCard(ctx context.Context, tokenID string, 
 	if err != nil || !transitioned || card == nil {
 		return err
 	}
-	if card.DeliveryMessageID != "" {
+	if card != nil {
 		if closeErr := b.CloseCard(ctx, card); closeErr == nil {
 			_ = b.store.MarkDeliveryClosed(ctx, card.TokenID)
 		}
@@ -7842,10 +8280,8 @@ func (b *durableApprovalBridge) CancelCard(ctx context.Context, tokenID string, 
 	if err != nil || !transitioned || card == nil {
 		return err
 	}
-	if card.DeliveryMessageID != "" {
-		if closeErr := b.CloseCard(ctx, card); closeErr == nil {
-			_ = b.store.MarkDeliveryClosed(ctx, card.TokenID)
-		}
+	if closeErr := b.CloseCard(ctx, card); closeErr == nil {
+		_ = b.store.MarkDeliveryClosed(ctx, card.TokenID)
 	}
 	return nil
 }
@@ -7871,7 +8307,7 @@ func (b *durableApprovalBridge) EmitApprovalRequired(ctx context.Context, req *t
 		return err
 	}
 	eventID := req.Prompt.TurnID + "-" + open.SignalName
-	_, _, err = b.events.UpsertEvent(ctx, &turn.Event{
+	seq, _, err := b.events.UpsertEvent(ctx, &turn.Event{
 		ID:            eventID,
 		SessionID:     req.Prompt.SessionID,
 		TurnID:        req.Prompt.TurnID,
@@ -7882,31 +8318,143 @@ func (b *durableApprovalBridge) EmitApprovalRequired(ctx context.Context, req *t
 		Payload:       payload,
 		CreatedAt:     open.OpenedAt.UTC(),
 	})
+	if err == nil && b.hub != nil {
+		b.hub.Publish(principal.OwnerID, &turn.HubFrame{
+			Stream:     turn.HubStreamChat,
+			Type:       turn.EventKindApprovalRequired,
+			SessionID:  req.Prompt.SessionID,
+			SessionSeq: seq,
+			TurnID:     req.Prompt.TurnID,
+			Payload:    payload,
+		})
+	}
 	return err
 }
 
 func (b *durableApprovalBridge) CloseCard(ctx context.Context, card *durable.ApprovalCard) error {
-	if b == nil || card == nil || card.DeliveryMessageID == "" {
+	if b == nil || card == nil {
 		return nil
+	}
+	if b.push != nil {
+		_ = b.push.SupersedeByRef(ctx, appdevice.PushEventApproval, card.TokenID)
+	}
+	if b.hub != nil {
+		raw, err := json.Marshal(struct {
+			TokenID             string `json:"token_id"`
+			State               string `json:"state"`
+			Decision            string `json:"decision,omitempty"`
+			ResolvedSurface     string `json:"resolved_surface,omitempty"`
+			ResolvedDeviceLabel string `json:"resolved_device_label,omitempty"`
+			ResolvedAt          string `json:"resolved_at,omitempty"`
+		}{
+			TokenID:             card.TokenID,
+			State:               card.State,
+			Decision:            card.Decision,
+			ResolvedSurface:     card.ResolvedSurface,
+			ResolvedDeviceLabel: card.ResolvedDeviceLabel,
+			ResolvedAt:          card.ResolvedAt.UTC().Format(time.RFC3339Nano),
+		})
+		if err == nil {
+			b.hub.Publish(principal.OwnerID, &turn.HubFrame{
+				Stream:    turn.HubStreamApproval,
+				Type:      "approval.settled",
+				SessionID: card.SessionID,
+				TurnID:    card.TurnID,
+				Payload:   raw,
+			})
+		}
 	}
 	if b.closer != nil {
 		return b.closer.CloseCard(ctx, card)
 	}
-	switch card.Channel {
-	case durable.ApprovalChannelDiscord:
-		for _, a := range b.discord {
-			if a.AccountName() == card.AccountName {
-				return a.CloseDurableApprovalCard(ctx, card)
-			}
-		}
-	case durable.ApprovalChannelTelegram:
-		for _, a := range b.telegram {
-			if a.AccountName() == card.AccountName {
-				return a.CloseDurableApprovalCard(ctx, card)
+	var closeErrs []error
+	closedPrimary := false
+	if b.store != nil {
+		deliveries, err := b.store.ListUnclosedDeliveries(ctx, card.TokenID)
+		if err == nil {
+			now := b.clock.Now().UTC()
+			for i := range deliveries {
+				d := &deliveries[i]
+				switch d.Surface {
+				case durable.ApprovalChannelApp, durable.ApprovalChannelHTTP:
+					_ = b.store.MarkDeliveryRowClosed(ctx, d.ID, now)
+				case durable.ApprovalChannelDiscord:
+					if d.MessageID == "" {
+						_ = b.store.MarkDeliveryRowClosed(ctx, d.ID, now)
+						continue
+					}
+					cp := *card
+					cp.AccountName = d.AccountName
+					cp.DeliveryChannel = cmp.Or(d.ScopeB, card.DeliveryChannel)
+					cp.DeliveryMessageID = d.MessageID
+					if d.Surface != card.Channel {
+						cp.IsDocument = false
+						cp.CardEntitiesJSON = ""
+					}
+					if cErr := b.closeDiscordCard(ctx, &cp); cErr != nil {
+						closeErrs = append(closeErrs, cErr)
+					} else {
+						_ = b.store.MarkDeliveryRowClosed(ctx, d.ID, now)
+						if d.MessageID == card.DeliveryMessageID {
+							closedPrimary = true
+						}
+					}
+				case durable.ApprovalChannelTelegram:
+					if d.MessageID == "" {
+						_ = b.store.MarkDeliveryRowClosed(ctx, d.ID, now)
+						continue
+					}
+					cp := *card
+					cp.AccountName = d.AccountName
+					cp.DeliveryChannel = cmp.Or(d.ScopeA, card.DeliveryChannel)
+					cp.DeliveryMessageID = d.MessageID
+					if d.Surface != card.Channel {
+						cp.IsDocument = false
+						cp.CardEntitiesJSON = ""
+					}
+					if cErr := b.closeTelegramCard(ctx, &cp); cErr != nil {
+						closeErrs = append(closeErrs, cErr)
+					} else {
+						_ = b.store.MarkDeliveryRowClosed(ctx, d.ID, now)
+						if d.MessageID == card.DeliveryMessageID {
+							closedPrimary = true
+						}
+					}
+				}
 			}
 		}
 	}
-	return fault.New(ErrorCodeInvalidArgument, "no approval adapter loaded for "+card.Channel+":"+card.AccountName)
+	if !closedPrimary && card.DeliveryMessageID != "" {
+		switch card.Channel {
+		case durable.ApprovalChannelDiscord:
+			if cErr := b.closeDiscordCard(ctx, card); cErr != nil {
+				closeErrs = append(closeErrs, cErr)
+			}
+		case durable.ApprovalChannelTelegram:
+			if cErr := b.closeTelegramCard(ctx, card); cErr != nil {
+				closeErrs = append(closeErrs, cErr)
+			}
+		}
+	}
+	return errors.Join(closeErrs...)
+}
+
+func (b *durableApprovalBridge) closeDiscordCard(ctx context.Context, card *durable.ApprovalCard) error {
+	for _, a := range b.discord {
+		if a.AccountName() == card.AccountName {
+			return a.CloseDurableApprovalCard(ctx, card)
+		}
+	}
+	return fault.New(ErrorCodeInvalidArgument, "no approval adapter loaded for discord:"+card.AccountName)
+}
+
+func (b *durableApprovalBridge) closeTelegramCard(ctx context.Context, card *durable.ApprovalCard) error {
+	for _, a := range b.telegram {
+		if a.AccountName() == card.AccountName {
+			return a.CloseDurableApprovalCard(ctx, card)
+		}
+	}
+	return fault.New(ErrorCodeInvalidArgument, "no approval adapter loaded for telegram:"+card.AccountName)
 }
 
 func (b *durableApprovalBridge) ReconcileOnce(ctx context.Context) (orphansClosed, unclosedClosed int, err error) {
@@ -7927,14 +8475,23 @@ func (b *durableApprovalBridge) ReconcileOnce(ctx context.Context) (orphansClose
 		if !now.Before(card.ExpiresAt) {
 			state = durable.ApprovalCardStateExpired
 		}
-		transitioned, updated, tErr := b.store.TransitionCardTerminal(ctx, card.TokenID, state, now)
+		var transitioned bool
+		var updated *durable.ApprovalCard
+		var tErr error
+		viaResolver := false
+		if res, ok := b.resolver.(*durablesqlite.ApprovalResolver); ok && res != nil {
+			viaResolver = true
+			transitioned, updated, tErr = res.ExpireOrCancel(ctx, card.TokenID, state, now)
+		} else {
+			transitioned, updated, tErr = b.store.TransitionCardTerminal(ctx, card.TokenID, state, now)
+		}
 		if tErr != nil {
 			b.logger.WarnContext(ctx, "durable approval orphan transition failed", "component", "durable_approval", "token_id", card.TokenID, "error", tErr)
 			continue
 		}
 		if transitioned && updated != nil {
 			orphansClosed++
-			if updated.DeliveryMessageID != "" {
+			if !viaResolver {
 				if closeErr := b.CloseCard(ctx, updated); closeErr == nil {
 					_ = b.store.MarkDeliveryClosed(ctx, updated.TokenID)
 				}
@@ -8062,13 +8619,23 @@ type clarificationChannelAdapter interface {
 	ClosePrompt(ctx context.Context, rec *durable.PendingClarification) error
 }
 
+type siblingClarificationOpener interface {
+	OpenSiblingPrompt(ctx context.Context, rec *durable.PendingClarification) (*durable.ClarificationDelivery, error)
+}
+
 var (
 	_ clarificationChannelAdapter = (*telegram.Adapter)(nil)
 	_ clarificationChannelAdapter = (*discord.Adapter)(nil)
+	_ siblingClarificationOpener  = (*telegram.Adapter)(nil)
+	_ siblingClarificationOpener  = (*discord.Adapter)(nil)
 )
 
 type durableClarificationBridge struct {
-	adapters map[string]clarificationChannelAdapter
+	adapters   map[string]clarificationChannelAdapter
+	store      durable.ClarificationStore
+	appEnabled bool
+	hub        *turn.SessionHub
+	push       *appdevice.PushDispatcher
 }
 
 func newDurableClarificationBridge(channels []runtimechannelhost.ChannelPort) *durableClarificationBridge {
@@ -8085,6 +8652,7 @@ func (b *durableClarificationBridge) bind(store durable.ClarificationStore, reso
 	if b == nil {
 		return
 	}
+	b.store = store
 	for _, a := range b.adapters {
 		a.SetClarification(store, resolver)
 	}
@@ -8100,38 +8668,233 @@ func (b *durableClarificationBridge) lookup(rec *durable.PendingClarification) (
 }
 
 func (b *durableClarificationBridge) OpenPrompt(ctx context.Context, rec *durable.PendingClarification) (deliveryChannel, deliveryMessageID string, err error) {
+	if rec != nil && rec.Channel == durable.ClarificationChannelApp {
+		b.fanoutClarificationOpened(ctx, rec, "")
+		return durable.ClarificationChannelApp, "", nil
+	}
 	a, ok := b.lookup(rec)
 	if !ok {
 		return "", "", fault.New(clarify.ErrorCodeUnavailable, fmt.Sprintf("clarification channel %s:%s is not loaded", rec.Channel, rec.AccountName))
 	}
-	return a.OpenPrompt(ctx, rec)
+	ch, msgID, err := a.OpenPrompt(ctx, rec)
+	if err == nil {
+		b.fanoutClarificationOpened(ctx, rec, msgID)
+	}
+	return ch, msgID, err
+}
+
+func (b *durableClarificationBridge) fanoutClarificationOpened(ctx context.Context, rec *durable.PendingClarification, primaryMsgID string) {
+	if b == nil || rec == nil {
+		return
+	}
+	now := time.Now().UTC()
+	if b.store != nil {
+		if primaryMsgID != "" {
+			_ = b.store.UpsertDelivery(ctx, &durable.ClarificationDelivery{
+				ID:          "primary:" + rec.TokenID,
+				TokenID:     rec.TokenID,
+				Surface:     rec.Channel,
+				AccountName: rec.AccountName,
+				OwnerActor:  rec.OwnerActor,
+				ScopeA:      rec.ScopeA,
+				ScopeB:      rec.ScopeB,
+				MessageID:   primaryMsgID,
+				CreatedAt:   now,
+			})
+		}
+		if b.appEnabled {
+			_ = b.store.UpsertDelivery(ctx, &durable.ClarificationDelivery{
+				ID:         "app:" + rec.TokenID,
+				TokenID:    rec.TokenID,
+				Surface:    durable.ClarificationChannelApp,
+				OwnerActor: principal.OwnerID,
+				CreatedAt:  now,
+			})
+		}
+		primaryKey := rec.Channel + ":" + rec.AccountName
+		for key, a := range b.adapters {
+			if key == primaryKey {
+				continue
+			}
+			sibling, ok := a.(siblingClarificationOpener)
+			if !ok {
+				continue
+			}
+			if del, sErr := sibling.OpenSiblingPrompt(ctx, rec); sErr == nil && del != nil {
+				_ = b.store.UpsertDelivery(ctx, del)
+			}
+		}
+	}
+	if b.hub != nil {
+		raw, err := json.Marshal(struct {
+			TokenID         string `json:"token_id"`
+			ClarificationID string `json:"clarification_id"`
+			CurrentIndex    int    `json:"current_index"`
+			ExpiresAt       string `json:"expires_at"`
+		}{
+			TokenID:         rec.TokenID,
+			ClarificationID: rec.ClarificationID,
+			CurrentIndex:    rec.CurrentIndex,
+			ExpiresAt:       rec.ExpiresAt.UTC().Format(time.RFC3339Nano),
+		})
+		if err == nil {
+			b.hub.Publish(principal.OwnerID, &turn.HubFrame{
+				Stream:    turn.HubStreamApproval,
+				Type:      "clarification.opened",
+				SessionID: rec.SessionID,
+				TurnID:    rec.TurnID,
+				Payload:   raw,
+			})
+		}
+	}
+	if b.push != nil {
+		_ = b.push.EnqueueForOwner(ctx, principal.OwnerID, appdevice.PushEventClarification, rec.TokenID, appdevice.PushPriorityUrgent, "clarification:"+rec.TokenID)
+	}
 }
 
 func (b *durableClarificationBridge) EditPrompt(ctx context.Context, rec *durable.PendingClarification) error {
-	if rec == nil || rec.DeliveryMessageID == "" {
+	if rec == nil {
 		return nil
 	}
-	a, ok := b.lookup(rec)
-	if !ok {
-		return fault.New(clarify.ErrorCodeUnavailable, fmt.Sprintf("clarification channel %s:%s is not loaded", rec.Channel, rec.AccountName))
+	if b.hub != nil {
+		raw, err := json.Marshal(struct {
+			TokenID          string `json:"token_id"`
+			CurrentIndex     int    `json:"current_index"`
+			AwaitingFreeText bool   `json:"awaiting_free_text"`
+		}{
+			TokenID:          rec.TokenID,
+			CurrentIndex:     rec.CurrentIndex,
+			AwaitingFreeText: rec.AwaitingFreeText,
+		})
+		if err == nil {
+			b.hub.Publish(principal.OwnerID, &turn.HubFrame{
+				Stream:    turn.HubStreamApproval,
+				Type:      "clarification.updated",
+				SessionID: rec.SessionID,
+				TurnID:    rec.TurnID,
+				Payload:   raw,
+			})
+		}
 	}
-	return a.EditPrompt(ctx, rec)
+	var editErrs []error
+	editedPrimary := false
+	if b.store != nil {
+		deliveries, err := b.store.ListUnclosedDeliveries(ctx, rec.TokenID)
+		if err == nil {
+			for i := range deliveries {
+				d := &deliveries[i]
+				if d.Surface == durable.ClarificationChannelApp || d.Surface == durable.ClarificationChannelHTTP || d.MessageID == "" {
+					continue
+				}
+				a, ok := b.adapters[d.Surface+":"+d.AccountName]
+				if !ok {
+					continue
+				}
+				cp := *rec
+				cp.Channel = d.Surface
+				cp.AccountName = d.AccountName
+				cp.ScopeA = d.ScopeA
+				cp.ScopeB = d.ScopeB
+				cp.DeliveryMessageID = d.MessageID
+				if eErr := a.EditPrompt(ctx, &cp); eErr != nil {
+					editErrs = append(editErrs, eErr)
+				} else if d.MessageID == rec.DeliveryMessageID && d.Surface == rec.Channel && d.AccountName == rec.AccountName {
+					editedPrimary = true
+				}
+			}
+		}
+	}
+	if !editedPrimary && rec.DeliveryMessageID != "" {
+		a, ok := b.lookup(rec)
+		if !ok {
+			editErrs = append(editErrs, fault.New(clarify.ErrorCodeUnavailable, fmt.Sprintf("clarification channel %s:%s is not loaded", rec.Channel, rec.AccountName)))
+		} else if eErr := a.EditPrompt(ctx, rec); eErr != nil {
+			editErrs = append(editErrs, eErr)
+		}
+	}
+	return errors.Join(editErrs...)
 }
 
 func (b *durableClarificationBridge) ClosePrompt(ctx context.Context, rec *durable.PendingClarification) error {
-	if rec == nil || rec.DeliveryMessageID == "" {
+	if rec == nil {
 		return nil
 	}
-	a, ok := b.lookup(rec)
-	if !ok {
-		return fault.New(clarify.ErrorCodeUnavailable, fmt.Sprintf("clarification channel %s:%s is not loaded", rec.Channel, rec.AccountName))
+	if b.push != nil {
+		_ = b.push.SupersedeByRef(ctx, appdevice.PushEventClarification, rec.TokenID)
 	}
-	return a.ClosePrompt(ctx, rec)
+	if b.hub != nil {
+		raw, err := json.Marshal(struct {
+			TokenID             string `json:"token_id"`
+			State               string `json:"state"`
+			ResolvedSurface     string `json:"resolved_surface,omitempty"`
+			ResolvedDeviceLabel string `json:"resolved_device_label,omitempty"`
+		}{
+			TokenID:             rec.TokenID,
+			State:               rec.State,
+			ResolvedSurface:     rec.ResolvedSurface,
+			ResolvedDeviceLabel: rec.ResolvedDeviceLabel,
+		})
+		if err == nil {
+			b.hub.Publish(principal.OwnerID, &turn.HubFrame{
+				Stream:    turn.HubStreamApproval,
+				Type:      "clarification.settled",
+				SessionID: rec.SessionID,
+				TurnID:    rec.TurnID,
+				Payload:   raw,
+			})
+		}
+	}
+	var closeErrs []error
+	closedPrimary := false
+	if b.store != nil {
+		deliveries, err := b.store.ListUnclosedDeliveries(ctx, rec.TokenID)
+		if err == nil {
+			now := time.Now().UTC()
+			for i := range deliveries {
+				d := &deliveries[i]
+				if d.Surface == durable.ClarificationChannelApp || d.Surface == durable.ClarificationChannelHTTP || d.MessageID == "" {
+					_ = b.store.MarkDeliveryRowClosed(ctx, d.ID, now)
+					continue
+				}
+				a, ok := b.adapters[d.Surface+":"+d.AccountName]
+				if !ok {
+					closeErrs = append(closeErrs, fault.New(clarify.ErrorCodeUnavailable, fmt.Sprintf("clarification channel %s:%s is not loaded", d.Surface, d.AccountName)))
+					continue
+				}
+				cp := *rec
+				cp.Channel = d.Surface
+				cp.AccountName = d.AccountName
+				cp.ScopeA = d.ScopeA
+				cp.ScopeB = d.ScopeB
+				cp.DeliveryMessageID = d.MessageID
+				if cErr := a.ClosePrompt(ctx, &cp); cErr != nil {
+					closeErrs = append(closeErrs, cErr)
+				} else {
+					_ = b.store.MarkDeliveryRowClosed(ctx, d.ID, now)
+					if d.MessageID == rec.DeliveryMessageID && d.Surface == rec.Channel && d.AccountName == rec.AccountName {
+						closedPrimary = true
+					}
+				}
+			}
+		}
+	}
+	if !closedPrimary && rec.DeliveryMessageID != "" {
+		a, ok := b.lookup(rec)
+		if !ok {
+			closeErrs = append(closeErrs, fault.New(clarify.ErrorCodeUnavailable, fmt.Sprintf("clarification channel %s:%s is not loaded", rec.Channel, rec.AccountName)))
+		} else if cErr := a.ClosePrompt(ctx, rec); cErr != nil {
+			closeErrs = append(closeErrs, cErr)
+		}
+	}
+	return errors.Join(closeErrs...)
 }
 
 func resolveClarificationScope(origin turn.Origin, replyContext json.RawMessage) (clarify.ScopeBinding, bool) {
 	if origin == turn.OriginHTTP {
 		return clarify.ScopeBinding{Channel: durable.ClarificationChannelHTTP}, true
+	}
+	if origin == turn.OriginApp || origin.OnChannel(string(turn.OriginApp)) {
+		return clarify.ScopeBinding{Channel: durable.ClarificationChannelApp}, true
 	}
 	raw := string(origin)
 	if account, ok := strings.CutPrefix(raw, "telegram:"); ok {

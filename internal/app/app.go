@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
+	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/channels/httpchat"
 	"github.com/anggasct/aura/internal/channels/kit/approval"
@@ -34,6 +35,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
+	"github.com/anggasct/aura/internal/modules/devices"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
@@ -54,6 +56,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
+	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
@@ -843,6 +846,12 @@ type serverBuild struct {
 	checks                 []health.RegisteredCheck
 	approvalAdapters       []approvalAdapter
 	durableApprovals       *durableApprovalBridge
+	appHub                 *turn.SessionHub
+	appIdentity            *appdevice.ServerIdentity
+	appStore               *appdevice.Store
+	appPush                *appdevice.PushDispatcher
+	appServer              *appchannel.Server
+	devicesMod             *devices.Module
 	emailMailboxes         []*email.Adapter
 	ownerRoute             *approval.OwnerRoute
 	workflowRoute          *approval.OwnerRoute
@@ -1636,7 +1645,60 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		b.logger,
 	)
 	s.durableApprovals.httpEnabled = cfg.Channels.HTTP.Enabled
+	s.durableApprovals.appEnabled = cfg.Channels.App.Enabled
 	s.durableApprovals.vault = resolvedAllSecrets(cfg)
+	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
+	if err != nil {
+		return toolWiring{}, err
+	}
+	if cfg.Channels.App.Enabled {
+		s.appHub = turn.NewSessionHub(turn.SessionHubOptions{})
+		s.durableApprovals.hub = s.appHub
+		appIdentity, idErr := appdevice.LoadOrCreateIdentity(dataRoot)
+		if idErr != nil {
+			return toolWiring{}, idErr
+		}
+		s.appIdentity = appIdentity
+	}
+	s.appStore = appdevice.NewStore(&appdevice.StoreOptions{
+		DB:                 db,
+		Identity:           s.appIdentity,
+		ApprovalCards:      durablesqlite.NewApprovalCardStore(db),
+		Clock:              b.clock.Now,
+		MaxDevices:         cfg.Channels.App.MaxDevices,
+		PairingCodeTTL:     time.Duration(cfg.Channels.App.PairingCodeTTL),
+		PairingRequestTTL:  time.Duration(cfg.Channels.App.PairingRequestTTL),
+		DeviceIdleExpiry:   time.Duration(cfg.Channels.App.DeviceIdleExpiry),
+		TokenRotationGrace: time.Duration(cfg.Channels.App.TokenRotationGrace),
+		OnDeviceRevoked: func(deviceID string) {
+			if s.appServer != nil && s.appServer.Handler() != nil {
+				s.appServer.Handler().CloseDeviceConnections(deviceID)
+			}
+		},
+	})
+	if cfg.Channels.App.Enabled && b.liveEvents != nil && s.appHub != nil {
+		hub := s.appHub
+		sessionLookup := turnstore.NewSessionService(db)
+		_ = b.liveEvents.Subscribe(func(ev *turn.Event) {
+			if ev == nil || ev.SessionID == "" {
+				return
+			}
+			lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			sess, sErr := sessionLookup.Get(lookupCtx, ev.SessionID)
+			cancel()
+			if sErr != nil || sess.OwnerID != principal.OwnerID {
+				return
+			}
+			hub.Publish(principal.OwnerID, &turn.HubFrame{
+				Stream:     turn.HubStreamChat,
+				Type:       ev.Kind,
+				SessionID:  ev.SessionID,
+				SessionSeq: ev.Sequence,
+				TurnID:     ev.TurnID,
+				Payload:    ev.Payload,
+			})
+		})
+	}
 	approvalTargets := approvalChannels(built.approvers, built.ownerRoute, built.workflowRoute)
 	var onGrantUsed func(context.Context)
 	if built.accessRecorder != nil {
@@ -1803,6 +1865,8 @@ func (b *build) buildServerDurable() error {
 	approvalCards := durablesqlite.NewApprovalCardStore(b.db)
 	clarifications := durablesqlite.NewClarificationStore(b.db)
 	bridge := newDurableClarificationBridge(b.server.channels)
+	bridge.appEnabled = b.cfg.Channels.App.Enabled
+	bridge.hub = b.server.appHub
 	resolver := durablesqlite.NewClarificationResolver(b.db, runtime, b.clock, bridge, bridge)
 	bridge.bind(clarifications, resolver)
 	b.server.clarificationStore = clarifications
@@ -1835,7 +1899,16 @@ func (b *build) buildServerDurable() error {
 			store: shellexec.NewAllowStore(b.db),
 			now:   b.clock.Now,
 		}
-		resolver := durablesqlite.NewApprovalResolver(b.db, runtime, b.clock, standingRecorder, scopedRecorder, b.server.durableApprovals)
+		resolver := durablesqlite.NewApprovalResolverWithOptions(&durablesqlite.ApprovalResolverOptions{
+			DB:             b.db,
+			Runtime:        runtime,
+			Clock:          b.clock,
+			StandingGrants: standingRecorder,
+			ScopedGrants:   scopedRecorder,
+			Closer:         b.server.durableApprovals,
+			UnlockVerifier: b.server.appStore,
+			SettlementHook: b.server.appStore,
+		})
 		b.server.durableApprovals.BindResolver(resolver)
 	}
 	b.server.hostedHandlers = append(b.server.hostedHandlers, runtimeengine.HandlerName)
@@ -2329,12 +2402,40 @@ func (b *build) buildOperations() error {
 	if b.server != nil {
 		extraChecks = func() []health.RegisteredCheck { return b.server.checks }
 	}
+	var devicesBindings []operation.Binding
+	if b.server != nil && b.server.appStore != nil {
+		var onGrantOpened func(context.Context, *durable.ApprovalCard)
+		if b.server.durableApprovals != nil {
+			onGrantOpened = b.server.durableApprovals.NotifyExternalCardOpened
+		}
+		devicesMod, err := devices.New(&devices.ModuleDeps{
+			Store:            b.server.appStore,
+			Identity:         b.server.appIdentity,
+			ApprovalCards:    durablesqlite.NewApprovalCardStore(b.db),
+			ApprovalResolver: approvalResolver,
+			Status:           buildAppDevicesStatus(&b.cfg.Channels.App),
+			ActiveWSCount: func() int {
+				if b.server.appServer != nil && b.server.appServer.Handler() != nil {
+					return b.server.appServer.Handler().ActiveWSCount()
+				}
+				return 0
+			},
+			OnGrantOpened: onGrantOpened,
+			Clock:         b.clock.Now,
+		})
+		if err != nil {
+			return err
+		}
+		b.server.devicesMod = devicesMod
+		devicesBindings = devicesMod.Bindings()
+	}
 	bindings := slices.Concat(
 		b.bindings,
 		agentOperations.Bindings(),
 		approvalOperations.Bindings(),
 		auraBindings(b.cfg, b.db, b.result.CapabilityReport, extraChecks),
 		configBindings(b.cfg, b.result.Path, b.result.CapabilityReport),
+		devicesBindings,
 		effectOperations.Bindings(),
 		modelOperations.Bindings(),
 		principalOperations.Bindings(),
@@ -2542,6 +2643,51 @@ func (b *build) buildProbe() error {
 	}
 	s.httpChat = httpChat
 	s.checks = append(s.checks, httpChatChecks...)
+	if cfg.Channels.App.Enabled && s.appStore != nil {
+		var fb appdevice.FallbackNotifier
+		if s.broadcastMod != nil && s.broadcastMod.Broadcaster() != nil {
+			fb = &broadcastFallbackNotifier{
+				broadcaster:      s.broadcastMod.Broadcaster(),
+				ownerDestination: cfg.Broadcast.OwnerDestination,
+			}
+		}
+		s.appPush = appdevice.NewPushDispatcher(&appdevice.PushDispatcherOptions{
+			DB:         b.db,
+			Store:      s.appStore,
+			Sender:     buildAppPushSender(&cfg.Channels.App),
+			QuietHours: newBroadcastQuietHoursPolicy(&cfg.Broadcast),
+			Fallback:   fb,
+			Clock:      b.clock.Now,
+			Logger:     b.logger,
+		})
+		if s.durableApprovals != nil {
+			s.durableApprovals.push = s.appPush
+		}
+		if s.clarificationBridge != nil {
+			s.clarificationBridge.push = s.appPush
+		}
+		var onPairingOpened func(context.Context, *durable.ApprovalCard)
+		if s.durableApprovals != nil {
+			onPairingOpened = s.durableApprovals.NotifyExternalCardOpened
+		}
+		var approvalCards durable.ApprovalCardStore
+		var approvalResolver durable.ApprovalResolver
+		if s.durableApprovals != nil {
+			approvalCards = s.durableApprovals.Store()
+			approvalResolver = s.durableApprovals.Resolver()
+		}
+		appSrv, appChecks, appErr := buildAppChannel(
+			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
+			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
+			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
+			onPairingOpened, b.logger,
+		)
+		if appErr != nil {
+			return appErr
+		}
+		s.appServer = appSrv
+		s.checks = append(s.checks, appChecks...)
+	}
 	probeServer, err := buildProbeServer(cfg, b.db, mapCapabilityStatuses(b.result.CapabilityReport), b.events, b.sessions, s.checks...)
 	if err != nil {
 		return err
@@ -2641,6 +2787,18 @@ func (b *build) addEdgeListeners() error {
 	}
 	if s.httpChat != nil {
 		if err := s.listeners.Add(s.httpChat); err != nil {
+			return err
+		}
+	}
+	if s.appServer != nil {
+		if err := s.listeners.Add(s.appServer); err != nil {
+			return err
+		}
+	}
+	if s.appPush != nil {
+		if err := b.group.Add(server.Background("app_push_dispatcher", func(ctx context.Context) {
+			_ = s.appPush.Run(ctx)
+		})); err != nil {
 			return err
 		}
 	}

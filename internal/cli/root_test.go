@@ -11,7 +11,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	root := NewRootCommand()
 
 	wantTop := []string{
-		"agents", "apikey", "approvals", "bindings", "broadcast", "browser", "center", "chat", "children", "config", "cron", "doctor",
+		"agents", "apikey", "approvals", "bindings", "broadcast", "browser", "center", "chat", "children", "config", "cron", "devices", "doctor",
 		"effects", "evals", "exec", "goals", "grants", "handoff", "interpreter", "kb", "limitations", "mcp", "memory",
 		"models", "owner", "pairing", "persona", "plan", "plugin", "principal", "proactive", "profile",
 		"security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "todo", "usage", "version", "voice", "workflow", "workspace",
@@ -42,6 +42,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"children":    {"cancel", "list", "show"},
 		"config":      {"check", "init", "inspect", "schema"},
 		"cron":        {"add", "confirm", "delete", "list", "pause", "resume", "run-now", "runs"},
+		"devices":     {"grant", "list", "pair", "rename", "revoke", "status"},
 		"effects":     {"approve", "list", "mark", "prune", "reconcile", "retry"},
 		"evals":       {"activate", "compare", "list", "propose", "results", "retire", "run", "show", "update"},
 		"exec":        {"allow-add", "allow-list", "allow-revoke", "jobs-list", "jobs-status"},

@@ -1,0 +1,377 @@
+package devices
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/principal"
+)
+
+type StatusInfo struct {
+	Enabled            bool
+	ListenAddress      string
+	PublicBaseURL      string
+	APNsEnabled        bool
+	FCMEnabled         bool
+	UnifiedPushEnabled bool
+}
+
+type ModuleDeps struct {
+	Store            *appdevice.Store
+	Identity         *appdevice.ServerIdentity
+	DataRoot         string
+	ApprovalCards    durable.ApprovalCardStore
+	ApprovalResolver durable.ApprovalResolver
+	Status           StatusInfo
+	ActiveWSCount    func() int
+	OnGrantOpened    func(ctx context.Context, card *durable.ApprovalCard)
+	ProgressWriter   io.Writer
+	Clock            func() time.Time
+}
+
+type Module struct {
+	store            *appdevice.Store
+	identity         *appdevice.ServerIdentity
+	dataRoot         string
+	approvalCards    durable.ApprovalCardStore
+	approvalResolver durable.ApprovalResolver
+	status           StatusInfo
+	activeWSCount    func() int
+	onGrantOpened    func(ctx context.Context, card *durable.ApprovalCard)
+	progressWriter   io.Writer
+	clock            func() time.Time
+}
+
+func New(deps *ModuleDeps) (*Module, error) {
+	if deps == nil || deps.Store == nil {
+		return nil, errorf(ErrorCodeInvalidArgument, "devices module requires a store")
+	}
+	clock := deps.Clock
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
+	}
+	return &Module{
+		store:            deps.Store,
+		identity:         deps.Identity,
+		dataRoot:         deps.DataRoot,
+		approvalCards:    deps.ApprovalCards,
+		approvalResolver: deps.ApprovalResolver,
+		status:           deps.Status,
+		activeWSCount:    deps.ActiveWSCount,
+		onGrantOpened:    deps.OnGrantOpened,
+		progressWriter:   deps.ProgressWriter,
+		clock:            clock,
+	}, nil
+}
+
+func (m *Module) ensureIdentity() *appdevice.ServerIdentity {
+	if m.identity != nil {
+		return m.identity
+	}
+	if strings.TrimSpace(m.dataRoot) == "" {
+		return nil
+	}
+	id, err := appdevice.LoadOrCreateIdentity(m.dataRoot)
+	if err != nil {
+		return nil
+	}
+	m.identity = id
+	return id
+}
+
+func (m *Module) Bindings() []operation.Binding {
+	return []operation.Binding{
+		{ID: operationStatus, Handle: m.runStatus},
+		{ID: operationList, Handle: m.runList},
+		{ID: operationPair, Handle: m.runPair},
+		{ID: operationRevoke, Handle: m.runRevoke},
+		{ID: operationRename, Handle: m.runRename},
+		{ID: operationGrant, Handle: m.runGrant},
+	}
+}
+
+func (m *Module) runStatus(ctx context.Context, _ *operation.Call) (operation.Result, error) {
+	devs, err := m.store.ListDevices(ctx, principal.OwnerID)
+	if err != nil {
+		return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
+	}
+	now := m.clock().UTC()
+	active := 0
+	for i := range devs {
+		if devs[i].Active() && now.Before(devs[i].IdleExpiresAt) {
+			active++
+		}
+	}
+	fp := ""
+	if id := m.ensureIdentity(); id != nil {
+		fp = id.Fingerprint()
+	}
+	wsCount := 0
+	if m.activeWSCount != nil {
+		wsCount = m.activeWSCount()
+	}
+	return operation.JSONResult(struct {
+		Enabled             bool   `json:"enabled"`
+		ListenAddress       string `json:"listen_address"`
+		PublicBaseURL       string `json:"public_base_url"`
+		Fingerprint         string `json:"fingerprint"`
+		PairedDevices       int    `json:"paired_devices"`
+		ActiveDevices       int    `json:"active_devices"`
+		ActiveWSConnections int    `json:"active_ws_connections"`
+		APNsEnabled         bool   `json:"apns_enabled"`
+		FCMEnabled          bool   `json:"fcm_enabled"`
+		UnifiedPushEnabled  bool   `json:"unifiedpush_enabled"`
+	}{
+		Enabled:             m.status.Enabled,
+		ListenAddress:       m.status.ListenAddress,
+		PublicBaseURL:       m.status.PublicBaseURL,
+		Fingerprint:         fp,
+		PairedDevices:       len(devs),
+		ActiveDevices:       active,
+		ActiveWSConnections: wsCount,
+		APNsEnabled:         m.status.APNsEnabled,
+		FCMEnabled:          m.status.FCMEnabled,
+		UnifiedPushEnabled:  m.status.UnifiedPushEnabled,
+	})
+}
+
+func (m *Module) runList(ctx context.Context, _ *operation.Call) (operation.Result, error) {
+	devs, err := m.store.ListDevices(ctx, principal.OwnerID)
+	if err != nil {
+		return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
+	}
+	now := m.clock().UTC()
+	type row struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		Platform     string `json:"platform"`
+		Capabilities string `json:"capabilities"`
+		PairedAt     string `json:"paired_at"`
+		LastSeenAt   string `json:"last_seen_at"`
+		Status       string `json:"status"`
+	}
+	rows := make([]row, 0, len(devs))
+	for i := range devs {
+		d := &devs[i]
+		status := "active"
+		switch {
+		case !d.Active():
+			status = "revoked"
+		case !now.Before(d.IdleExpiresAt):
+			status = "idle_expired"
+		}
+		rows = append(rows, row{
+			ID:           d.ID,
+			Name:         d.Name,
+			Platform:     d.Platform,
+			Capabilities: strings.Join(d.Capabilities, ","),
+			PairedAt:     d.PairedAt.UTC().Format(time.RFC3339),
+			LastSeenAt:   d.LastSeenAt.UTC().Format(time.RFC3339),
+			Status:       status,
+		})
+	}
+	return operation.JSONResult(rows)
+}
+
+func (m *Module) runPair(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		Wait bool `json:"wait"`
+		QR   bool `json:"qr"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	createdBy := string(call.Caller.Surface) + ":" + call.Caller.PrincipalID
+	setupCode, codeRec, err := m.store.CreatePairingCode(ctx, principal.OwnerID, createdBy)
+	if err != nil {
+		return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
+	}
+	fp := ""
+	if id := m.ensureIdentity(); id != nil {
+		fp = id.Fingerprint()
+	}
+	canonicalURL := strings.TrimSpace(m.status.PublicBaseURL)
+	if canonicalURL != "" {
+		if c, cErr := appdevice.CanonicalPublicBaseURL(canonicalURL); cErr == nil {
+			canonicalURL = c
+		}
+	}
+	q := url.Values{}
+	q.Set("v", "1")
+	if canonicalURL != "" {
+		q.Set("url", canonicalURL)
+	}
+	if fp != "" {
+		q.Set("fp", fp)
+	}
+	q.Set("code", setupCode)
+	pairURI := "aura://pair?" + q.Encode()
+
+	qrBlock := ""
+	if in.QR {
+		qrBlock = fmt.Sprintf("+----------------------------------------+\n| AURA PAIR CODE: %-22s |\n| URI: %s\n+----------------------------------------+", setupCode, pairURI)
+	}
+
+	deviceID := ""
+	state := "pending"
+	if in.Wait && call.Caller.Surface == operation.SurfaceCLI {
+		w := m.progressWriter
+		if w == nil {
+			w = os.Stderr
+		}
+		_, _ = fmt.Fprintf(w, "Setup code: %s\nPair URI: %s\nFingerprint: %s\nExpires at: %s\n",
+			setupCode, pairURI, fp, codeRec.ExpiresAt.UTC().Format(time.RFC3339))
+		if qrBlock != "" {
+			_, _ = fmt.Fprintln(w, qrBlock)
+		}
+		_, _ = fmt.Fprintln(w, "Waiting for device to redeem pairing code...")
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if !m.clock().UTC().Before(codeRec.ExpiresAt) {
+				state = "expired"
+				break
+			}
+			pr, found, gErr := m.store.GetPairingRequestByCodeID(ctx, codeRec.ID)
+			if gErr == nil && found {
+				if pr.State == appdevice.PairingStatePending && m.approvalResolver != nil && m.approvalCards != nil && pr.ApprovalTokenID != "" {
+					if card, cFound, cErr := m.approvalCards.GetCardByToken(ctx, pr.ApprovalTokenID); cErr == nil && cFound {
+						if _, rErr := m.approvalResolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
+							TokenID:         card.TokenID,
+							Action:          durable.ApprovalActionApprove,
+							Channel:         "cli",
+							Actor:           principal.OwnerID,
+							ResolvedBy:      principal.OwnerID,
+							DeviceLabel:     "CLI",
+							ArgumentsDigest: card.ArgumentsDigest,
+							CheckDigest:     true,
+						}); rErr == nil {
+							pr2, ok2, _ := m.store.GetPairingRequestByCodeID(ctx, codeRec.ID)
+							if ok2 {
+								deviceID = pr2.DeviceID
+								state = pr2.State
+							}
+							break
+						}
+					}
+				} else if pr.State != appdevice.PairingStatePending {
+					deviceID = pr.DeviceID
+					state = pr.State
+					break
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return operation.Result{}, ctx.Err()
+			case <-ticker.C:
+			}
+		}
+	}
+
+	return operation.JSONResult(struct {
+		Code        string `json:"code"`
+		URI         string `json:"uri"`
+		Fingerprint string `json:"fingerprint"`
+		ExpiresAt   string `json:"expires_at"`
+		QR          string `json:"qr,omitempty"`
+		DeviceID    string `json:"device_id,omitempty"`
+		State       string `json:"state"`
+	}{
+		Code:        setupCode,
+		URI:         pairURI,
+		Fingerprint: fp,
+		ExpiresAt:   codeRec.ExpiresAt.UTC().Format(time.RFC3339),
+		QR:          qrBlock,
+		DeviceID:    deviceID,
+		State:       state,
+	})
+}
+
+func (m *Module) runRevoke(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	dev, err := m.store.RevokeDevice(ctx, in.ID)
+	if err != nil {
+		return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
+	}
+	return operation.JSONResult(struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		RevokedAt string `json:"revoked_at"`
+	}{
+		ID:        dev.ID,
+		Name:      dev.Name,
+		RevokedAt: dev.RevokedAt.UTC().Format(time.RFC3339),
+	})
+}
+
+func (m *Module) runRename(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	dev, err := m.store.RenameDevice(ctx, in.ID, in.Name)
+	if err != nil {
+		return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
+	}
+	return operation.JSONResult(struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}{
+		ID:   dev.ID,
+		Name: dev.Name,
+	})
+}
+
+func (m *Module) runGrant(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		ID           string `json:"id"`
+		Capabilities string `json:"capabilities"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	rawParts := strings.Split(in.Capabilities, ",")
+	caps := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			caps = append(caps, trimmed)
+		}
+	}
+	requestedBy := string(call.Caller.Surface) + ":" + call.Caller.PrincipalID
+	grantReq, card, err := m.store.CreateGrantRequest(ctx, in.ID, caps, requestedBy)
+	if err != nil {
+		return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
+	}
+	if m.onGrantOpened != nil && card != nil {
+		m.onGrantOpened(ctx, card)
+	}
+	return operation.JSONResult(struct {
+		GrantRequestID  string   `json:"grant_request_id"`
+		ApprovalTokenID string   `json:"approval_token_id"`
+		DeviceID        string   `json:"device_id"`
+		Capabilities    []string `json:"capabilities"`
+		State           string   `json:"state"`
+	}{
+		GrantRequestID:  grantReq.ID,
+		ApprovalTokenID: grantReq.ApprovalTokenID,
+		DeviceID:        grantReq.DeviceID,
+		Capabilities:    grantReq.RequestedCapabilities,
+		State:           grantReq.State,
+	})
+}
