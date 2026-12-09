@@ -49,9 +49,12 @@ func (r *ClarificationReconciler) ReconcileOnce(ctx context.Context) (orphansClo
 		if transitioned {
 			orphansClosed++
 		}
-		if updated != nil && updated.DeliveryMessageID != "" && !updated.DeliveryClosed && r.closer != nil {
-			if closeErr := r.closer.ClosePrompt(ctx, updated); closeErr == nil {
-				_ = r.store.MarkDeliveryClosed(ctx, updated.TokenID)
+		if updated != nil && !updated.DeliveryClosed && r.closer != nil {
+			hasUnclosed, _ := r.store.HasUnclosedDeliveries(ctx, updated.TokenID)
+			if updated.DeliveryMessageID != "" || hasUnclosed {
+				if closeErr := r.closer.ClosePrompt(ctx, updated); closeErr == nil {
+					_ = r.store.MarkDeliveryClosed(ctx, updated.TokenID)
+				}
 			}
 		}
 	}

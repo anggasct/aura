@@ -20,6 +20,7 @@ const (
 	ClarificationChannelTelegram = "telegram"
 	ClarificationChannelDiscord  = "discord"
 	ClarificationChannelHTTP     = "http"
+	ClarificationChannelApp      = "app"
 
 	ClarificationOpSelect = "select"
 	ClarificationOpToggle = "toggle"
@@ -102,31 +103,47 @@ type ClarificationBridge interface {
 }
 
 type PendingClarification struct {
-	TokenID           string
-	ClarificationID   string
-	RunKey            string
-	SignalName        string
-	SessionID         string
-	TurnID            string
-	PersonaID         string
-	Channel           string
-	AccountName       string
-	OwnerActor        string
-	ScopeA            string
-	ScopeB            string
-	DeliveryChannel   string
-	DeliveryMessageID string
-	DeliveryClosed    bool
-	QuestionsJSON     string
-	DraftAnswersJSON  string
-	CurrentIndex      int
-	AwaitingFreeText  bool
-	State             string
-	ResolutionJSON    string
-	ResolvedBy        string
-	CreatedAt         time.Time
-	ExpiresAt         time.Time
-	ResolvedAt        time.Time
+	TokenID             string
+	ClarificationID     string
+	RunKey              string
+	SignalName          string
+	SessionID           string
+	TurnID              string
+	PersonaID           string
+	Channel             string
+	AccountName         string
+	OwnerActor          string
+	ScopeA              string
+	ScopeB              string
+	DeliveryChannel     string
+	DeliveryMessageID   string
+	DeliveryClosed      bool
+	QuestionsJSON       string
+	DraftAnswersJSON    string
+	CurrentIndex        int
+	AwaitingFreeText    bool
+	State               string
+	ResolutionJSON      string
+	ResolvedBy          string
+	ResolvedSurface     string
+	ResolvedDeviceLabel string
+	CreatedAt           time.Time
+	ExpiresAt           time.Time
+	ResolvedAt          time.Time
+}
+
+type ClarificationDelivery struct {
+	ID          string
+	TokenID     string
+	Surface     string
+	AccountName string
+	OwnerActor  string
+	ScopeA      string
+	ScopeB      string
+	MessageID   string
+	Closed      bool
+	CreatedAt   time.Time
+	ClosedAt    time.Time
 }
 
 type ClarificationOpener interface {
@@ -200,6 +217,10 @@ type ClarificationStore interface {
 	DeleteOpening(ctx context.Context, tokenID string) error
 	TransitionTerminal(ctx context.Context, tokenID, state, resolvedBy string, resolvedAt time.Time) (bool, *PendingClarification, error)
 	MarkDeliveryClosed(ctx context.Context, tokenID string) error
+	UpsertDelivery(ctx context.Context, delivery *ClarificationDelivery) error
+	ListDeliveries(ctx context.Context, tokenID string) ([]ClarificationDelivery, error)
+	ListUnclosedDeliveries(ctx context.Context, tokenID string) ([]ClarificationDelivery, error)
+	MarkDeliveryRowClosed(ctx context.Context, deliveryID string, closedAt time.Time) error
 	HasPendingForRun(ctx context.Context, runKey string) (bool, error)
 	CompletedWaitIntervals(ctx context.Context, runKey string) ([]ApprovalWaitInterval, error)
 	ListOpen(ctx context.Context, sessionID string, limit int) ([]PendingClarification, error)
@@ -218,6 +239,7 @@ type HandleClarificationCallbackRequest struct {
 	Scope             [2]string
 	DeliveryMessageID string
 	ResolvedBy        string
+	DeviceLabel       string
 	CheckChannelAuth  bool
 }
 
@@ -229,15 +251,18 @@ type AnswerClarificationFreeTextRequest struct {
 	Scope            [2]string
 	Text             string
 	ResolvedBy       string
+	DeviceLabel      string
 	CheckChannelAuth bool
 }
 
 type ResolveClarificationRequest struct {
-	TokenID    string
-	Status     string
-	Answers    []ClarificationAnswer
-	FreeText   string
-	ResolvedBy string
+	TokenID     string
+	Status      string
+	Answers     []ClarificationAnswer
+	FreeText    string
+	ResolvedBy  string
+	Surface     string
+	DeviceLabel string
 }
 
 type ClarificationActionResult struct {

@@ -90,7 +90,7 @@ func (r *TurnRequest) Tainted() bool {
 }
 
 func authoredInputOrigin(origin Origin) bool {
-	if origin == OriginTerminal || origin == OriginHTTP || origin == OriginSchedule || origin == OriginWorkflow || origin == OriginChild {
+	if origin == OriginTerminal || origin == OriginHTTP || origin == OriginApp || origin == OriginSchedule || origin == OriginWorkflow || origin == OriginChild {
 		return true
 	}
 	channel, account, found := strings.Cut(string(origin), ":")
@@ -98,7 +98,7 @@ func authoredInputOrigin(origin Origin) bool {
 		return false
 	}
 	switch channel {
-	case principal.ChannelDiscord, principal.ChannelTelegram, principal.ChannelEmail:
+	case principal.ChannelDiscord, principal.ChannelTelegram, principal.ChannelEmail, string(OriginApp):
 		return true
 	}
 	return false

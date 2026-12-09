@@ -33,6 +33,7 @@ type ForkRequest struct {
 	CallerOwnerID   string
 	ExpectedDigest  string
 	IdempotencyKey  string
+	ChildOrigin     string
 	MaxEvents       int
 	Now             time.Time
 }
@@ -194,10 +195,15 @@ func forkSessionInTx(ctx context.Context, q sqlite.Querier, req *ForkRequest, in
 	childID := forkSessionPrefix + childToken
 	forkID := "frk_" + forkToken
 
+	childOrigin := strings.TrimSpace(req.ChildOrigin)
+	if childOrigin == "" {
+		childOrigin = source.Origin
+	}
 	childSess := &turn.Session{
 		ID:        childID,
 		OwnerID:   source.OwnerID,
 		AgentID:   source.AgentID,
+		Origin:    childOrigin,
 		Metadata:  json.RawMessage(`{}`),
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -344,8 +350,8 @@ func loadSessionInTx(ctx context.Context, q sqlite.Querier, id string) (turn.Ses
 	var sess turn.Session
 	var metadata, createdAt, updatedAt string
 	err := q.QueryRowContext(ctx,
-		`SELECT id, owner_id, agent_id, metadata_json, created_at, updated_at FROM session WHERE id = ?`, id,
-	).Scan(&sess.ID, &sess.OwnerID, &sess.AgentID, &metadata, &createdAt, &updatedAt)
+		`SELECT id, owner_id, agent_id, origin, metadata_json, created_at, updated_at FROM session WHERE id = ?`, id,
+	).Scan(&sess.ID, &sess.OwnerID, &sess.AgentID, &sess.Origin, &metadata, &createdAt, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return turn.Session{}, errorf(ErrorCodeSessionNotFound, "session not found")
 	}

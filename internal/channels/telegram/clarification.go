@@ -49,6 +49,35 @@ func (a *Adapter) OpenPrompt(ctx context.Context, rec *durable.PendingClarificat
 	return durable.ClarificationChannelTelegram, strconv.FormatInt(sent.MessageID, 10), nil
 }
 
+func (a *Adapter) OpenSiblingPrompt(ctx context.Context, rec *durable.PendingClarification) (*durable.ClarificationDelivery, error) {
+	if a == nil || a.account == nil || rec == nil || rec.TokenID == "" {
+		return nil, fault.New(ErrorCodeDeliveryUnavailable, "telegram clarification adapter is not configured")
+	}
+	ownerChat, hasOwner := a.ownerChatID()
+	if !hasOwner {
+		return nil, fault.New(ErrorCodeDeliveryUnavailable, "owner has no telegram identity")
+	}
+	chatStr := strconv.FormatInt(ownerChat, 10)
+	clone := *rec
+	clone.ScopeA = chatStr
+	clone.ScopeB = ""
+	_, msgID, err := a.OpenPrompt(ctx, &clone)
+	if err != nil {
+		return nil, err
+	}
+	return &durable.ClarificationDelivery{
+		ID:          "sibling:telegram:" + a.account.Name + ":" + rec.TokenID,
+		TokenID:     rec.TokenID,
+		Surface:     durable.ClarificationChannelTelegram,
+		AccountName: a.account.Name,
+		OwnerActor:  chatStr,
+		ScopeA:      chatStr,
+		ScopeB:      "",
+		MessageID:   msgID,
+		CreatedAt:   a.clockNow().UTC(),
+	}, nil
+}
+
 func (a *Adapter) EditPrompt(ctx context.Context, rec *durable.PendingClarification) error {
 	if rec == nil || rec.DeliveryMessageID == "" {
 		return nil

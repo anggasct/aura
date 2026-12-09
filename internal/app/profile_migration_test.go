@@ -33,7 +33,10 @@ func TestProfileAgentOriginStepKeepsEveryFactItsEvidenceAndItsIndex(t *testing.T
 		t.Fatalf("Migrate the earlier steps: %v", err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := turnstore.NewSessionService(db).Create(ctx, &turn.Session{ID: "sess-1", OwnerID: "owner-1", CreatedAt: now, UpdatedAt: now, Metadata: []byte(`{}`)}); err != nil {
+	stamp := now.Format(time.RFC3339Nano)
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO session (id, owner_id, agent_id, metadata_json, created_at, updated_at) VALUES ('sess-1', 'owner-1', '', '{}', ?, ?)`,
+		stamp, stamp); err != nil {
 		t.Fatalf("create the session: %v", err)
 	}
 	if _, err := turnstore.NewEventStore(db).AppendSequenced(ctx, "sess-1", &turn.Event{
@@ -146,7 +149,9 @@ func TestProfilePersonCategoryStepPreservesReverseConflictTaintEvidenceAndEmbedd
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	stamp := now.Format(time.RFC3339Nano)
-	if err := turnstore.NewSessionService(db).Create(ctx, &turn.Session{ID: "sess-p1", OwnerID: "owner-1", CreatedAt: now, UpdatedAt: now, Metadata: []byte(`{}`)}); err != nil {
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO session (id, owner_id, agent_id, metadata_json, created_at, updated_at) VALUES ('sess-p1', 'owner-1', '', '{}', ?, ?)`,
+		stamp, stamp); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 	if _, err := turnstore.NewEventStore(db).AppendSequenced(ctx, "sess-p1", &turn.Event{
@@ -296,7 +301,9 @@ func TestProfileTaxonomyStep53RemapsCategoriesAndDropsHardcodedCheck(t *testing.
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	stamp := now.Format(time.RFC3339Nano)
-	if err := turnstore.NewSessionService(db).Create(ctx, &turn.Session{ID: "sess-t1", OwnerID: "owner-1", CreatedAt: now, UpdatedAt: now, Metadata: []byte(`{}`)}); err != nil {
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO session (id, owner_id, agent_id, metadata_json, created_at, updated_at) VALUES ('sess-t1', 'owner-1', '', '{}', ?, ?)`,
+		stamp, stamp); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 	if _, err := turnstore.NewEventStore(db).AppendSequenced(ctx, "sess-t1", &turn.Event{

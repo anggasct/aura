@@ -19,6 +19,7 @@ const (
 	OriginInternal  Origin = "internal"
 	OriginWebhook   Origin = "webhook"
 	OriginHTTP      Origin = "http"
+	OriginApp       Origin = "app"
 	OriginChild     Origin = "child"
 	OriginSchedule  Origin = "schedule"
 	OriginWorkflow  Origin = "workflow"

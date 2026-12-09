@@ -74,6 +74,29 @@ CREATE INDEX session_fork_source_idx
     ON session_fork(source_session_id, source_sequence, created_at, id);
 `
 
+const sessionOriginStepVersion = 69
+
+const sessionOriginStepSQL = `
+ALTER TABLE session ADD COLUMN origin TEXT NOT NULL DEFAULT '';
+UPDATE session
+SET origin = CASE
+    WHEN id LIKE '%/discord:%' THEN 'discord'
+    WHEN id LIKE '%/telegram:%' THEN 'telegram'
+    WHEN id LIKE '%/http/%' THEN 'http'
+    WHEN id LIKE '%/email:%' THEN 'email'
+    WHEN id LIKE '%/terminal/%' THEN 'terminal'
+    WHEN id LIKE '%/app/%' THEN 'app'
+    ELSE COALESCE((
+        SELECT json_extract(payload_json, '$.origin')
+        FROM runtime_event
+        WHERE runtime_event.session_id = session.id AND kind = 'turn.accepted'
+        ORDER BY sequence ASC LIMIT 1
+    ), '')
+END
+WHERE origin = '';
+CREATE INDEX session_owner_origin_updated_idx ON session(owner_id, origin, updated_at DESC, id DESC);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "turn",
@@ -81,6 +104,7 @@ func Schema() sqlite.SchemaOwner {
 		Steps: []sqlite.Step{
 			{Version: sessionKindIndexStepVersion, SQL: sessionKindIndexStepSQL},
 			{Version: forkSchemaStepVersion, SQL: forkSchemaStepSQL},
+			{Version: sessionOriginStepVersion, SQL: sessionOriginStepSQL},
 		},
 	}
 }

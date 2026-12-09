@@ -57,6 +57,21 @@ type draftAnswer struct {
 	OtherText string   `json:"other_text,omitempty"`
 }
 
+func (r *ClarificationResolver) checkChannelAuthTx(txCtx context.Context, rec *durable.PendingClarification, channel, accountName, actor string, scope [2]string) (bool, error) {
+	matched, err := r.store.hasAuthorizedDelivery(txCtx, rec.TokenID, channel, accountName, actor, scope[0], scope[1])
+	if err != nil {
+		return false, err
+	}
+	if matched {
+		return true, nil
+	}
+	return rec.Channel == channel &&
+		rec.AccountName == accountName &&
+		rec.OwnerActor == actor &&
+		rec.ScopeA == scope[0] &&
+		rec.ScopeB == scope[1], nil
+}
+
 func (r *ClarificationResolver) HandleCallback(ctx context.Context, req *durable.HandleClarificationCallbackRequest) (durable.ClarificationActionResult, error) {
 	if r == nil || r.db == nil || r.rt == nil {
 		return durable.ClarificationActionResult{}, invalidArgument("clarification resolver is not configured")
@@ -76,16 +91,16 @@ func (r *ClarificationResolver) HandleCallback(ctx context.Context, req *durable
 			return fault.New(ErrorCodeClarificationNotFound, "clarification not found")
 		}
 		if req.CheckChannelAuth {
-			if rec.Channel != req.Channel ||
-				rec.AccountName != req.AccountName ||
-				rec.OwnerActor != req.Actor ||
-				rec.ScopeA != req.Scope[0] ||
-				rec.ScopeB != req.Scope[1] {
+			ok, authErr := r.checkChannelAuthTx(txCtx, rec, req.Channel, req.AccountName, req.Actor, req.Scope)
+			if authErr != nil {
+				return authErr
+			}
+			if !ok {
 				return fault.New(ErrorCodeClarificationDenied, "clarification action denied")
 			}
 		}
 		now := r.clock.Now().UTC()
-		if term, checkErr := r.checkLiveTx(txCtx, rec, now); checkErr != nil {
+		if term, checkErr := r.checkLiveTx(ctx, txCtx, rec, now); checkErr != nil {
 			if term {
 				terminalErr = checkErr
 				return nil
@@ -101,6 +116,10 @@ func (r *ClarificationResolver) HandleCallback(ctx context.Context, req *durable
 		if resolvedBy == "" {
 			resolvedBy = req.Actor
 		}
+		surface := req.Channel
+		if surface == "" {
+			surface = rec.Channel
+		}
 
 		switch req.Op {
 		case durable.ClarificationOpCancel:
@@ -110,7 +129,7 @@ func (r *ClarificationResolver) HandleCallback(ctx context.Context, req *durable
 				ResolvedBy: resolvedBy,
 				ResolvedAt: now,
 			}
-			return r.finalizeTx(ctx, txCtx, rec, req.DeliveryMessageID, &res, &result)
+			return r.finalizeTx(ctx, txCtx, rec, req.DeliveryMessageID, surface, req.DeviceLabel, &res, &result)
 
 		case durable.ClarificationOpSelect:
 			if req.QuestionIndex != rec.CurrentIndex || req.QuestionIndex < 0 || req.QuestionIndex >= len(questions) {
@@ -124,7 +143,7 @@ func (r *ClarificationResolver) HandleCallback(ctx context.Context, req *durable
 				return invalidArgument("option index out of range")
 			}
 			drafts[q.ID] = draftAnswer{Selected: []string{q.Options[req.OptionIndex].Label}}
-			return r.advanceOrFinalizeTx(ctx, txCtx, rec, questions, drafts, req.DeliveryMessageID, resolvedBy, now, &result)
+			return r.advanceOrFinalizeTx(ctx, txCtx, rec, questions, drafts, req.DeliveryMessageID, resolvedBy, surface, req.DeviceLabel, now, &result)
 
 		case durable.ClarificationOpToggle:
 			if req.QuestionIndex != rec.CurrentIndex || req.QuestionIndex < 0 || req.QuestionIndex >= len(questions) {
@@ -160,7 +179,7 @@ func (r *ClarificationResolver) HandleCallback(ctx context.Context, req *durable
 			if len(cur.Selected) == 0 && strings.TrimSpace(cur.OtherText) == "" {
 				return invalidArgument("select at least one option before continuing")
 			}
-			return r.advanceOrFinalizeTx(ctx, txCtx, rec, questions, drafts, req.DeliveryMessageID, resolvedBy, now, &result)
+			return r.advanceOrFinalizeTx(ctx, txCtx, rec, questions, drafts, req.DeliveryMessageID, resolvedBy, surface, req.DeviceLabel, now, &result)
 
 		case durable.ClarificationOpOther:
 			if req.QuestionIndex != rec.CurrentIndex || req.QuestionIndex < 0 || req.QuestionIndex >= len(questions) {
@@ -204,16 +223,16 @@ func (r *ClarificationResolver) AnswerFreeText(ctx context.Context, req *durable
 			return fault.New(ErrorCodeClarificationNotFound, "no active clarification for session")
 		}
 		if req.CheckChannelAuth {
-			if rec.Channel != req.Channel ||
-				rec.AccountName != req.AccountName ||
-				rec.OwnerActor != req.Actor ||
-				rec.ScopeA != req.Scope[0] ||
-				rec.ScopeB != req.Scope[1] {
+			ok, authErr := r.checkChannelAuthTx(txCtx, rec, req.Channel, req.AccountName, req.Actor, req.Scope)
+			if authErr != nil {
+				return authErr
+			}
+			if !ok {
 				return fault.New(ErrorCodeClarificationDenied, "clarification free-text answer denied")
 			}
 		}
 		now := r.clock.Now().UTC()
-		if term, checkErr := r.checkLiveTx(txCtx, rec, now); checkErr != nil {
+		if term, checkErr := r.checkLiveTx(ctx, txCtx, rec, now); checkErr != nil {
 			if term {
 				terminalErr = checkErr
 				return nil
@@ -227,6 +246,10 @@ func (r *ClarificationResolver) AnswerFreeText(ctx context.Context, req *durable
 		if resolvedBy == "" {
 			return invalidArgument("resolved_by is required")
 		}
+		surface := req.Channel
+		if surface == "" {
+			surface = rec.Channel
+		}
 		if rec.AwaitingFreeText {
 			questions, drafts, err := decodeQuestionsAndDrafts(rec)
 			if err != nil {
@@ -237,7 +260,7 @@ func (r *ClarificationResolver) AnswerFreeText(ctx context.Context, req *durable
 			}
 			q := questions[rec.CurrentIndex]
 			drafts[q.ID] = draftAnswer{OtherText: trimmed}
-			return r.advanceOrFinalizeTx(ctx, txCtx, rec, questions, drafts, "", resolvedBy, now, &result)
+			return r.advanceOrFinalizeTx(ctx, txCtx, rec, questions, drafts, "", resolvedBy, surface, req.DeviceLabel, now, &result)
 		}
 		res := durable.ClarificationResolution{
 			Status:     durable.ClarificationStateFreeText,
@@ -246,7 +269,7 @@ func (r *ClarificationResolver) AnswerFreeText(ctx context.Context, req *durable
 			ResolvedBy: resolvedBy,
 			ResolvedAt: now,
 		}
-		return r.finalizeTx(ctx, txCtx, rec, "", &res, &result)
+		return r.finalizeTx(ctx, txCtx, rec, "", surface, req.DeviceLabel, &res, &result)
 	})
 	if txErr != nil {
 		return durable.ClarificationActionResult{}, txErr
@@ -276,7 +299,7 @@ func (r *ClarificationResolver) ResolveComplete(ctx context.Context, req *durabl
 			return fault.New(ErrorCodeClarificationNotFound, "clarification not found")
 		}
 		now := r.clock.Now().UTC()
-		if term, checkErr := r.checkLiveTx(txCtx, rec, now); checkErr != nil {
+		if term, checkErr := r.checkLiveTx(ctx, txCtx, rec, now); checkErr != nil {
 			if term {
 				terminalErr = checkErr
 				return nil
@@ -287,6 +310,10 @@ func (r *ClarificationResolver) ResolveComplete(ctx context.Context, req *durabl
 		if err != nil {
 			return err
 		}
+		surface := req.Surface
+		if surface == "" {
+			surface = rec.Channel
+		}
 
 		switch req.Status {
 		case durable.ClarificationStateCancelled:
@@ -296,7 +323,7 @@ func (r *ClarificationResolver) ResolveComplete(ctx context.Context, req *durabl
 				ResolvedBy: req.ResolvedBy,
 				ResolvedAt: now,
 			}
-			return r.finalizeTx(ctx, txCtx, rec, "", &res, &result)
+			return r.finalizeTx(ctx, txCtx, rec, "", surface, req.DeviceLabel, &res, &result)
 
 		case durable.ClarificationStateFreeText:
 			if req.ResolvedBy == "" {
@@ -313,7 +340,7 @@ func (r *ClarificationResolver) ResolveComplete(ctx context.Context, req *durabl
 				ResolvedBy: req.ResolvedBy,
 				ResolvedAt: now,
 			}
-			return r.finalizeTx(ctx, txCtx, rec, "", &res, &result)
+			return r.finalizeTx(ctx, txCtx, rec, "", surface, req.DeviceLabel, &res, &result)
 
 		case durable.ClarificationStateAnswered:
 			if req.ResolvedBy == "" {
@@ -329,7 +356,7 @@ func (r *ClarificationResolver) ResolveComplete(ctx context.Context, req *durabl
 				ResolvedBy: req.ResolvedBy,
 				ResolvedAt: now,
 			}
-			return r.finalizeTx(ctx, txCtx, rec, "", &res, &result)
+			return r.finalizeTx(ctx, txCtx, rec, "", surface, req.DeviceLabel, &res, &result)
 
 		default:
 			return invalidArgument("status must be answered, free_text, or cancelled")
@@ -344,7 +371,7 @@ func (r *ClarificationResolver) ResolveComplete(ctx context.Context, req *durabl
 	return result, nil
 }
 
-func (r *ClarificationResolver) checkLiveTx(txCtx context.Context, rec *durable.PendingClarification, now time.Time) (committed bool, err error) {
+func (r *ClarificationResolver) checkLiveTx(outerCtx, txCtx context.Context, rec *durable.PendingClarification, now time.Time) (committed bool, err error) {
 	switch rec.State {
 	case durable.ClarificationStateAnswered, durable.ClarificationStateFreeText:
 		return false, fault.New(ErrorCodeClarificationConsumed, "clarification was already answered")
@@ -354,7 +381,7 @@ func (r *ClarificationResolver) checkLiveTx(txCtx context.Context, rec *durable.
 		return false, fault.New(ErrorCodeRunTerminal, "clarification was cancelled")
 	}
 	if !now.Before(rec.ExpiresAt) {
-		if markErr := r.markTerminalTx(txCtx, rec.TokenID, durable.ClarificationStateExpired, now); markErr != nil {
+		if markErr := r.markTerminalTx(outerCtx, txCtx, rec, durable.ClarificationStateExpired, now); markErr != nil {
 			return false, markErr
 		}
 		return true, fault.New(ErrorCodeClarificationExpired, "clarification has expired")
@@ -365,7 +392,7 @@ func (r *ClarificationResolver) checkLiveTx(txCtx context.Context, rec *durable.
 		`SELECT state, cancel_requested FROM durable_run WHERE key = ?`, rec.RunKey).
 		Scan(&runState, &cancelRequested)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && (durable.RunState(runState) != durable.RunRunning || cancelRequested != 0)) {
-		if markErr := r.markTerminalTx(txCtx, rec.TokenID, durable.ClarificationStateCancelled, now); markErr != nil {
+		if markErr := r.markTerminalTx(outerCtx, txCtx, rec, durable.ClarificationStateCancelled, now); markErr != nil {
 			return false, markErr
 		}
 		return true, fault.New(ErrorCodeRunTerminal, "clarification run is no longer active")
@@ -383,7 +410,7 @@ func (r *ClarificationResolver) checkLiveTx(txCtx context.Context, rec *durable.
 	if err == nil {
 		switch waitOutcome {
 		case waitTimedOut:
-			if markErr := r.markTerminalTx(txCtx, rec.TokenID, durable.ClarificationStateExpired, now); markErr != nil {
+			if markErr := r.markTerminalTx(outerCtx, txCtx, rec, durable.ClarificationStateExpired, now); markErr != nil {
 				return false, markErr
 			}
 			return true, fault.New(ErrorCodeClarificationExpired, "clarification wait has timed out")
@@ -394,18 +421,42 @@ func (r *ClarificationResolver) checkLiveTx(txCtx context.Context, rec *durable.
 	return false, nil
 }
 
-func (r *ClarificationResolver) markTerminalTx(txCtx context.Context, tokenID, state string, now time.Time) error {
-	_, err := dbsqlite.Conn(txCtx, r.db).ExecContext(txCtx, `
+func (r *ClarificationResolver) markTerminalTx(outerCtx, txCtx context.Context, rec *durable.PendingClarification, state string, now time.Time) error {
+	hasUnclosed, err := r.store.HasUnclosedDeliveries(txCtx, rec.TokenID)
+	if err != nil {
+		return err
+	}
+	needsClose := rec.DeliveryMessageID != "" || hasUnclosed
+	closedVal := 1
+	if needsClose {
+		closedVal = 0
+	}
+	_, err = dbsqlite.Conn(txCtx, r.db).ExecContext(txCtx, `
 		UPDATE pending_clarification
 		SET state = ?,
 		    resolved_by = '',
 		    resolved_at = ?,
 		    awaiting_free_text = 0,
-		    delivery_closed = CASE WHEN delivery_message_id = '' THEN 1 ELSE delivery_closed END
+		    delivery_closed = ?
 		WHERE token_id = ? AND state IN ('opening', 'pending')`,
-		state, now.UTC().Format(time.RFC3339Nano), tokenID)
+		state, now.UTC().Format(time.RFC3339Nano), closedVal, rec.TokenID)
 	if err != nil {
 		return fmt.Errorf("mark clarification %s: %w", state, err)
+	}
+	if r.closer != nil && needsClose {
+		snapshot := *rec
+		snapshot.State = state
+		snapshot.ResolvedBy = ""
+		snapshot.ResolvedAt = now.UTC()
+		snapshot.AwaitingFreeText = false
+		snapshot.DeliveryClosed = false
+		dbsqlite.AfterCommit(txCtx, r.db, func() {
+			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(outerCtx), 10*time.Second)
+			defer cancel()
+			if closeErr := r.closer.ClosePrompt(closeCtx, &snapshot); closeErr == nil {
+				_ = r.store.MarkDeliveryClosed(closeCtx, snapshot.TokenID)
+			}
+		})
 	}
 	return nil
 }
@@ -418,6 +469,8 @@ func (r *ClarificationResolver) advanceOrFinalizeTx(
 	drafts map[string]draftAnswer,
 	deliveryMessageID string,
 	resolvedBy string,
+	surface string,
+	deviceLabel string,
 	now time.Time,
 	out *durable.ClarificationActionResult,
 ) error {
@@ -448,7 +501,7 @@ func (r *ClarificationResolver) advanceOrFinalizeTx(
 		ResolvedBy: resolvedBy,
 		ResolvedAt: now,
 	}
-	return r.finalizeTx(outerCtx, txCtx, rec, deliveryMessageID, &res, out)
+	return r.finalizeTx(outerCtx, txCtx, rec, deliveryMessageID, surface, deviceLabel, &res, out)
 }
 
 func (r *ClarificationResolver) updateProgressTx(
@@ -486,6 +539,10 @@ func (r *ClarificationResolver) updateProgressTx(
 	if affected == 0 {
 		return fault.New(ErrorCodeClarificationConsumed, "clarification was already resolved")
 	}
+	hasDeliveries, err := r.store.HasUnclosedDeliveries(txCtx, rec.TokenID)
+	if err != nil {
+		return err
+	}
 	updated := *rec
 	updated.DraftAnswersJSON = string(draftRaw)
 	updated.CurrentIndex = nextIndex
@@ -494,7 +551,7 @@ func (r *ClarificationResolver) updateProgressTx(
 		updated.DeliveryMessageID = deliveryMessageID
 	}
 	*out = durable.ClarificationActionResult{Record: &updated}
-	if r.editor != nil && updated.DeliveryMessageID != "" {
+	if r.editor != nil && (updated.DeliveryMessageID != "" || hasDeliveries) {
 		snapshot := updated
 		dbsqlite.AfterCommit(txCtx, r.db, func() {
 			editCtx, cancel := context.WithTimeout(context.WithoutCancel(outerCtx), 10*time.Second)
@@ -510,6 +567,8 @@ func (r *ClarificationResolver) finalizeTx(
 	txCtx context.Context,
 	rec *durable.PendingClarification,
 	deliveryMessageID string,
+	surface string,
+	deviceLabel string,
 	resolution *durable.ClarificationResolution,
 	out *durable.ClarificationActionResult,
 ) error {
@@ -521,18 +580,33 @@ func (r *ClarificationResolver) finalizeTx(
 	if resolution.Status == durable.ClarificationStateAnswered || resolution.Status == durable.ClarificationStateFreeText {
 		resolutionJSON = string(payload)
 	}
+	hasUnclosed, err := r.store.HasUnclosedDeliveries(txCtx, rec.TokenID)
+	if err != nil {
+		return err
+	}
+	effectiveMsgID := rec.DeliveryMessageID
+	if effectiveMsgID == "" {
+		effectiveMsgID = deliveryMessageID
+	}
+	needsClose := effectiveMsgID != "" || hasUnclosed
+	closedVal := 1
+	if needsClose {
+		closedVal = 0
+	}
 	res, err := dbsqlite.Conn(txCtx, r.db).ExecContext(txCtx, `
 		UPDATE pending_clarification
 		SET state = ?,
 		    resolution_json = ?,
 		    resolved_by = ?,
+		    resolved_surface = ?,
+		    resolved_device_label = ?,
 		    resolved_at = ?,
 		    awaiting_free_text = 0,
 		    delivery_message_id = COALESCE(NULLIF(delivery_message_id, ''), ?),
-		    delivery_closed = CASE WHEN COALESCE(NULLIF(delivery_message_id, ''), ?) = '' THEN 1 ELSE 0 END
+		    delivery_closed = ?
 		WHERE token_id = ? AND state IN ('opening', 'pending')`,
-		resolution.Status, resolutionJSON, resolution.ResolvedBy, resolution.ResolvedAt.UTC().Format(time.RFC3339Nano),
-		deliveryMessageID, deliveryMessageID, rec.TokenID)
+		resolution.Status, resolutionJSON, resolution.ResolvedBy, surface, deviceLabel,
+		resolution.ResolvedAt.UTC().Format(time.RFC3339Nano), deliveryMessageID, closedVal, rec.TokenID)
 	if err != nil {
 		return fmt.Errorf("finalize clarification: %w", err)
 	}
@@ -550,21 +624,21 @@ func (r *ClarificationResolver) finalizeTx(
 	updated.State = resolution.Status
 	updated.ResolutionJSON = resolutionJSON
 	updated.ResolvedBy = resolution.ResolvedBy
+	updated.ResolvedSurface = surface
+	updated.ResolvedDeviceLabel = deviceLabel
 	updated.ResolvedAt = resolution.ResolvedAt.UTC()
 	updated.AwaitingFreeText = false
 	if updated.DeliveryMessageID == "" && deliveryMessageID != "" {
 		updated.DeliveryMessageID = deliveryMessageID
 	}
-	if updated.DeliveryMessageID == "" {
-		updated.DeliveryClosed = true
-	}
+	updated.DeliveryClosed = !needsClose
 	resCopy := *resolution
 	*out = durable.ClarificationActionResult{
 		Record:     &updated,
 		Terminal:   true,
 		Resolution: &resCopy,
 	}
-	if r.closer != nil && updated.DeliveryMessageID != "" {
+	if r.closer != nil && needsClose {
 		snapshot := updated
 		dbsqlite.AfterCommit(txCtx, r.db, func() {
 			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(outerCtx), 10*time.Second)

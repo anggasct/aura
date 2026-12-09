@@ -148,6 +148,8 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 		CardEntitiesJSON:  entitiesJSON,
 		FullArgumentsText: fullArgsPtr,
 		ReasonCode:        req.Prompt.ReasonCode,
+		RiskClass:         req.Prompt.RiskClass,
+		FreshApproval:     req.Prompt.FreshApproval,
 		TaintSource:       req.Prompt.TaintSource,
 		StandingAllowed:   standing,
 		StandingTTL:       standingTTL,
@@ -248,6 +250,57 @@ func durableTelegramButtons(tokenID string, buttons approval.CardButtons, hasSta
 	return rows
 }
 
+func (a *Adapter) OpenSiblingApprovalCard(ctx context.Context, card *durable.ApprovalCard) (*durable.ApprovalDelivery, error) {
+	if a == nil || a.account == nil || card == nil || card.TokenID == "" {
+		return nil, approvalUnavailable("telegram durable approval adapter is not configured")
+	}
+	token, ok := a.botToken()
+	if !ok {
+		return nil, approvalUnavailable("approval token is unavailable")
+	}
+	ownerChat, hasOwner := a.ownerChatID()
+	if !hasOwner {
+		return nil, approvalUnavailable("owner has no telegram identity")
+	}
+	persona := a.cardPersona(card.PersonaID)
+	buttons := approval.RenderButtons(&persona, card.StandingTTL)
+	hasStanding := card.StandingAllowed || card.ScopedGrantKey != ""
+	if card.ScopedGrantLabel != "" {
+		buttons.Standing = card.ScopedGrantLabel
+	}
+	rows := durableTelegramButtons(card.TokenID, buttons, hasStanding, card.FullArgumentsText != nil)
+	text := card.CardText
+	if text == "" {
+		text = card.ToolName
+	}
+	call, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	sent, err := a.bot.sendMessage(call, token, &sendMessageRequest{
+		ChatID:             ownerChat,
+		Text:               text,
+		ReplyMarkup:        &inlineKeyboard{Rows: rows},
+		LinkPreviewOptions: previewsDisabled(),
+	})
+	if err != nil {
+		return nil, cardSendError(err)
+	}
+	if sent.MessageID == 0 {
+		return nil, deliveryAmbiguous("approval card post has no message id")
+	}
+	chatStr := strconv.FormatInt(ownerChat, 10)
+	return &durable.ApprovalDelivery{
+		ID:          "sibling:telegram:" + a.account.Name + ":" + card.TokenID,
+		TokenID:     card.TokenID,
+		Surface:     durable.ApprovalChannelTelegram,
+		AccountName: a.account.Name,
+		OwnerActor:  chatStr,
+		ScopeA:      chatStr,
+		ScopeB:      "",
+		MessageID:   strconv.FormatInt(sent.MessageID, 10),
+		CreatedAt:   a.clockNow().UTC(),
+	}, nil
+}
+
 func (a *Adapter) CloseDurableApprovalCard(ctx context.Context, card *durable.ApprovalCard) error {
 	if a == nil || card == nil || card.DeliveryChannel == "" || card.DeliveryMessageID == "" {
 		return nil
@@ -274,12 +327,14 @@ func (a *Adapter) CloseDurableApprovalCard(ctx context.Context, card *durable.Ap
 		at = a.clockNow()
 	}
 	line := approval.RenderOutcomeLine(&approval.OutcomeLineInput{
-		Persona:          &persona,
-		Outcome:          approval.DurableCardOutcome(card.State, card.Decision),
-		StandingTTL:      card.StandingTTL,
-		ScopedGrantLabel: card.ScopedGrantLabel,
-		At:               at,
-		Location:         a.ownerLoc,
+		Persona:             &persona,
+		Outcome:             approval.DurableCardOutcome(card.State, card.Decision),
+		StandingTTL:         card.StandingTTL,
+		ScopedGrantLabel:    card.ScopedGrantLabel,
+		At:                  at,
+		Location:            a.ownerLoc,
+		ResolvedSurface:     card.ResolvedSurface,
+		ResolvedDeviceLabel: card.ResolvedDeviceLabel,
 	})
 	call, cancel := context.WithTimeout(ctx, noticeTimeout)
 	defer cancel()
@@ -388,16 +443,40 @@ func (a *Adapter) resolveDurableCallback(ctx context.Context, query *callbackQue
 	return true, notice
 }
 
+func (a *Adapter) isAuthorizedFullViewCard(ctx context.Context, card *durable.ApprovalCard, actor string, scope [2]string) bool {
+	if card.Channel == durable.ApprovalChannelTelegram &&
+		card.AccountName == a.AccountName() &&
+		card.OwnerActor == actor &&
+		card.ScopeA == scope[0] &&
+		card.ScopeB == scope[1] {
+		return true
+	}
+	if a.durableStore == nil {
+		return false
+	}
+	deliveries, err := a.durableStore.ListDeliveries(ctx, card.TokenID)
+	if err != nil {
+		return false
+	}
+	for i := range deliveries {
+		d := &deliveries[i]
+		if d.Surface == durable.ApprovalChannelTelegram &&
+			d.AccountName == a.AccountName() &&
+			d.OwnerActor == actor &&
+			d.ScopeA == scope[0] &&
+			d.ScopeB == scope[1] {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *Adapter) handleDurableFullViewCallback(ctx context.Context, tokenID, actor string, dest destination, scope [2]string) (resolved bool, notice string) {
 	card, found, err := a.durableStore.GetCardByToken(ctx, tokenID)
 	if err != nil || !found {
 		return false, ""
 	}
-	if card.Channel != durable.ApprovalChannelTelegram ||
-		card.AccountName != a.AccountName() ||
-		card.OwnerActor != actor ||
-		card.ScopeA != scope[0] ||
-		card.ScopeB != scope[1] {
+	if !a.isAuthorizedFullViewCard(ctx, card, actor, scope) {
 		return false, ""
 	}
 	if (card.State != durable.ApprovalCardStateOpening && card.State != durable.ApprovalCardStatePending) ||

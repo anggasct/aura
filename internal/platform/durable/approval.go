@@ -29,6 +29,16 @@ const (
 	ApprovalChannelDiscord  = "discord"
 	ApprovalChannelTelegram = "telegram"
 	ApprovalChannelHTTP     = "http"
+	ApprovalChannelApp      = "app"
+
+	ApprovalKindTurn        = "turn"
+	ApprovalKindPairing     = "pairing"
+	ApprovalKindDeviceGrant = "device_grant"
+
+	ApprovalRiskRead        = "read"
+	ApprovalRiskChange      = "change"
+	ApprovalRiskTrustGrant  = "trust_grant"
+	ApprovalRiskDestructive = "destructive"
 )
 
 const MaxApprovalFullArgumentsBytes = 262144
@@ -83,44 +93,101 @@ func IsApprovedDecision(decision string) bool {
 }
 
 type ApprovalCard struct {
-	TokenID           string
-	ApprovalID        string
-	RunKey            string
-	SignalName        string
-	SessionID         string
-	TurnID            string
-	ToolName          string
-	ToolVersion       string
-	ArgumentsDigest   string
-	PreviewDigest     string
-	Requester         string
-	RequesterClass    string
-	PersonaID         string
-	Channel           string
-	AccountName       string
-	OwnerActor        string
-	ScopeA            string
-	ScopeB            string
-	RequesterDestJSON string
-	DeliveryChannel   string
-	DeliveryMessageID string
-	DeliveryClosed    bool
-	IsDocument        bool
-	CardText          string
-	CardEntitiesJSON  string
-	FullArgumentsText *string
-	ReasonCode        string
-	TaintSource       string
-	StandingAllowed   bool
-	StandingTTL       time.Duration
-	ScopedGrantKey    string
-	ScopedGrantLabel  string
-	State             string
-	Decision          string
-	ResolvedBy        string
-	CreatedAt         time.Time
-	ExpiresAt         time.Time
-	ResolvedAt        time.Time
+	TokenID             string
+	ApprovalID          string
+	Kind                string
+	RiskClass           string
+	FreshApproval       bool
+	RunKey              string
+	SignalName          string
+	SessionID           string
+	TurnID              string
+	ToolName            string
+	ToolVersion         string
+	ArgumentsDigest     string
+	PreviewDigest       string
+	Requester           string
+	RequesterClass      string
+	PersonaID           string
+	Channel             string
+	AccountName         string
+	OwnerActor          string
+	ScopeA              string
+	ScopeB              string
+	RequesterDestJSON   string
+	DeliveryChannel     string
+	DeliveryMessageID   string
+	DeliveryClosed      bool
+	IsDocument          bool
+	CardText            string
+	CardEntitiesJSON    string
+	FullArgumentsText   *string
+	ReasonCode          string
+	TaintSource         string
+	StandingAllowed     bool
+	StandingTTL         time.Duration
+	ScopedGrantKey      string
+	ScopedGrantLabel    string
+	State               string
+	Decision            string
+	ResolvedBy          string
+	ResolvedSurface     string
+	ResolvedDeviceLabel string
+	CreatedAt           time.Time
+	ExpiresAt           time.Time
+	ResolvedAt          time.Time
+}
+
+func (c *ApprovalCard) EffectiveKind() string {
+	if c == nil || c.Kind == "" {
+		return ApprovalKindTurn
+	}
+	return c.Kind
+}
+
+func (c *ApprovalCard) RequiresAppUnlock() bool {
+	if c == nil {
+		return false
+	}
+	return c.FreshApproval || c.RiskClass == ApprovalRiskTrustGrant || c.RiskClass == ApprovalRiskDestructive
+}
+
+type ApprovalDelivery struct {
+	ID          string
+	TokenID     string
+	Surface     string
+	AccountName string
+	OwnerActor  string
+	ScopeA      string
+	ScopeB      string
+	MessageID   string
+	Closed      bool
+	CreatedAt   time.Time
+	ClosedAt    time.Time
+}
+
+type ApprovalUnlockProof struct {
+	Nonce        string `json:"nonce"`
+	SigFormat    string `json:"sig_format"`
+	SignatureB64 string `json:"signature_b64"`
+}
+
+type ApprovalUnlockVerifyRequest struct {
+	TokenID         string
+	DeviceID        string
+	Action          string
+	ArgumentsDigest string
+	PreviewDigest   string
+	Proof           *ApprovalUnlockProof
+}
+
+type ApprovalUnlockVerifier interface {
+	VerifyAndConsume(ctx context.Context, req *ApprovalUnlockVerifyRequest) error
+}
+
+type ApprovalSettlementHook interface {
+	OnResolved(ctx context.Context, card *ApprovalCard, decision string) error
+	OnTerminal(ctx context.Context, card *ApprovalCard, state string) error
 }
 
 type ApprovalWaitInterval struct {
@@ -166,6 +233,9 @@ type ResolveApprovalCardRequest struct {
 	PreviewDigest     string
 	DeliveryMessageID string
 	ResolvedBy        string
+	DeviceID          string
+	DeviceLabel       string
+	UnlockProof       *ApprovalUnlockProof
 	CheckChannelAuth  bool
 	CheckDigest       bool
 }
@@ -185,6 +255,10 @@ type ApprovalCardStore interface {
 	DeleteOpeningCard(ctx context.Context, tokenID string) error
 	TransitionCardTerminal(ctx context.Context, tokenID, state string, resolvedAt time.Time) (bool, *ApprovalCard, error)
 	MarkDeliveryClosed(ctx context.Context, tokenID string) error
+	UpsertDelivery(ctx context.Context, delivery *ApprovalDelivery) error
+	ListDeliveries(ctx context.Context, tokenID string) ([]ApprovalDelivery, error)
+	ListUnclosedDeliveries(ctx context.Context, tokenID string) ([]ApprovalDelivery, error)
+	MarkDeliveryRowClosed(ctx context.Context, deliveryID string, closedAt time.Time) error
 	HasPendingForRun(ctx context.Context, runKey string) (bool, error)
 	CompletedWaitIntervals(ctx context.Context, runKey string) ([]ApprovalWaitInterval, error)
 	ListOpenCards(ctx context.Context, sessionID string, limit int) ([]ApprovalCard, error)

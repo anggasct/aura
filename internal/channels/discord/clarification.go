@@ -72,6 +72,43 @@ func (a *Adapter) OpenPrompt(ctx context.Context, rec *durable.PendingClarificat
 	return durable.ClarificationChannelDiscord, message.ID, nil
 }
 
+func (a *Adapter) OpenSiblingPrompt(ctx context.Context, rec *durable.PendingClarification) (*durable.ClarificationDelivery, error) {
+	if a == nil || a.account == nil || rec == nil || rec.TokenID == "" {
+		return nil, fault.New(ErrorCodeDeliveryUnavailable, "discord clarification adapter is not configured")
+	}
+	token, err := a.tokenRef.Resolve()
+	if err != nil {
+		return nil, fault.New(ErrorCodeDeliveryUnavailable, "discord bot token is unavailable")
+	}
+	owners := a.owners.OwnerExternalIDs(principal.ChannelDiscord)
+	if len(owners) == 0 {
+		return nil, fault.New(ErrorCodeDeliveryUnavailable, "owner has no discord identity")
+	}
+	ownerActor := owners[0]
+	dmChannel, err := a.ownerDMChannel(ctx, token, ownerActor)
+	if err != nil {
+		return nil, fault.New(ErrorCodeDeliveryUnavailable, "owner dm channel is unavailable")
+	}
+	clone := *rec
+	clone.ScopeA = ""
+	clone.ScopeB = dmChannel
+	_, msgID, err := a.OpenPrompt(ctx, &clone)
+	if err != nil {
+		return nil, err
+	}
+	return &durable.ClarificationDelivery{
+		ID:          "sibling:discord:" + a.account.Name + ":" + rec.TokenID,
+		TokenID:     rec.TokenID,
+		Surface:     durable.ClarificationChannelDiscord,
+		AccountName: a.account.Name,
+		OwnerActor:  ownerActor,
+		ScopeA:      "",
+		ScopeB:      dmChannel,
+		MessageID:   msgID,
+		CreatedAt:   a.clockNow().UTC(),
+	}, nil
+}
+
 func (a *Adapter) EditPrompt(ctx context.Context, rec *durable.PendingClarification) error {
 	if rec == nil || rec.ScopeB == "" || rec.DeliveryMessageID == "" {
 		return nil

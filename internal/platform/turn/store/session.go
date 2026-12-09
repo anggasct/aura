@@ -54,6 +54,25 @@ func (s *sqliteSessionService) Create(ctx context.Context, sess *turn.Session) e
 	})
 }
 
+func deriveSessionOrigin(sessionID string) string {
+	switch {
+	case strings.Contains(sessionID, "/discord:"):
+		return "discord"
+	case strings.Contains(sessionID, "/telegram:"):
+		return "telegram"
+	case strings.Contains(sessionID, "/http/"):
+		return "http"
+	case strings.Contains(sessionID, "/email:"):
+		return "email"
+	case strings.Contains(sessionID, "/terminal/"):
+		return "terminal"
+	case strings.Contains(sessionID, "/app/"):
+		return "app"
+	default:
+		return ""
+	}
+}
+
 func createSession(ctx context.Context, q sqlite.Querier, sess *turn.Session) error {
 	if sess == nil {
 		return errNilArgument("session")
@@ -66,9 +85,13 @@ func createSession(ctx context.Context, q sqlite.Querier, sess *turn.Session) er
 	if agentID == "" {
 		agentID = defaultSessionAgentID
 	}
+	origin := strings.TrimSpace(sess.Origin)
+	if origin == "" {
+		origin = deriveSessionOrigin(sess.ID)
+	}
 	_, err := q.ExecContext(ctx,
-		`INSERT INTO session (id, owner_id, agent_id, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		sess.ID, sess.OwnerID, agentID, string(metadata), sqlite.FormatTime(sess.CreatedAt), sqlite.FormatTime(sess.UpdatedAt),
+		`INSERT INTO session (id, owner_id, agent_id, origin, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		sess.ID, sess.OwnerID, agentID, origin, string(metadata), sqlite.FormatTime(sess.CreatedAt), sqlite.FormatTime(sess.UpdatedAt),
 	)
 	if err != nil {
 		if isConstraintUnique(err) {
@@ -86,8 +109,8 @@ func (s *sqliteSessionService) Get(ctx context.Context, id string) (turn.Session
 	var sess turn.Session
 	var metadata, createdAt, updatedAt string
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
-		`SELECT id, owner_id, agent_id, metadata_json, created_at, updated_at FROM session WHERE id = ?`, id,
-	).Scan(&sess.ID, &sess.OwnerID, &sess.AgentID, &metadata, &createdAt, &updatedAt)
+		`SELECT id, owner_id, agent_id, origin, metadata_json, created_at, updated_at FROM session WHERE id = ?`, id,
+	).Scan(&sess.ID, &sess.OwnerID, &sess.AgentID, &sess.Origin, &metadata, &createdAt, &updatedAt)
 	if err != nil {
 		return turn.Session{}, classify(fmt.Errorf("get session %s: %w", id, err))
 	}
