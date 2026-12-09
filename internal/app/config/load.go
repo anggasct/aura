@@ -186,6 +186,7 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		configkit.Under("channels.telegram", cfg.Channels.Telegram.Validate()),
 		configkit.Under("channels.email", cfg.Channels.Email.Validate()),
 		configkit.Under("channels.http", cfg.Channels.HTTP.Validate()),
+		configkit.Under("channels.app", cfg.Channels.App.Validate()),
 		configkit.Under("broadcast", cfg.Broadcast.Validate()),
 		configkit.Under("scheduler", cfg.Scheduler.Validate()),
 		configkit.Under("proactive", cfg.Proactive.Validate()),
@@ -408,6 +409,8 @@ func configuredSecretValues(cfg *Config) []string {
 	for i := range cfg.Channels.Discord.Accounts {
 		add(resolveSecretRef(cfg.Channels.Discord.Accounts[i].BotTokenRef))
 	}
+	add(resolveSecretRef(cfg.Channels.App.Push.APNs.PrivateKeyRef))
+	add(resolveSecretRef(cfg.Channels.App.Push.FCM.ServiceAccountRef))
 	for _, key := range cfg.Webhook.Keys {
 		if key.SecretEnv != "" {
 			add(os.Getenv(key.SecretEnv))

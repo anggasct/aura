@@ -1,6 +1,7 @@
 package config
 
 import (
+	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/channels/discord"
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/channels/httpchat"
@@ -49,10 +50,11 @@ import (
 )
 
 type Channels struct {
-	Discord  discord.Config  `json:"discord"`
-	Telegram telegram.Config `json:"telegram"`
-	Email    email.Config    `json:"email"`
-	HTTP     httpchat.Config `json:"http"`
+	Discord  discord.Config    `json:"discord"`
+	Telegram telegram.Config   `json:"telegram"`
+	Email    email.Config      `json:"email"`
+	HTTP     httpchat.Config   `json:"http"`
+	App      appchannel.Config `json:"app"`
 }
 
 type Config struct {
@@ -139,6 +141,7 @@ func Default() Config {
 			Telegram: telegram.Default(),
 			Email:    email.Default(),
 			HTTP:     httpchat.Default(),
+			App:      appchannel.Default(),
 		},
 		Broadcast:     broadcast.Default(),
 		Scheduler:     schedule.Default(),

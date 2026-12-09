@@ -130,6 +130,7 @@ internal/modules/
   internal/modules/workflow
 
 internal/channels/
+  internal/channels/app (package appchannel)
   internal/channels/discord
   internal/channels/email
   internal/channels/httpchat

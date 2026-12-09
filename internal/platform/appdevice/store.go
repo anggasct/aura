@@ -1274,6 +1274,36 @@ func (s *Store) GetAttachmentUpload(ctx context.Context, sessionID, uploadKey st
 	return &rec, true, nil
 }
 
+func (s *Store) GetAttachmentUploadByArtifactID(ctx context.Context, sessionID, artifactID string) (*AttachmentUpload, bool, error) {
+	if s == nil || s.db == nil {
+		return nil, false, invalidArg("app device store requires a database")
+	}
+	var rec AttachmentUpload
+	var companionsJSON, partJSON, createdRaw string
+	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT session_id, upload_key, sha256, kind, primary_artifact_id, companion_artifact_ids_json, part_json, created_at
+		FROM app_attachment_upload
+		WHERE session_id = ? AND primary_artifact_id = ?
+		LIMIT 1`, sessionID, artifactID).Scan(
+		&rec.SessionID, &rec.UploadKey, &rec.SHA256, &rec.Kind,
+		&rec.PrimaryArtifactID, &companionsJSON, &partJSON, &createdRaw,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read attachment upload by artifact id: %w", err)
+	}
+	if err := json.Unmarshal([]byte(companionsJSON), &rec.CompanionArtifactID); err != nil {
+		return nil, false, fmt.Errorf("decode companion artifact ids: %w", err)
+	}
+	rec.PartJSON = json.RawMessage(partJSON)
+	if rec.CreatedAt, err = time.Parse(time.RFC3339Nano, createdRaw); err != nil {
+		return nil, false, err
+	}
+	return &rec, true, nil
+}
+
 func (s *Store) SaveAttachmentUpload(ctx context.Context, rec *AttachmentUpload) error {
 	if s == nil || s.db == nil {
 		return invalidArg("app device store requires a database")

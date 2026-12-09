@@ -73,6 +73,16 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 			secrets = append(secrets, referenceSecret("telegram_webhook_secret_"+account.Name, ref))
 		}
 	}
+	if ref := cfg.Channels.App.Push.APNs.PrivateKeyRef.Reference(); ref.Env != "" || ref.File != "" {
+		entry := referenceSecret("app_push_apns_private_key", ref)
+		entry.Optional = !cfg.Channels.App.Enabled || !cfg.Channels.App.Push.APNs.Enabled
+		secrets = append(secrets, entry)
+	}
+	if ref := cfg.Channels.App.Push.FCM.ServiceAccountRef.Reference(); ref.Env != "" || ref.File != "" {
+		entry := referenceSecret("app_push_fcm_service_account", ref)
+		entry.Optional = !cfg.Channels.App.Enabled || !cfg.Channels.App.Push.FCM.Enabled
+		secrets = append(secrets, entry)
+	}
 	if cfg.Sync != nil {
 		if ref := cfg.Sync.TransportSecretRef.Reference(); ref.Env != "" {
 			entry := referenceSecret("sync_transport_secret", ref)

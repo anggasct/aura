@@ -1,0 +1,214 @@
+package appchannel
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/secret"
+)
+
+const (
+	DefaultListenAddress      = "127.0.0.1:8285"
+	DefaultPairingCodeTTL     = 5 * time.Minute
+	MinPairingCodeTTL         = time.Minute
+	MaxPairingCodeTTL         = 15 * time.Minute
+	DefaultPairingRequestTTL  = 10 * time.Minute
+	MinPairingRequestTTL      = time.Minute
+	MaxPairingRequestTTL      = 30 * time.Minute
+	DefaultDeviceIdleExpiry   = 720 * time.Hour
+	MinDeviceIdleExpiry       = 24 * time.Hour
+	MaxDeviceIdleExpiry       = 8760 * time.Hour
+	DefaultTokenRotationGrace = 5 * time.Minute
+	MinTokenRotationGrace     = time.Minute
+	MaxTokenRotationGrace     = 15 * time.Minute
+	DefaultMaxDevices         = 16
+	MaxDevicesCeiling         = 64
+	DefaultMaxWSPerDevice     = 2
+	MaxWSPerDeviceCeiling     = 4
+	DefaultMaxUploadBytes     = 25 << 20
+	MinUploadBytes            = 1 << 20
+	MaxUploadBytesCeiling     = 25 << 20
+	DefaultRequestsPerMinute  = 120
+	MinRequestsPerMinute      = 10
+	MaxRequestsPerMinute      = 6000
+	DefaultKeepaliveInterval  = 15 * time.Second
+	MinKeepaliveInterval      = 5 * time.Second
+	MaxKeepaliveInterval      = time.Minute
+)
+
+type APNsPushConfig struct {
+	Enabled       bool       `json:"enabled"`
+	KeyID         string     `json:"key_id"`
+	TeamID        string     `json:"team_id"`
+	BundleID      string     `json:"bundle_id"`
+	PrivateKeyRef secret.Ref `json:"private_key_ref"`
+	Sandbox       bool       `json:"sandbox"`
+}
+
+type FCMPushConfig struct {
+	Enabled           bool       `json:"enabled"`
+	ProjectID         string     `json:"project_id"`
+	ServiceAccountRef secret.Ref `json:"service_account_ref"`
+}
+
+type UnifiedPushConfig struct {
+	Enabled bool `json:"enabled"`
+}
+
+type PushConfig struct {
+	APNs        APNsPushConfig    `json:"apns"`
+	FCM         FCMPushConfig     `json:"fcm"`
+	UnifiedPush UnifiedPushConfig `json:"unifiedpush"`
+}
+
+type Config struct {
+	Enabled            bool               `json:"enabled"`
+	ListenAddress      string             `json:"listen_address"`
+	PublicBaseURL      string             `json:"public_base_url"`
+	TLSCertFile        string             `json:"tls_cert_file"`
+	TLSKeyFile         string             `json:"tls_key_file"`
+	PairingCodeTTL     configkit.Duration `json:"pairing_code_ttl"`
+	PairingRequestTTL  configkit.Duration `json:"pairing_request_ttl"`
+	DeviceIdleExpiry   configkit.Duration `json:"device_idle_expiry"`
+	TokenRotationGrace configkit.Duration `json:"token_rotation_grace"`
+	MaxDevices         int                `json:"max_devices"`
+	MaxWSPerDevice     int                `json:"max_ws_per_device"`
+	MaxUploadBytes     int64              `json:"max_upload_bytes"`
+	RequestsPerMinute  int                `json:"requests_per_minute"`
+	KeepaliveInterval  configkit.Duration `json:"keepalive_interval"`
+	Push               PushConfig         `json:"push"`
+}
+
+func Default() Config {
+	return Config{
+		ListenAddress:      DefaultListenAddress,
+		PairingCodeTTL:     configkit.Duration(DefaultPairingCodeTTL),
+		PairingRequestTTL:  configkit.Duration(DefaultPairingRequestTTL),
+		DeviceIdleExpiry:   configkit.Duration(DefaultDeviceIdleExpiry),
+		TokenRotationGrace: configkit.Duration(DefaultTokenRotationGrace),
+		MaxDevices:         DefaultMaxDevices,
+		MaxWSPerDevice:     DefaultMaxWSPerDevice,
+		MaxUploadBytes:     DefaultMaxUploadBytes,
+		RequestsPerMinute:  DefaultRequestsPerMinute,
+		KeepaliveInterval:  configkit.Duration(DefaultKeepaliveInterval),
+	}
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (c *Config) Validate() error {
+	if c == nil {
+		return configkit.Invalid("", "must not be nil")
+	}
+	var problems []error
+	if err := configkit.ValidateListenAddress("listen_address", c.ListenAddress); err != nil {
+		problems = append(problems, err)
+	}
+	hasCert := strings.TrimSpace(c.TLSCertFile) != ""
+	hasKey := strings.TrimSpace(c.TLSKeyFile) != ""
+	if hasCert != hasKey {
+		problems = append(problems, configkit.Invalid("tls_cert_file", "tls_cert_file and tls_key_file must both be set when direct TLS is enabled"))
+	}
+	if rawURL := strings.TrimSpace(c.PublicBaseURL); rawURL != "" {
+		canonical, err := appdevice.CanonicalPublicBaseURL(rawURL)
+		if err != nil {
+			problems = append(problems, configkit.Invalid("public_base_url", err.Error()))
+		} else if parsed, parseErr := url.Parse(canonical); parseErr == nil {
+			if parsed.Scheme == "http" {
+				if hasCert || hasKey {
+					problems = append(problems, configkit.Invalid("public_base_url", "must use https when tls_cert_file and tls_key_file are configured"))
+				} else if !isLoopbackHost(parsed.Hostname()) {
+					problems = append(problems, configkit.Invalid("public_base_url", "http scheme is only allowed for loopback hosts"))
+				}
+			}
+		}
+	} else if c.Enabled {
+		problems = append(problems, configkit.Invalid("public_base_url", "is required when channels.app.enabled is true"))
+	}
+
+	if d := time.Duration(c.PairingCodeTTL); d < MinPairingCodeTTL || d > MaxPairingCodeTTL {
+		problems = append(problems, configkit.Invalid("pairing_code_ttl", fmt.Sprintf("must be between %s and %s", MinPairingCodeTTL, MaxPairingCodeTTL)))
+	}
+	if d := time.Duration(c.PairingRequestTTL); d < MinPairingRequestTTL || d > MaxPairingRequestTTL {
+		problems = append(problems, configkit.Invalid("pairing_request_ttl", fmt.Sprintf("must be between %s and %s", MinPairingRequestTTL, MaxPairingRequestTTL)))
+	}
+	if d := time.Duration(c.DeviceIdleExpiry); d < MinDeviceIdleExpiry || d > MaxDeviceIdleExpiry {
+		problems = append(problems, configkit.Invalid("device_idle_expiry", fmt.Sprintf("must be between %s and %s", MinDeviceIdleExpiry, MaxDeviceIdleExpiry)))
+	}
+	if d := time.Duration(c.TokenRotationGrace); d < MinTokenRotationGrace || d > MaxTokenRotationGrace {
+		problems = append(problems, configkit.Invalid("token_rotation_grace", fmt.Sprintf("must be between %s and %s", MinTokenRotationGrace, MaxTokenRotationGrace)))
+	}
+	if c.MaxDevices < 1 || c.MaxDevices > MaxDevicesCeiling {
+		problems = append(problems, configkit.Invalid("max_devices", fmt.Sprintf("must be between 1 and %d", MaxDevicesCeiling)))
+	}
+	if c.MaxWSPerDevice < 1 || c.MaxWSPerDevice > MaxWSPerDeviceCeiling {
+		problems = append(problems, configkit.Invalid("max_ws_per_device", fmt.Sprintf("must be between 1 and %d", MaxWSPerDeviceCeiling)))
+	}
+	if c.MaxUploadBytes < MinUploadBytes || c.MaxUploadBytes > MaxUploadBytesCeiling {
+		problems = append(problems, configkit.Invalid("max_upload_bytes", fmt.Sprintf("must be between %d and %d", MinUploadBytes, MaxUploadBytesCeiling)))
+	}
+	if c.RequestsPerMinute < MinRequestsPerMinute || c.RequestsPerMinute > MaxRequestsPerMinute {
+		problems = append(problems, configkit.Invalid("requests_per_minute", fmt.Sprintf("must be between %d and %d", MinRequestsPerMinute, MaxRequestsPerMinute)))
+	}
+	if d := time.Duration(c.KeepaliveInterval); d < MinKeepaliveInterval || d > MaxKeepaliveInterval {
+		problems = append(problems, configkit.Invalid("keepalive_interval", fmt.Sprintf("must be between %s and %s", MinKeepaliveInterval, MaxKeepaliveInterval)))
+	}
+
+	if c.Push.APNs.Enabled {
+		if strings.TrimSpace(c.Push.APNs.KeyID) == "" {
+			problems = append(problems, configkit.Invalid("push.apns.key_id", "is required when APNs push is enabled"))
+		}
+		if strings.TrimSpace(c.Push.APNs.TeamID) == "" {
+			problems = append(problems, configkit.Invalid("push.apns.team_id", "is required when APNs push is enabled"))
+		}
+		if strings.TrimSpace(c.Push.APNs.BundleID) == "" {
+			problems = append(problems, configkit.Invalid("push.apns.bundle_id", "is required when APNs push is enabled"))
+		}
+		if err := validateSecretRef("push.apns.private_key_ref", c.Push.APNs.PrivateKeyRef); err != nil {
+			problems = append(problems, err)
+		}
+	} else if !c.Push.APNs.PrivateKeyRef.IsZero() {
+		if err := validateSecretRef("push.apns.private_key_ref", c.Push.APNs.PrivateKeyRef); err != nil {
+			problems = append(problems, err)
+		}
+	}
+
+	if c.Push.FCM.Enabled {
+		if strings.TrimSpace(c.Push.FCM.ProjectID) == "" {
+			problems = append(problems, configkit.Invalid("push.fcm.project_id", "is required when FCM push is enabled"))
+		}
+		if err := validateSecretRef("push.fcm.service_account_ref", c.Push.FCM.ServiceAccountRef); err != nil {
+			problems = append(problems, err)
+		}
+	} else if !c.Push.FCM.ServiceAccountRef.IsZero() {
+		if err := validateSecretRef("push.fcm.service_account_ref", c.Push.FCM.ServiceAccountRef); err != nil {
+			problems = append(problems, err)
+		}
+	}
+
+	return errors.Join(problems...)
+}
+
+func validateSecretRef(field string, ref secret.Ref) error {
+	if ref.IsZero() {
+		return configkit.Invalid(field, "must be an env:// or file:// secret reference")
+	}
+	parsed := ref.Reference()
+	if parsed.Env == "" && parsed.File == "" {
+		return configkit.Invalid(field, "must use env:// or file:// scheme")
+	}
+	return nil
+}

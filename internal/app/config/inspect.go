@@ -186,7 +186,16 @@ type InspectChannels struct {
 	Telegram InspectChannelAccounts `json:"telegram"`
 	Email    InspectChannelAccounts `json:"email"`
 	HTTP     InspectChannelHTTP     `json:"http"`
+	App      InspectChannelApp      `json:"app"`
 	Terminal InspectChannelTerminal `json:"terminal"`
+}
+
+type InspectChannelApp struct {
+	Enabled            bool `json:"enabled"`
+	TLSConfigured      bool `json:"tls_configured"`
+	APNsEnabled        bool `json:"apns_enabled"`
+	FCMEnabled         bool `json:"fcm_enabled"`
+	UnifiedPushEnabled bool `json:"unifiedpush_enabled"`
 }
 
 type InspectChannelAccounts struct {
@@ -508,6 +517,13 @@ func projectInspectChannels(cfg *Config) *InspectChannels {
 		},
 		HTTP: InspectChannelHTTP{
 			Enabled: cfg.Channels.HTTP.Enabled,
+		},
+		App: InspectChannelApp{
+			Enabled:            cfg.Channels.App.Enabled,
+			TLSConfigured:      strings.TrimSpace(cfg.Channels.App.TLSCertFile) != "" && strings.TrimSpace(cfg.Channels.App.TLSKeyFile) != "",
+			APNsEnabled:        cfg.Channels.App.Push.APNs.Enabled,
+			FCMEnabled:         cfg.Channels.App.Push.FCM.Enabled,
+			UnifiedPushEnabled: cfg.Channels.App.Push.UnifiedPush.Enabled,
 		},
 		Terminal: InspectChannelTerminal{
 			PlainApproval: cfg.Terminal.PlainApproval,
