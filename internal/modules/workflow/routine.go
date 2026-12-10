@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -63,4 +64,115 @@ func (i *Interpreter) SaveRoutine(ctx context.Context, runID, name string) (*Spe
 		return nil, err
 	}
 	return routine, nil
+}
+
+func (i *Interpreter) ValidateCandidateRoutine(name, specJSON string) (*Spec, *Graph, error) {
+	id, err := RoutineID(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	parsed, err := decodeSpec(specJSON)
+	if err != nil {
+		return nil, nil, err
+	}
+	candidate := &Spec{
+		ID:      id,
+		Name:    strings.TrimSpace(name),
+		Goal:    parsed.Goal,
+		Version: max(parsed.Version, 1),
+		Source:  SourceGenerated,
+		Steps:   slices.Clone(parsed.Steps),
+	}
+	deps := i.ValidationDeps()
+	graph, err := Compile(candidate, deps)
+	if err != nil {
+		return nil, nil, err
+	}
+	return candidate, graph, nil
+}
+
+func (i *Interpreter) SaveSelfImprovedRoutine(ctx context.Context, name, specJSON, proposalID string, personaPins map[string]PersonaPin) (*Spec, error) {
+	if strings.TrimSpace(proposalID) == "" {
+		return nil, codedError(ErrorCodeInvalidArgument, "proposal_id must not be empty")
+	}
+	id, err := RoutineID(name)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := decodeSpec(specJSON)
+	if err != nil {
+		return nil, err
+	}
+	version := 1
+	if latest, err := i.store.LatestDefinition(ctx, id); err == nil {
+		version = latest.Version + 1
+	} else if !fault.HasCode(err, ErrorCodeDefinitionNotFound) {
+		return nil, err
+	}
+	routine := &Spec{
+		ID:      id,
+		Name:    strings.TrimSpace(name),
+		Goal:    parsed.Goal,
+		Version: version,
+		Source:  SourceGenerated,
+		Steps:   slices.Clone(parsed.Steps),
+	}
+	deps := i.ValidationDeps()
+	pins := maps.Clone(personaPins)
+	if pins == nil {
+		pinned, pinErr := pinAgentSteps(routine, deps.Agents)
+		if pinErr != nil {
+			return nil, pinErr
+		}
+		pins = pinned
+	}
+	approval := &Approval{
+		Kind:                  ApprovalSelfImprove,
+		ApproverID:            principal.OwnerID,
+		SelfImproveProposalID: strings.TrimSpace(proposalID),
+		PersonaPins:           pins,
+	}
+	if err := i.load(ctx, []*Spec{routine}, deps, approval); err != nil {
+		return nil, err
+	}
+	return routine, nil
+}
+
+func (i *Interpreter) RetireRoutine(ctx context.Context, id string, version int, reason string) error {
+	if err := i.store.RetireRoutineVersion(ctx, id, version, reason, time.Now().UTC()); err != nil {
+		return err
+	}
+	prev, err := i.store.LatestActiveDefinition(ctx, id)
+	if err != nil {
+		if fault.HasCode(err, ErrorCodeDefinitionNotFound) {
+			i.specs.remove(id)
+			return nil
+		}
+		return err
+	}
+	deps := i.ValidationDeps()
+	graph, err := Compile(prev, deps)
+	if err != nil {
+		i.specs.remove(id)
+		return err
+	}
+	i.specs.put(prev, graph)
+	return nil
+}
+
+func (i *Interpreter) RestoreRoutine(ctx context.Context, id string, version int) error {
+	if err := i.store.RestoreRoutineVersion(ctx, id, version); err != nil {
+		return err
+	}
+	restored, err := i.store.LatestActiveDefinition(ctx, id)
+	if err != nil {
+		return err
+	}
+	deps := i.ValidationDeps()
+	graph, err := Compile(restored, deps)
+	if err != nil {
+		return err
+	}
+	i.specs.put(restored, graph)
+	return nil
 }

@@ -15,22 +15,25 @@ import (
 type Origin string
 
 const (
-	OriginTerminal  Origin = "terminal"
-	OriginInternal  Origin = "internal"
-	OriginWebhook   Origin = "webhook"
-	OriginHTTP      Origin = "http"
-	OriginApp       Origin = "app"
-	OriginChild     Origin = "child"
-	OriginSchedule  Origin = "schedule"
-	OriginWorkflow  Origin = "workflow"
-	OriginProactive Origin = "proactive"
+	OriginTerminal    Origin = "terminal"
+	OriginInternal    Origin = "internal"
+	OriginWebhook     Origin = "webhook"
+	OriginHTTP        Origin = "http"
+	OriginApp         Origin = "app"
+	OriginChild       Origin = "child"
+	OriginSchedule    Origin = "schedule"
+	OriginWorkflow    Origin = "workflow"
+	OriginProactive   Origin = "proactive"
+	OriginSelfImprove Origin = "self_improve"
 
-	TriggerPayloadStart = "[untrusted_trigger_payload"
-	TriggerPayloadEnd   = "[/untrusted_trigger_payload]"
-	ProactiveDataStart  = "[untrusted_proactive_data"
-	ProactiveDataEnd    = "[/untrusted_proactive_data]"
-	StaffQuestionStart  = "[untrusted_specialist_question]"
-	StaffQuestionEnd    = "[/untrusted_specialist_question]"
+	TriggerPayloadStart  = "[untrusted_trigger_payload"
+	TriggerPayloadEnd    = "[/untrusted_trigger_payload]"
+	ProactiveDataStart   = "[untrusted_proactive_data"
+	ProactiveDataEnd     = "[/untrusted_proactive_data]"
+	SelfImproveDataStart = "[untrusted_self_improve_data"
+	SelfImproveDataEnd   = "[/untrusted_self_improve_data]"
+	StaffQuestionStart   = "[untrusted_specialist_question]"
+	StaffQuestionEnd     = "[/untrusted_specialist_question]"
 )
 
 func (o Origin) OnChannel(name string) bool {
@@ -38,7 +41,7 @@ func (o Origin) OnChannel(name string) bool {
 }
 
 func (o Origin) Unattended() bool {
-	return o == OriginSchedule || o == OriginHTTP || o == OriginProactive
+	return o == OriginSchedule || o == OriginHTTP || o == OriginProactive || o == OriginSelfImprove
 }
 
 type Budget struct {

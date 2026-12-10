@@ -9,8 +9,9 @@ import (
 )
 
 type Step struct {
-	Version int
-	SQL     string
+	Version            int
+	SQL                string
+	DisableForeignKeys bool
 }
 
 type SchemaOwner interface {
@@ -64,7 +65,12 @@ func History(owners ...SchemaOwner) ([]Migration, error) {
 			if j > 0 && step.Version <= ownerSteps[j-1].Version {
 				return nil, fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("schema owner %q step %d follows %d, steps must be in increasing order", name, step.Version, ownerSteps[j-1].Version))
 			}
-			steps = append(steps, Migration{Version: step.Version, Owner: name, SQL: step.SQL})
+			steps = append(steps, Migration{
+				Version:            step.Version,
+				Owner:              name,
+				SQL:                step.SQL,
+				DisableForeignKeys: step.DisableForeignKeys,
+			})
 		}
 	}
 	slices.SortStableFunc(steps, func(a, b Migration) int { return a.Version - b.Version })

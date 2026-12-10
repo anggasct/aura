@@ -80,6 +80,12 @@ func (r *definitionRegistry) put(spec *Spec, graph *Graph) {
 	r.specs[spec.ID] = &compiledSpec{spec: spec, graph: graph}
 }
 
+func (r *definitionRegistry) remove(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.specs, id)
+}
+
 func (r *definitionRegistry) get(id string) (*compiledSpec, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

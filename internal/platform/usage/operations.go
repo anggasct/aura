@@ -78,6 +78,26 @@ func (o *Operations) status(ctx context.Context, call *operation.Call) (operatio
 			})
 		}
 	}
+	pools := make(map[string]any, 2)
+	for _, pool := range []string{PoolProactive, PoolSelfImprovement} {
+		pst, perr := o.ledger.PoolStatus(ctx, pool)
+		if perr != nil {
+			return operation.Result{}, moduleFailure(perr)
+		}
+		pools[pool] = map[string]any{
+			"day_used_micros":        pst.DayUsedMicros(),
+			"day_reserved_micros":    pst.DayReservedMicros,
+			"day_settled_micros":     pst.DaySettledMicros,
+			"daily_cap_micros":       pst.DailyCapMicros,
+			"day_remaining_micros":   pst.DayRemainingMicros(),
+			"month_used_micros":      pst.MonthUsedMicros(),
+			"month_reserved_micros":  pst.MonthReservedMicros,
+			"month_settled_micros":   pst.MonthSettledMicros,
+			"monthly_cap_micros":     pst.MonthlyCapMicros,
+			"month_remaining_micros": pst.MonthRemainingMicros(),
+			"active_reservations":    pst.ActiveReservations,
+		}
+	}
 	return operation.JSONResult(map[string]any{
 		"day":                    st.Day,
 		"month":                  st.Month,
@@ -92,6 +112,7 @@ func (o *Operations) status(ctx context.Context, call *operation.Call) (operatio
 		"monthly_cap_micros":     st.MonthlyCapMicros,
 		"month_remaining_micros": st.MonthRemainingMicros(),
 		"active_reservations":    st.ActiveReservations,
+		"pools":                  pools,
 		"rows":                   rows,
 	})
 }

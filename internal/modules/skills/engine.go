@@ -292,14 +292,25 @@ func (e *Engine) isPendingOriginDir(dir, scope string) bool {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return false
 	}
-	parent := filepath.Dir(dir)
-	name := filepath.Base(dir)
-	if !validSkillName(name) {
-		return false
-	}
 	for _, root := range e.roots {
-		if root.scope == scope && parent == filepath.Join(root.dir, pendingDirName) {
-			return true
+		if root.scope != scope {
+			continue
+		}
+		pendingBase := filepath.Join(root.dir, pendingDirName)
+		rel, err := filepath.Rel(pendingBase, dir)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		switch len(parts) {
+		case 1:
+			if validSkillName(parts[0]) {
+				return true
+			}
+		case 2:
+			if validSkillName(parts[0]) && isHex12(parts[1]) {
+				return true
+			}
 		}
 	}
 	return false
@@ -443,6 +454,13 @@ func (e *Engine) Activate(ctx context.Context, idOrName, reason string) (Activat
 	body := loaded.manifest.Body
 	if len([]rune(body)) > e.maxRunes {
 		return Activation{}, Errorf(ErrorCodeSkillInvalid, "skill instructions exceed the activation bound")
+	}
+	if recorder, ok := e.registry.(interface {
+		RecordActivation(ctx context.Context, id string, at time.Time) error
+	}); ok {
+		if recErr := recorder.RecordActivation(ctx, loaded.record.ID, time.Now().UTC()); recErr != nil {
+			e.logger.WarnContext(ctx, "record skill activation failed", "component", "skills", "id", loaded.record.ID, "error", recErr)
+		}
 	}
 	return Activation{
 		SkillID:       loaded.record.ID,

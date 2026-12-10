@@ -109,7 +109,7 @@ func (l *Ledger) SetPoolCap(ctx context.Context, pool string, dailyMicros, month
 	if l == nil {
 		return codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
 	}
-	if pool != PoolProactive {
+	if !isCappedPool(pool) {
 		return codedError(ErrorCodeInvalidArgument, fmt.Sprintf("usage: pool %q does not support custom caps", pool), nil)
 	}
 	if dailyMicros < 0 || monthlyMicros < 0 {

@@ -79,6 +79,71 @@ CREATE TABLE usage_scope_cap (
 );
 `
 
+const selfImprovementPoolSchemaStepVersion = 72
+
+const selfImprovementPoolSchemaStep72SQL = `
+CREATE TABLE usage_reservation_new (
+    id TEXT PRIMARY KEY,
+    invocation_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    model_definition_id TEXT NOT NULL,
+    window_day TEXT NOT NULL,
+    window_month TEXT NOT NULL,
+    reserved_cost_micros INTEGER NOT NULL CHECK (reserved_cost_micros >= 0),
+    state TEXT NOT NULL CHECK (state IN ('active','settled','expired','reconciled')),
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    agent_id TEXT,
+    principal_id TEXT,
+    principal_class TEXT,
+    reserved_tokens INTEGER NOT NULL DEFAULT 0 CHECK (reserved_tokens >= 0),
+    budget_pool TEXT NOT NULL DEFAULT 'chat'
+        CHECK (budget_pool IN ('chat', 'proactive', 'self_improvement')),
+    scope_key TEXT NOT NULL DEFAULT '',
+    UNIQUE(invocation_id, attempt)
+);
+
+INSERT INTO usage_reservation_new (
+    id, invocation_id, attempt, model_definition_id, window_day, window_month,
+    reserved_cost_micros, state, expires_at, created_at, updated_at,
+    agent_id, principal_id, principal_class, reserved_tokens, budget_pool, scope_key
+)
+SELECT
+    id, invocation_id, attempt, model_definition_id, window_day, window_month,
+    reserved_cost_micros, state, expires_at, created_at, updated_at,
+    agent_id, principal_id, principal_class, reserved_tokens, budget_pool, scope_key
+FROM usage_reservation;
+
+DROP TABLE usage_reservation;
+ALTER TABLE usage_reservation_new RENAME TO usage_reservation;
+
+CREATE INDEX usage_window_idx
+    ON usage_reservation(window_day, window_month, state);
+CREATE INDEX usage_reservation_agent_window_idx
+    ON usage_reservation(agent_id, window_month, window_day);
+CREATE INDEX usage_reservation_principal_idx
+    ON usage_reservation(principal_id, window_day);
+CREATE INDEX usage_reservation_pool_window_idx
+    ON usage_reservation(budget_pool, window_day, window_month, state);
+CREATE INDEX usage_reservation_scope_state_idx
+    ON usage_reservation(scope_key, state);
+
+CREATE TABLE usage_pool_cap_new (
+    pool TEXT PRIMARY KEY CHECK (pool IN ('proactive', 'self_improvement')),
+    daily_cap_micros INTEGER NOT NULL CHECK (daily_cap_micros >= 0),
+    monthly_cap_micros INTEGER NOT NULL CHECK (monthly_cap_micros >= 0),
+    updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0)
+);
+
+INSERT INTO usage_pool_cap_new (pool, daily_cap_micros, monthly_cap_micros, updated_at)
+SELECT pool, daily_cap_micros, monthly_cap_micros, updated_at
+FROM usage_pool_cap;
+
+DROP TABLE usage_pool_cap;
+ALTER TABLE usage_pool_cap_new RENAME TO usage_pool_cap;
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "usage",
@@ -86,6 +151,7 @@ func Schema() sqlite.SchemaOwner {
 		Steps: []sqlite.Step{
 			{Version: poolSchemaStepVersion, SQL: poolSchemaStep58SQL},
 			{Version: scopeSchemaStepVersion, SQL: scopeSchemaStep61SQL},
+			{Version: selfImprovementPoolSchemaStepVersion, SQL: selfImprovementPoolSchemaStep72SQL, DisableForeignKeys: true},
 		},
 	}
 }

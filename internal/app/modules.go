@@ -2830,7 +2830,7 @@ func (b *build) buildPersonaEval(_ context.Context) error {
 		return nil
 	}
 	capturer := newPersonaCapturer(b.cfg)
-	models := behaviorModels{defaultModel: b.primaryModel(), route: b.routeModel, models: b.models, toolBudget: toolBudgetFromRuntime(b.cfg.Runtime)}
+	models := &behaviorModels{defaultModel: b.primaryModel(), route: b.routeModel, models: b.models, toolBudget: toolBudgetFromRuntime(b.cfg.Runtime)}
 	mod, err := personaeval.New(&personaeval.ModuleDeps{
 		DB:           b.db,
 		Registry:     b.registry,
@@ -7148,19 +7148,26 @@ type behaviorModels struct {
 	route        func(string) (string, error)
 	models       harness.ModelSource
 	toolBudget   harness.ToolBudget
+	ledger       *usage.Ledger
+	extraContext turn.ContextProvider
+	logger       *slog.Logger
 }
 
-func routedBehaviorModels(cfg *appconfig.Config, models harness.ModelSource) (behaviorModels, error) {
+func routedBehaviorModels(cfg *appconfig.Config, models harness.ModelSource) (*behaviorModels, error) {
 	defaultModel := cfg.Models.Definitions["primary"].Model
 	route, err := model.RouteModelName(cfg.Models, cfg.ModelRoutes, defaultModel)
 	if err != nil {
-		return behaviorModels{}, err
+		return nil, err
 	}
-	return behaviorModels{defaultModel: defaultModel, route: route, models: models, toolBudget: toolBudgetFromRuntime(cfg.Runtime)}, nil
+	return &behaviorModels{defaultModel: defaultModel, route: route, models: models, toolBudget: toolBudgetFromRuntime(cfg.Runtime)}, nil
 }
 
-func (m behaviorModels) newExecutor(sessions harness.SessionPort, definition *auraagent.Definition) (*harness.Executor, error) {
-	return harness.NewExecutor("aura", m.defaultModel, m.models, sessions, personaEvalDenyAll{}, nil, nil,
+func (m *behaviorModels) newExecutor(sessions harness.SessionPort, definition *auraagent.Definition) (*harness.Executor, error) {
+	return m.newExecutorWithAttribution(nil, sessions, definition, "")
+}
+
+func (m *behaviorModels) newExecutorWithAttribution(attr *usage.Attribution, sessions harness.SessionPort, definition *auraagent.Definition, modelDefID string) (*harness.Executor, error) {
+	opts := []harness.ExecutorOption{
 		harness.WithToolBudget(effectiveToolBudget(m.toolBudget)),
 		harness.WithBuiltinToolExecutor(catalogExecutor{}),
 		harness.WithAgentResolver(&staticResolver{definition: *definition}, m.route),
@@ -7168,13 +7175,24 @@ func (m behaviorModels) newExecutor(sessions harness.SessionPort, definition *au
 		harness.WithContextProvider(profileMarkerProvider{text: personaeval.MarkerProfile}),
 		harness.WithContextProvider(markerProvider{text: personaeval.MarkerSkill}),
 		harness.WithContextProvider(recallMarkerProvider{text: personaeval.MarkerRecall}),
-	)
+	}
+	if m.extraContext != nil {
+		opts = append(opts, harness.WithContextProvider(m.extraContext))
+	}
+	if m.ledger != nil && attr != nil && (attr.BudgetPool == usage.PoolSelfImprovement || attr.ScopeKey != "") {
+		opts = append(opts, harness.WithBudgetLedger(m.ledger, modelDefID))
+	}
+	return harness.NewExecutor("aura", m.defaultModel, m.models, sessions, personaEvalDenyAll{}, nil, m.logger, opts...)
 }
 
-func (m behaviorModels) converse(ctx context.Context, definition *auraagent.Definition, class principal.Class, turns []string) ([]personaeval.Exchange, error) {
+func (m *behaviorModels) converse(ctx context.Context, definition *auraagent.Definition, class principal.Class, turns []string) ([]personaeval.Exchange, error) {
 	return personaeval.WithEvalDB(ctx, "discord:eval", func(db *sql.DB) ([]personaeval.Exchange, error) {
 		events := turnstore.NewEventStore(db)
-		executor, err := m.newExecutor(turnstore.NewSessionService(db), definition)
+		var attrPtr *usage.Attribution
+		if attr, ok := usage.AttributionFromContext(ctx); ok {
+			attrPtr = &attr
+		}
+		executor, err := m.newExecutorWithAttribution(attrPtr, turnstore.NewSessionService(db), definition, "")
 		if err != nil {
 			return nil, err
 		}
@@ -7218,7 +7236,7 @@ func persistEvalEvent(ctx context.Context, events turnstore.EventStore, req *tur
 	return err
 }
 
-func (m behaviorModels) judge(route string) personaeval.Judge {
+func (m *behaviorModels) judge(route string) personaeval.Judge {
 	return func(ctx context.Context, prompt string) (string, error) {
 		name, err := m.route(route)
 		if err != nil {
@@ -7485,6 +7503,20 @@ func newCapabilityEvalRunner(
 	recorder capabilityeval.MetricsRecorder,
 	logger *slog.Logger,
 ) (*capabilityeval.Runner, error) {
+	return newCandidateCapabilityEvalRunner(cfg, store, agentRegistry, models, prices, nil, nil, recorder, logger)
+}
+
+func newCandidateCapabilityEvalRunner(
+	cfg *appconfig.Config,
+	store *capabilityeval.SQLiteStore,
+	agentRegistry *auraagent.Registry,
+	models harness.ModelSource,
+	prices *usage.PriceRegistry,
+	ledger *usage.Ledger,
+	extraContext turn.ContextProvider,
+	recorder capabilityeval.MetricsRecorder,
+	logger *slog.Logger,
+) (*capabilityeval.Runner, error) {
 	evalCfg := capabilityConfigFromLimitation(nil)
 	if cfg != nil {
 		evalCfg = capabilityConfigFromLimitation(cfg.Limitations)
@@ -7539,6 +7571,9 @@ func newCapabilityEvalRunner(
 		if err != nil {
 			return nil, err
 		}
+		bm.ledger = ledger
+		bm.extraContext = extraContext
+		bm.logger = logger
 		currency := cfg.Usage.Currency
 		if currency == "" {
 			currency = "USD"
@@ -7632,7 +7667,7 @@ func runDeterministicTrace(ctx context.Context, definition *auraagent.Definition
 
 func converseMetered(
 	ctx context.Context,
-	bm behaviorModels,
+	bm *behaviorModels,
 	cfg *appconfig.Config,
 	prices *usage.PriceRegistry,
 	currency string,
@@ -7647,7 +7682,11 @@ func converseMetered(
 	var totalCost int64
 	transcript, err := personaeval.WithEvalDB(ctx, principal.OwnerID, func(db *sql.DB) ([]personaeval.Exchange, error) {
 		events := turnstore.NewEventStore(db)
-		executor, err := bm.newExecutor(turnstore.NewSessionService(db), definition)
+		var attrPtr *usage.Attribution
+		if attr, ok := usage.AttributionFromContext(ctx); ok {
+			attrPtr = &attr
+		}
+		executor, err := bm.newExecutorWithAttribution(attrPtr, turnstore.NewSessionService(db), definition, modelDefID)
 		if err != nil {
 			return nil, err
 		}
@@ -7691,7 +7730,7 @@ func converseMetered(
 	return transcript, totalCost, err
 }
 
-func judgeMetered(bm behaviorModels, cfg *appconfig.Config, prices *usage.PriceRegistry, currency, route string) capabilityeval.Judge {
+func judgeMetered(bm *behaviorModels, cfg *appconfig.Config, prices *usage.PriceRegistry, currency, route string) capabilityeval.Judge {
 	return func(ctx context.Context, prompt string) (string, int64, error) {
 		effectiveRoute := route
 		if effectiveRoute == "" {
@@ -7713,6 +7752,13 @@ func judgeMetered(bm behaviorModels, cfg *appconfig.Config, prices *usage.PriceR
 		judgeModel, err := bm.models.LLM(ctx, name)
 		if err != nil {
 			return "", 0, fmt.Errorf("resolve judge model %q: %w", name, err)
+		}
+		if attr, ok := usage.AttributionFromContext(ctx); bm.ledger != nil && ok && (attr.BudgetPool == usage.PoolSelfImprovement || attr.ScopeKey != "") {
+			wrapped, werr := usage.NewBudgeted(judgeModel, bm.ledger, modelDefID, &attr, bm.logger)
+			if werr != nil {
+				return "", 0, fmt.Errorf("wrap judge model with budget: %w", werr)
+			}
+			judgeModel = wrapped
 		}
 		var temperature float32
 		var collected strings.Builder

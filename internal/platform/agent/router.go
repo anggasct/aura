@@ -62,8 +62,9 @@ func NewRouter(registry *Registry, accounts []ChannelAccount, bindings []Binding
 		bindings: append([]Binding(nil), bindings...),
 		registry: registry,
 	}
-	for i := range registry.definitions {
-		router.personas = append(router.personas, registry.definitions[i].ID)
+	defs := registry.Definitions()
+	for i := range defs {
+		router.personas = append(router.personas, defs[i].ID)
 	}
 	var problems []error
 	for _, account := range accounts {

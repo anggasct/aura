@@ -223,6 +223,297 @@ func (e *Engine) StageDraftPackage(ctx context.Context, spec *DraftSpec, root st
 	return summary, nil
 }
 
+func (e *Engine) StageRevisionDraft(ctx context.Context, spec *DraftSpec, root string, secretScreen secret.Screen) (ScanSummary, error) {
+	if spec == nil {
+		return ScanSummary{}, errNilArgument("spec")
+	}
+	if ctx == nil {
+		return ScanSummary{}, errNilArgument("ctx")
+	}
+	if !validSkillName(spec.Name) {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill name is not valid")
+	}
+	if !validSkillDescription(spec.Description) {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill description is not valid")
+	}
+	scope, ok := e.scopeForRoot(root)
+	if !ok {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "staging root is not configured")
+	}
+	maxInstr := maxInstructionRunes
+	if e.maxRunes > 0 && e.maxRunes < maxInstr {
+		maxInstr = e.maxRunes
+	}
+	if spec.Instructions != "" && !utf8.ValidString(spec.Instructions) {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill instructions are not valid")
+	}
+	if spec.License != "" && !validOptionalSingleLine(spec.License, maxLicenseBytes) {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill license is not valid")
+	}
+	if spec.Compatibility != "" && !validOptionalSingleLine(spec.Compatibility, maxCompatibilityBytes) {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill compatibility is not valid")
+	}
+	grants, err := normalizeGrants(spec.RequestedCapabilities)
+	if err != nil {
+		return ScanSummary{}, err
+	}
+	if len(grants) > maxRequestedCapCount || len(grants) > maxAllowedTools {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "requested capabilities exceed limit")
+	}
+	allowedTools := strings.Join(grants, " ")
+	if len(allowedTools) > maxAllowedToolsBytes {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "requested capabilities exceed byte limit")
+	}
+	stagedFiles, filesBytes, err := prepareDraftFiles(spec.Scripts, spec.References)
+	if err != nil {
+		return ScanSummary{}, err
+	}
+	front, err := yaml.Marshal(struct {
+		Name          string `yaml:"name"`
+		Description   string `yaml:"description"`
+		License       string `yaml:"license,omitempty"`
+		Compatibility string `yaml:"compatibility,omitempty"`
+		AllowedTools  string `yaml:"allowed-tools,omitempty"`
+	}{
+		Name:          spec.Name,
+		Description:   spec.Description,
+		License:       spec.License,
+		Compatibility: spec.Compatibility,
+		AllowedTools:  allowedTools,
+	})
+	if err != nil {
+		return ScanSummary{}, codedError(ErrorCodeSkillUnavailable, "stage skill draft", err)
+	}
+	body := spec.Instructions
+	if body == "" {
+		body = "# " + spec.Name + "\n\n" + spec.Description + "\n"
+	} else if !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	if utf8.RuneCountInString(body) > maxInstr {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill instructions are not valid")
+	}
+	document := "---\n" + string(front) + "---\n" + body
+	if len(document)+filesBytes > maxDraftTotalBytes {
+		return ScanSummary{}, Errorf(ErrorCodeInvalidArgument, "skill draft exceeds maximum total size")
+	}
+	if err := screenDraftSecrets(spec, stagedFiles, secretScreen); err != nil {
+		return ScanSummary{}, err
+	}
+
+	pending := filepath.Join(root, pendingDirName)
+	if err := os.MkdirAll(pending, 0o700); err != nil {
+		return ScanSummary{}, codedError(ErrorCodeSkillUnavailable, "prepare staging area", err)
+	}
+	tempDir := filepath.Join(pending, ".staging-"+rand.Text())
+	if err := os.Mkdir(tempDir, 0o700); err != nil {
+		return ScanSummary{}, codedError(ErrorCodeSkillUnavailable, "prepare staging area", err)
+	}
+	defer func() { _ = os.RemoveAll(tempDir) }()
+
+	if err := atomicWriteFile(tempDir, "SKILL.md", []byte(document)); err != nil {
+		return ScanSummary{}, err
+	}
+	for i := range stagedFiles {
+		fullPath := filepath.Join(tempDir, filepath.FromSlash(stagedFiles[i].Path))
+		if err := atomicWriteFile(filepath.Dir(fullPath), filepath.Base(fullPath), []byte(stagedFiles[i].Content)); err != nil {
+			return ScanSummary{}, err
+		}
+	}
+	tempResult := ScanDir(ctx, tempDir, scope)
+	if tempResult.Err != nil {
+		return ScanSummary{}, tempResult.Err
+	}
+	if len(tempResult.Findings) > 0 || tempResult.Scanned == nil || tempResult.Scanned.Manifest == nil {
+		return ScanSummary{}, Errorf(ErrorCodeSkillInvalid, "staged draft is not valid")
+	}
+	digest12 := tempResult.Scanned.Digest[:shortDigestLen]
+	nameParent := filepath.Join(pending, spec.Name)
+	if err := os.MkdirAll(nameParent, 0o700); err != nil {
+		return ScanSummary{}, codedError(ErrorCodeSkillUnavailable, "prepare revision staging area", err)
+	}
+	pkgdir := filepath.Join(nameParent, digest12)
+	if _, statErr := os.Stat(pkgdir); statErr != nil {
+		if !os.IsNotExist(statErr) {
+			return ScanSummary{}, codedError(ErrorCodeSkillUnavailable, "check revision staging area", statErr)
+		}
+		if err := os.Rename(tempDir, pkgdir); err != nil {
+			return ScanSummary{}, codedError(ErrorCodeSkillUnavailable, "place staged revision", err)
+		}
+	}
+	finalResult := ScanDir(ctx, pkgdir, scope)
+	if finalResult.Err != nil {
+		return ScanSummary{}, finalResult.Err
+	}
+	if len(finalResult.Findings) > 0 || finalResult.Scanned == nil || finalResult.Scanned.Manifest == nil || finalResult.Scanned.Digest != tempResult.Scanned.Digest {
+		return ScanSummary{}, Errorf(ErrorCodeSkillInvalid, "staged revision failed digest verification")
+	}
+	originInfo := &localOrigin{
+		Kind:                OriginPending,
+		Scope:               scope,
+		Root:                pkgdir,
+		AuthoredTaintSource: spec.AuthoredTaintSource,
+	}
+	summary, findings, err := registerRevisionWithLocalOrigin(ctx, e.registry, originInfo, finalResult)
+	if err != nil {
+		return ScanSummary{}, err
+	}
+	if len(findings) > 0 {
+		return ScanSummary{}, Errorf(ErrorCodeSkillInvalid, "staged draft is not valid")
+	}
+	return summary, nil
+}
+
+func registerRevisionWithLocalOrigin(ctx context.Context, reg Registry, originInfo *localOrigin, result ScanResult) (ScanSummary, []string, error) {
+	if requeuer, ok := reg.(interface {
+		RequeueScan(ctx context.Context, record *Record) (bool, error)
+	}); ok {
+		rec, summary, findings, err := buildScanRecord(originInfo, result)
+		if err != nil {
+			return ScanSummary{}, findings, err
+		}
+		inserted, err := requeuer.RequeueScan(ctx, rec)
+		if err != nil {
+			return ScanSummary{}, findings, err
+		}
+		summary.Inserted = inserted
+		return summary, findings, nil
+	}
+	return registerResultWithLocalOrigin(ctx, reg, originInfo, result)
+}
+
+func buildScanRecord(originInfo *localOrigin, result ScanResult) (*Record, ScanSummary, []string, error) {
+	if result.Err != nil {
+		return nil, ScanSummary{}, nil, result.Err
+	}
+	dir := originInfo.Root
+	scope := originInfo.Scope
+	scanned := result.Scanned
+	if scanned == nil {
+		digest := quarantineDigest(scope, dirBase(dir), result.Findings)
+		scanned = &ScannedDir{Scope: scope, Name: dirBase(dir), Digest: digest}
+	}
+	if scanned.Name == "" {
+		scanned.Name = dirBase(dir)
+	}
+	origin, err := json.Marshal(originInfo)
+	if err != nil {
+		return nil, ScanSummary{}, nil, codedError(ErrorCodeSkillInvalid, "encode skill origin", err)
+	}
+	findings := append([]string(nil), result.Findings...)
+	validation, err := json.Marshal(findings)
+	if err != nil {
+		return nil, ScanSummary{}, nil, codedError(ErrorCodeSkillInvalid, "encode skill findings", err)
+	}
+	requested := []string{}
+	if scanned.Manifest != nil {
+		requested = append(requested, scanned.Manifest.AllowedTools...)
+	}
+	requestedJSON, err := json.Marshal(requested)
+	if err != nil {
+		return nil, ScanSummary{}, nil, codedError(ErrorCodeSkillInvalid, "encode requested capabilities", err)
+	}
+	id := scope + "/" + scanned.Name + "@" + scanned.Digest[:shortDigestLen]
+	rec := &Record{
+		ID:         id,
+		Name:       scanned.Name,
+		Origin:     string(origin),
+		Digest:     scanned.Digest,
+		State:      StateQuarantined,
+		Validation: string(validation),
+		Requested:  string(requestedJSON),
+		Granted:    "[]",
+	}
+	return rec, ScanSummary{
+		ID:     id,
+		Digest: scanned.Digest,
+		Valid:  len(findings) == 0,
+	}, findings, nil
+}
+
+func (e *Engine) AcceptAndSupersede(ctx context.Context, id, expectedDigest string, grants []string, taintSource string) (string, error) {
+	_, _, encoded, _, err := e.prepareAccept(ctx, id, expectedDigest, grants, false)
+	if err != nil {
+		return "", err
+	}
+	var superseded []string
+	if superseder, ok := e.registry.(interface {
+		AcceptAndSupersede(ctx context.Context, id, digest, granted, taintSource string) ([]string, error)
+	}); ok {
+		superseded, err = superseder.AcceptAndSupersede(ctx, id, expectedDigest, encoded, taintSource)
+	} else {
+		superseded, err = e.registry.AcceptSkill(ctx, id, expectedDigest, encoded, taintSource)
+	}
+	if err != nil {
+		return "", err
+	}
+	_ = e.finishAccept(ctx, id, expectedDigest, superseded)
+	if len(superseded) > 0 {
+		return superseded[0], nil
+	}
+	return "", nil
+}
+
+func (e *Engine) RetireSkill(ctx context.Context, id, reason string) error {
+	if ctx == nil {
+		return errNilArgument("ctx")
+	}
+	if strings.TrimSpace(id) == "" {
+		return Errorf(ErrorCodeInvalidArgument, "skill id must not be empty")
+	}
+	if retirer, ok := e.registry.(interface {
+		RetireSkill(ctx context.Context, id, reason string) error
+	}); ok {
+		if err := retirer.RetireSkill(ctx, id, reason); err != nil {
+			return err
+		}
+	} else if err := e.registry.DisableSkill(ctx, id); err != nil {
+		return err
+	}
+	e.evict(id)
+	return nil
+}
+
+func (e *Engine) RestoreSkill(ctx context.Context, disableID, restoreID, expectedRestoreDigest, reason string) error {
+	if ctx == nil {
+		return errNilArgument("ctx")
+	}
+	if restoreID != "" {
+		rec, err := e.registry.Get(ctx, restoreID)
+		if err != nil {
+			return err
+		}
+		if expectedRestoreDigest != "" && rec.Digest != expectedRestoreDigest {
+			return Errorf(ErrorCodeSkillDigestChanged, "restore skill digest mismatch")
+		}
+		origin, err := parseLocalOrigin(rec.Origin)
+		if err != nil {
+			return Errorf(ErrorCodeSkillInvalid, "restore skill origin is not valid")
+		}
+		res := ScanDir(ctx, origin.Root, origin.Scope)
+		if res.Err != nil || len(res.Findings) > 0 || res.Scanned == nil || res.Scanned.Digest != rec.Digest {
+			return Errorf(ErrorCodeSkillDigestChanged, "restore skill on disk failed digest verification")
+		}
+	}
+	restorer, ok := e.registry.(interface {
+		RestoreSkill(ctx context.Context, disableID, restoreID, expectedRestoreDigest, reason string) error
+	})
+	if !ok {
+		return Errorf(ErrorCodeSkillUnavailable, "skill store does not support restore")
+	}
+	if err := restorer.RestoreSkill(ctx, disableID, restoreID, expectedRestoreDigest, reason); err != nil {
+		return err
+	}
+	if disableID != "" {
+		e.evict(disableID)
+	}
+	if restoreID != "" {
+		e.evict(restoreID)
+		e.indexOne(ctx, restoreID, expectedRestoreDigest)
+	}
+	return nil
+}
+
 func validOptionalSingleLine(value string, maxRunes int) bool {
 	if !utf8.ValidString(value) || utf8.RuneCountInString(value) > maxRunes {
 		return false

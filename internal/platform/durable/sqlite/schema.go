@@ -456,6 +456,101 @@ WHERE (state IN ('opening', 'pending') AND (delivery_message_id <> '' OR channel
    OR (delivery_closed = 0 AND delivery_message_id <> '');
 `
 
+const selfImproveApprovalKindStepVersion = 75
+
+const selfImproveApprovalKindStepSQL = `
+CREATE TABLE durable_approval_card_v75 (
+    token_id              TEXT PRIMARY KEY,
+    approval_id           TEXT NOT NULL UNIQUE,
+    kind                  TEXT NOT NULL DEFAULT 'turn' CHECK (kind IN ('turn','pairing','device_grant','self_improve')),
+    risk_class            TEXT NOT NULL DEFAULT '' CHECK (risk_class IN ('','read','change','trust_grant','destructive')),
+    fresh_approval        INTEGER NOT NULL DEFAULT 0 CHECK (fresh_approval IN (0, 1)),
+    run_key               TEXT REFERENCES durable_run(key) ON DELETE CASCADE,
+    signal_name           TEXT NOT NULL,
+    session_id            TEXT NOT NULL,
+    turn_id               TEXT NOT NULL,
+    tool_name             TEXT NOT NULL,
+    tool_version          TEXT NOT NULL,
+    arguments_digest      TEXT NOT NULL CHECK (length(arguments_digest) = 64),
+    preview_digest        TEXT NOT NULL DEFAULT '' CHECK (preview_digest = '' OR length(preview_digest) = 64),
+    requester_principal   TEXT NOT NULL,
+    requester_class       TEXT NOT NULL CHECK (requester_class IN ('owner','trusted','public')),
+    persona_id            TEXT NOT NULL,
+    channel               TEXT NOT NULL CHECK (channel IN ('discord','telegram','http','app')),
+    account_name          TEXT NOT NULL DEFAULT '',
+    owner_actor           TEXT NOT NULL DEFAULT '',
+    scope_a               TEXT NOT NULL DEFAULT '',
+    scope_b               TEXT NOT NULL DEFAULT '',
+    requester_dest_json   TEXT NOT NULL DEFAULT '',
+    delivery_channel      TEXT NOT NULL DEFAULT '',
+    delivery_message_id   TEXT NOT NULL DEFAULT '',
+    delivery_closed       INTEGER NOT NULL DEFAULT 0 CHECK (delivery_closed IN (0, 1)),
+    is_document           INTEGER NOT NULL DEFAULT 0 CHECK (is_document IN (0, 1)),
+    card_text             TEXT NOT NULL,
+    card_entities_json    TEXT NOT NULL DEFAULT '',
+    full_arguments_text   TEXT CHECK (full_arguments_text IS NULL OR length(CAST(full_arguments_text AS BLOB)) <= 262144),
+    reason_code           TEXT NOT NULL DEFAULT '',
+    taint_source          TEXT NOT NULL DEFAULT '',
+    standing_allowed      INTEGER NOT NULL DEFAULT 0 CHECK (standing_allowed IN (0, 1)),
+    standing_ttl_ns       INTEGER NOT NULL DEFAULT 0 CHECK (standing_ttl_ns >= 0),
+    scoped_grant_key      TEXT NOT NULL DEFAULT '',
+    scoped_grant_label    TEXT NOT NULL DEFAULT '',
+    state                 TEXT NOT NULL CHECK (state IN ('opening','pending','resolved','expired','cancelled')),
+    decision              TEXT NOT NULL DEFAULT '' CHECK (decision IN ('','approved','allowed_for','allowed_scoped','rejected')),
+    resolved_by           TEXT NOT NULL DEFAULT '',
+    resolved_surface      TEXT NOT NULL DEFAULT '',
+    resolved_device_label TEXT NOT NULL DEFAULT '',
+    created_at            TEXT NOT NULL,
+    expires_at            TEXT NOT NULL,
+    resolved_at           TEXT NOT NULL DEFAULT '',
+    CHECK ((kind = 'turn') = (run_key IS NOT NULL)),
+    CHECK (NOT (standing_allowed = 1 AND scoped_grant_key <> '')),
+    CHECK ((state = 'resolved') = (decision <> ''))
+);
+
+INSERT INTO durable_approval_card_v75 (
+    token_id, approval_id, kind, risk_class, fresh_approval, run_key, signal_name, session_id, turn_id,
+    tool_name, tool_version, arguments_digest, preview_digest,
+    requester_principal, requester_class, persona_id,
+    channel, account_name, owner_actor, scope_a, scope_b,
+    requester_dest_json, delivery_channel, delivery_message_id,
+    delivery_closed, is_document, card_text, card_entities_json,
+    full_arguments_text, reason_code, taint_source,
+    standing_allowed, standing_ttl_ns, scoped_grant_key, scoped_grant_label,
+    state, decision, resolved_by, resolved_surface, resolved_device_label,
+    created_at, expires_at, resolved_at
+)
+SELECT
+    token_id, approval_id, kind, risk_class, fresh_approval, run_key, signal_name, session_id, turn_id,
+    tool_name, tool_version, arguments_digest, preview_digest,
+    requester_principal, requester_class, persona_id,
+    channel, account_name, owner_actor, scope_a, scope_b,
+    requester_dest_json, delivery_channel, delivery_message_id,
+    delivery_closed, is_document, card_text, card_entities_json,
+    full_arguments_text, reason_code, taint_source,
+    standing_allowed, standing_ttl_ns, scoped_grant_key, scoped_grant_label,
+    state, decision, resolved_by, resolved_surface, resolved_device_label,
+    created_at, expires_at, resolved_at
+FROM durable_approval_card;
+
+DROP TABLE durable_approval_card;
+ALTER TABLE durable_approval_card_v75 RENAME TO durable_approval_card;
+
+CREATE INDEX durable_approval_card_run_idx
+    ON durable_approval_card(run_key, state);
+
+CREATE INDEX durable_approval_card_pending_idx
+    ON durable_approval_card(state, expires_at)
+    WHERE state IN ('opening', 'pending');
+
+CREATE INDEX durable_approval_card_session_idx
+    ON durable_approval_card(session_id, created_at DESC);
+
+CREATE INDEX durable_approval_card_unclosed_idx
+    ON durable_approval_card(delivery_closed)
+    WHERE delivery_closed = 0 AND state IN ('resolved', 'expired', 'cancelled') AND delivery_message_id <> '';
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "durable",
@@ -472,6 +567,11 @@ func Schema() dbsqlite.SchemaOwner {
 			{
 				Version: multiSurfaceDeliveryStepVersion,
 				SQL:     multiSurfaceDeliveryStepSQL,
+			},
+			{
+				Version:            selfImproveApprovalKindStepVersion,
+				SQL:                selfImproveApprovalKindStepSQL,
+				DisableForeignKeys: true,
 			},
 		},
 	}

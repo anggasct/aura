@@ -392,7 +392,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			sessionID:         req.SessionID,
 			toolImages:        toolImages,
 		}
-		if req.Origin == turn.OriginProactive {
+		if req.Origin == turn.OriginProactive || req.Origin == turn.OriginSelfImprove {
 			extra.knowledgeScope = nil
 			extra.restriction = &turn.ToolRestriction{}
 		}
@@ -433,13 +433,22 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			yield(turn.Event{}, err)
 			return
 		}
-		budgetPool := resolveTurnBudgetPool(req.BudgetPool, req.Origin)
+		existingAttr, hasExistingAttr := usage.AttributionFromContext(runCtx)
+		var existingPtr *usage.Attribution
+		if hasExistingAttr {
+			existingPtr = &existingAttr
+		}
+		budgetPool := resolveTurnBudgetPoolWithParent(req.BudgetPool, req.Origin, existingPtr)
+		scopeKey := req.BudgetScopeKey
+		if scopeKey == "" && hasExistingAttr {
+			scopeKey = existingAttr.ScopeKey
+		}
 		runCtx = usage.WithAttribution(runCtx, &usage.Attribution{
 			AgentID:        definition.ID,
 			PrincipalID:    req.PrincipalID,
 			PrincipalClass: string(req.PrincipalClass),
 			BudgetPool:     budgetPool,
-			ScopeKey:       req.BudgetScopeKey,
+			ScopeKey:       scopeKey,
 		})
 		capability := x.lookupCapabilities(modelName, resolvedModel)
 		runCtx = withTurnVisionSupported(runCtx, x.lookupVisionSupported(modelName, resolvedModel))
@@ -666,8 +675,22 @@ func resolveTurnBudgetPool(requested string, origin turn.Origin) string {
 	if requested != "" {
 		return requested
 	}
-	if origin == turn.OriginProactive {
+	switch origin {
+	case turn.OriginProactive:
 		return usage.PoolProactive
+	case turn.OriginSelfImprove:
+		return usage.PoolSelfImprovement
+	default:
+		return usage.PoolChat
+	}
+}
+
+func resolveTurnBudgetPoolWithParent(requested string, origin turn.Origin, parent *usage.Attribution) string {
+	if requested != "" || origin == turn.OriginProactive || origin == turn.OriginSelfImprove {
+		return resolveTurnBudgetPool(requested, origin)
+	}
+	if parent != nil && parent.BudgetPool != "" {
+		return parent.BudgetPool
 	}
 	return usage.PoolChat
 }
@@ -675,14 +698,23 @@ func resolveTurnBudgetPool(requested string, origin turn.Origin) string {
 func (x *Executor) buildLoopWithModel(ctx context.Context, sessionService *SessionService, callRunner *toolCallRunner, definition *auraagent.Definition, modelDefID string, model llm.LLM, recallAttached bool, ownerContext string, extra *turnContext, stream bool) (*turnLoop, error) {
 	if x.ledger != nil {
 		access := turnAccessFromContext(ctx)
-		budgetPool := resolveTurnBudgetPool(access.budgetPool, access.origin)
+		existingAttr, hasExistingAttr := usage.AttributionFromContext(ctx)
+		var existingPtr *usage.Attribution
+		if hasExistingAttr {
+			existingPtr = &existingAttr
+		}
+		budgetPool := resolveTurnBudgetPoolWithParent(access.budgetPool, access.origin, existingPtr)
+		scopeKey := access.budgetScopeKey
+		if scopeKey == "" && hasExistingAttr {
+			scopeKey = existingAttr.ScopeKey
+		}
 		resolvedID := cmp.Or(modelDefID, x.modelDefinitionID)
 		wrapped, werr := usage.NewBudgeted(model, x.ledger, resolvedID, &usage.Attribution{
 			AgentID:        definition.ID,
 			PrincipalID:    access.principalID,
 			PrincipalClass: string(access.class),
 			BudgetPool:     budgetPool,
-			ScopeKey:       access.budgetScopeKey,
+			ScopeKey:       scopeKey,
 		}, x.logger)
 		if werr != nil {
 			return nil, fmt.Errorf("wrap model with budget: %w", werr)

@@ -22,9 +22,10 @@ CREATE TABLE IF NOT EXISTS schema_migration (
 );`
 
 type Migration struct {
-	Version int
-	Owner   string
-	SQL     string
+	Version            int
+	Owner              string
+	SQL                string
+	DisableForeignKeys bool
 }
 
 func Migrate(ctx context.Context, db *sql.DB, history []Migration) error {
@@ -132,6 +133,10 @@ func applyMigration(ctx context.Context, db *sql.DB, m Migration) error {
 		return Classify(fmt.Errorf("read migration %d state: %w", m.Version, err))
 	}
 
+	if m.DisableForeignKeys {
+		return applyMigrationWithoutForeignKeys(ctx, db, m, checksum)
+	}
+
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return Classify(fmt.Errorf("begin migration %d: %w", m.Version, err))
@@ -148,4 +153,60 @@ func applyMigration(ctx context.Context, db *sql.DB, m Migration) error {
 		return Classify(fmt.Errorf("record migration %d: %w", m.Version, err))
 	}
 	return Classify(tx.Commit())
+}
+
+func applyMigrationWithoutForeignKeys(ctx context.Context, db *sql.DB, m Migration, checksum string) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return Classify(fmt.Errorf("acquire connection for migration %d: %w", m.Version, err))
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`)
+		_ = conn.Close()
+	}()
+
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return Classify(fmt.Errorf("disable foreign keys for migration %d: %w", m.Version, err))
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return Classify(fmt.Errorf("begin migration %d: %w", m.Version, err))
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, m.SQL); err != nil {
+		return Classify(fmt.Errorf("apply migration %d: %w", m.Version, err))
+	}
+	if err := verifyForeignKeyIntegrity(ctx, tx, m.Version); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO schema_migration (version, owner, checksum, applied_at) VALUES (?, ?, ?, ?)`,
+		m.Version, m.Owner, checksum, time.Now().UTC().Format(time.RFC3339Nano),
+	); err != nil {
+		return Classify(fmt.Errorf("record migration %d: %w", m.Version, err))
+	}
+	return Classify(tx.Commit())
+}
+
+func verifyForeignKeyIntegrity(ctx context.Context, tx *sql.Tx, version int) error {
+	rows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		return Classify(fmt.Errorf("foreign key check for migration %d: %w", version, err))
+	}
+	defer func() { _ = rows.Close() }()
+	if rows.Next() {
+		var table, parent string
+		var rowid, fkid sql.NullInt64
+		if scanErr := rows.Scan(&table, &rowid, &parent, &fkid); scanErr != nil {
+			return Classify(fmt.Errorf("scan foreign key check for migration %d: %w", version, scanErr))
+		}
+		return fault.New(ErrorCodeConstraintForeignKey,
+			fmt.Sprintf("migration %d failed foreign key integrity check on table %q referencing %q", version, table, parent))
+	}
+	if err := rows.Err(); err != nil {
+		return Classify(fmt.Errorf("iterate foreign key check for migration %d: %w", version, err))
+	}
+	return nil
 }
