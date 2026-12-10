@@ -1100,6 +1100,137 @@ func TestLSPAbsoluteWorkspaceAndUnconfinedMode(t *testing.T) {
 	}
 }
 
+func TestLSPUnconfinedInfersProjectRootForAbsoluteFileWithoutWorkspace(t *testing.T) {
+	wsReal, _ := setupLSPWorkspace(t)
+
+	projectDir := t.TempDir()
+	projectReal, err := filepath.EvalSymlinks(projectDir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(project): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(projectReal, "go.mod"), []byte("module example.com/proj\n\ngo 1.26\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(projectReal, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatalf("write project main.go: %v", err)
+	}
+	nestedDir := filepath.Join(projectReal, "pkg", "sub")
+	if err := os.MkdirAll(nestedDir, 0o700); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	nestedFile := filepath.Join(nestedDir, "handler.go")
+	if err := os.WriteFile(nestedFile, []byte("package sub\n\nfunc Handle() {}\n"), 0o600); err != nil {
+		t.Fatalf("write handler.go: %v", err)
+	}
+
+	plainDir := t.TempDir()
+	plainReal, err := filepath.EvalSymlinks(plainDir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(plain): %v", err)
+	}
+	plainFile := filepath.Join(plainReal, "main.go")
+	if err := os.WriteFile(plainFile, []byte("package plain\n\nfunc Run() {}\n"), 0o600); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+
+	var observedWorkspaces []string
+	var wsMu sync.Mutex
+	var unconfinedStarts atomic.Int32
+	unconfinedStarter := func(ctx context.Context, p *Profile, executable, wsRoot string, c *Config) (StdioTransport, error) {
+		wsMu.Lock()
+		observedWorkspaces = append(observedWorkspaces, wsRoot)
+		wsMu.Unlock()
+		return startFakeLSPServer(wsRoot, fakeLSPBehavior{}, &unconfinedStarts)(ctx, p, executable, wsRoot, c)
+	}
+
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.RequestTimeout = configkit.Duration(2 * time.Second)
+	allowUnconfined := true
+	mgr, err := NewManager(t.Context(), &ManagerOptions{
+		Config:            cfg,
+		Workspace:         wsReal,
+		Starter:           startFakeLSPServer(wsReal, fakeLSPBehavior{}, nil),
+		UnconfinedStarter: unconfinedStarter,
+		Resolver:          func(_ *Profile) (string, error) { return "/usr/bin/gopls", nil },
+		Unconfined: func(_ context.Context, _ principal.Class, _ turn.Origin) bool {
+			return allowUnconfined
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+
+	res, err := mgr.Query(t.Context(), &QueryRequest{
+		OwnerID:        "owner-1",
+		SessionID:      "s1",
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Operation:      OpDefinition,
+		File:           nestedFile,
+		Line:           1,
+		Column:         1,
+	})
+	if err != nil {
+		t.Fatalf("unconfined absolute file without workspace failed: %v", err)
+	}
+	if res.Language != "go" || len(res.Locations) == 0 {
+		t.Fatalf("unexpected query result: %+v", res)
+	}
+
+	plainRes, err := mgr.Query(t.Context(), &QueryRequest{
+		OwnerID:        "owner-1",
+		SessionID:      "s1",
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Operation:      OpDefinition,
+		File:           plainFile,
+		Line:           1,
+		Column:         1,
+	})
+	if err != nil {
+		t.Fatalf("unconfined absolute file without marker failed: %v", err)
+	}
+	if plainRes.Language != "go" || len(plainRes.Locations) == 0 {
+		t.Fatalf("unexpected plain query result: %+v", plainRes)
+	}
+
+	wsMu.Lock()
+	gotWS := slices.Clone(observedWorkspaces)
+	wsMu.Unlock()
+	if len(gotWS) != 2 || gotWS[0] != projectReal || gotWS[1] != plainReal {
+		t.Fatalf("observed workspaces = %v, want [%s %s]", gotWS, projectReal, plainReal)
+	}
+
+	if _, err := mgr.Query(t.Context(), &QueryRequest{
+		OwnerID:        "owner-1",
+		SessionID:      "s1",
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Operation:      OpDefinition,
+		File:           projectReal + "/pkg/../pkg/sub/handler.go",
+		Line:           1,
+		Column:         1,
+	}); !fault.HasCode(err, ErrorCodePolicyDenied) {
+		t.Fatalf("parent traversal in absolute file err = %v, want policy_denied", err)
+	}
+
+	allowUnconfined = false
+	if _, err := mgr.Query(t.Context(), &QueryRequest{
+		OwnerID:        "owner-1",
+		SessionID:      "s1",
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Operation:      OpDefinition,
+		File:           nestedFile,
+		Line:           1,
+		Column:         1,
+	}); !fault.HasCode(err, ErrorCodePolicyDenied) {
+		t.Fatalf("confined caller with outside absolute file err = %v, want policy_denied", err)
+	}
+}
+
 func FuzzReadJSONRPCFrame(f *testing.F) {
 	f.Add([]byte("Content-Length: 2\r\n\r\n{}"))
 	f.Add([]byte("Content-Length: 99999999\r\n\r\n{}"))

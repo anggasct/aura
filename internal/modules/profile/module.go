@@ -1,9 +1,9 @@
 package profile
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
-	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"sync"
 	"time"
@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -139,7 +140,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	llm, producer, err := resolveProfilingLLM(ctx, deps.ModelConfig, deps.ModelRoutes, deps.Models)
+	llm, producer, defID, err := resolveProfilingLLM(ctx, deps.ModelConfig, deps.ModelRoutes, deps.Models)
 	if err != nil {
 		logger.WarnContext(ctx, "profile extraction unavailable", "component", "profile", "error", err)
 	}
@@ -149,7 +150,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	}
 	consCaller := deps.ConsolidationCaller
 	if consCaller == nil && llm != nil {
-		wrapped, ok, wrapErr := wrapConsolidationCaller(llm, producer, deps.ModelConfig, deps.UsageLedger, logger)
+		wrapped, ok, wrapErr := wrapConsolidationCaller(llm, producer, defID, deps.ModelConfig, deps.UsageLedger, logger)
 		if wrapErr != nil {
 			return nil, wrapErr
 		}
@@ -200,19 +201,19 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	return mod, nil
 }
 
-func resolveProfilingLLM(ctx context.Context, models model.Config, routes model.Routes, source ModelSource) (aurallm.LLM, ModelProducer, error) {
+func resolveProfilingLLM(ctx context.Context, models model.Config, routes model.Routes, source ModelSource) (aurallm.LLM, ModelProducer, string, error) {
 	if source == nil {
-		return nil, ModelProducer{}, nil
+		return nil, ModelProducer{}, "", nil
 	}
-	producer, err := ResolveProducer(models, routes)
+	producer, defID, err := ResolveProducerAndDefinition(models, routes)
 	if err != nil {
-		return nil, ModelProducer{}, err
+		return nil, ModelProducer{}, "", err
 	}
 	llm, err := source.LLM(ctx, ProfilingRole(models))
 	if err != nil {
-		return nil, ModelProducer{}, err
+		return nil, ModelProducer{}, "", err
 	}
-	return llm, producer, nil
+	return llm, producer, defID, nil
 }
 
 func (m *Module) Bindings() []operation.Binding {
@@ -314,19 +315,20 @@ func ResolveConsolidationCaller(
 	if models == nil {
 		return nil, false, nil
 	}
-	llm, producer, err := resolveProfilingLLM(ctx, modelCfg, routes, models)
+	llm, producer, defID, err := resolveProfilingLLM(ctx, modelCfg, routes, models)
 	if err != nil {
 		return nil, false, err
 	}
 	if llm == nil {
 		return nil, false, nil
 	}
-	return wrapConsolidationCaller(llm, producer, modelCfg, ledger, logger)
+	return wrapConsolidationCaller(llm, producer, defID, modelCfg, ledger, logger)
 }
 
 func wrapConsolidationCaller(
 	llm aurallm.LLM,
 	producer ModelProducer,
+	defID string,
 	modelCfg model.Config,
 	ledger *platformusage.Ledger,
 	logger *slog.Logger,
@@ -336,7 +338,7 @@ func wrapConsolidationCaller(
 	}
 	consLLM := llm
 	if ledger != nil {
-		budgeted, err := platformusage.NewBudgeted(llm, ledger, ProfilingRole(modelCfg), &platformusage.Attribution{
+		budgeted, err := platformusage.NewBudgeted(llm, ledger, cmp.Or(defID, ProfilingRole(modelCfg)), &platformusage.Attribution{
 			BudgetPool:     platformusage.PoolProactive,
 			PrincipalID:    principal.OwnerID,
 			PrincipalClass: string(principal.ClassOwner),

@@ -76,26 +76,32 @@ func ProfilingRole(models model.Config) string {
 }
 
 func ResolveProducer(models model.Config, routes model.Routes) (ModelProducer, error) {
+	producer, _, err := ResolveProducerAndDefinition(models, routes)
+	return producer, err
+}
+
+func ResolveProducerAndDefinition(models model.Config, routes model.Routes) (ModelProducer, string, error) {
 	role := ProfilingRole(models)
 	route, ok := routes[role]
 	if !ok {
-		return ModelProducer{}, fault.New(ErrorCodeProfileUnavailable, fmt.Sprintf("profiling route %q is not configured", role))
+		return ModelProducer{}, "", fault.New(ErrorCodeProfileUnavailable, fmt.Sprintf("profiling route %q is not configured", role))
 	}
 	if len(route.Candidates) == 0 {
-		return ModelProducer{}, fault.New(ErrorCodeProfileUnavailable, fmt.Sprintf("profiling route %q names no candidate", role))
+		return ModelProducer{}, "", fault.New(ErrorCodeProfileUnavailable, fmt.Sprintf("profiling route %q names no candidate", role))
 	}
-	definition, ok := models.Definitions[route.Candidates[0]]
+	defID := route.Candidates[0]
+	definition, ok := models.Definitions[defID]
 	if !ok {
-		return ModelProducer{}, fault.New(ErrorCodeProfileUnavailable, fmt.Sprintf("profiling candidate %q is not defined", route.Candidates[0]))
+		return ModelProducer{}, "", fault.New(ErrorCodeProfileUnavailable, fmt.Sprintf("profiling candidate %q is not defined", defID))
 	}
 	resolved, err := models.ResolveDefinition(&definition)
 	if err != nil {
-		return ModelProducer{}, fault.Wrap(ErrorCodeProfileUnavailable, fmt.Sprintf("profiling candidate %q cannot be resolved", route.Candidates[0]), err)
+		return ModelProducer{}, "", fault.Wrap(ErrorCodeProfileUnavailable, fmt.Sprintf("profiling candidate %q cannot be resolved", defID), err)
 	}
 	if strings.TrimSpace(resolved.Protocol) == "" || strings.TrimSpace(definition.Model) == "" {
-		return ModelProducer{}, fault.New(ErrorCodeProfileUnavailable, fmt.Sprintf("profiling candidate %q carries no identity", route.Candidates[0]))
+		return ModelProducer{}, "", fault.New(ErrorCodeProfileUnavailable, fmt.Sprintf("profiling candidate %q carries no identity", defID))
 	}
-	return ModelProducer{Provider: resolved.Protocol, Model: definition.Model}, nil
+	return ModelProducer{Provider: resolved.Protocol, Model: definition.Model}, defID, nil
 }
 
 type llmCaller struct {
