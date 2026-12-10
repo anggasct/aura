@@ -1120,6 +1120,12 @@
         "proactive_monthly_budget_micros": {
           "type": "integer"
         },
+        "self_improvement_daily_budget_micros": {
+          "type": "integer"
+        },
+        "self_improvement_monthly_budget_micros": {
+          "type": "integer"
+        },
         "reservation_ttl": {
           "type": "string",
           "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
