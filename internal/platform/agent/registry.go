@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/tools"
@@ -15,27 +16,58 @@ import (
 
 var validID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
+type InstructionOverlay struct {
+	RevisionID  string
+	OverlayText string
+	UpdatedAt   time.Time
+}
+
 type Registry struct {
+	mu               sync.RWMutex
 	definitions      []Definition
 	byID             map[string]int
+	baseInstructions map[string]string
+	overlays         map[string]InstructionOverlay
 	bundle           map[string]string
 	fallbackLanguage string
 }
 
 func newRegistry() *Registry {
-	return &Registry{byID: map[string]int{}}
+	return &Registry{
+		byID:             map[string]int{},
+		baseInstructions: map[string]string{},
+		overlays:         map[string]InstructionOverlay{},
+	}
 }
 
 func (r *Registry) upsert(definition *Definition) {
-	if index, ok := r.byID[definition.key()]; ok {
+	key := definition.key()
+	r.baseInstructions[key] = definition.Instructions
+	if index, ok := r.byID[key]; ok {
 		r.definitions[index] = *definition
 		return
 	}
-	r.byID[definition.key()] = len(r.definitions)
+	r.byID[key] = len(r.definitions)
 	r.definitions = append(r.definitions, *definition)
 }
 
+func composeInstructions(base, overlayText string) string {
+	trimmedOverlay := strings.TrimSpace(overlayText)
+	if trimmedOverlay == "" {
+		return base
+	}
+	if strings.TrimSpace(base) == "" {
+		return trimmedOverlay
+	}
+	return base + "\n\n" + trimmedOverlay
+}
+
 func (r *Registry) Lookup(id string) (Definition, bool) {
+	if r == nil {
+		return Definition{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	index, ok := r.byID[id]
 	if !ok {
 		return Definition{}, false
@@ -43,7 +75,97 @@ func (r *Registry) Lookup(id string) (Definition, bool) {
 	return r.definitions[index].clone(), true
 }
 
+func (r *Registry) BaseInstructions(id string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if _, ok := r.byID[id]; !ok {
+		return "", false
+	}
+	return r.baseInstructions[id], true
+}
+
+func (r *Registry) InstructionOverlayFor(id string) (InstructionOverlay, bool) {
+	if r == nil {
+		return InstructionOverlay{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ov, ok := r.overlays[id]
+	return ov, ok
+}
+
+func (r *Registry) ApplyInstructionOverlay(agentID string, overlay InstructionOverlay) (Definition, error) {
+	if r == nil {
+		return Definition{}, codedError(ErrorCodeDefinitionInvalid, "agent registry must not be nil")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	index, ok := r.byID[agentID]
+	if !ok {
+		return Definition{}, codedError(ErrorCodeNotFound, fmt.Sprintf("agent %q is not registered", agentID))
+	}
+	base := r.baseInstructions[agentID]
+	composed := composeInstructions(base, overlay.OverlayText)
+	if len(composed) > MaxSoulBytes {
+		return Definition{}, codedError(ErrorCodeDefinitionInvalid, fmt.Sprintf("agent %q effective instructions exceed %d bytes", agentID, MaxSoulBytes))
+	}
+	r.definitions[index].Instructions = composed
+	if strings.TrimSpace(overlay.OverlayText) == "" {
+		delete(r.overlays, agentID)
+	} else {
+		r.overlays[agentID] = overlay
+	}
+	return r.definitions[index].clone(), nil
+}
+
+func (r *Registry) ClearInstructionOverlay(agentID string) (Definition, error) {
+	if r == nil {
+		return Definition{}, codedError(ErrorCodeDefinitionInvalid, "agent registry must not be nil")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	index, ok := r.byID[agentID]
+	if !ok {
+		return Definition{}, codedError(ErrorCodeNotFound, fmt.Sprintf("agent %q is not registered", agentID))
+	}
+	r.definitions[index].Instructions = r.baseInstructions[agentID]
+	delete(r.overlays, agentID)
+	return r.definitions[index].clone(), nil
+}
+
+func (r *Registry) CloneWithInstructionOverlay(agentID string, overlay InstructionOverlay) (*Registry, Definition, error) {
+	if r == nil {
+		return nil, Definition{}, codedError(ErrorCodeDefinitionInvalid, "agent registry must not be nil")
+	}
+	r.mu.RLock()
+	clone := &Registry{
+		definitions:      make([]Definition, len(r.definitions)),
+		byID:             maps.Clone(r.byID),
+		baseInstructions: maps.Clone(r.baseInstructions),
+		overlays:         maps.Clone(r.overlays),
+		bundle:           maps.Clone(r.bundle),
+		fallbackLanguage: r.fallbackLanguage,
+	}
+	for i := range r.definitions {
+		clone.definitions[i] = r.definitions[i].clone()
+	}
+	r.mu.RUnlock()
+	def, err := clone.ApplyInstructionOverlay(agentID, overlay)
+	if err != nil {
+		return nil, Definition{}, err
+	}
+	return clone, def, nil
+}
+
 func (r *Registry) RecallScope(id string) ([]string, bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	index, ok := r.byID[id]
 	if !ok {
 		return nil, false
@@ -61,11 +183,20 @@ func (r *Registry) RecallScope(id string) ([]string, bool) {
 }
 
 func (r *Registry) Definitions() []Definition {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	result := make([]Definition, 0, len(r.definitions))
 	for i := range r.definitions {
 		result = append(result, r.definitions[i].clone())
 	}
 	return result
+}
+
+func (r *Registry) List() []Definition {
+	return r.Definitions()
 }
 
 func (r *Registry) Resolve(required []string, preferID *string) (Definition, error) {
@@ -76,6 +207,11 @@ func (r *Registry) Resolve(required []string, preferID *string) (Definition, err
 		}
 		return definition, nil
 	}
+	if r == nil {
+		return Definition{}, codedError(ErrorCodeResolutionFailed, "agent registry is nil")
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	best := -1
 	bestUnused := 0
 	for index := range r.definitions {
@@ -99,10 +235,13 @@ func (r *Registry) SpecialistsFor(coordinatorID string) []Definition {
 		return nil
 	}
 	coordID := cmp.Or(strings.TrimSpace(coordinatorID), DefaultID)
-	coord, ok := r.Lookup(coordID)
-	if !ok || coord.Audience != AudienceOwner {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	coordIdx, ok := r.byID[coordID]
+	if !ok || r.definitions[coordIdx].Audience != AudienceOwner {
 		return nil
 	}
+	coord := &r.definitions[coordIdx]
 	explicit := coord.HasExplicitDelegation()
 	out := make([]Definition, 0, len(r.definitions))
 	for i := range r.definitions {

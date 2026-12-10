@@ -34,6 +34,7 @@ const (
 	ApprovalKindTurn        = "turn"
 	ApprovalKindPairing     = "pairing"
 	ApprovalKindDeviceGrant = "device_grant"
+	ApprovalKindSelfImprove = "self_improve"
 
 	ApprovalRiskRead        = "read"
 	ApprovalRiskChange      = "change"

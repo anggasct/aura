@@ -46,6 +46,7 @@ const (
 	TaintSourceLegacy             TaintSource = "legacy"
 	TaintSourceTriggerPayload     TaintSource = "trigger_payload"
 	TaintSourceProactive          TaintSource = "proactive"
+	TaintSourceSelfImprove        TaintSource = "self_improve"
 	TaintSourceStaffClarification TaintSource = "staff_clarification"
 )
 
@@ -121,6 +122,8 @@ func (m TaintMark) label() string {
 		return "a trigger pre-check script payload"
 	case TaintSourceProactive:
 		return "a proactive background check"
+	case TaintSourceSelfImprove:
+		return "a self-improvement cycle"
 	case TaintSourceStaffClarification:
 		return "a specialist clarification question"
 	default:
@@ -188,6 +191,7 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceLegacy,
 		TaintSourceTriggerPayload,
 		TaintSourceProactive,
+		TaintSourceSelfImprove,
 		TaintSourceStaffClarification:
 		return true
 	default:
@@ -211,6 +215,7 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceVoiceTranscript,
 		TaintSourceTriggerPayload,
 		TaintSourceProactive,
+		TaintSourceSelfImprove,
 		TaintSourceStaffClarification:
 		return true
 	default:
@@ -265,6 +270,8 @@ func (r *TurnRequest) AdmissionTaint() (TaintMark, bool) {
 		return TaintMark{Source: TaintSourceOrigin}, true
 	case r.Origin == OriginProactive:
 		return TaintMark{Source: TaintSourceProactive}, true
+	case r.Origin == OriginSelfImprove:
+		return TaintMark{Source: TaintSourceSelfImprove}, true
 	case !authoredInputOrigin(r.Origin):
 		return TaintMark{Source: TaintSourceOrigin, Detail: boundedDetail(string(r.Origin))}, true
 	case r.UntrustedContext != nil:

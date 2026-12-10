@@ -215,6 +215,60 @@ CREATE INDEX workflow_run_goal_completion_idx
 
 const goalWorkflowStepVersion = 62
 
+const selfImproveWorkflowStepVersion = 74
+
+const selfImproveWorkflowStepSQL = `
+ALTER TABLE workflow_definition
+    ADD COLUMN retired_at TEXT;
+
+ALTER TABLE workflow_definition
+    ADD COLUMN retired_reason TEXT NOT NULL DEFAULT ''
+    CHECK (length(retired_reason) <= 512);
+
+CREATE TABLE workflow_approval_v74 (
+    definition_id TEXT NOT NULL,
+    definition_version INTEGER NOT NULL,
+    spec_sha256 TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('installed','proposal','routine','goal','self_improve')),
+    agent_id TEXT,
+    approver_id TEXT NOT NULL,
+    proposal_id TEXT REFERENCES workflow_proposal(id),
+    source_definition_id TEXT,
+    source_definition_version INTEGER,
+    goal_id TEXT,
+    self_improve_proposal_id TEXT NOT NULL DEFAULT '',
+    tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0,1)),
+    persona_pins TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(persona_pins)),
+    approved_at TEXT NOT NULL,
+    PRIMARY KEY (definition_id, definition_version),
+    FOREIGN KEY (definition_id, definition_version) REFERENCES workflow_definition(id, version) ON DELETE RESTRICT,
+    CHECK ((kind = 'proposal') = (proposal_id IS NOT NULL)),
+    CHECK ((kind = 'routine') = (source_definition_id IS NOT NULL AND source_definition_version IS NOT NULL)),
+    CHECK ((kind = 'goal') = (goal_id IS NOT NULL AND length(trim(goal_id)) > 0)),
+    CHECK ((kind = 'self_improve') = (self_improve_proposal_id != ''))
+);
+
+INSERT INTO workflow_approval_v74 (
+    definition_id, definition_version, spec_sha256, kind, agent_id, approver_id,
+    proposal_id, source_definition_id, source_definition_version, goal_id,
+    self_improve_proposal_id, tainted, persona_pins, approved_at
+)
+SELECT
+    definition_id, definition_version, spec_sha256, kind, agent_id, approver_id,
+    proposal_id, source_definition_id, source_definition_version, goal_id,
+    '', tainted, persona_pins, approved_at
+FROM workflow_approval;
+
+DROP TABLE workflow_approval;
+ALTER TABLE workflow_approval_v74 RENAME TO workflow_approval;
+
+CREATE TRIGGER workflow_approval_persona_pins_immutable
+BEFORE UPDATE OF persona_pins ON workflow_approval
+BEGIN
+    SELECT RAISE(ABORT, 'workflow_approval.persona_pins is immutable');
+END;
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "workflow",
@@ -224,6 +278,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: personaPinsStepVersion, SQL: personaPinsStepSQL},
 			{Version: stepLabelsStepVersion, SQL: stepLabelsStepSQL},
 			{Version: goalWorkflowStepVersion, SQL: goalWorkflowStepSQL},
+			{Version: selfImproveWorkflowStepVersion, SQL: selfImproveWorkflowStepSQL, DisableForeignKeys: true},
 		},
 	}
 }

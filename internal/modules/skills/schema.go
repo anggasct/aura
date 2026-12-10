@@ -29,12 +29,28 @@ const acceptedTaintStepSQL = `
 ALTER TABLE skill_package ADD COLUMN accepted_taint_source TEXT;
 `
 
+const activationStatsStepVersion = 73
+
+const activationStatsStepSQL = `
+ALTER TABLE skill_package
+    ADD COLUMN activation_count INTEGER NOT NULL DEFAULT 0
+    CHECK (activation_count >= 0);
+
+ALTER TABLE skill_package
+    ADD COLUMN last_activated_at TEXT;
+
+ALTER TABLE skill_package
+    ADD COLUMN retired_reason TEXT NOT NULL DEFAULT ''
+    CHECK (length(retired_reason) <= 512);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "skills",
 		SQL:  schemaSQL,
 		Steps: []sqlite.Step{
 			{Version: acceptedTaintStepVersion, SQL: acceptedTaintStepSQL},
+			{Version: activationStatsStepVersion, SQL: activationStatsStepSQL},
 		},
 	}
 }

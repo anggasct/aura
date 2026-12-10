@@ -118,7 +118,7 @@ func workflowTrustLabel(kind ApprovalKind) (approval.TrustLabel, error) {
 	switch kind {
 	case ApprovalInstalled:
 		return approval.TrustTrustedConfiguration, nil
-	case ApprovalProposal, ApprovalRoutine, ApprovalGoal:
+	case ApprovalProposal, ApprovalRoutine, ApprovalGoal, ApprovalSelfImprove:
 		return approval.TrustDerivedUntrusted, nil
 	default:
 		return "", codedError(ErrorCodeApprovalMissing, "workflow approval has no known kind")

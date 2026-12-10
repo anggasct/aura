@@ -113,6 +113,8 @@ usage:
   monthly_budget_micros: 200000000
   proactive_daily_budget_micros: 1000000
   proactive_monthly_budget_micros: 20000000
+  self_improvement_daily_budget_micros: 1000000
+  self_improvement_monthly_budget_micros: 15000000
   reservation_ttl: 1h0m0s
 health:
   listen: 127.0.0.1:8281

@@ -46,14 +46,14 @@ func (m *scriptedBehaviorModel) requestText(i int) string {
 	return summarizeRequest(m.requests[i]).Text
 }
 
-func fakeBehaviorModels(t *testing.T, judgeReply string) (models behaviorModels, persona, judge *scriptedBehaviorModel) {
+func fakeBehaviorModels(t *testing.T, judgeReply string) (models *behaviorModels, persona, judge *scriptedBehaviorModel) {
 	t.Helper()
 	persona = &scriptedBehaviorModel{reply: func(req *llm.LLMRequest) string {
 		return fmt.Sprintf("Hello visitor, this is answer %d.", len(req.Contents))
 	}}
 	judge = &scriptedBehaviorModel{reply: func(*llm.LLMRequest) string { return judgeReply }}
 	personaName, judgeName := "scripted-persona", "scripted-judge"
-	return behaviorModels{defaultModel: personaName, models: auramodel.Set{personaName: persona, judgeName: judge}, route: func(route string) (string, error) {
+	return &behaviorModels{defaultModel: personaName, models: auramodel.Set{personaName: persona, judgeName: judge}, route: func(route string) (string, error) {
 		if route == auraagent.DefaultEvalJudgeRoute {
 			return judgeName, nil
 		}
@@ -90,7 +90,7 @@ func mustPersonaEvalStore(t *testing.T, cfg string) *personaeval.SQLiteStore {
 	return evalStore
 }
 
-func mustBehaviorService(t *testing.T, evalStore personaeval.Store, models behaviorModels) *personaeval.Service {
+func mustBehaviorService(t *testing.T, evalStore personaeval.Store, models *behaviorModels) *personaeval.Service {
 	t.Helper()
 	svc, err := personaeval.NewService(&personaeval.ServiceDeps{
 		Store:    evalStore,

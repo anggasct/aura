@@ -60,6 +60,8 @@ func (h *agentHarness) reapprove(t *testing.T, kind ApprovalKind, pins map[strin
 		approval.SourceDefinitionID, approval.SourceDefinitionVersion = "source", 1
 	case ApprovalGoal:
 		approval.GoalID = "goal-" + h.spec.ID
+	case ApprovalSelfImprove:
+		approval.SelfImproveProposalID = "si-" + h.spec.ID
 	case ApprovalInstalled:
 	}
 	if err := insertApproval(t.Context(), h.db, approval); err != nil {

@@ -134,7 +134,7 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 		if card.RunKey == "" || card.SignalName == "" {
 			return invalidArgument("turn approval card requires run_key and signal_name")
 		}
-	case durable.ApprovalKindPairing, durable.ApprovalKindDeviceGrant:
+	case durable.ApprovalKindPairing, durable.ApprovalKindDeviceGrant, durable.ApprovalKindSelfImprove:
 		if card.RunKey != "" {
 			return invalidArgument("out-of-turn approval card must not set run_key")
 		}

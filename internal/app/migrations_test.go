@@ -900,7 +900,7 @@ func incrementalSteps(t *testing.T) []sqlite.Migration {
 	var steps []sqlite.Migration
 	for _, owner := range Schemas() {
 		for _, step := range owner.SchemaSteps() {
-			steps = append(steps, sqlite.Migration{Version: step.Version, Owner: owner.SchemaName(), SQL: step.SQL})
+			steps = append(steps, sqlite.Migration{Version: step.Version, Owner: owner.SchemaName(), SQL: step.SQL, DisableForeignKeys: step.DisableForeignKeys})
 		}
 	}
 	slices.SortFunc(steps, func(a, b sqlite.Migration) int { return a.Version - b.Version })
@@ -1063,5 +1063,74 @@ func TestReplyTargetStepBackfillsAndConstrains(t *testing.T) {
 				t.Fatalf("stored targets differ: run %+v proposal %+v", want, got)
 			}
 		})
+	}
+}
+
+func TestFullDatabaseMigrationStep72Through75PreservesLiveChildRows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "full-v71-to-v75.db"), sqlite.Options{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	history := Migrations()
+	var pre72 []sqlite.Migration
+	for _, m := range history {
+		if m.Version < 72 {
+			pre72 = append(pre72, m)
+		}
+	}
+	if err := sqlite.Migrate(ctx, db, pre72); err != nil {
+		t.Fatalf("Migrate pre-72: %v", err)
+	}
+
+	digest := strings.Repeat("a", 64)
+	nonce := strings.Repeat("n", 32)
+	for _, stmt := range []string{
+		`INSERT INTO usage_reservation (id, invocation_id, attempt, model_definition_id, window_day, window_month, reserved_cost_micros, state, expires_at, created_at, updated_at, budget_pool, scope_key)
+		 VALUES ('res-1', 'inv-1', 1, 'primary', '2026-06-15', '2026-06', 100, 'settled', '2026-06-15T13:00:00Z', '2026-06-15T12:00:00Z', '2026-06-15T12:00:00Z', 'chat', '')`,
+		`INSERT INTO usage_entry (id, reservation_id, input_tokens, output_tokens, usage_json, cost_micros, accounting, price_version, recorded_at)
+		 VALUES ('ent-1', 'res-1', 10, 5, '{}', 100, 'reported', 'v1', '2026-06-15T12:00:00Z')`,
+		`INSERT INTO workflow_definition (id, version, goal, name, spec_json, spec_sha256, source, created_at)
+		 VALUES ('wf-1', 1, 'Flow goal', 'Flow', '{"id":"wf-1","version":1,"steps":[]}', 'sha-1', 'defined', '2026-06-15T12:00:00Z')`,
+		`INSERT INTO workflow_approval (definition_id, definition_version, spec_sha256, kind, approver_id, persona_pins, approved_at)
+		 VALUES ('wf-1', 1, 'sha-1', 'installed', 'owner', '{}', '2026-06-15T12:00:00Z')`,
+		`INSERT INTO durable_approval_card (token_id, approval_id, kind, risk_class, fresh_approval, run_key, signal_name, session_id, turn_id, tool_name, tool_version, arguments_digest, requester_principal, requester_class, persona_id, channel, card_text, state, created_at, expires_at)
+		 VALUES ('tok-1', 'appr-1', 'pairing', 'trust_grant', 1, NULL, '', 'sess-1', 'turn-1', 'app.pair', 'v1', '` + digest + `', 'owner', 'owner', 'main', 'app', 'Pair', 'pending', '2026-06-15T12:00:00Z', '2026-06-16T12:00:00Z')`,
+		`INSERT INTO durable_approval_delivery (id, token_id, surface, account_name, owner_actor, scope_a, scope_b, message_id, closed, created_at)
+		 VALUES ('del-1', 'tok-1', 'app', '', 'owner', 'dev-1', '', 'msg-1', 0, '2026-06-15T12:00:00Z')`,
+		`INSERT INTO app_device (id, owner_id, principal_id, principal_class, name, platform, public_key_alg, public_key_b64, capabilities_json, secret_sha256, paired_at, last_seen_at, idle_expires_at)
+		 VALUES ('abcdef123456', 'owner', 'owner', 'owner', 'Phone', 'ios', 'ed25519', 'cHVia2V5', '["chat"]', '` + digest + `', '2026-06-15T12:00:00Z', '2026-06-15T12:00:00Z', '2026-07-15T12:00:00Z')`,
+		`INSERT INTO app_approval_challenge (nonce, token_id, device_id, arguments_digest, expires_at)
+		 VALUES ('` + nonce + `', 'tok-1', 'abcdef123456', '` + digest + `', '2026-06-16T12:00:00Z')`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("seed pre-72 db: %v", err)
+		}
+	}
+
+	if err := sqlite.Migrate(ctx, db, history); err != nil {
+		t.Fatalf("Migrate full history (71->75): %v", err)
+	}
+
+	for _, tc := range []struct {
+		table string
+		want  int
+	}{
+		{"usage_entry", 1},
+		{"workflow_approval", 1},
+		{"durable_approval_delivery", 1},
+		{"app_approval_challenge", 1},
+	} {
+		var count int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+tc.table).Scan(&count); err != nil || count != tc.want {
+			t.Fatalf("%s count after v72..v75 = %d (%v), want %d", tc.table, count, err, tc.want)
+		}
+	}
+	var fkEnabled int
+	if err := db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fkEnabled); err != nil || fkEnabled != 1 {
+		t.Fatalf("PRAGMA foreign_keys = %d (%v), want 1", fkEnabled, err)
 	}
 }

@@ -127,7 +127,7 @@ func (x *Executor) WithholdableTools() []string {
 }
 
 func (x *Executor) ownerTurn(definition *auraagent.Definition, class principal.Class, origin turn.Origin) bool {
-	return class == principal.ClassOwner && definition.Audience == auraagent.AudienceOwner && origin != "" && origin != turn.OriginChild && origin != turn.OriginWorkflow && origin != turn.OriginProactive
+	return class == principal.ClassOwner && definition.Audience == auraagent.AudienceOwner && origin != "" && origin != turn.OriginChild && origin != turn.OriginWorkflow && origin != turn.OriginProactive && origin != turn.OriginSelfImprove
 }
 
 type planInput struct {

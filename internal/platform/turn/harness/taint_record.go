@@ -643,6 +643,7 @@ func isWholeTurnRequestSource(source turn.TaintSource) bool {
 		turn.TaintSourceKnowledgeScope,
 		turn.TaintSourceTriggerPayload,
 		turn.TaintSourceProactive,
+		turn.TaintSourceSelfImprove,
 		turn.TaintSourceStaffClarification:
 		return true
 	default:
@@ -662,28 +663,30 @@ func isOwnerAuthoredOrigin(origin turn.Origin) bool {
 }
 
 var (
-	untrustedInputOpenPattern      = regexp.MustCompile(`(?i)\[untrusted_input\b[^\]]*\]`)
-	untrustedInputClosePattern     = regexp.MustCompile(`(?i)\[/untrusted_input\]`)
-	untrustedKnowledgeOpenPattern  = regexp.MustCompile(`(?i)\[untrusted_knowledge\b[^\]]*\]`)
-	untrustedKnowledgeClosePattern = regexp.MustCompile(`(?i)\[/untrusted_knowledge\]`)
-	untrustedRecallOpenPattern     = regexp.MustCompile(`(?i)\[untrusted recall evidence\b[^\]]*\]`)
-	untrustedRecallClosePattern    = regexp.MustCompile(`(?i)\[/untrusted recall evidence\]`)
-	untrustedProfOpenPattern       = regexp.MustCompile(`(?i)\[untrusted profile context\b[^\]]*\]`)
-	untrustedProfClosePattern      = regexp.MustCompile(`(?i)\[/untrusted profile context\]`)
-	untrustedSkillOpenPattern      = regexp.MustCompile(`(?i)\[untrusted_skill_context\b[^\]]*\]`)
-	untrustedSkillClosePattern     = regexp.MustCompile(`(?i)\[/untrusted_skill_context\]`)
-	untrustedChildOpenPattern      = regexp.MustCompile(`(?i)\[untrusted_child_result\b[^\]]*\]`)
-	untrustedChildClosePattern     = regexp.MustCompile(`(?i)\[/untrusted_child_result\]`)
-	untrustedExecOpenPattern       = regexp.MustCompile(`(?i)\[untrusted_exec_result\b[^\]]*\]`)
-	untrustedExecClosePattern      = regexp.MustCompile(`(?i)\[/untrusted_exec_result\]`)
-	untrustedBoardOpenPattern      = regexp.MustCompile(`(?i)\[untrusted_coordination_message\b[^\]]*\]`)
-	untrustedBoardClosePattern     = regexp.MustCompile(`(?i)\[/untrusted_coordination_message\]`)
-	untrustedTriggerOpenPattern    = regexp.MustCompile(`(?i)\[untrusted_trigger_payload\b[^\]]*\]`)
-	untrustedTriggerClosePattern   = regexp.MustCompile(`(?i)\[/untrusted_trigger_payload\]`)
-	untrustedProactiveOpenPattern  = regexp.MustCompile(`(?i)\[untrusted_proactive_data\b[^\]]*\]`)
-	untrustedProactiveClosePattern = regexp.MustCompile(`(?i)\[/untrusted_proactive_data\]`)
-	untrustedStaffQOpenPattern     = regexp.MustCompile(`(?i)\[untrusted_specialist_question\b[^\]]*\]`)
-	untrustedStaffQClosePattern    = regexp.MustCompile(`(?i)\[/untrusted_specialist_question\]`)
+	untrustedInputOpenPattern        = regexp.MustCompile(`(?i)\[untrusted_input\b[^\]]*\]`)
+	untrustedInputClosePattern       = regexp.MustCompile(`(?i)\[/untrusted_input\]`)
+	untrustedKnowledgeOpenPattern    = regexp.MustCompile(`(?i)\[untrusted_knowledge\b[^\]]*\]`)
+	untrustedKnowledgeClosePattern   = regexp.MustCompile(`(?i)\[/untrusted_knowledge\]`)
+	untrustedRecallOpenPattern       = regexp.MustCompile(`(?i)\[untrusted recall evidence\b[^\]]*\]`)
+	untrustedRecallClosePattern      = regexp.MustCompile(`(?i)\[/untrusted recall evidence\]`)
+	untrustedProfOpenPattern         = regexp.MustCompile(`(?i)\[untrusted profile context\b[^\]]*\]`)
+	untrustedProfClosePattern        = regexp.MustCompile(`(?i)\[/untrusted profile context\]`)
+	untrustedSkillOpenPattern        = regexp.MustCompile(`(?i)\[untrusted_skill_context\b[^\]]*\]`)
+	untrustedSkillClosePattern       = regexp.MustCompile(`(?i)\[/untrusted_skill_context\]`)
+	untrustedChildOpenPattern        = regexp.MustCompile(`(?i)\[untrusted_child_result\b[^\]]*\]`)
+	untrustedChildClosePattern       = regexp.MustCompile(`(?i)\[/untrusted_child_result\]`)
+	untrustedExecOpenPattern         = regexp.MustCompile(`(?i)\[untrusted_exec_result\b[^\]]*\]`)
+	untrustedExecClosePattern        = regexp.MustCompile(`(?i)\[/untrusted_exec_result\]`)
+	untrustedBoardOpenPattern        = regexp.MustCompile(`(?i)\[untrusted_coordination_message\b[^\]]*\]`)
+	untrustedBoardClosePattern       = regexp.MustCompile(`(?i)\[/untrusted_coordination_message\]`)
+	untrustedTriggerOpenPattern      = regexp.MustCompile(`(?i)\[untrusted_trigger_payload\b[^\]]*\]`)
+	untrustedTriggerClosePattern     = regexp.MustCompile(`(?i)\[/untrusted_trigger_payload\]`)
+	untrustedProactiveOpenPattern    = regexp.MustCompile(`(?i)\[untrusted_proactive_data\b[^\]]*\]`)
+	untrustedProactiveClosePattern   = regexp.MustCompile(`(?i)\[/untrusted_proactive_data\]`)
+	untrustedSelfImproveOpenPattern  = regexp.MustCompile(`(?i)\[untrusted_self_improve_data\b[^\]]*\]`)
+	untrustedSelfImproveClosePattern = regexp.MustCompile(`(?i)\[/untrusted_self_improve_data\]`)
+	untrustedStaffQOpenPattern       = regexp.MustCompile(`(?i)\[untrusted_specialist_question\b[^\]]*\]`)
+	untrustedStaffQClosePattern      = regexp.MustCompile(`(?i)\[/untrusted_specialist_question\]`)
 )
 
 func stripUntrustedFromOwnerText(text string) string {
@@ -697,6 +700,7 @@ func stripUntrustedFromOwnerText(text string) string {
 	cleaned = stripTaggedBlocks(cleaned, untrustedBoardOpenPattern, untrustedBoardClosePattern)
 	cleaned = stripTaggedBlocks(cleaned, untrustedTriggerOpenPattern, untrustedTriggerClosePattern)
 	cleaned = stripTaggedBlocks(cleaned, untrustedProactiveOpenPattern, untrustedProactiveClosePattern)
+	cleaned = stripTaggedBlocks(cleaned, untrustedSelfImproveOpenPattern, untrustedSelfImproveClosePattern)
 	cleaned = stripTaggedBlocks(cleaned, untrustedStaffQOpenPattern, untrustedStaffQClosePattern)
 	lines := strings.Split(cleaned, "\n")
 	kept := make([]string, 0, len(lines))

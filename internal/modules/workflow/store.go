@@ -727,9 +727,33 @@ func (s *Store) LatestDefinition(ctx context.Context, id string) (*Spec, error) 
 	return decodeSpec(encoded)
 }
 
+func (s *Store) LatestActiveDefinition(ctx context.Context, id string) (*Spec, error) {
+	var encoded string
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `SELECT spec_json FROM workflow_definition WHERE id = ? AND retired_at IS NULL ORDER BY version DESC LIMIT 1`, id).Scan(&encoded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, codedError(ErrorCodeDefinitionNotFound, "definition "+id+" is not registered")
+	}
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("read latest active definition: %w", err))
+	}
+	return decodeSpec(encoded)
+}
+
+type RoutineStats struct {
+	ID            string
+	Name          string
+	Version       int
+	SpecDigest    string
+	RunCount      int64
+	LastRunAt     time.Time
+	CreatedAt     time.Time
+	RetiredReason string
+}
+
 func (s *Store) Routines(ctx context.Context) ([]*Spec, error) {
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `SELECT d.spec_json FROM workflow_definition d
-		WHERE d.name IS NOT NULL AND d.source = ? AND d.version = (SELECT MAX(version) FROM workflow_definition WHERE id = d.id)
+		WHERE d.name IS NOT NULL AND d.source = ? AND d.retired_at IS NULL
+		  AND d.version = (SELECT MAX(version) FROM workflow_definition WHERE id = d.id AND retired_at IS NULL)
 		ORDER BY d.id`, string(SourceGenerated))
 	if err != nil {
 		return nil, sqlite.Classify(fmt.Errorf("list routines: %w", err))
@@ -751,6 +775,169 @@ func (s *Store) Routines(ctx context.Context) ([]*Spec, error) {
 		return nil, sqlite.Classify(fmt.Errorf("iterate routines: %w", err))
 	}
 	return routines, nil
+}
+
+func (s *Store) ListRoutinesWithStats(ctx context.Context) ([]RoutineStats, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT d.id, COALESCE(d.name, ''), d.version, d.spec_sha256, d.created_at, d.retired_reason,
+		       COUNT(r.id) AS run_count, COALESCE(MAX(r.created_at), '') AS last_run_at
+		FROM workflow_definition d
+		LEFT JOIN workflow_run r ON r.definition_id = d.id
+		WHERE d.name IS NOT NULL AND d.source = ? AND d.retired_at IS NULL
+		  AND d.version = (SELECT MAX(version) FROM workflow_definition WHERE id = d.id AND retired_at IS NULL)
+		GROUP BY d.id, d.name, d.version, d.spec_sha256, d.created_at, d.retired_reason
+		ORDER BY d.id ASC`, string(SourceGenerated))
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list routine stats: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	out := []RoutineStats{}
+	for rows.Next() {
+		var item RoutineStats
+		var createdRaw, lastRunRaw string
+		if err := rows.Scan(&item.ID, &item.Name, &item.Version, &item.SpecDigest, &createdRaw, &item.RetiredReason, &item.RunCount, &lastRunRaw); err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan routine stats: %w", err))
+		}
+		if createdRaw != "" {
+			if parsed, perr := time.Parse(time.RFC3339Nano, createdRaw); perr == nil {
+				item.CreatedAt = parsed
+			}
+		}
+		if lastRunRaw != "" {
+			if parsed, perr := time.Parse(time.RFC3339Nano, lastRunRaw); perr == nil {
+				item.LastRunAt = parsed
+			}
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("iterate routine stats: %w", err))
+	}
+	return out, nil
+}
+
+func (s *Store) HasActiveRunsForDefinition(ctx context.Context, id string) (bool, error) {
+	var count int
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM workflow_run
+		WHERE definition_id = ? AND status IN (?, ?, ?)`,
+		id, string(RunQueued), string(RunRunning), string(RunSuspended),
+	).Scan(&count)
+	if err != nil {
+		return false, sqlite.Classify(fmt.Errorf("count active runs for definition: %w", err))
+	}
+	return count > 0, nil
+}
+
+func (s *Store) HasActiveRunsPinnedToPersona(ctx context.Context, agentID, soulSHA256 string) (bool, error) {
+	if agentID == "" {
+		return false, codedError(ErrorCodeInvalidArgument, "agent_id must not be empty")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT a.persona_pins
+		FROM workflow_run r
+		JOIN workflow_approval a
+		  ON a.definition_id = r.definition_id AND a.definition_version = r.definition_version
+		WHERE r.status IN (?, ?, ?)`,
+		string(RunQueued), string(RunRunning), string(RunSuspended),
+	)
+	if err != nil {
+		return false, sqlite.Classify(fmt.Errorf("query active pinned workflow runs: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var rawPins string
+		if err := rows.Scan(&rawPins); err != nil {
+			return false, sqlite.Classify(fmt.Errorf("scan persona pins: %w", err))
+		}
+		var pins map[string]PersonaPin
+		if err := json.Unmarshal([]byte(rawPins), &pins); err != nil {
+			continue
+		}
+		pin, ok := pins[agentID]
+		if !ok {
+			continue
+		}
+		if soulSHA256 == "" || pin.SoulSHA256 == soulSHA256 {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, sqlite.Classify(fmt.Errorf("iterate active pinned workflow runs: %w", err))
+	}
+	return false, nil
+}
+
+func (s *Store) RetireRoutineVersion(ctx context.Context, id string, version int, reason string, at time.Time) error {
+	if id == "" || version < 1 {
+		return codedError(ErrorCodeInvalidArgument, "routine id and positive version are required")
+	}
+	if len(reason) > 512 {
+		return codedError(ErrorCodeInvalidArgument, "retired reason exceeds 512 bytes")
+	}
+	return sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		active, err := s.HasActiveRunsForDefinition(txCtx, id)
+		if err != nil {
+			return err
+		}
+		if active {
+			return codedError(ErrorCodeRoutineInvalid, "routine "+id+" has active runs and cannot be retired")
+		}
+		res, err := sqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE workflow_definition
+			SET retired_at = ?, retired_reason = ?
+			WHERE id = ? AND version = ? AND retired_at IS NULL`,
+			at.UTC().Format(time.RFC3339Nano), reason, id, version,
+		)
+		if err != nil {
+			return sqlite.Classify(fmt.Errorf("retire routine version: %w", err))
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return sqlite.Classify(fmt.Errorf("retire routine version: %w", err))
+		}
+		if affected != 1 {
+			return codedError(ErrorCodeDefinitionNotFound, fmt.Sprintf("active routine %s version %d not found", id, version))
+		}
+		return nil
+	})
+}
+
+func (s *Store) RestoreRoutineVersion(ctx context.Context, id string, version int) error {
+	if id == "" || version < 1 {
+		return codedError(ErrorCodeInvalidArgument, "routine id and positive version are required")
+	}
+	return sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := sqlite.Conn(txCtx, s.db)
+		var newerActive int
+		if err := conn.QueryRowContext(txCtx, `
+			SELECT COUNT(*) FROM workflow_definition
+			WHERE id = ? AND version > ? AND retired_at IS NULL`,
+			id, version,
+		).Scan(&newerActive); err != nil {
+			return sqlite.Classify(fmt.Errorf("check newer active routine version: %w", err))
+		}
+		if newerActive > 0 {
+			return codedError(ErrorCodeApprovalConflict, fmt.Sprintf("routine %s has a newer active version than %d", id, version))
+		}
+		res, err := conn.ExecContext(txCtx, `
+			UPDATE workflow_definition
+			SET retired_at = NULL, retired_reason = ''
+			WHERE id = ? AND version = ? AND retired_at IS NOT NULL`,
+			id, version,
+		)
+		if err != nil {
+			return sqlite.Classify(fmt.Errorf("restore routine version: %w", err))
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return sqlite.Classify(fmt.Errorf("restore routine version: %w", err))
+		}
+		if affected != 1 {
+			return codedError(ErrorCodeDefinitionNotFound, fmt.Sprintf("retired routine %s version %d not found", id, version))
+		}
+		return nil
+	})
 }
 
 func (s *Store) RunByDurableKey(ctx context.Context, durableKey string) (*RunSummary, bool, error) {

@@ -14,10 +14,11 @@ import (
 type ApprovalKind string
 
 const (
-	ApprovalInstalled ApprovalKind = "installed"
-	ApprovalProposal  ApprovalKind = "proposal"
-	ApprovalRoutine   ApprovalKind = "routine"
-	ApprovalGoal      ApprovalKind = "goal"
+	ApprovalInstalled   ApprovalKind = "installed"
+	ApprovalProposal    ApprovalKind = "proposal"
+	ApprovalRoutine     ApprovalKind = "routine"
+	ApprovalGoal        ApprovalKind = "goal"
+	ApprovalSelfImprove ApprovalKind = "self_improve"
 )
 
 type PersonaPin struct {
@@ -36,6 +37,7 @@ type Approval struct {
 	SourceDefinitionID      string
 	SourceDefinitionVersion int
 	GoalID                  string
+	SelfImproveProposalID   string
 	Tainted                 bool
 	PersonaPins             map[string]PersonaPin
 	ApprovedAt              time.Time
@@ -101,9 +103,9 @@ func insertApproval(ctx context.Context, db sqlite.Querier, approval *Approval) 
 		return codedError(ErrorCodeInvalidArgument, "encode persona pins: "+err.Error())
 	}
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO workflow_approval (definition_id, definition_version, spec_sha256, kind, agent_id, approver_id, proposal_id, source_definition_id, source_definition_version, goal_id, tainted, persona_pins, approved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO workflow_approval (definition_id, definition_version, spec_sha256, kind, agent_id, approver_id, proposal_id, source_definition_id, source_definition_version, goal_id, self_improve_proposal_id, tainted, persona_pins, approved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		approval.DefinitionID, approval.DefinitionVersion, approval.Digest, string(approval.Kind), nullable(approval.AgentID), approval.ApproverID,
-		nullable(approval.ProposalID), nullable(approval.SourceDefinitionID), sourceVersion, nullable(approval.GoalID), approval.Tainted, string(encodedPins),
+		nullable(approval.ProposalID), nullable(approval.SourceDefinitionID), sourceVersion, nullable(approval.GoalID), approval.SelfImproveProposalID, approval.Tainted, string(encodedPins),
 		approval.ApprovedAt.UTC().Format(time.RFC3339Nano),
 	); err != nil {
 		return sqlite.Classify(fmt.Errorf("insert approval: %w", err))
@@ -117,11 +119,11 @@ func (s *Store) Approval(ctx context.Context, id string, version int) (*Approval
 	var sourceVersion sql.NullInt64
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
 		`SELECT definition_id, definition_version, spec_sha256, kind, COALESCE(agent_id, ''), approver_id, COALESCE(proposal_id, ''),
-			COALESCE(source_definition_id, ''), source_definition_version, COALESCE(goal_id, ''), tainted, persona_pins, approved_at
+			COALESCE(source_definition_id, ''), source_definition_version, COALESCE(goal_id, ''), self_improve_proposal_id, tainted, persona_pins, approved_at
 		FROM workflow_approval WHERE definition_id = ? AND definition_version = ?`,
 		id, version,
 	).Scan(&approval.DefinitionID, &approval.DefinitionVersion, &approval.Digest, &kind, &approval.AgentID, &approval.ApproverID, &approval.ProposalID,
-		&approval.SourceDefinitionID, &sourceVersion, &approval.GoalID, &approval.Tainted, &pins, &approvedAt)
+		&approval.SourceDefinitionID, &sourceVersion, &approval.GoalID, &approval.SelfImproveProposalID, &approval.Tainted, &pins, &approvedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, codedError(ErrorCodeApprovalMissing, fmt.Sprintf("definition %s version %d has no approval record", id, version))
 	}
