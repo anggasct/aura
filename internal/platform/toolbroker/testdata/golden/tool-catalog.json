@@ -9693,7 +9693,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Query a reviewed language server for diagnostics, definition, references, or symbols within the workspace. Language profile is auto-detected from file extension when omitted. Read-only.",
+      "description": "Query a reviewed language server for diagnostics, definition, references, or symbols. Language profile is auto-detected from file extension when omitted. Pass workspace as a subdirectory or (in owner unconfined mode) an absolute project root; omitting workspace with an absolute file path in unconfined mode infers the nearest project root. Read-only.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/lsp_query/v1",
@@ -9714,7 +9714,8 @@
           },
           "workspace": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "Workspace root directory (relative subdirectory or absolute project root in owner unconfined mode)."
           },
           "file": {
             "type": "string",
