@@ -59,7 +59,13 @@ func soulPath(soulFile, configPath string) string {
 }
 
 func readSoul(path string) (string, error) {
-	file, err := os.Open(path)
+	cleaned := filepath.Clean(path)
+	root, err := os.OpenRoot(filepath.Dir(cleaned))
+	if err != nil {
+		return "", errors.New("soul file is not readable")
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(filepath.Base(cleaned))
 	if err != nil {
 		return "", errors.New("soul file is not readable")
 	}

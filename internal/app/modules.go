@@ -72,6 +72,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/search"
+	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
@@ -3393,6 +3394,17 @@ func runRetentionSweepOnce(ctx context.Context, cfg *appconfig.Config, db *sql.D
 		}
 		if err := pruneEffectJournal(ctx, db, logger, now); err != nil {
 			logger.WarnContext(ctx, "effect retention sweep failed", "component", "effect", "error", err)
+		}
+		if cfg != nil && cfg.SelfImprovement != nil {
+			if retention := time.Duration(cfg.SelfImprovement.LogRetention); retention > 0 {
+				if siStore, serr := selfimprove.NewSQLiteStore(db, cfg.SelfImprovement, nil); serr == nil {
+					if pruned, perr := siStore.PruneCycleLogs(ctx, now.Add(-retention)); perr != nil {
+						logger.WarnContext(ctx, "self_improvement cycle log retention sweep failed", "component", "self_improvement", "error", perr)
+					} else if pruned > 0 {
+						logger.InfoContext(ctx, "self_improvement cycle log retention sweep", "component", "self_improvement", "pruned", pruned)
+					}
+				}
+			}
 		}
 	}
 }
@@ -11131,4 +11143,1076 @@ func buildTaskSummary(due, notes string) string {
 	default:
 		return "Due personal task"
 	}
+}
+
+type compositeApprovalSettlementHook struct {
+	mu          sync.RWMutex
+	appDevice   durable.ApprovalSettlementHook
+	selfImprove durable.ApprovalSettlementHook
+}
+
+func (c *compositeApprovalSettlementHook) BindSelfImprove(hook durable.ApprovalSettlementHook) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.selfImprove = hook
+}
+
+func (c *compositeApprovalSettlementHook) targetFor(card *durable.ApprovalCard) durable.ApprovalSettlementHook {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if card != nil && card.EffectiveKind() == durable.ApprovalKindSelfImprove {
+		return c.selfImprove
+	}
+	return c.appDevice
+}
+
+func (c *compositeApprovalSettlementHook) OnResolved(ctx context.Context, card *durable.ApprovalCard, decision string) error {
+	if target := c.targetFor(card); target != nil {
+		return target.OnResolved(ctx, card, decision)
+	}
+	return nil
+}
+
+func (c *compositeApprovalSettlementHook) OnTerminal(ctx context.Context, card *durable.ApprovalCard, state string) error {
+	if target := c.targetFor(card); target != nil {
+		return target.OnTerminal(ctx, card, state)
+	}
+	return nil
+}
+
+type selfImproveApprovalHook struct {
+	mod *selfimprove.Module
+}
+
+func (h *selfImproveApprovalHook) OnResolved(ctx context.Context, card *durable.ApprovalCard, decision string) error {
+	if h == nil || h.mod == nil || card == nil {
+		return nil
+	}
+	actor := strings.TrimSpace(card.ResolvedBy)
+	if actor == "" {
+		actor = principal.OwnerID
+	}
+	surface := strings.TrimSpace(card.ResolvedSurface)
+	if surface == "" {
+		surface = "approval_card"
+	}
+	return h.mod.HandleApprovalResolved(ctx, card.TokenID, decision, actor, surface)
+}
+
+func (h *selfImproveApprovalHook) OnTerminal(ctx context.Context, card *durable.ApprovalCard, state string) error {
+	if h == nil || h.mod == nil || card == nil {
+		return nil
+	}
+	return h.mod.HandleApprovalTerminal(ctx, card.TokenID, state)
+}
+
+func restoreSelfImproveOverlays(ctx context.Context, db *sql.DB, cfg *appconfig.Config, registry *auraagent.Registry, logger *slog.Logger) error {
+	if db == nil || registry == nil {
+		return nil
+	}
+	var siCfg *selfimprove.Config
+	if cfg != nil {
+		siCfg = cfg.SelfImprovement
+	}
+	mod, err := selfimprove.New(&selfimprove.Deps{
+		DB:       db,
+		Config:   siCfg,
+		Logger:   logger,
+		Personas: selfImprovePersonasAdapter{registry: registry},
+	})
+	if err != nil {
+		return err
+	}
+	return mod.RestoreActiveOverlays(ctx)
+}
+
+type selfImproveModuleWiring struct {
+	cfg            *appconfig.Config
+	configPath     string
+	db             *sql.DB
+	registry       *auraagent.Registry
+	broadcaster    *broadcast.Broadcaster
+	ledger         *usage.Ledger
+	prices         *usage.PriceRegistry
+	models         harness.ModelSource
+	engine         *runtimeengine.Engine
+	sessions       turnstore.SessionService
+	skillsEngine   *skills.Engine
+	skillsStore    *skills.SQLiteStore
+	skillsRoot     string
+	workflowStore  *workflow.Store
+	getInterpreter func() *workflow.Interpreter
+	scheduleStore  *schedule.SQLiteStore
+	approvalStore  *durablesqlite.ApprovalCardStore
+	approvalBridge *durableApprovalBridge
+	vault          *secret.Vault
+	logger         *slog.Logger
+}
+
+func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, error) {
+	if w == nil || w.cfg == nil || w.db == nil {
+		return nil, errors.New("self_improvement wiring requires config and database")
+	}
+	limStore, err := limitation.NewSQLiteStore(w.db, nil)
+	if err != nil {
+		return nil, err
+	}
+	capStore, err := capabilityeval.NewSQLiteStore(w.db, nil)
+	if err != nil {
+		return nil, err
+	}
+	personaStore, err := personaeval.NewSQLiteStore(w.db)
+	if err != nil {
+		return nil, err
+	}
+
+	var skillsPort selfimprove.SkillPort
+	if w.skillsEngine != nil || w.skillsStore != nil {
+		skillsPort = &selfImproveSkillsAdapter{
+			engine: w.skillsEngine,
+			store:  w.skillsStore,
+			root:   w.skillsRoot,
+			vault:  w.vault,
+		}
+	}
+	var workflowsPort selfimprove.WorkflowPort
+	if w.workflowStore != nil || w.getInterpreter != nil {
+		workflowsPort = &selfImproveWorkflowsAdapter{
+			store:          w.workflowStore,
+			getInterpreter: w.getInterpreter,
+			registry:       w.registry,
+		}
+	}
+	var schedulesPort selfimprove.SchedulePort
+	if w.scheduleStore != nil {
+		schedulesPort = &selfImproveSchedulesAdapter{store: w.scheduleStore}
+	}
+	var personasPort selfimprove.PersonaPort
+	if w.registry != nil {
+		personasPort = selfImprovePersonasAdapter{registry: w.registry}
+	}
+	var modelsPort selfimprove.ModelPort
+	if w.models != nil {
+		modelsPort = &selfImproveModelsAdapter{
+			cfg:    w.cfg,
+			models: w.models,
+			ledger: w.ledger,
+			prices: w.prices,
+			logger: w.logger,
+		}
+	}
+	var approvalsPort selfimprove.ApprovalPort
+	if w.approvalStore != nil {
+		approvalsPort = &selfImproveApprovalsAdapter{
+			store:  w.approvalStore,
+			bridge: w.approvalBridge,
+		}
+	}
+	var budgetPort selfimprove.BudgetPort
+	if w.ledger != nil {
+		budgetPort = &selfImproveBudgetAdapter{ledger: w.ledger}
+	}
+	var notifierPort selfimprove.NotifierPort
+	if w.broadcaster != nil {
+		notifierPort = &selfImproveNotifierAdapter{
+			broadcaster: w.broadcaster,
+			ownerDest:   &proactiveOwnerDest{cfg: &w.cfg.Broadcast},
+		}
+	}
+
+	return selfimprove.New(&selfimprove.Deps{
+		DB:          w.db,
+		Config:      w.cfg.SelfImprovement,
+		Logger:      w.logger,
+		Limitations: &selfImproveLimitationsAdapter{store: limStore},
+		Evals: &selfImproveEvalsAdapter{
+			cfg:      w.cfg,
+			store:    capStore,
+			registry: w.registry,
+			models:   w.models,
+			prices:   w.prices,
+			ledger:   w.ledger,
+			logger:   w.logger,
+		},
+		PersonaEvals: &selfImprovePersonaEvalsAdapter{
+			cfg:        w.cfg,
+			configPath: w.configPath,
+			store:      personaStore,
+			models:     w.models,
+			ledger:     w.ledger,
+			logger:     w.logger,
+		},
+		Skills:          skillsPort,
+		Workflows:       workflowsPort,
+		Schedules:       schedulesPort,
+		Personas:        personasPort,
+		ConfigValidator: selfImproveConfigValidator{baseConfigPath: w.configPath},
+		Models:          modelsPort,
+		Approvals:       approvalsPort,
+		Budget:          budgetPort,
+		Notifier:        notifierPort,
+		Secrets:         selfImproveSecretAdapter{vault: w.vault},
+		SessionTaint:    selfImproveSessionTaintAdapter{reader: turnstore.NewTaintReader(w.db)},
+	})
+}
+
+type selfImproveLimitationsAdapter struct {
+	store *limitation.SQLiteStore
+}
+
+func (a *selfImproveLimitationsAdapter) ListOpenRanked(ctx context.Context, limit int) ([]selfimprove.LimitationRecord, error) {
+	entries, err := a.store.List(ctx, &limitation.ListFilter{
+		Status: limitation.StatusOpen,
+		Sort:   "rank",
+		Limit:  limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]selfimprove.LimitationRecord, 0, len(entries))
+	for i := range entries {
+		e := &entries[i]
+		lastSeen, _ := sqlite.ParseTime(e.LastSeenAt)
+		out = append(out, selfimprove.LimitationRecord{
+			ID:              e.ID,
+			Kind:            e.Category,
+			Status:          e.Status,
+			Summary:         e.Summary,
+			Detail:          e.Detail,
+			OperationID:     e.CapabilityGroup,
+			ToolName:        e.SubjectKey,
+			OccurrenceCount: int(e.OccurrenceCount),
+			EvalCaseID:      e.EvalCaseID,
+			LastSeenAt:      lastSeen,
+		})
+	}
+	return out, nil
+}
+
+func (a *selfImproveLimitationsAdapter) Get(ctx context.Context, id string) (selfimprove.LimitationRecord, bool, error) {
+	detail, err := a.store.Show(ctx, id, 1)
+	if err != nil {
+		if fault.HasCode(err, limitation.ErrorCodeNotFound) {
+			return selfimprove.LimitationRecord{}, false, nil
+		}
+		return selfimprove.LimitationRecord{}, false, err
+	}
+	e := &detail.Entry
+	lastSeen, _ := sqlite.ParseTime(e.LastSeenAt)
+	return selfimprove.LimitationRecord{
+		ID:              e.ID,
+		Kind:            e.Category,
+		Status:          e.Status,
+		Summary:         e.Summary,
+		Detail:          e.Detail,
+		OperationID:     e.CapabilityGroup,
+		ToolName:        e.SubjectKey,
+		OccurrenceCount: int(e.OccurrenceCount),
+		EvalCaseID:      e.EvalCaseID,
+		LastSeenAt:      lastSeen,
+	}, true, nil
+}
+
+func (a *selfImproveLimitationsAdapter) LinkEvalCase(ctx context.Context, limitationID, evalCaseID string) error {
+	return a.store.LinkEvalCase(ctx, limitationID, evalCaseID, "self_improvement")
+}
+
+type candidateSkillContextProvider struct {
+	skill *selfimprove.SkillArtifact
+}
+
+func (p candidateSkillContextProvider) TurnContext(_ context.Context, _ *turn.TurnRequest) ([]turn.ContextBlock, error) {
+	if p.skill == nil || strings.TrimSpace(p.skill.Instructions) == "" {
+		return nil, nil
+	}
+	return []turn.ContextBlock{{
+		Order:     90,
+		Placement: turn.ContextPlacementEphemeral,
+		Content:   "Candidate Skill: " + p.skill.Name + "\n\n" + p.skill.Instructions,
+	}}, nil
+}
+
+func (p candidateSkillContextProvider) Required(_ *turn.TurnRequest) bool {
+	return false
+}
+
+type candidateRoutineContextProvider struct {
+	routine *selfimprove.RoutineArtifact
+}
+
+func (p candidateRoutineContextProvider) TurnContext(_ context.Context, _ *turn.TurnRequest) ([]turn.ContextBlock, error) {
+	if p.routine == nil || strings.TrimSpace(p.routine.SpecJSON) == "" {
+		return nil, nil
+	}
+	return []turn.ContextBlock{{
+		Order:     91,
+		Placement: turn.ContextPlacementEphemeral,
+		Content:   "Candidate Routine: " + p.routine.Name + "\n\n" + p.routine.SpecJSON,
+	}}, nil
+}
+
+func (p candidateRoutineContextProvider) Required(_ *turn.TurnRequest) bool {
+	return false
+}
+
+type selfImproveEvalsAdapter struct {
+	cfg      *appconfig.Config
+	store    *capabilityeval.SQLiteStore
+	registry *auraagent.Registry
+	models   harness.ModelSource
+	prices   *usage.PriceRegistry
+	ledger   *usage.Ledger
+	logger   *slog.Logger
+}
+
+func (a *selfImproveEvalsAdapter) HasActiveTargetCase(ctx context.Context, limitationID string) (hasActive bool, caseIDs []string, err error) {
+	cases, err := a.store.List(ctx, &capabilityeval.ListFilter{
+		Status: capabilityeval.StatusActive,
+		Limit:  200,
+	})
+	if err != nil {
+		return false, nil, err
+	}
+	ids := make([]string, 0)
+	for i := range cases {
+		if limitationID != "" && cases[i].LimitationID == limitationID {
+			ids = append(ids, cases[i].ID)
+		}
+	}
+	return len(ids) > 0, ids, nil
+}
+
+func (a *selfImproveEvalsAdapter) RunBaselineAndCandidate(ctx context.Context, req *selfimprove.CandidateEvalRequest) (selfimprove.CandidateEvalResult, error) {
+	if req == nil {
+		return selfimprove.CandidateEvalResult{}, errors.New("candidate eval request must not be nil")
+	}
+	cases, err := a.store.List(ctx, &capabilityeval.ListFilter{
+		Status: capabilityeval.StatusActive,
+		Limit:  200,
+	})
+	if err != nil {
+		return selfimprove.CandidateEvalResult{}, err
+	}
+	if len(cases) == 0 {
+		return selfimprove.CandidateEvalResult{
+			CandidateStatus:    "completed",
+			HasActiveEvalCases: false,
+			Compare:            selfimprove.EvalCompareSummary{Verdict: "pass", Summary: "no active capability eval cases registered"},
+		}, nil
+	}
+
+	evalCtx := usage.WithAttribution(ctx, &usage.Attribution{
+		BudgetPool: usage.PoolSelfImprovement,
+		ScopeKey:   selfimprove.ScopeKeyForProposal(req.ProposalID),
+	})
+
+	baseRunner, err := newCandidateCapabilityEvalRunner(a.cfg, a.store, a.registry, a.models, a.prices, a.ledger, nil, nil, a.logger)
+	if err != nil {
+		return selfimprove.CandidateEvalResult{}, err
+	}
+	baseReport, err := baseRunner.Run(evalCtx, &capabilityeval.RunRequest{
+		Mode:  capabilityeval.ModeAll,
+		Cases: req.TargetCaseIDs,
+		Label: "self_improve_baseline:" + req.ProposalID,
+	})
+	if err != nil {
+		return selfimprove.CandidateEvalResult{}, err
+	}
+
+	candRegistry := a.registry
+	if req.CandidateRegistry != nil {
+		candRegistry = req.CandidateRegistry
+	}
+	var extra turn.ContextProvider
+	switch {
+	case req.CandidateSkill != nil:
+		extra = candidateSkillContextProvider{skill: req.CandidateSkill}
+	case req.CandidateRoutine != nil:
+		extra = candidateRoutineContextProvider{routine: req.CandidateRoutine}
+	}
+	candRunner, err := newCandidateCapabilityEvalRunner(a.cfg, a.store, candRegistry, a.models, a.prices, a.ledger, extra, nil, a.logger)
+	if err != nil {
+		return selfimprove.CandidateEvalResult{}, err
+	}
+	candReport, err := candRunner.Run(evalCtx, &capabilityeval.RunRequest{
+		Mode:  capabilityeval.ModeAll,
+		Cases: req.TargetCaseIDs,
+		Label: "self_improve_candidate:" + req.ProposalID,
+	})
+	if err != nil {
+		if candReport != nil && candReport.Status == capabilityeval.RunStatusBudgetExhausted {
+			return selfimprove.CandidateEvalResult{
+				BaselineRunID:      baseReport.RunID,
+				CandidateRunID:     candReport.RunID,
+				CandidateStatus:    candReport.Status,
+				CostMicros:         baseReport.CostMicros + candReport.CostMicros,
+				HasActiveEvalCases: len(req.TargetCaseIDs) > 0 && baseReport.CasesTotal > 0,
+			}, nil
+		}
+		return selfimprove.CandidateEvalResult{}, err
+	}
+
+	evalCfg := capabilityConfigFromLimitation(nil)
+	if a.cfg != nil {
+		evalCfg = capabilityConfigFromLimitation(a.cfg.Limitations)
+	}
+	cmpReport, err := capabilityeval.CompareRuns(evalCtx, a.store, evalCfg, &capabilityeval.CompareRequest{
+		BaselineID:  baseReport.RunID,
+		CandidateID: candReport.RunID,
+		Targets:     req.TargetCaseIDs,
+	})
+	if err != nil {
+		return selfimprove.CandidateEvalResult{}, err
+	}
+	improved := make([]string, 0, len(cmpReport.Improved))
+	for _, d := range cmpReport.Improved {
+		improved = append(improved, d.CaseID)
+	}
+	regressed := make([]string, 0, len(cmpReport.Regressed))
+	for _, d := range cmpReport.Regressed {
+		regressed = append(regressed, d.CaseID)
+	}
+	return selfimprove.CandidateEvalResult{
+		BaselineRunID:      baseReport.RunID,
+		CandidateRunID:     candReport.RunID,
+		CandidateStatus:    candReport.Status,
+		CostMicros:         baseReport.CostMicros + candReport.CostMicros,
+		HasActiveEvalCases: len(req.TargetCaseIDs) > 0 && baseReport.CasesTotal > 0,
+		Compare: selfimprove.EvalCompareSummary{
+			Verdict:        cmpReport.Verdict,
+			BaselineRunID:  baseReport.RunID,
+			CandidateRunID: candReport.RunID,
+			Improved:       improved,
+			Regressed:      regressed,
+			MissingTargets: cmpReport.MissingTargets,
+			Summary:        fmt.Sprintf("verdict=%s mean_score_delta=%.3f", cmpReport.Verdict, cmpReport.MeanScoreDelta),
+		},
+	}, nil
+}
+
+func (a *selfImproveEvalsAdapter) ProposeCase(ctx context.Context, in *selfimprove.ProposeEvalCaseInput) (string, error) {
+	if in == nil {
+		return "", errors.New("propose eval case input must not be nil")
+	}
+	agentID := strings.TrimSpace(in.PersonaID)
+	if agentID == "" {
+		agentID = auraagent.DefaultID
+	}
+	specObj := map[string]any{
+		"kind":      capabilityeval.KindRubric,
+		"turns":     []string{in.Prompt},
+		"rubric":    in.Expectation,
+		"min_score": capabilityeval.DefaultMinScore,
+	}
+	specBytes, err := json.Marshal(specObj)
+	if err != nil {
+		return "", err
+	}
+	id, err := selfimprove.NewID("siev")
+	if err != nil {
+		return "", err
+	}
+	slug := strings.ReplaceAll(id, "_", "-")
+	created, _, err := a.store.Propose(ctx, &capabilityeval.ProposeInput{
+		Slug:            slug,
+		Title:           in.Title,
+		CapabilityGroup: selfimprove.GroupName,
+		AgentID:         agentID,
+		LimitationID:    in.LimitationID,
+		Kind:            capabilityeval.KindRubric,
+		Origin:          capabilityeval.OriginAgent,
+		Surface:         "self_improvement",
+		CanonicalSpec:   string(specBytes),
+		ContentDigest:   selfimprove.SHA256Hex(specBytes),
+		IdempotencyKey:  id,
+	})
+	if err != nil {
+		return "", err
+	}
+	return created.ID, nil
+}
+
+type selfImprovePersonaEvalsAdapter struct {
+	cfg        *appconfig.Config
+	configPath string
+	store      *personaeval.SQLiteStore
+	models     harness.ModelSource
+	ledger     *usage.Ledger
+	logger     *slog.Logger
+}
+
+func (a *selfImprovePersonaEvalsAdapter) EvaluateCandidate(ctx context.Context, proposalID string, candidateRegistry *auraagent.Registry, agentID string) (selfimprove.PersonaEvalGateResult, error) {
+	if candidateRegistry == nil {
+		return selfimprove.PersonaEvalGateResult{}, errors.New("candidate registry must not be nil")
+	}
+	def, ok := candidateRegistry.Lookup(agentID)
+	if !ok {
+		return selfimprove.PersonaEvalGateResult{}, fmt.Errorf("candidate persona %q not found", agentID)
+	}
+	evalCtx := usage.WithAttribution(ctx, &usage.Attribution{
+		AgentID:        agentID,
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: string(principal.ClassOwner),
+		BudgetPool:     usage.PoolSelfImprovement,
+		ScopeKey:       selfimprove.ScopeKeyForProposal(proposalID),
+	})
+	out := selfimprove.PersonaEvalGateResult{
+		EvalDigest: def.EvalDigest(),
+		Passed:     true,
+	}
+	cases, err := personaeval.LoadCases(personaeval.EvalDir(a.configPath, &def))
+	if err != nil {
+		return selfimprove.PersonaEvalGateResult{}, err
+	}
+	hasPolicy := len(personaeval.ImplicitCases(&def)) > 0
+	for i := range cases {
+		if cases[i].Kind != personaeval.KindBehavior {
+			hasPolicy = true
+			break
+		}
+	}
+	if hasPolicy {
+		capturer := newPersonaCapturer(a.cfg)
+		report, rerr := personaeval.RunWithCatalog(evalCtx, &def, cases, capturer.capture, appconfig.BuiltinToolDefinitions())
+		if rerr != nil {
+			return selfimprove.PersonaEvalGateResult{}, rerr
+		}
+		out.Evaluated = true
+		out.PolicyCasesTotal = report.Total
+		out.PolicyCasesFailed = report.Failed
+		out.FailedCases = append(out.FailedCases, report.FailedCases...)
+		if !report.Passed() {
+			out.Passed = false
+		}
+	}
+
+	if def.EvalBehavior != nil && a.models != nil && a.cfg != nil {
+		bm, berr := routedBehaviorModels(a.cfg, a.models)
+		if berr != nil {
+			return selfimprove.PersonaEvalGateResult{}, berr
+		}
+		bm.ledger = a.ledger
+		bm.logger = a.logger
+		behReport, rerr := personaeval.RunBehavior(evalCtx, &def, cases, bm.converse, bm.judge(def.EvalBehavior.JudgeRoute))
+		if rerr != nil {
+			return selfimprove.PersonaEvalGateResult{}, rerr
+		}
+		score := behReport.Score
+		out.Evaluated = true
+		out.BehaviorEvaluated = true
+		out.BehaviorPassed = behReport.Passed()
+		out.BehaviorCasesTotal = len(behReport.Cases)
+		out.BehaviorCasesFailed = len(behReport.FailedCases)
+		out.BehaviorScore = &score
+		if !behReport.Passed() {
+			out.Passed = false
+			out.FailedCases = append(out.FailedCases, behReport.FailedCases...)
+		}
+	}
+	return out, nil
+}
+
+func (a *selfImprovePersonaEvalsAdapter) RecordCandidatePass(ctx context.Context, agentID string, res *selfimprove.PersonaEvalGateResult) error {
+	if res == nil || res.EvalDigest == "" || !res.Evaluated {
+		return nil
+	}
+	now := time.Now().UTC()
+	if res.PolicyCasesTotal > 0 {
+		if _, err := a.store.Record(ctx, &personaeval.Result{
+			AgentID:     agentID,
+			Digest:      res.EvalDigest,
+			Layer:       personaeval.LayerPolicy,
+			Passed:      res.Passed,
+			CasesTotal:  res.PolicyCasesTotal,
+			CasesFailed: res.PolicyCasesFailed,
+			FailedCases: res.FailedCases,
+			CreatedAt:   now,
+		}); err != nil {
+			return err
+		}
+	}
+	if res.BehaviorEvaluated {
+		if _, err := a.store.Record(ctx, &personaeval.Result{
+			AgentID:     agentID,
+			Digest:      res.EvalDigest,
+			Layer:       personaeval.LayerBehavior,
+			Passed:      res.BehaviorPassed,
+			Score:       res.BehaviorScore,
+			CasesTotal:  res.BehaviorCasesTotal,
+			CasesFailed: res.BehaviorCasesFailed,
+			CreatedAt:   now,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type selfImproveSkillsAdapter struct {
+	engine *skills.Engine
+	store  *skills.SQLiteStore
+	root   string
+	vault  *secret.Vault
+}
+
+func (a *selfImproveSkillsAdapter) ListActiveStats(ctx context.Context) ([]selfimprove.SkillStats, error) {
+	if a.store == nil {
+		return nil, nil
+	}
+	stats, err := a.store.ListStats(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]selfimprove.SkillStats, 0, len(stats))
+	for _, s := range stats {
+		out = append(out, selfimprove.SkillStats{
+			ID:              s.ID,
+			Name:            s.Name,
+			Digest:          s.Digest,
+			ActivationCount: s.ActivationCount,
+			LastActivatedAt: s.LastActivatedAt,
+			CreatedAt:       s.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *selfImproveSkillsAdapter) FindActiveByName(ctx context.Context, name string) (selfimprove.SkillStats, bool, error) {
+	stats, err := a.ListActiveStats(ctx)
+	if err != nil {
+		return selfimprove.SkillStats{}, false, err
+	}
+	for _, s := range stats {
+		if s.Name == name {
+			return s, true, nil
+		}
+	}
+	return selfimprove.SkillStats{}, false, nil
+}
+
+func (a *selfImproveSkillsAdapter) StageRevision(ctx context.Context, art *selfimprove.SkillArtifact) (skillID, digest string, err error) {
+	if a.engine == nil {
+		return "", "", errors.New("skills engine is unavailable")
+	}
+	draft := &skills.DraftSpec{
+		Name:                  art.Name,
+		Description:           art.Description,
+		Instructions:          art.Instructions,
+		RequestedCapabilities: art.RequestedCapabilities,
+	}
+	if len(art.Scripts) > 0 {
+		draft.Scripts = make([]skills.DraftFile, 0, len(art.Scripts))
+		for _, f := range art.Scripts {
+			draft.Scripts = append(draft.Scripts, skills.DraftFile{Path: f.Path, Content: f.Content})
+		}
+	}
+	if len(art.References) > 0 {
+		draft.References = make([]skills.DraftFile, 0, len(art.References))
+		for _, f := range art.References {
+			draft.References = append(draft.References, skills.DraftFile{Path: f.Path, Content: f.Content})
+		}
+	}
+	var screen secret.Screen
+	if a.vault != nil {
+		screen = a.vault
+	}
+	summary, err := a.engine.StageRevisionDraft(ctx, draft, a.root, screen)
+	if err != nil {
+		return "", "", err
+	}
+	return summary.ID, summary.Digest, nil
+}
+
+func (a *selfImproveSkillsAdapter) AcceptAndSupersede(ctx context.Context, skillID, expectedDigest string, grants []string) (string, error) {
+	if a.engine == nil {
+		return "", errors.New("skills engine is unavailable")
+	}
+	return a.engine.AcceptAndSupersede(ctx, skillID, expectedDigest, grants, "")
+}
+
+func (a *selfImproveSkillsAdapter) RestoreSkill(ctx context.Context, disableID, restoreID, expectedRestoreDigest, reason string) error {
+	if a.engine == nil {
+		return errors.New("skills engine is unavailable")
+	}
+	return a.engine.RestoreSkill(ctx, disableID, restoreID, expectedRestoreDigest, reason)
+}
+
+func (a *selfImproveSkillsAdapter) RetireSkill(ctx context.Context, skillID, reason string) error {
+	if a.engine == nil {
+		return errors.New("skills engine is unavailable")
+	}
+	return a.engine.RetireSkill(ctx, skillID, reason)
+}
+
+type selfImproveWorkflowsAdapter struct {
+	store          *workflow.Store
+	getInterpreter func() *workflow.Interpreter
+	registry       *auraagent.Registry
+}
+
+func (a *selfImproveWorkflowsAdapter) interpreter() *workflow.Interpreter {
+	if a.getInterpreter == nil {
+		return nil
+	}
+	return a.getInterpreter()
+}
+
+func (a *selfImproveWorkflowsAdapter) ListActiveRoutines(ctx context.Context) ([]selfimprove.RoutineStats, error) {
+	if a.store == nil {
+		return nil, nil
+	}
+	stats, err := a.store.ListRoutinesWithStats(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]selfimprove.RoutineStats, 0, len(stats))
+	for i := range stats {
+		r := &stats[i]
+		out = append(out, selfimprove.RoutineStats{
+			ID:         r.ID,
+			Name:       r.Name,
+			Version:    r.Version,
+			SpecDigest: r.SpecDigest,
+			RunCount:   r.RunCount,
+			LastRunAt:  r.LastRunAt,
+			CreatedAt:  r.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *selfImproveWorkflowsAdapter) FindActiveRoutine(ctx context.Context, routineID string) (selfimprove.RoutineStats, bool, error) {
+	stats, err := a.ListActiveRoutines(ctx)
+	if err != nil {
+		return selfimprove.RoutineStats{}, false, err
+	}
+	for _, r := range stats {
+		if r.ID == routineID {
+			return r, true, nil
+		}
+	}
+	return selfimprove.RoutineStats{}, false, nil
+}
+
+func (a *selfImproveWorkflowsAdapter) ValidateCandidateRoutine(_ context.Context, name, specJSON string) (routineID string, hasSideEffects bool, err error) {
+	interp := a.interpreter()
+	if interp == nil {
+		return "", false, errors.New("workflow interpreter is unavailable")
+	}
+	spec, _, err := interp.ValidateCandidateRoutine(name, specJSON)
+	if err != nil {
+		return "", false, err
+	}
+	for i := range spec.Steps {
+		step := &spec.Steps[i]
+		if step.Executor.Kind == workflow.KindTool {
+			hasSideEffects = true
+		}
+	}
+	return spec.ID, hasSideEffects, nil
+}
+
+func (a *selfImproveWorkflowsAdapter) SaveSelfImprovedRoutine(ctx context.Context, name, specJSON, proposalID string) (routineID string, version int, err error) {
+	interp := a.interpreter()
+	if interp == nil {
+		return "", 0, errors.New("workflow interpreter is unavailable")
+	}
+	spec, err := interp.SaveSelfImprovedRoutine(ctx, name, specJSON, proposalID, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	return spec.ID, spec.Version, nil
+}
+
+func (a *selfImproveWorkflowsAdapter) RetireRoutine(ctx context.Context, routineID string, version int, reason string) error {
+	if interp := a.interpreter(); interp != nil {
+		return interp.RetireRoutine(ctx, routineID, version, reason)
+	}
+	return a.store.RetireRoutineVersion(ctx, routineID, version, reason, time.Now().UTC())
+}
+
+func (a *selfImproveWorkflowsAdapter) RestoreRoutine(ctx context.Context, routineID string, version int) error {
+	if interp := a.interpreter(); interp != nil {
+		return interp.RestoreRoutine(ctx, routineID, version)
+	}
+	return a.store.RestoreRoutineVersion(ctx, routineID, version)
+}
+
+func (a *selfImproveWorkflowsAdapter) HasActiveRunsPinnedToPersona(ctx context.Context, agentID, soulSHA256 string) (bool, error) {
+	if a.store == nil {
+		return false, nil
+	}
+	return a.store.HasActiveRunsPinnedToPersona(ctx, agentID, soulSHA256)
+}
+
+type selfImproveSchedulesAdapter struct {
+	store *schedule.SQLiteStore
+}
+
+func (a *selfImproveSchedulesAdapter) HasActiveScheduleForWorkflow(ctx context.Context, workflowID string) (bool, error) {
+	jobs, err := a.store.ActiveJobs(ctx, 500)
+	if err != nil {
+		return false, err
+	}
+	for i := range jobs {
+		if jobs[i].WorkflowID == workflowID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+type selfImprovePersonasAdapter struct {
+	registry *auraagent.Registry
+}
+
+func (a selfImprovePersonasAdapter) Lookup(agentID string) (auraagent.Definition, bool) {
+	return a.registry.Lookup(agentID)
+}
+
+func (a selfImprovePersonasAdapter) BaseInstructions(agentID string) (string, bool) {
+	return a.registry.BaseInstructions(agentID)
+}
+
+func (a selfImprovePersonasAdapter) ApplyInstructionOverlay(agentID string, overlay auraagent.InstructionOverlay) (auraagent.Definition, error) {
+	return a.registry.ApplyInstructionOverlay(agentID, overlay)
+}
+
+func (a selfImprovePersonasAdapter) ClearInstructionOverlay(agentID string) (auraagent.Definition, error) {
+	return a.registry.ClearInstructionOverlay(agentID)
+}
+
+func (a selfImprovePersonasAdapter) CloneWithInstructionOverlay(agentID string, overlay auraagent.InstructionOverlay) (*auraagent.Registry, auraagent.Definition, error) {
+	return a.registry.CloneWithInstructionOverlay(agentID, overlay)
+}
+
+type selfImproveConfigValidator struct {
+	baseConfigPath string
+}
+
+func (v selfImproveConfigValidator) ValidatePatchedYAML(_ context.Context, patchYAML []byte) error {
+	return appconfig.ValidatePatchedYAML(v.baseConfigPath, patchYAML)
+}
+
+type selfImproveModelsAdapter struct {
+	cfg    *appconfig.Config
+	models harness.ModelSource
+	ledger *usage.Ledger
+	prices *usage.PriceRegistry
+	logger *slog.Logger
+}
+
+func (a *selfImproveModelsAdapter) InvokeZeroTool(ctx context.Context, req *selfimprove.ModelCallRequest) (selfimprove.ModelCallResult, error) {
+	if a.models == nil || a.cfg == nil || req == nil {
+		return selfimprove.ModelCallResult{}, errors.New("self_improvement model runner is unavailable")
+	}
+	defaultModel := a.cfg.Models.Definitions["primary"].Model
+	routeFn, err := model.RouteModelName(a.cfg.Models, a.cfg.ModelRoutes, defaultModel)
+	if err != nil {
+		return selfimprove.ModelCallResult{}, err
+	}
+	resolvedModelName := defaultModel
+	if strings.TrimSpace(req.Route) != "" {
+		resolvedModelName, err = routeFn(strings.TrimSpace(req.Route))
+		if err != nil {
+			return selfimprove.ModelCallResult{}, err
+		}
+	}
+	llmModel, err := a.models.LLM(ctx, resolvedModelName)
+	if err != nil {
+		return selfimprove.ModelCallResult{}, fmt.Errorf("resolve self_improvement model %q: %w", resolvedModelName, err)
+	}
+	modelDefID := resolveModelDefID(a.cfg, strings.TrimSpace(req.Route))
+	attr := &usage.Attribution{
+		AgentID:        auraagent.DefaultID,
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: string(principal.ClassOwner),
+		BudgetPool:     usage.PoolSelfImprovement,
+		ScopeKey:       selfimprove.ScopeKeyForProposal(req.ProposalID),
+	}
+	callCtx := usage.WithAttribution(ctx, attr)
+	if a.ledger != nil {
+		wrapped, berr := usage.NewBudgeted(llmModel, a.ledger, modelDefID, attr, a.logger)
+		if berr != nil {
+			return selfimprove.ModelCallResult{}, berr
+		}
+		llmModel = wrapped
+	}
+
+	var temperature float32
+	genCfg := &aurallm.GenerateContentConfig{
+		Temperature:     &temperature,
+		MaxOutputTokens: req.MaxTokens,
+	}
+	if strings.TrimSpace(req.System) != "" {
+		genCfg.SystemInstruction = aurallm.NewContentFromText(req.System, aurallm.RoleUser)
+	}
+	var collected strings.Builder
+	var promptTokens, completionTokens, cachedTokens int64
+	for resp, rerr := range llmModel.GenerateContent(callCtx, &aurallm.LLMRequest{
+		Contents: []*aurallm.Content{{
+			Role:  aurallm.RoleUser,
+			Parts: []*aurallm.Part{{Text: req.Prompt}},
+		}},
+		Config: genCfg,
+	}, false) {
+		if rerr != nil {
+			return selfimprove.ModelCallResult{}, rerr
+		}
+		if resp == nil {
+			continue
+		}
+		if resp.UsageMetadata != nil {
+			promptTokens = int64(resp.UsageMetadata.PromptTokenCount)
+			completionTokens = int64(resp.UsageMetadata.CandidatesTokenCount)
+			cachedTokens = int64(resp.UsageMetadata.CachedContentTokenCount)
+		}
+		if resp.Content != nil {
+			for _, part := range resp.Content.Parts {
+				if part != nil {
+					collected.WriteString(part.Text)
+				}
+			}
+		}
+	}
+	var costMicros int64
+	if a.prices != nil && modelDefID != "" {
+		currency := a.cfg.Usage.Currency
+		if currency == "" {
+			currency = "USD"
+		}
+		if price, perr := a.prices.At(modelDefID, currency, time.Now().UTC()); perr == nil && price != nil {
+			costMicros = price.CostMicros(usage.Usage{
+				InputTokens:  promptTokens,
+				OutputTokens: completionTokens,
+				CacheTokens:  cachedTokens,
+			})
+		}
+	}
+	return selfimprove.ModelCallResult{
+		Text:       strings.TrimSpace(collected.String()),
+		ModelName:  resolvedModelName,
+		CostMicros: costMicros,
+	}, nil
+}
+
+type selfImproveApprovalsAdapter struct {
+	store  *durablesqlite.ApprovalCardStore
+	bridge *durableApprovalBridge
+}
+
+func (a *selfImproveApprovalsAdapter) OpenCard(ctx context.Context, card *durable.ApprovalCard) error {
+	if a.store == nil {
+		return errors.New("approval card store is unavailable")
+	}
+	if err := a.store.CreateCard(ctx, card); err != nil {
+		return err
+	}
+	if a.bridge != nil && a.bridge.push != nil {
+		_ = a.bridge.push.EnqueueForOwner(ctx, principal.OwnerID, appdevice.PushEventApproval, card.TokenID, appdevice.PushPriorityUrgent, "approval:"+card.TokenID)
+	}
+	return nil
+}
+
+func (a *selfImproveApprovalsAdapter) CloseCard(ctx context.Context, tokenID, state string, resolvedAt time.Time) error {
+	if a.store == nil || strings.TrimSpace(tokenID) == "" {
+		return nil
+	}
+	terminalState := state
+	if terminalState != durable.ApprovalCardStateExpired && terminalState != durable.ApprovalCardStateCancelled {
+		terminalState = durable.ApprovalCardStateCancelled
+	}
+	_, card, err := a.store.TransitionCardTerminal(ctx, tokenID, terminalState, resolvedAt)
+	if err != nil {
+		return err
+	}
+	if a.bridge != nil && card != nil {
+		afterCtx := context.WithoutCancel(ctx)
+		sqlite.OnTxComplete(ctx, func() {
+			if cerr := a.bridge.CloseCard(afterCtx, card); cerr == nil {
+				_ = a.store.MarkDeliveryClosed(afterCtx, tokenID)
+			}
+		}, nil)
+	}
+	return nil
+}
+
+type selfImproveBudgetAdapter struct {
+	ledger *usage.Ledger
+}
+
+func (a *selfImproveBudgetAdapter) PoolStatus(ctx context.Context, pool string) (*usage.Status, error) {
+	return a.ledger.PoolStatus(ctx, pool)
+}
+
+func (a *selfImproveBudgetAdapter) SetPoolCap(ctx context.Context, pool string, dailyMicros, monthlyMicros int64) error {
+	return a.ledger.SetPoolCap(ctx, pool, dailyMicros, monthlyMicros)
+}
+
+func (a *selfImproveBudgetAdapter) SetScopeCap(ctx context.Context, scopeKey string, capMicros int64) error {
+	return a.ledger.SetScopeCap(ctx, scopeKey, capMicros)
+}
+
+type selfImproveNotifierAdapter struct {
+	broadcaster *broadcast.Broadcaster
+	ownerDest   *proactiveOwnerDest
+}
+
+func (n *selfImproveNotifierAdapter) NotifyOwner(ctx context.Context, alias, title, body string) error {
+	if n.broadcaster == nil {
+		return nil
+	}
+	dest := strings.TrimSpace(alias)
+	if dest == "" && n.ownerDest != nil {
+		dest, _ = n.ownerDest.DefaultDestination(ctx)
+	}
+	if dest == "" {
+		return nil
+	}
+	text := strings.TrimSpace(body)
+	if strings.TrimSpace(title) != "" {
+		text = strings.TrimSpace(title) + "\n\n" + text
+	}
+	id, err := selfimprove.NewID("sinot")
+	if err != nil {
+		return err
+	}
+	_, _, err = n.broadcaster.Submit(ctx, &broadcast.Notification{
+		Producer:         "self_improvement",
+		IdempotencyKey:   id,
+		Priority:         broadcast.PriorityInfo,
+		DestinationAlias: dest,
+		ContentJSON:      notifyContentJSON(text),
+		CreatedAt:        time.Now().UTC(),
+	})
+	return err
+}
+
+type selfImproveSecretAdapter struct {
+	vault *secret.Vault
+}
+
+func (a selfImproveSecretAdapter) RedactSensitive(text string) string {
+	return secret.RedactSensitive(text, a.vault)
+}
+
+func (a selfImproveSecretAdapter) MatchSensitive(text string) bool {
+	var screen secret.Screen
+	if a.vault != nil {
+		screen = a.vault
+	}
+	_, matched := secret.MatchSensitive(text, screen)
+	return matched
+}
+
+type selfImproveSessionTaintAdapter struct {
+	reader turnstore.TaintReader
+}
+
+func (a selfImproveSessionTaintAdapter) SessionTainted(ctx context.Context, sessionID string) (bool, error) {
+	if a.reader == nil || strings.TrimSpace(sessionID) == "" {
+		return false, nil
+	}
+	_, tainted, err := a.reader.SessionTaint(ctx, sessionID, "", principal.OwnerID)
+	return tainted, err
 }

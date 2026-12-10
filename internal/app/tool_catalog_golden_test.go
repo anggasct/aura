@@ -39,6 +39,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/search"
+	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
@@ -337,6 +338,10 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("devices.New: %v", err)
 	}
+	selfImproveMod, err := selfimprove.New(&selfimprove.Deps{DB: db})
+	if err != nil {
+		t.Fatalf("selfimprove.New: %v", err)
+	}
 	bindings := slices.Concat(
 		auraBindings(nil, nil, capability.Report{}, nil),
 		agentOps.Bindings(),
@@ -366,6 +371,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		proactiveMod.Bindings(),
 		profile.UnavailableOperations().Bindings(),
 		securityOperations.Bindings(),
+		selfImproveMod.Bindings(),
 		turnOperations.Bindings(),
 		skills.UnavailableOperations().Bindings(),
 		staff.UnavailableOperations().Bindings(),
@@ -408,8 +414,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 187 {
-		t.Fatalf("registered definitions = %d, want 187", len(definitions))
+	if len(definitions) != 191 {
+		t.Fatalf("registered definitions = %d, want 191", len(definitions))
 	}
 
 	catalog := toolCatalog{}

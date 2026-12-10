@@ -10,6 +10,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/schedule"
+	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -24,7 +25,7 @@ func TestTriggerScriptSourceServerAndCLILazyWiring(t *testing.T) {
 	sum := sha256.Sum256([]byte(scriptContent))
 	wantDigest := hex.EncodeToString(sum[:])
 
-	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), operation.Schema(), skills.Schema(), schedule.Schema())
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), operation.Schema(), skills.Schema(), schedule.Schema(), selfimprove.Schema())
 	skillsCfg := skills.Default()
 	skillsCfg.Enabled = true
 	skillsCfg.Roots = []string{skillRoot}

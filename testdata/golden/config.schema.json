@@ -2206,6 +2206,80 @@
       },
       "additionalProperties": false
     },
+    "self_improvement": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "cycle_interval": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "curation_interval": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "pass_interval": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "approval_ttl": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "proposer_model_route": {
+          "type": "string"
+        },
+        "reviewer_model_route": {
+          "type": "string"
+        },
+        "per_proposal_budget_micros": {
+          "type": "integer"
+        },
+        "max_proposals_per_cycle": {
+          "type": "integer"
+        },
+        "stale_skill_days": {
+          "type": "integer"
+        },
+        "stale_routine_days": {
+          "type": "integer"
+        },
+        "reject_cooldown_occurrences": {
+          "type": "integer"
+        },
+        "log_retention": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "destination_alias": {
+          "type": "string"
+        },
+        "zones": {
+          "type": "object",
+          "properties": {
+            "skills": {
+              "type": "string"
+            },
+            "routines": {
+              "type": "string"
+            },
+            "instructions": {
+              "type": "string"
+            },
+            "curation": {
+              "type": "string"
+            },
+            "configuration": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "resilience": {
       "type": "object",
       "properties": {

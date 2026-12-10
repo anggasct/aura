@@ -44,6 +44,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/profile/profiletest"
 	"github.com/anggasct/aura/internal/modules/schedule"
+	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
@@ -188,7 +189,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -845,6 +846,10 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("devices.New: %v", err)
 			}
+			selfImproveMod, err := selfimprove.New(&selfimprove.Deps{DB: db, Now: clock.Now})
+			if err != nil {
+				t.Fatalf("selfimprove.New: %v", err)
+			}
 			bindings := slices.Concat(
 				auraBindings(nil, nil, capability.Report{}, nil),
 				agentOperations.Bindings(),
@@ -875,6 +880,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				proactiveMod.Bindings(),
 				profileOperations.Bindings(),
 				securityOperations.Bindings(),
+				selfImproveMod.Bindings(),
 				turnOperations.Bindings(),
 				skillsOperations.Bindings(),
 				storageOperations.Bindings(),
@@ -987,7 +993,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		AnswerCards: answer,
 
 		WithDiscovery: true,
-		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors(), proactive.Behaviors(), goals.Behaviors(), voice.Behaviors()),
+		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors(), proactive.Behaviors(), goals.Behaviors(), voice.Behaviors(), selfimprove.Behaviors()),
 	})
 	registrations := rig.Registry.Tools()
 	for i := range registrations {
@@ -1126,6 +1132,10 @@ var registrySampleInput = map[string]string{
 	"aura_proactive_configure":    `{"enabled":true,"interval_seconds":1800}`,
 	"aura_proactive_run":          `{"kind":"periodic"}`,
 	"aura_proactive_runs":         `{}`,
+	"aura_improve_list":           `{}`,
+	"aura_improve_runs":           `{}`,
+	"aura_improve_show":           `{"id":"sip_sample"}`,
+	"aura_improve_status":         `{}`,
 	"aura_proactive_status":       `{}`,
 	"aura_proactive_suppress":     `{"action":"list"}`,
 	"aura_proactive_trigger_add":  `{"name":"Watch Approvals","kind":"conditional","source":"approvals","condition":{"predicates":[{"field":"title","op":"contains","value":"pending"}]}}`,

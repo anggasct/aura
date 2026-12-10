@@ -343,6 +343,27 @@ limitations:
     regression_tolerance: 0.1
     agent_proposals_per_hour: 10
     agent_proposals_per_session_hour: 3
+self_improvement:
+  enabled: false
+  cycle_interval: 6h0m0s
+  curation_interval: 24h0m0s
+  pass_interval: 5m0s
+  approval_ttl: 168h0m0s
+  proposer_model_route: ""
+  reviewer_model_route: ""
+  per_proposal_budget_micros: 250000
+  max_proposals_per_cycle: 2
+  stale_skill_days: 30
+  stale_routine_days: 30
+  reject_cooldown_occurrences: 5
+  log_retention: 2160h0m0s
+  destination_alias: ""
+  zones:
+    skills: build_and_approve
+    routines: build_and_approve
+    instructions: build_and_approve
+    curation: propose_only
+    configuration: propose_only
 resilience:
   tool_retry:
     enabled: true

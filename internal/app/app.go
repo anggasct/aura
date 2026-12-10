@@ -49,6 +49,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
+	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
@@ -874,6 +875,8 @@ type serverBuild struct {
 	broadcastMod           *broadcast.Module
 	scheduleMod            *schedule.Module
 	proactiveMod           *proactive.Module
+	selfImproveMod         *selfimprove.Module
+	approvalSettlement     *compositeApprovalSettlementHook
 	goalsMod               *goals.Module
 	goalWorkflows          *lateGoalWorkflowPort
 	scheduledWorkflows     *scheduleWorkflows
@@ -1321,6 +1324,9 @@ func ownerContextOption(ctx context.Context, owner *principal.Owner, logger *slo
 func (b *build) buildKernel(ctx context.Context) error {
 	registry, err := buildAgentRegistry(b.cfg)
 	if err != nil {
+		return err
+	}
+	if err := restoreSelfImproveOverlays(ctx, b.db, b.cfg, registry, b.logger); err != nil {
 		return err
 	}
 	b.registry = registry
@@ -1899,6 +1905,9 @@ func (b *build) buildServerDurable() error {
 			store: shellexec.NewAllowStore(b.db),
 			now:   b.clock.Now,
 		}
+		b.server.approvalSettlement = &compositeApprovalSettlementHook{
+			appDevice: b.server.appStore,
+		}
 		resolver := durablesqlite.NewApprovalResolverWithOptions(&durablesqlite.ApprovalResolverOptions{
 			DB:             b.db,
 			Runtime:        runtime,
@@ -1907,7 +1916,7 @@ func (b *build) buildServerDurable() error {
 			ScopedGrants:   scopedRecorder,
 			Closer:         b.server.durableApprovals,
 			UnlockVerifier: b.server.appStore,
-			SettlementHook: b.server.appStore,
+			SettlementHook: b.server.approvalSettlement,
 		})
 		b.server.durableApprovals.BindResolver(resolver)
 	}
@@ -2237,6 +2246,46 @@ func (b *build) buildSchedule() error {
 		if err := b.group.Add(server.Background("goals_pass", s.goalsMod.Run)); err != nil {
 			return err
 		}
+	}
+	var skillsStore *skills.SQLiteStore
+	if store, serr := skills.NewSQLiteStore(db); serr == nil {
+		skillsStore = store
+	}
+	s.selfImproveMod, err = buildSelfImproveModule(&selfImproveModuleWiring{
+		cfg:            cfg,
+		configPath:     b.result.Path,
+		db:             db,
+		registry:       b.registry,
+		broadcaster:    s.broadcastMod.Broadcaster(),
+		ledger:         b.ledger,
+		prices:         b.prices,
+		models:         modelSourceOrNil(b.models),
+		engine:         b.engine,
+		sessions:       b.sessions,
+		skillsEngine:   b.skillsEngine,
+		skillsStore:    skillsStore,
+		skillsRoot:     b.skillsRoot,
+		workflowStore:  workflowStore,
+		getInterpreter: func() *workflow.Interpreter { return b.interpreter },
+		scheduleStore:  s.scheduleMod.Store(),
+		approvalStore:  durablesqlite.NewApprovalCardStore(db),
+		approvalBridge: b.server.durableApprovals,
+		vault:          resolvedAllSecrets(cfg),
+		logger:         logger,
+	})
+	if err != nil {
+		return err
+	}
+	if s.approvalSettlement != nil {
+		s.approvalSettlement.BindSelfImprove(&selfImproveApprovalHook{mod: s.selfImproveMod})
+	}
+	if err := b.registerModule("self_improvement", s.selfImproveMod); err != nil {
+		return err
+	}
+	if err := b.group.Add(server.Background("self_improvement", func(ctx context.Context) {
+		_ = s.selfImproveMod.Run(ctx)
+	})); err != nil {
+		return err
 	}
 	recovery := runtimeengine.NewRecovery(b.engine, logger, runtimeengine.DefaultRecoveryInterval)
 	if err := b.group.Add(&lifecycleStage{name: "turn_recovery", start: recovery.Start}); err != nil {

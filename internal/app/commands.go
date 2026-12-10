@@ -42,6 +42,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
+	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
@@ -219,6 +220,7 @@ func operationCatalogs() []operation.Catalog {
 		proactive.Catalog(),
 		profile.Catalog(),
 		securityops.Catalog(),
+		selfimprove.Catalog(),
 		turnops.Catalog(),
 		skills.Catalog(),
 		staff.Catalog(),
@@ -680,6 +682,9 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		DeviceIdleExpiry:   time.Duration(cfg.Channels.App.DeviceIdleExpiry),
 		TokenRotationGrace: time.Duration(cfg.Channels.App.TokenRotationGrace),
 	})
+	approvalSettlement := &compositeApprovalSettlementHook{
+		appDevice: appStore,
+	}
 	approvalResolver := durablesqlite.NewApprovalResolverWithOptions(&durablesqlite.ApprovalResolverOptions{
 		DB:             a.db,
 		Runtime:        durableRT,
@@ -687,7 +692,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		StandingGrants: approvalStanding,
 		ScopedGrants:   approvalScoped,
 		UnlockVerifier: appStore,
-		SettlementHook: appStore,
+		SettlementHook: approvalSettlement,
 	})
 	approvalOperations, err := durableops.NewOperations(&durableops.OperationDeps{
 		Store:    approvalCardsStore,
@@ -773,6 +778,9 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	}
 	agentRegistry, err := buildAgentRegistry(cfg)
 	if err != nil {
+		return nil, err
+	}
+	if err := restoreSelfImproveOverlays(ctx, a.db, cfg, agentRegistry, a.logger); err != nil {
 		return nil, err
 	}
 	handoffDeps := handoffOperationDeps(cfg, a.db, handoffStore, agentRegistry, a.logger)
@@ -1110,6 +1118,33 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	var cliSkillsStore *skills.SQLiteStore
+	if store, serr := skills.NewSQLiteStore(a.db); serr == nil {
+		cliSkillsStore = store
+	}
+	selfImproveMod, err := buildSelfImproveModule(&selfImproveModuleWiring{
+		cfg:            cfg,
+		configPath:     a.result.Path,
+		db:             a.db,
+		registry:       agentRegistry,
+		broadcaster:    broadcaster,
+		ledger:         usageLedger,
+		prices:         priceReg,
+		models:         modelSourceOrNil(a.models),
+		skillsEngine:   a.skillsEngine,
+		skillsStore:    cliSkillsStore,
+		skillsRoot:     a.skillsRoot,
+		workflowStore:  workflowStore,
+		getInterpreter: func() *workflow.Interpreter { return a.interpreter },
+		scheduleStore:  proactiveScheduleStore,
+		approvalStore:  approvalCardsStore,
+		vault:          resolvedAllSecrets(cfg),
+		logger:         a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	approvalSettlement.BindSelfImprove(&selfImproveApprovalHook{mod: selfImproveMod})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
 		approvalOperations.Bindings(),
@@ -1139,6 +1174,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		proactiveMod.Bindings(),
 		profileOperations.Bindings(),
 		securityOperations.Bindings(),
+		selfImproveMod.Bindings(),
 		turnOperations.Bindings(),
 		skillsOperations.Bindings(),
 		staffOperations.Bindings(),
@@ -1380,7 +1416,7 @@ func configCatalog() operation.Catalog {
 			{
 				ID:          "config.inspect",
 				Summary:     "Inspect a redacted summary of the effective host runtime configuration",
-				Description: "Return a deterministic, secret-free summary of effective runtime settings (models, routing, memory, profile, compaction, modules, channels, plugins, sandbox, embeddings, usage). Never emits secrets, tokens, URLs, headers, or private host paths.",
+				Description: "Return a deterministic, secret-free summary of effective runtime settings (models, routing, memory, profile, compaction, modules, channels, plugins, sandbox, embeddings, usage, self_improvement). Never emits secrets, tokens, URLs, headers, or private host paths.",
 				Exposure:    operation.ExposureAgent,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
@@ -1406,6 +1442,7 @@ func configCatalog() operation.Catalog {
 						{Name: appconfig.InspectSectionSandbox},
 						{Name: appconfig.InspectSectionEmbeddings},
 						{Name: appconfig.InspectSectionUsage},
+						{Name: appconfig.InspectSectionSelfImprovement},
 					},
 				},
 			},
