@@ -125,6 +125,7 @@ internal/modules/
   internal/modules/profile/profiletest
   internal/modules/schedule
   internal/modules/search
+  internal/modules/selfimprove
   internal/modules/shellexec
   internal/modules/skills
   internal/modules/staff
