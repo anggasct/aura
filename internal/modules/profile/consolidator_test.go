@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
@@ -916,4 +917,84 @@ func TestConsolidatorSecurityEdgeCasesAndMidRunBudgetPause(t *testing.T) {
 			t.Fatalf("FadeMaxConfidence=0 should disable fading, got %+v (%v)", rep, err)
 		}
 	})
+}
+
+type staticProfileModelSource struct {
+	wantName string
+	llm      llm.LLM
+}
+
+func (s staticProfileModelSource) LLM(_ context.Context, name string) (llm.LLM, error) {
+	if s.wantName != "" && name != s.wantName {
+		return nil, errors.New("unexpected route name: " + name)
+	}
+	return s.llm, nil
+}
+
+func TestResolveConsolidationCallerUsesResolvedModelDefinitionIDForBudgeting(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), usage.Schema())
+	prices := usage.NewPriceRegistry()
+	if err := prices.Put(&usage.Price{
+		ModelDefinitionID:    "primary",
+		Currency:             "USD",
+		MicrosPerInputToken:  10,
+		MicrosPerOutputToken: 20,
+		MaxReservationRate:   100,
+		EffectiveFrom:        time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("put price: %v", err)
+	}
+	ledger, err := usage.NewLedger(db, &usage.LedgerOptions{
+		Prices:   prices,
+		Currency: "USD",
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("usage.NewLedger: %v", err)
+	}
+	if err := ledger.SetPoolCap(ctx, usage.PoolProactive, 500_000, 5_000_000); err != nil {
+		t.Fatalf("SetPoolCap: %v", err)
+	}
+
+	modelCfg := model.Config{
+		Definitions: map[string]model.Definition{
+			"primary": {
+				Protocol: model.ProtocolOpenAIChatCompat,
+				Model:    "agent",
+			},
+		},
+	}
+	routes := model.Routes{
+		"auxiliary": {Candidates: []string{"primary"}},
+	}
+	rawLLM := &fakeConsolidationLLM{response: `[{"category":"preference","key":"editor","value":"Neovim","episode_id":"ep-1"}]`}
+	caller, ok, err := profile.ResolveConsolidationCaller(
+		ctx,
+		modelCfg,
+		routes,
+		staticProfileModelSource{wantName: "auxiliary", llm: rawLLM},
+		ledger,
+		nil,
+	)
+	if err != nil || !ok || caller == nil {
+		t.Fatalf("ResolveConsolidationCaller() = (%v, %v, %v), want valid caller", caller, ok, err)
+	}
+
+	cands, producer, err := caller.DistillEpisodes(ctx, now, nil, []profile.Episode{
+		{ID: "ep-1", OwnerID: principal.OwnerID, AgentID: "main", SessionID: "s1", Kind: "summary", Content: "Owner uses Neovim.", CreatedAt: now},
+	})
+	if err != nil {
+		t.Fatalf("DistillEpisodes() failed with route-mapped model definition: %v", err)
+	}
+	if len(cands) != 1 || cands[0].Value != "Neovim" || producer.Model != "agent" {
+		t.Fatalf("DistillEpisodes() = (%+v, %+v)", cands, producer)
+	}
+	proStatus, err := ledger.PoolStatus(ctx, usage.PoolProactive)
+	if err != nil || proStatus.DayUsedMicros() == 0 {
+		t.Fatalf("proactive pool not charged: %+v (%v)", proStatus, err)
+	}
 }

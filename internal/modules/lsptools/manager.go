@@ -320,7 +320,7 @@ func (m *Manager) Query(ctx context.Context, req *QueryRequest) (QueryResult, er
 	}
 	isUnconfined := security.OwnerEligible(req.PrincipalClass, req.Origin) &&
 		m.unconfined != nil && m.unconfined(ctx, req.PrincipalClass, req.Origin)
-	wsRoot, err := m.resolveWorkspaceRoot(req.Workspace, isUnconfined)
+	wsRoot, targetFile, err := m.resolveWorkspaceAndFile(req.Workspace, req.File, isUnconfined)
 	if err != nil {
 		return QueryResult{}, err
 	}
@@ -340,8 +340,8 @@ func (m *Manager) Query(ctx context.Context, req *QueryRequest) (QueryResult, er
 	}
 
 	var relFile, absFile, fileContent, sourceDigest string
-	if req.File != "" {
-		relFile, absFile, fileContent, sourceDigest, err = m.readConfinedSourceFile(wsRoot, req.File)
+	if targetFile != "" {
+		relFile, absFile, fileContent, sourceDigest, err = m.readConfinedSourceFile(wsRoot, targetFile)
 		if err != nil {
 			return QueryResult{}, err
 		}
@@ -852,6 +852,81 @@ func isSymbolInformationArray(raw json.RawMessage) bool {
 		return false
 	}
 	return probes[0].Location != nil && probes[0].Location.URI != ""
+}
+
+var unconfinedProjectRootMarkers = []string{
+	".git",
+	"go.mod",
+	"pyproject.toml",
+	"setup.py",
+	"package.json",
+	"tsconfig.json",
+	"Cargo.toml",
+	"compile_commands.json",
+	"CMakeLists.txt",
+}
+
+const maxProjectRootWalkDepth = 64
+
+func (m *Manager) resolveWorkspaceAndFile(reqWS, reqFile string, unconfined bool) (wsRoot, targetFile string, err error) {
+	trimmedWS := strings.TrimSpace(reqWS)
+	trimmedFile := strings.TrimSpace(reqFile)
+	if unconfined && trimmedWS == "" && filepath.IsAbs(trimmedFile) {
+		return inferUnconfinedWorkspaceAndFile(trimmedFile)
+	}
+	wsRoot, err = m.resolveWorkspaceRoot(reqWS, unconfined)
+	if err != nil {
+		return "", "", err
+	}
+	return wsRoot, reqFile, nil
+}
+
+func inferUnconfinedWorkspaceAndFile(reqFile string) (wsRoot, targetFile string, err error) {
+	if strings.ContainsRune(reqFile, '\x00') {
+		return "", "", errLSP(ErrorCodePolicyDenied, "file path escapes workspace")
+	}
+	if hasParentTraversalSegment(reqFile) {
+		return "", "", errLSP(ErrorCodePolicyDenied, "file path must not contain parent traversal segments")
+	}
+	cleanFile := filepath.Clean(reqFile)
+	base := filepath.Base(cleanFile)
+	if base == "." || base == string(filepath.Separator) || base == "" {
+		return "", "", errLSP(ErrorCodeInvalidArgument, "file path must name a file")
+	}
+	dirReal, err := filepath.EvalSymlinks(filepath.Dir(cleanFile))
+	if err != nil {
+		return "", "", errLSP(ErrorCodePolicyDenied, "workspace root does not exist or cannot be resolved")
+	}
+	info, err := os.Stat(dirReal)
+	if err != nil || !info.IsDir() {
+		return "", "", errLSP(ErrorCodePolicyDenied, "workspace root must be a directory")
+	}
+	wsRoot = findProjectRootFromDir(dirReal)
+	return wsRoot, filepath.Join(dirReal, base), nil
+}
+
+func findProjectRootFromDir(startDir string) string {
+	dir := startDir
+	for range maxProjectRootWalkDepth {
+		if hasProjectRootMarker(dir) {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return startDir
+}
+
+func hasProjectRootMarker(dir string) bool {
+	for _, marker := range unconfinedProjectRootMarkers {
+		if _, err := os.Lstat(filepath.Join(dir, marker)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) resolveWorkspaceRoot(reqWS string, unconfined bool) (string, error) {
