@@ -12,7 +12,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 
 	wantTop := []string{
 		"agents", "apikey", "approvals", "bindings", "broadcast", "browser", "center", "chat", "children", "config", "cron", "devices", "doctor",
-		"effects", "evals", "exec", "goals", "grants", "handoff", "interpreter", "kb", "limitations", "mcp", "memory",
+		"effects", "evals", "exec", "goals", "grants", "handoff", "improve", "interpreter", "kb", "limitations", "mcp", "memory",
 		"models", "owner", "pairing", "persona", "plan", "plugin", "principal", "proactive", "profile",
 		"security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "todo", "usage", "version", "voice", "workflow", "workspace",
 	}
@@ -49,6 +49,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"goals":       {"approve", "cancel", "check", "create", "edit", "list", "pause", "plan", "resume", "show"},
 		"grants":      {"list", "revoke"},
 		"handoff":     {"list", "release", "reply"},
+		"improve":     {"control", "decide", "list", "run", "runs", "show", "status", "undo", "zone"},
 		"interpreter": {"install", "list", "remove"},
 		"kb":          {"add", "check", "embed", "folder", "list", "rebuild", "refresh", "remove", "show", "trust", "unembed", "untrust"},
 		"limitations": {"add", "list", "promote-eval", "show", "summary", "triage"},

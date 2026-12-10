@@ -18,6 +18,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - goals: Manage lasting owner goals, plans, approval envelopes, and execution status: create?, list, show, plan?, approve^, edit?, pause?, resume?, cancel^, check (owner)
 - grants: Inspect and revoke owner standing grants: list (owner), revoke (owner)
 - handoff: Inspect, reply to, and release handed-off sessions: list, release (owner), reply (owner)
+- improve: Inspect and control Aura's measured runtime self-improvement loop: status, list, show, runs, zone (owner), control (owner), run (owner), decide (owner), undo (owner)
 - interpreter: Manage pinned code interpreter runtimes: install (host), list, remove (host)
 - kb: Manage knowledge collections: list, show, check, rebuild (owner), add?, refresh?, remove^, embed^, unembed^, trust (host), untrust (owner), folder add (host), folder list (host), folder sync?, folder remove (host)
 - limitations: Inspect, report, and triage recorded Aura limitations: list, show, summary, report?, add (owner), triage (owner), promote-eval (owner)
@@ -45,6 +46,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - workspace: Inspect and clear workspace taint records: untaint (host)
 # Running on its own
 - goals: lasting owner goals plan, request envelope approval, run workflows, watch conditions, and report meaningful changes (goals group).
+- improve: when enabled, Aura proposes, proves, reviews, and reports reversible runtime improvements from the limitation journal (improve group).
 - limitations: failed tools, missing capabilities, and turn errors are recorded automatically in the limitation journal (limitations group).
 - memory: past conversations are recalled into your context when they match (memory group).
 - proactive: periodic checks, briefs, and triggers run on a separate budget when enabled (proactive group).
