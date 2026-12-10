@@ -410,12 +410,12 @@ func TestFreshDatabaseStructuralParity(t *testing.T) {
 
 	gotTables := listSchemaObjectsByType(t, gotDB, "table")
 	wantTables := listSchemaObjectsByType(t, wantDB, "table")
-	if len(gotTables) != 113 || !slices.Equal(gotTables, wantTables) {
+	if len(gotTables) != 118 || !slices.Equal(gotTables, wantTables) {
 		t.Fatalf("tables (%d vs %d): got=%v want=%v", len(gotTables), len(wantTables), gotTables, wantTables)
 	}
 	gotIndexes := listSchemaObjectsByType(t, gotDB, "index")
 	wantIndexes := listSchemaObjectsByType(t, wantDB, "index")
-	if len(gotIndexes) != 123 || !slices.Equal(gotIndexes, wantIndexes) {
+	if len(gotIndexes) != 130 || !slices.Equal(gotIndexes, wantIndexes) {
 		t.Fatalf("indexes (%d vs %d): got=%v want=%v", len(gotIndexes), len(wantIndexes), gotIndexes, wantIndexes)
 	}
 	gotTriggers := listSchemaObjectsByType(t, gotDB, "trigger")
@@ -497,7 +497,7 @@ func TestSchemaOwnersRegisteredAndForeignKeysValid(t *testing.T) {
 	owners := Schemas()
 	wantOwners := []string{
 		"turn", "durable", "effect", "usage", "principal", "model", "storage", "webhook", "knowledge", "memory", "profile",
-		"schedule", "broadcast", "workflow", "handoff", "skills", "plugin", "child", "persona_eval", "channel_resume", "telegram", "email", "operation", "workspace", "mcp", "limitation", "shellexec", "capability_eval", "commandcenter", "security", "proactive", "goals", "staff", "voice", "appdevice",
+		"schedule", "broadcast", "workflow", "handoff", "skills", "plugin", "child", "persona_eval", "channel_resume", "telegram", "email", "operation", "workspace", "mcp", "limitation", "shellexec", "capability_eval", "commandcenter", "security", "proactive", "goals", "staff", "voice", "appdevice", "self_improve",
 	}
 	gotOwners := make([]string, 0, len(owners))
 	for _, owner := range owners {
@@ -544,8 +544,8 @@ func TestSchemaOwnersRegisteredAndForeignKeysValid(t *testing.T) {
 			}
 		}
 	}
-	if len(tableOwners) != 113 {
-		t.Fatalf("owned tables = %d, want 113", len(tableOwners))
+	if len(tableOwners) != 118 {
+		t.Fatalf("owned tables = %d, want 118", len(tableOwners))
 	}
 	finalTables := listSchemaObjectsByType(t, db, "table")
 	for _, tbl := range finalTables {

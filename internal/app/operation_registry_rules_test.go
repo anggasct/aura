@@ -44,6 +44,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/profile/profiletest"
 	"github.com/anggasct/aura/internal/modules/schedule"
+	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
@@ -987,7 +988,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		AnswerCards: answer,
 
 		WithDiscovery: true,
-		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors(), proactive.Behaviors(), goals.Behaviors(), voice.Behaviors()),
+		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors(), proactive.Behaviors(), goals.Behaviors(), voice.Behaviors(), selfimprove.Behaviors()),
 	})
 	registrations := rig.Registry.Tools()
 	for i := range registrations {

@@ -243,6 +243,11 @@ plugins:
 # usage:
 #   currency: USD
 #   daily_budget_micros: 10000000
+#   monthly_budget_micros: 200000000
+#   proactive_daily_budget_micros: 1000000
+#   proactive_monthly_budget_micros: 20000000
+#   self_improvement_daily_budget_micros: 1000000
+#   self_improvement_monthly_budget_micros: 15000000
 # telemetry:
 #   exporter: none
 #   sample_ratio: 0.1
@@ -286,3 +291,24 @@ plugins:
 #     - application/pdf
 #     - image/png
 #     - image/jpeg
+# self_improvement:
+#   enabled: false
+#   cycle_interval: 6h
+#   curation_interval: 24h
+#   pass_interval: 5m
+#   approval_ttl: 168h
+#   proposer_model_route: ""
+#   reviewer_model_route: ""
+#   per_proposal_budget_micros: 250000
+#   max_proposals_per_cycle: 2
+#   stale_skill_days: 30
+#   stale_routine_days: 30
+#   reject_cooldown_occurrences: 5
+#   log_retention: 2160h
+#   destination_alias: ""
+#   zones:
+#     skills: build_and_approve
+#     routines: build_and_approve
+#     instructions: build_and_approve
+#     curation: propose_only
+#     configuration: propose_only

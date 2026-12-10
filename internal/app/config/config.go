@@ -26,6 +26,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
+	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/workflow"
@@ -58,53 +59,54 @@ type Channels struct {
 }
 
 type Config struct {
-	Version       int                         `json:"version"`
-	Runtime       runtimeengine.Config        `json:"runtime"`
-	Replay        turnops.Config              `json:"replay"`
-	Capabilities  capability.Config           `json:"capabilities"`
-	Security      security.Config             `json:"security"`
-	Plan          plan.Config                 `json:"plan"`
-	Tools         *Tools                      `json:"tools,omitempty"`
-	Agents        *auraagent.Config           `json:"agents,omitempty"`
-	Workflows     *workflow.Config            `json:"workflows,omitempty"`
-	MCP           *mcp.Config                 `json:"mcp,omitempty"`
-	Plugins       *plugin.Config              `json:"plugins,omitempty"`
-	Registry      *registry.Config            `json:"registry,omitempty"`
-	Server        server.Config               `json:"server"`
-	Logging       logging.Config              `json:"logging"`
-	Models        model.Config                `json:"models"`
-	ModelRoutes   map[string]model.ModelRoute `json:"model_routes,omitempty"`
-	Storage       storage.Config              `json:"storage"`
-	Telemetry     telemetry.Config            `json:"telemetry"`
-	Usage         usage.Config                `json:"usage"`
-	Health        health.Config               `json:"health"`
-	Terminal      terminal.Config             `json:"terminal"`
-	Webhook       platformwebhook.Config      `json:"webhook"`
-	Broadcast     broadcast.Config            `json:"broadcast"`
-	Scheduler     schedule.Config             `json:"scheduler"`
-	Proactive     proactive.Config            `json:"proactive"`
-	Goals         goals.Config                `json:"goals"`
-	Memory        memory.Config               `json:"memory"`
-	Skills        *skills.Config              `json:"skills,omitempty"`
-	Context       *compaction.Config          `json:"context,omitempty"`
-	Profile       *profile.Config             `json:"profile,omitempty"`
-	Owner         *principal.Owner            `json:"owner,omitempty"`
-	Children      *child.Config               `json:"children,omitempty"`
-	CommandCenter *commandcenter.Config       `json:"command_center,omitempty"`
-	Staff         *staff.Config               `json:"staff,omitempty"`
-	Access        *principal.Config           `json:"access,omitempty"`
-	Sync          *gitsync.Config             `json:"sync,omitempty"`
-	Vision        *vision.Config              `json:"vision,omitempty"`
-	Speech        speech.Config               `json:"speech"`
-	Knowledge     *knowledge.Config           `json:"knowledge,omitempty"`
-	Limitations   *limitation.Config          `json:"limitations,omitempty"`
-	Resilience    *resilience.Config          `json:"resilience,omitempty"`
-	Interpreter   codeexec.Config             `json:"interpreter"`
-	Browser       browser.Config              `json:"browser"`
-	LSP           lsptools.Config             `json:"lsp"`
-	CodeMode      *codemode.Config            `json:"code_mode,omitempty"`
-	Channels      Channels                    `json:"channels"`
-	Bindings      auraagent.Bindings          `json:"bindings,omitempty"`
+	Version         int                         `json:"version"`
+	Runtime         runtimeengine.Config        `json:"runtime"`
+	Replay          turnops.Config              `json:"replay"`
+	Capabilities    capability.Config           `json:"capabilities"`
+	Security        security.Config             `json:"security"`
+	Plan            plan.Config                 `json:"plan"`
+	Tools           *Tools                      `json:"tools,omitempty"`
+	Agents          *auraagent.Config           `json:"agents,omitempty"`
+	Workflows       *workflow.Config            `json:"workflows,omitempty"`
+	MCP             *mcp.Config                 `json:"mcp,omitempty"`
+	Plugins         *plugin.Config              `json:"plugins,omitempty"`
+	Registry        *registry.Config            `json:"registry,omitempty"`
+	Server          server.Config               `json:"server"`
+	Logging         logging.Config              `json:"logging"`
+	Models          model.Config                `json:"models"`
+	ModelRoutes     map[string]model.ModelRoute `json:"model_routes,omitempty"`
+	Storage         storage.Config              `json:"storage"`
+	Telemetry       telemetry.Config            `json:"telemetry"`
+	Usage           usage.Config                `json:"usage"`
+	Health          health.Config               `json:"health"`
+	Terminal        terminal.Config             `json:"terminal"`
+	Webhook         platformwebhook.Config      `json:"webhook"`
+	Broadcast       broadcast.Config            `json:"broadcast"`
+	Scheduler       schedule.Config             `json:"scheduler"`
+	Proactive       proactive.Config            `json:"proactive"`
+	Goals           goals.Config                `json:"goals"`
+	Memory          memory.Config               `json:"memory"`
+	Skills          *skills.Config              `json:"skills,omitempty"`
+	Context         *compaction.Config          `json:"context,omitempty"`
+	Profile         *profile.Config             `json:"profile,omitempty"`
+	Owner           *principal.Owner            `json:"owner,omitempty"`
+	Children        *child.Config               `json:"children,omitempty"`
+	CommandCenter   *commandcenter.Config       `json:"command_center,omitempty"`
+	Staff           *staff.Config               `json:"staff,omitempty"`
+	Access          *principal.Config           `json:"access,omitempty"`
+	Sync            *gitsync.Config             `json:"sync,omitempty"`
+	Vision          *vision.Config              `json:"vision,omitempty"`
+	Speech          speech.Config               `json:"speech"`
+	Knowledge       *knowledge.Config           `json:"knowledge,omitempty"`
+	Limitations     *limitation.Config          `json:"limitations,omitempty"`
+	SelfImprovement *selfimprove.Config         `json:"self_improvement,omitempty"`
+	Resilience      *resilience.Config          `json:"resilience,omitempty"`
+	Interpreter     codeexec.Config             `json:"interpreter"`
+	Browser         browser.Config              `json:"browser"`
+	LSP             lsptools.Config             `json:"lsp"`
+	CodeMode        *codemode.Config            `json:"code_mode,omitempty"`
+	Channels        Channels                    `json:"channels"`
+	Bindings        auraagent.Bindings          `json:"bindings,omitempty"`
 }
 
 func Default() Config {
@@ -116,6 +118,7 @@ func Default() Config {
 	defaultProfile := profile.Default()
 	defaultWorkflows := workflow.Default()
 	defaultResilience := resilience.Default()
+	defaultSelfImprovement := selfimprove.Default()
 	return Config{
 		Version:      1,
 		Runtime:      runtimeengine.Default(),
@@ -143,26 +146,27 @@ func Default() Config {
 			HTTP:     httpchat.Default(),
 			App:      appchannel.Default(),
 		},
-		Broadcast:     broadcast.Default(),
-		Scheduler:     schedule.Default(),
-		Proactive:     proactive.Default(),
-		Goals:         goals.Default(),
-		Memory:        memory.Default(),
-		Interpreter:   codeexec.Default(),
-		Browser:       browser.Default(),
-		LSP:           lsptools.Default(),
-		CodeMode:      codemode.Default(),
-		Skills:        &defaultSkills,
-		Sync:          gitsync.Default(),
-		Vision:        &defaultVision,
-		Speech:        speech.Default(),
-		Context:       &defaultContext,
-		Profile:       &defaultProfile,
-		Children:      child.Default(),
-		CommandCenter: commandcenter.Default(),
-		Staff:         staff.Default(),
-		Access:        &defaultAccess,
-		Limitations:   limitation.Default(),
-		Resilience:    &defaultResilience,
+		Broadcast:       broadcast.Default(),
+		Scheduler:       schedule.Default(),
+		Proactive:       proactive.Default(),
+		Goals:           goals.Default(),
+		Memory:          memory.Default(),
+		Interpreter:     codeexec.Default(),
+		Browser:         browser.Default(),
+		LSP:             lsptools.Default(),
+		CodeMode:        codemode.Default(),
+		Skills:          &defaultSkills,
+		Sync:            gitsync.Default(),
+		Vision:          &defaultVision,
+		Speech:          speech.Default(),
+		Context:         &defaultContext,
+		Profile:         &defaultProfile,
+		Children:        child.Default(),
+		CommandCenter:   commandcenter.Default(),
+		Staff:           staff.Default(),
+		Access:          &defaultAccess,
+		Limitations:     limitation.Default(),
+		SelfImprovement: &defaultSelfImprovement,
+		Resilience:      &defaultResilience,
 	}
 }

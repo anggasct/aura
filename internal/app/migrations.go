@@ -21,6 +21,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/schedule"
+	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
@@ -78,6 +79,7 @@ func Schemas() []sqlite.SchemaOwner {
 		staff.Schema(),
 		voice.Schema(),
 		appdevice.Schema(),
+		selfimprove.Schema(),
 	}
 }
 

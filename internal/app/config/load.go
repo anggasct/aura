@@ -24,6 +24,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/workflow"
@@ -160,6 +161,7 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		validateCommandCenter(cfg.CommandCenter),
 		validateStaff(cfg.Staff),
 		validateLimitations(cfg.Limitations),
+		validateSelfImprovement(cfg.SelfImprovement),
 		validateResilience(cfg.Resilience),
 		validateAccess(cfg.Access),
 		validateSync(cfg.Sync),
@@ -552,6 +554,13 @@ func validateLimitations(section *limitation.Config) error {
 		return nil
 	}
 	return configkit.Under("limitations", section.Validate())
+}
+
+func validateSelfImprovement(section *selfimprove.Config) error {
+	if section == nil {
+		return nil
+	}
+	return configkit.Under("self_improvement", section.Validate())
 }
 
 func validateResilience(section *resilience.Config) error {

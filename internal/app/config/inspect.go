@@ -11,6 +11,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/plugin"
+	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -18,17 +19,18 @@ import (
 )
 
 const (
-	InspectSectionAll        = "all"
-	InspectSectionModels     = "models"
-	InspectSectionMemory     = "memory"
-	InspectSectionProfile    = "profile"
-	InspectSectionCompaction = "compaction"
-	InspectSectionModules    = "modules"
-	InspectSectionChannels   = "channels"
-	InspectSectionPlugins    = "plugins"
-	InspectSectionSandbox    = "sandbox"
-	InspectSectionEmbeddings = "embeddings"
-	InspectSectionUsage      = "usage"
+	InspectSectionAll             = "all"
+	InspectSectionModels          = "models"
+	InspectSectionMemory          = "memory"
+	InspectSectionProfile         = "profile"
+	InspectSectionCompaction      = "compaction"
+	InspectSectionModules         = "modules"
+	InspectSectionChannels        = "channels"
+	InspectSectionPlugins         = "plugins"
+	InspectSectionSandbox         = "sandbox"
+	InspectSectionEmbeddings      = "embeddings"
+	InspectSectionUsage           = "usage"
+	InspectSectionSelfImprovement = "self_improvement"
 )
 
 const (
@@ -50,20 +52,22 @@ func InspectSections() []string {
 		InspectSectionSandbox,
 		InspectSectionEmbeddings,
 		InspectSectionUsage,
+		InspectSectionSelfImprovement,
 	}
 }
 
 type InspectSnapshot struct {
-	Memory     *InspectMemory     `json:"memory,omitempty"`
-	Profile    *InspectProfile    `json:"profile,omitempty"`
-	Compaction *InspectCompaction `json:"compaction,omitempty"`
-	Models     *InspectModels     `json:"models,omitempty"`
-	Modules    *InspectModules    `json:"modules,omitempty"`
-	Channels   *InspectChannels   `json:"channels,omitempty"`
-	Plugins    *InspectPlugins    `json:"plugins,omitempty"`
-	Sandbox    *InspectSandbox    `json:"sandbox,omitempty"`
-	Embeddings *InspectEmbeddings `json:"embeddings,omitempty"`
-	Usage      *InspectUsage      `json:"usage,omitempty"`
+	Memory          *InspectMemory          `json:"memory,omitempty"`
+	Profile         *InspectProfile         `json:"profile,omitempty"`
+	Compaction      *InspectCompaction      `json:"compaction,omitempty"`
+	Models          *InspectModels          `json:"models,omitempty"`
+	Modules         *InspectModules         `json:"modules,omitempty"`
+	Channels        *InspectChannels        `json:"channels,omitempty"`
+	Plugins         *InspectPlugins         `json:"plugins,omitempty"`
+	Sandbox         *InspectSandbox         `json:"sandbox,omitempty"`
+	Embeddings      *InspectEmbeddings      `json:"embeddings,omitempty"`
+	Usage           *InspectUsage           `json:"usage,omitempty"`
+	SelfImprovement *InspectSelfImprovement `json:"self_improvement,omitempty"`
 }
 
 type InspectMemory struct {
@@ -249,6 +253,22 @@ type InspectUsage struct {
 	ReservationTTL      configkit.Duration `json:"reservation_ttl"`
 }
 
+type InspectSelfImprovement struct {
+	Enabled                   bool               `json:"enabled"`
+	CycleInterval             configkit.Duration `json:"cycle_interval"`
+	CurationInterval          configkit.Duration `json:"curation_interval"`
+	PassInterval              configkit.Duration `json:"pass_interval"`
+	ApprovalTTL               configkit.Duration `json:"approval_ttl"`
+	ProposerModelRoute        string             `json:"proposer_model_route"`
+	ReviewerModelRoute        string             `json:"reviewer_model_route"`
+	PerProposalBudgetMicros   int64              `json:"per_proposal_budget_micros"`
+	MaxProposalsPerCycle      int                `json:"max_proposals_per_cycle"`
+	StaleSkillDays            int                `json:"stale_skill_days"`
+	StaleRoutineDays          int                `json:"stale_routine_days"`
+	RejectCooldownOccurrences int                `json:"reject_cooldown_occurrences"`
+	Zones                     map[string]string  `json:"zones"`
+}
+
 func Inspect(cfg *Config, report capability.Report, section string) (*InspectSnapshot, error) {
 	if cfg == nil {
 		return nil, fault.New(ErrorCodeInvalidInspectInput, "config must not be nil")
@@ -292,6 +312,9 @@ func Inspect(cfg *Config, report capability.Report, section string) (*InspectSna
 	}
 	if includeAll || target == InspectSectionUsage {
 		snap.Usage = projectInspectUsage(cfg)
+	}
+	if includeAll || target == InspectSectionSelfImprovement {
+		snap.SelfImprovement = projectInspectSelfImprovement(cfg)
 	}
 	return snap, nil
 }
@@ -638,5 +661,27 @@ func projectInspectUsage(cfg *Config) *InspectUsage {
 		DailyBudgetMicros:   cfg.Usage.DailyBudgetMicros,
 		MonthlyBudgetMicros: cfg.Usage.MonthlyBudgetMicros,
 		ReservationTTL:      cfg.Usage.ReservationTTL,
+	}
+}
+
+func projectInspectSelfImprovement(cfg *Config) *InspectSelfImprovement {
+	si := selfimprove.Default()
+	if cfg.SelfImprovement != nil {
+		si = *cfg.SelfImprovement
+	}
+	return &InspectSelfImprovement{
+		Enabled:                   si.Enabled,
+		CycleInterval:             si.CycleInterval,
+		CurationInterval:          si.CurationInterval,
+		PassInterval:              si.PassInterval,
+		ApprovalTTL:               si.ApprovalTTL,
+		ProposerModelRoute:        si.ProposerModelRoute,
+		ReviewerModelRoute:        si.ReviewerModelRoute,
+		PerProposalBudgetMicros:   si.PerProposalBudgetMicros,
+		MaxProposalsPerCycle:      si.MaxProposalsPerCycle,
+		StaleSkillDays:            si.StaleSkillDays,
+		StaleRoutineDays:          si.StaleRoutineDays,
+		RejectCooldownOccurrences: si.RejectCooldownOccurrences,
+		Zones:                     si.Zones.Map(),
 	}
 }
