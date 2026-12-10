@@ -1,0 +1,249 @@
+package selfimprove
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/usage"
+)
+
+type Deps struct {
+	DB              *sql.DB
+	Config          *Config
+	Logger          *slog.Logger
+	Now             func() time.Time
+	Limitations     LimitationPort
+	Evals           EvalPort
+	PersonaEvals    PersonaEvalPort
+	Skills          SkillPort
+	Workflows       WorkflowPort
+	Schedules       SchedulePort
+	Personas        PersonaPort
+	ConfigValidator ConfigValidatorPort
+	Models          ModelPort
+	Approvals       ApprovalPort
+	Budget          BudgetPort
+	Notifier        NotifierPort
+	Secrets         SecretPort
+	SessionTaint    SessionTaintReader
+}
+
+type Module struct {
+	store           *SQLiteStore
+	cfg             Config
+	logger          *slog.Logger
+	now             func() time.Time
+	limitations     LimitationPort
+	evals           EvalPort
+	personaEvals    PersonaEvalPort
+	skills          SkillPort
+	workflows       WorkflowPort
+	schedules       SchedulePort
+	personas        PersonaPort
+	configValidator ConfigValidatorPort
+	models          ModelPort
+	approvals       ApprovalPort
+	budget          BudgetPort
+	notifier        NotifierPort
+	secrets         SecretPort
+	sessionTaint    SessionTaintReader
+	cycleMu         sync.Mutex
+}
+
+func New(deps *Deps) (*Module, error) {
+	if deps == nil || deps.DB == nil {
+		return nil, errf(ErrorCodeInvalidArgument, "selfimprove module requires database")
+	}
+	cfg := Default()
+	if deps.Config != nil {
+		cfg = *deps.Config
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, wrapErr(ErrorCodeInvalidArgument, "invalid self_improvement configuration", err)
+	}
+	nowFn := deps.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	store, err := NewSQLiteStore(deps.DB, &cfg, nowFn)
+	if err != nil {
+		return nil, err
+	}
+	return &Module{
+		store:           store,
+		cfg:             cfg,
+		logger:          logger,
+		now:             nowFn,
+		limitations:     deps.Limitations,
+		evals:           deps.Evals,
+		personaEvals:    deps.PersonaEvals,
+		skills:          deps.Skills,
+		workflows:       deps.Workflows,
+		schedules:       deps.Schedules,
+		personas:        deps.Personas,
+		configValidator: deps.ConfigValidator,
+		models:          deps.Models,
+		approvals:       deps.Approvals,
+		budget:          deps.Budget,
+		notifier:        deps.Notifier,
+		secrets:         deps.Secrets,
+		sessionTaint:    deps.SessionTaint,
+	}, nil
+}
+
+var (
+	_ operation.Provider         = (*Module)(nil)
+	_ operation.BehaviorProvider = (*Module)(nil)
+)
+
+func (m *Module) Behaviors() []operation.Behavior {
+	return Behaviors()
+}
+
+func (m *Module) Store() *SQLiteStore {
+	return m.store
+}
+
+func (m *Module) Config() Config {
+	return m.cfg
+}
+
+func (m *Module) RestoreActiveOverlays(ctx context.Context) error {
+	if m.personas == nil {
+		return nil
+	}
+	overlays, err := m.store.ListActiveOverlays(ctx)
+	if err != nil {
+		return err
+	}
+	for _, ov := range overlays {
+		base, ok := m.personas.BaseInstructions(ov.AgentID)
+		if !ok {
+			if derr := m.store.DeactivateActiveOverlay(ctx, ov.AgentID, ov.ID); derr != nil {
+				m.logger.WarnContext(ctx, "selfimprove deactivate missing persona overlay failed", "agent_id", ov.AgentID, "overlay_id", ov.ID, "error", derr)
+			}
+			continue
+		}
+		baseHash := SHA256Hex([]byte(base))
+		if ov.BaseSoulSHA256 != "" && baseHash != ov.BaseSoulSHA256 {
+			m.logger.WarnContext(ctx, "selfimprove deactivating stale persona overlay after base soul change", "agent_id", ov.AgentID, "overlay_id", ov.ID)
+			if derr := m.store.DeactivateActiveOverlay(ctx, ov.AgentID, ov.ID); derr != nil {
+				return derr
+			}
+			continue
+		}
+		if _, err := m.personas.ApplyInstructionOverlay(ov.AgentID, agent.InstructionOverlay{
+			RevisionID:  ov.ID,
+			OverlayText: ov.OverlayText,
+			UpdatedAt:   ov.ActivatedAt,
+		}); err != nil {
+			return wrapErr(ErrorCodeStorageUnavailable, "apply persisted persona overlay", err)
+		}
+	}
+	return nil
+}
+
+func (m *Module) PruneCycleLogs(ctx context.Context) (int64, error) {
+	retention := time.Duration(m.cfg.LogRetention)
+	if retention <= 0 {
+		retention = defaultLogRetention
+	}
+	cutoff := m.now().UTC().Add(-retention)
+	return m.store.PruneCycleLogs(ctx, cutoff)
+}
+
+func (m *Module) notifyOwner(ctx context.Context, title, body string) {
+	if m.notifier == nil {
+		return
+	}
+	if err := m.notifier.NotifyOwner(ctx, m.cfg.DestinationAlias, title, body); err != nil {
+		m.logger.WarnContext(ctx, "selfimprove owner notification failed", "title", title, "error", err)
+	}
+}
+
+func (m *Module) ensureScopeBudget(ctx context.Context, proposalID string) error {
+	if m.budget == nil || m.cfg.PerProposalBudgetMicros <= 0 {
+		return nil
+	}
+	return m.budget.SetScopeCap(ctx, ScopeKeyForProposal(proposalID), m.cfg.PerProposalBudgetMicros)
+}
+
+func isBudgetExceededError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return fault.HasCode(err, ErrorCodeBudgetExceeded) ||
+		fault.HasCode(err, usage.ErrorCodePoolBudgetExceeded) ||
+		fault.HasCode(err, usage.ErrorCodeScopeBudgetExceeded) ||
+		fault.HasCode(err, usage.ErrorCodeBudgetExceeded)
+}
+
+func marshalJSONRaw(v any) (json.RawMessage, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, wrapErr(ErrorCodeInvalidArgument, "encode JSON payload", err)
+	}
+	return json.RawMessage(raw), nil
+}
+
+func extractJSONObject(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "```") {
+		if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
+			trimmed = trimmed[idx+1:]
+		}
+		if end := strings.LastIndex(trimmed, "```"); end >= 0 {
+			trimmed = trimmed[:end]
+		}
+		trimmed = strings.TrimSpace(trimmed)
+	}
+	start := strings.IndexByte(trimmed, '{')
+	end := strings.LastIndexByte(trimmed, '}')
+	if start >= 0 && end > start {
+		return trimmed[start : end+1]
+	}
+	return trimmed
+}
+
+func sanitizeNonEmptyError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(err.Error())
+	if len(msg) > 512 {
+		return msg[:512]
+	}
+	return msg
+}
+
+func isConflictErr(err error) bool {
+	return err != nil && fault.HasCode(err, ErrorCodeConflict)
+}
+
+func isStaleTargetErr(err error) bool {
+	return err != nil && fault.HasCode(err, ErrorCodeStaleTarget)
+}
+
+func wrapUnexpected(code ErrorCode, detail string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var fe *fault.Error[ErrorCode]
+	if errors.As(err, &fe) {
+		return err
+	}
+	return wrapErr(code, detail, err)
+}

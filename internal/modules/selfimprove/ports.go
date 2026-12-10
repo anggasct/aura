@@ -10,17 +10,17 @@ import (
 )
 
 type LimitationRecord struct {
-	ID              string
-	Kind            string
-	Status          string
-	Summary         string
-	Detail          string
-	OperationID     string
-	ToolName        string
-	PersonaID       string
-	OccurrenceCount int
-	EvalCaseID      string
-	LastSeenAt      time.Time
+	ID              string    `json:"id"`
+	Kind            string    `json:"kind"`
+	Status          string    `json:"status"`
+	Summary         string    `json:"summary"`
+	Detail          string    `json:"detail"`
+	OperationID     string    `json:"operation_id"`
+	ToolName        string    `json:"tool_name"`
+	PersonaID       string    `json:"persona_id"`
+	OccurrenceCount int       `json:"occurrence_count"`
+	EvalCaseID      string    `json:"eval_case_id"`
+	LastSeenAt      time.Time `json:"last_seen_at"`
 }
 
 type LimitationPort interface {
@@ -49,11 +49,11 @@ type CandidateEvalResult struct {
 }
 
 type ProposeEvalCaseInput struct {
-	LimitationID string
-	Title        string
-	PersonaID    string
-	Prompt       string
-	Expectation  string
+	LimitationID string `json:"limitation_id,omitempty"`
+	Title        string `json:"title"`
+	PersonaID    string `json:"persona_id,omitempty"`
+	Prompt       string `json:"prompt"`
+	Expectation  string `json:"expectation"`
 }
 
 type EvalPort interface {
