@@ -900,7 +900,7 @@ func incrementalSteps(t *testing.T) []sqlite.Migration {
 	var steps []sqlite.Migration
 	for _, owner := range Schemas() {
 		for _, step := range owner.SchemaSteps() {
-			steps = append(steps, sqlite.Migration{Version: step.Version, Owner: owner.SchemaName(), SQL: step.SQL})
+			steps = append(steps, sqlite.Migration{Version: step.Version, Owner: owner.SchemaName(), SQL: step.SQL, DisableForeignKeys: step.DisableForeignKeys})
 		}
 	}
 	slices.SortFunc(steps, func(a, b sqlite.Migration) int { return a.Version - b.Version })
