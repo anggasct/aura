@@ -10,6 +10,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
 var routineName = regexp.MustCompile(`^[A-Za-z0-9 _-]{1,56}$`)
@@ -145,7 +146,9 @@ func (i *Interpreter) RetireRoutine(ctx context.Context, id string, version int,
 	prev, err := i.store.LatestActiveDefinition(ctx, id)
 	if err != nil {
 		if fault.HasCode(err, ErrorCodeDefinitionNotFound) {
-			i.specs.remove(id)
+			sqlite.OnTxComplete(ctx, func() {
+				i.specs.remove(id)
+			}, nil)
 			return nil
 		}
 		return err
@@ -153,10 +156,14 @@ func (i *Interpreter) RetireRoutine(ctx context.Context, id string, version int,
 	deps := i.ValidationDeps()
 	graph, err := Compile(prev, deps)
 	if err != nil {
-		i.specs.remove(id)
+		sqlite.OnTxComplete(ctx, func() {
+			i.specs.remove(id)
+		}, nil)
 		return err
 	}
-	i.specs.put(prev, graph)
+	sqlite.OnTxComplete(ctx, func() {
+		i.specs.put(prev, graph)
+	}, nil)
 	return nil
 }
 
@@ -173,6 +180,8 @@ func (i *Interpreter) RestoreRoutine(ctx context.Context, id string, version int
 	if err != nil {
 		return err
 	}
-	i.specs.put(restored, graph)
+	sqlite.OnTxComplete(ctx, func() {
+		i.specs.put(restored, graph)
+	}, nil)
 	return nil
 }

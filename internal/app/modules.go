@@ -7148,6 +7148,7 @@ type behaviorModels struct {
 	route        func(string) (string, error)
 	models       harness.ModelSource
 	toolBudget   harness.ToolBudget
+	cfg          *appconfig.Config
 	ledger       *usage.Ledger
 	extraContext turn.ContextProvider
 	logger       *slog.Logger
@@ -7159,7 +7160,7 @@ func routedBehaviorModels(cfg *appconfig.Config, models harness.ModelSource) (*b
 	if err != nil {
 		return nil, err
 	}
-	return &behaviorModels{defaultModel: defaultModel, route: route, models: models, toolBudget: toolBudgetFromRuntime(cfg.Runtime)}, nil
+	return &behaviorModels{defaultModel: defaultModel, route: route, models: models, cfg: cfg, toolBudget: toolBudgetFromRuntime(cfg.Runtime)}, nil
 }
 
 func (m *behaviorModels) newExecutor(sessions harness.SessionPort, definition *auraagent.Definition) (*harness.Executor, error) {
@@ -7192,7 +7193,11 @@ func (m *behaviorModels) converse(ctx context.Context, definition *auraagent.Def
 		if attr, ok := usage.AttributionFromContext(ctx); ok {
 			attrPtr = &attr
 		}
-		executor, err := m.newExecutorWithAttribution(attrPtr, turnstore.NewSessionService(db), definition, "")
+		modelDefID := ""
+		if m.cfg != nil {
+			modelDefID = resolveModelDefID(m.cfg, definition.ModelRoute)
+		}
+		executor, err := m.newExecutorWithAttribution(attrPtr, turnstore.NewSessionService(db), definition, modelDefID)
 		if err != nil {
 			return nil, err
 		}
@@ -7245,6 +7250,19 @@ func (m *behaviorModels) judge(route string) personaeval.Judge {
 		judgeModel, err := m.models.LLM(ctx, name)
 		if err != nil {
 			return "", fmt.Errorf("resolve judge model %q: %w", name, err)
+		}
+		if m.ledger != nil {
+			if attr, ok := usage.AttributionFromContext(ctx); ok && (attr.BudgetPool == usage.PoolSelfImprovement || attr.ScopeKey != "") {
+				judgeDefID := ""
+				if m.cfg != nil {
+					judgeDefID = resolveModelDefID(m.cfg, route)
+				}
+				wrapped, berr := usage.NewBudgeted(judgeModel, m.ledger, judgeDefID, &attr, m.logger)
+				if berr != nil {
+					return "", berr
+				}
+				judgeModel = wrapped
+			}
 		}
 		var temperature float32
 		var collected strings.Builder

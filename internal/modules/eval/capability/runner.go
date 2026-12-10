@@ -16,6 +16,7 @@ import (
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 const (
@@ -226,6 +227,10 @@ func (r *Runner) Run(ctx context.Context, req *RunRequest) (*RunReport, error) {
 		scoreSum += res.Score
 		results = append(results, res)
 
+		if res.FailureCode == string(ErrorCodeBudgetExhausted) {
+			budgetExhausted = true
+			break
+		}
 		if res.Passed {
 			passedCount++
 			if r.telemetry != nil {
@@ -440,9 +445,15 @@ func (r *Runner) executeRubric(ctx context.Context, c *EvalCase, base *RunCaseRe
 		base.CostMicros += convCost
 	}
 	if err != nil {
-		if fault.HasCode(err, ErrorCodeModelUnpriced) {
+		switch {
+		case fault.HasCode(err, usage.ErrorCodePoolBudgetExceeded) ||
+			fault.HasCode(err, usage.ErrorCodeScopeBudgetExceeded) ||
+			fault.HasCode(err, usage.ErrorCodeBudgetExceeded) ||
+			fault.HasCode(err, ErrorCodeBudgetExhausted):
+			base.FailureCode = string(ErrorCodeBudgetExhausted)
+		case fault.HasCode(err, ErrorCodeModelUnpriced):
 			base.FailureCode = string(ErrorCodeModelUnpriced)
-		} else {
+		default:
 			base.FailureCode = "converser_failed"
 		}
 		return
@@ -452,9 +463,15 @@ func (r *Runner) executeRubric(ctx context.Context, c *EvalCase, base *RunCaseRe
 		base.CostMicros += judgeCost
 	}
 	if err != nil {
-		if fault.HasCode(err, ErrorCodeModelUnpriced) {
+		switch {
+		case fault.HasCode(err, usage.ErrorCodePoolBudgetExceeded) ||
+			fault.HasCode(err, usage.ErrorCodeScopeBudgetExceeded) ||
+			fault.HasCode(err, usage.ErrorCodeBudgetExceeded) ||
+			fault.HasCode(err, ErrorCodeBudgetExhausted):
+			base.FailureCode = string(ErrorCodeBudgetExhausted)
+		case fault.HasCode(err, ErrorCodeModelUnpriced):
 			base.FailureCode = string(ErrorCodeModelUnpriced)
-		} else {
+		default:
 			base.FailureCode = "judge_failed"
 		}
 		return

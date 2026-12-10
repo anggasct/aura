@@ -50,7 +50,7 @@ func TestWorkflowSelfImproveMigrationRetireRestoreAndPersonaPins(t *testing.T) {
 		t.Fatalf("Migrate through 74: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE workflow_approval SET persona_pins = '{}' WHERE definition_id = 'wf_legacy'`); err == nil {
-		t.Fatal("expected workflow_approval_persona_pins_immutable trigger to block update after step 74")
+		t.Fatal("expected workflow_approval_persona_pins_immutable trigger to block update after migration")
 	}
 
 	interp, _, store := serialTestSetup(t, &fakeToolRunner{})

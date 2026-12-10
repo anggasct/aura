@@ -18,6 +18,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
 const (
@@ -447,7 +448,10 @@ func (e *Engine) AcceptAndSupersede(ctx context.Context, id, expectedDigest stri
 	if err != nil {
 		return "", err
 	}
-	_ = e.finishAccept(ctx, id, expectedDigest, superseded)
+	afterCtx := context.WithoutCancel(ctx)
+	sqlite.OnTxComplete(ctx, func() {
+		_ = e.finishAccept(afterCtx, id, expectedDigest, superseded)
+	}, nil)
 	if len(superseded) > 0 {
 		return superseded[0], nil
 	}
@@ -470,7 +474,9 @@ func (e *Engine) RetireSkill(ctx context.Context, id, reason string) error {
 	} else if err := e.registry.DisableSkill(ctx, id); err != nil {
 		return err
 	}
-	e.evict(id)
+	sqlite.OnTxComplete(ctx, func() {
+		e.evict(id)
+	}, nil)
 	return nil
 }
 
@@ -478,6 +484,7 @@ func (e *Engine) RestoreSkill(ctx context.Context, disableID, restoreID, expecte
 	if ctx == nil {
 		return errNilArgument("ctx")
 	}
+	restoreDigest := expectedRestoreDigest
 	if restoreID != "" {
 		rec, err := e.registry.Get(ctx, restoreID)
 		if err != nil {
@@ -485,6 +492,9 @@ func (e *Engine) RestoreSkill(ctx context.Context, disableID, restoreID, expecte
 		}
 		if expectedRestoreDigest != "" && rec.Digest != expectedRestoreDigest {
 			return Errorf(ErrorCodeSkillDigestChanged, "restore skill digest mismatch")
+		}
+		if restoreDigest == "" {
+			restoreDigest = rec.Digest
 		}
 		origin, err := parseLocalOrigin(rec.Origin)
 		if err != nil {
@@ -501,16 +511,19 @@ func (e *Engine) RestoreSkill(ctx context.Context, disableID, restoreID, expecte
 	if !ok {
 		return Errorf(ErrorCodeSkillUnavailable, "skill store does not support restore")
 	}
-	if err := restorer.RestoreSkill(ctx, disableID, restoreID, expectedRestoreDigest, reason); err != nil {
+	if err := restorer.RestoreSkill(ctx, disableID, restoreID, restoreDigest, reason); err != nil {
 		return err
 	}
-	if disableID != "" {
-		e.evict(disableID)
-	}
-	if restoreID != "" {
-		e.evict(restoreID)
-		e.indexOne(ctx, restoreID, expectedRestoreDigest)
-	}
+	afterCtx := context.WithoutCancel(ctx)
+	sqlite.OnTxComplete(ctx, func() {
+		if disableID != "" {
+			e.evict(disableID)
+		}
+		if restoreID != "" {
+			e.evict(restoreID)
+			e.indexOne(afterCtx, restoreID, restoreDigest)
+		}
+	}, nil)
 	return nil
 }
 
