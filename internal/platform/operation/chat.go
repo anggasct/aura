@@ -138,7 +138,7 @@ func (c *Chat) Plan(group string, tokens []string) command.OperationPlan {
 	if err != nil {
 		return chatRefusal(command.ErrorCodeUsage, safeText(err), chatUsage(descriptor))
 	}
-	return command.OperationPlan{Operation: descriptor.ID, Input: canonical, Apply: parsed.apply, Code: parsed.code}
+	return command.OperationPlan{Operation: descriptor.ID, Input: canonical, Apply: parsed.apply, Code: parsed.code, LongRunning: descriptor.LongRunning}
 }
 
 func notExposedText(descriptor *Descriptor) string {

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
 
@@ -51,6 +53,14 @@ type Run struct {
 	Invocation     *command.Invocation
 	IdempotencyKey string
 	EffectSession  string
+	OnProgress     func(message string)
+}
+
+func IsLongRunning(dispatcher *command.Dispatcher, caller *command.Caller, inv *command.Invocation) bool {
+	if dispatcher == nil {
+		return false
+	}
+	return dispatcher.IsLongRunning(caller, inv)
 }
 
 type Outcome struct {
@@ -61,6 +71,13 @@ type Outcome struct {
 func Execute(ctx context.Context, run *Run) (Outcome, error) {
 	if run == nil || run.Effects == nil || run.Dispatcher == nil || run.Logger == nil || run.Caller == nil || run.Invocation == nil {
 		return Outcome{}, fault.New(ErrorCodeInvalidArgument, "command run is missing a dependency")
+	}
+	if run.OnProgress != nil {
+		ctx = operation.WithProgress(ctx, func(upd operation.ProgressUpdate) {
+			if msg := strings.TrimSpace(upd.Message); msg != "" {
+				run.OnProgress(msg)
+			}
+		})
 	}
 	inv := *run.Invocation
 	inv.IdempotencyKey = run.IdempotencyKey

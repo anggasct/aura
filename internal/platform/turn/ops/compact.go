@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 
 	"go.opentelemetry.io/otel"
@@ -14,10 +15,21 @@ import (
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
+type CompactProgress struct {
+	Phase           string
+	TotalChunks     int
+	CompletedChunks int
+	CachedChunks    int
+	FailedChunks    int
+	BeforeTokens    int
+	AfterTokens     int
+}
+
 type CompactRequest struct {
 	SessionID       string
 	ExcludeTurnID   string
 	KeepRecentTurns int
+	OnProgress      func(CompactProgress)
 }
 
 type CompactReport struct {
@@ -88,6 +100,24 @@ func (o *Operations) handleCompact(ctx context.Context, call *operation.Call) (o
 			SessionID:       sessionID,
 			ExcludeTurnID:   call.Caller.TurnID,
 			KeepRecentTurns: in.KeepRecentTurns,
+			OnProgress: func(p CompactProgress) {
+				switch p.Phase {
+				case "scanning":
+					operation.ReportProgress(ctx, operation.ProgressUpdate{
+						Message: "Compacting session (scanning history)...",
+					})
+				case "summarizing":
+					msg := fmt.Sprintf("Compacting session (%d/%d chunks)...", p.CompletedChunks, p.TotalChunks)
+					if p.CachedChunks > 0 {
+						msg = fmt.Sprintf("Compacting session (%d/%d chunks, %d cached)...", p.CompletedChunks, p.TotalChunks, p.CachedChunks)
+					}
+					operation.ReportProgress(ctx, operation.ProgressUpdate{
+						Message: msg,
+						Done:    p.CompletedChunks,
+						Total:   p.TotalChunks,
+					})
+				}
+			},
 		})
 	}
 

@@ -31,6 +31,7 @@ const (
 	backoffBase        = time.Second
 	rateLimitCap       = time.Minute
 	maxDeliverInflight = 8
+	maxCommandInflight = 8
 )
 
 const RemediationReviewBot = "review-telegram-bot"
@@ -170,6 +171,12 @@ type Adapter struct {
 	retryBase  time.Duration
 	rateCap    time.Duration
 	deliverSem chan struct{}
+	cmdSem     chan struct{}
+	cmdWG      sync.WaitGroup
+	cmdStopMu  sync.RWMutex
+	cmdStop    chan struct{}
+	cmdKeysMu  sync.Mutex
+	cmdKeys    map[string]chan struct{}
 	state      atomic.Int32
 	fault      atomic.Value
 
@@ -278,6 +285,8 @@ func New(deps *Deps) (*Adapter, error) {
 		retryBase:             backoffBase,
 		rateCap:               rateLimitCap,
 		deliverSem:            make(chan struct{}, maxDeliverInflight),
+		cmdSem:                make(chan struct{}, maxCommandInflight),
+		cmdKeys:               map[string]chan struct{}{},
 
 		webhookRef:   webhookRef,
 		webhookSlots: webhookSlots,
@@ -340,6 +349,26 @@ func (a *Adapter) Start(ctx context.Context, sink runtimeingress.IngressSink) er
 		return fault.New(ErrorCodeInvalidArgument, "ingress sink must not be nil")
 	}
 	a.sink = sink
+	stop := make(chan struct{})
+	var stopOnce sync.Once
+	closeStop := func() { stopOnce.Do(func() { close(stop) }) }
+	a.setCommandStop(stop)
+	watchDone := make(chan struct{})
+	var watchWG sync.WaitGroup
+	watchWG.Go(func() {
+		select {
+		case <-ctx.Done():
+			closeStop()
+		case <-watchDone:
+		}
+	})
+	defer func() {
+		close(watchDone)
+		watchWG.Wait()
+		closeStop()
+		a.cmdWG.Wait()
+		a.clearCommandStop()
+	}()
 	a.publishCommandMenu(ctx)
 	var lookups sync.WaitGroup
 	if len(a.account.AllowedChatIDs) > 0 {
@@ -352,6 +381,74 @@ func (a *Adapter) Start(ctx context.Context, sink runtimeingress.IngressSink) er
 	}
 	a.pollLoop(ctx)
 	return nil
+}
+
+func (a *Adapter) WaitCommands() {
+	if a == nil {
+		return
+	}
+	a.cmdWG.Wait()
+}
+
+func (a *Adapter) setCommandStop(stop chan struct{}) {
+	a.cmdStopMu.Lock()
+	a.cmdStop = stop
+	a.cmdStopMu.Unlock()
+}
+
+func (a *Adapter) clearCommandStop() {
+	a.cmdStopMu.Lock()
+	a.cmdStop = nil
+	a.cmdStopMu.Unlock()
+}
+
+func (a *Adapter) commandRunContext(callCtx context.Context) (context.Context, context.CancelFunc) {
+	base := context.Background()
+	if callCtx != nil {
+		base = context.WithoutCancel(callCtx)
+	}
+	runCtx, cancel := context.WithCancel(base)
+	a.cmdStopMu.RLock()
+	stop := a.cmdStop
+	a.cmdStopMu.RUnlock()
+	if stop == nil {
+		return runCtx, cancel
+	}
+	go func() {
+		select {
+		case <-stop:
+			cancel()
+		case <-runCtx.Done():
+		}
+	}()
+	return runCtx, cancel
+}
+
+func (a *Adapter) acquireCommandKey(ctx context.Context, key string) (func(), error) {
+	for {
+		a.cmdKeysMu.Lock()
+		if a.cmdKeys == nil {
+			a.cmdKeys = map[string]chan struct{}{}
+		}
+		wait, busy := a.cmdKeys[key]
+		if !busy {
+			done := make(chan struct{})
+			a.cmdKeys[key] = done
+			a.cmdKeysMu.Unlock()
+			return func() {
+				a.cmdKeysMu.Lock()
+				delete(a.cmdKeys, key)
+				close(done)
+				a.cmdKeysMu.Unlock()
+			}, nil
+		}
+		a.cmdKeysMu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }
 
 func (a *Adapter) Health(context.Context) runtimechannelhost.ChannelHealth {

@@ -123,6 +123,7 @@ func Catalog() operation.Catalog {
 				Risk:            operation.RiskChange,
 				Commit:          operation.CommitExternalIdempotent,
 				UntrustedOutput: false,
+				LongRunning:     true,
 				Params: []operation.Param{
 					{Name: "session", Kind: operation.KindString, Position: 1, MaxLength: 256, Summary: "session id to compact (defaults to active session)"},
 					{Name: "keep_recent_turns", Kind: operation.KindInteger, Minimum: int64Ptr(1), Maximum: int64Ptr(20), Summary: "number of recent complete turns to keep verbatim"},

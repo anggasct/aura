@@ -14,13 +14,19 @@ import (
 )
 
 type recordingCompactor struct {
-	lastReq CompactRequest
-	report  *CompactReport
-	err     error
+	lastReq  CompactRequest
+	report   *CompactReport
+	err      error
+	progress []CompactProgress
 }
 
 func (r *recordingCompactor) CompactSession(_ context.Context, req CompactRequest) (*CompactReport, error) {
 	r.lastReq = req
+	if req.OnProgress != nil {
+		for _, p := range r.progress {
+			req.OnProgress(p)
+		}
+	}
 	if r.err != nil {
 		return nil, r.err
 	}
@@ -253,4 +259,69 @@ func TestCompactOperationCLIChatAgentAndOwnership(t *testing.T) {
 			t.Fatalf("unexpected disabled report: %+v", out)
 		}
 	})
+}
+
+func TestCompactOperationLongRunningAndProgress(t *testing.T) {
+	cat := Catalog()
+	foundCompact := false
+	for i := range cat.Descriptors {
+		if cat.Descriptors[i].ID == OperationCompact {
+			foundCompact = true
+			if !cat.Descriptors[i].LongRunning {
+				t.Fatalf("expected %s to declare LongRunning=true", OperationCompact)
+			}
+		} else if cat.Descriptors[i].LongRunning {
+			t.Fatalf("unexpected LongRunning=true on %s", cat.Descriptors[i].ID)
+		}
+	}
+	if !foundCompact {
+		t.Fatalf("catalog missing %s", OperationCompact)
+	}
+
+	db := openOpsTestDB(t)
+	seedOpsSession(t, db, "sess-prog", principal.OwnerID)
+	compactor := &recordingCompactor{
+		report: &CompactReport{Compacted: true, SummariesWritten: 2, Reason: "compacted"},
+		progress: []CompactProgress{
+			{Phase: "scanning"},
+			{Phase: "summarizing", CompletedChunks: 1, TotalChunks: 3},
+			{Phase: "summarizing", CompletedChunks: 2, TotalChunks: 3, CachedChunks: 1},
+		},
+	}
+	ops := NewOperations(&OperationDeps{DB: db, Compactor: compactor})
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding {
+			return ops.Bindings()
+		},
+	})
+	var updates []operation.ProgressUpdate
+	ctx := operation.WithProgress(t.Context(), func(upd operation.ProgressUpdate) {
+		updates = append(updates, upd)
+	})
+	if _, err := rig.Registry.Invoke(ctx, OperationCompact, &operation.Call{
+		Caller: operation.Caller{
+			Surface:     operation.SurfaceChat,
+			PrincipalID: principal.OwnerID,
+			Class:       principal.ClassOwner,
+			SessionID:   "sess-prog",
+			Direct:      true,
+		},
+		Input: json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatalf("Invoke progress: %v", err)
+	}
+	if len(updates) != 3 {
+		t.Fatalf("updates = %+v, want 3", updates)
+	}
+	if updates[0].Message != "Compacting session (scanning history)..." {
+		t.Errorf("update[0] = %q", updates[0].Message)
+	}
+	if updates[1].Message != "Compacting session (1/3 chunks)..." || updates[1].Done != 1 || updates[1].Total != 3 {
+		t.Errorf("update[1] = %+v", updates[1])
+	}
+	if updates[2].Message != "Compacting session (2/3 chunks, 1 cached)..." {
+		t.Errorf("update[2] = %+v", updates[2])
+	}
 }

@@ -116,10 +116,10 @@ func TestCompositionServerBuildFailureReleasesWhatWasBuilt(t *testing.T) {
 func TestCompositionServerRegistersEveryConfiguredEntry(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, "profile:\n  enabled: true\n"))
+	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, "context:\n  enabled: true\nprofile:\n  enabled: true\n"))
 	app := buildApp(t, serverCompositionOptions(result, &syncBuffer{}))
 	requireNames(t, "entries", app.group.Names(), []string{
-		"sqlite", "telemetry", "legacy_taint", "resilience_dispatcher", "effect_started_sweep", "plugin_connector", "mcp", "memory_purge", "profile_extraction", "profile_consolidator", "knowledge_folder_sync", "broadcast_resume", "schedule_resume",
+		"sqlite", "telemetry", "legacy_taint", "resilience_dispatcher", "effect_started_sweep", "plugin_connector", "mcp", "compaction_auto", "memory_purge", "profile_extraction", "profile_consolidator", "knowledge_folder_sync", "broadcast_resume", "schedule_resume",
 		"schedule_pass", "proactive_pass", "self_improvement", "turn_recovery", "channels", "approval_card_reconcile", "exec_jobs", "durable_host", "turn_engine", "turn_recovery_pass", "plugin_reconciler", "clarification_reconcile", "exec_completion_outbox", "workflow_proposal_cards", "retention_sweeps", "run_retention", "workflow_completion", "persona_eval_schedules",
 	})
 	var hasAskQuestion bool

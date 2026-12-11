@@ -172,17 +172,19 @@ type OperationPrompt struct {
 }
 
 type OperationPlan struct {
-	Operation string
-	Input     json.RawMessage
-	Apply     bool
-	Code      string
-	Missing   *OperationPrompt
-	Refusal   *Result
+	Operation   string
+	Input       json.RawMessage
+	Apply       bool
+	Code        string
+	LongRunning bool
+	Missing     *OperationPrompt
+	Refusal     *Result
 }
 
 type OperationRef struct {
-	ID    string
-	Input json.RawMessage
+	ID          string
+	Input       json.RawMessage
+	LongRunning bool
 }
 
 type OperationRecovery struct {
