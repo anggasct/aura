@@ -180,6 +180,14 @@ context:
     task: compression
     max_source_tokens: 32768
     max_output_tokens: 2048
+    max_concurrency: 4
+    max_retries: 1
+  auto_compact:
+    enabled: true
+    # min_uncompacted_tokens: 0 # 0 defaults to summary.max_source_tokens (32768)
+    workers: 1
+    queue_capacity: 64
+    failure_cooldown: 5m
 
 # Governs both channel image attachments and the built-in inspect_image tool.
 vision:

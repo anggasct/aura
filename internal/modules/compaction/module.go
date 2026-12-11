@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -39,6 +40,11 @@ type ModuleDeps struct {
 	Logger      *slog.Logger
 }
 
+type sessionLockEntry struct {
+	ch   chan struct{}
+	refs int
+}
+
 type Module struct {
 	cfg          Config
 	policy       *SelectionPolicy
@@ -48,6 +54,8 @@ type Module struct {
 	promptDigest string
 	counter      TokenCounter
 	logger       *slog.Logger
+	lockMu       sync.Mutex
+	sessionLocks map[string]*sessionLockEntry
 }
 
 type CompactInput struct {
@@ -95,7 +103,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if err := deps.Config.Validate(); err != nil {
 		return nil, err
 	}
-	prompt, err := PromptText(summaryPromptV1, deps.Config.Summary.MaxOutputTokens)
+	prompt, err := PromptText(activeSummaryPromptVersion, deps.Config.Summary.MaxOutputTokens)
 	if err != nil {
 		return nil, err
 	}
@@ -114,16 +122,27 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	}
 	summarizer := deps.Summarizer
 	if summarizer == nil && deps.Models != nil {
-		producer, target, defID, perr := ResolveProducerAndDefinitionForTask(deps.Config.Summary.Task, deps.ModelConfig, deps.ModelRoutes)
+		resolvedTarget, perr := ResolveTargetForTask(deps.Config.Summary.Task, deps.ModelConfig, deps.ModelRoutes)
 		if perr != nil {
-			logger.DebugContext(ctx, "context summarizer route unavailable", "component", "context", "task", deps.Config.Summary.Task, "error", perr)
+			if deps.Config.Enabled {
+				logger.WarnContext(ctx, "context summarizer route unavailable", "component", "context", "task", deps.Config.Summary.Task, "error", perr)
+			} else {
+				logger.DebugContext(ctx, "context summarizer route unavailable", "component", "context", "task", deps.Config.Summary.Task, "error", perr)
+			}
 		} else {
-			llm, lerr := deps.Models.LLM(ctx, target)
+			if resolvedTarget.FellBackToPrimary {
+				logger.InfoContext(ctx, "compaction falling back to primary model", "component", "context", "task", deps.Config.Summary.Task, "target", resolvedTarget.TargetName)
+			}
+			llm, lerr := deps.Models.LLM(ctx, resolvedTarget.TargetName)
 			if lerr != nil {
-				logger.DebugContext(ctx, "context summarizer model unavailable", "component", "context", "task", deps.Config.Summary.Task, "error", lerr)
+				if deps.Config.Enabled {
+					logger.WarnContext(ctx, "context summarizer model unavailable", "component", "context", "task", deps.Config.Summary.Task, "error", lerr)
+				} else {
+					logger.DebugContext(ctx, "context summarizer model unavailable", "component", "context", "task", deps.Config.Summary.Task, "error", lerr)
+				}
 			} else {
 				if deps.UsageLedger != nil {
-					budgeted, berr := usage.NewBudgeted(llm, deps.UsageLedger, cmp.Or(defID, producer.Model), &usage.Attribution{
+					budgeted, berr := usage.NewBudgeted(llm, deps.UsageLedger, cmp.Or(resolvedTarget.DefinitionID, resolvedTarget.Producer.Model), &usage.Attribution{
 						BudgetPool: usage.PoolChat,
 					}, logger)
 					if berr != nil {
@@ -131,7 +150,10 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 					}
 					llm = budgeted
 				}
-				built, serr := NewLLMSummarizer(llm, producer, deps.Config.Summary.MaxOutputTokens)
+				built, serr := NewLLMSummarizerWithOptions(llm, resolvedTarget.Producer, deps.Config.Summary.MaxOutputTokens, LLMSummarizerOptions{
+					StructuredOutput: resolvedTarget.Capabilities.StructuredOutput,
+					Reasoning:        resolvedTarget.Capabilities.Reasoning,
+				})
 				if serr != nil {
 					return nil, serr
 				}
@@ -145,7 +167,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 			summarizer,
 			deps.Store,
 			deps.Config.Summary.Task,
-			summaryPromptV1,
+			activeSummaryPromptVersion,
 			deps.Config.Summary.MaxSourceTokens,
 			deps.Config.Summary.MaxOutputTokens,
 			deps.Counter,
@@ -154,6 +176,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		if err != nil {
 			return nil, err
 		}
+		service.WithMaxConcurrency(deps.Config.Summary.MaxConcurrency).WithMaxRetries(deps.Config.Summary.MaxRetries)
 		if deps.Observer != nil {
 			service.WithObserver(deps.Observer)
 		}
@@ -251,7 +274,49 @@ func (m *Module) Compact(ctx context.Context, in *CompactInput) (*CompactOutput,
 			Effective:  plan.Budget.Effective,
 		}, nil
 	}
+	if strings.TrimSpace(in.SessionID) != "" {
+		release, lerr := m.acquireSessionLock(ctx, strings.TrimSpace(in.SessionID))
+		if lerr != nil {
+			return nil, lerr
+		}
+		defer release()
+	}
 	return m.materializeEmergency(ctx, in, plan, selection, counter, priorRowBySeq)
+}
+
+func (m *Module) acquireSessionLock(ctx context.Context, sessionID string) (func(), error) {
+	m.lockMu.Lock()
+	if m.sessionLocks == nil {
+		m.sessionLocks = make(map[string]*sessionLockEntry)
+	}
+	entry := m.sessionLocks[sessionID]
+	if entry == nil {
+		entry = &sessionLockEntry{ch: make(chan struct{}, 1)}
+		entry.ch <- struct{}{}
+		m.sessionLocks[sessionID] = entry
+	}
+	entry.refs++
+	m.lockMu.Unlock()
+
+	releaseRef := func() {
+		m.lockMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(m.sessionLocks, sessionID)
+		}
+		m.lockMu.Unlock()
+	}
+
+	select {
+	case <-entry.ch:
+		return func() {
+			entry.ch <- struct{}{}
+			releaseRef()
+		}, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, ctx.Err()
+	}
 }
 
 type resolvedSummaryEntry struct {
@@ -414,13 +479,16 @@ func (m *Module) resolveRangeEntries(ctx context.Context, sessionID string, targ
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]resolvedSummaryEntry, 0, len(chunks))
-	for _, chunk := range chunks {
-		entry, err := m.resolveChunkEntry(ctx, sessionID, chunk, counter)
-		if err != nil {
-			return nil, err
+	cache, cacheErr := loadSummaryCache(ctx, m.store, sessionID)
+	if cacheErr != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		entries = append(entries, entry)
+		cache = &summaryCacheIndex{}
+	}
+	entries, err := m.resolveChunksParallel(ctx, sessionID, chunks, counter, cache, nil)
+	if err != nil {
+		return nil, err
 	}
 	return coalesceUnavailableEntries(entries, counter), nil
 }
@@ -442,29 +510,106 @@ func coalesceUnavailableEntries(entries []resolvedSummaryEntry, counter TokenCou
 	return out
 }
 
-func (m *Module) resolveChunkEntry(ctx context.Context, sessionID string, chunk []Event, counter TokenCounter) (resolvedSummaryEntry, error) {
+func (m *Module) resolveChunksParallel(
+	ctx context.Context,
+	sessionID string,
+	chunks [][]Event,
+	counter TokenCounter,
+	cache *summaryCacheIndex,
+	onChunkDone func(entry resolvedSummaryEntry),
+) ([]resolvedSummaryEntry, error) {
+	entries := make([]resolvedSummaryEntry, len(chunks))
+	if len(chunks) == 0 {
+		return entries, nil
+	}
+	var misses []int
+	for i, chunk := range chunks {
+		startSeq := chunk[0].Sequence
+		endSeq := chunk[len(chunk)-1].Sequence
+		digest := sourceDigest(chunk)
+		if cached, found := cache.lookup(sessionID, startSeq, endSeq, digest, activeSummaryPromptVersion, m.promptDigest, m.cfg.Summary.MaxOutputTokens); found {
+			rendered := RenderSummary(cached)
+			entries[i] = resolvedSummaryEntry{
+				ID:         cached.ID,
+				Text:       rendered,
+				Tokens:     max(counter.Count(rendered), 0),
+				Degraded:   false,
+				Cached:     true,
+				StartSeq:   startSeq,
+				EndSeq:     endSeq,
+				EventCount: len(chunk),
+			}
+			continue
+		}
+		misses = append(misses, i)
+	}
+	if len(misses) == 0 {
+		return entries, nil
+	}
+	workers := min(max(m.cfg.Summary.MaxConcurrency, 1), len(misses))
+	if workers == 1 {
+		for _, idx := range misses {
+			entry, err := m.resolveUncachedChunkEntry(ctx, sessionID, chunks[idx], counter, cache)
+			if err != nil {
+				return nil, err
+			}
+			entries[idx] = entry
+			if onChunkDone != nil {
+				onChunkDone(entry)
+			}
+		}
+		return entries, nil
+	}
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan int, len(misses))
+	for _, idx := range misses {
+		jobs <- idx
+	}
+	close(jobs)
+
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if workCtx.Err() != nil {
+					return
+				}
+				entry, err := m.resolveUncachedChunkEntry(workCtx, sessionID, chunks[idx], counter, cache)
+				if err != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = err
+						cancel()
+					}
+					errMu.Unlock()
+					return
+				}
+				entries[idx] = entry
+				if onChunkDone != nil {
+					onChunkDone(entry)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return entries, nil
+}
+
+func (m *Module) resolveUncachedChunkEntry(ctx context.Context, sessionID string, chunk []Event, counter TokenCounter, cache *summaryCacheIndex) (resolvedSummaryEntry, error) {
 	startSeq := chunk[0].Sequence
 	endSeq := chunk[len(chunk)-1].Sequence
-	digest := sourceDigest(chunk)
-	cached, found, err := lookupCachedSummary(ctx, m.store, sessionID, startSeq, endSeq, digest, summaryPromptV1, m.promptDigest, m.cfg.Summary.MaxOutputTokens)
-	if err == nil && found {
-		rendered := RenderSummary(cached)
-		return resolvedSummaryEntry{
-			ID:         cached.ID,
-			Text:       rendered,
-			Tokens:     max(counter.Count(rendered), 0),
-			Degraded:   false,
-			Cached:     true,
-			StartSeq:   startSeq,
-			EndSeq:     endSeq,
-			EventCount: len(chunk),
-		}, nil
-	}
-	if err != nil && ctx.Err() != nil {
-		return resolvedSummaryEntry{}, ctx.Err()
-	}
 	if m.service != nil {
-		summary, serr := m.service.resolveEvents(ctx, sessionID, startSeq, endSeq, chunk)
+		summary, serr := m.service.resolveEventsWithCache(ctx, sessionID, startSeq, endSeq, chunk, cache)
 		if serr == nil {
 			rendered := RenderSummary(summary)
 			return resolvedSummaryEntry{
@@ -485,6 +630,30 @@ func (m *Module) resolveChunkEntry(ctx context.Context, sessionID string, chunk 
 		m.logger.WarnContext(ctx, "context summary degraded", "component", "context", "start_sequence", startSeq, "end_sequence", endSeq)
 	}
 	return unavailableEntry(startSeq, endSeq, len(chunk), counter), nil
+}
+
+func (m *Module) resolveChunkEntry(ctx context.Context, sessionID string, chunk []Event, counter TokenCounter) (resolvedSummaryEntry, error) {
+	startSeq := chunk[0].Sequence
+	endSeq := chunk[len(chunk)-1].Sequence
+	digest := sourceDigest(chunk)
+	cached, found, err := lookupCachedSummary(ctx, m.store, sessionID, startSeq, endSeq, digest, activeSummaryPromptVersion, m.promptDigest, m.cfg.Summary.MaxOutputTokens)
+	if err == nil && found {
+		rendered := RenderSummary(cached)
+		return resolvedSummaryEntry{
+			ID:         cached.ID,
+			Text:       rendered,
+			Tokens:     max(counter.Count(rendered), 0),
+			Degraded:   false,
+			Cached:     true,
+			StartSeq:   startSeq,
+			EndSeq:     endSeq,
+			EventCount: len(chunk),
+		}, nil
+	}
+	if err != nil && ctx.Err() != nil {
+		return resolvedSummaryEntry{}, ctx.Err()
+	}
+	return m.resolveUncachedChunkEntry(ctx, sessionID, chunk, counter, &summaryCacheIndex{})
 }
 
 func unavailableEntry(startSeq, endSeq uint64, eventCount int, counter TokenCounter) resolvedSummaryEntry {

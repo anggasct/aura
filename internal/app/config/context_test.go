@@ -42,8 +42,11 @@ func TestLoad_ContextDefaults(t *testing.T) {
 		t.Errorf("context = %+v", got)
 	}
 	summary := got.Summary
-	if summary.Task != "compression" || summary.MaxSourceTokens != 32768 || summary.MaxOutputTokens != 2048 {
+	if summary.Task != "compression" || summary.MaxSourceTokens != 32768 || summary.MaxOutputTokens != 2048 || summary.MaxConcurrency != 4 || summary.MaxRetries != 1 {
 		t.Errorf("summary = %+v", summary)
+	}
+	if !got.AutoCompact.Enabled || got.AutoCompact.MinUncompactedTokens != 0 || got.AutoCompact.Workers != 1 || got.AutoCompact.QueueCapacity != 64 {
+		t.Errorf("auto_compact = %+v", got.AutoCompact)
 	}
 }
 
@@ -100,6 +103,11 @@ func TestLoad_ContextInvalid(t *testing.T) {
 		"zero source tokens":            contextBase() + "  summary:\n    max_source_tokens: 0\n",
 		"zero output tokens":            contextBase() + "  summary:\n    max_output_tokens: 0\n",
 		"removed prompt version":        contextBase() + "  summary:\n    prompt_version: v1\n",
+		"excessive max concurrency":     contextBase() + "  summary:\n    max_concurrency: 9\n",
+		"excessive max retries":         contextBase() + "  summary:\n    max_retries: 3\n",
+		"negative min uncompacted":      contextBase() + "  auto_compact:\n    min_uncompacted_tokens: -1\n",
+		"zero auto compact workers":     contextBase() + "  auto_compact:\n    workers: 0\n",
+		"unknown auto compact key":      contextBase() + "  auto_compact:\n    teleport: true\n",
 		"enabled as string":             contextBase() + "  enabled: \"yes\"\n",
 		"turns as string":               contextBase() + "  recent_complete_turns: \"5\"\n",
 		"ratio as string":               contextBase() + "  conservative_estimator_ratio: \"0.5\"\n",

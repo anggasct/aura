@@ -104,7 +104,10 @@ func PredicateForRequest(req *llm.LLMRequest) CapabilityPredicate {
 			pred.StructuredOutput = true
 		}
 		if req.Config.ThinkingConfig != nil {
-			pred.Reasoning = true
+			tc := req.Config.ThinkingConfig
+			if tc.IncludeThoughts || (tc.ThinkingBudget != nil && *tc.ThinkingBudget > 0) {
+				pred.Reasoning = true
+			}
 		}
 		if req.Config.SpeechConfig != nil {
 			pred.Audio = true

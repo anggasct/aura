@@ -35,6 +35,7 @@ type streamOpKind int
 const (
 	opModel streamOpKind = iota
 	opText
+	opThought
 	opToolStart
 	opToolArgs
 	opUsage
@@ -72,6 +73,8 @@ type coreClient struct {
 	visionCapSet       bool
 	visionSupported    bool
 	streamingSupported bool
+	capabilities       Capabilities
+	capabilitiesSet    bool
 	extraHeaders       map[string]string
 	sessionBehavior    string
 	providerName       string
@@ -97,6 +100,11 @@ func (c *coreClient) withVision(w visionWiring) *coreClient {
 
 func (c *coreClient) withStreaming(supported bool) {
 	c.streamingSupported = supported
+}
+
+func (c *coreClient) withCapabilities(caps Capabilities) {
+	c.capabilities = caps
+	c.capabilitiesSet = true
 }
 
 func (c *coreClient) withProvider(resolved ResolvedDefinition) {
@@ -285,6 +293,8 @@ func (c *coreClient) stream(ctx context.Context, body io.ReadCloser, telemetry *
 						return errStopYield
 					}
 				}
+			case opThought:
+				acc.appendThought(op.text)
 			case opToolStart:
 				acc.startToolAt(op.idx, op.toolID, op.toolName)
 			case opToolArgs:
@@ -390,11 +400,16 @@ type toolCallAccum struct {
 
 type streamAccumulator struct {
 	model        string
+	thought      strings.Builder
 	parts        []*streamPart
 	toolsByIndex map[int]*toolCallAccum
 	inputTokens  int32
 	outputTokens int32
 	finishReason llm.FinishReason
+}
+
+func (a *streamAccumulator) appendThought(s string) {
+	a.thought.WriteString(s)
 }
 
 func (a *streamAccumulator) appendText(s string) {
@@ -444,6 +459,9 @@ func (a *streamAccumulator) setUsage(input, output int32) {
 
 func (a *streamAccumulator) final() (*llm.LLMResponse, error) {
 	content := &llm.Content{Role: "model"}
+	if a.thought.Len() > 0 {
+		content.Parts = append(content.Parts, &llm.Part{Text: a.thought.String(), Thought: true})
+	}
 	for _, part := range a.parts {
 		switch part.kind {
 		case partText:
@@ -480,5 +498,39 @@ func usageMetadata(input, output int32) *llm.UsageMetadata {
 		PromptTokenCount:     input,
 		CandidatesTokenCount: output,
 		TotalTokenCount:      input + output,
+	}
+}
+
+func requestMentionsJSON(req *llm.LLMRequest) bool {
+	if req == nil {
+		return false
+	}
+	if req.Config != nil && req.Config.SystemInstruction != nil {
+		if strings.Contains(strings.ToLower(contentText(req.Config.SystemInstruction)), "json") {
+			return true
+		}
+	}
+	for _, content := range req.Contents {
+		if content == nil {
+			continue
+		}
+		for _, part := range content.Parts {
+			if part != nil && part.Text != "" && strings.Contains(strings.ToLower(part.Text), "json") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizedReasoningEffort(tc *llm.ThinkingConfig) string {
+	if tc == nil {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(tc.ThinkingLevel)) {
+	case "low", "medium", "high":
+		return strings.ToLower(strings.TrimSpace(tc.ThinkingLevel))
+	default:
+		return ""
 	}
 }

@@ -22,6 +22,12 @@ const anthropicVersion = "2023-06-01"
 type anthropicCodec struct {
 	detail        string
 	deferredTools bool
+	reasoning     bool
+	capSet        bool
+}
+
+func (c anthropicCodec) supportsReasoning() bool {
+	return !c.capSet || c.reasoning
 }
 
 func (c anthropicCodec) protocol() string { return "anthropic_messages" }
@@ -31,7 +37,7 @@ func (anthropicCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool)
 }
 
 func (c anthropicCodec) buildRequest(ctx context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
-	return buildAnthropicRequest(ctx, req, stream, c.deferredTools)
+	return buildAnthropicRequest(ctx, req, stream, c.deferredTools, c.supportsReasoning())
 }
 
 func (anthropicCodec) decodeResponse(_ context.Context, body []byte) (*llm.LLMResponse, error) {
@@ -135,8 +141,23 @@ func (a *AnthropicAdapter) withDeferredTools(enabled bool) *AnthropicAdapter {
 	return a
 }
 
+func (a *AnthropicAdapter) withCapabilities(caps Capabilities) *AnthropicAdapter {
+	a.core.withCapabilities(caps)
+	if codec, ok := a.core.codec.(anthropicCodec); ok {
+		codec.reasoning = caps.Reasoning
+		codec.capSet = true
+		a.core.codec = codec
+	}
+	return a
+}
+
 func (a *AnthropicAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	return a.core.GenerateContent(ctx, req, stream)
+}
+
+type anthropicThinking struct {
+	Type         string `json:"type"`
+	BudgetTokens int32  `json:"budget_tokens"`
 }
 
 type anthropicRequest struct {
@@ -149,6 +170,7 @@ type anthropicRequest struct {
 	Temperature   *float32           `json:"temperature,omitempty"`
 	TopP          *float32           `json:"top_p,omitempty"`
 	StopSequences []string           `json:"stop_sequences,omitempty"`
+	Thinking      *anthropicThinking `json:"thinking,omitempty"`
 }
 
 type anthropicMessage struct {
@@ -216,7 +238,11 @@ type anthropicStreamMsg struct {
 	Usage anthropicUsage `json:"usage"`
 }
 
-func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, deferredEnabled bool) ([]byte, error) {
+func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, deferredEnabled bool, reasoningFlags ...bool) ([]byte, error) {
+	reasoning := true
+	if len(reasoningFlags) > 0 {
+		reasoning = reasoningFlags[0]
+	}
 	deferred, catalog := activeDeferredTools(ctx, req, deferredEnabled)
 	body := anthropicRequest{Model: req.Model, Stream: stream, MaxTokens: 1024}
 	if req.Config != nil {
@@ -226,6 +252,15 @@ func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, def
 		body.Temperature = req.Config.Temperature
 		body.TopP = req.Config.TopP
 		body.StopSequences = req.Config.StopSequences
+		if reasoning && req.Config.ThinkingConfig != nil {
+			tc := req.Config.ThinkingConfig
+			if tc.IncludeThoughts && tc.ThinkingBudget != nil && *tc.ThinkingBudget > 0 {
+				body.Thinking = &anthropicThinking{
+					Type:         "enabled",
+					BudgetTokens: *tc.ThinkingBudget,
+				}
+			}
+		}
 		if req.Config.SystemInstruction != nil {
 			body.System = contentText(req.Config.SystemInstruction)
 		}

@@ -78,7 +78,7 @@ func testProducer() Producer {
 
 func testService(t *testing.T, summarizer *fakeSummarizer, store *fakeSummaryStore) *Service {
 	t.Helper()
-	service, err := NewService(summarizer, store, "compression", "v1", 32768, 2048, exactCounter{}, nil)
+	service, err := NewService(summarizer, store, "compression", "v2", 32768, 2048, exactCounter{}, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -117,11 +117,11 @@ func TestNewServiceRejects(t *testing.T) {
 		prompt         string
 		source, output int
 	}{
-		"nil summarizer": {summarizer: nil, store: store, task: "compression", prompt: "v1", source: 10, output: 10},
-		"nil store":      {summarizer: summarizer, store: nil, task: "compression", prompt: "v1", source: 10, output: 10},
-		"empty task":     {summarizer: summarizer, store: store, task: "  ", prompt: "v1", source: 10, output: 10},
-		"zero source":    {summarizer: summarizer, store: store, task: "compression", prompt: "v1", source: 0, output: 10},
-		"zero output":    {summarizer: summarizer, store: store, task: "compression", prompt: "v1", source: 10, output: 0},
+		"nil summarizer": {summarizer: nil, store: store, task: "compression", prompt: "v2", source: 10, output: 10},
+		"nil store":      {summarizer: summarizer, store: nil, task: "compression", prompt: "v2", source: 10, output: 10},
+		"empty task":     {summarizer: summarizer, store: store, task: "  ", prompt: "v2", source: 10, output: 10},
+		"zero source":    {summarizer: summarizer, store: store, task: "compression", prompt: "v2", source: 0, output: 10},
+		"zero output":    {summarizer: summarizer, store: store, task: "compression", prompt: "v2", source: 10, output: 0},
 		"unknown prompt": {summarizer: summarizer, store: store, task: "compression", prompt: "v9", source: 10, output: 10},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -133,16 +133,21 @@ func TestNewServiceRejects(t *testing.T) {
 }
 
 func TestPromptTextDeterministic(t *testing.T) {
-	first, err := PromptText("v1", 2048)
+	first, err := PromptText("v2", 2048)
 	if err != nil {
 		t.Fatalf("PromptText: %v", err)
 	}
-	second, err := PromptText("v1", 2048)
+	second, err := PromptText("v2", 2048)
 	if err != nil {
 		t.Fatalf("PromptText: %v", err)
 	}
 	if first != second {
 		t.Errorf("prompt is not deterministic")
+	}
+	if _, err := PromptText("v1", 2048); err == nil {
+		t.Errorf("expected stale v1 prompt version rejection")
+	} else if code, ok := fault.CodeOf[ErrorCode](err); !ok || code != ErrorCodeSummaryStale {
+		t.Errorf("code = %v, %v (%v)", code, ok, err)
 	}
 	if _, err := PromptText("v9", 2048); err == nil {
 		t.Errorf("expected prompt version rejection")
@@ -165,7 +170,7 @@ func TestResolveRangeProducesValidatedSummary(t *testing.T) {
 	if summary.StartSequence != 1 || summary.EndSequence != 2 || len(summary.EventIDs) != 2 {
 		t.Errorf("summary = %+v", summary)
 	}
-	if summary.Producer != testProducer() || summary.PromptVersion != "v1" || summary.PromptDigest == "" {
+	if summary.Producer != testProducer() || summary.PromptVersion != "v2" || summary.PromptDigest == "" {
 		t.Errorf("provenance = %+v", summary)
 	}
 	if summary.SourceDigest == "" || summary.GeneratedAt.IsZero() {
@@ -244,14 +249,14 @@ func TestResolveRangeRebuildsOnSourceChange(t *testing.T) {
 func TestResolveRangeRebuildsOnPromptPolicyChange(t *testing.T) {
 	groups := summaryGroups()
 	store := newFakeSummaryStore()
-	first, err := NewService(&fakeSummarizer{text: validSummaryJSON(), producer: testProducer()}, store, "compression", "v1", 32768, 2048, exactCounter{}, nil)
+	first, err := NewService(&fakeSummarizer{text: validSummaryJSON(), producer: testProducer()}, store, "compression", "v2", 32768, 2048, exactCounter{}, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
 	if _, err := first.ResolveRange(stdcontext.Background(), "sess-1", summaryRange(), groups); err != nil {
 		t.Fatalf("first: %v", err)
 	}
-	retuned, err := NewService(&fakeSummarizer{text: validSummaryJSON(), producer: testProducer()}, store, "compression", "v1", 32768, 1024, exactCounter{}, nil)
+	retuned, err := NewService(&fakeSummarizer{text: validSummaryJSON(), producer: testProducer()}, store, "compression", "v2", 32768, 1024, exactCounter{}, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -268,7 +273,7 @@ func TestResolveRangeSkipsCorruptCache(t *testing.T) {
 	store := newFakeSummaryStore()
 	groups := summaryGroups()
 	digest := sourceDigest(RangeEvents(summaryRange(), groups))
-	corruptID := summaryID("sess-1", 1, 2, digest, testProducer(), "v1", "digest")
+	corruptID := summaryID("sess-1", 1, 2, digest, testProducer(), "v2", "digest")
 	store.records[corruptID] = SummaryRecord{ID: corruptID, SessionID: "sess-1", StartSequence: 1, EndSequence: 2, Payload: []byte("{broken")}
 	service := testService(t, summarizer, store)
 	if _, err := service.ResolveRange(stdcontext.Background(), "sess-1", summaryRange(), groups); err != nil {
@@ -316,7 +321,7 @@ func TestResolveRangeRejects(t *testing.T) {
 	if _, err := service.ResolveRange(stdcontext.Background(), "sess-1", empty, summaryGroups()); err == nil {
 		t.Errorf("expected empty range rejection")
 	}
-	tiny, err := NewService(&fakeSummarizer{text: validSummaryJSON(), producer: testProducer()}, newFakeSummaryStore(), "compression", "v1", 1, 2048, exactCounter{}, nil)
+	tiny, err := NewService(&fakeSummarizer{text: validSummaryJSON(), producer: testProducer()}, newFakeSummaryStore(), "compression", "v2", 1, 2048, exactCounter{}, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

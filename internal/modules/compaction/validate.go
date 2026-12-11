@@ -2,25 +2,67 @@ package compaction
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 )
 
-var summaryKeys = []string{"goals", "decisions", "constraints", "open_work", "facts"}
+var (
+	summaryKeys          = []string{"goals", "decisions", "constraints", "open_work", "facts"}
+	untrustedBracketRe   = regexp.MustCompile(`(?i)\[\s*/?\s*untrusted`)
+	untrustedAngleRe     = regexp.MustCompile(`(?i)<\s*/?\s*(untrusted|transcript_data)`)
+	roleDirectiveTagRe   = regexp.MustCompile(`(?i)<\s*/?\s*(system|assistant|user|developer|tool|tool_call|tool_use|tool_response|function_call|invoke|instructions?|prompt)\b[^>]*>`)
+	chatTemplateMarkerRe = regexp.MustCompile(`(?i)(<\|im_start\|>|<\|im_end\|>|<\|endoftext\|>|\[/?INST\]|(^|\s)###\s*(system|assistant|instruction)\s*:)`)
+	toolPayloadKeyRe     = regexp.MustCompile(`(?i)"(tool_calls|function_call)"\s*:`)
+)
 
 func OutputByteBound(maxOutputTokens int) int {
 	return maxOutputTokens * outputBytesPerToken
 }
 
-func ValidateContent(text string, maxOutputTokens int) (*SummaryContent, error) {
+func extractJSONObject(text string) (string, bool) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
+		return "", false
+	}
+	if !strings.HasPrefix(trimmed, "```") {
+		return trimmed, true
+	}
+	nl := strings.IndexByte(trimmed, '\n')
+	if nl < 0 {
+		return "", false
+	}
+	header := strings.TrimSpace(strings.TrimSuffix(trimmed[3:nl], "\r"))
+	if header != "" && !strings.EqualFold(header, "json") {
+		return "", false
+	}
+	rest := trimmed[nl+1:]
+	closeIdx := strings.LastIndex(rest, "```")
+	if closeIdx < 0 {
+		return "", false
+	}
+	if strings.TrimSpace(rest[closeIdx+3:]) != "" {
+		return "", false
+	}
+	body := strings.TrimSpace(rest[:closeIdx])
+	if body == "" {
+		return "", false
+	}
+	return body, true
+}
+
+func ValidateContent(text string, maxOutputTokens int) (*SummaryContent, error) {
+	if strings.TrimSpace(text) == "" {
 		return nil, fault.New(ErrorCodeSummaryInvalid, "summary output is empty")
 	}
+	extracted, ok := extractJSONObject(text)
+	if !ok {
+		return nil, fault.New(ErrorCodeSummaryInvalid, "summary output is not a JSON object")
+	}
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
+	if err := json.Unmarshal([]byte(extracted), &raw); err != nil {
 		return nil, fault.New(ErrorCodeSummaryInvalid, "summary output is not a JSON object")
 	}
 	if len(raw) != len(summaryKeys) {
@@ -36,8 +78,8 @@ func ValidateContent(text string, maxOutputTokens int) (*SummaryContent, error) 
 	}
 	entries := 0
 	for _, key := range summaryKeys {
-		encoded, ok := raw[key]
-		if !ok {
+		encoded, exists := raw[key]
+		if !exists {
 			return nil, fault.New(ErrorCodeSummaryInvalid, "summary object misses a required key")
 		}
 		var values []string
@@ -55,23 +97,45 @@ func ValidateContent(text string, maxOutputTokens int) (*SummaryContent, error) 
 	if entries == 0 {
 		return nil, fault.New(ErrorCodeSummaryInvalid, "summary carries no entries")
 	}
-	if len(trimmed) > OutputByteBound(maxOutputTokens) {
+	if len(extracted) > OutputByteBound(maxOutputTokens) {
 		return nil, fault.New(ErrorCodeSummaryInvalid, "summary exceeds the output bound")
 	}
 	return content, nil
 }
 
+func hasForbiddenControlOrBidi(value string) bool {
+	for _, r := range value {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == '\u2028' || r == '\u2029' {
+			return true
+		}
+		if (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069') {
+			return true
+		}
+	}
+	return false
+}
+
 func checkEntry(value string) error {
-	if !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+	if !utf8.ValidString(value) || hasForbiddenControlOrBidi(value) {
 		return fault.New(ErrorCodeSummaryInvalid, "summary entry is not clean text")
 	}
-	if strings.TrimSpace(value) == "" {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
 		return fault.New(ErrorCodeSummaryInvalid, "summary entry is empty")
 	}
 	if len(value) > maxEntryChars {
 		return fault.New(ErrorCodeSummaryInvalid, "summary entry exceeds the entry bound")
 	}
-	if strings.ContainsAny(value, "{}<>`") {
+	if strings.Contains(value, "```") || strings.Contains(value, "~~~") {
+		return fault.New(ErrorCodeSummaryInvalid, "summary entry carries machine syntax")
+	}
+	if untrustedBracketRe.MatchString(value) || untrustedAngleRe.MatchString(value) {
+		return fault.New(ErrorCodeSummaryInvalid, "summary entry carries machine syntax")
+	}
+	if roleDirectiveTagRe.MatchString(value) || chatTemplateMarkerRe.MatchString(value) || toolPayloadKeyRe.MatchString(value) {
+		return fault.New(ErrorCodeSummaryInvalid, "summary entry carries machine syntax")
+	}
+	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") && json.Valid([]byte(trimmed)) {
 		return fault.New(ErrorCodeSummaryInvalid, "summary entry carries machine syntax")
 	}
 	return nil

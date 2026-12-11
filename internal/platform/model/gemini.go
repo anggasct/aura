@@ -19,7 +19,18 @@ import (
 const geminiDefaultBaseURL = "https://generativelanguage.googleapis.com"
 
 type geminiCodec struct {
-	detail string
+	detail           string
+	structuredOutput bool
+	reasoning        bool
+	capSet           bool
+}
+
+func (c geminiCodec) supportsStructuredOutput() bool {
+	return !c.capSet || c.structuredOutput
+}
+
+func (c geminiCodec) supportsReasoning() bool {
+	return !c.capSet || c.reasoning
 }
 
 func (c geminiCodec) protocol() string { return "gemini_native" }
@@ -34,8 +45,8 @@ func (geminiCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool) st
 	return baseURL + "/v1beta/models/" + url.PathEscape(req.Model) + ":" + action + query
 }
 
-func (geminiCodec) buildRequest(_ context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
-	return buildGeminiRequest(req)
+func (c geminiCodec) buildRequest(_ context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
+	return buildGeminiRequestWithCaps(req, c.supportsStructuredOutput(), c.supportsReasoning())
 }
 
 func (geminiCodec) decodeResponse(_ context.Context, body []byte) (*llm.LLMResponse, error) {
@@ -57,7 +68,11 @@ func (geminiCodec) decodeStreamEvent(_ context.Context, data []byte) ([]streamOp
 	}
 	for _, part := range response.Content.Parts {
 		if part.Text != "" {
-			ops = append(ops, streamOp{kind: opText, text: part.Text})
+			kind := opText
+			if part.Thought {
+				kind = opThought
+			}
+			ops = append(ops, streamOp{kind: kind, text: part.Text})
 		}
 		if part.FunctionCall != nil {
 			args, err := json.Marshal(part.FunctionCall.Args)
@@ -126,6 +141,17 @@ func (a *GeminiAdapter) withStreaming(supported bool) *GeminiAdapter {
 	return a
 }
 
+func (a *GeminiAdapter) withCapabilities(caps Capabilities) *GeminiAdapter {
+	a.core.withCapabilities(caps)
+	if codec, ok := a.core.codec.(geminiCodec); ok {
+		codec.structuredOutput = caps.StructuredOutput
+		codec.reasoning = caps.Reasoning
+		codec.capSet = true
+		a.core.codec = codec
+	}
+	return a
+}
+
 func (a *GeminiAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	return a.core.GenerateContent(ctx, req, stream)
 }
@@ -144,6 +170,7 @@ type geminiContent struct {
 
 type geminiPart struct {
 	Text             string                  `json:"text,omitempty"`
+	Thought          bool                    `json:"thought,omitempty"`
 	InlineData       *geminiInlineData       `json:"inlineData,omitempty"`
 	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFunctionResponse `json:"functionResponse,omitempty"`
@@ -164,11 +191,21 @@ type geminiFunctionResponse struct {
 	Response map[string]any `json:"response"`
 }
 
+type geminiThinkingConfig struct {
+	IncludeThoughts bool   `json:"includeThoughts,omitempty"`
+	ThinkingBudget  *int32 `json:"thinkingBudget,omitempty"`
+	ThinkingLevel   string `json:"thinkingLevel,omitempty"`
+}
+
 type geminiGenerationConfig struct {
-	MaxOutputTokens int32    `json:"maxOutputTokens,omitempty"`
-	Temperature     *float32 `json:"temperature,omitempty"`
-	TopP            *float32 `json:"topP,omitempty"`
-	StopSequences   []string `json:"stopSequences,omitempty"`
+	MaxOutputTokens    int32                 `json:"maxOutputTokens,omitempty"`
+	Temperature        *float32              `json:"temperature,omitempty"`
+	TopP               *float32              `json:"topP,omitempty"`
+	StopSequences      []string              `json:"stopSequences,omitempty"`
+	ResponseMIMEType   string                `json:"responseMimeType,omitempty"`
+	ResponseSchema     *llm.Schema           `json:"responseSchema,omitempty"`
+	ResponseJsonSchema any                   `json:"responseJsonSchema,omitempty"`
+	ThinkingConfig     *geminiThinkingConfig `json:"thinkingConfig,omitempty"`
 }
 
 type geminiTool struct {
@@ -182,6 +219,10 @@ type geminiFunctionDeclaration struct {
 }
 
 func buildGeminiRequest(req *llm.LLMRequest) ([]byte, error) {
+	return buildGeminiRequestWithCaps(req, true, true)
+}
+
+func buildGeminiRequestWithCaps(req *llm.LLMRequest, structuredOutput, reasoning bool) ([]byte, error) {
 	body := geminiRequest{}
 	if req.Config != nil {
 		body.GenerationConfig = geminiGenerationConfig{
@@ -189,6 +230,19 @@ func buildGeminiRequest(req *llm.LLMRequest) ([]byte, error) {
 			Temperature:     req.Config.Temperature,
 			TopP:            req.Config.TopP,
 			StopSequences:   req.Config.StopSequences,
+		}
+		if structuredOutput {
+			body.GenerationConfig.ResponseMIMEType = req.Config.ResponseMIMEType
+			body.GenerationConfig.ResponseSchema = req.Config.ResponseSchema
+			body.GenerationConfig.ResponseJsonSchema = req.Config.ResponseJsonSchema
+		}
+		if reasoning && req.Config.ThinkingConfig != nil {
+			tc := req.Config.ThinkingConfig
+			body.GenerationConfig.ThinkingConfig = &geminiThinkingConfig{
+				IncludeThoughts: tc.IncludeThoughts,
+				ThinkingBudget:  tc.ThinkingBudget,
+				ThinkingLevel:   tc.ThinkingLevel,
+			}
 		}
 		if req.Config.SystemInstruction != nil {
 			body.SystemInstruction = &geminiContent{Parts: []geminiPart{{Text: contentText(req.Config.SystemInstruction)}}}
@@ -292,7 +346,7 @@ func parseGeminiResponse(body []byte) (*llm.LLMResponse, error) {
 	content := &llm.Content{Role: "model"}
 	for _, part := range response.Candidates[0].Content.Parts {
 		if part.Text != "" {
-			content.Parts = append(content.Parts, &llm.Part{Text: part.Text})
+			content.Parts = append(content.Parts, &llm.Part{Text: part.Text, Thought: part.Thought})
 		}
 		if part.FunctionCall != nil {
 			content.Parts = append(content.Parts, &llm.Part{FunctionCall: &llm.FunctionCall{Name: part.FunctionCall.Name, Args: part.FunctionCall.Args}})

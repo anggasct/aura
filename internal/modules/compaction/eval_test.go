@@ -125,7 +125,7 @@ func TestContextEvalCorpus(t *testing.T) {
 		if reduction := 1 - float64(selection.UsedTokens)/float64(raw); session.name == "long" && reduction < evalTokenReduction {
 			t.Errorf("%s: token reduction %.2f below %.2f", session.name, reduction, evalTokenReduction)
 		}
-		service, err := NewService(&extractiveSummarizer{producer: testProducer()}, newFakeSummaryStore(), "compression", "v1", 32768, 2048, exactCounter{}, nil)
+		service, err := NewService(&extractiveSummarizer{producer: testProducer()}, newFakeSummaryStore(), "compression", "v2", 32768, 2048, exactCounter{}, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", session.name, err)
 		}
@@ -176,7 +176,7 @@ func TestObservationCarriesNoContent(t *testing.T) {
 	denied := map[string]bool{"text": true, "content": true, "prompt": true, "sources": true, "excerpt": true, "payload": true, "summary": true, "message": true}
 	seen := map[string]bool{}
 	var observations []*Observation
-	service, err := NewService(&fakeSummarizer{text: validSummaryJSON(), producer: testProducer()}, newFakeSummaryStore(), "compression", "v1", 32768, 2048, exactCounter{}, nil)
+	service, err := NewService(&fakeSummarizer{text: validSummaryJSON(), producer: testProducer()}, newFakeSummaryStore(), "compression", "v2", 32768, 2048, exactCounter{}, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

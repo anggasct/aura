@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -17,10 +18,23 @@ const (
 	maxProactiveEventLoad  = 1 << 20
 )
 
+type Progress struct {
+	Phase           string
+	TotalChunks     int
+	CompletedChunks int
+	CachedChunks    int
+	FailedChunks    int
+	BeforeTokens    int
+	AfterTokens     int
+}
+
 type ProactiveCompactRequest struct {
 	SessionID       string
 	ExcludeTurnID   string
 	KeepRecentTurns int
+	OnlyFullChunks  bool
+	MinChunkTokens  int
+	OnProgress      func(Progress)
 }
 
 type ProactiveCompactResult struct {
@@ -36,6 +50,12 @@ type ProactiveCompactResult struct {
 
 type sessionGetter interface {
 	Get(ctx context.Context, sessionID string) (turn.Session, error)
+}
+
+type plannedSpan struct {
+	chunks      [][]Event
+	skippedRaw  int
+	entryOffset int
 }
 
 func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest) (*ProactiveCompactResult, error) {
@@ -70,6 +90,19 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 			return nil, err
 		}
 	}
+
+	release, err := m.acquireSessionLock(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	emitProgress := func(p Progress) {
+		if req.OnProgress != nil {
+			req.OnProgress(p)
+		}
+	}
+	emitProgress(Progress{Phase: "scanning"})
 
 	rawRows, err := listAllSessionEvents(ctx, m.events, sessionID)
 	if err != nil {
@@ -106,7 +139,10 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 		}, nil
 	}
 
-	counter := CounterForTokenizer("", m.counter)
+	var counter TokenCounter = ConservativeEstimator{}
+	if m.counter != nil {
+		counter = m.counter
+	}
 	groups, err := GroupEvents(mapped, counter, "")
 	if err != nil {
 		return nil, err
@@ -147,12 +183,14 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 		return nil, err
 	}
 
-	afterTokens := 0
-	summariesWritten := 0
-	durableSummaries := 0
-	var coveredThrough uint64
-	degraded := false
+	minChunkTokens := req.MinChunkTokens
+	if minChunkTokens <= 0 {
+		minChunkTokens = m.cfg.Summary.MaxSourceTokens
+	}
 
+	afterTokens := 0
+	var spans []plannedSpan
+	var allChunks [][]Event
 	for i := range groups {
 		if protected[i] {
 			afterTokens, err = checkedAdd(afterTokens, rawGroups[i].Tokens)
@@ -176,12 +214,123 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 			span.EventCount += len(group.Events)
 			span.Tokens += group.Tokens
 		}
-		entries, rerr := m.resolveRangeEntries(ctx, sessionID, span, groups, counter)
-		if rerr != nil {
-			return nil, rerr
+		spanEvents := RangeEvents(span, groups)
+		if len(spanEvents) == 0 {
+			continue
 		}
-		for k := range entries {
-			entry := &entries[k]
+		split, serr := splitEventsByTokens(spanEvents, counter, m.cfg.Summary.MaxSourceTokens, true)
+		if serr != nil {
+			return nil, serr
+		}
+		ps := plannedSpan{entryOffset: len(allChunks)}
+		for _, chunk := range split {
+			if req.OnlyFullChunks {
+				chunkTokens, cerr := sumCounts(counter, eventTexts(chunk))
+				if cerr != nil {
+					return nil, cerr
+				}
+				if chunkTokens < minChunkTokens {
+					rawSkipped, rerr := rawRangeTokens(rawGroups, chunk[0].Sequence, chunk[len(chunk)-1].Sequence, counter)
+					if rerr != nil {
+						return nil, rerr
+					}
+					ps.skippedRaw, err = checkedAdd(ps.skippedRaw, rawSkipped)
+					if err != nil {
+						return nil, err
+					}
+					continue
+				}
+			}
+			ps.chunks = append(ps.chunks, chunk)
+			allChunks = append(allChunks, chunk)
+		}
+		spans = append(spans, ps)
+	}
+
+	if len(allChunks) == 0 {
+		reason := "nothing_to_compact"
+		if req.OnlyFullChunks {
+			reason = "below_threshold"
+		}
+		return &ProactiveCompactResult{
+			SessionID:    sessionID,
+			Compacted:    false,
+			BeforeTokens: beforeTokens,
+			AfterTokens:  beforeTokens,
+			Reason:       reason,
+		}, nil
+	}
+
+	cache, cacheErr := loadSummaryCache(ctx, m.store, sessionID)
+	if cacheErr != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		cache = &summaryCacheIndex{}
+	}
+
+	cachedCount := 0
+	for _, chunk := range allChunks {
+		startSeq := chunk[0].Sequence
+		endSeq := chunk[len(chunk)-1].Sequence
+		digest := sourceDigest(chunk)
+		if _, found := cache.lookup(sessionID, startSeq, endSeq, digest, activeSummaryPromptVersion, m.promptDigest, m.cfg.Summary.MaxOutputTokens); found {
+			cachedCount++
+		}
+	}
+
+	totalChunks := len(allChunks)
+	completedChunks := cachedCount
+	failedChunks := 0
+	var progressMu sync.Mutex
+
+	if cachedCount < totalChunks {
+		emitProgress(Progress{
+			Phase:           "summarizing",
+			TotalChunks:     totalChunks,
+			CompletedChunks: completedChunks,
+			CachedChunks:    cachedCount,
+			BeforeTokens:    beforeTokens,
+		})
+	}
+
+	allEntries, rerr := m.resolveChunksParallel(ctx, sessionID, allChunks, counter, cache, func(entry resolvedSummaryEntry) {
+		progressMu.Lock()
+		completedChunks++
+		if entry.Degraded {
+			failedChunks++
+		}
+		snapshot := Progress{
+			Phase:           "summarizing",
+			TotalChunks:     totalChunks,
+			CompletedChunks: completedChunks,
+			CachedChunks:    cachedCount,
+			FailedChunks:    failedChunks,
+			BeforeTokens:    beforeTokens,
+		}
+		progressMu.Unlock()
+		emitProgress(snapshot)
+	})
+	if rerr != nil {
+		return nil, rerr
+	}
+
+	summariesWritten := 0
+	durableSummaries := 0
+	var coveredThrough uint64
+	degraded := false
+
+	for _, ps := range spans {
+		afterTokens, err = checkedAdd(afterTokens, ps.skippedRaw)
+		if err != nil {
+			return nil, err
+		}
+		if len(ps.chunks) == 0 {
+			continue
+		}
+		spanEntries := coalesceUnavailableEntries(allEntries[ps.entryOffset:ps.entryOffset+len(ps.chunks)], counter)
+		for k := range spanEntries {
+			entry := &spanEntries[k]
 			if entry.Degraded {
 				degraded = true
 				uncompacted, uerr := rawRangeTokens(rawGroups, entry.StartSeq, entry.EndSeq, counter)
@@ -207,6 +356,16 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 			}
 		}
 	}
+
+	emitProgress(Progress{
+		Phase:           "done",
+		TotalChunks:     totalChunks,
+		CompletedChunks: totalChunks,
+		CachedChunks:    cachedCount,
+		FailedChunks:    failedChunks,
+		BeforeTokens:    beforeTokens,
+		AfterTokens:     afterTokens,
+	})
 
 	compacted := durableSummaries > 0
 	reason := "compacted"

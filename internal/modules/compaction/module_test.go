@@ -116,7 +116,7 @@ func TestResolveProducerForTaskHonorsTaskDirectDefinitionsAndPresets(t *testing.
 func TestResolveRangeChunksSpansExceedingMaxSourceTokens(t *testing.T) {
 	summarizer := &fakeSummarizer{text: validSummaryJSON(), producer: testProducer()}
 	store := newFakeSummaryStore()
-	service, err := NewService(summarizer, store, "compression", "v1", 25, 2048, exactCounter{}, slog.New(slog.DiscardHandler))
+	service, err := NewService(summarizer, store, "compression", "v2", 25, 2048, exactCounter{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestIndexedEventSummaryStoreUsesKindReader(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewIndexedEventSummaryStore: %v", err)
 	}
-	payload := []byte(`{"source":{"start_sequence":1,"end_sequence":2,"event_ids":[],"digest":"abc"},"producer":{"provider":"p","model":"m","model_version":"","prompt_version":"v1","prompt_digest":"d"},"tokens":{"source":4,"summary":2,"accounting":"exact"},"trust":"derived_untrusted","summary":{"goals":["g"],"decisions":[],"constraints":[],"open_work":[],"facts":[]},"generated_at":"2026-09-14T00:00:00Z","kind":"context.summary.v1","schema_version":1}`)
+	payload := []byte(`{"source":{"start_sequence":1,"end_sequence":2,"event_ids":[],"digest":"abc"},"producer":{"provider":"p","model":"m","model_version":"","prompt_version":"v2","prompt_digest":"d"},"tokens":{"source":4,"summary":2,"accounting":"exact"},"trust":"derived_untrusted","summary":{"goals":["g"],"decisions":[],"constraints":[],"open_work":[],"facts":[]},"generated_at":"2026-09-14T00:00:00Z","kind":"context.summary.v1","schema_version":1}`)
 	record := &SummaryRecord{ID: "ctxsum-indexed", SessionID: "sess-1", StartSequence: 1, EndSequence: 2, TurnID: "t1", Payload: payload, CreatedAt: time.Now().UTC()}
 	if err := store.UpsertSummary(t.Context(), record); err != nil {
 		t.Fatalf("UpsertSummary: %v", err)

@@ -19,7 +19,18 @@ import (
 const openaiDefaultBaseURL = "https://api.openai.com"
 
 type openaiCodec struct {
-	detail string
+	detail           string
+	structuredOutput bool
+	reasoning        bool
+	capSet           bool
+}
+
+func (c openaiCodec) supportsStructuredOutput() bool {
+	return !c.capSet || c.structuredOutput
+}
+
+func (c openaiCodec) supportsReasoning() bool {
+	return !c.capSet || c.reasoning
 }
 
 func (c openaiCodec) protocol() string { return "openai_chat_compat" }
@@ -29,7 +40,7 @@ func (openaiCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool) st
 }
 
 func (c openaiCodec) buildRequest(_ context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
-	return buildOpenAIRequest(req, stream, normalizeVisionDetail(c.detail))
+	return buildOpenAIRequestWithCaps(req, stream, normalizeVisionDetail(c.detail), c.supportsStructuredOutput(), c.supportsReasoning())
 }
 
 func (openaiCodec) decodeResponse(_ context.Context, body []byte) (*llm.LLMResponse, error) {
@@ -116,20 +127,33 @@ func (a *OpenAIAdapter) withStreaming(supported bool) *OpenAIAdapter {
 	return a
 }
 
+func (a *OpenAIAdapter) withCapabilities(caps Capabilities) *OpenAIAdapter {
+	a.core.withCapabilities(caps)
+	if codec, ok := a.core.codec.(openaiCodec); ok {
+		codec.structuredOutput = caps.StructuredOutput
+		codec.reasoning = caps.Reasoning
+		codec.capSet = true
+		a.core.codec = codec
+	}
+	return a
+}
+
 func (a *OpenAIAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	return a.core.GenerateContent(ctx, req, stream)
 }
 
 type openaiRequestBody struct {
-	Model       string                 `json:"model"`
-	Messages    []openaiRequestMessage `json:"messages"`
-	Stream      bool                   `json:"stream,omitempty"`
-	StreamOpts  *openaiStreamOptions   `json:"stream_options,omitempty"`
-	Tools       []openaiTool           `json:"tools,omitempty"`
-	MaxTokens   int32                  `json:"max_tokens,omitempty"`
-	Temperature *float32               `json:"temperature,omitempty"`
-	TopP        *float32               `json:"top_p,omitempty"`
-	Stop        []string               `json:"stop,omitempty"`
+	Model           string                 `json:"model"`
+	Messages        []openaiRequestMessage `json:"messages"`
+	Stream          bool                   `json:"stream,omitempty"`
+	StreamOpts      *openaiStreamOptions   `json:"stream_options,omitempty"`
+	Tools           []openaiTool           `json:"tools,omitempty"`
+	MaxTokens       int32                  `json:"max_tokens,omitempty"`
+	Temperature     *float32               `json:"temperature,omitempty"`
+	TopP            *float32               `json:"top_p,omitempty"`
+	Stop            []string               `json:"stop,omitempty"`
+	ResponseFormat  any                    `json:"response_format,omitempty"`
+	ReasoningEffort string                 `json:"reasoning_effort,omitempty"`
 }
 
 type openaiStreamOptions struct {
@@ -229,6 +253,10 @@ func buildOpenAIRequest(req *llm.LLMRequest, stream bool, detail ...string) ([]b
 	if len(detail) > 0 {
 		imageDetail = normalizeVisionDetail(detail[0])
 	}
+	return buildOpenAIRequestWithCaps(req, stream, imageDetail, true, true)
+}
+
+func buildOpenAIRequestWithCaps(req *llm.LLMRequest, stream bool, imageDetail string, structuredOutput, reasoning bool) ([]byte, error) {
 	body := openaiRequestBody{Model: req.Model, Stream: stream}
 	if stream {
 		body.StreamOpts = &openaiStreamOptions{IncludeUsage: true}
@@ -238,6 +266,25 @@ func buildOpenAIRequest(req *llm.LLMRequest, stream bool, detail ...string) ([]b
 		body.Temperature = req.Config.Temperature
 		body.TopP = req.Config.TopP
 		body.Stop = req.Config.StopSequences
+		if structuredOutput {
+			if req.Config.ResponseJsonSchema != nil {
+				body.ResponseFormat = map[string]any{
+					"type": "json_schema",
+					"json_schema": map[string]any{
+						"name":   "structured_output",
+						"strict": true,
+						"schema": req.Config.ResponseJsonSchema,
+					},
+				}
+			} else if strings.EqualFold(req.Config.ResponseMIMEType, "application/json") && requestMentionsJSON(req) {
+				body.ResponseFormat = map[string]any{"type": "json_object"}
+			}
+		}
+		if reasoning && req.Config.ThinkingConfig != nil {
+			if effort := normalizedReasoningEffort(req.Config.ThinkingConfig); effort != "" {
+				body.ReasoningEffort = effort
+			}
+		}
 		if req.Config.SystemInstruction != nil {
 			body.Messages = append(body.Messages, openaiRequestMessage{Role: "system", Content: contentText(req.Config.SystemInstruction)})
 		}

@@ -34,5 +34,7 @@ func (s *Service) observe(ctx stdcontext.Context, observation *Observation) {
 	if s.observer == nil || observation == nil {
 		return
 	}
+	s.obsMu.Lock()
+	defer s.obsMu.Unlock()
 	s.observer(ctx, observation)
 }
