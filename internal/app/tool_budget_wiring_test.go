@@ -81,7 +81,7 @@ func TestWorkflowAgentStepFailsOnExhaustion(t *testing.T) {
 		models: auramodel.Set{"primary": script}, modelName: "primary", sessions: turnstore.NewSessionService(db),
 		builtin: builtin, ledger: ledger, registry: registry,
 		routeModel: func(string) (string, error) { return "primary", nil },
-		toolBudget: toolBudgetFromRuntime(cfg.Runtime),
+		toolBudget: toolBudgetFromRuntime(&cfg.Runtime),
 		logger:     slog.New(slog.DiscardHandler),
 	})
 	if err != nil {

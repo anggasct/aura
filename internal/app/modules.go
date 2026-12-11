@@ -2831,7 +2831,7 @@ func (b *build) buildPersonaEval(_ context.Context) error {
 		return nil
 	}
 	capturer := newPersonaCapturer(b.cfg)
-	models := &behaviorModels{defaultModel: b.primaryModel(), route: b.routeModel, models: b.models, toolBudget: toolBudgetFromRuntime(b.cfg.Runtime)}
+	models := &behaviorModels{defaultModel: b.primaryModel(), route: b.routeModel, models: b.models, toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime)}
 	mod, err := personaeval.New(&personaeval.ModuleDeps{
 		DB:           b.db,
 		Registry:     b.registry,
@@ -7016,7 +7016,7 @@ func (r *readOnlyAgentStepTools) Execute(ctx context.Context, request *harness.B
 	return r.inner.Execute(ctx, &forwarded)
 }
 
-func toolBudgetFromRuntime(cfg runtimeengine.Config) harness.ToolBudget {
+func toolBudgetFromRuntime(cfg *runtimeengine.Config) harness.ToolBudget {
 	return harness.ToolBudget{
 		AnswerReserve:            time.Duration(cfg.AnswerReserve),
 		MaxConsecutiveToolErrors: cfg.MaxConsecutiveToolErrors,
@@ -7026,7 +7026,8 @@ func toolBudgetFromRuntime(cfg runtimeengine.Config) harness.ToolBudget {
 
 func effectiveToolBudget(budget harness.ToolBudget) harness.ToolBudget {
 	if budget == (harness.ToolBudget{}) {
-		return toolBudgetFromRuntime(runtimeengine.Default())
+		def := runtimeengine.Default()
+		return toolBudgetFromRuntime(&def)
 	}
 	return budget
 }
@@ -7072,7 +7073,7 @@ func (b *build) newAgentStepExecutor() (*harness.Executor, error) {
 	return newAgentStepExecutor(&agentStepExecutorInput{
 		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
 		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
-		toolBudget: toolBudgetFromRuntime(b.cfg.Runtime), logger: b.logger,
+		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), logger: b.logger,
 	})
 }
 
@@ -7118,7 +7119,7 @@ func (b *build) newChildExecutor() (*harness.Executor, error) {
 	return newChildExecutor(&childExecutorInput{
 		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
 		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
-		toolBudget: toolBudgetFromRuntime(b.cfg.Runtime), taintObserver: taintObserver, logger: b.logger,
+		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), taintObserver: taintObserver, logger: b.logger,
 	})
 }
 
@@ -7172,7 +7173,7 @@ func routedBehaviorModels(cfg *appconfig.Config, models harness.ModelSource) (*b
 	if err != nil {
 		return nil, err
 	}
-	return &behaviorModels{defaultModel: defaultModel, route: route, models: models, cfg: cfg, toolBudget: toolBudgetFromRuntime(cfg.Runtime)}, nil
+	return &behaviorModels{defaultModel: defaultModel, route: route, models: models, cfg: cfg, toolBudget: toolBudgetFromRuntime(&cfg.Runtime)}, nil
 }
 
 func (m *behaviorModels) newExecutor(sessions harness.SessionPort, definition *auraagent.Definition) (*harness.Executor, error) {
@@ -7408,9 +7409,10 @@ type personaCapturer struct {
 
 func newPersonaCapturer(cfg *appconfig.Config) personaCapturer {
 	if cfg == nil {
-		return personaCapturer{budget: toolBudgetFromRuntime(runtimeengine.Default())}
+		def := runtimeengine.Default()
+		return personaCapturer{budget: toolBudgetFromRuntime(&def)}
 	}
-	return personaCapturer{budget: toolBudgetFromRuntime(cfg.Runtime)}
+	return personaCapturer{budget: toolBudgetFromRuntime(&cfg.Runtime)}
 }
 
 func (c personaCapturer) capture(ctx context.Context, definition *auraagent.Definition, class principal.Class) (personaeval.Capture, error) {

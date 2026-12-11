@@ -1948,7 +1948,7 @@ func (b *build) buildTurnRuntime() error {
 	}
 	var broker turn.ToolBroker = terminal.DenyPolicy{}
 	b.operationPort = harness.NewOperationPort()
-	execOpts := append([]harness.ExecutorOption{harness.WithToolBudget(toolBudgetFromRuntime(b.cfg.Runtime)), harness.WithOperations(b.operationPort)}, b.execOpts...)
+	execOpts := append([]harness.ExecutorOption{harness.WithToolBudget(toolBudgetFromRuntime(&b.cfg.Runtime)), harness.WithOperations(b.operationPort)}, b.execOpts...)
 	if b.builtin != nil {
 		broker = b.builtin
 		execOpts = append(execOpts, harness.WithBuiltinToolExecutor(b.builtin))
