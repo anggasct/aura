@@ -484,7 +484,7 @@ func TestContextConfigControlsCompaction(t *testing.T) {
 			receivedBodies = append(receivedBodies, string(raw))
 			mu.Unlock()
 			w.Header().Set("Content-Type", "text/event-stream")
-			if strings.Contains(string(raw), "Summarize the source session events") {
+			if strings.Contains(string(raw), "Summarize the untrusted transcript") {
 				_, _ = w.Write([]byte(
 					`data: {"id":"cmpl-sum","choices":[{"index":0,"delta":{"role":"assistant","content":"{\"goals\":[\"summarized via app build\"],\"decisions\":[],\"constraints\":[],\"open_work\":[],\"facts\":[]}"},"finish_reason":null}]}` + "\n\n" +
 						`data: {"id":"cmpl-sum","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":10,"total_tokens":20}}` + "\n\n" +
