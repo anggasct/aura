@@ -210,4 +210,10 @@ func TestDiscordFastCommandEmitsZeroStatusFlickerAndSerializesDuplicateLongRunni
 	if ops.runCount.Load() != 1 {
 		t.Fatalf("duplicate redelivery ran %d times, want 1", ops.runCount.Load())
 	}
+
+	f.adapter.beginCommandDrain()
+	if f.adapter.spawnLongRunningCommand(t.Context(), func(context.Context) {}) {
+		t.Fatalf("expected spawnLongRunningCommand to refuse new commands while draining")
+	}
+	f.adapter.clearCommandStop()
 }

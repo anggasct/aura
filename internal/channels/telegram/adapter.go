@@ -153,32 +153,33 @@ func (adapters Adapters) HealthChecks() []health.RegisteredCheck {
 }
 
 type Adapter struct {
-	cfg        *Config
-	account    *Account
-	tokenRef   secret.Reference
-	cursors    CursorStore
-	effects    EffectRunner
-	sessions   SessionEnsurer
-	resolver   SessionResolver
-	router     PersonaRouter
-	owners     *principal.Resolver
-	admitted   func(ctx context.Context, class principal.Class)
-	dropped    func(ctx context.Context, reason string)
-	access     access.Settings
-	logger     *slog.Logger
-	bot        *botClient
-	sink       runtimeingress.IngressSink
-	retryBase  time.Duration
-	rateCap    time.Duration
-	deliverSem chan struct{}
-	cmdSem     chan struct{}
-	cmdWG      sync.WaitGroup
-	cmdStopMu  sync.RWMutex
-	cmdStop    chan struct{}
-	cmdKeysMu  sync.Mutex
-	cmdKeys    map[string]chan struct{}
-	state      atomic.Int32
-	fault      atomic.Value
+	cfg         *Config
+	account     *Account
+	tokenRef    secret.Reference
+	cursors     CursorStore
+	effects     EffectRunner
+	sessions    SessionEnsurer
+	resolver    SessionResolver
+	router      PersonaRouter
+	owners      *principal.Resolver
+	admitted    func(ctx context.Context, class principal.Class)
+	dropped     func(ctx context.Context, reason string)
+	access      access.Settings
+	logger      *slog.Logger
+	bot         *botClient
+	sink        runtimeingress.IngressSink
+	retryBase   time.Duration
+	rateCap     time.Duration
+	deliverSem  chan struct{}
+	cmdSem      chan struct{}
+	cmdWG       sync.WaitGroup
+	cmdStopMu   sync.RWMutex
+	cmdStop     chan struct{}
+	cmdStopping bool
+	cmdKeysMu   sync.Mutex
+	cmdKeys     map[string]chan struct{}
+	state       atomic.Int32
+	fault       atomic.Value
 
 	webhookRef   secret.Reference
 	webhookSlots chan struct{}
@@ -366,6 +367,7 @@ func (a *Adapter) Start(ctx context.Context, sink runtimeingress.IngressSink) er
 		close(watchDone)
 		watchWG.Wait()
 		closeStop()
+		a.beginCommandDrain()
 		a.cmdWG.Wait()
 		a.clearCommandStop()
 	}()
@@ -393,35 +395,48 @@ func (a *Adapter) WaitCommands() {
 func (a *Adapter) setCommandStop(stop chan struct{}) {
 	a.cmdStopMu.Lock()
 	a.cmdStop = stop
+	a.cmdStopping = false
+	a.cmdStopMu.Unlock()
+}
+
+func (a *Adapter) beginCommandDrain() {
+	a.cmdStopMu.Lock()
+	a.cmdStopping = true
 	a.cmdStopMu.Unlock()
 }
 
 func (a *Adapter) clearCommandStop() {
 	a.cmdStopMu.Lock()
 	a.cmdStop = nil
+	a.cmdStopping = false
 	a.cmdStopMu.Unlock()
 }
 
-func (a *Adapter) commandRunContext(callCtx context.Context) (context.Context, context.CancelFunc) {
-	base := context.Background()
-	if callCtx != nil {
-		base = context.WithoutCancel(callCtx)
-	}
-	runCtx, cancel := context.WithCancel(base)
+func (a *Adapter) spawnLongRunningCommand(callCtx context.Context, fn func(context.Context)) bool {
 	a.cmdStopMu.RLock()
-	stop := a.cmdStop
-	a.cmdStopMu.RUnlock()
-	if stop == nil {
-		return runCtx, cancel
+	if a.cmdStopping {
+		a.cmdStopMu.RUnlock()
+		return false
 	}
+	stop := a.cmdStop
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(callCtx))
+	if stop != nil {
+		go func() {
+			select {
+			case <-stop:
+				cancel()
+			case <-runCtx.Done():
+			}
+		}()
+	}
+	a.cmdWG.Add(1)
+	a.cmdStopMu.RUnlock()
 	go func() {
-		select {
-		case <-stop:
-			cancel()
-		case <-runCtx.Done():
-		}
+		defer a.cmdWG.Done()
+		defer cancel()
+		fn(runCtx)
 	}()
-	return runCtx, cancel
+	return true
 }
 
 func (a *Adapter) acquireCommandKey(ctx context.Context, key string) (func(), error) {

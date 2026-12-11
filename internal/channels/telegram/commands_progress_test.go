@@ -203,4 +203,10 @@ func TestTelegramFastCommandEmitsZeroStatusFlickerAndSerializesDuplicateLongRunn
 	if rig.h.api.count("deleteMessage") != 0 {
 		t.Fatalf("no progress posted so expected 0 deleteMessage calls, got %d", rig.h.api.count("deleteMessage"))
 	}
+
+	rig.adapter.beginCommandDrain()
+	if rig.adapter.spawnLongRunningCommand(t.Context(), func(context.Context) {}) {
+		t.Fatalf("expected spawnLongRunningCommand to refuse new commands while draining")
+	}
+	rig.adapter.clearCommandStop()
 }

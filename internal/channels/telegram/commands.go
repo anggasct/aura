@@ -99,11 +99,11 @@ func (a *Adapter) runCommand(ctx context.Context, msg *message, inv *command.Inv
 		}
 		invCopy := *inv
 		callerCopy := *caller
-		runCtx, cancel := a.commandRunContext(ctx)
-		a.cmdWG.Go(func() {
-			defer cancel()
+		if !a.spawnLongRunningCommand(ctx, func(runCtx context.Context) {
 			a.runLongRunningCommand(runCtx, &msgCopy, &invCopy, &callerCopy, active, idempotencyKey)
-		})
+		}) {
+			return false, fault.New(ErrorCodeIntakeFailed, "telegram adapter is shutting down")
+		}
 		return true, nil
 	}
 	outcome, err := chatcommand.Execute(ctx, &chatcommand.Run{
@@ -137,17 +137,18 @@ func (a *Adapter) runCommand(ctx context.Context, msg *message, inv *command.Inv
 }
 
 func (a *Adapter) runLongRunningCommand(ctx context.Context, msg *message, inv *command.Invocation, caller *command.Caller, sessionID, idempotencyKey string) {
+	releaseKey, err := a.acquireCommandKey(ctx, idempotencyKey)
+	if err != nil {
+		return
+	}
+	defer releaseKey()
+
 	select {
 	case a.cmdSem <- struct{}{}:
 		defer func() { <-a.cmdSem }()
 	case <-ctx.Done():
 		return
 	}
-	releaseKey, err := a.acquireCommandKey(ctx, idempotencyKey)
-	if err != nil {
-		return
-	}
-	defer releaseKey()
 
 	progress := &telegramCommandProgress{
 		adapter:         a,
@@ -250,7 +251,7 @@ func (p *telegramCommandProgress) report(ctx context.Context, text string) {
 	if err != nil {
 		return
 	}
-	if _, err := p.adapter.effects.Execute(ctx, &effect.PrepareRequest{
+	intent, err := p.adapter.effects.Execute(ctx, &effect.PrepareRequest{
 		SessionID:      p.sessionID,
 		IdempotencyKey: statusKey(p.idempotencyKey, p.chatID, "pe"+strconv.Itoa(p.editCount), text),
 		Provider:       ProviderName,
@@ -258,9 +259,12 @@ func (p *telegramCommandProgress) report(ctx context.Context, text string) {
 		Classification: effect.ClassificationEffectful,
 		Request:        reqBody,
 		EventKind:      effect.EventKindChannelRequested,
-	}, p.adapter); err == nil {
-		p.lastText = text
-		p.lastEdit = time.Now()
+	}, p.adapter)
+	if err == nil && intent != nil && intent.State == effect.StateSucceeded {
+		if _, rerr := receiptMessageID(intent); rerr == nil {
+			p.lastText = text
+			p.lastEdit = time.Now()
+		}
 	}
 }
 

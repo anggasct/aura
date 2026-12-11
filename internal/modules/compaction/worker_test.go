@@ -107,15 +107,21 @@ func TestAutoCompactWorkerFullChunkGatingCooldownAndShutdown(t *testing.T) {
 		},
 	}
 
+	initial := makeMultiTurnEvents("sess-bg", 4, 25)
+	smallProtected := makeMultiTurnEvents("sess-bg", 1, 5)
+	for i := range smallProtected {
+		smallProtected[i].Sequence = initial[len(initial)-1].Sequence + uint64(i+1)
+		smallProtected[i].TurnID = "turn-05-small"
+	}
 	lister := &memoryEventLister{events: map[string][]turn.Event{
-		"sess-bg": makeMultiTurnEvents("sess-bg", 5, 25),
+		"sess-bg": append(initial, smallProtected...),
 	}}
 	cfg := Default()
 	cfg.RecentCompleteTurns = 1
 	cfg.Summary.MaxSourceTokens = 100
 	cfg.Summary.MaxRetries = 0
 	cfg.AutoCompact.Enabled = true
-	cfg.AutoCompact.MinUncompactedTokens = 90
+	cfg.AutoCompact.MinUncompactedTokens = 0
 	cfg.AutoCompact.Workers = 1
 	cfg.AutoCompact.FailureCooldown = configkit.Duration(5 * time.Minute)
 

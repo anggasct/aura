@@ -13,6 +13,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/effect"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
@@ -105,11 +106,11 @@ func (a *Adapter) runCommand(ctx context.Context, msg *messagePayload, inv *comm
 		replyCtx := slices.Clone(envelope.ReplyContext)
 		channelID := msg.ChannelID
 		effectSession := scope.effectSession
-		runCtx, cancel := a.commandRunContext(ctx)
-		a.cmdWG.Go(func() {
-			defer cancel()
+		if !a.spawnLongRunningCommand(ctx, func(runCtx context.Context) {
 			a.runLongRunningCommand(runCtx, channelID, replyCtx, &invCopy, &callerCopy, effectSession, cmdKey)
-		})
+		}) {
+			return false, fault.New(ErrorCodeConnectionFailed, "discord adapter is shutting down")
+		}
 		return true, nil
 	}
 	outcome, err := chatcommand.Execute(ctx, &chatcommand.Run{
@@ -139,17 +140,18 @@ func (a *Adapter) runCommand(ctx context.Context, msg *messagePayload, inv *comm
 }
 
 func (a *Adapter) runLongRunningCommand(ctx context.Context, channelID string, replyContext []byte, inv *command.Invocation, caller *command.Caller, effectSession, cmdKey string) {
+	releaseKey, err := a.acquireCommandKey(ctx, cmdKey)
+	if err != nil {
+		return
+	}
+	defer releaseKey()
+
 	select {
 	case a.cmdSem <- struct{}{}:
 		defer func() { <-a.cmdSem }()
 	case <-ctx.Done():
 		return
 	}
-	releaseKey, err := a.acquireCommandKey(ctx, cmdKey)
-	if err != nil {
-		return
-	}
-	defer releaseKey()
 
 	progress := &discordCommandProgress{
 		adapter:         a,
@@ -244,7 +246,7 @@ func (p *discordCommandProgress) report(ctx context.Context, text string) {
 	if err != nil {
 		return
 	}
-	if _, err := p.adapter.effects.Execute(ctx, &effect.PrepareRequest{
+	intent, err := p.adapter.effects.Execute(ctx, &effect.PrepareRequest{
 		SessionID:      p.sessionID,
 		IdempotencyKey: idempotencyKey(p.cmdKey, p.channelID, "pe"+strconv.Itoa(p.editCount), text),
 		Provider:       ProviderName,
@@ -252,9 +254,12 @@ func (p *discordCommandProgress) report(ctx context.Context, text string) {
 		Classification: effect.ClassificationEffectful,
 		Request:        reqBody,
 		EventKind:      effect.EventKindChannelRequested,
-	}, p.adapter); err == nil {
-		p.lastText = text
-		p.lastEdit = time.Now()
+	}, p.adapter)
+	if err == nil && intent != nil && intent.State == effect.StateSucceeded {
+		if _, rerr := receiptMessageID(intent); rerr == nil {
+			p.lastText = text
+			p.lastEdit = time.Now()
+		}
 	}
 }
 
