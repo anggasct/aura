@@ -64,18 +64,26 @@ func (s *testSessionStore) ForkSession(ctx context.Context, req *turnstore.ForkR
 	return turnstore.ForkSession(ctx, s.db, req)
 }
 
+func (s *testSessionStore) SetSessionDeliveryMode(ctx context.Context, sessionID string, mode turn.DeliveryMode) error {
+	return s.ts.SetSessionDeliveryMode(ctx, sessionID, mode)
+}
+
 type recordingTurns struct {
 	mu        sync.Mutex
 	submitted []*turn.TurnRequest
 	cancelled []string
+	nextRes   *appchannel.SubmitResult
 }
 
-func (r *recordingTurns) Submit(_ context.Context, req *turn.TurnRequest) (string, error) {
+func (r *recordingTurns) Submit(_ context.Context, req *turn.TurnRequest) (appchannel.SubmitResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cp := *req
 	r.submitted = append(r.submitted, &cp)
-	return req.TurnID, nil
+	if r.nextRes != nil {
+		return *r.nextRes, nil
+	}
+	return appchannel.SubmitResult{TurnID: req.TurnID}, nil
 }
 
 func (r *recordingTurns) Cancel(_ context.Context, sessionID string) (bool, error) {

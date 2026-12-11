@@ -2440,12 +2440,13 @@ func (b *build) buildOperations() error {
 		Migrations: Migrations(),
 	})
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
-		DB:        b.db,
-		Config:    &b.cfg.Replay,
-		Vault:     resolvedAllSecrets(b.cfg),
-		Compactor: sessionCompactorOrNil(b.compaction),
-		Logger:    b.logger,
-		Clock:     b.clock,
+		DB:                  b.db,
+		Config:              &b.cfg.Replay,
+		DefaultDeliveryMode: b.cfg.Runtime.DeliveryMode,
+		Vault:               resolvedAllSecrets(b.cfg),
+		Compactor:           sessionCompactorOrNil(b.compaction),
+		Logger:              b.logger,
+		Clock:               b.clock,
 	})
 	var extraChecks func() []health.RegisteredCheck
 	if b.server != nil {

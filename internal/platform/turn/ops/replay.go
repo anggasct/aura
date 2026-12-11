@@ -384,6 +384,13 @@ func validateAndProjectEvent(ev *turn.Event, ownerID string) (eventProjection, e
 		}
 		return eventProjection{recognized: true}, nil
 
+	case ev.Kind == turn.EventKindTurnSteered:
+		sp, ok := turn.DecodeSteerPayload(ev.Payload)
+		if !ok || sp.SteerID == "" || sp.TargetTurnID == "" {
+			return eventProjection{}, fault.New(turnstore.ErrorCodeReplayEventInvalid, fmt.Sprintf("event %s has invalid turn.steered payload", ev.ID))
+		}
+		return eventProjection{recognized: true}, nil
+
 	case ev.Kind == turn.EventKindSessionTainted:
 		mark, ok := turn.DecodeTaintMark(ev.Payload)
 		if !ok {

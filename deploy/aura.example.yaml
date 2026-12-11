@@ -6,6 +6,10 @@
 # never embed raw API keys or channel tokens in YAML.
 version: 1
 
+# runtime:
+#   delivery_mode: queue          # queue | steer | interrupt (default: queue; override per session via /sessions mode)
+#   max_pending_steers: 8         # 1..64 pending steer messages per active turn
+
 models:
   definitions:
     primary:

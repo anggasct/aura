@@ -250,8 +250,6 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Plan.Enabled
 	case profile.GroupName:
 		return cfg.Profile != nil && cfg.Profile.Enabled
-	case turnops.GroupName:
-		return cfg.Replay.Enabled
 	case skills.GroupName:
 		return cfg.Skills != nil && cfg.Skills.Enabled
 	case staff.GroupName:
@@ -281,9 +279,26 @@ func planPolicyVersionFunc(policy *security.Policy) func(ctx context.Context) st
 
 func enabledOperationCatalogs(cfg *appconfig.Config) []operation.Catalog {
 	catalogs := operationCatalogs()
-	return slices.DeleteFunc(catalogs, func(catalog operation.Catalog) bool {
-		return !operationGroupEnabled(cfg, catalog.Group.Name)
-	})
+	out := make([]operation.Catalog, 0, len(catalogs))
+	for _, catalog := range catalogs {
+		if !operationGroupEnabled(cfg, catalog.Group.Name) {
+			continue
+		}
+		if catalog.Group.Name == turnops.GroupName && !cfg.Replay.Enabled {
+			filtered := make([]operation.Descriptor, 0, len(catalog.Descriptors))
+			for i := range catalog.Descriptors {
+				switch catalog.Descriptors[i].ID {
+				case turnops.OperationFork, turnops.OperationReplay, turnops.OperationTranscript, turnops.OperationExport:
+					continue
+				default:
+					filtered = append(filtered, catalog.Descriptors[i])
+				}
+			}
+			catalog.Descriptors = filtered
+		}
+		out = append(out, catalog)
+	}
+	return out
 }
 
 func operationToolNames() []string {
@@ -1108,11 +1123,12 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		proactiveMod.RegisterSource(&goalsProactiveSource{service: goalsMod.Service()})
 	}
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
-		DB:        a.db,
-		Config:    &cfg.Replay,
-		Vault:     resolvedAllSecrets(cfg),
-		Compactor: sessionCompactorOrNil(compactionMod),
-		Logger:    a.logger,
+		DB:                  a.db,
+		Config:              &cfg.Replay,
+		DefaultDeliveryMode: cfg.Runtime.DeliveryMode,
+		Vault:               resolvedAllSecrets(cfg),
+		Compactor:           sessionCompactorOrNil(compactionMod),
+		Logger:              a.logger,
 	})
 	voiceMod, _, _, err := buildSpeechAndVoice(cfg, a.db, artifactRoot, usageLedger, nil, a.logger)
 	if err != nil {

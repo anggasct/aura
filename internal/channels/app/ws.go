@@ -360,7 +360,7 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 			if sessID == "" {
 				sessID = frame.SessionID
 			}
-			turnID, resolvedSess, err := h.submitAppMessage(ctx, dev, sessID, body.IdempotencyKey, &sendMessagePayload{
+			submitted, resolvedSess, err := h.submitAppMessage(ctx, dev, sessID, body.IdempotencyKey, &sendMessagePayload{
 				Text:          body.Text,
 				AttachmentIDs: body.AttachmentIDs,
 				TierHint:      body.TierHint,
@@ -372,7 +372,9 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 			ackRaw, err := json.Marshal(struct {
 				TurnID    string `json:"turn_id"`
 				SessionID string `json:"session_id"`
-			}{TurnID: turnID, SessionID: resolvedSess})
+				Steered   bool   `json:"steered,omitempty"`
+				SteerID   string `json:"steer_id,omitempty"`
+			}{TurnID: submitted.TurnID, SessionID: resolvedSess, Steered: submitted.Steered, SteerID: submitted.SteerID})
 			if err != nil {
 				ackRaw = []byte(`{}`)
 			}
@@ -385,7 +387,7 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 				Stream:    turn.HubStreamChat,
 				Type:      "message.accepted",
 				SessionID: resolvedSess,
-				TurnID:    turnID,
+				TurnID:    submitted.TurnID,
 				Payload:   ackRaw,
 			})
 		case "turn.cancel":

@@ -13,6 +13,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
@@ -22,27 +23,30 @@ const (
 )
 
 type OperationDeps struct {
-	DB        *sql.DB
-	Config    *Config
-	Vault     *secret.Vault
-	Effects   EffectStateReader
-	Compactor SessionCompactor
-	Logger    *slog.Logger
-	Clock     durable.Clock
+	DB                  *sql.DB
+	Config              *Config
+	DefaultDeliveryMode turn.DeliveryMode
+	Vault               *secret.Vault
+	Effects             EffectStateReader
+	Compactor           SessionCompactor
+	Logger              *slog.Logger
+	Clock               durable.Clock
 }
 
 type Operations struct {
-	db        *sql.DB
-	cfg       Config
-	vault     *secret.Vault
-	effects   EffectStateReader
-	compactor SessionCompactor
-	logger    *slog.Logger
-	clock     durable.Clock
+	db                  *sql.DB
+	cfg                 Config
+	defaultDeliveryMode turn.DeliveryMode
+	vault               *secret.Vault
+	effects             EffectStateReader
+	compactor           SessionCompactor
+	logger              *slog.Logger
+	clock               durable.Clock
 }
 
 func NewOperations(deps *OperationDeps) *Operations {
 	cfg := DefaultConfig()
+	defaultMode := turn.DeliveryModeQueue
 	var db *sql.DB
 	var vault *secret.Vault
 	var effects EffectStateReader
@@ -53,6 +57,9 @@ func NewOperations(deps *OperationDeps) *Operations {
 		db = deps.DB
 		if deps.Config != nil {
 			cfg = *deps.Config
+		}
+		if turn.IsValidDeliveryMode(deps.DefaultDeliveryMode) {
+			defaultMode = deps.DefaultDeliveryMode
 		}
 		vault = deps.Vault
 		effects = deps.Effects
@@ -70,13 +77,14 @@ func NewOperations(deps *OperationDeps) *Operations {
 		clock = durable.RealClock()
 	}
 	return &Operations{
-		db:        db,
-		cfg:       cfg,
-		vault:     vault,
-		effects:   effects,
-		compactor: compactor,
-		logger:    logger,
-		clock:     clock,
+		db:                  db,
+		cfg:                 cfg,
+		defaultDeliveryMode: defaultMode,
+		vault:               vault,
+		effects:             effects,
+		compactor:           compactor,
+		logger:              logger,
+		clock:               clock,
 	}
 }
 
@@ -87,6 +95,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: OperationTranscript, Handle: o.handleTranscript},
 		{ID: OperationExport, Handle: o.handleExport},
 		{ID: OperationCompact, Handle: o.handleCompact},
+		{ID: OperationMode, Handle: o.handleMode},
 	}
 }
 
