@@ -35,7 +35,7 @@ func TestEngineOnTurnCancelFiresOnStopNotOnPreemption(t *testing.T) {
 		var called atomic.Int32
 		exec := &blockingCancelExecutor{started: make(chan struct{}, 1)}
 		eng, db, _ := newTestRuntime(t, Deps{
-			Config: testLimits(4, 16).withTurnTimeout(5 * time.Second),
+			Config: withTurnTimeout(testLimits(4, 16), 5*time.Second),
 			OnTurnCancel: func(_ context.Context, req *turn.TurnRequest) {
 				if req != nil && req.SessionID == "sess-cancel-hook" {
 					called.Add(1)
@@ -71,7 +71,7 @@ func TestEngineOnTurnCancelFiresOnStopNotOnPreemption(t *testing.T) {
 		var called atomic.Int32
 		exec := &blockingCancelExecutor{started: make(chan struct{}, 1)}
 		rig := newDurableHostRig(t, Deps{
-			Config: testLimits(4, 16).withTurnTimeout(5 * time.Second),
+			Config: withTurnTimeout(testLimits(4, 16), 5*time.Second),
 			OnTurnCancel: func(_ context.Context, _ *turn.TurnRequest) {
 				called.Add(1)
 			},

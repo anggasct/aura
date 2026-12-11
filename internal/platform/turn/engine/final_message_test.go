@@ -129,7 +129,7 @@ type finalTurnCase struct {
 func (tc *finalTurnCase) deps() Deps {
 	deps := Deps{RepliesToRequester: repliesToHandoff}
 	if tc.timeout > 0 {
-		deps.Config = testLimits(4, 16).withTurnTimeout(tc.timeout)
+		deps.Config = withTurnTimeout(testLimits(4, 16), tc.timeout)
 	}
 	return deps
 }
@@ -335,7 +335,7 @@ func replayAcrossACrash(t *testing.T, tc *replayCase) (*durableHostRig, *capturi
 		t.Fatalf("drop the other host: %v", err)
 	}
 	if tc.secondTimeout > 0 {
-		rig.cfg.Config = rig.cfg.Config.withTurnTimeout(tc.secondTimeout)
+		rig.cfg.Config = withTurnTimeout(rig.cfg.Config, tc.secondTimeout)
 	}
 	rig.build(tc.second)
 	rig.startHost()
@@ -663,7 +663,7 @@ func TestInMemoryTurnDeliversTheSameFallback(t *testing.T) {
 			capture := &capturingAdapter{}
 			cfg := testLimits(2, 4)
 			if tc.timeout > 0 {
-				cfg = cfg.withTurnTimeout(tc.timeout)
+				cfg = withTurnTimeout(cfg, tc.timeout)
 			}
 			engine, db, _ := newTestRuntime(t, Deps{Config: cfg, RepliesToRequester: repliesToHandoff, Channels: []runtimechannelhost.ChannelPort{capture}}, tc.executor)
 			mustCreateSession(t, db, "channel:333")

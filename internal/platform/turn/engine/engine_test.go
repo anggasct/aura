@@ -30,7 +30,7 @@ func testLimits(active, pending int) Config {
 	return cfg
 }
 
-func (c Config) withTurnTimeout(timeout time.Duration) Config {
+func withTurnTimeout(c Config, timeout time.Duration) Config {
 	c.TurnTimeout = configkit.Duration(timeout)
 	if c.AnswerReserve >= c.TurnTimeout && timeout > 1 {
 		c.AnswerReserve = configkit.Duration(timeout / 2)
@@ -38,7 +38,7 @@ func (c Config) withTurnTimeout(timeout time.Duration) Config {
 	return c
 }
 
-func (c Config) withShutdownTimeout(timeout time.Duration) Config {
+func withShutdownTimeout(c Config, timeout time.Duration) Config {
 	c.ShutdownTimeout = configkit.Duration(timeout)
 	return c
 }
@@ -284,7 +284,7 @@ func TestTurnDeadlineIsDurable(t *testing.T) {
 		gate := make(chan struct{})
 		executor := turntest.NewFakeExecutor([]turntest.FakeStep{{Kind: turn.EventKindModelStarted, Block: gate}})
 		engine, db, _ := newTestRuntime(t, Deps{
-			Config: testLimits(2, 4).withTurnTimeout(50 * time.Millisecond),
+			Config: withTurnTimeout(testLimits(2, 4), 50*time.Millisecond),
 		}, executor)
 		mustCreateSession(t, db, "session-a")
 
@@ -378,7 +378,7 @@ func TestShutdownDrainsAndCancelsDurably(t *testing.T) {
 		gate := make(chan struct{})
 		executor := turntest.NewFakeExecutor([]turntest.FakeStep{{Kind: turn.EventKindModelStarted, Block: gate}})
 		engine, db, _ := newTestRuntime(t, Deps{
-			Config: testLimits(1, 4).withShutdownTimeout(2 * time.Second),
+			Config: withShutdownTimeout(testLimits(1, 4), 2*time.Second),
 		}, executor)
 		mustCreateSession(t, db, "session-a")
 
@@ -741,7 +741,7 @@ func TestShutdownBoundedWhenExecutorIgnoresCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		executor := ignoreCancelExecutor{release: make(chan struct{})}
 		engine, db, _ := newTestRuntime(t, Deps{
-			Config: testLimits(1, 4).withShutdownTimeout(100 * time.Millisecond),
+			Config: withShutdownTimeout(testLimits(1, 4), 100*time.Millisecond),
 		}, executor)
 		mustCreateSession(t, db, "session-a")
 

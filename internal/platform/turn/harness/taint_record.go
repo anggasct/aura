@@ -237,24 +237,31 @@ type pendingTaintMark struct {
 	mark   turn.TaintMark
 }
 
+type pendingSteerTaintMark struct {
+	steerID string
+	mark    turn.TaintMark
+}
+
 type turnTaintTracker struct {
-	mu              sync.Mutex
-	currentTainted  bool
-	currentMark     turn.TaintMark
-	snapshotTainted bool
-	snapshotMark    turn.TaintMark
-	markWritten     bool
-	pendingMarks    []pendingTaintMark
-	ownerURLs       trackedURLSet
-	fetchedRecords  trackedRecordMap
-	searches        []recordedSearch
-	searchURLOrder  []string
-	searchURLBatch  map[string]string
-	fetchCount      int
-	queryCount      int
-	grantOrdinal    int
-	failClosedFetch int
-	failClosedQuery int
+	mu                sync.Mutex
+	currentTainted    bool
+	currentMark       turn.TaintMark
+	snapshotTainted   bool
+	snapshotMark      turn.TaintMark
+	markWritten       bool
+	emittedSources    map[turn.TaintSource]struct{}
+	pendingMarks      []pendingTaintMark
+	pendingSteerMarks []pendingSteerTaintMark
+	ownerURLs         trackedURLSet
+	fetchedRecords    trackedRecordMap
+	searches          []recordedSearch
+	searchURLOrder    []string
+	searchURLBatch    map[string]string
+	fetchCount        int
+	queryCount        int
+	grantOrdinal      int
+	failClosedFetch   int
+	failClosedQuery   int
 }
 
 type turnTaintTrackerKey struct{}
@@ -387,6 +394,61 @@ func (t *turnTaintTracker) markAdmissionWritten() {
 	t.mu.Lock()
 	t.markWritten = true
 	t.mu.Unlock()
+}
+
+func (t *turnTaintTracker) recordMidTurnSteer(steer *turn.SteerInput) {
+	if t == nil || steer == nil {
+		return
+	}
+	synthetic := &turn.TurnRequest{
+		Origin:           steer.Origin,
+		PrincipalID:      steer.PrincipalID,
+		PrincipalClass:   steer.PrincipalClass,
+		Parts:            steer.Parts,
+		InputTainted:     steer.InputTainted,
+		InputTaintSource: steer.InputTaintSource,
+	}
+	t.ingestCurrentTurnInput(synthetic)
+	mark, tainted := synthetic.AdmissionTaint()
+	if !tainted {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.emittedSources == nil {
+		t.emittedSources = map[turn.TaintSource]struct{}{}
+	}
+	if t.markWritten && t.currentMark.Source != "" {
+		t.emittedSources[t.currentMark.Source] = struct{}{}
+	}
+	if !t.currentTainted {
+		t.currentTainted = true
+		t.currentMark = mark
+	}
+	if _, seen := t.emittedSources[mark.Source]; !seen {
+		t.emittedSources[mark.Source] = struct{}{}
+		t.markWritten = true
+		t.pendingSteerMarks = append(t.pendingSteerMarks, pendingSteerTaintMark{
+			steerID: steer.SteerID,
+			mark:    mark,
+		})
+	}
+}
+
+func (t *turnTaintTracker) takePendingSteerMark(ev *llm.Event) (string, turn.TaintMark, bool) {
+	if t == nil || ev == nil || ev.ID == "" {
+		return "", turn.TaintMark{}, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := range t.pendingSteerMarks {
+		if ev.ID == "steer:"+t.pendingSteerMarks[i].steerID {
+			item := t.pendingSteerMarks[i]
+			t.pendingSteerMarks = append(t.pendingSteerMarks[:i], t.pendingSteerMarks[i+1:]...)
+			return item.steerID, item.mark, true
+		}
+	}
+	return "", turn.TaintMark{}, false
 }
 
 func (t *turnTaintTracker) takePendingMark(ev *llm.Event) (turn.TaintMark, bool) {
@@ -652,14 +714,14 @@ func isWholeTurnRequestSource(source turn.TaintSource) bool {
 }
 
 func isOwnerAuthoredOrigin(origin turn.Origin) bool {
-	if origin == turn.OriginTerminal || origin == turn.OriginHTTP || origin == turn.OriginSchedule {
+	if origin == turn.OriginTerminal || origin == turn.OriginHTTP || origin == turn.OriginSchedule || origin == turn.OriginApp {
 		return true
 	}
 	channel, account, found := strings.Cut(string(origin), ":")
 	if !found || account == "" {
 		return false
 	}
-	return channel == principal.ChannelTelegram || channel == principal.ChannelDiscord || channel == principal.ChannelEmail
+	return channel == principal.ChannelTelegram || channel == principal.ChannelDiscord || channel == principal.ChannelEmail || channel == string(turn.OriginApp)
 }
 
 var (

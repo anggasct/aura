@@ -60,11 +60,13 @@ func (s *hookedSessionStore) Admit(ctx context.Context, req *runtimesessions.Adm
 	return result, err
 }
 
-func (s *hookedSessionStore) Release(ctx context.Context, sessionID, turnID string) (runtimesessions.ReleaseResult, error) {
+func (s *hookedSessionStore) Release(ctx context.Context, sessionID, turnID string, opts ...runtimesessions.ReleaseOptions) (runtimesessions.ReleaseResult, error) {
 	s.mu.Lock()
 	around := s.aroundRelease
 	s.mu.Unlock()
-	release := func() (runtimesessions.ReleaseResult, error) { return s.SessionStore.Release(ctx, sessionID, turnID) }
+	release := func() (runtimesessions.ReleaseResult, error) {
+		return s.SessionStore.Release(ctx, sessionID, turnID, opts...)
+	}
 	if around == nil {
 		return release()
 	}

@@ -12,7 +12,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn/turntest"
 )
 
-var freshTurnStart = regexp.MustCompile(`^\{"started_at":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z","journal":5\}$`)
+var freshTurnStart = regexp.MustCompile(`^\{"started_at":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z","journal":6\}$`)
 
 func turnStartResult(t *testing.T, rig *durableHostRig, turnID string) string {
 	t.Helper()
@@ -53,15 +53,15 @@ func TestTurnJournalOfAnotherVersionIsRefused(t *testing.T) {
 		record string
 	}{
 		{name: "a bare instant", record: `"` + stamp + `"`},
-		{name: "the previous journal version", record: `{"started_at":"` + stamp + `","journal":3}`},
+		{name: "the previous journal version", record: `{"started_at":"` + stamp + `","journal":5}`},
 		{name: "another journal version", record: `{"started_at":"` + stamp + `","journal":0}`},
-		{name: "an unknown field", record: `{"started_at":"` + stamp + `","journal":4,"extra":true}`},
-		{name: "trailing data", record: `{"started_at":"` + stamp + `","journal":4} {}`},
+		{name: "an unknown field", record: `{"started_at":"` + stamp + `","journal":6,"extra":true}`},
+		{name: "trailing data", record: `{"started_at":"` + stamp + `","journal":6} {}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			executor := turntest.NewFakeExecutor([]turntest.FakeStep{textStep("hello")})
-			rig := newDurableHostRig(t, Deps{Config: testLimits(4, 16).withTurnTimeout(time.Hour)}, executor)
+			rig := newDurableHostRig(t, Deps{Config: withTurnTimeout(testLimits(4, 16), time.Hour)}, executor)
 			mustCreateSession(t, rig.db, "session-a")
 			outcome := callTurn(context.WithoutCancel(t.Context()), rig.engine, sampleRequest("session-a", "turn-1"))
 			seedTurnStart(t, rig, "turn-1", tc.record)
@@ -93,7 +93,7 @@ func TestTurnJournalOfAnotherVersionIsRefused(t *testing.T) {
 		})
 	}
 	t.Run("a fresh turn writes the current record", func(t *testing.T) {
-		rig := newDurableHostRig(t, Deps{Config: testLimits(4, 16).withTurnTimeout(time.Hour)}, turntest.NewFakeExecutor([]turntest.FakeStep{textStep("hello")}))
+		rig := newDurableHostRig(t, Deps{Config: withTurnTimeout(testLimits(4, 16), time.Hour)}, turntest.NewFakeExecutor([]turntest.FakeStep{textStep("hello")}))
 		mustCreateSession(t, rig.db, "session-a")
 		rig.startHost()
 		events, err := collect(t, rig.engine, sampleRequest("session-a", "turn-1"))

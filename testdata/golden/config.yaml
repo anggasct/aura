@@ -2,6 +2,8 @@ version: 1
 runtime:
   max_active_turns: 4
   max_pending_turns: 64
+  delivery_mode: queue
+  max_pending_steers: 8
   turn_timeout: 5m0s
   answer_reserve: 30s
   max_consecutive_tool_errors: 3

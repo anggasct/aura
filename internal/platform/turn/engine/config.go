@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 const (
@@ -17,6 +18,8 @@ const (
 type Config struct {
 	MaxActiveTurns           int                `json:"max_active_turns"`
 	MaxPendingTurns          int                `json:"max_pending_turns"`
+	DeliveryMode             turn.DeliveryMode  `json:"delivery_mode"`
+	MaxPendingSteers         int                `json:"max_pending_steers"`
 	TurnTimeout              configkit.Duration `json:"turn_timeout"`
 	AnswerReserve            configkit.Duration `json:"answer_reserve"`
 	MaxConsecutiveToolErrors int                `json:"max_consecutive_tool_errors"`
@@ -29,6 +32,8 @@ func Default() Config {
 	return Config{
 		MaxActiveTurns:           4,
 		MaxPendingTurns:          64,
+		DeliveryMode:             turn.DeliveryModeQueue,
+		MaxPendingSteers:         turn.DefaultMaxPendingSteers,
 		TurnTimeout:              configkit.Duration(5 * time.Minute),
 		AnswerReserve:            configkit.Duration(30 * time.Second),
 		MaxConsecutiveToolErrors: 3,
@@ -38,12 +43,18 @@ func Default() Config {
 	}
 }
 
-func (c Config) Validate() error {
+func (c *Config) Validate() error {
 	if c.MaxActiveTurns <= 0 {
 		return configkit.Invalid("max_active_turns", "must be positive")
 	}
 	if c.MaxPendingTurns < c.MaxActiveTurns {
 		return configkit.Invalid("max_pending_turns", "must be at least "+maxActiveTurnsKey)
+	}
+	if c.DeliveryMode != "" && !turn.IsValidDeliveryMode(c.DeliveryMode) {
+		return configkit.Invalid("delivery_mode", "must be one of queue, steer, interrupt")
+	}
+	if c.MaxPendingSteers < 0 || c.MaxPendingSteers > turn.MaxPendingSteersLimit {
+		return configkit.Invalid("max_pending_steers", "must be between 1 and 64")
 	}
 	if c.TurnTimeout <= 0 {
 		return configkit.Invalid("turn_timeout", "must be positive")

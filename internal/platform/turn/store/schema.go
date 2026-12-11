@@ -97,6 +97,14 @@ WHERE origin = '';
 CREATE INDEX session_owner_origin_updated_idx ON session(owner_id, origin, updated_at DESC, id DESC);
 `
 
+const sessionDeliveryModeStepVersion = 77
+
+const sessionDeliveryModeStepSQL = `
+ALTER TABLE session
+    ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT ''
+    CHECK (delivery_mode IN ('', 'queue', 'steer', 'interrupt'));
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "turn",
@@ -105,6 +113,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: sessionKindIndexStepVersion, SQL: sessionKindIndexStepSQL},
 			{Version: forkSchemaStepVersion, SQL: forkSchemaStepSQL},
 			{Version: sessionOriginStepVersion, SQL: sessionOriginStepSQL},
+			{Version: sessionDeliveryModeStepVersion, SQL: sessionDeliveryModeStepSQL},
 		},
 	}
 }

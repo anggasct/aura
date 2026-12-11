@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"time"
 	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -226,4 +227,44 @@ func (s *TurnStore) AcceptedTurns(ctx context.Context, turns []turn.SessionTurn)
 		return nil, classify(fmt.Errorf("read accepted turns: %w", err))
 	}
 	return accepted, nil
+}
+
+func (s *TurnStore) SessionDeliveryMode(ctx context.Context, sessionID string) (turn.DeliveryMode, error) {
+	if s == nil || s.db == nil {
+		return turn.DeliveryModeDefault, errNilArgument("db")
+	}
+	var mode string
+	if err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT delivery_mode FROM session WHERE id = ?`, sessionID,
+	).Scan(&mode); err != nil {
+		return turn.DeliveryModeDefault, classify(fmt.Errorf("read delivery mode for session %s: %w", sessionID, err))
+	}
+	return turn.DeliveryMode(mode), nil
+}
+
+func (s *TurnStore) SetSessionDeliveryMode(ctx context.Context, sessionID string, mode turn.DeliveryMode) error {
+	if s == nil || s.db == nil {
+		return errNilArgument("db")
+	}
+	if !turn.IsValidSessionDeliveryMode(mode) {
+		return fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("invalid session delivery mode %q", mode))
+	}
+	now := sqlite.FormatTime(time.Now().UTC())
+	return sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
+		res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+			`UPDATE session SET delivery_mode = ?, updated_at = ? WHERE id = ?`,
+			string(mode), now, sessionID,
+		)
+		if err != nil {
+			return classify(fmt.Errorf("set delivery mode for session %s: %w", sessionID, err))
+		}
+		rows, err := res.RowsAffected()
+		if err != nil {
+			return classify(fmt.Errorf("set delivery mode rows affected %s: %w", sessionID, err))
+		}
+		if rows == 0 {
+			return fault.New(ErrorCodeSessionNotFound, fmt.Sprintf("session %s not found", sessionID))
+		}
+		return nil
+	})
 }

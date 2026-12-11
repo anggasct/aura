@@ -200,13 +200,14 @@ func forkSessionInTx(ctx context.Context, q sqlite.Querier, req *ForkRequest, in
 		childOrigin = source.Origin
 	}
 	childSess := &turn.Session{
-		ID:        childID,
-		OwnerID:   source.OwnerID,
-		AgentID:   source.AgentID,
-		Origin:    childOrigin,
-		Metadata:  json.RawMessage(`{}`),
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:           childID,
+		OwnerID:      source.OwnerID,
+		AgentID:      source.AgentID,
+		Origin:       childOrigin,
+		DeliveryMode: source.DeliveryMode,
+		Metadata:     json.RawMessage(`{}`),
+		CreatedAt:    now,
+		UpdatedAt:    now,
 	}
 	if err := createSession(ctx, q, childSess); err != nil {
 		return nil, err
@@ -348,16 +349,17 @@ func resolveLineageTaint(ctx context.Context, q sqlite.Querier, segments []Linea
 
 func loadSessionInTx(ctx context.Context, q sqlite.Querier, id string) (turn.Session, error) {
 	var sess turn.Session
-	var metadata, createdAt, updatedAt string
+	var deliveryMode, metadata, createdAt, updatedAt string
 	err := q.QueryRowContext(ctx,
-		`SELECT id, owner_id, agent_id, origin, metadata_json, created_at, updated_at FROM session WHERE id = ?`, id,
-	).Scan(&sess.ID, &sess.OwnerID, &sess.AgentID, &sess.Origin, &metadata, &createdAt, &updatedAt)
+		`SELECT id, owner_id, agent_id, origin, delivery_mode, metadata_json, created_at, updated_at FROM session WHERE id = ?`, id,
+	).Scan(&sess.ID, &sess.OwnerID, &sess.AgentID, &sess.Origin, &deliveryMode, &metadata, &createdAt, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return turn.Session{}, errorf(ErrorCodeSessionNotFound, "session not found")
 	}
 	if err != nil {
 		return turn.Session{}, classify(fmt.Errorf("get session %s: %w", id, err))
 	}
+	sess.DeliveryMode = turn.DeliveryMode(deliveryMode)
 	sess.Metadata = json.RawMessage(metadata)
 	if sess.CreatedAt, err = time.Parse(time.RFC3339Nano, createdAt); err != nil {
 		return turn.Session{}, fmt.Errorf("parse created_at for session %s: %w", id, err)

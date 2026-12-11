@@ -30,16 +30,17 @@ type ListSessionsFilter struct {
 }
 
 type SessionSummary struct {
-	ID              string          `json:"id"`
-	OwnerID         string          `json:"owner_id"`
-	AgentID         string          `json:"agent_id"`
-	Origin          string          `json:"origin"`
-	SourceSessionID string          `json:"source_session_id,omitempty"`
-	LastSequence    uint64          `json:"last_sequence"`
-	Tainted         bool            `json:"tainted"`
-	CreatedAt       time.Time       `json:"created_at"`
-	UpdatedAt       time.Time       `json:"updated_at"`
-	Metadata        json.RawMessage `json:"metadata,omitempty"`
+	ID              string            `json:"id"`
+	OwnerID         string            `json:"owner_id"`
+	AgentID         string            `json:"agent_id"`
+	Origin          string            `json:"origin"`
+	DeliveryMode    turn.DeliveryMode `json:"delivery_mode,omitempty"`
+	SourceSessionID string            `json:"source_session_id,omitempty"`
+	LastSequence    uint64            `json:"last_sequence"`
+	Tainted         bool              `json:"tainted"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
+	Metadata        json.RawMessage   `json:"metadata,omitempty"`
 }
 
 type ListSessionsPage struct {
@@ -116,6 +117,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 			s.owner_id,
 			s.agent_id,
 			s.origin,
+			s.delivery_mode,
 			s.metadata_json,
 			s.created_at,
 			s.updated_at,
@@ -141,7 +143,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 	hasMore := false
 	for rows.Next() {
 		var item SessionSummary
-		var metaRaw, createdRaw, updatedRaw string
+		var deliveryModeRaw, metaRaw, createdRaw, updatedRaw string
 		var lastSeqDB int64
 		var tainted int
 		if err := rows.Scan(
@@ -149,6 +151,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 			&item.OwnerID,
 			&item.AgentID,
 			&item.Origin,
+			&deliveryModeRaw,
 			&metaRaw,
 			&createdRaw,
 			&updatedRaw,
@@ -158,6 +161,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 		); err != nil {
 			return ListSessionsPage{}, classify(fmt.Errorf("scan owner session: %w", err))
 		}
+		item.DeliveryMode = turn.DeliveryMode(deliveryModeRaw)
 		if len(items) == limit {
 			hasMore = true
 			break

@@ -180,6 +180,7 @@ type UntrustedRecall struct {
 
 const (
 	EventKindTurnAccepted     = "turn.accepted"
+	EventKindTurnSteered      = "turn.steered"
 	EventKindModelStarted     = "model.started"
 	EventKindModelDelta       = "model.delta"
 	EventKindToolRequested    = "tool.requested"

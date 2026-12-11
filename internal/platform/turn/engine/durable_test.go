@@ -223,7 +223,7 @@ func TestDurableShutdownCancelsStaged(t *testing.T) {
 		executor := turntest.NewFakeExecutor([]turntest.FakeStep{
 			{Kind: turn.EventKindModelStarted, Payload: []byte(`{}`), Block: gate},
 		})
-		engine, _, db := newDurableLiveTestRuntime(t, Deps{Config: testLimits(1, 16).withShutdownTimeout(5 * time.Second)}, executor)
+		engine, _, db := newDurableLiveTestRuntime(t, Deps{Config: withShutdownTimeout(testLimits(1, 16), 5*time.Second)}, executor)
 		mustCreateSession(t, db, "session-a")
 
 		go func() { _, _ = collect(t, engine, sampleRequest("session-a", "turn-0")) }()
@@ -463,7 +463,7 @@ func TestDurableDeadlineIsTerminal(t *testing.T) {
 	defer close(gate)
 	executor := turntest.NewFakeExecutor([]turntest.FakeStep{{Kind: turn.EventKindModelStarted, Payload: []byte(`{}`), Block: gate}})
 	engine, _, db := newDurableLiveTestRuntime(t, Deps{
-		Config: testLimits(2, 4).withTurnTimeout(200 * time.Millisecond),
+		Config: withTurnTimeout(testLimits(2, 4), 200*time.Millisecond),
 	}, executor)
 	mustCreateSession(t, db, "session-a")
 
@@ -593,7 +593,7 @@ func TestDurableShutdownDrainsActive(t *testing.T) {
 	gate := make(chan struct{})
 	executor := turntest.NewFakeExecutor([]turntest.FakeStep{{Kind: turn.EventKindModelStarted, Payload: []byte(`{}`), Block: gate}})
 	engine, _, db := newDurableLiveTestRuntime(t, Deps{
-		Config: testLimits(1, 4).withShutdownTimeout(5 * time.Second),
+		Config: withShutdownTimeout(testLimits(1, 4), 5*time.Second),
 	}, executor)
 	mustCreateSession(t, db, "session-a")
 
@@ -685,7 +685,7 @@ func TestShutdownBetweenGrantAndStagingCancelsTheTurnAndLeavesNoGrant(t *testing
 			{Kind: turn.EventKindModelStarted, Payload: []byte(`{}`), Block: gate},
 			{Kind: turn.EventKindMessageCompleted, Payload: []byte(`{}`)},
 		})
-		engine, sessions, db := newDurableLiveTestRuntime(t, Deps{Config: testLimits(4, 16).withShutdownTimeout(5 * time.Second)}, executor)
+		engine, sessions, db := newDurableLiveTestRuntime(t, Deps{Config: withShutdownTimeout(testLimits(4, 16), 5*time.Second)}, executor)
 		mustCreateSession(t, db, "session-a")
 		sessions.hooks(func(s *hookedSessionStore) {
 			s.afterAdmit = func(turnID string) {
@@ -726,7 +726,7 @@ func TestReleaseNeverGrantsAnAdmittingTurnOfAnotherSession(t *testing.T) {
 		engine.mu.Lock()
 		engine.admitting = map[string]string{"turn-x": "session-b"}
 		engine.mu.Unlock()
-		engine.releaseTurn(context.Background(), &turnState{req: turn.TurnRequest{SessionID: "session-a"}, turnID: "turn-0"})
+		engine.releaseTurn(context.Background(), &turnState{req: turn.TurnRequest{SessionID: "session-a"}, turnID: "turn-0"}, false)
 		synctest.Wait()
 		engine.mu.Lock()
 		defer engine.mu.Unlock()

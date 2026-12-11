@@ -9,7 +9,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 )
 
-var freshChildClock = regexp.MustCompile(`^\{"now":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z","journal":5\}$`)
+var freshChildClock = regexp.MustCompile(`^\{"now":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z","journal":6\}$`)
 
 func TestChildJournalOfAnotherVersionIsRefused(t *testing.T) {
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
@@ -18,10 +18,10 @@ func TestChildJournalOfAnotherVersionIsRefused(t *testing.T) {
 		record string
 	}{
 		{name: "a bare instant", record: `"` + stamp + `"`},
-		{name: "the previous journal version", record: `{"now":"` + stamp + `","journal":4}`},
+		{name: "the previous journal version", record: `{"now":"` + stamp + `","journal":5}`},
 		{name: "another journal version", record: `{"now":"` + stamp + `","journal":0}`},
-		{name: "an unknown field", record: `{"now":"` + stamp + `","journal":5,"extra":true}`},
-		{name: "trailing data", record: `{"now":"` + stamp + `","journal":5} {}`},
+		{name: "an unknown field", record: `{"now":"` + stamp + `","journal":6,"extra":true}`},
+		{name: "trailing data", record: `{"now":"` + stamp + `","journal":6} {}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

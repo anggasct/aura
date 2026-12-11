@@ -59,7 +59,7 @@ func (x *twoInvocationExecutor) waitBlocked(t *testing.T) {
 func runAcrossALostLease(t *testing.T, req *turn.TurnRequest) (*durableHostRig, []time.Time) {
 	t.Helper()
 	executor := newTwoInvocationExecutor()
-	rig := newShortLeaseHostRig(t, Deps{Config: testLimits(4, 16).withTurnTimeout(time.Hour)}, executor)
+	rig := newShortLeaseHostRig(t, Deps{Config: withTurnTimeout(testLimits(4, 16), time.Hour)}, executor)
 	mustCreateSession(t, rig.db, req.SessionID)
 	rig.startHost()
 	outcome := callTurn(context.WithoutCancel(t.Context()), rig.engine, req)
@@ -116,7 +116,7 @@ func TestDurableTurnTimeoutCountsFromItsFirstStart(t *testing.T) {
 				{Kind: turn.EventKindModelStarted, Payload: []byte(`{}`), Wait: 40 * time.Second},
 				jsonStep(turn.EventKindMessageCompleted),
 			})
-			engine, _, db := newDurableLiveTestRuntime(t, Deps{Config: testLimits(4, 16).withTurnTimeout(time.Minute)}, executor)
+			engine, _, db := newDurableLiveTestRuntime(t, Deps{Config: withTurnTimeout(testLimits(4, 16), time.Minute)}, executor)
 			mustCreateSession(t, db, "session-a")
 			var streams []<-chan []turn.Event
 			for i := range 2 {
@@ -137,7 +137,7 @@ func TestDurableTurnTimeoutCountsFromItsFirstStart(t *testing.T) {
 				{Kind: turn.EventKindModelStarted, Payload: []byte(`{}`), Wait: 2 * time.Minute},
 				jsonStep(turn.EventKindMessageCompleted),
 			})
-			engine, _, db := newDurableLiveTestRuntime(t, Deps{Config: testLimits(4, 16).withTurnTimeout(time.Minute)}, executor)
+			engine, _, db := newDurableLiveTestRuntime(t, Deps{Config: withTurnTimeout(testLimits(4, 16), time.Minute)}, executor)
 			mustCreateSession(t, db, "session-a")
 			events := <-runInBubble(engine, sampleRequest("session-a", turnID(0)))
 			if got := lastKind(events); got != turn.EventKindTurnFailed {
