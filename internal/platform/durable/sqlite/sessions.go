@@ -125,11 +125,30 @@ type admission struct {
 
 func (a *admission) run(ctx context.Context) (runtimesessions.AdmitResult, bool, error) {
 	desc := &a.req.Turn
+	sessionMode, err := readSessionDeliveryMode(ctx, a.q, desc.SessionID)
+	if err != nil {
+		return runtimesessions.AdmitResult{}, false, err
+	}
+	effectiveMode := turn.ResolveDeliveryMode(sessionMode, a.req.DefaultDeliveryMode)
+	active, queued, err := loadHeldTurnRows(ctx, a.q, desc.SessionID)
+	if err != nil {
+		return runtimesessions.AdmitResult{}, false, err
+	}
+	willSteer := effectiveMode == turn.DeliveryModeSteer &&
+		active != nil &&
+		len(queued) == 0 &&
+		runtimesessions.CanSteer(&active.desc, desc)
+	steerID := ""
+	claimID := desc.TurnID
+	if willSteer {
+		steerID = normalizeSteerID(a.req.SteerID)
+		claimID = steerID
+	}
 	if desc.IdempotencyKey != "" {
 		original, created, err := a.turns.ClaimDedupe(ctx, &turn.DedupeClaim{
 			Source:     desc.Origin,
 			ExternalID: desc.IdempotencyKey,
-			TurnID:     desc.TurnID,
+			TurnID:     claimID,
 			Now:        a.now,
 			ExpiresAt:  a.now.Add(idempotencyWindow),
 		})
@@ -137,8 +156,16 @@ func (a *admission) run(ctx context.Context) (runtimesessions.AdmitResult, bool,
 			return runtimesessions.AdmitResult{}, false, fmt.Errorf("durable session admit: %w", err)
 		}
 		if !created {
+			if steerReplay, ok, sErr := lookupSteerReplay(ctx, a.q, desc.SessionID, original); sErr != nil {
+				return runtimesessions.AdmitResult{}, false, sErr
+			} else if ok {
+				return steerReplay, false, nil
+			}
 			return runtimesessions.AdmitResult{Replayed: true, OriginalTurnID: original}, false, nil
 		}
+	}
+	if willSteer {
+		return a.admitSteer(ctx, active, steerID)
 	}
 	if err := rejectHeldTurn(ctx, a.q, desc.TurnID); err != nil {
 		return runtimesessions.AdmitResult{}, false, err
@@ -146,11 +173,34 @@ func (a *admission) run(ctx context.Context) (runtimesessions.AdmitResult, bool,
 	if err := rejectUsedTurn(ctx, a.q, a.turns, desc.TurnID); err != nil {
 		return runtimesessions.AdmitResult{}, false, err
 	}
-	held, err := countHeldTurns(ctx, a.q, desc.SessionID)
-	if err != nil {
-		return runtimesessions.AdmitResult{}, false, err
+	var interruptTurnID string
+	var cancelledQueued []runtimesessions.CancelledTurn
+	if effectiveMode == turn.DeliveryModeInterrupt && active != nil && runtimesessions.CanInterrupt(&active.desc, desc) {
+		interruptTurnID = active.turnID
+		if err := cancelPendingSteersForTurn(ctx, a.q, desc.SessionID, active.turnID, a.now); err != nil {
+			return runtimesessions.AdmitResult{}, false, fmt.Errorf("durable session admit: %w", err)
+		}
+		var droppedCount int
+		cancelledQueued, droppedCount, err = a.cancelInterruptibleQueued(ctx, queued)
+		if err != nil {
+			return runtimesessions.AdmitResult{}, false, err
+		}
+		if droppedCount > 0 {
+			active, queued, err = loadHeldTurnRows(ctx, a.q, desc.SessionID)
+			if err != nil {
+				return runtimesessions.AdmitResult{}, false, err
+			}
+		}
 	}
-	if held.total() >= a.req.MaxPending {
+	held := heldTurns{queued: len(queued)}
+	if active != nil {
+		held.active = 1
+	}
+	overloaded := held.total() >= a.req.MaxPending
+	if interruptTurnID != "" {
+		overloaded = held.queued >= a.req.MaxPending
+	}
+	if overloaded {
 		return runtimesessions.AdmitResult{Overloaded: true}, false, nil
 	}
 	accepted, err := a.appendAccepted(ctx)
@@ -161,13 +211,15 @@ func (a *admission) run(ctx context.Context) (runtimesessions.AdmitResult, bool,
 	if err != nil {
 		return runtimesessions.AdmitResult{}, false, err
 	}
-	if err := a.insertTurn(ctx, queueEntry{state: state, sequence: accepted.Sequence}); err != nil {
+	if err := a.insertTurn(ctx, queueEntry{state: state, sequence: accepted.Sequence, grantSequence: accepted.Sequence}); err != nil {
 		return runtimesessions.AdmitResult{}, false, err
 	}
 	result := runtimesessions.AdmitResult{
-		Sequence:       accepted.Sequence,
-		EventPayload:   accepted.Payload,
-		EventCreatedAt: accepted.CreatedAt.UTC().Format(time.RFC3339Nano),
+		InterruptTurnID: interruptTurnID,
+		CancelledQueued: cancelledQueued,
+		Sequence:        accepted.Sequence,
+		EventPayload:    accepted.Payload,
+		EventCreatedAt:  accepted.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
 	if state == turnStateActive {
 		result.ToStart = &runtimesessions.QueuedTurn{Descriptor: *desc, Sequence: accepted.Sequence}
@@ -203,8 +255,9 @@ func (a *admission) appendAccepted(ctx context.Context) (*turn.Event, error) {
 }
 
 type queueEntry struct {
-	state    string
-	sequence uint64
+	state         string
+	sequence      uint64
+	grantSequence uint64
 }
 
 func (a *admission) insertTurn(ctx context.Context, entry queueEntry) error {
@@ -213,9 +266,13 @@ func (a *admission) insertTurn(ctx context.Context, entry queueEntry) error {
 	if err != nil {
 		return fmt.Errorf("durable session admit: encode turn: %w", err)
 	}
+	grantSeq := entry.grantSequence
+	if grantSeq == 0 {
+		grantSeq = entry.sequence
+	}
 	stamp := a.now.Format(time.RFC3339Nano)
-	if _, err := a.q.ExecContext(ctx, `INSERT INTO durable_session_turn (turn_id, session_id, sequence, state, descriptor_json, deadline, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, desc.TurnID, desc.SessionID, entry.sequence, entry.state, string(descriptorJSON), deadlineColumn(desc.Deadline), stamp, stamp); err != nil {
+	if _, err := a.q.ExecContext(ctx, `INSERT INTO durable_session_turn (turn_id, session_id, sequence, grant_sequence, state, descriptor_json, deadline, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, desc.TurnID, desc.SessionID, entry.sequence, grantSeq, entry.state, string(descriptorJSON), deadlineColumn(desc.Deadline), stamp, stamp); err != nil {
 		return fmt.Errorf("durable session admit: write turn: %w", err)
 	}
 	return nil
@@ -277,31 +334,26 @@ func (h heldTurns) grantState() (string, error) {
 	}
 }
 
-func countHeldTurns(ctx context.Context, q dbsqlite.Querier, sessionID string) (heldTurns, error) {
-	var held heldTurns
-	if err := q.QueryRowContext(ctx, `SELECT COALESCE(SUM(state = 'active'), 0), COALESCE(SUM(state = 'queued'), 0)
-FROM durable_session_turn WHERE session_id = ?`, sessionID).Scan(&held.active, &held.queued); err != nil {
-		return heldTurns{}, fmt.Errorf("durable session admit: count turns: %w", err)
-	}
-	return held, nil
-}
-
 type turnRef struct {
 	sessionID string
 	turnID    string
 }
 
-func (s *SessionStore) Release(ctx context.Context, sessionID, turnID string) (runtimesessions.ReleaseResult, error) {
+func (s *SessionStore) Release(ctx context.Context, sessionID, turnID string, opts ...runtimesessions.ReleaseOptions) (runtimesessions.ReleaseResult, error) {
 	if sessionID == "" {
 		return runtimesessions.ReleaseResult{}, invalidArgument("durable session release requires a session id")
 	}
 	if turnID == "" {
 		return runtimesessions.ReleaseResult{}, invalidArgument("durable session release requires a turn id")
 	}
+	var releaseOpts runtimesessions.ReleaseOptions
+	if len(opts) > 0 {
+		releaseOpts = opts[0]
+	}
 	var result runtimesessions.ReleaseResult
 	err := s.inTx(ctx, func(ctx context.Context, q dbsqlite.Querier) (bool, error) {
 		var err error
-		result, err = s.release(ctx, q, turnRef{sessionID: sessionID, turnID: turnID})
+		result, err = s.release(ctx, q, turnRef{sessionID: sessionID, turnID: turnID}, releaseOpts)
 		return true, err
 	})
 	if err != nil {
@@ -310,7 +362,7 @@ func (s *SessionStore) Release(ctx context.Context, sessionID, turnID string) (r
 	return result, nil
 }
 
-func (s *SessionStore) release(ctx context.Context, q dbsqlite.Querier, ref turnRef) (runtimesessions.ReleaseResult, error) {
+func (s *SessionStore) release(ctx context.Context, q dbsqlite.Querier, ref turnRef, opts runtimesessions.ReleaseOptions) (runtimesessions.ReleaseResult, error) {
 	var holder, state string
 	err := q.QueryRowContext(ctx, `SELECT session_id, state FROM durable_session_turn WHERE turn_id = ?`, ref.turnID).Scan(&holder, &state)
 	switch {
@@ -323,6 +375,16 @@ func (s *SessionStore) release(ctx context.Context, q dbsqlite.Querier, ref turn
 		return runtimesessions.ReleaseResult{}, invalidArgument(fmt.Sprintf("release for turn %q does not belong to the session", ref.turnID))
 	case state != turnStateActive:
 		return runtimesessions.ReleaseResult{}, invalidArgument(fmt.Sprintf("release for turn %q does not match the active turn", ref.turnID))
+	}
+	now := s.clock.Now().UTC()
+	if opts.CancelSteers {
+		if err := cancelPendingSteersForTurn(ctx, q, ref.sessionID, ref.turnID, now); err != nil {
+			return runtimesessions.ReleaseResult{}, fmt.Errorf("durable session release: %w", err)
+		}
+	} else {
+		if err := s.promotePendingSteers(ctx, q, ref.sessionID, ref.turnID, now); err != nil {
+			return runtimesessions.ReleaseResult{}, err
+		}
 	}
 	if _, err := q.ExecContext(ctx, `DELETE FROM durable_session_turn WHERE turn_id = ?`, ref.turnID); err != nil {
 		return runtimesessions.ReleaseResult{}, fmt.Errorf("durable session release: delete turn: %w", err)
@@ -346,7 +408,7 @@ func (s *SessionStore) grantNext(ctx context.Context, q dbsqlite.Querier, sessio
 	var turnID, descriptorJSON string
 	var sequence uint64
 	err := q.QueryRowContext(ctx, `SELECT turn_id, descriptor_json, sequence FROM durable_session_turn
-WHERE session_id = ? AND state = 'queued' ORDER BY sequence LIMIT 1`, sessionID).Scan(&turnID, &descriptorJSON, &sequence)
+WHERE session_id = ? AND state = 'queued' ORDER BY CASE WHEN grant_sequence > 0 THEN grant_sequence ELSE sequence END ASC, sequence ASC LIMIT 1`, sessionID).Scan(&turnID, &descriptorJSON, &sequence)
 	if errors.Is(err, sql.ErrNoRows) {
 		return runtimesessions.QueuedTurn{}, false, nil
 	}
@@ -451,6 +513,9 @@ func (s *SessionStore) Abort(ctx context.Context, sessionID string) (runtimesess
 		if err != nil {
 			return false, err
 		}
+		if err := cancelPendingSteersForSession(ctx, q, sessionID, s.clock.Now().UTC()); err != nil {
+			return false, fmt.Errorf("durable session abort: %w", err)
+		}
 		if _, err := q.ExecContext(ctx, `DELETE FROM durable_session_turn WHERE session_id = ?`, sessionID); err != nil {
 			return false, fmt.Errorf("durable session abort: delete turns: %w", err)
 		}
@@ -464,7 +529,7 @@ func (s *SessionStore) Abort(ctx context.Context, sessionID string) (runtimesess
 
 func heldInGrantOrder(ctx context.Context, q dbsqlite.Querier, sessionID string) ([]runtimesessions.QueuedTurn, error) {
 	rows, err := q.QueryContext(ctx, `SELECT descriptor_json, sequence FROM durable_session_turn
-WHERE session_id = ? ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END, sequence`, sessionID)
+WHERE session_id = ? ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END, CASE WHEN grant_sequence > 0 THEN grant_sequence ELSE sequence END ASC, sequence ASC`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("durable session abort: read turns: %w", err)
 	}

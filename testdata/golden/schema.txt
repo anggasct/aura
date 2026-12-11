@@ -94,8 +94,11 @@ CREATE TABLE durable_host (owner TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, 
 table durable_run on durable_run
 CREATE TABLE durable_run (key TEXT PRIMARY KEY, handler TEXT NOT NULL, payload BLOB NOT NULL, state TEXT NOT NULL CHECK (state IN ('running','succeeded','failed','cancelled')), detail TEXT NOT NULL DEFAULT '', cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK (cancel_requested IN (0, 1)), owner TEXT, claim INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)
 
+table durable_session_steer on durable_session_steer
+CREATE TABLE durable_session_steer (id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 50), session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, target_turn_id TEXT NOT NULL CHECK (length(target_turn_id) BETWEEN 1 AND 64), sequence INTEGER NOT NULL CHECK (sequence > 0), state TEXT NOT NULL CHECK (state IN ('pending', 'consumed', 'promoted', 'cancelled')), descriptor_json TEXT NOT NULL CHECK (json_valid(descriptor_json)), consumed_step INTEGER NOT NULL DEFAULT 0 CHECK (consumed_step >= 0), promoted_turn_id TEXT NOT NULL DEFAULT '' CHECK (length(promoted_turn_id) <= 64), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(session_id, sequence), FOREIGN KEY (session_id, sequence) REFERENCES runtime_event(session_id, sequence) ON DELETE CASCADE)
+
 table durable_session_turn on durable_session_turn
-CREATE TABLE durable_session_turn (turn_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, sequence INTEGER NOT NULL CHECK (sequence > 0), state TEXT NOT NULL CHECK (state IN ('queued','active')), descriptor_json TEXT NOT NULL, deadline TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (session_id, sequence), FOREIGN KEY (session_id, sequence) REFERENCES runtime_event(session_id, sequence) ON DELETE CASCADE)
+CREATE TABLE durable_session_turn (turn_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, sequence INTEGER NOT NULL CHECK (sequence > 0), state TEXT NOT NULL CHECK (state IN ('queued','active')), descriptor_json TEXT NOT NULL, deadline TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, grant_sequence INTEGER NOT NULL DEFAULT 0 CHECK (grant_sequence >= 0), UNIQUE (session_id, sequence), FOREIGN KEY (session_id, sequence) REFERENCES runtime_event(session_id, sequence) ON DELETE CASCADE)
 
 table durable_signal on durable_signal
 CREATE TABLE durable_signal (id INTEGER PRIMARY KEY AUTOINCREMENT, run_key TEXT NOT NULL REFERENCES durable_run(key) ON DELETE CASCADE, name TEXT NOT NULL, seq INTEGER NOT NULL, payload BLOB NOT NULL, created_at TEXT NOT NULL, UNIQUE (run_key, name, seq))
@@ -293,7 +296,7 @@ table self_improve_state on self_improve_state
 CREATE TABLE self_improve_state (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)), paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)), pause_reason TEXT NOT NULL DEFAULT '' CHECK (length(pause_reason) <= 256), zone_levels_json TEXT NOT NULL CHECK (json_valid(zone_levels_json) AND length(zone_levels_json) <= 4096), cycle_interval_seconds INTEGER NOT NULL DEFAULT 21600 CHECK (cycle_interval_seconds BETWEEN 300 AND 604800), curation_interval_seconds INTEGER NOT NULL DEFAULT 86400 CHECK (curation_interval_seconds BETWEEN 3600 AND 2592000), last_cycle_at TEXT, last_curation_at TEXT, budget_paused_window TEXT NOT NULL DEFAULT '' CHECK (length(budget_paused_window) <= 32), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
 
 table session on session
-CREATE TABLE session (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT 'main', origin TEXT NOT NULL DEFAULT '')
+CREATE TABLE session (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT 'main', origin TEXT NOT NULL DEFAULT '', delivery_mode TEXT NOT NULL DEFAULT '' CHECK (delivery_mode IN ('', 'queue', 'steer', 'interrupt')))
 
 table session_fork on session_fork
 CREATE TABLE session_fork (id TEXT PRIMARY KEY, source_session_id TEXT NOT NULL REFERENCES session(id) ON DELETE RESTRICT, child_session_id TEXT NOT NULL UNIQUE REFERENCES session(id) ON DELETE CASCADE, source_sequence INTEGER NOT NULL CHECK (source_sequence > 0), source_event_digest TEXT NOT NULL, idempotency_key TEXT UNIQUE, created_at TEXT NOT NULL, CHECK (source_session_id <> child_session_id))
@@ -447,6 +450,12 @@ CREATE INDEX durable_approval_delivery_unclosed_idx ON durable_approval_delivery
 
 index durable_run_running_idx on durable_run
 CREATE INDEX durable_run_running_idx ON durable_run(handler) WHERE state = 'running'
+
+index durable_session_steer_pending_idx on durable_session_steer
+CREATE INDEX durable_session_steer_pending_idx ON durable_session_steer(session_id, target_turn_id, sequence) WHERE state = 'pending'
+
+index durable_session_steer_step_idx on durable_session_steer
+CREATE INDEX durable_session_steer_step_idx ON durable_session_steer(session_id, target_turn_id, consumed_step, sequence) WHERE state = 'consumed'
 
 index durable_session_turn_active_idx on durable_session_turn
 CREATE UNIQUE INDEX durable_session_turn_active_idx ON durable_session_turn(session_id) WHERE state = 'active'

@@ -13,6 +13,12 @@
         "max_pending_turns": {
           "type": "integer"
         },
+        "delivery_mode": {
+          "type": "string"
+        },
+        "max_pending_steers": {
+          "type": "integer"
+        },
         "turn_timeout": {
           "type": "string",
           "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"

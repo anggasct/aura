@@ -572,6 +572,17 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 				yield(errorTurnEvent(ev), budgetErr)
 				return
 			}
+			if steerID, mark, ok := taintTracker.takePendingSteerMark(ev); ok {
+				markEv, markErr := x.newTaintEvent(req, "steer-"+steerID, mark)
+				if markErr != nil {
+					yield(turn.Event{}, markErr)
+					return
+				}
+				x.observeTaintMark(runCtx, req.TurnID, mark.Source)
+				if !yield(markEv, nil) {
+					return
+				}
+			}
 			if mark, ok := taintTracker.takePendingMark(ev); ok {
 				markEv, markErr := x.newTaintEvent(req, "result", mark)
 				if markErr != nil {
@@ -736,7 +747,21 @@ func (x *Executor) buildLoopWithModel(ctx context.Context, sessionService *Sessi
 	loop.sessions = sessionService
 	loop.callRunner = callRunner
 	loop.stream = stream
+	if steerSrc := turn.SteerSourceFrom(ctx); steerSrc != nil {
+		tracker := turnTaintTrackerFromContext(ctx)
+		loop.steerSource = steerSrc
+		loop.steerLimit = turn.DefaultMaxPendingSteers
+		loop.buildSteerContent = steerContentFromInput
+		loop.onSteer = tracker.recordMidTurnSteer
+	}
 	return loop, nil
+}
+
+func steerContentFromInput(steer *turn.SteerInput) (*llm.Content, error) {
+	if steer == nil {
+		return nil, invalidArgument("steer input must not be nil")
+	}
+	return contentFromParts(&turn.TurnRequest{Parts: steer.Parts})
 }
 
 func canonicalToolArguments(args map[string]any) (json.RawMessage, error) {

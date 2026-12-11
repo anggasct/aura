@@ -3,9 +3,11 @@ package harness
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"iter"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -16,6 +18,7 @@ import (
 
 const (
 	maxConsecutiveThoughtOnlyTurns = 10
+	maxSteerRoundsPerTurn          = 16
 	thoughtOnlyContinuationPrompt  = "Continue processing previous requests."
 )
 
@@ -24,17 +27,21 @@ type BeforeModelCallback func(ctx context.Context, meta *CallMeta, req *llm.LLMR
 type BeforeToolCallback func(ctx context.Context, meta *CallMeta, t Tool, args map[string]any) (map[string]any, error)
 
 type turnLoop struct {
-	agentName   string
-	description string
-	instruction string
-	model       llm.LLM
-	tools       []Tool
-	toolsets    []Toolset
-	beforeModel []BeforeModelCallback
-	beforeTool  BeforeToolCallback
-	sessions    *SessionService
-	callRunner  *toolCallRunner
-	stream      bool
+	agentName         string
+	description       string
+	instruction       string
+	model             llm.LLM
+	tools             []Tool
+	toolsets          []Toolset
+	beforeModel       []BeforeModelCallback
+	beforeTool        BeforeToolCallback
+	sessions          *SessionService
+	callRunner        *toolCallRunner
+	stream            bool
+	steerSource       turn.SteerSource
+	steerLimit        int
+	buildSteerContent func(*turn.SteerInput) (*llm.Content, error)
+	onSteer           func(*turn.SteerInput)
 }
 
 func resolveLoopInvocationID(ctx context.Context) string {
@@ -85,6 +92,8 @@ func (l *turnLoop) run(ctx context.Context, userID, sessionID string, userMsg *l
 		thoughtOnlyCount := 0
 		continueThoughtOnly := false
 		modelStep := 0
+		steerCheckStep := 0
+		steerRounds := 0
 		for {
 			if ctx.Err() != nil {
 				yield(nil, ctx.Err())
@@ -202,6 +211,22 @@ func (l *turnLoop) run(ctx context.Context, userID, sessionID string, userMsg *l
 						continue
 					}
 				}
+				if l.steerSource != nil && steerRounds < maxSteerRoundsPerTurn {
+					steerCheckStep++
+					drained, stopped, drainErr := l.drainSteers(ctx, sess, sessionID, invocationID, steerCheckStep, yield)
+					if drainErr != nil {
+						yield(nil, drainErr)
+						return
+					}
+					if stopped {
+						return
+					}
+					if drained > 0 {
+						steerRounds++
+						thoughtOnlyCount = 0
+						continue
+					}
+				}
 				return
 			}
 			thoughtOnlyCount = 0
@@ -214,8 +239,89 @@ func (l *turnLoop) run(ctx context.Context, userID, sessionID string, userMsg *l
 			if !yield(respEv, nil) {
 				return
 			}
+			if l.steerSource != nil && steerRounds < maxSteerRoundsPerTurn {
+				steerCheckStep++
+				drained, stopped, drainErr := l.drainSteers(ctx, sess, sessionID, invocationID, steerCheckStep, yield)
+				if drainErr != nil {
+					yield(nil, drainErr)
+					return
+				}
+				if stopped {
+					return
+				}
+				if drained > 0 {
+					steerRounds++
+				}
+			}
 		}
 	}
+}
+
+func (l *turnLoop) consumeSteers(ctx context.Context, sessionID string, step int) ([]turn.SteerInput, error) {
+	if l.steerSource == nil {
+		return nil, nil
+	}
+	turnID := turnIDFromContext(ctx)
+	if turnID == "" {
+		return nil, nil
+	}
+	limit := l.steerLimit
+	if limit <= 0 {
+		limit = turn.DefaultMaxPendingSteers
+	}
+	if scope, ok := durable.TurnScopeFrom(ctx); ok && scope.Invocation() != nil {
+		key := scope.Prefix() + "steer-check-" + strconv.Itoa(step)
+		raw, err := scope.Invocation().RunAction(ctx, key, func(actionCtx context.Context) ([]byte, error) {
+			steers, cErr := l.steerSource.ConsumePending(actionCtx, sessionID, turnID, step, limit)
+			if cErr != nil {
+				return nil, cErr
+			}
+			return json.Marshal(steers)
+		})
+		if err != nil {
+			return nil, err
+		}
+		var steers []turn.SteerInput
+		if len(raw) > 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &steers); err != nil {
+				return nil, fmt.Errorf("decode journaled steer batch: %w", err)
+			}
+		}
+		return steers, nil
+	}
+	return l.steerSource.ConsumePending(ctx, sessionID, turnID, step, limit)
+}
+
+func (l *turnLoop) drainSteers(ctx context.Context, sess *turnSession, sessionID, invocationID string, step int, yield func(*llm.Event, error) bool) (drained int, stopped bool, err error) {
+	steers, err := l.consumeSteers(ctx, sessionID, step)
+	if err != nil || len(steers) == 0 {
+		return 0, false, err
+	}
+	for i := range steers {
+		steer := &steers[i]
+		if l.buildSteerContent == nil {
+			continue
+		}
+		content, cErr := l.buildSteerContent(steer)
+		if cErr != nil {
+			return drained, false, cErr
+		}
+		if l.onSteer != nil {
+			l.onSteer(steer)
+		}
+		ev := llm.NewEvent(invocationID)
+		ev.ID = "steer:" + steer.SteerID
+		ev.Author = userAuthor
+		ev.Content = content
+		if appErr := l.sessions.AppendEvent(ctx, sess, ev); appErr != nil {
+			return drained, false, appErr
+		}
+		drained++
+		if !yield(ev, nil) {
+			return drained, true, nil
+		}
+	}
+	return drained, false, nil
 }
 
 func (l *turnLoop) collectTools(ctx context.Context, sessionID string) ([]Tool, map[string]Tool, error) {

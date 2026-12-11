@@ -55,7 +55,7 @@ func TestEngineParkTurnAndShutdownPreservesApprovalParkedSession(t *testing.T) {
 		},
 	}
 
-	rig = newDurableHostRig(t, Deps{Config: testLimits(1, 8).withShutdownTimeout(5 * time.Second)}, exec)
+	rig = newDurableHostRig(t, Deps{Config: withShutdownTimeout(testLimits(1, 8), 5*time.Second)}, exec)
 	store := durablesqlite.NewApprovalCardStore(rig.db)
 	rig.engine.approvalCards = store
 	mustCreateSession(t, rig.db, "session-a")
@@ -150,7 +150,7 @@ func TestPollDurableTurnDetachWinsOverCancelledContext(t *testing.T) {
 		},
 	}
 
-	rig := newDurableHostRig(t, Deps{Config: testLimits(2, 8).withShutdownTimeout(5 * time.Second)}, exec)
+	rig := newDurableHostRig(t, Deps{Config: withShutdownTimeout(testLimits(2, 8), 5*time.Second)}, exec)
 	store := durablesqlite.NewApprovalCardStore(rig.db)
 	rig.engine.approvalCards = store
 	mustCreateSession(t, rig.db, "session-detach")
@@ -229,7 +229,7 @@ func TestPollDurableTurnDetachWinsOverCancelledContext(t *testing.T) {
 		Events:   rig.engine.events,
 		Dedupe:   rig.engine.dedupe,
 		Executor: exec,
-		Config:   testLimits(2, 8).withShutdownTimeout(5 * time.Second),
+		Config:   withShutdownTimeout(testLimits(2, 8), 5*time.Second),
 		Durable: &DurableConfig{
 			Sessions: rig.sessions,
 			Runtime:  rig.runtime,

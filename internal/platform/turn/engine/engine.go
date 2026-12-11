@@ -91,17 +91,18 @@ type Engine struct {
 	delivered      map[string]time.Time
 	statusPoll     time.Duration
 
-	mu        sync.Mutex
-	sessions  map[string]*sessionQueue
-	turns     map[string]*turnState
-	staged    map[string]*turnState
-	granted   map[string]struct{}
-	admitting map[string]string
-	sesKeys   map[string]struct{}
-	pending   int
-	active    int
-	shutdown  bool
-	wg        sync.WaitGroup
+	mu             sync.Mutex
+	sessions       map[string]*sessionQueue
+	turns          map[string]*turnState
+	staged         map[string]*turnState
+	granted        map[string]struct{}
+	admitting      map[string]string
+	pendingCancels map[string]struct{}
+	sesKeys        map[string]struct{}
+	pending        int
+	active         int
+	shutdown       bool
+	wg             sync.WaitGroup
 }
 
 type EventStore interface {
@@ -140,21 +141,22 @@ func New(deps *Deps) (*Engine, error) {
 		return nil, err
 	}
 	engine := &Engine{
-		cfg:         d.Config,
-		deps:        d,
-		events:      d.Events,
-		dedupe:      d.Dedupe,
-		executor:    d.Executor,
-		taintReader: d.TaintReader,
-		logger:      d.Logger,
-		statusPoll:  durableStatusPoll,
-		sessions:    make(map[string]*sessionQueue),
-		turns:       make(map[string]*turnState),
-		staged:      make(map[string]*turnState),
-		granted:     make(map[string]struct{}),
-		sesKeys:     make(map[string]struct{}),
-		adapters:    slices.Clone(d.Channels),
-		delivered:   make(map[string]time.Time),
+		cfg:            d.Config,
+		deps:           d,
+		events:         d.Events,
+		dedupe:         d.Dedupe,
+		executor:       d.Executor,
+		taintReader:    d.TaintReader,
+		logger:         d.Logger,
+		statusPoll:     durableStatusPoll,
+		sessions:       make(map[string]*sessionQueue),
+		turns:          make(map[string]*turnState),
+		staged:         make(map[string]*turnState),
+		granted:        make(map[string]struct{}),
+		pendingCancels: make(map[string]struct{}),
+		sesKeys:        make(map[string]struct{}),
+		adapters:       slices.Clone(d.Channels),
+		delivered:      make(map[string]time.Time),
 	}
 	if engine.taintReader == nil {
 		if tr, ok := d.Events.(turnstore.TaintReader); ok {
@@ -197,9 +199,12 @@ func validateDurable(durableConfig *DurableConfig) error {
 }
 
 type sessionQueue struct {
-	mu     sync.Mutex
-	active bool
-	queue  []*turnState
+	mu             sync.Mutex
+	active         bool
+	queue          []*turnState
+	deliveryMode   turn.DeliveryMode
+	pendingSteers  []inMemorySteerRecord
+	steerByIdemKey map[string]*inMemorySteerReplay
 }
 
 type turnState struct {
@@ -442,53 +447,192 @@ func isTerminalKind(kind string) bool {
 	return false
 }
 
-func (e *Engine) claim(ctx context.Context, req *turn.TurnRequest, sub *subscriber) (accepted turn.Event, originalTurnID string, replay, granted bool, err error) {
+func (e *Engine) claim(ctx context.Context, req *turn.TurnRequest, sub *subscriber) (claimResult, error) {
 	if req == nil {
-		return turn.Event{}, "", false, false, invalidArgument("turn request must not be nil")
+		return claimResult{}, invalidArgument("turn request must not be nil")
 	}
 	if req.SessionID == "" {
-		return turn.Event{}, "", false, false, invalidArgument("session id must not be empty")
+		return claimResult{}, invalidArgument("session id must not be empty")
 	}
 	if req.Origin == "" {
-		return turn.Event{}, "", false, false, invalidArgument("origin must not be empty")
+		return claimResult{}, invalidArgument("origin must not be empty")
 	}
 	if req.TurnID == "" {
 		req.TurnID = NewTurnID()
 	}
 	if err := e.stampPersona(req); err != nil {
-		return turn.Event{}, "", false, false, err
+		return claimResult{}, err
 	}
 
 	e.mu.Lock()
 	if e.shutdown {
 		e.mu.Unlock()
-		return turn.Event{}, "", false, false, codedError(turn.ErrorCodeRuntimeOverloaded, "runtime is shutting down", nil)
+		return claimResult{}, codedError(turn.ErrorCodeRuntimeOverloaded, "runtime is shutting down", nil)
 	}
-	if e.pending >= e.cfg.MaxPendingTurns {
-		e.mu.Unlock()
-		return turn.Event{}, "", false, false, codedError(turn.ErrorCodeRuntimeOverloaded, "pending turn queue is full", nil)
-	}
-	e.pending++
-	e.mu.Unlock()
-
 	if e.sessionStore != nil {
+		e.pending++
+		e.mu.Unlock()
 		return e.claimDurable(ctx, req)
 	}
-
-	e.mu.Lock()
 	sq := e.sessions[req.SessionID]
 	if sq == nil {
 		sq = &sessionQueue{}
 		e.sessions[req.SessionID] = sq
 	}
+	if req.IdempotencyKey != "" && sq.steerByIdemKey != nil {
+		if prev, ok := sq.steerByIdemKey[inMemorySteerIdemKey(req.Origin, req.IdempotencyKey)]; ok {
+			if prev.promotedTurnID != "" {
+				e.pending++
+				e.mu.Unlock()
+				return claimResult{originalTurnID: prev.promotedTurnID, replay: true}, nil
+			}
+			evCopy := prev.event
+			steerID := prev.steerID
+			targetTurnID := prev.targetTurnID
+			e.mu.Unlock()
+			return claimResult{
+				accepted:     evCopy,
+				replay:       true,
+				steered:      true,
+				steerID:      steerID,
+				targetTurnID: targetTurnID,
+			}, nil
+		}
+	}
+	mode := turn.ResolveDeliveryMode(sq.deliveryMode, e.cfg.effectiveDeliveryMode())
+	running := e.runningTurnLocked(req.SessionID)
+	queuedCount := len(sq.queue)
+	pendingSteerCount := len(sq.pendingSteers)
+	reqDesc := turnDescriptorFromRequest(req)
+	canInterruptActive := false
+	droppableQueued := 0
+	if mode == turn.DeliveryModeInterrupt && running != nil {
+		activeDesc := turnDescriptorFromRequest(&running.req)
+		if runtimesessions.CanInterrupt(&activeDesc, &reqDesc) {
+			canInterruptActive = true
+			for _, qt := range sq.queue {
+				qDesc := turnDescriptorFromRequest(&qt.req)
+				if runtimesessions.CanInterrupt(&qDesc, &reqDesc) {
+					droppableQueued++
+				}
+			}
+		}
+	}
+	if mode == turn.DeliveryModeSteer && running != nil && queuedCount == 0 {
+		activeDesc := turnDescriptorFromRequest(&running.req)
+		if runtimesessions.CanSteer(&activeDesc, &reqDesc) {
+			if pendingSteerCount >= e.cfg.effectiveMaxPendingSteers() {
+				e.mu.Unlock()
+				return claimResult{}, codedError(turn.ErrorCodeRuntimeOverloaded, "pending turn queue is full", nil)
+			}
+			targetTurnID := running.turnID
+			e.mu.Unlock()
+			steerID := newSteerID()
+			payload, pErr := turn.EncodeSteerPayload(&turn.SteerPayload{
+				SteerID:        steerID,
+				TargetTurnID:   targetTurnID,
+				PrincipalID:    req.PrincipalID,
+				Origin:         string(req.Origin),
+				IdempotencyKey: req.IdempotencyKey,
+				TextPreview:    turn.SteerTextPreview(req.Parts),
+				PartCount:      len(req.Parts),
+				InputTainted:   req.InputTainted,
+			})
+			if pErr != nil {
+				return claimResult{}, invalidArgument("turn steered payload is not encodable")
+			}
+			now := time.Now().UTC()
+			steeredEv := turn.Event{
+				ID:            NewTurnID(),
+				SessionID:     req.SessionID,
+				TurnID:        targetTurnID,
+				Author:        req.PrincipalID,
+				Kind:          turn.EventKindTurnSteered,
+				SchemaVersion: 1,
+				Payload:       payload,
+				CreatedAt:     now,
+			}
+			err := sq.lock(func() error {
+				seq, seqErr := e.nextSequence(ctx, req.SessionID)
+				if seqErr != nil {
+					return seqErr
+				}
+				steeredEv.Sequence = seq
+				return e.events.Append(ctx, &steeredEv)
+			})
+			if err != nil {
+				return claimResult{}, codedError(turn.ErrorCodeStorageUnavailable, "failed to persist steer event", err)
+			}
+			e.mu.Lock()
+			sq.pendingSteers = append(sq.pendingSteers, inMemorySteerRecord{
+				steerID:      steerID,
+				targetTurnID: targetTurnID,
+				sequence:     steeredEv.Sequence,
+				req:          *req,
+				createdAt:    now,
+			})
+			if req.IdempotencyKey != "" {
+				if sq.steerByIdemKey == nil {
+					sq.steerByIdemKey = map[string]*inMemorySteerReplay{}
+				}
+				sq.steerByIdemKey[inMemorySteerIdemKey(req.Origin, req.IdempotencyKey)] = &inMemorySteerReplay{
+					steerID:      steerID,
+					targetTurnID: targetTurnID,
+					event:        steeredEv,
+				}
+			}
+			e.mu.Unlock()
+			e.publishLiveEvent(&steeredEv)
+			return claimResult{
+				accepted:     steeredEv,
+				steered:      true,
+				steerID:      steerID,
+				targetTurnID: targetTurnID,
+			}, nil
+		}
+	}
+	if e.pending-droppableQueued >= e.cfg.MaxPendingTurns {
+		e.mu.Unlock()
+		return claimResult{}, codedError(turn.ErrorCodeRuntimeOverloaded, "pending turn queue is full", nil)
+	}
+	e.pending++
 	e.mu.Unlock()
 
-	accepted, err = acceptedEvent(req, 0)
+	accepted, err := acceptedEvent(req, 0)
 	if err != nil {
 		e.releasePending()
-		return turn.Event{}, "", false, false, err
+		return claimResult{}, err
 	}
+	var originalTurnID string
+	var replay bool
 	var queued bool
+	var interruptTurnID string
+	var droppedQueue []*turnState
+	commitInterruptAndEnqueue := func() {
+		if canInterruptActive && running != nil {
+			interruptTurnID = running.turnID
+			e.mu.Lock()
+			var keepSteers []inMemorySteerRecord
+			for i := range sq.pendingSteers {
+				if sq.pendingSteers[i].targetTurnID != running.turnID {
+					keepSteers = append(keepSteers, sq.pendingSteers[i])
+				}
+			}
+			sq.pendingSteers = keepSteers
+			var keepQueue []*turnState
+			for _, qt := range sq.queue {
+				qDesc := turnDescriptorFromRequest(&qt.req)
+				if runtimesessions.CanInterrupt(&qDesc, &reqDesc) {
+					droppedQueue = append(droppedQueue, qt)
+				} else {
+					keepQueue = append(keepQueue, qt)
+				}
+			}
+			sq.queue = keepQueue
+			e.mu.Unlock()
+		}
+		queued = e.enqueue(ctx, req, &accepted, sub)
+	}
 	if req.IdempotencyKey != "" {
 		err = sq.lock(func() error {
 			seq, seqErr := e.nextSequence(ctx, req.SessionID)
@@ -500,13 +644,13 @@ func (e *Engine) claim(ctx context.Context, req *turn.TurnRequest, sub *subscrib
 			originalTurnID, created, seqErr = e.dedupe.Accept(ctx, string(req.Origin), req.IdempotencyKey, time.Now().Add(dedupeWindow), &accepted)
 			replay = !created
 			if seqErr == nil && created {
-				queued = e.enqueue(ctx, req, &accepted, sub)
+				commitInterruptAndEnqueue()
 			}
 			return seqErr
 		})
 		if err != nil {
 			e.releasePending()
-			return turn.Event{}, "", false, false, codedError(turn.ErrorCodeStorageUnavailable, "dedupe claim failed", err)
+			return claimResult{}, codedError(turn.ErrorCodeStorageUnavailable, "dedupe claim failed", err)
 		}
 	} else {
 		err = sq.lock(func() error {
@@ -518,18 +662,34 @@ func (e *Engine) claim(ctx context.Context, req *turn.TurnRequest, sub *subscrib
 			if appendErr := e.events.Append(ctx, &accepted); appendErr != nil {
 				return appendErr
 			}
-			queued = e.enqueue(ctx, req, &accepted, sub)
+			commitInterruptAndEnqueue()
 			return nil
 		})
 		if err != nil {
 			e.releasePending()
-			return turn.Event{}, "", false, false, codedError(turn.ErrorCodeStorageUnavailable, "failed to persist the accepted turn", err)
+			return claimResult{}, codedError(turn.ErrorCodeStorageUnavailable, "failed to persist the accepted turn", err)
 		}
+	}
+	for _, qt := range droppedQueue {
+		e.releasePending()
+		e.wg.Add(1)
+		go func(dropped *turnState) {
+			defer e.wg.Done()
+			e.terminateQueued(context.WithoutCancel(ctx), dropped)
+		}(qt)
+	}
+	if !replay {
+		e.publishLiveEvent(&accepted)
 	}
 	if queued {
 		e.schedule(ctx)
 	}
-	return accepted, originalTurnID, replay, false, nil
+	return claimResult{
+		accepted:        accepted,
+		originalTurnID:  originalTurnID,
+		replay:          replay,
+		interruptTurnID: interruptTurnID,
+	}, nil
 }
 
 func (e *Engine) enqueue(ctx context.Context, req *turn.TurnRequest, accepted *turn.Event, sub *subscriber) bool {
@@ -562,17 +722,28 @@ func (e *Engine) enqueue(ctx context.Context, req *turn.TurnRequest, accepted *t
 
 func (e *Engine) submit(ctx context.Context, req *turn.TurnRequest) (*subscriber, error) {
 	sub := newSubscriber()
-	accepted, originalTurnID, replay, granted, err := e.claim(ctx, req, sub)
+	res, err := e.claim(ctx, req, sub)
 	if err != nil {
 		return nil, err
 	}
-	if replay {
-		e.releasePending()
-		go e.replay(ctx, turnRef{sessionID: req.SessionID, turnID: originalTurnID}, sub)
+	if res.steered {
+		sub.send(&res.accepted)
+		sub.closeEvents()
 		return sub, nil
 	}
+	if res.replay {
+		e.releasePending()
+		go e.replay(ctx, turnRef{sessionID: req.SessionID, turnID: res.originalTurnID}, sub)
+		return sub, nil
+	}
+	if len(res.cancelledQueued) > 0 {
+		e.notifyInterruptedQueued(res.cancelledQueued)
+	}
 	if e.sessionStore != nil {
-		e.stageDurable(ctx, &durableStaging{req: req, accepted: &accepted, sub: sub, granted: granted})
+		e.stageDurable(ctx, &durableStaging{req: req, accepted: &res.accepted, sub: sub, granted: res.granted})
+	}
+	if res.interruptTurnID != "" {
+		_, _ = e.CancelTurn(context.WithoutCancel(ctx), req.SessionID, res.interruptTurnID)
 	}
 	return sub, nil
 }
@@ -686,7 +857,9 @@ func (e *Engine) startRunnableLocked() {
 
 func (e *Engine) runTurn(ctx context.Context, t *turnState) {
 	defer e.wg.Done()
+	var turnCancelled bool
 	defer func() {
+		e.releasePendingSteersInMemory(context.WithoutCancel(ctx), t.req.SessionID, t.turnID, turnCancelled)
 		e.mu.Lock()
 		if sq := e.sessions[t.req.SessionID]; sq != nil {
 			sq.active = false
@@ -716,6 +889,7 @@ func (e *Engine) runTurn(ctx context.Context, t *turnState) {
 			return codedError(turn.ErrorCodeStorageUnavailable, "failed to persist "+ev.Kind, err)
 		}
 		e.broadcast(t, ev)
+		e.publishLiveEvent(ev)
 		return nil
 	}
 
@@ -734,7 +908,8 @@ func (e *Engine) runTurn(ctx context.Context, t *turnState) {
 	execErr := e.persistSkillActivation(ctx, &t.req, e.renderSkillActivation, persistEvent)
 	if execErr == nil {
 		var nextDelta uint64
-		for ev, err := range e.executor.Execute(ctx, &t.req) {
+		execCtx := turn.WithSteerSource(ctx, e.steerSourceFor(&t.req))
+		for ev, err := range e.executor.Execute(execCtx, &t.req) {
 			if err != nil {
 				execErr = err
 				break
@@ -759,6 +934,7 @@ func (e *Engine) runTurn(ctx context.Context, t *turnState) {
 	}
 
 	end := e.endOf(ctx.Err(), execErr)
+	turnCancelled = end.cancelled
 	if end.cancelled {
 		terminalKind, terminalPayload = turn.EventKindTurnCancelled, cancelledPayload("turn cancelled", e.agentID(&t.req))
 		if e.deps.OnTurnCancel != nil {
@@ -872,14 +1048,58 @@ func (e *Engine) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 		return false, invalidArgument("turn id must not be empty")
 	}
 	e.mu.Lock()
-	t := e.runningTurnLocked(sessionID)
-	matches := t != nil && t.turnID == turnID && t.cancel != nil
-	e.mu.Unlock()
-	if !matches {
+	t, known := e.turns[turnID]
+	if known && t.req.SessionID == sessionID {
+		if t.running && t.cancel != nil {
+			cancel := t.cancel
+			e.mu.Unlock()
+			e.logger.DebugContext(ctx, "cancelling active turn", "session_id", sessionID, "turn_id", turnID)
+			cancel()
+			return true, nil
+		}
+		if _, isStaged := e.staged[turnID]; isStaged {
+			delete(e.staged, turnID)
+			delete(e.granted, turnID)
+			if t.holdsPending {
+				t.holdsPending = false
+				e.pending--
+			}
+			cancel := t.cancel
+			e.wg.Add(1)
+			e.mu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			e.logger.DebugContext(ctx, "cancelling staged turn", "session_id", sessionID, "turn_id", turnID)
+			go func() {
+				defer e.wg.Done()
+				e.endCancelledTurn(context.WithoutCancel(ctx), t)
+				e.mu.Lock()
+				delete(e.turns, turnID)
+				e.mu.Unlock()
+				close(t.done)
+			}()
+			return true, nil
+		}
+		e.mu.Unlock()
 		return false, nil
 	}
-	e.logger.DebugContext(ctx, "cancelling active turn", "session_id", sessionID, "turn_id", turnID)
-	return e.cancelTurn(turnID), nil
+	if admittingSession, admitting := e.admitting[turnID]; admitting && admittingSession == sessionID {
+		if e.pendingCancels == nil {
+			e.pendingCancels = map[string]struct{}{}
+		}
+		e.pendingCancels[turnID] = struct{}{}
+		e.mu.Unlock()
+		e.logger.DebugContext(ctx, "marking admitting turn for cancellation", "session_id", sessionID, "turn_id", turnID)
+		return true, nil
+	}
+	durableRT := e.durableRuntime
+	sessionStore := e.sessionStore
+	e.mu.Unlock()
+	if durableRT != nil && sessionStore != nil {
+		return e.cancelDurableFallback(ctx, sessionID, turnID, durableRT, sessionStore)
+	}
+	return false, nil
 }
 
 func (e *Engine) SessionActivity(sessionID string) (activeTurnID string, queued int) {

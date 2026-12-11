@@ -551,6 +551,38 @@ CREATE INDEX durable_approval_card_unclosed_idx
     WHERE delivery_closed = 0 AND state IN ('resolved', 'expired', 'cancelled') AND delivery_message_id <> '';
 `
 
+const turnDeliveryModesStepVersion = 78
+
+const turnDeliveryModesStepSQL = `
+ALTER TABLE durable_session_turn
+    ADD COLUMN grant_sequence INTEGER NOT NULL DEFAULT 0 CHECK (grant_sequence >= 0);
+
+UPDATE durable_session_turn SET grant_sequence = sequence WHERE grant_sequence = 0;
+
+CREATE TABLE durable_session_steer (
+    id               TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 50),
+    session_id       TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+    target_turn_id   TEXT NOT NULL CHECK (length(target_turn_id) BETWEEN 1 AND 64),
+    sequence         INTEGER NOT NULL CHECK (sequence > 0),
+    state            TEXT NOT NULL CHECK (state IN ('pending', 'consumed', 'promoted', 'cancelled')),
+    descriptor_json  TEXT NOT NULL CHECK (json_valid(descriptor_json)),
+    consumed_step    INTEGER NOT NULL DEFAULT 0 CHECK (consumed_step >= 0),
+    promoted_turn_id TEXT NOT NULL DEFAULT '' CHECK (length(promoted_turn_id) <= 64),
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    UNIQUE(session_id, sequence),
+    FOREIGN KEY (session_id, sequence) REFERENCES runtime_event(session_id, sequence) ON DELETE CASCADE
+);
+
+CREATE INDEX durable_session_steer_pending_idx
+    ON durable_session_steer(session_id, target_turn_id, sequence)
+    WHERE state = 'pending';
+
+CREATE INDEX durable_session_steer_step_idx
+    ON durable_session_steer(session_id, target_turn_id, consumed_step, sequence)
+    WHERE state = 'consumed';
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "durable",
@@ -572,6 +604,10 @@ func Schema() dbsqlite.SchemaOwner {
 				Version:            selfImproveApprovalKindStepVersion,
 				SQL:                selfImproveApprovalKindStepSQL,
 				DisableForeignKeys: true,
+			},
+			{
+				Version: turnDeliveryModesStepVersion,
+				SQL:     turnDeliveryModesStepSQL,
 			},
 		},
 	}

@@ -28,17 +28,32 @@ func (e *Engine) Admit(ctx context.Context, req *turn.TurnRequest) (runtimeingre
 		return runtimeingress.TurnRef{}, invalidArgument("turn request must not be nil")
 	}
 	copied := *req
-	accepted, originalTurnID, replay, granted, err := e.claim(ctx, &copied, nil)
+	res, err := e.claim(ctx, &copied, nil)
 	if err != nil {
 		return runtimeingress.TurnRef{}, err
 	}
-	if replay {
+	if res.steered {
+		return runtimeingress.TurnRef{
+			TurnID:       res.targetTurnID,
+			SessionID:    copied.SessionID,
+			Replayed:     res.replay,
+			Steered:      true,
+			SteerID:      res.steerID,
+			TargetTurnID: res.targetTurnID,
+		}, nil
+	}
+	if res.replay {
 		e.releasePending()
-		return runtimeingress.TurnRef{TurnID: originalTurnID, SessionID: copied.SessionID, Replayed: true}, nil
+		return runtimeingress.TurnRef{TurnID: res.originalTurnID, SessionID: copied.SessionID, Replayed: true}, nil
+	}
+	if len(res.cancelledQueued) > 0 {
+		e.notifyInterruptedQueued(res.cancelledQueued)
 	}
 	if e.sessionStore != nil {
-		e.stageDurable(context.WithoutCancel(ctx), &durableStaging{req: &copied, accepted: &accepted, granted: granted})
-		return runtimeingress.TurnRef{TurnID: copied.TurnID, SessionID: copied.SessionID}, nil
+		e.stageDurable(context.WithoutCancel(ctx), &durableStaging{req: &copied, accepted: &res.accepted, granted: res.granted})
+	}
+	if res.interruptTurnID != "" {
+		_, _ = e.CancelTurn(context.WithoutCancel(ctx), copied.SessionID, res.interruptTurnID)
 	}
 	return runtimeingress.TurnRef{TurnID: copied.TurnID, SessionID: copied.SessionID}, nil
 }

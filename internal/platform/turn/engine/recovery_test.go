@@ -371,7 +371,7 @@ func TestRecoverTurnsAttachesRunningTurnsPastTheGate(t *testing.T) {
 	executor := newHoldingExecutor()
 	executor.hold("turn-a")
 	executor.hold("turn-b")
-	rig := newDurableHostRig(t, Deps{Config: testLimits(1, 16).withShutdownTimeout(200 * time.Millisecond)}, executor)
+	rig := newDurableHostRig(t, Deps{Config: withShutdownTimeout(testLimits(1, 16), 200*time.Millisecond)}, executor)
 	for _, session := range []string{"session-a", "session-b"} {
 		mustCreateSession(t, rig.db, session)
 	}
@@ -823,7 +823,7 @@ func TestTurnGrantedBeforeItIsStagedReachesItsCallerOnADurableRuntime(t *testing
 func TestRepeatedReleaseKeepsTheSessionKnown(t *testing.T) {
 	executor := newHoldingExecutor()
 	executor.hold("turn-a")
-	rig := newDurableHostRig(t, Deps{Config: testLimits(1, 16).withShutdownTimeout(200 * time.Millisecond)}, executor)
+	rig := newDurableHostRig(t, Deps{Config: withShutdownTimeout(testLimits(1, 16), 200*time.Millisecond)}, executor)
 	for _, session := range []string{"session-a", "session-b"} {
 		mustCreateSession(t, rig.db, session)
 	}
@@ -837,7 +837,7 @@ func TestRepeatedReleaseKeepsTheSessionKnown(t *testing.T) {
 		return queued == 1 && active == "turn-b"
 	})
 
-	rig.engine.releaseTurn(t.Context(), &turnState{req: turn.TurnRequest{SessionID: "session-b"}, turnID: "turn-not-held"})
+	rig.engine.releaseTurn(t.Context(), &turnState{req: turn.TurnRequest{SessionID: "session-b"}, turnID: "turn-not-held"}, false)
 	if err := rig.engine.Shutdown(t.Context()); err != nil {
 		if !fault.HasCode(err, turn.ErrorCodeRuntimeInternal) {
 			t.Fatalf("Shutdown: %v", err)
@@ -901,7 +901,7 @@ func TestShutdownCancelsTheQueuedTurnsOfAnEarlierProcess(t *testing.T) {
 	t.Run("turns an earlier process admitted", func(t *testing.T) {
 		executor := newHoldingExecutor()
 		gate := executor.hold("turn-1")
-		rig := newDurableHostRig(t, Deps{Config: testLimits(4, 16).withShutdownTimeout(5 * time.Second)}, executor)
+		rig := newDurableHostRig(t, Deps{Config: withShutdownTimeout(testLimits(4, 16), 5*time.Second)}, executor)
 		mustCreateSession(t, rig.db, "session-a")
 		rig.startHost()
 		admitThroughStore(t, rig.sessions, sampleRequest("session-a", "turn-1"))
@@ -933,7 +933,7 @@ func TestShutdownCancelsTheQueuedTurnsOfAnEarlierProcess(t *testing.T) {
 	t.Run("a turn the engine queued", func(t *testing.T) {
 		executor := newHoldingExecutor()
 		gate := executor.hold("turn-1")
-		rig := newDurableHostRig(t, Deps{Config: testLimits(4, 16).withShutdownTimeout(5 * time.Second)}, executor)
+		rig := newDurableHostRig(t, Deps{Config: withShutdownTimeout(testLimits(4, 16), 5*time.Second)}, executor)
 		mustCreateSession(t, rig.db, "session-a")
 		rig.startHost()
 		first := callTurn(context.WithoutCancel(t.Context()), rig.engine, sampleRequest("session-a", "turn-1"))

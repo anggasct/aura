@@ -37,7 +37,7 @@ const (
 )
 
 type InputPart struct {
-	Text   string
+	Text   string          `json:"text"`
 	Image  json.RawMessage `json:"image,omitempty"`
 	Audio  json.RawMessage `json:"audio,omitempty"`
 	Source PartSource      `json:"source,omitempty"`
@@ -71,9 +71,12 @@ func SessionKey(agentID, source, conversationID string) string {
 }
 
 type TurnRef struct {
-	TurnID    string
-	SessionID string
-	Replayed  bool
+	TurnID       string
+	SessionID    string
+	Replayed     bool
+	Steered      bool
+	SteerID      string
+	TargetTurnID string
 }
 
 type IngressSink interface {

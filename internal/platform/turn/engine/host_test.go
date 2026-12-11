@@ -102,7 +102,7 @@ func TestHostShutdownStopsAdapters(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		executor := turntest.NewFakeExecutor([]turntest.FakeStep{jsonStep(turn.EventKindMessageCompleted)})
 		adapter := newFakeChannelAdapter("telegram")
-		engine, db, _ := newTestRuntime(t, Deps{Config: Default().withShutdownTimeout(time.Second), Channels: []runtimechannelhost.ChannelPort{adapter}}, executor)
+		engine, db, _ := newTestRuntime(t, Deps{Config: withShutdownTimeout(Default(), time.Second), Channels: []runtimechannelhost.ChannelPort{adapter}}, executor)
 		mustCreateSession(t, db, "session-a")
 
 		host, err := NewHost(engine, nil)
@@ -142,7 +142,7 @@ func TestHostShutdownDrainsAcceptedTurn(t *testing.T) {
 		executor := turntest.NewFakeExecutor([]turntest.FakeStep{{Kind: turn.EventKindMessageCompleted, Payload: []byte(`{}`), Block: gate}})
 		adapter := newFakeChannelAdapter("telegram")
 		adapter.acceptEnv = sampleEnvelope("conv-drain", "drain-1")
-		engine, db, _ := newTestRuntime(t, Deps{Config: Default().withShutdownTimeout(time.Second), Channels: []runtimechannelhost.ChannelPort{adapter}}, executor)
+		engine, db, _ := newTestRuntime(t, Deps{Config: withShutdownTimeout(Default(), time.Second), Channels: []runtimechannelhost.ChannelPort{adapter}}, executor)
 		mustCreateSession(t, db, sampleSession("conv-drain"))
 
 		host, err := NewHost(engine, nil)

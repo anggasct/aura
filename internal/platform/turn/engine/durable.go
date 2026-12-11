@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -23,7 +24,8 @@ import (
 
 type SessionStore interface {
 	Admit(ctx context.Context, req *runtimesessions.AdmitRequest) (runtimesessions.AdmitResult, error)
-	Release(ctx context.Context, sessionID, turnID string) (runtimesessions.ReleaseResult, error)
+	Release(ctx context.Context, sessionID, turnID string, opts ...runtimesessions.ReleaseOptions) (runtimesessions.ReleaseResult, error)
+	ConsumePendingSteers(ctx context.Context, sessionID, targetTurnID string, step, limit int) ([]runtimesessions.SteerMessage, error)
 	Status(ctx context.Context, sessionID string) (runtimesessions.StatusResult, error)
 	Abort(ctx context.Context, sessionID string) (runtimesessions.AbortResult, error)
 	ActiveTurns(ctx context.Context) ([]runtimesessions.QueuedTurn, error)
@@ -200,12 +202,14 @@ func (e *Engine) serveTurn(ctx context.Context, inv durable.Invocation) error {
 	return e.DriveTurn(ctx, inv, &desc)
 }
 
-func (e *Engine) claimDurable(ctx context.Context, req *turn.TurnRequest) (accepted turn.Event, originalTurnID string, replay, granted bool, err error) {
+func (e *Engine) claimDurable(ctx context.Context, req *turn.TurnRequest) (claimResult, error) {
 	if e.sessionStore == nil {
-		return turn.Event{}, "", false, false, invalidArgument("durable session store is not configured")
+		return claimResult{}, invalidArgument("durable session store is not configured")
 	}
 	descriptor := turnDescriptorFromRequest(req)
 	eventID := NewTurnID()
+	steerID := newSteerID()
+	steerEventID := NewTurnID()
 	e.mu.Lock()
 	if e.admitting == nil {
 		e.admitting = map[string]string{}
@@ -218,38 +222,71 @@ func (e *Engine) claimDurable(ctx context.Context, req *turn.TurnRequest) (accep
 			e.mu.Lock()
 			delete(e.admitting, req.TurnID)
 			delete(e.granted, req.TurnID)
+			delete(e.pendingCancels, req.TurnID)
 			e.mu.Unlock()
 		}
 	}()
 	result, err := e.sessionStore.Admit(ctx, &runtimesessions.AdmitRequest{
-		Turn:            descriptor,
-		AcceptedEventID: eventID,
-		MaxPending:      e.cfg.MaxPendingTurns,
+		Turn:                descriptor,
+		AcceptedEventID:     eventID,
+		MaxPending:          e.cfg.MaxPendingTurns,
+		DefaultDeliveryMode: e.cfg.effectiveDeliveryMode(),
+		MaxPendingSteers:    e.cfg.effectiveMaxPendingSteers(),
+		SteerID:             steerID,
+		SteerEventID:        steerEventID,
 	})
 	if err != nil {
 		e.releasePending()
 		if _, refused := fault.CodeOf[turn.ErrorCode](err); refused {
-			return turn.Event{}, "", false, false, err
+			return claimResult{}, err
 		}
-		return turn.Event{}, "", false, false, codedError(turn.ErrorCodeStorageUnavailable, "durable admit failed", err)
+		return claimResult{}, codedError(turn.ErrorCodeStorageUnavailable, "durable admit failed", err)
 	}
 	if result.Overloaded {
 		e.releasePending()
-		return turn.Event{}, "", false, false, codedError(turn.ErrorCodeRuntimeOverloaded, "pending turn queue is full", nil)
+		return claimResult{}, codedError(turn.ErrorCodeRuntimeOverloaded, "pending turn queue is full", nil)
+	}
+	if result.Steered {
+		e.releasePending()
+		createdAt, parseErr := time.Parse(time.RFC3339Nano, result.EventCreatedAt)
+		if parseErr != nil {
+			createdAt = e.clock().UTC()
+		}
+		steeredEv := turn.Event{
+			ID:            cmp.Or(result.SteerEventID, steerEventID),
+			SessionID:     req.SessionID,
+			Sequence:      result.Sequence,
+			TurnID:        result.TargetTurnID,
+			Author:        cmp.Or(result.SteerEventAuthor, req.PrincipalID),
+			Kind:          turn.EventKindTurnSteered,
+			SchemaVersion: 1,
+			Payload:       []byte(result.EventPayload),
+			CreatedAt:     createdAt,
+		}
+		if !result.Replayed {
+			e.publishLiveEvent(&steeredEv)
+		}
+		return claimResult{
+			accepted:     steeredEv,
+			replay:       result.Replayed,
+			steered:      true,
+			steerID:      result.SteerID,
+			targetTurnID: result.TargetTurnID,
+		}, nil
 	}
 	if result.Replayed {
-		return turn.Event{}, result.OriginalTurnID, true, false, nil
+		return claimResult{originalTurnID: result.OriginalTurnID, replay: true}, nil
 	}
 	if result.ToStart != nil && result.ToStart.Descriptor.TurnID != req.TurnID {
 		e.releasePending()
-		return turn.Event{}, "", false, false, invalidArgument("durable admit granted another turn")
+		return claimResult{}, invalidArgument("durable admit granted another turn")
 	}
 	createdAt, err := time.Parse(time.RFC3339Nano, result.EventCreatedAt)
 	if err != nil {
 		e.releasePending()
-		return turn.Event{}, "", false, false, invalidArgument("durable admit returned an invalid accepted timestamp")
+		return claimResult{}, invalidArgument("durable admit returned an invalid accepted timestamp")
 	}
-	accepted = turn.Event{
+	accepted := turn.Event{
 		ID:            eventID,
 		SessionID:     req.SessionID,
 		Sequence:      result.Sequence,
@@ -261,7 +298,13 @@ func (e *Engine) claimDurable(ctx context.Context, req *turn.TurnRequest) (accep
 		CreatedAt:     createdAt,
 	}
 	staging = true
-	return accepted, "", false, result.ToStart != nil, nil
+	e.publishLiveEvent(&accepted)
+	return claimResult{
+		accepted:        accepted,
+		granted:         result.ToStart != nil,
+		interruptTurnID: result.InterruptTurnID,
+		cancelledQueued: result.CancelledQueued,
+	}, nil
 }
 
 type durableStaging struct {
@@ -299,12 +342,26 @@ func (e *Engine) stageDurable(ctx context.Context, staging *durableStaging) {
 		}
 	} else {
 		delete(e.admitting, req.TurnID)
-		if e.shutdown {
-			delete(e.granted, req.TurnID)
-			e.mu.Unlock()
-			e.terminateAdmittedDuringShutdown(context.WithoutCancel(ctx), t)
-			return
+	}
+	_, pendingCancel := e.pendingCancels[req.TurnID]
+	delete(e.pendingCancels, req.TurnID)
+	if pendingCancel {
+		delete(e.granted, req.TurnID)
+		if t.holdsPending {
+			t.holdsPending = false
+			e.pending--
 		}
+		e.mu.Unlock()
+		cancel()
+		e.endCancelledTurn(context.WithoutCancel(ctx), t)
+		close(t.done)
+		return
+	}
+	if !staging.adopted && e.shutdown {
+		delete(e.granted, req.TurnID)
+		e.mu.Unlock()
+		e.terminateAdmittedDuringShutdown(context.WithoutCancel(ctx), t)
+		return
 	}
 	e.turns[req.TurnID] = t
 	e.staged[req.TurnID] = t
@@ -411,9 +468,9 @@ func (e *Engine) RecoverTurns(ctx context.Context) error {
 	return errors.Join(problems...)
 }
 
-func (e *Engine) releaseTurn(ctx context.Context, t *turnState) {
+func (e *Engine) releaseTurn(ctx context.Context, t *turnState, cancelSteers bool) {
 	ctx = context.WithoutCancel(ctx)
-	if _, err := e.sessionStore.Release(ctx, t.req.SessionID, t.turnID); err != nil {
+	if _, err := e.sessionStore.Release(ctx, t.req.SessionID, t.turnID, runtimesessions.ReleaseOptions{CancelSteers: cancelSteers}); err != nil {
 		e.mu.Lock()
 		shutdown := e.shutdown
 		e.mu.Unlock()
@@ -434,7 +491,7 @@ func (e *Engine) settleSucceededTurn(ctx context.Context, t *turnState) {
 		return
 	}
 	if status.Active != nil && status.Active.Descriptor.TurnID == t.turnID {
-		e.releaseTurn(ctx, t)
+		e.releaseTurn(ctx, t, false)
 		return
 	}
 	e.applySessionStatus(ctx, t.req.SessionID, &status)
@@ -539,7 +596,8 @@ func (e *Engine) adoptDurable(ctx context.Context, active *runtimesessions.Queue
 		return nil
 	}
 	if hasTerminalKind(events) {
-		if _, err := e.sessionStore.Release(ctx, req.SessionID, req.TurnID); err != nil {
+		cancelSteers := terminalKindOf(events) == turn.EventKindTurnCancelled
+		if _, err := e.sessionStore.Release(ctx, req.SessionID, req.TurnID, runtimesessions.ReleaseOptions{CancelSteers: cancelSteers}); err != nil {
 			return codedError(turn.ErrorCodeStorageUnavailable, "failed to release ended durable turn", err)
 		}
 		e.advanceSession(ctx, req.SessionID)
@@ -724,7 +782,7 @@ type turnStartRecord struct {
 	Journal   int       `json:"journal"`
 }
 
-const turnJournalVersion = 5
+const turnJournalVersion = 6
 
 func decodeTurnStart(raw []byte) (turnStartRecord, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -831,7 +889,9 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 
 	persist := func(ctx context.Context, ev *turn.Event) error {
 		if ev.ID == "" {
-			ev.ID = scope.NextEventID(req.TurnID)
+			if !keepDeterministicSteerEventID(ev.ID) {
+				ev.ID = scope.NextEventID(req.TurnID)
+			}
 		}
 		if ev.CreatedAt.IsZero() {
 			nowRaw, clockErr := scope.Invocation().RunAction(ctx, scope.NextClock(), func(ctx context.Context) ([]byte, error) {
@@ -853,7 +913,7 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 		}
 		ev.Sequence = sequence
 		e.broadcast(t, ev)
-		e.relay(ev)
+		e.publishLiveEvent(ev)
 		return nil
 	}
 
@@ -863,7 +923,8 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 	execErr := e.persistSkillActivation(ctx, req, journaledSkillActivation(scope, e.renderSkillActivation), persist)
 	if execErr == nil {
 		var nextDelta uint64
-		for ev, err := range e.executor.Execute(ctx, req) {
+		execCtx := turn.WithSteerSource(ctx, e.steerSourceFor(req))
+		for ev, err := range e.executor.Execute(execCtx, req) {
 			if err != nil {
 				execErr = err
 				break
@@ -879,7 +940,9 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 				}
 				continue
 			}
-			ev.ID = scope.NextEventID(req.TurnID)
+			if !keepDeterministicSteerEventID(ev.ID) {
+				ev.ID = scope.NextEventID(req.TurnID)
+			}
 			if emitErr := persist(ctx, &ev); emitErr != nil {
 				execErr = emitErr
 				break
@@ -1006,7 +1069,7 @@ func (e *Engine) journalDelivery(ctx context.Context, scope *durable.TurnScope, 
 
 func (e *Engine) releaseAndAdvance(ctx context.Context, scope *durable.TurnScope, req *turn.TurnRequest) error {
 	_, err := scope.Invocation().RunAction(ctx, "release", func(ctx context.Context) ([]byte, error) {
-		if _, err := e.sessionStore.Release(ctx, req.SessionID, req.TurnID); err != nil {
+		if _, err := e.sessionStore.Release(ctx, req.SessionID, req.TurnID, runtimesessions.ReleaseOptions{CancelSteers: false}); err != nil {
 			return nil, err
 		}
 		return []byte(`{}`), nil
@@ -1119,7 +1182,7 @@ func (e *Engine) pollDurableTurn(ctx context.Context, t *turnState) {
 				return
 			case durable.RunFailed, durable.RunCancelled:
 				if e.recordRunEnd(ctx, t, &status) {
-					e.releaseTurn(ctx, t)
+					e.releaseTurn(ctx, t, status.State == durable.RunCancelled)
 					e.replayStoredToLive(ctx, t)
 				}
 				e.closeSubscribers(t)
@@ -1139,23 +1202,37 @@ func (e *Engine) closeSubscribers(t *turnState) {
 
 func (e *Engine) recordRunEnd(ctx context.Context, t *turnState, status *durable.RunStatus) bool {
 	ctx = context.WithoutCancel(ctx)
-	ended, err := e.hasTerminalEvent(ctx, t)
+	events, err := e.dedupe.ListTurnEvents(ctx, t.req.SessionID, t.turnID)
 	if err != nil {
 		e.logger.ErrorContext(ctx, "runtime failed to read the events of an ended durable turn", "error", err, "turn_id", t.turnID)
 		return false
 	}
-	if ended {
+	if hasTerminalKind(events) {
 		return true
 	}
-	terminal := &turn.Event{
-		ID:            t.turnID + "-terminal",
-		SessionID:     t.req.SessionID,
-		TurnID:        t.turnID,
-		Author:        t.req.PrincipalID,
-		Kind:          turn.EventKindTurnFailed,
-		SchemaVersion: 1,
-		Payload:       failedPayload(turn.ErrorCodeRuntimeInternal, cmp.Or(status.Detail, "durable turn run failed"), nil, e.agentID(&t.req)),
-		CreatedAt:     time.Now().UTC(),
+	var terminal *turn.Event
+	if status.State == durable.RunCancelled {
+		terminal = &turn.Event{
+			ID:            t.turnID + "-cancel",
+			SessionID:     t.req.SessionID,
+			TurnID:        t.turnID,
+			Author:        t.req.PrincipalID,
+			Kind:          turn.EventKindTurnCancelled,
+			SchemaVersion: 1,
+			Payload:       cancelledPayload("turn cancelled", e.agentID(&t.req)),
+			CreatedAt:     time.Now().UTC(),
+		}
+	} else {
+		terminal = &turn.Event{
+			ID:            t.turnID + "-terminal",
+			SessionID:     t.req.SessionID,
+			TurnID:        t.turnID,
+			Author:        t.req.PrincipalID,
+			Kind:          turn.EventKindTurnFailed,
+			SchemaVersion: 1,
+			Payload:       failedPayload(turn.ErrorCodeRuntimeInternal, cmp.Or(status.Detail, "durable turn run failed"), nil, e.agentID(&t.req)),
+			CreatedAt:     time.Now().UTC(),
+		}
 	}
 	if status.State == durable.RunCancelled {
 		terminal.ID = t.turnID + "-cancel"
@@ -1186,13 +1263,13 @@ func (e *Engine) cancelDurableTurn(ctx context.Context, t *turnState, ref durabl
 }
 
 func (e *Engine) letGoOfEndedTurn(ctx context.Context, t *turnState) bool {
-	ended, err := e.hasTerminalEvent(context.WithoutCancel(ctx), t)
-	if err != nil || !ended {
+	events, err := e.dedupe.ListTurnEvents(context.WithoutCancel(ctx), t.req.SessionID, t.turnID)
+	if err != nil || !hasTerminalKind(events) {
 		return false
 	}
 	e.replayStoredToLive(ctx, t)
 	e.closeSubscribers(t)
-	e.releaseTurn(ctx, t)
+	e.releaseTurn(ctx, t, terminalKindOf(events) == turn.EventKindTurnCancelled)
 	return true
 }
 
@@ -1207,21 +1284,29 @@ func (e *Engine) endCancelledTurn(ctx context.Context, t *turnState) {
 		Payload:       cancelledPayload("turn cancelled", e.agentID(&t.req)),
 		CreatedAt:     time.Now().UTC(),
 	}
-	if _, _, err := e.events.UpsertEvent(context.WithoutCancel(ctx), cancelled); err != nil {
+	if seq, _, err := e.events.UpsertEvent(context.WithoutCancel(ctx), cancelled); err != nil {
 		e.logger.ErrorContext(ctx, "runtime failed to persist turn cancellation", "error", err, "turn_id", t.turnID)
+	} else {
+		cancelled.Sequence = seq
 	}
 	e.broadcast(t, &t.accepted)
 	e.broadcast(t, cancelled)
+	e.publishLiveEvent(cancelled)
 	e.closeSubscribers(t)
-	e.releaseTurn(ctx, t)
+	e.releaseTurn(ctx, t, true)
 }
 
-func (e *Engine) hasTerminalEvent(ctx context.Context, t *turnState) (bool, error) {
-	events, err := e.dedupe.ListTurnEvents(ctx, t.req.SessionID, t.turnID)
-	if err != nil {
-		return false, err
+func keepDeterministicSteerEventID(id string) bool {
+	return strings.HasPrefix(id, "steer:") || strings.Contains(id, ":taint:steer-")
+}
+
+func terminalKindOf(events []turn.Event) string {
+	for i := len(events) - 1; i >= 0; i-- {
+		if isTerminalKind(events[i].Kind) {
+			return events[i].Kind
+		}
 	}
-	return hasTerminalKind(events), nil
+	return ""
 }
 
 func (e *Engine) failDurableStart(ctx context.Context, t *turnState, cause error) {
@@ -1235,9 +1320,11 @@ func (e *Engine) failDurableStart(ctx context.Context, t *turnState, cause error
 		Payload:       failedPayload(turn.ErrorCodeStorageUnavailable, "durable turn did not start", cause, e.agentID(&t.req)),
 		CreatedAt:     time.Now().UTC(),
 	}
-	_, ended, err := e.events.UpsertEvent(context.WithoutCancel(ctx), terminal)
+	seq, ended, err := e.events.UpsertEvent(context.WithoutCancel(ctx), terminal)
 	if err != nil {
 		e.logger.ErrorContext(ctx, "runtime failed to persist turn start failure", "error", err, "turn_id", t.turnID)
+	} else {
+		terminal.Sequence = seq
 	}
 	if !ended {
 		failure := e.startFailureMessage(context.WithoutCancel(ctx), &t.req, turn.ErrorCodeStorageUnavailable, "durable turn did not start")
@@ -1245,6 +1332,7 @@ func (e *Engine) failDurableStart(ctx context.Context, t *turnState, cause error
 	}
 	e.broadcast(t, &t.accepted)
 	e.broadcast(t, terminal)
+	e.publishLiveEvent(terminal)
 	e.closeSubscribers(t)
-	e.releaseTurn(ctx, t)
+	e.releaseTurn(ctx, t, false)
 }
