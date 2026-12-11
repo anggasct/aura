@@ -290,6 +290,18 @@ func TestCompressionProducerResolves(t *testing.T) {
 		t.Errorf("fallback capabilities = %+v", fallbackTarget.Capabilities)
 	}
 
+	defaultCfg := model.Default()
+	defaultCfg.Definitions = map[string]model.Definition{
+		"primary": {Protocol: model.ProtocolOpenAIChatCompat, Model: "default-primary"},
+	}
+	defaultFallback, err := ResolveTargetForTask("compression", defaultCfg, nil)
+	if err != nil {
+		t.Fatalf("expected model.Default() auxiliary routing fallback to primary, got %v", err)
+	}
+	if !defaultFallback.FellBackToPrimary || defaultFallback.Producer.Model != "default-primary" {
+		t.Errorf("defaultFallback = %+v", defaultFallback)
+	}
+
 	explicitMissing := model.Config{
 		Definitions: map[string]model.Definition{
 			"primary": {Protocol: model.ProtocolOpenAIChatCompat, Model: "test-model"},

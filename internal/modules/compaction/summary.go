@@ -3,6 +3,7 @@ package compaction
 import (
 	"cmp"
 	stdcontext "context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -527,8 +528,17 @@ func isCompactionBudgetError(err error) bool {
 		fault.HasCode(err, model.ErrorCodeBudgetExceeded)
 }
 
+func randomInvocationNonce() string {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return hex.EncodeToString(raw[:])
+}
+
 func (s *Service) summarizeWithRetry(ctx stdcontext.Context, invocationKey string, sources []string) (*SummaryContent, Producer, error) {
 	retries := max(s.maxRetries, 0)
+	scopedKey := invocationKey + ":" + randomInvocationNonce()
 	var lastReason string
 	for attempt := 0; attempt <= retries; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -538,7 +548,7 @@ func (s *Service) summarizeWithRetry(ctx stdcontext.Context, invocationKey strin
 		if attempt > 0 && lastReason != "" {
 			prompt = s.prompt + "\n\nPrevious attempt failed validation (" + lastReason + "). Return a shorter valid raw JSON object with concise single-line plain-text entries and no markdown fences, XML/role tags, or control characters."
 		}
-		attemptCtx := usage.WithInvocation(ctx, invocationKey, attempt)
+		attemptCtx := usage.WithInvocation(ctx, scopedKey, attempt)
 		result, err := s.summarizer.Summarize(attemptCtx, &SummarizeRequest{
 			Task:            s.task,
 			Prompt:          prompt,

@@ -105,7 +105,7 @@ func PredicateForRequest(req *llm.LLMRequest) CapabilityPredicate {
 		}
 		if req.Config.ThinkingConfig != nil {
 			tc := req.Config.ThinkingConfig
-			if tc.IncludeThoughts || (tc.ThinkingBudget != nil && *tc.ThinkingBudget > 0) {
+			if tc.IncludeThoughts || (tc.ThinkingBudget != nil && *tc.ThinkingBudget > 0) || normalizedReasoningEffort(tc) != "" {
 				pred.Reasoning = true
 			}
 		}

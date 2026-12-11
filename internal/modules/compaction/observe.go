@@ -31,10 +31,13 @@ type Observation struct {
 type Observer func(ctx stdcontext.Context, observation *Observation)
 
 func (s *Service) observe(ctx stdcontext.Context, observation *Observation) {
-	if s.observer == nil || observation == nil {
+	if observation == nil {
 		return
 	}
 	s.obsMu.Lock()
 	defer s.obsMu.Unlock()
+	if s.observer == nil {
+		return
+	}
 	s.observer(ctx, observation)
 }

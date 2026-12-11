@@ -353,6 +353,18 @@ func TestPredicateForRequestThoughtSuppression(t *testing.T) {
 	if !pred.Reasoning {
 		t.Fatalf("expected Reasoning=true when ThinkingBudget > 0")
 	}
+
+	levelOnly := &llm.LLMRequest{
+		Config: &llm.GenerateContentConfig{
+			ThinkingConfig: &llm.ThinkingConfig{
+				ThinkingLevel: "high",
+			},
+		},
+	}
+	pred = PredicateForRequest(levelOnly)
+	if !pred.Reasoning {
+		t.Fatalf("expected Reasoning=true when ThinkingLevel is explicit")
+	}
 }
 
 func TestFallbackAdapterFallsBackToNonStructuredCandidateWhenNotRequired(t *testing.T) {

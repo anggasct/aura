@@ -223,8 +223,8 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 			return nil, serr
 		}
 		ps := plannedSpan{entryOffset: len(allChunks)}
-		for _, chunk := range split {
-			if req.OnlyFullChunks {
+		for chunkIdx, chunk := range split {
+			if req.OnlyFullChunks && chunkIdx == len(split)-1 {
 				chunkTokens, cerr := sumCounts(counter, eventTexts(chunk))
 				if cerr != nil {
 					return nil, cerr
@@ -282,10 +282,25 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 	totalChunks := len(allChunks)
 	completedChunks := cachedCount
 	failedChunks := 0
-	var progressMu sync.Mutex
+	var (
+		progressMu sync.Mutex
+		emitMu     sync.Mutex
+		lastSent   = -1
+	)
+	emitMonotonic := func(p Progress) {
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		if p.Phase == "summarizing" && p.CompletedChunks < lastSent {
+			return
+		}
+		if p.Phase == "summarizing" {
+			lastSent = p.CompletedChunks
+		}
+		emitProgress(p)
+	}
 
 	if cachedCount < totalChunks {
-		emitProgress(Progress{
+		emitMonotonic(Progress{
 			Phase:           "summarizing",
 			TotalChunks:     totalChunks,
 			CompletedChunks: completedChunks,
@@ -309,7 +324,7 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 			BeforeTokens:    beforeTokens,
 		}
 		progressMu.Unlock()
-		emitProgress(snapshot)
+		emitMonotonic(snapshot)
 	})
 	if rerr != nil {
 		return nil, rerr

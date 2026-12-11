@@ -14,7 +14,7 @@ var (
 	untrustedBracketRe   = regexp.MustCompile(`(?i)\[\s*/?\s*untrusted`)
 	untrustedAngleRe     = regexp.MustCompile(`(?i)<\s*/?\s*(untrusted|transcript_data)`)
 	roleDirectiveTagRe   = regexp.MustCompile(`(?i)<\s*/?\s*(system|assistant|user|developer|tool|tool_call|tool_use|tool_response|function_call|invoke|instructions?|prompt)\b[^>]*>`)
-	chatTemplateMarkerRe = regexp.MustCompile(`(?i)(<\|im_start\|>|<\|im_end\|>|<\|endoftext\|>|\[/?INST\]|(^|\s)###\s*(system|assistant|instruction)\s*:)`)
+	chatTemplateMarkerRe = regexp.MustCompile(`(?i)(<\|im_start\|>|<\|im_end\|>|<\|endoftext\|>|<\|begin_of_text\|>|<\|start_header_id\|>|<\|end_header_id\|>|<\|eot_id\|>|<<\s*/?\s*SYS\s*>>|\[/?INST\]|(^|\s)###\s*(system|assistant|instruction|developer|user|tool)\s*:)`)
 	toolPayloadKeyRe     = regexp.MustCompile(`(?i)"(tool_calls|function_call)"\s*:`)
 )
 
@@ -108,7 +108,7 @@ func hasForbiddenControlOrBidi(value string) bool {
 		if r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == '\u2028' || r == '\u2029' {
 			return true
 		}
-		if (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069') {
+		if (r >= '\u200b' && r <= '\u200f') || (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069') || (r >= '\U000e0001' && r <= '\U000e007f') {
 			return true
 		}
 	}
@@ -137,6 +137,12 @@ func checkEntry(value string) error {
 	}
 	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") && json.Valid([]byte(trimmed)) {
 		return fault.New(ErrorCodeSummaryInvalid, "summary entry carries machine syntax")
+	}
+	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") && json.Valid([]byte(trimmed)) {
+		var items []map[string]any
+		if json.Unmarshal([]byte(trimmed), &items) == nil && len(items) > 0 {
+			return fault.New(ErrorCodeSummaryInvalid, "summary entry carries machine syntax")
+		}
 	}
 	return nil
 }

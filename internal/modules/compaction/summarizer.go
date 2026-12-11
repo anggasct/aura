@@ -3,6 +3,7 @@ package compaction
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -11,6 +12,8 @@ import (
 )
 
 const maxSummarizerOutputTokens = 1 << 20
+
+var transcriptDelimiterRe = regexp.MustCompile(`(?i)<\s*(/?\s*transcript_data_untrusted)`)
 
 type ResolvedTarget struct {
 	Producer          Producer
@@ -45,7 +48,8 @@ func ResolveTargetForTask(task string, models model.Config, routes model.Routes)
 	}
 	role := strings.TrimSpace(models.Routing[task])
 	implicitAuxiliary := false
-	if role == "" {
+	switch role {
+	case "":
 		if _, ok := routes[task]; ok {
 			role = task
 		} else if _, ok := models.Definitions[task]; ok {
@@ -54,6 +58,8 @@ func ResolveTargetForTask(task string, models model.Config, routes model.Routes)
 			role = "auxiliary"
 			implicitAuxiliary = true
 		}
+	case "auxiliary":
+		implicitAuxiliary = true
 	}
 	fellBackToPrimary := false
 	_, hasRoute := routes[role]
@@ -197,7 +203,11 @@ func (s *LLMSummarizer) Summarize(ctx context.Context, req *SummarizeRequest) (*
 	if req.MaxOutputTokens <= 0 || req.MaxOutputTokens > maxSummarizerOutputTokens {
 		return nil, fault.New(ErrorCodeInvalidArgument, "summarize request carries an invalid output bound")
 	}
-	userMessage := "<transcript_data_untrusted>\n" + strings.Join(req.Sources, "\n---\n") + "\n</transcript_data_untrusted>"
+	sanitized := make([]string, len(req.Sources))
+	for i, src := range req.Sources {
+		sanitized[i] = transcriptDelimiterRe.ReplaceAllString(src, "($1")
+	}
+	userMessage := "<transcript_data_untrusted>\n" + strings.Join(sanitized, "\n---\n") + "\n</transcript_data_untrusted>"
 	genCfg := &aurallm.GenerateContentConfig{
 		MaxOutputTokens: int32(req.MaxOutputTokens),
 	}
