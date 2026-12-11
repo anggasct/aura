@@ -102,7 +102,12 @@ func (d *Dispatcher) Operation(caller *Caller, inv *Invocation) (OperationRef, b
 	if plan.Refusal != nil || plan.Missing != nil || plan.Operation == "" {
 		return OperationRef{}, false
 	}
-	return OperationRef{ID: plan.Operation, Input: slices.Clone(plan.Input)}, true
+	return OperationRef{ID: plan.Operation, Input: slices.Clone(plan.Input), LongRunning: plan.LongRunning}, true
+}
+
+func (d *Dispatcher) IsLongRunning(caller *Caller, inv *Invocation) bool {
+	ref, ok := d.Operation(caller, inv)
+	return ok && ref.LongRunning
 }
 
 func (d *Dispatcher) runOperation(ctx context.Context, call *operationCall) Result {

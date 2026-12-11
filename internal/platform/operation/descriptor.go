@@ -76,6 +76,7 @@ type Descriptor struct {
 	Needs                []string
 	Interactive          bool
 	Preview              bool
+	LongRunning          bool
 	Confirmation         OwnerConfirmation
 	ReachesNetwork       bool
 	TaintedGrant         TaintedGrant

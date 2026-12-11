@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -38,6 +39,7 @@ type ModuleDeps struct {
 	Counter     TokenCounter
 	Observer    Observer
 	Logger      *slog.Logger
+	Clock       func() time.Time
 }
 
 type sessionLockEntry struct {
@@ -56,6 +58,12 @@ type Module struct {
 	logger       *slog.Logger
 	lockMu       sync.Mutex
 	sessionLocks map[string]*sessionLockEntry
+	autoMu       sync.Mutex
+	autoQueue    []string
+	autoQueued   map[string]struct{}
+	autoNotify   chan struct{}
+	autoCooldown map[string]time.Time
+	now          func() time.Time
 }
 
 type CompactInput struct {
@@ -187,6 +195,10 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 			events = es.sessions
 		}
 	}
+	nowFn := deps.Clock
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	return &Module{
 		cfg:          deps.Config,
 		policy:       policy,
@@ -196,6 +208,10 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		promptDigest: promptDigestOf(prompt),
 		counter:      deps.Counter,
 		logger:       logger,
+		autoQueued:   map[string]struct{}{},
+		autoNotify:   make(chan struct{}, 1),
+		autoCooldown: map[string]time.Time{},
+		now:          nowFn,
 	}, nil
 }
 

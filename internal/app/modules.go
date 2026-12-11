@@ -247,6 +247,14 @@ func (b *build) buildCompaction(ctx context.Context) error {
 	}
 	b.compaction = mod
 	b.execOpts = append(b.execOpts, harness.WithHistoryCompactor(compactionAdapter{mod: mod}))
+	if b.onServer() && b.cfg.Context.Enabled && b.cfg.Context.AutoCompact.Enabled {
+		if err := b.group.Add(server.Background("compaction_auto", func(runCtx context.Context) {
+			_ = mod.Run(runCtx)
+		})); err != nil {
+			return err
+		}
+		b.outcomeHooks = append(b.outcomeHooks, mod)
+	}
 	return nil
 }
 
@@ -297,10 +305,25 @@ func (a sessionCompactorAdapter) CompactSession(ctx context.Context, req turnops
 			Reason:    "compaction_disabled",
 		}, nil
 	}
+	var onProgress func(compaction.Progress)
+	if req.OnProgress != nil {
+		onProgress = func(p compaction.Progress) {
+			req.OnProgress(turnops.CompactProgress{
+				Phase:           p.Phase,
+				TotalChunks:     p.TotalChunks,
+				CompletedChunks: p.CompletedChunks,
+				CachedChunks:    p.CachedChunks,
+				FailedChunks:    p.FailedChunks,
+				BeforeTokens:    p.BeforeTokens,
+				AfterTokens:     p.AfterTokens,
+			})
+		}
+	}
 	res, err := a.mod.CompactSession(ctx, compaction.ProactiveCompactRequest{
 		SessionID:       req.SessionID,
 		ExcludeTurnID:   req.ExcludeTurnID,
 		KeepRecentTurns: req.KeepRecentTurns,
+		OnProgress:      onProgress,
 	})
 	if err != nil {
 		if fault.HasCode(err, compaction.ErrorCodeSessionNotFound) {

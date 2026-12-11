@@ -123,21 +123,21 @@ func upgradeGatewayWebSocket(ctx context.Context, wsConfig *websocket.Config, ra
 	}
 }
 
-func (a *Adapter) connectLoop(ctx context.Context) error {
+func (a *Adapter) connectLoop(ctx context.Context) {
 	attempt := 0
 	resumeDialFailures := 0
 	lastResumeTarget := ""
 	for {
 		select {
 		case <-ctx.Done():
-			return nil
+			return
 		default:
 		}
 		token, err := a.tokenRef.Resolve()
 		if err != nil {
 			a.logger.WarnContext(ctx, "bot token unavailable", "component", "discord", "account", a.account.Name)
 			if !sleepContext(ctx, a.retryDelay(attempt)) {
-				return nil
+				return
 			}
 			attempt++
 			continue
@@ -173,7 +173,7 @@ func (a *Adapter) connectLoop(ctx context.Context) error {
 			}
 			a.logger.WarnContext(ctx, "gateway dial failed", "component", "discord", "account", a.account.Name, "host", host, "resumed", resume)
 			if !sleepContext(ctx, a.retryDelay(attempt)) {
-				return nil
+				return
 			}
 			attempt++
 			continue
@@ -184,7 +184,7 @@ func (a *Adapter) connectLoop(ctx context.Context) error {
 		conn.closeResumable()
 		select {
 		case <-ctx.Done():
-			return nil
+			return
 		default:
 		}
 		if sessionErr != nil {
@@ -194,7 +194,7 @@ func (a *Adapter) connectLoop(ctx context.Context) error {
 			attempt = 0
 		}
 		if !sleepContext(ctx, a.retryDelay(attempt)) {
-			return nil
+			return
 		}
 		attempt++
 	}
