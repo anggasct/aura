@@ -40,10 +40,17 @@ type SessionStore interface {
 	ListOwnerSessions(ctx context.Context, filter turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error)
 	LatestSessionSequence(ctx context.Context, sessionID string) (uint64, error)
 	ForkSession(ctx context.Context, req *turnstore.ForkRequest) (*turnstore.ForkResult, error)
+	SetSessionDeliveryMode(ctx context.Context, sessionID string, mode turn.DeliveryMode) error
+}
+
+type SubmitResult struct {
+	TurnID  string
+	Steered bool
+	SteerID string
 }
 
 type TurnSubmitter interface {
-	Submit(ctx context.Context, req *turn.TurnRequest) (turnID string, err error)
+	Submit(ctx context.Context, req *turn.TurnRequest) (SubmitResult, error)
 	Cancel(ctx context.Context, sessionID string) (bool, error)
 }
 
@@ -56,6 +63,7 @@ type StreamFrameHandler func(ctx context.Context, dev *appdevice.Device, frame *
 
 type HandlerOptions struct {
 	Config                *Config
+	DefaultDeliveryMode   turn.DeliveryMode
 	Identity              *appdevice.ServerIdentity
 	Store                 *appdevice.Store
 	Sessions              SessionStore
@@ -78,6 +86,7 @@ type HandlerOptions struct {
 
 type Handler struct {
 	cfg                   *Config
+	defaultDeliveryMode   turn.DeliveryMode
 	identity              *appdevice.ServerIdentity
 	store                 *appdevice.Store
 	sessions              SessionStore
@@ -126,6 +135,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 	}
 	return &Handler{
 		cfg:                   opts.Config,
+		defaultDeliveryMode:   turn.ResolveDeliveryMode(turn.DeliveryModeDefault, opts.DefaultDeliveryMode),
 		identity:              opts.Identity,
 		store:                 opts.Store,
 		sessions:              opts.Sessions,
@@ -465,7 +475,27 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 		writeFaultError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, page)
+	type sessionListItem struct {
+		turnstore.SessionSummary
+		DeliveryMode         turn.DeliveryMode `json:"delivery_mode"`
+		DeliveryModeOverride turn.DeliveryMode `json:"delivery_mode_override,omitempty"`
+	}
+	items := make([]sessionListItem, len(page.Sessions))
+	for i := range page.Sessions {
+		override := page.Sessions[i].DeliveryMode
+		items[i] = sessionListItem{
+			SessionSummary:       page.Sessions[i],
+			DeliveryMode:         turn.ResolveDeliveryMode(override, h.defaultDeliveryMode),
+			DeliveryModeOverride: override,
+		}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Sessions   []sessionListItem `json:"sessions"`
+		NextCursor string            `json:"next_cursor,omitempty"`
+	}{
+		Sessions:   items,
+		NextCursor: page.NextCursor,
+	})
 }
 
 func (h *Handler) routeSessions(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tail string) {
@@ -479,12 +509,64 @@ func (h *Handler) routeSessions(w http.ResponseWriter, r *http.Request, dev *app
 	case strings.HasSuffix(tail, "/messages") && r.Method == http.MethodPost:
 		sessionID := strings.TrimSuffix(tail, "/messages")
 		h.handleSendMessage(w, r, dev, sessionID)
+	case strings.HasSuffix(tail, "/mode") && r.Method == http.MethodPatch:
+		sessionID := strings.TrimSuffix(tail, "/mode")
+		h.handleSetSessionMode(w, r, dev, sessionID)
 	case strings.HasSuffix(tail, "/cancel") && r.Method == http.MethodPost:
 		sessionID := strings.TrimSuffix(tail, "/cancel")
 		h.handleCancelSession(w, r, dev, sessionID)
 	default:
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "session endpoint not found")
 	}
+}
+
+func (h *Handler) handleSetSessionMode(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
+	if h.sessions == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
+		return
+	}
+	if turn.IsReservedSessionID(sessionID) {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "internal run sessions do not support delivery mode overrides")
+		return
+	}
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	rawMode := strings.TrimSpace(body.Mode)
+	if rawMode == "" {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "mode must be one of queue, steer, interrupt, or default")
+		return
+	}
+	parsed, ok := turn.ParseSessionDeliveryMode(rawMode)
+	if !ok {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "mode must be one of queue, steer, interrupt, or default")
+		return
+	}
+	sess, err := h.ensureOwnerAppSession(r.Context(), sessionID, dev.OwnerID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if err := h.sessions.SetSessionDeliveryMode(r.Context(), sess.ID, parsed); err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		SessionID       string            `json:"session_id"`
+		EffectiveMode   turn.DeliveryMode `json:"effective_mode"`
+		SessionOverride turn.DeliveryMode `json:"session_override"`
+		DefaultMode     turn.DeliveryMode `json:"default_mode"`
+		Updated         bool              `json:"updated"`
+	}{
+		SessionID:       sess.ID,
+		EffectiveMode:   turn.ResolveDeliveryMode(parsed, h.defaultDeliveryMode),
+		SessionOverride: parsed,
+		DefaultMode:     h.defaultDeliveryMode,
+		Updated:         true,
+	})
 }
 
 func (h *Handler) handleListSessionEvents(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
@@ -595,20 +677,20 @@ type sendMessagePayload struct {
 	TierHint      string   `json:"tier_hint,omitempty"`
 }
 
-func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, sessionID, idempotencyKey string, body *sendMessagePayload) (turnID, resolvedSessionID string, err error) {
+func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, sessionID, idempotencyKey string, body *sendMessagePayload) (res SubmitResult, resolvedSessionID string, err error) {
 	if h.turns == nil {
-		return "", "", fault.New(ErrorCodeUnavailable, "turn runtime is unavailable")
+		return SubmitResult{}, "", fault.New(ErrorCodeUnavailable, "turn runtime is unavailable")
 	}
 	if body == nil {
-		return "", "", invalidArg("message body is required")
+		return SubmitResult{}, "", invalidArg("message body is required")
 	}
 	tierHint, validTier := runtimeingress.ParseTierHint(body.TierHint)
 	if !validTier {
-		return "", "", invalidArg("invalid tier_hint")
+		return SubmitResult{}, "", invalidArg("invalid tier_hint")
 	}
 	sess, err := h.ensureOwnerAppSession(ctx, sessionID, dev.OwnerID)
 	if err != nil {
-		return "", "", err
+		return SubmitResult{}, "", err
 	}
 
 	parts := make([]runtimeingress.InputPart, 0, 1+len(body.AttachmentIDs))
@@ -621,31 +703,31 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 			continue
 		}
 		if h.attachments == nil || h.attachments.Store == nil {
-			return "", "", fault.New(ErrorCodeUnavailable, "attachment store is unavailable")
+			return SubmitResult{}, "", fault.New(ErrorCodeUnavailable, "attachment store is unavailable")
 		}
 		rec, found, getErr := h.attachments.Store.GetAttachmentUploadByArtifactID(ctx, sess.ID, attID)
 		if getErr != nil {
-			return "", "", getErr
+			return SubmitResult{}, "", getErr
 		}
 		if !found {
-			return "", "", fault.New(ErrorCodeNotFound, "attachment not found in session: "+attID)
+			return SubmitResult{}, "", fault.New(ErrorCodeNotFound, "attachment not found in session: "+attID)
 		}
 		part, unmarshalErr := decodeInputPart(rec.PartJSON)
 		if unmarshalErr != nil {
-			return "", "", fmt.Errorf("decode attachment part: %w", unmarshalErr)
+			return SubmitResult{}, "", fmt.Errorf("decode attachment part: %w", unmarshalErr)
 		}
 		parts = append(parts, part)
 	}
 	if len(parts) == 0 {
-		return "", "", invalidArg("text or attachment_ids is required")
+		return SubmitResult{}, "", invalidArg("text or attachment_ids is required")
 	}
 
 	var randBuf [12]byte
 	if _, err := rand.Read(randBuf[:]); err != nil {
-		return "", "", err
+		return SubmitResult{}, "", err
 	}
 	reqTurnID := "appturn_" + strings.ToLower(idBase32.EncodeToString(randBuf[:]))
-	submittedID, err := h.turns.Submit(ctx, &turn.TurnRequest{
+	submitted, err := h.turns.Submit(ctx, &turn.TurnRequest{
 		TurnID:         reqTurnID,
 		SessionID:      sess.ID,
 		PrincipalID:    dev.OwnerID,
@@ -658,9 +740,9 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 		StreamPartial:  true,
 	})
 	if err != nil {
-		return "", "", err
+		return SubmitResult{}, "", err
 	}
-	return submittedID, sess.ID, nil
+	return submitted, sess.ID, nil
 }
 
 func (h *Handler) handleSendMessage(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
@@ -668,7 +750,7 @@ func (h *Handler) handleSendMessage(w http.ResponseWriter, r *http.Request, dev 
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
-	turnID, resolvedSess, err := h.submitAppMessage(r.Context(), dev, sessionID, r.Header.Get("Idempotency-Key"), &body)
+	submitted, resolvedSess, err := h.submitAppMessage(r.Context(), dev, sessionID, r.Header.Get("Idempotency-Key"), &body)
 	if err != nil {
 		writeFaultError(w, err)
 		return
@@ -677,10 +759,14 @@ func (h *Handler) handleSendMessage(w http.ResponseWriter, r *http.Request, dev 
 		TurnID    string `json:"turn_id"`
 		SessionID string `json:"session_id"`
 		State     string `json:"state"`
+		Steered   bool   `json:"steered,omitempty"`
+		SteerID   string `json:"steer_id,omitempty"`
 	}{
-		TurnID:    turnID,
+		TurnID:    submitted.TurnID,
 		SessionID: resolvedSess,
 		State:     "accepted",
+		Steered:   submitted.Steered,
+		SteerID:   submitted.SteerID,
 	})
 }
 

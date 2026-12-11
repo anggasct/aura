@@ -14,6 +14,7 @@ const (
 	OperationTranscript = "sessions.transcript"
 	OperationExport     = "sessions.export"
 	OperationCompact    = "sessions.compact"
+	OperationMode       = "sessions.mode"
 )
 
 func int64Ptr(v int64) *int64 {
@@ -129,6 +130,32 @@ func Catalog() operation.Catalog {
 				Output: fieldsOutput(operation.OutputRecord,
 					"session_id", "compacted", "before_tokens", "after_tokens",
 					"summaries_written", "covered_through_sequence", "degraded", "reason",
+				),
+			},
+			{
+				ID:          OperationMode,
+				Summary:     "Inspect or switch the turn delivery mode of a session",
+				Description: "Inspect or update a session's durable turn delivery mode (queue, steer, interrupt, or default to inherit runtime.delivery_mode).",
+				Exposure:    operation.ExposureOwner,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitTransactional,
+				Params: []operation.Param{
+					{
+						Name:     "mode",
+						Kind:     operation.KindEnum,
+						Position: 1,
+						Enum: []operation.EnumValue{
+							{Value: "queue"},
+							{Value: "steer"},
+							{Value: "interrupt"},
+							{Value: "default"},
+						},
+						Summary: "delivery mode override (queue, steer, interrupt, or default; omit to inspect)",
+					},
+					{Name: "session", Kind: operation.KindString, MaxLength: 256, Summary: "session id (defaults to active session in chat)"},
+				},
+				Output: fieldsOutput(operation.OutputRecord,
+					"session_id", "effective_mode", "session_override", "default_mode", "updated",
 				),
 			},
 		},

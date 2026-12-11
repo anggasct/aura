@@ -36,11 +36,11 @@ type e2eTurnSubmitter struct {
 	submits []turn.TurnRequest
 }
 
-func (s *e2eTurnSubmitter) Submit(_ context.Context, req *turn.TurnRequest) (string, error) {
+func (s *e2eTurnSubmitter) Submit(_ context.Context, req *turn.TurnRequest) (appchannel.SubmitResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.submits = append(s.submits, *req)
-	return "turn_e2e_1", nil
+	return appchannel.SubmitResult{TurnID: "turn_e2e_1"}, nil
 }
 
 func (s *e2eTurnSubmitter) Cancel(context.Context, string) (bool, error) {

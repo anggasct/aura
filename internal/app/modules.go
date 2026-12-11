@@ -4348,6 +4348,10 @@ func (a *appSessionStoreAdapter) LatestSessionSequence(ctx context.Context, sess
 	return a.ts.LatestSessionSequence(ctx, sessionID)
 }
 
+func (a *appSessionStoreAdapter) SetSessionDeliveryMode(ctx context.Context, sessionID string, mode turn.DeliveryMode) error {
+	return a.ts.SetSessionDeliveryMode(ctx, sessionID, mode)
+}
+
 func (a *appSessionStoreAdapter) ForkSession(ctx context.Context, req *turnstore.ForkRequest) (*turnstore.ForkResult, error) {
 	return turnstore.ForkSession(ctx, a.db, req)
 }
@@ -4374,12 +4378,12 @@ type appTurnSubmitter struct {
 	logger *slog.Logger
 }
 
-func (s *appTurnSubmitter) Submit(ctx context.Context, req *turn.TurnRequest) (string, error) {
+func (s *appTurnSubmitter) Submit(ctx context.Context, req *turn.TurnRequest) (appchannel.SubmitResult, error) {
 	if s == nil || s.engine == nil || req == nil {
-		return "", fault.New(ErrorCodeInvalidArgument, "app turn submitter is not configured")
+		return appchannel.SubmitResult{}, fault.New(ErrorCodeInvalidArgument, "app turn submitter is not configured")
 	}
 	type admitOutcome struct {
-		turnID string
+		result appchannel.SubmitResult
 		err    error
 	}
 	acceptedCh := make(chan admitOutcome, 1)
@@ -4409,7 +4413,17 @@ func (s *appTurnSubmitter) Submit(ctx context.Context, req *turn.TurnRequest) (s
 				return
 			}
 			if !signalled {
-				acceptedCh <- admitOutcome{turnID: cmp.Or(ev.TurnID, req.TurnID)}
+				res := appchannel.SubmitResult{TurnID: cmp.Or(ev.TurnID, req.TurnID)}
+				if ev.Kind == turn.EventKindTurnSteered {
+					res.Steered = true
+					if sp, ok := turn.DecodeSteerPayload(ev.Payload); ok {
+						res.SteerID = sp.SteerID
+						if sp.TargetTurnID != "" {
+							res.TurnID = sp.TargetTurnID
+						}
+					}
+				}
+				acceptedCh <- admitOutcome{result: res}
 				signalled = true
 			}
 			if s.hub != nil && ev.Kind == turn.EventKindModelDelta {
@@ -4424,18 +4438,18 @@ func (s *appTurnSubmitter) Submit(ctx context.Context, req *turn.TurnRequest) (s
 			}
 		}
 		if !signalled {
-			acceptedCh <- admitOutcome{turnID: req.TurnID}
+			acceptedCh <- admitOutcome{result: appchannel.SubmitResult{TurnID: req.TurnID}}
 		}
 	}()
 	select {
 	case out := <-acceptedCh:
 		if out.err != nil {
-			return "", out.err
+			return appchannel.SubmitResult{}, out.err
 		}
-		return out.turnID, nil
+		return out.result, nil
 	case <-ctx.Done():
 		cancelRun()
-		return "", ctx.Err()
+		return appchannel.SubmitResult{}, ctx.Err()
 	}
 }
 
@@ -4606,6 +4620,7 @@ func buildAppChannel(
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
 			Config:                settings,
+			DefaultDeliveryMode:   cfg.Runtime.DeliveryMode,
 			Identity:              identity,
 			Store:                 store,
 			Sessions:              &appSessionStoreAdapter{db: db, ss: turnstore.NewSessionService(db), ts: turnstore.NewTurnStore(db)},

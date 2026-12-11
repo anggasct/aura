@@ -34,7 +34,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - proactive: Manage proactive checks, briefs, triggers, and budget: status, configure?, budget?, trigger-add?, trigger-list, trigger-update?, suppress?, runs, run?
 - profile: Inspect and manage the learned owner profile: accept^, consolidate (owner), date^, entities, forget^, list, query, reject?, review (owner), set^, show, timeline
 - security: Manage owner approval and sandbox modes: status (owner), approval (owner), sandbox (owner), reset (owner)
-- sessions: Fork, replay, compact, and export durable sessions: fork (host), replay (host), transcript (host), export (host), compact?
+- sessions: Fork, replay, compact, and export durable sessions: fork (host), replay (host), transcript (host), export (host), compact?, mode (owner)
 - skills: Inspect and review agent skills: accept^, create?, disable?, doctor, install (owner), list, reject?, review, search, show, validate
 - staff: Delegate tasks to specialist personas and manage clarifications: specialists, delegate?, list, cancel?, answer
 - storage: SQLite storage, backup, and reconciliation operations: backup (host), gc (host), reconcile, restore (host), upgrade (host), verify (host)

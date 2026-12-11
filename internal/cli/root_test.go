@@ -65,7 +65,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"proactive":   {"budget", "configure", "run", "runs", "status", "suppress", "trigger-add", "trigger-list", "trigger-update"},
 		"profile":     {"accept", "consolidate", "date", "entities", "forget", "list", "query", "reject", "review", "set", "show", "timeline"},
 		"security":    {"approval", "reset", "sandbox", "status"},
-		"sessions":    {"compact", "export", "fork", "replay", "transcript"},
+		"sessions":    {"compact", "export", "fork", "mode", "replay", "transcript"},
 		"skills":      {"accept", "create", "disable", "doctor", "install", "list", "reject", "review", "search", "show", "validate"},
 		"staff":       {"answer", "cancel", "list", "specialists"},
 		"storage":     {"backup", "gc", "reconcile", "restore", "upgrade", "verify"},
