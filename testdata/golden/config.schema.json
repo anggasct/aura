@@ -1551,6 +1551,34 @@
             },
             "max_output_tokens": {
               "type": "integer"
+            },
+            "max_concurrency": {
+              "type": "integer"
+            },
+            "max_retries": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
+        },
+        "auto_compact": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "min_uncompacted_tokens": {
+              "type": "integer"
+            },
+            "workers": {
+              "type": "integer"
+            },
+            "queue_capacity": {
+              "type": "integer"
+            },
+            "failure_cooldown": {
+              "type": "string",
+              "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
             }
           },
           "additionalProperties": false

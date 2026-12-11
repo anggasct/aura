@@ -18,8 +18,19 @@ import (
 const openAIResponsesDefaultBaseURL = "https://api.openai.com"
 
 type openAIResponsesCodec struct {
-	detail        string
-	deferredTools bool
+	detail           string
+	deferredTools    bool
+	structuredOutput bool
+	reasoning        bool
+	capSet           bool
+}
+
+func (c openAIResponsesCodec) supportsStructuredOutput() bool {
+	return !c.capSet || c.structuredOutput
+}
+
+func (c openAIResponsesCodec) supportsReasoning() bool {
+	return !c.capSet || c.reasoning
 }
 
 func (c openAIResponsesCodec) protocol() string { return "openai_responses" }
@@ -29,7 +40,7 @@ func (openAIResponsesCodec) endpoint(baseURL string, req *llm.LLMRequest, stream
 }
 
 func (c openAIResponsesCodec) buildRequest(ctx context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
-	return buildOpenAIResponsesRequest(ctx, req, stream, c.deferredTools)
+	return buildOpenAIResponsesRequest(ctx, req, stream, c.deferredTools, c.supportsStructuredOutput(), c.supportsReasoning())
 }
 
 func (c openAIResponsesCodec) decodeResponse(ctx context.Context, body []byte) (*llm.LLMResponse, error) {
@@ -112,20 +123,41 @@ func (a *OpenAIResponsesAdapter) withDeferredTools(enabled bool) *OpenAIResponse
 	return a
 }
 
+func (a *OpenAIResponsesAdapter) withCapabilities(caps Capabilities) *OpenAIResponsesAdapter {
+	a.core.withCapabilities(caps)
+	if codec, ok := a.core.codec.(openAIResponsesCodec); ok {
+		codec.structuredOutput = caps.StructuredOutput
+		codec.reasoning = caps.Reasoning
+		codec.capSet = true
+		a.core.codec = codec
+	}
+	return a
+}
+
 func (a *OpenAIResponsesAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	return a.core.GenerateContent(ctx, req, stream)
 }
 
+type openAIResponsesTextFormat struct {
+	Format map[string]any `json:"format,omitempty"`
+}
+
+type openAIResponsesReasoning struct {
+	Effort string `json:"effort,omitempty"`
+}
+
 type openAIResponsesRequest struct {
-	Model           string                 `json:"model"`
-	Instructions    string                 `json:"instructions,omitempty"`
-	Input           []openAIResponsesInput `json:"input,omitempty"`
-	Stream          bool                   `json:"stream,omitempty"`
-	Tools           []openAIResponsesTool  `json:"tools,omitempty"`
-	MaxOutputTokens int32                  `json:"max_output_tokens,omitempty"`
-	Temperature     *float32               `json:"temperature,omitempty"`
-	TopP            *float32               `json:"top_p,omitempty"`
-	Stop            []string               `json:"stop,omitempty"`
+	Model           string                     `json:"model"`
+	Instructions    string                     `json:"instructions,omitempty"`
+	Input           []openAIResponsesInput     `json:"input,omitempty"`
+	Stream          bool                       `json:"stream,omitempty"`
+	Tools           []openAIResponsesTool      `json:"tools,omitempty"`
+	MaxOutputTokens int32                      `json:"max_output_tokens,omitempty"`
+	Temperature     *float32                   `json:"temperature,omitempty"`
+	TopP            *float32                   `json:"top_p,omitempty"`
+	Stop            []string                   `json:"stop,omitempty"`
+	Text            *openAIResponsesTextFormat `json:"text,omitempty"`
+	Reasoning       *openAIResponsesReasoning  `json:"reasoning,omitempty"`
 }
 
 type openAIResponsesInput struct {
@@ -156,7 +188,15 @@ type openAIResponsesTool struct {
 	DeferLoading bool            `json:"defer_loading,omitempty"`
 }
 
-func buildOpenAIResponsesRequest(ctx context.Context, req *llm.LLMRequest, stream, deferredEnabled bool) ([]byte, error) {
+func buildOpenAIResponsesRequest(ctx context.Context, req *llm.LLMRequest, stream, deferredEnabled bool, capFlags ...bool) ([]byte, error) {
+	structuredOutput := true
+	reasoning := true
+	if len(capFlags) > 0 {
+		structuredOutput = capFlags[0]
+	}
+	if len(capFlags) > 1 {
+		reasoning = capFlags[1]
+	}
 	deferred, catalog := activeDeferredTools(ctx, req, deferredEnabled)
 	body := openAIResponsesRequest{Model: req.Model, Stream: stream}
 	if req.Config != nil {
@@ -164,6 +204,31 @@ func buildOpenAIResponsesRequest(ctx context.Context, req *llm.LLMRequest, strea
 		body.Temperature = req.Config.Temperature
 		body.TopP = req.Config.TopP
 		body.Stop = req.Config.StopSequences
+		if structuredOutput {
+			if req.Config.ResponseJsonSchema != nil {
+				body.Text = &openAIResponsesTextFormat{
+					Format: map[string]any{
+						"type":   "json_schema",
+						"name":   "structured_output",
+						"strict": true,
+						"schema": req.Config.ResponseJsonSchema,
+					},
+				}
+			} else if strings.EqualFold(req.Config.ResponseMIMEType, "application/json") && requestMentionsJSON(req) {
+				body.Text = &openAIResponsesTextFormat{
+					Format: map[string]any{"type": "json_object"},
+				}
+			}
+		}
+		if reasoning && req.Config.ThinkingConfig != nil {
+			effort := normalizedReasoningEffort(req.Config.ThinkingConfig)
+			if effort == "" && !req.Config.ThinkingConfig.IncludeThoughts && req.Config.ThinkingConfig.ThinkingBudget != nil && *req.Config.ThinkingConfig.ThinkingBudget == 0 {
+				effort = "low"
+			}
+			if effort != "" {
+				body.Reasoning = &openAIResponsesReasoning{Effort: effort}
+			}
+		}
 		if req.Config.SystemInstruction != nil {
 			body.Instructions = contentText(req.Config.SystemInstruction)
 		}

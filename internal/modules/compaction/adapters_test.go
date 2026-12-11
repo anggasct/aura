@@ -276,11 +276,51 @@ func TestLLMSummarizerRefusesInvalidArgs(t *testing.T) {
 func TestCompressionProducerResolves(t *testing.T) {
 	unrouted := model.Config{
 		Definitions: map[string]model.Definition{
-			"primary": {Protocol: model.ProtocolOpenAIChatCompat, Model: "test-model"},
+			"primary": {Protocol: model.ProtocolOpenAIChatCompat, Model: "test-model", Capabilities: model.Capabilities{StructuredOutput: true, Reasoning: true}},
 		},
 	}
-	if _, err := ResolveProducer(unrouted, nil); err == nil {
-		t.Errorf("expected missing route rejection")
+	fallbackTarget, err := ResolveTargetForTask("compression", unrouted, nil)
+	if err != nil {
+		t.Fatalf("expected implicit auxiliary fallback to primary, got %v", err)
+	}
+	if !fallbackTarget.FellBackToPrimary || fallbackTarget.Producer.Model != "test-model" || fallbackTarget.DefinitionID != "primary" {
+		t.Errorf("fallbackTarget = %+v", fallbackTarget)
+	}
+	if !fallbackTarget.Capabilities.StructuredOutput || !fallbackTarget.Capabilities.Reasoning {
+		t.Errorf("fallback capabilities = %+v", fallbackTarget.Capabilities)
+	}
+
+	defaultCfg := model.Default()
+	defaultCfg.Definitions = map[string]model.Definition{
+		"primary": {Protocol: model.ProtocolOpenAIChatCompat, Model: "default-primary"},
+	}
+	defaultFallback, err := ResolveTargetForTask("compression", defaultCfg, nil)
+	if err != nil {
+		t.Fatalf("expected model.Default() auxiliary routing fallback to primary, got %v", err)
+	}
+	if !defaultFallback.FellBackToPrimary || defaultFallback.Producer.Model != "default-primary" {
+		t.Errorf("defaultFallback = %+v", defaultFallback)
+	}
+
+	explicitMissing := model.Config{
+		Definitions: map[string]model.Definition{
+			"primary": {Protocol: model.ProtocolOpenAIChatCompat, Model: "test-model"},
+		},
+		Routing: map[string]string{
+			"compression": "custom_missing",
+		},
+	}
+	if _, err := ResolveProducer(explicitMissing, nil); err == nil {
+		t.Errorf("expected explicit missing route rejection")
+	}
+
+	noPrimary := model.Config{
+		Definitions: map[string]model.Definition{
+			"other": {Protocol: model.ProtocolOpenAIChatCompat, Model: "test-model"},
+		},
+	}
+	if _, err := ResolveProducer(noPrimary, nil); err == nil {
+		t.Errorf("expected missing route rejection when neither auxiliary nor primary exists")
 	}
 	if _, err := ResolveProducer(unrouted, model.Routes{"auxiliary": {}}); err == nil {
 		t.Errorf("expected empty route candidate rejection")
@@ -290,20 +330,27 @@ func TestCompressionProducerResolves(t *testing.T) {
 	}
 	routed := model.Config{
 		Definitions: map[string]model.Definition{
-			"primary": {Protocol: model.ProtocolOpenAIChatCompat, Model: "test-model"},
+			"primary": {Protocol: model.ProtocolOpenAIChatCompat, Model: "test-model", Capabilities: model.Capabilities{StructuredOutput: true, Reasoning: true}},
+			"plain":   {Protocol: model.ProtocolOpenAIChatCompat, Model: "plain-model", Capabilities: model.Capabilities{StructuredOutput: false, Reasoning: false}},
 		},
 		Routing: map[string]string{
 			"compression": "primary",
 		},
 	}
 	routes := model.Routes{
-		"primary": {Candidates: []string{"primary"}},
+		"primary": {Candidates: []string{"primary", "plain"}},
 	}
-	producer, err := ResolveProducer(routed, routes)
+	target, err := ResolveTargetForTask("compression", routed, routes)
 	if err != nil {
-		t.Fatalf("ResolveProducer: %v", err)
+		t.Fatalf("ResolveTargetForTask: %v", err)
 	}
-	if producer.Model != "test-model" || producer.Provider != model.ProtocolOpenAIChatCompat {
-		t.Errorf("producer = %+v", producer)
+	if target.Producer.Model != "test-model" || target.Producer.Provider != model.ProtocolOpenAIChatCompat {
+		t.Errorf("producer = %+v", target.Producer)
+	}
+	if target.Capabilities.StructuredOutput {
+		t.Errorf("expected route-intersected StructuredOutput=false when second candidate lacks it")
+	}
+	if !target.Capabilities.Reasoning {
+		t.Errorf("expected Reasoning=true when primary candidate supports reasoning")
 	}
 }

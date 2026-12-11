@@ -35,6 +35,15 @@ func TestCompactionConfigValidate(t *testing.T) {
 				Task:            "compression",
 				MaxSourceTokens: 1,
 				MaxOutputTokens: 1,
+				MaxConcurrency:  1,
+				MaxRetries:      0,
+			},
+			AutoCompact: AutoCompactConfig{
+				Enabled:              false,
+				MinUncompactedTokens: 0,
+				Workers:              1,
+				QueueCapacity:        1,
+				FailureCooldown:      0,
 			},
 		}
 		if err := cfg.Validate(); err != nil {
@@ -98,6 +107,46 @@ func TestCompactionConfigValidate(t *testing.T) {
 		"zero summary max_output_tokens": {
 			mutate:   func(c *Config) { c.Summary.MaxOutputTokens = 0 },
 			wantPath: "summary.max_output_tokens",
+		},
+		"zero summary max_concurrency": {
+			mutate:   func(c *Config) { c.Summary.MaxConcurrency = 0 },
+			wantPath: "summary.max_concurrency",
+		},
+		"excessive summary max_concurrency": {
+			mutate:   func(c *Config) { c.Summary.MaxConcurrency = 9 },
+			wantPath: "summary.max_concurrency",
+		},
+		"negative summary max_retries": {
+			mutate:   func(c *Config) { c.Summary.MaxRetries = -1 },
+			wantPath: "summary.max_retries",
+		},
+		"excessive summary max_retries": {
+			mutate:   func(c *Config) { c.Summary.MaxRetries = 3 },
+			wantPath: "summary.max_retries",
+		},
+		"negative auto_compact min_uncompacted_tokens": {
+			mutate:   func(c *Config) { c.AutoCompact.MinUncompactedTokens = -1 },
+			wantPath: "auto_compact.min_uncompacted_tokens",
+		},
+		"zero auto_compact workers": {
+			mutate:   func(c *Config) { c.AutoCompact.Workers = 0 },
+			wantPath: "auto_compact.workers",
+		},
+		"excessive auto_compact workers": {
+			mutate:   func(c *Config) { c.AutoCompact.Workers = 5 },
+			wantPath: "auto_compact.workers",
+		},
+		"zero auto_compact queue_capacity": {
+			mutate:   func(c *Config) { c.AutoCompact.QueueCapacity = 0 },
+			wantPath: "auto_compact.queue_capacity",
+		},
+		"excessive auto_compact queue_capacity": {
+			mutate:   func(c *Config) { c.AutoCompact.QueueCapacity = 1025 },
+			wantPath: "auto_compact.queue_capacity",
+		},
+		"negative auto_compact failure_cooldown": {
+			mutate:   func(c *Config) { c.AutoCompact.FailureCooldown = -1 },
+			wantPath: "auto_compact.failure_cooldown",
 		},
 	}
 

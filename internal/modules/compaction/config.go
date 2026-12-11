@@ -3,24 +3,36 @@ package compaction
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 )
 
 type Config struct {
-	Enabled                    bool          `json:"enabled"`
-	RecentCompleteTurns        int           `json:"recent_complete_turns"`
-	SafetyMarginTokens         int           `json:"safety_margin_tokens"`
-	ConservativeEstimatorRatio float64       `json:"conservative_estimator_ratio"`
-	HighWaterRatio             float64       `json:"high_water_ratio"`
-	MaxToolExcerptBytes        int           `json:"max_tool_excerpt_bytes"`
-	Summary                    SummaryConfig `json:"summary"`
+	Enabled                    bool              `json:"enabled"`
+	RecentCompleteTurns        int               `json:"recent_complete_turns"`
+	SafetyMarginTokens         int               `json:"safety_margin_tokens"`
+	ConservativeEstimatorRatio float64           `json:"conservative_estimator_ratio"`
+	HighWaterRatio             float64           `json:"high_water_ratio"`
+	MaxToolExcerptBytes        int               `json:"max_tool_excerpt_bytes"`
+	Summary                    SummaryConfig     `json:"summary"`
+	AutoCompact                AutoCompactConfig `json:"auto_compact"`
 }
 
 type SummaryConfig struct {
 	Task            string `json:"task"`
 	MaxSourceTokens int    `json:"max_source_tokens"`
 	MaxOutputTokens int    `json:"max_output_tokens"`
+	MaxConcurrency  int    `json:"max_concurrency"`
+	MaxRetries      int    `json:"max_retries"`
+}
+
+type AutoCompactConfig struct {
+	Enabled              bool               `json:"enabled"`
+	MinUncompactedTokens int                `json:"min_uncompacted_tokens"`
+	Workers              int                `json:"workers"`
+	QueueCapacity        int                `json:"queue_capacity"`
+	FailureCooldown      configkit.Duration `json:"failure_cooldown"`
 }
 
 func Default() Config {
@@ -35,6 +47,15 @@ func Default() Config {
 			Task:            "compression",
 			MaxSourceTokens: 32768,
 			MaxOutputTokens: 2048,
+			MaxConcurrency:  4,
+			MaxRetries:      1,
+		},
+		AutoCompact: AutoCompactConfig{
+			Enabled:              true,
+			MinUncompactedTokens: 0,
+			Workers:              1,
+			QueueCapacity:        64,
+			FailureCooldown:      configkit.Duration(5 * time.Minute),
 		},
 	}
 }
@@ -70,6 +91,24 @@ func (c *Config) Validate() error {
 	}
 	if c.Summary.MaxOutputTokens <= 0 {
 		problems = append(problems, configkit.Invalid("summary.max_output_tokens", "must be positive"))
+	}
+	if c.Summary.MaxConcurrency < 1 || c.Summary.MaxConcurrency > 8 {
+		problems = append(problems, configkit.Invalid("summary.max_concurrency", "must be in [1,8]"))
+	}
+	if c.Summary.MaxRetries < 0 || c.Summary.MaxRetries > 2 {
+		problems = append(problems, configkit.Invalid("summary.max_retries", "must be in [0,2]"))
+	}
+	if c.AutoCompact.MinUncompactedTokens < 0 {
+		problems = append(problems, configkit.Invalid("auto_compact.min_uncompacted_tokens", "must not be negative"))
+	}
+	if c.AutoCompact.Workers < 1 || c.AutoCompact.Workers > 4 {
+		problems = append(problems, configkit.Invalid("auto_compact.workers", "must be in [1,4]"))
+	}
+	if c.AutoCompact.QueueCapacity < 1 || c.AutoCompact.QueueCapacity > 1024 {
+		problems = append(problems, configkit.Invalid("auto_compact.queue_capacity", "must be in [1,1024]"))
+	}
+	if c.AutoCompact.FailureCooldown < 0 {
+		problems = append(problems, configkit.Invalid("auto_compact.failure_cooldown", "must not be negative"))
 	}
 	return errors.Join(problems...)
 }

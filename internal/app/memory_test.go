@@ -422,7 +422,7 @@ func TestBuildMemoryWiresCompactionLiveWindow(t *testing.T) {
 	seedDoc("mem-compacted-live-6", "sess-compacted", 6, "deployment active tail six must stay excluded")
 
 	for i, endSeq := range []uint64{2, 4} {
-		payload := json.RawMessage(`{"source":{"start_sequence":1,"end_sequence":` + strconv.FormatUint(endSeq, 10) + `,"event_ids":[],"digest":"d"},"producer":{"provider":"p","model":"m","prompt_version":"v1","prompt_digest":"d"},"tokens":{"source":10,"summary":5,"accounting":"exact"},"trust":"derived_untrusted","summary":{"goals":[],"decisions":[],"constraints":[],"open_work":[],"facts":[]},"generated_at":"2026-11-29T00:00:00Z","kind":"` + compaction.SummaryKind + `","schema_version":1}`)
+		payload := json.RawMessage(`{"source":{"start_sequence":1,"end_sequence":` + strconv.FormatUint(endSeq, 10) + `,"event_ids":[],"digest":"d"},"producer":{"provider":"p","model":"m","prompt_version":"v2","prompt_digest":"d"},"tokens":{"source":10,"summary":5,"accounting":"exact"},"trust":"derived_untrusted","summary":{"goals":[],"decisions":[],"constraints":[],"open_work":[],"facts":[]},"generated_at":"2026-11-29T00:00:00Z","kind":"` + compaction.SummaryKind + `","schema_version":1}`)
 		if _, err := events.AppendSequenced(ctx, "sess-compacted", &turn.Event{
 			ID:            "ev-comp-" + strconv.Itoa(i+1),
 			SessionID:     "sess-compacted",

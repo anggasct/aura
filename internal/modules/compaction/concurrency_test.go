@@ -9,7 +9,7 @@ import (
 
 func TestConcurrentResolveSingleLogicalResult(t *testing.T) {
 	store := newFakeSummaryStore()
-	service, err := NewService(&fakeSummarizer{text: validSummaryJSON(), producer: testProducer()}, store, "compression", "v1", 32768, 2048, exactCounter{}, nil)
+	service, err := NewService(&fakeSummarizer{text: validSummaryJSON(), producer: testProducer()}, store, "compression", "v2", 32768, 2048, exactCounter{}, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestConcurrentPlanSelectDeterministic(t *testing.T) {
 func TestRestartReusesStoredSummaries(t *testing.T) {
 	store := newFakeSummaryStore()
 	firstCalls := &fakeSummarizer{text: validSummaryJSON(), producer: testProducer()}
-	first, err := NewService(firstCalls, store, "compression", "v1", 32768, 2048, exactCounter{}, nil)
+	first, err := NewService(firstCalls, store, "compression", "v2", 32768, 2048, exactCounter{}, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestRestartReusesStoredSummaries(t *testing.T) {
 		t.Fatalf("first: %v", err)
 	}
 	secondCalls := &fakeSummarizer{text: validSummaryJSON(), producer: testProducer()}
-	second, err := NewService(secondCalls, store, "compression", "v1", 32768, 2048, exactCounter{}, nil)
+	second, err := NewService(secondCalls, store, "compression", "v2", 32768, 2048, exactCounter{}, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

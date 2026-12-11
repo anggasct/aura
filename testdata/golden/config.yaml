@@ -222,6 +222,14 @@ context:
     task: compression
     max_source_tokens: 32768
     max_output_tokens: 2048
+    max_concurrency: 4
+    max_retries: 1
+  auto_compact:
+    enabled: true
+    min_uncompacted_tokens: 0
+    workers: 1
+    queue_capacity: 64
+    failure_cooldown: 5m0s
 profile:
   enabled: true
   embedding_enabled: false
