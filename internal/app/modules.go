@@ -8134,7 +8134,7 @@ func (b *durableApprovalBridge) OpenCard(ctx context.Context, req *toolbroker.Du
 	if card == nil {
 		return toolbroker.DurableApprovalOpenResult{}, fault.New(toolbroker.ResultUntrustedInputNoApprover, "no durable approval channel is available")
 	}
-	b.recordAndFanoutOpenedCard(ctx, card)
+	b.recordAndFanoutOpenedCard(ctx, card, shouldFanoutApprovalSiblings(effOrigin))
 	return toolbroker.DurableApprovalOpenResult{
 		TokenID:    card.TokenID,
 		ApprovalID: card.ApprovalID,
@@ -8148,10 +8148,26 @@ func (b *durableApprovalBridge) NotifyExternalCardOpened(ctx context.Context, ca
 	if b == nil || card == nil {
 		return
 	}
-	b.recordAndFanoutOpenedCard(ctx, card)
+	b.recordAndFanoutOpenedCard(ctx, card, true)
 }
 
-func (b *durableApprovalBridge) recordAndFanoutOpenedCard(ctx context.Context, card *durable.ApprovalCard) {
+func shouldFanoutApprovalSiblings(origin turn.Origin) bool {
+	if origin == turn.OriginApp || origin.OnChannel(string(turn.OriginApp)) {
+		return false
+	}
+	return !origin.OnChannel("telegram") && !origin.OnChannel("discord")
+}
+
+func shouldFanoutClarificationSiblings(channel string) bool {
+	switch channel {
+	case durable.ClarificationChannelTelegram, durable.ClarificationChannelDiscord, durable.ClarificationChannelApp:
+		return false
+	default:
+		return true
+	}
+}
+
+func (b *durableApprovalBridge) recordAndFanoutOpenedCard(ctx context.Context, card *durable.ApprovalCard, fanoutChatSiblings bool) {
 	if b == nil || b.store == nil || card == nil {
 		return
 	}
@@ -8178,20 +8194,22 @@ func (b *durableApprovalBridge) recordAndFanoutOpenedCard(ctx context.Context, c
 			CreatedAt:  now,
 		})
 	}
-	for _, a := range b.discord {
-		if card.Channel == durable.ApprovalChannelDiscord && card.AccountName == a.AccountName() {
-			continue
+	if fanoutChatSiblings {
+		for _, a := range b.discord {
+			if card.Channel == durable.ApprovalChannelDiscord && card.AccountName == a.AccountName() {
+				continue
+			}
+			if del, sErr := a.OpenSiblingApprovalCard(ctx, card); sErr == nil && del != nil {
+				_ = b.store.UpsertDelivery(ctx, del)
+			}
 		}
-		if del, sErr := a.OpenSiblingApprovalCard(ctx, card); sErr == nil && del != nil {
-			_ = b.store.UpsertDelivery(ctx, del)
-		}
-	}
-	for _, a := range b.telegram {
-		if card.Channel == durable.ApprovalChannelTelegram && card.AccountName == a.AccountName() {
-			continue
-		}
-		if del, sErr := a.OpenSiblingApprovalCard(ctx, card); sErr == nil && del != nil {
-			_ = b.store.UpsertDelivery(ctx, del)
+		for _, a := range b.telegram {
+			if card.Channel == durable.ApprovalChannelTelegram && card.AccountName == a.AccountName() {
+				continue
+			}
+			if del, sErr := a.OpenSiblingApprovalCard(ctx, card); sErr == nil && del != nil {
+				_ = b.store.UpsertDelivery(ctx, del)
+			}
 		}
 	}
 	if b.hub != nil {
@@ -8787,17 +8805,19 @@ func (b *durableClarificationBridge) fanoutClarificationOpened(ctx context.Conte
 				CreatedAt:  now,
 			})
 		}
-		primaryKey := rec.Channel + ":" + rec.AccountName
-		for key, a := range b.adapters {
-			if key == primaryKey {
-				continue
-			}
-			sibling, ok := a.(siblingClarificationOpener)
-			if !ok {
-				continue
-			}
-			if del, sErr := sibling.OpenSiblingPrompt(ctx, rec); sErr == nil && del != nil {
-				_ = b.store.UpsertDelivery(ctx, del)
+		if shouldFanoutClarificationSiblings(rec.Channel) {
+			primaryKey := rec.Channel + ":" + rec.AccountName
+			for key, a := range b.adapters {
+				if key == primaryKey {
+					continue
+				}
+				sibling, ok := a.(siblingClarificationOpener)
+				if !ok {
+					continue
+				}
+				if del, sErr := sibling.OpenSiblingPrompt(ctx, rec); sErr == nil && del != nil {
+					_ = b.store.UpsertDelivery(ctx, del)
+				}
 			}
 		}
 	}
