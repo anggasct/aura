@@ -199,11 +199,12 @@ func validateDurable(durableConfig *DurableConfig) error {
 }
 
 type sessionQueue struct {
-	mu            sync.Mutex
-	active        bool
-	queue         []*turnState
-	deliveryMode  turn.DeliveryMode
-	pendingSteers []inMemorySteerRecord
+	mu             sync.Mutex
+	active         bool
+	queue          []*turnState
+	deliveryMode   turn.DeliveryMode
+	pendingSteers  []inMemorySteerRecord
+	steerByIdemKey map[string]*inMemorySteerReplay
 }
 
 type turnState struct {
@@ -468,41 +469,68 @@ func (e *Engine) claim(ctx context.Context, req *turn.TurnRequest, sub *subscrib
 		e.mu.Unlock()
 		return claimResult{}, codedError(turn.ErrorCodeRuntimeOverloaded, "runtime is shutting down", nil)
 	}
-	if e.pending >= e.cfg.MaxPendingTurns {
-		e.mu.Unlock()
-		return claimResult{}, codedError(turn.ErrorCodeRuntimeOverloaded, "pending turn queue is full", nil)
-	}
-	e.pending++
-	e.mu.Unlock()
-
 	if e.sessionStore != nil {
+		e.pending++
+		e.mu.Unlock()
 		return e.claimDurable(ctx, req)
 	}
-
-	e.mu.Lock()
 	sq := e.sessions[req.SessionID]
 	if sq == nil {
 		sq = &sessionQueue{}
 		e.sessions[req.SessionID] = sq
 	}
+	if req.IdempotencyKey != "" && sq.steerByIdemKey != nil {
+		if prev, ok := sq.steerByIdemKey[inMemorySteerIdemKey(req.Origin, req.IdempotencyKey)]; ok {
+			if prev.promotedTurnID != "" {
+				e.pending++
+				e.mu.Unlock()
+				return claimResult{originalTurnID: prev.promotedTurnID, replay: true}, nil
+			}
+			evCopy := prev.event
+			steerID := prev.steerID
+			targetTurnID := prev.targetTurnID
+			e.mu.Unlock()
+			return claimResult{
+				accepted:     evCopy,
+				replay:       true,
+				steered:      true,
+				steerID:      steerID,
+				targetTurnID: targetTurnID,
+			}, nil
+		}
+	}
 	mode := turn.ResolveDeliveryMode(sq.deliveryMode, e.cfg.effectiveDeliveryMode())
 	running := e.runningTurnLocked(req.SessionID)
 	queuedCount := len(sq.queue)
 	pendingSteerCount := len(sq.pendingSteers)
-	e.mu.Unlock()
-
 	reqDesc := turnDescriptorFromRequest(req)
+	canInterruptActive := false
+	droppableQueued := 0
+	if mode == turn.DeliveryModeInterrupt && running != nil {
+		activeDesc := turnDescriptorFromRequest(&running.req)
+		if runtimesessions.CanInterrupt(&activeDesc, &reqDesc) {
+			canInterruptActive = true
+			for _, qt := range sq.queue {
+				qDesc := turnDescriptorFromRequest(&qt.req)
+				if runtimesessions.CanInterrupt(&qDesc, &reqDesc) {
+					droppableQueued++
+				}
+			}
+		}
+	}
 	if mode == turn.DeliveryModeSteer && running != nil && queuedCount == 0 {
 		activeDesc := turnDescriptorFromRequest(&running.req)
 		if runtimesessions.CanSteer(&activeDesc, &reqDesc) {
 			if pendingSteerCount >= e.cfg.effectiveMaxPendingSteers() {
-				e.releasePending()
+				e.mu.Unlock()
 				return claimResult{}, codedError(turn.ErrorCodeRuntimeOverloaded, "pending turn queue is full", nil)
 			}
+			targetTurnID := running.turnID
+			e.mu.Unlock()
 			steerID := newSteerID()
 			payload, pErr := turn.EncodeSteerPayload(&turn.SteerPayload{
 				SteerID:        steerID,
-				TargetTurnID:   running.turnID,
+				TargetTurnID:   targetTurnID,
 				PrincipalID:    req.PrincipalID,
 				Origin:         string(req.Origin),
 				IdempotencyKey: req.IdempotencyKey,
@@ -511,14 +539,13 @@ func (e *Engine) claim(ctx context.Context, req *turn.TurnRequest, sub *subscrib
 				InputTainted:   req.InputTainted,
 			})
 			if pErr != nil {
-				e.releasePending()
 				return claimResult{}, invalidArgument("turn steered payload is not encodable")
 			}
 			now := time.Now().UTC()
 			steeredEv := turn.Event{
 				ID:            NewTurnID(),
 				SessionID:     req.SessionID,
-				TurnID:        running.turnID,
+				TurnID:        targetTurnID,
 				Author:        req.PrincipalID,
 				Kind:          turn.EventKindTurnSteered,
 				SchemaVersion: 1,
@@ -534,33 +561,55 @@ func (e *Engine) claim(ctx context.Context, req *turn.TurnRequest, sub *subscrib
 				return e.events.Append(ctx, &steeredEv)
 			})
 			if err != nil {
-				e.releasePending()
 				return claimResult{}, codedError(turn.ErrorCodeStorageUnavailable, "failed to persist steer event", err)
 			}
 			e.mu.Lock()
 			sq.pendingSteers = append(sq.pendingSteers, inMemorySteerRecord{
 				steerID:      steerID,
-				targetTurnID: running.turnID,
+				targetTurnID: targetTurnID,
 				sequence:     steeredEv.Sequence,
 				req:          *req,
 				createdAt:    now,
 			})
+			if req.IdempotencyKey != "" {
+				if sq.steerByIdemKey == nil {
+					sq.steerByIdemKey = map[string]*inMemorySteerReplay{}
+				}
+				sq.steerByIdemKey[inMemorySteerIdemKey(req.Origin, req.IdempotencyKey)] = &inMemorySteerReplay{
+					steerID:      steerID,
+					targetTurnID: targetTurnID,
+					event:        steeredEv,
+				}
+			}
 			e.mu.Unlock()
-			e.releasePending()
 			e.publishLiveEvent(&steeredEv)
 			return claimResult{
 				accepted:     steeredEv,
 				steered:      true,
 				steerID:      steerID,
-				targetTurnID: running.turnID,
+				targetTurnID: targetTurnID,
 			}, nil
 		}
 	}
+	if e.pending-droppableQueued >= e.cfg.MaxPendingTurns {
+		e.mu.Unlock()
+		return claimResult{}, codedError(turn.ErrorCodeRuntimeOverloaded, "pending turn queue is full", nil)
+	}
+	e.pending++
+	e.mu.Unlock()
 
+	accepted, err := acceptedEvent(req, 0)
+	if err != nil {
+		e.releasePending()
+		return claimResult{}, err
+	}
+	var originalTurnID string
+	var replay bool
+	var queued bool
 	var interruptTurnID string
-	if mode == turn.DeliveryModeInterrupt && running != nil {
-		activeDesc := turnDescriptorFromRequest(&running.req)
-		if runtimesessions.CanInterrupt(&activeDesc, &reqDesc) {
+	var droppedQueue []*turnState
+	commitInterruptAndEnqueue := func() {
+		if canInterruptActive && running != nil {
 			interruptTurnID = running.turnID
 			e.mu.Lock()
 			var keepSteers []inMemorySteerRecord
@@ -571,7 +620,6 @@ func (e *Engine) claim(ctx context.Context, req *turn.TurnRequest, sub *subscrib
 			}
 			sq.pendingSteers = keepSteers
 			var keepQueue []*turnState
-			var droppedQueue []*turnState
 			for _, qt := range sq.queue {
 				qDesc := turnDescriptorFromRequest(&qt.req)
 				if runtimesessions.CanInterrupt(&qDesc, &reqDesc) {
@@ -582,21 +630,9 @@ func (e *Engine) claim(ctx context.Context, req *turn.TurnRequest, sub *subscrib
 			}
 			sq.queue = keepQueue
 			e.mu.Unlock()
-			for _, qt := range droppedQueue {
-				e.releasePending()
-				go e.terminateQueued(context.WithoutCancel(ctx), qt)
-			}
 		}
+		queued = e.enqueue(ctx, req, &accepted, sub)
 	}
-
-	accepted, err := acceptedEvent(req, 0)
-	if err != nil {
-		e.releasePending()
-		return claimResult{}, err
-	}
-	var originalTurnID string
-	var replay bool
-	var queued bool
 	if req.IdempotencyKey != "" {
 		err = sq.lock(func() error {
 			seq, seqErr := e.nextSequence(ctx, req.SessionID)
@@ -608,7 +644,7 @@ func (e *Engine) claim(ctx context.Context, req *turn.TurnRequest, sub *subscrib
 			originalTurnID, created, seqErr = e.dedupe.Accept(ctx, string(req.Origin), req.IdempotencyKey, time.Now().Add(dedupeWindow), &accepted)
 			replay = !created
 			if seqErr == nil && created {
-				queued = e.enqueue(ctx, req, &accepted, sub)
+				commitInterruptAndEnqueue()
 			}
 			return seqErr
 		})
@@ -626,13 +662,24 @@ func (e *Engine) claim(ctx context.Context, req *turn.TurnRequest, sub *subscrib
 			if appendErr := e.events.Append(ctx, &accepted); appendErr != nil {
 				return appendErr
 			}
-			queued = e.enqueue(ctx, req, &accepted, sub)
+			commitInterruptAndEnqueue()
 			return nil
 		})
 		if err != nil {
 			e.releasePending()
 			return claimResult{}, codedError(turn.ErrorCodeStorageUnavailable, "failed to persist the accepted turn", err)
 		}
+	}
+	for _, qt := range droppedQueue {
+		e.releasePending()
+		e.wg.Add(1)
+		go func(dropped *turnState) {
+			defer e.wg.Done()
+			e.terminateQueued(context.WithoutCancel(ctx), dropped)
+		}(qt)
+	}
+	if !replay {
+		e.publishLiveEvent(&accepted)
 	}
 	if queued {
 		e.schedule(ctx)
@@ -842,6 +889,7 @@ func (e *Engine) runTurn(ctx context.Context, t *turnState) {
 			return codedError(turn.ErrorCodeStorageUnavailable, "failed to persist "+ev.Kind, err)
 		}
 		e.broadcast(t, ev)
+		e.publishLiveEvent(ev)
 		return nil
 	}
 
@@ -1016,15 +1064,19 @@ func (e *Engine) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 				t.holdsPending = false
 				e.pending--
 			}
-			delete(e.turns, turnID)
 			cancel := t.cancel
+			e.wg.Add(1)
 			e.mu.Unlock()
 			if cancel != nil {
 				cancel()
 			}
 			e.logger.DebugContext(ctx, "cancelling staged turn", "session_id", sessionID, "turn_id", turnID)
 			go func() {
+				defer e.wg.Done()
 				e.endCancelledTurn(context.WithoutCancel(ctx), t)
+				e.mu.Lock()
+				delete(e.turns, turnID)
+				e.mu.Unlock()
 				close(t.done)
 			}()
 			return true, nil
@@ -1045,14 +1097,7 @@ func (e *Engine) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 	sessionStore := e.sessionStore
 	e.mu.Unlock()
 	if durableRT != nil && sessionStore != nil {
-		status, sErr := sessionStore.Status(context.WithoutCancel(ctx), sessionID)
-		if sErr == nil && status.Active != nil && status.Active.Descriptor.TurnID == turnID {
-			if err := durableRT.Cancel(context.WithoutCancel(ctx), durable.RunRef{Key: turnID}); err == nil {
-				e.logger.DebugContext(ctx, "cancelling durable turn by ref", "session_id", sessionID, "turn_id", turnID)
-				go e.advanceSession(context.WithoutCancel(ctx), sessionID)
-				return true, nil
-			}
-		}
+		return e.cancelDurableFallback(ctx, sessionID, turnID, durableRT, sessionStore)
 	}
 	return false, nil
 }

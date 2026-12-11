@@ -196,7 +196,11 @@ func (a *admission) run(ctx context.Context) (runtimesessions.AdmitResult, bool,
 	if active != nil {
 		held.active = 1
 	}
-	if held.total() >= a.req.MaxPending {
+	overloaded := held.total() >= a.req.MaxPending
+	if interruptTurnID != "" {
+		overloaded = held.queued >= a.req.MaxPending
+	}
+	if overloaded {
 		return runtimesessions.AdmitResult{Overloaded: true}, false, nil
 	}
 	accepted, err := a.appendAccepted(ctx)

@@ -22,18 +22,20 @@ type CancelledTurn struct {
 }
 
 type AdmitResult struct {
-	Replayed        bool            `json:"replayed"`
-	OriginalTurnID  string          `json:"original_turn_id"`
-	Overloaded      bool            `json:"overloaded"`
-	Steered         bool            `json:"steered,omitempty"`
-	SteerID         string          `json:"steer_id,omitempty"`
-	TargetTurnID    string          `json:"target_turn_id,omitempty"`
-	InterruptTurnID string          `json:"interrupt_turn_id,omitempty"`
-	CancelledQueued []CancelledTurn `json:"cancelled_queued,omitempty"`
-	Sequence        uint64          `json:"sequence"`
-	EventPayload    json.RawMessage `json:"event_payload"`
-	EventCreatedAt  string          `json:"event_created_at"`
-	ToStart         *QueuedTurn     `json:"to_start,omitempty"`
+	Replayed         bool            `json:"replayed"`
+	OriginalTurnID   string          `json:"original_turn_id"`
+	Overloaded       bool            `json:"overloaded"`
+	Steered          bool            `json:"steered,omitempty"`
+	SteerID          string          `json:"steer_id,omitempty"`
+	SteerEventID     string          `json:"steer_event_id,omitempty"`
+	SteerEventAuthor string          `json:"steer_event_author,omitempty"`
+	TargetTurnID     string          `json:"target_turn_id,omitempty"`
+	InterruptTurnID  string          `json:"interrupt_turn_id,omitempty"`
+	CancelledQueued  []CancelledTurn `json:"cancelled_queued,omitempty"`
+	Sequence         uint64          `json:"sequence"`
+	EventPayload     json.RawMessage `json:"event_payload"`
+	EventCreatedAt   string          `json:"event_created_at"`
+	ToStart          *QueuedTurn     `json:"to_start,omitempty"`
 }
 
 type ReleaseOptions struct {

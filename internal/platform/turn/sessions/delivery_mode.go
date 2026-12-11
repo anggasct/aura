@@ -3,6 +3,7 @@ package runtimesessions
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -15,6 +16,16 @@ func normalizedAgentID(agentID string) string {
 		return "main"
 	}
 	return trimmed
+}
+
+func samePersona(a, b *turn.PersonaFingerprint) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
 }
 
 func sameToolRestriction(a, b *turn.ToolRestriction) bool {
@@ -61,6 +72,9 @@ func CanSteer(target, incoming *Descriptor) bool {
 	if normalizedAgentID(target.AgentID) != normalizedAgentID(incoming.AgentID) {
 		return false
 	}
+	if !samePersona(target.Persona, incoming.Persona) {
+		return false
+	}
 	if incoming.Skill != nil {
 		return false
 	}
@@ -87,6 +101,12 @@ func (m *SteerMessage) ToSteerInput() turn.SteerInput {
 			Detail: m.Descriptor.Parts[i].Detail,
 		}
 	}
+	var createdAt time.Time
+	if m.CreatedAt != "" {
+		if parsed, err := time.Parse(time.RFC3339Nano, m.CreatedAt); err == nil {
+			createdAt = parsed.UTC()
+		}
+	}
 	return turn.SteerInput{
 		SteerID:          m.SteerID,
 		Sequence:         m.Sequence,
@@ -96,5 +116,6 @@ func (m *SteerMessage) ToSteerInput() turn.SteerInput {
 		Parts:            parts,
 		InputTainted:     m.Descriptor.InputTainted,
 		InputTaintSource: turn.TaintSource(m.Descriptor.InputTaintSource),
+		CreatedAt:        createdAt,
 	}
 }

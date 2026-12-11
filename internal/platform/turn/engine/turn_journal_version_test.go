@@ -104,7 +104,7 @@ func TestTurnJournalOfAnotherVersionIsRefused(t *testing.T) {
 			t.Fatalf("turn ended with %q, want turn.completed", got)
 		}
 		if raw := turnStartResult(t, rig, "turn-1"); !freshTurnStart.MatchString(raw) {
-			t.Errorf("turn-start record = %s, want {\"started_at\":<instant>,\"journal\":5}", raw)
+			t.Errorf("turn-start record = %s, want {\"started_at\":<instant>,\"journal\":6}", raw)
 		}
 	})
 }

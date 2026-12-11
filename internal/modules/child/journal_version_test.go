@@ -54,7 +54,7 @@ func TestChildJournalOfAnotherVersionIsRefused(t *testing.T) {
 			t.Fatalf("HandleDurable: %v", err)
 		}
 		if raw := string(inv.journal["child-clock/sess-child"]); !freshChildClock.MatchString(raw) {
-			t.Errorf("child-clock record = %s, want {\"now\":<instant>,\"journal\":5}", raw)
+			t.Errorf("child-clock record = %s, want {\"now\":<instant>,\"journal\":6}", raw)
 		}
 	})
 }

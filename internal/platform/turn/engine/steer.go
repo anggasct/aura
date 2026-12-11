@@ -5,9 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimesessions "github.com/anggasct/aura/internal/platform/turn/sessions"
 )
@@ -81,6 +84,17 @@ func (d *durableSteerSource) ConsumePending(ctx context.Context, sessionID, turn
 		out[i] = rows[i].ToSteerInput()
 	}
 	return out, nil
+}
+
+type inMemorySteerReplay struct {
+	steerID        string
+	targetTurnID   string
+	event          turn.Event
+	promotedTurnID string
+}
+
+func inMemorySteerIdemKey(origin turn.Origin, key string) string {
+	return string(origin) + "\x00" + key
 }
 
 type inMemorySteerRecord struct {
@@ -197,53 +211,186 @@ func (e *Engine) releasePendingSteersInMemory(ctx context.Context, sessionID, tu
 	if cancelled || len(matching) == 0 {
 		return
 	}
-	first := matching[0]
-	last := matching[len(matching)-1]
-	promotedReq := first.req
-	promotedReq.TurnID = "steer-turn-" + first.steerID
-	promotedReq.IdempotencyKey = ""
-	if len(last.req.ReplyContext) > 0 {
-		promotedReq.ReplyContext = append(json.RawMessage(nil), last.req.ReplyContext...)
+	type groupKey struct {
+		principalID    string
+		principalClass principal.Class
+		origin         turn.Origin
+		agentID        string
 	}
-	promotedReq.Parts = nil
-	for i := range matching {
-		promotedReq.Parts = append(promotedReq.Parts, matching[i].req.Parts...)
-		if matching[i].req.InputTainted {
-			promotedReq.InputTainted = true
-			if promotedReq.InputTaintSource == "" {
-				promotedReq.InputTaintSource = matching[i].req.InputTaintSource
+	keyOf := func(req *turn.TurnRequest) groupKey {
+		return groupKey{
+			principalID:    req.PrincipalID,
+			principalClass: req.PrincipalClass,
+			origin:         req.Origin,
+			agentID:        e.agentID(req),
+		}
+	}
+	var promoted []*turnState
+	type idemUpdate struct {
+		key            string
+		promotedTurnID string
+	}
+	var idemUpdates []idemUpdate
+	for start := 0; start < len(matching); {
+		gk := keyOf(&matching[start].req)
+		end := start + 1
+		for end < len(matching) && keyOf(&matching[end].req) == gk {
+			end++
+		}
+		group := matching[start:end]
+		start = end
+
+		first := group[0]
+		last := group[len(group)-1]
+		promotedReq := first.req
+		promotedReq.TurnID = "steer-turn-" + first.steerID
+		promotedReq.IdempotencyKey = ""
+		if len(last.req.ReplyContext) > 0 {
+			promotedReq.ReplyContext = append(json.RawMessage(nil), last.req.ReplyContext...)
+		}
+		promotedReq.Parts = nil
+		for i := range group {
+			promotedReq.Parts = append(promotedReq.Parts, group[i].req.Parts...)
+			if group[i].req.InputTainted {
+				promotedReq.InputTainted = true
+				if promotedReq.InputTaintSource == "" {
+					promotedReq.InputTaintSource = group[i].req.InputTaintSource
+				}
+			}
+			if group[i].req.UntrustedContext != nil && promotedReq.UntrustedContext == nil {
+				copied := *group[i].req.UntrustedContext
+				promotedReq.UntrustedContext = &copied
+			}
+			if group[i].req.RequireRecall {
+				promotedReq.RequireRecall = true
+			}
+			if group[i].req.TraceParent != "" {
+				promotedReq.TraceParent = group[i].req.TraceParent
+			}
+			if group[i].req.IdempotencyKey != "" {
+				idemUpdates = append(idemUpdates, idemUpdate{
+					key:            inMemorySteerIdemKey(group[i].req.Origin, group[i].req.IdempotencyKey),
+					promotedTurnID: promotedReq.TurnID,
+				})
 			}
 		}
-	}
-	accepted, err := acceptedEvent(&promotedReq, 0)
-	if err != nil {
-		return
-	}
-	if err := sq.lock(func() error {
-		seq, seqErr := e.nextSequence(ctx, sessionID)
-		if seqErr != nil {
-			return seqErr
+		accepted, err := acceptedEvent(&promotedReq, 0)
+		if err != nil {
+			continue
 		}
-		accepted.Sequence = seq
-		return e.events.Append(ctx, &accepted)
-	}); err != nil {
+		if err := sq.lock(func() error {
+			seq, seqErr := e.nextSequence(ctx, sessionID)
+			if seqErr != nil {
+				return seqErr
+			}
+			accepted.Sequence = seq
+			return e.events.Append(ctx, &accepted)
+		}); err != nil {
+			continue
+		}
+		turnCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		t := &turnState{
+			req:      promotedReq,
+			turnID:   promotedReq.TurnID,
+			accepted: accepted,
+			subs:     map[*subscriber]struct{}{},
+			cancel:   cancel,
+			done:     make(chan struct{}),
+		}
+		t.start = func() { e.runTurn(turnCtx, t) }
+		promoted = append(promoted, t)
+	}
+	if len(promoted) == 0 {
 		return
 	}
-	turnCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	t := &turnState{
-		req:      promotedReq,
-		turnID:   promotedReq.TurnID,
-		accepted: accepted,
-		subs:     map[*subscriber]struct{}{},
-		cancel:   cancel,
-		done:     make(chan struct{}),
-	}
-	t.start = func() { e.runTurn(turnCtx, t) }
 	e.mu.Lock()
 	if !e.shutdown {
-		e.pending++
-		sq.queue = append([]*turnState{t}, sq.queue...)
-		e.turns[promotedReq.TurnID] = t
+		for _, u := range idemUpdates {
+			if rec := sq.steerByIdemKey[u.key]; rec != nil {
+				rec.promotedTurnID = u.promotedTurnID
+			}
+		}
+		e.pending += len(promoted)
+		sq.queue = append(promoted, sq.queue...)
+		for _, t := range promoted {
+			e.turns[t.turnID] = t
+		}
 	}
 	e.mu.Unlock()
+	for _, t := range promoted {
+		e.publishLiveEvent(&t.accepted)
+	}
+}
+
+func (e *Engine) cancelDurableFallback(ctx context.Context, sessionID, turnID string, durableRT durable.Runtime, sessionStore SessionStore) (bool, error) {
+	noCancel := context.WithoutCancel(ctx)
+	status, sErr := sessionStore.Status(noCancel, sessionID)
+	if sErr != nil || status.Active == nil || status.Active.Descriptor.TurnID != turnID {
+		return false, nil
+	}
+	if events, evErr := e.dedupe.ListTurnEvents(noCancel, sessionID, turnID); evErr == nil && hasTerminalKind(events) {
+		return false, nil
+	}
+	runStatus, stErr := durableRT.Status(noCancel, durable.RunRef{Key: turnID})
+	switch {
+	case stErr == nil:
+		if runStatus.State != durable.RunRunning {
+			return false, nil
+		}
+		if err := durableRT.Cancel(noCancel, durable.RunRef{Key: turnID}); err != nil {
+			return false, nil
+		}
+		e.logger.DebugContext(ctx, "cancelling durable turn by ref", "session_id", sessionID, "turn_id", turnID)
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			e.advanceSession(noCancel, sessionID)
+		}()
+		return true, nil
+	case errors.Is(stErr, durable.ErrUnknownRun):
+		e.mu.Lock()
+		if _, knownNow := e.turns[turnID]; knownNow {
+			e.mu.Unlock()
+			return e.CancelTurn(ctx, sessionID, turnID)
+		}
+		if e.pendingCancels == nil {
+			e.pendingCancels = map[string]struct{}{}
+		}
+		e.pendingCancels[turnID] = struct{}{}
+		e.mu.Unlock()
+		defer func() {
+			e.mu.Lock()
+			delete(e.pendingCancels, turnID)
+			e.mu.Unlock()
+		}()
+		if events, evErr := e.dedupe.ListTurnEvents(noCancel, sessionID, turnID); evErr == nil && hasTerminalKind(events) {
+			return false, nil
+		}
+		activeReq := turnRequestFromDescriptor(&status.Active.Descriptor)
+		cancelled := &turn.Event{
+			ID:            turnID + "-cancel",
+			SessionID:     sessionID,
+			TurnID:        turnID,
+			Author:        activeReq.PrincipalID,
+			Kind:          turn.EventKindTurnCancelled,
+			SchemaVersion: 1,
+			Payload:       cancelledPayload("turn cancelled", e.agentID(activeReq)),
+			CreatedAt:     e.clock().UTC(),
+		}
+		if seq, _, uErr := e.events.UpsertEvent(noCancel, cancelled); uErr == nil {
+			cancelled.Sequence = seq
+			e.publishLiveEvent(cancelled)
+		}
+		if _, rErr := sessionStore.Release(noCancel, sessionID, turnID, runtimesessions.ReleaseOptions{CancelSteers: true}); rErr != nil {
+			e.logger.ErrorContext(ctx, "runtime failed to release unstarted cancelled turn", "error", rErr, "turn_id", turnID)
+		}
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			e.advanceSession(noCancel, sessionID)
+		}()
+		return true, nil
+	default:
+		return false, nil
+	}
 }

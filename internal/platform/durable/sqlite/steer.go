@@ -109,21 +109,23 @@ FROM durable_session_steer WHERE id = ? AND session_id = ?`, originalID, session
 	if state == steerStatePromoted && promotedTurnID != "" {
 		return runtimesessions.AdmitResult{Replayed: true, OriginalTurnID: promotedTurnID}, true, nil
 	}
-	var payloadJSON, createdAt string
+	var evID, author, payloadJSON, createdAt string
 	err = q.QueryRowContext(ctx,
-		`SELECT payload_json, created_at FROM runtime_event WHERE session_id = ? AND sequence = ?`, sessionID, seq,
-	).Scan(&payloadJSON, &createdAt)
+		`SELECT id, author, payload_json, created_at FROM runtime_event WHERE session_id = ? AND sequence = ?`, sessionID, seq,
+	).Scan(&evID, &author, &payloadJSON, &createdAt)
 	if err != nil {
 		return runtimesessions.AdmitResult{}, false, fmt.Errorf("durable session admit: read steer event: %w", err)
 	}
 	return runtimesessions.AdmitResult{
-		Replayed:       true,
-		Steered:        true,
-		SteerID:        id,
-		TargetTurnID:   targetTurnID,
-		Sequence:       seq,
-		EventPayload:   json.RawMessage(payloadJSON),
-		EventCreatedAt: createdAt,
+		Replayed:         true,
+		Steered:          true,
+		SteerID:          id,
+		SteerEventID:     evID,
+		SteerEventAuthor: author,
+		TargetTurnID:     targetTurnID,
+		Sequence:         seq,
+		EventPayload:     json.RawMessage(payloadJSON),
+		EventCreatedAt:   createdAt,
 	}, true, nil
 }
 
@@ -264,6 +266,16 @@ func (a *admission) cancelInterruptibleQueued(ctx context.Context, queued []held
 		if err != nil {
 			return nil, 0, fmt.Errorf("durable session admit: %w", err)
 		}
+		cancelPayload, mErr := json.Marshal(struct {
+			Reason  string `json:"reason"`
+			AgentID string `json:"agent_id,omitempty"`
+		}{
+			Reason:  "turn interrupted",
+			AgentID: desc.AgentID,
+		})
+		if mErr != nil {
+			cancelPayload = json.RawMessage(`{"reason":"turn interrupted"}`)
+		}
 		ev := turn.Event{
 			ID:            row.turnID + "-cancel",
 			SessionID:     desc.SessionID,
@@ -272,7 +284,7 @@ func (a *admission) cancelInterruptibleQueued(ctx context.Context, queued []held
 			Author:        turn.AuthorSystem,
 			Kind:          turn.EventKindTurnCancelled,
 			SchemaVersion: acceptedEventSchemaVersion,
-			Payload:       json.RawMessage(`{}`),
+			Payload:       cancelPayload,
 			CreatedAt:     a.now,
 		}
 		if err := a.turns.AppendEvent(ctx, &ev); err != nil {

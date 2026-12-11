@@ -908,7 +908,7 @@ func TestAgentStepJournalVersionIsFenced(t *testing.T) {
 			t.Fatalf("read journal record: %v", err)
 		}
 		if string(raw) != `{"journal":6}` {
-			t.Fatalf("journal record = %s, want {\"journal\":5}", raw)
+			t.Fatalf("journal record = %s, want {\"journal\":6}", raw)
 		}
 	})
 }
