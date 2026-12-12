@@ -329,7 +329,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
 	storageOperations := storageops.NewOperations(nil)
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db})
-	voiceMod, _, _, err := buildSpeechAndVoice(&proactiveCfg, db, t.TempDir(), nil, nil, nil)
+	voiceMod, _, _, err := buildSpeechAndVoice(&proactiveCfg, db, t.TempDir(), nil, nil, nil, "", nil)
 	if err != nil {
 		t.Fatalf("buildSpeechAndVoice: %v", err)
 	}

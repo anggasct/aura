@@ -172,7 +172,11 @@ func TestEveryValidatorRunsOverInvalidFixtures(t *testing.T) {
 				if err != nil {
 					t.Fatalf("parseDocument: %v", err)
 				}
-				if err := validateLoaded(&Config{}, doc, profile); err == nil {
+				build, err := capability.NewBuild(string(profile), nil, "linux")
+				if err != nil {
+					t.Fatalf("NewBuild: %v", err)
+				}
+				if err := validateLoaded(&Config{}, doc, build); err == nil {
 					t.Fatal("a zero config validated")
 				}
 			})

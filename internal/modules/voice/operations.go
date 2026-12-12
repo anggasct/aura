@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/speech"
@@ -25,6 +26,8 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationConfigure, Handle: o.runConfigure},
 		{ID: operationTranscribe, Handle: o.runTranscribe},
 		{ID: operationSpeak, Handle: o.runSpeak},
+		{ID: operationJoin, Handle: o.runJoin},
+		{ID: operationLeave, Handle: o.runLeave},
 	}
 }
 
@@ -180,4 +183,59 @@ func (o *Operations) runSpeak(ctx context.Context, call *operation.Call) (operat
 		"provider_id": res.ProviderID,
 		"model":       res.Model,
 	})
+}
+
+func (o *Operations) runJoin(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		GuildID   string `json:"guild_id"`
+		ChannelID string `json:"channel_id"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	info, err := o.service.JoinLiveVoice(ctx, &LiveVoiceJoinRequest{
+		GuildID:       in.GuildID,
+		ChannelID:     in.ChannelID,
+		TextChannelID: extractDiscordTextChannel(call.Caller.SessionID),
+		AgentID:       call.Caller.AgentID,
+	})
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	return operation.JSONResult(map[string]any{
+		"session_id": info.SessionID,
+		"guild_id":   info.GuildID,
+		"channel_id": info.ChannelID,
+		"status":     info.Status,
+	})
+}
+
+func (o *Operations) runLeave(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		GuildID string `json:"guild_id"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	info, err := o.service.LeaveLiveVoice(ctx, in.GuildID)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	return operation.JSONResult(map[string]any{
+		"session_id": info.SessionID,
+		"status":     info.Status,
+	})
+}
+
+func extractDiscordTextChannel(sessionID string) string {
+	for _, marker := range []string{"/thread:", "/channel:"} {
+		if _, after, ok := strings.Cut(sessionID, marker); ok {
+			id, _, _ := strings.Cut(after, "/")
+			id, _, _ = strings.Cut(id, ":")
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
 }

@@ -160,6 +160,13 @@ func (a *Adapter) deliver(ctx context.Context, req *runtimechannelhost.DeliveryR
 		a.stopPresence(req.EffectID)
 		a.clearPresenceStop(ctx, req.EffectID)
 	}
+	if dest.liveVoiceGuildID != "" && a.liveVoice != nil && strings.TrimSpace(joined) != "" {
+		if liveSess, ok := a.liveVoice.Session(dest.liveVoiceGuildID); ok {
+			if speakErr := liveSess.SpeakText(ctx, joined); speakErr != nil {
+				a.logger.WarnContext(ctx, "live voice reply playback failed", "component", "discord", "error", speakErr)
+			}
+		}
+	}
 	call := deliveryCall{req: req, previews: previews}
 	if audio != nil {
 		if tracked {

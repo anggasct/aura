@@ -11,14 +11,16 @@ import (
 )
 
 type ModuleDeps struct {
-	Config  speech.Config
-	DB      *sql.DB
-	Intake  *speech.Intake
-	STT     speech.SpeechToTextPort
-	TTS     speech.TextToSpeechPort
-	TempDir string
-	Now     func() time.Time
-	Logger  *slog.Logger
+	Config            speech.Config
+	DB                *sql.DB
+	Intake            *speech.Intake
+	STT               speech.SpeechToTextPort
+	TTS               speech.TextToSpeechPort
+	LiveVoice         LiveVoiceController
+	VoiceNativeStatus string
+	TempDir           string
+	Now               func() time.Time
+	Logger            *slog.Logger
 }
 
 type Module struct {
@@ -41,14 +43,16 @@ func New(deps *ModuleDeps) (*Module, error) {
 		return nil, err
 	}
 	service, err := NewService(&ServiceDeps{
-		Config:  deps.Config,
-		Store:   store,
-		Intake:  deps.Intake,
-		STT:     deps.STT,
-		TTS:     deps.TTS,
-		TempDir: deps.TempDir,
-		Now:     deps.Now,
-		Logger:  deps.Logger,
+		Config:            deps.Config,
+		Store:             store,
+		Intake:            deps.Intake,
+		STT:               deps.STT,
+		TTS:               deps.TTS,
+		LiveVoice:         deps.LiveVoice,
+		VoiceNativeStatus: deps.VoiceNativeStatus,
+		TempDir:           deps.TempDir,
+		Now:               deps.Now,
+		Logger:            deps.Logger,
 	})
 	if err != nil {
 		return nil, err

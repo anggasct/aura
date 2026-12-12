@@ -6,14 +6,17 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	coderws "github.com/coder/websocket"
 	"golang.org/x/net/websocket"
 
+	discordvoice "github.com/anggasct/aura/internal/channels/discord/voice"
 	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -89,6 +92,17 @@ type SpeechDeps struct {
 	FallbackToText  bool
 }
 
+type LiveVoiceDeps struct {
+	Config       speech.DiscordLiveConfig
+	VoiceNotes   speech.VoiceNotesConfig
+	TTS          speech.TTSConfig
+	STT          speech.SpeechToTextPort
+	TTSPort      speech.TextToSpeechPort
+	CodecFactory speech.OpusCodecFactory
+	DialWS       func(ctx context.Context, rawURL string) (*coderws.Conn, error)
+	DialUDP      func(ctx context.Context, addr string) (net.Conn, error)
+}
+
 type Deps struct {
 	Config                *Config
 	Account               *Account
@@ -104,6 +118,7 @@ type Deps struct {
 	SecretVault           *secret.Vault
 	Vision                *vision.Service
 	Speech                *SpeechDeps
+	LiveVoice             *LiveVoiceDeps
 	MediaClient           *http.Client
 	Access                *access.Settings
 	OwnerLocation         *time.Location
@@ -144,6 +159,7 @@ type Adapter struct {
 	digest                string
 	resumes               ResumeStore
 	logger                *slog.Logger
+	sinkMu                sync.RWMutex
 	sink                  runtimeingress.IngressSink
 	dial                  func(ctx context.Context, url string) (*websocket.Conn, error)
 	dialConn              func(ctx context.Context, url string) (*gatewayConn, error)
@@ -166,6 +182,14 @@ type Adapter struct {
 	dropped               func(ctx context.Context, reason string)
 	images                atomic.Pointer[vision.Service]
 	speech                *SpeechDeps
+	liveVoice             *discordvoice.Manager
+	liveVoiceDeps         *LiveVoiceDeps
+	wsWriteMu             sync.Mutex
+	activeWS              *websocket.Conn
+	voiceWaitersMu        sync.Mutex
+	voiceWaiters          map[string]*voiceHandshakeWaiter
+	voiceIndMu            sync.Mutex
+	voiceIndicators       map[string]voiceIndicatorRef
 	mediaHTTP             *http.Client
 	defaultMediaHTTP      *http.Client
 	gate                  *editGate
@@ -208,6 +232,7 @@ type Adapter struct {
 	cmdKeysMu             sync.Mutex
 	cmdKeys               map[string]chan struct{}
 	selfID                string
+	selfIDAtom            atomic.Value
 	selfName              string
 	sessionID             string
 	sequence              atomic.Int64
@@ -293,7 +318,7 @@ func New(deps *Deps) (*Adapter, error) {
 		cfg:                   deps.Config,
 		account:               deps.Account,
 		tokenRef:              tokenRef,
-		digest:                digestDiscordConfig(deps.Config, deps.Account),
+		digest:                digestDiscordConfig(deps.Config, deps.Account, requiredIntents),
 		resumes:               deps.Resumes,
 		effects:               deps.Effects,
 		media:                 deps.Media,
@@ -312,6 +337,9 @@ func New(deps *Deps) (*Adapter, error) {
 		restBase:              discordRestBase,
 		httpClient:            &http.Client{Timeout: mediaTimeout, Transport: deps.Transport},
 		speech:                deps.Speech,
+		liveVoiceDeps:         deps.LiveVoice,
+		voiceWaiters:          map[string]*voiceHandshakeWaiter{},
+		voiceIndicators:       map[string]voiceIndicatorRef{},
 		mediaHTTP:             deps.MediaClient,
 		defaultMediaHTTP:      egress.NewAPIClient(nil),
 		gate:                  newEditGate(time.Duration(deps.Config.MinEditInterval)),
@@ -333,6 +361,10 @@ func New(deps *Deps) (*Adapter, error) {
 		invalidDelay:          invalidWait,
 		rateCap:               rateLimitCap,
 	}
+	if deps.LiveVoice != nil && deps.LiveVoice.Config.Enabled {
+		adapter.liveVoice = discordvoice.NewManager(&deps.LiveVoice.Config, logger)
+	}
+	adapter.digest = digestDiscordConfig(deps.Config, deps.Account, adapter.gatewayIntents())
 	if deps.Vision != nil {
 		adapter.images.Store(deps.Vision)
 	}
@@ -350,25 +382,41 @@ func parseTokenRef(ref secret.Ref) (secret.Reference, error) {
 	return ref.Reference(), nil
 }
 
-func digestDiscordConfig(cfg *Config, account *Account) string {
+func digestDiscordConfig(cfg *Config, account *Account, intents int) string {
 	ids := make([]string, 0, len(account.AllowedUserIDs)+len(account.AllowedGuildIDs)+len(account.AllowedChannelIDs))
 	ids = append(ids, account.AllowedUserIDs...)
 	ids = append(ids, account.AllowedGuildIDs...)
 	ids = append(ids, account.AllowedChannelIDs...)
 	slices.Sort(ids)
 	digest := sha256.New()
-	_, _ = fmt.Fprintf(digest, "%s|%d|%t|%d|%d|", account.Name, requiredIntents, account.AcceptDMs, int64(cfg.MinEditInterval), cfg.MaxAttachmentBytes)
+	_, _ = fmt.Fprintf(digest, "%s|%d|%t|%d|%d|", account.Name, intents, account.AcceptDMs, int64(cfg.MinEditInterval), cfg.MaxAttachmentBytes)
 	for _, id := range ids {
 		_, _ = fmt.Fprintf(digest, "%s|", id)
 	}
 	return hex.EncodeToString(digest.Sum(nil))
 }
 
+func (a *Adapter) setSink(sink runtimeingress.IngressSink) {
+	a.sinkMu.Lock()
+	a.sink = sink
+	a.sinkMu.Unlock()
+}
+
+func (a *Adapter) ingressSink() runtimeingress.IngressSink {
+	if a == nil {
+		return nil
+	}
+	a.sinkMu.RLock()
+	sink := a.sink
+	a.sinkMu.RUnlock()
+	return sink
+}
+
 func (a *Adapter) Start(ctx context.Context, sink runtimeingress.IngressSink) error {
 	if sink == nil {
 		return fault.New(ErrorCodeInvalidArgument, "ingress sink must not be nil")
 	}
-	a.sink = sink
+	a.setSink(sink)
 	stop := make(chan struct{})
 	var stopOnce sync.Once
 	closeStop := func() { stopOnce.Do(func() { close(stop) }) }
@@ -383,6 +431,7 @@ func (a *Adapter) Start(ctx context.Context, sink runtimeingress.IngressSink) er
 		}
 	})
 	defer func() {
+		a.closeLiveVoice("shutdown")
 		close(watchDone)
 		watchWG.Wait()
 		closeStop()

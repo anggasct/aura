@@ -283,14 +283,16 @@ func (a *Adapter) runSession(ctx context.Context, conn *gatewayConn, token strin
 		return fault.New(ErrorCodeProtocolInvalid, "hello carries no heartbeat interval")
 	}
 	interval := time.Duration(hello.HeartbeatIntervalMs) * time.Millisecond
+	a.setActiveWS(ws)
+	defer a.clearActiveWS(ws)
 	if !resume {
 		a.resumeURL.Store("")
 		a.sessionID = ""
 		a.sequence.Store(0)
 		a.hasSeq.Store(false)
-		if err := sendPayload(ws, opIdentify, identifyPayload{
+		if err := a.writeGatewayPayload(ws, opIdentify, identifyPayload{
 			Token:   token,
-			Intents: requiredIntents,
+			Intents: a.gatewayIntents(),
 			Properties: identifyProperties{
 				OS:      "linux",
 				Browser: "aura",
@@ -309,9 +311,10 @@ func (a *Adapter) runSession(ctx context.Context, conn *gatewayConn, token strin
 				a.logger.WarnContext(ctx, "self lookup failed", "component", "discord", "account", a.account.Name)
 			} else {
 				a.selfID, a.selfName = self.ID, self.displayName()
+				a.selfIDAtom.Store(self.ID)
 			}
 		}
-		if err := sendPayload(ws, opResume, resumePayload{
+		if err := a.writeGatewayPayload(ws, opResume, resumePayload{
 			Token:     token,
 			SessionID: cursor.SessionID,
 			Seq:       cursor.Sequence,
@@ -473,7 +476,7 @@ func (a *Adapter) heartbeatLoop(ctx context.Context, conn *gatewayConn, interval
 			current := a.sequence.Load()
 			seq = &current
 		}
-		if err := sendHeartbeat(ws, seq); err != nil {
+		if err := a.writeGatewayPayload(ws, opHeartbeat, seq); err != nil {
 			return false
 		}
 		awaiting = true
@@ -541,6 +544,7 @@ func (a *Adapter) handleDispatch(ctx context.Context, envelope *gatewayEnvelope,
 		}
 		a.sessionID = ready.SessionID
 		a.selfID = ready.User.ID
+		a.selfIDAtom.Store(ready.User.ID)
 		a.selfName = ready.User.displayName()
 		if ready.ResumeGatewayURL != "" {
 			normalized, err := normalizeResumeGatewayURL(ready.ResumeGatewayURL)
@@ -578,6 +582,20 @@ func (a *Adapter) handleDispatch(ctx context.Context, envelope *gatewayEnvelope,
 			return fault.New(ErrorCodeProtocolInvalid, "interaction payload is not decodable")
 		}
 		a.resolveComponentClick(ctx, &interaction)
+		a.enqueueSeqMarker(ctx, queue, envelope.Seq)
+		return nil
+	case eventVoiceStateUpdate:
+		var state voiceStateUpdatePayload
+		if err := json.Unmarshal(envelope.Data, &state); err == nil {
+			a.handleVoiceStateUpdate(&state)
+		}
+		a.enqueueSeqMarker(ctx, queue, envelope.Seq)
+		return nil
+	case eventVoiceServerUpdate:
+		var server voiceServerUpdatePayload
+		if err := json.Unmarshal(envelope.Data, &server); err == nil {
+			a.handleVoiceServerUpdate(&server)
+		}
 		a.enqueueSeqMarker(ctx, queue, envelope.Seq)
 		return nil
 	default:
@@ -1013,24 +1031,45 @@ func receiveEnvelope(ws *websocket.Conn) (*gatewayEnvelope, error) {
 	return &envelope, nil
 }
 
-func sendPayload(ws *websocket.Conn, op int, payload any) error {
+func (a *Adapter) setActiveWS(ws *websocket.Conn) {
+	a.wsWriteMu.Lock()
+	a.activeWS = ws
+	a.wsWriteMu.Unlock()
+}
+
+func (a *Adapter) clearActiveWS(ws *websocket.Conn) {
+	a.wsWriteMu.Lock()
+	if a.activeWS == ws {
+		a.activeWS = nil
+	}
+	a.wsWriteMu.Unlock()
+}
+
+func (a *Adapter) writeGatewayPayload(ws *websocket.Conn, op int, payload any) error {
 	raw, err := json.Marshal(sendEnvelope{Op: op, Data: payload})
 	if err != nil {
 		return fault.New(ErrorCodeProtocolInvalid, "gateway payload is not serializable")
 	}
+	a.wsWriteMu.Lock()
+	defer a.wsWriteMu.Unlock()
 	if err := ws.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
 		return err
 	}
 	return websocket.Message.Send(ws, raw)
 }
 
-func sendHeartbeat(ws *websocket.Conn, seq *int64) error {
-	raw, err := json.Marshal(sendEnvelope{Op: opHeartbeat, Data: seq})
+func (a *Adapter) sendVoiceStateUpdate(payload voiceStateUpdateSend) error {
+	raw, err := json.Marshal(sendEnvelope{Op: opVoiceStateUpdate, Data: payload})
 	if err != nil {
-		return fault.New(ErrorCodeProtocolInvalid, "heartbeat is not serializable")
+		return fault.New(ErrorCodeProtocolInvalid, "gateway payload is not serializable")
 	}
-	if err := ws.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+	a.wsWriteMu.Lock()
+	defer a.wsWriteMu.Unlock()
+	if a.activeWS == nil {
+		return fault.New(ErrorCodeConnectionFailed, "discord gateway is not connected")
+	}
+	if err := a.activeWS.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
 		return err
 	}
-	return websocket.Message.Send(ws, raw)
+	return websocket.Message.Send(a.activeWS, raw)
 }
