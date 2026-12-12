@@ -1130,7 +1130,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		Compactor:           sessionCompactorOrNil(compactionMod),
 		Logger:              a.logger,
 	})
-	voiceMod, _, _, err := buildSpeechAndVoice(cfg, a.db, artifactRoot, usageLedger, nil, a.logger)
+	voiceMod, _, _, err := buildSpeechAndVoice(cfg, a.db, artifactRoot, usageLedger, nil, nil, voiceNativeCapabilityStatus(a.result.CapabilityReport), a.logger)
 	if err != nil {
 		return nil, err
 	}

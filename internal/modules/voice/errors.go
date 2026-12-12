@@ -10,14 +10,17 @@ import (
 type ErrorCode string
 
 const (
-	ErrorCodeInvalidArgument     ErrorCode = "voice_invalid_argument"
-	ErrorCodeNotConfigured       ErrorCode = "voice_not_configured"
-	ErrorCodeStorage             ErrorCode = "voice_storage_error"
-	ErrorCodeBudgetExceeded      ErrorCode = "voice_budget_exceeded"
-	ErrorCodeAuthFailed          ErrorCode = "voice_auth_failed"
-	ErrorCodeProviderUnavailable ErrorCode = "voice_provider_unavailable"
-	ErrorCodeTranscriptionFailed ErrorCode = "voice_transcription_failed"
-	ErrorCodeSynthesisFailed     ErrorCode = "voice_synthesis_failed"
+	ErrorCodeInvalidArgument       ErrorCode = "voice_invalid_argument"
+	ErrorCodeNotConfigured         ErrorCode = "voice_not_configured"
+	ErrorCodeCapabilityUnavailable ErrorCode = "voice_capability_unavailable"
+	ErrorCodeNotAllowed            ErrorCode = "voice_not_allowed"
+	ErrorCodeAlreadyJoined         ErrorCode = "voice_already_joined"
+	ErrorCodeStorage               ErrorCode = "voice_storage_error"
+	ErrorCodeBudgetExceeded        ErrorCode = "voice_budget_exceeded"
+	ErrorCodeAuthFailed            ErrorCode = "voice_auth_failed"
+	ErrorCodeProviderUnavailable   ErrorCode = "voice_provider_unavailable"
+	ErrorCodeTranscriptionFailed   ErrorCode = "voice_transcription_failed"
+	ErrorCodeSynthesisFailed       ErrorCode = "voice_synthesis_failed"
 )
 
 func errorf(code ErrorCode, format string, args ...any) error {

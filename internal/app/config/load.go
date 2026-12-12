@@ -39,6 +39,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/security"
+	"github.com/anggasct/aura/internal/platform/speech"
 )
 
 const (
@@ -74,7 +75,7 @@ func Load(path string) (LoadResult, error) {
 	return LoadWithOptions(path, LoadOptions{
 		Build:        build,
 		Registry:     registry,
-		Dependencies: dist.HostDependencies(interpreter.HostDependencies(sandbox.CapabilityDependencies())),
+		Dependencies: speech.VoiceNativeDependencies(dist.HostDependencies(interpreter.HostDependencies(sandbox.CapabilityDependencies()))),
 	})
 }
 
@@ -117,7 +118,7 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 	if !doc.setByFileOrEnvironment("replay.max_transcript_bytes") && cfg.Storage.ArtifactQuota > 0 && cfg.Replay.MaxTranscriptBytes > cfg.Storage.ArtifactQuota {
 		cfg.Replay.MaxTranscriptBytes = cfg.Storage.ArtifactQuota
 	}
-	if err := validateLoaded(cfg, doc, options.Build.Profile()); err != nil {
+	if err := validateLoaded(cfg, doc, options.Build); err != nil {
 		return LoadResult{}, positionProblems(doc, err)
 	}
 	if err := loadPersonaSouls(cfg, resolved); err != nil {
@@ -144,7 +145,7 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 	}, nil
 }
 
-func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile) error {
+func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 	return errors.Join(
 		configkit.Under("capabilities", cfg.Capabilities.Validate()),
 		configkit.Under("security", cfg.Security.Validate()),
@@ -198,7 +199,7 @@ func validateLoaded(cfg *Config, doc *document, buildProfile capability.Profile)
 		configkit.Under("owner", principal.ValidateOwner(cfg.Owner)),
 		validateAgents(cfg.Agents),
 		configkit.Under("bindings", auraagent.ValidateBindings(cfg.Bindings)),
-		validateAgainstBuild(cfg, buildProfile),
+		validateAgainstBuild(cfg, build),
 		validateReferences(cfg, doc),
 	)
 }

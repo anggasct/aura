@@ -3,21 +3,23 @@ package discord
 import "encoding/json"
 
 const (
-	opDispatch       = 0
-	opHeartbeat      = 1
-	opIdentify       = 2
-	opResume         = 6
-	opReconnect      = 7
-	opInvalidSession = 9
-	opHello          = 10
-	opHeartbeatACK   = 11
+	opDispatch         = 0
+	opHeartbeat        = 1
+	opIdentify         = 2
+	opVoiceStateUpdate = 4
+	opResume           = 6
+	opReconnect        = 7
+	opInvalidSession   = 9
+	opHello            = 10
+	opHeartbeatACK     = 11
 )
 
 const (
-	intentGuilds         = 1 << 0
-	intentGuildMessages  = 1 << 9
-	intentDirectMessages = 1 << 12
-	intentMessageContent = 1 << 15
+	intentGuilds           = 1 << 0
+	intentGuildVoiceStates = 1 << 7
+	intentGuildMessages    = 1 << 9
+	intentDirectMessages   = 1 << 12
+	intentMessageContent   = 1 << 15
 )
 
 const requiredIntents = intentGuilds | intentGuildMessages | intentDirectMessages | intentMessageContent
@@ -28,6 +30,8 @@ const (
 	eventMessageCreate     = "MESSAGE_CREATE"
 	eventInteractionCreate = "INTERACTION_CREATE"
 	eventGuildCreate       = "GUILD_CREATE"
+	eventVoiceStateUpdate  = "VOICE_STATE_UPDATE"
+	eventVoiceServerUpdate = "VOICE_SERVER_UPDATE"
 )
 
 const gatewayURL = "wss://gateway.discord.gg/?v=10&encoding=json"
@@ -218,4 +222,24 @@ type buttonPayload struct {
 	Style    int    `json:"style"`
 	Label    string `json:"label"`
 	CustomID string `json:"custom_id"`
+}
+
+type voiceStateUpdateSend struct {
+	GuildID   string  `json:"guild_id"`
+	ChannelID *string `json:"channel_id"`
+	SelfMute  bool    `json:"self_mute"`
+	SelfDeaf  bool    `json:"self_deaf"`
+}
+
+type voiceStateUpdatePayload struct {
+	GuildID   string `json:"guild_id"`
+	ChannelID string `json:"channel_id"`
+	UserID    string `json:"user_id"`
+	SessionID string `json:"session_id"`
+}
+
+type voiceServerUpdatePayload struct {
+	Token    string `json:"token"`
+	GuildID  string `json:"guild_id"`
+	Endpoint string `json:"endpoint"`
 }

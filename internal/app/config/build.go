@@ -3,15 +3,21 @@ package config
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/configkit"
 )
 
-func validateAgainstBuild(cfg *Config, profile capability.Profile) error {
+func validateAgainstBuild(cfg *Config, build capability.Build) error {
+	profile := build.Profile()
 	var problems []error
 	if cfg != nil && cfg.Speech.DiscordLive.Enabled {
-		problems = append(problems, configkit.Invalid("speech.discord_live.enabled", "discord live voice requires the voice-native build capability"))
+		if profile != capability.ProfileNativeLinux || !slices.Contains(build.CompiledCapabilities(), capability.CapabilityVoiceNative) {
+			problems = append(problems, configkit.Invalid("speech.discord_live.enabled", "discord live voice requires the voice-native build capability"))
+		} else if !slices.Contains(cfg.Capabilities.Enabled, capability.CapabilityVoiceNative) {
+			problems = append(problems, configkit.Invalid("speech.discord_live.enabled", "discord live voice requires capabilities.enabled to include voice-native"))
+		}
 	}
 	if profile == capability.ProfileCore {
 		return errors.Join(problems...)
