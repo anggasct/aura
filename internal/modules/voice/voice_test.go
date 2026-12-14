@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/sqlite"
@@ -256,5 +257,95 @@ func TestVoiceTranscribeAndSpeakOperations(t *testing.T) {
 	}
 	if spoken.ArtifactID == "" || spoken.MIMEType != "audio/ogg" || spoken.Bytes != int64(len(ogg)) {
 		t.Fatalf("Speak = %+v", spoken)
+	}
+}
+
+type recordingLiveVoice struct {
+	joined    bool
+	sessionID string
+	guildID   string
+	channelID string
+}
+
+func (r *recordingLiveVoice) Join(ctx context.Context, req *LiveVoiceJoinRequest) (LiveVoiceSessionInfo, error) {
+	_ = ctx
+	r.joined = true
+	r.sessionID = "live-sess-1"
+	r.guildID = req.GuildID
+	r.channelID = req.ChannelID
+	return LiveVoiceSessionInfo{
+		SessionID: r.sessionID,
+		GuildID:   req.GuildID,
+		ChannelID: req.ChannelID,
+		Status:    "joined",
+	}, nil
+}
+
+func (r *recordingLiveVoice) Leave(ctx context.Context, guildID string) (LiveVoiceSessionInfo, error) {
+	_ = ctx
+	if !r.joined {
+		return LiveVoiceSessionInfo{GuildID: guildID, Status: "not_joined"}, nil
+	}
+	r.joined = false
+	return LiveVoiceSessionInfo{SessionID: r.sessionID, GuildID: r.guildID, Status: "left"}, nil
+}
+
+func (r *recordingLiveVoice) ActiveCount() int {
+	if r.joined {
+		return 1
+	}
+	return 0
+}
+
+func TestVoiceJoinAndLeaveOperations(t *testing.T) {
+	db, artifacts := openVoiceTestDB(t)
+	intake, err := speech.NewIntake(&speech.IntakeOptions{Artifacts: artifacts, TempDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewIntake: %v", err)
+	}
+
+	unavailMod, err := New(&ModuleDeps{
+		Config:  speech.Default(),
+		DB:      db,
+		Intake:  intake,
+		TempDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("New unavailable: %v", err)
+	}
+	if _, err := unavailMod.Service().JoinLiveVoice(t.Context(), &LiveVoiceJoinRequest{GuildID: "g1", ChannelID: "c1"}); !fault.HasCode(err, ErrorCodeCapabilityUnavailable) {
+		t.Fatalf("JoinLiveVoice without controller err = %v, want %s", err, ErrorCodeCapabilityUnavailable)
+	}
+	if _, err := unavailMod.Service().LeaveLiveVoice(t.Context(), "g1"); !fault.HasCode(err, ErrorCodeCapabilityUnavailable) {
+		t.Fatalf("LeaveLiveVoice without controller err = %v, want %s", err, ErrorCodeCapabilityUnavailable)
+	}
+
+	ctrl := &recordingLiveVoice{}
+	mod, err := New(&ModuleDeps{
+		Config:            speech.Default(),
+		DB:                db,
+		Intake:            intake,
+		LiveVoice:         ctrl,
+		VoiceNativeStatus: "enabled",
+		TempDir:           t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("New enabled: %v", err)
+	}
+	st, err := mod.Service().Status(t.Context(), "", "")
+	if err != nil || st.VoiceNativeStatus != "enabled" {
+		t.Fatalf("Status = (%+v, %v), want voice_native_status=enabled", st, err)
+	}
+	joined, err := mod.Service().JoinLiveVoice(t.Context(), &LiveVoiceJoinRequest{GuildID: "g1", ChannelID: "c1"})
+	if err != nil || joined.Status != "joined" || joined.SessionID != "live-sess-1" {
+		t.Fatalf("JoinLiveVoice = (%+v, %v)", joined, err)
+	}
+	left, err := mod.Service().LeaveLiveVoice(t.Context(), "g1")
+	if err != nil || left.Status != "left" {
+		t.Fatalf("LeaveLiveVoice = (%+v, %v)", left, err)
+	}
+	repeat, err := mod.Service().LeaveLiveVoice(t.Context(), "g1")
+	if err != nil || repeat.Status != "not_joined" {
+		t.Fatalf("repeat LeaveLiveVoice = (%+v, %v), want idempotent not_joined", repeat, err)
 	}
 }

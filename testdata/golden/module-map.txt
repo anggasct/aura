@@ -135,6 +135,7 @@ internal/modules/
 internal/channels/
   internal/channels/app (package appchannel)
   internal/channels/discord
+  internal/channels/discord/voice
   internal/channels/email
   internal/channels/httpchat
   internal/channels/kit/access

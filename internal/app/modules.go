@@ -33,6 +33,7 @@ import (
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/channels/discord"
+	discordvoice "github.com/anggasct/aura/internal/channels/discord/voice"
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/channels/httpchat"
 	"github.com/anggasct/aura/internal/channels/kit/access"
@@ -3493,7 +3494,146 @@ func pruneExpiredAudioArtifacts(ctx context.Context, cfg *appconfig.Config, db *
 	return nil
 }
 
-func buildSpeechAndVoice(cfg *appconfig.Config, db *sql.DB, artifactRoot string, ledger *usage.Ledger, mp metric.MeterProvider, logger *slog.Logger) (*voice.Module, *speech.Intake, *speech.Service, error) {
+type discordLiveVoiceRouter struct {
+	mu       sync.RWMutex
+	adapters []*discord.Adapter
+}
+
+func newDiscordLiveVoiceRouter() *discordLiveVoiceRouter {
+	return &discordLiveVoiceRouter{}
+}
+
+func (r *discordLiveVoiceRouter) registerAdapters(adapters ...*discord.Adapter) {
+	if r == nil || len(adapters) == 0 {
+		return
+	}
+	r.mu.Lock()
+	r.adapters = append(r.adapters, adapters...)
+	r.mu.Unlock()
+}
+
+func (r *discordLiveVoiceRouter) Join(ctx context.Context, req *voice.LiveVoiceJoinRequest) (voice.LiveVoiceSessionInfo, error) {
+	if r == nil {
+		return voice.LiveVoiceSessionInfo{}, fault.New(voice.ErrorCodeCapabilityUnavailable, "discord live voice is not active")
+	}
+	if req == nil {
+		return voice.LiveVoiceSessionInfo{}, fault.New(voice.ErrorCodeInvalidArgument, "join request must not be nil")
+	}
+	r.mu.RLock()
+	adapters := slices.Clone(r.adapters)
+	r.mu.RUnlock()
+	var selected *discord.Adapter
+	for _, adapter := range adapters {
+		if adapter == nil || !adapter.LiveVoiceEnabled() {
+			continue
+		}
+		if adapter.AllowsGuild(req.GuildID) {
+			selected = adapter
+			break
+		}
+		if selected == nil {
+			selected = adapter
+		}
+	}
+	if selected == nil {
+		return voice.LiveVoiceSessionInfo{}, fault.New(voice.ErrorCodeCapabilityUnavailable, "no Discord account is active with live voice enabled")
+	}
+	info, err := selected.JoinLiveVoice(ctx, &discord.LiveVoiceJoinRequest{
+		GuildID:       req.GuildID,
+		ChannelID:     req.ChannelID,
+		TextChannelID: req.TextChannelID,
+		AgentID:       req.AgentID,
+	})
+	if err != nil {
+		return voice.LiveVoiceSessionInfo{}, translateDiscordLiveVoiceError(err)
+	}
+	return voice.LiveVoiceSessionInfo{
+		SessionID: info.SessionID,
+		GuildID:   info.GuildID,
+		ChannelID: info.ChannelID,
+		Status:    info.Status,
+	}, nil
+}
+
+func (r *discordLiveVoiceRouter) Leave(ctx context.Context, guildID string) (voice.LiveVoiceSessionInfo, error) {
+	_ = ctx
+	if r == nil {
+		return voice.LiveVoiceSessionInfo{GuildID: guildID, Status: "not_joined"}, nil
+	}
+	r.mu.RLock()
+	adapters := slices.Clone(r.adapters)
+	r.mu.RUnlock()
+	for _, adapter := range adapters {
+		if adapter == nil || !adapter.LiveVoiceEnabled() {
+			continue
+		}
+		info, err := adapter.LeaveLiveVoice(guildID)
+		if err != nil {
+			return voice.LiveVoiceSessionInfo{}, translateDiscordLiveVoiceError(err)
+		}
+		if info.Status == "left" {
+			return voice.LiveVoiceSessionInfo{
+				SessionID: info.SessionID,
+				GuildID:   info.GuildID,
+				ChannelID: info.ChannelID,
+				Status:    info.Status,
+			}, nil
+		}
+	}
+	return voice.LiveVoiceSessionInfo{GuildID: guildID, Status: "not_joined"}, nil
+}
+
+func (r *discordLiveVoiceRouter) ActiveCount() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.RLock()
+	adapters := slices.Clone(r.adapters)
+	r.mu.RUnlock()
+	total := 0
+	for _, adapter := range adapters {
+		if adapter != nil {
+			total += adapter.LiveVoiceActiveCount()
+		}
+	}
+	return total
+}
+
+func translateDiscordLiveVoiceError(err error) error {
+	if err == nil {
+		return nil
+	}
+	code, ok := fault.CodeOf[discordvoice.ErrorCode](err)
+	if !ok {
+		return fault.Wrap(voice.ErrorCodeProviderUnavailable, "discord live voice operation failed", err)
+	}
+	switch code {
+	case discordvoice.ErrorCodeCapabilityUnavailable:
+		return fault.Wrap(voice.ErrorCodeCapabilityUnavailable, "voice-native Discord live voice is unavailable", err)
+	case discordvoice.ErrorCodeNotAllowed:
+		return fault.Wrap(voice.ErrorCodeNotAllowed, "target guild or voice channel is not allowed", err)
+	case discordvoice.ErrorCodeAlreadyJoined:
+		return fault.Wrap(voice.ErrorCodeAlreadyJoined, "live voice session already active for guild", err)
+	case discordvoice.ErrorCodeInvalidArgument:
+		return fault.Wrap(voice.ErrorCodeInvalidArgument, "invalid live voice request", err)
+	default:
+		return fault.Wrap(voice.ErrorCodeProviderUnavailable, "discord live voice operation failed", err)
+	}
+}
+
+func voiceNativeActive(report capability.Report) bool {
+	return slices.Contains(report.Active(), capability.CapabilityVoiceNative)
+}
+
+func voiceNativeCapabilityStatus(report capability.Report) string {
+	st, ok := report.Status(capability.CapabilityVoiceNative)
+	if !ok {
+		return string(capability.StateUnavailable)
+	}
+	return string(st.State)
+}
+
+func buildSpeechAndVoice(cfg *appconfig.Config, db *sql.DB, artifactRoot string, ledger *usage.Ledger, mp metric.MeterProvider, liveVoice voice.LiveVoiceController, voiceNativeStatus string, logger *slog.Logger) (*voice.Module, *speech.Intake, *speech.Service, error) {
 	if cfg == nil {
 		defaultCfg := appconfig.Default()
 		cfg = &defaultCfg
@@ -3529,13 +3669,15 @@ func buildSpeechAndVoice(cfg *appconfig.Config, db *sql.DB, artifactRoot string,
 		return nil, nil, nil, err
 	}
 	mod, err := voice.New(&voice.ModuleDeps{
-		Config:  cfg.Speech,
-		DB:      db,
-		Intake:  intake,
-		STT:     speechSvc,
-		TTS:     speechSvc,
-		TempDir: tmpDir,
-		Logger:  logger,
+		Config:            cfg.Speech,
+		DB:                db,
+		Intake:            intake,
+		STT:               speechSvc,
+		TTS:               speechSvc,
+		LiveVoice:         liveVoice,
+		VoiceNativeStatus: voiceNativeStatus,
+		TempDir:           tmpDir,
+		Logger:            logger,
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -3711,20 +3853,22 @@ func newEmailHandoffNotifier(adapters []approvalAdapter) email.HandoffNotifier {
 }
 
 type channelBuildContext struct {
-	cfg           *appconfig.Config
-	router        *auraagent.Router
-	db            *sql.DB
-	artifactRoot  string
-	visionSvc     *vision.Service
-	speechIntake  *speech.Intake
-	speechService *speech.Service
-	owners        *principal.Resolver
-	principalRec  *telemetry.PrincipalRecorder
-	accessRec     *telemetry.AccessRecorder
-	ingressRec    *telemetry.IngressRecorder
-	runs          *erasureRuns
-	commands      *command.Dispatcher
-	logger        *slog.Logger
+	cfg             *appconfig.Config
+	router          *auraagent.Router
+	db              *sql.DB
+	artifactRoot    string
+	visionSvc       *vision.Service
+	speechIntake    *speech.Intake
+	speechService   *speech.Service
+	liveVoiceActive bool
+	liveVoiceRouter *discordLiveVoiceRouter
+	owners          *principal.Resolver
+	principalRec    *telemetry.PrincipalRecorder
+	accessRec       *telemetry.AccessRecorder
+	ingressRec      *telemetry.IngressRecorder
+	runs            *erasureRuns
+	commands        *command.Dispatcher
+	logger          *slog.Logger
 }
 
 type serverChannelResult struct {
@@ -3742,10 +3886,10 @@ func buildServerChannels(cfg *appconfig.Config, router *auraagent.Router, db *sq
 	if len(visionSvc) > 0 {
 		sharedVision = visionSvc[0]
 	}
-	return buildServerChannelsWithSpeech(cfg, router, db, artifactRoot, mp, runs, commands, logger, sharedVision, nil, nil)
+	return buildServerChannelsWithSpeech(cfg, router, db, artifactRoot, mp, runs, commands, logger, sharedVision, nil, nil, false, nil)
 }
 
-func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, sharedVision *vision.Service, speechIntake *speech.Intake, speechService *speech.Service) (serverChannelResult, error) {
+func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, sharedVision *vision.Service, speechIntake *speech.Intake, speechService *speech.Service, liveVoiceActive bool, liveVoiceRouter *discordLiveVoiceRouter) (serverChannelResult, error) {
 	accessRecorder, err := telemetry.NewAccessRecorder(mp)
 	if err != nil {
 		return serverChannelResult{}, err
@@ -3763,6 +3907,8 @@ func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Rout
 		}
 		bc.speechIntake = speechIntake
 		bc.speechService = speechService
+		bc.liveVoiceActive = liveVoiceActive
+		bc.liveVoiceRouter = liveVoiceRouter
 		discordPorts, discordChecks, discordApprovers, err := buildDiscordAdapters(bc)
 		if err != nil {
 			return serverChannelResult{}, err
@@ -3903,6 +4049,16 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 				FallbackToText:  bc.cfg.Speech.TTS.FallbackToText,
 			}
 		}
+		var liveVoiceDeps *discord.LiveVoiceDeps
+		if bc.liveVoiceActive && bc.cfg.Speech.DiscordLive.Enabled {
+			liveVoiceDeps = &discord.LiveVoiceDeps{
+				Config:     bc.cfg.Speech.DiscordLive,
+				VoiceNotes: bc.cfg.Speech.VoiceNotes,
+				TTS:        bc.cfg.Speech.TTS,
+				STT:        bc.speechService,
+				TTSPort:    bc.speechService,
+			}
+		}
 		adapter, err := buildDiscordAdapter(bc.cfg, &bc.cfg.Channels.Discord.Accounts[i], bc.db, bc.artifactRoot, &discord.Deps{
 			Logger:            bc.logger,
 			PrincipalResolver: bc.owners,
@@ -3912,6 +4068,7 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 			OwnerLocation:     ownerLoc,
 			Vision:            bc.visionSvc,
 			Speech:            discordSpeech,
+			LiveVoice:         liveVoiceDeps,
 			OnAdmitted: func(ctx context.Context, class principal.Class) {
 				bc.principalRec.Admitted(ctx, string(class), principal.ChannelDiscord)
 			},
@@ -3925,6 +4082,9 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 		adapters = append(adapters, adapter)
 		ports = append(ports, adapter)
 		approvers = append(approvers, adapter)
+	}
+	if bc.liveVoiceRouter != nil {
+		bc.liveVoiceRouter.registerAdapters(adapters...)
 	}
 	timeout := time.Duration(bc.cfg.Health.CheckTimeout)
 	checks := make([]health.RegisteredCheck, 0, len(adapters.HealthChecks())+1)

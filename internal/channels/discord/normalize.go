@@ -12,12 +12,13 @@ import (
 )
 
 type replyReference struct {
-	ChannelID string                  `json:"channel_id"`
-	MessageID string                  `json:"message_id"`
-	GuildID   string                  `json:"guild_id,omitempty"`
-	ThreadID  string                  `json:"thread_id,omitempty"`
-	AuthorID  string                  `json:"author_id,omitempty"`
-	Artifacts []media.ArtifactSummary `json:"artifacts,omitempty"`
+	ChannelID        string                  `json:"channel_id"`
+	MessageID        string                  `json:"message_id"`
+	GuildID          string                  `json:"guild_id,omitempty"`
+	ThreadID         string                  `json:"thread_id,omitempty"`
+	AuthorID         string                  `json:"author_id,omitempty"`
+	LiveVoiceGuildID string                  `json:"live_voice_guild_id,omitempty"`
+	Artifacts        []media.ArtifactSummary `json:"artifacts,omitempty"`
 }
 
 func normalizeMessage(account *Account, owners *principal.Resolver, selfID string, access authorAccess, msg *messagePayload) (*runtimeingress.IngressEnvelope, dropReason, error) {

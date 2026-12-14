@@ -3,6 +3,7 @@ package voice
 import (
 	"encoding/json"
 
+	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/operation"
 )
 
@@ -13,6 +14,10 @@ const (
 	operationConfigure  = "voice.configure"
 	operationTranscribe = "voice.transcribe"
 	operationSpeak      = "voice.speak"
+	operationJoin       = "voice.join"
+	operationLeave      = "voice.leave"
+
+	maxDiscordSnowflakeBytes = 32
 )
 
 func Behaviors() []operation.Behavior {
@@ -171,6 +176,56 @@ func Catalog() operation.Catalog {
 					},
 				},
 				Output: recordOutput("artifact_id", "mime_type", "duration_ms", "bytes", "provider_id", "model"),
+			},
+			{
+				ID:                   operationJoin,
+				Summary:              "Join an allowlisted Discord voice channel for owner live voice",
+				Exposure:             operation.ExposureOwner,
+				Risk:                 operation.RiskChange,
+				Commit:               operation.CommitExternal,
+				RequiredCapabilities: []string{capability.CapabilityVoiceNative},
+				ReachesNetwork:       true,
+				Description:          "Explicitly joins an allowlisted Discord guild voice channel under the voice-native capability, advertising an active indicator and isolating audio strictly to the owner.",
+				Params: []operation.Param{
+					{
+						Name:      "guild_id",
+						Kind:      operation.KindString,
+						Summary:   "allowlisted Discord guild id",
+						Required:  true,
+						Position:  1,
+						MinLength: 1,
+						MaxLength: maxDiscordSnowflakeBytes,
+					},
+					{
+						Name:      "channel_id",
+						Kind:      operation.KindString,
+						Summary:   "allowlisted Discord voice channel id",
+						Required:  true,
+						Position:  2,
+						MinLength: 1,
+						MaxLength: maxDiscordSnowflakeBytes,
+					},
+				},
+				Output: recordOutput("session_id", "guild_id", "channel_id", "status"),
+			},
+			{
+				ID:                   operationLeave,
+				Summary:              "Leave the active Discord live voice channel",
+				Exposure:             operation.ExposureOwner,
+				Risk:                 operation.RiskChange,
+				Commit:               operation.CommitExternalIdempotent,
+				RequiredCapabilities: []string{capability.CapabilityVoiceNative},
+				Description:          "Idempotently disconnects the active Discord live voice session, releasing network sockets, codec handles, and the active indicator.",
+				Params: []operation.Param{
+					{
+						Name:      "guild_id",
+						Kind:      operation.KindString,
+						Summary:   "optional Discord guild id to leave",
+						Position:  1,
+						MaxLength: maxDiscordSnowflakeBytes,
+					},
+				},
+				Output: recordOutput("session_id", "status"),
 			},
 		},
 	}

@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -402,5 +404,86 @@ func TestAdapter_IntakeErrorReconnectsInsteadOfStalling(t *testing.T) {
 	case err := <-done:
 		t.Fatalf("Start() returned early: %v", err)
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+type signalReadConn struct {
+	net.Conn
+	armed   atomic.Bool
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (c *signalReadConn) Read(p []byte) (int, error) {
+	if c.armed.Load() {
+		c.once.Do(func() { close(c.entered) })
+	}
+	return c.Conn.Read(p)
+}
+
+func TestAdapter_CancelDuringHelloWaitReturnsPromptly(t *testing.T) {
+	cases := []struct {
+		name      string
+		attachRaw bool
+	}{
+		{name: "raw connection", attachRaw: true},
+		{name: "websocket only connection", attachRaw: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newRawWSServer(t, false)
+			t.Setenv("AURA_DISCORD_BOT_TOKEN", testToken)
+			cfg := testAdapterConfig()
+			adapter, err := newRoutedTestAdapter(t, &cfg, &memoryResumeStore{}, newFakeEffectRunner(), &fakeMediaStore{}, &fakeSessionEnsurer{}, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatalf("New(): %v", err)
+			}
+			adapter.restBase = srv.self.URL
+			readingHello := make(chan struct{})
+			adapter.dialConn = func(ctx context.Context, _ string) (*gatewayConn, error) {
+				var d net.Dialer
+				raw, err := d.DialContext(ctx, "tcp", srv.ln.Addr().String())
+				if err != nil {
+					return nil, err
+				}
+				wsCfg, err := websocket.NewConfig("ws://"+srv.ln.Addr().String()+"/", "http://localhost/")
+				if err != nil {
+					_ = raw.Close()
+					return nil, err
+				}
+				wrapped := &signalReadConn{Conn: raw, entered: readingHello}
+				ws, err := upgradeGatewayWebSocket(ctx, wsCfg, wrapped)
+				if err != nil {
+					_ = raw.Close()
+					return nil, err
+				}
+				wrapped.armed.Store(true)
+				if tc.attachRaw {
+					return &gatewayConn{ws: ws, raw: wrapped}, nil
+				}
+				return &gatewayConn{ws: ws}, nil
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- adapter.Start(ctx, newMemorySink()) }()
+
+			select {
+			case <-readingHello:
+			case <-time.After(5 * time.Second):
+				cancel()
+				t.Fatal("timed out waiting for runSession to read hello")
+			}
+
+			cancel()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("Start(): %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("Start() did not return promptly after cancel during hello wait")
+			}
+		})
 	}
 }

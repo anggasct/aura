@@ -41,7 +41,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - sync: Synchronize reviewed text assets with a Git remote: doctor, run?, status
 - todo: Inspect or clear the session todo checklist: show (owner), clear (owner)
 - usage: Inspect model spend, entries, prices, and reconcile reservations: status, entries, prices, reconcile?
-- voice: Inspect voice configuration, transcribe audio, synthesize speech, and manage spoken reply preferences: status, configure?, transcribe?, speak?
+- voice: Inspect voice configuration, transcribe audio, synthesize speech, and manage spoken reply preferences: status, configure?, transcribe?, speak?, join (owner), leave (owner)
 - workflow: Validate and run declarative workflows: approve (owner), cancel, definitions, inspect, proposal approve (owner), proposal reject (owner), proposal show, proposals, propose?, runs, save-routine?, signal (owner), start, validate
 - workspace: Inspect and clear workspace taint records: untaint (host)
 # Running on its own

@@ -17,25 +17,29 @@ const (
 )
 
 type ServiceDeps struct {
-	Config  speech.Config
-	Store   *SQLiteStore
-	Intake  *speech.Intake
-	STT     speech.SpeechToTextPort
-	TTS     speech.TextToSpeechPort
-	TempDir string
-	Now     func() time.Time
-	Logger  *slog.Logger
+	Config            speech.Config
+	Store             *SQLiteStore
+	Intake            *speech.Intake
+	STT               speech.SpeechToTextPort
+	TTS               speech.TextToSpeechPort
+	LiveVoice         LiveVoiceController
+	VoiceNativeStatus string
+	TempDir           string
+	Now               func() time.Time
+	Logger            *slog.Logger
 }
 
 type Service struct {
-	cfg     speech.Config
-	store   *SQLiteStore
-	intake  *speech.Intake
-	stt     speech.SpeechToTextPort
-	tts     speech.TextToSpeechPort
-	tempDir string
-	now     func() time.Time
-	logger  *slog.Logger
+	cfg               speech.Config
+	store             *SQLiteStore
+	intake            *speech.Intake
+	stt               speech.SpeechToTextPort
+	tts               speech.TextToSpeechPort
+	liveVoice         LiveVoiceController
+	voiceNativeStatus string
+	tempDir           string
+	now               func() time.Time
+	logger            *slog.Logger
 }
 
 type StatusResult struct {
@@ -112,15 +116,21 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
+	nativeStatus := strings.TrimSpace(deps.VoiceNativeStatus)
+	if nativeStatus == "" {
+		nativeStatus = voiceNativeStatusUnavailable
+	}
 	return &Service{
-		cfg:     deps.Config,
-		store:   deps.Store,
-		intake:  deps.Intake,
-		stt:     deps.STT,
-		tts:     deps.TTS,
-		tempDir: deps.TempDir,
-		now:     now,
-		logger:  logger,
+		cfg:               deps.Config,
+		store:             deps.Store,
+		intake:            deps.Intake,
+		stt:               deps.STT,
+		tts:               deps.TTS,
+		liveVoice:         deps.LiveVoice,
+		voiceNativeStatus: nativeStatus,
+		tempDir:           deps.TempDir,
+		now:               now,
+		logger:            logger,
 	}, nil
 }
 
@@ -186,8 +196,35 @@ func (s *Service) Status(ctx context.Context, sessionID, channel string) (Status
 		ReplyMode:         replyMode,
 		TTSVoice:          ttsVoice,
 		STTLanguage:       sttLang,
-		VoiceNativeStatus: voiceNativeStatusUnavailable,
+		VoiceNativeStatus: s.voiceNativeStatus,
 	}, nil
+}
+
+func (s *Service) JoinLiveVoice(ctx context.Context, req *LiveVoiceJoinRequest) (LiveVoiceSessionInfo, error) {
+	if req == nil {
+		return LiveVoiceSessionInfo{}, errorf(ErrorCodeInvalidArgument, "join request must not be nil")
+	}
+	guildID := strings.TrimSpace(req.GuildID)
+	channelID := strings.TrimSpace(req.ChannelID)
+	if guildID == "" || channelID == "" {
+		return LiveVoiceSessionInfo{}, errorf(ErrorCodeInvalidArgument, "guild_id and channel_id are required")
+	}
+	if s.liveVoice == nil {
+		return LiveVoiceSessionInfo{}, errorf(ErrorCodeCapabilityUnavailable, "voice-native Discord live voice is unavailable")
+	}
+	return s.liveVoice.Join(ctx, &LiveVoiceJoinRequest{
+		GuildID:       guildID,
+		ChannelID:     channelID,
+		TextChannelID: strings.TrimSpace(req.TextChannelID),
+		AgentID:       strings.TrimSpace(req.AgentID),
+	})
+}
+
+func (s *Service) LeaveLiveVoice(ctx context.Context, guildID string) (LiveVoiceSessionInfo, error) {
+	if s.liveVoice == nil {
+		return LiveVoiceSessionInfo{}, errorf(ErrorCodeCapabilityUnavailable, "voice-native Discord live voice is unavailable")
+	}
+	return s.liveVoice.Leave(ctx, strings.TrimSpace(guildID))
 }
 
 func (s *Service) Configure(ctx context.Context, req *ConfigureRequest) (Preference, error) {

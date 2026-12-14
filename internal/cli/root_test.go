@@ -72,7 +72,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"sync":        {"doctor", "run", "status"},
 		"todo":        {"clear", "show"},
 		"usage":       {"entries", "prices", "reconcile", "status"},
-		"voice":       {"configure", "speak", "status", "transcribe"},
+		"voice":       {"configure", "join", "leave", "speak", "status", "transcribe"},
 		"workflow":    {"approve", "cancel", "definitions", "inspect", "proposal", "proposals", "runs", "save-routine", "signal", "start", "validate"},
 		"workspace":   {"untaint"},
 	}

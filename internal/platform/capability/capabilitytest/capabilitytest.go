@@ -14,6 +14,7 @@ func Report(tb testing.TB, enabled ...string) capability.Report {
 		capability.DependencyProcessContainment: true,
 		capability.DependencyInterpreterRuntime: true,
 		capability.DependencyBrowserRuntime:     true,
+		capability.DependencyVoiceNativeRuntime: true,
 	}
 	report, err := registry.Resolve(build(tb, names), enabled, dependencies)
 	if err != nil {

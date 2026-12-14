@@ -80,7 +80,7 @@ func ValidatePatchedYAML(baseConfigPath string, patchYAML []byte) error {
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	if err := validateLoaded(cfg, doc, build.Profile()); err != nil {
+	if err := validateLoaded(cfg, doc, build); err != nil {
 		return positionProblems(doc, err)
 	}
 	if strings.TrimSpace(baseConfigPath) != "" {

@@ -805,6 +805,7 @@ type build struct {
 	speechIntake     *speech.Intake
 	speechService    *speech.Service
 	voiceMod         *voice.Module
+	liveVoiceRouter  *discordLiveVoiceRouter
 
 	registry         *auraagent.Registry
 	sessions         turnstore.SessionService
@@ -1375,7 +1376,12 @@ func (b *build) buildKernel(ctx context.Context) error {
 		return err
 	}
 	b.ledger = ledger
-	voiceMod, speechIntake, speechService, err := buildSpeechAndVoice(b.cfg, b.db, b.artifactRoot, b.ledger, b.meters(), b.logger)
+	b.liveVoiceRouter = newDiscordLiveVoiceRouter()
+	var liveVoiceCtrl voice.LiveVoiceController
+	if voiceNativeActive(b.result.CapabilityReport) && b.cfg.Speech.DiscordLive.Enabled {
+		liveVoiceCtrl = b.liveVoiceRouter
+	}
+	voiceMod, speechIntake, speechService, err := buildSpeechAndVoice(b.cfg, b.db, b.artifactRoot, b.ledger, b.meters(), liveVoiceCtrl, voiceNativeCapabilityStatus(b.result.CapabilityReport), b.logger)
 	if err != nil {
 		return err
 	}
@@ -1634,7 +1640,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	if err != nil {
 		return toolWiring{}, err
 	}
-	built, err := buildServerChannelsWithSpeech(cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService(), b.speechIntake, b.speechService)
+	built, err := buildServerChannelsWithSpeech(cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService(), b.speechIntake, b.speechService, voiceNativeActive(b.result.CapabilityReport), b.liveVoiceRouter)
 	if err != nil {
 		return toolWiring{}, err
 	}

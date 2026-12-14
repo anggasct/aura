@@ -596,11 +596,12 @@ func splitUploads(chunks []string, fileCap int64) ([]string, []uploadChunk, erro
 }
 
 type deliveryDestination struct {
-	target    string
-	parent    string
-	messageID string
-	guildID   string
-	authorID  string
+	target           string
+	parent           string
+	messageID        string
+	guildID          string
+	authorID         string
+	liveVoiceGuildID string
 }
 
 func parseDeliveryContext(raw json.RawMessage, channel string) (deliveryDestination, error) {
@@ -622,11 +623,12 @@ func parseDeliveryContext(raw json.RawMessage, channel string) (deliveryDestinat
 	}
 	target, parent, message := deliveryTarget(&reference)
 	return deliveryDestination{
-		target:    target,
-		parent:    parent,
-		messageID: message,
-		guildID:   reference.GuildID,
-		authorID:  reference.AuthorID,
+		target:           target,
+		parent:           parent,
+		messageID:        message,
+		guildID:          reference.GuildID,
+		authorID:         reference.AuthorID,
+		liveVoiceGuildID: reference.LiveVoiceGuildID,
 	}, nil
 }
 
