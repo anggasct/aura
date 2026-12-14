@@ -263,8 +263,21 @@ func (a *Adapter) loadCursor(ctx context.Context) (ResumeCursor, bool, error) {
 }
 
 func (a *Adapter) runSession(ctx context.Context, conn *gatewayConn, token string, cursor *ResumeCursor, resume bool, host string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	ws := conn.ws
 	ws.MaxPayloadBytes = maxFrameBytes
+	closeDone := make(chan struct{})
+	stopClose := context.AfterFunc(ctx, func() {
+		defer close(closeDone)
+		conn.closeResumable()
+	})
+	defer func() {
+		if !stopClose() {
+			<-closeDone
+		}
+	}()
 	if err := ws.SetReadDeadline(time.Now().Add(helloTimeout)); err != nil {
 		return err
 	}
