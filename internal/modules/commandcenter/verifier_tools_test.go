@@ -434,9 +434,11 @@ func TestFilterReadOnlyDefinitionsActiveCapabilities(t *testing.T) {
 		{Name: "read_file"},
 		{Name: "git_status", RequiredCapabilities: []string{"exec-linux"}},
 		{Name: "git_diff", RequiredCapabilities: []string{"exec-linux", "workspace-read"}},
+		{Name: "code_mode_run", OptIn: true, Orchestration: true, RequiredCapabilities: []string{"code-interpreter"}},
+		{Name: "spawn_child", OptIn: true, Orchestration: true},
 		{Name: "write_file", Effectful: true, RequiredCapabilities: []string{"workspace-write"}},
 	}
-	allowed := []string{"read_file", "git_status", "git_diff", "write_file"}
+	allowed := []string{"read_file", "git_status", "git_diff", "code_mode_run", "spawn_child", "write_file"}
 
 	cases := []struct {
 		name   string
@@ -446,7 +448,8 @@ func TestFilterReadOnlyDefinitionsActiveCapabilities(t *testing.T) {
 		{name: "nil active caps fails closed for gated tools", active: nil, want: []string{"read_file"}},
 		{name: "empty active caps fails closed for gated tools", active: []string{}, want: []string{"read_file"}},
 		{name: "partial active caps admits only satisfied tools", active: []string{"exec-linux"}, want: []string{"git_status", "read_file"}},
-		{name: "all active caps admits all read-only tools", active: []string{"exec-linux", "workspace-read", "workspace-write"}, want: []string{"git_diff", "git_status", "read_file"}},
+		{name: "all active caps admits read-only tools without code-interpreter", active: []string{"exec-linux", "workspace-read", "workspace-write"}, want: []string{"git_diff", "git_status", "read_file"}},
+		{name: "code-interpreter admits code_mode_run but not other orchestration tools", active: []string{"exec-linux", "workspace-read", "code-interpreter"}, want: []string{"code_mode_run", "git_diff", "git_status", "read_file"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

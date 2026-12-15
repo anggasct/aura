@@ -35,13 +35,18 @@ func TestConfigDefaultAndValidation(t *testing.T) {
 	if err := (&Config{}).Validate(); err != nil {
 		t.Fatalf("disabled zero Config.Validate() = %v", err)
 	}
+	highCalls := Default()
+	highCalls.MaxToolCalls = 100
+	if err := highCalls.Validate(); err != nil {
+		t.Fatalf("MaxToolCalls=100 Validate() = %v, want nil", err)
+	}
 
 	cases := map[string]func(*Config){
 		"max timeout too low":   func(c *Config) { c.MaxTimeout = configkit.Duration(500 * time.Millisecond) },
 		"max timeout too high":  func(c *Config) { c.MaxTimeout = configkit.Duration(10 * time.Minute) },
 		"default > max timeout": func(c *Config) { c.DefaultTimeout = configkit.Duration(3 * time.Minute) },
 		"script bytes too low":  func(c *Config) { c.MaxScriptBytes = 1024 },
-		"tool calls too high":   func(c *Config) { c.MaxToolCalls = 51 },
+		"tool calls too high":   func(c *Config) { c.MaxToolCalls = 101 },
 		"batch > tool calls":    func(c *Config) { c.MaxToolCalls = 4; c.MaxBatchSize = 5 },
 		"parallel > batch":      func(c *Config) { c.MaxBatchSize = 2; c.MaxParallelCalls = 3 },
 		"inner req too low":     func(c *Config) { c.MaxInnerRequestBytes = 100 },
