@@ -333,13 +333,18 @@ func (r *Runner) Run(ctx context.Context, outerReq *toolbroker.ToolRequest, scri
 		}
 	}
 
-	return toolbroker.ToolResult{
+	res := toolbroker.ToolResult{
 		Class:            class,
 		Output:           encoded,
 		Untrusted:        out.Tainted,
 		WorkspaceTainted: out.WorkspaceTainted,
 		Truncated:        truncated,
-	}, nil
+	}
+	if class != toolbroker.ResultOK {
+		res.ErrorCode = string(out.ErrorCode)
+		res.Diagnostic = out.Error
+	}
+	return res, nil
 }
 
 func stageRunDir(runRoot, script string) (runDir, roDir, scratchDir, harnessPath string, err error) {

@@ -73,11 +73,22 @@ func TestObserverSafeDiagnosticsAndPrivacyGates(t *testing.T) {
 	mod.ObserveTool(ctx, &toolbroker.Observation{
 		ToolName:       "exec",
 		Class:          toolbroker.ResultExecutionFailed,
-		ErrorCode:      "exec_nonzero_exit",
+		ErrorCode:      "exec_command_not_found",
 		Diagnostic:     "failed with token ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD",
 		PrincipalClass: principal.ClassOwner,
 		SessionID:      "sess-owner-4",
 		TurnID:         "turn-4",
+		AgentID:        "main",
+	})
+
+	mod.ObserveTool(ctx, &toolbroker.Observation{
+		ToolName:       "exec",
+		Class:          toolbroker.ResultExecutionFailed,
+		ErrorCode:      "exec_nonzero_exit",
+		Diagnostic:     "command exited with status 1",
+		PrincipalClass: principal.ClassOwner,
+		SessionID:      "sess-owner-6",
+		TurnID:         "turn-6",
 		AgentID:        "main",
 	})
 
@@ -168,12 +179,15 @@ func TestObserverSafeDiagnosticsAndPrivacyGates(t *testing.T) {
 		t.Fatalf("clean owner backfill detail = %q, want populated", backfilled.Detail)
 	}
 
-	secretEntry, ok := bySubject["exec:exec_nonzero_exit"]
+	secretEntry, ok := bySubject["exec:exec_command_not_found"]
 	if !ok {
-		t.Fatal("missing exec:exec_nonzero_exit entry")
+		t.Fatal("missing exec:exec_command_not_found entry")
 	}
 	if strings.Contains(secretEntry.Detail, "ghp_") {
 		t.Fatalf("secret-bearing diagnostic leaked token: %q", secretEntry.Detail)
+	}
+	if _, recorded := bySubject["exec:exec_nonzero_exit"]; recorded {
+		t.Fatal("exec_nonzero_exit must not be recorded in limitation journal")
 	}
 }
 
