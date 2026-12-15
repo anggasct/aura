@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -30,6 +31,7 @@ type Profile struct {
 	Binary         string
 	Args           []string
 	ProbeArgs      []string
+	ProbeStdio     bool
 	Extensions     []string
 	ExpectedSHA256 string
 	ReadOnlyPaths  []string
@@ -57,7 +59,7 @@ var reviewedProfiles = []Profile{
 		LanguageID: "python",
 		Binary:     "pyright-langserver",
 		Args:       []string{"--stdio"},
-		ProbeArgs:  []string{"--version"},
+		ProbeStdio: true,
 		Extensions: []string{".py", ".pyi"},
 	},
 	{
@@ -222,9 +224,13 @@ func defaultProfileProber(ctx context.Context, p *Profile, executable string) er
 }
 
 func buildProbeCommand(p *Profile, executable string) *exec.Cmd {
+	return buildProbeCommandWithArgs(p, executable, p.ProbeArgs)
+}
+
+func buildProbeCommandWithArgs(p *Profile, executable string, args []string) *exec.Cmd {
 	cmd := &exec.Cmd{
 		Path: executable,
-		Args: append([]string{p.Binary}, p.ProbeArgs...),
+		Args: append([]string{p.Binary}, args...),
 		Env:  buildUnconfinedLSPEnv(executable),
 	}
 	configureUnconfinedProcessGroup(cmd)
@@ -232,11 +238,17 @@ func buildProbeCommand(p *Profile, executable string) *exec.Cmd {
 }
 
 func probeProfileExecutable(ctx context.Context, p *Profile, executable string, timeout time.Duration) error {
-	if p == nil || len(p.ProbeArgs) == 0 {
+	if p == nil {
 		return nil
 	}
 	if timeout <= 0 {
 		timeout = defaultProbeTimeout
+	}
+	if p.ProbeStdio {
+		return probeStdioLSPExecutable(ctx, p, executable, timeout)
+	}
+	if len(p.ProbeArgs) == 0 {
+		return nil
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -266,6 +278,75 @@ func probeProfileExecutable(ctx context.Context, p *Profile, executable string, 
 		reason := sanitizeProbeReason(out.String())
 		if reason == "" {
 			reason = sanitizeProbeReason(waitErr.Error())
+		}
+		return errLSP(ErrorCodeServerUnavailable, fmt.Sprintf("LSP profile %q binary %q probe failed: %s", p.Name, p.Binary, reason))
+	}
+	return nil
+}
+
+func probeStdioLSPExecutable(ctx context.Context, p *Profile, executable string, timeout time.Duration) error {
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		return errLSP(ErrorCodeServerUnavailable, fmt.Sprintf("LSP profile %q binary %q probe failed: create stdin pipe", p.Name, p.Binary))
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		return errLSP(ErrorCodeServerUnavailable, fmt.Sprintf("LSP profile %q binary %q probe failed: create stdout pipe", p.Name, p.Binary))
+	}
+
+	stderrBuf := &limitedProbeBuffer{limit: maxProbeOutputBytes}
+	cmd := buildProbeCommandWithArgs(p, executable, p.Args)
+	cmd.Dir = os.TempDir()
+	cmd.Stdin = stdinR
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		return errLSP(ErrorCodeServerUnavailable, fmt.Sprintf("LSP profile %q binary %q probe failed: %s", p.Name, p.Binary, sanitizeProbeReason(err.Error())))
+	}
+	_ = stdinR.Close()
+	_ = stdoutW.Close()
+
+	waitCh := make(chan struct{})
+	go func() {
+		defer close(waitCh)
+		_ = cmd.Wait()
+	}()
+
+	transport := &unconfinedTransport{
+		cmd:    cmd,
+		stdin:  stdinW,
+		stdout: stdoutR,
+		waitCh: waitCh,
+	}
+	client := newJSONRPCClient(transport, DefaultMaxMessageBytes, nil)
+
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	_, initErr := client.Call(probeCtx, "initialize", map[string]any{
+		"processId":    nil,
+		"rootUri":      nil,
+		"capabilities": map[string]any{},
+	})
+	timedOut := errors.Is(probeCtx.Err(), context.DeadlineExceeded)
+	cancel()
+
+	closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	_ = client.Close(closeCtx)
+	closeCancel()
+
+	if initErr != nil {
+		if timedOut {
+			return errLSP(ErrorCodeServerUnavailable, fmt.Sprintf("LSP profile %q binary %q probe timed out", p.Name, p.Binary))
+		}
+		reason := sanitizeProbeReason(stderrBuf.String())
+		if reason == "" {
+			reason = sanitizeProbeReason(initErr.Error())
 		}
 		return errLSP(ErrorCodeServerUnavailable, fmt.Sprintf("LSP profile %q binary %q probe failed: %s", p.Name, p.Binary, reason))
 	}

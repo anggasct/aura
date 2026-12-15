@@ -74,4 +74,55 @@ func TestProbeProfileExecutable(t *testing.T) {
 			t.Fatalf("err = %v, want server unavailable timeout", err)
 		}
 	})
+
+	t.Run("healthy stdio LSP server passes initialize handshake", func(t *testing.T) {
+		t.Parallel()
+		target := writeScript(t, "fake-pyright", `
+if [ "$1" != "--stdio" ]; then echo "missing --stdio" >&2; exit 1; fi
+body='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
+printf 'Content-Length: %d\r\n\r\n%s' "${#body}" "$body"
+sbody='{"jsonrpc":"2.0","id":2,"result":null}'
+printf 'Content-Length: %d\r\n\r\n%s' "${#sbody}" "$sbody"
+cat >/dev/null
+`)
+		prof, ok := LookupProfileExact("python")
+		if !ok || !prof.ProbeStdio {
+			t.Fatalf("python profile = %+v, want ProbeStdio=true", prof)
+		}
+		if err := probeProfileExecutable(t.Context(), &prof, target, 2*time.Second); err != nil {
+			t.Fatalf("probeProfileExecutable(python): %v", err)
+		}
+	})
+
+	t.Run("broken stdio LSP binary reports sanitized stderr", func(t *testing.T) {
+		t.Parallel()
+		target := writeScript(t, "broken-pyright", `echo "Cannot find module pyright-internal" >&2; exit 1`)
+		prof, ok := LookupProfileExact("python")
+		if !ok {
+			t.Fatal("missing python profile")
+		}
+		err := probeProfileExecutable(t.Context(), &prof, target, 2*time.Second)
+		if err == nil {
+			t.Fatal("expected probe error for broken stdio binary")
+		}
+		if !fault.HasCode(err, ErrorCodeServerUnavailable) || !strings.Contains(err.Error(), "Cannot find module pyright-internal") {
+			t.Fatalf("err = %v, want stderr detail", err)
+		}
+	})
+
+	t.Run("hanging stdio LSP binary times out cleanly", func(t *testing.T) {
+		t.Parallel()
+		target := writeScript(t, "hanging-pyright", `sleep 10`)
+		prof, ok := LookupProfileExact("python")
+		if !ok {
+			t.Fatal("missing python profile")
+		}
+		err := probeProfileExecutable(t.Context(), &prof, target, 150*time.Millisecond)
+		if err == nil {
+			t.Fatal("expected timeout error for hanging stdio binary")
+		}
+		if !fault.HasCode(err, ErrorCodeServerUnavailable) || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("err = %v, want server unavailable timeout", err)
+		}
+	})
 }
