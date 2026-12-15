@@ -5711,6 +5711,13 @@ func browserStatusChecks(cfg *appconfig.Config, report capability.Report) ([]hea
 	return mod.HealthChecks(), nil
 }
 
+func lspStatusChecks(cfg *appconfig.Config) []health.RegisteredCheck {
+	if cfg == nil || !cfg.LSP.Enabled {
+		return nil
+	}
+	return lsptools.HealthChecks(cfg.LSP, time.Duration(cfg.Health.CheckTimeout))
+}
+
 func newKnowledgeService(cfg *appconfig.Config, db *sql.DB, resolver egress.Resolver) (*knowledge.Service, error) {
 	if cfg == nil {
 		return nil, errors.New("knowledge config must not be nil")

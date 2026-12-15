@@ -125,14 +125,24 @@ class _AuraSDK:
     def list_tools(self):
         return self._rpc.request("tool.list", {})
 
-    def call(self, tool, arguments=None):
+    def budget(self):
+        return self._rpc.request("run.budget", {})
+
+    def call(self, tool, arguments=None, timeout_seconds=None):
         if arguments is None:
             arguments = {}
         if not isinstance(tool, str) or not tool:
             raise ValueError("tool must be a non-empty string")
         if not isinstance(arguments, dict):
             raise TypeError("arguments must be a dict")
-        res = self._rpc.request("tool.call", {"tool": tool, "arguments": arguments})
+        params = {"tool": tool, "arguments": arguments}
+        if timeout_seconds is not None:
+            if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
+                raise TypeError("timeout_seconds must be a positive number")
+            if timeout_seconds <= 0:
+                raise ValueError("timeout_seconds must be positive")
+            params["timeout_seconds"] = timeout_seconds
+        res = self._rpc.request("tool.call", params)
         if not res.get("ok"):
             raise ToolError(
                 res.get("error_code", "code_mode_tool_error"),
@@ -156,7 +166,15 @@ class _AuraSDK:
                 raise ValueError("batch item tool must be a non-empty string")
             if not isinstance(args, dict):
                 raise TypeError("batch item arguments must be a dict")
-            payload.append({"tool": tool, "arguments": args})
+            entry = {"tool": tool, "arguments": args}
+            timeout_seconds = item.get("timeout_seconds")
+            if timeout_seconds is not None:
+                if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
+                    raise TypeError("batch item timeout_seconds must be a positive number")
+                if timeout_seconds <= 0:
+                    raise ValueError("batch item timeout_seconds must be positive")
+                entry["timeout_seconds"] = timeout_seconds
+            payload.append(entry)
         res = self._rpc.request("tool.batch", {"calls": payload})
         return res.get("results", [])
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +31,7 @@ type toolTraceEntry struct {
 	OK        bool      `json:"ok"`
 	ErrorCode ErrorCode `json:"error_code,omitempty"`
 	Tainted   bool      `json:"tainted,omitempty"`
+	Truncated bool      `json:"truncated,omitempty"`
 }
 
 type taintDelta struct {
@@ -96,6 +98,24 @@ func (s *rpcSession) applyTaint(delta *taintDelta) {
 	}
 	if s.runTaintMark.Source == "" && delta.mark.Source != "" {
 		s.runTaintMark = delta.mark
+	}
+}
+
+func (s *rpcSession) budget() budgetResult {
+	s.mu.Lock()
+	made := s.callsMade
+	s.mu.Unlock()
+	maxCalls := s.cfg.MaxToolCalls
+	remaining := max(0, maxCalls-made)
+	remainingMS := int64(0)
+	if !s.deadline.IsZero() {
+		remainingMS = max(int64(0), time.Until(s.deadline).Milliseconds())
+	}
+	return budgetResult{
+		CallsMade:      made,
+		MaxCalls:       maxCalls,
+		CallsRemaining: remaining,
+		RemainingMS:    remainingMS,
 	}
 }
 
@@ -170,6 +190,30 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 		}, taintDelta{}
 	}
 
+	if call.TimeoutSeconds != nil {
+		if math.IsNaN(*call.TimeoutSeconds) || math.IsInf(*call.TimeoutSeconds, 0) || *call.TimeoutSeconds <= 0 {
+			s.recordObserverInner(string(ErrorCodeInvalidArgument))
+			s.recordTrace(toolTraceEntry{Seq: seq, Tool: call.Tool, OK: false, ErrorCode: ErrorCodeInvalidArgument})
+			return innerCallOutcome{Tool: call.Tool, OK: false, ErrorCode: ErrorCodeInvalidArgument, Error: "timeout_seconds must be a positive finite number"}, taintDelta{}
+		}
+	}
+
+	effectiveDeadline := s.deadline
+	callCtx := ctx
+	callCancel := func() {}
+	if call.TimeoutSeconds != nil {
+		dur := time.Duration(*call.TimeoutSeconds * float64(time.Second))
+		if dur < time.Millisecond {
+			dur = time.Millisecond
+		}
+		candidate := time.Now().Add(dur)
+		if effectiveDeadline.IsZero() || candidate.Before(effectiveDeadline) {
+			effectiveDeadline = candidate
+		}
+		callCtx, callCancel = context.WithDeadline(ctx, effectiveDeadline)
+	}
+	defer callCancel()
+
 	rawArgs := bytes.TrimSpace(call.Arguments)
 	if len(rawArgs) == 0 {
 		rawArgs = json.RawMessage(`{}`)
@@ -195,7 +239,7 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 		IdempotencyKey:      s.outerReq.IdempotencyKey + ":cm-" + strconv.Itoa(seq),
 		Capabilities:        slices.Clone(def.RequiredCapabilities),
 		Trust:               approval.TrustDerivedUntrusted,
-		Deadline:            s.deadline,
+		Deadline:            effectiveDeadline,
 		Unattended:          true,
 		Tainted:             effectiveTainted,
 		TaintSource:         effectiveSource,
@@ -208,7 +252,7 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 		SessionRecord:       nil,
 	}
 
-	innerCtx := withInCodeMode(toolcall.WithoutSlot(durable.WithoutTurnScope(ctx)))
+	innerCtx := withInCodeMode(toolcall.WithoutSlot(durable.WithoutTurnScope(callCtx)))
 	res, err := s.broker.Execute(innerCtx, innerReq)
 
 	var delta taintDelta
@@ -247,6 +291,7 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 
 	rawOut := string(res.Output)
 	bounded := boundUTF8Bytes(rawOut, s.cfg.MaxInnerResultBytes)
+	truncated := res.Truncated || len(bounded) < len(rawOut)
 	var decoded any = bounded
 	if len(bounded) < len(rawOut) {
 		decoded = map[string]any{"truncated": true, "output": bounded}
@@ -257,8 +302,8 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 		}
 	}
 	s.recordObserverInner("ok")
-	s.recordTrace(toolTraceEntry{Seq: seq, Tool: call.Tool, OK: true, Tainted: delta.tainted})
-	return innerCallOutcome{Tool: call.Tool, OK: true, Output: decoded}, delta
+	s.recordTrace(toolTraceEntry{Seq: seq, Tool: call.Tool, OK: true, Tainted: delta.tainted, Truncated: truncated})
+	return innerCallOutcome{Tool: call.Tool, OK: true, Output: decoded, Truncated: truncated}, delta
 }
 
 func mapInnerResultClass(class toolbroker.ResultClass) ErrorCode {
@@ -291,7 +336,7 @@ func mapInnerBrokerError(err error) ErrorCode {
 		return ErrorCodeInvalidArgument
 	case fault.HasCode(err, toolbroker.ResultCapabilityUnavailable):
 		return ErrorCodeUnavailable
-	case fault.HasCode(err, toolbroker.ResultDeadlineExceeded):
+	case fault.HasCode(err, toolbroker.ResultDeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
 		return ErrorCodeTimeout
 	default:
 		return ErrorCodeScriptError
@@ -341,6 +386,16 @@ func (s *rpcSession) serve(ctx context.Context, stdout io.Reader, stdin io.Write
 		case "tool.list":
 			list := eligibleTools(s.broker, s.outerReq.AgentID, s.outerReq.PrincipalClass, s.caps, s.resolver)
 			if wErr := writeRPCResponse(stdin, &rpcResponse{JSONRPC: "2.0", ID: reqID, Result: list}); wErr != nil {
+				return runFinishParams{}, false, wErr
+			}
+		case "run.budget":
+			if len(bytes.TrimSpace(req.Params)) > 0 {
+				var empty struct{}
+				if pErr := decodeStrictJSON(req.Params, &empty); pErr != nil {
+					return runFinishParams{}, false, pErr
+				}
+			}
+			if wErr := writeRPCResponse(stdin, &rpcResponse{JSONRPC: "2.0", ID: reqID, Result: s.budget()}); wErr != nil {
 				return runFinishParams{}, false, wErr
 			}
 		case "tool.call":

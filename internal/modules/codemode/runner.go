@@ -323,11 +323,22 @@ func (r *Runner) Run(ctx context.Context, outerReq *toolbroker.ToolRequest, scri
 		r.observer.RecordRun(outcome, out.Tainted, duration.Seconds(), out.CallsMade)
 	}
 
+	truncated := out.LogsTruncated
+	if !truncated {
+		for i := range out.ToolTrace {
+			if out.ToolTrace[i].Truncated {
+				truncated = true
+				break
+			}
+		}
+	}
+
 	return toolbroker.ToolResult{
 		Class:            class,
 		Output:           encoded,
 		Untrusted:        out.Tainted,
 		WorkspaceTainted: out.WorkspaceTainted,
+		Truncated:        truncated,
 	}, nil
 }
 

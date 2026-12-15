@@ -150,6 +150,14 @@ type pooledServer struct {
 	reqMu      sync.Mutex
 }
 
+type ProfileProberFunc func(ctx context.Context, profile *Profile, executable string) error
+
+type probedBinary struct {
+	path    string
+	modTime int64
+	size    int64
+}
+
 type ManagerOptions struct {
 	Config            Config
 	Workspace         string
@@ -157,6 +165,7 @@ type ManagerOptions struct {
 	Starter           StartTransportFunc
 	UnconfinedStarter StartTransportFunc
 	Resolver          func(p *Profile) (string, error)
+	Prober            ProfileProberFunc
 	Now               func() time.Time
 	Unconfined        func(context.Context, principal.Class, turn.Origin) bool
 }
@@ -168,12 +177,14 @@ type Manager struct {
 	starter           StartTransportFunc
 	unconfinedStarter StartTransportFunc
 	resolver          func(p *Profile) (string, error)
+	prober            ProfileProberFunc
 	now               func() time.Time
 	unconfined        func(context.Context, principal.Class, turn.Origin) bool
 
 	mu       sync.Mutex
 	pool     map[poolKey]*pooledServer
 	starting map[poolKey]chan struct{}
+	probed   map[string]probedBinary
 	closed   bool
 	stopCh   chan struct{}
 	reapEnd  chan struct{}
@@ -210,6 +221,10 @@ func NewManager(ctx context.Context, opts *ManagerOptions) (*Manager, error) {
 	if resolver == nil {
 		resolver = resolveProfileExecutable
 	}
+	prober := opts.Prober
+	if prober == nil && opts.Resolver == nil {
+		prober = defaultProfileProber
+	}
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -221,10 +236,12 @@ func NewManager(ctx context.Context, opts *ManagerOptions) (*Manager, error) {
 		starter:           starter,
 		unconfinedStarter: unconfinedStarter,
 		resolver:          resolver,
+		prober:            prober,
 		now:               nowFn,
 		unconfined:        opts.Unconfined,
 		pool:              make(map[poolKey]*pooledServer),
 		starting:          make(map[poolKey]chan struct{}),
+		probed:            make(map[string]probedBinary),
 		stopCh:            make(chan struct{}),
 		reapEnd:           make(chan struct{}),
 	}
@@ -497,9 +514,43 @@ func (m *Manager) getOrStartServer(ctx context.Context, key poolKey, profile *Pr
 	}
 }
 
+func (m *Manager) ensureBinaryProbed(ctx context.Context, profile *Profile, executable string) error {
+	if m.prober == nil || profile == nil {
+		return nil
+	}
+	var current probedBinary
+	haveStat := false
+	if info, err := os.Stat(executable); err == nil {
+		current = probedBinary{
+			path:    executable,
+			modTime: info.ModTime().UnixNano(),
+			size:    info.Size(),
+		}
+		haveStat = true
+		m.mu.Lock()
+		cached, ok := m.probed[profile.Name]
+		m.mu.Unlock()
+		if ok && cached == current {
+			return nil
+		}
+	}
+	if err := m.prober(ctx, profile, executable); err != nil {
+		return err
+	}
+	if haveStat {
+		m.mu.Lock()
+		m.probed[profile.Name] = current
+		m.mu.Unlock()
+	}
+	return nil
+}
+
 func (m *Manager) startPooledServer(ctx context.Context, key poolKey, profile *Profile, wsRoot string) (*pooledServer, error) {
 	executable, err := m.resolver(profile)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.ensureBinaryProbed(ctx, profile, executable); err != nil {
 		return nil, err
 	}
 

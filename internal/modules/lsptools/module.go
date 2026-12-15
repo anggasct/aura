@@ -3,6 +3,7 @@ package lsptools
 import (
 	"context"
 
+	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
 
@@ -10,6 +11,8 @@ type Module struct {
 	manager *Manager
 	tools   toolbroker.ToolProvider
 }
+
+var _ health.HealthProvider = (*Module)(nil)
 
 func New(ctx context.Context, opts *ManagerOptions) (*Module, error) {
 	mgr, err := NewManager(ctx, opts)
@@ -34,6 +37,13 @@ func (m *Module) Tools() []toolbroker.ToolRegistration {
 		return nil
 	}
 	return m.tools.Tools()
+}
+
+func (m *Module) HealthChecks() []health.RegisteredCheck {
+	if m == nil || m.manager == nil {
+		return nil
+	}
+	return HealthChecksWithDeps(m.manager.cfg, defaultHealthTimeout, m.manager.resolver, m.manager.prober, m.manager.now)
 }
 
 func (m *Module) Close() error {

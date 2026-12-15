@@ -881,3 +881,217 @@ func TestCodeModeToolNotFoundDiagnostics(t *testing.T) {
 		t.Fatalf("missing error = %q, want aura.list_tools() and host-only hint", missing.Error)
 	}
 }
+
+func TestCodeModeBudgetAndPerCallTimeout(t *testing.T) {
+	t.Parallel()
+	cfg := Default()
+	cfg.MaxToolCalls = 5
+	cfg.MaxBatchSize = 5
+
+	broker := &fakeBroker{
+		defs: map[string]tools.Definition{
+			"fast_tool": {Name: "fast_tool", Version: tools.Version},
+			"slow_tool": {Name: "slow_tool", Version: tools.Version},
+		},
+		handler: func(ctx context.Context, req *toolbroker.ToolRequest) (toolbroker.ToolResult, error) {
+			if req.ToolName == "slow_tool" {
+				<-ctx.Done()
+				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultDeadlineExceeded, "slow tool timed out")
+			}
+			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+		},
+	}
+	resolver := stubToolResolver{allowedTools: map[string]bool{"fast_tool": true, "slow_tool": true}}
+	runner, err := NewRunner(&RunnerDeps{
+		Config:           cfg,
+		Broker:           broker,
+		ToolResolver:     resolver,
+		HostCapabilities: []string{"exec-linux"},
+		RunRoot:          t.TempDir(),
+		startBridge:      startLocalTestBridge,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	adapter := NewAdapter(cfg, runner)
+
+	script := `
+b0 = aura.budget()
+fast = aura.call("fast_tool", {})
+b1 = aura.budget()
+slow_err = None
+try:
+    aura.call("slow_tool", {}, timeout_seconds=0.1)
+except aura.ToolError as e:
+    slow_err = e.code
+batch = aura.batch([
+    {"tool": "slow_tool", "arguments": {}, "timeout_seconds": 0.1},
+    {"tool": "fast_tool", "arguments": {}, "timeout_seconds": 5},
+])
+b2 = aura.budget()
+aura.output({
+    "b0": b0,
+    "b1": b1,
+    "b2": b2,
+    "fast": fast,
+    "slow_err": slow_err,
+    "batch_slow_err": batch[0].get("error_code"),
+    "batch_fast_ok": batch[1].get("ok"),
+})
+`
+	rawArgs, err := json.Marshal(map[string]any{"script": script})
+	if err != nil {
+		t.Fatalf("marshal args: %v", err)
+	}
+	res, err := adapter.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:      "req-budget-timeout",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        "main",
+		Origin:         turn.OriginTerminal,
+		Arguments:      rawArgs,
+	}, approval.Constraints{Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.Class != toolbroker.ResultOK {
+		t.Fatalf("class = %q, output = %s", res.Class, res.Output)
+	}
+	var out struct {
+		OK        bool `json:"ok"`
+		CallsMade int  `json:"calls_made"`
+		Result    struct {
+			B0           budgetResult `json:"b0"`
+			B1           budgetResult `json:"b1"`
+			B2           budgetResult `json:"b2"`
+			SlowErr      string       `json:"slow_err"`
+			BatchSlowErr string       `json:"batch_slow_err"`
+			BatchFastOK  bool         `json:"batch_fast_ok"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(res.Output, &out); err != nil {
+		t.Fatalf("decode output: %v", err)
+	}
+	if !out.OK || out.CallsMade != 4 {
+		t.Fatalf("out = %+v, want ok=true calls_made=4", out)
+	}
+	if out.Result.B0.CallsMade != 0 || out.Result.B0.MaxCalls != 5 || out.Result.B0.CallsRemaining != 5 || out.Result.B0.RemainingMS <= 0 {
+		t.Fatalf("b0 = %+v", out.Result.B0)
+	}
+	if out.Result.B1.CallsMade != 1 || out.Result.B1.CallsRemaining != 4 {
+		t.Fatalf("b1 = %+v, want made=1 remaining=4", out.Result.B1)
+	}
+	if out.Result.B2.CallsMade != 4 || out.Result.B2.CallsRemaining != 1 {
+		t.Fatalf("b2 = %+v, want made=4 remaining=1", out.Result.B2)
+	}
+	if out.Result.SlowErr != string(ErrorCodeTimeout) || out.Result.BatchSlowErr != string(ErrorCodeTimeout) || !out.Result.BatchFastOK {
+		t.Fatalf("timeout results = %+v", out.Result)
+	}
+
+	outer := &toolbroker.ToolRequest{
+		RequestID:      "req-invalid-timeout",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        "main",
+	}
+	sess := newRPCSession(cfg, broker, resolver, nil, nil, outer, time.Now().Add(time.Minute))
+	badTimeout := -1.0
+	outcome, _ := sess.executeInner(t.Context(), toolCallParams{
+		Tool:           "fast_tool",
+		Arguments:      json.RawMessage(`{}`),
+		TimeoutSeconds: &badTimeout,
+	}, false, "", turn.TaintMark{})
+	if outcome.OK || outcome.ErrorCode != ErrorCodeInvalidArgument {
+		t.Fatalf("invalid timeout outcome = %+v, want invalid_argument", outcome)
+	}
+}
+
+func TestCodeModeTruncatedPropagation(t *testing.T) {
+	t.Parallel()
+	cfg := Default()
+	cfg.MaxInnerResultBytes = 4096
+
+	broker := &fakeBroker{
+		defs: map[string]tools.Definition{
+			"clean_tool":      {Name: "clean_tool", Version: tools.Version},
+			"inner_trunc":     {Name: "inner_trunc", Version: tools.Version},
+			"oversized_reply": {Name: "oversized_reply", Version: tools.Version},
+		},
+		handler: func(_ context.Context, req *toolbroker.ToolRequest) (toolbroker.ToolResult, error) {
+			switch req.ToolName {
+			case "clean_tool":
+				return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"v":1}`)}, nil
+			case "inner_trunc":
+				return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"v":2}`), Truncated: true}, nil
+			case "oversized_reply":
+				return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"blob":"` + strings.Repeat("a", 6000) + `"}`)}, nil
+			default:
+				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "unexpected")
+			}
+		},
+	}
+	resolver := stubToolResolver{allowedTools: map[string]bool{"clean_tool": true, "inner_trunc": true, "oversized_reply": true}}
+	runner, err := NewRunner(&RunnerDeps{
+		Config:           cfg,
+		Broker:           broker,
+		ToolResolver:     resolver,
+		HostCapabilities: []string{"exec-linux"},
+		RunRoot:          t.TempDir(),
+		startBridge:      startLocalTestBridge,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	adapter := NewAdapter(cfg, runner)
+
+	execScript := func(t *testing.T, script string) toolbroker.ToolResult {
+		t.Helper()
+		rawArgs, err := json.Marshal(map[string]any{"script": script})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		res, err := adapter.Execute(t.Context(), &toolbroker.ToolRequest{
+			RequestID:      "req-trunc",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			AgentID:        "main",
+			Origin:         turn.OriginTerminal,
+			Arguments:      rawArgs,
+		}, approval.Constraints{Timeout: 10 * time.Second})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		return res
+	}
+
+	cleanRes := execScript(t, `aura.output(aura.call("clean_tool", {}))`)
+	if cleanRes.Class != toolbroker.ResultOK || cleanRes.Truncated {
+		t.Fatalf("cleanRes class=%q truncated=%v, want ok and false", cleanRes.Class, cleanRes.Truncated)
+	}
+
+	truncRes := execScript(t, `
+batch = aura.batch([
+    {"tool": "inner_trunc", "arguments": {}},
+    {"tool": "oversized_reply", "arguments": {}},
+])
+aura.output({"batch_trunc": [r.get("truncated", False) for r in batch]})
+`)
+	if truncRes.Class != toolbroker.ResultOK || !truncRes.Truncated {
+		t.Fatalf("truncRes class=%q truncated=%v, want ok and true", truncRes.Class, truncRes.Truncated)
+	}
+	var decoded struct {
+		ToolTrace []toolTraceEntry `json:"tool_trace"`
+		Result    struct {
+			BatchTrunc []bool `json:"batch_trunc"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(truncRes.Output, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(decoded.ToolTrace) != 2 || !decoded.ToolTrace[0].Truncated || !decoded.ToolTrace[1].Truncated {
+		t.Fatalf("tool_trace = %+v, want both truncated", decoded.ToolTrace)
+	}
+	if len(decoded.Result.BatchTrunc) != 2 || !decoded.Result.BatchTrunc[0] || !decoded.Result.BatchTrunc[1] {
+		t.Fatalf("batch_trunc = %+v, want [true true]", decoded.Result.BatchTrunc)
+	}
+}

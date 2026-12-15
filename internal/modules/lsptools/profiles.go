@@ -1,6 +1,8 @@
 package lsptools
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -10,15 +12,24 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"time"
+	"unicode"
 )
 
-const maxLSPBinaryBytes int64 = 512 << 20
+const (
+	maxLSPBinaryBytes   int64 = 512 << 20
+	maxProbeOutputBytes       = 4096
+	maxProbeReasonRunes       = 200
+	defaultProbeTimeout       = 3 * time.Second
+)
 
 type Profile struct {
 	Name           string
 	LanguageID     string
 	Binary         string
 	Args           []string
+	ProbeArgs      []string
 	Extensions     []string
 	ExpectedSHA256 string
 	ReadOnlyPaths  []string
@@ -30,6 +41,7 @@ var reviewedProfiles = []Profile{
 		LanguageID: "go",
 		Binary:     "gopls",
 		Args:       []string{"serve"},
+		ProbeArgs:  []string{"version"},
 		Extensions: []string{".go"},
 	},
 	{
@@ -37,6 +49,7 @@ var reviewedProfiles = []Profile{
 		LanguageID: "typescript",
 		Binary:     "typescript-language-server",
 		Args:       []string{"--stdio"},
+		ProbeArgs:  []string{"--version"},
 		Extensions: []string{".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"},
 	},
 	{
@@ -44,6 +57,7 @@ var reviewedProfiles = []Profile{
 		LanguageID: "python",
 		Binary:     "pyright-langserver",
 		Args:       []string{"--stdio"},
+		ProbeArgs:  []string{"--version"},
 		Extensions: []string{".py", ".pyi"},
 	},
 	{
@@ -51,6 +65,7 @@ var reviewedProfiles = []Profile{
 		LanguageID: "rust",
 		Binary:     "rust-analyzer",
 		Args:       nil,
+		ProbeArgs:  []string{"--version"},
 		Extensions: []string{".rs"},
 	},
 	{
@@ -58,6 +73,7 @@ var reviewedProfiles = []Profile{
 		LanguageID: "cpp",
 		Binary:     "clangd",
 		Args:       nil,
+		ProbeArgs:  []string{"--version"},
 		Extensions: []string{".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx"},
 	},
 	{
@@ -65,6 +81,7 @@ var reviewedProfiles = []Profile{
 		LanguageID: "shellscript",
 		Binary:     "bash-language-server",
 		Args:       []string{"start"},
+		ProbeArgs:  []string{"--version"},
 		Extensions: []string{".sh", ".bash"},
 	},
 }
@@ -88,6 +105,7 @@ func LookupProfileExact(name string) (Profile, bool) {
 		}
 		p := reviewedProfiles[i]
 		p.Args = slices.Clone(p.Args)
+		p.ProbeArgs = slices.Clone(p.ProbeArgs)
 		p.Extensions = slices.Clone(p.Extensions)
 		p.ReadOnlyPaths = slices.Clone(p.ReadOnlyPaths)
 		return p, true
@@ -171,4 +189,109 @@ func verifyFileSHA256(path, expectedHex string) error {
 		return errLSP(ErrorCodeCapabilityUnavailable, "LSP binary checksum mismatch")
 	}
 	return nil
+}
+
+type limitedProbeBuffer struct {
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *limitedProbeBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rem := b.limit - b.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *limitedProbeBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func defaultProfileProber(ctx context.Context, p *Profile, executable string) error {
+	return probeProfileExecutable(ctx, p, executable, defaultProbeTimeout)
+}
+
+func buildProbeCommand(p *Profile, executable string) *exec.Cmd {
+	cmd := &exec.Cmd{
+		Path: executable,
+		Args: append([]string{p.Binary}, p.ProbeArgs...),
+		Env:  buildUnconfinedLSPEnv(executable),
+	}
+	configureUnconfinedProcessGroup(cmd)
+	return cmd
+}
+
+func probeProfileExecutable(ctx context.Context, p *Profile, executable string, timeout time.Duration) error {
+	if p == nil || len(p.ProbeArgs) == 0 {
+		return nil
+	}
+	if timeout <= 0 {
+		timeout = defaultProbeTimeout
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd := buildProbeCommand(p, executable)
+	out := &limitedProbeBuffer{limit: maxProbeOutputBytes}
+	cmd.Stdout = out
+	cmd.Stderr = out
+
+	if err := cmd.Start(); err != nil {
+		return errLSP(ErrorCodeServerUnavailable, fmt.Sprintf("LSP profile %q binary %q probe failed: %s", p.Name, p.Binary, sanitizeProbeReason(err.Error())))
+	}
+	waitErrCh := make(chan error, 1)
+	go func() {
+		waitErrCh <- cmd.Wait()
+	}()
+
+	var waitErr error
+	select {
+	case waitErr = <-waitErrCh:
+	case <-probeCtx.Done():
+		killUnconfinedProcessGroup(cmd)
+		<-waitErrCh
+		return errLSP(ErrorCodeServerUnavailable, fmt.Sprintf("LSP profile %q binary %q probe timed out", p.Name, p.Binary))
+	}
+	if waitErr != nil {
+		reason := sanitizeProbeReason(out.String())
+		if reason == "" {
+			reason = sanitizeProbeReason(waitErr.Error())
+		}
+		return errLSP(ErrorCodeServerUnavailable, fmt.Sprintf("LSP profile %q binary %q probe failed: %s", p.Name, p.Binary, reason))
+	}
+	return nil
+}
+
+func sanitizeProbeReason(raw string) string {
+	for _, line := range strings.Split(raw, "\n") {
+		cleaned := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				if r == '\t' {
+					return ' '
+				}
+				return -1
+			}
+			return r
+		}, line)
+		cleaned = strings.TrimSpace(cleaned)
+		if cleaned == "" {
+			continue
+		}
+		runes := []rune(cleaned)
+		if len(runes) > maxProbeReasonRunes {
+			return string(runes[:maxProbeReasonRunes]) + "..."
+		}
+		return cleaned
+	}
+	return ""
 }
