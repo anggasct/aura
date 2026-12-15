@@ -44,6 +44,14 @@ CREATE INDEX child_parent_state_idx ON child_run(parent_session_id, state, creat
 const childMultiStepVersion = 41
 const childSuppressWakeupVersion = 51
 const childAttributionVersion = 65
+const childWorktreeVersion = 79
+
+const childWorktreeSQL = `
+ALTER TABLE child_run ADD COLUMN workspace_root TEXT NOT NULL DEFAULT '';
+ALTER TABLE child_run ADD COLUMN worktree_branch TEXT NOT NULL DEFAULT '';
+ALTER TABLE child_run ADD COLUMN worktree_repo TEXT NOT NULL DEFAULT '';
+ALTER TABLE child_run ADD COLUMN worktree_base_commit TEXT NOT NULL DEFAULT '';
+`
 
 const childAttributionSQL = `
 ALTER TABLE child_run ADD COLUMN task_summary TEXT NOT NULL DEFAULT '';
@@ -111,6 +119,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: childMultiStepVersion, SQL: childMultiStepSQL},
 			{Version: childSuppressWakeupVersion, SQL: childSuppressWakeupSQL},
 			{Version: childAttributionVersion, SQL: childAttributionSQL},
+			{Version: childWorktreeVersion, SQL: childWorktreeSQL},
 		},
 	}
 }

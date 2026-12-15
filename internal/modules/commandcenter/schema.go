@@ -3,6 +3,12 @@ package commandcenter
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
 const schemaVersion = 52
+const workerWorktreeVersion = 80
+
+const workerWorktreeSQL = `
+ALTER TABLE command_run_worker ADD COLUMN workspace_root TEXT NOT NULL DEFAULT '';
+ALTER TABLE command_run_worker ADD COLUMN worktree_branch TEXT NOT NULL DEFAULT '';
+`
 
 const schemaSQL = `
 CREATE TABLE command_run (
@@ -103,7 +109,10 @@ CREATE INDEX command_run_outbox_pending_idx ON command_run_outbox(delivered_at, 
 
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
-		Name:  "commandcenter",
-		Steps: []sqlite.Step{{Version: schemaVersion, SQL: schemaSQL}},
+		Name: "commandcenter",
+		Steps: []sqlite.Step{
+			{Version: schemaVersion, SQL: schemaSQL},
+			{Version: workerWorktreeVersion, SQL: workerWorktreeSQL},
+		},
 	}
 }

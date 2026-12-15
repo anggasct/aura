@@ -1,0 +1,402 @@
+package workspace
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	DefaultWorktreeBranchPrefix = "aura/wt/"
+	maxDotGitFileBytes          = 4096
+	maxWorktreeIDRunes          = 48
+	maxWorktreeBaseRefLen       = 256
+	defaultWorktreeTimeout      = 30 * time.Second
+	defaultInspectTimeout       = 5 * time.Second
+	maxInspectChangedFiles      = 64
+	maxInspectDiffStatBytes     = 2048
+)
+
+type CreateWorktreeOptions struct {
+	RepoPath        string
+	WorktreeBaseDir string
+	ID              string
+	BranchPrefix    string
+	BaseRef         string
+	Timeout         time.Duration
+}
+
+type WorktreeInfo struct {
+	Path         string
+	Branch       string
+	RepoRoot     string
+	CommonGitDir string
+	BaseCommit   string
+}
+
+type WorktreeSummary struct {
+	Path         string   `json:"worktree_path,omitempty"`
+	Branch       string   `json:"worktree_branch,omitempty"`
+	ChangedFiles []string `json:"changed_files,omitempty"`
+	CommitsAhead int      `json:"commits_ahead,omitempty"`
+	Dirty        bool     `json:"dirty,omitempty"`
+	DiffStat     string   `json:"diff_stat,omitempty"`
+}
+
+func ResolveWorktreeCommonGitDir(worktreeDir string) (string, bool) {
+	trimmed := strings.TrimSpace(worktreeDir)
+	if trimmed == "" || !filepath.IsAbs(trimmed) {
+		return "", false
+	}
+	cleanDir := filepath.Clean(trimmed)
+	dotGitPath := filepath.Join(cleanDir, ".git")
+	info, err := os.Lstat(dotGitPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxDotGitFileBytes {
+		return "", false
+	}
+	dirRoot, err := os.OpenRoot(cleanDir)
+	if err != nil {
+		return "", false
+	}
+	raw, err := dirRoot.ReadFile(".git")
+	_ = dirRoot.Close()
+	if err != nil || len(raw) > maxDotGitFileBytes {
+		return "", false
+	}
+	line := strings.TrimSpace(string(raw))
+	const prefix = "gitdir:"
+	if !strings.HasPrefix(line, prefix) {
+		return "", false
+	}
+	gitDirRaw := strings.TrimSpace(strings.TrimPrefix(line, prefix))
+	if gitDirRaw == "" || strings.ContainsRune(gitDirRaw, 0) {
+		return "", false
+	}
+	if !filepath.IsAbs(gitDirRaw) {
+		gitDirRaw = filepath.Join(cleanDir, gitDirRaw)
+	}
+	gitDir, err := filepath.EvalSymlinks(filepath.Clean(gitDirRaw))
+	if err != nil {
+		return "", false
+	}
+	gitRoot, err := os.OpenRoot(gitDir)
+	if err != nil {
+		return "", false
+	}
+	commonInfo, err := gitRoot.Lstat("commondir")
+	if err != nil || !commonInfo.Mode().IsRegular() || commonInfo.Size() <= 0 || commonInfo.Size() > maxDotGitFileBytes {
+		_ = gitRoot.Close()
+		return "", false
+	}
+	commonRaw, err := gitRoot.ReadFile("commondir")
+	_ = gitRoot.Close()
+	if err != nil || len(commonRaw) > maxDotGitFileBytes {
+		return "", false
+	}
+	commonRel := strings.TrimSpace(string(commonRaw))
+	if commonRel == "" || strings.ContainsRune(commonRel, 0) {
+		return "", false
+	}
+	commonCandidate := commonRel
+	if !filepath.IsAbs(commonCandidate) {
+		commonCandidate = filepath.Join(gitDir, commonRel)
+	}
+	commonDir, err := filepath.EvalSymlinks(filepath.Clean(commonCandidate))
+	if err != nil {
+		return "", false
+	}
+	commonRoot, err := os.OpenRoot(commonDir)
+	if err != nil {
+		return "", false
+	}
+	_ = commonRoot.Close()
+	rel, err := filepath.Rel(commonDir, gitDir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return commonDir, true
+}
+
+func ValidateWorktreeBaseRef(ref string) error {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		return nil
+	}
+	if len(trimmed) > maxWorktreeBaseRefLen {
+		return errors.New("workspace: base_ref exceeds maximum length")
+	}
+	if strings.HasPrefix(trimmed, "-") || strings.HasPrefix(trimmed, "/") || strings.HasSuffix(trimmed, "/") || strings.HasSuffix(trimmed, ".") || strings.HasSuffix(trimmed, ".lock") {
+		return errors.New("workspace: base_ref has invalid git ref syntax")
+	}
+	for _, r := range trimmed {
+		if r <= 0x20 || r == 0x7f {
+			return errors.New("workspace: base_ref contains control or whitespace characters")
+		}
+		switch r {
+		case '~', '^', ':', '?', '*', '[', '\\':
+			return errors.New("workspace: base_ref contains disallowed characters")
+		}
+	}
+	if strings.Contains(trimmed, "..") || strings.Contains(trimmed, "@{") || strings.Contains(trimmed, "//") {
+		return errors.New("workspace: base_ref contains disallowed sequence")
+	}
+	return nil
+}
+
+func SanitizeWorktreeID(id string) string {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(trimmed), maxWorktreeIDRunes))
+	for _, r := range trimmed {
+		if b.Len() >= maxWorktreeIDRunes {
+			break
+		}
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	cleaned := strings.Trim(b.String(), ".-")
+	cleaned = strings.ReplaceAll(cleaned, "..", "-")
+	return cleaned
+}
+
+func CreateWorktree(ctx context.Context, opts *CreateWorktreeOptions) (WorktreeInfo, error) {
+	if ctx == nil {
+		return WorktreeInfo{}, errors.New("workspace: context must not be nil")
+	}
+	if opts == nil {
+		return WorktreeInfo{}, errors.New("workspace: options must not be nil")
+	}
+	repoPath := strings.TrimSpace(opts.RepoPath)
+	if repoPath == "" || !filepath.IsAbs(repoPath) {
+		return WorktreeInfo{}, errors.New("workspace: repo_path must be an absolute path")
+	}
+	baseDir := strings.TrimSpace(opts.WorktreeBaseDir)
+	if baseDir == "" || !filepath.IsAbs(baseDir) {
+		return WorktreeInfo{}, errors.New("workspace: worktree base directory must be an absolute path")
+	}
+	safeID := SanitizeWorktreeID(opts.ID)
+	if safeID == "" {
+		return WorktreeInfo{}, errors.New("workspace: worktree id must not be empty")
+	}
+	if err := ValidateWorktreeBaseRef(opts.BaseRef); err != nil {
+		return WorktreeInfo{}, err
+	}
+	baseRef := strings.TrimSpace(opts.BaseRef)
+	if baseRef == "" {
+		baseRef = "HEAD"
+	}
+	prefix := strings.TrimSpace(opts.BranchPrefix)
+	if prefix == "" {
+		prefix = DefaultWorktreeBranchPrefix
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = defaultWorktreeTimeout
+	}
+
+	topRaw, err := runGitHelper(ctx, repoPath, timeout, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return WorktreeInfo{}, fmt.Errorf("workspace: repo_path is not a git repository: %w", err)
+	}
+	repoRoot, err := filepath.EvalSymlinks(filepath.Clean(strings.TrimSpace(topRaw)))
+	if err != nil {
+		repoRoot = filepath.Clean(strings.TrimSpace(topRaw))
+	}
+
+	baseCommitRaw, err := runGitHelper(ctx, repoRoot, timeout, "rev-parse", "--verify", baseRef+"^{commit}")
+	if err != nil {
+		return WorktreeInfo{}, fmt.Errorf("workspace: base_ref %q could not be resolved: %w", baseRef, err)
+	}
+	baseCommit := strings.TrimSpace(baseCommitRaw)
+
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		return WorktreeInfo{}, fmt.Errorf("workspace: create worktree base directory: %w", err)
+	}
+	canonicalBase, err := filepath.EvalSymlinks(baseDir)
+	if err != nil {
+		canonicalBase = filepath.Clean(baseDir)
+	}
+	wtPath := filepath.Join(canonicalBase, safeID)
+	branch := prefix + safeID
+
+	if _, err := runGitHelper(ctx, repoRoot, timeout, "worktree", "add", "-b", branch, wtPath, baseCommit); err != nil {
+		return WorktreeInfo{}, fmt.Errorf("workspace: create git worktree: %w", err)
+	}
+	canonicalWT, err := filepath.EvalSymlinks(wtPath)
+	if err != nil {
+		canonicalWT = wtPath
+	}
+	commonGitDir, ok := ResolveWorktreeCommonGitDir(canonicalWT)
+	if !ok {
+		_ = RemoveWorktree(context.WithoutCancel(ctx), repoRoot, canonicalWT, branch, true)
+		return WorktreeInfo{}, errors.New("workspace: created worktree lacks valid common git directory")
+	}
+	return WorktreeInfo{
+		Path:         canonicalWT,
+		Branch:       branch,
+		RepoRoot:     repoRoot,
+		CommonGitDir: commonGitDir,
+		BaseCommit:   baseCommit,
+	}, nil
+}
+
+func InspectWorktree(ctx context.Context, worktreePath, baseRef string) (WorktreeSummary, error) {
+	trimmed := strings.TrimSpace(worktreePath)
+	if trimmed == "" || !filepath.IsAbs(trimmed) {
+		return WorktreeSummary{}, errors.New("workspace: worktree path must be absolute")
+	}
+	summary := WorktreeSummary{Path: filepath.Clean(trimmed)}
+	branchRaw, err := runGitHelper(ctx, trimmed, defaultInspectTimeout, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return WorktreeSummary{}, err
+	}
+	summary.Branch = strings.TrimSpace(branchRaw)
+
+	seen := make(map[string]struct{})
+	addFile := func(name string) {
+		clean := strings.TrimSpace(name)
+		if clean == "" {
+			return
+		}
+		if _, exists := seen[clean]; exists {
+			return
+		}
+		if len(summary.ChangedFiles) >= maxInspectChangedFiles {
+			return
+		}
+		seen[clean] = struct{}{}
+		summary.ChangedFiles = append(summary.ChangedFiles, clean)
+	}
+
+	statusRaw, err := runGitHelper(ctx, trimmed, defaultInspectTimeout, "status", "--porcelain=v1")
+	if err == nil {
+		for _, line := range strings.Split(statusRaw, "\n") {
+			if len(line) < 4 {
+				continue
+			}
+			summary.Dirty = true
+			addFile(line[3:])
+		}
+	}
+
+	diffStat := ""
+	if base := strings.TrimSpace(baseRef); base != "" && ValidateWorktreeBaseRef(base) == nil {
+		if countRaw, countErr := runGitHelper(ctx, trimmed, defaultInspectTimeout, "rev-list", "--count", base+"..HEAD"); countErr == nil {
+			if n, convErr := strconv.Atoi(strings.TrimSpace(countRaw)); convErr == nil && n > 0 {
+				summary.CommitsAhead = n
+			}
+		}
+		if summary.CommitsAhead > 0 {
+			if filesRaw, filesErr := runGitHelper(ctx, trimmed, defaultInspectTimeout, "diff", "--name-only", base+"..HEAD"); filesErr == nil {
+				for _, line := range strings.Split(filesRaw, "\n") {
+					addFile(line)
+				}
+			}
+			if statRaw, statErr := runGitHelper(ctx, trimmed, defaultInspectTimeout, "diff", "--stat", base+"..HEAD"); statErr == nil {
+				diffStat = strings.TrimSpace(statRaw)
+			}
+		}
+	}
+	if summary.Dirty {
+		if dirtyStat, statErr := runGitHelper(ctx, trimmed, defaultInspectTimeout, "diff", "--stat", "HEAD"); statErr == nil {
+			trimmedDirty := strings.TrimSpace(dirtyStat)
+			if trimmedDirty != "" {
+				if diffStat != "" {
+					diffStat += "\n" + trimmedDirty
+				} else {
+					diffStat = trimmedDirty
+				}
+			}
+		}
+	}
+	summary.DiffStat = truncateUTF8(diffStat, maxInspectDiffStatBytes)
+	return summary, nil
+}
+
+func RemoveWorktree(ctx context.Context, repoRoot, worktreePath, branchName string, deleteBranch bool) error {
+	if ctx == nil {
+		return errors.New("workspace: context must not be nil")
+	}
+	trimmedRepo := strings.TrimSpace(repoRoot)
+	trimmedWT := strings.TrimSpace(worktreePath)
+	if trimmedRepo == "" || trimmedWT == "" {
+		return nil
+	}
+	var firstErr error
+	if _, err := runGitHelper(ctx, trimmedRepo, defaultWorktreeTimeout, "worktree", "remove", "--force", trimmedWT); err != nil {
+		firstErr = err
+		if removeErr := os.RemoveAll(trimmedWT); removeErr == nil {
+			_, _ = runGitHelper(ctx, trimmedRepo, defaultWorktreeTimeout, "worktree", "prune")
+			firstErr = nil
+		}
+	}
+	if deleteBranch && strings.HasPrefix(strings.TrimSpace(branchName), DefaultWorktreeBranchPrefix) {
+		_, _ = runGitHelper(ctx, trimmedRepo, defaultWorktreeTimeout, "branch", "-D", strings.TrimSpace(branchName))
+	}
+	return firstErr
+}
+
+func runGitHelper(ctx context.Context, dir string, timeout time.Duration, args ...string) (string, error) {
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	fullArgs := make([]string, 0, len(args)+10)
+	fullArgs = append(fullArgs,
+		"-C", dir,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.pager=cat",
+		"-c", "core.quotePath=false",
+	)
+	fullArgs = append(fullArgs, args...)
+	cmd := exec.CommandContext(runCtx, "git", fullArgs...)
+	pathEnv := os.Getenv("PATH")
+	if strings.TrimSpace(pathEnv) == "" {
+		pathEnv = "/usr/bin:/bin"
+	}
+	cmd.Env = []string{
+		"PATH=" + pathEnv,
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_ASKPASS=",
+		"SSH_ASKPASS=",
+		"LC_ALL=C",
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: %s", err, truncateUTF8(msg, 256))
+	}
+	return stdout.String(), nil
+}
+
+func truncateUTF8(value string, limit int) string {
+	if limit <= 0 || len(value) <= limit {
+		return value
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return value[:end]
+}

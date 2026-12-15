@@ -21,6 +21,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	aurausage "github.com/anggasct/aura/internal/platform/usage"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 const (
@@ -55,6 +56,8 @@ type ToolProviderDeps struct {
 	Vault           *secret.Vault
 	Logger          *slog.Logger
 	Now             func() time.Time
+	Worktrees       *WorktreeManager
+	Unconfined      UnconfinedFunc
 }
 
 type toolProvider struct {
@@ -74,7 +77,7 @@ func ToolDefinitions() []tools.Definition {
 			Orchestration: true,
 			ExternalSink:  true,
 			ExactDisplay:  true,
-			Display:       []string{"agent_id", "background", "tools", "budget_tokens", "timeout_seconds", "task"},
+			Display:       []string{"agent_id", "background", "workspace_mode", "repo_path", "base_ref", "tools", "budget_tokens", "timeout_seconds", "task"},
 			OutputTaint:   spawnOutputTaints,
 			Validator:     validateSpawnArgs,
 		},
@@ -172,43 +175,57 @@ func (p *toolProvider) Tools() []toolbroker.ToolRegistration {
 }
 
 type spawnBackgroundOutput struct {
-	ChildID    string `json:"child_id"`
-	SessionID  string `json:"session_id"`
-	AgentID    string `json:"agent_id"`
-	Generation int    `json:"generation"`
-	State      string `json:"state"`
-	DurableKey string `json:"durable_key"`
-	Deadline   string `json:"deadline"`
-	Tainted    bool   `json:"tainted"`
+	ChildID        string `json:"child_id"`
+	SessionID      string `json:"session_id"`
+	AgentID        string `json:"agent_id"`
+	Generation     int    `json:"generation"`
+	State          string `json:"state"`
+	DurableKey     string `json:"durable_key"`
+	Deadline       string `json:"deadline"`
+	Tainted        bool   `json:"tainted"`
+	WorkspaceRoot  string `json:"workspace_root,omitempty"`
+	WorktreeBranch string `json:"worktree_branch,omitempty"`
 }
 
 type spawnOutput struct {
-	ChildID    string   `json:"child_id"`
-	SessionID  string   `json:"session_id"`
-	AgentID    string   `json:"agent_id"`
-	Generation int      `json:"generation"`
-	State      string   `json:"state"`
-	Status     string   `json:"status,omitempty"`
-	Output     string   `json:"output,omitempty"`
-	Artifacts  []string `json:"artifacts,omitempty"`
-	TokensUsed int64    `json:"tokens_used"`
-	CostMicros int64    `json:"cost_micros"`
-	TimedOut   bool     `json:"timed_out,omitempty"`
-	Tainted    bool     `json:"tainted"`
-	Trust      string   `json:"trust,omitempty"`
+	ChildID        string   `json:"child_id"`
+	SessionID      string   `json:"session_id"`
+	AgentID        string   `json:"agent_id"`
+	Generation     int      `json:"generation"`
+	State          string   `json:"state"`
+	Status         string   `json:"status,omitempty"`
+	Output         string   `json:"output,omitempty"`
+	Artifacts      []string `json:"artifacts,omitempty"`
+	TokensUsed     int64    `json:"tokens_used"`
+	CostMicros     int64    `json:"cost_micros"`
+	TimedOut       bool     `json:"timed_out,omitempty"`
+	Tainted        bool     `json:"tainted"`
+	Trust          string   `json:"trust,omitempty"`
+	WorkspaceRoot  string   `json:"workspace_root,omitempty"`
+	WorktreeBranch string   `json:"worktree_branch,omitempty"`
+	ChangedFiles   []string `json:"changed_files,omitempty"`
+	CommitsAhead   int      `json:"commits_ahead,omitempty"`
+	Dirty          bool     `json:"dirty,omitempty"`
+	DiffStat       string   `json:"diff_stat,omitempty"`
 }
 
 type waitChildEntry struct {
-	ChildID    string `json:"child_id"`
-	SessionID  string `json:"session_id"`
-	AgentID    string `json:"agent_id"`
-	Generation int    `json:"generation"`
-	State      string `json:"state"`
-	Status     string `json:"status,omitempty"`
-	Output     string `json:"output,omitempty"`
-	TokensUsed int64  `json:"tokens_used"`
-	CostMicros int64  `json:"cost_micros"`
-	Tainted    bool   `json:"tainted"`
+	ChildID        string   `json:"child_id"`
+	SessionID      string   `json:"session_id"`
+	AgentID        string   `json:"agent_id"`
+	Generation     int      `json:"generation"`
+	State          string   `json:"state"`
+	Status         string   `json:"status,omitempty"`
+	Output         string   `json:"output,omitempty"`
+	TokensUsed     int64    `json:"tokens_used"`
+	CostMicros     int64    `json:"cost_micros"`
+	Tainted        bool     `json:"tainted"`
+	WorkspaceRoot  string   `json:"workspace_root,omitempty"`
+	WorktreeBranch string   `json:"worktree_branch,omitempty"`
+	ChangedFiles   []string `json:"changed_files,omitempty"`
+	CommitsAhead   int      `json:"commits_ahead,omitempty"`
+	Dirty          bool     `json:"dirty,omitempty"`
+	DiffStat       string   `json:"diff_stat,omitempty"`
 }
 
 type waitOutput struct {
@@ -320,6 +337,23 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 		budget.DenyDestructive = restriction.DenyDestructive
 		budget.DenyTrustGrant = restriction.DenyTrustGrant
 	}
+	var wtInfo workspace.WorktreeInfo
+	if strings.TrimSpace(args.WorkspaceMode) == WorkspaceModeWorktree {
+		if p.deps.Worktrees == nil || !p.deps.Worktrees.Enabled() {
+			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "%s: worktree isolation is unavailable", ErrorCodeChildUnavailable)
+		}
+		var wtErr error
+		wtInfo, wtErr = p.deps.Worktrees.Provision(ctx, childID, WorktreeRequest{
+			WorkspaceMode: args.WorkspaceMode,
+			RepoPath:      args.RepoPath,
+			BaseRef:       args.BaseRef,
+			Unconfined:    allowWorktreeUnconfined(ctx, p.deps.Unconfined, request.PrincipalClass, request.Origin),
+		})
+		if wtErr != nil {
+			return toolbroker.ToolResult{}, mapChildToolError(wtErr)
+		}
+	}
+
 	spec := &Spec{
 		ID:                     childID,
 		IdempotencyKey:         strings.TrimSpace(args.IdempotencyKey),
@@ -343,28 +377,42 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 		ParentTaintSource:      taintSource,
 		ParentAgentID:          parentAgent,
 		TaskSummary:            SummarizeTask(args.Task, p.deps.Vault),
+		WorkspaceRoot:          wtInfo.Path,
+		WorktreeBranch:         wtInfo.Branch,
+		WorktreeRepo:           wtInfo.RepoRoot,
+		WorktreeBaseCommit:     wtInfo.BaseCommit,
 	}
 
 	spawn, created, err := p.starter.StartChild(ctx, spec, now)
 	if err != nil {
+		if wtInfo.Path != "" {
+			_ = workspace.RemoveWorktree(context.WithoutCancel(ctx), wtInfo.RepoRoot, wtInfo.Path, wtInfo.Branch, true)
+		}
 		return toolbroker.ToolResult{}, mapChildToolError(err)
+	}
+	if !created && wtInfo.Path != "" {
+		_ = workspace.RemoveWorktree(context.WithoutCancel(ctx), wtInfo.RepoRoot, wtInfo.Path, wtInfo.Branch, true)
 	}
 
 	if args.Background {
 		out := spawnBackgroundOutput{
-			ChildID:    spawn.ID,
-			SessionID:  spawn.SessionID,
-			AgentID:    cmp.Or(spawn.AgentID, targetAgent),
-			Generation: max(spawn.Generation, 1),
-			State:      StatusQueued,
-			DurableKey: spawn.DurableKey,
-			Deadline:   spawn.Deadline.UTC().Format(time.RFC3339),
-			Tainted:    false,
+			ChildID:        spawn.ID,
+			SessionID:      spawn.SessionID,
+			AgentID:        cmp.Or(spawn.AgentID, targetAgent),
+			Generation:     max(spawn.Generation, 1),
+			State:          StatusQueued,
+			DurableKey:     spawn.DurableKey,
+			Deadline:       spawn.Deadline.UTC().Format(time.RFC3339),
+			Tainted:        false,
+			WorkspaceRoot:  spawn.WorkspaceRoot,
+			WorktreeBranch: spawn.WorktreeBranch,
 		}
 		if !created {
 			if run, found, getErr := p.deps.Store.GetRun(ctx, spawn.ID); getErr == nil && found {
 				out.State = run.State
 				out.Generation = max(run.Generation, 1)
+				out.WorkspaceRoot = run.WorkspaceRoot
+				out.WorktreeBranch = run.WorktreeBranch
 				if isTerminalState(run.State) {
 					out.Tainted = run.ParentTainted || p.sessionTainted(ctx, run.ChildSessionID)
 				}
@@ -384,19 +432,27 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 	run := runs[0]
 	tainted := run.ParentTainted || p.sessionTainted(ctx, run.ChildSessionID)
 	out := spawnOutput{
-		ChildID:    run.ID,
-		SessionID:  run.ChildSessionID,
-		AgentID:    cmp.Or(run.AgentID, targetAgent),
-		Generation: max(run.Generation, 1),
-		State:      run.State,
-		Status:     run.ResultStatus,
-		Output:     run.ResultOutput,
-		Artifacts:  decodeArtifacts(run.ResultArtifactsJSON),
-		TokensUsed: run.TokensUsed,
-		CostMicros: run.CostMicros,
-		TimedOut:   timedOut,
-		Tainted:    tainted,
-		Trust:      run.ResultTrust,
+		ChildID:        run.ID,
+		SessionID:      run.ChildSessionID,
+		AgentID:        cmp.Or(run.AgentID, targetAgent),
+		Generation:     max(run.Generation, 1),
+		State:          run.State,
+		Status:         run.ResultStatus,
+		Output:         run.ResultOutput,
+		Artifacts:      decodeArtifacts(run.ResultArtifactsJSON),
+		TokensUsed:     run.TokensUsed,
+		CostMicros:     run.CostMicros,
+		TimedOut:       timedOut,
+		Tainted:        tainted,
+		Trust:          run.ResultTrust,
+		WorkspaceRoot:  run.WorkspaceRoot,
+		WorktreeBranch: run.WorktreeBranch,
+	}
+	if summary := p.deps.Worktrees.Inspect(ctx, &run); summary != nil {
+		out.ChangedFiles = summary.ChangedFiles
+		out.CommitsAhead = summary.CommitsAhead
+		out.Dirty = summary.Dirty
+		out.DiffStat = summary.DiffStat
 	}
 	return marshalToolOutput(out)
 }
@@ -455,18 +511,29 @@ func (p *toolProvider) handleWait(ctx context.Context, request *toolbroker.ToolR
 		if tainted {
 			anyTainted = true
 		}
-		entries = append(entries, waitChildEntry{
-			ChildID:    run.ID,
-			SessionID:  run.ChildSessionID,
-			AgentID:    run.AgentID,
-			Generation: gen,
-			State:      run.State,
-			Status:     run.ResultStatus,
-			Output:     run.ResultOutput,
-			TokensUsed: run.TokensUsed,
-			CostMicros: run.CostMicros,
-			Tainted:    tainted,
-		})
+		entry := waitChildEntry{
+			ChildID:        run.ID,
+			SessionID:      run.ChildSessionID,
+			AgentID:        run.AgentID,
+			Generation:     gen,
+			State:          run.State,
+			Status:         run.ResultStatus,
+			Output:         run.ResultOutput,
+			TokensUsed:     run.TokensUsed,
+			CostMicros:     run.CostMicros,
+			Tainted:        tainted,
+			WorkspaceRoot:  run.WorkspaceRoot,
+			WorktreeBranch: run.WorktreeBranch,
+		}
+		if isTerminalState(run.State) {
+			if summary := p.deps.Worktrees.Inspect(ctx, run); summary != nil {
+				entry.ChangedFiles = summary.ChangedFiles
+				entry.CommitsAhead = summary.CommitsAhead
+				entry.Dirty = summary.Dirty
+				entry.DiffStat = summary.DiffStat
+			}
+		}
+		entries = append(entries, entry)
 	}
 	return marshalToolOutput(waitOutput{
 		Children: entries,

@@ -8499,6 +8499,23 @@
           "timeout_seconds": {
             "type": "integer",
             "minimum": 10
+          },
+          "workspace_mode": {
+            "type": "string",
+            "enum": [
+              "shared",
+              "worktree"
+            ]
+          },
+          "repo_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "base_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           }
         },
         "required": [
@@ -8521,6 +8538,9 @@
         "run_id",
         "worker_name",
         "agent_id",
+        "workspace_mode",
+        "repo_path",
+        "base_ref",
         "tools",
         "budget_tokens",
         "timeout_seconds",
@@ -10434,6 +10454,23 @@
           },
           "background": {
             "type": "boolean"
+          },
+          "workspace_mode": {
+            "type": "string",
+            "enum": [
+              "shared",
+              "worktree"
+            ]
+          },
+          "repo_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "base_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           }
         },
         "required": [
@@ -10454,6 +10491,9 @@
       "display": [
         "agent_id",
         "background",
+        "workspace_mode",
+        "repo_path",
+        "base_ref",
         "tools",
         "budget_tokens",
         "timeout_seconds",

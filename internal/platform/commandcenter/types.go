@@ -87,15 +87,17 @@ type RunStep struct {
 }
 
 type WorkerSummary struct {
-	Name       string     `json:"name"`
-	Role       WorkerRole `json:"role"`
-	ChildID    string     `json:"child_id"`
-	AgentID    string     `json:"agent_id"`
-	State      string     `json:"state"`
-	Tainted    bool       `json:"tainted"`
-	TokensUsed int64      `json:"tokens_used"`
-	CostMicros int64      `json:"cost_micros"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	Name           string     `json:"name"`
+	Role           WorkerRole `json:"role"`
+	ChildID        string     `json:"child_id"`
+	AgentID        string     `json:"agent_id"`
+	State          string     `json:"state"`
+	Tainted        bool       `json:"tainted"`
+	TokensUsed     int64      `json:"tokens_used"`
+	CostMicros     int64      `json:"cost_micros"`
+	WorkspaceRoot  string     `json:"workspace_root,omitempty"`
+	WorktreeBranch string     `json:"worktree_branch,omitempty"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 type VerificationFinding struct {

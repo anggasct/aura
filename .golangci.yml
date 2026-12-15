@@ -309,6 +309,13 @@ linters:
         text: G204
         path: internal/modules/gittools/push_linux\.go
 
+      # Isolated worker worktree management launches the fixed "git" binary
+      # with hooks disabled and validated ref/ID arguments.
+      - linters:
+          - gosec
+        text: G204
+        path: internal/platform/workspace/worktree\.go
+
       # Token and trust store paths are operator-configured, cleaned, and
       # confined to a 0700 parent; the directory fsync after rename is the
       # documented durability step, not an arbitrary open.

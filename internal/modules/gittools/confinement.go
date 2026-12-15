@@ -20,6 +20,7 @@ type resolvedRepo struct {
 	canonicalWorkspace string
 	subdir             string
 	repoDir            string
+	extraGitDir        string
 	topLevel           string
 	gitDir             string
 	gitCommonDir       string
@@ -27,9 +28,9 @@ type resolvedRepo struct {
 	unconfined         bool
 }
 
-func resolveRepo(ctx context.Context, runner gitRunner, wsRoot, repoPath string, timeout time.Duration, maxOut int64, unconfined bool) (resolvedRepo, error) {
+func resolveRepo(ctx context.Context, runner gitRunner, wsRoot, repoPath string, timeout time.Duration, maxOut int64, unconfined, delegatedWorktree bool) (resolvedRepo, error) {
 	if !unconfined {
-		return resolveWorkspaceRepo(ctx, runner, wsRoot, repoPath, timeout, maxOut)
+		return resolveWorkspaceRepo(ctx, runner, wsRoot, repoPath, timeout, maxOut, delegatedWorktree)
 	}
 	if err := validateRepoPathSyntax(repoPath); err != nil {
 		return resolvedRepo{}, Errorf(ErrorCodeInvalidArgument, "%v", err)
@@ -100,7 +101,7 @@ func resolveRepo(ctx context.Context, runner gitRunner, wsRoot, repoPath string,
 	}, nil
 }
 
-func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPath string, timeout time.Duration, maxOut int64) (resolvedRepo, error) {
+func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPath string, timeout time.Duration, maxOut int64, delegatedWorktree bool) (resolvedRepo, error) {
 	cleanRepo, err := validateRepoPath(repoPath)
 	if err != nil {
 		return resolvedRepo{}, Errorf(ErrorCodeInvalidArgument, "%v", err)
@@ -112,6 +113,12 @@ func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPat
 	wsInfo, err := os.Stat(canonicalWS)
 	if err != nil || !wsInfo.IsDir() {
 		return resolvedRepo{}, Errorf(ErrorCodeOutsideWorkspace, "workspace is not an accessible directory")
+	}
+	var extraGitDir string
+	if delegatedWorktree {
+		if commonDir, ok := workspace.ResolveWorktreeCommonGitDir(canonicalWS); ok {
+			extraGitDir = commonDir
+		}
 	}
 
 	opened, err := workspace.OpenDir(canonicalWS, cleanRepo)
@@ -144,6 +151,7 @@ func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPat
 	out, err := runner.RunLocal(ctx, &localRunRequest{
 		Workspace:      canonicalWS,
 		Subdir:         subdir,
+		ExtraGitDir:    extraGitDir,
 		Writable:       false,
 		DisableHooks:   true,
 		CeilingDir:     ceilingDir,
@@ -165,7 +173,7 @@ func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPat
 		return resolvedRepo{}, Errorf(ErrorCodeRepoNotFound, "git rev-parse returned incomplete repository paths")
 	}
 
-	resolveRepoRelPath := func(rawPath string) (string, error) {
+	resolveRepoRelPath := func(rawPath string, allowExtraGitDir bool) (string, error) {
 		trimmed := strings.TrimSpace(rawPath)
 		if trimmed == "" {
 			return "", Errorf(ErrorCodeOutsideWorkspace, "empty git repository path")
@@ -177,29 +185,29 @@ func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPat
 		if evalErr != nil {
 			return "", Errorf(ErrorCodeOutsideWorkspace, "git repository path could not be resolved")
 		}
-		if !isWithinRoot(canonicalWS, evaluated) {
+		if !isWithinRoot(canonicalWS, evaluated) && (!allowExtraGitDir || extraGitDir == "" || !isWithinRoot(extraGitDir, evaluated)) {
 			return "", Errorf(ErrorCodeOutsideWorkspace, "git repository path escapes the workspace")
 		}
 		return evaluated, nil
 	}
 
-	topLevel, err := resolveRepoRelPath(lines[0])
+	topLevel, err := resolveRepoRelPath(lines[0], false)
 	if err != nil {
 		return resolvedRepo{}, err
 	}
-	gitDir, err := resolveRepoRelPath(lines[1])
+	gitDir, err := resolveRepoRelPath(lines[1], true)
 	if err != nil {
 		return resolvedRepo{}, err
 	}
-	gitCommonDir, err := resolveRepoRelPath(lines[2])
+	gitCommonDir, err := resolveRepoRelPath(lines[2], true)
 	if err != nil {
 		return resolvedRepo{}, err
 	}
 
-	if err := checkGitConfigIncludes(ctx, runner, canonicalWS, subdir, ceilingDir, timeout, maxOut); err != nil {
+	if err := checkGitConfigIncludes(ctx, runner, canonicalWS, subdir, extraGitDir, ceilingDir, timeout, maxOut); err != nil {
 		return resolvedRepo{}, err
 	}
-	if err := checkGitAlternates(canonicalWS, gitCommonDir); err != nil {
+	if err := checkGitAlternates(canonicalWS, gitCommonDir, extraGitDir); err != nil {
 		return resolvedRepo{}, err
 	}
 
@@ -207,6 +215,7 @@ func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPat
 		canonicalWorkspace: canonicalWS,
 		subdir:             subdir,
 		repoDir:            resolvedRepoDir,
+		extraGitDir:        extraGitDir,
 		topLevel:           topLevel,
 		gitDir:             gitDir,
 		gitCommonDir:       gitCommonDir,
@@ -214,10 +223,11 @@ func resolveWorkspaceRepo(ctx context.Context, runner gitRunner, wsRoot, repoPat
 	}, nil
 }
 
-func checkGitConfigIncludes(ctx context.Context, runner gitRunner, canonicalWS, subdir, ceilingDir string, timeout time.Duration, maxOut int64) error {
+func checkGitConfigIncludes(ctx context.Context, runner gitRunner, canonicalWS, subdir, extraGitDir, ceilingDir string, timeout time.Duration, maxOut int64) error {
 	out, err := runner.RunLocal(ctx, &localRunRequest{
 		Workspace:      canonicalWS,
 		Subdir:         subdir,
+		ExtraGitDir:    extraGitDir,
 		Writable:       false,
 		DisableHooks:   true,
 		CeilingDir:     ceilingDir,
@@ -237,13 +247,17 @@ func checkGitConfigIncludes(ctx context.Context, runner gitRunner, canonicalWS, 
 	return nil
 }
 
-func checkGitAlternates(canonicalWS, gitCommonDir string) error {
+func checkGitAlternates(canonicalWS, gitCommonDir, extraGitDir string) error {
 	altPath := filepath.Join(gitCommonDir, "objects", "info", "alternates")
-	relAlt, err := filepath.Rel(canonicalWS, altPath)
+	openRoot := canonicalWS
+	if extraGitDir != "" && !isWithinRoot(canonicalWS, altPath) && isWithinRoot(extraGitDir, altPath) {
+		openRoot = extraGitDir
+	}
+	relAlt, err := filepath.Rel(openRoot, altPath)
 	if err != nil || relAlt == ".." || strings.HasPrefix(relAlt, ".."+string(filepath.Separator)) {
 		return Errorf(ErrorCodeOutsideWorkspace, "git alternates path escapes the workspace")
 	}
-	f, err := workspace.OpenRead(canonicalWS, filepath.ToSlash(relAlt))
+	f, err := workspace.OpenRead(openRoot, filepath.ToSlash(relAlt))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) {
 			return nil
@@ -269,7 +283,7 @@ func checkGitAlternates(canonicalWS, gitCommonDir string) error {
 			target = filepath.Join(objectsDir, target)
 		}
 		evaluated, evalErr := filepath.EvalSymlinks(target)
-		if evalErr != nil || !isWithinRoot(canonicalWS, evaluated) {
+		if evalErr != nil || (!isWithinRoot(canonicalWS, evaluated) && (extraGitDir == "" || !isWithinRoot(extraGitDir, evaluated))) {
 			return Errorf(ErrorCodeOutsideWorkspace, "git alternates entry escapes the workspace")
 		}
 	}

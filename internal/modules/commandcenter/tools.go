@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 const (
@@ -34,7 +35,7 @@ const (
 
 const (
 	startRunSchema       = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_start_run/v1","type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":120},"focus":{"type":"string","maxLength":100},"steps":{"type":"array","maxItems":24,"items":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":80},"status":{"type":"string","enum":["pending","in_progress","done","skipped","failed"]},"owner_worker":{"type":"string","maxLength":32}},"required":["title","status"],"additionalProperties":false}},"max_workers":{"type":"integer","minimum":1,"maximum":12},"max_messages":{"type":"integer","minimum":8,"maximum":512},"max_tokens":{"type":"integer","minimum":1000,"maximum":10000000},"timeout_seconds":{"type":"integer","minimum":60,"maximum":14400}},"required":["title"],"additionalProperties":false}`
-	spawnWorkerSchema    = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_spawn_worker/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"worker_name":{"type":"string","minLength":1,"maxLength":24},"agent_id":{"type":"string","maxLength":64},"task":{"type":"string","minLength":1,"maxLength":4000},"tools":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"budget_tokens":{"type":"integer","minimum":1000},"timeout_seconds":{"type":"integer","minimum":10}},"required":["run_id","worker_name","task"],"additionalProperties":false}`
+	spawnWorkerSchema    = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_spawn_worker/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"worker_name":{"type":"string","minLength":1,"maxLength":24},"agent_id":{"type":"string","maxLength":64},"task":{"type":"string","minLength":1,"maxLength":4000},"tools":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"budget_tokens":{"type":"integer","minimum":1000},"timeout_seconds":{"type":"integer","minimum":10},"workspace_mode":{"type":"string","enum":["shared","worktree"]},"repo_path":{"type":"string","minLength":1,"maxLength":512},"base_ref":{"type":"string","minLength":1,"maxLength":256}},"required":["run_id","worker_name","task"],"additionalProperties":false}`
 	updateStepsSchema    = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_update_steps/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"focus":{"type":"string","maxLength":100},"steps":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":80},"status":{"type":"string","enum":["pending","in_progress","done","skipped","failed"]},"owner_worker":{"type":"string","maxLength":32}},"required":["title","status"],"additionalProperties":false}}},"required":["run_id","steps"],"additionalProperties":false}`
 	verifyProposalSchema = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_verify_proposal/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"proposal_summary":{"type":"string","minLength":1,"maxLength":4000},"artifact_refs":{"type":"array","maxItems":16,"items":{"type":"string","minLength":1,"maxLength":256}},"acceptance_criteria":{"type":"array","maxItems":16,"items":{"type":"string","minLength":1,"maxLength":400}},"timeout_seconds":{"type":"integer","minimum":10}},"required":["run_id","proposal_summary"],"additionalProperties":false}`
 	finishRunSchema      = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/cc_finish_run/v1","type":"object","properties":{"run_id":{"type":"string","minLength":1,"maxLength":64},"state":{"type":"string","enum":["succeeded","failed","cancelled"]}},"required":["run_id","state"],"additionalProperties":false}`
@@ -69,7 +70,7 @@ func ToolDefinitions() []tools.Definition {
 			Orchestration: true,
 			ExternalSink:  true,
 			ExactDisplay:  true,
-			Display:       []string{"run_id", "worker_name", "agent_id", "tools", "budget_tokens", "timeout_seconds", "task"},
+			Display:       []string{"run_id", "worker_name", "agent_id", "workspace_mode", "repo_path", "base_ref", "tools", "budget_tokens", "timeout_seconds", "task"},
 			OutputTaint:   outputTaints,
 			Validator:     validateSpawnWorkerArgs,
 		},
@@ -364,6 +365,9 @@ func (p *toolProvider) execSpawnWorker(ctx context.Context, req *toolbroker.Tool
 		Tools          []string `json:"tools"`
 		BudgetTokens   int64    `json:"budget_tokens"`
 		TimeoutSeconds int      `json:"timeout_seconds"`
+		WorkspaceMode  string   `json:"workspace_mode"`
+		RepoPath       string   `json:"repo_path"`
+		BaseRef        string   `json:"base_ref"`
 	}
 	if err := json.Unmarshal(req.Arguments, &args); err != nil {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "decode arguments: %v", err)
@@ -409,6 +413,10 @@ func (p *toolProvider) execSpawnWorker(ctx context.Context, req *toolbroker.Tool
 		WakeupDepth:           req.WakeupDepth,
 		ParentTainted:         req.Tainted,
 		ParentTaintSource:     req.TaintSource,
+		WorkspaceMode:         args.WorkspaceMode,
+		RepoPath:              args.RepoPath,
+		BaseRef:               args.BaseRef,
+		PrincipalClass:        req.PrincipalClass,
 	})
 	if err != nil {
 		return toolbroker.ToolResult{}, err
@@ -420,6 +428,12 @@ func (p *toolProvider) execSpawnWorker(ctx context.Context, req *toolbroker.Tool
 		"child_session_id": rec.ChildSessionID,
 		"state":            rec.State,
 		"tainted":          rec.Tainted,
+	}
+	if rec.WorkspaceRoot != "" {
+		payload["workspace_root"] = rec.WorkspaceRoot
+	}
+	if rec.WorktreeBranch != "" {
+		payload["worktree_branch"] = rec.WorktreeBranch
 	}
 	return marshalToolResult(payload, rec.Tainted)
 }
@@ -688,7 +702,7 @@ func validateStartRunArgs(raw json.RawMessage) (json.RawMessage, error) {
 }
 
 func validateSpawnWorkerArgs(raw json.RawMessage) (json.RawMessage, error) {
-	fields, err := validateStrictArgs(raw, "run_id", "worker_name", "agent_id", "task", "tools", "budget_tokens", "timeout_seconds")
+	fields, err := validateStrictArgs(raw, "run_id", "worker_name", "agent_id", "task", "tools", "budget_tokens", "timeout_seconds", "workspace_mode", "repo_path", "base_ref")
 	if err != nil {
 		return nil, err
 	}
@@ -708,6 +722,34 @@ func validateSpawnWorkerArgs(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	if err := validateOptionalIntRange(fields, "timeout_seconds", 10, 0); err != nil {
 		return nil, err
+	}
+	var wsMode, repoPath, baseRef string
+	if rawMode, ok := fields["workspace_mode"]; ok {
+		s, ok := rawMode.(string)
+		if !ok || (s != "shared" && s != "worktree") {
+			return nil, Errorf(ErrorCodeInvalidArgument, `workspace_mode must be "shared" or "worktree"`)
+		}
+		wsMode = s
+	}
+	if rawRepo, ok := fields["repo_path"]; ok {
+		s, ok := rawRepo.(string)
+		if !ok || strings.TrimSpace(s) == "" || len(s) > 512 || strings.ContainsRune(s, 0) {
+			return nil, Errorf(ErrorCodeInvalidArgument, "repo_path must be a valid non-empty string")
+		}
+		repoPath = s
+	}
+	if rawRef, ok := fields["base_ref"]; ok {
+		s, ok := rawRef.(string)
+		if !ok || strings.TrimSpace(s) == "" || len(s) > 256 {
+			return nil, Errorf(ErrorCodeInvalidArgument, "base_ref must be a valid non-empty string")
+		}
+		if err := workspace.ValidateWorktreeBaseRef(s); err != nil {
+			return nil, Errorf(ErrorCodeInvalidArgument, "%v", err)
+		}
+		baseRef = s
+	}
+	if wsMode != "worktree" && (repoPath != "" || baseRef != "") {
+		return nil, Errorf(ErrorCodeInvalidArgument, `arguments "repo_path" and "base_ref" require workspace_mode="worktree"`)
 	}
 	return raw, nil
 }

@@ -36,6 +36,8 @@ type ModuleDeps struct {
 	Now             func() time.Time
 	ModelName       string
 	ResolveModel    func(agentID string) (definitionID, modelName string)
+	Worktrees       *WorktreeManager
+	Unconfined      UnconfinedFunc
 }
 
 type Module struct {
@@ -187,6 +189,8 @@ func New(deps *ModuleDeps) (*Module, error) {
 			Vault:           deps.Vault,
 			Logger:          deps.Logger,
 			Now:             deps.Now,
+			Worktrees:       deps.Worktrees,
+			Unconfined:      deps.Unconfined,
 		})
 		if err != nil {
 			return nil, err

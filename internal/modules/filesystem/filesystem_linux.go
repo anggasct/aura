@@ -56,6 +56,19 @@ var (
 	sysFsync = unix.Fsync
 )
 
+func effectiveOptions(base *Options, request *toolbroker.ToolRequest) *Options {
+	if base == nil || request == nil || request.Delegation == nil {
+		return base
+	}
+	delegated := strings.TrimSpace(request.Delegation.WorkspaceRoot)
+	if delegated == "" || !filepath.IsAbs(delegated) {
+		return base
+	}
+	copied := *base
+	copied.Workspace = filepath.Clean(delegated)
+	return &copied
+}
+
 func NewAdapters(options *Options) (map[string]toolbroker.Adapter, error) {
 	if options == nil {
 		return nil, errors.New("filesystem: options must not be nil")
@@ -66,31 +79,31 @@ func NewAdapters(options *Options) (map[string]toolbroker.Adapter, error) {
 	}
 	return map[string]toolbroker.Adapter{
 		"read_file@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return readFile(ctx, request, &opts, constraints)
+			return readFile(ctx, request, effectiveOptions(&opts, request), constraints)
 		},
 		"write_file@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return writeFile(ctx, request, &opts, constraints)
+			return writeFile(ctx, request, effectiveOptions(&opts, request), constraints)
 		},
 		"edit_file@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return editFile(ctx, request, &opts, constraints)
+			return editFile(ctx, request, effectiveOptions(&opts, request), constraints)
 		},
 		"delete_file@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return deleteFile(ctx, request, &opts, constraints)
+			return deleteFile(ctx, request, effectiveOptions(&opts, request), constraints)
 		},
 		"move_file@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return moveFile(ctx, request, &opts, constraints)
+			return moveFile(ctx, request, effectiveOptions(&opts, request), constraints)
 		},
 		"list_dir@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return listDir(ctx, request, &opts, constraints)
+			return listDir(ctx, request, effectiveOptions(&opts, request), constraints)
 		},
 		"grep_search@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return grepSearch(ctx, request, &opts, constraints)
+			return grepSearch(ctx, request, effectiveOptions(&opts, request), constraints)
 		},
 		"find_files@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return findFiles(ctx, request, &opts, constraints)
+			return findFiles(ctx, request, effectiveOptions(&opts, request), constraints)
 		},
 		"inspect_image@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
-			return inspectImage(ctx, request, &opts, constraints)
+			return inspectImage(ctx, request, effectiveOptions(&opts, request), constraints)
 		},
 	}, nil
 }

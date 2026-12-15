@@ -83,25 +83,33 @@ type Spec struct {
 	ParentTaintSource        string
 	ParentAgentID            string
 	TaskSummary              string
+	WorkspaceRoot            string
+	WorktreeBranch           string
+	WorktreeRepo             string
+	WorktreeBaseCommit       string
 	ContextDigest            string
 }
 
 type Spawn struct {
-	ID               string
-	SessionID        string
-	AgentID          string
-	Generation       int
-	Grants           []Grant
-	DurableKey       string
-	ContextDigest    string
-	Deadline         time.Time
-	CreatedAt        time.Time
-	ParentSessionID  string
-	ParentTurnID     string
-	ParentInvocation string
-	OwnerID          string
-	Background       bool
-	Task             string
+	ID                 string
+	SessionID          string
+	AgentID            string
+	Generation         int
+	Grants             []Grant
+	DurableKey         string
+	ContextDigest      string
+	Deadline           time.Time
+	CreatedAt          time.Time
+	ParentSessionID    string
+	ParentTurnID       string
+	ParentInvocation   string
+	OwnerID            string
+	Background         bool
+	WorkspaceRoot      string
+	WorktreeBranch     string
+	WorktreeRepo       string
+	WorktreeBaseCommit string
+	Task               string
 }
 
 type Registry interface {

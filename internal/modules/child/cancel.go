@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 type Canceller interface {
@@ -81,7 +82,19 @@ func (s *CancelService) Cancel(ctx stdcontext.Context, id string, now time.Time)
 	if err := s.registry.SetChildState(ctx, id, StatusCancelled, now); err != nil {
 		return "", err
 	}
+	cleanupSpawnWorktree(ctx, &spawn)
 	return StatusCancelled, nil
+}
+
+func cleanupSpawnWorktree(ctx stdcontext.Context, spawn *Spawn) {
+	if spawn == nil || spawn.WorkspaceRoot == "" || spawn.WorktreeRepo == "" {
+		return
+	}
+	deleteBranch := true
+	if summary, err := workspace.InspectWorktree(ctx, spawn.WorkspaceRoot, spawn.WorktreeBaseCommit); err == nil && summary.CommitsAhead > 0 {
+		deleteBranch = false
+	}
+	_ = workspace.RemoveWorktree(stdcontext.WithoutCancel(ctx), spawn.WorktreeRepo, spawn.WorkspaceRoot, spawn.WorktreeBranch, deleteBranch)
 }
 
 func (s *CancelService) CancelTree(ctx stdcontext.Context, parentSessionID string, now time.Time, leaveBackground bool) (map[string]string, error) {

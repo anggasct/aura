@@ -28,7 +28,7 @@ const (
 	maxWaitChildIDs        = 8
 )
 
-const spawnToolSchema = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/spawn_child/v1","type":"object","properties":{"idempotency_key":{"type":"string","minLength":1,"maxLength":128},"task":{"type":"string","minLength":1,"maxLength":16000},"agent_id":{"type":"string","minLength":1,"maxLength":64},"tools":{"type":"array","items":{"type":"string","minLength":1},"maxItems":64},"references":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string","minLength":1},"id":{"type":"string","minLength":1,"maxLength":512}},"required":["kind","id"],"additionalProperties":false},"maxItems":32},"budget_tokens":{"type":"integer","minimum":0,"maximum":500000},"budget_cost":{"type":"integer","minimum":0},"budget_tools":{"type":"integer","minimum":0,"maximum":100},"timeout_seconds":{"type":"integer","minimum":0,"maximum":86400},"background":{"type":"boolean"}},"required":["idempotency_key","task"],"additionalProperties":false}`
+const spawnToolSchema = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/spawn_child/v1","type":"object","properties":{"idempotency_key":{"type":"string","minLength":1,"maxLength":128},"task":{"type":"string","minLength":1,"maxLength":16000},"agent_id":{"type":"string","minLength":1,"maxLength":64},"tools":{"type":"array","items":{"type":"string","minLength":1},"maxItems":64},"references":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string","minLength":1},"id":{"type":"string","minLength":1,"maxLength":512}},"required":["kind","id"],"additionalProperties":false},"maxItems":32},"budget_tokens":{"type":"integer","minimum":0,"maximum":500000},"budget_cost":{"type":"integer","minimum":0},"budget_tools":{"type":"integer","minimum":0,"maximum":100},"timeout_seconds":{"type":"integer","minimum":0,"maximum":86400},"background":{"type":"boolean"},"workspace_mode":{"type":"string","enum":["shared","worktree"]},"repo_path":{"type":"string","minLength":1,"maxLength":512},"base_ref":{"type":"string","minLength":1,"maxLength":256}},"required":["idempotency_key","task"],"additionalProperties":false}`
 
 const waitToolSchema = `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/wait_children/v1","type":"object","properties":{"child_ids":{"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":8,"uniqueItems":true},"timeout_seconds":{"type":"integer","minimum":1,"maximum":86400}},"required":["child_ids"],"additionalProperties":false}`
 
@@ -55,6 +55,9 @@ type SpawnArgs struct {
 	TimeoutSeconds int64       `json:"timeout_seconds,omitempty"`
 	IdempotencyKey string      `json:"idempotency_key"`
 	Background     bool        `json:"background,omitempty"`
+	WorkspaceMode  string      `json:"workspace_mode,omitempty"`
+	RepoPath       string      `json:"repo_path,omitempty"`
+	BaseRef        string      `json:"base_ref,omitempty"`
 	References     []Reference `json:"references,omitempty"`
 }
 
@@ -128,6 +131,9 @@ func ParseSpawnArgs(raw []byte) (SpawnArgs, error) {
 	}
 	if args.TimeoutSeconds < 0 || args.TimeoutSeconds > 86400 {
 		return SpawnArgs{}, Errorf(ErrorCodeChildInvalid, "spawn_child timeout is out of range")
+	}
+	if err := ValidateWorkspaceModeArgs(args.WorkspaceMode, args.RepoPath, args.BaseRef); err != nil {
+		return SpawnArgs{}, err
 	}
 	return args, nil
 }

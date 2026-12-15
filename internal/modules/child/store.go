@@ -22,7 +22,8 @@ const selectChildRunColumns = `SELECT id, idempotency_key, parent_session_id, pa
 	result_child_id, result_session_id, result_context_digest, result_durable_key,
 	result_source_range, result_model, result_prompt_version, result_trust,
 	background, suppress_completion_wakeup, agent_id, parent_origin, parent_reply_context_json,
-	parent_wakeup_depth, parent_tainted, parent_taint_source, generation, task_summary, parent_agent_id FROM child_run`
+	parent_wakeup_depth, parent_tainted, parent_taint_source, generation, task_summary, parent_agent_id,
+	workspace_root, worktree_branch, worktree_repo, worktree_base_commit FROM child_run`
 
 type Run struct {
 	ID                       string
@@ -65,6 +66,10 @@ type Run struct {
 	Generation               int
 	TaskSummary              string
 	ParentAgentID            string
+	WorkspaceRoot            string
+	WorktreeBranch           string
+	WorktreeRepo             string
+	WorktreeBaseCommit       string
 }
 
 type StoredResult struct {
@@ -191,14 +196,16 @@ func (s *SQLiteStore) InsertRun(ctx context.Context, run *Run) error {
 			child_session_id, durable_key, context_digest, grants_json, budget_json,
 			state, deadline, created_at, updated_at,
 			background, suppress_completion_wakeup, agent_id, parent_origin, parent_reply_context_json,
-			parent_wakeup_depth, parent_tainted, parent_taint_source, generation, task_summary, parent_agent_id
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			parent_wakeup_depth, parent_tainted, parent_taint_source, generation, task_summary, parent_agent_id,
+			workspace_root, worktree_branch, worktree_repo, worktree_base_commit
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID, run.IdempotencyKey, run.ParentSessionID, run.ParentTurnID, run.ParentInvocation,
 		run.ChildSessionID, run.DurableKey, run.ContextDigest, run.GrantsJSON, run.BudgetJSON,
 		run.State, sqlite.FormatTime(run.Deadline.UTC()), sqlite.FormatTime(run.CreatedAt.UTC()), sqlite.FormatTime(run.UpdatedAt.UTC()),
 		boolToInt(run.Background), boolToInt(run.SuppressCompletionWakeup), run.AgentID, run.ParentOrigin, run.ParentReplyContextJSON,
 		run.ParentWakeupDepth, boolToInt(run.ParentTainted), nullableText(run.ParentTaintSource), generation,
 		run.TaskSummary, run.ParentAgentID,
+		run.WorkspaceRoot, run.WorktreeBranch, run.WorktreeRepo, run.WorktreeBaseCommit,
 	)
 	if err != nil {
 		if isConstraintUnique(err) {
@@ -228,6 +235,7 @@ func scanRun(rows *sql.Rows) (Run, error) {
 		&background, &suppressWakeup, &run.AgentID, &run.ParentOrigin, &run.ParentReplyContextJSON,
 		&run.ParentWakeupDepth, &parentTainted, &parentTaintSource, &run.Generation,
 		&run.TaskSummary, &run.ParentAgentID,
+		&run.WorkspaceRoot, &run.WorktreeBranch, &run.WorktreeRepo, &run.WorktreeBaseCommit,
 	); err != nil {
 		return Run{}, sqlite.Classify(fmt.Errorf("scan child run: %w", err))
 	}
