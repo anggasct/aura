@@ -144,6 +144,7 @@ func invokeDeviceOpE2E(t *testing.T, mod *devices.Module, opID string, input any
 }
 
 func TestAppAPIEndToEndLifecycle(t *testing.T) {
+	t.Parallel()
 	clock := durabletest.NewManualClock(time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC))
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 
@@ -508,6 +509,7 @@ func TestAppAPIEndToEndLifecycle(t *testing.T) {
 }
 
 func TestAppPushQuietHoursAndFallback(t *testing.T) {
+	t.Parallel()
 	clock := durabletest.NewManualClock(time.Date(2026, 12, 9, 23, 30, 0, 0, time.UTC))
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 

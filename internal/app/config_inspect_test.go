@@ -209,6 +209,7 @@ func TestConfigInspectRejectsInvalidSection(t *testing.T) {
 }
 
 func TestConfigInspectAgentAndChatSurfaces(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	cfgPath, canaries := writeCanaryInspectConfig(t, dataRoot)
 

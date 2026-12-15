@@ -345,6 +345,7 @@ func openDurableClarificationLife(t *testing.T, plan durableClarificationLifePla
 }
 
 func TestDurableClarificationFirstLife(t *testing.T) {
+	t.Parallel()
 	raw := os.Getenv(durableClarificationFirstLifeEnv)
 	if raw == "" {
 		return

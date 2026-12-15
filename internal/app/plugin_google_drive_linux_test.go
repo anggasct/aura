@@ -87,6 +87,7 @@ func buildGoogleDriveBundle(t *testing.T) string {
 }
 
 func TestGoogleDriveManifestAndExactDisplaySchema(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(googleDriveManifestSource)
 	if err != nil {
 		t.Fatalf("read manifest: %v", err)
@@ -145,6 +146,7 @@ func TestGoogleDriveManifestAndExactDisplaySchema(t *testing.T) {
 }
 
 func TestGoogleDriveConnectorEndToEndWithHostBrokerAndApprovalCards(t *testing.T) {
+	t.Parallel()
 	bundle := buildGoogleDriveBundle(t)
 
 	dataRoot := t.TempDir()

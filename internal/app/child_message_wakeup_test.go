@@ -38,6 +38,7 @@ func (a *testWakeupAdmitter) snapshot() []*child.WakeupTurnRequest {
 }
 
 func TestMessageChildContinuesSameSessionAndHandlesInterrupt(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	releaseBlock := make(chan struct{})
 	var closeBlockOnce sync.Once
@@ -277,6 +278,7 @@ func TestMessageChildContinuesSameSessionAndHandlesInterrupt(t *testing.T) {
 }
 
 func TestBackgroundChildCompletionWakesParentSession(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	h := newChildToolHarness(t, child.Default(), nil, nil)
 	admitter := &testWakeupAdmitter{}
@@ -358,6 +360,7 @@ func TestBackgroundChildCompletionWakesParentSession(t *testing.T) {
 }
 
 func TestParentCancelCancelsNonBackgroundChildrenOnly(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cfg := child.Default()
 	cfg.MaxActivePerParent = 10

@@ -26,6 +26,7 @@ func enabledTelegramConfig() appconfig.Config {
 }
 
 func TestBuildChannelAdapters_TelegramBuildsAdapterAndCheck(t *testing.T) {
+	t.Parallel()
 	db := discordTestDB(t)
 	cfg := enabledTelegramConfig()
 	ports, checks, approvers, err := buildChannelAdapters(&cfg, testRouter(t, &cfg), db, t.TempDir(), nil, nil, nil)
@@ -51,6 +52,7 @@ func TestBuildChannelAdapters_TelegramBuildsAdapterAndCheck(t *testing.T) {
 }
 
 func TestBuildChannelAdapters_DiscordAndTelegramTogether(t *testing.T) {
+	t.Parallel()
 	db := discordTestDB(t)
 	cfg := enabledDiscordConfig()
 	telegramCfg := enabledTelegramConfig()
@@ -90,6 +92,7 @@ func webhookTelegramConfig() appconfig.Config {
 }
 
 func TestBuildTelegramWebhookServer(t *testing.T) {
+	t.Parallel()
 	db := discordTestDB(t)
 	cases := map[string]struct {
 		cfg     appconfig.Config

@@ -52,6 +52,7 @@ func columnsHolding(t *testing.T, db *sql.DB, needle string) []string {
 }
 
 func TestConfirmCodeFromChatReachesOnlyTheReplyJournal(t *testing.T) {
+	t.Parallel()
 	rig := newChatRigE2E(t)
 	owner := chatSender{channel: principal.ChannelTelegram, class: principal.ClassOwner, direct: true}
 	id := seedTaintedJob(t, rig)

@@ -25,6 +25,7 @@ import (
 )
 
 func TestFormatSandboxStatusAvailable(t *testing.T) {
+	t.Parallel()
 	all := sandbox.Primitives{UserNamespace: true, PidNamespace: true, Seccomp: true, CgroupV2: true, Landlock: true, ProcessGroups: true}
 	text, available := formatSandboxStatus(all, nil)
 	if !available || text != "sandbox: available" {
@@ -33,6 +34,7 @@ func TestFormatSandboxStatusAvailable(t *testing.T) {
 }
 
 func TestFormatSandboxStatusNamesMissing(t *testing.T) {
+	t.Parallel()
 	partial := sandbox.Primitives{ProcessGroups: true}
 	text, available := formatSandboxStatus(partial, nil)
 	if available {
@@ -49,6 +51,7 @@ func TestFormatSandboxStatusNamesMissing(t *testing.T) {
 }
 
 func TestFormatSandboxStatusReasonOnProbeError(t *testing.T) {
+	t.Parallel()
 	text, available := formatSandboxStatus(sandbox.Primitives{}, errors.New("sandbox requires Linux"))
 	if available || !strings.Contains(text, "sandbox requires Linux") {
 		t.Fatalf("got %q available=%v", text, available)
@@ -56,6 +59,7 @@ func TestFormatSandboxStatusReasonOnProbeError(t *testing.T) {
 }
 
 func TestStatusCmdReportsMissingPrimitive(t *testing.T) {
+	t.Parallel()
 	negotiate := func() (sandbox.Primitives, error) {
 		return sandbox.Primitives{ProcessGroups: true}, nil
 	}
@@ -71,6 +75,7 @@ func TestStatusCmdReportsMissingPrimitive(t *testing.T) {
 }
 
 func TestStatusCmdAvailableExitsClean(t *testing.T) {
+	t.Parallel()
 	negotiate := func() (sandbox.Primitives, error) {
 		return sandbox.Primitives{UserNamespace: true, PidNamespace: true, Seccomp: true, CgroupV2: true, Landlock: true, ProcessGroups: true}, nil
 	}
@@ -115,6 +120,26 @@ func pinnedProcessProbe() (health.ProcessStatus, bool) {
 	return health.ProcessStatus{FDsOpen: 10, FDsLimit: 4096, MemoryUsedBytes: 1 << 20, MemoryLimitBytes: 1 << 30, MemoryLimitKnown: true}, true
 }
 
+func seedStorageIfAbsent(t testing.TB, storagePath string) {
+	t.Helper()
+	if strings.TrimSpace(storagePath) == "" {
+		return
+	}
+	dbPath := filepath.Join(storagePath, liveDatabaseFilename)
+	if _, err := os.Stat(dbPath); err == nil {
+		return
+	}
+	sqlitetest.Seed(t, dbPath, Schemas()...)
+}
+
+func seedOptionsStorage(t testing.TB, opts *Options) {
+	t.Helper()
+	if opts == nil || opts.Config == nil || opts.Config.Config == nil {
+		return
+	}
+	seedStorageIfAbsent(t, opts.Config.Config.Storage.Path)
+}
+
 func seedConfiguredStorage(t *testing.T, configPath string) {
 	t.Helper()
 	loaded, err := appconfig.Load(configPath)
@@ -127,6 +152,9 @@ func seedConfiguredStorage(t *testing.T, configPath string) {
 	dbPath, _, _, err := storagePaths(loaded.Config)
 	if err != nil {
 		t.Fatalf("storagePaths: %v", err)
+	}
+	if _, err := os.Stat(dbPath); err == nil {
+		return
 	}
 	sqlitetest.Seed(t, dbPath, Schemas()...)
 }
@@ -148,6 +176,7 @@ func seedHealthyStorage(t *testing.T, dataRoot string) {
 }
 
 func TestStatusOfflineDeterministicOutputAndExitCodes(t *testing.T) {
+	t.Parallel()
 	negotiate := func() (sandbox.Primitives, error) {
 		return sandbox.Primitives{UserNamespace: true, PidNamespace: true, Seccomp: true, CgroupV2: true, Landlock: true, ProcessGroups: true}, nil
 	}
@@ -168,6 +197,7 @@ func TestStatusOfflineDeterministicOutputAndExitCodes(t *testing.T) {
 }
 
 func TestStatusJSONEncodesContract(t *testing.T) {
+	t.Parallel()
 	negotiate := func() (sandbox.Primitives, error) {
 		return sandbox.Primitives{UserNamespace: true, PidNamespace: true, Seccomp: true, CgroupV2: true, Landlock: true, ProcessGroups: true}, nil
 	}
@@ -217,6 +247,7 @@ func TestStatusJSONEncodesContract(t *testing.T) {
 }
 
 func TestDoctorFiltersByCheck(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	seedHealthyStorage(t, dataRoot)
 	cfg := appconfig.Default()
@@ -245,6 +276,7 @@ func TestDoctorFiltersByCheck(t *testing.T) {
 }
 
 func TestDoctorFormatCarriesContractFields(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
 	finding := health.Finding{
 		ID:          "backup/backup_missing",
@@ -344,6 +376,7 @@ func statusFromLoadedConfig(t *testing.T, enabled []string, options appconfig.Lo
 }
 
 func TestStatusReportsEnabledCapabilityMissingDependency(t *testing.T) {
+	t.Parallel()
 	registry, err := capability.BuiltinRegistry()
 	if err != nil {
 		t.Fatal(err)
@@ -370,6 +403,7 @@ func TestStatusReportsEnabledCapabilityMissingDependency(t *testing.T) {
 }
 
 func TestStatusReportsEnabledCapabilityNotCompiled(t *testing.T) {
+	t.Parallel()
 	build, err := capability.ParseBuild("core", "", "linux")
 	if err != nil {
 		t.Fatal(err)
@@ -392,6 +426,7 @@ func TestStatusReportsEnabledCapabilityNotCompiled(t *testing.T) {
 }
 
 func TestStatusUnknownCapabilityIsAConfigError(t *testing.T) {
+	t.Parallel()
 	registry, err := capability.BuiltinRegistry()
 	if err != nil {
 		t.Fatal(err)
@@ -413,6 +448,7 @@ func TestStatusUnknownCapabilityIsAConfigError(t *testing.T) {
 }
 
 func TestStatusReportsProfileExclusionReason(t *testing.T) {
+	t.Parallel()
 	build, err := capability.ParseBuild("core", "workspace-write", "linux")
 	if err != nil {
 		t.Fatal(err)
@@ -435,6 +471,7 @@ func TestStatusReportsProfileExclusionReason(t *testing.T) {
 }
 
 func TestStatusReportsNonLinuxReasonForEffectfulCapability(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "linux" {
 		t.Skip("OS reason requires a non-Linux build parse; exercised on darwin/windows CI legs")
 	}
@@ -460,6 +497,7 @@ func TestStatusReportsNonLinuxReasonForEffectfulCapability(t *testing.T) {
 }
 
 func TestStatusReportsInterpreterRuntimeStates(t *testing.T) {
+	t.Parallel()
 	build, err := capability.NewBuild("exec-linux", []string{"code-interpreter"}, "linux")
 	if err != nil {
 		t.Fatal(err)

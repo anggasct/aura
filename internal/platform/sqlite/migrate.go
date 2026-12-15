@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -49,21 +48,72 @@ func Migrate(ctx context.Context, db *sql.DB, history []Migration) error {
 	if _, err := db.ExecContext(ctx, bootstrapSchemaMigrationTableSQL); err != nil {
 		return Classify(fmt.Errorf("bootstrap schema_migration table: %w", err))
 	}
-	var appliedMax sql.NullInt64
-	if err := db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migration`).Scan(&appliedMax); err != nil {
-		return Classify(fmt.Errorf("read applied migration state: %w", err))
+	applied, err := loadAppliedMigrations(ctx, db)
+	if err != nil {
+		return err
+	}
+	maxApplied := 0
+	for version := range applied {
+		if version > maxApplied {
+			maxApplied = version
+		}
 	}
 	maxVersion := history[len(history)-1].Version
-	if appliedMax.Valid && int(appliedMax.Int64) > maxVersion {
+	if maxApplied > maxVersion {
 		return fault.New(ErrorCodeMigrationSequenceInvalid,
-			fmt.Sprintf("database schema version %d is newer than this binary supports (%d)", appliedMax.Int64, maxVersion))
+			fmt.Sprintf("database schema version %d is newer than this binary supports (%d)", maxApplied, maxVersion))
 	}
 	for _, m := range history {
+		if stored, ok := applied[m.Version]; ok {
+			if err := verifyAppliedMigration(stored, m); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := applyMigration(ctx, db, m); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func verifyAppliedMigration(stored appliedMigration, m Migration) error {
+	if stored.owner != m.Owner {
+		return fault.New(ErrorCodeMigrationChecksumMismatch,
+			fmt.Sprintf("migration %d: stored owner %q does not match %q", m.Version, stored.owner, m.Owner))
+	}
+	checksum := Checksum(m.SQL)
+	if stored.checksum != checksum {
+		return fault.New(ErrorCodeMigrationChecksumMismatch,
+			fmt.Sprintf("migration %d: stored checksum %s does not match %s", m.Version, stored.checksum, checksum))
+	}
+	return nil
+}
+
+type appliedMigration struct {
+	owner    string
+	checksum string
+}
+
+func loadAppliedMigrations(ctx context.Context, db *sql.DB) (map[int]appliedMigration, error) {
+	rows, err := db.QueryContext(ctx, `SELECT version, owner, checksum FROM schema_migration`)
+	if err != nil {
+		return nil, Classify(fmt.Errorf("read applied migration state: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	applied := make(map[int]appliedMigration)
+	for rows.Next() {
+		var version int
+		var owner, checksum string
+		if err := rows.Scan(&version, &owner, &checksum); err != nil {
+			return nil, Classify(fmt.Errorf("read applied migration state: %w", err))
+		}
+		applied[version] = appliedMigration{owner: owner, checksum: checksum}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, Classify(fmt.Errorf("read applied migration state: %w", err))
+	}
+	return applied, nil
 }
 
 func SchemaVersions(ctx context.Context, db *sql.DB, history []Migration) (applied, latest int, err error) {
@@ -114,24 +164,6 @@ func applyMigration(ctx context.Context, db *sql.DB, m Migration) error {
 		return fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("migration %d owner must not be empty", m.Version))
 	}
 	checksum := Checksum(m.SQL)
-
-	var storedOwner, storedChecksum string
-	err := db.QueryRowContext(ctx, `SELECT owner, checksum FROM schema_migration WHERE version = ?`, m.Version).Scan(&storedOwner, &storedChecksum)
-	switch {
-	case err == nil:
-		if storedOwner != m.Owner {
-			return fault.New(ErrorCodeMigrationChecksumMismatch,
-				fmt.Sprintf("migration %d: stored owner %q does not match %q", m.Version, storedOwner, m.Owner))
-		}
-		if storedChecksum != checksum {
-			return fault.New(ErrorCodeMigrationChecksumMismatch,
-				fmt.Sprintf("migration %d: stored checksum %s does not match %s", m.Version, storedChecksum, checksum))
-		}
-		return nil
-	case errors.Is(err, sql.ErrNoRows):
-	default:
-		return Classify(fmt.Errorf("read migration %d state: %w", m.Version, err))
-	}
 
 	if m.DisableForeignKeys {
 		return applyMigrationWithoutForeignKeys(ctx, db, m, checksum)

@@ -22,6 +22,7 @@ import (
 )
 
 func TestSkillRunScriptApprovalCardExactDisplayAndNoStandingGrant(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	session := turn.Session{ID: "sess-skill-card", OwnerID: principal.OwnerID}

@@ -101,6 +101,7 @@ func (s staticAgentTools) EffectiveDelegatedTools(string, string) ([]string, boo
 }
 
 func TestCommandCenterToolsBrokerAndVerifierIntegration(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	seedSession := func(id string) {
 		now := sqlite.FormatTime(time.Now().UTC())
@@ -302,6 +303,7 @@ type staticCCProvider struct {
 func (p staticCCProvider) Tools() []toolbroker.ToolRegistration { return p.regs }
 
 func TestChildCommandCenterLauncherRealStarterAndChildTaint(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	now := time.Date(2026, 12, 1, 16, 0, 0, 0, time.UTC)
 	if _, err := db.ExecContext(t.Context(),
@@ -452,6 +454,7 @@ func mustMarshalCCJSON(t *testing.T, v any) json.RawMessage {
 }
 
 func TestCommandCenterApprovedVerdictDoesNotBypassApprovalAndReadBoardTaint(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	seedSession := func(id string) {
 		now := sqlite.FormatTime(time.Now().UTC())
@@ -651,6 +654,7 @@ func TestCommandCenterApprovedVerdictDoesNotBypassApprovalAndReadBoardTaint(t *t
 }
 
 func TestCommandCenterSpawnWorkerGrantEscalationAndPersonaIntersection(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	now := time.Date(2026, 12, 1, 16, 30, 0, 0, time.UTC)
 	if _, err := db.ExecContext(t.Context(),
@@ -797,6 +801,7 @@ func TestCommandCenterSpawnWorkerGrantEscalationAndPersonaIntersection(t *testin
 }
 
 func TestCommandCenterOperationsRegistryAndRealDurableCancel(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	now := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
 	for _, sid := range []string{"sess-op-1", "sess-op-2"} {
@@ -1006,6 +1011,7 @@ func TestCommandCenterOperationsRegistryAndRealDurableCancel(t *testing.T) {
 }
 
 func TestCommandCenterReconcileStageAndLiveChecker(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	now := time.Now().UTC()
 	if _, err := db.ExecContext(t.Context(),
@@ -1096,6 +1102,7 @@ func TestCommandCenterReconcileStageAndLiveChecker(t *testing.T) {
 }
 
 func TestCommandCenterVerifierActiveCapabilitiesAndLimitationObserver(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), commandcenter.Schema(), limitation.Schema(), child.Schema())
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	nowText := sqlite.FormatTime(now)

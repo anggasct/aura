@@ -59,6 +59,7 @@ func TestPrincipalAdminCoversHTTPKeys(t *testing.T) {
 }
 
 func TestRetentionSweepErasesIdleHTTPPrincipalsByKeyClass(t *testing.T) {
+	t.Parallel()
 	cfg := writePrincipalCLIConfig(t)
 	db := openAccessDB(t, cfg)
 	loaded, err := appconfig.Load(cfg)

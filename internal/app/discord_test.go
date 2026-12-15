@@ -52,6 +52,7 @@ func testRouter(t *testing.T, cfg *appconfig.Config) *auraagent.Router {
 }
 
 func TestBuildChannelAdapters_DisabledByDefault(t *testing.T) {
+	t.Parallel()
 	db := discordTestDB(t)
 	defaults := appconfig.Default()
 	adapters, checks, _, err := buildChannelAdapters(&defaults, testRouter(t, &defaults), db, t.TempDir(), nil, nil, nil)
@@ -64,6 +65,7 @@ func TestBuildChannelAdapters_DisabledByDefault(t *testing.T) {
 }
 
 func TestBuildChannelAdapters_EnabledBuildsAdapterAndCheck(t *testing.T) {
+	t.Parallel()
 	db := discordTestDB(t)
 	cfg := enabledDiscordConfig()
 	adapters, checks, approvers, err := buildChannelAdapters(&cfg, testRouter(t, &cfg), db, t.TempDir(), nil, nil, nil)
@@ -85,6 +87,7 @@ func TestBuildChannelAdapters_EnabledBuildsAdapterAndCheck(t *testing.T) {
 }
 
 func TestBuildChannelAdapters_ReportsUnmappedOwnerIdentity(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		identities []string
 		finding    bool
@@ -135,6 +138,7 @@ func TestBuildSecretVaultSkipsEmptyValues(t *testing.T) {
 }
 
 func TestBuildChannelAdapters_RejectsBadTokenRef(t *testing.T) {
+	t.Parallel()
 	db := discordTestDB(t)
 	cfg := enabledDiscordConfig()
 	cfg.Channels.Discord.Accounts[0].BotTokenRef = secret.Ref{}
@@ -144,6 +148,7 @@ func TestBuildChannelAdapters_RejectsBadTokenRef(t *testing.T) {
 }
 
 func TestDiscordResumeStore_RoundTrip(t *testing.T) {
+	t.Parallel()
 	db := discordTestDB(t)
 	wrapper, err := discord.NewSQLiteResumeStore(db, "owner")
 	if err != nil {
@@ -176,6 +181,7 @@ func TestDiscordResumeStore_RoundTrip(t *testing.T) {
 }
 
 func TestDiscordSessionEnsurer_CreatesOnce(t *testing.T) {
+	t.Parallel()
 	db := discordTestDB(t)
 	ensurer, err := access.NewSessionEnsurer(turnstore.NewSessionService(db))
 	if err != nil {
@@ -199,6 +205,7 @@ func TestDiscordSessionEnsurer_CreatesOnce(t *testing.T) {
 }
 
 func TestBuildChannelAdapters_OneAdapterPerAccount(t *testing.T) {
+	t.Parallel()
 	db := discordTestDB(t)
 	cfg := enabledDiscordConfig()
 	cfg.Channels.Discord.Accounts = append(cfg.Channels.Discord.Accounts, discord.Account{
@@ -231,6 +238,7 @@ func TestBuildChannelAdapters_OneAdapterPerAccount(t *testing.T) {
 }
 
 func TestBuildChannelAdapters_RequiresRouter(t *testing.T) {
+	t.Parallel()
 	db := discordTestDB(t)
 	cfg := enabledDiscordConfig()
 	if _, _, _, err := buildChannelAdapters(&cfg, nil, db, t.TempDir(), nil, nil, nil); err == nil {
@@ -239,6 +247,7 @@ func TestBuildChannelAdapters_RequiresRouter(t *testing.T) {
 }
 
 func TestDiscordSessionEnsurer_ReportsExistence(t *testing.T) {
+	t.Parallel()
 	db := discordTestDB(t)
 	ensurer, err := access.NewSessionEnsurer(turnstore.NewSessionService(db))
 	if err != nil {

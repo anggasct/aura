@@ -69,6 +69,7 @@ func TestPrincipalForgetDryRunThenApply(t *testing.T) {
 }
 
 func TestRetentionSweepErasesIdlePrincipalsByClass(t *testing.T) {
+	t.Parallel()
 	cfg := writePrincipalCLIConfig(t)
 	db := openAccessDB(t, cfg)
 	loaded, err := appconfig.Load(cfg)
@@ -113,6 +114,7 @@ func TestRetentionSweepErasesIdlePrincipalsByClass(t *testing.T) {
 }
 
 func TestErasureLinesPrintRunSessionsAfterSessions(t *testing.T) {
+	t.Parallel()
 	report, err := principal.NewErasureReport(map[string]int{
 		principal.ErasureLineSessions:    2,
 		principal.ErasureLineRunSessions: 5,
@@ -127,6 +129,7 @@ func TestErasureLinesPrintRunSessionsAfterSessions(t *testing.T) {
 }
 
 func TestRetentionSweepPrunesOldOperationReceipts(t *testing.T) {
+	t.Parallel()
 	cfg := writePrincipalCLIConfig(t)
 	db := openAccessDB(t, cfg)
 	loaded, err := appconfig.Load(cfg)

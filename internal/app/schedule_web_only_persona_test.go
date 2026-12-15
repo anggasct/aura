@@ -23,6 +23,7 @@ func registryOfPersona(t *testing.T, tools ...string) func() (*auraagent.Registr
 }
 
 func TestWebToolsOfPersonaFollowsTheToolsTheOwnerHas(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		tools []string
 		want  bool
@@ -56,6 +57,7 @@ func TestWebToolsOfPersonaFollowsTheToolsTheOwnerHas(t *testing.T) {
 }
 
 func TestScheduledWebOnlyRunFailsClosedWithTheOwnerNotice(t *testing.T) {
+	t.Parallel()
 	for name, webTools := range map[string]schedule.WebToolsOffered{
 		"a persona that offers no web tool": func(context.Context) (bool, error) { return false, nil },
 		"a persona that cannot be resolved": func(context.Context) (bool, error) { return false, errors.New("invalid agents") },

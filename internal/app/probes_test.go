@@ -24,6 +24,7 @@ import (
 )
 
 func TestProbeListenerServesLivezAndReadyz(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	sqlitetest.Seed(t, filepath.Join(dataRoot, "aura.db"), Schemas()...)
 	db, err := sqlite.Open(t.Context(), filepath.Join(dataRoot, "aura.db"), sqlite.Options{})
@@ -81,6 +82,7 @@ func TestProbeListenerServesLivezAndReadyz(t *testing.T) {
 }
 
 func TestProbeListenerRejectsNilConfig(t *testing.T) {
+	t.Parallel()
 	if _, err := buildProbeServer(nil, nil, nil, nil, nil); err == nil {
 		t.Fatal("nil config must be rejected")
 	}
@@ -137,6 +139,7 @@ func waitForProbe(t *testing.T, addr, path string) {
 }
 
 func TestProbeReadyRejectsNonProbeResponses(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		handler http.HandlerFunc
 		want    bool
@@ -236,6 +239,7 @@ func waitReadyzState(t *testing.T, addr string, wantHTTP int, wantCode string) {
 }
 
 func TestProbeServerReadyzReflectsDurableHostLeaseLossAndRecovery(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	dbPath := filepath.Join(dataRoot, "aura.db")
 	sqlitetest.Seed(t, dbPath, Schemas()...)

@@ -16,6 +16,7 @@ import (
 )
 
 func TestEffectRecoveryWiring(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), effect.Schema(), durablesqlite.Schema())
 	clock := durabletest.NewManualClock(time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC))
 	now := clock.Now()

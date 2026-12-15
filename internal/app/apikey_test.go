@@ -317,6 +317,7 @@ func (h *bindSignal) Handle(ctx context.Context, record slog.Record) error {
 }
 
 func TestHTTPChatListenerBindsOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
 	held, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
@@ -414,6 +415,7 @@ func TestHTTPChatListenerServesModelsForActiveKeysOnly(t *testing.T) {
 }
 
 func TestHTTPChatBindFailureSurfacesAsHealthFinding(t *testing.T) {
+	t.Parallel()
 	occupied, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("Listen: %v", err)

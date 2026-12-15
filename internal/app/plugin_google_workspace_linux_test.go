@@ -52,6 +52,7 @@ func (s workspaceBearerStrategy) Authorize(_ context.Context, req *http.Request)
 }
 
 func TestGoogleWorkspacePlugins(t *testing.T) {
+	t.Parallel()
 	type bundleSpec struct {
 		id        string
 		bundleDir string

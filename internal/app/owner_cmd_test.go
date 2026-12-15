@@ -190,6 +190,7 @@ func TestOwnerRekeyDryRunApplyAndAudit(t *testing.T) {
 }
 
 func TestOwnerRekeyMoves(t *testing.T) {
+	t.Parallel()
 	cfg := appconfig.Default()
 	cfg.Owner = &principal.Owner{Identities: []string{"discord:" + testOwnerDiscordID}}
 	cfg.Channels.Discord.Accounts = []discord.Account{

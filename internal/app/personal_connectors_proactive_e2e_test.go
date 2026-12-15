@@ -74,6 +74,7 @@ func registerFakePersonalPluginTool(
 }
 
 func TestPersonalConnectorsProactiveSourceE2E(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2025, 12, 8, 10, 0, 0, 0, time.UTC)
 	broker, err := toolbroker.New(&toolbroker.Options{
 		HostCapabilities: capabilitytest.Host(t),
@@ -337,6 +338,7 @@ func TestPersonalConnectorsProactiveSourceE2E(t *testing.T) {
 }
 
 func TestPersonalConnectorsProactiveSourcePartialFailureAndBound(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2025, 12, 8, 10, 0, 0, 0, time.UTC)
 	broker, err := toolbroker.New(&toolbroker.Options{
 		HostCapabilities: capabilitytest.Host(t),

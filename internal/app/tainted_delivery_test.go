@@ -192,6 +192,7 @@ func telegramPreviewsDisabled(body map[string]any) bool {
 }
 
 func TestBroadcastTaintedMigrationDefaultsExistingRowsCleanAndConstrains(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	history := Migrations()
 	step := slices.IndexFunc(history, func(m sqlite.Migration) bool { return m.Owner == "broadcast" && m.Version == 30 })

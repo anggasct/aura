@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -32,6 +33,25 @@ const (
 	githubPlanted        = "PLANTED upstream github error text"
 )
 
+var cachedGitHubConnectorBytes = sync.OnceValues(func() ([]byte, error) {
+	goBinary, err := exec.LookPath("go")
+	if err != nil {
+		return nil, fmt.Errorf("find go toolchain: %w", err)
+	}
+	tmpDir, err := os.MkdirTemp("", "aura-github-connector-*")
+	if err != nil {
+		return nil, fmt.Errorf("create connector build dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	outPath := filepath.Join(tmpDir, "aura-connector-github")
+	build := exec.CommandContext(context.Background(), goBinary, "build", "-trimpath", "-o", outPath, "github.com/anggasct/aura/cmd/aura-connector-github")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if output, err := build.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("build github connector: %w\n%s", err, output)
+	}
+	return os.ReadFile(outPath)
+})
+
 func buildGitHubBundle(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -45,14 +65,16 @@ func buildGitHubBundle(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, plugin.ManifestFile), manifest, 0o600); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	goBinary, err := exec.LookPath("go")
+	binary, err := cachedGitHubConnectorBytes()
 	if err != nil {
-		t.Fatalf("find go toolchain: %v", err)
+		t.Fatalf("%v", err)
 	}
-	build := exec.CommandContext(t.Context(), goBinary, "build", "-trimpath", "-o", filepath.Join(dir, "bin", "aura-connector-github"), "github.com/anggasct/aura/cmd/aura-connector-github")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build github connector: %v\n%s", err, output)
+	binPath := filepath.Join(dir, "bin", "aura-connector-github")
+	if err := os.WriteFile(binPath, binary, 0o600); err != nil {
+		t.Fatalf("write github connector: %v", err)
+	}
+	if err := os.Chmod(binPath, 0o700); err != nil {
+		t.Fatalf("chmod github connector: %v", err)
 	}
 	return dir
 }

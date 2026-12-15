@@ -171,6 +171,7 @@ func TestEffectsPruneRejectsInvalidCutoff(t *testing.T) {
 }
 
 func TestEffectsPruneRetainsProductionWorkflowChannelAndBroadcastDigestOwners(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "aura.db")
 	sqlitetest.Seed(t, dbPath, Schemas()...)

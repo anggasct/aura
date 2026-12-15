@@ -1282,6 +1282,7 @@ func registeredTools(t *testing.T, rig *registryRig) []toolbroker.ToolRegistrati
 }
 
 func TestEveryOperationToolIsOwnerOnly(t *testing.T) {
+	t.Parallel()
 	denied := []struct {
 		name   string
 		mutate func(request *toolbroker.ToolRequest)
@@ -1317,6 +1318,7 @@ func TestEveryOperationToolIsOwnerOnly(t *testing.T) {
 }
 
 func TestEveryPrivilegedOperationAlwaysAsksTheOwner(t *testing.T) {
+	t.Parallel()
 	var privileged int
 	probe := newRegistryRig(t, nil)
 	registrations := registeredTools(t, probe)
@@ -1327,13 +1329,14 @@ func TestEveryPrivilegedOperationAlwaysAsksTheOwner(t *testing.T) {
 		}
 		privileged++
 		name := definition.Name
-		input := probe.sampleInput(t, name)
+		freshApproval := definition.FreshApproval
 
 		if definition.Risk == tools.RiskTrustGrant {
 			t.Run(name+" is refused on a tainted turn without a card", func(t *testing.T) {
+				t.Parallel()
 				rig := newRegistryRig(t, nil)
 				before := operationtest.Snapshot(t, rig.DB)
-				request := rig.request(name, input)
+				request := rig.request(name, rig.sampleInput(t, name))
 				request.Tainted = true
 
 				got := rig.Execute(t.Context(), request)
@@ -1345,8 +1348,9 @@ func TestEveryPrivilegedOperationAlwaysAsksTheOwner(t *testing.T) {
 			})
 		} else {
 			t.Run(name+" still asks on a tainted turn", func(t *testing.T) {
+				t.Parallel()
 				rig := newRegistryRig(t, nil)
-				request := rig.request(name, input)
+				request := rig.request(name, rig.sampleInput(t, name))
 				request.Tainted = true
 
 				got := rig.Execute(t.Context(), request)
@@ -1361,7 +1365,9 @@ func TestEveryPrivilegedOperationAlwaysAsksTheOwner(t *testing.T) {
 		}
 		for _, tracked := range []bool{false, true} {
 			t.Run(name+" asks on every call tracked="+strconv.FormatBool(tracked), func(t *testing.T) {
+				t.Parallel()
 				rig := newRegistryRig(t, nil)
+				input := rig.sampleInput(t, name)
 				for range 2 {
 					request := rig.request(name, input)
 					request.ContentTaintTracked = tracked
@@ -1384,9 +1390,10 @@ func TestEveryPrivilegedOperationAlwaysAsksTheOwner(t *testing.T) {
 			})
 		}
 		t.Run(name+" refuses an attached grant", func(t *testing.T) {
+			t.Parallel()
 			rig := newRegistryRig(t, nil)
 			before := operationtest.Snapshot(t, rig.DB)
-			request := rig.request(name, input)
+			request := rig.request(name, rig.sampleInput(t, name))
 			grant, err := rig.Broker.Grant(t.Context(), request, time.Minute)
 			if err != nil {
 				t.Fatalf("Grant: %v", err)
@@ -1396,7 +1403,7 @@ func TestEveryPrivilegedOperationAlwaysAsksTheOwner(t *testing.T) {
 			got := rig.Execute(t.Context(), request)
 
 			wantClass := toolbroker.ResultToolTierDenied
-			if definition.FreshApproval {
+			if freshApproval {
 				wantClass = toolbroker.ResultFreshApprovalRequired
 			}
 			if got.Class != wantClass {
@@ -1405,9 +1412,10 @@ func TestEveryPrivilegedOperationAlwaysAsksTheOwner(t *testing.T) {
 			rig.requireNothingHappened(t, before)
 		})
 		t.Run(name+" does nothing when the owner rejects the card", func(t *testing.T) {
+			t.Parallel()
 			rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return false, nil })
 
-			got := rig.Execute(t.Context(), rig.request(name, input))
+			got := rig.Execute(t.Context(), rig.request(name, rig.sampleInput(t, name)))
 
 			if got.Class != toolbroker.ResultApprovalRequired {
 				t.Fatalf("outcome = %+v, want %s", got, toolbroker.ResultApprovalRequired)

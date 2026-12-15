@@ -364,6 +364,7 @@ func (privateResolver) LookupIP(context.Context, string) ([]net.IP, error) {
 var _ egress.Resolver = privateResolver{}
 
 func TestKnowledgeURLThroughEgressRefusesAHostnameResolvingToAPrivateAddress(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeMemoryCLIConfig(t)
 	cfg, db, _ := kbTestStorage(t, cfgPath)
 	service, err := newKnowledgeService(cfg, db, privateResolver{})
@@ -550,6 +551,7 @@ func TestKBCommandsRejectBadArguments(t *testing.T) {
 }
 
 func TestKnowledgeStoreAdapterTranslatesStoreErrors(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeMemoryCLIConfig(t)
 	_, db, _ := kbTestStorage(t, cfgPath)
 	kbStore, err := knowledge.NewSQLiteStore(db)
@@ -571,6 +573,7 @@ func availableSandbox() (sandbox.Primitives, error) {
 }
 
 func TestStatusToleratesADatabaseWithoutTheKnowledgeSchema(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	seedHealthyStorage(t, dataRoot)
 	dbPath := filepath.Join(dataRoot, "aura.db")

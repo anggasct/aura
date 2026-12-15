@@ -63,6 +63,7 @@ func planPluginModule(t *testing.T, h *mcpHarness) *plugin.Module {
 }
 
 func TestPluginRuntimeExposesOnlyApprovedToolsOfAnApprovedPlugin(t *testing.T) {
+	t.Parallel()
 	h := newMCPHarness(t, nil)
 	installApprovedCLIPlugin(t, h, cliPluginManifest)
 	plugins := planPluginModule(t, h)
@@ -92,6 +93,7 @@ func TestPluginRuntimeExposesOnlyApprovedToolsOfAnApprovedPlugin(t *testing.T) {
 }
 
 func TestPluginToolsAreDeniedToPublicAndUnlistedPrincipals(t *testing.T) {
+	t.Parallel()
 	h := newMCPHarness(t, nil)
 	installApprovedCLIPlugin(t, h, cliPluginManifest)
 	plugins := planPluginModule(t, h)
@@ -106,6 +108,7 @@ func TestPluginToolsAreDeniedToPublicAndUnlistedPrincipals(t *testing.T) {
 }
 
 func TestPlanPluginsKeepsATamperedBundleOff(t *testing.T) {
+	t.Parallel()
 	h := newMCPHarness(t, nil)
 	installApprovedCLIPlugin(t, h, cliPluginManifest)
 	dataRoot, err := resolveDataRoot(&h.cfg)
@@ -133,6 +136,7 @@ func TestPlanPluginsKeepsATamperedBundleOff(t *testing.T) {
 }
 
 func TestPlanPluginsWithoutPluginsIsEmptyAndRegistersNoCheck(t *testing.T) {
+	t.Parallel()
 	h := newMCPHarness(t, nil)
 	plugins := planPluginModule(t, h)
 	if len(mcpPluginsFromBackends(plugins.MCPBackends())) != 0 {
@@ -194,6 +198,7 @@ func TestPluginReviewShowsSecretReferencesNeverValues(t *testing.T) {
 }
 
 func TestPluginInstallRejectsAnInlineSecretWithoutEchoingIt(t *testing.T) {
+	t.Parallel()
 	h := newMCPHarness(t, nil)
 	service, err := openPluginService(&h.cfg, h.db, discardRedactor{})
 	if err != nil {
@@ -210,6 +215,7 @@ func TestPluginInstallRejectsAnInlineSecretWithoutEchoingIt(t *testing.T) {
 }
 
 func TestConnectorAndMCPRegisterExactDisplayAndNoStandingGrantOnBroker(t *testing.T) {
+	t.Parallel()
 	const strictMCPManifest = `api_version: aura.plugin/v1
 id: forge
 version: 1.0.0

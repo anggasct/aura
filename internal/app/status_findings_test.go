@@ -73,6 +73,7 @@ func runStatusWithReport(t *testing.T, listen string, report capability.Report, 
 }
 
 func TestStatusFollowsDaemonFindings(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	cliReport := cliExecLinuxMissingContainmentReport(t)
 
@@ -147,6 +148,7 @@ func TestStatusFollowsDaemonFindings(t *testing.T) {
 }
 
 func TestStatusReadyzFallbackReconcilesProcessContainmentOnly(t *testing.T) {
+	t.Parallel()
 	cliReport := cliExecLinuxMissingContainmentReport(t)
 	listen := daemonProbe(t, health.ProbeBody{Status: health.ProbeStatusReady, Code: health.ProbeCodeReady})
 
@@ -180,6 +182,7 @@ func TestStatusReadyzFallbackReconcilesProcessContainmentOnly(t *testing.T) {
 }
 
 func TestDoctorNeverDialsHealthListen(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)

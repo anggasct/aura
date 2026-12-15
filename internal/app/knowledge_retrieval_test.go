@@ -64,6 +64,7 @@ func (r *kbRetrievalRig) search(t *testing.T, scope []string, query string) []kn
 }
 
 func TestKnowledgeSearchFindsStemmedTermsInASmallCollection(t *testing.T) {
+	t.Parallel()
 	rig := newKBRetrievalRig(t)
 	rig.add(t, "support", "policy.md", "# Returns\nCustomers can request refunds within thirty days of purchase.\n\n# Shipping\nOrders ship in five days.\n\n# Warranty\nOne year.\n\n# Contact\nWrite to support.\n\n# About\nWe sell tools.\n")
 
@@ -74,6 +75,7 @@ func TestKnowledgeSearchFindsStemmedTermsInASmallCollection(t *testing.T) {
 }
 
 func TestKnowledgeSearchTreatsFTSSyntaxInUserTextAsPlainWords(t *testing.T) {
+	t.Parallel()
 	rig := newKBRetrievalRig(t)
 	rig.add(t, "support", "policy.md", "Refunds are issued within thirty days.")
 	rig.add(t, "private", "plans.md", "Confidential merger plans for next year.")
@@ -92,6 +94,7 @@ func TestKnowledgeSearchTreatsFTSSyntaxInUserTextAsPlainWords(t *testing.T) {
 }
 
 func TestKnowledgeSearchNeverCrossesCollectionsEvenWithTheScopeTokenInTheQuery(t *testing.T) {
+	t.Parallel()
 	rig := newKBRetrievalRig(t)
 	rig.add(t, "hr-docs", "a.md", "The refund claim form is on the intranet.")
 	rig.add(t, "hrdocs", "b.md", "The refund desk is closed on Sundays.")
@@ -147,6 +150,7 @@ func TestKnowledgeSearchDropsAChunkMatchingANewlyAddedVaultValue(t *testing.T) {
 }
 
 func TestKnowledgeSearchFailsClosedWhenASecretReferenceIsUnresolvable(t *testing.T) {
+	t.Parallel()
 	rig := newKBRetrievalRig(t)
 	rig.add(t, "support", "policy.md", "Refunds are issued within thirty days.")
 	rig.cfg.Webhook.Keys = []platformwebhook.Key{{ID: "late", SecretEnv: "KB_TEST_UNSET_RETRIEVAL_SECRET"}}

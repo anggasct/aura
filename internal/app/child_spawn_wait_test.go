@@ -155,6 +155,7 @@ func newChildToolHarness(t *testing.T, cfg *child.Config, decider toolbroker.App
 }
 
 func TestSpawnChildSyncAndParallelWaitChildren(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	releaseSlow := make(chan struct{})
 	var closeSlowOnce sync.Once
@@ -389,6 +390,7 @@ func TestSpawnChildSyncAndParallelWaitChildren(t *testing.T) {
 }
 
 func TestSpawnChildOwnerOnlyAndDepthOne(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	h := newChildToolHarness(t, child.Default(), nil, nil)
 
@@ -464,6 +466,7 @@ func TestSpawnChildOwnerOnlyAndDepthOne(t *testing.T) {
 }
 
 func TestChildTaintInheritanceAndOutputTaint(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	h := newChildToolHarness(t, child.Default(), nil, func(_ context.Context, req *turn.TurnRequest) iter.Seq2[turn.Event, error] {
 		return func(yield func(turn.Event, error) bool) {

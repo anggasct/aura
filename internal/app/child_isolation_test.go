@@ -198,6 +198,7 @@ func registerChildTestTool(t *testing.T, broker *toolbroker.Broker, def *tools.D
 }
 
 func TestChildBudgetEnforcedFromRowAcrossRestart(t *testing.T) {
+	t.Parallel()
 	db := openChildTestDB(t)
 	ctx := t.Context()
 	now := time.Now().UTC()
@@ -295,6 +296,7 @@ func TestChildBudgetEnforcedFromRowAcrossRestart(t *testing.T) {
 }
 
 func TestChildBudgetExceededFailsTerminally(t *testing.T) {
+	t.Parallel()
 	db := openChildTestDB(t)
 	ctx := t.Context()
 	now := time.Now().UTC()
@@ -510,6 +512,7 @@ func TestChildBudgetExceededFailsTerminally(t *testing.T) {
 }
 
 func TestSpawnEnforcesActiveLimitsAtomically(t *testing.T) {
+	t.Parallel()
 	t.Run("per-parent cap without orphaned sessions", func(t *testing.T) {
 		db := openChildTestDB(t)
 		ctx := t.Context()
@@ -642,6 +645,7 @@ func TestSpawnEnforcesActiveLimitsAtomically(t *testing.T) {
 }
 
 func TestChildTurnEnforcesToolRestrictionAndIsolation(t *testing.T) {
+	t.Parallel()
 	db := openChildTestDB(t)
 	ctx := t.Context()
 	now := time.Now().UTC()
@@ -963,6 +967,7 @@ func TestChildTurnEnforcesToolRestrictionAndIsolation(t *testing.T) {
 }
 
 func TestChildTaintPropagationAndLegacySafety(t *testing.T) {
+	t.Parallel()
 	db := openChildTestDB(t)
 	ctx := t.Context()
 	now := time.Now().UTC()
@@ -1306,6 +1311,7 @@ func (f childTurnRunnerFunc) Execute(ctx context.Context, req *turn.TurnRequest)
 }
 
 func TestChildSpecialistPersonaPricedByResolvedModelDefinition(t *testing.T) {
+	t.Parallel()
 	db := openChildTestDB(t)
 	ctx := t.Context()
 	now := time.Now().UTC()

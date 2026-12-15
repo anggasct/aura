@@ -16,6 +16,7 @@ import (
 )
 
 func TestRetentionSweepPrunesEffectsHonorsBroadcastFKAndSurvivesAccessSweepError(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dataRoot := t.TempDir()
 	dbPath := filepath.Join(dataRoot, "aura.db")

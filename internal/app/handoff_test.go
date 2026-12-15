@@ -82,6 +82,7 @@ func captureDeliveries(t *testing.T) *[]deliveredText {
 }
 
 func TestHandoffServiceRecordsTheRequesterTarget(t *testing.T) {
+	t.Parallel()
 	cfg := writePrincipalCLIConfig(t)
 	db := openAccessDB(t, cfg)
 	seedIdleSession(t, turnstore.NewSessionService(db), "main/discord:office/dm:9", "discord:9", time.Now().UTC())
@@ -207,6 +208,7 @@ func captureTelegramDeliveries(t *testing.T, failWith error) *[]deliveredTelegra
 }
 
 func TestHandoffServiceRecordsATelegramRequesterTarget(t *testing.T) {
+	t.Parallel()
 	cfg := writeTelegramAccessConfig(t)
 	db := openAccessDB(t, cfg)
 	session := "main/telegram:pocket/chat:-1001234567890/topic:7"

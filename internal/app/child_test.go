@@ -107,6 +107,7 @@ func newTestChildModule(t *testing.T, db *sql.DB, signaler child.Signaler, exec 
 }
 
 func TestChildRegistrySpawnIdempotent(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfgPath)
 	if err != nil {
@@ -218,6 +219,7 @@ func openChildTestService(t *testing.T, sessions ...string) (*child.Service, tim
 }
 
 func TestChildRegistryConcurrentIdenticalSpawn(t *testing.T) {
+	t.Parallel()
 	service, now := openChildTestService(t, "sess-parent", "sess-child-conc")
 	base := &child.Spec{
 		ID: "ch-conc", IdempotencyKey: "key-conc",
@@ -265,6 +267,7 @@ func TestChildRegistryConcurrentIdenticalSpawn(t *testing.T) {
 }
 
 func TestChildRegistryConcurrentAlteredSpawnConflicts(t *testing.T) {
+	t.Parallel()
 	sessions := []string{"sess-parent"}
 	for i := range 8 {
 		sessions = append(sessions, "sess-child-alt-"+string(rune('0'+i)))
@@ -314,6 +317,7 @@ func TestChildRegistryConcurrentAlteredSpawnConflicts(t *testing.T) {
 }
 
 func TestChildRegistryDepthEnforcedFromDurableState(t *testing.T) {
+	t.Parallel()
 	service, now := openChildTestService(t, "sess-top", "sess-mid", "sess-leaf")
 	first := &child.Spec{
 		ID: "ch-mid", IdempotencyKey: "key-mid",
@@ -351,6 +355,7 @@ func TestChildRegistryDepthEnforcedFromDurableState(t *testing.T) {
 }
 
 func TestChildRegistryGrantsCanonicalAcrossReplay(t *testing.T) {
+	t.Parallel()
 	service, now := openChildTestService(t, "sess-parent", "sess-child-1")
 	spec := &child.Spec{
 		ID: "ch-1", IdempotencyKey: "key-1",
@@ -384,6 +389,7 @@ func TestChildRegistryGrantsCanonicalAcrossReplay(t *testing.T) {
 }
 
 func TestChildRegistryReplayReturnsPersistedGrants(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfgPath)
 	if err != nil {
@@ -438,6 +444,7 @@ func TestChildRegistryReplayReturnsPersistedGrants(t *testing.T) {
 }
 
 func TestBuildChildHandlerRegisters(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfgPath)
 	if err != nil {
@@ -463,6 +470,7 @@ func TestBuildChildHandlerRegisters(t *testing.T) {
 }
 
 func TestChildCancellerDrivesDurableCancel(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfgPath)
 	if err != nil {
@@ -537,6 +545,7 @@ func TestChildCancellerDrivesDurableCancel(t *testing.T) {
 }
 
 func TestChildCancellerDurableFailureLeavesStateUnchanged(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfgPath)
 	if err != nil {
@@ -588,6 +597,7 @@ func (f *failingChildRuns) CancelRun(_ context.Context, _ string) error {
 }
 
 func TestProductionSessionRunnerEnforcesBounds(t *testing.T) {
+	t.Parallel()
 	runner, err := child.NewSessionRunner(&child.SessionRunnerDeps{})
 	if err != nil {
 		t.Fatalf("NewSessionRunner: %v", err)
@@ -620,6 +630,7 @@ func TestProductionSessionRunnerEnforcesBounds(t *testing.T) {
 }
 
 func TestProductionHandlerPersistsResultThroughStore(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfgPath)
 	if err != nil {
@@ -726,6 +737,7 @@ func TestProductionHandlerPersistsResultThroughStore(t *testing.T) {
 }
 
 func TestProductionHandlerDurablePerStep(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfgPath)
 	if err != nil {
@@ -819,6 +831,7 @@ func TestProductionHandlerDurablePerStep(t *testing.T) {
 }
 
 func TestDurableCancelRunSignalsCounterpart(t *testing.T) {
+	t.Parallel()
 	runtime := durabletest.NewFake()
 	signalled := make(chan []byte, 1)
 	runtime.RegisterHandler("test-cancel", func(ctx context.Context, inv durable.Invocation) error {
@@ -875,6 +888,7 @@ func (s *recordingChildSignaler) SignalChild(_ context.Context, durableKey, sign
 }
 
 func TestProductionHandlerSignalsSettlement(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfgPath)
 	if err != nil {
@@ -951,6 +965,7 @@ func (c *capturingTurnRunner) Execute(_ context.Context, req *turn.TurnRequest) 
 }
 
 func TestChildInheritsParentPersona(t *testing.T) {
+	t.Parallel()
 	cfgPath := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfgPath)
 	if err != nil {

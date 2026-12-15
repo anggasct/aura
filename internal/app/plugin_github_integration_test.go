@@ -11,6 +11,7 @@ import (
 )
 
 func TestIntegrationGitHubConnectorRunsInsideTheSandbox(t *testing.T) {
+	t.Parallel()
 	f := newGitHubPluginFixture(t, connector.NewSandboxStarter(sandbox.Start))
 
 	res, err := f.invoke(t, &githubCallReq{

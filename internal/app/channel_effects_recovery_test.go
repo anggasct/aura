@@ -21,6 +21,7 @@ import (
 )
 
 func TestRecoverChannelEffects_ClaimsExpiredStartedIntentsForEnabledProviders(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		emailEnabled    bool
 		discordEnabled  bool
@@ -108,6 +109,7 @@ func TestRecoverChannelEffects_ClaimsExpiredStartedIntentsForEnabledProviders(t 
 }
 
 func TestRecoverChannelEffects_PreservesActiveLeasesAndRetriesAfterExpiry(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	ensurer, err := access.NewSessionEnsurer(turnstore.NewSessionService(db))
 	if err != nil {
@@ -191,6 +193,7 @@ func TestRecoverChannelEffects_PreservesActiveLeasesAndRetriesAfterExpiry(t *tes
 }
 
 func TestRecoverChannelEffects_RetryCancelsCleanly(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	ensurer, err := access.NewSessionEnsurer(turnstore.NewSessionService(db))
 	if err != nil {
@@ -240,6 +243,7 @@ func TestRecoverChannelEffects_RetryCancelsCleanly(t *testing.T) {
 }
 
 func TestRecoverChannelEffects_FailsClosedWhenJournalUnreadable(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)

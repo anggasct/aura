@@ -123,6 +123,7 @@ func (h *httpChatHarness) replies(key, session, query string) (int, repliesBody)
 }
 
 func TestHTTPTurnHandoffNotifiesTheOwnerAndHoldsTheSession(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		class      string
@@ -303,6 +304,7 @@ func TestHTTPHandoffOwnerRepliesFlowThroughTheReadEndpoint(t *testing.T) {
 }
 
 func TestHTTPHandoffRepliesRejectUnusableRequests(t *testing.T) {
+	t.Parallel()
 	h := newHandoffHTTPHarness(t, func(log *askLog) []approvalAdapter {
 		return []approvalAdapter{&scriptedApprover{name: "telegram", log: log}}
 	})

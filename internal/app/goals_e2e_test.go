@@ -18,6 +18,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
@@ -34,6 +35,7 @@ func (s *staticProactiveSource) Observe(context.Context, time.Time) ([]proactive
 }
 
 func TestGoalsConfigDestinationAliasValidation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	yamlBody := `version: 1
@@ -50,8 +52,9 @@ goals:
 }
 
 func TestGoalsAppIntegrationProactiveHandoffBriefAndWorkflowCompletion(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db := newFreshMigratedDB(t)
+	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	clock := durabletest.NewManualClock(now)
 
@@ -225,6 +228,7 @@ func (c staticHealthChecker) Check(context.Context) []health.Finding {
 }
 
 func TestBuildGoalModelResolverAgainstRealRegistry(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cfg := appconfig.Default()
 	cfg.Models.Definitions = map[string]model.Definition{
@@ -253,8 +257,9 @@ func TestBuildGoalModelResolverAgainstRealRegistry(t *testing.T) {
 }
 
 func TestAppDependencyHealthAdapterDetectsDegradedAndLiveFailures(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db := newFreshMigratedDB(t)
+	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	cfg := appconfig.Default()
 	cfg.Models.Definitions = map[string]model.Definition{
 		"primary": {Protocol: model.ProtocolOpenAIChatCompat, Model: "gpt-4o-mini", BaseURL: "https://api.example.com"},
@@ -298,6 +303,7 @@ func TestAppDependencyHealthAdapterDetectsDegradedAndLiveFailures(t *testing.T) 
 }
 
 func TestCLIToolRiskInspectorAndWorkflowValidationStepScope(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cfg := appconfig.Default()
 	fallback := goalFallbackToolDefinitions(ctx, &cfg, nil, nil)

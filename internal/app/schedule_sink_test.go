@@ -222,6 +222,7 @@ func TestCronConfirmRefusesAScheduledWorkflowWithASinkAfterAWebStep(t *testing.T
 }
 
 func TestScheduledFireOfAnUnsafeWorkflowFailsWithTheOwnerNotice(t *testing.T) {
+	t.Parallel()
 	controller, runs, _ := workflowToolFixture(t)
 	interpreter := controller.Interpreter()
 	deps := &workflow.ValidationDeps{
@@ -254,6 +255,7 @@ func TestScheduledFireOfAnUnsafeWorkflowFailsWithTheOwnerNotice(t *testing.T) {
 }
 
 func TestScheduledWorkflowOfATaintedJobRunsTaintedThroughTheFire(t *testing.T) {
+	t.Parallel()
 	controller, runs, _ := workflowToolFixture(t)
 	workflows := &scheduleWorkflows{}
 	workflows.set(controller.Interpreter())

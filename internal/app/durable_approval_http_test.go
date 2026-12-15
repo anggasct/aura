@@ -20,6 +20,7 @@ import (
 )
 
 func TestDurableApprovalBridgeHTTPOnlyReachabilityAndSecretScreening(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	clock := durabletest.NewManualClock(now)
 	dbPath := filepath.Join(t.TempDir(), "http-bridge.db")

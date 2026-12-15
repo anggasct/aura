@@ -228,6 +228,7 @@ func codeIs(t *testing.T, err error, want workflow.ErrorCode) {
 }
 
 func TestWorkflowAttachRule(t *testing.T) {
+	t.Parallel()
 	const (
 		attached = "attached"
 		card     = "card"
@@ -363,6 +364,7 @@ func TestWorkflowAttachRule(t *testing.T) {
 }
 
 func TestApprovedProposalStepRunsOnItsAttachedGrant(t *testing.T) {
+	t.Parallel()
 	owner := &workflowOwnerCards{}
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
 	call := surfaceCall("run-proposal", ownerOrigin, workflow.ApprovalProposal)
@@ -384,6 +386,7 @@ func TestApprovedProposalStepRunsOnItsAttachedGrant(t *testing.T) {
 }
 
 func TestOwnerRoutineStepRunsOnItsAttachedGrant(t *testing.T) {
+	t.Parallel()
 	owner := &workflowOwnerCards{}
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
 
@@ -406,6 +409,7 @@ func TestOwnerRoutineStepRunsOnItsAttachedGrant(t *testing.T) {
 }
 
 func TestNonOwnerInstalledWriteFileIsAttached(t *testing.T) {
+	t.Parallel()
 	owner := &workflowOwnerCards{}
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
 	call := surfaceCall("run-delegated", trustedOrigin, workflow.ApprovalInstalled)
@@ -421,6 +425,7 @@ func TestNonOwnerInstalledWriteFileIsAttached(t *testing.T) {
 }
 
 func TestDelegatedInstalledGitHubStepAsksTheOwnerPerCall(t *testing.T) {
+	t.Parallel()
 	stub := startGitHubCommentStub(t)
 	owner := &workflowOwnerCards{}
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
@@ -483,6 +488,7 @@ func TestDelegatedInstalledGitHubStepAsksTheOwnerPerCall(t *testing.T) {
 }
 
 func TestTaintedReRunOfAnUntaintedProposalAsksPerCall(t *testing.T) {
+	t.Parallel()
 	asProposal := func(runID string) *workflow.StepCall {
 		call := surfaceCall(runID, ownerOrigin, workflow.ApprovalProposal)
 		call.Origin.Tainted = true
@@ -518,6 +524,7 @@ func TestTaintedReRunOfAnUntaintedProposalAsksPerCall(t *testing.T) {
 }
 
 func TestTaintedProposalsOwnRunIsAttached(t *testing.T) {
+	t.Parallel()
 	owner := &workflowOwnerCards{}
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
 	recorded := rig.registerRecordingStub(t)
@@ -561,6 +568,7 @@ func TestTaintedProposalsOwnRunIsAttached(t *testing.T) {
 }
 
 func TestAttachedGrantIsBoundToTheStepAttempt(t *testing.T) {
+	t.Parallel()
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas})
 	recorded := rig.registerRecordingStub(t)
 	args := json.RawMessage(`{"n":1}`)
@@ -601,6 +609,7 @@ func TestAttachedGrantIsBoundToTheStepAttempt(t *testing.T) {
 }
 
 func TestUnshowableCallIsNotGranted(t *testing.T) {
+	t.Parallel()
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas})
 	const secret = "s3cr3t-registered-later"
 	rig.executor.Broker().RegisterSecret(secret)
@@ -617,6 +626,7 @@ func TestUnshowableCallIsNotGranted(t *testing.T) {
 }
 
 func TestForgedStepCallIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas})
 	recorded := rig.registerRecordingStub(t)
 	tests := []struct {
@@ -730,6 +740,7 @@ func stepRunOf(t *testing.T, steps []*workflow.StepRun, id string) *workflow.Ste
 }
 
 func TestARejectedWorkflowCallIsNotAskedAgain(t *testing.T) {
+	t.Parallel()
 	t.Run("an owner who says no is asked once", func(t *testing.T) {
 		owner := &workflowOwnerCards{answer: func(*kitapproval.Prompt) bool { return false }}
 		rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
@@ -761,6 +772,7 @@ func TestARejectedWorkflowCallIsNotAskedAgain(t *testing.T) {
 }
 
 func TestWorkflowEmailSendIsRefusedBeforeTheBroker(t *testing.T) {
+	t.Parallel()
 	owner := &workflowOwnerCards{}
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
 	args := json.RawMessage(`{"account":"work","to":"a@mail.example","subject":"s","body":"b"}`)
@@ -780,6 +792,7 @@ func TestWorkflowEmailSendIsRefusedBeforeTheBroker(t *testing.T) {
 }
 
 func TestWorkflowStepInsideADurableTurnIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas})
 	recorded := rig.registerRecordingStub(t)
 	call := surfaceCall("run-scoped", ownerOrigin, workflow.ApprovalInstalled)
@@ -809,6 +822,7 @@ func TestWorkflowStepInsideADurableTurnIsRefused(t *testing.T) {
 }
 
 func TestWorkflowToolCallsAreObserved(t *testing.T) {
+	t.Parallel()
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas})
 	call := surfaceCall("run-observed", ownerOrigin, workflow.ApprovalInstalled)
 	if _, err := rig.runner.Invoke(stepContextFor(t, rig.db, call), "write_file", writeFileArgs(t, "seen.txt", "seen")); err != nil {
@@ -859,6 +873,7 @@ func TestWorkflowToolCallsAreObserved(t *testing.T) {
 }
 
 func TestWorkflowStepRefusalsAreLogged(t *testing.T) {
+	t.Parallel()
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, logger: logger})
@@ -879,6 +894,7 @@ func TestWorkflowStepRefusalsAreLogged(t *testing.T) {
 }
 
 func TestNewWorkflowToolRunnerFailsClosedWithoutItsDependencies(t *testing.T) {
+	t.Parallel()
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas})
 	full := func() *workflow.ToolStepRunnerDeps {
 		return &workflow.ToolStepRunnerDeps{
@@ -918,6 +934,7 @@ func TestNewWorkflowToolRunnerFailsClosedWithoutItsDependencies(t *testing.T) {
 }
 
 func TestWorkflowConditionTaintEnforcementOnSurface(t *testing.T) {
+	t.Parallel()
 	condPtr := func(s string) *string { return &s }
 	waitEvent := "ci"
 	writeTool := "write_file"

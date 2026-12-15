@@ -23,6 +23,7 @@ import (
 )
 
 func TestGitHubManifestAgreesWithTheConnector(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(githubManifestSource)
 	if err != nil {
 		t.Fatalf("read manifest: %v", err)
@@ -76,6 +77,7 @@ func TestGitHubManifestAgreesWithTheConnector(t *testing.T) {
 }
 
 func TestGitHubBundleInstallsReviewsAndApprovesShowingHostSecretAndPolicies(t *testing.T) {
+	t.Parallel()
 	bundle := buildGitHubBundle(t)
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	dataRoot := t.TempDir()
@@ -118,6 +120,7 @@ func TestGitHubBundleInstallsReviewsAndApprovesShowingHostSecretAndPolicies(t *t
 }
 
 func TestGitHubReadToolsUseGetOnlyAndReturnBoundedUntrustedOutput(t *testing.T) {
+	t.Parallel()
 	f := newGitHubPluginFixture(t, nil)
 
 	readCases := []struct {
@@ -184,6 +187,7 @@ func TestGitHubReadToolsUseGetOnlyAndReturnBoundedUntrustedOutput(t *testing.T) 
 }
 
 func TestGitHubWriteToolsEnforceExactDisplayNoStandingGrantAndJournalOnce(t *testing.T) {
+	t.Parallel()
 	f := newGitHubPluginFixture(t, nil)
 
 	t.Run("oversized body refuses with approval_display_too_large before any HTTP call", func(t *testing.T) {
@@ -259,6 +263,7 @@ func TestGitHubWriteToolsEnforceExactDisplayNoStandingGrantAndJournalOnce(t *tes
 }
 
 func TestGitHubMergeEnforcesHeadSHALockPreFlightAndAtomicPut(t *testing.T) {
+	t.Parallel()
 	f := newGitHubPluginFixture(t, nil)
 	goodSHA := strings.Repeat("a", 40)
 	staleSHA := strings.Repeat("b", 40)
@@ -303,6 +308,7 @@ func TestGitHubMergeEnforcesHeadSHALockPreFlightAndAtomicPut(t *testing.T) {
 }
 
 func TestGitHubRejectedInputAndPublicPrincipalsNeverReachAPI(t *testing.T) {
+	t.Parallel()
 	f := newGitHubPluginFixture(t, nil)
 	f.api.resetCalls()
 

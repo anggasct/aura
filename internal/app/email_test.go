@@ -225,6 +225,7 @@ func (m *fakeSubmissions) all() []email.Submission {
 }
 
 func TestEmailTurnsRunThroughTheRealRuntime(t *testing.T) {
+	t.Parallel()
 	path := writeEmailRuntimeConfig(t)
 	cfg := mustLoadConfig(t, path)
 	db := openAccessDB(t, path)
@@ -481,6 +482,7 @@ var (
 )
 
 func TestRecoverEmailEffects(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		enabled      bool
 		startedAt    time.Time
@@ -532,6 +534,7 @@ func TestRecoverEmailEffects(t *testing.T) {
 }
 
 func TestRecoverEmailEffects_FailsClosedWhenTheJournalIsUnreadable(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)

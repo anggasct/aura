@@ -45,6 +45,7 @@ func openAccessDB(t *testing.T, cfg string) *sql.DB {
 }
 
 func TestPairingCodesAreCrockfordAndNormalize(t *testing.T) {
+	t.Parallel()
 	shape := regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{8}$`)
 	seen := map[string]bool{}
 	for range 64 {
@@ -69,6 +70,7 @@ func TestPairingCodesAreCrockfordAndNormalize(t *testing.T) {
 }
 
 func TestPairingLockedUntil(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
 	spaced := func(gap time.Duration, n int) []time.Time {
 		out := make([]time.Time, n)
@@ -104,6 +106,7 @@ func TestPairingLockedUntil(t *testing.T) {
 }
 
 func TestPairingLockLooksBackFarEnoughForTheOldestRun(t *testing.T) {
+	t.Parallel()
 	cfg := writeChildrenCLIConfig(t)
 	db := openAccessDB(t, cfg)
 	now := time.Now().UTC().Truncate(time.Second)
@@ -128,6 +131,7 @@ func TestPairingLockLooksBackFarEnoughForTheOldestRun(t *testing.T) {
 }
 
 func TestPairingServiceIssuesPendingAndLocked(t *testing.T) {
+	t.Parallel()
 	cfg := writeChildrenCLIConfig(t)
 	db := openAccessDB(t, cfg)
 	service := newPairingService(db, nil)

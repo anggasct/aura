@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -45,6 +46,25 @@ func (gsheetsBearerStrategy) Authorize(_ context.Context, req *http.Request) err
 	return nil
 }
 
+var cachedGoogleSheetsConnectorBytes = sync.OnceValues(func() ([]byte, error) {
+	goBinary, err := exec.LookPath("go")
+	if err != nil {
+		return nil, fmt.Errorf("find go: %w", err)
+	}
+	tmpDir, err := os.MkdirTemp("", "aura-google-sheets-connector-*")
+	if err != nil {
+		return nil, fmt.Errorf("create connector build dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	outPath := filepath.Join(tmpDir, "aura-connector-google-sheets")
+	build := exec.CommandContext(context.Background(), goBinary, "build", "-trimpath", "-o", outPath, "github.com/anggasct/aura/cmd/aura-connector-google-sheets")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if output, err := build.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("build google-sheets connector: %w\n%s", err, output)
+	}
+	return os.ReadFile(outPath)
+})
+
 func buildGoogleSheetsBundle(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -58,19 +78,22 @@ func buildGoogleSheetsBundle(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, plugin.ManifestFile), manifest, 0o600); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	goBinary, err := exec.LookPath("go")
+	binary, err := cachedGoogleSheetsConnectorBytes()
 	if err != nil {
-		t.Fatalf("find go: %v", err)
+		t.Fatalf("%v", err)
 	}
-	build := exec.CommandContext(t.Context(), goBinary, "build", "-trimpath", "-o", filepath.Join(dir, "bin", "aura-connector-google-sheets"), "github.com/anggasct/aura/cmd/aura-connector-google-sheets")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build google-sheets connector: %v\n%s", err, output)
+	binPath := filepath.Join(dir, "bin", "aura-connector-google-sheets")
+	if err := os.WriteFile(binPath, binary, 0o600); err != nil {
+		t.Fatalf("write google-sheets connector: %v", err)
+	}
+	if err := os.Chmod(binPath, 0o700); err != nil {
+		t.Fatalf("chmod google-sheets connector: %v", err)
 	}
 	return dir
 }
 
 func TestGoogleSheetsManifestAndExactDisplaySchema(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(googleSheetsManifestSource)
 	if err != nil {
 		t.Fatalf("read manifest: %v", err)
@@ -122,6 +145,7 @@ func TestGoogleSheetsManifestAndExactDisplaySchema(t *testing.T) {
 }
 
 func TestGoogleSheetsConnectorEndToEndWithHostBrokerAndApprovalCards(t *testing.T) {
+	t.Parallel()
 	bundle := buildGoogleSheetsBundle(t)
 
 	dataRoot := t.TempDir()

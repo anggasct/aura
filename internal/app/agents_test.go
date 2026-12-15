@@ -131,6 +131,7 @@ agents:
 }
 
 func TestPersonasMayListTheGitHubPlugin(t *testing.T) {
+	t.Parallel()
 	persona := func(plugins, tools, principalTools, publicTools []string) []auraagent.Persona {
 		return []auraagent.Persona{{
 			ID: "ops", Description: "d", Instructions: "i", Audience: auraagent.AudienceTrusted,
