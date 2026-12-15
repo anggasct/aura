@@ -16,7 +16,7 @@ const (
 	defaultMaxScriptBytes   = 64 << 10
 	hardMaxScriptBytes      = 256 << 10
 	defaultMaxToolCalls     = 20
-	hardMaxToolCalls        = 50
+	hardMaxToolCalls        = 100
 	defaultMaxBatchSize     = 8
 	hardMaxBatchSize        = 16
 	defaultMaxParallelCalls = 4
@@ -88,7 +88,7 @@ func (c *Config) Validate() error {
 		problems = append(problems, configkit.Invalid("code_mode.max_script_bytes", "must be between 4096 and 262144"))
 	}
 	if c.MaxToolCalls < 1 || c.MaxToolCalls > hardMaxToolCalls {
-		problems = append(problems, configkit.Invalid("code_mode.max_tool_calls", "must be between 1 and 50"))
+		problems = append(problems, configkit.Invalid("code_mode.max_tool_calls", "must be between 1 and 100"))
 	}
 	if c.MaxBatchSize < 1 || c.MaxBatchSize > hardMaxBatchSize || (c.MaxToolCalls >= 1 && c.MaxBatchSize > c.MaxToolCalls) {
 		problems = append(problems, configkit.Invalid("code_mode.max_batch_size", "must be between 1 and min(16, max_tool_calls)"))

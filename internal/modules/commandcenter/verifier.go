@@ -104,10 +104,11 @@ func FilterReadOnlyDefinitions(defs []tools.Definition, allowedNames, activeCapa
 		if !allowed[d.Name] {
 			continue
 		}
+		isReadOnlyCodeMode := d.Name == "code_mode_run"
 		if d.Effectful || d.StateChanging || d.IsExternalSink() ||
-			d.ReachesNetwork || d.RequiresApproval || d.Orchestration ||
+			d.ReachesNetwork || d.RequiresApproval ||
 			d.DurableWait || d.NoStandingGrant || d.FreshApproval || d.PreviewUntilApply ||
-			d.OptIn || d.OwnerOptIn ||
+			(!isReadOnlyCodeMode && (d.Orchestration || d.OptIn || d.OwnerOptIn)) ||
 			d.Operation != "" || d.Risk != "" || strings.HasPrefix(d.Name, "cc_") ||
 			tools.IsOperationEntry(d.Name) || tools.IsMCPEntry(d.Name) || tools.IsPluginEntry(d.Name) {
 			continue
