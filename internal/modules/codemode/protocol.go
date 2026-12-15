@@ -34,12 +34,20 @@ type rpcErrorData struct {
 }
 
 type toolCallParams struct {
-	Tool      string          `json:"tool"`
-	Arguments json.RawMessage `json:"arguments"`
+	Tool           string          `json:"tool"`
+	Arguments      json.RawMessage `json:"arguments"`
+	TimeoutSeconds *float64        `json:"timeout_seconds,omitempty"`
 }
 
 type toolBatchParams struct {
 	Calls []toolCallParams `json:"calls"`
+}
+
+type budgetResult struct {
+	CallsMade      int   `json:"calls_made"`
+	MaxCalls       int   `json:"max_calls"`
+	CallsRemaining int   `json:"calls_remaining"`
+	RemainingMS    int64 `json:"remaining_ms"`
 }
 
 type runFinishParams struct {
@@ -53,6 +61,7 @@ type innerCallOutcome struct {
 	Tool      string    `json:"tool,omitempty"`
 	OK        bool      `json:"ok"`
 	Output    any       `json:"output,omitempty"`
+	Truncated bool      `json:"truncated,omitempty"`
 	ErrorCode ErrorCode `json:"error_code,omitempty"`
 	Error     string    `json:"error,omitempty"`
 }

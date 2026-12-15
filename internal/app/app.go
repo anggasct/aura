@@ -402,7 +402,7 @@ func runDoctorCommand(cmd *cobra.Command, gf *GlobalFlags, flags DoctorCommandFl
 	if err != nil {
 		return clikit.NewExitCodeError(health.ExitCommand, err)
 	}
-	interpreterChecks = slices.Concat(interpreterChecks, browserChecks, knowledgeChecks)
+	interpreterChecks = slices.Concat(interpreterChecks, browserChecks, knowledgeChecks, lspStatusChecks(loaded.Config))
 	registry, err := buildHealthRegistry(loaded.Config, mapCapabilityStatuses(loaded.CapabilityReport), localSandboxSupport(negotiate), defaultProcessProbe, interpreterChecks...)
 	if err != nil {
 		return clikit.NewExitCodeError(health.ExitCommand, err)
@@ -3426,7 +3426,7 @@ func runStatus(cmd *cobra.Command, cfg *appconfig.Config, report capability.Repo
 	if err != nil {
 		return clikit.NewExitCodeError(health.ExitCommand, err)
 	}
-	interpreterChecks = slices.Concat(interpreterChecks, browserChecks, knowledgeChecks)
+	interpreterChecks = slices.Concat(interpreterChecks, browserChecks, knowledgeChecks, lspStatusChecks(cfg))
 	capabilities := reconcileDaemonCapabilities(mapCapabilityStatuses(report), daemon, interpreter.HostSupported(), dist.HostSupported())
 	registry, err := buildHealthRegistry(cfg, capabilities, statusSandboxSupport(daemon, negotiate), processProbe, interpreterChecks...)
 	if err != nil {
