@@ -3,14 +3,12 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -46,25 +44,6 @@ func (gsheetsBearerStrategy) Authorize(_ context.Context, req *http.Request) err
 	return nil
 }
 
-var cachedGoogleSheetsConnectorBytes = sync.OnceValues(func() ([]byte, error) {
-	goBinary, err := exec.LookPath("go")
-	if err != nil {
-		return nil, fmt.Errorf("find go: %w", err)
-	}
-	tmpDir, err := os.MkdirTemp("", "aura-google-sheets-connector-*")
-	if err != nil {
-		return nil, fmt.Errorf("create connector build dir: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-	outPath := filepath.Join(tmpDir, "aura-connector-google-sheets")
-	build := exec.CommandContext(context.Background(), goBinary, "build", "-trimpath", "-o", outPath, "github.com/anggasct/aura/cmd/aura-connector-google-sheets")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("build google-sheets connector: %w\n%s", err, output)
-	}
-	return os.ReadFile(outPath)
-})
-
 func buildGoogleSheetsBundle(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -78,17 +57,7 @@ func buildGoogleSheetsBundle(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, plugin.ManifestFile), manifest, 0o600); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	binary, err := cachedGoogleSheetsConnectorBytes()
-	if err != nil {
-		t.Fatalf("%v", err)
-	}
-	binPath := filepath.Join(dir, "bin", "aura-connector-google-sheets")
-	if err := os.WriteFile(binPath, binary, 0o600); err != nil {
-		t.Fatalf("write google-sheets connector: %v", err)
-	}
-	if err := os.Chmod(binPath, 0o700); err != nil {
-		t.Fatalf("chmod google-sheets connector: %v", err)
-	}
+	linkCachedConnector(t, "aura-connector-google-sheets", "github.com/anggasct/aura/cmd/aura-connector-google-sheets", filepath.Join(dir, "bin", "aura-connector-google-sheets"))
 	return dir
 }
 

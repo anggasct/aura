@@ -13,5 +13,7 @@ func TestMain(m *testing.M) {
 	if sandbox.IsChild(os.Args) {
 		os.Exit(sandbox.RunChild())
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	cleanupCachedConnectors()
+	os.Exit(code)
 }
