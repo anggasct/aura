@@ -39,18 +39,19 @@ const (
 )
 
 type QueryRequest struct {
-	OwnerID        string          `json:"-"`
-	SessionID      string          `json:"-"`
-	PrincipalClass principal.Class `json:"-"`
-	Origin         turn.Origin     `json:"-"`
-	Operation      string          `json:"operation"`
-	Profile        string          `json:"profile,omitempty"`
-	Workspace      string          `json:"workspace"`
-	File           string          `json:"file"`
-	Line           int             `json:"line"`
-	Column         int             `json:"column"`
-	Symbol         string          `json:"symbol"`
-	MaxResults     int             `json:"max_results"`
+	OwnerID            string          `json:"-"`
+	SessionID          string          `json:"-"`
+	PrincipalClass     principal.Class `json:"-"`
+	Origin             turn.Origin     `json:"-"`
+	DelegatedWorkspace string          `json:"-"`
+	Operation          string          `json:"operation"`
+	Profile            string          `json:"profile,omitempty"`
+	Workspace          string          `json:"workspace"`
+	File               string          `json:"file"`
+	Line               int             `json:"line"`
+	Column             int             `json:"column"`
+	Symbol             string          `json:"symbol"`
+	MaxResults         int             `json:"max_results"`
 }
 
 type Position struct {
@@ -337,7 +338,7 @@ func (m *Manager) Query(ctx context.Context, req *QueryRequest) (QueryResult, er
 	}
 	isUnconfined := security.OwnerEligible(req.PrincipalClass, req.Origin) &&
 		m.unconfined != nil && m.unconfined(ctx, req.PrincipalClass, req.Origin)
-	wsRoot, targetFile, err := m.resolveWorkspaceAndFile(req.Workspace, req.File, isUnconfined)
+	wsRoot, targetFile, err := m.resolveWorkspaceAndFile(req.DelegatedWorkspace, req.Workspace, req.File, isUnconfined)
 	if err != nil {
 		return QueryResult{}, err
 	}
@@ -919,13 +920,13 @@ var unconfinedProjectRootMarkers = []string{
 
 const maxProjectRootWalkDepth = 64
 
-func (m *Manager) resolveWorkspaceAndFile(reqWS, reqFile string, unconfined bool) (wsRoot, targetFile string, err error) {
+func (m *Manager) resolveWorkspaceAndFile(delegatedWS, reqWS, reqFile string, unconfined bool) (wsRoot, targetFile string, err error) {
 	trimmedWS := strings.TrimSpace(reqWS)
 	trimmedFile := strings.TrimSpace(reqFile)
 	if unconfined && trimmedWS == "" && filepath.IsAbs(trimmedFile) {
 		return inferUnconfinedWorkspaceAndFile(trimmedFile)
 	}
-	wsRoot, err = m.resolveWorkspaceRoot(reqWS, unconfined)
+	wsRoot, err = m.resolveWorkspaceRoot(delegatedWS, reqWS, unconfined)
 	if err != nil {
 		return "", "", err
 	}
@@ -980,7 +981,7 @@ func hasProjectRootMarker(dir string) bool {
 	return false
 }
 
-func (m *Manager) resolveWorkspaceRoot(reqWS string, unconfined bool) (string, error) {
+func (m *Manager) resolveWorkspaceRoot(delegatedWS, reqWS string, unconfined bool) (string, error) {
 	sub := strings.TrimSpace(reqWS)
 	if strings.ContainsRune(sub, '\x00') {
 		return "", errLSP(ErrorCodePolicyDenied, "workspace path contains invalid characters")
@@ -996,10 +997,14 @@ func (m *Manager) resolveWorkspaceRoot(reqWS string, unconfined bool) (string, e
 		}
 		return candReal, nil
 	}
-	if m.workspace == "" {
+	baseWorkspace := m.workspace
+	if trimmedDelegated := strings.TrimSpace(delegatedWS); trimmedDelegated != "" && filepath.IsAbs(trimmedDelegated) {
+		baseWorkspace = filepath.Clean(trimmedDelegated)
+	}
+	if baseWorkspace == "" {
 		return "", errLSP(ErrorCodeCapabilityUnavailable, "workspace root is not configured")
 	}
-	baseReal, err := filepath.EvalSymlinks(m.workspace)
+	baseReal, err := filepath.EvalSymlinks(baseWorkspace)
 	if err != nil {
 		return "", errLSP(ErrorCodeCapabilityUnavailable, "configured workspace root is unavailable")
 	}

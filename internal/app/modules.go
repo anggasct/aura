@@ -99,6 +99,7 @@ import (
 	auraregistry "github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/sqlite"
@@ -560,6 +561,10 @@ func (b *build) buildServerChildren(_ context.Context) error {
 	if operationGroupEnabled(b.cfg, staff.GroupName) {
 		extraChildTools = []string{staff.AskCoordinatorToolName}
 	}
+	var unconfinedFunc child.UnconfinedFunc
+	if b.securityPolicy != nil {
+		unconfinedFunc = b.securityPolicy.UnconfinedFor
+	}
 	childMod, err := child.New(&child.ModuleDeps{
 		DB:              b.db,
 		Config:          b.cfg.Children,
@@ -576,6 +581,8 @@ func (b *build) buildServerChildren(_ context.Context) error {
 		Personas:        personas,
 		ModelName:       b.primaryModel(),
 		ResolveModel:    childModelResolver(b.registry, b.cfg),
+		Worktrees:       b.childWorktreeManager(),
+		Unconfined:      unconfinedFunc,
 	})
 	if err != nil {
 		return err
@@ -614,6 +621,10 @@ func (b *build) buildServerCommandCenter(_ context.Context) error {
 		if operationGroupEnabled(b.cfg, staff.GroupName) {
 			extraChildTools = []string{staff.AskCoordinatorToolName}
 		}
+		var unconfinedFunc child.UnconfinedFunc
+		if b.securityPolicy != nil {
+			unconfinedFunc = b.securityPolicy.UnconfinedFor
+		}
 		launcher = &childCommandCenterLauncher{
 			childMod:        b.childMod,
 			childStore:      b.childMod.Store(),
@@ -623,6 +634,8 @@ func (b *build) buildServerCommandCenter(_ context.Context) error {
 			vault:           resolvedAllSecrets(b.cfg),
 			extraChildTools: extraChildTools,
 			cfg:             b.cfg.Children,
+			worktrees:       b.childWorktreeManager(),
+			unconfined:      unconfinedFunc,
 		}
 	}
 	var activeCaps []string
@@ -1320,6 +1333,24 @@ const (
 	defaultCommandCenterWorkerTools  = 16
 )
 
+func (b *build) childWorktreeManager() *child.WorktreeManager {
+	if b == nil || b.cfg == nil {
+		return nil
+	}
+	dataRoot, err := storage.ResolveDataRoot(&b.cfg.Storage)
+	if err != nil || strings.TrimSpace(dataRoot) == "" {
+		return nil
+	}
+	var defaultWS string
+	if b.cfg.Tools != nil {
+		defaultWS = b.cfg.Tools.Workspace
+	}
+	return &child.WorktreeManager{
+		DefaultWorkspace: defaultWS,
+		WorktreeBaseDir:  filepath.Join(dataRoot, "worktrees"),
+	}
+}
+
 type childCommandCenterLauncher struct {
 	childMod        *child.Module
 	childStore      *child.SQLiteStore
@@ -1329,6 +1360,8 @@ type childCommandCenterLauncher struct {
 	vault           *secret.Vault
 	extraChildTools []string
 	cfg             *child.Config
+	worktrees       *child.WorktreeManager
+	unconfined      child.UnconfinedFunc
 }
 
 func (l *childCommandCenterLauncher) store() *child.SQLiteStore {
@@ -1423,6 +1456,23 @@ func (l *childCommandCenterLauncher) SpawnWorker(ctx context.Context, req *comma
 	if ownerID == "" {
 		ownerID = principal.OwnerID
 	}
+	var wtInfo workspace.WorktreeInfo
+	if strings.TrimSpace(req.WorkspaceMode) == child.WorkspaceModeWorktree {
+		if l.worktrees == nil || !l.worktrees.Enabled() {
+			return commandcenter.WorkerSpawnResult{}, commandcenter.Errorf(commandcenter.ErrorCodeUnavailable, "worktree isolation is unavailable")
+		}
+		unconfined := l.unconfined != nil && security.OwnerEligible(req.PrincipalClass, req.ParentOrigin) && l.unconfined(ctx, req.PrincipalClass, req.ParentOrigin)
+		var wtErr error
+		wtInfo, wtErr = l.worktrees.Provision(ctx, childID, child.WorktreeRequest{
+			WorkspaceMode: req.WorkspaceMode,
+			RepoPath:      req.RepoPath,
+			BaseRef:       req.BaseRef,
+			Unconfined:    unconfined,
+		})
+		if wtErr != nil {
+			return commandcenter.WorkerSpawnResult{}, commandcenter.Errorf(commandcenter.ErrorCodeInvalidArgument, "%v", wtErr)
+		}
+	}
 	spec := &child.Spec{
 		ID:                       childID,
 		ChildSessionID:           "child:" + childID,
@@ -1444,6 +1494,10 @@ func (l *childCommandCenterLauncher) SpawnWorker(ctx context.Context, req *comma
 		ParentTaintSource:        req.ParentTaintSource,
 		ParentAgentID:            req.ParentAgentID,
 		TaskSummary:              child.SummarizeTask(req.Task, l.vault),
+		WorkspaceRoot:            wtInfo.Path,
+		WorktreeBranch:           wtInfo.Branch,
+		WorktreeRepo:             wtInfo.RepoRoot,
+		WorktreeBaseCommit:       wtInfo.BaseCommit,
 		Budget: child.Budget{
 			MaxTokens: budgetTokens,
 			MaxCost:   req.BudgetCostMicros,
@@ -1451,15 +1505,23 @@ func (l *childCommandCenterLauncher) SpawnWorker(ctx context.Context, req *comma
 			Timeout:   timeout,
 		},
 	}
-	spawn, _, err := l.starter.StartChild(ctx, spec, time.Now().UTC())
+	spawn, created, err := l.starter.StartChild(ctx, spec, time.Now().UTC())
 	if err != nil {
+		if wtInfo.Path != "" {
+			_ = workspace.RemoveWorktree(context.WithoutCancel(ctx), wtInfo.RepoRoot, wtInfo.Path, wtInfo.Branch, true)
+		}
 		return commandcenter.WorkerSpawnResult{}, err
+	}
+	if !created && wtInfo.Path != "" {
+		_ = workspace.RemoveWorktree(context.WithoutCancel(ctx), wtInfo.RepoRoot, wtInfo.Path, wtInfo.Branch, true)
 	}
 	return commandcenter.WorkerSpawnResult{
 		ChildID:        spawn.ID,
 		ChildSessionID: spawn.SessionID,
 		AgentID:        spawn.AgentID,
 		State:          child.StatusQueued,
+		WorkspaceRoot:  spawn.WorkspaceRoot,
+		WorktreeBranch: spawn.WorktreeBranch,
 	}, nil
 }
 
@@ -1505,7 +1567,22 @@ func (l *childCommandCenterLauncher) CancelWorker(ctx context.Context, childID s
 	if err := st.SetState(ctx, childID, child.StatusCancelled, time.Now().UTC()); err != nil {
 		return "", err
 	}
+	if l.worktrees != nil {
+		_ = l.worktrees.CleanupAfterCancel(ctx, &run)
+	}
 	return child.StatusCancelled, nil
+}
+
+func (l *childCommandCenterLauncher) CleanupWorkerWorktree(ctx context.Context, childID string) error {
+	st := l.store()
+	if st == nil || l.worktrees == nil {
+		return nil
+	}
+	run, found, err := st.GetRun(ctx, childID)
+	if err != nil || !found {
+		return err
+	}
+	return l.worktrees.CleanupAfterFinish(ctx, &run)
 }
 
 func (l *childCommandCenterLauncher) GetWorker(ctx context.Context, childID string) (commandcenter.WorkerStateView, bool, error) {

@@ -105,10 +105,25 @@ func (m *Module) allowUnconfined(ctx context.Context, request *toolbroker.ToolRe
 	return m.unconfined(ctx, request.PrincipalClass, request.Origin)
 }
 
+func (m *Module) effectiveWorkspace(request *toolbroker.ToolRequest) (string, bool) {
+	if request != nil && request.Delegation != nil {
+		if delegated := strings.TrimSpace(request.Delegation.WorkspaceRoot); delegated != "" && filepath.IsAbs(delegated) {
+			return filepath.Clean(delegated), true
+		}
+	}
+	return m.workspace, false
+}
+
+func (m *Module) resolveRequestRepo(ctx context.Context, request *toolbroker.ToolRequest, repoPath string, timeout time.Duration) (resolvedRepo, error) {
+	wsRoot, delegated := m.effectiveWorkspace(request)
+	return resolveRepo(ctx, m.runner, wsRoot, repoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request), delegated)
+}
+
 func (m *Module) runLocal(ctx context.Context, repo *resolvedRepo, req *localRunRequest) (runOutput, error) {
 	req.Workspace = repo.canonicalWorkspace
 	req.Subdir = repo.subdir
 	req.RepoDir = repo.repoDir
+	req.ExtraGitDir = repo.extraGitDir
 	req.Unconfined = repo.unconfined
 	req.CeilingDir = repo.ceilingDir
 	return m.runner.RunLocal(ctx, req)
@@ -237,7 +252,7 @@ func (m *Module) handleStatus(ctx context.Context, request *toolbroker.ToolReque
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
-	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
+	repo, err := m.resolveRequestRepo(ctx, request, args.RepoPath, timeout)
 	if err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
@@ -281,7 +296,7 @@ func (m *Module) handleDiff(ctx context.Context, request *toolbroker.ToolRequest
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
-	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
+	repo, err := m.resolveRequestRepo(ctx, request, args.RepoPath, timeout)
 	if err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
@@ -349,7 +364,7 @@ func (m *Module) handleLog(ctx context.Context, request *toolbroker.ToolRequest,
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
-	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
+	repo, err := m.resolveRequestRepo(ctx, request, args.RepoPath, timeout)
 	if err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
@@ -408,7 +423,7 @@ func (m *Module) handleBranch(ctx context.Context, request *toolbroker.ToolReque
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
-	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
+	repo, err := m.resolveRequestRepo(ctx, request, args.RepoPath, timeout)
 	if err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
@@ -490,7 +505,7 @@ func (m *Module) previewCommit(ctx context.Context, request *toolbroker.ToolRequ
 		return toolbroker.Preview{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := time.Duration(m.cfg.Timeout)
-	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
+	repo, err := m.resolveRequestRepo(ctx, request, args.RepoPath, timeout)
 	if err != nil {
 		return toolbroker.Preview{}, m.mapError(err)
 	}
@@ -659,7 +674,7 @@ func (m *Module) handleCommit(ctx context.Context, request *toolbroker.ToolReque
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
-	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
+	repo, err := m.resolveRequestRepo(ctx, request, args.RepoPath, timeout)
 	if err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}
@@ -780,7 +795,7 @@ func (m *Module) previewPush(ctx context.Context, request *toolbroker.ToolReques
 		return toolbroker.Preview{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	timeout := time.Duration(m.cfg.Timeout)
-	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
+	repo, err := m.resolveRequestRepo(ctx, request, args.RepoPath, timeout)
 	if err != nil {
 		return toolbroker.Preview{}, m.mapError(err)
 	}
@@ -922,7 +937,7 @@ func (m *Module) handlePush(ctx context.Context, request *toolbroker.ToolRequest
 		return toolbroker.ToolResult{}, m.mapError(Errorf(ErrorCodeInvalidArgument, "decode arguments"))
 	}
 	inspectTimeout := m.effectiveTimeout(time.Duration(m.cfg.Timeout), constraints)
-	repo, err := resolveRepo(ctx, m.runner, m.workspace, args.RepoPath, inspectTimeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request))
+	repo, err := m.resolveRequestRepo(ctx, request, args.RepoPath, inspectTimeout)
 	if err != nil {
 		return toolbroker.ToolResult{}, m.mapError(err)
 	}

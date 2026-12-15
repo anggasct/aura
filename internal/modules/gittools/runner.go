@@ -15,6 +15,7 @@ type localRunRequest struct {
 	Workspace      string
 	Subdir         string
 	RepoDir        string
+	ExtraGitDir    string
 	Unconfined     bool
 	Writable       bool
 	DisableHooks   bool
@@ -136,10 +137,16 @@ func (r *defaultGitRunner) RunLocal(ctx context.Context, req *localRunRequest) (
 	fullArgs = append(fullArgs, req.Args...)
 
 	profile := sandbox.ProfileReadOnly
+	var roPaths []string
 	var rwPaths []string
 	if req.Writable {
 		profile = sandbox.ProfileBase
 		rwPaths = []string{req.Workspace}
+		if req.ExtraGitDir != "" {
+			rwPaths = append(rwPaths, req.ExtraGitDir)
+		}
+	} else if req.ExtraGitDir != "" {
+		roPaths = []string{req.ExtraGitDir}
 	}
 	maxOut := req.MaxOutputBytes
 	if maxOut <= 0 {
@@ -176,6 +183,7 @@ func (r *defaultGitRunner) RunLocal(ctx context.Context, req *localRunRequest) (
 			Profile:        profile,
 			WorkingDir:     req.Workspace,
 			Subdir:         req.Subdir,
+			ReadOnlyPaths:  roPaths,
 			ReadWritePaths: rwPaths,
 			AllowEnv:       gitBaseEnv(req.CeilingDir),
 			AllowNetwork:   false,

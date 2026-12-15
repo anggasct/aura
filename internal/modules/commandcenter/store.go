@@ -54,6 +54,8 @@ type WorkerRecord struct {
 	TokensUsed     int64
 	CostMicros     int64
 	VerdictJSON    string
+	WorkspaceRoot  string
+	WorktreeBranch string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	CompletedAt    time.Time
@@ -439,10 +441,11 @@ func (s *SQLiteStore) InsertWorker(ctx context.Context, w *WorkerRecord) error {
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
 		`INSERT INTO command_run_worker (
 			run_id, worker_name, role, child_id, child_session_id, agent_id,
-			state, tainted, tokens_used, cost_micros, verdict_json, created_at, updated_at, completed_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			state, tainted, tokens_used, cost_micros, verdict_json, workspace_root, worktree_branch, created_at, updated_at, completed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		w.RunID, w.WorkerName, string(w.Role), w.ChildID, w.ChildSessionID, w.AgentID,
 		w.State, boolToInt(w.Tainted), w.TokensUsed, w.CostMicros, w.VerdictJSON,
+		w.WorkspaceRoot, w.WorktreeBranch,
 		sqlite.FormatTime(w.CreatedAt.UTC()), sqlite.FormatTime(w.UpdatedAt.UTC()), nullableTime(w.CompletedAt),
 	)
 	if err != nil {
@@ -455,7 +458,7 @@ func (s *SQLiteStore) InsertWorker(ctx context.Context, w *WorkerRecord) error {
 }
 
 const selectWorkerColumns = `SELECT run_id, worker_name, role, child_id, child_session_id, agent_id,
-	state, tainted, tokens_used, cost_micros, verdict_json, created_at, updated_at, completed_at
+	state, tainted, tokens_used, cost_micros, verdict_json, workspace_root, worktree_branch, created_at, updated_at, completed_at
 	FROM command_run_worker`
 
 func (s *SQLiteStore) GetWorkerByChildID(ctx context.Context, childID string) (WorkerRecord, bool, error) {
@@ -907,6 +910,7 @@ func scanWorkerRow(row rowScanner) (WorkerRecord, error) {
 	if err := row.Scan(
 		&w.RunID, &w.WorkerName, &role, &w.ChildID, &w.ChildSessionID, &w.AgentID,
 		&w.State, &tainted, &w.TokensUsed, &w.CostMicros, &w.VerdictJSON,
+		&w.WorkspaceRoot, &w.WorktreeBranch,
 		&createdRaw, &updatedRaw, &completedAt,
 	); err != nil {
 		return WorkerRecord{}, err

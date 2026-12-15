@@ -188,7 +188,7 @@ func (o *Operations) cancel(ctx context.Context, call *operation.Call) (operatio
 	if err != nil {
 		return result, moduleFailure(err)
 	}
-	o.mgr.CleanupCancelledRun(ctx, plan)
+	o.mgr.CleanupCancelledRun(ctx, &plan)
 	if worker != "" {
 		o.mgr.notifySnapshot(ctx, runID)
 	}

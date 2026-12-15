@@ -5,6 +5,7 @@ import (
 	"time"
 
 	cc "github.com/anggasct/aura/internal/platform/commandcenter"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -33,6 +34,10 @@ type WorkerSpawnRequest struct {
 	Timeout                  time.Duration
 	Background               bool
 	SuppressCompletionWakeup bool
+	WorkspaceMode            string
+	RepoPath                 string
+	BaseRef                  string
+	PrincipalClass           principal.Class
 }
 
 type WorkerSpawnResult struct {
@@ -40,6 +45,8 @@ type WorkerSpawnResult struct {
 	ChildSessionID string
 	AgentID        string
 	State          string
+	WorkspaceRoot  string
+	WorktreeBranch string
 }
 
 type WorkerStateView struct {
@@ -60,6 +67,10 @@ type WorkerLauncher interface {
 	CancelWorker(ctx context.Context, childID string) (string, error)
 	GetWorker(ctx context.Context, childID string) (WorkerStateView, bool, error)
 	SubscribeSettlements(fn func(childID string)) (unsubscribe func())
+}
+
+type WorkerWorktreeCleaner interface {
+	CleanupWorkerWorktree(ctx context.Context, childID string) error
 }
 
 type WakeupRequest struct {

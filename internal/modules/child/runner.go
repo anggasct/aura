@@ -187,6 +187,8 @@ func (r *StoreRegistry) Spawn(ctx context.Context, spec *Spec, now time.Time) (S
 			ParentWakeupDepth: spec.ParentWakeupDepth,
 			ParentTainted:     spec.ParentTainted, ParentTaintSource: spec.ParentTaintSource,
 			Generation: 1, TaskSummary: taskSummary, ParentAgentID: parentAgentID,
+			WorkspaceRoot: spec.WorkspaceRoot, WorktreeBranch: spec.WorktreeBranch,
+			WorktreeRepo: spec.WorktreeRepo, WorktreeBaseCommit: spec.WorktreeBaseCommit,
 		}
 		if err := r.store.InsertRun(opCtx, run); err != nil {
 			if fault.HasCode(err, ErrorCodeChildConflict) {
@@ -209,7 +211,9 @@ func (r *StoreRegistry) Spawn(ctx context.Context, spec *Spec, now time.Time) (S
 			ContextDigest: run.ContextDigest, Deadline: deadline, CreatedAt: now,
 			ParentSessionID: run.ParentSessionID, ParentTurnID: run.ParentTurnID,
 			ParentInvocation: run.ParentInvocation, OwnerID: spec.OwnerID,
-			Background: run.Background,
+			Background: run.Background, WorkspaceRoot: run.WorkspaceRoot,
+			WorktreeBranch: run.WorktreeBranch, WorktreeRepo: run.WorktreeRepo,
+			WorktreeBaseCommit: run.WorktreeBaseCommit,
 		}
 		created = true
 		return nil
@@ -295,6 +299,8 @@ func spawnFromRun(run *Run) Spawn {
 		ContextDigest: run.ContextDigest, Deadline: run.Deadline, CreatedAt: run.CreatedAt,
 		ParentSessionID: run.ParentSessionID, ParentTurnID: run.ParentTurnID,
 		ParentInvocation: run.ParentInvocation, Background: run.Background,
+		WorkspaceRoot: run.WorkspaceRoot, WorktreeBranch: run.WorktreeBranch,
+		WorktreeRepo: run.WorktreeRepo, WorktreeBaseCommit: run.WorktreeBaseCommit,
 	}
 }
 
@@ -926,6 +932,8 @@ type childProjection struct {
 	denyTrustGrant         bool
 	parentTainted          bool
 	parentTaintSource      string
+	workspaceRoot          string
+	worktreeBranch         string
 }
 
 func childTurnRequest(sessionID, childID string, generation int, task string, deadline time.Time, projection *childProjection) *turn.TurnRequest {
@@ -958,7 +966,13 @@ func childTurnRequest(sessionID, childID string, generation int, task string, de
 			ParentOrigin:      turn.Origin(projection.parentOrigin),
 			ParentReplyCtx:    replyCtx,
 			AllowedTools:      projection.grantNames(),
+			WorkspaceRoot:     projection.workspaceRoot,
+			WorktreeBranch:    projection.worktreeBranch,
 		}
+	}
+	effectiveTask := task
+	if strings.TrimSpace(projection.workspaceRoot) != "" {
+		effectiveTask = fmt.Sprintf("[isolated_git_worktree path=%q branch=%q]\n%s", projection.workspaceRoot, projection.worktreeBranch, task)
 	}
 	return &turn.TurnRequest{
 		TurnID:         turnID,
@@ -966,7 +980,7 @@ func childTurnRequest(sessionID, childID string, generation int, task string, de
 		PrincipalID:    projection.ownerID,
 		PrincipalClass: principal.ClassForPrincipal(projection.ownerID),
 		Origin:         turn.OriginChild,
-		Parts:          []runtimeingress.InputPart{{Text: task}},
+		Parts:          []runtimeingress.InputPart{{Text: effectiveTask}},
 		ReplyContext:   replyCtx,
 		IdempotencyKey: turnID,
 		Deadline:       deadline,
@@ -1091,6 +1105,8 @@ func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*
 	projection.costMicros = run.CostMicros
 	projection.parentTainted = run.ParentTainted
 	projection.parentTaintSource = run.ParentTaintSource
+	projection.workspaceRoot = run.WorkspaceRoot
+	projection.worktreeBranch = run.WorktreeBranch
 	if parent, parentErr := r.parentSession(ctx, run.ParentSessionID); parentErr == nil {
 		projection.ownerID = parent.OwnerID
 		projection.parentAgentID = cmp.Or(projection.parentAgentID, parent.AgentID)

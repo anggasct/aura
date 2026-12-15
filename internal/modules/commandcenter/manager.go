@@ -13,6 +13,7 @@ import (
 
 	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -74,6 +75,10 @@ type SpawnWorkerInput struct {
 	WakeupDepth           int
 	ParentTainted         bool
 	ParentTaintSource     string
+	WorkspaceMode         string
+	RepoPath              string
+	BaseRef               string
+	PrincipalClass        principal.Class
 }
 
 type Manager struct {
@@ -357,6 +362,10 @@ func (m *Manager) SpawnWorker(ctx context.Context, in *SpawnWorkerInput) (Worker
 		Timeout:                  timeout,
 		Background:               true,
 		SuppressCompletionWakeup: true,
+		WorkspaceMode:            in.WorkspaceMode,
+		RepoPath:                 in.RepoPath,
+		BaseRef:                  in.BaseRef,
+		PrincipalClass:           in.PrincipalClass,
 	})
 	if err != nil {
 		return WorkerRecord{}, err
@@ -372,6 +381,8 @@ func (m *Manager) SpawnWorker(ctx context.Context, in *SpawnWorkerInput) (Worker
 		AgentID:        spawnRes.AgentID,
 		State:          spawnRes.State,
 		Tainted:        parentTainted,
+		WorkspaceRoot:  spawnRes.WorkspaceRoot,
+		WorktreeBranch: spawnRes.WorktreeBranch,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -453,6 +464,7 @@ func (m *Manager) UpdateSteps(ctx context.Context, runID, sessionID, focus strin
 type CancelPlan struct {
 	State                  cc.RunState
 	ActiveWorkerIDs        []string
+	WorktreeWorkerIDs      []string
 	PendingClarificationID string
 }
 
@@ -489,9 +501,12 @@ func (m *Manager) finishRunTx(txCtx context.Context, runID, sessionID string, fi
 		return CancelPlan{}, err
 	}
 	activeWorkerIDs := make([]string, 0, len(workers))
+	worktreeWorkerIDs := make([]string, 0, len(workers))
 	for i := range workers {
 		if !isTerminalWorkerState(workers[i].State) {
 			activeWorkerIDs = append(activeWorkerIDs, workers[i].ChildID)
+		} else if workers[i].WorkspaceRoot != "" {
+			worktreeWorkerIDs = append(worktreeWorkerIDs, workers[i].ChildID)
 		}
 	}
 	now := m.now().UTC()
@@ -508,15 +523,26 @@ func (m *Manager) finishRunTx(txCtx context.Context, runID, sessionID string, fi
 	return CancelPlan{
 		State:                  finalState,
 		ActiveWorkerIDs:        activeWorkerIDs,
+		WorktreeWorkerIDs:      worktreeWorkerIDs,
 		PendingClarificationID: pendingClarificationID,
 	}, nil
 }
 
-func (m *Manager) CleanupCancelledRun(ctx context.Context, plan CancelPlan) {
+func (m *Manager) CleanupCancelledRun(ctx context.Context, plan *CancelPlan) {
+	if plan == nil {
+		return
+	}
 	if m.launcher != nil {
 		for _, childID := range plan.ActiveWorkerIDs {
 			if _, err := m.launcher.CancelWorker(ctx, childID); err != nil {
 				m.logger.WarnContext(ctx, "command center cancel worker failed", "component", "commandcenter", "child_id", childID, "error", err)
+			}
+		}
+		if cleaner, ok := m.launcher.(WorkerWorktreeCleaner); ok {
+			for _, childID := range plan.WorktreeWorkerIDs {
+				if err := cleaner.CleanupWorkerWorktree(ctx, childID); err != nil {
+					m.logger.WarnContext(ctx, "command center worktree cleanup failed", "component", "commandcenter", "child_id", childID, "error", err)
+				}
 			}
 		}
 	}
@@ -572,7 +598,7 @@ func (m *Manager) CancelWorker(ctx context.Context, runID, workerName string) (*
 	if err != nil {
 		return nil, err
 	}
-	m.CleanupCancelledRun(ctx, plan)
+	m.CleanupCancelledRun(ctx, &plan)
 	m.notifySnapshot(ctx, runID)
 	return m.GetSnapshot(ctx, runID, true)
 }
@@ -610,7 +636,7 @@ func (m *Manager) finishRun(ctx context.Context, runID, sessionID string, finalS
 	if err != nil {
 		return nil, err
 	}
-	m.CleanupCancelledRun(ctx, plan)
+	m.CleanupCancelledRun(ctx, &plan)
 	return m.GetSnapshot(ctx, runID, true)
 }
 
@@ -944,15 +970,17 @@ func (m *Manager) buildSnapshot(ctx context.Context, run *RunRecord, includePane
 	for i := range workers {
 		w := &workers[i]
 		workerSummaries = append(workerSummaries, cc.WorkerSummary{
-			Name:       w.WorkerName,
-			Role:       w.Role,
-			ChildID:    w.ChildID,
-			AgentID:    w.AgentID,
-			State:      w.State,
-			Tainted:    w.Tainted,
-			TokensUsed: w.TokensUsed,
-			CostMicros: w.CostMicros,
-			UpdatedAt:  w.UpdatedAt,
+			Name:           w.WorkerName,
+			Role:           w.Role,
+			ChildID:        w.ChildID,
+			AgentID:        w.AgentID,
+			State:          w.State,
+			Tainted:        w.Tainted,
+			TokensUsed:     w.TokensUsed,
+			CostMicros:     w.CostMicros,
+			WorkspaceRoot:  w.WorkspaceRoot,
+			WorktreeBranch: w.WorktreeBranch,
+			UpdatedAt:      w.UpdatedAt,
 		})
 	}
 	snap := &cc.CommandCenterSnapshot{

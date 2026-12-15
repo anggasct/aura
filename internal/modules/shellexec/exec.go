@@ -176,16 +176,24 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 			return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, `argument "wait_seconds" must be between 0 and 15`))
 		}
 	}
+	effectiveWS := options.Workspace
+	delegatedWorktree := false
+	if request.Delegation != nil {
+		if delegated := strings.TrimSpace(request.Delegation.WorkspaceRoot); delegated != "" && filepath.IsAbs(delegated) {
+			effectiveWS = filepath.Clean(delegated)
+			delegatedWorktree = true
+		}
+	}
 	var subdir, workDir string
 	if unconfined {
 		var err error
-		workDir, err = resolveUnconfinedWorkDir(options.Workspace, args.Cwd)
+		workDir, err = resolveUnconfinedWorkDir(effectiveWS, args.Cwd)
 		if err != nil {
 			return toolbroker.ToolResult{}, err
 		}
 	} else {
 		var err error
-		subdir, err = resolveSubdir(options.Workspace, args.Cwd)
+		subdir, err = resolveSubdir(effectiveWS, args.Cwd)
 		if err != nil {
 			if args.Background {
 				code, _ := fault.InnerCodeString(err)
@@ -196,7 +204,7 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 			}
 			return toolbroker.ToolResult{}, err
 		}
-		workDir = options.Workspace
+		workDir = effectiveWS
 	}
 	if args.Background {
 		return runBackground(ctx, request, &args, workDir, subdir, unconfined, options)
@@ -239,10 +247,16 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 			runCmd = sandbox.RunUnconfined
 		}
 	} else {
+		rwPaths := []string{effectiveWS}
+		if delegatedWorktree {
+			if commonGitDir, ok := workspace.ResolveWorktreeCommonGitDir(effectiveWS); ok {
+				rwPaths = append(rwPaths, commonGitDir)
+			}
+		}
 		spec = &sandbox.Spec{
-			WorkingDir:     options.Workspace,
+			WorkingDir:     effectiveWS,
 			Subdir:         subdir,
-			ReadWritePaths: []string{options.Workspace},
+			ReadWritePaths: rwPaths,
 			AllowEnv:       environment,
 			Limits: sandbox.Limits{
 				Timeout:        timeout,
