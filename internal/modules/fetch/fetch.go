@@ -17,6 +17,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
+const defaultUserAgent = "Aura (+https://github.com/anggasct/aura)"
+
 type Options struct {
 	Timeout         time.Duration
 	MaxRedirects    int
@@ -108,6 +110,7 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "build request")
 	}
 	httpRequest.Header.Set("Accept", "text/plain, text/html, application/json, application/xml")
+	httpRequest.Header.Set("User-Agent", defaultUserAgent)
 	response, err := client.Do(httpRequest)
 	if err != nil {
 		return toolbroker.ToolResult{}, withoutURL(err)
@@ -152,14 +155,37 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	}
 	class := toolbroker.ResultOK
 	transientStatus := 0
+	var errCode, diagnostic string
 	if response.StatusCode >= 400 {
 		class = toolbroker.ResultExecutionFailed
+		errCode = httpStatusErrorCode(response.StatusCode)
+		diagnostic = httpStatusDiagnostic(response.StatusCode)
 		switch response.StatusCode {
 		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 			transientStatus = response.StatusCode
 		}
 	}
-	return toolbroker.ToolResult{Class: class, Output: encoded, TransientStatus: transientStatus}, nil
+	return toolbroker.ToolResult{
+		Class:           class,
+		Output:          encoded,
+		ErrorCode:       errCode,
+		Diagnostic:      diagnostic,
+		TransientStatus: transientStatus,
+	}, nil
+}
+
+func httpStatusErrorCode(status int) string {
+	if status >= 400 && status <= 599 {
+		return fmt.Sprintf("fetch_http_%d", status)
+	}
+	return string(ErrorCodeHTTPStatus)
+}
+
+func httpStatusDiagnostic(status int) string {
+	if text := http.StatusText(status); text != "" {
+		return fmt.Sprintf("HTTP %d %s", status, text)
+	}
+	return fmt.Sprintf("HTTP %d", status)
 }
 
 func withoutURL(err error) error {

@@ -1095,3 +1095,111 @@ aura.output({"batch_trunc": [r.get("truncated", False) for r in batch]})
 		t.Fatalf("batch_trunc = %+v, want [true true]", decoded.Result.BatchTrunc)
 	}
 }
+
+func TestCodeModeToolResultDiagnostics(t *testing.T) {
+	t.Parallel()
+	const secretVal = "cm-secret-diag-998877"
+	vault := secret.New()
+	vault.Set("diag_secret", secretVal)
+
+	newAdapter := func(t *testing.T, maxOutputBytes int64) *Adapter {
+		t.Helper()
+		cfg := Default()
+		if maxOutputBytes > 0 {
+			cfg.MaxOutputBytes = maxOutputBytes
+		}
+		runner, err := NewRunner(&RunnerDeps{
+			Config:           cfg,
+			Broker:           &fakeBroker{defs: map[string]tools.Definition{}},
+			ToolResolver:     stubToolResolver{},
+			HostCapabilities: []string{"exec-linux"},
+			RunRoot:          t.TempDir(),
+			Vault:            vault,
+			startBridge:      startLocalTestBridge,
+		})
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+		return NewAdapter(cfg, runner)
+	}
+
+	execScript := func(t *testing.T, adapter *Adapter, script string) toolbroker.ToolResult {
+		t.Helper()
+		rawArgs, err := json.Marshal(map[string]any{"script": script})
+		if err != nil {
+			t.Fatalf("marshal script: %v", err)
+		}
+		req := &toolbroker.ToolRequest{
+			RequestID:      "req-diag",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			AgentID:        "main",
+			Origin:         turn.OriginTerminal,
+			Arguments:      rawArgs,
+		}
+		res, err := adapter.Execute(t.Context(), req, approval.Constraints{Timeout: 10 * time.Second})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		return res
+	}
+
+	t.Run("clean success leaves error code and diagnostic empty", func(t *testing.T) {
+		t.Parallel()
+		res := execScript(t, newAdapter(t, 0), `aura.output({"ok": True})`)
+		if res.Class != toolbroker.ResultOK {
+			t.Fatalf("class = %q, want ok", res.Class)
+		}
+		if res.ErrorCode != "" || res.Diagnostic != "" {
+			t.Fatalf("ErrorCode=%q Diagnostic=%q, want empty on ok", res.ErrorCode, res.Diagnostic)
+		}
+	})
+
+	t.Run("script exception populates redacted diagnostic and error code", func(t *testing.T) {
+		t.Parallel()
+		res := execScript(t, newAdapter(t, 0), `raise RuntimeError("boom `+secretVal+`")`)
+		if res.Class != toolbroker.ResultExecutionFailed {
+			t.Fatalf("class = %q, want execution_failed", res.Class)
+		}
+		if res.ErrorCode != string(ErrorCodeScriptError) {
+			t.Fatalf("ErrorCode = %q, want %q", res.ErrorCode, ErrorCodeScriptError)
+		}
+		if !strings.Contains(res.Diagnostic, "RuntimeError: boom") {
+			t.Fatalf("Diagnostic = %q, want RuntimeError message", res.Diagnostic)
+		}
+		if strings.Contains(res.Diagnostic, secretVal) {
+			t.Fatalf("Diagnostic leaked secret: %q", res.Diagnostic)
+		}
+	})
+
+	t.Run("abnormal exit forwards redacted stderr to diagnostic", func(t *testing.T) {
+		t.Parallel()
+		res := execScript(t, newAdapter(t, 0), `import os, sys; sys.stderr.write("sandbox crash `+secretVal+`\n"); sys.stderr.flush(); os._exit(2)`)
+		if res.Class != toolbroker.ResultExecutionFailed {
+			t.Fatalf("class = %q, want execution_failed", res.Class)
+		}
+		if res.ErrorCode != string(ErrorCodeScriptError) {
+			t.Fatalf("ErrorCode = %q, want %q", res.ErrorCode, ErrorCodeScriptError)
+		}
+		if !strings.Contains(res.Diagnostic, "sandbox crash") {
+			t.Fatalf("Diagnostic = %q, want stderr excerpt", res.Diagnostic)
+		}
+		if strings.Contains(res.Diagnostic, secretVal) {
+			t.Fatalf("Diagnostic leaked secret: %q", res.Diagnostic)
+		}
+	})
+
+	t.Run("output overflow populates sandbox_failed error code and diagnostic", func(t *testing.T) {
+		t.Parallel()
+		res := execScript(t, newAdapter(t, 4096), `aura.output({"blob": "x" * 8192})`)
+		if res.Class != toolbroker.ResultExecutionFailed {
+			t.Fatalf("class = %q, want execution_failed", res.Class)
+		}
+		if res.ErrorCode != string(ErrorCodeSandboxFailed) {
+			t.Fatalf("ErrorCode = %q, want %q", res.ErrorCode, ErrorCodeSandboxFailed)
+		}
+		if !strings.Contains(res.Diagnostic, "maximum byte limit") {
+			t.Fatalf("Diagnostic = %q, want overflow message", res.Diagnostic)
+		}
+	})
+}

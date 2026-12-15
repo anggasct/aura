@@ -231,7 +231,7 @@ func (m *Module) RecordVerifierFailure(ctx context.Context, in *VerifierFailureI
 
 func isIgnoredControlFlowError(code string) bool {
 	switch code {
-	case "operation_preview_stale", "operation_confirmation_invalid", "operation_rate_limited", "effect_in_progress":
+	case "operation_preview_stale", "operation_confirmation_invalid", "operation_rate_limited", "effect_in_progress", "exec_nonzero_exit":
 		return true
 	default:
 		return false

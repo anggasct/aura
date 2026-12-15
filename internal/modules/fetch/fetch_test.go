@@ -464,6 +464,100 @@ func TestNewRejectsInvalidLimits(t *testing.T) {
 	}
 }
 
+func TestFetchSetsUserAgentHeader(t *testing.T) {
+	var gotUserAgent string
+	adapter, err := NewAdapter(Options{
+		Timeout:         time.Second,
+		MaxRedirects:    2,
+		MaxEncodedBytes: 1024,
+		MaxDecodedBytes: 1024,
+		client: cannedClient(func(req *http.Request) (*http.Response, error) {
+			gotUserAgent = req.Header.Get("User-Agent")
+			return cannedResponse(req, "text/plain", "ok"), nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	if _, err := adapter(context.Background(), fetchRequest("https://public.example/wiki"), constraints()); err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if gotUserAgent != defaultUserAgent {
+		t.Fatalf("User-Agent = %q, want %q", gotUserAgent, defaultUserAgent)
+	}
+}
+
+func TestFetchHTTPStatusPopulatesErrorCodeAndDiagnostic(t *testing.T) {
+	tests := []struct {
+		name           string
+		status         int
+		wantClass      toolbroker.ResultClass
+		wantErrCode    string
+		wantDiagnostic string
+		wantTransient  int
+	}{
+		{
+			name:           "200 OK leaves diagnostics empty",
+			status:         http.StatusOK,
+			wantClass:      toolbroker.ResultOK,
+			wantErrCode:    "",
+			wantDiagnostic: "",
+		},
+		{
+			name:           "403 Forbidden populates error code and diagnostic",
+			status:         http.StatusForbidden,
+			wantClass:      toolbroker.ResultExecutionFailed,
+			wantErrCode:    "fetch_http_403",
+			wantDiagnostic: "HTTP 403 Forbidden",
+		},
+		{
+			name:           "503 Service Unavailable populates transient status and diagnostics",
+			status:         http.StatusServiceUnavailable,
+			wantClass:      toolbroker.ResultExecutionFailed,
+			wantErrCode:    "fetch_http_503",
+			wantDiagnostic: "HTTP 503 Service Unavailable",
+			wantTransient:  http.StatusServiceUnavailable,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter, err := NewAdapter(Options{
+				Timeout:         time.Second,
+				MaxRedirects:    2,
+				MaxEncodedBytes: 1024,
+				MaxDecodedBytes: 1024,
+				client: cannedClient(func(req *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: tc.status,
+						Header:     http.Header{"Content-Type": []string{"text/plain"}},
+						Body:       io.NopCloser(strings.NewReader("body")),
+						Request:    req,
+					}, nil
+				}),
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			res, err := adapter(context.Background(), fetchRequest("https://public.example/doc"), constraints())
+			if err != nil {
+				t.Fatalf("fetch: %v", err)
+			}
+			if res.Class != tc.wantClass {
+				t.Fatalf("Class = %q, want %q", res.Class, tc.wantClass)
+			}
+			if res.ErrorCode != tc.wantErrCode {
+				t.Fatalf("ErrorCode = %q, want %q", res.ErrorCode, tc.wantErrCode)
+			}
+			if res.Diagnostic != tc.wantDiagnostic {
+				t.Fatalf("Diagnostic = %q, want %q", res.Diagnostic, tc.wantDiagnostic)
+			}
+			if res.TransientStatus != tc.wantTransient {
+				t.Fatalf("TransientStatus = %d, want %d", res.TransientStatus, tc.wantTransient)
+			}
+		})
+	}
+}
+
 func fetchRequest(raw string) *toolbroker.ToolRequest {
 	return &toolbroker.ToolRequest{ToolName: "web_fetch", ToolVersion: "v1", Arguments: []byte(`{"url":"` + strings.ReplaceAll(raw, `"`, `\"`) + `"}`)}
 }
