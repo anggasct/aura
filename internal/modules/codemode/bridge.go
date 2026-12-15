@@ -170,7 +170,8 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 		}
 		return innerCallOutcome{Tool: call.Tool, OK: false, ErrorCode: ErrorCodeToolNotFound, Error: msg}, taintDelta{}
 	}
-	if err := checkInnerToolEligibility(&def, s.outerReq.AgentID, s.outerReq.PrincipalClass, s.caps, s.resolver); err != nil {
+	ceiling, enforceCeiling := childAllowedToolsSet(s.outerReq)
+	if err := checkInnerToolEligibilityWithCeiling(&def, s.outerReq.AgentID, s.outerReq.PrincipalClass, s.caps, s.resolver, ceiling, enforceCeiling); err != nil {
 		code := ErrorCodeToolNotAllowed
 		if c, has := fault.CodeOf[ErrorCode](err); has {
 			code = c
@@ -384,7 +385,8 @@ func (s *rpcSession) serve(ctx context.Context, stdout io.Reader, stdin io.Write
 
 		switch req.Method {
 		case "tool.list":
-			list := eligibleTools(s.broker, s.outerReq.AgentID, s.outerReq.PrincipalClass, s.caps, s.resolver)
+			ceiling, enforceCeiling := childAllowedToolsSet(s.outerReq)
+			list := eligibleToolsWithCeiling(s.broker, s.outerReq.AgentID, s.outerReq.PrincipalClass, s.caps, s.resolver, ceiling, enforceCeiling)
 			if wErr := writeRPCResponse(stdin, &rpcResponse{JSONRPC: "2.0", ID: reqID, Result: list}); wErr != nil {
 				return runFinishParams{}, false, wErr
 			}

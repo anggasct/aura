@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"iter"
+	"slices"
 	"strings"
 	"time"
 
@@ -59,6 +60,7 @@ type DelegationContext struct {
 	TaskSummary       string          `json:"task_summary,omitempty"`
 	ParentOrigin      Origin          `json:"parent_origin,omitempty"`
 	ParentReplyCtx    json.RawMessage `json:"parent_reply_context,omitempty"`
+	AllowedTools      []string        `json:"allowed_tools,omitempty"`
 }
 
 func (d *DelegationContext) Clone() *DelegationContext {
@@ -68,6 +70,9 @@ func (d *DelegationContext) Clone() *DelegationContext {
 	copied := *d
 	if len(d.ParentReplyCtx) > 0 {
 		copied.ParentReplyCtx = append(json.RawMessage(nil), d.ParentReplyCtx...)
+	}
+	if len(d.AllowedTools) > 0 {
+		copied.AllowedTools = slices.Clone(d.AllowedTools)
 	}
 	return &copied
 }

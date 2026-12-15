@@ -957,6 +957,7 @@ func childTurnRequest(sessionID, childID string, generation int, task string, de
 			TaskSummary:       projection.taskSummary,
 			ParentOrigin:      turn.Origin(projection.parentOrigin),
 			ParentReplyCtx:    replyCtx,
+			AllowedTools:      projection.grantNames(),
 		}
 	}
 	return &turn.TurnRequest{

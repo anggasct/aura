@@ -80,6 +80,7 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 			TaskSummary:       "Investigate release notes",
 			ParentOrigin:      turn.OriginHTTP,
 			ParentReplyCtx:    json.RawMessage(`{"channel":"7001"}`),
+			AllowedTools:      []string{"read_file", "code_mode_run"},
 		},
 	}
 }

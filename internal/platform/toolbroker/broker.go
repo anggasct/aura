@@ -897,7 +897,8 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		})
 	}
 	tainted := canonical.Tainted && definition.RequiresTaintedApproval() && !relief.relieved
-	nonAttendedStateChange := definition.Effectful && definition.StateChanging && (unattendedRequest(&canonical, definition) || canonical.Origin == turn.OriginChild || canonical.Origin == turn.OriginWorkflow)
+	interactiveOwnerChild := isInteractiveOwnerChild(&canonical, class)
+	nonAttendedStateChange := definition.Effectful && definition.StateChanging && (unattendedRequest(&canonical, definition) || (canonical.Origin == turn.OriginChild && (!interactiveOwnerChild || canonical.Tainted)) || canonical.Origin == turn.OriginWorkflow)
 	strictRequiresApproval := strict && (definition.RequiresApproval || definition.Effectful || definition.ExternalSink)
 	if (guarded || tainted || nonAttendedStateChange || strictRequiresApproval || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
 		decision.Outcome = approval.OutcomeRequireApproval
@@ -1036,7 +1037,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			definition.Operation == "" &&
 			!guarded &&
 			canonical.Origin != "" &&
-			canonical.Origin != turn.OriginChild &&
+			(canonical.Origin != turn.OriginChild || interactiveOwnerChild) &&
 			canonical.Origin != turn.OriginWorkflow &&
 			!unattended {
 			scope, hasScope, scopeErr := b.evaluateApprovalScope(ctx, slot, &canonical)
@@ -1061,7 +1062,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 						return ToolResult{}, err
 					}
 					call.standing = true
-				case !canonical.Tainted && scope.GrantKey != "":
+				case canonical.Origin != turn.OriginChild && !canonical.Tainted && scope.GrantKey != "":
 					call.scopedGrantKey = scope.GrantKey
 					call.scopedGrantLabel = scope.GrantLabel
 				}
@@ -1873,6 +1874,18 @@ func (b *Broker) guardRequires(ctx context.Context, request *ToolRequest) (bool,
 type approvalScopeRecord struct {
 	Scope         ApprovalScope `json:"scope"`
 	RequestDigest string        `json:"request_digest"`
+}
+
+func isInteractiveOwnerChild(req *ToolRequest, class principal.Class) bool {
+	if req == nil || class != principal.ClassOwner || req.Origin != turn.OriginChild || req.Delegation == nil {
+		return false
+	}
+	parent := req.Delegation.ParentOrigin
+	return parent != "" &&
+		parent != turn.OriginChild &&
+		parent != turn.OriginWorkflow &&
+		parent != turn.OriginWebhook &&
+		!parent.Unattended()
 }
 
 func (b *Broker) evaluateApprovalScope(ctx context.Context, slot *toolcall.Slot, canonical *ToolRequest) (ApprovalScope, bool, error) {

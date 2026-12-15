@@ -1571,6 +1571,12 @@ func (r childAgentToolResolver) EffectiveOwnerTools(agentID string) ([]string, b
 	out := make([]string, 0, len(defs))
 	for i := range defs {
 		d := &defs[i]
+		if d.Name == codemode.ToolName {
+			if listed && slices.Contains(allowed, codemode.ToolName) {
+				out = append(out, d.Name)
+			}
+			continue
+		}
 		if d.Orchestration || d.Operation != "" || tools.IsOperationEntry(d.Name) {
 			continue
 		}
