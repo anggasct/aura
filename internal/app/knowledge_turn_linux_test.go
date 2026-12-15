@@ -87,6 +87,7 @@ func (r kbSearchResult) texts() string {
 }
 
 func TestKBSearchToolIsScopedPerClassAndIgnoresModelSuppliedScope(t *testing.T) {
+	t.Parallel()
 	rig := newKBSearchRig(t)
 	rig.add(t, "support", "support.md", "Refunds for premium plans: SUPPORT-REFUND-ANSWER.")
 	rig.add(t, "hr-docs", "hr.md", "Refunds of salary advances: HR-REFUND-ANSWER.")
@@ -149,6 +150,7 @@ func TestKBSearchToolIsScopedPerClassAndIgnoresModelSuppliedScope(t *testing.T) 
 }
 
 func TestKBSearchToolReturnsNothingForAPersonaWithoutKnowledge(t *testing.T) {
+	t.Parallel()
 	rig := newKBSearchRig(t)
 	rig.add(t, "support", "support.md", "Refunds for premium plans: SUPPORT-REFUND-ANSWER.")
 	result, err := rig.call(t, "plain", principal.ClassOwner, `{"query":"refunds"}`)
@@ -158,6 +160,7 @@ func TestKBSearchToolReturnsNothingForAPersonaWithoutKnowledge(t *testing.T) {
 }
 
 func TestKBSearchToolCapsLimitAndTotalSize(t *testing.T) {
+	t.Parallel()
 	rig := newKBSearchRig(t)
 	for i := range 14 {
 		rig.add(t, "support", fmt.Sprintf("doc%d.md", i), "Refunds are issued within thirty days. "+strings.Repeat("filler ", 60)+strconv.Itoa(i))
@@ -178,6 +181,7 @@ func TestKBSearchToolCapsLimitAndTotalSize(t *testing.T) {
 }
 
 func TestKBSearchToolIsRegisteredWithTheBuiltinExecutor(t *testing.T) {
+	t.Parallel()
 	rig := newKBSearchRig(t)
 	names := map[string]bool{}
 	for _, definition := range rig.builtin.Definitions() {
@@ -189,6 +193,7 @@ func TestKBSearchToolIsRegisteredWithTheBuiltinExecutor(t *testing.T) {
 }
 
 func TestKnowledgeContextModeOnDemandAndNoiseGateEndToEnd(t *testing.T) {
+	t.Parallel()
 	extraYAML := `    - id: auto_bot
       description: Always auto
       instructions: Answer from docs.

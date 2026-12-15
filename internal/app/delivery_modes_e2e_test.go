@@ -12,6 +12,7 @@ import (
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
@@ -53,7 +54,7 @@ func TestSessionsModeCommandOperationsE2E(t *testing.T) {
 	t.Parallel()
 	cfg := appconfig.Default()
 	cfg.Runtime.DeliveryMode = turn.DeliveryModeQueue
-	db := newFreshMigratedDB(t)
+	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	sessID := "main/discord:owner/dm:42"
 	if err := turnstore.NewSessionService(db).Create(t.Context(), &turn.Session{
@@ -132,7 +133,7 @@ func (e *steerGateExecutor) Execute(ctx context.Context, req *turn.TurnRequest) 
 
 func TestAppTurnSubmitterSteerAndLiveHubE2E(t *testing.T) {
 	t.Parallel()
-	db := newFreshMigratedDB(t)
+	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	sessID := "main/app:owner/dm:live-steer"
 	if err := turnstore.NewSessionService(db).Create(t.Context(), &turn.Session{

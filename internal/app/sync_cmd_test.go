@@ -31,6 +31,7 @@ storage:
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
+	seedStorageIfAbsent(t, dataRoot)
 	return path
 }
 
@@ -187,6 +188,7 @@ sync:
 	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
+	seedStorageIfAbsent(t, dataRoot)
 	return cfgPath, dataRoot
 }
 
@@ -283,6 +285,7 @@ func TestSyncMissingConfigTyped(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
+	seedStorageIfAbsent(t, dataRoot)
 	_, err := runSyncCommand(t, cfgPath, "status")
 	if err == nil {
 		t.Fatal("status without sync section must fail")

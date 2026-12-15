@@ -225,6 +225,7 @@ func runDurableToolCall(t *testing.T, broker *toolbroker.Broker, req *toolbroker
 }
 
 func TestConnectorExactDisplayRefusesOversizedAndRedactedBodies(t *testing.T) {
+	t.Parallel()
 	h := newMCPHarness(t, nil)
 	var prompts atomic.Int64
 	wiring := &toolWiring{
@@ -312,6 +313,7 @@ func (p *countingStandingPolicy) StandingGrant(context.Context, string, string, 
 }
 
 func TestConnectorNoStandingGrantAlwaysPromptsOwner(t *testing.T) {
+	t.Parallel()
 	h := newMCPHarness(t, nil)
 	access := &countingStandingPolicy{
 		standing: true,
@@ -415,6 +417,7 @@ func TestConnectorNoStandingGrantAlwaysPromptsOwner(t *testing.T) {
 }
 
 func TestDurableWorkflowPluginConnectorExactDisplayAndNoStandingGrant(t *testing.T) {
+	t.Parallel()
 	var savedCfg appconfig.Config
 	owner := &workflowOwnerCards{}
 	rig := newSurfaceRig(t, &surfaceRigOptions{

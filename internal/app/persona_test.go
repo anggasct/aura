@@ -77,6 +77,7 @@ func TestPersonaListShowsSoulSourceAndDigest(t *testing.T) {
 }
 
 func TestPersonaFingerprintFollowsSoulFile(t *testing.T) {
+	t.Parallel()
 	path := writePersonaCLIConfig(t, "You are Kuma.")
 	before, ok := auraagent.RegistryPersonas{Registry: personaRegistry(t, path)}.Fingerprint("kuma")
 	if !ok {
@@ -95,6 +96,7 @@ func TestPersonaFingerprintFollowsSoulFile(t *testing.T) {
 }
 
 func TestResolveChatPersona(t *testing.T) {
+	t.Parallel()
 	registry := personaRegistry(t, writePersonaCLIConfig(t, "You are Kuma."))
 	db := discordTestDB(t)
 	sessions := turnstore.NewSessionService(db)
@@ -131,6 +133,7 @@ func TestResolveChatPersona(t *testing.T) {
 }
 
 func TestTerminalRunsAndRecordsChosenPersona(t *testing.T) {
+	t.Parallel()
 	engine := &captureEngine{}
 	runner, err := terminal.NewRuntimeRunner(engine, "main")
 	if err != nil {

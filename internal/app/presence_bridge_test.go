@@ -61,6 +61,7 @@ func (s *stubPresenceChannel) PresenceEnded(_ context.Context, turnID string, _ 
 }
 
 func TestCommandCenterPresenceBridgeRoutesSnapshotsToActiveTurn(t *testing.T) {
+	t.Parallel()
 	inner := &stubPresenceChannel{name: "telegram"}
 	bridge := newCommandCenterPresenceBridge()
 	wrapped := bridge.WrapChannels([]runtimechannelhost.ChannelPort{inner})
@@ -113,6 +114,7 @@ func TestCommandCenterPresenceBridgeRoutesSnapshotsToActiveTurn(t *testing.T) {
 }
 
 func TestCommandCenterPresenceBridgeConcurrentEndPreventsZombieUpdates(t *testing.T) {
+	t.Parallel()
 	inner := &stubPresenceChannel{name: "telegram"}
 	bridge := newCommandCenterPresenceBridge()
 	wrapped := bridge.WrapChannels([]runtimechannelhost.ChannelPort{inner})
@@ -230,6 +232,7 @@ func (s staticTerminalSessions) ListEvents(_ context.Context, _ string, _ uint64
 }
 
 func TestTerminalConsoleStreamsRealCommandCenterRunSnapshots(t *testing.T) {
+	t.Parallel()
 	db := openChildTestDB(t)
 	sessSvc := turnstore.NewSessionService(db)
 	sessID := "sess-term-cc-e2e"

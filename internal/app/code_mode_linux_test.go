@@ -46,6 +46,7 @@ import (
 )
 
 func TestCodeModeToolResolverMultiAudienceAndOperations(t *testing.T) {
+	t.Parallel()
 	cfg := appconfig.Default()
 	cfg.Memory.Enabled = true
 	cfg.Profile.Enabled = false
@@ -176,6 +177,7 @@ func TestCodeModeToolResolverMultiAudienceAndOperations(t *testing.T) {
 }
 
 func TestCodeModeWiringRuleBoundsTelemetryAndAdmission(t *testing.T) {
+	t.Parallel()
 	cfg := appconfig.Default()
 	cfg.CodeMode.MaxTimeout = configkit.Duration(3 * time.Minute)
 	cfg.CodeMode.MaxOutputBytes = 131072
@@ -367,6 +369,7 @@ func (r *replayDurableInvocation) RunAction(ctx context.Context, key string, fn 
 }
 
 func TestCodeModeADKTaintLinkProvenanceAndDurableReplay(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	dbPath := filepath.Join(dataRoot, "aura.db")
 	sqlitetest.Seed(t, dbPath, Schemas()...)
@@ -560,6 +563,7 @@ func (noopArtifactStore) Link(context.Context, *storage.ArtifactLink) error { re
 func (noopArtifactStore) Unlink(context.Context, string) error              { return nil }
 
 func TestCodeModePythonResolverPrefersVerifiedBundle(t *testing.T) {
+	t.Parallel()
 	archive := interpreterArchive(t)
 	manifest := interpreterManifestFor(t, archive)
 	dataRoot := t.TempDir()

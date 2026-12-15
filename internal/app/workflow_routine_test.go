@@ -49,6 +49,7 @@ func succeededGeneratedRun(t *testing.T, controller *workflow.Controller, runs *
 }
 
 func TestOwnerSavesRoutinesThatTheSchedulerStartsOncePerFire(t *testing.T) {
+	t.Parallel()
 	controller, runs, db := workflowToolFixture(t, "book_visit")
 	runID := succeededGeneratedRun(t, controller, runs, db)
 	owner := caller(principal.ClassOwner, principal.OwnerID)

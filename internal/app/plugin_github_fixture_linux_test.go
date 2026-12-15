@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,15 +44,7 @@ func buildGitHubBundle(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, plugin.ManifestFile), manifest, 0o600); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	goBinary, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatalf("find go toolchain: %v", err)
-	}
-	build := exec.CommandContext(t.Context(), goBinary, "build", "-trimpath", "-o", filepath.Join(dir, "bin", "aura-connector-github"), "github.com/anggasct/aura/cmd/aura-connector-github")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build github connector: %v\n%s", err, output)
-	}
+	linkCachedConnector(t, "aura-connector-github", "github.com/anggasct/aura/cmd/aura-connector-github", filepath.Join(dir, "bin", "aura-connector-github"))
 	return dir
 }
 

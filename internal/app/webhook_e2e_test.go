@@ -148,6 +148,7 @@ func TestBuildWebhookListener(t *testing.T) {
 }
 
 func TestWebhookEndToEnd_AcceptThenStatus(t *testing.T) {
+	t.Parallel()
 	backend := &fakeTurnRuntime{events: acceptedTurnEvents}
 	mux, executions := webhookE2EHandler(t, backend)
 
@@ -201,6 +202,7 @@ func TestWebhookEndToEnd_AcceptThenStatus(t *testing.T) {
 }
 
 func TestWebhookEndToEnd_ReplayAndConflict(t *testing.T) {
+	t.Parallel()
 	backend := &fakeTurnRuntime{events: acceptedTurnEvents}
 	mux, _ := webhookE2EHandler(t, backend)
 

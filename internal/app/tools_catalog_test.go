@@ -21,6 +21,7 @@ import (
 )
 
 func TestStepToolNamesDropWorkflowAndHandoffTools(t *testing.T) {
+	t.Parallel()
 	got := stepToolNames([]string{"read_file", "handoff_to_owner", "workflow_list", "workflow_start", "write_file"})
 	if want := []string{"read_file", "write_file"}; !slices.Equal(got, want) {
 		t.Fatalf("stepToolNames = %v, want %v", got, want)
@@ -34,6 +35,7 @@ func TestStepToolNamesDropWorkflowAndHandoffTools(t *testing.T) {
 }
 
 func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
+	t.Parallel()
 	builtins := appconfig.BuiltinToolDefinitions()
 	for i := range builtins {
 		name := builtins[i].Name
@@ -56,6 +58,7 @@ func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
 }
 
 func TestStaticCatalogIgnoresTheCapabilitySet(t *testing.T) {
+	t.Parallel()
 	if got, want := len(definitionNames()), 49; got != want {
 		t.Fatalf("definitionNames() = %d names, want %d", got, want)
 	}
@@ -65,6 +68,7 @@ func TestStaticCatalogIgnoresTheCapabilitySet(t *testing.T) {
 }
 
 func TestOnlyTheWorkflowAndChildDefinitionsAreOwnerOptIn(t *testing.T) {
+	t.Parallel()
 	ownerOptInNames := []string{}
 	for _, definition := range workflow.ToolDefinitions() {
 		ownerOptInNames = append(ownerOptInNames, definition.Name)
@@ -104,6 +108,7 @@ func TestOnlyTheWorkflowAndChildDefinitionsAreOwnerOptIn(t *testing.T) {
 }
 
 func TestCatalogDefinitionsCarryTheOwnerOptInFlag(t *testing.T) {
+	t.Parallel()
 	builtins := appconfig.BuiltinToolDefinitions()
 	catalog := catalogDefinitions()
 	if len(catalog) != len(builtins) {
@@ -124,6 +129,7 @@ func TestCatalogDefinitionsCarryTheOwnerOptInFlag(t *testing.T) {
 }
 
 func TestNewChannelEffectsBuildsExecutor(t *testing.T) {
+	t.Parallel()
 	if _, err := newChannelEffects(nil, nil); err == nil {
 		t.Fatal("nil database accepted")
 	}
@@ -140,6 +146,7 @@ func TestNewChannelEffectsBuildsExecutor(t *testing.T) {
 }
 
 func TestNewRefusesANilLiveEventsPublisher(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	sqlitetest.Seed(t, filepath.Join(dataRoot, "aura.db"), Schemas()...)
 	db, err := sqlite.Open(t.Context(), filepath.Join(dataRoot, "aura.db"), sqlite.Options{})

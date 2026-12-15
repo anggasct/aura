@@ -280,6 +280,7 @@ context:
 }
 
 func TestProfileActionSinkRecordsEvents(t *testing.T) {
+	t.Parallel()
 	cfg := writeProfileCLIConfig(t)
 	loaded, err := appconfig.Load(cfg)
 	if err != nil {

@@ -65,6 +65,7 @@ func embedChunksForStatus(t *testing.T, rig *kbRetrievalRig, collection string, 
 }
 
 func TestStatusSaysLexicalOnlyWithoutEmbeddingConfiguration(t *testing.T) {
+	t.Parallel()
 	rig := newKnowledgeStatusRig(t)
 	rig.add(t, "support", "a.md", "Refunds are issued within thirty days.")
 	findings := embeddingFindings(t, rig)
@@ -75,6 +76,7 @@ func TestStatusSaysLexicalOnlyWithoutEmbeddingConfiguration(t *testing.T) {
 }
 
 func TestStatusReportsAnUnresolvedEmbeddingCredentialAsLexicalOnly(t *testing.T) {
+	t.Parallel()
 	rig := newKnowledgeStatusRig(t)
 	rig.cfg.Knowledge = statusEmbeddingConfig()
 	rig.cfg.Knowledge.Embedding.CredentialRef = secrettest.Ref("env://KB_STATUS_UNSET_KEY")
@@ -85,6 +87,7 @@ func TestStatusReportsAnUnresolvedEmbeddingCredentialAsLexicalOnly(t *testing.T)
 }
 
 func TestStatusReportsCoveragePartialReadyAndReembedRequired(t *testing.T) {
+	t.Parallel()
 	rig := newKnowledgeStatusRig(t)
 	rig.cfg.Knowledge = statusEmbeddingConfig()
 	rig.add(t, "support", "a.md", "# One\nFirst body.\n\n# Two\nSecond body.\n")
@@ -116,6 +119,7 @@ func TestStatusReportsCoveragePartialReadyAndReembedRequired(t *testing.T) {
 }
 
 func TestStatusReportsAnOptedInCollectionWithoutConfigurationAsUnavailable(t *testing.T) {
+	t.Parallel()
 	rig := newKnowledgeStatusRig(t)
 	rig.cfg.Knowledge = statusEmbeddingConfig()
 	rig.add(t, "faq", "b.md", "# Hours\nWe open at nine.\n")
@@ -128,6 +132,7 @@ func TestStatusReportsAnOptedInCollectionWithoutConfigurationAsUnavailable(t *te
 }
 
 func TestStatusToleratesADatabaseOlderThanTheEmbeddingSchema(t *testing.T) {
+	t.Parallel()
 	rig := newKnowledgeStatusRig(t)
 	rig.cfg.Knowledge = statusEmbeddingConfig()
 	rig.add(t, "faq", "b.md", "# Hours\nWe open at nine.\n")

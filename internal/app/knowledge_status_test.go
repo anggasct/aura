@@ -36,6 +36,7 @@ func newKnowledgeStatusRig(t *testing.T) *kbRetrievalRig {
 }
 
 func TestStatusReportsUnknownCollectionsOfAConfiguredPersona(t *testing.T) {
+	t.Parallel()
 	rig := newKnowledgeStatusRig(t)
 	rig.add(t, "support", "a.md", "Refunds are issued within thirty days.")
 	findings := knowledgeFindings(t, rig)
@@ -52,6 +53,7 @@ func TestStatusReportsUnknownCollectionsOfAConfiguredPersona(t *testing.T) {
 }
 
 func TestStatusReportsAScopeAboveTheSupportedSize(t *testing.T) {
+	t.Parallel()
 	rig := newKnowledgeStatusRig(t)
 	rig.cfg.Health.CheckTimeout = configkit.Duration(30 * time.Second)
 	if _, err := rig.db.ExecContext(t.Context(), `DROP TRIGGER kb_chunk_fts_insert`); err != nil {
@@ -69,6 +71,7 @@ func TestStatusReportsAScopeAboveTheSupportedSize(t *testing.T) {
 }
 
 func TestStatusStaysQuietWhenNoPersonaListsKnowledge(t *testing.T) {
+	t.Parallel()
 	rig := newKnowledgeStatusRig(t)
 	rig.cfg.Agents.Definitions = nil
 	if findings := knowledgeFindings(t, rig); len(findings) != 0 {
@@ -77,6 +80,7 @@ func TestStatusStaysQuietWhenNoPersonaListsKnowledge(t *testing.T) {
 }
 
 func TestStatusToleratesADatabaseOlderThanTheKnowledgeSchema(t *testing.T) {
+	t.Parallel()
 	rig := newKnowledgeStatusRig(t)
 	for _, drop := range []string{"kb_chunk_fts", "kb_chunk", "kb_source", "kb_collection"} {
 		if _, err := rig.db.ExecContext(t.Context(), "DROP TABLE "+drop); err != nil {

@@ -136,6 +136,7 @@ func newEmbeddedRig(t *testing.T, extraEmbedding string) *knowledgeTurnRig {
 }
 
 func TestKnowledgeTurnFindsAChunkByMeaningOnceCoverageIsComplete(t *testing.T) {
+	t.Parallel()
 	rig := newVectorTurnRig(t, "")
 	rig.add(t, "support", "policy.md", returnsAndShippingDocument)
 	rig.warmLexical(t, "support")
@@ -179,6 +180,7 @@ func TestKnowledgeTurnFindsAChunkByMeaningOnceCoverageIsComplete(t *testing.T) {
 }
 
 func TestKnowledgeSearchToolReturnsTheModeAndFindsAChunkByMeaning(t *testing.T) {
+	t.Parallel()
 	rig := newEmbeddedRig(t, "")
 	mode, results := rig.toolSearch(t, []string{"support"}, meaningQuery, principal.ClassOwner)
 	if mode != knowledge.ModeHybrid || results == 0 {
@@ -204,6 +206,7 @@ func decodeContextEventPayload(t *testing.T, blocks []turn.ContextBlock) (mode s
 }
 
 func TestKnowledgeQueriesLeaveTheHostOnlyWhenEveryGateHolds(t *testing.T) {
+	t.Parallel()
 	rig := newEmbeddedRig(t, "")
 	provider, err := knowledge.NewContextProvider(rig.retriever, slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -260,6 +263,7 @@ func TestKnowledgeQueriesLeaveTheHostOnlyWhenEveryGateHolds(t *testing.T) {
 }
 
 func TestKnowledgePublicQueriesAreSentWhenTheOwnerAllowsThem(t *testing.T) {
+	t.Parallel()
 	rig := newEmbeddedRig(t, "    public_queries: true\n")
 	rig.turn(t, "lobby", principal.ClassPublic, meaningQuery)
 	if rig.queriesSent() != 1 || rig.lastMode(t) != knowledge.ModeHybrid {
@@ -271,6 +275,7 @@ func TestKnowledgePublicQueriesAreSentWhenTheOwnerAllowsThem(t *testing.T) {
 }
 
 func TestKnowledgeQueryMatchingAVaultValueIsNeverSent(t *testing.T) {
+	t.Parallel()
 	rig := newEmbeddedRig(t, "")
 	secretQuery := meaningQuery + " kb-turn-test-model-key-value"
 	found := rig.searchOnce(t, []string{"support"}, secretQuery, principal.ClassOwner)
@@ -287,6 +292,7 @@ func TestKnowledgeQueryMatchingAVaultValueIsNeverSent(t *testing.T) {
 }
 
 func TestKnowledgeColdAndPartialScopesSendNothing(t *testing.T) {
+	t.Parallel()
 	rig := newVectorTurnRig(t, "")
 	rig.add(t, "support", "policy.md", returnsAndShippingDocument)
 	rig.add(t, "faq", "faq.md", "# Money\nYou can get your money back.\n")
@@ -311,6 +317,7 @@ func TestKnowledgeColdAndPartialScopesSendNothing(t *testing.T) {
 }
 
 func TestKnowledgeServerStopsSendingWhenTheCLIReembedsUnderAnotherFingerprint(t *testing.T) {
+	t.Parallel()
 	rig := newEmbeddedRig(t, "")
 	if rig.vectors.Used() == 0 {
 		t.Fatal("nothing was loaded")
@@ -371,6 +378,7 @@ func TestKnowledgeServerSeesACLIChangeAtItsNextRetrieval(t *testing.T) {
 }
 
 func TestKnowledgeOverLimitCollectionStaysLexicalAndSendsNothing(t *testing.T) {
+	t.Parallel()
 	rig := newVectorTurnRig(t, "")
 	rig.add(t, "support", "policy.md", returnsAndShippingDocument)
 	rig.embedAll(t, "support")
@@ -426,6 +434,7 @@ func TestKnowledgeOverLimitCollectionStaysLexicalAndSendsNothing(t *testing.T) {
 }
 
 func TestKnowledgeUnresolvedEmbeddingCredentialKeepsLexicalRetrievalWorking(t *testing.T) {
+	t.Parallel()
 	rig := newVectorTurnRig(t, "    credential_ref: env://KB_VECTOR_UNSET_KEY\n")
 	rig.add(t, "support", "policy.md", "# Refunds\nRefunds are issued within thirty days.\n")
 	rig.warmLexical(t, "support")
@@ -440,6 +449,7 @@ func TestKnowledgeUnresolvedEmbeddingCredentialKeepsLexicalRetrievalWorking(t *t
 }
 
 func TestKnowledgeSlowEmbeddingProviderFallsBackToLexicalWithinTheBudget(t *testing.T) {
+	t.Parallel()
 	rig := newEmbeddedRig(t, "")
 	rig.add(t, "support", "refunds.md", "# Reimbursement\nReimbursement requests go through the portal.\n")
 	rig.embedAll(t, "support")
@@ -481,6 +491,7 @@ func TestKnowledgeSlowEmbeddingProviderFallsBackToLexicalWithinTheBudget(t *test
 }
 
 func TestBuildKnowledgeRuntimeStopsItsLoaderWithTheRuntime(t *testing.T) {
+	t.Parallel()
 	rig := newVectorTurnRig(t, "")
 	mod, err := knowledge.New(t.Context(), &knowledge.ModuleDeps{
 		Config:  rig.cfg.Knowledge,

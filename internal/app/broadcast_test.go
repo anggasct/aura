@@ -188,6 +188,7 @@ func TestBroadcastReconcileRestartsAnEndedRun(t *testing.T) {
 }
 
 func TestDiscordBroadcastSenderReportsAStartedIntentAsAmbiguous(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		finish    func(ctx context.Context, journal *effect.Journal, started *effect.Intent) (*effect.Intent, error)

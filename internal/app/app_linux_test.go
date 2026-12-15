@@ -45,11 +45,13 @@ func writeCompositionConfig(t *testing.T, models, extra string) string {
 	if err := os.MkdirAll(workspace, 0o700); err != nil {
 		t.Fatalf("mkdir workspace: %v", err)
 	}
-	content := fmt.Sprintf("version: 1\nstorage:\n  path: %s\ntools:\n  workspace: %s\n", filepath.Join(root, "data"), workspace) + models + extra
+	dataRoot := filepath.Join(root, "data")
+	content := fmt.Sprintf("version: 1\nstorage:\n  path: %s\ntools:\n  workspace: %s\n", dataRoot, workspace) + models + extra
 	path := filepath.Join(root, "aura.yaml")
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
+	seedStorageIfAbsent(t, dataRoot)
 	return path
 }
 

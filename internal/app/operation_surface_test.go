@@ -40,12 +40,14 @@ func describeRealRegistry(t *testing.T, rig *registryRig, kind operation.TurnKin
 }
 
 func TestOperationDescriptionOfTheRealRegistryGolden(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, nil)
 	compareAppGolden(t, "operation-description-attended.txt", describeRealRegistry(t, rig, operation.TurnAttended, false)+"\n")
 	compareAppGolden(t, "operation-description-unattended.txt", describeRealRegistry(t, rig, operation.TurnUnattended, false)+"\n")
 }
 
 func TestOperationDescriptionOfTheRealRegistryFitsTheBound(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, nil)
 	for _, kind := range []operation.TurnKind{operation.TurnAttended, operation.TurnUnattended} {
 		for _, tracked := range []bool{false, true} {
@@ -146,10 +148,12 @@ func groupMarkers(t *testing.T, description, group string) map[string]string {
 }
 
 func TestOperationDescriptionMarkersMatchTheBrokerForTheRealRegistry(t *testing.T) {
+	t.Parallel()
 	for _, group := range describedGroups() {
 		for _, kind := range []operation.TurnKind{operation.TurnAttended, operation.TurnUnattended} {
 			for _, tracked := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s %s tracked=%t", group, kind, tracked), func(t *testing.T) {
+					t.Parallel()
 					rig := newRegistryRig(t, nil)
 					markers := groupMarkers(t, describeRealRegistry(t, rig, kind, tracked), group)
 					groupCallables := groupCallableTools(t, rig, group)
@@ -297,6 +301,7 @@ func jobStates(t *testing.T, rig *registryRig) map[string]string {
 }
 
 func TestOperationDiscoveryEndToEnd(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
 	model := &operationtest.ScriptedModel{}
 	session := &surfaceSession{t: t, rig: rig, executor: operationSurfaceExecutor(t, rig, model), model: model, events: turnstore.NewEventStore(rig.DB)}
@@ -433,11 +438,13 @@ func TestOperationDiscoveryEndToEnd(t *testing.T) {
 }
 
 func TestOperationDescriptionNeverClaimsLessFrictionThanTheBrokerOnTaintedTurns(t *testing.T) {
+	t.Parallel()
 	const clause = "A verb marked ^ that grants trust asks with a warning card, or is refused, when this conversation carries untrusted input, at most one card per owner message"
 	for _, group := range describedGroups() {
 		for _, kind := range []operation.TurnKind{operation.TurnAttended, operation.TurnUnattended} {
 			for _, tracked := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s %s tracked=%t", group, kind, tracked), func(t *testing.T) {
+					t.Parallel()
 					rig := newRegistryRig(t, nil)
 					description := describeRealRegistry(t, rig, kind, tracked)
 					markers := groupMarkers(t, description, group)
@@ -472,6 +479,7 @@ func TestOperationDescriptionNeverClaimsLessFrictionThanTheBrokerOnTaintedTurns(
 }
 
 func TestSearchStatesWhatAppliesOnATaintedTurn(t *testing.T) {
+	t.Parallel()
 	rig := newRegistryRig(t, nil)
 	request := operationtest.RequestFor(tools.OperationSearchToolName, json.RawMessage(`{"group":"cron"}`), "search-tainted")
 	request.Tainted = true

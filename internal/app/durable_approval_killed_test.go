@@ -148,6 +148,7 @@ func openDurableApprovalLife(t *testing.T, plan durableApprovalLifePlan) (*sql.D
 }
 
 func TestDurableApprovalFirstLife(t *testing.T) {
+	t.Parallel()
 	raw := os.Getenv(durableApprovalFirstLifeEnv)
 	if raw == "" {
 		return

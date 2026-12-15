@@ -40,6 +40,7 @@ func (noopLLM) GenerateContent(context.Context, *llm.LLMRequest, bool) iter.Seq2
 }
 
 func TestProactiveJudgmentRunnerPreservesScopeBudgetExceededAcrossEngine(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), usage.Schema())
 	reg := usage.NewPriceRegistry()

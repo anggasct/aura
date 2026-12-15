@@ -11,6 +11,7 @@ import (
 )
 
 func TestRegistryValidatorsMatchPlatformAndModuleGrammars(t *testing.T) {
+	t.Parallel()
 	pluginIDs := []string{
 		"", "a", "ab", "gmail", "google-calendar", "google-sheets", "a1-b2",
 		"1abc", "-abc", "Bad", "a_b", "a/b", strings.Repeat("a", 48), strings.Repeat("a", 49),

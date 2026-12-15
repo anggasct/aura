@@ -17,6 +17,7 @@ import (
 )
 
 func TestAdministrationOperationsParity(t *testing.T) {
+	t.Parallel()
 	chatRig := newChatRigE2E(t)
 	cliCaller := operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: principal.OwnerID, Class: principal.ClassOwner}
 	ownerDM := chatSender{channel: principal.ChannelTelegram, class: principal.ClassOwner, direct: true}
@@ -112,6 +113,7 @@ func TestAdministrationOperationsParity(t *testing.T) {
 }
 
 func TestAdministrationChatCommandsOnlyInDirectChatsForTheOwner(t *testing.T) {
+	t.Parallel()
 	chatRig := newChatRigE2E(t)
 	ownerCommands := []string{
 		"/apikey list",
@@ -154,6 +156,7 @@ func TestAdministrationChatCommandsOnlyInDirectChatsForTheOwner(t *testing.T) {
 }
 
 func TestAdministrationChatCommandsAreAnsweredOnceWhenAMessageIsRedelivered(t *testing.T) {
+	t.Parallel()
 	chatRig := newChatRigE2E(t)
 	pairings, err := principal.NewPairingStore(chatRig.DB, turnstore.NewTurnStore(chatRig.DB))
 	if err != nil {
@@ -202,6 +205,7 @@ func TestAdministrationChatCommandsAreAnsweredOnceWhenAMessageIsRedelivered(t *t
 }
 
 func TestAdministrationTransactionalOperationsWriteOnlyInsideCommit(t *testing.T) {
+	t.Parallel()
 	t.Run("grants.revoke", func(t *testing.T) {
 		rig := newRegistryRig(t, nil)
 		grants := principal.NewStandingGrantStore(rig.DB)

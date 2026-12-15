@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -31,7 +30,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
-	"github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -146,11 +145,7 @@ func (p endStateEmailProvider) Tools() []toolbroker.ToolRegistration {
 func TestMainPersonaUsesKnowledgeMemorySchedulesAndWebTogether(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	db, err := sqlite.OpenAndMigrate(ctx, filepath.Join(t.TempDir(), "endstate.db"), sqlite.Options{}, Migrations())
-	if err != nil {
-		t.Fatalf("OpenAndMigrate: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := sqlitetest.OpenMigrated(t, Schemas()...)
 
 	sessions := turnstore.NewSessionService(db)
 	events := turnstore.NewEventStore(db)

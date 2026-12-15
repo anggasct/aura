@@ -403,6 +403,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 }
 
 func TestToolCatalogGolden(t *testing.T) {
+	t.Parallel()
 	broker, err := toolbroker.New(&toolbroker.Options{})
 	if err != nil {
 		t.Fatalf("toolbroker.New: %v", err)

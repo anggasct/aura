@@ -184,6 +184,7 @@ func TestSkillsRejectFlow(t *testing.T) {
 }
 
 func TestSkillsRetentionWiringThroughCLIHelper(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	cfgPath := writeSkillsCLIConfig(t, "skills:\n  enabled: true\n  roots: ["+root+"]\n  quarantine_retention: 1h\n")
 	result, err := appconfig.Load(cfgPath)

@@ -103,6 +103,7 @@ func TestGrantsListAndRevoke(t *testing.T) {
 }
 
 func TestAccessPolicyHonorsPrincipalToolsAndExpiry(t *testing.T) {
+	t.Parallel()
 	cfg := writeChildrenCLIConfig(t)
 	loaded, err := appconfig.Load(cfg)
 	if err != nil {
@@ -147,6 +148,7 @@ func TestAccessPolicyHonorsPrincipalToolsAndExpiry(t *testing.T) {
 }
 
 func TestDiscordAccessSettingsUseTheAccessSection(t *testing.T) {
+	t.Parallel()
 	cfg := appconfig.Default()
 	cfg.Access.ApprovalTimeout = configkit.Duration(10 * time.Minute)
 	settings := channelAccessSettings(&cfg, nil, nil, nil)

@@ -228,6 +228,7 @@ func estimateRequestEventTokens(t *testing.T, req *aurallm.LLMRequest) int {
 }
 
 func TestLongSessionCompactsWithinModelBudget(t *testing.T) {
+	t.Parallel()
 	t.Run("server session compacts older turns into untrusted user summary", func(t *testing.T) {
 		db := sqlitetest.OpenMigrated(t, Schemas()...)
 		var history []struct{ turnID, user, assistant string }
@@ -501,6 +502,7 @@ func TestContextConfigControlsCompaction(t *testing.T) {
 		t.Cleanup(srv.Close)
 
 		root := t.TempDir()
+		dataRoot := filepath.Join(root, "data")
 		content := fmt.Sprintf(`version: 1
 storage:
   path: %s
@@ -543,11 +545,12 @@ context:
     task: compression
     max_source_tokens: 4096
     max_output_tokens: 256
-`, filepath.Join(root, "data"), srv.URL, srv.URL)
+`, dataRoot, srv.URL, srv.URL)
 		path := filepath.Join(root, "aura.yaml")
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatalf("write config: %v", err)
 		}
+		seedStorageIfAbsent(t, dataRoot)
 		result := loadCompositionConfig(t, path)
 		b := newBuild(chatCompositionOptions(result, &bytes.Buffer{}))
 		for _, step := range b.phases(t.Context()) {
@@ -595,6 +598,7 @@ context:
 }
 
 func TestCompactionPreservesCanonicalEventsAndSessionTaint(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	var history []struct{ turnID, user, assistant string }
 	for i := range 6 {
@@ -723,6 +727,7 @@ func TestCompactionPreservesCanonicalEventsAndSessionTaint(t *testing.T) {
 }
 
 func TestCompactionUnloadsRemovedOperationSearchTools(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T, contextTokens int) (declared []string) {
 		t.Helper()
 		db := sqlitetest.OpenMigrated(t, Schemas()...)
@@ -883,6 +888,7 @@ func (staticOwnerPersona) Resolve([]string, *string) (auraagent.Definition, erro
 }
 
 func TestCompactionKeepsToolPairsAtomicAndProjectsLargeResults(t *testing.T) {
+	t.Parallel()
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	sessions := turnstore.NewSessionService(db)
 	eventStore := turnstore.NewEventStore(db)
@@ -1056,6 +1062,7 @@ func TestCompactionKeepsToolPairsAtomicAndProjectsLargeResults(t *testing.T) {
 }
 
 func TestCompactionBudgetOverflowFailsClosed(t *testing.T) {
+	t.Parallel()
 	t.Run("empty history succeeds when HeadTokens exceeds Effective", func(t *testing.T) {
 		db := sqlitetest.OpenMigrated(t, Schemas()...)
 		sessions := turnstore.NewSessionService(db)
@@ -1156,6 +1163,7 @@ func TestCompactionBudgetOverflowFailsClosed(t *testing.T) {
 }
 
 func TestCompactionFallbackRouteAndSummarizerDegradation(t *testing.T) {
+	t.Parallel()
 	t.Run("multi-candidate fallback route budgets for smallest candidate window", func(t *testing.T) {
 		db := sqlitetest.OpenMigrated(t, Schemas()...)
 		var history []struct{ turnID, user, assistant string }

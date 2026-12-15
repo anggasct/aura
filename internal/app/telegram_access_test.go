@@ -132,6 +132,7 @@ func TestPrincipalListIncludesTelegramPrincipals(t *testing.T) {
 }
 
 func TestTelegramAccessSettingsShareTheDiscordGates(t *testing.T) {
+	t.Parallel()
 	cfg := enabledTelegramConfig()
 	db := discordTestDB(t)
 	settings := channelAccessSettings(&cfg, db, nil, nil)

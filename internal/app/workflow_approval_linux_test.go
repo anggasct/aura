@@ -79,6 +79,7 @@ func commentProposal(t *testing.T, body string) json.RawMessage {
 }
 
 func TestProposalPlanUsesTheToolsApprovalDisplay(t *testing.T) {
+	t.Parallel()
 	t.Run("the plan shows the call target first", func(t *testing.T) {
 		h := githubProposalFixture(t)
 		proposed, err := h.controller.Propose(t.Context(), h.owner, commentProposal(t, "looks good"))

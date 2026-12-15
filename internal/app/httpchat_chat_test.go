@@ -347,6 +347,7 @@ func contentText(req *aurallm.LLMRequest) string {
 }
 
 func TestHTTPChatRunsTurnsThroughTheRealRuntime(t *testing.T) {
+	t.Parallel()
 	h := newHTTPChatHarness(t, "50")
 	key, keyID := h.key("lobby", "public")
 
@@ -395,6 +396,7 @@ func TestHTTPChatRunsTurnsThroughTheRealRuntime(t *testing.T) {
 }
 
 func TestHTTPChatToolSetFollowsTheKeyClass(t *testing.T) {
+	t.Parallel()
 	h := newHTTPChatHarness(t, "50")
 	publicKey, _ := h.key("lobby", "public")
 	trustedKey, _ := h.key("lobby", "trusted")
@@ -423,6 +425,7 @@ func TestHTTPChatToolSetFollowsTheKeyClass(t *testing.T) {
 }
 
 func TestHTTPChatSessionsBelongToTheirKey(t *testing.T) {
+	t.Parallel()
 	h := newHTTPChatHarness(t, "50")
 	mine, _ := h.key("lobby", "public")
 	other, _ := h.key("lobby", "public")
@@ -441,6 +444,7 @@ func TestHTTPChatSessionsBelongToTheirKey(t *testing.T) {
 }
 
 func TestHTTPChatAppliesTheSharedAccessGates(t *testing.T) {
+	t.Parallel()
 	h := newHTTPChatHarness(t, "2")
 	t.Run("audience", func(t *testing.T) {
 		key, _ := h.key("staff", "public")
@@ -504,6 +508,7 @@ func TestHTTPChatAppliesTheSharedAccessGates(t *testing.T) {
 }
 
 func TestHTTPChatBuildFailsClosedWithoutGates(t *testing.T) {
+	t.Parallel()
 	path := writeHTTPChatConfig(t, true, "127.0.0.1:8282")
 	cfg := mustLoadConfig(t, path)
 	registry, err := buildAgentRegistry(cfg)
@@ -546,6 +551,7 @@ func TestPrincipalForgetCoversHTTPKeyPrincipals(t *testing.T) {
 }
 
 func TestHTTPChatStreamsTurnsThroughTheRealRuntime(t *testing.T) {
+	t.Parallel()
 	h := newHTTPChatHarness(t, "50")
 	key, _ := h.key("lobby", "public")
 	whole := h.post(key, chatJSON(chatMessage("user", "what are your hours?")))

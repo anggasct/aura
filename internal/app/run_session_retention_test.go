@@ -42,6 +42,7 @@ func openRunSessionRetentionDB(t *testing.T) (db *sql.DB, artifactRoot string) {
 }
 
 func TestRunSessionRetentionPrunesWorkflowTreesAndCascadesBlobs(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db, artifactRoot := openRunSessionRetentionDB(t)
 	oldTime := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
@@ -176,6 +177,7 @@ func TestRunSessionRetentionPrunesWorkflowTreesAndCascadesBlobs(t *testing.T) {
 }
 
 func TestRunSessionRetentionPrunesCronSessionsMemoryAndGlobalOccurrences(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db, artifactRoot := openRunSessionRetentionDB(t)
 	oldTime := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
@@ -259,6 +261,7 @@ func TestRunSessionRetentionPrunesCronSessionsMemoryAndGlobalOccurrences(t *test
 }
 
 func TestRunSessionRetentionSafetyBarriersAndKeysetPagination(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db, _ := openRunSessionRetentionDB(t)
 	oldTime := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
@@ -400,6 +403,7 @@ func TestRunSessionRetentionSafetyBarriersAndKeysetPagination(t *testing.T) {
 }
 
 func TestPrincipalErasureClassifiesCronRunSessionsAndCleansOrphanedTurnRuns(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db, artifactRoot := openRunSessionRetentionDB(t)
 	now := time.Date(2026, 8, 12, 9, 0, 0, 0, time.UTC)
@@ -452,6 +456,7 @@ func TestPrincipalErasureClassifiesCronRunSessionsAndCleansOrphanedTurnRuns(t *t
 }
 
 func TestRunSessionRetentionDurableAndChildBarriers(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db, _ := openRunSessionRetentionDB(t)
 	oldTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -571,6 +576,7 @@ func TestRunSessionRetentionDurableAndChildBarriers(t *testing.T) {
 }
 
 func TestRunSessionRetentionEffectIntentAndApprovalBarriers(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db, _ := openRunSessionRetentionDB(t)
 	oldTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -663,6 +669,7 @@ func TestRunSessionRetentionEffectIntentAndApprovalBarriers(t *testing.T) {
 }
 
 func TestRunSessionRetentionWorkflowTreeBarriersAndKeysetPagination(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db, _ := openRunSessionRetentionDB(t)
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -742,6 +749,7 @@ func TestRunSessionRetentionWorkflowTreeBarriersAndKeysetPagination(t *testing.T
 }
 
 func TestRunSessionRetentionCronBarriersCascadesAndSweeperAfterPrune(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db, artifactRoot := openRunSessionRetentionDB(t)
 	oldTime := time.Now().UTC().Add(-60 * 24 * time.Hour).Truncate(time.Second)

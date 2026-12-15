@@ -100,6 +100,7 @@ func proposalCount(t *testing.T, runs *workflow.Store) int {
 }
 
 func TestProposeStoresAValidatedPlanForTheOwnerOnly(t *testing.T) {
+	t.Parallel()
 	h := proposalFixture(t)
 	controller, runs, owner := h.controller, h.runs, h.owner
 	proposed, err := controller.Propose(t.Context(), owner, json.RawMessage(coveredProposal))
@@ -141,6 +142,7 @@ func proposeToolDefinition(t *testing.T) *tools.Definition {
 }
 
 func TestProposeExampleCompiles(t *testing.T) {
+	t.Parallel()
 	h := proposalFixture(t)
 	deps := h.interpreter.ValidationDeps()
 	deps.DefaultStepTimeout = time.Minute
@@ -179,6 +181,7 @@ func TestProposeExampleCompiles(t *testing.T) {
 }
 
 func TestInvalidProposalsAreRejectedAndNothingIsStored(t *testing.T) {
+	t.Parallel()
 	h := proposalFixture(t)
 	controller, runs, owner := h.controller, h.runs, h.owner
 	for label, tc := range map[string]struct {
@@ -201,6 +204,7 @@ func TestInvalidProposalsAreRejectedAndNothingIsStored(t *testing.T) {
 }
 
 func TestApprovalRunsExactlyTheApprovedDigest(t *testing.T) {
+	t.Parallel()
 	h := proposalFixture(t)
 	controller, runs, owner := h.controller, h.runs, h.owner
 	proposed, err := controller.Propose(t.Context(), owner, json.RawMessage(coveredProposal))
@@ -225,6 +229,7 @@ func TestApprovalRunsExactlyTheApprovedDigest(t *testing.T) {
 }
 
 func TestTamperedProposalIsRefusedAndRejectionRunsNothing(t *testing.T) {
+	t.Parallel()
 	h := proposalFixture(t)
 	controller, runs, owner := h.controller, h.runs, h.owner
 	proposed, err := controller.Propose(t.Context(), owner, json.RawMessage(coveredProposal))
@@ -309,6 +314,7 @@ func TestWorkflowProposalsInvalidStatusExitsWithCode2(t *testing.T) {
 }
 
 func TestProposalResultSeparatesPlanAndHint(t *testing.T) {
+	t.Parallel()
 	for _, tainted := range []bool{false, true} {
 		name := "untainted"
 		if tainted {

@@ -52,6 +52,7 @@ func (parityPorts) Activate(_ context.Context, name string) (command.SkillPin, e
 }
 
 func TestCommandParityAcrossTerminalAndDiscord(t *testing.T) {
+	t.Parallel()
 	registry, err := command.New(terminal.CommandBinding(), discord.CommandBinding())
 	if err != nil {
 		t.Fatalf("command.New: %v", err)
@@ -151,6 +152,7 @@ func seedCommandSession(t *testing.T, sessions turnstore.SessionService, id, own
 }
 
 func TestDiscordCommandSessionsAgainstTheStore(t *testing.T) {
+	t.Parallel()
 	sessions, events, pointers, db := newCommandStore(t)
 	key := "main/discord:owner/dm:111"
 	seedCommandSession(t, sessions, key, principal.OwnerID, "main")
@@ -253,6 +255,7 @@ func isNotSwitchable(err error) bool {
 }
 
 func TestDiscordCommandWiringDelegatesToTheEngine(t *testing.T) {
+	t.Parallel()
 	activity := &stubActivity{}
 	recorder := &wireRecorder{}
 	turns := &deferredCommandTurns{}
@@ -293,6 +296,7 @@ func TestDiscordCommandWiringDelegatesToTheEngine(t *testing.T) {
 }
 
 func TestChatCommandDispatcherLocalizesRepliesFromRegistry(t *testing.T) {
+	t.Parallel()
 	registry, err := auraagent.Build([]auraagent.Persona{{
 		ID:           "kuma",
 		Name:         "Kuma",
@@ -362,6 +366,7 @@ func TestChatCommandDispatcherLocalizesRepliesFromRegistry(t *testing.T) {
 }
 
 func TestEveryChatCommandAndOperationGroupHasLocalizedSummary(t *testing.T) {
+	t.Parallel()
 	groups := operation.ChatGroups(operationCatalogs())
 	if len(groups) == 0 {
 		t.Fatal("operation.ChatGroups returned no chat groups")

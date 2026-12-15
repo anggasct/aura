@@ -3,14 +3,12 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,25 +42,6 @@ func (gdriveBearerStrategy) Authorize(_ context.Context, req *http.Request) erro
 	return nil
 }
 
-var cachedGoogleDriveBinary = sync.OnceValues(func() ([]byte, error) {
-	goBinary, err := exec.LookPath("go")
-	if err != nil {
-		return nil, fmt.Errorf("find go: %w", err)
-	}
-	tmpDir, err := os.MkdirTemp("", "aura-google-drive-connector-*")
-	if err != nil {
-		return nil, fmt.Errorf("mkdir temp: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-	outPath := filepath.Join(tmpDir, "aura-connector-google-drive")
-	build := exec.CommandContext(context.Background(), goBinary, "build", "-trimpath", "-o", outPath, "github.com/anggasct/aura/cmd/aura-connector-google-drive")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("build google-drive connector: %w\n%s", err, output)
-	}
-	return os.ReadFile(outPath)
-})
-
 func buildGoogleDriveBundle(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -76,17 +55,12 @@ func buildGoogleDriveBundle(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, plugin.ManifestFile), manifest, 0o600); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	binary, err := cachedGoogleDriveBinary()
-	if err != nil {
-		t.Fatalf("%v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "bin", "aura-connector-google-drive"), binary, 0o700); err != nil {
-		t.Fatalf("write connector binary: %v", err)
-	}
+	linkCachedConnector(t, "aura-connector-google-drive", "github.com/anggasct/aura/cmd/aura-connector-google-drive", filepath.Join(dir, "bin", "aura-connector-google-drive"))
 	return dir
 }
 
 func TestGoogleDriveManifestAndExactDisplaySchema(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(googleDriveManifestSource)
 	if err != nil {
 		t.Fatalf("read manifest: %v", err)
@@ -145,6 +119,7 @@ func TestGoogleDriveManifestAndExactDisplaySchema(t *testing.T) {
 }
 
 func TestGoogleDriveConnectorEndToEndWithHostBrokerAndApprovalCards(t *testing.T) {
+	t.Parallel()
 	bundle := buildGoogleDriveBundle(t)
 
 	dataRoot := t.TempDir()

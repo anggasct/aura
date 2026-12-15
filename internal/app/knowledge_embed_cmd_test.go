@@ -318,6 +318,7 @@ func TestKBEmbedApplyStoresUnitVectorsFingerprintAndOneGenerationBump(t *testing
 }
 
 func TestKBEmbedResumesAfterAProviderFailureAndSkipsStoredVectors(t *testing.T) {
+	t.Parallel()
 	rig := newEmbedRig(t, 4, "    batch_size: 1\n")
 	rig.addDoc(t, "support", "policy.md", "# One\nFirst body.\n\n# Two\nSecond body.\n\n# Three\nThird body.\n")
 	before := rig.generation(t, "support")
@@ -355,6 +356,7 @@ func TestKBEmbedResumesAfterAProviderFailureAndSkipsStoredVectors(t *testing.T) 
 }
 
 func TestKBEmbedStoresNothingForAMalformedProviderResponse(t *testing.T) {
+	t.Parallel()
 	rig := newEmbedRig(t, 4, "")
 	rig.addDoc(t, "support", "policy.md", twoSectionDocument)
 	rig.provider.badShape = true
@@ -388,6 +390,7 @@ func TestKBWithoutEmbeddingConfigurationBehavesAsTextOnly(t *testing.T) {
 }
 
 func TestKBEmbedRejectsAMissingOrInvalidCollection(t *testing.T) {
+	t.Parallel()
 	rig := newEmbedRig(t, 4, "")
 	_, err := rig.run(t, "embed", "missing")
 	requireKBCode(t, err, knowledge.ErrorCodeSourceNotFound)
@@ -403,6 +406,7 @@ func TestKBEmbedRejectsAMissingOrInvalidCollection(t *testing.T) {
 }
 
 func TestKBChangedConfigurationStopsSendingUntilReembedded(t *testing.T) {
+	t.Parallel()
 	rig := newEmbedRig(t, 4, "")
 	rig.addDoc(t, "support", "policy.md", twoSectionDocument)
 	if _, err := rig.run(t, "embed", "support", "--apply"); err != nil {
@@ -440,6 +444,7 @@ func TestKBChangedConfigurationStopsSendingUntilReembedded(t *testing.T) {
 }
 
 func TestKBAddAndRefreshEmbedOnlyChangedChunksOfAnOptedInCollection(t *testing.T) {
+	t.Parallel()
 	rig := newEmbedRig(t, 4, "")
 	doc := rig.addDoc(t, "support", "policy.md", twoSectionDocument)
 	if rig.provider.callCount() != 0 {
@@ -478,6 +483,7 @@ func TestKBAddAndRefreshEmbedOnlyChangedChunksOfAnOptedInCollection(t *testing.T
 }
 
 func TestKBAddKeepsTheTextWhenEmbeddingFails(t *testing.T) {
+	t.Parallel()
 	rig := newEmbedRig(t, 4, "")
 	rig.addDoc(t, "support", "policy.md", twoSectionDocument)
 	if _, err := rig.run(t, "embed", "support", "--apply"); err != nil {
@@ -509,6 +515,7 @@ func TestKBEmbedNeverSendsAChunkMatchingACurrentVaultValue(t *testing.T) {
 }
 
 func TestKBEmbedWithAnUnresolvedCredentialSendsNothingAndKeepsTextRetrieval(t *testing.T) {
+	t.Parallel()
 	rig := newEmbedRig(t, 4, "    credential_ref: env://KB_EMBED_UNSET_KEY\n")
 	doc := rig.addDoc(t, "support", "policy.md", twoSectionDocument)
 	_, err := rig.run(t, "embed", "support", "--apply")
@@ -525,6 +532,7 @@ func TestKBEmbedWithAnUnresolvedCredentialSendsNothingAndKeepsTextRetrieval(t *t
 }
 
 func TestKBEmbedOffErasesVectorsFromDatabaseAndWriteAheadLogWithoutConfiguration(t *testing.T) {
+	t.Parallel()
 	rig := newEmbedRig(t, 1024, "")
 	rig.addDoc(t, "support", "policy.md", twoSectionDocument)
 	rig.addDoc(t, "other", "faq.md", "# Hours\nWe open at nine.\n")
@@ -576,6 +584,7 @@ func TestKBEmbedOffErasesVectorsFromDatabaseAndWriteAheadLogWithoutConfiguration
 }
 
 func TestKBRemoveApplyErasesVectorsFromDatabaseAndWriteAheadLog(t *testing.T) {
+	t.Parallel()
 	rig := newEmbedRig(t, 1024, "")
 	doc := rig.addDoc(t, "support", "policy.md", twoSectionDocument)
 	rig.addDoc(t, "support", "faq.md", "# Hours\nWe open at nine.\n")
@@ -624,6 +633,7 @@ func TestKBEmbedOffDuringAFirstApplyStopsThatRun(t *testing.T) {
 }
 
 func TestKBEmbedHandlesOnlyTheNamedCollection(t *testing.T) {
+	t.Parallel()
 	rig := newEmbedRig(t, 4, "")
 	rig.addDoc(t, "support", "policy.md", twoSectionDocument)
 	rig.addDoc(t, "other", "faq.md", "# Hours\nWe open at nine.\n")
@@ -641,6 +651,7 @@ func TestKBEmbedHandlesOnlyTheNamedCollection(t *testing.T) {
 }
 
 func TestKnowledgeServiceUsesTheLoopbackClientOnlyForEmbeddings(t *testing.T) {
+	t.Parallel()
 	rig := newEmbedRig(t, 4, "")
 	rig.addDoc(t, "support", "policy.md", twoSectionDocument)
 	if _, err := rig.run(t, "embed", "support", "--apply"); err != nil {

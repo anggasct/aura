@@ -61,6 +61,7 @@ func decodeGmailPost(t *testing.T, call *gmailCall) sentMessage {
 }
 
 func TestGmailManifestAgreesWithTheConnector(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(gmailManifestSource)
 	if err != nil {
 		t.Fatalf("read manifest: %v", err)
@@ -141,6 +142,7 @@ func TestGmailBundleInstallsReviewsAndApprovesShowingScopesHostsAndTools(t *test
 }
 
 func TestGmailSearchAndReadUseGetOnlyAndReturnBoundedResults(t *testing.T) {
+	t.Parallel()
 	f := newGmailFixture(t, nil)
 	var ids []string
 	for i := range 15 {
@@ -191,6 +193,7 @@ func TestGmailSearchAndReadUseGetOnlyAndReturnBoundedResults(t *testing.T) {
 }
 
 func TestGmailReadReducesHiddenHTMLAndKeepsPlantedTextOutOfErrors(t *testing.T) {
+	t.Parallel()
 	f := newGmailFixture(t, nil)
 	markup := `<html><head><style>p{}</style></head><body><p>Quarterly update</p><div style="display:none">SECRET-HIDDEN</div><script>SECRET-SCRIPT()</script><!-- SECRET-COMMENT --></body></html>`
 	f.api.setMessage(t, "html", gmailMessage("html", gmailHeaders("Subject", "Update"), gmailPart("text/html", markup)))
@@ -205,6 +208,7 @@ func TestGmailReadReducesHiddenHTMLAndKeepsPlantedTextOutOfErrors(t *testing.T) 
 }
 
 func TestGmailOversizedMailReturnsAnErrorAndKeepsTheConnector(t *testing.T) {
+	t.Parallel()
 	f := newGmailFixture(t, nil)
 	f.api.setRawMessage("huge", []byte(`{"id":"huge","threadId":"t","payload":{"mimeType":"text/plain","body":{"data":"`+strings.Repeat("A", 2<<20)+`"}}}`))
 	f.api.setMessage(t, "small", gmailMessage("small", gmailHeaders("Subject", "Small"), gmailPart("text/plain", "fits")))
@@ -224,6 +228,7 @@ func TestGmailOversizedMailReturnsAnErrorAndKeepsTheConnector(t *testing.T) {
 }
 
 func TestGmailSendNeedsApprovalShowingEveryRecipientFirstAndIsJournaled(t *testing.T) {
+	t.Parallel()
 	f := newGmailFixture(t, nil)
 	recipients := make([]string, 0, 12)
 	for i := range 12 {
@@ -282,6 +287,7 @@ func TestGmailSendNeedsApprovalShowingEveryRecipientFirstAndIsJournaled(t *testi
 }
 
 func TestGmailDeclinedApprovalSendsNothing(t *testing.T) {
+	t.Parallel()
 	f := newGmailFixture(t, nil)
 	f.h.mu.Lock()
 	f.h.approve = false
@@ -296,6 +302,7 @@ func TestGmailDeclinedApprovalSendsNothing(t *testing.T) {
 }
 
 func TestGmailDraftAndReplyBuildThreadedMIME(t *testing.T) {
+	t.Parallel()
 	f := newGmailFixture(t, nil)
 	f.api.setMessage(t, "orig", gmailMessage("orig", gmailHeaders("Subject", "Budget review", "Message-ID", "<orig-1@mail.example.com>", "References", "<root-1@mail.example.com>")))
 	output, err := f.owner(t, "draft", "draft-1", map[string]any{
@@ -319,6 +326,7 @@ func TestGmailDraftAndReplyBuildThreadedMIME(t *testing.T) {
 }
 
 func TestGmailRejectedInputNeverReachesGmail(t *testing.T) {
+	t.Parallel()
 	base := func() map[string]any {
 		return map[string]any{"to": []string{"a@example.com"}, "subject": "Hi", "body": "x"}
 	}
@@ -359,6 +367,7 @@ func TestGmailRejectedInputNeverReachesGmail(t *testing.T) {
 }
 
 func TestGmailBadReadIDsNeverReachGmail(t *testing.T) {
+	t.Parallel()
 	f := newGmailFixture(t, nil)
 	for _, id := range []string{"../drafts", "a/b", "m1?format=raw", "", strings.Repeat("a", 65)} {
 		if _, err := f.owner(t, "read", "read-bad", map[string]any{"id": id}); err == nil {
@@ -371,6 +380,7 @@ func TestGmailBadReadIDsNeverReachGmail(t *testing.T) {
 }
 
 func TestGmailReplyWithAChangedSubjectFailsWithoutAMutatingRequest(t *testing.T) {
+	t.Parallel()
 	f := newGmailFixture(t, nil)
 	f.api.setMessage(t, "orig", gmailMessage("orig", gmailHeaders("Subject", "Budget review", "Message-ID", "<orig-1@mail.example.com>")))
 	_, err := f.owner(t, "send", "send-changed", map[string]any{
@@ -388,6 +398,7 @@ func TestGmailReplyWithAChangedSubjectFailsWithoutAMutatingRequest(t *testing.T)
 }
 
 func TestGmailRefusalSettlesFailedAndNeverShowsProviderText(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusTooManyRequests} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			f := newGmailFixture(t, nil)
@@ -410,6 +421,7 @@ func TestGmailRefusalSettlesFailedAndNeverShowsProviderText(t *testing.T) {
 }
 
 func TestGmailAmbiguousSendIsNeverResent(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		post func(w http.ResponseWriter, r *http.Request)
@@ -447,6 +459,7 @@ func TestGmailAmbiguousSendIsNeverResent(t *testing.T) {
 }
 
 func TestGmailToolsAreDeniedToPublicPrincipals(t *testing.T) {
+	t.Parallel()
 	f := newGmailFixture(t, nil)
 	for _, tool := range []string{"search", "read", "draft", "send"} {
 		_, err := f.call(t, tool, "public-"+tool, principal.ClassPublic, map[string]any{"id": "m1", "query": "x"})

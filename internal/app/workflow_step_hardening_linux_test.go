@@ -63,6 +63,7 @@ func (o *countingHandoffOpener) OpenHandoff(context.Context, *handoff.Request) e
 }
 
 func TestWorkflowToolRunnerRefusesAnOrchestrationTool(t *testing.T) {
+	t.Parallel()
 	runner, db, _ := newWorkflowToolRunnerFixture(t)
 	toolRunner, ok := runner.(*workflow.ToolStepRunner)
 	if !ok {
@@ -101,6 +102,7 @@ func TestWorkflowToolRunnerRefusesAnOrchestrationTool(t *testing.T) {
 }
 
 func TestStepToolCatalogMatchesTheBroker(t *testing.T) {
+	t.Parallel()
 	var configured appconfig.Config
 	runner, _, _ := newWorkflowToolRunnerFixtureWith(t, func(cfg *appconfig.Config) {
 		configured = *cfg
@@ -199,6 +201,7 @@ func TestWorkflowValidateChecksStepArguments(t *testing.T) {
 }
 
 func TestProposalApprovalLoadStaysStrict(t *testing.T) {
+	t.Parallel()
 	h := proposalFixture(t)
 	proposed, err := h.controller.Propose(t.Context(), h.owner, json.RawMessage(coveredProposal))
 	if err != nil {
@@ -325,6 +328,7 @@ func hasConfigCode(err error, want auraagent.ErrorCode) bool {
 }
 
 func TestQuarantinedRoutineIsHiddenFromTheControllerTools(t *testing.T) {
+	t.Parallel()
 	controller, _, _ := workflowToolFixture(t, "book_visit")
 	registry, err := auraagent.Build([]auraagent.Persona{{
 		ID: "desk", Description: "desk", Instructions: "You help.", Audience: auraagent.AudienceTrusted,

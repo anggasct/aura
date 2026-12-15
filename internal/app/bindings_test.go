@@ -10,8 +10,10 @@ import (
 
 func writeBindingsCLIConfig(t *testing.T) string {
 	t.Helper()
+	dataRoot := t.TempDir()
+	seedStorageIfAbsent(t, dataRoot)
 	return writeAgentsConfig(t, `storage:
-  path: `+t.TempDir()+`
+  path: `+dataRoot+`
 channels:
   discord:
     accounts:
@@ -146,8 +148,10 @@ func TestBindingsExplainRejectsBadScope(t *testing.T) {
 }
 
 func TestBindingsExplainRejectsUnregisteredPersona(t *testing.T) {
+	dataRoot := t.TempDir()
+	seedStorageIfAbsent(t, dataRoot)
 	path := writeAgentsConfig(t, `storage:
-  path: `+t.TempDir()+`
+  path: `+dataRoot+`
 channels:
   discord:
     accounts:

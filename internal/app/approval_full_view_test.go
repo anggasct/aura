@@ -170,6 +170,7 @@ func writeFileRequest(t *testing.T, sessionID, idempotencyKey, path, content str
 }
 
 func TestFullViewApprovalEndToEndTerminal(t *testing.T) {
+	t.Parallel()
 	const configuredSecret = "sk-live-terminal-fullview-secret-987654321"
 
 	ctx := t.Context()

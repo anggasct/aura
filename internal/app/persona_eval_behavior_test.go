@@ -119,6 +119,7 @@ func TestBehaviorFlagRequiresAnEnabledPersona(t *testing.T) {
 }
 
 func TestBehaviorEvalReplaysTurnsLiveAndRecordsTheJudgedScore(t *testing.T) {
+	t.Parallel()
 	cfg := writePersonaEvalConfig(t, "You help visitors.", "web_search, handoff_to_owner")
 	writeEvalCases(t, cfg, "lobby", behaviorCases)
 	definition := behaviorPersona(t, cfg)
@@ -181,6 +182,7 @@ func recordEval(t *testing.T, results personaeval.Store, registry *auraagent.Reg
 }
 
 func TestEvalGateHonorsBehaviorRequirementAndRegressionEnforcement(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 11, 2, 3, 0, 0, 0, time.UTC)
 	type step struct {
 		layer  string
@@ -225,6 +227,7 @@ func TestEvalGateHonorsBehaviorRequirementAndRegressionEnforcement(t *testing.T)
 }
 
 func TestRegressionRaisesAHealthFindingUntilTheNextPass(t *testing.T) {
+	t.Parallel()
 	registry := gateRegistry(t, &auraagent.PersonaEvalBehavior{})
 	db := openAccessDB(t, writePersonaEvalConfig(t, "x", "web_search"))
 	results, err := personaeval.NewSQLiteStore(db)
@@ -263,6 +266,7 @@ func TestRegressionRaisesAHealthFindingUntilTheNextPass(t *testing.T) {
 }
 
 func TestScheduledBehaviorEvalRunsOnItsCronAndStopsWithServe(t *testing.T) {
+	t.Parallel()
 	cfg := writePersonaEvalConfig(t, "You help visitors.", "web_search, handoff_to_owner")
 	writeEvalCases(t, cfg, "lobby", behaviorCases)
 	definition := behaviorPersona(t, cfg)
@@ -323,6 +327,7 @@ func TestScheduledBehaviorEvalRunsOnItsCronAndStopsWithServe(t *testing.T) {
 }
 
 func TestRegistryRejectsAnInvalidBehaviorSchedule(t *testing.T) {
+	t.Parallel()
 	build := func(schedule string) error {
 		_, err := buildAgentRegistry(&appconfig.Config{
 			Models: auramodel.Config{Definitions: map[string]auramodel.Definition{auraagent.DefaultEvalJudgeRoute: {Model: "judge"}}},

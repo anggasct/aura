@@ -333,6 +333,7 @@ func TestBroadcastEffectProvidersWiresTelegramForReconcile(t *testing.T) {
 }
 
 func TestDiscordBroadcastSenderRejectsNonNumericInstance(t *testing.T) {
+	t.Parallel()
 	sender := &discordBroadcastSender{adapter: &discord.Adapter{}}
 	_, err := sender.Send(context.Background(), &broadcast.SendRequest{
 		Route:          broadcast.Route{Source: "discord", Instance: "owner"},
@@ -346,6 +347,7 @@ func TestDiscordBroadcastSenderRejectsNonNumericInstance(t *testing.T) {
 }
 
 func TestCLIBroadcastChannelsMatchesEnabledConfig(t *testing.T) {
+	t.Parallel()
 	ch := cliBroadcastChannels{
 		channels: &appconfig.Channels{
 			Telegram: telegram.Config{

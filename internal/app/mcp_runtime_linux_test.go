@@ -374,6 +374,7 @@ func countIntents(t *testing.T, db *sql.DB) int {
 }
 
 func TestMCPRuntimeStartsApprovedServerAndRoutesCallsThroughTheBroker(t *testing.T) {
+	t.Parallel()
 	harness := newMCPHarness(t, []mcp.ServerConfig{mcpTestServer("docs")})
 	harness.approveServer(t, "docs")
 	starter := newFixtureStarter(map[string][]string{"docs": {"ping"}})
@@ -429,6 +430,7 @@ func TestMCPRuntimeStartsApprovedServerAndRoutesCallsThroughTheBroker(t *testing
 }
 
 func TestMCPToolsAreDeniedToNonOwnersAtTheBroker(t *testing.T) {
+	t.Parallel()
 	harness := newMCPHarness(t, []mcp.ServerConfig{mcpTestServer("docs")})
 	harness.approveServer(t, "docs")
 	starter := newFixtureStarter(map[string][]string{"docs": {"ping"}})
@@ -447,6 +449,7 @@ func TestMCPToolsAreDeniedToNonOwnersAtTheBroker(t *testing.T) {
 }
 
 func TestTrustedPrincipalsReachMCPToolsOnlyThroughPrincipalToolsAndTheOwner(t *testing.T) {
+	t.Parallel()
 	registry, err := auraagent.BuildWithMCP([]auraagent.Persona{
 		{ID: "team", Description: "Team", Instructions: "Help.", Audience: auraagent.AudienceTrusted, Tools: []string{"mcp_docs"}, PrincipalTools: []string{"mcp_docs_ping"}},
 		{ID: "plain", Description: "Plain", Instructions: "Help.", Audience: auraagent.AudienceTrusted, Tools: []string{"mcp_docs"}},
@@ -507,6 +510,7 @@ func TestTrustedPrincipalsReachMCPToolsOnlyThroughPrincipalToolsAndTheOwner(t *t
 }
 
 func TestMCPRuntimeNeverStartsUnapprovedOrChangedServers(t *testing.T) {
+	t.Parallel()
 	harness := newMCPHarness(t, []mcp.ServerConfig{mcpTestServer("docs")})
 	starter := newFixtureStarter(map[string][]string{"docs": {"ping"}})
 	started := harness.start(t, starter)
@@ -544,6 +548,7 @@ func TestMCPRuntimeNeverStartsUnapprovedOrChangedServers(t *testing.T) {
 }
 
 func TestMCPRuntimeIsolatesFailingServers(t *testing.T) {
+	t.Parallel()
 	servers := []mcp.ServerConfig{mcpTestServer("crashy"), mcpTestServer("steady"), mcpTestServer("stranger")}
 	harness := newMCPHarness(t, servers)
 	harness.approveServer(t, "crashy")
@@ -578,6 +583,7 @@ func TestMCPRuntimeIsolatesFailingServers(t *testing.T) {
 }
 
 func TestMCPRuntimeCloseLeavesNoSessionOrGoroutine(t *testing.T) {
+	t.Parallel()
 	servers := []mcp.ServerConfig{mcpTestServer("one"), mcpTestServer("two")}
 	harness := newMCPHarness(t, servers)
 	harness.approveServer(t, "one")
@@ -613,6 +619,7 @@ func TestMCPRuntimeCloseLeavesNoSessionOrGoroutine(t *testing.T) {
 }
 
 func TestMCPRuntimeRequiresInputs(t *testing.T) {
+	t.Parallel()
 	if _, err := mcp.New(t.Context(), nil); err == nil {
 		t.Error("nil options accepted")
 	}
@@ -622,6 +629,7 @@ func TestMCPRuntimeRequiresInputs(t *testing.T) {
 }
 
 func TestMCPServerDeclaringACapabilityOutsideTheRegistryRegistersNoTools(t *testing.T) {
+	t.Parallel()
 	server := mcpTestServer("docs")
 	server.Capabilities = []string{"fs.read"}
 	harness := newMCPHarness(t, []mcp.ServerConfig{server})
@@ -642,6 +650,7 @@ func TestMCPServerDeclaringACapabilityOutsideTheRegistryRegistersNoTools(t *test
 }
 
 func TestMCPCapabilityCheckerRejectsCapabilitiesOutsideTheRegistry(t *testing.T) {
+	t.Parallel()
 	check := capabilitytest.Report(t, "workspace-read").Require
 	if err := check([]string{"workspace-read"}); err != nil {
 		t.Errorf("available capability rejected: %v", err)
@@ -697,6 +706,7 @@ func writeShowConfig(t *testing.T, tools string) string {
 }
 
 func TestUnknownMCPServerInPersonaFailsBootWithPersonaInvalid(t *testing.T) {
+	t.Parallel()
 	for _, tools := range []string{"[mcp_ghost]", "[read_file, mcp_ghost_search]"} {
 		_, err := buildAgentRegistry(mcpPersonaConfig(t, tools))
 		if !fault.HasCode(err, auraagent.ErrorCodePersonaInvalid) {
@@ -724,6 +734,7 @@ func mcpTierConfig(t *testing.T, section string) *appconfig.Config {
 }
 
 func TestMCPEntriesInPublicToolsFailBoot(t *testing.T) {
+	t.Parallel()
 	for _, section := range []string{"public_tools: [mcp_docs]", "public_tools: [mcp_docs_search]"} {
 		_, err := buildAgentRegistry(mcpTierConfig(t, section))
 		if err == nil {
@@ -735,6 +746,7 @@ func TestMCPEntriesInPublicToolsFailBoot(t *testing.T) {
 }
 
 func TestMCPEntriesInPrincipalToolsNeedToolsCoverageAtBoot(t *testing.T) {
+	t.Parallel()
 	for _, section := range []string{"principal_tools: [mcp_docs]", "principal_tools: [read_file, mcp_docs_search]"} {
 		registry, err := buildAgentRegistry(mcpTierConfig(t, section))
 		if err != nil {
@@ -754,6 +766,7 @@ func TestMCPEntriesInPrincipalToolsNeedToolsCoverageAtBoot(t *testing.T) {
 }
 
 func TestMCPWarnsAboutListedToolsAServerDoesNotExpose(t *testing.T) {
+	t.Parallel()
 	harness := newMCPHarness(t, []mcp.ServerConfig{mcpTestServer("docs")})
 	harness.approveServer(t, "docs")
 	var records []string
@@ -805,6 +818,7 @@ func (h *recordingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 func (h *recordingHandler) WithGroup(string) slog.Handler { return h }
 
 func TestConfigsWithoutMCPServersAreUnchanged(t *testing.T) {
+	t.Parallel()
 	for name, section := range map[string]string{"no section": "", "empty servers": "mcp:\n  servers: []\n"} {
 		t.Run(name, func(t *testing.T) {
 			path := writeAgentsConfig(t, "storage:\n  path: "+t.TempDir()+"\n"+section)

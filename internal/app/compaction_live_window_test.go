@@ -19,6 +19,7 @@ func (r *stubEventKindReader) LatestByKind(_ context.Context, _, _ string, _ int
 }
 
 func TestCompactionLiveWindowRespectsEnabledFlag(t *testing.T) {
+	t.Parallel()
 	reader := &stubEventKindReader{
 		events: []turn.Event{
 			{Kind: "context.summary.v1", Payload: json.RawMessage(`{"source":{"end_sequence":42}}`)},

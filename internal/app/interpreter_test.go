@@ -222,6 +222,7 @@ func (r *interpreterRig) versionDir() string {
 }
 
 func TestInterpreterInstallListRemoveLifecycle(t *testing.T) {
+	t.Parallel()
 	rig := newAvailableInterpreterRig(t)
 
 	out, err := rig.run(t, "list")
@@ -294,6 +295,7 @@ func snapshotInterpreterTree(t *testing.T, root string) []string {
 }
 
 func TestInterpreterInstallReportsCodedFailures(t *testing.T) {
+	t.Parallel()
 	rig := newAvailableInterpreterRig(t)
 	other := append([]byte{}, interpreterArchive(t)...)
 	other = append(other, 0)
@@ -326,6 +328,7 @@ func TestInterpreterInstallReportsCodedFailures(t *testing.T) {
 }
 
 func TestInterpreterListShowsAnInvalidRuntimeWithItsReason(t *testing.T) {
+	t.Parallel()
 	rig := newAvailableInterpreterRig(t)
 	rig.install(t)
 	if err := os.Chmod(rig.versionDir(), 0o700); err != nil {
@@ -341,6 +344,7 @@ func TestInterpreterListShowsAnInvalidRuntimeWithItsReason(t *testing.T) {
 }
 
 func TestInterpreterCommandsNeedTheCapability(t *testing.T) {
+	t.Parallel()
 	contained := capability.Dependencies{capability.DependencyProcessContainment: true}
 	cases := []struct {
 		name         string
@@ -376,6 +380,7 @@ func TestInterpreterCommandsNeedTheCapability(t *testing.T) {
 }
 
 func TestInterpreterCommandsWorkWithoutAContainedSandbox(t *testing.T) {
+	t.Parallel()
 	build, err := capability.NewBuild("exec-linux", []string{"code-interpreter"}, "linux")
 	if err != nil {
 		t.Fatal(err)
@@ -396,6 +401,7 @@ func interpreterFindings(t *testing.T, check health.RegisteredCheck) []health.Fi
 }
 
 func TestInterpreterStatusChecksReportEachState(t *testing.T) {
+	t.Parallel()
 	rig := newAvailableInterpreterRig(t)
 	loaded, err := rig.deps.load(rig.configPath)
 	if err != nil {
@@ -440,6 +446,7 @@ func TestInterpreterStatusChecksReportEachState(t *testing.T) {
 }
 
 func TestInterpreterStatusChecksAreRegisteredOnlyForAnEnabledCapability(t *testing.T) {
+	t.Parallel()
 	rig := newAvailableInterpreterRig(t)
 	loaded, err := rig.deps.load(rig.configPath)
 	if err != nil {
@@ -469,6 +476,7 @@ type passingProber struct{}
 func (passingProber) Probe(context.Context, *interpreter.Bundle) error { return nil }
 
 func TestInterpreterRuntimeReportsPendingThenTheVerifiedState(t *testing.T) {
+	t.Parallel()
 	rig := newAvailableInterpreterRig(t)
 	rig.install(t)
 	loaded, err := rig.deps.load(rig.configPath)
@@ -499,6 +507,7 @@ func TestInterpreterRuntimeReportsPendingThenTheVerifiedState(t *testing.T) {
 }
 
 func TestInterpreterVerificationRunsInTheBackgroundAndStopsWithItsContext(t *testing.T) {
+	t.Parallel()
 	rig := newAvailableInterpreterRig(t)
 	rig.install(t)
 	loaded, err := rig.deps.load(rig.configPath)
@@ -531,6 +540,7 @@ func TestInterpreterVerificationRunsInTheBackgroundAndStopsWithItsContext(t *tes
 }
 
 func TestInterpreterVerificationStopsWhenTheServerStops(t *testing.T) {
+	t.Parallel()
 	rig := newAvailableInterpreterRig(t)
 	rig.install(t)
 	loaded, err := rig.deps.load(rig.configPath)

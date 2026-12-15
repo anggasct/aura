@@ -391,6 +391,7 @@ func connectorCode(err error, want string) bool {
 }
 
 func TestConnectorPluginRunsEndToEndThroughTheBrokerWithoutAuth(t *testing.T) {
+	t.Parallel()
 	f := newConnectorFixture(t, connectorNoAuthManifest, nil)
 	f.start(t)
 	names := f.h.toolNames()
@@ -463,6 +464,7 @@ func TestConnectorPluginRunsEndToEndThroughTheBrokerWithoutAuth(t *testing.T) {
 }
 
 func TestConnectorPluginEffectsAreApprovedJournaledAndNeverResent(t *testing.T) {
+	t.Parallel()
 	f := newConnectorFixture(t, connectorNoAuthManifest, nil)
 	f.start(t)
 	post := map[string]any{"url": f.api.server.URL + "/v1/send", "body": `{"to":"x"}`}
@@ -500,6 +502,7 @@ func TestConnectorPluginEffectsAreApprovedJournaledAndNeverResent(t *testing.T) 
 }
 
 func TestConnectorCrashFailsTheCallAndTheNextOneWaitsForTheRestartLimit(t *testing.T) {
+	t.Parallel()
 	f := newConnectorFixture(t, connectorNoAuthManifest, func(f *connectorFixture) {
 		f.h.cfg.Resilience.DependencyCircuit.RestartInitial = configkit.Duration(time.Second)
 		f.h.cfg.Resilience.DependencyCircuit.RestartMax = configkit.Duration(2 * time.Second)
@@ -541,6 +544,7 @@ func TestConnectorCrashFailsTheCallAndTheNextOneWaitsForTheRestartLimit(t *testi
 }
 
 func TestConnectorMessagesThatBreakTheContractCannotReachTheModel(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		mode string
@@ -563,6 +567,7 @@ func TestConnectorMessagesThatBreakTheContractCannotReachTheModel(t *testing.T) 
 }
 
 func TestConnectorPluginThatCannotStartStaysOffWithBackendUnavailable(t *testing.T) {
+	t.Parallel()
 	f := newConnectorFixture(t, connectorNoAuthManifest, func(f *connectorFixture) {
 		f.starter.failure = errors.New("containment is unavailable")
 	})

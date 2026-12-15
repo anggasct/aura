@@ -83,6 +83,7 @@ func minimalVoiceOggFixture() []byte {
 }
 
 func TestVoiceMigrationStep68AndRetentionSweep(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dsn := filepath.Join(dir, "voice-e2e.db")
 	sqlitetest.Seed(t, dsn, Schemas()...)
@@ -161,6 +162,7 @@ func TestVoiceMigrationStep68AndRetentionSweep(t *testing.T) {
 }
 
 func TestVoiceTranscriptTaintRequiresApprovalOnExternalSinkTool(t *testing.T) {
+	t.Parallel()
 	req := &turn.TurnRequest{
 		Origin:         turn.Origin("telegram:owner"),
 		PrincipalID:    principal.OwnerID,

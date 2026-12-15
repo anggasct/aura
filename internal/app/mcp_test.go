@@ -36,6 +36,7 @@ func (s stubEgressResolver) LookupIP(_ context.Context, _ string) ([]net.IP, err
 }
 
 func TestMCPEndpointPolicyLoopback(t *testing.T) {
+	t.Parallel()
 	policy := mcp.NewEndpointPolicy(nil)
 	for _, raw := range []string{
 		"http://127.0.0.1:8080/mcp",
@@ -63,6 +64,7 @@ func TestMCPEndpointPolicyLoopback(t *testing.T) {
 }
 
 func TestMCPEndpointPolicyRemote(t *testing.T) {
+	t.Parallel()
 	public := stubEgressResolver{ips: []net.IP{net.ParseIP("93.184.216.34")}}
 	policy := mcp.NewEndpointPolicy(public)
 	if err := policy.ValidateEndpoint(t.Context(), "https://example.com/mcp"); err != nil {
@@ -100,6 +102,7 @@ func TestMCPSecretResolver(t *testing.T) {
 }
 
 func TestMCPHTTPClientValidates(t *testing.T) {
+	t.Parallel()
 	client := mcp.NewHTTPClient(stubEgressResolver{ips: []net.IP{net.ParseIP("93.184.216.34")}})
 	if client == nil {
 		t.Fatal("client missing")
@@ -110,6 +113,7 @@ func TestMCPHTTPClientValidates(t *testing.T) {
 }
 
 func TestMCPRecorderObserverBridge(t *testing.T) {
+	t.Parallel()
 	if observer := mcp.NewTelemetryObserver(nil); observer != nil {
 		t.Error("nil recorder produced an observer")
 	}
@@ -170,6 +174,7 @@ type bridgeEchoOutput struct {
 }
 
 func TestMCPRecorderBridgeCarriesProtocolAndSize(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	server := sdk.NewServer(&sdk.Implementation{Name: "bridge-server", Version: "1.0.0"}, nil)
 	sdk.AddTool(server, &sdk.Tool{Name: "echo", Description: "echoes"}, func(_ context.Context, _ *sdk.CallToolRequest, in bridgeEchoInput) (*sdk.CallToolResult, bridgeEchoOutput, error) {

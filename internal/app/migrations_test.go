@@ -185,6 +185,7 @@ func newFreshMigratedDB(t *testing.T) *sql.DB {
 }
 
 func TestFreshDatabaseMatchesTheSchemaSnapshot(t *testing.T) {
+	t.Parallel()
 	db := newFreshMigratedDB(t)
 	got := renderCanonicalSchemaSnapshot(t, db)
 
@@ -405,6 +406,7 @@ func buildReferenceDBFromGoldenSchema(t *testing.T) *sql.DB {
 }
 
 func TestFreshDatabaseStructuralParity(t *testing.T) {
+	t.Parallel()
 	gotDB := newFreshMigratedDB(t)
 	wantDB := buildReferenceDBFromGoldenSchema(t)
 
@@ -454,6 +456,7 @@ func renderMigrationChecksums() string {
 }
 
 func TestMigrationHistoryMatchesItsChecksums(t *testing.T) {
+	t.Parallel()
 	goldenPath := filepath.Join("..", "..", "testdata", "golden", "migration-checksums.txt")
 	got := renderMigrationChecksums()
 	if *updateGolden {
@@ -494,6 +497,7 @@ func assertTableFKParentsExist(t *testing.T, db *sql.DB, version int, owner, tab
 }
 
 func TestSchemaOwnersRegisteredAndForeignKeysValid(t *testing.T) {
+	t.Parallel()
 	owners := Schemas()
 	wantOwners := []string{
 		"turn", "durable", "effect", "usage", "principal", "model", "storage", "webhook", "knowledge", "memory", "profile",
@@ -710,6 +714,7 @@ func seedPreSquashDB(ctx context.Context, t *testing.T, path string, maxVersion 
 }
 
 func TestPreSquashDatabaseIsRejectedAndLeftByteIdentical(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 
 	fixtures := []struct {
@@ -850,6 +855,7 @@ INSERT INTO schema_migration (version, checksum, applied_at) VALUES (1, 'legacy'
 }
 
 func TestMigrateAppliesFoundationalSchema(t *testing.T) {
+	t.Parallel()
 	db := newFreshMigratedDB(t)
 	for _, table := range []string{"schema_migration", "session", "runtime_event", "blob", "artifact_ref", "ingress_dedupe"} {
 		var name string
@@ -863,6 +869,7 @@ func TestMigrateAppliesFoundationalSchema(t *testing.T) {
 }
 
 func TestMigrateIsIdempotent(t *testing.T) {
+	t.Parallel()
 	db := newFreshMigratedDB(t)
 	if err := sqlite.Migrate(t.Context(), db, Migrations()); err != nil {
 		t.Fatalf("second Migrate: %v", err)
@@ -870,6 +877,7 @@ func TestMigrateIsIdempotent(t *testing.T) {
 }
 
 func TestMigrateChecksumMismatch(t *testing.T) {
+	t.Parallel()
 	db := newFreshMigratedDB(t)
 	if _, err := db.ExecContext(t.Context(), `UPDATE schema_migration SET checksum = 'tampered' WHERE version = 1`); err != nil {
 		t.Fatalf("tamper checksum: %v", err)
@@ -881,6 +889,7 @@ func TestMigrateChecksumMismatch(t *testing.T) {
 }
 
 func TestMigrateRejectsVersionAboveBinary(t *testing.T) {
+	t.Parallel()
 	db := newFreshMigratedDB(t)
 	migrations := Migrations()
 	if _, err := db.ExecContext(t.Context(),
@@ -908,6 +917,7 @@ func incrementalSteps(t *testing.T) []sqlite.Migration {
 }
 
 func TestIncrementalStepsAreUniqueAndContiguous(t *testing.T) {
+	t.Parallel()
 	steps := incrementalSteps(t)
 	if len(steps) < 1 {
 		t.Fatal("no owner declares an incremental step")
@@ -948,6 +958,7 @@ func readReplyTarget(t *testing.T, row *sql.Row) replyTargetRow {
 }
 
 func TestReplyTargetStepBackfillsAndConstrains(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	history := Migrations()
 	const baselines = 22

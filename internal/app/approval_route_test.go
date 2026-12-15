@@ -184,6 +184,7 @@ func (h *httpChatHarness) ownerKey() (plaintext, id string) {
 }
 
 func TestHTTPTurnApprovalsReachTheOwnersChat(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name          string
 		class         string
@@ -285,6 +286,7 @@ func TestHTTPTurnApprovalsReachTheOwnersChat(t *testing.T) {
 }
 
 func TestHTTPTurnWithoutOwnerChannelsIsDeniedAndRecorded(t *testing.T) {
+	t.Parallel()
 	routed := &routedResults{}
 	h := newApprovalHTTPHarness(t, nil, routed)
 	key, _ := h.key("lobby", "public")

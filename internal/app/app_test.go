@@ -50,11 +50,13 @@ func restoreDefaultLogger(t *testing.T) {
 func writeChatCompositionConfig(t *testing.T, extra string) string {
 	t.Helper()
 	root := t.TempDir()
-	content := fmt.Sprintf("version: 1\nstorage:\n  path: %s\n", filepath.Join(root, "data")) + compositionModelsYAML + extra
+	dataRoot := filepath.Join(root, "data")
+	content := fmt.Sprintf("version: 1\nstorage:\n  path: %s\n", dataRoot) + compositionModelsYAML + extra
 	path := filepath.Join(root, "aura.yaml")
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
+	seedStorageIfAbsent(t, dataRoot)
 	return path
 }
 
@@ -91,11 +93,13 @@ func writeCommandCompositionConfig(t *testing.T, definition string) string {
 	if err := os.WriteFile(filepath.Join(definitions, "demo.yaml"), []byte(definition), 0o600); err != nil {
 		t.Fatalf("write definition: %v", err)
 	}
-	content := fmt.Sprintf("version: 1\nstorage:\n  path: %s\nworkflows:\n  definitions_dir: %s\n", filepath.Join(root, "data"), definitions) + compositionModelsYAML
+	dataRoot := filepath.Join(root, "data")
+	content := fmt.Sprintf("version: 1\nstorage:\n  path: %s\nworkflows:\n  definitions_dir: %s\n", dataRoot, definitions) + compositionModelsYAML
 	path := filepath.Join(root, "aura.yaml")
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
+	seedStorageIfAbsent(t, dataRoot)
 	return path
 }
 
@@ -136,6 +140,7 @@ func requireNames(t *testing.T, what string, got, want []string) {
 
 func buildApp(t *testing.T, opts *Options) *App {
 	t.Helper()
+	seedOptionsStorage(t, opts)
 	app, err := Build(t.Context(), opts)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
@@ -373,6 +378,7 @@ func TestCompositionCommandHasNoCapabilityGate(t *testing.T) {
 }
 
 func TestCompositionCommandModelOptionsMatchEvaluation(t *testing.T) {
+	t.Parallel()
 	cfg := appconfig.Default()
 	options := evaluationModelOptions(&cfg, sqlitetest.OpenMigrated(t, Schemas()...))
 	if options.Prices != nil {
@@ -390,6 +396,7 @@ func TestCompositionCommandModelOptionsMatchEvaluation(t *testing.T) {
 }
 
 func TestCompositionDurableRuntimeIsBuiltOnce(t *testing.T) {
+	t.Parallel()
 	t.Run("sqlite", func(t *testing.T) {
 		b := newDurableRuntimeBuild()
 		b.db = sqlitetest.OpenMigrated(t, Schemas()...)

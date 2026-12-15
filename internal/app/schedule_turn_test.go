@@ -45,6 +45,7 @@ func scheduledRun(job, fire, runContext, taint string) *schedule.TurnRequest {
 }
 
 func TestScheduleCreatedOnATaintedConversationRunsTaintedThroughTheEngine(t *testing.T) {
+	t.Parallel()
 	engine, _ := runScheduled(t,
 		scheduledRun("job-1", "20260912T210000.000000000", schedule.ContextFull, "a webhook"),
 		scheduledRun("job-2", "20260912T210000.000000000", schedule.ContextFull, ""),
@@ -60,6 +61,7 @@ func TestScheduleCreatedOnATaintedConversationRunsTaintedThroughTheEngine(t *tes
 }
 
 func TestWebOnlyRunIsTaintedFromAdmissionThroughTheEngine(t *testing.T) {
+	t.Parallel()
 	engine, _ := runScheduled(t,
 		scheduledRun("job-1", "20260912T210000.000000000", schedule.ContextWebOnly, ""),
 		scheduledRun("job-2", "20260912T210000.000000000", schedule.ContextWebOnly, "a webhook"),
@@ -74,6 +76,7 @@ func TestWebOnlyRunIsTaintedFromAdmissionThroughTheEngine(t *testing.T) {
 }
 
 func TestOneRunsTaintDoesNotReachTheNextRunThroughTheEngine(t *testing.T) {
+	t.Parallel()
 	db := cronTestDB(t)
 	sessions := turnstore.NewSessionService(db)
 	engine := &fakeCronEngine{batches: [][]turn.Event{cronCompletedBatch("turn-1", "a"), cronCompletedBatch("turn-2", "b")}}
@@ -99,6 +102,7 @@ func TestOneRunsTaintDoesNotReachTheNextRunThroughTheEngine(t *testing.T) {
 }
 
 func TestWebOnlyToolRestrictionNamesTheModuleTools(t *testing.T) {
+	t.Parallel()
 	want := turn.WebOnlyRestriction().Allowed
 	got := []string{"web_search", "web_fetch"}
 	if len(want) != len(got) || want[0] != got[0] || want[1] != got[1] {
@@ -182,6 +186,7 @@ func (s *stubWorkflowStarter) StartConfigured(context.Context, *workflow.Configu
 }
 
 func TestScheduleTurnRunnerTranslatesPermanentErrors(t *testing.T) {
+	t.Parallel()
 	t.Run("nil request returns invalid_argument", func(t *testing.T) {
 		runner := &engineTurnRunner{}
 		if _, err := runner.RunTurn(t.Context(), nil); !fault.HasCode(err, schedule.ErrorCodeInvalidArgument) {

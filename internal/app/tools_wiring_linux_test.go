@@ -148,6 +148,7 @@ var ungatedTools = []string{
 }
 
 func TestExecutorOffersOnlyToolsWhoseCapabilityIsActive(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		enabled []string
@@ -174,6 +175,7 @@ func TestExecutorOffersOnlyToolsWhoseCapabilityIsActive(t *testing.T) {
 }
 
 func TestExecutorWithTheZeroReportOffersOnlyUngatedTools(t *testing.T) {
+	t.Parallel()
 	fixture := newGateFixture(t, capability.Report{}, true)
 	if got, want := offered(fixture.executor), ungatedTools; !slices.Equal(got, want) {
 		t.Fatalf("offered = %v, want %v", got, want)
@@ -181,6 +183,7 @@ func TestExecutorWithTheZeroReportOffersOnlyUngatedTools(t *testing.T) {
 }
 
 func TestExecutorOmitsEnabledCapabilitiesThatAreNotAvailable(t *testing.T) {
+	t.Parallel()
 	registry, err := capability.BuiltinRegistry()
 	if err != nil {
 		t.Fatalf("BuiltinRegistry: %v", err)
@@ -198,6 +201,7 @@ func TestExecutorOmitsEnabledCapabilitiesThatAreNotAvailable(t *testing.T) {
 }
 
 func TestDirectCallsToUnavailableToolsAreDeniedWithoutEffect(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		tool       string
 		arguments  string
@@ -253,6 +257,7 @@ func markerExists(name string) func(workspace string) bool {
 }
 
 func TestEnabledCapabilityRunsItsToolAsBefore(t *testing.T) {
+	t.Parallel()
 	fixture := newGateFixture(t, capabilitytest.Report(t, "workspace-read"), true)
 	output, err := fixture.call("read_file", `{"path":"note.txt"}`, "workspace-read")
 	if err != nil {
@@ -270,6 +275,7 @@ func TestEnabledCapabilityRunsItsToolAsBefore(t *testing.T) {
 }
 
 func TestEnabledExecStillNeedsApproval(t *testing.T) {
+	t.Parallel()
 	fixture := newGateFixture(t, capabilitytest.Report(t, "exec-linux"), false)
 	if !slices.Contains(offered(fixture.executor), "exec") {
 		t.Fatal("exec is not offered with exec-linux enabled")
@@ -287,6 +293,7 @@ func TestEnabledExecStillNeedsApproval(t *testing.T) {
 }
 
 func TestRequestClaimingACapabilityTheHostLacksIsDenied(t *testing.T) {
+	t.Parallel()
 	fixture := newGateFixture(t, capabilitytest.Report(t, "workspace-read"), true)
 	_, err := fixture.call("read_file", `{"path":"note.txt"}`, "workspace-read", "exec-linux")
 	if !fault.HasCode(err, toolbroker.ResultCapabilityUnavailable) {
@@ -295,6 +302,7 @@ func TestRequestClaimingACapabilityTheHostLacksIsDenied(t *testing.T) {
 }
 
 func TestBuiltinToolExecutorComposesBrokerAdapters(t *testing.T) {
+	t.Parallel()
 	workspace := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workspace, "note.txt"), []byte("hello"), 0o600); err != nil {
 		t.Fatalf("write fixture: %v", err)
@@ -369,6 +377,7 @@ func TestBuiltinToolExecutorComposesBrokerAdapters(t *testing.T) {
 }
 
 func TestBuiltinToolExecutorSpillsOversizedResultsToArtifacts(t *testing.T) {
+	t.Parallel()
 	workspace := t.TempDir()
 	big := strings.Repeat("a", 512)
 	if err := os.WriteFile(filepath.Join(workspace, "big.txt"), []byte(big), 0o600); err != nil {
@@ -570,6 +579,7 @@ func TestBuiltinToolExecutorRedactsConfiguredSecretAcrossBoundaries(t *testing.T
 }
 
 func TestWiringRegistersEveryBuiltinAdapter(t *testing.T) {
+	t.Parallel()
 	dataRoot := t.TempDir()
 	sqlitetest.Seed(t, filepath.Join(dataRoot, "aura.db"), Schemas()...)
 	db, err := sqlite.Open(t.Context(), filepath.Join(dataRoot, "aura.db"), sqlite.Options{})
@@ -597,6 +607,7 @@ func TestWiringRegistersEveryBuiltinAdapter(t *testing.T) {
 }
 
 func TestWiringConnectsEffectJournalAndEventPublisher(t *testing.T) {
+	t.Parallel()
 	workspace := t.TempDir()
 	dataRoot := t.TempDir()
 	sqlitetest.Seed(t, filepath.Join(dataRoot, "aura.db"), Schemas()...)
@@ -668,6 +679,7 @@ func TestWiringConnectsEffectJournalAndEventPublisher(t *testing.T) {
 }
 
 func TestEveryConfiguredWebSearchProviderBuildsAnAdapter(t *testing.T) {
+	t.Parallel()
 	for _, provider := range search.Providers() {
 		t.Run(provider, func(t *testing.T) {
 			cfg := appconfig.Default()
@@ -761,6 +773,7 @@ func TestSearXNGToolsConfigReachesALoopbackServerThroughTheExecutorAdapters(t *t
 }
 
 func TestExecutorRejectsASearchEndpointItCannotParse(t *testing.T) {
+	t.Parallel()
 	cfg := appconfig.Default()
 	cfg.Tools.Workspace = t.TempDir()
 	cfg.Tools.WebSearch = search.Config{Provider: search.ProviderSearXNG, Endpoint: "http://localhost:8888/search", MaxResults: 5}

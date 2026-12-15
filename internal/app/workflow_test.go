@@ -482,6 +482,7 @@ func newWorkflowToolRunnerFixtureWith(t *testing.T, configure func(*appconfig.Co
 }
 
 func TestWorkflowToolRunnerExecutesCoveredEffectfulTool(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("builtin tool executor requires Linux")
 	}
@@ -507,6 +508,7 @@ func TestWorkflowToolRunnerExecutesCoveredEffectfulTool(t *testing.T) {
 }
 
 func TestWorkflowToolRunnerRejectsEmptyArgumentsFailClosed(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("builtin tool executor requires Linux")
 	}
@@ -526,6 +528,7 @@ func TestWorkflowToolRunnerRejectsEmptyArgumentsFailClosed(t *testing.T) {
 }
 
 func TestWorkflowToolRunnerRunsNoPlaceholderPayloadOverInterpreter(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("builtin tool executor requires Linux")
 	}

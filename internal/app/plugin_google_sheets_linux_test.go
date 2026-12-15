@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -58,19 +57,12 @@ func buildGoogleSheetsBundle(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, plugin.ManifestFile), manifest, 0o600); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	goBinary, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatalf("find go: %v", err)
-	}
-	build := exec.CommandContext(t.Context(), goBinary, "build", "-trimpath", "-o", filepath.Join(dir, "bin", "aura-connector-google-sheets"), "github.com/anggasct/aura/cmd/aura-connector-google-sheets")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build google-sheets connector: %v\n%s", err, output)
-	}
+	linkCachedConnector(t, "aura-connector-google-sheets", "github.com/anggasct/aura/cmd/aura-connector-google-sheets", filepath.Join(dir, "bin", "aura-connector-google-sheets"))
 	return dir
 }
 
 func TestGoogleSheetsManifestAndExactDisplaySchema(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(googleSheetsManifestSource)
 	if err != nil {
 		t.Fatalf("read manifest: %v", err)
@@ -122,6 +114,7 @@ func TestGoogleSheetsManifestAndExactDisplaySchema(t *testing.T) {
 }
 
 func TestGoogleSheetsConnectorEndToEndWithHostBrokerAndApprovalCards(t *testing.T) {
+	t.Parallel()
 	bundle := buildGoogleSheetsBundle(t)
 
 	dataRoot := t.TempDir()

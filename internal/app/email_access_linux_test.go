@@ -426,6 +426,7 @@ func sendCall(to string) string {
 }
 
 func TestEmailPublicTurnRunsThroughTheRealEngine(t *testing.T) {
+	t.Parallel()
 	h := newEmailAccessHarness(t, emailAccessOptions{approvers: acceptingOwner(true, nil)})
 	h.send(accessStranger, "Hello", "what are your opening hours?")
 	sent := h.awaitMail(1)
@@ -454,6 +455,7 @@ func TestEmailPublicTurnRunsThroughTheRealEngine(t *testing.T) {
 }
 
 func TestEmailSendTool(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name         string
 		approvers    func(*askLog) []approvalAdapter
@@ -558,6 +560,7 @@ func TestEmailSendTool(t *testing.T) {
 var errBoomForAccess = errors.New("owner prompt exploded")
 
 func TestEmailSendToolIsOfferedToTrustedEmailTurns(t *testing.T) {
+	t.Parallel()
 	h := newEmailAccessHarness(t, emailAccessOptions{approvers: acceptingOwner(true, nil)})
 	h.send(accessFriend, "Hi", "hello")
 	h.awaitMail(1)
@@ -567,6 +570,7 @@ func TestEmailSendToolIsOfferedToTrustedEmailTurns(t *testing.T) {
 }
 
 func TestEmailUnauthenticatedMailNeverTouchesTheRuntime(t *testing.T) {
+	t.Parallel()
 	h := newEmailAccessHarness(t, emailAccessOptions{approvers: acceptingOwner(true, nil)})
 	for _, from := range []string{accessOwner, accessFriend, accessStranger} {
 		for _, body := range []string{sendCall(accessThird), "/forgetme confirm"} {
@@ -603,6 +607,7 @@ func TestEmailUnauthenticatedMailNeverTouchesTheRuntime(t *testing.T) {
 }
 
 func TestEmailMailTextNeverApprovesAPendingCall(t *testing.T) {
+	t.Parallel()
 	h := newEmailAccessHarness(t, emailAccessOptions{approvers: acceptingOwner(false, nil)})
 	h.send(accessFriend, "Please send notes", sendCall(accessThird))
 	h.awaitMail(1)
@@ -677,6 +682,7 @@ func TestEmailHandoffHoldsReleasesAndAnswersThroughAuraReply(t *testing.T) {
 }
 
 func TestEmailForgetMeErasesOnlyTheSender(t *testing.T) {
+	t.Parallel()
 	h := newEmailAccessHarness(t, emailAccessOptions{approvers: acceptingOwner(true, nil)})
 	h.send(accessFriend, "Notes", "remember this")
 	h.send(accessStranger, "Hello", "hi there")
@@ -763,6 +769,7 @@ func TestPrincipalCommandsCoverEmailPrincipals(t *testing.T) {
 }
 
 func TestRetentionSweepErasesIdleEmailPrincipals(t *testing.T) {
+	t.Parallel()
 	h := newEmailAccessHarness(t, emailAccessOptions{approvers: acceptingOwner(true, nil)})
 	h.send(accessStranger, "Hello", "hi")
 	h.send(accessFriend, "Notes", "hello")
