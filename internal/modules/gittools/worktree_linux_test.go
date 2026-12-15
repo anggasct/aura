@@ -36,6 +36,8 @@ func initWorktreeTestRepo(t *testing.T) string {
 		}
 	}
 	run("init")
+	run("config", "user.name", "Tester")
+	run("config", "user.email", "tester@example.com")
 	if err := os.WriteFile(filepath.Join(repo, "base.txt"), []byte("base\n"), 0o600); err != nil {
 		t.Fatalf("write base.txt: %v", err)
 	}
