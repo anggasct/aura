@@ -8,6 +8,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 type Broker interface {
@@ -58,9 +59,56 @@ func hasHostCapabilities(enabled, required []string) bool {
 	return true
 }
 
+func isAllowedOuterOrigin(req *toolbroker.ToolRequest) bool {
+	if req == nil || req.PrincipalClass != principal.ClassOwner || req.Origin == "" {
+		return false
+	}
+	switch req.Origin {
+	case turn.OriginWorkflow, turn.OriginProactive, turn.OriginSelfImprove:
+		return false
+	case turn.OriginChild:
+		if req.Delegation == nil {
+			return false
+		}
+		parent := req.Delegation.ParentOrigin
+		return parent != "" &&
+			parent != turn.OriginChild &&
+			parent != turn.OriginWorkflow &&
+			parent != turn.OriginProactive &&
+			parent != turn.OriginSelfImprove
+	default:
+		return true
+	}
+}
+
+func childAllowedToolsSet(outerReq *toolbroker.ToolRequest) (map[string]struct{}, bool) {
+	if outerReq == nil || outerReq.Origin != turn.OriginChild {
+		return nil, false
+	}
+	if outerReq.Delegation == nil || len(outerReq.Delegation.AllowedTools) == 0 {
+		return map[string]struct{}{}, true
+	}
+	allowed := make(map[string]struct{}, len(outerReq.Delegation.AllowedTools))
+	for _, name := range outerReq.Delegation.AllowedTools {
+		if trimmed := strings.ToLower(strings.TrimSpace(name)); trimmed != "" {
+			allowed[trimmed] = struct{}{}
+		}
+	}
+	return allowed, true
+}
+
 func checkInnerToolEligibility(def *tools.Definition, agentID string, class principal.Class, caps []string, resolver ToolResolver) error {
+	return checkInnerToolEligibilityWithCeiling(def, agentID, class, caps, resolver, nil, false)
+}
+
+func checkInnerToolEligibilityWithCeiling(def *tools.Definition, agentID string, class principal.Class, caps []string, resolver ToolResolver, ceiling map[string]struct{}, enforceCeiling bool) error {
 	if err := isPhase1Eligible(def); err != nil {
 		return err
+	}
+	if enforceCeiling {
+		if _, ok := ceiling[strings.ToLower(strings.TrimSpace(def.Name))]; !ok {
+			return Errorf(ErrorCodeToolNotAllowed, "tool is outside delegated child grant ceiling")
+		}
 	}
 	if !hasHostCapabilities(caps, def.RequiredCapabilities) {
 		return Errorf(ErrorCodeToolNotAllowed, "tool host capability is unavailable")
@@ -80,7 +128,7 @@ func checkInnerToolEligibility(def *tools.Definition, agentID string, class prin
 	return nil
 }
 
-func eligibleTools(broker Broker, agentID string, class principal.Class, caps []string, resolver ToolResolver) []toolSummary {
+func eligibleToolsWithCeiling(broker Broker, agentID string, class principal.Class, caps []string, resolver ToolResolver, ceiling map[string]struct{}, enforceCeiling bool) []toolSummary {
 	if broker == nil {
 		return []toolSummary{}
 	}
@@ -88,7 +136,7 @@ func eligibleTools(broker Broker, agentID string, class principal.Class, caps []
 	out := make([]toolSummary, 0, len(defs))
 	for i := range defs {
 		def := &defs[i]
-		if checkInnerToolEligibility(def, agentID, class, caps, resolver) != nil {
+		if checkInnerToolEligibilityWithCeiling(def, agentID, class, caps, resolver, ceiling, enforceCeiling) != nil {
 			continue
 		}
 		out = append(out, toolSummary{

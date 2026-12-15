@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
 
@@ -282,5 +283,25 @@ func TestSSHIdentityFileValidationAndPushWiring(t *testing.T) {
 				t.Fatalf("validateSSHIdentityFile(%s) = %v, want %s", tc.name, err, ErrorCodeInvalidArgument)
 			}
 		})
+	}
+}
+
+func TestLocalGitApprovalScoper(t *testing.T) {
+	t.Parallel()
+	for _, toolName := range []string{BranchToolName, CommitToolName} {
+		scope, err := localGitApprovalScoper(t.Context(), &toolbroker.ToolRequest{ToolName: toolName})
+		if err != nil {
+			t.Fatalf("scoper(%s): %v", toolName, err)
+		}
+		if !scope.AutoOnClean || scope.AutoOnTainted {
+			t.Fatalf("scoper(%s) = %+v, want AutoOnClean=true AutoOnTainted=false", toolName, scope)
+		}
+	}
+	pushScope, err := localGitApprovalScoper(t.Context(), &toolbroker.ToolRequest{ToolName: PushToolName})
+	if err != nil {
+		t.Fatalf("scoper(git_push): %v", err)
+	}
+	if pushScope.AutoOnClean || pushScope.AutoOnTainted {
+		t.Fatalf("scoper(git_push) = %+v, want zero scope", pushScope)
 	}
 }

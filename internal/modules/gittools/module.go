@@ -138,9 +138,11 @@ func (m *Module) Tools() []toolbroker.ToolRegistration {
 			reg.Adapter = m.handleLog
 		case BranchToolName:
 			reg.Adapter = m.handleBranch
+			reg.ApprovalScoper = localGitApprovalScoper
 		case CommitToolName:
 			reg.Adapter = m.handleCommit
 			reg.Preview = m.previewCommit
+			reg.ApprovalScoper = localGitApprovalScoper
 		case PushToolName:
 			reg.Adapter = m.handlePush
 			reg.Preview = m.previewPush
@@ -150,6 +152,18 @@ func (m *Module) Tools() []toolbroker.ToolRegistration {
 		regs = append(regs, reg)
 	}
 	return regs
+}
+
+func localGitApprovalScoper(_ context.Context, request *toolbroker.ToolRequest) (toolbroker.ApprovalScope, error) {
+	if request == nil {
+		return toolbroker.ApprovalScope{}, nil
+	}
+	switch request.ToolName {
+	case BranchToolName, CommitToolName:
+		return toolbroker.ApprovalScope{AutoOnClean: true}, nil
+	default:
+		return toolbroker.ApprovalScope{}, nil
+	}
 }
 
 type statusArgs struct {

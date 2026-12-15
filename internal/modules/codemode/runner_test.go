@@ -1203,3 +1203,124 @@ func TestCodeModeToolResultDiagnostics(t *testing.T) {
 		}
 	})
 }
+
+func TestCodeModeOwnerDelegatedChildGrantIntersection(t *testing.T) {
+	t.Parallel()
+	cfg := Default()
+	broker := &fakeBroker{
+		defs: map[string]tools.Definition{
+			"read_file":   {Name: "read_file", Version: tools.Version},
+			"grep_search": {Name: "grep_search", Version: tools.Version},
+			"git_log":     {Name: "git_log", Version: tools.Version},
+		},
+		handler: func(_ context.Context, req *toolbroker.ToolRequest) (toolbroker.ToolResult, error) {
+			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"tool":"` + req.ToolName + `"}`)}, nil
+		},
+	}
+	resolver := stubToolResolver{
+		allowedTools: map[string]bool{
+			"read_file":   true,
+			"grep_search": true,
+			"git_log":     true,
+		},
+	}
+	runner, err := NewRunner(&RunnerDeps{
+		Config:           cfg,
+		Broker:           broker,
+		ToolResolver:     resolver,
+		HostCapabilities: []string{"exec-linux"},
+		RunRoot:          t.TempDir(),
+		startBridge:      startLocalTestBridge,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	adapter := NewAdapter(cfg, runner)
+
+	t.Run("owner delegated child sees and calls only granted subset", func(t *testing.T) {
+		t.Parallel()
+		script := `
+names = [t["name"] for t in aura.list_tools()]
+ok_read = aura.call("read_file", {})
+denied_code = None
+try:
+    aura.call("git_log", {})
+except aura.ToolError as e:
+    denied_code = e.code
+aura.output({"names": names, "ok_read": ok_read, "denied_code": denied_code})
+`
+		rawArgs, err := json.Marshal(map[string]any{"script": script})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		res, err := adapter.Execute(t.Context(), &toolbroker.ToolRequest{
+			RequestID:      "req-child-cm",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			AgentID:        "engineer",
+			Origin:         turn.OriginChild,
+			Arguments:      rawArgs,
+			Delegation: &turn.DelegationContext{
+				ChildID:           "ch_1",
+				ParentSessionID:   "sess-1",
+				SpecialistAgentID: "engineer",
+				ParentOrigin:      turn.OriginTerminal,
+				AllowedTools:      []string{"read_file", "code_mode_run"},
+			},
+		}, approval.Constraints{Timeout: 10 * time.Second})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if res.Class != toolbroker.ResultOK {
+			t.Fatalf("Class = %q, output = %s", res.Class, res.Output)
+		}
+		var out struct {
+			OK     bool `json:"ok"`
+			Result struct {
+				Names      []string       `json:"names"`
+				OKRead     map[string]any `json:"ok_read"`
+				DeniedCode string         `json:"denied_code"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(res.Output, &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if !out.OK || len(out.Result.Names) != 1 || out.Result.Names[0] != "read_file" {
+			t.Fatalf("result = %+v, want names=[read_file]", out.Result)
+		}
+		if out.Result.DeniedCode != string(ErrorCodeToolNotAllowed) {
+			t.Fatalf("denied_code = %q, want %q", out.Result.DeniedCode, ErrorCodeToolNotAllowed)
+		}
+	})
+
+	t.Run("bare child or non-owner or workflow parent is refused", func(t *testing.T) {
+		t.Parallel()
+		rawArgs := json.RawMessage(`{"script":"aura.output(1)"}`)
+		for _, tc := range []struct {
+			name       string
+			class      principal.Class
+			delegation *turn.DelegationContext
+		}{
+			{name: "nil delegation", class: principal.ClassOwner, delegation: nil},
+			{name: "workflow parent", class: principal.ClassOwner, delegation: &turn.DelegationContext{ParentOrigin: turn.OriginWorkflow, AllowedTools: []string{"read_file"}}},
+			{name: "nested child parent", class: principal.ClassOwner, delegation: &turn.DelegationContext{ParentOrigin: turn.OriginChild, AllowedTools: []string{"read_file"}}},
+			{name: "trusted child", class: principal.ClassTrusted, delegation: &turn.DelegationContext{ParentOrigin: turn.OriginTerminal, AllowedTools: []string{"read_file"}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				_, err := adapter.Execute(t.Context(), &toolbroker.ToolRequest{
+					RequestID:      "req-deny-" + tc.name,
+					PrincipalID:    "user-1",
+					PrincipalClass: tc.class,
+					AgentID:        "engineer",
+					Origin:         turn.OriginChild,
+					Arguments:      rawArgs,
+					Delegation:     tc.delegation,
+				}, approval.Constraints{Timeout: 5 * time.Second})
+				if !fault.HasCode(err, toolbroker.ResultToolTierDenied) {
+					t.Fatalf("Execute(%s) = %v, want tool_tier_denied", tc.name, err)
+				}
+			})
+		}
+	})
+}
