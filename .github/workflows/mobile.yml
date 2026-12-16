@@ -10,6 +10,7 @@ on:
     paths:
       - 'clients/mobile/**'
       - '.github/workflows/mobile.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,12 +37,46 @@ jobs:
       - uses: gradle/actions/setup-gradle@af1da67850ed9a4cedd57bfd976089dd991e2582 # v4
 
       - name: Run Android unit tests and build debug APK
-        run: ./gradlew :composeApp:testDebugUnitTest :composeApp:assembleDebug --stacktrace
+        run: |
+          ./gradlew :composeApp:testDebugUnitTest :composeApp:assembleDebug --stacktrace
+          mkdir -p dist
+          cp composeApp/build/outputs/apk/debug/composeApp-debug.apk dist/aura-mobile-debug.apk
+          (cd dist && sha256sum aura-mobile-debug.apk > SHA256SUMS.txt)
 
       - name: Upload debug APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: aura-mobile-debug-apk
-          path: clients/mobile/composeApp/build/outputs/apk/debug/*.apk
-          retention-days: 7
+          path: |
+            clients/mobile/dist/aura-mobile-debug.apk
+            clients/mobile/dist/SHA256SUMS.txt
+          retention-days: 30
           if-no-files-found: error
+
+  publish-prerelease:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: aura-mobile-debug-apk
+          path: dist
+
+      - name: Publish rolling mobile-latest pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          SHORT_SHA="${COMMIT_SHA:0:9}"
+          NOTES="Rolling Android debug preview built from \`${SHORT_SHA}\`.\n\nInstall \`aura-mobile-debug.apk\` directly on Android 8+ and pair with your Aura host via \`aura devices pair\`."
+          if gh release view mobile-latest --repo "${REPO}" >/dev/null 2>&1; then
+            gh release upload mobile-latest dist/aura-mobile-debug.apk dist/SHA256SUMS.txt --repo "${REPO}" --clobber
+            gh release edit mobile-latest --repo "${REPO}" --prerelease --title "Aura Mobile (Latest Android Preview)" --notes "$(printf '%b' "${NOTES}")"
+          else
+            gh release create mobile-latest dist/aura-mobile-debug.apk dist/SHA256SUMS.txt --repo "${REPO}" --target "${COMMIT_SHA}" --prerelease --title "Aura Mobile (Latest Android Preview)" --notes "$(printf '%b' "${NOTES}")"
+          fi
