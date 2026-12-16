@@ -87,6 +87,9 @@ func NewAdapters(options *Options) (map[string]toolbroker.Adapter, error) {
 		"edit_file@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
 			return editFile(ctx, request, effectiveOptions(&opts, request), constraints)
 		},
+		"multi_edit@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
+			return multiEdit(ctx, request, effectiveOptions(&opts, request), constraints)
+		},
 		"delete_file@v1": func(ctx context.Context, request *toolbroker.ToolRequest, constraints approval.Constraints) (toolbroker.ToolResult, error) {
 			return deleteFile(ctx, request, effectiveOptions(&opts, request), constraints)
 		},

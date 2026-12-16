@@ -16,6 +16,7 @@ const (
 	ReadFileToolName     = "read_file"
 	WriteFileToolName    = "write_file"
 	EditFileToolName     = "edit_file"
+	MultiEditToolName    = "multi_edit"
 	DeleteFileToolName   = "delete_file"
 	MoveFileToolName     = "move_file"
 	ListDirToolName      = "list_dir"
@@ -33,6 +34,7 @@ const (
 	defaultFindDepth    = 16
 	maxFindResults      = 500
 	defaultFindResults  = 200
+	maxMultiEdits       = 50
 )
 
 func ToolDefinitions() []tools.Definition {
@@ -71,6 +73,19 @@ func ToolDefinitions() []tools.Definition {
 			Display:                 []string{"path", "replace_all", "start_line", "end_line", "target", "replacement"},
 			InvalidatesCacheDomains: []string{"workspace"},
 			Validator:               validateEditFile,
+		},
+		{
+			Name:                    MultiEditToolName,
+			Version:                 tools.Version,
+			Description:             "Atomically validate and apply multiple exact text replacements across one or more workspace files in a single call. All edits are verified before any file is written; if any edit fails, zero files are modified.",
+			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/multi_edit/v1","type":"object","properties":{"edits":{"type":"array","minItems":1,"maxItems":50,"items":{"type":"object","properties":{"path":{"type":"string","minLength":1},"target":{"type":"string","minLength":1},"replacement":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"replace_all":{"type":"boolean"}},"required":["path","target","replacement"],"additionalProperties":false}}},"required":["edits"],"additionalProperties":false}`),
+			RequiredCapabilities:    []string{"workspace-write"},
+			Effectful:               true,
+			StateChanging:           true,
+			ExactDisplay:            true,
+			Display:                 []string{"edits"},
+			InvalidatesCacheDomains: []string{"workspace"},
+			Validator:               validateMultiEdit,
 		},
 		{
 			Name:                    DeleteFileToolName,
@@ -231,32 +246,67 @@ func validateWriteFile(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(value)
 }
 
+func validateEditEntry(value map[string]any) error {
+	if err := tools.RejectUnknown(value, "path", "target", "replacement", "start_line", "end_line", "replace_all"); err != nil {
+		return err
+	}
+	if err := tools.ValidateString(value, "path"); err != nil {
+		return err
+	}
+	if err := tools.ValidateString(value, "target"); err != nil {
+		return err
+	}
+	rawReplacement, ok := value["replacement"]
+	if !ok {
+		return errors.New(`argument "replacement" is required`)
+	}
+	if _, ok := rawReplacement.(string); !ok {
+		return errors.New(`argument "replacement" must be a string`)
+	}
+	if err := validateOptionalLineRange(value); err != nil {
+		return err
+	}
+	return tools.ValidateOptionalBool(value, "replace_all")
+}
+
 func validateEditFile(raw json.RawMessage) (json.RawMessage, error) {
 	value, err := tools.DecodeObject(raw)
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "path", "target", "replacement", "start_line", "end_line", "replace_all"); err != nil {
+	if err := validateEditEntry(value); err != nil {
 		return nil, err
 	}
-	if err := tools.ValidateString(value, "path"); err != nil {
+	return json.Marshal(value)
+}
+
+func validateMultiEdit(raw json.RawMessage) (json.RawMessage, error) {
+	value, err := tools.DecodeObject(raw)
+	if err != nil {
 		return nil, err
 	}
-	if err := tools.ValidateString(value, "target"); err != nil {
+	if err := tools.RejectUnknown(value, "edits"); err != nil {
 		return nil, err
 	}
-	rawReplacement, ok := value["replacement"]
+	rawEdits, ok := value["edits"]
 	if !ok {
-		return nil, errors.New(`argument "replacement" is required`)
+		return nil, errors.New(`argument "edits" is required`)
 	}
-	if _, ok := rawReplacement.(string); !ok {
-		return nil, errors.New(`argument "replacement" must be a string`)
+	list, ok := rawEdits.([]any)
+	if !ok || len(list) == 0 {
+		return nil, errors.New(`argument "edits" must be a non-empty array`)
 	}
-	if err := validateOptionalLineRange(value); err != nil {
-		return nil, err
+	if len(list) > maxMultiEdits {
+		return nil, fmt.Errorf(`argument "edits" must contain at most %d items`, maxMultiEdits)
 	}
-	if err := tools.ValidateOptionalBool(value, "replace_all"); err != nil {
-		return nil, err
+	for i, item := range list {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("edits[%d] must be an object", i)
+		}
+		if err := validateEditEntry(entry); err != nil {
+			return nil, fmt.Errorf("edits[%d]: %w", i, err)
+		}
 	}
 	return json.Marshal(value)
 }
