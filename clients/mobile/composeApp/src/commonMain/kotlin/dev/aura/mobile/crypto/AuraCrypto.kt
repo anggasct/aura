@@ -1,0 +1,162 @@
+package dev.aura.mobile.crypto
+
+import dev.aura.mobile.protocol.IdentityProof
+
+expect object PlatformCrypto {
+    fun sha256(data: ByteArray): ByteArray
+    fun verifyEd25519(publicKey32: ByteArray, message: ByteArray, signature64: ByteArray): Boolean
+    fun randomBytes(count: Int): ByteArray
+    fun base64Encode(data: ByteArray): String
+    fun base64Decode(text: String): ByteArray
+}
+
+object HexCodec {
+    private const val CHARS = "0123456789abcdef"
+
+    fun encodeLower(bytes: ByteArray): String {
+        val out = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            out[i * 2] = CHARS[v ushr 4]
+            out[i * 2 + 1] = CHARS[v and 0x0F]
+        }
+        return out.concatToString()
+    }
+
+    fun decodeLower(hex: String): ByteArray {
+        require(hex.length % 2 == 0) { "hex string must have even length" }
+        val out = ByteArray(hex.length / 2)
+        for (i in out.indices) {
+            val hi = lowerHexNibble(hex[i * 2])
+            val lo = lowerHexNibble(hex[i * 2 + 1])
+            require(hi >= 0 && lo >= 0) { "invalid lowercase hex character" }
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+
+    private fun lowerHexNibble(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        else -> -1
+    }
+}
+
+class IdentityVerificationException(message: String) : SecurityException(message)
+
+object AuraCrypto {
+    private const val IDENTITY_CHALLENGE_PREFIX = "aura-app-identity-v1"
+    private const val APPROVAL_UNLOCK_PREFIX = "aura-approval-unlock-v1"
+    private val VALID_UNLOCK_ACTIONS = setOf("approve", "allow_standing", "allow_scoped")
+
+    fun generateChallengeNonceHex(numBytes: Int = 16): String {
+        require(numBytes in 8..32) { "nonce size must be 8..32 bytes" }
+        return HexCodec.encodeLower(PlatformCrypto.randomBytes(numBytes))
+    }
+
+    fun computeFingerprint(publicKey32: ByteArray): String {
+        require(publicKey32.size == 32) { "Ed25519 public key must be 32 bytes" }
+        return "sha256:${HexCodec.encodeLower(PlatformCrypto.sha256(publicKey32))}"
+    }
+
+    fun buildIdentityChallengeMessage(nonceHex: String, rawBaseUrl: String): ByteArray {
+        require(nonceHex.length in 16..64 && nonceHex.length % 2 == 0) {
+            "nonce must be 16..64 even lowercase hex chars"
+        }
+        val nonceBytes = HexCodec.decodeLower(nonceHex)
+        val canonicalUrl = CanonicalBaseUrl.normalize(rawBaseUrl)
+        val prefixBytes = IDENTITY_CHALLENGE_PREFIX.encodeToByteArray()
+        val urlBytes = canonicalUrl.encodeToByteArray()
+        val out = ByteArray(prefixBytes.size + 1 + nonceBytes.size + 1 + urlBytes.size)
+        var pos = 0
+        prefixBytes.copyInto(out, pos)
+        pos += prefixBytes.size
+        out[pos++] = 0x00
+        nonceBytes.copyInto(out, pos)
+        pos += nonceBytes.size
+        out[pos++] = 0x00
+        urlBytes.copyInto(out, pos)
+        return out
+    }
+
+    fun verifyIdentityProof(
+        proof: IdentityProof,
+        expectedNonceHex: String,
+        expectedFingerprint: String,
+        expectedBaseUrl: String,
+    ) {
+        if (proof.protocolVersion != 1) {
+            throw IdentityVerificationException("unsupported protocol version: ${proof.protocolVersion}")
+        }
+        if (proof.nonce != expectedNonceHex) {
+            throw IdentityVerificationException("identity challenge nonce mismatch")
+        }
+        val pubBytes = try {
+            PlatformCrypto.base64Decode(proof.publicKeyEd25519)
+        } catch (e: Exception) {
+            throw IdentityVerificationException("invalid server Ed25519 public key encoding")
+        }
+        if (pubBytes.size != 32) {
+            throw IdentityVerificationException("invalid server Ed25519 public key size")
+        }
+        val derivedFingerprint = computeFingerprint(pubBytes)
+        val normalizedExpected = expectedFingerprint.trim().lowercase()
+        if (derivedFingerprint != normalizedExpected || proof.fingerprint.trim().lowercase() != normalizedExpected) {
+            throw IdentityVerificationException("server Ed25519 fingerprint pin mismatch")
+        }
+        val canonicalExpectedUrl = CanonicalBaseUrl.normalize(expectedBaseUrl)
+        val canonicalProofUrl = CanonicalBaseUrl.normalize(proof.publicBaseUrl)
+        if (canonicalProofUrl != canonicalExpectedUrl) {
+            throw IdentityVerificationException("server canonical URL mismatch")
+        }
+        val sigBytes = try {
+            PlatformCrypto.base64Decode(proof.signature)
+        } catch (e: Exception) {
+            throw IdentityVerificationException("invalid server signature encoding")
+        }
+        if (sigBytes.size != 64) {
+            throw IdentityVerificationException("invalid Ed25519 signature size")
+        }
+        val message = buildIdentityChallengeMessage(expectedNonceHex, canonicalExpectedUrl)
+        if (!PlatformCrypto.verifyEd25519(pubBytes, message, sigBytes)) {
+            throw IdentityVerificationException("server Ed25519 identity signature invalid")
+        }
+    }
+
+    fun buildApprovalUnlockMessage(
+        tokenId: String,
+        deviceId: String,
+        argumentsDigest: String,
+        previewDigest: String,
+        nonce: String,
+        action: String,
+    ): ByteArray {
+        require(tokenId.isNotEmpty() && '\u0000' !in tokenId) { "invalid token_id" }
+        require(deviceId.isNotEmpty() && '\u0000' !in deviceId) { "invalid device_id" }
+        require(argumentsDigest.length == 64 && '\u0000' !in argumentsDigest) { "invalid arguments_digest" }
+        require((previewDigest.isEmpty() || previewDigest.length == 64) && '\u0000' !in previewDigest) {
+            "invalid preview_digest"
+        }
+        require(nonce.length >= 32 && '\u0000' !in nonce) { "invalid challenge nonce" }
+        require(action in VALID_UNLOCK_ACTIONS) { "unsupported unlock action: $action" }
+
+        val parts = listOf(
+            APPROVAL_UNLOCK_PREFIX.encodeToByteArray(),
+            tokenId.encodeToByteArray(),
+            deviceId.encodeToByteArray(),
+            argumentsDigest.encodeToByteArray(),
+            previewDigest.encodeToByteArray(),
+            nonce.encodeToByteArray(),
+            action.encodeToByteArray(),
+        )
+        val totalLen = parts.sumOf { it.size } + (parts.size - 1)
+        val out = ByteArray(totalLen)
+        var pos = 0
+        for (i in parts.indices) {
+            if (i > 0) out[pos++] = 0x00
+            parts[i].copyInto(out, pos)
+            pos += parts[i].size
+        }
+        return out
+    }
+}

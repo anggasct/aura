@@ -1,0 +1,424 @@
+package dev.aura.mobile.protocol
+
+import dev.aura.mobile.crypto.PlatformCrypto
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+
+val AuraWireJson: Json = Json {
+    encodeDefaults = false
+    ignoreUnknownKeys = true
+    explicitNulls = false
+}
+
+@Serializable
+data class ApiErrorEnvelope(
+    val error: ApiErrorBody,
+)
+
+@Serializable
+data class ApiErrorBody(
+    val code: String,
+    val message: String,
+)
+
+class AppApiException(
+    val statusCode: Int,
+    val errorCode: String,
+    override val message: String,
+) : Exception(message) {
+    val isRevokedOrExpired: Boolean
+        get() = statusCode == 401 && (errorCode == "device_revoked" || errorCode == "device_idle_expired")
+}
+
+@Serializable
+data class IdentityProof(
+    @SerialName("protocol_version") val protocolVersion: Int,
+    val fingerprint: String,
+    @SerialName("public_key_ed25519") val publicKeyEd25519: String,
+    @SerialName("public_base_url") val publicBaseUrl: String,
+    val nonce: String,
+    val signature: String,
+)
+
+@Serializable
+data class PairRedeemRequest(
+    @SerialName("setup_code") val setupCode: String,
+    @SerialName("device_name") val deviceName: String,
+    val platform: String,
+    @SerialName("public_key_alg") val publicKeyAlg: String,
+    @SerialName("public_key_b64") val publicKeyB64: String,
+    @SerialName("requested_capabilities") val requestedCapabilities: List<String>,
+)
+
+@Serializable
+data class PairRedeemResponse(
+    @SerialName("request_id") val requestId: String,
+    @SerialName("poll_token") val pollToken: String,
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+@Serializable
+data class PairStatusResponse(
+    @SerialName("request_id") val requestId: String,
+    val state: String,
+    @SerialName("device_id") val deviceId: String? = null,
+    val credential: String? = null,
+)
+
+@Serializable
+data class RotateResponse(
+    @SerialName("device_id") val deviceId: String,
+    val credential: String,
+    @SerialName("credential_version") val credentialVersion: Int,
+    @SerialName("previous_valid_until") val previousValidUntil: String? = null,
+)
+
+@Serializable
+data class PushRegistrationRequest(
+    @SerialName("push_provider") val pushProvider: String,
+    @SerialName("push_target") val pushTarget: String,
+    @SerialName("push_environment") val pushEnvironment: String? = null,
+)
+
+@Serializable
+data class PushRegistrationResponse(
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("push_provider") val pushProvider: String,
+    @SerialName("push_environment") val pushEnvironment: String? = null,
+)
+
+@Serializable
+data class PushWakeupPayload(
+    val v: Int,
+    @SerialName("event_type") val eventType: String,
+    @SerialName("ref_id") val refId: String,
+    val priority: String,
+    @SerialName("collapse_key") val collapseKey: String? = null,
+    @SerialName("sent_at") val sentAt: String,
+)
+
+@Serializable
+data class SessionSummary(
+    val id: String,
+    @SerialName("owner_id") val ownerId: String = "",
+    @SerialName("agent_id") val agentId: String = "main",
+    val origin: String = "",
+    @SerialName("delivery_mode") val deliveryMode: String = "queue",
+    @SerialName("delivery_mode_override") val deliveryModeOverride: String? = null,
+    @SerialName("source_session_id") val sourceSessionId: String? = null,
+    @SerialName("last_sequence") val lastSequence: Long = 0,
+    val tainted: Boolean = false,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
+    val metadata: JsonObject? = null,
+)
+
+@Serializable
+data class ListSessionsResponse(
+    val sessions: List<SessionSummary> = emptyList(),
+    @SerialName("next_cursor") val nextCursor: String? = null,
+)
+
+@Serializable
+data class TurnEvent(
+    @SerialName("ID") val id: String = "",
+    @SerialName("SessionID") val sessionId: String = "",
+    @SerialName("Sequence") val sequence: Long = 0,
+    @SerialName("TurnID") val turnId: String = "",
+    @SerialName("InvocationID") val invocationId: String = "",
+    @SerialName("Branch") val branch: String = "",
+    @SerialName("Author") val author: String = "",
+    @SerialName("Kind") val kind: String = "",
+    @SerialName("SchemaVersion") val schemaVersion: Int = 1,
+    @SerialName("Payload") val payload: JsonElement? = null,
+    @SerialName("ProviderUsage") val providerUsage: JsonElement? = null,
+    @SerialName("ModelDefinitionID") val modelDefinitionId: String = "",
+    @SerialName("ModelVersion") val modelVersion: String = "",
+    @SerialName("CreatedAt") val createdAt: String = "",
+)
+
+@Serializable
+data class SessionEventsResponse(
+    @SerialName("session_id") val sessionId: String,
+    val events: List<TurnEvent> = emptyList(),
+)
+
+@Serializable
+data class ContinueSessionResponse(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("fork_id") val forkId: String,
+    @SerialName("source_session_id") val sourceSessionId: String,
+    @SerialName("source_sequence") val sourceSequence: Long,
+    val tainted: Boolean = false,
+    @SerialName("created_at") val createdAt: String,
+)
+
+@Serializable
+data class SendMessageRequest(
+    val text: String? = null,
+    @SerialName("attachment_ids") val attachmentIds: List<String>? = null,
+    @SerialName("tier_hint") val tierHint: String? = null,
+)
+
+@Serializable
+data class SendMessageResponse(
+    @SerialName("turn_id") val turnId: String,
+    @SerialName("session_id") val sessionId: String,
+    val state: String,
+    val steered: Boolean = false,
+    @SerialName("steer_id") val steerId: String? = null,
+)
+
+@Serializable
+data class SetDeliveryModeRequest(
+    val mode: String,
+)
+
+@Serializable
+data class SetDeliveryModeResponse(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("effective_mode") val effectiveMode: String,
+    @SerialName("session_override") val sessionOverride: String = "",
+    @SerialName("default_mode") val defaultMode: String = "queue",
+    val updated: Boolean = false,
+)
+
+@Serializable
+data class CancelTurnResponse(
+    @SerialName("session_id") val sessionId: String,
+    val cancelled: Boolean,
+)
+
+@Serializable
+data class AttachmentPart(
+    val text: String? = null,
+    val image: JsonElement? = null,
+    val audio: JsonElement? = null,
+    val source: String? = null,
+    val detail: String? = null,
+)
+
+@Serializable
+data class AttachmentUploadResponse(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("upload_key") val uploadKey: String,
+    val sha256: String,
+    val kind: String,
+    @SerialName("primary_artifact_id") val primaryArtifactId: String,
+    @SerialName("companion_artifact_ids") val companionArtifactIds: List<String> = emptyList(),
+    val part: AttachmentPart? = null,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class ApprovalCardView(
+    @SerialName("token_id") val tokenId: String,
+    @SerialName("approval_id") val approvalId: String = "",
+    val kind: String = "turn",
+    @SerialName("risk_class") val riskClass: String = "change",
+    @SerialName("fresh_approval") val freshApproval: Boolean = false,
+    @SerialName("unlock_required") val unlockRequired: Boolean = false,
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("turn_id") val turnId: String = "",
+    @SerialName("tool_name") val toolName: String = "",
+    @SerialName("tool_version") val toolVersion: String = "",
+    @SerialName("arguments_digest") val argumentsDigest: String = "",
+    @SerialName("preview_digest") val previewDigest: String = "",
+    @SerialName("card_text") val cardText: String = "",
+    @SerialName("full_arguments") val fullArguments: String? = null,
+    @SerialName("reason_code") val reasonCode: String? = null,
+    @SerialName("taint_source") val taintSource: String? = null,
+    @SerialName("standing_allowed") val standingAllowed: Boolean = false,
+    @SerialName("scoped_grant_label") val scopedGrantLabel: String? = null,
+    val state: String = "pending",
+    val decision: String? = null,
+    @SerialName("resolved_surface") val resolvedSurface: String? = null,
+    @SerialName("resolved_device_label") val resolvedDeviceLabel: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("expires_at") val expiresAt: String = "",
+)
+
+@Serializable
+data class ListApprovalsResponse(
+    val approvals: List<ApprovalCardView> = emptyList(),
+)
+
+@Serializable
+data class ApprovalChallengeResponse(
+    val nonce: String,
+    @SerialName("token_id") val tokenId: String,
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("arguments_digest") val argumentsDigest: String,
+    @SerialName("preview_digest") val previewDigest: String = "",
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+@Serializable
+data class UnlockProof(
+    val nonce: String,
+    @SerialName("sig_format") val sigFormat: String,
+    @SerialName("signature_b64") val signatureB64: String,
+)
+
+@Serializable
+data class ResolveApprovalRequest(
+    val action: String,
+    @SerialName("arguments_digest") val argumentsDigest: String,
+    @SerialName("preview_digest") val previewDigest: String? = null,
+    @SerialName("unlock_proof") val unlockProof: UnlockProof? = null,
+)
+
+@Serializable
+data class ResolveApprovalResponse(
+    @SerialName("token_id") val tokenId: String,
+    val decision: String,
+    @SerialName("resolved_at") val resolvedAt: String = "",
+    val degraded: Boolean = false,
+)
+
+@Serializable
+data class ClarificationOption(
+    val label: String,
+    val description: String = "",
+    val recommended: Boolean = false,
+)
+
+@Serializable
+data class ClarificationQuestion(
+    val id: String,
+    val prompt: String,
+    @SerialName("multi_select") val multiSelect: Boolean = false,
+    val options: List<ClarificationOption> = emptyList(),
+)
+
+@Serializable
+data class ClarificationView(
+    @SerialName("token_id") val tokenId: String,
+    @SerialName("clarification_id") val clarificationId: String = "",
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("turn_id") val turnId: String = "",
+    val questions: List<ClarificationQuestion> = emptyList(),
+    @SerialName("draft_answers") val draftAnswers: JsonObject? = null,
+    @SerialName("current_index") val currentIndex: Int = 0,
+    @SerialName("awaiting_free_text") val awaitingFreeText: Boolean = false,
+    val state: String = "pending",
+    @SerialName("resolved_surface") val resolvedSurface: String? = null,
+    @SerialName("resolved_device_label") val resolvedDeviceLabel: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("expires_at") val expiresAt: String = "",
+)
+
+@Serializable
+data class ListClarificationsResponse(
+    val clarifications: List<ClarificationView> = emptyList(),
+)
+
+@Serializable
+data class ClarificationAnswerEntry(
+    val id: String,
+    val prompt: String,
+    val selected: List<String> = emptyList(),
+    @SerialName("other_text") val otherText: String = "",
+)
+
+@Serializable
+data class AnswerClarificationRequest(
+    val op: String? = null,
+    @SerialName("question_index") val questionIndex: Int? = null,
+    @SerialName("option_index") val optionIndex: Int? = null,
+    val status: String? = null,
+    val answers: List<ClarificationAnswerEntry>? = null,
+    @SerialName("free_text") val freeText: String? = null,
+)
+
+@Serializable
+data class AnswerClarificationResponse(
+    val clarification: ClarificationView,
+    val terminal: Boolean,
+)
+
+@Serializable
+data class HubFrame(
+    @SerialName("ws_seq") val wsSeq: Long = 0,
+    @SerialName("hub_epoch") val hubEpoch: String = "",
+    val stream: String,
+    val type: String,
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("session_seq") val sessionSeq: Long? = null,
+    @SerialName("turn_id") val turnId: String? = null,
+    val payload: JsonElement? = null,
+)
+
+@Serializable
+data class SyncRequiredPayload(
+    @SerialName("hub_epoch") val hubEpoch: String,
+    @SerialName("latest_ws_seq") val latestWsSeq: Long,
+    val reason: String,
+)
+
+@Serializable
+data class ResumedPayload(
+    @SerialName("hub_epoch") val hubEpoch: String,
+    @SerialName("latest_ws_seq") val latestWsSeq: Long,
+)
+
+@Serializable
+data class WsErrorPayload(
+    val code: String,
+    val message: String,
+)
+
+@Serializable
+data class ApprovalSettledPayload(
+    @SerialName("token_id") val tokenId: String,
+    val state: String,
+    val decision: String? = null,
+    @SerialName("resolved_surface") val resolvedSurface: String? = null,
+    @SerialName("resolved_device_label") val resolvedDeviceLabel: String? = null,
+    @SerialName("resolved_at") val resolvedAt: String? = null,
+)
+
+@Serializable
+data class ClarificationSettledPayload(
+    @SerialName("token_id") val tokenId: String,
+    val state: String,
+    @SerialName("resolved_surface") val resolvedSurface: String? = null,
+    @SerialName("resolved_device_label") val resolvedDeviceLabel: String? = null,
+)
+
+@Serializable
+data class TranscriptPayload(
+    val text: String,
+    val language: String? = null,
+    @SerialName("duration_ms") val durationMs: Long? = null,
+    val confidence: Double? = null,
+)
+
+object NativeSessionId {
+    private const val BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"
+    private val AGENT_ID_REGEX = Regex("^[a-z0-9_-]{1,64}$")
+    private val TOKEN_REGEX = Regex("^[a-z2-7]{26}$")
+
+    fun generate(agentId: String = "main"): String {
+        val clean = agentId.trim().lowercase()
+        require(AGENT_ID_REGEX.matches(clean)) { "invalid agent_id: $agentId" }
+        val bytes = PlatformCrypto.randomBytes(26)
+        val token = buildString(26) {
+            for (b in bytes) {
+                append(BASE32_ALPHABET[b.toInt() and 0x1F])
+            }
+        }
+        return "$clean/app/$token"
+    }
+
+    fun isValid(sessionId: String): Boolean {
+        val parts = sessionId.split('/')
+        return parts.size == 3 &&
+            AGENT_ID_REGEX.matches(parts[0]) &&
+            parts[1] == "app" &&
+            TOKEN_REGEX.matches(parts[2])
+    }
+}

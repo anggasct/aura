@@ -1,0 +1,310 @@
+package dev.aura.mobile.domain
+
+import dev.aura.mobile.crypto.AuraCrypto
+import dev.aura.mobile.crypto.HexCodec
+import dev.aura.mobile.crypto.PairingUri
+import dev.aura.mobile.crypto.PlatformCrypto
+import dev.aura.mobile.network.AuraApiClient
+import dev.aura.mobile.network.AuraRealtimeClient
+import dev.aura.mobile.protocol.AppApiException
+import dev.aura.mobile.protocol.ApprovalCardView
+import dev.aura.mobile.protocol.PairRedeemRequest
+import dev.aura.mobile.protocol.ResolveApprovalRequest
+import dev.aura.mobile.protocol.ResolveApprovalResponse
+import dev.aura.mobile.protocol.SendMessageRequest
+import dev.aura.mobile.protocol.UnlockProof
+import dev.aura.mobile.security.HardwareKeyStore
+import dev.aura.mobile.security.PairedDeviceState
+import dev.aura.mobile.security.SecureCredentialStore
+import dev.aura.mobile.storage.AuraLocalStore
+import dev.aura.mobile.storage.OutboxMessage
+import dev.aura.mobile.storage.OutboxState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+data class VerifiedPairingServer(
+    val uri: PairingUri,
+    val serverFingerprint: String,
+    val canonicalBaseUrl: String,
+)
+
+data class PendingPairingRequest(
+    val server: VerifiedPairingServer,
+    val requestId: String,
+    val pollToken: String,
+    val expiresAt: String,
+    val deviceName: String,
+    val publicKeyAlg: String,
+)
+
+class PairingCoordinator(
+    private val api: AuraApiClient,
+    private val hardwareKeyStore: HardwareKeyStore,
+    private val credentialStore: SecureCredentialStore,
+) {
+    suspend fun verifyServerFromUri(rawUri: String): VerifiedPairingServer {
+        val parsed = PairingUri.parse(rawUri)
+        val nonce = AuraCrypto.generateChallengeNonceHex(16)
+        val proof = api.getIdentity(parsed.serverUrl, nonce)
+        AuraCrypto.verifyIdentityProof(
+            proof = proof,
+            expectedNonceHex = nonce,
+            expectedFingerprint = parsed.serverFingerprint,
+            expectedBaseUrl = parsed.serverUrl,
+        )
+        return VerifiedPairingServer(
+            uri = parsed,
+            serverFingerprint = parsed.serverFingerprint,
+            canonicalBaseUrl = parsed.serverUrl,
+        )
+    }
+
+    suspend fun redeem(
+        server: VerifiedPairingServer,
+        deviceName: String,
+        platform: String,
+        requestedCapabilities: List<String> = listOf("chat", "approvals", "notifications", "voice"),
+    ): PendingPairingRequest {
+        val key = hardwareKeyStore.ensureUnlockKeyPair()
+        val resp = api.redeemPairing(
+            baseUrl = server.canonicalBaseUrl,
+            request = PairRedeemRequest(
+                setupCode = server.uri.setupCode,
+                deviceName = deviceName.trim(),
+                platform = platform,
+                publicKeyAlg = key.algorithm,
+                publicKeyB64 = key.publicKeyB64,
+                requestedCapabilities = requestedCapabilities,
+            ),
+        )
+        return PendingPairingRequest(
+            server = server,
+            requestId = resp.requestId,
+            pollToken = resp.pollToken,
+            expiresAt = resp.expiresAt,
+            deviceName = deviceName.trim(),
+            publicKeyAlg = key.algorithm,
+        )
+    }
+
+    suspend fun pollOnce(pending: PendingPairingRequest): PairPollOutcome {
+        val status = api.pollPairingStatus(
+            baseUrl = pending.server.canonicalBaseUrl,
+            requestId = pending.requestId,
+            pollToken = pending.pollToken,
+        )
+        return when (status.state) {
+            "pending" -> PairPollOutcome.Pending
+            "approved" -> {
+                val deviceId = status.deviceId
+                    ?: throw IllegalStateException("approved pairing missing device_id")
+                val credential = status.credential
+                    ?: throw IllegalStateException("approved pairing missing credential")
+                val state = PairedDeviceState(
+                    baseUrl = pending.server.canonicalBaseUrl,
+                    serverFingerprint = pending.server.serverFingerprint,
+                    deviceId = deviceId,
+                    credential = credential,
+                    deviceName = pending.deviceName,
+                    publicKeyAlg = pending.publicKeyAlg,
+                )
+                credentialStore.save(state)
+                PairPollOutcome.Approved(state)
+            }
+            "rejected" -> PairPollOutcome.Rejected
+            "expired" -> PairPollOutcome.Expired
+            else -> PairPollOutcome.Pending
+        }
+    }
+
+    suspend fun pollUntilSettled(
+        pending: PendingPairingRequest,
+        intervalMs: Long = 2_000L,
+        maxAttempts: Int = 180,
+    ): PairPollOutcome {
+        repeat(maxAttempts) {
+            val outcome = pollOnce(pending)
+            if (outcome !is PairPollOutcome.Pending) return outcome
+            delay(intervalMs)
+        }
+        return PairPollOutcome.Expired
+    }
+}
+
+sealed interface PairPollOutcome {
+    data object Pending : PairPollOutcome
+    data class Approved(val state: PairedDeviceState) : PairPollOutcome
+    data object Rejected : PairPollOutcome
+    data object Expired : PairPollOutcome
+}
+
+class OutboxCoordinator(
+    private val api: AuraApiClient,
+    private val localStore: AuraLocalStore,
+    private val credentialStore: SecureCredentialStore,
+    private val nowMs: () -> Long,
+) {
+    private val flushMutex = Mutex()
+
+    suspend fun enqueue(
+        sessionId: String,
+        text: String,
+        attachmentIds: List<String> = emptyList(),
+        tierHint: String? = null,
+    ): OutboxMessage {
+        val key = "msg_${HexCodec.encodeLower(PlatformCrypto.randomBytes(16))}"
+        val message = OutboxMessage(
+            idempotencyKey = key,
+            sessionId = sessionId,
+            text = text,
+            attachmentIds = attachmentIds,
+            tierHint = tierHint,
+            state = OutboxState.QUEUED,
+            attempts = 0,
+            createdAtMs = nowMs(),
+        )
+        localStore.enqueueOutbox(message)
+        return message
+    }
+
+    suspend fun flushAll(): Int = flushMutex.withLock {
+        val paired = credentialStore.load() ?: return@withLock 0
+        val pending = localStore.listPendingOutbox()
+        var sentCount = 0
+        for (item in pending) {
+            val nextAttempts = item.attempts + 1
+            localStore.markOutboxState(item.idempotencyKey, OutboxState.SENDING, nextAttempts)
+            try {
+                api.sendMessage(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    sessionId = item.sessionId,
+                    request = SendMessageRequest(
+                        text = item.text.ifBlank { null },
+                        attachmentIds = item.attachmentIds.ifEmpty { null },
+                        tierHint = item.tierHint,
+                    ),
+                    idempotencyKey = item.idempotencyKey,
+                )
+                localStore.markOutboxState(item.idempotencyKey, OutboxState.SENT, nextAttempts)
+                sentCount++
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    throw e
+                }
+                val terminal = e.statusCode in 400..499 && e.statusCode != 429
+                localStore.markOutboxState(
+                    idempotencyKey = item.idempotencyKey,
+                    state = if (terminal) OutboxState.FAILED else OutboxState.QUEUED,
+                    attempts = nextAttempts,
+                    lastError = e.message,
+                )
+                if (!terminal) break
+            } catch (e: Exception) {
+                localStore.markOutboxState(
+                    idempotencyKey = item.idempotencyKey,
+                    state = OutboxState.QUEUED,
+                    attempts = nextAttempts,
+                    lastError = e.message,
+                )
+                break
+            }
+        }
+        sentCount
+    }
+}
+
+class ApprovalCoordinator(
+    private val api: AuraApiClient,
+    private val hardwareKeyStore: HardwareKeyStore,
+    private val credentialStore: SecureCredentialStore,
+    private val localStore: AuraLocalStore,
+) {
+    suspend fun loadDetail(tokenId: String): ApprovalCardView {
+        val paired = requireNotNull(credentialStore.load()) { "device not paired" }
+        val detail = api.getApproval(paired.baseUrl, paired.credential, tokenId)
+        localStore.upsertApproval(detail)
+        return detail
+    }
+
+    suspend fun reject(card: ApprovalCardView): ResolveApprovalResponse {
+        val paired = requireNotNull(credentialStore.load()) { "device not paired" }
+        val response = api.resolveApproval(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            tokenId = card.tokenId,
+            request = ResolveApprovalRequest(
+                action = "reject",
+                argumentsDigest = card.argumentsDigest,
+                previewDigest = card.previewDigest.ifBlank { null },
+                unlockProof = null,
+            ),
+        )
+        localStore.upsertApproval(card.copy(state = "resolved", decision = response.decision))
+        return response
+    }
+
+    suspend fun approve(
+        card: ApprovalCardView,
+        action: String = "approve",
+    ): ResolveApprovalResponse {
+        require(action == "approve" || action == "allow_standing" || action == "allow_scoped") {
+            "unsupported approval action: $action"
+        }
+        val paired = requireNotNull(credentialStore.load()) { "device not paired" }
+        val unlockProof = if (card.unlockRequired) {
+            val challenge = api.createApprovalChallenge(paired.baseUrl, paired.credential, card.tokenId)
+            val canonicalBytes = AuraCrypto.buildApprovalUnlockMessage(
+                tokenId = challenge.tokenId,
+                deviceId = challenge.deviceId,
+                argumentsDigest = challenge.argumentsDigest,
+                previewDigest = challenge.previewDigest,
+                nonce = challenge.nonce,
+                action = action,
+            )
+            val sig = hardwareKeyStore.signApprovalUnlock(
+                canonicalMessage = canonicalBytes,
+                promptTitle = "Approve ${card.toolName.ifBlank { "Operation" }}",
+                promptSubtitle = "Verify hardware unlock proof (${card.riskClass})",
+            )
+            UnlockProof(
+                nonce = challenge.nonce,
+                sigFormat = sig.sigFormat,
+                signatureB64 = sig.signatureB64,
+            )
+        } else {
+            null
+        }
+
+        val response = api.resolveApproval(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            tokenId = card.tokenId,
+            request = ResolveApprovalRequest(
+                action = action,
+                argumentsDigest = card.argumentsDigest,
+                previewDigest = card.previewDigest.ifBlank { null },
+                unlockProof = unlockProof,
+            ),
+        )
+        localStore.upsertApproval(card.copy(state = "resolved", decision = response.decision))
+        return response
+    }
+}
+
+class RevocationCoordinator(
+    private val realtime: AuraRealtimeClient,
+    private val localStore: AuraLocalStore,
+    private val credentialStore: SecureCredentialStore,
+    private val hardwareKeyStore: HardwareKeyStore,
+) {
+    private val wipeMutex = Mutex()
+
+    suspend fun wipeOnRevocation() = wipeMutex.withLock {
+        realtime.disconnect()
+        localStore.wipeAll()
+        credentialStore.wipeAll()
+        hardwareKeyStore.deleteUnlockKey()
+    }
+}

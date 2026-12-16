@@ -1,0 +1,379 @@
+package dev.aura.mobile.network
+
+import dev.aura.mobile.crypto.CanonicalBaseUrl
+import dev.aura.mobile.crypto.HexCodec
+import dev.aura.mobile.crypto.PlatformCrypto
+import dev.aura.mobile.protocol.AnswerClarificationRequest
+import dev.aura.mobile.protocol.AnswerClarificationResponse
+import dev.aura.mobile.protocol.ApiErrorEnvelope
+import dev.aura.mobile.protocol.AppApiException
+import dev.aura.mobile.protocol.ApprovalCardView
+import dev.aura.mobile.protocol.ApprovalChallengeResponse
+import dev.aura.mobile.protocol.AttachmentUploadResponse
+import dev.aura.mobile.protocol.AuraWireJson
+import dev.aura.mobile.protocol.CancelTurnResponse
+import dev.aura.mobile.protocol.ClarificationView
+import dev.aura.mobile.protocol.ContinueSessionResponse
+import dev.aura.mobile.protocol.IdentityProof
+import dev.aura.mobile.protocol.ListApprovalsResponse
+import dev.aura.mobile.protocol.ListClarificationsResponse
+import dev.aura.mobile.protocol.ListSessionsResponse
+import dev.aura.mobile.protocol.PairRedeemRequest
+import dev.aura.mobile.protocol.PairRedeemResponse
+import dev.aura.mobile.protocol.PairStatusResponse
+import dev.aura.mobile.protocol.PushRegistrationRequest
+import dev.aura.mobile.protocol.PushRegistrationResponse
+import dev.aura.mobile.protocol.ResolveApprovalRequest
+import dev.aura.mobile.protocol.ResolveApprovalResponse
+import dev.aura.mobile.protocol.RotateResponse
+import dev.aura.mobile.protocol.SendMessageRequest
+import dev.aura.mobile.protocol.SendMessageResponse
+import dev.aura.mobile.protocol.SessionEventsResponse
+import dev.aura.mobile.protocol.SetDeliveryModeRequest
+import dev.aura.mobile.protocol.SetDeliveryModeResponse
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.websocket.WebSockets
+import io.ktor.client.request.delete
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
+import io.ktor.client.request.patch
+import io.ktor.client.request.post
+import io.ktor.client.request.put
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsBytes
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+import io.ktor.serialization.kotlinx.json.json
+
+expect fun createPlatformHttpEngine(): HttpClientEngine
+
+class AuraApiClient(
+    engine: HttpClientEngine = createPlatformHttpEngine(),
+    private val onDeviceRevoked: suspend () -> Unit = {},
+) {
+    companion object {
+        const val MAX_ATTACHMENT_BYTES: Int = 25 * 1024 * 1024
+    }
+
+    internal val httpClient: HttpClient = HttpClient(engine) {
+        install(ContentNegotiation) {
+            json(AuraWireJson)
+        }
+        install(WebSockets)
+        expectSuccess = false
+    }
+
+    fun close() {
+        httpClient.close()
+    }
+
+    suspend fun getIdentity(baseUrl: String, nonceHex: String): IdentityProof {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/identity"
+        val response = httpClient.get(url) {
+            parameter("nonce", nonceHex)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun redeemPairing(baseUrl: String, request: PairRedeemRequest): PairRedeemResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/pair/redeem"
+        val response = httpClient.post(url) {
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(PairRedeemRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun pollPairingStatus(
+        baseUrl: String,
+        requestId: String,
+        pollToken: String,
+    ): PairStatusResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/pair/status/$requestId"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $pollToken")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun rotateCredential(
+        baseUrl: String,
+        credential: String,
+        idempotencyKey: String? = null,
+    ): RotateResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/auth/rotate"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (!idempotencyKey.isNullOrBlank()) {
+                header("Idempotency-Key", idempotencyKey)
+            }
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun registerPush(
+        baseUrl: String,
+        credential: String,
+        request: PushRegistrationRequest,
+    ): PushRegistrationResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/device/push"
+        val response = httpClient.put(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(PushRegistrationRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun unregisterPush(baseUrl: String, credential: String) {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/device/push"
+        val response = httpClient.delete(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+    }
+
+    suspend fun listSessions(
+        baseUrl: String,
+        credential: String,
+        limit: Int = 50,
+        agentId: String? = null,
+        origin: String? = null,
+        cursor: String? = null,
+    ): ListSessionsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            parameter("limit", limit.coerceIn(1, 100))
+            if (!agentId.isNullOrBlank()) parameter("agent_id", agentId)
+            if (!origin.isNullOrBlank()) parameter("origin", origin)
+            if (!cursor.isNullOrBlank()) parameter("cursor", cursor)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun listSessionEvents(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+        afterSeq: Long = 0,
+        limit: Int = 100,
+    ): SessionEventsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$sessionId/events"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (afterSeq > 0) parameter("after_seq", afterSeq)
+            parameter("limit", limit.coerceIn(1, 500))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun continueSession(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+        idempotencyKey: String? = null,
+    ): ContinueSessionResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$sessionId/continue"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (!idempotencyKey.isNullOrBlank()) {
+                header("Idempotency-Key", idempotencyKey)
+            }
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun sendMessage(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+        request: SendMessageRequest,
+        idempotencyKey: String,
+    ): SendMessageResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$sessionId/messages"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            header("Idempotency-Key", idempotencyKey)
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(SendMessageRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun setDeliveryMode(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+        mode: String,
+    ): SetDeliveryModeResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$sessionId/mode"
+        val response = httpClient.patch(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(SetDeliveryModeRequest.serializer(), SetDeliveryModeRequest(mode)))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun cancelTurn(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+    ): CancelTurnResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$sessionId/cancel"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun uploadAttachment(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+        uploadKey: String,
+        filename: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ): AttachmentUploadResponse {
+        require(bytes.isNotEmpty()) { "attachment must not be empty" }
+        require(bytes.size <= MAX_ATTACHMENT_BYTES) {
+            "attachment exceeds $MAX_ATTACHMENT_BYTES byte limit"
+        }
+        val sha256Hex = HexCodec.encodeLower(PlatformCrypto.sha256(bytes))
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/attachments"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            header("X-Aura-Session", sessionId)
+            header("X-Aura-Upload-Key", uploadKey)
+            header("X-Aura-Content-SHA256", sha256Hex)
+            header("X-Aura-Filename", filename)
+            header(HttpHeaders.ContentType, mimeType)
+            setBody(bytes)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun downloadAttachment(
+        baseUrl: String,
+        credential: String,
+        artifactId: String,
+    ): ByteArray {
+        require('/' !in artifactId && artifactId.isNotBlank()) { "invalid artifact_id" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/attachments/$artifactId"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+        return response.bodyAsBytes()
+    }
+
+    suspend fun listApprovals(baseUrl: String, credential: String): ListApprovalsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/approvals"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getApproval(baseUrl: String, credential: String, tokenId: String): ApprovalCardView {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/approvals/$tokenId"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun createApprovalChallenge(
+        baseUrl: String,
+        credential: String,
+        tokenId: String,
+    ): ApprovalChallengeResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/approvals/$tokenId/challenge"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun resolveApproval(
+        baseUrl: String,
+        credential: String,
+        tokenId: String,
+        request: ResolveApprovalRequest,
+    ): ResolveApprovalResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/approvals/$tokenId/resolve"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(ResolveApprovalRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun listClarifications(baseUrl: String, credential: String): ListClarificationsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/clarifications"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getClarification(baseUrl: String, credential: String, tokenId: String): ClarificationView {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/clarifications/$tokenId"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun answerClarification(
+        baseUrl: String,
+        credential: String,
+        tokenId: String,
+        request: AnswerClarificationRequest,
+    ): AnswerClarificationResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/clarifications/$tokenId/answer"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(AnswerClarificationRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    private suspend inline fun <reified T> decodeOrThrow(response: HttpResponse): T {
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+        val body = response.bodyAsText()
+        return AuraWireJson.decodeFromString(body)
+    }
+
+    private suspend fun throwParsedError(response: HttpResponse): Nothing {
+        val status = response.status.value
+        val raw = runCatching { response.bodyAsText() }.getOrDefault("")
+        val parsed = runCatching {
+            AuraWireJson.decodeFromString<ApiErrorEnvelope>(raw)
+        }.getOrNull()
+        val code = parsed?.error?.code ?: "http_$status"
+        val msg = parsed?.error?.message ?: raw.ifBlank { "HTTP $status" }
+        val ex = AppApiException(statusCode = status, errorCode = code, message = msg)
+        if (ex.isRevokedOrExpired) {
+            onDeviceRevoked()
+        }
+        throw ex
+    }
+}
