@@ -1,0 +1,70 @@
+package dev.aura.mobile.security
+
+import kotlinx.serialization.Serializable
+
+data class DevicePublicKey(
+    val algorithm: String,
+    val publicKeyB64: String,
+)
+
+data class UnlockSignature(
+    val sigFormat: String,
+    val signatureB64: String,
+)
+
+class BiometricCancelledException(message: String) : Exception(message)
+
+interface HardwareKeyStore {
+    suspend fun ensureUnlockKeyPair(): DevicePublicKey
+    suspend fun signApprovalUnlock(
+        canonicalMessage: ByteArray,
+        promptTitle: String,
+        promptSubtitle: String,
+    ): UnlockSignature
+    suspend fun deleteUnlockKey()
+}
+
+@Serializable
+enum class AuraPalette {
+    MONOCHROME,
+    STONE,
+    PINE,
+}
+
+@Serializable
+enum class AuraThemeMode {
+    SYSTEM,
+    DARK,
+    LIGHT,
+}
+
+@Serializable
+data class PairedDeviceState(
+    val baseUrl: String,
+    val serverFingerprint: String,
+    val deviceId: String,
+    val credential: String,
+    val deviceName: String,
+    val publicKeyAlg: String,
+    val hubEpoch: String = "",
+    val lastWsSeq: Long = 0,
+    val appLockEnabled: Boolean = false,
+    val pushProvider: String? = null,
+    val pushTarget: String? = null,
+    val palette: AuraPalette = AuraPalette.MONOCHROME,
+    val themeMode: AuraThemeMode = AuraThemeMode.SYSTEM,
+    val quietHoursEnabled: Boolean = true,
+)
+
+interface SecureCredentialStore {
+    suspend fun load(): PairedDeviceState?
+    suspend fun save(state: PairedDeviceState)
+    suspend fun updateCursor(hubEpoch: String, lastWsSeq: Long)
+    suspend fun updatePreferences(
+        appLockEnabled: Boolean? = null,
+        palette: AuraPalette? = null,
+        themeMode: AuraThemeMode? = null,
+        quietHoursEnabled: Boolean? = null,
+    )
+    suspend fun wipeAll()
+}

@@ -1,0 +1,148 @@
+package dev.aura.mobile.crypto
+
+data class PairingUri(
+    val version: Int,
+    val setupCode: String,
+    val serverFingerprint: String,
+    val serverUrl: String,
+) {
+    companion object {
+        private val SETUP_CODE_REGEX = Regex("^[a-z2-7]{8}-[a-z2-7]{16}$")
+        private val FINGERPRINT_REGEX = Regex("^sha256:[0-9a-f]{64}$")
+
+        fun parse(raw: String): PairingUri {
+            val trimmed = raw.trim()
+            require(trimmed.startsWith("aura://pair?")) { "pairing URI must start with aura://pair?" }
+            val query = trimmed.substringAfter("aura://pair?")
+            require(!query.contains('#')) { "pairing URI must not contain a fragment" }
+
+            val params = LinkedHashMap<String, String>()
+            for (segment in query.split('&')) {
+                if (segment.isEmpty()) continue
+                val eq = segment.indexOf('=')
+                require(eq > 0) { "malformed query parameter" }
+                val key = percentDecode(segment.substring(0, eq))
+                val value = percentDecode(segment.substring(eq + 1))
+                params[key] = value
+            }
+
+            val version = params["v"]?.toIntOrNull()
+                ?: throw IllegalArgumentException("pairing URI missing version")
+            require(version == 1) { "unsupported pairing URI version: $version" }
+
+            val code = params["code"]?.trim()?.lowercase()
+                ?: throw IllegalArgumentException("pairing URI missing setup code")
+            require(SETUP_CODE_REGEX.matches(code)) { "invalid setup code format" }
+
+            val fp = params["fp"]?.trim()?.lowercase()
+                ?: throw IllegalArgumentException("pairing URI missing server fingerprint")
+            require(FINGERPRINT_REGEX.matches(fp)) { "invalid server fingerprint format" }
+
+            val urlRaw = params["url"]?.trim()
+                ?: throw IllegalArgumentException("pairing URI missing server url")
+            val canonicalUrl = CanonicalBaseUrl.normalize(urlRaw)
+
+            return PairingUri(
+                version = version,
+                setupCode = code,
+                serverFingerprint = fp,
+                serverUrl = canonicalUrl,
+            )
+        }
+
+        private fun percentDecode(input: String): String {
+            val bytes = ArrayList<Byte>(input.length)
+            var i = 0
+            while (i < input.length) {
+                val c = input[i]
+                when {
+                    c == '+' -> {
+                        bytes.add(' '.code.toByte())
+                        i++
+                    }
+                    c == '%' && i + 2 < input.length -> {
+                        val hi = hexNibble(input[i + 1])
+                        val lo = hexNibble(input[i + 2])
+                        require(hi >= 0 && lo >= 0) { "invalid percent encoding" }
+                        bytes.add(((hi shl 4) or lo).toByte())
+                        i += 3
+                    }
+                    else -> {
+                        for (b in c.toString().encodeToByteArray()) {
+                            bytes.add(b)
+                        }
+                        i++
+                    }
+                }
+            }
+            return bytes.toByteArray().decodeToString()
+        }
+
+        private fun hexNibble(c: Char): Int = when (c) {
+            in '0'..'9' -> c - '0'
+            in 'a'..'f' -> c - 'a' + 10
+            in 'A'..'F' -> c - 'A' + 10
+            else -> -1
+        }
+    }
+}
+
+object CanonicalBaseUrl {
+    fun normalize(raw: String): String {
+        val trimmed = raw.trim()
+        require(trimmed.isNotEmpty()) { "base URL must not be empty" }
+        require('\u0000' !in trimmed) { "base URL must not contain NUL" }
+        val schemeEnd = trimmed.indexOf("://")
+        require(schemeEnd > 0) { "base URL must include scheme" }
+        val scheme = trimmed.substring(0, schemeEnd).lowercase()
+        require(scheme == "https" || scheme == "http") { "unsupported URL scheme: $scheme" }
+
+        val rest = trimmed.substring(schemeEnd + 3)
+        require('?' !in rest && '#' !in rest) { "base URL must not include query or fragment" }
+
+        val pathStart = rest.indexOf('/')
+        val authority = if (pathStart >= 0) rest.substring(0, pathStart) else rest
+        val rawPath = if (pathStart >= 0) rest.substring(pathStart) else ""
+        require('@' !in authority) { "base URL must not include userinfo" }
+        require(authority.isNotEmpty()) { "base URL must include host" }
+
+        val (host, port) = splitHostPort(authority)
+        require(host.isNotEmpty()) { "base URL must include host" }
+        val lowerHost = host.lowercase()
+        val formattedHost = if (lowerHost.contains(':') && !lowerHost.startsWith('[')) {
+            "[$lowerHost]"
+        } else {
+            lowerHost
+        }
+
+        val normalizedPort = when {
+            port == null -> ""
+            scheme == "https" && port == "443" -> ""
+            scheme == "http" && port == "80" -> ""
+            else -> ":$port"
+        }
+
+        val cleanPath = rawPath.trimEnd('/')
+        return "$scheme://$formattedHost$normalizedPort$cleanPath"
+    }
+
+    private fun splitHostPort(authority: String): Pair<String, String?> {
+        if (authority.startsWith('[')) {
+            val close = authority.indexOf(']')
+            require(close > 1) { "invalid IPv6 host" }
+            val host = authority.substring(0, close + 1)
+            val tail = authority.substring(close + 1)
+            if (tail.isEmpty()) return host to null
+            require(tail.startsWith(':')) { "invalid port delimiter" }
+            val port = tail.substring(1)
+            require(port.all { it.isDigit() } && port.isNotEmpty()) { "invalid port" }
+            return host to port
+        }
+        val colon = authority.lastIndexOf(':')
+        if (colon < 0) return authority to null
+        val host = authority.substring(0, colon)
+        val port = authority.substring(colon + 1)
+        require(port.all { it.isDigit() } && port.isNotEmpty()) { "invalid port" }
+        return host to port
+    }
+}
