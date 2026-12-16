@@ -1,0 +1,260 @@
+package dev.aura.mobile.ui.icons
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.unit.dp
+
+object AuraIcons {
+    private fun strokeIcon(
+        name: String,
+        block: ImageVector.Builder.() -> Unit,
+    ): ImageVector = ImageVector.Builder(
+        name = name,
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply(block).build()
+
+    private val stroke = SolidColor(Color.Black)
+
+    val Menu: ImageVector by lazy {
+        strokeIcon("Menu") {
+            path(stroke = stroke, strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round) {
+                moveTo(4f, 8f)
+                lineTo(20f, 8f)
+                moveTo(4f, 16f)
+                lineTo(16f, 16f)
+            }
+        }
+    }
+
+    val Shield: ImageVector by lazy {
+        strokeIcon("Shield") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 3f)
+                lineTo(19f, 6f)
+                lineTo(19f, 11f)
+                curveTo(19f, 16f, 15.5f, 19.5f, 12f, 21f)
+                curveTo(8.5f, 19.5f, 5f, 16f, 5f, 11f)
+                lineTo(5f, 6f)
+                close()
+            }
+        }
+    }
+
+    val ChevronDown: ImageVector by lazy {
+        strokeIcon("ChevronDown") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(6f, 9f)
+                lineTo(12f, 15f)
+                lineTo(18f, 9f)
+            }
+        }
+    }
+
+    val ChevronLeft: ImageVector by lazy {
+        strokeIcon("ChevronLeft") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(15f, 18f)
+                lineTo(9f, 12f)
+                lineTo(15f, 6f)
+            }
+        }
+    }
+
+    val Close: ImageVector by lazy {
+        strokeIcon("Close") {
+            path(stroke = stroke, strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round) {
+                moveTo(18f, 6f)
+                lineTo(6f, 18f)
+                moveTo(6f, 6f)
+                lineTo(18f, 18f)
+            }
+        }
+    }
+
+    val Plus: ImageVector by lazy {
+        strokeIcon("Plus") {
+            path(stroke = stroke, strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round) {
+                moveTo(12f, 5f)
+                lineTo(12f, 19f)
+                moveTo(5f, 12f)
+                lineTo(19f, 12f)
+            }
+        }
+    }
+
+    val Waveform: ImageVector by lazy {
+        strokeIcon("Waveform") {
+            path(stroke = stroke, strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round) {
+                moveTo(5f, 10f); lineTo(5f, 14f)
+                moveTo(9f, 7f); lineTo(9f, 17f)
+                moveTo(13f, 4f); lineTo(13f, 20f)
+                moveTo(17f, 8f); lineTo(17f, 16f)
+                moveTo(21f, 11f); lineTo(21f, 13f)
+            }
+        }
+    }
+
+    val ArrowUp: ImageVector by lazy {
+        strokeIcon("ArrowUp") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 19f)
+                lineTo(12f, 5f)
+                moveTo(5f, 12f)
+                lineTo(12f, 5f)
+                lineTo(19f, 12f)
+            }
+        }
+    }
+
+    val EditNew: ImageVector by lazy {
+        strokeIcon("EditNew") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 20f)
+                lineTo(20f, 20f)
+                moveTo(16.5f, 3.5f)
+                lineTo(20.5f, 7.5f)
+                lineTo(8f, 20f)
+                lineTo(4f, 20f)
+                lineTo(4f, 16f)
+                close()
+            }
+        }
+    }
+
+    val Search: ImageVector by lazy {
+        strokeIcon("Search") {
+            path(stroke = stroke, strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round) {
+                moveTo(11f, 4f)
+                arcTo(7f, 7f, 0f, true, true, 10.99f, 4f)
+                moveTo(20f, 20f)
+                lineTo(16f, 16f)
+            }
+        }
+    }
+
+    val Settings: ImageVector by lazy {
+        strokeIcon("Settings") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 9f)
+                arcTo(3f, 3f, 0f, true, true, 11.99f, 9f)
+                moveTo(12f, 3f); lineTo(12f, 5f)
+                moveTo(12f, 19f); lineTo(12f, 21f)
+                moveTo(3f, 12f); lineTo(5f, 12f)
+                moveTo(19f, 12f); lineTo(21f, 12f)
+                moveTo(5.6f, 5.6f); lineTo(7.1f, 7.1f)
+                moveTo(16.9f, 16.9f); lineTo(18.4f, 18.4f)
+                moveTo(18.4f, 5.6f); lineTo(16.9f, 7.1f)
+                moveTo(7.1f, 16.9f); lineTo(5.6f, 18.4f)
+            }
+        }
+    }
+
+    val Mic: ImageVector by lazy {
+        strokeIcon("Mic") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 3f)
+                arcTo(3f, 3f, 0f, false, true, 15f, 6f)
+                lineTo(15f, 11f)
+                arcTo(3f, 3f, 0f, false, true, 9f, 11f)
+                lineTo(9f, 6f)
+                arcTo(3f, 3f, 0f, false, true, 12f, 3f)
+                moveTo(5f, 11f)
+                arcTo(7f, 7f, 0f, false, false, 19f, 11f)
+                moveTo(12f, 18f); lineTo(12f, 21f)
+            }
+        }
+    }
+
+    val MicOff: ImageVector by lazy {
+        strokeIcon("MicOff") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(4f, 4f); lineTo(20f, 20f)
+                moveTo(9f, 9f); lineTo(9f, 11f)
+                arcTo(3f, 3f, 0f, false, false, 14.1f, 13.1f)
+                moveTo(15f, 10f); lineTo(15f, 6f)
+                arcTo(3f, 3f, 0f, false, false, 9.6f, 4.2f)
+                moveTo(12f, 18f); lineTo(12f, 21f)
+            }
+        }
+    }
+
+    val Keyboard: ImageVector by lazy {
+        strokeIcon("Keyboard") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(3f, 6f); lineTo(21f, 6f); lineTo(21f, 18f); lineTo(3f, 18f); close()
+                moveTo(7f, 10f); lineTo(7.5f, 10f)
+                moveTo(11f, 10f); lineTo(11.5f, 10f)
+                moveTo(15f, 10f); lineTo(15.5f, 10f)
+                moveTo(8f, 14f); lineTo(16f, 14f)
+            }
+        }
+    }
+
+    val Lock: ImageVector by lazy {
+        strokeIcon("Lock") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(6f, 11f); lineTo(18f, 11f); lineTo(18f, 20f); lineTo(6f, 20f); close()
+                moveTo(8f, 11f); lineTo(8f, 8f)
+                arcTo(4f, 4f, 0f, false, true, 16f, 8f)
+                lineTo(16f, 11f)
+            }
+        }
+    }
+}
