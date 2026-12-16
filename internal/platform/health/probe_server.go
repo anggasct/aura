@@ -51,6 +51,7 @@ func NewProbeServer(opts *ProbeServerOptions) (*ProbeServer, error) {
 		}
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", HealthHandler())
 	mux.HandleFunc("/livez", LivenessHandler(NewLiveness(), opts.Version, nil))
 	mux.HandleFunc("/readyz", ReadinessHandler(readiness, evaluate, opts.Version, nil))
 	mux.HandleFunc("/findings", FindingsHandler(readiness, evaluate, opts.Version, nil))

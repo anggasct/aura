@@ -292,4 +292,17 @@ func writeProbeJSON(w http.ResponseWriter, r *http.Request, status int, body any
 	_, _ = w.Write(encoded)
 }
 
+const healthBody = `{"status":"ok"}`
+
+func HealthHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodHead {
+			return
+		}
+		_, _ = w.Write([]byte(healthBody))
+	}
+}
+
 const ComponentStorage = "storage"
