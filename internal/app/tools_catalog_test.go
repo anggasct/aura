@@ -59,10 +59,10 @@ func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
 
 func TestStaticCatalogIgnoresTheCapabilitySet(t *testing.T) {
 	t.Parallel()
-	if got, want := len(definitionNames()), 49; got != want {
+	if got, want := len(definitionNames()), 50; got != want {
 		t.Fatalf("definitionNames() = %d names, want %d", got, want)
 	}
-	if got, want := len(catalogDefinitions()), 49; got != want {
+	if got, want := len(catalogDefinitions()), 50; got != want {
 		t.Fatalf("catalogDefinitions() = %d entries, want %d", got, want)
 	}
 }

@@ -11,13 +11,14 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
-var validTools = []string{"read_file", "write_file", "edit_file", "delete_file", "move_file", "list_dir", "grep_search", "find_files", "exec", "web_fetch", "web_search", "todo_update", "plan_submit", "plan_step", auratools.OperationSearchToolName}
+var validTools = []string{"read_file", "write_file", "edit_file", "multi_edit", "delete_file", "move_file", "list_dir", "grep_search", "find_files", "exec", "web_fetch", "web_search", "todo_update", "plan_submit", "plan_step", auratools.OperationSearchToolName}
 
 var validToolCatalog = []auratools.Definition{
 	{Name: auratools.OperationSearchToolName, Version: auratools.Version},
 	{Name: "read_file", Version: auratools.Version},
 	{Name: "write_file", Version: auratools.Version, Effectful: true, StateChanging: true},
 	{Name: "edit_file", Version: auratools.Version, Effectful: true, StateChanging: true},
+	{Name: "multi_edit", Version: auratools.Version, Effectful: true, StateChanging: true},
 	{Name: "delete_file", Version: auratools.Version, RequiresApproval: true, Effectful: true, StateChanging: true},
 	{Name: "move_file", Version: auratools.Version, Effectful: true, StateChanging: true},
 	{Name: "list_dir", Version: auratools.Version},
@@ -291,7 +292,7 @@ func TestOverrideReplacesBuiltinWithoutDuplicates(t *testing.T) {
 	if engineer.ModelRoute != "auxiliary" {
 		t.Errorf("model route = %q, want auxiliary", engineer.ModelRoute)
 	}
-	if !slices.Equal(engineer.Tools, []string{"read_file", "write_file", "edit_file", "delete_file", "move_file", "list_dir", "grep_search", "find_files", "exec", "todo_update", "plan_submit", "plan_step"}) {
+	if !slices.Equal(engineer.Tools, []string{"read_file", "write_file", "edit_file", "multi_edit", "delete_file", "move_file", "list_dir", "grep_search", "find_files", "exec", "todo_update", "plan_submit", "plan_step"}) {
 		t.Errorf("tools = %v, want the retained builtin defaults on omitted field", engineer.Tools)
 	}
 	ids := make([]string, 0, len(definitions))

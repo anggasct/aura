@@ -16,6 +16,12 @@ type editResult struct {
 	BytesWritten int    `json:"bytes_written"`
 }
 
+type multiEditResult struct {
+	Files             []editResult `json:"files"`
+	TotalEdits        int          `json:"total_edits"`
+	TotalReplacements int          `json:"total_replacements"`
+}
+
 type deleteResult struct {
 	Path    string `json:"path"`
 	Deleted bool   `json:"deleted"`

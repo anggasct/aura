@@ -16,8 +16,8 @@ import (
 func TestFilesystemToolsMatchBuiltinCatalog(t *testing.T) {
 	definitions := ToolDefinitions()
 	rules := ToolRules()
-	if len(definitions) != 9 {
-		t.Fatalf("ToolDefinitions() count = %d, want 9", len(definitions))
+	if len(definitions) != 10 {
+		t.Fatalf("ToolDefinitions() count = %d, want 10", len(definitions))
 	}
 	if len(rules) != len(definitions) {
 		t.Fatalf("ToolRules() count = %d, want %d", len(rules), len(definitions))
@@ -75,6 +75,14 @@ func TestFilesystemToolsMatchBuiltinCatalog(t *testing.T) {
 			{name: "missing replacement", raw: `{"path":"a.go","target":"x"}`, ok: false},
 			{name: "non-string replacement", raw: `{"path":"a.go","target":"x","replacement":42}`, ok: false},
 			{name: "unknown key", raw: `{"path":"a.go","target":"x","replacement":"y","extra":1}`, ok: false},
+		},
+		MultiEditToolName: {
+			{name: "valid single edit", raw: `{"edits":[{"path":"a.go","target":"old","replacement":"new"}]}`, ok: true},
+			{name: "valid multiple edits", raw: `{"edits":[{"path":"a.go","target":"old","replacement":"new"},{"path":"b.go","target":"x","replacement":"","replace_all":true}]}`, ok: true},
+			{name: "empty edits", raw: `{"edits":[]}`, ok: false},
+			{name: "missing edits", raw: `{}`, ok: false},
+			{name: "unknown top-level key", raw: `{"edits":[{"path":"a.go","target":"x","replacement":"y"}],"extra":1}`, ok: false},
+			{name: "invalid entry missing replacement", raw: `{"edits":[{"path":"a.go","target":"x"}]}`, ok: false},
 		},
 		DeleteFileToolName: {
 			{name: "valid minimal", raw: `{"path":"obsolete.txt"}`, ok: true},

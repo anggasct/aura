@@ -89,7 +89,13 @@ func TestFilesystemRejectsTraversalSpellings(t *testing.T) {
 	}
 	for name, adapter := range adapters {
 		for _, path := range paths {
-			var request = fsRequest(t, map[string]any{"path": path})
+			var payload map[string]any
+			if name == MultiEditToolName+"@v1" {
+				payload = map[string]any{"edits": []map[string]any{{"path": path, "target": "x", "replacement": "y"}}}
+			} else {
+				payload = map[string]any{"path": path}
+			}
+			request := fsRequest(t, payload)
 			_, err := adapter(context.Background(), request, approvalConstraints())
 			if class := classOf(err); class != toolbroker.ResultPolicyDenied {
 				t.Errorf("%s %q class = %q, err = %v", name, path, class, err)
