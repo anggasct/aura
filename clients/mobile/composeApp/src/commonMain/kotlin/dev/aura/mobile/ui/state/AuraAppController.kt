@@ -27,6 +27,7 @@ import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TranscriptPayload
 import dev.aura.mobile.protocol.TurnEvent
+import dev.aura.mobile.protocol.asStringOrNull
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
 import dev.aura.mobile.security.PairedDeviceState
@@ -40,9 +41,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.jsonPrimitive
 
 enum class AppRoute {
     LOADING,
@@ -849,16 +848,16 @@ class AuraAppController(
                         _state.update { it.copy(turnRunning = true, streamingBuffer = "") }
                     }
                     "model.delta" -> if (isCurrent) {
-                        val delta = (frame.payload as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
-                            ?: (frame.payload as? JsonObject)?.get("delta")?.jsonPrimitive?.contentOrNull
+                        val delta = (frame.payload as? JsonObject)?.get("text").asStringOrNull()
+                            ?: (frame.payload as? JsonObject)?.get("delta").asStringOrNull()
                             ?: ""
                         if (delta.isNotEmpty()) {
                             _state.update { it.copy(turnRunning = true, streamingBuffer = it.streamingBuffer + delta) }
                         }
                     }
                     "tool.started" -> if (isCurrent) {
-                        val name = (frame.payload as? JsonObject)?.get("tool_name")?.jsonPrimitive?.contentOrNull
-                            ?: (frame.payload as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
+                        val name = (frame.payload as? JsonObject)?.get("tool_name").asStringOrNull()
+                            ?: (frame.payload as? JsonObject)?.get("name").asStringOrNull()
                             ?: "tool"
                         _state.update {
                             it.copy(
@@ -868,8 +867,8 @@ class AuraAppController(
                         }
                     }
                     "tool.completed" -> if (isCurrent) {
-                        val name = (frame.payload as? JsonObject)?.get("tool_name")?.jsonPrimitive?.contentOrNull
-                            ?: (frame.payload as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
+                        val name = (frame.payload as? JsonObject)?.get("tool_name").asStringOrNull()
+                            ?: (frame.payload as? JsonObject)?.get("name").asStringOrNull()
                             ?: "tool"
                         _state.update { st ->
                             st.copy(

@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import dev.aura.mobile.android.AndroidAppLock
+import dev.aura.mobile.android.AndroidCrashReporter
 import dev.aura.mobile.android.AndroidPushNotifications
 import dev.aura.mobile.android.AndroidQrScannerView
 import dev.aura.mobile.android.AndroidVoicePlayer
@@ -114,6 +115,7 @@ class MainActivity : FragmentActivity() {
         val pairUri = extractPairUri(intent)
         controller.start(deepLinkPairUri = pairUri)
         dispatchNotificationDeepLink(intent)
+        val previousCrash = AndroidCrashReporter.readLastCrash(applicationContext)
 
         setContent {
             AuraAppRoot(
@@ -140,6 +142,8 @@ class MainActivity : FragmentActivity() {
                         if (!active) voicePlayer.stopAndFlush()
                     }
                 },
+                initialCrashReport = previousCrash,
+                onDismissCrashReport = { AndroidCrashReporter.clearLastCrash(applicationContext) },
             )
         }
     }

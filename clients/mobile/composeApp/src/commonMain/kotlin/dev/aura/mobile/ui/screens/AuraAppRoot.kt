@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,9 +35,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
@@ -56,12 +60,15 @@ fun AuraAppRoot(
     onUnlockAppBiometric: () -> Unit,
     onStopVoicePlayback: () -> Unit,
     onVoiceStateChanged: (active: Boolean, muted: Boolean) -> Unit,
+    initialCrashReport: String? = null,
+    onDismissCrashReport: () -> Unit = {},
 ) {
     val state by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var showPersonaSheet by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
+    var crashReport by remember(initialCrashReport) { mutableStateOf(initialCrashReport) }
 
     LaunchedEffect(state.route, state.voiceMuted) {
         onVoiceStateChanged(state.route == AppRoute.VOICE, state.voiceMuted)
@@ -266,6 +273,21 @@ fun AuraAppRoot(
                 )
             }
 
+            val activeCrash = crashReport
+            if (activeCrash != null) {
+                CrashReportSheet(
+                    report = activeCrash,
+                    onCopy = {
+                        onCopyText(activeCrash)
+                        controller.showToast("Crash log copied")
+                    },
+                    onDismiss = {
+                        crashReport = null
+                        onDismissCrashReport()
+                    },
+                )
+            }
+
             if (state.toastMessage != null) {
                 Box(
                     modifier = Modifier
@@ -406,6 +428,91 @@ private fun SimpleSheet(
                         color = c.ink,
                     )
                     Text(desc, style = MaterialTheme.typography.labelMedium, color = c.ink3)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrashReportSheet(
+    report: String,
+    onCopy: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.62f))
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .background(c.bg)
+                .border(1.dp, c.hairlineStrong, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .navigationBarsPadding()
+                .padding(20.dp)
+                .clickable(enabled = false) {},
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Previous crash report", style = MaterialTheme.typography.titleMedium, color = c.danger)
+            Text(
+                text = "Copy this trace and send it to diagnose the crash.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.ink2,
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.surface)
+                    .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(12.dp),
+            ) {
+                Text(
+                    text = report,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = c.ink,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Dismiss", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.primaryBg)
+                        .clickable(onClick = onCopy),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Copy Trace",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.primaryFg,
+                    )
                 }
             }
         }
