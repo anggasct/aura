@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -26,9 +27,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,11 +53,14 @@ fun SettingsScreen(
     onSelectThemeMode: (AuraThemeMode) -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
     onToggleQuietHours: (Boolean) -> Unit,
+    onRegisterUnifiedPush: (String) -> Unit,
+    onUnregisterPush: () -> Unit,
     onRotateCredential: () -> Unit,
     onSignOutAndWipe: () -> Unit,
 ) {
     val c = LocalAuraColors.current
     val paired = state.paired
+    var pushUrl by remember(paired?.pushTarget) { mutableStateOf(paired?.pushTarget.orEmpty()) }
 
     Column(
         modifier = Modifier
@@ -167,6 +176,70 @@ fun SettingsScreen(
                         )
                     },
                 )
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Content-Free Push (UnifiedPush)", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                            Text(
+                                text = if (!paired?.pushTarget.isNullOrBlank()) {
+                                    "Registered · ${paired?.pushProvider ?: "unifiedpush"}"
+                                } else {
+                                    "Zero message text leaves Aura; paste your ntfy / UnifiedPush HTTPS URL"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (!paired?.pushTarget.isNullOrBlank()) c.ok else c.ink3,
+                            )
+                        }
+                        if (!paired?.pushTarget.isNullOrBlank()) {
+                            Text(
+                                text = "Disable",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = c.danger,
+                                modifier = Modifier.clickable(onClick = onUnregisterPush).padding(4.dp),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.surface)
+                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (pushUrl.isEmpty()) {
+                                Text("https://ntfy.example.com/aura-wakeup", fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = c.ink3)
+                            }
+                            BasicTextField(
+                                value = pushUrl,
+                                onValueChange = { pushUrl = it },
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = c.ink),
+                                cursorBrush = SolidColor(c.ink),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Text(
+                            text = "Save",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (pushUrl.startsWith("https://")) c.ink else c.ink3,
+                            modifier = Modifier.clickable(enabled = pushUrl.startsWith("https://")) {
+                                onRegisterUnifiedPush(pushUrl.trim())
+                            },
+                        )
+                    }
+                }
+                HorizontalDivider(color = c.hairline)
                 SettingsRow(
                     title = "Rotate Device Credential",
                     subtitle = "Issues a fresh bearer token with grace window",

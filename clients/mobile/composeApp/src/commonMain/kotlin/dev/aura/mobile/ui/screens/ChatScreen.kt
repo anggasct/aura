@@ -7,9 +7,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,9 +19,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -52,10 +53,13 @@ import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.storage.OutboxMessage
+import dev.aura.mobile.ui.components.MarkdownContent
+import dev.aura.mobile.ui.components.PlatformImagePreview
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ActiveToolActivity
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.theme.LocalAuraColors
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -73,8 +77,12 @@ fun ChatScreen(
     onCancelTurn: () -> Unit,
     onContinueCrossChannel: () -> Unit,
     onInspectApproval: (String) -> Unit,
-    onAnswerClarification: (ClarificationView, String, String, String) -> Unit,
+    onAnswerClarificationSelected: (ClarificationView, String, String, List<String>) -> Unit,
+    onAnswerClarificationFreeText: (ClarificationView, String) -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    onLoadAttachmentPreview: (String) -> Unit,
+    onCopyText: (String) -> Unit,
+    onShareText: (String) -> Unit,
 ) {
     val c = LocalAuraColors.current
     var draft by remember { mutableStateOf("") }
@@ -232,8 +240,25 @@ fun ChatScreen(
                 }
             }
 
-            items(items = state.events, key = { "${it.sessionId}:${it.sequence}:${it.id}" }) { ev ->
-                EventItem(event = ev)
+            itemsIndexed(
+                items = state.events,
+                key = { _, ev -> "${ev.sessionId}:${ev.sequence}:${ev.id}" },
+            ) { idx, ev ->
+                val precedingUserText = remember(state.events, idx) {
+                    state.events.take(idx).lastOrNull { isUserEvent(it) }?.let { extractEventText(it) }
+                }
+                EventItem(
+                    event = ev,
+                    attachmentPreviews = state.attachmentPreviews,
+                    onLoadAttachmentPreview = onLoadAttachmentPreview,
+                    onCopyText = onCopyText,
+                    onShareText = onShareText,
+                    onRetry = if (!state.isReadOnlyCrossChannel && !precedingUserText.isNullOrBlank()) {
+                        { onSendMessage(precedingUserText) }
+                    } else {
+                        null
+                    },
+                )
             }
 
             items(items = state.outbox, key = { it.idempotencyKey }) { item ->
@@ -242,10 +267,9 @@ fun ChatScreen(
 
             if (state.streamingBuffer.isNotBlank()) {
                 item(key = "streaming") {
-                    Text(
+                    MarkdownContent(
                         text = state.streamingBuffer,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = c.ink,
+                        onCopyCode = onCopyText,
                     )
                 }
             }
@@ -266,7 +290,11 @@ fun ChatScreen(
             }
 
             items(items = sessionClarifications, key = { "clr:${it.tokenId}" }) { cl ->
-                InlineClarificationBlock(card = cl, onAnswer = onAnswerClarification)
+                InlineClarificationBlock(
+                    card = cl,
+                    onSubmitSelected = onAnswerClarificationSelected,
+                    onSubmitFreeText = onAnswerClarificationFreeText,
+                )
             }
         }
 
@@ -436,30 +464,118 @@ private fun StripBanner(
 }
 
 @Composable
-private fun EventItem(event: TurnEvent) {
+private fun EventItem(
+    event: TurnEvent,
+    attachmentPreviews: Map<String, ByteArray>,
+    onLoadAttachmentPreview: (String) -> Unit,
+    onCopyText: (String) -> Unit,
+    onShareText: (String) -> Unit,
+    onRetry: (() -> Unit)?,
+) {
     val c = LocalAuraColors.current
     val text = extractEventText(event)
-    if (text.isBlank()) return
-    val isUser = event.author.equals("user", ignoreCase = true) ||
-        event.author.equals("owner", ignoreCase = true) ||
-        event.kind == "turn.accepted"
+    val imageArtifacts = remember(event.payload) { extractImageArtifactIds(event) }
+    if (text.isBlank() && imageArtifacts.isEmpty()) return
+
+    val isUser = isUserEvent(event)
 
     if (isUser) {
-        Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 310.dp)
-                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 5.dp))
-                    .background(c.bubbleUser)
-                    .padding(horizontal = 15.dp, vertical = 11.dp),
-            ) {
-                Text(text = text, style = MaterialTheme.typography.bodyLarge, color = c.ink)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            imageArtifacts.forEach { artifactId ->
+                LaunchedEffect(artifactId) { onLoadAttachmentPreview(artifactId) }
+                val bytes = attachmentPreviews[artifactId]
+                if (bytes != null) {
+                    PlatformImagePreview(
+                        bytes = bytes,
+                        contentDescription = "Attachment",
+                        modifier = Modifier
+                            .widthIn(max = 240.dp)
+                            .height(160.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.dp, c.hairline, RoundedCornerShape(14.dp)),
+                    )
+                }
+            }
+            if (text.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 310.dp)
+                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 5.dp))
+                        .background(c.bubbleUser)
+                        .padding(horizontal = 15.dp, vertical = 11.dp),
+                ) {
+                    Text(text = text, style = MaterialTheme.typography.bodyLarge, color = c.ink)
+                }
             }
         }
     } else {
-        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(text = text, style = MaterialTheme.typography.bodyLarge, color = c.ink)
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            imageArtifacts.forEach { artifactId ->
+                LaunchedEffect(artifactId) { onLoadAttachmentPreview(artifactId) }
+                val bytes = attachmentPreviews[artifactId]
+                if (bytes != null) {
+                    PlatformImagePreview(
+                        bytes = bytes,
+                        contentDescription = "Attachment",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, c.hairline, RoundedCornerShape(12.dp)),
+                    )
+                }
+            }
+            if (text.isNotBlank()) {
+                MarkdownContent(text = text, onCopyCode = onCopyText)
+                Row(
+                    modifier = Modifier.padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    QuietMessageAction(
+                        icon = AuraIcons.Copy,
+                        label = "Copy",
+                        onClick = { onCopyText(text) },
+                    )
+                    QuietMessageAction(
+                        icon = AuraIcons.Share,
+                        label = "Share",
+                        onClick = { onShareText(text) },
+                    )
+                    if (onRetry != null) {
+                        QuietMessageAction(
+                            icon = AuraIcons.Retry,
+                            label = "Retry",
+                            onClick = onRetry,
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun QuietMessageAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 3.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(icon, contentDescription = label, tint = c.ink3, modifier = Modifier.size(13.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = c.ink3)
     }
 }
 
@@ -608,36 +724,133 @@ fun InlineApprovalBlock(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InlineClarificationBlock(
     card: ClarificationView,
-    onAnswer: (ClarificationView, String, String, String) -> Unit,
+    onSubmitSelected: (ClarificationView, String, String, List<String>) -> Unit,
+    onSubmitFreeText: (ClarificationView, String) -> Unit,
 ) {
     val c = LocalAuraColors.current
     val q = card.questions.getOrNull(card.currentIndex) ?: card.questions.firstOrNull() ?: return
+    var selected by remember(card.tokenId, q.id) { mutableStateOf(setOf<String>()) }
+    var showOther by remember(card.tokenId, q.id) { mutableStateOf(card.awaitingFreeText) }
+    var otherText by remember(card.tokenId, q.id) { mutableStateOf("") }
+
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.surface)
+            .border(1.dp, c.hairline, RoundedCornerShape(14.dp))
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(text = q.prompt, style = MaterialTheme.typography.bodyMedium, color = c.ink2)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
+        if (card.questions.size > 1) {
+            Text(
+                text = "Question ${card.currentIndex + 1} of ${card.questions.size}",
+                style = MaterialTheme.typography.labelSmall,
+                color = c.ink3,
+            )
+        }
+        Text(text = q.prompt, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+
+        FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            q.options.take(3).forEach { opt ->
+            q.options.forEach { opt ->
+                val isPicked = opt.label in selected
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(99.dp))
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(99.dp))
-                        .clickable { onAnswer(card, q.id, q.prompt, opt.label) }
+                        .background(if (isPicked) c.primaryBg else c.bg)
+                        .border(1.dp, if (isPicked) c.primaryBg else c.hairlineStrong, RoundedCornerShape(99.dp))
+                        .clickable {
+                            if (q.multiSelect) {
+                                selected = if (isPicked) selected - opt.label else selected + opt.label
+                            } else {
+                                onSubmitSelected(card, q.id, q.prompt, listOf(opt.label))
+                            }
+                        }
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                 ) {
-                    Text(text = opt.label, style = MaterialTheme.typography.labelMedium, color = c.ink)
+                    Text(
+                        text = opt.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isPicked) c.primaryFg else c.ink,
+                    )
                 }
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .border(1.dp, c.hairline, RoundedCornerShape(99.dp))
+                    .clickable { showOther = !showOther }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            ) {
+                Text("Other…", style = MaterialTheme.typography.labelMedium, color = c.ink2)
+            }
+        }
+
+        if (q.multiSelect && selected.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.primaryBg)
+                    .clickable { onSubmitSelected(card, q.id, q.prompt, selected.toList()) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "Submit (${selected.size})",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.primaryFg,
+                )
+            }
+        }
+
+        if (showOther) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.bg)
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    if (otherText.isEmpty()) {
+                        Text("Write custom answer", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
+                    }
+                    BasicTextField(
+                        value = otherText,
+                        onValueChange = { otherText = it },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink),
+                        cursorBrush = SolidColor(c.ink),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Text(
+                    text = "Send",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (otherText.isNotBlank()) c.ink else c.ink3,
+                    modifier = Modifier.clickable(enabled = otherText.isNotBlank()) {
+                        onSubmitFreeText(card, otherText)
+                        otherText = ""
+                    },
+                )
             }
         }
     }
 }
+
+private fun isUserEvent(event: TurnEvent): Boolean =
+    event.author.equals("user", ignoreCase = true) ||
+        event.author.equals("owner", ignoreCase = true) ||
+        event.kind == "turn.accepted"
 
 private fun extractEventText(event: TurnEvent): String {
     val obj = event.payload as? JsonObject ?: return ""
@@ -646,4 +859,22 @@ private fun extractEventText(event: TurnEvent): String {
         ?: obj["message"]?.jsonPrimitive?.contentOrNull
         ?: obj["input_text"]?.jsonPrimitive?.contentOrNull
         ?: ""
+}
+
+private fun extractImageArtifactIds(event: TurnEvent): List<String> {
+    val obj = event.payload as? JsonObject ?: return emptyList()
+    val ids = mutableListOf<String>()
+    (obj["image"] as? JsonObject)?.get("artifact_id")?.jsonPrimitive?.contentOrNull?.let { ids.add(it) }
+    val parts = obj["parts"] as? JsonArray
+    if (parts != null) {
+        for (p in parts) {
+            val po = p as? JsonObject ?: continue
+            (po["image"] as? JsonObject)?.get("artifact_id")?.jsonPrimitive?.contentOrNull?.let { ids.add(it) }
+            val source = po["source"]?.jsonPrimitive?.contentOrNull
+            if (source == "attachment" && po["image"] != null) {
+                po["detail"]?.jsonPrimitive?.contentOrNull?.let { if (it !in ids) ids.add(it) }
+            }
+        }
+    }
+    return ids.distinct()
 }
