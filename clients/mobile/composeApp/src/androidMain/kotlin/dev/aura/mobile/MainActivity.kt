@@ -1,6 +1,9 @@
 package dev.aura.mobile
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -14,7 +17,9 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import dev.aura.mobile.android.AndroidAppLock
+import dev.aura.mobile.android.AndroidPushNotifications
 import dev.aura.mobile.android.AndroidQrScannerView
+import dev.aura.mobile.android.AndroidVoicePlayer
 import dev.aura.mobile.android.AndroidVoiceRecorder
 import dev.aura.mobile.domain.ApprovalCoordinator
 import dev.aura.mobile.domain.OutboxCoordinator
@@ -37,6 +42,7 @@ class MainActivity : FragmentActivity() {
     private lateinit var apiClient: AuraApiClient
     private lateinit var realtimeClient: AuraRealtimeClient
     private lateinit var voiceRecorder: AndroidVoiceRecorder
+    private lateinit var voicePlayer: AndroidVoicePlayer
 
     private val pickAttachmentLauncher =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -64,10 +70,12 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        AndroidPushNotifications.ensureChannels(applicationContext)
 
         val credentialStore = AndroidSecureCredentialStore(applicationContext)
         val localStore = AndroidEncryptedLocalStore(applicationContext, credentialStore)
         val hardwareKeyStore = AndroidHardwareKeyStore { this }
+        voicePlayer = AndroidVoicePlayer()
 
         lateinit var appController: AuraAppController
         apiClient = AuraApiClient(
@@ -96,6 +104,7 @@ class MainActivity : FragmentActivity() {
             revocationCoordinator = revocation,
             deviceNameProvider = { "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(80) },
             platformName = "android",
+            onOutboundAudioFrame = { frame -> voicePlayer.playFrame(frame) },
         )
         controller = appController
         voiceRecorder = AndroidVoiceRecorder(lifecycleScope) { seq, bytes, eou ->
@@ -104,6 +113,7 @@ class MainActivity : FragmentActivity() {
 
         val pairUri = extractPairUri(intent)
         controller.start(deepLinkPairUri = pairUri)
+        dispatchNotificationDeepLink(intent)
 
         setContent {
             AuraAppRoot(
@@ -111,6 +121,8 @@ class MainActivity : FragmentActivity() {
                 qrScannerSlot = { onScanned -> AndroidQrScannerView(onScanned = onScanned) },
                 onPickPhoto = { pickAttachmentLauncher.launch("image/*") },
                 onPickFile = { pickAttachmentLauncher.launch("*/*") },
+                onCopyText = { text -> copyToClipboard(text) },
+                onShareText = { text -> sharePlainText(text) },
                 onRequestPushPermission = { requestNotificationsPermissionIfNeeded() },
                 onUnlockAppBiometric = {
                     AndroidAppLock.authenticate(
@@ -119,11 +131,13 @@ class MainActivity : FragmentActivity() {
                         onError = { msg -> controller.showToast(msg) },
                     )
                 },
+                onStopVoicePlayback = { voicePlayer.stopAndFlush() },
                 onVoiceStateChanged = { active, muted ->
                     if (active && !muted) {
                         ensureMicAndStartVoice()
                     } else {
                         voiceRecorder.stop()
+                        if (!active) voicePlayer.stopAndFlush()
                     }
                 },
             )
@@ -136,10 +150,12 @@ class MainActivity : FragmentActivity() {
         if (!pairUri.isNullOrBlank()) {
             controller.verifyPairingUri(pairUri)
         }
+        dispatchNotificationDeepLink(intent)
     }
 
     override fun onDestroy() {
         voiceRecorder.stop()
+        voicePlayer.release()
         realtimeClient.disconnect()
         apiClient.close()
         super.onDestroy()
@@ -148,6 +164,25 @@ class MainActivity : FragmentActivity() {
     private fun extractPairUri(intent: Intent?): String? {
         val data = intent?.dataString ?: return null
         return if (data.startsWith("aura://pair?")) data else null
+    }
+
+    private fun dispatchNotificationDeepLink(intent: Intent?) {
+        val eventType = intent?.getStringExtra(AndroidPushNotifications.EXTRA_EVENT_TYPE) ?: return
+        val refId = intent.getStringExtra(AndroidPushNotifications.EXTRA_REF_ID).orEmpty()
+        controller.handleDeepLink(eventType, refId)
+    }
+
+    private fun copyToClipboard(text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText("Aura", text))
+    }
+
+    private fun sharePlainText(text: String) {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        startActivity(Intent.createChooser(sendIntent, "Share from Aura"))
     }
 
     private fun requestNotificationsPermissionIfNeeded() {

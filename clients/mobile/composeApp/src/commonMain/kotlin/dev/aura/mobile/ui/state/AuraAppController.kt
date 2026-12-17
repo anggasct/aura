@@ -87,6 +87,7 @@ data class AuraUiState(
     val events: List<TurnEvent> = emptyList(),
     val outbox: List<OutboxMessage> = emptyList(),
     val pendingAttachments: List<PendingAttachment> = emptyList(),
+    val attachmentPreviews: Map<String, ByteArray> = emptyMap(),
 
     val approvals: List<ApprovalCardView> = emptyList(),
     val clarifications: List<ClarificationView> = emptyList(),
@@ -124,6 +125,7 @@ class AuraAppController(
     private val revocationCoordinator: RevocationCoordinator,
     private val deviceNameProvider: () -> String = { "Android Device" },
     private val platformName: String = "android",
+    private val onOutboundAudioFrame: (BinaryAudioFrame) -> Unit = {},
 ) {
     private val _state = MutableStateFlow(AuraUiState())
     val state: StateFlow<AuraUiState> = _state.asStateFlow()
@@ -530,6 +532,15 @@ class AuraAppController(
     }
 
     fun answerClarificationOption(card: ClarificationView, questionId: String, prompt: String, optionLabel: String) {
+        answerClarificationSelected(card, questionId, prompt, listOf(optionLabel))
+    }
+
+    fun answerClarificationSelected(
+        card: ClarificationView,
+        questionId: String,
+        prompt: String,
+        selectedLabels: List<String>,
+    ) {
         scope.launch {
             val paired = _state.value.paired ?: return@launch
             try {
@@ -543,7 +554,7 @@ class AuraAppController(
                             ClarificationAnswerEntry(
                                 id = questionId,
                                 prompt = prompt,
-                                selected = listOf(optionLabel),
+                                selected = selectedLabels,
                             ),
                         ),
                     ),
@@ -552,11 +563,98 @@ class AuraAppController(
                 _state.update {
                     it.copy(
                         clarifications = localStore.listClarifications(),
-                        toastMessage = "Answered: $optionLabel",
+                        toastMessage = "Answered: ${selectedLabels.joinToString(", ")}",
                     )
                 }
             } catch (e: Exception) {
                 showToast(e.message ?: "Clarification answer failed")
+            }
+        }
+    }
+
+    fun answerClarificationFreeText(card: ClarificationView, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        scope.launch {
+            val paired = _state.value.paired ?: return@launch
+            try {
+                val resp = api.answerClarification(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    tokenId = card.tokenId,
+                    request = AnswerClarificationRequest(
+                        status = "free_text",
+                        freeText = clean,
+                    ),
+                )
+                localStore.upsertClarification(resp.clarification)
+                _state.update {
+                    it.copy(
+                        clarifications = localStore.listClarifications(),
+                        toastMessage = "Clarification reply sent",
+                    )
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Clarification reply failed")
+            }
+        }
+    }
+
+    fun loadAttachmentPreview(artifactId: String) {
+        if (artifactId.isBlank() || _state.value.attachmentPreviews.containsKey(artifactId)) return
+        scope.launch {
+            val paired = _state.value.paired ?: return@launch
+            runCatching {
+                val bytes = api.downloadAttachment(paired.baseUrl, paired.credential, artifactId)
+                _state.update { st ->
+                    val next = LinkedHashMap<String, ByteArray>(st.attachmentPreviews)
+                    if (next.size >= 24) {
+                        val oldest = next.keys.firstOrNull()
+                        if (oldest != null) next.remove(oldest)
+                    }
+                    next[artifactId] = bytes
+                    st.copy(attachmentPreviews = next)
+                }
+            }
+        }
+    }
+
+    fun handleDeepLink(eventType: String, refId: String) {
+        scope.launch {
+            val paired = _state.value.paired ?: credentialStore.load() ?: return@launch
+            refreshSessionsAndApprovals(paired)
+            when (eventType) {
+                "approval" -> {
+                    _state.update { it.copy(route = AppRoute.INBOX) }
+                    if (refId.isNotBlank()) {
+                        inspectApproval(refId)
+                    }
+                }
+                "incoming_call" -> {
+                    _state.update { it.copy(route = AppRoute.VOICE) }
+                }
+                "clarification", "turn_completed", "proactive_alert" -> {
+                    val target = _state.value.sessions.firstOrNull { it.id == refId }
+                    if (target != null) {
+                        openSession(target)
+                    } else {
+                        _state.update { it.copy(route = AppRoute.CHAT) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun unregisterPush() {
+        scope.launch {
+            val paired = _state.value.paired ?: return@launch
+            try {
+                api.unregisterPush(paired.baseUrl, paired.credential)
+                val updated = paired.copy(pushProvider = null, pushTarget = null)
+                credentialStore.save(updated)
+                _state.update { it.copy(paired = updated, toastMessage = "Push notifications disabled") }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to unregister push")
             }
         }
     }
@@ -737,7 +835,7 @@ class AuraAppController(
                 }
             }
             is RealtimeEvent.FrameReceived -> handleHubFrame(event.frame)
-            is RealtimeEvent.AudioReceived -> Unit
+            is RealtimeEvent.AudioReceived -> onOutboundAudioFrame(event.frame)
         }
     }
 

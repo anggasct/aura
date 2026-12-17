@@ -50,8 +50,11 @@ fun AuraAppRoot(
     qrScannerSlot: @Composable (onScanned: (String) -> Unit) -> Unit,
     onPickPhoto: () -> Unit,
     onPickFile: () -> Unit,
+    onCopyText: (String) -> Unit,
+    onShareText: (String) -> Unit,
     onRequestPushPermission: () -> Unit,
     onUnlockAppBiometric: () -> Unit,
+    onStopVoicePlayback: () -> Unit,
     onVoiceStateChanged: (active: Boolean, muted: Boolean) -> Unit,
 ) {
     val state by controller.state.collectAsState()
@@ -116,9 +119,18 @@ fun AuraAppRoot(
                     VoiceOverlayScreen(
                         state = state,
                         onToggleMute = { controller.toggleVoiceMute() },
-                        onStopBargeIn = { controller.cancelActiveTurn() },
-                        onCloseToKeyboard = { controller.navigate(AppRoute.CHAT) },
-                        onOpenInbox = { controller.navigate(AppRoute.INBOX) },
+                        onStopBargeIn = {
+                            onStopVoicePlayback()
+                            controller.cancelActiveTurn()
+                        },
+                        onCloseToKeyboard = {
+                            onStopVoicePlayback()
+                            controller.navigate(AppRoute.CHAT)
+                        },
+                        onOpenInbox = {
+                            onStopVoicePlayback()
+                            controller.navigate(AppRoute.INBOX)
+                        },
                     )
                 }
 
@@ -130,6 +142,8 @@ fun AuraAppRoot(
                         onSelectThemeMode = { controller.updateThemeMode(it) },
                         onToggleAppLock = { controller.setAppLockEnabled(it) },
                         onToggleQuietHours = { controller.setQuietHoursEnabled(it) },
+                        onRegisterUnifiedPush = { url -> controller.registerPushTarget("unifiedpush", url) },
+                        onUnregisterPush = { controller.unregisterPush() },
                         onRotateCredential = { controller.rotateCredentialNow() },
                         onSignOutAndWipe = { controller.handleRevoked() },
                     )
@@ -176,10 +190,19 @@ fun AuraAppRoot(
                             onCancelTurn = { controller.cancelActiveTurn() },
                             onContinueCrossChannel = { controller.continueCrossChannelInApp() },
                             onInspectApproval = { controller.inspectApproval(it) },
-                            onAnswerClarification = { card, qid, prompt, label ->
-                                controller.answerClarificationOption(card, qid, prompt, label)
+                            onAnswerClarificationSelected = { card, qid, prompt, labels ->
+                                controller.answerClarificationSelected(card, qid, prompt, labels)
+                            },
+                            onAnswerClarificationFreeText = { card, text ->
+                                controller.answerClarificationFreeText(card, text)
                             },
                             onRemoveAttachment = { controller.removePendingAttachment(it) },
+                            onLoadAttachmentPreview = { controller.loadAttachmentPreview(it) },
+                            onCopyText = { text ->
+                                onCopyText(text)
+                                controller.showToast("Copied")
+                            },
+                            onShareText = onShareText,
                         )
                     }
                 }

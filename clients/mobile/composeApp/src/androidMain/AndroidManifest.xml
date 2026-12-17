@@ -35,5 +35,16 @@
                 <data android:scheme="aura" android:host="pair" />
             </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".android.AndroidUnifiedPushReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.NEW_ENDPOINT" />
+                <action android:name="org.unifiedpush.android.connector.MESSAGE" />
+                <action android:name="org.unifiedpush.android.connector.UNREGISTERED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
