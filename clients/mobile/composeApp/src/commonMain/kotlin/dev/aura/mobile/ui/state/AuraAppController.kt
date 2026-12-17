@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 
@@ -382,11 +383,15 @@ class AuraAppController(
                 text = clean,
                 attachmentIds = attachments.map { it.artifactId },
             )
+            val isOnline = _state.value.connectionState != RealtimeConnectionState.DISCONNECTED
             _state.update {
                 it.copy(
                     activeSessionId = sessionId,
                     pendingAttachments = emptyList(),
                     outbox = localStore.listOutboxForSession(sessionId),
+                    turnRunning = isOnline || it.turnRunning,
+                    streamingBuffer = if (isOnline) "" else it.streamingBuffer,
+                    activeToolSteps = if (isOnline) emptyList() else it.activeToolSteps,
                 )
             }
             flushOutboxSafe()
@@ -778,10 +783,20 @@ class AuraAppController(
             outboxCoordinator.flushAll()
             val sid = _state.value.activeSessionId
             if (sid.isNotBlank()) {
-                _state.update { it.copy(outbox = localStore.listOutboxForSession(sid)) }
+                val remaining = localStore.listOutboxForSession(sid)
+                val hasError = remaining.any { !it.lastError.isNullOrBlank() }
+                _state.update {
+                    it.copy(
+                        outbox = remaining,
+                        turnRunning = if (hasError) false else it.turnRunning,
+                    )
+                }
+                if (remaining.isEmpty()) {
+                    refreshSessionEvents(sid)
+                }
             }
         } catch (_: Exception) {
-            // Revocation callback handles 401; transient errors stay queued.
+            _state.update { it.copy(turnRunning = false) }
         }
     }
 
@@ -844,7 +859,7 @@ class AuraAppController(
             "chat" -> {
                 val isCurrent = frame.sessionId == _state.value.activeSessionId
                 when (frame.type) {
-                    "turn.accepted", "model.started" -> if (isCurrent) {
+                    "turn.accepted", "message.accepted", "model.started" -> if (isCurrent) {
                         _state.update { it.copy(turnRunning = true, streamingBuffer = "") }
                     }
                     "model.delta" -> if (isCurrent) {
@@ -855,9 +870,11 @@ class AuraAppController(
                             _state.update { it.copy(turnRunning = true, streamingBuffer = it.streamingBuffer + delta) }
                         }
                     }
-                    "tool.started" -> if (isCurrent) {
-                        val name = (frame.payload as? JsonObject)?.get("tool_name").asStringOrNull()
-                            ?: (frame.payload as? JsonObject)?.get("name").asStringOrNull()
+                    "tool.started", "tool.requested" -> if (isCurrent) {
+                        val obj = frame.payload as? JsonObject
+                        val name = obj?.get("tool_name").asStringOrNull()
+                            ?: obj?.get("operation").asStringOrNull()
+                            ?: obj?.get("name").asStringOrNull()
                             ?: "tool"
                         _state.update {
                             it.copy(
@@ -867,8 +884,10 @@ class AuraAppController(
                         }
                     }
                     "tool.completed" -> if (isCurrent) {
-                        val name = (frame.payload as? JsonObject)?.get("tool_name").asStringOrNull()
-                            ?: (frame.payload as? JsonObject)?.get("name").asStringOrNull()
+                        val obj = frame.payload as? JsonObject
+                        val name = obj?.get("tool_name").asStringOrNull()
+                            ?: obj?.get("operation").asStringOrNull()
+                            ?: obj?.get("name").asStringOrNull()
                             ?: "tool"
                         _state.update { st ->
                             st.copy(
@@ -876,6 +895,39 @@ class AuraAppController(
                                     if (it.toolName == name && it.running) it.copy(status = "done", running = false) else it
                                 },
                             )
+                        }
+                    }
+                    "adk_event", "turn.message" -> if (isCurrent) {
+                        val content = (frame.payload as? JsonObject)?.get("content") as? JsonObject
+                        val parts = content?.get("parts") as? JsonArray
+                        if (parts != null) {
+                            for (part in parts) {
+                                val po = part as? JsonObject ?: continue
+                                val fnCall = (po["functionCall"] as? JsonObject)?.get("name").asStringOrNull()
+                                if (!fnCall.isNullOrBlank()) {
+                                    _state.update { st ->
+                                        val alreadyRunning = st.activeToolSteps.any { it.toolName == fnCall && it.running }
+                                        if (alreadyRunning) {
+                                            st.copy(turnRunning = true)
+                                        } else {
+                                            st.copy(
+                                                turnRunning = true,
+                                                activeToolSteps = st.activeToolSteps + ActiveToolActivity(fnCall, "running", true),
+                                            )
+                                        }
+                                    }
+                                }
+                                val fnResp = (po["functionResponse"] as? JsonObject)?.get("name").asStringOrNull()
+                                if (!fnResp.isNullOrBlank()) {
+                                    _state.update { st ->
+                                        st.copy(
+                                            activeToolSteps = st.activeToolSteps.map {
+                                                if (it.toolName == fnResp && it.running) it.copy(status = "done", running = false) else it
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                     "session.tainted.v1" -> if (isCurrent) {
