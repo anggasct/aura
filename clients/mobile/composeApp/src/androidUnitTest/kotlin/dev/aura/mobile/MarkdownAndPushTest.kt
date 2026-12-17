@@ -22,6 +22,7 @@ import dev.aura.mobile.security.UnlockSignature
 import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
+import dev.aura.mobile.ui.components.BulletItem
 import dev.aura.mobile.ui.components.MarkdownBlock
 import dev.aura.mobile.ui.components.parseMarkdownBlocks
 import dev.aura.mobile.ui.state.AppRoute
@@ -69,10 +70,81 @@ class MarkdownAndPushTest {
         assertEquals(6, blocks.size)
         assertEquals(MarkdownBlock.Heading(1, "Root Cause"), blocks[0])
         assertEquals(MarkdownBlock.Paragraph("Found in `ws.go` with **high** impact."), blocks[1])
-        assertEquals(MarkdownBlock.BulletList(listOf("Reset read deadline", "Keep backoff bounded")), blocks[2])
+        assertEquals(
+            MarkdownBlock.BulletList(
+                listOf(
+                    BulletItem("Reset read deadline", 0),
+                    BulletItem("Keep backoff bounded", 0),
+                ),
+            ),
+            blocks[2],
+        )
         assertEquals(MarkdownBlock.OrderedList(listOf("1." to "Apply patch", "2." to "Run tests")), blocks[3])
         assertEquals(MarkdownBlock.CodeBlock("go", "ws.SetReadDeadline(deadline)"), blocks[4])
         assertEquals(MarkdownBlock.Rule, blocks[5])
+    }
+
+    @Test
+    fun markdownParserHandlesTablesBlockquotesNestedBulletsAndH4() {
+        val input = """
+            #### Deep Check
+
+            > First quoted line
+            > Second quoted line
+
+            - Top bullet
+              - Nested one
+                * Nested two
+                    - Deep capped
+
+            | Component | Status | Notes |
+            | --- | :---: | ---: |
+            | Mobile | Ready | Trimmed cell |
+            | Host | Active | Synced |
+
+            > Single line quote
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(input)
+        assertEquals(5, blocks.size)
+        assertEquals(MarkdownBlock.Heading(4, "Deep Check"), blocks[0])
+        assertEquals(MarkdownBlock.Blockquote("First quoted line\nSecond quoted line"), blocks[1])
+        assertEquals(
+            MarkdownBlock.BulletList(
+                listOf(
+                    BulletItem("Top bullet", 0),
+                    BulletItem("Nested one", 1),
+                    BulletItem("Nested two", 2),
+                    BulletItem("Deep capped", 3),
+                ),
+            ),
+            blocks[2],
+        )
+        assertEquals(
+            MarkdownBlock.Table(
+                headers = listOf("Component", "Status", "Notes"),
+                rows = listOf(
+                    listOf("Mobile", "Ready", "Trimmed cell"),
+                    listOf("Host", "Active", "Synced"),
+                ),
+            ),
+            blocks[3],
+        )
+        assertEquals(MarkdownBlock.Blockquote("Single line quote"), blocks[4])
+    }
+
+    @Test
+    fun markdownParserFallsBackToParagraphOnMalformedTable() {
+        val input = """
+            | Col A | Col B |
+            | not-a-separator | still-text |
+            | 1 | 2 |
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(input)
+        assertEquals(1, blocks.size)
+        assertTrue(blocks[0] is MarkdownBlock.Paragraph)
+        assertEquals(input, (blocks[0] as MarkdownBlock.Paragraph).text)
     }
 
     @Test

@@ -32,9 +32,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.theme.LocalAuraColors
@@ -51,6 +50,13 @@ fun VoiceOverlayScreen(
     val baseHeights = listOf(18f, 34f, 24f, 58f, 42f, 76f, 52f, 92f, 64f, 84f, 48f, 72f, 36f, 54f, 28f, 42f, 20f)
     val transition = rememberInfiniteTransition()
 
+    val (statusLabel, statusDotColor) = when {
+        state.connectionState != RealtimeConnectionState.CONNECTED -> "Connecting…" to c.warn
+        state.voiceMuted -> "Muted" to c.ink3
+        state.turnRunning || state.streamingBuffer.isNotBlank() || state.voiceTranscriptAura.isNotBlank() -> "Speaking" to c.ok
+        else -> "Listening" to c.ok
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -66,16 +72,34 @@ fun VoiceOverlayScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "Aura · ${state.activePersona}",
+                text = if (state.activePersona.equals("main", ignoreCase = true)) {
+                    "Aura"
+                } else {
+                    "Aura · ${state.activePersona.replaceFirstChar { it.uppercase() }}"
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = c.ink2,
             )
-            Text(
-                text = "PCM16 · WS",
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                color = c.ink3,
-            )
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(c.surface)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(statusDotColor),
+                )
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.ink2,
+                )
+            }
             IconButton(onClick = onCloseToKeyboard) {
                 Icon(AuraIcons.ChevronDown, contentDescription = "Return to text", tint = c.ink2, modifier = Modifier.size(20.dp))
             }

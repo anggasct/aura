@@ -14,9 +14,12 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,16 +35,18 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,10 +54,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,9 +67,15 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -83,12 +96,15 @@ import dev.aura.mobile.ui.state.ActiveToolActivity
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     state: AuraUiState,
     onOpenDrawer: () -> Unit,
     onOpenPersonaSheet: () -> Unit,
+    onNewSession: () -> Unit,
     onOpenInbox: () -> Unit,
     onOpenAttachSheet: () -> Unit,
     onOpenVoice: () -> Unit,
@@ -105,10 +121,28 @@ fun ChatScreen(
     onShareText: (String) -> Unit,
 ) {
     val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+
     var draft by remember { mutableStateOf("") }
     var toolsExpanded by remember { mutableStateOf(false) }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
+    var forceScrollTrigger by remember { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
+
+    val isNearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0 || !listState.canScrollForward) {
+                true
+            } else {
+                val lastVisibleIndex = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisibleIndex >= (total - 2).coerceAtLeast(0)
+            }
+        }
+    }
 
     LaunchedEffect(state.turnRunning) {
         if (!state.turnRunning) {
@@ -136,11 +170,56 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(state.events.size, state.outbox.size, state.streamingBuffer.length) {
+    val activeSessionTitle = remember(state.sessions, state.activeSessionId) {
+        state.sessions.firstOrNull { it.id == state.activeSessionId }?.title?.trim().orEmpty()
+    }
+    val personaTitle = remember(state.activePersona) {
+        if (state.activePersona.equals("main", ignoreCase = true)) {
+            "Aura"
+        } else {
+            state.activePersona.replaceFirstChar { it.uppercase() }
+        }
+    }
+
+    // Always snap to bottom when switching sessions or right after sending a message.
+    LaunchedEffect(state.activeSessionId, forceScrollTrigger) {
         val count = listState.layoutInfo.totalItemsCount
         if (count > 0) {
-            runCatching { listState.animateScrollToItem(count - 1) }
+            runCatching { listState.scrollToItem(count - 1) }
         }
+    }
+
+    // Only auto-scroll on incoming updates when the user is already near the bottom.
+    LaunchedEffect(
+        state.events.size,
+        state.outbox.size,
+        state.streamingBuffer.length,
+        state.activeToolSteps.size,
+        sessionApprovals.size,
+        sessionClarifications.size,
+    ) {
+        if (isNearBottom) {
+            val count = listState.layoutInfo.totalItemsCount
+            if (count > 0) {
+                runCatching { listState.animateScrollToItem(count - 1) }
+            }
+        }
+    }
+
+    val connDotAlpha = if (state.connectionState == RealtimeConnectionState.CONNECTED) {
+        1f
+    } else {
+        val pulse = rememberInfiniteTransition(label = "conn-pulse")
+        val a by pulse.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "conn-pulse-alpha",
+        )
+        a
     }
 
     Column(
@@ -153,7 +232,7 @@ fun ChatScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(54.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -162,55 +241,83 @@ fun ChatScreen(
                 Icon(AuraIcons.Menu, contentDescription = "Menu", tint = c.ink2, modifier = Modifier.size(21.dp))
             }
 
-            Row(
+            Column(
                 modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .clickable(onClick = onOpenPersonaSheet)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (state.connectionState == RealtimeConnectionState.CONNECTED) c.ok else c.warn,
-                        ),
-                )
-                Text(
-                    text = state.activePersona.replaceFirstChar { it.uppercase() },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = c.ink,
-                )
-                Icon(
-                    AuraIcons.ChevronDown,
-                    contentDescription = "Switch persona",
-                    tint = c.ink3,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-
-            Box {
-                IconButton(onClick = onOpenInbox) {
-                    Icon(AuraIcons.Shield, contentDescription = "Approvals", tint = c.ink2, modifier = Modifier.size(20.dp))
-                }
-                if (state.openApprovalsCount > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 6.dp, end = 6.dp)
-                            .size(16.dp)
+                            .size(6.dp)
+                            .alpha(connDotAlpha)
                             .clip(CircleShape)
-                            .background(c.primaryBg),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = state.openApprovalsCount.toString(),
-                            color = c.primaryFg,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                            .background(
+                                if (state.connectionState == RealtimeConnectionState.CONNECTED) c.ok else c.warn,
+                            ),
+                    )
+                    Text(
+                        text = personaTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = c.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        AuraIcons.ChevronDown,
+                        contentDescription = "Switch persona",
+                        tint = c.ink3,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                if (activeSessionTitle.isNotBlank()) {
+                    Text(
+                        text = activeSessionTitle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                        color = c.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onNewSession()
+                    },
+                ) {
+                    Icon(AuraIcons.EditNew, contentDescription = "New chat", tint = c.ink2, modifier = Modifier.size(19.dp))
+                }
+                Box {
+                    IconButton(onClick = onOpenInbox) {
+                        Icon(AuraIcons.Shield, contentDescription = "Approvals", tint = c.ink2, modifier = Modifier.size(20.dp))
+                    }
+                    if (state.openApprovalsCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 6.dp, end = 6.dp)
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(c.primaryBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = state.openApprovalsCount.toString(),
+                                color = c.primaryFg,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
             }
@@ -243,97 +350,142 @@ fun ChatScreen(
             )
         }
 
-        LazyColumn(
-            state = listState,
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { focusManager.clearFocus() })
+                },
         ) {
-            if (state.events.isEmpty() && state.outbox.isEmpty() && state.streamingBuffer.isEmpty()) {
-                item(key = "empty") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 80.dp),
-                        horizontalAlignment = Alignment.Start,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "Aura",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = c.ink,
-                        )
-                        Text(
-                            text = "Ready on ${state.activePersona}. History, approvals, and tools stay synchronized with your host.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.ink3,
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                if (state.events.isEmpty() && state.outbox.isEmpty() && state.streamingBuffer.isEmpty() && !state.turnRunning) {
+                    item(key = "empty") {
+                        CalmEmptyState(
+                            persona = state.activePersona,
+                            personaTitle = personaTitle,
+                            readOnly = state.isReadOnlyCrossChannel,
+                            onPickStarter = { prompt ->
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSendMessage(prompt)
+                                forceScrollTrigger++
+                            },
                         )
                     }
                 }
-            }
 
-            itemsIndexed(
-                items = state.events,
-                key = { idx, ev -> "${ev.sessionId}:${ev.sequence}:${ev.id}:$idx" },
-            ) { idx, ev ->
-                val precedingUserText = remember(state.events, idx) {
-                    state.events.take(idx).lastOrNull { TurnEventExtractor.isUser(it) }
-                        ?.let { TurnEventExtractor.extractText(it) }
+                itemsIndexed(
+                    items = state.events,
+                    key = { idx, ev -> "${ev.sessionId}:${ev.sequence}:${ev.id}:$idx" },
+                ) { idx, ev ->
+                    val precedingUserText = remember(state.events, idx) {
+                        state.events.take(idx).lastOrNull { TurnEventExtractor.isUser(it) }
+                            ?.let { TurnEventExtractor.extractText(it) }
+                    }
+                    EventItem(
+                        event = ev,
+                        attachmentPreviews = state.attachmentPreviews,
+                        onLoadAttachmentPreview = onLoadAttachmentPreview,
+                        onCopyText = onCopyText,
+                        onShareText = onShareText,
+                        onRetry = if (!state.isReadOnlyCrossChannel && !precedingUserText.isNullOrBlank()) {
+                            {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSendMessage(precedingUserText)
+                                forceScrollTrigger++
+                            }
+                        } else {
+                            null
+                        },
+                    )
                 }
-                EventItem(
-                    event = ev,
-                    attachmentPreviews = state.attachmentPreviews,
-                    onLoadAttachmentPreview = onLoadAttachmentPreview,
-                    onCopyText = onCopyText,
-                    onShareText = onShareText,
-                    onRetry = if (!state.isReadOnlyCrossChannel && !precedingUserText.isNullOrBlank()) {
-                        { onSendMessage(precedingUserText) }
-                    } else {
-                        null
-                    },
-                )
-            }
 
-            items(items = state.outbox, key = { it.idempotencyKey }) { item ->
-                OutboxItem(
-                    message = item,
-                    offline = state.connectionState == RealtimeConnectionState.DISCONNECTED,
-                )
-            }
+                items(items = state.outbox, key = { it.idempotencyKey }) { item ->
+                    OutboxItem(
+                        message = item,
+                        offline = state.connectionState == RealtimeConnectionState.DISCONNECTED,
+                    )
+                }
 
-            if (state.streamingBuffer.isNotBlank()) {
-                item(key = "streaming") {
-                    MarkdownContent(
-                        text = state.streamingBuffer,
-                        onCopyCode = onCopyText,
+                if (state.turnRunning || state.activeToolSteps.isNotEmpty()) {
+                    item(key = "activity") {
+                        WorkingActivityBlock(
+                            steps = state.activeToolSteps,
+                            streaming = state.streamingBuffer.isNotBlank(),
+                            elapsedSeconds = elapsedSeconds,
+                            expanded = toolsExpanded,
+                            onToggle = { if (state.activeToolSteps.isNotEmpty()) toolsExpanded = !toolsExpanded },
+                        )
+                    }
+                }
+
+                if (state.streamingBuffer.isNotBlank()) {
+                    item(key = "streaming") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SelectionContainer {
+                                MarkdownContent(
+                                    text = state.streamingBuffer,
+                                    onCopyCode = onCopyText,
+                                )
+                            }
+                            if (state.turnRunning) {
+                                StreamingCursor()
+                            }
+                        }
+                    }
+                }
+
+                items(items = sessionApprovals, key = { "apr:${it.tokenId}" }) { card ->
+                    InlineApprovalBlock(card = card, onClick = { onInspectApproval(card.tokenId) })
+                }
+
+                items(items = sessionClarifications, key = { "clr:${it.tokenId}" }) { cl ->
+                    InlineClarificationBlock(
+                        card = cl,
+                        onSubmitSelected = onAnswerClarificationSelected,
+                        onSubmitFreeText = onAnswerClarificationFreeText,
                     )
                 }
             }
 
-            if (state.turnRunning || state.activeToolSteps.isNotEmpty()) {
-                item(key = "activity") {
-                    WorkingActivityBlock(
-                        steps = state.activeToolSteps,
-                        streaming = state.streamingBuffer.isNotBlank(),
-                        elapsedSeconds = elapsedSeconds,
-                        expanded = toolsExpanded,
-                        onToggle = { if (state.activeToolSteps.isNotEmpty()) toolsExpanded = !toolsExpanded },
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !isNearBottom && listState.layoutInfo.totalItemsCount > 0,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 12.dp),
+                enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.85f, animationSpec = tween(160)),
+                exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.85f, animationSpec = tween(140)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(c.surface2)
+                        .border(1.dp, c.hairlineStrong, CircleShape)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch {
+                                val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                runCatching { listState.animateScrollToItem(target) }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        AuraIcons.ArrowDown,
+                        contentDescription = "Scroll to latest",
+                        tint = c.ink,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
-            }
-
-            items(items = sessionApprovals, key = { "apr:${it.tokenId}" }) { card ->
-                InlineApprovalBlock(card = card, onClick = { onInspectApproval(card.tokenId) })
-            }
-
-            items(items = sessionClarifications, key = { "clr:${it.tokenId}" }) { cl ->
-                InlineClarificationBlock(
-                    card = cl,
-                    onSubmitSelected = onAnswerClarificationSelected,
-                    onSubmitFreeText = onAnswerClarificationFreeText,
-                )
             }
         }
 
@@ -349,10 +501,16 @@ fun ChatScreen(
                 val hasInput = draft.isNotBlank() || state.pendingAttachments.isNotEmpty()
                 val submitCurrentDraft = {
                     if (hasInput) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         val textToSend = draft
                         draft = ""
                         onSendMessage(textToSend)
+                        forceScrollTrigger++
                     }
+                }
+                val stopCurrentTurn = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCancelTurn()
                 }
 
                 AnimatedVisibility(visible = state.turnRunning) {
@@ -396,7 +554,7 @@ fun ChatScreen(
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(c.surface)
                                     .border(1.dp, c.hairlineStrong, RoundedCornerShape(8.dp))
-                                    .clickable(onClick = onCancelTurn)
+                                    .clickable(onClick = stopCurrentTurn)
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -419,23 +577,58 @@ fun ChatScreen(
                 }
 
                 if (state.pendingAttachments.isNotEmpty()) {
-                    Row(
+                    LazyRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        state.pendingAttachments.forEach { att ->
+                        items(items = state.pendingAttachments, key = { it.artifactId }) { att ->
+                            val isImage = att.kind.equals("image", ignoreCase = true)
+                            if (isImage) {
+                                LaunchedEffect(att.artifactId) {
+                                    onLoadAttachmentPreview(att.artifactId)
+                                }
+                            }
+                            val previewBytes = state.attachmentPreviews[att.artifactId]
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(c.surface)
-                                    .border(1.dp, c.hairline, RoundedCornerShape(8.dp))
+                                    .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
                                     .clickable { onRemoveAttachment(att.artifactId) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(att.filename, style = MaterialTheme.typography.labelMedium, color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Icon(AuraIcons.Close, contentDescription = "Remove", tint = c.ink3, modifier = Modifier.size(12.dp))
+                                if (previewBytes != null) {
+                                    PlatformImagePreview(
+                                        bytes = previewBytes,
+                                        contentDescription = att.filename,
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(RoundedCornerShape(6.dp)),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isImage) AuraIcons.Image else AuraIcons.File,
+                                        contentDescription = null,
+                                        tint = c.ink3,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                                Text(
+                                    text = att.filename,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.ink2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 140.dp),
+                                )
+                                Icon(
+                                    AuraIcons.Close,
+                                    contentDescription = "Remove",
+                                    tint = c.ink3,
+                                    modifier = Modifier.size(12.dp),
+                                )
                             }
                         }
                     }
@@ -469,8 +662,7 @@ fun ChatScreen(
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.ink),
                             cursorBrush = SolidColor(c.ink),
                             maxLines = 5,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { submitCurrentDraft() }),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -483,13 +675,118 @@ fun ChatScreen(
                     ComposerActionButton(
                         mode = actionMode,
                         onSend = submitCurrentDraft,
-                        onStop = onCancelTurn,
+                        onStop = stopCurrentTurn,
                         onVoice = onOpenVoice,
                     )
                 }
             }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CalmEmptyState(
+    persona: String,
+    personaTitle: String,
+    readOnly: Boolean,
+    onPickStarter: (String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val (subtitle, starters) = remember(persona) {
+        when (persona.lowercase()) {
+            "engineer" -> "Codebase analysis, patches, and focused test runs." to listOf(
+                "Summarize recent repo status and open work",
+                "Help me trace a failing test",
+                "Draft an implementation plan for a feature",
+            )
+            "reviewer" -> "Read-only reviews focused on risk, edge cases, and clarity." to listOf(
+                "Review the latest diff for regressions",
+                "Check error handling and concurrency risks",
+                "Audit API contract and naming consistency",
+            )
+            "researcher" -> "Synthesis across web sources and your Obsidian vault." to listOf(
+                "Compare architectural trade-offs on a topic",
+                "Search my notes for related prior decisions",
+                "Summarize key takeaways with citations",
+            )
+            else -> "Quiet, continuous help across your devices." to listOf(
+                "What's on my radar today?",
+                "Help me think through a decision",
+                "Draft a concise note or message",
+                "Check pending approvals and tasks",
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 64.dp, bottom = 24.dp),
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = personaTitle,
+            style = MaterialTheme.typography.headlineSmall,
+            color = c.ink,
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.ink3,
+        )
+
+        if (!readOnly) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                starters.forEach { prompt ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.surface)
+                            .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
+                            .clickable { onPickStarter(prompt) }
+                            .padding(horizontal = 13.dp, vertical = 9.dp),
+                    ) {
+                        Text(
+                            text = prompt,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.ink2,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamingCursor() {
+    val c = LocalAuraColors.current
+    val infinite = rememberInfiniteTransition(label = "stream-cursor")
+    val alpha by infinite.animateFloat(
+        initialValue = 0.2f,
+        targetValue = 0.9f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 650, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "stream-cursor-alpha",
+    )
+    Box(
+        modifier = Modifier
+            .width(7.dp)
+            .height(14.dp)
+            .alpha(alpha)
+            .clip(RoundedCornerShape(2.dp))
+            .background(c.ink2),
+    )
 }
 
 @Composable
@@ -532,6 +829,7 @@ private fun StripBanner(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EventItem(
     event: TurnEvent,
@@ -542,6 +840,7 @@ private fun EventItem(
     onRetry: (() -> Unit)?,
 ) {
     val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
     val text = TurnEventExtractor.extractText(event)
     val imageArtifacts = remember(event.payload) { TurnEventExtractor.extractImageArtifactIds(event) }
     if (text.isBlank() && imageArtifacts.isEmpty()) return
@@ -575,6 +874,13 @@ private fun EventItem(
                         .widthIn(max = 310.dp)
                         .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 5.dp))
                         .background(c.bubbleUser)
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onCopyText(text)
+                            },
+                        )
                         .padding(horizontal = 15.dp, vertical = 11.dp),
                 ) {
                     Text(text = text, style = MaterialTheme.typography.bodyLarge, color = c.ink)
@@ -582,6 +888,14 @@ private fun EventItem(
             }
         }
     } else {
+        var copied by remember(event.id, event.sequence) { mutableStateOf(false) }
+        LaunchedEffect(copied) {
+            if (copied) {
+                delay(1_500L)
+                copied = false
+            }
+        }
+
         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             imageArtifacts.forEach { artifactId ->
                 LaunchedEffect(artifactId) { onLoadAttachmentPreview(artifactId) }
@@ -599,26 +913,35 @@ private fun EventItem(
                 }
             }
             if (text.isNotBlank()) {
-                MarkdownContent(text = text, onCopyCode = onCopyText)
+                SelectionContainer {
+                    MarkdownContent(text = text, onCopyCode = onCopyText)
+                }
                 Row(
                     modifier = Modifier.padding(top = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     QuietMessageAction(
-                        icon = AuraIcons.Copy,
-                        label = "Copy",
-                        onClick = { onCopyText(text) },
+                        icon = if (copied) AuraIcons.Check else AuraIcons.Copy,
+                        label = if (copied) "Copied" else "Copy",
+                        tint = if (copied) c.ok else c.ink3,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCopyText(text)
+                            copied = true
+                        },
                     )
                     QuietMessageAction(
                         icon = AuraIcons.Share,
                         label = "Share",
+                        tint = c.ink3,
                         onClick = { onShareText(text) },
                     )
                     if (onRetry != null) {
                         QuietMessageAction(
                             icon = AuraIcons.Retry,
                             label = "Retry",
+                            tint = c.ink3,
                             onClick = onRetry,
                         )
                     }
@@ -630,11 +953,11 @@ private fun EventItem(
 
 @Composable
 private fun QuietMessageAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
+    tint: Color,
     onClick: () -> Unit,
 ) {
-    val c = LocalAuraColors.current
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
@@ -643,8 +966,8 @@ private fun QuietMessageAction(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(icon, contentDescription = label, tint = c.ink3, modifier = Modifier.size(13.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = c.ink3)
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(13.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = tint)
     }
 }
 

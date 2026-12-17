@@ -2,12 +2,15 @@ package dev.aura.mobile.android
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Box
@@ -31,8 +34,10 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import dev.aura.mobile.ui.theme.LocalAuraColors
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -85,9 +90,24 @@ fun AndroidQrScannerView(
                         it.surfaceProvider = previewView.surfaceProvider
                     }
                     val reader = MultiFormatReader().apply {
-                        setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)))
+                        setHints(
+                            mapOf(
+                                DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                                DecodeHintType.TRY_HARDER to true,
+                                DecodeHintType.ALSO_INVERTED to true,
+                            ),
+                        )
                     }
+                    val resolutionSelector = ResolutionSelector.Builder()
+                        .setResolutionStrategy(
+                            ResolutionStrategy(
+                                Size(1280, 720),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                            ),
+                        )
+                        .build()
                     val analysis = ImageAnalysis.Builder()
+                        .setResolutionSelector(resolutionSelector)
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
                     analysis.setAnalyzer(executor) { imageProxy ->
@@ -112,22 +132,80 @@ fun AndroidQrScannerView(
 
 private fun decodeQr(imageProxy: ImageProxy, reader: MultiFormatReader): String? {
     val plane = imageProxy.planes.firstOrNull() ?: return null
-    val buffer = plane.buffer
-    val bytes = ByteArray(buffer.remaining())
-    buffer.get(bytes)
+    val width = imageProxy.width
+    val height = imageProxy.height
+    if (width <= 0 || height <= 0) return null
+
+    val compactY = extractCompactLuminance(
+        buffer = plane.buffer,
+        width = width,
+        height = height,
+        rowStride = plane.rowStride,
+        pixelStride = plane.pixelStride,
+    )
     val source = PlanarYUVLuminanceSource(
-        bytes,
-        imageProxy.width,
-        imageProxy.height,
+        compactY,
+        width,
+        height,
         0,
         0,
-        imageProxy.width,
-        imageProxy.height,
+        width,
+        height,
         false,
     )
-    return runCatching {
-        reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
-    }.getOrNull().also {
-        reader.reset()
+    return decodeWithFallbacks(source, reader)
+}
+
+internal fun extractCompactLuminance(
+    buffer: ByteBuffer,
+    width: Int,
+    height: Int,
+    rowStride: Int,
+    pixelStride: Int,
+): ByteArray {
+    val out = ByteArray(width * height)
+    val dup = buffer.duplicate()
+    val basePos = dup.position()
+    val limit = dup.limit()
+    val effectiveRowStride = rowStride.coerceAtLeast(width)
+    val effectivePixelStride = pixelStride.coerceAtLeast(1)
+
+    if (effectivePixelStride == 1 && effectiveRowStride == width && limit - basePos >= out.size) {
+        dup.get(out, 0, out.size)
+        return out
     }
+
+    for (row in 0 until height) {
+        val rowStart = basePos + row * effectiveRowStride
+        if (rowStart >= limit) break
+        val dstOffset = row * width
+        if (effectivePixelStride == 1) {
+            val copyLen = minOf(width, limit - rowStart)
+            dup.position(rowStart)
+            dup.get(out, dstOffset, copyLen)
+        } else {
+            for (col in 0 until width) {
+                val srcIndex = rowStart + col * effectivePixelStride
+                if (srcIndex >= limit) break
+                out[dstOffset + col] = dup.get(srcIndex)
+            }
+        }
+    }
+    return out
+}
+
+private fun decodeWithFallbacks(source: PlanarYUVLuminanceSource, reader: MultiFormatReader): String? {
+    val candidates = listOf(
+        { BinaryBitmap(HybridBinarizer(source)) },
+        { BinaryBitmap(GlobalHistogramBinarizer(source)) },
+        { BinaryBitmap(HybridBinarizer(source.invert())) },
+    )
+    for (bitmapFactory in candidates) {
+        val result = runCatching {
+            reader.decodeWithState(bitmapFactory()).text
+        }.getOrNull()
+        reader.reset()
+        if (result != null) return result
+    }
+    return null
 }
