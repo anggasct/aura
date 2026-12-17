@@ -645,11 +645,11 @@ func TestRenderStateIsBounded(t *testing.T) {
 	}
 }
 
-func TestBatchEmptyADKCompletionReplacesPartial(t *testing.T) {
+func TestBatchEmptyMessageCompletionReplacesPartial(t *testing.T) {
 	runner := &fakeRunner{eventsFor: func(string) []Event {
 		return []Event{
 			{Kind: "model.delta", Payload: delta("stale partial")},
-			{Kind: "adk_event", Payload: json.RawMessage(`{"content":{"role":"model","parts":[]},"partial":false}`)},
+			{Kind: "turn.message", Payload: json.RawMessage(`{"content":{"role":"model","parts":[]},"partial":false}`)},
 			{Kind: "turn.completed"},
 		}
 	}}
@@ -666,9 +666,9 @@ func TestBatchEmptyADKCompletionReplacesPartial(t *testing.T) {
 func TestBatchMergeMaintainsByteBudget(t *testing.T) {
 	chunk := strings.Repeat("x", 600*1024)
 	stream := []Event{
-		{Kind: "adk_event", Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"` + chunk + `"}]},"partial":true}`)},
+		{Kind: "turn.message", Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"` + chunk + `"}]},"partial":true}`)},
 		{Kind: "model.delta", Payload: delta(chunk)},
-		{Kind: "adk_event", Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"` + chunk + `"}]},"partial":true}`)},
+		{Kind: "turn.message", Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"` + chunk + `"}]},"partial":true}`)},
 	}
 	var retained int
 	var projected []Event
@@ -688,10 +688,10 @@ func TestBatchMergeMaintainsByteBudget(t *testing.T) {
 	}
 }
 
-func TestBatchADKToolProgressStaysOnDiagnostics(t *testing.T) {
+func TestBatchMessageToolProgressStaysOnDiagnostics(t *testing.T) {
 	runner := &fakeRunner{eventsFor: func(string) []Event {
 		return []Event{
-			{Kind: "adk_event", Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"functionCall":{"name":"search"}},{"functionResponse":{"name":"search"}}]},"longRunningToolIds":["tool-1"],"partial":true}`)},
+			{Kind: "turn.message", Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"functionCall":{"name":"search"}},{"functionResponse":{"name":"search"}}]},"longRunningToolIds":["tool-1"],"partial":true}`)},
 			{Kind: "turn.completed"},
 		}
 	}}
@@ -777,7 +777,7 @@ func TestBatchStreamByteBudgetBounded(t *testing.T) {
 	big := strings.Repeat("x", 64*1024)
 	events := make([]Event, 0, maxBufferedEvents/4)
 	for range maxBufferedEvents / 4 {
-		events = append(events, Event{Kind: "adk_event", Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"` + big + `"}]},"partial":true}`)})
+		events = append(events, Event{Kind: "turn.message", Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"` + big + `"}]},"partial":true}`)})
 	}
 	runner := &fakeRunner{eventsFor: func(string) []Event {
 		return append(events, Event{Kind: "turn.completed"})

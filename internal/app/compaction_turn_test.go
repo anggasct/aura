@@ -155,9 +155,9 @@ func seedSessionTextTurns(t *testing.T, db *sql.DB, sessionID string, turns []st
 				Content: aurallm.NewContentFromText(item.user, aurallm.RoleUser),
 			},
 		}
-		reUser, err := turnstore.RuntimeEventFromADK(sessionID, item.turnID, userEv)
+		reUser, err := turnstore.RuntimeEventFromLLM(sessionID, item.turnID, userEv)
 		if err != nil {
-			t.Fatalf("RuntimeEventFromADK user: %v", err)
+			t.Fatalf("RuntimeEventFromLLM user: %v", err)
 		}
 		if _, err := events.AppendSequenced(t.Context(), sessionID, &reUser); err != nil {
 			t.Fatalf("AppendSequenced user: %v", err)
@@ -171,9 +171,9 @@ func seedSessionTextTurns(t *testing.T, db *sql.DB, sessionID string, turns []st
 				Content: aurallm.NewContentFromText(item.assistant, aurallm.RoleModel),
 			},
 		}
-		reModel, err := turnstore.RuntimeEventFromADK(sessionID, item.turnID, modelEv)
+		reModel, err := turnstore.RuntimeEventFromLLM(sessionID, item.turnID, modelEv)
 		if err != nil {
-			t.Fatalf("RuntimeEventFromADK model: %v", err)
+			t.Fatalf("RuntimeEventFromLLM model: %v", err)
 		}
 		if _, err := events.AppendSequenced(t.Context(), sessionID, &reModel); err != nil {
 			t.Fatalf("AppendSequenced model: %v", err)
@@ -271,7 +271,7 @@ func TestLongSessionCompactsWithinModelBudget(t *testing.T) {
 			}),
 		)
 		if err != nil {
-			t.Fatalf("NewADKExecutor: %v", err)
+			t.Fatalf("NewExecutor: %v", err)
 		}
 		_, err = runExecutorTurn(t, executor, &turn.TurnRequest{
 			TurnID:         "turn-09",
@@ -387,7 +387,7 @@ func TestLongSessionCompactsWithinModelBudget(t *testing.T) {
 			}),
 		)
 		if err != nil {
-			t.Fatalf("NewADKExecutor: %v", err)
+			t.Fatalf("NewExecutor: %v", err)
 		}
 		engine, err := runtimeengine.New(&runtimeengine.Deps{
 			Events:         turnstore.NewEventStore(db),
@@ -686,7 +686,7 @@ func TestCompactionPreservesCanonicalEventsAndSessionTaint(t *testing.T) {
 		}),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	if _, err := runExecutorTurn(t, executor, &turn.TurnRequest{
 		TurnID:         "taint-t-live",
@@ -738,26 +738,26 @@ func TestCompactionUnloadsRemovedOperationSearchTools(t *testing.T) {
 			t.Fatalf("Create session: %v", err)
 		}
 		base := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-		appendADK := func(turnID string, ev *aurallm.Event) {
-			re, err := turnstore.RuntimeEventFromADK("sess-ops", turnID, ev)
+		appendMessage := func(turnID string, ev *aurallm.Event) {
+			re, err := turnstore.RuntimeEventFromLLM("sess-ops", turnID, ev)
 			if err != nil {
-				t.Fatalf("RuntimeEventFromADK: %v", err)
+				t.Fatalf("RuntimeEventFromLLM: %v", err)
 			}
 			if _, err := eventStore.AppendSequenced(t.Context(), "sess-ops", &re); err != nil {
 				t.Fatalf("AppendSequenced: %v", err)
 			}
 		}
-		appendADK("ops-turn-1", &aurallm.Event{
+		appendMessage("ops-turn-1", &aurallm.Event{
 			ID: "ops-1-u", Timestamp: base, InvocationID: "inv-ops-1", Author: "user",
 			LLMResponse: aurallm.LLMResponse{Content: aurallm.NewContentFromText("find change tool "+strings.Repeat("filler ", 90), aurallm.RoleUser)},
 		})
-		appendADK("ops-turn-1", &aurallm.Event{
+		appendMessage("ops-turn-1", &aurallm.Event{
 			ID: "ops-1-call", Timestamp: base.Add(time.Second), InvocationID: "inv-ops-1", Author: "main",
 			LLMResponse: aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{
 				FunctionCall: &aurallm.FunctionCall{ID: "call_ops_search_1", Name: tools.OperationSearchToolName, Args: map[string]any{"group": operationtest.Group}},
 			}}}},
 		})
-		appendADK("ops-turn-1", &aurallm.Event{
+		appendMessage("ops-turn-1", &aurallm.Event{
 			ID: "ops-1-resp", Timestamp: base.Add(2 * time.Second), InvocationID: "inv-ops-1", Author: "main",
 			LLMResponse: aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleUser, Parts: []*aurallm.Part{{
 				FunctionResponse: &aurallm.FunctionResponse{
@@ -767,7 +767,7 @@ func TestCompactionUnloadsRemovedOperationSearchTools(t *testing.T) {
 				},
 			}}}},
 		})
-		appendADK("ops-turn-1", &aurallm.Event{
+		appendMessage("ops-turn-1", &aurallm.Event{
 			ID: "ops-1-a", Timestamp: base.Add(3 * time.Second), InvocationID: "inv-ops-1", Author: "main",
 			LLMResponse: aurallm.LLMResponse{Content: aurallm.NewContentFromText("loaded it "+strings.Repeat("detail ", 90), aurallm.RoleModel)},
 		})
@@ -838,7 +838,7 @@ func TestCompactionUnloadsRemovedOperationSearchTools(t *testing.T) {
 			}),
 		)
 		if err != nil {
-			t.Fatalf("NewADKExecutor: %v", err)
+			t.Fatalf("NewExecutor: %v", err)
 		}
 		if _, err := runExecutorTurn(t, executor, &turn.TurnRequest{
 			TurnID:         "ops-turn-4",
@@ -896,10 +896,10 @@ func TestCompactionKeepsToolPairsAtomicAndProjectsLargeResults(t *testing.T) {
 		t.Fatalf("Create session: %v", err)
 	}
 	base := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	appendADK := func(turnID string, ev *aurallm.Event) uint64 {
-		re, err := turnstore.RuntimeEventFromADK("sess-tools", turnID, ev)
+	appendMessage := func(turnID string, ev *aurallm.Event) uint64 {
+		re, err := turnstore.RuntimeEventFromLLM("sess-tools", turnID, ev)
 		if err != nil {
-			t.Fatalf("RuntimeEventFromADK: %v", err)
+			t.Fatalf("RuntimeEventFromLLM: %v", err)
 		}
 		seq, err := eventStore.AppendSequenced(t.Context(), "sess-tools", &re)
 		if err != nil {
@@ -908,47 +908,47 @@ func TestCompactionKeepsToolPairsAtomicAndProjectsLargeResults(t *testing.T) {
 		return seq
 	}
 
-	appendADK("turn-1", &aurallm.Event{
+	appendMessage("turn-1", &aurallm.Event{
 		ID: "t1-u", Timestamp: base, InvocationID: "inv-1", Author: "user",
 		LLMResponse: aurallm.LLMResponse{Content: aurallm.NewContentFromText("run single tool "+strings.Repeat("old ", 80), aurallm.RoleUser)},
 	})
-	appendADK("turn-1", &aurallm.Event{
+	appendMessage("turn-1", &aurallm.Event{
 		ID: "t1-call", Timestamp: base.Add(time.Second), InvocationID: "inv-1", Author: "aura",
 		LLMResponse: aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{
 			FunctionCall: &aurallm.FunctionCall{ID: "call-old-1", Name: "fs_read", Args: map[string]any{"path": "a.txt"}},
 		}}}},
 	})
-	appendADK("turn-1", &aurallm.Event{
+	appendMessage("turn-1", &aurallm.Event{
 		ID: "t1-resp", Timestamp: base.Add(2 * time.Second), InvocationID: "inv-1", Author: "aura",
 		LLMResponse: aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleUser, Parts: []*aurallm.Part{{
 			FunctionResponse: &aurallm.FunctionResponse{ID: "call-old-1", Name: "fs_read", Response: map[string]any{"output": strings.Repeat("OLD-BODY-", 80)}},
 		}}}},
 	})
-	appendADK("turn-1", &aurallm.Event{
+	appendMessage("turn-1", &aurallm.Event{
 		ID: "t1-a", Timestamp: base.Add(3 * time.Second), InvocationID: "inv-1", Author: "aura",
 		LLMResponse: aurallm.LLMResponse{Content: aurallm.NewContentFromText("done old turn", aurallm.RoleModel)},
 	})
 
 	bigPayload := strings.Repeat("BIG-RESULT-CHUNK-", 120)
-	appendADK("turn-2", &aurallm.Event{
+	appendMessage("turn-2", &aurallm.Event{
 		ID: "t2-u", Timestamp: base.Add(4 * time.Second), InvocationID: "inv-2", Author: "user",
 		LLMResponse: aurallm.LLMResponse{Content: aurallm.NewContentFromText("run parallel tools", aurallm.RoleUser)},
 	})
-	appendADK("turn-2", &aurallm.Event{
+	appendMessage("turn-2", &aurallm.Event{
 		ID: "t2-calls", Timestamp: base.Add(5 * time.Second), InvocationID: "inv-2", Author: "aura",
 		LLMResponse: aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{
 			{FunctionCall: &aurallm.FunctionCall{ID: "call-p1", Name: "fs_read", Args: map[string]any{"path": "big.txt"}}},
 			{FunctionCall: &aurallm.FunctionCall{ID: "call-p2", Name: "fs_read", Args: map[string]any{"path": "small.txt"}}},
 		}}},
 	})
-	respSeq := appendADK("turn-2", &aurallm.Event{
+	respSeq := appendMessage("turn-2", &aurallm.Event{
 		ID: "t2-resps", Timestamp: base.Add(6 * time.Second), InvocationID: "inv-2", Author: "aura",
 		LLMResponse: aurallm.LLMResponse{Content: &aurallm.Content{Role: aurallm.RoleUser, Parts: []*aurallm.Part{
 			{FunctionResponse: &aurallm.FunctionResponse{ID: "call-p1", Name: "fs_read", Response: map[string]any{"output": bigPayload}}},
 			{FunctionResponse: &aurallm.FunctionResponse{ID: "call-p2", Name: "fs_read", Response: map[string]any{"output": "tiny"}}},
 		}}},
 	})
-	appendADK("turn-2", &aurallm.Event{
+	appendMessage("turn-2", &aurallm.Event{
 		ID: "t2-a", Timestamp: base.Add(7 * time.Second), InvocationID: "inv-2", Author: "aura",
 		LLMResponse: aurallm.LLMResponse{Content: aurallm.NewContentFromText("parallel done", aurallm.RoleModel)},
 	})
@@ -994,7 +994,7 @@ func TestCompactionKeepsToolPairsAtomicAndProjectsLargeResults(t *testing.T) {
 		}),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	if _, err := runExecutorTurn(t, executor, &turn.TurnRequest{
 		TurnID:         "turn-4",
@@ -1093,7 +1093,7 @@ func TestCompactionBudgetOverflowFailsClosed(t *testing.T) {
 			}),
 		)
 		if err != nil {
-			t.Fatalf("NewADKExecutor: %v", err)
+			t.Fatalf("NewExecutor: %v", err)
 		}
 		if _, err := runExecutorTurn(t, executor, &turn.TurnRequest{
 			TurnID:         "turn-empty-head",
@@ -1140,7 +1140,7 @@ func TestCompactionBudgetOverflowFailsClosed(t *testing.T) {
 			}),
 		)
 		if err != nil {
-			t.Fatalf("NewADKExecutor: %v", err)
+			t.Fatalf("NewExecutor: %v", err)
 		}
 		_, err = runExecutorTurn(t, executor, &turn.TurnRequest{
 			TurnID:         "turn-overflow",
@@ -1229,7 +1229,7 @@ func TestCompactionFallbackRouteAndSummarizerDegradation(t *testing.T) {
 			harness.WithHistoryCompactor(compactionAdapter{mod: mod}),
 		)
 		if err != nil {
-			t.Fatalf("NewADKExecutor: %v", err)
+			t.Fatalf("NewExecutor: %v", err)
 		}
 		if _, err := runExecutorTurn(t, executor, &turn.TurnRequest{
 			TurnID:         "fb-t-live",
@@ -1290,7 +1290,7 @@ func TestCompactionFallbackRouteAndSummarizerDegradation(t *testing.T) {
 			harness.WithCapabilityLookup(staticCapabilityLookup{llm1.Name(): {ID: llm1.Name(), ContextTokens: 1500, Tokenizer: "estimated"}}),
 		)
 		if err != nil {
-			t.Fatalf("NewADKExecutor(1): %v", err)
+			t.Fatalf("NewExecutor(1): %v", err)
 		}
 		if _, err := runExecutorTurn(t, exec1, &turn.TurnRequest{
 			TurnID: "deg-live-1", SessionID: "sess-degrade-turn", PrincipalID: "owner-1", PrincipalClass: principal.ClassOwner, Origin: turn.OriginTerminal,
@@ -1316,7 +1316,7 @@ func TestCompactionFallbackRouteAndSummarizerDegradation(t *testing.T) {
 			harness.WithCapabilityLookup(staticCapabilityLookup{llm2.Name(): {ID: llm2.Name(), ContextTokens: 1500, Tokenizer: "estimated"}}),
 		)
 		if err != nil {
-			t.Fatalf("NewADKExecutor(2): %v", err)
+			t.Fatalf("NewExecutor(2): %v", err)
 		}
 		if _, err := runExecutorTurn(t, exec2, &turn.TurnRequest{
 			TurnID: "deg-live-2", SessionID: "sess-degrade-turn", PrincipalID: "owner-1", PrincipalClass: principal.ClassOwner, Origin: turn.OriginTerminal,
@@ -1345,7 +1345,7 @@ func TestCompactionFallbackRouteAndSummarizerDegradation(t *testing.T) {
 			harness.WithCapabilityLookup(staticCapabilityLookup{llm3.Name(): {ID: llm3.Name(), ContextTokens: 1500, Tokenizer: "estimated"}}),
 		)
 		if err != nil {
-			t.Fatalf("NewADKExecutor(3): %v", err)
+			t.Fatalf("NewExecutor(3): %v", err)
 		}
 		if _, err := runExecutorTurn(t, exec3, &turn.TurnRequest{
 			TurnID: "deg-live-3", SessionID: "sess-degrade-miss", PrincipalID: "owner-1", PrincipalClass: principal.ClassOwner, Origin: turn.OriginTerminal,

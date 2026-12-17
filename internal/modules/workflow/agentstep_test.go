@@ -59,12 +59,12 @@ func (s *scriptedTurns) snapshot() (requests []*turn.TurnRequest, models, toolRu
 	return slices.Clone(s.requests), s.models, s.toolRuns
 }
 
-func adkEvent(role, author string, tokens int32, parts ...*llm.Part) (turn.Event, error) {
+func msgEvent(role, author string, tokens int32, parts ...*llm.Part) (turn.Event, error) {
 	payload, err := json.Marshal(map[string]any{"content": &llm.Content{Role: role, Parts: parts}})
 	if err != nil {
 		return turn.Event{}, err
 	}
-	event := turn.Event{Kind: turnstore.EventKindADK, SchemaVersion: 1, Author: author, Payload: payload}
+	event := turn.Event{Kind: turnstore.EventKindMessage, SchemaVersion: 1, Author: author, Payload: payload}
 	if tokens > 0 {
 		if event.ProviderUsage, err = json.Marshal(&llm.UsageMetadata{TotalTokenCount: tokens}); err != nil {
 			return turn.Event{}, err
@@ -74,7 +74,7 @@ func adkEvent(role, author string, tokens int32, parts ...*llm.Part) (turn.Event
 }
 
 func yieldEvent(yield func(turn.Event, error) bool, role, author string, tokens int32, parts ...*llm.Part) bool {
-	event, err := adkEvent(role, author, tokens, parts...)
+	event, err := msgEvent(role, author, tokens, parts...)
 	if err != nil {
 		yield(turn.Event{}, err)
 		return false

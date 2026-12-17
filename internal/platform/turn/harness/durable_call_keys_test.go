@@ -69,7 +69,7 @@ func TestDurableToolCallKeysFollowTheCall(t *testing.T) {
 	if clocks == 0 {
 		t.Error("clock keys = 0, want the stamp of the terminal event")
 	}
-	wantIdempotency := []string{"adk/session-1/turn-1/call-1-0", "adk/session-1/turn-1/call-1-1"}
+	wantIdempotency := []string{"turn/session-1/turn-1/call-1-0", "turn/session-1/turn-1/call-1-1"}
 	got := rig.gated.seenKeys()
 	slices.Sort(got)
 	if !slices.Equal(got, wantIdempotency) {

@@ -89,7 +89,7 @@ type functionResponse struct {
 }
 
 func functionResponses(ev *turn.Event) []functionResponse {
-	if ev == nil || ev.Kind != turnstore.EventKindADK {
+	if ev == nil || ev.Kind != turnstore.EventKindMessage {
 		return nil
 	}
 	var decoded struct {
@@ -123,7 +123,7 @@ type presenceTracker struct {
 }
 
 func (t *presenceTracker) observe(ev *turn.Event) []runtimechannelhost.PresenceUpdate {
-	if ev == nil || ev.Kind != turnstore.EventKindADK || len(ev.Payload) == 0 {
+	if ev == nil || ev.Kind != turnstore.EventKindMessage || len(ev.Payload) == 0 {
 		return nil
 	}
 	var decoded struct {

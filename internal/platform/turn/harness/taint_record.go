@@ -531,16 +531,16 @@ func (t *turnTaintTracker) ingestSessionEvents(events []turn.Event, currentTurnI
 	searchCalls := map[string]string{}
 	for i := range events {
 		ev := &events[i]
-		if ev.TurnID == currentTurnID || ev.Kind != turnstore.EventKindADK {
+		if ev.TurnID == currentTurnID || ev.Kind != turnstore.EventKindMessage {
 			continue
 		}
-		adkEv, err := turnstore.RuntimeEventToADK(ev)
-		if err != nil || adkEv == nil || adkEv.Partial || adkEv.Content == nil {
+		msgEv, err := turnstore.RuntimeEventToLLM(ev)
+		if err != nil || msgEv == nil || msgEv.Partial || msgEv.Content == nil {
 			continue
 		}
-		if adkEv.Author == userAuthor {
+		if msgEv.Author == userAuthor {
 			if meta, ok := acceptedByTurn[ev.TurnID]; ok && meta.Principal == principalID && !requestTaintedTurn[ev.TurnID] && isOwnerAuthoredOrigin(turn.Origin(meta.Origin)) {
-				for _, part := range adkEv.Content.Parts {
+				for _, part := range msgEv.Content.Parts {
 					if part == nil || part.Text == "" {
 						continue
 					}
@@ -550,11 +550,11 @@ func (t *turnTaintTracker) ingestSessionEvents(events []turn.Event, currentTurnI
 				}
 			}
 		}
-		for _, part := range adkEv.Content.Parts {
+		for _, part := range msgEv.Content.Parts {
 			if part == nil {
 				continue
 			}
-			if fc := part.FunctionCall; fc != nil && adkEv.Author != userAuthor && strings.HasPrefix(fc.ID, callIDPrefix) {
+			if fc := part.FunctionCall; fc != nil && msgEv.Author != userAuthor && strings.HasPrefix(fc.ID, callIDPrefix) {
 				switch fc.Name {
 				case webFetchToolName:
 					if rawURL, ok := fc.Args["url"].(string); ok {

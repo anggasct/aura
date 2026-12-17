@@ -411,10 +411,10 @@ type turnTally struct {
 }
 
 func (t *turnTally) observe(event *turn.Event) (partial bool, err error) {
-	if event.Kind != turnstore.EventKindADK {
+	if event.Kind != turnstore.EventKindMessage {
 		return false, nil
 	}
-	decoded, err := turnstore.RuntimeEventToADK(event)
+	decoded, err := turnstore.RuntimeEventToLLM(event)
 	if err != nil {
 		return false, codedError(ErrorCodeStepFailed, "decode turn event: "+err.Error())
 	}

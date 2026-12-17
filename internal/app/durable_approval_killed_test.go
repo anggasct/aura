@@ -117,7 +117,7 @@ func openDurableApprovalLife(t *testing.T, plan durableApprovalLifePlan) (*sql.D
 		harness.WithBuiltinToolExecutor(builtin),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	engine, err := runtimeengine.New(&runtimeengine.Deps{
 		Events:         events,

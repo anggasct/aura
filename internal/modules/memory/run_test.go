@@ -20,12 +20,12 @@ const (
 
 func runEvent(t *testing.T, sequence uint64, author string, content *llm.Content) turn.Event {
 	t.Helper()
-	event, err := turnstore.RuntimeEventFromADK(runSession, "turn-1", &llm.Event{
+	event, err := turnstore.RuntimeEventFromLLM(runSession, "turn-1", &llm.Event{
 		ID: "run-event", Author: author, Timestamp: time.Date(2026, 9, 12, 21, 0, int(sequence), 0, time.UTC),
 		LLMResponse: llm.LLMResponse{Content: content},
 	})
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK: %v", err)
+		t.Fatalf("RuntimeEventFromLLM: %v", err)
 	}
 	event.ID += "-" + string(rune('a'+sequence))
 	event.Sequence = sequence

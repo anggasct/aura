@@ -140,10 +140,10 @@ func TestPortsRejectNilArguments(t *testing.T) {
 	wantCode(t, err, ErrorCodeInvalidArgument)
 	wantCode(t, artifacts.Link(ctx, nil), ErrorCodeInvalidArgument)
 
-	_, err = turnstore.RuntimeEventToADK(nil)
+	_, err = turnstore.RuntimeEventToLLM(nil)
 	wantTurnCode(t, err, turnstore.ErrorCodeInvalidArgument)
 
-	_, err = turnstore.RuntimeEventFromADK("session-1", "turn-1", nil)
+	_, err = turnstore.RuntimeEventFromLLM("session-1", "turn-1", nil)
 	wantTurnCode(t, err, turnstore.ErrorCodeInvalidArgument)
 }
 

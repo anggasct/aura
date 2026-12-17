@@ -43,8 +43,8 @@ type gatedStepEvents struct {
 }
 
 func (g *gatedStepEvents) UpsertEvent(ctx context.Context, event *turn.Event) (uint64, bool, error) {
-	if g.ledger.life == 1 && event.Kind == turnstore.EventKindADK {
-		decoded, err := turnstore.RuntimeEventToADK(event)
+	if g.ledger.life == 1 && event.Kind == turnstore.EventKindMessage {
+		decoded, err := turnstore.RuntimeEventToLLM(event)
 		if err != nil {
 			return 0, false, err
 		}

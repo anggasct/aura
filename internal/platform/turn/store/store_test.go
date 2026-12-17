@@ -315,11 +315,11 @@ func TestListSessionEventsFiltersByKindAndIDPrefix(t *testing.T) {
 		id      string
 		kind    string
 	}{
-		{"session-1", "handoff-reply-1", EventKindADK},
-		{"session-1", "other-2", EventKindADK},
+		{"session-1", "handoff-reply-1", EventKindMessage},
+		{"session-1", "other-2", EventKindMessage},
 		{"session-1", "handoff-reply-3", "message"},
-		{"session-1", "handoff-reply-4", EventKindADK},
-		{"session-2", "handoff-reply-5", EventKindADK},
+		{"session-1", "handoff-reply-4", EventKindMessage},
+		{"session-2", "handoff-reply-5", EventKindMessage},
 	}
 	for i, s := range seed {
 		ev := newEvent(s.session, 0)
@@ -333,7 +333,7 @@ func TestListSessionEventsFiltersByKindAndIDPrefix(t *testing.T) {
 	ts := NewTurnStore(db)
 	got, err := ts.ListSessionEvents(ctx, "session-1", turn.EventFilter{
 		AfterSequence: 0,
-		Kind:          EventKindADK,
+		Kind:          EventKindMessage,
 		IDPrefix:      "handoff-reply-",
 		Limit:         10,
 	})
@@ -350,7 +350,7 @@ func TestListSessionEventsFiltersByKindAndIDPrefix(t *testing.T) {
 
 	afterFirst, err := ts.ListSessionEvents(ctx, "session-1", turn.EventFilter{
 		AfterSequence: got[0].Sequence,
-		Kind:          EventKindADK,
+		Kind:          EventKindMessage,
 		IDPrefix:      "handoff-reply-",
 		Limit:         1,
 	})

@@ -23,9 +23,9 @@ func TestRequestDigestAndEffectPayloadAreUnchangedWithoutAPreview(t *testing.T) 
 		RequestID: "call-1", TurnID: "turn-1", SessionID: "session-1", PrincipalID: "owner-1",
 		ToolName: "read_file", ToolVersion: "v1", Arguments: json.RawMessage(`{"path":"a.txt"}`),
 		Capabilities: []string{"workspace-read"}, Trust: approval.TrustOwnerInput,
-		IdempotencyKey: "adk/session-1/turn-1/call-1-0",
+		IdempotencyKey: "turn/session-1/turn-1/call-1-0",
 	}
-	const wantDigest = "2a42a26d7a3782cac79e0538030ea54fa650cc33dcdd800fef0ce38d83444b9e"
+	const wantDigest = "961a79167179d0e6165b371eae096023c86918e01fda1d4e77ba340895a6e693"
 	const wantPayload = `{"tool_name":"read_file","tool_version":"v1","arguments":{"path":"a.txt"}}`
 	digest, err := requestDigest(request, "builtin-tools-v1")
 	if err != nil || digest != wantDigest {

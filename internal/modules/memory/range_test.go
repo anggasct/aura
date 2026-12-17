@@ -25,7 +25,7 @@ func seedRangeSession(t *testing.T, service *Service, session string, count int)
 			prefix = "live backup"
 		}
 		topic := topics[(i-1)%len(topics)]
-		event := batchEvent(t, session, uint64(i), "user", "adk_event", prefix+" "+topic+" "+string(rune('a'+i)))
+		event := batchEvent(t, session, uint64(i), "user", "turn.message", prefix+" "+topic+" "+string(rune('a'+i)))
 		event.CreatedAt = now
 		if _, _, err := service.ProjectEvent(t.Context(), "owner-1", event); err != nil {
 			t.Fatalf("seed %d: %v", i, err)
@@ -148,7 +148,7 @@ func TestRangeReopenMarksStaleUntilRebuild(t *testing.T) {
 	if _, _, err := service.SummarizeClosedRange(t.Context(), "owner-1", "sess-range", capableModel(), summarizer); err != nil {
 		t.Fatalf("summarize: %v", err)
 	}
-	event := batchEvent(t, "sess-range", 3, "user", "adk_event", "gap fill note c")
+	event := batchEvent(t, "sess-range", 3, "user", "turn.message", "gap fill note c")
 	if _, _, err := service.ProjectEvent(t.Context(), "owner-1", event); err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestRangeReopenMarksStaleBeyondTenChunks(t *testing.T) {
 	summarizer := &fakeSummarizer{text: "archive backup digest"}
 	project := func(sequence uint64) {
 		t.Helper()
-		event := batchEvent(t, "sess-range", sequence, "user", "adk_event", "archive backup old note")
+		event := batchEvent(t, "sess-range", sequence, "user", "turn.message", "archive backup old note")
 		event.CreatedAt = time.Now().UTC()
 		if _, _, err := service.ProjectEvent(t.Context(), "owner-1", event); err != nil {
 			t.Fatalf("project %d: %v", sequence, err)
@@ -278,7 +278,7 @@ func TestRangeSummaryCoversNewlyClosedTurnsWithoutPerTurnReSummarizing(t *testin
 		t.Fatalf("calls = %d, want 1", summarizer.calls)
 	}
 	for i := 7; i <= 10; i++ {
-		event := batchEvent(t, "sess-range", uint64(i), "user", "adk_event", "live backup recent note "+string(rune('a'+i)))
+		event := batchEvent(t, "sess-range", uint64(i), "user", "turn.message", "live backup recent note "+string(rune('a'+i)))
 		if _, _, err := service.ProjectEvent(t.Context(), "owner-1", event); err != nil {
 			t.Fatalf("project %d: %v", i, err)
 		}
@@ -361,7 +361,7 @@ func seedRangeSessionWithGap(t *testing.T, service *Service, session string, cou
 		if i > 4 {
 			content = "live backup recent note"
 		}
-		event := batchEvent(t, session, i, "user", "adk_event", content+" "+string(rune('a'+i)))
+		event := batchEvent(t, session, i, "user", "turn.message", content+" "+string(rune('a'+i)))
 		event.CreatedAt = now
 		if _, _, err := service.ProjectEvent(t.Context(), "owner-1", event); err != nil {
 			t.Fatalf("seed %d: %v", i, err)

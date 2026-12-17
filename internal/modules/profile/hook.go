@@ -12,7 +12,7 @@ import (
 
 const (
 	userAuthor    = "user"
-	userEventKind = "adk_event"
+	userEventKind = "turn.message"
 )
 
 func (m *Module) AfterTurn(ctx context.Context, req *turn.TurnRequest, events []turn.Event) error {

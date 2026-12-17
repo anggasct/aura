@@ -32,9 +32,9 @@ func appendTextEvent(t *testing.T, db *sql.DB, sessionID, id, text string, at ti
 	t.Helper()
 	event := &llm.Event{ID: id, InvocationID: id, Author: "lobby", Timestamp: at}
 	event.Content = llm.NewContentFromText(text, llm.RoleModel)
-	stored, err := turnstore.RuntimeEventFromADK(sessionID, id, event)
+	stored, err := turnstore.RuntimeEventFromLLM(sessionID, id, event)
 	if err != nil {
-		t.Fatalf("turnstore.RuntimeEventFromADK(%s): %v", id, err)
+		t.Fatalf("turnstore.RuntimeEventFromLLM(%s): %v", id, err)
 	}
 	if _, err := turnstore.NewEventStore(db).AppendSequenced(t.Context(), sessionID, &stored); err != nil {
 		t.Fatalf("AppendSequenced(%s): %v", id, err)

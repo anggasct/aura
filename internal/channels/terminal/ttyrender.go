@@ -139,14 +139,14 @@ func (r *TTYRenderer) Observe(ev Event) {
 	case "message.completed":
 		r.finalSet = true
 		r.final = limitText(string(decodeDelta(ev.Payload)))
-	case "adk_event":
-		adk, ok := decodeADKEvent(ev.Payload)
+	case "turn.message":
+		msg, ok := decodeMessageEvent(ev.Payload)
 		if !ok {
 			return
 		}
-		text, present, emptyAssistant := adkText(adk)
-		if adk.Content != nil {
-			for _, part := range adk.Content.Parts {
+		text, present, emptyAssistant := messageEventText(msg)
+		if msg.Content != nil {
+			for _, part := range msg.Content.Parts {
 				if part.FunctionCall != nil && part.FunctionCall.Name != "" {
 					r.appendProgress("tool requested: " + part.FunctionCall.Name)
 				}
@@ -155,26 +155,26 @@ func (r *TTYRenderer) Observe(ev Event) {
 				}
 			}
 		}
-		if adk.Actions != nil {
-			if adk.Actions.TransferToAgent != "" {
-				r.appendProgress("agent transfer requested: " + adk.Actions.TransferToAgent)
+		if msg.Actions != nil {
+			if msg.Actions.TransferToAgent != "" {
+				r.appendProgress("agent transfer requested: " + msg.Actions.TransferToAgent)
 			}
-			if adk.Actions.Escalate {
+			if msg.Actions.Escalate {
 				r.appendProgress("agent escalation requested")
 			}
 		}
-		if len(adk.LongRunningToolIDs) > 0 {
+		if len(msg.LongRunningToolIDs) > 0 {
 			r.appendProgress("long-running tool active")
 		}
 		if !present {
-			if emptyAssistant && !adk.Partial {
+			if emptyAssistant && !msg.Partial {
 				r.final = ""
 				r.finalSet = true
 			}
 			r.dirty = true
 			return
 		}
-		if adk.Partial {
+		if msg.Partial {
 			if !r.finalSet {
 				r.partial.Write(text)
 				r.capLocked()

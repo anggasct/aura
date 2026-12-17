@@ -110,7 +110,7 @@ func TestToolResultMarkPrecedesItsResponse(t *testing.T) {
 		if events[i].Kind == turn.EventKindSessionTainted && markIdx == -1 {
 			markIdx = i
 		}
-		if events[i].Kind == turnstore.EventKindADK && strings.Contains(string(events[i].Payload), `"functionResponse"`) && respIdx == -1 {
+		if events[i].Kind == turnstore.EventKindMessage && strings.Contains(string(events[i].Payload), `"functionResponse"`) && respIdx == -1 {
 			respIdx = i
 		}
 	}

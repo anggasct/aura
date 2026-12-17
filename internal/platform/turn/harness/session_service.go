@@ -188,7 +188,7 @@ func (s *turnSession) merged() ([]*llm.Event, error) {
 	}
 	currentRows := make([]turn.Event, 0, len(s.appended))
 	for _, ev := range s.appended {
-		re, err := turnstore.RuntimeEventFromADK(s.id, "", ev)
+		re, err := turnstore.RuntimeEventFromLLM(s.id, "", ev)
 		if err != nil {
 			s.view, s.viewErr, s.viewed = nil, err, true
 			return nil, err
@@ -442,7 +442,7 @@ func (s *SessionService) AppendEvent(_ context.Context, cur Session, ev *llm.Eve
 	if ev == nil {
 		return invalidArgument("event must not be nil")
 	}
-	if _, err := turnstore.RuntimeEventFromADK(cur.ID(), "", ev); err != nil {
+	if _, err := turnstore.RuntimeEventFromLLM(cur.ID(), "", ev); err != nil {
 		return err
 	}
 	if inner, ok := cur.(*turnSession); ok {
@@ -471,13 +471,13 @@ func (s *SessionService) loadRawAndEvents(ctx context.Context, sessionID string)
 	raw := make([]turn.Event, 0, len(stored))
 	bySeq := make(map[uint64]*llm.Event, len(stored))
 	for i := range stored {
-		if stored[i].Kind != turnstore.EventKindADK {
+		if stored[i].Kind != turnstore.EventKindMessage {
 			continue
 		}
 		if s.leaveOutTurn != "" && stored[i].TurnID == s.leaveOutTurn {
 			continue
 		}
-		ev, err := turnstore.RuntimeEventToADK(&stored[i])
+		ev, err := turnstore.RuntimeEventToLLM(&stored[i])
 		if err != nil {
 			return nil, nil, err
 		}

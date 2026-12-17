@@ -196,7 +196,7 @@ func TestRunSessionRetentionPrunesCronSessionsMemoryAndGlobalOccurrences(t *test
 	}
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO runtime_event (id, session_id, sequence, turn_id, invocation_id, author, kind, schema_version, payload_json, created_at)
-		 VALUES ('ev-cron-1', ?, 1, 'turn-cron-1', 'inv-1', 'agent', 'adk_event', 1, '{}', ?)`,
+		 VALUES ('ev-cron-1', ?, 1, 'turn-cron-1', 'inv-1', 'agent', 'turn.message', 1, '{}', ?)`,
 		perFireSess, oldStr,
 	); err != nil {
 		t.Fatalf("insert runtime_event: %v", err)
@@ -365,7 +365,7 @@ func TestRunSessionRetentionSafetyBarriersAndKeysetPagination(t *testing.T) {
 	}
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO runtime_event (id, session_id, sequence, turn_id, invocation_id, author, kind, schema_version, payload_json, created_at)
-		 VALUES ('ev-recent-wf', 'wf-run-blocked-recent', 1, 't-recent', 'i-1', 'agent', 'adk_event', 1, '{}', ?)`,
+		 VALUES ('ev-recent-wf', 'wf-run-blocked-recent', 1, 't-recent', 'i-1', 'agent', 'turn.message', 1, '{}', ?)`,
 		recentStr,
 	); err != nil {
 		t.Fatalf("insert recent wf event: %v", err)
@@ -512,8 +512,8 @@ func TestRunSessionRetentionDurableAndChildBarriers(t *testing.T) {
 
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO runtime_event (id, session_id, sequence, turn_id, invocation_id, author, kind, schema_version, payload_json, created_at)
-		 VALUES ('ev-turn-dur', ?, 1, 'turn-retained-1', 'inv-1', 'agent', 'adk_event', 1, '{}', ?),
-		        ('ev-active-turn', ?, 1, 'turn-active-1', 'inv-2', 'agent', 'adk_event', 1, '{}', ?)`,
+		 VALUES ('ev-turn-dur', ?, 1, 'turn-retained-1', 'inv-1', 'agent', 'turn.message', 1, '{}', ?),
+		        ('ev-active-turn', ?, 1, 'turn-active-1', 'inv-2', 'agent', 'turn.message', 1, '{}', ?)`,
 		cronTurnSess, oldStr, cronActiveSess, oldStr,
 	); err != nil {
 		t.Fatalf("insert runtime_event: %v", err)
@@ -784,7 +784,7 @@ func TestRunSessionRetentionCronBarriersCascadesAndSweeperAfterPrune(t *testing.
 	}
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO runtime_event (id, session_id, sequence, turn_id, invocation_id, author, kind, schema_version, payload_json, created_at)
-		 VALUES ('ev-cron-recent', ?, 1, 't-rec', 'inv-1', 'agent', 'adk_event', 1, '{}', ?),
+		 VALUES ('ev-cron-recent', ?, 1, 't-rec', 'inv-1', 'agent', 'turn.message', 1, '{}', ?),
 		        ('ev-cron-taint', ?, 1, 't-el', 'inv-2', 'system', ?, 1, '{}', ?)`,
 		blockedRecentEv, recentStr, eligibleSess, turn.EventKindSessionTainted, oldStr,
 	); err != nil {

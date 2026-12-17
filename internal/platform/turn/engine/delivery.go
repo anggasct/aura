@@ -93,8 +93,8 @@ func extractDeliveryTexts(events []turn.Event) []string {
 	for i := range events {
 		ev := &events[i]
 		switch ev.Kind {
-		case turnstore.EventKindADK:
-			if text := adkAnswerText(ev.Payload, false); strings.TrimSpace(text) != "" {
+		case turnstore.EventKindMessage:
+			if text := messageAnswerText(ev.Payload, false); strings.TrimSpace(text) != "" {
 				texts = append(texts, text)
 			}
 		case turn.EventKindMessageCompleted:
@@ -108,10 +108,10 @@ func extractDeliveryTexts(events []turn.Event) []string {
 	if len(texts) == 0 {
 		for i := range events {
 			ev := &events[i]
-			if ev.Kind != turnstore.EventKindADK {
+			if ev.Kind != turnstore.EventKindMessage {
 				continue
 			}
-			if text := adkAnswerText(ev.Payload, true); strings.TrimSpace(text) != "" {
+			if text := messageAnswerText(ev.Payload, true); strings.TrimSpace(text) != "" {
 				texts = append(texts, text)
 			}
 		}
@@ -119,7 +119,7 @@ func extractDeliveryTexts(events []turn.Event) []string {
 	return texts
 }
 
-func adkAnswerText(payload json.RawMessage, includePartial bool) string {
+func messageAnswerText(payload json.RawMessage, includePartial bool) string {
 	if turnstore.HasToolActivity(payload) {
 		return ""
 	}

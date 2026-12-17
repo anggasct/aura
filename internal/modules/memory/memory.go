@@ -449,7 +449,7 @@ func trustFor(ownerID, author, kind string) (approval.TrustLabel, bool) {
 		return approval.TrustUntrustedExternal, true
 	case "message.completed":
 		return approval.TrustDerivedUntrusted, true
-	case "adk_event":
+	case "turn.message":
 		switch author {
 		case "user":
 			if principal.ClassForPrincipal(ownerID) == principal.ClassOwner {

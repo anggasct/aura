@@ -67,13 +67,13 @@ func TestReplaySessionDeterministicAndForwardCompatible(t *testing.T) {
 	seedOpsSession(t, db, "sess-r1", "owner-1")
 	appendOpsEvent(t, db, &turn.Event{
 		ID: "e1", SessionID: "sess-r1", TurnID: "t1", InvocationID: "inv1", Author: "user",
-		Kind: turnstore.EventKindADK, SchemaVersion: 1,
+		Kind: turnstore.EventKindMessage, SchemaVersion: 1,
 		Payload:   json.RawMessage(`{"content":{"role":"user","parts":[{"text":"hello"}]}}`),
 		CreatedAt: now.Add(1 * time.Second),
 	})
 	appendOpsEvent(t, db, &turn.Event{
 		ID: "e2", SessionID: "sess-r1", TurnID: "t1", InvocationID: "inv1", Author: "assistant",
-		Kind: turnstore.EventKindADK, SchemaVersion: 1,
+		Kind: turnstore.EventKindMessage, SchemaVersion: 1,
 		Payload:   json.RawMessage(`{"content":{"role":"model","parts":[{"functionCall":{"name":"read_file"}}]}}`),
 		CreatedAt: now.Add(2 * time.Second),
 	})
@@ -162,7 +162,7 @@ func TestReplaySessionDeterministicAndForwardCompatible(t *testing.T) {
 
 	appendOpsEvent(t, reopened, &turn.Event{
 		ID: "e5-corrupt", SessionID: "sess-r1", TurnID: "t2", InvocationID: "inv2", Author: "assistant",
-		Kind: turnstore.EventKindADK, SchemaVersion: 1,
+		Kind: turnstore.EventKindMessage, SchemaVersion: 1,
 		Payload:   json.RawMessage(`"not-an-object"`),
 		CreatedAt: now.Add(5 * time.Second),
 	})
@@ -193,7 +193,7 @@ func TestReplaySessionRejectsStructurallyCorruptEvents(t *testing.T) {
 		},
 		{
 			name:          "known kind with corrupt provider_usage_json",
-			kind:          turnstore.EventKindADK,
+			kind:          turnstore.EventKindMessage,
 			schemaVersion: 1,
 			payload:       `{"content":{"role":"user","parts":[{"text":"ok"}]}}`,
 			providerUsage: "{bad-usage",
@@ -264,7 +264,7 @@ func TestTranscriptTableRedactionAndByteCap(t *testing.T) {
 	seedOpsSession(t, db, "sess-t1", "owner-1")
 	appendOpsEvent(t, db, &turn.Event{
 		ID: "et1", SessionID: "sess-t1", TurnID: "turn-1", InvocationID: "inv-1", Author: "user",
-		Kind:          turnstore.EventKindADK,
+		Kind:          turnstore.EventKindMessage,
 		SchemaVersion: 1,
 		Payload:       json.RawMessage(`{"content":{"role":"user","parts":[{"text":"vault=super-secret-vault-value-99 aws=` + awsKey + ` ref=env://DB_PASS path=/home/alice/key.pem win=C:\\Users\\bob\\id_rsa ip=192.168.1.42 pub=8.8.8.8"}]}}`),
 		CreatedAt:     now,
@@ -336,7 +336,7 @@ func TestExportTranscriptHardenedAndNoClobber(t *testing.T) {
 	seedOpsSession(t, db, "sess-e1", "owner-1")
 	appendOpsEvent(t, db, &turn.Event{
 		ID: "ee1", SessionID: "sess-e1", TurnID: "turn-1", InvocationID: "inv-1", Author: "user",
-		Kind: turnstore.EventKindADK, SchemaVersion: 1,
+		Kind: turnstore.EventKindMessage, SchemaVersion: 1,
 		Payload:   json.RawMessage(`{"content":{"role":"user","parts":[{"text":"tok=vault-export-secret-xyz file=/var/log/secret.log ip=10.0.0.5"}]}}`),
 		CreatedAt: now,
 	})
@@ -441,7 +441,7 @@ func TestSessionsOperationRegistryHandlers(t *testing.T) {
 	seedOpsSession(t, db, "sess-op", principal.OwnerID)
 	appendOpsEvent(t, db, &turn.Event{
 		ID: "op-e1", SessionID: "sess-op", TurnID: "t1", InvocationID: "inv1", Author: "user",
-		Kind: turnstore.EventKindADK, SchemaVersion: 1,
+		Kind: turnstore.EventKindMessage, SchemaVersion: 1,
 		Payload:   json.RawMessage(`{"content":{"role":"user","parts":[{"text":"hi"}]}}`),
 		CreatedAt: now,
 	})

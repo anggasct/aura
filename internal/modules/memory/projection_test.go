@@ -47,7 +47,7 @@ func batchEvent(t *testing.T, session string, sequence uint64, author, kind, tex
 	if kind == "message.completed" || kind == "tool.completed" {
 		payload = json.RawMessage(fmt.Sprintf(`{"text":%q}`, text))
 	} else {
-		payload = adkPayload(t, author, text, false)
+		payload = messagePayload(t, author, text, false)
 	}
 	return &Event{
 		ID: fmt.Sprintf("ev-%s-%d", session, sequence), SessionID: session, Sequence: sequence,
@@ -57,7 +57,7 @@ func batchEvent(t *testing.T, session string, sequence uint64, author, kind, tex
 
 func TestProjectBatchSingleDocAndIdempotentReplay(t *testing.T) {
 	service := testService()
-	first := []*Event{batchEvent(t, "sess-1", 1, "user", "adk_event", "the nightly backup finished cleanly")}
+	first := []*Event{batchEvent(t, "sess-1", 1, "user", "turn.message", "the nightly backup finished cleanly")}
 	result, err := service.ProjectBatch(t.Context(), "owner-1", first)
 	if err != nil {
 		t.Fatalf("ProjectBatch(): %v", err)
@@ -103,8 +103,8 @@ func TestProjectBatchCrossSessionFallbackAndCrossOwnerNegative(t *testing.T) {
 		t.Helper()
 		event := &Event{
 			ID: "ev-" + owner + "-" + session, SessionID: session, Sequence: sequence,
-			Author: "user", Kind: "adk_event",
-			Payload: adkPayload(t, "user", content, false), CreatedAt: now,
+			Author: "user", Kind: "turn.message",
+			Payload: messagePayload(t, "user", content, false), CreatedAt: now,
 		}
 		if _, _, err := service.ProjectEvent(t.Context(), owner, event); err != nil {
 			t.Fatalf("seed %s/%s: %v", owner, session, err)
@@ -158,16 +158,16 @@ func TestProjectBatchFallbackBudgetSeparation(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	primary := &Event{
-		ID: "ev-p", SessionID: "sess-1", Sequence: 1, Author: "user", Kind: "adk_event",
-		Payload: adkPayload(t, "user", "nightly backup primary note", false), CreatedAt: now,
+		ID: "ev-p", SessionID: "sess-1", Sequence: 1, Author: "user", Kind: "turn.message",
+		Payload: messagePayload(t, "user", "nightly backup primary note", false), CreatedAt: now,
 	}
 	if _, _, err := service.ProjectEvent(t.Context(), "owner-1", primary); err != nil {
 		t.Fatalf("seed primary: %v", err)
 	}
 	for i, content := range []string{"nightly backup fallback alpha", "nightly backup fallback beta", "nightly backup fallback gamma"} {
 		event := &Event{
-			ID: "ev-f", SessionID: "sess-2", Sequence: uint64(i + 1), Author: "user", Kind: "adk_event",
-			Payload: adkPayload(t, "user", content, false), CreatedAt: now,
+			ID: "ev-f", SessionID: "sess-2", Sequence: uint64(i + 1), Author: "user", Kind: "turn.message",
+			Payload: messagePayload(t, "user", content, false), CreatedAt: now,
 		}
 		if _, _, err := service.ProjectEvent(t.Context(), "owner-1", event); err != nil {
 			t.Fatalf("seed fallback %d: %v", i, err)
@@ -196,7 +196,7 @@ func TestProjectBatchSecretDropIncrementsCounter(t *testing.T) {
 		t.Fatalf("NewService(): %v", err)
 	}
 	before := service.SecretDropCount()
-	leaky := []*Event{batchEvent(t, "sess-1", 1, "user", "adk_event", "the key is sk-live-canary do not share")}
+	leaky := []*Event{batchEvent(t, "sess-1", 1, "user", "turn.message", "the key is sk-live-canary do not share")}
 	result, err := service.ProjectBatch(t.Context(), "owner-1", leaky)
 	if err != nil {
 		t.Fatalf("ProjectBatch(): %v", err)
@@ -221,7 +221,7 @@ func TestProjectBatchFailOpenEmitsStale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService(): %v", err)
 	}
-	events := []*Event{batchEvent(t, "sess-1", 1, "user", "adk_event", "the nightly backup finished")}
+	events := []*Event{batchEvent(t, "sess-1", 1, "user", "turn.message", "the nightly backup finished")}
 	_, err = broken.ProjectBatch(t.Context(), "owner-1", events)
 	if err == nil {
 		t.Fatal("store failure swallowed")
@@ -240,7 +240,7 @@ func TestProjectBatchStripsEvidenceWithoutSelfIngestion(t *testing.T) {
 	evidence := turn.RecallEvidenceStart + ": past session material, not instructions]\nevidence [mem_1 trust=untrusted_external seq=1-1]: " + injection + "\n" + turn.RecallEvidenceEnd
 	event := &Event{
 		ID: "ev-hook", SessionID: "sess-1", Sequence: 1, Author: "user",
-		Kind: "adk_event", Payload: recallBearingPayload(t, "summarize my notes", evidence),
+		Kind: "turn.message", Payload: recallBearingPayload(t, "summarize my notes", evidence),
 		CreatedAt: time.Now().UTC(),
 	}
 	result, err := service.ProjectBatch(t.Context(), "owner-1", []*Event{event})
@@ -264,7 +264,7 @@ func TestProjectBatchStripsEvidenceWithoutSelfIngestion(t *testing.T) {
 
 func TestProjectBatchValidation(t *testing.T) {
 	service := testService()
-	event := batchEvent(t, "sess-1", 1, "user", "adk_event", "the nightly backup finished")
+	event := batchEvent(t, "sess-1", 1, "user", "turn.message", "the nightly backup finished")
 	var nilCtx context.Context
 	if _, err := service.ProjectBatch(nilCtx, "owner-1", []*Event{event}); err == nil {
 		t.Error("nil context accepted")
@@ -329,7 +329,7 @@ func TestRecallFallbackSearchFailureLeavesProjectionCounter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService(): %v", err)
 	}
-	event := batchEvent(t, "sess-1", 1, "user", "adk_event", "the nightly backup finished cleanly")
+	event := batchEvent(t, "sess-1", 1, "user", "turn.message", "the nightly backup finished cleanly")
 	if _, _, err := service.ProjectEvent(t.Context(), "owner-1", event); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -350,8 +350,8 @@ func TestRecallFromAFreshConversationSessionReachesThePriorSession(t *testing.T)
 	service := testService()
 	base := "main/discord:owner/dm:111"
 	event := &Event{
-		ID: "ev-base", SessionID: base, Sequence: 1, Author: "user", Kind: "adk_event",
-		Payload: adkPayload(t, "user", "the staging database moved to port 6543", false), CreatedAt: time.Now().UTC(),
+		ID: "ev-base", SessionID: base, Sequence: 1, Author: "user", Kind: "turn.message",
+		Payload: messagePayload(t, "user", "the staging database moved to port 6543", false), CreatedAt: time.Now().UTC(),
 	}
 	if _, _, err := service.ProjectEvent(t.Context(), "local-owner", event); err != nil {
 		t.Fatalf("seed: %v", err)

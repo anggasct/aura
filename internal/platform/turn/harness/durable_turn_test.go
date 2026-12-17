@@ -427,24 +427,24 @@ func TestReplayedTurnGivesTheModelEachMessageOnce(t *testing.T) {
 
 	events := rig.turnEvents(t)
 	var terminals []turn.Event
-	var adk []turn.Event
+	var msgs []turn.Event
 	for i := range events {
 		switch events[i].Kind {
 		case turn.EventKindTurnCompleted, turn.EventKindTurnFailed, turn.EventKindTurnCancelled:
 			terminals = append(terminals, events[i])
-		case turnstore.EventKindADK:
-			adk = append(adk, events[i])
+		case turnstore.EventKindMessage:
+			msgs = append(msgs, events[i])
 		}
 	}
 	if len(terminals) != 1 || terminals[0].Kind != turn.EventKindTurnCompleted || terminals[0].ID != "turn-1-terminal" {
 		t.Fatalf("terminal events = %+v, want one turn.completed with the id turn-1-terminal", terminals)
 	}
-	for i := range adk {
-		if want := fmt.Sprintf("turn-1-ev-%d", i+1); adk[i].ID != want {
-			t.Errorf("stored ADK event %d id = %q, want %q", i+1, adk[i].ID, want)
+	for i := range msgs {
+		if want := fmt.Sprintf("turn-1-ev-%d", i+1); msgs[i].ID != want {
+			t.Errorf("stored message event %d id = %q, want %q", i+1, msgs[i].ID, want)
 		}
 	}
-	stored := adkEventParts(t, adk)
+	stored := msgEventParts(t, msgs)
 	requireEachMessageOnce(t, stored)
 	callID, responseID := callAndResponseIDs(stored)
 	requireAuraCallID(t, callID)

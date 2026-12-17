@@ -69,8 +69,8 @@ func (x *replayingExecutor) Execute(ctx context.Context, _ *turn.TurnRequest) it
 func streamedOnlyOnce() turn.Event {
 	return turn.Event{
 		ID:        NewTurnID(),
-		Kind:      turnstore.EventKindADK,
-		Payload:   adkPartialStep("streamed by the first invocation only").Payload,
+		Kind:      turnstore.EventKindMessage,
+		Payload:   messagePartialStep("streamed by the first invocation only").Payload,
 		CreatedAt: time.Now().UTC(),
 	}
 }
@@ -183,7 +183,7 @@ func TestReplayedTurnStoresItsEventsOnce(t *testing.T) {
 	if ids := idsOfKind(all, turn.EventKindSkillActivated); !slices.Equal(ids, []string{"turn-1-ev-1"}) {
 		t.Errorf("stored skill activations = %v, want the first invocation's one", ids)
 	}
-	if ids := idsOfKind(all, turnstore.EventKindADK); len(ids) != 0 {
+	if ids := idsOfKind(all, turnstore.EventKindMessage); len(ids) != 0 {
 		t.Errorf("stored streamed chunks = %v, want none", ids)
 	}
 	for i := range before {

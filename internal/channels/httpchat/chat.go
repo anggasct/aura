@@ -571,7 +571,7 @@ func tokenUsage(events []turn.Event) usage {
 
 func finishReason(events []turn.Event) string {
 	for i := len(events) - 1; i >= 0; i-- {
-		if events[i].Kind != turnstore.EventKindADK {
+		if events[i].Kind != turnstore.EventKindMessage {
 			continue
 		}
 		var decoded struct {

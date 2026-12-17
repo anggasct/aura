@@ -70,7 +70,7 @@ func seedProactiveSession(t *testing.T, sessionID string, turns int, includeTain
 			TurnID:        turnID,
 			InvocationID:  "inv-" + turnID,
 			Author:        "user",
-			Kind:          turnstore.EventKindADK,
+			Kind:          turnstore.EventKindMessage,
 			SchemaVersion: 1,
 			Payload:       userPayload,
 			CreatedAt:     now.Add(time.Duration(i*2) * time.Second),
@@ -92,7 +92,7 @@ func seedProactiveSession(t *testing.T, sessionID string, turns int, includeTain
 			TurnID:        turnID,
 			InvocationID:  "inv-" + turnID,
 			Author:        "aura",
-			Kind:          turnstore.EventKindADK,
+			Kind:          turnstore.EventKindMessage,
 			SchemaVersion: 1,
 			Payload:       modelPayload,
 			CreatedAt:     now.Add(time.Duration(i*2+1) * time.Second),
@@ -172,21 +172,21 @@ func TestCompactSessionCompactsOlderTurnsExcludesActiveAndIsIdempotent(t *testin
 	if err != nil {
 		t.Fatalf("ListEvents: %v", err)
 	}
-	adkCount := 0
+	messageCount := 0
 	taintCount := 0
 	summaryCount := 0
 	for i := range allEvents {
 		switch allEvents[i].Kind {
-		case turnstore.EventKindADK:
-			adkCount++
+		case turnstore.EventKindMessage:
+			messageCount++
 		case turn.EventKindSessionTainted:
 			taintCount++
 		case SummaryKind:
 			summaryCount++
 		}
 	}
-	if adkCount != 12 {
-		t.Fatalf("original ADK event count = %d, want 12 (immutable)", adkCount)
+	if messageCount != 12 {
+		t.Fatalf("original message event count = %d, want 12 (immutable)", messageCount)
 	}
 	if taintCount != 1 {
 		t.Fatalf("session taint count = %d, want 1 (preserved)", taintCount)
@@ -337,7 +337,7 @@ func TestCompactSessionOversizedToolResultReusesEmergencyCompactionCache(t *test
 		TurnID:        "t1",
 		InvocationID:  "inv-t1",
 		Author:        "user",
-		Kind:          turnstore.EventKindADK,
+		Kind:          turnstore.EventKindMessage,
 		SchemaVersion: 1,
 		Payload:       oversizedResp,
 		CreatedAt:     now,
@@ -361,7 +361,7 @@ func TestCompactSessionOversizedToolResultReusesEmergencyCompactionCache(t *test
 			TurnID:        turnID,
 			InvocationID:  "inv-" + turnID,
 			Author:        "user",
-			Kind:          turnstore.EventKindADK,
+			Kind:          turnstore.EventKindMessage,
 			SchemaVersion: 1,
 			Payload:       userPayload,
 			CreatedAt:     now.Add(time.Duration(i*2) * time.Second),
@@ -383,7 +383,7 @@ func TestCompactSessionOversizedToolResultReusesEmergencyCompactionCache(t *test
 			TurnID:        turnID,
 			InvocationID:  "inv-" + turnID,
 			Author:        "aura",
-			Kind:          turnstore.EventKindADK,
+			Kind:          turnstore.EventKindMessage,
 			SchemaVersion: 1,
 			Payload:       modelPayload,
 			CreatedAt:     now.Add(time.Duration(i*2+1) * time.Second),
@@ -428,7 +428,7 @@ func TestCompactSessionOversizedToolResultReusesEmergencyCompactionCache(t *test
 	}
 	var prior []turn.Event
 	for i := range stored {
-		if stored[i].Kind == turnstore.EventKindADK {
+		if stored[i].Kind == turnstore.EventKindMessage {
 			prior = append(prior, stored[i])
 		}
 	}

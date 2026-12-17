@@ -677,16 +677,16 @@ func appendRenderEvent(stream []Event, ev Event, retained int) (updated []Event,
 		if err == nil {
 			ev.Payload = payload
 		}
-	case "adk_event":
-		adk, ok := decodeADKEvent(ev.Payload)
+	case "turn.message":
+		msg, ok := decodeMessageEvent(ev.Payload)
 		if !ok {
 			ev.Payload = nil
 			break
 		}
-		normalized := map[string]any{"partial": adk.Partial}
+		normalized := map[string]any{"partial": msg.Partial}
 		var toolCalls, toolResponses []string
-		if adk.Content != nil {
-			for _, part := range adk.Content.Parts {
+		if msg.Content != nil {
+			for _, part := range msg.Content.Parts {
 				if part.FunctionCall != nil && part.FunctionCall.Name != "" {
 					toolCalls = append(toolCalls, limitText(sanitizeText(part.FunctionCall.Name)))
 				}
@@ -695,23 +695,23 @@ func appendRenderEvent(stream []Event, ev Event, retained int) (updated []Event,
 				}
 			}
 		}
-		if text, present, emptyAssistant := adkText(adk); present {
+		if text, present, emptyAssistant := messageEventText(msg); present {
 			normalized["text"] = limitText(sanitizeText(string(text)))
-		} else if adk.Content != nil && adk.Content.Role == "user" {
+		} else if msg.Content != nil && msg.Content.Role == "user" {
 			normalized["role"] = "user"
-		} else if emptyAssistant && !adk.Partial {
+		} else if emptyAssistant && !msg.Partial {
 			normalized["empty"] = true
 		}
-		if adk.Actions != nil {
-			if adk.Actions.TransferToAgent != "" {
-				normalized["transfer"] = limitText(sanitizeText(adk.Actions.TransferToAgent))
+		if msg.Actions != nil {
+			if msg.Actions.TransferToAgent != "" {
+				normalized["transfer"] = limitText(sanitizeText(msg.Actions.TransferToAgent))
 			}
-			if adk.Actions.Escalate {
+			if msg.Actions.Escalate {
 				normalized["escalate"] = true
 			}
 		}
-		if len(adk.LongRunningToolIDs) > 0 {
-			normalized["longRunning"] = len(adk.LongRunningToolIDs)
+		if len(msg.LongRunningToolIDs) > 0 {
+			normalized["longRunning"] = len(msg.LongRunningToolIDs)
 		}
 		if len(toolCalls) > 0 {
 			normalized["toolCalls"] = toolCalls

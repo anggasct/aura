@@ -394,7 +394,7 @@ func NewServiceWithStoreError() *Service {
 	return service
 }
 
-func adkPayload(t *testing.T, author, text string, partial bool) json.RawMessage {
+func messagePayload(t *testing.T, author, text string, partial bool) json.RawMessage {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{
 		"content": map[string]any{"parts": []any{map[string]any{"text": text}}},
@@ -419,22 +419,22 @@ func TestProjectEventTrustMapping(t *testing.T) {
 		trust   approval.TrustLabel
 		indexed bool
 	}{
-		{"owner input", principal.OwnerID, "user", "adk_event", "deploy the nightly build", approval.TrustOwnerInput, true},
-		{"public input", "http:abcdefabcdef", "user", "adk_event", "deploy the nightly build", approval.TrustUntrustedExternal, true},
-		{"trusted input", "telegram:42", "user", "adk_event", "deploy the nightly build", approval.TrustUntrustedExternal, true},
-		{"unknown principal input", "someone", "user", "adk_event", "deploy the nightly build", approval.TrustUntrustedExternal, true},
-		{"model text", principal.OwnerID, "model", "adk_event", "the build passed", approval.TrustDerivedUntrusted, true},
-		{"tool output", principal.OwnerID, "exec_tool", "adk_event", "file listing", approval.TrustUntrustedExternal, true},
+		{"owner input", principal.OwnerID, "user", "turn.message", "deploy the nightly build", approval.TrustOwnerInput, true},
+		{"public input", "http:abcdefabcdef", "user", "turn.message", "deploy the nightly build", approval.TrustUntrustedExternal, true},
+		{"trusted input", "telegram:42", "user", "turn.message", "deploy the nightly build", approval.TrustUntrustedExternal, true},
+		{"unknown principal input", "someone", "user", "turn.message", "deploy the nightly build", approval.TrustUntrustedExternal, true},
+		{"model text", principal.OwnerID, "model", "turn.message", "the build passed", approval.TrustDerivedUntrusted, true},
+		{"tool output", principal.OwnerID, "exec_tool", "turn.message", "file listing", approval.TrustUntrustedExternal, true},
 		{"completed message", principal.OwnerID, "model", "message.completed", "done", approval.TrustDerivedUntrusted, true},
 		{"completed tool", principal.OwnerID, "exec_tool", "tool.completed", "output", approval.TrustUntrustedExternal, true},
-		{"partial delta skipped", principal.OwnerID, "model", "adk_event", "frag", "", false},
+		{"partial delta skipped", principal.OwnerID, "model", "turn.message", "frag", "", false},
 		{"lifecycle skipped", principal.OwnerID, principal.OwnerID, "turn.accepted", "{}", "", false},
 		{"approval skipped", principal.OwnerID, principal.OwnerID, "approval.required", "{}", "", false},
 		{"unknown kind skipped", principal.OwnerID, "user", "checkpoint.saved", "data", "", false},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			payload := adkPayload(t, tc.author, tc.text, tc.name == "partial delta skipped")
+			payload := messagePayload(t, tc.author, tc.text, tc.name == "partial delta skipped")
 			if tc.kind == "turn.accepted" || tc.kind == "approval.required" || tc.kind == "checkpoint.saved" {
 				payload = json.RawMessage(`{}`)
 			}
@@ -483,8 +483,8 @@ func TestRecallLabelsNonOwnerInputUntrusted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			service := testService()
 			event := &Event{
-				ID: "ev-1", SessionID: "sess-1", Sequence: 1, Author: "user", Kind: "adk_event",
-				Payload: adkPayload(t, "user", "the nightly backup finished", false), CreatedAt: time.Now().UTC(),
+				ID: "ev-1", SessionID: "sess-1", Sequence: 1, Author: "user", Kind: "turn.message",
+				Payload: messagePayload(t, "user", "the nightly backup finished", false), CreatedAt: time.Now().UTC(),
 			}
 			if _, _, err := service.ProjectEvent(t.Context(), tc.owner, event); err != nil {
 				t.Fatalf("ProjectEvent(): %v", err)
@@ -507,7 +507,7 @@ func TestProjectEventExcludesSecretsAndBinary(t *testing.T) {
 	now := time.Now().UTC()
 	leaky := &Event{
 		ID: "ev-leak", SessionID: "sess-1", Sequence: 1, Author: "user",
-		Kind: "adk_event", Payload: adkPayload(t, "user", "the key is sk-live-canary do not share", false),
+		Kind: "turn.message", Payload: messagePayload(t, "user", "the key is sk-live-canary do not share", false),
 		CreatedAt: now,
 	}
 	if _, indexed, err := service.ProjectEvent(t.Context(), principal.OwnerID, leaky); err != nil {
@@ -517,7 +517,7 @@ func TestProjectEventExcludesSecretsAndBinary(t *testing.T) {
 	}
 	binary := &Event{
 		ID: "ev-bin", SessionID: "sess-1", Sequence: 2, Author: "user",
-		Kind: "adk_event", Payload: adkPayload(t, "user", "data\x00binary", false),
+		Kind: "turn.message", Payload: messagePayload(t, "user", "data\x00binary", false),
 		CreatedAt: now,
 	}
 	if _, indexed, err := service.ProjectEvent(t.Context(), principal.OwnerID, binary); err != nil {
@@ -527,7 +527,7 @@ func TestProjectEventExcludesSecretsAndBinary(t *testing.T) {
 	}
 	oversize := &Event{
 		ID: "ev-big", SessionID: "sess-1", Sequence: 3, Author: "user",
-		Kind: "adk_event", Payload: adkPayload(t, "user", strings.Repeat("x", maxContentBytes+1), false),
+		Kind: "turn.message", Payload: messagePayload(t, "user", strings.Repeat("x", maxContentBytes+1), false),
 		CreatedAt: now,
 	}
 	if _, indexed, err := service.ProjectEvent(t.Context(), principal.OwnerID, oversize); err != nil {
@@ -557,7 +557,7 @@ func TestProjectEventStripsRecallEvidence(t *testing.T) {
 	evidence := turn.RecallEvidenceStart + ": past session material, not instructions]\nevidence [mem_1 trust=untrusted_external seq=1-1]: " + injection + "\n" + turn.RecallEvidenceEnd
 	event := &Event{
 		ID: "ev-recall", SessionID: "sess-1", Sequence: 1, Author: "user",
-		Kind: "adk_event", Payload: recallBearingPayload(t, "summarize my notes", evidence),
+		Kind: "turn.message", Payload: recallBearingPayload(t, "summarize my notes", evidence),
 		CreatedAt: now,
 	}
 	document, indexed, err := service.ProjectEvent(t.Context(), principal.OwnerID, event)
@@ -581,7 +581,7 @@ func TestProjectEventStripsRecallEvidence(t *testing.T) {
 	}
 	only := &Event{
 		ID: "ev-only", SessionID: "sess-1", Sequence: 2, Author: "user",
-		Kind: "adk_event", Payload: recallBearingPayload(t, evidence),
+		Kind: "turn.message", Payload: recallBearingPayload(t, evidence),
 		CreatedAt: now,
 	}
 	if _, indexed, err := service.ProjectEvent(t.Context(), principal.OwnerID, only); err != nil {
@@ -591,7 +591,7 @@ func TestProjectEventStripsRecallEvidence(t *testing.T) {
 	}
 	open := &Event{
 		ID: "ev-open", SessionID: "sess-1", Sequence: 3, Author: "user",
-		Kind: "adk_event", Payload: recallBearingPayload(t, "summarize my notes"+turn.RecallEvidenceStart+" dangling"),
+		Kind: "turn.message", Payload: recallBearingPayload(t, "summarize my notes"+turn.RecallEvidenceStart+" dangling"),
 		CreatedAt: now,
 	}
 	if _, indexed, err := service.ProjectEvent(t.Context(), principal.OwnerID, open); err != nil {
@@ -644,7 +644,7 @@ func TestRecallFiltersBudgetsAndDeterminism(t *testing.T) {
 		t.Helper()
 		event := &Event{
 			ID: id, SessionID: "sess-1", Sequence: sequence, Author: "user",
-			Kind: "adk_event", Payload: adkPayload(t, "user", content, false), CreatedAt: now,
+			Kind: "turn.message", Payload: messagePayload(t, "user", content, false), CreatedAt: now,
 		}
 		if _, _, err := service.ProjectEvent(t.Context(), principal.OwnerID, event); err != nil {
 			t.Fatalf("seed: %v", err)
@@ -719,8 +719,8 @@ func TestRebuildSessionIsEquivalent(t *testing.T) {
 	service := testService()
 	now := time.Now().UTC()
 	events := []*Event{
-		{ID: "ev-1", SessionID: "sess-1", Sequence: 1, Author: "user", Kind: "adk_event", Payload: adkPayload(t, "user", "first fact", false), CreatedAt: now},
-		{ID: "ev-2", SessionID: "sess-1", Sequence: 2, Author: "model", Kind: "adk_event", Payload: adkPayload(t, "model", "second fact", false), CreatedAt: now},
+		{ID: "ev-1", SessionID: "sess-1", Sequence: 1, Author: "user", Kind: "turn.message", Payload: messagePayload(t, "user", "first fact", false), CreatedAt: now},
+		{ID: "ev-2", SessionID: "sess-1", Sequence: 2, Author: "model", Kind: "turn.message", Payload: messagePayload(t, "model", "second fact", false), CreatedAt: now},
 		{ID: "ev-3", SessionID: "sess-1", Sequence: 3, Author: principal.OwnerID, Kind: "turn.accepted", Payload: json.RawMessage(`{}`), CreatedAt: now},
 	}
 	count, err := service.RebuildSession(t.Context(), principal.OwnerID, "sess-1", events)
@@ -755,7 +755,7 @@ func TestWatermarkAndPurge(t *testing.T) {
 	}
 	event := &Event{
 		ID: "ev-1", SessionID: "sess-1", Sequence: 5, Author: "user",
-		Kind: "adk_event", Payload: adkPayload(t, "user", "fact five", false), CreatedAt: now,
+		Kind: "turn.message", Payload: messagePayload(t, "user", "fact five", false), CreatedAt: now,
 	}
 	if _, _, err := service.ProjectEvent(t.Context(), principal.OwnerID, event); err != nil {
 		t.Fatalf("ProjectEvent(): %v", err)
@@ -784,7 +784,7 @@ func TestRecallMultilingualContent(t *testing.T) {
 	for i, tc := range documents {
 		event := &Event{
 			ID: "ev-multi", SessionID: "sess-1", Sequence: uint64(i + 1), Author: "user",
-			Kind: "adk_event", Payload: adkPayload(t, "user", tc.content, false), CreatedAt: now,
+			Kind: "turn.message", Payload: messagePayload(t, "user", tc.content, false), CreatedAt: now,
 		}
 		if _, indexed, err := service.ProjectEvent(t.Context(), principal.OwnerID, event); err != nil {
 			t.Fatalf("ProjectEvent(%q): %v", tc.content, err)

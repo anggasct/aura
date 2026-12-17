@@ -5731,7 +5731,7 @@ func sessionEventWithText(id, author, text string, at time.Time) *aurallm.Event 
 }
 
 func appendSessionText(ctx context.Context, db *sql.DB, sessionID, id, author, text string, at time.Time) error {
-	event, err := turnstore.RuntimeEventFromADK(sessionID, id, sessionEventWithText(id, author, text, at))
+	event, err := turnstore.RuntimeEventFromLLM(sessionID, id, sessionEventWithText(id, author, text, at))
 	if err != nil {
 		return err
 	}

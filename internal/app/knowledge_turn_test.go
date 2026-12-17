@@ -180,7 +180,7 @@ agents:
 	executor, err := harness.NewExecutor("aura", name, auramodel.Set{name: rig.model}, sessions, terminal.DenyPolicy{}, nil, slog.New(slog.DiscardHandler),
 		harness.WithContextProvider(mod))
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	memoryService, err := memory.NewService(newTestMemoryStore(t, db), nil, &memory.ServiceOptions{})
 	if err != nil {

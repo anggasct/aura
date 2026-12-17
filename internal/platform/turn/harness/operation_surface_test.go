@@ -94,7 +94,7 @@ func (h *operationHarness) run(mutate func(*turn.TurnRequest), script ...[]*llm.
 		if err != nil {
 			h.t.Fatalf("Execute: %v", err)
 		}
-		if ev.Kind != turnstore.EventKindADK {
+		if ev.Kind != turnstore.EventKindMessage {
 			continue
 		}
 		if _, err := h.events.AppendSequenced(h.t.Context(), ev.SessionID, &ev); err != nil {

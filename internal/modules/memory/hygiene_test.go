@@ -33,7 +33,7 @@ func TestProviderTurnContextUsesEphemeralPlacementAndBoundedRender(t *testing.T)
 	service := providerService(t, store, obs)
 	longBody := strings.Repeat("deployment checklist item ", 80)
 	for i := 1; i <= 5; i++ {
-		event := batchEvent(t, "sess-prev", uint64(i), "user", "adk_event", longBody+string(rune('a'+i)))
+		event := batchEvent(t, "sess-prev", uint64(i), "user", "turn.message", longBody+string(rune('a'+i)))
 		if _, _, err := service.ProjectEvent(t.Context(), principal.OwnerID, event); err != nil {
 			t.Fatalf("ProjectEvent(%d): %v", i, err)
 		}
@@ -134,7 +134,7 @@ func TestProviderTinyTokenBudgetReturnsNilContextBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService(): %v", err)
 	}
-	event := batchEvent(t, "sess-prev", 1, "user", "adk_event", "deployment checklist for production cluster")
+	event := batchEvent(t, "sess-prev", 1, "user", "turn.message", "deployment checklist for production cluster")
 	if _, _, err := service.ProjectEvent(t.Context(), principal.OwnerID, event); err != nil {
 		t.Fatalf("ProjectEvent(): %v", err)
 	}
@@ -178,7 +178,7 @@ func TestProviderNoiseQueryGateSkipsDBAndEmbedder(t *testing.T) {
 		"Go runtime garbage collector tuning",
 		"deployment checklist for staging release",
 	} {
-		event := batchEvent(t, "sess-1", uint64(i+1), "user", "adk_event", text)
+		event := batchEvent(t, "sess-1", uint64(i+1), "user", "turn.message", text)
 		if _, _, err := service.ProjectEvent(t.Context(), principal.OwnerID, event); err != nil {
 			t.Fatalf("ProjectEvent(%d): %v", i, err)
 		}
@@ -382,7 +382,7 @@ func TestEventTTLProjectionAndGeneralizedPurge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService(ttl): %v", err)
 	}
-	expiredEvent := batchEvent(t, "sess-1", 1, "user", "adk_event", "kubernetes ingress controller certificate renewed")
+	expiredEvent := batchEvent(t, "sess-1", 1, "user", "turn.message", "kubernetes ingress controller certificate renewed")
 	expiredEvent.CreatedAt = now.Add(-48 * time.Hour)
 	doc1, indexed, err := svcWithTTL.ProjectEvent(ctx, "owner-1", expiredEvent)
 	if err != nil || !indexed || doc1.ExpiresAt == nil {
@@ -397,7 +397,7 @@ func TestEventTTLProjectionAndGeneralizedPurge(t *testing.T) {
 		t.Fatalf("UpsertEmbeddings: %v", err)
 	}
 
-	liveEvent := batchEvent(t, "sess-1", 2, "user", "adk_event", "postgres vacuum schedule configured")
+	liveEvent := batchEvent(t, "sess-1", 2, "user", "turn.message", "postgres vacuum schedule configured")
 	liveEvent.CreatedAt = now.Add(-2 * time.Hour)
 	doc2, indexed, err := svcWithTTL.ProjectEvent(ctx, "owner-1", liveEvent)
 	if err != nil || !indexed || doc2.ExpiresAt == nil {
@@ -408,7 +408,7 @@ func TestEventTTLProjectionAndGeneralizedPurge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService(no-ttl): %v", err)
 	}
-	nullEvent := batchEvent(t, "sess-1", 3, "user", "adk_event", "terraform state bucket policy updated")
+	nullEvent := batchEvent(t, "sess-1", 3, "user", "turn.message", "terraform state bucket policy updated")
 	nullEvent.CreatedAt = now.Add(-1000 * time.Hour)
 	doc3, indexed, err := svcNoTTL.ProjectEvent(ctx, "owner-1", nullEvent)
 	if err != nil || !indexed || doc3.ExpiresAt != nil {
@@ -472,11 +472,11 @@ func TestProjectBatchSkipsTrivialChitchatAndKeepsSubstantiveShortAnswers(t *test
 	var events []*Event
 	seq := uint64(1)
 	for _, msg := range trivial {
-		events = append(events, batchEvent(t, "sess-1", seq, "user", "adk_event", msg))
+		events = append(events, batchEvent(t, "sess-1", seq, "user", "turn.message", msg))
 		seq++
 	}
 	for _, msg := range substantive {
-		events = append(events, batchEvent(t, "sess-1", seq, "user", "adk_event", msg))
+		events = append(events, batchEvent(t, "sess-1", seq, "user", "turn.message", msg))
 		seq++
 	}
 
@@ -658,8 +658,8 @@ func TestAsyncMemoryEmbedQueueNonBlockingBackpressureCascadeAndTaint(t *testing.
 
 	req := turnRequest("sess-async", "compaction threshold")
 	events := []*Event{
-		batchEvent(t, "sess-async", 1, "user", "adk_event", "compaction threshold set to eighty percent"),
-		batchEvent(t, "sess-async", 2, "user", "adk_event", "database backup runs nightly at midnight"),
+		batchEvent(t, "sess-async", 1, "user", "turn.message", "compaction threshold set to eighty percent"),
+		batchEvent(t, "sess-async", 2, "user", "turn.message", "database backup runs nightly at midnight"),
 	}
 	res, err := service.ProjectTurnBatch(ctx, req, events)
 	if err != nil || res.Indexed != 2 {
@@ -693,7 +693,7 @@ func TestAsyncMemoryEmbedQueueNonBlockingBackpressureCascadeAndTaint(t *testing.
 		t.Fatalf("memory_embedding count after cascade delete = %d, want 0", got)
 	}
 
-	docDeleted := batchEvent(t, "sess-async", 3, "user", "adk_event", "ephemeral note removed before async drain")
+	docDeleted := batchEvent(t, "sess-async", 3, "user", "turn.message", "ephemeral note removed before async drain")
 	if _, err := service.ProjectTurnBatch(ctx, req, []*Event{docDeleted}); err != nil {
 		t.Fatalf("ProjectTurnBatch(deleted): %v", err)
 	}

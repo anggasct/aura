@@ -42,8 +42,8 @@ func seedRecallDocuments(t *testing.T, service *Service, owner, session string, 
 	for i, content := range contents {
 		event := &Event{
 			ID: "ev-sum-" + content, SessionID: session, Sequence: uint64(i + 1),
-			Author: "user", Kind: "adk_event",
-			Payload: adkPayload(t, "user", content, false), CreatedAt: now,
+			Author: "user", Kind: "turn.message",
+			Payload: messagePayload(t, "user", content, false), CreatedAt: now,
 		}
 		if _, _, err := service.ProjectEvent(t.Context(), owner, event); err != nil {
 			t.Fatalf("ProjectEvent(): %v", err)

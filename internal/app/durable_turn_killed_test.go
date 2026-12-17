@@ -77,7 +77,7 @@ func TestDurableTurnApprovalSurvivesAKilledProcess(t *testing.T) {
 	}
 }
 
-const effectReturnedKey = "adk/session-1/turn-1/call-1-0"
+const effectReturnedKey = "turn/session-1/turn-1/call-1-0"
 
 func requireOneToolEffect(t *testing.T, db *sql.DB) {
 	t.Helper()

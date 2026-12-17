@@ -44,13 +44,13 @@ func modelEvent(text, finish string, calls bool) turn.Event {
 	if err != nil {
 		panic(err)
 	}
-	event := turnEvent(turnstore.EventKindADK)
+	event := turnEvent(turnstore.EventKindMessage)
 	event.Payload = raw
 	return event
 }
 
 func toolResultEvent() turn.Event {
-	event := turnEvent(turnstore.EventKindADK)
+	event := turnEvent(turnstore.EventKindMessage)
 	event.Payload = json.RawMessage(`{"content":{"role":"user","parts":[{"functionResponse":{"name":"web_search"}}]}}`)
 	return event
 }
@@ -58,7 +58,7 @@ func toolResultEvent() turn.Event {
 func modelAnswerTexts(events []turn.Event) []string {
 	var texts []string
 	for i := range events {
-		if events[i].Kind != turnstore.EventKindADK {
+		if events[i].Kind != turnstore.EventKindMessage {
 			continue
 		}
 		var decoded struct {

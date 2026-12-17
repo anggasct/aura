@@ -53,9 +53,9 @@ func TestPromptAssemblyGolden(t *testing.T) {
 	hist2.Content = llm.NewContentFromText("Prior assistant answer", llm.RoleModel)
 	history := []*llm.Event{hist1, hist2}
 	for i, ev := range history {
-		re, err := turnstore.RuntimeEventFromADK("session-1", "turn-prev", ev)
+		re, err := turnstore.RuntimeEventFromLLM("session-1", "turn-prev", ev)
 		if err != nil {
-			t.Fatalf("RuntimeEventFromADK: %v", err)
+			t.Fatalf("RuntimeEventFromLLM: %v", err)
 		}
 		re.Sequence = uint64(i + 1)
 		if err := eventStore.Append(t.Context(), &re); err != nil {

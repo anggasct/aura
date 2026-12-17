@@ -111,7 +111,7 @@ func textStep(text string) turntest.FakeStep {
 func TestDeliveryExcludesToolEventText(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		executor := turntest.NewFakeExecutor([]turntest.FakeStep{
-			adkTextStep("Looking through notes"),
+			messageTextStep("Looking through notes"),
 			textStep("final answer"),
 		})
 		capture := &capturingAdapter{}
@@ -337,15 +337,15 @@ func TestTerminalTurnSkipsWithoutAdapter(t *testing.T) {
 	})
 }
 
-func TestDeliveryExtractsADKModelText(t *testing.T) {
+func TestDeliveryExtractsMessageModelText(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		adkPayload := json.RawMessage(`{"content":{"role":"model","parts":[{"text":"adk hello"}]},"partial":false}`)
-		executor := turntest.NewFakeExecutor([]turntest.FakeStep{{Kind: turnstore.EventKindADK, Payload: adkPayload}})
+		messagePayload := json.RawMessage(`{"content":{"role":"model","parts":[{"text":"model hello"}]},"partial":false}`)
+		executor := turntest.NewFakeExecutor([]turntest.FakeStep{{Kind: turnstore.EventKindMessage, Payload: messagePayload}})
 		capture := &capturingAdapter{}
 		engine, db, _ := newTestRuntime(t, Deps{Config: testLimits(2, 4), Channels: []runtimechannelhost.ChannelPort{capture}}, executor)
 		mustCreateSession(t, db, "channel:333")
 
-		req := channelTurnRequest("channel:333", "turn-adk-text")
+		req := channelTurnRequest("channel:333", "turn-message-text")
 		events, err := collect(t, engine, req)
 		if err != nil {
 			t.Fatalf("Run: %v", err)
@@ -356,8 +356,8 @@ func TestDeliveryExtractsADKModelText(t *testing.T) {
 		if got := capture.count(); got != 1 {
 			t.Fatalf("Deliver calls = %d, want 1", got)
 		}
-		if parts := capture.first().Parts; len(parts) != 1 || parts[0].Text != "adk hello" {
-			t.Errorf("Parts = %+v, want adk hello", parts)
+		if parts := capture.first().Parts; len(parts) != 1 || parts[0].Text != "model hello" {
+			t.Errorf("Parts = %+v, want model hello", parts)
 		}
 	})
 }

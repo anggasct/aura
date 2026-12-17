@@ -111,9 +111,9 @@ func TestSessionServiceAppendValidatesButDoesNotPersist(t *testing.T) {
 		t.Fatalf("events = %d, want 0 (AppendEvent must not persist)", got.Events().Len())
 	}
 
-	re, err := turnstore.RuntimeEventFromADK("session-1", "turn-1", ev)
+	re, err := turnstore.RuntimeEventFromLLM("session-1", "turn-1", ev)
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK: %v", err)
+		t.Fatalf("RuntimeEventFromLLM: %v", err)
 	}
 	re.Sequence = 1
 	if err := events.Append(ctx, &re); err != nil {
@@ -152,7 +152,7 @@ func TestSessionServiceUnsupportedOps(t *testing.T) {
 	}
 }
 
-func TestADKSessionHistoryIgnoresSkillActivations(t *testing.T) {
+func TestSessionHistoryIgnoresSkillActivations(t *testing.T) {
 	db, sessions, events := newSessionTestDB(t)
 	mustCreateSession(t, db, "session-1")
 	payload := []byte(`{"skill_id":"local/pdf@0123456789ab","body":"SKILL-RULES"}`)
@@ -186,9 +186,9 @@ func TestSessionHistoryLeavesOutTheTurnBeingExecuted(t *testing.T) {
 			Author:       "model",
 		}
 		ev.Content = llm.NewContentFromText("answer of "+turnID, llm.RoleModel)
-		re, err := turnstore.RuntimeEventFromADK("session-1", turnID, ev)
+		re, err := turnstore.RuntimeEventFromLLM("session-1", turnID, ev)
 		if err != nil {
-			t.Fatalf("RuntimeEventFromADK: %v", err)
+			t.Fatalf("RuntimeEventFromLLM: %v", err)
 		}
 		if _, err := events.AppendSequenced(t.Context(), "session-1", &re); err != nil {
 			t.Fatalf("append the event of %s: %v", turnID, err)

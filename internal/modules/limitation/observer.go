@@ -590,7 +590,7 @@ func (m *Module) checkRepeatedRequest(ctx context.Context, req *turn.TurnRequest
 
 func hasAssistantReply(events []turn.Event) bool {
 	for i := range events {
-		if events[i].Author == "assistant" || events[i].Author == "model" || events[i].Kind == turn.EventKindMessageCompleted || events[i].Kind == "adk_event" {
+		if events[i].Author == "assistant" || events[i].Author == "model" || events[i].Kind == turn.EventKindMessageCompleted || events[i].Kind == "turn.message" {
 			return true
 		}
 	}

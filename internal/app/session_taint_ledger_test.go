@@ -35,7 +35,7 @@ func runTaintSurfaceTurn(t *testing.T, executor *harness.Executor, events turnst
 		if err != nil {
 			t.Fatalf("Execute(%s): %v", req.TurnID, err)
 		}
-		if ev.Kind != turnstore.EventKindADK && ev.Kind != turn.EventKindSessionTainted {
+		if ev.Kind != turnstore.EventKindMessage && ev.Kind != turn.EventKindSessionTainted {
 			continue
 		}
 		if ev.ID == "" {
@@ -92,7 +92,7 @@ func TestExecutorTracksContentTaint(t *testing.T) {
 		harness.WithBuiltinToolExecutor(builtin),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	runTaintSurfaceTurn(t, executor, turnstore.NewEventStore(rig.DB), model, &turn.TurnRequest{
 		TurnID: "turn-track", SessionID: operationtest.SessionID, PrincipalID: operationtest.OwnerID,
@@ -100,7 +100,7 @@ func TestExecutorTracksContentTaint(t *testing.T) {
 		Parts: []runtimeingress.InputPart{{Text: "probe"}},
 	}, operationtest.CallOf("taint_track_probe", map[string]any{}))
 	if !seenTracked {
-		t.Fatal("ADKExecutor did not set ContentTaintTracked=true on tool request")
+		t.Fatal("Executor did not set ContentTaintTracked=true on tool request")
 	}
 }
 
@@ -254,7 +254,7 @@ func TestTaintedConversationCannotSaveARoutine(t *testing.T) {
 		harness.WithOperations(port),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	if err := port.Bind(rig.Discovery, builtin); err != nil {
 		t.Fatalf("Bind: %v", err)

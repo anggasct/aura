@@ -368,7 +368,7 @@ func (r *replayDurableInvocation) RunAction(ctx context.Context, key string, fn 
 	return out, nil
 }
 
-func TestCodeModeADKTaintLinkProvenanceAndDurableReplay(t *testing.T) {
+func TestCodeModeMessageTaintLinkProvenanceAndDurableReplay(t *testing.T) {
 	t.Parallel()
 	dataRoot := t.TempDir()
 	dbPath := filepath.Join(dataRoot, "aura.db")
@@ -464,7 +464,7 @@ func TestCodeModeADKTaintLinkProvenanceAndDurableReplay(t *testing.T) {
 		harness.WithAgentResolver(reg, func(string) (string, error) { return "primary", nil }),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 
 	sawSessionTainted := false
@@ -479,7 +479,7 @@ func TestCodeModeADKTaintLinkProvenanceAndDurableReplay(t *testing.T) {
 		Parts:          []runtimeingress.InputPart{{Text: "Run script and check result"}},
 	}) {
 		if execErr != nil {
-			t.Fatalf("ADKExecutor.Execute: %v", execErr)
+			t.Fatalf("Executor.Execute: %v", execErr)
 		}
 		if ev.Kind == turn.EventKindSessionTainted {
 			sawSessionTainted = true

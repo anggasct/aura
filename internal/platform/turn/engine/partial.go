@@ -9,7 +9,7 @@ import (
 )
 
 func partialModelText(ev *turn.Event) (text string, partial bool) {
-	if ev.Kind != turnstore.EventKindADK {
+	if ev.Kind != turnstore.EventKindMessage {
 		return "", false
 	}
 	var decoded struct {

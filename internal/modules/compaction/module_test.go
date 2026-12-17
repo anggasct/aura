@@ -45,7 +45,7 @@ func TestSelectReservesSummaryOutputBudget(t *testing.T) {
 	for i := range uint64(6) {
 		events = append(events, historyTurn(i+1, "t"+string(rune('a'+i)), strings.Repeat("x", 150)))
 	}
-	events = append(events, Event{Sequence: 7, TurnID: "t-live", InvocationID: "inv-new", Kind: "adk_event", Text: "live"})
+	events = append(events, Event{Sequence: 7, TurnID: "t-live", InvocationID: "inv-new", Kind: "turn.message", Text: "live"})
 	plan := selectPlan(t, 1000, events, Invocation{InvocationID: "inv-new"})
 	policy, err := ResolveSelectionPolicyWithSummary(1, 0.90, 64, 300)
 	if err != nil {
@@ -122,9 +122,9 @@ func TestResolveRangeChunksSpansExceedingMaxSourceTokens(t *testing.T) {
 	}
 	groups := []Group{
 		{Kind: GroupTurn, ID: "t1", Events: []Event{
-			{ID: "e1", Sequence: 1, TurnID: "t1", Kind: "adk_event", Text: strings.Repeat("a", 20)},
-			{ID: "e2", Sequence: 2, TurnID: "t1", Kind: "adk_event", Text: strings.Repeat("b", 20)},
-			{ID: "e3", Sequence: 3, TurnID: "t1", Kind: "adk_event", Text: strings.Repeat("c", 20)},
+			{ID: "e1", Sequence: 1, TurnID: "t1", Kind: "turn.message", Text: strings.Repeat("a", 20)},
+			{ID: "e2", Sequence: 2, TurnID: "t1", Kind: "turn.message", Text: strings.Repeat("b", 20)},
+			{ID: "e3", Sequence: 3, TurnID: "t1", Kind: "turn.message", Text: strings.Repeat("c", 20)},
 		}, Tokens: 60},
 	}
 	target := SummaryRange{
@@ -239,7 +239,7 @@ func TestModuleDegradesGracefullyWhenSummarizerFails(t *testing.T) {
 			TurnID:       "turn-" + string(rune('a'+i)),
 			InvocationID: "inv-old",
 			Author:       "user",
-			Kind:         "adk_event",
+			Kind:         "turn.message",
 			Payload:      payload,
 		})
 	}
@@ -327,7 +327,7 @@ func TestProjectRowFunctionResponsesPreservesSiblingPartText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal payload: %v", err)
 	}
-	row := &turn.Event{Sequence: 7, Kind: "adk_event", Payload: rawPayload}
+	row := &turn.Event{Sequence: 7, Kind: "turn.message", Payload: rawPayload}
 	projections, projectedText, err := projectRowFunctionResponses(row, "text/plain", 7, 64)
 	if err != nil {
 		t.Fatalf("projectRowFunctionResponses: %v", err)

@@ -16,8 +16,8 @@ func engineLimits(active, pending int) runtimeengine.Config {
 	return cfg
 }
 
-func TestEnginePersistsADKEventFidelity(t *testing.T) {
-	model := &fakeADKModel{answer: "engine answer", tokens: 4}
+func TestEnginePersistsMessageEventFidelity(t *testing.T) {
+	model := &fakeTurnModel{answer: "engine answer", tokens: 4}
 	modelName, models := fakeModelSet(model)
 	broker := &fakeBroker{}
 	db, sessions, events := newSessionTestDB(t)
@@ -37,11 +37,11 @@ func TestEnginePersistsADKEventFidelity(t *testing.T) {
 		Parts: []runtimeingress.InputPart{{Text: "hi"}},
 	})
 
-	var adkCount int
+	var messageCount int
 	var sawInvocation bool
 	for ev := range eventsCh {
-		if ev.Kind == turnstore.EventKindADK {
-			adkCount++
+		if ev.Kind == turnstore.EventKindMessage {
+			messageCount++
 			if ev.InvocationID != "" {
 				sawInvocation = true
 			}
@@ -53,28 +53,28 @@ func TestEnginePersistsADKEventFidelity(t *testing.T) {
 	if err := <-errs; err != nil {
 		t.Fatalf("stream: %v", err)
 	}
-	if adkCount == 0 {
-		t.Fatal("no ADK events streamed")
+	if messageCount == 0 {
+		t.Fatal("no message events streamed")
 	}
 	if !sawInvocation {
-		t.Error("persisted ADK events lost their invocation id")
+		t.Error("persisted message events lost their invocation id")
 	}
 
 	stored, err := sessions.ListEvents(context.Background(), "session-1", 0, 100)
 	if err != nil {
 		t.Fatalf("ListEvents: %v", err)
 	}
-	var storedADK int
+	var storedMessages int
 	for i := range stored {
-		if stored[i].Kind == turnstore.EventKindADK {
-			storedADK++
+		if stored[i].Kind == turnstore.EventKindMessage {
+			storedMessages++
 			if stored[i].InvocationID == "" {
-				t.Error("stored ADK event lost its invocation id")
+				t.Error("stored message event lost its invocation id")
 			}
 		}
 	}
-	if storedADK == 0 {
-		t.Error("no ADK events stored")
+	if storedMessages == 0 {
+		t.Error("no message events stored")
 	}
 }
 
@@ -96,8 +96,8 @@ func collectStream(engine *runtimeengine.Engine, req *turn.TurnRequest) (eventsC
 	return events, errs
 }
 
-func TestEngineSingleWriterForADKEvents(t *testing.T) {
-	model := &fakeADKModel{answer: "single writer", tokens: 2}
+func TestEngineSingleWriterForMessageEvents(t *testing.T) {
+	model := &fakeTurnModel{answer: "single writer", tokens: 2}
 	modelName, models := fakeModelSet(model)
 	db, sessions, events := newSessionTestDB(t)
 	executor, err := NewExecutor("aura", modelName, models, sessions, &fakeBroker{}, nil, nil)
@@ -127,33 +127,33 @@ func TestEngineSingleWriterForADKEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListEvents: %v", err)
 	}
-	var streamedADK, storedADK int
+	var streamedMessages, storedMessages int
 	seen := map[string]int{}
 	for _, ev := range stored {
-		if ev.Kind != turnstore.EventKindADK {
+		if ev.Kind != turnstore.EventKindMessage {
 			continue
 		}
-		storedADK++
+		storedMessages++
 		seen[ev.ID]++
 	}
 	for _, ev := range streamed {
-		if ev.Kind != turnstore.EventKindADK {
+		if ev.Kind != turnstore.EventKindMessage {
 			continue
 		}
-		streamedADK++
+		streamedMessages++
 		if seen[ev.ID] != 1 {
-			t.Errorf("streamed ADK event %q has %d stored rows, want 1", ev.ID, seen[ev.ID])
+			t.Errorf("streamed message event %q has %d stored rows, want 1", ev.ID, seen[ev.ID])
 		}
 	}
-	if streamedADK == 0 || storedADK == 0 {
-		t.Fatalf("streamed=%d stored=%d, want both non-zero", streamedADK, storedADK)
+	if streamedMessages == 0 || storedMessages == 0 {
+		t.Fatalf("streamed=%d stored=%d, want both non-zero", streamedMessages, storedMessages)
 	}
-	if storedADK != streamedADK {
-		t.Errorf("stored ADK rows = %d, streamed ADK events = %d — single writer required", storedADK, streamedADK)
+	if storedMessages != streamedMessages {
+		t.Errorf("stored message rows = %d, streamed message events = %d — single writer required", storedMessages, streamedMessages)
 	}
 	for id, n := range seen {
 		if n > 1 {
-			t.Errorf("ADK event %q stored %d times, want 1", id, n)
+			t.Errorf("message event %q stored %d times, want 1", id, n)
 		}
 	}
 }

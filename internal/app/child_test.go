@@ -61,7 +61,7 @@ func newTestChildExec(t *testing.T, db *sql.DB, answer string) (exec *harness.Ex
 		stubChildBroker{}, nil, slog.New(slog.DiscardHandler),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	return exec, name
 }

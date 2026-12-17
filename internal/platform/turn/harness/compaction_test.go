@@ -29,7 +29,7 @@ func (s *stubCompactor) Compact(_ context.Context, req *CompactionRequest) (*Com
 }
 
 func TestCompactWithJournalRejectsCorruptPayloads(t *testing.T) {
-	priorRow := turn.Event{ID: "ev-1", Sequence: 1, TurnID: "t1", Kind: turnstore.EventKindADK}
+	priorRow := turn.Event{ID: "ev-1", Sequence: 1, TurnID: "t1", Kind: turnstore.EventKindMessage}
 	priorEvent := &llm.Event{
 		ID:     "ev-1",
 		Author: "aura",
@@ -92,22 +92,22 @@ func TestCompactionToolTextIncludesPriorLoadedOperations(t *testing.T) {
 	mustCreateSession(t, db, "sess-op-tooltext")
 	base := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 
-	appendADK := func(turnID string, ev *llm.Event) {
-		re, err := turnstore.RuntimeEventFromADK("sess-op-tooltext", turnID, ev)
+	appendMessage := func(turnID string, ev *llm.Event) {
+		re, err := turnstore.RuntimeEventFromLLM("sess-op-tooltext", turnID, ev)
 		if err != nil {
-			t.Fatalf("RuntimeEventFromADK: %v", err)
+			t.Fatalf("RuntimeEventFromLLM: %v", err)
 		}
 		if _, err := eventStore.AppendSequenced(t.Context(), "sess-op-tooltext", &re); err != nil {
 			t.Fatalf("AppendSequenced: %v", err)
 		}
 	}
-	appendADK("prior-1", &llm.Event{
+	appendMessage("prior-1", &llm.Event{
 		ID: "op-call-1", Timestamp: base, InvocationID: "inv-1", Author: "aura",
 		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{
 			FunctionCall: &llm.FunctionCall{ID: "call_prior_search", Name: auratools.OperationSearchToolName, Args: map[string]any{"group": "notes"}},
 		}}}},
 	})
-	appendADK("prior-1", &llm.Event{
+	appendMessage("prior-1", &llm.Event{
 		ID: "op-resp-1", Timestamp: base.Add(time.Second), InvocationID: "inv-1", Author: "aura",
 		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: llm.RoleUser, Parts: []*llm.Part{{
 			FunctionResponse: &llm.FunctionResponse{
@@ -176,7 +176,7 @@ func TestCompactionToolTextIncludesPriorLoadedOperations(t *testing.T) {
 	}
 }
 
-func TestADKEventsLoadErrorPropagatesOnLenAndAt(t *testing.T) {
+func TestTurnMessageEventsLoadErrorPropagatesOnLenAndAt(t *testing.T) {
 	wantErr := errors.New("session store read failed")
 	for _, method := range []string{"Len", "At", "All"} {
 		t.Run(method, func(t *testing.T) {

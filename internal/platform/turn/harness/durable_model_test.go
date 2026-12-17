@@ -93,7 +93,7 @@ func journalSnapshot(t *testing.T, inv *journalInvocation) map[string][]*llm.LLM
 }
 
 func TestJournaledModelYieldsPartialsLiveAndJournalsOnlyTheFinalResponse(t *testing.T) {
-	inner := &streamingADKModel{chunks: []string{"par", "tial"}, finalTokens: 4}
+	inner := &streamingTurnModel{chunks: []string{"par", "tial"}, finalTokens: 4}
 	inv := &journalInvocation{}
 
 	partials, finals, err := journaledKinds(scopedContext(t, inv), t, journalModel(inner), true)
@@ -119,7 +119,7 @@ func TestJournaledModelYieldsPartialsLiveAndJournalsOnlyTheFinalResponse(t *test
 }
 
 func TestJournaledModelReplayYieldsTheFinalResponseWithoutCallingTheProvider(t *testing.T) {
-	inner := &streamingADKModel{chunks: []string{"par", "tial"}, finalTokens: 4}
+	inner := &streamingTurnModel{chunks: []string{"par", "tial"}, finalTokens: 4}
 	inv := &journalInvocation{}
 	if _, _, err := journaledKinds(scopedContext(t, inv), t, journalModel(inner), true); err != nil {
 		t.Fatalf("first run: %v", err)
@@ -149,7 +149,7 @@ func TestJournaledModelCallsTheProviderWithTheCallersStreamFlag(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			inner := &streamingADKModel{chunks: []string{"par", "tial"}, finalTokens: 4}
+			inner := &streamingTurnModel{chunks: []string{"par", "tial"}, finalTokens: 4}
 
 			partials, finals, err := journaledKinds(scopedContext(t, &journalInvocation{}), t, journalModel(inner), tc.stream)
 
@@ -167,7 +167,7 @@ func TestJournaledModelCallsTheProviderWithTheCallersStreamFlag(t *testing.T) {
 }
 
 func TestJournaledModelStopsCleanlyWhenTheConsumerStops(t *testing.T) {
-	inner := &streamingADKModel{chunks: []string{"a", "b", "c", "d"}, finalTokens: 4}
+	inner := &streamingTurnModel{chunks: []string{"a", "b", "c", "d"}, finalTokens: 4}
 	inv := &journalInvocation{}
 
 	var seen int
@@ -196,10 +196,10 @@ func TestJournaledModelStopsCleanlyWhenTheConsumerStops(t *testing.T) {
 }
 
 func TestDurableExecutorStreamsPartialsWithoutChangingTheJournal(t *testing.T) {
-	run := func(t *testing.T, streamPartial bool, inv *journalInvocation, model *streamingADKModel) []turn.Event {
+	run := func(t *testing.T, streamPartial bool, inv *journalInvocation, model *streamingTurnModel) []turn.Event {
 		t.Helper()
 		modelName, models := streamingModelSet(model)
-		executor, db, _ := newADKTestExecutor(t, modelName, models, &fakeBroker{})
+		executor, db, _ := newTestExecutor(t, modelName, models, &fakeBroker{})
 		mustCreateSession(t, db, "session-1")
 		req := streamTurn("turn-1", streamPartial, 0)
 		var events []turn.Event
@@ -222,11 +222,11 @@ func TestDurableExecutorStreamsPartialsWithoutChangingTheJournal(t *testing.T) {
 		return keys
 	}
 
-	plainModel := &streamingADKModel{chunks: []string{"par", "tial"}, finalTokens: 4}
+	plainModel := &streamingTurnModel{chunks: []string{"par", "tial"}, finalTokens: 4}
 	plainInv := &journalInvocation{}
 	run(t, false, plainInv, plainModel)
 
-	streamModel := &streamingADKModel{chunks: []string{"par", "tial"}, finalTokens: 4}
+	streamModel := &streamingTurnModel{chunks: []string{"par", "tial"}, finalTokens: 4}
 	streamInv := &journalInvocation{}
 	events := run(t, true, streamInv, streamModel)
 

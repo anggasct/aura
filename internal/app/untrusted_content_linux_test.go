@@ -417,7 +417,7 @@ func TestMainPersonaUsesKnowledgeMemorySchedulesAndWebTogether(t *testing.T) {
 		harness.WithOperations(port),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	if err := port.Bind(discovery, builtin); err != nil {
 		t.Fatalf("port.Bind: %v", err)
@@ -443,7 +443,7 @@ func TestMainPersonaUsesKnowledgeMemorySchedulesAndWebTogether(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Execute(%s): %v", req.TurnID, err)
 			}
-			if ev.Kind != turnstore.EventKindADK && ev.Kind != turn.EventKindSessionTainted {
+			if ev.Kind != turnstore.EventKindMessage && ev.Kind != turn.EventKindSessionTainted {
 				continue
 			}
 			if ev.ID == "" {

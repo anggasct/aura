@@ -672,7 +672,7 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 			}
 			return partial, err
 		}
-		if isPartialADKEvent(&ev) {
+		if isPartialMessageEvent(&ev) {
 			continue
 		}
 		if err := r.persistEvent(ctx, sessionID, turnReq.TurnID, projection.ownerID, &ev, &eventSeq); err != nil {
@@ -762,7 +762,7 @@ func (r *SessionRunner) persistEvent(ctx context.Context, sessionID, turnID, own
 		persisted.Author = ownerID
 	}
 	if persisted.Kind == "" {
-		persisted.Kind = turnstore.EventKindADK
+		persisted.Kind = turnstore.EventKindMessage
 	}
 	if persisted.SchemaVersion == 0 {
 		persisted.SchemaVersion = 1
@@ -773,11 +773,11 @@ func (r *SessionRunner) persistEvent(ctx context.Context, sessionID, turnID, own
 	return nil
 }
 
-func isPartialADKEvent(ev *turn.Event) bool {
-	if ev == nil || ev.Kind != turnstore.EventKindADK || len(ev.Payload) == 0 {
+func isPartialMessageEvent(ev *turn.Event) bool {
+	if ev == nil || ev.Kind != turnstore.EventKindMessage || len(ev.Payload) == 0 {
 		return false
 	}
-	decoded, err := turnstore.RuntimeEventToADK(ev)
+	decoded, err := turnstore.RuntimeEventToLLM(ev)
 	if err != nil || decoded == nil {
 		return false
 	}

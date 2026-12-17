@@ -26,7 +26,7 @@ func testUserEvent(t *testing.T, id string, sequence uint64, parts ...string) tu
 	if err != nil {
 		t.Fatalf("marshal event: %v", err)
 	}
-	return turn.Event{ID: id, Sequence: sequence, Author: "user", Kind: "adk_event", Payload: payload}
+	return turn.Event{ID: id, Sequence: sequence, Author: "user", Kind: "turn.message", Payload: payload}
 }
 
 func testModelEvent(t *testing.T, id string, sequence uint64, text string) turn.Event {

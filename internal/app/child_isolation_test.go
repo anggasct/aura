@@ -457,7 +457,7 @@ func TestChildBudgetExceededFailsTerminally(t *testing.T) {
 				usageRaw := json.RawMessage(`{"promptTokenCount":5,"candidatesTokenCount":5,"totalTokenCount":10}`)
 				if step == 1 {
 					if !yield(turn.Event{
-						Kind:          turnstore.EventKindADK,
+						Kind:          turnstore.EventKindMessage,
 						Payload:       json.RawMessage(`{"content":{"parts":[{"text":"partial"}]}}`),
 						ProviderUsage: usageRaw,
 					}, nil) {
@@ -467,7 +467,7 @@ func TestChildBudgetExceededFailsTerminally(t *testing.T) {
 					return
 				}
 				yield(turn.Event{
-					Kind:          turnstore.EventKindADK,
+					Kind:          turnstore.EventKindMessage,
 					Payload:       json.RawMessage(`{"content":{"parts":[{"text":"gen2 answer"}]}}`),
 					ProviderUsage: usageRaw,
 				}, nil)

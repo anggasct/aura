@@ -66,7 +66,7 @@ func functionResponseStep(results ...toolResult) turntest.FakeStep {
 	if err != nil {
 		panic("test payload is not serializable")
 	}
-	return turntest.FakeStep{Kind: turnstore.EventKindADK, Payload: raw}
+	return turntest.FakeStep{Kind: turnstore.EventKindMessage, Payload: raw}
 }
 
 func actionRecordsOf(t *testing.T, db *sql.DB, turnID, action string) []string {

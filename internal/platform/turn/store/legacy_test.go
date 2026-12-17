@@ -48,17 +48,17 @@ func TestLegacySessionsAreMarkedOnce(t *testing.T) {
 		}
 	}
 
-	userMsg, err := RuntimeEventFromADK("legacy-clean", "turn-1", &llm.Event{
+	userMsg, err := RuntimeEventFromLLM("legacy-clean", "turn-1", &llm.Event{
 		ID: "ev-clean-1", Author: "user", Timestamp: now,
 		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}},
 	})
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK clean: %v", err)
+		t.Fatalf("RuntimeEventFromLLM clean: %v", err)
 	}
 	if _, err := events.AppendSequenced(ctx, "legacy-clean", &userMsg); err != nil {
 		t.Fatalf("append clean: %v", err)
 	}
-	cleanResp, err := RuntimeEventFromADK("legacy-clean", "turn-1", &llm.Event{
+	cleanResp, err := RuntimeEventFromLLM("legacy-clean", "turn-1", &llm.Event{
 		ID: "ev-clean-tool", Author: "aura", Timestamp: now,
 		LLMResponse: llm.LLMResponse{Content: &llm.Content{
 			Role: "user",
@@ -70,13 +70,13 @@ func TestLegacySessionsAreMarkedOnce(t *testing.T) {
 		}},
 	})
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK clean tool: %v", err)
+		t.Fatalf("RuntimeEventFromLLM clean tool: %v", err)
 	}
 	if _, err := events.AppendSequenced(ctx, "legacy-clean", &cleanResp); err != nil {
 		t.Fatalf("append clean tool: %v", err)
 	}
 
-	fetchResp, err := RuntimeEventFromADK("legacy-fetched", "turn-1", &llm.Event{
+	fetchResp, err := RuntimeEventFromLLM("legacy-fetched", "turn-1", &llm.Event{
 		ID: "ev-fetch-1", Author: "aura", Timestamp: now,
 		LLMResponse: llm.LLMResponse{Content: &llm.Content{
 			Role: "user",
@@ -88,7 +88,7 @@ func TestLegacySessionsAreMarkedOnce(t *testing.T) {
 		}},
 	})
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK fetch: %v", err)
+		t.Fatalf("RuntimeEventFromLLM fetch: %v", err)
 	}
 	fetchSeq, err := events.AppendSequenced(ctx, "legacy-fetched", &fetchResp)
 	if err != nil {
@@ -187,22 +187,22 @@ func TestLegacyDerivationFailsClosedOnAllUntrustedSources(t *testing.T) {
 		},
 		{
 			name:      "inlineData part taints",
-			event:     turn.Event{Sequence: 2, Kind: EventKindADK, Payload: json.RawMessage(`{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AA=="}}]}}`)},
+			event:     turn.Event{Sequence: 2, Kind: EventKindMessage, Payload: json.RawMessage(`{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AA=="}}]}}`)},
 			wantTaint: true,
 		},
 		{
 			name:      "fileData part taints",
-			event:     turn.Event{Sequence: 2, Kind: EventKindADK, Payload: json.RawMessage(`{"content":{"parts":[{"fileData":{"mimeType":"application/pdf","fileUri":"file:///tmp/a.pdf"}}]}}`)},
+			event:     turn.Event{Sequence: 2, Kind: EventKindMessage, Payload: json.RawMessage(`{"content":{"parts":[{"fileData":{"mimeType":"application/pdf","fileUri":"file:///tmp/a.pdf"}}]}}`)},
 			wantTaint: true,
 		},
 		{
 			name:      "attachment reference line taints",
-			event:     turn.Event{Sequence: 2, Kind: EventKindADK, Payload: json.RawMessage(`{"content":{"parts":[{"text":"see\n[attachment \"doc.txt\" text/plain 12 bytes artifact:ref-1]"}]}}`)},
+			event:     turn.Event{Sequence: 2, Kind: EventKindMessage, Payload: json.RawMessage(`{"content":{"parts":[{"text":"see\n[attachment \"doc.txt\" text/plain 12 bytes artifact:ref-1]"}]}}`)},
 			wantTaint: true,
 		},
 		{
-			name:      "corrupt adk json fails closed",
-			event:     turn.Event{Sequence: 2, Kind: EventKindADK, Payload: json.RawMessage(`{corrupt`)},
+			name:      "corrupt message json fails closed",
+			event:     turn.Event{Sequence: 2, Kind: EventKindMessage, Payload: json.RawMessage(`{corrupt`)},
 			wantTaint: true,
 		},
 		{
@@ -212,7 +212,7 @@ func TestLegacyDerivationFailsClosedOnAllUntrustedSources(t *testing.T) {
 		},
 		{
 			name:      "unknown tool name fails closed",
-			event:     turn.Event{Sequence: 3, Kind: EventKindADK, Payload: json.RawMessage(`{"content":{"parts":[{"functionResponse":{"name":"removed_tool","response":{"ok":true}}}]}}`)},
+			event:     turn.Event{Sequence: 3, Kind: EventKindMessage, Payload: json.RawMessage(`{"content":{"parts":[{"functionResponse":{"name":"removed_tool","response":{"ok":true}}}]}}`)},
 			wantTaint: true,
 		},
 		{

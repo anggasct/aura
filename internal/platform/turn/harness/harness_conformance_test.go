@@ -11,9 +11,9 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn/store"
 )
 
-func loadGoldenADKEvent(t *testing.T) *llm.Event {
+func loadGoldenMessageEvent(t *testing.T) *llm.Event {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "testdata", "runtime", "adk_event_golden.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "testdata", "runtime", "turn_message_golden.json"))
 	if err != nil {
 		t.Fatalf("read golden fixture: %v", err)
 	}
@@ -24,7 +24,7 @@ func loadGoldenADKEvent(t *testing.T) *llm.Event {
 	return &ev
 }
 
-func TestADKGoldenEventSurvivesFullRoundTrip(t *testing.T) {
+func TestGoldenMessageEventSurvivesFullRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	_, sessions, events := newSessionTestDB(t)
 	svc, err := NewSessionService(sessions)
@@ -35,11 +35,11 @@ func TestADKGoldenEventSurvivesFullRoundTrip(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	original := loadGoldenADKEvent(t)
+	original := loadGoldenMessageEvent(t)
 
-	re, err := turnstore.RuntimeEventFromADK("session-golden", "turn-golden", original)
+	re, err := turnstore.RuntimeEventFromLLM("session-golden", "turn-golden", original)
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK: %v", err)
+		t.Fatalf("RuntimeEventFromLLM: %v", err)
 	}
 	re.Sequence = 1
 	if err := events.Append(ctx, &re); err != nil {
@@ -98,16 +98,16 @@ func TestADKGoldenEventSurvivesFullRoundTrip(t *testing.T) {
 	}
 }
 
-func TestADKGoldenEventStoredBytesStable(t *testing.T) {
-	original := loadGoldenADKEvent(t)
-	re, err := turnstore.RuntimeEventFromADK("session-golden", "turn-1", original)
+func TestGoldenMessageEventStoredBytesStable(t *testing.T) {
+	original := loadGoldenMessageEvent(t)
+	re, err := turnstore.RuntimeEventFromLLM("session-golden", "turn-1", original)
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK: %v", err)
+		t.Fatalf("RuntimeEventFromLLM: %v", err)
 	}
 
-	roundTripped, err := turnstore.RuntimeEventToADK(&re)
+	roundTripped, err := turnstore.RuntimeEventToLLM(&re)
 	if err != nil {
-		t.Fatalf("RuntimeEventToADK: %v", err)
+		t.Fatalf("RuntimeEventToLLM: %v", err)
 	}
 	if roundTripped.ID != original.ID || roundTripped.Branch != original.Branch {
 		t.Errorf("round trip lost identity: %+v vs %+v", roundTripped, original)

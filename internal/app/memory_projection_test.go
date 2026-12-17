@@ -43,7 +43,7 @@ func TestMemoryProjectionJournalSeeded(t *testing.T) {
 	}
 	admitted := &turn.Event{
 		ID: "ev-admit-1", SessionID: "sess-1", TurnID: "turn-1", Author: "user",
-		Kind: turnstore.EventKindADK, SchemaVersion: 1,
+		Kind: turnstore.EventKindMessage, SchemaVersion: 1,
 		Payload:   journalPayload(t, "user", "the nightly backup finished cleanly"),
 		CreatedAt: time.Now().UTC(),
 	}
@@ -131,7 +131,7 @@ func TestMemoryProjectionCrossSessionFallbackRealStore(t *testing.T) {
 		t.Helper()
 		event := &memory.Event{
 			ID: fmt.Sprintf("ev-%s-%d", session, sequence), SessionID: session, Sequence: sequence,
-			Author: "user", Kind: "adk_event", Payload: journalPayload(t, "user", content), CreatedAt: time.Now().UTC(),
+			Author: "user", Kind: "turn.message", Payload: journalPayload(t, "user", content), CreatedAt: time.Now().UTC(),
 		}
 		if _, _, err := service.ProjectEvent(ctx, owner, event); err != nil {
 			t.Fatalf("project %s/%s: %v", owner, session, err)
@@ -179,7 +179,7 @@ func TestMemoryProjectionSecretDropRealStore(t *testing.T) {
 	before := service.SecretDropCount()
 	event := &memory.Event{
 		ID: "ev-leak", SessionID: "sess-1", Sequence: 1, Author: "user",
-		Kind: "adk_event", Payload: journalPayload(t, "user", "the key is sk-live-canary do not share"), CreatedAt: time.Now().UTC(),
+		Kind: "turn.message", Payload: journalPayload(t, "user", "the key is sk-live-canary do not share"), CreatedAt: time.Now().UTC(),
 	}
 	result, err := service.ProjectBatch(ctx, "owner-1", []*memory.Event{event})
 	if err != nil {
@@ -216,7 +216,7 @@ func TestMemoryHookProjectsAndPurges(t *testing.T) {
 	hook := memory.NewTurnHook(service, nil, nil, nil)
 	hookEvents := []turn.Event{{
 		ID: "ev-hook-1", SessionID: "sess-1", Sequence: 1, TurnID: "turn-1", Author: "user",
-		Kind: turnstore.EventKindADK, SchemaVersion: 1,
+		Kind: turnstore.EventKindMessage, SchemaVersion: 1,
 		Payload:   journalPayload(t, "user", "the nightly backup finished cleanly"),
 		CreatedAt: time.Now().UTC(),
 	}}
@@ -261,7 +261,7 @@ func TestMemoryHookLabelsUserInputByPrincipal(t *testing.T) {
 			req.PrincipalID = tc.principal
 			events := []turn.Event{{
 				ID: "ev-hook-1", SessionID: "sess-1", Sequence: 1, TurnID: "turn-1", Author: "user",
-				Kind: turnstore.EventKindADK, SchemaVersion: 1,
+				Kind: turnstore.EventKindMessage, SchemaVersion: 1,
 				Payload:   journalPayload(t, "user", "the nightly backup finished cleanly"),
 				CreatedAt: time.Now().UTC(),
 			}}
@@ -322,7 +322,7 @@ func TestMemoryHookSummarizesClosedRange(t *testing.T) {
 		}
 		events = append(events, turn.Event{
 			ID: fmt.Sprintf("ev-hook-%d", i), SessionID: "sess-1", Sequence: uint64(i), TurnID: "turn-1", Author: "user",
-			Kind: turnstore.EventKindADK, SchemaVersion: 1,
+			Kind: turnstore.EventKindMessage, SchemaVersion: 1,
 			Payload:   journalPayload(t, "user", content),
 			CreatedAt: time.Now().UTC(),
 		})
@@ -380,7 +380,7 @@ func TestMemoryHookSkipsRangeSummaryWithoutSummarizer(t *testing.T) {
 	hook := memory.NewTurnHook(service, nil, nil, nil)
 	if err := hook.AfterTurn(ctx, hookTurnRequest(), []turn.Event{{
 		ID: "ev-hook-1", SessionID: "sess-1", Sequence: 1, TurnID: "turn-1", Author: "user",
-		Kind: turnstore.EventKindADK, SchemaVersion: 1,
+		Kind: turnstore.EventKindMessage, SchemaVersion: 1,
 		Payload:   journalPayload(t, "user", "the nightly backup finished cleanly"),
 		CreatedAt: time.Now().UTC(),
 	}}); err != nil {
@@ -412,7 +412,7 @@ func TestOwnerDiscordMemoryIsOwnerKeyedAndHiddenFromTrusted(t *testing.T) {
 	ownerTurn := &turn.TurnRequest{TurnID: "turn-1", SessionID: "dm:777", PrincipalID: principal.OwnerID, PrincipalClass: principal.ClassOwner, Origin: "discord:owner"}
 	if err := memory.NewTurnHook(service, nil, nil, nil).AfterTurn(ctx, ownerTurn, []turn.Event{{
 		ID: "ev-owner-1", SessionID: "dm:777", Sequence: 1, TurnID: "turn-1", Author: principal.OwnerID,
-		Kind: turnstore.EventKindADK, SchemaVersion: 1,
+		Kind: turnstore.EventKindMessage, SchemaVersion: 1,
 		Payload:   journalPayload(t, "user", "the nightly backup finished cleanly"),
 		CreatedAt: time.Now().UTC(),
 	}}); err != nil {

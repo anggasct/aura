@@ -122,7 +122,7 @@ func collectLegacyWorkspaceEffects(events []LegacyEvent) (writePaths []string, s
 			}
 			continue
 		}
-		var adkEv struct {
+		var msgEv struct {
 			Content *struct {
 				Parts []struct {
 					FunctionCall *struct {
@@ -138,11 +138,11 @@ func collectLegacyWorkspaceEffects(events []LegacyEvent) (writePaths []string, s
 				} `json:"parts"`
 			} `json:"content"`
 		}
-		if err := json.Unmarshal(ev.Payload, &adkEv); err != nil || adkEv.Content == nil {
+		if err := json.Unmarshal(ev.Payload, &msgEv); err != nil || msgEv.Content == nil {
 			continue
 		}
-		for j := range adkEv.Content.Parts {
-			part := &adkEv.Content.Parts[j]
+		for j := range msgEv.Content.Parts {
+			part := &msgEv.Content.Parts[j]
 			if call := part.FunctionCall; call != nil {
 				switch {
 				case call.Name == "write_file":

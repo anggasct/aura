@@ -96,7 +96,7 @@ func TestArgumentlessCallReachesTheToolAsAnEmptyObject(t *testing.T) {
 func TestToolGateMarshalsAnEmptyObject(t *testing.T) {
 	broker := &fakeBroker{}
 	model := &scriptedModel{}
-	executor, _, _ := newADKTestExecutor(t, model.Name(), auramodel.Set{model.Name(): model}, broker)
+	executor, _, _ := newTestExecutor(t, model.Name(), auramodel.Set{model.Name(): model}, broker)
 
 	if err := executor.toolGate(t.Context(), &CallMeta{InvocationID: "invocation-1", SessionID: "session-1", UserID: "user-1"}, "list_items", nil); err != nil {
 		t.Fatalf("toolGate: %v", err)

@@ -40,8 +40,8 @@ func seedModelDocument(t *testing.T, service *Service, sessionID string, sequenc
 	t.Helper()
 	event := &Event{
 		ID: "ev-model", SessionID: sessionID, Sequence: sequence,
-		Author: "model", Kind: "adk_event",
-		Payload: adkPayload(t, "model", content, false), CreatedAt: time.Now().UTC(),
+		Author: "model", Kind: "turn.message",
+		Payload: messagePayload(t, "model", content, false), CreatedAt: time.Now().UTC(),
 	}
 	doc, ok, err := service.ProjectEvent(t.Context(), principal.OwnerID, event)
 	if err != nil || !ok {
@@ -250,16 +250,16 @@ func TestMemoryInspectTaintsByRow(t *testing.T) {
 	}
 }
 
-func makeTurnADKEvent(t *testing.T, sessionID, turnID string, seq uint64, author string, content *llm.Content) turn.Event {
+func makeTurnMessageEvent(t *testing.T, sessionID, turnID string, seq uint64, author string, content *llm.Content) turn.Event {
 	t.Helper()
-	ev, err := turnstore.RuntimeEventFromADK(sessionID, turnID, &llm.Event{
+	ev, err := turnstore.RuntimeEventFromLLM(sessionID, turnID, &llm.Event{
 		ID:          turnID + "-" + author,
 		Author:      author,
 		Timestamp:   time.Date(2026, 11, 28, 12, 0, int(seq), 0, time.UTC),
 		LLMResponse: llm.LLMResponse{Content: content},
 	})
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK: %v", err)
+		t.Fatalf("RuntimeEventFromLLM: %v", err)
 	}
 	ev.Sequence = seq
 	return ev
@@ -301,10 +301,10 @@ func TestMemoryDocumentsCarryTheirTaint(t *testing.T) {
 	markPayload, _ := turn.EncodeTaintMark(turn.TaintMark{Source: turn.TaintSourceToolResult, Detail: "web_fetch"})
 	t.Run("owner message stays clean while model after mark is tainted", func(t *testing.T) {
 		turnEvents := []turn.Event{
-			makeTurnADKEvent(t, "sess-mix", "t1", 1, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "owner early clean note"}}}),
-			makeTurnADKEvent(t, "sess-mix", "t1", 2, "model", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "model early clean reply"}}}),
+			makeTurnMessageEvent(t, "sess-mix", "t1", 1, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "owner early clean note"}}}),
+			makeTurnMessageEvent(t, "sess-mix", "t1", 2, "model", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "model early clean reply"}}}),
 			{ID: "mark-mix", SessionID: "sess-mix", TurnID: "t1", Sequence: 3, Author: "system", Kind: turn.EventKindSessionTainted, SchemaVersion: 1, Payload: markPayload, CreatedAt: now},
-			makeTurnADKEvent(t, "sess-mix", "t1", 4, "model", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "model tainted reply"}}}),
+			makeTurnMessageEvent(t, "sess-mix", "t1", 4, "model", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "model tainted reply"}}}),
 		}
 		for i := range turnEvents {
 			ev := turnEvents[i]
@@ -322,8 +322,8 @@ func TestMemoryDocumentsCarryTheirTaint(t *testing.T) {
 			t.Fatalf("AfterTurn t1: %v", err)
 		}
 		turn2Events := []turn.Event{
-			makeTurnADKEvent(t, "sess-mix", "t2", 5, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "owner later typed message"}}}),
-			makeTurnADKEvent(t, "sess-mix", "t2", 6, "model", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "model later tainted reply"}}}),
+			makeTurnMessageEvent(t, "sess-mix", "t2", 5, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "owner later typed message"}}}),
+			makeTurnMessageEvent(t, "sess-mix", "t2", 6, "model", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "model later tainted reply"}}}),
 		}
 		if err := hook.AfterTurn(ctx, &turn.TurnRequest{
 			TurnID: "t2", SessionID: "sess-mix", PrincipalID: principal.OwnerID, PrincipalClass: principal.ClassOwner, Origin: turn.OriginTerminal,
@@ -357,7 +357,7 @@ func TestMemoryDocumentsCarryTheirTaint(t *testing.T) {
 		}
 		cleanEvents := []turn.Event{
 			{ID: "http-acc-1", SessionID: "sess-http-clean", TurnID: "t-http-clean", Sequence: 1, Author: principal.OwnerID, Kind: turn.EventKindTurnAccepted, SchemaVersion: 1, Payload: json.RawMessage(`{"origin":"http","principal":"local-owner"}`), CreatedAt: now},
-			makeTurnADKEvent(t, "sess-http-clean", "t-http-clean", 2, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "clean http owner prompt"}}}),
+			makeTurnMessageEvent(t, "sess-http-clean", "t-http-clean", 2, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "clean http owner prompt"}}}),
 		}
 		if err := hook.AfterTurn(ctx, &turn.TurnRequest{
 			TurnID: "t-http-clean", SessionID: "sess-http-clean", PrincipalID: principal.OwnerID, PrincipalClass: principal.ClassOwner, Origin: turn.OriginHTTP,
@@ -371,7 +371,7 @@ func TestMemoryDocumentsCarryTheirTaint(t *testing.T) {
 
 		histEvents := []turn.Event{
 			{ID: "http-acc-2", SessionID: "sess-http-hist", TurnID: "t-http-hist", Sequence: 1, Author: principal.OwnerID, Kind: turn.EventKindTurnAccepted, SchemaVersion: 1, Payload: json.RawMessage(`{"origin":"http","principal":"local-owner"}`), CreatedAt: now},
-			makeTurnADKEvent(t, "sess-http-hist", "t-http-hist", 2, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "http prompt with client history"}}}),
+			makeTurnMessageEvent(t, "sess-http-hist", "t-http-hist", 2, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "http prompt with client history"}}}),
 		}
 		if err := hook.AfterTurn(ctx, &turn.TurnRequest{
 			TurnID: "t-http-hist", SessionID: "sess-http-hist", PrincipalID: principal.OwnerID, PrincipalClass: principal.ClassOwner, Origin: turn.OriginHTTP,
@@ -386,7 +386,7 @@ func TestMemoryDocumentsCarryTheirTaint(t *testing.T) {
 	})
 
 	t.Run("non-owner user text is tainted", func(t *testing.T) {
-		ev := makeTurnADKEvent(t, "sess-other", "t-other", 1, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "message from another person"}}})
+		ev := makeTurnMessageEvent(t, "sess-other", "t-other", 1, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "message from another person"}}})
 		if err := hook.AfterTurn(ctx, &turn.TurnRequest{
 			TurnID: "t-other", SessionID: "sess-other", PrincipalID: "discord:222", PrincipalClass: principal.ClassTrusted, Origin: "discord:home",
 		}, []turn.Event{ev}); err != nil {
@@ -437,7 +437,7 @@ func TestMemoryDocumentsCarryTheirTaint(t *testing.T) {
 			},
 		}
 		for _, tc := range cases {
-			ev := makeTurnADKEvent(t, "sess-req", tc.req.TurnID, tc.seq, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "user text " + tc.name}}})
+			ev := makeTurnMessageEvent(t, "sess-req", tc.req.TurnID, tc.seq, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "user text " + tc.name}}})
 			if err := hook.AfterTurn(ctx, tc.req, []turn.Event{ev}); err != nil {
 				t.Fatalf("AfterTurn(%s): %v", tc.name, err)
 			}
@@ -454,13 +454,13 @@ func TestMemoryDocumentsCarryTheirTaint(t *testing.T) {
 	})
 
 	t.Run("scheduled run output carries its taint", func(t *testing.T) {
-		cleanEv := makeTurnADKEvent(t, "cron:job-clean:20261128T120000.000000000", "run-1", 1, "model", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "clean cron digest"}}})
+		cleanEv := makeTurnMessageEvent(t, "cron:job-clean:20261128T120000.000000000", "run-1", 1, "model", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "clean cron digest"}}})
 		if err := hook.AfterTurn(ctx, &turn.TurnRequest{
 			TurnID: "run-1", SessionID: "cron:job-clean:20261128T120000.000000000", PrincipalID: principal.OwnerID, PrincipalClass: principal.ClassOwner, Origin: turn.OriginSchedule,
 		}, []turn.Event{cleanEv}); err != nil {
 			t.Fatalf("AfterTurn clean run: %v", err)
 		}
-		dirtyEv := makeTurnADKEvent(t, "cron:job-dirty:20261128T120000.000000000", "run-2", 1, "model", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "dirty cron digest"}}})
+		dirtyEv := makeTurnMessageEvent(t, "cron:job-dirty:20261128T120000.000000000", "run-2", 1, "model", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "dirty cron digest"}}})
 		if err := hook.AfterTurn(ctx, &turn.TurnRequest{
 			TurnID: "run-2", SessionID: "cron:job-dirty:20261128T120000.000000000", PrincipalID: principal.OwnerID, PrincipalClass: principal.ClassOwner, Origin: turn.OriginSchedule, WebOnly: true,
 		}, []turn.Event{dirtyEv}); err != nil {
@@ -541,8 +541,8 @@ func TestRecalledOwnerMessagesDoNotTaint(t *testing.T) {
 	}
 	hook := NewTurnHook(svc, nil, nil, nil)
 	turnEvents := []turn.Event{
-		makeTurnADKEvent(t, "sess-past", "t2", 5, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "remember my dog is named zorro"}}}),
-		makeTurnADKEvent(t, "sess-past", "t2", 6, "model", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "acknowledged nebula response"}}}),
+		makeTurnMessageEvent(t, "sess-past", "t2", 5, "user", &llm.Content{Role: "user", Parts: []*llm.Part{{Text: "remember my dog is named zorro"}}}),
+		makeTurnMessageEvent(t, "sess-past", "t2", 6, "model", &llm.Content{Role: "model", Parts: []*llm.Part{{Text: "acknowledged nebula response"}}}),
 	}
 	if err := hook.AfterTurn(ctx, &turn.TurnRequest{
 		TurnID: "t2", SessionID: "sess-past", PrincipalID: principal.OwnerID, PrincipalClass: principal.ClassOwner, Origin: turn.OriginTerminal,
@@ -670,16 +670,16 @@ func TestExistingMemoryIsRelabelledOnce(t *testing.T) {
 	})
 	cUserSeq := appendEv("sess-rel-clean", &turn.Event{
 		ID: "c2", SessionID: "sess-rel-clean", TurnID: "tc1", Author: "user",
-		Kind: "adk_event", SchemaVersion: 1, Payload: adkPayload(t, "user", "clean user note", false), CreatedAt: now,
+		Kind: "turn.message", SchemaVersion: 1, Payload: messagePayload(t, "user", "clean user note", false), CreatedAt: now,
 	})
 	cModelSeq := appendEv("sess-rel-clean", &turn.Event{
 		ID: "c3", SessionID: "sess-rel-clean", TurnID: "tc1", Author: "model",
-		Kind: "adk_event", SchemaVersion: 1, Payload: adkPayload(t, "model", "clean model reply", false), CreatedAt: now,
+		Kind: "turn.message", SchemaVersion: 1, Payload: messagePayload(t, "model", "clean model reply", false), CreatedAt: now,
 	})
 
 	dUserEarly := appendEv("sess-rel-dirty", &turn.Event{
 		ID: "d1", SessionID: "sess-rel-dirty", TurnID: "td1", Author: "user",
-		Kind: "adk_event", SchemaVersion: 1, Payload: adkPayload(t, "user", "early owner text", false), CreatedAt: now,
+		Kind: "turn.message", SchemaVersion: 1, Payload: messagePayload(t, "user", "early owner text", false), CreatedAt: now,
 	})
 	markPayload, _ := turn.EncodeTaintMark(turn.TaintMark{Source: turn.TaintSourceToolResult, Detail: "web_fetch"})
 	appendEv("sess-rel-dirty", &turn.Event{
@@ -688,11 +688,11 @@ func TestExistingMemoryIsRelabelledOnce(t *testing.T) {
 	})
 	dModelAfter := appendEv("sess-rel-dirty", &turn.Event{
 		ID: "d3", SessionID: "sess-rel-dirty", TurnID: "td1", Author: "model",
-		Kind: "adk_event", SchemaVersion: 1, Payload: adkPayload(t, "model", "model after fetch", false), CreatedAt: now,
+		Kind: "turn.message", SchemaVersion: 1, Payload: messagePayload(t, "model", "model after fetch", false), CreatedAt: now,
 	})
 	dUserLate := appendEv("sess-rel-dirty", &turn.Event{
 		ID: "d4", SessionID: "sess-rel-dirty", TurnID: "td2", Author: "user",
-		Kind: "adk_event", SchemaVersion: 1, Payload: adkPayload(t, "user", "later owner typed note", false), CreatedAt: now,
+		Kind: "turn.message", SchemaVersion: 1, Payload: messagePayload(t, "user", "later owner typed note", false), CreatedAt: now,
 	})
 	relayedMark, _ := turn.EncodeTaintMark(turn.TaintMark{Source: turn.TaintSourceRelayedInput, Detail: "telegram forward"})
 	appendEv("sess-rel-dirty", &turn.Event{
@@ -701,7 +701,7 @@ func TestExistingMemoryIsRelabelledOnce(t *testing.T) {
 	})
 	dUserRelayed := appendEv("sess-rel-dirty", &turn.Event{
 		ID: "d6", SessionID: "sess-rel-dirty", TurnID: "td3", Author: "user",
-		Kind: "adk_event", SchemaVersion: 1, Payload: adkPayload(t, "user", "forwarded message body", false), CreatedAt: now,
+		Kind: "turn.message", SchemaVersion: 1, Payload: messagePayload(t, "user", "forwarded message body", false), CreatedAt: now,
 	})
 
 	appendEv("sess-rel-legacy", &turn.Event{
@@ -710,7 +710,7 @@ func TestExistingMemoryIsRelabelledOnce(t *testing.T) {
 	})
 	lModelAfter := appendEv("sess-rel-legacy", &turn.Event{
 		ID: "l2", SessionID: "sess-rel-legacy", TurnID: "tl1", Author: "model",
-		Kind: "adk_event", SchemaVersion: 1, Payload: adkPayload(t, "model", "legacy derived output", false), CreatedAt: now,
+		Kind: "turn.message", SchemaVersion: 1, Payload: messagePayload(t, "model", "legacy derived output", false), CreatedAt: now,
 	})
 
 	memStore, err := NewSQLiteStore(db, sessions)

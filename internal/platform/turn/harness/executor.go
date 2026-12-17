@@ -594,9 +594,9 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 					return
 				}
 			}
-			re, err := turnstore.RuntimeEventFromADK(req.SessionID, req.TurnID, ev)
+			re, err := turnstore.RuntimeEventFromLLM(req.SessionID, req.TurnID, ev)
 			if err != nil {
-				yield(turn.Event{}, fmt.Errorf("map adk event: %w", err))
+				yield(turn.Event{}, fmt.Errorf("map turn message event: %w", err))
 				return
 			}
 			if !yield(re, nil) {
@@ -897,7 +897,7 @@ func (x *Executor) executeBuiltinTool(callCtx context.Context, meta *CallMeta, t
 		Capabilities:        slices.Clone(definition.RequiredCapabilities),
 		Trust:               "derived_untrusted",
 		Deadline:            deadline,
-		IdempotencyKey:      "adk/" + meta.SessionID + "/" + turnID + "/" + slot.Key(),
+		IdempotencyKey:      "turn/" + meta.SessionID + "/" + turnID + "/" + slot.Key(),
 		EventInvocation:     meta.InvocationID,
 		EventBranch:         meta.Branch,
 		EventAuthor:         meta.AgentName,

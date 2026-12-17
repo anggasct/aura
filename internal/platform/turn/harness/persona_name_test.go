@@ -34,9 +34,9 @@ func seedHistory(t *testing.T, events turnstore.EventStore, author string) {
 	turns[0].Content = llm.NewContentFromText("earlier question", llm.RoleUser)
 	turns[1].Content = llm.NewContentFromText("earlier answer", llm.RoleModel)
 	for i, ev := range turns {
-		stored, err := turnstore.RuntimeEventFromADK("session-1", "turn-0", ev)
+		stored, err := turnstore.RuntimeEventFromLLM("session-1", "turn-0", ev)
 		if err != nil {
-			t.Fatalf("RuntimeEventFromADK: %v", err)
+			t.Fatalf("RuntimeEventFromLLM: %v", err)
 		}
 		stored.Sequence = uint64(i + 1)
 		if err := events.Append(context.Background(), &stored); err != nil {
@@ -94,7 +94,7 @@ func TestEarlierRepliesStayThePersonasOwn(t *testing.T) {
 				t.Fatalf("model-role history = %q, want the earlier answer as the persona's own turn", replayed)
 			}
 			for i := range produced {
-				if produced[i].Kind == turnstore.EventKindADK && produced[i].Author != userAuthor && produced[i].Author != persona {
+				if produced[i].Kind == turnstore.EventKindMessage && produced[i].Author != userAuthor && produced[i].Author != persona {
 					t.Fatalf("new event author = %q, want %q", produced[i].Author, persona)
 				}
 			}

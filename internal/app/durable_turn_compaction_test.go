@@ -59,26 +59,26 @@ func seedCompactionDurableSession(t *testing.T, db *sql.DB) {
 	t.Helper()
 	eventStore := turnstore.NewEventStore(db)
 	base := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	appendADK := func(turnID string, ev *llm.Event) {
-		re, err := turnstore.RuntimeEventFromADK(suiteSession, turnID, ev)
+	appendMessage := func(turnID string, ev *llm.Event) {
+		re, err := turnstore.RuntimeEventFromLLM(suiteSession, turnID, ev)
 		if err != nil {
-			t.Fatalf("RuntimeEventFromADK: %v", err)
+			t.Fatalf("RuntimeEventFromLLM: %v", err)
 		}
 		if _, err := eventStore.AppendSequenced(t.Context(), suiteSession, &re); err != nil {
 			t.Fatalf("AppendSequenced: %v", err)
 		}
 	}
-	appendADK("hist-1", &llm.Event{
+	appendMessage("hist-1", &llm.Event{
 		ID: "dh-1-u", Timestamp: base, InvocationID: "inv-dh-1", Author: "user",
 		LLMResponse: llm.LLMResponse{Content: llm.NewContentFromText("old search "+strings.Repeat("alpha ", 250), llm.RoleUser)},
 	})
-	appendADK("hist-1", &llm.Event{
+	appendMessage("hist-1", &llm.Event{
 		ID: "dh-1-call", Timestamp: base.Add(time.Second), InvocationID: "inv-dh-1", Author: "main",
 		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{
 			FunctionCall: &llm.FunctionCall{ID: "call_durable_search_1", Name: tools.OperationSearchToolName, Args: map[string]any{"group": operationtest.Group}},
 		}}}},
 	})
-	appendADK("hist-1", &llm.Event{
+	appendMessage("hist-1", &llm.Event{
 		ID: "dh-1-resp", Timestamp: base.Add(2 * time.Second), InvocationID: "inv-dh-1", Author: "main",
 		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: llm.RoleUser, Parts: []*llm.Part{{
 			FunctionResponse: &llm.FunctionResponse{
@@ -88,7 +88,7 @@ func seedCompactionDurableSession(t *testing.T, db *sql.DB) {
 			},
 		}}}},
 	})
-	appendADK("hist-1", &llm.Event{
+	appendMessage("hist-1", &llm.Event{
 		ID: "dh-1-a", Timestamp: base.Add(3 * time.Second), InvocationID: "inv-dh-1", Author: "main",
 		LLMResponse: llm.LLMResponse{Content: llm.NewContentFromText("found "+strings.Repeat("beta ", 250), llm.RoleModel)},
 	})

@@ -63,7 +63,7 @@ func TestMessageChildContinuesSameSessionAndHandlesInterrupt(t *testing.T) {
 				SessionID: req.SessionID,
 				TurnID:    req.TurnID,
 				Author:    "aura",
-				Kind:      turnstore.EventKindADK,
+				Kind:      turnstore.EventKindMessage,
 				Payload:   json.RawMessage(`{"content":{"role":"model","parts":[{"text":"ack:` + text + `"}]}}`),
 			}, nil)
 		}

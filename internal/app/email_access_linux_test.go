@@ -298,7 +298,7 @@ func newEmailAccessHarness(t *testing.T, options emailAccessOptions) *emailAcces
 		harness.WithAgentResolver(registry, nil),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	engine, err := runtimeengine.New(&runtimeengine.Deps{
 		Events:         events,

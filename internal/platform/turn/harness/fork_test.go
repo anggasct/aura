@@ -16,13 +16,13 @@ func TestSessionServiceLoadsSingleAndNestedForkedHistory(t *testing.T) {
 	}
 
 	if _, err := svc.Create(t.Context(), &CreateSessionRequest{
-		UserID: "user-1", SessionID: "root-adk",
+		UserID: "user-1", SessionID: "root-turn",
 	}); err != nil {
 		t.Fatalf("Create(root): %v", err)
 	}
 
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	persistADK := func(sessionID, id, author, text string, offset int) uint64 {
+	persistMessage := func(sessionID, id, author, text string, offset int) uint64 {
 		t.Helper()
 		ev := &llm.Event{
 			ID:           id,
@@ -32,9 +32,9 @@ func TestSessionServiceLoadsSingleAndNestedForkedHistory(t *testing.T) {
 			Author:       author,
 		}
 		ev.Content = llm.NewContentFromText(text, author)
-		re, err := turnstore.RuntimeEventFromADK(sessionID, "turn-"+id, ev)
+		re, err := turnstore.RuntimeEventFromLLM(sessionID, "turn-"+id, ev)
 		if err != nil {
-			t.Fatalf("RuntimeEventFromADK(%s): %v", id, err)
+			t.Fatalf("RuntimeEventFromLLM(%s): %v", id, err)
 		}
 		seq, err := events.AppendSequenced(t.Context(), sessionID, &re)
 		if err != nil {
@@ -43,12 +43,12 @@ func TestSessionServiceLoadsSingleAndNestedForkedHistory(t *testing.T) {
 		return seq
 	}
 
-	persistADK("root-adk", "e1", "user", "hello root", 1)
-	seq2 := persistADK("root-adk", "e2", "model", "root reply", 2)
-	persistADK("root-adk", "e3", "user", "post-fork root message", 3)
+	persistMessage("root-turn", "e1", "user", "hello root", 1)
+	seq2 := persistMessage("root-turn", "e2", "model", "root reply", 2)
+	persistMessage("root-turn", "e3", "user", "post-fork root message", 3)
 
 	f1, err := turnstore.ForkSession(t.Context(), db, &turnstore.ForkRequest{
-		SourceSessionID: "root-adk", SourceSequence: seq2, CallerOwnerID: "user-1", Now: now.Add(4 * time.Second),
+		SourceSessionID: "root-turn", SourceSequence: seq2, CallerOwnerID: "user-1", Now: now.Add(4 * time.Second),
 	})
 	if err != nil {
 		t.Fatalf("ForkSession 1: %v", err)
@@ -66,7 +66,7 @@ func TestSessionServiceLoadsSingleAndNestedForkedHistory(t *testing.T) {
 		t.Fatalf("child1 events = %v, want [e1 e2]", gotChild1)
 	}
 
-	seq4 := persistADK(f1.ChildSessionID, "e4", "user", "child1 branch", 5)
+	seq4 := persistMessage(f1.ChildSessionID, "e4", "user", "child1 branch", 5)
 
 	f2, err := turnstore.ForkSession(t.Context(), db, &turnstore.ForkRequest{
 		SourceSessionID: f1.ChildSessionID, SourceSequence: seq4, CallerOwnerID: "user-1", Now: now.Add(6 * time.Second),
@@ -75,7 +75,7 @@ func TestSessionServiceLoadsSingleAndNestedForkedHistory(t *testing.T) {
 		t.Fatalf("ForkSession 2: %v", err)
 	}
 
-	persistADK(f2.ChildSessionID, "e5", "model", "grandchild reply", 7)
+	persistMessage(f2.ChildSessionID, "e5", "model", "grandchild reply", 7)
 
 	reloaded, err := svc.Get(t.Context(), f2.ChildSessionID)
 	if err != nil {
@@ -95,7 +95,7 @@ func TestSessionServiceLoadsSingleAndNestedForkedHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForkSession earlier ancestor seq 1: %v", err)
 	}
-	seqEarlier := persistADK(fEarlier.ChildSessionID, "e6", "user", "earlier branch", 9)
+	seqEarlier := persistMessage(fEarlier.ChildSessionID, "e6", "user", "earlier branch", 9)
 
 	fGrandEarlier, err := turnstore.ForkSession(t.Context(), db, &turnstore.ForkRequest{
 		SourceSessionID: fEarlier.ChildSessionID, SourceSequence: seqEarlier, CallerOwnerID: "user-1", Now: now.Add(10 * time.Second),
@@ -103,7 +103,7 @@ func TestSessionServiceLoadsSingleAndNestedForkedHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForkSession from earlier branch: %v", err)
 	}
-	persistADK(fGrandEarlier.ChildSessionID, "e7", "model", "earlier grandchild", 11)
+	persistMessage(fGrandEarlier.ChildSessionID, "e7", "model", "earlier grandchild", 11)
 
 	reloadedEarlier, err := svc.Get(t.Context(), fGrandEarlier.ChildSessionID)
 	if err != nil {

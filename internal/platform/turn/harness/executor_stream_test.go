@@ -15,7 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn/store"
 )
 
-type streamingADKModel struct {
+type streamingTurnModel struct {
 	mu            sync.Mutex
 	streams       []bool
 	partialsSent  int
@@ -25,9 +25,9 @@ type streamingADKModel struct {
 	partialTokens int32
 }
 
-func (m *streamingADKModel) Name() string { return "streaming-model" }
+func (m *streamingTurnModel) Name() string { return "streaming-model" }
 
-func (m *streamingADKModel) GenerateContent(_ context.Context, _ *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
+func (m *streamingTurnModel) GenerateContent(_ context.Context, _ *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	m.mu.Lock()
 	m.streams = append(m.streams, stream)
 	m.mu.Unlock()
@@ -60,7 +60,7 @@ func (m *streamingADKModel) GenerateContent(_ context.Context, _ *llm.LLMRequest
 	}
 }
 
-func streamingModelSet(model *streamingADKModel) (name string, models auramodel.Set) {
+func streamingModelSet(model *streamingTurnModel) (name string, models auramodel.Set) {
 	name = "streaming-model"
 	return name, auramodel.Set{name: model}
 }
@@ -89,17 +89,17 @@ func runStreamTurn(t *testing.T, executor *Executor, req *turn.TurnRequest) ([]t
 func partialTexts(t *testing.T, events []turn.Event) (partials []string, finals int) {
 	t.Helper()
 	for i := range events {
-		if events[i].Kind != turnstore.EventKindADK {
+		if events[i].Kind != turnstore.EventKindMessage {
 			continue
 		}
-		adk, err := turnstore.RuntimeEventToADK(&events[i])
+		msg, err := turnstore.RuntimeEventToLLM(&events[i])
 		if err != nil {
-			t.Fatalf("RuntimeEventToADK: %v", err)
+			t.Fatalf("RuntimeEventToLLM: %v", err)
 		}
 		switch {
-		case adk.Partial:
-			partials = append(partials, adk.Content.Parts[0].Text)
-		case adk.Content != nil && adk.Content.Role == llm.RoleModel:
+		case msg.Partial:
+			partials = append(partials, msg.Content.Parts[0].Text)
+		case msg.Content != nil && msg.Content.Role == llm.RoleModel:
 			finals++
 		}
 	}
@@ -118,9 +118,9 @@ func TestExecutorStreamsOnlyWhenRequested(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			model := &streamingADKModel{chunks: []string{"par", "tial", " text"}, finalTokens: 4, partialTokens: 4}
+			model := &streamingTurnModel{chunks: []string{"par", "tial", " text"}, finalTokens: 4, partialTokens: 4}
 			modelName, models := streamingModelSet(model)
-			executor, db, _ := newADKTestExecutor(t, modelName, models, &fakeBroker{})
+			executor, db, _ := newTestExecutor(t, modelName, models, &fakeBroker{})
 			mustCreateSession(t, db, "session-1")
 
 			events, err := runStreamTurn(t, executor, streamTurn("turn-1", tc.streamTurn, 0))
@@ -154,9 +154,9 @@ func TestExecutorStreamingKeepsTurnBudgetTotals(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			model := &streamingADKModel{chunks: []string{"a", "b", "c"}, finalTokens: 10, partialTokens: 9}
+			model := &streamingTurnModel{chunks: []string{"a", "b", "c"}, finalTokens: 10, partialTokens: 9}
 			modelName, models := streamingModelSet(model)
-			executor, db, _ := newADKTestExecutor(t, modelName, models, &fakeBroker{})
+			executor, db, _ := newTestExecutor(t, modelName, models, &fakeBroker{})
 			mustCreateSession(t, db, "session-1")
 
 			events, err := runStreamTurn(t, executor, streamTurn("turn-1", tc.streamTurn, 12))
@@ -166,12 +166,12 @@ func TestExecutorStreamingKeepsTurnBudgetTotals(t *testing.T) {
 
 			var counted int64
 			for i := range events {
-				adk, err := turnstore.RuntimeEventToADK(&events[i])
+				msg, err := turnstore.RuntimeEventToLLM(&events[i])
 				if err != nil {
-					t.Fatalf("RuntimeEventToADK: %v", err)
+					t.Fatalf("RuntimeEventToLLM: %v", err)
 				}
-				if !adk.Partial && adk.UsageMetadata != nil {
-					counted += int64(adk.UsageMetadata.TotalTokenCount)
+				if !msg.Partial && msg.UsageMetadata != nil {
+					counted += int64(msg.UsageMetadata.TotalTokenCount)
 				}
 			}
 			if counted != 10 {
@@ -191,9 +191,9 @@ func TestExecutorRecordsTheFinishReason(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			model := &streamingADKModel{chunks: []string{"cut"}, finish: llm.FinishReasonMaxTokens, finalTokens: 4}
+			model := &streamingTurnModel{chunks: []string{"cut"}, finish: llm.FinishReasonMaxTokens, finalTokens: 4}
 			modelName, models := streamingModelSet(model)
-			executor, db, _ := newADKTestExecutor(t, modelName, models, &fakeBroker{})
+			executor, db, _ := newTestExecutor(t, modelName, models, &fakeBroker{})
 			mustCreateSession(t, db, "session-1")
 
 			events, err := runStreamTurn(t, executor, streamTurn("turn-1", tc.streamTurn, 0))
@@ -203,15 +203,15 @@ func TestExecutorRecordsTheFinishReason(t *testing.T) {
 
 			var reasons []llm.FinishReason
 			for i := range events {
-				if events[i].Kind != turnstore.EventKindADK {
+				if events[i].Kind != turnstore.EventKindMessage {
 					continue
 				}
-				adk, err := turnstore.RuntimeEventToADK(&events[i])
+				msg, err := turnstore.RuntimeEventToLLM(&events[i])
 				if err != nil {
-					t.Fatalf("RuntimeEventToADK: %v", err)
+					t.Fatalf("RuntimeEventToLLM: %v", err)
 				}
-				if !adk.Partial && adk.FinishReason != "" {
-					reasons = append(reasons, adk.FinishReason)
+				if !msg.Partial && msg.FinishReason != "" {
+					reasons = append(reasons, msg.FinishReason)
 				}
 			}
 			if !slices.Equal(reasons, []llm.FinishReason{llm.FinishReasonMaxTokens}) {

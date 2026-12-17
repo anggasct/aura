@@ -36,8 +36,8 @@ func seedProviderDocument(t *testing.T, service *Service, session string, sequen
 	t.Helper()
 	event := &Event{
 		ID: "ev-prov", SessionID: session, Sequence: sequence,
-		Author: "user", Kind: "adk_event",
-		Payload: adkPayload(t, "user", content, false), CreatedAt: time.Now().UTC(),
+		Author: "user", Kind: "turn.message",
+		Payload: messagePayload(t, "user", content, false), CreatedAt: time.Now().UTC(),
 	}
 	if _, _, err := service.ProjectEvent(t.Context(), principal.OwnerID, event); err != nil {
 		t.Fatalf("ProjectEvent(): %v", err)

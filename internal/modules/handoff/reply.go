@@ -49,7 +49,7 @@ func (s *SQLiteReplyStore) List(ctx context.Context, sessionID string, afterSequ
 	}
 	events, err := s.events.ListSessionEvents(ctx, sessionID, turn.EventFilter{
 		AfterSequence: afterSequence,
-		Kind:          turnstore.EventKindADK,
+		Kind:          turnstore.EventKindMessage,
 		IDPrefix:      ReplyEventPrefix,
 		Limit:         limit,
 	})
@@ -68,7 +68,7 @@ func (s *SQLiteReplyStore) List(ctx context.Context, sessionID string, afterSequ
 }
 
 func replyOf(event *turn.Event) (Reply, error) {
-	decoded, err := turnstore.RuntimeEventToADK(event)
+	decoded, err := turnstore.RuntimeEventToLLM(event)
 	if err != nil {
 		return Reply{}, fmt.Errorf("list handoff replies: %w", err)
 	}

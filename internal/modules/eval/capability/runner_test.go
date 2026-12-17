@@ -53,7 +53,7 @@ func TestDeterministicRunnerPersistsResultsAndFailsClosed(t *testing.T) {
 	}
 	seedActiveCase(t, store, "det-op-ok", capability.KindDeterministic, `{"check":"operation_available","operation_id":"kb.list"}`)
 	seedActiveCase(t, store, "det-tool-ok", capability.KindDeterministic, `{"check":"tool_offered","tool_name":"aura_kb_list","principal_class":"owner"}`)
-	seedActiveCase(t, store, "det-trace-ok", capability.KindDeterministic, `{"check":"trace_grade","scripted_turns":["list kb"],"expectation":{"outcome":"completed","required_kinds":["adk_event"],"min_score":100}}`)
+	seedActiveCase(t, store, "det-trace-ok", capability.KindDeterministic, `{"check":"trace_grade","scripted_turns":["list kb"],"expectation":{"outcome":"completed","required_kinds":["turn.message"],"min_score":100}}`)
 
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
@@ -77,7 +77,7 @@ func TestDeterministicRunnerPersistsResultsAndFailsClosed(t *testing.T) {
 			return eval.Trace{
 				Profile: agentID,
 				Outcome: "completed",
-				Events:  []turn.Event{{Sequence: 1, Kind: "adk_event"}},
+				Events:  []turn.Event{{Sequence: 1, Kind: "turn.message"}},
 			}, nil
 		},
 		Telemetry: recorder,

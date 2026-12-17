@@ -106,7 +106,7 @@ type responseSpec struct {
 	response map[string]any
 }
 
-func adkCallStep(text string, calls ...callSpec) turntest.FakeStep {
+func messageCallStep(text string, calls ...callSpec) turntest.FakeStep {
 	parts := make([]any, 0, len(calls)+1)
 	if text != "" {
 		parts = append(parts, map[string]any{"text": text})
@@ -133,10 +133,10 @@ func adkCallStep(text string, calls ...callSpec) turntest.FakeStep {
 	if err != nil {
 		panic("test call payload is not serializable")
 	}
-	return turntest.FakeStep{Kind: "adk_event", Payload: raw}
+	return turntest.FakeStep{Kind: "turn.message", Payload: raw}
 }
 
-func adkResponseStep(responses ...responseSpec) turntest.FakeStep {
+func messageResponseStep(responses ...responseSpec) turntest.FakeStep {
 	parts := make([]any, 0, len(responses))
 	for _, resp := range responses {
 		parts = append(parts, map[string]any{
@@ -156,11 +156,11 @@ func adkResponseStep(responses ...responseSpec) turntest.FakeStep {
 	if err != nil {
 		panic("test response payload is not serializable")
 	}
-	return turntest.FakeStep{Kind: "adk_event", Payload: raw}
+	return turntest.FakeStep{Kind: "turn.message", Payload: raw}
 }
 
-func adkTextStep(text string) turntest.FakeStep {
-	return adkCallStep(text, callSpec{id: "call-1", name: "read_file"})
+func messageTextStep(text string) turntest.FakeStep {
+	return messageCallStep(text, callSpec{id: "call-1", name: "read_file"})
 }
 
 type failingPresenceExecutor struct {
@@ -207,23 +207,23 @@ func TestEngineReportsStepOutcomesByCallID(t *testing.T) {
 			t.Run("parallel outcomes, out-of-order pairing, orphan response, and no args", func(t *testing.T) {
 				secretGoal := "Cari berita terbaru soal Go 1.27 di web, ringkas hasilnya"
 				steps := []turntest.FakeStep{
-					adkCallStep("Checking both files",
+					messageCallStep("Checking both files",
 						callSpec{id: "c1", name: "read_file", args: map[string]any{"goal": secretGoal}},
 						callSpec{id: "c2", name: "read_file", args: map[string]any{"path": "notes.md"}},
 					),
-					adkResponseStep(responseSpec{id: "c1", name: "read_file", response: map[string]any{"error": "permission denied"}}),
-					adkResponseStep(responseSpec{id: "c2", name: "read_file", response: map[string]any{"result": "ok"}}),
-					adkCallStep("Reading workspace",
+					messageResponseStep(responseSpec{id: "c1", name: "read_file", response: map[string]any{"error": "permission denied"}}),
+					messageResponseStep(responseSpec{id: "c2", name: "read_file", response: map[string]any{"result": "ok"}}),
+					messageCallStep("Reading workspace",
 						callSpec{id: "c3", name: "read_file", args: map[string]any{"goal": secretGoal}},
 						callSpec{id: "c4", name: "read_file", args: map[string]any{"path": "todo.md"}},
 					),
-					adkResponseStep(responseSpec{id: "c3", name: "read_file", response: map[string]any{"result": "ok"}}),
-					adkResponseStep(responseSpec{id: "c-orphan", name: "read_file", response: map[string]any{"error": "unmatched"}}),
-					adkResponseStep(responseSpec{id: "c4", name: "read_file", response: map[string]any{"result": "ok"}}),
-					adkCallStep("Step alpha", callSpec{id: "ca", name: "lookup"}),
-					adkCallStep("Step beta", callSpec{id: "cb", name: "lookup"}),
-					adkResponseStep(responseSpec{id: "cb", name: "lookup", response: map[string]any{"error": "boom"}}),
-					adkResponseStep(responseSpec{id: "ca", name: "lookup", response: map[string]any{"result": "ok"}}),
+					messageResponseStep(responseSpec{id: "c3", name: "read_file", response: map[string]any{"result": "ok"}}),
+					messageResponseStep(responseSpec{id: "c-orphan", name: "read_file", response: map[string]any{"error": "unmatched"}}),
+					messageResponseStep(responseSpec{id: "c4", name: "read_file", response: map[string]any{"result": "ok"}}),
+					messageCallStep("Step alpha", callSpec{id: "ca", name: "lookup"}),
+					messageCallStep("Step beta", callSpec{id: "cb", name: "lookup"}),
+					messageResponseStep(responseSpec{id: "cb", name: "lookup", response: map[string]any{"error": "boom"}}),
+					messageResponseStep(responseSpec{id: "ca", name: "lookup", response: map[string]any{"result": "ok"}}),
 					textStep("final answer"),
 				}
 
@@ -276,8 +276,8 @@ func TestSilentCallStartsAStepWithTheWorkingText(t *testing.T) {
 	for _, mode := range modes {
 		t.Run(mode.name, func(t *testing.T) {
 			steps := []turntest.FakeStep{
-				adkCallStep("", callSpec{id: "call-silent", name: "read_file", args: map[string]any{"path": "secret.txt"}}),
-				adkResponseStep(responseSpec{id: "call-silent", name: "read_file", response: map[string]any{"result": "ok"}}),
+				messageCallStep("", callSpec{id: "call-silent", name: "read_file", args: map[string]any{"path": "secret.txt"}}),
+				messageResponseStep(responseSpec{id: "call-silent", name: "read_file", response: map[string]any{"result": "ok"}}),
 				textStep("done"),
 			}
 			capture := runPresenceTurn(t, mode.durable, "turn-silent-"+mode.name, turntest.NewFakeExecutor(steps), turn.EventKindTurnCompleted)
@@ -301,7 +301,7 @@ func TestSilentCallStartsAStepWithTheWorkingText(t *testing.T) {
 func TestEngineDrivesPresenceForSlowTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		executor := turntest.NewFakeExecutor([]turntest.FakeStep{
-			adkTextStep("Looking through notes"),
+			messageTextStep("Looking through notes"),
 			textStep("final answer"),
 		})
 		capture := &presenceCapture{}
@@ -343,7 +343,7 @@ func (n *namedPresenceCapture) ChannelName() string {
 func TestEngineSkipsPresenceForNonChannelOrigin(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		executor := turntest.NewFakeExecutor([]turntest.FakeStep{
-			adkTextStep("Looking through notes"),
+			messageTextStep("Looking through notes"),
 			textStep("final answer"),
 		})
 		capture := &presenceCapture{}
@@ -365,7 +365,7 @@ func TestEngineSkipsPresenceForNonChannelOrigin(t *testing.T) {
 func TestEngineRoutesPresenceToOwningAdapter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		executor := turntest.NewFakeExecutor([]turntest.FakeStep{
-			adkTextStep("Looking through notes"),
+			messageTextStep("Looking through notes"),
 			textStep("final answer"),
 		})
 		discordCapture := &namedPresenceCapture{presenceCapture: &presenceCapture{}, name: "discord"}

@@ -354,7 +354,7 @@ func TestDurableWorkflowAgentStepResumesAfterAKilledProcess(t *testing.T) {
 		if want := fmt.Sprintf("%s-ev-%d", sessionID, i+1); events[i].ID != want {
 			t.Errorf("event %d id = %q, want %q", i+1, events[i].ID, want)
 		}
-		decoded, err := turnstore.RuntimeEventToADK(&events[i])
+		decoded, err := turnstore.RuntimeEventToLLM(&events[i])
 		if err != nil {
 			t.Fatalf("decode %s: %v", events[i].ID, err)
 		}
