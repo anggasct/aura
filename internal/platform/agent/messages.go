@@ -95,6 +95,7 @@ const (
 	MessageCommandSummaryDeep          = "command_summary_deep"
 	MessageCommandSummaryBroadcast     = "command_summary_broadcast"
 	MessageCommandSummaryBrowser       = "command_summary_browser"
+	MessageCommandSummaryCanvas        = "command_summary_canvas"
 	MessageCommandSummaryCenter        = "command_summary_center"
 	MessageCommandSummaryChildren      = "command_summary_children"
 	MessageCommandSummaryStaff         = "command_summary_staff"
@@ -281,6 +282,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryDeep:          "Force the deep model tier for this turn",
 		MessageCommandSummaryBroadcast:     "Inspect and send proactive owner notifications",
 		MessageCommandSummaryBrowser:       "Manage pinned headless browser runtime and active session",
+		MessageCommandSummaryCanvas:        "Present, update, list, and dismiss native interactive canvas panels",
 		MessageCommandSummaryCenter:        "Inspect, steer, and cancel Command Center runs",
 		MessageCommandSummaryChildren:      "Inspect and manage durable child agent runs",
 		MessageCommandSummaryStaff:         "Delegate tasks to specialist personas and manage clarifications",
@@ -410,6 +412,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryDeep:          "Gunakan tier model mendalam untuk giliran ini",
 		MessageCommandSummaryBroadcast:     "Periksa dan kirim notifikasi proaktif pemilik",
 		MessageCommandSummaryBrowser:       "Kelola runtime browser headless dan sesi aktif",
+		MessageCommandSummaryCanvas:        "Tampilkan, perbarui, lihat, dan tutup panel kanvas interaktif native",
 		MessageCommandSummaryCenter:        "Periksa, arahkan, dan batalkan run Command Center",
 		MessageCommandSummaryChildren:      "Periksa dan kelola run child agent",
 		MessageCommandSummaryStaff:         "Delegasikan tugas ke persona spesialis dan kelola klarifikasi",

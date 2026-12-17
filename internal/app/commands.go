@@ -22,6 +22,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
+	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
@@ -194,6 +195,7 @@ func operationCatalogs() []operation.Catalog {
 		agentops.BindingsCatalog(),
 		broadcast.Catalog(),
 		browser.Catalog(),
+		canvas.Catalog(),
 		commandcenter.Catalog(),
 		child.Catalog(),
 		configCatalog(),
@@ -1160,12 +1162,20 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	canvasMod, err := canvas.New(&canvas.ModuleDeps{
+		DB:     a.db,
+		Logger: a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	approvalSettlement.BindSelfImprove(&selfImproveApprovalHook{mod: selfImproveMod})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
 		approvalOperations.Bindings(),
 		auraBindings(cfg, a.db, a.result.CapabilityReport, nil),
 		broadcastOperations.Bindings(),
+		canvasMod.Bindings(),
 		commandCenterOperations.Bindings(),
 		childOperations.Bindings(),
 		configBindings(cfg, a.result.Path, a.result.CapabilityReport),

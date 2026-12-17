@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
+	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
@@ -343,12 +344,17 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("selfimprove.New: %v", err)
 	}
+	canvasMod, err := canvas.New(&canvas.ModuleDeps{DB: db})
+	if err != nil {
+		t.Fatalf("canvas.New: %v", err)
+	}
 	bindings := slices.Concat(
 		auraBindings(nil, nil, capability.Report{}, nil),
 		agentOps.Bindings(),
 		approvalOps.Bindings(),
 		broadcastOps.Bindings(),
 		browser.UnavailableOperations(nil).Bindings(),
+		canvasMod.Bindings(),
 		commandcenter.UnavailableOperations().Bindings(),
 		child.UnavailableOperations().Bindings(),
 		configBindings(nil, "", capability.Report{}),
@@ -416,8 +422,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 192 {
-		t.Fatalf("registered definitions = %d, want 192", len(definitions))
+	if len(definitions) != 196 {
+		t.Fatalf("registered definitions = %d, want 196", len(definitions))
 	}
 
 	catalog := toolCatalog{}

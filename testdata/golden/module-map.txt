@@ -90,6 +90,7 @@ internal/modules/
   internal/modules/browser/cdp
   internal/modules/browser/dist
   internal/modules/browser/proxy
+  internal/modules/canvas
   internal/modules/child
   internal/modules/clarify
   internal/modules/codeexec

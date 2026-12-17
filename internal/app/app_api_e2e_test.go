@@ -18,6 +18,7 @@ import (
 
 	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/devices"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/appdevice"
@@ -729,5 +730,254 @@ func TestAppAPIPersonaLookupListPersonas(t *testing.T) {
 	}
 	if got := capitalizePersonaID("analyst"); got != "Analyst" {
 		t.Fatalf("capitalizePersonaID(analyst) = %q, want Analyst", got)
+	}
+}
+
+type e2eCanvasTurnSubmitter struct {
+	submitted chan canvas.PromptTurnRequest
+}
+
+func (s *e2eCanvasTurnSubmitter) SubmitPrompt(_ context.Context, req *canvas.PromptTurnRequest) (string, error) {
+	s.submitted <- *req
+	if req.SessionID != "" {
+		return req.SessionID, nil
+	}
+	return "app/main/canvas_e2e", nil
+}
+
+func TestAppAPIE2ECanvasFlow(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clock := durabletest.NewManualClock(time.Date(2026, 12, 17, 19, 0, 0, 0, time.UTC))
+	db := sqlitetest.OpenMigrated(t, Schemas()...)
+	identity, err := appdevice.LoadOrCreateIdentity(t.TempDir())
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity: %v", err)
+	}
+	cards := durablesqlite.NewApprovalCardStore(db)
+	hub := turn.NewSessionHub(turn.SessionHubOptions{Clock: clock.Now})
+	appStore := appdevice.NewStore(&appdevice.StoreOptions{
+		DB:            db,
+		Identity:      identity,
+		ApprovalCards: cards,
+		Clock:         clock.Now,
+	})
+	resolver := durablesqlite.NewApprovalResolverWithOptions(&durablesqlite.ApprovalResolverOptions{
+		DB:             db,
+		Clock:          clock,
+		UnlockVerifier: appStore,
+		SettlementHook: appStore,
+	})
+	canvasSubmitter := &e2eCanvasTurnSubmitter{submitted: make(chan canvas.PromptTurnRequest, 4)}
+	canvasMod, err := canvas.New(&canvas.ModuleDeps{
+		DB:          db,
+		Broadcaster: hub,
+		Turns:       canvasSubmitter,
+		Now:         clock.Now,
+		Logger:      slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("canvas.New: %v", err)
+	}
+	cfg := appchannel.Default()
+	cfg.Enabled = true
+	cfg.PublicBaseURL = "https://aura.example.com"
+	handler, err := appchannel.NewHandler(&appchannel.HandlerOptions{
+		Config:           &cfg,
+		Identity:         identity,
+		Store:            appStore,
+		Sessions:         &appSessionStoreAdapter{db: db, ss: turnstore.NewSessionService(db), ts: turnstore.NewTurnStore(db)},
+		Turns:            &e2eTurnSubmitter{},
+		Personas:         e2ePersonaLookup{},
+		Hub:              hub,
+		ApprovalCards:    cards,
+		ApprovalResolver: resolver,
+		Canvas:           newAppCanvasServiceAdapter(canvasMod.Service()),
+		CanvasHandler:    newAppCanvasFrameHandler(canvasMod.Service()),
+		Clock:            clock.Now,
+		Logger:           slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	ts := httptest.NewServer(handler)
+	t.Cleanup(ts.Close)
+
+	setupCode, _, err := appStore.CreatePairingCode(ctx, principal.OwnerID, "cli:owner")
+	if err != nil {
+		t.Fatalf("CreatePairingCode: %v", err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	redeemResp := doE2EJSON(t, ts.Client(), http.MethodPost, ts.URL+"/v1/app/pair/redeem", "", map[string]any{
+		"setup_code":             setupCode,
+		"device_name":            "Canvas Phone",
+		"platform":               "android",
+		"public_key_alg":         "ed25519",
+		"public_key_b64":         base64.StdEncoding.EncodeToString(pub),
+		"requested_capabilities": []string{appdevice.CapabilityChat, appdevice.CapabilityCanvas},
+	})
+	if redeemResp.Status != http.StatusAccepted {
+		t.Fatalf("pair redeem status=%d body=%s", redeemResp.Status, string(redeemResp.Body))
+	}
+	var redeemBody struct {
+		RequestID string `json:"request_id"`
+		PollToken string `json:"poll_token"`
+	}
+	if err := json.Unmarshal(redeemResp.Body, &redeemBody); err != nil {
+		t.Fatalf("unmarshal redeem: %v", err)
+	}
+	openCards, err := cards.ListOpenCards(ctx, "", 10)
+	if err != nil || len(openCards) == 0 {
+		t.Fatalf("ListOpenCards pairing: len=%d err=%v", len(openCards), err)
+	}
+	pairCard := &openCards[0]
+	if _, err := resolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
+		TokenID:         pairCard.TokenID,
+		Action:          durable.ApprovalActionApprove,
+		Channel:         "cli",
+		ResolvedBy:      principal.OwnerID,
+		DeviceLabel:     "CLI",
+		ArgumentsDigest: pairCard.ArgumentsDigest,
+		CheckDigest:     true,
+	}); err != nil {
+		t.Fatalf("approve pairing: %v", err)
+	}
+	statusResp := doE2EJSON(t, ts.Client(), http.MethodGet, ts.URL+"/v1/app/pair/status/"+redeemBody.RequestID, redeemBody.PollToken, nil)
+	var statusBody struct {
+		State      string `json:"state"`
+		Credential string `json:"credential"`
+	}
+	if err := json.Unmarshal(statusResp.Body, &statusBody); err != nil || statusBody.State != "approved" || statusBody.Credential == "" {
+		t.Fatalf("pair status=%d body=%s", statusResp.Status, string(statusResp.Body))
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/v1/app/realtime"
+	wsConn, wsResp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + statusBody.Credential}},
+	})
+	if wsResp != nil && wsResp.Body != nil {
+		_ = wsResp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	t.Cleanup(func() { _ = wsConn.Close(websocket.StatusNormalClosure, "done") })
+
+	sessionID := "app/main/canvas_session_1"
+	presented, err := canvasMod.Service().Present(ctx, &canvas.PresentInput{
+		PanelID:   "pnl_e2e_1",
+		OwnerID:   principal.OwnerID,
+		SessionID: sessionID,
+		AgentID:   "main",
+		Kind:      canvas.PanelKindPlan,
+		Title:     "Release Plan",
+		Status:    canvas.PanelStatusRunning,
+		Pinned:    true,
+		Components: []canvas.Component{
+			{
+				Type:        canvas.ComponentChecklist,
+				ID:          "steps",
+				Interactive: true,
+				ChecklistItems: []canvas.ChecklistItem{
+					{ID: "s1", Label: "Run tests", Checked: false, Status: canvas.ChecklistItemStatusTodo},
+				},
+			},
+			{
+				Type: canvas.ComponentActions,
+				Buttons: []canvas.ActionButton{
+					{ID: "go", Label: "Ship", Style: canvas.ButtonStylePrimary, ActionType: canvas.ButtonActionPrompt, Prompt: "Ship the release now."},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("canvas.Present: %v", err)
+	}
+
+	readCanvasFrame := func() turn.HubFrame {
+		t.Helper()
+		for {
+			_, raw, readErr := wsConn.Read(ctx)
+			if readErr != nil {
+				t.Fatalf("ws read frame: %v", readErr)
+			}
+			var fr turn.HubFrame
+			if unmarshalErr := json.Unmarshal(raw, &fr); unmarshalErr != nil {
+				t.Fatalf("unmarshal frame: %v", unmarshalErr)
+			}
+			if fr.Stream == turn.HubStreamSystem {
+				continue
+			}
+			return fr
+		}
+	}
+
+	upsertFrame := readCanvasFrame()
+	if upsertFrame.Stream != turn.HubStreamCanvas || upsertFrame.Type != canvas.FrameTypePanelUpserted {
+		t.Fatalf("unexpected first WS frame: %+v", upsertFrame)
+	}
+
+	listResp := doE2EJSON(t, ts.Client(), http.MethodGet, ts.URL+"/v1/app/canvas/panels?session_id="+sessionID, statusBody.Credential, nil)
+	if listResp.Status != http.StatusOK {
+		t.Fatalf("GET panels status=%d body=%s", listResp.Status, string(listResp.Body))
+	}
+	var listBody struct {
+		Panels []canvas.Panel `json:"panels"`
+	}
+	if err := json.Unmarshal(listResp.Body, &listBody); err != nil {
+		t.Fatalf("unmarshal listBody: %v", err)
+	}
+	if len(listBody.Panels) != 1 || listBody.Panels[0].ID != presented.ID {
+		t.Fatalf("GET panels = %+v", listBody.Panels)
+	}
+
+	toggleResp := doE2EJSON(t, ts.Client(), http.MethodPost, ts.URL+"/v1/app/canvas/panels/"+presented.ID+"/action", statusBody.Credential, map[string]any{
+		"action_type":  "toggle_checklist",
+		"checklist_id": "steps",
+		"item_id":      "s1",
+		"checked":      true,
+	})
+	if toggleResp.Status != http.StatusOK {
+		t.Fatalf("POST toggle status=%d body=%s", toggleResp.Status, string(toggleResp.Body))
+	}
+	var toggleBody canvas.ActionResult
+	if err := json.Unmarshal(toggleResp.Body, &toggleBody); err != nil {
+		t.Fatalf("unmarshal toggleBody: %v", err)
+	}
+	if toggleBody.Panel.Version != 2 || !toggleBody.Panel.Components[0].ChecklistItems[0].Checked {
+		t.Fatalf("toggleBody = %+v", toggleBody)
+	}
+	toggleFrame := readCanvasFrame()
+	if toggleFrame.Type != canvas.FrameTypePanelUpserted {
+		t.Fatalf("unexpected toggle frame: %+v", toggleFrame)
+	}
+
+	wsActionBytes, err := json.Marshal(turn.HubFrame{
+		Stream:    turn.HubStreamCanvas,
+		Type:      canvas.FrameTypeCanvasAction,
+		SessionID: sessionID,
+		Payload:   json.RawMessage(`{"panel_id":"pnl_e2e_1","action_type":"prompt","button_id":"go"}`),
+	})
+	if err != nil {
+		t.Fatalf("marshal canvas.action frame: %v", err)
+	}
+	if err := wsConn.Write(ctx, websocket.MessageText, wsActionBytes); err != nil {
+		t.Fatalf("ws write prompt action: %v", err)
+	}
+	submittedReq := <-canvasSubmitter.submitted
+	if submittedReq.Prompt != "Ship the release now." || submittedReq.SessionID != sessionID {
+		t.Fatalf("submittedReq = %+v", submittedReq)
+	}
+
+	dismissResp := doE2EJSON(t, ts.Client(), http.MethodDelete, ts.URL+"/v1/app/canvas/panels/"+presented.ID, statusBody.Credential, nil)
+	if dismissResp.Status != http.StatusOK {
+		t.Fatalf("DELETE panel status=%d body=%s", dismissResp.Status, string(dismissResp.Body))
+	}
+	dismissFrame := readCanvasFrame()
+	if dismissFrame.Type != canvas.FrameTypePanelDismissed {
+		t.Fatalf("unexpected dismiss frame: %+v", dismissFrame)
 	}
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
+	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
@@ -854,6 +855,7 @@ type serverBuild struct {
 	appPush                *appdevice.PushDispatcher
 	appServer              *appchannel.Server
 	devicesMod             *devices.Module
+	canvasMod              *canvas.Module
 	emailMailboxes         []*email.Adapter
 	ownerRoute             *approval.OwnerRoute
 	workflowRoute          *approval.OwnerRoute
@@ -2298,6 +2300,21 @@ func (b *build) buildSchedule() error {
 	if err := b.registerModule("self_improvement", s.selfImproveMod); err != nil {
 		return err
 	}
+	canvasMod, err := buildCanvasModule(&canvasModuleWiring{
+		db:       db,
+		hub:      s.appHub,
+		engine:   b.engine,
+		registry: b.registry,
+		now:      b.clock.Now,
+		logger:   logger,
+	})
+	if err != nil {
+		return err
+	}
+	s.canvasMod = canvasMod
+	if err := b.registerModule("canvas", s.canvasMod); err != nil {
+		return err
+	}
 	if err := b.group.Add(server.Background("self_improvement", func(ctx context.Context) {
 		_ = s.selfImproveMod.Run(ctx)
 	})); err != nil {
@@ -2746,7 +2763,7 @@ func (b *build) buildProbe() error {
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
-			onPairingOpened, b.logger,
+			s.canvasMod.Service(), onPairingOpened, b.logger,
 		)
 		if appErr != nil {
 			return appErr
