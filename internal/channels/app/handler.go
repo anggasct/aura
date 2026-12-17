@@ -1,6 +1,7 @@
 package appchannel
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,9 +57,18 @@ type TurnSubmitter interface {
 	Cancel(ctx context.Context, sessionID string) (bool, error)
 }
 
+type PersonaSummary struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	IsDefault   bool   `json:"is_default"`
+	ModelRoute  string `json:"model_route,omitempty"`
+}
+
 type PersonaLookup interface {
 	HasAgent(agentID string) bool
 	DefaultAgentID() string
+	ListPersonas() []PersonaSummary
 }
 
 type StreamFrameHandler func(ctx context.Context, dev *appdevice.Device, frame *turn.HubFrame) error
@@ -226,6 +237,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.handleDeletePush(w, r, dev)
+		return
+	case path == "/v1/app/personas" && r.Method == http.MethodGet:
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleListPersonas(w)
 		return
 	case path == "/v1/app/sessions" && r.Method == http.MethodGet:
 		if !requireCap(w, dev, appdevice.CapabilityChat) {
@@ -448,6 +465,47 @@ func (h *Handler) handleDeletePush(w http.ResponseWriter, r *http.Request, dev *
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) handleListPersonas(w http.ResponseWriter) {
+	defaultAgentID := "main"
+	var personas []PersonaSummary
+	if h.personas == nil {
+		personas = []PersonaSummary{{
+			ID:        defaultAgentID,
+			Name:      "Aura",
+			IsDefault: true,
+		}}
+	} else {
+		if id := strings.TrimSpace(h.personas.DefaultAgentID()); id != "" {
+			defaultAgentID = id
+		}
+		listed := h.personas.ListPersonas()
+		if len(listed) == 0 {
+			personas = []PersonaSummary{}
+		} else {
+			personas = slices.Clone(listed)
+			slices.SortFunc(personas, func(a, b PersonaSummary) int {
+				if a.IsDefault != b.IsDefault {
+					if a.IsDefault {
+						return -1
+					}
+					return 1
+				}
+				return cmp.Or(
+					strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)),
+					strings.Compare(a.ID, b.ID),
+				)
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		DefaultAgentID string           `json:"default_agent_id"`
+		Personas       []PersonaSummary `json:"personas"`
+	}{
+		DefaultAgentID: defaultAgentID,
+		Personas:       personas,
+	})
 }
 
 func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {

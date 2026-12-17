@@ -27,6 +27,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/metric"
 
@@ -4698,6 +4700,54 @@ func (p *appPersonaLookup) HasAgent(agentID string) bool {
 
 func (p *appPersonaLookup) DefaultAgentID() string {
 	return auraagent.DefaultID
+}
+
+func (p *appPersonaLookup) ListPersonas() []appchannel.PersonaSummary {
+	if p == nil || p.registry == nil {
+		return []appchannel.PersonaSummary{{
+			ID:        auraagent.DefaultID,
+			Name:      auraagent.DefaultName,
+			IsDefault: true,
+		}}
+	}
+	defs := p.registry.List()
+	out := make([]appchannel.PersonaSummary, 0, len(defs))
+	for i := range defs {
+		def := &defs[i]
+		name := strings.TrimSpace(def.Name)
+		if name == "" {
+			name = capitalizePersonaID(def.ID)
+		}
+		out = append(out, appchannel.PersonaSummary{
+			ID:          def.ID,
+			Name:        name,
+			Description: strings.TrimSpace(def.Description),
+			IsDefault:   def.ID == auraagent.DefaultID,
+			ModelRoute:  strings.TrimSpace(def.ModelRoute),
+		})
+	}
+	slices.SortFunc(out, func(a, b appchannel.PersonaSummary) int {
+		if a.IsDefault != b.IsDefault {
+			if a.IsDefault {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(
+			strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)),
+			strings.Compare(a.ID, b.ID),
+		)
+	})
+	return out
+}
+
+func capitalizePersonaID(id string) string {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return ""
+	}
+	r, size := utf8.DecodeRuneInString(trimmed)
+	return string(unicode.ToUpper(r)) + trimmed[size:]
 }
 
 type appTurnSubmitter struct {
