@@ -36,12 +36,56 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@af1da67850ed9a4cedd57bfd976089dd991e2582 # v4
 
-      - name: Run Android unit tests and build debug APK
+      - name: Configure persistent Android debug keystore
+        env:
+          ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+          GITHUB_REF: ${{ github.ref }}
         run: |
-          ./gradlew :composeApp:testDebugUnitTest :composeApp:assembleDebug --stacktrace
+          if [ -n "${ANDROID_DEBUG_KEYSTORE_B64}" ]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/aura-debug.keystore"
+            printf '%s' "${ANDROID_DEBUG_KEYSTORE_B64}" | base64 -d > "${KEYSTORE_PATH}"
+            chmod 600 "${KEYSTORE_PATH}"
+            EXPECTED_SHA256="$(keytool -list -v -keystore "${KEYSTORE_PATH}" -storepass android -alias androiddebugkey | awk '!found && /SHA256:/ {gsub(/:/, "", $2); print tolower($2); found=1}')"
+            if [ -z "${EXPECTED_SHA256}" ]; then
+              echo "::error::Failed to read SHA-256 fingerprint from ANDROID_DEBUG_KEYSTORE_B64"
+              exit 1
+            fi
+            echo "AURA_DEBUG_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "${GITHUB_ENV}"
+            echo "AURA_EXPECTED_CERT_SHA256=${EXPECTED_SHA256}" >> "${GITHUB_ENV}"
+            echo "Configured persistent debug keystore (cert SHA-256: ${EXPECTED_SHA256})"
+          elif [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            echo "::error::ANDROID_DEBUG_KEYSTORE_B64 secret is required on main so mobile-latest APK updates never conflict"
+            exit 1
+          else
+            echo "::warning::ANDROID_DEBUG_KEYSTORE_B64 not set; falling back to ephemeral debug keystore for PR build"
+          fi
+
+      - name: Run Android unit tests and build debug APK
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          SHORT_SHA="${COMMIT_SHA:0:9}"
+          ./gradlew :composeApp:testDebugUnitTest :composeApp:assembleDebug \
+            -PauraVersionCode="${RUN_NUMBER}" \
+            -PauraVersionName="0.1.0-${SHORT_SHA}" \
+            --stacktrace
           mkdir -p dist
           cp composeApp/build/outputs/apk/debug/composeApp-debug.apk dist/aura-mobile-debug.apk
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(ls -d "${SDK_ROOT}/build-tools"/*/apksigner | sort -V | tail -n 1)"
+          APK_CERT_SHA256="$("${APKSIGNER}" verify --print-certs dist/aura-mobile-debug.apk | awk '!found && /Signer #1 certificate SHA-256 digest:/ {print tolower($NF); found=1}')"
+          echo "Signed APK certificate SHA-256: ${APK_CERT_SHA256}"
+          if [ -n "${AURA_EXPECTED_CERT_SHA256:-}" ] && [ "${APK_CERT_SHA256}" != "${AURA_EXPECTED_CERT_SHA256}" ]; then
+            echo "::error::APK cert SHA-256 (${APK_CERT_SHA256}) does not match persistent keystore (${AURA_EXPECTED_CERT_SHA256})"
+            exit 1
+          fi
           (cd dist && sha256sum aura-mobile-debug.apk > SHA256SUMS.txt)
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/aura-debug.keystore"
 
       - name: Upload debug APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
