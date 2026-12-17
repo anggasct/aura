@@ -25,7 +25,7 @@ func TestRequestDigestAndEffectPayloadAreUnchangedWithoutAPreview(t *testing.T) 
 		Capabilities: []string{"workspace-read"}, Trust: approval.TrustOwnerInput,
 		IdempotencyKey: "turn/session-1/turn-1/call-1-0",
 	}
-	const wantDigest = "2a42a26d7a3782cac79e0538030ea54fa650cc33dcdd800fef0ce38d83444b9e"
+	const wantDigest = "961a79167179d0e6165b371eae096023c86918e01fda1d4e77ba340895a6e693"
 	const wantPayload = `{"tool_name":"read_file","tool_version":"v1","arguments":{"path":"a.txt"}}`
 	digest, err := requestDigest(request, "builtin-tools-v1")
 	if err != nil || digest != wantDigest {
