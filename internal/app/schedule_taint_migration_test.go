@@ -48,13 +48,13 @@ func seedFunctionResponse(t *testing.T, db *sql.DB, sequence int, name string, r
 		ID: "event-" + name + "-" + string(rune('a'+sequence)), Author: "user", Timestamp: time.Date(2026, 9, 12, 12, 0, 0, 0, time.UTC),
 		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: "user", Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{ID: "call", Name: name, Response: response}}}}},
 	}
-	runtimeEvent, err := turnstore.RuntimeEventFromADK(legacyJobSession, "turn-1", event)
+	runtimeEvent, err := turnstore.RuntimeEventFromLLM(legacyJobSession, "turn-1", event)
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK: %v", err)
+		t.Fatalf("RuntimeEventFromLLM: %v", err)
 	}
 	if _, err := db.ExecContext(t.Context(), `INSERT INTO runtime_event (id, session_id, sequence, turn_id, invocation_id, branch, author, kind, schema_version, payload_json, created_at)
 		VALUES (?, ?, ?, 'turn-1', '', '', 'user', ?, 1, ?, '2026-09-12T12:00:00Z')`,
-		runtimeEvent.ID, legacyJobSession, sequence, runtimeEvent.Kind, string(runtimeEvent.Payload)); err != nil {
+		runtimeEvent.ID, legacyJobSession, sequence, "adk_event", string(runtimeEvent.Payload)); err != nil {
 		t.Fatalf("seed event: %v", err)
 	}
 }

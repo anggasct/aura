@@ -24,8 +24,8 @@ func seedPersonaDocument(t *testing.T, service *Service, store *fakeDocumentStor
 	store.setSessionAgent(session, agentID)
 	event := &Event{
 		ID: "ev-" + session, SessionID: session, Sequence: 1,
-		Author: "user", Kind: "adk_event",
-		Payload: adkPayload(t, "user", content, false), CreatedAt: time.Now().UTC().Add(-time.Minute),
+		Author: "user", Kind: "turn.message",
+		Payload: messagePayload(t, "user", content, false), CreatedAt: time.Now().UTC().Add(-time.Minute),
 	}
 	if _, _, err := service.ProjectEvent(t.Context(), principal.OwnerID, event); err != nil {
 		t.Fatalf("ProjectEvent(): %v", err)

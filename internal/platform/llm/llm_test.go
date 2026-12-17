@@ -9,7 +9,7 @@ import (
 )
 
 func TestGoldenEventJSONRoundTrip(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "testdata", "runtime", "adk_event_golden.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "testdata", "runtime", "turn_message_golden.json"))
 	if err != nil {
 		t.Fatalf("read golden: %v", err)
 	}

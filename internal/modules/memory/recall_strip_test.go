@@ -26,7 +26,7 @@ func TestProjectEventStripsRecallEvidenceWithEscapedPassages(t *testing.T) {
 				"\nsummary: " + string(encoded) + "\n" + turn.RecallEvidenceEnd
 			event := &Event{
 				ID: "ev-recall", SessionID: "sess-1", Sequence: 1, Author: "user",
-				Kind: "adk_event", Payload: recallBearingPayload(t, "summarize my notes"+evidence),
+				Kind: "turn.message", Payload: recallBearingPayload(t, "summarize my notes"+evidence),
 				CreatedAt: time.Now().UTC(),
 			}
 			document, indexed, err := testService().ProjectEvent(t.Context(), "owner-1", event)

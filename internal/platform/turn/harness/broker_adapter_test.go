@@ -183,7 +183,7 @@ func TestTurnToolCallsLetTheJournalAllocateTheSequence(t *testing.T) {
 		PrincipalID: principal.OwnerID, PrincipalClass: principal.ClassOwner,
 		ToolName: "stub_effect", ToolVersion: "v1", Arguments: json.RawMessage(`{"n":1}`),
 		Trust: string(approval.TrustDerivedUntrusted), Deadline: time.Now().Add(time.Minute),
-		IdempotencyKey: "adk/" + session + "/turn-allocate/call-allocate", EventInvocation: "inv-allocate",
+		IdempotencyKey: "turn/" + session + "/turn-allocate/call-allocate", EventInvocation: "inv-allocate",
 		EventBranch: "main", EventAuthor: "agent",
 	}
 	events := turnstore.NewEventStore(db)

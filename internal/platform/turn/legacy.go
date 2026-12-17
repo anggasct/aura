@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	legacyEventKindADK           = "adk_event"
+	legacyEventKindMessage       = "turn.message"
 	legacyEventKindKBRetrieved   = "kb.retrieved.v1"
 	legacyEventKindToolCompleted = "tool.completed"
 )
@@ -31,8 +31,8 @@ func legacyEventTaints(ownerID string, ev *Event, toolMayTaint func(name string)
 		return legacyKnowledgeTaints(ev.Payload)
 	case legacyEventKindToolCompleted:
 		return legacyToolCompletedTaints(ev.Payload, toolMayTaint)
-	case legacyEventKindADK:
-		return legacyADKEventTaints(ev.Payload, toolMayTaint)
+	case legacyEventKindMessage:
+		return legacyMessageEventTaints(ev.Payload, toolMayTaint)
 	default:
 		return false
 	}
@@ -92,7 +92,7 @@ func legacyToolCompletedTaints(payload []byte, toolMayTaint func(name string) bo
 	return legacyToolResultTaints(name, raw, toolMayTaint)
 }
 
-func legacyADKEventTaints(payload []byte, toolMayTaint func(name string) bool) bool {
+func legacyMessageEventTaints(payload []byte, toolMayTaint func(name string) bool) bool {
 	var ev struct {
 		Content *struct {
 			Parts []struct {

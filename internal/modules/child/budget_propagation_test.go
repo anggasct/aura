@@ -36,7 +36,7 @@ func (c *captureChildTurnExecutor) Execute(_ context.Context, req *turn.TurnRequ
 			return
 		}
 		yield(turn.Event{
-			Kind:          turnstore.EventKindADK,
+			Kind:          turnstore.EventKindMessage,
 			SchemaVersion: 1,
 			Author:        "main",
 			Payload:       payload,

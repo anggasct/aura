@@ -2,13 +2,16 @@ package turnstore
 
 import (
 	"context"
-	"github.com/anggasct/aura/internal/platform/llm"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/anggasct/aura/internal/platform/llm"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
-func TestADKEventRoundTripPreservesRequiredFields(t *testing.T) {
+func TestTurnMessageEventRoundTripPreservesRequiredFields(t *testing.T) {
 	original := &llm.Event{
 		ID:           "event-1",
 		Timestamp:    time.Now().UTC().Truncate(time.Millisecond),
@@ -31,15 +34,15 @@ func TestADKEventRoundTripPreservesRequiredFields(t *testing.T) {
 		TotalTokenCount:      30,
 	}
 
-	re, err := RuntimeEventFromADK("session-1", "turn-1", original)
+	re, err := RuntimeEventFromLLM("session-1", "turn-1", original)
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK: %v", err)
+		t.Fatalf("RuntimeEventFromLLM: %v", err)
 	}
 	re.Sequence = 1
 
-	roundTripped, err := RuntimeEventToADK(&re)
+	roundTripped, err := RuntimeEventToLLM(&re)
 	if err != nil {
-		t.Fatalf("RuntimeEventToADK: %v", err)
+		t.Fatalf("RuntimeEventToLLM: %v", err)
 	}
 
 	if roundTripped.InvocationID != original.InvocationID {
@@ -92,9 +95,9 @@ func TestReplayTurnReturnsTerminalEvent(t *testing.T) {
 	final.Content = llm.NewContentFromText("final answer", llm.RoleModel)
 
 	for i, ev := range []*llm.Event{thinking, final} {
-		re, err := RuntimeEventFromADK("session-1", "turn-1", ev)
+		re, err := RuntimeEventFromLLM("session-1", "turn-1", ev)
 		if err != nil {
-			t.Fatalf("RuntimeEventFromADK: %v", err)
+			t.Fatalf("RuntimeEventFromLLM: %v", err)
 		}
 		re.Sequence = uint64(i + 1)
 		if err := events.Append(ctx, &re); err != nil {
@@ -124,9 +127,9 @@ func TestReplayTurnNotYetFinal(t *testing.T) {
 	thinking.Content = llm.NewContentFromText("still thinking", llm.RoleModel)
 	thinking.Partial = true
 
-	re, err := RuntimeEventFromADK("session-1", "turn-1", thinking)
+	re, err := RuntimeEventFromLLM("session-1", "turn-1", thinking)
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK: %v", err)
+		t.Fatalf("RuntimeEventFromLLM: %v", err)
 	}
 	re.Sequence = 1
 	if err := events.Append(ctx, &re); err != nil {
@@ -139,5 +142,69 @@ func TestReplayTurnNotYetFinal(t *testing.T) {
 	}
 	if found {
 		t.Fatal("ReplayTurn found = true, want false (turn not yet final)")
+	}
+}
+
+func TestTurnMessageEventKindMigration(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "migrate.db")
+	db, err := sqlite.Open(ctx, dbPath, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	preSchema := sqlite.StaticSchema{
+		Name: "turn",
+		SQL:  schemaSQL,
+		Steps: []sqlite.Step{
+			{Version: sessionKindIndexStepVersion, SQL: sessionKindIndexStepSQL},
+			{Version: forkSchemaStepVersion, SQL: forkSchemaStepSQL},
+			{Version: sessionOriginStepVersion, SQL: sessionOriginStepSQL},
+			{Version: sessionDeliveryModeStepVersion, SQL: sessionDeliveryModeStepSQL},
+		},
+	}
+	preMigrations, err := sqlite.History(preSchema)
+	if err != nil {
+		t.Fatalf("pre History: %v", err)
+	}
+	if err := sqlite.Migrate(ctx, db, preMigrations); err != nil {
+		t.Fatalf("pre Migrate: %v", err)
+	}
+	mustCreateSession(t, db, "session-mig")
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO runtime_event (id, session_id, sequence, turn_id, invocation_id, branch, author, kind, schema_version, payload_json, created_at)
+		 VALUES ('ev-1', 'session-mig', 1, 'turn-1', '', '', 'local-owner', 'turn.accepted', 1, '{}', '2026-12-17T00:00:00Z'),
+		        ('ev-2', 'session-mig', 2, 'turn-1', 'inv-1', '', 'Aura', 'adk_event', 1, '{"content":{"role":"model","parts":[{"text":"hi"}]}}', '2026-12-17T00:00:01Z')`); err != nil {
+		t.Fatalf("seed legacy events: %v", err)
+	}
+
+	fullMigrations, err := sqlite.History(Schema())
+	if err != nil {
+		t.Fatalf("full History: %v", err)
+	}
+	if err := sqlite.Migrate(ctx, db, fullMigrations); err != nil {
+		t.Fatalf("full Migrate: %v", err)
+	}
+
+	got, err := NewSessionService(db).ListEvents(ctx, "session-mig", 0, 10)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("events len = %d, want 2", len(got))
+	}
+	if got[0].Kind != "turn.accepted" {
+		t.Errorf("got[0].Kind = %q, want turn.accepted", got[0].Kind)
+	}
+	if got[1].Kind != EventKindMessage {
+		t.Errorf("got[1].Kind = %q, want %q", got[1].Kind, EventKindMessage)
+	}
+	decoded, err := RuntimeEventToLLM(&got[1])
+	if err != nil {
+		t.Fatalf("RuntimeEventToLLM: %v", err)
+	}
+	if decoded.Content == nil || len(decoded.Content.Parts) != 1 || decoded.Content.Parts[0].Text != "hi" {
+		t.Errorf("decoded content = %+v, want text hi", decoded.Content)
 	}
 }

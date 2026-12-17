@@ -76,7 +76,7 @@ func TestCapabilityEvalAppRunnerDeterministicAndLiveMetered(t *testing.T) {
 		}
 	}
 	seedCase("app-op-avail", "main", capabilityeval.KindDeterministic, `{"check":"operation_available","operation_id":"evals.list"}`)
-	seedCase("app-trace-grade", "main", capabilityeval.KindDeterministic, `{"check":"trace_grade","scripted_turns":["hello"],"expectation":{"outcome":"completed","required_kinds":["adk_event"],"min_score":100}}`)
+	seedCase("app-trace-grade", "main", capabilityeval.KindDeterministic, `{"check":"trace_grade","scripted_turns":["hello"],"expectation":{"outcome":"completed","required_kinds":["turn.message"],"min_score":100}}`)
 	seedCase("app-rubric-live", "main", capabilityeval.KindRubric, `{"turns":["hello"],"rubric":"respond clearly","min_score":0.8}`)
 	seedCase("app-op-unknown-agent", "ghost", capabilityeval.KindDeterministic, `{"check":"operation_available","operation_id":"evals.list"}`)
 

@@ -347,8 +347,8 @@ func TestRepeatedProviderCallIDsReachTheModelAsDistinctPairs(t *testing.T) {
 						gotStates = append(gotStates, intent.state)
 					}
 					wantKeys := []string{
-						"adk/session-1/turn-1/call-1-0", "adk/session-1/turn-1/call-1-1", "adk/session-1/turn-1/call-2-0",
-						"adk/session-1/turn-2/call-1-0", "adk/session-1/turn-2/call-1-1", "adk/session-1/turn-2/call-2-0",
+						"turn/session-1/turn-1/call-1-0", "turn/session-1/turn-1/call-1-1", "turn/session-1/turn-1/call-2-0",
+						"turn/session-1/turn-2/call-1-0", "turn/session-1/turn-2/call-1-1", "turn/session-1/turn-2/call-2-0",
 					}
 					if !slices.Equal(gotKeys, wantKeys) {
 						t.Errorf("intent keys = %v, want %v", gotKeys, wantKeys)
@@ -368,16 +368,16 @@ func TestRepeatedProviderCallIDsReachTheModelAsDistinctPairs(t *testing.T) {
 	}
 }
 
-func adkEventParts(t *testing.T, events []turn.Event) requestParts {
+func msgEventParts(t *testing.T, events []turn.Event) requestParts {
 	t.Helper()
 	var stored requestParts
 	for i := range events {
-		if events[i].Kind != turnstore.EventKindADK {
+		if events[i].Kind != turnstore.EventKindMessage {
 			continue
 		}
-		ev, err := turnstore.RuntimeEventToADK(&events[i])
+		ev, err := turnstore.RuntimeEventToLLM(&events[i])
 		if err != nil {
-			t.Fatalf("decode stored ADK event %s: %v", events[i].ID, err)
+			t.Fatalf("decode stored message event %s: %v", events[i].ID, err)
 		}
 		if ev.Content == nil {
 			continue
@@ -436,7 +436,7 @@ func TestReplayedModelResponseKeepsItsCallIDs(t *testing.T) {
 	if len(intents) != 1 || intents[0].toolCallID != id {
 		t.Errorf("effect intents = %+v, want one with the tool call id %s", intents, id)
 	}
-	if callID, responseID := callAndResponseIDs(adkEventParts(t, rig.turnEvents(t))); callID != id || responseID != id {
+	if callID, responseID := callAndResponseIDs(msgEventParts(t, rig.turnEvents(t))); callID != id || responseID != id {
 		t.Errorf("stored call id = %q, response id = %q, want %s on both", callID, responseID, id)
 	}
 	if callID, responseID := callAndResponseIDs(requests[1]); callID != id || responseID != id {

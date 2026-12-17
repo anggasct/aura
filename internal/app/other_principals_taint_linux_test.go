@@ -124,7 +124,7 @@ func newPrincipalMatrixRig(t *testing.T, searchEndpoint string, withKnowledge bo
 		harness.WithAgentResolver(registry, nil),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	rig.engine, err = runtimeengine.New(&runtimeengine.Deps{
 		Events:         events,

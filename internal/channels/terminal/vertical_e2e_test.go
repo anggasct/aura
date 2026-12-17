@@ -83,7 +83,7 @@ func (e *e2eBrokerExecutor) Execute(ctx context.Context, req *turn.TurnRequest) 
 			ID:            req.TurnID + "-answer",
 			TurnID:        req.TurnID,
 			Author:        "aura",
-			Kind:          turnstore.EventKindADK,
+			Kind:          turnstore.EventKindMessage,
 			SchemaVersion: 1,
 			Payload:       payload,
 			CreatedAt:     time.Now().UTC(),
@@ -274,7 +274,7 @@ func (b *blockingExecutor) Execute(ctx context.Context, req *turn.TurnRequest) i
 			yield(turn.Event{}, err)
 			return
 		}
-		if !yield(turn.Event{Kind: turnstore.EventKindADK, Payload: payload}, nil) {
+		if !yield(turn.Event{Kind: turnstore.EventKindMessage, Payload: payload}, nil) {
 			return
 		}
 		yield(turn.Event{Kind: turn.EventKindTurnCompleted}, nil)
@@ -381,7 +381,7 @@ func TestTerminalRestartResume(t *testing.T) {
 	sessions1 := turnstore.NewSessionService(db1)
 	events1 := turnstore.NewEventStore(db1)
 	executor1 := turntest.NewFakeExecutor([]turntest.FakeStep{
-		{Kind: turnstore.EventKindADK, Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"first durable answer"}]},"partial":false}`)},
+		{Kind: turnstore.EventKindMessage, Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"first durable answer"}]},"partial":false}`)},
 	})
 	engine1, err := runtimeengine.New(&runtimeengine.Deps{Events: events1, Dedupe: turnstore.NewDedupeStore(db1), Executor: executor1, Config: runtimeengine.Default()})
 	if err != nil {
@@ -419,7 +419,7 @@ func TestTerminalRestartResume(t *testing.T) {
 	sessions2 := turnstore.NewSessionService(db2)
 	events2 := turnstore.NewEventStore(db2)
 	executor2 := turntest.NewFakeExecutor([]turntest.FakeStep{
-		{Kind: turnstore.EventKindADK, Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"second durable answer"}]},"partial":false}`)},
+		{Kind: turnstore.EventKindMessage, Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"second durable answer"}]},"partial":false}`)},
 	})
 	engine2, err := runtimeengine.New(&runtimeengine.Deps{Events: events2, Dedupe: turnstore.NewDedupeStore(db2), Executor: executor2, Config: runtimeengine.Default()})
 	if err != nil {
@@ -478,7 +478,7 @@ func TestTerminalPrivacyNoPlaintextHistory(t *testing.T) {
 	sessions := turnstore.NewSessionService(db)
 	events := turnstore.NewEventStore(db)
 	executor := turntest.NewFakeExecutor([]turntest.FakeStep{
-		{Kind: turnstore.EventKindADK, Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"canary-output-7b1c"}]},"partial":false}`)},
+		{Kind: turnstore.EventKindMessage, Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"canary-output-7b1c"}]},"partial":false}`)},
 	})
 	logBuf := &bytes.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logBuf, nil))

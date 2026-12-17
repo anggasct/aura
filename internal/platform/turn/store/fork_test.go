@@ -88,7 +88,7 @@ func TestForkSessionAtomicIdempotencyAndBoundaries(t *testing.T) {
 		}
 	}
 
-	sourceEvents := seedSessionAndEvents(t, db, "sess-root", "owner-1", "reviewer", []string{"adk.event.v1", "adk.event.v1", "adk.event.v1"})
+	sourceEvents := seedSessionAndEvents(t, db, "sess-root", "owner-1", "reviewer", []string{"turn.message", "turn.message", "turn.message"})
 
 	if _, err := ForkSession(t.Context(), db, &ForkRequest{
 		SourceSessionID: "missing", SourceSequence: 1, CallerOwnerID: "owner-1",
@@ -220,10 +220,10 @@ func TestLineageListEventsAndLatestByKind(t *testing.T) {
 	kindReader := NewEventKindReader(db)
 
 	seedSessionAndEvents(t, db, "root", "owner-1", "main", []string{
-		"adk.event.v1",
+		"turn.message",
 		ContextSummaryEventKind,
 		turn.EventKindSkillActivated,
-		"adk.event.v1",
+		"turn.message",
 	})
 	if err := evStore.Append(t.Context(), &turn.Event{
 		ID: "root-post-summary", SessionID: "root", Sequence: 5, TurnID: "t5", InvocationID: "i5",
@@ -239,7 +239,7 @@ func TestLineageListEventsAndLatestByKind(t *testing.T) {
 		t.Fatalf("ForkSession 1: %v", err)
 	}
 	seq, err := evStore.AppendSequenced(t.Context(), f1.ChildSessionID, &turn.Event{
-		ID: "c1-ev", SessionID: f1.ChildSessionID, TurnID: "t6", InvocationID: "i6", Author: "user", Kind: "adk.event.v1",
+		ID: "c1-ev", SessionID: f1.ChildSessionID, TurnID: "t6", InvocationID: "i6", Author: "user", Kind: "turn.message",
 		SchemaVersion: 1, Payload: json.RawMessage(`{"child":1}`), CreatedAt: now.Add(7 * time.Second),
 	})
 	if err != nil || seq != 6 {
@@ -301,7 +301,7 @@ func TestLineageListEventsAndLatestByKind(t *testing.T) {
 func TestForkSessionDepthLimitAndCycleDetection(t *testing.T) {
 	db := openForkTestDB(t)
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	seedSessionAndEvents(t, db, "depth-root", "owner-1", "main", []string{"adk.event.v1"})
+	seedSessionAndEvents(t, db, "depth-root", "owner-1", "main", []string{"turn.message"})
 
 	current := "depth-root"
 	seq := uint64(1)
@@ -321,8 +321,8 @@ func TestForkSessionDepthLimitAndCycleDetection(t *testing.T) {
 		t.Fatalf("fork depth %d = %v, want %s", MaxForkDepth+1, err, ErrorCodeReplayTooLarge)
 	}
 
-	seedSessionAndEvents(t, db, "cyc-a", "owner-1", "main", []string{"adk.event.v1"})
-	seedSessionAndEvents(t, db, "cyc-b", "owner-1", "main", []string{"adk.event.v1"})
+	seedSessionAndEvents(t, db, "cyc-a", "owner-1", "main", []string{"turn.message"})
+	seedSessionAndEvents(t, db, "cyc-b", "owner-1", "main", []string{"turn.message"})
 	if _, err := db.ExecContext(t.Context(),
 		`INSERT INTO session_fork (id, source_session_id, child_session_id, source_sequence, source_event_digest, created_at) VALUES
 		 ('f-ab', 'cyc-a', 'cyc-b', 1, 'sha256:00', ?),
@@ -342,7 +342,7 @@ func TestForkSessionTaintPropagation(t *testing.T) {
 	evStore := NewEventStore(db)
 	taintReader := NewTaintReader(db)
 
-	seedSessionAndEvents(t, db, "src-taint", "owner-1", "main", []string{"adk.event.v1"})
+	seedSessionAndEvents(t, db, "src-taint", "owner-1", "main", []string{"turn.message"})
 	otherMark, err := turn.EncodeTaintMark(turn.TaintMark{Source: turn.TaintSourceOtherPrincipal, Principal: "guest-9", AtSequence: 2})
 	if err != nil {
 		t.Fatalf("EncodeTaintMark: %v", err)
@@ -391,7 +391,7 @@ func TestForkSessionTaintPropagation(t *testing.T) {
 		t.Fatalf("grandchild SessionTaint = %v, %v; want true", tainted, err)
 	}
 
-	seedSessionAndEvents(t, db, "src-corrupt-taint", "owner-1", "main", []string{"adk.event.v1"})
+	seedSessionAndEvents(t, db, "src-corrupt-taint", "owner-1", "main", []string{"turn.message"})
 	if err := evStore.Append(t.Context(), &turn.Event{
 		ID: "ev-corrupt-2", SessionID: "src-corrupt-taint", Sequence: 2, TurnID: "t2", InvocationID: "i2",
 		Author: "system", Kind: turn.EventKindSessionTainted, SchemaVersion: 1, Payload: json.RawMessage(`{"bad":1}`), CreatedAt: now.Add(2 * time.Second),
@@ -413,7 +413,7 @@ func TestForkSessionTaintPropagation(t *testing.T) {
 func TestForkSessionDDLSafetyErasureAndRekey(t *testing.T) {
 	db := openForkTestDB(t)
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	seedSessionAndEvents(t, db, "ddl-root", "owner-1", "main", []string{"adk.event.v1"})
+	seedSessionAndEvents(t, db, "ddl-root", "owner-1", "main", []string{"turn.message"})
 
 	if _, err := db.ExecContext(t.Context(),
 		`INSERT INTO session_fork (id, source_session_id, child_session_id, source_sequence, source_event_digest, created_at)
@@ -485,11 +485,11 @@ func TestNestedForkAtEarlierAncestorSequence(t *testing.T) {
 		kind    string
 		payload json.RawMessage
 	}{
-		{id: "s0-1", kind: "adk.event.v1", payload: json.RawMessage(`{"n":1}`)},
-		{id: "s0-2", kind: "adk.event.v1", payload: json.RawMessage(`{"n":2}`)},
+		{id: "s0-1", kind: "turn.message", payload: json.RawMessage(`{"n":1}`)},
+		{id: "s0-2", kind: "turn.message", payload: json.RawMessage(`{"n":2}`)},
 		{id: "s0-3", kind: turn.EventKindSessionTainted, payload: taintPayload},
 		{id: "s0-4", kind: ContextSummaryEventKind, payload: json.RawMessage(`{"summary":"s0-at-4"}`)},
-		{id: "s0-5", kind: "adk.event.v1", payload: json.RawMessage(`{"n":5}`)},
+		{id: "s0-5", kind: "turn.message", payload: json.RawMessage(`{"n":5}`)},
 	}
 	for i, sp := range s0Specs {
 		if _, err := evSvc.AppendSequenced(t.Context(), "s0", &turn.Event{
@@ -571,7 +571,7 @@ func TestNestedForkAtEarlierAncestorSequence(t *testing.T) {
 }
 
 func FuzzComputeEventRangeDigest(f *testing.F) {
-	f.Add("ev1", "turn\n1", "inv\"1", "main", "user", "adk.event.v1", `{"a":1,"b":"x\ny"}`)
+	f.Add("ev1", "turn\n1", "inv\"1", "main", "user", "turn.message", `{"a":1,"b":"x\ny"}`)
 	f.Add("ev2", "t\x00x", "i\\2", "", "assistant", "tool.result", `{"b":2,"a":[1,2]}`)
 	f.Fuzz(func(t *testing.T, id, turnID, invID, branch, author, kind, payload string) {
 		if !json.Valid([]byte(payload)) {

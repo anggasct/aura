@@ -27,7 +27,7 @@ func TestBuiltinToolRequestCarriesTheTurnOrigin(t *testing.T) {
 	origins := []turn.Origin{turn.OriginTerminal, turn.OriginSchedule, turn.OriginHTTP, turn.OriginChild, turn.OriginWorkflow, "telegram:main"}
 	for _, origin := range origins {
 		t.Run(string(origin), func(t *testing.T) {
-			model := &fakeADKModel{answer: "call tool", toolCall: true, tokens: 3}
+			model := &fakeTurnModel{answer: "call tool", toolCall: true, tokens: 3}
 			modelName, models := fakeModelSet(model)
 			builtin := &fakeBuiltinExecutor{
 				definitions: []BuiltinToolDefinition{{

@@ -246,7 +246,7 @@ func makeMultiTurnEvents(sessionID string, turns, bodyLen int) []turn.Event {
 			TurnID:       turnID,
 			InvocationID: "inv-" + turnID,
 			Author:       "user",
-			Kind:         turnstore.EventKindADK,
+			Kind:         turnstore.EventKindMessage,
 			Payload:      json.RawMessage(fmt.Sprintf(`{"content":{"role":"user","parts":[{"text":%q}]}}`, userText)),
 			CreatedAt:    now.Add(time.Duration(seq) * time.Second),
 		})
@@ -259,7 +259,7 @@ func makeMultiTurnEvents(sessionID string, turns, bodyLen int) []turn.Event {
 			TurnID:       turnID,
 			InvocationID: "inv-" + turnID,
 			Author:       "assistant",
-			Kind:         turnstore.EventKindADK,
+			Kind:         turnstore.EventKindMessage,
 			Payload:      json.RawMessage(fmt.Sprintf(`{"content":{"role":"model","parts":[{"text":%q}]}}`, modelText)),
 			CreatedAt:    now.Add(time.Duration(seq) * time.Second),
 		})

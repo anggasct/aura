@@ -56,11 +56,11 @@ func TestTTYCompletedEventWinsOverPartials(t *testing.T) {
 	}
 }
 
-func TestTTYADKEventsRenderAssistantText(t *testing.T) {
+func TestTTYMessageEventsRenderAssistantText(t *testing.T) {
 	out := &bytes.Buffer{}
 	r := newTestTTY(out, func() int { return 80 }, false)
 	r.Begin()
-	r.Observe(Event{Kind: "adk_event", Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"assistant answer"}]},"partial":false}`)})
+	r.Observe(Event{Kind: "turn.message", Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"text":"assistant answer"}]},"partial":false}`)})
 	r.Observe(Event{Kind: "turn.completed"})
 	if err := r.Finalize(false, false); err != nil {
 		t.Fatalf("Finalize: %v", err)
@@ -70,12 +70,12 @@ func TestTTYADKEventsRenderAssistantText(t *testing.T) {
 	}
 }
 
-func TestTTYADKEventsRenderToolAndActionProgress(t *testing.T) {
+func TestTTYMessageEventsRenderToolAndActionProgress(t *testing.T) {
 	out := &bytes.Buffer{}
 	r := newTestTTY(out, func() int { return 80 }, false)
 	r.Begin()
-	r.Observe(Event{Kind: "adk_event", Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"functionCall":{"name":"search"}}]},"longRunningToolIds":["tool-1"]}`)})
-	r.Observe(Event{Kind: "adk_event", Payload: json.RawMessage(`{"actions":{"transferToAgent":"researcher","escalate":true}}`)})
+	r.Observe(Event{Kind: "turn.message", Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"functionCall":{"name":"search"}}]},"longRunningToolIds":["tool-1"]}`)})
+	r.Observe(Event{Kind: "turn.message", Payload: json.RawMessage(`{"actions":{"transferToAgent":"researcher","escalate":true}}`)})
 	r.Observe(Event{Kind: "tool.requested", Payload: json.RawMessage(`{"operation":"exec"}`)})
 	r.Observe(Event{Kind: "turn.completed"})
 	if err := r.Finalize(false, false); err != nil {
@@ -106,19 +106,19 @@ func TestTTYLargeRenderRateUsesValidTicker(t *testing.T) {
 	}
 }
 
-func TestTTYOversizedADKPayloadIsIgnored(t *testing.T) {
+func TestTTYOversizedMessagePayloadIsIgnored(t *testing.T) {
 	out := &bytes.Buffer{}
 	r := newTestTTY(out, func() int { return 80 }, false)
 	r.Begin()
 	payload := []byte(`{"content":{"role":"model","parts":[{"text":"`)
 	payload = append(payload, bytes.Repeat([]byte{'x'}, 4*maxRenderBytes)...)
 	payload = append(payload, []byte(`"}]}}`)...)
-	r.Observe(Event{Kind: "adk_event", Payload: payload})
+	r.Observe(Event{Kind: "turn.message", Payload: payload})
 	if err := r.Finalize(false, false); err != nil {
 		t.Fatalf("Finalize: %v", err)
 	}
 	if strings.Contains(out.String(), "xxxx") {
-		t.Errorf("output = %q, oversized ADK payload must be ignored", out.String())
+		t.Errorf("output = %q, oversized message payload must be ignored", out.String())
 	}
 }
 

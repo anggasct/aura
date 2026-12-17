@@ -125,7 +125,7 @@ func TestSkillContextBlockTaintsExecutorTurns(t *testing.T) {
 		harness.WithContextProvider(provider),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	var marks []turn.TaintMark
 	for ev, err := range executor.Execute(t.Context(), &turn.TurnRequest{

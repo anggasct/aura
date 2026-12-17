@@ -153,7 +153,7 @@ func newSkillHarness(t *testing.T, bodies map[string]string, cfg *skills.Config)
 	executor, err := harness.NewExecutor("aura", name, auramodel.Set{name: h.model}, sessions, terminal.DenyPolicy{}, []harness.Tool{sampleTool}, slog.New(slog.DiscardHandler),
 		harness.WithContextProvider(mod))
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	h.engine, err = runtimeengine.New(&runtimeengine.Deps{Events: events, Dedupe: turnstore.NewDedupeStore(db), Executor: executor, Config: engineLimits(2, 4), Skills: mod.Renderer(), LiveEvents: turn.NewEventBus(nil)})
 	if err != nil {

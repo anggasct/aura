@@ -75,7 +75,7 @@ func TestToolsForOffersKnowledgeSearchOnlyWithAStampedList(t *testing.T) {
 }
 
 func TestBuiltinToolRequestCarriesTheStampedKnowledgeList(t *testing.T) {
-	model := &fakeADKModel{answer: "call tool", toolCall: true, tokens: 3}
+	model := &fakeTurnModel{answer: "call tool", toolCall: true, tokens: 3}
 	modelName, models := fakeModelSet(model)
 	builtin := &fakeBuiltinExecutor{
 		definitions: []BuiltinToolDefinition{{
@@ -105,7 +105,7 @@ func TestBuiltinToolRequestCarriesTheStampedKnowledgeList(t *testing.T) {
 }
 
 func TestBuiltinToolRequestIsUntaintedWithoutAStampedList(t *testing.T) {
-	model := &fakeADKModel{answer: "call tool", toolCall: true, tokens: 3}
+	model := &fakeTurnModel{answer: "call tool", toolCall: true, tokens: 3}
 	modelName, models := fakeModelSet(model)
 	builtin := &fakeBuiltinExecutor{
 		definitions: []BuiltinToolDefinition{{

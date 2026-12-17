@@ -52,7 +52,7 @@ func newAgentTestExecutor(t *testing.T, modelName string, models auramodel.Set, 
 }
 
 func TestExecutorRunsTurnThroughResolvedDefinition(t *testing.T) {
-	model := &fakeADKModel{answer: "final answer", tokens: 5}
+	model := &fakeTurnModel{answer: "final answer", tokens: 5}
 	modelName, models := fakeModelSet(model)
 	executor, _, db := newAgentTestExecutor(t, modelName, models)
 	mustCreateSession(t, db, "session-1")
@@ -69,7 +69,7 @@ func TestExecutorRunsTurnThroughResolvedDefinition(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
-		if ev.Kind == turnstore.EventKindADK {
+		if ev.Kind == turnstore.EventKindMessage {
 			final = string(ev.Payload)
 		}
 	}
@@ -79,7 +79,7 @@ func TestExecutorRunsTurnThroughResolvedDefinition(t *testing.T) {
 }
 
 func TestExecutorResolutionFailsClosedBeforeWork(t *testing.T) {
-	model := &fakeADKModel{answer: "unused", tokens: 1}
+	model := &fakeTurnModel{answer: "unused", tokens: 1}
 	modelName, models := fakeModelSet(model)
 	db, sessions, _ := newSessionTestDB(t)
 	t.Cleanup(func() { _ = db.Close() })
@@ -147,7 +147,7 @@ func TestToolsForNarrowsToDeclaredTools(t *testing.T) {
 }
 
 func TestResolveModelUsesDefinitionRoute(t *testing.T) {
-	model := &fakeADKModel{answer: "route answer", tokens: 1}
+	model := &fakeTurnModel{answer: "route answer", tokens: 1}
 	routeModelName, models := fakeModelSet(model)
 	executor := &Executor{modelName: "never-registered-default", models: models, modelForRoute: func(route string) (string, error) {
 		if route != "primary" {
@@ -173,7 +173,7 @@ func TestBuildAgentCarriesDefinitionSurface(t *testing.T) {
 		Description:  "Engineering agent",
 		Instructions: "Inspect before editing",
 	}
-	built, err := buildAgent("aura", &definition, &fakeADKModel{answer: "x"}, nil, func(context.Context, *CallMeta, Tool, map[string]any) (map[string]any, error) {
+	built, err := buildAgent("aura", &definition, &fakeTurnModel{answer: "x"}, nil, func(context.Context, *CallMeta, Tool, map[string]any) (map[string]any, error) {
 		return map[string]any{}, nil
 	}, false, "", &turnContext{})
 	if err != nil {
@@ -317,7 +317,7 @@ func TestWithBuiltinToolExecutorOffersOwnerOptInDefinitionsToListedOwners(t *tes
 		{Name: "workflow_future", Version: "v1", Description: "future", Schema: schema, OptIn: true},
 		{Name: "handoff_to_owner", Version: "v1", Description: "handoff", Schema: schema, OptIn: true},
 	}}
-	modelName, models := fakeModelSet(&fakeADKModel{})
+	modelName, models := fakeModelSet(&fakeTurnModel{})
 	executor, _, _ := newAgentTestExecutor(t, modelName, models, WithBuiltinToolExecutor(builtin))
 	listed := &auraagent.Definition{Tools: []string{"read_file", "workflow_list", "workflow_future", "handoff_to_owner"}}
 	cases := map[string]struct {

@@ -82,7 +82,7 @@ func runOutputOf(events []*Event) (*projection, bool) {
 	var texts []string
 	var first, last *Event
 	for _, event := range events {
-		if event == nil || event.Kind != turnstore.EventKindADK || event.Author == "user" {
+		if event == nil || event.Kind != turnstore.EventKindMessage || event.Author == "user" {
 			continue
 		}
 		if turnstore.HasToolActivity(event.Payload) {

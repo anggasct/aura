@@ -52,9 +52,9 @@ func seedUserEvent(t *testing.T, events turnstore.EventStore, sessionID, turnID,
 		Author:    "user",
 	}
 	ev.Content = llm.NewContentFromText(text, llm.RoleUser)
-	re, err := turnstore.RuntimeEventFromADK(sessionID, turnID, ev)
+	re, err := turnstore.RuntimeEventFromLLM(sessionID, turnID, ev)
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK: %v", err)
+		t.Fatalf("RuntimeEventFromLLM: %v", err)
 	}
 	re.Sequence = seq
 	if err := events.Append(context.Background(), &re); err != nil {
@@ -70,9 +70,9 @@ func seedAssistantEvent(t *testing.T, events turnstore.EventStore, sessionID, tu
 		Author:    "aura",
 	}
 	ev.Content = llm.NewContentFromText(text, llm.RoleModel)
-	re, err := turnstore.RuntimeEventFromADK(sessionID, turnID, ev)
+	re, err := turnstore.RuntimeEventFromLLM(sessionID, turnID, ev)
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK: %v", err)
+		t.Fatalf("RuntimeEventFromLLM: %v", err)
 	}
 	re.Sequence = seq
 	if err := events.Append(context.Background(), &re); err != nil {
@@ -246,9 +246,9 @@ func seedToolLoopHistory(t *testing.T, events turnstore.EventStore, sessionID st
 			},
 		}},
 	}
-	re, err := turnstore.RuntimeEventFromADK(sessionID, "turn-prior-tool", callEvent)
+	re, err := turnstore.RuntimeEventFromLLM(sessionID, "turn-prior-tool", callEvent)
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK call: %v", err)
+		t.Fatalf("RuntimeEventFromLLM call: %v", err)
 	}
 	re.Sequence = 2
 	if err := events.Append(context.Background(), &re); err != nil {
@@ -269,9 +269,9 @@ func seedToolLoopHistory(t *testing.T, events turnstore.EventStore, sessionID st
 			},
 		}},
 	}
-	re, err = turnstore.RuntimeEventFromADK(sessionID, "turn-prior-tool", responseEvent)
+	re, err = turnstore.RuntimeEventFromLLM(sessionID, "turn-prior-tool", responseEvent)
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK response: %v", err)
+		t.Fatalf("RuntimeEventFromLLM response: %v", err)
 	}
 	re.Sequence = 3
 	if err := events.Append(context.Background(), &re); err != nil {
@@ -280,9 +280,9 @@ func seedToolLoopHistory(t *testing.T, events turnstore.EventStore, sessionID st
 }
 
 func TestTurnEmptyGuardEmitsNoRequest(t *testing.T) {
-	fake := &fakeADKModel{answer: "unused", tokens: 1}
+	fake := &fakeTurnModel{answer: "unused", tokens: 1}
 	modelName, models := fakeModelSet(fake)
-	executor, db, _ := newADKTestExecutor(t, modelName, models, &fakeBroker{})
+	executor, db, _ := newTestExecutor(t, modelName, models, &fakeBroker{})
 	mustCreateSession(t, db, "session-input-3")
 
 	req := &turn.TurnRequest{

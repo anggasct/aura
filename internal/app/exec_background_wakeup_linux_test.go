@@ -42,7 +42,7 @@ func (e *recordingExecWakeupExecutor) Execute(_ context.Context, req *turn.TurnR
 			SessionID: req.SessionID,
 			TurnID:    req.TurnID,
 			Author:    "aura",
-			Kind:      turnstore.EventKindADK,
+			Kind:      turnstore.EventKindMessage,
 			Payload:   json.RawMessage(`{"content":{"role":"model","parts":[{"text":"noted"}]}}`),
 		}, nil)
 	}

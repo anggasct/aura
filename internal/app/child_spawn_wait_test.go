@@ -46,7 +46,7 @@ func (r *scriptChildTurnRunner) Execute(ctx context.Context, req *turn.TurnReque
 			SessionID: req.SessionID,
 			TurnID:    req.TurnID,
 			Author:    "aura",
-			Kind:      turnstore.EventKindADK,
+			Kind:      turnstore.EventKindMessage,
 			Payload:   json.RawMessage(`{"content":{"role":"model","parts":[{"text":"child done"}]}}`),
 		}, nil)
 	}
@@ -174,7 +174,7 @@ func TestSpawnChildSyncAndParallelWaitChildren(t *testing.T) {
 				SessionID: req.SessionID,
 				TurnID:    req.TurnID,
 				Author:    "aura",
-				Kind:      turnstore.EventKindADK,
+				Kind:      turnstore.EventKindMessage,
 				Payload:   json.RawMessage(`{"content":{"role":"model","parts":[{"text":"result for ` + req.Parts[0].Text + `"}]}}`),
 			}, nil)
 		}
@@ -485,7 +485,7 @@ func TestChildTaintInheritanceAndOutputTaint(t *testing.T) {
 				SessionID: req.SessionID,
 				TurnID:    req.TurnID,
 				Author:    "aura",
-				Kind:      turnstore.EventKindADK,
+				Kind:      turnstore.EventKindMessage,
 				Payload:   json.RawMessage(`{"content":{"role":"model","parts":[{"text":"done"}]}}`),
 			}, nil)
 		}

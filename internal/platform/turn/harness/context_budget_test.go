@@ -197,9 +197,9 @@ func TestExecutorInjectsEphemeralBudgetLineAndPreservesTaintInvariants(t *testin
 		baseTime := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 		hist := &llm.Event{ID: "h1", Timestamp: baseTime, InvocationID: "inv-0", Author: userAuthor}
 		hist.Content = llm.NewContentFromText("Prior question", llm.RoleUser)
-		re, err := turnstore.RuntimeEventFromADK("session-budget-1", "turn-0", hist)
+		re, err := turnstore.RuntimeEventFromLLM("session-budget-1", "turn-0", hist)
 		if err != nil {
-			t.Fatalf("RuntimeEventFromADK: %v", err)
+			t.Fatalf("RuntimeEventFromLLM: %v", err)
 		}
 		re.Sequence = 1
 		if err := eventStore.Append(t.Context(), &re); err != nil {

@@ -122,7 +122,7 @@ func (c *batchTaintContext) isEventTainted(ownerID string, event *Event) bool {
 	if event == nil {
 		return true
 	}
-	if event.Kind == turnstore.EventKindADK && event.Author == "user" {
+	if event.Kind == turnstore.EventKindMessage && event.Author == "user" {
 		return c.isUserEventTainted(ownerID, event)
 	}
 	return c.isOtherEventTainted(ownerID, event.SessionID, event.Sequence)

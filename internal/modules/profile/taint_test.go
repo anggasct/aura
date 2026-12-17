@@ -132,7 +132,7 @@ func TestProfileFactProposedWhileTaintedShowsItsSource(t *testing.T) {
 		}
 		evCleanSeq, err := events.AppendSequenced(ctx, "sess-extract", &turn.Event{
 			ID: "ev-clean", SessionID: "sess-extract", TurnID: "t1", Author: "user",
-			Kind: "adk_event", SchemaVersion: 1, Payload: json.RawMessage(`{"text":"i prefer tea"}`), CreatedAt: now,
+			Kind: "turn.message", SchemaVersion: 1, Payload: json.RawMessage(`{"text":"i prefer tea"}`), CreatedAt: now,
 		})
 		if err != nil {
 			t.Fatalf("append clean event: %v", err)
@@ -146,7 +146,7 @@ func TestProfileFactProposedWhileTaintedShowsItsSource(t *testing.T) {
 		}
 		evTaintedSeq, err := events.AppendSequenced(ctx, "sess-extract", &turn.Event{
 			ID: "ev-dirty", SessionID: "sess-extract", TurnID: "t2", Author: "user",
-			Kind: "adk_event", SchemaVersion: 1, Payload: json.RawMessage(`{"text":"i prefer espresso"}`), CreatedAt: now,
+			Kind: "turn.message", SchemaVersion: 1, Payload: json.RawMessage(`{"text":"i prefer espresso"}`), CreatedAt: now,
 		})
 		if err != nil {
 			t.Fatalf("append tainted event: %v", err)
@@ -244,7 +244,7 @@ func TestProfileFactProposedWhileTaintedShowsItsSource(t *testing.T) {
 		}
 		evSeq, err := events.AppendSequenced(ctx, "sess-err", &turn.Event{
 			ID: "ev-err", SessionID: "sess-err", TurnID: "t1", Author: "user",
-			Kind: "adk_event", SchemaVersion: 1, Payload: json.RawMessage(`{"text":"i prefer matcha"}`), CreatedAt: now,
+			Kind: "turn.message", SchemaVersion: 1, Payload: json.RawMessage(`{"text":"i prefer matcha"}`), CreatedAt: now,
 		})
 		if err != nil {
 			t.Fatalf("append event: %v", err)

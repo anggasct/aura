@@ -1474,7 +1474,7 @@ type legacyTurnEventReader struct {
 }
 
 func (r legacyTurnEventReader) ListSessionEventsFrom(ctx context.Context, sessionID string, fromSeq uint64) ([]workspace.LegacyEvent, error) {
-	events, err := turnstore.ListSessionEventsFrom(ctx, r.db, sessionID, fromSeq, []string{turnstore.EventKindADK, "tool.completed"})
+	events, err := turnstore.ListSessionEventsFrom(ctx, r.db, sessionID, fromSeq, []string{turnstore.EventKindMessage, "tool.completed"})
 	if err != nil {
 		return nil, err
 	}

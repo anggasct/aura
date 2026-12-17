@@ -105,6 +105,12 @@ ALTER TABLE session
     CHECK (delivery_mode IN ('', 'queue', 'steer', 'interrupt'));
 `
 
+const turnMessageEventKindStepVersion = 81
+
+const turnMessageEventKindStepSQL = `
+UPDATE runtime_event SET kind = 'turn.message' WHERE kind = 'adk_event';
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "turn",
@@ -114,6 +120,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: forkSchemaStepVersion, SQL: forkSchemaStepSQL},
 			{Version: sessionOriginStepVersion, SQL: sessionOriginStepSQL},
 			{Version: sessionDeliveryModeStepVersion, SQL: sessionDeliveryModeStepSQL},
+			{Version: turnMessageEventKindStepVersion, SQL: turnMessageEventKindStepSQL},
 		},
 	}
 }

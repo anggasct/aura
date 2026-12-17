@@ -328,8 +328,7 @@ func isLineageTaintedAt(ctx context.Context, db *sql.DB, sessionID string, atSeq
 
 func isKnownReplayKind(kind string) bool {
 	switch kind {
-	case turnstore.EventKindADK,
-		"adk.event.v1",
+	case turnstore.EventKindMessage,
 		"approval.required",
 		turn.EventKindSessionTainted,
 		turnstore.EventKindSessionForked,
@@ -362,8 +361,8 @@ func validateAndProjectEvent(ev *turn.Event, ownerID string) (eventProjection, e
 	}
 
 	switch {
-	case ev.Kind == turnstore.EventKindADK || ev.Kind == "adk.event.v1":
-		mt, tc, err := projectADKPayload(obj)
+	case ev.Kind == turnstore.EventKindMessage:
+		mt, tc, err := projectMessagePayload(obj)
 		if err != nil {
 			return eventProjection{}, fault.New(turnstore.ErrorCodeReplayEventInvalid, fmt.Sprintf("event %s (%s): %v", ev.ID, ev.Kind, err))
 		}
@@ -431,7 +430,7 @@ func validateAndProjectEvent(ev *turn.Event, ownerID string) (eventProjection, e
 	}
 }
 
-func projectADKPayload(obj map[string]json.RawMessage) (modelTurns, toolCalls int, err error) {
+func projectMessagePayload(obj map[string]json.RawMessage) (modelTurns, toolCalls int, err error) {
 	rawContent, ok := obj["content"]
 	if !ok || len(rawContent) == 0 || string(rawContent) == "null" {
 		return 0, 0, nil

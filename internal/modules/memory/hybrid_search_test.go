@@ -1010,7 +1010,7 @@ func TestMemoryEmbeddingRespectsOptInSecretsPublicQueriesFingerprintAndFallback(
 			SessionID: "sess-mu",
 			Sequence:  1,
 			Author:    "user",
-			Kind:      "adk_event",
+			Kind:      "turn.message",
 			Payload:   json.RawMessage(`{"text":"post lock document"}`),
 			CreatedAt: now,
 		}})

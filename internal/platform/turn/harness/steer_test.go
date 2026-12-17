@@ -135,14 +135,14 @@ func TestTurnLoopSteerPreCompletionAndMidTurnTaintEscalation(t *testing.T) {
 	if !isOwnerAuthoredOrigin(turn.OriginApp) {
 		t.Fatal("OriginApp must be recognized as owner-authored origin")
 	}
-	var sawSteerADK bool
+	var sawSteerMessage bool
 	for i := range events {
-		if events[i].Kind == turnstore.EventKindADK && events[i].ID == "steer:steer-pivot-1" {
-			sawSteerADK = true
+		if events[i].Kind == turnstore.EventKindMessage && events[i].ID == "steer:steer-pivot-1" {
+			sawSteerMessage = true
 		}
 	}
-	if !sawSteerADK {
-		t.Fatal("expected deterministic steer:steer-pivot-1 ADK event in executed stream")
+	if !sawSteerMessage {
+		t.Fatal("expected deterministic steer:steer-pivot-1 message event in executed stream")
 	}
 }
 

@@ -313,7 +313,7 @@ func openDurableClarificationLife(t *testing.T, plan durableClarificationLifePla
 		harness.WithBuiltinToolExecutor(builtin),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	engine, err := runtimeengine.New(&runtimeengine.Deps{
 		Events:         events,

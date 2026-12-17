@@ -78,7 +78,7 @@ func TestExecuteRefusesAChangedPersonaOnlyForAPinnedWorkflowTurn(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			model := &fakeADKModel{answer: "done", tokens: 1}
+			model := &fakeTurnModel{answer: "done", tokens: 1}
 			modelName, models := fakeModelSet(model)
 			executor, resolver, db := newAgentTestExecutor(t, modelName, models)
 			resolver.definition = tc.current
@@ -108,7 +108,7 @@ func TestExecuteRefusesAChangedPersonaOnlyForAPinnedWorkflowTurn(t *testing.T) {
 }
 
 func TestExecuteWithoutAPersonaResolverHasNoPersonaToCompareWithThePin(t *testing.T) {
-	model := &fakeADKModel{answer: "done", tokens: 1}
+	model := &fakeTurnModel{answer: "done", tokens: 1}
 	modelName, models := fakeModelSet(model)
 	db, sessions, _ := newSessionTestDB(t)
 	t.Cleanup(func() { _ = db.Close() })

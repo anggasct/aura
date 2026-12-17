@@ -116,7 +116,7 @@ func (m *Module) CompactSession(ctx context.Context, req ProactiveCompactRequest
 	mapped := make([]Event, 0, len(rawRows))
 	for i := range rawRows {
 		row := &rawRows[i]
-		if row.Kind != turnstore.EventKindADK {
+		if row.Kind != turnstore.EventKindMessage {
 			continue
 		}
 		if excludeTurnID != "" && row.TurnID == excludeTurnID {

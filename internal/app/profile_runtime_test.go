@@ -128,7 +128,7 @@ func userEvent(t *testing.T, id string, sequence uint64, parts ...string) turn.E
 	if err != nil {
 		t.Fatalf("marshal user event: %v", err)
 	}
-	return turn.Event{ID: id, Sequence: sequence, Author: "user", Kind: "adk_event", Payload: payload}
+	return turn.Event{ID: id, Sequence: sequence, Author: "user", Kind: "turn.message", Payload: payload}
 }
 
 func modelEvent(t *testing.T, id string, sequence uint64, text string) turn.Event {

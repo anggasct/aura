@@ -281,7 +281,7 @@ func (r *streamRun) openMessage() string {
 
 func (r *streamRun) deliver(event *turn.Event) (consistent bool, err error) {
 	live := r.live
-	if event.Kind == turnstore.EventKindADK {
+	if event.Kind == turnstore.EventKindMessage {
 		r.live = &liveMessage{}
 	}
 	for i, text := range r.chat.answerTexts(r.events[len(r.events)-1:]) {

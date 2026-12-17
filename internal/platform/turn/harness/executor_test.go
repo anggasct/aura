@@ -19,16 +19,16 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn/store"
 )
 
-type fakeADKModel struct {
+type fakeTurnModel struct {
 	answer    string
 	toolCall  bool
 	tokens    int32
 	callCount int
 }
 
-func (f *fakeADKModel) Name() string { return "fake-model" }
+func (f *fakeTurnModel) Name() string { return "fake-model" }
 
-func (f *fakeADKModel) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
+func (f *fakeTurnModel) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	return func(yield func(*llm.LLMResponse, error) bool) {
 		f.callCount++
 		parts := []*llm.Part{{Text: f.answer}}
@@ -79,7 +79,7 @@ func newRecordingTool(t *testing.T) (ft Tool, executed *bool) {
 	return ft, executed
 }
 
-func fakeModelSet(model *fakeADKModel) (name string, models auramodel.Set) {
+func fakeModelSet(model *fakeTurnModel) (name string, models auramodel.Set) {
 	name = "fake-model"
 	return name, auramodel.Set{name: model}
 }
@@ -153,7 +153,7 @@ func (b *fakeBroker) Evaluate(ctx context.Context, req *approval.ToolRequest) (a
 	return approval.PolicyDecision{Outcome: "allow"}, nil
 }
 
-func newADKTestExecutor(t *testing.T, modelName string, models auramodel.Set, broker turn.ToolBroker, tools ...Tool) (*Executor, *sql.DB, turnstore.EventStore) {
+func newTestExecutor(t *testing.T, modelName string, models auramodel.Set, broker turn.ToolBroker, tools ...Tool) (*Executor, *sql.DB, turnstore.EventStore) {
 	t.Helper()
 	db, sessions, events := newSessionTestDB(t)
 	executor, err := NewExecutor("aura", modelName, models, sessions, broker, tools, nil)
@@ -173,10 +173,10 @@ func TestNewExecutorRequiresModels(t *testing.T) {
 }
 
 func TestExecutorRunsTurnAndPersists(t *testing.T) {
-	model := &fakeADKModel{answer: "final answer", tokens: 5}
+	model := &fakeTurnModel{answer: "final answer", tokens: 5}
 	modelName, models := fakeModelSet(model)
 	broker := &fakeBroker{}
-	executor, db, _ := newADKTestExecutor(t, modelName, models, broker)
+	executor, db, _ := newTestExecutor(t, modelName, models, broker)
 	mustCreateSession(t, db, "session-1")
 
 	req := &turn.TurnRequest{
@@ -198,7 +198,7 @@ func TestExecutorRunsTurnAndPersists(t *testing.T) {
 	}
 	var final string
 	for _, ev := range events {
-		if ev.Kind == turnstore.EventKindADK && ev.TurnID == "turn-1" {
+		if ev.Kind == turnstore.EventKindMessage && ev.TurnID == "turn-1" {
 			final = string(ev.Payload)
 		}
 	}
@@ -211,10 +211,10 @@ func TestExecutorRunsTurnAndPersists(t *testing.T) {
 }
 
 func TestExecutorGatesToolCalls(t *testing.T) {
-	model := &fakeADKModel{answer: "call tool", toolCall: true, tokens: 3}
+	model := &fakeTurnModel{answer: "call tool", toolCall: true, tokens: 3}
 	modelName, models := fakeModelSet(model)
 	broker := &fakeBroker{}
-	executor, db, _ := newADKTestExecutor(t, modelName, models, broker, newFakeTool(t))
+	executor, db, _ := newTestExecutor(t, modelName, models, broker, newFakeTool(t))
 	mustCreateSession(t, db, "session-1")
 
 	req := &turn.TurnRequest{TurnID: "turn-1", SessionID: "session-1", PrincipalID: "user-1", Origin: turn.OriginTerminal, Parts: []runtimeingress.InputPart{{Text: "hi"}}}
@@ -245,11 +245,11 @@ func TestExecutorGatesToolCalls(t *testing.T) {
 }
 
 func TestExecutorDeniedToolFailsClosed(t *testing.T) {
-	model := &fakeADKModel{answer: "call tool", toolCall: true, tokens: 3}
+	model := &fakeTurnModel{answer: "call tool", toolCall: true, tokens: 3}
 	modelName, models := fakeModelSet(model)
 	broker := &fakeBroker{deny: true}
 	gateTool, executed := newRecordingTool(t)
-	executor, db, _ := newADKTestExecutor(t, modelName, models, broker, gateTool)
+	executor, db, _ := newTestExecutor(t, modelName, models, broker, gateTool)
 	mustCreateSession(t, db, "session-1")
 
 	req := &turn.TurnRequest{TurnID: "turn-1", SessionID: "session-1", PrincipalID: "user-1", Origin: turn.OriginTerminal, Parts: []runtimeingress.InputPart{{Text: "hi"}}}
@@ -267,7 +267,7 @@ func TestExecutorDeniedToolFailsClosed(t *testing.T) {
 }
 
 func TestExecutorRunsBuiltInThroughExecutor(t *testing.T) {
-	model := &fakeADKModel{answer: "call tool", toolCall: true, tokens: 3}
+	model := &fakeTurnModel{answer: "call tool", toolCall: true, tokens: 3}
 	modelName, models := fakeModelSet(model)
 	builtin := &fakeBuiltinExecutor{
 		definitions: []BuiltinToolDefinition{{
@@ -308,9 +308,9 @@ func TestExecutorRunsBuiltInThroughExecutor(t *testing.T) {
 }
 
 func TestExecutorBudgetEnforced(t *testing.T) {
-	model := &fakeADKModel{answer: "final answer", tokens: 50}
+	model := &fakeTurnModel{answer: "final answer", tokens: 50}
 	modelName, models := fakeModelSet(model)
-	executor, db, _ := newADKTestExecutor(t, modelName, models, &fakeBroker{})
+	executor, db, _ := newTestExecutor(t, modelName, models, &fakeBroker{})
 	mustCreateSession(t, db, "session-1")
 
 	req := &turn.TurnRequest{
@@ -333,7 +333,7 @@ func TestExecutorBudgetEnforced(t *testing.T) {
 }
 
 func TestBuiltinToolRequestStreamsWhileProviderRuns(t *testing.T) {
-	model := &fakeADKModel{answer: "done", toolCall: true, tokens: 3}
+	model := &fakeTurnModel{answer: "done", toolCall: true, tokens: 3}
 	modelName, models := fakeModelSet(model)
 	db, sessions, events := newSessionTestDB(t)
 	block := make(chan struct{})

@@ -464,7 +464,7 @@ func newLedgerExecutor(t *testing.T, db *sql.DB, parts *ledgerTurn) *harness.Exe
 	model := &scriptedModel{ledger: parts.ledger, steps: parts.scenario.steps, args: parts.scenario.arguments}
 	executor, err := harness.NewExecutor("aura", model.Name(), auramodel.Set{model.Name(): model}, turnstore.NewSessionService(db), tools, nil, slog.New(slog.DiscardHandler), opts...)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	if discovery != nil {
 		if err := port.Bind(discovery, tools); err != nil {
@@ -798,7 +798,7 @@ func (s *killedSuite) requireResumed(t *testing.T, life *turnLife) {
 		events := waitTerminal(t, s.db, req.TurnID)
 		requireCompletedOnce(t, events)
 		if n := storedUserText(t, events, requestText(req)); n != 1 {
-			t.Errorf("stored ADK events of %s hold the user's text %d times, want 1", req.TurnID, n)
+			t.Errorf("stored message events of %s hold the user's text %d times, want 1", req.TurnID, n)
 		}
 	}
 	s.requireRequestsAfterKill(t, texts)
@@ -916,12 +916,12 @@ func storedUserText(t *testing.T, events []turn.Event, text string) int {
 	t.Helper()
 	n := 0
 	for i := range events {
-		if events[i].Kind != turnstore.EventKindADK {
+		if events[i].Kind != turnstore.EventKindMessage {
 			continue
 		}
-		ev, err := turnstore.RuntimeEventToADK(&events[i])
+		ev, err := turnstore.RuntimeEventToLLM(&events[i])
 		if err != nil {
-			t.Fatalf("decode the stored ADK event %s: %v", events[i].ID, err)
+			t.Fatalf("decode the stored message event %s: %v", events[i].ID, err)
 		}
 		if ev.Content == nil {
 			continue

@@ -12,11 +12,11 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
-const EventKindADK = "adk_event"
+const EventKindMessage = "turn.message"
 
-const adkEventSchemaVersion uint16 = 1
+const turnMessageSchemaVersion uint16 = 1
 
-type adkEventPayload struct {
+type turnMessagePayload struct {
 	Content            *llm.Content     `json:"content,omitempty"`
 	Actions            llm.EventActions `json:"actions"`
 	LongRunningToolIDs []string         `json:"longRunningToolIds,omitempty"`
@@ -37,11 +37,11 @@ func EventModelMetadata(ev *llm.Event) (definitionID, modelVersion string) {
 	return definitionID, modelVersion
 }
 
-func RuntimeEventFromADK(sessionID, turnID string, ev *llm.Event) (turn.Event, error) {
+func RuntimeEventFromLLM(sessionID, turnID string, ev *llm.Event) (turn.Event, error) {
 	if ev == nil {
 		return turn.Event{}, errNilArgument("event")
 	}
-	payloadJSON, err := json.Marshal(adkEventPayload{
+	payloadJSON, err := json.Marshal(turnMessagePayload{
 		Content:            ev.Content,
 		Actions:            ev.Actions,
 		LongRunningToolIDs: ev.LongRunningToolIDs,
@@ -49,14 +49,14 @@ func RuntimeEventFromADK(sessionID, turnID string, ev *llm.Event) (turn.Event, e
 		FinishReason:       ev.FinishReason,
 	})
 	if err != nil {
-		return turn.Event{}, fmt.Errorf("marshal adk event %s payload: %w", ev.ID, err)
+		return turn.Event{}, fmt.Errorf("marshal turn message event %s payload: %w", ev.ID, err)
 	}
 
 	var usageJSON json.RawMessage
 	if ev.UsageMetadata != nil {
 		usageJSON, err = json.Marshal(ev.UsageMetadata)
 		if err != nil {
-			return turn.Event{}, fmt.Errorf("marshal adk event %s usage: %w", ev.ID, err)
+			return turn.Event{}, fmt.Errorf("marshal turn message event %s usage: %w", ev.ID, err)
 		}
 	}
 
@@ -68,8 +68,8 @@ func RuntimeEventFromADK(sessionID, turnID string, ev *llm.Event) (turn.Event, e
 		InvocationID:      ev.InvocationID,
 		Branch:            ev.Branch,
 		Author:            ev.Author,
-		Kind:              EventKindADK,
-		SchemaVersion:     adkEventSchemaVersion,
+		Kind:              EventKindMessage,
+		SchemaVersion:     turnMessageSchemaVersion,
 		Payload:           payloadJSON,
 		ProviderUsage:     usageJSON,
 		ModelDefinitionID: modelDefID,
@@ -78,24 +78,24 @@ func RuntimeEventFromADK(sessionID, turnID string, ev *llm.Event) (turn.Event, e
 	}, nil
 }
 
-func RuntimeEventToADK(e *turn.Event) (*llm.Event, error) {
+func RuntimeEventToLLM(e *turn.Event) (*llm.Event, error) {
 	if e == nil {
 		return nil, errNilArgument("event")
 	}
-	if e.Kind != EventKindADK {
-		return nil, fmt.Errorf("event %s has kind %q, want %q", e.ID, e.Kind, EventKindADK)
+	if e.Kind != EventKindMessage {
+		return nil, fmt.Errorf("event %s has kind %q, want %q", e.ID, e.Kind, EventKindMessage)
 	}
 
-	var payload adkEventPayload
+	var payload turnMessagePayload
 	if err := json.Unmarshal(e.Payload, &payload); err != nil {
-		return nil, fmt.Errorf("unmarshal adk event %s payload: %w", e.ID, err)
+		return nil, fmt.Errorf("unmarshal turn message event %s payload: %w", e.ID, err)
 	}
 
 	var usage *llm.UsageMetadata
 	if len(e.ProviderUsage) > 0 {
 		usage = &llm.UsageMetadata{}
 		if err := json.Unmarshal(e.ProviderUsage, usage); err != nil {
-			return nil, fmt.Errorf("unmarshal adk event %s usage: %w", e.ID, err)
+			return nil, fmt.Errorf("unmarshal turn message event %s usage: %w", e.ID, err)
 		}
 	}
 
@@ -135,7 +135,7 @@ func ReplayTurn(ctx context.Context, db *sql.DB, sessionID, turnID string) (even
 		if err != nil {
 			return nil, false, fmt.Errorf("replay turn %s: %w", turnID, err)
 		}
-		ev, err := RuntimeEventToADK(&e)
+		ev, err := RuntimeEventToLLM(&e)
 		if err != nil {
 			return nil, false, fmt.Errorf("replay turn %s: %w", turnID, err)
 		}

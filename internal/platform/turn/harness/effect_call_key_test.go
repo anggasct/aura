@@ -280,17 +280,17 @@ func TestRepeatedProviderCallIDKeepsEachEffect(t *testing.T) {
 		{
 			name:      "the same id in two responses, the same arguments",
 			responses: [][]*llm.Part{{effectCall("call_0", "one")}, {effectCall("call_0", "one")}, textResponse()},
-			wantKeys:  []string{"adk/session-1/turn-1/call-1-0", "adk/session-1/turn-1/call-2-0"},
+			wantKeys:  []string{"turn/session-1/turn-1/call-1-0", "turn/session-1/turn-1/call-2-0"},
 		},
 		{
 			name:      "the same id in two responses, other arguments",
 			responses: [][]*llm.Part{{effectCall("call_0", "one")}, {effectCall("call_0", "two")}, textResponse()},
-			wantKeys:  []string{"adk/session-1/turn-1/call-1-0", "adk/session-1/turn-1/call-2-0"},
+			wantKeys:  []string{"turn/session-1/turn-1/call-1-0", "turn/session-1/turn-1/call-2-0"},
 		},
 		{
 			name:      "the same id twice in one response",
 			responses: [][]*llm.Part{{effectCall("call_0", "one"), effectCall("call_0", "two")}, textResponse()},
-			wantKeys:  []string{"adk/session-1/turn-1/call-1-0", "adk/session-1/turn-1/call-1-1"},
+			wantKeys:  []string{"turn/session-1/turn-1/call-1-0", "turn/session-1/turn-1/call-1-1"},
 		},
 	}
 	t.Run("in memory", func(t *testing.T) {
@@ -345,7 +345,7 @@ func TestReplayedEffectfulCallKeepsItsKey(t *testing.T) {
 	if got := effects.adapterRuns(); got != 1 {
 		t.Errorf("adapter runs over both lives = %d, want 1", got)
 	}
-	const wantKey = "adk/session-1/turn-1/call-1-0"
+	const wantKey = "turn/session-1/turn-1/call-1-0"
 	intents := effects.intents(t)
 	if len(intents) != 1 || intents[0].key != wantKey || intents[0].state == "prepared" || intents[0].state == "succeeded" {
 		t.Errorf("effect intents = %+v, want one under %s that is neither prepared nor succeeded", intents, wantKey)

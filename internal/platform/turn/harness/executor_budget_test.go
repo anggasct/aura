@@ -40,7 +40,7 @@ func newBudgetTestLedger(t *testing.T, db *sql.DB, dailyCapMicros int64) *usage.
 }
 
 func TestExecutorBudgetBlocksDispatch(t *testing.T) {
-	model := &fakeADKModel{answer: "final answer", tokens: 5}
+	model := &fakeTurnModel{answer: "final answer", tokens: 5}
 	modelName, models := fakeModelSet(model)
 	db, sessions, _ := newSessionTestDB(t)
 	ledger := newBudgetTestLedger(t, db, 1) // no reservation fits under a 1-micro cap
@@ -70,7 +70,7 @@ func TestExecutorBudgetBlocksDispatch(t *testing.T) {
 }
 
 func TestExecutorBudgetSettlesTurn(t *testing.T) {
-	model := &fakeADKModel{answer: "final answer", tokens: 7}
+	model := &fakeTurnModel{answer: "final answer", tokens: 7}
 	modelName, models := fakeModelSet(model)
 	db, sessions, _ := newSessionTestDB(t)
 	ledger := newBudgetTestLedger(t, db, 1_000_000_000)
@@ -104,7 +104,7 @@ func TestExecutorBudgetSettlesTurn(t *testing.T) {
 }
 
 func TestExecutorBudgetAttributesPersona(t *testing.T) {
-	model := &fakeADKModel{answer: "final answer", tokens: 7}
+	model := &fakeTurnModel{answer: "final answer", tokens: 7}
 	modelName, models := fakeModelSet(model)
 	db, sessions, _ := newSessionTestDB(t)
 	ledger := newBudgetTestLedger(t, db, 1_000_000_000)
@@ -135,7 +135,7 @@ func TestExecutorBudgetAttributesPersona(t *testing.T) {
 }
 
 func TestExecutorBudgetAttributesAndCapsPrincipal(t *testing.T) {
-	model := &fakeADKModel{answer: "final answer", tokens: 7}
+	model := &fakeTurnModel{answer: "final answer", tokens: 7}
 	modelName, models := fakeModelSet(model)
 	db, sessions, _ := newSessionTestDB(t)
 	reg := usage.NewPriceRegistry()
@@ -185,7 +185,7 @@ func TestExecutorBudgetAttributesAndCapsPrincipal(t *testing.T) {
 }
 
 func TestExecutorRoutedModelUsesDefinitionIDUnderScopeCap(t *testing.T) {
-	model := &fakeADKModel{answer: "routed ok", tokens: 5}
+	model := &fakeTurnModel{answer: "routed ok", tokens: 5}
 	modelName, models := fakeModelSet(model)
 	db, sessions, _ := newSessionTestDB(t)
 	reg := usage.NewPriceRegistry()

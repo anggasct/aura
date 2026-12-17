@@ -32,7 +32,7 @@ func TestBuiltinToolRequestCarriesTheTaintOfUntrustedInput(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			model := &fakeADKModel{answer: "call tool", toolCall: true, tokens: 3}
+			model := &fakeTurnModel{answer: "call tool", toolCall: true, tokens: 3}
 			modelName, models := fakeModelSet(model)
 			builtin := &fakeBuiltinExecutor{
 				definitions: []BuiltinToolDefinition{{

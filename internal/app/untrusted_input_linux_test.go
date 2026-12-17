@@ -128,7 +128,7 @@ func newUntrustedInputRig(t *testing.T, principalTools, searchEndpoint string) *
 		harness.WithAgentResolver(registry, nil),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	rig.engine, err = runtimeengine.New(&runtimeengine.Deps{
 		Events:         events,

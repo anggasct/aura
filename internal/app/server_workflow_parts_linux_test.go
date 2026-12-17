@@ -423,7 +423,7 @@ func TestServerWorkflowPartsNeedTheirDependencies(t *testing.T) {
 	}
 }
 
-func TestServerADKExecutorOffersWorkflowToolsToEnabledPersona(t *testing.T) {
+func TestServerExecutorOffersWorkflowToolsToEnabledPersona(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
 
@@ -506,7 +506,7 @@ func TestServerADKExecutorOffersWorkflowToolsToEnabledPersona(t *testing.T) {
 	mu.Unlock()
 	for _, want := range []string{"read_file", "workflow_start", "workflow_status"} {
 		if !slices.Contains(got, want) {
-			t.Fatalf("ADKExecutor offered tools = %v, missing %q", got, want)
+			t.Fatalf("Executor offered tools = %v, missing %q", got, want)
 		}
 	}
 }

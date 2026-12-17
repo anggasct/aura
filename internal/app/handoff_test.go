@@ -144,9 +144,9 @@ func TestReplyAndReleaseAHandoff(t *testing.T) {
 	if err != nil || len(events) != 1 {
 		t.Fatalf("events = %+v, %v", events, err)
 	}
-	adk, err := turnstore.RuntimeEventToADK(&events[0])
-	if err != nil || adk.Author != "Aura" || adk.Content == nil || adk.Content.Role != "model" || adk.Content.Parts[0].Text != "Your refund is approved." {
-		t.Fatalf("journaled reply = %+v, %v", adk, err)
+	msg, err := turnstore.RuntimeEventToLLM(&events[0])
+	if err != nil || msg.Author != "Aura" || msg.Content == nil || msg.Content.Role != "model" || msg.Content.Parts[0].Text != "Your refund is approved." {
+		t.Fatalf("journaled reply = %+v, %v", msg, err)
 	}
 	if _, err := runHandoffCommand(t, cfg, "release", session); err != nil {
 		t.Fatalf("release: %v", err)
@@ -256,8 +256,8 @@ func TestReplyAndReleaseATelegramHandoff(t *testing.T) {
 	if err != nil || len(events) != 1 {
 		t.Fatalf("events = %+v, %v", events, err)
 	}
-	if adk, err := turnstore.RuntimeEventToADK(&events[0]); err != nil || adk.Content == nil || adk.Content.Parts[0].Text != "Your refund is approved." {
-		t.Fatalf("journaled reply = %+v, %v", adk, err)
+	if msg, err := turnstore.RuntimeEventToLLM(&events[0]); err != nil || msg.Content == nil || msg.Content.Parts[0].Text != "Your refund is approved." {
+		t.Fatalf("journaled reply = %+v, %v", msg, err)
 	}
 	if _, err := runHandoffCommand(t, cfg, "release", session); err != nil {
 		t.Fatalf("release: %v", err)

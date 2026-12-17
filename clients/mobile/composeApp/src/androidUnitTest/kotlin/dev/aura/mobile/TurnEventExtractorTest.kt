@@ -17,7 +17,7 @@ class TurnEventExtractorTest {
               "SessionID": "main/app/g2oysiql6jjlcphebaksqfofbe",
               "Sequence": 3,
               "Author": "user",
-              "Kind": "adk_event",
+              "Kind": "turn.message",
               "Payload": {
                 "content": {
                   "role": "user",
@@ -33,7 +33,7 @@ class TurnEventExtractorTest {
               "SessionID": "main/app/g2oysiql6jjlcphebaksqfofbe",
               "Sequence": 4,
               "Author": "Aura",
-              "Kind": "adk_event",
+              "Kind": "turn.message",
               "Payload": {
                 "content": {
                   "role": "model",
@@ -62,7 +62,7 @@ class TurnEventExtractorTest {
               "ID": "ev-tool",
               "Sequence": 2,
               "Author": "Aura",
-              "Kind": "adk_event",
+              "Kind": "turn.message",
               "Payload": {
                 "content": {
                   "parts": [{"functionResponse": {"id": "call_1", "name": "web_fetch", "response": {"ok": true}}}]
@@ -107,7 +107,7 @@ class TurnEventExtractorTest {
               "ID": "ev-img",
               "Sequence": 6,
               "Author": "user",
-              "Kind": "adk_event",
+              "Kind": "turn.message",
               "Payload": {
                 "content": {
                   "role": "user",

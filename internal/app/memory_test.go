@@ -452,7 +452,7 @@ func TestBuildMemoryWiresCompactionLiveWindow(t *testing.T) {
 		execOpts...,
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor(): %v", err)
+		t.Fatalf("NewExecutor(): %v", err)
 	}
 
 	runAndCapture := func(sessionID, turnID string) string {

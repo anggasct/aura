@@ -22,7 +22,7 @@ type turnStoreLegacyEventReader struct {
 }
 
 func (r turnStoreLegacyEventReader) ListSessionEventsFrom(ctx context.Context, sessionID string, fromSeq uint64) ([]LegacyEvent, error) {
-	events, err := turnstore.ListSessionEventsFrom(ctx, r.db, sessionID, fromSeq, []string{turnstore.EventKindADK, "tool.completed"})
+	events, err := turnstore.ListSessionEventsFrom(ctx, r.db, sessionID, fromSeq, []string{turnstore.EventKindMessage, "tool.completed"})
 	if err != nil {
 		return nil, err
 	}
@@ -33,16 +33,16 @@ func (r turnStoreLegacyEventReader) ListSessionEventsFrom(ctx context.Context, s
 	return out, nil
 }
 
-func appendADKEvent(t *testing.T, events turnstore.EventStore, sessID, turnID, id string, content *llm.Content) {
+func appendMessageEvent(t *testing.T, events turnstore.EventStore, sessID, turnID, id string, content *llm.Content) {
 	t.Helper()
-	ev, err := turnstore.RuntimeEventFromADK(sessID, turnID, &llm.Event{
+	ev, err := turnstore.RuntimeEventFromLLM(sessID, turnID, &llm.Event{
 		ID:          id,
 		Author:      "aura",
 		Timestamp:   time.Now().UTC(),
 		LLMResponse: llm.LLMResponse{Content: content},
 	})
 	if err != nil {
-		t.Fatalf("RuntimeEventFromADK %s: %v", id, err)
+		t.Fatalf("RuntimeEventFromLLM %s: %v", id, err)
 	}
 	if _, err := events.AppendSequenced(t.Context(), sessID, &ev); err != nil {
 		t.Fatalf("AppendSequenced %s: %v", id, err)
@@ -67,7 +67,7 @@ func TestLegacyWorkspaceWritesAreRecorded(t *testing.T) {
 		t.Fatalf("Create session: %v", err)
 	}
 
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-1", &llm.Content{
+	appendMessageEvent(t, events, "sess-legacy", "turn-1", "ev-1", &llm.Content{
 		Role: "user",
 		Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{
 			ID:       "c1",
@@ -75,7 +75,7 @@ func TestLegacyWorkspaceWritesAreRecorded(t *testing.T) {
 			Response: map[string]any{"body": "from web"},
 		}}},
 	})
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-2", &llm.Content{
+	appendMessageEvent(t, events, "sess-legacy", "turn-1", "ev-2", &llm.Content{
 		Role: "model",
 		Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{
 			ID:   "c2",
@@ -83,7 +83,7 @@ func TestLegacyWorkspaceWritesAreRecorded(t *testing.T) {
 			Args: map[string]any{"path": "report.txt", "content": "external summary"},
 		}}},
 	})
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-3", &llm.Content{
+	appendMessageEvent(t, events, "sess-legacy", "turn-1", "ev-3", &llm.Content{
 		Role: "user",
 		Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{
 			ID:       "c2",
@@ -91,7 +91,7 @@ func TestLegacyWorkspaceWritesAreRecorded(t *testing.T) {
 			Response: map[string]any{"path": "report.txt", "bytes": 16},
 		}}},
 	})
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-4", &llm.Content{
+	appendMessageEvent(t, events, "sess-legacy", "turn-1", "ev-4", &llm.Content{
 		Role: "model",
 		Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{
 			ID:   "c3",
@@ -99,7 +99,7 @@ func TestLegacyWorkspaceWritesAreRecorded(t *testing.T) {
 			Args: map[string]any{"path": "denied.txt", "content": "bad"},
 		}}},
 	})
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-5", &llm.Content{
+	appendMessageEvent(t, events, "sess-legacy", "turn-1", "ev-5", &llm.Content{
 		Role: "user",
 		Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{
 			ID:       "c3",
@@ -107,7 +107,7 @@ func TestLegacyWorkspaceWritesAreRecorded(t *testing.T) {
 			Response: map[string]any{"error": map[string]any{"code": "policy_denied"}},
 		}}},
 	})
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-6", &llm.Content{
+	appendMessageEvent(t, events, "sess-legacy", "turn-1", "ev-6", &llm.Content{
 		Role: "model",
 		Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{
 			ID:   "c4",
@@ -115,7 +115,7 @@ func TestLegacyWorkspaceWritesAreRecorded(t *testing.T) {
 			Args: map[string]any{"command": []any{"/bin/sh", "-c", "touch x"}},
 		}}},
 	})
-	appendADKEvent(t, events, "sess-legacy", "turn-1", "ev-7", &llm.Content{
+	appendMessageEvent(t, events, "sess-legacy", "turn-1", "ev-7", &llm.Content{
 		Role: "user",
 		Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{
 			ID:       "c4",

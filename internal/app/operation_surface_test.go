@@ -214,7 +214,7 @@ func operationSurfaceExecutor(t *testing.T, rig *registryRig, model *operationte
 		harness.WithOperations(port),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	if err := port.Bind(rig.Discovery, builtin); err != nil {
 		t.Fatalf("Bind: %v", err)
@@ -248,7 +248,7 @@ func (s *surfaceSession) turn(origin turn.Origin, mutate func(*turn.TurnRequest)
 		if err != nil {
 			s.t.Fatalf("Execute: %v", err)
 		}
-		if ev.Kind != turnstore.EventKindADK {
+		if ev.Kind != turnstore.EventKindMessage {
 			continue
 		}
 		if _, err := s.events.AppendSequenced(s.t.Context(), ev.SessionID, &ev); err != nil {

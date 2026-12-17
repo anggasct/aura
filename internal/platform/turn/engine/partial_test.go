@@ -17,14 +17,14 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn/turntest"
 )
 
-func adkPartialStep(text string) turntest.FakeStep {
+func messagePartialStep(text string) turntest.FakeStep {
 	payload := json.RawMessage(`{"content":{"role":"model","parts":[{"text":` + strconv.Quote(text) + `}]},"partial":true}`)
-	return turntest.FakeStep{Kind: turnstore.EventKindADK, Payload: payload}
+	return turntest.FakeStep{Kind: turnstore.EventKindMessage, Payload: payload}
 }
 
-func adkFinalStep(text string) turntest.FakeStep {
+func messageFinalStep(text string) turntest.FakeStep {
 	payload := json.RawMessage(`{"content":{"role":"model","parts":[{"text":` + strconv.Quote(text) + `}]},"finishReason":"STOP"}`)
-	return turntest.FakeStep{Kind: turnstore.EventKindADK, Payload: payload}
+	return turntest.FakeStep{Kind: turnstore.EventKindMessage, Payload: payload}
 }
 
 func kindsOf(events []turn.Event) []string {
@@ -53,7 +53,7 @@ func decodeDeltas(t *testing.T, events []turn.Event) []turn.ModelDelta {
 
 func TestPartialModelTextReachesSubscribersOnlyAsDeltas(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		executor := turntest.NewFakeExecutor([]turntest.FakeStep{adkPartialStep("Hel"), adkPartialStep("lo"), adkFinalStep("Hello")})
+		executor := turntest.NewFakeExecutor([]turntest.FakeStep{messagePartialStep("Hel"), messagePartialStep("lo"), messageFinalStep("Hello")})
 		engine, db, _ := newTestRuntime(t, Deps{Config: testLimits(2, 4)}, executor)
 		mustCreateSession(t, db, "session-a")
 
@@ -62,7 +62,7 @@ func TestPartialModelTextReachesSubscribersOnlyAsDeltas(t *testing.T) {
 			t.Fatalf("Run: %v", err)
 		}
 
-		wantKinds := []string{turn.EventKindTurnAccepted, turn.EventKindModelDelta, turn.EventKindModelDelta, turnstore.EventKindADK, turn.EventKindTurnCompleted}
+		wantKinds := []string{turn.EventKindTurnAccepted, turn.EventKindModelDelta, turn.EventKindModelDelta, turnstore.EventKindMessage, turn.EventKindTurnCompleted}
 		if got := kindsOf(live); !slices.Equal(got, wantKinds) {
 			t.Fatalf("live kinds = %v, want %v", got, wantKinds)
 		}
@@ -80,7 +80,7 @@ func TestPartialModelTextReachesSubscribersOnlyAsDeltas(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ListTurnEvents: %v", err)
 		}
-		wantStored := []string{turn.EventKindTurnAccepted, turnstore.EventKindADK, turn.EventKindTurnCompleted}
+		wantStored := []string{turn.EventKindTurnAccepted, turnstore.EventKindMessage, turn.EventKindTurnCompleted}
 		if got := kindsOf(stored); !slices.Equal(got, wantStored) {
 			t.Fatalf("stored kinds = %v, want %v", got, wantStored)
 		}
@@ -97,7 +97,7 @@ func TestPartialModelTextReachesSubscribersOnlyAsDeltas(t *testing.T) {
 
 func TestPartialModelTextStaysOutOfDeliveryAndPostTurnInput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		executor := turntest.NewFakeExecutor([]turntest.FakeStep{adkPartialStep("par"), adkPartialStep("tial"), adkFinalStep("final answer")})
+		executor := turntest.NewFakeExecutor([]turntest.FakeStep{messagePartialStep("par"), messagePartialStep("tial"), messageFinalStep("final answer")})
 		hook := &recordingHook{}
 		capture := &capturingAdapter{}
 		engine, db, _ := newTestRuntime(t, Deps{Config: testLimits(2, 4), PostTurnHook: hook.fn, Channels: []runtimechannelhost.ChannelPort{capture}}, executor)
@@ -123,7 +123,7 @@ func TestPartialModelTextStaysOutOfDeliveryAndPostTurnInput(t *testing.T) {
 
 func TestEmptyPartialModelTextProducesNoDelta(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		executor := turntest.NewFakeExecutor([]turntest.FakeStep{adkPartialStep(""), adkFinalStep("done")})
+		executor := turntest.NewFakeExecutor([]turntest.FakeStep{messagePartialStep(""), messageFinalStep("done")})
 		engine, db, _ := newTestRuntime(t, Deps{Config: testLimits(2, 4)}, executor)
 		mustCreateSession(t, db, "session-a")
 
@@ -143,9 +143,9 @@ func TestSlowSubscriberLosesDeltasButKeepsLifecycleEvents(t *testing.T) {
 		const partials = 3 * subscriberBufferSize
 		script := make([]turntest.FakeStep, 0, partials+1)
 		for i := range partials {
-			script = append(script, adkPartialStep("t"+strconv.Itoa(i)))
+			script = append(script, messagePartialStep("t"+strconv.Itoa(i)))
 		}
-		script = append(script, adkFinalStep("done"))
+		script = append(script, messageFinalStep("done"))
 		engine, db, _ := newTestRuntime(t, Deps{Config: testLimits(2, 4)}, turntest.NewFakeExecutor(script))
 		mustCreateSession(t, db, "session-a")
 
@@ -172,7 +172,7 @@ func TestSlowSubscriberLosesDeltasButKeepsLifecycleEvents(t *testing.T) {
 		if last := rest[len(rest)-1]; last.Kind != turn.EventKindTurnCompleted {
 			t.Fatalf("last event = %q, want turn.completed", last.Kind)
 		}
-		if !slices.Contains(kindsOf(rest), turnstore.EventKindADK) {
+		if !slices.Contains(kindsOf(rest), turnstore.EventKindMessage) {
 			t.Errorf("the completed message was lost: %v", kindsOf(rest))
 		}
 		deltas := decodeDeltas(t, rest)
@@ -284,7 +284,7 @@ func (e *gatedPartialExecutor) Execute(ctx context.Context, req *turn.TurnReques
 }
 
 func TestDurableTurnRelaysPartialModelTextWithoutJournalingIt(t *testing.T) {
-	executor := &gatedPartialExecutor{partials: []turntest.FakeStep{adkPartialStep("Hel"), adkPartialStep("lo")}, final: adkFinalStep("Hello")}
+	executor := &gatedPartialExecutor{partials: []turntest.FakeStep{messagePartialStep("Hel"), messagePartialStep("lo")}, final: messageFinalStep("Hello")}
 	engine, _, db := newDurableLiveTestRuntime(t, Deps{Config: testLimits(2, 4)}, executor)
 	mustCreateSession(t, db, "session-live")
 	req := sampleRequest("session-live", "turn-durable-partial")
@@ -315,7 +315,7 @@ func TestDurableTurnRelaysPartialModelTextWithoutJournalingIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTurnEvents: %v", err)
 	}
-	wantStored := []string{turn.EventKindTurnAccepted, turnstore.EventKindADK, turn.EventKindTurnCompleted}
+	wantStored := []string{turn.EventKindTurnAccepted, turnstore.EventKindMessage, turn.EventKindTurnCompleted}
 	if got := kindsOf(stored); !slices.Equal(got, wantStored) {
 		t.Errorf("stored kinds = %v, want %v", got, wantStored)
 	}
@@ -327,7 +327,7 @@ func TestDurableTurnRelaysPartialModelTextWithoutJournalingIt(t *testing.T) {
 }
 
 func TestDurableTurnWithoutStreamPartialRelaysNoDeltas(t *testing.T) {
-	executor := &gatedPartialExecutor{partials: []turntest.FakeStep{adkPartialStep("Hel"), adkPartialStep("lo")}, final: adkFinalStep("Hello")}
+	executor := &gatedPartialExecutor{partials: []turntest.FakeStep{messagePartialStep("Hel"), messagePartialStep("lo")}, final: messageFinalStep("Hello")}
 	engine, _, db := newDurableLiveTestRuntime(t, Deps{Config: testLimits(2, 4)}, executor)
 	mustCreateSession(t, db, "session-live")
 

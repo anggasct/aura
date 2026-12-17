@@ -242,7 +242,7 @@ func TestEmailTurnsRunThroughTheRealRuntime(t *testing.T) {
 		harness.WithAgentResolver(registry, nil),
 	)
 	if err != nil {
-		t.Fatalf("NewADKExecutor: %v", err)
+		t.Fatalf("NewExecutor: %v", err)
 	}
 	router, err := auraagent.NewRouter(registry, channelAccounts(&cfg.Channels), cfg.Bindings)
 	if err != nil {

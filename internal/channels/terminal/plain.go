@@ -12,7 +12,7 @@ const (
 	maxDiagnosticLines = 1024
 )
 
-type adkRenderEvent struct {
+type messageRenderEvent struct {
 	Content *struct {
 		Role  string `json:"role"`
 		Parts []struct {
@@ -33,18 +33,18 @@ type adkRenderEvent struct {
 	Partial            bool     `json:"partial"`
 }
 
-func decodeADKEvent(payload json.RawMessage) (*adkRenderEvent, bool) {
+func decodeMessageEvent(payload json.RawMessage) (*messageRenderEvent, bool) {
 	if len(payload) == 0 || len(payload) > 4*maxRenderBytes {
 		return nil, false
 	}
-	var event adkRenderEvent
+	var event messageRenderEvent
 	if err := json.Unmarshal(payload, &event); err != nil {
 		return nil, false
 	}
 	return &event, true
 }
 
-func adkText(event *adkRenderEvent) (text []byte, present, emptyAssistant bool) {
+func messageEventText(event *messageRenderEvent) (text []byte, present, emptyAssistant bool) {
 	if event == nil || event.Content == nil || event.Content.Role == "user" {
 		return nil, false, false
 	}
@@ -84,7 +84,7 @@ func (PlainRenderer) RenderTurn(stream []Event) (assistant string, diagnostics [
 		case "message.completed":
 			finalSet = true
 			buf = appendLimited(nil, decodeDelta(ev.Payload))
-		case "adk_event":
+		case "turn.message":
 			var norm struct {
 				Text          string   `json:"text"`
 				Role          string   `json:"role"`
@@ -128,13 +128,13 @@ func (PlainRenderer) RenderTurn(stream []Event) (assistant string, diagnostics [
 				}
 				continue
 			}
-			adk, ok := decodeADKEvent(ev.Payload)
+			msg, ok := decodeMessageEvent(ev.Payload)
 			if !ok {
 				continue
 			}
-			text, present, emptyAssistant := adkText(adk)
+			text, present, emptyAssistant := messageEventText(msg)
 			if present {
-				if adk.Partial {
+				if msg.Partial {
 					if !finalSet {
 						buf = appendLimited(buf, text)
 					}
@@ -142,7 +142,7 @@ func (PlainRenderer) RenderTurn(stream []Event) (assistant string, diagnostics [
 					buf = appendLimited(nil, text)
 					finalSet = true
 				}
-			} else if emptyAssistant && !adk.Partial {
+			} else if emptyAssistant && !msg.Partial {
 				buf = nil
 				finalSet = true
 			}

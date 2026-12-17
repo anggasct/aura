@@ -84,8 +84,8 @@ func summarizeEvent(ev *turn.Event, vault *secret.Vault) string {
 	if !isKnownReplayKind(ev.Kind) {
 		return "unrecognized event"
 	}
-	if ev.Kind == turnstore.EventKindADK || ev.Kind == "adk.event.v1" {
-		if text := extractADKText(ev.Payload); text != "" {
+	if ev.Kind == turnstore.EventKindMessage {
+		if text := extractMessageText(ev.Payload); text != "" {
 			return RedactSummary(text, vault, maxTranscriptSummaryRunes)
 		}
 	}
@@ -101,7 +101,7 @@ func summarizeEvent(ev *turn.Event, vault *secret.Vault) string {
 	return RedactSummary(string(encoded), vault, maxTranscriptSummaryRunes)
 }
 
-func extractADKText(payload json.RawMessage) string {
+func extractMessageText(payload json.RawMessage) string {
 	var envelope struct {
 		Content struct {
 			Parts []struct {
