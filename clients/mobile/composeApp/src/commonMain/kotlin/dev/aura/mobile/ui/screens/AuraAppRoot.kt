@@ -14,6 +14,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +36,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
@@ -63,18 +66,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.protocol.ApprovalCardView
+import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.ui.components.AuraBottomSheet
+import dev.aura.mobile.ui.components.CanvasPanelContent
+import dev.aura.mobile.ui.components.CanvasStatusDot
 import dev.aura.mobile.ui.components.PlatformBackHandler
 import dev.aura.mobile.ui.components.PlatformSystemBarEffect
+import dev.aura.mobile.ui.components.canvasStatusColor
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
+import dev.aura.mobile.ui.state.defaultPersonaDisplayName
 import dev.aura.mobile.ui.state.displayName
 import dev.aura.mobile.ui.state.filterPersonas
 import dev.aura.mobile.ui.state.monogramLetter
 import dev.aura.mobile.ui.state.orderPersonas
+import dev.aura.mobile.ui.state.panelsForSession
+import dev.aura.mobile.ui.state.sortCanvasPanels
 import dev.aura.mobile.ui.theme.AuraTheme
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import kotlinx.coroutines.delay
@@ -122,6 +132,27 @@ fun AuraAppRoot(
     if (state.toastMessage != null) {
         lastToastText = state.toastMessage.orEmpty()
     }
+    val sessionCanvasPanels = remember(state.canvasPanels, state.activeSessionId) {
+        panelsForSession(state.canvasPanels, state.activeSessionId)
+    }
+    val canvasSheetPanels = remember(state.canvasPanels, sessionCanvasPanels, state.inspectingCanvasPanelId) {
+        val targetId = state.inspectingCanvasPanelId
+        if (targetId != null && sessionCanvasPanels.none { it.id == targetId }) {
+            sortCanvasPanels(state.canvasPanels)
+        } else {
+            sessionCanvasPanels.ifEmpty { sortCanvasPanels(state.canvasPanels) }
+        }
+    }
+    val activeCanvasPanel = remember(canvasSheetPanels, state.inspectingCanvasPanelId) {
+        val targetId = state.inspectingCanvasPanelId ?: return@remember null
+        canvasSheetPanels.firstOrNull { it.id == targetId } ?: canvasSheetPanels.firstOrNull()
+    }
+    var lastCanvasPanel by remember { mutableStateOf<CanvasPanel?>(null) }
+    var lastCanvasTabs by remember { mutableStateOf<List<CanvasPanel>>(emptyList()) }
+    if (activeCanvasPanel != null) {
+        lastCanvasPanel = activeCanvasPanel
+        lastCanvasTabs = canvasSheetPanels
+    }
 
     LaunchedEffect(state.route, state.voiceMuted) {
         onVoiceStateChanged(state.route == AppRoute.VOICE, state.voiceMuted)
@@ -141,6 +172,7 @@ fun AuraAppRoot(
             showPersonaSheet ||
             showSignOutConfirm ||
             state.inspectingApproval != null ||
+            state.inspectingCanvasPanelId != null ||
             drawerState.isOpen ||
             state.route == AppRoute.SETTINGS ||
             state.route == AppRoute.INBOX ||
@@ -158,6 +190,7 @@ fun AuraAppRoot(
             showPersonaSheet -> showPersonaSheet = false
             showSignOutConfirm -> showSignOutConfirm = false
             state.inspectingApproval != null -> controller.dismissApprovalSheet()
+            state.inspectingCanvasPanelId != null -> controller.dismissCanvasSheet()
             drawerState.isOpen -> scope.launch { drawerState.close() }
             state.route == AppRoute.VOICE -> {
                 onStopVoicePlayback()
@@ -287,6 +320,10 @@ fun AuraAppRoot(
                                             scope.launch { drawerState.close() }
                                             controller.navigate(AppRoute.INBOX)
                                         },
+                                        onOpenCanvas = {
+                                            scope.launch { drawerState.close() }
+                                            controller.openCanvasPanel()
+                                        },
                                         onOpenPersonaPicker = {
                                             scope.launch { drawerState.close() }
                                             showPersonaSheet = true
@@ -312,6 +349,7 @@ fun AuraAppRoot(
                                     onOpenPersonaSheet = { showPersonaSheet = true },
                                     onNewSession = { controller.newSession() },
                                     onOpenInbox = { controller.navigate(AppRoute.INBOX) },
+                                    onOpenCanvas = { panelId -> controller.openCanvasPanel(panelId) },
                                     onOpenAttachSheet = { showAttachSheet = true },
                                     onOpenVoice = { controller.navigate(AppRoute.VOICE) },
                                     onSendMessage = { controller.sendMessage(it) },
@@ -340,6 +378,35 @@ fun AuraAppRoot(
             }
 
             // Bottom sheets (layered in reverse back-dismissal priority)
+            AuraBottomSheet(
+                visible = state.inspectingCanvasPanelId != null && activeCanvasPanel != null,
+                onDismiss = { controller.dismissCanvasSheet() },
+            ) {
+                val panel = activeCanvasPanel ?: lastCanvasPanel
+                val tabs = if (activeCanvasPanel != null) canvasSheetPanels else lastCanvasTabs
+                if (panel != null) {
+                    CanvasInspectorSheetContent(
+                        panel = panel,
+                        tabs = tabs,
+                        personas = state.personas,
+                        busy = state.canvasBusyPanelId == panel.id,
+                        onSelectTab = { panelId -> controller.openCanvasPanel(panelId) },
+                        onToggleChecklist = { checklistId, itemId, checked ->
+                            controller.toggleCanvasChecklist(panel.id, checklistId, itemId, checked)
+                        },
+                        onTriggerPrompt = { buttonId ->
+                            controller.triggerCanvasPromptButton(panel.id, buttonId)
+                        },
+                        onDismissPanel = { controller.dismissCanvasPanel(panel.id) },
+                        onCloseSheet = { controller.dismissCanvasSheet() },
+                        onCopyText = { text ->
+                            onCopyText(text)
+                            controller.showToast("Copied")
+                        },
+                    )
+                }
+            }
+
             AuraBottomSheet(
                 visible = state.inspectingApproval != null,
                 onDismiss = { controller.dismissApprovalSheet() },
@@ -1046,6 +1113,199 @@ private fun RenameSessionSheetContent(
                     color = if (valid) c.primaryFg else c.ink3,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun CanvasInspectorSheetContent(
+    panel: CanvasPanel,
+    tabs: List<CanvasPanel>,
+    personas: List<PersonaSummary>,
+    busy: Boolean,
+    onSelectTab: (String) -> Unit,
+    onToggleChecklist: (checklistId: String, itemId: String, checked: Boolean) -> Unit,
+    onTriggerPrompt: (buttonId: String) -> Unit,
+    onDismissPanel: () -> Unit,
+    onCloseSheet: () -> Unit,
+    onCopyText: (String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
+    val personaName = remember(panel.agentId, personas) {
+        val cleanId = panel.agentId.ifBlank { "main" }
+        personas.firstOrNull { it.id.equals(cleanId, ignoreCase = true) }?.displayName()
+            ?: defaultPersonaDisplayName(cleanId)
+    }
+    val statusLabel = remember(panel.status) {
+        panel.status.ifBlank { "active" }.replaceFirstChar { it.uppercase() }
+    }
+    val kindLabel = remember(panel.kind) {
+        panel.kind.ifBlank { "status" }.replaceFirstChar { it.uppercase() }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (tabs.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEach { tab ->
+                    val selected = tab.id == panel.id
+                    val tabShape = RoundedCornerShape(99.dp)
+                    Row(
+                        modifier = Modifier
+                            .clip(tabShape)
+                            .background(if (selected) c.primaryBg else c.surface)
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) c.primaryBg else c.hairline,
+                                shape = tabShape,
+                            )
+                            .clickable {
+                                if (!selected) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectTab(tab.id)
+                                }
+                            }
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (!selected) {
+                            CanvasStatusDot(status = tab.status, sizeDp = 6f)
+                        }
+                        Text(
+                            text = tab.title.ifBlank { tab.kind.replaceFirstChar { it.uppercase() } },
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (selected) c.primaryFg else c.ink2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(c.surface)
+                            .border(1.dp, c.hairline, RoundedCornerShape(99.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        CanvasStatusDot(status = panel.status, sizeDp = 6f)
+                        Text(
+                            text = "$kindLabel · $statusLabel",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            color = canvasStatusColor(panel.status, c),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(c.surface)
+                            .border(1.dp, c.hairline, RoundedCornerShape(99.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = personaName,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = c.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Text(
+                    text = panel.title.ifBlank { kindLabel },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = c.ink,
+                )
+                if (panel.subtitle.isNotBlank()) {
+                    Text(
+                        text = panel.subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.ink2,
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = !busy) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDismissPanel()
+                        }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "Dismiss",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.ink3,
+                    )
+                }
+                IconButton(onClick = onCloseSheet) {
+                    Icon(
+                        imageVector = AuraIcons.Close,
+                        contentDescription = "Close canvas",
+                        tint = c.ink2,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = c.hairline)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+        ) {
+            CanvasPanelContent(
+                panel = panel,
+                busy = busy,
+                onToggleChecklist = onToggleChecklist,
+                onTriggerPrompt = onTriggerPrompt,
+                onDismissPanel = onDismissPanel,
+                onCopyText = onCopyText,
+            )
         }
     }
 }

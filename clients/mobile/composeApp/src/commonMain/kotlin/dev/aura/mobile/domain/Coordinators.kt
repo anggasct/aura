@@ -64,7 +64,7 @@ class PairingCoordinator(
         server: VerifiedPairingServer,
         deviceName: String,
         platform: String,
-        requestedCapabilities: List<String> = listOf("chat", "approvals", "notifications", "voice"),
+        requestedCapabilities: List<String> = listOf("chat", "approvals", "notifications", "voice", "canvas"),
     ): PendingPairingRequest {
         val key = hardwareKeyStore.ensureUnlockKeyPair()
         val resp = api.redeemPairing(

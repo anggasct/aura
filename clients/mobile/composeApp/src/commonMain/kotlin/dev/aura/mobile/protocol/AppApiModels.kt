@@ -1,11 +1,15 @@
 package dev.aura.mobile.protocol
 
 import dev.aura.mobile.crypto.PlatformCrypto
+import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonContentPolymorphicSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 val AuraWireJson: Json = Json {
     encodeDefaults = false
@@ -432,6 +436,179 @@ data class TranscriptPayload(
     val language: String? = null,
     @SerialName("duration_ms") val durationMs: Long? = null,
     val confidence: Double? = null,
+)
+
+@Serializable
+data class CanvasMetricItem(
+    val label: String = "",
+    val value: String = "",
+    val delta: String = "",
+    val tone: String = "neutral",
+)
+
+@Serializable
+data class CanvasChecklistItem(
+    val id: String = "",
+    val label: String = "",
+    val checked: Boolean = false,
+    val status: String = "",
+    val detail: String = "",
+)
+
+@Serializable
+data class CanvasKeyValueRow(
+    val key: String = "",
+    val value: String = "",
+    val mono: Boolean = false,
+    val tone: String = "neutral",
+)
+
+@Serializable
+data class CanvasActionButton(
+    val id: String = "",
+    val label: String = "",
+    val style: String = "secondary",
+    @SerialName("action_type") val actionType: String = "prompt",
+    val prompt: String = "",
+    val url: String = "",
+)
+
+@Serializable(with = CanvasComponentSerializer::class)
+sealed interface CanvasComponent {
+    @Serializable
+    data class MetricRow(
+        val items: List<CanvasMetricItem> = emptyList(),
+    ) : CanvasComponent
+
+    @Serializable
+    data class Progress(
+        val label: String = "",
+        val current: Double? = null,
+        val total: Double? = null,
+        val percent: Double? = null,
+        val indeterminate: Boolean = false,
+        val detail: String = "",
+        val tone: String = "neutral",
+    ) : CanvasComponent
+
+    @Serializable
+    data class Checklist(
+        val id: String = "",
+        val title: String = "",
+        val interactive: Boolean = true,
+        val items: List<CanvasChecklistItem> = emptyList(),
+    ) : CanvasComponent
+
+    @Serializable
+    data class KeyValue(
+        val rows: List<CanvasKeyValueRow> = emptyList(),
+    ) : CanvasComponent
+
+    @Serializable
+    data class Table(
+        val caption: String = "",
+        val headers: List<String> = emptyList(),
+        val rows: List<List<String>> = emptyList(),
+    ) : CanvasComponent
+
+    @Serializable
+    data class Callout(
+        val title: String = "",
+        val body: String = "",
+        val tone: String = "neutral",
+    ) : CanvasComponent
+
+    @Serializable
+    data class Text(
+        val markdown: String = "",
+    ) : CanvasComponent
+
+    @Serializable
+    data object Divider : CanvasComponent
+
+    @Serializable
+    data class Actions(
+        val buttons: List<CanvasActionButton> = emptyList(),
+    ) : CanvasComponent
+
+    @Serializable
+    data class Unknown(
+        @SerialName("type") val rawType: String = "unknown",
+    ) : CanvasComponent
+}
+
+object CanvasComponentSerializer : JsonContentPolymorphicSerializer<CanvasComponent>(CanvasComponent::class) {
+    override fun selectDeserializer(element: JsonElement): DeserializationStrategy<CanvasComponent> {
+        val type = ((element as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
+        return when (type) {
+            "metric_row" -> CanvasComponent.MetricRow.serializer()
+            "progress" -> CanvasComponent.Progress.serializer()
+            "checklist" -> CanvasComponent.Checklist.serializer()
+            "key_value" -> CanvasComponent.KeyValue.serializer()
+            "table" -> CanvasComponent.Table.serializer()
+            "callout" -> CanvasComponent.Callout.serializer()
+            "text" -> CanvasComponent.Text.serializer()
+            "divider" -> CanvasComponent.Divider.serializer()
+            "actions" -> CanvasComponent.Actions.serializer()
+            else -> CanvasComponent.Unknown.serializer()
+        }
+    }
+}
+
+@Serializable
+data class CanvasPanel(
+    val id: String,
+    @SerialName("owner_id") val ownerId: String = "",
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("agent_id") val agentId: String = "main",
+    val kind: String = "status",
+    val title: String = "",
+    val subtitle: String = "",
+    val status: String = "active",
+    val pinned: Boolean = false,
+    val version: Long = 1,
+    val components: List<CanvasComponent> = emptyList(),
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
+)
+
+@Serializable
+data class CanvasPanelsResponse(
+    val panels: List<CanvasPanel> = emptyList(),
+)
+
+@Serializable
+data class CanvasPanelEnvelope(
+    val panel: CanvasPanel? = null,
+)
+
+@Serializable
+data class CanvasActionRequest(
+    @SerialName("action_type") val actionType: String,
+    @SerialName("checklist_id") val checklistId: String? = null,
+    @SerialName("item_id") val itemId: String? = null,
+    val checked: Boolean? = null,
+    @SerialName("button_id") val buttonId: String? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+)
+
+@Serializable
+data class CanvasActionResponse(
+    val panel: CanvasPanel? = null,
+    @SerialName("submitted_turn") val submittedTurn: Boolean = false,
+    @SerialName("session_id") val sessionId: String = "",
+)
+
+@Serializable
+data class CanvasPanelUpsertedPayload(
+    val panel: CanvasPanel,
+)
+
+@Serializable
+data class CanvasPanelDismissedPayload(
+    @SerialName("panel_id") val panelId: String,
+    @SerialName("session_id") val sessionId: String = "",
+    val version: Long = 0,
 )
 
 object NativeSessionId {

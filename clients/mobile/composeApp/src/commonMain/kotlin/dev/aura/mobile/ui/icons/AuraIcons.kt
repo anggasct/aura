@@ -435,4 +435,27 @@ object AuraIcons {
             }
         }
     }
+
+    val Layers: ImageVector by lazy {
+        strokeIcon("Layers") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 3.5f)
+                lineTo(20.5f, 8f)
+                lineTo(12f, 12.5f)
+                lineTo(3.5f, 8f)
+                close()
+                moveTo(3.5f, 12.5f)
+                lineTo(12f, 17f)
+                lineTo(20.5f, 12.5f)
+                moveTo(3.5f, 16.5f)
+                lineTo(12f, 21f)
+                lineTo(20.5f, 16.5f)
+            }
+        }
+    }
 }
