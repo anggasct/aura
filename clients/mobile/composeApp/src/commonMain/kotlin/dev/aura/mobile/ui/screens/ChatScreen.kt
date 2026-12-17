@@ -52,6 +52,7 @@ import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.TurnEvent
+import dev.aura.mobile.protocol.TurnEventExtractor
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.ui.components.MarkdownContent
 import dev.aura.mobile.ui.components.PlatformImagePreview
@@ -59,10 +60,6 @@ import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ActiveToolActivity
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.theme.LocalAuraColors
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 @Composable
 fun ChatScreen(
@@ -103,9 +100,9 @@ fun ChatScreen(
     }
 
     LaunchedEffect(state.events.size, state.outbox.size, state.streamingBuffer.length) {
-        val total = state.events.size + state.outbox.size + 3
-        if (total > 0) {
-            listState.animateScrollToItem(total.coerceAtLeast(0))
+        val count = listState.layoutInfo.totalItemsCount
+        if (count > 0) {
+            runCatching { listState.animateScrollToItem(count - 1) }
         }
     }
 
@@ -242,10 +239,11 @@ fun ChatScreen(
 
             itemsIndexed(
                 items = state.events,
-                key = { _, ev -> "${ev.sessionId}:${ev.sequence}:${ev.id}" },
+                key = { idx, ev -> "${ev.sessionId}:${ev.sequence}:${ev.id}:$idx" },
             ) { idx, ev ->
                 val precedingUserText = remember(state.events, idx) {
-                    state.events.take(idx).lastOrNull { isUserEvent(it) }?.let { extractEventText(it) }
+                    state.events.take(idx).lastOrNull { TurnEventExtractor.isUser(it) }
+                        ?.let { TurnEventExtractor.extractText(it) }
                 }
                 EventItem(
                     event = ev,
@@ -473,11 +471,11 @@ private fun EventItem(
     onRetry: (() -> Unit)?,
 ) {
     val c = LocalAuraColors.current
-    val text = extractEventText(event)
-    val imageArtifacts = remember(event.payload) { extractImageArtifactIds(event) }
+    val text = TurnEventExtractor.extractText(event)
+    val imageArtifacts = remember(event.payload) { TurnEventExtractor.extractImageArtifactIds(event) }
     if (text.isBlank() && imageArtifacts.isEmpty()) return
 
-    val isUser = isUserEvent(event)
+    val isUser = TurnEventExtractor.isUser(event)
 
     if (isUser) {
         Column(
@@ -845,36 +843,4 @@ private fun InlineClarificationBlock(
             }
         }
     }
-}
-
-private fun isUserEvent(event: TurnEvent): Boolean =
-    event.author.equals("user", ignoreCase = true) ||
-        event.author.equals("owner", ignoreCase = true) ||
-        event.kind == "turn.accepted"
-
-private fun extractEventText(event: TurnEvent): String {
-    val obj = event.payload as? JsonObject ?: return ""
-    return obj["text"]?.jsonPrimitive?.contentOrNull
-        ?: obj["content"]?.jsonPrimitive?.contentOrNull
-        ?: obj["message"]?.jsonPrimitive?.contentOrNull
-        ?: obj["input_text"]?.jsonPrimitive?.contentOrNull
-        ?: ""
-}
-
-private fun extractImageArtifactIds(event: TurnEvent): List<String> {
-    val obj = event.payload as? JsonObject ?: return emptyList()
-    val ids = mutableListOf<String>()
-    (obj["image"] as? JsonObject)?.get("artifact_id")?.jsonPrimitive?.contentOrNull?.let { ids.add(it) }
-    val parts = obj["parts"] as? JsonArray
-    if (parts != null) {
-        for (p in parts) {
-            val po = p as? JsonObject ?: continue
-            (po["image"] as? JsonObject)?.get("artifact_id")?.jsonPrimitive?.contentOrNull?.let { ids.add(it) }
-            val source = po["source"]?.jsonPrimitive?.contentOrNull
-            if (source == "attachment" && po["image"] != null) {
-                po["detail"]?.jsonPrimitive?.contentOrNull?.let { if (it !in ids) ids.add(it) }
-            }
-        }
-    }
-    return ids.distinct()
 }
