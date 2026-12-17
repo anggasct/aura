@@ -68,6 +68,10 @@ func (s *TurnStore) CreateSession(ctx context.Context, sess *turn.Session) error
 	return createSession(ctx, sqlite.Conn(ctx, s.db), sess)
 }
 
+func (s *TurnStore) Get(ctx context.Context, sessionID string) (turn.Session, error) {
+	return NewSessionService(s.db).Get(ctx, sessionID)
+}
+
 func (s *TurnStore) AllocateSequence(ctx context.Context, sessionID string) (uint64, error) {
 	if sessionID == "" {
 		return 0, fault.New(ErrorCodeInvalidArgument, "session id must not be empty")

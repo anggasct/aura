@@ -31,6 +31,8 @@ import dev.aura.mobile.protocol.SendMessageResponse
 import dev.aura.mobile.protocol.SessionEventsResponse
 import dev.aura.mobile.protocol.SetDeliveryModeRequest
 import dev.aura.mobile.protocol.SetDeliveryModeResponse
+import dev.aura.mobile.protocol.SetSessionTitleRequest
+import dev.aura.mobile.protocol.SetSessionTitleResponse
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -221,6 +223,21 @@ class AuraApiClient(
             header(HttpHeaders.Authorization, "Bearer $credential")
             contentType(ContentType.Application.Json)
             setBody(AuraWireJson.encodeToString(SetDeliveryModeRequest.serializer(), SetDeliveryModeRequest(mode)))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun setSessionTitle(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+        title: String,
+    ): SetSessionTitleResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$sessionId/title"
+        val response = httpClient.patch(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(SetSessionTitleRequest.serializer(), SetSessionTitleRequest(title)))
         }
         return decodeOrThrow(response)
     }

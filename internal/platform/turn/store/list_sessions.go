@@ -35,6 +35,8 @@ type SessionSummary struct {
 	AgentID         string            `json:"agent_id"`
 	Origin          string            `json:"origin"`
 	DeliveryMode    turn.DeliveryMode `json:"delivery_mode,omitempty"`
+	Title           string            `json:"title,omitempty"`
+	TitleLocked     bool              `json:"title_locked,omitempty"`
 	SourceSessionID string            `json:"source_session_id,omitempty"`
 	LastSequence    uint64            `json:"last_sequence"`
 	Tainted         bool              `json:"tainted"`
@@ -118,6 +120,8 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 			s.agent_id,
 			s.origin,
 			s.delivery_mode,
+			s.title,
+			s.title_locked,
 			s.metadata_json,
 			s.created_at,
 			s.updated_at,
@@ -144,6 +148,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 	for rows.Next() {
 		var item SessionSummary
 		var deliveryModeRaw, metaRaw, createdRaw, updatedRaw string
+		var titleLocked int
 		var lastSeqDB int64
 		var tainted int
 		if err := rows.Scan(
@@ -152,6 +157,8 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 			&item.AgentID,
 			&item.Origin,
 			&deliveryModeRaw,
+			&item.Title,
+			&titleLocked,
 			&metaRaw,
 			&createdRaw,
 			&updatedRaw,
@@ -162,6 +169,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 			return ListSessionsPage{}, classify(fmt.Errorf("scan owner session: %w", err))
 		}
 		item.DeliveryMode = turn.DeliveryMode(deliveryModeRaw)
+		item.TitleLocked = titleLocked != 0
 		if len(items) == limit {
 			hasMore = true
 			break

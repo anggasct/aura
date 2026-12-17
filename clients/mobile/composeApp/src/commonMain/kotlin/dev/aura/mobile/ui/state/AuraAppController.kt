@@ -25,6 +25,7 @@ import dev.aura.mobile.protocol.HubFrame
 import dev.aura.mobile.protocol.NativeSessionId
 import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.SessionSummary
+import dev.aura.mobile.protocol.SessionUpdatedPayload
 import dev.aura.mobile.protocol.TranscriptPayload
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.protocol.asStringOrNull
@@ -465,6 +466,35 @@ class AuraAppController(
                 _state.update { it.copy(turnRunning = false, toastMessage = "Turn stopped") }
             } catch (e: Exception) {
                 showToast(e.message ?: "Failed to stop turn")
+            }
+        }
+    }
+
+    fun renameSession(sessionId: String, title: String) {
+        val clean = title.trim()
+        if (sessionId.isBlank() || clean.isEmpty()) return
+        scope.launch {
+            val paired = _state.value.paired ?: return@launch
+            try {
+                val resp = api.setSessionTitle(paired.baseUrl, paired.credential, sessionId, clean)
+                applySessionTitleUpdate(resp.sessionId, resp.title, resp.titleLocked)
+                showToast("Session renamed")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to rename session")
+            }
+        }
+    }
+
+    private suspend fun applySessionTitleUpdate(sessionId: String, title: String, titleLocked: Boolean) {
+        val existing = _state.value.sessions.firstOrNull { it.id == sessionId }
+        if (existing != null) {
+            localStore.upsertSessions(listOf(existing.copy(title = title, titleLocked = titleLocked)))
+            val refreshed = localStore.listSessions()
+            _state.update { it.copy(sessions = refreshed) }
+        } else {
+            val paired = _state.value.paired
+            if (paired != null) {
+                refreshSessionsAndApprovals(paired)
             }
         }
     }
@@ -932,6 +962,14 @@ class AuraAppController(
                     }
                     "session.tainted.v1" -> if (isCurrent) {
                         _state.update { it.copy(activeSessionTainted = true) }
+                    }
+                    "session.updated" -> {
+                        val upd = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement<SessionUpdatedPayload>(it) }.getOrNull()
+                        }
+                        if (upd != null && upd.sessionId.isNotBlank() && upd.title.isNotBlank()) {
+                            applySessionTitleUpdate(upd.sessionId, upd.title, upd.titleLocked)
+                        }
                     }
                     "message.completed", "turn.completed", "turn.failed", "turn.cancelled" -> {
                         if (isCurrent) {

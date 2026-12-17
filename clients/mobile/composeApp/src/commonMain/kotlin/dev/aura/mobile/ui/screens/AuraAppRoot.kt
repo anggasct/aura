@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
@@ -35,11 +36,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
@@ -68,6 +71,7 @@ fun AuraAppRoot(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var showPersonaSheet by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
+    var renamingSession by remember { mutableStateOf<SessionSummary?>(null) }
     var crashReport by remember(initialCrashReport) { mutableStateOf(initialCrashReport) }
 
     LaunchedEffect(state.route, state.voiceMuted) {
@@ -178,6 +182,10 @@ fun AuraAppRoot(
                                     scope.launch { drawerState.close() }
                                     controller.openSession(s)
                                 },
+                                onRenameSession = { s ->
+                                    scope.launch { drawerState.close() }
+                                    renamingSession = s
+                                },
                                 onOpenSettings = {
                                     scope.launch { drawerState.close() }
                                     controller.navigate(AppRoute.SETTINGS)
@@ -269,6 +277,18 @@ fun AuraAppRoot(
                             "file" -> onPickFile()
                             "voice" -> controller.navigate(AppRoute.VOICE)
                         }
+                    },
+                )
+            }
+
+            val activeRename = renamingSession
+            if (activeRename != null) {
+                RenameSessionSheet(
+                    session = activeRename,
+                    onDismiss = { renamingSession = null },
+                    onSave = { newTitle ->
+                        renamingSession = null
+                        controller.renameSession(activeRename.id, newTitle)
                     },
                 )
             }
@@ -512,6 +532,90 @@ private fun CrashReportSheet(
                         text = "Copy Trace",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = c.primaryFg,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenameSessionSheet(
+    session: SessionSummary,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    var text by remember(session.id) { mutableStateOf(session.title) }
+    val valid = text.trim().isNotEmpty()
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.58f))
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .background(c.bg)
+                .border(1.dp, c.hairlineStrong, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .navigationBarsPadding()
+                .padding(20.dp)
+                .clickable(enabled = false) {},
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Rename session", style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.surface)
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                if (text.isEmpty()) {
+                    Text("Enter a short title", style = MaterialTheme.typography.bodyLarge, color = c.ink3)
+                }
+                BasicTextField(
+                    value = text,
+                    onValueChange = { if (it.length <= 80) text = it },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.ink),
+                    cursorBrush = SolidColor(c.ink),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Cancel", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (valid) c.primaryBg else c.surface2)
+                        .clickable(enabled = valid) { onSave(text.trim()) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Save",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (valid) c.primaryFg else c.ink3,
                     )
                 }
             }

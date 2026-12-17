@@ -114,6 +114,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn/harness"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
+	runtimesessions "github.com/anggasct/aura/internal/platform/turn/sessions"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/vision"
@@ -4616,6 +4617,67 @@ func (a *appSessionStoreAdapter) LatestSessionSequence(ctx context.Context, sess
 
 func (a *appSessionStoreAdapter) SetSessionDeliveryMode(ctx context.Context, sessionID string, mode turn.DeliveryMode) error {
 	return a.ts.SetSessionDeliveryMode(ctx, sessionID, mode)
+}
+
+func (a *appSessionStoreAdapter) SetSessionTitle(ctx context.Context, sessionID, title string, manual bool) (updated bool, saved string, err error) {
+	return a.ts.SetSessionTitle(ctx, sessionID, title, manual)
+}
+
+func buildSessionTitler(
+	cfg *appconfig.Config,
+	db *sql.DB,
+	models harness.ModelSource,
+	hub *turn.SessionHub,
+	logger *slog.Logger,
+) (*runtimesessions.SessionTitler, error) {
+	var resolveModel func(context.Context) (aurallm.LLM, error)
+	if models != nil {
+		resolveModel = func(ctx context.Context) (aurallm.LLM, error) {
+			candidates := []string{"fast", "auxiliary", "primary"}
+			var lastErr error
+			for _, route := range candidates {
+				lookupName, _ := resolveGoalModelTarget(cfg, route)
+				if strings.TrimSpace(lookupName) == "" {
+					continue
+				}
+				m, err := models.LLM(ctx, lookupName)
+				if err == nil && m != nil {
+					return m, nil
+				}
+				lastErr = err
+			}
+			return nil, lastErr
+		}
+	}
+	var onTitled func(ownerID, sessionID, title string)
+	if hub != nil {
+		onTitled = func(ownerID, sessionID, title string) {
+			raw, err := json.Marshal(struct {
+				SessionID   string `json:"session_id"`
+				Title       string `json:"title"`
+				TitleLocked bool   `json:"title_locked"`
+			}{
+				SessionID:   sessionID,
+				Title:       title,
+				TitleLocked: false,
+			})
+			if err != nil {
+				return
+			}
+			hub.Publish(ownerID, &turn.HubFrame{
+				Stream:    turn.HubStreamChat,
+				Type:      "session.updated",
+				SessionID: sessionID,
+				Payload:   raw,
+			})
+		}
+	}
+	return runtimesessions.NewSessionTitler(runtimesessions.SessionTitlerDeps{
+		Store:        turnstore.NewTurnStore(db),
+		ResolveModel: resolveModel,
+		OnTitled:     onTitled,
+		Logger:       logger,
+	})
 }
 
 func (a *appSessionStoreAdapter) ForkSession(ctx context.Context, req *turnstore.ForkRequest) (*turnstore.ForkResult, error) {

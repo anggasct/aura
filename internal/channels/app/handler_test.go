@@ -68,6 +68,10 @@ func (s *testSessionStore) SetSessionDeliveryMode(ctx context.Context, sessionID
 	return s.ts.SetSessionDeliveryMode(ctx, sessionID, mode)
 }
 
+func (s *testSessionStore) SetSessionTitle(ctx context.Context, sessionID, title string, manual bool) (updated bool, saved string, err error) {
+	return s.ts.SetSessionTitle(ctx, sessionID, title, manual)
+}
+
 type recordingTurns struct {
 	mu        sync.Mutex
 	submitted []*turn.TurnRequest

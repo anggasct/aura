@@ -11,6 +11,8 @@ type Session struct {
 	AgentID      string
 	Origin       string
 	DeliveryMode DeliveryMode
+	Title        string
+	TitleLocked  bool
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	Metadata     json.RawMessage

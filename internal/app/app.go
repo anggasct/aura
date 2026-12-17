@@ -1967,6 +1967,16 @@ func (b *build) buildTurnRuntime() error {
 	}
 	b.executor = executor
 	hooks := slices.Clone(b.turnHooks)
+	if b.onServer() && b.db != nil {
+		titler, tErr := buildSessionTitler(b.cfg, b.db, b.models, b.server.appHub, b.logger)
+		if tErr != nil {
+			return tErr
+		}
+		if err := b.group.Add(server.Background("session_titler", titler.Run)); err != nil {
+			return err
+		}
+		hooks = append(hooks, titler)
+	}
 	outcomeHooks := slices.Clone(b.outcomeHooks)
 	var onTurnCancel func(context.Context, *turn.TurnRequest)
 	if b.childMod != nil || b.commandCenterMod != nil || b.staffMod != nil {

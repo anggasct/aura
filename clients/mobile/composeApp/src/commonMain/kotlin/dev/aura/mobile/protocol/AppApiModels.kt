@@ -108,6 +108,8 @@ data class SessionSummary(
     val origin: String = "",
     @SerialName("delivery_mode") val deliveryMode: String = "queue",
     @SerialName("delivery_mode_override") val deliveryModeOverride: String? = null,
+    val title: String = "",
+    @SerialName("title_locked") val titleLocked: Boolean = false,
     @SerialName("source_session_id") val sourceSessionId: String? = null,
     @SerialName("last_sequence") val lastSequence: Long = 0,
     val tainted: Boolean = false,
@@ -184,6 +186,26 @@ data class SetDeliveryModeResponse(
     @SerialName("session_override") val sessionOverride: String = "",
     @SerialName("default_mode") val defaultMode: String = "queue",
     val updated: Boolean = false,
+)
+
+@Serializable
+data class SetSessionTitleRequest(
+    val title: String,
+)
+
+@Serializable
+data class SetSessionTitleResponse(
+    @SerialName("session_id") val sessionId: String,
+    val title: String,
+    @SerialName("title_locked") val titleLocked: Boolean = true,
+    val updated: Boolean = false,
+)
+
+@Serializable
+data class SessionUpdatedPayload(
+    @SerialName("session_id") val sessionId: String,
+    val title: String = "",
+    @SerialName("title_locked") val titleLocked: Boolean = false,
 )
 
 @Serializable
