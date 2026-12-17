@@ -81,12 +81,27 @@ android {
     namespace = "dev.aura.mobile"
     compileSdk = 35
 
+    val auraVersionCode = providers.gradleProperty("auraVersionCode").orNull?.toIntOrNull() ?: 1
+    val auraVersionName = providers.gradleProperty("auraVersionName").orNull?.takeIf { it.isNotBlank() } ?: "0.1.0"
+    val debugKeystorePath = providers.environmentVariable("AURA_DEBUG_KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }
+
     defaultConfig {
         applicationId = "dev.aura.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = auraVersionCode
+        versionName = auraVersionName
+    }
+
+    if (debugKeystorePath != null) {
+        signingConfigs {
+            getByName("debug") {
+                storeFile = file(debugKeystorePath)
+                storePassword = providers.environmentVariable("AURA_DEBUG_STORE_PASSWORD").orElse("android").get()
+                keyAlias = providers.environmentVariable("AURA_DEBUG_KEY_ALIAS").orElse("androiddebugkey").get()
+                keyPassword = providers.environmentVariable("AURA_DEBUG_KEY_PASSWORD").orElse("android").get()
+            }
+        }
     }
 
     packaging {
