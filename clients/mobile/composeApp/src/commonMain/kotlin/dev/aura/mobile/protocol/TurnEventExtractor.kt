@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
 internal fun JsonElement?.asStringOrNull(): String? =
@@ -35,11 +36,22 @@ object TurnEventExtractor {
             event.author.equals("owner", ignoreCase = true)
     }
 
+    fun isTurnFailed(event: TurnEvent): Boolean =
+        event.kind == "turn.failed"
+
+    fun extractFailureDetail(event: TurnEvent): String {
+        val obj = event.payload as? JsonObject ?: return "Turn failed"
+        val detail = obj["detail"].asStringOrNull()
+            ?: obj["message"].asStringOrNull()
+            ?: obj["code"].asStringOrNull()
+        return detail?.trim()?.ifBlank { null } ?: "Turn failed"
+    }
+
     fun extractText(event: TurnEvent): String {
         if (event.kind in nonChatKinds) return ""
         val obj = event.payload as? JsonObject ?: return ""
 
-        if (event.kind == "turn.failed") {
+        if (isTurnFailed(event)) {
             val detail = obj["detail"].asStringOrNull()
                 ?: obj["message"].asStringOrNull()
                 ?: obj["code"].asStringOrNull()
@@ -62,6 +74,44 @@ object TurnEventExtractor {
             ?: ""
     }
 
+    fun extractToolCalls(event: TurnEvent): List<String> {
+        val obj = event.payload as? JsonObject ?: return emptyList()
+        val names = mutableListOf<String>()
+        val contentObj = obj["content"] as? JsonObject
+        if (contentObj != null) {
+            collectPartTools(contentObj["parts"] as? JsonArray, "functionCall", names)
+        }
+        collectPartTools(obj["parts"] as? JsonArray, "functionCall", names)
+        if (names.isEmpty() && event.kind == "tool.requested") {
+            val name = obj["tool_name"].asStringOrNull()
+                ?: obj["name"].asStringOrNull()
+                ?: obj["operation"].asStringOrNull()
+            if (!name.isNullOrBlank()) {
+                names.add(name.trim())
+            }
+        }
+        return names
+    }
+
+    fun extractToolResponses(event: TurnEvent): List<String> {
+        val obj = event.payload as? JsonObject ?: return emptyList()
+        val names = mutableListOf<String>()
+        val contentObj = obj["content"] as? JsonObject
+        if (contentObj != null) {
+            collectPartTools(contentObj["parts"] as? JsonArray, "functionResponse", names)
+        }
+        collectPartTools(obj["parts"] as? JsonArray, "functionResponse", names)
+        if (names.isEmpty() && event.kind == "tool.completed") {
+            val name = obj["tool_name"].asStringOrNull()
+                ?: obj["name"].asStringOrNull()
+                ?: obj["operation"].asStringOrNull()
+            if (!name.isNullOrBlank()) {
+                names.add(name.trim())
+            }
+        }
+        return names
+    }
+
     fun extractImageArtifactIds(event: TurnEvent): List<String> {
         val obj = event.payload as? JsonObject ?: return emptyList()
         val ids = mutableListOf<String>()
@@ -79,12 +129,25 @@ object TurnEventExtractor {
         val chunks = mutableListOf<String>()
         for (part in parts) {
             val po = part as? JsonObject ?: continue
+            if ((po["thought"] as? JsonPrimitive)?.booleanOrNull == true) continue
             val text = po["text"].asStringOrNull()
             if (!text.isNullOrBlank()) {
                 chunks.add(text)
             }
         }
         return chunks.joinToString("\n\n")
+    }
+
+    private fun collectPartTools(parts: JsonArray?, field: String, out: MutableList<String>) {
+        if (parts == null) return
+        for (part in parts) {
+            val po = part as? JsonObject ?: continue
+            val toolObj = po[field] as? JsonObject ?: continue
+            val name = toolObj["name"].asStringOrNull()?.trim()
+            if (!name.isNullOrBlank()) {
+                out.add(name)
+            }
+        }
     }
 
     private fun collectPartImages(parts: JsonArray?, out: MutableList<String>) {

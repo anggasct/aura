@@ -123,4 +123,62 @@ class TurnEventExtractorTest {
         assertEquals("check this", TurnEventExtractor.extractText(imgEv))
         assertEquals(listOf("art_123"), TurnEventExtractor.extractImageArtifactIds(imgEv))
     }
+
+    @Test
+    fun extractsToolCallsToolResponsesAndFailureDetails() {
+        val callEv = AuraWireJson.decodeFromString<TurnEvent>(
+            """
+            {
+              "ID": "ev-call",
+              "Sequence": 7,
+              "Author": "Aura",
+              "Kind": "turn.message",
+              "Payload": {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {"thought": true, "text": "thinking"},
+                    {"functionCall": {"name": "aura_proactive_status"}}
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val respEv = AuraWireJson.decodeFromString<TurnEvent>(
+            """
+            {
+              "ID": "ev-resp",
+              "Sequence": 8,
+              "Author": "user",
+              "Kind": "turn.message",
+              "Payload": {
+                "content": {
+                  "role": "user",
+                  "parts": [
+                    {"functionResponse": {"name": "aura_proactive_status", "response": {"ok": true}}}
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val failEv = AuraWireJson.decodeFromString<TurnEvent>(
+            """
+            {
+              "ID": "ev-fail",
+              "Sequence": 9,
+              "Author": "system",
+              "Kind": "turn.failed",
+              "Payload": {"code": "deadline", "detail": "deadline exceeded"}
+            }
+            """.trimIndent(),
+        )
+
+        assertEquals("", TurnEventExtractor.extractText(callEv))
+        assertEquals(listOf("aura_proactive_status"), TurnEventExtractor.extractToolCalls(callEv))
+        assertEquals(listOf("aura_proactive_status"), TurnEventExtractor.extractToolResponses(respEv))
+        assertTrue(TurnEventExtractor.isTurnFailed(failEv))
+        assertEquals("deadline exceeded", TurnEventExtractor.extractFailureDetail(failEv))
+    }
 }

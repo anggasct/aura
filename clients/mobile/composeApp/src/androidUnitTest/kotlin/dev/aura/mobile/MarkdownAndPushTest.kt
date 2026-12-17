@@ -22,11 +22,18 @@ import dev.aura.mobile.security.UnlockSignature
 import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
-import dev.aura.mobile.ui.components.BulletItem
-import dev.aura.mobile.ui.components.MarkdownBlock
-import dev.aura.mobile.ui.components.parseMarkdownBlocks
+import dev.aura.mobile.ui.components.buildSyntaxHighlightedCode
+import dev.aura.mobile.ui.components.parseGfmMarkdownAst
+import dev.aura.mobile.ui.components.resolveSyntaxLanguage
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
+import dev.snipme.highlights.model.SyntaxLanguage
+import org.intellij.markdown.IElementType
+import org.intellij.markdown.MarkdownElementTypes
+import org.intellij.markdown.MarkdownTokenTypes
+import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.flavours.gfm.GFMElementTypes
+import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
@@ -48,13 +55,14 @@ import org.junit.Test
 class MarkdownAndPushTest {
 
     @Test
-    fun markdownParserHandlesHeadingsListsCodeBlocksAndRules() {
+    fun gfmAstParserHandlesHeadingsListsCodeFencesNestedInlineAndRules() {
         val input = """
             # Root Cause
-            Found in `ws.go` with **high** impact.
+            Found in **bold with `ws.go`** and **[docs](https://example.com/ws)**.
 
             - Reset read deadline
-            - Keep backoff bounded
+              - Nested bullet detail
+            - [x] Verify task checkbox
 
             1. Apply patch
             2. Run tests
@@ -66,85 +74,83 @@ class MarkdownAndPushTest {
             ---
         """.trimIndent()
 
-        val blocks = parseMarkdownBlocks(input)
-        assertEquals(6, blocks.size)
-        assertEquals(MarkdownBlock.Heading(1, "Root Cause"), blocks[0])
-        assertEquals(MarkdownBlock.Paragraph("Found in `ws.go` with **high** impact."), blocks[1])
-        assertEquals(
-            MarkdownBlock.BulletList(
-                listOf(
-                    BulletItem("Reset read deadline", 0),
-                    BulletItem("Keep backoff bounded", 0),
-                ),
-            ),
-            blocks[2],
-        )
-        assertEquals(MarkdownBlock.OrderedList(listOf("1." to "Apply patch", "2." to "Run tests")), blocks[3])
-        assertEquals(MarkdownBlock.CodeBlock("go", "ws.SetReadDeadline(deadline)"), blocks[4])
-        assertEquals(MarkdownBlock.Rule, blocks[5])
+        val root = parseGfmMarkdownAst(input)
+        val topTypes = root.children.map { it.type }.filterNot { it == MarkdownTokenTypes.EOL }
+
+        assertTrue(MarkdownElementTypes.ATX_1 in topTypes)
+        assertTrue(MarkdownElementTypes.PARAGRAPH in topTypes)
+        assertTrue(MarkdownElementTypes.UNORDERED_LIST in topTypes)
+        assertTrue(MarkdownElementTypes.ORDERED_LIST in topTypes)
+        assertTrue(MarkdownElementTypes.CODE_FENCE in topTypes)
+        assertTrue(MarkdownTokenTypes.HORIZONTAL_RULE in topTypes)
+
+        assertTrue(hasDescendantType(root, MarkdownElementTypes.STRONG))
+        assertTrue(hasDescendantType(root, MarkdownElementTypes.CODE_SPAN))
+        assertTrue(hasDescendantType(root, MarkdownElementTypes.INLINE_LINK))
+        assertTrue(hasDescendantType(root, GFMTokenTypes.CHECK_BOX))
     }
 
     @Test
-    fun markdownParserHandlesTablesBlockquotesNestedBulletsAndH4() {
+    fun gfmAstParserHandlesTablesBlockquotesAndH4() {
         val input = """
             #### Deep Check
 
             > First quoted line
             > Second quoted line
 
-            - Top bullet
-              - Nested one
-                * Nested two
-                    - Deep capped
-
             | Component | Status | Notes |
             | --- | :---: | ---: |
-            | Mobile | Ready | Trimmed cell |
+            | Mobile | **Ready** | `trimmed` |
             | Host | Active | Synced |
-
-            > Single line quote
         """.trimIndent()
 
-        val blocks = parseMarkdownBlocks(input)
-        assertEquals(5, blocks.size)
-        assertEquals(MarkdownBlock.Heading(4, "Deep Check"), blocks[0])
-        assertEquals(MarkdownBlock.Blockquote("First quoted line\nSecond quoted line"), blocks[1])
-        assertEquals(
-            MarkdownBlock.BulletList(
-                listOf(
-                    BulletItem("Top bullet", 0),
-                    BulletItem("Nested one", 1),
-                    BulletItem("Nested two", 2),
-                    BulletItem("Deep capped", 3),
-                ),
-            ),
-            blocks[2],
-        )
-        assertEquals(
-            MarkdownBlock.Table(
-                headers = listOf("Component", "Status", "Notes"),
-                rows = listOf(
-                    listOf("Mobile", "Ready", "Trimmed cell"),
-                    listOf("Host", "Active", "Synced"),
-                ),
-            ),
-            blocks[3],
-        )
-        assertEquals(MarkdownBlock.Blockquote("Single line quote"), blocks[4])
+        val root = parseGfmMarkdownAst(input)
+        val topTypes = root.children.map { it.type }.filterNot { it == MarkdownTokenTypes.EOL }
+        assertTrue(MarkdownElementTypes.ATX_4 in topTypes)
+        assertTrue(MarkdownElementTypes.BLOCK_QUOTE in topTypes)
+        assertTrue(GFMElementTypes.TABLE in topTypes)
+
+        val table = root.children.first { it.type == GFMElementTypes.TABLE }
+        val header = table.children.first { it.type == GFMElementTypes.HEADER }
+        val rows = table.children.filter { it.type == GFMElementTypes.ROW }
+        assertEquals(3, header.children.count { it.type == GFMTokenTypes.CELL })
+        assertEquals(2, rows.size)
     }
 
     @Test
-    fun markdownParserFallsBackToParagraphOnMalformedTable() {
-        val input = """
-            | Col A | Col B |
-            | not-a-separator | still-text |
-            | 1 | 2 |
-        """.trimIndent()
+    fun syntaxHighlightingResolvesLanguagesAndProducesSpansSafely() {
+        assertEquals(SyntaxLanguage.KOTLIN, resolveSyntaxLanguage("kt"))
+        assertEquals(SyntaxLanguage.KOTLIN, resolveSyntaxLanguage("kotlin"))
+        assertEquals(SyntaxLanguage.GO, resolveSyntaxLanguage("go"))
+        assertEquals(SyntaxLanguage.PYTHON, resolveSyntaxLanguage("py"))
+        assertEquals(SyntaxLanguage.SHELL, resolveSyntaxLanguage("bash"))
+        assertEquals(SyntaxLanguage.TYPESCRIPT, resolveSyntaxLanguage("tsx"))
+        assertEquals(SyntaxLanguage.JAVASCRIPT, resolveSyntaxLanguage("json"))
+        assertEquals(SyntaxLanguage.RUST, resolveSyntaxLanguage("rs"))
+        assertEquals(SyntaxLanguage.DEFAULT, resolveSyntaxLanguage("unknownlang"))
 
-        val blocks = parseMarkdownBlocks(input)
-        assertEquals(1, blocks.size)
-        assertTrue(blocks[0] is MarkdownBlock.Paragraph)
-        assertEquals(input, (blocks[0] as MarkdownBlock.Paragraph).text)
+        val darkHighlighted = buildSyntaxHighlightedCode(
+            code = "fun greet(name: String) = \"Hello \$name\"",
+            language = "kotlin",
+            isDark = true,
+        )
+        assertTrue(darkHighlighted.text.contains("fun greet"))
+        assertTrue(darkHighlighted.spanStyles.isNotEmpty())
+
+        val lightHighlighted = buildSyntaxHighlightedCode(
+            code = "package main\nfunc main() { println(\"hi\") }",
+            language = "go",
+            isDark = false,
+        )
+        assertTrue(lightHighlighted.text.contains("package main"))
+        assertTrue(lightHighlighted.spanStyles.isNotEmpty())
+
+        assertEquals("", buildSyntaxHighlightedCode("", "kotlin", true).text)
+    }
+
+    private fun hasDescendantType(node: ASTNode, target: IElementType): Boolean {
+        if (node.type == target) return true
+        return node.children.any { hasDescendantType(it, target) }
     }
 
     @Test

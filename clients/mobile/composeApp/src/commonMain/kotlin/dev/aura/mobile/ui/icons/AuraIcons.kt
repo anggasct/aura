@@ -112,6 +112,21 @@ object AuraIcons {
         }
     }
 
+    val ChevronRight: ImageVector by lazy {
+        strokeIcon("ChevronRight") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(9f, 18f)
+                lineTo(15f, 12f)
+                lineTo(9f, 6f)
+            }
+        }
+    }
+
     val Close: ImageVector by lazy {
         strokeIcon("Close") {
             path(stroke = stroke, strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round) {

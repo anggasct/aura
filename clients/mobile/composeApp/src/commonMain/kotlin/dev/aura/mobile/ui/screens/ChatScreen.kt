@@ -40,12 +40,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -86,14 +86,16 @@ import androidx.compose.ui.unit.sp
 import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ClarificationView
-import dev.aura.mobile.protocol.TurnEvent
-import dev.aura.mobile.protocol.TurnEventExtractor
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.ui.components.MarkdownContent
 import dev.aura.mobile.ui.components.PlatformImagePreview
+import dev.aura.mobile.ui.components.buildLinkifiedText
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ActiveToolActivity
+import dev.aura.mobile.ui.state.AssistantSegment
 import dev.aura.mobile.ui.state.AuraUiState
+import dev.aura.mobile.ui.state.ChatTimelineItem
+import dev.aura.mobile.ui.state.buildChatTimeline
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -173,13 +175,9 @@ fun ChatScreen(
     val activeSessionTitle = remember(state.sessions, state.activeSessionId) {
         state.sessions.firstOrNull { it.id == state.activeSessionId }?.title?.trim().orEmpty()
     }
-    val personaTitle = remember(state.activePersona) {
-        if (state.activePersona.equals("main", ignoreCase = true)) {
-            "Aura"
-        } else {
-            state.activePersona.replaceFirstChar { it.uppercase() }
-        }
-    }
+    val personaTitle = state.activePersonaDisplayName
+    val personaDescription = state.activePersonaSummary?.description.orEmpty()
+    val timeline = remember(state.events) { buildChatTimeline(state.events) }
 
     // Always snap to bottom when switching sessions or right after sending a message.
     LaunchedEffect(state.activeSessionId, forceScrollTrigger) {
@@ -191,7 +189,7 @@ fun ChatScreen(
 
     // Only auto-scroll on incoming updates when the user is already near the bottom.
     LaunchedEffect(
-        state.events.size,
+        timeline.size,
         state.outbox.size,
         state.streamingBuffer.length,
         state.activeToolSteps.size,
@@ -342,12 +340,7 @@ fun ChatScreen(
         }
 
         if (state.activeSessionTainted) {
-            StripBanner(
-                text = "Tainted session · untrusted content entered",
-                actionLabel = null,
-                warn = true,
-                onAction = {},
-            )
+            TaintedHairlineNotice()
         }
 
         Box(
@@ -361,14 +354,15 @@ fun ChatScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                if (state.events.isEmpty() && state.outbox.isEmpty() && state.streamingBuffer.isEmpty() && !state.turnRunning) {
+                if (timeline.isEmpty() && state.outbox.isEmpty() && state.streamingBuffer.isEmpty() && !state.turnRunning) {
                     item(key = "empty") {
                         CalmEmptyState(
                             persona = state.activePersona,
                             personaTitle = personaTitle,
+                            personaDescription = personaDescription,
                             readOnly = state.isReadOnlyCrossChannel,
                             onPickStarter = { prompt ->
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -379,30 +373,56 @@ fun ChatScreen(
                     }
                 }
 
-                itemsIndexed(
-                    items = state.events,
-                    key = { idx, ev -> "${ev.sessionId}:${ev.sequence}:${ev.id}:$idx" },
-                ) { idx, ev ->
-                    val precedingUserText = remember(state.events, idx) {
-                        state.events.take(idx).lastOrNull { TurnEventExtractor.isUser(it) }
-                            ?.let { TurnEventExtractor.extractText(it) }
+                items(
+                    items = timeline,
+                    key = { it.key },
+                ) { item ->
+                    when (item) {
+                        is ChatTimelineItem.UserMessage -> {
+                            UserMessageItem(
+                                item = item,
+                                attachmentPreviews = state.attachmentPreviews,
+                                onLoadAttachmentPreview = onLoadAttachmentPreview,
+                                onCopyText = onCopyText,
+                            )
+                        }
+
+                        is ChatTimelineItem.AssistantTurn -> {
+                            val retryText = item.retryPrompt
+                            AssistantTurnItem(
+                                item = item,
+                                attachmentPreviews = state.attachmentPreviews,
+                                onLoadAttachmentPreview = onLoadAttachmentPreview,
+                                onCopyText = onCopyText,
+                                onShareText = onShareText,
+                                onRetry = if (!state.isReadOnlyCrossChannel && !retryText.isNullOrBlank()) {
+                                    {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSendMessage(retryText)
+                                        forceScrollTrigger++
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+
+                        is ChatTimelineItem.FailureNotice -> {
+                            val retryText = item.retryPrompt
+                            FailureNoticeItem(
+                                detail = item.detail,
+                                onRetry = if (!state.isReadOnlyCrossChannel && !retryText.isNullOrBlank()) {
+                                    {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSendMessage(retryText)
+                                        forceScrollTrigger++
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
                     }
-                    EventItem(
-                        event = ev,
-                        attachmentPreviews = state.attachmentPreviews,
-                        onLoadAttachmentPreview = onLoadAttachmentPreview,
-                        onCopyText = onCopyText,
-                        onShareText = onShareText,
-                        onRetry = if (!state.isReadOnlyCrossChannel && !precedingUserText.isNullOrBlank()) {
-                            {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSendMessage(precedingUserText)
-                                forceScrollTrigger++
-                            }
-                        } else {
-                            null
-                        },
-                    )
                 }
 
                 items(items = state.outbox, key = { it.idempotencyKey }) { item ->
@@ -412,32 +432,36 @@ fun ChatScreen(
                     )
                 }
 
-                if (state.turnRunning || state.activeToolSteps.isNotEmpty()) {
-                    item(key = "activity") {
-                        WorkingActivityBlock(
-                            steps = state.activeToolSteps,
-                            streaming = state.streamingBuffer.isNotBlank(),
-                            elapsedSeconds = elapsedSeconds,
-                            expanded = toolsExpanded,
-                            onToggle = { if (state.activeToolSteps.isNotEmpty()) toolsExpanded = !toolsExpanded },
-                        )
-                    }
-                }
-
-                if (state.streamingBuffer.isNotBlank()) {
-                    item(key = "streaming") {
+                if (state.turnRunning || state.activeToolSteps.isNotEmpty() || state.streamingBuffer.isNotBlank()) {
+                    item(key = "live-turn") {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            SelectionContainer {
-                                MarkdownContent(
-                                    text = state.streamingBuffer,
-                                    onCopyCode = onCopyText,
+                            if (state.turnRunning || state.activeToolSteps.isNotEmpty()) {
+                                WorkingActivityBlock(
+                                    steps = state.activeToolSteps,
+                                    streaming = state.streamingBuffer.isNotBlank(),
+                                    elapsedSeconds = elapsedSeconds,
+                                    expanded = toolsExpanded,
+                                    onToggle = { if (state.activeToolSteps.isNotEmpty()) toolsExpanded = !toolsExpanded },
                                 )
                             }
-                            if (state.turnRunning) {
-                                StreamingCursor()
+                            if (state.streamingBuffer.isNotBlank()) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    SelectionContainer {
+                                        MarkdownContent(
+                                            text = state.streamingBuffer,
+                                            onCopyCode = onCopyText,
+                                        )
+                                    }
+                                    if (state.turnRunning) {
+                                        StreamingCursor()
+                                    }
+                                }
                             }
                         }
                     }
@@ -651,7 +675,7 @@ fun ChatScreen(
                     Box(modifier = Modifier.weight(1f).padding(vertical = 6.dp)) {
                         if (draft.isEmpty()) {
                             Text(
-                                text = if (state.turnRunning) "Send follow-up…" else "Message Aura",
+                                text = if (state.turnRunning) "Send follow-up…" else "Message $personaTitle",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = c.ink3,
                             )
@@ -689,11 +713,12 @@ fun ChatScreen(
 private fun CalmEmptyState(
     persona: String,
     personaTitle: String,
+    personaDescription: String,
     readOnly: Boolean,
     onPickStarter: (String) -> Unit,
 ) {
     val c = LocalAuraColors.current
-    val (subtitle, starters) = remember(persona) {
+    val (fallbackSubtitle, starters) = remember(persona) {
         when (persona.lowercase()) {
             "engineer" -> "Codebase analysis, patches, and focused test runs." to listOf(
                 "Summarize recent repo status and open work",
@@ -718,6 +743,7 @@ private fun CalmEmptyState(
             )
         }
     }
+    val subtitle = personaDescription.ifBlank { fallbackSubtitle }
 
     Column(
         modifier = Modifier
@@ -829,10 +855,97 @@ private fun StripBanner(
     }
 }
 
+@Composable
+private fun TaintedHairlineNotice() {
+    val c = LocalAuraColors.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(color = c.hairline)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(c.surface)
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(c.warn),
+            )
+            Text(
+                text = "Tainted session · untrusted content entered",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = c.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        HorizontalDivider(color = c.hairline)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun EventItem(
-    event: TurnEvent,
+private fun UserMessageItem(
+    item: ChatTimelineItem.UserMessage,
+    attachmentPreviews: Map<String, ByteArray>,
+    onLoadAttachmentPreview: (String) -> Unit,
+    onCopyText: (String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
+    val linkified = remember(item.text, c) { buildLinkifiedText(item.text, c) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item.imageArtifactIds.forEach { artifactId ->
+            LaunchedEffect(artifactId) { onLoadAttachmentPreview(artifactId) }
+            val bytes = attachmentPreviews[artifactId]
+            if (bytes != null) {
+                PlatformImagePreview(
+                    bytes = bytes,
+                    contentDescription = "Attachment",
+                    modifier = Modifier
+                        .widthIn(max = 240.dp)
+                        .height(160.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(1.dp, c.hairline, RoundedCornerShape(14.dp)),
+                )
+            }
+        }
+        if (item.text.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 316.dp)
+                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 5.dp))
+                    .background(c.bubbleUser)
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onCopyText(item.text)
+                        },
+                    )
+                    .padding(horizontal = 15.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = linkified,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = c.ink,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistantTurnItem(
+    item: ChatTimelineItem.AssistantTurn,
     attachmentPreviews: Map<String, ByteArray>,
     onLoadAttachmentPreview: (String) -> Unit,
     onCopyText: (String) -> Unit,
@@ -841,111 +954,242 @@ private fun EventItem(
 ) {
     val c = LocalAuraColors.current
     val haptics = LocalHapticFeedback.current
-    val text = TurnEventExtractor.extractText(event)
-    val imageArtifacts = remember(event.payload) { TurnEventExtractor.extractImageArtifactIds(event) }
-    if (text.isBlank() && imageArtifacts.isEmpty()) return
+    var copied by remember(item.key) { mutableStateOf(false) }
 
-    val isUser = TurnEventExtractor.isUser(event)
-
-    if (isUser) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            imageArtifacts.forEach { artifactId ->
-                LaunchedEffect(artifactId) { onLoadAttachmentPreview(artifactId) }
-                val bytes = attachmentPreviews[artifactId]
-                if (bytes != null) {
-                    PlatformImagePreview(
-                        bytes = bytes,
-                        contentDescription = "Attachment",
-                        modifier = Modifier
-                            .widthIn(max = 240.dp)
-                            .height(160.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .border(1.dp, c.hairline, RoundedCornerShape(14.dp)),
-                    )
-                }
-            }
-            if (text.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .widthIn(max = 310.dp)
-                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 5.dp))
-                        .background(c.bubbleUser)
-                        .combinedClickable(
-                            onClick = {},
-                            onLongClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onCopyText(text)
-                            },
-                        )
-                        .padding(horizontal = 15.dp, vertical = 11.dp),
-                ) {
-                    Text(text = text, style = MaterialTheme.typography.bodyLarge, color = c.ink)
-                }
-            }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_500L)
+            copied = false
         }
-    } else {
-        var copied by remember(event.id, event.sequence) { mutableStateOf(false) }
-        LaunchedEffect(copied) {
-            if (copied) {
-                delay(1_500L)
-                copied = false
-            }
-        }
+    }
 
-        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            imageArtifacts.forEach { artifactId ->
-                LaunchedEffect(artifactId) { onLoadAttachmentPreview(artifactId) }
-                val bytes = attachmentPreviews[artifactId]
-                if (bytes != null) {
-                    PlatformImagePreview(
-                        bytes = bytes,
-                        contentDescription = "Attachment",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(200.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, c.hairline, RoundedCornerShape(12.dp)),
-                    )
-                }
-            }
-            if (text.isNotBlank()) {
-                SelectionContainer {
-                    MarkdownContent(text = text, onCopyCode = onCopyText)
-                }
-                Row(
-                    modifier = Modifier.padding(top = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    QuietMessageAction(
-                        icon = if (copied) AuraIcons.Check else AuraIcons.Copy,
-                        label = if (copied) "Copied" else "Copy",
-                        tint = if (copied) c.ok else c.ink3,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onCopyText(text)
-                            copied = true
-                        },
-                    )
-                    QuietMessageAction(
-                        icon = AuraIcons.Share,
-                        label = "Share",
-                        tint = c.ink3,
-                        onClick = { onShareText(text) },
-                    )
-                    if (onRetry != null) {
-                        QuietMessageAction(
-                            icon = AuraIcons.Retry,
-                            label = "Retry",
-                            tint = c.ink3,
-                            onClick = onRetry,
-                        )
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SelectionContainer {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item.segments.forEachIndexed { segIdx, segment ->
+                    when (segment) {
+                        is AssistantSegment.Text -> {
+                            MarkdownContent(
+                                text = segment.markdown,
+                                onCopyCode = onCopyText,
+                                muted = segment.isPrelude,
+                            )
+                        }
+
+                        is AssistantSegment.Images -> {
+                            segment.artifactIds.forEach { artifactId ->
+                                LaunchedEffect(artifactId) { onLoadAttachmentPreview(artifactId) }
+                                val bytes = attachmentPreviews[artifactId]
+                                if (bytes != null) {
+                                    PlatformImagePreview(
+                                        bytes = bytes,
+                                        contentDescription = "Attachment",
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(200.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .border(1.dp, c.hairline, RoundedCornerShape(12.dp)),
+                                    )
+                                }
+                            }
+                        }
+
+                        is AssistantSegment.ToolsSummary -> {
+                            DisableSelection {
+                                CompletedToolsPill(
+                                    summary = segment,
+                                    key = "${item.key}:tools:$segIdx",
+                                )
+                            }
+                        }
                     }
                 }
+            }
+        }
+
+        if (item.copyableText.isNotBlank()) {
+            Row(
+                modifier = Modifier.padding(top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                QuietMessageAction(
+                    icon = if (copied) AuraIcons.Check else AuraIcons.Copy,
+                    label = if (copied) "Copied" else "Copy",
+                    tint = if (copied) c.ok else c.ink3,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onCopyText(item.copyableText)
+                        copied = true
+                    },
+                )
+                QuietMessageAction(
+                    icon = AuraIcons.Share,
+                    label = "Share",
+                    tint = c.ink3,
+                    onClick = { onShareText(item.copyableText) },
+                )
+                if (onRetry != null) {
+                    QuietMessageAction(
+                        icon = AuraIcons.Retry,
+                        label = "Retry",
+                        tint = c.ink3,
+                        onClick = onRetry,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompletedToolsPill(
+    summary: AssistantSegment.ToolsSummary,
+    key: String,
+) {
+    val c = LocalAuraColors.current
+    var expanded by remember(key) { mutableStateOf(false) }
+    val label = "Used ${summary.totalCalls} ${if (summary.totalCalls == 1) "tool" else "tools"}"
+
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(c.surface)
+            .border(1.dp, c.hairline, RoundedCornerShape(10.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = AuraIcons.Check,
+                contentDescription = null,
+                tint = c.ok,
+                modifier = Modifier.size(12.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = c.ink2,
+            )
+            Icon(
+                imageVector = if (expanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
+                contentDescription = if (expanded) "Collapse tools" else "Expand tools",
+                tint = c.ink3,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = c.hairline)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    summary.tools.forEach { tool ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = AuraIcons.Check,
+                                    contentDescription = "Completed",
+                                    tint = c.ok,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = tool.name,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    color = c.ink2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (tool.count > 1) {
+                                Text(
+                                    text = "×${tool.count}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.ink3,
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FailureNoticeItem(
+    detail: String,
+    onRetry: (() -> Unit)?,
+) {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.dangerBg)
+            .border(1.dp, c.danger.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = AuraIcons.AlertTriangle,
+            contentDescription = "Error",
+            tint = c.danger,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = detail,
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.ink,
+            modifier = Modifier.weight(1f),
+        )
+        if (onRetry != null) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(c.surface)
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(8.dp))
+                    .clickable(onClick = onRetry)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = AuraIcons.Retry,
+                    contentDescription = "Retry",
+                    tint = c.ink,
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = "Retry",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.ink,
+                )
             }
         }
     }

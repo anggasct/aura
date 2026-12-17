@@ -9,8 +9,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -24,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.HorizontalDivider
@@ -49,16 +48,17 @@ import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.ui.components.currentEpochMillis
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AuraUiState
+import dev.aura.mobile.ui.state.displayName
 import dev.aura.mobile.ui.state.groupSessionsByDate
 import dev.aura.mobile.ui.theme.LocalAuraColors
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DrawerContent(
     state: AuraUiState,
     onNewSession: () -> Unit,
     onOpenInbox: () -> Unit,
-    onSelectPersona: (String) -> Unit,
+    onOpenPersonaPicker: () -> Unit,
     onSelectSession: (SessionSummary) -> Unit,
     onRenameSession: (SessionSummary) -> Unit,
     onOpenSettings: () -> Unit,
@@ -182,38 +182,65 @@ fun DrawerContent(
             }
         }
 
-        Text(
-            text = "Personas",
-            style = MaterialTheme.typography.labelSmall,
-            color = c.ink3,
-            modifier = Modifier.padding(start = 18.dp, top = 12.dp, bottom = 8.dp),
-        )
+        val personaDisplay = state.activePersonaDisplayName
+        val personaInitial = remember(personaDisplay) {
+            personaDisplay.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "A"
+        }
+        val personaSubtitle = if (state.personas.size > 1) {
+            "${state.personas.size} personas"
+        } else {
+            "Switch persona"
+        }
 
-        FlowRow(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(c.surface)
+                .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
+                .clickable(onClick = onOpenPersonaPicker)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            listOf("main", "engineer", "reviewer", "researcher").forEach { persona ->
-                val active = state.activePersona.equals(persona, ignoreCase = true)
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (active) c.primaryBg else c.surface)
-                        .border(1.dp, if (active) c.primaryBg else c.hairline, RoundedCornerShape(8.dp))
-                        .clickable { onSelectPersona(persona) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = persona.replaceFirstChar { it.uppercase() },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (active) c.primaryFg else c.ink2,
-                        maxLines = 1,
-                    )
-                }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(c.surface2),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = personaInitial,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                )
             }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = personaDisplay,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = c.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = personaSubtitle,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                    color = c.ink3,
+                    maxLines = 1,
+                )
+            }
+            Icon(
+                imageVector = AuraIcons.ChevronRight,
+                contentDescription = "Switch persona",
+                tint = c.ink3,
+                modifier = Modifier.size(15.dp),
+            )
         }
 
         Row(
@@ -320,7 +347,10 @@ fun DrawerContent(
                                         color = c.ink3,
                                     )
                                     Text(
-                                        text = session.agentId,
+                                        text = state.personas
+                                            .firstOrNull { it.id.equals(session.agentId, ignoreCase = true) }
+                                            ?.displayName()
+                                            ?: session.agentId,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = c.ink3,
                                     )
