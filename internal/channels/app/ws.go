@@ -456,8 +456,10 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 		}
 		if h.canvasHandler != nil {
 			if err := h.canvasHandler(ctx, dev, &frame); err != nil {
-				h.writeWSError(ctx, client, turn.HubStreamCanvas, "canvas_error", err.Error())
+				h.writeWSError(ctx, client, turn.HubStreamCanvas, wsErrorCode(err, "canvas_error"), err.Error())
 			}
+		} else if h.canvas != nil {
+			h.handleInboundWSCanvas(ctx, client, dev, &frame)
 		}
 	case turn.HubStreamNode:
 		if !dev.HasCapability(appdevice.CapabilityNodes) {

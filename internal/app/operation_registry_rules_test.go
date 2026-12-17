@@ -21,6 +21,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
+	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
@@ -189,7 +190,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -850,12 +851,30 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("selfimprove.New: %v", err)
 			}
+			canvasMod, err := canvas.New(&canvas.ModuleDeps{DB: db, Now: clock.Now})
+			if err != nil {
+				t.Fatalf("canvas.New: %v", err)
+			}
+			if _, err := canvasMod.Service().Present(t.Context(), &canvas.PresentInput{
+				PanelID:   "pnl_rules_1",
+				OwnerID:   principal.OwnerID,
+				SessionID: operationtest.SessionID,
+				Kind:      canvas.PanelKindStatus,
+				Title:     "Rules Seed Panel",
+				Status:    canvas.PanelStatusActive,
+				Components: []canvas.Component{
+					{Type: canvas.ComponentText, Markdown: "Ready"},
+				},
+			}); err != nil {
+				t.Fatalf("seed canvas panel: %v", err)
+			}
 			bindings := slices.Concat(
 				auraBindings(nil, nil, capability.Report{}, nil),
 				agentOperations.Bindings(),
 				approvalOperations.Bindings(),
 				broadcastOperations.Bindings(),
 				browserOperations.Bindings(),
+				canvasMod.Bindings(),
 				commandcenter.UnavailableOperations().Bindings(),
 				staff.UnavailableOperations().Bindings(),
 				childOperations.Bindings(),
@@ -1056,6 +1075,10 @@ var registrySampleInput = map[string]string{
 	"aura_broadcast_status":       `{}`,
 	"aura_browser_close":          `{}`,
 	"aura_browser_status":         `{}`,
+	"aura_canvas_dismiss":         `{"panel_id":"pnl_rules_1"}`,
+	"aura_canvas_list":            `{}`,
+	"aura_canvas_present":         `{"panel_id":"pnl_rules_new","title":"Build Status","components":[{"type":"text","markdown":"All green"}]}`,
+	"aura_canvas_update":          `{"panel_id":"pnl_rules_1","status":"success"}`,
 	"aura_center_cancel":          `{"run_id":"cc-1"}`,
 	"aura_center_log":             `{"run_id":"cc-1"}`,
 	"aura_center_status":          `{}`,

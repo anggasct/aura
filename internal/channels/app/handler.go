@@ -90,6 +90,7 @@ type HandlerOptions struct {
 	RealtimeSpeech        speech.RealtimeSpeechPort
 	EgressResolver        egress.Resolver
 	OnPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
+	Canvas                CanvasService
 	CanvasHandler         StreamFrameHandler
 	NodeHandler           StreamFrameHandler
 	Clock                 func() time.Time
@@ -113,6 +114,7 @@ type Handler struct {
 	realtimeSpeech        speech.RealtimeSpeechPort
 	egressResolver        egress.Resolver
 	onPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
+	canvas                CanvasService
 	canvasHandler         StreamFrameHandler
 	nodeHandler           StreamFrameHandler
 	clock                 func() time.Time
@@ -162,6 +164,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		realtimeSpeech:        opts.RealtimeSpeech,
 		egressResolver:        opts.EgressResolver,
 		onPairingOpened:       opts.OnPairingOpened,
+		canvas:                opts.Canvas,
 		canvasHandler:         opts.CanvasHandler,
 		nodeHandler:           opts.NodeHandler,
 		clock:                 clock,
@@ -296,6 +299,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeClarifications(w, r, dev, strings.TrimPrefix(path, "/v1/app/clarifications/"))
+		return
+	case path == "/v1/app/canvas/panels" && r.Method == http.MethodGet:
+		if !requireCap(w, dev, appdevice.CapabilityCanvas) {
+			return
+		}
+		h.handleListCanvasPanels(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/canvas/panels/"):
+		if !requireCap(w, dev, appdevice.CapabilityCanvas) {
+			return
+		}
+		h.routeCanvasPanels(w, r, dev, strings.TrimPrefix(path, "/v1/app/canvas/panels/"))
 		return
 	default:
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "endpoint not found")
@@ -1312,14 +1327,16 @@ func writeFaultError(w http.ResponseWriter, err error) {
 		code = ErrorCode(rawCode)
 		msg = err.Error()
 		switch rawCode {
-		case string(ErrorCodeInvalidArgument), string(appdevice.ErrorCodePushInvalid):
+		case string(ErrorCodeInvalidArgument), string(appdevice.ErrorCodePushInvalid), canvasErrInvalidSpec:
 			status = http.StatusBadRequest
 		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired):
 			status = http.StatusUnauthorized
-		case string(ErrorCodeForbidden), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied):
+		case string(ErrorCodeForbidden), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied), canvasErrForbidden:
 			status = http.StatusForbidden
-		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound):
+		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound:
 			status = http.StatusNotFound
+		case string(ErrorCodeUnavailable), canvasErrUnavailable:
+			status = http.StatusServiceUnavailable
 		case string(appdevice.ErrorCodePairingClaimed), string(appdevice.ErrorCodePairingExpired), string(durablesqlite.ErrorCodeApprovalExpired), string(durablesqlite.ErrorCodeClarificationExpired):
 			status = http.StatusGone
 		case string(appdevice.ErrorCodePairingInvalid):

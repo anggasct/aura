@@ -34,6 +34,9 @@ CREATE TABLE broadcast_destination (alias TEXT PRIMARY KEY, next_eligible_at TEX
 table broadcast_item on broadcast_item
 CREATE TABLE broadcast_item (id TEXT PRIMARY KEY, producer TEXT NOT NULL, idempotency_key TEXT NOT NULL, content_digest TEXT NOT NULL, priority TEXT NOT NULL CHECK (priority IN ('urgent','warning','info')), destination_alias TEXT NOT NULL, content_json TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('held','scheduled','started','succeeded','failed','unknown','cancelled')), not_before TEXT NOT NULL, attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0), effect_id TEXT REFERENCES effect_intent(id) ON DELETE RESTRICT, digest_parent_id TEXT REFERENCES broadcast_item(id) ON DELETE RESTRICT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0,1)), UNIQUE(producer, idempotency_key))
 
+table canvas_panel on canvas_panel
+CREATE TABLE canvas_panel (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, session_id TEXT NOT NULL DEFAULT '', agent_id TEXT NOT NULL DEFAULT 'main', kind TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1, components_json TEXT NOT NULL CHECK (json_valid(components_json)), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, dismissed_at TEXT NOT NULL DEFAULT '')
+
 table capability_eval_case on capability_eval_case
 CREATE TABLE capability_eval_case (id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64), slug TEXT NOT NULL UNIQUE CHECK (length(slug) BETWEEN 1 AND 64), title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 160), capability_group TEXT NOT NULL CHECK (length(capability_group) BETWEEN 1 AND 64), agent_id TEXT NOT NULL DEFAULT 'main' CHECK (length(agent_id) BETWEEN 1 AND 64), limitation_id TEXT NOT NULL DEFAULT '' CHECK (length(limitation_id) <= 64), kind TEXT NOT NULL CHECK (kind IN ('deterministic', 'rubric')), status TEXT NOT NULL CHECK (status IN ('proposed', 'active', 'retired')), origin TEXT NOT NULL CHECK (origin IN ('owner', 'agent')), spec_json TEXT NOT NULL CHECK (json_valid(spec_json) AND length(spec_json) <= 16384), content_digest TEXT NOT NULL CHECK (length(content_digest) = 64), tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0, 1)), taint_source TEXT NOT NULL DEFAULT '' CHECK (length(taint_source) <= 120), session_id TEXT NOT NULL DEFAULT '' CHECK (length(session_id) <= 128), idempotency_key TEXT NOT NULL DEFAULT '' CHECK (length(idempotency_key) <= 256), retired_reason TEXT NOT NULL DEFAULT '' CHECK (length(retired_reason) <= 512), version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, activated_at TEXT, retired_at TEXT)
 
@@ -507,6 +510,9 @@ CREATE INDEX goal_run_workflow_idx ON goal_run(workflow_run_id)
 
 index goal_trigger_goal_idx on goal_trigger
 CREATE INDEX goal_trigger_goal_idx ON goal_trigger(goal_id, state)
+
+index idx_canvas_panel_owner_session_status on canvas_panel
+CREATE INDEX idx_canvas_panel_owner_session_status ON canvas_panel(owner_id, session_id, status, pinned DESC, updated_at DESC)
 
 index kb_chunk_source_idx on kb_chunk
 CREATE INDEX kb_chunk_source_idx ON kb_chunk(source_id)

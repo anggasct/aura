@@ -569,6 +569,368 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_canvas_dismiss@v1",
+      "name": "aura_canvas_dismiss",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Dismiss a HUD panel\n\nMarks a canvas panel dismissed and broadcasts its removal to connected owner devices.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/canvas.dismiss/v1",
+        "type": "object",
+        "properties": {
+          "panel_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "panel id to dismiss"
+          }
+        },
+        "required": [
+          "panel_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "panel_id"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "canvas.dismiss",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_canvas_list@v1",
+      "name": "aura_canvas_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List active HUD panels\n\nLists canvas panels for the owner, optionally scoped to a session or including dismissed panels.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/canvas.list/v1",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional session filter"
+          },
+          "include_dismissed": {
+            "type": "boolean",
+            "description": "include dismissed panels"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "session_id",
+        "include_dismissed"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "canvas.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_canvas_present@v1",
+      "name": "aura_canvas_present",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Create or replace an interactive HUD panel\n\nUpserts a native HUD panel with validated components and broadcasts it to connected owner devices.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/canvas.present/v1",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "panel title"
+          },
+          "components": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 40,
+            "description": "Ordered native canvas components (metric_row, progress, checklist, key_value, table, callout, text, divider, actions).",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "metric_row",
+                    "progress",
+                    "checklist",
+                    "key_value",
+                    "table",
+                    "callout",
+                    "text",
+                    "divider",
+                    "actions"
+                  ]
+                }
+              },
+              "required": [
+                "type"
+              ]
+            }
+          },
+          "panel_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "optional stable panel id"
+          },
+          "subtitle": {
+            "type": "string",
+            "maxLength": 160,
+            "description": "optional panel subtitle"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "status",
+              "plan",
+              "progress",
+              "result",
+              "dashboard"
+            ],
+            "description": "panel kind",
+            "default": "status"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "running",
+              "success",
+              "warning",
+              "error"
+            ],
+            "description": "panel status",
+            "default": "active"
+          },
+          "pinned": {
+            "type": "boolean",
+            "description": "pin panel to top of canvas"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "session",
+              "global"
+            ],
+            "description": "session or global visibility",
+            "default": "session"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional target session id"
+          }
+        },
+        "required": [
+          "title",
+          "components"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "title",
+        "components",
+        "panel_id",
+        "subtitle",
+        "kind",
+        "status",
+        "pinned",
+        "scope",
+        "session_id"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "canvas.present",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_canvas_update@v1",
+      "name": "aura_canvas_update",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Update an existing HUD panel\n\nApplies partial metadata, component, or checklist updates to a canvas panel and broadcasts the new version.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/canvas.update/v1",
+        "type": "object",
+        "properties": {
+          "panel_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "panel id to update"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "new panel title"
+          },
+          "subtitle": {
+            "type": "string",
+            "maxLength": 160,
+            "description": "new panel subtitle"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "running",
+              "success",
+              "warning",
+              "error",
+              "dismissed"
+            ],
+            "description": "new panel status"
+          },
+          "pinned": {
+            "type": "boolean",
+            "description": "pin or unpin panel"
+          },
+          "components": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 40,
+            "description": "Ordered native canvas components (metric_row, progress, checklist, key_value, table, callout, text, divider, actions).",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "metric_row",
+                    "progress",
+                    "checklist",
+                    "key_value",
+                    "table",
+                    "callout",
+                    "text",
+                    "divider",
+                    "actions"
+                  ]
+                }
+              },
+              "required": [
+                "type"
+              ]
+            }
+          },
+          "checklist_updates": {
+            "type": "array",
+            "description": "Targeted checklist item updates.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "checklist_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "item_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "checked": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "",
+                    "todo",
+                    "running",
+                    "done",
+                    "blocked"
+                  ]
+                },
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "checklist_id",
+                "item_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "panel_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "panel_id",
+        "title",
+        "subtitle",
+        "status",
+        "pinned",
+        "components",
+        "checklist_updates"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "canvas.update",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_center_cancel@v1",
       "name": "aura_center_cancel",
       "version": "v1",
@@ -11202,6 +11564,70 @@
       "required_capabilities": [
         "browser-linux"
       ],
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_canvas_dismiss",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_canvas_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_canvas_present",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_canvas_update",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
       "allowed_trust": [
         "owner_input",
         "trusted_configuration",

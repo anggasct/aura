@@ -7,6 +7,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
@@ -80,6 +81,7 @@ func Schemas() []sqlite.SchemaOwner {
 		voice.Schema(),
 		appdevice.Schema(),
 		selfimprove.Schema(),
+		canvas.Schema(),
 	}
 }
 

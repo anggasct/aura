@@ -48,6 +48,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/cdp"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
+	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
@@ -4988,6 +4989,7 @@ func buildAppChannel(
 	visionSvc *vision.Service,
 	speechIn *speech.Intake,
 	stt speech.SpeechToTextPort,
+	canvasSvc *canvas.Service,
 	onPairingOpened func(context.Context, *durable.ApprovalCard),
 	logger *slog.Logger,
 ) (*appchannel.Server, []health.RegisteredCheck, error) {
@@ -5018,6 +5020,8 @@ func buildAppChannel(
 				MaxBytes:  settings.MaxUploadBytes,
 			},
 			OnPairingOpened: onPairingOpened,
+			Canvas:          newAppCanvasServiceAdapter(canvasSvc),
+			CanvasHandler:   newAppCanvasFrameHandler(canvasSvc),
 			Logger:          logger,
 		},
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
@@ -5033,6 +5037,250 @@ func buildAppChannel(
 		}
 	}
 	return srv, checks, nil
+}
+
+type canvasModuleWiring struct {
+	db       *sql.DB
+	hub      *turn.SessionHub
+	engine   *runtimeengine.Engine
+	registry *auraagent.Registry
+	now      func() time.Time
+	logger   *slog.Logger
+}
+
+func buildCanvasModule(w *canvasModuleWiring) (*canvas.Module, error) {
+	if w == nil || w.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "canvas module wiring requires a database")
+	}
+	var broadcaster canvas.Broadcaster
+	if w.hub != nil {
+		broadcaster = w.hub
+	}
+	var turnSubmitter canvas.TurnSubmitter
+	if w.engine != nil {
+		turnSubmitter = &appCanvasTurnSubmitter{
+			sessions:  turnstore.NewSessionService(w.db),
+			submitter: &appTurnSubmitter{engine: w.engine, hub: w.hub, logger: w.logger},
+			personas:  &appPersonaLookup{registry: w.registry},
+			clock:     w.now,
+		}
+	}
+	return canvas.New(&canvas.ModuleDeps{
+		DB:          w.db,
+		Broadcaster: broadcaster,
+		Turns:       turnSubmitter,
+		Now:         w.now,
+		Logger:      w.logger,
+	})
+}
+
+type appCanvasTurnSubmitter struct {
+	sessions  turnstore.SessionService
+	submitter *appTurnSubmitter
+	personas  *appPersonaLookup
+	clock     func() time.Time
+}
+
+func (s *appCanvasTurnSubmitter) SubmitPrompt(ctx context.Context, req *canvas.PromptTurnRequest) (string, error) {
+	if s == nil || s.submitter == nil || s.sessions == nil || req == nil {
+		return "", fault.New(canvas.ErrorCodeUnavailable, "canvas turn submitter is unavailable")
+	}
+	nowFn := s.clock
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	agentID := cmp.Or(strings.TrimSpace(req.AgentID), "main")
+	if s.personas != nil && !s.personas.HasAgent(agentID) {
+		agentID = s.personas.DefaultAgentID()
+	}
+	sessionID := strings.TrimSpace(req.SessionID)
+	var sess turn.Session
+	if sessionID != "" {
+		existing, err := s.sessions.Get(ctx, sessionID)
+		if err == nil {
+			if existing.OwnerID != req.OwnerID {
+				return "", fault.New(canvas.ErrorCodeForbidden, "session does not belong to owner")
+			}
+			sess = existing
+		} else {
+			if !strings.HasPrefix(sessionID, "app/") {
+				return "", err
+			}
+			now := nowFn().UTC()
+			created := turn.Session{
+				ID:        sessionID,
+				OwnerID:   req.OwnerID,
+				AgentID:   agentID,
+				Origin:    string(turn.OriginApp),
+				Metadata:  json.RawMessage(`{}`),
+				CreatedAt: now,
+				UpdatedAt: now,
+			}
+			if createErr := s.sessions.Create(ctx, &created); createErr != nil {
+				if retry, retryErr := s.sessions.Get(ctx, sessionID); retryErr == nil && retry.OwnerID == req.OwnerID {
+					sess = retry
+				} else {
+					return "", createErr
+				}
+			} else {
+				sess = created
+			}
+		}
+	} else {
+		var randBuf [8]byte
+		if _, err := rand.Read(randBuf[:]); err != nil {
+			return "", err
+		}
+		now := nowFn().UTC()
+		created := turn.Session{
+			ID:        "app/" + agentID + "/canvas_" + hex.EncodeToString(randBuf[:]),
+			OwnerID:   req.OwnerID,
+			AgentID:   agentID,
+			Origin:    string(turn.OriginApp),
+			Metadata:  json.RawMessage(`{}`),
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		if err := s.sessions.Create(ctx, &created); err != nil {
+			return "", err
+		}
+		sess = created
+	}
+	var turnRand [12]byte
+	if _, err := rand.Read(turnRand[:]); err != nil {
+		return "", err
+	}
+	reqTurnID := "canvasturn_" + hex.EncodeToString(turnRand[:])
+	if _, err := s.submitter.Submit(ctx, &turn.TurnRequest{
+		TurnID:         reqTurnID,
+		SessionID:      sess.ID,
+		PrincipalID:    req.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginApp,
+		Parts:          []runtimeingress.InputPart{{Text: req.Prompt}},
+		AgentID:        cmp.Or(sess.AgentID, agentID),
+		StreamPartial:  true,
+	}); err != nil {
+		return "", err
+	}
+	return sess.ID, nil
+}
+
+type appCanvasServiceAdapter struct {
+	svc *canvas.Service
+}
+
+func newAppCanvasServiceAdapter(svc *canvas.Service) appchannel.CanvasService {
+	if svc == nil {
+		return nil
+	}
+	return &appCanvasServiceAdapter{svc: svc}
+}
+
+func (a *appCanvasServiceAdapter) ListPanels(ctx context.Context, ownerID, sessionID string, includeDismissed bool) ([]json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "canvas service is unavailable")
+	}
+	panels, err := a.svc.List(ctx, canvas.ListFilter{
+		OwnerID:          ownerID,
+		SessionID:        sessionID,
+		IncludeDismissed: includeDismissed,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]json.RawMessage, 0, len(panels))
+	for i := range panels {
+		raw, mErr := json.Marshal(&panels[i])
+		if mErr != nil {
+			return nil, mErr
+		}
+		out = append(out, raw)
+	}
+	return out, nil
+}
+
+func (a *appCanvasServiceAdapter) HandleAction(ctx context.Context, ownerID, panelID string, req *appchannel.CanvasActionInput) (appchannel.CanvasActionResponse, error) {
+	if a == nil || a.svc == nil {
+		return appchannel.CanvasActionResponse{}, fault.New(canvas.ErrorCodeUnavailable, "canvas service is unavailable")
+	}
+	if req == nil {
+		return appchannel.CanvasActionResponse{}, fault.New(canvas.ErrorCodeInvalidArgument, "canvas action input is required")
+	}
+	res, err := a.svc.HandleAction(ctx, ownerID, panelID, &canvas.ActionRequest{
+		ActionType:  canvas.ActionType(req.ActionType),
+		ChecklistID: req.ChecklistID,
+		ItemID:      req.ItemID,
+		Checked:     req.Checked,
+		ButtonID:    req.ButtonID,
+		SessionID:   req.SessionID,
+	})
+	if err != nil {
+		return appchannel.CanvasActionResponse{}, err
+	}
+	rawPanel, err := json.Marshal(&res.Panel)
+	if err != nil {
+		return appchannel.CanvasActionResponse{}, err
+	}
+	return appchannel.CanvasActionResponse{
+		Panel:         rawPanel,
+		SubmittedTurn: res.SubmittedTurn,
+		SessionID:     res.SessionID,
+	}, nil
+}
+
+func (a *appCanvasServiceAdapter) DismissPanel(ctx context.Context, ownerID, panelID string) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "canvas service is unavailable")
+	}
+	panel, err := a.svc.Dismiss(ctx, ownerID, panelID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(&panel)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func newAppCanvasFrameHandler(svc *canvas.Service) appchannel.StreamFrameHandler {
+	if svc == nil {
+		return nil
+	}
+	return func(ctx context.Context, dev *appdevice.Device, frame *turn.HubFrame) error {
+		if dev == nil || frame == nil {
+			return fault.New(canvas.ErrorCodeInvalidArgument, "canvas frame and device are required")
+		}
+		if frame.Type != canvas.FrameTypeCanvasAction {
+			return fault.New(canvas.ErrorCodeInvalidSpec, "unsupported canvas frame type")
+		}
+		var payload struct {
+			PanelID     string            `json:"panel_id"`
+			ActionType  canvas.ActionType `json:"action_type"`
+			ChecklistID string            `json:"checklist_id"`
+			ItemID      string            `json:"item_id"`
+			Checked     bool              `json:"checked"`
+			ButtonID    string            `json:"button_id"`
+			SessionID   string            `json:"session_id"`
+		}
+		if err := json.Unmarshal(frame.Payload, &payload); err != nil {
+			return fault.Wrap(canvas.ErrorCodeInvalidSpec, "invalid canvas.action payload", err)
+		}
+		panelID := strings.TrimSpace(payload.PanelID)
+		if panelID == "" {
+			return fault.New(canvas.ErrorCodeInvalidSpec, "panel_id is required")
+		}
+		_, err := svc.HandleAction(ctx, dev.OwnerID, panelID, &canvas.ActionRequest{
+			ActionType:  payload.ActionType,
+			ChecklistID: payload.ChecklistID,
+			ItemID:      payload.ItemID,
+			Checked:     payload.Checked,
+			ButtonID:    payload.ButtonID,
+			SessionID:   cmp.Or(strings.TrimSpace(payload.SessionID), strings.TrimSpace(frame.SessionID)),
+		})
+		return err
+	}
 }
 
 type discordBroadcastSender struct {
