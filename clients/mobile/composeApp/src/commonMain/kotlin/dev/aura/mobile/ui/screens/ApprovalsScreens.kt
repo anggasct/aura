@@ -32,6 +32,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -143,30 +145,14 @@ fun ApprovalDetailSheet(
     onReject: () -> Unit,
 ) {
     val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
     val isPending = card.state == "opening" || card.state == "pending"
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-            .background(c.bg)
-            .border(1.dp, c.hairlineStrong, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-            .navigationBarsPadding(),
-    ) {
-        Box(
-            modifier = Modifier
-                .padding(top = 10.dp, bottom = 6.dp)
-                .width(36.dp)
-                .height(4.dp)
-                .clip(RoundedCornerShape(99.dp))
-                .background(c.hairlineStrong)
-                .align(Alignment.CenterHorizontally),
-        )
-
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(horizontal = 20.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.Top,
         ) {
@@ -263,7 +249,10 @@ fun ApprovalDetailSheet(
                         .height(48.dp)
                         .clip(RoundedCornerShape(13.dp))
                         .background(c.primaryBg)
-                        .clickable(enabled = !busy) { onApprove("approve") },
+                        .clickable(enabled = !busy) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onApprove("approve")
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -282,8 +271,12 @@ fun ApprovalDetailSheet(
                         .fillMaxWidth()
                         .height(44.dp)
                         .clip(RoundedCornerShape(13.dp))
+                        .background(c.surface)
                         .border(1.dp, c.hairlineStrong, RoundedCornerShape(13.dp))
-                        .clickable(enabled = !busy, onClick = onReject),
+                        .clickable(enabled = !busy) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onReject()
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

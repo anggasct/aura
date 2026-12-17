@@ -331,4 +331,93 @@ object AuraIcons {
             }
         }
     }
+
+    val ArrowDown: ImageVector by lazy {
+        strokeIcon("ArrowDown") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 5f)
+                lineTo(12f, 19f)
+                moveTo(5f, 12f)
+                lineTo(12f, 19f)
+                lineTo(19f, 12f)
+            }
+        }
+    }
+
+    val Image: ImageVector by lazy {
+        strokeIcon("Image") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(5f, 5f)
+                lineTo(19f, 5f)
+                arcTo(2f, 2f, 0f, false, true, 21f, 7f)
+                lineTo(21f, 17f)
+                arcTo(2f, 2f, 0f, false, true, 19f, 19f)
+                lineTo(5f, 19f)
+                arcTo(2f, 2f, 0f, false, true, 3f, 17f)
+                lineTo(3f, 7f)
+                arcTo(2f, 2f, 0f, false, true, 5f, 5f)
+                close()
+                moveTo(8.5f, 9.5f)
+                arcTo(1f, 1f, 0f, true, true, 8.49f, 9.5f)
+                moveTo(21f, 15f)
+                lineTo(16f, 10f)
+                lineTo(7f, 19f)
+            }
+        }
+    }
+
+    val File: ImageVector by lazy {
+        strokeIcon("File") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(6f, 3f)
+                lineTo(14f, 3f)
+                lineTo(19f, 8f)
+                lineTo(19f, 21f)
+                lineTo(6f, 21f)
+                close()
+                moveTo(14f, 3f)
+                lineTo(14f, 8f)
+                lineTo(19f, 8f)
+                moveTo(9f, 13f)
+                lineTo(16f, 13f)
+                moveTo(9f, 16.5f)
+                lineTo(14f, 16.5f)
+            }
+        }
+    }
+
+    val AlertTriangle: ImageVector by lazy {
+        strokeIcon("AlertTriangle") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 3.5f)
+                lineTo(21f, 19.5f)
+                lineTo(3f, 19.5f)
+                close()
+                moveTo(12f, 9.5f)
+                lineTo(12f, 13.5f)
+                moveTo(12f, 16.5f)
+                lineTo(12.01f, 16.5f)
+            }
+        }
+    }
 }

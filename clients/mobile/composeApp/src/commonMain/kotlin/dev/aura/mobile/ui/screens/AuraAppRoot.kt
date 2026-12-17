@@ -1,5 +1,16 @@
 package dev.aura.mobile.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,13 +21,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
@@ -35,14 +47,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.SessionSummary
+import dev.aura.mobile.ui.components.AuraBottomSheet
+import dev.aura.mobile.ui.components.PlatformBackHandler
+import dev.aura.mobile.ui.components.PlatformSystemBarEffect
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
@@ -69,10 +88,30 @@ fun AuraAppRoot(
     val state by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+
     var showPersonaSheet by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
     var renamingSession by remember { mutableStateOf<SessionSummary?>(null) }
     var crashReport by remember(initialCrashReport) { mutableStateOf(initialCrashReport) }
+
+    // Retain last non-null payloads so sheet exit transitions animate smoothly without flashing empty.
+    var lastApprovalCard by remember { mutableStateOf<ApprovalCardView?>(null) }
+    if (state.inspectingApproval != null) {
+        lastApprovalCard = state.inspectingApproval
+    }
+    var lastRenameSession by remember { mutableStateOf<SessionSummary?>(null) }
+    if (renamingSession != null) {
+        lastRenameSession = renamingSession
+    }
+    var lastCrashReport by remember { mutableStateOf<String?>(null) }
+    if (crashReport != null) {
+        lastCrashReport = crashReport
+    }
+    var lastToastText by remember { mutableStateOf("") }
+    if (state.toastMessage != null) {
+        lastToastText = state.toastMessage.orEmpty()
+    }
 
     LaunchedEffect(state.route, state.voiceMuted) {
         onVoiceStateChanged(state.route == AppRoute.VOICE, state.voiceMuted)
@@ -85,175 +124,247 @@ fun AuraAppRoot(
         }
     }
 
+    val canHandleBack = !state.appLocked && (
+        crashReport != null ||
+            renamingSession != null ||
+            showAttachSheet ||
+            showPersonaSheet ||
+            showSignOutConfirm ||
+            state.inspectingApproval != null ||
+            drawerState.isOpen ||
+            state.route == AppRoute.SETTINGS ||
+            state.route == AppRoute.INBOX ||
+            state.route == AppRoute.VOICE
+        )
+
+    PlatformBackHandler(enabled = canHandleBack) {
+        when {
+            crashReport != null -> {
+                crashReport = null
+                onDismissCrashReport()
+            }
+            renamingSession != null -> renamingSession = null
+            showAttachSheet -> showAttachSheet = false
+            showPersonaSheet -> showPersonaSheet = false
+            showSignOutConfirm -> showSignOutConfirm = false
+            state.inspectingApproval != null -> controller.dismissApprovalSheet()
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            state.route == AppRoute.VOICE -> {
+                onStopVoicePlayback()
+                controller.navigate(AppRoute.CHAT)
+            }
+            state.route == AppRoute.SETTINGS || state.route == AppRoute.INBOX -> {
+                controller.navigate(AppRoute.CHAT)
+            }
+        }
+    }
+
     AuraTheme(palette = state.palette, themeMode = state.themeMode) {
         val c = LocalAuraColors.current
+        PlatformSystemBarEffect(isDark = c.isDark)
+
         Box(modifier = Modifier.fillMaxSize().background(c.bg)) {
-            when {
-                state.appLocked -> {
-                    AppLockOverlay(onUnlock = onUnlockAppBiometric)
-                }
+            if (state.appLocked) {
+                AppLockOverlay(onUnlock = onUnlockAppBiometric)
+            } else {
+                AnimatedContent(
+                    targetState = state.route,
+                    transitionSpec = {
+                        val animSpec = tween<androidx.compose.ui.unit.IntOffset>(240, easing = FastOutSlowInEasing)
+                        when {
+                            targetState == AppRoute.VOICE -> {
+                                (fadeIn(tween(200)) + slideInVertically(animSpec) { it / 8 })
+                                    .togetherWith(fadeOut(tween(150)))
+                            }
+                            initialState == AppRoute.VOICE -> {
+                                fadeIn(tween(180))
+                                    .togetherWith(fadeOut(tween(170)) + slideOutVertically(animSpec) { it / 8 })
+                            }
+                            initialState == AppRoute.CHAT && (targetState == AppRoute.SETTINGS || targetState == AppRoute.INBOX) -> {
+                                (fadeIn(tween(200)) + slideInHorizontally(animSpec) { it / 10 })
+                                    .togetherWith(fadeOut(tween(150)) + slideOutHorizontally(animSpec) { -it / 14 })
+                            }
+                            (initialState == AppRoute.SETTINGS || initialState == AppRoute.INBOX) && targetState == AppRoute.CHAT -> {
+                                (fadeIn(tween(200)) + slideInHorizontally(animSpec) { -it / 10 })
+                                    .togetherWith(fadeOut(tween(150)) + slideOutHorizontally(animSpec) { it / 14 })
+                            }
+                            else -> {
+                                fadeIn(tween(180)).togetherWith(fadeOut(tween(140)))
+                            }
+                        }
+                    },
+                    label = "aura-route-transition",
+                ) { route ->
+                    when (route) {
+                        AppRoute.LOADING -> {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("Aura", style = MaterialTheme.typography.headlineSmall, color = c.ink)
+                            }
+                        }
 
-                state.route == AppRoute.LOADING -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("Aura", style = MaterialTheme.typography.headlineSmall, color = c.ink)
-                    }
-                }
-
-                state.route == AppRoute.ONBOARDING -> {
-                    OnboardingScreen(
-                        state = state,
-                        qrScannerSlot = qrScannerSlot,
-                        onSubmitUri = { controller.verifyPairingUri(it) },
-                        onRequestNotificationsAndFinish = {
-                            onRequestPushPermission()
-                            controller.completeOnboarding()
-                        },
-                        onSkipNotificationsAndFinish = { controller.completeOnboarding() },
-                    )
-                }
-
-                state.route == AppRoute.SIGNED_OUT_REVOKED -> {
-                    SignedOutRevokedScreen(
-                        onPairAgain = { controller.navigate(AppRoute.ONBOARDING) },
-                    )
-                }
-
-                state.route == AppRoute.INBOX -> {
-                    ApprovalsInboxScreen(
-                        approvals = state.approvals,
-                        onBack = { controller.navigate(AppRoute.CHAT) },
-                        onInspect = { controller.inspectApproval(it) },
-                    )
-                }
-
-                state.route == AppRoute.VOICE -> {
-                    VoiceOverlayScreen(
-                        state = state,
-                        onToggleMute = { controller.toggleVoiceMute() },
-                        onStopBargeIn = {
-                            onStopVoicePlayback()
-                            controller.cancelActiveTurn()
-                        },
-                        onCloseToKeyboard = {
-                            onStopVoicePlayback()
-                            controller.navigate(AppRoute.CHAT)
-                        },
-                        onOpenInbox = {
-                            onStopVoicePlayback()
-                            controller.navigate(AppRoute.INBOX)
-                        },
-                    )
-                }
-
-                state.route == AppRoute.SETTINGS -> {
-                    SettingsScreen(
-                        state = state,
-                        onBack = { controller.navigate(AppRoute.CHAT) },
-                        onSelectPalette = { controller.updatePalette(it) },
-                        onSelectThemeMode = { controller.updateThemeMode(it) },
-                        onToggleAppLock = { controller.setAppLockEnabled(it) },
-                        onToggleQuietHours = { controller.setQuietHoursEnabled(it) },
-                        onRegisterUnifiedPush = { url -> controller.registerPushTarget("unifiedpush", url) },
-                        onUnregisterPush = { controller.unregisterPush() },
-                        onRotateCredential = { controller.rotateCredentialNow() },
-                        onSignOutAndWipe = { controller.handleRevoked() },
-                    )
-                }
-
-                else -> {
-                    ModalNavigationDrawer(
-                        drawerState = drawerState,
-                        drawerContent = {
-                            DrawerContent(
+                        AppRoute.ONBOARDING -> {
+                            OnboardingScreen(
                                 state = state,
-                                onNewSession = {
-                                    scope.launch { drawerState.close() }
-                                    controller.newSession()
+                                qrScannerSlot = qrScannerSlot,
+                                onSubmitUri = { controller.verifyPairingUri(it) },
+                                onRequestNotificationsAndFinish = {
+                                    onRequestPushPermission()
+                                    controller.completeOnboarding()
+                                },
+                                onSkipNotificationsAndFinish = { controller.completeOnboarding() },
+                            )
+                        }
+
+                        AppRoute.SIGNED_OUT_REVOKED -> {
+                            SignedOutRevokedScreen(
+                                onPairAgain = { controller.navigate(AppRoute.ONBOARDING) },
+                            )
+                        }
+
+                        AppRoute.INBOX -> {
+                            ApprovalsInboxScreen(
+                                approvals = state.approvals,
+                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onInspect = { controller.inspectApproval(it) },
+                            )
+                        }
+
+                        AppRoute.VOICE -> {
+                            VoiceOverlayScreen(
+                                state = state,
+                                onToggleMute = { controller.toggleVoiceMute() },
+                                onStopBargeIn = {
+                                    onStopVoicePlayback()
+                                    controller.cancelActiveTurn()
+                                },
+                                onCloseToKeyboard = {
+                                    onStopVoicePlayback()
+                                    controller.navigate(AppRoute.CHAT)
                                 },
                                 onOpenInbox = {
-                                    scope.launch { drawerState.close() }
+                                    onStopVoicePlayback()
                                     controller.navigate(AppRoute.INBOX)
                                 },
-                                onSelectPersona = { p ->
-                                    scope.launch { drawerState.close() }
-                                    controller.switchPersona(p)
-                                },
-                                onSelectSession = { s ->
-                                    scope.launch { drawerState.close() }
-                                    controller.openSession(s)
-                                },
-                                onRenameSession = { s ->
-                                    scope.launch { drawerState.close() }
-                                    renamingSession = s
-                                },
-                                onOpenSettings = {
-                                    scope.launch { drawerState.close() }
-                                    controller.navigate(AppRoute.SETTINGS)
-                                },
                             )
-                        },
-                    ) {
-                        ChatScreen(
-                            state = state,
-                            onOpenDrawer = { scope.launch { drawerState.open() } },
-                            onOpenPersonaSheet = { showPersonaSheet = true },
-                            onOpenInbox = { controller.navigate(AppRoute.INBOX) },
-                            onOpenAttachSheet = { showAttachSheet = true },
-                            onOpenVoice = { controller.navigate(AppRoute.VOICE) },
-                            onSendMessage = { controller.sendMessage(it) },
-                            onSetDeliveryMode = { controller.setDeliveryMode(it) },
-                            onCancelTurn = { controller.cancelActiveTurn() },
-                            onContinueCrossChannel = { controller.continueCrossChannelInApp() },
-                            onInspectApproval = { controller.inspectApproval(it) },
-                            onAnswerClarificationSelected = { card, qid, prompt, labels ->
-                                controller.answerClarificationSelected(card, qid, prompt, labels)
-                            },
-                            onAnswerClarificationFreeText = { card, text ->
-                                controller.answerClarificationFreeText(card, text)
-                            },
-                            onRemoveAttachment = { controller.removePendingAttachment(it) },
-                            onLoadAttachmentPreview = { controller.loadAttachmentPreview(it) },
-                            onCopyText = { text ->
-                                onCopyText(text)
-                                controller.showToast("Copied")
-                            },
-                            onShareText = onShareText,
-                        )
+                        }
+
+                        AppRoute.SETTINGS -> {
+                            SettingsScreen(
+                                state = state,
+                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onSelectPalette = { controller.updatePalette(it) },
+                                onSelectThemeMode = { controller.updateThemeMode(it) },
+                                onToggleAppLock = { controller.setAppLockEnabled(it) },
+                                onToggleQuietHours = { controller.setQuietHoursEnabled(it) },
+                                onRegisterUnifiedPush = { url -> controller.registerPushTarget("unifiedpush", url) },
+                                onUnregisterPush = { controller.unregisterPush() },
+                                onRotateCredential = { controller.rotateCredentialNow() },
+                                onRequestSignOut = { showSignOutConfirm = true },
+                            )
+                        }
+
+                        AppRoute.CHAT -> {
+                            ModalNavigationDrawer(
+                                drawerState = drawerState,
+                                drawerContent = {
+                                    DrawerContent(
+                                        state = state,
+                                        onNewSession = {
+                                            scope.launch { drawerState.close() }
+                                            controller.newSession()
+                                        },
+                                        onOpenInbox = {
+                                            scope.launch { drawerState.close() }
+                                            controller.navigate(AppRoute.INBOX)
+                                        },
+                                        onSelectPersona = { p ->
+                                            scope.launch { drawerState.close() }
+                                            controller.switchPersona(p)
+                                        },
+                                        onSelectSession = { s ->
+                                            scope.launch { drawerState.close() }
+                                            controller.openSession(s)
+                                        },
+                                        onRenameSession = { s ->
+                                            scope.launch { drawerState.close() }
+                                            renamingSession = s
+                                        },
+                                        onOpenSettings = {
+                                            scope.launch { drawerState.close() }
+                                            controller.navigate(AppRoute.SETTINGS)
+                                        },
+                                    )
+                                },
+                            ) {
+                                ChatScreen(
+                                    state = state,
+                                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                                    onOpenPersonaSheet = { showPersonaSheet = true },
+                                    onNewSession = { controller.newSession() },
+                                    onOpenInbox = { controller.navigate(AppRoute.INBOX) },
+                                    onOpenAttachSheet = { showAttachSheet = true },
+                                    onOpenVoice = { controller.navigate(AppRoute.VOICE) },
+                                    onSendMessage = { controller.sendMessage(it) },
+                                    onSetDeliveryMode = { controller.setDeliveryMode(it) },
+                                    onCancelTurn = { controller.cancelActiveTurn() },
+                                    onContinueCrossChannel = { controller.continueCrossChannelInApp() },
+                                    onInspectApproval = { controller.inspectApproval(it) },
+                                    onAnswerClarificationSelected = { card, qid, prompt, labels ->
+                                        controller.answerClarificationSelected(card, qid, prompt, labels)
+                                    },
+                                    onAnswerClarificationFreeText = { card, text ->
+                                        controller.answerClarificationFreeText(card, text)
+                                    },
+                                    onRemoveAttachment = { controller.removePendingAttachment(it) },
+                                    onLoadAttachmentPreview = { controller.loadAttachmentPreview(it) },
+                                    onCopyText = { text ->
+                                        onCopyText(text)
+                                        controller.showToast("Copied")
+                                    },
+                                    onShareText = onShareText,
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            val inspecting = state.inspectingApproval
-            if (inspecting != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.62f))
-                        .clickable { controller.dismissApprovalSheet() },
-                    contentAlignment = Alignment.BottomCenter,
-                ) {
-                    Box(modifier = Modifier.clickable(enabled = false) {}) {
-                        ApprovalDetailSheet(
-                            card = inspecting,
-                            busy = state.approvalBusy,
-                            onDismiss = { controller.dismissApprovalSheet() },
-                            onApprove = { action -> controller.approveInspecting(action) },
-                            onReject = { controller.rejectInspecting() },
-                        )
-                    }
+            // Bottom sheets (layered in reverse back-dismissal priority)
+            AuraBottomSheet(
+                visible = state.inspectingApproval != null,
+                onDismiss = { controller.dismissApprovalSheet() },
+            ) {
+                val card = state.inspectingApproval ?: lastApprovalCard
+                if (card != null) {
+                    ApprovalDetailSheet(
+                        card = card,
+                        busy = state.approvalBusy,
+                        onDismiss = { controller.dismissApprovalSheet() },
+                        onApprove = { action -> controller.approveInspecting(action) },
+                        onReject = { controller.rejectInspecting() },
+                    )
                 }
             }
 
-            if (showPersonaSheet) {
-                SimpleSheet(
-                    title = "Persona",
-                    options = listOf(
-                        "main" to "General personal companion",
-                        "engineer" to "Repository coding & tests",
-                        "reviewer" to "Read-only code review",
-                        "researcher" to "Web & Obsidian KB sources",
-                    ),
-                    onDismiss = { showPersonaSheet = false },
+            AuraBottomSheet(
+                visible = showSignOutConfirm,
+                onDismiss = { showSignOutConfirm = false },
+            ) {
+                ConfirmSignOutSheetContent(
+                    onCancel = { showSignOutConfirm = false },
+                    onConfirmSignOut = {
+                        showSignOutConfirm = false
+                        controller.handleRevoked()
+                    },
+                )
+            }
+
+            AuraBottomSheet(
+                visible = showPersonaSheet,
+                onDismiss = { showPersonaSheet = false },
+            ) {
+                PersonaSheetContent(
+                    activePersona = state.activePersona,
                     onPick = { p ->
                         showPersonaSheet = false
                         controller.switchPersona(p)
@@ -261,15 +372,11 @@ fun AuraAppRoot(
                 )
             }
 
-            if (showAttachSheet) {
-                SimpleSheet(
-                    title = "Attach",
-                    options = listOf(
-                        "photo" to "Photo library (vision)",
-                        "file" to "Files & PDFs (max 25 MiB)",
-                        "voice" to "Voice mode (PCM16 audio)",
-                    ),
-                    onDismiss = { showAttachSheet = false },
+            AuraBottomSheet(
+                visible = showAttachSheet,
+                onDismiss = { showAttachSheet = false },
+            ) {
+                AttachSheetContent(
                     onPick = { key ->
                         showAttachSheet = false
                         when (key) {
@@ -281,45 +388,63 @@ fun AuraAppRoot(
                 )
             }
 
-            val activeRename = renamingSession
-            if (activeRename != null) {
-                RenameSessionSheet(
-                    session = activeRename,
-                    onDismiss = { renamingSession = null },
-                    onSave = { newTitle ->
-                        renamingSession = null
-                        controller.renameSession(activeRename.id, newTitle)
-                    },
-                )
+            AuraBottomSheet(
+                visible = renamingSession != null,
+                onDismiss = { renamingSession = null },
+            ) {
+                val session = renamingSession ?: lastRenameSession
+                if (session != null) {
+                    RenameSessionSheetContent(
+                        session = session,
+                        onDismiss = { renamingSession = null },
+                        onSave = { newTitle ->
+                            renamingSession = null
+                            controller.renameSession(session.id, newTitle)
+                        },
+                    )
+                }
             }
 
-            val activeCrash = crashReport
-            if (activeCrash != null) {
-                CrashReportSheet(
-                    report = activeCrash,
-                    onCopy = {
-                        onCopyText(activeCrash)
-                        controller.showToast("Crash log copied")
-                    },
-                    onDismiss = {
-                        crashReport = null
-                        onDismissCrashReport()
-                    },
-                )
+            AuraBottomSheet(
+                visible = crashReport != null,
+                onDismiss = {
+                    crashReport = null
+                    onDismissCrashReport()
+                },
+            ) {
+                val report = crashReport ?: lastCrashReport
+                if (report != null) {
+                    CrashReportSheetContent(
+                        report = report,
+                        onCopy = {
+                            onCopyText(report)
+                            controller.showToast("Crash log copied")
+                        },
+                        onDismiss = {
+                            crashReport = null
+                            onDismissCrashReport()
+                        },
+                    )
+                }
             }
 
-            if (state.toastMessage != null) {
+            AnimatedVisibility(
+                visible = state.toastMessage != null,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 56.dp, start = 20.dp, end = 20.dp),
+                enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { -it / 2 },
+                exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { -it / 2 },
+            ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(top = 56.dp, start = 20.dp, end = 20.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(c.primaryBg)
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Text(
-                        text = state.toastMessage.orEmpty(),
+                        text = lastToastText,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                         color = c.primaryFg,
                     )
@@ -404,50 +529,139 @@ private fun SignedOutRevokedScreen(onPairAgain: () -> Unit) {
 }
 
 @Composable
-private fun SimpleSheet(
-    title: String,
-    options: List<Pair<String, String>>,
-    onDismiss: () -> Unit,
+private fun PersonaSheetContent(
+    activePersona: String,
     onPick: (String) -> Unit,
 ) {
     val c = LocalAuraColors.current
-    Box(
+    val options = listOf(
+        "main" to "General personal companion",
+        "engineer" to "Repository coding & tests",
+        "reviewer" to "Read-only code review",
+        "researcher" to "Web & Obsidian KB sources",
+    )
+
+    Column(
         modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.58f))
-            .clickable(onClick = onDismiss),
-        contentAlignment = Alignment.BottomCenter,
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .background(c.bg)
-                .border(1.dp, c.hairlineStrong, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .navigationBarsPadding()
-                .padding(20.dp)
-                .clickable(enabled = false) {},
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = c.ink)
-            options.forEach { (key, desc) ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.surface)
-                        .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
-                        .clickable { onPick(key) }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+        Text(
+            text = "Persona",
+            style = MaterialTheme.typography.titleMedium,
+            color = c.ink,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+        options.forEach { (key, desc) ->
+            val selected = activePersona.equals(key, ignoreCase = true)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(if (selected) c.surface2 else c.surface)
+                    .clickable { onPick(key) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = key.replaceFirstChar { it.uppercase() },
+                        text = if (key == "main") "Aura (Main)" else key.replaceFirstChar { it.uppercase() },
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = c.ink,
                     )
-                    Text(desc, style = MaterialTheme.typography.labelMedium, color = c.ink3)
+                    Text(
+                        text = desc,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.ink3,
+                    )
+                }
+                if (selected) {
+                    Icon(
+                        AuraIcons.Check,
+                        contentDescription = "Selected",
+                        tint = c.ink,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private data class AttachOption(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+)
+
+@Composable
+private fun AttachSheetContent(
+    onPick: (String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val options = listOf(
+        AttachOption("photo", "Photo library", "Images & screenshots (vision)", AuraIcons.Image),
+        AttachOption("file", "Files & PDFs", "Documents up to 25 MiB", AuraIcons.File),
+        AttachOption("voice", "Voice mode", "Live conversation over audio", AuraIcons.Waveform),
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Attach",
+            style = MaterialTheme.typography.titleMedium,
+            color = c.ink,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+        options.forEach { opt ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(c.surface)
+                    .clickable { onPick(opt.key) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.surface2),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = opt.icon,
+                        contentDescription = null,
+                        tint = c.ink,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = opt.title,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.ink,
+                    )
+                    Text(
+                        text = opt.subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.ink3,
+                    )
                 }
             }
         }
@@ -455,92 +669,163 @@ private fun SimpleSheet(
 }
 
 @Composable
-private fun CrashReportSheet(
+private fun ConfirmSignOutSheetContent(
+    onCancel: () -> Unit,
+    onConfirmSignOut: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.dangerBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    AuraIcons.AlertTriangle,
+                    contentDescription = null,
+                    tint = c.danger,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Text(
+                text = "Sign out & wipe cache?",
+                style = MaterialTheme.typography.titleMedium,
+                color = c.ink,
+            )
+        }
+        Text(
+            text = "This clears your local encrypted conversation cache, device credentials, and hardware unlock key. You will need to pair this device again to reconnect.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.ink2,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.surface)
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
+                    .clickable(onClick = onCancel),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Cancel", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.dangerBg)
+                    .border(1.dp, c.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onConfirmSignOut()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Sign Out & Wipe",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.danger,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrashReportSheetContent(
     report: String,
     onCopy: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val c = LocalAuraColors.current
-    Box(
+    Column(
         modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.62f))
-            .clickable(onClick = onDismiss),
-        contentAlignment = Alignment.BottomCenter,
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(
+        Text("Previous crash report", style = MaterialTheme.typography.titleMedium, color = c.danger)
+        Text(
+            text = "Copy this trace and send it to diagnose the crash.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.ink2,
+        )
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .background(c.bg)
-                .border(1.dp, c.hairlineStrong, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .navigationBarsPadding()
-                .padding(20.dp)
-                .clickable(enabled = false) {},
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .height(220.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.surface)
+                .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(12.dp),
         ) {
-            Text("Previous crash report", style = MaterialTheme.typography.titleMedium, color = c.danger)
             Text(
-                text = "Copy this trace and send it to diagnose the crash.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.ink2,
+                text = report,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                color = c.ink,
             )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(c.surface)
-                    .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
-                    .verticalScroll(rememberScrollState())
-                    .padding(12.dp),
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Dismiss", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.primaryBg)
+                    .clickable(onClick = onCopy),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = report,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                    color = c.ink,
+                    text = "Copy Trace",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.primaryFg,
                 )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.surface)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Dismiss", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.primaryBg)
-                        .clickable(onClick = onCopy),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Copy Trace",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = c.primaryFg,
-                    )
-                }
             }
         }
     }
 }
 
 @Composable
-private fun RenameSessionSheet(
+private fun RenameSessionSheetContent(
     session: SessionSummary,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
@@ -548,76 +833,69 @@ private fun RenameSessionSheet(
     val c = LocalAuraColors.current
     var text by remember(session.id) { mutableStateOf(session.title) }
     val valid = text.trim().isNotEmpty()
-    Box(
+    val submit = {
+        if (valid) onSave(text.trim())
+    }
+
+    Column(
         modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.58f))
-            .clickable(onClick = onDismiss),
-        contentAlignment = Alignment.BottomCenter,
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(
+        Text("Rename session", style = MaterialTheme.typography.titleMedium, color = c.ink)
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .background(c.bg)
-                .border(1.dp, c.hairlineStrong, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .navigationBarsPadding()
-                .padding(20.dp)
-                .clickable(enabled = false) {},
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .clip(RoundedCornerShape(12.dp))
+                .background(c.surface)
+                .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
-            Text("Rename session", style = MaterialTheme.typography.titleMedium, color = c.ink)
+            if (text.isEmpty()) {
+                Text("Enter a short title", style = MaterialTheme.typography.bodyLarge, color = c.ink3)
+            }
+            BasicTextField(
+                value = text,
+                onValueChange = { if (it.length <= 80) text = it },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.ink),
+                cursorBrush = SolidColor(c.ink),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .weight(1f)
+                    .height(44.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(c.surface)
                     .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
             ) {
-                if (text.isEmpty()) {
-                    Text("Enter a short title", style = MaterialTheme.typography.bodyLarge, color = c.ink3)
-                }
-                BasicTextField(
-                    value = text,
-                    onValueChange = { if (it.length <= 80) text = it },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.ink),
-                    cursorBrush = SolidColor(c.ink),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Text("Cancel", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (valid) c.primaryBg else c.surface2)
+                    .clickable(enabled = valid) { submit() },
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.surface)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Cancel", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (valid) c.primaryBg else c.surface2)
-                        .clickable(enabled = valid) { onSave(text.trim()) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Save",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (valid) c.primaryFg else c.ink3,
-                    )
-                }
+                Text(
+                    text = "Save",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (valid) c.primaryFg else c.ink3,
+                )
             }
         }
     }

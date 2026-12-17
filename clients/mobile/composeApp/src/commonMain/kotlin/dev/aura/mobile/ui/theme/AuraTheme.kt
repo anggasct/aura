@@ -203,6 +203,12 @@ val AuraTypography = Typography(
     ),
 )
 
+fun auraColorsFor(palette: AuraPalette, isDark: Boolean): AuraColors = when (palette) {
+    AuraPalette.MONOCHROME -> if (isDark) MonochromeDark else MonochromeLight
+    AuraPalette.STONE -> if (isDark) StoneDark else StoneLight
+    AuraPalette.PINE -> if (isDark) PineDark else PineLight
+}
+
 @Composable
 fun AuraTheme(
     palette: AuraPalette = AuraPalette.MONOCHROME,
@@ -215,11 +221,7 @@ fun AuraTheme(
         AuraThemeMode.LIGHT -> false
     }
 
-    val colors = when (palette) {
-        AuraPalette.MONOCHROME -> if (isDark) MonochromeDark else MonochromeLight
-        AuraPalette.STONE -> if (isDark) StoneDark else StoneLight
-        AuraPalette.PINE -> if (isDark) PineDark else PineLight
-    }
+    val colors = auraColorsFor(palette, isDark)
 
     val materialScheme = if (isDark) {
         darkColorScheme(
