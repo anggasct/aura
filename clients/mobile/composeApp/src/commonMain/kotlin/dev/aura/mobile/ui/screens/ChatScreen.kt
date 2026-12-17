@@ -2,16 +2,20 @@ package dev.aura.mobile.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -27,6 +31,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -85,8 +90,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.ApprovalCardView
+import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.storage.OutboxMessage
+import dev.aura.mobile.ui.components.CanvasStatusDot
+import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.components.MarkdownContent
 import dev.aura.mobile.ui.components.PlatformImagePreview
 import dev.aura.mobile.ui.components.buildLinkifiedText
@@ -96,6 +104,10 @@ import dev.aura.mobile.ui.state.AssistantSegment
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.state.ChatTimelineItem
 import dev.aura.mobile.ui.state.buildChatTimeline
+import dev.aura.mobile.ui.state.panelHudIsIndeterminate
+import dev.aura.mobile.ui.state.panelHudProgressFraction
+import dev.aura.mobile.ui.state.panelHudSubtitle
+import dev.aura.mobile.ui.state.panelsForSession
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -108,6 +120,7 @@ fun ChatScreen(
     onOpenPersonaSheet: () -> Unit,
     onNewSession: () -> Unit,
     onOpenInbox: () -> Unit,
+    onOpenCanvas: (String) -> Unit,
     onOpenAttachSheet: () -> Unit,
     onOpenVoice: () -> Unit,
     onSendMessage: (String) -> Unit,
@@ -170,6 +183,9 @@ fun ChatScreen(
             it.sessionId == state.activeSessionId &&
                 (it.state == "opening" || it.state == "pending")
         }
+    }
+    val activeCanvasPanels = remember(state.canvasPanels, state.activeSessionId) {
+        panelsForSession(state.canvasPanels, state.activeSessionId)
     }
 
     val activeSessionTitle = remember(state.sessions, state.activeSessionId) {
@@ -342,6 +358,11 @@ fun ChatScreen(
         if (state.activeSessionTainted) {
             TaintedHairlineNotice()
         }
+
+        LiveCanvasHudStrip(
+            panels = activeCanvasPanels,
+            onOpenPanel = onOpenCanvas,
+        )
 
         Box(
             modifier = Modifier
@@ -1701,6 +1722,136 @@ private fun InlineClarificationBlock(
                         otherText = ""
                     },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveCanvasHudStrip(
+    panels: List<CanvasPanel>,
+    onOpenPanel: (String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
+    var lastTopPanel by remember { mutableStateOf<CanvasPanel?>(null) }
+    var lastCount by remember { mutableIntStateOf(0) }
+    if (panels.isNotEmpty()) {
+        lastTopPanel = panels.first()
+        lastCount = panels.size
+    }
+
+    AnimatedVisibility(
+        visible = panels.isNotEmpty(),
+        enter = fadeIn(tween(180)) + expandVertically(tween(220, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(150)) + shrinkVertically(tween(180, easing = FastOutSlowInEasing)),
+    ) {
+        val topPanel = panels.firstOrNull() ?: lastTopPanel ?: return@AnimatedVisibility
+        val panelCount = if (panels.isNotEmpty()) panels.size else lastCount
+        val summary = remember(topPanel) { panelHudSubtitle(topPanel) }
+        val progressFraction = remember(topPanel) { panelHudProgressFraction(topPanel) }
+        val indeterminate = remember(topPanel) { panelHudIsIndeterminate(topPanel) }
+        val animatedProgress by animateFloatAsState(
+            targetValue = progressFraction ?: 0f,
+            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+            label = "canvas-hud-progress",
+        )
+        val shape = RoundedCornerShape(14.dp)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp)
+                .clip(shape)
+                .background(c.surface)
+                .border(1.dp, c.hairline, shape)
+                .clickable {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenPanel(topPanel.id)
+                }
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CanvasStatusDot(status = topPanel.status, sizeDp = 7.5f)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Text(
+                        text = topPanel.title.ifBlank { topPanel.kind.replaceFirstChar { it.uppercase() } },
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (summary.isNotBlank()) {
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = c.ink2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (panelCount > 1) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(c.surface2)
+                            .border(1.dp, c.hairline, RoundedCornerShape(99.dp))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "+${panelCount - 1}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = c.ink2,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = AuraIcons.ChevronRight,
+                    contentDescription = "Open Live Canvas",
+                    tint = c.ink3,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+
+            if (indeterminate) {
+                IndeterminateProgressBar(
+                    trackColor = c.surface2,
+                    fillColor = c.primaryBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                )
+            } else if (progressFraction != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(c.surface2),
+                ) {
+                    if (animatedProgress > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(animatedProgress)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(c.primaryBg),
+                        )
+                    }
+                }
             }
         }
     }

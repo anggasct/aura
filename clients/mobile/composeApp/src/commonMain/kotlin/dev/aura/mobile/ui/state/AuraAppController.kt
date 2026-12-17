@@ -18,6 +18,10 @@ import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ApprovalSettledPayload
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.BinaryAudioFrame
+import dev.aura.mobile.protocol.CanvasActionRequest
+import dev.aura.mobile.protocol.CanvasPanel
+import dev.aura.mobile.protocol.CanvasPanelDismissedPayload
+import dev.aura.mobile.protocol.CanvasPanelUpsertedPayload
 import dev.aura.mobile.protocol.ClarificationAnswerEntry
 import dev.aura.mobile.protocol.ClarificationSettledPayload
 import dev.aura.mobile.protocol.ClarificationView
@@ -97,6 +101,10 @@ data class AuraUiState(
     val clarifications: List<ClarificationView> = emptyList(),
     val inspectingApproval: ApprovalCardView? = null,
     val approvalBusy: Boolean = false,
+
+    val canvasPanels: List<CanvasPanel> = emptyList(),
+    val inspectingCanvasPanelId: String? = null,
+    val canvasBusyPanelId: String? = null,
 
     val onboardingStep: Int = 1,
     val verifiedServer: VerifiedPairingServer? = null,
@@ -542,6 +550,159 @@ class AuraAppController(
         _state.update { it.copy(inspectingApproval = null, approvalBusy = false) }
     }
 
+    fun openCanvasPanel(panelId: String? = null) {
+        _state.update { st ->
+            val targetId = panelId?.takeIf { id -> st.canvasPanels.any { it.id == id } }
+                ?: panelsForSession(st.canvasPanels, st.activeSessionId).firstOrNull()?.id
+                ?: st.canvasPanels.firstOrNull()?.id
+            st.copy(inspectingCanvasPanelId = targetId)
+        }
+    }
+
+    fun dismissCanvasSheet() {
+        _state.update { it.copy(inspectingCanvasPanelId = null) }
+    }
+
+    fun toggleCanvasChecklist(
+        panelId: String,
+        checklistId: String,
+        itemId: String,
+        checked: Boolean,
+    ) {
+        val snapshot = _state.value.canvasPanels
+        val existing = snapshot.firstOrNull { it.id == panelId } ?: return
+        val optimistic = optimisticallyToggleChecklist(existing, checklistId, itemId, checked)
+        _state.update { st ->
+            st.copy(
+                canvasPanels = st.canvasPanels.map { if (it.id == panelId) optimistic else it },
+                canvasBusyPanelId = panelId,
+            )
+        }
+        scope.launch {
+            val paired = _state.value.paired
+            if (paired == null) {
+                _state.update { st ->
+                    st.copy(
+                        canvasPanels = upsertPanel(st.canvasPanels, existing),
+                        canvasBusyPanelId = if (st.canvasBusyPanelId == panelId) null else st.canvasBusyPanelId,
+                    )
+                }
+                return@launch
+            }
+            try {
+                val resp = api.submitCanvasAction(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    panelId = panelId,
+                    req = CanvasActionRequest(
+                        actionType = "toggle_checklist",
+                        checklistId = checklistId,
+                        itemId = itemId,
+                        checked = checked,
+                        sessionId = existing.sessionId.ifBlank { _state.value.activeSessionId.ifBlank { null } },
+                    ),
+                )
+                _state.update { st ->
+                    val nextPanels = if (resp.panel != null) {
+                        upsertPanel(st.canvasPanels, resp.panel)
+                    } else {
+                        st.canvasPanels
+                    }
+                    st.copy(
+                        canvasPanels = nextPanels,
+                        canvasBusyPanelId = if (st.canvasBusyPanelId == panelId) null else st.canvasBusyPanelId,
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        canvasPanels = upsertPanel(st.canvasPanels, existing),
+                        canvasBusyPanelId = if (st.canvasBusyPanelId == panelId) null else st.canvasBusyPanelId,
+                        toastMessage = e.message ?: "Failed to update checklist",
+                    )
+                }
+            }
+        }
+    }
+
+    fun triggerCanvasPromptButton(panelId: String, buttonId: String) {
+        val existing = _state.value.canvasPanels.firstOrNull { it.id == panelId } ?: return
+        scope.launch {
+            val paired = _state.value.paired ?: return@launch
+            _state.update { it.copy(canvasBusyPanelId = panelId) }
+            try {
+                val targetSessionId = existing.sessionId.ifBlank { _state.value.activeSessionId.ifBlank { null } }
+                val resp = api.submitCanvasAction(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    panelId = panelId,
+                    req = CanvasActionRequest(
+                        actionType = "prompt",
+                        buttonId = buttonId,
+                        sessionId = targetSessionId,
+                    ),
+                )
+                _state.update { st ->
+                    val nextPanels = if (resp.panel != null) {
+                        upsertPanel(st.canvasPanels, resp.panel)
+                    } else {
+                        st.canvasPanels
+                    }
+                    val isCurrent = resp.sessionId.isNotBlank() && resp.sessionId == st.activeSessionId
+                    st.copy(
+                        canvasPanels = nextPanels,
+                        canvasBusyPanelId = if (st.canvasBusyPanelId == panelId) null else st.canvasBusyPanelId,
+                        inspectingCanvasPanelId = null,
+                        turnRunning = if (resp.submittedTurn && isCurrent) true else st.turnRunning,
+                        toastMessage = if (resp.submittedTurn) "Action sent to Aura" else "Action completed",
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        canvasBusyPanelId = if (st.canvasBusyPanelId == panelId) null else st.canvasBusyPanelId,
+                        toastMessage = e.message ?: "Canvas action failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissCanvasPanel(panelId: String) {
+        scope.launch {
+            val paired = _state.value.paired ?: return@launch
+            _state.update { it.copy(canvasBusyPanelId = panelId) }
+            try {
+                val dismissed = api.dismissCanvasPanel(paired.baseUrl, paired.credential, panelId)
+                _state.update { st ->
+                    val nextPanels = dismissPanel(
+                        panels = st.canvasPanels,
+                        panelId = panelId,
+                        version = dismissed?.version ?: 0L,
+                    )
+                    val nextInspecting = if (st.inspectingCanvasPanelId == panelId) {
+                        panelsForSession(nextPanels, st.activeSessionId).firstOrNull()?.id
+                    } else {
+                        st.inspectingCanvasPanelId
+                    }
+                    st.copy(
+                        canvasPanels = nextPanels,
+                        inspectingCanvasPanelId = nextInspecting,
+                        canvasBusyPanelId = if (st.canvasBusyPanelId == panelId) null else st.canvasBusyPanelId,
+                        toastMessage = "Panel dismissed",
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        canvasBusyPanelId = if (st.canvasBusyPanelId == panelId) null else st.canvasBusyPanelId,
+                        toastMessage = e.message ?: "Failed to dismiss panel",
+                    )
+                }
+            }
+        }
+    }
+
     fun approveInspecting(action: String = "approve") {
         val card = _state.value.inspectingApproval ?: return
         scope.launch {
@@ -862,6 +1023,9 @@ class AuraAppController(
             val personasResp = runCatching {
                 api.listPersonas(paired.baseUrl, paired.credential)
             }.getOrNull()
+            val canvasResp = runCatching {
+                api.listCanvasPanels(paired.baseUrl, paired.credential)
+            }.getOrNull()
             val resolvedPersonas = if (personasResp != null && personasResp.personas.isNotEmpty()) {
                 hasServerPersonas = true
                 normalizeServerPersonas(
@@ -875,12 +1039,24 @@ class AuraAppController(
             } else {
                 synthesizeFallbackPersonas(storedSessions, _state.value.activePersona)
             }
-            _state.update {
-                it.copy(
+            _state.update { st ->
+                val resolvedCanvas = if (canvasResp != null) {
+                    sortCanvasPanels(
+                        canvasResp.panels.filterNot { p -> p.status.equals("dismissed", ignoreCase = true) },
+                    )
+                } else {
+                    st.canvasPanels
+                }
+                val resolvedInspectingCanvas = st.inspectingCanvasPanelId?.takeIf { id ->
+                    resolvedCanvas.any { it.id == id }
+                }
+                st.copy(
                     sessions = storedSessions,
                     personas = resolvedPersonas,
                     approvals = localStore.listApprovals(),
                     clarifications = localStore.listClarifications(),
+                    canvasPanels = resolvedCanvas,
+                    inspectingCanvasPanelId = resolvedInspectingCanvas,
                 )
             }
         }
@@ -921,7 +1097,7 @@ class AuraAppController(
         }
     }
 
-    private suspend fun handleHubFrame(frame: HubFrame) {
+    internal suspend fun handleHubFrame(frame: HubFrame) {
         val paired = _state.value.paired ?: return
         when (frame.stream) {
             "chat" -> {
@@ -1076,6 +1252,52 @@ class AuraAppController(
                     }
                     if (tr != null && tr.text.isNotBlank()) {
                         _state.update { it.copy(voiceTranscriptUser = tr.text) }
+                    }
+                }
+            }
+            "canvas" -> {
+                when (frame.type) {
+                    "canvas.panel.upserted" -> {
+                        val payload = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement<CanvasPanelUpsertedPayload>(it) }.getOrNull()
+                        }
+                        if (payload != null) {
+                            _state.update { st ->
+                                val nextPanels = upsertPanel(st.canvasPanels, payload.panel)
+                                val nextInspecting = if (
+                                    st.inspectingCanvasPanelId == payload.panel.id &&
+                                    payload.panel.status.equals("dismissed", ignoreCase = true)
+                                ) {
+                                    null
+                                } else {
+                                    st.inspectingCanvasPanelId
+                                }
+                                st.copy(
+                                    canvasPanels = nextPanels,
+                                    inspectingCanvasPanelId = nextInspecting,
+                                )
+                            }
+                        }
+                    }
+                    "canvas.panel.dismissed" -> {
+                        val payload = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement<CanvasPanelDismissedPayload>(it) }.getOrNull()
+                        }
+                        if (payload != null && payload.panelId.isNotBlank()) {
+                            _state.update { st ->
+                                val nextPanels = dismissPanel(st.canvasPanels, payload.panelId, payload.version)
+                                val removed = nextPanels.none { it.id == payload.panelId }
+                                val nextInspecting = if (removed && st.inspectingCanvasPanelId == payload.panelId) {
+                                    null
+                                } else {
+                                    st.inspectingCanvasPanelId
+                                }
+                                st.copy(
+                                    canvasPanels = nextPanels,
+                                    inspectingCanvasPanelId = nextInspecting,
+                                )
+                            }
+                        }
                     }
                 }
             }

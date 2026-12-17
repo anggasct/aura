@@ -12,6 +12,11 @@ import dev.aura.mobile.protocol.ApprovalChallengeResponse
 import dev.aura.mobile.protocol.AttachmentUploadResponse
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.CancelTurnResponse
+import dev.aura.mobile.protocol.CanvasActionRequest
+import dev.aura.mobile.protocol.CanvasActionResponse
+import dev.aura.mobile.protocol.CanvasPanel
+import dev.aura.mobile.protocol.CanvasPanelEnvelope
+import dev.aura.mobile.protocol.CanvasPanelsResponse
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.ContinueSessionResponse
 import dev.aura.mobile.protocol.IdentityProof
@@ -378,6 +383,50 @@ class AuraApiClient(
             setBody(AuraWireJson.encodeToString(AnswerClarificationRequest.serializer(), request))
         }
         return decodeOrThrow(response)
+    }
+
+    suspend fun listCanvasPanels(
+        baseUrl: String,
+        credential: String,
+        sessionId: String? = null,
+    ): CanvasPanelsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/canvas/panels"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (!sessionId.isNullOrBlank()) {
+                parameter("session_id", sessionId)
+            }
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun submitCanvasAction(
+        baseUrl: String,
+        credential: String,
+        panelId: String,
+        req: CanvasActionRequest,
+    ): CanvasActionResponse {
+        require('/' !in panelId && panelId.isNotBlank()) { "invalid panel_id" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/canvas/panels/$panelId/action"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(CanvasActionRequest.serializer(), req))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun dismissCanvasPanel(
+        baseUrl: String,
+        credential: String,
+        panelId: String,
+    ): CanvasPanel? {
+        require('/' !in panelId && panelId.isNotBlank()) { "invalid panel_id" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/canvas/panels/$panelId"
+        val response = httpClient.delete(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow<CanvasPanelEnvelope>(response).panel
     }
 
     private suspend inline fun <reified T> decodeOrThrow(response: HttpResponse): T {

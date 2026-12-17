@@ -58,6 +58,7 @@ fun DrawerContent(
     state: AuraUiState,
     onNewSession: () -> Unit,
     onOpenInbox: () -> Unit,
+    onOpenCanvas: () -> Unit,
     onOpenPersonaPicker: () -> Unit,
     onSelectSession: (SessionSummary) -> Unit,
     onRenameSession: (SessionSummary) -> Unit,
@@ -178,6 +179,41 @@ fun DrawerContent(
                     text = "${state.openApprovalsCount} open",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = c.warn,
+                )
+            }
+        }
+
+        if (state.canvasPanels.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenCanvas)
+                    .padding(horizontal = 10.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = AuraIcons.Layers,
+                        contentDescription = null,
+                        tint = c.ink2,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Live Canvas",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = c.ink,
+                    )
+                }
+                Text(
+                    text = "${state.canvasPanels.size} active",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.ok,
                 )
             }
         }
