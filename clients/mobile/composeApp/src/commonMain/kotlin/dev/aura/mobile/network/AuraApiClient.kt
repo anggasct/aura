@@ -21,6 +21,7 @@ import dev.aura.mobile.protocol.ListSessionsResponse
 import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.PairRedeemResponse
 import dev.aura.mobile.protocol.PairStatusResponse
+import dev.aura.mobile.protocol.PersonasResponse
 import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.PushRegistrationResponse
 import dev.aura.mobile.protocol.ResolveApprovalRequest
@@ -142,6 +143,14 @@ class AuraApiClient(
         if (!response.status.isSuccess()) {
             throwParsedError(response)
         }
+    }
+
+    suspend fun listPersonas(baseUrl: String, credential: String): PersonasResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/personas"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
     }
 
     suspend fun listSessions(

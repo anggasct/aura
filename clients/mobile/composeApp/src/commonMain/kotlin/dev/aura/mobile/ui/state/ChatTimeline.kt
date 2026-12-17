@@ -1,0 +1,212 @@
+package dev.aura.mobile.ui.state
+
+import dev.aura.mobile.protocol.TurnEvent
+import dev.aura.mobile.protocol.TurnEventExtractor
+
+data class CompletedToolCall(
+    val name: String,
+    val count: Int = 1,
+)
+
+sealed interface AssistantSegment {
+    data class Text(
+        val markdown: String,
+        val isPrelude: Boolean = false,
+    ) : AssistantSegment
+
+    data class Images(
+        val artifactIds: List<String>,
+    ) : AssistantSegment
+
+    data class ToolsSummary(
+        val tools: List<CompletedToolCall>,
+        val totalCalls: Int,
+    ) : AssistantSegment
+}
+
+sealed interface ChatTimelineItem {
+    val key: String
+
+    data class UserMessage(
+        override val key: String,
+        val text: String,
+        val imageArtifactIds: List<String>,
+    ) : ChatTimelineItem
+
+    data class AssistantTurn(
+        override val key: String,
+        val segments: List<AssistantSegment>,
+        val copyableText: String,
+        val retryPrompt: String?,
+    ) : ChatTimelineItem
+
+    data class FailureNotice(
+        override val key: String,
+        val detail: String,
+        val retryPrompt: String?,
+    ) : ChatTimelineItem
+}
+
+fun formatToolDisplayName(raw: String): String {
+    val clean = raw.trim()
+    return if (clean.startsWith("aura_") && clean.length > 5) {
+        clean.removePrefix("aura_")
+    } else {
+        clean
+    }
+}
+
+fun buildChatTimeline(events: List<TurnEvent>): List<ChatTimelineItem> {
+    if (events.isEmpty()) return emptyList()
+
+    val timeline = mutableListOf<ChatTimelineItem>()
+    var lastUserPrompt: String? = null
+
+    var activeAssistantKey: String? = null
+    var activeRetryPrompt: String? = null
+    val activeSegments = mutableListOf<AssistantSegment>()
+    val pendingToolNames = mutableListOf<String>()
+    val unmatchedToolCalls = mutableListOf<String>()
+
+    fun flushToolBatch() {
+        if (pendingToolNames.isEmpty()) return
+        val counts = LinkedHashMap<String, Int>()
+        for (rawName in pendingToolNames) {
+            val formatted = formatToolDisplayName(rawName)
+            if (formatted.isNotEmpty()) {
+                counts[formatted] = (counts[formatted] ?: 0) + 1
+            }
+        }
+        val totalCalls = counts.values.sum()
+        if (totalCalls > 0) {
+            val summaries = counts.map { (name, count) -> CompletedToolCall(name = name, count = count) }
+            activeSegments.add(AssistantSegment.ToolsSummary(tools = summaries, totalCalls = totalCalls))
+        }
+        pendingToolNames.clear()
+        unmatchedToolCalls.clear()
+    }
+
+    fun flushAssistantTurn() {
+        flushToolBatch()
+        val key = activeAssistantKey
+        if (key != null && activeSegments.isNotEmpty()) {
+            val lastTextIndex = activeSegments.indexOfLast { it is AssistantSegment.Text }
+            val normalized = activeSegments.mapIndexed { idx, segment ->
+                if (segment is AssistantSegment.Text && idx < lastTextIndex) {
+                    val hasToolsAfter = activeSegments.subList(idx + 1, lastTextIndex).any {
+                        it is AssistantSegment.ToolsSummary
+                    }
+                    if (hasToolsAfter) segment.copy(isPrelude = true) else segment
+                } else {
+                    segment
+                }
+            }
+            val primaryTexts = normalized
+                .filterIsInstance<AssistantSegment.Text>()
+                .filterNot { it.isPrelude }
+                .map { it.markdown }
+            val allTexts = normalized
+                .filterIsInstance<AssistantSegment.Text>()
+                .map { it.markdown }
+            val copyable = (if (primaryTexts.isNotEmpty()) primaryTexts else allTexts)
+                .joinToString("\n\n")
+                .trim()
+
+            timeline.add(
+                ChatTimelineItem.AssistantTurn(
+                    key = key,
+                    segments = normalized,
+                    copyableText = copyable,
+                    retryPrompt = activeRetryPrompt,
+                ),
+            )
+        }
+        activeAssistantKey = null
+        activeRetryPrompt = null
+        activeSegments.clear()
+        pendingToolNames.clear()
+        unmatchedToolCalls.clear()
+    }
+
+    fun ensureAssistantTurn(key: String) {
+        if (activeAssistantKey == null) {
+            activeAssistantKey = key
+            activeRetryPrompt = lastUserPrompt
+        }
+    }
+
+    events.forEachIndexed { idx, ev ->
+        val evKey = "${ev.sessionId}:${ev.sequence}:${ev.id}:$idx"
+
+        if (TurnEventExtractor.isTurnFailed(ev)) {
+            flushAssistantTurn()
+            timeline.add(
+                ChatTimelineItem.FailureNotice(
+                    key = "fail:$evKey",
+                    detail = TurnEventExtractor.extractFailureDetail(ev),
+                    retryPrompt = lastUserPrompt,
+                ),
+            )
+            return@forEachIndexed
+        }
+
+        val text = TurnEventExtractor.extractText(ev).trim()
+        val images = TurnEventExtractor.extractImageArtifactIds(ev)
+        val isUser = TurnEventExtractor.isUser(ev)
+
+        if (isUser && (text.isNotBlank() || images.isNotEmpty())) {
+            flushAssistantTurn()
+            timeline.add(
+                ChatTimelineItem.UserMessage(
+                    key = "usr:$evKey",
+                    text = text,
+                    imageArtifactIds = images,
+                ),
+            )
+            if (text.isNotBlank()) {
+                lastUserPrompt = text
+            }
+            return@forEachIndexed
+        }
+
+        val toolCalls = TurnEventExtractor.extractToolCalls(ev)
+        val toolResponses = TurnEventExtractor.extractToolResponses(ev)
+
+        if (text.isBlank() && images.isEmpty() && toolCalls.isEmpty() && toolResponses.isEmpty()) {
+            return@forEachIndexed
+        }
+
+        ensureAssistantTurn("ast:$evKey")
+
+        if (text.isNotBlank()) {
+            flushToolBatch()
+            activeSegments.add(AssistantSegment.Text(markdown = text, isPrelude = false))
+        }
+
+        if (images.isNotEmpty()) {
+            flushToolBatch()
+            activeSegments.add(AssistantSegment.Images(artifactIds = images))
+        }
+
+        if (toolCalls.isNotEmpty()) {
+            for (name in toolCalls) {
+                pendingToolNames.add(name)
+                unmatchedToolCalls.add(name)
+            }
+        }
+
+        if (toolResponses.isNotEmpty()) {
+            for (name in toolResponses) {
+                val matchIdx = unmatchedToolCalls.indexOfFirst { it.equals(name, ignoreCase = true) }
+                if (matchIdx >= 0) {
+                    unmatchedToolCalls.removeAt(matchIdx)
+                } else {
+                    pendingToolNames.add(name)
+                }
+            }
+        }
+    }
+
+    flushAssistantTurn()
+    return timeline
+}

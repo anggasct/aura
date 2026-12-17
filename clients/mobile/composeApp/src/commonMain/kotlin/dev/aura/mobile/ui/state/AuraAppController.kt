@@ -23,6 +23,7 @@ import dev.aura.mobile.protocol.ClarificationSettledPayload
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.HubFrame
 import dev.aura.mobile.protocol.NativeSessionId
+import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.SessionUpdatedPayload
@@ -76,6 +77,8 @@ data class AuraUiState(
     val themeMode: AuraThemeMode = AuraThemeMode.SYSTEM,
 
     val activePersona: String = "main",
+    val personas: List<PersonaSummary> = emptyList(),
+    val recentPersonaIds: List<String> = emptyList(),
     val activeSessionId: String = "",
     val activeSessionOrigin: String = "app",
     val activeSessionTainted: Boolean = false,
@@ -112,6 +115,12 @@ data class AuraUiState(
 
     val isReadOnlyCrossChannel: Boolean
         get() = activeSessionOrigin.isNotBlank() && activeSessionOrigin != "app"
+
+    val activePersonaSummary: PersonaSummary?
+        get() = personas.firstOrNull { it.id.equals(activePersona, ignoreCase = true) }
+
+    val activePersonaDisplayName: String
+        get() = activePersonaSummary?.displayName() ?: defaultPersonaDisplayName(activePersona)
 }
 
 class AuraAppController(
@@ -130,6 +139,7 @@ class AuraAppController(
 ) {
     private val _state = MutableStateFlow(AuraUiState())
     val state: StateFlow<AuraUiState> = _state.asStateFlow()
+    private var hasServerPersonas: Boolean = false
 
     init {
         scope.launch {
@@ -161,11 +171,13 @@ class AuraAppController(
 
             val cachedSessions = localStore.listSessions()
             val firstSession = cachedSessions.firstOrNull()
-            val activeId = firstSession?.id ?: NativeSessionId.generate("main")
+            val activePersonaId = firstSession?.agentId?.ifBlank { "main" } ?: "main"
+            val activeId = firstSession?.id ?: NativeSessionId.generate(activePersonaId)
             val cachedEvents = localStore.listEvents(activeId)
             val cachedOutbox = localStore.listOutboxForSession(activeId)
             val cachedApprovals = localStore.listApprovals()
             val cachedClarifications = localStore.listClarifications()
+            val fallbackPersonas = synthesizeFallbackPersonas(cachedSessions, activePersonaId)
 
             _state.update {
                 it.copy(
@@ -174,7 +186,8 @@ class AuraAppController(
                     paired = paired,
                     palette = paired.palette,
                     themeMode = paired.themeMode,
-                    activePersona = firstSession?.agentId ?: "main",
+                    activePersona = activePersonaId,
+                    personas = it.personas.ifEmpty { fallbackPersonas },
                     activeSessionId = activeId,
                     activeSessionOrigin = firstSession?.origin?.ifBlank { "app" } ?: "app",
                     activeSessionTainted = firstSession?.tainted ?: false,
@@ -301,10 +314,16 @@ class AuraAppController(
     }
 
     fun switchPersona(agentId: String) {
-        val newSession = NativeSessionId.generate(agentId)
-        _state.update {
-            it.copy(
-                activePersona = agentId,
+        val cleanId = agentId.trim().ifEmpty { "main" }
+        val newSession = NativeSessionId.generate(cleanId)
+        _state.update { st ->
+            val displayName = st.personas
+                .firstOrNull { it.id.equals(cleanId, ignoreCase = true) }
+                ?.displayName()
+                ?: defaultPersonaDisplayName(cleanId)
+            st.copy(
+                activePersona = cleanId,
+                recentPersonaIds = recordRecentPersona(st.recentPersonaIds, cleanId),
                 activeSessionId = newSession,
                 activeSessionOrigin = "app",
                 activeSessionTainted = false,
@@ -313,7 +332,7 @@ class AuraAppController(
                 streamingBuffer = "",
                 activeToolSteps = emptyList(),
                 turnRunning = false,
-                toastMessage = "Persona: $agentId",
+                toastMessage = "Persona: $displayName",
             )
         }
     }
@@ -780,6 +799,7 @@ class AuraAppController(
     fun handleRevoked() {
         scope.launch {
             revocationCoordinator.wipeOnRevocation()
+            hasServerPersonas = false
             _state.update {
                 AuraUiState(
                     route = AppRoute.SIGNED_OUT_REVOKED,
@@ -838,9 +858,27 @@ class AuraAppController(
             localStore.replaceOpenApprovals(approvals)
             val clarifications = api.listClarifications(paired.baseUrl, paired.credential).clarifications
             localStore.replaceOpenClarifications(clarifications)
+            val storedSessions = localStore.listSessions()
+            val personasResp = runCatching {
+                api.listPersonas(paired.baseUrl, paired.credential)
+            }.getOrNull()
+            val resolvedPersonas = if (personasResp != null && personasResp.personas.isNotEmpty()) {
+                hasServerPersonas = true
+                normalizeServerPersonas(
+                    personas = personasResp.personas,
+                    defaultAgentId = personasResp.defaultAgentId,
+                    sessions = storedSessions,
+                    activePersona = _state.value.activePersona,
+                )
+            } else if (hasServerPersonas && _state.value.personas.isNotEmpty()) {
+                _state.value.personas
+            } else {
+                synthesizeFallbackPersonas(storedSessions, _state.value.activePersona)
+            }
             _state.update {
                 it.copy(
-                    sessions = localStore.listSessions(),
+                    sessions = storedSessions,
+                    personas = resolvedPersonas,
                     approvals = localStore.listApprovals(),
                     clarifications = localStore.listClarifications(),
                 )

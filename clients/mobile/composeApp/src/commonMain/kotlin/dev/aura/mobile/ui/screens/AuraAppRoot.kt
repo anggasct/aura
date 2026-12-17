@@ -21,10 +21,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -55,9 +59,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.protocol.ApprovalCardView
+import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.ui.components.AuraBottomSheet
 import dev.aura.mobile.ui.components.PlatformBackHandler
@@ -65,6 +71,10 @@ import dev.aura.mobile.ui.components.PlatformSystemBarEffect
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
+import dev.aura.mobile.ui.state.displayName
+import dev.aura.mobile.ui.state.filterPersonas
+import dev.aura.mobile.ui.state.monogramLetter
+import dev.aura.mobile.ui.state.orderPersonas
 import dev.aura.mobile.ui.theme.AuraTheme
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import kotlinx.coroutines.delay
@@ -277,9 +287,9 @@ fun AuraAppRoot(
                                             scope.launch { drawerState.close() }
                                             controller.navigate(AppRoute.INBOX)
                                         },
-                                        onSelectPersona = { p ->
+                                        onOpenPersonaPicker = {
                                             scope.launch { drawerState.close() }
-                                            controller.switchPersona(p)
+                                            showPersonaSheet = true
                                         },
                                         onSelectSession = { s ->
                                             scope.launch { drawerState.close() }
@@ -363,8 +373,11 @@ fun AuraAppRoot(
                 visible = showPersonaSheet,
                 onDismiss = { showPersonaSheet = false },
             ) {
-                PersonaSheetContent(
+                PersonaPickerSheetContent(
+                    visible = showPersonaSheet,
+                    personas = state.personas,
                     activePersona = state.activePersona,
+                    recentPersonaIds = state.recentPersonaIds,
                     onPick = { p ->
                         showPersonaSheet = false
                         controller.switchPersona(p)
@@ -529,64 +542,200 @@ private fun SignedOutRevokedScreen(onPairAgain: () -> Unit) {
 }
 
 @Composable
-private fun PersonaSheetContent(
+private fun PersonaPickerSheetContent(
+    visible: Boolean,
+    personas: List<PersonaSummary>,
     activePersona: String,
+    recentPersonaIds: List<String>,
     onPick: (String) -> Unit,
 ) {
     val c = LocalAuraColors.current
-    val options = listOf(
-        "main" to "General personal companion",
-        "engineer" to "Repository coding & tests",
-        "reviewer" to "Read-only code review",
-        "researcher" to "Web & Obsidian KB sources",
-    )
+    var searchQuery by remember { mutableStateOf("") }
+
+    LaunchedEffect(visible) {
+        if (!visible) searchQuery = ""
+    }
+
+    val ordered = remember(personas, recentPersonaIds) {
+        orderPersonas(personas, recentPersonaIds)
+    }
+    val filtered = remember(ordered, searchQuery) {
+        filterPersonas(ordered, searchQuery)
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = "Persona",
-            style = MaterialTheme.typography.titleMedium,
-            color = c.ink,
-            modifier = Modifier.padding(bottom = 4.dp),
-        )
-        options.forEach { (key, desc) ->
-            val selected = activePersona.equals(key, ignoreCase = true)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Switch Persona",
+                style = MaterialTheme.typography.titleMedium,
+                color = c.ink,
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(c.surface)
+                    .border(1.dp, c.hairline, RoundedCornerShape(99.dp))
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = "${ordered.size} available",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = c.ink3,
+                )
+            }
+        }
+
+        if (ordered.size > 4) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(if (selected) c.surface2 else c.surface)
-                    .clickable { onPick(key) }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.surface)
+                    .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = if (key == "main") "Aura (Main)" else key.replaceFirstChar { it.uppercase() },
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = c.ink,
-                    )
-                    Text(
-                        text = desc,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.ink3,
+                Icon(
+                    imageVector = AuraIcons.Search,
+                    contentDescription = null,
+                    tint = c.ink3,
+                    modifier = Modifier.size(15.dp),
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Filter personas",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.ink3,
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink),
+                        cursorBrush = SolidColor(c.ink),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                if (selected) {
-                    Icon(
-                        AuraIcons.Check,
-                        contentDescription = "Selected",
-                        tint = c.ink,
-                        modifier = Modifier.size(17.dp),
+                if (searchQuery.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(c.surface2)
+                            .clickable { searchQuery = "" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = AuraIcons.Close,
+                            contentDescription = "Clear search",
+                            tint = c.ink2,
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (filtered.isEmpty()) {
+                item(key = "no-personas") {
+                    Text(
+                        text = "No matching personas.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.ink3,
+                        modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
                     )
+                }
+            } else {
+                items(items = filtered, key = { it.id.lowercase() }) { persona ->
+                    val selected = activePersona.equals(persona.id, ignoreCase = true)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(if (selected) c.surface2 else c.surface)
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) c.hairlineStrong else c.hairline,
+                                shape = RoundedCornerShape(13.dp),
+                            )
+                            .clickable { onPick(persona.id) }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) c.primaryBg else c.surface2),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = persona.monogramLetter(),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (selected) c.primaryFg else c.ink,
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = persona.displayName(),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (persona.isDefault) {
+                                    Text(
+                                        text = "Default",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                                        color = c.ink3,
+                                    )
+                                }
+                            }
+                            if (persona.description.isNotBlank()) {
+                                Text(
+                                    text = persona.description,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.ink3,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (selected) {
+                            Icon(
+                                imageVector = AuraIcons.Check,
+                                contentDescription = "Selected",
+                                tint = c.ink,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

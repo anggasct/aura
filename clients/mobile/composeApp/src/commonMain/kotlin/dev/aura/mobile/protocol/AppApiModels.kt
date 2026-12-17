@@ -125,6 +125,21 @@ data class ListSessionsResponse(
 )
 
 @Serializable
+data class PersonaSummary(
+    val id: String,
+    val name: String = "",
+    val description: String = "",
+    @SerialName("is_default") val isDefault: Boolean = false,
+    @SerialName("model_route") val modelRoute: String = "",
+)
+
+@Serializable
+data class PersonasResponse(
+    @SerialName("default_agent_id") val defaultAgentId: String = "main",
+    val personas: List<PersonaSummary> = emptyList(),
+)
+
+@Serializable
 data class TurnEvent(
     @SerialName("ID") val id: String = "",
     @SerialName("SessionID") val sessionId: String = "",
