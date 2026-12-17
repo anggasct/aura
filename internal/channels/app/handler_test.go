@@ -169,6 +169,11 @@ type testRig struct {
 
 func newTestRig(t *testing.T) *testRig {
 	t.Helper()
+	return newTestRigWithPersonas(t, nil)
+}
+
+func newTestRigWithPersonas(t *testing.T, personas appchannel.PersonaLookup) *testRig {
+	t.Helper()
 	ctx := t.Context()
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "app.db")
@@ -216,6 +221,7 @@ func newTestRig(t *testing.T) *testRig {
 		Store:            store,
 		Sessions:         &testSessionStore{db: db, ss: turnstore.NewSessionService(db), ts: turnstore.NewTurnStore(db)},
 		Turns:            turns,
+		Personas:         personas,
 		Hub:              hub,
 		ApprovalCards:    approvalStore,
 		ApprovalResolver: resolver,

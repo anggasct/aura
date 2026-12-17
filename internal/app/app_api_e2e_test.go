@@ -19,6 +19,7 @@ import (
 	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/devices"
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
@@ -51,6 +52,15 @@ type e2ePersonaLookup struct{}
 
 func (e2ePersonaLookup) HasAgent(id string) bool { return id == "main" }
 func (e2ePersonaLookup) DefaultAgentID() string  { return "main" }
+func (e2ePersonaLookup) ListPersonas() []appchannel.PersonaSummary {
+	return []appchannel.PersonaSummary{{
+		ID:          "main",
+		Name:        "Aura",
+		Description: "Default assistant",
+		IsDefault:   true,
+		ModelRoute:  "primary",
+	}}
+}
 
 type e2eFailingPushSender struct {
 	mu    sync.Mutex
@@ -456,6 +466,24 @@ func TestAppAPIEndToEndLifecycle(t *testing.T) {
 		t.Fatalf("expected both sessions in list: %s", listResp.Body)
 	}
 
+	personasResp := doE2EJSON(t, client, http.MethodGet, ts.URL+"/v1/app/personas", pollBody.Credential, nil)
+	if personasResp.Status != http.StatusOK {
+		t.Fatalf("list personas status = %d, body = %s", personasResp.Status, personasResp.Body)
+	}
+	var personasBody struct {
+		DefaultAgentID string                      `json:"default_agent_id"`
+		Personas       []appchannel.PersonaSummary `json:"personas"`
+	}
+	if err := json.Unmarshal(personasResp.Body, &personasBody); err != nil {
+		t.Fatalf("unmarshal personas: %v", err)
+	}
+	if personasBody.DefaultAgentID != "main" {
+		t.Fatalf("default_agent_id = %q, want main", personasBody.DefaultAgentID)
+	}
+	if len(personasBody.Personas) != 1 || personasBody.Personas[0].ID != "main" || personasBody.Personas[0].Name != "Aura" || !personasBody.Personas[0].IsDefault || personasBody.Personas[0].ModelRoute != "primary" {
+		t.Fatalf("unexpected personas response: %+v", personasBody.Personas)
+	}
+
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/v1/app/realtime"
 	conn, wsResp, err := websocket.Dial(t.Context(), wsURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + pollBody.Credential}},
@@ -635,4 +663,71 @@ type fallbackFunc func(ctx context.Context, eventType, refID, priority string) e
 
 func (f fallbackFunc) NotifyOwnerFallback(ctx context.Context, eventType, refID, priority string) error {
 	return f(ctx, eventType, refID, priority)
+}
+
+func TestAppAPIPersonaLookupListPersonas(t *testing.T) {
+	t.Parallel()
+	nilLookup := &appPersonaLookup{}
+	nilList := nilLookup.ListPersonas()
+	if len(nilList) != 1 || nilList[0].ID != auraagent.DefaultID || nilList[0].Name != auraagent.DefaultName || !nilList[0].IsDefault {
+		t.Fatalf("nil registry personas = %+v", nilList)
+	}
+
+	reg, err := auraagent.Build([]auraagent.Persona{
+		{
+			ID:           "zebra",
+			Name:         "Zebra Helper",
+			Description:  "  Handles zebra tasks  ",
+			Instructions: "Help with zebra tasks.",
+			ModelRoute:   "secondary",
+		},
+		{
+			ID:           "analyst",
+			Description:  "  Deep analysis  ",
+			Instructions: "Perform deep analysis.",
+			ModelRoute:   "primary",
+		},
+	}, nil, nil, []string{"primary", "secondary"}, "")
+	if err != nil {
+		t.Fatalf("agent.Build: %v", err)
+	}
+	lookup := &appPersonaLookup{registry: reg}
+	got := lookup.ListPersonas()
+	if len(got) < 3 {
+		t.Fatalf("expected at least 3 personas, got %+v", got)
+	}
+	if got[0].ID != auraagent.DefaultID || !got[0].IsDefault || got[0].Name != auraagent.DefaultName {
+		t.Fatalf("first persona must be default main, got %+v", got[0])
+	}
+	var foundAnalyst, foundZebra bool
+	for i := 1; i < len(got); i++ {
+		if got[i].IsDefault {
+			t.Fatalf("non-first persona marked default: %+v", got[i])
+		}
+		if i > 1 {
+			prevName := strings.ToLower(got[i-1].Name)
+			curName := strings.ToLower(got[i].Name)
+			if prevName > curName || (prevName == curName && got[i-1].ID > got[i].ID) {
+				t.Fatalf("personas out of order at %d: %+v before %+v", i, got[i-1], got[i])
+			}
+		}
+		switch got[i].ID {
+		case "analyst":
+			foundAnalyst = true
+			if got[i].Name != "analyst" || got[i].Description != "Deep analysis" || got[i].ModelRoute != "primary" {
+				t.Fatalf("unexpected analyst persona: %+v", got[i])
+			}
+		case "zebra":
+			foundZebra = true
+			if got[i].Name != "Zebra Helper" || got[i].Description != "Handles zebra tasks" || got[i].ModelRoute != "secondary" {
+				t.Fatalf("unexpected zebra persona: %+v", got[i])
+			}
+		}
+	}
+	if !foundAnalyst || !foundZebra {
+		t.Fatalf("missing custom personas in %+v", got)
+	}
+	if got := capitalizePersonaID("analyst"); got != "Analyst" {
+		t.Fatalf("capitalizePersonaID(analyst) = %q, want Analyst", got)
+	}
 }
