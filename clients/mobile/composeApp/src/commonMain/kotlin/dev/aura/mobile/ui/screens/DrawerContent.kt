@@ -49,6 +49,7 @@ fun DrawerContent(
     onOpenInbox: () -> Unit,
     onSelectPersona: (String) -> Unit,
     onSelectSession: (SessionSummary) -> Unit,
+    onRenameSession: (SessionSummary) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val c = LocalAuraColors.current
@@ -59,7 +60,8 @@ fun DrawerContent(
             state.sessions
         } else {
             state.sessions.filter {
-                it.id.lowercase().contains(q) ||
+                it.title.lowercase().contains(q) ||
+                    it.id.lowercase().contains(q) ||
                     it.agentId.lowercase().contains(q) ||
                     it.origin.lowercase().contains(q)
             }
@@ -187,35 +189,52 @@ fun DrawerContent(
         ) {
             items(items = filtered, key = { it.id }) { session ->
                 val isCurrent = session.id == state.activeSessionId
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (isCurrent) c.surface2 else c.bg)
                         .clickable { onSelectSession(session) }
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                        .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = sessionDisplayTitle(session),
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = c.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
-                            text = session.origin.ifBlank { "app" }.replaceFirstChar { it.uppercase() },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.ink3,
+                            text = sessionDisplayTitle(session),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = session.agentId,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.ink3,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = session.origin.ifBlank { "app" }.replaceFirstChar { it.uppercase() },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.ink3,
+                            )
+                            Text(
+                                text = session.agentId,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.ink3,
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { onRenameSession(session) },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            AuraIcons.EditNew,
+                            contentDescription = "Rename session",
+                            tint = c.ink3,
+                            modifier = Modifier.size(14.dp),
                         )
                     }
                 }
@@ -249,6 +268,7 @@ fun DrawerContent(
 }
 
 private fun sessionDisplayTitle(session: SessionSummary): String {
+    if (session.title.isNotBlank()) return session.title
     val tail = session.id.substringAfterLast('/')
     return "${session.agentId} · ${tail.take(16)}"
 }

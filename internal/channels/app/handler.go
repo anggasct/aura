@@ -41,6 +41,7 @@ type SessionStore interface {
 	LatestSessionSequence(ctx context.Context, sessionID string) (uint64, error)
 	ForkSession(ctx context.Context, req *turnstore.ForkRequest) (*turnstore.ForkResult, error)
 	SetSessionDeliveryMode(ctx context.Context, sessionID string, mode turn.DeliveryMode) error
+	SetSessionTitle(ctx context.Context, sessionID, title string, manual bool) (updated bool, saved string, err error)
 }
 
 type SubmitResult struct {
@@ -512,6 +513,9 @@ func (h *Handler) routeSessions(w http.ResponseWriter, r *http.Request, dev *app
 	case strings.HasSuffix(tail, "/mode") && r.Method == http.MethodPatch:
 		sessionID := strings.TrimSuffix(tail, "/mode")
 		h.handleSetSessionMode(w, r, dev, sessionID)
+	case strings.HasSuffix(tail, "/title") && r.Method == http.MethodPatch:
+		sessionID := strings.TrimSuffix(tail, "/title")
+		h.handleSetSessionTitle(w, r, dev, sessionID)
 	case strings.HasSuffix(tail, "/cancel") && r.Method == http.MethodPost:
 		sessionID := strings.TrimSuffix(tail, "/cancel")
 		h.handleCancelSession(w, r, dev, sessionID)
@@ -566,6 +570,70 @@ func (h *Handler) handleSetSessionMode(w http.ResponseWriter, r *http.Request, d
 		SessionOverride: parsed,
 		DefaultMode:     h.defaultDeliveryMode,
 		Updated:         true,
+	})
+}
+
+func (h *Handler) handleSetSessionTitle(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
+	if h.sessions == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
+		return
+	}
+	if turn.IsReservedSessionID(sessionID) {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "internal run sessions do not support title updates")
+		return
+	}
+	var body struct {
+		Title string `json:"title"`
+	}
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	if turnstore.SanitizeSessionTitle(body.Title) == "" {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "title must not be empty")
+		return
+	}
+	sess, err := h.sessions.Get(r.Context(), sessionID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if sess.OwnerID != dev.OwnerID {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "session access denied")
+		return
+	}
+	_, saved, err := h.sessions.SetSessionTitle(r.Context(), sess.ID, body.Title, true)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if h.hub != nil {
+		if raw, mErr := json.Marshal(struct {
+			SessionID   string `json:"session_id"`
+			Title       string `json:"title"`
+			TitleLocked bool   `json:"title_locked"`
+		}{
+			SessionID:   sess.ID,
+			Title:       saved,
+			TitleLocked: true,
+		}); mErr == nil {
+			h.hub.Publish(dev.OwnerID, &turn.HubFrame{
+				Stream:    turn.HubStreamChat,
+				Type:      "session.updated",
+				SessionID: sess.ID,
+				Payload:   raw,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		SessionID   string `json:"session_id"`
+		Title       string `json:"title"`
+		TitleLocked bool   `json:"title_locked"`
+		Updated     bool   `json:"updated"`
+	}{
+		SessionID:   sess.ID,
+		Title:       saved,
+		TitleLocked: true,
+		Updated:     true,
 	})
 }
 

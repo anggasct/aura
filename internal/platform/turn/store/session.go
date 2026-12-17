@@ -93,9 +93,14 @@ func createSession(ctx context.Context, q sqlite.Querier, sess *turn.Session) er
 	if !turn.IsValidSessionDeliveryMode(mode) {
 		return fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("invalid session delivery mode %q", mode))
 	}
+	title := SanitizeSessionTitle(sess.Title)
+	titleLocked := 0
+	if sess.TitleLocked && title != "" {
+		titleLocked = 1
+	}
 	_, err := q.ExecContext(ctx,
-		`INSERT INTO session (id, owner_id, agent_id, origin, delivery_mode, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		sess.ID, sess.OwnerID, agentID, origin, string(mode), string(metadata), sqlite.FormatTime(sess.CreatedAt), sqlite.FormatTime(sess.UpdatedAt),
+		`INSERT INTO session (id, owner_id, agent_id, origin, delivery_mode, title, title_locked, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sess.ID, sess.OwnerID, agentID, origin, string(mode), title, titleLocked, string(metadata), sqlite.FormatTime(sess.CreatedAt), sqlite.FormatTime(sess.UpdatedAt),
 	)
 	if err != nil {
 		if isConstraintUnique(err) {
@@ -112,13 +117,15 @@ func createSession(ctx context.Context, q sqlite.Querier, sess *turn.Session) er
 func (s *sqliteSessionService) Get(ctx context.Context, id string) (turn.Session, error) {
 	var sess turn.Session
 	var deliveryMode, metadata, createdAt, updatedAt string
+	var titleLocked int
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
-		`SELECT id, owner_id, agent_id, origin, delivery_mode, metadata_json, created_at, updated_at FROM session WHERE id = ?`, id,
-	).Scan(&sess.ID, &sess.OwnerID, &sess.AgentID, &sess.Origin, &deliveryMode, &metadata, &createdAt, &updatedAt)
+		`SELECT id, owner_id, agent_id, origin, delivery_mode, title, title_locked, metadata_json, created_at, updated_at FROM session WHERE id = ?`, id,
+	).Scan(&sess.ID, &sess.OwnerID, &sess.AgentID, &sess.Origin, &deliveryMode, &sess.Title, &titleLocked, &metadata, &createdAt, &updatedAt)
 	if err != nil {
 		return turn.Session{}, classify(fmt.Errorf("get session %s: %w", id, err))
 	}
 	sess.DeliveryMode = turn.DeliveryMode(deliveryMode)
+	sess.TitleLocked = titleLocked != 0
 	sess.Metadata = json.RawMessage(metadata)
 	if sess.CreatedAt, err = time.Parse(time.RFC3339Nano, createdAt); err != nil {
 		return turn.Session{}, fmt.Errorf("parse created_at for session %s: %w", id, err)

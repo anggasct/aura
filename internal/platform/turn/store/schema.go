@@ -111,6 +111,13 @@ const turnMessageEventKindStepSQL = `
 UPDATE runtime_event SET kind = 'turn.message' WHERE kind = 'adk_event';
 `
 
+const sessionTitleStepVersion = 82
+
+const sessionTitleStepSQL = `
+ALTER TABLE session ADD COLUMN title TEXT NOT NULL DEFAULT '';
+ALTER TABLE session ADD COLUMN title_locked INTEGER NOT NULL DEFAULT 0 CHECK (title_locked IN (0, 1));
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "turn",
@@ -121,6 +128,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: sessionOriginStepVersion, SQL: sessionOriginStepSQL},
 			{Version: sessionDeliveryModeStepVersion, SQL: sessionDeliveryModeStepSQL},
 			{Version: turnMessageEventKindStepVersion, SQL: turnMessageEventKindStepSQL},
+			{Version: sessionTitleStepVersion, SQL: sessionTitleStepSQL},
 		},
 	}
 }

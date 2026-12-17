@@ -171,7 +171,11 @@ func TestTurnMessageEventKindMigration(t *testing.T) {
 	if err := sqlite.Migrate(ctx, db, preMigrations); err != nil {
 		t.Fatalf("pre Migrate: %v", err)
 	}
-	mustCreateSession(t, db, "session-mig")
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO session (id, owner_id, agent_id, origin, delivery_mode, metadata_json, created_at, updated_at)
+		 VALUES ('session-mig', 'owner-1', 'main', 'app', '', '{}', '2026-12-17T00:00:00Z', '2026-12-17T00:00:00Z')`); err != nil {
+		t.Fatalf("seed legacy session: %v", err)
+	}
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO runtime_event (id, session_id, sequence, turn_id, invocation_id, branch, author, kind, schema_version, payload_json, created_at)
 		 VALUES ('ev-1', 'session-mig', 1, 'turn-1', '', '', 'local-owner', 'turn.accepted', 1, '{}', '2026-12-17T00:00:00Z'),
