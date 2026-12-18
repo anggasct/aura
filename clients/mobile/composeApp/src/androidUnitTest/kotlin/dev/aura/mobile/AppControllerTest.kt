@@ -8,6 +8,7 @@ import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ClarificationView
+import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.security.AuraPalette
@@ -152,6 +153,99 @@ class AppControllerTest {
         assertEquals(AppRoute.SIGNED_OUT_REVOKED, controller.state.value.route)
         assertNull(creds.load())
         assertTrue(keys.deleted)
+    }
+
+    @Test
+    fun downloadAttachmentForActionDownloadsAndClearsBusyOrShowsToastOnError() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val expectedBytes = "PDF-BYTES".encodeToByteArray()
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    when (req.url.encodedPath) {
+                        "/v1/app/attachments/att_ok" -> respond(
+                            content = expectedBytes,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/pdf"),
+                        )
+                        "/v1/app/attachments/att_fail" -> respond(
+                            content = """{"error":{"code":"not_found","message":"Attachment expired"}}""",
+                            status = HttpStatusCode.NotFound,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        "/v1/app/sessions" -> respond(
+                            content = """{"sessions":[]}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        "/v1/app/approvals" -> respond(
+                            content = """{"approvals":[]}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        "/v1/app/clarifications" -> respond(
+                            content = """{"clarifications":[]}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        else -> respond("{}", HttpStatusCode.OK)
+                    }
+                }
+            },
+        )
+
+        val creds = FakeCredStore()
+        creds.save(
+            PairedDeviceState(
+                baseUrl = "https://aura.example.com",
+                serverFingerprint = "sha256:" + "b".repeat(64),
+                deviceId = "dev1",
+                credential = "aura_dev_1",
+                deviceName = "Pixel",
+                publicKeyAlg = "ecdsa_p256",
+            ),
+        )
+        val local = FakeLocalStore()
+        val keys = FakeKeyStore()
+        val api = AuraApiClient(engine)
+        val rt = AuraRealtimeClient(api.httpClient)
+
+        val controller = AuraAppController(
+            scope = backgroundScope,
+            api = api,
+            realtime = rt,
+            localStore = local,
+            credentialStore = creds,
+            pairingCoordinator = PairingCoordinator(api, keys, creds),
+            outboxCoordinator = OutboxCoordinator(api, local, creds) { 1000L },
+            approvalCoordinator = ApprovalCoordinator(api, keys, creds, local),
+            revocationCoordinator = RevocationCoordinator(rt, local, creds, keys),
+        )
+        controller.start()
+        runCurrent()
+
+        var receivedFile: FileAttachmentRef? = null
+        var receivedBytes: ByteArray? = null
+        val okRef = FileAttachmentRef("att_ok", "report.pdf", "application/pdf", expectedBytes.size.toLong())
+        controller.downloadAttachmentForAction(okRef) { ref, bytes ->
+            receivedFile = ref
+            receivedBytes = bytes
+        }
+        runCurrent()
+
+        assertEquals(okRef, receivedFile)
+        assertEquals("PDF-BYTES", receivedBytes?.decodeToString())
+        assertTrue(controller.state.value.downloadingArtifactIds.isEmpty())
+
+        val failRef = FileAttachmentRef("att_fail", "missing.pdf", "application/pdf", 100L)
+        controller.downloadAttachmentForAction(failRef) { _, _ ->
+            throw AssertionError("Should not invoke callback on error")
+        }
+        runCurrent()
+
+        assertTrue(controller.state.value.downloadingArtifactIds.isEmpty())
+        assertEquals("Attachment expired", controller.state.value.toastMessage)
     }
 
     private class FakeKeyStore : HardwareKeyStore {

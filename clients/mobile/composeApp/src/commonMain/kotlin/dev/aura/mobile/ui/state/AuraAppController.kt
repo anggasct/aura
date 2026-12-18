@@ -25,6 +25,7 @@ import dev.aura.mobile.protocol.CanvasPanelUpsertedPayload
 import dev.aura.mobile.protocol.ClarificationAnswerEntry
 import dev.aura.mobile.protocol.ClarificationSettledPayload
 import dev.aura.mobile.protocol.ClarificationView
+import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.HubFrame
 import dev.aura.mobile.protocol.NativeSessionId
 import dev.aura.mobile.protocol.PersonaSummary
@@ -96,6 +97,7 @@ data class AuraUiState(
     val outbox: List<OutboxMessage> = emptyList(),
     val pendingAttachments: List<PendingAttachment> = emptyList(),
     val attachmentPreviews: Map<String, ByteArray> = emptyMap(),
+    val downloadingArtifactIds: Set<String> = emptySet(),
 
     val approvals: List<ApprovalCardView> = emptyList(),
     val clarifications: List<ClarificationView> = emptyList(),
@@ -833,6 +835,40 @@ class AuraAppController(
         }
     }
 
+    fun downloadAttachmentForAction(
+        file: FileAttachmentRef,
+        onDownloaded: (FileAttachmentRef, ByteArray) -> Unit,
+    ) {
+        val artifactId = file.artifactId.trim()
+        if (artifactId.isBlank()) return
+        if (artifactId in _state.value.downloadingArtifactIds) return
+        val paired = _state.value.paired ?: return
+
+        _state.update { it.copy(downloadingArtifactIds = it.downloadingArtifactIds + artifactId) }
+        scope.launch {
+            try {
+                val bytes = api.downloadAttachment(paired.baseUrl, paired.credential, artifactId)
+                _state.update { it.copy(downloadingArtifactIds = it.downloadingArtifactIds - artifactId) }
+                onDownloaded(file, bytes)
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        downloadingArtifactIds = it.downloadingArtifactIds - artifactId,
+                        toastMessage = e.message ?: "Failed to download ${file.filename}",
+                    )
+                }
+            } finally {
+                _state.update { st ->
+                    if (artifactId in st.downloadingArtifactIds) {
+                        st.copy(downloadingArtifactIds = st.downloadingArtifactIds - artifactId)
+                    } else {
+                        st
+                    }
+                }
+            }
+        }
+    }
+
     fun handleDeepLink(eventType: String, refId: String) {
         scope.launch {
             val paired = _state.value.paired ?: credentialStore.load() ?: return@launch
@@ -1173,6 +1209,9 @@ class AuraAppController(
                                 }
                             }
                         }
+                    }
+                    "file.shared" -> if (isCurrent) {
+                        refreshSessionEvents(_state.value.activeSessionId)
                     }
                     "session.tainted.v1" -> if (isCurrent) {
                         _state.update { it.copy(activeSessionTainted = true) }

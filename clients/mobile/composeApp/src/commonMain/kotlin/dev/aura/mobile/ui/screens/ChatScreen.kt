@@ -52,6 +52,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -92,6 +93,7 @@ import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.ClarificationView
+import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.ui.components.CanvasStatusDot
 import dev.aura.mobile.ui.components.IndeterminateProgressBar
@@ -132,6 +134,9 @@ fun ChatScreen(
     onAnswerClarificationFreeText: (ClarificationView, String) -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onLoadAttachmentPreview: (String) -> Unit,
+    onSaveAttachment: (FileAttachmentRef) -> Unit = {},
+    onOpenAttachment: (FileAttachmentRef) -> Unit = {},
+    onShareAttachment: (FileAttachmentRef) -> Unit = {},
     onCopyText: (String) -> Unit,
     onShareText: (String) -> Unit,
 ) {
@@ -403,7 +408,11 @@ fun ChatScreen(
                             UserMessageItem(
                                 item = item,
                                 attachmentPreviews = state.attachmentPreviews,
+                                downloadingArtifactIds = state.downloadingArtifactIds,
                                 onLoadAttachmentPreview = onLoadAttachmentPreview,
+                                onSaveAttachment = onSaveAttachment,
+                                onOpenAttachment = onOpenAttachment,
+                                onShareAttachment = onShareAttachment,
                                 onCopyText = onCopyText,
                             )
                         }
@@ -413,7 +422,11 @@ fun ChatScreen(
                             AssistantTurnItem(
                                 item = item,
                                 attachmentPreviews = state.attachmentPreviews,
+                                downloadingArtifactIds = state.downloadingArtifactIds,
                                 onLoadAttachmentPreview = onLoadAttachmentPreview,
+                                onSaveAttachment = onSaveAttachment,
+                                onOpenAttachment = onOpenAttachment,
+                                onShareAttachment = onShareAttachment,
                                 onCopyText = onCopyText,
                                 onShareText = onShareText,
                                 onRetry = if (!state.isReadOnlyCrossChannel && !retryText.isNullOrBlank()) {
@@ -912,7 +925,11 @@ private fun TaintedHairlineNotice() {
 private fun UserMessageItem(
     item: ChatTimelineItem.UserMessage,
     attachmentPreviews: Map<String, ByteArray>,
+    downloadingArtifactIds: Set<String>,
     onLoadAttachmentPreview: (String) -> Unit,
+    onSaveAttachment: (FileAttachmentRef) -> Unit,
+    onOpenAttachment: (FileAttachmentRef) -> Unit,
+    onShareAttachment: (FileAttachmentRef) -> Unit,
     onCopyText: (String) -> Unit,
 ) {
     val c = LocalAuraColors.current
@@ -938,6 +955,16 @@ private fun UserMessageItem(
                         .border(1.dp, c.hairline, RoundedCornerShape(14.dp)),
                 )
             }
+        }
+        item.fileAttachments.forEach { file ->
+            FileAttachmentCard(
+                file = file,
+                downloading = file.artifactId in downloadingArtifactIds,
+                isUserSide = true,
+                onOpen = onOpenAttachment,
+                onSave = onSaveAttachment,
+                onShare = onShareAttachment,
+            )
         }
         if (item.text.isNotBlank()) {
             Box(
@@ -968,7 +995,11 @@ private fun UserMessageItem(
 private fun AssistantTurnItem(
     item: ChatTimelineItem.AssistantTurn,
     attachmentPreviews: Map<String, ByteArray>,
+    downloadingArtifactIds: Set<String>,
     onLoadAttachmentPreview: (String) -> Unit,
+    onSaveAttachment: (FileAttachmentRef) -> Unit,
+    onOpenAttachment: (FileAttachmentRef) -> Unit,
+    onShareAttachment: (FileAttachmentRef) -> Unit,
     onCopyText: (String) -> Unit,
     onShareText: (String) -> Unit,
     onRetry: (() -> Unit)?,
@@ -1021,6 +1052,26 @@ private fun AssistantTurnItem(
                             }
                         }
 
+                        is AssistantSegment.Files -> {
+                            DisableSelection {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    segment.files.forEach { file ->
+                                        FileAttachmentCard(
+                                            file = file,
+                                            downloading = file.artifactId in downloadingArtifactIds,
+                                            isUserSide = false,
+                                            onOpen = onOpenAttachment,
+                                            onSave = onSaveAttachment,
+                                            onShare = onShareAttachment,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         is AssistantSegment.ToolsSummary -> {
                             DisableSelection {
                                 CompletedToolsPill(
@@ -1067,6 +1118,193 @@ private fun AssistantTurnItem(
             }
         }
     }
+}
+
+@Composable
+private fun FileAttachmentCard(
+    file: FileAttachmentRef,
+    downloading: Boolean,
+    isUserSide: Boolean,
+    onOpen: (FileAttachmentRef) -> Unit,
+    onSave: (FileAttachmentRef) -> Unit,
+    onShare: (FileAttachmentRef) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(14.dp)
+    val badgeLabel = remember(file.filename, file.mediaType) {
+        fileExtensionBadge(file.filename, file.mediaType)
+    }
+    val subtitle = remember(file.sizeBytes, file.mediaType, badgeLabel) {
+        val sizeText = formatFileSize(file.sizeBytes)
+        val kindText = badgeLabel ?: file.mediaType.substringBefore(';').trim().ifBlank { "File" }
+        if (sizeText.isNotEmpty()) {
+            "$kindText · $sizeText"
+        } else {
+            file.mediaType.substringBefore(';').trim().ifBlank { kindText }
+        }
+    }
+
+    Row(
+        modifier = (if (isUserSide) Modifier.widthIn(max = 316.dp) else Modifier.fillMaxWidth())
+            .clip(shape)
+            .background(c.surface)
+            .border(1.dp, c.hairline, shape)
+            .clickable(enabled = !downloading) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onOpen(file)
+            }
+            .padding(horizontal = 11.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.surface2)
+                .border(1.dp, c.hairline, RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (badgeLabel != null) {
+                Text(
+                    text = badgeLabel,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = if (badgeLabel.length >= 4) 9.5.sp else 10.5.sp,
+                    letterSpacing = 0.2.sp,
+                    color = c.ink2,
+                    maxLines = 1,
+                )
+            } else {
+                Icon(
+                    imageVector = AuraIcons.File,
+                    contentDescription = null,
+                    tint = c.ink2,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = file.filename.ifBlank { file.artifactId },
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Normal,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = c.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        if (downloading) {
+            Box(
+                modifier = Modifier.size(34.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = c.ink2,
+                )
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSave(file)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = AuraIcons.Download,
+                        contentDescription = "Save to Downloads",
+                        tint = c.ink2,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onShare(file)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = AuraIcons.Share,
+                        contentDescription = "Share file",
+                        tint = c.ink2,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun fileExtensionBadge(filename: String, mediaType: String): String? {
+    val cleanName = filename.trim()
+    val dot = cleanName.lastIndexOf('.')
+    if (dot in 1 until cleanName.length - 1) {
+        val ext = cleanName.substring(dot + 1).trim()
+        if (ext.length in 2..4 && ext.all { it.isLetterOrDigit() }) {
+            return ext.uppercase()
+        }
+    }
+    val mime = mediaType.substringBefore(';').trim().lowercase()
+    return when (mime) {
+        "application/pdf" -> "PDF"
+        "text/plain" -> "TXT"
+        "text/csv" -> "CSV"
+        "text/markdown" -> "MD"
+        "text/html" -> "HTML"
+        "application/json" -> "JSON"
+        "application/zip", "application/x-zip-compressed" -> "ZIP"
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "DOCX"
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "XLSX"
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "PPTX"
+        else -> null
+    }
+}
+
+private fun formatFileSize(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return "${formatTenths(kb)} KB"
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return "${formatTenths(mb)} MB"
+    val gb = mb / 1024.0
+    return "${formatTenths(gb)} GB"
+}
+
+private fun formatTenths(value: Double): String {
+    val scaled = kotlin.math.round(value * 10.0).toLong()
+    val whole = scaled / 10L
+    val frac = scaled % 10L
+    return if (frac == 0L || whole >= 100L) "$whole" else "$whole.$frac"
 }
 
 @Composable

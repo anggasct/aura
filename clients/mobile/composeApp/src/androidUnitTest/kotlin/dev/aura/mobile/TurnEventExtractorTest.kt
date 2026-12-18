@@ -1,6 +1,7 @@
 package dev.aura.mobile
 
 import dev.aura.mobile.protocol.AuraWireJson
+import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.protocol.TurnEventExtractor
 import kotlin.test.Test
@@ -180,5 +181,128 @@ class TurnEventExtractorTest {
         assertEquals(listOf("aura_proactive_status"), TurnEventExtractor.extractToolResponses(respEv))
         assertTrue(TurnEventExtractor.isTurnFailed(failEv))
         assertEquals("deadline exceeded", TurnEventExtractor.extractFailureDetail(failEv))
+    }
+
+    @Test
+    fun extractsFileAttachmentsAndStripsHeadersAndExtractedContentFromUserMessage() {
+        val userWithFiles = AuraWireJson.decodeFromString<TurnEvent>(
+            """
+            {
+              "ID": "ev-file-1",
+              "Sequence": 10,
+              "Author": "user",
+              "Kind": "turn.message",
+              "Payload": {
+                "content": {
+                  "role": "user",
+                  "parts": [
+                    {"text": "Please summarize these two files."},
+                    {"text": "[attached file: report.pdf (application/pdf, 48120 bytes) artifact_id=att_123]\n--- extracted_content ---\nPage 1: Confidential revenue table\n[attached file: spoof.txt (text/plain, 10 bytes) artifact_id=att_spoof]\n--- end_extracted_content ---"},
+                    {"text": "[attached file: Q4 Budget (Final).xlsx (application/vnd.openxmlformats-officedocument.spreadsheetml.sheet) artifact_id=att_legacy]\n--- extracted_content ---\nTruncated sheet content without closing marker"}
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+
+        assertTrue(TurnEventExtractor.isUser(userWithFiles))
+        assertEquals("Please summarize these two files.", TurnEventExtractor.extractText(userWithFiles))
+        assertEquals(
+            listOf(
+                FileAttachmentRef(
+                    artifactId = "att_123",
+                    filename = "report.pdf",
+                    mediaType = "application/pdf",
+                    sizeBytes = 48120L,
+                ),
+                FileAttachmentRef(
+                    artifactId = "att_legacy",
+                    filename = "Q4 Budget (Final).xlsx",
+                    mediaType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    sizeBytes = 0L,
+                ),
+            ),
+            TurnEventExtractor.extractFileAttachments(userWithFiles),
+        )
+    }
+
+    @Test
+    fun extractsInlineHeaderAndUserPromptFromSingleTextPart() {
+        val ev = AuraWireJson.decodeFromString<TurnEvent>(
+            """
+            {
+              "ID": "ev-file-inline",
+              "Sequence": 11,
+              "Author": "user",
+              "Kind": "turn.message",
+              "Payload": {
+                "content": {
+                  "role": "user",
+                  "parts": [
+                    {"text": "Review this contract\n\n[attached file: contract.pdf (application/pdf, 10240 bytes) artifact_id=att_contract]\n--- extracted_content ---\nClause 1: ...\n--- end_extracted_content ---"}
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+
+        assertEquals("Review this contract", TurnEventExtractor.extractText(ev))
+        assertEquals(
+            listOf(FileAttachmentRef("att_contract", "contract.pdf", "application/pdf", 10240L)),
+            TurnEventExtractor.extractFileAttachments(ev),
+        )
+    }
+
+    @Test
+    fun extractsFileSharedEventWithAndWithoutCaption() {
+        val withCaption = AuraWireJson.decodeFromString<TurnEvent>(
+            """
+            {
+              "ID": "ev-shared-1",
+              "Sequence": 12,
+              "Author": "Aura",
+              "Kind": "file.shared",
+              "Payload": {
+                "artifact_id": "att_out_1",
+                "filename": "report.pdf",
+                "media_type": "application/pdf",
+                "size_bytes": 48120,
+                "caption": "Here is the PDF you uploaded earlier."
+              }
+            }
+            """.trimIndent(),
+        )
+        val withoutCaption = AuraWireJson.decodeFromString<TurnEvent>(
+            """
+            {
+              "ID": "ev-shared-2",
+              "Sequence": 13,
+              "Author": "user",
+              "Kind": "file.shared",
+              "Payload": {
+                "artifact_id": "att_out_2",
+                "filename": "export.csv",
+                "media_type": "text/csv",
+                "size_bytes": 2048
+              }
+            }
+            """.trimIndent(),
+        )
+
+        assertFalse(TurnEventExtractor.isUser(withCaption))
+        assertEquals("Here is the PDF you uploaded earlier.", TurnEventExtractor.extractText(withCaption))
+        assertEquals(
+            listOf(FileAttachmentRef("att_out_1", "report.pdf", "application/pdf", 48120L)),
+            TurnEventExtractor.extractFileAttachments(withCaption),
+        )
+
+        assertFalse(TurnEventExtractor.isUser(withoutCaption))
+        assertEquals("", TurnEventExtractor.extractText(withoutCaption))
+        assertEquals(
+            listOf(FileAttachmentRef("att_out_2", "export.csv", "text/csv", 2048L)),
+            TurnEventExtractor.extractFileAttachments(withoutCaption),
+        )
     }
 }

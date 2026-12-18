@@ -1,19 +1,24 @@
 package dev.aura.mobile
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import dev.aura.mobile.android.AndroidAppLock
@@ -28,6 +33,7 @@ import dev.aura.mobile.domain.PairingCoordinator
 import dev.aura.mobile.domain.RevocationCoordinator
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
+import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.security.AndroidHardwareKeyStore
 import dev.aura.mobile.security.AndroidSecureCredentialStore
 import dev.aura.mobile.storage.AndroidEncryptedLocalStore
@@ -37,6 +43,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 class MainActivity : FragmentActivity() {
     private lateinit var controller: AuraAppController
@@ -125,6 +132,21 @@ class MainActivity : FragmentActivity() {
                 onPickFile = { pickAttachmentLauncher.launch("*/*") },
                 onCopyText = { text -> copyToClipboard(text) },
                 onShareText = { text -> sharePlainText(text) },
+                onSaveAttachment = { file ->
+                    controller.downloadAttachmentForAction(file) { ref, bytes ->
+                        saveAttachmentToDownloads(ref, bytes)
+                    }
+                },
+                onOpenAttachment = { file ->
+                    controller.downloadAttachmentForAction(file) { ref, bytes ->
+                        openOrShareAttachment(ref, bytes, shareOnly = false)
+                    }
+                },
+                onShareAttachment = { file ->
+                    controller.downloadAttachmentForAction(file) { ref, bytes ->
+                        openOrShareAttachment(ref, bytes, shareOnly = true)
+                    }
+                },
                 onRequestPushPermission = { requestNotificationsPermissionIfNeeded() },
                 onUnlockAppBiometric = {
                     AndroidAppLock.authenticate(
@@ -245,5 +267,119 @@ class MainActivity : FragmentActivity() {
         return contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         }
+    }
+
+    private fun saveAttachmentToDownloads(file: FileAttachmentRef, bytes: ByteArray) {
+        lifecycleScope.launch {
+            val safeName = sanitizeFilename(file.filename, file.artifactId)
+            val displayName = file.filename.trim().ifBlank { safeName }
+            val mime = file.mediaType.substringBefore(';').trim().ifBlank { "application/octet-stream" }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                            put(MediaStore.MediaColumns.IS_PENDING, 1)
+                        }
+                        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IllegalStateException("Unable to create file in Downloads")
+                        try {
+                            contentResolver.openOutputStream(uri)?.use { out ->
+                                out.write(bytes)
+                                out.flush()
+                            } ?: throw IllegalStateException("Unable to write file to Downloads")
+                            val ready = ContentValues().apply {
+                                put(MediaStore.MediaColumns.IS_PENDING, 0)
+                            }
+                            contentResolver.update(uri, ready, null, null)
+                        } catch (e: Exception) {
+                            contentResolver.delete(uri, null, null)
+                            throw e
+                        }
+                        "Saved $displayName to Downloads"
+                    } else {
+                        val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: cacheDir
+                        if (!dir.exists()) dir.mkdirs()
+                        val target = resolveUniqueFile(dir, safeName)
+                        target.writeBytes(bytes)
+                        "Saved $displayName to ${target.absolutePath}"
+                    }
+                }
+            }
+            result.onSuccess { message ->
+                controller.showToast(message)
+            }.onFailure { err ->
+                controller.showToast(err.message ?: "Failed to save $displayName")
+            }
+        }
+    }
+
+    private fun openOrShareAttachment(file: FileAttachmentRef, bytes: ByteArray, shareOnly: Boolean) {
+        lifecycleScope.launch {
+            val safeName = sanitizeFilename(file.filename, file.artifactId)
+            val mime = file.mediaType.substringBefore(';').trim().ifBlank { "application/octet-stream" }
+            val prepared = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(cacheDir, "attachments")
+                    if (!dir.exists()) dir.mkdirs()
+                    val target = File(dir, safeName)
+                    target.writeBytes(bytes)
+                    FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", target)
+                }
+            }
+            prepared.onSuccess { uri ->
+                if (shareOnly) {
+                    launchAttachmentShareSheet(uri, mime, safeName)
+                } else {
+                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, mime)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    try {
+                        startActivity(viewIntent)
+                    } catch (_: ActivityNotFoundException) {
+                        launchAttachmentShareSheet(uri, mime, safeName)
+                    }
+                }
+            }.onFailure { err ->
+                controller.showToast(err.message ?: "Failed to open $safeName")
+            }
+        }
+    }
+
+    private fun launchAttachmentShareSheet(uri: Uri, mime: String, filename: String) {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TITLE, filename)
+            clipData = ClipData.newUri(contentResolver, filename, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(sendIntent, "Share $filename").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(chooser)
+    }
+
+    private fun sanitizeFilename(raw: String, fallbackId: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\').trim()
+        val cleaned = base.replace(Regex("[\\x00-\\x1F:*?\"<>|]"), "_").trim('.')
+        return cleaned.ifBlank { "attachment_${fallbackId.take(12).ifBlank { "file" }}" }.take(120)
+    }
+
+    private fun resolveUniqueFile(dir: File, filename: String): File {
+        var candidate = File(dir, filename)
+        if (!candidate.exists()) return candidate
+        val dot = filename.lastIndexOf('.')
+        val stem = if (dot > 0) filename.substring(0, dot) else filename
+        val ext = if (dot > 0) filename.substring(dot) else ""
+        var counter = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "$stem ($counter)$ext")
+            counter++
+        }
+        return candidate
     }
 }
