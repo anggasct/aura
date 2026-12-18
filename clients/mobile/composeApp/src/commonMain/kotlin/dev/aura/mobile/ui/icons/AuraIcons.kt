@@ -332,6 +332,21 @@ object AuraIcons {
         }
     }
 
+    val Download: ImageVector by lazy {
+        strokeIcon("Download") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 3f); lineTo(12f, 15f)
+                moveTo(7f, 10f); lineTo(12f, 15f); lineTo(17f, 10f)
+                moveTo(5f, 15f); lineTo(5f, 20f); lineTo(19f, 20f); lineTo(19f, 15f)
+            }
+        }
+    }
+
     val Retry: ImageVector by lazy {
         strokeIcon("Retry") {
             path(

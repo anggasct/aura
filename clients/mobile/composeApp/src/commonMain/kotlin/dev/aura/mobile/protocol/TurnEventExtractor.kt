@@ -6,11 +6,29 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 
 internal fun JsonElement?.asStringOrNull(): String? =
     (this as? JsonPrimitive)?.contentOrNull
 
+data class FileAttachmentRef(
+    val artifactId: String,
+    val filename: String,
+    val mediaType: String = "application/octet-stream",
+    val sizeBytes: Long = 0L,
+)
+
 object TurnEventExtractor {
+    private const val EXTRACTED_CONTENT_START = "--- extracted_content ---"
+    private const val EXTRACTED_CONTENT_END = "--- end_extracted_content ---"
+    private val ATTACHED_FILE_LINE_REGEX = Regex(
+        """^\[attached file:\s*(.+)\s*\(([^()]+)\)\s+artifact_id=([^\s\]]+)\]\s*$""",
+    )
+    private val MEDIA_TYPE_WITH_SIZE_REGEX = Regex(
+        """^(.+?),\s*(\d+)\s*bytes$""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val nonChatKinds = setOf(
         "turn.accepted",
         "turn.completed",
@@ -27,6 +45,7 @@ object TurnEventExtractor {
     )
 
     fun isUser(event: TurnEvent): Boolean {
+        if (event.kind == "file.shared") return false
         val obj = event.payload as? JsonObject
         val contentRole = (obj?.get("content") as? JsonObject)?.get("role").asStringOrNull()
         if (contentRole != null) {
@@ -51,6 +70,10 @@ object TurnEventExtractor {
         if (event.kind in nonChatKinds) return ""
         val obj = event.payload as? JsonObject ?: return ""
 
+        if (event.kind == "file.shared") {
+            return obj["caption"].asStringOrNull().orEmpty().trim()
+        }
+
         if (isTurnFailed(event)) {
             val detail = obj["detail"].asStringOrNull()
                 ?: obj["message"].asStringOrNull()
@@ -67,11 +90,51 @@ object TurnEventExtractor {
         val topPartsText = extractPartsText(obj["parts"] as? JsonArray)
         if (topPartsText.isNotBlank()) return topPartsText
 
-        return obj["text"].asStringOrNull()
+        val rawFallback = obj["text"].asStringOrNull()
             ?: obj["content"].asStringOrNull()
             ?: obj["message"].asStringOrNull()
             ?: obj["input_text"].asStringOrNull()
             ?: ""
+        return stripAttachmentMetadata(rawFallback)
+    }
+
+    fun extractFileAttachments(event: TurnEvent): List<FileAttachmentRef> {
+        if (event.kind in nonChatKinds) return emptyList()
+        val obj = event.payload as? JsonObject ?: return emptyList()
+
+        if (event.kind == "file.shared") {
+            val artifactId = obj["artifact_id"].asStringOrNull()?.trim().orEmpty()
+            if (artifactId.isBlank()) return emptyList()
+            val filename = obj["filename"].asStringOrNull()?.trim()?.ifBlank { null } ?: artifactId
+            val mediaType = obj["media_type"].asStringOrNull()?.trim()?.ifBlank { null }
+                ?: "application/octet-stream"
+            val sizeBytes = ((obj["size_bytes"] as? JsonPrimitive)?.longOrNull ?: 0L).coerceAtLeast(0L)
+            return listOf(
+                FileAttachmentRef(
+                    artifactId = artifactId,
+                    filename = filename,
+                    mediaType = mediaType,
+                    sizeBytes = sizeBytes,
+                ),
+            )
+        }
+
+        val refs = mutableListOf<FileAttachmentRef>()
+        val contentObj = obj["content"] as? JsonObject
+        if (contentObj != null) {
+            collectPartFileAttachments(contentObj["parts"] as? JsonArray, refs)
+        }
+        collectPartFileAttachments(obj["parts"] as? JsonArray, refs)
+        if (refs.isEmpty()) {
+            val rawFallback = obj["text"].asStringOrNull()
+                ?: obj["content"].asStringOrNull()
+                ?: obj["message"].asStringOrNull()
+                ?: obj["input_text"].asStringOrNull()
+            if (!rawFallback.isNullOrBlank()) {
+                collectFileHeadersFromText(rawFallback, refs)
+            }
+        }
+        return refs.distinctBy { it.artifactId }
     }
 
     fun extractToolCalls(event: TurnEvent): List<String> {
@@ -132,10 +195,99 @@ object TurnEventExtractor {
             if ((po["thought"] as? JsonPrimitive)?.booleanOrNull == true) continue
             val text = po["text"].asStringOrNull()
             if (!text.isNullOrBlank()) {
-                chunks.add(text)
+                val cleaned = stripAttachmentMetadata(text)
+                if (cleaned.isNotBlank()) {
+                    chunks.add(cleaned)
+                }
             }
         }
         return chunks.joinToString("\n\n")
+    }
+
+    private fun collectPartFileAttachments(parts: JsonArray?, out: MutableList<FileAttachmentRef>) {
+        if (parts == null) return
+        for (part in parts) {
+            val po = part as? JsonObject ?: continue
+            if ((po["thought"] as? JsonPrimitive)?.booleanOrNull == true) continue
+            val text = po["text"].asStringOrNull() ?: continue
+            collectFileHeadersFromText(text, out)
+        }
+    }
+
+    private fun collectFileHeadersFromText(raw: String, out: MutableList<FileAttachmentRef>) {
+        var inExtractedBlock = false
+        for (line in raw.lines()) {
+            val trimmed = line.trim()
+            if (inExtractedBlock) {
+                if (trimmed == EXTRACTED_CONTENT_END) {
+                    inExtractedBlock = false
+                }
+                continue
+            }
+            if (trimmed == EXTRACTED_CONTENT_START) {
+                inExtractedBlock = true
+                continue
+            }
+            val match = ATTACHED_FILE_LINE_REGEX.matchEntire(trimmed) ?: continue
+            val filename = match.groupValues[1].trim()
+            val meta = match.groupValues[2].trim()
+            val artifactId = match.groupValues[3].trim()
+            if (artifactId.isBlank() || filename.isBlank()) continue
+
+            val sizeMatch = MEDIA_TYPE_WITH_SIZE_REGEX.matchEntire(meta)
+            val mediaType: String
+            val sizeBytes: Long
+            if (sizeMatch != null) {
+                mediaType = sizeMatch.groupValues[1].trim().ifBlank { "application/octet-stream" }
+                sizeBytes = (sizeMatch.groupValues[2].toLongOrNull() ?: 0L).coerceAtLeast(0L)
+            } else {
+                mediaType = meta.ifBlank { "application/octet-stream" }
+                sizeBytes = 0L
+            }
+
+            out.add(
+                FileAttachmentRef(
+                    artifactId = artifactId,
+                    filename = filename,
+                    mediaType = mediaType,
+                    sizeBytes = sizeBytes,
+                ),
+            )
+        }
+    }
+
+    private fun stripAttachmentMetadata(raw: String): String {
+        if (raw.isEmpty()) return ""
+        if (!raw.contains("[attached file:") && !raw.contains(EXTRACTED_CONTENT_START)) {
+            return raw
+        }
+        val kept = mutableListOf<String>()
+        var inExtractedBlock = false
+        var strippedAny = false
+        for (line in raw.lines()) {
+            val trimmed = line.trim()
+            if (inExtractedBlock) {
+                if (trimmed == EXTRACTED_CONTENT_END) {
+                    inExtractedBlock = false
+                }
+                strippedAny = true
+                continue
+            }
+            if (trimmed == EXTRACTED_CONTENT_START) {
+                inExtractedBlock = true
+                strippedAny = true
+                continue
+            }
+            if (ATTACHED_FILE_LINE_REGEX.matches(trimmed)) {
+                strippedAny = true
+                continue
+            }
+            kept.add(line)
+        }
+        if (!strippedAny) return raw
+        return kept.joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
     }
 
     private fun collectPartTools(parts: JsonArray?, field: String, out: MutableList<String>) {

@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.CanvasPanel
+import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.ui.components.AuraBottomSheet
@@ -98,6 +99,9 @@ fun AuraAppRoot(
     onPickFile: () -> Unit,
     onCopyText: (String) -> Unit,
     onShareText: (String) -> Unit,
+    onSaveAttachment: (FileAttachmentRef) -> Unit = {},
+    onOpenAttachment: (FileAttachmentRef) -> Unit = {},
+    onShareAttachment: (FileAttachmentRef) -> Unit = {},
     onRequestPushPermission: () -> Unit,
     onUnlockAppBiometric: () -> Unit,
     onStopVoicePlayback: () -> Unit,
@@ -365,6 +369,9 @@ fun AuraAppRoot(
                                     },
                                     onRemoveAttachment = { controller.removePendingAttachment(it) },
                                     onLoadAttachmentPreview = { controller.loadAttachmentPreview(it) },
+                                    onSaveAttachment = onSaveAttachment,
+                                    onOpenAttachment = onOpenAttachment,
+                                    onShareAttachment = onShareAttachment,
                                     onCopyText = { text ->
                                         onCopyText(text)
                                         controller.showToast("Copied")

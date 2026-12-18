@@ -1,5 +1,6 @@
 package dev.aura.mobile.ui.state
 
+import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.protocol.TurnEventExtractor
 
@@ -18,6 +19,10 @@ sealed interface AssistantSegment {
         val artifactIds: List<String>,
     ) : AssistantSegment
 
+    data class Files(
+        val files: List<FileAttachmentRef>,
+    ) : AssistantSegment
+
     data class ToolsSummary(
         val tools: List<CompletedToolCall>,
         val totalCalls: Int,
@@ -31,6 +36,7 @@ sealed interface ChatTimelineItem {
         override val key: String,
         val text: String,
         val imageArtifactIds: List<String>,
+        val fileAttachments: List<FileAttachmentRef> = emptyList(),
     ) : ChatTimelineItem
 
     data class AssistantTurn(
@@ -83,7 +89,6 @@ fun buildChatTimeline(events: List<TurnEvent>): List<ChatTimelineItem> {
             activeSegments.add(AssistantSegment.ToolsSummary(tools = summaries, totalCalls = totalCalls))
         }
         pendingToolNames.clear()
-        unmatchedToolCalls.clear()
     }
 
     fun flushAssistantTurn() {
@@ -152,15 +157,17 @@ fun buildChatTimeline(events: List<TurnEvent>): List<ChatTimelineItem> {
 
         val text = TurnEventExtractor.extractText(ev).trim()
         val images = TurnEventExtractor.extractImageArtifactIds(ev)
+        val files = TurnEventExtractor.extractFileAttachments(ev)
         val isUser = TurnEventExtractor.isUser(ev)
 
-        if (isUser && (text.isNotBlank() || images.isNotEmpty())) {
+        if (isUser && (text.isNotBlank() || images.isNotEmpty() || files.isNotEmpty())) {
             flushAssistantTurn()
             timeline.add(
                 ChatTimelineItem.UserMessage(
                     key = "usr:$evKey",
                     text = text,
                     imageArtifactIds = images,
+                    fileAttachments = files,
                 ),
             )
             if (text.isNotBlank()) {
@@ -172,7 +179,7 @@ fun buildChatTimeline(events: List<TurnEvent>): List<ChatTimelineItem> {
         val toolCalls = TurnEventExtractor.extractToolCalls(ev)
         val toolResponses = TurnEventExtractor.extractToolResponses(ev)
 
-        if (text.isBlank() && images.isEmpty() && toolCalls.isEmpty() && toolResponses.isEmpty()) {
+        if (text.isBlank() && images.isEmpty() && files.isEmpty() && toolCalls.isEmpty() && toolResponses.isEmpty()) {
             return@forEachIndexed
         }
 
@@ -186,6 +193,11 @@ fun buildChatTimeline(events: List<TurnEvent>): List<ChatTimelineItem> {
         if (images.isNotEmpty()) {
             flushToolBatch()
             activeSegments.add(AssistantSegment.Images(artifactIds = images))
+        }
+
+        if (files.isNotEmpty()) {
+            flushToolBatch()
+            activeSegments.add(AssistantSegment.Files(files = files))
         }
 
         if (toolCalls.isNotEmpty()) {
