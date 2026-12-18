@@ -70,6 +70,9 @@ import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.SessionSummary
+import dev.aura.mobile.protocol.TalkBargeInAction
+import dev.aura.mobile.protocol.TalkPreferences
+import dev.aura.mobile.protocol.TalkSessionState
 import dev.aura.mobile.ui.components.AuraBottomSheet
 import dev.aura.mobile.ui.components.CanvasPanelContent
 import dev.aura.mobile.ui.components.CanvasStatusDot
@@ -105,7 +108,8 @@ fun AuraAppRoot(
     onRequestPushPermission: () -> Unit,
     onUnlockAppBiometric: () -> Unit,
     onStopVoicePlayback: () -> Unit,
-    onVoiceStateChanged: (active: Boolean, muted: Boolean) -> Unit,
+    onTalkStateChanged: (route: AppRoute, talk: TalkSessionState, prefs: TalkPreferences) -> Unit = { _, _, _ -> },
+    onRequestMicPermission: () -> Unit = {},
     initialCrashReport: String? = null,
     onDismissCrashReport: () -> Unit = {},
 ) {
@@ -158,8 +162,18 @@ fun AuraAppRoot(
         lastCanvasTabs = canvasSheetPanels
     }
 
-    LaunchedEffect(state.route, state.voiceMuted) {
-        onVoiceStateChanged(state.route == AppRoute.VOICE, state.voiceMuted)
+    LaunchedEffect(
+        state.route,
+        state.talk.active,
+        state.talk.phase,
+        state.talk.muted,
+        state.talk.standby,
+        state.talk.effectiveStt,
+        state.talk.deviceTtsSpeaking,
+        state.talkPreferences.language,
+        state.talkPreferences.bargeInEnabled,
+    ) {
+        onTalkStateChanged(state.route, state.talk, state.talkPreferences)
     }
 
     LaunchedEffect(state.toastMessage) {
@@ -198,7 +212,7 @@ fun AuraAppRoot(
             drawerState.isOpen -> scope.launch { drawerState.close() }
             state.route == AppRoute.VOICE -> {
                 onStopVoicePlayback()
-                controller.navigate(AppRoute.CHAT)
+                controller.endTalkMode()
             }
             state.route == AppRoute.SETTINGS || state.route == AppRoute.INBOX -> {
                 controller.navigate(AppRoute.CHAT)
@@ -280,18 +294,35 @@ fun AuraAppRoot(
                             VoiceOverlayScreen(
                                 state = state,
                                 onToggleMute = { controller.toggleVoiceMute() },
-                                onStopBargeIn = {
+                                onToggleStandby = { controller.toggleTalkStandby() },
+                                onInterruptSpeech = {
                                     onStopVoicePlayback()
-                                    controller.cancelActiveTurn()
+                                    controller.triggerBargeIn(TalkBargeInAction.INTERRUPT_SPEECH)
                                 },
-                                onCloseToKeyboard = {
+                                onCancelTurn = {
                                     onStopVoicePlayback()
-                                    controller.navigate(AppRoute.CHAT)
+                                    controller.triggerBargeIn(TalkBargeInAction.CANCEL_TURN)
                                 },
-                                onOpenInbox = {
+                                onEndTalk = {
                                     onStopVoicePlayback()
-                                    controller.navigate(AppRoute.INBOX)
+                                    controller.endTalkMode()
                                 },
+                                onInspectApproval = {
+                                    val firstOpen = state.approvals.firstOrNull {
+                                        it.state == "opening" || it.state == "pending"
+                                    }
+                                    if (firstOpen != null) {
+                                        controller.inspectApproval(firstOpen.tokenId)
+                                    } else {
+                                        controller.navigate(AppRoute.INBOX)
+                                    }
+                                },
+                                onInspectCanvas = {
+                                    controller.openCanvasPanel()
+                                },
+                                onSelectTalkMode = { mode -> controller.switchTalkMode(mode) },
+                                onUpdateTalkPreferences = { transform -> controller.updateTalkPreferences(transform) },
+                                onRequestMicPermission = onRequestMicPermission,
                             )
                         }
 
@@ -355,7 +386,7 @@ fun AuraAppRoot(
                                     onOpenInbox = { controller.navigate(AppRoute.INBOX) },
                                     onOpenCanvas = { panelId -> controller.openCanvasPanel(panelId) },
                                     onOpenAttachSheet = { showAttachSheet = true },
-                                    onOpenVoice = { controller.navigate(AppRoute.VOICE) },
+                                    onOpenVoice = { controller.enterTalkMode() },
                                     onSendMessage = { controller.sendMessage(it) },
                                     onSetDeliveryMode = { controller.setDeliveryMode(it) },
                                     onCancelTurn = { controller.cancelActiveTurn() },
@@ -469,7 +500,7 @@ fun AuraAppRoot(
                         when (key) {
                             "photo" -> onPickPhoto()
                             "file" -> onPickFile()
-                            "voice" -> controller.navigate(AppRoute.VOICE)
+                            "voice" -> controller.enterTalkMode()
                         }
                     },
                 )

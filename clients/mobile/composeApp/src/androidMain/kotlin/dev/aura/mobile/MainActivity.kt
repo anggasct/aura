@@ -23,8 +23,11 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import dev.aura.mobile.android.AndroidAppLock
 import dev.aura.mobile.android.AndroidCrashReporter
+import dev.aura.mobile.android.AndroidDeviceSpeechSynthesizer
+import dev.aura.mobile.android.AndroidOnDeviceSpeechRecognizer
 import dev.aura.mobile.android.AndroidPushNotifications
 import dev.aura.mobile.android.AndroidQrScannerView
+import dev.aura.mobile.android.AndroidTalkAudioCoordinator
 import dev.aura.mobile.android.AndroidVoicePlayer
 import dev.aura.mobile.android.AndroidVoiceRecorder
 import dev.aura.mobile.domain.ApprovalCoordinator
@@ -34,10 +37,13 @@ import dev.aura.mobile.domain.RevocationCoordinator
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
 import dev.aura.mobile.protocol.FileAttachmentRef
+import dev.aura.mobile.protocol.TalkPreferences
+import dev.aura.mobile.protocol.TalkSessionState
 import dev.aura.mobile.security.AndroidHardwareKeyStore
 import dev.aura.mobile.security.AndroidSecureCredentialStore
 import dev.aura.mobile.storage.AndroidEncryptedLocalStore
 import dev.aura.mobile.ui.screens.AuraAppRoot
+import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -51,6 +57,10 @@ class MainActivity : FragmentActivity() {
     private lateinit var realtimeClient: AuraRealtimeClient
     private lateinit var voiceRecorder: AndroidVoiceRecorder
     private lateinit var voicePlayer: AndroidVoicePlayer
+    private lateinit var onDeviceSpeechRecognizer: AndroidOnDeviceSpeechRecognizer
+    private lateinit var deviceSpeechSynthesizer: AndroidDeviceSpeechSynthesizer
+    private lateinit var talkAudioCoordinator: AndroidTalkAudioCoordinator
+    private var requestedMicPermissionThisVisit: Boolean = false
 
     private val pickAttachmentLauncher =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -68,10 +78,12 @@ class MainActivity : FragmentActivity() {
 
     private val audioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            controller.onMicPermissionChanged(granted)
             if (granted) {
-                voiceRecorder.start()
+                val st = controller.state.value
+                talkAudioCoordinator.sync(st.route, st.talk, st.talkPreferences, hasMicPermission = true)
             } else {
-                controller.showToast("Microphone permission required for Voice Mode")
+                controller.showToast("Microphone permission required for Talk Mode")
             }
         }
 
@@ -83,9 +95,14 @@ class MainActivity : FragmentActivity() {
         val credentialStore = AndroidSecureCredentialStore(applicationContext)
         val localStore = AndroidEncryptedLocalStore(applicationContext, credentialStore)
         val hardwareKeyStore = AndroidHardwareKeyStore { this }
-        voicePlayer = AndroidVoicePlayer()
 
         lateinit var appController: AuraAppController
+        voicePlayer = AndroidVoicePlayer(
+            onPlaybackRms = { rms -> appController.onPlaybackRmsUpdated(rms) },
+        )
+        onDeviceSpeechRecognizer = AndroidOnDeviceSpeechRecognizer(applicationContext)
+        deviceSpeechSynthesizer = AndroidDeviceSpeechSynthesizer(applicationContext)
+
         apiClient = AuraApiClient(
             onDeviceRevoked = { appController.handleRevoked() },
         )
@@ -113,11 +130,26 @@ class MainActivity : FragmentActivity() {
             deviceNameProvider = { "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(80) },
             platformName = "android",
             onOutboundAudioFrame = { frame -> voicePlayer.playFrame(frame) },
+            onStopAudioPlayback = { voicePlayer.stopAndFlush() },
+            deviceSpeechSynthesizer = deviceSpeechSynthesizer,
         )
         controller = appController
-        voiceRecorder = AndroidVoiceRecorder(lifecycleScope) { seq, bytes, eou ->
-            controller.sendPcmAudioChunk(seq, bytes, eou)
-        }
+        voiceRecorder = AndroidVoiceRecorder(
+            context = applicationContext,
+            scope = lifecycleScope,
+            onPcmChunk = { seq, bytes, eou -> controller.sendPcmAudioChunk(seq, bytes, eou) },
+            onMicRms = { rms -> controller.onMicRmsUpdated(rms) },
+            onBargeInDetected = { talkAudioCoordinator.onVadBargeInDetected() },
+            isPlaybackActive = { controller.state.value.talk.isSpeaking },
+            isBargeInEnabled = { controller.state.value.talkPreferences.bargeInEnabled },
+        )
+        talkAudioCoordinator = AndroidTalkAudioCoordinator(
+            controller = controller,
+            recorder = voiceRecorder,
+            player = voicePlayer,
+            speechRecognizer = onDeviceSpeechRecognizer,
+            speechSynthesizer = deviceSpeechSynthesizer,
+        )
 
         val pairUri = extractPairUri(intent)
         controller.start(deepLinkPairUri = pairUri)
@@ -155,14 +187,12 @@ class MainActivity : FragmentActivity() {
                         onError = { msg -> controller.showToast(msg) },
                     )
                 },
-                onStopVoicePlayback = { voicePlayer.stopAndFlush() },
-                onVoiceStateChanged = { active, muted ->
-                    if (active && !muted) {
-                        ensureMicAndStartVoice()
-                    } else {
-                        voiceRecorder.stop()
-                        if (!active) voicePlayer.stopAndFlush()
-                    }
+                onStopVoicePlayback = { talkAudioCoordinator.stopPlaybackImmediately() },
+                onTalkStateChanged = { route, talk, prefs ->
+                    syncTalkAudio(route, talk, prefs)
+                },
+                onRequestMicPermission = {
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 },
                 initialCrashReport = previousCrash,
                 onDismissCrashReport = { AndroidCrashReporter.clearLastCrash(applicationContext) },
@@ -179,9 +209,31 @@ class MainActivity : FragmentActivity() {
         dispatchNotificationDeepLink(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (::talkAudioCoordinator.isInitialized) {
+            val st = controller.state.value
+            if (st.route == AppRoute.VOICE && st.talk.active) {
+                syncTalkAudio(st.route, st.talk, st.talkPreferences)
+            }
+        }
+    }
+
+    override fun onStop() {
+        if (::talkAudioCoordinator.isInitialized) {
+            // Foreground-only capture guarantee: never keep microphone open while app is backgrounded.
+            talkAudioCoordinator.stopAllAudio(stopPlayback = false)
+        }
+        super.onStop()
+    }
+
     override fun onDestroy() {
-        voiceRecorder.stop()
-        voicePlayer.release()
+        if (::talkAudioCoordinator.isInitialized) {
+            talkAudioCoordinator.release()
+        } else {
+            voiceRecorder.stop()
+            voicePlayer.release()
+        }
         realtimeClient.disconnect()
         apiClient.close()
         super.onDestroy()
@@ -221,12 +273,17 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun ensureMicAndStartVoice() {
+    private fun syncTalkAudio(route: AppRoute, talk: TalkSessionState, prefs: TalkPreferences) {
+        if (route != AppRoute.VOICE || !talk.active) {
+            requestedMicPermissionThisVisit = false
+            talkAudioCoordinator.sync(route, talk, prefs, hasMicPermission = false)
+            return
+        }
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            voiceRecorder.start()
-        } else {
+        talkAudioCoordinator.sync(route, talk, prefs, hasMicPermission = granted)
+        if (!granted && !requestedMicPermissionThisVisit) {
+            requestedMicPermissionThisVisit = true
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }

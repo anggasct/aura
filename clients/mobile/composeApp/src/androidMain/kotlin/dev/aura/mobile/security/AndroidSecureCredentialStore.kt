@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.PlatformCrypto
 import dev.aura.mobile.protocol.AuraWireJson
+import dev.aura.mobile.protocol.TalkPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -73,6 +74,15 @@ class AndroidSecureCredentialStore(
                 themeMode = themeMode ?: current.themeMode,
                 quietHoursEnabled = quietHoursEnabled ?: current.quietHoursEnabled,
             )
+            val raw = AuraWireJson.encodeToString(PairedDeviceState.serializer(), updated).encodeToByteArray()
+            writeAtomic(File(appContext.filesDir, CRED_FILE), encryptBytes(raw))
+        }
+    }
+
+    override suspend fun updateTalkPreferences(preferences: TalkPreferences) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val current = loadUnlocked() ?: return@withContext
+            val updated = current.copy(talkPreferences = preferences)
             val raw = AuraWireJson.encodeToString(PairedDeviceState.serializer(), updated).encodeToByteArray()
             writeAtomic(File(appContext.filesDir, CRED_FILE), encryptBytes(raw))
         }

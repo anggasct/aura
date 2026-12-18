@@ -4,53 +4,145 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import dev.aura.mobile.protocol.BinaryAudioFrame
+import dev.aura.mobile.talk.computePcm16Rms
+import dev.aura.mobile.talk.normalizeRmsForVisual
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-class AndroidVoicePlayer {
+class AndroidVoicePlayer(
+    private val onPlaybackRms: (Float) -> Unit = {},
+) {
     companion object {
         private const val SAMPLE_RATE_HZ = 16_000
+        private const val WRITE_SLICE_BYTES = 1_600 // 50 ms slices for fast barge-in preemption
     }
 
-    private val lock = ReentrantLock()
+    private data class QueuedPcm(
+        val epoch: Long,
+        val pcm: ByteArray,
+    )
+
+    private val trackLock = ReentrantLock()
+    private val queue = LinkedBlockingQueue<QueuedPcm>(128)
+    private val playbackEpoch = AtomicLong(1L)
+    private val released = AtomicBoolean(false)
+
+    @Volatile
     private var track: AudioTrack? = null
 
+    @Volatile
+    private var workerThread: Thread? = null
+
     fun playFrame(frame: BinaryAudioFrame) {
+        if (released.get()) return
         if (frame.tag != BinaryAudioFrame.TAG_OUT) return
         if (frame.codecId != BinaryAudioFrame.CODEC_PCM16_16K_MONO) return
         if (frame.payload.isEmpty()) return
 
-        lock.withLock {
+        ensureWorkerStarted()
+        val epoch = playbackEpoch.get()
+        if (!queue.offer(QueuedPcm(epoch, frame.payload))) {
+            queue.poll()
+            queue.offer(QueuedPcm(epoch, frame.payload))
+        }
+    }
+
+    /**
+     * Immediately halts and flushes AudioTrack in <20 ms without waiting on a blocked write.
+     */
+    fun stopAndFlush() {
+        playbackEpoch.incrementAndGet()
+        queue.clear()
+        onPlaybackRms(0f)
+        val active = track ?: return
+        runCatching {
+            if (active.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                active.pause()
+            }
+            active.flush()
+        }
+    }
+
+    fun release() {
+        if (!released.compareAndSet(false, true)) return
+        playbackEpoch.incrementAndGet()
+        queue.clear()
+        onPlaybackRms(0f)
+
+        val worker = workerThread
+        workerThread = null
+        worker?.interrupt()
+
+        trackLock.withLock {
+            val active = track
+            track = null
+            if (active != null) {
+                runCatching {
+                    active.pause()
+                    active.flush()
+                    active.stop()
+                    active.release()
+                }
+            }
+        }
+    }
+
+    private fun ensureWorkerStarted() {
+        if (workerThread?.isAlive == true) return
+        synchronized(this) {
+            if (released.get() || workerThread?.isAlive == true) return
+            val t = Thread({ runPlaybackLoop() }, "aura-voice-player").apply {
+                isDaemon = true
+                start()
+            }
+            workerThread = t
+        }
+    }
+
+    private fun runPlaybackLoop() {
+        while (!released.get()) {
+            val item = try {
+                queue.poll(250, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                if (released.get()) break
+                continue
+            }
+
+            if (item == null) {
+                onPlaybackRms(0f)
+                continue
+            }
+
+            if (item.epoch != playbackEpoch.get()) {
+                continue
+            }
+
+            writePcmChunk(item)
+        }
+        onPlaybackRms(0f)
+    }
+
+    private fun writePcmChunk(item: QueuedPcm) {
+        trackLock.withLock {
+            if (released.get() || item.epoch != playbackEpoch.get()) return
             val active = ensureTrackLocked() ?: return
             runCatching {
                 if (active.playState != AudioTrack.PLAYSTATE_PLAYING) {
                     active.play()
                 }
-                active.write(frame.payload, 0, frame.payload.size, AudioTrack.WRITE_BLOCKING)
-            }
-        }
-    }
+                val visual = normalizeRmsForVisual(computePcm16Rms(item.pcm))
+                onPlaybackRms(visual)
 
-    fun stopAndFlush() {
-        lock.withLock {
-            val active = track ?: return
-            runCatching {
-                if (active.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                    active.pause()
-                }
-                active.flush()
-            }
-        }
-    }
-
-    fun release() {
-        lock.withLock {
-            val active = track
-            track = null
-            if (active != null) {
-                runCatching {
-                    active.stop()
-                    active.release()
+                var offset = 0
+                while (offset < item.pcm.size && !released.get() && item.epoch == playbackEpoch.get()) {
+                    val count = minOf(WRITE_SLICE_BYTES, item.pcm.size - offset)
+                    val written = active.write(item.pcm, offset, count, AudioTrack.WRITE_BLOCKING)
+                    if (written <= 0) break
+                    offset += written
                 }
             }
         }
