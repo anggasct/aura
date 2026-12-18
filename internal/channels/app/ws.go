@@ -154,17 +154,46 @@ func EncodeBinaryAudioFrame(tag, flags byte, seq uint32, codecID uint16, payload
 }
 
 type wsAudioState struct {
-	mu     sync.Mutex
-	stream speech.SpeechStream
+	mu       sync.Mutex
+	stream   speech.SpeechStream
+	talkConn TalkConnection
 }
 
 func (a *wsAudioState) close() {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.stream != nil {
-		_ = a.stream.Close()
-		a.stream = nil
+	stream := a.stream
+	a.stream = nil
+	talkConn := a.talkConn
+	a.talkConn = nil
+	a.mu.Unlock()
+	if talkConn != nil {
+		talkConn.Close()
 	}
+	if stream != nil {
+		_ = stream.Close()
+	}
+}
+
+func (a *wsAudioState) getOrOpenTalk(h *Handler, client *wsClient, dev *appdevice.Device) TalkConnection {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.talkConn != nil {
+		return a.talkConn
+	}
+	if h.talk == nil {
+		return nil
+	}
+	a.talkConn = h.talk.OpenConnection(dev, &wsTalkSink{client: client})
+	return a.talkConn
+}
+
+func (a *wsAudioState) activeTalk() TalkConnection {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.talkConn != nil && a.talkConn.HasActiveTalk() {
+		return a.talkConn
+	}
+	return nil
 }
 
 func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
@@ -281,7 +310,7 @@ func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *
 		}
 		switch msgType {
 		case websocket.MessageText:
-			h.handleInboundWSJSON(wsCtx, client, dev, data)
+			h.handleInboundWSJSON(wsCtx, client, dev, data, audioState)
 		case websocket.MessageBinary:
 			h.handleInboundWSAudio(wsCtx, client, dev, data, audioState, &wg)
 		}
@@ -318,7 +347,7 @@ func (h *Handler) writeWSError(ctx context.Context, client *wsClient, stream, co
 	})
 }
 
-func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev *appdevice.Device, data []byte) {
+func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev *appdevice.Device, data []byte, audioState *wsAudioState) {
 	var frame turn.HubFrame
 	if err := json.Unmarshal(data, &frame); err != nil {
 		h.writeWSError(ctx, client, turn.HubStreamSystem, string(ErrorCodeInvalidArgument), "invalid json frame")
@@ -461,6 +490,17 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 		} else if h.canvas != nil {
 			h.handleInboundWSCanvas(ctx, client, dev, &frame)
 		}
+	case turn.HubStreamAudio:
+		if !dev.HasCapability(appdevice.CapabilityVoice) {
+			h.writeWSError(ctx, client, turn.HubStreamAudio, "capability_denied", "missing voice capability")
+			return
+		}
+		talkConn := audioState.getOrOpenTalk(h, client, dev)
+		if talkConn == nil {
+			h.writeWSError(ctx, client, turn.HubStreamAudio, string(ErrorCodeUnavailable), "talk mode is unavailable")
+			return
+		}
+		_ = talkConn.HandleJSON(ctx, &frame)
 	case turn.HubStreamNode:
 		if !dev.HasCapability(appdevice.CapabilityNodes) {
 			h.writeWSError(ctx, client, turn.HubStreamNode, "capability_denied", "missing nodes capability")
@@ -510,6 +550,11 @@ func (h *Handler) handleInboundWSAudio(
 		h.writeWSError(ctx, client, turn.HubStreamAudio, "unsupported_audio_codec", "unsupported audio codec_id")
 		return
 	}
+	if talkConn := audioState.activeTalk(); talkConn != nil {
+		pcmCopy := append([]byte(nil), payload...)
+		_ = talkConn.HandleAudio(ctx, pcmCopy, seq, flags&AudioFlagGap != 0, flags&AudioFlagEndOfUtterance != 0)
+		return
+	}
 	if h.realtimeSpeech == nil {
 		h.writeWSError(ctx, client, turn.HubStreamAudio, string(ErrorCodeUnavailable), "realtime speech is not configured")
 		return
@@ -518,7 +563,7 @@ func (h *Handler) handleInboundWSAudio(
 	audioState.mu.Lock()
 	stream := audioState.stream
 	if stream == nil {
-		opened, err := h.realtimeSpeech.OpenStream(ctx, speech.StreamOptions{
+		opened, err := h.realtimeSpeech.OpenStream(ctx, &speech.StreamOptions{
 			SampleRate: 16000,
 			Channels:   1,
 			Budget: speech.BudgetContext{

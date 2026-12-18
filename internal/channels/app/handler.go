@@ -88,6 +88,7 @@ type HandlerOptions struct {
 	ClarificationResolver durable.ClarificationResolver
 	Attachments           *AttachmentDeps
 	RealtimeSpeech        speech.RealtimeSpeechPort
+	Talk                  TalkService
 	EgressResolver        egress.Resolver
 	OnPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	Canvas                CanvasService
@@ -112,6 +113,7 @@ type Handler struct {
 	clarificationResolver durable.ClarificationResolver
 	attachments           *AttachmentDeps
 	realtimeSpeech        speech.RealtimeSpeechPort
+	talk                  TalkService
 	egressResolver        egress.Resolver
 	onPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	canvas                CanvasService
@@ -162,6 +164,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		clarificationResolver: opts.ClarificationResolver,
 		attachments:           opts.Attachments,
 		realtimeSpeech:        opts.RealtimeSpeech,
+		talk:                  opts.Talk,
 		egressResolver:        opts.EgressResolver,
 		onPairingOpened:       opts.OnPairingOpened,
 		canvas:                opts.Canvas,

@@ -81,6 +81,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
+	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -4991,12 +4992,17 @@ func buildAppChannel(
 	speechIn *speech.Intake,
 	stt speech.SpeechToTextPort,
 	canvasSvc *canvas.Service,
+	talkMgr *talk.Manager,
 	onPairingOpened func(context.Context, *durable.ApprovalCard),
 	logger *slog.Logger,
 ) (*appchannel.Server, []health.RegisteredCheck, error) {
 	settings := &cfg.Channels.App
 	if !settings.Enabled {
 		return nil, nil, nil
+	}
+	var realtimeSpeech speech.RealtimeSpeechPort
+	if talkMgr != nil {
+		realtimeSpeech = talkMgr
 	}
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
@@ -5020,6 +5026,8 @@ func buildAppChannel(
 				STT:       stt,
 				MaxBytes:  settings.MaxUploadBytes,
 			},
+			RealtimeSpeech:  realtimeSpeech,
+			Talk:            newAppTalkServiceAdapter(talkMgr),
 			OnPairingOpened: onPairingOpened,
 			Canvas:          newAppCanvasServiceAdapter(canvasSvc),
 			CanvasHandler:   newAppCanvasFrameHandler(canvasSvc),
@@ -5069,6 +5077,209 @@ func buildAttachmentsModule(w *attachmentsModuleWiring) (*attachments.Module, er
 		WorkspaceRoot: w.workspaceRoot,
 		Now:           w.now,
 		Logger:        w.logger,
+	})
+}
+
+type talkModuleWiring struct {
+	db        *sql.DB
+	speechCfg speech.Config
+	stt       speech.SpeechToTextPort
+	tts       speech.TextToSpeechPort
+	hub       *turn.SessionHub
+	engine    *runtimeengine.Engine
+	registry  *auraagent.Registry
+	now       func() time.Time
+	logger    *slog.Logger
+}
+
+func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
+	if w == nil || w.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "talk module wiring requires a database")
+	}
+	var hubSub talk.HubSubscriber
+	if w.hub != nil {
+		hubSub = &appTalkHubSubscriber{hub: w.hub}
+	}
+	var turnSubmitter talk.TurnSubmitter
+	if w.engine != nil {
+		turnSubmitter = &appTalkTurnSubmitter{
+			sessions:  turnstore.NewSessionService(w.db),
+			turns:     turnstore.NewTurnStore(w.db),
+			submitter: &appTurnSubmitter{engine: w.engine, hub: w.hub, logger: w.logger},
+			personas:  &appPersonaLookup{registry: w.registry},
+			clock:     w.now,
+		}
+	}
+	return talk.New(&talk.ModuleDeps{
+		DB:           w.db,
+		SpeechConfig: w.speechCfg,
+		STT:          w.stt,
+		TTS:          w.tts,
+		Turns:        turnSubmitter,
+		Hub:          hubSub,
+		Now:          w.now,
+		Logger:       w.logger,
+	})
+}
+
+type appTalkHubSubscriber struct {
+	hub *turn.SessionHub
+}
+
+func (a *appTalkHubSubscriber) Subscribe(ctx context.Context, ownerID string) talk.HubEventSubscription {
+	return a.hub.Subscribe(ctx, ownerID, "", 0)
+}
+
+func (a *appTalkHubSubscriber) Epoch() string {
+	return a.hub.Epoch()
+}
+
+type appTalkTurnSubmitter struct {
+	sessions  turnstore.SessionService
+	turns     *turnstore.TurnStore
+	submitter *appTurnSubmitter
+	personas  *appPersonaLookup
+	clock     func() time.Time
+}
+
+func (s *appTalkTurnSubmitter) Submit(ctx context.Context, req *talk.TurnRequest) (talk.TurnSubmission, error) {
+	if s == nil || s.submitter == nil || s.sessions == nil || req == nil {
+		return talk.TurnSubmission{}, fault.New(talk.ErrorCodeUnavailable, "talk turn submitter is unavailable")
+	}
+	nowFn := s.clock
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	agentID := cmp.Or(strings.TrimSpace(req.AgentID), "main")
+	if s.personas != nil && !s.personas.HasAgent(agentID) {
+		agentID = s.personas.DefaultAgentID()
+	}
+	sessionID := strings.TrimSpace(req.SessionID)
+	var sess turn.Session
+	if sessionID != "" {
+		existing, err := s.sessions.Get(ctx, sessionID)
+		if err == nil {
+			if existing.OwnerID != req.OwnerID {
+				return talk.TurnSubmission{}, fault.New(talk.ErrorCodeForbidden, "session does not belong to owner")
+			}
+			sess = existing
+		} else {
+			if !strings.HasPrefix(sessionID, "app/") {
+				return talk.TurnSubmission{}, err
+			}
+			now := nowFn().UTC()
+			created := turn.Session{
+				ID:        sessionID,
+				OwnerID:   req.OwnerID,
+				AgentID:   agentID,
+				Origin:    string(turn.OriginApp),
+				Metadata:  json.RawMessage(`{}`),
+				CreatedAt: now,
+				UpdatedAt: now,
+			}
+			if cErr := s.sessions.Create(ctx, &created); cErr != nil {
+				existing, getErr := s.sessions.Get(ctx, sessionID)
+				if getErr != nil {
+					return talk.TurnSubmission{}, cErr
+				}
+				if existing.OwnerID != req.OwnerID {
+					return talk.TurnSubmission{}, fault.New(talk.ErrorCodeForbidden, "session does not belong to owner")
+				}
+				sess = existing
+			} else {
+				sess = created
+			}
+		}
+	} else {
+		var randBuf [8]byte
+		if _, err := rand.Read(randBuf[:]); err != nil {
+			return talk.TurnSubmission{}, err
+		}
+		now := nowFn().UTC()
+		created := turn.Session{
+			ID:        "app/" + agentID + "/talk_" + hex.EncodeToString(randBuf[:]),
+			OwnerID:   req.OwnerID,
+			AgentID:   agentID,
+			Origin:    string(turn.OriginApp),
+			Metadata:  json.RawMessage(`{}`),
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		if err := s.sessions.Create(ctx, &created); err != nil {
+			return talk.TurnSubmission{}, err
+		}
+		sess = created
+	}
+	if s.turns != nil && turn.IsValidDeliveryMode(req.DeliveryMode) {
+		_ = s.turns.SetSessionDeliveryMode(ctx, sess.ID, req.DeliveryMode)
+	}
+	var turnRand [12]byte
+	if _, err := rand.Read(turnRand[:]); err != nil {
+		return talk.TurnSubmission{}, err
+	}
+	reqTurnID := "talkturn_" + hex.EncodeToString(turnRand[:])
+	res, err := s.submitter.Submit(ctx, &turn.TurnRequest{
+		TurnID:         reqTurnID,
+		SessionID:      sess.ID,
+		PrincipalID:    req.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginApp,
+		Parts:          []runtimeingress.InputPart{{Text: req.Text}},
+		AgentID:        cmp.Or(sess.AgentID, agentID),
+		StreamPartial:  true,
+	})
+	if err != nil {
+		return talk.TurnSubmission{}, err
+	}
+	return talk.TurnSubmission{
+		TurnID:    res.TurnID,
+		SessionID: sess.ID,
+		Steered:   res.Steered,
+		SteerID:   res.SteerID,
+	}, nil
+}
+
+func (s *appTalkTurnSubmitter) Cancel(ctx context.Context, sessionID string) (bool, error) {
+	if s == nil || s.submitter == nil {
+		return false, fault.New(talk.ErrorCodeUnavailable, "talk turn submitter is unavailable")
+	}
+	return s.submitter.Cancel(ctx, sessionID)
+}
+
+type appTalkServiceAdapter struct {
+	mgr *talk.Manager
+}
+
+func newAppTalkServiceAdapter(mgr *talk.Manager) appchannel.TalkService {
+	if mgr == nil {
+		return nil
+	}
+	return &appTalkServiceAdapter{mgr: mgr}
+}
+
+func (a *appTalkServiceAdapter) OpenConnection(dev *appdevice.Device, sink appchannel.TalkSink) appchannel.TalkConnection {
+	ownerID := principal.OwnerID
+	deviceID := ""
+	if dev != nil {
+		ownerID = cmp.Or(strings.TrimSpace(dev.OwnerID), principal.OwnerID)
+		deviceID = dev.ID
+	}
+	return a.mgr.OpenConnection(ownerID, deviceID, &appTalkSinkAdapter{sink: sink})
+}
+
+type appTalkSinkAdapter struct {
+	sink appchannel.TalkSink
+}
+
+func (a *appTalkSinkAdapter) SendJSON(ctx context.Context, frame *turn.HubFrame) error {
+	return a.sink.SendJSON(ctx, frame)
+}
+
+func (a *appTalkSinkAdapter) SendAudio(ctx context.Context, chunk talk.AudioChunk) error {
+	return a.sink.SendAudio(ctx, appchannel.TalkAudioChunk{
+		PCM16: chunk.PCM16,
+		Seq:   chunk.Seq,
+		Gap:   chunk.Gap,
 	})
 }
 

@@ -14,7 +14,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"agents", "apikey", "approvals", "attachments", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "cron", "devices", "doctor",
 		"effects", "evals", "exec", "goals", "grants", "handoff", "improve", "interpreter", "kb", "limitations", "mcp", "memory",
 		"models", "owner", "pairing", "persona", "plan", "plugin", "principal", "proactive", "profile",
-		"security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "todo", "usage", "version", "voice", "workflow", "workspace",
+		"security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "todo", "usage", "version", "voice", "workflow", "workspace",
 	}
 
 	gotByName := map[string]*cobra.Command{}
@@ -72,6 +72,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"staff":       {"answer", "cancel", "list", "specialists"},
 		"storage":     {"backup", "gc", "reconcile", "restore", "upgrade", "verify"},
 		"sync":        {"doctor", "run", "status"},
+		"talk":        {"configure", "sessions", "status"},
 		"todo":        {"clear", "show"},
 		"usage":       {"entries", "prices", "reconcile", "status"},
 		"voice":       {"configure", "join", "leave", "speak", "status", "transcribe"},

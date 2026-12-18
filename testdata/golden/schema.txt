@@ -316,6 +316,9 @@ CREATE TABLE staff_clarification (token_id TEXT PRIMARY KEY CHECK (length(trim(t
 table standing_grant on standing_grant
 CREATE TABLE standing_grant (id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, agent_id TEXT NOT NULL, tool_name TEXT NOT NULL, granted_at TEXT NOT NULL, expires_at TEXT NOT NULL, granted_by TEXT NOT NULL, revoked_at TEXT)
 
+table talk_preference on talk_preference
+CREATE TABLE talk_preference (owner_id TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'auto', tts_mode TEXT NOT NULL DEFAULT 'auto', voice TEXT NOT NULL DEFAULT '', speed REAL NOT NULL DEFAULT 1.0, language TEXT NOT NULL DEFAULT 'auto', wake_word_enabled INTEGER NOT NULL DEFAULT 0, wake_phrase TEXT NOT NULL DEFAULT 'Hey Aura', barge_in_enabled INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL)
+
 table telegram_cursor on telegram_cursor
 CREATE TABLE telegram_cursor (source TEXT PRIMARY KEY, next_update_id INTEGER NOT NULL CHECK (next_update_id >= 0), updated_at TEXT NOT NULL)
 

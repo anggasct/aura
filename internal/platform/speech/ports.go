@@ -136,7 +136,7 @@ type SpeechStream interface {
 }
 
 type RealtimeSpeechPort interface {
-	OpenStream(ctx context.Context, opts StreamOptions) (SpeechStream, error)
+	OpenStream(ctx context.Context, opts *StreamOptions) (SpeechStream, error)
 }
 
 var (

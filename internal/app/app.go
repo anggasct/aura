@@ -55,6 +55,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
+	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -857,6 +858,7 @@ type serverBuild struct {
 	appServer              *appchannel.Server
 	devicesMod             *devices.Module
 	canvasMod              *canvas.Module
+	talkMod                *talk.Module
 	attachmentsMod         *attachments.Module
 	emailMailboxes         []*email.Adapter
 	ownerRoute             *approval.OwnerRoute
@@ -2317,6 +2319,30 @@ func (b *build) buildSchedule() error {
 	if err := b.registerModule("canvas", s.canvasMod); err != nil {
 		return err
 	}
+	talkMod, err := buildTalkModule(&talkModuleWiring{
+		db:        db,
+		speechCfg: cfg.Speech,
+		stt:       b.speechService,
+		tts:       b.speechService,
+		hub:       s.appHub,
+		engine:    b.engine,
+		registry:  b.registry,
+		now:       b.clock.Now,
+		logger:    logger,
+	})
+	if err != nil {
+		return err
+	}
+	s.talkMod = talkMod
+	if err := b.registerModule("talk", s.talkMod); err != nil {
+		return err
+	}
+	if err := b.group.Defer("talk", func(context.Context) error {
+		s.talkMod.Close()
+		return nil
+	}); err != nil {
+		return err
+	}
 	attachmentsWorkspace := ""
 	if cfg.Tools != nil {
 		attachmentsWorkspace = cfg.Tools.Workspace
@@ -2785,7 +2811,7 @@ func (b *build) buildProbe() error {
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
-			s.canvasMod.Service(), onPairingOpened, b.logger,
+			s.canvasMod.Service(), s.talkMod.Manager(), onPairingOpened, b.logger,
 		)
 		if appErr != nil {
 			return appErr
