@@ -1,4 +1,4 @@
-package knowledge
+package document
 
 import (
 	"bytes"
@@ -297,13 +297,13 @@ type pdfParser struct {
 	decompressedBytes int64
 }
 
-func extractPDF(ctx context.Context, data []byte) (string, error) {
+func ExtractPDF(ctx context.Context, data []byte) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	headerScan := min(len(data), maxPDFHeaderScanBytes)
 	if !bytes.Contains(data[:headerScan], []byte("%PDF-")) {
-		return "", Errorf(ErrorCodeSourceUnsupported, "PDF header is missing")
+		return "", errorf(ErrorCodeUnsupported, "PDF header is missing")
 	}
 	parser := &pdfParser{
 		data:          data,
@@ -318,7 +318,7 @@ func extractPDF(ctx context.Context, data []byte) (string, error) {
 	}
 	if enc, ok := parser.trailer["Encrypt"]; ok && enc != nil {
 		if _, isNull := enc.(pdfNull); !isNull {
-			return "", Errorf(ErrorCodeSourceUnsupported, "encrypted PDF documents are not supported")
+			return "", errorf(ErrorCodeUnsupported, "encrypted PDF documents are not supported")
 		}
 	}
 	rootObj, err := parser.resolve(ctx, parser.trailer["Root"], 0)
@@ -327,7 +327,7 @@ func extractPDF(ctx context.Context, data []byte) (string, error) {
 	}
 	rootDict, ok := rootObj.(pdfDict)
 	if !ok {
-		return "", Errorf(ErrorCodeSourceUnsupported, "PDF root catalog is missing")
+		return "", errorf(ErrorCodeUnsupported, "PDF root catalog is missing")
 	}
 	pagesObj, err := parser.resolve(ctx, rootDict["Pages"], 0)
 	if err != nil {
@@ -335,7 +335,7 @@ func extractPDF(ctx context.Context, data []byte) (string, error) {
 	}
 	pagesDict, ok := pagesObj.(pdfDict)
 	if !ok {
-		return "", Errorf(ErrorCodeSourceUnsupported, "PDF page tree is missing")
+		return "", errorf(ErrorCodeUnsupported, "PDF page tree is missing")
 	}
 
 	var pages []pdfPageNode
@@ -344,7 +344,7 @@ func extractPDF(ctx context.Context, data []byte) (string, error) {
 		return "", err
 	}
 	if len(pages) == 0 {
-		return "", Errorf(ErrorCodeSourceUnsupported, "source has no readable text")
+		return "", errorf(ErrorCodeUnsupported, "source has no readable text")
 	}
 
 	var out strings.Builder
@@ -365,18 +365,18 @@ func extractPDF(ctx context.Context, data []byte) (string, error) {
 		}
 		out.WriteString(trimmed)
 		if out.Len() > maxPDFOutputBytes {
-			return "", Errorf(ErrorCodeSourceTooLarge, "extracted PDF exceeds %d bytes", maxPDFOutputBytes)
+			return "", errorf(ErrorCodeTooLarge, "extracted PDF exceeds %d bytes", maxPDFOutputBytes)
 		}
 	}
 	result := strings.TrimSpace(out.String())
 	if result == "" {
-		return "", Errorf(ErrorCodeSourceUnsupported, "source has no readable text")
+		return "", errorf(ErrorCodeUnsupported, "source has no readable text")
 	}
 	if !utf8.ValidString(result) {
 		result = strings.ToValidUTF8(result, "")
 	}
 	if strings.TrimSpace(result) == "" {
-		return "", Errorf(ErrorCodeSourceUnsupported, "source has no readable text")
+		return "", errorf(ErrorCodeUnsupported, "source has no readable text")
 	}
 	return result, nil
 }
@@ -389,7 +389,7 @@ type pdfPageNode struct {
 func (p *pdfParser) loadXRefChain(ctx context.Context) error {
 	startOffset, ok := findLastStartXRef(p.data)
 	if !ok {
-		return Errorf(ErrorCodeSourceUnsupported, "PDF startxref is missing or invalid")
+		return errorf(ErrorCodeUnsupported, "PDF startxref is missing or invalid")
 	}
 	visited := make(map[int64]bool)
 	offset := startOffset
@@ -398,10 +398,10 @@ func (p *pdfParser) loadXRefChain(ctx context.Context) error {
 			return err
 		}
 		if offset < 0 || offset >= int64(len(p.data)) {
-			return Errorf(ErrorCodeSourceUnsupported, "PDF xref offset is out of range")
+			return errorf(ErrorCodeUnsupported, "PDF xref offset is out of range")
 		}
 		if visited[offset] {
-			return Errorf(ErrorCodeSourceUnsupported, "PDF xref chain contains a cycle")
+			return errorf(ErrorCodeUnsupported, "PDF xref chain contains a cycle")
 		}
 		visited[offset] = true
 
@@ -424,7 +424,7 @@ func (p *pdfParser) loadXRefChain(ctx context.Context) error {
 		}
 		offset = prev
 	}
-	return Errorf(ErrorCodeSourceUnsupported, "PDF xref chain exceeds maximum depth")
+	return errorf(ErrorCodeUnsupported, "PDF xref chain exceeds maximum depth")
 }
 
 func findLastStartXRef(data []byte) (int64, bool) {
@@ -449,7 +449,7 @@ func (p *pdfParser) parseXRefAt(ctx context.Context, offset int) (pdfDict, error
 	lex := &pdfLexer{data: p.data, pos: offset}
 	tok, ok := lex.next()
 	if !ok {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref section is truncated")
+		return nil, errorf(ErrorCodeUnsupported, "PDF xref section is truncated")
 	}
 	if tok.kind == pdfTokWord && tok.str == "xref" {
 		return p.parseClassicXRef(lex)
@@ -457,14 +457,14 @@ func (p *pdfParser) parseXRefAt(ctx context.Context, offset int) (pdfDict, error
 	if tok.kind == pdfTokNumber && tok.isI {
 		return p.parseXRefStream(ctx, offset)
 	}
-	return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref section is malformed")
+	return nil, errorf(ErrorCodeUnsupported, "PDF xref section is malformed")
 }
 
 func (p *pdfParser) parseClassicXRef(lex *pdfLexer) (pdfDict, error) {
 	for {
 		tok, ok := lex.next()
 		if !ok {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF trailer is missing")
+			return nil, errorf(ErrorCodeUnsupported, "PDF trailer is missing")
 		}
 		if tok.kind == pdfTokWord && tok.str == "trailer" {
 			val, err := parsePDFValue(lex, 0)
@@ -473,16 +473,16 @@ func (p *pdfParser) parseClassicXRef(lex *pdfLexer) (pdfDict, error) {
 			}
 			dict, ok := val.(pdfDict)
 			if !ok {
-				return nil, Errorf(ErrorCodeSourceUnsupported, "PDF trailer dictionary is malformed")
+				return nil, errorf(ErrorCodeUnsupported, "PDF trailer dictionary is malformed")
 			}
 			return dict, nil
 		}
 		if tok.kind != pdfTokNumber || !tok.isI || tok.i64 < 0 {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref subsection header is malformed")
+			return nil, errorf(ErrorCodeUnsupported, "PDF xref subsection header is malformed")
 		}
 		countTok, ok := lex.next()
 		if !ok || countTok.kind != pdfTokNumber || !countTok.isI || countTok.i64 < 0 || countTok.i64 > maxPDFObjects {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref subsection count is invalid")
+			return nil, errorf(ErrorCodeUnsupported, "PDF xref subsection count is invalid")
 		}
 		first := tok.i64
 		count := countTok.i64
@@ -491,16 +491,16 @@ func (p *pdfParser) parseClassicXRef(lex *pdfLexer) (pdfDict, error) {
 			genTok, ok2 := lex.next()
 			flagTok, ok3 := lex.next()
 			if !ok1 || !ok2 || !ok3 || offTok.kind != pdfTokNumber || !offTok.isI || genTok.kind != pdfTokNumber || !genTok.isI || flagTok.kind != pdfTokWord {
-				return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref entry is malformed")
+				return nil, errorf(ErrorCodeUnsupported, "PDF xref entry is malformed")
 			}
 			if first > maxPDFObjects*10 || i > maxPDFObjects*10-first {
-				return nil, Errorf(ErrorCodeSourceTooLarge, "PDF object number exceeds limit")
+				return nil, errorf(ErrorCodeTooLarge, "PDF object number exceeds limit")
 			}
 			objNum := int(first + i)
 			if flagTok.str == "n" {
 				if _, exists := p.xref[objNum]; !exists {
 					if len(p.xref) >= maxPDFObjects {
-						return nil, Errorf(ErrorCodeSourceTooLarge, "PDF object count exceeds %d", maxPDFObjects)
+						return nil, errorf(ErrorCodeTooLarge, "PDF object count exceeds %d", maxPDFObjects)
 					}
 					p.xref[objNum] = pdfXRefEntry{kind: 1, offset: offTok.i64, gen: int(genTok.i64)}
 				}
@@ -516,7 +516,7 @@ func (p *pdfParser) parseXRefStream(ctx context.Context, offset int) (pdfDict, e
 	}
 	stream, ok := obj.(pdfStream)
 	if !ok {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref stream is malformed")
+		return nil, errorf(ErrorCodeUnsupported, "PDF xref stream is malformed")
 	}
 	decoded, err := p.decodeStream(ctx, &stream, 0)
 	if err != nil {
@@ -524,34 +524,34 @@ func (p *pdfParser) parseXRefStream(ctx context.Context, offset int) (pdfDict, e
 	}
 	wArr, ok := stream.dict["W"].(pdfArray)
 	if !ok || len(wArr) != 3 {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref stream /W array is invalid")
+		return nil, errorf(ErrorCodeUnsupported, "PDF xref stream /W array is invalid")
 	}
 	var w [3]int
 	for i := range 3 {
 		v, ok := asInt64(wArr[i])
 		if !ok || v < 0 || v > 8 {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref stream /W entry is invalid")
+			return nil, errorf(ErrorCodeUnsupported, "PDF xref stream /W entry is invalid")
 		}
 		w[i] = int(v)
 	}
 	rowSize := w[0] + w[1] + w[2]
 	if rowSize <= 0 {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref stream row width is zero")
+		return nil, errorf(ErrorCodeUnsupported, "PDF xref stream row width is zero")
 	}
 	sizeVal, ok := asInt64(stream.dict["Size"])
 	if !ok || sizeVal < 0 {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref stream /Size is invalid")
+		return nil, errorf(ErrorCodeUnsupported, "PDF xref stream /Size is invalid")
 	}
 	var indexPairs []int64
 	if idxArr, hasIdx := stream.dict["Index"].(pdfArray); hasIdx {
 		if len(idxArr)%2 != 0 {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref stream /Index is invalid")
+			return nil, errorf(ErrorCodeUnsupported, "PDF xref stream /Index is invalid")
 		}
 		indexPairs = make([]int64, 0, len(idxArr))
 		for _, elem := range idxArr {
 			v, ok := asInt64(elem)
 			if !ok || v < 0 {
-				return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref stream /Index entry is invalid")
+				return nil, errorf(ErrorCodeUnsupported, "PDF xref stream /Index entry is invalid")
 			}
 			indexPairs = append(indexPairs, v)
 		}
@@ -564,11 +564,11 @@ func (p *pdfParser) parseXRefStream(ctx context.Context, offset int) (pdfDict, e
 		first := indexPairs[pair]
 		count := indexPairs[pair+1]
 		if count > maxPDFObjects {
-			return nil, Errorf(ErrorCodeSourceTooLarge, "PDF object count exceeds %d", maxPDFObjects)
+			return nil, errorf(ErrorCodeTooLarge, "PDF object count exceeds %d", maxPDFObjects)
 		}
 		for i := range count {
 			if pos+rowSize > len(decoded) {
-				return nil, Errorf(ErrorCodeSourceUnsupported, "PDF xref stream is truncated")
+				return nil, errorf(ErrorCodeUnsupported, "PDF xref stream is truncated")
 			}
 			f0 := readBigEndianField(decoded[pos:pos+w[0]], 1)
 			pos += w[0]
@@ -578,7 +578,7 @@ func (p *pdfParser) parseXRefStream(ctx context.Context, offset int) (pdfDict, e
 			pos += w[2]
 
 			if first > maxPDFObjects*10 || i > maxPDFObjects*10-first {
-				return nil, Errorf(ErrorCodeSourceTooLarge, "PDF object number exceeds limit")
+				return nil, errorf(ErrorCodeTooLarge, "PDF object number exceeds limit")
 			}
 			objNum := int(first + i)
 			if _, exists := p.xref[objNum]; exists {
@@ -587,12 +587,12 @@ func (p *pdfParser) parseXRefStream(ctx context.Context, offset int) (pdfDict, e
 			switch f0 {
 			case 1:
 				if len(p.xref) >= maxPDFObjects {
-					return nil, Errorf(ErrorCodeSourceTooLarge, "PDF object count exceeds %d", maxPDFObjects)
+					return nil, errorf(ErrorCodeTooLarge, "PDF object count exceeds %d", maxPDFObjects)
 				}
 				p.xref[objNum] = pdfXRefEntry{kind: 1, offset: f1, gen: int(f2)}
 			case 2:
 				if len(p.xref) >= maxPDFObjects {
-					return nil, Errorf(ErrorCodeSourceTooLarge, "PDF object count exceeds %d", maxPDFObjects)
+					return nil, errorf(ErrorCodeTooLarge, "PDF object count exceeds %d", maxPDFObjects)
 				}
 				p.xref[objNum] = pdfXRefEntry{kind: 2, objStm: int(f1), index: int(f2)}
 			}
@@ -614,14 +614,14 @@ func readBigEndianField(b []byte, defaultVal int64) int64 {
 
 func (p *pdfParser) parseIndirectObjectAt(offset int) (any, error) {
 	if offset < 0 || offset >= len(p.data) {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF object offset is out of range")
+		return nil, errorf(ErrorCodeUnsupported, "PDF object offset is out of range")
 	}
 	lex := &pdfLexer{data: p.data, pos: offset}
 	t1, ok1 := lex.next()
 	t2, ok2 := lex.next()
 	t3, ok3 := lex.next()
 	if !ok1 || !ok2 || !ok3 || t1.kind != pdfTokNumber || t2.kind != pdfTokNumber || t3.kind != pdfTokWord || t3.str != "obj" {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF indirect object header is malformed")
+		return nil, errorf(ErrorCodeUnsupported, "PDF indirect object header is malformed")
 	}
 	val, err := parsePDFValue(lex, 0)
 	if err != nil {
@@ -650,7 +650,7 @@ func (p *pdfParser) parseIndirectObjectAt(offset int) (any, error) {
 	} else {
 		endIdx := bytes.Index(p.data[streamStart:], []byte("endstream"))
 		if endIdx < 0 {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF stream is missing endstream")
+			return nil, errorf(ErrorCodeUnsupported, "PDF stream is missing endstream")
 		}
 		raw = bytes.TrimRight(p.data[streamStart:streamStart+endIdx], "\r\n")
 	}
@@ -659,11 +659,11 @@ func (p *pdfParser) parseIndirectObjectAt(offset int) (any, error) {
 
 func parsePDFValue(lex *pdfLexer, depth int) (any, error) {
 	if depth > maxPDFRecursion {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF structure exceeds maximum nesting depth")
+		return nil, errorf(ErrorCodeUnsupported, "PDF structure exceeds maximum nesting depth")
 	}
 	tok, ok := lex.next()
 	if !ok {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "unexpected end of PDF object")
+		return nil, errorf(ErrorCodeUnsupported, "unexpected end of PDF object")
 	}
 	return parsePDFValueFromToken(lex, tok, depth)
 }
@@ -704,7 +704,7 @@ func parsePDFValueFromToken(lex *pdfLexer, tok pdfToken, depth int) (any, error)
 			saved := lex.pos
 			nextTok, ok := lex.next()
 			if !ok {
-				return nil, Errorf(ErrorCodeSourceUnsupported, "unterminated PDF array")
+				return nil, errorf(ErrorCodeUnsupported, "unterminated PDF array")
 			}
 			if nextTok.kind == pdfTokArrayEnd {
 				return arr, nil
@@ -721,13 +721,13 @@ func parsePDFValueFromToken(lex *pdfLexer, tok pdfToken, depth int) (any, error)
 		for {
 			keyTok, ok := lex.next()
 			if !ok {
-				return nil, Errorf(ErrorCodeSourceUnsupported, "unterminated PDF dictionary")
+				return nil, errorf(ErrorCodeUnsupported, "unterminated PDF dictionary")
 			}
 			if keyTok.kind == pdfTokDictEnd {
 				return dict, nil
 			}
 			if keyTok.kind != pdfTokName {
-				return nil, Errorf(ErrorCodeSourceUnsupported, "PDF dictionary key must be a name")
+				return nil, errorf(ErrorCodeUnsupported, "PDF dictionary key must be a name")
 			}
 			val, err := parsePDFValue(lex, depth+1)
 			if err != nil {
@@ -736,13 +736,13 @@ func parsePDFValueFromToken(lex *pdfLexer, tok pdfToken, depth int) (any, error)
 			dict[keyTok.str] = val
 		}
 	default:
-		return nil, Errorf(ErrorCodeSourceUnsupported, "unexpected PDF token")
+		return nil, errorf(ErrorCodeUnsupported, "unexpected PDF token")
 	}
 }
 
 func (p *pdfParser) resolve(ctx context.Context, v any, depth int) (any, error) {
 	if depth > maxPDFRecursion {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF reference depth exceeds limit")
+		return nil, errorf(ErrorCodeUnsupported, "PDF reference depth exceeds limit")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -755,7 +755,7 @@ func (p *pdfParser) resolve(ctx context.Context, v any, depth int) (any, error) 
 		return cached, nil
 	}
 	if p.resolving[ref.num] {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF indirect object reference cycle")
+		return nil, errorf(ErrorCodeUnsupported, "PDF indirect object reference cycle")
 	}
 	entry, ok := p.xref[ref.num]
 	if !ok {
@@ -805,7 +805,7 @@ func (p *pdfParser) reparseStreamWithLength(offset int, length int64) (pdfStream
 	}
 	stream, ok := obj.(pdfStream)
 	if !ok {
-		return pdfStream{}, Errorf(ErrorCodeSourceUnsupported, "expected PDF stream")
+		return pdfStream{}, errorf(ErrorCodeUnsupported, "expected PDF stream")
 	}
 	lex := &pdfLexer{data: p.data, pos: offset}
 	for range 3 {
@@ -831,12 +831,12 @@ func (p *pdfParser) reparseStreamWithLength(offset int, length int64) (pdfStream
 
 func (p *pdfParser) loadFromObjStm(ctx context.Context, stmNum, targetNum, depth int) (any, error) {
 	if depth > maxPDFRecursion {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF object stream recursion exceeds limit")
+		return nil, errorf(ErrorCodeUnsupported, "PDF object stream recursion exceeds limit")
 	}
 	entries, ok := p.objStms[stmNum]
 	if !ok {
 		if p.loadingObjStm[stmNum] {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF object stream reference cycle")
+			return nil, errorf(ErrorCodeUnsupported, "PDF object stream reference cycle")
 		}
 		p.loadingObjStm[stmNum] = true
 		defer delete(p.loadingObjStm, stmNum)
@@ -847,7 +847,7 @@ func (p *pdfParser) loadFromObjStm(ctx context.Context, stmNum, targetNum, depth
 		}
 		stream, isStream := stmObj.(pdfStream)
 		if !isStream {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF object stream is malformed")
+			return nil, errorf(ErrorCodeUnsupported, "PDF object stream is malformed")
 		}
 		decoded, err := p.decodeStream(ctx, &stream, depth+1)
 		if err != nil {
@@ -856,7 +856,7 @@ func (p *pdfParser) loadFromObjStm(ctx context.Context, stmNum, targetNum, depth
 		n, okN := asInt64(stream.dict["N"])
 		first, okFirst := asInt64(stream.dict["First"])
 		if !okN || !okFirst || n < 0 || n > maxPDFObjects || first < 0 || first > int64(len(decoded)) {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF object stream header is invalid")
+			return nil, errorf(ErrorCodeUnsupported, "PDF object stream header is invalid")
 		}
 		lex := &pdfLexer{data: decoded[:first]}
 		type stmSlot struct {
@@ -868,10 +868,10 @@ func (p *pdfParser) loadFromObjStm(ctx context.Context, stmNum, targetNum, depth
 			numTok, ok1 := lex.next()
 			offTok, ok2 := lex.next()
 			if !ok1 || !ok2 || numTok.kind != pdfTokNumber || !numTok.isI || offTok.kind != pdfTokNumber || !offTok.isI {
-				return nil, Errorf(ErrorCodeSourceUnsupported, "PDF object stream index is malformed")
+				return nil, errorf(ErrorCodeUnsupported, "PDF object stream index is malformed")
 			}
 			if offTok.i64 < 0 || offTok.i64 > int64(len(decoded))-first {
-				return nil, Errorf(ErrorCodeSourceUnsupported, "PDF object stream offset is out of range")
+				return nil, errorf(ErrorCodeUnsupported, "PDF object stream offset is out of range")
 			}
 			absOff := first + offTok.i64
 			slots = append(slots, stmSlot{num: int(numTok.i64), off: int(absOff)})
@@ -896,7 +896,7 @@ func (p *pdfParser) loadFromObjStm(ctx context.Context, stmNum, targetNum, depth
 
 func (p *pdfParser) decodeStream(ctx context.Context, stream *pdfStream, depth int) ([]byte, error) {
 	if depth > maxPDFRecursion {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF stream recursion exceeds limit")
+		return nil, errorf(ErrorCodeUnsupported, "PDF stream recursion exceeds limit")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -909,31 +909,31 @@ func (p *pdfParser) decodeStream(ctx context.Context, stream *pdfStream, depth i
 	switch filterName {
 	case "":
 		if p.decompressedBytes+int64(len(stream.raw)) > maxPDFDecompressedBytes {
-			return nil, Errorf(ErrorCodeSourceTooLarge, "PDF decompressed content exceeds limit")
+			return nil, errorf(ErrorCodeTooLarge, "PDF decompressed content exceeds limit")
 		}
 		p.decompressedBytes += int64(len(stream.raw))
 		decoded = stream.raw
 	case "FlateDecode":
 		remaining := int64(maxPDFDecompressedBytes) - p.decompressedBytes
 		if remaining < 0 {
-			return nil, Errorf(ErrorCodeSourceTooLarge, "PDF decompressed content exceeds limit")
+			return nil, errorf(ErrorCodeTooLarge, "PDF decompressed content exceeds limit")
 		}
 		zr, err := zlib.NewReader(bytes.NewReader(stream.raw))
 		if err != nil {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF FlateDecode stream is malformed")
+			return nil, errorf(ErrorCodeUnsupported, "PDF FlateDecode stream is malformed")
 		}
 		out, err := io.ReadAll(io.LimitReader(zr, remaining+1))
 		_ = zr.Close()
 		if err != nil {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF FlateDecode stream could not be decompressed")
+			return nil, errorf(ErrorCodeUnsupported, "PDF FlateDecode stream could not be decompressed")
 		}
 		if int64(len(out)) > remaining {
-			return nil, Errorf(ErrorCodeSourceTooLarge, "PDF decompressed content exceeds limit")
+			return nil, errorf(ErrorCodeTooLarge, "PDF decompressed content exceeds limit")
 		}
 		p.decompressedBytes += int64(len(out))
 		decoded = out
 	default:
-		return nil, Errorf(ErrorCodeSourceUnsupported, "unsupported PDF stream filter")
+		return nil, errorf(ErrorCodeUnsupported, "unsupported PDF stream filter")
 	}
 
 	parms, hasParms, err := p.resolveDecodeParms(ctx, stream.dict["DecodeParms"], depth+1)
@@ -967,7 +967,7 @@ func (p *pdfParser) resolveFilterName(ctx context.Context, raw any, depth int) (
 			return "", nil
 		}
 		if len(v) > 1 {
-			return "", Errorf(ErrorCodeSourceUnsupported, "unsupported PDF multi-filter stream")
+			return "", errorf(ErrorCodeUnsupported, "unsupported PDF multi-filter stream")
 		}
 		first, err := p.resolve(ctx, v[0], depth+1)
 		if err != nil {
@@ -975,11 +975,11 @@ func (p *pdfParser) resolveFilterName(ctx context.Context, raw any, depth int) (
 		}
 		name, ok := first.(pdfName)
 		if !ok {
-			return "", Errorf(ErrorCodeSourceUnsupported, "invalid PDF filter entry")
+			return "", errorf(ErrorCodeUnsupported, "invalid PDF filter entry")
 		}
 		return string(name), nil
 	}
-	return "", Errorf(ErrorCodeSourceUnsupported, "invalid PDF filter entry")
+	return "", errorf(ErrorCodeUnsupported, "invalid PDF filter entry")
 }
 
 func (p *pdfParser) resolveDecodeParms(ctx context.Context, raw any, depth int) (pdfDict, bool, error) {
@@ -1028,12 +1028,12 @@ func applyPDFPredictor(data []byte, parms pdfDict, maxBytes int64) ([]byte, erro
 		bpc = 8
 	}
 	if columns > 1<<20 || colors > 16 || bpc > 16 {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF predictor parameters are out of bounds")
+		return nil, errorf(ErrorCodeUnsupported, "PDF predictor parameters are out of bounds")
 	}
 	rowBytes := int((columns*colors*bpc + 7) / 8)
 	bpp := int((colors*bpc + 7) / 8)
 	if rowBytes <= 0 || bpp <= 0 || rowBytes > maxPDFPredictorRowBytes || int64(rowBytes) > maxBytes {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "PDF predictor row width is invalid")
+		return nil, errorf(ErrorCodeUnsupported, "PDF predictor row width is invalid")
 	}
 	if len(data) == 0 {
 		return data, nil
@@ -1041,7 +1041,7 @@ func applyPDFPredictor(data []byte, parms pdfDict, maxBytes int64) ([]byte, erro
 
 	if predictor == 2 {
 		if bpc != 8 {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "unsupported TIFF predictor bit depth")
+			return nil, errorf(ErrorCodeUnsupported, "unsupported TIFF predictor bit depth")
 		}
 		out := append([]byte(nil), data...)
 		for rowStart := 0; rowStart < len(out); rowStart += rowBytes {
@@ -1056,11 +1056,11 @@ func applyPDFPredictor(data []byte, parms pdfDict, maxBytes int64) ([]byte, erro
 	if predictor >= 10 && predictor <= 15 {
 		stride := rowBytes + 1
 		if stride <= 1 || len(data)%stride != 0 {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "PDF PNG predictor stream length is invalid")
+			return nil, errorf(ErrorCodeUnsupported, "PDF PNG predictor stream length is invalid")
 		}
 		numRows := len(data) / stride
 		if int64(numRows)*int64(rowBytes) > maxBytes {
-			return nil, Errorf(ErrorCodeSourceTooLarge, "PDF decompressed content exceeds limit")
+			return nil, errorf(ErrorCodeTooLarge, "PDF decompressed content exceeds limit")
 		}
 		out := make([]byte, numRows*rowBytes)
 		prev := make([]byte, rowBytes)
@@ -1104,14 +1104,14 @@ func applyPDFPredictor(data []byte, parms pdfDict, maxBytes int64) ([]byte, erro
 					dst[i] = src[i] + paethPredictor(left, prev[i], upLeft)
 				}
 			default:
-				return nil, Errorf(ErrorCodeSourceUnsupported, "unknown PNG predictor filter")
+				return nil, errorf(ErrorCodeUnsupported, "unknown PNG predictor filter")
 			}
 			copy(prev, dst)
 		}
 		return out, nil
 	}
 
-	return nil, Errorf(ErrorCodeSourceUnsupported, "unsupported PDF stream predictor")
+	return nil, errorf(ErrorCodeUnsupported, "unsupported PDF stream predictor")
 }
 
 func paethPredictor(a, b, c byte) byte {
@@ -1140,7 +1140,7 @@ func paethPredictor(a, b, c byte) byte {
 
 func (p *pdfParser) collectPages(ctx context.Context, node, inheritedRes pdfDict, visited map[int]bool, out *[]pdfPageNode, depth int) error {
 	if depth > maxPDFRecursion {
-		return Errorf(ErrorCodeSourceUnsupported, "PDF page tree exceeds maximum depth")
+		return errorf(ErrorCodeUnsupported, "PDF page tree exceeds maximum depth")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1158,7 +1158,7 @@ func (p *pdfParser) collectPages(ctx context.Context, node, inheritedRes pdfDict
 	nodeType, _ := node["Type"].(pdfName)
 	if nodeType == "Page" {
 		if len(*out) >= maxPDFPages {
-			return Errorf(ErrorCodeSourceTooLarge, "PDF exceeds %d pages", maxPDFPages)
+			return errorf(ErrorCodeTooLarge, "PDF exceeds %d pages", maxPDFPages)
 		}
 		*out = append(*out, pdfPageNode{dict: node, resources: resources})
 		return nil
@@ -1174,7 +1174,7 @@ func (p *pdfParser) collectPages(ctx context.Context, node, inheritedRes pdfDict
 	for _, kid := range kids {
 		if ref, isRef := kid.(pdfRef); isRef {
 			if visited[ref.num] {
-				return Errorf(ErrorCodeSourceUnsupported, "PDF page tree contains a cycle")
+				return errorf(ErrorCodeUnsupported, "PDF page tree contains a cycle")
 			}
 			visited[ref.num] = true
 		}
@@ -1259,7 +1259,7 @@ func (p *pdfParser) readPageContents(ctx context.Context, contentsVal any, depth
 			}
 			combined.Write(decoded)
 			if combined.Len() > maxPDFDecompressedBytes {
-				return nil, Errorf(ErrorCodeSourceTooLarge, "PDF decompressed content exceeds limit")
+				return nil, errorf(ErrorCodeTooLarge, "PDF decompressed content exceeds limit")
 			}
 		}
 		return combined.Bytes(), nil
@@ -1371,7 +1371,7 @@ type pdfTextState struct {
 
 func (p *pdfParser) interpretContentStream(ctx context.Context, content []byte, resources pdfDict, out *strings.Builder, visitedForms map[int]bool, depth int) error {
 	if depth > maxPDFRecursion {
-		return Errorf(ErrorCodeSourceUnsupported, "PDF form recursion exceeds limit")
+		return errorf(ErrorCodeUnsupported, "PDF form recursion exceeds limit")
 	}
 	fonts, err := p.loadFonts(ctx, resources, depth+1)
 	if err != nil {
@@ -1398,7 +1398,7 @@ func (p *pdfParser) interpretContentStream(ctx context.Context, content []byte, 
 			}
 			operands = operands[:0]
 			if out.Len() > maxPDFOutputBytes {
-				return Errorf(ErrorCodeSourceTooLarge, "extracted PDF exceeds %d bytes", maxPDFOutputBytes)
+				return errorf(ErrorCodeTooLarge, "extracted PDF exceeds %d bytes", maxPDFOutputBytes)
 			}
 			continue
 		}

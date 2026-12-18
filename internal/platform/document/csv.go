@@ -1,4 +1,4 @@
-package knowledge
+package document
 
 import (
 	"bytes"
@@ -10,15 +10,15 @@ import (
 )
 
 const (
-	maxCSVRows        = 10000
-	maxCSVColumns     = 64
+	MaxCSVRows        = 10000
+	MaxCSVColumns     = 64
 	maxCSVOutputBytes = MaxSourceBytes
 )
 
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
-func extractCSV(ctx context.Context, data []byte) (string, error) {
-	trimmed := bytes.TrimPrefix(data, utf8BOM)
+func ExtractCSV(ctx context.Context, raw []byte) (string, error) {
+	trimmed := bytes.TrimPrefix(raw, utf8BOM)
 	reader := csv.NewReader(bytes.NewReader(trimmed))
 	reader.FieldsPerRecord = -1
 
@@ -33,16 +33,16 @@ func extractCSV(ctx context.Context, data []byte) (string, error) {
 			break
 		}
 		if err != nil {
-			return "", Errorf(ErrorCodeSourceUnsupported, "CSV source is malformed")
+			return "", errorf(ErrorCodeUnsupported, "CSV source is malformed")
 		}
-		if len(record) > maxCSVColumns {
-			return "", Errorf(ErrorCodeSourceTooLarge, "CSV source exceeds %d columns", maxCSVColumns)
+		if len(record) > MaxCSVColumns {
+			return "", errorf(ErrorCodeTooLarge, "CSV source exceeds %d columns", MaxCSVColumns)
 		}
 		if rowEmpty(record) {
 			continue
 		}
-		if len(rows) >= maxCSVRows {
-			return "", Errorf(ErrorCodeSourceTooLarge, "CSV source exceeds %d rows", maxCSVRows)
+		if len(rows) >= MaxCSVRows {
+			return "", errorf(ErrorCodeTooLarge, "CSV source exceeds %d rows", MaxCSVRows)
 		}
 		if len(record) > maxCols {
 			maxCols = len(record)
@@ -50,7 +50,7 @@ func extractCSV(ctx context.Context, data []byte) (string, error) {
 		rows = append(rows, record)
 	}
 	if len(rows) == 0 || maxCols == 0 {
-		return "", Errorf(ErrorCodeSourceUnsupported, "source has no readable text")
+		return "", errorf(ErrorCodeUnsupported, "source has no readable text")
 	}
 	return formatMarkdownTable(ctx, rows, maxCols, maxCSVOutputBytes)
 }
@@ -89,7 +89,7 @@ func formatMarkdownTable(ctx context.Context, rows [][]string, cols, maxBytes in
 		}
 		out.WriteByte('\n')
 		if out.Len() > maxBytes {
-			return Errorf(ErrorCodeSourceTooLarge, "extracted source exceeds %d bytes", maxBytes)
+			return errorf(ErrorCodeTooLarge, "extracted source exceeds %d bytes", maxBytes)
 		}
 		return nil
 	}
@@ -102,7 +102,7 @@ func formatMarkdownTable(ctx context.Context, rows [][]string, cols, maxBytes in
 	}
 	out.WriteByte('\n')
 	if out.Len() > maxBytes {
-		return "", Errorf(ErrorCodeSourceTooLarge, "extracted source exceeds %d bytes", maxBytes)
+		return "", errorf(ErrorCodeTooLarge, "extracted source exceeds %d bytes", maxBytes)
 	}
 	for i := 1; i < len(rows); i++ {
 		if i%256 == 0 {

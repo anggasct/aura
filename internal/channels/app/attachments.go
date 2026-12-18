@@ -15,8 +15,10 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/document"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/storage"
@@ -444,8 +446,12 @@ func (h *Handler) ingestAttachment(
 	if err != nil {
 		return nil, err
 	}
+	var extractedText string
+	if extracted, ok, extractErr := document.ExtractText(ctx, filename, mediaType, raw); extractErr == nil && ok {
+		extractedText = extracted.Text
+	}
 	part := runtimeingress.InputPart{
-		Text:   fmt.Sprintf("[attached file: %s (%s) artifact_id=%s]", filename, mediaType, ref.ID),
+		Text:   formatFileAttachmentPartText(filename, mediaType, len(raw), ref.ID, extractedText),
 		Source: runtimeingress.PartSourceAttachment,
 		Detail: ref.ID,
 	}
@@ -488,4 +494,34 @@ func (h *Handler) handleAttachmentDownload(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Disposition", `attachment; filename="`+sanitizeFilename(meta.Filename)+`"`)
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, reader)
+}
+
+const maxAttachmentInlineExtractBytes = 20000
+
+func formatFileAttachmentPartText(filename, mediaType string, rawLen int, artifactID, extracted string) string {
+	header := fmt.Sprintf("[attached file: %s (%s, %d bytes) artifact_id=%s]", filename, mediaType, rawLen, artifactID)
+	trimmed := strings.TrimSpace(extracted)
+	if trimmed == "" {
+		return header
+	}
+	total := len(trimmed)
+	preview := trimmed
+	truncated := false
+	if total > maxAttachmentInlineExtractBytes {
+		cut := maxAttachmentInlineExtractBytes
+		for cut > 0 && !utf8.RuneStart(trimmed[cut]) {
+			cut--
+		}
+		preview = trimmed[:cut]
+		truncated = true
+	}
+	var b strings.Builder
+	b.WriteString(header)
+	b.WriteString("\n\n--- extracted_content ---\n")
+	b.WriteString(preview)
+	if truncated {
+		fmt.Fprintf(&b, "\n[truncated: showing %d of %d bytes; use aura_attachments_read with artifact_id=%s to read more]", len(preview), total, artifactID)
+	}
+	b.WriteString("\n--- end_extracted_content ---")
+	return b.String()
 }

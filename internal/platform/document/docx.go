@@ -1,4 +1,4 @@
-package knowledge
+package document
 
 import (
 	"archive/zip"
@@ -13,12 +13,12 @@ import (
 )
 
 const (
-	maxDOCXEntries            = 256
-	maxDOCXEntryBytes         = MaxSourceBytes
-	maxDOCXTotalExpandedBytes = 2 * MaxSourceBytes
-	maxDOCXOutputBytes        = MaxSourceBytes
-	maxDOCXStyleDepth         = 32
-	maxDOCXTableColumns       = 64
+	MaxDOCXEntries           = 256
+	maxZipEntryBytes         = MaxSourceBytes
+	maxZipTotalExpandedBytes = 2 * MaxSourceBytes
+	maxDOCXOutputBytes       = MaxSourceBytes
+	maxDOCXStyleDepth        = 32
+	maxDOCXTableColumns      = 64
 )
 
 var (
@@ -26,26 +26,26 @@ var (
 	ole2Magic = []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
 )
 
-func extractDOCX(ctx context.Context, data []byte) (string, error) {
-	if bytes.HasPrefix(data, ole2Magic) {
-		return "", Errorf(ErrorCodeSourceUnsupported, "encrypted or legacy Office documents are not supported")
+func ExtractDOCX(ctx context.Context, raw []byte) (string, error) {
+	if bytes.HasPrefix(raw, ole2Magic) {
+		return "", errorf(ErrorCodeUnsupported, "encrypted or legacy Office documents are not supported")
 	}
-	if !bytes.HasPrefix(data, zipMagic) {
-		return "", Errorf(ErrorCodeSourceUnsupported, "DOCX source is not a valid archive")
+	if !bytes.HasPrefix(raw, zipMagic) {
+		return "", errorf(ErrorCodeUnsupported, "DOCX source is not a valid archive")
 	}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
-		return "", Errorf(ErrorCodeSourceUnsupported, "DOCX archive is malformed")
+		return "", errorf(ErrorCodeUnsupported, "DOCX archive is malformed")
 	}
-	if len(zr.File) > maxDOCXEntries {
-		return "", Errorf(ErrorCodeSourceTooLarge, "DOCX archive exceeds %d entries", maxDOCXEntries)
+	if len(zr.File) > MaxDOCXEntries {
+		return "", errorf(ErrorCodeTooLarge, "DOCX archive exceeds %d entries", MaxDOCXEntries)
 	}
 
 	var docFile, stylesFile, footnotesFile *zip.File
 	for _, f := range zr.File {
 		lower := strings.ToLower(f.Name)
 		if lower == "encryptedpackage" || lower == "encryptioninfo" {
-			return "", Errorf(ErrorCodeSourceUnsupported, "encrypted DOCX documents are not supported")
+			return "", errorf(ErrorCodeUnsupported, "encrypted DOCX documents are not supported")
 		}
 		switch f.Name {
 		case "word/document.xml":
@@ -57,13 +57,13 @@ func extractDOCX(ctx context.Context, data []byte) (string, error) {
 		}
 	}
 	if docFile == nil {
-		return "", Errorf(ErrorCodeSourceUnsupported, "DOCX archive is missing word/document.xml")
+		return "", errorf(ErrorCodeUnsupported, "DOCX archive is missing word/document.xml")
 	}
 
 	var expanded int64
 	headings := map[string]int{}
 	if stylesFile != nil {
-		rawStyles, err := readDOCXEntry(ctx, stylesFile, &expanded)
+		rawStyles, err := readZipEntryBounded(ctx, stylesFile, &expanded, "DOCX")
 		if err != nil {
 			return "", err
 		}
@@ -73,7 +73,7 @@ func extractDOCX(ctx context.Context, data []byte) (string, error) {
 		}
 	}
 
-	rawDoc, err := readDOCXEntry(ctx, docFile, &expanded)
+	rawDoc, err := readZipEntryBounded(ctx, docFile, &expanded, "DOCX")
 	if err != nil {
 		return "", err
 	}
@@ -83,7 +83,7 @@ func extractDOCX(ctx context.Context, data []byte) (string, error) {
 	}
 
 	if footnotesFile != nil {
-		rawFootnotes, err := readDOCXEntry(ctx, footnotesFile, &expanded)
+		rawFootnotes, err := readZipEntryBounded(ctx, footnotesFile, &expanded, "DOCX")
 		if err != nil {
 			return "", err
 		}
@@ -96,37 +96,37 @@ func extractDOCX(ctx context.Context, data []byte) (string, error) {
 
 	joined := strings.Join(blocks, "\n\n")
 	if len(joined) > maxDOCXOutputBytes {
-		return "", Errorf(ErrorCodeSourceTooLarge, "extracted DOCX exceeds %d bytes", maxDOCXOutputBytes)
+		return "", errorf(ErrorCodeTooLarge, "extracted DOCX exceeds %d bytes", maxDOCXOutputBytes)
 	}
 	if !utf8.ValidString(joined) {
-		return "", Errorf(ErrorCodeSourceNotUTF8, "extracted DOCX is not valid UTF-8")
+		return "", errorf(ErrorCodeNotUTF8, "extracted DOCX is not valid UTF-8")
 	}
 	if strings.TrimSpace(joined) == "" {
-		return "", Errorf(ErrorCodeSourceUnsupported, "source has no readable text")
+		return "", errorf(ErrorCodeUnsupported, "source has no readable text")
 	}
 	return joined, nil
 }
 
-func readDOCXEntry(ctx context.Context, file *zip.File, totalExpanded *int64) ([]byte, error) {
+func readZipEntryBounded(ctx context.Context, file *zip.File, totalExpanded *int64, label string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	remaining := int64(maxDOCXTotalExpandedBytes) - *totalExpanded
+	remaining := int64(maxZipTotalExpandedBytes) - *totalExpanded
 	if remaining < 0 {
-		return nil, Errorf(ErrorCodeSourceTooLarge, "DOCX decompressed size exceeds limit")
+		return nil, errorf(ErrorCodeTooLarge, "%s decompressed size exceeds limit", label)
 	}
-	capBytes := min(int64(maxDOCXEntryBytes), remaining)
+	capBytes := min(int64(maxZipEntryBytes), remaining)
 	rc, err := file.Open()
 	if err != nil {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "DOCX archive entry could not be read")
+		return nil, errorf(ErrorCodeUnsupported, "%s archive entry could not be read", label)
 	}
 	defer func() { _ = rc.Close() }()
 	data, err := io.ReadAll(io.LimitReader(rc, capBytes+1))
 	if err != nil {
-		return nil, Errorf(ErrorCodeSourceUnsupported, "DOCX archive entry is malformed")
+		return nil, errorf(ErrorCodeUnsupported, "%s archive entry is malformed", label)
 	}
 	if int64(len(data)) > capBytes {
-		return nil, Errorf(ErrorCodeSourceTooLarge, "DOCX decompressed size exceeds limit")
+		return nil, errorf(ErrorCodeTooLarge, "%s decompressed size exceeds limit", label)
 	}
 	*totalExpanded += int64(len(data))
 	return data, nil
@@ -157,7 +157,7 @@ func parseDOCXStyles(ctx context.Context, raw []byte) (map[string]int, error) {
 			break
 		}
 		if err != nil {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "DOCX styles XML is malformed")
+			return nil, errorf(ErrorCodeUnsupported, "DOCX styles XML is malformed")
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -268,7 +268,7 @@ func parseDOCXBody(ctx context.Context, raw []byte, headings map[string]int) ([]
 			break
 		}
 		if err != nil {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "DOCX document XML is malformed")
+			return nil, errorf(ErrorCodeUnsupported, "DOCX document XML is malformed")
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -283,7 +283,7 @@ func parseDOCXBody(ctx context.Context, raw []byte, headings map[string]int) ([]
 				if block != "" {
 					outBytes += len(block) + 2
 					if outBytes > maxDOCXOutputBytes {
-						return nil, Errorf(ErrorCodeSourceTooLarge, "extracted DOCX exceeds %d bytes", maxDOCXOutputBytes)
+						return nil, errorf(ErrorCodeTooLarge, "extracted DOCX exceeds %d bytes", maxDOCXOutputBytes)
 					}
 					blocks = append(blocks, block)
 				}
@@ -295,7 +295,7 @@ func parseDOCXBody(ctx context.Context, raw []byte, headings map[string]int) ([]
 				if table != "" {
 					outBytes += len(table) + 2
 					if outBytes > maxDOCXOutputBytes {
-						return nil, Errorf(ErrorCodeSourceTooLarge, "extracted DOCX exceeds %d bytes", maxDOCXOutputBytes)
+						return nil, errorf(ErrorCodeTooLarge, "extracted DOCX exceeds %d bytes", maxDOCXOutputBytes)
 					}
 					blocks = append(blocks, table)
 				}
@@ -327,7 +327,7 @@ func parseDOCXFootnotes(ctx context.Context, raw []byte, headings map[string]int
 			break
 		}
 		if err != nil {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "DOCX footnotes XML is malformed")
+			return nil, errorf(ErrorCodeUnsupported, "DOCX footnotes XML is malformed")
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -343,7 +343,7 @@ func parseDOCXFootnotes(ctx context.Context, raw []byte, headings map[string]int
 				if block != "" {
 					outBytes += len(block) + 2
 					if outBytes > maxDOCXOutputBytes {
-						return nil, Errorf(ErrorCodeSourceTooLarge, "extracted DOCX exceeds %d bytes", maxDOCXOutputBytes)
+						return nil, errorf(ErrorCodeTooLarge, "extracted DOCX exceeds %d bytes", maxDOCXOutputBytes)
 					}
 					blocks = append(blocks, block)
 				}
@@ -369,7 +369,7 @@ func readDOCXParagraph(ctx context.Context, decoder *xml.Decoder, headings map[s
 		}
 		tok, err := decoder.Token()
 		if err != nil {
-			return "", Errorf(ErrorCodeSourceUnsupported, "DOCX paragraph XML is malformed")
+			return "", errorf(ErrorCodeUnsupported, "DOCX paragraph XML is malformed")
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -415,7 +415,7 @@ func readDOCXParagraph(ctx context.Context, decoder *xml.Decoder, headings map[s
 			if inText && skipDepth == 0 {
 				text.Write(t)
 				if text.Len() > maxDOCXOutputBytes {
-					return "", Errorf(ErrorCodeSourceTooLarge, "extracted DOCX exceeds %d bytes", maxDOCXOutputBytes)
+					return "", errorf(ErrorCodeTooLarge, "extracted DOCX exceeds %d bytes", maxDOCXOutputBytes)
 				}
 			}
 		case xml.EndElement:
@@ -449,7 +449,7 @@ func readDOCXTable(ctx context.Context, decoder *xml.Decoder, headings map[strin
 		}
 		tok, err := decoder.Token()
 		if err != nil {
-			return "", Errorf(ErrorCodeSourceUnsupported, "DOCX table XML is malformed")
+			return "", errorf(ErrorCodeUnsupported, "DOCX table XML is malformed")
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -461,7 +461,7 @@ func readDOCXTable(ctx context.Context, decoder *xml.Decoder, headings map[strin
 				}
 				depth--
 				if len(row) > maxDOCXTableColumns {
-					return "", Errorf(ErrorCodeSourceTooLarge, "DOCX table exceeds %d columns", maxDOCXTableColumns)
+					return "", errorf(ErrorCodeTooLarge, "DOCX table exceeds %d columns", maxDOCXTableColumns)
 				}
 				if !rowEmpty(row) {
 					if len(row) > maxCols {
@@ -489,7 +489,7 @@ func readDOCXTableRow(ctx context.Context, decoder *xml.Decoder, headings map[st
 		}
 		tok, err := decoder.Token()
 		if err != nil {
-			return nil, Errorf(ErrorCodeSourceUnsupported, "DOCX table row XML is malformed")
+			return nil, errorf(ErrorCodeUnsupported, "DOCX table row XML is malformed")
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -518,7 +518,7 @@ func readDOCXTableCell(ctx context.Context, decoder *xml.Decoder, headings map[s
 		}
 		tok, err := decoder.Token()
 		if err != nil {
-			return "", Errorf(ErrorCodeSourceUnsupported, "DOCX table cell XML is malformed")
+			return "", errorf(ErrorCodeUnsupported, "DOCX table cell XML is malformed")
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:

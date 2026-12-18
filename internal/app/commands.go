@@ -19,6 +19,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/terminal"
+	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
@@ -191,6 +192,7 @@ func operationCatalogs() []operation.Catalog {
 		agentops.AgentsCatalog(),
 		principalops.APIKeyCatalog(),
 		durableops.Catalog(),
+		attachments.Catalog(),
 		auraCatalog(),
 		agentops.BindingsCatalog(),
 		broadcast.Catalog(),
@@ -1169,10 +1171,24 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	attachmentsWorkspace := ""
+	if cfg.Tools != nil {
+		attachmentsWorkspace = cfg.Tools.Workspace
+	}
+	attachmentsMod, err := buildAttachmentsModule(&attachmentsModuleWiring{
+		db:            a.db,
+		artifactRoot:  artifactRoot,
+		workspaceRoot: attachmentsWorkspace,
+		logger:        a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	approvalSettlement.BindSelfImprove(&selfImproveApprovalHook{mod: selfImproveMod})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
 		approvalOperations.Bindings(),
+		attachmentsMod.Bindings(),
 		auraBindings(cfg, a.db, a.result.CapabilityReport, nil),
 		broadcastOperations.Bindings(),
 		canvasMod.Bindings(),

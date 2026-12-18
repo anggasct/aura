@@ -28,6 +28,7 @@ internal/platform/
   internal/platform/command
   internal/platform/commandcenter
   internal/platform/configkit
+  internal/platform/document
   internal/platform/durable
   internal/platform/durable/durabletest
   internal/platform/durable/ops (package durableops)
@@ -85,6 +86,7 @@ internal/platform/
   internal/platform/workspace/ops (package workspaceops)
 
 internal/modules/
+  internal/modules/attachments
   internal/modules/broadcast
   internal/modules/browser
   internal/modules/browser/cdp

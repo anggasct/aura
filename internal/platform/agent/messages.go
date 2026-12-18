@@ -93,6 +93,7 @@ const (
 	MessageCommandSummarySkill         = "command_summary_skill"
 	MessageCommandSummaryFast          = "command_summary_fast"
 	MessageCommandSummaryDeep          = "command_summary_deep"
+	MessageCommandSummaryAttachments   = "command_summary_attachments"
 	MessageCommandSummaryBroadcast     = "command_summary_broadcast"
 	MessageCommandSummaryBrowser       = "command_summary_browser"
 	MessageCommandSummaryCanvas        = "command_summary_canvas"
@@ -280,6 +281,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummarySkill:         "Activate a skill",
 		MessageCommandSummaryFast:          "Force the fast model tier for this turn",
 		MessageCommandSummaryDeep:          "Force the deep model tier for this turn",
+		MessageCommandSummaryAttachments:   "List, read, and share file attachments across owner sessions",
 		MessageCommandSummaryBroadcast:     "Inspect and send proactive owner notifications",
 		MessageCommandSummaryBrowser:       "Manage pinned headless browser runtime and active session",
 		MessageCommandSummaryCanvas:        "Present, update, list, and dismiss native interactive canvas panels",
@@ -410,6 +412,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummarySkill:         "Aktifkan skill",
 		MessageCommandSummaryFast:          "Gunakan tier model cepat untuk giliran ini",
 		MessageCommandSummaryDeep:          "Gunakan tier model mendalam untuk giliran ini",
+		MessageCommandSummaryAttachments:   "Lihat, baca, dan bagikan lampiran file antar sesi pemilik",
 		MessageCommandSummaryBroadcast:     "Periksa dan kirim notifikasi proaktif pemilik",
 		MessageCommandSummaryBrowser:       "Kelola runtime browser headless dan sesi aktif",
 		MessageCommandSummaryCanvas:        "Tampilkan, perbarui, lihat, dan tutup panel kanvas interaktif native",

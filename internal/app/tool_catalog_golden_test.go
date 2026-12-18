@@ -13,6 +13,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/email"
+	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
@@ -59,6 +60,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/security"
 	securityops "github.com/anggasct/aura/internal/platform/security/ops"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
+	"github.com/anggasct/aura/internal/platform/storage"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
@@ -348,10 +350,18 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("canvas.New: %v", err)
 	}
+	attachmentsMod, err := attachments.New(&attachments.ModuleDeps{
+		DB:        db,
+		Artifacts: storage.NewArtifactStore(db, filepath.Join(t.TempDir(), "artifacts"), storage.DefaultArtifactQuotaBytes),
+	})
+	if err != nil {
+		t.Fatalf("attachments.New: %v", err)
+	}
 	bindings := slices.Concat(
 		auraBindings(nil, nil, capability.Report{}, nil),
 		agentOps.Bindings(),
 		approvalOps.Bindings(),
+		attachmentsMod.Bindings(),
 		broadcastOps.Bindings(),
 		browser.UnavailableOperations(nil).Bindings(),
 		canvasMod.Bindings(),
@@ -422,8 +432,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 196 {
-		t.Fatalf("registered definitions = %d, want 196", len(definitions))
+	if len(definitions) != 199 {
+		t.Fatalf("registered definitions = %d, want 199", len(definitions))
 	}
 
 	catalog := toolCatalog{}
