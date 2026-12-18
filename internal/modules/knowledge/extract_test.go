@@ -11,6 +11,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/anggasct/aura/internal/platform/document"
+)
+
+var (
+	testUTF8BOM   = []byte{0xEF, 0xBB, 0xBF}
+	testOLE2Magic = []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
 )
 
 func TestExtractPDFDOCXAndCSVProducesStructuredMarkdownWithBounds(t *testing.T) {
@@ -85,7 +92,7 @@ func TestExtractPDFDOCXAndCSVProducesStructuredMarkdownWithBounds(t *testing.T) 
 
 	t.Run("valid CSV with BOM ragged rows pipes quotes and repeating headers across chunks", func(t *testing.T) {
 		var csvBuf bytes.Buffer
-		csvBuf.Write(utf8BOM)
+		csvBuf.Write(testUTF8BOM)
 		csvBuf.WriteString("Name,Role,Notes\n")
 		csvBuf.WriteString("\"Alice, Jr\",Engineer,\"uses a|b\non two lines\"\n")
 		csvBuf.WriteString("Bob,Lead\n")
@@ -159,56 +166,6 @@ func TestExtractPDFDOCXAndCSVProducesStructuredMarkdownWithBounds(t *testing.T) 
 				want: ErrorCodeSourceUnsupported,
 			},
 			{
-				name: "PDF CMap bfrange uint32 wraparound terminates cleanly",
-				run: func() error {
-					cmap, ok, err := parseToUnicodeCMap(ctx, []byte("beginbfrange <FFFFF000> <FFFFFFFF> <0041> endbfrange"))
-					if err != nil {
-						return err
-					}
-					if !ok || cmap == nil {
-						return Errorf(ErrorCodeSourceUnsupported, "empty cmap")
-					}
-					return Errorf(ErrorCodeSourceUnsupported, "bounded ok")
-				},
-				want: ErrorCodeSourceUnsupported,
-			},
-			{
-				name: "PDF CMap entry cap exceeded",
-				run: func() error {
-					var b strings.Builder
-					b.WriteString("beginbfrange\n")
-					for base := 0; base < maxPDFCMapEntries+maxPDFCMapRangeSpan; base += maxPDFCMapRangeSpan {
-						fmt.Fprintf(&b, "<%06X> <%06X> <0041>\n", base, base+maxPDFCMapRangeSpan-1)
-					}
-					b.WriteString("endbfrange\n")
-					_, _, err := parseToUnicodeCMap(ctx, []byte(b.String()))
-					return err
-				},
-				want: ErrorCodeSourceTooLarge,
-			},
-			{
-				name: "PDF CMap decode amplification bounded by maxPDFOutputBytes",
-				run: func() error {
-					cmap, _, err := parseToUnicodeCMap(ctx, []byte("beginbfchar <01> <"+strings.Repeat("0041", 32)+"> endbfchar"))
-					if err != nil {
-						return err
-					}
-					font := &pdfFont{cmap: cmap}
-					var out strings.Builder
-					_, err = font.decodeInto(bytes.Repeat([]byte{0x01}, (maxPDFOutputBytes/32)+16), &out, maxPDFOutputBytes)
-					return err
-				},
-				want: ErrorCodeSourceTooLarge,
-			},
-			{
-				name: "PDF empty-stream PNG predictor with excessive row width rejected without huge allocation",
-				run: func() error {
-					_, err := applyPDFPredictor(nil, pdfDict{"Predictor": pdfInt(12), "Columns": pdfInt(1 << 20), "Colors": pdfInt(16), "BitsPerComponent": pdfInt(16)}, maxPDFDecompressedBytes)
-					return err
-				},
-				want: ErrorCodeSourceUnsupported,
-			},
-			{
 				name: "zip-bomb DOCX over 16 MiB expanded",
 				run:  func() error { _, err := extractDOCX(ctx, buildZipBombDOCX(t)); return err },
 				want: ErrorCodeSourceTooLarge,
@@ -221,7 +178,7 @@ func TestExtractPDFDOCXAndCSVProducesStructuredMarkdownWithBounds(t *testing.T) 
 			{
 				name: "encrypted OLE2 DOCX",
 				run: func() error {
-					_, err := extractDOCX(ctx, append(slices.Clone(ole2Magic), []byte("encrypted")...))
+					_, err := extractDOCX(ctx, append(slices.Clone(testOLE2Magic), []byte("encrypted")...))
 					return err
 				},
 				want: ErrorCodeSourceUnsupported,
@@ -236,7 +193,7 @@ func TestExtractPDFDOCXAndCSVProducesStructuredMarkdownWithBounds(t *testing.T) 
 				run: func() error {
 					var b strings.Builder
 					b.WriteString("a,b\n")
-					for range maxCSVRows + 1 {
+					for range document.MaxCSVRows + 1 {
 						b.WriteString("1,2\n")
 					}
 					_, err := extractCSV(ctx, []byte(b.String()))
@@ -247,7 +204,7 @@ func TestExtractPDFDOCXAndCSVProducesStructuredMarkdownWithBounds(t *testing.T) 
 			{
 				name: "CSV exceeding column limit",
 				run: func() error {
-					cols := make([]string, maxCSVColumns+1)
+					cols := make([]string, document.MaxCSVColumns+1)
 					for i := range cols {
 						cols[i] = "c"
 					}
@@ -539,7 +496,7 @@ func buildCyclicPrevPDF(t *testing.T) []byte {
 
 func buildFlateBombPDF(t *testing.T) []byte {
 	t.Helper()
-	huge := bytes.Repeat([]byte("A"), maxPDFDecompressedBytes+1024)
+	huge := bytes.Repeat([]byte("A"), 2*document.MaxSourceBytes+1024)
 	comp := zlibCompress(t, huge)
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.4\n")
@@ -634,9 +591,9 @@ func buildZipBombDOCX(t *testing.T) []byte {
 
 func buildManyEntriesDOCX(t *testing.T) []byte {
 	t.Helper()
-	files := make(map[string][]byte, maxDOCXEntries+2)
+	files := make(map[string][]byte, document.MaxDOCXEntries+2)
 	files["word/document.xml"] = []byte(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>hi</w:t></w:r></w:p></w:body></w:document>`)
-	for i := range maxDOCXEntries + 1 {
+	for i := range document.MaxDOCXEntries + 1 {
 		files[fmt.Sprintf("extra/f%03d.txt", i)] = []byte("x")
 	}
 	return buildZipBytes(t, files)

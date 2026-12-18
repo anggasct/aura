@@ -26,6 +26,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
+	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
@@ -856,6 +857,7 @@ type serverBuild struct {
 	appServer              *appchannel.Server
 	devicesMod             *devices.Module
 	canvasMod              *canvas.Module
+	attachmentsMod         *attachments.Module
 	emailMailboxes         []*email.Adapter
 	ownerRoute             *approval.OwnerRoute
 	workflowRoute          *approval.OwnerRoute
@@ -2313,6 +2315,26 @@ func (b *build) buildSchedule() error {
 	}
 	s.canvasMod = canvasMod
 	if err := b.registerModule("canvas", s.canvasMod); err != nil {
+		return err
+	}
+	attachmentsWorkspace := ""
+	if cfg.Tools != nil {
+		attachmentsWorkspace = cfg.Tools.Workspace
+	}
+	attachmentsMod, err := buildAttachmentsModule(&attachmentsModuleWiring{
+		db:            db,
+		artifacts:     b.artifacts,
+		artifactRoot:  b.artifactRoot,
+		hub:           s.appHub,
+		workspaceRoot: attachmentsWorkspace,
+		now:           b.clock.Now,
+		logger:        logger,
+	})
+	if err != nil {
+		return err
+	}
+	s.attachmentsMod = attachmentsMod
+	if err := b.registerModule("attachments", s.attachmentsMod); err != nil {
 		return err
 	}
 	if err := b.group.Add(server.Background("self_improvement", func(ctx context.Context) {

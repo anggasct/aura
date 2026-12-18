@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
@@ -70,6 +71,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/security"
 	securityops "github.com/anggasct/aura/internal/platform/security/ops"
 	"github.com/anggasct/aura/internal/platform/speech"
+	"github.com/anggasct/aura/internal/platform/storage"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
@@ -868,10 +870,29 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			}); err != nil {
 				t.Fatalf("seed canvas panel: %v", err)
 			}
+			rulesArtifacts := storage.NewArtifactStore(db, filepath.Join(t.TempDir(), "artifacts"), storage.DefaultArtifactQuotaBytes)
+			attachmentsMod, err := attachments.New(&attachments.ModuleDeps{
+				DB:        db,
+				Artifacts: rulesArtifacts,
+				Now:       clock.Now,
+			})
+			if err != nil {
+				t.Fatalf("attachments.New: %v", err)
+			}
+			if _, err := rulesArtifacts.Put(t.Context(), strings.NewReader("seeded rules attachment body"), &storage.ArtifactMetadata{
+				ID:        "att_rules_1",
+				SessionID: operationtest.SessionID,
+				Filename:  "rules.txt",
+				MediaType: "text/plain",
+				Metadata:  json.RawMessage(`{"source":"rules_test"}`),
+			}); err != nil {
+				t.Fatalf("seed attachment: %v", err)
+			}
 			bindings := slices.Concat(
 				auraBindings(nil, nil, capability.Report{}, nil),
 				agentOperations.Bindings(),
 				approvalOperations.Bindings(),
+				attachmentsMod.Bindings(),
 				broadcastOperations.Bindings(),
 				browserOperations.Bindings(),
 				canvasMod.Bindings(),
@@ -1067,6 +1088,9 @@ func (r *registryRig) requireNothingHappened(t *testing.T, before string) {
 var registrySampleInput = map[string]string{
 	"aura_agents_list":            `{}`,
 	"aura_agents_show":            `{"id":"main"}`,
+	"aura_attachments_list":       `{}`,
+	"aura_attachments_read":       `{"artifact_id":"att_rules_1"}`,
+	"aura_attachments_send":       `{"filename":"summary.txt","content":"hello from rules"}`,
 	"aura_aura_doctor":            `{}`,
 	"aura_aura_status":            `{}`,
 	"aura_aura_version":           `{}`,

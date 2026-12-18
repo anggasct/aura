@@ -44,6 +44,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
+	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/cdp"
@@ -5037,6 +5038,38 @@ func buildAppChannel(
 		}
 	}
 	return srv, checks, nil
+}
+
+type attachmentsModuleWiring struct {
+	db            *sql.DB
+	artifacts     storage.ArtifactStore
+	artifactRoot  string
+	hub           *turn.SessionHub
+	workspaceRoot string
+	now           func() time.Time
+	logger        *slog.Logger
+}
+
+func buildAttachmentsModule(w *attachmentsModuleWiring) (*attachments.Module, error) {
+	if w == nil || w.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "attachments module wiring requires a database")
+	}
+	artifacts := w.artifacts
+	if artifacts == nil && strings.TrimSpace(w.artifactRoot) != "" {
+		artifacts = storage.NewArtifactStore(w.db, w.artifactRoot, storage.DefaultArtifactQuotaBytes)
+	}
+	var broadcaster attachments.Broadcaster
+	if w.hub != nil {
+		broadcaster = w.hub
+	}
+	return attachments.New(&attachments.ModuleDeps{
+		DB:            w.db,
+		Artifacts:     artifacts,
+		Broadcaster:   broadcaster,
+		WorkspaceRoot: w.workspaceRoot,
+		Now:           w.now,
+		Logger:        w.logger,
+	})
 }
 
 type canvasModuleWiring struct {

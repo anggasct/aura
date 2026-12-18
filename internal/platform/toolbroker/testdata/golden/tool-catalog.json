@@ -210,6 +210,195 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_attachments_list@v1",
+      "name": "aura_attachments_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List uploaded or shared file attachments\n\nLists file attachments owned by the user across sessions or within a specific session, optionally filtered by filename or media type.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/attachments.list/v1",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional session filter; omit to search all owner sessions"
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "optional filename or media type filter"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "maximum number of attachments to return",
+            "default": 20
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "session_id",
+        "query",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "attachments.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_attachments_read@v1",
+      "name": "aura_attachments_read",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Read extracted text from a file attachment\n\nExtracts readable text from an owner-scoped attachment (PDF, DOCX, XLSX, CSV, HTML, or UTF-8 text/code) and returns a bounded UTF-8 slice starting at offset.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/attachments.read/v1",
+        "type": "object",
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "attachment artifact id"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "byte offset into extracted UTF-8 text",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32000,
+            "description": "maximum UTF-8 bytes to return",
+            "default": 16000
+          }
+        },
+        "required": [
+          "artifact_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "artifact_id",
+        "offset",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "attachments.read",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_attachments_send@v1",
+      "name": "aura_attachments_send",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Share a file attachment into an owner session\n\nSends an existing attachment, generated UTF-8 file content, or a workspace file into an owner session as a downloadable file.shared chat event.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/attachments.send/v1",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "target session id (defaults to active session)"
+          },
+          "artifact_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "existing owner artifact id to re-share"
+          },
+          "filename": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "filename for inline content or workspace override"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 5242880,
+            "description": "UTF-8 file content to store and share"
+          },
+          "media_type": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional MIME media type override"
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "workspace-relative file path to share"
+          },
+          "caption": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "optional short message shown with the shared file"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "session_id",
+        "artifact_id",
+        "filename",
+        "content",
+        "media_type",
+        "path",
+        "caption"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "attachments.send",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_aura_doctor@v1",
       "name": "aura_aura_doctor",
       "version": "v1",
@@ -11429,6 +11618,54 @@
     },
     {
       "tool_name": "aura_agents_show",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_attachments_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_attachments_read",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_attachments_send",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,
