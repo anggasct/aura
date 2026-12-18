@@ -102,7 +102,7 @@ type stubRealtimeSpeech struct {
 	frames []speech.AudioFrame
 }
 
-func (s *stubRealtimeSpeech) OpenStream(_ context.Context, _ speech.StreamOptions) (speech.SpeechStream, error) {
+func (s *stubRealtimeSpeech) OpenStream(_ context.Context, _ *speech.StreamOptions) (speech.SpeechStream, error) {
 	return &stubSpeechStream{
 		parent: s,
 		trCh:   make(chan *speech.Transcript, 2),

@@ -48,6 +48,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
+	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -230,6 +231,7 @@ func operationCatalogs() []operation.Catalog {
 		staff.Catalog(),
 		storageops.Catalog(),
 		gitsync.Catalog(),
+		talk.Catalog(),
 		plan.TodoCatalog(),
 		usage.Catalog(),
 		voice.Catalog(),
@@ -1134,7 +1136,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		Compactor:           sessionCompactorOrNil(compactionMod),
 		Logger:              a.logger,
 	})
-	voiceMod, _, _, err := buildSpeechAndVoice(cfg, a.db, artifactRoot, usageLedger, nil, nil, voiceNativeCapabilityStatus(a.result.CapabilityReport), a.logger)
+	voiceMod, _, speechSvc, err := buildSpeechAndVoice(cfg, a.db, artifactRoot, usageLedger, nil, nil, voiceNativeCapabilityStatus(a.result.CapabilityReport), a.logger)
 	if err != nil {
 		return nil, err
 	}
@@ -1167,6 +1169,16 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	canvasMod, err := canvas.New(&canvas.ModuleDeps{
 		DB:     a.db,
 		Logger: a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	talkMod, err := talk.New(&talk.ModuleDeps{
+		DB:           a.db,
+		SpeechConfig: cfg.Speech,
+		STT:          speechSvc,
+		TTS:          speechSvc,
+		Logger:       a.logger,
 	})
 	if err != nil {
 		return nil, err
@@ -1222,6 +1234,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		staffOperations.Bindings(),
 		storageOperations.Bindings(),
 		syncOperations.Bindings(),
+		talkMod.Bindings(),
 		usageOperations.Bindings(),
 		voiceMod.Bindings(),
 		workflowOperations.Bindings(),

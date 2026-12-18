@@ -45,6 +45,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
+	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
@@ -350,6 +351,10 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("canvas.New: %v", err)
 	}
+	talkMod, err := talk.New(&talk.ModuleDeps{DB: db})
+	if err != nil {
+		t.Fatalf("talk.New: %v", err)
+	}
 	attachmentsMod, err := attachments.New(&attachments.ModuleDeps{
 		DB:        db,
 		Artifacts: storage.NewArtifactStore(db, filepath.Join(t.TempDir(), "artifacts"), storage.DefaultArtifactQuotaBytes),
@@ -394,6 +399,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		staff.UnavailableOperations().Bindings(),
 		storageOperations.Bindings(),
 		gitsync.NewOperations(nil).Bindings(),
+		talkMod.Bindings(),
 		usageOps.Bindings(),
 		voiceMod.Bindings(),
 		workflow.UnavailableOperations().Bindings(),

@@ -132,6 +132,7 @@ internal/modules/
   internal/modules/shellexec
   internal/modules/skills
   internal/modules/staff
+  internal/modules/talk
   internal/modules/voice
   internal/modules/workflow
 
