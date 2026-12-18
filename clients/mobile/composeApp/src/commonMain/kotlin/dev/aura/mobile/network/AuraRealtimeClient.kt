@@ -6,6 +6,10 @@ import dev.aura.mobile.protocol.BinaryAudioFrame
 import dev.aura.mobile.protocol.HubFrame
 import dev.aura.mobile.protocol.ResumedPayload
 import dev.aura.mobile.protocol.SyncRequiredPayload
+import dev.aura.mobile.protocol.TalkBargeInPayload
+import dev.aura.mobile.protocol.TalkEndPayload
+import dev.aura.mobile.protocol.TalkStartPayload
+import dev.aura.mobile.protocol.TalkUtterancePayload
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocketSession
@@ -227,4 +231,32 @@ class AuraRealtimeClient(
             true
         }.getOrDefault(false)
     }
+
+    suspend fun sendTalkStart(payload: TalkStartPayload): Boolean = sendJsonFrame(
+        stream = "audio",
+        type = "talk.start",
+        sessionId = payload.sessionId.ifBlank { null },
+        payload = AuraWireJson.encodeToJsonElement(TalkStartPayload.serializer(), payload),
+    )
+
+    suspend fun sendTalkUtterance(sessionId: String?, payload: TalkUtterancePayload): Boolean = sendJsonFrame(
+        stream = "audio",
+        type = "talk.utterance",
+        sessionId = sessionId?.ifBlank { null },
+        payload = AuraWireJson.encodeToJsonElement(TalkUtterancePayload.serializer(), payload),
+    )
+
+    suspend fun sendTalkBargeIn(sessionId: String?, payload: TalkBargeInPayload): Boolean = sendJsonFrame(
+        stream = "audio",
+        type = "talk.barge_in",
+        sessionId = sessionId?.ifBlank { null },
+        payload = AuraWireJson.encodeToJsonElement(TalkBargeInPayload.serializer(), payload),
+    )
+
+    suspend fun sendTalkEnd(sessionId: String?, payload: TalkEndPayload): Boolean = sendJsonFrame(
+        stream = "audio",
+        type = "talk.end",
+        sessionId = sessionId?.ifBlank { null },
+        payload = AuraWireJson.encodeToJsonElement(TalkEndPayload.serializer(), payload),
+    )
 }

@@ -473,4 +473,51 @@ object AuraIcons {
             }
         }
     }
+
+    val Sliders: ImageVector by lazy {
+        strokeIcon("Sliders") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(4f, 7f); lineTo(9f, 7f)
+                moveTo(13f, 7f); lineTo(20f, 7f)
+                moveTo(11f, 5f); arcTo(2f, 2f, 0f, true, true, 10.99f, 5f)
+                moveTo(4f, 17f); lineTo(14f, 17f)
+                moveTo(18f, 17f); lineTo(20f, 17f)
+                moveTo(16f, 15f); arcTo(2f, 2f, 0f, true, true, 15.99f, 15f)
+            }
+        }
+    }
+
+    val Pause: ImageVector by lazy {
+        strokeIcon("Pause") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(9f, 6f); lineTo(9f, 18f)
+                moveTo(15f, 6f); lineTo(15f, 18f)
+            }
+        }
+    }
+
+    val Moon: ImageVector by lazy {
+        strokeIcon("Moon") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(19f, 14.5f)
+                arcTo(7.5f, 7.5f, 0f, true, true, 9.5f, 5f)
+                arcTo(6f, 6f, 0f, false, false, 19f, 14.5f)
+                close()
+            }
+        }
+    }
 }

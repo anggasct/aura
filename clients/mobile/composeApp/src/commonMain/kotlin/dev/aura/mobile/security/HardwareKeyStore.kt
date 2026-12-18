@@ -1,5 +1,6 @@
 package dev.aura.mobile.security
 
+import dev.aura.mobile.protocol.TalkPreferences
 import kotlinx.serialization.Serializable
 
 data class DevicePublicKey(
@@ -54,6 +55,7 @@ data class PairedDeviceState(
     val palette: AuraPalette = AuraPalette.MONOCHROME,
     val themeMode: AuraThemeMode = AuraThemeMode.SYSTEM,
     val quietHoursEnabled: Boolean = true,
+    val talkPreferences: TalkPreferences = TalkPreferences(),
 )
 
 interface SecureCredentialStore {
@@ -66,5 +68,9 @@ interface SecureCredentialStore {
         themeMode: AuraThemeMode? = null,
         quietHoursEnabled: Boolean? = null,
     )
+    suspend fun updateTalkPreferences(preferences: TalkPreferences) {
+        val current = load() ?: return
+        save(current.copy(talkPreferences = preferences))
+    }
     suspend fun wipeAll()
 }

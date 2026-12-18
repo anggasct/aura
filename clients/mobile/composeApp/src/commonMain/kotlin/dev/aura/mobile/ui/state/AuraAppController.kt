@@ -32,6 +32,24 @@ import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.SessionUpdatedPayload
+import dev.aura.mobile.protocol.TalkAudioEndPayload
+import dev.aura.mobile.protocol.TalkBackend
+import dev.aura.mobile.protocol.TalkBargeInAction
+import dev.aura.mobile.protocol.TalkBargeInPayload
+import dev.aura.mobile.protocol.TalkCaptionEntry
+import dev.aura.mobile.protocol.TalkEndPayload
+import dev.aura.mobile.protocol.TalkErrorPayload
+import dev.aura.mobile.protocol.TalkMode
+import dev.aura.mobile.protocol.TalkPhase
+import dev.aura.mobile.protocol.TalkPreferences
+import dev.aura.mobile.protocol.TalkSessionState
+import dev.aura.mobile.protocol.TalkSpeakTextPayload
+import dev.aura.mobile.protocol.TalkStartPayload
+import dev.aura.mobile.protocol.TalkStartedPayload
+import dev.aura.mobile.protocol.TalkStatePayload
+import dev.aura.mobile.protocol.TalkTranscriptPayload
+import dev.aura.mobile.protocol.TalkTtsMode
+import dev.aura.mobile.protocol.TalkUtterancePayload
 import dev.aura.mobile.protocol.TranscriptPayload
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.protocol.asStringOrNull
@@ -41,6 +59,10 @@ import dev.aura.mobile.security.PairedDeviceState
 import dev.aura.mobile.security.SecureCredentialStore
 import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
+import dev.aura.mobile.talk.DeviceSpeechSynthesizer
+import dev.aura.mobile.talk.NoOpDeviceSpeechSynthesizer
+import dev.aura.mobile.talk.TalkGenerationGate
+import dev.aura.mobile.talk.WakeWordMatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,6 +70,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 
@@ -117,11 +140,19 @@ data class AuraUiState(
     val voiceMuted: Boolean = false,
     val voiceTranscriptUser: String = "",
     val voiceTranscriptAura: String = "",
+    val talkPreferences: TalkPreferences = TalkPreferences(),
+    val talk: TalkSessionState = TalkSessionState(),
 
     val toastMessage: String? = null,
 ) {
     val openApprovalsCount: Int
         get() = approvals.count { it.state == "opening" || it.state == "pending" }
+
+    val activeCanvasCount: Int
+        get() {
+            val sessionCount = panelsForSession(canvasPanels, activeSessionId).size
+            return if (sessionCount > 0) sessionCount else canvasPanels.size
+        }
 
     val isReadOnlyCrossChannel: Boolean
         get() = activeSessionOrigin.isNotBlank() && activeSessionOrigin != "app"
@@ -146,15 +177,35 @@ class AuraAppController(
     private val deviceNameProvider: () -> String = { "Android Device" },
     private val platformName: String = "android",
     private val onOutboundAudioFrame: (BinaryAudioFrame) -> Unit = {},
+    private val onStopAudioPlayback: () -> Unit = {},
+    private val deviceSpeechSynthesizer: DeviceSpeechSynthesizer = NoOpDeviceSpeechSynthesizer,
+    private val sendAudioJsonFrame: suspend (type: String, sessionId: String?, payload: JsonElement) -> Boolean = { type, sessionId, payload ->
+        realtime.sendJsonFrame(stream = "audio", type = type, sessionId = sessionId, payload = payload)
+    },
+    private val sendAudioBinaryFrame: suspend (BinaryAudioFrame) -> Boolean = { frame ->
+        realtime.sendAudioFrame(frame)
+    },
 ) {
     private val _state = MutableStateFlow(AuraUiState())
     val state: StateFlow<AuraUiState> = _state.asStateFlow()
     private var hasServerPersonas: Boolean = false
+    private val talkGenerationGate = TalkGenerationGate()
+    private var captionSeq: Long = 0L
 
     init {
         scope.launch {
             realtime.state.collect { conn ->
+                val prev = _state.value.connectionState
                 _state.update { it.copy(connectionState = conn) }
+                if (conn == RealtimeConnectionState.CONNECTED && prev != RealtimeConnectionState.CONNECTED) {
+                    val cur = _state.value
+                    if (cur.route == AppRoute.VOICE && cur.talk.active && cur.talk.talkId.isBlank()) {
+                        val sid = cur.talk.sessionId.ifBlank { cur.activeSessionId }
+                        if (sid.isNotBlank()) {
+                            sendTalkStartFrame(sid, cur.activePersona, cur.talkPreferences)
+                        }
+                    }
+                }
             }
         }
         scope.launch {
@@ -196,6 +247,7 @@ class AuraAppController(
                     paired = paired,
                     palette = paired.palette,
                     themeMode = paired.themeMode,
+                    talkPreferences = paired.talkPreferences,
                     activePersona = activePersonaId,
                     personas = it.personas.ifEmpty { fallbackPersonas },
                     activeSessionId = activeId,
@@ -881,7 +933,7 @@ class AuraAppController(
                     }
                 }
                 "incoming_call" -> {
-                    _state.update { it.copy(route = AppRoute.VOICE) }
+                    enterTalkMode()
                 }
                 "clarification", "turn_completed", "proactive_alert" -> {
                     val target = _state.value.sessions.firstOrNull { it.id == refId }
@@ -909,14 +961,350 @@ class AuraAppController(
         }
     }
 
+    fun enterTalkMode(startInStandby: Boolean = false) {
+        val current = _state.value
+        val persona = current.activePersona.ifBlank { "main" }
+        val sessionId = current.activeSessionId.ifBlank { NativeSessionId.generate(persona) }
+        val prefs = current.talkPreferences
+        val initialNegotiatedMode = when (prefs.mode) {
+            TalkMode.TWO_WAY -> TalkMode.TWO_WAY
+            TalkMode.ON_DEVICE, TalkMode.AUTO -> TalkMode.ON_DEVICE
+        }
+        val initialStt = if (prefs.mode == TalkMode.TWO_WAY) TalkBackend.SERVER else TalkBackend.DEVICE
+        val initialTts = if (prefs.ttsMode == TalkTtsMode.SERVER) TalkBackend.SERVER else TalkBackend.DEVICE
+
+        talkGenerationGate.reset(0L)
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.VOICE,
+                activeSessionId = sessionId,
+                voiceMuted = false,
+                voiceTranscriptUser = "",
+                voiceTranscriptAura = "",
+                talk = TalkSessionState(
+                    active = true,
+                    talkId = "",
+                    sessionId = sessionId,
+                    phase = if (startInStandby) TalkPhase.STANDBY else TalkPhase.LISTENING,
+                    requestedMode = prefs.mode,
+                    negotiatedMode = initialNegotiatedMode,
+                    effectiveStt = initialStt,
+                    effectiveTts = initialTts,
+                    generationId = 0L,
+                    standby = startInStandby,
+                    muted = false,
+                    deviceSpeechAvailable = st.talk.deviceSpeechAvailable,
+                    micPermissionGranted = st.talk.micPermissionGranted,
+                ),
+            )
+        }
+        scope.launch {
+            sendTalkStartFrame(sessionId, persona, prefs)
+        }
+    }
+
+    fun endTalkMode(returnTo: AppRoute = AppRoute.CHAT) {
+        stopLocalSpeechPlayback()
+        val currentTalk = _state.value.talk
+        val talkId = currentTalk.talkId
+        val sessionId = currentTalk.sessionId.ifBlank { _state.value.activeSessionId }
+        talkGenerationGate.reset(0L)
+        _state.update { st ->
+            st.copy(
+                route = returnTo,
+                voiceMuted = false,
+                talk = TalkSessionState(
+                    active = false,
+                    phase = TalkPhase.ENDED,
+                    deviceSpeechAvailable = st.talk.deviceSpeechAvailable,
+                    micPermissionGranted = st.talk.micPermissionGranted,
+                ),
+            )
+        }
+        if (talkId.isNotBlank()) {
+            scope.launch {
+                val payload = AuraWireJson.encodeToJsonElement(
+                    TalkEndPayload.serializer(),
+                    TalkEndPayload(talkId = talkId),
+                )
+                sendAudioJsonFrame("talk.end", sessionId.ifBlank { null }, payload)
+            }
+        }
+    }
+
     fun toggleVoiceMute() {
-        _state.update { it.copy(voiceMuted = !it.voiceMuted) }
+        _state.update { st ->
+            val nextMuted = !st.talk.muted
+            val nextPhase = if (nextMuted) {
+                TalkPhase.MUTED
+            } else {
+                resolveIdleOrActivePhase(st.talk.copy(muted = false))
+            }
+            st.copy(
+                voiceMuted = nextMuted,
+                talk = st.talk.copy(
+                    muted = nextMuted,
+                    phase = if (st.talk.active) nextPhase else st.talk.phase,
+                    micRms = if (nextMuted) 0f else st.talk.micRms,
+                ),
+            )
+        }
+    }
+
+    fun toggleTalkStandby() {
+        val enteringStandby = !_state.value.talk.standby
+        if (enteringStandby) {
+            stopLocalSpeechPlayback()
+            if (_state.value.talk.isSpeaking) {
+                talkGenerationGate.invalidateOnBargeIn(_state.value.talk.generationId)
+            }
+        }
+        _state.update { st ->
+            val nextStandby = !st.talk.standby
+            val nextPhase = if (nextStandby) {
+                TalkPhase.STANDBY
+            } else {
+                resolveIdleOrActivePhase(st.talk.copy(standby = false, muted = false, deviceTtsSpeaking = false))
+            }
+            st.copy(
+                voiceMuted = if (nextStandby) false else st.voiceMuted,
+                talk = st.talk.copy(
+                    standby = nextStandby,
+                    muted = if (nextStandby) false else st.talk.muted,
+                    phase = if (st.talk.active) nextPhase else st.talk.phase,
+                    deviceTtsSpeaking = if (nextStandby) false else st.talk.deviceTtsSpeaking,
+                    playbackRms = if (nextStandby) 0f else st.talk.playbackRms,
+                    partialUserText = "",
+                ),
+            )
+        }
+    }
+
+    fun switchTalkMode(mode: TalkMode) {
+        updateTalkPreferences { it.copy(mode = mode) }
+    }
+
+    fun updateTalkPreferences(transform: (TalkPreferences) -> TalkPreferences) {
+        val prev = _state.value.talkPreferences
+        val updated = transform(prev).let {
+            it.copy(wakePhrase = it.wakePhrase.trim().ifEmpty { "Hey Aura" })
+        }
+        val needsRenegotiate = _state.value.talk.active && (
+            prev.mode != updated.mode ||
+                prev.ttsMode != updated.ttsMode ||
+                prev.language != updated.language ||
+                prev.voice != updated.voice
+            )
+
+        _state.update { st ->
+            st.copy(
+                talkPreferences = updated,
+                paired = st.paired?.copy(talkPreferences = updated),
+                talk = if (needsRenegotiate) {
+                    st.talk.copy(
+                        requestedMode = updated.mode,
+                        fallbackNotice = null,
+                        lastError = null,
+                    )
+                } else {
+                    st.talk
+                },
+            )
+        }
+
+        scope.launch {
+            credentialStore.updateTalkPreferences(updated)
+            if (needsRenegotiate) {
+                val cur = _state.value
+                val oldTalkId = cur.talk.talkId
+                val sid = cur.talk.sessionId.ifBlank { cur.activeSessionId }
+                if (oldTalkId.isNotBlank()) {
+                    stopLocalSpeechPlayback()
+                    val endPayload = AuraWireJson.encodeToJsonElement(
+                        TalkEndPayload.serializer(),
+                        TalkEndPayload(talkId = oldTalkId),
+                    )
+                    sendAudioJsonFrame("talk.end", sid.ifBlank { null }, endPayload)
+                }
+                talkGenerationGate.reset(0L)
+                sendTalkStartFrame(sid, cur.activePersona.ifBlank { "main" }, updated)
+            }
+        }
+    }
+
+    fun onMicRmsUpdated(level: Float) {
+        val clamped = level.coerceIn(0f, 1f)
+        _state.update { st ->
+            if (!st.talk.active || st.talk.muted) {
+                if (st.talk.micRms == 0f) st else st.copy(talk = st.talk.copy(micRms = 0f))
+            } else {
+                st.copy(talk = st.talk.copy(micRms = clamped))
+            }
+        }
+    }
+
+    fun onPlaybackRmsUpdated(level: Float) {
+        val clamped = level.coerceIn(0f, 1f)
+        _state.update { st ->
+            if (st.talk.playbackRms == clamped) st else st.copy(talk = st.talk.copy(playbackRms = clamped))
+        }
+    }
+
+    fun onDeviceSpeechAvailabilityChanged(available: Boolean) {
+        _state.update { st ->
+            st.copy(talk = st.talk.copy(deviceSpeechAvailable = available))
+        }
+    }
+
+    fun onMicPermissionChanged(granted: Boolean) {
+        _state.update { st ->
+            st.copy(talk = st.talk.copy(micPermissionGranted = granted))
+        }
+    }
+
+    fun onOnDeviceSpeechPartial(text: String) {
+        val clean = text.trim()
+        val cur = _state.value.talk
+        if (!cur.active || cur.muted || cur.standby) return
+        if (clean.isEmpty()) return
+        _state.update { st ->
+            st.copy(
+                voiceTranscriptUser = clean,
+                talk = st.talk.copy(partialUserText = clean),
+            )
+        }
+    }
+
+    fun onOnDeviceSpeechFinal(text: String) {
+        val clean = text.trim()
+        val st = _state.value
+        if (clean.isEmpty() || !st.talk.active || st.talk.muted) return
+
+        if (st.talk.standby) {
+            val match = WakeWordMatcher.match(clean, st.talkPreferences.normalizedWakePhrase())
+            if (!match.matched) return
+            _state.update { cur ->
+                cur.copy(
+                    talk = cur.talk.copy(
+                        standby = false,
+                        phase = if (cur.talk.workRunning) TalkPhase.WORKING else TalkPhase.LISTENING,
+                        partialUserText = "",
+                        lastError = null,
+                    ),
+                )
+            }
+            if (match.remainder.isNotBlank()) {
+                submitTalkUtterance(match.remainder)
+            }
+            return
+        }
+
+        submitTalkUtterance(clean)
+    }
+
+    fun submitTalkUtterance(text: String, deliveryModeOverride: String? = null) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val cur = _state.value
+        val talk = cur.talk
+        if (!talk.active) return
+
+        val deliveryMode = deliveryModeOverride ?: if (talk.workRunning || cur.turnRunning) "steer" else "queue"
+        val lang = cur.talkPreferences.language.trim().let { if (it.equals("auto", ignoreCase = true)) "" else it }
+        val entry = TalkCaptionEntry(
+            id = "cap_${++captionSeq}",
+            role = "user",
+            text = clean,
+            final = true,
+            generationId = talk.generationId,
+        )
+
+        _state.update { st ->
+            st.copy(
+                voiceTranscriptUser = clean,
+                talk = st.talk.copy(
+                    partialUserText = "",
+                    phase = when {
+                        st.talk.muted -> TalkPhase.MUTED
+                        st.talk.workRunning -> TalkPhase.WORKING
+                        else -> TalkPhase.THINKING
+                    },
+                    captions = appendCaptionBounded(st.talk.captions, entry),
+                    lastError = null,
+                ),
+            )
+        }
+
+        val talkId = talk.talkId
+        val sid = talk.sessionId.ifBlank { cur.activeSessionId }
+        scope.launch {
+            val payload = AuraWireJson.encodeToJsonElement(
+                TalkUtterancePayload.serializer(),
+                TalkUtterancePayload(
+                    talkId = talkId,
+                    text = clean,
+                    language = lang,
+                    final = true,
+                    deliveryMode = deliveryMode,
+                ),
+            )
+            sendAudioJsonFrame("talk.utterance", sid.ifBlank { null }, payload)
+        }
+    }
+
+    fun triggerBargeIn(action: TalkBargeInAction = TalkBargeInAction.INTERRUPT_SPEECH) {
+        stopLocalSpeechPlayback()
+        val cur = _state.value
+        val talk = cur.talk
+        val invalidatedGen = talkGenerationGate.invalidateOnBargeIn(talk.generationId)
+
+        _state.update { st ->
+            val preserveWork = action == TalkBargeInAction.INTERRUPT_SPEECH
+            val nextWorkRunning = if (preserveWork) st.talk.workRunning else false
+            val nextActiveTool = if (preserveWork) st.talk.activeTool else ""
+            val nextPhase = when {
+                !st.talk.active -> TalkPhase.ENDED
+                st.talk.muted -> TalkPhase.MUTED
+                st.talk.standby -> TalkPhase.STANDBY
+                nextWorkRunning -> TalkPhase.WORKING
+                else -> TalkPhase.LISTENING
+            }
+            st.copy(
+                turnRunning = if (preserveWork) st.turnRunning else false,
+                talk = st.talk.copy(
+                    phase = nextPhase,
+                    workRunning = nextWorkRunning,
+                    activeTool = nextActiveTool,
+                    deviceTtsSpeaking = false,
+                    playbackRms = 0f,
+                    partialAssistantText = "",
+                ),
+            )
+        }
+
+        val talkId = talk.talkId
+        val sid = talk.sessionId.ifBlank { cur.activeSessionId }
+        if (talkId.isNotBlank()) {
+            scope.launch {
+                val payload = AuraWireJson.encodeToJsonElement(
+                    TalkBargeInPayload.serializer(),
+                    TalkBargeInPayload(
+                        talkId = talkId,
+                        generationId = invalidatedGen,
+                        action = action.wireValue,
+                    ),
+                )
+                sendAudioJsonFrame("talk.barge_in", sid.ifBlank { null }, payload)
+            }
+        } else if (action == TalkBargeInAction.CANCEL_TURN) {
+            cancelActiveTurn()
+        }
     }
 
     fun sendPcmAudioChunk(seq: UInt, pcmBytes: ByteArray, endOfUtterance: Boolean = false) {
         scope.launch {
             val flags = if (endOfUtterance) BinaryAudioFrame.FLAG_END_OF_UTTERANCE else 0
-            realtime.sendAudioFrame(
+            sendAudioBinaryFrame(
                 BinaryAudioFrame(
                     tag = BinaryAudioFrame.TAG_IN,
                     flags = flags,
@@ -926,6 +1314,59 @@ class AuraAppController(
                 ),
             )
         }
+    }
+
+    internal fun handleAudioReceived(frame: BinaryAudioFrame) {
+        val talk = _state.value.talk
+        if (!talk.active || talk.standby) return
+        if (!talkGenerationGate.isBinaryPlaybackAllowed()) return
+        onOutboundAudioFrame(frame)
+    }
+
+    private fun stopLocalSpeechPlayback() {
+        runCatching { onStopAudioPlayback() }
+        runCatching { deviceSpeechSynthesizer.stop() }
+    }
+
+    private suspend fun sendTalkStartFrame(
+        sessionId: String,
+        agentId: String,
+        prefs: TalkPreferences,
+    ) {
+        val payload = AuraWireJson.encodeToJsonElement(
+            TalkStartPayload.serializer(),
+            TalkStartPayload(
+                sessionId = sessionId,
+                agentId = agentId.ifBlank { "main" },
+                mode = prefs.mode.wireValue,
+                ttsMode = prefs.ttsMode.wireValue,
+                language = prefs.language.ifBlank { "auto" },
+                voice = prefs.voice,
+            ),
+        )
+        sendAudioJsonFrame("talk.start", sessionId.ifBlank { null }, payload)
+    }
+
+    private fun resolveIdleOrActivePhase(talk: TalkSessionState): TalkPhase = when {
+        !talk.active -> TalkPhase.ENDED
+        talk.muted -> TalkPhase.MUTED
+        talk.standby -> TalkPhase.STANDBY
+        talk.deviceTtsSpeaking -> TalkPhase.SPEAKING
+        talk.workRunning -> TalkPhase.WORKING
+        else -> TalkPhase.LISTENING
+    }
+
+    private fun appendCaptionBounded(
+        existing: List<TalkCaptionEntry>,
+        entry: TalkCaptionEntry,
+        maxEntries: Int = 40,
+    ): List<TalkCaptionEntry> {
+        val last = existing.lastOrNull()
+        if (last != null && last.role == entry.role && last.final && entry.final && last.text.trim() == entry.text.trim()) {
+            return existing
+        }
+        val combined = existing + entry
+        return if (combined.size > maxEntries) combined.takeLast(maxEntries) else combined
     }
 
     fun updatePalette(palette: AuraPalette) {
@@ -995,6 +1436,8 @@ class AuraAppController(
 
     fun handleRevoked() {
         scope.launch {
+            stopLocalSpeechPlayback()
+            talkGenerationGate.reset(0L)
             revocationCoordinator.wipeOnRevocation()
             hasServerPersonas = false
             _state.update {
@@ -1129,7 +1572,7 @@ class AuraAppController(
                 }
             }
             is RealtimeEvent.FrameReceived -> handleHubFrame(event.frame)
-            is RealtimeEvent.AudioReceived -> onOutboundAudioFrame(event.frame)
+            is RealtimeEvent.AudioReceived -> handleAudioReceived(event.frame)
         }
     }
 
@@ -1285,14 +1728,7 @@ class AuraAppController(
                 }
             }
             "audio" -> {
-                if (frame.type == "transcript") {
-                    val tr = frame.payload?.let {
-                        runCatching { AuraWireJson.decodeFromJsonElement<TranscriptPayload>(it) }.getOrNull()
-                    }
-                    if (tr != null && tr.text.isNotBlank()) {
-                        _state.update { it.copy(voiceTranscriptUser = tr.text) }
-                    }
-                }
+                handleAudioHubFrame(frame)
             }
             "canvas" -> {
                 when (frame.type) {
@@ -1337,6 +1773,332 @@ class AuraAppController(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleAudioHubFrame(frame: HubFrame) {
+        when (frame.type) {
+            "talk.started" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<TalkStartedPayload>(it) }.getOrNull()
+                } ?: return
+                talkGenerationGate.onSessionStarted(payload.generationId)
+                val negotiatedMode = when (payload.mode.trim().lowercase()) {
+                    "two_way" -> TalkMode.TWO_WAY
+                    else -> TalkMode.ON_DEVICE
+                }
+                val effStt = TalkBackend.fromWire(payload.effectiveStt)
+                val effTts = TalkBackend.fromWire(payload.effectiveTts)
+
+                _state.update { st ->
+                    val notice = when {
+                        st.talk.requestedMode == TalkMode.TWO_WAY && effStt == TalkBackend.DEVICE ->
+                            "Server speech unavailable — using on-device recognition"
+                        st.talkPreferences.ttsMode == TalkTtsMode.SERVER && effTts == TalkBackend.DEVICE ->
+                            "Server voice unavailable — using device voice"
+                        else -> null
+                    }
+                    val nextPhase = when {
+                        st.talk.muted -> TalkPhase.MUTED
+                        st.talk.standby -> TalkPhase.STANDBY
+                        else -> TalkPhase.LISTENING
+                    }
+                    st.copy(
+                        talk = st.talk.copy(
+                            active = true,
+                            talkId = payload.talkId,
+                            sessionId = payload.sessionId.ifBlank { st.talk.sessionId.ifBlank { st.activeSessionId } },
+                            negotiatedMode = negotiatedMode,
+                            effectiveStt = effStt,
+                            effectiveTts = effTts,
+                            generationId = payload.generationId.coerceAtLeast(1L),
+                            phase = nextPhase,
+                            lastError = null,
+                            fallbackNotice = notice,
+                        ),
+                    )
+                }
+            }
+
+            "talk.state" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<TalkStatePayload>(it) }.getOrNull()
+                } ?: return
+                val curTalk = _state.value.talk
+                if (curTalk.talkId.isNotBlank() && payload.talkId.isNotBlank() && payload.talkId != curTalk.talkId) {
+                    return
+                }
+                if (payload.generationId > 0L && !talkGenerationGate.accept(payload.generationId)) {
+                    return
+                }
+                val serverPhase = TalkPhase.fromWire(payload.state)
+                if (serverPhase == TalkPhase.ENDED) {
+                    stopLocalSpeechPlayback()
+                    talkGenerationGate.reset(0L)
+                    _state.update { st ->
+                        st.copy(
+                            talk = st.talk.copy(
+                                active = false,
+                                phase = TalkPhase.ENDED,
+                                workRunning = false,
+                                activeTool = "",
+                                deviceTtsSpeaking = false,
+                                playbackRms = 0f,
+                            ),
+                        )
+                    }
+                    return
+                }
+
+                _state.update { st ->
+                    val effectivePhase = when {
+                        st.talk.muted && serverPhase != TalkPhase.SPEAKING -> TalkPhase.MUTED
+                        st.talk.standby && serverPhase == TalkPhase.LISTENING -> TalkPhase.STANDBY
+                        serverPhase == TalkPhase.LISTENING && st.talk.deviceTtsSpeaking -> TalkPhase.SPEAKING
+                        else -> serverPhase
+                    }
+                    st.copy(
+                        talk = st.talk.copy(
+                            generationId = if (payload.generationId > 0L) payload.generationId else st.talk.generationId,
+                            phase = effectivePhase,
+                            activeTool = payload.activeTool,
+                            workRunning = payload.workRunning,
+                            playbackRms = if (effectivePhase != TalkPhase.SPEAKING) 0f else st.talk.playbackRms,
+                        ),
+                    )
+                }
+            }
+
+            "talk.transcript" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<TalkTranscriptPayload>(it) }.getOrNull()
+                } ?: return
+                val curTalk = _state.value.talk
+                if (curTalk.talkId.isNotBlank() && payload.talkId.isNotBlank() && payload.talkId != curTalk.talkId) {
+                    return
+                }
+                val role = payload.role.trim().lowercase()
+                if (role == "assistant" && payload.generationId > 0L && !talkGenerationGate.accept(payload.generationId)) {
+                    return
+                }
+                val cleanText = payload.text.trim()
+                if (cleanText.isEmpty()) return
+
+                _state.update { st ->
+                    if (role == "assistant") {
+                        if (payload.final) {
+                            val entry = TalkCaptionEntry(
+                                id = "cap_${++captionSeq}",
+                                role = "assistant",
+                                text = cleanText,
+                                final = true,
+                                generationId = payload.generationId,
+                            )
+                            st.copy(
+                                voiceTranscriptAura = cleanText,
+                                talk = st.talk.copy(
+                                    partialAssistantText = "",
+                                    captions = appendCaptionBounded(st.talk.captions, entry),
+                                ),
+                            )
+                        } else {
+                            st.copy(
+                                voiceTranscriptAura = cleanText,
+                                talk = st.talk.copy(partialAssistantText = cleanText),
+                            )
+                        }
+                    } else {
+                        if (payload.final) {
+                            val entry = TalkCaptionEntry(
+                                id = "cap_${++captionSeq}",
+                                role = "user",
+                                text = cleanText,
+                                final = true,
+                                generationId = payload.generationId,
+                            )
+                            st.copy(
+                                voiceTranscriptUser = cleanText,
+                                talk = st.talk.copy(
+                                    partialUserText = "",
+                                    captions = appendCaptionBounded(st.talk.captions, entry),
+                                ),
+                            )
+                        } else {
+                            st.copy(
+                                voiceTranscriptUser = cleanText,
+                                talk = st.talk.copy(partialUserText = cleanText),
+                            )
+                        }
+                    }
+                }
+            }
+
+            "talk.speak_text" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<TalkSpeakTextPayload>(it) }.getOrNull()
+                } ?: return
+                val curTalk = _state.value.talk
+                if (!curTalk.active || curTalk.standby) return
+                if (curTalk.talkId.isNotBlank() && payload.talkId.isNotBlank() && payload.talkId != curTalk.talkId) {
+                    return
+                }
+                if (!talkGenerationGate.accept(payload.generationId)) {
+                    return
+                }
+                val chunkText = payload.text.trim()
+                val genId = payload.generationId
+                if (chunkText.isNotEmpty()) {
+                    _state.update { st ->
+                        val combinedPartial = if (st.talk.partialAssistantText.isBlank()) {
+                            chunkText
+                        } else {
+                            "${st.talk.partialAssistantText} $chunkText"
+                        }
+                        st.copy(
+                            voiceTranscriptAura = combinedPartial,
+                            talk = st.talk.copy(
+                                generationId = maxOf(st.talk.generationId, genId),
+                                phase = TalkPhase.SPEAKING,
+                                deviceTtsSpeaking = true,
+                                partialAssistantText = combinedPartial,
+                            ),
+                        )
+                    }
+                    deviceSpeechSynthesizer.enqueueChunk(
+                        generationId = genId,
+                        seq = payload.seq,
+                        text = chunkText,
+                        languageHint = _state.value.talkPreferences.language,
+                        final = payload.final,
+                        onStart = {
+                            if (talkGenerationGate.currentGenerationId == genId && talkGenerationGate.isBinaryPlaybackAllowed()) {
+                                _state.update { st ->
+                                    if (!st.talk.active) st else st.copy(
+                                        talk = st.talk.copy(
+                                            phase = TalkPhase.SPEAKING,
+                                            deviceTtsSpeaking = true,
+                                        ),
+                                    )
+                                }
+                            }
+                        },
+                        onDone = { finalChunk ->
+                            if (finalChunk && talkGenerationGate.currentGenerationId == genId) {
+                                _state.update { st ->
+                                    if (!st.talk.active) st else {
+                                        val nextTalk = st.talk.copy(
+                                            deviceTtsSpeaking = false,
+                                            playbackRms = 0f,
+                                        )
+                                        st.copy(
+                                            talk = nextTalk.copy(phase = resolveIdleOrActivePhase(nextTalk)),
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    )
+                } else if (payload.final) {
+                    _state.update { st ->
+                        if (!st.talk.deviceTtsSpeaking) {
+                            val nextTalk = st.talk.copy(playbackRms = 0f)
+                            st.copy(talk = nextTalk.copy(phase = resolveIdleOrActivePhase(nextTalk)))
+                        } else {
+                            st
+                        }
+                    }
+                }
+            }
+
+            "talk.audio_end" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<TalkAudioEndPayload>(it) }.getOrNull()
+                } ?: return
+                val curTalk = _state.value.talk
+                if (curTalk.talkId.isNotBlank() && payload.talkId.isNotBlank() && payload.talkId != curTalk.talkId) {
+                    return
+                }
+                if (payload.generationId > 0L && !talkGenerationGate.accept(payload.generationId)) {
+                    return
+                }
+                _state.update { st ->
+                    if (!st.talk.active) return@update st
+                    if (st.talk.deviceTtsSpeaking) {
+                        st.copy(talk = st.talk.copy(playbackRms = 0f))
+                    } else {
+                        val nextTalk = st.talk.copy(playbackRms = 0f)
+                        st.copy(talk = nextTalk.copy(phase = resolveIdleOrActivePhase(nextTalk)))
+                    }
+                }
+            }
+
+            "talk.error" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<TalkErrorPayload>(it) }.getOrNull()
+                } ?: return
+                val curTalk = _state.value.talk
+                if (curTalk.talkId.isNotBlank() && payload.talkId.isNotBlank() && payload.talkId != curTalk.talkId) {
+                    return
+                }
+                when (payload.fallback.trim().lowercase()) {
+                    "device_tts" -> {
+                        _state.update { st ->
+                            st.copy(
+                                talk = st.talk.copy(
+                                    effectiveTts = TalkBackend.DEVICE,
+                                    fallbackNotice = payload.message.ifBlank { "Switched to device voice" },
+                                    lastError = null,
+                                ),
+                            )
+                        }
+                    }
+                    "on_device" -> {
+                        _state.update { st ->
+                            st.copy(
+                                talk = st.talk.copy(
+                                    negotiatedMode = TalkMode.ON_DEVICE,
+                                    effectiveStt = TalkBackend.DEVICE,
+                                    fallbackNotice = payload.message.ifBlank { "Switched to on-device recognition" },
+                                    lastError = null,
+                                ),
+                            )
+                        }
+                    }
+                    "text_only" -> {
+                        _state.update { st ->
+                            st.copy(
+                                talk = st.talk.copy(
+                                    fallbackNotice = payload.message.ifBlank { "Audio output unavailable — captions only" },
+                                    lastError = null,
+                                ),
+                            )
+                        }
+                    }
+                    else -> {
+                        val msg = payload.message.ifBlank { payload.code.ifBlank { "Talk error" } }
+                        _state.update { st ->
+                            st.copy(
+                                talk = st.talk.copy(lastError = msg),
+                                toastMessage = msg,
+                            )
+                        }
+                    }
+                }
+            }
+
+            "transcript" -> {
+                val tr = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<TranscriptPayload>(it) }.getOrNull()
+                }
+                if (tr != null && tr.text.isNotBlank()) {
+                    _state.update { st ->
+                        st.copy(
+                            voiceTranscriptUser = tr.text,
+                            talk = if (st.talk.active) st.talk.copy(partialUserText = tr.text) else st.talk,
+                        )
                     }
                 }
             }
