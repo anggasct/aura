@@ -112,7 +112,7 @@ func TestCompositionServerBuildFailureReleasesWhatWasBuilt(t *testing.T) {
 	if !fault.HasCode(err, configkit.ErrorCodeInvalid) {
 		t.Fatalf("Build error = %v, want %s", err, configkit.ErrorCodeInvalid)
 	}
-	requireNames(t, "lifecycle stopped", lifecycleNames(t, logs.String(), "lifecycle stopped"), []string{"talk", "mcp", "plugin_connector", "resilience_dispatcher", "telemetry", "sqlite"})
+	requireNames(t, "lifecycle stopped", lifecycleNames(t, logs.String(), "lifecycle stopped"), []string{"mcp", "plugin_connector", "resilience_dispatcher", "telemetry", "sqlite"})
 }
 
 func TestCompositionServerRegistersEveryConfiguredEntry(t *testing.T) {
