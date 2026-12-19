@@ -61,6 +61,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
+	"github.com/anggasct/aura/internal/nodeclient"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
 	"github.com/anggasct/aura/internal/platform/appdevice"
@@ -2739,6 +2740,7 @@ func (b *build) buildOperations() error {
 		devicesBindings,
 		effectOperations.Bindings(),
 		modelOperations.Bindings(),
+		nodeclient.Bindings(),
 		principalOperations.Bindings(),
 		securityops.NewOperations(b.securityPolicy).Bindings(),
 		hooksops.NewOperations(b.hooksEngine).Bindings(),
@@ -3006,7 +3008,7 @@ func (b *build) buildProbe() error {
 			approvalResolver = s.durableApprovals.Resolver()
 		}
 		var nodesSvc *nodes.Service
-		if s.nodesMod != nil {
+		if s.nodesMod != nil && cfg.Nodes.EffectiveEnabled(cfg.Channels.App.Enabled) {
 			nodesSvc = s.nodesMod.Service()
 		}
 		appSrv, appChecks, appErr := buildAppChannel(
