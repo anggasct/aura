@@ -14,6 +14,8 @@ const (
 	ErrorCodeInvalidArgument           ErrorCode = "invalid_argument"
 	ErrorCodeSessionIDConflict         ErrorCode = "session_id_conflict"
 	ErrorCodeSessionNotFound           ErrorCode = "session_not_found"
+	ErrorCodeSessionBusy               ErrorCode = "session_busy"
+	ErrorCodeSessionHasForks           ErrorCode = "session_has_forks"
 	ErrorCodeEventNotFound             ErrorCode = "event_not_found"
 	ErrorCodeEventSequenceConflict     ErrorCode = "event_sequence_conflict"
 	ErrorCodeEventSequenceInvalid      ErrorCode = "event_sequence_invalid"

@@ -8,16 +8,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -42,6 +48,7 @@ fun OnboardingScreen(
     state: AuraUiState,
     qrScannerSlot: @Composable (onScanned: (String) -> Unit) -> Unit,
     onSubmitUri: (String) -> Unit,
+    onCancelPairing: () -> Unit = {},
     onRequestNotificationsAndFinish: () -> Unit,
     onSkipNotificationsAndFinish: () -> Unit,
 ) {
@@ -54,7 +61,7 @@ fun OnboardingScreen(
             .fillMaxSize()
             .background(c.bg)
             .statusBarsPadding()
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -179,7 +186,33 @@ fun OnboardingScreen(
                     PairingInfoRow("Server Pin", state.verifiedServer?.serverFingerprint?.take(22)?.plus("…") ?: "—")
                     PairingInfoRow("Unlock Key", state.pendingPairing?.publicKeyAlg ?: "ecdsa_p256")
                 }
-                Text("Waiting for owner confirmation…", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = c.ink2,
+                    )
+                    Text("Waiting for owner confirmation…", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(13.dp))
+                        .clickable(onClick = onCancelPairing),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Cancel",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = c.ink2,
+                    )
+                }
             }
 
             3 -> {

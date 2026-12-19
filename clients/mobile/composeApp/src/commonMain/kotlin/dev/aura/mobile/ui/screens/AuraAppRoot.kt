@@ -76,6 +76,7 @@ import dev.aura.mobile.protocol.TalkSessionState
 import dev.aura.mobile.ui.components.AuraBottomSheet
 import dev.aura.mobile.ui.components.CanvasPanelContent
 import dev.aura.mobile.ui.components.CanvasStatusDot
+import dev.aura.mobile.ui.components.ImageLightboxOverlay
 import dev.aura.mobile.ui.components.PlatformBackHandler
 import dev.aura.mobile.ui.components.PlatformSystemBarEffect
 import dev.aura.mobile.ui.components.canvasStatusColor
@@ -100,6 +101,7 @@ fun AuraAppRoot(
     qrScannerSlot: @Composable (onScanned: (String) -> Unit) -> Unit,
     onPickPhoto: () -> Unit,
     onPickFile: () -> Unit,
+    onTakePhoto: () -> Unit = {},
     onCopyText: (String) -> Unit,
     onShareText: (String) -> Unit,
     onSaveAttachment: (FileAttachmentRef) -> Unit = {},
@@ -110,6 +112,7 @@ fun AuraAppRoot(
     onStopVoicePlayback: () -> Unit,
     onTalkStateChanged: (route: AppRoute, talk: TalkSessionState, prefs: TalkPreferences) -> Unit = { _, _, _ -> },
     onRequestMicPermission: () -> Unit = {},
+    onOpenAppSettings: () -> Unit = {},
     initialCrashReport: String? = null,
     onDismissCrashReport: () -> Unit = {},
 ) {
@@ -121,9 +124,11 @@ fun AuraAppRoot(
     var showAttachSheet by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var renamingSession by remember { mutableStateOf<SessionSummary?>(null) }
+    var actionsSession by remember { mutableStateOf<SessionSummary?>(null) }
+    var deletingSession by remember { mutableStateOf<SessionSummary?>(null) }
+    var lightboxArtifactId by remember { mutableStateOf<String?>(null) }
     var crashReport by remember(initialCrashReport) { mutableStateOf(initialCrashReport) }
 
-    // Retain last non-null payloads so sheet exit transitions animate smoothly without flashing empty.
     var lastApprovalCard by remember { mutableStateOf<ApprovalCardView?>(null) }
     if (state.inspectingApproval != null) {
         lastApprovalCard = state.inspectingApproval
@@ -131,6 +136,22 @@ fun AuraAppRoot(
     var lastRenameSession by remember { mutableStateOf<SessionSummary?>(null) }
     if (renamingSession != null) {
         lastRenameSession = renamingSession
+    }
+    var lastActionsSession by remember { mutableStateOf<SessionSummary?>(null) }
+    if (actionsSession != null) {
+        lastActionsSession = actionsSession
+    }
+    var lastDeletingSession by remember { mutableStateOf<SessionSummary?>(null) }
+    if (deletingSession != null) {
+        lastDeletingSession = deletingSession
+    }
+    val cascadeSession = remember(state.pendingCascadeDeleteSessionId, state.sessions) {
+        val id = state.pendingCascadeDeleteSessionId ?: return@remember null
+        state.sessions.firstOrNull { it.id == id } ?: SessionSummary(id = id, title = id)
+    }
+    var lastCascadeSession by remember { mutableStateOf<SessionSummary?>(null) }
+    if (cascadeSession != null) {
+        lastCascadeSession = cascadeSession
     }
     var lastCrashReport by remember { mutableStateOf<String?>(null) }
     if (crashReport != null) {
@@ -184,7 +205,11 @@ fun AuraAppRoot(
     }
 
     val canHandleBack = !state.appLocked && (
-        crashReport != null ||
+        lightboxArtifactId != null ||
+            crashReport != null ||
+            state.pendingCascadeDeleteSessionId != null ||
+            deletingSession != null ||
+            actionsSession != null ||
             renamingSession != null ||
             showAttachSheet ||
             showPersonaSheet ||
@@ -199,10 +224,14 @@ fun AuraAppRoot(
 
     PlatformBackHandler(enabled = canHandleBack) {
         when {
+            lightboxArtifactId != null -> lightboxArtifactId = null
             crashReport != null -> {
                 crashReport = null
                 onDismissCrashReport()
             }
+            state.pendingCascadeDeleteSessionId != null -> controller.dismissCascadeDeletePrompt()
+            deletingSession != null -> deletingSession = null
+            actionsSession != null -> actionsSession = null
             renamingSession != null -> renamingSession = null
             showAttachSheet -> showAttachSheet = false
             showPersonaSheet -> showPersonaSheet = false
@@ -268,6 +297,7 @@ fun AuraAppRoot(
                                 state = state,
                                 qrScannerSlot = qrScannerSlot,
                                 onSubmitUri = { controller.verifyPairingUri(it) },
+                                onCancelPairing = { controller.cancelPendingPairing() },
                                 onRequestNotificationsAndFinish = {
                                     onRequestPushPermission()
                                     controller.completeOnboarding()
@@ -293,6 +323,8 @@ fun AuraAppRoot(
                         AppRoute.VOICE -> {
                             VoiceOverlayScreen(
                                 state = state,
+                                micRmsFlow = controller.talkMicRmsFlow,
+                                playbackRmsFlow = controller.talkPlaybackRmsFlow,
                                 onToggleMute = { controller.toggleVoiceMute() },
                                 onToggleStandby = { controller.toggleTalkStandby() },
                                 onInterruptSpeech = {
@@ -323,6 +355,7 @@ fun AuraAppRoot(
                                 onSelectTalkMode = { mode -> controller.switchTalkMode(mode) },
                                 onUpdateTalkPreferences = { transform -> controller.updateTalkPreferences(transform) },
                                 onRequestMicPermission = onRequestMicPermission,
+                                onOpenAppSettings = onOpenAppSettings,
                             )
                         }
 
@@ -371,6 +404,14 @@ fun AuraAppRoot(
                                             scope.launch { drawerState.close() }
                                             renamingSession = s
                                         },
+                                        onDeleteSession = { s ->
+                                            scope.launch { drawerState.close() }
+                                            deletingSession = s
+                                        },
+                                        onOpenSessionActions = { s ->
+                                            scope.launch { drawerState.close() }
+                                            actionsSession = s
+                                        },
                                         onOpenSettings = {
                                             scope.launch { drawerState.close() }
                                             controller.navigate(AppRoute.SETTINGS)
@@ -388,6 +429,10 @@ fun AuraAppRoot(
                                     onOpenAttachSheet = { showAttachSheet = true },
                                     onOpenVoice = { controller.enterTalkMode() },
                                     onSendMessage = { controller.sendMessage(it) },
+                                    onDraftChange = { controller.updateSessionDraft(it) },
+                                    onRetryRefreshSession = { controller.retryRefreshActiveSession() },
+                                    onRetryOutbox = { controller.retryOutboxItem(it) },
+                                    onDiscardOutbox = { controller.discardOutboxItem(it) },
                                     onSetDeliveryMode = { controller.setDeliveryMode(it) },
                                     onCancelTurn = { controller.cancelActiveTurn() },
                                     onContinueCrossChannel = { controller.continueCrossChannelInApp() },
@@ -400,6 +445,10 @@ fun AuraAppRoot(
                                     },
                                     onRemoveAttachment = { controller.removePendingAttachment(it) },
                                     onLoadAttachmentPreview = { controller.loadAttachmentPreview(it) },
+                                    onOpenImageLightbox = { artifactId ->
+                                        controller.loadAttachmentPreview(artifactId)
+                                        lightboxArtifactId = artifactId
+                                    },
                                     onSaveAttachment = onSaveAttachment,
                                     onOpenAttachment = onOpenAttachment,
                                     onShareAttachment = onShareAttachment,
@@ -498,11 +547,86 @@ fun AuraAppRoot(
                     onPick = { key ->
                         showAttachSheet = false
                         when (key) {
+                            "camera" -> onTakePhoto()
                             "photo" -> onPickPhoto()
                             "file" -> onPickFile()
                             "voice" -> controller.enterTalkMode()
                         }
                     },
+                )
+            }
+
+            AuraBottomSheet(
+                visible = actionsSession != null,
+                onDismiss = { actionsSession = null },
+            ) {
+                val session = actionsSession ?: lastActionsSession
+                if (session != null) {
+                    SessionActionsSheetContent(
+                        session = session,
+                        onRename = {
+                            actionsSession = null
+                            renamingSession = session
+                        },
+                        onDelete = {
+                            actionsSession = null
+                            deletingSession = session
+                        },
+                    )
+                }
+            }
+
+            AuraBottomSheet(
+                visible = deletingSession != null,
+                onDismiss = { deletingSession = null },
+            ) {
+                val session = deletingSession ?: lastDeletingSession
+                if (session != null) {
+                    ConfirmDeleteSessionSheetContent(
+                        title = "Delete session?",
+                        body = "This permanently removes \"${session.title.ifBlank { session.id }}\" and its messages across your devices.",
+                        confirmLabel = "Delete",
+                        onCancel = { deletingSession = null },
+                        onConfirm = {
+                            deletingSession = null
+                            controller.deleteSession(session.id, cascadeForks = false)
+                        },
+                    )
+                }
+            }
+
+            AuraBottomSheet(
+                visible = state.pendingCascadeDeleteSessionId != null,
+                onDismiss = { controller.dismissCascadeDeletePrompt() },
+            ) {
+                val session = cascadeSession ?: lastCascadeSession
+                if (session != null) {
+                    ConfirmDeleteSessionSheetContent(
+                        title = "Session has forked chats",
+                        body = "Other sessions were forked from \"${session.title.ifBlank { session.id }}\". Delete this session and all of its forked chats?",
+                        confirmLabel = "Delete session and forked chats",
+                        onCancel = { controller.dismissCascadeDeletePrompt() },
+                        onConfirm = {
+                            controller.deleteSession(session.id, cascadeForks = true)
+                        },
+                    )
+                }
+            }
+
+            val activeLightboxId = lightboxArtifactId
+            if (activeLightboxId != null) {
+                val imageRef = FileAttachmentRef(
+                    artifactId = activeLightboxId,
+                    filename = "image_${activeLightboxId.take(10)}.jpg",
+                    mediaType = "image/jpeg",
+                    sizeBytes = state.attachmentPreviews[activeLightboxId]?.size?.toLong() ?: 0L,
+                )
+                ImageLightboxOverlay(
+                    artifactId = activeLightboxId,
+                    bytes = state.attachmentPreviews[activeLightboxId],
+                    onDismiss = { lightboxArtifactId = null },
+                    onSave = { onSaveAttachment(imageRef) },
+                    onShare = { onShareAttachment(imageRef) },
                 )
             }
 
@@ -860,9 +984,10 @@ private fun AttachSheetContent(
 ) {
     val c = LocalAuraColors.current
     val options = listOf(
+        AttachOption("camera", "Take photo", "Capture with device camera", AuraIcons.Camera),
         AttachOption("photo", "Photo library", "Images & screenshots (vision)", AuraIcons.Image),
-        AttachOption("file", "Files & PDFs", "Documents up to 25 MiB", AuraIcons.File),
-        AttachOption("voice", "Voice mode", "Live conversation over audio", AuraIcons.Waveform),
+        AttachOption("file", "Files & documents", "PDFs and documents up to 25 MiB", AuraIcons.File),
+        AttachOption("voice", "Talk mode", "Live conversation over audio", AuraIcons.Waveform),
     )
 
     Column(
@@ -917,6 +1042,118 @@ private fun AttachSheetContent(
                         color = c.ink3,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionActionsSheetContent(
+    session: SessionSummary,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = session.title.ifBlank { session.id },
+            style = MaterialTheme.typography.titleMedium,
+            color = c.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(13.dp))
+                .background(c.surface)
+                .clickable(onClick = onRename)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(AuraIcons.EditNew, contentDescription = null, tint = c.ink, modifier = Modifier.size(18.dp))
+            Text("Rename", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(13.dp))
+                .background(c.dangerBg)
+                .clickable(onClick = onDelete)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(AuraIcons.Trash, contentDescription = null, tint = c.danger, modifier = Modifier.size(18.dp))
+            Text("Delete", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
+        }
+    }
+}
+
+@Composable
+private fun ConfirmDeleteSessionSheetContent(
+    title: String,
+    body: String,
+    confirmLabel: String,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(text = title, style = MaterialTheme.typography.titleMedium, color = c.ink)
+        Text(text = body, style = MaterialTheme.typography.bodyMedium, color = c.ink2)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.surface)
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
+                    .clickable(onClick = onCancel),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Cancel", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.dangerBg)
+                    .border(1.dp, c.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onConfirm()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = confirmLabel,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.danger,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
             }
         }
     }

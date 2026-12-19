@@ -8,6 +8,7 @@ const (
 	ErrorCodeInvalidArgument  ErrorCode = "invalid_argument"
 	ErrorCodeUnauthorized     ErrorCode = "unauthorized"
 	ErrorCodeForbidden        ErrorCode = "forbidden"
+	ErrorCodeCapabilityDenied ErrorCode = "capability_denied"
 	ErrorCodeNotFound         ErrorCode = "not_found"
 	ErrorCodeRateLimited      ErrorCode = "rate_limited"
 	ErrorCodePayloadTooLarge  ErrorCode = "payload_too_large"

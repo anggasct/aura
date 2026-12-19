@@ -205,8 +205,13 @@ fun MarkdownContent(
     onCopyCode: (String) -> Unit,
     modifier: Modifier = Modifier,
     muted: Boolean = false,
+    isStreaming: Boolean = false,
 ) {
-    if (text.isBlank()) return
+    val displayText = rememberThrottledStreamingText(raw = text, isStreaming = isStreaming)
+    if (displayText.isBlank()) return
+    val allowSyntaxHighlight = remember(displayText, isStreaming) {
+        shouldHighlightCodeBlock(displayText, isStreaming)
+    }
     val c = LocalAuraColors.current
     val textColor = if (muted) c.ink2 else c.ink
 
@@ -347,6 +352,7 @@ fun MarkdownContent(
                     language = language,
                     style = style,
                     c = c,
+                    highlightSyntax = allowSyntaxHighlight,
                     onCopyCode = onCopyCode,
                 )
             }
@@ -358,6 +364,7 @@ fun MarkdownContent(
                     language = language,
                     style = style,
                     c = c,
+                    highlightSyntax = allowSyntaxHighlight,
                     onCopyCode = onCopyCode,
                 )
             }
@@ -392,7 +399,7 @@ fun MarkdownContent(
     )
 
     Markdown(
-        content = text,
+        content = displayText,
         colors = colors,
         typography = typography,
         modifier = modifier.fillMaxWidth(),
@@ -409,6 +416,7 @@ private fun AuraCodeCard(
     language: String?,
     style: TextStyle,
     c: AuraColors,
+    highlightSyntax: Boolean,
     onCopyCode: (String) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -421,8 +429,12 @@ private fun AuraCodeCard(
         }
     }
 
-    val highlighted = remember(code, language, c.isDark) {
-        buildSyntaxHighlightedCode(code = code, language = language, isDark = c.isDark)
+    val highlighted = remember(code, language, c.isDark, highlightSyntax) {
+        if (highlightSyntax) {
+            buildSyntaxHighlightedCode(code = code, language = language, isDark = c.isDark)
+        } else {
+            AnnotatedString(code)
+        }
     }
 
     val displayLang = language?.trim()?.ifBlank { null } ?: "code"

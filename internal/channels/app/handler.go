@@ -44,6 +44,7 @@ type SessionStore interface {
 	ForkSession(ctx context.Context, req *turnstore.ForkRequest) (*turnstore.ForkResult, error)
 	SetSessionDeliveryMode(ctx context.Context, sessionID string, mode turn.DeliveryMode) error
 	SetSessionTitle(ctx context.Context, sessionID, title string, manual bool) (updated bool, saved string, err error)
+	DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error)
 }
 
 type SubmitResult struct {
@@ -55,6 +56,7 @@ type SubmitResult struct {
 type TurnSubmitter interface {
 	Submit(ctx context.Context, req *turn.TurnRequest) (SubmitResult, error)
 	Cancel(ctx context.Context, sessionID string) (bool, error)
+	HasActiveTurn(ctx context.Context, sessionID string) (bool, error)
 }
 
 type PersonaSummary struct {
@@ -324,7 +326,7 @@ func requireCap(w http.ResponseWriter, dev *appdevice.Device, capName string) bo
 	if dev.HasCapability(capName) {
 		return true
 	}
-	writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "device lacks required capability: "+capName)
+	writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "device lacks required capability: "+capName)
 	return false
 }
 
@@ -595,9 +597,79 @@ func (h *Handler) routeSessions(w http.ResponseWriter, r *http.Request, dev *app
 	case strings.HasSuffix(tail, "/cancel") && r.Method == http.MethodPost:
 		sessionID := strings.TrimSuffix(tail, "/cancel")
 		h.handleCancelSession(w, r, dev, sessionID)
+	case r.Method == http.MethodDelete && tail != "":
+		h.handleDeleteSession(w, r, dev, tail)
 	default:
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "session endpoint not found")
 	}
+}
+
+func (h *Handler) handleDeleteSession(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
+	if h.sessions == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
+		return
+	}
+	cascadeForks := false
+	if raw := strings.TrimSpace(r.URL.Query().Get("cascade_forks")); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "cascade_forks must be a boolean")
+			return
+		}
+		cascadeForks = parsed
+	}
+	var activeCheck func(ctx context.Context, sid string) (bool, error)
+	if h.turns != nil {
+		activeCheck = h.turns.HasActiveTurn
+	}
+	res, err := h.sessions.DeleteOwnerSession(r.Context(), &turnstore.DeleteSessionRequest{
+		OwnerID:       dev.OwnerID,
+		SessionID:     sessionID,
+		CascadeForks:  cascadeForks,
+		HasActiveTurn: activeCheck,
+	})
+	if err != nil {
+		switch {
+		case fault.HasCode(err, turnstore.ErrorCodePolicyDenied):
+			writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "session access denied")
+		case fault.HasCode(err, turnstore.ErrorCodeSessionNotFound):
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "session not found")
+		default:
+			writeFaultError(w, err)
+		}
+		return
+	}
+	if h.hub != nil {
+		if raw, mErr := json.Marshal(struct {
+			SessionID         string   `json:"session_id"`
+			DeletedSessionIDs []string `json:"deleted_session_ids"`
+		}{
+			SessionID:         sessionID,
+			DeletedSessionIDs: res.DeletedSessionIDs,
+		}); mErr == nil {
+			h.hub.Publish(dev.OwnerID, &turn.HubFrame{
+				Stream:    turn.HubStreamChat,
+				Type:      "session.deleted",
+				SessionID: sessionID,
+				Payload:   raw,
+			})
+		}
+	}
+	h.logger.InfoContext(r.Context(), "app session deleted",
+		"session_id", sessionID,
+		"deleted_count", len(res.DeletedSessionIDs),
+		"cascade_forks", cascadeForks,
+		"device_id", dev.ID,
+	)
+	writeJSON(w, http.StatusOK, struct {
+		Deleted           bool     `json:"deleted"`
+		SessionID         string   `json:"session_id"`
+		DeletedSessionIDs []string `json:"deleted_session_ids"`
+	}{
+		Deleted:           true,
+		SessionID:         sessionID,
+		DeletedSessionIDs: res.DeletedSessionIDs,
+	})
 }
 
 func (h *Handler) handleSetSessionMode(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
@@ -1334,7 +1406,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired):
 			status = http.StatusUnauthorized
-		case string(ErrorCodeForbidden), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied), canvasErrForbidden:
+		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied), canvasErrForbidden:
 			status = http.StatusForbidden
 		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound:
 			status = http.StatusNotFound
@@ -1346,7 +1418,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(appdevice.ErrorCodePairingLocked), string(ErrorCodeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal):
+		case string(ErrorCodeConflict), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks):
 			status = http.StatusConflict
 		case string(ErrorCodePayloadTooLarge):
 			status = http.StatusRequestEntityTooLarge

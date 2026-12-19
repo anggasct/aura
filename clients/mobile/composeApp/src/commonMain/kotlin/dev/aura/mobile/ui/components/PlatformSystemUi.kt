@@ -12,3 +12,5 @@ expect fun PlatformBackHandler(
 expect fun PlatformSystemBarEffect(isDark: Boolean)
 
 expect fun currentEpochMillis(): Long
+
+expect fun localTimezoneOffsetMillis(epochMillis: Long): Long

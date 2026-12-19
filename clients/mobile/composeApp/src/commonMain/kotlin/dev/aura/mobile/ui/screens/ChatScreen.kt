@@ -31,17 +31,22 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -80,11 +85,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -95,6 +102,7 @@ import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.storage.OutboxMessage
+import dev.aura.mobile.storage.OutboxState
 import dev.aura.mobile.ui.components.CanvasStatusDot
 import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.components.MarkdownContent
@@ -126,6 +134,10 @@ fun ChatScreen(
     onOpenAttachSheet: () -> Unit,
     onOpenVoice: () -> Unit,
     onSendMessage: (String) -> Unit,
+    onDraftChange: (String) -> Unit = {},
+    onRetryRefreshSession: () -> Unit = {},
+    onRetryOutbox: (String) -> Unit = {},
+    onDiscardOutbox: (String) -> Unit = {},
     onSetDeliveryMode: (String) -> Unit,
     onCancelTurn: () -> Unit,
     onContinueCrossChannel: () -> Unit,
@@ -134,6 +146,7 @@ fun ChatScreen(
     onAnswerClarificationFreeText: (ClarificationView, String) -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onLoadAttachmentPreview: (String) -> Unit,
+    onOpenImageLightbox: (String) -> Unit = {},
     onSaveAttachment: (FileAttachmentRef) -> Unit = {},
     onOpenAttachment: (FileAttachmentRef) -> Unit = {},
     onShareAttachment: (FileAttachmentRef) -> Unit = {},
@@ -145,7 +158,7 @@ fun ChatScreen(
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
-    var draft by remember { mutableStateOf("") }
+    val draft = state.activeDraft
     var toolsExpanded by remember { mutableStateOf(false) }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     var forceScrollTrigger by remember { mutableIntStateOf(0) }
@@ -200,7 +213,6 @@ fun ChatScreen(
     val personaDescription = state.activePersonaSummary?.description.orEmpty()
     val timeline = remember(state.events) { buildChatTimeline(state.events) }
 
-    // Always snap to bottom when switching sessions or right after sending a message.
     LaunchedEffect(state.activeSessionId, forceScrollTrigger) {
         val count = listState.layoutInfo.totalItemsCount
         if (count > 0) {
@@ -208,7 +220,6 @@ fun ChatScreen(
         }
     }
 
-    // Only auto-scroll on incoming updates when the user is already near the bottom.
     LaunchedEffect(
         timeline.size,
         state.outbox.size,
@@ -220,7 +231,7 @@ fun ChatScreen(
         if (isNearBottom) {
             val count = listState.layoutInfo.totalItemsCount
             if (count > 0) {
-                runCatching { listState.animateScrollToItem(count - 1) }
+                runCatching { listState.scrollToItem(count - 1) }
             }
         }
     }
@@ -245,8 +256,7 @@ fun ChatScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
-            .statusBarsPadding()
-            .imePadding(),
+            .statusBarsPadding(),
     ) {
         Row(
             modifier = Modifier
@@ -364,6 +374,16 @@ fun ChatScreen(
             TaintedHairlineNotice()
         }
 
+        val streamRefreshError = state.streamRefreshError
+        if (!streamRefreshError.isNullOrBlank()) {
+            StripBanner(
+                text = streamRefreshError,
+                actionLabel = "Retry",
+                warn = true,
+                onAction = onRetryRefreshSession,
+            )
+        }
+
         LiveCanvasHudStrip(
             panels = activeCanvasPanels,
             onOpenPanel = onOpenCanvas,
@@ -383,7 +403,15 @@ fun ChatScreen(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                if (timeline.isEmpty() && state.outbox.isEmpty() && state.streamingBuffer.isEmpty() && !state.turnRunning) {
+                val isLoadingSession = state.loadingSessionId != null &&
+                    state.loadingSessionId == state.activeSessionId &&
+                    timeline.isEmpty()
+
+                if (isLoadingSession) {
+                    item(key = "session-loading") {
+                        SessionLoadingSkeleton()
+                    }
+                } else if (timeline.isEmpty() && state.outbox.isEmpty() && state.streamingBuffer.isEmpty() && !state.turnRunning) {
                     item(key = "empty") {
                         CalmEmptyState(
                             persona = state.activePersona,
@@ -410,6 +438,7 @@ fun ChatScreen(
                                 attachmentPreviews = state.attachmentPreviews,
                                 downloadingArtifactIds = state.downloadingArtifactIds,
                                 onLoadAttachmentPreview = onLoadAttachmentPreview,
+                                onOpenImageLightbox = onOpenImageLightbox,
                                 onSaveAttachment = onSaveAttachment,
                                 onOpenAttachment = onOpenAttachment,
                                 onShareAttachment = onShareAttachment,
@@ -424,6 +453,7 @@ fun ChatScreen(
                                 attachmentPreviews = state.attachmentPreviews,
                                 downloadingArtifactIds = state.downloadingArtifactIds,
                                 onLoadAttachmentPreview = onLoadAttachmentPreview,
+                                onOpenImageLightbox = onOpenImageLightbox,
                                 onSaveAttachment = onSaveAttachment,
                                 onOpenAttachment = onOpenAttachment,
                                 onShareAttachment = onShareAttachment,
@@ -463,6 +493,8 @@ fun ChatScreen(
                     OutboxItem(
                         message = item,
                         offline = state.connectionState == RealtimeConnectionState.DISCONNECTED,
+                        onRetry = { onRetryOutbox(item.idempotencyKey) },
+                        onDiscard = { onDiscardOutbox(item.idempotencyKey) },
                     )
                 }
 
@@ -490,6 +522,7 @@ fun ChatScreen(
                                         MarkdownContent(
                                             text = state.streamingBuffer,
                                             onCopyCode = onCopyText,
+                                            isStreaming = state.turnRunning,
                                         )
                                     }
                                     if (state.turnRunning) {
@@ -511,6 +544,10 @@ fun ChatScreen(
                         onSubmitSelected = onAnswerClarificationSelected,
                         onSubmitFreeText = onAnswerClarificationFreeText,
                     )
+                }
+
+                item(key = "bottom-anchor") {
+                    Spacer(modifier = Modifier.height(1.dp))
                 }
             }
 
@@ -552,7 +589,7 @@ fun ChatScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(c.bg)
-                    .navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -561,7 +598,7 @@ fun ChatScreen(
                     if (hasInput) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         val textToSend = draft
-                        draft = ""
+                        onDraftChange("")
                         onSendMessage(textToSend)
                         forceScrollTrigger++
                     }
@@ -634,11 +671,39 @@ fun ChatScreen(
                     }
                 }
 
-                if (state.pendingAttachments.isNotEmpty()) {
+                if (state.pendingAttachments.isNotEmpty() || state.uploadingAttachmentCount > 0) {
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        if (state.uploadingAttachmentCount > 0) {
+                            item(key = "uploading-chip") {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(c.surface)
+                                        .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 1.8.dp,
+                                        color = c.ink,
+                                    )
+                                    Text(
+                                        text = if (state.uploadingAttachmentCount > 1) {
+                                            "Uploading ${state.uploadingAttachmentCount} files…"
+                                        } else {
+                                            "Uploading…"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = c.ink2,
+                                    )
+                                }
+                            }
+                        }
                         items(items = state.pendingAttachments, key = { it.artifactId }) { att ->
                             val isImage = att.kind.equals("image", ignoreCase = true)
                             if (isImage) {
@@ -661,6 +726,10 @@ fun ChatScreen(
                                     PlatformImagePreview(
                                         bytes = previewBytes,
                                         contentDescription = att.filename,
+                                        contentScale = ContentScale.Crop,
+                                        maxWidthPx = 128,
+                                        maxHeightPx = 128,
+                                        cacheKey = att.artifactId,
                                         modifier = Modifier
                                             .size(26.dp)
                                             .clip(RoundedCornerShape(6.dp)),
@@ -699,14 +768,14 @@ fun ChatScreen(
                         .background(c.surface)
                         .border(1.dp, c.hairlineStrong, RoundedCornerShape(26.dp))
                         .padding(horizontal = 6.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     IconButton(onClick = onOpenAttachSheet, modifier = Modifier.size(38.dp)) {
                         Icon(AuraIcons.Plus, contentDescription = "Attach", tint = c.ink2, modifier = Modifier.size(19.dp))
                     }
 
-                    Box(modifier = Modifier.weight(1f).padding(vertical = 6.dp)) {
+                    Box(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
                         if (draft.isEmpty()) {
                             Text(
                                 text = if (state.turnRunning) "Send follow-up…" else "Message $personaTitle",
@@ -716,11 +785,14 @@ fun ChatScreen(
                         }
                         BasicTextField(
                             value = draft,
-                            onValueChange = { draft = it },
+                            onValueChange = onDraftChange,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.ink),
                             cursorBrush = SolidColor(c.ink),
                             maxLines = 5,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Default,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -738,6 +810,8 @@ fun ChatScreen(
                     )
                 }
             }
+        } else {
+            Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars))
         }
     }
 }
@@ -927,6 +1001,7 @@ private fun UserMessageItem(
     attachmentPreviews: Map<String, ByteArray>,
     downloadingArtifactIds: Set<String>,
     onLoadAttachmentPreview: (String) -> Unit,
+    onOpenImageLightbox: (String) -> Unit,
     onSaveAttachment: (FileAttachmentRef) -> Unit,
     onOpenAttachment: (FileAttachmentRef) -> Unit,
     onShareAttachment: (FileAttachmentRef) -> Unit,
@@ -948,11 +1023,20 @@ private fun UserMessageItem(
                 PlatformImagePreview(
                     bytes = bytes,
                     contentDescription = "Attachment",
+                    contentScale = ContentScale.Fit,
+                    cacheKey = artifactId,
                     modifier = Modifier
-                        .widthIn(max = 240.dp)
-                        .height(160.dp)
+                        .widthIn(max = 280.dp)
+                        .heightIn(max = 280.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .border(1.dp, c.hairline, RoundedCornerShape(14.dp)),
+                        .border(1.dp, c.hairline, RoundedCornerShape(14.dp))
+                        .clickable { onOpenImageLightbox(artifactId) },
+                )
+            } else {
+                ImageLoadingPlaceholder(
+                    modifier = Modifier
+                        .width(200.dp)
+                        .height(140.dp),
                 )
             }
         }
@@ -997,6 +1081,7 @@ private fun AssistantTurnItem(
     attachmentPreviews: Map<String, ByteArray>,
     downloadingArtifactIds: Set<String>,
     onLoadAttachmentPreview: (String) -> Unit,
+    onOpenImageLightbox: (String) -> Unit,
     onSaveAttachment: (FileAttachmentRef) -> Unit,
     onOpenAttachment: (FileAttachmentRef) -> Unit,
     onShareAttachment: (FileAttachmentRef) -> Unit,
@@ -1042,11 +1127,20 @@ private fun AssistantTurnItem(
                                     PlatformImagePreview(
                                         bytes = bytes,
                                         contentDescription = "Attachment",
+                                        contentScale = ContentScale.Fit,
+                                        cacheKey = artifactId,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(200.dp)
+                                            .heightIn(max = 280.dp)
                                             .clip(RoundedCornerShape(12.dp))
-                                            .border(1.dp, c.hairline, RoundedCornerShape(12.dp)),
+                                            .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
+                                            .clickable { onOpenImageLightbox(artifactId) },
+                                    )
+                                } else {
+                                    ImageLoadingPlaceholder(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(180.dp),
                                     )
                                 }
                             }
@@ -1475,13 +1569,110 @@ private fun QuietMessageAction(
 }
 
 @Composable
-private fun OutboxItem(message: OutboxMessage, offline: Boolean) {
+private fun SessionLoadingSkeleton() {
     val c = LocalAuraColors.current
-    val hasProblem = message.lastError != null || offline
+    val infinite = rememberInfiniteTransition(label = "session-skeleton")
+    val alpha by infinite.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.78f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 820, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "session-skeleton-alpha",
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.End)
+                .width(210.dp)
+                .height(44.dp)
+                .alpha(alpha)
+                .clip(RoundedCornerShape(18.dp))
+                .background(c.surface2),
+        )
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .height(16.dp)
+                    .alpha(alpha)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(c.surface2),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.76f)
+                    .height(16.dp)
+                    .alpha(alpha)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(c.surface2),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.54f)
+                    .height(16.dp)
+                    .alpha(alpha)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(c.surface2),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.End)
+                .width(160.dp)
+                .height(40.dp)
+                .alpha(alpha)
+                .clip(RoundedCornerShape(18.dp))
+                .background(c.surface2),
+        )
+    }
+}
+
+@Composable
+private fun ImageLoadingPlaceholder(modifier: Modifier = Modifier) {
+    val c = LocalAuraColors.current
+    val infinite = rememberInfiniteTransition(label = "img-skeleton")
+    val alpha by infinite.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.8f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "img-skeleton-alpha",
+    )
+    Box(
+        modifier = modifier
+            .alpha(alpha)
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.surface2)
+            .border(1.dp, c.hairline, RoundedCornerShape(12.dp)),
+    )
+}
+
+@Composable
+private fun OutboxItem(
+    message: OutboxMessage,
+    offline: Boolean,
+    onRetry: () -> Unit,
+    onDiscard: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val failed = message.lastError != null || message.state == OutboxState.FAILED
+    val hasProblem = failed || offline
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Box(
             modifier = Modifier
@@ -1492,15 +1683,43 @@ private fun OutboxItem(message: OutboxMessage, offline: Boolean) {
         ) {
             Text(text = message.text.ifBlank { "(attachment)" }, style = MaterialTheme.typography.bodyLarge, color = c.ink)
         }
-        Text(
-            text = when {
-                message.lastError != null -> "Not sent · ${message.lastError}"
-                offline -> "Offline · queued"
-                else -> "Sending…"
-            },
-            style = MaterialTheme.typography.labelSmall,
-            color = if (hasProblem) c.warn else c.ink3,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = when {
+                    message.lastError != null -> "Not sent · ${message.lastError}"
+                    failed -> "Not sent"
+                    offline -> "Offline · queued"
+                    else -> "Sending…"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (hasProblem) c.warn else c.ink3,
+            )
+            if (failed) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(7.dp))
+                        .clickable(onClick = onRetry)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text("Retry", style = MaterialTheme.typography.labelSmall, color = c.ink)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(c.dangerBg)
+                        .border(1.dp, c.danger.copy(alpha = 0.3f), RoundedCornerShape(7.dp))
+                        .clickable(onClick = onDiscard)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text("Discard", style = MaterialTheme.typography.labelSmall, color = c.danger)
+                }
+            }
+        }
     }
 }
 

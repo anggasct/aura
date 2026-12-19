@@ -14,6 +14,7 @@ import dev.aura.mobile.network.AuraRealtimeClient
 import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.network.RealtimeEvent
 import dev.aura.mobile.protocol.AnswerClarificationRequest
+import dev.aura.mobile.protocol.AppApiException
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ApprovalSettledPayload
 import dev.aura.mobile.protocol.AuraWireJson
@@ -30,6 +31,7 @@ import dev.aura.mobile.protocol.HubFrame
 import dev.aura.mobile.protocol.NativeSessionId
 import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.PushRegistrationRequest
+import dev.aura.mobile.protocol.SessionDeletedPayload
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.SessionUpdatedPayload
 import dev.aura.mobile.protocol.TalkAudioEndPayload
@@ -60,12 +62,16 @@ import dev.aura.mobile.security.PairedDeviceState
 import dev.aura.mobile.security.SecureCredentialStore
 import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
+import dev.aura.mobile.storage.OutboxState
 import dev.aura.mobile.talk.DeviceSpeechSynthesizer
 import dev.aura.mobile.talk.NoOpDeviceSpeechSynthesizer
 import dev.aura.mobile.talk.TalkGenerationGate
 import dev.aura.mobile.talk.WakeWordMatcher
+import dev.aura.mobile.ui.components.BoundedByteLruCache
+import dev.aura.mobile.ui.components.DEFAULT_IMAGE_CACHE_MAX_BYTES
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -100,6 +106,12 @@ data class PendingAttachment(
     val kind: String,
 )
 
+data class SharedFileInput(
+    val filename: String,
+    val mimeType: String,
+    val bytes: ByteArray,
+)
+
 data class AuraUiState(
     val route: AppRoute = AppRoute.LOADING,
     val appLocked: Boolean = false,
@@ -117,12 +129,18 @@ data class AuraUiState(
     val deliveryMode: String = "queue",
     val turnRunning: Boolean = false,
     val streamingBuffer: String = "",
+    val streamRefreshError: String? = null,
     val activeToolSteps: List<ActiveToolActivity> = emptyList(),
+    val loadingSessionId: String? = null,
+    val sessionDrafts: Map<String, String> = emptyMap(),
+    val pendingCascadeDeleteSessionId: String? = null,
+    val deletingSessionId: String? = null,
 
     val sessions: List<SessionSummary> = emptyList(),
     val events: List<TurnEvent> = emptyList(),
     val outbox: List<OutboxMessage> = emptyList(),
     val pendingAttachments: List<PendingAttachment> = emptyList(),
+    val uploadingAttachmentCount: Int = 0,
     val attachmentPreviews: Map<String, ByteArray> = emptyMap(),
     val downloadingArtifactIds: Set<String> = emptySet(),
 
@@ -166,6 +184,9 @@ data class AuraUiState(
 
     val activePersonaDisplayName: String
         get() = activePersonaSummary?.displayName() ?: defaultPersonaDisplayName(activePersona)
+
+    val activeDraft: String
+        get() = sessionDrafts[activeSessionId].orEmpty()
 }
 
 class AuraAppController(
@@ -197,6 +218,11 @@ class AuraAppController(
         val refId: String,
     )
 
+    private data class PendingIncomingShare(
+        val text: String?,
+        val files: List<SharedFileInput>,
+    )
+
     companion object {
         private const val EVENT_PAGE_LIMIT: Int = 100
         private const val MAX_RETAINED_EVENTS: Int = 2_000
@@ -205,6 +231,15 @@ class AuraAppController(
 
     private val _state = MutableStateFlow(AuraUiState())
     val state: StateFlow<AuraUiState> = _state.asStateFlow()
+    private val _talkMicRmsFlow = MutableStateFlow(0f)
+    val talkMicRmsFlow: StateFlow<Float> = _talkMicRmsFlow.asStateFlow()
+    private val _talkPlaybackRmsFlow = MutableStateFlow(0f)
+    val talkPlaybackRmsFlow: StateFlow<Float> = _talkPlaybackRmsFlow.asStateFlow()
+    private val previewCache = BoundedByteLruCache<String, ByteArray>(
+        maxBytes = DEFAULT_IMAGE_CACHE_MAX_BYTES,
+        sizeOf = { it.size },
+    )
+    private val inFlightPreviewIds = mutableSetOf<String>()
     private var hasServerPersonas: Boolean = false
     private val talkGenerationGate = TalkGenerationGate()
     private var captionSeq: Long = 0L
@@ -213,6 +248,8 @@ class AuraAppController(
     private var hasStarted: Boolean = false
     private var lastBackgroundedAtMs: Long? = null
     private var pendingDeepLink: PendingDeepLink? = null
+    private var pendingShare: PendingIncomingShare? = null
+    private var pairingJob: Job? = null
 
     init {
         scope.launch {
@@ -298,6 +335,7 @@ class AuraAppController(
             connectAndSync(paired)
             if (!paired.appLockEnabled) {
                 flushPendingDeepLink()
+                flushPendingShare()
             }
         }
     }
@@ -325,6 +363,7 @@ class AuraAppController(
     fun unlockAppLock() {
         _state.update { it.copy(appLocked = false) }
         flushPendingDeepLink()
+        flushPendingShare()
     }
 
     fun navigate(route: AppRoute) {
@@ -340,7 +379,8 @@ class AuraAppController(
     }
 
     fun verifyPairingUri(rawUri: String) {
-        scope.launch {
+        pairingJob?.cancel()
+        pairingJob = scope.launch {
             _state.update { it.copy(onboardingBusy = true, onboardingError = null) }
             try {
                 val verified = pairingCoordinator.verifyServerFromUri(rawUri)
@@ -352,6 +392,8 @@ class AuraAppController(
                     )
                 }
                 redeemAndPoll(verified)
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
@@ -363,57 +405,74 @@ class AuraAppController(
         }
     }
 
-    private fun redeemAndPoll(verified: VerifiedPairingServer) {
-        scope.launch {
-            _state.update { it.copy(onboardingBusy = true, onboardingError = null) }
-            try {
-                val pending = pairingCoordinator.redeem(
-                    server = verified,
-                    deviceName = deviceNameProvider(),
-                    platform = platformName,
+    fun cancelPendingPairing() {
+        pairingJob?.cancel()
+        pairingJob = null
+        _state.update {
+            it.copy(
+                onboardingStep = 1,
+                verifiedServer = null,
+                pendingPairing = null,
+                onboardingBusy = false,
+                onboardingError = null,
+            )
+        }
+    }
+
+    private suspend fun redeemAndPoll(verified: VerifiedPairingServer) {
+        _state.update { it.copy(onboardingBusy = true, onboardingError = null) }
+        try {
+            val pending = pairingCoordinator.redeem(
+                server = verified,
+                deviceName = deviceNameProvider(),
+                platform = platformName,
+            )
+            _state.update {
+                it.copy(
+                    pendingPairing = pending,
+                    onboardingStep = 2,
+                    onboardingBusy = false,
                 )
-                _state.update {
-                    it.copy(
-                        pendingPairing = pending,
-                        onboardingStep = 2,
-                        onboardingBusy = false,
-                    )
-                }
-                when (val outcome = pairingCoordinator.pollUntilSettled(pending)) {
-                    is PairPollOutcome.Approved -> {
-                        _state.update {
-                            it.copy(
-                                paired = outcome.state,
-                                onboardingStep = 3,
-                                onboardingError = null,
-                            )
-                        }
-                    }
-                    PairPollOutcome.Rejected -> {
-                        _state.update {
-                            it.copy(
-                                onboardingStep = 1,
-                                onboardingError = "Pairing was rejected by owner",
-                            )
-                        }
-                    }
-                    PairPollOutcome.Expired, PairPollOutcome.Pending -> {
-                        _state.update {
-                            it.copy(
-                                onboardingStep = 1,
-                                onboardingError = "Pairing request expired",
-                            )
-                        }
+            }
+            when (val outcome = pairingCoordinator.pollUntilSettled(pending)) {
+                is PairPollOutcome.Approved -> {
+                    _state.update {
+                        it.copy(
+                            paired = outcome.state,
+                            onboardingStep = 3,
+                            onboardingError = null,
+                        )
                     }
                 }
-            } catch (e: Exception) {
-                _state.update {
-                    it.copy(
-                        onboardingStep = 1,
-                        onboardingBusy = false,
-                        onboardingError = e.message ?: "Pairing failed",
-                    )
+                PairPollOutcome.Rejected -> {
+                    _state.update {
+                        it.copy(
+                            onboardingStep = 1,
+                            pendingPairing = null,
+                            onboardingError = "Pairing was rejected by owner",
+                        )
+                    }
                 }
+                PairPollOutcome.Expired, PairPollOutcome.Pending -> {
+                    _state.update {
+                        it.copy(
+                            onboardingStep = 1,
+                            pendingPairing = null,
+                            onboardingError = "Pairing request expired",
+                        )
+                    }
+                }
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(
+                    onboardingStep = 1,
+                    pendingPairing = null,
+                    onboardingBusy = false,
+                    onboardingError = e.message ?: "Pairing failed",
+                )
             }
         }
     }
@@ -449,6 +508,8 @@ class AuraAppController(
                 events = emptyList(),
                 outbox = emptyList(),
                 streamingBuffer = "",
+                streamRefreshError = null,
+                loadingSessionId = null,
                 activeToolSteps = emptyList(),
                 turnRunning = false,
                 toastMessage = "Persona: $displayName",
@@ -475,10 +536,31 @@ class AuraAppController(
                     events = cached,
                     outbox = queued,
                     streamingBuffer = "",
+                    streamRefreshError = null,
                     activeToolSteps = emptyList(),
+                    loadingSessionId = if (cached.isEmpty()) session.id else null,
                 )
             }
-            refreshSessionEvents(session.id)
+            try {
+                refreshSessionEvents(session.id)
+            } finally {
+                _state.update { st ->
+                    if (st.loadingSessionId == session.id) st.copy(loadingSessionId = null) else st
+                }
+            }
+        }
+    }
+
+    fun updateSessionDraft(text: String, sessionId: String = _state.value.activeSessionId) {
+        val targetId = sessionId.ifBlank { return }
+        _state.update { st ->
+            val next = LinkedHashMap<String, String>(st.sessionDrafts)
+            if (text.isEmpty()) {
+                next.remove(targetId)
+            } else {
+                next[targetId] = text
+            }
+            st.copy(sessionDrafts = next)
         }
     }
 
@@ -524,12 +606,15 @@ class AuraAppController(
             )
             val isOnline = _state.value.connectionState != RealtimeConnectionState.DISCONNECTED
             _state.update {
+                val nextDrafts = LinkedHashMap<String, String>(it.sessionDrafts).apply { remove(sessionId) }
                 it.copy(
                     activeSessionId = sessionId,
                     pendingAttachments = emptyList(),
+                    sessionDrafts = nextDrafts,
                     outbox = localStore.listOutboxForSession(sessionId),
                     turnRunning = isOnline || it.turnRunning,
                     streamingBuffer = if (isOnline) "" else it.streamingBuffer,
+                    streamRefreshError = null,
                     activeToolSteps = if (isOnline) emptyList() else it.activeToolSteps,
                 )
             }
@@ -537,10 +622,40 @@ class AuraAppController(
         }
     }
 
+    fun retryOutboxItem(idempotencyKey: String) {
+        if (idempotencyKey.isBlank()) return
+        scope.launch {
+            localStore.markOutboxState(idempotencyKey, OutboxState.QUEUED, 0, null)
+            val activeSid = _state.value.activeSessionId
+            if (activeSid.isNotBlank()) {
+                val refreshed = localStore.listOutboxForSession(activeSid)
+                _state.update { st ->
+                    if (st.activeSessionId == activeSid) st.copy(outbox = refreshed) else st
+                }
+            }
+            flushOutboxSafe(originatingSessionId = activeSid)
+        }
+    }
+
+    fun discardOutboxItem(idempotencyKey: String) {
+        if (idempotencyKey.isBlank()) return
+        scope.launch {
+            localStore.deleteOutbox(idempotencyKey)
+            val activeSid = _state.value.activeSessionId
+            if (activeSid.isNotBlank()) {
+                val refreshed = localStore.listOutboxForSession(activeSid)
+                _state.update { st ->
+                    if (st.activeSessionId == activeSid) st.copy(outbox = refreshed) else st
+                }
+            }
+        }
+    }
+
     fun uploadAttachment(filename: String, mimeType: String, bytes: ByteArray) {
         scope.launch {
             val paired = _state.value.paired ?: return@launch
             val sessionId = _state.value.activeSessionId.ifBlank { NativeSessionId.generate(_state.value.activePersona) }
+            _state.update { it.copy(uploadingAttachmentCount = it.uploadingAttachmentCount + 1) }
             try {
                 val uploadKey = "up_${HexCodec.encodeLower(PlatformCrypto.randomBytes(12))}"
                 val resp = api.uploadAttachment(
@@ -565,7 +680,67 @@ class AuraAppController(
                 }
             } catch (e: Exception) {
                 showToast(e.message ?: "Attachment upload failed")
+            } finally {
+                _state.update {
+                    it.copy(uploadingAttachmentCount = (it.uploadingAttachmentCount - 1).coerceAtLeast(0))
+                }
             }
+        }
+    }
+
+    fun handleIncomingShare(
+        text: String? = null,
+        files: List<SharedFileInput> = emptyList(),
+    ) {
+        val cleanText = text?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanText == null && files.isEmpty()) return
+        val incoming = PendingIncomingShare(text = cleanText, files = files)
+        val current = _state.value
+        if (current.appLocked || current.route == AppRoute.LOADING || current.paired == null) {
+            pendingShare = incoming
+            return
+        }
+        applyIncomingShare(incoming)
+    }
+
+    private fun flushPendingShare() {
+        val queued = pendingShare ?: return
+        val current = _state.value
+        if (current.appLocked || current.route == AppRoute.LOADING || current.paired == null) return
+        pendingShare = null
+        applyIncomingShare(queued)
+    }
+
+    private fun applyIncomingShare(share: PendingIncomingShare) {
+        val cur = _state.value
+        val needsFreshSession = cur.isReadOnlyCrossChannel || cur.activeSessionId.isBlank()
+        val targetSessionId = if (needsFreshSession) {
+            NativeSessionId.generate(cur.activePersona.ifBlank { "main" })
+        } else {
+            cur.activeSessionId
+        }
+        _state.update { st ->
+            val nextDrafts = LinkedHashMap<String, String>(st.sessionDrafts)
+            if (!share.text.isNullOrBlank()) {
+                val existing = nextDrafts[targetSessionId].orEmpty()
+                nextDrafts[targetSessionId] = if (existing.isBlank()) {
+                    share.text
+                } else {
+                    "$existing\n\n${share.text}"
+                }
+            }
+            st.copy(
+                route = AppRoute.CHAT,
+                activeSessionId = targetSessionId,
+                activeSessionOrigin = if (needsFreshSession) "app" else st.activeSessionOrigin,
+                activeSessionTainted = if (needsFreshSession) false else st.activeSessionTainted,
+                events = if (needsFreshSession) emptyList() else st.events,
+                outbox = if (needsFreshSession) emptyList() else st.outbox,
+                sessionDrafts = nextDrafts,
+            )
+        }
+        for (file in share.files) {
+            uploadAttachment(file.filename, file.mimeType, file.bytes)
         }
     }
 
@@ -620,6 +795,128 @@ class AuraAppController(
             } catch (e: Exception) {
                 showToast(e.message ?: "Failed to rename session")
             }
+        }
+    }
+
+    fun deleteSession(sessionId: String, cascadeForks: Boolean = false) {
+        if (sessionId.isBlank()) return
+        scope.launch {
+            val paired = _state.value.paired ?: return@launch
+            _state.update { it.copy(deletingSessionId = sessionId) }
+            try {
+                val resp = api.deleteSession(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    sessionId = sessionId,
+                    cascadeForks = cascadeForks,
+                )
+                val deletedIds = resp.deletedSessionIds.ifEmpty { listOf(sessionId) }
+                applyDeletedSessions(deletedIds)
+                _state.update {
+                    it.copy(
+                        deletingSessionId = if (it.deletingSessionId == sessionId) null else it.deletingSessionId,
+                        pendingCascadeDeleteSessionId = if (it.pendingCascadeDeleteSessionId == sessionId) null else it.pendingCascadeDeleteSessionId,
+                        toastMessage = if (deletedIds.size > 1) "Deleted session and forked chats" else "Session deleted",
+                    )
+                }
+            } catch (e: AppApiException) {
+                if (e.statusCode == 409 && e.errorCode == "session_has_forks" && !cascadeForks) {
+                    _state.update {
+                        it.copy(
+                            deletingSessionId = if (it.deletingSessionId == sessionId) null else it.deletingSessionId,
+                            pendingCascadeDeleteSessionId = sessionId,
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            deletingSessionId = if (it.deletingSessionId == sessionId) null else it.deletingSessionId,
+                            toastMessage = e.message.ifBlank { "Failed to delete session" },
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        deletingSessionId = if (it.deletingSessionId == sessionId) null else it.deletingSessionId,
+                        toastMessage = e.message ?: "Failed to delete session",
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissCascadeDeletePrompt() {
+        _state.update { it.copy(pendingCascadeDeleteSessionId = null) }
+    }
+
+    private suspend fun applyDeletedSessions(deletedIds: List<String>) {
+        val removedSet = deletedIds.filter { it.isNotBlank() }.toSet()
+        if (removedSet.isEmpty()) return
+        for (id in removedSet) {
+            localStore.deleteSession(id)
+        }
+        val remaining = localStore.listSessions().filterNot { it.id in removedSet }
+        val activeDeleted = _state.value.activeSessionId in removedSet
+        val nextSession = if (activeDeleted) remaining.firstOrNull() else null
+        val nextEvents = if (activeDeleted && nextSession != null) {
+            localStore.listEvents(nextSession.id)
+        } else {
+            emptyList()
+        }
+        val nextOutbox = if (activeDeleted && nextSession != null) {
+            localStore.listOutboxForSession(nextSession.id)
+        } else {
+            emptyList()
+        }
+        _state.update { st ->
+            val nextDrafts = LinkedHashMap<String, String>(st.sessionDrafts)
+            for (id in removedSet) {
+                nextDrafts.remove(id)
+            }
+            if (!activeDeleted) {
+                st.copy(
+                    sessions = remaining,
+                    sessionDrafts = nextDrafts,
+                    pendingCascadeDeleteSessionId = st.pendingCascadeDeleteSessionId?.takeUnless { it in removedSet },
+                )
+            } else if (nextSession != null) {
+                st.copy(
+                    sessions = remaining,
+                    sessionDrafts = nextDrafts,
+                    activeSessionId = nextSession.id,
+                    activePersona = nextSession.agentId.ifBlank { "main" },
+                    activeSessionOrigin = nextSession.origin.ifBlank { "app" },
+                    activeSessionTainted = nextSession.tainted,
+                    deliveryMode = nextSession.deliveryMode.ifBlank { "queue" },
+                    events = nextEvents,
+                    outbox = nextOutbox,
+                    streamingBuffer = "",
+                    streamRefreshError = null,
+                    activeToolSteps = emptyList(),
+                    turnRunning = false,
+                    pendingCascadeDeleteSessionId = null,
+                )
+            } else {
+                val freshId = NativeSessionId.generate(st.activePersona.ifBlank { "main" })
+                st.copy(
+                    sessions = remaining,
+                    sessionDrafts = nextDrafts,
+                    activeSessionId = freshId,
+                    activeSessionOrigin = "app",
+                    activeSessionTainted = false,
+                    events = emptyList(),
+                    outbox = emptyList(),
+                    streamingBuffer = "",
+                    streamRefreshError = null,
+                    activeToolSteps = emptyList(),
+                    turnRunning = false,
+                    pendingCascadeDeleteSessionId = null,
+                )
+            }
+        }
+        if (activeDeleted && nextSession != null) {
+            refreshSessionEvents(nextSession.id)
         }
     }
 
@@ -926,20 +1223,21 @@ class AuraAppController(
     }
 
     fun loadAttachmentPreview(artifactId: String) {
-        if (artifactId.isBlank() || _state.value.attachmentPreviews.containsKey(artifactId)) return
+        if (artifactId.isBlank()) return
+        if (previewCache.contains(artifactId) || artifactId in inFlightPreviewIds) return
+        inFlightPreviewIds.add(artifactId)
         scope.launch {
-            val paired = _state.value.paired ?: return@launch
-            runCatching {
+            try {
+                val paired = _state.value.paired ?: return@launch
                 val bytes = api.downloadAttachment(paired.baseUrl, paired.credential, artifactId)
-                _state.update { st ->
-                    val next = LinkedHashMap<String, ByteArray>(st.attachmentPreviews)
-                    if (next.size >= 24) {
-                        val oldest = next.keys.firstOrNull()
-                        if (oldest != null) next.remove(oldest)
-                    }
-                    next[artifactId] = bytes
-                    st.copy(attachmentPreviews = next)
-                }
+                previewCache.put(artifactId, bytes)
+                val snapshot = previewCache.snapshotMap()
+                _state.update { st -> st.copy(attachmentPreviews = snapshot) }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+            } finally {
+                inFlightPreviewIds.remove(artifactId)
             }
         }
     }
@@ -1053,6 +1351,8 @@ class AuraAppController(
         talkGenerationGate.reset(0L)
         assistantTranscriptGenerationId = -1L
         talkStartInFlight = false
+        _talkMicRmsFlow.value = 0f
+        _talkPlaybackRmsFlow.value = 0f
         _state.update { st ->
             st.copy(
                 route = AppRoute.VOICE,
@@ -1087,12 +1387,16 @@ class AuraAppController(
 
     fun endTalkMode(returnTo: AppRoute = AppRoute.CHAT) {
         stopLocalSpeechPlayback()
+        _talkMicRmsFlow.value = 0f
+        _talkPlaybackRmsFlow.value = 0f
         val currentTalk = _state.value.talk
         val talkId = currentTalk.talkId
         val sessionId = currentTalk.sessionId.ifBlank { _state.value.activeSessionId }
         talkGenerationGate.reset(0L)
         assistantTranscriptGenerationId = -1L
         talkStartInFlight = false
+        _talkMicRmsFlow.value = 0f
+        _talkPlaybackRmsFlow.value = 0f
         _state.update { st ->
             st.copy(
                 route = returnTo,
@@ -1120,8 +1424,11 @@ class AuraAppController(
     }
 
     fun toggleVoiceMute() {
+        val nextMuted = !_state.value.talk.muted
+        if (nextMuted) {
+            _talkMicRmsFlow.value = 0f
+        }
         _state.update { st ->
-            val nextMuted = !st.talk.muted
             val nextPhase = if (nextMuted) {
                 TalkPhase.MUTED
             } else {
@@ -1142,6 +1449,7 @@ class AuraAppController(
         val enteringStandby = !_state.value.talk.standby
         if (enteringStandby) {
             stopLocalSpeechPlayback()
+            _talkPlaybackRmsFlow.value = 0f
             if (_state.value.talk.isSpeaking) {
                 talkGenerationGate.invalidateOnBargeIn(_state.value.talk.generationId)
             }
@@ -1223,20 +1531,12 @@ class AuraAppController(
 
     fun onMicRmsUpdated(level: Float) {
         val clamped = level.coerceIn(0f, 1f)
-        _state.update { st ->
-            if (!st.talk.active || st.talk.muted) {
-                if (st.talk.micRms == 0f) st else st.copy(talk = st.talk.copy(micRms = 0f))
-            } else {
-                st.copy(talk = st.talk.copy(micRms = clamped))
-            }
-        }
+        val talk = _state.value.talk
+        _talkMicRmsFlow.value = if (!talk.active || talk.muted) 0f else clamped
     }
 
     fun onPlaybackRmsUpdated(level: Float) {
-        val clamped = level.coerceIn(0f, 1f)
-        _state.update { st ->
-            if (st.talk.playbackRms == clamped) st else st.copy(talk = st.talk.copy(playbackRms = clamped))
-        }
+        _talkPlaybackRmsFlow.value = level.coerceIn(0f, 1f)
     }
 
     fun onDeviceSpeechAvailabilityChanged(available: Boolean) {
@@ -1343,6 +1643,7 @@ class AuraAppController(
 
     fun triggerBargeIn(action: TalkBargeInAction = TalkBargeInAction.INTERRUPT_SPEECH) {
         stopLocalSpeechPlayback()
+        _talkPlaybackRmsFlow.value = 0f
         val cur = _state.value
         val talk = cur.talk
         val invalidatedGen = talkGenerationGate.invalidateOnBargeIn(talk.generationId)
@@ -1564,7 +1865,14 @@ class AuraAppController(
             assistantTranscriptGenerationId = -1L
             talkStartInFlight = false
             pendingDeepLink = null
+            pendingShare = null
+            pairingJob?.cancel()
+            pairingJob = null
             lastBackgroundedAtMs = null
+            _talkMicRmsFlow.value = 0f
+            _talkPlaybackRmsFlow.value = 0f
+            previewCache.clear()
+            inFlightPreviewIds.clear()
             revocationCoordinator.wipeOnRevocation()
             hasServerPersonas = false
             _state.update {
@@ -1711,9 +2019,9 @@ class AuraAppController(
         val canvasResp: dev.aura.mobile.protocol.CanvasPanelsResponse?,
     )
 
-    internal suspend fun refreshSessionEvents(sessionId: String) {
-        val paired = _state.value.paired ?: return
-        try {
+    internal suspend fun refreshSessionEvents(sessionId: String): Boolean {
+        val paired = _state.value.paired ?: return false
+        return try {
             var cursor = localStore.latestEventSequence(sessionId)
             val fetched = mutableListOf<TurnEvent>()
             var pages = 0
@@ -1750,9 +2058,41 @@ class AuraAppController(
                     }
                 }
             }
+            true
         } catch (c: CancellationException) {
             throw c
         } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun retryRefreshActiveSession() {
+        val activeSid = _state.value.activeSessionId
+        if (activeSid.isBlank()) return
+        scope.launch {
+            _state.update { it.copy(streamRefreshError = null) }
+            val ok = refreshSessionEvents(activeSid)
+            if (ok) {
+                _state.update { st ->
+                    if (st.activeSessionId != activeSid) {
+                        st
+                    } else {
+                        st.copy(
+                            streamingBuffer = "",
+                            activeToolSteps = emptyList(),
+                            streamRefreshError = null,
+                        )
+                    }
+                }
+            } else {
+                _state.update { st ->
+                    if (st.activeSessionId != activeSid) {
+                        st
+                    } else {
+                        st.copy(streamRefreshError = "Unable to sync latest messages. Tap to retry.")
+                    }
+                }
+            }
         }
     }
 
@@ -1791,7 +2131,13 @@ class AuraAppController(
                 val isCurrent = frame.sessionId == _state.value.activeSessionId
                 when (frame.type) {
                     "turn.accepted", "message.accepted", "model.started" -> if (isCurrent) {
-                        _state.update { it.copy(turnRunning = true, streamingBuffer = "") }
+                        _state.update {
+                            it.copy(
+                                turnRunning = true,
+                                streamingBuffer = "",
+                                streamRefreshError = null,
+                            )
+                        }
                     }
                     "model.delta" -> if (isCurrent) {
                         val delta = (frame.payload as? JsonObject)?.get("text").asStringOrNull()
@@ -1876,6 +2222,17 @@ class AuraAppController(
                             scope.launch { applySessionTitleUpdate(upd.sessionId, upd.title, upd.titleLocked) }
                         }
                     }
+                    "session.deleted" -> {
+                        val del = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement<SessionDeletedPayload>(it) }.getOrNull()
+                        }
+                        val deletedIds = del?.deletedSessionIds?.ifEmpty {
+                            listOfNotNull(del.sessionId.takeIf { it.isNotBlank() })
+                        } ?: listOfNotNull(frame.sessionId?.takeIf { it.isNotBlank() })
+                        if (deletedIds.isNotEmpty()) {
+                            scope.launch { applyDeletedSessions(deletedIds) }
+                        }
+                    }
                     "message.completed", "turn.completed", "turn.failed", "turn.cancelled" -> {
                         realtime.flushCursorAsync(scope)
                         val completedSessionId = frame.sessionId?.takeIf { it.isNotBlank() } ?: _state.value.activeSessionId
@@ -1886,12 +2243,34 @@ class AuraAppController(
                             _state.update {
                                 it.copy(
                                     turnRunning = false,
-                                    streamingBuffer = "",
-                                    activeToolSteps = emptyList(),
+                                    streamRefreshError = null,
                                 )
                             }
                             scope.launch {
-                                refreshSessionEvents(activeSid)
+                                val ok = refreshSessionEvents(activeSid)
+                                if (ok) {
+                                    _state.update { st ->
+                                        if (st.activeSessionId != activeSid || st.turnRunning) {
+                                            st
+                                        } else {
+                                            st.copy(
+                                                streamingBuffer = "",
+                                                activeToolSteps = emptyList(),
+                                                streamRefreshError = null,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    _state.update { st ->
+                                        if (st.activeSessionId != activeSid || st.turnRunning) {
+                                            st
+                                        } else {
+                                            st.copy(
+                                                streamRefreshError = "Unable to sync latest messages. Tap to retry.",
+                                            )
+                                        }
+                                    }
+                                }
                                 if (sessionMissingFromDrawer) {
                                     refreshSessionsAndApprovals(paired)
                                 }
@@ -2063,6 +2442,8 @@ class AuraAppController(
                 val serverPhase = TalkPhase.fromWire(payload.state)
                 if (serverPhase == TalkPhase.ENDED) {
                     stopLocalSpeechPlayback()
+                    _talkMicRmsFlow.value = 0f
+                    _talkPlaybackRmsFlow.value = 0f
                     talkGenerationGate.reset(0L)
                     talkStartInFlight = false
                     assistantTranscriptGenerationId = -1L
@@ -2300,6 +2681,7 @@ class AuraAppController(
                 if (payload.generationId > 0L && !talkGenerationGate.accept(payload.generationId)) {
                     return
                 }
+                _talkPlaybackRmsFlow.value = 0f
                 _state.update { st ->
                     if (!st.talk.active) return@update st
                     val finished = st.talk.pendingTtsUtterances == 0

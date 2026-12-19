@@ -72,10 +72,15 @@ func (s *testSessionStore) SetSessionTitle(ctx context.Context, sessionID, title
 	return s.ts.SetSessionTitle(ctx, sessionID, title, manual)
 }
 
+func (s *testSessionStore) DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error) {
+	return s.ts.DeleteOwnerSession(ctx, req)
+}
+
 type recordingTurns struct {
 	mu        sync.Mutex
 	submitted []*turn.TurnRequest
 	cancelled []string
+	active    map[string]bool
 	nextRes   *appchannel.SubmitResult
 }
 
@@ -95,6 +100,12 @@ func (r *recordingTurns) Cancel(_ context.Context, sessionID string) (bool, erro
 	defer r.mu.Unlock()
 	r.cancelled = append(r.cancelled, sessionID)
 	return true, nil
+}
+
+func (r *recordingTurns) HasActiveTurn(_ context.Context, sessionID string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.active[sessionID], nil
 }
 
 type stubRealtimeSpeech struct {

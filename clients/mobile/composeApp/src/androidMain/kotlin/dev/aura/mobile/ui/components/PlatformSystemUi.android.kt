@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import java.util.TimeZone
 
 @Composable
 actual fun PlatformBackHandler(
@@ -29,6 +30,9 @@ actual fun PlatformSystemBarEffect(isDark: Boolean) {
 }
 
 actual fun currentEpochMillis(): Long = System.currentTimeMillis()
+
+actual fun localTimezoneOffsetMillis(epochMillis: Long): Long =
+    TimeZone.getDefault().getOffset(epochMillis).toLong()
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

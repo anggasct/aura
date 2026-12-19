@@ -14,12 +14,15 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import dev.aura.mobile.android.AndroidAppLock
@@ -32,6 +35,7 @@ import dev.aura.mobile.protocol.TalkPreferences
 import dev.aura.mobile.protocol.TalkSessionState
 import dev.aura.mobile.ui.screens.AuraAppRoot
 import dev.aura.mobile.ui.state.AppRoute
+import dev.aura.mobile.ui.state.SharedFileInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,11 +48,39 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
 
     private lateinit var container: AuraAppContainer
     private var requestedMicPermissionThisVisit: Boolean = false
+    private var pendingCameraFile: File? = null
 
-    private val pickAttachmentLauncher =
-        registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    private val pickPhotoLauncher =
+        registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
             if (uri != null) {
                 readAndUploadAttachment(uri)
+            }
+        }
+
+    private val openDocumentLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            if (uri != null) {
+                readAndUploadAttachment(uri)
+            }
+        }
+
+    private val takePictureLauncher =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
+            val file = pendingCameraFile
+            pendingCameraFile = null
+            if (!captured || file == null) {
+                runCatching { file?.delete() }
+                return@registerForActivityResult
+            }
+            readAndUploadCameraFile(file)
+        }
+
+    private val cameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                launchCameraCapture()
+            } else {
+                container.controller.showToast("Camera permission required to take photos")
             }
         }
 
@@ -71,16 +103,21 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         container = (application as AuraApplication).container
+        splashScreen.setKeepOnScreenCondition {
+            container.controller.state.value.route == AppRoute.LOADING
+        }
         container.attachActivity(this)
 
         val pairUri = if (savedInstanceState == null) extractPairUri(intent) else null
         container.controller.ensureStarted(deepLinkPairUri = pairUri)
         if (savedInstanceState == null) {
             dispatchNotificationDeepLink(intent)
+            dispatchIncomingShareIntent(intent)
         }
         val previousCrash = AndroidCrashReporter.readLastCrash(applicationContext)
 
@@ -95,8 +132,13 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
                         },
                     )
                 },
-                onPickPhoto = { pickAttachmentLauncher.launch("image/*") },
-                onPickFile = { pickAttachmentLauncher.launch("*/*") },
+                onTakePhoto = { requestCameraAndCapture() },
+                onPickPhoto = {
+                    pickPhotoLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+                onPickFile = { openDocumentLauncher.launch(arrayOf("*/*")) },
                 onCopyText = { text -> copyToClipboard(text) },
                 onShareText = { text -> sharePlainText(text) },
                 onSaveAttachment = { file ->
@@ -130,6 +172,7 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
                 onRequestMicPermission = {
                     audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 },
+                onOpenAppSettings = { openAppSettings() },
                 initialCrashReport = previousCrash,
                 onDismissCrashReport = { AndroidCrashReporter.clearLastCrash(applicationContext) },
             )
@@ -144,6 +187,7 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
             container.controller.verifyPairingUri(pairUri)
         }
         dispatchNotificationDeepLink(intent)
+        dispatchIncomingShareIntent(intent)
     }
 
     override fun onStart() {
@@ -233,33 +277,146 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
     private fun readAndUploadAttachment(uri: Uri) {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-                    val name = queryFilename(uri) ?: "attachment.bin"
-                    val maxBytes = AuraApiClient.MAX_ATTACHMENT_BYTES
-                    val out = ByteArrayOutputStream()
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        val buf = ByteArray(16 * 1024)
-                        var total = 0
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            total += n
-                            if (total > maxBytes) {
-                                throw IllegalArgumentException("File exceeds 25 MiB limit")
-                            }
-                            out.write(buf, 0, n)
-                        }
-                    } ?: throw IllegalArgumentException("Unable to read selected file")
-                    Triple(name, mime, out.toByteArray())
-                }
+                runCatching { readSharedFileFromUri(uri) }
             }
-            result.onSuccess { (name, mime, bytes) ->
-                container.controller.uploadAttachment(name, mime, bytes)
+            result.onSuccess { shared ->
+                container.controller.uploadAttachment(shared.filename, shared.mimeType, shared.bytes)
             }.onFailure { err ->
                 container.controller.showToast(err.message ?: "Failed to read attachment")
             }
         }
+    }
+
+    private fun readSharedFileFromUri(uri: Uri): SharedFileInput {
+        val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+        val name = queryFilename(uri) ?: "attachment.bin"
+        val maxBytes = AuraApiClient.MAX_ATTACHMENT_BYTES
+        val out = ByteArrayOutputStream()
+        contentResolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("File exceeds 25 MiB limit")
+                }
+                out.write(buf, 0, n)
+            }
+        } ?: throw IllegalArgumentException("Unable to read selected file")
+        return SharedFileInput(filename = name, mimeType = mime, bytes = out.toByteArray())
+    }
+
+    private fun requestCameraAndCapture() {
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun launchCameraCapture() {
+        val dir = File(cacheDir, "camera")
+        if (!dir.exists()) dir.mkdirs()
+        val file = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+        val uri = runCatching {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        }.getOrNull()
+        if (uri == null) {
+            container.controller.showToast("Unable to prepare camera capture")
+            return
+        }
+        pendingCameraFile = file
+        runCatching { takePictureLauncher.launch(uri) }.onFailure {
+            pendingCameraFile = null
+            runCatching { file.delete() }
+            container.controller.showToast("Unable to open camera")
+        }
+    }
+
+    private fun readAndUploadCameraFile(file: File) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    runCatching {
+                        val bytes = file.readBytes()
+                        if (bytes.isEmpty()) {
+                            throw IllegalArgumentException("Captured photo is empty")
+                        }
+                        if (bytes.size > AuraApiClient.MAX_ATTACHMENT_BYTES) {
+                            throw IllegalArgumentException("Photo exceeds 25 MiB limit")
+                        }
+                        SharedFileInput(
+                            filename = file.name,
+                            mimeType = "image/jpeg",
+                            bytes = bytes,
+                        )
+                    }
+                } finally {
+                    runCatching { file.delete() }
+                }
+            }
+            result.onSuccess { shared ->
+                container.controller.uploadAttachment(shared.filename, shared.mimeType, shared.bytes)
+            }.onFailure { err ->
+                container.controller.showToast(err.message ?: "Failed to read captured photo")
+            }
+        }
+    }
+
+    private fun dispatchIncomingShareIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotEmpty() }
+        val streamUris = extractSharedUris(intent, action)
+        if (sharedText == null && streamUris.isEmpty()) return
+        if (streamUris.isEmpty()) {
+            container.controller.handleIncomingShare(text = sharedText)
+            return
+        }
+        lifecycleScope.launch {
+            val files = withContext(Dispatchers.IO) {
+                streamUris.mapNotNull { uri ->
+                    runCatching { readSharedFileFromUri(uri) }.getOrNull()
+                }
+            }
+            if (sharedText != null || files.isNotEmpty()) {
+                container.controller.handleIncomingShare(text = sharedText, files = files)
+            } else {
+                container.controller.showToast("Unable to read shared attachment")
+            }
+        }
+    }
+
+    private fun extractSharedUris(intent: Intent, action: String): List<Uri> {
+        return if (action == Intent.ACTION_SEND) {
+            val single = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+            }
+            listOfNotNull(single)
+        } else {
+            val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+            list.orEmpty()
+        }
+    }
+
+    private fun openAppSettings() {
+        val settingsIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null),
+        )
+        runCatching { startActivity(settingsIntent) }
     }
 
     private fun queryFilename(uri: Uri): String? {

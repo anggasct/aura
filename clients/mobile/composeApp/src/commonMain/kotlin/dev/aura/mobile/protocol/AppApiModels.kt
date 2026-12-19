@@ -228,6 +228,19 @@ data class SessionUpdatedPayload(
 )
 
 @Serializable
+data class DeleteSessionResponse(
+    val deleted: Boolean = false,
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("deleted_session_ids") val deletedSessionIds: List<String> = emptyList(),
+)
+
+@Serializable
+data class SessionDeletedPayload(
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("deleted_session_ids") val deletedSessionIds: List<String> = emptyList(),
+)
+
+@Serializable
 data class CancelTurnResponse(
     @SerialName("session_id") val sessionId: String,
     val cancelled: Boolean,

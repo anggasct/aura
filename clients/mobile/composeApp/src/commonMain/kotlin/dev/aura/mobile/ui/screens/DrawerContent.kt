@@ -11,14 +11,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -62,6 +66,8 @@ fun DrawerContent(
     onOpenPersonaPicker: () -> Unit,
     onSelectSession: (SessionSummary) -> Unit,
     onRenameSession: (SessionSummary) -> Unit,
+    onDeleteSession: (SessionSummary) -> Unit = {},
+    onOpenSessionActions: (SessionSummary) -> Unit = {},
     onOpenSettings: () -> Unit,
 ) {
     val c = LocalAuraColors.current
@@ -94,7 +100,7 @@ fun DrawerContent(
             .width(312.dp)
             .background(c.bg)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
         Row(
             modifier = Modifier
@@ -348,7 +354,7 @@ fun DrawerContent(
                                     onClick = { onSelectSession(session) },
                                     onLongClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onRenameSession(session)
+                                        onOpenSessionActions(session)
                                     },
                                 )
                                 .padding(
@@ -393,16 +399,32 @@ fun DrawerContent(
                                 }
                             }
                             if (isCurrent) {
-                                IconButton(
-                                    onClick = { onRenameSession(session) },
-                                    modifier = Modifier.size(28.dp),
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    Icon(
-                                        AuraIcons.EditNew,
-                                        contentDescription = "Rename session",
-                                        tint = c.ink3,
-                                        modifier = Modifier.size(14.dp),
-                                    )
+                                    IconButton(
+                                        onClick = { onRenameSession(session) },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            AuraIcons.EditNew,
+                                            contentDescription = "Rename session",
+                                            tint = c.ink3,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteSession(session) },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            AuraIcons.Trash,
+                                            contentDescription = "Delete session",
+                                            tint = c.ink3,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
                                 }
                             }
                         }

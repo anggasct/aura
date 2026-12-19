@@ -1023,6 +1023,31 @@ func (e *Engine) relay(ev *turn.Event) {
 	}
 }
 
+func (e *Engine) HasActiveTurn(ctx context.Context, sessionID string) (bool, error) {
+	if sessionID == "" {
+		return false, invalidArgument("session id must not be empty")
+	}
+	e.mu.Lock()
+	running := e.runningTurnLocked(sessionID) != nil
+	hasQueued := false
+	if sq := e.sessions[sessionID]; sq != nil && len(sq.queue) > 0 {
+		hasQueued = true
+	}
+	ss := e.sessionStore
+	e.mu.Unlock()
+	if running || hasQueued {
+		return true, nil
+	}
+	if ss == nil {
+		return false, nil
+	}
+	status, err := ss.Status(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	return status.ActiveTurnID != "" || status.QueueDepth > 0, nil
+}
+
 func (e *Engine) CancelActive(ctx context.Context, sessionID string) (turnID string, cancelled bool, err error) {
 	if sessionID == "" {
 		return "", false, invalidArgument("session id must not be empty")

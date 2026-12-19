@@ -1,6 +1,7 @@
 package dev.aura.mobile.ui.state
 
 import dev.aura.mobile.protocol.SessionSummary
+import dev.aura.mobile.ui.components.localTimezoneOffsetMillis
 
 enum class SessionDateBucket(val label: String) {
     TODAY("Today"),
@@ -15,13 +16,17 @@ data class SessionGroup(
 )
 
 private const val MILLIS_PER_DAY = 86_400_000L
+private const val MILLIS_PER_HOUR = 3_600_000L
+private const val MILLIS_PER_MINUTE = 60_000L
+private const val MILLIS_PER_SECOND = 1_000L
 
 fun groupSessionsByDate(
     sessions: List<SessionSummary>,
     nowEpochMillis: Long,
+    timezoneOffsetProvider: (Long) -> Long = ::localTimezoneOffsetMillis,
 ): List<SessionGroup> {
     if (sessions.isEmpty()) return emptyList()
-    val todayEpochDay = floorDiv(nowEpochMillis, MILLIS_PER_DAY)
+    val todayLocalDay = floorDiv(nowEpochMillis + timezoneOffsetProvider(nowEpochMillis), MILLIS_PER_DAY)
     val buckets = linkedMapOf<SessionDateBucket, MutableList<SessionSummary>>(
         SessionDateBucket.TODAY to mutableListOf(),
         SessionDateBucket.YESTERDAY to mutableListOf(),
@@ -30,7 +35,7 @@ fun groupSessionsByDate(
     )
     sessions.forEach { session ->
         val rawTs = session.updatedAt.ifBlank { session.createdAt }
-        val bucket = classifyIsoDateBucket(rawTs, todayEpochDay)
+        val bucket = classifyIsoDateBucket(rawTs, todayLocalDay, timezoneOffsetProvider)
         buckets.getValue(bucket).add(session)
     }
     return buckets.entries
@@ -40,10 +45,16 @@ fun groupSessionsByDate(
 
 internal fun classifyIsoDateBucket(
     isoTimestamp: String,
-    todayEpochDay: Long,
+    todayLocalDay: Long,
+    timezoneOffsetProvider: (Long) -> Long = { 0L },
 ): SessionDateBucket {
-    val epochDay = parseIsoUtcEpochDay(isoTimestamp) ?: return SessionDateBucket.OLDER
-    val diff = todayEpochDay - epochDay
+    val epochMillis = parseIsoEpochMillis(isoTimestamp)
+    val localDay = if (epochMillis != null) {
+        floorDiv(epochMillis + timezoneOffsetProvider(epochMillis), MILLIS_PER_DAY)
+    } else {
+        parseIsoUtcEpochDay(isoTimestamp) ?: return SessionDateBucket.OLDER
+    }
+    val diff = todayLocalDay - localDay
     return when {
         diff <= 0L -> SessionDateBucket.TODAY
         diff == 1L -> SessionDateBucket.YESTERDAY
@@ -52,10 +63,73 @@ internal fun classifyIsoDateBucket(
     }
 }
 
-/**
- * Parses an ISO-8601 date prefix (`YYYY-MM-DD...`) into UTC days since 1970-01-01.
- * Pure Kotlin (no java.time) for full KMP compatibility.
- */
+internal fun parseIsoEpochMillis(isoTimestamp: String): Long? {
+    val trimmed = isoTimestamp.trim()
+    if (trimmed.length < 19) return null
+    val epochDay = parseIsoUtcEpochDay(trimmed) ?: return null
+    val sep = trimmed[10]
+    if (sep != 'T' && sep != 't' && sep != ' ') return null
+    if (trimmed[13] != ':' || trimmed[16] != ':') return null
+    val hour = trimmed.substring(11, 13).toIntOrNull() ?: return null
+    val minute = trimmed.substring(14, 16).toIntOrNull() ?: return null
+    val second = trimmed.substring(17, 19).toIntOrNull() ?: return null
+    if (hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
+
+    var idx = 19
+    var millis = 0L
+    if (idx < trimmed.length && (trimmed[idx] == '.' || trimmed[idx] == ',')) {
+        idx++
+        val start = idx
+        while (idx < trimmed.length && trimmed[idx].isDigit()) {
+            idx++
+        }
+        val frac = trimmed.substring(start, idx)
+        if (frac.isNotEmpty()) {
+            val padded = (frac + "000").substring(0, 3)
+            millis = padded.toLongOrNull() ?: return null
+        }
+    }
+
+    val tzOffsetMillis = when {
+        idx >= trimmed.length -> 0L
+        trimmed[idx] == 'Z' || trimmed[idx] == 'z' -> {
+            if (idx != trimmed.lastIndex) return null
+            0L
+        }
+        trimmed[idx] == '+' || trimmed[idx] == '-' -> {
+            val sign = if (trimmed[idx] == '+') 1L else -1L
+            val tzPart = trimmed.substring(idx + 1)
+            val tzHour: Int
+            val tzMin: Int
+            when {
+                tzPart.length == 5 && tzPart[2] == ':' -> {
+                    tzHour = tzPart.substring(0, 2).toIntOrNull() ?: return null
+                    tzMin = tzPart.substring(3, 5).toIntOrNull() ?: return null
+                }
+                tzPart.length == 4 -> {
+                    tzHour = tzPart.substring(0, 2).toIntOrNull() ?: return null
+                    tzMin = tzPart.substring(2, 4).toIntOrNull() ?: return null
+                }
+                tzPart.length == 2 -> {
+                    tzHour = tzPart.toIntOrNull() ?: return null
+                    tzMin = 0
+                }
+                else -> return null
+            }
+            if (tzHour !in 0..23 || tzMin !in 0..59) return null
+            sign * (tzHour * MILLIS_PER_HOUR + tzMin * MILLIS_PER_MINUTE)
+        }
+        else -> return null
+    }
+
+    val utcBase = epochDay * MILLIS_PER_DAY +
+        hour * MILLIS_PER_HOUR +
+        minute * MILLIS_PER_MINUTE +
+        second * MILLIS_PER_SECOND +
+        millis
+    return utcBase - tzOffsetMillis
+}
+
 internal fun parseIsoUtcEpochDay(isoTimestamp: String): Long? {
     val trimmed = isoTimestamp.trim()
     if (trimmed.length < 10) return null
@@ -79,9 +153,6 @@ private fun daysInMonth(year: Int, month: Int): Int = when (month) {
     else -> 0
 }
 
-/**
- * Howard Hinnant's civil-date-to-days algorithm (exact for proleptic Gregorian calendar).
- */
 private fun civilToEpochDay(year: Int, month: Int, day: Int): Long {
     val y = (if (month <= 2) year - 1 else year).toLong()
     val era = if (y >= 0L) y / 400L else (y - 399L) / 400L

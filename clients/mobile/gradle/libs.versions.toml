@@ -6,6 +6,7 @@ androidxActivity = "1.9.3"
 androidxAppcompat = "1.7.0"
 androidxBiometric = "1.1.0"
 androidxCore = "1.15.0"
+androidxCoreSplashscreen = "1.0.1"
 androidxSqlite = "2.4.0"
 androidxCamera = "1.4.1"
 ktor = "3.0.3"
@@ -22,6 +23,7 @@ androidx-activity-compose = { module = "androidx.activity:activity-compose", ver
 androidx-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "androidxAppcompat" }
 androidx-biometric = { module = "androidx.biometric:biometric", version.ref = "androidxBiometric" }
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
+androidx-core-splashscreen = { module = "androidx.core:core-splashscreen", version.ref = "androidxCoreSplashscreen" }
 androidx-sqlite = { module = "androidx.sqlite:sqlite", version.ref = "androidxSqlite" }
 androidx-camera-core = { module = "androidx.camera:camera-core", version.ref = "androidxCamera" }
 androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "androidxCamera" }
