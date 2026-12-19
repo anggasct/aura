@@ -2,6 +2,7 @@ package dev.aura.mobile.storage
 
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ClarificationView
+import dev.aura.mobile.protocol.NodeEventFrame
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TurnEvent
 import kotlinx.serialization.Serializable
@@ -48,6 +49,10 @@ interface AuraLocalStore {
     suspend fun listOutboxForSession(sessionId: String): List<OutboxMessage>
     suspend fun markOutboxState(idempotencyKey: String, state: OutboxState, attempts: Int, lastError: String? = null)
     suspend fun deleteOutbox(idempotencyKey: String)
+
+    suspend fun enqueueNodeEvent(event: NodeEventFrame) = Unit
+    suspend fun listPendingNodeEvents(limit: Int = 100): List<NodeEventFrame> = emptyList()
+    suspend fun deleteNodeEvent(dedupeKey: String) = Unit
 
     suspend fun wipeAll()
 }

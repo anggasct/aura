@@ -24,6 +24,16 @@ import dev.aura.mobile.protocol.IdentityProof
 import dev.aura.mobile.protocol.ListApprovalsResponse
 import dev.aura.mobile.protocol.ListClarificationsResponse
 import dev.aura.mobile.protocol.ListSessionsResponse
+import dev.aura.mobile.protocol.NodeArtifactUploadResponse
+import dev.aura.mobile.protocol.NodeAuditResponse
+import dev.aura.mobile.protocol.NodeCapabilitiesResponse
+import dev.aura.mobile.protocol.NodeCapabilityDisableRequest
+import dev.aura.mobile.protocol.NodeCapabilityDisableResponse
+import dev.aura.mobile.protocol.NodeCapabilityEnableRequest
+import dev.aura.mobile.protocol.NodeCapabilityEnableResponse
+import dev.aura.mobile.protocol.NodeEventBatchRequest
+import dev.aura.mobile.protocol.NodeEventBatchResponse
+import dev.aura.mobile.protocol.NodeEventFrame
 import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.PairRedeemResponse
 import dev.aura.mobile.protocol.PairStatusResponse
@@ -444,6 +454,103 @@ class AuraApiClient(
             header(HttpHeaders.Authorization, "Bearer $credential")
         }
         return decodeOrThrow<CanvasPanelEnvelope>(response).panel
+    }
+
+    suspend fun getNodeCapabilities(
+        baseUrl: String,
+        credential: String,
+        deviceId: String? = null,
+    ): NodeCapabilitiesResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/capabilities"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (!deviceId.isNullOrBlank()) {
+                parameter("device_id", deviceId)
+            }
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun enableNodeCapability(
+        baseUrl: String,
+        credential: String,
+        capabilityId: String,
+        request: NodeCapabilityEnableRequest,
+    ): NodeCapabilityEnableResponse {
+        require('/' !in capabilityId && capabilityId.isNotBlank()) { "invalid capability_id" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/capabilities/$capabilityId/enable"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(NodeCapabilityEnableRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun disableNodeCapability(
+        baseUrl: String,
+        credential: String,
+        capabilityId: String,
+        request: NodeCapabilityDisableRequest = NodeCapabilityDisableRequest(),
+    ): NodeCapabilityDisableResponse {
+        require('/' !in capabilityId && capabilityId.isNotBlank()) { "invalid capability_id" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/capabilities/$capabilityId/disable"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(NodeCapabilityDisableRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getNodeAudit(
+        baseUrl: String,
+        credential: String,
+        deviceId: String? = null,
+        capability: String? = null,
+        limit: Int = 50,
+    ): NodeAuditResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/audit"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (!deviceId.isNullOrBlank()) parameter("device_id", deviceId)
+            if (!capability.isNullOrBlank()) parameter("capability", capability)
+            parameter("limit", limit.coerceIn(1, 100))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun uploadNodeArtifact(
+        baseUrl: String,
+        credential: String,
+        intentId: String,
+        commandId: String,
+        mediaType: String,
+        bytes: ByteArray,
+    ): NodeArtifactUploadResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/artifacts"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            header("X-Aura-Intent-ID", intentId)
+            header("X-Aura-Command-ID", commandId)
+            contentType(ContentType.parse(mediaType))
+            setBody(bytes)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun postNodeEvents(
+        baseUrl: String,
+        credential: String,
+        events: List<NodeEventFrame>,
+    ): NodeEventBatchResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/events"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(NodeEventBatchRequest.serializer(), NodeEventBatchRequest(events)))
+        }
+        return decodeOrThrow(response)
     }
 
     private suspend inline fun <reified T> decodeOrThrow(response: HttpResponse): T {
