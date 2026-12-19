@@ -19,6 +19,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/terminal"
+	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
@@ -200,6 +201,7 @@ func operationCatalogs() []operation.Catalog {
 		agentops.AgentsCatalog(),
 		principalops.APIKeyCatalog(),
 		durableops.Catalog(),
+		archive.Catalog(),
 		attachments.Catalog(),
 		auraCatalog(),
 		agentops.BindingsCatalog(),
@@ -441,6 +443,24 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 				return err
 			}
 			return run(cmd.Context(), invoker)
+		case "archive.verify":
+			result, logger, err := loadCommandConfig(cmd, gf)
+			if err != nil {
+				return err
+			}
+			_, artifactRoot, _, err := storage.ResolvePaths(&result.Config.Storage)
+			if err != nil {
+				return err
+			}
+			archiveOps, err := archive.NewOfflineVerifyOperations(&result.Config.Archive, filepath.Dir(artifactRoot), logger)
+			if err != nil {
+				return err
+			}
+			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{archive.Catalog()}, archiveOps.Bindings())
+			if err != nil {
+				return err
+			}
+			return run(cmd.Context(), invoker)
 		}
 		result, err := appconfig.Load(gf.ConfigPath)
 		if err != nil {
@@ -469,6 +489,17 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 		if descriptor.ID == "goals.check" && !slices.Contains(input.parts, PartModels) {
 			if detOnly, flagErr := cmd.Flags().GetBool("deterministic-only"); flagErr != nil || !detOnly {
 				input.parts = append(input.parts, PartModels)
+			}
+		}
+		if descriptor.ID == "archive.rebuild-indices" {
+			if result.Config.Memory.Enabled && !slices.Contains(input.parts, PartMemory) {
+				input.parts = append(input.parts, PartMemory)
+			}
+			if result.Config.Profile != nil && result.Config.Profile.Enabled && !slices.Contains(input.parts, PartProfile) {
+				input.parts = append(input.parts, PartProfile)
+			}
+			if !slices.Contains(input.parts, PartKnowledge) {
+				input.parts = append(input.parts, PartKnowledge)
 			}
 		}
 		if strings.HasPrefix(descriptor.ID, goals.GroupName+".") && !operationGroupEnabled(result.Config, goals.GroupName) {
@@ -1273,10 +1304,24 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	archiveMod, err := buildArchiveModule(&archiveModuleWiring{
+		cfg:          cfg.Archive,
+		artifactRoot: artifactRoot,
+		db:           a.db,
+		memorySvc:    a.memory,
+		profileStore: a.profileStore,
+		knowledgeSvc: a.knowledge,
+		vault:        resolvedAllSecrets(cfg),
+		logger:       a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	approvalSettlement.BindSelfImprove(&selfImproveApprovalHook{mod: selfImproveMod})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
 		approvalOperations.Bindings(),
+		archiveMod.Bindings(),
 		attachmentsMod.Bindings(),
 		auraBindings(cfg, a.db, a.result.CapabilityReport, nil),
 		broadcastOperations.Bindings(),

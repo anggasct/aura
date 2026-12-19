@@ -26,6 +26,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
+	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
@@ -231,6 +232,7 @@ type App struct {
 	knowledge    *knowledge.Service
 	memory       *memory.Service
 	profile      *profile.Service
+	profileStore *profile.SQLiteStore
 	plugins      *plugin.Service
 	skillsEngine *skills.Engine
 	skillsRoot   string
@@ -263,7 +265,7 @@ func Build(ctx context.Context, opts *Options) (*App, error) {
 	return &App{
 		surface: opts.Surface, group: b.group, builtin: b.builtin, serve: b.serve,
 		logger: b.logger, db: b.db, turns: b.turns, result: b.result,
-		runtime: b.runtime, interpreter: b.interpreter, models: b.models, knowledge: b.knowledge, memory: b.memory, profile: b.profile,
+		runtime: b.runtime, interpreter: b.interpreter, models: b.models, knowledge: b.knowledge, memory: b.memory, profile: b.profile, profileStore: b.profileStore,
 		plugins: b.plugins, skillsEngine: b.skillsEngine, skillsRoot: b.skillsRoot,
 		probe: probe, httpChat: httpChat,
 	}, nil
@@ -797,6 +799,7 @@ type build struct {
 	knowledge        *knowledge.Service
 	memory           *memory.Service
 	profile          *profile.Service
+	profileStore     *profile.SQLiteStore
 	plugins          *plugin.Service
 	registryClient   *auraregistry.Client
 	skillsEngine     *skills.Engine
@@ -864,6 +867,7 @@ type serverBuild struct {
 	talkMod                *talk.Module
 	federationMod          *federation.Module
 	operations             *operation.Registry
+	archiveMod             *archive.Module
 	attachmentsMod         *attachments.Module
 	emailMailboxes         []*email.Adapter
 	ownerRoute             *approval.OwnerRoute
@@ -1036,6 +1040,7 @@ func (b *build) buildCommandParts(ctx context.Context) error {
 			return err
 		}
 		b.profile = service
+		b.profileStore = store
 	}
 	if slices.Contains(parts, PartPlugins) {
 		service, err := openPluginService(b.cfg, b.db, discardRedactor{})
@@ -2465,6 +2470,24 @@ func (b *build) buildSchedule() error {
 	}
 	s.attachmentsMod = attachmentsMod
 	if err := b.registerModule("attachments", s.attachmentsMod); err != nil {
+		return err
+	}
+	archiveMod, err := buildArchiveModule(&archiveModuleWiring{
+		cfg:          cfg.Archive,
+		artifactRoot: b.artifactRoot,
+		db:           db,
+		memorySvc:    b.memory,
+		profileStore: b.profileStore,
+		knowledgeSvc: b.knowledge,
+		vault:        resolvedAllSecrets(cfg),
+		now:          b.clock.Now,
+		logger:       logger,
+	})
+	if err != nil {
+		return err
+	}
+	s.archiveMod = archiveMod
+	if err := b.registerModule("archive", s.archiveMod); err != nil {
 		return err
 	}
 	if err := b.group.Add(server.Background("self_improvement", func(ctx context.Context) {
