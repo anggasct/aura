@@ -45,35 +45,35 @@ func (f *fakeAppTelephonyService) AnswerOwnerCall(_ context.Context, callID, _ s
 	return nil
 }
 
-func (f *fakeAppTelephonyService) DeclineOwnerCall(callID string) error {
+func (f *fakeAppTelephonyService) DeclineOwnerCall(_, callID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.declined = append(f.declined, callID)
 	return nil
 }
 
-func (f *fakeAppTelephonyService) SetListenEnabled(callID string, _ bool, _ TelephonySink) error {
+func (f *fakeAppTelephonyService) SetListenEnabled(_, callID string, _ bool, _ TelephonySink) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listened = append(f.listened, callID)
 	return nil
 }
 
-func (f *fakeAppTelephonyService) Takeover(_ context.Context, callID string, _ TelephonySink) error {
+func (f *fakeAppTelephonyService) Takeover(_ context.Context, _, callID string, _ TelephonySink) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.takenOver = append(f.takenOver, callID)
 	return nil
 }
 
-func (f *fakeAppTelephonyService) Hangup(_ context.Context, callID string) error {
+func (f *fakeAppTelephonyService) Hangup(_ context.Context, _, callID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.hungUp = append(f.hungUp, callID)
 	return nil
 }
 
-func (f *fakeAppTelephonyService) ForwardOwnerAudio(_ context.Context, _ string, _ []byte, _ uint32, _ bool) error {
+func (f *fakeAppTelephonyService) ForwardOwnerAudio(_ context.Context, _, _ string, _ []byte, _ uint32, _ bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.audioCount++
@@ -111,4 +111,36 @@ func TestTelephonyHTTPRoutes(t *testing.T) {
 	}
 
 	var _ = appdevice.CapabilityVoice
+}
+
+type failingAppTelephonyService struct {
+	fakeAppTelephonyService
+}
+
+func (f *failingAppTelephonyService) HandleWebhook(_ context.Context, _ *http.Request, _ []byte) error {
+	return context.DeadlineExceeded
+}
+
+func (f *failingAppTelephonyService) AcceptMediaStream(_ context.Context, _ string, _ http.ResponseWriter, _ *http.Request) error {
+	return context.DeadlineExceeded
+}
+
+func TestTelephonyHTTPRoutesReturnStaticErrors(t *testing.T) {
+	t.Parallel()
+
+	h := &Handler{telephony: &failingAppTelephonyService{}}
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/telephony/webhook?call_id=call-1", bytes.NewReader([]byte("x=1")))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || bytes.Contains(rec.Body.Bytes(), []byte("deadline")) {
+		t.Fatalf("webhook error response leaked detail or wrong code: %d %s", rec.Code, rec.Body.String())
+	}
+
+	mReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/telephony/media?call_id=call-1", http.NoBody)
+	mRec := httptest.NewRecorder()
+	h.ServeHTTP(mRec, mReq)
+	if mRec.Code != http.StatusUnauthorized || bytes.Contains(mRec.Body.Bytes(), []byte("deadline")) {
+		t.Fatalf("media error response leaked detail or wrong code: %d %s", mRec.Code, mRec.Body.String())
+	}
 }

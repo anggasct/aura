@@ -86,8 +86,11 @@ func (c *Config) Validate() error {
 			errs = append(errs, configkit.Field("public_webhook_base_url", err))
 		}
 	}
-	if _, err := platformtelephony.NewNumberGuard(c.BlockedPrefixes, c.BlockedNumbers); err != nil {
+	if _, err := platformtelephony.NewNumberGuard(c.BlockedPrefixes, nil); err != nil {
 		errs = append(errs, configkit.Field("blocked_prefixes", err))
+	}
+	if _, err := platformtelephony.NewNumberGuard(nil, c.BlockedNumbers); err != nil {
+		errs = append(errs, configkit.Field("blocked_numbers", err))
 	}
 	errs = append(errs, configkit.Under("provider", c.Provider.Validate()))
 	return errors.Join(errs...)

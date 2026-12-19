@@ -77,7 +77,7 @@ func TestTelephonyMandatoryDisclosureBeforeLLMAttach(t *testing.T) {
 		t.Fatalf("AttachOutboundMediaStream 1: %v", err)
 	}
 	<-synth.started
-	if _, err := svc.Hangup(t.Context(), rec1.ID); err != nil {
+	if _, err := svc.Hangup(t.Context(), "owner-1", rec1.ID); err != nil {
 		t.Fatalf("Hangup during disclosure: %v", err)
 	}
 	_ = svc.WaitCallDone(t.Context(), rec1.ID)
@@ -123,6 +123,6 @@ func TestTelephonyMandatoryDisclosureBeforeLLMAttach(t *testing.T) {
 		t.Fatalf("expected disclosure audio frames to be sent to media stream")
 	}
 	stream2.Inject(platformtelephony.MediaFrame{Encoding: platformtelephony.EncodingPCM16K, Payload: make([]byte, 320), Seq: 1})
-	_, _ = svc.Hangup(t.Context(), rec2.ID)
+	_, _ = svc.Hangup(t.Context(), "owner-1", rec2.ID)
 	_ = svc.WaitCallDone(t.Context(), rec2.ID)
 }

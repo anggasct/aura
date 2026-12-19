@@ -49,6 +49,7 @@ func TestTelephonyZeroSilentRecordingAndConsent(t *testing.T) {
 		Store:         store,
 		Config:        cfg,
 		Provider:      provider,
+		Synthesizer:   testSynthesizer{},
 		RecordingSink: recSink,
 	})
 	if err != nil {
@@ -135,7 +136,7 @@ func TestTelephonyZeroSilentRecordingAndConsent(t *testing.T) {
 	}
 	streamConsent := telephonytest.NewFakeMediaStream()
 	_ = svc.AttachOutboundMediaStream(t.Context(), recConsent.ID, streamConsent)
-	if err := svc.ConfirmRecordingConsent(t.Context(), recConsent.ID); err != nil {
+	if err := svc.ConfirmRecordingConsent(t.Context(), "owner-1", recConsent.ID); err != nil {
 		t.Fatalf("ConfirmRecordingConsent: %v", err)
 	}
 	streamConsent.Inject(platformtelephony.MediaFrame{Encoding: platformtelephony.EncodingPCM16K, Payload: []byte{1, 2, 3, 4}, Seq: 1})

@@ -201,9 +201,10 @@ type CallEndedFrame struct {
 }
 
 type OwnerCallRequest struct {
-	OwnerID string
-	Reason  string
-	Urgent  bool
+	OwnerID        string
+	Reason         string
+	Urgent         bool
+	EffectIntentID string
 }
 
 type OutboundCallRequest struct {

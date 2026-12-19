@@ -305,15 +305,16 @@ func (s *Service) CallOwner(ctx context.Context, req *OwnerCallRequest) (CallRec
 		return CallRecord{}, err
 	}
 	rec := CallRecord{
-		ID:            callID,
-		OwnerID:       req.OwnerID,
-		Direction:     platformtelephony.DirectionToOwner,
-		Transport:     TransportAppNative,
-		State:         StateRinging,
-		RecordingMode: RecordingOff,
-		StartedAt:     now.Format(time.RFC3339Nano),
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		ID:             callID,
+		OwnerID:        req.OwnerID,
+		Direction:      platformtelephony.DirectionToOwner,
+		Transport:      TransportAppNative,
+		EffectIntentID: req.EffectIntentID,
+		State:          StateRinging,
+		RecordingMode:  RecordingOff,
+		StartedAt:      now.Format(time.RFC3339Nano),
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 	if err := s.store.CreateCall(ctx, &rec); err != nil {
 		return CallRecord{}, err
@@ -321,6 +322,7 @@ func (s *Service) CallOwner(ctx context.Context, req *OwnerCallRequest) (CallRec
 
 	ac := &activeCall{
 		record:             rec,
+		reason:             strings.TrimSpace(req.Reason),
 		callToken:          callToken,
 		callTokenExpiresAt: now.Add(callTokenTTL),
 		answeredCh:         make(chan OwnerAudioSink, 1),
@@ -468,12 +470,10 @@ func (s *Service) AnswerOwnerCall(ctx context.Context, callID, callToken string,
 	}
 }
 
-func (s *Service) DeclineOwnerCall(callID string) error {
-	s.mu.Lock()
-	ac, ok := s.active[callID]
-	s.mu.Unlock()
-	if !ok {
-		return errorf(ErrorCodeNotFound, "active call %q not found", callID)
+func (s *Service) DeclineOwnerCall(ownerID, callID string) error {
+	ac, err := s.activeCallForOwner(ownerID, callID)
+	if err != nil {
+		return err
 	}
 	select {
 	case ac.declinedCh <- struct{}{}:
@@ -742,8 +742,17 @@ func (s *Service) AttachOutboundMediaStream(ctx context.Context, callID string, 
 		return errorf(ErrorCodeNotFound, "active call %q not found", callID)
 	}
 	ac.mu.Lock()
+	if ac.mediaStream != nil {
+		ac.mu.Unlock()
+		return errorf(ErrorCodeInvalidState, "media stream already attached")
+	}
 	ac.record.AnsweredAt = s.now().UTC().Format(time.RFC3339Nano)
+	dir := ac.record.Direction
 	ac.mu.Unlock()
+	if dir == platformtelephony.DirectionToOwner {
+		go s.runOwnerPSTNBridge(ctx, ac, stream)
+		return nil
+	}
 	go s.runOutboundBridge(ctx, ac, stream)
 	return nil
 }
@@ -759,12 +768,26 @@ func (s *Service) AcceptProviderMediaStream(ctx context.Context, callID string, 
 		return errorf(ErrorCodeNotFound, "active call %q not found", callID)
 	}
 	ac.mu.Lock()
+	if ac.streamAccepted || ac.streamAccepting || ac.mediaStream != nil || ac.streamNonce == "" {
+		ac.mu.Unlock()
+		return errorf(ErrorCodeInvalidState, "media stream nonce already consumed")
+	}
+	ac.streamAccepting = true
 	nonce := ac.streamNonce
 	ac.mu.Unlock()
+
 	stream, err := s.provider.AcceptMediaStream(ctx, callID, nonce, w, r)
 	if err != nil {
+		ac.mu.Lock()
+		ac.streamAccepting = false
+		ac.mu.Unlock()
 		return err
 	}
+	ac.mu.Lock()
+	ac.streamAccepted = true
+	ac.streamAccepting = false
+	ac.streamNonce = ""
+	ac.mu.Unlock()
 	return s.AttachOutboundMediaStream(ctx, callID, stream)
 }
 
@@ -810,12 +833,30 @@ func (s *Service) HandleProviderWebhook(ctx context.Context, r *http.Request, bo
 	return ev, nil
 }
 
-func (s *Service) SetListenEnabled(callID string, enabled bool, sink OwnerAudioSink) error {
+func (s *Service) activeCallForOwner(ownerID, callID string) (*activeCall, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "owner_id is required")
+	}
 	s.mu.Lock()
 	ac, ok := s.active[callID]
 	s.mu.Unlock()
 	if !ok {
-		return errorf(ErrorCodeNotFound, "active call %q not found", callID)
+		return nil, errorf(ErrorCodeNotFound, "active call %q not found", callID)
+	}
+	ac.mu.Lock()
+	recOwner := ac.record.OwnerID
+	ac.mu.Unlock()
+	if recOwner != ownerID {
+		return nil, errorf(ErrorCodeNotFound, "active call %q not found", callID)
+	}
+	return ac, nil
+}
+
+func (s *Service) SetListenEnabled(ownerID, callID string, enabled bool, sink OwnerAudioSink) error {
+	ac, err := s.activeCallForOwner(ownerID, callID)
+	if err != nil {
+		return err
 	}
 	ac.mu.Lock()
 	if sink != nil {
@@ -826,12 +867,10 @@ func (s *Service) SetListenEnabled(callID string, enabled bool, sink OwnerAudioS
 	return nil
 }
 
-func (s *Service) Takeover(ctx context.Context, callID string, sink OwnerAudioSink) (CallRecord, error) {
-	s.mu.Lock()
-	ac, ok := s.active[callID]
-	s.mu.Unlock()
-	if !ok {
-		return CallRecord{}, errorf(ErrorCodeNotFound, "active call %q not found", callID)
+func (s *Service) Takeover(ctx context.Context, ownerID, callID string, sink OwnerAudioSink) (CallRecord, error) {
+	ac, err := s.activeCallForOwner(ownerID, callID)
+	if err != nil {
+		return CallRecord{}, err
 	}
 	ac.takenOver.Store(true)
 	ac.listenEnabled.Store(true)
@@ -857,12 +896,10 @@ func (s *Service) Takeover(ctx context.Context, callID string, sink OwnerAudioSi
 	return rec, nil
 }
 
-func (s *Service) ForwardOwnerAudio(ctx context.Context, callID string, pcm16 []byte, seq uint32, gap bool) error {
-	s.mu.Lock()
-	ac, ok := s.active[callID]
-	s.mu.Unlock()
-	if !ok {
-		return errorf(ErrorCodeNotFound, "active call %q not found", callID)
+func (s *Service) ForwardOwnerAudio(ctx context.Context, ownerID, callID string, pcm16 []byte, seq uint32, gap bool) error {
+	ac, err := s.activeCallForOwner(ownerID, callID)
+	if err != nil {
+		return err
 	}
 	ac.mu.Lock()
 	stream := ac.mediaStream
@@ -891,12 +928,10 @@ func (s *Service) ForwardOwnerAudio(ctx context.Context, callID string, pcm16 []
 	return nil
 }
 
-func (s *Service) ConfirmRecordingConsent(ctx context.Context, callID string) error {
-	s.mu.Lock()
-	ac, ok := s.active[callID]
-	s.mu.Unlock()
-	if !ok {
-		return errorf(ErrorCodeNotFound, "active call %q not found", callID)
+func (s *Service) ConfirmRecordingConsent(ctx context.Context, ownerID, callID string) error {
+	ac, err := s.activeCallForOwner(ownerID, callID)
+	if err != nil {
+		return err
 	}
 	ac.mu.Lock()
 	ac.record.RecordingConsentGiven = true
@@ -905,16 +940,31 @@ func (s *Service) ConfirmRecordingConsent(ctx context.Context, callID string) er
 	return s.store.UpdateCall(ctx, &rec)
 }
 
-func (s *Service) Hangup(ctx context.Context, callID string) (CallRecord, error) {
+func (s *Service) Hangup(ctx context.Context, ownerID, callID string) (CallRecord, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return CallRecord{}, errorf(ErrorCodeInvalidArgument, "owner_id is required")
+	}
 	s.mu.Lock()
 	ac, ok := s.active[callID]
 	s.mu.Unlock()
 	if !ok {
-		return s.store.GetCall(ctx, callID)
+		rec, err := s.store.GetCall(ctx, callID)
+		if err != nil {
+			return CallRecord{}, err
+		}
+		if rec.OwnerID != ownerID {
+			return CallRecord{}, errorf(ErrorCodeNotFound, "telephony call %q not found", callID)
+		}
+		return rec, nil
 	}
 	ac.mu.Lock()
+	recOwner := ac.record.OwnerID
 	sid := ac.record.ProviderCallSID
 	ac.mu.Unlock()
+	if recOwner != ownerID {
+		return CallRecord{}, errorf(ErrorCodeNotFound, "telephony call %q not found", callID)
+	}
 	if sid != "" && s.provider != nil {
 		_ = s.provider.Hangup(ctx, sid)
 	}
@@ -1050,7 +1100,18 @@ func (s *Service) ListCalls(ctx context.Context, ownerID string, limit int) ([]C
 	return s.store.ListCalls(ctx, ownerID, limit)
 }
 
-func (s *Service) GetTranscript(ctx context.Context, callID string) ([]TranscriptTurn, error) {
+func (s *Service) GetTranscript(ctx context.Context, ownerID, callID string) ([]TranscriptTurn, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "owner_id is required")
+	}
+	rec, err := s.store.GetCall(ctx, callID)
+	if err != nil {
+		return nil, err
+	}
+	if rec.OwnerID != ownerID {
+		return nil, errorf(ErrorCodeNotFound, "telephony call %q not found", callID)
+	}
 	return s.store.ListTranscript(ctx, callID)
 }
 

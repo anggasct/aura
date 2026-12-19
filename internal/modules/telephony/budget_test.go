@@ -56,6 +56,7 @@ func TestTelephonyUsageLedgerBudgetAndDurationCutoff(t *testing.T) {
 		Store:           store,
 		Config:          cfg,
 		Provider:        provider,
+		Synthesizer:     testSynthesizer{},
 		UsageLedger:     ledger,
 		MicrosPerSecond: 1000,
 		Now:             func() time.Time { return now },
@@ -92,7 +93,7 @@ func TestTelephonyUsageLedgerBudgetAndDurationCutoff(t *testing.T) {
 	}
 
 	now = now.Add(10 * time.Second)
-	if _, err := svc.Hangup(t.Context(), rec1.ID); err != nil {
+	if _, err := svc.Hangup(t.Context(), "owner-1", rec1.ID); err != nil {
 		t.Fatalf("Hangup rec1: %v", err)
 	}
 	status, err := ledger.PoolStatus(t.Context(), usage.PoolTelephony)

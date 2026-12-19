@@ -31,6 +31,7 @@ func TestTelephonyLiveListenAndTakeover(t *testing.T) {
 		Config:       cfg,
 		Provider:     provider,
 		RealtimePort: rtPort,
+		Synthesizer:  testSynthesizer{},
 		AuditLogger:  audit,
 	})
 	if err != nil {
@@ -61,7 +62,7 @@ func TestTelephonyLiveListenAndTakeover(t *testing.T) {
 	}
 
 	ownerSink := newTestOwnerSink()
-	if err := svc.SetListenEnabled(rec.ID, true, ownerSink); err != nil {
+	if err := svc.SetListenEnabled("owner-1", rec.ID, true, ownerSink); err != nil {
 		t.Fatalf("SetListenEnabled: %v", err)
 	}
 	stream.Inject(platformtelephony.MediaFrame{
@@ -79,7 +80,7 @@ func TestTelephonyLiveListenAndTakeover(t *testing.T) {
 	}
 
 	takeoverStart := time.Now()
-	takenRec, err := svc.Takeover(t.Context(), rec.ID, ownerSink)
+	takenRec, err := svc.Takeover(t.Context(), "owner-1", rec.ID, ownerSink)
 	elapsed := time.Since(takeoverStart)
 	if err != nil {
 		t.Fatalf("Takeover: %v", err)
@@ -95,7 +96,7 @@ func TestTelephonyLiveListenAndTakeover(t *testing.T) {
 	}
 
 	sentBefore := len(stream.Sent())
-	if err := svc.ForwardOwnerAudio(t.Context(), rec.ID, []byte{9, 8, 7, 6}, 2, false); err != nil {
+	if err := svc.ForwardOwnerAudio(t.Context(), "owner-1", rec.ID, []byte{9, 8, 7, 6}, 2, false); err != nil {
 		t.Fatalf("ForwardOwnerAudio: %v", err)
 	}
 	if len(stream.Sent()) <= sentBefore {
@@ -109,6 +110,6 @@ func TestTelephonyLiveListenAndTakeover(t *testing.T) {
 		t.Fatalf("expected owner_takeover audit event, got %v", audit.events)
 	}
 
-	_, _ = svc.Hangup(t.Context(), rec.ID)
+	_, _ = svc.Hangup(t.Context(), "owner-1", rec.ID)
 	_ = svc.WaitCallDone(t.Context(), rec.ID)
 }

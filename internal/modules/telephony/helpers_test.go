@@ -203,6 +203,12 @@ type testEffectExecutor struct {
 	failAfter bool
 }
 
+type testSynthesizer struct{}
+
+func (testSynthesizer) SynthesizePCM16K(_ context.Context, _ string) ([]byte, error) {
+	return make([]byte, 1280), nil
+}
+
 func (e *testEffectExecutor) ExecuteExternal(ctx context.Context, _, _ string, _ json.RawMessage, fn func(context.Context) (json.RawMessage, error)) (json.RawMessage, error) {
 	e.mu.Lock()
 	e.calls++

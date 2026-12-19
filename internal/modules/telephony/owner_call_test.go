@@ -210,11 +210,11 @@ func TestTelephonyVoiceCannotApprovePendingCard(t *testing.T) {
 	if err := svc.AnswerOwnerCall(t.Context(), incoming.CallID, incoming.CallToken, newTestOwnerSink()); err != nil {
 		t.Fatalf("AnswerOwnerCall: %v", err)
 	}
-	if err := svc.ForwardOwnerAudio(t.Context(), incoming.CallID, []byte{1, 2, 3, 4}, 1, false); err != nil {
+	if err := svc.ForwardOwnerAudio(t.Context(), "owner-1", incoming.CallID, []byte{1, 2, 3, 4}, 1, false); err != nil {
 		t.Fatalf("ForwardOwnerAudio: %v", err)
 	}
 	if pendingApprovalSettled {
 		t.Fatalf("voice audio on owner call must never settle pending approval card")
 	}
-	_, _ = svc.Hangup(t.Context(), incoming.CallID)
+	_, _ = svc.Hangup(t.Context(), "owner-1", incoming.CallID)
 }

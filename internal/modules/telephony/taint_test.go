@@ -33,6 +33,7 @@ func TestTelephonyCalleeTaintAndZeroToolIsolation(t *testing.T) {
 		Config:        cfg,
 		Provider:      provider,
 		RealtimePort:  rtPort,
+		Synthesizer:   testSynthesizer{},
 		TaintRecorder: taintRec,
 	})
 	if err != nil {
@@ -112,6 +113,6 @@ func TestTelephonyCalleeTaintAndZeroToolIsolation(t *testing.T) {
 		t.Fatalf("expected rejected tool response to be sent back to LiveSession")
 	}
 
-	_, _ = svc.Hangup(t.Context(), rec.ID)
+	_, _ = svc.Hangup(t.Context(), "owner-1", rec.ID)
 	_ = svc.WaitCallDone(t.Context(), rec.ID)
 }

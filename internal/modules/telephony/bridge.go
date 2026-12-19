@@ -55,7 +55,10 @@ type activeCall struct {
 	mu                 sync.Mutex
 	record             CallRecord
 	brief              CallBrief
+	reason             string
 	streamNonce        string
+	streamAccepting    bool
+	streamAccepted     bool
 	callToken          string
 	callTokenExpiresAt time.Time
 	reservationID      string
@@ -82,9 +85,12 @@ type activeCall struct {
 
 func (c *activeCall) closeDone() {
 	c.closeOnce.Do(func() {
+		c.mu.Lock()
 		c.closed.Store(true)
-		if c.cancel != nil {
-			c.cancel()
+		cancel := c.cancel
+		c.mu.Unlock()
+		if cancel != nil {
+			cancel()
 		}
 		close(c.doneCh)
 	})
@@ -121,11 +127,18 @@ func (c *activeCall) detachLiveSession() {
 }
 
 func (s *Service) runOutboundBridge(ctx context.Context, ac *activeCall, stream platformtelephony.MediaStream) {
-	bridgeCtx, cancel := context.WithCancel(ctx)
+	bridgeCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	ac.mu.Lock()
 	ac.mediaStream = stream
 	ac.cancel = cancel
+	alreadyClosed := ac.closed.Load()
 	ac.mu.Unlock()
+	if alreadyClosed {
+		cancel()
+		_ = stream.Close()
+		ac.closeDone()
+		return
+	}
 	defer func() {
 		cancel()
 		_ = stream.Close()
@@ -286,15 +299,15 @@ func (s *Service) runDisclosureGate(ctx context.Context, ac *activeCall, stream 
 	}
 	s.emitStateFrame(ctx, ac)
 
-	var pcm []byte
-	if s.synthesizer != nil {
-		var err error
-		pcm, err = s.synthesizer.SynthesizePCM16K(ctx, script)
-		if err != nil {
-			return err
-		}
-	} else {
-		pcm = make([]byte, disclosureFrameBytes*2)
+	if s.synthesizer == nil {
+		return errorf(ErrorCodeProviderUnconfigured, "speech synthesizer is required for mandatory AI disclosure")
+	}
+	pcm, err := s.synthesizer.SynthesizePCM16K(ctx, script)
+	if err != nil {
+		return err
+	}
+	if len(pcm) == 0 {
+		return errorf(ErrorCodeProviderUnconfigured, "speech synthesizer returned empty disclosure audio")
 	}
 
 	for offset := 0; offset < len(pcm); offset += disclosureFrameBytes {
@@ -323,6 +336,117 @@ func (s *Service) runDisclosureGate(ctx context.Context, ac *activeCall, stream 
 	_ = s.recordTranscript(ctx, ac, SpeakerSystem, script, false)
 	s.emitStateFrame(ctx, ac)
 	return nil
+}
+
+func (s *Service) runOwnerPSTNBridge(ctx context.Context, ac *activeCall, stream platformtelephony.MediaStream) {
+	bridgeCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	ac.mu.Lock()
+	ac.mediaStream = stream
+	ac.cancel = cancel
+	alreadyClosed := ac.closed.Load()
+	ownerID := ac.record.OwnerID
+	callID := ac.record.ID
+	reason := ac.reason
+	ac.mu.Unlock()
+	if alreadyClosed {
+		cancel()
+		_ = stream.Close()
+		ac.closeDone()
+		return
+	}
+	defer func() {
+		cancel()
+		_ = stream.Close()
+		ac.detachLiveSession()
+		ac.closeDone()
+	}()
+
+	var ls multimodal.LiveSession
+	var err error
+	if s.ownerTalkOpener != nil {
+		ls, err = s.ownerTalkOpener.OpenOwnerTalk(bridgeCtx, callID, ownerID, reason, nil)
+	} else if s.realtimePort != nil {
+		ls, err = s.realtimePort.OpenSession(bridgeCtx, &multimodal.SessionConfig{
+			SessionID:  ac.record.SessionID,
+			OwnerID:    ownerID,
+			FullDuplex: true,
+		})
+	}
+	if err != nil {
+		s.logger.ErrorContext(bridgeCtx, "failed to open owner PSTN talk session", "component", "telephony", "call_id", callID, "error", err)
+		s.finalizeCall(context.WithoutCancel(ctx), ac, StateFailed, "owner_talk_open_failed")
+		return
+	}
+
+	ac.mu.Lock()
+	ac.liveSession = ls
+	ac.record.State = StateActive
+	recCopy := ac.record
+	ac.mu.Unlock()
+	_ = s.store.UpdateCall(bridgeCtx, &recCopy)
+	s.emitStateFrame(bridgeCtx, ac)
+
+	if ls != nil {
+		go s.pumpOwnerLiveSessionAudio(bridgeCtx, ac, ls, stream)
+	}
+
+	var maxTimer *time.Timer
+	var maxTimerCh <-chan time.Time
+	if ac.maxDuration > 0 {
+		maxTimer = time.NewTimer(ac.maxDuration)
+		defer maxTimer.Stop()
+		maxTimerCh = maxTimer.C
+	}
+
+	for {
+		select {
+		case <-bridgeCtx.Done():
+			s.finalizeCall(context.WithoutCancel(ctx), ac, StateCompleted, "hangup")
+			return
+		case <-maxTimerCh:
+			s.finalizeCall(context.WithoutCancel(ctx), ac, StateCompleted, "max_duration_or_budget_reached")
+			return
+		case frame, ok := <-stream.Recv():
+			if !ok {
+				s.finalizeCall(context.WithoutCancel(ctx), ac, StateCompleted, "owner_hangup")
+				return
+			}
+			pcmFrame, terr := platformtelephony.TranscodeFrame(frame, platformtelephony.EncodingPCM16K)
+			if terr != nil {
+				continue
+			}
+			if ls != nil {
+				_ = ls.SendAudio(bridgeCtx, multimodal.PCM16Frame{
+					PCM16:      pcmFrame.Payload,
+					SampleRate: multimodal.DefaultSampleRate,
+					Channels:   multimodal.DefaultChannels,
+					Seq:        pcmFrame.Seq,
+					Gap:        pcmFrame.Gap,
+				})
+			}
+		}
+	}
+}
+
+func (s *Service) pumpOwnerLiveSessionAudio(ctx context.Context, ac *activeCall, ls multimodal.LiveSession, stream platformtelephony.MediaStream) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-ls.Events():
+			if !ok {
+				return
+			}
+			if ev.Kind == multimodal.LiveEventAudioOut && ev.Audio != nil && len(ev.Audio.PCM16) > 0 {
+				_ = stream.Send(ctx, platformtelephony.MediaFrame{
+					Encoding: platformtelephony.EncodingPCM16K,
+					Payload:  ev.Audio.PCM16,
+					Seq:      ac.nextAudioSeq(),
+					Gap:      ev.Audio.Gap,
+				})
+			}
+		}
+	}
 }
 
 func (s *Service) speakWrapUpWarning(ctx context.Context, ac *activeCall, stream platformtelephony.MediaStream) {

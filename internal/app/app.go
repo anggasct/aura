@@ -2781,12 +2781,14 @@ func (b *build) buildSchedule() error {
 		return err
 	}
 	telephonyMod, err := buildTelephonyModule(&telephonyModuleWiring{
-		db:          db,
-		cfg:         cfg.Telephony,
-		usageLedger: b.ledger,
-		push:        s.appPush,
-		now:         b.clock.Now,
-		logger:      logger,
+		db:           db,
+		cfg:          cfg.Telephony,
+		broadcastCfg: cfg.Broadcast,
+		tts:          b.speechService,
+		usageLedger:  b.ledger,
+		push:         s.appPush,
+		now:          b.clock.Now,
+		logger:       logger,
 	})
 	if err != nil {
 		return err

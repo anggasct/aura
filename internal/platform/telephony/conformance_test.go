@@ -194,8 +194,26 @@ func TestTelephonyProviderPortConformance(t *testing.T) {
 		staleSig := telephony.ComputeTwilioSignature("twilio-auth-secret-token", webhookURL, staleForm)
 		staleReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, webhookURL, bytes.NewReader(staleBody))
 		staleReq.Header.Set("X-Twilio-Signature", staleSig)
+		staleReq.Header.Set("X-Aura-Webhook-Timestamp", strconv.FormatInt(now.Unix(), 10))
 		if _, err := adapter.VerifyWebhook(staleReq, staleBody); !fault.HasCode(err, telephony.ErrorCodeWebhookReplayRejected) {
-			t.Fatalf("stale webhook err = %v, want %s", err, telephony.ErrorCodeWebhookReplayRejected)
+			t.Fatalf("stale webhook with spoofed header err = %v, want %s", err, telephony.ErrorCodeWebhookReplayRejected)
+		}
+
+		adapterBaseOnly, err := twilio.New(&twilio.Config{
+			APIBaseURL:       mockTwilio.URL,
+			AccountSIDRef:    sidRef,
+			AuthTokenRef:     tokRef,
+			WebhookPublicURL: "https://aura.example/v1/telephony/webhook",
+			AllowLoopback:    true,
+			Now:              func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("twilio.New base-only: %v", err)
+		}
+		qReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, webhookURL, bytes.NewReader(body))
+		qReq.Header.Set("X-Twilio-Signature", sig)
+		if _, err := adapterBaseOnly.VerifyWebhook(qReq, body); err != nil {
+			t.Fatalf("VerifyWebhook preserving query string: %v", err)
 		}
 
 		streamDone := make(chan error, 1)

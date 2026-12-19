@@ -659,7 +659,7 @@ func (h *Handler) handleInboundWSAudio(
 	}
 	if callID := audioState.activeTelephonyCall(); callID != "" && h.telephony != nil {
 		pcmCopy := append([]byte(nil), payload...)
-		_ = h.telephony.ForwardOwnerAudio(ctx, callID, pcmCopy, seq, flags&AudioFlagGap != 0)
+		_ = h.telephony.ForwardOwnerAudio(ctx, deviceOwnerID(dev), callID, pcmCopy, seq, flags&AudioFlagGap != 0)
 		return
 	}
 	if talkConn := audioState.activeTalk(); talkConn != nil {

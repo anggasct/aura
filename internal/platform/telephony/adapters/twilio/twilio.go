@@ -291,6 +291,8 @@ func (a *Adapter) VerifyWebhook(r *http.Request, body []byte) (telephony.Provide
 			scheme = "http"
 		}
 		fullURL = scheme + "://" + r.Host + r.URL.RequestURI()
+	} else if !strings.Contains(fullURL, "?") && r.URL.RawQuery != "" {
+		fullURL += "?" + r.URL.RawQuery
 	}
 
 	sig := r.Header.Get(headerTwilioSig)
@@ -298,10 +300,7 @@ func (a *Adapter) VerifyWebhook(r *http.Request, body []byte) (telephony.Provide
 		return telephony.ProviderWebhookEvent{}, err
 	}
 
-	tsRaw := strings.TrimSpace(r.Header.Get(headerTimestamp))
-	if tsRaw == "" {
-		tsRaw = strings.TrimSpace(form.Get("Timestamp"))
-	}
+	tsRaw := strings.TrimSpace(form.Get("Timestamp"))
 	var occurredAt time.Time
 	if tsRaw != "" {
 		occurredAt, err = parseWebhookTimestamp(tsRaw)
@@ -312,7 +311,7 @@ func (a *Adapter) VerifyWebhook(r *http.Request, body []byte) (telephony.Provide
 			return telephony.ProviderWebhookEvent{}, err
 		}
 	} else {
-		return telephony.ProviderWebhookEvent{}, telephony.CodedError(telephony.ErrorCodeWebhookReplayRejected, "webhook timestamp is required", nil)
+		return telephony.ProviderWebhookEvent{}, telephony.CodedError(telephony.ErrorCodeWebhookReplayRejected, "signed webhook Timestamp parameter is required", nil)
 	}
 
 	durationSec := 0
@@ -457,8 +456,12 @@ func (s *twilioMediaStream) readLoop(ctx context.Context) {
 		}
 		switch msg.Event {
 		case "start":
-			if msg.Start != nil && s.streamSID == "" {
-				s.streamSID = msg.Start.StreamSID
+			if msg.Start != nil {
+				s.writeMu.Lock()
+				if s.streamSID == "" {
+					s.streamSID = msg.Start.StreamSID
+				}
+				s.writeMu.Unlock()
 			}
 		case "media":
 			if msg.Media == nil || msg.Media.Payload == "" {
@@ -493,6 +496,8 @@ func (s *twilioMediaStream) Send(ctx context.Context, frame telephony.MediaFrame
 	if err != nil {
 		return err
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	out := map[string]any{
 		"event":     "media",
 		"streamSid": s.streamSID,
@@ -504,8 +509,6 @@ func (s *twilioMediaStream) Send(ctx context.Context, frame telephony.MediaFrame
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	if err := s.conn.Write(ctx, websocket.MessageText, encoded); err != nil {
 		return telephony.CodedError(telephony.ErrorCodeProviderFailed, "write Twilio media frame", err)
 	}

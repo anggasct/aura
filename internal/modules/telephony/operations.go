@@ -103,10 +103,15 @@ func (o *Operations) handleCallOwner(ctx context.Context, call *operation.Call) 
 	if err := json.Unmarshal(call.Input, &in); err != nil {
 		return operation.Result{}, codedError(ErrorCodeInvalidArgument, "decode telephony.call-owner arguments", err)
 	}
+	effectIntentID := ""
+	if call != nil {
+		effectIntentID = call.EffectIntentID
+	}
 	rec, err := o.service.CallOwner(ctx, &OwnerCallRequest{
-		OwnerID: ownerIDFromCall(call),
-		Reason:  in.Reason,
-		Urgent:  in.Urgent,
+		OwnerID:        ownerIDFromCall(call),
+		Reason:         in.Reason,
+		Urgent:         in.Urgent,
+		EffectIntentID: effectIntentID,
 	})
 	if err != nil {
 		return operation.Result{}, err
@@ -235,7 +240,7 @@ func (o *Operations) handleTranscript(ctx context.Context, call *operation.Call)
 	if err := json.Unmarshal(call.Input, &in); err != nil {
 		return operation.Result{}, codedError(ErrorCodeInvalidArgument, "decode telephony.transcript arguments", err)
 	}
-	turns, err := o.service.GetTranscript(ctx, in.CallID)
+	turns, err := o.service.GetTranscript(ctx, ownerIDFromCall(call), in.CallID)
 	if err != nil {
 		return operation.Result{}, err
 	}
@@ -249,7 +254,7 @@ func (o *Operations) handleHangup(ctx context.Context, call *operation.Call) (op
 	if err := json.Unmarshal(call.Input, &in); err != nil {
 		return operation.Result{}, codedError(ErrorCodeInvalidArgument, "decode telephony.hangup arguments", err)
 	}
-	rec, err := o.service.Hangup(ctx, in.CallID)
+	rec, err := o.service.Hangup(ctx, ownerIDFromCall(call), in.CallID)
 	if err != nil {
 		return operation.Result{}, err
 	}
@@ -263,7 +268,7 @@ func (o *Operations) handleTakeover(ctx context.Context, call *operation.Call) (
 	if err := json.Unmarshal(call.Input, &in); err != nil {
 		return operation.Result{}, codedError(ErrorCodeInvalidArgument, "decode telephony.takeover arguments", err)
 	}
-	rec, err := o.service.Takeover(ctx, in.CallID, nil)
+	rec, err := o.service.Takeover(ctx, ownerIDFromCall(call), in.CallID, nil)
 	if err != nil {
 		return operation.Result{}, err
 	}

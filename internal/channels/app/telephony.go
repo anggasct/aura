@@ -1,9 +1,11 @@
 package appchannel
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 
@@ -22,11 +24,11 @@ type TelephonyService interface {
 	HandleWebhook(ctx context.Context, r *http.Request, body []byte) error
 	AcceptMediaStream(ctx context.Context, callID string, w http.ResponseWriter, r *http.Request) error
 	AnswerOwnerCall(ctx context.Context, callID, callToken string, sink TelephonySink) error
-	DeclineOwnerCall(callID string) error
-	SetListenEnabled(callID string, enabled bool, sink TelephonySink) error
-	Takeover(ctx context.Context, callID string, sink TelephonySink) error
-	Hangup(ctx context.Context, callID string) error
-	ForwardOwnerAudio(ctx context.Context, callID string, pcm16 []byte, seq uint32, gap bool) error
+	DeclineOwnerCall(ownerID, callID string) error
+	SetListenEnabled(ownerID, callID string, enabled bool, sink TelephonySink) error
+	Takeover(ctx context.Context, ownerID, callID string, sink TelephonySink) error
+	Hangup(ctx context.Context, ownerID, callID string) error
+	ForwardOwnerAudio(ctx context.Context, ownerID, callID string, pcm16 []byte, seq uint32, gap bool) error
 }
 
 type wsTelephonySink struct {
@@ -46,6 +48,38 @@ func (s *wsTelephonySink) SendAudio(ctx context.Context, pcm16 []byte, seq uint3
 	return s.client.writeBinary(ctx, encoded)
 }
 
+type hijackAwareWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+	hijacked    bool
+}
+
+func (w *hijackAwareWriter) WriteHeader(code int) {
+	w.wroteHeader = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *hijackAwareWriter) Write(p []byte) (int, error) {
+	w.wroteHeader = true
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *hijackAwareWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, http.ErrNotSupported
+	}
+	conn, rw, err := hj.Hijack()
+	if err == nil {
+		w.hijacked = true
+	}
+	return conn, rw, err
+}
+
+func (w *hijackAwareWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 func (h *Handler) handleTelephonyWebhook(w http.ResponseWriter, r *http.Request) {
 	if h.telephony == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "telephony is not configured")
@@ -61,7 +95,7 @@ func (h *Handler) handleTelephonyWebhook(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := h.telephony.HandleWebhook(r.Context(), r, body); err != nil {
-		writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, err.Error())
+		writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "webhook verification failed")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -77,17 +111,28 @@ func (h *Handler) handleTelephonyMediaStream(w http.ResponseWriter, r *http.Requ
 		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "call_id query parameter is required")
 		return
 	}
-	if err := h.telephony.AcceptMediaStream(r.Context(), callID, w, r); err != nil {
-		writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, err.Error())
+	aw := &hijackAwareWriter{ResponseWriter: w}
+	if err := h.telephony.AcceptMediaStream(r.Context(), callID, aw, r); err != nil {
+		if !aw.hijacked && !aw.wroteHeader {
+			writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "media stream rejected")
+		}
 		return
 	}
 }
 
-func (h *Handler) handleInboundWSTelephony(ctx context.Context, client *wsClient, _ *appdevice.Device, frame *turn.HubFrame, audioState *wsAudioState) {
+func deviceOwnerID(dev *appdevice.Device) string {
+	if dev != nil && strings.TrimSpace(dev.OwnerID) != "" {
+		return strings.TrimSpace(dev.OwnerID)
+	}
+	return "owner"
+}
+
+func (h *Handler) handleInboundWSTelephony(ctx context.Context, client *wsClient, dev *appdevice.Device, frame *turn.HubFrame, audioState *wsAudioState) {
 	if h.telephony == nil {
 		h.writeWSError(ctx, client, turn.HubStreamAudio, string(ErrorCodeUnavailable), "telephony is unavailable")
 		return
 	}
+	ownerID := deviceOwnerID(dev)
 	sink := &wsTelephonySink{client: client}
 	switch frame.Type {
 	case "telephony.answer":
@@ -112,7 +157,7 @@ func (h *Handler) handleInboundWSTelephony(ctx context.Context, client *wsClient
 			h.writeWSError(ctx, client, turn.HubStreamAudio, string(ErrorCodeInvalidArgument), "invalid telephony.decline payload")
 			return
 		}
-		if err := h.telephony.DeclineOwnerCall(body.CallID); err != nil {
+		if err := h.telephony.DeclineOwnerCall(ownerID, body.CallID); err != nil {
 			h.writeWSError(ctx, client, turn.HubStreamAudio, wsErrorCode(err, "telephony_error"), err.Error())
 			return
 		}
@@ -125,7 +170,7 @@ func (h *Handler) handleInboundWSTelephony(ctx context.Context, client *wsClient
 			h.writeWSError(ctx, client, turn.HubStreamAudio, string(ErrorCodeInvalidArgument), "invalid telephony.listen payload")
 			return
 		}
-		if err := h.telephony.SetListenEnabled(body.CallID, body.Enabled, sink); err != nil {
+		if err := h.telephony.SetListenEnabled(ownerID, body.CallID, body.Enabled, sink); err != nil {
 			h.writeWSError(ctx, client, turn.HubStreamAudio, wsErrorCode(err, "telephony_error"), err.Error())
 			return
 		}
@@ -137,7 +182,7 @@ func (h *Handler) handleInboundWSTelephony(ctx context.Context, client *wsClient
 			h.writeWSError(ctx, client, turn.HubStreamAudio, string(ErrorCodeInvalidArgument), "invalid telephony.takeover payload")
 			return
 		}
-		if err := h.telephony.Takeover(ctx, body.CallID, sink); err != nil {
+		if err := h.telephony.Takeover(ctx, ownerID, body.CallID, sink); err != nil {
 			h.writeWSError(ctx, client, turn.HubStreamAudio, wsErrorCode(err, "telephony_error"), err.Error())
 			return
 		}
@@ -150,7 +195,7 @@ func (h *Handler) handleInboundWSTelephony(ctx context.Context, client *wsClient
 			h.writeWSError(ctx, client, turn.HubStreamAudio, string(ErrorCodeInvalidArgument), "invalid telephony.hangup payload")
 			return
 		}
-		if err := h.telephony.Hangup(ctx, body.CallID); err != nil {
+		if err := h.telephony.Hangup(ctx, ownerID, body.CallID); err != nil {
 			h.writeWSError(ctx, client, turn.HubStreamAudio, wsErrorCode(err, "telephony_error"), err.Error())
 			return
 		}
